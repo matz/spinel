@@ -6147,72 +6147,12 @@ static int rational_conv_maybe(Compiler *c) {
   return 0;
 }
 
-static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
+/* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
+int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  int argc;
+  int id = x->id, recv = x->recv, argc = x->argc;
+  const char *name = x->name;
   const int *argv = call_args(nt, id, &argc);
-  /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+. The arg is
-     already the concatenation of every source's #to_a, so the chain enumerator
-     just snapshots it. #2545 / #2548 / #2551 */
-  /* a class value a desugared `exception` is sent to */
-  if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) {
-    if (comp_ntype(c, argv[0]) == TY_CLASS) { buf_puts(b, "sp_exc_class("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-    else { buf_puts(b, "sp_exc_class(sp_unbox_class("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
-    return 1;
-  }
-  if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) {
-    buf_puts(b, "sp_enum_chain_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    return 1;
-  }
-  /* __enum_chain_of([*sources]): the desugared Enumerator::Chain.new */
-  if (recv < 0 && sp_streq(name, "__enum_chain_of") && argc == 1) {
-    buf_puts(b, "sp_enum_chain_of("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    return 1;
-  }
-  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 1) {
-    buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    return 1;
-  }
-  /* __enum_named(each): a blockless Enumerable method's Enumerator over its
-     receiver's each, labeled with the method the call names (enum_label,
-     which desugar_builtin_enum_calls sets in the method's copy for the
-     call), as CRuby's #inspect shows it and with_index answers by it */
-  if (recv < 0 && sp_streq(name, "__enum_named") && argc == 1) {
-    const char *lab = nt_str(nt, id, "enum_label");
-    /* (a receiver's own each, a user class's, answers what it answers) */
-    if (comp_ntype(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
-    buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
-    buf_printf(b, ", SPL(\"%s\"))", lab);
-    return 1;
-  }
-  /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */
-  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 3) {
-    int tp = ++g_tmp, ts = ++g_tmp, tm = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
-    buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
-    return 1;
-  }
-  if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
-    buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
-    emit_boxed(c, argv[0], b);
-    buf_puts(b, "), ");
-    emit_boxed(c, argv[1], b);
-    buf_puts(b, ")");
-    return 1;
-  }
-  /* Enumerable count arguments use the same strict conversion as native counts. */
-  if (recv < 0 && sp_streq(name, "__enum_count_int") && argc == 1) {
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_arg_int_chk(_t%d); })", t, t);
-    return 1;
-  }
-  /* ---- Complex / Rational value types ---- */
   /* Kernel#Complex(re[, im]): a Float argument marks its component
      Float-classed so rendering and abs/abs2 keep CRuby's classes. */
   /* Complex takes 1..2 arguments: 0 or >2 raises ArgumentError (#2576, #2574) */
@@ -6370,7 +6310,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_printf(b, "), %d})", fl);
     return 1;
   }
-  if (recv < 0 && sp_streq(name, "Rational") && (argc == 1 || argc == 2)) {
+  if (recv < 0 && sp_streq(name, "Rational")) {
     int soft_convert_r = 0, exception_node = -1;
     /* The exception keyword is not a denominator (#3869).
        String parsing and nullable conversion handle it below. */
@@ -6546,6 +6486,76 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       return 1;
     }
   }
+  return 0;
+}
+
+static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  int argc;
+  const int *argv = call_args(nt, id, &argc);
+  /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+. The arg is
+     already the concatenation of every source's #to_a, so the chain enumerator
+     just snapshots it. #2545 / #2548 / #2551 */
+  /* a class value a desugared `exception` is sent to */
+  if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) {
+    if (comp_ntype(c, argv[0]) == TY_CLASS) { buf_puts(b, "sp_exc_class("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    else { buf_puts(b, "sp_exc_class(sp_unbox_class("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
+    return 1;
+  }
+  if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) {
+    buf_puts(b, "sp_enum_chain_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  /* __enum_chain_of([*sources]): the desugared Enumerator::Chain.new */
+  if (recv < 0 && sp_streq(name, "__enum_chain_of") && argc == 1) {
+    buf_puts(b, "sp_enum_chain_of("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 1) {
+    buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  /* __enum_named(each): a blockless Enumerable method's Enumerator over its
+     receiver's each, labeled with the method the call names (enum_label,
+     which desugar_builtin_enum_calls sets in the method's copy for the
+     call), as CRuby's #inspect shows it and with_index answers by it */
+  if (recv < 0 && sp_streq(name, "__enum_named") && argc == 1) {
+    const char *lab = nt_str(nt, id, "enum_label");
+    /* (a receiver's own each, a user class's, answers what it answers) */
+    if (comp_ntype(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
+    buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
+    buf_printf(b, ", SPL(\"%s\"))", lab);
+    return 1;
+  }
+  /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */
+  if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 3) {
+    int tp = ++g_tmp, ts = ++g_tmp, tm = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
+    buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
+    return 1;
+  }
+  if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
+    buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, "), ");
+    emit_boxed(c, argv[1], b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  /* Enumerable count arguments use the same strict conversion as native counts. */
+  if (recv < 0 && sp_streq(name, "__enum_count_int") && argc == 1) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t);
+    emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_arg_int_chk(_t%d); })", t, t);
+    return 1;
+  }
+  /* ---- Complex / Rational value types ---- */
+  if (emit_kernel_fn(c, id, recv, name, 3, b)) return 1;
   if (recv >= 0) {
     NodeKind rrk = nt_kind(nt, recv);
     /* Complex.polar(magnitude, angle) */

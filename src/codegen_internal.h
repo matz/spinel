@@ -3307,6 +3307,12 @@ int emit_op_array_join_str(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b);
 /* IO's class-side rows and io/console's writer (codegen_call_io.c) */
 int emit_op_kernel_string(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b);
+/* The emitter of Kernel's function `name` (a row of bop_kernel_fn) that renders at `stage` of the emission chain,
+   over call id with receiver recv (-1: none): the row bop_kernel_fn answers for the call's count and block. 0 and nothing written when no row has the call or its
+   emitter declines it: the chain goes on. */
+int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, Buf *b);
 int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_io_select(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b);

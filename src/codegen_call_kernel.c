@@ -1,13 +1,12 @@
-/* codegen_call_kernel.c -- emit_call_body's arms of the Kernel functions, control flow and the process environment.
-   Moved from emit_call_body (codegen_call.c) unchanged: each function holds
-   a run of its arms, in their order, and answers 1 when one emitted the call
-   (codegen_call_arms.h). */
+/* codegen_call_kernel.c -- the emitters of Kernel's functions (the BOPE_KERNEL_* rows of builtin_ops.c, reached
+   through emit_kernel_fn by the stage of the emission chain), and emit_call_body's arms of control flow and the
+   process environment. Each function holds a run of arms, in their order, and answers 1 when one emitted the
+   call (codegen_call_arms.h). */
 
 #include "codegen_internal.h"
 #include "repr.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
-#include "repr.h"
 #include "call_plan.h"
 #include "implicit_calls.h"
 #include "share.h"
@@ -55,9 +54,6 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
   return 1;
 }
 
-/* the Kernel calls without a receiver: __dir__, at_exit, attr_* declarations, block_given?,
-   the conversion functions (Integer, Float, String, Array, Hash, Rational, Complex), sleep,
-   exit / exit! / abort, puts / print, p / pp, warn */
 /* `p(*v)` / `p(a, *v)` as a value: how many arguments a splat gives is
    known only at run time. Gather them (a splat through sp_splat_to_array),
    print each one's inspect, and answer what Kernel#p does: nil for none, the
@@ -185,6 +181,396 @@ int emit_dispatch_row_answer(Compiler *c, int id, const int *atmp, int natmp, Ty
   return ok;
 }
 
+/* Does Kernel's function `name` answer call id (the answer cplan_kernel_fn gives for the emission): receiverless,
+   or, for a conversion, on a receiver the program defines no method of the name on? */
+static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
+  const NodeTable *nt = c->nt;
+  /* Kernel conversions. These are private Kernel methods available on every
+     object, so an explicit-receiver form (obj.send(:Float, x), desugared to
+     obj.Float(x)) dispatches here too when the receiver is a plain user object
+     whose chain does not define the name. Only a side-effect-free receiver
+     (a local/ivar read or self) is accepted, since it is discarded. */
+  /* ...and the enclosing chain's own method, which `comp_method_index`
+     does not see: only a TOP-LEVEL def registers there, so a module's
+     `module_function; def format(...)` beside a sibling that calls it
+     bare lost to Kernel#format (#4592). Nor where the bare-call owner
+     answers Kernel's row on none of the selves it lists (a public_send's of
+     a private function raises). Where Kernel's answers some of them, the
+     dispatch on self has no Kernel arm for these hand-lowered functions, so
+     the class this emits decides. */
+  int kconv = 0;
+  if (recv < 0) {
+    switch (cplan_kernel_fn(c, id, name, g_ie_class_id, g_emitting_class_id)) {
+    case KF_ALL: case KF_SOME: case KF_HELD: kconv = 1; break;
+    case KF_NONE: case KF_TOP: case KF_MISS: break;
+    }
+  }
+  if (!kconv && recv >= 0) {
+    TyKind krt = comp_ntype(c, recv);
+    NodeKind krk = nt_kind(nt, recv);
+    int krecv_ok =
+        (krk == NK_LocalVariableReadNode ||
+         krk == NK_InstanceVariableReadNode || krk == NK_SelfNode);
+    int kname_ok = is_kernel_conversion_name(name);
+    if (krecv_ok && kname_ok) {
+      if (ty_is_object(krt) &&
+          call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0)
+        kconv = 1;
+      /* a nil/poly/untyped receiver (e.g. an unassigned @object in specs)
+         still reaches Kernel in CRuby; require that NO user class defines the
+         name so a real method can never be shadowed. */
+      else if ((krt == TY_NIL || krt == TY_POLY || krt == TY_UNKNOWN) &&
+               call_target(c, id, -1, name, CT_TOP, NULL) < 0)
+        kconv = 1;
+    }
+  }
+  return kconv;
+}
+
+/* Kernel#Integer, #Float, #Array and #Hash (BOPE_KERNEL_CONV) */
+int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int id = x->id;
+  const char *name = x->name;
+  if (!kernel_fn_reaches(c, id, x->recv, name)) return 0;
+  int args = nt_ref(nt, id, "arguments");
+  int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  /* `exception: false` asks for nil instead of a raise. The keyword hash is
+     not a positional argument: passed through as one it reached the base
+     slot as a pointer (#3718). */
+  int kconv_noraise = 0;
+  if (ac > 0 && (is_numeric_class_name(name))) {
+    NodeKind lk = nt_kind(nt, av[ac - 1]);
+    if (lk == NK_KeywordHashNode) {
+      int en = 0; const int *el = nt_arr(nt, av[ac - 1], "elements", &en);
+      for (int e = 0; e < en; e++) {
+        int k = nt_ref(nt, el[e], "key"), v = nt_ref(nt, el[e], "value");
+        NodeKind kk = nt_kind(nt, k);
+        const char *kn = (kk == NK_SymbolNode) ? nt_str(nt, k, "value") : NULL;
+        NodeKind vt_k = nt_kind(nt, v);
+        if (kn && sp_streq(kn, "exception") && vt_k == NK_FalseNode)
+          kconv_noraise = 1;
+      }
+      ac--;   /* the rest of this arm counts positionals only */
+    }
+  }
+  if (kconv_noraise && sp_streq(name, "Integer") && (ac == 1 || ac == 2)) {
+    TyKind at0 = comp_ntype(c, av[0]);
+    if (at0 == TY_STRING) {
+      int promo = repr_of(c, id).kind == RK_BOXED;   /* promote mode: a Bignum past sp_int */
+      if (!promo) oint_open(c, id, TY_INT, b);
+      buf_puts(b, promo ? "sp_str_to_i_promote(" : "sp_str_to_i_lenient_base("); emit_expr(c, av[0], b); buf_puts(b, ", ");
+      if (ac == 2) emit_int_expr(c, av[1], b); else buf_puts(b, "0");
+      buf_puts(b, promo ? ", 2)" : ")");
+      if (!promo) oint_close(c, id, b);
+      return 1;
+    }
+    /* with a base only a String converts, so a number is nil here */
+    /* (an Integer that can be nil hands its nil on: Integer(nil, exception: false) is nil) */
+    if (at0 == TY_INT && ac == 1) { oint_open(c, id, TY_INT, b); emit_oint_expr(c, av[0], TY_INT, b); oint_close(c, id, b); return 1; }
+    /* a user object, a boxed value that may hold one, a Float (NaN and
+       Infinity are nil, CRuby's FloatDomainError swallowed), a Rational or
+       a Complex converts through the runtime's Kernel#Integer path, nil for every
+       failure */
+    if (ty_is_object(at0) || at0 == TY_POLY || ((at0 == TY_FLOAT || at0 == TY_RATIONAL || at0 == TY_COMPLEX) && ac == 1)) {
+      /* the runtime answers an sp_oint for an Integer-typed call */
+      int ko = repr_of(c, id).as_ty == TY_INT;
+      if (ko) oint_open(c, id, TY_INT, b);
+      emit_kconv_call(c, id, av, ac, 0, b);
+      if (ko) oint_close(c, id, b);
+      return 1;
+    }
+    oint_open(c, id, TY_INT, b); buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_oint_nil())"); oint_close(c, id, b);
+    return 1;
+  }
+  if (kconv_noraise && sp_streq(name, "Float") && ac == 1) {
+    TyKind at0 = comp_ntype(c, av[0]);
+    /* every arm answers an sp_ofloat: nil for a rejected value */
+    oint_open(c, id, TY_FLOAT, b);
+    if (at0 == TY_STRING) { buf_puts(b, "sp_str_to_f_lenient("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+    else if (at0 == TY_INT) { buf_puts(b, "sp_ofloat_of((sp_float)("); emit_expr(c, av[0], b); buf_puts(b, "))"); }
+    else if (at0 == TY_FLOAT) { buf_puts(b, "sp_ofloat_of("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+    else if (ty_is_object(at0) || at0 == TY_POLY || at0 == TY_RATIONAL || at0 == TY_COMPLEX) {
+      buf_puts(b, "sp_poly_Float_ex("); emit_boxed(c, av[0], b); buf_puts(b, ", 0)");
+    }
+    else { buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_ofloat_nil())"); }
+    oint_close(c, id, b);
+    return 1;
+  }
+  if (sp_streq(name, "Integer") && ac == 1) {
+    TyKind at = comp_ntype(c, av[0]);
+    /* An empty `{}` / `[]` literal carries no type of its own, so it reached
+       the untyped pass-through and the container pointer was answered as the
+       integer (#3888). It is a container either way. */
+    { NodeKind ek = nt_kind(nt, av[0]);
+      if (at == TY_UNKNOWN && (ek == NK_HashNode || ek == NK_KeywordHashNode || ek == NK_ArrayNode))
+        at = TY_POLY_ARRAY; }
+    /* A nullable Integer or Float whose nil flag is set is nil, and nil
+       does not convert: CRuby's TypeError, where the nil passed through as
+       a number (or, as a Float, raised FloatDomainError on the NaN that
+       held it). */
+    /* Under --int-overflow=promote the call answers a box (a Float past
+       sp_int is a Bignum), and the guard boxes its answer the same way. */
+    Repr result = repr_of(c, id);
+    TyKind rt9 = result.as_ty;
+    if ((at == TY_INT || at == TY_FLOAT) && (rt9 == TY_INT || result.kind == RK_BOXED) &&
+        call_returns_nullable_int(c, av[0])) {
+      char ref[24];
+      buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
+      buf_puts(b, "if (!"); emit_slot_truthy(at, ref, b);
+      buf_puts(b, ") sp_raise_cls(\"TypeError\", \"can't convert nil into Integer\"); ");
+      if (at == TY_INT) buf_printf(b, result.kind == RK_BOXED ? "sp_box_int(%s.v); })" : "%s.v; })", ref);
+      else buf_printf(b, result.kind == RK_BOXED ? "sp_poly_flo_domain_ck(%s.v); sp_box_f_to_int(%s.v); })"
+                                        : "sp_poly_flo_domain_ck(%s.v); sp_float_fit_i(%s.v); })", ref, ref);
+    }
+    /* (a String the share rule holds as a handle reads as its bytes: it
+       fell to the TypeError below, `Integer($&)` held in a local under
+       --int-overflow=promote) */
+    else if ((at == TY_STRING || at == TY_STRBUF) && repr_of(c, id).kind == RK_BOXED) {   /* promote mode: a Bignum past sp_int */
+      buf_puts(b, "sp_str_to_i_promote(");
+      if (at == TY_STRBUF) { buf_puts(b, "SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+      else emit_expr(c, av[0], b);
+      buf_puts(b, ", 0, 1)");
+    }
+    else if (at == TY_STRING || at == TY_STRBUF) {
+      buf_puts(b, "sp_str_to_i_strict(");
+      if (at == TY_STRBUF) { buf_puts(b, "SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+      else emit_expr(c, av[0], b);
+      buf_puts(b, ")");
+    }
+    /* a Float truncates, and NaN or an infinity is CRuby's FloatDomainError
+       rather than the C cast's undefined value */
+    else if (at == TY_FLOAT) {
+      int tf = ++g_tmp;
+      buf_printf(b, "({ sp_float _t%d = ", tf); emit_expr(c, av[0], b);
+      buf_printf(b, repr_of(c, id).kind == RK_BOXED
+                      ? "; sp_poly_flo_domain_ck(_t%d); sp_box_f_to_int(_t%d); })"
+                      : "; sp_poly_flo_domain_ck(_t%d); sp_float_fit_i(_t%d); })", tf, tf);
+    }
+    else if (at == TY_NIL) { buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_raise_cls(\"TypeError\", \"can't convert nil into Integer\"), (sp_int)0)"); }  /* #2514 */
+    else if (at == TY_POLY) { buf_puts(b, "sp_poly_Integer("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+    else if (at == TY_INT || at == TY_UNKNOWN) { buf_puts(b, "("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+    /* Kernel#Integer converts anything answering #to_int, and a Rational or
+       a Complex with no imaginary part are among them (#3888): the Integer
+       slot's own conversion, which truncates the Rational exactly where the
+       trip through a double lost the low digits of a large one. */
+    else if (at == TY_RATIONAL || at == TY_COMPLEX) emit_int_expr(c, av[0], b);
+    /* a user object converts through its own #to_int, #to_str and #to_i,
+       each answer judged by the runtime as CRuby judges it; a class whose
+       #to_int or #to_i answers a Bignum types the call as one */
+    else if (ty_is_object(at)) {
+      /* the strict form never answers nil: its sp_oint unwrapped */
+      int ko = repr_of(c, id).as_ty == TY_INT;
+      if (ko) buf_puts(b, "sp_oint_arg(");
+      emit_kconv_call(c, id, av, ac, 1, b);
+      if (ko) buf_puts(b, ")");
+    }
+    else {
+      /* an Array, Hash, Range or Symbol has no to_int: CRuby's TypeError,
+         not the value reinterpreted as an integer (#3717); nil, true and
+         false name themselves, as sp_convert_src_name spells them for the
+         boxed path */
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
+      buf_puts(b, "), sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %s into Integer\", sp_convert_src_name(");
+      emit_boxed(c, av[0], b);
+      buf_puts(b, "))), (sp_int)0)");
+    }
+    return 1;
+  }
+  if (sp_streq(name, "Integer") && ac == 2) {
+    TyKind at = comp_ntype(c, av[0]);
+    if (at == TY_STRING) {
+      int promo = repr_of(c, id).kind == RK_BOXED;   /* promote mode: a Bignum past sp_int */
+      buf_puts(b, promo ? "sp_str_to_i_promote(" : "sp_str_to_i_strict_base("); emit_expr(c, av[0], b);
+      /* Integer("5", nil) is CRuby's TypeError, not base 0 */
+      buf_puts(b, ", "); emit_int_expr(c, av[1], b); buf_puts(b, promo ? ", 1)" : ")");
+    }
+    /* only a String converts with a base, and whether a boxed value or a
+       user object is one -- a plain String, a shared handle, an object's
+       #to_str -- the runtime decides, raising CRuby's ArgumentError for
+       anything else (#2515) */
+    else {
+      int ko = repr_of(c, id).as_ty == TY_INT;
+      if (ko) buf_puts(b, "sp_oint_arg(");
+      emit_kconv_call(c, id, av, ac, 1, b);
+      if (ko) buf_puts(b, ")");
+    }
+    return 1;
+  }
+  if (sp_streq(name, "Float") && ac == 1) {
+    TyKind at = comp_ntype(c, av[0]);
+    { NodeKind ek = nt_kind(nt, av[0]);
+      if (at == TY_UNKNOWN && (ek == NK_HashNode || ek == NK_KeywordHashNode || ek == NK_ArrayNode))
+        at = TY_POLY_ARRAY; }
+    /* the Float twin of Integer's nullable arm above */
+    if ((at == TY_INT || at == TY_FLOAT) && call_returns_nullable_int(c, av[0])) {
+      char ref[24];
+      buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
+      buf_puts(b, "if (!"); emit_slot_truthy(at, ref, b);
+      buf_printf(b, ") sp_raise_cls(\"TypeError\", \"can't convert nil into Float\"); (sp_float)%s.v; })", ref);
+    }
+    else if (at == TY_STRING) { buf_puts(b, "sp_str_to_f_strict("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+    else if (at == TY_INT) { buf_puts(b, "((sp_float)("); emit_expr(c, av[0], b); buf_puts(b, "))"); }
+    else if (at == TY_NIL) { buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_raise_cls(\"TypeError\", \"can't convert nil into Float\"), 0.0)"); }  /* #2514 */
+    else if (at == TY_POLY) { buf_puts(b, "sp_poly_Float("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+    else if (at == TY_FLOAT || at == TY_UNKNOWN) { buf_puts(b, "("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+    /* Kernel#Float converts anything answering #to_f, and a Rational or a
+       Complex with no imaginary part are among them (#3888). */
+    else if (at == TY_RATIONAL) {
+      buf_puts(b, "sp_rational_to_f("); emit_expr(c, av[0], b); buf_puts(b, ")");
+    }
+    /* a Complex is Complex#to_f: its real part, or RangeError naming it
+       for an imaginary part that is not an exact zero */
+    else if (at == TY_COMPLEX) {
+      buf_puts(b, "sp_complex_to_f("); emit_expr(c, av[0], b); buf_puts(b, ")");
+    }
+    /* a user object converts through its own #to_f, the answer judged by
+       the runtime as CRuby judges it */
+    else if (ty_is_object(at)) {
+      /* the strict form never answers nil: its sp_ofloat unwrapped */
+      int fo = repr_of(c, id).as_ty == TY_FLOAT;
+      if (fo) buf_puts(b, "sp_ofloat_arg(");
+      buf_puts(b, "sp_poly_Float_ex("); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
+      if (fo) buf_puts(b, ")");
+    }
+    else {
+      /* a Boolean, Symbol, Array or Hash has no #to_f: CRuby's TypeError,
+         not the value reinterpreted as a double (#3888) */
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
+      buf_puts(b, "), sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %s into Float\", sp_convert_src_name(");
+      emit_boxed(c, av[0], b);
+      buf_puts(b, "))), 0.0)");
+    }
+    return 1;
+  }
+  if (sp_streq(name, "Array")) {
+    /* an argument already typed as an array is returned as-is (identity and
+       element type preserved); a statically scalar argument wraps into a typed
+       one-element array (matching the precise inference); everything else
+       routes through the runtime coercion, which yields a poly array. */
+    TyKind at = comp_ntype(c, av[0]);
+    /* one that may be nil (a NULL pointer) answers a new [] of its kind */
+    if (ty_is_array(at) && emit_kconv_nil_empty(c, av[0], b)) {}
+    else if (ty_is_array(at)) emit_expr(c, av[0], b);
+    else if (at == TY_RANGE) {
+      /* Array(range) enumerates it */
+      int tr6 = ++g_tmp;
+      buf_printf(b, "({ sp_Range _t%d = ", tr6); emit_expr(c, av[0], b);
+      buf_printf(b, "; sp_range_to_ia(_t%d); })", tr6);
+    }
+    else if (ty_is_hash(at) && ty_hash_cname(at)) {
+      /* Array(hash) is the pair list */
+      buf_puts(b, "sp_enum_items_from(");
+      emit_boxed(c, av[0], b);
+      buf_puts(b, ")");
+    }
+    else if (at == TY_STRING && repr_of(c, id).as_ty == TY_POLY_ARRAY) {
+      /* The inferred boxed element keeps its shared String handle. */
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_String *_t%d = ", t); emit_strbuf_handle_of(c, av[0], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_kernel_array(sp_box_nullable_obj(_t%d, SP_BUILTIN_STRBUF)); })", t, t);
+    }
+    else if (at == TY_INT || at == TY_FLOAT || at == TY_STRING) {
+      const char *ak = array_kind(ty_array_of(at));
+      int t = ++g_tmp;
+      /* a nullable Integer or Float whose nil flag is set is nil, and
+         Array(nil) is empty: the element goes in only when it is one */
+      if (at != TY_STRING && call_returns_nullable_int(c, av[0])) {
+        char ref[24];
+        buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
+        buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); if (", ak, t, ak, t);
+        emit_slot_truthy(at, ref, b);
+        buf_printf(b, ") sp_%sArray_push(_t%d, %s.v); _t%d; })", ak, t, ref, t);
+        return 1;
+      }
+      buf_printf(b, "({ sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", ak, t, ak, t);
+      if (at == TY_STRING) {   /* (a String Array holds the String's handle, of either face) */
+        Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, av[0], &sb);
+        emit_kind_push(c, b, ak, t, sb.p ? sb.p : "NULL"); free(sb.p);
+      }
+      else {
+        emit_elem_entry(b, 0, array_kind_ty(ak), ak, "push", ""); buf_printf(b, "(_t%d, ", t);
+        if (at == TY_INT) emit_int_expr(c, av[0], b); else emit_float_expr(c, av[0], b);
+        buf_puts(b, ")");
+      }
+      buf_printf(b, "; _t%d; })", t);
+    }
+    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_ary", "to_a", b)) {}
+    /* Kernel#Array asks the object for #to_ary, then #to_a (#3721) */
+    else if (ty_is_object(at) &&
+             (cplan_implied_target(c, id, av[0], ty_object_class(at), "to_ary", CIT_TABLE, NULL) >= 0 ||
+              cplan_implied_target(c, id, av[0], ty_object_class(at), "to_a", CIT_TABLE, NULL) >= 0)) {
+      int acid = ty_object_class(at);
+      const char *anm = cplan_implied_target(c, id, av[0], acid, "to_ary", CIT_TABLE, NULL) >= 0 ? "to_ary" : "to_a";
+      MethodLookup aml = { .def_class = -1 };
+      int ami = cplan_implied_target(c, id, av[0], acid, anm, CIT_TABLE, &aml), adef = aml.def_class;
+      if (expr_is_held_ref(c, av[0])) {
+        buf_printf(b, "%s((sp_%s *)(", mc_method(c, &c->scopes[ami]), c->classes[adef].c_name);
+        emit_expr(c, av[0], b); buf_printf(b, ")%s)", kconv_blk_arg(c, ami));
+      }
+      else {
+        /* rooted, as Kernel#String roots its #to_str receiver */
+        int tao = ++g_tmp;
+        buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", c->classes[adef].c_name, tao, c->classes[adef].c_name);
+        emit_expr(c, av[0], b);
+        buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d%s); })", tao, mc_method(c, &c->scopes[ami]), tao, kconv_blk_arg(c, ami));
+      }
+    }
+    else { buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
+    return 1;
+  }
+  if (sp_streq(name, "Hash")) {
+    /* Kernel#Hash: nil or [] -> {}, a Hash is returned as-is, anything else is
+       a TypeError (unlike Array, no per-element wrapping). */
+    Repr ar = repr_of(c, av[0]);
+    TyKind at = ar.as_ty;
+    int empty_arr_lit = 0;
+    if (nt_kind(nt, av[0]) == NK_ArrayNode) {
+      int _en = 0; nt_arr(nt, av[0], "elements", &_en);
+      empty_arr_lit = (_en == 0);
+    }
+    /* `{}` types as no hash variant at all, so the hash test below missed it
+       and an empty Hash literal was rejected as unconvertible (#3746) */
+    if (nt_type(nt, av[0]) &&
+        (nt_is_hash_kind(nt_kind(nt, av[0])))) {
+      int _hn = 0; nt_arr(nt, av[0], "elements", &_hn);
+      if (_hn == 0) empty_arr_lit = 1;
+    }
+    /* a Hash is itself; one that may be nil (a NULL pointer, such as a
+       parameter whose default is nil) answers a new {} of its kind */
+    if (ty_is_hash(at) && emit_kconv_nil_empty(c, av[0], b)) {}
+    else if (ty_is_hash(at)) { emit_expr(c, av[0], b); }
+    /* a Hash subclass instance is itself (kconv_hash_kind types it poly);
+       only a nil answers a new {} */
+    else if (ty_is_object(at) && comp_ary_is_hash(c, ty_object_class(at))) {
+      int th = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, av[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH) : _t%d; })", th, th, th);
+    }
+    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_hash", NULL, b)) {}
+    /* an object answers through its own #to_hash (#3721) */
+    else if (ty_is_object(at) &&
+             cplan_implied_target(c, id, av[0], ty_object_class(at), "to_hash", CIT_TABLE, NULL) >= 0) {
+      int hci = ty_object_class(at);
+      MethodLookup hml = { .def_class = -1 };
+      int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", CIT_TABLE, &hml), hdef = hml.def_class;
+      if (sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
+      else { buf_puts(b, mc_method(c, &c->scopes[hmi])); buf_puts(b, "("); }
+      buf_printf(b, "(sp_%s *)(", c->classes[hdef].c_name);
+      emit_expr(c, av[0], b); buf_puts(b, "))");
+    }
+    else if (at == TY_NIL || empty_arr_lit) {
+      /* result type is TY_POLY_POLY_HASH: emit the raw hash pointer */
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
+      buf_puts(b, "), sp_PolyPolyHash_new())");
+    }
+    else if (ar.kind == RK_BOXED) { buf_puts(b, "sp_kernel_hash("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
+    else { buf_puts(b, "((void)sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, "), sp_PolyPolyHash_new())"); }
+    return 1;
+  }
+  return 0;
+}
+
 int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* a receiverless builtin the rows name (BOP_KERNEL): the desugared ENV snapshot */
   if (cplan_kernel_row(c, id, name)) {
@@ -196,6 +582,7 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       return 1;
     }
   }
+  if (emit_kernel_fn(c, id, recv, name, 0, b)) return 1;
   /* Kernel's private select is IO.select, after user methods (Kernel.select
      reaches here bare: desugar_kernel_recv drops the receiver). */
   if (recv < 0 && sp_streq(name, "select") && argc >= 1 && argc <= 4 &&
@@ -423,381 +810,10 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     return 1;
   }
 
-  /* Kernel conversions. These are private Kernel methods available on every
-     object, so an explicit-receiver form (obj.send(:Float, x), desugared to
-     obj.Float(x)) dispatches here too when the receiver is a plain user object
-     whose chain does not define the name. Only a side-effect-free receiver
-     (a local/ivar read or self) is accepted, since it is discarded. */
-  /* ...and the enclosing chain's own method, which `comp_method_index`
-     does not see: only a TOP-LEVEL def registers there, so a module's
-     `module_function; def format(...)` beside a sibling that calls it
-     bare lost to Kernel#format (#4592). Nor where the bare-call owner
-     answers Kernel's row on none of the selves it lists (a public_send's of
-     a private function raises). Where Kernel's answers some of them, the
-     dispatch on self has no Kernel arm for these hand-lowered functions, so
-     the class this emits decides. */
-  int kconv = 0;
-  if (recv < 0) {
-    switch (cplan_kernel_fn(c, id, name, g_ie_class_id, g_emitting_class_id)) {
-    case KF_ALL: case KF_SOME: case KF_HELD: kconv = 1; break;
-    case KF_NONE: case KF_TOP: case KF_MISS: break;
-    }
-  }
-  if (!kconv && recv >= 0) {
-    TyKind krt = comp_ntype(c, recv);
-    NodeKind krk = nt_kind(nt, recv);
-    int krecv_ok =
-        (krk == NK_LocalVariableReadNode ||
-         krk == NK_InstanceVariableReadNode || krk == NK_SelfNode);
-    int kname_ok = is_kernel_conversion_name(name);
-    if (krecv_ok && kname_ok) {
-      if (ty_is_object(krt) &&
-          call_target(c, id, ty_object_class(krt), name, 0, NULL) < 0)
-        kconv = 1;
-      /* a nil/poly/untyped receiver (e.g. an unassigned @object in specs)
-         still reaches Kernel in CRuby; require that NO user class defines the
-         name so a real method can never be shadowed. */
-      else if ((krt == TY_NIL || krt == TY_POLY || krt == TY_UNKNOWN) &&
-               call_target(c, id, -1, name, CT_TOP, NULL) < 0)
-        kconv = 1;
-    }
-  }
+  int kconv = kernel_fn_reaches(c, id, recv, name);
   if (kconv) {
     int args = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    /* `exception: false` asks for nil instead of a raise. The keyword hash is
-       not a positional argument: passed through as one it reached the base
-       slot as a pointer (#3718). */
-    int kconv_noraise = 0;
-    if (ac > 0 && (is_numeric_class_name(name))) {
-      NodeKind lk = nt_kind(nt, av[ac - 1]);
-      if (lk == NK_KeywordHashNode) {
-        int en = 0; const int *el = nt_arr(nt, av[ac - 1], "elements", &en);
-        for (int e = 0; e < en; e++) {
-          int k = nt_ref(nt, el[e], "key"), v = nt_ref(nt, el[e], "value");
-          NodeKind kk = nt_kind(nt, k);
-          const char *kn = (kk == NK_SymbolNode) ? nt_str(nt, k, "value") : NULL;
-          NodeKind vt_k = nt_kind(nt, v);
-          if (kn && sp_streq(kn, "exception") && vt_k == NK_FalseNode)
-            kconv_noraise = 1;
-        }
-        ac--;   /* the rest of this arm counts positionals only */
-      }
-    }
-    if (kconv_noraise && sp_streq(name, "Integer") && (ac == 1 || ac == 2)) {
-      TyKind at0 = comp_ntype(c, av[0]);
-      if (at0 == TY_STRING) {
-        int promo = repr_of(c, id).kind == RK_BOXED;   /* promote mode: a Bignum past sp_int */
-        if (!promo) oint_open(c, id, TY_INT, b);
-        buf_puts(b, promo ? "sp_str_to_i_promote(" : "sp_str_to_i_lenient_base("); emit_expr(c, av[0], b); buf_puts(b, ", ");
-        if (ac == 2) emit_int_expr(c, av[1], b); else buf_puts(b, "0");
-        buf_puts(b, promo ? ", 2)" : ")");
-        if (!promo) oint_close(c, id, b);
-        return 1;
-      }
-      /* with a base only a String converts, so a number is nil here */
-      /* (an Integer that can be nil hands its nil on: Integer(nil, exception: false) is nil) */
-      if (at0 == TY_INT && ac == 1) { oint_open(c, id, TY_INT, b); emit_oint_expr(c, av[0], TY_INT, b); oint_close(c, id, b); return 1; }
-      /* a user object, a boxed value that may hold one, a Float (NaN and
-         Infinity are nil, CRuby's FloatDomainError swallowed), a Rational or
-         a Complex converts through the runtime's Kernel#Integer path, nil for every
-         failure */
-      if (ty_is_object(at0) || at0 == TY_POLY || ((at0 == TY_FLOAT || at0 == TY_RATIONAL || at0 == TY_COMPLEX) && ac == 1)) {
-        /* the runtime answers an sp_oint for an Integer-typed call */
-        int ko = repr_of(c, id).as_ty == TY_INT;
-        if (ko) oint_open(c, id, TY_INT, b);
-        emit_kconv_call(c, id, av, ac, 0, b);
-        if (ko) oint_close(c, id, b);
-        return 1;
-      }
-      oint_open(c, id, TY_INT, b); buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_oint_nil())"); oint_close(c, id, b);
-      return 1;
-    }
-    if (kconv_noraise && sp_streq(name, "Float") && ac == 1) {
-      TyKind at0 = comp_ntype(c, av[0]);
-      /* every arm answers an sp_ofloat: nil for a rejected value */
-      oint_open(c, id, TY_FLOAT, b);
-      if (at0 == TY_STRING) { buf_puts(b, "sp_str_to_f_lenient("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      else if (at0 == TY_INT) { buf_puts(b, "sp_ofloat_of((sp_float)("); emit_expr(c, av[0], b); buf_puts(b, "))"); }
-      else if (at0 == TY_FLOAT) { buf_puts(b, "sp_ofloat_of("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      else if (ty_is_object(at0) || at0 == TY_POLY || at0 == TY_RATIONAL || at0 == TY_COMPLEX) {
-        buf_puts(b, "sp_poly_Float_ex("); emit_boxed(c, av[0], b); buf_puts(b, ", 0)");
-      }
-      else { buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_ofloat_nil())"); }
-      oint_close(c, id, b);
-      return 1;
-    }
-    if (sp_streq(name, "Integer") && ac == 1) {
-      TyKind at = comp_ntype(c, av[0]);
-      /* An empty `{}` / `[]` literal carries no type of its own, so it reached
-         the untyped pass-through and the container pointer was answered as the
-         integer (#3888). It is a container either way. */
-      { NodeKind ek = nt_kind(nt, av[0]);
-        if (at == TY_UNKNOWN && (ek == NK_HashNode || ek == NK_KeywordHashNode || ek == NK_ArrayNode))
-          at = TY_POLY_ARRAY; }
-      /* A nullable Integer or Float whose nil flag is set is nil, and nil
-         does not convert: CRuby's TypeError, where the nil passed through as
-         a number (or, as a Float, raised FloatDomainError on the NaN that
-         held it). */
-      /* Under --int-overflow=promote the call answers a box (a Float past
-         sp_int is a Bignum), and the guard boxes its answer the same way. */
-      Repr result = repr_of(c, id);
-      TyKind rt9 = result.as_ty;
-      if ((at == TY_INT || at == TY_FLOAT) && (rt9 == TY_INT || result.kind == RK_BOXED) &&
-          call_returns_nullable_int(c, av[0])) {
-        char ref[24];
-        buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
-        buf_puts(b, "if (!"); emit_slot_truthy(at, ref, b);
-        buf_puts(b, ") sp_raise_cls(\"TypeError\", \"can't convert nil into Integer\"); ");
-        if (at == TY_INT) buf_printf(b, result.kind == RK_BOXED ? "sp_box_int(%s.v); })" : "%s.v; })", ref);
-        else buf_printf(b, result.kind == RK_BOXED ? "sp_poly_flo_domain_ck(%s.v); sp_box_f_to_int(%s.v); })"
-                                          : "sp_poly_flo_domain_ck(%s.v); sp_float_fit_i(%s.v); })", ref, ref);
-      }
-      /* (a String the share rule holds as a handle reads as its bytes: it
-         fell to the TypeError below, `Integer($&)` held in a local under
-         --int-overflow=promote) */
-      else if ((at == TY_STRING || at == TY_STRBUF) && repr_of(c, id).kind == RK_BOXED) {   /* promote mode: a Bignum past sp_int */
-        buf_puts(b, "sp_str_to_i_promote(");
-        if (at == TY_STRBUF) { buf_puts(b, "SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-        else emit_expr(c, av[0], b);
-        buf_puts(b, ", 0, 1)");
-      }
-      else if (at == TY_STRING || at == TY_STRBUF) {
-        buf_puts(b, "sp_str_to_i_strict(");
-        if (at == TY_STRBUF) { buf_puts(b, "SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-        else emit_expr(c, av[0], b);
-        buf_puts(b, ")");
-      }
-      /* a Float truncates, and NaN or an infinity is CRuby's FloatDomainError
-         rather than the C cast's undefined value */
-      else if (at == TY_FLOAT) {
-        int tf = ++g_tmp;
-        buf_printf(b, "({ sp_float _t%d = ", tf); emit_expr(c, av[0], b);
-        buf_printf(b, repr_of(c, id).kind == RK_BOXED
-                        ? "; sp_poly_flo_domain_ck(_t%d); sp_box_f_to_int(_t%d); })"
-                        : "; sp_poly_flo_domain_ck(_t%d); sp_float_fit_i(_t%d); })", tf, tf);
-      }
-      else if (at == TY_NIL) { buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_raise_cls(\"TypeError\", \"can't convert nil into Integer\"), (sp_int)0)"); }  /* #2514 */
-      else if (at == TY_POLY) { buf_puts(b, "sp_poly_Integer("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      else if (at == TY_INT || at == TY_UNKNOWN) { buf_puts(b, "("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      /* Kernel#Integer converts anything answering #to_int, and a Rational or
-         a Complex with no imaginary part are among them (#3888): the Integer
-         slot's own conversion, which truncates the Rational exactly where the
-         trip through a double lost the low digits of a large one. */
-      else if (at == TY_RATIONAL || at == TY_COMPLEX) emit_int_expr(c, av[0], b);
-      /* a user object converts through its own #to_int, #to_str and #to_i,
-         each answer judged by the runtime as CRuby judges it; a class whose
-         #to_int or #to_i answers a Bignum types the call as one */
-      else if (ty_is_object(at)) {
-        /* the strict form never answers nil: its sp_oint unwrapped */
-        int ko = repr_of(c, id).as_ty == TY_INT;
-        if (ko) buf_puts(b, "sp_oint_arg(");
-        emit_kconv_call(c, id, av, ac, 1, b);
-        if (ko) buf_puts(b, ")");
-      }
-      else {
-        /* an Array, Hash, Range or Symbol has no to_int: CRuby's TypeError,
-           not the value reinterpreted as an integer (#3717); nil, true and
-           false name themselves, as sp_convert_src_name spells them for the
-           boxed path */
-        buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
-        buf_puts(b, "), sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %s into Integer\", sp_convert_src_name(");
-        emit_boxed(c, av[0], b);
-        buf_puts(b, "))), (sp_int)0)");
-      }
-      return 1;
-    }
-    if (sp_streq(name, "Integer") && ac == 2) {
-      TyKind at = comp_ntype(c, av[0]);
-      if (at == TY_STRING) {
-        int promo = repr_of(c, id).kind == RK_BOXED;   /* promote mode: a Bignum past sp_int */
-        buf_puts(b, promo ? "sp_str_to_i_promote(" : "sp_str_to_i_strict_base("); emit_expr(c, av[0], b);
-        /* Integer("5", nil) is CRuby's TypeError, not base 0 */
-        buf_puts(b, ", "); emit_int_expr(c, av[1], b); buf_puts(b, promo ? ", 1)" : ")");
-      }
-      /* only a String converts with a base, and whether a boxed value or a
-         user object is one -- a plain String, a shared handle, an object's
-         #to_str -- the runtime decides, raising CRuby's ArgumentError for
-         anything else (#2515) */
-      else {
-        int ko = repr_of(c, id).as_ty == TY_INT;
-        if (ko) buf_puts(b, "sp_oint_arg(");
-        emit_kconv_call(c, id, av, ac, 1, b);
-        if (ko) buf_puts(b, ")");
-      }
-      return 1;
-    }
-    if (sp_streq(name, "Float") && ac == 1) {
-      TyKind at = comp_ntype(c, av[0]);
-      { NodeKind ek = nt_kind(nt, av[0]);
-        if (at == TY_UNKNOWN && (ek == NK_HashNode || ek == NK_KeywordHashNode || ek == NK_ArrayNode))
-          at = TY_POLY_ARRAY; }
-      /* the Float twin of Integer's nullable arm above */
-      if ((at == TY_INT || at == TY_FLOAT) && call_returns_nullable_int(c, av[0])) {
-        char ref[24];
-        buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
-        buf_puts(b, "if (!"); emit_slot_truthy(at, ref, b);
-        buf_printf(b, ") sp_raise_cls(\"TypeError\", \"can't convert nil into Float\"); (sp_float)%s.v; })", ref);
-      }
-      else if (at == TY_STRING) { buf_puts(b, "sp_str_to_f_strict("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      else if (at == TY_INT) { buf_puts(b, "((sp_float)("); emit_expr(c, av[0], b); buf_puts(b, "))"); }
-      else if (at == TY_NIL) { buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_raise_cls(\"TypeError\", \"can't convert nil into Float\"), 0.0)"); }  /* #2514 */
-      else if (at == TY_POLY) { buf_puts(b, "sp_poly_Float("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      else if (at == TY_FLOAT || at == TY_UNKNOWN) { buf_puts(b, "("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      /* Kernel#Float converts anything answering #to_f, and a Rational or a
-         Complex with no imaginary part are among them (#3888). */
-      else if (at == TY_RATIONAL) {
-        buf_puts(b, "sp_rational_to_f("); emit_expr(c, av[0], b); buf_puts(b, ")");
-      }
-      /* a Complex is Complex#to_f: its real part, or RangeError naming it
-         for an imaginary part that is not an exact zero */
-      else if (at == TY_COMPLEX) {
-        buf_puts(b, "sp_complex_to_f("); emit_expr(c, av[0], b); buf_puts(b, ")");
-      }
-      /* a user object converts through its own #to_f, the answer judged by
-         the runtime as CRuby judges it */
-      else if (ty_is_object(at)) {
-        /* the strict form never answers nil: its sp_ofloat unwrapped */
-        int fo = repr_of(c, id).as_ty == TY_FLOAT;
-        if (fo) buf_puts(b, "sp_ofloat_arg(");
-        buf_puts(b, "sp_poly_Float_ex("); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
-        if (fo) buf_puts(b, ")");
-      }
-      else {
-        /* a Boolean, Symbol, Array or Hash has no #to_f: CRuby's TypeError,
-           not the value reinterpreted as a double (#3888) */
-        buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
-        buf_puts(b, "), sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %s into Float\", sp_convert_src_name(");
-        emit_boxed(c, av[0], b);
-        buf_puts(b, "))), 0.0)");
-      }
-      return 1;
-    }
-    if (sp_streq(name, "Array") && ac == 1) {
-      /* an argument already typed as an array is returned as-is (identity and
-         element type preserved); a statically scalar argument wraps into a typed
-         one-element array (matching the precise inference); everything else
-         routes through the runtime coercion, which yields a poly array. */
-      TyKind at = comp_ntype(c, av[0]);
-      /* one that may be nil (a NULL pointer) answers a new [] of its kind */
-      if (ty_is_array(at) && emit_kconv_nil_empty(c, av[0], b)) {}
-      else if (ty_is_array(at)) emit_expr(c, av[0], b);
-      else if (at == TY_RANGE) {
-        /* Array(range) enumerates it */
-        int tr6 = ++g_tmp;
-        buf_printf(b, "({ sp_Range _t%d = ", tr6); emit_expr(c, av[0], b);
-        buf_printf(b, "; sp_range_to_ia(_t%d); })", tr6);
-      }
-      else if (ty_is_hash(at) && ty_hash_cname(at)) {
-        /* Array(hash) is the pair list */
-        buf_puts(b, "sp_enum_items_from(");
-        emit_boxed(c, av[0], b);
-        buf_puts(b, ")");
-      }
-      else if (at == TY_STRING && repr_of(c, id).as_ty == TY_POLY_ARRAY) {
-        /* The inferred boxed element keeps its shared String handle. */
-        int t = ++g_tmp;
-        buf_printf(b, "({ sp_String *_t%d = ", t); emit_strbuf_handle_of(c, av[0], b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_kernel_array(sp_box_nullable_obj(_t%d, SP_BUILTIN_STRBUF)); })", t, t);
-      }
-      else if (at == TY_INT || at == TY_FLOAT || at == TY_STRING) {
-        const char *ak = array_kind(ty_array_of(at));
-        int t = ++g_tmp;
-        /* a nullable Integer or Float whose nil flag is set is nil, and
-           Array(nil) is empty: the element goes in only when it is one */
-        if (at != TY_STRING && call_returns_nullable_int(c, av[0])) {
-          char ref[24];
-          buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
-          buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); if (", ak, t, ak, t);
-          emit_slot_truthy(at, ref, b);
-          buf_printf(b, ") sp_%sArray_push(_t%d, %s.v); _t%d; })", ak, t, ref, t);
-          return 1;
-        }
-        buf_printf(b, "({ sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", ak, t, ak, t);
-        if (at == TY_STRING) {   /* (a String Array holds the String's handle, of either face) */
-          Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, av[0], &sb);
-          emit_kind_push(c, b, ak, t, sb.p ? sb.p : "NULL"); free(sb.p);
-        }
-        else {
-          emit_elem_entry(b, 0, array_kind_ty(ak), ak, "push", ""); buf_printf(b, "(_t%d, ", t);
-          if (at == TY_INT) emit_int_expr(c, av[0], b); else emit_float_expr(c, av[0], b);
-          buf_puts(b, ")");
-        }
-        buf_printf(b, "; _t%d; })", t);
-      }
-      else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_ary", "to_a", b)) {}
-      /* Kernel#Array asks the object for #to_ary, then #to_a (#3721) */
-      else if (ty_is_object(at) &&
-               (cplan_implied_target(c, id, av[0], ty_object_class(at), "to_ary", CIT_TABLE, NULL) >= 0 ||
-                cplan_implied_target(c, id, av[0], ty_object_class(at), "to_a", CIT_TABLE, NULL) >= 0)) {
-        int acid = ty_object_class(at);
-        const char *anm = cplan_implied_target(c, id, av[0], acid, "to_ary", CIT_TABLE, NULL) >= 0 ? "to_ary" : "to_a";
-        MethodLookup aml = { .def_class = -1 };
-        int ami = cplan_implied_target(c, id, av[0], acid, anm, CIT_TABLE, &aml), adef = aml.def_class;
-        if (expr_is_held_ref(c, av[0])) {
-          buf_printf(b, "%s((sp_%s *)(", mc_method(c, &c->scopes[ami]), c->classes[adef].c_name);
-          emit_expr(c, av[0], b); buf_printf(b, ")%s)", kconv_blk_arg(c, ami));
-        }
-        else {
-          /* rooted, as Kernel#String roots its #to_str receiver */
-          int tao = ++g_tmp;
-          buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", c->classes[adef].c_name, tao, c->classes[adef].c_name);
-          emit_expr(c, av[0], b);
-          buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d%s); })", tao, mc_method(c, &c->scopes[ami]), tao, kconv_blk_arg(c, ami));
-        }
-      }
-      else { buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-      return 1;
-    }
-    if (sp_streq(name, "Hash") && ac == 1) {
-      /* Kernel#Hash: nil or [] -> {}, a Hash is returned as-is, anything else is
-         a TypeError (unlike Array, no per-element wrapping). */
-      Repr ar = repr_of(c, av[0]);
-      TyKind at = ar.as_ty;
-      int empty_arr_lit = 0;
-      if (nt_kind(nt, av[0]) == NK_ArrayNode) {
-        int _en = 0; nt_arr(nt, av[0], "elements", &_en);
-        empty_arr_lit = (_en == 0);
-      }
-      /* `{}` types as no hash variant at all, so the hash test below missed it
-         and an empty Hash literal was rejected as unconvertible (#3746) */
-      if (nt_type(nt, av[0]) &&
-          (nt_is_hash_kind(nt_kind(nt, av[0])))) {
-        int _hn = 0; nt_arr(nt, av[0], "elements", &_hn);
-        if (_hn == 0) empty_arr_lit = 1;
-      }
-      /* a Hash is itself; one that may be nil (a NULL pointer, such as a
-         parameter whose default is nil) answers a new {} of its kind */
-      if (ty_is_hash(at) && emit_kconv_nil_empty(c, av[0], b)) {}
-      else if (ty_is_hash(at)) { emit_expr(c, av[0], b); }
-      /* a Hash subclass instance is itself (kconv_hash_kind types it poly);
-         only a nil answers a new {} */
-      else if (ty_is_object(at) && comp_ary_is_hash(c, ty_object_class(at))) {
-        int th = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, av[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH) : _t%d; })", th, th, th);
-      }
-      else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_hash", NULL, b)) {}
-      /* an object answers through its own #to_hash (#3721) */
-      else if (ty_is_object(at) &&
-               cplan_implied_target(c, id, av[0], ty_object_class(at), "to_hash", CIT_TABLE, NULL) >= 0) {
-        int hci = ty_object_class(at);
-        MethodLookup hml = { .def_class = -1 };
-        int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", CIT_TABLE, &hml), hdef = hml.def_class;
-        if (sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
-        else { buf_puts(b, mc_method(c, &c->scopes[hmi])); buf_puts(b, "("); }
-        buf_printf(b, "(sp_%s *)(", c->classes[hdef].c_name);
-        emit_expr(c, av[0], b); buf_puts(b, "))");
-      }
-      else if (at == TY_NIL || empty_arr_lit) {
-        /* result type is TY_POLY_POLY_HASH: emit the raw hash pointer */
-        buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
-        buf_puts(b, "), sp_PolyPolyHash_new())");
-      }
-      else if (ar.kind == RK_BOXED) { buf_puts(b, "sp_kernel_hash("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      else { buf_puts(b, "((void)sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, "), sp_PolyPolyHash_new())"); }
-      return 1;
-    }
     if ((is_format_alias(name)) && ac == 1 &&
         nt_kind(nt, av[0]) == NK_SplatNode) {
       /* format(*args): the array's head is the format string */

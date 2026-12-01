@@ -191,6 +191,8 @@ typedef enum {
   BOPE_ARRAY_JOIN_STR,    /* Array#* with a String (stage 4) */
   BOPE_ARRAY_PRED_CLASS,  /* Array#any? / all? / none? / one? with a Class (stage 5) */
   BOPE_KERNEL_STRING,     /* Kernel.String with its to_str / to_s protocol */
+  BOPE_KERNEL_CONV,       /* Kernel's conversions Integer, Float, Array and Hash */
+  BOPE_KERNEL_NUMERIC,    /* Kernel#Complex and #Rational (stage 3) */
   BOPE_CONV_USER_OK,      /* a receiverless implicit conversion, arg(boxed x, user_ok): __kw_hash, __blk_conv (user_ok: a program class may answer by method_missing) */
   /* Method and Proc (codegen_call_method.c) */
   BOPE_METHOD_UNBIND,     /* Method#unbind */
@@ -428,6 +430,10 @@ typedef struct BuiltinOp {
 /* A Kernel function that writes $stdout (puts, print, p, pp, putc, printf):
    a program that reassigns $stdout must route it. */
 #define BOPF_STDOUT     8388608u
+/* A Kernel function whose emitter also renders the counts outside the row's (CRuby's): an ArgumentError, a
+   keyword hash counted as an argument, the arm's own reading. A call of a count the row does not fit reaches
+   the emitter of the row that has this flag. */
+#define BOPF_ARM_COUNT  16777216u
 
 /* A row's recv may name a family of kinds rather than one; a caller looks
    the family up with the family's value. Not a TyKind any value has. */
@@ -513,9 +519,13 @@ int bop_row_count(void);
 const BuiltinOp *bop_row(int i);
 const BuiltinOp *bop_find(TyKind rt, const char *name, int argc, int has_block);
 /* Kernel's hand-lowered functions (format, rand, puts, raise, loop, ...) have rows of their own, one per name
-   and arity form, apart from bop_rows until the dispatch default renders them. The first row of `name`
+   and arity form, apart from bop_rows until the dispatch default renders them. The first row that fits `name`
+   with argc arguments (and a block when has_block) and is rendered at `stage` (-1: at any), else the row of
+   the name that has BOPF_ARM_COUNT, which takes the other counts; NULL for none. Emission and inference ask this
+   one lookup, so they cannot disagree about a call's count. The first row of `name`
    (its facts, flags and result, are the name's: every row of a name states the same), or NULL. */
 const BuiltinOp *bop_kernel_fn_named(const char *name);
+const BuiltinOp *bop_kernel_fn(const char *name, int argc, int has_block, int stage);
 /* ...in order, for a check that walks them (builtin_ops_arity_check): row i, NULL past the last */
 const BuiltinOp *bop_kernel_fn_row(int i);
 /* The flags (BOPF_*) of the row of kind rt for `name`, 0 for none */

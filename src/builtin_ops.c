@@ -3349,22 +3349,21 @@ const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc
 int bop_class_row_count(void) { return (int)(sizeof bop_class_rows / sizeof bop_class_rows[0]); }
 const BuiltinClassOp *bop_class_row(int i) { return i >= 0 && i < bop_class_row_count() ? &bop_class_rows[i] : NULL; }
 
-/* Kernel's hand-lowered functions (emit_call_kernel_arms and the arms after it), one row per name and
-   arity form: the arity from the tables above, the block form, the result where it is fixed
-   (BOPF_INFERRED where it depends on the call's arguments), the facts a name list used to hold
+/* Kernel's hand-lowered functions, one row per name and arity form: CRuby's arity (from the tables above;
+   BOPF_ARM_COUNT where the emitter also renders counts outside it), the block form, the result where it is
+   fixed (BOPF_INFERRED where it depends on the call's arguments), the facts a name list used to hold
    (BOPF_DIVERGES, BOPF_STDOUT; a call with no value a program reads has the result TY_VOID: puts, print, warn,
    printf, require, raise, and p and pp, which the late void typing takes, their value forms having arms of
-   their own) and the stage of the emission chain that renders it.
-   No emission reads these rows yet: they are a table of their own, apart from bop_rows, so that no plan
-   answer that reads a row of BOP_KERNEL moves before the dispatch default renders them. String and
-   respond_to_missing? are in bop_rows. */
+   their own), the emitter and the stage of the emission chain that renders it (emit_kernel_fn). The rows are a
+   table of their own, apart from bop_rows, so that no plan answer that reads a row of BOP_KERNEL moves before
+   the dispatch default renders them; they join bop_rows then. String and respond_to_missing? are in bop_rows. */
 static const BuiltinOp bop_kernel_fn_rows[] = {
-  { BOP_KERNEL, "Integer",           1, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
-  { BOP_KERNEL, "Float",             1, 1,           BF_ANY,      TY_FLOAT,      BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
-  { BOP_KERNEL, "Array",             1, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
-  { BOP_KERNEL, "Hash",              1, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
-  { BOP_KERNEL, "Rational",          1, 2,           BF_ANY,      TY_RATIONAL,   BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 3 },
-  { BOP_KERNEL, "Complex",           1, 2,           BF_ANY,      TY_COMPLEX,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 3 },
+  { BOP_KERNEL, "Integer",           1, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_CONV, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED | BOPF_ARM_COUNT, 0 },
+  { BOP_KERNEL, "Float",             1, 1,           BF_ANY,      TY_FLOAT,      BOPE_KERNEL_CONV, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED | BOPF_ARM_COUNT, 0 },
+  { BOP_KERNEL, "Array",             1, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_CONV, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "Hash",              1, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_CONV, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "Rational",          1, 2,           BF_ANY,      TY_RATIONAL,   BOPE_KERNEL_NUMERIC, NULL, 0, 0, BOPF_PRIVATE, 3 },
+  { BOP_KERNEL, "Complex",           1, 2,           BF_ANY,      TY_COMPLEX,    BOPE_KERNEL_NUMERIC, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 3 },
   { BOP_KERNEL, "format",            1, BOP_ARGC_ANY, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "sprintf",           1, BOP_ARGC_ANY, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "rand",              0, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
@@ -3407,6 +3406,16 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
 };
 #define BOP_NKFN ((int)(sizeof bop_kernel_fn_rows / sizeof bop_kernel_fn_rows[0]))
 
+const BuiltinOp *bop_kernel_fn(const char *name, int argc, int has_block, int stage) {
+  const BuiltinOp *arm = NULL;
+  for (int i = 0; name && i < BOP_NKFN; i++) {
+    const BuiltinOp *r = &bop_kernel_fn_rows[i];
+    if (r->name[0] != name[0] || !sp_streq(r->name, name) || (stage >= 0 && r->stage != stage)) continue;
+    if (bop_row_fits(r, argc, has_block)) return r;
+    if (!arm && (r->flags & BOPF_ARM_COUNT)) arm = r;
+  }
+  return arm;
+}
 const BuiltinOp *bop_kernel_fn_named(const char *name) {
   for (int i = 0; name && i < BOP_NKFN; i++)
     if (bop_kernel_fn_rows[i].name[0] == name[0] && sp_streq(bop_kernel_fn_rows[i].name, name)) return &bop_kernel_fn_rows[i];

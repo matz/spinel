@@ -14555,6 +14555,11 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       if (bi && sp_streq(bn, "Symbol")) snprintf(self, sizeof self, "(sp_sym)v.v.i");
       else if (bi && sp_streq(bn, "Time")) snprintf(self, sizeof self, "(sp_Time *)v.v.p");
       else if (bi) snprintf(self, sizeof self, "*(sp_Range *)v.v.p");
+      /* (a method of Object's, Array's or Hash's -- a subclass of the
+         builtin, or any program class, took it from a module included
+         there -- takes self boxed, repr_self_boxed: the value as it is;
+         `(sp_Array *)` named a struct the C has none of) */
+      else if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "v");
       else snprintf(self, sizeof self, "%s(sp_%s *)v.v.p",
                     comp_ty_value_obj(c, ty_object(defc)) ? "*" : "", c->classes[defc].c_name);
       if (pass == 0) buf_puts(b, "  if (v.tag == SP_TAG_SYM) ");

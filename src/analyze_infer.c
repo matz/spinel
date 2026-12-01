@@ -3299,10 +3299,21 @@ TyKind infer_call(Compiler *c, int id) {
         return infer_call_inner(c, id); }
     const char *on = nt_str(c->nt, id, "name");
     TyKind r = TY_UNKNOWN;
+    /* A receiver the site types as one immediate kind (a Symbol behind
+       `is_a?(Symbol)`, as the json package tests before `obj.as_json`) is
+       that one reopening's instance, and the emitter calls its method
+       straight: the arm answers that method alone. Unified over every
+       class's own, the arm read boxed while the call it holds answered
+       nothing, and `cond ? void_call : value` did not build. */
+    int orv1 = nt_ref(c->nt, id, "receiver");
+    TyKind ort1 = orv1 >= 0 ? comp_ntype(c, orv1) : TY_UNKNOWN;
+    int one_kind = !face_active() && view_depth() == 0 &&
+                   (ort1 == TY_SYMBOL || ort1 == TY_STRING || ort1 == TY_INT || ort1 == TY_FLOAT || ort1 == TY_NIL || ort1 == TY_BOOL);
     for (int k = 0; on && k < c->nclasses; k++) {
       /* not Enumerable's own method: the arm never dispatches to it
          (desugar_builtin_enum_calls), its includers' copies answer */
       if (c->classes[k].is_native_class || sp_streq(c->classes[k].name, "Enumerable")) continue;
+      if (one_kind && !(is_builtin_reopen_name(c->classes[k].name) && infer_builtin_self(c, k) == ort1)) continue;
       int mi = call_target(c, id, k, on, CT_OWN, NULL);
       if (mi < 0) continue;
       /* A class whose own return has not settled contributes nothing, as

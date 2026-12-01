@@ -1,0 +1,3 @@
+{"x" => 1}
+raised: pruned: Enumerable#as_json
+raised: pruned: Symbol#as_json

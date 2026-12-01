@@ -1,0 +1,12 @@
+:not_k
+false
+[:not_k, false, :truthy]
+[:not_k, false, :truthy]
+[nil, true, :falsy]
+[true, false, :truthy]
+[false, true, :falsy]
+[false, true, :falsy]
+[false, true, :falsy]
+[true, false, :truthy]
+[true, false, :truthy]
+[false, true, :falsy]

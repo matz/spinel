@@ -140,10 +140,10 @@ static void mtab_note(Compiler *c, MtSite s) {
     m->site = sp_xrealloc(m->site, sizeof *m->site * (size_t)m->cap);
   }
   const char *fname = s.fname, *ftgt = s.ftgt;
-  s.name = strdup(s.name);
-  s.phase = strdup(s.phase);
-  s.fname = fname ? strdup(fname) : NULL;
-  s.ftgt = ftgt ? strdup(ftgt) : NULL;
+  s.name = sp_xstrdup(s.name);
+  s.phase = sp_xstrdup(s.phase);
+  s.fname = fname ? sp_xstrdup(fname) : NULL;
+  s.ftgt = ftgt ? sp_xstrdup(ftgt) : NULL;
   if (!s.name || !s.phase || (fname && !s.fname) || (ftgt && !s.ftgt)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   m->site[m->n] = s;
   m->ix[j] = ++m->n;

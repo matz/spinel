@@ -1961,7 +1961,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int *atmp = NULL, *bxtmp = NULL;
     char (*bxref)[24] = NULL;
     if (bam_rest) {
-      atmp = (int *)calloc(1, sizeof(int));
+      atmp = (int *)sp_xcalloc(1, sizeof(int));
       atmp[0] = emit_bm_flat_args(c, argv, argc, b);
       eargc = 1;
       goto bm_emit_call;
@@ -2000,14 +2000,14 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_puts(b, "; ");
       }
     }
-    atmp = eargc ? (int *)calloc((size_t)eargc, sizeof(int)) : NULL;
+    atmp = eargc ? (int *)sp_xcalloc((size_t)eargc, sizeof(int)) : NULL;
     /* the same argument, kept in its own C type, so the decline path can box
        it without evaluating the expression twice; -1 where there is none */
-    bxtmp = eargc ? (int *)calloc((size_t)eargc, sizeof(int)) : NULL;
+    bxtmp = eargc ? (int *)sp_xcalloc((size_t)eargc, sizeof(int)) : NULL;
     for (int k = 0; k < eargc; k++) bxtmp[k] = -1;
     /* only the unresolved-target lane can fall back to the trampoline */
     int bm_want_boxed = !tm && adapter_argc < 0 && !poly_abi && splat_at2 < 0;
-    bxref = eargc ? (char (*)[24])calloc((size_t)eargc, 24) : NULL;
+    bxref = eargc ? (char (*)[24])sp_xcalloc((size_t)eargc, 24) : NULL;
     /* an Integer or Float argument holding its nil is kept boxed (its temp
        is the sp_RbVal), and only the boxed lane can carry its nil */
     char bxo[16] = {0};
@@ -3647,9 +3647,9 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          the absent publish left a poly-signatured Proc callee reading a stale
          side channel. The Method arm reads the same temps boxed, exactly as
          emit_poly_callable_prearm's PA_MARG does. */
-      int *aptmp = argc ? calloc(argc, sizeof(int)) : NULL;
+      int *aptmp = argc ? sp_xcalloc(argc, sizeof(int)) : NULL;
       /* (each argument's kind as its temp holds it) */
-      TyKind *aptys = argc ? calloc(argc, sizeof(TyKind)) : NULL;
+      TyKind *aptys = argc ? sp_xcalloc(argc, sizeof(TyKind)) : NULL;
       if (aptmp && !aptys) { free(aptmp); aptmp = NULL; }
       Buf pubs; memset(&pubs, 0, sizeof pubs);
       if (aptmp) {
@@ -3920,7 +3920,7 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 /* See codegen_internal.h. */
 int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int no_class_values, Buf *b) {
   int nl = cplan_send_split_owners(c, recv, name, NULL, 0), n = 0;
-  const char **owners = nl ? malloc(sizeof *owners * (size_t)nl) : NULL;
+  const char **owners = nl ? sp_xmalloc(sizeof *owners * (size_t)nl) : NULL;
   if (nl && !owners) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   if (nl) cplan_send_split_owners(c, recv, name, owners, nl);
   /* No class of the program is on the list: a program object is none of

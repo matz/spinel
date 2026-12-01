@@ -1982,7 +1982,7 @@ static void nf_collect(NF *f, NodeKind k, int ***out, int **nout) {
     if (mi < 0 || mi >= c->nscopes) continue;
     if (n[mi] >= cap[mi]) {
       cap[mi] = cap[mi] ? cap[mi] * 2 : 4;
-      v[mi] = realloc(v[mi], sizeof(int) * (size_t)cap[mi]);
+      v[mi] = sp_xrealloc(v[mi], sizeof(int) * (size_t)cap[mi]);
     }
     v[mi][n[mi]++] = id;
   }
@@ -2001,11 +2001,11 @@ void an_nil_facts(Compiler *c) {
   memset(&f, 0, sizeof f);
   f.c = c; f.nt = nt;
   f.par = du_parent_map(nt);
-  f.memo = calloc((size_t)nt->count + 1, 1);
-  f.ememo = calloc((size_t)nt->count + 1, 1);
-  f.def_mi = malloc(sizeof(int) * ((size_t)nt->count + 1));
-  f.yield_nil = calloc((size_t)c->nscopes + 1, sizeof *f.yield_nil);
-  f.byname = malloc(sizeof(int) * ((size_t)c->nscopes + 1));
+  f.memo = sp_xcalloc((size_t)nt->count + 1, 1);
+  f.ememo = sp_xcalloc((size_t)nt->count + 1, 1);
+  f.def_mi = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  f.yield_nil = sp_xcalloc((size_t)c->nscopes + 1, sizeof *f.yield_nil);
+  f.byname = sp_xmalloc(sizeof(int) * ((size_t)c->nscopes + 1));
   for (int k = 1; f.byname && k < c->nscopes; k++)
     if (c->scopes[k].name && !c->scopes[k].is_cmethod && c->scopes[k].class_id >= 0) f.byname[f.nbyname++] = k;
   nf_sort_c = c;
@@ -2013,12 +2013,12 @@ void an_nil_facts(Compiler *c) {
   /* the class tree, downwards */
   int nedges = 0;
   for (int k = 0; k < c->nclasses; k++) nedges += 1 + c->classes[k].nincluded_mods;
-  f.kid_head = malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f.kid_next = malloc(sizeof(int) * ((size_t)nedges + 1));
-  f.kid_to = malloc(sizeof(int) * ((size_t)nedges + 1));
-  f.dfs = malloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  f.seen = calloc((size_t)c->nclasses + 1, sizeof *f.seen);
-  f.mod = calloc((size_t)c->nclasses + 1, 1);
+  f.kid_head = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.kid_next = sp_xmalloc(sizeof(int) * ((size_t)nedges + 1));
+  f.kid_to = sp_xmalloc(sizeof(int) * ((size_t)nedges + 1));
+  f.dfs = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
+  f.seen = sp_xcalloc((size_t)c->nclasses + 1, sizeof *f.seen);
+  f.mod = sp_xcalloc((size_t)c->nclasses + 1, 1);
   if (!f.kid_head || !f.kid_next || !f.kid_to || !f.dfs || !f.seen || !f.mod) {
     fprintf(stderr, "spinel: out of memory\n"); exit(1);
   }
@@ -2036,9 +2036,9 @@ void an_nil_facts(Compiler *c) {
       f.kid_to[e] = k; f.kid_next[e] = f.kid_head[ups[u]]; f.kid_head[ups[u]] = e; e++;
     }
   }
-  f.pl_mi = malloc(sizeof(int) * ((size_t)nt->count + 1));
-  f.pl_owner = calloc((size_t)nt->count + 1, sizeof *f.pl_owner);
-  f.pl_disp = calloc((size_t)nt->count + 1, 1);
+  f.pl_mi = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  f.pl_owner = sp_xcalloc((size_t)nt->count + 1, sizeof *f.pl_owner);
+  f.pl_disp = sp_xcalloc((size_t)nt->count + 1, 1);
   if (!f.par || !f.memo || !f.ememo || !f.def_mi || !f.pl_mi || !f.pl_owner || !f.pl_disp || !f.yield_nil || !f.byname) {
     fprintf(stderr, "spinel: out of memory\n"); exit(1);
   }

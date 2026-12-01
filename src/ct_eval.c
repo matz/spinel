@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ct_eval.h"
+#include "types.h"
 #include "builtin_names.h"
 
 static void *ct_grow(void *p, int *cap, int need, size_t elem) {
@@ -729,7 +730,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     for (int k = 0; k < rn; k++) { CtLocal *o = ct_local(e, pn[k]); if (o) { sv[k] = *o; had[k] = 1; } }
     /* (and self's instance variables, which a macro the block calls may write, where the loop is undone) */
     int niv0 = e->nivar;
-    CtLocal *iv0 = niv0 ? malloc(sizeof *iv0 * (size_t)niv0) : NULL;
+    CtLocal *iv0 = niv0 ? sp_xmalloc(sizeof *iv0 * (size_t)niv0) : NULL;
     if (niv0 && !iv0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     if (niv0) memcpy(iv0, e->ivar, sizeof *iv0 * (size_t)niv0);
     int nfx0 = e->nfx, ok = 1;

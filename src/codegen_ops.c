@@ -13,10 +13,10 @@
    more than once; every $r prints the same text, as the arms the rows
    replace did. */
 static char *op_recv_text(Compiler *c, const BopCtx *x) {
-  if (x->rtext) return strdup(x->rtext);
+  if (x->rtext) return sp_xstrdup(x->rtext);
   Buf r; memset(&r, 0, sizeof r);
   emit_expr(c, x->recv, &r);
-  if (!r.p) return strdup("");
+  if (!r.p) return sp_xstrdup("");
   return r.p;
 }
 
@@ -171,7 +171,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
         int read = rface && x->recv >= 0 && !arg_ran_first(x->recv, 0) &&
                    repr_of(c, x->recv).as_ty == TY_STRING && repr_native_call_handle(c, x->recv);
         if (rface && !read) { Buf fb; memset(&fb, 0, sizeof fb); buf_printf(&fb, "SP_STR_B(%s)", x->rtext); r = fb.p; }
-        else r = strdup(x->rtext);
+        else r = sp_xstrdup(x->rtext);
         buf_puts(b, r);
       }
       else if (!r) {
@@ -204,7 +204,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
         }
         if (outer) buf_printf(&ob, "%.*s", (int)(rl - ul - 2), rt + ul + 1);
         else buf_printf(&ob, "%s(%s)", oint_of(x->rt), rt);
-        o = ob.p ? ob.p : strdup("");
+        o = ob.p ? ob.p : sp_xstrdup("");
         buf_puts(b, o);
       }
       else if (!o) {

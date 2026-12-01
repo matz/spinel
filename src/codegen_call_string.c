@@ -1522,7 +1522,7 @@ int emit_str_append_chain_handle(Compiler *c, int id, Buf *b) {
    operand and its prelude together before concatenating their values. */
 static void emit_string_prepend_ordered(Compiler *c, int recv_tmp, int argc,
                                         const int *argv, Buf *b) {
-  int *temps = malloc(sizeof(int) * argc);
+  int *temps = sp_xmalloc(sizeof(int) * argc);
   buf_printf(b, " SP_GC_ROOT(_t%d);", recv_tmp);
   for (int j = 0; j < argc; j++) {
     Buf arg = {0};

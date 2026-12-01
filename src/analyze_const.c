@@ -390,10 +390,10 @@ void an_const_presence(Compiler *c) {
   const NodeTable *nt = c->nt;
   ConstWalk w = { .c = c, .nt = nt, .clean = 1, .par = comp_parent_map(c) };
   size_t nn = (size_t)(nt->count > 0 ? nt->count : 1), nc = (size_t)(c->nconsts > 0 ? c->nconsts : 1);
-  w.settled = calloc(nn, 1);
-  w.seen = calloc(nc, 1);
-  w.plain = calloc(nc, 1);
-  char *listed_only = calloc(nc, 1);      /* per constant: early only to a `constants` listing */
+  w.settled = sp_xcalloc(nn, 1);
+  w.seen = sp_xcalloc(nc, 1);
+  w.plain = sp_xcalloc(nc, 1);
+  char *listed_only = sp_xcalloc(nc, 1);      /* per constant: early only to a `constants` listing */
   if (!w.settled || !w.seen || !w.plain ||
       !listed_only) {
     fprintf(stderr, "spinel: out of memory\n"); exit(1);

@@ -1,0 +1,6 @@
+[:self, ["top_f 1.5", "top_i 42", "top_a 9", "top_h ", "top_fmt hi"]]
+[:bare, ["top_f 1.5", "top_i 42", "top_a 9", "top_h ", "top_fmt hi"]]
+[:send, "top_f 1.5"]
+[:ext, :priv]
+[:own, "own_f 2.5"]
+[:blank, :nometh]

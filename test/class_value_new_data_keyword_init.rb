@@ -57,6 +57,14 @@ H = Data.define(:payload) do
     super(payload: kw[:payload])
   end
 end
+# an ordinary class: a `[]` supplies no keyword of its initialize
+class C
+  def initialize(x: nil)
+    @seen = 0
+    @seen = x
+  end
+  def seen = @seen
+end
 # a Struct's initialize takes them as positionals, as before
 S = Struct.new(:a) do
   def initialize(a) = super(a + 1)
@@ -121,3 +129,11 @@ p l.new(a), a
 h = {}
 hk = [H, 0][ARGV.size]
 p hk.new(h), h
+
+# a boxed argument, for a keyword that holds values of more than one class
+bv = [2, "s"][ARGV.size]
+vk = [V, 0][ARGV.size]
+p vk[bv], vk.new(bv)
+# a `[]` with a splat beside an ordinary class's nil default
+idx = [1]
+p a[*idx], C.new.seen, C.new(x: 3).seen

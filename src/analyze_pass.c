@@ -12142,8 +12142,15 @@ static int param_is_keyword(Compiler *c, Scope *sc, int pi) {
     if (nt_ref(nt, kws[i], "value") == sc->pdefault[pi]) return 1;
   return 0;
 }
-/* Does call `id`, named `nm`, supply parameter `pi` of `sc`? */
-static int psa_call_supplies(Compiler *c, Scope *sc, int pi, int is_init, int is_kw, int id, const char *nm) {
+/* Is `sc` an initialize whose keywords a Data's `new` and `[]` fund from
+   their positionals (data_new_kw_class)? Only such a keyword is supplied
+   by a positional, and only for it is a `[]` a call that may supply. */
+static int psa_data_keyword(Compiler *c, Scope *sc, int is_init, int is_kw) {
+  return is_init && is_kw && data_new_kw_class(c, sc->class_id, (int)(sc - c->scopes), 1) >= 0;
+}
+/* Does call `id`, named `nm`, supply parameter `pi` of `sc`? data_kw:
+   psa_data_keyword's answer for the parameter. */
+static int psa_call_supplies(Compiler *c, Scope *sc, int pi, int is_init, int is_kw, int data_kw, int id, const char *nm) {
   const NodeTable *nt = c->nt;
   /* a dynamic reference can call it any way -- unless the name is a user
      method of the program's own (an LSP's `send(obj)`), which is a call
@@ -12165,7 +12172,7 @@ static int psa_call_supplies(Compiler *c, Scope *sc, int pi, int is_init, int is
     }
   }
   /* (a Data's `[]` hands a keyword of its initialize a positional, as its `new` does) */
-  int aref = is_init && is_kw && is_aref_name(nm);
+  int aref = data_kw && is_aref_name(nm);
   if (!sp_streq(nm, sc->name) && !(is_init && sp_streq(nm, "new")) && !aref) return 0;
   /* `K.new(...)` reaches this initialize only from K or a class under it;
      a `new` on a constant naming another class is that class's. A `new`
@@ -12204,7 +12211,7 @@ static int psa_call_supplies(Compiler *c, Scope *sc, int pi, int is_init, int is
   /* a positional one takes what the call's layout funds it from, a
      braceless hash no keyword parameter claims among them (#4436); a
      keyword of a Data's initialize, the positional the layout hands it */
-  {
+  if (!is_kw || data_kw) {
     ArgLayout L;
     call_layout(c, sc, av, n, &L);
     int supplied = is_kw ? L.from[pi] == ARG_NODE : L.from[pi] != ARG_DEFAULT;
@@ -12220,11 +12227,12 @@ static int param_supplied_anywhere(Compiler *c, Scope *sc, int pi) {
   int is_kw = param_is_keyword(c, sc, pi);
   /* Not every call of the program: only one of these names can supply it,
    and each ask walked them all, once per parameter per memo rebuild. */
-  const char *names[] = { sc->name, is_init ? "new" : NULL, is_init && is_kw ? "[]" : NULL, "send", "__send__", "public_send", "method", "instance_method", "define_method" };
+  int data_kw = psa_data_keyword(c, sc, is_init, is_kw);
+  const char *names[] = { sc->name, is_init ? "new" : NULL, data_kw ? "[]" : NULL, "send", "__send__", "public_send", "method", "instance_method", "define_method" };
   for (int k = 0; k < (int)(sizeof names / sizeof *names); k++) {
   if (!names[k]) continue;
   for (int id = an_calls_named_first(c, names[k]); id >= 0; id = an_calls_named_next(id))
-    if (psa_call_supplies(c, sc, pi, is_init, is_kw, id, names[k])) return 1;
+    if (psa_call_supplies(c, sc, pi, is_init, is_kw, data_kw, id, names[k])) return 1;
   }
   NT_FOREACH_KIND(nt, NK_SuperNode, id) { (void)id; return 1; }
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) { (void)id; return 1; }
@@ -12297,7 +12305,8 @@ static int nil_param_never_supplied(Compiler *c, int s, int i) {
       sp_streq(sc->name, "respond_to_missing?") || sp_streq(sc->name, "===")) return 0;
   int is_init = sp_streq(sc->name, "initialize");
   int is_kw = param_is_keyword(c, sc, i);
-  const char *names[] = { sc->name, is_init ? "new" : NULL, is_init && is_kw ? "[]" : NULL, "send", "__send__", "public_send", "method", "instance_method", "define_method" };
+  int data_kw = psa_data_keyword(c, sc, is_init, is_kw);
+  const char *names[] = { sc->name, is_init ? "new" : NULL, data_kw ? "[]" : NULL, "send", "__send__", "public_send", "method", "instance_method", "define_method" };
   for (int k = 0; k < (int)(sizeof names / sizeof *names); k++) {
     if (!names[k]) continue;
     for (int id = an_calls_named_first(c, names[k]); id >= 0; id = an_calls_named_next(id)) {
@@ -12311,7 +12320,7 @@ static int nil_param_never_supplied(Compiler *c, int s, int i) {
         if (is_init && sp_streq(lit, "new") && nil_param_reaches(c, nil_param_recv_class(c, id), sc->class_id)) return 0;
         continue;
       }
-      if (psa_call_supplies(c, sc, i, is_init, is_kw, id, names[k])) return 0;
+      if (psa_call_supplies(c, sc, i, is_init, is_kw, data_kw, id, names[k])) return 0;
     }
   }
   if (an_aliases_name(c, sc->name, is_init ? "new" : NULL)) return 0;

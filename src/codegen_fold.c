@@ -11860,7 +11860,12 @@ static int splat_spreads_in_place(Compiler *c, int splat) {
 /* The Data class whose members name a call's positionals, and nothing
    else, as keywords of initialize m (data_new_kw_class), where inference
    asks: a Data's `new` and `[]` hand them on so, and no positional
-   parameter of m could take them. NULL for any other call. */
+   parameter of m could take them. The call is not given, so any other
+   positional call into such an initialize is paired the same: a `super(1)`
+   or a direct `initialize(1)`, for which CRuby raises ArgumentError, and
+   a `new` on a receiver that folds to one class, which is Data's `new`
+   too. Only the keywords' inferred types follow. NULL for any other
+   method or arguments. */
 static const ClassInfo *layout_data_members(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh) {
   if (!layout_untyped || !argv || kwh >= 0 || !m->name || m->is_cmethod || m->class_id < 0 ||
       !is_initialize_name(m->name)) return NULL;

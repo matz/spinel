@@ -31100,7 +31100,6 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
    value proceeds unchanged through normal dispatch. */
 static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   if (!program_has_blank_slate(c) || g_arm.blank_slate_id == id || g_arm.builtin_arm) return 0;
-  if (g_n_argov >= MAX_ARG_OVERRIDE) return 0;
   if (id != g_brk_skip_id && call_breaks(c, id)) return 0;
   if (sn_guard_pending(c, id)) return 0;
   const NodeTable *nt = c->nt;
@@ -31114,39 +31113,36 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   for (int u = 0; respond_universal_all[u]; u++)
     if (sp_streq(respond_universal_all[u], name)) { is_obj_m = 1; break; }
   if (!is_obj_m) return 0;
-  int any_miss = 0, mm_cls[32], nmm = 0;
+  int any_miss = 0, *mm_cls = NULL, nmm = 0, cmm = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k]) ||
         cplan_class_kernel(c, k) != KERN_LACKS) continue;
     if (call_target(c, id, k, name, 0, NULL) >= 0 || call_attr_target(c, -1, k, name, CT_ATTR, NULL)) continue;
     if (cplan_has_method_missing(c, id, k, 0)) {
-      if (nmm >= 32) return 0;
+      if (nmm == cmm) {
+        cmm = cmm ? cmm * 2 : 8;
+        mm_cls = sp_xrealloc(mm_cls, sizeof(int) * (size_t)cmm);
+      }
       mm_cls[nmm++] = k;
       continue;
     }
     any_miss = 1;
   }
-  if (!any_miss) return 0;
-  int sv_argov = g_n_argov;
+  if (!any_miss) { free(mm_cls); return 0; }
   int sv_bs = g_arm.blank_slate_id;
   g_arm.blank_slate_id = id;
-  Buf gpre = {0}, inner_pre = {0}, inner_val = {0};
+  Buf gpre = {0}, raise_ops = {0}, inner_pre = {0}, inner_val = {0};
   int tr = ++g_tmp;
   int vr = -1;
   {
     CgPre sv_pre = cg_pre_enter(&gpre, 0);
     tr = hold_operand(c, recv, TY_POLY, 1, tr, 1, " ", &gpre);
     vr = view_bind_temp(recv, tr);
-    int argc = 0;
-    const int *argv = call_args(nt, id, &argc);
-    if (argc > 0 && !nt_argv_has_splat(nt, argv, argc) && nt_argv_kwh(nt, argv, argc) < 0) {
-      int has_fx = 0;
-      for (int a = 0; a < argc; a++) {
-        if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) { has_fx = 0; break; }
-        if (subtree_has_side_effect(c, argv[a])) has_fx = 1;
-      }
-      if (has_fx) emit_args_in_source_order(c, argv, argc, &gpre);
-    }
+    cg_pre_leave(sv_pre);
+  }
+  {
+    CgPre sv_pre = cg_pre_enter(&raise_ops, 0);
+    emit_raise_operands(c, id, 0, 0, &raise_ops);
     cg_pre_leave(sv_pre);
   }
   {
@@ -31155,17 +31151,17 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
     cg_pre_leave(sv_pre);
   }
   if (vr >= 0) view_unbind(vr);
-  g_n_argov = sv_argov;
   g_arm.blank_slate_id = sv_bs;
   buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0 && sp_blank_slate_rt(_t%d.cls_id, \"",
              gpre.p ? gpre.p : "", tr, tr, tr);
   emit_c_escaped(b, name);
   buf_puts(b, "\")");
   for (int m = 0; m < nmm; m++) buf_printf(b, " && _t%d.cls_id != %d", tr, mm_cls[m]);
-  buf_puts(b, ") sp_raise_nomethod(sp_nomethod_msg(\"");
+  buf_printf(b, ") { %ssp_raise_nomethod(sp_nomethod_msg(\"", raise_ops.p ? raise_ops.p : "");
   emit_c_escaped(b, name);
-  buf_printf(b, "\", _t%d)); %s%s; })", tr, inner_pre.p ? inner_pre.p : "", inner_val.p ? inner_val.p : "");
-  free(gpre.p); free(inner_pre.p); free(inner_val.p);
+  buf_printf(b, "\", _t%d)); } %s%s; })", tr, inner_pre.p ? inner_pre.p : "", inner_val.p ? inner_val.p : "");
+  free(mm_cls);
+  free(gpre.p); free(raise_ops.p); free(inner_pre.p); free(inner_val.p);
   return 1;
 }
 

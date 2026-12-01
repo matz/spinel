@@ -31114,7 +31114,7 @@ int mm_answers(Compiler *c, int id, int k, const char *nm) {
      another receiver: method_missing does) */
   if (vis != SP_VIS_PUBLIC) return 0;
   if (!cplan_self_reaches_object(c, k)) {
-    if (cplan_class_kernel(c, k) == KERN_HAS) return mm_object_answers(c, id, nm, 0);
+    if (cplan_class_kernel(c, k) != KERN_LACKS) return mm_object_answers(c, id, nm, 0);
     return basicobject_own_method(nm);
   }
   return mm_object_answers(c, id, nm, 1);

@@ -111,6 +111,22 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   SP_GC_ROOT_RBVAL(y);
   if (argc == 1 && FX_IS("[]")) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
   if (argc == 2 && (FX_IS("[]=") || FX_IS("store"))) {
+    /* A Hash of the runtime whose keys are Strings or Symbols (the tree
+       of JSON.parse, which the Ruby side of the json package writes back
+       into) takes a key of its kind in place. A key of another kind
+       would change the kind of the Hash, which stays a gap. */
+    if (r.cls_id == SP_BUILTIN_STR_POLY_HASH && fx_is_string(argv[0])) {
+      if (sp_gc_is_frozen(r.v.p)) sp_raise_frozen_hash_at(r.v.p, r.cls_id);
+      sp_StrPolyHash_set((sp_StrPolyHash *)r.v.p, sp_str_dup(sp_String_cstr((sp_String *)argv[0].v.p)), argv[1]);
+      *out = argv[1];
+      return 1;
+    }
+    if (r.cls_id == SP_BUILTIN_SYM_POLY_HASH && argv[0].tag == SP_TAG_SYM) {
+      if (sp_gc_is_frozen(r.v.p)) sp_raise_frozen_hash_at(r.v.p, r.cls_id);
+      sp_SymPolyHash_set((sp_SymPolyHash *)r.v.p, (sp_sym)argv[0].v.i, argv[1]);
+      *out = argv[1];
+      return 1;
+    }
     sp_PolyPolyHash_set(fx_hash_mut(r, name), argv[0], argv[1]);
     *out = argv[1];
     return 1;

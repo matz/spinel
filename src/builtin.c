@@ -37,6 +37,7 @@ static int fx_kind_of(sp_RbVal v, const char **family, const char **variant) {
     case SP_BUILTIN_RANGE: fam = var = "range"; kind = FX_TY_RANGE; break;
     case SP_BUILTIN_FLOAT_RANGE: fam = var = "float_range"; kind = FX_TY_FLOAT_RANGE; break;
     case SP_BUILTIN_STR_RANGE: fam = var = "str_range"; kind = FX_TY_STR_RANGE; break;
+    case SP_BUILTIN_OBJ_RANGE: fam = var = "obj_range"; break;
     case SP_BUILTIN_EXCEPTION: fam = var = "exception"; break;
     case SP_BUILTIN_REGEX: fam = var = "regex"; kind = FX_TY_REGEX; break;
     case SP_BUILTIN_MATCHDATA: fam = var = "matchdata"; kind = FX_TY_MATCHDATA; break;
@@ -1371,7 +1372,84 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
 /* fx_builtin_call_1, with the shadow trace: a call with no block that a
    hand-written method answered, while a row of the generated table fits
    it. (A wrapper drops the block, so a call with one is no shadow.) */
+/* An end of a Range that a String or an Array takes as an index: nil, an
+   Integer, or the Integer that to_int of the value answers, as CRuby
+   converts it (TypeError for a value with no to_int). */
+static sp_RbVal fx_index_end(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_INT) return v;
+  if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("to_int")), sp_box_bool(1))))
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", fx_class_of(v)->name));
+  sp_RbVal n = fx_send(v, "to_int", 0, NULL);
+  if (n.tag != SP_TAG_INT)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer (%s#to_int gives %s)", fx_class_of(v)->name,
+                                         fx_class_of(v)->name, fx_class_of(n)->name));
+  return n;
+}
+
+/* Whether the method of a String or of an Array takes a Range of indexes. */
+static int fx_takes_index_range(sp_RbVal recv, const char *name) {
+  if (!fx_is_string(recv) && !fx_is_array(recv)) return 0;
+  return !strcmp(name, "[]") || !strcmp(name, "slice") || !strcmp(name, "byteslice") || !strcmp(name, "[]=") ||
+         !strcmp(name, "slice!");
+}
+
+static int fx_builtin_call_0(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out);
+static int fx_is_orange(sp_RbVal r);   /* iter.c */
+
+/* A Range of objects as an index of a String or of an Array (`s[a..b]`,
+   byteslice): the ends convert by to_int first, in the order of the ends,
+   and the method takes the Range of Integers, as CRuby reads the ends
+   before the receiver. */
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                           sp_RbVal *out) {
+  int ranged = 0;
+  /* byteslice takes an offset or a length of the program by to_int too */
+  int offsets = fx_is_string(recv) && !strcmp(name, "byteslice");
+  if (argc > 0 && fx_takes_index_range(recv, name))
+    for (int i = 0; i < argc; i++) ranged |= fx_is_orange(argv[i]) || (offsets && fx_is_fx_object(argv[i]));
+  if (!ranged) return fx_builtin_call_0(recv, name, argc, argv, blk, out);
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(recv);
+  /* A String with one Range (`s[a..b]`, byteslice(a..b)): CRuby reads the
+     length of the receiver before the ends convert (rb_range_beg_len), so
+     an end whose to_int changes the receiver does not move the slice. The
+     ends convert here against that length, and the method takes the
+     offset and the count. */
+  if (argc == 1 && fx_is_string(recv) && fx_is_orange(argv[0]) && strcmp(name, "[]=") && strcmp(name, "slice!")) {
+    sp_RbVal rng = argv[0];
+    SP_GC_ROOT_RBVAL(rng);
+    sp_RbVal lenv = fx_send(recv, !strcmp(name, "byteslice") ? "bytesize" : "length", 0, NULL);
+    sp_int len = lenv.v.i;
+    sp_RbVal lo = fx_index_end(((const sp_ObjRange *)rng.v.p)->first);
+    sp_RbVal hi = fx_index_end(((const sp_ObjRange *)rng.v.p)->last);
+    sp_int beg = lo.tag == SP_TAG_NIL ? 0 : lo.v.i, end = hi.tag == SP_TAG_NIL ? -1 : hi.v.i;
+    int excl = hi.tag != SP_TAG_NIL && ((const sp_ObjRange *)rng.v.p)->excl != 0;
+    if (beg < 0) beg += len;
+    if (beg < 0 || beg > len) { *out = sp_box_nil(); return 1; }
+    if (end < 0) end += len;
+    if (!excl) end++;
+    if (end > len) end = len;
+    sp_RbVal two[2] = { sp_box_int(beg), sp_box_int(end > beg ? end - beg : 0) };
+    return fx_builtin_call_0(recv, name, 2, two, blk, out);
+  }
+  sp_RbVal args[argc];
+  for (int i = 0; i < argc; i++) {
+    args[i] = argv[i];
+    SP_GC_ROOT_RBVAL(args[i]);
+  }
+  for (int i = 0; i < argc; i++) {
+    if (offsets && fx_is_fx_object(args[i])) { args[i] = fx_index_end(args[i]); continue; }
+    if (!fx_is_orange(args[i])) continue;
+    sp_RbVal lo = fx_index_end(((const sp_ObjRange *)args[i].v.p)->first);
+    SP_GC_ROOT_RBVAL(lo);
+    sp_RbVal hi = fx_index_end(((const sp_ObjRange *)args[i].v.p)->last);
+    args[i] = fx_range_make(lo, hi, ((const sp_ObjRange *)args[i].v.p)->excl != 0, 0, NULL);
+  }
+  return fx_builtin_call_0(recv, name, argc, args, blk, out);
+}
+
+static int fx_builtin_call_0(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out) {
   FxFrameStack *s = fx_bop_fs();
   if (!s) return fx_builtin_call_1(recv, name, argc, argv, blk, out);
@@ -1854,7 +1932,14 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
       SP_GC_ROOT_RBVAL(so);
       for (int i = 0; i < argc; i++) fx_p_to(so, argv[i]);
     } else {
-      for (int i = 0; i < argc; i++) sp_puts_str_line(sp_poly_inspect(argv[i]));
+      /* the write of a line can wait (a full pipe), so it runs with no
+         walker lock; the text is rooted, as a lock on its way back can
+         collect */
+      for (int i = 0; i < argc; i++) {
+        const char *s = sp_poly_inspect(argv[i]);
+        SP_GC_ROOT_STR(s);
+        FX_UNLOCKED(sp_puts_str_line(s));
+      }
     }
     if (argc == 0) *out = sp_box_nil();
     else if (argc == 1) *out = argv[0];

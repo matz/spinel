@@ -337,12 +337,16 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
 
 /* File.open(path[, mode[, perm]]) and File.new: mode is a String, an
    Integer of flags or nil, and the keywords mode: and perm: can give
-   them. The keywords of the encoding are taken and do nothing: the runtime
-   has one encoding. Answers NULL for a keyword that this does not take. */
+   them. The keywords of the encoding go to the handle as set_encoding
+   takes them (fx_io_encoding_kw): the runtime converts nothing, and
+   external_encoding answers the choice. Answers NULL for a keyword that
+   this does not take. */
+static void fx_io_encoding_kw(sp_File *f, sp_RbVal kw);
 static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
   static const char *const keys[] = { "mode", "perm", "encoding", "external_encoding", "internal_encoding",
                                        "binmode", "textmode", NULL };
   sp_RbVal kw = sp_box_nil();
+  SP_GC_ROOT_RBVAL(kw);
   if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
     kw = argv[--argc];
     if (!fx_kwargs_only(kw, keys)) return NULL;
@@ -359,6 +363,7 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
   sp_oint p = sp_poly_arg_perm(perm);
   sp_File *f;
   FX_UNLOCKED_ROOT(f = sp_File_open_val(path, mode, p), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
+  if (f && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
   return f;
 }
 

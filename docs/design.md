@@ -1185,12 +1185,7 @@ stops the next one (`lib/fluxpinel/xpin/check.rb`). It makes no binary.
 
 The interpreter of a binary calls a method of a native class through the
 table of `--ext-class` (section 3.6). The table does not serve each
-method:
-
-- A method with an optional keyword parameter has no row.
-- A method whose keyword parameters are all required has a row, and the
-  row takes the keywords as one positional Hash.
-- A private method has no row.
+method: a private method has no row.
 
 A binary of `xpin build` fills these in. Its interpreter defines each
 such method from the source, and runs it on the native object.
@@ -1216,9 +1211,6 @@ such method from the source, and runs it on the native object.
   to the C type of the field. A write on a native object raises
   `NotImplementedError`. A filled method that writes one is in the list
   with a note.
-- **`initialize` with a keyword parameter.** `new` of the class has no
-  row that works, so the interpreter cannot make an object of the class.
-  Native code makes one as before. The list has a line for the class.
 - **Two copies of a private method.** Native code calls the native
   copy. A filled method calls the copy of the interpreter. The source is
   the same.
@@ -1548,6 +1540,10 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   (`fx_extm_invoke`). The thunk of the row converts the receiver and the
   arguments. It raises `ArgumentError` for a count that no row takes, and
   `TypeError` for a value of a wrong kind.
+- **Keywords.** A call with keywords goes to `sp_ext_send_kw`, which
+  takes the keywords as one Hash. The kernel binds them, and raises
+  `ArgumentError` for a missing or an unknown keyword. The Makefile sets
+  `FX_EXT_KW` when the spinel of the pin has that function.
 - **`new`.** `new` of a class of the kernel is a singleton method of the
   table, so a script makes an object of the kernel. `Method#arity` of it
   is -1, as `Class#new` has in CRuby. A class with no row of `new`
@@ -1605,9 +1601,8 @@ same program runs there for the answer of a test.
 
 ### 3.6.6 Limits of the exports
 
-- A method with a keyword parameter has no row in the table, so a script
-  does not call it by name. A binary of `xpin build` fills such a method
-  in from its source (section 3.3.19).
+- A private method has no row in the table. A binary of `xpin build`
+  fills such a method in from its source (section 3.3.19).
 - `--ext-class all` makes each public method a root of the program.
   spinel can then refuse a program that it compiles with no flag. Name
   the classes in that case (`KERNEL_EXT_CLASS`, see section 5.4.5).
@@ -2016,8 +2011,7 @@ such as `each` and `map` of a `Relation`. A `break` in the block ends the
 call. `new` of a model makes a record, as the table of `--ext-class` has
 the rows of `new`.
 
-The table of `--ext-class` does not hold a method with a keyword
-parameter. `select` and `find` of a `Relation` are the query methods of
+`select` and `find` of a `Relation` are the query methods of
 Roundhouse, which take no block. Use `to_a` first:
 `Article.all.to_a.select { |a| a.id > 1 }`.
 
@@ -2074,6 +2068,12 @@ empty. Campfire has `require` calls in class bodies, and files that
 require each other. The load graph of spinel places such files since
 spinel 4cc507c2b (matz/spinel#12524); with an older spinel the start
 raises `NameError`.
+
+The spinel of `SPINEL_COMMIT` does not compile the kernel of Campfire.
+A scope method of the Spinel output takes a relation with a default,
+`def self.member(__rel = ActiveRecord::Relation.new(self))`. spinel
+finds no class for `__rel` in the whole application, and refuses each
+`__rel.spawn`. `make campfire` fails until spinel finds the class.
 
 Run the server with the console:
 
@@ -2368,9 +2368,7 @@ Each step needs a change of spinel.
    code gives the locals of its method: the name, the type and the address
    of each one. A Binding of the walker takes such a frame, reads the
    locals and writes them back.
-3. **A method with a keyword parameter.** The table of `--ext-class` has
-   no row for it (section 3.6.6), so a script does not call it by name.
-4. **Dynamic dispatch (section 5.3).** AOT code hands a call that it
+3. **Dynamic dispatch (section 5.3).** AOT code hands a call that it
    cannot resolve to Fluxpinel.
 
 A script does not replace a method that AOT code calls directly (section

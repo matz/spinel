@@ -632,18 +632,8 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   }
   /* accept, addr and the other methods of a socket (socket.c) */
   if (io->is_sock && fx_sock_core(io, name, argc, argv, out)) return 1;
-  /* external_encoding: what set_encoding chose (ext_enc), else BINARY after
-     binmode, else the default external encoding for a handle that only
-     reads, and nil for one that can write, as CRuby answers. The runtime
-     converts nothing, so internal_encoding is nil. */
-  if (argc == 0 && FX_IS("external_encoding")) {
-    const char *m = io->mode ? io->mode : "r";
-    int writable = strchr(m, 'w') || strchr(m, 'a') || strchr(m, '+');
-    if (io->ext_enc == 2 || (!io->ext_enc && sp_File_binmode_p(io))) *out = sp_box_encoding(sp_encoding_binary());
-    else if (io->ext_enc == 1 || !writable) *out = sp_box_encoding(sp_encoding_utf8());
-    else *out = sp_box_nil();
-    return 1;
-  }
+  /* external_encoding is the row of the runtime (the generated wrapper).
+     The runtime converts nothing, so internal_encoding is nil. */
   if (argc == 0 && FX_IS("internal_encoding")) { *out = sp_box_nil(); return 1; }
   /* reopen(path[, mode]): the row of the table takes an IO only, so a
      path goes to the runtime's sp_File_reopen; with no mode the handle

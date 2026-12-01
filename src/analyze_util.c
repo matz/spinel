@@ -470,7 +470,7 @@ int class_lacks_own_const(Compiler *c, int k, const char *nm) {
     /* (an autoload the parser could not turn into a require stays a call) */
     if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "eval") || sp_streq(cn, "autoload") ||
                sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval") ||
-               sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")))
+               is_send_family(cn)))
       return 0;
   }
   return 1;
@@ -1822,7 +1822,7 @@ int empty_container_copy_recv(Compiler *c, int node, int *frozen_out) {
   const char *nm = nt_str(nt, u, "name");
   int args = nt_ref(nt, u, "arguments"), an = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);
-  if (an != 0 || !nm || (!sp_streq(nm, "freeze") && !sp_streq(nm, "dup") && !sp_streq(nm, "clone"))) return -1;
+  if (an != 0 || !nm || (!sp_streq(nm, "freeze") && !is_object_copy(nm))) return -1;
   CallPlan cp = cplan_user(c, u);
   if (cp.mi >= 0 || cp.dispatch != CP_NONE) return -1;
   int r = nt_paren_single(nt, recv);
@@ -6579,7 +6579,7 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
   if (k == NK_InterpolatedSymbolNode || k == NK_InterpolatedStringNode) return 1;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
-    if (cn && (sp_streq(cn, "to_sym") || sp_streq(cn, "intern"))) return 1;
+    if (cn && (is_symbol_conversion(cn))) return 1;
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name(nt, _ch, depth + 1)) return 1; }
   return 0;

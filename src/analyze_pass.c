@@ -1068,7 +1068,7 @@ static int map_literal_elem_types(Compiler *c, int value, TyKind *out, int max) 
   NodeKind vk = nt_kind(nt, value);
   if (vk != NK_CallNode) return 0;
   const char *mn = nt_str(nt, value, "name");
-  if (!mn || (!sp_streq(mn, "map") && !sp_streq(mn, "collect"))) return 0;
+  if (!mn || (!is_map_alias(mn))) return 0;
   int recv = nt_ref(nt, value, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_ArrayNode) return 0;
   int en = 0;
@@ -8107,7 +8107,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
     /* a copy is built as the container it copies: the two widen together;
        a frozen one is the container itself (`@h = {}.freeze`) */
     if (r >= 0 && an == 0 && nt_ref(nt, n, "block") < 0 &&
-        (sp_streq(nm, "dup") || sp_streq(nm, "clone") || sp_streq(nm, "freeze"))) {
+        (is_object_copy(nm) || sp_streq(nm, "freeze"))) {
       container_literals(c, r, out, depth + 1);
       return;
     }
@@ -12108,7 +12108,7 @@ static int psa_call_supplies(Compiler *c, Scope *sc, int pi, int is_init, int is
   /* a dynamic reference can call it any way -- unless the name is a user
      method of the program's own (an LSP's `send(obj)`), which is a call
      like any other, or the reference names a literal other method */
-  if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
+  if (is_send_family(nm) ||
       sp_streq(nm, "method") || sp_streq(nm, "instance_method") || sp_streq(nm, "define_method")) {
     if (an_user_defines_method(c, nm)) { if (!sp_streq(nm, sc->name)) return 0; }
     else {
@@ -12376,7 +12376,7 @@ static int fresh_container_value_rec(Compiler *c, int node, int want_hash, int *
     TyKind rt = infer_type(c, recv);
     if ((want_hash ? ty_is_hash(rt) : ty_is_array(rt)) &&
         nt_ref(nt, node, "arguments") < 0 && cplan_user_fresh(c, node).mi < 0) {
-      if (want_hash && (sp_streq(nm, "dup") || sp_streq(nm, "clone"))) return 1;
+      if (want_hash && (is_object_copy(nm))) return 1;
       if (sp_streq(nm, "freeze") || sp_streq(nm, "itself"))
         return fresh_container_value_rec(c, recv, want_hash, stack, depth + 1);
     }
@@ -20686,7 +20686,7 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
                       (sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") ||
                        sp_streq(name, "filter_map") || sp_streq(name, "partition") ||
                        sp_streq(name, "each") || sp_streq(name, "each_pair") ||
-                       sp_streq(name, "map") || sp_streq(name, "collect") ||
+                       is_map_alias(name) ||
                        sp_streq(name, "find") ||
                        sp_streq(name, "detect") || sp_streq(name, "sort_by") ||
                        sp_streq(name, "group_by") || sp_streq(name, "sum") ||
@@ -21205,7 +21205,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
       nt_kind(nt, recv) == NK_CallNode &&
       nt_ref(nt, recv, "block") < 0) {
     const char *inner = nt_str(nt, recv, "name");
-    if (inner && (sp_streq(inner, "map") || sp_streq(inner, "collect") ||
+    if (inner && (is_map_alias(inner) ||
                   sp_streq(inner, "each") || sp_streq(inner, "select") ||
                   sp_streq(inner, "filter") || sp_streq(inner, "reject") ||
                   sp_streq(inner, "map!") || sp_streq(inner, "collect!"))) {
@@ -23071,7 +23071,7 @@ static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, in
     if (is_init) {
       int r = nt_ref(nt, cn, "receiver");
       if (!sp_streq(n2, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) {
-        if (sp_streq(n2, "send") || sp_streq(n2, "__send__") || sp_streq(n2, "public_send")) return 1;
+        if (is_send_family(n2)) return 1;
         continue;
       }
       int k = const_node_class_index(c, r);

@@ -103,7 +103,7 @@ static void poll_block_edges(Compiler *c, int n, int t, int **ef, int **et, int 
   if (k == NK_DefNode || k == NK_LambdaNode) return;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, n, "name");
-    if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
+    if (nm && (is_send_family(nm) ||
                sp_streq(nm, "call") || sp_streq(nm, "instance_exec") || sp_streq(nm, "instance_eval")))
       dyn[t] = 1;
     else if (nm) {
@@ -156,7 +156,7 @@ int poll_scope_on_cycle(Compiler *c, int si) {
       if (from < 0 || from >= ns) continue;
       const char *nm = nt_str(nt, n, "name");
       if (!nm) continue;
-      if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") || sp_streq(nm, "method") ||
+      if (is_send_family(nm) || sp_streq(nm, "method") ||
           sp_streq(nm, "instance_exec") || sp_streq(nm, "instance_eval") || sp_streq(nm, "define_method") ||
           sp_streq(nm, "call")) { dyn[from] = 1; continue; }
       /* a block that is not a literal (`&blk`) may be any proc: the caller
@@ -21626,7 +21626,7 @@ static void scan_prologue_features(Compiler *c) {
           "Refinements are not supported by AOT compilation: scope-keyed dispatch is "
           "incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)");
       if (sp_streq(nm, "last_match")) g_reads_match_regs = 1;
-      if (sp_streq(nm, "to_sym") || sp_streq(nm, "intern") ||
+      if (is_symbol_conversion(nm) ||
           sp_streq(nm, "constants") || sp_streq(nm, "members") ||
           is_instance_method_list(nm) ||
           sp_streq(nm, "methods") || sp_streq(nm, "instance_variables") ||
@@ -21698,7 +21698,7 @@ static void scan_prologue_features(Compiler *c) {
       if (nm && rv >= 0 && repr_of(c, rv).kind == RK_BOXED &&
           (sp_streq(nm, "each") || sp_streq(nm, "each_pair") ||
            sp_streq(nm, "values") || sp_streq(nm, "values_at") ||
-           sp_streq(nm, "entries") || sp_streq(nm, "size") || sp_streq(nm, "length"))) reached = 1;
+           sp_streq(nm, "entries") || is_len_alias(nm))) reached = 1;
       /* an Array name a Struct lacks (sp_poly_ary_chk): the dispatch tells
          a Struct, whose members the user element read takes for elements */
       if (nm && rv >= 0 && repr_of(c, rv).kind == RK_BOXED &&

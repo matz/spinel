@@ -34,7 +34,7 @@ static int order_typed_len(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
-  if (!sp_streq(nm, "size") && !sp_streq(nm, "length") && !sp_streq(nm, "empty?")) return 0;
+  if (!is_len_alias(nm) && !sp_streq(nm, "empty?")) return 0;
   TyKind rt = comp_ntype(c, recv);
   const char *cls = ty_is_array(rt) || ty_is_ptr_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash" : NULL;
   return cls && !cplan_builtin_overridden(c, cls, nm);

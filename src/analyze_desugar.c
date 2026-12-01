@@ -2459,7 +2459,7 @@ static int erm_declared_as(const NodeTable *nt, const char *leaf) {
 static const char *erm_mixin_name(const NodeTable *nt, int st, int an, const int *av, int *first) {
   const char *nm = nt_str(nt, st, "name");
   *first = 0;
-  if (!nm || !(sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) return nm;
+  if (!nm || !(is_send_family(nm))) return nm;
   if (an < 2 || nt_kind(nt, av[0]) != NK_SymbolNode) return NULL;
   const char *sv = nt_str(nt, av[0], "value");
   if (!sv || (!sp_streq(sv, "include") && !sp_streq(sv, "prepend"))) return NULL;
@@ -15079,7 +15079,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 1;
       pty[0] = TY_INT;
     }
-    else if ((sp_streq(name, "tap") || sp_streq(name, "then") || sp_streq(name, "yield_self")) &&
+    else if ((is_tap_alias(name)) &&
              rt != TY_UNKNOWN && !recv_may_reach_program_method(c, id, rt, name)) {
       /* Kernel#tap / #then hand the receiver itself to the block: any
          receiver, a program object's included. Left as `&b`, no arm took
@@ -16782,7 +16782,7 @@ static int fwd_call_names(const NodeTable *nt, int id, const char *name, int *sk
   *skip = 0;
   if (!nm) return 0;
   if (sp_streq(nm, name)) return 1;
-  if (!sp_streq(nm, "send") && !sp_streq(nm, "__send__") && !sp_streq(nm, "public_send")) return 0;
+  if (!is_send_family(nm)) return 0;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   if (ac < 1 || !av) return 0;
   const char *lit = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
@@ -17543,7 +17543,7 @@ static int dmp_instance_method_alias(NodeTable *nt, int call, const char *cn, in
   int sn = 0; const int *sv = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &sn) : NULL;
   /* `send(:instance_method, :x)` (or __send__ / public_send) is the same
      UnboundMethod; it was left as a call, and the method never defined */
-  if ((sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) &&
+  if ((is_send_family(nm)) &&
       sn == 2 && nt_kind(nt, sv[0]) == NK_SymbolNode &&
       sp_streq(nt_str(nt, sv[0], "value"), "instance_method")) {
     nm = "instance_method";
@@ -20074,7 +20074,7 @@ static int bi_value_builds_name(const NodeTable *nt, int v) {
   if (k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode) return 1;
   if (k != NK_CallNode) return 0;
   const char *nm = nt_str(nt, v, "name");
-  return nm && (sp_streq(nm, "to_sym") || sp_streq(nm, "intern") || sp_streq(nm, "+"));
+  return nm && (is_symbol_conversion(nm) || sp_streq(nm, "+"));
 }
 
 /* The per-site half of desugar_builtins, for one call node: the copy of the
@@ -20147,7 +20147,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
        (desugar_public_send_recv), after this pass: give it its copy under
        the name it will have, or the retargeted call found no definition and
        raised NoMethodError for an Array's own tally */
-    if (cn0 && (sp_streq(cn0, "send") || sp_streq(cn0, "public_send") || sp_streq(cn0, "__send__")) &&
+    if (cn0 && (is_send_family(cn0)) &&
         nt_ref(nt, id, "receiver") >= 0) {
       int sac; const int *sav = nt_call_args(nt, id, &sac);
       if (sac >= 1 && nt_kind(nt, sav[0]) == NK_SymbolNode && nt_str(nt, sav[0], "value")) {
@@ -20256,7 +20256,7 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
       const char *nm = nt_str(nt, id, "name");
       if (!nm) continue;
       if (sp_streq(nm, "to_proc")) held = nt_ref(nt, id, "receiver");
-      else if (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__")) {
+      else if (is_send_family(nm)) {
         int sac; const int *sav = nt_call_args(nt, id, &sac);
         if (sac >= 1 && nt_kind(nt, sav[0]) != NK_SymbolNode && nt_kind(nt, sav[0]) != NK_StringNode) held = sav[0];
       }
@@ -22877,7 +22877,7 @@ static int bx_class_surely_own(Compiler *c, int k) {
       /* a send of a name the walk can not read */
       int ac = 0;
       const int *av = call_args(nt, id, &ac);
-      if ((sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) &&
+      if ((is_send_family(cn)) &&
           !(ac > 0 && vis_arg_name(nt, av[0]))) return 0;
       break;
     }
@@ -23669,7 +23669,7 @@ static int bs_binds_rest(TyKind rt, const char *nm, int argc) {
   if (sp_streq(nm, "step")) return rt == TY_FLOAT || rt == TY_RANGE || rt == TY_FLOAT_RANGE;
   int arr = ty_is_array(rt) || ty_is_obj_array(rt);
   if (!arr && rt != TY_RANGE) return 0;
-  if (sp_streq(nm, "map") || sp_streq(nm, "collect") || sp_streq(nm, "select") ||
+  if (is_map_alias(nm) || sp_streq(nm, "select") ||
       sp_streq(nm, "filter") || sp_streq(nm, "reject")) return 1;
   return arr && is_each_walk(nm);
 }
@@ -24680,7 +24680,7 @@ int sym_block_values(Compiler *c, int id) {
     if (n >= 0) return n;
   }
   if (!nm) return 0;
-  if (sp_streq(nm, "reduce") || sp_streq(nm, "inject") || sp_streq(nm, "sort") ||
+  if (is_reduce_alias(nm) || sp_streq(nm, "sort") ||
       sp_streq(nm, "sort!") || sp_streq(nm, "min") || sp_streq(nm, "max") || sp_streq(nm, "minmax") ||
       sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when"))
     return 2;
@@ -25733,7 +25733,7 @@ int desugar_send_aliases(Compiler *c) {
       int s = st[k];
       const char *nw = NULL, *od = NULL;
       alias_pair_names(nt, s, &nw, &od);
-      if (!nw || !od || !(sp_streq(od, "send") || sp_streq(od, "__send__") || sp_streq(od, "public_send")) ||
+      if (!nw || !od || !(is_send_family(od)) ||
           send_alias_reaches_program_method(nt, cls, od, s, n0))
         continue;
       char nwc[256];
@@ -27837,7 +27837,7 @@ static int scm_body_stmts(NodeTable *nt, int id, int *out, int cap) {
     out[0] = call;
     return 1;
   }
-  if ((sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) && ac >= 1 &&
+  if ((is_send_family(nm)) && ac >= 1 &&
       nt_kind(nt, av[0]) == NK_SymbolNode && scm_declarer(nt_str(nt, av[0], "value"))) {
     int call = fwd_new_node_like(nt, id, "CallNode");
     nt_node_set_str(nt, call, "name", nt_str(nt, av[0], "value"));
@@ -40140,7 +40140,7 @@ int prune_unnamed_methods(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *m = nt_str(nt, id, "name");
     if (!m) continue;
-    if (pum_listing_call(m) || sp_streq(m, "to_sym") || sp_streq(m, "intern")) return 0;
+    if (pum_listing_call(m) || is_symbol_conversion(m)) return 0;
     if (!pum_dynamic_call(m)) continue;
     /* (the name is the first argument: the others are the method's own,
        `Helper.send(:twice, v)` finds twice whatever v holds; a call with

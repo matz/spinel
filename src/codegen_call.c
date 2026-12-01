@@ -22067,7 +22067,7 @@ int builtin_numeric_arity(const char *m, int *out) {
   if (!builtin_numeric_owns("Integer", m)) return 0;
   /* clone and dup have no row for either class: clone takes only the
      keyword `freeze:`, so CRuby gives it -1, and dup takes nothing */
-  if (sp_streq(m, "clone") || sp_streq(m, "dup")) { *out = sp_streq(m, "clone") ? -1 : 0; return 1; }
+  if (is_object_copy(m)) { *out = sp_streq(m, "clone") ? -1 : 0; return 1; }
   for (const SpAritySpec *r = sp_builtin_arity_spec_tbl; r->cls; r++)
     if (is_numeric_class_name(r->cls) && sp_streq(r->m, m) && r->min >= 0) {
       *out = r->max == r->min ? r->min : -(r->min + 1);
@@ -24362,7 +24362,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
        (repr_of(c, recv).untyped &&
         nt_kind(nt, recv) == NK_ArrayNode)) &&
       (sp_streq(name, "each") || sp_streq(name, "reverse_each") ||
-       sp_streq(name, "map") || sp_streq(name, "collect") ||
+       is_map_alias(name) ||
        sp_streq(name, "select") || sp_streq(name, "filter") ||
        sp_streq(name, "find_all") || sp_streq(name, "reject") ||
        /* the rest of the block-taking Enumerables answer one too (#3757) */
@@ -24553,7 +24553,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       (is_each_or_pair(name) ||
        /* blockless Enumerable methods yield an external Enumerator over the
           [key, value] pairs (the block-consuming chain is a later feature) */
-       sp_streq(name, "map") || sp_streq(name, "collect") ||
+       is_map_alias(name) ||
        is_select_reject(name) || sp_streq(name, "find") ||
        sp_streq(name, "detect") || sp_streq(name, "find_all") ||
        sp_streq(name, "flat_map") || sp_streq(name, "filter_map") ||
@@ -27632,7 +27632,7 @@ static int plain_is_visibility(const char *nm) {
    handed (`inject(:send)`, `&:attr_accessor`)? */
 static int plain_names_a_word(const char *sv) {
   return plain_is_word(sv) || plain_is_attr_call(sv) || plain_is_by_name(sv) || plain_is_visibility(sv) ||
-         sp_streq(sv, "to_proc") || sp_streq(sv, "inject") || sp_streq(sv, "reduce");
+         sp_streq(sv, "to_proc") || is_reduce_alias(sv);
 }
 /* A Symbol literal that names none of them. */
 static int plain_is_plain_symbol(const NodeTable *nt, int id) {
@@ -27742,7 +27742,7 @@ static int plain_uses_walk(const NodeTable *nt) {
     if (plain_is_word(nm)) { found = 1; continue; }
     int attr = plain_is_attr_call(nm), by_name = !attr && plain_is_by_name(nm);
     int vis = !attr && !by_name && plain_is_visibility(nm);
-    int to_proc = sp_streq(nm, "to_proc"), fold = sp_streq(nm, "inject") || sp_streq(nm, "reduce");
+    int to_proc = sp_streq(nm, "to_proc"), fold = is_reduce_alias(nm);
     if (!attr && !by_name && !vis && !to_proc && !fold) continue;
     int ac; const int *av = nt_call_args(nt, ids[i], &ac);
     if (plain_recv_is_sym_proc(nt, ids[i])) found = 1;
@@ -27908,7 +27908,7 @@ int subtree_is_plain_value(Compiler *c, int id) {
          (analyze.c) */
       if (ac == 0 && (sp_streq(nm, "-@") || sp_streq(nm, "abs"))) ok = num;
       else if (ac == 0 && sp_streq(nm, "!")) ok = rt == TY_BOOL;
-      else if (ac == 0 && (sp_streq(nm, "size") || sp_streq(nm, "length")))
+      else if (ac == 0 && (is_len_alias(nm)))
         ok = (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_STRING) && vt == TY_INT &&
              !operand_may_allocate(c, recv);
       /* an operator on scalars whose operand is one of the forms here */
@@ -27958,7 +27958,7 @@ int operand_is_held_read(Compiler *c, int id) {
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || !subtree_is_pure_read(c, recv)) return 0;
   TyKind rt = comp_ntype(c, recv);
   if (ac == 0)
-    return (sp_streq(nm, "size") || sp_streq(nm, "length") || sp_streq(nm, "bytesize")) &&
+    return (is_len_alias(nm) || sp_streq(nm, "bytesize")) &&
            (rt == TY_STRING || rt == TY_STRBUF || ty_is_array(rt) || ty_is_hash(rt));
   if (ac != 1 || !sp_streq(nm, "[]") || !ty_is_hash(rt)) return 0;
   TyKind kt = comp_ntype(c, av[0]);
@@ -30277,7 +30277,7 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
   }
   if (t != TY_BOOL) return NULL;
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return "1";
-  if ((sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?")) && an == 1) {
+  if ((is_kind_query(nm)) && an == 1) {
     /* nil is an instance of NilClass, Object and BasicObject, and of the
        Kernel module; of nothing else */
     NodeKind ak = nt_kind(nt, av[0]);
@@ -30314,7 +30314,7 @@ int cplan_nil_answer_served(Compiler *c, int id) {
     return tr.kind == RK_BOXED || (ty_is_hash(t) && ty_hash_cname(t) != NULL);
   if (t != TY_BOOL) return 0;
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return 1;
-  if ((sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?")) && an == 1)
+  if ((is_kind_query(nm)) && an == 1)
     return nt_kind(nt, av[0]) == NK_ConstantReadNode && key_name(c, av[0]) != NULL;
   return (is_eq_or_eqq_name(nm)) && an == 1;
 }
@@ -36062,7 +36062,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     int recv0 = nt_ref(nt0, id, "receiver");
     const char *nm0 = nt_str(nt0, id, "name");
     if (recv0 >= 0 && nm0 && nt_ref(nt0, id, "block") < 0 &&
-        (sp_streq(nm0, "freeze") || sp_streq(nm0, "dup") || sp_streq(nm0, "clone") ||
+        (sp_streq(nm0, "freeze") || is_object_copy(nm0) ||
          sp_streq(nm0, "itself") || sp_streq(nm0, "display"))) {
       int argsr = nt_ref(nt0, id, "arguments"); int acr = 0;
       if (argsr >= 0) nt_arr(nt0, argsr, "arguments", &acr);

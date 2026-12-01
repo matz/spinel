@@ -286,11 +286,11 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
     }
     if ((rt == TY_STRING || rt == TY_STRBUF) &&
         nt_kind(nt, recv) == NK_StringNode &&
-        (sp_streq(nm, "length") || sp_streq(nm, "size") || sp_streq(nm, "bytesize") || sp_streq(nm, "empty?")))
+        (is_len_alias(nm) || sp_streq(nm, "bytesize") || sp_streq(nm, "empty?")))
       return 0;
     if ((ty_is_array(rt) || ty_is_obj_array(rt)) &&
         nt_kind(nt, recv) == NK_ArrayNode &&
-        (sp_streq(nm, "length") || sp_streq(nm, "size") || sp_streq(nm, "empty?")))
+        (is_len_alias(nm) || sp_streq(nm, "empty?")))
       return 0;
     return 1;
   }
@@ -931,7 +931,7 @@ static void rf_collect_yield_sites(RF *f) {
   int dyn_all = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
-    if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
+    if (nm && (is_send_family(nm) ||
                sp_streq(nm, "method") || sp_streq(nm, "public_method") ||
                sp_streq(nm, "instance_method") || sp_streq(nm, "eval")))
       dyn_all = 1;

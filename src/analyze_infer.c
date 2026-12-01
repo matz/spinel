@@ -862,7 +862,7 @@ static int hv_op_ok(const NodeTable *nt, int call) {
   if ((sp_streq(nm, "[]") || sp_streq(nm, "delete")) && an == 1 && !has_blk) return 1;
   if (sp_streq(nm, "fetch") && an == 1 && !has_blk) return 1;
   if (is_key_query(nm) && an == 1 && !has_blk) return 1;
-  if ((sp_streq(nm, "size") || sp_streq(nm, "length") || sp_streq(nm, "empty?") ||
+  if ((is_len_alias(nm) || sp_streq(nm, "empty?") ||
        sp_streq(nm, "keys") || sp_streq(nm, "values") || sp_streq(nm, "clear")) && an == 0 && !has_blk) return 1;
   if (sp_streq(nm, "each_value") && an == 0 && has_blk) return 1;
   return 0;
@@ -1230,7 +1230,7 @@ int an_int_step_range_chain(Compiler *c, int id) {
       sp_streq(pn, "each_with_index")) return 1;
   /* a blockless map or select under one of those, or read out whole:
      `n.times.map.with_index { }`, whose Enumerator has no blockless map */
-  if (pblk < 0 && pac == 0 && (sp_streq(pn, "map") || sp_streq(pn, "collect") ||
+  if (pblk < 0 && pac == 0 && (is_map_alias(pn) ||
                                sp_streq(pn, "select") || sp_streq(pn, "filter") ||
                                sp_streq(pn, "reject") || sp_streq(pn, "flat_map") ||
                                sp_streq(pn, "filter_map"))) {
@@ -1267,7 +1267,7 @@ int an_int_step_range_chain(Compiler *c, int id) {
     boxed_lim = ac == 1 && infer_type(c, av[0]) == TY_POLY; }
   if (pac == 1 && sp_streq(pn, "first") && boxed_lim) return 0;
   if (pac == 1 && (sp_streq(pn, "first") || sp_streq(pn, "drop") ||
-                   sp_streq(pn, "inject") || sp_streq(pn, "reduce"))) return 1;
+                   is_reduce_alias(pn))) return 1;
   return 0;
 }
 
@@ -1309,12 +1309,12 @@ int an_blockless_tuples_kept(Compiler *c, int id) {
     for (int i = 0; KEPT_READ0[i]; i++) if (sp_streq(pn, KEPT_READ0[i])) return 1;
     /* a blockless map or select, which the Enumerator has no blockless
        form of: `combination(2).map.with_index { }` */
-    return sp_streq(pn, "map") || sp_streq(pn, "collect") || sp_streq(pn, "select") ||
+    return is_map_alias(pn) || sp_streq(pn, "select") ||
            sp_streq(pn, "filter") || sp_streq(pn, "reject") || sp_streq(pn, "flat_map") ||
            sp_streq(pn, "collect_concat") || sp_streq(pn, "filter_map");
   }
   return pac == 1 && (sp_streq(pn, "first") || sp_streq(pn, "take") || sp_streq(pn, "drop") ||
-                      sp_streq(pn, "inject") || sp_streq(pn, "reduce") ||
+                      is_reduce_alias(pn) ||
                       sp_streq(pn, "any?") || sp_streq(pn, "all?") ||
                       sp_streq(pn, "none?") || sp_streq(pn, "one?"));
 }
@@ -2025,7 +2025,7 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
     for (int i = 0; !other && answers_self[i]; i++) if (sp_streq(cn, answers_self[i])) { self_ans = 1; break; }
     if (other) {
       /* a block-less enumerator answer (`@t.map`) is a view of the table */
-      if ((sp_streq(cn, "map") || sp_streq(cn, "collect") || sp_streq(cn, "each_slice")) &&
+      if ((is_map_alias(cn) || sp_streq(cn, "each_slice")) &&
           nt_ref(nt, call, "block") < 0) saw = 0;
       continue;
     }
@@ -3005,7 +3005,7 @@ static TyKind an_reader_ret(Compiler *c, int k, int rdcls, const char *name) {
   snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, k, name));
   int iv = comp_ivar_index(&c->classes[rdcls], ivn);
   TyKind r = iv >= 0 ? ivar_value_ty(&c->classes[rdcls], iv) : TY_UNKNOWN;
-  return r == TY_POLY && (sp_streq(name, "size") || sp_streq(name, "length") || sp_streq(name, "to_i")) ? TY_UNKNOWN : r;
+  return r == TY_POLY && (is_len_alias(name) || sp_streq(name, "to_i")) ? TY_UNKNOWN : r;
 }
 
 static TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t) {
@@ -4071,7 +4071,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          slot, and the build stopped. Only a DISAGREEING user return widens it:
          one that answers an Integer already agrees, and widening every
          `poly.size` would box a count the whole program reads as a number. */
-      if (sp_streq(name, "to_i") || sp_streq(name, "length") || sp_streq(name, "size")) {
+      if (sp_streq(name, "to_i") || is_len_alias(name)) {
         TyKind ur = an_user_read_ty(c, id, name, argc);
         if (sp_streq(name, "to_i") || ur == TY_UNKNOWN || ur == TY_INT || ur == TY_VOID)
           { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
@@ -6038,7 +6038,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
         continue;
       }
       if (nt_ref(nt, cur, "block") < 0) { ok = 0; break; }
-      if (!sp_streq(nm, "map") && !sp_streq(nm, "collect") && !sp_streq(nm, "select") &&
+      if (!is_map_alias(nm) && !sp_streq(nm, "select") &&
           !sp_streq(nm, "filter") && !sp_streq(nm, "reject") && !sp_streq(nm, "take_while") &&
           !sp_streq(nm, "drop_while") &&
           !sp_streq(nm, "filter_map") && !sp_streq(nm, "flat_map") &&
@@ -8071,7 +8071,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (g_promote_mode && recv >= 0 && rt == TY_POLY && argc == 0 &&
       (is_to_integer(name))) { *out = TY_POLY; return 1; }
   if (sp_streq(name, "to_i") || sp_streq(name, "to_int") ||
-      sp_streq(name, "length") || sp_streq(name, "size") ||
+      is_len_alias(name) ||
       sp_streq(name, "count") ||
       sp_streq(name, "ord") || sp_streq(name, "abs")) { *out = TY_INT; return 1; }
   if (sp_streq(name, "to_f")) { *out = TY_FLOAT; return 1; }
@@ -10862,7 +10862,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (sp_streq(name, "fetch") && (argc == 0 || argc > 2)) return TY_POLY;
       if (sp_streq(name, "delete")) return TY_STRING;   /* nullable string: NULL is nil */
       if (is_store_alias(name)) return infer_env_store_result(c, argc, argv);
-      if (sp_streq(name, "dup") || sp_streq(name, "clone") || sp_streq(name, "freeze")) return TY_POLY;
+      if (is_object_copy(name) || sp_streq(name, "freeze")) return TY_POLY;
     }
   }
 

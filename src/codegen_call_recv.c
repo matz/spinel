@@ -5992,7 +5992,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       ((sp_streq(name, "drop") && argc == 1 && nt_ref(nt, id, "block") < 0) ||
        ((sp_streq(name, "reject") || sp_streq(name, "select") || sp_streq(name, "filter") ||
          sp_streq(name, "sort_by") ||
-         sp_streq(name, "map") || sp_streq(name, "collect") ||
+         is_map_alias(name) ||
          sp_streq(name, "sum")) &&
         argc == 0 && nt_ref(nt, id, "block") >= 0))) {
     int ta = ++g_tmp;
@@ -10545,7 +10545,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         sp_streq(name, "to_i") || sp_streq(name, "to_f") || sp_streq(name, "==") ||
         sp_streq(name, "!=") || sp_streq(name, "eql?") || sp_streq(name, "equal?") ||
         sp_streq(name, "hash") || sp_streq(name, "frozen?") || sp_streq(name, "class") ||
-        sp_streq(name, "is_a?") || sp_streq(name, "kind_of?") || sp_streq(name, "instance_of?") ||
+        is_kind_query(name) ||
         sp_streq(name, "respond_to?") || sp_streq(name, "object_id") || sp_streq(name, "dup") ||
         sp_streq(name, "clone") || sp_streq(name, "itself") || sp_streq(name, "!") ||
         sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^") ||
@@ -17029,7 +17029,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       { *out = 1; return 1; }
     }
   }
-  if (sp_streq(name, "length") || sp_streq(name, "size") || sp_streq(name, "empty?")) {
+  if (is_len_alias(name) || sp_streq(name, "empty?")) {
     /* has_user_len must also consult comp_reader_in_chain: a user class's
        `.size`/`.length` is very often an attr_reader/attr_accessor -- or a
        Struct member, which registers the same way -- rather than a `def`

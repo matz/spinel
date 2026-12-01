@@ -4714,7 +4714,7 @@ static int strbuf_dup_call(Compiler *c, int v) {
     return 0;
   const char *nm = nt_str(nt, v, "name");
   int recv = nt_ref(nt, v, "receiver");
-  if (!nm || recv < 0 || (!sp_streq(nm, "dup") && !sp_streq(nm, "clone"))) return 0;
+  if (!nm || recv < 0 || (!is_object_copy(nm))) return 0;
   TyKind rt = repr_of(c, recv).as_ty;
   if (rt != TY_STRING && rt != TY_STRBUF) return 0;
   if (cplan_user(c, v).dispatch != CP_NONE) return 0;

@@ -1920,6 +1920,8 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
            asks) */
         int mf = word == BVIS_MODULE_FUNCTION || sect == BVIS_MODULE_FUNCTION;
         if (mf) nt_node_set_int(nt, def, "kernel_mf", 1);
+        /* (the word it is made under, which Kernel's reflection reads before any later word: elab_kernel_def_vis_at) */
+        nt_node_set_int(nt, def, "kernel_vis", mf ? BVIS_MODULE_FUNCTION : word);
         if (*nn < KR_MAX && nt_str(nt, def, "name")) {
           priv[*nn] = word == BVIS_PRIVATE && !mf;
           names[(*nn)++] = nt_str(nt, def, "name");

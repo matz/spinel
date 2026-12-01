@@ -4074,10 +4074,33 @@ compile_atom(re_compiler *c)
       c->src_end = sv_end;
     }
     else if (ch == 'X') {
-      /* `\X` is a whole grapheme cluster in CRuby, which this engine does
-         not do. Left to the fall-through it was simply its own letter, so
-         only the escape outside a character class is refused here. */
-      compile_error_str(c, mrb_format(c->mrb, "\\\\%c is not supported", (char)ch));
+      /* `\X`, an extended grapheme cluster, as far as this engine reads it
+         without the grapheme tables: a character with the combining marks
+         (\p{M}), the joiner sequences (ZWJ and the character after it) and
+         the variation selector 16 that follow it, or a pair of regional
+         indicators (a flag). That is what a line editor or a width counter
+         meets of the cluster; conjoining Hangul jamo, prepend characters and
+         the other rules of UAX #29 count per code point. Read from that
+         spelling in its place, as `\R` is, atomic so a quantifier after it
+         binds the whole cluster, and read without regard to the /i of the
+         pattern (`(?-i:`): the marks are what they are, where a folded \p{M}
+         would take an iota for the mark U+0345 that folds to it; on bytes, one
+         byte. CRuby refuses it in a look-behind, whose width it leaves open. */
+      static const char gc_utf8[] = "(?>(?-i:(?:[\u{1F1E6}-\u{1F1FF}]{2}|[\s\S])(?:\p{M}|\u200D[\s\S]|\uFE0F)*))";
+      static const char gc_bytes[] = "(?>[\\s\\S])";
+      for (uint32_t i = 0; i < c->level_count; i++)
+        if (c->levels[i].kind == RE_LEVEL_LOOKBEHIND) compile_error(c, "invalid pattern in look-behind");
+      next_char(c);
+      const char *sub = c->binary ? gc_bytes : gc_utf8;
+      const char *sv_p = c->p, *sv_end = c->src_end;
+      mrb_bool sv_syn = c->synthetic;
+      c->p = sub;
+      c->src_end = sub + strlen(sub);
+      c->synthetic = TRUE;
+      compile_levels(c);
+      c->synthetic = sv_syn;
+      c->p = sv_p;
+      c->src_end = sv_end;
     }
     else if ((ch == 'p' || ch == 'P') && c->p + 1 < c->src_end && c->p[1] == '{') {
       /* Only the braced spelling is a property: CRuby reads a bare `\p`, and

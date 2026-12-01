@@ -2262,7 +2262,28 @@ else if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G'
       }
       else { free(buf); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", sp_convert_src_name(v))); }
       /* Ruby prints non-finite floats as Inf/-Inf/NaN (C printf lowercases) */
-      if (!isfinite(dv)) wn = snprintf(tmp, sizeof(tmp), "%s", isnan(dv) ? "NaN" : dv > 0 ? "Inf" : "-Inf");
+      if (!isfinite(dv)) {
+        /* the spec's flags and width apply as CRuby's do: `+` or a space signs
+           Inf and NaN, `-` pads on the right, a width pads with spaces (the 0
+           flag pads with spaces too) */
+        int plus = 0, space = 0, left = 0, width = 0;
+        const char *q = fmt_use ? strchr(fmt_use, '%') : NULL;
+        if (q) {
+          q++;
+          for (; *q == '+' || *q == '-' || *q == ' ' || *q == '0' || *q == '#'; q++) {
+            if (*q == '+') plus = 1;
+            else if (*q == ' ') space = 1;
+            else if (*q == '-') left = 1;
+          }
+          while (*q >= '0' && *q <= '9' && width < 100000) width = width * 10 + (*q++ - '0');
+        }
+        const char *word = isnan(dv) ? "NaN" : "Inf";
+        const char *sign = (!isnan(dv) && dv < 0) ? "-" : plus ? "+" : space ? " " : "";
+        int bodyn = (int)(strlen(sign) + 3);
+        int pad = width > bodyn ? width - bodyn : 0;
+        if (pad > (int)sizeof(tmp) - 8) pad = (int)sizeof(tmp) - 8;
+        wn = snprintf(tmp, sizeof(tmp), "%*s%s%s%*s", left ? 0 : pad, "", sign, word, left ? pad : 0, "");
+      }
       /* pinned "C" locale so the decimal point is always '.', not the process
          locale's separator (the printf field/flag machinery stays libc's) */
       else wn = sp_snprintf_ruby_float(tmp, sizeof(tmp), fmt_use, dv);

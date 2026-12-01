@@ -32070,6 +32070,35 @@ static int mm_super_renames(Compiler *c, int mi) {
   int d = mi >= 0 && mi < c->nscopes ? c->scopes[mi].body : -1;
   return d >= 0 && nt_int(c->nt, d, "mm_super_raise", 0) && !nt_int(c->nt, d, "mm_super_names", 0);
 }
+/* Does the split of call id decline it, leaving the call as written: an unbounded computed receiver, a literal
+   block, a call outside a statement, a held receiver outside a scope, or a missing class with no name? */
+static int mm_split_declines(Compiler *c, int id, int r, int blk, int reread, int str_arm, int guard,
+                             const int *parent, const int *miss, int nmiss) {
+  const NodeTable *nt = c->nt;
+  /* (an unbounded computed receiver gives no class evidence for a split,
+     but an assignment left unsplit loses its value on a missing class) */
+  /* (a receiver typed as one class of the program's is evidence: the
+     call is planned on that class, which misses nm) */
+  if (!reread && !str_arm && !nt_int(nt, id, "attr_write", 0) && cls_fact_unbounded(c, r) &&
+      !ty_is_object(infer_type(c, r))) return 1;
+  /* (a literal block would be the two calls' one block) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) return 1;
+  if (!parent || parent[id] < 0) return 1;
+  if ((!reread || guard) && !comp_scope_of(c, id)) return 1;
+  for (int i = 0; i < nmiss; i++) if (!c->classes[miss[i]].name) return 1;
+  return 0;
+}
+/* Does a builtin class in set's bk part miss nm and reach a method_missing of the program's, its own or a
+   module's (`class String; def method_missing`)? A literal's call then goes to that hook, as a whole rename has it. */
+static int mm_bk_has_hook(Compiler *c, int id, const ClsSet *set, const char *nm) {
+  int other = cls_bk_has(set, CLS_BK_OTHER);
+  for (int k = 0; k < CORE_N; k++) {
+    if (!other && !cls_bk_has(set, k)) continue;
+    int ci = comp_core_class(c, k);
+    if (ci >= 0 && ci < c->nclasses && mm_user(c, id, ci) >= 0 && !mm_answers(c, id, ci, nm)) return 1;
+  }
+  return 0;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -32122,7 +32151,7 @@ int desugar_missing_method_calls(Compiler *c) {
     int mark = nt->count;
     /* (a dynamic send's arm: a name no class defines is the switch's default arm, method_missing already) */
     int dyn = nt_int(nt, id, "dyn_arm", 0);
-    int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1;
+    int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;
     int own_vis = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
@@ -32192,14 +32221,18 @@ int desugar_missing_method_calls(Compiler *c) {
           miss[nmiss++] = k;
         }
         if (set->bv) others = 1;
+        else if (!others && cls_bk_any(set) && !mm_bk_has_hook(c, id, set, nm)) others = bk_only = 1;   /* (a literal's seed: String in bk, bv 0) */
       } else if (!str_arm) continue;
       if (str_arm && nmiss >= 0 && nmiss < 16) {
         miss[nmiss++] = str_class;
         others = 1;
+        bk_only = 0;
       }
       else str_arm = 0;
     }
     if (nmiss <= 0) continue;
+    /* (a builtin part in bk alone, on a call the split declines: rewritten whole, as a set of the program's classes is) */
+    if (bk_only && mm_split_declines(c, id, r, blk, reread, 0, 0, parent, miss, nmiss)) others = bk_only = 0;
     if (own_vis) top_closed = 0;   /* (as the visibility rules split it) */
     if (top_closed) {
       /* (a singleton's, an extended instance's or an anonymous class's own method_missing: its instances are
@@ -32207,7 +32240,10 @@ int desugar_missing_method_calls(Compiler *c) {
          whole where every value it may hold misses, and left as it was where some does not) */
       int hidden = 0;
       for (int i = 0; i < nmiss; i++) hidden |= c->classes[miss[i]].is_singleton_of || comp_class_anonymous(c, miss[i]);
-      if (hidden && others) continue;
+      if (hidden && others) {
+        if (!bk_only) continue;
+        others = 0;
+      }
       if (!hidden) {
         if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) continue;
         others = 1;
@@ -32288,23 +32324,11 @@ int desugar_missing_method_calls(Compiler *c) {
       changed = 1;
       continue;
     }
-    /* (an unbounded computed receiver gives no class evidence for a split,
-       but an assignment left unsplit loses its value on a missing class) */
-    /* (a receiver typed as one class of the program's is evidence: the
-       call is planned on that class, which misses nm) */
-    if (!reread && !str_arm && !nt_int(nt, id, "attr_write", 0) && cls_fact_unbounded(c, r) &&
-        !ty_is_object(infer_type(c, r))) continue;
-    /* (a literal block would be the two calls' one block) */
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) continue;
     if (!parent) parent = an_parent_map(nt);
-    int p = parent ? parent[id] : -1;
-    if (p < 0) continue;
     int guard = str_arm && (str_guard >= 0 || hook_guard >= 0);
+    if (mm_split_declines(c, id, r, blk, reread, str_arm, guard, parent, miss, nmiss)) continue;
+    int p = parent[id];
     Scope *sc = !reread || guard ? comp_scope_of(c, id) : NULL;
-    if ((!reread || guard) && !sc) continue;
-    int named = 0;
-    while (named < nmiss && c->classes[miss[named]].name) named++;
-    if (named < nmiss) continue;
     /* (no check below declines a writer: sd_hold_call_operands fails only for `...`) */
     if (hold_value) { mm_hold_written_value(c, nt, id, a, parent, n0); p = parent[id]; }
     int *pre = NULL, npre = 0;

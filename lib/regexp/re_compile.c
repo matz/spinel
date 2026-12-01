@@ -4086,7 +4086,7 @@ compile_atom(re_compiler *c)
          pattern (`(?-i:`): the marks are what they are, where a folded \p{M}
          would take an iota for the mark U+0345 that folds to it; on bytes, one
          byte. CRuby refuses it in a look-behind, whose width it leaves open. */
-      static const char gc_utf8[] = "(?>(?-i:(?:[\u{1F1E6}-\u{1F1FF}]{2}|[\s\S])(?:\p{M}|\u200D[\s\S]|\uFE0F)*))";
+      static const char gc_utf8[] = "(?>(?-i:(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|[\\s\\S])(?:\\p{M}|\\u200D[\\s\\S]|\\uFE0F)*))";
       static const char gc_bytes[] = "(?>[\\s\\S])";
       for (uint32_t i = 0; i < c->level_count; i++)
         if (c->levels[i].kind == RE_LEVEL_LOOKBEHIND) compile_error(c, "invalid pattern in look-behind");

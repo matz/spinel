@@ -455,6 +455,58 @@ int desugar_copy_hook_supers(Compiler *c) {
   return changed;
 }
 
+/* `JSON.parse(src)`, or `JSON.parse(src, k: v, ...)` whose keys are literal
+   Symbols naming no option that needs the package's Loader (object_class,
+   array_class, create_additions, on_load, decimal_class, match_string):
+   JSON.__parse_core(src[, opts]), packages/json/json.rb. JSON.parse may
+   answer any class the Loader makes, which a call that passes none of those
+   options never gets, and with the call on its own entry its answer is the
+   C core's tree alone: JSON's core values, as when JSON.parse was a
+   native_func (#10303). A splat, a non-literal options Hash or a block keeps
+   JSON.parse. */
+static int json_parse_core_opts(const NodeTable *nt, int h) {
+  static const char *const loader_keys[] = {
+    "object_class", "array_class", "create_additions", "on_load", "decimal_class", "match_string", NULL };
+  if (!nt_is_hash_kind(nt_kind(nt, h))) return 0;
+  int en = 0;
+  const int *elems = nt_arr(nt, h, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, elems[e]) != NK_AssocNode) return 0;
+    int key = nt_ref(nt, elems[e], "key");
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!kn) return 0;
+    for (int i = 0; loader_keys[i]; i++) if (sp_streq(kn, loader_keys[i])) return 0;
+  }
+  return 1;
+}
+int desugar_json_parse_core(Compiler *c) {
+  if (!sp_feature_required("json")) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  static const char *const calls_of[] = { "parse", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || id >= c->node_cap) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "parse") || nt_ref(nt, id, "block") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) continue;
+    NodeKind rk = nt_kind(nt, recv);
+    const char *rn = nt_str(nt, recv, "name");
+    if (!rn || !sp_streq(rn, "JSON")) continue;
+    if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) continue;
+    int an = 0, args = nt_ref(nt, id, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an < 1 || an > 2 || nt_kind(nt, av[0]) == NK_SplatNode) continue;
+    if (an == 2 && !json_parse_core_opts(nt, av[1])) continue;
+    nt_node_set_str(nt, id, "name", "__parse_core");
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* A bare `new(...)` in a class body (`MAP = { 0 => new(0) }`, `ONE = new(1)`)
    is a call on the class itself, which is the implicit self there. Nothing
    resolved it: the constant it initialised typed unknown and was dropped,

@@ -80,6 +80,15 @@ module JSON
     Parser.new(source, opts).parse
   end
 
+  # JSON.parse with no options, or with only options the C parser takes as
+  # flags: the compiler sends such a call here (desugar_json_parse_core).
+  # The answer is the C core's tree and nothing else, so it is typed as
+  # JSON's core values, where JSON.parse's own answer may be any class the
+  # Loader makes (object_class, create_additions).
+  def self.__parse_core(source, opts = nil) # :nodoc:
+    Parser.new(source, opts).__core_tree
+  end
+
   def self.parse!(source, opts = nil)
     o = { max_nesting: false, allow_nan: true }
     opts.each { |k, v| o[k] = v } if opts
@@ -110,6 +119,10 @@ module JSON
 
     def source
       @source.dup
+    end
+
+    def __core_tree # :nodoc:
+      JSON.__parse(@source, @max_nesting, @flags)
     end
 
     def parse

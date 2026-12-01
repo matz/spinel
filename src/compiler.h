@@ -3407,6 +3407,7 @@ int class_ivar_pinned(ClassInfo *ci, const char *name);
 void analyze_infer_caches_free(const Compiler *c);    /* analyze_infer.c */
 void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */
+void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */
 
 #if defined(SP_TY_GUARD) && !defined(SP_NODE_FACT_OWNER)
 #undef ntype

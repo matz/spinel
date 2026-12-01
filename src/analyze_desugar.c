@@ -22843,6 +22843,16 @@ static int bx_recv_concrete(int bx, TyKind rt) {
   return 0;
 }
 
+/* bit_length of a Bignum: builtins/integer.rb's method shifts the receiver
+   16 bits a pass into a new Bignum, so an L-bit receiver costs O(L^2). The
+   call is left as written, and codegen's Bignum arm calls
+   sp_bigint_bit_length. A program's own reopen (bx_orig_def) is rewritten
+   as before. */
+static int bx_bigint_direct(const NodeTable *nt, int bx, TyKind rt, const char *name, int argc, int copy) {
+  return bx == SP_BX_INTEGER && rt == TY_BIGINT && argc == 0 && name && sp_streq(name, "bit_length") &&
+         copy >= 0 && !nt_int(nt, copy, "bx_orig_def", 0);
+}
+
 /* The Comparable builtins (other than Integer and Float) whose call to a
    method the program adds to `module Comparable` takes the method's copy
    (bx_cmp_own_class). NULL ends the list. */
@@ -23172,8 +23182,12 @@ static int bx_revert_widened(Compiler *c, int id) {
   if (!nt_int(nt, id, "bx_done", 0)) return 0;
   int bx = (int)nt_int(nt, id, "bx_container", -1);
   int rn; const int *rv = nt_call_args(nt, id, &rn);
-  if (!rv || rn < 1 || bx_recv_concrete(bx, infer_type(c, rv[0])) ||
-      bx_cmp_own_class(c, id, bx, (int)nt_int(nt, id, "bx_copy", -1), infer_type(c, rv[0]), nt_str(nt, id, "bx_name")))
+  if (!rv || rn < 1) return 0;
+  int copy = (int)nt_int(nt, id, "bx_copy", -1);
+  TyKind rt = infer_type(c, rv[0]);
+  const char *bname = nt_str(nt, id, "bx_name");
+  if ((bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, bname, rn - 1, copy)) ||
+      bx_cmp_own_class(c, id, bx, copy, rt, bname))
     return 0;
   nt_node_set_ref(nt, id, "receiver", rv[0]);
   nt_node_set_ref(nt, id, "arguments", (int)nt_int(nt, id, "bx_args", -1));
@@ -23239,7 +23253,8 @@ int desugar_builtin_scalar_calls(Compiler *c) {
        which loses the safe navigation, so a nil `v` reached the method;
        the call keeps its `&.` and its typed emitter */
     if (nt_safe_nav(nt, id)) continue;
-    int ok = bx_recv_concrete(bx, rt);
+    int cargc = 0; nt_call_args(nt, id, &cargc);
+    int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
     const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, rt, name);
     if (cmp_cls) ok = 1;
     if (bx == SP_BX_COMPARABLE) {

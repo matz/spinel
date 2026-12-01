@@ -132,6 +132,12 @@ BASE_CFLAGS = -O2 -g -std=gnu11 -ffp-contract=off -DSP_ONE_STRING $(RT_CFLAGS) \
          -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) \
          -Isrc -I$(BUILD) -I$(SPINEL)/lib -I$(SPINEL)/lib/regexp -I$(SPINEL)/vendor/prism/include
 CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW)
+# spinel 268fb1885 moved the coerce and <=> hooks into the runtime library
+# (sp_user_coerce_hook_lib, sp_obj_cmp_hook_lib): a runtime that has them reads
+# the library's, so the unit installs both (SP_INSTALL_HOOK, src/object.c and
+# src/array.c); one from before has only the unit's. Read off the header.
+FX_HOOK_LIB := $(if $(shell grep -l sp_user_coerce_hook_lib $(SPINEL)/lib/spinel_rt.h 2>/dev/null),-DFX_HOOK_LIB)
+CFLAGS += $(FX_HOOK_LIB)
 HOST_CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(HOST_INT_OVERFLOW)
 # macOS: crypt(3) is in libSystem, with no libcrypt to name, and Homebrew
 # keeps libffi and OpenSSL out of the default paths (keg-only). Their

@@ -2007,7 +2007,13 @@ static void fx_object_init(void) {
   sp_obj_inspect_fn = fx_hook_obj_inspect;
   sp_class_is_module_fn = fx_hook_class_is_module;
   SP_INSTALL_HOOK(sp_user_binop_hook, fx_hook_binop);
+  /* the coerce hook has a library twin from spinel 268fb1885 on, which the
+     runtime's arithmetic reads (FX_HOOK_LIB, Makefile) */
+#ifdef FX_HOOK_LIB
+  SP_INSTALL_HOOK(sp_user_coerce_hook, fx_hook_coerce);
+#else
   sp_user_coerce_hook = fx_hook_coerce;
+#endif
   L.main = fx_new_object(L.object);
   _sp_gc_root_push((void **)((uintptr_t)&L.main | (uintptr_t)1));
 }

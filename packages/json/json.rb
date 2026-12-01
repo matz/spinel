@@ -323,9 +323,11 @@ module JSON
       return v unless creatable
       return klass.json_create(v) if klass.respond_to?(:json_create)
       # json/add/struct's Struct.json_create, which a class Struct.new
-      # makes does not inherit in spinel: the same `new(*v)` by its class
+      # makes does not inherit in spinel: delegate to json/add/struct so
+      # requiring json alone does not carry a dynamic splat `klass.new(*v)`
+      # that widens every user class's initialize parameters.
       if struct
-        return klass.new(*v["v"])
+        return Struct.__json_create_for(klass, v)
       end
       v
     end

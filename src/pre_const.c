@@ -296,6 +296,14 @@ int sp_pre_is_folded_op(const char *op) {
   return 0;
 }
 
+int sp_pre_is_match_global(const char *name, size_t len) {
+  if (!name || !len) return 0;
+  static const char *const k_names[] = { "$~", "$&", "$`", "$'", "$+", NULL };
+  for (int i = 0; k_names[i]; i++)
+    if (pre_name_eq(name, len, k_names[i])) return 1;
+  return 0;
+}
+
 int sp_pre_is_core_op_owner(const char *name, size_t len) {
   if (!name || !len) return 0;
   static const char *const k_owners[] = {

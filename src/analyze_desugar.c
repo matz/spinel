@@ -8353,6 +8353,7 @@ typedef struct {
   int cli_defined_only;
   unsigned char *def_shadowed;
   int allow_rbconfig;
+  const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
 } PreNtCtx;
 
 static int pre_nt_is_core_op_owner(const char *nm) {
@@ -8516,6 +8517,7 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
         int re = nt_kind(nt, av[0]) == NK_RegularExpressionNode ? av[0]
                : nt_kind(nt, recv) == NK_RegularExpressionNode ? recv : -1;
         if (re < 0) return 0;
+        if (!sp_streq(op, "match?") && (!ctx->match_hot || ctx->match_hot[id])) return 0;
         int rc = 0; SpPreVal sv;
         if (!pre_nt_eval(nt, re == av[0] ? recv : av[0], ctx, allow_bare, &sv, &rc, depth + 1)) return 0;
         const char *src = nt_str(nt, re, "unescaped");
@@ -8590,6 +8592,7 @@ static int pre_nt_fold_cli_defined_guards(NodeTable *nt, int n0, const unsigned 
   if (!all_shadowed) return 0;
   memset(all_shadowed, 1, (size_t)nd);
   PreNtCtx dctx = { 0, 0, 0, base->allow_object, base->has_remove_const, base->core_ops_reopened, 1, all_shadowed };
+  dctx.match_hot = base->match_hot;
   int changed = 0;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -8618,6 +8621,57 @@ static int pre_nt_fold_cli_defined_guards(NodeTable *nt, int n0, const unsigned 
   return changed;
 }
 
+/* The frames of the tree (the program, a def, a class, module or singleton
+   class body), and whether each reads the match state (`$~`, `$1`,
+   `Regexp.last_match`; as subtree_reads_match_globals reads it, within one
+   frame): a match in such a frame sets `$~` for it, so it is run, not folded. */
+static int pre_nt_is_frame_kind(NodeKind k) {
+  return k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode;
+}
+static int pre_nt_frame_reads_match(const NodeTable *nt, int id, int root) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (!root && pre_nt_is_frame_kind(k)) return 0;
+  if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode) return 1;
+  if (k == NK_GlobalVariableReadNode) {
+    const char *gn = nt_str(nt, id, "name");
+    if (gn && sp_pre_is_match_global(gn, strlen(gn))) return 1;
+  }
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, id, "name");
+    const char *rn = nm && sp_streq(nm, "last_match") ? pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1) : NULL;
+    if (rn && sp_streq(rn, "Regexp")) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (pre_nt_frame_reads_match(nt, ch, 0)) return 1;
+  return 0;
+}
+static void pre_nt_mark_match_hot(const NodeTable *nt, int id, int hot, unsigned char *out, int n0) {
+  if (id < 0 || id >= n0) return;
+  out[id] = (unsigned char)hot;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    pre_nt_mark_match_hot(nt, ch, pre_nt_is_frame_kind(nt_kind(nt, ch)) ? pre_nt_frame_reads_match(nt, ch, 1) : hot, out, n0);
+}
+/* Per node, whether its frame reads the match state: every node, when a
+   global aliases a match global (English's `$MATCH`) or stands under no
+   program. */
+static unsigned char *pre_nt_match_hot(const NodeTable *nt, int n0) {
+  unsigned char *hot = sp_xmalloc((size_t)(n0 > 0 ? n0 : 1));
+  memset(hot, 1, (size_t)(n0 > 0 ? n0 : 1));
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_AliasGlobalVariableNode) continue;
+    int old = nt_ref(nt, id, "old_name");
+    NodeKind ok = old >= 0 ? nt_kind(nt, old) : NK_CallNode;
+    const char *gn = ok == NK_GlobalVariableReadNode ? nt_str(nt, old, "name") : NULL;
+    if (ok == NK_BackReferenceReadNode || ok == NK_NumberedReferenceReadNode || (gn && sp_pre_is_match_global(gn, strlen(gn)))) return hot;
+  }
+  for (int id = 0; id < n0; id++)
+    if (nt_kind(nt, id) == NK_ProgramNode) pre_nt_mark_match_hot(nt, id, pre_nt_frame_reads_match(nt, id, 1), hot, n0);
+  return hot;
+}
+
 static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   int ndefs = sp_pre_define_count();
   ctx->allow_engine = 1;
@@ -8629,10 +8683,16 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   ctx->core_ops_reopened = 0;
   ctx->cli_defined_only = 0;
   ctx->def_shadowed = ndefs > 0 ? sp_xcalloc((size_t)ndefs, 1) : NULL;
+  ctx->match_hot = pre_nt_match_hot(nt, n0);
   for (int id = 0; id < n0; id++) {
     if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
       continue;
     NodeKind k = nt_kind(nt, id);
+    /* `RbConfig::CONFIG["host_os"] += s`, `||=`, `&&=`, and a target of a
+       multiple assignment write the table as its `[]=` does */
+    if ((k == NK_IndexOperatorWriteNode || k == NK_IndexAndWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexTargetNode) &&
+        pre_nt_is_rbconfig_config(nt, nt_ref(nt, id, "receiver"), 1))
+      ctx->allow_rbconfig = 0;
     if (k == NK_CallNode) {
       int ac = 0, via = 0;
       const int *av = call_args(nt, id, &ac);
@@ -8704,6 +8764,7 @@ int desugar_engine_branches(Compiler *c) {
   if (pre_nt_fold_cli_defined_guards(nt, n0, in_pat, in_bo, &pctx)) {
     changed = 1;
     free(pctx.def_shadowed);
+    free((void *)pctx.match_hot);
     pre_nt_scan_ctx(nt, n0, &pctx);
   }
   int eng = pctx.allow_engine, ver = pctx.allow_version;
@@ -8788,6 +8849,7 @@ int desugar_engine_branches(Compiler *c) {
     changed = 1;
   }
   free(pctx.def_shadowed);
+  free((void *)pctx.match_hot);
   free(in_pat);
   free(in_bo);
   for (int id = 0; id < nt->count; id++) {

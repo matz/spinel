@@ -107,6 +107,8 @@ TEST_SKIP += test/fifo_open_does_not_pin_worker.rb test/issue_3118.rb test/fifo_
 TEST_SKIP += test/io_sysopen_flags.rb test/ffi_bool_return_low_byte.rb test/file_utime_nanoseconds.rb
 # what RbConfig and Gem.win_platform? answer on Windows, as in CRuby there
 TEST_SKIP += test/gem_rbconfig_stub.rb test/gem_toplevel_path.rb
+# a case on the host OS, and a regexp against the platform, answer for a POSIX host
+TEST_SKIP += test/platform_case_host_os.rb test/platform_guard_match_state.rb
 # winsock accepts a whole non-blocking send while its buffer has room
 TEST_SKIP += test/sp_net_write_partial.rb
 # tools/cident.sh, a POSIX shell tool: its forks run past the 10 s limit under MSYS2

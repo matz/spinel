@@ -121,7 +121,9 @@ cleanly even under `--strict-require`. A regexp of plain alternatives against
 one of those (`RUBY_PLATFORM =~ /mswin|mingw/`, `!~`, `match?`) is read the
 same way, and so is a `case` on one whose `when`s are such regexps or fixed
 values, as a library picks its terminal layer by the host OS: the branches that
-do not run on the target are dropped with their requires.
+do not run on the target are dropped with their requires. A match sets `$~`,
+so `=~`, `!~` and a regexp `when` are left to run time in a frame that reads
+the match state (`$~`, `$&`, `$1`, `Regexp.last_match`); `match?` sets nothing.
 
 A few `require`s name a capability Spinel already provides as core, and are
 **tolerated** as a no-op (modern CRuby treats them as already-loaded too):

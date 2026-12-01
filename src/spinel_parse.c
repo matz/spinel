@@ -1579,6 +1579,11 @@ static void emit_index_write_fields(int id, const pm_node_t *node, pm_node_t *re
  * missing libraries, widen inference, or pollute g_require_unread, while
  * preserving Ruby's lexical local variable declarations (`dead_locals`). */
 
+/* A frame (a file's top level, a method, a class body) of a scanned file, and
+   whether it reads the match state (`$~`, `$1`, `Regexp.last_match`): a match
+   in such a frame is run, not folded, since it sets `$~` for the frame. */
+typedef struct { const pm_parser_t *p; const uint8_t *start, *end; int hot; } SpPreFrame;
+
 typedef struct {
   int initialized;
   int allow_engine;
@@ -1591,6 +1596,9 @@ typedef struct {
   unsigned char *def_shadowed;
   int ndefs;
   int allow_rbconfig;   /* RbConfig is builtins/rbconfig.rb's, not the program's own */
+  SpPreFrame *frames;   /* the frames of the files scanned so far */
+  int nframes, capframes;
+  int match_aliased;    /* a global aliases a match global (English's `$MATCH`): every frame may read one */
 } SpPreFileCtx;
 
 static const SpPreFileCtx *g_flat_pre = NULL;
@@ -1600,7 +1608,33 @@ static int g_in_basic_object = 0;
 static void sp_pre_ctx_free(SpPreFileCtx *c) {
   if (!c) return;
   free(c->def_shadowed);
+  free(c->frames);
   memset(c, 0, sizeof *c);
+}
+
+static void sp_pre_frame_add(SpPreFileCtx *c, const SpPreFrame *f) {
+  for (int i = 0; i < c->nframes; i++)
+    if (c->frames[i].p == f->p && c->frames[i].start == f->start && c->frames[i].end == f->end) return;
+  if (c->nframes == c->capframes) {
+    c->capframes = c->capframes ? c->capframes * 2 : 64;
+    c->frames = realloc(c->frames, (size_t)c->capframes * sizeof *c->frames);
+    if (!c->frames) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  }
+  c->frames[c->nframes++] = *f;
+}
+
+/* Does the frame `node` is in read the match state? Its innermost frame
+   answers; 1 when a global aliases a match global, or no frame of its file
+   is known (a file the scan skipped). */
+static int sp_pre_pm_match_hot(const SpPreFileCtx *ctx, const pm_parser_t *p, const pm_node_t *node) {
+  if (!ctx || ctx->match_aliased) return 1;
+  const SpPreFrame *in = NULL;
+  for (int i = 0; i < ctx->nframes; i++) {
+    const SpPreFrame *f = &ctx->frames[i];
+    if (f->p != p || node->location.start < f->start || node->location.start >= f->end) continue;
+    if (!in || f->start >= in->start) in = f;
+  }
+  return in ? in->hot : 1;
 }
 
 /* Merge `src` into `dst`. Returns 1 if `dst` was already initialized and any
@@ -1616,6 +1650,9 @@ static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
     dst->allow_rbconfig = src->allow_rbconfig;
     dst->has_remove_const = src->has_remove_const;
     dst->core_ops_reopened = src->core_ops_reopened;
+    dst->match_aliased = src->match_aliased;
+    dst->frames = NULL; dst->nframes = dst->capframes = 0;
+    for (int i = 0; i < src->nframes; i++) sp_pre_frame_add(dst, &src->frames[i]);
     dst->cli_defined_only = 0;
     dst->ndefs = src->ndefs;
     if (src->ndefs > 0) {
@@ -1633,6 +1670,8 @@ static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
   if (!src->allow_rbconfig && dst->allow_rbconfig) { dst->allow_rbconfig = 0; tightened = 1; }
   if (src->has_remove_const && !dst->has_remove_const) { dst->has_remove_const = 1; tightened = 1; }
   if (src->core_ops_reopened && !dst->core_ops_reopened) { dst->core_ops_reopened = 1; tightened = 1; }
+  if (src->match_aliased && !dst->match_aliased) { dst->match_aliased = 1; tightened = 1; }
+  for (int i = 0; i < src->nframes; i++) sp_pre_frame_add(dst, &src->frames[i]);
   for (int i = 0; i < dst->ndefs && i < src->ndefs; i++)
     if (src->def_shadowed && src->def_shadowed[i] && !dst->def_shadowed[i]) {
       dst->def_shadowed[i] = 1;
@@ -1847,6 +1886,7 @@ static int sp_pre_pev_call(PevCtx *ev, pm_call_node_t *c, Mv *out) {
     const pm_node_t *re = PM_NODE_TYPE(av[0]) == PM_REGULAR_EXPRESSION_NODE ? av[0]
                         : PM_NODE_TYPE(c->receiver) == PM_REGULAR_EXPRESSION_NODE ? c->receiver : NULL;
     if (!re) return 0;
+    if (strcmp(op, "match?") != 0 && sp_pre_pm_match_hot(st->ctx, st->p, (const pm_node_t *)c)) return 0;
     Mv sm; SpPreVal sv, res;
     if (!pev_eval(ev, re == av[0] ? c->receiver : av[0], &sm) || !sp_pre_from_mv(&sm, &sv)) return 0;
     const pm_string_t *u = &((const pm_regular_expression_node_t *)re)->unescaped;
@@ -1942,10 +1982,12 @@ static int sp_pre_pm_value(const pm_parser_t *p, const pm_node_t *node, const Sp
    runs is decided, `*live` its statements (NULL for an empty one) and
    `*is_else` whether it is the else, or no when matched. 0 when a condition
    ahead of the first match is not decided here, or the predicate is not
-   fixed, which leaves the case to run time. */
+   fixed, which leaves the case to run time; so does a program that reopens a
+   core `===` or `==`, and a frame that reads the match state, which a
+   regexp `when` sets. */
 static int sp_pre_pm_case_live(const pm_parser_t *p, const pm_case_node_t *n, const SpPreFileCtx *ctx, int allow_bare,
                                const pm_node_t **live, int *is_else) {
-  if (!n->predicate || !ctx) return 0;
+  if (!n->predicate || !ctx || ctx->core_ops_reopened) return 0;
   int used = 0; SpPreVal pv;
   if (!sp_pre_pm_value(p, n->predicate, ctx, allow_bare, &pv, &used) || !used) return 0;
   for (size_t i = 0; i < n->conditions.size; i++) {
@@ -1954,6 +1996,7 @@ static int sp_pre_pm_case_live(const pm_parser_t *p, const pm_case_node_t *n, co
       const pm_node_t *cn = w->conditions.nodes[k];
       SpPreVal r;
       if (PM_NODE_TYPE(cn) == PM_REGULAR_EXPRESSION_NODE) {
+        if (sp_pre_pm_match_hot(ctx, p, cn)) return 0;
         const pm_string_t *u = &((const pm_regular_expression_node_t *)cn)->unescaped;
         if (!sp_pre_eval_regexp_match(&pv, (const char *)pm_string_source(u), pm_string_length(u),
                                       PM_NODE_FLAG_P(cn, PM_REGULAR_EXPRESSION_FLAGS_IGNORE_CASE) != 0, "===", &r)) return 0;
@@ -2041,6 +2084,52 @@ static void sp_gvar_alias_collect(const pm_parser_t *p, const pm_node_t *root, c
   pm_visit_node(root, sp_gvar_alias_visit, &cx);
 }
 
+/* Does the frame whose body is under `node` read the match state? The reads
+   of its own frame count (a block's are its frame's); a nested def, class or
+   module is a frame of its own. As subtree_reads_match_globals reads the
+   flattened tree. */
+typedef struct { const pm_parser_t *p; int hit; } SpPreMatchScan;
+static bool sp_pre_pm_match_read_visit(const pm_node_t *node, void *data) {
+  SpPreMatchScan *m = data;
+  if (m->hit) return false;
+  switch (PM_NODE_TYPE(node)) {
+  case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: return false;
+  case PM_BACK_REFERENCE_READ_NODE: case PM_NUMBERED_REFERENCE_READ_NODE: m->hit = 1; return false;
+  case PM_GLOBAL_VARIABLE_READ_NODE: {
+    const pm_constant_t *nm = pm_constant_pool_id_to_constant(&m->p->constant_pool, ((const pm_global_variable_read_node_t *)node)->name);
+    if (sp_pre_is_match_global((const char *)nm->start, nm->length)) { m->hit = 1; return false; }
+    return true;
+  }
+  case PM_CALL_NODE: {
+    const pm_call_node_t *c = (const pm_call_node_t *)node;
+    const pm_constant_t *nm = pm_constant_pool_id_to_constant(&m->p->constant_pool, c->name);
+    const char *rn = NULL; size_t rl = 0;
+    if (nm->length == 10 && memcmp(nm->start, "last_match", 10) == 0 && c->receiver &&
+        sp_pre_pm_const_name(m->p, c->receiver, &rn, &rl, 1) && rl == 6 && memcmp(rn, "Regexp", 6) == 0) { m->hit = 1; return false; }
+    return true;
+  }
+  default: return true;
+  }
+}
+
+/* Note the frame `node` opens (a def, class, module, singleton class, or the
+   program) and whether its body reads the match state. */
+static void sp_pre_note_frame(const pm_parser_t *p, SpPreFileCtx *ctx, const pm_node_t *node) {
+  const pm_node_t *body = NULL;
+  switch (PM_NODE_TYPE(node)) {
+  case PM_DEF_NODE: body = ((const pm_def_node_t *)node)->body; break;
+  case PM_CLASS_NODE: body = ((const pm_class_node_t *)node)->body; break;
+  case PM_MODULE_NODE: body = ((const pm_module_node_t *)node)->body; break;
+  case PM_SINGLETON_CLASS_NODE: body = ((const pm_singleton_class_node_t *)node)->body; break;
+  case PM_PROGRAM_NODE: body = (const pm_node_t *)((const pm_program_node_t *)node)->statements; break;
+  default: return;
+  }
+  SpPreMatchScan m = { p, 0 };
+  if (body) pm_visit_node(body, sp_pre_pm_match_read_visit, &m);
+  SpPreFrame f = { p, node->location.start, node->location.end, m.hit };
+  sp_pre_frame_add(ctx, &f);
+}
+
 typedef struct {
   const pm_parser_t *p;
   SpPreFileCtx *ctx;
@@ -2092,6 +2181,7 @@ static int sp_pre_pm_sent_name(const pm_parser_t *p, const pm_call_node_t *c,
 static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
   SpPreScan *s = data;
   pm_node_type_t t = PM_NODE_TYPE(node);
+  if (t == PM_DEF_NODE || t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) sp_pre_note_frame(s->p, s->ctx, node);
   if (t == PM_IN_NODE) {
     const pm_in_node_t *n = (const pm_in_node_t *)node;
     int prev = s->in_pattern;
@@ -2207,6 +2297,27 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
       s->nest_depth--;
       return false;
     }
+    /* `RbConfig::CONFIG["host_os"] += s`, `||=`, `&&=`, and a target of a
+       multiple assignment write the table as its `[]=` does */
+    case PM_INDEX_OPERATOR_WRITE_NODE: case PM_INDEX_AND_WRITE_NODE: case PM_INDEX_OR_WRITE_NODE: case PM_INDEX_TARGET_NODE: {
+      const pm_node_t *recv = t == PM_INDEX_OPERATOR_WRITE_NODE ? ((const pm_index_operator_write_node_t *)node)->receiver
+                            : t == PM_INDEX_AND_WRITE_NODE ? ((const pm_index_and_write_node_t *)node)->receiver
+                            : t == PM_INDEX_OR_WRITE_NODE ? ((const pm_index_or_write_node_t *)node)->receiver
+                            : ((const pm_index_target_node_t *)node)->receiver;
+      if (recv && sp_pre_pm_is_rbconfig_config(s->p, recv, 1)) s->ctx->allow_rbconfig = 0;
+      break;
+    }
+    /* `alias $m $~` (English's): a read of the alias reads the match state */
+    case PM_ALIAS_GLOBAL_VARIABLE_NODE: {
+      const pm_node_t *old = ((const pm_alias_global_variable_node_t *)node)->old_name;
+      if (!old) break;
+      if (PM_NODE_TYPE(old) == PM_BACK_REFERENCE_READ_NODE || PM_NODE_TYPE(old) == PM_NUMBERED_REFERENCE_READ_NODE) s->ctx->match_aliased = 1;
+      else if (PM_NODE_TYPE(old) == PM_GLOBAL_VARIABLE_READ_NODE) {
+        const pm_constant_t *nm = pm_constant_pool_id_to_constant(&s->p->constant_pool, ((const pm_global_variable_read_node_t *)old)->name);
+        if (sp_pre_is_match_global((const char *)nm->start, nm->length)) s->ctx->match_aliased = 1;
+      }
+      break;
+    }
     case PM_CALL_NODE: {
       const pm_call_node_t *c = (const pm_call_node_t *)node;
       const char *mn = NULL; size_t ml = 0; int via = 0;
@@ -2255,6 +2366,7 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   out->allow_rbconfig = inherit && inherit->initialized ? inherit->allow_rbconfig : 1;
   out->has_remove_const = inherit && inherit->initialized ? inherit->has_remove_const : 0;
   out->core_ops_reopened = inherit && inherit->initialized ? inherit->core_ops_reopened : 0;
+  out->match_aliased = inherit && inherit->initialized ? inherit->match_aliased : 0;
   out->ndefs = nd;
   if (nd > 0) {
     out->def_shadowed = calloc((size_t)nd, 1);
@@ -2269,6 +2381,7 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   if (all_shad) memset(all_shad, 1, (size_t)nd);
   SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0 };
   pm_visit_node(root, sp_pre_scan_visit, &s);
+  sp_pre_note_frame(p, out, root);
   if (out->has_remove_const || out->core_ops_reopened || !out->allow_object) {
     for (int i = 0; i < nd; i++) if (guarded[i]) out->def_shadowed[i] = 1;
   }

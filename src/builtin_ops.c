@@ -3349,6 +3349,71 @@ const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc
 int bop_class_row_count(void) { return (int)(sizeof bop_class_rows / sizeof bop_class_rows[0]); }
 const BuiltinClassOp *bop_class_row(int i) { return i >= 0 && i < bop_class_row_count() ? &bop_class_rows[i] : NULL; }
 
+/* Kernel's hand-lowered functions (emit_call_kernel_arms and the arms after it), one row per name and
+   arity form: the arity from the tables above, the block form, the result where it is fixed
+   (BOPF_INFERRED where it depends on the call's arguments), the facts a name list used to hold
+   (BOPF_DIVERGES, BOPF_STDOUT; a call with no value a program reads has the result TY_VOID: puts, print, warn,
+   printf, require, raise, and p and pp, which the late void typing takes, their value forms having arms of
+   their own) and the stage of the emission chain that renders it.
+   No emission reads these rows yet: they are a table of their own, apart from bop_rows, so that no plan
+   answer that reads a row of BOP_KERNEL moves before the dispatch default renders them. String and
+   respond_to_missing? are in bop_rows. */
+static const BuiltinOp bop_kernel_fn_rows[] = {
+  { BOP_KERNEL, "Integer",           1, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "Float",             1, 1,           BF_ANY,      TY_FLOAT,      BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "Array",             1, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "Hash",              1, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "Rational",          1, 2,           BF_ANY,      TY_RATIONAL,   BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 3 },
+  { BOP_KERNEL, "Complex",           1, 2,           BF_ANY,      TY_COMPLEX,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 3 },
+  { BOP_KERNEL, "format",            1, BOP_ARGC_ANY, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "sprintf",           1, BOP_ARGC_ANY, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "rand",              0, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "srand",             0, 1,           BF_ANY,      TY_INT,        BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "gets",              0, BOP_ARGC_ANY, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "readline",          0, BOP_ARGC_ANY, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "select",            1, 4,           BF_ANY,      TY_POLY,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "sleep",             0, 1,           BF_ANY,      TY_INT,        BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "fork",              0, 0,           BF_REQUIRED, TY_INT,        BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "at_exit",           0, 0,           BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "exit",              0, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES, 0 },
+  { BOP_KERNEL, "exit!",             0, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES, 0 },
+  { BOP_KERNEL, "abort",             0, 1,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES, 0 },
+  { BOP_KERNEL, "__dir__",           0, 0,           BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "__method__",        0, 0,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "__callee__",        0, 0,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "block_given?",      0, 0,           BF_ANY,      TY_BOOL,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "freeze",            0, 0,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "frozen?",           0, 0,           BF_ANY,      TY_BOOL,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "puts",              0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "print",             0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "p",                 0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "pp",                0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "putc",              1, 1,           BF_ANY,      BOPR_ARG0,     BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "warn",              0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 0 },
+  { BOP_KERNEL, "printf",            0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_STDOUT, 0 },
+  { BOP_KERNEL, "caller",            0, 2,           BF_ANY,      TY_STR_ARRAY,  BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 1 },
+  { BOP_KERNEL, "caller_locations",  0, 2,           BF_ANY,      TY_POLY_ARRAY, BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 1 },
+  { BOP_KERNEL, "eval",              1, 4,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 1 },
+  { BOP_KERNEL, "loop",              0, 0,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 1 },
+  { BOP_KERNEL, "catch",             0, 1,           BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 1 },
+  { BOP_KERNEL, "throw",             1, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES, 1 },
+  { BOP_KERNEL, "`",                 1, 1,           BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 1 },
+  { BOP_KERNEL, "system",            1, BOP_ARGC_ANY, BF_ANY,      TY_POLY,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 1 },
+  { BOP_KERNEL, "trap",              1, 2,           BF_ANY,      TY_POLY,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 1 },
+  { BOP_KERNEL, "raise",             0, 3,           BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES, 2 },
+  { BOP_KERNEL, "fail",              0, 3,           BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE | BOPF_DIVERGES, 2 },
+  { BOP_KERNEL, "require",           1, 1,           BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 4 },
+  { BOP_KERNEL, "require_relative",  1, 1,           BF_ANY,      TY_VOID,       BOPE_NONE, NULL, 0, 0, BOPF_PRIVATE, 4 },
+};
+#define BOP_NKFN ((int)(sizeof bop_kernel_fn_rows / sizeof bop_kernel_fn_rows[0]))
+
+const BuiltinOp *bop_kernel_fn_named(const char *name) {
+  for (int i = 0; name && i < BOP_NKFN; i++)
+    if (bop_kernel_fn_rows[i].name[0] == name[0] && sp_streq(bop_kernel_fn_rows[i].name, name)) return &bop_kernel_fn_rows[i];
+  return NULL;
+}
+const BuiltinOp *bop_kernel_fn_row(int i) { return i >= 0 && i < BOP_NKFN ? &bop_kernel_fn_rows[i] : NULL; }
+
 int bop_row_count(void) { return (int)(sizeof bop_rows / sizeof bop_rows[0]); }
 const BuiltinOp *bop_row(int i) { return i >= 0 && i < bop_row_count() ? &bop_rows[i] : NULL; }
 

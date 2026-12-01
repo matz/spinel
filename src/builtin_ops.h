@@ -422,6 +422,12 @@ typedef struct BuiltinOp {
    characters, where a poll at each pass of a tight loop would cost more
    than it saves. */
 #define BOPF_WALKS_RECV 2097152u
+/* A Kernel function that never returns (raise, fail, throw, exit, exit!,
+   abort): the code after a call of it is not reached by falling through. */
+#define BOPF_DIVERGES   4194304u
+/* A Kernel function that writes $stdout (puts, print, p, pp, putc, printf):
+   a program that reassigns $stdout must route it. */
+#define BOPF_STDOUT     8388608u
 
 /* A row's recv may name a family of kinds rather than one; a caller looks
    the family up with the family's value. Not a TyKind any value has. */
@@ -506,6 +512,12 @@ typedef struct BuiltinOp {
 int bop_row_count(void);
 const BuiltinOp *bop_row(int i);
 const BuiltinOp *bop_find(TyKind rt, const char *name, int argc, int has_block);
+/* Kernel's hand-lowered functions (format, rand, puts, raise, loop, ...) have rows of their own, one per name
+   and arity form, apart from bop_rows until the dispatch default renders them. The first row of `name`
+   (its facts, flags and result, are the name's: every row of a name states the same), or NULL. */
+const BuiltinOp *bop_kernel_fn_named(const char *name);
+/* ...in order, for a check that walks them (builtin_ops_arity_check): row i, NULL past the last */
+const BuiltinOp *bop_kernel_fn_row(int i);
 /* The flags (BOPF_*) of the row of kind rt for `name`, 0 for none */
 unsigned bop_flags(TyKind rt, const char *name);
 /* Does `name` on `rt` walk its receiver (BOPF_WALKS_RECV, on any of its rows)? */

@@ -8109,7 +8109,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "to_f")) { *out = TY_FLOAT; return 1; }
   if (sp_streq(name, "to_sym")) { *out = TY_SYMBOL; return 1; }
 
-  if (is_void_call(name) && recv < 0 && !an_bare_call_class_owned(c, id)) { *out = TY_VOID; return 1; }
+  { const BuiltinOp *vr = bop_kernel_fn_named(name);
+    if (vr && vr->result == TY_VOID && recv < 0 && !an_bare_call_class_owned(c, id)) { *out = TY_VOID; return 1; } }
 
   /* $stdout/$stderr.puts/print/write return nil (so a value-position use --
      an if/else arm or assignment -- unifies and boxes as nil). */

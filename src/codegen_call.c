@@ -22480,6 +22480,12 @@ int builtin_ops_arity_check(void) {
     if (!cls) continue;
     bad += bop_row_outside(cls, "#", r, arity_spec_find(sp_builtin_arity_spec_tbl, cls, r->name, 1), kw_used, &checked);
   }
+  /* Kernel's functions (bop_kernel_fn_row), against Kernel's own counts */
+  for (int i = 0; bop_kernel_fn_row(i); i++) {
+    const BuiltinOp *r = bop_kernel_fn_row(i);
+    if (r->argc_max == BOP_ARGC_ANY) continue;
+    bad += bop_row_outside("Kernel", ".", r, arity_spec_find(sp_builtin_cmeth_arity_spec_tbl, "Kernel", r->name, 1), kw_used, &checked);
+  }
   /* the class-side rows, against their own class's class-method counts */
   for (int i = 0; i < bop_class_row_count(); i++) {
     const BuiltinClassOp *r = bop_class_row(i);

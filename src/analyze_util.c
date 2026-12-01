@@ -1913,12 +1913,6 @@ int is_eq_op(const char *op) {
   static const char *const set[] = {"==", "!=", "===", NULL};
   return str_in(op, set);
 }
-int is_void_call(const char *name) {
-  static const char *const set[] = {
-    "puts", "print", "p", "pp", "require", "require_relative",
-    "raise", "fail", "warn", "printf", NULL};
-  return str_in(name, set);
-}
 /* 1 for a local-write kind whose `value` is what the local then holds (a
    plain write, or `||=`/`&&=`, which bind it or keep the old one); 0 for a
    multiple-assignment, for, rescue or pattern target and for `op=`. */

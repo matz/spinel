@@ -937,8 +937,8 @@ void refuse_unredirected_output(Compiler *c, int id) {
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
-  int prints = is_text_print(name) ||
-               ((is_inspect_print(name) || is_printf_name(name) || sp_streq(name, "putc")) && argc > 0);
+  const BuiltinOp *kr = bop_kernel_fn_named(name);
+  int prints = kr && (kr->flags & BOPF_STDOUT) && (is_text_print(name) || argc > 0);
   if (!prints || !std_stream_assigned(c, "$stdout")) return;
   if (bare_call_class_owned(c, id) || std_stream_bare_call_own(c, id, name)) return;
   char msg[200];

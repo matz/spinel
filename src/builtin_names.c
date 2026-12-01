@@ -7,6 +7,7 @@
 #include <string.h>
 #include "types.h"
 #include "builtin_names.h"
+#include "builtin_ops.h"
 #include "analyze_internal.h"
 #include "../lib/sp_kernel_private.h"
 
@@ -548,8 +549,8 @@ int is_kernel_conversion_name(const char *n) {
 }
 
 int is_diverging_call(const char *n) {
-  return sp_streq(n, "raise") || sp_streq(n, "fail") || sp_streq(n, "throw") ||
-         sp_streq(n, "exit") || sp_streq(n, "exit!") || sp_streq(n, "abort");
+  const BuiltinOp *r = bop_kernel_fn_named(n);
+  return r && (r->flags & BOPF_DIVERGES);
 }
 
 int is_block_loop_method(const char *n) {

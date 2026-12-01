@@ -18032,8 +18032,10 @@ static int oa_printer_takes_args(Compiler *c, int id, const char *walk_disc, int
   if (answers_arg && !(id < nc && walk_disc[id])) return 0;
   if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || comp_self_call_mi(c, id, nm) >= 0) return 0;
   if (cplan_builtin_overridden(c, "Array", "inspect") || cplan_builtin_overridden(c, "Array", "to_s")) return 0;
-  int argc; const int *argv = nt_call_args(nt, id, &argc);
-  return argc > 0 && !nt_argv_has_splat(nt, argv, argc) && !nt_argv_has_keywords(nt, argv, argc);
+  int args = nt_ref(nt, id, "arguments");
+  if (args < 0 || nt_args_has_splat(nt, args) || nt_args_has_keywords(nt, args)) return 0;
+  int argc = 0; nt_arr(nt, args, "arguments", &argc);
+  return argc > 0;
 }
 /* Does the block parameter `nm` (a local of scope s) that a walk binds to
    each row of a table keep that row a row of kind `row`? A typed row holds

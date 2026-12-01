@@ -73,6 +73,8 @@ static int interp_has_segments(const NodeTable *nt, int id) {
    indent differently)? That is the condition emit_interp folds on
    (ndyn_or_scalar == 0 below), asked of the node alone. */
 int interp_is_literal_fold(const NodeTable *nt, int id) {
+  int hint = nt_istr_literal_fold_hint(nt, id);
+  if (hint >= 0) return hint;
   int *flat = NULL, n = 0, cap = 0, fold = 1;
   interp_flatten(nt, id, &flat, &n, &cap);
   for (int k = 0; k < n && fold; k++)

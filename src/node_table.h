@@ -523,10 +523,13 @@ static inline int nt_kind_iter_next(NtKindIter *it) {
 #define NT_PMF_ARGS_MULTI_SPLAT 0x40u  /* PM_ARGUMENTS_NODE_FLAGS_CONTAINS_MULTIPLE_SPLATS */
 #define NT_PMF_ARR_SPLAT        0x04u  /* PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT */
 #define NT_PMF_KWH_SYMBOL_KEYS  0x04u  /* PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS */
+#define NT_PMF_ISTR_FROZEN      0x04u  /* PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN */
+#define NT_PMF_ISTR_MUTABLE     0x08u  /* PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE */
 
 #define NT_PMF_STALE_ARGS       0x01u
 #define NT_PMF_STALE_ARR        0x02u
 #define NT_PMF_STALE_KWH        0x04u
+#define NT_PMF_STALE_ISTR       0x08u
 
 NodeTable *nt_new_table(void);
 void nt_put_kind(NodeTable *nt, int id, NodeKind kind);
@@ -1044,6 +1047,34 @@ static inline int nt_args_has_splat(const NodeTable *nt, int args) {
   int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
   return nt_argv_has_splat(nt, av, ac);
 }
+static inline int nt_args_has_keywords(const NodeTable *nt, int args) {
+  if (args < 0 || args >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[args];
+  if (nd->kind == NK_ArgumentsNode && (nd->pm_flags & NT_PMF_VALID) && !(nt->pm_flags_stale & NT_PMF_STALE_ARGS))
+    return (nd->pm_flags & NT_PMF_ARGS_KEYWORDS) != 0;
+  int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
+  return nt_argv_has(nt, av, ac, NT_ARG_KEYWORDS);
+}
+static inline int nt_args_has_forwarding(const NodeTable *nt, int args) {
+  if (args < 0 || args >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[args];
+  if (nd->kind == NK_ArgumentsNode && (nd->pm_flags & NT_PMF_VALID) && !(nt->pm_flags_stale & NT_PMF_STALE_ARGS))
+    return (nd->pm_flags & NT_PMF_ARGS_FORWARDING) != 0;
+  int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
+  return nt_argv_has(nt, av, ac, NT_ARG_FORWARDING);
+}
+/* O(1) fast-path from Prism's PM_INTERPOLATED_STRING_NODE_FLAGS_{FROZEN,MUTABLE}:
+   returns 0 when Prism cleared both flags (proving dynamic interpolation),
+   or -1 when callers should inspect the parts tree. */
+static inline int nt_istr_literal_fold_hint(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return -1;
+  const SpNode *nd = &nt->nodes[id];
+  if (nd->kind == NK_InterpolatedStringNode && (nd->pm_flags & NT_PMF_VALID) &&
+      !(nt->pm_flags_stale & NT_PMF_STALE_ISTR) &&
+      (nd->pm_flags & (NT_PMF_ISTR_FROZEN | NT_PMF_ISTR_MUTABLE)) == 0)
+    return 0;
+  return -1;
+}
 /* A keyword hash of `**h` splats alone (`f(**h)`, `f(**a, **b)`), which
    passes nothing when they are all empty, where a `k: v` always passes. */
 static inline int nt_kwh_splats_only(const NodeTable *nt, int kwh) {
@@ -1098,6 +1129,14 @@ static inline int nt_argv_has_kwsplat(const NodeTable *nt, const int *argv, int 
   for (int i = 0; argv && i < argc; i++)
     if (nt_kind(nt, argv[i]) == NK_KeywordHashNode && nt_hash_has_splat(nt, argv[i])) return 1;
   return 0;
+}
+static inline int nt_args_has_kwsplat(const NodeTable *nt, int args) {
+  if (args < 0 || args >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[args];
+  if (nd->kind == NK_ArgumentsNode && (nd->pm_flags & NT_PMF_VALID) && !(nt->pm_flags_stale & NT_PMF_STALE_ARGS))
+    return (nd->pm_flags & NT_PMF_ARGS_KWSPLAT) != 0;
+  int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
+  return nt_argv_has_kwsplat(nt, av, ac);
 }
 /* Do the arguments bind a block's required parameters one to one -- no splat,
    block argument or `...`? A keyword hash is one positional Hash (a `**h`

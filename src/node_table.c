@@ -555,6 +555,11 @@ static void pm_flags_on_retype(NodeTable *nt, int id, NodeKind was, NodeKind now
     pm_flags_clear_up(nt, id, 2, NT_PMF_STALE_ARGS | NT_PMF_STALE_KWH);
   else if (was == NK_AssocNode || was == NK_SymbolNode)
     pm_flags_clear_up(nt, id, 2, NT_PMF_STALE_KWH);
+  if (was == NK_StringNode || now == NK_StringNode ||
+      was == NK_InterpolatedStringNode || now == NK_InterpolatedStringNode ||
+      was == NK_EmbeddedStatementsNode || now == NK_EmbeddedStatementsNode ||
+      was == NK_EmbeddedVariableNode || now == NK_EmbeddedVariableNode)
+    nt->pm_flags_stale |= NT_PMF_STALE_ISTR;
 }
 void nt_put_str(NodeTable *nt, int id, const char *key, const char *val, size_t len) {
   if (len == 16 && !memcmp(val, "__cext_extension", 16) && !strcmp(key, "name")) nt->has_cext_decls = 1;
@@ -1218,6 +1223,7 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
   if (!nd) return;
   nd->pm_flags = 0;
   if (nd->kind == NK_KeywordHashNode) pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_ARGS);
+  else if (nd->kind == NK_InterpolatedStringNode) nt->pm_flags_stale |= NT_PMF_STALE_ISTR;
   nt->edits++;
   int *copy = NULL;
   if (n > 0) {

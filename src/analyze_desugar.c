@@ -1389,7 +1389,6 @@ int class_eval_on_body_self(Compiler *c, int call) {
 static void fwd_ns_key(const NodeTable *nt, int id, char *key, size_t cap);
 static void fwd_key_add(char *key, size_t cap, const char *seg);
 static int fwd_new_node_like(NodeTable *nt, int like, const char *ty);
-static void fwd_copy_loc(NodeTable *nt, int id, int like);
 static int xs_is_extend_self(const NodeTable *nt, int st) {
   if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) return 0;
   const char *nm = nt_str(nt, st, "name");
@@ -11207,7 +11206,7 @@ int desugar_program_name_op_write(Compiler *c) {
       nt_node_set_ref(nt, rhs, "left", rd);
       nt_node_set_ref(nt, rhs, "right", val);
     }
-    fwd_copy_loc(nt, rhs, id);
+    nt_copy_loc(nt, rhs, id);
     int w = fwd_new_node_like(nt, id, "GlobalVariableWriteNode");
     nt_node_set_str(nt, w, "name", nm);
     nt_node_set_ref(nt, w, "value", rhs);
@@ -13685,7 +13684,7 @@ static int raise_value_own_exception(Compiler *c, int id, int npos) {
     int aa = nt_ref(nt, arm, "arguments"), an = 0;
     const int *aav = nt_arr(nt, aa, "arguments", &an);
     int ex = fwd_new_call(nt, k, "exception", npos == 2 ? aav[1] : -1);
-    fwd_copy_loc(nt, ex, kept);
+    nt_copy_loc(nt, ex, kept);
     nt_set_ignore_visibility(nt, ex, 1);   /* raise calls a private one too */
     /* (a `cause:` keyword stays the raise's own) */
     int moved[2] = { ex, an > npos ? aav[an - 1] : -1 };
@@ -13782,7 +13781,7 @@ static int rbt_raise(NodeTable *nt, int id, const int *args, int n) {
   int r = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1), a = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, a, "arguments", args, n);
   nt_node_set_ref(nt, r, "arguments", a);
-  fwd_copy_loc(nt, r, id);
+  nt_copy_loc(nt, r, id);
   nt_node_set_int(nt, r, "raise_own_kept", 1);
   return r;
 }
@@ -13830,10 +13829,10 @@ static int raise_backtrace_arg(Compiler *c, int id, const int *av, int kw) {
     }
   }
   int ex = fwd_new_call(nt, xk, "exception", m);
-  fwd_copy_loc(nt, ex, id);
+  nt_copy_loc(nt, ex, id);
   nt_set_ignore_visibility(nt, ex, 1);   /* raise calls a private one too */
   int sb = fwd_new_call(nt, rbt_var(c, nt, id, te, -1), "set_backtrace", bt);
-  fwd_copy_loc(nt, sb, id);
+  nt_copy_loc(nt, sb, id);
   int es[3] = { rbt_var(c, nt, id, te, ex), sb, rbt_var(c, nt, id, te, -1) };
   int body = nt_new_node(nt, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
   nt_node_set_arr(nt, body, "body", es, 3);
@@ -13915,7 +13914,7 @@ static int raise_kw_split_raise(Compiler *c, NodeTable *nt, int id, const int *p
   int r = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1), a = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, a, "arguments", args, n);
   nt_node_set_ref(nt, r, "arguments", a);
-  fwd_copy_loc(nt, r, id);
+  nt_copy_loc(nt, r, id);
   return r;
 }
 static int raise_kw_split_if(NodeTable *nt, int pred, int yes, int no) {
@@ -13998,7 +13997,7 @@ static int raise_kw_split(Compiler *c, int id, const int *av, int npos) {
   int msg_lit = k0 == NK_StringNode || k0 == NK_InterpolatedStringNode;
   /* the cause arm */
   int del = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "delete", raise_kw_split_sym(nt, "cause"));
-  fwd_copy_loc(nt, del, id);
+  nt_copy_loc(nt, del, id);
   int cw = rbt_var(c, nt, id, tc, del);
   /* A Hash left after X and m is a backtrace, whose TypeError
      set_backtrace raises before the cause is ever attached; so is the
@@ -14010,7 +14009,7 @@ static int raise_kw_split(Compiler *c, int id, const int *av, int npos) {
     int sc = fwd_new_node_like(nt, id, "ConstantReadNode");
     nt_node_set_str(nt, sc, "name", "String");
     int iss = fwd_new_call(nt, x0, "is_a?", sc);
-    fwd_copy_loc(nt, iss, id);
+    nt_copy_loc(nt, iss, id);
     left = raise_kw_split_if(nt, iss, raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, NULL),
                              raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, tc));
   }
@@ -14046,7 +14045,7 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   stm[ns++] = rbt_var(c, nt, id, th, raise_kw_clone_hash(nt, id, kh));
   /* a raise named like id's on the hash temp, or on no operand */
   int bare = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1);
-  fwd_copy_loc(nt, bare, id);
+  nt_copy_loc(nt, bare, id);
   int on_t = raise_kw_split_raise(c, nt, id, NULL, NULL, 0, th, 1, NULL);
   int on_t2 = raise_kw_split_raise(c, nt, id, NULL, NULL, 0, th, 1, NULL);
   /* raise(ArgumentError, "only cause is given with no arguments") */
@@ -14058,9 +14057,9 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   int ar = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1), aa = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, aa, "arguments", aargs, 2);
   nt_node_set_ref(nt, ar, "arguments", aa);
-  fwd_copy_loc(nt, ar, id);
+  nt_copy_loc(nt, ar, id);
   int del = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "delete", raise_kw_split_sym(nt, "cause"));
-  fwd_copy_loc(nt, del, id);
+  nt_copy_loc(nt, del, id);
   /* the builtin Hash's key?, delete and empty?: a program's own Hash
      methods do not decide which raise runs */
   nt_mark_builtin_call(nt, del);
@@ -14153,7 +14152,7 @@ int desugar_raise_own_exception(Compiler *c) {
     if (!raise_own_exception_ok(c, id, ci)) continue;
     int base = nt->count;
     int ex = fwd_new_call(nt, av[0], "exception", npos == 2 ? av[1] : -1);
-    fwd_copy_loc(nt, ex, id);
+    nt_copy_loc(nt, ex, id);
     nt_set_ignore_visibility(nt, ex, 1);   /* raise calls a private one too */
     int moved[2] = { ex, kw ? av[ac - 1] : -1 };
     nt_node_set_arr(nt, args, "arguments", moved, kw ? 2 : 1);
@@ -16524,15 +16523,10 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
   }
   return fwd_class_value_new_shape(fx);
 }
-static void fwd_copy_loc(NodeTable *nt, int id, int like) {
-  nt_node_set_int(nt, id, "node_line", nt_int(nt, like, "node_line", 0));
-  nt_node_set_int(nt, id, "node_file", nt_int(nt, like, "node_file", 0));
-  nt_node_set_int(nt, id, "node_col", nt_int(nt, like, "node_col", 0));
-}
 static int fwd_new_node_like(NodeTable *nt, int like, const char *ty) {
   int id = nt_new_node(nt, ty);
   if (id < 0) return -1;
-  fwd_copy_loc(nt, id, like);
+  nt_copy_loc(nt, id, like);
   return id;
 }
 /* is there a def of `name` at all? def_shape_by_name answers -1 both for
@@ -18239,12 +18233,10 @@ int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar,
 }
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int em = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_node(nt, "StringNode");
+  int em = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_frozen_str_like(nt, -1, head);
   int es = nt_new_node(nt, "EmbeddedStatementsNode"), self = nt_new_node(nt, "SelfNode");
   int who = inst ? fwd_new_call(nt, self, "class", -1) : self;
   if (inst) nt_mark_builtin_call(nt, who);   /* (the class the object is: a blank slate has no method `class`, and a program's own `class` does not name it) */
-  nt_node_set_str(nt, hd, "unescaped", head);
-  nt_node_set_str(nt, hd, "content", head);
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, who));
   int parts[2] = { hd, es };
   nt_node_set_arr(nt, em, "parts", parts, 2);
@@ -18369,13 +18361,10 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
     nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", values, count);
     condition = fwd_new_call(nt, nt_clone_subtree(nt, given), "==", nt_new_int(nt, arity));
   }
-  int msg = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_node(nt, "StringNode"), es = nt_new_node(nt, "EmbeddedStatementsNode"), tl = nt_new_node(nt, "StringNode");
-  nt_node_set_str(nt, hd, "unescaped", "wrong number of arguments (given ");
-  nt_node_set_str(nt, hd, "content", "wrong number of arguments (given ");
   char expected[32];
   snprintf(expected, sizeof expected, ", expected %d)", arity);
-  nt_node_set_str(nt, tl, "unescaped", expected);
-  nt_node_set_str(nt, tl, "content", expected);
+  int msg = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+  int es = nt_new_node(nt, "EmbeddedStatementsNode"), tl = nt_new_frozen_str_like(nt, -1, expected);
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, given));
   int parts[3] = { hd, es, tl };
   nt_node_set_arr(nt, msg, "parts", parts, 3);
@@ -18530,9 +18519,8 @@ int disp_send_behind_body(NodeTable *nt, int sup) {
   while (send_family_names[n]) n++;
   for (int i = n - 1; i >= 0; i--) {
     const char *nm = send_family_names[i];
-    int sym = nt_new_node(nt, "SymbolNode"), str = nt_new_node(nt, "StringNode"), test = nt_new_node(nt, "OrNode");
+    int sym = nt_new_node(nt, "SymbolNode"), str = nt_new_frozen_str_like(nt, -1, nm), test = nt_new_node(nt, "OrNode");
     nt_node_set_str(nt, sym, "value", nm);
-    nt_node_set_str(nt, str, "content", nm);
     int lr[2] = { sym, str };
     for (int k = 0; k < 2; k++) {
       int first = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__bipr"), "[]", nt_new_int(nt, 0));
@@ -20655,11 +20643,6 @@ static int spl_has_yield(const NodeTable *nt, int n) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (spl_has_yield(nt, _ch)) return 1; }
   return 0;
 }
-static int spl_str(NodeTable *nt, const char *s) {
-  int n = nt_new_node(nt, "StringNode");
-  if (n >= 0) { nt_node_set_str(nt, n, "unescaped", s); nt_node_set_str(nt, n, "content", s); }
-  return n;
-}
 static int spl_call(NodeTable *nt, int recv, const char *name, const int *args, int argc, int blk) {
   int call = nt_new_node(nt, "CallNode");
   nt_node_set_ref(nt, call, "receiver", recv);
@@ -20759,9 +20742,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
       char msg[96]; snprintf(msg, sizeof msg, ", expected %s)", exp);
       int sz = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
       int tos = spl_call(nt, sz, "to_s", NULL, 0, -1);
-      int pre = spl_str(nt, "wrong number of arguments (given ");
+      int pre = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");   /* (the operands of the message `+` builds) */
       int cat1 = spl_call(nt, pre, "+", &tos, 1, -1);
-      int post = spl_str(nt, msg);
+      int post = nt_new_frozen_str_like(nt, -1, msg);
       int cat2 = spl_call(nt, cat1, "+", &post, 1, -1);
       int ae = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, ae, "name", "ArgumentError");
       int rargs[2] = { ae, cat2 };
@@ -23556,9 +23539,9 @@ int desugar_reduce_splat_args(Compiler *c) {
     int eq1 = bs_bcall(&b, len[2], "==", &lit1, 1);
     /* "wrong number of arguments (given N, expected 0..2)", 1..2 for a call
        without a block, as Enumerable#inject words it */
-    int head = bs_new(&b, "StringNode"), tail = bs_new(&b, "StringNode");
-    if (head >= 0) nt_node_set_str(nt, head, "content", "wrong number of arguments (given ");
-    if (tail >= 0) nt_node_set_str(nt, tail, "content", blk >= 0 ? ", expected 0..2)" : ", expected 1..2)");
+    int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+    int tail = nt_new_frozen_str_like(nt, -1, blk >= 0 ? ", expected 0..2)" : ", expected 1..2)");
+    if (head < 0 || tail < 0) b.ok = 0;
     int ns = bs_bcall(&b, len[3], "to_s", NULL, 0);
     int m1 = bs_bcall(&b, head, "+", &ns, 1);
     int msg = bs_bcall(&b, m1, "+", &tail, 1);
@@ -23666,9 +23649,9 @@ int desugar_iter_splat_args(Compiler *c) {
     int ary = bs_new(&b, "ArrayNode");
     if (ary >= 0) nt_node_set_arr(nt, ary, "elements", av, argc);
     int wr = bs_write(&b, rn, recv), ws = bs_write(&b, sn, ary);
-    int head = bs_new(&b, "StringNode"), tail = bs_new(&b, "StringNode");
-    if (head >= 0) nt_node_set_str(nt, head, "content", "wrong number of arguments (given ");
-    if (tail >= 0) nt_node_set_str(nt, tail, "content", ", expected 0)");
+    int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+    int tail = nt_new_frozen_str_like(nt, -1, ", expected 0)");
+    if (head < 0 || tail < 0) b.ok = 0;
     int len = bs_call(&b, bs_read(&b, sn), "length", NULL, 0);
     int ns = bs_call(&b, len, "to_s", NULL, 0);
     int m1 = bs_call(&b, head, "+", &ns, 1);
@@ -26287,14 +26270,6 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
  * the call raises NotImplementedError when reached, and its methods no longer
  * leak into the enclosing class (they used to replace that class's own,
  * `initialize` included). */
-/* a String literal node shaped like `like` */
-static int str_node_like(NodeTable *nt, int like, const char *s) {
-  int n = fwd_new_node_like(nt, like, "StringNode");
-  if (n < 0) return -1;
-  nt_node_set_str(nt, n, "unescaped", s);
-  nt_node_set_str(nt, n, "content", s);
-  return n;
-}
 
 /* Turns node `id` into a bare CallNode (a reset drops its position, which a
    refusal naming the construct prints as FILE:LINE). */
@@ -26466,7 +26441,7 @@ static void cn_raise_module_super(NodeTable *nt, int id, int par) {
   int args = fwd_new_node_like(nt, id, "ArgumentsNode");
   int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
   nt_node_set_str(nt, ex, "name", "TypeError");
-  int msg = str_node_like(nt, id, "superclass must be an instance of Class (given an instance of Module)");
+  int msg = nt_new_str_like(nt, id, "superclass must be an instance of Class (given an instance of Module)");
   int av2[2] = { ex, msg };
   nt_node_set_arr(nt, args, "arguments", av2, 2);
   nt_node_set_ref(nt, id, "arguments", args);
@@ -26757,7 +26732,7 @@ static void sc_refuse(NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "sclass_self", 1);
   int args = fwd_new_node_like(nt, id, "ArgumentsNode");
   int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
-  int msg = str_node_like(nt, id, "spinel: the ancestry and the method table of a singleton class "
+  int msg = nt_new_str_like(nt, id, "spinel: the ancestry and the method table of a singleton class "
                                   "are not modeled");
   if (args < 0 || ex < 0 || msg < 0) return;
   nt_node_set_str(nt, ex, "name", "NotImplementedError");
@@ -27491,7 +27466,7 @@ static void builder_lower_refused(Compiler *c, int call, int par, int kind) {
   cn_reset_call(nt, call);
   nt_node_set_str(nt, call, "name", "raise");
   int args = fwd_new_node_like(nt, call, "ArgumentsNode");
-  int msg = str_node_like(nt, call, "Class.new with a non-constant superclass is not supported");
+  int msg = nt_new_str_like(nt, call, "Class.new with a non-constant superclass is not supported");
   nt_node_set_arr(nt, args, "arguments", &msg, 1);
   nt_node_set_ref(nt, call, "arguments", args);
   if (par >= 0) {
@@ -27743,7 +27718,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         int args = fwd_new_node_like(nt, id, "ArgumentsNode");
         int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
         nt_node_set_str(nt, ex, "name", "NotImplementedError");
-        int msg = str_node_like(nt, id, "spinel: defining methods on a class held in a variable "
+        int msg = nt_new_str_like(nt, id, "spinel: defining methods on a class held in a variable "
                                  "(class_eval with a def) is not supported");
         int av2[2] = { ex, msg };
         nt_node_set_arr(nt, args, "arguments", av2, 2);
@@ -27913,7 +27888,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     int args = fwd_new_node_like(nt, id, "ArgumentsNode");
     int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
     nt_node_set_str(nt, ex, "name", "NotImplementedError");
-    int msg = str_node_like(nt, id, "spinel: Class.new or Module.new with a block that captures outer locals is not supported");
+    int msg = nt_new_str_like(nt, id, "spinel: Class.new or Module.new with a block that captures outer locals is not supported");
     int av2[2] = { ex, msg };
     nt_node_set_arr(nt, args, "arguments", av2, 2);
     nt_node_set_ref(nt, id, "arguments", args);
@@ -28074,6 +28049,7 @@ void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is,
   if (self_mod && (nt_is_super_kind(dv))) {
     nt_node_reset(nt, node, "StringNode");
     nt_node_set_str(nt, node, "content", "super");
+    nt_str_freeze(nt, node);   /* (defined?'s answers are frozen) */
     return;
   }
   if (self_mod && (k == NK_SuperNode || k == NK_ForwardingSuperNode) && nt_ref(nt, node, "block") < 0) {
@@ -29156,8 +29132,7 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
   int d = fwd_new_node_like(nt, like, "DefNode");
   int db = fwd_new_node_like(nt, like, "StatementsNode");
   if (raising == 2) {
-    int sn = str_node_like(nt, like, "constant");
-    nt_node_set_int(nt, sn, "fzl", 1);   /* defined?'s answers are frozen */
+    int sn = nt_new_frozen_str_like(nt, like, "constant");   /* defined?'s answers are frozen */
     nt_node_set_arr(nt, db, "body", &sn, 1);
   }
   else if (raising == 3) {
@@ -29187,7 +29162,7 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_set_ignore_visibility(nt, nm, 1);
     nt_node_set_arr(nt, est, "body", &nm, 1);
     nt_node_set_ref(nt, es, "statements", est);
-    int parts[3] = { str_node_like(nt, like, "uninitialized constant "), es, str_node_like(nt, like, tail) };
+    int parts[3] = { nt_new_frozen_str_like(nt, like, "uninitialized constant "), es, nt_new_frozen_str_like(nt, like, tail) };
     nt_node_set_arr(nt, msg, "parts", parts, 3);
     int av[2] = { ne, msg };
     nt_node_set_arr(nt, ra, "arguments", av, 2);
@@ -29876,7 +29851,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int as = fwd_new_node_like(nt, like, "AssocNode");
     int cr = fwd_new_node_like(nt, like, "ConstantReadNode");
     nt_node_set_str(nt, cr, "name", names[i]);
-    nt_node_set_ref(nt, as, "key", str_node_like(nt, like, names[i]));
+    nt_node_set_ref(nt, as, "key", nt_new_frozen_str_like(nt, like, names[i]));
     nt_node_set_ref(nt, as, "value", cr);
     els[i] = as;
   }
@@ -29921,7 +29896,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int sws = fwd_new_node_like(nt, like, "CallNode");
     nt_node_set_str(nt, sws, "name", "to_s");
     nt_node_set_ref(nt, sws, "receiver", local_read_like(nt, like, "__cg_n"));
-    int swc = str_node_like(nt, like, ":");
+    int swc = nt_new_frozen_str_like(nt, like, ":");
     nt_node_set_arr(nt, swa, "arguments", &swc, 1);
     nt_node_set_str(nt, sw, "name", "start_with?");
     nt_node_set_ref(nt, sw, "receiver", sws);
@@ -29947,7 +29922,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
       nt_node_set_ref(nt, pts, "receiver", local_read_like(nt, like, "__cg_n"));
       nt_node_set_arr(nt, cata, "arguments", &pts, 1);
       nt_node_set_str(nt, cat, "name", "+");
-      nt_node_set_ref(nt, cat, "receiver", str_node_like(nt, like, pre));
+      nt_node_set_ref(nt, cat, "receiver", nt_new_frozen_str_like(nt, like, pre));
       nt_node_set_ref(nt, cat, "arguments", cata);
       nt_node_set_arr(nt, pca, "arguments", &cat, 1);
       nt_node_set_str(nt, pcr, "name", "Object");
@@ -29991,7 +29966,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int catk = local_read_like(nt, like, "__cg_k");
     nt_node_set_arr(nt, cata, "arguments", &catk, 1);
     nt_node_set_str(nt, cat, "name", "+");
-    nt_node_set_ref(nt, cat, "receiver", str_node_like(nt, like, msg));
+    nt_node_set_ref(nt, cat, "receiver", nt_new_frozen_str_like(nt, like, msg));
     nt_node_set_ref(nt, cat, "arguments", cata);
     int rc = fwd_new_node_like(nt, like, "CallNode");
     int rca = fwd_new_node_like(nt, like, "ArgumentsNode");
@@ -30019,7 +29994,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     nt_node_set_ref(nt, c0, "arguments", c0a);
     int bw = fwd_new_node_like(nt, like, "CallNode");
     int bwa = fwd_new_node_like(nt, like, "ArgumentsNode");
-    int bwv[2] = { str_node_like(nt, like, "A"), str_node_like(nt, like, "Z") };
+    int bwv[2] = { nt_new_frozen_str_like(nt, like, "A"), nt_new_frozen_str_like(nt, like, "Z") };
     nt_node_set_arr(nt, bwa, "arguments", bwv, 2);
     nt_node_set_str(nt, bw, "name", "between?");
     nt_node_set_ref(nt, bw, "receiver", c0);
@@ -30029,7 +30004,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int cat2k = local_read_like(nt, like, "__cg_k");
     nt_node_set_arr(nt, cat2a, "arguments", &cat2k, 1);
     nt_node_set_str(nt, cat2, "name", "+");
-    nt_node_set_ref(nt, cat2, "receiver", str_node_like(nt, like, "wrong constant name "));
+    nt_node_set_ref(nt, cat2, "receiver", nt_new_frozen_str_like(nt, like, "wrong constant name "));
     nt_node_set_ref(nt, cat2, "arguments", cat2a);
     int rc2 = fwd_new_node_like(nt, like, "CallNode");
     int rc2a = fwd_new_node_like(nt, like, "ArgumentsNode");
@@ -30453,13 +30428,6 @@ static int mms_plain_arg(const NodeTable *nt, int a) {
   NodeKind k = nt_kind(nt, a);
   return k != NK_KeywordHashNode && k != NK_BlockArgumentNode && k != NK_ForwardingArgumentsNode;
 }
-/* A literal of the message's text */
-static int mms_text(NodeTable *nt, int like, const char *text) {
-  int t = fwd_new_node_like(nt, like, "StringNode");
-  nt_node_set_str(nt, t, "unescaped", text);
-  nt_node_set_str(nt, t, "content", text);
-  return t;
-}
 /* `<obj>.class.to_s`, the name of the class obj is as an error's message
    writes it: Module's own to_s, as CRuby names the class without calling
    a method of the program's (a class's `def self.to_s`). Kernel#class
@@ -30487,7 +30455,7 @@ static int mms_message(NodeTable *nt, int like, int head, int name, const char *
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
   nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, name));
   nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, mms_class_text(nt, fwd_new_node_like(nt, like, "SelfNode"), kc)));
-  int parts[4] = { e0, e1, mms_text(nt, like, mid), e2 };
+  int parts[4] = { e0, e1, nt_new_frozen_str_like(nt, like, mid), e2 };
   nt_node_set_arr(nt, em, "parts", parts, 4);
   return em;
 }
@@ -30542,11 +30510,8 @@ static int mms_symbol_guard(Compiler *c, NodeTable *nt, int like, int raise, int
   nt_node_set_str(nt, ae, "name", "ArgumentError");
   nt_node_set_ref(nt, ae, "parent", -1);
   int em = fwd_new_node_like(nt, like, "InterpolatedStringNode");
-  int h1 = fwd_new_node_like(nt, like, "StringNode"), h2 = fwd_new_node_like(nt, like, "StringNode");
-  nt_node_set_str(nt, h1, "unescaped", "method name must be a Symbol but ");
-  nt_node_set_str(nt, h1, "content", "method name must be a Symbol but ");
-  nt_node_set_str(nt, h2, "unescaped", " is given");
-  nt_node_set_str(nt, h2, "content", " is given");
+  int h1 = nt_new_frozen_str_like(nt, like, "method name must be a Symbol but ");
+  int h2 = nt_new_frozen_str_like(nt, like, " is given");
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
   nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, mms_class_text(nt, nt_clone_subtree(nt, name), 1)));
   int parts[3] = { h1, e1, h2 };
@@ -30703,14 +30668,14 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     /* (held before the message is made, which may run a method of the program's that runs a method_missing and
        sets the reason again: the message and the error read the reason one call left) */
     int kc = blank || own_class, why = -1, whold = mms_hold(c, nt, sp, "w", mms_why_read(nt), &why);
-    int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, mms_text(nt, sp, "undefined local variable or method '"),
-                          mms_why_is(nt, sp, why, MM_WHY_SUPER, mms_text(nt, sp, "super: no superclass method '"),
-                                     mms_text(nt, sp, "undefined method '")));
+    int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, nt_new_frozen_str_like(nt, sp, "undefined local variable or method '"),
+                          mms_why_is(nt, sp, why, MM_WHY_SUPER, nt_new_frozen_str_like(nt, sp, "super: no superclass method '"),
+                                     nt_new_frozen_str_like(nt, sp, "undefined method '")));
     int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
     if (recv_nm) {
       /* (for another call only: a variable-like call or a super calls a private or protected method, so its
          miss is never one of those) */
-      int plain = mms_message(nt, sp, mms_text(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
+      int plain = mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), "' for an instance of ", kc);
       const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
       for (int v = 0; v < 2; v++) {
         int k = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
@@ -30721,7 +30686,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         nt_mark_builtin_call(nt, q);
         nt_node_set_int(nt, q, "mm_vis_query", 1);
         nt_node_set_ref(nt, ifn, "predicate", q);
-        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, mms_text(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), "' called for an instance of ", kc)));
+        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), "' called for an instance of ", kc)));
         nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, plain));
         nt_node_set_ref(nt, ifn, "subsequent", el);
         plain = ifn;
@@ -32423,7 +32388,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       int ne = fwd_new_node_like(nt, d, "ConstantReadNode");
       nt_node_set_str(nt, ne, "name", "NoMethodError");
       char msg[300]; snprintf(msg, sizeof msg, "undefined method '%s'", mname);
-      int av[2] = { ne, str_node_like(nt, d, msg) };
+      int av[2] = { ne, nt_new_str_like(nt, d, msg) };
       nt_node_set_arr(nt, ra, "arguments", av, 2);
       nt_node_set_str(nt, rc, "name", "raise");
       nt_node_set_ref(nt, rc, "arguments", ra);
@@ -33767,7 +33732,7 @@ static void biv_rewrite(Compiler *c, NodeTable *nt, int node, int mode) {
       biv_self_call(nt, v, mode == BIV_OBJECT ? "instance_variable_defined?" : "__bivar_defined", ivb, -1);
       if (mode == BIV_OBJECT) nt_mark_builtin_call(nt, v);
       int st = fwd_new_node_like(nt, node, "StatementsNode");
-      int lit = str_node_like(nt, node, "instance-variable");
+      int lit = nt_new_frozen_str_like(nt, node, "instance-variable");   /* (defined?'s answers are frozen) */
       nt_node_set_arr(nt, st, "body", &lit, 1);
       int els = fwd_new_node_like(nt, node, "ElseNode");
       int est = fwd_new_node_like(nt, node, "StatementsNode");

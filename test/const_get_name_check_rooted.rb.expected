@@ -1,0 +1,10 @@
+[:ALPHA, true]
+[:ALNUM, true]
+[:ALPHA, true, "a-zA-Z"]
+[:ALNUM, true, "a-zA-Z\\d"]
+["a-zA-Z", 42]
+8
+"a-zA-Z"
+[NameError, "uninitialized constant P::BETA"]
+[NameError, "wrong constant name lower"]
+"a-zA-Za-zA-Z"

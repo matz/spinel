@@ -13626,9 +13626,7 @@ void elab_header_opened(Compiler *c, int node, int cls, int made) {
 static int lr_made(NodeTable *nt, int like, const char *ty) {
   int id = nt_new_node(nt, ty);
   if (id < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  nt_node_set_int(nt, id, "node_line", nt_int(nt, like, "node_line", 0));
-  nt_node_set_int(nt, id, "node_file", nt_int(nt, like, "node_file", 0));
-  nt_node_set_int(nt, id, "node_col", nt_int(nt, like, "node_col", 0));
+  nt_copy_loc(nt, id, like);
   return id;
 }
 

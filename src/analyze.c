@@ -4310,13 +4310,10 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
           arms_c[j] = t0; arms_h[j] = t1; arms_k[j] = t2;
         }
     /* the else arm: CRuby's NameError */
-    int msg1 = nt_new_node(nt, "StringNode");
-    nt_node_set_str(nt, msg1, "content", "uninitialized constant ");
-    nt_node_set_str(nt, msg1, "unescaped", "uninitialized constant ");
+    /* (the operands of the message `+` builds: read, never handed out) */
+    int msg1 = nt_new_frozen_str_like(nt, -1, "uninitialized constant ");
     char tail[300]; snprintf(tail, sizeof tail, "::%s", nm);
-    int msg2 = nt_new_node(nt, "StringNode");
-    nt_node_set_str(nt, msg2, "content", tail);
-    nt_node_set_str(nt, msg2, "unescaped", tail);
+    int msg2 = nt_new_frozen_str_like(nt, -1, tail);
     int ps = te_call(nt, dyn_parent_copy(nt, par), "to_s", -1, -1);
     int cat1 = te_call(nt, msg1, "+", te_args1(nt, ps), -1);
     int cat2 = te_call(nt, cat1, "+", te_args1(nt, msg2), -1);
@@ -4324,9 +4321,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     { int ra[2] = { te_const(nt, "NameError"), cat2 }; nt_node_set_arr(nt, rargs, "arguments", ra, 2); }
     int rz = te_call(nt, -1, "raise", rargs, -1);
     /* (CRuby's TypeError for a value that is no class or module) */
-    int tmsg = nt_new_node(nt, "StringNode");
-    nt_node_set_str(nt, tmsg, "content", " is not a class/module");
-    nt_node_set_str(nt, tmsg, "unescaped", " is not a class/module");
+    int tmsg = nt_new_frozen_str_like(nt, -1, " is not a class/module");
     int tins = te_call(nt, dyn_parent_copy(nt, par), "inspect", -1, -1);
     int tcat = te_call(nt, tins, "+", te_args1(nt, tmsg), -1);
     int targs = nt_new_node(nt, "ArgumentsNode");
@@ -14576,10 +14571,8 @@ static int desugar_std_stream_bare_output(Compiler *c) {
             nt_node_set_str(nt, r2, "name", tn); nt_node_set_int(nt, r2, "depth", 0);
             scope_local_intern(sc, tn);
           }
-          int nl = nt_new_node(nt, "StringNode");
+          int nl = nt_new_frozen_str_like(nt, -1, "\n");   /* (an operand of the `+`: read, never handed out) */
           if (nl < 0) { ok = 0; break; }
-          nt_node_set_str(nt, nl, "content", "\n");
-          nt_node_set_str(nt, nl, "unescaped", "\n");
           int insp = sbo_call(nt, r1, "inspect", NULL, 0, id);
           int text = insp >= 0 ? sbo_call(nt, insp, "+", &nl, 1, id) : -1;
           int wr = text >= 0 ? sbo_call(nt, sbo_stdout_read(c, id), "write", &text, 1, id) : -1;
@@ -44798,11 +44791,6 @@ static int sd_bcall(NodeTable *nt, const char *name, int recv, const int *args, 
   sd_builtin(nt, cl);
   return cl;
 }
-static int sd_str(NodeTable *nt, const char *s) {
-  int n = nt_new_node(nt, "StringNode");
-  nt_node_set_str(nt, n, "content", s);
-  return n;
-}
 static int sd_if_n(NodeTable *nt, int pred, const int *then_, int nthen, const int *else_, int nelse) {
   int ts = nt_new_node(nt, "StatementsNode");
   nt_node_set_arr(nt, ts, "body", then_, nthen);
@@ -45010,12 +44998,13 @@ static int kwb_reject(NodeTable *nt, Scope *sc, const char *xn) {
   int one = nt_new_node(nt, "IntegerNode");
   nt_node_set_int(nt, one, "value", 1);
   int pl = sd_if(nt, sd_bcall(nt, ">", sd_bcall(nt, "size", kwb_lv(nt, sc, xn, -1), NULL, 0), &one, 1),
-                 sd_str(nt, "s"), sd_str(nt, ""));
-  int lb = sd_str(nt, "["), rb = sd_str(nt, "]"), co = sd_str(nt, ": ");
+                 nt_new_frozen_str_like(nt, -1, "s"), nt_new_frozen_str_like(nt, -1, ""));
+  /* (the operands of the message `+` builds and of its trims: read, never handed out) */
+  int lb = nt_new_frozen_str_like(nt, -1, "["), rb = nt_new_frozen_str_like(nt, -1, "]"), co = nt_new_frozen_str_like(nt, -1, ": ");
   int ls = sd_bcall(nt, "delete_suffix", sd_bcall(nt, "delete_prefix", sd_bcall(nt, "inspect", kwb_lv(nt, sc, xn, -1),
                                                                                  NULL, 0), &lb, 1), &rb, 1);
   int ra[2] = { kwb_const(nt, "ArgumentError"),
-                sd_bcall(nt, "+", sd_bcall(nt, "+", sd_bcall(nt, "+", sd_str(nt, "unknown keyword"), &pl, 1), &co, 1),
+                sd_bcall(nt, "+", sd_bcall(nt, "+", sd_bcall(nt, "+", nt_new_frozen_str_like(nt, -1, "unknown keyword"), &pl, 1), &co, 1),
                          &ls, 1) };
   return sd_if(nt, sd_bcall(nt, "empty?", kwb_lv(nt, sc, xn, -1), NULL, 0), nt_new_node(nt, "NilNode"),
                sd_call(nt, "raise", -1, ra, 2));
@@ -45124,7 +45113,7 @@ static int kwb_clone_split(Compiler *c, int call, Scope *sc) {
   }
   int tn = nt_new_node(nt, "TrueNode"), fn = nt_new_node(nt, "FalseNode");
   int cn = sd_call(nt, "to_s", sd_call(nt, "class", kwb_lv(nt, sc, vn, -1), NULL, 0), NULL, 0);
-  int ra[2] = { kwb_const(nt, "ArgumentError"), sd_call(nt, "+", sd_str(nt, "unexpected value for freeze: "), &cn, 1) };
+  int ra[2] = { kwb_const(nt, "ArgumentError"), sd_call(nt, "+", nt_new_frozen_str_like(nt, -1, "unexpected value for freeze: "), &cn, 1) };
   int rz = sd_call(nt, "raise", -1, ra, 2);
   int ch = sd_if(nt, sd_call(nt, "nil?", kwb_lv(nt, sc, vn, -1), NULL, 0), bare,
                  sd_if(nt, sd_call(nt, "==", kwb_lv(nt, sc, vn, -1), &tn, 1), arms[0],
@@ -45640,13 +45629,22 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     snprintf(msg, sizeof msg, ", expected %d..%d)", lo, mhi >= 0 ? mhi : hi);
   int ecn = nt_new_node(nt, "ConstantReadNode");
   nt_node_set_str(nt, ecn, "name", variadic ? "NotImplementedError" : "ArgumentError");
-  int emn = nt_new_node(nt, "StringNode");
-  nt_node_set_str(nt, emn, "content", msg);
+  /* (past a count, the tail of the message `+` builds below: read, never
+     handed out) */
+  int emn = nt_new_str_like(nt, -1, msg);
+  if (!variadic) nt_str_freeze(nt, emn);
   /* index and rindex take 1..2 on a String and 0..1 on an Array (0 is the
      block's form, or an Enumerator): the arms cover both, each call's own
      guard refusing the count its receiver does not take, and a count past
      both names the receiver's range */
-  if (idx) emn = sd_if(nt, sd_is_string(nt, recv), sd_str(nt, ", expected 1..2)"), sd_str(nt, ", expected 0..1)"));
+  if (idx) {
+    int t12 = nt_new_str_like(nt, -1, ", expected 1..2)"), t01 = nt_new_str_like(nt, -1, ", expected 0..1)");
+    if (!variadic) {
+      nt_str_freeze(nt, t12);
+      nt_str_freeze(nt, t01);
+    }
+    emn = sd_if(nt, sd_is_string(nt, recv), t12, t01);
+  }
   if (!variadic) {
     /* CRuby's message counts what was given:
        "wrong number of arguments (given " + (a.length + fixed).to_s + msg */
@@ -45676,8 +45674,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_ref(nt, ts, "arguments", -1);
     nt_node_set_ref(nt, ts, "block", -1);
     sd_builtin(nt, ts);
-    int head = nt_new_node(nt, "StringNode");
-    nt_node_set_str(nt, head, "content", "wrong number of arguments (given ");
+    int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");   /* (read by the `+`, never handed out) */
     int pa = nt_new_node(nt, "ArgumentsNode");
     nt_node_set_arr(nt, pa, "arguments", &ts, 1);
     int p1 = nt_new_node(nt, "CallNode");
@@ -45713,7 +45710,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     int ncn = nt_new_node(nt, "ConstantReadNode");
     nt_node_set_str(nt, ncn, "name", "NotImplementedError");
     ecn = sd_if(nt, over[0], ncn, ecn);
-    emn = sd_if(nt, over[1], sd_str(nt, cmsg), emn);
+    emn = sd_if(nt, over[1], nt_new_str_like(nt, -1, cmsg), emn);
   }
   int ea[2] = { ecn, emn };
   int eargs = nt_new_node(nt, "ArgumentsNode");
@@ -45819,7 +45816,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
         int isn = sd_bcall(nt, "nil?", nt_clone_subtree(nt, bx), NULL, 0);
         int te = nt_new_node(nt, "ConstantReadNode");
         nt_node_set_str(nt, te, "name", "TypeError");
-        int rargs[2] = { te, sd_str(nt, "no implicit conversion of FalseClass into Proc") };
+        int rargs[2] = { te, nt_new_str_like(nt, -1, "no implicit conversion of FalseClass into Proc") };
         int chk = sd_if(nt, isn, nt_new_node(nt, "NilNode"), sd_call(nt, "raise", -1, rargs, 2));
         int body[2] = { chk, bare };
         int st = nt_new_node(nt, "StatementsNode");
@@ -49362,6 +49359,8 @@ static int rewrite_time_maker_class_value(Compiler *c) {
       if (str < 0 || mstr < 0) continue;
       nt_node_set_str(nt, str, "unescaped", msg); nt_node_set_str(nt, str, "content", msg);
       nt_node_set_str(nt, mstr, "unescaped", mmsg); nt_node_set_str(nt, mstr, "content", mmsg);
+      nt_str_freeze(nt, str);   /* (the heads of the message `+` builds: read, never handed out) */
+      nt_str_freeze(nt, mstr);
       int cc0 = tmcv_const(c, id, "Class");
       int is_cls = arysub_new_call(c, id, nt_clone_subtree(nt, recv), "is_a?", arysub_args(c, id, &cc0, 1), -1);
       int head = tmcv_if(c, id, is_cls, str, mstr);

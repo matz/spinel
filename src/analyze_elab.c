@@ -295,6 +295,7 @@ struct LoadRecord {
      self may be (lr_readers), made at its first ask after a walk and kept
      with the map while it is held */
   struct LrReader { const char *name; int node, key, next; unsigned char kind, sg, copy; } *rdr; int nrdr, crdr, *rdr_head; struct { int n; unsigned ver; } rdr_of;
+  unsigned char rdr_anymaker;   /* ...and whether a maker or a send took a name no literal gives (lr_readers' anymaker) */
   int follow;                /* the aliases lr_class_of is following, to cap a chain */
   signed char *bread; int nbread;   /* [nbread] by def node: lr_def_block's reading + 3, 1 while it is read, 0 for not read yet */
   /* the program's entries that bar a body's version of their name (lr_body_forms), by name: made at the first ask
@@ -12217,17 +12218,41 @@ static void lr_reader_self(Compiler *c, LoadRecord *r, const LrHolders *hd, int 
    copies method bodies (register_extends, under a hold) asks of the calls
    the program was read with, a mixin's copy's call as the call it copies,
    asked as a copy's (ELAB_MEET_COPY). */
+static void lr_readers_from(Compiler *c, LoadRecord *r, int from);
 static void lr_readers(Compiler *c, LoadRecord *r) {
   const NodeTable *nt = c->nt;
   if (r->rdr_head && r->rdr_of.n == r->n && r->rdr_of.ver == r->ver) return;
+  /* (a held map placed the nodes appended since, lr_map's climb: the readers of those alone are filed, unless one
+     of them is a maker or a send that takes a name no literal gives, which changes how every self read is filed) */
+  if (r->rdr_head && r->rdr_of.ver == r->ver && r->rdr_of.n > 0 && r->rdr_of.n < r->n) {
+    int widen = 0;
+    for (int id = r->rdr_of.n; id < r->n && !widen; id++) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      const char *nm = nt_str(nt, id, "name");
+      if (nm && is_send_family(nm)) { const char *by = call_sent_name(nt, id, NULL); widen = !by || is_method_object_maker(by); }
+      if (nm && is_method_object_maker(nm) && !method_sym_arg(c, id)) widen = 1;
+    }
+    if (!widen || r->rdr_anymaker) {
+      int from = r->rdr_of.n;
+      r->rdr_of.n = r->n;
+      lr_readers_from(c, r, from);
+      return;
+    }
+  }
   if (!r->rdr_head && !(r->rdr_head = malloc(sizeof(int) * LR_BUCKETS))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int b = 0; b < LR_BUCKETS; b++) r->rdr_head[b] = -1;
   r->nrdr = 0;
   r->rdr_of.n = r->n; r->rdr_of.ver = r->ver;
-  int anymaker = 0;
+  r->rdr_anymaker = 0;
+  lr_readers_from(c, r, 0);
+}
+/* ...the readers of the nodes from `from` on, the makers first */
+static void lr_readers_from(Compiler *c, LoadRecord *r, int from) {
+  const NodeTable *nt = c->nt;
+  int anymaker = r->rdr_anymaker;
   /* the makers first, by the name they take: a def whose name one takes
      runs on any self */
-  for (int id = 0; id < r->n; id++) {
+  for (int id = from; id < r->n; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (nm && is_send_family(nm)) {
@@ -12239,9 +12264,10 @@ static void lr_readers(Compiler *c, LoadRecord *r) {
     if (sym) lr_reader_add(r, sym, id, RD_MAKER, -3, 1, 0);
     else anymaker = 1;
   }
+  r->rdr_anymaker = (unsigned char)anymaker;
   LrHolders hd;
   lr_holders_make(c, &hd);
-  for (int id = 0; id < r->n; id++) {
+  for (int id = from; id < r->n; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* (its name, and the one a Method's maker or a send of a literal name
        takes, as the call plan binds it) */

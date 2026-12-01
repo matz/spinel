@@ -6840,10 +6840,14 @@ static int qc_builtin_head(char (*chain)[64], int cl, int *abs_anchor) {
   *abs_anchor = 1;
   return nl;
 }
-static void qc_resolve_walk(const NodeTable *nt, int node, char (*path)[64], int depth, unsigned char *lex) {
-  if (node < 0) return;
+/* One node of qc_resolve_walk: a constant write's alias, a header's
+   lookup and push. Returns the depth its children are walked at, with
+   *pathp and *own as qc_push_header leaves them. */
+static int qc_resolve_node(const NodeTable *nt, int node, char (**pathp)[64], int depth, unsigned char *lex,
+                           QCRebase **own) {
+  char (*path)[64] = *pathp;
   NodeKind k = nt_kind(nt, node);
-  QCRebase *own = NULL;
+  *own = NULL;
   if (k == NK_ConstantWriteNode) qc_note_alias(nt, node, path, depth, lex);
   if (class_def_opens_cref(nt, node) && depth < QC_MAXDEPTH) {
     int cp = nt_ref(nt, node, "constant_path");
@@ -6871,7 +6875,7 @@ static void qc_resolve_walk(const NodeTable *nt, int node, char (*path)[64], int
       }
     }
     if (mn) {
-      depth = qc_push_header(nt, node, &path, depth, lex, &own);
+      depth = qc_push_header(nt, node, &path, depth, lex, own);
       if (builtin_hdr) qc_note_builtin_header(nt, cp, path, depth);
       SP_VEC_ENSURE(qc_defs, qc_cdefs, qc_ndefs + 1, 32);
       QCDef *d = &qc_defs[qc_ndefs++];
@@ -6893,11 +6897,57 @@ static void qc_resolve_walk(const NodeTable *nt, int node, char (*path)[64], int
       }
     }
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) qc_resolve_walk(nt, nt_ref_at(nt, node, i), path, depth, lex);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) { int m = 0; const int *ids = nt_arr_at(nt, node, i, &m); for (int j = 0; j < m; j++) qc_resolve_walk(nt, ids[j], path, depth, lex); }
-  qc_pop_header(own, lex);
+  *pathp = path;
+  return depth;
+}
+/* A qualify pass's walk over a tree: VISIT takes each node with the
+   lexical path and depth its parent's header left, and returns the depth
+   its children are walked at (-1 to skip them), with *pathp and *own as
+   qc_push_header leaves them; *own is popped after the children. The walk
+   uses its own stack: an elsif ladder nests one level per arm, and a C
+   frame per level overflowed the stack. */
+typedef int (*QCVisit)(void *ctx, int node, char (**pathp)[64], int depth, unsigned char *lex, QCRebase **own);
+typedef struct { int node; char (*path)[64]; int depth; QCRebase *own; int pop; } QCWalkItem;
+static void qc_walk(const NodeTable *nt, int root, char (*path)[64], int depth, unsigned char *lex,
+                    QCVisit visit, void *ctx) {
+  QCWalkItem *st = NULL; int sn = 0, sc = 0;
+  int *kids = NULL; int kc = 0;
+#define QC_PUSH(...) do { \
+    if (sn == sc) { sc = sc ? sc * 2 : 64; st = sp_xrealloc(st, sizeof *st * (size_t)sc); } \
+    st[sn++] = (QCWalkItem){ __VA_ARGS__ }; } while (0)
+#define QC_KID(k_) do { \
+    if (m == kc) { kc = kc ? kc * 2 : 64; kids = sp_xrealloc(kids, sizeof *kids * (size_t)kc); } \
+    kids[m++] = (k_); } while (0)
+  QC_PUSH(root, path, depth, NULL, 0);
+  while (sn > 0) {
+    QCWalkItem it = st[--sn];
+    if (it.pop) { qc_pop_header(it.own, lex); continue; }
+    if (it.node < 0) continue;
+    int node = it.node;
+    char (*p)[64] = it.path;
+    QCRebase *own = NULL;
+    int d = visit(ctx, node, &p, it.depth, lex, &own);
+    if (d < 0) continue;
+    QC_PUSH(-1, NULL, 0, own, 1);
+    int m = 0;
+    int nr = nt_num_refs(nt, node);
+    for (int i = 0; i < nr; i++) QC_KID(nt_ref_at(nt, node, i));
+    int na = nt_num_arrs(nt, node);
+    for (int i = 0; i < na; i++) {
+      int an = 0; const int *ids = nt_arr_at(nt, node, i, &an);
+      for (int j = 0; j < an; j++) QC_KID(ids[j]);
+    }
+    while (m > 0) QC_PUSH(kids[--m], p, d, NULL, 0);
+  }
+#undef QC_KID
+#undef QC_PUSH
+  free(kids); free(st);
+}
+static int qc_resolve_visit(void *ctx, int node, char (**pathp)[64], int depth, unsigned char *lex, QCRebase **own) {
+  return qc_resolve_node((const NodeTable *)ctx, node, pathp, depth, lex, own);
+}
+static void qc_resolve_walk(const NodeTable *nt, int root, char (*path)[64], int depth, unsigned char *lex) {
+  qc_walk(nt, root, path, depth, lex, qc_resolve_visit, (void *)nt);
 }
 /* A compact header under a constant that holds a Struct or Data class
    (`Point = Struct.new`) names the class Point::Formatter. Two forms put
@@ -7077,15 +7127,18 @@ static void qc_note_path_write(Compiler *c, int tgt, QCWrite **ws, int *n, int *
   for (int i = 0; i < md; i++) snprintf(w->path[i], 64, "%s", mods[i]);
   snprintf(w->name, sizeof w->name, "%s", chain[cn - 1]);
 }
-void qc_collect_writes(Compiler *c, int node, char (*path)[64], int depth,
-                              QCWrite **ws, int *n, int *cap) {
+/* (the writes qc_collect_writes and qc_collect_class_writes collect into) */
+typedef struct { Compiler *c; QCWrite **ws; int *n, *cap; } QCWriteCtx;
+static int qc_collect_writes_visit(void *ctx, int node, char (**pathp)[64], int depth, unsigned char *lex, QCRebase **own) {
+  QCWriteCtx *x = ctx;
+  Compiler *c = x->c; QCWrite **ws = x->ws; int *n = x->n, *cap = x->cap;
   const NodeTable *nt = c->nt;
-  if (node < 0) return;
+  if (node < 0) return -1;
   NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return;
-  QCRebase *own = NULL;
+  if (ty_k == NK_NONE) return -1;
+  char (*path)[64] = *pathp;
   if (class_def_opens_cref(nt, node) && depth < QC_MAXDEPTH)
-    depth = qc_push_header(nt, node, &path, depth, NULL, &own);
+    depth = qc_push_header(nt, node, &path, depth, NULL, own);
   else if (ty_k == NK_ConstantWriteNode) {
     const char *nm = nt_str(nt, node, "name");
     if (nm) {
@@ -7101,11 +7154,14 @@ void qc_collect_writes(Compiler *c, int node, char (*path)[64], int depth,
   else if (depth == 0 && (ty_k == NK_ConstantPathWriteNode || ty_k == NK_ConstantPathOrWriteNode ||
                           ty_k == NK_ConstantPathAndWriteNode || ty_k == NK_ConstantPathOperatorWriteNode))
     qc_note_path_write(c, nt_ref(nt, node, "target"), ws, n, cap);
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) qc_collect_writes(c, nt_ref_at(nt, node, i), path, depth, ws, n, cap);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) { int m = 0; const int *ids = nt_arr_at(nt, node, i, &m); for (int k = 0; k < m; k++) qc_collect_writes(c, ids[k], path, depth, ws, n, cap); }
-  qc_pop_header(own, NULL);
+  (void)lex;
+  *pathp = path;
+  return depth;
+}
+void qc_collect_writes(Compiler *c, int node, char (*path)[64], int depth,
+                              QCWrite **ws, int *n, int *cap) {
+  QCWriteCtx x = { c, ws, n, cap };
+  qc_walk(c->nt, node, path, depth, NULL, qc_collect_writes_visit, &x);
 }
 
 /* Reconstruct a path read's chain (["RootNS","Mid","LEAF"]) and whether it is
@@ -7499,13 +7555,15 @@ static void qc_value_collisions(Compiler *c) {
  * then keys the reads of them. Before the walk only the class writes are
  * collected here, for the refusal of a class under a builtin parent that
  * another definition of its leaf would merge with. */
-void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth,
-                             QCWrite **ws, int *n, int *cap) {
+static int qc_collect_class_writes_visit(void *ctx, int node, char (**pathp)[64], int depth, unsigned char *lex,
+                                         QCRebase **own) {
+  QCWriteCtx *x = ctx;
+  Compiler *c = x->c; QCWrite **ws = x->ws; int *n = x->n, *cap = x->cap;
   const NodeTable *nt = c->nt;
-  if (node < 0) return;
+  if (node < 0) return -1;
   NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return;
-  QCRebase *own = NULL;
+  if (ty_k == NK_NONE) return -1;
+  char (*path)[64] = *pathp;
   if (class_def_opens_cref(nt, node) && depth < QC_MAXDEPTH) {
     int cp = nt_ref(nt, node, "constant_path");
     const char *mn = cp >= 0 ? key_name(c, cp) : NULL;
@@ -7516,7 +7574,7 @@ void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth,
          `module Y; class Foo` are -- and its body's lexical path is A::B
          (#8369). ws[i].node is the constant_path node whose name the
          write-rewrite pass will qualify. */
-      depth = qc_push_header(nt, node, &path, depth, NULL, &own);
+      depth = qc_push_header(nt, node, &path, depth, NULL, own);
       if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
       QCWrite *w = &(*ws)[(*n)++];
       w->node = cp; w->depth = depth - 1; w->salt = 0; w->head[0] = 0;
@@ -7566,11 +7624,14 @@ void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth,
       snprintf(w->name, sizeof w->name, "%s", chain[cn - 1]);
     }
   }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) qc_collect_class_writes(c, nt_ref_at(nt, node, i), path, depth, ws, n, cap);
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) { int m = 0; const int *ids = nt_arr_at(nt, node, i, &m); for (int k = 0; k < m; k++) qc_collect_class_writes(c, ids[k], path, depth, ws, n, cap); }
-  qc_pop_header(own, NULL);
+  (void)lex;
+  *pathp = path;
+  return depth;
+}
+void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth,
+                             QCWrite **ws, int *n, int *cap) {
+  QCWriteCtx x = { c, ws, n, cap };
+  qc_walk(c->nt, node, path, depth, NULL, qc_collect_class_writes_visit, &x);
 }
 
 /* Is the program's write a before node b in the source (same file)? */

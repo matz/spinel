@@ -793,6 +793,7 @@ void comp_free(Compiler *c) {
   analyze_infer_caches_free(c);
   analyze_scope_caches_free(c);
   analyze_desugar_caches_free(c);
+  analyze_pass_caches_free(c);
   free(c);
 }
 

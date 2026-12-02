@@ -1961,8 +1961,12 @@ static int stmt_expr_diverges(const char *p) {
     if (*p == '}' || !*p) break;
     if (!first) first = p;
     last = p;
-    /* to the `;` that ends the statement at its own depth, or the `}` that ends the expression */
-    int d = 0;
+    /* to the `;` that ends the statement at its own depth, the `}` that ends
+       the expression, or the `}` that closes a compound statement at that
+       depth: no `;` follows `if (..) { .. }`, and the statement after it is
+       its own (the blank-slate guard's `if (<blank>) { raise; } <call>;`,
+       where the call is the unresolved gate's raise, emit_boxed_blank_slate_guard) */
+    int d = 0, compound = 0;
     for (; *p && (*p != ';' || d > 0); p++) {
       if (*p == '"' || *p == '\'') {
         char q = *p++;
@@ -1970,8 +1974,13 @@ static int stmt_expr_diverges(const char *p) {
         if (!*p) return 0;
       }
       else if (*p == '(' || *p == '{' || *p == '[') d++;
-      else if (*p == ')' || *p == '}' || *p == ']') { if (d == 0) break; d--; }
+      else if (*p == ')' || *p == '}' || *p == ']') {
+        if (d == 0) break;
+        d--;
+        if (d == 0 && *p == '}') { compound = 1; p++; break; }
+      }
     }
+    if (compound) continue;
     if (*p != ';') break;
     p++;
   }

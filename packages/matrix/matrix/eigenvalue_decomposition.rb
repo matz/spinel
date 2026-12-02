@@ -23,17 +23,20 @@ class Matrix
       # @h: Array for internal storage of nonsymmetric Hessenberg form.
       raise TypeError, "Expected Matrix but got #{a.class}" unless a.is_a?(Matrix)
       @size = a.row_count
-      @d = Array.new(@size, 0)
-      @e = Array.new(@size, 0)
+      # spinel: `Array.new(n).fill(0)` where 0.4.3 has `Array.new(n, 0)`: an
+      # Integer seed makes an Integer-only Array here, and the decomposition
+      # stores Floats into it. The nil seed keeps it a general Array.
+      @d = Array.new(@size).fill(0)
+      @e = Array.new(@size).fill(0)
 
       if (@symmetric = a.symmetric?)
         @v = a.to_a
         tridiagonalize
         diagonalize
       else
-        @v = Array.new(@size) { Array.new(@size, 0) }
+        @v = Array.new(@size) { Array.new(@size).fill(0) }  # spinel: as @d
         @h = a.to_a
-        @ort = Array.new(@size, 0)
+        @ort = Array.new(@size).fill(0)  # spinel: as @d
         reduce_to_hessenberg
         hessenberg_to_real_schur
       end

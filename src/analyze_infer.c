@@ -7024,8 +7024,29 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         if (at == TY_STRBUF) at = TY_STRING;
         if (at != TY_UNKNOWN) { *out = at; return 1; }
       }
-      if (nc > 0 && !has_blk)
-        { *out = uret == TY_UNKNOWN ? TY_POLY : uret; return 1; }
+      if (nc > 0 && !has_blk) {
+        int oc_ci = comp_core_class(c, CORE_OBJECT);
+        int oc_mi = oc_ci >= 0 ? call_target(c, id, oc_ci, name, CT_NOFACE, NULL) : -1;
+        int oc_vis = oc_mi >= 0 ? cplan_method_vis(c, id, oc_ci, name, 0, NULL) : SP_VIS_PUBLIC;
+        if (oc_mi < 0) {
+          int tm = call_target(c, id, -1, name, CT_TOP, NULL);
+          if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
+            int tv = cplan_top_def_vis(c, id, name);
+            oc_mi = tm;
+            oc_vis = tv >= 0 ? tv : SP_VIS_PRIVATE;
+          }
+        }
+        int ie_self = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
+        if (oc_mi >= 0 && (ie_self || oc_vis == SP_VIS_PUBLIC) &&
+            !c->scopes[oc_mi].yields && (!c->scopes[oc_mi].blk_param || !c->scopes[oc_mi].blk_param[0]) &&
+            (c->scopes[oc_mi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[oc_mi])) &&
+            cplan_cls_arm_takes(c, id, oc_mi, argc, splat)) {
+          TyKind or = (TyKind)c->scopes[oc_mi].ret;
+          if (or != uret) uret = TY_POLY;
+        }
+        *out = uret == TY_UNKNOWN ? TY_POLY : uret;
+        return 1;
+      }
       /* not where Class's own method answers the classes without one
          (`def self.freeze(x)` beside every other class's Module#freeze):
          only the classes defining it raise */

@@ -4811,6 +4811,92 @@ static void emit_exc_cls_name_pick(Compiler *c, int id, const char *name, int tk
   buf_printf(b, " } if (_xi%d >= 0) break; } ", t);
 }
 
+/* Default-arm fallback on a dynamic TY_CLASS dispatch when Object (reopened)
+   or a top-level def defines `name`. Classes without a matching singleton
+   method inherit Object's instance method; private/protected methods are
+   callable when `recv` is a receiverless-origin `instance_eval` self
+   (`ie_self`) and raise a visibility NoMethodError otherwise. */
+static int cls_value_obj_fallback(Compiler *c, int id, const char *name, int *vis_out) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  int mi = oc >= 0 ? call_target(c, id, oc, name, CT_NOFACE, NULL) : -1;
+  if (mi >= 0) {
+    if (vis_out) *vis_out = cplan_method_vis(c, id, oc, name, 0, NULL);
+    return mi;
+  }
+  int tm = call_target(c, id, -1, name, CT_TOP, NULL);
+  if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
+    int tv = cplan_top_def_vis(c, id, name);
+    if (vis_out) *vis_out = tv >= 0 ? tv : SP_VIS_PRIVATE;
+    return tm;
+  }
+  return -1;
+}
+static int cls_value_object_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
+                                    int splat, int argsN, int tk, int tr, TyKind slot, int onil, Buf *b) {
+  int vis = SP_VIS_PUBLIC;
+  int omi = cls_value_obj_fallback(c, id, name, &vis);
+  if (omi < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int ie_self = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
+  if (!ie_self && vis != SP_VIS_PUBLIC) {
+    int ts = ++g_tmp, td = ++g_tmp;
+    const char *kind = vis == SP_VIS_PROTECTED ? "protected" : "private";
+    buf_printf(b, " default: sp_raise_cls(\"NoMethodError\", ({ sp_RbVal _t%d = sp_box_class(_t%d); "
+                  "SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
+                  "sp_stage_recv_msg(sp_sprintf(\"%s method '", ts, tk, ts, td, ts, td, kind);
+    emit_c_escaped(b, name);
+    buf_printf(b, "' called for %%s\", _t%d), _t%d); })); break;", td, ts);
+    return 1;
+  }
+  Scope *os = &c->scopes[omi];
+  if (os->yields || (os->blk_param && os->blk_param[0]) || (os->rest_idx >= 0 && !rest_packable_arm(c, os))) return 0;
+  buf_puts(b, " default: ");
+  if (!cplan_cls_arm_takes(c, id, omi, argc, splat)) {
+    char am[600];
+    if (splat) {
+      char kw[256];
+      scope_arity_kw_suffix(c, os, kw, sizeof kw);
+      arity_message(am, sizeof am, argc, os->nrequired, os->nparams, kw);
+    }
+    else {
+      int kwh = nt_argv_kwh(nt, argv, argc);
+      poly_arm_count(c, os, kwh, kwh >= 0 ? argc - 1 : argc, -1, am, sizeof am);
+    }
+    emit_poly_arity_raise(b, am);
+    buf_puts(b, " break;");
+    return 1;
+  }
+  TyKind kr = (TyKind)os->ret;
+  Buf cb; memset(&cb, 0, sizeof cb);
+  buf_printf(&cb, "%s(", mc_method(c, os));
+  const char *lead = "";
+  if (os->class_id >= 0) { buf_printf(&cb, "sp_box_class(_t%d)", tk); lead = ", "; }
+  Buf apre; memset(&apre, 0, sizeof apre);
+  Buf *sv_apre = g_pre; g_pre = &apre;
+  emit_args_filled(c, omi, argsN, lead, &cb);
+  g_pre = sv_apre;
+  buf_puts(&cb, ")");
+  if (apre.p && apre.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre.p); }
+  buf_printf(b, "_t%d = ", tr);
+  if (onil && !method_ret_is_oint(os))
+    buf_printf(b, "%s(%s)", slot == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of", cb.p ? cb.p : "");
+  else if (onil) buf_puts(b, cb.p ? cb.p : "");
+  else if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, os, cb.p ? cb.p : "", b);
+  else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text(c, slot, cb.p ? cb.p : "", b);
+  else if (slot == TY_STRBUF && repr_method_ret_storage(os) != TY_STRBUF) {
+    Buf box = {0};
+    emit_boxed_ret_call(c, os, cb.p, &box);
+    buf_printf(b, "sp_poly_as_strbuf(%s)", box.p);
+    free(box.p);
+  }
+  else buf_puts(b, cb.p ? cb.p : "");
+  if (apre.p && apre.p[0]) buf_puts(b, "; }");
+  free(apre.p);
+  free(cb.p);
+  buf_puts(b, "; break;");
+  return 1;
+}
+
 /* The default arm of a class-value dispatch over a method of Class's own
    (Module#include?), which some class of the program defines (`def
    self.include?`): a class without its own answers by the Class row, as
@@ -5924,6 +6010,19 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (!uret_set9) { uret9 = kr; uret_set9 = 1; }
         else if (kr != uret9) uret9 = TY_POLY;
       }
+      if (ncand9 > 0) {
+        int ovis9 = SP_VIS_PUBLIC;
+        int omi9 = cls_value_obj_fallback(c, id, name, &ovis9);
+        int ies9 = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
+        if (omi9 >= 0 && (ies9 || ovis9 == SP_VIS_PUBLIC) &&
+            !c->scopes[omi9].yields && (!c->scopes[omi9].blk_param || !c->scopes[omi9].blk_param[0]) &&
+            (c->scopes[omi9].rest_idx < 0 || rest_packable_arm(c, &c->scopes[omi9])) &&
+            cplan_cls_arm_takes(c, id, omi9, argc, splat9)) {
+          TyKind or9 = (TyKind)c->scopes[omi9].ret;
+          if (!uret_set9) { uret9 = or9; uret_set9 = 1; }
+          else if (or9 != uret9) uret9 = TY_POLY;
+        }
+      }
       /* (the inference's guard: where Class's own method answers the
          classes without one, the call keeps the dispatch below) */
       if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
@@ -6099,6 +6198,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                    class_name_reader_arity_msg(c, id, name, argc, argv, nb9am, sizeof nb9am))
             buf_printf(b, " default: sp_raise_cls(\"ArgumentError\", \"%s\"); break;", nb9am);
           else if (!rdef9 && argc <= 4 && cls_value_row_default(c, id, recv, name, argc, argv, argt9, tk9, tr9, slot9, b)) {}
+          else if (!rdef9 && cls_value_object_default(c, id, recv, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, onil9, b)) {}
           else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
           if (slot9 == TY_STRBUF && repr_of(c, id).as_ty == TY_STRING && !repr_native_call_handle(c, id))
             buf_printf(b, " } sp_strbuf_read(_t%d); })", tr9);

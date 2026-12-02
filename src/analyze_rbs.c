@@ -1,0 +1,2897 @@
+/* analyze_rbs.c -- --rbs advisory seeds, inline RBS annotations (`#:`, `# @rbs`),
+   and post-inference seed / --strict-rbs contradiction checking. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "analyze_internal.h"
+#include "builtin_names.h"
+#include "builtin_ops.h"
+#include "call_plan.h"
+#include "method_table_check.h"
+#include "codegen_internal.h"
+#include "value_pos.h"
+
+typedef struct {
+  char *ret, *where, *head;
+  int from_rbs;
+} SeedFamilyReturn;
+
+typedef struct {
+  Scope *s;          /* a method's annotation, or NULL */
+  int def_node;      /* its def node, which outlives the Scope pointer */
+  int ci;            /* an ivar's class */
+  char *ivar;
+  char *ret, *params;
+  char where[300];   /* FILE:LINE of the annotation */
+  char head[300];    /* FILE:LINE:COL, for a warning about it */
+} InlinePin;
+
+struct RbsState {
+  SeedFamilyReturn *family_returns;
+  int family_returns_n;
+  InlinePin *inline_pins;
+  int n_inline_pins;
+  int inline_rbs_bad;
+  int seed_bad;
+};
+
+static struct RbsState *rbs_state(Compiler *c) {
+  if (!c->rbs) c->rbs = (struct RbsState *)sp_xcalloc(1, sizeof(*c->rbs));
+  return c->rbs;
+}
+
+/* ---- --rbs advisory type seeds ----
+   spinel_rbs_extract emits line-oriented seeds, read from the file named by
+   g_opt_rbs_seed. Before the fixpoint we pin the named params / returns /
+   ivars to the seeded type; guards at the inference write sites then keep the
+   fixpoint from widening a pinned slot (legacy "RBS wins" semantics). Type
+   tokens with no precise C kind (poly*, sym_array, obj_X_ptr_array, unknown
+   classes) are skipped, so a seed never makes inference worse. Entirely inert
+   when g_opt_rbs_seed is unset -- the normal compile path is unchanged. */
+
+static int seed_class_index(Compiler *c, const char *name);
+/* builtin_value_kind for a seed's `_`-joined name: a qualified builtin
+   (`Errno::ENOENT`, `JSON::ParserError`) arrives as `Errno_ENOENT`. */
+static TyKind seed_builtin_kind(const char *name) {
+  TyKind t = builtin_value_kind(name);
+  if (t != TY_UNKNOWN || !strchr(name, '_')) return t;
+  char q[256];
+  size_t j = 0;
+  for (const char *p = name; *p && j + 2 < sizeof q; p++) {
+    if (*p == '_') { q[j++] = ':'; q[j++] = ':'; }
+    else q[j++] = *p;
+  }
+  q[j] = '\0';
+  return builtin_value_kind(q);
+}
+
+/* Set by parse_seed_type when the token carried RBS's trailing `?`. An int or
+   float pin keeps the unboxed kind and holds its nil beside the value (an
+   oint), so every site that BOXES such a slot has to know -- otherwise the
+   nil goes out as an ordinary number (a Hash key that misses a literal nil,
+   #3493).
+   Recorded here because the '?' is gone by the time the type is returned. */
+static int seed_obj_array_class(Compiler *c, const char *tok);
+static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, int *unpinned_out) {
+  if (nilable_out) *nilable_out = 0;
+  if (unpinned_out) *unpinned_out = 0;
+  if (!tok || !*tok) return TY_UNKNOWN;
+  size_t n = strlen(tok);
+  char buf[128];
+  if (n >= sizeof buf) return TY_UNKNOWN;
+  memcpy(buf, tok, n + 1);
+  /* A trailing '?' is RBS's nilable form (`Integer?`, `bool?`). Pinning it to
+     the base type is right only where that type's C slot still has a way
+     to spell nil: a pointer kind (string too) uses NULL, and int / float
+     hold a nil flag beside the value (an oint) every nil? / to_s / boxing
+     site already tests for. `sp_bool` and `sp_sym` have none -- 0 is
+     `false`, and symbol 0 is a real symbol -- so a `bool?` / `Symbol?` pin
+     has nowhere to put nil and collapses it onto false / :"" (#3412). Those
+     pin to the tagged union, which is what `bool | nil` means anyway. */
+  int nilable = 0;
+  if (n > 0 && buf[n - 1] == '?') { buf[--n] = '\0'; nilable = 1; if (nilable_out) *nilable_out = 1; }
+  if (sp_streq(buf, "int"))    return TY_INT;
+  if (sp_streq(buf, "float"))  return TY_FLOAT;
+  if (sp_streq(buf, "string") || sp_streq(buf, "str")) return TY_STRING;
+  if (sp_streq(buf, "symbol") || sp_streq(buf, "sym")) return nilable ? TY_POLY : TY_SYMBOL;
+  if (sp_streq(buf, "bool"))   return nilable ? TY_POLY : TY_BOOL;
+  /* `singleton(X)` and unions of them: a Class value, which has no nil of
+     its own, so the nilable form is the boxed one */
+  if (sp_streq(buf, "class"))  return nilable ? TY_POLY : TY_CLASS;
+  if (sp_streq(buf, "nil"))    return TY_NIL;
+  if (sp_streq(buf, "void"))   return TY_VOID;
+  /* heterogeneous unions map to the bare poly tag (#1255); accepting the
+     token pins the slot to sp_RbVal instead of silently dropping the seed */
+  if (sp_streq(buf, "poly"))   return TY_POLY;
+  if (sp_streq(buf, "int_array"))    return TY_INT_ARRAY;
+  if (sp_streq(buf, "float_array"))  return TY_FLOAT_ARRAY;
+  if (sp_streq(buf, "str_array"))    return TY_STR_ARRAY;
+  /* the extractor emits poly_array for Array[T-outside-subset] (its header
+     documents it), but this parser never accepted it -- those seeds were
+     silently dropped */
+  if (sp_streq(buf, "poly_array"))   return TY_POLY_ARRAY;
+  if (sp_streq(buf, "str_int_hash"))   return TY_STR_INT_HASH;
+  if (sp_streq(buf, "str_str_hash"))   return TY_STR_STR_HASH;
+  if (sp_streq(buf, "int_int_hash"))   return TY_INT_INT_HASH;
+  if (sp_streq(buf, "int_str_hash"))   return TY_INT_STR_HASH;
+  if (sp_streq(buf, "sym_poly_hash"))  return TY_SYM_POLY_HASH;
+  if (sp_streq(buf, "str_poly_hash"))  return TY_STR_POLY_HASH;
+  if (sp_streq(buf, "poly_poly_hash")) return TY_POLY_POLY_HASH;
+  if (!strncmp(buf, "obj_", 4)) {
+    /* the full seed matcher, not a bare table lookup: an obj_ token names a
+       class the same way a `class` seed line does (module-nested leaf,
+       collision-renamed form), and must match the same set */
+    /* obj_X_ptr_array (`Array[X]`) is not a pin: see seed_obj_array_class.
+       An Array of one class exists only once narrow_object_arrays decides
+       it, so the slot keeps its inferred type, and an inline signature
+       naming it still pins its other types (it dropped them all). */
+    if (seed_obj_array_class(c, buf) >= 0) { if (unpinned_out) *unpinned_out = 1; return TY_UNKNOWN; }
+    int ci = seed_class_index(c, buf + 4);
+    /* A module names no object layout: its methods exist only as copies in
+       its includers, and a value of the module type is one of them. It is
+       the boxed value, as a union of the includers would be (#7169). */
+    if (ci >= 0 && comp_class_is_module(c, &c->classes[ci])) return TY_POLY;
+    /* A builtin the program reopens is a class of the program, but its
+       values are still the builtin's: a Time is Spinel's by-value Time, not
+       an object of the reopen. The kind is the one `self` has in the reopen,
+       and a nilable one with no nil of its own (a struct) is the boxed value. */
+    /* A builtin the program does not reopen names that kind as well
+       (`Time`, `File`, `Errno::ENOENT`). */
+    TyKind t = ci >= 0 && is_builtin_reopen(c->classes[ci].name) ? infer_builtin_self(c, ci)
+             : ci < 0 ? seed_builtin_kind(buf + 4) : TY_UNKNOWN;
+    /* The type names every value of its class, so a kind that holds only
+       some of them pins nothing and the slot keeps its inferred type:
+       TY_RANGE is the Integer Range (a Float or a String one is another
+       kind), and TY_EXCEPTION is not an exception class of the program's
+       own (`class MyError < StandardError`). Boxing would do for both but
+       a Range's box is a copy, so `equal?` would stop answering true. */
+    if (t == TY_RANGE || t == TY_EXCEPTION) { if (unpinned_out) *unpinned_out = 1; return TY_UNKNOWN; }
+    /* nor the program's own exception class: its instances are exceptions
+       too (TY_EXCEPTION, what `rescue MyError => e` binds), not objects of
+       a struct the pin would lay out */
+    if (ci >= 0 && class_is_exc_subclass(c, ci)) { if (unpinned_out) *unpinned_out = 1; return TY_UNKNOWN; }
+    if (t != TY_UNKNOWN) {
+      const TyTraits *tr = ty_traits_of(t);
+      return nilable && tr && !tr->null_is_nil ? TY_POLY : t;
+    }
+    return ci >= 0 ? ty_object(ci) : TY_UNKNOWN;
+  }
+  return TY_UNKNOWN;
+}
+
+/* `Array[Vec]` arrives as obj_Vec_ptr_array: the homogeneous pointer array
+   narrow_object_arrays derives from the uses. It cannot be pinned the way a
+   scalar seed is -- the unboxed form has emitters for only a few operations
+   (index, push, length, ...), and a pin on a slot that is also iterated or
+   handed out would leave codegen with no arm -- so the ivar seed arm records
+   it as a request the pass answers, and every other arm drops it as before
+   (#4444). Answers the element class, or -1 for any other token. */
+/* `Array[Array[Integer]]` / `Array[Array[Float]]` arrive as int_array_array /
+   float_array_array. Like obj_X_ptr_array they name a kind only
+   narrow_object_arrays produces, so they are requests rather than pins -- and
+   here the distinction is not a nicety. parse_seed_type would have to answer
+   TY_POLY_ARRAY for them (the tags map to no scalar kind), which PINS the ivar,
+   and a pinned ivar is skipped by the very pass that would have narrowed it: a
+   correct declaration made the program slower, silently. Answers the request,
+   or 0 for any other token. */
+static int seed_nested_array_req(const char *tok) {
+  if (!tok) return 0;
+  if (sp_streq(tok, "int_array_array"))   return SEED_OA_INT_TABLE;
+  if (sp_streq(tok, "float_array_array")) return SEED_OA_FLT_TABLE;
+  return 0;
+}
+
+static int seed_obj_array_class(Compiler *c, const char *tok) {
+  size_t n = tok ? strlen(tok) : 0;
+  char buf[128];
+  if (n < 15 || n >= sizeof buf || strncmp(tok, "obj_", 4) != 0) return -1;
+  memcpy(buf, tok, n + 1);
+  if (!sp_streq(buf + n - 10, "_ptr_array")) return -1;
+  buf[n - 10] = '\0';
+  return seed_class_index(c, buf + 4);
+}
+
+/* Build ci's fully-qualified name as `Outer_Inner_Leaf` -- the module path
+   joined with `_`, matching the form spinel_rbs_extract emits for a seed
+   `class` line. The compiler's class table stores only the leaf name (e.g.
+   `Flash`) plus an enclosing_class link, so a qualified seed name needs this
+   to match. */
+static void class_qualified_name(Compiler *c, int ci, char *out, size_t cap) {
+  int chain[64];
+  int n = 0;
+  for (int x = ci; x >= 0 && n < (int)(sizeof chain / sizeof chain[0]);
+       x = c->classes[x].enclosing_class)
+    chain[n++] = x;
+  /* A qualify_colliding_classes-renamed link (`Mod__Leaf`) already embeds its
+     full enclosing path in its stored name; prepending its enclosers again
+     would duplicate the module prefix (`Red::Base::Inner` with a renamed
+     `Red__Base` link would reconstruct as `Red_Red__Base_Inner`, which no
+     extractor-emitted seed name can match). Start at the outermost renamed
+     link instead. */
+  int start = n - 1;
+  for (int i = n - 1; i >= 0; i--) {
+    const char *nm = c->classes[chain[i]].name;
+    if (nm && strstr(nm, "__")) { start = i; break; }
+  }
+  size_t j = 0;
+  for (int i = start; i >= 0; i--) {
+    const char *nm = c->classes[chain[i]].name;
+    if (!nm) continue;
+    if (j && j + 1 < cap) out[j++] = '_';
+    for (const char *p = nm; *p && j + 1 < cap; p++) out[j++] = *p;
+  }
+  /* The loop only advances j while j + 1 < cap, so j < cap here. */
+  if (cap) out[j] = '\0';
+}
+
+/* Class index for a seed `class` line, normalizing `::` to the `_` form used
+   in the compiler's class table. -1 if no such user class. */
+/* Equal with every run of consecutive underscores treated as one (see the
+   fallback in seed_class_index). */
+static int seed_name_und_eq(const char *a, const char *b) {
+  while (*a && *b) {
+    if (*a == '_' && *b == '_') {
+      while (*a == '_') a++;
+      while (*b == '_') b++;
+      continue;
+    }
+    if (*a != *b) return 0;
+    a++; b++;
+  }
+  return *a == '\0' && *b == '\0';
+}
+
+static int seed_class_index(Compiler *c, const char *name) {
+  /* a Ruby path names its class exactly (a qualified class keeps its own) */
+  if (name && strstr(name, "::")) { int rp = comp_class_at_ruby_path(c, name); if (rp >= 0) return rp; }
+  char buf[256];
+  size_t j = 0;
+  for (const char *p = name; *p && j < sizeof buf - 1; ) {
+    if (p[0] == ':' && p[1] == ':') { buf[j++] = '_'; p += 2; }
+    else buf[j++] = *p++;
+  }
+  buf[j] = '\0';
+  int direct = comp_class_index(c, buf);
+  if (direct >= 0) return direct;
+  /* A native class declared under a qualified name (`native_struct
+     "IO::Buffer"`) is keyed by its leaf with no enclosing link; its Ruby
+     name keeps the path. Match that name in the `_` form. */
+  for (int i = 0; i < c->nclasses; i++) {
+    const ClassInfo *k = &c->classes[i];
+    const char *rn = k->is_native_class && k->enclosing_class < 0 ? class_ruby_name(c, i) : NULL;
+    if (!rn || !strstr(rn, "::")) continue;
+    char und[256];
+    size_t r = 0;
+    for (const char *p = rn; *p && r < sizeof und - 1; ) {
+      if (p[0] == ':' && p[1] == ':') { und[r++] = '_'; p += 2; }
+      else und[r++] = *p++;
+    }
+    und[r] = '\0';
+    if (sp_streq(und, buf)) return i;
+  }
+  /* A module-nested class (`module M; class C`) is stored under its leaf name
+     `C` with enclosing_class = M, but the extractor emits the qualified
+     `M_C`. Match against each class's reconstructed qualified name so the
+     seed's ivar/method types are not silently dropped. */
+  for (int i = 0; i < c->nclasses; i++) {
+    char qn[256];
+    class_qualified_name(c, i, qn, sizeof qn);
+    if (sp_streq(qn, buf)) return i;
+  }
+  /* Last resort: compare with underscore runs collapsed on both sides.
+     qualify_colliding_classes renames a colliding leaf to the `Mod__Leaf`
+     (double-underscore) form -- stored as the class's own name, with the
+     enclosing-module link intact -- while the extractor's path join is a
+     single underscore (`Mod_Leaf`), so no exact form above can match and
+     the seeds for exactly the collision-prone classes were silently
+     dropped. Compare both the stored name (renamed classes) and the
+     reconstructed qualified name (renamed classes nested deeper) with
+     underscore runs collapsed. A fallback only: it can never shadow an
+     exact match. */
+  for (int i = 0; i < c->nclasses; i++) {
+    if (c->classes[i].name && seed_name_und_eq(c->classes[i].name, buf)) return i;
+    char qn[256];
+    class_qualified_name(c, i, qn, sizeof qn);
+    if (seed_name_und_eq(qn, buf)) return i;
+  }
+  return -1;
+}
+
+static Scope *find_method_scope(Compiler *c, int class_id, const char *name, int is_cmethod) {
+  for (int si = an_scopes_named_first(c, name); si >= 1; si = an_scopes_named_next(c, name, si)) {
+    Scope *s = &c->scopes[si];
+    if (s->class_id != class_id) continue;
+    if (!!s->is_cmethod != !!is_cmethod) continue;
+    if (s->name && sp_streq(s->name, name)) return s;
+  }
+  return NULL;
+}
+
+int class_ivar_pinned(ClassInfo *ci, const char *name) {
+  for (int i = 0; i < ci->n_rbs_pin_ivars; i++)
+    if (sp_streq(ci->rbs_pin_ivars[i], name)) return 1;
+  return 0;
+}
+
+/* Drop an --rbs ivar pin (a layout conflict with an ancestor demoted it;
+   see the cast-compatibility note in inherit_members). */
+void class_unpin_ivar(ClassInfo *ci, const char *name) {
+  for (int i = 0; i < ci->n_rbs_pin_ivars; i++) {
+    if (sp_streq(ci->rbs_pin_ivars[i], name)) {
+      free(ci->rbs_pin_ivars[i]);
+      ci->rbs_pin_ivars[i] = ci->rbs_pin_ivars[--ci->n_rbs_pin_ivars];
+      return;
+    }
+  }
+}
+
+/* A seed declares the Ruby type, not the C form (#8925). A Hash whose keys
+   inference boxes (`{[s, 1][0] => 1}`, an sp_PolyPolyHash) has no
+   conversion into a Hash the seed keys by one class (`Hash[String,
+   Integer]`, an sp_StrIntHash): the store was refused, and a return did not
+   compile. The seed of a slot such a Hash reaches gives way, and the slot
+   takes the form its values give it, as it does with no seed. Where the
+   emitter would convert such a Hash into the seed's (a Symbol-keyed
+   parameter, a poly-valued return), the conversion is a copy, so a change
+   through one name would not be seen through the other: those give way too. */
+static int seed_form_gives_way(TyKind seed, TyKind val) {
+  return ty_is_hash(seed) && seed != TY_POLY_POLY_HASH && val == TY_POLY_POLY_HASH;
+}
+
+/* A box written into an ivar, or answered by a return, the seed gives a
+   container of one form: the box may hold a Hash with boxed keys (a parameter
+   whose seed gave way to one, a method whose Hash did), or an Array of mixed
+   values that holds only the seed's kind (`[1, "s"].select { ... }` under
+   `Array[Integer]`), and the store would unbox it into a copy of the seed's
+   form: another object, which a change through one name does not reach. The
+   slot takes the box instead (#9692: a container seed keeps the object and
+   checks its class). */
+static int seed_box_gives_way(TyKind seed, TyKind val) {
+  return val == TY_POLY && ((ty_is_hash(seed) && seed != TY_POLY_POLY_HASH) ||
+                            (ty_is_array(seed) && seed != TY_POLY_ARRAY));
+}
+
+/* A box reaching a parameter or a return the seed keys by Symbols: the box
+   may hold a Hash with boxed keys (a Hash read out of an Array of mixed
+   values), and unboxing it into the seed's form would rebuild it reading
+   each key as a Symbol, whatever it is. The slot takes the box. */
+static int seed_symkey_box_gives_way(TyKind seed, TyKind val) {
+  return seed == TY_SYM_POLY_HASH && val == TY_POLY;
+}
+
+/* Does ivar `name`'s pin hold against a write of `vt`? One that gives way
+   is dropped, and the slot re-derives from its writes. A box gives way only
+   on the settled types, as for a parameter's seed (param_seed_holds). */
+int class_ivar_pin_holds(ClassInfo *ci, const char *name, TyKind vt) {
+  if (!class_ivar_pinned(ci, name)) return 0;
+  int iv = comp_ivar_index(ci, name);
+  if (iv < 0) return 1;
+  int form = seed_form_gives_way(ci->ivar_types[iv], vt);
+  if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt)) return 1;
+  if (!form && !g_seed_box_settled) { ci->ivar_box_held = 1; return 1; }
+  class_unpin_ivar(ci, name);
+  ivar_set_type(ci, iv, TY_UNKNOWN);
+  return 0;
+}
+
+/* The same for a parameter's seed against an argument of `at`. */
+int param_seed_holds(LocalVar *lv, TyKind at) {
+  if (!lv->rbs_seeded) return 0;
+  /* (a box handed to a container seed is the caller's object: unboxed into
+     the seed's form it would be a copy the method changes in vain) */
+  int form = seed_form_gives_way(lv->rbs_type, at) || seed_symkey_box_gives_way(lv->rbs_type, at);
+  int box = seed_box_gives_way(lv->rbs_type, at);
+  if (!form && !box) return 1;
+  /* (only a box the settled types still hand it: one seen mid-fixpoint may be
+     a transient, and a seed it dropped never came back -- the parameter
+     re-derived from the same transient and stayed boxed) */
+  if (!form && !g_seed_box_settled) { lv->rbs_box_held = 1; return 1; }
+  lv->rbs_seeded = 0;
+  lv->rbs_type = TY_UNKNOWN;
+  lv_set_type(lv, TY_UNKNOWN);
+  return 0;
+}
+
+/* And a return's against the value its body answers; a box, again, only on
+   the settled types. */
+int ret_seed_holds(Scope *s, TyKind r) {
+  if (!s->ret_rbs_seeded) return 0;
+  int symkey = seed_symkey_box_gives_way(s->ret, r);
+  int boxed = seed_box_gives_way(s->ret, r) || symkey;
+  int form = seed_form_gives_way(s->ret, r);
+  if (!form && !boxed) return 1;
+  if (!form && !symkey && !g_seed_box_settled) { s->ret_rbs_box_held = 1; return 1; }
+  /* The box the body answers keeps its form, which only the run time knows,
+     but the seed still says what it is: a Hash, or an Array. A yielding
+     method can be spliced into its caller, past the check that makes it so. */
+  if (boxed && !s->yields && !s->is_proc_form)
+    s->ret_rbs_cont = ty_is_hash(s->ret) || s->ret == TY_SYM_POLY_HASH ? RBS_CONT_HASH : RBS_CONT_ARRAY;
+  s->ret_rbs_seeded = 0;
+  s->ret_rbs_nilable = 0;
+  return 0;
+}
+
+void class_pin_ivar(ClassInfo *ci, const char *name) {
+  if (class_ivar_pinned(ci, name)) return;
+  SP_VEC_ENSURE(ci->rbs_pin_ivars, ci->c_rbs_pin_ivars, ci->n_rbs_pin_ivars + 1, 4);
+  ci->rbs_pin_ivars[ci->n_rbs_pin_ivars++] = sp_xstrdup(name);
+}
+
+/* Record an ivar's original RBS-declared type on `ci` so --strict-rbs can
+   still judge assignments and layout drops after a pin gives way. */
+static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t) {
+  if (!ci || !name || t == TY_UNKNOWN) return;
+  for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
+    if (sp_streq(ci->rbs_orig_ivars[i], name)) {
+      ci->rbs_orig_ivar_types[i] = t;
+      return;
+    }
+  }
+  if (ci->n_rbs_orig_ivars >= ci->c_rbs_orig_ivars) {
+    int nc = ci->c_rbs_orig_ivars ? ci->c_rbs_orig_ivars * 2 : 4;
+    ci->rbs_orig_ivars = sp_xrealloc(ci->rbs_orig_ivars, sizeof(char *) * (size_t)nc);
+    ci->rbs_orig_ivar_types = sp_xrealloc(ci->rbs_orig_ivar_types, sizeof(TyKind) * (size_t)nc);
+    ci->c_rbs_orig_ivars = nc;
+  }
+  ci->rbs_orig_ivars[ci->n_rbs_orig_ivars] = sp_xstrdup(name);
+  ci->rbs_orig_ivar_types[ci->n_rbs_orig_ivars++] = t;
+}
+
+static TyKind class_rbs_orig_ivar_type(const Compiler *c, int cid, const char *name, int *decl_cid) {
+  for (int k = cid; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
+      if (sp_streq(ci->rbs_orig_ivars[i], name)) {
+        if (decl_cid) *decl_cid = k;
+        return ci->rbs_orig_ivar_types[i];
+      }
+    }
+  }
+  if (decl_cid) *decl_cid = -1;
+  return TY_UNKNOWN;
+}
+
+static void seed_node_loc(const NodeTable *nt, int id, const char **file_out, int *ln_out) {
+  int ln = id >= 0 ? (int)nt_int(nt, id, "node_line", 0) : 0;
+  int fid = id >= 0 ? (int)nt_int(nt, id, "node_file", 0) : 0;
+  const char *file = id >= 0 ? nt_file_path(nt, fid) : NULL;
+  if (!file || !*file) file = nt->source_file;
+  if (!file || !*file) file = "source.rb";
+  *file_out = file;
+  *ln_out = ln;
+}
+
+/* Does `name` belong to an override family -- defined on two related
+   classes? Return declarations need family-wide agreement before they pin
+   the C result; otherwise a pinned callee and a boxed dispatch caller can
+   disagree (#3203). Module-function copies still use the conservative rule. */
+static int method_in_override_family(Compiler *c, int class_id,
+                                     const char *name, int is_cmethod) {
+  if (class_id < 0 || !name) return 0;
+  for (int si = an_scopes_named_first(c, name); si >= 1; si = an_scopes_named_next(c, name, si)) {
+    Scope *s = &c->scopes[si];
+    if (!!s->is_cmethod != !!is_cmethod) continue;
+    if (!s->name || !sp_streq(s->name, name)) continue;
+    if (s->class_id == class_id || s->class_id < 0) continue;
+    for (int ci = s->class_id; ci >= 0; ci = c->classes[ci].parent)
+      if (ci == class_id) return 1;
+    for (int ci = class_id; ci >= 0; ci = c->classes[ci].parent)
+      if (ci == s->class_id) return 1;
+  }
+  return 0;
+}
+
+/* Does every value `id` can produce name a class (a constant that is one of
+   the program's classes)? The class names met are appended to `names`. */
+typedef struct {
+  Compiler *c;
+  char *names;
+  size_t cap;
+  int ok;
+} ClassLeaves;
+
+/* One value position: a constant naming a class adds its name, anything
+   else (a nil by absence too) fails the walk. */
+static int class_leaf_check(const VpLeaf *leaf, void *ud) {
+  ClassLeaves *k = ud;
+  const NodeTable *nt = k->c->nt;
+  if (leaf->kind == VPK_EXPR &&
+      (nt_is_const_ref_kind(nt_kind(nt, leaf->node)))) {
+    const char *nm = nt_str(nt, leaf->node, "name");
+    if (nm && const_node_class_index(k->c, leaf->node) >= 0) {
+      if (!strstr(k->names, nm) && strlen(k->names) + strlen(nm) + 3 < k->cap) {
+        if (*k->names) strcat(k->names, ", ");
+        strcat(k->names, nm);
+      }
+      return 0;
+    }
+  }
+  k->ok = 0;
+  return 1;
+}
+static int value_leaves_are_classes(Compiler *c, int id, char *names, size_t cap) {
+  ClassLeaves k = { c, names, cap, 1 };
+  if (id < 0) return 0;
+  for_each_value_position(c->nt, id, VP_AND_LEFT | VPS_ALL, class_leaf_check, &k);
+  return k.ok;
+}
+
+/* A return seed naming an instance type (`-> Story`, or a union of them)
+   on a method whose every value is a class (`def searched_model = Story`):
+   the RBS means `singleton(Story)`. Pinned as it stands, a single class
+   declared the C return as `sp_Story *` and returned the sp_Class into it,
+   which the C compiler rejected without a word about the signature; a union
+   compiles (both are boxed) but types every call on the value from the wrong
+   side. Answers 1 when the seed must be dropped. */
+static int seed_ret_contradicts_class_body(Compiler *c, Scope *s, TyKind rt, int report) {
+  if (!ty_is_object(rt) && rt != TY_POLY) return 0;
+  if (s->body < 0) return 0;
+  char names[256] = "";
+  if (!value_leaves_are_classes(c, s->body, names, sizeof names)) return 0;
+  const NodeTable *nt = c->nt;
+  int si = (int)(s - c->scopes);
+  NT_FOREACH_KIND(nt, NK_ReturnNode, rid) {
+    if (c->nscope[rid] != si) continue;
+    int n; const int *av = nt_call_args(nt, rid, &n);
+    if (!av || n != 1 || !value_leaves_are_classes(c, av[0], names, sizeof names)) return 0;
+  }
+  if (!report) return ty_is_object(rt);
+  const char *cls = s->class_id >= 0 && s->class_id < c->nclasses ? c->classes[s->class_id].name : NULL;
+  if (g_opt_strict_rbs && ty_is_object(rt)) {
+    const char *file = NULL; int ln = 0;
+    seed_node_loc(c->nt, s->def_node, &file, &ln);
+    fprintf(stderr, "spinel: %s:%d: --strict-rbs: %s%s%s is declared to return an instance, but it returns "
+                    "the class itself (%s); write singleton(...) in the signature\n",
+            file, ln, cls ? cls : "", cls ? (s->is_cmethod ? "." : "#") : "", s->name ? s->name : "?", names);
+    exit(1);
+  }
+  fprintf(stderr, "spinel: warning: --rbs: %s%s%s is declared to return an instance, but it returns "
+                  "the class itself (%s); write singleton(...) in the signature. %s\n",
+          cls ? cls : "", cls ? (s->is_cmethod ? "." : "#") : "", s->name ? s->name : "?", names,
+          ty_is_object(rt) ? "The declaration is ignored."
+                           : "Calls on its value are typed from the declaration.");
+  return ty_is_object(rt);
+}
+
+static int inline_pin_agrees(Compiler *c, Scope *s, int ci, const char *ivar, const char *ret,
+                             const char *params, const char *where, int from_rbs);
+static int seed_reader_ivar_agrees(Compiler *c, Scope *s, const char *ivar, TyKind rt);
+static void inline_pin_record(Compiler *c, Scope *s, int ci, const char *ivar, const char *ret,
+                              const char *params, const char *where, const char *head);
+
+/* A seed parameter field is `type`, applied to the next positional slot, or
+   `name:type`, applied to the parameter of that name: a def orders its
+   keywords as it likes, so no position can stand for one. Splits the field;
+   returns the type and leaves the name (or "") in name. */
+static const char *seed_field_split(const char *field, char *name, size_t n) {
+  name[0] = '\0';
+  const char *colon = field ? strchr(field, ':') : NULL;
+  if (!colon) return field;
+  size_t l = (size_t)(colon - field);
+  if (l >= n) l = n - 1;
+  memcpy(name, field, l); name[l] = '\0';
+  return colon + 1;
+}
+
+static int seed_nfields(const char *list) {
+  if (!list || !*list || sp_streq(list, "-")) return 0;
+  int n = 1;
+  for (const char *q = list; *q; q++) n += *q == ',';
+  return n;
+}
+
+/* The index of the parameter the i-th field of `list` seeds: the slot of the
+   name a `name:type` field carries, or the next slot a plain field counts to
+   (empty fields count too, so a skipped middle parameter shifts nothing).
+   -1 past the end or for a name the scope has no parameter of. */
+static int seed_field_param(const Scope *s, const char *list, int i, char *buf, size_t n) {
+  if (!list || !*list || sp_streq(list, "-")) return -1;
+  int pos = 0;
+  const char *p = list;
+  for (int k = 0; ; k++) {
+    const char *e = strchr(p, ',');
+    size_t l = e ? (size_t)(e - p) : strlen(p);
+    if (l >= n) l = n - 1;
+    memcpy(buf, p, l); buf[l] = '\0';
+    char name[128];
+    const char *ty = seed_field_split(buf, name, sizeof name);
+    int slot = pos;
+    if (name[0]) {
+      slot = -1;
+      for (int j = 0; j < s->nparams; j++) if (s->pnames[j] && sp_streq(s->pnames[j], name)) { slot = j; break; }
+    }
+    else pos++;
+    if (k == i) { memmove(buf, ty, strlen(ty) + 1); return slot; }
+    if (!e) return -1;
+    p = e + 1;
+  }
+}
+
+/* The type `list` seeds parameter `slot` of `s` with, "" when no field does.
+   The last field naming the slot wins, as it does in seed_method, which
+   applies the fields in order. */
+static const char *seed_type_of_param(const Scope *s, const char *list, int slot, char *buf, size_t n) {
+  int nf = seed_nfields(list);
+  int found = -1;
+  for (int i = 0; i < nf; i++) {
+    char probe[256];
+    if (seed_field_param(s, list, i, probe, sizeof probe) == slot) found = i;
+  }
+  if (found >= 0) { seed_field_param(s, list, found, buf, n); return buf; }
+  buf[0] = '\0';
+  return buf;
+}
+
+/* Pin scope `s`'s return and each named parameter to its seeded type. ptypes
+   is a comma-separated list: a plain field is aligned with the parameter
+   index (empty fields preserved so a skipped middle param doesn't shift the
+   rest), a `name:type` field with the parameter of that name. Replay also
+   checks external ivar declarations, which have now all been applied. */
+static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes,
+                         const char *where, const char *head, int from_rbs, int replay) {
+  if (!s) return;
+  int ret_nilable = 0;
+  TyKind rt = parse_seed_type(c, ret_tok, &ret_nilable, NULL);
+  if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
+  if (rt != TY_UNKNOWN) {
+    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt;
+    /* `String?` is as nilable as `Integer?`: a bare `const char *` slot
+       carries nil as NULL, so the seed has to record it or the implicit
+       nil arm returns the empty string instead (#4250). */
+    s->ret_rbs_nilable = ret_nilable &&
+                         (rt == TY_INT || rt == TY_FLOAT || rt == TY_STRING);
+    s->ret_rbs_cont_nil = ret_nilable && (ty_is_hash(rt) || ty_is_array(rt));
+    /* A memoized CONTAINER reader (`def self.table; @table ||= {}; end`) IS
+       its ivar: pinning only the return left the slot poly, and the seeded
+       narrowing then cast a PolyPolyHash payload to the declared hash -- a
+       segfault on the first read (#3779). Pin the ivar the body answers too.
+       Containers only: a scalar slot pinned this way loses the nil a boxed
+       reader legitimately answers. */
+    if ((ty_is_hash(rt) || ty_is_array(rt)) && !ret_nilable &&
+        s->class_id >= 0 && s->class_id < c->nclasses && s->body >= 0) {
+      const NodeTable *nt = c->nt;
+      int bn = 0; const int *bb = nt_arr(nt, s->body, "body", &bn);
+      if (bb && bn > 0) {
+        int last = bb[bn - 1];
+        NodeKind lk = nt_kind(nt, last);
+        if (lk == NK_InstanceVariableOrWriteNode || lk == NK_InstanceVariableReadNode) {
+          const char *ivn = nt_str(nt, last, "name");
+          if (ivn && ivn[0] == '@') {
+            /* The return also declares this ivar's representation: check it
+               before replacing a pin and retain an inline origin for later
+               ivar declarations, other readers and contradiction checks. */
+            if (!inline_pin_agrees(c, NULL, s->class_id, ivn, ret_tok, NULL, where, from_rbs)) return;
+            if (replay && !seed_reader_ivar_agrees(c, s, ivn, rt)) return;
+            ClassInfo *ci = &c->classes[s->class_id];
+            int idx = comp_ivar_intern(ci, ivn, s->is_cmethod ? IVS_CLASS : IVS_INST);
+            ivar_set_type(ci, idx, rt);
+            class_pin_ivar(ci, ivn);
+            class_record_rbs_ivar(ci, ivn, rt);
+            if (!from_rbs) inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
+          }
+        }
+      }
+    }
+  }
+  if (!ptypes) return;
+  char field[256];
+  int nf = seed_nfields(ptypes);
+  for (int i = 0; i < nf; i++) {
+    int slot = seed_field_param(s, ptypes, i, field, sizeof field);
+    if (slot < 0 || slot >= s->nparams) continue;   /* a name the def has not */
+    /* A rest or keyword rest slot is typed by construction (the poly array
+       or hash its callers' arguments are gathered into), and the extractor
+       gives it an empty field. A field that still lands on one comes from a
+       signature that declares an optional positional where the def gathers
+       its arguments (`?Integer c` for `def m(*c)`): pinning the gathered
+       array to the element's type would make every call pass an Array to a
+       slot of another C type. */
+    if (slot == s->rest_idx || slot == s->kwrest_idx) continue;
+    int param_nilable = 0;
+    TyKind pt = parse_seed_type(c, field, &param_nilable, NULL);
+    /* `nil` types a parameter that only ever holds nil. No C slot kind
+       carries just nil (codegen refuses a TY_NIL parameter), so the slot
+       binds boxed, as an_phase_late_widen makes a nil-only local: every
+       caller hands it a boxed nil, and nil_only tells the reads so. */
+    int nil_param = pt == TY_NIL;
+    if (nil_param) pt = TY_POLY;
+    if (pt != TY_UNKNOWN) {
+      LocalVar *lv = scope_local(s, s->pnames[slot]);
+      if (lv) {
+        lv_set_type(lv, pt); lv->rbs_seeded = 1; lv->rbs_type = pt; lv->rbs_decl_type = pt;
+        if (nil_param) lv->nil_only = 1;
+        /* a nilable int parameter can hold nil like any other: mark it so
+           it is an oint and boxing it answers nil rather than a number */
+        if (param_nilable && (ty_is_int_or_float(pt))) lv->nullable_int = 1;
+      }
+    }
+    /* `Array[Point]`: a boxed array the narrowing may make one of Point
+       (lv->oa_seed). Not pinned, or the pass would skip the slot; a host
+       calling an --ext-entry gets the sp_PtrArray its uses allow. */
+    else if (!param_nilable) {
+      int oc = seed_obj_array_class(c, field);
+      LocalVar *lv = oc >= 0 ? scope_local(s, s->pnames[slot]) : NULL;
+      if (lv) {
+        if (ty_is_untyped(lv->type)) lv_set_type(lv, TY_POLY_ARRAY);
+        lv->oa_seed = oc + 1;
+      }
+    }
+  }
+}
+
+/* Returns in an override family must be decided after both inline and
+   external declarations have arrived. Parameters can be applied immediately.
+   Allocate only when an RBS declaration actually names an overridden method. */
+
+
+static void seed_declared_method(Compiler *c, Scope *s, const char *ret, char *params,
+                                 const char *where, const char *head, int from_rbs) {
+  if (!s) return;
+  if (!method_in_override_family(c, s->class_id, s->name, s->is_cmethod)) {
+    seed_method(c, s, ret, params, where, head, from_rbs, 0);
+    return;
+  }
+  seed_method(c, s, NULL, params, where, head, from_rbs, 0);
+  if (!ret || !*ret || sp_streq(ret, "-")) return;
+  struct RbsState *rs = rbs_state(c);
+  if (!rs->family_returns) {
+    rs->family_returns = sp_xcalloc((size_t)c->nscopes, sizeof(*rs->family_returns));
+    rs->family_returns_n = c->nscopes;
+  }
+  SeedFamilyReturn *p = &rs->family_returns[s->idx];
+  if (p->ret) return;  /* duplicate declarations have already been checked */
+  p->ret = sp_xstrdup(ret);
+  p->where = strdup(where ? where : "");
+  p->head = head ? sp_xstrdup(head) : NULL;
+  p->from_rbs = from_rbs;
+}
+
+/* The oldest defining ancestor anchors the whole family, including siblings.
+   Walk the class chain directly: reachability has not been computed yet. */
+static int seed_family_root(Compiler *c, const Scope *s) {
+  int root = s->class_id;
+  for (int si = an_scopes_named_first(c, s->name); si >= 1; si = an_scopes_named_next(c, s->name, si)) {
+    const Scope *other = &c->scopes[si];
+    if (!!other->is_cmethod != !!s->is_cmethod || other->class_id < 0) continue;
+    for (int ci = root; ci >= 0; ci = c->classes[ci].parent)
+      if (ci == other->class_id) { root = ci; break; }
+  }
+  return root;
+}
+
+static int seed_family_return_agrees(Compiler *c, const Scope *s) {
+  const SeedFamilyReturn *p = &c->rbs->family_returns[s->idx];
+  int nilable = 0;
+  TyKind want = parse_seed_type(c, p->ret, &nilable, NULL);
+  if (want == TY_UNKNOWN || s->is_include_copy) return 0;
+  int root = seed_family_root(c, s);
+  for (int si = an_scopes_named_first(c, s->name); si >= 1; si = an_scopes_named_next(c, s->name, si)) {
+    Scope *other = &c->scopes[si];
+    if (!!other->is_cmethod != !!s->is_cmethod || other->class_id < 0) continue;
+    int ci = other->class_id;
+    while (ci >= 0 && ci != root) ci = c->classes[ci].parent;
+    if (ci < 0) continue;
+    const SeedFamilyReturn *q = &c->rbs->family_returns[si];
+    /* Copies keep their existing conservative behavior. A replaced or
+       unannotated definition cannot supply agreement for a live override. */
+    if (other->is_include_copy || other->replaced || !q->ret) return 0;
+    int got_nilable = 0;
+    TyKind got = parse_seed_type(c, q->ret, &got_nilable, NULL);
+    if (got != want || got_nilable != nilable) return 0;
+    /* A seed this body cannot take must not authorize the rest of the family. */
+    if (seed_ret_contradicts_class_body(c, other, got, 0)) return 0;
+  }
+  return 1;
+}
+
+static void inline_warn(const char *where, const char *fmt, const char *a, const char *b);
+
+void apply_seed_family_returns(Compiler *c) {
+  if (!c->rbs || !c->rbs->family_returns) return;
+  struct RbsState *rs = c->rbs;
+  int was_frozen = comp_scope_index_is_frozen();
+  comp_scope_index_set_frozen(1);
+  for (int si = 1; si < c->nscopes; si++) {
+    SeedFamilyReturn *p = &rs->family_returns[si];
+    if (!p->ret) continue;
+    Scope *s = &c->scopes[si];
+    if (seed_family_return_agrees(c, s))
+      seed_method(c, s, p->ret, NULL, p->where, p->head, p->from_rbs, 1);
+    else if (p->head)
+      inline_warn(p->head, "the return type of %s is not applied: the method is overridden in a related class, "
+                           "and not every definition declares the same return representation (its parameter types are applied)%s",
+                  s->name, "");
+    else
+      fprintf(stderr, "warning: --rbs: %s%s%s: the return type is not applied: the method is overridden in a related class, "
+                      "and not every definition declares the same return representation (its parameter types are applied)\n",
+              c->classes[s->class_id].name, s->is_cmethod ? "." : "#", s->name);
+  }
+  for (int si = 1; si < rs->family_returns_n; si++) {
+    free(rs->family_returns[si].ret);
+    free(rs->family_returns[si].where);
+    free(rs->family_returns[si].head);
+  }
+  free(rs->family_returns);
+  rs->family_returns = NULL;
+  rs->family_returns_n = 0;
+  comp_scope_index_set_frozen(was_frozen);
+}
+
+/* A method the seed file declares twice with different signatures (two .rbs
+   of one directory, one per route helper, both naming `H.path`): the later
+   record would replace the earlier one, so a call the first one contradicts
+   builds. Said once, naming the method and both signatures. */
+typedef struct { char *key; char *sig; } SeedDecl;
+static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, const char *kind,
+                           const char *cls, const char *name, const char *ret, const char *params) {
+  char key[600]; snprintf(key, sizeof key, "%s %s %s", kind, cls ? cls : "Object", name);
+  char sig[900]; snprintf(sig, sizeof sig, "%s %s", ret, params ? params : "");
+  int i = anh_find(index, key);
+  if (i >= 0) {
+    if (strcmp((*tab)[i].sig, sig) != 0) {
+      fprintf(stderr, "spinel: --rbs declares %s%s%s twice with different signatures:\n"
+                      "  (%s) and (%s)\n"
+                      "  A seed is trusted and the later one would replace the earlier: keep one declaration, "
+                      "or give the methods different names.\n",
+              cls ? cls : "", cls ? (strcmp(kind, "cmeth") == 0 ? "." : "#") : "", name,
+              (*tab)[i].sig, sig);
+      exit(1);
+    }
+    return;
+  }
+  if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *tab = (SeedDecl *)sp_xrealloc(*tab, sizeof(SeedDecl) * (size_t)*cap); }
+  (*tab)[*n].key = sp_xstrdup(key); (*tab)[*n].sig = sp_xstrdup(sig);
+  anh_add(index, (*tab)[*n].key); (*n)++;
+}
+
+/* Pin instance variable `a1` of class `cur_ci` to seed type `a2`, as an
+   `ivar` seed line does (an Array[Foo] or nested table type is a request for
+   narrow_object_arrays rather than a pin). */
+static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char *a2) {
+  int oac = seed_obj_array_class(c, a2);
+  int nreq = oac >= 0 ? 0 : seed_nested_array_req(a2);
+  TyKind t = (oac >= 0 || nreq) ? TY_UNKNOWN : parse_seed_type(c, a2, NULL, NULL);
+  if (oac >= 0 || nreq) {   /* a request for narrow_object_arrays, not a pin */
+    char ivn[300];
+    snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
+    int idx = comp_ivar_intern(&c->classes[cur_ci], ivn, IVS_INST);
+    c->classes[cur_ci].ivar_oa_seed[idx] = nreq ? nreq : oac + 1;
+    /* `@t = []` under a nested seed: the empty literal's default kind is
+       the int array, which would type the ivar as one and keep it out of
+       the narrowing pass altogether. The seed says the literal is the
+       table, so it starts as the poly array the pass narrows (#4484). */
+    if (nreq && c->arr_want) {
+      const NodeTable *nt = c->nt;
+      NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, wid) {
+        const char *wn = nt_str(nt, wid, "name");
+        int wv = nt_ref(nt, wid, "value");
+        if (!wn || !sp_streq(wn, ivn) || !is_empty_array_literal(nt, wv, c->node_cap)) continue;
+        Scope *wsc = comp_scope_of(c, wid);
+        if (!wsc || wsc->class_id != cur_ci) continue;
+        if (c->arr_want[wv] == TY_UNKNOWN) comp_set_arr_want(c, wv, TY_POLY_ARRAY);
+      }
+    }
+  }
+  else if (t != TY_UNKNOWN) {
+    ClassInfo *ci = &c->classes[cur_ci];
+    /* The extractor emits the name WITHOUT the sigil (`ivar w1 obj_Mat`),
+       but ClassInfo interns parse-time ivars as `@w1`. Interning the bare
+       token created a PHANTOM parallel ivar: the seed typed and pinned
+       "w1" while every lookup asked about "@w1" -- so seeds never pinned
+       the real ivar, and the phantom's static emission strips the first
+       character (`ivars[j] + 1` assumes the sigil), colliding `w1`/`b1`
+       into two `civ_..._1` statics of conflicting C types (the toy FFN
+       double-emission). Normalize to the sigil form. */
+    char ivn[300];
+    snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
+    int idx = comp_ivar_intern(ci, ivn, IVS_INST);
+    ivar_set_type(ci, idx, t);
+    class_pin_ivar(ci, ivn);
+    class_record_rbs_ivar(ci, ivn, t);
+  }
+}
+
+/* The signature seeded on module function ms goes with the copies the
+   include pass made of it (include_module_methods): the signature belongs
+   to the def, and an includer's receiverless call runs its copy. A copy in
+   a class whose override family shares the return takes the parameter
+   types only, as the def itself does. */
+static void seed_module_function_copies(Compiler *c, const Scope *ms, const char *ret, const char *params,
+                                        const char *where, const char *head, int from_rbs) {
+  if (!ms || !ms->is_module_function) return;
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *s = &c->scopes[si];
+    if (s == ms || !s->is_include_copy || s->def_node != ms->def_node) continue;
+    char *pcopy = params ? sp_xstrdup(params) : NULL;
+    seed_method(c, s, method_in_override_family(c, s->class_id, comp_scope_user_name(s), 0) ? NULL : ret,
+                pcopy, where, head, from_rbs, 0);
+    free(pcopy);
+    /* an annotation on the def is one on each copy: a later --rbs
+       signature for the includer's method meets it (inline_pin_agrees) */
+    if (!from_rbs) inline_pin_record(c, s, -1, NULL, ret, params, where, head);
+  }
+}
+
+/* ---- inline RBS (docs/inline-rbs.md) ----
+   The parser attaches each applied annotation to its node as attributes
+   (rbs_ret / rbs_params on a def, rbs_ivar on an attr_* call,
+   rbs_ivars on a class or module node; rbs_line / rbs_col / rbs_file name the
+   comment, and rbs_names spells each tag the way the comment wrote it).
+   apply_inline_rbs pins them through the same helpers as the seed file, so
+   the slots and flags are the ones the equivalent --rbs signature gives; the
+   method is found by its def node and the class by the node's class body,
+   so no class name is matched. It runs just before apply_rbs_seeds, which
+   then checks each .rbs signature against what an annotation pinned. */
+
+
+static void inline_pin_record(Compiler *c, Scope *s, int ci, const char *ivar, const char *ret,
+                              const char *params, const char *where, const char *head) {
+  struct RbsState *rs = rbs_state(c);
+  rs->inline_pins = sp_xrealloc(rs->inline_pins, sizeof(InlinePin) * (size_t)(rs->n_inline_pins + 1));
+  InlinePin *p = &rs->inline_pins[rs->n_inline_pins++];
+  p->s = s; p->ci = ci;
+  p->def_node = s ? s->def_node : -1;
+  p->ivar = ivar ? sp_xstrdup(ivar) : NULL;
+  p->ret = ret ? sp_xstrdup(ret) : NULL;
+  p->params = params ? sp_xstrdup(params) : NULL;
+  snprintf(p->where, sizeof p->where, "%s", where);
+  snprintf(p->head, sizeof p->head, "%s", head);
+}
+
+static int inline_seed_tok_ok(Compiler *c, const char *tok) {
+  if (!tok || !*tok || sp_streq(tok, "-")) return 1;
+  int unpinned = 0;
+  return parse_seed_type(c, tok, NULL, &unpinned) != TY_UNKNOWN || unpinned;
+}
+
+/* Do two seed tokens say the same type? Both sides are mapped by rbs_map.c,
+   so one type is one token (`T | nil` is `T?`) and agreement is equality of
+   the tokens -- not of the TyKind they parse to, which is the same for every
+   array of objects. Unsaid on either side agrees. */
+static int inline_tok_same(const char *a, const char *b) {
+  if (!a || !*a || sp_streq(a, "-") || !b || !*b || sp_streq(b, "-")) return 1;
+  return sp_streq(a, b);
+}
+
+/* the i-th comma field of a parameter list into buf ("" past the end) */
+static const char *inline_field(const char *list, int i, char *buf, size_t n) {
+  buf[0] = '\0';
+  if (!list) return buf;
+  const char *p = list;
+  for (int k = 0; k < i; k++) { p = strchr(p, ','); if (!p) return buf; p++; }
+  const char *e = strchr(p, ',');
+  size_t l = e ? (size_t)(e - p) : strlen(p);
+  if (l >= n) l = n - 1;
+  memcpy(buf, p, l); buf[l] = '\0';
+  return buf;
+}
+
+/* The annotation that pinned a slot, as FILE:LINE, or NULL when none did
+   (the pin is an --rbs seed's). A contradiction found later names the
+   annotation, which is what the program's reader wrote; a slot both pin
+   agrees on names the annotation too. `param` < 0 asks about the return. */
+static const char *inline_pin_at_method(const Compiler *c, const Scope *s, int param) {
+  if (!c->rbs) return NULL;
+  char f[128];
+  for (int i = 0; s && i < c->rbs->n_inline_pins; i++) {
+    const InlinePin *p = &c->rbs->inline_pins[i];
+    if (!p->s || p->def_node != s->def_node) continue;
+    const char *tok = param < 0 ? p->ret : inline_field(p->params, param, f, sizeof f);
+    if (tok && *tok && !sp_streq(tok, "-")) return p->where;
+  }
+  return NULL;
+}
+
+static const InlinePin *inline_pin_of_ivar(const Compiler *c, int ci, const char *ivar) {
+  if (!c->rbs) return NULL;
+  const char *a = ivar[0] == '@' ? ivar + 1 : ivar;
+  for (int i = 0; i < c->rbs->n_inline_pins; i++) {
+    const InlinePin *p = &c->rbs->inline_pins[i];
+    if (p->s || !p->ivar || p->ci != ci) continue;
+    if (sp_streq(p->ivar[0] == '@' ? p->ivar + 1 : p->ivar, a)) return p;
+  }
+  return NULL;
+}
+
+static const char *inline_pin_at_ivar(const Compiler *c, int ci, const char *ivar) {
+  const InlinePin *p = inline_pin_of_ivar(c, ci, ivar);
+  return p ? p->where : NULL;
+}
+
+/* Deferred family returns arrive after external ivar declarations. Check the
+   original declaration, including an inherited slot, before an implicit reader
+   pin can replace either its representation or its contradiction-check record. */
+static int seed_reader_ivar_agrees(Compiler *c, Scope *s, const char *ivar, TyKind rt) {
+  int decl_ci;
+  TyKind declared = class_rbs_orig_ivar_type(c, s->class_id, ivar, &decl_ci);
+  if (declared == TY_UNKNOWN || declared == rt) return 1;
+  const char *file; int line;
+  seed_node_loc(c->nt, s->def_node, &file, &line);
+  fprintf(stderr, "spinel: %s:%d: --rbs seed contradicted: the return declaration of %s%s%s "
+                  "disagrees with the declared type of %s %s\n",
+          file, line, c->classes[s->class_id].name, s->is_cmethod ? "." : "#", s->name,
+          c->classes[decl_ci].name, ivar);
+  rbs_state(c)->inline_rbs_bad = 1;
+  return 0;
+}
+
+/* A fact about to be applied -- a .rbs seed line (rbs_where is its position,
+   "" when the extractor gave none), or another annotation (from_rbs 0) --
+   against every annotation already pinned on the same slot: the method
+   (class, singleton or not, name: every definition of it, in any opening of
+   the class) or the ivar of a class. They must agree; a disagreement is
+   reported naming both and fails the compile once every fact has been read. */
+static int inline_pin_agrees(Compiler *c, Scope *s, int ci, const char *ivar, const char *ret,
+                             const char *params, const char *where, int from_rbs) {
+  if (!c->rbs) return 1;
+  for (int i = 0; i < c->rbs->n_inline_pins; i++) {
+    InlinePin *p = &c->rbs->inline_pins[i];
+    const char *what = NULL;
+    char wbuf[64];
+    if (s && p->s && p->s->class_id == s->class_id && !p->s->is_cmethod == !s->is_cmethod &&
+        p->s->name && s->name && sp_streq(p->s->name, s->name)) {
+      if (!inline_tok_same(p->ret, ret)) what = "the return type";
+      else {
+        /* slot by slot: an --rbs seed names its keywords (`a:int`), an
+           annotation's fields follow the def; both resolve to a parameter */
+        char fa[128], fb[128];
+        int nf = seed_nfields(p->params), nb = seed_nfields(params);
+        int nk = s->nparams > nf ? s->nparams : nf;
+        if (nb > nk) nk = nb;
+        for (int k = 0; k < nk && !what; k++) {
+          if (!inline_tok_same(seed_type_of_param(s, p->params, k, fa, sizeof fa), seed_type_of_param(s, params, k, fb, sizeof fb))) {
+            if (k < s->nparams && s->pnames[k]) snprintf(wbuf, sizeof wbuf, "the type of parameter `%s`", s->pnames[k]);
+            else snprintf(wbuf, sizeof wbuf, "the type of parameter %d", k + 1);
+            what = wbuf;
+          }
+        }
+      }
+    }
+    else if (!s && ivar && p->ivar && p->ci == ci) {
+      char iv[300];
+      snprintf(iv, sizeof iv, "%s%s", ivar[0] == '@' ? "" : "@", ivar);
+      char pv[300];
+      snprintf(pv, sizeof pv, "%s%s", p->ivar[0] == '@' ? "" : "@", p->ivar);
+      if (sp_streq(iv, pv) && !inline_tok_same(p->ret, ret)) what = "the type";
+    }
+    if (!what) continue;
+    const char *cn = (s ? s->class_id : ci) >= 0 ? c->classes[s ? s->class_id : ci].name : NULL;
+    const char *slot = s ? (s->name ? s->name : "?") : p->ivar;
+    const char *sep = s ? (s->is_cmethod ? "." : "#") : " ";
+    if (from_rbs)
+      fprintf(stderr, "spinel: %s: inline RBS: %s of %s%s%s disagrees with the .rbs signature at %s\n"
+                      "  the two must say the same thing; correct one, or remove it\n",
+              p->where, what, cn ? cn : "", sep, slot, where[0] ? where : "(a .rbs file)");
+    else
+      fprintf(stderr, "spinel: %s: inline RBS: %s of %s%s%s disagrees with another annotation at %s\n"
+                      "  the two must say the same thing; correct one, or remove it\n",
+              where, what, cn ? cn : "", sep, slot, p->where);
+    rbs_state(c)->inline_rbs_bad = 1;
+    return 0;
+  }
+  return 1;
+}
+
+static void inline_warn(const char *where, const char *fmt, const char *a, const char *b) {
+  fprintf(stderr, "spinel: %s: warning: inline RBS: ", where);
+  fprintf(stderr, fmt, a ? a : "", b ? b : "");
+  fputc('\n', stderr);
+}
+
+/* FILE:LINE of a node's annotation, and FILE:LINE:COL for a warning
+   about it: the position the parser's own warnings carry */
+static void inline_where(const NodeTable *nt, int id, char *buf, size_t n) {
+  const char *f = nt_file_path(nt, (int)nt_int(nt, id, "rbs_file", 0));
+  snprintf(buf, n, "%s:%lld", f ? f : "?", nt_int(nt, id, "rbs_line", 0));
+}
+
+static void inline_head(const NodeTable *nt, int id, char *buf, size_t n) {
+  inline_where(nt, id, buf, n);
+  long long col = nt_int(nt, id, "rbs_col", 0);
+  size_t l = strlen(buf);
+  if (col > 0 && l < n) snprintf(buf + l, n - l, ":%lld", col);
+}
+
+/* A tag as the comment spelled it (`Time`, `Array[Time]`), from the node's
+   rbs_names; a tag is never shown to the program's reader. */
+static const char *inline_spelling(const NodeTable *nt, int id, const char *tok, char *buf, size_t n) {
+  const char *names = nt_str(nt, id, "rbs_names");
+  size_t tl = tok ? strlen(tok) : 0;
+  for (const char *e = names; e && *e && tl; ) {
+    const char *nl = strchr(e, '\n');
+    size_t el = nl ? (size_t)(nl - e) : strlen(e);
+    if (el > tl && e[tl] == '=' && !strncmp(e, tok, tl)) {
+      snprintf(buf, n, "`%.*s`", (int)(el - tl - 1), e + tl + 1);
+      return buf;
+    }
+    e = nl ? nl + 1 : NULL;
+  }
+  snprintf(buf, n, "a type it names");
+  return buf;
+}
+
+/* The node of the definition that answers calls to the method `ms`
+   defines, when that is not `ms`'s own: a later definition of the name in
+   the same class replaces an earlier one (comp_method_in_class keeps the
+   last), whatever form it takes -- a `def`, a `def` in a class_eval block,
+   a `define_method` call. -1 when `ms` is the live one. */
+static int inline_replacing_def(Compiler *c, Scope *ms) {
+  if (!ms->name) return -1;
+  mtab_enter(c);   /* (construction: it reads the program's own defs to number or judge them, no call asks) */
+  int li = ms->is_cmethod ? comp_cmethod_in_class(c, ms->class_id, ms->name)
+                          : comp_method_in_class(c, ms->class_id, ms->name);
+  mtab_leave(c);
+  int dn = li >= 0 ? c->scopes[li].def_node : -1;
+  return dn >= 0 && dn != ms->def_node ? dn : -1;
+}
+
+/* How the module method `ms` (def node `id`) is mixed in, when it is: the
+   word for the mixin a copy made for an includer records ("include",
+   "extend", "prepend"; a module mixed in more than one way, or copied away
+   with no copy left, is all three), or NULL when it is not. Calls to such a
+   method run the copies, each a Scope of its own that shares the def node,
+   and no signature reaches them: --rbs seeds the module's own Scope, which
+   is copied away. A module_function is not mixed in: its one function
+   serves the includer's calls too (is_transplanted_source stays clear). */
+static const char *inline_def_mixed_in(Compiler *c, int id, const Scope *ms) {
+  if (ms->is_module_function) return NULL;
+  const char *how = NULL;
+  int own_copy = 0;
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s == ms || s->def_node != id) continue;
+    /* the copy `extend self` makes on the module itself is the module's
+       own class method: the signature reaches it (apply_inline_rbs seeds it) */
+    if (s->class_id == ms->class_id) { own_copy = 1; continue; }
+    const char *w = s->is_prepend_copy ? "prepend" : s->is_extend_copy ? "extend"
+                  : s->is_include_copy ? "include" : s->origin_module_ci ? "extend" : NULL;
+    if (w) how = how && !sp_streq(how, w) ? "include, extend or prepend" : w;
+  }
+  if (!how && !own_copy && ms->is_transplanted_source && ms->class_id >= 0 &&
+      comp_class_is_module(c, &c->classes[ms->class_id])) how = "include, extend or prepend";
+  return how;
+}
+
+/* Does the annotation on def node `id` apply: the parser kept a signature
+   for it, its method was found and is not a mixed-in module's, and every
+   type it names pins something in this program? The one test of "applied"
+   for a method annotation, asked of the annotated def itself and of a later
+   definition that replaces it, so the two answers cannot differ. `ms` gets
+   the def's Scope (NULL when not found); `bad`, when not applicable for a
+   type, gets that type's tag, and for a mixed-in method the mixin's word. */
+enum { INLINE_DEF_NOT_FOUND, INLINE_DEF_MIXED_IN, INLINE_DEF_BAD_TYPE, INLINE_DEF_APPLIES };
+static int inline_def_applicable(Compiler *c, const NodeTable *nt, int id, Scope **ms, char *bad, size_t n) {
+  *ms = NULL;
+  bad[0] = '\0';
+  if (nt_kind(nt, id) != NK_DefNode || !nt_int(nt, id, "rbs_line", 0)) return INLINE_DEF_NOT_FOUND;
+  for (int si = 1; si < c->nscopes && !*ms; si++) if (c->scopes[si].def_node == id) *ms = &c->scopes[si];
+  if (!*ms) return INLINE_DEF_NOT_FOUND;
+  const char *how = inline_def_mixed_in(c, id, *ms);
+  if (how) { snprintf(bad, n, "%s", how); return INLINE_DEF_MIXED_IN; }
+  const char *ret = nt_str(nt, id, "rbs_ret"), *params = nt_str(nt, id, "rbs_params");
+  if (!inline_seed_tok_ok(c, ret)) { snprintf(bad, n, "%s", ret); return INLINE_DEF_BAD_TYPE; }
+  for (int f = 0; f < seed_nfields(params); f++)
+    if (!inline_seed_tok_ok(c, inline_field(params, f, bad, n))) return INLINE_DEF_BAD_TYPE;
+  bad[0] = '\0';
+  return INLINE_DEF_APPLIES;
+}
+
+/* The method name an annotation's reader wrote: an Enumerable method's
+   per-site copy (`__enum_sole__send`, `__enum_sole__3`) and its generic
+   definition (`__enum_sole`) carry the def's annotation under the name the
+   desugar gave them. */
+static const char *inline_user_name(const char *name, char *buf, size_t n) {
+  if (!name || strncmp(name, "__enum_", 7) != 0) return name;
+  snprintf(buf, n, "%s", name + 7);
+  char *t = strstr(buf, "__");
+  if (t && t > buf) {
+    const char *r = t + 2;
+    int digits = *r != '\0';
+    for (const char *q = r; *q; q++) if (*q < '0' || *q > '9') digits = 0;
+    if (digits || sp_streq(r, "send")) *t = '\0';
+  }
+  return buf;
+}
+
+/* Has the annotation at `head` been reported already? Records it if not.
+   A def the desugar copies (an Enumerable method's per-site copies) carries
+   its annotation on every copy: one verdict per comment is enough. */
+static int inline_warned_before(char ***seen, int *n, const char *head) {
+  for (int i = 0; i < *n; i++) if (sp_streq((*seen)[i], head)) return 1;
+  *seen = sp_xrealloc(*seen, sizeof(char *) * (size_t)(*n + 1));
+  (*seen)[(*n)++] = sp_xstrdup(head);
+  return 0;
+}
+
+void apply_inline_rbs(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int any = 0;
+  for (int r = 0; r < nt_nroots(nt) && !any; r++)   /* each file's root says whether it has one */
+    any = nt_root(nt, r) >= 0 && nt_int(nt, nt_root(nt, r), "rbs_any", 0);
+  if (!any) return;
+  /* the annotations a def still carries: a node blanked by a desugar whose
+     copies carry its annotation (an Enumerable method's generic definition)
+     is reported through them */
+  char **live = NULL, **seen = NULL;
+  int nlive = 0, nseen = 0;
+  for (int id = 0; id < nt->count; id++)
+    if (nt_kind(nt, id) == NK_DefNode && nt_int(nt, id, "rbs_line", 0)) {
+      char h[300];
+      inline_head(nt, id, h, sizeof h);
+      inline_warned_before(&live, &nlive, h);
+    }
+  for (int id = 0; id < nt->count; id++) {
+    if (!nt_int(nt, id, "rbs_line", 0) && !nt_str(nt, id, "rbs_ivars")) continue;
+    char where[300], head[300], spell[300];
+    inline_where(nt, id, where, sizeof where);
+    inline_head(nt, id, head, sizeof head);
+    NodeKind k = nt_kind(nt, id);
+    const char *ivt = nt_str(nt, id, "rbs_ivar");
+    if (k == NK_DefNode) {
+      const char *ret = nt_str(nt, id, "rbs_ret"), *params = nt_str(nt, id, "rbs_params");
+      char ubuf[256];
+      const char *name = inline_user_name(nt_str(nt, id, "name"), ubuf, sizeof ubuf);
+      const char *folded = nt_str(nt, id, "folded_into_object");
+      Scope *ms = NULL, *rs = NULL;
+      char bad[128], rbad[128];
+      int app = inline_def_applicable(c, nt, id, &ms, bad, sizeof bad);
+      int rep = app == INLINE_DEF_APPLIES ? inline_replacing_def(c, ms) : -1;
+      if (app != INLINE_DEF_APPLIES && inline_warned_before(&seen, &nseen, head)) { /* reported through another copy */ }
+      else if (app == INLINE_DEF_NOT_FOUND && folded) {
+        /* desugar_object_method_builtin_overrides moved the body into Object's def */
+        char into[300];
+        snprintf(into, sizeof into, "%s branch of Object#%s", folded, name);
+        inline_warn(head, "the signature of `%s` is not applied: its body runs as the %s, whose signature is the one that applies", name, into);
+      }
+      else if (app == INLINE_DEF_NOT_FOUND) inline_warn(head, "the signature of `%s` is not applied: its method was not found after the parse%s", name, "");
+      else if (app == INLINE_DEF_MIXED_IN)
+        inline_warn(head, "the signature of `%s` is not applied: it is a method of a module mixed in with %s, whose calls "
+                          "run a copy made for each class it is mixed into, which no signature reaches; the same signature "
+                          "through --rbs is not applied either", name, bad);
+      else if (app == INLINE_DEF_BAD_TYPE) inline_warn(head, "the signature of `%s` is not applied: %s names no type Spinel can pin", name,
+                                                      inline_spelling(nt, id, bad, spell, sizeof spell));
+      else if (rep >= 0 && inline_def_applicable(c, nt, rep, &rs, rbad, sizeof rbad) != INLINE_DEF_APPLIES) {
+        /* the annotated def never runs, and the one that does carries no
+           applied annotation of its own (none, one the parser ignored, or
+           one whose types pin nothing here): applying the signature to
+           either would be wrong. A replacement whose annotation applies must
+           agree with this one, as two openings of a class must
+           (inline_pin_agrees). */
+        const char *rf = nt_file_path(nt, (int)nt_int(nt, rep, "node_file", 0));
+        char rw[300];
+        snprintf(rw, sizeof rw, "%s:%lld", rf ? rf : "?", nt_int(nt, rep, "node_line", 0));
+        inline_warn(head, "the signature of `%s` is not applied: a later definition without an applied annotation, at %s, replaces this one", name, rw);
+      }
+      else {
+        if (!inline_pin_agrees(c, ms, -1, NULL, ret, params, where, 0)) continue;
+        /* A replaced definition participates in signature agreement, but its
+           body must not pin a backing ivar that the live definition never reads. */
+        if (rep < 0) {
+          char *pcopy = params ? sp_xstrdup(params) : NULL;
+          seed_declared_method(c, ms, ret, pcopy, where, head, 0);
+          free(pcopy);
+          seed_module_function_copies(c, ms, ret, params, where, head, 0);
+          /* and the module's own class-side copy, from `extend self` */
+          for (int si = 1; si < c->nscopes; si++) {
+            Scope *s = &c->scopes[si];
+            if (s == ms || s->def_node != id || s->class_id != ms->class_id) continue;
+            pcopy = params ? sp_xstrdup(params) : NULL;
+            seed_method(c, s, method_in_override_family(c, ms->class_id, ms->name, ms->is_cmethod) ? NULL : ret,
+                        pcopy, where, head, 0, 0);
+            free(pcopy);
+          }
+        }
+        inline_pin_record(c, ms, -1, NULL, ret, params, where, head);
+      }
+    }
+    else if (ivt && k == NK_CallNode) {
+      int ci = c->node_cbody[id];
+      if (ci < 0 || ci >= c->nclasses) { inline_warn(head, "this annotation is not applied: no class was found for it%s%s", "", ""); continue; }
+      if (!inline_seed_tok_ok(c, ivt) && seed_obj_array_class(c, ivt) < 0 && !seed_nested_array_req(ivt)) {
+        inline_warn(head, "this type is not applied: %s names no type Spinel can pin%s",
+                    inline_spelling(nt, id, ivt, spell, sizeof spell), ""); continue;
+      }
+      {
+        int an = nt_ref(nt, id, "arguments"), n = 0, nsym = 0;
+        const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+        for (int j = 0; j < n; j++) {
+          const char *sym = nt_str(nt, av[j], "value");
+          if (nt_kind(nt, av[j]) != NK_SymbolNode || !sym) continue;
+          nsym++;
+          char ivn[300];
+          snprintf(ivn, sizeof ivn, "@%s", sym);
+          if (!inline_pin_agrees(c, NULL, ci, ivn, ivt, NULL, where, 0)) continue;
+          seed_class_ivar(c, ci, ivn, ivt);
+          inline_pin_record(c, NULL, ci, ivn, ivt, NULL, where, head);
+        }
+        if (!nsym) inline_warn(head, "this type is not applied: the call names no attribute Spinel can see%s%s", "", "");
+      }
+    }
+    else if (nt_int(nt, id, "rbs_line", 0) && !inline_warned_before(&live, &nlive, head)) {
+      /* every fact the parser wrote is applied or reported: one on a node
+         an earlier pass rewrote into another kind would otherwise be lost */
+      inline_warn(head, "this annotation is not applied: its declaration became a %s before types were read%s",
+                  nt_type(nt, id) ? nt_type(nt, id) : "node", "");
+    }
+    if (nt_str(nt, id, "rbs_ivars")) {
+      int ci = (nt_is_class_or_mod_kind(k)) ? elab_header_class(c, id, NULL, NULL) : c->node_cbody[id];
+      char *list = sp_xstrdup(nt_str(nt, id, "rbs_ivars"));
+      for (char *e = strtok(list, ","); e; e = strtok(NULL, ",")) {
+        /* @x=<tag>@<line>@<file>@<col> */
+        char *eq = strchr(e, '='), *at1 = eq ? strchr(eq, '@') : NULL, *at2 = at1 ? strchr(at1 + 1, '@') : NULL;
+        char *at3 = at2 ? strchr(at2 + 1, '@') : NULL;
+        if (!eq || !at1 || !at2) continue;
+        *eq = '\0'; *at1 = '\0'; *at2 = '\0';
+        if (at3) *at3 = '\0';
+        const char *f = nt_file_path(nt, atoi(at2 + 1));
+        snprintf(where, sizeof where, "%s:%s", f ? f : "?", at1 + 1);
+        if (at3 && atoi(at3 + 1) > 0) snprintf(head, sizeof head, "%s:%d", where, atoi(at3 + 1));
+        else snprintf(head, sizeof head, "%s", where);
+        if (ci < 0 || ci >= c->nclasses) { inline_warn(head, "the declaration of %s is not applied: no class was found for it%s", e, ""); continue; }
+        if (!inline_seed_tok_ok(c, eq + 1) && seed_obj_array_class(c, eq + 1) < 0 && !seed_nested_array_req(eq + 1)) {
+          inline_warn(head, "the declaration of %s is not applied: %s names no type Spinel can pin", e,
+                      inline_spelling(nt, id, eq + 1, spell, sizeof spell)); continue;
+        }
+        if (!inline_pin_agrees(c, NULL, ci, e, eq + 1, NULL, where, 0)) continue;
+        seed_class_ivar(c, ci, e, eq + 1);
+        inline_pin_record(c, NULL, ci, e, eq + 1, NULL, where, head);
+      }
+      free(list);
+    }
+  }
+  for (int i = 0; i < nlive; i++) free(live[i]);
+  for (int i = 0; i < nseen; i++) free(seen[i]);
+  free(live); free(seen);
+}
+
+/* A seed that names a class (`@memory: Bus`, `Array[Bus]`) the program has
+   none of is ignored like any untyped seed, so say which one: an unqualified
+   name the extractor could not resolve against the signatures' own
+   declarations otherwise drops without a word. */
+static void seed_warn_unknown_class(Compiler *c, int ci, const char *sep,
+                                    const char *slot, const char *tok) {
+  if (!tok || strncmp(tok, "obj_", 4) != 0) return;
+  char nm[256];
+  snprintf(nm, sizeof nm, "%s", tok + 4);
+  size_t n = strlen(nm);
+  if (n && nm[n - 1] == '?') nm[--n] = '\0';
+  if (n > 10 && sp_streq(nm + n - 10, "_ptr_array")) nm[n - 10] = '\0';
+  if (builtin_class_id(nm) || seed_class_index(c, nm) >= 0) return;
+  fprintf(stderr, "warning: --rbs: %s%s%s: %s names no class of the program; the seed is ignored\n",
+          ci >= 0 ? class_ruby_name(c, ci) : "", ci >= 0 ? sep : "", slot, nm);
+}
+
+static void seed_warn_unknown_classes(Compiler *c, int ci, const char *sep,
+                                      const char *meth, const char *ret, const char *ptypes) {
+  seed_warn_unknown_class(c, ci, sep, meth, ret);
+  for (const char *p = ptypes; p && *p; ) {
+    const char *e = strchr(p, ',');
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    char field[256];
+    snprintf(field, sizeof field, "%.*s", (int)len, p);
+    const char *colon = strchr(field, ':');
+    seed_warn_unknown_class(c, ci, sep, meth, colon ? colon + 1 : field);
+    p = e ? e + 1 : NULL;
+  }
+}
+
+void apply_rbs_seeds(Compiler *c, const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return;
+  ANameHash decl_index = {0};
+  SeedDecl *decls = NULL; int ndecls = 0, capdecls = 0;
+  const char *cur_cname = NULL; char cur_cname_buf[300]; cur_cname_buf[0] = 0;
+  int cur_ci = -1;       /* current class index; -2 = top level (Object) */
+  char src[512] = "";    /* `src FILE:LINE` (--positions): where the next seed is from */
+  char line[2048];
+  while (fgets(line, sizeof line, f)) {
+    size_t L = strlen(line);
+    while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = '\0';
+    if (L == 0) continue;
+    /* split into keyword + up to 3 fields (the 3rd holds the rest of line) */
+    char *kw = line, *a1 = NULL, *a2 = NULL, *a3 = NULL;
+    char *s1 = strchr(line, ' ');
+    if (s1) {
+      *s1 = '\0'; a1 = s1 + 1;
+      char *s2 = strchr(a1, ' ');
+      if (s2) {
+        *s2 = '\0'; a2 = s2 + 1;
+        char *s3 = strchr(a2, ' ');
+        if (s3) { *s3 = '\0'; a3 = s3 + 1; }
+      }
+    }
+    if (sp_streq(kw, "class")) {
+      snprintf(cur_cname_buf, sizeof cur_cname_buf, "%s", a1 ? a1 : ""); cur_cname = cur_cname_buf;
+      if (a1 && sp_streq(a1, "Object")) cur_ci = -2;
+      else cur_ci = a1 ? seed_class_index(c, a1) : -1;
+      src[0] = '\0';
+    }
+    else if (sp_streq(kw, "ivar") && a1 && a2 && cur_ci >= 0) {
+      if (!inline_pin_agrees(c, NULL, cur_ci, a1, a2, NULL, src, 1)) continue;
+      seed_warn_unknown_class(c, cur_ci, a1[0] == '@' ? " " : " @", a1, a2);
+      seed_class_ivar(c, cur_ci, a1, a2);
+    }
+    else if (sp_streq(kw, "meth") && a1 && a2) {
+      seed_decl_note(&decls, &ndecls, &capdecls, &decl_index, "meth", cur_cname, a1, a2, a3);
+      int class_id = (cur_ci == -2) ? -1 : cur_ci;
+      if (cur_ci == -2 || cur_ci >= 0) {
+        Scope *ms = find_method_scope(c, class_id, a1, 0);
+        if (ms && !inline_pin_agrees(c, ms, -1, NULL, a2, a3, src, 1)) continue;
+        if (ms) seed_warn_unknown_classes(c, class_id, "#", a1, a2, a3);
+        seed_declared_method(c, ms, a2, a3, src, NULL, 1);
+        seed_module_function_copies(c, ms, a2, a3, src, NULL, 1);
+      }
+    }
+    else if (sp_streq(kw, "cmeth") && a1 && a2 && cur_ci >= 0) {
+      seed_decl_note(&decls, &ndecls, &capdecls, &decl_index, "cmeth", cur_cname, a1, a2, a3);
+      Scope *ms = find_method_scope(c, cur_ci, a1, 1);
+      if (ms && !inline_pin_agrees(c, ms, -1, NULL, a2, a3, src, 1)) continue;
+      if (ms) seed_warn_unknown_classes(c, cur_ci, ".", a1, a2, a3);
+      seed_declared_method(c, ms, a2, a3, src, NULL, 1);
+      seed_module_function_copies(c, ms, a2, a3, src, NULL, 1);
+    }
+    else if (sp_streq(kw, "src") && a1) {
+      snprintf(src, sizeof src, "%s", a1);   /* --positions: the .rbs line the next seed is from */
+    }
+  }
+  fclose(f);
+  for (int i = 0; i < ndecls; i++) { free(decls[i].key); free(decls[i].sig); }
+  anh_free(&decl_index);
+  free(decls);
+}
+
+
+/* Representation family of a settled type: 1 for a flat scalar in a machine
+   register, 2 for a heap pointer. 0 for anything the check must not judge --
+   poly and unknown (no static claim), nil (a literal nil is legal in every
+   slot), bigint (int converts at the boundary), a by-value object or a
+   shared-string handle (neither is a plain pointer). */
+static int seed_repr_family(Compiler *c, TyKind t) {
+  if (t == TY_STRBUF) t = TY_STRING;   /* (one-String mode: a String slot is the handle) */
+  switch (t) {
+    case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_SYMBOL: return 1;
+    case TY_STRING: case TY_PROC: return 2;
+    default: break;
+  }
+  if (ty_is_array(t) || ty_is_hash(t)) return 2;
+  if (ty_is_object(t) && !comp_ty_value_obj(c, t)) return 2;
+  return 0;
+}
+
+/* Within the pointer family the representations still differ, with no
+   conversion between them: an Array, a Hash and a String are three different
+   layouts. Anything else that is a pointer (a Proc, an object -- which may
+   carry to_s / to_ary conversions the emitter knows) is left unjudged. */
+static int seed_ptr_kind(TyKind t) {
+  if (t == TY_STRBUF) t = TY_STRING;
+  if (ty_is_array(t)) return 1;
+  if (ty_is_hash(t))  return 2;
+  if (t == TY_STRING) return 3;
+  return 0;
+}
+
+/* The value a call's keyword hash gives the keyword `name`, when exactly one
+   element names it by a literal symbol; -1 otherwise. */
+static int seed_kwarg_value(const NodeTable *nt, int kwh, const char *name) {
+  int en = 0;
+  const int *elems = nt_arr(nt, kwh, "elements", &en);
+  int found = -1, hits = 0;
+  for (int e = 0; elems && e < en; e++) {
+    int key = nt_ref(nt, elems[e], "key");
+    int val = nt_ref(nt, elems[e], "value");
+    if (key < 0 || val < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
+    const char *kn = nt_str(nt, key, "value");
+    if (kn && sp_streq(kn, name)) { found = val; hits++; }
+  }
+  return hits == 1 ? found : -1;
+}
+
+/* 1 iff a value of type `val` placed in a slot the seed pinned to `slot` would
+   be REINTERPRETED rather than converted -- the whole point of the rule. `ret`
+   selects the wider judgement a return slot allows (see seed_ret_family). */
+/* The values a returned expression `v` answers with: a conditional's
+   branches (`f ? "s" : 1`, an if, unless, case, case/in, begin, rescue
+   modifier, or the operands of `||` and `&&`) each in turn, since each
+   returns on its own, converted to the method's type. The whole
+   conditional is the boxed union of its branches, which makes no claim. A
+   conditional with no else lists the branches it has; a branch that is
+   missing answers nil, which every slot holds. An `||` or `&&` is a site
+   of its own as well, the type it has as a whole; reach[] says which truth
+   values a site answers with: the left of `||` only a truthy one, the left
+   of `&&` only a falsy one (VPR_*). */
+typedef struct {
+  int *sites, *n, cap;
+  unsigned *reach;
+} SeedSites;
+static int seed_ret_site(const VpLeaf *leaf, void *ud) {
+  SeedSites *s = ud;
+  if (leaf->kind == VPK_NIL) return 0;
+  s->reach[*s->n] = leaf->reach;
+  s->sites[(*s->n)++] = leaf->node;
+  return *s->n >= s->cap;
+}
+static void seed_ret_branch_sites(const NodeTable *nt, int v, int *sites, unsigned *reach, int *n, int cap) {
+  SeedSites s = { sites, n, cap, reach };
+  if (v < 0 || *n >= cap) return;
+  for_each_value_position(nt, v, VP_AND_LEFT | VP_LOGIC_NODES | VPS_ALL, seed_ret_site, &s);
+}
+static int seed_ret_family(Compiler *c, TyKind t);
+static int seed_ret_kind(TyKind t);
+static int seed_contradicts(Compiler *c, TyKind slot, TyKind val, int ret);
+/* See analyze_internal.h. */
+int replaced_ret_seed_gives_way(Compiler *c, int si) {
+  Scope *s = &c->scopes[si];
+  if (!s->ret_rbs_seeded || !s->replaced || s->body < 0) return 0;
+  const NodeTable *nt = c->nt;
+  /* each value the method can answer, as the contradiction pass reads them: two that join to a box hide either */
+  int sites[64]; unsigned reach[64]; int n = 0;
+  seed_ret_branch_sites(nt, s->body, sites, reach, &n, 64);
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    if (n >= 64) break;
+    if (c->nscope[id] != si) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (av && an == 1) seed_ret_branch_sites(nt, av[0], sites, reach, &n, 64);
+  }
+  int bad = 0;
+  for (int k = 0; k < n && !bad; k++) bad = seed_contradicts(c, s->ret, infer_type(c, sites[k]), 1);
+  if (!bad) return 0;
+  s->ret_rbs_seeded = 0;
+  s->ret_rbs_nilable = 0;
+  return 1;
+}
+static int seed_contradicts(Compiler *c, TyKind slot, TyKind val, int ret) {
+  int fs = ret ? seed_ret_family(c, slot) : seed_repr_family(c, slot);
+  int fv = ret ? seed_ret_family(c, val)  : seed_repr_family(c, val);
+  if (!fs || !fv) return 0;
+  if (fs != fv) return 1;
+  /* Two objects at a RETURN: a subclass in an ancestor's slot is legitimate,
+     but an ancestor (or an unrelated class) in a subclass's slot is a pointer
+     the declared C return type cannot hold, and cc refused it (#7278). */
+  if (ret && ty_is_object(slot) && ty_is_object(val) && slot != val) {
+    int cs = ty_object_class(slot), cv = ty_object_class(val);
+    if (cs < 0 || cs >= c->nclasses || cv < 0 || cv >= c->nclasses) return 0;
+    if (is_descendant(c, cv, cs)) return 0;
+    /* A module's `self` is the object of a class that includes the module.
+       A slot of such a class holds it when every class that includes the
+       module is that class or one under it: `def attach = self` in Widget,
+       declared `-> Widget::Gadget?` where only Gadget includes Widget
+       (#9161). Another includer's object would not fit the slot. */
+    if (comp_class_is_module(c, &c->classes[cv])) {
+      int any = 0;
+      for (int k = 0; k < c->nclasses; k++) {
+        if (k == cv || comp_class_is_module(c, &c->classes[k]) || !comp_mixes_in(c, k, cv, 0)) continue;
+        if (!is_descendant(c, k, cs)) return 1;
+        any = 1;
+      }
+      if (any) return 0;
+    }
+    return 1;
+  }
+  int ks = ret ? seed_ret_kind(slot) : seed_ptr_kind(slot);
+  int kv = ret ? seed_ret_kind(val)  : seed_ptr_kind(val);
+  /* Two HASHES differ convertibly in their VALUE kind -- the emitter rebuilds
+     one variant from another -- but never in their KEY kind. A Symbol-keyed
+     hash can never satisfy a `Hash[String, ...]` slot, and passing that
+     pointer unconverted had a Symbol dereferenced as a char * (#3975). A poly
+     key holds either, so it is not a clash. */
+  if (fs == 2 && ks == 2 && kv == 2) {
+    TyKind kslot = ty_hash_key(slot), kval = ty_hash_key(val);
+    return kslot != kval && kslot != TY_POLY && kval != TY_POLY &&
+           kslot != TY_UNKNOWN && kval != TY_UNKNOWN;
+  }
+  /* Two ARRAYS whose ELEMENT kind differs are different C structs, and unlike
+     a hash's VALUE kind the emitter does not rebuild one from the other at a
+     return: rebuilding would hand back a copy, so writes through the getter
+     would stop reaching the receiver's own array. The clash therefore reached
+     cc, which named sp_IntArray / sp_PolyArray -- types the author has no way
+     to connect back to the `Array[untyped]` they wrote (#4151). */
+  if (fs == 2 && ks == 1 && kv == 1) {
+    /* A POLY array is the one array kind the emitter DOES materialize into a
+       typed one at a boundary (sp_StrArray_from_poly_array, #1827), so it can
+       satisfy any array slot. A RETURN converts in the other direction too:
+       a typed array entering a declared Array[untyped] return is rebuilt with
+       its elements boxed, the same copy the unseeded compiler emits when a
+       caller's use widens such a value (sp_PolyArray_from_int_array at the
+       call site) -- so the wider declaration is satisfied, not contradicted
+       (#4191). An IVAR store converts nothing (the slot keeps the object),
+       so there only an identical kind will do. */
+    if (val == TY_POLY_ARRAY || (ret && slot == TY_POLY_ARRAY)) return 0;
+    return slot != val;
+  }
+  if (fs != 2 || !ks || !kv || ks == kv) return 0;
+  return 1;
+}
+
+/* The same judgement for a seeded RETURN, which is decidable in two more
+   cases than an ivar assignment. A seeded return converts NOTHING: an object
+   defining #to_h or #to_str placed in a Hash or String slot is the same C
+   error as one defining neither (verified), so a user object crossing into a
+   container or String slot is as decidable as an Array is, and a by-value
+   object -- which the shared family function leaves alone because it is
+   neither a scalar nor a pointer -- is decidable too. Two OBJECTS still stay
+   unjudged: a subclass in an ancestor's slot is legitimate. */
+static int seed_ret_family(Compiler *c, TyKind t) {
+  int f = seed_repr_family(c, t);
+  if (f) return f;
+  if (ty_is_object(t)) return 3;
+  /* A Time or a Range is a struct the function returns by value, and no
+     conversion makes it a pointer, a number or another of these: each is a
+     family of its own. activesupport's Time.current, declared
+     `-> TimeWithZone`, answers Time.now when no zone is set, and the sp_Time
+     reached the C compiler in an sp_TimeWithZone * function. (A Rational or
+     a Complex is left out: a number converts into them.) */
+  switch (t) {
+    case TY_TIME: return 4;
+    case TY_RANGE: return 5;
+    case TY_FLOAT_RANGE: return 6;
+    case TY_STR_RANGE: return 7;
+    default: return 0;
+  }
+}
+/* ty_name has no spelling for a user class (it answers "?"), which is exactly
+   the half of the message that has to be readable here. */
+/* The type as the AUTHOR would have written it in the RBS. The internal
+   lattice names (int_array, poly_array) named nothing the signature contains,
+   so a contradiction on a container read as being about types the author had
+   no way to connect back to the `Array[untyped]` they wrote (#4151). The
+   buffer is the caller's: one message prints two of these. */
+static const char *seed_ty_name_into(Compiler *c, TyKind t, char *buf, size_t n) {
+  if (ty_is_object(t)) {
+    int cid = ty_object_class(t);
+    if (cid >= 0 && cid < c->nclasses && c->classes[cid].name) return c->classes[cid].name;
+  }
+  if (ty_is_array(t)) {
+    char eb[128];
+    TyKind e = ty_array_elem(t);
+    snprintf(buf, n, "Array[%s]", seed_ty_name_into(c, e, eb, sizeof eb));
+    return buf;
+  }
+  if (ty_is_hash(t)) {
+    char kb[128], vb[128];
+    snprintf(buf, n, "Hash[%s, %s]",
+             seed_ty_name_into(c, ty_hash_key(t), kb, sizeof kb),
+             seed_ty_name_into(c, ty_hash_val(t), vb, sizeof vb));
+    return buf;
+  }
+  switch (t) {
+    case TY_INT:    return "Integer";
+    case TY_FLOAT:  return "Float";
+    case TY_STRING: return "String";
+    case TY_SYMBOL: return "Symbol";
+    case TY_BOOL:   return "bool";
+    case TY_NIL:    return "nil";
+    case TY_PROC:   return "Proc";
+    case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE: return "Range";
+    case TY_TIME:   return "Time";
+    case TY_POLY: case TY_UNKNOWN: return "untyped";
+    default: break;
+  }
+  { const char *nm = ty_name(t); return nm ? nm : "?"; }
+}
+static int seed_ret_kind(TyKind t) {
+  int k = seed_ptr_kind(t);
+  return k ? k : (ty_is_object(t) ? 4 : 0);
+}
+
+/* An --rbs seed the program statically contradicts.
+   A seed is trusted, so codegen narrows whatever arrives into the pinned slot
+   and a wrong one reinterprets the value rather than converting it. Where both
+   the seed and the value are concretely typed and one is a flat scalar while
+   the other is a heap pointer, no conversion exists and none is emitted -- the
+   result is a pointer read as an integer. That is decidable here, so refuse
+   rather than emit it.
+   Deliberately narrow. Two types in the SAME family may still disagree (a
+   String slot fed a Symbol) but the emitter has coercions for many such pairs,
+   and a false error breaks a build that works; the dynamic half of this is
+   -DSP_RBS_CHECK, which needs no such caution because it sees the real tag. */
+/* Defined in codegen_util.c: 1 under SP_COLLECT_ERRORS. Reached by name rather
+   than through codegen_internal.h, which analyze does not include. */
+
+/* One contradiction used to end the run. On a seeded tree that is the check hit
+   first, and fixing one signature only buys the next one a whole compile later
+   -- 115 seconds a round on a 347-signature tree (#4140). Under
+   SP_COLLECT_ERRORS, report each one and keep going, then fail once at the end:
+   the run still refuses to emit (a seed is trusted, so acting on a contradicted
+   one is the bug this check exists to prevent), but it hands back the whole
+   list. Same bargain the codegen gaps already make. */
+typedef struct { int fid, ln; const char *nm; } SeedIvarReport;
+/* Can the value of `v` only be false or nil (falsy), or only a value that is
+   neither (not falsy)? Read off the literals, the operators and the methods
+   a call reaches (each of their values); 0 when it cannot tell. The left of
+   a `||` answers only when truthy and the left of a `&&` only when falsy
+   (VPR_*): an operand that cannot be that never is the value. */
+static int seed_value_only(Compiler *c, int v, int falsy, int depth) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || depth > 8) return 0;
+  switch (nt_kind(nt, v)) {
+  case NK_NilNode: case NK_FalseNode:
+    return falsy;
+  case NK_TrueNode:
+    return !falsy;
+  /* `a || b` is a when truthy and b when not; `a && b` is a when falsy and
+     b when not */
+  case NK_OrNode:
+    return falsy ? seed_value_only(c, nt_ref(nt, v, "left"), 1, depth + 1) &&
+                   seed_value_only(c, nt_ref(nt, v, "right"), 1, depth + 1)
+                 : seed_value_only(c, nt_ref(nt, v, "left"), 0, depth + 1) ||
+                   seed_value_only(c, nt_ref(nt, v, "right"), 0, depth + 1);
+  case NK_AndNode:
+    return falsy ? seed_value_only(c, nt_ref(nt, v, "right"), 1, depth + 1)
+                 : seed_value_only(c, nt_ref(nt, v, "left"), 0, depth + 1) &&
+                   seed_value_only(c, nt_ref(nt, v, "right"), 0, depth + 1);
+  case NK_CallNode: {
+    int ms[CPT_MAX], nm = cplan_targets(c, v, ms, CPT_MAX);
+    if (nm <= 0) return 0;
+    for (int i = 0; i < nm; i++) {
+      int vals[64];
+      /* a path that answers nil adds no value to the falsy walk, and ends
+         the other: it is nil */
+      int n = falsy ? method_value_leaves_or_nil(c, ms[i], vals, 64) : method_value_leaves(c, ms[i], vals, 64);
+      if (n < 0 || (!falsy && n == 0)) return 0;
+      for (int j = 0; j < n; j++)
+        if (!seed_value_only(c, vals[j], falsy, depth + 1)) return 0;
+    }
+    return 1;
+  }
+  default:
+    return 0;
+  }
+}
+/* The method the parameter check takes call id to reach: a receiverless
+   call as its own scope reaches it (a sibling class method inside a class
+   method), `Mod.m` through the class's singleton methods first, a call on
+   an object through its class; -1 when the target is not known here. */
+static int seed_call_target(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  int mi = -1;
+  if (recv < 0) mi = comp_self_call_mi(c, id, name);
+  else if (nt_kind(nt, recv) == NK_ConstantReadNode) {
+    int rc = const_node_class_index(c, recv);
+    /* `Mod.m` is a class (singleton) method, which is not in the instance
+       chain; fall back to it before giving up. */
+    if (rc >= 0) mi = call_target(c, id, rc, name, CT_CMETHOD, NULL);
+    if (rc >= 0 && mi < 0) mi = call_target(c, id, rc, name, 0, NULL);
+  }
+  else {
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_object(rt)) mi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
+  }
+  return mi;
+}
+
+/* seed_chase_contradicts' walk: the (method, parameter) pairs it has
+   entered, the call sites it has read, and a type of the values it found,
+   for the message */
+typedef struct { int *seen; int nseen, cseen, sites; TyKind shown; } SeedChase;
+#define SEED_CHASE_DEPTH 4
+#define SEED_CHASE_SITES 64
+
+/* May method mi be called in a way no call site names: a Symbol spelling
+   its name (send, public_send, method, alias, define_method), or a super
+   from a method of that name */
+static int seed_chase_dynamic(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) {
+    const char *v = nt_str(nt, s, "value");
+    if (v && sp_streq(v, name)) return 1;
+  }
+  static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, sk[q], s) {
+      Scope *ss = comp_scope_of(c, s);
+      if (ss && ss->name && sp_streq(ss->name, name)) return 1;
+    }
+  return 0;
+}
+
+/* Is every value that can reach node a of a type the seed `slot`
+   contradicts? A concretely typed value is judged as the parameter check
+   judges an argument. A boxed one is followed only while it is the read of
+   a method parameter its body never writes: the values are then the
+   arguments every call site of the method hands that parameter (and its
+   default), each followed in turn. Anything else -- a call that cannot be
+   resolved, a name a Symbol spells, a splat or keyword shape, too many
+   sites or too deep a chain, a method no call reaches -- answers 0, and the
+   run-time check stays the only one. */
+static int seed_chase_contradicts(Compiler *c, TyKind slot, int a, int depth, SeedChase *ch) {
+  const NodeTable *nt = c->nt;
+  if (a < 0) return 0;
+  TyKind t = infer_type(c, a);
+  if (t != TY_POLY) {
+    if (t == TY_UNKNOWN) return 0;
+    if (slot == TY_POLY_ARRAY && (ty_is_prim_array(t))) return 0;
+    if (!seed_contradicts(c, slot, t, 0)) return 0;
+    if (ch->shown == TY_UNKNOWN) ch->shown = t;
+    return 1;
+  }
+  if (depth >= SEED_CHASE_DEPTH || nt_kind(nt, a) != NK_LocalVariableReadNode) return 0;
+  const char *pn = nt_str(nt, a, "name");
+  Scope *m = comp_scope_of(c, a);
+  if (!pn || !m || !m->name || m->def_node < 0 || m->rest_idx >= 0 || m->kwrest_idx >= 0) return 0;
+  int pi = -1;
+  for (int i = 0; i < m->nparams; i++)
+    if (m->pnames[i] && sp_streq(m->pnames[i], pn)) { pi = i; break; }
+  LocalVar *lv = pi >= 0 ? scope_local(m, pn) : NULL;
+  if (!lv || lv->is_block_param) return 0;
+  int mi = (int)(m - c->scopes);
+  /* the parameter holds what it was handed: no write of it anywhere */
+  if (comp_vsite_first(c, VS_WRITE, NK_LocalVariableReadNode, pn, lv->owner >= 0 ? lv->owner : mi) >= 0) return 0;
+  for (int i = 0; i < ch->nseen; i += 2)
+    if (ch->seen[i] == mi && ch->seen[i + 1] == pi) return 1;   /* (a cycle hands on nothing new) */
+  if (ch->nseen + 2 > ch->cseen) {
+    ch->cseen = ch->cseen ? ch->cseen * 2 : 16;
+    ch->seen = sp_xrealloc(ch->seen, sizeof(int) * (size_t)ch->cseen);
+  }
+  ch->seen[ch->nseen++] = mi; ch->seen[ch->nseen++] = pi;
+  if (seed_chase_dynamic(c, m->name)) return 0;
+  int any = 0;
+  int dflt = m->pdefault ? m->pdefault[pi] : -1;
+  for (int id = an_calls_named_first(c, m->name); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (++ch->sites > SEED_CHASE_SITES) return 0;
+    int tmi = seed_call_target(c, id, m->name);
+    if (tmi < 0) return 0;      /* a call that may reach the method at run time */
+    if (tmi != mi) continue;
+    if (nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode) return 0;
+    int argc; const int *argv = nt_call_args(nt, id, &argc);
+    if (argc > m->nparams) return 0;
+    for (int k = 0; k < argc; k++) {
+      NodeKind ak = nt_kind(nt, argv[k]);
+      if (nt_is_nonpos_arg_kind(ak)) return 0;
+    }
+    int v = pi < argc ? argv[pi] : dflt;
+    if (v < 0) return 0;
+    if (!seed_chase_contradicts(c, slot, v, depth + 1, ch)) return 0;
+    any = 1;
+  }
+  if (dflt >= 0 && !seed_chase_contradicts(c, slot, dflt, depth + 1, ch)) return 0;
+  return any;
+}
+
+/* --strict-rbs: check whether a settled slot type `settled` still represents
+   the declared RBS type `decl` (rather than having dropped/widened away). */
+static int strict_rbs_slot_equiv(TyKind decl, TyKind settled, int shared_elems) {
+  if (settled == decl) return 1;
+  if ((ty_is_string(decl)) &&
+      (ty_is_string(settled)))
+    return 1;
+  if (decl == TY_INT && settled == TY_BIGINT) return 1;
+  if (decl == TY_STR_ARRAY && settled == TY_POLY_ARRAY && shared_elems) return 1;
+  return 0;
+}
+
+/* True when `v` is an empty container literal (`{}`, `[]`, `Hash.new`, `Array.new`)
+   that codegen builds directly at `slot`'s declared container kind. */
+static int strict_rbs_is_empty_container(Compiler *c, int v, TyKind slot) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (v < 0) return 0;
+  if (nt_kind(nt, v) == NK_StatementsNode) {
+    int bn = 0; const int *bb = nt_arr(nt, v, "body", &bn);
+    v = (bn > 0 && bb) ? nt_paren_single(nt, bb[bn - 1]) : -1;
+    if (v < 0) return 0;
+  }
+  NodeKind k = nt_kind(nt, v);
+  if (ty_is_hash(slot) && (nt_is_hash_kind(k))) {
+    int en = 0; nt_arr(nt, v, "elements", &en);
+    return en == 0;
+  }
+  if (ty_is_array(slot) && k == NK_ArrayNode) {
+    int en = 0; nt_arr(nt, v, "elements", &en);
+    return en == 0;
+  }
+  if (k == NK_CallNode && node_is_empty_container(c, v)) {
+    int rc = nt_ref(nt, v, "receiver");
+    const char *rn = rc >= 0 ? nt_str(nt, rc, "name") : NULL;
+    if (rn && sp_streq(rn, "Hash") && ty_is_hash(slot)) return 1;
+    if (rn && sp_streq(rn, "Array") && ty_is_array(slot)) return 1;
+  }
+  return 0;
+}
+
+/* --strict-rbs: single representation-layer predicate answering whether a value
+   of settled type `val` at `node` satisfies a slot declared as `slot`.
+   `pin_dropped` is 1 when the fixpoint dropped or widened the slot away from
+   `slot` (e.g., a boxed value into a container seed). */
+static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
+                               int is_ret, int pin_dropped) {
+  if (slot == TY_UNKNOWN || slot == TY_POLY || slot == TY_VOID || (is_ret && slot == TY_NIL)) return 1;
+  if (ty_is_nil_void_or_unknown(val)) return 1;
+  if (val == TY_POLY) return !pin_dropped;
+  if (val == slot) return 1;
+  if ((ty_is_string(slot)) &&
+      (ty_is_string(val)))
+    return 1;
+  if ((slot == TY_INT && val == TY_BIGINT) || (slot == TY_BIGINT && val == TY_INT))
+    return 1;
+  if (ty_is_object(slot) && ty_is_object(val)) {
+    int cs = ty_object_class(slot), cv = ty_object_class(val);
+    if (cs < 0 || cs >= c->nclasses || cv < 0 || cv >= c->nclasses) return 1;
+    if (is_descendant(c, cv, cs)) return 1;
+    if (comp_class_is_module(c, &c->classes[cv])) {
+      int any = 0;
+      for (int k = 0; k < c->nclasses; k++) {
+        if (k == cv || comp_class_is_module(c, &c->classes[k]) || !comp_mixes_in(c, k, cv, 1)) continue;
+        if (!is_descendant(c, k, cs)) return 0;
+        any = 1;
+      }
+      if (any) return 1;
+    }
+    return 0;
+  }
+  if (ty_is_object(val)) {
+    int cv = ty_object_class(val);
+    if (cv >= 0 && cv < c->nclasses) {
+      if ((ty_is_string(slot)) && comp_ary_is_str(c, cv)) return 1;
+      if (slot == TY_POLY_ARRAY && comp_ary_is_array_proper(c, cv)) return 1;
+      if (slot == TY_POLY_POLY_HASH && comp_ary_is_hash(c, cv)) return 1;
+      if (slot == TY_TIME && comp_ary_is_time(c, cv)) return 1;
+    }
+  }
+  if (slot == TY_POLY_ARRAY &&
+      (ty_is_prim_array(val)))
+    return 1;
+  if (slot == TY_STR_POLY_HASH && (val == TY_STR_STR_HASH || val == TY_STR_INT_HASH))
+    return 1;
+  if (slot == TY_POLY_POLY_HASH && ty_is_hash(val)) return 1;
+  if ((slot == TY_BOOL || val == TY_BOOL) && slot != val) return 0;
+  if ((slot == TY_SYMBOL || val == TY_SYMBOL) && slot != val) return 0;
+  if (seed_contradicts(c, slot, val, is_ret)) return 0;
+  if (repr_coerce_text_form(c, node, val, slot, CO_HOLD) == CF_REFUSE) return 0;
+  return 1;
+}
+
+/* Resolve direct call targets for --strict-rbs: covers ConstantPathNode,
+   Cls.new -> Cls#initialize, SelfNode, and CP_DIRECT call plans in addition
+   to seed_call_target. */
+static int seed_call_target_strict(Compiler *c, int id, const char *name) {
+  int mi = seed_call_target(c, id, name);
+  if (mi >= 0) return mi;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0) {
+    NodeKind rk = nt_kind(nt, recv);
+    if (nt_is_const_ref_kind(rk)) {
+      int rc = const_node_class_index(c, recv);
+      if (rc >= 0) {
+        mi = call_target(c, id, rc, name, CT_CMETHOD, NULL);
+        if (mi < 0 && sp_streq(name, "new"))
+          mi = call_target(c, id, rc, "initialize", 0, NULL);
+        if (mi < 0) mi = call_target(c, id, rc, name, 0, NULL);
+        if (mi >= 0) return mi;
+      }
+    }
+    else if (rk == NK_SelfNode) {
+      mi = comp_self_call_mi(c, id, name);
+      if (mi < 0 && sp_streq(name, "new")) {
+        Scope *in = comp_scope_of(c, id);
+        if (in && in->is_cmethod && in->class_id >= 0)
+          mi = call_target(c, id, in->class_id, "initialize", 0, NULL);
+      }
+      if (mi >= 0) return mi;
+    }
+  }
+  else if (sp_streq(name, "new")) {
+    Scope *in = comp_scope_of(c, id);
+    if (in && in->is_cmethod && in->class_id >= 0) {
+      mi = call_target(c, id, in->class_id, "initialize", 0, NULL);
+      if (mi >= 0) return mi;
+    }
+  }
+  if (!is_send_family(name) && !sp_streq(name, "method") && !sp_streq(name, "public_method") &&
+      !sp_streq(name, "instance_method") && !sp_streq(name, "respond_to?")) {
+    CallPlan cp = cplan_user(c, id);
+    if (cp.dispatch == CP_DIRECT && cp.mi >= 0 && !cp.method_call && cp.via != UC_SEND_BLIND)
+      return cp.mi;
+  }
+  return -1;
+}
+
+typedef struct { int cid; const char *nm; } StrictIvarMark;
+
+static void strict_ivar_mark_add(StrictIvarMark **marks, int *nmarks, int cid, const char *nm) {
+  for (int i = 0; i < *nmarks; i++)
+    if ((*marks)[i].cid == cid && sp_streq((*marks)[i].nm, nm)) return;
+  *marks = sp_xrealloc(*marks, sizeof **marks * (size_t)(*nmarks + 1));
+  (*marks)[(*nmarks)++] = (StrictIvarMark){ cid, nm };
+}
+
+static int strict_ivar_marked(const StrictIvarMark *marks, int nmarks, int cid, const char *nm) {
+  for (int i = 0; i < nmarks; i++)
+    if (marks[i].cid == cid && sp_streq(marks[i].nm, nm)) return 1;
+  return 0;
+}
+
+static void strict_rbs_report_ivar_write(Compiler *c, int loc_node, int cid, int decl_cid,
+                                         const char *nm, TyKind decl, TyKind val,
+                                         SeedIvarReport **reported, int *nreported,
+                                         StrictIvarMark **marks, int *nmarks) {
+  const NodeTable *nt = c->nt;
+  const char *file = NULL; int ln = 0;
+  seed_node_loc(nt, loc_node, &file, &ln);
+  int fid = loc_node >= 0 ? (int)nt_int(nt, loc_node, "node_file", 0) : 0;
+  const char *by = inline_pin_at_ivar(c, decl_cid, nm);
+  if (by) {
+    for (int k = 0; k < *nreported; k++)
+      if ((*reported)[k].fid == fid && (*reported)[k].ln == ln && sp_streq((*reported)[k].nm, nm))
+        return;
+    *reported = sp_xrealloc(*reported, sizeof **reported * (size_t)(*nreported + 1));
+    (*reported)[(*nreported)++] = (SeedIvarReport){ fid, ln, nm };
+  }
+  strict_ivar_mark_add(marks, nmarks, cid, nm);
+  strict_ivar_mark_add(marks, nmarks, decl_cid, nm);
+  char _sn1[192], _sn2[192];
+  if (by)
+    fprintf(stderr,
+            "spinel: %s:%d: --strict-rbs: inline RBS annotation contradicted: %s is declared %s at %s "
+            "but this assigns %s\n",
+            file, ln, nm, seed_ty_name_into(c, decl, _sn1, sizeof _sn1), by,
+            seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+  else
+    fprintf(stderr,
+            "spinel: %s:%d: --strict-rbs: --rbs seed contradicted: %s is declared %s "
+            "but this assigns %s\n",
+            file, ln, nm, seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+            seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+  if (!collect_mode()) exit(1);
+  rbs_state(c)->seed_bad = 1;
+}
+
+static void strict_rbs_check_ivars(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  SeedIvarReport *reported = NULL; int nreported = 0;
+  StrictIvarMark *marks = NULL; int nmarks = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind nk = nt_kind(nt, id);
+    if (nk == NK_InstanceVariableWriteNode || nk == NK_InstanceVariableOrWriteNode ||
+        nk == NK_InstanceVariableAndWriteNode) {
+      const char *nm = nt_str(nt, id, "name");
+      int v = nt_ref(nt, id, "value");
+      if (!nm || v < 0) continue;
+      Scope *sc = comp_scope_of(c, id);
+      if (sc && sc->name && !sc->reachable) continue;
+      int cid = sc ? sc->class_id : -1;
+      if (cid < 0) continue;
+      int decl_cid = -1;
+      TyKind decl = class_rbs_orig_ivar_type(c, cid, nm, &decl_cid);
+      if (ty_is_untyped(decl)) continue;
+      ClassInfo *ci = &c->classes[cid];
+      int iv = comp_ivar_index(ci, nm);
+      if (iv < 0) continue;
+      for (int d = 0; d < 32; d++) {
+        NodeKind vk = nt_kind(nt, v);
+        if (vk != NK_InstanceVariableWriteNode && vk != NK_LocalVariableWriteNode &&
+            vk != NK_GlobalVariableWriteNode && vk != NK_ClassVariableWriteNode) break;
+        int inner = nt_ref(nt, v, "value");
+        if (inner < 0) break;
+        v = inner;
+      }
+      if (strict_rbs_is_empty_container(c, v, decl)) continue;
+      TyKind val = infer_type(c, v);
+      int shared_e = ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY);
+      if (decl == TY_STR_ARRAY && shared_e && val == TY_STR_ARRAY) continue;
+      int dropped = !strict_rbs_slot_equiv(decl, ci->ivar_types[iv], shared_e);
+      if (!strict_rbs_val_fits(c, v, decl, val, 0, dropped))
+        strict_rbs_report_ivar_write(c, id, cid, decl_cid, nm, decl, val,
+                                     &reported, &nreported, &marks, &nmarks);
+    }
+    else if (nk == NK_CallNode) {
+      if (nt_int(nt, id, "rt_probe", 0)) continue;
+      const Scope *in = comp_scope_of(c, id);
+      if (in && in->name && !in->reachable) continue;
+      const char *nm = nt_str(nt, id, "name");
+      int recv = nt_ref(nt, id, "receiver");
+      if (!nm || recv < 0) continue;
+      int an; const int *argv = nt_call_args(nt, id, &an);
+      char base[256];
+      if (an == 1 && argv && setter_base_name(nm, base, sizeof base)) {
+        char ivn[sizeof base + 1];
+        snprintf(ivn, sizeof ivn, "@%s", base);
+        int cid = -1;
+        TyKind rt = infer_type(c, recv);
+        if (ty_is_object(rt)) {
+          int tc = ty_object_class(rt);
+          if (tc >= 0 && tc < c->nclasses && comp_is_writer(&c->classes[tc], base)) cid = tc;
+        }
+        else if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
+          int rc = const_node_class_index(c, recv);
+          if (rc >= 0 && comp_is_sg_writer(&c->classes[rc], base)) cid = rc;
+        }
+        if (cid >= 0) {
+          int decl_cid = -1;
+          TyKind decl = class_rbs_orig_ivar_type(c, cid, ivn, &decl_cid);
+          if (!ty_is_untyped(decl) && !strict_rbs_is_empty_container(c, argv[0], decl)) {
+            ClassInfo *ci = &c->classes[cid];
+            int iv = comp_ivar_index(ci, ivn);
+            int shared_e = iv >= 0 && ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY);
+            int dropped = iv >= 0 && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv], shared_e);
+            TyKind val = infer_type(c, argv[0]);
+            if (!strict_rbs_val_fits(c, argv[0], decl, val, 0, dropped))
+              strict_rbs_report_ivar_write(c, argv[0], cid, decl_cid, ivn, decl, val,
+                                           &reported, &nreported, &marks, &nmarks);
+          }
+        }
+      }
+      else if (sp_streq(nm, "new") && argv && an > 0 &&
+               (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
+        int rc = const_node_class_index(c, recv);
+        if (rc >= 0 && (c->classes[rc].is_struct || c->classes[rc].is_data)) {
+          ClassInfo *cls = &c->classes[rc];
+          int kwh = (an == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode) ? argv[0] : -1;
+          for (int a = 0; a < cls->nmembers; a++) {
+            const char *ivn = cls->ivars[a];
+            int decl_cid = -1;
+            TyKind decl = class_rbs_orig_ivar_type(c, rc, ivn, &decl_cid);
+            if (ty_is_untyped(decl)) continue;
+            int vnode = kwh >= 0 ? seed_kwarg_value(nt, kwh, ivn + 1) : (a < an ? argv[a] : -1);
+            if (vnode < 0 || nt_kind(nt, vnode) == NK_SplatNode ||
+                strict_rbs_is_empty_container(c, vnode, decl)) continue;
+            int shared_e = cls->ivar_elems_shared && (cls->ivar_elems_shared[a] & ELEMS_POLY);
+            int dropped = !strict_rbs_slot_equiv(decl, cls->ivar_types[a], shared_e);
+            TyKind val = infer_type(c, vnode);
+            if (!strict_rbs_val_fits(c, vnode, decl, val, 0, dropped))
+              strict_rbs_report_ivar_write(c, vnode, rc, decl_cid, ivn, decl, val,
+                                           &reported, &nreported, &marks, &nmarks);
+          }
+        }
+      }
+    }
+  }
+  /* Catch any RBS-pinned ivar whose pin was dropped or widened (including
+     ancestor layout conflicts in inherit_members / infer_inherited_ivars). */
+  for (int cid = 0; cid < c->nclasses; cid++) {
+    ClassInfo *ci = &c->classes[cid];
+    for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
+      const char *ivn = ci->rbs_orig_ivars[i];
+      TyKind decl = ci->rbs_orig_ivar_types[i];
+      if (ty_is_untyped(decl)) continue;
+      if (strict_ivar_marked(marks, nmarks, cid, ivn)) continue;
+      int iv = comp_ivar_index(ci, ivn);
+      if (iv < 0) continue;
+      int shared_e = ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY);
+      if (strict_rbs_slot_equiv(decl, ci->ivar_types[iv], shared_e))
+        continue;
+      const char *file = NULL; int ln = 0;
+      seed_node_loc(nt, ci->def_node, &file, &ln);
+      const char *by = inline_pin_at_ivar(c, cid, ivn);
+      char _sn1[192], _sn2[192];
+      int anc_cid = -1;
+      TyKind anc_ty = TY_UNKNOWN;
+      for (int p = ci->parent; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
+        int piv = comp_ivar_index(&c->classes[p], ivn);
+        if (piv >= 0 && c->classes[p].ivar_types[piv] != TY_UNKNOWN &&
+            c->classes[p].ivar_types[piv] != TY_NIL &&
+            !strict_rbs_slot_equiv(decl, c->classes[p].ivar_types[piv], 0)) {
+          anc_cid = p; anc_ty = c->classes[p].ivar_types[piv]; break;
+        }
+      }
+      if (anc_cid >= 0) {
+        if (by)
+          fprintf(stderr,
+                  "spinel: %s: --strict-rbs: ivar pin %s on %s (declared %s) dropped: "
+                  "ancestor %s holds it as %s (layouts must stay cast-compatible)\n",
+                  by, ivn, ci->name ? ci->name : "?",
+                  seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+                  c->classes[anc_cid].name ? c->classes[anc_cid].name : "?",
+                  seed_ty_name_into(c, anc_ty, _sn2, sizeof _sn2));
+        else
+          fprintf(stderr,
+                  "spinel: %s:%d: --strict-rbs: ivar pin %s on %s (declared %s) dropped: "
+                  "ancestor %s holds it as %s (layouts must stay cast-compatible)\n",
+                  file, ln, ivn, ci->name ? ci->name : "?",
+                  seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+                  c->classes[anc_cid].name ? c->classes[anc_cid].name : "?",
+                  seed_ty_name_into(c, anc_ty, _sn2, sizeof _sn2));
+      }
+      else {
+        if (by)
+          fprintf(stderr,
+                  "spinel: %s: --strict-rbs: ivar pin %s on %s (declared %s) widened to %s\n",
+                  by, ivn, ci->name ? ci->name : "?",
+                  seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+                  seed_ty_name_into(c, ci->ivar_types[iv], _sn2, sizeof _sn2));
+        else
+          fprintf(stderr,
+                  "spinel: %s:%d: --strict-rbs: ivar pin %s on %s (declared %s) widened to %s\n",
+                  file, ln, ivn, ci->name ? ci->name : "?",
+                  seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+                  seed_ty_name_into(c, ci->ivar_types[iv], _sn2, sizeof _sn2));
+      }
+      if (!collect_mode()) exit(1);
+      rbs_state(c)->seed_bad = 1;
+    }
+  }
+  free(reported);
+  free(marks);
+}
+
+static void strict_rbs_check_returns(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  char _sn1[192], _sn2[192];
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (ty_is_untyped(sc->ret_rbs_type) ||
+        sc->body < 0 || !sc->reachable)
+      continue;
+    if (sc->class_id >= 0 && sc->name) {
+      int eff = call_target(c, -1, sc->class_id, sc->name, sc->is_cmethod ? CT_CMETHOD : 0, NULL);
+      if (eff >= 0 && eff != s) continue;
+    }
+    TyKind decl = sc->ret_rbs_type;
+    int dropped = !strict_rbs_slot_equiv(decl, sc->ret, sc->ret_elems_shared);
+    int sites[64]; unsigned reach[64]; int nsites = 0;
+    int narrow[64];
+    seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
+    for (int k = 0; k < 64; k++) narrow[k] = -1;
+    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+      if (nsites >= 64) break;
+      if (c->nscope[id] != s) continue;
+      int rv = nt_ref(nt, id, "arguments");
+      if (rv < 0) continue;
+      int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
+      if (!av || an != 1) continue;
+      int from = nsites;
+      seed_ret_branch_sites(nt, av[0], sites, reach, &nsites, 64);
+      const int *par = comp_parent_map(c);
+      int st = par[id], g = st >= 0 ? par[st] : -1, rn = -1;
+      int kc = g >= 0 ? isa_guard_class(c, g, &rn) : -1;
+      if (kc >= 0 && rn == id)
+        for (int k = from; k < nsites; k++) narrow[k] = kc;
+    }
+    int reported_scope = 0, nonempty_sites = 0;
+    const char *cn = (sc->class_id >= 0 && sc->class_id < c->nclasses)
+                       ? c->classes[sc->class_id].name : NULL;
+    const char *sep = cn ? (sc->is_cmethod ? "." : "#") : "";
+    const char *by = inline_pin_at_method(c, sc, -1);
+    for (int k = 0; k < nsites; k++) {
+      if (reach[k] == (VPR_TRUTHY | VPR_FALSY)) continue;
+      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0, 0))) continue;
+      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1, 0)) continue;
+      { int lit = sites[k];
+        if (nt_kind(nt, lit) == NK_StatementsNode) {
+          int bn2 = 0; const int *bb2 = nt_arr(nt, lit, "body", &bn2);
+          lit = (bn2 > 0 && bb2) ? bb2[bn2 - 1] : -1;
+        }
+        if (lit >= 0 && strict_rbs_is_empty_container(c, lit, decl)) {
+          NodeKind sk = nt_kind(nt, lit);
+          if (sc->ret_rbs_seeded && lit < c->node_cap &&
+              ((ty_is_hash(decl) && (nt_is_hash_kind(sk))) ||
+               (ty_is_array(decl) && sk == NK_ArrayNode))) {
+            comp_set_ntype(c, lit, decl);
+            if (c->hash_want && ty_is_hash(decl)) comp_set_hash_want(c, lit, decl);
+          }
+          continue;
+        }
+      }
+      nonempty_sites++;
+      TyKind val = narrow[k] >= 0 ? ty_object(narrow[k]) : infer_type(c, sites[k]);
+      if (sc->ret_elems_shared && sc->ret == TY_POLY_ARRAY &&
+          (val == TY_STR_ARRAY || val == TY_POLY_ARRAY))
+        continue;
+      if (strict_rbs_val_fits(c, sites[k], decl, val, 1, dropped)) continue;
+      const char *file = NULL; int ln = 0;
+      seed_node_loc(nt, sites[k], &file, &ln);
+      char pos[1200];
+      if (ln > 0) snprintf(pos, sizeof pos, "%s:%d: ", file, ln);
+      else        snprintf(pos, sizeof pos, "%s: ", file);
+      if (by)
+        fprintf(stderr,
+                "spinel: %s--strict-rbs: inline RBS annotation contradicted: %s%s%s is declared to return "
+                "%s at %s but this returns %s\n",
+                pos, cn ? cn : "", sep, sc->name ? sc->name : "?",
+                seed_ty_name_into(c, decl, _sn1, sizeof _sn1), by,
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      else
+        fprintf(stderr,
+                "spinel: %s--strict-rbs: --rbs seed contradicted: %s%s%s is declared to return "
+                "%s but this returns %s\n",
+                pos, cn ? cn : "", sep, sc->name ? sc->name : "?",
+                seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      reported_scope = 1;
+      if (!collect_mode()) exit(1);
+      rbs_state(c)->seed_bad = 1;
+    }
+    int only_empty_container = nsites > 0 && nonempty_sites == 0 &&
+                               ((ty_is_array(decl) && ty_is_array(sc->ret)) ||
+                                (ty_is_hash(decl) && ty_is_hash(sc->ret)));
+    if (dropped && !reported_scope && !only_empty_container) {
+      const char *file = NULL; int ln = 0;
+      seed_node_loc(nt, sc->def_node, &file, &ln);
+      fprintf(stderr,
+              "spinel: %s:%d: --strict-rbs: return pin of %s%s%s (declared %s) widened to %s\n",
+              file, ln, cn ? cn : "", sep, sc->name ? sc->name : "?",
+              seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+              seed_ty_name_into(c, sc->ret, _sn2, sizeof _sn2));
+      if (!collect_mode()) exit(1);
+      rbs_state(c)->seed_bad = 1;
+    }
+  }
+}
+
+static void strict_rbs_check_calls(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  char _sn1[192], _sn2[192];
+  unsigned char *param_reported = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * 64, 1);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (nt_int(nt, id, "rt_probe", 0)) continue;
+    const char *name = nt_str(nt, id, "name");
+    if (!name) continue;
+    const Scope *in = comp_scope_of(c, id);
+    if (in && in->name && !in->reachable) continue;
+    int mi = seed_call_target_strict(c, id, name);
+    if (mi < 0 || mi >= c->nscopes) continue;
+    Scope *m = &c->scopes[mi];
+    int argc; const int *argv = nt_call_args(nt, id, &argc);
+    if (!argv || (argc > m->nparams && m->rest_idx < 0 && m->kwrest_idx < 0)) continue;
+    ArgLayout L;
+    call_layout(c, m, argv, argc, &L);
+    for (int i = 0; i < m->nparams; i++) {
+      if (i == m->rest_idx || i == m->kwrest_idx) continue;
+      int a = layout_plain_arg(c, m, argv, &L, i);
+      if (a < 0 && L.from[i] == ARG_BY_NAME && L.kw.role == KWH_KEYWORDS && L.kw.kwh >= 0 &&
+          !L.kw.spread && m->pnames[i] && callee_param_is_declared_kwarg(c, m, m->pnames[i]))
+        a = seed_kwarg_value(nt, L.kw.kwh, m->pnames[i]);
+      if (a < 0 || nt_kind(nt, a) == NK_BlockArgumentNode || nt_kind(nt, a) == NK_SplatNode) continue;
+      LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+      if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
+      TyKind decl = lv->rbs_decl_type;
+      if (strict_rbs_is_empty_container(c, a, decl)) continue;
+      int dropped = !strict_rbs_slot_equiv(decl, lv->type, 0);
+      TyKind val = infer_type(c, a);
+      int via_mi = -1, via_pi = -1;
+      if (val == TY_POLY && !dropped) {
+        SeedChase ch = { NULL, 0, 0, 0, TY_UNKNOWN };
+        int all = seed_chase_contradicts(c, decl, a, 0, &ch);
+        if (all && ch.nseen >= 2) { via_mi = ch.seen[0]; via_pi = ch.seen[1]; }
+        free(ch.seen);
+        if (!all || ch.shown == TY_UNKNOWN) continue;
+        val = ch.shown;
+      }
+      if (strict_rbs_val_fits(c, a, decl, val, 0, dropped)) continue;
+      /* Runtime-name send arm (`send(name, h)`): keep the runtime TypeError
+         behavior for unrelated arms (#6672). */
+      if (nt_int(nt, id, "dyn_arm", 0) && nt_str(nt, id, "dyn_name")) {
+        const char *vc = builtin_class_of_type(val);
+        if (!vc) vc = seed_ty_name_into(c, val, _sn2, sizeof _sn2);
+        char msg[512];
+        snprintf(msg, sizeof msg, "%s: parameter %s is declared %s by --rbs but got %s",
+                 name, m->pnames[i], seed_ty_name_into(c, decl, _sn1, sizeof _sn1), vc);
+        nt_node_set_str((NodeTable *)nt, id, "seed_type_error", msg);
+        break;
+      }
+      if (param_reported && i < 64) param_reported[mi * 64 + i] = 1;
+      const char *file = NULL; int ln = 0;
+      seed_node_loc(nt, a, &file, &ln);
+      const char *by = inline_pin_at_method(c, m, i);
+      if (by)
+        fprintf(stderr,
+                "spinel: %s:%d: --strict-rbs: inline RBS annotation contradicted: parameter %s of %s is "
+                "declared %s at %s but this call passes %s\n",
+                file, ln, m->pnames[i], m->name ? m->name : name,
+                seed_ty_name_into(c, decl, _sn1, sizeof _sn1), by,
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      else
+        fprintf(stderr,
+                "spinel: %s:%d: --strict-rbs: --rbs seed contradicted: parameter %s of %s is "
+                "declared %s but this call passes %s\n",
+                file, ln, m->pnames[i], m->name ? m->name : name,
+                seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      if (via_mi >= 0)
+        fprintf(stderr, "  The value is parameter %s of %s, which every call of %s hands a %s.\n",
+                c->scopes[via_mi].pnames[via_pi], c->scopes[via_mi].name, c->scopes[via_mi].name,
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      if (!collect_mode()) exit(1);
+      rbs_state(c)->seed_bad = 1;
+    }
+    arg_layout_free(&L);
+  }
+  /* Check parameter defaults and any parameter whose RBS pin was dropped or
+     widened through a path no direct call site already reported. */
+  for (int mi = 0; mi < c->nscopes; mi++) {
+    Scope *m = &c->scopes[mi];
+    if (!m->reachable) continue;
+    const char *cn = (m->class_id >= 0 && m->class_id < c->nclasses)
+                       ? c->classes[m->class_id].name : NULL;
+    const char *sep = cn ? (m->is_cmethod ? "." : "#") : "";
+    for (int i = 0; i < m->nparams; i++) {
+      if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i]) continue;
+      LocalVar *lv = scope_local(m, m->pnames[i]);
+      if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
+      TyKind decl = lv->rbs_decl_type;
+      int dropped = !strict_rbs_slot_equiv(decl, lv->type, 0);
+      int dv = m->pdefault ? m->pdefault[i] : -1;
+      if (dv >= 0 && !strict_rbs_is_empty_container(c, dv, decl)) {
+        TyKind dval = infer_type(c, dv);
+        if (!strict_rbs_val_fits(c, dv, decl, dval, 0, dropped)) {
+          if (param_reported && i < 64) param_reported[mi * 64 + i] = 1;
+          const char *file = NULL; int ln = 0;
+          seed_node_loc(nt, dv, &file, &ln);
+          fprintf(stderr,
+                  "spinel: %s:%d: --strict-rbs: parameter %s of %s%s%s is declared %s "
+                  "but its default is %s\n",
+                  file, ln, m->pnames[i], cn ? cn : "", sep, m->name ? m->name : "?",
+                  seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+                  seed_ty_name_into(c, dval, _sn2, sizeof _sn2));
+          if (!collect_mode()) exit(1);
+          rbs_state(c)->seed_bad = 1;
+        }
+      }
+      if (dropped && !(param_reported && i < 64 && param_reported[mi * 64 + i])) {
+        const char *file = NULL; int ln = 0;
+        seed_node_loc(nt, m->def_node, &file, &ln);
+        fprintf(stderr,
+                "spinel: %s:%d: --strict-rbs: parameter %s of %s%s%s (declared %s) widened to %s\n",
+                file, ln, m->pnames[i], cn ? cn : "", sep, m->name ? m->name : "?",
+                seed_ty_name_into(c, decl, _sn1, sizeof _sn1),
+                seed_ty_name_into(c, lv->type, _sn2, sizeof _sn2));
+        if (!collect_mode()) exit(1);
+        rbs_state(c)->seed_bad = 1;
+      }
+    }
+  }
+  free(param_reported);
+}
+
+static void check_strict_rbs_contradictions(Compiler *c) {
+  strict_rbs_check_ivars(c);
+  strict_rbs_check_returns(c);
+  strict_rbs_check_calls(c);
+  if (c->rbs && c->rbs->seed_bad) exit(1);
+}
+
+void check_seed_contradictions(Compiler *c) {
+  if (g_opt_strict_rbs) { check_strict_rbs_contradictions(c); return; }
+  const NodeTable *nt = c->nt;
+  char _sn1[192], _sn2[192];
+  SeedIvarReport *reported = NULL;
+  int nreported = 0;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int v = nt_ref(nt, id, "value");
+    if (!nm || v < 0) continue;
+    Scope *sc = comp_scope_of(c, id);
+    int cid = sc ? sc->class_id : -1;
+    if (cid < 0) continue;
+    ClassInfo *ci = &c->classes[cid];
+    if (!class_ivar_pinned(ci, nm)) continue;
+    int iv = comp_ivar_index(ci, nm);
+    if (iv < 0) continue;
+    TyKind slot = ci->ivar_types[iv];
+    /* `@a = @b = nil` assigns @a the nil at the bottom of the chain, not
+       @b's slot type: the write's value is what was written */
+    for (int d = 0; d < 32; d++) {
+      NodeKind vk = nt_kind(nt, v);
+      if (vk != NK_InstanceVariableWriteNode && vk != NK_LocalVariableWriteNode &&
+          vk != NK_GlobalVariableWriteNode && vk != NK_ClassVariableWriteNode) break;
+      int inner = nt_ref(nt, v, "value");
+      if (inner < 0) break;
+      v = inner;
+    }
+    TyKind val = infer_type(c, v);
+    /* A String Array the seed pins whose Strings are shared settles in its
+       poly form, the boxes holding the handles (share_default_apply), and a
+       String Array written into it is wrapped element by element: the same
+       Ruby type in its shared C form, as a local's is (reassert_rbs_param_seeds),
+       not a contradiction (#9626). So is a String Hash the seed pins, in
+       its String-keyed poly form. */
+    if (slot == TY_POLY_ARRAY && ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY) &&
+        (val == TY_STR_ARRAY))
+      continue;
+    if (slot == TY_STR_POLY_HASH && val == TY_STR_STR_HASH) continue;
+    if (!seed_contradicts(c, slot, val, 0)) continue;
+    int ln  = (int)nt_int(nt, id, "node_line", 0);
+    int fid = (int)nt_int(nt, id, "node_file", 0);
+    const char *file = nt_file_path(nt, fid);
+    if (!file || !*file) file = nt->source_file;
+    if (!file || !*file) file = "source.rb";
+    const char *by = inline_pin_at_ivar(c, cid, nm);
+    /* A write in a mixed-in module's method is cloned into each includer's
+       copy, and the clone carries the annotation, so one assignment in the
+       source can contradict the pin twice: it is reported once. */
+    if (by) {
+      int seen = 0;
+      for (int k = 0; k < nreported && !seen; k++)
+        seen = reported[k].fid == fid && reported[k].ln == ln && sp_streq(reported[k].nm, nm);
+      if (seen) continue;
+      reported = sp_xrealloc(reported, sizeof *reported * (size_t)(nreported + 1));
+      reported[nreported++] = (SeedIvarReport){ fid, ln, nm };
+    }
+    if (by)
+      fprintf(stderr,
+              "spinel: %s:%d: inline RBS annotation contradicted: %s is declared %s at %s "
+              "but this assigns %s\n"
+              "  An annotation is trusted, so the emitted code would reinterpret the value "
+              "rather than convert it.\n"
+              "  Fix the annotation or the assignment.\n",
+              file, ln, nm, seed_ty_name_into(c, slot, _sn1, sizeof _sn1), by,
+              seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+    else
+      fprintf(stderr,
+              "spinel: %s:%d: --rbs seed contradicted: %s is declared %s but this "
+              "assigns %s\n"
+              "  A seed is trusted, so the emitted code would reinterpret the value "
+              "rather than convert it.\n"
+              "  Fix the signature or the assignment.\n",
+              file, ln, nm, seed_ty_name_into(c, slot, _sn1, sizeof _sn1),
+              seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+    if (!collect_mode()) exit(1);
+    rbs_state(c)->seed_bad = 1;
+  }
+  free(reported);
+  /* The same contradiction on a RETURN. A seeded return is trusted, so the
+     emitted function carries the pinned C type and the body's value is placed
+     in it as-is: a String body under a `-> Hash[...]` seed returns a char* from
+     a function typed sp_SymPolyHash*, which only the C compiler used to report
+     -- against generated code, and in its voice rather than spinel's (#4005).
+     Same judgement as the ivar rule above: decidable only where both sides are
+     concretely typed and their representations cannot convert. */
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!sc->ret_rbs_seeded || sc->body < 0 || !sc->reachable) continue;
+    /* A definition a later `def` has REPLACED cannot be called: dispatch
+       resolves to the last one, and did before this rule existed. Judging the
+       replaced body refused a program spinel compiles and runs correctly
+       (#4024). Only the definition the chain actually resolves to is judged. */
+    if (sc->class_id >= 0 && sc->name) {
+      mtab_enter(c);   /* (construction: it reads the program's own defs to number or judge them, no call asks) */
+      int eff = sc->is_cmethod ? comp_cmethod_in_chain(c, sc->class_id, sc->name, NULL)
+                               : comp_method_in_chain(c, sc->class_id, sc->name, NULL);
+      mtab_leave(c);
+      if (eff >= 0 && eff != s) continue;
+    }
+    TyKind slot = sc->ret;
+    /* every value the method can answer with: the body's tail, and each
+       explicit return inside this scope -- a conditional one branch at a time */
+    int sites[64]; unsigned reach[64]; int nsites = 0;
+    int narrow[64];   /* by site: the class a `return v if v.is_a?(K)` answers, or -1 */
+    seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
+    for (int k = 0; k < 64; k++) narrow[k] = -1;
+    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+      if (nsites >= 64) break;
+      if (c->nscope[id] != s) continue;
+      int rv = nt_ref(nt, id, "arguments");
+      if (rv < 0) continue;
+      int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
+      if (!av || an != 1) continue;
+      int from = nsites;
+      seed_ret_branch_sites(nt, av[0], sites, reach, &nsites, 64);
+      /* (the guard's IfNode: the return is the only statement of its then-arm) */
+      const int *par = comp_parent_map(c);
+      int st = par[id], g = st >= 0 ? par[st] : -1, rn = -1;
+      int kc = g >= 0 ? isa_guard_class(c, g, &rn) : -1;
+      if (kc >= 0 && rn == id)
+        for (int k = from; k < nsites; k++) narrow[k] = kc;
+    }
+    for (int k = 0; k < nsites; k++) {
+      /* The left of `||` answers only when truthy and the left of `&&` only
+         when falsy; a left of both is never the value. A truthy answer of
+         a site that is only false or nil, and a falsy one of a site that
+         is only truthy, never happens (`falsev || s`, `true && s`). Of the
+         falsy answers nil fits every slot, so only a false, a Boolean,
+         can contradict. */
+      if (reach[k] == (VPR_TRUTHY | VPR_FALSY)) continue;
+      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0, 0))) continue;
+      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1, 0)) continue;
+      /* An EMPTY container literal carries a default kind, not evidence: a
+         bare `{}` reads as the String-keyed variant and so contradicted every
+         Symbol-keyed seed, though it has no keys to disagree about and the
+         seed is the only thing in the program that says which kind it is
+         (#4025). The seed wins; there is nothing here to judge. */
+      { int lit = sites[k];
+        if (nt_kind(nt, lit) == NK_StatementsNode) {
+          int bn2 = 0; const int *bb2 = nt_arr(nt, lit, "body", &bn2);
+          lit = (bn2 > 0 && bb2) ? bb2[bn2 - 1] : -1;
+        }
+        if (lit >= 0) {
+        NodeKind sk = nt_kind(nt, lit);
+        if (sk == NK_HashNode || sk == NK_KeywordHashNode || sk == NK_ArrayNode) {
+          int en = 0; nt_arr(nt, lit, "elements", &en);
+          /* A RETURNED container literal is built at the declared kind -- the
+             return boundary carries the seed's type and the literal has no
+             identity to preserve, so there is nothing here to judge either
+             (#3279). An ivar WRITE of a literal is a different matter: the
+             ivar keeps the object, so its kind has to be the declared one. */
+          if (en > 0 && sk == NK_ArrayNode && ty_is_array(slot)) continue;
+          if (en == 0) {
+            /* An EMPTY container literal carries a DEFAULT kind, not evidence:
+               a bare `{}` reads as the String-keyed variant and contradicted
+               every Symbol-keyed seed, though it has no keys to disagree about.
+               The seed is the only thing in the program that says which kind it
+               is, so the seed wins -- and the literal is built at it, or the
+               emitted return would still be the default kind (#4025). */
+            if (lit < c->node_cap &&
+                ((ty_is_hash(slot) && (nt_is_hash_kind(sk))) ||
+                 (ty_is_array(slot) && sk == NK_ArrayNode))) {
+              comp_set_ntype(c, lit, slot);
+              if (c->hash_want && ty_is_hash(slot)) comp_set_hash_want(c, lit, slot);
+            }
+            continue;
+          }
+        }
+        }
+      }
+      /* `return v if v.is_a?(K)` answers a K whatever v's static type: a
+         String parameter is never a user class K, and the return does not
+         run for it (#3259's narrowing, judged here as there) */
+      TyKind val = narrow[k] >= 0 ? ty_object(narrow[k]) : infer_type(c, sites[k]);
+      /* the seeded String Array return settled in its poly form, the boxes
+         holding the shared handles (ret_elems_shared): a String Array the
+         body answers is wrapped into it, the same Ruby type (#9626) */
+      if (sc->ret_elems_shared && slot == TY_POLY_ARRAY &&
+          (val == TY_STR_ARRAY || val == TY_POLY_ARRAY))
+        continue;
+      if (!seed_contradicts(c, slot, val, 1)) continue;
+      int ln  = (int)nt_int(nt, sites[k], "node_line", 0);
+      int fid = (int)nt_int(nt, sites[k], "node_file", 0);
+      const char *file = nt_file_path(nt, fid);
+      if (!file || !*file) file = nt->source_file;
+      if (!file || !*file) file = "source.rb";
+      const char *cn = (sc->class_id >= 0 && sc->class_id < c->nclasses)
+                         ? c->classes[sc->class_id].name : NULL;
+      char pos[1200];
+      if (ln > 0) snprintf(pos, sizeof pos, "%s:%d: ", file, ln);
+      else        snprintf(pos, sizeof pos, "%s: ", file);
+      const char *by = inline_pin_at_method(c, sc, -1);
+      if (by)
+        fprintf(stderr,
+                "spinel: %sinline RBS annotation contradicted: %s%s%s is declared to return "
+                "%s at %s but this returns %s\n"
+                "  An annotation is trusted, so the emitted function carries the declared type "
+                "and the value is placed in it rather than converted.\n"
+                "  Fix the annotation or the body.\n",
+                pos, cn ? cn : "", cn ? "#" : "", sc->name ? sc->name : "?",
+                seed_ty_name_into(c, slot, _sn1, sizeof _sn1), by,
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      else
+        fprintf(stderr,
+                "spinel: %s--rbs seed contradicted: %s%s%s is declared to return "
+                "%s but this returns %s\n"
+                "  A seed is trusted, so the emitted function carries the declared type "
+                "and the value is placed in it rather than converted.\n"
+                "  Fix the signature or the body.\n",
+                pos, cn ? cn : "", cn ? "#" : "", sc->name ? sc->name : "?",
+                seed_ty_name_into(c, slot, _sn1, sizeof _sn1),
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      if (!collect_mode()) exit(1);
+      rbs_state(c)->seed_bad = 1;
+    }
+  }
+
+  /* The same contradiction one step earlier: an argument whose type is
+     concretely known, handed to a parameter the seed pinned to a type in the
+     other representation family. Codegen trusts the pin, so the emitted C
+     reads a hash pointer as a C string rather than converting it. Only the
+     plain positional shape is judged -- a rest/keyword param, a splat
+     argument, or a call whose target cannot be resolved statically leaves the
+     mapping in doubt, and a false error breaks a working build. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *name = nt_str(nt, id, "name");
+    if (!name) continue;
+    /* not every call: one in a method codegen drops as dead is never emitted, and its arguments carry only what no caller bound */
+    const Scope *in = comp_scope_of(c, id);
+    if (in && in->name && !in->reachable) continue;
+    int mi = seed_call_target(c, id, name);
+    if (mi < 0 || mi >= c->nscopes) continue;
+    Scope *m = &c->scopes[mi];
+    if (m->rest_idx >= 0 || m->kwrest_idx >= 0) continue;
+    int argc; const int *argv = nt_call_args(nt, id, &argc);
+    if (!argv || argc > m->nparams) continue;
+    /* each parameter against the argument the call's layout hands it */
+    ArgLayout L;
+    call_layout(c, m, argv, argc, &L);
+    for (int i = 0; i < m->nparams; i++) {
+      int a = layout_plain_arg(c, m, argv, &L, i);
+      /* a keyword the call names by a literal symbol: the value its hash holds */
+      if (a < 0 && L.from[i] == ARG_BY_NAME && L.kw.role == KWH_KEYWORDS && L.kw.kwh >= 0 &&
+          !L.kw.spread && m->pnames[i] && callee_param_is_declared_kwarg(c, m, m->pnames[i]))
+        a = seed_kwarg_value(nt, L.kw.kwh, m->pnames[i]);
+      if (a < 0 || nt_kind(nt, a) == NK_BlockArgumentNode) continue;
+      LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+      if (!lv || !lv->rbs_seeded) continue;
+      /* The DECLARED type is what a seed promises. Inference may narrow the
+         slot afterwards -- an `untyped` (poly) parameter whose body indexes it
+         with a symbol key reads as a symbol-keyed hash -- and that narrowing is
+         spinel's own guess, not a declaration to hold a call site to (#3977). */
+      TyKind slot = (lv->rbs_type != TY_UNKNOWN) ? lv->rbs_type : lv->type;
+      TyKind val = infer_type(c, a);
+      if (slot == TY_POLY) continue;   /* `untyped` accepts anything */
+      /* a boxed argument read from a parameter the seed leaves untyped: the
+         values its call sites hand it, followed back while they are
+         parameters too. When every one is of a type the seed contradicts,
+         the call is the direct call's contradiction one step removed
+         (#10681); anything less certain is left to the run-time check
+         (sp_rbs_need_ary). */
+      int via_mi = -1, via_pi = -1;
+      if (val == TY_POLY) {
+        SeedChase ch = { NULL, 0, 0, 0, TY_UNKNOWN };
+        int all = seed_chase_contradicts(c, slot, a, 0, &ch);
+        if (all && ch.nseen >= 2) { via_mi = ch.seen[0]; via_pi = ch.seen[1]; }
+        free(ch.seen);
+        if (!all || ch.shown == TY_UNKNOWN) continue;
+        val = ch.shown;
+      }
+      /* emit_arg_or_default_fill boxes these array kinds into a general
+         Array parameter (#3137). This is a conversion, not a contradiction
+         (#6514). Its mutation guard still refuses a copy that would lose
+         stores into an array the caller holds (#4480). Do not apply this
+         exception to ivar storage or to kinds without a converter. */
+      if (slot == TY_POLY_ARRAY &&
+          (ty_is_prim_array(val))) continue;
+      if (!seed_contradicts(c, slot, val, 0)) continue;
+      /* An arm of a runtime-name send (`send(name, h)`, `method(name).call(h)`)
+         runs only when the name selects this method, and the arm set holds
+         every method the program names anywhere. Judging the arm as a call
+         site refused a program whose send never picks the contradicted
+         method (#6672). The arm keeps its name in the dispatch but raises
+         TypeError when chosen; its call is never emitted, so the seeded
+         parameter is neither reinterpreted nor widened. */
+      if (nt_int(nt, id, "dyn_arm", 0) && nt_str(nt, id, "dyn_name")) {
+        const char *vc = builtin_class_of_type(val);
+        if (!vc && ty_is_object(val)) vc = seed_ty_name_into(c, val, _sn2, sizeof _sn2);
+        if (!vc) vc = seed_ty_name_into(c, val, _sn2, sizeof _sn2);
+        char msg[512];
+        snprintf(msg, sizeof msg, "%s: parameter %s is declared %s by --rbs but got %s",
+                 name, m->pnames[i], seed_ty_name_into(c, slot, _sn1, sizeof _sn1), vc);
+        nt_node_set_str((NodeTable *)nt, id, "seed_type_error", msg);
+        break;
+      }
+      int ln  = (int)nt_int(nt, a, "node_line", 0);
+      int fid = (int)nt_int(nt, a, "node_file", 0);
+      const char *file = nt_file_path(nt, fid);
+      if (!file || !*file) file = nt->source_file;
+      if (!file || !*file) file = "source.rb";
+      const char *by = inline_pin_at_method(c, m, i);
+      if (by)
+        fprintf(stderr,
+                "spinel: %s:%d: inline RBS annotation contradicted: parameter %s of %s is "
+                "declared %s at %s but this call passes %s\n"
+                "  An annotation is trusted, so the emitted code would reinterpret the value "
+                "rather than convert it.\n"
+                "  Fix the annotation or the call.\n",
+                file, ln, m->pnames[i], name,
+                seed_ty_name_into(c, slot, _sn1, sizeof _sn1), by,
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      else
+        fprintf(stderr,
+                "spinel: %s:%d: --rbs seed contradicted: parameter %s of %s is "
+                "declared %s but this call passes %s\n"
+                "  A seed is trusted, so the emitted code would reinterpret the value "
+                "rather than convert it.\n"
+                "  Fix the signature or the call.\n",
+                file, ln, m->pnames[i], name,
+                seed_ty_name_into(c, slot, _sn1, sizeof _sn1),
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      if (via_mi >= 0)
+        fprintf(stderr, "  The value is parameter %s of %s, which every call of %s hands a %s.\n",
+                c->scopes[via_mi].pnames[via_pi], c->scopes[via_mi].name, c->scopes[via_mi].name,
+                seed_ty_name_into(c, val, _sn2, sizeof _sn2));
+      if (!collect_mode()) exit(1);
+      rbs_state(c)->seed_bad = 1;
+    }
+    arg_layout_free(&L);
+  }
+  /* Collect mode gathered them; the run still fails, and stops before codegen
+     so nothing is emitted from a seed we just refused. */
+  if (c->rbs && c->rbs->seed_bad) exit(1);
+}
+
+/* Re-assert the type an --rbs seed declared for a parameter. The seed is the
+   promise the emitted code is allowed to trust, and inference narrows a slot
+   from evidence that is only about ONE call site -- an `untyped` (poly)
+   parameter whose body reads `value[:key]` looks like a symbol-keyed hash, and
+   every other caller then had its argument reinterpreted through that layout
+   (#3977). A concrete seed is already left alone by the passes that check
+   rbs_seeded; this catches the ones that do not. */
+int reassert_rbs_param_seeds(Compiler *c) {
+  int changed = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    for (int i = 0; i < sc->nlocals; i++) {
+      LocalVar *lv = &sc->locals[i];
+      if (!lv->is_param || !lv->rbs_seeded) continue;
+      if (lv->rbs_type == TY_UNKNOWN || lv->type == lv->rbs_type) continue;
+      /* a String the share rule made the handle (share_default_apply): the
+         same Ruby type in its shared C form */
+      if (lv->rbs_type == TY_STRING && lv->type == TY_STRBUF && lv->str_shared) continue;
+      /* and a String Hash whose Strings it shares, boxed as their handles */
+      if (lv->rbs_type == TY_STR_STR_HASH && lv->type == TY_STR_POLY_HASH) continue;
+      lv_set_type(lv, lv->rbs_type);
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
+
+int inline_rbs_has_errors(const Compiler *c) { return c->rbs ? c->rbs->inline_rbs_bad : 0; }
+
+void check_rbs_obj_array_seeds(Compiler *c) {
+  /* An --rbs `Array[Class]` ivar seed the pass could not honour is said so,
+     rather than dropped without a word (#4444): the array is used in a way
+     its unboxed form has no emitter for, or read from outside the class's
+     own instance methods. */
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    ClassInfo *cl = &c->classes[ci];
+    for (int iv = 0; iv < cl->nivars; iv++) {
+      int req = cl->ivar_oa_seed[iv];
+      if (!req) continue;
+      TyKind got = cl->ivar_types[iv];
+      const char *asked;
+      /* promote: rows of the Integers the program boxes answer the request in the boxed table */
+      if (req == SEED_OA_INT_TABLE)      { if (got == TY_INT_ARRAY_ARRAY || cl->ivar_oa_conflict[iv] == 2) continue; asked = "Array[Integer]"; }
+      else if (req == SEED_OA_FLT_TABLE) { if (got == TY_FLOAT_ARRAY_ARRAY) continue; asked = "Array[Float]"; }
+      else {
+        if (ty_is_obj_array(got)) continue;
+        int want = req - 1;
+        asked = want >= 0 && want < c->nclasses ? c->classes[want].name : "?";
+      }
+      /* A nested request can fail two ways, and they want different advice.
+         The slot may have stayed boxed because a use has no emitter in the
+         unboxed form, or because a row of the OTHER kind met the seed in the
+         element join. The second is not a missing emitter at all but the
+         signature and the code disagreeing about the element type, and it is
+         the same contradiction a flat seed reports (a seed is trusted, so the
+         emitted table would hand a row of one layout to a reader of the
+         other): refused like one, not warned about (#4484). */
+      const InlinePin *byp = inline_pin_of_ivar(c, ci, cl->ivars[iv]);
+      const char *by = byp ? byp->where : NULL;
+      if (req < 0 && (cl->ivar_oa_conflict[iv] == 1 || ty_is_ptr_array(got))) {
+        if (by)
+          fprintf(stderr,
+                  "spinel: %s: inline RBS annotation contradicted: %s %s is declared Array[%s] but "
+                  "the program gives it rows of another kind\n"
+                  "  An annotation is trusted, so the emitted table would hand a row of one layout "
+                  "to a reader of the other.\n"
+                  "  Fix the annotation or the rows.\n",
+                  by, cl->name, cl->ivars[iv], asked);
+        else
+          fprintf(stderr,
+                  "spinel: --rbs seed contradicted: %s %s is declared Array[%s] but the program "
+                  "gives it rows of another kind\n"
+                  "  A seed is trusted, so the emitted table would hand a row of one layout to "
+                  "a reader of the other.\n"
+                  "  Fix the signature or the rows.\n",
+                  cl->name, cl->ivars[iv], asked);
+        if (!collect_mode()) exit(1);
+        rbs_state(c)->seed_bad = 1;
+        continue;
+      }
+      if (by)   /* the request is not applied, and the C is as without it */
+        fprintf(stderr, "spinel: %s: warning: inline RBS: the type of %s %s is not applied: Array[%s] "
+                        "stays a boxed array; every use of it must be one the unboxed array supports "
+                        "([], []=, push, pop, shift, delete_at, clear, delete, include?, index, count, "
+                        "length, empty?, first, last, min, max, sort) from the class's own instance "
+                        "methods or its attr_reader\n",
+                byp->head, cl->name, cl->ivars[iv], asked);
+      else
+        fprintf(stderr, "warning: --rbs: %s %s: Array[%s] stays a boxed array; every use of it must be "
+                        "one the unboxed array supports ([], []=, push, pop, shift, delete_at, clear, "
+                        "delete, include?, index, count, length, empty?, first, last, min, max, sort) "
+                        "from the class's own instance methods or its attr_reader\n",
+                cl->name, cl->ivars[iv], asked);
+    }
+  }
+}
+
+void analyze_rbs_reset(Compiler *c) {
+  struct RbsState *rs = c ? c->rbs : NULL;
+  if (!rs) return;
+  for (int i = 0; i < rs->family_returns_n; i++) {
+    free(rs->family_returns[i].ret);
+    free(rs->family_returns[i].where);
+    free(rs->family_returns[i].head);
+  }
+  free(rs->family_returns);
+  for (int i = 0; i < rs->n_inline_pins; i++) {
+    free(rs->inline_pins[i].ivar);
+    free(rs->inline_pins[i].ret);
+    free(rs->inline_pins[i].params);
+  }
+  free(rs->inline_pins);
+  free(rs);
+  c->rbs = NULL;
+}

@@ -581,6 +581,19 @@ int ret_seed_holds(Scope *s, TyKind r);
    body answers, at any value it can return, a type its return seed cannot hold: the seed is dropped there.
    The signature describes the method its class ends with. */
 int replaced_ret_seed_gives_way(Compiler *c, int si);
+void apply_inline_rbs(Compiler *c);
+void apply_rbs_seeds(Compiler *c, const char *path);
+void apply_seed_family_returns(Compiler *c);
+int inline_rbs_has_errors(const Compiler *c);
+void check_rbs_obj_array_seeds(Compiler *c);
+void check_seed_contradictions(Compiler *c);
+int reassert_rbs_param_seeds(Compiler *c);
+void analyze_rbs_reset(Compiler *c);
+static inline int is_empty_array_literal(const NodeTable *nt, int id, int cap) {
+  if (id < 0 || id >= cap || nt_kind(nt, id) != NK_ArrayNode) return 0;
+  int en = 0; nt_arr(nt, id, "elements", &en);
+  return en == 0;
+}
 void sp_narrow_memo_bump(void);
 int infer_write_types(Compiler *c);
 void seed_unsupplied_nil_defaults(Compiler *c);

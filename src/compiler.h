@@ -1618,6 +1618,8 @@ typedef struct {
   /* the load-phase record: where each statement of the load phase runs
      (analyze_elab.c), rebuilt when the node table changes */
   struct LoadRecord *lrec;
+  /* per-Compiler RBS seeding and contradiction state (analyze_rbs.c); NULL until used */
+  struct RbsState *rbs;
   /* the program module's memo of prog_load_sets_flag: [node] a load that
      sets its loaded flag where its value is read by nothing, since another
      load reads that flag (analyze_program.c); NULL until first asked */

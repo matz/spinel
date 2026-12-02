@@ -1822,6 +1822,36 @@ static int param_push_args_foreign(Compiler *c, Scope *sc, const int *argv, int 
   return 0;
 }
 
+/* Does a push, unshift, insert or concat `id` through a typed Array
+   parameter of type `arr` (of scope sc) store a value of a kind decided at
+   run time: a boxed value, or the elements of a boxed or general Array
+   splatted or concatenated? Such a value may be of any kind, as one stored
+   with []= may (boxed_store_widens); under --int-overflow=promote an
+   Integer the promotion boxed fits an Array of Integers. A rest
+   parameter's elements are checked at the binding (store_rest_src). */
+static int promote_int_value(Compiler *c, int n, int depth);
+static int param_push_args_boxed(Compiler *c, Scope *sc, int id, const int *argv, int an, int from,
+                                 int splat_index, const int *cat_argv, int cat_an, TyKind arr) {
+  const NodeTable *nt = c->nt;
+  for (int ai = from; argv && !splat_index && ai < an; ai++) {
+    int a = argv[ai];
+    if (rest_elem_arg(c, sc, a) >= 0) continue;
+    if (nt_kind(nt, a) == NK_SplatNode) {
+      TyKind st = infer_type(c, nt_ref(nt, a, "expression"));
+      if (st == TY_POLY || st == TY_POLY_ARRAY) return 1;
+      continue;
+    }
+    if (push_elem_ty(c, a) != TY_POLY) continue;
+    int how = g_promote_mode && promote_int_value(c, a, 0) ? BOXED_STORE_NOT_INT : BOXED_STORE_ANY;
+    if (boxed_store_widens(how, arr)) return 1;
+  }
+  for (int ai = 0; cat_argv && ai < cat_an; ai++) {
+    TyKind et = splice_incoming_elem(c, id, cat_argv[ai]);
+    if (et == TY_POLY || et == TY_POLY_ARRAY) return 1;
+  }
+  return 0;
+}
+
 /* lv stores its scope's rest parameter's elements from element rf on
    (store_rest_src keeps one past the first such element); -1 for none. */
 static int rest_src_add(LocalVar *lv, int rf) {
@@ -4691,6 +4721,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            array with the symbol id). The block form is the next arm. */
         is_idx_write = 1; is_splice = 1; is_fill = 1; vt = infer_type(c, argv[0]);
         kt = TY_INT;  /* a positional span, never hash evidence */
+        /* (a boxed value fills the slots as a store of it does) */
+        if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
+          boxed_store = g_promote_mode && promote_int_value(c, argv[0], 0) ? BOXED_STORE_NOT_INT : BOXED_STORE_ANY;
       }
       else if (name && ((sp_streq(name, "fill") && an <= 2) || (is_map_bang_alias(name) && an == 0) ||
                         map_bang_with_index_local(c, id) >= 0) &&
@@ -5073,6 +5106,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         int foreign = typed && elem_argv &&
                       param_push_args_foreign(c, lsc, elem_argv, elem_an, elem_from, elem_splat_index,
                                               ty_array_elem(lv->type));
+        /* a boxed value pushed is of any kind, as one stored with []= is
+           (boxed_store_widens): the caller's Array widens at the binding */
+        if (typed && !foreign && is_push && !concat_scalar)
+          foreign = param_push_args_boxed(c, lsc, id, elem_argv, elem_an, elem_from, elem_splat_index,
+                                          cat_argv, cat_an, lv->type);
         changed |= param_push_note(c, lv, elem_argv, elem_from, elem_an, vt, foreign, !concat_scalar);
         continue;
       }

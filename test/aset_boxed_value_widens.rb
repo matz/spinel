@@ -1,6 +1,8 @@
 # A value whose kind is decided at run time stored with []= into a typed
 # Array widens it to the general Array, as a push << of such a value does:
-# through a local, an ivar, a parameter, a global, a constant and a nested row.
+# through a local, an ivar, a parameter, a global, a constant and a nested
+# row. So does each push form (<<, push, append, unshift, prepend, insert,
+# concat, a splat, fill) through a parameter: the caller's Array holds it.
 
 H = {i: 7, r: Rational(1, 2), f: 1.5, c: Complex(1, 2), g: 2**70, s: "x", y: :y, k: Integer, n: nil}
 KEYS = [:i, :r, :f, :c, :g, :s, :y, :k, :n]
@@ -44,6 +46,30 @@ def put(arr, v)
 end
 
 KEYS.each { |k| p put([1, 2], H[k]) }
+
+# a push through a parameter, each form
+def shl(arr, v) = arr << v
+def push(arr, v) = arr.push(v)
+def append(arr, v) = arr.append(v)
+def unshift(arr, v) = arr.unshift(v)
+def prepend(arr, v) = arr.prepend(v)
+def insert(arr, v) = arr.insert(1, v)
+def concat(arr, v) = arr.concat([v])
+def splat(arr, v) = arr.push(*[v])
+def fill(arr, v) = arr.fill(v)
+KEYS.each do |k|
+  v = H[k]
+  p [shl([1, 2], v), push([1, 2], v), append([1, 2], v), unshift([1, 2], v), prepend([1, 2], v)]
+  a = [1, 2]
+  insert(a, v)
+  b = [1, 2]
+  concat(b, v)
+  d = [1, 2]
+  splat(d, v)
+  e = [1, 2]
+  fill(e, v)
+  p [a, b, d, e]
+end
 
 # a parameter boxed because its callers pass Arrays of several kinds: the
 # caller's own Array takes the value

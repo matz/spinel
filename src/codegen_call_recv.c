@@ -17750,8 +17750,13 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
+      /* (an empty container each attr arm builds at its field's kind, and
+         the call answers the one stored) */
+      int sv_empty = g_writer_arms_empty_lit;
+      g_writer_arms_empty_lit = unk_rhs && !o_rhs && an_bare_empty_container(c, argv[0]) ? argv[0] + 1 : 0;
       emit_boxed_writer_arms(c, base, name, objp, src, at_eff, argv[0], tv, tval,
                              !call_is_setter_assign(nt, id), 0, -1, b);
+      g_writer_arms_empty_lit = sv_empty;
       buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
       /* the call answers the value it stored; a shared handle stored where
          the call is read as a String answers the String it holds */

@@ -17829,6 +17829,30 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", base);
     int iv = wa.iv;
     TyKind ivt = wa.ivt;
+    /* an empty container (g_writer_arms_empty_lit) built at this field's
+       kind: the arm answers the one it stored, boxed into the src temp */
+    if (g_writer_arms_empty_lit > 0 && src_tv >= 0 && (ty_is_array(ivt) || ty_is_hash(ivt))) {
+      Buf lit; memset(&lit, 0, sizeof lit);
+      if (emit_empty_literal_as(c, g_writer_arms_empty_lit - 1, ivt, &lit)) {
+        int te = ++g_tmp;
+        char tn[32]; snprintf(tn, sizeof tn, "_t%d", te);
+        size_t on = strlen(c->classes[k].c_name) + strlen(objp) + 16;
+        char *opn = (char *)sp_xmalloc(on), mk[300];
+        snprintf(opn, on, "((sp_%s *)%s)", c->classes[k].c_name, objp);
+        buf_printf(b, " case %d: { ", k);
+        emit_frozen_obj_guard(c, k, opn, b);
+        emit_ctype(c, ivt, b);
+        buf_printf(b, " %s = %s; %s->iv_%s = %s; ", tn, lit.p, opn, iv_c(base), tn);
+        const char *m = iv >= 0 ? ivar_set_mark(c, k, ivn, opn, "->", mk, sizeof mk) : NULL;
+        if (m) buf_printf(b, "%s ", m);
+        buf_printf(b, "_t%d = ", src_tv);
+        emit_boxed_text(c, ivt, tn, b);
+        buf_puts(b, "; break; }");
+        free(opn); free(lit.p);
+        continue;
+      }
+      free(lit.p);
+    }
     /* (a String into a field that holds a handle, wrapped as a new one) */
     int hwrap = at == TY_STRING && ivt == TY_STRBUF;
     /* (a value that allocates is stored as a statement of its own, which

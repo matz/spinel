@@ -607,6 +607,7 @@ typedef struct {
   int           stmt_cur;
   int           stmt_prev;
   int           writer_arms_attr_only;
+  int           writer_arms_empty_lit;
   const unsigned char *poly_user_arm_skip;
   int           open_defaults;
   int           ivar_nil_guarded_id;
@@ -1661,6 +1662,12 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    general Array takes lifted to one; such an arm sets the boxed temp
    _t<back_tv> (-1 for none) to what it stored. */
 #define g_writer_arms_attr_only (g_cg.fn.writer_arms_attr_only)
+/* While set (the node plus one), the value is that empty `[]` / `{}` or
+   bare Array.new / Hash.new (an_bare_empty_container): each attr arm whose
+   field is a typed container builds it at the field's kind, stores it, and
+   sets the boxed src temp _t<src_tv> to it, so the value is the container
+   that arm stored */
+#define g_writer_arms_empty_lit (g_cg.fn.writer_arms_empty_lit)
 /* Does class k's writer `base=` resolve to an attr writer, the field write
    emit_boxed_writer_arms gives it an arm for (codegen_stmt.c)? */
 int boxed_writer_attr_wins(Compiler *c, int k, const char *base);
@@ -2879,6 +2886,7 @@ int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 int an_empty_container_kind(Compiler *c, int b);
+int an_bare_empty_container(Compiler *c, int b);
 TyKind ffi_spec_to_ty(const char *spec);
 int local_sole_range_node(Compiler *c, int recv);
 int range_float_begin(Compiler *c, int recv);

@@ -11780,16 +11780,22 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       char wbase[256];
       /* (keywords alone, `o.send(:x=, **h)`, hand the writer their Hash) */
       int wr_kw = argc == 1 && pos_argc == 0 && kwh >= 0;
+      /* An assignment of an empty container (an_bare_empty_container) takes
+         the attr arms too: each builds it at its field's kind and puts the
+         one it stored in the boxed value temp the assignment answers, where
+         the builtin default's own dispatch answered into a value dropped */
+      int wr_empty = is_setter_val && pos_argc == 1 && splat_a < 0 && atmp_ty[0] == TY_POLY &&
+                     an_bare_empty_container(c, argv[0]);
       int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, ret,
                                           pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0], NULL) : TY_POLY,
-                                          is_setter_val, wbase, sizeof wbase);
+                                          is_setter_val && !wr_empty, wbase, sizeof wbase);
       int wr_src = attr_wr ? (wr_kw ? ++g_tmp : atmp[0]) : -1;
       TyKind wr_ty = wr_kw ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;
       if (attr_wr && wr_kw) {
         buf_printf(b, "sp_RbVal _t%d = ", wr_src); emit_kwh_pos_hash(c, &kw, 1, b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", wr_src);
       }
-      if (attr_wr) {
+      if (attr_wr && !is_setter_val) {
         /* the result is the value: boxed into a boxed result, the value
            itself where the call is typed as the value's scalar kind, or the
            boxed temp read into the oint result (an Integer that can be nil) */
@@ -11847,7 +11853,10 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         char an[32], objp[32];
         snprintf(an, sizeof an, "_t%d", wr_src); snprintf(objp, sizeof objp, "_t%d.v.p", tv);
         g_writer_arms_attr_only = 1;
+        int sv_empty = g_writer_arms_empty_lit;
+        g_writer_arms_empty_lit = wr_empty ? argv[0] + 1 : 0;
         emit_boxed_writer_arms(c, wbase, name, objp, an, wr_ty, wr_kw ? -1 : argv[0], tv, wr_src, 0, 0, -1, b);
+        g_writer_arms_empty_lit = sv_empty;
         g_writer_arms_attr_only = 0;
       }
       int is_aref = sp_streq(name, "[]") && argc == 1 && splat_a < 0;

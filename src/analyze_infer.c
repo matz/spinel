@@ -4373,6 +4373,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         TyKind at = owned ? infer_type(c, argv[0]) : TY_UNKNOWN;
         if (at == TY_STRBUF) at = TY_STRING;
         if (at != TY_UNKNOWN) { *out = at; return 1; }
+        /* an empty `[]` / `{}` (or a bare Array.new / Hash.new) through an
+           attr writer is built at each arm's slot kind, and the value is
+           that arm's container, boxed (emit_boxed_writer_arms) */
+        if (owned && has_writer && an_bare_empty_container(c, argv[0])) { *out = TY_POLY; return 1; }
       }
       /* []= on a poly receiver yields the assigned value, emitted boxed */
       if (sp_streq(name, "[]=") && (argc == 2 || argc == 3)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
@@ -11406,6 +11410,18 @@ static int an_empty_container_leaf(Compiler *c, int b) {
 int an_empty_container_kind(Compiler *c, int b) {
   if (vp_one(c->nt, b, VPS_NONE, &b) != VP1_NODE) return 0;
   return an_empty_container_leaf(c, b);
+}
+/* Node b itself (through parentheses around it alone) is an empty `[]` /
+   `{}` or an Array.new / Hash.new with no argument and no block: a store
+   can build it at its slot's kind (emit_empty_literal_as). */
+int an_bare_empty_container(Compiler *c, int b) {
+  const NodeTable *nt = c->nt;
+  b = nt_paren_single(nt, b);
+  if (b < 0 || !an_empty_container_leaf(c, b)) return 0;
+  if (nt_kind(nt, b) != NK_CallNode) return 1;
+  int a = nt_ref(nt, b, "arguments");
+  int an = 0; if (a >= 0) nt_arr(nt, a, "arguments", &an);
+  return an == 0 && nt_ref(nt, b, "block") < 0;
 }
 /* `(a; b)` is its last statement. An empty `[]` / `{}` there reads UNKNOWN
    for want of an element type, and unlike `([])` a sequence is not looked

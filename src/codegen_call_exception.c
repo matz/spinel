@@ -1380,6 +1380,7 @@ static int nomethod_out_of_line(Compiler *c, int call, int *self, const int **el
   if (call < 0 || !nt_int(nt, call, "disp_nomethod", 0)) return 0;
   int argc = 0;
   const int *argv = call_args(nt, call, &argc);
+  if (argc >= 1 && nt_int(nt, argv[0], "disp_recv_desc", 0)) return 0;
   int kn = 0;
   const int *ke = nt_arr(nt, argv[3], "elements", &kn);
   *self = nt_ref(nt, ke[0], "value");
@@ -1426,10 +1427,11 @@ int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *arg
   int args = argc >= 4 && is_no_method_error_class(cn) ? argv[2] : -1;
   /* the fourth positional, before the keywords: #private_call? */
   int priv = argc >= 5 && is_no_method_error_class(cn) ? argv[3] : -1;
+  int recv_desc = argc >= 2 && nt_int(c->nt, argv[0], "disp_recv_desc", 0);
   int te = ++g_tmp, tm = argc >= 2 ? ++g_tmp : -1, tn = argc >= 3 ? ++g_tmp : -1;
   int ta = args >= 0 ? ++g_tmp : -1, tp = priv >= 0 ? ++g_tmp : -1, tr = ++g_tmp;
   buf_puts(b, "({ ");
-  if (tm >= 0) {
+  if (tm >= 0 && !recv_desc) {
     buf_printf(b, "const char *_t%d = ", tm);
     emit_exc_msg_arg(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tm);
@@ -1453,7 +1455,13 @@ int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *arg
   buf_printf(b, "sp_RbVal _t%d = ", tr);
   emit_boxed(c, recv_v, b);
   buf_puts(b, "; ");
-  if (boxed_arg_wants_root(c, recv_v)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  if (boxed_arg_wants_root(c, recv_v) || recv_desc) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  if (tm >= 0 && recv_desc) {
+    int td = ++g_tmp;
+    buf_printf(b, "const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); const char *_t%d = sp_sprintf(\"%%s%%s\", ", td, tr, td, tm);
+    emit_exc_msg_arg(c, argv[0], b);
+    buf_printf(b, ", _t%d); SP_GC_ROOT_STR(_t%d); ", td, tm);
+  }
   buf_printf(b, "sp_Exception *_t%d = sp_exc_new(\"%s\", ", te, cn);
   if (tm >= 0) buf_printf(b, "_t%d", tm);
   else emit_exc_msg_arg(c, -1, b);

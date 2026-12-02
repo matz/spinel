@@ -2121,10 +2121,12 @@ typedef struct {
      value (call_plan.c, ver_cells_put; cplan_vis_cell_after) */
   struct VerVisAfter { int node, cell, v, elem; } *ver_vis_after;
   int nver_vis_after;
-  /* the visibility cells a call guard reads (CallPlan.vis_cell), one per call
-     and cell: the history's name, its cell, the call; written: its cell's
-     writes are placed (call_plan.c, ver_cells_put) */
-  struct VerVisRead { char *name; int cell, call, written; } *ver_vis_reads;
+  /* the visibility and liveness cells a call guard reads (CallPlan.vis_cell,
+     cplan_top_def_live_cell_var), one per call and cell: the history's name,
+     its cell, the call; written: its cell's writes are placed; live: reads
+     the version cell (`$__spinel_ver_N`) for liveness rather than visibility
+     (call_plan.c, ver_cells_put) */
+  struct VerVisRead { char *name; int cell, call, written, live; } *ver_vis_reads;
   int nver_vis_reads, ver_vis_read_new;
   /* ...each call's own cell + 1, by node (one cell per call), and each scope's state as a history a guard
      may read: 1 its cell is listed, 2 it has none to list (a version the record proves, or more than one) */

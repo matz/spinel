@@ -25122,20 +25122,47 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
     for (int k = 0; k < vac; k++) buf_printf(&args, "%s_t%d", k ? ", " : "", t0 + k);
     buf_puts(&args, vac ? "}" : "sp_box_nil()}");
   }
+  const LocalVar *live_g = (!guard && c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE)
+                             ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
   if (boxed) {
-    /* (a BasicObject reaches no Object method: undefined method's error) */
-    if (any_class) buf_printf(b, "sp_poly_kind_of_builtin(_t%d, \"Object\") ? ", tv);
+    /* (a BasicObject reaches no Object method: undefined method's error;
+       a late top-level def not yet defined: undefined method's error) */
+    if (any_class && live_g)
+      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED
+                      ? "(sp_poly_kind_of_builtin(_t%d, \"Object\") && !sp_poly_eq(gv_%s, sp_box_int(0LL))) ? "
+                      : "(sp_poly_kind_of_builtin(_t%d, \"Object\") && gv_%s != 0LL) ? ",
+                 tv, live_g->name);
+    else if (any_class) buf_printf(b, "sp_poly_kind_of_builtin(_t%d, \"Object\") ? ", tv);
+    else if (live_g)
+      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED
+                      ? "(!sp_poly_eq(gv_%s, sp_box_int(0LL))) ? "
+                      : "(gv_%s != 0LL) ? ",
+                 live_g->name);
     emit_vis_msg_boxed(vis, vnm, tv, args.p, b);
-    if (any_class && staged) buf_printf(b, " : sp_nomethod_msg_args(\"%s\", _t%d, %s)", vnm, tv, args.p);
-    else if (any_class) buf_printf(b, " : sp_nomethod_msg(\"%s\", _t%d)", vnm, tv);
+    if ((any_class || live_g) && staged) buf_printf(b, " : sp_nomethod_msg_args(\"%s\", _t%d, %s)", vnm, tv, args.p);
+    else if (any_class || live_g) buf_printf(b, " : sp_nomethod_msg(\"%s\", _t%d)", vnm, tv);
   }
   else {
     char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ", kind, vnm);
+    char uhead[200]; snprintf(uhead, sizeof uhead, "undefined method '%s' for an instance of ", vnm);
     buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
+    if (live_g)
+      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED
+                      ? "(!sp_poly_eq(gv_%s, sp_box_int(0LL)) ? "
+                      : "(gv_%s != 0LL ? ",
+                 live_g->name);
     if (named)
       buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s\")[1])", kind, vnm, cname);
     else if (!(vcid >= 0 && anon_class_text(c, vcid, NULL, head, b)))
       buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for an instance of %s\")[1])", kind, vnm, cname);
+    if (live_g) {
+      buf_puts(b, " : ");
+      if (named)
+        buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1])", vnm, cname);
+      else if (!(vcid >= 0 && anon_class_text(c, vcid, NULL, uhead, b)))
+        buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for an instance of %s\")[1])", vnm, cname);
+      buf_puts(b, ")");
+    }
     buf_printf(b, ", _t%d%s%s)", tv, staged ? ", " : "", staged ? args.p : "");
   }
   free(args.p);
@@ -25217,12 +25244,23 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   g_inline_recv_expr = sv_arm_recv; g_inline_recv_class = sv_arm_cls;
   {
     TyKind vrt = repr_of(c, id).as_ty;
+    const LocalVar *live_g = (!guard && at_main && vis == SP_VIS_PRIVATE)
+                               ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
     char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
                              vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
     buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
     /* nil is named as nil, as CRuby names it */
     int for_nil = !at_main && vcid == comp_core_class(c, CORE_NILCLASS);
-    if (!at_main && !for_nil && anon_class_text(c, vcid, NULL, head, b)) buf_puts(b, ")");
+    if (live_g) {
+      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED
+                      ? "(!sp_poly_eq(gv_%s, sp_box_int(0LL)) ? "
+                      : "(gv_%s != 0LL ? ",
+                 live_g->name);
+      buf_printf(b, "(&(\"\\xff\" \"private method '%s' called for main\")[1]) : "
+                    "(&(\"\\xff\" \"undefined method '%s' for main\")[1])))",
+                 vnm, vnm);
+    }
+    else if (!at_main && !for_nil && anon_class_text(c, vcid, NULL, head, b)) buf_puts(b, ")");
     else buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s%s\")[1]))",
                     vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, at_main || for_nil ? "" : "an instance of ",
                     for_nil ? "nil" : vrn);

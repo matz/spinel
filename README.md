@@ -183,9 +183,11 @@ the interpreter). Measured 2026-12-02 on spinel 13ec4862e (16-core AMD
 Ryzen 7 8845HS laptop, performance power profile, gcc 16.2). Baseline is
 CRuby 4.0.9, run with `--disable-gems` and with `--yjit` for the JIT
 column. Each timing is the mean of five wall-clock runs under
-`perf stat -r 5`. A compiled binary starts in about 0.8 ms, so a sub-10 ms
-Spinel cell is mostly process startup and its ratio should be read as a
-lower bound on the machine, not as a measurement of the loop.
+`perf stat -r 5`. A compiled binary starts in about 0.8 ms (a `puts 1`
+program, measured the same way), which is part of every short Spinel cell
+and most of the ones near 1 ms (fib, fannkuch, the bigint rows,
+str_concat): read those ratios as a lower bound, not as a measurement of
+the loop.
 
 `json_parse` is a JSON parser written in Ruby (compiled code against
 compiled code); `JSON.parse (json library)` parses the same document

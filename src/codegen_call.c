@@ -26494,8 +26494,10 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   int attr_named = 0;
   for (int k = 0; name && argc == 0 && g_emitting_class_id >= 0 && !attr_named && k < c->nclasses; k++)
     attr_named = is_descendant(c, k, g_emitting_class_id) && comp_is_reader(&c->classes[k], name);
+  int user_def = an_user_defines_method(c, name) ||
+                 (recv >= 0 && ty_is_untyped(repr_of(c, recv).as_ty) && comp_name_answered(c, name, 1));
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && g_gate_raise && !nt_vcall(nt, id) &&
-      nt_ref(nt, id, "block") < 0 && (!an_user_defines_method(c, name) || (g_ie_class_id < 0 && cplan_bare_miss_arm(c, id) == BMISS_OWNER)) && !attr_named &&
+      nt_ref(nt, id, "block") < 0 && (!user_def || (g_ie_class_id < 0 && cplan_bare_miss_arm(c, id) == BMISS_OWNER)) && !attr_named &&
       !builtin_object_method_known(name) && !cplan_module_call_on_class(c, id) &&
       (call_rescued_as_missing(nt, id) || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce") ||
        (cplan_bare_miss_arm(c, id) == BMISS_OWNER && cplan_bare_raises(c, id)))) {

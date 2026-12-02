@@ -12057,7 +12057,7 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   comp_cmethod_candidates(c, name, &ncc);
   if (!ncc) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
-  if (recv < 0 || comp_ntype(c, recv) != TY_POLY) return 0;
+  if (recv < 0 || (comp_ntype(c, recv) != TY_POLY && repr_of(c, recv).as_ty != TY_POLY)) return 0;
   int n = 0;
   if (poly_recv_classes(c, id, &n)) return 0;
   int targets[CPT_MAX];
@@ -12093,14 +12093,17 @@ int cplan_cls_value_arm(Compiler *c, int id) {
     if (comp_sg_reader_const(c, recv) >= 0 || cplan_accessor_classes(c, id, acc, 4) > 0) return 0;
     /* (nor self, boxed where the top level's main and the class bodies
        share it: its own emitters answer each) */
-    if (nt_kind(nt, recv) == NK_SelfNode) return 0; }
+    const Scope *sc = comp_scope_of(c, id);
+    if (nt_kind(nt, recv) == NK_SelfNode && !(sc && cplan_root_scope(c, (int)(sc - c->scopes)))) return 0; }
   int ncc = 0;
   const PolyCand *cc = comp_cmethod_candidates(c, name, &ncc);
+  int oc = comp_core_class(c, CORE_OBJECT);
   for (int i = 0; i < ncc; i++) {
     int k = cc[i].cls, mi = cplan_cand_target(c, id, name, &cc[i], CT_CMETHOD);
-    if (mi < 0 || mi >= c->nscopes || is_builtin_reopen(c->classes[k].name)) continue;
+    if (mi < 0 || mi >= c->nscopes || (k != oc && is_builtin_reopen(c->classes[k].name))) continue;
     if (!poly_cls_value_reaches(c, id, k) || poly_cls_arm_left_out(c, id, k, mi) ||
         !cplan_target_binds(c, id, mi)) continue;
+    if (nt_str(nt, id, "vis_enforce") && !cplan_cmethod_visible(c, id, k, name)) continue;
     return 1;
   }
   return 0;

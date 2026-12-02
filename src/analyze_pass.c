@@ -14372,6 +14372,29 @@ static void fb_scalar_idx_build(Compiler *c, FbScalarIdx *idx) {
 int infer_param_types(Compiler *c) { return infer_param_types_ex(c, 0, NULL); }
 int infer_param_types_settle(Compiler *c) { return infer_param_types_ex(c, 1, NULL); }
 int infer_changed_param_types(Compiler *c, const NodeTypes *before) { return infer_param_types_ex(c, 1, before); }
+/* The positional parameters of the write of an object a program's $stdout or
+   $stderr store can hold (std_stream_value_classes; every class with one when
+   the stores cannot be bounded): a bare puts or print reaches it through the
+   stream (sp_poly_puts_to) with any kind of value, as print hands its
+   argument on as it is, so each takes a boxed value. */
+static int widen_stream_writer_params(Compiler *c) {
+  if (!std_stream_assigned(c, "$stdout") && !std_stream_assigned(c, "$stderr")) return 0;
+  char *set = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  int bounded = set && std_stream_value_classes(c, set), changed = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name) || (bounded && !set[k])) continue;
+    int mi = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, NULL);
+    if (mi < 0) continue;
+    Scope *m = &c->scopes[mi];
+    for (int i = 0; i < m->nparams; i++) {
+      if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i] || param_is_keyword(c, m, i)) continue;
+      LocalVar *p = scope_local(m, m->pnames[i]);
+      if (p && !p->rbs_seeded && lv_widen(p, TY_POLY)) changed = 1;
+    }
+  }
+  free(set);
+  return changed;
+}
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -14395,6 +14418,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     if (ep && !ep->rbs_seeded && lv_widen(ep, TY_POLY)) changed = 1;
   }
   changed |= bind_case_eqq_subjects(c, &changed, &any);
+  changed |= widen_stream_writer_params(c);
   changed |= struct_with_super_types_members(c);
   static struct {
     const NodeTable *nt;

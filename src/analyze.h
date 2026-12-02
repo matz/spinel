@@ -1853,7 +1853,7 @@ int std_stream_boxed(Compiler *c, const char *nm);   /* $stdout/$stderr may hold
 int gvar_has_write(Compiler *c, const char *name);   /* is global name (no `$`) assigned anywhere */
 int std_stream_assigned(Compiler *c, const char *nm);   /* ... or is assigned at all */
 int std_stream_value_classes(Compiler *c, char *set);   /* classes the streams' stores hold; 0: unbounded */
-int std_stream_foreign_writer(Compiler *c, const char *nm);   /* an object output cannot write to */
+int std_stream_foreign_writer(Compiler *c);   /* an object warn cannot write to */
 int std_stream_bare_call_own(Compiler *c, int id, const char *nm);   /* bare nm reaches the program's own */
 int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
 /* The operation (StrhOp, builtin_names.h) call node `call` is on a String

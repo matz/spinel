@@ -1368,7 +1368,7 @@ typedef struct {
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
-  int has_user_coerce, has_user_to_io, has_user_init_copy, has_user_succ;
+  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ;
   int has_dyn_syms, obj_range_used, iter_collect_emitted;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
@@ -1403,6 +1403,7 @@ static inline void cg_prog_flags_reset(void) {
 #define g_has_user_aset           (g_cgp.has_user_aset)
 #define g_has_user_coerce         (g_cgp.has_user_coerce)
 #define g_has_user_to_io          (g_cgp.has_user_to_io)
+#define g_has_user_write          (g_cgp.has_user_write)
 #define g_has_user_init_copy      (g_cgp.has_user_init_copy)
 #define g_has_user_succ           (g_cgp.has_user_succ)
 #define g_has_dyn_syms            (g_cgp.has_dyn_syms)

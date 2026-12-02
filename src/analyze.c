@@ -12940,9 +12940,9 @@ static int desugar_kernel_recv(Compiler *c) {
    (a plain read or literal is used twice, without the temporary). A name
    the program defines for itself (its own puts, on Kernel or Object, or on
    an instance_eval block's receiver) is left alone, as is
-   a print with no argument (it prints $_), a puts / print with a splat, and
-   a puts / print while $stdout can hold an object with a write but not that
-   method (std_stream_foreign_writer). The shapes left over (pp, putc,
+   a print with no argument (it prints $_) and a puts / print with a splat.
+   An object with a write but no puts stored into $stdout takes the lines
+   through that write (sp_poly_puts_to). The shapes left over (pp, putc,
    a splatted p) are refused by the emitter (refuse_unredirected_output). */
 static int sbo_gvar_read(Compiler *c, int at, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -13011,7 +13011,6 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     if (!is_puts && !is_print && !is_p && !is_printf) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if ((is_print || is_printf) && argc == 0) continue;
-    if ((is_puts || is_print) && std_stream_foreign_writer(c, nm)) continue;
     /* a splat or block argument to puts / print is left to the emitter */
     if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) continue;
     /* p hands back its argument (several: an Array of them); a splat is
@@ -13159,7 +13158,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
    emitter, which still refuses it here; so is one the program defines
    for itself. */
 static int desugar_std_stream_bare_warn(Compiler *c) {
-  if (!gvar_has_write(c, "stderr") || !std_stream_foreign_writer(c, NULL)) return 0;
+  if (!gvar_has_write(c, "stderr") || !std_stream_foreign_writer(c)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int verb_nil = gvar_has_write(c, "VERBOSE");
   int changed = 0;

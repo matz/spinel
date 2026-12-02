@@ -8066,25 +8066,20 @@ static void check_class_redeclarations(Compiler *c) {
 }
 
 /* Resolve each class's superclass index from its ClassNode. */
-/* Forwardable's def_delegator / def_delegators are lowered by the parser
-   into forwarding defs when their arguments are a literal symbol list
-   (sp_lower_delegators, spinel_parse.c). A call that is still here is one
-   that lowering does not take -- a splatted or computed name list, a string
-   receiver -- and the
-   bundled Forwardable module is empty, so it defined nothing and every
-   delegated call raised NoMethodError at run time (#4822). Refuse it where
-   it is written instead. */
+/* Forwardable's def_delegator / def_delegators are lowered during the load
+   phase into forwarding defs when their arguments are a literal symbol list
+   (desugar_forwardable_delegators, analyze_desugar.c). A call that is still
+   here is one that lowering does not take -- a splatted or computed name list,
+   a string receiver -- and the bundled Forwardable module is empty, so it
+   defined nothing and every delegated call raised NoMethodError at run time
+   (#4822). Refuse it where it is written instead. */
 static void check_unrewritten_delegators(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     /* the def_* spellings only: `delegate` is an ordinary name elsewhere */
-    if (!nm || (!sp_streq(nm, "def_delegator") && !sp_streq(nm, "def_delegators") &&
-                !sp_streq(nm, "def_instance_delegator") &&
-                !sp_streq(nm, "def_instance_delegators") &&
-                !sp_streq(nm, "def_single_delegator") &&
-                !sp_streq(nm, "def_single_delegators")))
+    if (!an_forwardable_delegator_kind(nm, NULL, NULL))
       continue;
     /* a program that defines the name itself is calling its own method */
     int user = 0;

@@ -1913,6 +1913,12 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
         !(pick_name && builtin_method_known(P[i].cls == CORE_INTEGER ? "Integer" : "Float", pick_name)) &&
         (idx < 0 || (pick_name && call_target(c, -1, idx, pick_name, CT_METHODS, NULL) < 0))) idx = nmi;
     if (idx >= 0) buf_printf(b, " : _t%d.tag == %s ? %d", tv, P[i].tag, idx);
+    /* a Bignum is an Integer too: the Numeric reopening's arm, which takes
+       self boxed, serves it as it serves a machine Integer (the Integer
+       reopening's arm takes the machine Integer alone; a Bignum has its
+       own arm ahead of the switch, emit_poly_bigint_prearm) */
+    if (idx >= 0 && idx == nmi && P[i].cls == CORE_INTEGER)
+      buf_printf(b, " : _t%d.tag == SP_TAG_BIGINT ? %d", tv, idx);
   }
   { int ti = comp_core_class(c, CORE_TRUECLASS), fi = comp_core_class(c, CORE_FALSECLASS);
     if (ti >= 0 || fi >= 0)
@@ -9055,6 +9061,47 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   return 1;
 }
 
+/* A Bignum reaching a dispatch of a method the program's Integer reopening
+   defines. The switch's Integer arm is the class's method over a machine
+   Integer, and a Bignum's tag keyed to no arm, so the builtin of the name
+   answered (`bit_length`) or NoMethodError was raised. The call carries a
+   call of its copy typed for a Bignum self (bx_big_call,
+   desugar_builtin_scalar_calls): emitted with the box's Bignum in the
+   receiver's place and the arguments' temps, it is the Bignum's arm. */
+static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
+                                   const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int bc = (int)nt_int(nt, id, "bx_big_call", -1);
+  if (bc < 0 || g_pd_skip == id) return 0;
+  int ban = 0; const int *bav = nt_call_args(nt, bc, &ban);
+  if (!bav || ban != argc + 1 || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
+  if (argc > 0 && (!atmp || !atmp_ty)) return 0;
+  /* (the arguments are read from the temps the dispatch evaluated them
+     into, as the String pre-arm reads them) */
+  for (int a = 0; a < argc; a++)
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) && repr_of(c, argv[a]).as_ty != atmp_ty[a] &&
+        !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
+      return 0;
+  TyKind bt = repr_of(c, bc).as_ty;
+  int slot_o = oint_kind(ret) && node_is_oint(c, id);
+  if (bt == TY_UNKNOWN || (ret != TY_POLY && (bt != ret || slot_o))) return 0;
+  int slot = g_n_argov;
+  view_bind(bav[0], "((sp_Bigint *)_t%d.v.p)", tv);
+  for (int a = 0; a < argc; a++)
+    if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+  size_t sv_pre = g_pre ? g_pre->len : 0;
+  Buf nb; memset(&nb, 0, sizeof nb);
+  emit_expr(c, bc, &nb);
+  view_unbind(slot);
+  char *arm_pre = poly_arm_take_pre(sv_pre);
+  Buf ib; memset(&ib, 0, sizeof ib);
+  if (ret == TY_POLY && bt != TY_POLY) emit_boxed_text(c, bt, nb.p ? nb.p : "0", &ib);
+  else buf_puts(&ib, nb.p ? nb.p : "0");
+  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s _t%d = %s; }\nelse ", tv, arm_pre ? arm_pre : "", tr, ib.p);
+  free(nb.p); free(ib.p); free(arm_pre);
+  return 1;
+}
+
 /* Last resort before the switch's raising default: ask the ordinary call
    emission what a builtin receiver would answer, and make that the default
    arm. The dispatch is only reached because a user class owns the name, so
@@ -11493,6 +11540,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       emit_poly_prearms0_blk(c, id, name, &ps, ret, tv, tr, blk_tmp0, b);
       /* a genuine String in a slot whose name a user class owns (#4816) */
       emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, ret, tv, tr, b);
+      /* a Bignum, where the program's Integer reopening has the method */
+      emit_poly_bigint_prearm(c, id, 0, NULL, NULL, NULL, ret, tv, tr, b);
       buf_puts(b, "switch (");
       emit_poly_plan_key(c, id, form, tv, name, b);
       buf_puts(b, ") {");
@@ -11961,6 +12010,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         if (!cplan_poly_has_family(&prearms, PB_STR_SETOP))
           emit_poly_str_prearm(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, tv, tr, b);
       }
+      /* a Bignum, where the program's Integer reopening has the method */
+      if (!has_splat_arg) emit_poly_bigint_prearm(c, id, argc, argv, atmp, atmp_ty, ret, tv, tr, b);
       buf_puts(b, "switch (");
       /* where this switch starts, so its end can tell whether any arm below
          wrote the `default:` label (see the builtin default at the close) */

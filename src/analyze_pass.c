@@ -26489,6 +26489,12 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
     int inner_self = it.self && !nt_is_block_kind(nt_kind(nt, it.id));
     int m = 0;
     { int _ch; for (NtChildIter _ci = nt_children(nt, it.id); nt_child_next(nt, &_ci, &_ch); ) CR_KID(_ch); }
+    /* a boxed receiver's call keeps its Bignum arm's call of the method's
+       copy beside it, out of the tree (bx_big_call): the arm calls it */
+    if (nt_kind(nt, it.id) == NK_CallNode) {
+      int bc = (int)nt_int(nt, it.id, "bx_big_call", -1);
+      if (bc >= 0) CR_KID(bc);
+    }
     while (m > 0) CR_PUSH(kids[--m], inner_self);
   }
 #undef CR_KID

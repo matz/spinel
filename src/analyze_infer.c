@@ -3304,6 +3304,20 @@ static int poly_cls_value_answers(Compiler *c, int id) {
 TyKind infer_call(Compiler *c, int id) {
   int n; comp_autoloads(c, id, &n);
   if (n) return TY_NIL;
+  /* a boxed receiver's call of a method the program's Integer reopening
+     defines answers what its Bignum arm answers too
+     (desugar_builtin_scalar_calls' bx_big_call) */
+  { static int big_skip = -1;
+    int bc = (int)nt_int(c->nt, id, "bx_big_call", -1);
+    if (bc >= 0 && big_skip != id && !an_builtin_only) {
+      int sv = big_skip;
+      big_skip = id;
+      TyKind t = infer_call(c, id);
+      big_skip = sv;
+      TyKind bt = infer_type(c, bc);
+      /* (boxed where they differ: the arms assign one slot) */
+      return t == TY_UNKNOWN || bt == TY_UNKNOWN || t == bt ? t : TY_POLY;
+    } }
   /* (a boxed receiver's reader that leaves its `&b` unused answers the blockless call, as it is emitted) */
   { int r = nt_ref(c->nt, id, "receiver");
     if (r >= 0 && nt_ref(c->nt, id, "block") >= 0 && comp_ntype(c, r) == TY_POLY && call_ignored_block_drops(c, id)) {

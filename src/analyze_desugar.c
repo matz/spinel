@@ -24351,6 +24351,68 @@ int revert_widened_builtin_scalar_calls(Compiler *c) {
   return changed;
 }
 
+/* Do the arguments av[0..an) of a call fit the parameters of copy, which
+   takes the receiver ahead of them? */
+static int bx_args_fit_copy(const NodeTable *nt, int copy, const int *av, int an) {
+  int cpn = nt_ref(nt, copy, "parameters");
+  int crn = 0; if (cpn >= 0) nt_arr(nt, cpn, "requireds", &crn);
+  int con = 0; if (cpn >= 0) nt_arr(nt, cpn, "optionals", &con);
+  int crest = cpn >= 0 && nt_ref(nt, cpn, "rest") >= 0;
+  /* a `*arr` argument left after expand_static_splat_args can
+     stand for any count of arguments */
+  int csplat = av && nt_argv_has_splat(nt, av, an);
+  /* keywords the copy takes are no positional argument */
+  int ckn = 0; if (cpn >= 0) nt_arr(nt, cpn, "keywords", &ckn);
+  int pos = an;
+  if ((ckn > 0 || (cpn >= 0 && nt_ref(nt, cpn, "keyword_rest") >= 0)) && av && nt_argv_kwh(nt, av, an) >= 0) pos--;
+  if ((!csplat && pos + 1 < crn) || (!crest && pos + 1 > crn + con)) return 0;
+  /* ...and a call that may miss a required keyword or pass an unknown
+     one keeps the ordinary path, which raises CRuby's ArgumentError */
+  if (ckn > 0 && !bx_call_keywords_fit(nt, cpn, av ? nt_argv_kwh(nt, av, an) : -1)) return 0;
+  return 1;
+}
+
+/* A boxed receiver of a method the program's own Integer reopening
+   defines may hold a Bignum at run time, which the dispatch's Integer arm
+   (the class's method over a machine Integer) cannot take. The call keeps
+   its dispatch, and gets beside it (bx_big_call) a call of its copy with a
+   Bignum in the receiver's place: analysis-only, it types the copy for a
+   Bignum self and the call's arguments, and the dispatch's Bignum arm
+   emits it over the box's Bignum (emit_poly_bigint_prearm). */
+static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (bx != SP_BX_INTEGER || rt != TY_POLY || (int)nt_int(nt, id, "bx_big_call", -1) >= 0) return 0;
+  int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
+  if (od < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  const char *gn = nt_str(nt, copy, "name");
+  if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) return 0;
+  /* (ahead of the def the builtin's method answers, as in CRuby) */
+  if (cplan_runs_before_def_node(c, id, od)) return 0;
+  int args = nt_ref(nt, id, "arguments");
+  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (!bx_args_fit_copy(nt, copy, av, an)) return 0;
+  int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
+  if (!na) return 0;
+  int base = nt->count;
+  /* the receiver's stand-in: a Bignum, which codegen binds to the box's */
+  int big = nt_new_node(nt, "IntegerNode");
+  int nargs = nt_new_node(nt, "ArgumentsNode");
+  int call = nt_new_node(nt, "CallNode");
+  if (big < 0 || nargs < 0 || call < 0) { free(na); return 0; }
+  nt_node_set_str(nt, big, "bigval", "18446744073709551616");
+  na[0] = big;
+  for (int j = 0; j < an; j++) na[j + 1] = av[j];
+  nt_node_set_arr(nt, nargs, "arguments", na, an + 1);
+  free(na);
+  nt_node_set_str(nt, call, "name", gn);
+  nt_node_set_ref(nt, call, "arguments", nargs);
+  nt_node_set_int(nt, call, "node_line", nt_int(nt, id, "node_line", 0));
+  nt_node_set_int(nt, call, "bx_big_arm", 1);
+  nt_node_set_int(nt, id, "bx_big_call", call);
+  comp_stamp_new_scope(c, base, c->nscope[id]);
+  return 1;
+}
+
 int desugar_builtin_scalar_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -24395,6 +24457,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
     const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, rt, name);
     if (cmp_cls) ok = 1;
+    if (!ok) changed |= bx_bignum_arm_call(c, id, bx, copy, rt);
     if (bx == SP_BX_COMPARABLE) {
       /* Integer/Bignum/Float only, narrower than builtins/comparable.rb's
          own surface suggests. Two SEPARATE pre-existing gaps rule the
@@ -24466,21 +24529,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
       if (od >= 0 && cplan_runs_before_def_node(c, id, od)) continue; }
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    { int cpn = nt_ref(nt, copy, "parameters");
-      int crn = 0; if (cpn >= 0) nt_arr(nt, cpn, "requireds", &crn);
-      int con = 0; if (cpn >= 0) nt_arr(nt, cpn, "optionals", &con);
-      int crest = cpn >= 0 && nt_ref(nt, cpn, "rest") >= 0;
-      /* a `*arr` argument left after expand_static_splat_args can
-         stand for any count of arguments */
-      int csplat = av && nt_argv_has_splat(nt, av, an);
-      /* keywords the copy takes are no positional argument */
-      int ckn = 0; if (cpn >= 0) nt_arr(nt, cpn, "keywords", &ckn);
-      int pos = an;
-      if ((ckn > 0 || (cpn >= 0 && nt_ref(nt, cpn, "keyword_rest") >= 0)) && av && nt_argv_kwh(nt, av, an) >= 0) pos--;
-      if ((!csplat && pos + 1 < crn) || (!crest && pos + 1 > crn + con)) continue;
-      /* ...and a call that may miss a required keyword or pass an unknown
-         one keeps the ordinary path, which raises CRuby's ArgumentError */
-      if (ckn > 0 && !bx_call_keywords_fit(nt, cpn, av ? nt_argv_kwh(nt, av, an) : -1)) continue; }
+    if (!bx_args_fit_copy(nt, copy, av, an)) continue;
     int encl = c->nscope[id];
     int base = nt->count;
     int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));

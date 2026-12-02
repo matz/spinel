@@ -490,6 +490,13 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       const char *anm = cplan_implied_target(c, id, av[0], acid, "to_ary", CIT_TABLE, NULL) >= 0 ? "to_ary" : "to_a";
       MethodLookup aml = { .def_class = -1 };
       int ami = cplan_implied_target(c, id, av[0], acid, anm, CIT_TABLE, &aml), adef = aml.def_class;
+      /* a method typed to answer no Array (a String, a poly value, nil among
+         its answers) is asked by the runtime, which raises CRuby's TypeError
+         for an answer that is no Array and tries to_a for nil */
+      if (!ty_is_array((TyKind)c->scopes[ami].ret)) {
+        buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")");
+        return 1;
+      }
       if (expr_is_held_ref(c, av[0])) {
         buf_printf(b, "%s((sp_%s *)(", mc_method(c, &c->scopes[ami]), c->classes[adef].c_name);
         emit_expr(c, av[0], b); buf_printf(b, ")%s)", kconv_blk_arg(c, ami));

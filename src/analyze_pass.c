@@ -17835,6 +17835,42 @@ int desugar_instance_eval_builtin(Compiler *c) {
 }
 
 
+/* A program `dig` a dig walk may reach part way (Hash#dig, Array#dig or
+   Struct#dig with two or more keys, or a splat of them): the walk hands it
+   the keys left through the dig bridge (sp_obj_dig_fn), boxed and of any
+   class, so its positional parameters take them boxed and its rest a
+   PolyArray, as CRuby's rb_obj_dig passes them. A def with keywords takes
+   none from the walk and keeps its own. */
+static int prog_has_dig_walk(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "dig") || nt_ref(nt, id, "receiver") < 0) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an >= 2 || nt_argv_has_splat(nt, av, an)) return 1;
+  }
+  return 0;
+}
+int widen_dig_walk_params(Compiler *c) {
+  int changed = 0, walk = -1;
+  for (int mi = 0; mi < c->nscopes; mi++) {
+    Scope *m = &c->scopes[mi];
+    if (!m->name || !sp_streq(m->name, "dig") || m->class_id < 0 || m->is_cmethod || m->nparams < 1 || m->def_node < 0) continue;
+    if (walk < 0) walk = prog_has_dig_walk(c);
+    if (!walk) return 0;
+    int pn = nt_ref(c->nt, m->def_node, "parameters"), nkw = 0;
+    if (pn < 0) continue;
+    nt_arr(c->nt, pn, "keywords", &nkw);
+    if (nkw > 0 || nt_ref(c->nt, pn, "keyword_rest") >= 0) continue;
+    for (int i = 0; i < m->nparams; i++) {
+      LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+      TyKind want = i == m->rest_idx ? TY_POLY_ARRAY : TY_POLY;
+      if (p && p->type != want) { lv_set_type(p, want); changed = 1; }
+    }
+  }
+  return changed;
+}
+
 /* A user `<=>` shared by multiple classes (a Comparable base with several
    subclasses) must take its operand boxed: the cmp-hook dispatch hands it
    any sibling in the hierarchy, and a monomorphic call site would otherwise

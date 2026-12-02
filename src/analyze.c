@@ -50568,6 +50568,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_int_enum_with_index", desugar_int_enum_with_index(c));      /* n.times.with_index -> n.times.each.with_index */
     ch |= AN_PASS("desugar_hash_iter_with_index", desugar_hash_iter_with_index(c));     /* h.select.with_index { } -> h.select { } with a counter */
     ch |= AN_PASS("widen_shared_cmp_params", widen_shared_cmp_params(c));          /* multi-class <=> takes its operand boxed */
+    ch |= AN_PASS("widen_dig_walk_params", widen_dig_walk_params(c));              /* a dig a walk may reach takes its keys boxed */
     ch |= AN_PASS("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c));  /* a default <=> calls == with its operand */
     ch |= AN_PASS("desugar_reduce_splat_args", desugar_reduce_splat_args(c));      /* inject(*a) -> by a.length */
     ch |= AN_PASS("desugar_splat_view_scalars", desugar_splat_view_scalars(c));   /* h.fetch(*k), k an Integer -> the arms read [k] */
@@ -50939,6 +50940,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
            freshly re-derived type, not the cleared UNKNOWN (#3227 P4) */
         { int _w = AN_PASS_T("promote_forwarded_rest_args", promote_forwarded_rest_args(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("widen_shared_cmp_params", widen_shared_cmp_params(c)); ch |= _w; ch_other |= _w; }
+        { int _w = AN_PASS_T("widen_dig_walk_params", widen_dig_walk_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("widen_block_key_cmp_params", widen_block_key_cmp_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("infer_cvar_types", infer_cvar_types(c, 0)); ch |= _w; ch_other |= _w; }

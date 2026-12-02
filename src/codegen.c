@@ -15176,8 +15176,12 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
 /* User-object #dig, installed as sp_obj_dig_fn: a dig walk (Hash#dig,
    Array#dig, Struct#dig) that lands on a program object hands it the keys
    left, as CRuby's rb_obj_dig calls its #dig. A case for each instantiated
-   class whose dig is a def of the program's that takes the keys as one rest
-   parameter (`def dig(*keys)`), its Array a PolyArray. */
+   class whose dig is a def of the program's with positional parameters
+   only (requireds, then optionals, then a rest), which the walk's keys bind
+   as a call of that many arguments binds them: they are boxed
+   (widen_dig_walk_params), the optionals the walk does not give take their
+   defaults, the rest the keys past them, and a count the method cannot
+   take is CRuby's ArgumentError. */
 static int obj_dig_method(Compiler *c, int cid, int *defc) {
   MethodLookup ml = { .def_class = -1 };
   mtab_enter(c);   /* (the dispatcher's arm for every class: it serves a value at run time, no call's question) */
@@ -15186,13 +15190,19 @@ static int obj_dig_method(Compiler *c, int cid, int *defc) {
   if (defc) *defc = ml.def_class;
   if (mi < 0 || ml.def_class < 0 || cplan_undefined(c, cid, 0, "dig") || !scope_has_callable_symbol(c, mi)) return -1;
   Scope *s = &c->scopes[mi];
-  if (s->is_cmethod || s->nparams != 1 || s->rest_idx != 0 || s->kwrest_idx >= 0 || s->npost_rest > 0 || s->def_node < 0) return -1;
+  if (s->is_cmethod || s->yields || s->nparams < 1 || s->kwrest_idx >= 0 || s->npost_rest > 0 || s->def_node < 0) return -1;
   int pn = nt_ref(c->nt, s->def_node, "parameters"), nkw = 0;
   if (pn < 0) return -1;
   nt_arr(c->nt, pn, "keywords", &nkw);
   if (nkw > 0 || nt_ref(c->nt, pn, "keyword_rest") >= 0) return -1;
-  LocalVar *lv = s->pnames[0] ? scope_local(s, s->pnames[0]) : NULL;
-  if (!lv || lv->type != TY_POLY_ARRAY) return -1;
+  int nfixed = s->rest_idx >= 0 ? s->rest_idx : s->nparams, opt = 0;
+  if (s->rest_idx >= 0 && s->rest_idx != s->nparams - 1) return -1;
+  for (int i = 0; i < s->nparams; i++) {
+    LocalVar *lv = s->pnames[i] ? scope_local(s, s->pnames[i]) : NULL;
+    if (!lv || lv->type != (i == s->rest_idx ? TY_POLY_ARRAY : TY_POLY)) return -1;
+    if (i < nfixed && s->pdefault && s->pdefault[i] >= 0) opt = 1;
+    else if (i < nfixed && opt) return -1;   /* (a required after an optional) */
+  }
   return mi;
 }
 static int obj_dig_any(Compiler *c) {
@@ -15202,6 +15212,14 @@ static int obj_dig_any(Compiler *c) {
     if (obj_dig_method(c, i, NULL) >= 0) return 1;
   }
   return 0;
+}
+/* (the method's answer of the call text cx, boxed) */
+static void emit_obj_dig_ret(Compiler *c, int mi, const char *cx, Buf *b) {
+  TyKind mret = (TyKind)c->scopes[mi].ret;
+  if (mret == TY_POLY) buf_puts(b, cx);
+  else if (method_ret_is_oint(&c->scopes[mi])) buf_printf(b, "%s(%s)", oint_box(mret), cx);
+  else { Buf bx = {0}; emit_boxed_text(c, mret, cx, &bx);
+         buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }
 }
 static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
   if (!obj_dig_any(c)) return;
@@ -15213,21 +15231,54 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
     int defc = -1, mi = obj_dig_method(c, i, &defc);
     if (mi < 0) continue;
-    const Scope *ts = &c->scopes[mi];
-    int takes_blk = ts->blk_param && ts->blk_param[0] && !ts->yields;
+    Scope *ts = &c->scopes[mi];
+    int rest = ts->rest_idx >= 0, nfixed = rest ? ts->rest_idx : ts->nparams, nreq = 0;
+    while (nreq < nfixed && !(ts->pdefault && ts->pdefault[nreq] >= 0)) nreq++;
     int vobj = comp_ty_value_obj(c, ty_object(defc));
-    Buf cx = {0};
-    buf_printf(&cx, vobj ? "%s(*(sp_%s *)v.v.p, _a%s)" : "%s((sp_%s *)v.v.p, _a%s)",
-               mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, takes_blk ? ", NULL" : "");
-    buf_printf(b, "    case %d: { sp_PolyArray *_a = sp_PolyArray_new(); SP_GC_ROOT(_a);"
-                  " for (sp_int _i = 0; _i < n; _i++) sp_PolyArray_push(_a, keys[_i]); *found = 1; return ", i);
-    TyKind mret = (TyKind)ts->ret;
-    if (mret == TY_POLY) buf_puts(b, cx.p);
-    else if (method_ret_is_oint(&c->scopes[mi])) buf_printf(b, "%s(%s)", oint_box(mret), cx.p);
-    else { Buf bx = {0}; emit_boxed_text(c, mret, cx.p, &bx);
-           buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }
-    buf_puts(b, "; }\n");
-    free(cx.p);
+    char self[160];
+    snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", vobj ? "*" : "", c->classes[defc].c_name);
+    buf_printf(b, "    case %d: {\n      *found = 1;\n", i);
+    buf_printf(b, "      if (n < %d", nreq);
+    if (!rest) buf_printf(b, " || n > %d", nfixed);
+    buf_printf(b, ") sp_raise_arity(n, %d, %d, NULL);\n", nreq, rest ? -1 : nfixed);
+    /* each count the fixed parameters take: the arm's binding of that many
+       arguments, a default for each one the walk does not give */
+    const char *kv[64];
+    char kbuf[64][24];
+    for (int k = 0; k < nfixed && k < 64; k++) { snprintf(kbuf[k], sizeof kbuf[k], "keys[%d]", k); kv[k] = kbuf[k]; }
+    for (int cnt = nreq; cnt <= nfixed && cnt <= 64; cnt++) {
+      Buf pre = {0}, args = {0};
+      char raise[640];
+      int builds = 0;
+      int bound = emit_arm_args_text(c, mi, self, kv, cnt, &pre, &args, &builds, raise, sizeof raise);
+      if (cnt < nfixed || rest) buf_printf(b, "      if (n == %d) ", cnt);
+      else buf_puts(b, "      ");
+      if (!bound) buf_printf(b, "{ %s return sp_box_nil(); }\n", raise);
+      else {
+        Buf cx = {0};
+        buf_printf(&cx, "%s(%s%s)", mc_method(c, ts), self, args.p ? args.p : "");
+        buf_printf(b, "{ %sreturn ", pre.p ? pre.p : "");
+        emit_obj_dig_ret(c, mi, cx.p, b);
+        buf_puts(b, "; }\n");
+        free(cx.p);
+      }
+      free(pre.p); free(args.p);
+    }
+    if (rest) {
+      /* more keys than the fixed parameters: the rest takes those past them */
+      int takes_blk = ts->blk_param && ts->blk_param[0] && !ts->yields;
+      Buf cx = {0};
+      buf_printf(&cx, "%s(%s", mc_method(c, ts), self);
+      for (int k = 0; k < nfixed; k++) buf_printf(&cx, ", keys[%d]", k);
+      buf_printf(&cx, ", _a%s)", takes_blk ? ", NULL" : "");
+      buf_printf(b, "      { sp_PolyArray *_a = sp_PolyArray_new(); SP_GC_ROOT(_a);"
+                    " for (sp_int _i = %d; _i < n; _i++) sp_PolyArray_push(_a, keys[_i]); return ", nfixed);
+      emit_obj_dig_ret(c, mi, cx.p, b);
+      buf_puts(b, "; }\n");
+      free(cx.p);
+    }
+    else buf_puts(b, "      return sp_box_nil();\n");
+    buf_puts(b, "    }\n");
   }
   buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
 }

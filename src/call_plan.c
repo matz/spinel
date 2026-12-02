@@ -691,8 +691,9 @@ static int cplan_top_def_live_hist(Compiler *c, const char *name, int *cell) {
   int nv = elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
   if (nv < 1 || vs[0].cell < 0) return 0;
   for (int i = 0; i < nv; i++) {
-    if (vs[i].v->kind == LR_UNDEF) return 0;
-    if (vs[i].v->kind == LR_DEF && elab_version_vis(c, &vs[i]) != SP_VIS_PRIVATE) return 0;
+    if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) return 0;
+    if ((vs[i].v->kind == LR_DEF || vs[i].v->kind == LR_ALIAS) &&
+        elab_version_vis(c, &vs[i]) != SP_VIS_PRIVATE) return 0;
   }
   if (cell) *cell = vs[0].cell;
   return 1;

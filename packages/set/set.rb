@@ -30,6 +30,7 @@ class Set
     native_func :enter_inspect, [:any], :int, "sp_poly_recur_enter_inspect"
     native_func :enter_eq, [:any, :any], :int, "sp_poly_recur_enter_eq"
     native_func :enter_flatten, [:any], :int, "sp_poly_recur_enter_flatten"
+    native_func :enter_hash, [:any], :int, "sp_poly_recur_enter_hash"
     native_func :leave, [:int], :nil, "sp_poly_recur_leave"
   end
 
@@ -504,8 +505,11 @@ class Set
   # Content-based, order-independent: equal sets hash equal (#3069).
   # XOR of the element hashes is commutative, so insertion order is moot.
   def hash
+    mark = RecursionGuard.enter_hash(self)
+    return 0x3f5b9d7e2c1a4d05 if mark < 0
     h = size
     @data.each { |x| h ^= x.hash }
+    RecursionGuard.leave(mark)
     h
   end
 

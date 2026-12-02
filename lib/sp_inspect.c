@@ -137,6 +137,13 @@ sp_int sp_poly_recur_enter_flatten(sp_RbVal set) {
   }
   return sp_poly_recur_push(SP_POLY_RECUR_SET_FLATTEN, set.v.p, NULL);
 }
+sp_int sp_poly_recur_enter_hash(sp_RbVal set) {
+  if (sp_poly_recur_seen(SP_POLY_RECUR_SET_HASH, set.v.p, NULL)) {
+    sp_poly_recur_hash_cycles++;
+    return -1;
+  }
+  return sp_poly_recur_push(SP_POLY_RECUR_SET_HASH, set.v.p, NULL);
+}
 /* The mark comes back from Ruby, where anyone can spell the module's name. One
    this path never handed out to a Set walk -- outside the frames, or naming a
    frame of the runtime's own -- is ignored rather than moving the depth under
@@ -146,7 +153,7 @@ void sp_poly_recur_leave(sp_int mark) {
   if (mark < 0 || mark >= sp_poly_recur_top) return;
   int kind = sp_poly_recur_stack[mark].kind;
   if (kind != SP_POLY_RECUR_SET_INSPECT && kind != SP_POLY_RECUR_SET_EQ &&
-      kind != SP_POLY_RECUR_SET_FLATTEN) return;
+      kind != SP_POLY_RECUR_SET_FLATTEN && kind != SP_POLY_RECUR_SET_HASH) return;
   sp_poly_recur_pop((int)mark);
 }
 

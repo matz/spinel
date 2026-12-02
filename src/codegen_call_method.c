@@ -2599,6 +2599,62 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   buf_puts(b, ")");
   if (pp) buf_printf(b, ", %s)", pp);
 }
+/* The thunk of a typed array's adapter (`<int or String array>.method(:op)`,
+   op [] / []= / push; ki 0 for an Integer element, 1 for a String one, oi
+   0 / 1 / 2 for the op), `_bmt_<kind>Array_<op>`: the call a poly slot
+   makes with a count or a kind the adapter's stamped ABI does not take
+   comes here with its arguments boxed. Each count Array's op takes answers
+   as it does (an index or a Range, a start and a length; an index or a
+   Range and a value, or a start, a length and a value; any number of
+   values to push), and any other count is its ArgumentError. A value goes
+   into the typed array through the store the adapter uses, so one the
+   array cannot hold is the same refusal. */
+static void emit_adapter_thunk(const char *bk, int ki, int oi) {
+  static const char *const ops[3] = { "get", "set", "push" };
+  const char *hs = typed_elem_store_sfx(array_kind_ty(bk));
+  const char *unbox = ki == 0 ? "sp_poly_elem_i" : hs[0] ? "sp_poly_elem_e" : "sp_poly_elem_s";
+  const char *boxarr = ki == 0 ? "sp_box_int_array" : "sp_box_str_array";
+  if (!g_needs_proc_poly_argslot) {
+    g_needs_proc_poly_argslot = 1;
+    buf_puts(&g_proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
+  }
+  buf_printf(&g_proc_protos, "static sp_int _bmt_%sArray_%s(void *cap, sp_int argc, sp_int *args);\n", bk, ops[oi]);
+  Buf *pb = &g_procs;
+  buf_printf(pb, "static sp_int _bmt_%sArray_%s(void *cap, sp_int argc, sp_int *args) {\n", bk, ops[oi]);
+  buf_puts(pb, "  sp_BoundMethod *_m = (sp_BoundMethod *)cap; (void)args;\n"
+               "  _sp_proc_kwpos = 0; _sp_proc_blk = NULL;\n");
+  buf_printf(pb, "  sp_%sArray *_a = (sp_%sArray *)_m->self;\n", bk, bk);
+  buf_puts(pb, "  sp_RbVal _r = sp_box_nil();\n");
+  if (oi == 0) {
+    buf_printf(pb, "  if (argc == 1) _r = sp_poly_index_poly(%s(_a), sp_proc_arg(0));\n", boxarr);
+    buf_printf(pb, "  else if (argc == 2) _r = sp_poly_slice(%s(_a), sp_poly_arg_int_chk(sp_proc_arg(0)),"
+                   " sp_poly_arg_int_chk(sp_proc_arg(1)));\n", boxarr);
+    buf_puts(pb, "  else sp_raise_arity(argc, 1, 2, NULL);\n");
+  }
+  else if (oi == 1) {
+    Buf en = {0}; emit_elem_entry(&en, 0, array_kind_ty(bk), bk, ki == 0 ? "oset" : "set", "");
+    buf_puts(pb, "  if (argc == 2) {\n"
+                 "    sp_RbVal _k = sp_proc_arg(0); _r = sp_proc_arg(1);\n"
+                 "    if (_k.tag == SP_TAG_OBJ && _k.v.p && sp_poly_is_range_kind(_k.cls_id))\n");
+    buf_printf(pb, "      (void)sp_poly_splice_range(%s(_a), sp_range_ix_poly(_k), _r);\n", boxarr);
+    buf_printf(pb, "    else %s(_a, sp_poly_arg_int_chk(_k), %s(_r));\n  }\n", en.p, unbox);
+    buf_printf(pb, "  else if (argc == 3) {\n"
+                   "    _r = sp_proc_arg(2);\n"
+                   "    (void)sp_poly_splice(%s(_a), sp_poly_arg_int_chk(sp_proc_arg(0)),"
+                   " sp_poly_arg_int_chk(sp_proc_arg(1)), _r);\n  }\n", boxarr);
+    buf_puts(pb, "  else sp_raise_arity(argc, 2, 3, NULL);\n");
+    free(en.p);
+  }
+  else {
+    Buf en = {0}; emit_elem_entry(&en, 0, array_kind_ty(bk), bk, ki == 0 ? "push_o" : "push", "");
+    buf_printf(pb, "  for (sp_int _i = 0; _i < argc; _i++) %s(_a, %s(sp_proc_arg(_i)));\n", en.p, unbox);
+    buf_printf(pb, "  _r = %s(_a);\n", boxarr);
+    free(en.p);
+  }
+  buf_puts(pb, "  for (sp_int _i = 0; _i < argc && _i < SP_PROC_ARG_SLOTS; _i++) _sp_proc_poly_args[_i] = sp_box_nil();\n"
+               "  _sp_proc_poly_ret = _r;\n"
+               "  return 0;\n}\n");
+}
 static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int capture, const char *captured_name) {
   /* Klass.instance_method(:sym) -> the unbound object (emit_unbound_capture) */
   if (sp_streq(name, "instance_method") && method_sym_arg(c, id) != NULL) {
@@ -2768,6 +2824,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     int bop_ret = 0;    /* SP_BM_RET_INT */
     int bop_is_adapter = 0;  /* target is a synthesized typed-array adapter */
     char bop_sig[8 * 64 + 1]; bop_sig[0] = 0;  /* typed-array adapter ABI signature */
+    int bop_thunk = 0;  /* the adapter's thunk (emit_adapter_thunk) is bound */
     /* A Method bound to a class/module (Klass.method(:cmeth)) has no instance
        self -- the class value is not a heap pointer, so pass NULL. */
     const char *self_kind = "SP_BM_SELF_NONE";
@@ -2987,14 +3044,21 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
             const char *boxarr = (ki == 0) ? "sp_box_int_array" : "sp_box_str_array";
             if (oi == 0) {
               buf_printf(&g_proc_protos, "static sp_RbVal _bam_%sArray_get(void *a, sp_RbVal i);\n", bk);
+              /* (a Range takes the span, as the thunk's one-argument form does) */
               buf_printf(&g_procs, "static sp_RbVal _bam_%sArray_get(void *a, sp_RbVal i) {\n"
-                                   "  return %s(%s((sp_%sArray *)a, sp_poly_arg_int_chk(i)));\n}\n", bk, boxret, getfn, bk);
+                                   "  if (i.tag == SP_TAG_OBJ && i.v.p && sp_poly_is_range_kind(i.cls_id))"
+                                   " return sp_poly_index_poly(%s((sp_%sArray *)a), i);\n"
+                                   "  return %s(%s((sp_%sArray *)a, sp_poly_arg_int_chk(i)));\n}\n",
+                         bk, boxarr, bk, boxret, getfn, bk);
             }
             else if (oi == 1) {
               buf_printf(&g_proc_protos, "static sp_RbVal _bam_%sArray_set(void *a, sp_RbVal i, sp_RbVal v);\n", bk);
               Buf en = {0}; emit_elem_entry(&en, 0, array_kind_ty(bk), bk, ki == 0 ? "oset" : "set", "");
               buf_printf(&g_procs, "static sp_RbVal _bam_%sArray_set(void *a, sp_RbVal i, sp_RbVal v) {\n"
-                                   "  %s((sp_%sArray *)a, sp_poly_arg_int_chk(i), %s(v));\n  return v;\n}\n", bk, en.p, bk, unbox);
+                                   "  if (i.tag == SP_TAG_OBJ && i.v.p && sp_poly_is_range_kind(i.cls_id))"
+                                   " (void)sp_poly_splice_range(%s((sp_%sArray *)a), sp_range_ix_poly(i), v);\n"
+                                   "  else %s((sp_%sArray *)a, sp_poly_arg_int_chk(i), %s(v));\n  return v;\n}\n",
+                         bk, boxarr, bk, en.p, bk, unbox);
               free(en.p);
             }
             else {
@@ -3032,6 +3096,19 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
                                  "  sp_%sArray_push((sp_%sArray *)a, %sv);\n  return (sp_int)(uintptr_t)a;\n}\n", bk, bk, bk, uncast);
           }
         }
+        /* The adapter's thunk: a call through a poly slot of another count
+           or kind than the stamped one (`[a.method(:push)][0].call(8, 9)`,
+           `[a.method(:[])][0].call(0, 2)` or `.call(1..2)`) takes the
+           boxed arguments and answers as Array's op does, a count the op
+           cannot take being its ArgumentError, where it declined with
+           NoMethodError. The element store keeps the adapter's refusal of
+           a value the typed array cannot hold. */
+        static char bmt_done[2][3];
+        if (!bmt_done[ki][oi]) {
+          bmt_done[ki][oi] = 1;
+          emit_adapter_thunk(bk, ki, oi);
+        }
+        bop_thunk = 1;
         buf_printf(b, "(sp_int)(uintptr_t)&_bam_%sArray_%s", bk, bop);
       }
       else {
@@ -3131,6 +3208,12 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     { char _rbb[16]; snprintf(_rbb, sizeof _rbb, "%d", recv_bound);
       int _tmin = 0, _tmax = 0;
       const char *_th = mi >= 0 && !mi_unemitted ? emit_method_thunk(c, mi, recv_bound, method_node_recv_class(c, id, c->scopes[mi].class_id), &_tmin, &_tmax) : NULL;
+      char _bth[48];
+      if (mi < 0 && bop && bop_thunk) {
+        /* (the thunk judges the count itself: any count reaches it) */
+        snprintf(_bth, sizeof _bth, "_bmt_%sArray_%s", bk, bop);
+        _th = _bth; _tmin = 0; _tmax = -1;
+      }
       emit_bm_abi_args(b, _rbb, mi_legacy, mi >= 0 ? mi_sig : bop_sig,
                        mi >= 0 ? mi_fixed : bop_argc, mi >= 0 ? mi_rest : bop_rest,
                        mi >= 0 ? (mi_legacy ? mi_ret : mi_pret) : bop_ret, mi_poly, mi_pfixed, _th, _tmin, _tmax); }

@@ -32952,18 +32952,18 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
      bound builtin's wrapper of a fixed count keeps the plain positional
      binding. An argument past the channel's slots is read from the call's
      wide store (sp_proc_arg), so any count binds. */
-  /* A boxed Method with String capture arms can also carry its original
-     wrapper for a different receiver. Give that wrapper the same boxed
-     call path as the captured String methods. */
-  int site = (int)nt_int(nt, tm->def_node, "bam_site", 0) - 1;
-  /* ... and a bound builtin's wrapper of a fixed count is the thunk's to
-     bind as well: its parameters are what the builtin takes, each converted
+  /* A bound builtin's wrapper of a fixed count is the thunk's to bind
+     as well (a boxed Method with String capture arms carrying its
+     original wrapper for a different receiver among them): its parameters are what the builtin takes, each converted
      from its box and checked, and its C return (an Integer that may be nil,
      a Float) may be one neither ABI stamp can carry. With no thunk,
      `[a.method(:[])][0].call(0)` on an Integer Array, whose read answers
-     nil past the end, declined with NoMethodError. */
-  int fixed_boxed_wrapper = boxed_src && bam_is_wrapper(c, tm->idx) && tm->rest_idx < 0 &&
-                            (!bam_poly_wrapper(c, tm->idx) || cplan_bam_string_guard(c, site, tm->idx) >= 0);
+     nil past the end, declined with NoMethodError. A boxed receiver's
+     wrapper (its receiver held in __bam_r[0]) is bound the same way: a
+     call of another count is the thunk's ArgumentError, where it declined
+     (`[1.method(:+)][0].call(2, 3)` under promote, where the Integer
+     receiver is boxed). */
+  int fixed_boxed_wrapper = boxed_src && bam_is_wrapper(c, tm->idx) && tm->rest_idx < 0;
   int bind = !tm->cs_synth && (!bam_is_wrapper(c, tm->idx) || tm->rest_idx >= 0 || fixed_boxed_wrapper);
   int nreq = 0, nfixed = 0;
   for (int k = shift; k < np && bind; k++) {

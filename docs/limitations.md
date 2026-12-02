@@ -547,8 +547,9 @@ signature cannot bind is CRuby's `ArgumentError`. What is left:
   `Integer` by default, so a method called ONLY through a Method object takes
   Integer arguments; give it one visible call with the intended kinds.
 - A bound builtin's `__bam_` wrapper takes the count its visible call sites
-  pass; a call through a poly slot with another count declines with
-  `NoMethodError` (`[method(:puts)][0].call(1, 2)`). The proc ABI packs at most 16
+  pass, or the builtin's own when none is visible; a call through a poly slot
+  with a count the wrapper does not take is `ArgumentError` naming that
+  count, where the builtin might take it. The proc ABI packs at most 16
   positional slots, so `Method#to_proc` of a target with more than 16
   positional parameters is not supported.
 - A typed-array adapter value the typed array cannot hold (`arr.method(:push)`
@@ -556,9 +557,8 @@ signature cannot bind is CRuby's `ArgumentError`. What is left:
   `TypeError` every typed-array store raises for such a value (see "A typed
   array holds one kind of element" below). CRuby's Array is heterogeneous and
   would accept it; the typed array is what cannot. Through a poly slot
-  (`[arr.method(:push)][0].call("z")`) the call is an ABI mismatch and
-  declines with `NoMethodError` before any value is examined. An
-  out-of-kind INDEX still raises CRuby's `TypeError`, and a zero-argument
+  (`[arr.method(:push)][0].call("z")`) the adapter's thunk raises the same
+  `TypeError`. An out-of-kind INDEX still raises CRuby's `TypeError`, and a zero-argument
   `arr.method(:[]).call()` raises `ArgumentError` rather than reading index 0.
   A zero-argument `arr.method(:[]).to_proc.call()` raises the same
   `ArgumentError` through the proc trampoline; the unmodeled two-argument
@@ -568,14 +568,16 @@ signature cannot bind is CRuby's `ArgumentError`. What is left:
   "z")` appends `3` and then refuses `"z"`, so a rescued
   `TypeError` leaves the array partially pushed (CRuby's untyped Array
   would have appended both).
-- Over-arity is not modeled: a bound array operator whose wrapper/adapter C
-  cast has a fixed operand count ignores operands past the ones it models.
-  `ia.method(:[]).call(0, 2, 3)` answers `ia[0]` where CRuby raises
-  `ArgumentError`, and `ia.method(:[]=).call(0, 9, 8)` sets index 0 where CRuby
-  performs the slice assignment. The in-range slice forms (two arguments to
-  `[]`, three to `[]=`) are accepted and ignored the same way. A multi-value
-  `push` through a poly slot (`[ia.method(:push)][0].call(8, 9)`) declines with
-  `NoMethodError` where the static route pushes both values.
+- Over-arity is not modeled on the static route: a bound array operator whose
+  wrapper/adapter C cast has a fixed operand count ignores operands past the
+  ones it models. `ia.method(:[]).call(0, 2, 3)` answers `ia[0]` where CRuby
+  raises `ArgumentError`, and `ia.method(:[]=).call(0, 9, 8)` sets index 0
+  where CRuby performs the slice assignment. The in-range slice forms (two
+  arguments to `[]`, three to `[]=`) are accepted and ignored the same way.
+  Through a poly slot the adapter's thunk takes each count Array's op takes
+  (`[ia.method(:push)][0].call(8, 9)` pushes both, `[ia.method(:[]=)][0]`
+  called with a start, a length and a value splices) and raises CRuby's
+  `ArgumentError` for any other.
 
 A parameter default that WRITES a local the method body READS -- the
 `def index_with(default = (no_default = true))` idiom, or

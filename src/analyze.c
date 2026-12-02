@@ -11109,6 +11109,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
        second. A Hash's takes its one key. */
     if (passed && binop && sp_streq(sym, "[]") && !poly_self && slice_recv)
       nfwd = BAM_VARIADIC;
+    /* ... and one no site above calls (stored in an Array, called boxed)
+       takes what Array's or String's [] takes, as the builtin's own count
+       does below: `[a.method(:[])][0].call(0, 2)` and `.call(1..2)` read
+       one Integer index and refused the rest */
+    else if (binop && sp_streq(sym, "[]") && !poly_self && slice_recv && !passed && sites == -1 &&
+             nt_int(nt, id, "dyn_of", -1) < 0)
+      nfwd = BAM_VARIADIC;
     /* A boxed receiver's Method that no site above calls (held in an
        ivar, or merged with another value as the arm a split on the
        program's `method` leaves it, #10719) is called through the thunk a

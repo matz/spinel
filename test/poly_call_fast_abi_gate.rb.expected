@@ -55,8 +55,8 @@ rest_opt_short: no raise
 iarr_push_str: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
 iarr_push_float: TypeError: cannot store Float into an Array[Integer]: a typed array holds one kind of element
 iarr_set_str: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-iarr_poly_push: NoMethodError
-iarr_poly_set: NoMethodError
+iarr_poly_push: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
+iarr_poly_set: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
 iarr_set_splat_after_idx: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
 7
 [7, 2]
@@ -73,8 +73,8 @@ rest_kwrest_toproc: no raise
 iarr_get_over: ArgumentError
 iarr_get_slice: [2, 3]
 iarr_set_over: 9 [9, 2, 3]
-iarr_poly_push_multi: NoMethodError
-[1, 2]
+iarr_poly_push_multi: no raise
+[1, 2, 8, 9]
 default_body_local_call: 6
 default_body_local_toproc: 6
 [100]

@@ -3900,7 +3900,7 @@ static void sg_retarget(Compiler *c, int wnode, const char *snm, int ci) {
     nt_node_reset_keep_loc(nt, wrecv, "ConstantReadNode");
   }
   nt_node_set_str(nt, wrecv, "name", snm);
-  nt_node_set_int(nt, wrecv, "made_class", ci + 1);
+  comp_node_set_class(c, wrecv, ci);
 }
 
 /* wnode -> synthesized subclass index map, so every singleton def/extend on
@@ -6470,7 +6470,7 @@ static void bare_native_func_calls(Compiler *c) {
     int cr = nt_new_node(nt, "ConstantReadNode");
     if (cr < 0) continue;
     nt_node_set_str(nt, cr, "name", mod);
-    nt_node_set_int(nt, cr, "made_class", sc->class_id + 1);
+    comp_node_set_class(c, cr, sc->class_id);
     comp_grow_node_arrays(c);
     c->nscope[cr] = c->nscope[id];
     nt_node_set_ref(nt, id, "receiver", cr);
@@ -15552,6 +15552,7 @@ static void bc_check(Bc *b, int id, int in_defined) {
   if (in_defined) {
     /* defined?(X) answers nil, as for a name defined nowhere */
     nt_set_str((NodeTable *)nt, id, "name", "SpinelNoSuchConstant__");
+    comp_node_set_class(b->c, id, CLASS_REF_NONE);
     return;
   }
   const char *top = b->cref[b->ncref - 1];
@@ -15645,7 +15646,10 @@ static void bc_check_scoped(Bc *b, int v) {
   }
   char *p = bc_resolve(b, par);
   if (p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, nm) == 0) {
-    if (!nt_autoload_named(nt, nm)) nt_set_str((NodeTable *)nt, v, "name", "SpinelNoSuchConstant__");
+    if (!nt_autoload_named(nt, nm)) {
+      nt_set_str((NodeTable *)nt, v, "name", "SpinelNoSuchConstant__");
+      comp_node_set_class(b->c, v, CLASS_REF_NONE);
+    }
     /* a registration of the leaf: refused where the leaf names a constant
        elsewhere, as bc_check refuses a bare read */
     else if (bc_has(&b->nested, nm) || bc_has(&b->defs, nm))

@@ -23,6 +23,16 @@ static const BuiltinClass *builtin_row(const char *n) {
   return r;
 }
 
+static int builtin_gated_core_slot(const char *n) {
+  if (!n) return -1;
+  int i = builtin_core_class_slot(n);
+  if (i < 0) return -1;
+  const BuiltinClass *r = builtin_class_at(i);
+  if (r && (r->flags & BC_SOCKET) && !sp_feature_required("socket")) return -1;
+  if (r && (r->flags & BC_OSTRUCT) && !sp_feature_required("ostruct")) return -1;
+  return i;
+}
+
 /* a Process::RLIMIT_* constant of some platform's CRuby; its value, or the
    NameError where this platform has none, comes from the run time */
 int process_rlimit_const(const char *n) {
@@ -654,30 +664,24 @@ static int const_path_member_elsewhere(Compiler *c, int id, int k) {
   if (!elab_path_names_none(c, id, &scope) || scope < 0) return 0;
   return !class_scope_reaches(c, scope, e, 0);
 }
-int const_node_class_index(Compiler *c, int id) {
-  /* a constant a pass made to name a builtin class (cvb_split's arms) */
-  if (id >= 0 && id < c->nt->count && nt_int(c->nt, id, "builtin_ref", 0)) return comp_builtin_class_named(c, nt_str(c->nt, id, "name"));
-  /* a constant a pass made to name a class it held (made_class: the index,
-     +1): the receiver of a call it gave a module's own receiverless one,
-     the `.new` receiver it pointed at a singleton subclass it made, a
-     method object's capture of a class method, the class a raise's
-     rewrite constructs */
-  { long long mc = id >= 0 && id < c->nt->count ? nt_int(c->nt, id, "made_class", 0) : 0;
-    if (mc > 0 && mc <= c->nclasses) return (int)mc - 1; }
+static int const_node_class_ref_compute(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind ik = nt_kind(nt, id);
   int core = -1;
   int r = const_node_record_class(c, id, &core);
   if (r >= 0) return r;
   /* a copy a pass made of a constant the walk saw (nt_clone_subtree): the
      record answers its source, the read the copy stands for */
   if (r == -2) {
-    int src = nt_clone_source(c->nt, id);
+    int src = nt_clone_source(nt, id);
     for (int d = 0; src >= 0 && d < 8; d++) {
       int core2 = -1, rs = const_node_record_class(c, src, &core2);
       if (rs >= 0) return rs;
+      if (rs == -1 && core2 >= 0) return comp_class_ref_from_core(c, core2);
       /* (a source the record does not take for a class leaves the copy to
          the name, as before: only a class it names stands for the copy) */
       if (rs != -2) break;
-      src = nt_clone_source(c->nt, src);
+      src = nt_clone_source(nt, src);
     }
   }
   /* a read of a name whose every write the read may see makes one class
@@ -687,17 +691,128 @@ int const_node_class_index(Compiler *c, int id) {
     if (one >= 0) return one;
   }
   int k = const_node_class_index_tree(c, id);
-  if (const_path_builtin_other(c, id, k)) return -1;
+  if (const_path_builtin_other(c, id, k)) k = -1;
   /* a path the leaf's name finds in another namespace (Outer::Inner read
      in Item, whose own module Outer holds no Inner): the record settles
      that the scope the path names lacks the member, and a scoped read
      does not look past that scope's ancestors */
-  if (k >= 0 && const_path_member_elsewhere(c, id, k)) return -1;
+  if (k >= 0 && const_path_member_elsewhere(c, id, k)) k = -1;
   /* the record resolves the name to the builtin (Object holds no constant of
      the program's by it): only a top-level class of that name can be the
      program's reopening of it, not a nested one that shares its leaf
      (Foo::Process is not Process; Object's body is the top level's) */
-  return core != -1 && k >= 0 && comp_class_in_namespace(c, k) ? -1 : k;
+  if (core != -1 && k >= 0 && comp_class_in_namespace(c, k)) k = -1;
+  if (k >= 0) return k;
+  if (core >= 0) return comp_class_ref_from_core(c, core);
+  /* Unreopened builtin constant when the load record did not see this node
+     (e.g. a synthesized or early-phase node). */
+  if (r == -2 && nt_is_const_ref_kind(ik)) {
+    const char *key = const_key_at(c, id);
+    if (!key || !comp_const(c, key)) {
+      int bc = -1;
+      if (ik == NK_ConstantReadNode) {
+        const char *nm = nt_str(nt, id, "name");
+        if (nm) bc = builtin_gated_core_slot(nm);
+      } else {
+        int par = nt_ref(nt, id, "parent");
+        if (par < 0) {
+          const char *nm = nt_str(nt, id, "name");
+          if (nm) bc = builtin_gated_core_slot(nm);
+        } else if (nt_is_const_ref_kind(nt_kind(nt, par))) {
+          int pref = const_node_class_ref(c, par);
+          const char *pkey = const_key_at(c, par);
+          int par_shadowed = (pref == CLASS_REF_NONE && pkey && comp_const(c, pkey)) ||
+                             (pref >= 0 && c->classes[pref].core_slot < 0 &&
+                              (comp_class_in_namespace(c, pref) || !is_builtin_reopen(c->classes[pref].name)));
+          if (!par_shadowed) {
+            char path[256] = "";
+            const char *nm = nt_str(nt, id, "name");
+            int pcore = comp_class_ref_core(c, pref);
+            const char *pnm = pcore >= 0 ? core_class_name(pcore) : NULL;
+            if (pnm && nm) snprintf(path, sizeof path, "%s::%s", pnm, nm);
+            else const_path_written(nt, id, path, sizeof path);
+            if (path[0]) bc = builtin_gated_core_slot(path);
+          }
+        }
+      }
+      if (bc >= 0) return comp_class_ref_from_core(c, bc);
+    }
+  }
+  return CLASS_REF_NONE;
+}
+
+int const_node_class_ref(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count) return CLASS_REF_NONE;
+  NodeKind ik = nt_kind(nt, id);
+  if (!nt_is_const_ref_kind(ik) && ik != NK_ConstantWriteNode && ik != NK_ConstantPathWriteNode)
+    return CLASS_REF_NONE;
+  if (c->node_class_ready) {
+    unsigned sh = comp_class_shape_gen();
+    if (c->node_class_edits != nt->edits || c->node_class_ncls != c->nclasses ||
+        c->node_class_nconsts != c->nconsts || c->node_class_shape != sh ||
+        c->node_class_mixin != (unsigned)c->mixin_gen) {
+      c->node_class_edits = nt->edits;
+      c->node_class_ncls = c->nclasses;
+      c->node_class_nconsts = c->nconsts;
+      c->node_class_shape = sh;
+      c->node_class_mixin = (unsigned)c->mixin_gen;
+      comp_node_class_invalidate(c);
+    }
+  }
+  if (id < c->node_cap) {
+    uint32_t ep = c->node_class_epoch[id];
+    if (ep == UINT32_MAX || (c->node_class_ready && ep == c->node_class_gen)) {
+      int r = c->node_class[id];
+      return CLASS_REF_IS_CORE(r) ? comp_class_ref_from_core(c, CLASS_REF_TO_CORE(r)) : r;
+    }
+  }
+  /* Inherit explicit class stamps (formerly made_class / builtin_ref) across
+     nt_clone_subtree without needing every clone site to copy node_class[]. */
+  int src = nt_clone_source(nt, id);
+  for (int d = 0; src >= 0 && d < 8; d++) {
+    if (src < c->node_cap && c->node_class_epoch[src] == UINT32_MAX) {
+      int r = c->node_class[src];
+      comp_node_set_class(c, id, r);
+      return CLASS_REF_IS_CORE(r) ? comp_class_ref_from_core(c, CLASS_REF_TO_CORE(r)) : r;
+    }
+    src = nt_clone_source(nt, src);
+  }
+  /* Guard against re-entrant resolution of the same constant node (e.g. a
+     self-referencing local/constant alias cycle `k = K; K = k` or an unplaced
+     mixin whose lookup re-enters its own class). */
+  for (int pi = 0; pi < c->node_class_n_prog; pi++)
+    if (c->node_class_in_prog[pi] == id) return CLASS_REF_NONE;
+  if (c->node_class_n_prog >= 64) return CLASS_REF_NONE;
+  c->node_class_in_prog[c->node_class_n_prog++] = id;
+  int res = const_node_class_ref_compute(c, id);
+  c->node_class_n_prog--;
+  if (c->node_class_ready) {
+    if (id >= c->node_cap) comp_grow_node_arrays(c);
+    c->node_class[id] = res;
+    c->node_class_epoch[id] = c->node_class_gen;
+  }
+  return res;
+}
+
+int const_node_class_index(Compiler *c, int id) {
+  int r = const_node_class_ref(c, id);
+  return r >= 0 ? r : -1;
+}
+
+int const_node_core_class(Compiler *c, int id) {
+  return comp_class_ref_core(c, const_node_class_ref(c, id));
+}
+
+void comp_build_node_class_map(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  comp_grow_node_arrays(c);
+  c->node_class_ready = 1;
+  comp_node_class_invalidate(c);
+  const NodeKind CK[2] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int ki = 0; ki < 2; ki++)
+    NT_FOREACH_KIND(nt, CK[ki], id)
+      (void)const_node_class_ref(c, id);
 }
 /* The class a constant node names where a raise or a rescue arm matches
    by the class (`raise K`, `rescue K => e`): the one it names, a class
@@ -755,6 +870,7 @@ static int const_node_class_index_tree(Compiler *c, int id) {
     long long qcls = nt_int(nt, id, "qc_cls", 0);
     if (qcls > 0 && qcls <= c->nclasses) k = (int)qcls - 1;
   }
+  int skip_written_path = 0;
   if (k < 0 && nt_kind(nt, id) == NK_ConstantPathNode) {
     int par = nt_ref(nt, id, "parent");
     if (par >= 0 && !nt_is_const_ref_kind(nt_kind(nt, par))) {
@@ -762,36 +878,44 @@ static int const_node_class_index_tree(Compiler *c, int id) {
         for (int j = 0; j < c->nclasses; j++)
           if (c->classes[j].name && sp_streq(c->classes[j].name, key)) { k = j; break; }
       }
-    } else {
-      char path[512] = "";
-      const_path_written(nt, id, path, sizeof path);
-      if (path[0]) k = comp_class_at_ruby_path(c, path);
-      /* Resolve through a parent alias/path (`FoldOuter::METHOD_PARENT::Child`
-         where METHOD_PARENT = FoldTarget): find a member class of `par`'s
-         resolved class or its ancestors. */
-      if (k < 0 && par >= 0) {
-        int pci = const_node_class_index(c, par);
-        const char *lf = nt_str(nt, id, "name");
-        if (pci >= 0 && lf) {
-          for (int a = pci, d = 0; k < 0 && a >= 0 && a < c->nclasses && d <= c->nclasses; a = c->classes[a].parent, d++) {
-            const char *prn = class_ruby_name(c, a);
-            if (prn) {
+    } else if (par >= 0) {
+      /* Resolve through `par`'s resolved class (handling nested namespaces like
+         `App::Host` shadowing top-level `::Host` as well as parent aliases like
+         `FoldOuter::METHOD_PARENT::Child`) before falling back to written path. */
+      int pci = const_node_class_index(c, par);
+      const char *lf = nt_str(nt, id, "name");
+      if (pci >= 0 && lf) {
+        if (comp_class_in_namespace(c, pci) && nt_kind(nt, par) == NK_ConstantReadNode)
+          skip_written_path = 1;
+        for (int a = pci, d = 0; k < 0 && a >= 0 && a < c->nclasses && d <= c->nclasses; a = c->classes[a].parent, d++) {
+          const char *prn = class_ruby_name(c, a);
+          if (prn) {
+            char cand[512];
+            if (snprintf(cand, sizeof cand, "%s::%s", prn, lf) < (int)sizeof cand)
+              k = comp_class_at_ruby_path(c, cand);
+          }
+          if (k < 0 && a == comp_core_class(c, CORE_OBJECT))
+            k = comp_class_at_ruby_path(c, lf);
+          for (int m = c->classes[a].nincluded_mods - 1; k < 0 && m >= 0; m--) {
+            int mi = c->classes[a].included_mods[m];
+            const char *mrn = mi >= 0 && mi < c->nclasses ? class_ruby_name(c, mi) : NULL;
+            if (mrn) {
               char cand[512];
-              if (snprintf(cand, sizeof cand, "%s::%s", prn, lf) < (int)sizeof cand)
+              if (snprintf(cand, sizeof cand, "%s::%s", mrn, lf) < (int)sizeof cand)
                 k = comp_class_at_ruby_path(c, cand);
-            }
-            for (int m = c->classes[a].nincluded_mods - 1; k < 0 && m >= 0; m--) {
-              int mi = c->classes[a].included_mods[m];
-              const char *mrn = mi >= 0 && mi < c->nclasses ? class_ruby_name(c, mi) : NULL;
-              if (mrn) {
-                char cand[512];
-                if (snprintf(cand, sizeof cand, "%s::%s", mrn, lf) < (int)sizeof cand)
-                  k = comp_class_at_ruby_path(c, cand);
-              }
             }
           }
         }
       }
+      if (k < 0 && !skip_written_path) {
+        char path[512] = "";
+        const_path_written(nt, id, path, sizeof path);
+        if (path[0]) k = comp_class_at_ruby_path(c, path);
+      }
+    } else {
+      char path[512] = "";
+      const_path_written(nt, id, path, sizeof path);
+      if (path[0]) k = comp_class_at_ruby_path(c, path);
     }
   }
   if (k < 0 && key) k = comp_class_at_ruby_path(c, key);

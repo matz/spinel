@@ -2994,9 +2994,77 @@ int builtin_core_is_a(int k, int anc) {
   const char *kn = core_class_name(k), *an = core_class_name(anc);
   const BuiltinMethodTable *t = kn ? bmt_find(kn) : NULL;
   if (!t || !an) return 1;
+  const BuiltinMethodTable *at = bmt_find(an);
+  const char *ac = (at && at->nanc > 0 && at->ancestors[0]) ? at->ancestors[0] : an;
   for (int i = 0; i < t->nanc; i++)
-    if (!strcmp(t->ancestors[i], an)) return 1;
+    if (!strcmp(t->ancestors[i], an) || !strcmp(t->ancestors[i], ac)) return 1;
   return 0;
+}
+
+int builtin_core_is_module(int core) {
+  if (core == CORE_CLASS_REOPEN) return 1;
+  const BuiltinClass *r = builtin_class_at(core);
+  return r ? (r->flags & BC_MODULE) != 0 : 0;
+}
+
+static short core_parent_cache[CORE_N];
+static short core_enclosing_cache[CORE_N];
+static int core_hier_ready;
+
+static void builtin_core_hier_init(void) {
+  if (core_hier_ready) return;
+  for (int k = 0; k < CORE_N; k++) {
+    core_parent_cache[k] = -1;
+    core_enclosing_cache[k] = -1;
+    const char *kn = core_class_name(k);
+    if (!kn) continue;
+    /* Enclosing namespace from qualified builtin name (e.g. Enumerator::Lazy -> Enumerator). */
+    const char *sep = NULL;
+    for (const char *p = strstr(kn, "::"); p; p = strstr(p + 2, "::")) sep = p;
+    if (sep && (size_t)(sep - kn) < 128) {
+      char pref[128];
+      size_t pl = (size_t)(sep - kn);
+      memcpy(pref, kn, pl);
+      pref[pl] = 0;
+      int enc = builtin_core_class_slot(pref);
+      if (enc >= 0) core_enclosing_cache[k] = (short)enc;
+    }
+    if (k == CORE_BASIC_OBJECT || builtin_core_is_module(k)) continue;
+    const BuiltinMethodTable *t = bmt_find(kn);
+    int saw_direct_class = 0;
+    if (t) {
+      for (int i = 1; i < t->nanc; i++) {
+        const char *anm = t->ancestors[i];
+        int anc = builtin_core_class_slot(anm);
+        if (anc == k) continue;
+        if (anc >= 0 && builtin_core_is_module(anc)) continue;
+        if (anc < 0 && is_builtin_module_name(anm)) continue;
+        /* First non-module ancestor is the direct superclass; do not skip past
+           an unslotted direct class (e.g. Errno::EAGAIN) to a grandparent. */
+        saw_direct_class = 1;
+        if (anc >= 0) core_parent_cache[k] = (short)anc;
+        break;
+      }
+    }
+    if (core_parent_cache[k] < 0 && !saw_direct_class) {
+      const BuiltinClass *r = builtin_class_at(k);
+      if (r && (r->flags & BC_EXCEPTION)) core_parent_cache[k] = (short)(k == CORE_EXCEPTION ? CORE_OBJECT : CORE_STANDARDERROR);
+      else core_parent_cache[k] = (short)(k == CORE_OBJECT ? CORE_BASIC_OBJECT : CORE_OBJECT);
+    }
+  }
+  core_hier_ready = 1;
+}
+
+int builtin_core_parent(int core) {
+  if (core < 0 || core >= CORE_N) return -1;
+  builtin_core_hier_init();
+  return core_parent_cache[core];
+}
+
+int builtin_core_enclosing(int core) {
+  if (core < 0 || core >= CORE_N) return -1;
+  builtin_core_hier_init();
+  return core_enclosing_cache[core];
 }
 
 /* The builtins whose keyword hash is one more positional, from CRuby's own

@@ -172,7 +172,14 @@ static void comp_resize_node_arrays(Compiler *c, int n) {
 #undef GROW_ZERO
   c->norigin = sp_xrealloc(c->norigin, sizeof(int) * (size_t)n);
   c->node_cbody = sp_xrealloc(c->node_cbody, sizeof(int) * (size_t)n);
-  for (int i = old; i < n; i++) { c->norigin[i] = -1; c->node_cbody[i] = -1; }
+  c->node_class = sp_xrealloc(c->node_class, sizeof(int) * (size_t)n);
+  c->node_class_epoch = sp_xrealloc(c->node_class_epoch, sizeof(uint32_t) * (size_t)n);
+  for (int i = old; i < n; i++) {
+    c->norigin[i] = -1;
+    c->node_cbody[i] = -1;
+    c->node_class[i] = CLASS_REF_NONE;
+    c->node_class_epoch[i] = 0;
+  }
   c->node_cap = n;
 }
 
@@ -182,6 +189,8 @@ static void comp_free_node_arrays(Compiler *c) {
 #undef FREE_ARR
   free(c->norigin);
   free(c->node_cbody);
+  free(c->node_class);
+  free(c->node_class_epoch);
 }
 
 Compiler *comp_new(const NodeTable *nt) {
@@ -190,6 +199,7 @@ Compiler *comp_new(const NodeTable *nt) {
   c->nt = nt;
   if (g_method_table_check) c->mtab = mtab_new();
   c->toplevel_class = -1;
+  c->node_class_gen = 1;
   c->an.nn_builtin_call = -1;
   c->an.yvt_mi_init = -1;
   c->an.yvt_mi_init_mi = -1;
@@ -1184,7 +1194,12 @@ LocalVar *comp_const(Compiler *c, const char *name) {
   int i = const_index_raw(c, name);
   return i >= 0 ? &c->consts[i] : NULL;
 }
-LocalVar *comp_const_intern(Compiler *c, const char *name) { return lv_intern(&c->consts, &c->nconsts, &c->cconsts, name); }
+LocalVar *comp_const_intern(Compiler *c, const char *name) {
+  int prev = c->nconsts;
+  LocalVar *lv = lv_intern(&c->consts, &c->nconsts, &c->cconsts, name);
+  if (c->nconsts != prev) comp_node_class_invalidate(c);
+  return lv;
+}
 
 /* Intern a symbol name of a known BYTE length. A symbol's name may hold a NUL
    -- `:"a\0b"` -- and the node table carries it, so the compiler has to as
@@ -1538,6 +1553,97 @@ static void class_hash_add(Compiler *c, int i) {
    leaf names when it was registered, but a nested `Foo::Process` is not
    Process: both are cleared and the slot is left to the top-level class
    (made later or never: Process, GC and Random have none of the program's). */
+void comp_node_class_invalidate(Compiler *c) {
+  if (!c) return;
+  if (++c->node_class_gen >= UINT32_MAX - 1u) {
+    for (int i = 0; i < c->node_cap; i++)
+      if (c->node_class_epoch[i] != UINT32_MAX) c->node_class_epoch[i] = 0;
+    c->node_class_gen = 1;
+  }
+}
+
+void comp_node_set_class(Compiler *c, int id, int ref) {
+  if (!c || id < 0) return;
+  if (id >= c->node_cap) comp_resize_node_arrays(c, c->nt && c->nt->count > id ? c->nt->count : id + 1);
+  int changed = c->node_class_epoch[id] != UINT32_MAX || c->node_class[id] != ref;
+  c->node_class[id] = ref;
+  c->node_class_epoch[id] = UINT32_MAX;
+  if (changed && c->node_class_ready) comp_node_class_invalidate(c);
+}
+
+int comp_class_ref_from_core(const Compiler *c, int core) {
+  if (core < 0 || core >= CORE_N) return CLASS_REF_NONE;
+  int ci = c->core_cls[core];
+  return ci >= 0 ? ci : CLASS_REF_CORE(core);
+}
+
+int comp_class_ref_core(const Compiler *c, int ref) {
+  if (CLASS_REF_IS_CORE(ref)) {
+    int core = CLASS_REF_TO_CORE(ref);
+    return core >= 0 && core < CORE_N ? core : -1;
+  }
+  if (ref >= 0 && ref < c->nclasses) return c->classes[ref].core_slot;
+  return -1;
+}
+
+const char *comp_class_ref_name(const Compiler *c, int ref) {
+  if (ref >= 0 && ref < c->nclasses) return c->classes[ref].name;
+  if (CLASS_REF_IS_CORE(ref)) return core_class_name(CLASS_REF_TO_CORE(ref));
+  return NULL;
+}
+
+int comp_class_ref_is_module(Compiler *c, int ref) {
+  if (ref >= 0 && ref < c->nclasses) return comp_class_is_module(c, &c->classes[ref]);
+  if (CLASS_REF_IS_CORE(ref)) return builtin_core_is_module(CLASS_REF_TO_CORE(ref));
+  return 0;
+}
+
+int comp_class_ref_enclosing(const Compiler *c, int ref) {
+  if (ref >= 0 && ref < c->nclasses) {
+    int e = c->classes[ref].enclosing_class;
+    if (e >= 0) return e;
+    int core = c->classes[ref].core_slot;
+    return core >= 0 ? comp_class_ref_from_core(c, builtin_core_enclosing(core)) : CLASS_REF_NONE;
+  }
+  if (CLASS_REF_IS_CORE(ref)) {
+    int enc = builtin_core_enclosing(CLASS_REF_TO_CORE(ref));
+    return enc >= 0 ? comp_class_ref_from_core(c, enc) : CLASS_REF_NONE;
+  }
+  return CLASS_REF_NONE;
+}
+
+int comp_class_ref_parent(Compiler *c, int ref) {
+  if (ref >= 0 && ref < c->nclasses) {
+    if (c->classes[ref].parent >= 0) return c->classes[ref].parent;
+    if (c->classes[ref].core_slot >= 0) {
+      int pc = builtin_core_parent(c->classes[ref].core_slot);
+      return pc >= 0 ? comp_class_ref_from_core(c, pc) : CLASS_REF_NONE;
+    }
+    if (comp_class_is_module(c, &c->classes[ref])) return CLASS_REF_NONE;
+    return comp_class_ref_from_core(c, CORE_OBJECT);
+  }
+  if (CLASS_REF_IS_CORE(ref)) {
+    int pc = builtin_core_parent(CLASS_REF_TO_CORE(ref));
+    return pc >= 0 ? comp_class_ref_from_core(c, pc) : CLASS_REF_NONE;
+  }
+  return CLASS_REF_NONE;
+}
+
+int comp_class_ref_is_a(Compiler *c, int sub, int anc) {
+  if (sub == CLASS_REF_NONE || anc == CLASS_REF_NONE) return 0;
+  if (sub == anc) return 1;
+  int sc = comp_class_ref_core(c, sub), ac = comp_class_ref_core(c, anc);
+  if (sc >= 0 && ac >= 0) return builtin_core_is_a(sc, ac);
+  if (sub >= 0 && anc >= 0 && is_descendant(c, sub, anc)) return 1;
+  if (sub >= 0 && ac >= 0 && !comp_class_is_module(c, &c->classes[sub])) {
+    int top = sub;
+    for (int d = 0; d <= c->nclasses && c->classes[top].parent >= 0; d++) top = c->classes[top].parent;
+    int tc = c->classes[top].core_slot >= 0 ? c->classes[top].core_slot : CORE_OBJECT;
+    return builtin_core_is_a(tc, ac);
+  }
+  return 0;
+}
+
 void comp_class_nested(Compiler *c, int k, int encl) {
   c->classes[k].enclosing_class = encl;
   comp_class_path_moved_at(k);
@@ -1549,6 +1655,7 @@ void comp_class_nested(Compiler *c, int k, int encl) {
       c->classes[k].core_slot = -1;
     }
   }
+  comp_node_class_invalidate(c);
 }
 
 /* See compiler.h. Object's body is the top level's: CRuby's Object holds
@@ -1584,6 +1691,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
   if (nt_int(c->nt, def_node, "class_new_anonymous", 0) || class_def_builder(c->nt, def_node) >= 0) c->has_anonymous_classes = 1;
   ci->parent = -1;
   ci->enclosing_class = -1;
+  comp_node_class_invalidate(c);
   return ci;
 }
 
@@ -1591,6 +1699,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
 void comp_class_relink(Compiler *c) {
   for (int b = 0; b < c->class_buckets; b++) c->class_head[b] = -1;
   for (int k = 0; k < c->nclasses; k++) class_hash_link(c, k);
+  comp_node_class_invalidate(c);
 }
 /* Class i takes the name `name` in place of the one comp_class_new gave it,
    and the C name made of it. A lookup by name finds it under the new
@@ -1608,6 +1717,7 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   ci->core_slot = nested_leaf ? -1 : (short)builtin_core_class_slot(name);
   comp_class_path_moved_at(i);
   comp_touch_class(i);
+  comp_node_class_invalidate(c);
 }
 
 /* The compiler's top-level pseudo-class is made only when first needed. */

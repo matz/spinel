@@ -12571,7 +12571,8 @@ const char *class_ruby_name(Compiler *c, int ci) {
   }
   c->classes[ci].ruby_name_cache = sp_xstrdup(buf);
   c->classes[ci].ruby_name_derived = 1;
-  if (depth > 1 && c->classes[chain[depth - 1]].ruby_name_cache) comp_class_path_moved();
+  if (depth > 1 && (c->classes[chain[depth - 1]].ruby_name_cache || strstr(buf, "__")))
+    comp_class_path_moved_at(ci);
   return c->classes[ci].ruby_name_cache;
 }
 
@@ -21711,7 +21712,9 @@ int class_builtin_superclass(Compiler *c, int i) {
     /* a constant that holds a builtin (`Impl = ::Hash`), written once (const_single_write) */
     int sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, sc_node, "parent") < 0);   /* (`Impl` or `::Impl`) */
     int sc_cur = sc_node;
-    for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && const_node_class_index(c, sc_cur) < 0 && d < 8; d++) {
+    for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && d < 8; d++) {
+      int sci = const_node_class_index(c, sc_cur);
+      if (sci >= 0 && !class_is_builtin_reopen(c, sci)) break;
       int w = const_single_write(c, sc_nm), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
       sc_cur = v;
       sc_k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;

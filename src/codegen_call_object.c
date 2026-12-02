@@ -542,8 +542,11 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       return 1;
     }
     if (argc == 1 && is_kind_query(name)) {
-      const char *cn = isa_const_name(nt, argv[0]);
-      buf_puts(b, cn && sp_streq(cn, "Hash") ? "1" : "0");
+      char hq[192];
+      int hci = -1;
+      const char *cn = isa_match_class(c, argv[0], hq, sizeof hq, &hci);
+      int is_h = cn && sp_streq(cn, "Hash") && (hci < 0 || class_is_builtin_class_reopen(c, hci));
+      buf_puts(b, is_h ? "1" : "0");
       return 1;
     }
   }

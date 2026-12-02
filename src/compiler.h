@@ -1531,6 +1531,14 @@ typedef struct {
   unsigned char *send_param_memo; int send_param_memo_n, send_param_memo_nodes;
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int *node_cbody;  /* [node_cap] node id -> enclosing class/module-body class id, or -1 */
+  int *node_class;  /* [node_cap] node id -> unified ClassRef (>=0 program ClassId, <=-2 builtin CORE_*, -1 none) */
+  uint32_t *node_class_epoch; /* [node_cap] 0 unset, UINT32_MAX explicit stamp, == node_class_gen cached */
+  uint32_t node_class_gen;    /* monotonic epoch for computed node_class[] entries */
+  int node_class_ready;       /* 1 once load-phase class registration settled and map caching is active */
+  int node_class_in_prog[64], node_class_n_prog;
+  int mix_mod_in[32], mix_mod_n;
+  unsigned node_class_edits, node_class_shape, node_class_mixin;
+  int node_class_ncls, node_class_nconsts;
   SP_TY_FIELD char *empty_arr_recv; /* [node_cap] empty `[]` used as a direct receiver/interpolation -> TY_POLY_ARRAY */
   SP_TY_FIELD char *empty_hash_recv; /* [node_cap] empty `{}` used as a direct receiver/interpolation -> TY_STR_POLY_HASH */
   SP_TY_FIELD char *empty_hash_arg;  /* [node_cap] empty `{}` passed as a user-method arg -> TY_POLY_POLY_HASH */
@@ -2640,6 +2648,28 @@ int env_value_recv(Compiler *c, int recv, TyKind t);
 int env_answers_name(const char *n);   /* a name ENV answers (analyze_desugar.c) */   /* ENV's value as a receiver: the constant or a variable holding it */   /* ...else the class by that name or the name as written */
 int class_lacks_own_const(Compiler *c, int k, const char *nm);   /* private_constant :nm in k is a NameError */
 int const_visibility_call_is_builtin(Compiler *c, int call, int k);   /* ... when the call is Module's own */
+/* Unified class identity (ClassRef):
+   >= 0 : program class index (0..c->nclasses-1, including reopened builtins)
+   <= -2: unreopened builtin CORE_k encoded as CLASS_REF_CORE(k) = -2 - k
+   -1   : unresolved / not a single class */
+#define CLASS_REF_NONE (-1)
+#define CLASS_REF_CORE(core) (-2 - (core))
+#define CLASS_REF_IS_PROG(r) ((r) >= 0)
+#define CLASS_REF_IS_CORE(r) ((r) <= -2)
+#define CLASS_REF_TO_CORE(r) (-(r) - 2)
+
+int comp_class_ref_from_core(const Compiler *c, int core);
+int comp_class_ref_core(const Compiler *c, int ref);
+const char *comp_class_ref_name(const Compiler *c, int ref);
+int comp_class_ref_parent(Compiler *c, int ref);
+int comp_class_ref_enclosing(const Compiler *c, int ref);
+int comp_class_ref_is_module(Compiler *c, int ref);
+int comp_class_ref_is_a(Compiler *c, int sub, int anc);
+void comp_node_set_class(Compiler *c, int id, int ref);
+void comp_node_class_invalidate(Compiler *c);
+void comp_build_node_class_map(Compiler *c);
+int const_node_class_ref(Compiler *c, int id);
+int const_node_core_class(Compiler *c, int id);
 int const_node_class_index(Compiler *c, int id);
 /* Does scope s call `super` in its body or its parameter defaults (analyze.c).
    Analysis and codegen both ask it. */

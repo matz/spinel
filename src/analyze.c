@@ -3849,6 +3849,7 @@ static void alias_renames_apply(Compiler *c, AliasRenames *q) {
     nt_set_str((NodeTable *)c->nt, q->v[i].node, "name", q->v[i].name);
     free(q->v[i].name);
   }
+  if (q->n > 0) comp_node_class_invalidate(c);
   free(q->v);
 }
 
@@ -3990,10 +3991,10 @@ static int dyn_class_ref(Compiler *c, int k, int *holder) {
   *holder = -1;
   if (h >= 0 && h < c->nclasses && c->classes[h].name) {
     *holder = te_const(nt, c->classes[h].name);
-    if (*holder >= 0) nt_node_set_int(nt, *holder, "made_class", h + 1);
+    if (*holder >= 0) comp_node_set_class(c, *holder, h);
   }
   int r = te_const(nt, ci->name);
-  if (r >= 0) nt_node_set_int(nt, r, "made_class", k + 1);
+  if (r >= 0) comp_node_set_class(c, r, k);
   return r;
 }
 /* `m::Foo` where m is a value (a local, a parameter, self, `.class` of
@@ -4245,15 +4246,16 @@ static int dyn_anc_has(const DynAnc *d, int k, int a) {
 }
 /* A copy of an arm's answer: the constant read, with the holder name a
    NameError prints */
-static int dyn_arm_copy(NodeTable *nt, int a) {
+static int dyn_arm_copy(Compiler *c, int a) {
+  NodeTable *nt = (NodeTable *)c->nt;
   char nm[600], cr[600];
   snprintf(nm, sizeof nm, "%s", nt_str(nt, a, "name") ? nt_str(nt, a, "name") : "");
   const char *cr0 = nt_str(nt, a, "const_cref");
   if (cr0) snprintf(cr, sizeof cr, "%s", cr0);
-  long long mc = nt_int(nt, a, "made_class", 0);
+  int mc = (a >= 0 && a < c->node_cap && c->node_class_epoch[a] == UINT32_MAX) ? c->node_class[a] : CLASS_REF_NONE;
   int n = te_const(nt, nm);
   if (cr0) nt_node_set_str(nt, n, "const_cref", cr);
-  if (mc > 0) nt_node_set_int(nt, n, "made_class", mc);
+  if (mc != CLASS_REF_NONE) comp_node_set_class(c, n, mc);
   return n;
 }
 static void desugar_dyn_parent_class_leaf(Compiler *c) {
@@ -4352,7 +4354,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
         for (int i = 0; i < na; i++) if (arms_k[i] == k) dup = 1;
         if (dup) continue;
         arms_c[na] = te_const(nt, key); arms_h[na] = te_const(nt, c->classes[k].name);
-        if (arms_h[na] >= 0) nt_node_set_int(nt, arms_h[na], "made_class", k + 1);
+        if (arms_h[na] >= 0) comp_node_set_class(c, arms_h[na], k);
         /* (a NameError before the write runs names the holder, `Ext::Foo`) */
         nt_node_set_str(nt, arms_c[na], "const_cref", hn);
         arms_k[na] = k; na++;
@@ -4518,13 +4520,15 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     }
     for (int i = nex - 1; i >= 0; i--) {
       int ism = te_call(nt, dyn_parent_copy(nt, par), "is_a?", te_args1(nt, te_const(nt, "Module")), -1);
-      int le = te_call(nt, te_const(nt, c->classes[ex_k[i]].name), ">=", te_args1(nt, dyn_parent_copy(nt, par)), -1);
+      int kc = te_const(nt, c->classes[ex_k[i]].name);
+      if (kc >= 0) comp_node_set_class(c, kc, ex_k[i]);
+      int le = te_call(nt, kc, ">=", te_args1(nt, dyn_parent_copy(nt, par)), -1);
       int and = nt_new_node(nt, "AndNode");
       nt_node_set_ref(nt, and, "left", ism);
       nt_node_set_ref(nt, and, "right", le);
       int ifn = nt_new_node(nt, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", and);
-      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, dyn_arm_copy(nt, arms_c[ex_a[i]])));
+      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, dyn_arm_copy(c, arms_c[ex_a[i]])));
       nt_node_set_ref(nt, ifn, "subsequent", tail_arm);
       tail_arm = ifn;
     }
@@ -10664,7 +10668,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       if (kcls >= 0 || kern) {
         nt_mark_builtin_call(nt, kcall);
         int krecv = ast_const_read(nt, kcls >= 0 ? c->classes[kcls].name : "Kernel");
-        if (kcls >= 0) nt_node_set_int(nt, krecv, "made_class", kcls + 1);
+        if (kcls >= 0) comp_node_set_class(c, krecv, kcls);
+        else comp_node_set_class(c, krecv, comp_class_ref_from_core(c, CORE_KERNEL));
         nt_node_set_ref(nt, kcall, "receiver", krecv);
       }
       int kbody = ast_stmts(nt, &kcall, 1);
@@ -45871,7 +45876,7 @@ void rewrite_builtin_cm_alias_call(Compiler *c, int id) {
   else if (nt_kind(nt, recv) == NK_SelfNode) nt_node_reset(nt, recv, "ConstantReadNode");
   if (nt_kind(nt, recv) == NK_ConstantReadNode) {
     nt_node_set_str(nt, recv, "name", c->classes[ci].name);
-    nt_node_set_int(nt, recv, "made_class", ci + 1);
+    comp_node_set_class(c, recv, ci);
   }
   nt_node_set_str(nt, id, "name", target);
   nt_mark_builtin_call(nt, id);
@@ -46891,7 +46896,7 @@ static int tmcv_class_read(Compiler *c, int at, int k) {
   int n = tmcv_node(c, "ConstantReadNode", at);
   if (n >= 0) {
     nt_node_set_str((NodeTable *)c->nt, n, "name", c->classes[k].name);
-    nt_node_set_int((NodeTable *)c->nt, n, "made_class", k + 1);
+    comp_node_set_class(c, n, k);
   }
   return n;
 }
@@ -49112,7 +49117,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_MARK_SYM_PROC_BLOCKS);               /* { |_spx| _spx.m } is `&:m` */
   lower_run(c, &lc, LW_BUILDER_BLOCK_PARAM);        /* X = Class.new do |k| -> k = self, ahead of the body's locals */
   lower_run(c, &lc, LW_BODY_LOCAL_SCOPES);          /* a class body local -> a name of its own */
-  desugar_root_scoped_constants(c);      /* ::Name -> Name (#4801) */
+  if (desugar_root_scoped_constants(c)) comp_node_class_invalidate(c);      /* ::Name -> Name (#4801) */
   lower_run(c, &lc, LW_ERRNO_ALIASES);             /* Errno::EWOULDBLOCK -> Errno::EAGAIN where they share a number */
   desugar_builtin_reopen_named_superclass(c); /* class Rational < Numeric -> class Rational */
   desugar_builtin_reopen_self_class(c);  /* self.class in a reopened Hash -> Hash */
@@ -49311,6 +49316,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("register_ffi_decls", register_ffi_decls(c));
   AN_STEP_V("register_cext_layouts", register_cext_layouts(c));
   an_const_presence(c);
+  an_work_step(c, "build_node_class_map", comp_build_node_class_map);
 }
 
 /* Rescue-variable typing: each `rescue X => e` binding's slot. */

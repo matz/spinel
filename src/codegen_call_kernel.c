@@ -100,6 +100,9 @@ static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, cons
   int mi = cplan_implied_target(c, host, arg, ci, m1, 0, &ml), d = ml.def_class;
   if (mi < 0 && m2) { m1 = m2; mi = cplan_implied_target(c, host, arg, ci, m2, 0, &ml); d = ml.def_class; }
   if (mi < 0 || !repr_of(c, arg).may_nil) return 0;
+  /* a method with a parameter is called by the runtime's hook, which fills its
+     defaults or raises; the shortcut would call it with none */
+  if (c->scopes[mi].nparams != 0) return 0;
   TyKind rt = (TyKind)c->scopes[mi].ret;
   /* Kernel#Array takes the method's answer only when it is typed an Array: any
      other goes through sp_kernel_array, which raises for an answer that is none */

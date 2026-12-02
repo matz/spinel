@@ -1429,14 +1429,20 @@ static void class_hash_add(Compiler *c, int i) {
 }
 
 /* Class k lies inside class encl (a header under another's body, or
-   `class A::B`). comp_class_new gave it the core slot its leaf names when
-   it was the first of that name, but a nested `Foo::Process` is not
-   Process: the slot is released, left to the top-level class (made later
-   or never: Process, GC and Random have none of the program's). */
+   `class A::B`). comp_class_new gave it the builtin flag and core slot its
+   leaf names when it was registered, but a nested `Foo::Process` is not
+   Process: both are cleared and the slot is left to the top-level class
+   (made later or never: Process, GC and Random have none of the program's). */
 void comp_class_nested(Compiler *c, int k, int encl) {
   c->classes[k].enclosing_class = encl;
-  int core = c->classes[k].core_slot;
-  if (comp_class_in_namespace(c, k) && core >= 0 && c->core_cls[core] == k) c->core_cls[core] = -1;
+  if (comp_class_in_namespace(c, k)) {
+    int core = c->classes[k].core_slot;
+    if (core >= 0 && c->core_cls[core] == k) c->core_cls[core] = -1;
+    if (!c->classes[k].name || !strstr(c->classes[k].name, "::")) {
+      c->classes[k].is_builtin_const = 0;
+      c->classes[k].core_slot = -1;
+    }
+  }
 }
 
 /* See compiler.h. Object's body is the top level's: CRuby's Object holds
@@ -1490,8 +1496,9 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   free(ci->c_name);
   ci->c_name = NULL;
   ci->c_name = sp_class_c_name(c, name);
-  ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name);
-  ci->core_slot = (short)builtin_core_class_slot(name);
+  int nested_leaf = comp_class_in_namespace(c, i) && (!name || !strstr(name, "::"));
+  ci->is_builtin_const = !nested_leaf && (is_builtin_class_name(name) || is_builtin_module_const_name(name));
+  ci->core_slot = nested_leaf ? -1 : (short)builtin_core_class_slot(name);
   comp_touch_class(i);
 }
 

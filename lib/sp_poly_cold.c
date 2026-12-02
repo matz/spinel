@@ -182,6 +182,7 @@ sp_RbVal sp_poly_str_shl(sp_RbVal a, sp_RbVal b) {
     sp_String_append_bin(s, ch);
     return a;
   }
+  if (b.tag == SP_TAG_CLASS || b.tag == SP_TAG_ENCODING) sp_raise_no_str_conversion(b);
   const char *text = sp_poly_arg_str_chk(b);
   SP_GC_ROOT_STR(text);
   sp_String_append_bin(s, text);

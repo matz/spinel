@@ -3,6 +3,7 @@
 
 class String
   def <<(x)
+    yield x if block_given?
     p [:reopen, x]
     replace("override") if x == "x"
     :ret

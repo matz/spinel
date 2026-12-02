@@ -19493,7 +19493,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       mi = scope_unspliced_fn(c, mi);
       if (mi < 0) continue;
       m = &c->scopes[mi];
-      if (m->nparams < 1) continue;
+      if (!str_reopen && m->nparams < 1) continue;
       const char *dcn = c->classes[defcls].c_name;
       int self_vt = c->classes[defcls].is_value_type;
       char argbuf[160], gb[96];

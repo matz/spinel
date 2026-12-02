@@ -47,6 +47,8 @@ try_shl("frozen".freeze, StrLike.new)
 try_shl(String.new("seed"), StrLike.new)
 try_shl(String.new("seed"), BadToStr.new)
 try_shl(String.new("seed"), Object.new)
+try_shl(String.new("seed"), Object)
+try_shl(String.new("seed"), Encoding::UTF_8)
 
 # Receiver frozen during #to_str still raises FrozenError
 s = String.new("live")

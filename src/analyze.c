@@ -51098,7 +51098,10 @@ static void an_phase_infer_fixpoint(Compiler *c) {
      the parameter back to its callers' arguments and derive once more, the
      reverse binding held off it. */
   if (AN_PASS("an_retract_stale_reverse_widening", an_retract_stale_reverse_widening(c))) an_phase_infer_fixpoint(c);
-  if (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) an_phase_infer_fixpoint(c);
+  /* A seed a drop let a box reach (a return answering the parameter that
+     gave way) is judged on the settled types in its turn; each round drops
+     at least one seed, so the seeds bound the rounds. */
+  while (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) an_phase_infer_fixpoint(c);
 }
 
 /* Is name nm the method name want, or an alias name whose chain of old

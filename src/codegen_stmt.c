@@ -6264,6 +6264,16 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
       Buf bx; memset(&bx, 0, sizeof bx);
       const char *rd = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
       emit_boxed_text(c, t, rd, &bx);
+      /* the receiver's box is a new cell: beside a value that allocates (a
+         call), it goes into a rooted temp first, as the binary form holds
+         its receiver */
+      if (operand_may_allocate(c, v) || subtree_may_allocate(c, v)) {
+        int tr = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, bx.p ? bx.p : rd, tr);
+        free(bx.p); memset(&bx, 0, sizeof bx);
+        buf_printf(&bx, "_t%d", tr);
+      }
       buf_printf(b, "%s = sp_poly_as_rational(%s(%s, ", lval, pfn, bx.p ? bx.p : rd);
       free(bx.p);
       emit_boxed(c, v, b);

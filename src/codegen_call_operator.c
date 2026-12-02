@@ -2087,7 +2087,11 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           if (kmi >= 0 && ml.def_class == k) ucall_observe(c, id, kmi, k, 1);
         }
       Buf pcall; memset(&pcall, 0, sizeof pcall);
-      if (subtree_may_allocate(c, argv[0])) {
+      /* (so does an argument whose box copies a Rational, Complex or Range
+         into a new cell, beside a receiver whose box holds heap) */
+      Repr ar = repr_of(c, argv[0]);
+      if (subtree_may_allocate(c, argv[0]) ||
+          (repr_box_form(c, ar) == RF_STRUCT && repr_box_allocates(c, ar) && repr_box_holds_heap(c, recv))) {
         int th = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
         buf_printf(&pcall, "%s(_t%d, ", pfn, th); emit_boxed(c, argv[0], &pcall); buf_puts(&pcall, ")");
       }

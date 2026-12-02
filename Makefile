@@ -510,6 +510,12 @@ $(SPINEL): $(SPINEL_OBJ) build/csrc/sp_parse_lib.o build/csrc/re_lit_check.o $(R
 # the total is printed at exit (see NT_WORK in src/node_table.h). Only the
 # scaling test uses it; -O1 because the count does not depend on optimization.
 SPINEL_WORK = build/spinel-work
+# The count is run with address-space randomization off where the system
+# can (setarch -R): a few caches key on addresses, so with it on the same
+# compile counted up to a few thousand units apart, which moved the ratios
+# that compare small differences (block conditions: about 15000 units at 2x)
+# past their limits. The generated C does not depend on it.
+SPINEL_WORK_RUN = $(shell setarch $$(uname -m) -R true >/dev/null 2>&1 && echo "setarch $$(uname -m) -R") $(SPINEL_WORK)
 SPINEL_WORK_OBJ = $(patsubst build/csrc/%.o,build/csrc-work/%.o,$(SPINEL_OBJ))
 build/csrc-work/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
 	@mkdir -p build/csrc-work
@@ -2876,10 +2882,10 @@ scale-test: $(SPINEL_WORK)
 	@tmp=$$(mktemp -d /tmp/spinel-scale.XXXXXX); \
 	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \
 	  { echo "scale-test: FAIL (test/scale/$$1.sh $$2 failed or wrote no program)"; rm -rf "$$tmp"; exit 1; }; }; \
-	sw () { o=$$($(SPINEL_WORK) "$$@" 2>&1); r=$$?; \
+	sw () { o=$$($(SPINEL_WORK_RUN) "$$@" 2>&1); r=$$?; \
 	  if [ $$r -ne 0 ]; then echo "scale-test: FAIL (spinel-work exited $$r: $$*)" >&2; echo "$$o" | tail -3 >&2; return 1; fi; \
 	  echo "$$o" | sed -n 's/^spinel-work: //p'; }; \
-	sws () { st="$$1"; shift; o=$$($(SPINEL_WORK) "$$@" 2>&1); r=$$?; \
+	sws () { st="$$1"; shift; o=$$($(SPINEL_WORK_RUN) "$$@" 2>&1); r=$$?; \
 	  if [ $$r -ne 0 ]; then echo "scale-test: FAIL (spinel-work exited $$r: $$*)" >&2; echo "$$o" | tail -3 >&2; return 1; fi; \
 	  t=$$(echo "$$o" | awk -v st=" $$st " '$$1 == "spinel-work-step:" && index(st, " " $$2 " ") { t += $$3; seen[$$2] = 1 } \
 	    END { n = split(st, w, " "); for (i = 1; i <= n; i++) if (!(w[i] in seen)) { print w[i]; exit 1 } print t }') || \

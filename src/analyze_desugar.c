@@ -20332,8 +20332,179 @@ static int cdef_builtin_reopen_answers(Compiler *c, int cls, const char *name) {
   return cn && !strstr(cn, "__") && (is_builtin_class_name(cn) || is_builtin_module_name(cn)) &&
          !is_object_base_name(cn) && builtin_method_arity(cn, name, &a);
 }
+/* The method names attr_* call `id` makes, each a literal name a method can
+   have (`attr_reader :x, "y"`); its kind in *rd and *wr. 0 for any other
+   call, or one with another argument (`attr :x, true`, a computed name) */
+static int cdef_attr_call(const NodeTable *nt, int id, int *rd, int *wr) {
+  const char *nm = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "block") < 0
+                   ? nt_str(nt, id, "name") : NULL;
+  *rd = nm && (is_attr_reader_family(nm) || sp_streq(nm, "attr"));
+  *wr = nm && is_attr_writer_family(nm);
+  if (!*rd && !*wr) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  for (int j = 0; j < ac; j++) {
+    const char *s = nt_is_str_or_sym_kind(nt_kind(nt, av[j])) ? cdef_lit(nt, av[j]) : NULL;
+    if (!s || !*s || strlen(s) > 200 || isdigit((unsigned char)s[0])) return 0;
+    for (const char *p = s; *p; p++) if (!isalnum((unsigned char)*p) && *p != '_' && !((unsigned char)*p & 0x80)) return 0;
+  }
+  return ac;
+}
+/* Might something other than attr_* call `own`, anywhere in the program,
+   make method nm: a def, an alias or a define_method of it, an accessor
+   that makes it (a reader's name, or a writer's `x=`), a Struct member, or
+   a builtin one every object or class has? (as cdef_name_inherited asks for
+   a def, but an accessor counts for the names it makes alone) */
+static int cdef_attr_name_made(const NodeTable *nt, const char *nm, int own) {
+  if (builtin_every_object_answers(nm, 1)) return 1;
+  char base[256];
+  int w = setter_base_name(nm, base, sizeof base);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
+    if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      if (nn >= 0 && nt_str(nt, nn, "value") && sp_streq(nt_str(nt, nn, "value"), nm)) return 1;
+    }
+    if (k != NK_CallNode || id == own) continue;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn) continue;
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    int named = sp_streq(cn, "define_method") || sp_streq(cn, "alias_method");
+    int acc = w ? is_attr_writer_family(cn) : is_attr_reader_family(cn) || sp_streq(cn, "attr");
+    if (class_def_is_record_call(nt, id)) acc = 1;
+    for (int i = 0; i < ac && (named || acc); i++) {
+      if (named && i > 0) break;
+      const char *v = nt_is_str_or_sym_kind(nt_kind(nt, av[i])) ? cdef_lit(nt, av[i]) : NULL;
+      if (!v) { if (named) return 1; continue; }
+      if (named ? sp_streq(v, nm) : sp_streq(v, w ? base : nm)) return 1;
+    }
+  }
+  return 0;
+}
+/* May a method other than the ones attr_* call `call` (reader rd, writer wr)
+   in class or module node cls makes answer one of their names: another
+   method of the program's or every object's (cdef_attr_name_made), a
+   Kernel one, or one of a builtin class the body reopens or the class
+   inherits? */
+static int cdef_attr_answered(Compiler *c, int cls, int call, int rd, int wr) {
+  const NodeTable *nt = c->nt;
+  int sup = nt_kind(nt, cls) == NK_ClassNode ? nt_ref(nt, cls, "superclass") : -1;
+  const char *sn = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) ? key_name(c, sup) : NULL;
+  if (cdef_builtin_class(c, cls) || (sup >= 0 && (!sn || is_builtin_class_name(sn) || is_object_base_name(sn)))) return 1;
+  int ac = 0; const int *av = nt_call_args(nt, call, &ac);
+  for (int j = 0; j < ac; j++)
+    for (int w = 0; w < 2; w++) {
+      if (!(w ? wr : rd)) continue;
+      char mn[256];
+      snprintf(mn, sizeof mn, "%s%s", cdef_lit(nt, av[j]), w ? "=" : "");
+      if (cdef_attr_name_made(nt, mn, call) || bop_kernel_answers(mn, -1, 0)) return 1;
+    }
+  return 0;
+}
+/* (cdef_attrs_as_defs's walk: with take NULL, each call below it may
+   rewrite into *found; else each call flag take marks is rewritten in its
+   statement list) */
+static int cdef_attrs_walk(Compiler *c, const char *take, int **found, int *nfound) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (a worklist: node, the class or module node it is in (-1 outside one), under a run-time condition) */
+  typedef struct { int id, cls, here; } AttrStep;
+  AttrStep *st = NULL;
+  int sn = 0, sc = 0, rewrote = 0;
+#define ATTR_PUSH(I, C, H) do { if (sn == sc) st = sp_xrealloc(st, sizeof *st * (size_t)(sc = sc ? sc * 2 : 64)); \
+                                st[sn++] = (AttrStep){ (I), (C), (H) }; } while (0)
+  for (int r = 0; r < nt_nroots(nt); r++) ATTR_PUSH(prog_root_stmts(c, r), -1, 0);
+  while (sn > 0) {
+    AttrStep it = st[--sn];
+    if (it.id < 0) continue;
+    NodeKind k = nt_kind(nt, it.id);
+    if (k == NK_StatementsNode) {
+      int bn = 0; const int *b0 = nt_arr(nt, it.id, "body", &bn);
+      int *b = bn ? sp_xmalloc(sizeof(int) * (size_t)bn) : NULL;
+      if (bn) memcpy(b, b0, sizeof(int) * (size_t)bn);
+      int *out = NULL, no = 0, any = 0;
+      for (int i = 0; i < bn; i++) {
+        int rd = 0, wr = 0, ac = it.cls >= 0 && it.here ? cdef_attr_call(nt, b[i], &rd, &wr) : 0;
+        if (ac && !take) {
+          if (!cdef_attr_answered(c, it.cls, b[i], rd, wr)) {
+            *found = sp_xrealloc(*found, sizeof(int) * (size_t)(*nfound + 1));
+            (*found)[(*nfound)++] = b[i];
+          }
+          ac = 0;
+        }
+        if (ac && !nt_int(nt, b[i], take, 0)) ac = 0;
+        if (!ac) {
+          ATTR_PUSH(b[i], it.cls, it.here);
+          out = sp_xrealloc(out, sizeof(int) * (size_t)(no + 1));
+          out[no++] = b[i];
+          continue;
+        }
+        int nav = 0; const int *av = nt_call_args(nt, b[i], &nav);
+        int *names = sp_xmalloc(sizeof(int) * (size_t)(2 * ac));
+        int nn = 0;
+        for (int j = 0; j < ac; j++) {
+          const char *base = cdef_lit(nt, av[j]);
+          for (int w = 0; w < 2; w++) {
+            if (!(w ? wr : rd)) continue;
+            int d = attr_as_def(nt, b[i], base, w);
+            if (d < 0) continue;
+            out = sp_xrealloc(out, sizeof(int) * (size_t)(no + 1));
+            out[no++] = d;
+            char mn[256];
+            snprintf(mn, sizeof mn, "%s%s", base, w ? "=" : "");
+            int sym = fwd_new_node_like(nt, b[i], "SymbolNode");
+            nt_node_set_str(nt, sym, "value", mn);
+            names[nn++] = sym;
+          }
+        }
+        if (i == bn - 1) {
+          int arr = fwd_new_node_like(nt, b[i], "ArrayNode");
+          nt_node_set_arr(nt, arr, "elements", names, nn);
+          out = sp_xrealloc(out, sizeof(int) * (size_t)(no + 1));
+          out[no++] = arr;
+        }
+        free(names);
+        any = 1;
+      }
+      if (any) { nt_node_set_arr(nt, it.id, "body", out, no); rewrote = 1; }
+      free(out); free(b);
+      continue;
+    }
+    if (k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode) {
+      /* (a literal true, false or nil decides nothing at run time) */
+      NodeKind pk = k == NK_ElseNode ? NK_NONE : nt_kind(nt, nt_ref(nt, it.id, "predicate"));
+      int here = it.here || (k != NK_ElseNode && pk != NK_TrueNode && pk != NK_FalseNode && pk != NK_NilNode);
+      ATTR_PUSH(nt_ref(nt, it.id, "statements"), it.cls, here);
+      ATTR_PUSH(nt_ref(nt, it.id, "subsequent"), it.cls, here);
+      ATTR_PUSH(nt_ref(nt, it.id, "else_clause"), it.cls, here);
+      continue;
+    }
+    if (k == NK_ClassNode || k == NK_ModuleNode) ATTR_PUSH(nt_ref(nt, it.id, "body"), it.id, 0);
+  }
+#undef ATTR_PUSH
+  free(st);
+  return rewrote;
+}
+/* An attr_reader, attr_writer, attr_accessor or attr with literal names, a
+   statement of a class or module body under an `if` or `unless` only the
+   run time decides (`attr_reader :code if ARGV.empty?`), makes its methods
+   where the statement runs, as CRuby's does: each name becomes the def it
+   stands for (attr_as_def), which the conditional defs below answer once
+   their branch ran. The call's value, where it ends its branch, is the
+   names it made, as the call answers. Only where no other method may
+   answer a name it makes (cdef_attr_answered): elsewhere the record places
+   the call as before, by the declarations sure to run. */
+static void cdef_attrs_as_defs(Compiler *c) {
+  int *found = NULL, nfound = 0;
+  /* (every call is asked before any is rewritten: two of a name answer each other's) */
+  cdef_attrs_walk(c, NULL, &found, &nfound);
+  for (int i = 0; i < nfound; i++) nt_node_set_int((NodeTable *)c->nt, found[i], "cond_attr_def", 1);
+  free(found);
+  if (nfound && cdef_attrs_walk(c, "cond_attr_def", NULL, NULL)) comp_grow_node_arrays(c);
+}
+
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  cdef_attrs_as_defs(c);
   CondDef *v = NULL;
   int n = 0, serial = 0, groups = 0;
   char **lone = NULL;   /* the names a single def under a run-time condition defines */

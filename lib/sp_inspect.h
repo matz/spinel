@@ -121,8 +121,10 @@ static inline void sp_poly_recur_drop_kind(int kind) {
 #define SP_POLY_RECUR_SET_INSPECT 7
 #define SP_POLY_RECUR_SET_EQ      8
 #define SP_POLY_RECUR_SET_FLATTEN 9
+#define SP_POLY_RECUR_SET_HASH    10
 sp_int sp_poly_recur_enter_inspect(sp_RbVal set);
 sp_int sp_poly_recur_enter_eq(sp_RbVal set, sp_RbVal other);
 sp_int sp_poly_recur_enter_flatten(sp_RbVal set);
+sp_int sp_poly_recur_enter_hash(sp_RbVal set);
 void   sp_poly_recur_leave(sp_int mark);
 #endif /* SP_INSPECT_H */

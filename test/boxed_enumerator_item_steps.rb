@@ -88,3 +88,14 @@ p [:mut_dw, boxed_mut[0].drop_while { |item| item << 7; false }]
 p [:mut_minby_n, boxed_mut[0].min_by(1) { |item| item << 8; 0 }]
 ewi_mut = [[:a].each_with_index, :other]
 p [:mut_ewi_minmax, ewi_mut[0].minmax_by { |item| item << :x; 0 }]
+
+# Forwarded real procs preserve empty-step zero-arg arity on boxed Enumerators
+sfp1 = []
+fp_find = proc { |*a| sfp1 << a; a.empty? }
+p [:proc_find_empty, boxed[0].find(&fp_find), sfp1]
+sfp2 = []
+fp_dw = proc { |*a| sfp2 << a; true }
+p [:proc_dw_all, boxed[0].drop_while(&fp_dw), sfp2]
+sfp3 = []
+fp_opt = proc { |a = :def| sfp3 << a; true }
+p [:proc_dw_opt, boxed[0].drop_while(&fp_opt), sfp3]

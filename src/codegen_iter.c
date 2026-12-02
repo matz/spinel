@@ -1206,6 +1206,8 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
     buf_printf(b, "sp_proc_yield_spread(%s, sp_box_poly_array(_t%d), %s)", ref, ta, kwp);
     return;
   }
+  int empty_tmp = g_cg.loop.enum_item_empty_tmp > 0 && yargc == 1 ? g_cg.loop.enum_item_empty_tmp : 0;
+  if (empty_tmp) buf_printf(b, "(_t%d ? sp_proc_yield(%s, 0, NULL) : ", empty_tmp, ref);
   buf_printf(b, "sp_proc_yield(%s, ", ref);
   /* a String variable that is the shared handle goes over as the handle,
      its read marked for the call alone: the same yield spliced into a
@@ -1233,6 +1235,7 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
   unsigned sv_live = g_yield_live_mask; g_yield_live_mask = live;
   c->proc_arg_src = pf_src;
   emit_proc_call_args(c, -1, yargc, yargv, b, 1);
+  if (empty_tmp) buf_puts(b, ")");
   g_yield_live_mask = sv_live;
   while (nv > 0) view_pop(c, vt[--nv]);
 }
@@ -2683,6 +2686,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   int svb = sv_cg.yield.block_id;
   g_block_id = g_yield_block_fallback;
   g_yield_block_fallback = -1;
+  g_cg.loop.enum_item_empty_tmp = 0;
   /* the body is block-definition-site code: emit it below the callee's
      rename entries, and pair the fallback block with ITS depth so a nested
      yield inside the body splices at the right level */

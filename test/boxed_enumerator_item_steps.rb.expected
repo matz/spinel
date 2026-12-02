@@ -27,3 +27,6 @@
 [:mut_dw, [[1, 2, 7]]]
 [:mut_minby_n, [[1, 2, 8]]]
 [:mut_ewi_minmax, [[:a, 0, :x], [:a, 0, :x]]]
+[:proc_find_empty, nil, [[]]]
+[:proc_dw_all, [], [[], [nil], [[1, 2]]]]
+[:proc_dw_opt, [], [:def, nil, [1, 2]]]

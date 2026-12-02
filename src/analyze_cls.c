@@ -3328,13 +3328,15 @@ static int cf_any_new(CF *f, int v, const int *argv, int argc, int blk) {
   }
   /* the builtins' `new` the run-time switch reaches (emit_builtin_new_arms,
      sp_class_value_new_fallback): a String, an Array, a Hash, an Object, an
-     exception, a BasicObject, a Random or a Thread primitive (a Queue, a
-     SizedQueue, a Mutex, a ConditionVariable), and no Class object */
+     exception, a BasicObject, a Random, a Range, a Time, a Proc or a Thread
+     primitive (a Queue, a SizedQueue, a Mutex, a ConditionVariable), and no
+     Class object */
   unsigned long long bk[CLS_BK_WORDS];
   memcpy(bk, cls_bk_subtree(c, CORE_EXCEPTION), sizeof bk);
   cf_bk_bit(bk, CORE_STRING); cf_bk_bit(bk, CORE_ARRAY); cf_bk_bit(bk, CORE_HASH); cf_bk_bit(bk, CORE_OBJECT);
   cf_bk_bit(bk, CORE_BASIC_OBJECT); cf_bk_bit(bk, CORE_RANDOM); cf_bk_bit(bk, CORE_QUEUE);
   cf_bk_bit(bk, CORE_SIZEDQUEUE); cf_bk_bit(bk, CORE_MUTEX); cf_bk_bit(bk, CORE_CONDITIONVARIABLE);
+  cf_bk_bit(bk, CORE_RANGE); cf_bk_bit(bk, CORE_TIME); cf_bk_bit(bk, CORE_PROC);
   cf_add_set(f, v, cf_bset_mask(f, 1, 0, 0, bk));
   /* (directed) the builtin's contents are what its arguments were, which
      the walk does not follow here: an element read is anything */

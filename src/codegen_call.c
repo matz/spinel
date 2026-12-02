@@ -14180,9 +14180,9 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
    class `_t<kt>` (an sp_Class, or a boxed value when `boxed`), writing the
    boxed result to `_t<rt2>`: String, Array, Hash and Object construct
    through sp_builtin_class_new; a builtin exception class, BasicObject,
-   Random and the Thread primitives (Queue, SizedQueue, Mutex,
-   ConditionVariable) through sp_class_value_new_fallback, which raises
-   NoMethodError for any other.
+   Random, Range, Time, Proc and the Thread primitives (Queue, SizedQueue,
+   Mutex, ConditionVariable) through sp_class_value_new_fallback, which
+   raises NoMethodError for any other.
    Each arm runs `pre` and then passes `argc_txt` boxed arguments at
    `argv_txt`; the block is the hoisted g_ctor_blk_tmp. */
 static void emit_builtin_new_arms_text(Compiler *c, const char *pre, const char *argc_txt,
@@ -14202,13 +14202,18 @@ static void emit_builtin_new_arms_text(Compiler *c, const char *pre, const char 
     buf_printf(b, "{ %s_t%d = sp_builtin_class_new('%c', %s, %s, %s); } break; ",
                pre, rt2, bnew[k].kind, argc_txt, argv_txt, blk);
   }
+  /* (the call's block goes along, for Proc.new and Enumerator.new; a call
+     with none keeps the blockless form) */
+  const char *fb = g_ctor_blk_tmp >= 0 ? "sp_class_value_new_fallback_blk" : "sp_class_value_new_fallback";
+  char fblk[32] = "";
+  if (g_ctor_blk_tmp >= 0) snprintf(fblk, sizeof fblk, ", %s", blk);
   if (boxed)
-    buf_printf(b, "default: { %s_t%d = sp_class_value_new_fallback(_t%d, _t%d.tag == SP_TAG_CLASS ? "
-                  "sp_class_to_s(sp_unbox_class(_t%d)) : NULL, %s, %s); } ",
-               pre, rt2, kt, kt, kt, argc_txt, argv_txt);
+    buf_printf(b, "default: { %s_t%d = %s(_t%d, _t%d.tag == SP_TAG_CLASS ? "
+                  "sp_class_to_s(sp_unbox_class(_t%d)) : NULL, %s, %s%s); } ",
+               pre, rt2, fb, kt, kt, kt, argc_txt, argv_txt, fblk);
   else
-    buf_printf(b, "default: { %s_t%d = sp_class_value_new_fallback(sp_box_class(_t%d), sp_class_to_s(_t%d), %s, %s); } ",
-               pre, rt2, kt, kt, argc_txt, argv_txt);
+    buf_printf(b, "default: { %s_t%d = %s(sp_box_class(_t%d), sp_class_to_s(_t%d), %s, %s%s); } ",
+               pre, rt2, fb, kt, kt, argc_txt, argv_txt, fblk);
 }
 
 /* The arm of a Class-value `new` switch for a user exception class without
@@ -14759,6 +14764,26 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     emit_builtin_new_arms_text(c, pre.p, an, av, rt2, kt, boxed, b);
     buf_printf(b, "} _t%d; })", rt2);
     free(spre.p); free(sv.p); free(pre.p);
+  }
+  /* `k.new(a, key: v)` on a builtin class: the positionals and the Hash of
+     the keywords, last, to sp_class_value_new_fallback_kw (Time.new's `in:`;
+     a `new` with no keywords takes the Hash as one more argument) */
+  else if (spl < 0 && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode &&
+           !nt_argv_has_splat(nt, argv, argc)) {
+    int ta = ++g_tmp;
+    buf_printf(b, "default: { sp_RbVal _t%d[%d]; ", ta, argc);
+    for (int a = 0; a < argc; a++) {
+      buf_printf(b, "_t%d[%d] = ", ta, a); emit_boxed(c, argv[a], b); buf_puts(b, "; ");
+    }
+    char blk[24] = "NULL";
+    if (g_ctor_blk_tmp >= 0) snprintf(blk, sizeof blk, "_t%d", g_ctor_blk_tmp);
+    if (boxed)
+      buf_printf(b, "_t%d = sp_class_value_new_fallback_kw(_t%d, _t%d.tag == SP_TAG_CLASS ? "
+                    "sp_class_to_s(sp_unbox_class(_t%d)) : NULL, %d, _t%d, %s); } } _t%d; })",
+                 rt2, kt, kt, kt, argc, ta, blk, rt2);
+    else
+      buf_printf(b, "_t%d = sp_class_value_new_fallback_kw(sp_box_class(_t%d), sp_class_to_s(_t%d), %d, _t%d, %s); } } _t%d; })",
+                 rt2, kt, kt, argc, ta, blk, rt2);
   }
   else if (boxed)
     buf_printf(b, "default: sp_raise_nomethod(sp_nomethod_msg(\"new\", _t%d)); } _t%d; })", kt, rt2);

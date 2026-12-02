@@ -8050,7 +8050,108 @@ static sp_int sp_class_value_new_int_arg(sp_RbVal v) {
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(v)));
   return 0;
 }
+/* Range.new with its ends boxed, as sp_range_new_box builds the Range: here
+   a Symbol end's name is a frozen copy of the spelling the generated unit's
+   hook reads (sp_sym_to_s_new), not the header's interned handle, whose
+   table is the generated unit's own state */
+static sp_RbVal sp_cold_range_new(sp_RbVal f, sp_RbVal l, sp_int x) {
+  int fn = f.tag == SP_TAG_NIL, ln = l.tag == SP_TAG_NIL;
+  int fs = sp_rbval_is_string(f), ls = sp_rbval_is_string(l);
+  if ((fs || ls) && (fs || fn) && (ls || ln)) return sp_box_srange(sp_srange_new_box(f, l, x));
+  if (fs || ls) sp_raise_cls("ArgumentError", "bad value for range");
+  if ((f.tag == SP_TAG_SYM || fn) && (l.tag == SP_TAG_SYM || ln) && !(fn && ln)) {
+    sp_String *first = fn ? NULL : sp_sym_to_s_new((sp_sym)f.v.i);
+    SP_GC_ROOT(first);
+    sp_String *last = ln ? NULL : sp_sym_to_s_new((sp_sym)l.v.i);
+    SP_GC_ROOT(last);
+    sp_StrRange r = sp_srange_new(first, last, x);
+    r.sym = 1;
+    return sp_box_srange(r);
+  }
+  int ft = f.tag == SP_TAG_OBJ && f.cls_id == SP_BUILTIN_TIME && f.v.p, lt = l.tag == SP_TAG_OBJ && l.cls_id == SP_BUILTIN_TIME && l.v.p;
+  if ((ft || lt) && (ft || fn) && (lt || ln))
+    return sp_box_trange(sp_trange_new(ft ? (sp_Time *)f.v.p : NULL, lt ? (sp_Time *)l.v.p : NULL, x));
+  if (ft || lt) sp_raise_cls("ArgumentError", "bad value for range");
+  int fo = f.tag == SP_TAG_OBJ && f.cls_id >= 0, lo = l.tag == SP_TAG_OBJ && l.cls_id >= 0;
+  if ((fo || lo) && (fo || fn) && (lo || ln)) {
+    if (fo && lo) { sp_bool ok = FALSE; sp_poly_cmp(f, l, &ok); if (!ok) sp_raise_cls("ArgumentError", "bad value for range"); }
+    return sp_box_orange(sp_orange_new(f, l, x));
+  }
+  if (f.tag == SP_TAG_FLT || (fn && l.tag == SP_TAG_FLT))
+    return sp_box_frange(sp_frange_new_o(sp_poly_frange_bound(f, -HUGE_VAL), sp_poly_frange_bound(l, HUGE_VAL), x,
+                                         sp_poly_frange_bits(f, 1, 4) | sp_poly_frange_bits(l, 2, 8)));
+  return sp_box_range(sp_range_new_pend(sp_range_lo_bound(f), l, x));
+}
+/* Time.new with its arguments boxed (a Class value's `new`): none is the
+   current time, one String the string form, else up to six civil fields read
+   as Time.local reads them and a zone seventh (nil: local time) */
+static sp_Time *sp_time_new_list(sp_int argc, const sp_RbVal *av) {
+  sp_arity_check(argc, 0, 7, NULL);
+  if (argc == 0) return sp_time_now();
+  if (argc == 1 && sp_rbval_is_string(av[0])) return sp_time_parse(sp_rbval_string_bytes(av[0]));
+  int64_t f[6] = {0, 1, 1, 0, 0, 0};
+  int32_t ns = 0;
+  for (int i = 0; i < 6 && i < argc; i++) f[i] = sp_time_list_field(av[i], i, &ns);
+  int isu = 0, local = argc < 7 || av[6].tag == SP_TAG_NIL;
+  int64_t off = local ? 0 : sp_time_zone_val_off(av[6], &isu);
+  sp_Time *t = isu ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5])
+              : local ? sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5])
+              : sp_time_new_off(f[0], f[1], f[2], f[3], f[4], f[5], off);
+  t->tv_nsec = ns;
+  return t;
+}
+/* Time.new(..., in: zone, precision: n) with its arguments boxed: the zone
+   reads the fields, or re-reads the current time or a string that carries
+   none, as the static forms do (emit_time_civil_ctor); `precision:` is
+   checked and has no other use */
+static sp_Time *sp_time_new_list_in(sp_int argc, const sp_RbVal *av, sp_PolyPolyHash *kw) {
+  SP_GC_ROOT(kw);
+  sp_RbVal zone = sp_box_nil();
+  int has_in = 0;
+  for (sp_int i = 0; i < kw->len; i++) {
+    sp_RbVal k = kw->keys[kw->order[i]];
+    const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
+    if (kn && !strcmp(kn, "in")) { zone = kw->vals[kw->order[i]]; has_in = 1; }
+    else if (!(kn && !strcmp(kn, "precision")))
+      sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
+  }
+  SP_GC_ROOT_RBVAL(zone);
+  if (!has_in) return sp_time_new_list(argc, av);
+  if (argc == 7) sp_raise_cls("ArgumentError", "timezone argument given as positional and keyword arguments");
+  if (argc == 0) {
+    sp_Time *t = sp_time_now(); SP_GC_ROOT(t);
+    return sp_time_in_zone_v(t, zone, 0);
+  }
+  if (argc == 1 && sp_rbval_is_string(av[0])) {
+    const char *str = sp_rbval_string_bytes(av[0]);
+    int isu = 0, local = 0;
+    int64_t off = 0;
+    if (!sp_time_str_has_zone(str)) {
+      if (zone.tag == SP_TAG_NIL) local = 1;
+      else off = sp_time_zone_val_off(zone, &isu);
+    }
+    return sp_time_parse_in(str, local ? 0 : isu ? 1 : 2, off);
+  }
+  sp_RbVal f[7];
+  for (int i = 0; i < 6; i++) f[i] = i < argc ? av[i] : (i == 1 || i == 2 ? sp_box_int(1) : sp_box_int(0));
+  f[6] = zone;
+  return sp_time_new_list(7, f);
+}
+sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
+  SP_GC_ROOT(blk);
+  sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(av[argc - 1]);
+  SP_GC_ROOT(kw);
+  /* keywords spread from empty Hashes are no argument */
+  if (!kw || kw->len == 0) return sp_class_value_new_fallback_blk(cls, cn, argc - 1, av, blk);
+  if (cn && !strcmp(cn, "Time")) return sp_box_obj(sp_time_new_list_in(argc - 1, av, kw), SP_BUILTIN_TIME);
+  /* a `new` that takes no keywords takes them as one positional Hash */
+  return sp_class_value_new_fallback_blk(cls, cn, argc, av, blk);
+}
 sp_RbVal sp_class_value_new_fallback(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av) {
+  return sp_class_value_new_fallback_blk(cls, cn, argc, av, NULL);
+}
+sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
+  SP_GC_ROOT(blk);
   if (cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i))
     sp_raise_cls("TypeError", "can't create instance of singleton class");
   if (cn && sp_syserr_kind(cn, NULL) != SP_SYSERR_NONE) {
@@ -8080,6 +8181,16 @@ sp_RbVal sp_class_value_new_fallback(sp_RbVal cls, const char *cn, sp_int argc, 
   }
   /* the builtin classes whose instances the runtime builds from no more than
      an Integer, each as its static `K.new(...)` builds it */
+  if (cn && !strcmp(cn, "Range")) {
+    sp_arity_check(argc, 2, 3, NULL);
+    return sp_cold_range_new(av[0], av[1], argc == 3 && sp_poly_truthy(av[2]));
+  }
+  if (cn && !strcmp(cn, "Time")) return sp_box_obj(sp_time_new_list(argc, av), SP_BUILTIN_TIME);
+  if (cn && !strcmp(cn, "Proc")) {
+    sp_dyn_new_arity(argc, 0);
+    if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+    return sp_box_proc(blk);
+  }
   if (cn && !strncmp(cn, "Thread::", 8)) cn += 8;
   if (cn && !strcmp(cn, "Random")) {
     sp_dyn_new_arity(argc, 1);

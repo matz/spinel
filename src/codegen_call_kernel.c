@@ -205,7 +205,7 @@ static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
     case KF_NONE: case KF_TOP: case KF_MISS: break;
     }
   }
-  if (!kconv && recv >= 0) {
+  if (!kconv && recv >= 0 && !nt_str(nt, id, "vis_enforce")) {
     TyKind krt = comp_ntype(c, recv);
     NodeKind krk = nt_kind(nt, recv);
     int krecv_ok =

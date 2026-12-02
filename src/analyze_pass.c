@@ -17058,14 +17058,22 @@ static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int dep
   int changed = 0, skip = -1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
+    int top_mi = nm ? call_target(c, root, -1, nm, CT_TOP, NULL) : -1;
+    /* A main singleton method (`def self.m`) belongs only to main, never to
+       another instance_eval receiver; only an Object-inherited top-level def
+       is reachable bare without a receiver (and public_send still checks
+       visibility on the rebound self). */
+    int top_obj = top_mi >= 0 && !(c->scopes[top_mi].is_cmethod && c->scopes[top_mi].class_id < 0);
+    int pub_send = nt_str(nt, root, "vis_enforce") != NULL;
     /* the receiver's own method binds ahead of a top-level def (a private
        Object method) or the Kernel one of that name */
     int answers = nm && ((cls && builtin_method_known(cls, nm)) ||
-                         (builtin_object_method_known(nm) && call_target(c, root, -1, nm, CT_TOP, NULL) < 0));
+                         (builtin_object_method_known(nm) && !top_obj));
     if (nm && nt_ref(nt, root, "receiver") < 0 &&
-        (answers || (!ie_kernel_global(nm) && call_target(c, root, -1, nm, CT_TOP, NULL) < 0))) {
+        (answers || pub_send || (!ie_kernel_global(nm) && !top_obj))) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) return 0;
+      nt_node_set_int(nt, sn, "ie_self", 1);
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[root];
       nt_set_self_receiver(nt, root, sn);
@@ -17326,14 +17334,14 @@ int desugar_instance_eval_builtin(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
-    /* a boxed receiver: a receiverless call names the receiver's method, so
-       it takes a `self` receiver and the poly dispatch answers it for a
-       builtin value too; the body is spliced per class at emit time */
-    if (rt == TY_POLY) {
+    /* a boxed or nil receiver: a receiverless call names the receiver's method,
+       so it takes a `self` receiver and dispatches on the rebound self rather
+       than main */
+    if (rt == TY_POLY || rt == TY_NIL) {
       int blk = nt_ref(nt, id, "block");
       int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
       if (body >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode))
-        changed |= ie_subtree_self_calls(c, body, NULL, 0);
+        changed |= ie_subtree_self_calls(c, body, rt == TY_NIL ? "NilClass" : NULL, 0);
       continue;
     }
     /* builtin value receivers only; user objects ride ie_direct, and an
@@ -17349,8 +17357,13 @@ int desugar_instance_eval_builtin(Compiler *c) {
     if (nt_subtree_has_kind(nt, body, NK_DefNode)) continue;
     /* the block's ivars are the receiver's, which has none: spliced here
        they read and wrote the caller's. The codegen path reads them nil
-       and refuses a write (emit_call's non-object instance_exec). */
-    if (an_subtree_has_ivar(nt, nt_ref(nt, blk, "parameters"), 0) || an_subtree_has_ivar(nt, body, 0)) continue;
+       and refuses a write (emit_call's non-object instance_exec). Still give
+       receiverless calls a `self` receiver so they dispatch on the rebound
+       self rather than main. */
+    if (an_subtree_has_ivar(nt, nt_ref(nt, blk, "parameters"), 0) || an_subtree_has_ivar(nt, body, 0)) {
+      changed |= ie_subtree_self_calls(c, body, NULL, 0);
+      continue;
+    }
     {
       const char *rcls = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                        : rt == TY_RANGE ? "Range" : rt == TY_TIME ? "Time"

@@ -632,6 +632,10 @@ void nt_free(NodeTable *nt);
 int nt_clone_subtree(NodeTable *nt, int root);
 /* Does any node under `root` have kind `k`? (descends every ref and array field) */
 int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k);
+/* Does any node under `root` have a kind in ks[0..nk)? */
+int nt_subtree_has_any_kind(const NodeTable *nt, int root, const NodeKind *ks, int nk);
+/* Does the subtree rooted at `root` contain node `target`? */
+int nt_subtree_contains(const NodeTable *nt, int root, int target);
 /* The ids of the subtrees at roots[0..n), each once, in walk order (a node
    two roots share is listed once): a malloc'd list the caller frees, its
    length in *out. A walk of those subtrees alone. */

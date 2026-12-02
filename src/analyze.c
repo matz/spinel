@@ -3084,20 +3084,6 @@ int an_mark_kept_blocks(Compiler *c) {
   return ch;
 }
 
-/* Does the subtree rooted at `root` contain node `id`? Bounded recursion over
-   every ref/arr field. */
-static int a_subtree_contains(const NodeTable *nt, int root, int id, int depth) {
-  if (root < 0 || root >= nt->count || depth > 300) return 0;
-  if (root == id) return 1;
-  const SpNode *nd = &nt->nodes[root];
-  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++)
-    if (a_subtree_contains(nt, nt_ref_at(nt, root, i), id, depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (a_subtree_contains(nt, nd->a[i].ids[j], id, depth + 1)) return 1;
-  return 0;
-}
-
 /* Does this method's RETURN VALUE come out of a `yield`? For a lowered
    recursive yielder that matters to the C type: the emitted tail reads the
    block's answer out of the poly side-channel as a raw slot
@@ -3467,7 +3453,7 @@ void mark_proc_captures(Compiler *c) {
           for (int k = 0; k < qnn && !has; k++) if (sp_streq(qnames[k], nm)) has = 1;
           if (!has) continue;
           int qb = a_proc_body(c, q);
-          if (qb >= 0 && a_subtree_contains(nt, qb, id, 0)) { owned_q = 1; shadow = !q_is_proc; }
+          if (qb >= 0 && nt_subtree_contains(nt, qb, id)) { owned_q = 1; shadow = !q_is_proc; }
         }
         if (owned_q) owned = 1;
       }
@@ -3513,8 +3499,8 @@ void mark_proc_captures(Compiler *c) {
           int w = wns[wi];
           const char *wn = nt_str(nt, w, "name");
           if (c->nscope[w] != encl || !wn || !sp_streq(wn, nm)) continue;
-          if (pn >= 0 && a_subtree_contains(nt, pn, w, 0)) { lv->proc_rebinds = 1; continue; }
-          if (!procof) { lv->proc_rebinds = a_subtree_contains(nt, body, w, 0); continue; }
+          if (pn >= 0 && nt_subtree_contains(nt, pn, w)) { lv->proc_rebinds = 1; continue; }
+          if (!procof) { lv->proc_rebinds = nt_subtree_contains(nt, body, w); continue; }
           for (int f = procof[w]; f >= 0; f = procof[f])
             if (f == id) { lv->proc_rebinds = 1; break; }
         }
@@ -16356,7 +16342,7 @@ static int desugar_yielder_block_arg(Compiler *c) {
       if (trecv < 0 || nt_kind(nt, trecv) != NK_LocalVariableReadNode) continue;
       const char *tvn = nt_str(nt, trecv, "name");
       if (!tvn || !sp_streq(tvn, yname)) continue;
-      if (!a_subtree_contains(nt, ebody, id, 0)) continue;
+      if (!nt_subtree_contains(nt, ebody, id)) continue;
       /* `&y.to_proc` -> `&y` */
       for (int ba = 0; ba < n0; ba++)
         if (nt_kind(nt, ba) == NK_BlockArgumentNode && nt_ref(nt, ba, "expression") == id) {
@@ -16384,7 +16370,7 @@ static int desugar_yielder_block_arg(Compiler *c) {
       if (e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode) continue;
       const char *vn = nt_str(nt, e, "name");
       if (!vn || !sp_streq(vn, yname)) continue;
-      if (!a_subtree_contains(nt, ebody, id, 0)) continue;
+      if (!nt_subtree_contains(nt, ebody, id)) continue;
       char pnm[48];
       snprintf(pnm, sizeof pnm, "__yb_e_%s", comp_node_tag(c, id));
       int preq = nt_new_node(nt, "RequiredParameterNode");
@@ -24839,7 +24825,7 @@ static int an_param_fresh_at(Compiler *c, Scope *s, const char *vn, int use) {
   if (!vn || s->body < 0 || nt_kind(nt, s->body) != NK_StatementsNode) return 0;
   int bn = 0, ahead = 0;
   const int *bs = nt_arr(nt, s->body, "body", &bn);
-  for (int j = 0; j < bn && !a_subtree_contains(nt, bs[j], use, 0); j++) {
+  for (int j = 0; j < bn && !nt_subtree_contains(nt, bs[j], use); j++) {
     const char *wn = nt_kind(nt, bs[j]) == NK_LocalVariableWriteNode ? nt_str(nt, bs[j], "name") : NULL;
     if (wn && sp_streq(wn, vn)) ahead = 1;
   }
@@ -26944,19 +26930,6 @@ static int strbuf_block_param_source_walk(Compiler *c, const char *vn, Scope *vs
    parameter, not on into a callee, so a String stored there stays a copy
    the caller's element mutation never reaches. Refused (#6765), unless the
    callee's own demand already made the stored value the handle. */
-/* Does `n` hold node `x`, short of nothing (a block or a def inside runs
-   no earlier than n does)? */
-static int an_subtree_has(const NodeTable *nt, int n, int x) {
-  if (n < 0) return 0;
-  if (n == x) return 1;
-  const SpNode *nd = &nt->nodes[n];
-  for (int i = 0, _nr = nt_num_refs(nt, n); i < _nr; i++)
-    if (an_subtree_has(nt, nt_ref_at(nt, n, i), x)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (an_subtree_has(nt, nd->a[i].ids[j], x)) return 1;
-  return 0;
-}
 /* Does store `st` of method scope m run after a statement of m's body that
    binds parameter pn to a new Array or Hash (`pn = []`)? The store then
    fills that container, not the caller's: the body's statements run in
@@ -26976,7 +26949,7 @@ static int store_after_param_rebind(Compiler *c, Scope *m, const char *pn, int s
       break;
   }
   for (int j = i + 1; j < bn; j++)
-    if (an_subtree_has(nt, bb[j], st)) return 1;
+    if (nt_subtree_contains(nt, bb[j], st)) return 1;
   return 0;
 }
 /* Does call u hand a read of local `vn` as an argument, where
@@ -44454,7 +44427,7 @@ int local_sole_write(Compiler *c, int x) {
   int bn = 0; const int *bs = nt_arr(nt, s->body, "body", &bn);
   for (int j = 0, wi = -1; j < bn; j++) {
     if (bs[j] == wn) wi = j;
-    else if (wi >= 0 && a_subtree_contains(nt, bs[j], x, 0)) return nt_ref(nt, wn, "value");
+    else if (wi >= 0 && nt_subtree_contains(nt, bs[j], x)) return nt_ref(nt, wn, "value");
   }
   return -1;
 }

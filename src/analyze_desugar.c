@@ -1510,12 +1510,6 @@ static void xc_push(int **arr, int *n, int v) {
   if (!g) return;
   *arr = g; (*arr)[(*n)++] = v;
 }
-static int subtree_has(const NodeTable *nt, int root, int id) {
-  if (root == id) return 1;
-  if (root < 0 || root >= nt->count) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_has(nt, _ch, id)) return 1; }
-  return 0;
-}
 static int me_leaf_defined(const NodeTable *nt, const char *leaf) {
   for (int id = 0; id < nt->count; id++) {
     if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
@@ -1588,14 +1582,14 @@ static int me_body_defines(Compiler *c, const char *leaf, const char *m, int ski
   for (int id = 0; id < nt->count; id++) {
     if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
     const char *nm = class_def_name(nt, id);
-    if (!nm || !sp_streq(nm, leaf) || subtree_has(nt, skip, id)) continue;
+    if (!nm || !sp_streq(nm, leaf) || nt_subtree_contains(nt, skip, id)) continue;
     int body = class_def_body(nt, id);
     int bn = 0; const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int i = 0; i < bn; i++) {
       int rv = nt_ref(nt, bb[i], "receiver");
       /* a def the load record proves runs after the point asked is not there yet; one it cannot order counts */
       if ((((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && me_stmt_defines(nt, bb[i], m)) || sce_pending_stmt_defines(nt, bb[i], m)) &&
-          !(me_runs_after(c, bb[i], at, &once) || (!subtree_has(nt, id, at) && me_runs_after(c, id, at, &once)))) return 1;
+          !(me_runs_after(c, bb[i], at, &once) || (!nt_subtree_contains(nt, id, at) && me_runs_after(c, id, at, &once)))) return 1;
     }
   }
   return 0;
@@ -7777,7 +7771,7 @@ static const char *engine_written(NodeTable *nt, int id) {
 static int engine_lexically_nested(NodeTable *nt, int id) {
   for (int n = 0; n < nt->count; n++) {
     if (n == id || (!class_def_opens_cref(nt, n) && nt_kind(nt, n) != NK_SingletonClassNode)) continue;
-    if (subtree_has(nt, class_def_body(nt, n), id)) return 1;
+    if (nt_subtree_contains(nt, class_def_body(nt, n), id)) return 1;
   }
   return 0;
 }
@@ -7808,7 +7802,7 @@ static int mo_def_is_toplevel(NodeTable *nt, int def) {
     ans = 1;
     for (int n = 0; ans && n < nt->count; n++) {
       if (n == def || (!class_def_opens_cref(nt, n) && nt_kind(nt, n) != NK_SingletonClassNode)) continue;
-      if (!subtree_has(nt, class_def_body(nt, n), def)) continue;
+      if (!nt_subtree_contains(nt, class_def_body(nt, n), def)) continue;
       const char *hn = nt_kind(nt, n) == NK_ClassNode ? class_def_name(nt, n) : NULL;
       if (!hn || !sp_streq(hn, "Object") || !mo_def_is_toplevel(nt, n)) ans = 0;
     }
@@ -7837,8 +7831,8 @@ static int engine_inner_body(NodeTable *nt, int id) {
   int inner = -1;
   for (int n = 0; n < nt->count; n++) {
     int nb = n == id ? -1 : engine_frame_body(nt, n);
-    if (nb < 0 || !subtree_has(nt, nb, id)) continue;
-    if (inner < 0 || subtree_has(nt, engine_frame_body(nt, inner), n)) inner = n;
+    if (nb < 0 || !nt_subtree_contains(nt, nb, id)) continue;
+    if (inner < 0 || nt_subtree_contains(nt, engine_frame_body(nt, inner), n)) inner = n;
   }
   return inner;
 }
@@ -7927,12 +7921,12 @@ static int engine_may_rerun(NodeTable *nt, int id) {
     NodeKind k = nt_kind(nt, n);
     if (k == NK_RetryNode) {
       for (int b = 0; b < nt->count; b++)
-        if (nt_kind(nt, b) == NK_BeginNode && subtree_has(nt, b, n) && subtree_has(nt, b, id)) return 1;
+        if (nt_kind(nt, b) == NK_BeginNode && nt_subtree_contains(nt, b, n) && nt_subtree_contains(nt, b, id)) return 1;
       continue;
     }
     if (n == id || (k != NK_WhileNode && k != NK_UntilNode && k != NK_ForNode && k != NK_BlockNode &&
                     k != NK_DefNode && k != NK_LambdaNode)) continue;
-    if (subtree_has(nt, n, id)) return 1;
+    if (nt_subtree_contains(nt, n, id)) return 1;
   }
   return 0;
 }
@@ -7949,8 +7943,8 @@ static int engine_exclusive_arms(NodeTable *nt, int a, int b) {
     int th = nt_ref(nt, n, "statements");
     int el = nt_ref(nt, n, k == NK_UnlessNode ? "else_clause" : "subsequent");
     if (th < 0 || el < 0) continue;
-    if (!((subtree_has(nt, th, a) && subtree_has(nt, el, b)) ||
-          (subtree_has(nt, el, a) && subtree_has(nt, th, b)))) continue;
+    if (!((nt_subtree_contains(nt, th, a) && nt_subtree_contains(nt, el, b)) ||
+          (nt_subtree_contains(nt, el, a) && nt_subtree_contains(nt, th, b)))) continue;
     return !engine_may_rerun(nt, n);
   }
   return 0;
@@ -8012,10 +8006,10 @@ static int engine_method_absent(Compiler *c, const char *cls, const char *m, int
    the guard, or from two arms, is inside none: its definitions may be there
    without the guard. */
 static int engine_inside(const NodeTable *nt, int in, int id, int depth) {
-  if (subtree_has(nt, in, id)) return 1;
+  if (nt_subtree_contains(nt, in, id)) return 1;
   if (nt_nroots(nt) < 2 || depth > 8) return 0;
   for (int f = 1; f < nt_nroots(nt); f++) {
-    if (!subtree_has(nt, nt_root(nt, f), id)) continue;
+    if (!nt_subtree_contains(nt, nt_root(nt, f), id)) continue;
     int sites = 0;
     NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
       if (nt_int(nt, ld, "target_file", -1) != f) continue;
@@ -8089,7 +8083,7 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
         if (bp >= 0 && nt_kind(nt, bp) == NK_ConstantReadNode && sp_streq(nt_str(nt, bp, "name"), x)) first = id;
       }
     }
-  return first >= 0 && !subtree_has(nt, first, in) && elab_order(c, first, in) == PROG_BEFORE;
+  return first >= 0 && !nt_subtree_contains(nt, first, in) && elab_order(c, first, in) == PROG_BEFORE;
 }
 
 /* Is definition `id` in a module that only `in` mixes in anywhere (the
@@ -8098,7 +8092,7 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
 static int engine_def_mixed_in_only(NodeTable *nt, int id, int in) {
   int ndk = 0; const NodeKind *dk = class_def_module_kinds(&ndk);
   for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], md) {
-    if (!class_def_is_module(nt, md) || !subtree_has(nt, md, id)) continue;
+    if (!class_def_is_module(nt, md) || !nt_subtree_contains(nt, md, id)) continue;
     const char *leaf = class_def_name(nt, md);
     if (!leaf) return 0;
     int inside = 0;
@@ -8246,7 +8240,7 @@ static int me_record_defines(Compiler *c, const char *cls, const char *m, int in
   const NodeTable *nt = c->nt;
   int found = 0, unknown = 0, rec = 0, data = -1;
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
-    if (subtree_has(nt, in, id)) continue;
+    if (nt_subtree_contains(nt, in, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     int call = nm && sp_streq(nm, cls) ? class_def_record(nt, id) : -1;
     if (call < 0) continue;
@@ -8289,7 +8283,7 @@ static int me_record_defines(Compiler *c, const char *cls, const char *m, int in
   }
   /* (a reopen's `private :mem` or undef_method) */
   for (int id = 0; rec && !unknown && id < nt->count; id++) {
-    if (!class_def_is_class(nt, id) || subtree_has(nt, in, id)) continue;
+    if (!class_def_is_class(nt, id) || nt_subtree_contains(nt, in, id)) continue;
     const char *nm = class_def_key(c, id);
     if (nm && sp_streq(nm, cls) && me_stmts_vis(nt, class_def_body(nt, id), m)) unknown = 1;
   }
@@ -20149,7 +20143,7 @@ int desugar_conditional_defs(Compiler *c) {
         int own = v[a].cm == g[k].cm && !strcmp(v[a].path, g[k].path), same = od >= 0 && own;
         if (v[a].lf >= 0 && cdef_may_bind(nt, v[a].lf, base, own, g[k].cm)) break;
         if (same && sp_streq(cdef_lit(nt, nw), base)) break;
-        if (!same || !sp_streq(cdef_lit(nt, od), base) || (g[k].br >= 0 && !subtree_has(nt, g[k].br, v[a].al)))
+        if (!same || !sp_streq(cdef_lit(nt, od), base) || (g[k].br >= 0 && !nt_subtree_contains(nt, g[k].br, v[a].al)))
           continue;
         nt_node_set_str(nt, od, nt_kind(nt, od) == NK_SymbolNode ? "value" : "content", nm[k]);
       }
@@ -24261,19 +24255,6 @@ static void rd_subtree_calls(const NodeTable *nt, int id, int *bad, RdCalls *cal
     for (int k = 0; k < nd->a[j].n; k++) rd_subtree_calls(nt, nd->a[j].ids[k], bad, calls);
 }
 
-static int rd_subtree_reads(const NodeTable *nt, int id, const char *name) {
-  if (id < 0 || id >= nt->count) return 0;
-  if (nt_kind(nt, id) == NK_LocalVariableReadNode) {
-    const char *nm = nt_str(nt, id, "name");
-    if (nm && sp_streq(nm, name)) return 1;
-  }
-  const SpNode *nd = &nt->nodes[id];
-  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (rd_subtree_reads(nt, nt_ref_at(nt, id, j), name)) return 1;
-  for (int j = 0; j < nd->na; j++)
-    for (int k = 0; k < nd->a[j].n; k++) if (rd_subtree_reads(nt, nd->a[j].ids[k], name)) return 1;
-  return 0;
-}
-
 /* The parameter nodes of `def`, in the order Ruby binds them. */
 static int rd_params(const NodeTable *nt, int def, int *out, int cap) {
   int pn = nt_ref(nt, def, "parameters");
@@ -24391,7 +24372,7 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
     for (int k = 0; k < np; k++) {
       if (ps[k] == ds[i].param) { before = 0; continue; }
       const char *an = nt_str(nt, ps[k], "name");
-      if (!an || !rd_subtree_reads(nt, ds[i].val, an)) continue;
+      if (!an || !subtree_reads_local(nt, ds[i].val, an)) continue;
       if (before) args[na++] = an; else later_read = 1;
     }
     if (later_read) continue;
@@ -27736,13 +27717,6 @@ static int cn_reads_outer_local(const NodeTable *nt, int node, int level) {
   return 0;
 }
 
-static int cn_contains(const NodeTable *nt, int root, int target) {
-  if (root < 0) return 0;
-  if (root == target) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (cn_contains(nt, _ch, target)) return 1; }
-  return 0;
-}
-
 /* the class body a Class.new block becomes: its statements, as a StatementsNode */
 static int cn_body(NodeTable *nt, int blk) {
   int bb = nt_ref(nt, blk, "body");
@@ -29279,7 +29253,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       /* an anonymous class that is the same every time: name it */
       int rn2 = 0; const int *rs = nt_arr(nt, host_st, "body", &rn2);
       int at = -1;
-      for (int k = 0; k < rn2 && at < 0; k++) if (cn_contains(nt, rs[k], id)) at = k;
+      for (int k = 0; k < rn2 && at < 0; k++) if (nt_subtree_contains(nt, rs[k], id)) at = k;
       if (at < 0) continue;
       char name[64]; snprintf(name, sizeof name, "SpinelAnonClass%d", ++serial);
       int cls = cn_make_class(nt, id, is_module, name, super_node, body);

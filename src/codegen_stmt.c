@@ -5356,15 +5356,6 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
    walk follows parents through the scope's node range, which the table does
    not index directly: the nearest enclosing BlockNode is found by scanning
    for a block whose body subtree holds the node. */
-static int cg_subtree_contains(const NodeTable *nt, int root, int id, int depth) {
-  if (root < 0 || depth > 200) return 0;
-  if (root == id) return 1;
-  const SpNode *nd = &nt->nodes[root];
-  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) if (cg_subtree_contains(nt, nt_ref_at(nt, root, i), id, depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++) if (cg_subtree_contains(nt, nd->a[i].ids[j], id, depth + 1)) return 1;
-  return 0;
-}
 static int node_in_iter_block(Compiler *c, int node, int scope_idx) {
   const NodeTable *nt = c->nt;
   int inner_loop = 0, in_block = 0;
@@ -5375,17 +5366,17 @@ static int node_in_iter_block(Compiler *c, int node, int scope_idx) {
     NodeKind k = nt_kind(nt, id);
     if (nt_is_loop_kind(k)) {
       int body = nt_ref(nt, id, "statements");
-      if (body >= 0 && cg_subtree_contains(nt, body, node, 0)) return 0;
+      if (body >= 0 && nt_subtree_contains(nt, body, node)) return 0;
     }
     if (k == NK_LambdaNode) {
       int body = nt_ref(nt, id, "body");
-      if (body >= 0 && cg_subtree_contains(nt, body, node, 0)) return 0;
+      if (body >= 0 && nt_subtree_contains(nt, body, node)) return 0;
     }
     if (k == NK_CallNode) {
       int blk = nt_ref(nt, id, "block");
       if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
       int body = nt_ref(nt, blk, "body");
-      if (body < 0 || !cg_subtree_contains(nt, body, node, 0)) continue;
+      if (body < 0 || !nt_subtree_contains(nt, body, node)) continue;
       const char *nm = nt_str(nt, id, "name");
       if (nm && (sp_streq(nm, "loop") || sp_streq(nm, "proc") || sp_streq(nm, "lambda") ||
                  sp_streq(nm, "catch") || sp_streq(nm, "new") || sp_streq(nm, "fork") ||
@@ -22356,7 +22347,7 @@ static void emit_class_const_name(Compiler *c, const char *key, const char *name
    singleton class, which no class of the program stands for. */
 static int cpath_in_singleton(Compiler *c, int id) {
   NT_FOREACH_KIND(c->nt, NK_SingletonClassNode, sc)
-    if (cg_subtree_contains(c->nt, sc, id, 0)) return 1;
+    if (nt_subtree_contains(c->nt, sc, id)) return 1;
   return 0;
 }
 

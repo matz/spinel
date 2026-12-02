@@ -2103,13 +2103,6 @@ static int ct_ivs_may_write_in(Compiler *c, struct CtMacroFacts *f, int id, int 
   return nt_walk_preorder(c->nt, id, ct_ivs_may_write_cb, &u);
 }
 static int ct_ivs_may_write(Compiler *c, struct CtMacroFacts *f, int id) { return ct_ivs_may_write_in(c, f, id, 0); }
-static NtWalkAction ct_contains_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)nt; (void)depth;
-  return id == *(const int *)ud ? NT_WALK_STOP : NT_WALK_CONTINUE;
-}
-static int ct_contains(const NodeTable *nt, int root, int x) {
-  return nt_walk_preorder(nt, root, ct_contains_cb, &x);
-}
 
 static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, CtIvs *st);
 /* the arms of if or unless node n: its statements, and its else part (an
@@ -2120,7 +2113,7 @@ static int ct_ivs_branch(Compiler *c, struct CtMacroFacts *f, int n, int stop, C
   if (ct_ivs_may_write(c, f, nt_ref(nt, n, "predicate"))) ct_ivs_open(st);
   int then = nt_ref(nt, n, "statements"), el = nt_ref(nt, n, is_if ? "subsequent" : "else_clause");
   if (stop >= 0) {   /* the arm holding stop, from the state before the if */
-    if (ct_contains(nt, then, stop)) return ct_ivs_list(c, f, then, stop, st);
+    if (nt_subtree_contains(nt, then, stop)) return ct_ivs_list(c, f, then, stop, st);
     if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) return ct_ivs_list(c, f, nt_ref(nt, el, "statements"), stop, st);
     if (el >= 0 && (nt_is_cond_kind(nt_kind(nt, el)))) return ct_ivs_branch(c, f, el, stop, st);
     ct_ivs_open(st);
@@ -2166,7 +2159,7 @@ static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, 
     int s = b[i];
     NodeKind k = nt_kind(nt, s);
     if (s == stop) return 1;
-    if (stop >= 0 && ct_contains(nt, s, stop)) {
+    if (stop >= 0 && nt_subtree_contains(nt, s, stop)) {
       if (nt_is_cond_kind(k)) return ct_ivs_branch(c, f, s, stop, st);
       ct_ivs_open(st);
       return 1;

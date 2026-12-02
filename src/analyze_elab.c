@@ -1280,6 +1280,9 @@ static int lr_plan_place(Compiler *c, int id, int depth) {
    which is asked of the map as it is */
 int elab_plan_enter(Compiler *c, int id) {
   LoadRecord *r = lr_get(c);
+  /* (while the registration's walk makes the map there is none to copy:
+     the asks read the map as the walk has made it so far) */
+  if (r->walk) return 0;
   if (!r->plan_made) {
     elab_fresh(c);
     r->plan.st = lr_dup(r->st, sizeof *r->st * (size_t)r->nst); r->plan.nst = r->plan.cst = r->nst;
@@ -7801,6 +7804,9 @@ void elab_mark_versions(Compiler *c) {
    holds a child it shares with the node that replaced it. */
 const int *elab_node_parents(Compiler *c, int *n) {
   LoadRecord *r = elab_fresh(c);
+  /* (while the registration's walk makes the map, which no build has made
+     yet, the tree's parents: elab_body_self_object) */
+  if (r->walk && !r->up) { *n = c->nt->count; return comp_parent_map(c); }
   *n = r->n;
   return lr_par(c, 0);
 }

@@ -1476,18 +1476,46 @@ static void prog_note_rescues(Compiler *c) {
   free(scc);
 }
 
+/* Is missing require node `id` lexically guarded by an enclosing rescue
+   clause that catches LoadError (LoadError, ScriptError, Exception, bare or
+   root-scoped, without the program writing that constant where the clause
+   looks it up)? Unlike prog_rescue_runs (which drives dead-branch and
+   sure-execution analysis), this does not bail out on unrelated computed
+   send/const_set calls elsewhere in the program, and also recognises a
+   require after earlier statements in the begin, a subsequent rescue
+   clause, or a clause with retry. */
+static int prog_missing_require_rescued(Compiler *c, const int *parent, int id) {
+  const NodeTable *nt = c->nt;
+  for (int cur = id, p = parent[id]; p >= 0; cur = p, p = parent[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_BeginNode && nt_ref(nt, p, "statements") == cur) {
+      for (int rc = nt_ref(nt, p, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent")) {
+        int n = 0;
+        const int *v = nt_arr(nt, rc, "exceptions", &n);
+        for (int i = 0; i < n; i++) {
+          NodeKind k = nt_kind(nt, v[i]);
+          const char *nm = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, v[i], "parent") < 0)
+                           ? nt_str(nt, v[i], "name") : NULL;
+          if (is_load_error_catch_name(nm) && !prog_rescue_name_written(c, parent, rc, nm)) return 1;
+        }
+      }
+    }
+    if (nt_is_callable_kind(pk) || nt_is_class_or_mod_kind(pk) || pk == NK_SingletonClassNode)
+      break;
+  }
+  return 0;
+}
+
 /* The warning a require of no file gets where the program runs it (seen,
-   prog_reach), unless the clause its begin's body runs for it catches the
-   LoadError it raises (prog_rescue_runs: the fat-binary fallback,
+   prog_reach), unless an enclosing rescue clause catches the LoadError it
+   raises (prog_missing_require_rescued: the fat-binary fallback,
    `require "x/#{v}/x_native" rescue LoadError require "x/x_native"`). */
 static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
   const NodeTable *nt = c->nt;
   const int *parent = comp_parent_map(c);
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     if (seen[id] != 1 || !is_load_how_missing(nt_str(nt, id, "how"))) continue;
-    int list = parent[id], b = list >= 0 ? parent[list] : -1;
-    if (b >= 0 && nt_kind(nt, b) == NK_BeginNode && nt_ref(nt, b, "statements") == list &&
-        prog_rescue_runs(nt, nt_ref(nt, b, "rescue_clause")) == 1) continue;
+    if (prog_missing_require_rescued(c, parent, id)) continue;
     int r = prog_root_of(c, parent, id);
     const char *file = r >= 0 ? nt_str(nt, r, "file_path") : nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
     /* --strict-require (spin build): a require no file answers is a

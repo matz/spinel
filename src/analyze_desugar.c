@@ -2403,6 +2403,38 @@ static int kr_arg_hits(const NodeTable *nt, int arg, const char **names, int nn)
   return 0;
 }
 
+static int kr_clone_hoisted_arg(NodeTable *nt, int arg, const char **names, int nn) {
+  if (arg < 0) return -1;
+  if (nt_kind(nt, arg) == NK_ArrayNode) {
+    int en = 0; const int *el0 = nt_arr(nt, arg, "elements", &en);
+    if (!el0 || en == 0) return -1;
+    int *el = (int *)sp_xmalloc(sizeof(int) * (size_t)en);
+    memcpy(el, el0, sizeof(int) * (size_t)en);
+    int *out = (int *)sp_xmalloc(sizeof(int) * (size_t)en);
+    int nout = 0;
+    for (int e = 0; e < en; e++) {
+      int c1 = kr_clone_hoisted_arg(nt, el[e], names, nn);
+      if (c1 >= 0) out[nout++] = c1;
+    }
+    free(el);
+    int ar = -1;
+    if (nout > 0) {
+      ar = nt_new_node(nt, "ArrayNode");
+      if (ar >= 0) {
+        nt_node_set_int(nt, ar, "node_line", nt_int(nt, arg, "node_line", 0));
+        nt_node_set_int(nt, ar, "node_file", nt_int(nt, arg, "node_file", 0));
+        nt_node_set_arr(nt, ar, "elements", out, nout);
+      }
+    }
+    free(out);
+    return ar;
+  }
+  const char *sn = vis_arg_name(nt, arg);
+  for (int m = 0; sn && m < nn; m++)
+    if (sp_streq(names[m], sn)) return nt_clone_subtree(nt, arg);
+  return -1;
+}
+
 /* Mirror `module Kernel; private/public/protected/module_function :m; end`
    statements inside nested control-flow (loops, branches) to `class Object`
    whenever `m` is one of the hoisted Kernel defs, matching the top-level
@@ -2437,19 +2469,35 @@ static void kernel_reopen_mirror_nested(const Compiler *c, NodeTable *nt, int no
               mb[nmb++] = d;
               const char *vm = nt_kind(nt, d) == NK_CallNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
               if (!vm || !visibility_of_name(vm) || kr_is_visibility_marker(nt, d) || nt_ref(nt, d, "block") >= 0) continue;
-              int an = 0; const int *av = nt_call_args(nt, d, &an);
+              int an = 0; const int *av0 = nt_call_args(nt, d, &an);
               int hits = 0;
               for (int a = 0; a < an && !hits; a++)
-                hits = kr_arg_hits(nt, av[a], names, nn);
+                hits = kr_arg_hits(nt, av0[a], names, nn);
               if (!hits) continue;
-              int cl = nt_clone_subtree(nt, d);
-              int oc = nt_new_node(nt, "ClassNode");
-              int ocp = nt_new_node(nt, "ConstantPathNode");
-              int ob = nt_new_node(nt, "StatementsNode");
-              if (cl >= 0 && oc >= 0 && ocp >= 0 && ob >= 0) {
-                if (visibility_of_name(vm) == BVIS_MODULE_FUNCTION) nt_node_set_str(nt, cl, "name", "private");
-                nt_node_set_int(nt, oc, "node_line", nt_int(nt, d, "node_line", nt_int(nt, st, "node_line", 0)));
-                nt_node_set_int(nt, oc, "node_file", nt_int(nt, d, "node_file", nt_int(nt, st, "node_file", 0)));
+              int *av = (int *)sp_xmalloc(sizeof(int) * (size_t)an);
+              memcpy(av, av0, sizeof(int) * (size_t)an);
+              int *fav = (int *)sp_xmalloc(sizeof(int) * (size_t)an);
+              int nfav = 0;
+              for (int a = 0; a < an; a++) {
+                int fa = kr_clone_hoisted_arg(nt, av[a], names, nn);
+                if (fa >= 0) fav[nfav++] = fa;
+              }
+              int cl = nfav > 0 ? nt_new_node(nt, "CallNode") : -1;
+              int clargs = cl >= 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
+              int oc = clargs >= 0 ? nt_new_node(nt, "ClassNode") : -1;
+              int ocp = oc >= 0 ? nt_new_node(nt, "ConstantPathNode") : -1;
+              int ob = ocp >= 0 ? nt_new_node(nt, "StatementsNode") : -1;
+              if (cl >= 0 && clargs >= 0 && oc >= 0 && ocp >= 0 && ob >= 0) {
+                int dl = nt_int(nt, d, "node_line", nt_int(nt, st, "node_line", 0));
+                int df = nt_int(nt, d, "node_file", nt_int(nt, st, "node_file", 0));
+                nt_node_set_int(nt, cl, "node_line", dl);
+                nt_node_set_int(nt, cl, "node_file", df);
+                nt_node_set_str(nt, cl, "name", visibility_of_name(vm) == BVIS_MODULE_FUNCTION ? "private" : vm);
+                nt_node_set_ref(nt, cl, "receiver", -1);
+                nt_node_set_arr(nt, clargs, "arguments", fav, nfav);
+                nt_node_set_ref(nt, cl, "arguments", clargs);
+                nt_node_set_int(nt, oc, "node_line", dl);
+                nt_node_set_int(nt, oc, "node_file", df);
                 nt_node_set_ref(nt, ocp, "parent", -1);
                 nt_node_set_str(nt, ocp, "name", core_class_name(CORE_OBJECT));
                 nt_node_set_ref(nt, oc, "constant_path", ocp);
@@ -2458,6 +2506,8 @@ static void kernel_reopen_mirror_nested(const Compiler *c, NodeTable *nt, int no
                 mb[nmb++] = oc;
                 mirrored = 1;
               }
+              free(fav);
+              free(av);
             }
             if (mirrored) {
               nt_node_set_arr(nt, body, "body", mb, nmb);

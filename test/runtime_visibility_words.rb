@@ -143,3 +143,20 @@ while k < 2
   end
   k += 1
 end
+
+# Nested `module Kernel` visibility word with mixed hoisted + non-hoisted names
+# must only mirror the hoisted Kernel names onto Object, leaving Object's own
+# public override unchanged while preserving the module body's return value.
+class Object
+  def srand(*a) = :obj_srand
+end
+module Kernel
+  def kr_mix = :mix
+end
+mix_ret = if ARGV.empty?
+  module Kernel
+    private :kr_mix, :srand
+    :mix_ok
+  end
+end
+p [:b7_kr_mix, mix_ret, Kernel.public_method_defined?(:kr_mix), Object.public_method_defined?(:kr_mix), Object.public_method_defined?(:srand), Object.new.public_send(:srand)]

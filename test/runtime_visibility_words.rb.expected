@@ -23,3 +23,4 @@
 [:b5_kr_raise, true, true]
 [:b6_prot_y, 0, [:py, :ran]]
 [:b6_prot_y, 1, :prot_err]
+[:b7_kr_mix, :mix_ok, false, false, true, :obj_srand]

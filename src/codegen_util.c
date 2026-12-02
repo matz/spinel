@@ -7978,6 +7978,13 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
   if (ty_is_array(t)) self_cls = "Array";
   else if (ty_is_hash(t)) self_cls = "Hash";
   if (!self_cls) return -1;
+  /* A program class/module that is not a top-level reopened builtin (e.g.
+     `Box::String`, `N::Integer`) must not match builtin scalar types by leaf
+     name; only a program module actually mixed into `self_cls` can match. */
+  if (mod >= 0 && mod < c->nclasses &&
+      (comp_class_in_namespace(c, mod) ||
+       (c->classes[mod].core_slot < 0 && !(is_builtin_reopen(cn) && builtin_class_id(cn) != 0))))
+    return exact ? 0 : tmc_prog_module_in_builtin(c, self_cls, mod);
   if (sp_streq(cn, self_cls)) return 1;
   if (exact) return 0;
   if (is_object_root(cn)) return 1;

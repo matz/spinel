@@ -6996,7 +6996,7 @@ static int qc_header_runs_first(Compiler *c, const int *par, int hd, int w) {
     }
     return 0;
   }
-  return 0;
+  return prog_order(c, hd, w) == PROG_BEFORE;
 }
 /* `Bar = Class.new { }` (or Module.new) and a header `class Bar` in the
    same body, where the write may run without the header or the header
@@ -7170,15 +7170,22 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
    `class Point` body reopening it. */
 static void qc_refuse_struct_holder_headers(Compiler *c) {
   const NodeTable *nt = c->nt;
-  ANameIndex holders = { 0 };
+  ANameIndex holders = { 0 }, reopens = { 0 };
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (wn && class_def_is_record_call(nt, nt_ref(nt, w, "value"))) ani_add(&holders, wn, w);
   }
   if (!holders.n) return;
   ani_sort(&holders);
-  const int *par = comp_parent_map(c);
   const NodeKind HK[2] = { NK_ClassNode, NK_ModuleNode };
+  for (int ri = 0; ri < 2; ri++)
+    NT_FOREACH_KIND(nt, HK[ri], rh) {
+      int rcp = nt_ref(nt, rh, "constant_path");
+      const char *rn = rcp >= 0 && nt_kind(nt, rcp) == NK_ConstantReadNode ? nt_str(nt, rcp, "name") : NULL;
+      if (rn) ani_add(&reopens, rn, rh);
+    }
+  ani_sort(&reopens);
+  const int *par = comp_parent_map(c);
   for (int hi = 0; hi < 2; hi++)
     NT_FOREACH_KIND(nt, HK[hi], id) {
       int cp = nt_ref(nt, id, "constant_path");
@@ -7192,43 +7199,71 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
       if (!hn) continue;
       int fi = ani_first(&holders, hn);
       if (fi >= holders.n || !sp_streq(holders.e[fi].name, hn)) continue;
+      int rfi = ani_first(&reopens, hn);
+      /* Collect the actual lexical scopes visible from `id` (innermost first,
+         stopping at an `::`-anchored outer header, then top level ""). A
+         compact header `module A::B` opens only `A::B`, not `A`. */
+      char scopes[34][256];
+      int nsc = 0;
+      if (!root_anc) {
+        int cur = id;
+        for (int b = par[id]; b >= 0 && nsc < 32; b = par[b]) {
+          if (!class_def_opens_cref(nt, b)) continue;
+          qc_enclosing_path(nt, par, cur, scopes[nsc++], sizeof scopes[0]);
+          cur = b;
+          int bcp = nt_ref(nt, b, "constant_path");
+          char chain[QC_MAXDEPTH + 1][64];
+          int abs_anchor = 0;
+          if (bcp >= 0) (void)qc_read_chain(nt, bcp, chain, &abs_anchor);
+          if (abs_anchor) break;
+        }
+      }
+      scopes[nsc][0] = 0;
+      nsc++;
       char hpath[256];
       qc_enclosing_path(nt, par, id, hpath, sizeof hpath);
-      for (int q = fi; q < holders.n && sp_streq(holders.e[q].name, hn); q++) {
-        int w = holders.e[q].v;
-        char wpath[256];
-        qc_enclosing_path(nt, par, w, wpath, sizeof wpath);
-        if (root_anc && wpath[0]) continue;
-        /* w must be visible from hpath (same body or an enclosing scope) */
-        size_t wl = strlen(wpath);
-        if (wl > 0 && !(sp_streq(hpath, wpath) ||
-                        (strncmp(hpath, wpath, wl) == 0 && hpath[wl] == ':' && hpath[wl + 1] == ':'))) continue;
-        int away = !sp_streq(hpath, wpath);
-        int shadowed = 0, reopened = 0, reopened_before = 0;
-        for (int ri = 0; ri < 2; ri++)
-          NT_FOREACH_KIND(nt, HK[ri], rh) {
-            int rcp = nt_ref(nt, rh, "constant_path");
-            const char *rn = rcp >= 0 && nt_kind(nt, rcp) == NK_ConstantReadNode ? nt_str(nt, rcp, "name") : NULL;
-            if (!rn || !sp_streq(rn, hn)) continue;
-            char rpath[256];
-            qc_enclosing_path(nt, par, rh, rpath, sizeof rpath);
-            if (sp_streq(rpath, wpath)) {
-              reopened = 1;
-              if (qc_header_runs_first(c, par, rh, id)) reopened_before = 1;
-            } else if (away && sp_streq(rpath, hpath)) {
-              shadowed = 1;
-            }
-          }
-        if (shadowed) continue;
-        if (!away && (!reopened || reopened_before)) continue;
-        char msg[512];
-        snprintf(msg, sizeof msg, "a class or module under %s, a constant that holds a Struct or Data class, "
-                 "is not supported here; write it in the body that writes %s, after any `class %s` body",
-                 hn, hn, hn);
-        unsupported_feature(c, id, msg);
-        break;
+      /* Lexical lookup of `hn`: innermost visible scope defining `hn` wins. */
+      int resolved_w = -1;
+      char wpath[256] = "";
+      for (int si = 0; si < nsc; si++) {
+        int found_w = -1, found_r = 0;
+        for (int q = fi; q < holders.n && sp_streq(holders.e[q].name, hn); q++) {
+          char cand[256];
+          qc_enclosing_path(nt, par, holders.e[q].v, cand, sizeof cand);
+          if (sp_streq(cand, scopes[si])) { found_w = holders.e[q].v; break; }
+        }
+        if (found_w >= 0) {
+          resolved_w = found_w;
+          snprintf(wpath, sizeof wpath, "%s", scopes[si]);
+          break;
+        }
+        for (int q = rfi; q < reopens.n && sp_streq(reopens.e[q].name, hn); q++) {
+          char cand[256];
+          qc_enclosing_path(nt, par, reopens.e[q].v, cand, sizeof cand);
+          if (sp_streq(cand, scopes[si])) { found_r = 1; break; }
+        }
+        if (found_r) break;   /* shadowed by a regular class/module in this lexical scope */
       }
+      if (resolved_w < 0) continue;
+      int away = !sp_streq(hpath, wpath);
+      int reopened = 0, reopened_before = 0;
+      for (int q = rfi; q < reopens.n && sp_streq(reopens.e[q].name, hn); q++) {
+        int rh = reopens.e[q].v;
+        char rpath[256];
+        qc_enclosing_path(nt, par, rh, rpath, sizeof rpath);
+        if (sp_streq(rpath, wpath)) {
+          reopened = 1;
+          if (qc_header_runs_first(c, par, rh, id)) reopened_before = 1;
+        }
+      }
+      if (!away && (!reopened || reopened_before)) continue;
+      char msg[512];
+      snprintf(msg, sizeof msg, "a class or module under %s, a constant that holds a Struct or Data class, "
+               "is not supported here; write it in the body that writes %s, after any `class %s` body",
+               hn, hn, hn);
+      unsupported_feature(c, id, msg);
     }
+  ani_free(&reopens);
   ani_free(&holders);
 }
 

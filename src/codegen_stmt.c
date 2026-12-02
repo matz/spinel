@@ -11423,9 +11423,9 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
           /* isa_match_name: a qualified path naming a builtin exception
              matches by its FULL name ("Errno::ENOENT", the name the raised
              exception carries), the leaf otherwise */
-          char cq2[192];
+          char cq2[192], vk2[192];
           const char *cn2 = (nt_is_const_ref_kind(cty2_k))
-                           ? isa_match_key(c, conds[j], cq2, sizeof cq2) : NULL;
+                           ? isa_match_class_name(c, conds[j], cq2, sizeof cq2) : NULL;
           /* a VALUE constant (`STATE_TITLE = :title`; registered in
              comp_const with a real type) in `when` is an equality test,
              not Module#=== -- treating it as a class name folded every
@@ -11435,7 +11435,10 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
              to a constant false and the branch was never taken. So is a
              builtin's value constant (`Socket::AF_INET`, `File::SEPARATOR`):
              typed a number or a String, not a class (pm_value_const). */
-          if (cn2 && when_value_const(c, conds[j], cn2)) cn2 = NULL;
+          if (cn2) {
+            const char *vk = isa_match_key(c, conds[j], vk2, sizeof vk2);
+            if (when_value_const(c, conds[j], vk ? vk : cn2)) cn2 = NULL;
+          }
         /* a class whose own class method `===` (or an ancestor's) answers
            `when Klass`: that method with the subject, as CRuby calls it */
         if (cn2 && emit_when_class_cmethod_eq(c, conds[j], t, pt, b)) { }

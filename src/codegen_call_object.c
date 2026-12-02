@@ -742,7 +742,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int sv_nil_ie = g_ie_nil_ivars; g_ie_nil_ivars = 0;
       if (nexec) emit_args_off_self(c, niav, niac, g_pre);
       g_ie_nil_ivars = id + 1;
-      BiRen nbi = { .cs_nren = g_nren };
+      BiRen nbi = { .cs_nren = g_nren, .ie_exec = nexec };
       nbi.bi_nren = nblk_fwd && g_block_nren < nbi.cs_nren ? g_block_nren : nbi.cs_nren;
       nbi.cnt = nbi.cs_nren - nbi.bi_nren;
       /* --share-strings: the call read as the handle (strbuf_route_ie)
@@ -887,6 +887,16 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         return 1;
       }
       if (nblk < 0 && (nexec || argc == 0) && !g_current_scope_is_lowered) {
+        int sv_nargov = g_n_argov;
+        if (recv >= 0) {
+          emit_indent(g_pre, g_indent);
+          buf_puts(g_pre, "(void)("); emit_expr_for_effect(c, recv, g_pre); buf_puts(g_pre, ");\n");
+        }
+        if (nexec) {
+          int an; const int *av = nt_call_args(nt, id, &an);
+          emit_args_off_self(c, av, an, g_pre);
+        }
+        view_unbind(sv_nargov);
         buf_printf(b, "(sp_raise_cls(\"%s\", \"%s\"), ", nexec ? "LocalJumpError" : "ArgumentError",
                    nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
         emit_ie_param_default(c, repr_of(c, id).as_ty, b);

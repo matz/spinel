@@ -328,20 +328,21 @@ void emit_method_call(Compiler *c, int id, Buf *b) {
   if (pl.via == UC_TOP && pl.vis_cell) {
     const LocalVar *g = cplan_vis_cell_var(c, &pl);
     if (g) {
-      Buf call = {0}, refuse = {0};
-      if (emit_vis_refusal_guard(c, id, &refuse)) {
+      Buf call = {0}, ref_priv = {0}, ref_prot = {0};
+      if (emit_vis_refusal_guard_vis(c, id, SP_VIS_PRIVATE, &ref_priv) &&
+          emit_vis_refusal_guard_vis(c, id, SP_VIS_PROTECTED, &ref_prot)) {
         emit_method_call_plain(c, id, &call, &pl);
         int is_void = pl.mi >= 0 && c->scopes[pl.mi].ret == TY_VOID;
         const char *fmt = repr_slot_kind(c, g) == RK_BOXED
-            ? (is_void ? "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? (void)(%s) : (void)(%s))"
-                       : "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? %s : %s)")
-            : (is_void ? "(gv_%s == %dLL ? (void)(%s) : (void)(%s))"
-                       : "(gv_%s == %dLL ? %s : %s)");
-        buf_printf(b, fmt, g->name, SP_VIS_PRIVATE, refuse.p, call.p);
-        free(call.p); free(refuse.p);
+            ? (is_void ? "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? (void)(%s) : sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? (void)(%s) : (void)(%s))"
+                       : "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? %s : sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? %s : %s)")
+            : (is_void ? "(gv_%s == %dLL ? (void)(%s) : gv_%s == %dLL ? (void)(%s) : (void)(%s))"
+                       : "(gv_%s == %dLL ? %s : gv_%s == %dLL ? %s : %s)");
+        buf_printf(b, fmt, g->name, SP_VIS_PRIVATE, ref_priv.p, g->name, SP_VIS_PROTECTED, ref_prot.p, call.p);
+        free(call.p); free(ref_priv.p); free(ref_prot.p);
         return;
       }
-      free(refuse.p);
+      free(ref_priv.p); free(ref_prot.p);
     }
   }
   emit_method_call_plain(c, id, b, &pl);

@@ -20,3 +20,6 @@
 [:b3_mod_loop, 1, false, true]
 [:b4_dyn_first, 3, [3, 1], [:vf, 4]]
 [:b4_pub_first, :err]
+[:b5_kr_raise, true, true]
+[:b6_prot_y, 0, [:py, :ran]]
+[:b6_prot_y, 1, :prot_err]

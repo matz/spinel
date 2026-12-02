@@ -2419,7 +2419,6 @@ static void kernel_reopen_mirror_nested(const Compiler *c, NodeTable *nt, int no
     if (!tb0 || tn == 0) return;
     int *tb = (int *)sp_xmalloc(sizeof(int) * (size_t)tn);
     memcpy(tb, tb0, sizeof(int) * (size_t)tn);
-    int *nb = NULL, nbn = 0;
     for (int i = 0; i < tn; i++) {
       int st = tb[i];
       if (!is_root_stmts && nt_kind(nt, st) == NK_ModuleNode) {
@@ -2427,62 +2426,51 @@ static void kernel_reopen_mirror_nested(const Compiler *c, NodeTable *nt, int no
         const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? key_name(c, cp) : NULL;
         int body = mn && builtin_core_class_slot(mn) == CORE_KERNEL ? nt_ref(nt, st, "body") : -1;
         if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) {
-          int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-          int *objd = (int *)sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-          int nobj = 0, made = nt->count;
-          for (int j = 0; j < bn; j++) {
-            int d = bb[j];
-            const char *vm = nt_kind(nt, d) == NK_CallNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
-            if (!vm || !visibility_of_name(vm) || kr_is_visibility_marker(nt, d) || nt_ref(nt, d, "block") >= 0) continue;
-            int an = 0; const int *av = nt_call_args(nt, d, &an);
-            int hits = 0;
-            for (int a = 0; a < an && !hits; a++)
-              hits = kr_arg_hits(nt, av[a], names, nn);
-            if (!hits) continue;
-            int cl = nt_clone_subtree(nt, d);
-            if (cl >= 0) {
-              if (visibility_of_name(vm) == BVIS_MODULE_FUNCTION) nt_node_set_str(nt, cl, "name", "private");
-              objd[nobj++] = cl;
+          int bn = 0; const int *bb0 = nt_arr(nt, body, "body", &bn);
+          if (bb0 && bn > 0) {
+            int *bb = (int *)sp_xmalloc(sizeof(int) * (size_t)bn);
+            memcpy(bb, bb0, sizeof(int) * (size_t)bn);
+            int *mb = (int *)sp_xmalloc(sizeof(int) * (size_t)(2 * bn));
+            int nmb = 0, mirrored = 0, made = nt->count;
+            for (int j = 0; j < bn; j++) {
+              int d = bb[j];
+              mb[nmb++] = d;
+              const char *vm = nt_kind(nt, d) == NK_CallNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
+              if (!vm || !visibility_of_name(vm) || kr_is_visibility_marker(nt, d) || nt_ref(nt, d, "block") >= 0) continue;
+              int an = 0; const int *av = nt_call_args(nt, d, &an);
+              int hits = 0;
+              for (int a = 0; a < an && !hits; a++)
+                hits = kr_arg_hits(nt, av[a], names, nn);
+              if (!hits) continue;
+              int cl = nt_clone_subtree(nt, d);
+              int oc = nt_new_node(nt, "ClassNode");
+              int ocp = nt_new_node(nt, "ConstantPathNode");
+              int ob = nt_new_node(nt, "StatementsNode");
+              if (cl >= 0 && oc >= 0 && ocp >= 0 && ob >= 0) {
+                if (visibility_of_name(vm) == BVIS_MODULE_FUNCTION) nt_node_set_str(nt, cl, "name", "private");
+                nt_node_set_int(nt, oc, "node_line", nt_int(nt, d, "node_line", nt_int(nt, st, "node_line", 0)));
+                nt_node_set_int(nt, oc, "node_file", nt_int(nt, d, "node_file", nt_int(nt, st, "node_file", 0)));
+                nt_node_set_ref(nt, ocp, "parent", -1);
+                nt_node_set_str(nt, ocp, "name", core_class_name(CORE_OBJECT));
+                nt_node_set_ref(nt, oc, "constant_path", ocp);
+                nt_node_set_arr(nt, ob, "body", &cl, 1);
+                nt_node_set_ref(nt, oc, "body", ob);
+                mb[nmb++] = oc;
+                mirrored = 1;
+              }
             }
+            if (mirrored) {
+              nt_node_set_arr(nt, body, "body", mb, nmb);
+              for (int j = made; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+            }
+            free(mb);
+            free(bb);
           }
-          if (nobj) {
-            if (!nb) {
-              nb = (int *)sp_xmalloc(sizeof(int) * (size_t)(2 * tn));
-              for (int p = 0; p < i; p++) nb[nbn++] = tb[p];
-            }
-            int oc = nt_new_node(nt, "ClassNode");
-            int ocp = nt_new_node(nt, "ConstantReadNode");
-            int ob = nt_new_node(nt, "StatementsNode");
-            if (oc >= 0 && ocp >= 0 && ob >= 0) {
-              nt_node_set_int(nt, oc, "node_line", nt_int(nt, st, "node_line", 0));
-              nt_node_set_int(nt, oc, "node_file", nt_int(nt, st, "node_file", 0));
-              nt_node_set_str(nt, ocp, "name", core_class_name(CORE_OBJECT));
-              nt_node_set_ref(nt, oc, "constant_path", ocp);
-              nt_node_set_arr(nt, ob, "body", objd, nobj);
-              nt_node_set_ref(nt, oc, "body", ob);
-            }
-            /* When `module Kernel` is the last statement of a nested block/branch,
-               emit the Object mirror before it so the module's own value remains
-               the branch's result. */
-            if (i == tn - 1 && oc >= 0 && ocp >= 0 && ob >= 0) {
-              nb[nbn++] = oc;
-              nb[nbn++] = st;
-            }
-            else {
-              nb[nbn++] = st;
-              if (oc >= 0 && ocp >= 0 && ob >= 0) nb[nbn++] = oc;
-            }
-            for (int j = made; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
-            free(objd);
-            continue;
-          }
-          free(objd);
+          continue;
         }
       }
-      if (nb) nb[nbn++] = st;
       kernel_reopen_mirror_nested(c, nt, st, names, nn, 0);
     }
-    if (nb) { nt_node_set_arr(nt, node, "body", nb, nbn); free(nb); }
     free(tb);
     return;
   }

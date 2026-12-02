@@ -939,17 +939,19 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     if (vpl.via == UC_TOP && vpl.vis_cell) {
       const LocalVar *vg = cplan_vis_cell_var(c, &vpl);
       if (vg) {
-        Buf vref = {0};
-        if (emit_vis_refusal_guard(c, id, &vref)) {
+        Buf vref_priv = {0}, vref_prot = {0};
+        if (emit_vis_refusal_guard_vis(c, id, SP_VIS_PRIVATE, &vref_priv) &&
+            emit_vis_refusal_guard_vis(c, id, SP_VIS_PROTECTED, &vref_prot)) {
           emit_indent(b, indent + 1);
           if (repr_slot_kind(c, vg) == RK_BOXED)
-            buf_printf(b, "if (sp_poly_eq(gv_%s, sp_box_int(%dLL))) { (void)(%s); }\n",
-                       vg->name, SP_VIS_PRIVATE, vref.p);
+            buf_printf(b, "if (sp_poly_eq(gv_%s, sp_box_int(%dLL))) { (void)(%s); } "
+                          "else if (sp_poly_eq(gv_%s, sp_box_int(%dLL))) { (void)(%s); }\n",
+                       vg->name, SP_VIS_PRIVATE, vref_priv.p, vg->name, SP_VIS_PROTECTED, vref_prot.p);
           else
-            buf_printf(b, "if (gv_%s == %dLL) { (void)(%s); }\n",
-                       vg->name, SP_VIS_PRIVATE, vref.p);
-          free(vref.p);
+            buf_printf(b, "if (gv_%s == %dLL) { (void)(%s); } else if (gv_%s == %dLL) { (void)(%s); }\n",
+                       vg->name, SP_VIS_PRIVATE, vref_priv.p, vg->name, SP_VIS_PROTECTED, vref_prot.p);
         }
+        free(vref_priv.p); free(vref_prot.p);
       }
     }
   }

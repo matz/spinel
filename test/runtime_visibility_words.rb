@@ -117,3 +117,29 @@ def vis_dyn(o, m, *a) = o.send(m, *a)
 def vis_pub_first(o, *a) = o.public_send(:first, *a)
 p [:b4_dyn_first, vis_dyn([3, 1], :first), vis_dyn([3, 1, 4], :first, 2), vis_dyn(VisFirst.new, :first, 4)]
 p [:b4_pub_first, begin; vis_pub_first(VisFirst.new, 2); :ok; rescue NoMethodError; :err; end]
+
+# A nested `module Kernel` body that raises before its visibility word must not
+# run the Object mirror ahead of the raise.
+module Kernel; def kr_order = 1; end
+begin
+  if ARGV.empty?
+    module Kernel
+      raise "stop" if ARGV.empty?
+      private :kr_order
+    end
+  end
+rescue RuntimeError
+end
+p [:b5_kr_raise, Kernel.public_method_defined?(:kr_order), Object.public_method_defined?(:kr_order)]
+
+# Conditionally protected yielding main singleton method must be refused by
+# public_send with a "protected method" message.
+def self.prot_y = [:py, yield]
+k = 0
+while k < 2
+  p [:b6_prot_y, k, begin; public_send(:prot_y) { :ran }; rescue NoMethodError => e; e.message.start_with?("protected method 'prot_y'") ? :prot_err : e.message; end]
+  class << self
+    protected :prot_y
+  end
+  k += 1
+end

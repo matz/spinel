@@ -1233,8 +1233,11 @@ int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   /* A Method no one node names: the list it carries, as a poly one reads
-     it (#3692) */
-  if (mn4 < 0) {
+     it (#3692); so does a boxed receiver's wrapper, whose bind site
+     stamps the list of the method its receiver's class answers
+     (emit_method_params_by_recv), where the wrapper's own lists its
+     synthesized parameters */
+  if (mn4 < 0 || (tg4 >= 0 && bam_poly_wrapper(c, tg4))) {
     buf_puts(b, "sp_bm_parameters(");
     emit_expr(c, recv, b);
     buf_puts(b, ")");

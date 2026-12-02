@@ -1104,7 +1104,12 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        `((void)(<raise>), nil)` (`u.a && u.a.b`): both diverge the same way. */
     if (ab.p && text_diverges(ab.p) &&
         res != TY_POLY && res != TY_UNKNOWN && res != TY_VOID) {
-      buf_printf(b, "(%s, %s)", ab.p, default_value_from_compiler(c, res));
+      /* (a pointer's NULL takes the slot's type: a bare one is a void *,
+         which makes the ternary's type void * where the other arm's is a
+         struct pointer, and a member read on the value does not compile) */
+      const char *dv = default_value_from_compiler(c, res), *cn = c_type_name(res);
+      if (sp_streq(dv, "NULL") && cn && strchr(cn, '*')) buf_printf(b, "(%s, (%s)NULL)", ab.p, cn);
+      else buf_printf(b, "(%s, %s)", ab.p, dv);
     }
     else if (ab.p && repr_of(c, un).as_ty == TY_UNKNOWN && !ty_is_untyped(res) &&
              res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un))))

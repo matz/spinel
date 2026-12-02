@@ -108,15 +108,17 @@ typedef struct {
    name the class table keys it), `::`-spelled where the program wrote the
    top-level one (`::Foo` or `Object::Foo`, or a read a pass made bare and
    root_anchored) and a body defines the name (rsc_shadowed);
-   NULL for a read of another local, whose fact is that local's; `dyn` for
-   any other value, or a write that binds no value a constant names (a
+   NULL for a read of another local, whose fact is that local's; `nilw` for
+   a nil literal, which names no class (bcv_nil_guard); `dyn` for any other
+   value, or a write that binds no value a constant names (a
    multiple-assignment, for, rescue or pattern target, an op-write). */
 static int rsc_shadowed(char **names, int nn, const char *nm);
-static const char *bcv_write_class(Compiler *c, BcvLocals *t, int w, const char *dyn) {
+static const char *bcv_write_class(Compiler *c, BcvLocals *t, int w, const char *dyn, const char *nilw) {
   const NodeTable *nt = c->nt;
   if (!local_write_binds_value(nt_kind(nt, w))) return dyn;
   int val = nt_ref(nt, w, "value");
   NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NONE;
+  if (vk == NK_NilNode) return nilw;
   const char *cn = NULL;
   int root = 0;
   if (vk == NK_ConstantPathNode) {
@@ -162,6 +164,83 @@ static int bcv_local(BcvLocals *t, const char *name, Scope *sc, int add) {
   return l;
 }
 
+/* An argument a call on a local's class can be given twice over, once in
+   each arm of bcv_nil_guard: a literal or a read, or a collection of them,
+   which evaluates to the same value without an effect either way. */
+static int bcv_plain_arg(const NodeTable *nt, int a, int depth) {
+  if (a < 0 || depth > 8) return a < 0;
+  switch (nt_kind(nt, a)) {
+  case NK_SymbolNode: case NK_StringNode: case NK_IntegerNode: case NK_FloatNode: case NK_NilNode:
+  case NK_TrueNode: case NK_FalseNode: case NK_LocalVariableReadNode: case NK_ConstantReadNode:
+  case NK_ConstantPathNode: case NK_InstanceVariableReadNode: case NK_SelfNode:
+    break;
+  case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_AssocNode:
+    for (int i = 0; i < nt_num_refs(nt, a); i++)
+      if (!bcv_plain_arg(nt, nt_ref_at(nt, a, i), depth + 1)) return 0;
+    for (int i = 0; i < nt_num_arrs(nt, a); i++) {
+      int n = 0; const int *ids = nt_arr_at(nt, a, i, &n);
+      for (int j = 0; j < n; j++) if (!bcv_plain_arg(nt, ids[j], depth + 1)) return 0;
+    }
+    break;
+  default: return 0;
+  }
+  return 1;
+}
+/* A call `k.m(args)` of a Module or Class method on a local whose writes
+   assign one class C or nil (`k = C; k = nil if flag`): where k holds the
+   class, the call is C's, as on a local that holds only C (the receiver
+   retargeted below); where it holds nil, it is the call as written, nil's
+   NoMethodError. The call becomes
+
+     (k.is_a?(Module) ? C.m(args) { blk } : k.m(args))
+
+   the second arm kept as written (bcv_kept) but for the block, which the
+   NoMethodError does not run; a call with a block is taken only for a name
+   no program class defines (a NilClass method of the name would run it).
+   Only for arguments given twice without an effect (bcv_plain_arg), and a
+   local that is no parameter (whose value no write binds). */
+static int bcv_nil_guard_takes(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !class_object_universal_method(nm) || nt_safe_nav(nt, id) ||
+      nt_int(nt, id, "bcv_kept", 0)) return 0;
+  if (nt_ref(nt, id, "block") >= 0 && an_user_defines_method(c, nm)) return 0;
+  Scope *sc = comp_scope_of(c, recv);
+  LocalVar *lv = sc ? scope_local(sc, nt_str(nt, recv, "name")) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param) return 0;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++)
+    if (!bcv_plain_arg(nt, av[i], 0)) return 0;
+  return nt_parents(nt)[id] >= 0;
+}
+/* The rewrite, the receiver read `cr` of C made */
+static void bcv_nil_guard(Compiler *c, int id, int recv, int cr) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int par = nt_parents(nt)[id];
+  int base = nt->count;
+  /* the second arm: the call as written, without its block */
+  int blk = nt_ref(nt, id, "block");
+  nt_node_set_ref(nt, id, "block", -1);
+  int kept = nt_clone_subtree(nt, id);
+  nt_node_set_ref(nt, id, "block", blk);
+  nt_node_set_int(nt, kept, "bcv_kept", 1);
+  int kr = nt_new_local_of(nt, "LocalVariableReadNode", recv);
+  int mod = ast_const_read(nt, "Module");
+  int isa = ast_call(nt, kr, "is_a?", ast_args(nt, &mod, 1));
+  nt_mark_builtin_call(nt, isa);
+  nt_node_set_ref(nt, id, "receiver", cr);
+  int kst = ast_stmts(nt, &kept, 1);
+  int kel = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, kel, "statements", kst);
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", isa);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &id, 1));
+  nt_node_set_ref(nt, ifn, "subsequent", kel);
+  int paren = ast_paren(nt, ast_stmts(nt, &ifn, 1));
+  nt_replace_child(nt, par, id, paren);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+}
 /* The meet of two facts: unknown gives way to a class, and two classes,
    or dynamic, are dynamic. */
 static const char *bcv_meet(const char *a, const char *b, const char *dyn) {
@@ -192,8 +271,8 @@ int desugar_builtin_class_var_recv(Compiler *c) {
   int nbuckets = 16;
   while (nbuckets < n0) nbuckets <<= 1;
   size_t nn = (size_t)(n0 > 0 ? n0 : 1);
-  char dyn_mark = 0;
-  const char *dyn = &dyn_mark;
+  char dyn_mark = 0, nil_mark = 0;
+  const char *dyn = &dyn_mark, *nilw = &nil_mark;
   BcvLocals t = { sp_xmalloc((size_t)nbuckets * sizeof(int)), sp_xmalloc(nn * sizeof(int)),
                   sp_xmalloc(nn * sizeof(char *)), sp_xmalloc(nn * sizeof(Scope *)),
                   sp_xmalloc(nn * sizeof(char *)), sp_xmalloc(nn * sizeof(int)), 0,
@@ -201,7 +280,10 @@ int desugar_builtin_class_var_recv(Compiler *c) {
   int *wloc = sp_xmalloc(nn * sizeof(int)), *cnext = sp_xmalloc(nn * sizeof(int));
   int *queue = sp_xmalloc(nn * sizeof(int));
   unsigned char *inq = sp_xcalloc(nn, 1);
-  int ok = t.head && t.next && t.name && t.scope && t.fact && t.copies && t.rooted && wloc && cnext && queue && inq;
+  /* (a local a nil literal is written to besides its class: bcv_nil_guard) */
+  unsigned char *hasnil = sp_xcalloc(nn, 1);
+  int ok = t.head && t.next && t.name && t.scope && t.fact && t.copies && t.rooted && wloc && cnext && queue && inq &&
+           hasnil;
   if (ok) {
     for (int i = 0; i < nbuckets; i++) t.head[i] = -1;
     for (int w = 0; w < n0; w++) {
@@ -212,7 +294,8 @@ int desugar_builtin_class_var_recv(Compiler *c) {
        and one of a local no write binds is dynamic */
     for (int w = 0; w < n0; w++) {
       if (!comp_is_local_write(nt_kind(nt, w)) || !nt_str(nt, w, "name")) continue;
-      const char *wc = bcv_write_class(c, &t, w, dyn);
+      const char *wc = bcv_write_class(c, &t, w, dyn, nilw);
+      if (wc == nilw) { hasnil[wloc[w]] = 1; continue; }
       if (!wc) {
         int val = nt_ref(nt, w, "value");
         int src = bcv_local(&t, nt_str(nt, val, "name"), comp_scope_of(c, val), 0);
@@ -230,8 +313,9 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       for (int d = t.copies[l]; d >= 0; d = cnext[d]) {
         int to = wloc[d];
         const char *f = bcv_meet(t.fact[to], t.fact[l], dyn);
-        if (f == t.fact[to]) continue;
+        if (f == t.fact[to] && hasnil[to] >= hasnil[l]) continue;
         t.fact[to] = f;
+        hasnil[to] |= hasnil[l];
         if (!inq[to]) { queue[(qhead + qcount++) % t.n] = to; inq[to] = 1; }
       }
     }
@@ -243,6 +327,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int l = bcv_local(&t, nt_str(nt, recv, "name"), comp_scope_of(c, recv), 0);
       const char *cn = l >= 0 ? t.fact[l] : NULL;
       if (!cn || cn == dyn) continue;
+      if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv)) continue;
       int cr = nt_new_node(nt, "ConstantReadNode");
       if (cr < 0) continue;
       /* (a `::`-spelled class reads Object's constant, as the write's did) */
@@ -251,6 +336,11 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       if (root) nt_node_set_int(nt, cr, "root_anchored", 1);
       comp_grow_node_arrays(c);
       c->nscope[cr] = c->nscope[id];
+      if (hasnil[l]) {
+        bcv_nil_guard(c, id, recv, cr);
+        changed = 1;
+        continue;
+      }
       nt_node_set_ref(nt, id, "receiver", cr);
       /* a splat the expansion left whole while the receiver was a local
          (`k.new(*args)`) is expanded now, as `Array.new(*args)`'s is */
@@ -261,7 +351,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
   }
   for (int i = 0; i < t.nrooted; i++) free(t.rooted[i]);
   free(t.head); free(t.next); free(t.name); free(t.scope); free(t.fact); free(t.copies); free(t.rooted);
-  free(wloc); free(cnext); free(queue); free(inq);
+  free(wloc); free(cnext); free(queue); free(inq); free(hasnil);
   return changed;
 }
 

@@ -2341,13 +2341,33 @@ static int cf_plain_builtin_call(CF *f, const int *argv, int argc, int blk) {
    that only calls it (cf_collect_blk_local, which can't tell an Array's
    `map(&blk)` from a program's): the literal blocks its callers give bind to
    its yields (cf_bind_block), and no program method makes those, so what the
-   builtin yields is anything, as for a parameter that isn't only called */
-static void cf_blk_local_to_builtin(CF *f, int e) {
-  if (!f->blk_local || e < 0 || nt_kind(f->nt, e) != NK_LocalVariableReadNode) return;
+   builtin yields is anything, as for a parameter that isn't only called.
+   Of any other method, the builtin's yields are its own too: what a
+   builtin with a known receiver hands a literal block (an element, the
+   receiver, an argument, a builtin value) reaches its yield arguments,
+   which an Enumerable method on its class reads (cf_each_yields); with
+   recv_el -1 (a receiver that can be anything) they are anything. */
+static void cf_blk_local_to_builtin(CF *f, int e, int recv_el, const int *argv, int argc) {
+  if (e < 0 || nt_kind(f->nt, e) != NK_LocalVariableReadNode) return;
   int om = cf_owner_def(f, e, 1, NULL);
   const char *en = nt_str(f->nt, e, "name");
-  if (om < 0 || !f->blk_local[om] || !en || !sp_streq(en, f->c->scopes[om].blk_param)) return;
-  for (int y = 0; y < CF_YARGS; y++) cf_all(f, f->yarg_el[om][y]);
+  if (om < 0 || !en || !f->c->scopes[om].blk_param || !sp_streq(en, f->c->scopes[om].blk_param)) return;
+  if ((f->blk_local && f->blk_local[om]) || recv_el < 0) {
+    for (int y = 0; y < CF_YARGS; y++) cf_all(f, f->yarg_el[om][y]);
+    return;
+  }
+  for (int y = 0; y < CF_YARGS; y++) {
+    int ye = f->yarg_el[om][y];
+    cf_load(f, recv_el, ye);
+    cf_flow(f, recv_el, ye);
+    cf_each_yields(f, recv_el, ye);
+    cf_add_set(f, ye, cf_bk_any(f));
+    for (int q = 0; q < argc; q++) {
+      NodeKind ak = nt_kind(f->nt, argv[q]);
+      if (ak == NK_BlockArgumentNode || ak == NK_SymbolNode) continue;
+      cf_flow(f, ak == NK_SplatNode ? nt_ref(f->nt, argv[q], "expression") : argv[q], ye);
+    }
+  }
 }
 /* (directed) a proc handed to a builtin as its block (`a.map(&pr)`,
    `Hash.new(&pr)`): the builtin calls it with its receiver or the
@@ -2659,7 +2679,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       if (!sym || sp_streq(sym, "new") || sp_streq(sym, "allocate") || cf_opaque_name(sym)) cf_all(f, v);
       else { CFByName *b = cf_byname(f, sym); for (int q = 0; q < b->n; q++) { cf_flow(f, f->ret_el[b->mi[q]], v); cf_store(f, v, f->ret_el[b->mi[q]]); } }
     }
-    else { cf_proc_value_ready(f, e); cf_unite(f, v, e); cf_builtin_proc_args(f, recv_el, argv, argc); cf_blk_local_to_builtin(f, e); }
+    else { cf_proc_value_ready(f, e); cf_unite(f, v, e); cf_builtin_proc_args(f, recv_el, argv, argc); cf_blk_local_to_builtin(f, e, recv_el, argv, argc); }
   }
   (void)nm;
 }
@@ -3325,7 +3345,7 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   Compiler *c = f->c;
   if (!(sp_streq(nm, "new") && cf_any_new(f, v, argv, argc, blk))) cf_add_set_at(f, v, CF_ALL, line);
   /* (anything includes a builtin, which yields where no method of the name does) */
-  if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockArgumentNode) cf_blk_local_to_builtin(f, nt_ref(f->nt, blk, "expression"));
+  if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockArgumentNode) cf_blk_local_to_builtin(f, nt_ref(f->nt, blk, "expression"), -1, NULL, 0);
   /* a reader of the name answers its ivar's object: the call's value holds
      each such object, so what is stored into it (`x.items << y`) reaches the
      containers the readers answer, as on a known receiver. Without it the

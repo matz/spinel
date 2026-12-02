@@ -7558,7 +7558,7 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
           }
         }
         if (resolved_w < 0) continue;
-        int away = !sp_streq(hpath, wpath);
+        int away = !cand_direct[ci] && !sp_streq(hpath, wpath);
         int reopened = 0, all_reopens_before = 1;
         char wkey[320];
         snprintf(wkey, sizeof wkey, "%s\x1f%s", wpath, ln);

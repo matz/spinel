@@ -1025,6 +1025,7 @@ static void cpk_insert_one(int *slot, int cap, const char *key, int k) {
   slot[j] = k;
 }
 static void cpk_insert_class(Compiler *c, int k) {
+  if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) return;
   char kp[512];
   int have_kp = class_path_key(c, k, kp, sizeof kp);
   if (have_kp) cpk_insert_one(cpk_tab.slot, cpk_tab.cap, kp, k);
@@ -1076,6 +1077,7 @@ int comp_class_at_ruby_path(Compiler *c, const char *path) {
   int fallback = -1;
   for (unsigned j = sp_strhash(key) & (unsigned)(cpk_tab.cap - 1); cpk_tab.slot[j] >= 0; j = (j + 1) & (unsigned)(cpk_tab.cap - 1)) {
     int k = cpk_tab.slot[j];
+    if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) continue;
     char kp[512];
     if (class_path_key(c, k, kp, sizeof kp) && sp_streq(kp, key)) {
       const char *rn = class_ruby_name(c, k);
@@ -1517,6 +1519,7 @@ static void class_hash_add(Compiler *c, int i) {
    (made later or never: Process, GC and Random have none of the program's). */
 void comp_class_nested(Compiler *c, int k, int encl) {
   c->classes[k].enclosing_class = encl;
+  comp_class_path_moved_at(k);
   if (comp_class_in_namespace(c, k)) {
     int core = c->classes[k].core_slot;
     if (core >= 0 && c->core_cls[core] == k) c->core_cls[core] = -1;
@@ -1582,6 +1585,7 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   int nested_leaf = comp_class_in_namespace(c, i) && (!name || !strstr(name, "::"));
   ci->is_builtin_const = !nested_leaf && (is_builtin_class_name(name) || is_builtin_module_const_name(name));
   ci->core_slot = nested_leaf ? -1 : (short)builtin_core_class_slot(name);
+  comp_class_path_moved_at(i);
   comp_touch_class(i);
 }
 

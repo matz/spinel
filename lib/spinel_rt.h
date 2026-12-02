@@ -7786,6 +7786,11 @@ static SP_UNUSED sp_TimeRange *sp_poly_trange_recv(sp_RbVal v, const char *m) {
   sp_raise_nomethod(sp_nomethod_msg(m, v));
   return NULL;
 }
+static SP_UNUSED sp_ObjRange *sp_poly_orange_recv(sp_RbVal v, const char *m) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return (sp_ObjRange *)v.v.p;
+  sp_raise_nomethod(sp_nomethod_msg(m, v));
+  return NULL;
+}
 static SP_UNUSED sp_StrRange sp_poly_srange_recv(sp_RbVal v, const char *m) {
   sp_StrRange r = {0};
   /* the Range as kept: its readers take the endpoints off the handles */
@@ -15485,6 +15490,38 @@ static int sp_orange_empty_region(sp_RbVal b, sp_RbVal e, int excl) {
    (x).cls_id == SP_BUILTIN_TIME_RANGE || (x).cls_id == SP_BUILTIN_OBJ_RANGE))
 sp_bool sp_orange_overlap_v(sp_RbVal a, sp_RbVal o);
 sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
+/* Range#step(n) over a Range of objects, as CRuby's range_step reads a
+   non-Numeric begin: from the begin by its own `+ n`, in the direction the
+   begin goes to the end, while <=> keeps the member on the begin's side of
+   the end; an end equal to the begin is the one member of an inclusive
+   Range, and a step that moves the other way none. The walk's state: 0 done,
+   1 or -1 the direction (the member in hand is yielded), 2 endless, 3 the
+   member in hand is the last (the inclusive end). */
+static SP_UNUSED int sp_orange_step_cmp(sp_RbVal a, sp_RbVal b) {
+  sp_bool ok = FALSE; sp_int c = sp_poly_cmp(a, b, &ok);
+  return !ok ? 2 : c < 0 ? -1 : c > 0;
+}
+static SP_UNUSED int sp_orange_step_init(const sp_ObjRange *r, sp_RbVal n, int blk) {
+  SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(n);
+  if (r->first.tag == SP_TAG_NIL)
+    sp_raise_cls("ArgumentError", blk ? "#step iteration for beginless ranges is meaningless"
+                                      : "#step for non-numeric beginless ranges is meaningless");
+  if (r->last.tag == SP_TAG_NIL) return 2;
+  int dir = sp_orange_step_cmp(r->first, r->last);
+  if (dir == 2) return 0;
+  if (dir == 0) return r->excl ? 0 : 3;
+  if (sp_orange_step_cmp(r->first, sp_poly_add(r->first, n)) != dir) return 0;
+  return -dir;
+}
+/* the member after v, and the state it is taken in */
+static SP_UNUSED int sp_orange_step_next(const sp_ObjRange *r, sp_RbVal *v, sp_RbVal n, int st) {
+  if (st == 3) return 0;
+  *v = sp_poly_add(*v, n);
+  if (st == 2) return 2;
+  int c = sp_orange_step_cmp(*v, r->last);
+  if (c == -st) return st;
+  return c == 0 && !r->excl ? 3 : 0;
+}
 static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0) {
   SP_GC_ROOT(r);
   if (argc == 0) {
@@ -15520,15 +15557,13 @@ static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal
     if (!strcmp(n, "first")) return sp_box_poly_array(sp_orange_first_n(r, sp_poly_to_i(a0)));
     /* step(n) and %(n) without a block: the members from the begin by `+ n`
        (the begin's own +, as CRuby's Range#step reads a non-Numeric begin),
-       up to the end, as an Enumerator */
-    if ((!strcmp(n, "step") || !strcmp(n, "%")) && r->first.tag != SP_TAG_NIL && r->last.tag != SP_TAG_NIL) {
+       up to the end, as an Enumerator (the walk of sp_orange_step_init) */
+    if ((!strcmp(n, "step") || !strcmp(n, "%")) && r->last.tag != SP_TAG_NIL) {
       SP_GC_ROOT_RBVAL(a0);
       sp_PolyArray *items = sp_PolyArray_new(); SP_GC_ROOT(items);
       sp_RbVal x = r->first; SP_GC_ROOT_RBVAL(x);
-      while (sp_orange_le(x, r->last, (int)r->excl)) {
+      for (int st = sp_orange_step_init(r, a0, 0); st; st = sp_orange_step_next(r, &x, a0, st))
         sp_PolyArray_push(items, x);
-        x = sp_poly_add(x, a0);
-      }
       sp_Enumerator *e = sp_Enumerator_new_from(sp_box_poly_array(items)); SP_GC_ROOT(e);
       return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     }

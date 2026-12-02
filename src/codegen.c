@@ -15040,6 +15040,54 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
 }
 
+/* The C text of class cid's #each as a fiber-backed Enumerator, boxed: the
+   __to_enum_each synthesized for a class whose #each yields
+   (synth_to_enum_generators), taking no argument. V is the boxed receiver.
+   0 when the class has none to call. */
+static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
+  ClassInfo *ci = &c->classes[cid];
+  if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
+  if (!comp_enum_reaches(c, cid)) return 0;
+  MethodLookup ml_mi = { .def_class = -1 };
+  /* (the compiler's own synthesized helper, asked for every class a boxed receiver may be: no call's question) */
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, "__to_enum_each", CT_METHODS | CT_SHARED, &ml_mi), defc = ml_mi.def_class;
+  mtab_leave(c);
+  if (mi < 0 || defc < 0 || c->scopes[mi].nparams != 0 || !scope_has_callable_symbol(c, mi)) return 0;
+  TyKind mret = (TyKind)c->scopes[mi].ret;
+  if (mret != TY_POLY && mret != TY_ENUMERATOR) return 0;
+  int vobj = comp_ty_value_obj(c, ty_object(defc));
+  char callx[256];
+  snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)(%s).v.p)" : "%s((sp_%s *)(%s).v.p)",
+           mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
+  if (mret == TY_POLY) snprintf(out, cap, "%s", callx);
+  else snprintf(out, cap, "sp_box_nullable_obj((void *)(%s), SP_BUILTIN_ENUMERATOR)", callx);
+  return 1;
+}
+static int obj_each_gen_any(Compiler *c) {
+  char gen[320];
+  for (int i = 0; i < c->nclasses; i++)
+    if (obj_each_gen_text(c, i, "v", gen, sizeof gen)) return 1;
+  return 0;
+}
+/* sp_obj_each_gen, installed as sp_obj_each_gen_fn: a boxed program
+   Enumerable's #each as an Enumerator that runs it one element at a time,
+   so first, take, include? and lazy on a receiver known only at run time
+   stop where CRuby's do, as a typed receiver's (desugar_enum_method_recv,
+   which routes those through the same helper). Without it they walked the
+   whole #each (sp_obj_each_a) before answering. */
+static void emit_obj_each_gen_dispatch(Compiler *c, Buf *b) {
+  if (!obj_each_gen_any(c)) return;
+  buf_puts(b, "static sp_RbVal sp_obj_each_gen(sp_RbVal v) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
+  buf_puts(b, "  switch (v.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    char gen[320];
+    if (obj_each_gen_text(c, i, "v", gen, sizeof gen)) buf_printf(b, "    case %d: return %s;\n", i, gen);
+  }
+  buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
+}
+
 /* Does the walk of class i's objects (sp_obj_each_a) pack several yielded
    values into one element: its #each yields several at every site? */
 static int obj_each_yields_pair(Compiler *c, int i) {
@@ -19934,6 +19982,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v);\n");
   if (obj_each_a_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_each_a(sp_RbVal v);\n");
+  if (obj_each_gen_any(c))
+    buf_puts(b, "static sp_RbVal sp_obj_each_gen(sp_RbVal v);\n");
   if (obj_yields_pair_any(c))
     buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
   if (obj_to_ary_any(c))
@@ -20160,6 +20210,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_a_fn = sp_obj_to_a;\n");
   if (obj_each_a_any(c))
     buf_puts(b, "  sp_obj_each_a_fn = sp_obj_each_a;\n");
+  if (obj_each_gen_any(c))
+    buf_puts(b, "  sp_obj_each_gen_fn = sp_obj_each_gen;\n");
   if (obj_yields_pair_any(c))
     buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
   if (obj_to_ary_any(c))
@@ -25656,6 +25708,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   emit_obj_is_data(c, body);
   emit_obj_to_a_dispatch(c, body);
   emit_obj_each_a_dispatch(c, body);
+  emit_obj_each_gen_dispatch(c, body);
   emit_obj_yields_pair_dispatch(c, body);
   emit_obj_to_ary_dispatch(c, body);
   emit_obj_with_dispatch(c, body);

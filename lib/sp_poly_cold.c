@@ -7891,6 +7891,9 @@ sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
       (v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
        (v.cls_id == SP_BUILTIN_RANGE && ((sp_Range *)v.v.p)->nobeg))) return v;
   sp_poly_iter_check(v, m);
+  /* first(n) and take(n) run a user object's #each only n far, through the
+     Enumerator over it, which the caller reads that far */
+  if (ft) { sp_RbVal g = sp_poly_user_gen(v); if (g.tag == SP_TAG_OBJ) return g; }
   /* a user object's elements are read once, by walking its #each, and handed
      on as the Array they are, so that walk is not run again by the caller */
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0));
@@ -9778,6 +9781,9 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
   /* an Enumerator answers the first item it yields, running a generator
      only that far */
   if (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_first_boxed(v);
+  /* a program Enumerable's #each runs only to its first element, as CRuby's */
+  { sp_RbVal g = sp_poly_user_gen(v);
+    if (g.tag == SP_TAG_OBJ) return sp_enum_first_boxed(g); }
   { sp_PolyArray *ue = sp_poly_user_elems(v);
     if (ue) return ue->len > 0 ? ue->data[0] : sp_box_nil(); }
   /* any other object (a Struct, one with no #each) answers through its

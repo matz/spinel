@@ -4893,7 +4893,12 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
       w->fib = fiber;
     }
     sp_RbVal it;
-    sp_EnumRunStep step = sp_enum_run_pull(w, &w->fib, &w->cursor, sp_box_nil(), &it);
+    /* (the each block's answer for the item before, sp_poly_walk_feed: what
+       the generator's `y.yield` returns) */
+    sp_RbVal feed = w->has_feed ? w->feed : sp_box_nil();
+    SP_GC_ROOT_RBVAL(feed);
+    w->has_feed = FALSE; w->feed = sp_box_nil();
+    sp_EnumRunStep step = sp_enum_run_pull(w, &w->fib, &w->cursor, feed, &it);
     if (step != SP_ENUM_RUN_YIELD) {
       if (step == SP_ENUM_RUN_RETURN) { sp_gc_wb(w); w->gen_result = it; }
       w->walk_done = TRUE;

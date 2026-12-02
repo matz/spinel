@@ -19381,8 +19381,23 @@ static void emit_remove_missing_raise(Compiler *c, int ci, int call, Buf *b, int
     return;
   }
 }
+/* The statement list of a class body with rescue, else or ensure clauses
+   (`class C; ...; rescue => e; ...; end`, a BeginNode body) and its class,
+   while emit_class_body_stmts has emit_begin emit that body: emit_stmts
+   hands the list back to it, so its statements run as the body's do and
+   the begin's handler stands around them. -1 for none. */
+static int g_class_begin_list = -1, g_class_begin_ci = -1;
 static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
+  if (body >= 0 && nt_kind(nt, body) == NK_BeginNode) {
+    int sv_list = g_class_begin_list, sv_ci = g_class_begin_ci;
+    g_class_begin_list = nt_ref(nt, body, "statements");
+    g_class_begin_ci = ci;
+    emit_begin(c, body, b, indent, NULL);
+    g_class_begin_list = sv_list;
+    g_class_begin_ci = sv_ci;
+    return;
+  }
   /* A class body has its own self, even inside a rebound block. */
   CgIeGuard sv_ie = cg_ie_suspend_for_class_body(ci);
   int n = 0;
@@ -25570,6 +25585,12 @@ static int hc_joint_emit(Compiler *c, const int *stmts, int m, Buf *b, int inden
 }
 
 void emit_stmts(Compiler *c, int id, Buf *b, int indent) {
+  /* (the statements of a class body with rescue clauses, as the body's: g_class_begin_list) */
+  if (id >= 0 && id == g_class_begin_list) {
+    g_class_begin_list = -1;
+    emit_class_body_stmts(c, g_class_begin_ci, id, b, indent);
+    return;
+  }
   /* Ruby block-locals are FRESH on every block invocation. Find the
      BlockNode whose body this is (block_of_body) and
      reset its non-param locals at the top of each iteration -- without

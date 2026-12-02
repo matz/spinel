@@ -1537,6 +1537,7 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   free(ci->c_name);
   ci->c_name = NULL;
   ci->c_name = sp_class_c_name(c, name);
+  c->class_cname_n = 0;
   ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name);
   ci->core_slot = (short)builtin_core_class_slot(name);
   comp_touch_class(i);

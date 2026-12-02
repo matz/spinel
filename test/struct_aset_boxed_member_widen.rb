@@ -53,3 +53,14 @@ p [:nil_tag, hn.rows.first.slot.label]
 nr = NilRow.new(nil)
 nr.slot = "plain"
 p [:nil_str, nr.slot]
+
+# Splatted value in boxed Struct `[]=` flows element classes (Tag), not Array.
+class SplatHolder
+  def initialize(rows) = @rows = rows
+  def put_splat(key, vals) = instance_variable_get(:@rows).first.[]=(key, *vals)
+  def rows = @rows
+end
+SplatRow = Struct.new(:slot)
+hs = SplatHolder.new([SplatRow.new(0)])
+hs.put_splat(:slot, [Tag.new("from_splat")])
+p [:splat_tag, hs.rows.first.slot.label]

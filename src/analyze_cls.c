@@ -2842,9 +2842,15 @@ static void cf_data_with(CF *f, int v, int x, const int *argv, int argc) {
 }
 /* `s[i] = v` on a Struct x: v is in the member a Symbol, a String or an
    Integer names, else in any member */
-static void cf_struct_aset(CF *f, int x, const int *argv) {
+static void cf_struct_aset(CF *f, int x, const int *argv, int argc) {
   const NodeTable *nt = f->nt;
   ClassInfo *k = &f->c->classes[x];
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
+    int an = nt_ref(nt, argv[0], "expression");
+    for (int r = 0; r < k->nreaders; r++) cf_load(f, an, cf_member_el(f, x, k->readers[r]));
+    return;
+  }
+  if (argc != 2) return;
   NodeKind ik = nt_kind(nt, argv[0]);
   const char *kn = ik == NK_SymbolNode ? nt_str(nt, argv[0], "value") : ik == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
   if (!kn && ik == NK_IntegerNode) {
@@ -2852,8 +2858,14 @@ static void cf_struct_aset(CF *f, int x, const int *argv) {
     if (i < 0) i += k->nreaders;
     if (i >= 0 && i < k->nreaders) kn = k->readers[i];
   }
+  int is_splat = nt_kind(nt, argv[1]) == NK_SplatNode;
+  int src = is_splat ? nt_ref(nt, argv[1], "expression") : argv[1];
   for (int r = 0; r < k->nreaders; r++)
-    if (!kn || sp_streq(kn, k->readers[r])) cf_flow(f, argv[1], cf_member_el(f, x, k->readers[r]));
+    if (!kn || sp_streq(kn, k->readers[r])) {
+      int me = cf_member_el(f, x, k->readers[r]);
+      if (is_splat) cf_load(f, src, me);
+      else cf_flow(f, src, me);
+    }
 }
 
 /* the call on a receiver whose classes are known (set pidx, not every
@@ -3159,7 +3171,7 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
     builtin = 1;
     ClassInfo *ci = &c->classes[k];
     if (ci->is_data && sp_streq(nm, "with")) cf_data_with(f, v, k, argv, argc);
-    if (ci->is_struct && sp_streq(nm, "[]=") && argc == 2) cf_struct_aset(f, k, argv);
+    if (ci->is_struct && sp_streq(nm, "[]=") && argc > 0) cf_struct_aset(f, k, argv, argc);
     if (ci->is_struct || ci->is_data)
       for (int r = 0; r < ci->nreaders; r++) {
         char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", ci->readers[r]);
@@ -3351,9 +3363,9 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
     for (int k = 0; k < c->nclasses; k++)
       if (c->classes[k].is_data && comp_method_in_chain(c, k, "with", NULL) < 0) cf_data_with(f, -1, k, argv, argc);
   /* Struct#[]=: into each Struct's members that takes it */
-  if (is_index_assign(nm) && argc == 2)
+  if (is_index_assign(nm) && argc > 0)
     for (int k = 0; k < c->nclasses; k++)
-      if (c->classes[k].is_struct && comp_method_in_chain(c, k, "[]=", NULL) < 0) cf_struct_aset(f, k, argv);
+      if (c->classes[k].is_struct && comp_method_in_chain(c, k, "[]=", NULL) < 0) cf_struct_aset(f, k, argv, argc);
   /* the block's parameters and the arguments may go anywhere */
   if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockNode) {
     cf_all_block_params(f, blk);

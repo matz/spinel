@@ -22319,7 +22319,17 @@ int desugar_builtin_splat_forward(Compiler *c) {
     int body = nt_new_node(nt, "StatementsNode");
     int stmts[2] = { hold, tail };
     nt_node_set_arr(nt, body, "body", hold >= 0 ? stmts : &tail, hold >= 0 ? 2 : 1);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    /* (a computed send's arm, `__send__(m, *a, &b)`, keeps the marks the
+       dispatch finds it by: reset bare, its name was gone and the dispatch
+       had no case for it) */
+    { int arm = (int)nt_int(nt, id, "dyn_arm", 0);
+      const char *dn = nt_str(nt, id, "dyn_name"), *db = nt_str(nt, id, "dyn_arm_below");
+      char *aname = dn ? sp_xstrdup(dn) : NULL, *below = db ? sp_xstrdup(db) : NULL;
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      if (arm) nt_node_set_int(nt, id, "dyn_arm", arm);
+      if (aname) nt_node_set_str(nt, id, "dyn_name", aname);
+      if (below) nt_node_set_str(nt, id, "dyn_arm_below", below);
+      free(aname); free(below); }
     nt_node_set_ref(nt, id, "body", body);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {

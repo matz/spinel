@@ -1003,6 +1003,8 @@ enum {
 };
 void nt_pass_flag_set(NodeTable *nt, int id, unsigned flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag);
+/* Gives dst every pass flag src has, for a copy made field by field. */
+void nt_pass_flags_copy(NodeTable *nt, int dst, int src);
 static inline int nt_pass_flag(const NodeTable *nt, int id, unsigned flag) {
   if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
   return (nt->pass_flags[id] & flag) != 0;

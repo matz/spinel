@@ -44206,6 +44206,7 @@ int bo_shallow_copy(NodeTable *nt, int id) {
   nd = &nt->nodes[id];
   for (int k = 0; k < 4; k++) if ((nd->posmask >> k) & 1) nt_node_set_int(nt, nc, NT_POS_KEYS[k], nd->pos[k]);
   for (int j = 0; j < nd->ni; j++) nt_node_set_int(nt, nc, nd->i[j].key, nd->i[j].val);
+  nt_pass_flags_copy(nt, nc, id);
   nt_pass_flag_set(nt, nc, NT_PF_NODE_IN_PLACE);
   nd = &nt->nodes[id];
   nt_copy_refs(nt, nc, id);

@@ -10,15 +10,20 @@
 #include "share.h"
 #include "method_table_check.h"
 int is_fresh_array(Compiler *c, int v);
-static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, int boxed_widens,
-                                 int boxed_fit);
+typedef struct BoxedSt BoxedSt;
+static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, BoxedSt *bx);
 /* How a store of a value whose kind is decided at run time (a boxed value)
    widens the typed Array it goes into: an op-assign's answer an Integer or
    Float one (it may be a Rational, a Float or a Complex), and an Integer
    one for a Float operand; a plain store's any one, as a push of it does,
    but a value known to be of one kind (value_kind, its kind `fit`) only an
    Array of another kind. */
-enum { BOXED_STORE_NONE, BOXED_STORE_NUMERIC, BOXED_STORE_ANY, BOXED_STORE_KIND, BOXED_STORE_OPW_FLOAT };
+enum { BOXED_STORE_NONE, BOXED_STORE_NUMERIC, BOXED_STORE_ANY, BOXED_STORE_KIND, BOXED_STORE_OPW_FLOAT,
+       BOXED_STORE_LAZY };
+/* A store's boxed value, its BOXED_STORE_ kind read (BOXED_STORE_LAZY: not
+   yet) only when a typed Array it may widen is in hand: node the value,
+   opw an op-assign's (boxed_st_how) */
+struct BoxedSt { int how, fit, node, opw; };
 static int vk_of_type(TyKind t);
 static int boxed_store_widens(int how, int fit, TyKind arr) {
   if (how == BOXED_STORE_NONE || !ty_is_array(arr) || arr == TY_POLY_ARRAY) return 0;
@@ -3914,7 +3919,7 @@ static int vk_of_type(TyKind t) {
   if (t == TY_STRBUF) t = TY_STRING;
   if (t == TY_UNKNOWN) return VK_UNSETTLED;
   if (t == TY_POLY || t == TY_POLY_ARRAY || t == TY_SYM_POLY_HASH || t == TY_STR_POLY_HASH ||
-      t == TY_POLY_POLY_HASH || t == TY_VOID) return VK_ANY;
+      t == TY_POLY_POLY_HASH || t == TY_VOID || t == TY_METHOD) return VK_ANY;
   if (ty_is_array(t)) return vk_wrap(vk_of_type(ty_array_elem(t)), 0);
   if (ty_is_hash(t)) return vk_wrap(vk_of_type(ty_hash_val(t)), 1);
   if ((int)t < 0 || (int)t > VK_BASE_MASK) return VK_ANY;
@@ -3926,12 +3931,88 @@ static TyKind vk_scalar_type(int v) {
 }
 /* VK_EMPTY: the elements of an empty container literal, of no kind yet */
 #define VK_EMPTY VK_BASE_MASK
+/* A set of callables, the kind of a value that holds one of several Method
+   objects (`method(:name)`, `obj.method(:name)`, `a.method(:[]=)`), or a
+   container called with `[]` in their place, or nil: VK_SET_BASE + its
+   number in vk_sets, one number per set of entries (interned, kept for the
+   compile). An entry is a method's scope (VE_METH), a container (VE_CONT,
+   whose `[]` answers an element), a container's `[]` or `[]=` taken as a
+   Method (VE_AREF, VE_ASET) with the container's kind, or nil (VE_NIL). */
+#define VK_SET_BASE (1 << 25)
+enum { VE_METH = 1, VE_CONT, VE_AREF, VE_ASET, VE_NIL };
+typedef struct { int tag, val; } VkEnt;
+typedef struct { int n; VkEnt *e; } VkSet;
+static VkSet *vk_sets;
+static int vk_nsets, vk_sets_cap;
+enum { VK_SET_MAX = 64 };
+static int vk_is_set(int v) { return v >= VK_SET_BASE && v < VK_EMPTY; }
+static const VkSet *vk_set_of(int v) { return &vk_sets[v - VK_SET_BASE]; }
+static int vk_ent_cmp(const void *x, const void *y) {
+  const VkEnt *a = x, *b = y;
+  return a->tag != b->tag ? (a->tag < b->tag ? -1 : 1) : a->val != b->val ? (a->val < b->val ? -1 : 1) : 0;
+}
+/* the set of entries e[0..n-1] (sorted, without repeats, here) */
+static int vk_set_make(VkEnt *e, int n) {
+  qsort(e, (size_t)n, sizeof *e, vk_ent_cmp);
+  int m = 0;
+  for (int i = 0; i < n; i++)
+    if (m == 0 || vk_ent_cmp(&e[m - 1], &e[i]) != 0) e[m++] = e[i];
+  if (m > VK_SET_MAX) return VK_ANY;
+  for (int i = 0; i < vk_nsets; i++)
+    if (vk_sets[i].n == m && memcmp(vk_sets[i].e, e, sizeof *e * (size_t)m) == 0) return VK_SET_BASE + i;
+  if (VK_SET_BASE + vk_nsets >= VK_EMPTY) return VK_ANY;
+  if (vk_nsets == vk_sets_cap) {
+    vk_sets_cap = vk_sets_cap ? vk_sets_cap * 2 : 32;
+    vk_sets = sp_xrealloc(vk_sets, sizeof *vk_sets * (size_t)vk_sets_cap);
+  }
+  vk_sets[vk_nsets].n = m;
+  vk_sets[vk_nsets].e = sp_xmalloc(sizeof *e * (size_t)(m > 0 ? m : 1));
+  memcpy(vk_sets[vk_nsets].e, e, sizeof *e * (size_t)m);
+  return VK_SET_BASE + vk_nsets++;
+}
+static int vk_set1(int tag, int val) {
+  VkEnt e = { tag, val };
+  return vk_set_make(&e, 1);
+}
+/* the entries kind v stands for beside a set: a set's own, nil, a
+   container; -1 for another kind */
+static int vk_set_entries(int v, VkEnt *out) {
+  if (vk_is_set(v)) {
+    const VkSet *st = vk_set_of(v);
+    memcpy(out, st->e, sizeof *out * (size_t)st->n);
+    return st->n;
+  }
+  if (v == TY_NIL) { out[0].tag = VE_NIL; out[0].val = 0; return 1; }
+  if (v >= 0 && vk_lvl(v) >= 1) { out[0].tag = VE_CONT; out[0].val = v; return 1; }
+  return -1;
+}
+/* the set of a's and b's callables, one of them a set */
+static int vk_set_union(int a, int b) {
+  VkEnt e[2 * VK_SET_MAX];
+  int na = vk_set_entries(a, e);
+  if (na < 0) return VK_ANY;
+  int nb = vk_set_entries(b, e + na);
+  if (nb < 0) return VK_ANY;
+  return vk_set_make(e, na + nb);
+}
+/* set v without its nil (`poke || @poke_nop`) */
+static int vk_set_drop_nil(int v) {
+  if (v == TY_NIL) return VK_PENDING;
+  if (!vk_is_set(v)) return v;
+  VkEnt e[VK_SET_MAX];
+  const VkSet *st = vk_set_of(v);
+  int m = 0;
+  for (int i = 0; i < st->n; i++)
+    if (st->e[i].tag != VE_NIL) e[m++] = st->e[i];
+  return m == 0 ? VK_PENDING : vk_set_make(e, m);
+}
 static int vk_join(int a, int b) {
   if (a == VK_ANY || b == VK_ANY) return VK_ANY;
   if (a == VK_UNSETTLED || b == VK_UNSETTLED) return VK_UNSETTLED;
   if (a == VK_PENDING || a == VK_EMPTY) return b;
   if (b == VK_PENDING || b == VK_EMPTY) return a;
   if (a == b) return a;
+  if (vk_is_set(a) || vk_is_set(b)) return vk_set_union(a, b);
   /* two containers of one shape join their elements */
   int ha = 0, hb = 0, ea = vk_elem(a, &ha), eb = vk_elem(b, &hb);
   if (vk_lvl(a) >= 1 && vk_lvl(b) >= 1 && ha == hb) {
@@ -3978,6 +4059,46 @@ static unsigned vk_name_hash(const char *s) {
   unsigned h = 2166136261u;
   for (; s && *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
   return h;
+}
+/* The writes of each ivar and constant (vkind 2 and 3), sorted by the
+   name's hash as the stores are: made once per node table */
+static struct { const NodeTable *nt; int count; unsigned long edits; VkStore *v; int n; } vk_writes;
+static int vk_index_cmp(const void *x, const void *y) {
+  const VkStore *a = x, *b = y;
+  return a->h != b->h ? (a->h < b->h ? -1 : 1) : a->node != b->node ? (a->node < b->node ? -1 : 1) : 0;
+}
+/* the first entry of v[0..n-1] (sorted by hash) with hash h, or n */
+static int vk_index_first(const VkStore *v, int n, unsigned h) {
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (v[mid].h < h) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+static void vk_writes_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (vk_writes.nt == nt && vk_writes.count == nt->count && vk_writes.edits == nt->edits) return;
+  free(vk_writes.v);
+  vk_writes.v = NULL; vk_writes.n = 0;
+  int cap = 0;
+  static const NodeKind wks[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
+                                  NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode,
+                                  NK_ConstantWriteNode, NK_ConstantPathWriteNode };
+  for (int q = 0; q < 6; q++) {
+    NT_FOREACH_KIND(nt, wks[q], w) {
+      int tg = wks[q] == NK_ConstantPathWriteNode ? nt_ref(nt, w, "target") : w;
+      const char *wn = tg >= 0 ? nt_str(nt, tg, "name") : NULL;
+      if (!wn) continue;
+      if (vk_writes.n == cap) {
+        cap = cap ? cap * 2 : 256;
+        vk_writes.v = sp_xrealloc(vk_writes.v, sizeof *vk_writes.v * (size_t)cap);
+      }
+      vk_writes.v[vk_writes.n++] = (VkStore){ vk_name_hash(wn), q < 4 ? 2 : 3, 0, 0, w };
+    }
+  }
+  qsort(vk_writes.v, (size_t)vk_writes.n, sizeof *vk_writes.v, vk_index_cmp);
+  vk_writes.nt = nt; vk_writes.count = nt->count; vk_writes.edits = nt->edits;
 }
 /* a variable read: its kind (a local, an ivar, a constant), its key (the
    local's scope, the ivar's class) and its name; 0 for another node */
@@ -4043,6 +4164,7 @@ static void vk_stores_build(Compiler *c) {
     }
     vk_stores.v[vk_stores.n++] = (VkStore){ vk_name_hash(name), vkind, key, d, id };
   }
+  qsort(vk_stores.v, (size_t)vk_stores.n, sizeof *vk_stores.v, vk_index_cmp);
   vk_stores.nt = nt; vk_stores.count = nt->count; vk_stores.edits = nt->edits;
 }
 /* The element kind store `s` puts into its container (vk_stores) */
@@ -4079,6 +4201,9 @@ static int vk_store_value(Compiler *c, int s, int depth) {
 /* v at `d` levels down joined with what the stores there put in */
 static int vk_apply(int v, int d, int put) {
   if (v < 0) return v;
+  /* (a scalar takes no element: `x << 1` of an Integer shifts, of a String
+     appends to the String) */
+  if (vk_lvl(v) == 0) return v;
   int h = 0, e = vk_elem(v, &h);
   if (e == VK_ANY) return VK_ANY;
   e = d == 0 ? vk_join(e, put) : vk_apply(e, d - 1, put);
@@ -4089,9 +4214,9 @@ static int vk_with_stores(Compiler *c, int v, int vkind, int key, const char *na
   if (v < 0) return v;
   vk_stores_build(c);
   unsigned h = vk_name_hash(name);
-  for (int i = 0; i < vk_stores.n && v >= 0; i++) {
+  for (int i = vk_index_first(vk_stores.v, vk_stores.n, h); i < vk_stores.n && vk_stores.v[i].h == h && v >= 0; i++) {
     VkStore *s = &vk_stores.v[i];
-    if (s->h != h || s->vkind != vkind) continue;
+    if (s->vkind != vkind) continue;
     if (vkind == 1 && s->key != key) continue;
     if (vkind == 2 && !ivar_class_line(c, s->key, key) && !ivar_class_line(c, key, s->key)) continue;
     int sr = nt_ref(c->nt, s->node, "receiver");
@@ -4107,12 +4232,125 @@ static int vk_with_stores(Compiler *c, int v, int vkind, int key, const char *na
   return v;
 }
 
+/* Is every Symbol spelling `name` the argument of a `method` call (and no
+   String spells it)? */
+static int vk_spelled_by_method_objects(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_StringNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *t = nt_str(nt, v[i], "content");
+    if (t && sp_streq(t, name)) return 0;
+  }
+  v = nt_nodes_of_kind(nt, NK_SymbolNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *t = nt_str(nt, v[i], "value");
+    if (!t || !sp_streq(t, name)) continue;
+    int args = par[v[i]], call = args >= 0 ? par[args] : -1;
+    if (args < 0 || nt_kind(nt, args) != NK_ArgumentsNode || call < 0 || nt_kind(nt, call) != NK_CallNode ||
+        !nt_str(nt, call, "name") || !sp_streq(nt_str(nt, call, "name"), "method") ||
+        nt_ref(nt, call, "arguments") != args)
+      return 0;
+  }
+  return 1;
+}
+/* How the program names method scope mi besides its calls: 0 not at
+   all, 1 only by `method(:name)`, 2 otherwise (a send, a String). Kept
+   per scope while the node table stands. */
+static struct { const NodeTable *nt; int count; unsigned long edits; signed char *v; int cap; } vk_spelt;
+static int vk_spelled(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  if (vk_spelt.nt != nt || vk_spelt.count != nt->count || vk_spelt.edits != nt->edits || mi >= vk_spelt.cap) {
+    int cap = c->nscopes + 64;
+    if (cap < mi + 1) cap = mi + 1;
+    free(vk_spelt.v);
+    vk_spelt.v = sp_xmalloc((size_t)cap);
+    memset(vk_spelt.v, -1, (size_t)cap);
+    vk_spelt.cap = cap;
+    vk_spelt.nt = nt; vk_spelt.count = nt->count; vk_spelt.edits = nt->edits;
+  }
+  if (vk_spelt.v[mi] < 0) {
+    const char *name = c->scopes[mi].name;
+    vk_spelt.v[mi] = !name || !elab_name_spelled(c, name, -1, 1) ? 0 : vk_spelled_by_method_objects(c, name) ? 1 : 2;
+  }
+  return vk_spelt.v[mi];
+}
+/* The calls that may call a Method object (`m.call(a)`, `m[a]`, `m.(a)`,
+   `m === a`), made once per node table */
+static struct { const NodeTable *nt; int count; unsigned long edits; int *v, n; } vk_mcalls;
+static void vk_mcalls_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (vk_mcalls.nt == nt && vk_mcalls.count == nt->count && vk_mcalls.edits == nt->edits) return;
+  free(vk_mcalls.v);
+  vk_mcalls.v = NULL; vk_mcalls.n = 0;
+  int cap = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || nt_ref(nt, id, "receiver") < 0 ||
+        !(sp_streq(nm, "call") || sp_streq(nm, "[]") || sp_streq(nm, "===") || sp_streq(nm, "yield")))
+      continue;
+    if (vk_mcalls.n == cap) {
+      cap = cap ? cap * 2 : 256;
+      vk_mcalls.v = sp_xrealloc(vk_mcalls.v, sizeof(int) * (size_t)cap);
+    }
+    vk_mcalls.v[vk_mcalls.n++] = id;
+  }
+  vk_mcalls.nt = nt; vk_mcalls.count = nt->count; vk_mcalls.edits = nt->edits;
+}
+/* The kind the calls of a Method object of method `mi` pass for its
+   parameter `pk` of `np`: each call whose receiver may hold it. A receiver
+   of a kind nothing here knows may hold it as well. */
+static int vk_method_object_args(Compiler *c, int mi, int pk, int np, int depth) {
+  const NodeTable *nt = c->nt;
+  vk_mcalls_build(c);
+  int k = VK_PENDING;
+  for (int i = 0; i < vk_mcalls.n && k != VK_ANY; i++) {
+    int u = vk_mcalls.v[i];
+    int an; const int *av = nt_call_args(nt, u, &an);
+    if (an != np || nt_ref(nt, u, "block") >= 0) continue;
+    int r = nt_ref(nt, u, "receiver");
+    TyKind rt = infer_type(c, r);
+    /* (a receiver typed as anything but a Method or a box holds none) */
+    if (rt != TY_POLY && rt != TY_METHOD && rt != TY_UNKNOWN) continue;
+    int rk = value_kind_1(c, r, depth + 1);
+    if (rk == VK_UNSETTLED || rk == VK_ANY) { k = vk_join(k, rk); continue; }
+    if (!vk_is_set(rk)) continue;
+    const VkSet *st = vk_set_of(rk);
+    int hit = 0;
+    for (int q = 0; q < st->n && !hit; q++) hit = st->e[q].tag == VE_METH && st->e[q].val == mi;
+    if (!hit) continue;
+    for (int q = 0; q < an; q++)
+      if (nt_kind(nt, av[q]) == NK_SplatNode || nt_kind(nt, av[q]) == NK_BlockArgumentNode) return VK_ANY;
+    k = vk_join(k, value_kind_1(c, av[pk], depth + 1));
+  }
+  return k;
+}
+/* an_scope_call_candidates of method scope mi, kept per scope while the
+   node table stands (the calls a name reaches do not move with types) */
+static struct { const NodeTable *nt; int count; unsigned long edits; int **v, *n, cap; } vk_cands;
+static const int *vk_call_candidates(Compiler *c, int mi, int *n) {
+  const NodeTable *nt = c->nt;
+  if (vk_cands.nt != nt || vk_cands.count != nt->count || vk_cands.edits != nt->edits || mi >= vk_cands.cap) {
+    for (int i = 0; i < vk_cands.cap; i++) free(vk_cands.v[i]);
+    free(vk_cands.v); free(vk_cands.n);
+    vk_cands.cap = c->nscopes + 64 > mi + 1 ? c->nscopes + 64 : mi + 1;
+    vk_cands.v = sp_xcalloc((size_t)vk_cands.cap, sizeof *vk_cands.v);
+    vk_cands.n = sp_xcalloc((size_t)vk_cands.cap, sizeof *vk_cands.n);
+    vk_cands.nt = nt; vk_cands.count = nt->count; vk_cands.edits = nt->edits;
+  }
+  if (!vk_cands.v[mi]) vk_cands.v[mi] = an_scope_call_candidates(c, &c->scopes[mi], &vk_cands.n[mi]);
+  *n = vk_cands.n[mi];
+  return vk_cands.v[mi];
+}
 /* The kind every call of method scope `sc` passes for its required
-   parameter number `pk`: each call is one the method's name reaches and
-   resolves to it, with one plain argument per parameter. A method with an
-   optional, a rest or a keyword parameter, or a call that splats, passes a
-   block or keywords, is not followed, nor a method the program may call
-   by name (a send, a method object): its callers are out of sight. */
+   parameter `nm`: each call is one the method's name reaches and resolves
+   to it, with one plain argument per parameter, and each call of a Method
+   object `method(:name)` made of it (vk_method_object_args). A method
+   with an optional, a rest or a keyword parameter, or a call that splats,
+   passes a block or keywords, is not followed, nor a method the program
+   names otherwise (a send, a String): its callers are out of sight. */
 static int vk_param_kind(Compiler *c, Scope *sc, const char *nm, int depth) {
   const NodeTable *nt = c->nt;
   int mi = (int)(sc - c->scopes);
@@ -4125,7 +4363,7 @@ static int vk_param_kind(Compiler *c, Scope *sc, const char *nm, int depth) {
   }
   if (pk < 0) return VK_ANY;
   int ncand = 0, k = VK_PENDING, seen = 0;
-  int *cand = an_scope_call_candidates(c, sc, &ncand);
+  const int *cand = vk_call_candidates(c, mi, &ncand);
   for (int i = 0; i < ncand && k != VK_ANY; i++) {
     int u = cand[i];
     if (nt_kind(nt, u) != NK_CallNode) continue;
@@ -4142,10 +4380,81 @@ static int vk_param_kind(Compiler *c, Scope *sc, const char *nm, int depth) {
     k = vk_join(k, value_kind_1(c, av[pk], depth + 1));
     seen = 1;
   }
-  free(cand);
-  /* the method named elsewhere than by a call (a send, method(:m)) */
-  if (k != VK_ANY && elab_name_spelled(c, sc->name, -1, 1)) k = VK_ANY;
+  /* the method named elsewhere than by a call: by `method(:m)`, each call
+     of a Method object it may be passes the arguments (vk_method_object_args);
+     by a send or another spelling, out of sight */
+  int how = k == VK_ANY ? 0 : vk_spelled(c, mi);
+  if (how) {
+    if (how == 2) return VK_ANY;
+    k = vk_join(k, vk_method_object_args(c, mi, pk, sc->nparams, depth));
+    seen = 1;
+  }
   return seen ? k : VK_ANY;
+}
+/* ... kept per parameter for the question, as value_kind_1 keeps a node's
+   answer (one that leaned on a reading still open only while it lasts):
+   each read of a parameter asks it, and its calls are many */
+static struct { int scope, gen, val, at, frame; const char *name; } vk_pmemo[1024];
+static int vk_param_kind_memo(Compiler *c, Scope *sc, const char *nm, int depth) {
+  int sid = (int)(sc - c->scopes);
+  unsigned slot = (vk_name_hash(nm) ^ (unsigned)sid * 2654435761u) & 1023u;
+  if (vk_pmemo[slot].gen == vk_gen && vk_pmemo[slot].scope == sid && sp_streq(vk_pmemo[slot].name, nm)) {
+    int at = vk_pmemo[slot].at;
+    if (at < 0) return vk_pmemo[slot].val;
+    if (at < vk_depth && vk_stack[at].frame == vk_pmemo[slot].frame) {
+      if (at < vk_lean) vk_lean = at;
+      return vk_pmemo[slot].val;
+    }
+  }
+  int outer = vk_lean;
+  vk_lean = INT_MAX;
+  int k = vk_param_kind(c, sc, nm, depth);
+  int lean = vk_lean < vk_depth ? vk_lean : INT_MAX;
+  vk_lean = lean < outer ? lean : outer;
+  vk_pmemo[slot].scope = sid; vk_pmemo[slot].gen = vk_gen; vk_pmemo[slot].val = k; vk_pmemo[slot].name = nm;
+  vk_pmemo[slot].at = lean == INT_MAX ? -1 : lean;
+  vk_pmemo[slot].frame = lean == INT_MAX ? 0 : vk_stack[lean].frame;
+  return k;
+}
+/* The kind of every value method mi answers (a raise answers none), kept
+   per method for the question as vk_param_kind_memo keeps a parameter's:
+   each call of the method asks it. */
+static int vk_push(int vkind, int key, const char *name);
+static struct { int gen, val, at, frame; } *vk_amemo;
+static int vk_amemo_cap;
+static int vk_method_answer(Compiler *c, int mi, int depth) {
+  if (c->scopes[mi].ret_rbs_seeded) return VK_ANY;
+  if (mi >= vk_amemo_cap) {
+    int cap = c->nscopes + 64;
+    vk_amemo = sp_xrealloc(vk_amemo, sizeof *vk_amemo * (size_t)cap);
+    memset(vk_amemo + vk_amemo_cap, 0, sizeof *vk_amemo * (size_t)(cap - vk_amemo_cap));
+    vk_amemo_cap = cap;
+  }
+  if (vk_amemo[mi].gen == vk_gen) {
+    int at = vk_amemo[mi].at;
+    if (at < 0) return vk_amemo[mi].val;
+    if (at < vk_depth && vk_stack[at].frame == vk_amemo[mi].frame) {
+      if (at < vk_lean) vk_lean = at;
+      return vk_amemo[mi].val;
+    }
+  }
+  int outer = vk_lean;
+  vk_lean = INT_MAX;
+  /* (a method answering its own call, `f(n - 1) + 1`, is of the kind its
+     other answers decide) */
+  int pushed = vk_push(4, mi, "");
+  if (pushed < 0) { int l = vk_lean; vk_lean = l < outer ? l : outer; return VK_PENDING; }
+  int lv[16], k = VK_PENDING;
+  int cnt = pushed ? method_value_leaves(c, mi, lv, 16) : 0;
+  if (cnt <= 0) k = VK_ANY;
+  for (int q = 0; q < cnt && k != VK_ANY; q++) k = vk_join(k, value_kind_1(c, lv[q], depth + 1));
+  if (pushed) vk_depth--;
+  int lean = vk_lean < vk_depth ? vk_lean : INT_MAX;
+  vk_lean = lean < outer ? lean : outer;
+  vk_amemo[mi].gen = vk_gen; vk_amemo[mi].val = k;
+  vk_amemo[mi].at = lean == INT_MAX ? -1 : lean;
+  vk_amemo[mi].frame = lean == INT_MAX ? 0 : vk_stack[lean].frame;
+  return k;
 }
 
 /* The block parameter `nm` read at `n`: the kind the iterator it belongs
@@ -4256,7 +4565,7 @@ static int vk_local(Compiler *c, int n, int depth) {
     k = vk_join(k, vk_write_kind(c, w, depth));
   /* a parameter holds what binds it too */
   if (lv && lv->is_block_param) k = vk_join(k, vk_block_param_kind(c, n, nm, depth));
-  else if (lv && lv->is_param) k = vk_join(k, vk_param_kind(c, sc, nm, depth));
+  else if (lv && lv->is_param) k = vk_join(k, vk_param_kind_memo(c, sc, nm, depth));
   k = vk_with_stores(c, k, 1, sid, nm, depth);
   vk_depth--;
   return k == VK_PENDING && !lv ? VK_ANY : k;
@@ -4276,19 +4585,17 @@ static int vk_ivar(Compiler *c, int n, int depth) {
   if (pushed < 0) return VK_PENDING;
   if (!pushed) return VK_ANY;
   int k = VK_PENDING, any = 0;
-  static const NodeKind wks[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
-                                  NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode };
-  for (int q = 0; q < 4 && k != VK_ANY; q++) {
-    NT_FOREACH_KIND(nt, wks[q], w) {
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, nm)) continue;
-      Scope *ws = comp_scope_of(c, w);
-      int wc = ws && ws->class_id >= 0 ? ws->class_id : c->toplevel_class;
-      if (!ivar_class_line(c, cls, wc) && !ivar_class_line(c, wc, cls)) continue;
-      k = vk_join(k, vk_write_kind(c, w, depth));
-      any = 1;
-      if (k == VK_ANY) break;
-    }
+  vk_writes_build(c);
+  unsigned h = vk_name_hash(nm);
+  for (int i = vk_index_first(vk_writes.v, vk_writes.n, h); i < vk_writes.n && vk_writes.v[i].h == h && k != VK_ANY; i++) {
+    int w = vk_writes.v[i].node;
+    const char *wn = vk_writes.v[i].vkind == 2 ? nt_str(nt, w, "name") : NULL;
+    if (!wn || !sp_streq(wn, nm)) continue;
+    Scope *ws = comp_scope_of(c, w);
+    int wc = ws && ws->class_id >= 0 ? ws->class_id : c->toplevel_class;
+    if (!ivar_class_line(c, cls, wc) && !ivar_class_line(c, wc, cls)) continue;
+    k = vk_join(k, vk_write_kind(c, w, depth));
+    any = 1;
   }
   if (!any) k = VK_ANY;
   k = vk_with_stores(c, k, 2, cls, nm, depth);
@@ -4304,22 +4611,16 @@ static int vk_const(Compiler *c, int n, int depth) {
   if (pushed < 0) return VK_PENDING;
   if (!pushed) return VK_ANY;
   int k = VK_PENDING, any = 0;
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
-    const char *wn = nt_str(nt, w, "name");
+  vk_writes_build(c);
+  unsigned h = vk_name_hash(nm);
+  for (int i = vk_index_first(vk_writes.v, vk_writes.n, h); i < vk_writes.n && vk_writes.v[i].h == h && k != VK_ANY; i++) {
+    int w = vk_writes.v[i].node;
+    if (vk_writes.v[i].vkind != 3) continue;
+    int tg = nt_kind(nt, w) == NK_ConstantPathWriteNode ? nt_ref(nt, w, "target") : w;
+    const char *wn = tg >= 0 ? nt_str(nt, tg, "name") : NULL;
     if (!wn || !sp_streq(wn, nm)) continue;
     k = vk_join(k, value_kind_1(c, nt_ref(nt, w, "value"), depth + 1));
     any = 1;
-    if (k == VK_ANY) break;
-  }
-  if (k != VK_ANY) {
-    NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
-      int tg = nt_ref(nt, w, "target");
-      const char *wn = tg >= 0 ? nt_str(nt, tg, "name") : NULL;
-      if (!wn || !sp_streq(wn, nm)) continue;
-      k = vk_join(k, value_kind_1(c, nt_ref(nt, w, "value"), depth + 1));
-      any = 1;
-      if (k == VK_ANY) break;
-    }
   }
   if (!any) k = VK_ANY;
   k = vk_with_stores(c, k, 3, 0, nm, depth);
@@ -4327,6 +4628,80 @@ static int vk_const(Compiler *c, int n, int depth) {
   return k;
 }
 
+/* `recv.method(:sym)` at call n: the set of the one method it is */
+static int vk_method_object(Compiler *c, int n, int recv, const char *sym, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!sym) return VK_ANY;
+  /* rcls: the receiver's class, an object of it or of a class below it;
+     -2 that class itself (a class method's), -1 none known */
+  int mi = -1, rcls = -1;
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    Scope *s = comp_scope_of(c, n);
+    if (!s) return VK_ANY;
+    if (s->is_cmethod) return VK_ANY;
+    mi = s->class_id >= 0 ? call_target(c, n, s->class_id, sym, 0, NULL) : call_target(c, n, -1, sym, CT_TOP, NULL);
+    rcls = s->class_id;
+  }
+  else if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
+    /* (`CPU.method(:poke_nop)`: a class method) */
+    int ci = const_node_class_index(c, recv);
+    if (ci < 0) return VK_ANY;
+    mi = call_target(c, n, ci, sym, CT_CMETHOD, NULL);
+    rcls = -2;
+  }
+  else {
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_object(rt)) { rcls = ty_object_class(rt); mi = call_target(c, n, rcls, sym, 0, NULL); }
+    else {
+      /* a builtin container's `[]=` taken as a Method answers the value it
+         stores, whatever the container holds */
+      if (sp_streq(sym, "[]=") && (ty_is_array(rt) || ty_is_hash(rt))) return vk_set1(VE_ASET, 0);
+      int rk = value_kind_1(c, recv, depth + 1);
+      /* (a boxed receiver every source of which is one class's object) */
+      if (rk >= 0 && vk_lvl(rk) == 0 && ty_is_object((TyKind)rk)) {
+        rcls = ty_object_class((TyKind)rk);
+        mi = call_target(c, n, rcls, sym, 0, NULL);
+      }
+      else if (rk < 0 || vk_lvl(rk) < 1) return rk == VK_UNSETTLED ? rk : VK_ANY;
+      else if (sp_streq(sym, "[]")) return vk_set1(VE_AREF, rk);
+      else if (sp_streq(sym, "[]=")) return vk_set1(VE_ASET, rk);
+      else return VK_ANY;
+    }
+  }
+  if (mi < 0) return VK_ANY;
+  /* another definition of the name the receiver's class or a class below
+     it may answer instead (an override, a reopening) */
+  Scope *m = &c->scopes[mi];
+  for (int t = 1; t < c->nscopes; t++) {
+    Scope *o = &c->scopes[t];
+    if (t == mi || !o->name || !m->name || !sp_streq(o->name, m->name) || o->is_cmethod != m->is_cmethod) continue;
+    if (o->class_id == m->class_id || (rcls >= 0 && o->class_id >= 0 && is_descendant(c, o->class_id, rcls)) ||
+        (rcls < 0 && method_has_other_body(c, mi)))
+      return VK_ANY;
+  }
+  return vk_set1(VE_METH, mi);
+}
+/* what calling set `rk` (`m.call(*av)`, `m[*av]`) answers */
+static int vk_method_object_call(Compiler *c, int rk, const char *nm, const int *av, int an, int depth) {
+  const VkSet *st = vk_set_of(rk);
+  int n = st->n, k = VK_PENDING;
+  VkEnt e[VK_SET_MAX];
+  memcpy(e, st->e, sizeof *e * (size_t)n);   /* (the table may grow under the walk) */
+  for (int q = 0; q < n && k != VK_ANY; q++) {
+    switch (e[q].tag) {
+    case VE_NIL: break;
+    case VE_CONT:
+      /* a container called with `[]` in a Method's place reads an element */
+      k = sp_streq(nm, "[]") && an == 1 ? vk_join(k, vk_elem(e[q].val, NULL)) : VK_ANY;
+      break;
+    case VE_AREF: k = an == 1 ? vk_join(k, vk_elem(e[q].val, NULL)) : VK_ANY; break;
+    case VE_ASET: k = an == 2 ? vk_join(k, value_kind_1(c, av[1], depth + 1)) : VK_ANY; break;
+    case VE_METH: k = vk_join(k, vk_method_answer(c, e[q].val, depth)); break;
+    default: k = VK_ANY;
+    }
+  }
+  return k;
+}
 static int vk_call(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, n, "name");
@@ -4334,11 +4709,28 @@ static int vk_call(Compiler *c, int n, int depth) {
   int blk = nt_ref(nt, n, "block");
   int an; const int *av = nt_call_args(nt, n, &an);
   if (!nm) return VK_ANY;
+  /* a Method object of one method, or of a container's `[]` or `[]=` */
+  if (sp_streq(nm, "method") && blk < 0 && an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode)
+    return vk_method_object(c, n, recv, nt_str(nt, av[0], "value"), depth);
+  /* an element store answers the value it stores (`@l = @m[i] = v`) */
+  if (recv >= 0 && blk < 0 && sp_streq(nm, "[]=") && an >= 2 && nt_kind(nt, av[an - 1]) != NK_SplatNode)
+    return value_kind_1(c, av[an - 1], depth + 1);
+  /* a call of a Method object (or of a container held in its place) */
+  if (recv >= 0 && blk < 0 && (sp_streq(nm, "call") || sp_streq(nm, "[]") || sp_streq(nm, "==="))) {
+    TyKind rt = infer_type(c, recv);
+    if (rt == TY_POLY || rt == TY_METHOD) {
+      int rk = value_kind_1(c, recv, depth + 1);
+      if (vk_is_set(rk)) return vk_method_object_call(c, rk, nm, av, an, depth);
+    }
+  }
   if (recv >= 0 && blk < 0) {
     /* an element read */
     if ((sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "dig")) && an == 1) {
       if (nt_kind(nt, av[0]) == NK_RangeNode) return value_kind_1(c, recv, depth + 1);
-      return vk_elem(value_kind_1(c, recv, depth + 1), NULL);
+      int rk = value_kind_1(c, recv, depth + 1);
+      /* (Integer#[] answers a bit, unless the program defines the method) */
+      if (rk == TY_INT && sp_streq(nm, "[]") && !an_user_defines_method(c, nm)) return TY_INT;
+      return vk_elem(rk, NULL);
     }
     if ((sp_streq(nm, "first") || sp_streq(nm, "last") || sp_streq(nm, "sample") || sp_streq(nm, "min") ||
          sp_streq(nm, "max") || sp_streq(nm, "pop") || sp_streq(nm, "shift")) && an == 0)
@@ -4372,15 +4764,26 @@ static int vk_call(Compiler *c, int n, int depth) {
   if (blk >= 0) return VK_ANY;
   /* a conversion answers its class whatever the receiver, unless the
      program defines the method */
-  if (recv >= 0 && an == 0 && !an_user_defines_method(c, nm) && !an_native_defines_method(c, nm)) {
+  if (recv >= 0 && an == 0) {
     static const struct { const char *nm; TyKind t; } conv[] = {
       { "to_i", TY_INT }, { "to_int", TY_INT }, { "length", TY_INT }, { "size", TY_INT }, { "ord", TY_INT },
       { "to_f", TY_FLOAT }, { "to_s", TY_STRING }, { "inspect", TY_STRING }, { "to_sym", TY_SYMBOL },
       { NULL, TY_UNKNOWN } };
     for (int q = 0; conv[q].nm; q++)
-      if (sp_streq(nm, conv[q].nm)) return (int)conv[q].t;
+      if (sp_streq(nm, conv[q].nm))
+        return an_user_defines_method(c, nm) || an_native_defines_method(c, nm) ? VK_ANY : (int)conv[q].t;
   }
   int numeric = int_closed_operator(nm) || float_closed_operator(nm);
+  /* `[nil] * n` repeats its elements, `a + b` joins two Arrays' */
+  if (recv >= 0 && an == 1 && (sp_streq(nm, "*") || sp_streq(nm, "+"))) {
+    int kr = value_kind_1(c, recv, depth + 1);
+    if (kr >= 0 && vk_lvl(kr) >= 1 && !((vk_hbits(kr) >> (vk_lvl(kr) - 1)) & 1)) {
+      int ka = value_kind_1(c, av[0], depth + 1);
+      if (sp_streq(nm, "*")) return ka == TY_INT ? kr : ka == VK_UNSETTLED ? ka : VK_ANY;
+      return vk_join(kr, ka);
+    }
+    if (kr == VK_UNSETTLED) return kr;
+  }
   if (recv >= 0 && numeric && an <= 1) {
     int kr = value_kind_1(c, recv, depth + 1);
     int ka = an == 0 ? VK_PENDING : value_kind_1(c, av[0], depth + 1);
@@ -4389,12 +4792,8 @@ static int vk_call(Compiler *c, int n, int depth) {
   /* a method of the program's own answers the kind of every value it
      answers (`def ev(i) = 1.0 / (i + 1)`) */
   int mi = backprop_call_target(c, n);
-  if (mi < 0 || method_has_other_body(c, mi) || c->scopes[mi].ret_rbs_seeded) return VK_ANY;
-  int lv[16], k = VK_PENDING;
-  int cnt = method_value_leaves(c, mi, lv, 16);
-  if (cnt <= 0) return VK_ANY;
-  for (int q = 0; q < cnt && k != VK_ANY; q++) k = vk_join(k, value_kind_1(c, lv[q], depth + 1));
-  return k;
+  if (mi < 0 || method_has_other_body(c, mi)) return VK_ANY;
+  return vk_method_answer(c, mi, depth);
 }
 
 static int value_kind_2(Compiler *c, int n, int depth) {
@@ -4405,7 +4804,8 @@ static int value_kind_2(Compiler *c, int n, int depth) {
       (sp_streq(nt_str(nt, n, "name"), "raise") || sp_streq(nt_str(nt, n, "name"), "fail")))
     return VK_PENDING;
   TyKind t = infer_type(c, n);
-  if (t != TY_POLY && t != TY_POLY_ARRAY && t != TY_SYM_POLY_HASH && t != TY_STR_POLY_HASH && t != TY_POLY_POLY_HASH)
+  if (t != TY_POLY && t != TY_POLY_ARRAY && t != TY_SYM_POLY_HASH && t != TY_STR_POLY_HASH && t != TY_POLY_POLY_HASH &&
+      t != TY_METHOD)
     return vk_of_type(t);
   switch (nt_kind(nt, n)) {
   case NK_ArrayNode: {
@@ -4428,6 +4828,32 @@ static int value_kind_2(Compiler *c, int n, int depth) {
   case NK_InstanceVariableReadNode: return vk_ivar(c, n, depth);
   case NK_ConstantReadNode: case NK_ConstantPathNode: return vk_const(c, n, depth);
   case NK_CallNode: return vk_call(c, n, depth);
+  /* an assignment answers what it assigns (`@a = @x = 0`) */
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+  case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
+    return value_kind_1(c, nt_ref(nt, n, "value"), depth + 1);
+  /* ... `x op= v` what the operator answers over x (`@p = @a &= @d`), and
+     `x ||= v` x or v: the variable's kind is read off the write's own name */
+  case NK_LocalVariableOperatorWriteNode: case NK_InstanceVariableOperatorWriteNode: {
+    int x = nt_kind(nt, n) == NK_LocalVariableOperatorWriteNode ? vk_local(c, n, depth) : vk_ivar(c, n, depth);
+    return vk_operator(nt_str(nt, n, "binary_operator"), x, value_kind_1(c, nt_ref(nt, n, "value"), depth + 1));
+  }
+  case NK_LocalVariableOrWriteNode: case NK_InstanceVariableOrWriteNode:
+  case NK_LocalVariableAndWriteNode: case NK_InstanceVariableAndWriteNode: {
+    int lw = nt_kind(nt, n) == NK_LocalVariableOrWriteNode || nt_kind(nt, n) == NK_LocalVariableAndWriteNode;
+    int x = lw ? vk_local(c, n, depth) : vk_ivar(c, n, depth);
+    return vk_join(vk_set_drop_nil(x), value_kind_1(c, nt_ref(nt, n, "value"), depth + 1));
+  }
+  case NK_OrNode: {
+    /* `a || b`: a unless it is nil (or false), else b */
+    int l = value_kind_1(c, nt_ref(nt, n, "left"), depth + 1);
+    return vk_join(vk_set_drop_nil(l), value_kind_1(c, nt_ref(nt, n, "right"), depth + 1));
+  }
+  case NK_IndexOrWriteNode: {
+    /* `h[k] ||= v`: what h[k] holds, or v */
+    int r = value_kind_1(c, nt_ref(nt, n, "receiver"), depth + 1);
+    return vk_join(vk_elem(r, NULL), value_kind_1(c, nt_ref(nt, n, "value"), depth + 1));
+  }
   case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_ParenthesesNode: case NK_BeginNode:
   case NK_StatementsNode: {
     int lv[16], cnt = value_leaves(c, n, lv, 0, 16);
@@ -4443,7 +4869,8 @@ static int value_kind_2(Compiler *c, int n, int depth) {
 static int value_kind_1(Compiler *c, int n, int depth) {
   if (n < 0) return VK_ANY;
   n = nt_paren_single(c->nt, n);
-  if (n < 0 || depth > 256 || --vk_budget < 0) return VK_ANY;
+  if (n < 0) return VK_ANY;
+  if (depth > 256 || --vk_budget < 0) return VK_ANY;
   if (n < vk_memo_cap && vk_memo_gen[n] == vk_gen) {
     int at = vk_memo_at[n];
     if (at < 0) return vk_memo_val[n];
@@ -4477,9 +4904,25 @@ static int value_kind_1(Compiler *c, int n, int depth) {
 /* The one kind boxed value `n` is (a vk), VK_UNSETTLED when a part of it
    is not typed yet, else VK_ANY. */
 static int value_kind(Compiler *c, int n) {
+  /* The answers kept from the last question hold while nothing they read
+     has moved: no type (comp_ty_edits), no node, the same stage; and only
+     after a question that did not run out of its budget, whose answers on
+     the way could be cut short. */
+  static struct { const NodeTable *nt; unsigned long ty_edits, edits; int count, optimistic, spent; } last;
+  const NodeTable *nt = c->nt;
+  if (last.spent || last.nt != nt || last.ty_edits != comp_ty_edits || last.edits != nt->edits ||
+      last.count != nt->count || last.optimistic != g_infer_optimistic) {
+    if (++vk_gen == 0) {
+      vk_gen = 1;
+      if (vk_memo_gen) memset(vk_memo_gen, 0, sizeof(int) * (size_t)vk_memo_cap);
+      memset(vk_pmemo, 0, sizeof vk_pmemo);
+      if (vk_amemo) memset(vk_amemo, 0, sizeof *vk_amemo * (size_t)vk_amemo_cap);
+    }
+  }
   vk_depth = 0; vk_budget = 20000; vk_lean = INT_MAX;
-  if (++vk_gen == 0) { vk_gen = 1; if (vk_memo_gen) memset(vk_memo_gen, 0, sizeof(int) * (size_t)vk_memo_cap); }
   int k = value_kind_1(c, n, 0);
+  last.nt = nt; last.ty_edits = comp_ty_edits; last.edits = nt->edits; last.count = nt->count;
+  last.optimistic = g_infer_optimistic; last.spent = vk_budget < 0;
   return k == VK_PENDING ? VK_ANY : k;
 }
 /* How a boxed value `v` stored or pushed into a typed Array widens it
@@ -4490,6 +4933,33 @@ static int value_kind(Compiler *c, int n) {
    not known to be of one kind: its parts (a parameter, a method's answer)
    are still settling, and a widening on such a guess reached the method's
    answer and its callers' Arrays and stayed. */
+static int boxed_store_of(Compiler *c, int v, int *fit);
+/* bx's kind, read now if it is not yet */
+static int boxed_st_how(Compiler *c, BoxedSt *bx) {
+  if (!bx) return BOXED_STORE_NONE;
+  if (bx->how == BOXED_STORE_LAZY) {
+    int of = 0, ob = boxed_store_of(c, bx->node, &of);
+    if (!bx->opw) { bx->how = ob; bx->fit = of; }
+    /* an op-assign stores what the operator answers: of an Integer the
+       element's kind, of a Float a Float */
+    else bx->how = ob == BOXED_STORE_NONE || (ob == BOXED_STORE_KIND && of == TY_INT) ? BOXED_STORE_NONE
+                 : ob == BOXED_STORE_KIND && of == TY_FLOAT ? BOXED_STORE_OPW_FLOAT : BOXED_STORE_NUMERIC;
+  }
+  return bx->how;
+}
+/* does bx widen typed Array arr? */
+static int boxed_st_widens(Compiler *c, BoxedSt *bx, TyKind arr) {
+  if (!bx || bx->how == BOXED_STORE_NONE || !ty_is_array(arr) || arr == TY_POLY_ARRAY) return 0;
+  return boxed_store_widens(boxed_st_how(c, bx), bx->fit, arr);
+}
+/* Reads bx's kind now, where the store's receiver `recv` may be a typed
+   Array (or a box that holds one); a receiver the general Array, a Hash
+   or another class's value has none to widen, and the walk is not made. */
+static void bx_resolve_for(Compiler *c, BoxedSt *bx, int recv) {
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  if (rt == TY_POLY || rt == TY_UNKNOWN || (ty_is_array(rt) && rt != TY_POLY_ARRAY)) boxed_st_how(c, bx);
+  else bx->how = BOXED_STORE_NONE;
+}
 static int boxed_store_of(Compiler *c, int v, int *fit) {
   int k = value_kind(c, v);
   if (k >= 0 && (k & VK_BASE_MASK) != VK_EMPTY) { *fit = k; return BOXED_STORE_KIND; }
@@ -4658,7 +5128,7 @@ static int widen_local_array_stores(Compiler *c, int call, int recv, const int *
 }
 
 static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_splice,
-                                    int is_idx_write, TyKind kt, TyKind vt, int boxed_store, int boxed_fit) {
+                                    int is_idx_write, TyKind kt, TyKind vt, BoxedSt *bx) {
   /* a qualified constant (`Codes::T["k"] = v`, `H::L << 64`) is the
      constant of its leaf, as constants are kept */
   TyRef nslot = named_array_slot(c, recv);
@@ -4670,7 +5140,7 @@ static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_s
      each round, and the narrowing would put it back */
   if (ty_is_ptr_array(*nslot)) return 0;
   /* (a boxed value stored widens it, as it does a local's) */
-  if (boxed_store_widens(boxed_store, boxed_fit, *nslot)) vt = TY_POLY_ARRAY;
+  if (boxed_st_widens(c, bx, *nslot)) vt = TY_POLY_ARRAY;
   TyKind nt2 = *nslot;
   fold_evidence(&nt2, is_push, is_splice, kt, vt);
   if (nt2 == *nslot || (nhash && !ty_is_hash(nt2))) return 0;
@@ -5062,8 +5532,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     int recv, kt = TY_UNKNOWN, vt = TY_UNKNOWN, is_push = 0, is_idx_write = 0, is_splice = 0;
     int is_fill = 0;  /* a fill's span: one value, the element evidence a store's is */
     int fill_alt = TY_UNKNOWN;  /* a second kind a block's values store, its own evidence */
-    int boxed_store = BOXED_STORE_NONE;  /* a store whose value is decided at run time */
-    int boxed_fit = 0;                   /* ... the kind it is, with BOXED_STORE_KIND */
+    BoxedSt bx = { BOXED_STORE_NONE, 0, -1, 0 };  /* a store whose value is decided at run time */
     int concat_scalar = 0;  /* a concat of no array, which raises rather than stores */
     int splice_arr = 0;     /* a splice's source is a typed array: its kind is the elements' */
     int is_merge = 0;  /* merge!/update: kt and vt are the merged hashes' */
@@ -5258,7 +5727,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            holds it as CRuby does, as a push of it makes the Array the
            general one; the typed setter raised for a foreign one */
         else if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
-          boxed_store = boxed_store_of(c, argv[1], &boxed_fit);
+          bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[1], 0 };
+          bx_resolve_for(c, &bx, recv);
       }
       else if (name && sp_streq(name, "store") && an == 2) {
         /* Hash#store is []= (#2433) */
@@ -5323,7 +5793,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         kt = TY_INT;  /* a positional span, never hash evidence */
         /* (a boxed value fills the slots as a store of it does) */
         if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
-          boxed_store = boxed_store_of(c, argv[0], &boxed_fit);
+          bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[0], 0 };
+          bx_resolve_for(c, &bx, recv);
       }
       else if (name && ((sp_streq(name, "fill") && an <= 2) || (is_map_bang_alias(name) && an == 0) ||
                         map_bang_with_index_local(c, id) >= 0) &&
@@ -5495,9 +5966,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            holds what the operator answers for it; a Float makes a Float of
            an Integer element) */
         if (vt == TY_POLY) {
-          int of = 0, ob = boxed_store_of(c, nt_ref(nt, id, "value"), &of);
-          boxed_store = ob == BOXED_STORE_NONE || (ob == BOXED_STORE_KIND && of == TY_INT) ? BOXED_STORE_NONE
-                      : ob == BOXED_STORE_KIND && of == TY_FLOAT ? BOXED_STORE_OPW_FLOAT : BOXED_STORE_NUMERIC;
+          bx = (BoxedSt){ BOXED_STORE_LAZY, 0, nt_ref(nt, id, "value"), 1 };
+          bx_resolve_for(c, &bx, recv);
         }
       }
     }
@@ -5566,11 +6036,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       /* each pushed value is its own evidence (`a[0].push(2, "x")`) */
       if (elem_argv && elem_an - elem_from > 1)
         for (int ai = elem_from; ai < elem_an; ai++)
-          changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, push_elem_ty(c, elem_argv[ai]), 0, 0);
+          changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, push_elem_ty(c, elem_argv[ai]), NULL);
       else
-        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)vt, boxed_store, boxed_fit);
+        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)vt, &bx);
       if (fill_alt != TY_UNKNOWN)
-        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)fill_alt, 0, 0);
+        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)fill_alt, NULL);
     }
     /* fold into a local's type or an ivar's type (an empty `@buf=[]` filled by
        `@buf << x` infers its element type the same way a local does) */
@@ -5643,10 +6113,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           /* A boxed value stored is an element of any kind for the caller's
              Array, as a pushed one is (under promote an Integer the
              promotion boxed is an Integer one) */
-          if ((boxed_store == BOXED_STORE_ANY || boxed_store == BOXED_STORE_KIND) && !is_splice &&
+          if (!is_splice && bx.how != BOXED_STORE_NONE && (kt == TY_INT || kt == TY_POLY) &&
+              (boxed_st_how(c, &bx) == BOXED_STORE_ANY || bx.how == BOXED_STORE_KIND) &&
               (kt == TY_INT || kt == TY_POLY)) {
             changed |= fold_store_kind(&lv->boxed_push_elem,
-                                       boxed_store == BOXED_STORE_KIND ? vk_scalar_type(boxed_fit) : TY_POLY);
+                                       bx.how == BOXED_STORE_KIND ? vk_scalar_type(bx.fit) : TY_POLY);
             continue;
           }
           if (vt == TY_UNKNOWN || (vt == TY_POLY && !is_merge) || (is_splice && !is_fill && !splice_arr)) continue;
@@ -5692,7 +6163,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           int poly_src = is_splice && !is_fill && vt == TY_POLY_ARRAY;
           if (is_splice ? !is_fill && !splice_arr && !poly_src : kt != TY_INT && kt != TY_POLY) continue;
           /* (a boxed value widens it, as below) */
-          int boxed_widens = boxed_store_widens(boxed_store, boxed_fit, lv->type);
+          int boxed_widens = boxed_st_widens(c, &bx, lv->type);
           if ((ty_is_untyped(vt) && !boxed_widens) || vt == ty_array_elem(lv->type)) continue;
           lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1; changed = 1;
           continue;
@@ -5841,8 +6312,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         }
         continue;
       }
-      changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt, boxed_store,
-                                          boxed_fit);
+      changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt, &bx);
       continue;
     }
     else if (is_push && rk == NK_ArrayNode) {
@@ -6046,7 +6516,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         if (!is_push && tvt == TY_POLY && ty_is_hash(tbefore)) tvt = ty_hash_val(tbefore);
         /* (except a boxed value stored into an Array, which may be of any
            kind: it widens the Array, as it does a local's) */
-        if (!is_push && boxed_store_widens(boxed_store, boxed_fit, tbefore)) tvt = TY_POLY_ARRAY;
+        if (!is_push && boxed_st_widens(c, &bx, tbefore)) tvt = TY_POLY_ARRAY;
         int fits = fold_container_evidence(c, tslot, is_push, is_splice, (TyKind)kt, tvt);
         /* A hash the evidence does not fit widens to the poly-keyed variant,
            and so do the hash literals the ivar is assigned: they take their
@@ -6094,7 +6564,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
        one (`r[0] = h[:k]` with a Rational) and truncated the other
        (`r[0] -= h[:k]` stored 0). The array is the general one, as a push
        of such a value makes it (boxed_store_widens). */
-    if (boxed_store_widens(boxed_store, boxed_fit, *slot))
+    if (boxed_st_widens(c, &bx, *slot))
       vt = TY_POLY_ARRAY;
     int fits = fold_container_evidence(c, slot, is_push, is_splice, kt, vt);
     /* An ivar hash the write does not fit widens to the poly-keyed variant,
@@ -9036,12 +9506,11 @@ static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt)
    into a container literal (nested in another): widens
    each such literal the evidence does not fit, as a store through a
    variable holding it would. A boxed value widens it, as it does there,
-   with `boxed_widens` (a BOXED_STORE_ kind): `t[i][j] = v` stores a value
+   with `bx` (the store's BoxedSt): `t[i][j] = v` stores a value
    of any kind, and `t[i][j] op= v` what the operator answers, which for a
    boxed v may be a Rational, a Float or an Integer past the row's range;
    a typed row raised for it where CRuby stores it. Returns 1 on a change. */
-static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, int boxed_widens,
-                                 int boxed_fit) {
+static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, BoxedSt *bx) {
   const NodeTable *nt = c->nt;
   int r = nt_paren_single(c->nt, recv), seq = 0;
   /* `(log << :d; [9]).push([2])`: the sequence's value, its last statement,
@@ -9084,10 +9553,12 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
       changed |= want_poly_hash(c, l);
     }
     else {
-      if (lt == TY_POLY_ARRAY || vt == TY_UNKNOWN || (vt == TY_POLY && !boxed_widens)) continue;
-      /* (a value of the row's own kind fits it) */
-      if (vt == TY_POLY && boxed_widens == BOXED_STORE_KIND && ty_is_array(lt) && !boxed_store_widens(boxed_widens, boxed_fit, lt))
-        continue;
+      if (lt == TY_POLY_ARRAY || vt == TY_UNKNOWN) continue;
+      if (vt == TY_POLY) {
+        if (boxed_st_how(c, bx) == BOXED_STORE_NONE) continue;
+        /* (a value of the row's own kind fits it) */
+        if (bx->how == BOXED_STORE_KIND && ty_is_array(lt) && !boxed_st_widens(c, bx, lt)) continue;
+      }
       if (!is_push && kt != TY_INT && kt != TY_POLY) continue;
       if (ty_is_array(lt) && vt == ty_array_elem(lt)) continue;
       /* (a String fits an Array of Strings, a String handle's value too) */

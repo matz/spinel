@@ -133,3 +133,24 @@ mixed.each_with_index { |e, i| rc[i] = e }
 rd = [0, 0]
 [[1, 2]].each { |i, b| rd[i] = b }
 p [ra, rb, rc, rd]
+
+# a value handed on through a Method object an Array holds
+class Mem
+  attr_reader :ram
+
+  def initialize
+    @ram = [0] * 4
+    @store = [nil] * 4
+    4.times { |a| @store[a] = method(:poke) }
+  end
+
+  def poke(addr, data)
+    @ram[addr] = data
+  end
+
+  def store(addr, v) = @store[addr][addr, v]
+end
+mm = Mem.new
+mm.store(1, H[:r])
+mm.store(2, 5)
+p mm.ram

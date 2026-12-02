@@ -1552,4 +1552,85 @@ int proc_opt_count(Compiler *c, int create);
 int proc_post_count(Compiler *c, int create);
 int proc_has_rest(Compiler *c, int create);
 const char *proc_rest_name(Compiler *c, int create);
+
+/* ---- analyze_strbuf.c / analyze.c shared interface ---- */
+typedef struct { int *v; int n, cap; int want, hit; int params_only; } ACallTargets;
+typedef struct HandleArgTab {
+  int *off;            /* scope -> base into `bit`, or -1 when it has no params */
+  unsigned char *bit;
+  int ok;              /* 0 when allocation failed: fall back to no evidence */
+  /* scope -> its call sites, as a head/next chain over call node ids. The
+     handle pass below asked `does call u target scope mi2?` for every node and
+     every handle parameter, which is O(handle params x nodes) -- fine while
+     handle parameters were rare, and the dominant cost once a whole program's
+     retaining classes became handles. The same walk that fills `bit` records
+     the chain, so both passes read it instead. */
+  int *head;           /* scope -> first edge, or -1 */
+  int *enext;          /* edge -> next edge for the same scope */
+  int *enode;          /* edge -> the call node */
+} HandleArgTab;
+
+int an_any_scope_by_name(Compiler *c, const char *nm);
+const char *an_block_kw_param(Compiler *c, int blk, const char *key);
+int an_call_recv_builtin(Compiler *c, int u);
+int an_param_fresh_at(Compiler *c, Scope *s, const char *vn, int use);
+int an_param_idx(Scope *s, const char *vn);
+int an_poly_param_yielded_lent(Compiler *c, int mi, int pj);
+int an_subtree_lends_local(Compiler *c, int node, const char *vn, int depth);
+int an_unique_scope_by_name(Compiler *c, const char *nm);
+int an_yield_like(Compiler *c, int node, Scope *m);
+int blkp_name_written(Compiler *c, int node, const char *nm);
+int block_rest_position(Compiler *c, int blk, const int *av, int n, int k);
+int cr_class_is_ancestor(Compiler *c, int sup, int cls);
+int cvar_slot(Compiler *c, int id, ClassInfo **cio);
+int ie_receiverless_self_class(Compiler *c, int id);
+int narrow_locals_from_arrays(Compiler *c);
+int sa_returned_args_t(Compiler *c, int call, int *out, int cap, int poly_args);
+int yield_lowers_block(Compiler *c, int mi);
+
+int a_scope_super_passes_block(Compiler *c, Scope *m);
+int all_handle_slots(Compiler *c);
+int an_alias_by_old_first(Compiler *c, const char *nm);
+int an_alias_by_old_next(int e);
+const char *an_alias_by_old_new(int e);
+int an_alias_name(Compiler *c, const char *nm);
+int an_call_target_any(Compiler *c, int u, int (*pred)(Compiler *, int));
+int an_call_target_mi(Compiler *c, int id);
+void an_call_targets_of(Compiler *c, int u, ACallTargets *t);
+int an_call_targets_scope(Compiler *c, int u, int mi2, Scope *m2);
+int an_ivar_passed_as_arg(Compiler *c, int cid, const char *nm);
+const char *an_reader_ivar_of(Compiler *c, int node, int *defc, char *buf, size_t cap);
+int an_ruby_runs_unseen(Compiler *c);
+void an_share_widened_reset(void);
+int an_share_widened_holder(void);
+void analyze_strbuf_reset(Compiler *c);
+int desugar_fresh_array_each_writeback(Compiler *c);
+int desugar_fresh_array_map_bang(Compiler *c);
+void handle_arg_tab_free(HandleArgTab *t);
+void handle_arg_tab_init(Compiler *c, HandleArgTab *t);
+int lift_poly_alias_reads(Compiler *c, const HandleArgTab *hat);
+int mark_param_read_only_operands(Compiler *c);
+int mark_reader_identity_operands(Compiler *c);
+int mark_reader_read_only_operands(Compiler *c);
+int narrow_params_from_arrays(Compiler *c);
+int promote_default_alias_params(Compiler *c);
+int promote_dyncall_string_args(Compiler *c);
+int promote_forwarded_rest_args(Compiler *c);
+int promote_ivar_handle_stores(Compiler *c);
+int promote_params_stored_in_shared_ivars(Compiler *c, const HandleArgTab *hat);
+int promote_spread_string_args(Compiler *c);
+int pull_args_into_handle_params(Compiler *c, const HandleArgTab *hat);
+int pw_local_owns_array(Compiler *c, int recv, const char *rn);
+int pw_scope_mutates_param(Compiler *c, int mi, const char *name);
+int rest_elems_mutated_walk(Compiler *c, int node, const char *rn, int depth);
+int sb_proc_only_literal(Compiler *c, int v, int depth);
+int strbuf_any_str_mut(Compiler *c, const char *vn, Scope *vs);
+void strbuf_arg_index_build(Compiler *c);
+int strbuf_arg_index_changed(Compiler *c);
+void strbuf_arg_index_free(Compiler *c);
+void strbuf_arg_index_set_changed(Compiler *c, int v);
+int strbuf_elem_first_iterator(const char *n);
+int strbuf_ivar_mut_kind(Compiler *c, int cid, const char *nm);
+void strbuf_reconcile_lifted_reads(Compiler *c, const HandleArgTab *hat);
+
 #endif

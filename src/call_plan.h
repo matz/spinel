@@ -489,6 +489,13 @@ int call_attr_target(Compiler *c, int id, int cls, const char *name, unsigned fl
 /* Does a method or an attribute answer this ask (call_target's scope, or
    ML_ATTR)? Its negation is "nothing of the program's answers". */
 int call_answers(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out);
+/* Does call id of `name` on a receiver typed as class cls dispatch on the
+   receiver's run-time class: cls cannot answer the name as a call asks it
+   (an attr_writer's `x=` is no method of it), while a subclass can? The
+   static type is only what the receiver was typed as (`self` in an
+   inherited method is any subclass's instance), so the call is a poly
+   dispatch, and its value what the arms answer. */
+int cplan_subclass_dispatch(Compiler *c, int id, int cls, const char *name);
 /* The scope that receives a block through a chain of bare `target(...)`
    bodies, or -1 if the chain cannot be followed to a yielding method or
    one with a named block parameter. */

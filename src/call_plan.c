@@ -7605,6 +7605,11 @@ int call_answers(Compiler *c, int id, int cls, const char *name, unsigned flags,
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   return call_target(c, id, cls, name, flags, ml) >= 0 || ml->kind == ML_ATTR;
 }
+/* See call_plan.h. */
+int cplan_subclass_dispatch(Compiler *c, int id, int cls, const char *name) {
+  return !call_answers(c, id, cls, name, 0, NULL) && !c->classes[cls].is_native_class &&
+         !cplan_builtin_call(c, id) && comp_subclass_answers(c, cls, name);
+}
 
 
 static int pr_guarded_own(Compiler *c, int cls, const char *name);

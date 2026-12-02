@@ -1554,8 +1554,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        so the call dispatches at run time and its value is that union (#4023).
        The emitter routes the same shape through the poly dispatch. A builtin's own call (builtin_only) answers
        for every class below. */
-    if (!call_answers(c, id, cid, name, 0, NULL) && !cls->is_native_class && !cplan_builtin_call(c, id) &&
-        comp_subclass_answers(c, cid, name)) {
+    if (cplan_subclass_dispatch(c, id, cid, name)) {
       /* Runtime-name send arms on boxed self may include classes the descendant plan excludes. */
       if (g_plan_check && !nt_int(nt, id, "dyn_arm", 0)) {
         const CallPlan p = cplan_user_fresh(c, id);

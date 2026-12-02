@@ -21456,7 +21456,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
              same-class `def x=`). When overridden, fall through to normal
              dispatch. The more-derived definition wins; a same-class tie
              goes to the explicit method. */
-          int writer_wins = call_attr_target(c, -1, ty_object_class(rt), base, CT_WRITER, NULL);
+          int writer_wins = call_attr_target(c, -1, ty_object_class(rt), base, CT_WRITER, NULL) &&
+                            !cplan_subclass_dispatch(c, id, ty_object_class(rt), nm);
           int nk = comp_native_answer_class(c, ty_object_class(rt), nm);
           if (writer_wins) {
             /* `private :x=` on the writer: the refusal, as a statement */

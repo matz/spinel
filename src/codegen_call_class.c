@@ -3063,6 +3063,9 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         /* attr writer -> field write, UNLESS an explicit `def x=` overrides it
            at an equal-or-more-derived class; then fall through to dispatch. */
         int _awins = attr_writer_field(c, id, _arc, _abase, name, &_adefc);
+        /* (nor where a subclass answers the name and the receiver may be
+           its instance: the call dispatches on its class, as typed) */
+        if (_awins && cplan_subclass_dispatch(c, id, _arc, name)) _awins = 0;
         if (_awins) {
           if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;   /* `private :x=` on the writer */
           char _aivn[258]; snprintf(_aivn, sizeof _aivn, "@%s", _abase);

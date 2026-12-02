@@ -14155,10 +14155,13 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   /* the call's own dispatch answers the type the call is read as: an arm the
      inference did not reach through (a later class's direct call to the last
      version, beside the version entries the others take) answers boxed, and
-     its value is unboxed into the call's slot as each arm's is */
+     its value is unboxed into the call's slot as each arm's is. An
+     assignment `self.w = v` is read as its argument, not as what the
+     writers answer: its switch keeps the arms' own joined answer. */
   {
     const char *cnm = g_nd_call_id >= 0 ? nt_str(nt, g_nd_call_id, "name") : NULL;
-    TyKind ct = cnm && sp_streq(cnm, name) ? repr_of(c, g_nd_call_id).as_ty : TY_UNKNOWN;
+    TyKind ct = cnm && sp_streq(cnm, name) && !nt_attr_write(nt, g_nd_call_id)
+              ? repr_of(c, g_nd_call_id).as_ty : TY_UNKNOWN;
     if (ret == TY_POLY && !ty_is_untyped(ct) && is_scalar_ret(ct)) ret = ct;
   }
 

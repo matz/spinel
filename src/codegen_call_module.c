@@ -969,6 +969,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* Dir.glob(pattern, flags, base:, sort:): the positional flags beside the keywords */
     if (sp_streq(name, "glob") && argc == 3 && nt_kind(nt, argv[2]) == NK_KeywordHashNode &&
         nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
+        !(cplan_builtin_call(c, id) && ty_is_string(comp_ntype(c, argv[1]))) &&
         emit_dir_glob_options(c, argv[0], argv[2], argv[1], b)) return 1;
     /* Dir.glob(pattern, flags): a positional flag word with no keyword, which
        sp_dir_glob_keywords reads as flags: does, over a pattern or an Array
@@ -983,17 +984,40 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       return 1;
     }
     /* Dir[*pats] / Dir.glob(*pats), and Dir[a, b]: every pattern a splat
-       holds or an argument names, gathered into one list for the union */
+       holds or an argument names, gathered into one list for the union.
+       Dir[a, b, base:, sort:], its patterns Strings, hands the list and its
+       keywords to sp_dir_glob_keywords, the keyword values evaluated after
+       the patterns, in source order. */
     if (sp_streq(name, "glob") && argc >= 1 &&
         (argc > 1 || nt_kind(nt, argv[0]) == NK_SplatNode)) {
-      int pats = 1;
-      for (int ai = 0; ai < argc; ai++)
+      int pats = 1, kwh = -1, npat = argc;
+      if (argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && cplan_builtin_call(c, id)) {
+        kwh = argv[argc - 1]; npat = argc - 1;
+      }
+      for (int ai = 0; ai < npat; ai++) {
         if (nt_kind(nt, argv[ai]) == NK_KeywordHashNode || comp_ntype(c, argv[ai]) == TY_INT ||
             nt_kind(nt, argv[ai]) == NK_ConstantPathNode) pats = 0;
+        /* beside keywords, a second argument that is no String is glob's flags */
+        if (kwh >= 0 && nt_kind(nt, argv[ai]) != NK_SplatNode && !ty_is_string(comp_ntype(c, argv[ai]))) pats = 0;
+      }
+      int kvals[2], kn = 0, bi = -1, si = -1;
+      if (kwh >= 0) {
+        int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
+        if (en < 1 || en > 2) pats = 0;
+        for (int k = 0; pats && k < en; k++) {
+          int key = nt_kind(nt, els[k]) == NK_AssocNode ? nt_ref(nt, els[k], "key") : -1;
+          int val = key >= 0 ? nt_ref(nt, els[k], "value") : -1;
+          const char *kname = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+          if (!kname || val < 0) pats = 0;
+          else if (sp_streq(kname, "base") && bi < 0) { bi = kn; kvals[kn++] = val; }
+          else if (sp_streq(kname, "sort") && si < 0) { si = kn; kvals[kn++] = val; }
+          else pats = 0;
+        }
+      }
       if (pats) {
         int tl = ++g_tmp;
         buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tl, tl);
-        for (int ai = 0; ai < argc; ai++) {
+        for (int ai = 0; ai < npat; ai++) {
           if (nt_kind(nt, argv[ai]) == NK_SplatNode) {
             int ts = ++g_tmp, ti = ++g_tmp;
             buf_printf(b, " { sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", ts);
@@ -1005,6 +1029,19 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           else {
             buf_printf(b, " sp_PolyArray_push(_t%d, ", tl); emit_boxed(c, argv[ai], b); buf_puts(b, ");");
           }
+        }
+        if (kwh >= 0) {
+          int kt[2];
+          for (int k = 0; k < kn; k++) {
+            kt[k] = ++g_tmp;
+            buf_printf(b, " sp_RbVal _t%d = ", kt[k]); emit_boxed(c, kvals[k], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", kt[k]);
+          }
+          buf_printf(b, " sp_dir_glob_keywords(sp_box_poly_array(_t%d), ", tl);
+          if (bi >= 0) buf_printf(b, "_t%d", kt[bi]); else buf_puts(b, "sp_box_nil()");
+          buf_puts(b, ", sp_box_nil(), 0, ");
+          if (si >= 0) buf_printf(b, "_t%d, 1); })", kt[si]); else buf_puts(b, "sp_box_nil(), 0); })");
+          return 1;
         }
         buf_printf(b, " sp_dir_glob_multi(sp_box_poly_array(_t%d)); })", tl);
         return 1;

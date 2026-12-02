@@ -12490,7 +12490,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
            kinds), and the NULL went straight into the C symbol (#3574) */
         const char *ak = (mt == TY_POLY_ARRAY) ? "Poly" : array_kind(mt);
         if (ak) {
-          buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_expr(c, argv[1], b); buf_puts(b, ")");
+          /* the index converts as Array#dig's does: a boxed key (one read
+             out of a mixed Array) is unboxed, a non-Integer raises */
+          buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
         }
         else {
           buf_puts(b, "sp_poly_dig_step_key(");

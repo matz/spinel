@@ -14405,6 +14405,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    if (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
     if (nt_ref(nt, id, "block") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;

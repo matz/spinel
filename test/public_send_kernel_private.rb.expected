@@ -21,3 +21,5 @@
 [:kernel_str, "123"]
 kernel_puts_ok
 [:send_arr, []]
+kernel_stdout_ok
+[:stdout_main_puts, "NoMethodError: private method 'puts' called for main"]

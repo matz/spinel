@@ -121,3 +121,16 @@ p [:kernel_arr, Kernel.public_send(:Array, nil)]
 p [:kernel_str, Kernel.public_send(:String, 123)]
 Kernel.public_send(:puts, "kernel_puts_ok")
 p [:send_arr, send(:Array, nil)]
+
+# Even when $stdout is reassigned (activating desugar_std_stream_bare_output),
+# bare public_send(:puts) on main must still raise NoMethodError while
+# Kernel.public_send(:puts) writes through $stdout.
+old_out = $stdout
+begin
+  $stdout = old_out
+  r_main = tr { public_send(:puts, "no") }
+  Kernel.public_send(:puts, "kernel_stdout_ok")
+ensure
+  $stdout = old_out
+end
+p [:stdout_main_puts, r_main]

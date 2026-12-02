@@ -10860,18 +10860,15 @@ void emit_proc_literal(Compiler *c, int create, Buf *b) {
     emit_proc_literal_here(c, create, b);
     return;
   }
-  const char *sv_self = g_self, *sv_deref = g_self_deref;
-  int sv_emcls = g_emitting_class_id, sv_nren = g_nren;
-  g_self = g_yield_self_fallback;
-  g_self_deref = g_yield_self_deref_fallback;
-  g_emitting_class_id = g_yield_emitting_class_fallback;
+  CgSelfBind sv_sb = cg_self_bind(g_yield_self_fallback, g_yield_self_deref_fallback, g_yield_emitting_class_fallback);
+  int sv_nren = g_nren;
   RenHide bh;
   int hid = g_block_nren < g_nren;
   if (hid) ren_hide(&bh, g_block_nren);
   emit_proc_literal_here(c, create, b);
   if (hid) ren_unhide(&bh);
-  g_self = sv_self; g_self_deref = sv_deref;
-  g_emitting_class_id = sv_emcls; g_nren = sv_nren;
+  cg_self_unbind(sv_sb);
+  g_nren = sv_nren;
 }
 
 void emit_block_param_share(Compiler *c, Scope *bs, LocalVar *lv, const char *name, Buf *pb, int rooted) {

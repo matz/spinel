@@ -519,14 +519,12 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
       if (!pd_uid) {
         /* what a default hoists runs inside this arm, on its receiver:
            ahead of the switch it read a receiver not yet there */
-        Buf *sv_pre9 = g_pre;
-        g_pre = &pdpre;
+        CgPre sv_pre9 = cg_pre_enter(&pdpre, g_indent);
         emit_zero_arg_defaults(c, ds, 1, &cb, &dpre);
-        g_pre = sv_pre9;
+        cg_pre_leave(sv_pre9);
       }
       else {
-        Buf *sv_pre9 = g_pre;
-        g_pre = &pdpre;
+        CgPre sv_pre9 = cg_pre_enter(&pdpre, g_indent);
         for (int ai = 0; ai < ds->nparams; ai++) {
           buf_puts(&cb, ", ");
           Buf vb; memset(&vb, 0, sizeof vb);
@@ -535,7 +533,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
           free(vb.p);
         }
         g_nren = pd_base;
-        g_pre = sv_pre9;
+        cg_pre_leave(sv_pre9);
       }
       cg_self_unbind(sv_sb);
     }
@@ -1706,10 +1704,9 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         Buf ob = {0}, apre = {0};
         if (has_self) buf_printf(&ob, "%s(_t%d", mc_method(c, om), tv);
         else buf_printf(&ob, "%s(", mc_method(c, om));
-        { const char *saved_self = g_self;
-          char oselfbuf[32]; snprintf(oselfbuf, sizeof oselfbuf, "_t%d", tv);
-          g_self = oselfbuf;
-          Buf *sv_pre = g_pre; g_pre = &apre;
+        { char oselfbuf[32]; snprintf(oselfbuf, sizeof oselfbuf, "_t%d", tv);
+          CgSelfBind sv_sb = cg_self_bind(oselfbuf, g_self_deref, g_emitting_class_id);
+          CgPre sv_pre = cg_pre_enter(&apre, g_indent);
           int sibling = om->nparams <= 64 && default_refs_earlier_param(c, om);
           int uid = sibling ? ++g_tmp : 0, ren_base = g_nren;
           char tn[64][64];
@@ -1730,8 +1727,8 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
             }
           }
           g_nren = ren_base;
-          g_pre = sv_pre;
-          g_self = saved_self; }
+          cg_pre_leave(sv_pre);
+          cg_self_unbind(sv_sb); }
         if (has_self || om->nparams > 0) emit_trailing_blk_arg(c, om, id, (*blk_tmp0), &ob);
         else {
           Buf tb = {0};

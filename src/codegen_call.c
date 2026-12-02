@@ -27359,6 +27359,23 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
                            "keep the chain in a local or force it where it is built)");
       }
       if (emit_unrouted_gap(c, id, b)) return 1;
+      /* an Array, a Hash or a String given a count its builtin of the name does not take: CRuby's ArgumentError,
+         after the receiver and the arguments run (a splat's arm by length, for a count a method of the program's
+         elsewhere widened it to, `H.fetch(*a, &b)` with no element) */
+      { const char *acls = ty_is_array(grt) ? "Array" : ty_is_hash(grt) ? "Hash" : grt == TY_STRING ? "String" : NULL;
+        int aac = 0; const int *aav = call_args(nt, id, &aac);
+        int alo = 0, ahi = 0; const char *aloe = NULL, *ahie = NULL;
+        if (acls && nm && !nt_argv_has(nt, aav, aac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING) &&
+            builtin_class_arity_spec(acls, nm, &alo, &ahi, &aloe, &ahie) &&
+            ((aac < alo && aloe) || (aac > ahi && ahie))) {
+          int ret_scalar = is_scalar_ret(ret) && ret != TY_UNKNOWN && !ty_is_nil_or_void(ret);
+          buf_puts(b, "(sp_raise_cls(\"ArgumentError\", ({ ");
+          if (recv >= 0 && subtree_has_side_effect(c, recv)) { buf_puts(b, "(void)("); emit_expr(c, recv, b); buf_puts(b, "); "); }
+          for (int k = 0; k < aac; k++) { buf_puts(b, "(void)("); emit_expr(c, aav[k], b); buf_puts(b, "); "); }
+          buf_printf(b, "\"wrong number of arguments (given %d, expected %s)\"; })), %s)", aac, aac < alo ? aloe : ahie,
+                     ret_scalar ? default_value_from_compiler(c, ret) : dflt);
+          return 1;
+        } }
       if (g_gate_raise) {
         /* Scalar slot: the comma-expr yields a typed default the surrounding C
            accepts directly. Poly slot: emit the recognizable sp_raise_nomethod

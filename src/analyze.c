@@ -43074,7 +43074,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      regexp_parser's forwarders): a read of a local, which every arm shares
      too. So does fetch's (`def fetch(key, *args, &block) =
      @hash.fetch(key, *args, &block)`, thor's HashWithIndifferentAccess),
-     the key fixed ahead of the splat: each arm takes the block a missing
+     the key fixed ahead of the splat or in it (`def fetch(*args, &block)`):
+     each arm takes the block a missing
      key calls, and a nil one leaves the default or the KeyError, where the
      kept splat call handed the whole Array over as the default. A name a
      block changes (`index { }`) keeps its splat. A reader that takes none
@@ -43084,7 +43085,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      method_missing). */
   int none = !odyn && !spec && ctor < 0 && hi == 0;
   if (blk >= 0 && !subst && nt_kind(nt, blk) == NK_BlockArgumentNode &&
-      (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || (sp_streq(cnm, "fetch") && sp_at == 1) || none ||
+      (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || sp_streq(cnm, "fetch") || none ||
        builtin_read_ignores_block(cnm))) {
     int bx = nt_ref(nt, blk, "expression");
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) fwd_blk = 1;

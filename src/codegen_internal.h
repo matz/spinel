@@ -723,6 +723,33 @@ static inline void cg_self_unbind(CgSelfBind s) {
 #define g_ie_rself_on                      (g_cg.self.ie_rself_on)
 #define g_ie_discard_value                 (g_cg.self.ie_discard_value)
 #define g_ie_nil_ivars                     (g_cg.self.ie_nil_ivars)
+typedef struct {
+  const char *self, *deref;
+  int class_body_id, ie_class_id, ie_nil_ivars, ie_rself_on;
+} CgIeGuard;
+static inline CgIeGuard cg_ie_enter(const char *self, const char *deref, int ie_cls, int nil_ivars) {
+  CgIeGuard s = { g_self, g_self_deref, g_class_body_id, g_ie_class_id, g_ie_nil_ivars, g_ie_rself_on };
+  if (self) g_self = self;
+  if (deref) g_self_deref = deref;
+  g_ie_class_id = ie_cls;
+  g_ie_nil_ivars = nil_ivars;
+  return s;
+}
+static inline CgIeGuard cg_ie_suspend_for_class_body(int ci) {
+  CgIeGuard s = { g_self, g_self_deref, g_class_body_id, g_ie_class_id, g_ie_nil_ivars, g_ie_rself_on };
+  g_class_body_id = ci;
+  g_ie_class_id = -1;
+  g_ie_nil_ivars = 0;
+  g_ie_rself_on = 0;
+  return s;
+}
+static inline void cg_ie_leave(CgIeGuard s) {
+  g_self = s.self; g_self_deref = s.deref;
+  g_class_body_id = s.class_body_id;
+  g_ie_class_id = s.ie_class_id;
+  g_ie_nil_ivars = s.ie_nil_ivars;
+  g_ie_rself_on = s.ie_rself_on;
+}
 #define g_dm_subst_name                    (g_cg.self.dm_subst_name)
 #define g_dm_subst_node                    (g_cg.self.dm_subst_node)
 #define g_inline_recv_expr                 (g_cg.self.inline_recv_expr)

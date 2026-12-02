@@ -742,13 +742,12 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       view_unbind(sv_nargov);
       Repr nbtr = repr_of(c, nbn > 0 ? nbb[nbn - 1] : -1);
       TyKind nbt = nbn > 0 ? nbtr.as_ty : TY_NIL;
-      const char *sv_self = g_self, *sv_deref = g_self_deref;
       char selfb[32]; snprintf(selfb, sizeof selfb, "_t%d", tself);
-      g_self = selfb; g_self_deref = ".";
+      CgSelfBind sv_sb = cg_self_bind(selfb, ".", g_emitting_class_id);
       int *nsnap = ie_body_retype(c, nbody, -2 - id);
       for (int j = 0; j < nbn - 1; j++) emit_stmt(c, nbb[j], g_pre, g_indent);
       if (nbn == 0) {
-        ie_body_restore(c, nsnap); g_self = sv_self; g_self_deref = sv_deref;
+        ie_body_restore(c, nsnap); cg_self_unbind(sv_sb);
         g_ie_nil_ivars = sv_nil_ie;
         buf_puts(b, "sp_box_nil()"); return 1;
       }
@@ -762,7 +761,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", tr, vb.p ? vb.p : "NULL", tr);
         free(vb.p);
         ie_body_restore(c, nsnap);
-        g_self = sv_self; g_self_deref = sv_deref;
+        cg_self_unbind(sv_sb);
         buf_printf(b, "_t%d", tr);
       }
       /* an Integer or Float tail the consumer takes with its nil (a
@@ -774,7 +773,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(nbt), tr, vb.p ? vb.p : oint_nil(nbt)); free(vb.p);
         ie_body_restore(c, nsnap);
-        g_self = sv_self; g_self_deref = sv_deref;
+        cg_self_unbind(sv_sb);
         if (nbox) buf_printf(b, "%s(_t%d)", oint_box(nbt), tr);
         else buf_printf(b, "_t%d", tr);
       }
@@ -784,7 +783,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         emit_indent(g_pre, g_indent); emit_ctype(c, nbt, g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0"); free(vb.p);
         ie_body_restore(c, nsnap);
-        g_self = sv_self; g_self_deref = sv_deref;
+        cg_self_unbind(sv_sb);
         char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);
         if (nbox) emit_boxed_text(c, nbt, trb, b);
         else buf_puts(b, trb);
@@ -792,7 +791,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       else {
         Buf vb = expr_buf(c, nbb[nbn - 1]);
         ie_body_restore(c, nsnap);
-        g_self = sv_self; g_self_deref = sv_deref;
+        cg_self_unbind(sv_sb);
         if (nbox && vb.p) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s;\n", vb.p); }
         buf_printf(b, "%s", vb.p && !nbox ? vb.p : "sp_box_nil()"); free(vb.p);
       }
@@ -929,9 +928,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       char selfbuf[320];   /* a class name plus a cast: 64 truncated the longest of them */ snprintf(selfbuf, sizeof selfbuf, "_t%d", tr);
       int ie_frame = ie_nframes < 32 ? ie_nframes++ : -1;
       if (ie_frame >= 0) { ie_frames[ie_frame].outer = g_cg.self; ie_frames[ie_frame].blk = blk; ie_frames[ie_frame].own = comp_scope_of(c, id)->idx; ie_frames[ie_frame].sc = -1; }
-      const char *saved_self2 = g_self; g_self = selfbuf;
-      const char *saved_deref2 = g_self_deref; g_self_deref = self_is_val ? "." : "->";
-      int saved_ie = g_ie_class_id; g_ie_class_id = cls_id;
+      CgIeGuard sv_ie = cg_ie_enter(selfbuf, self_is_val ? "." : "->", cls_id, g_ie_nil_ivars);
       /* In a class method the block's self is still the receiver object, so
          its `@x` is that object's ivar, not the class-level one the method's
          own `@x` names: Phlex's `object.instance_exec { @_content_block =
@@ -1123,10 +1120,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_ie_discard_value = saved_discard;
         g_one_held = sv_oh;
       }
-      g_ie_class_id = saved_ie;
       if (ie_flip) { { ie_sc->is_cmethod = ie_sv_cm; comp_touch_scope_shape(c, ie_sc->idx); } { ie_sc->class_id = ie_sv_cls; comp_touch_scope_shape(c, ie_sc->idx); } comp_scope_move_end(); }
-      g_self = saved_self2;
-      g_self_deref = saved_deref2;
+      cg_ie_leave(sv_ie);
       if (ie_frame >= 0) ie_nframes = ie_frame;
       /* The call boxed for a forwarded block whose sites answer different
          kinds (ie_fwd_boxed) takes this site's value boxed, a nil block's as

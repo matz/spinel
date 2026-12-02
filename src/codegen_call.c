@@ -270,9 +270,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   inline_block_ctx_save(&caller_bc);
   int saved_nren = g_nren, saved_block = g_block_id;
   int saved_bnren = g_block_nren;
-  const char *saved_self = g_self;
-  const char *saved_self_deref = g_self_deref;
-  int saved_emcls = g_emitting_class_id;
+  CgSelfBind sv_ctor_self = { g_self, g_self_deref, g_emitting_class_id };
   int is_val = c->classes[ci].is_value_type;
   /* stack-local: this ctor inliner recurses (a constructor's block may itself
      construct), and g_self points into this buffer -- a shared static would be
@@ -392,8 +390,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   if (kwh >= 0 && !L.gather && nt_hash_has_splat(nt, kwh) &&
       (m->kwrest_idx >= 0 || callee_declares_kwargs(c, m))) {
     RenPark park = ren_park(saved_nren);
-    const char *svs = g_self, *svd = g_self_deref;
-    g_self = saved_self; g_self_deref = saved_self_deref;
+    CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
     Buf kb; memset(&kb, 0, sizeof kb);
     CgPre sv_pre = cg_pre_enter(&kb, din);
     if (!ran_first && kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv2, argc2);
@@ -401,16 +398,15 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     cg_pre_leave(sv_pre);
     buf_puts(b, kb.p ? kb.p : "");
     free(kb.p);
-    g_self = svs; g_self_deref = svd;
+    cg_self_unbind(sv_arg_self);
     ren_unpark(&park);
   }
   int gather_tmp = -1;
   if (L.gather) {
     RenPark park = ren_park(saved_nren);
-    const char *svs = g_self, *svd = g_self_deref;
-    g_self = saved_self; g_self_deref = saved_self_deref;
+    CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
     gather_tmp = emit_splat_gather(c, m, argv2, &L);
-    g_self = svs; g_self_deref = svd;
+    cg_self_unbind(sv_arg_self);
     ren_unpark(&park);
   }
   InlDflt sv_dflt = inl_dflt_enter(m, g_nren, selfbuf, g_self_deref, ci);
@@ -422,15 +418,14 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     int krhash = -1;
     if (i == m->kwrest_idx && !(gather_tmp >= 0 && L.from[i] == ARG_GATHERED)) {
       RenPark park = ren_park(saved_nren);
-      const char *svs = g_self, *svd = g_self_deref;
-      g_self = saved_self; g_self_deref = saved_self_deref;
+      CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
       Buf kb; memset(&kb, 0, sizeof kb);
       CgPre sv_pre = cg_pre_enter(&kb, din);
       krhash = emit_kwrest_collect(c, m, kwh, ds_tmp, ds_type, args);
       cg_pre_leave(sv_pre);
       buf_puts(b, kb.p ? kb.p : "");
       free(kb.p);
-      g_self = svs; g_self_deref = svd;
+      cg_self_unbind(sv_arg_self);
       ren_unpark(&park);
     }
     /* The arguments ran first, inside this block (emit_args_before_binding):
@@ -467,8 +462,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     /* args are CALL-SITE expressions: an ivar arg (`Set.new(@data)`) must
        read the caller's self, not the freshly-allocated instance g_self was
        repointed at for the inlined body */
-    const char *svs = g_self, *svd = g_self_deref;
-    g_self = saved_self; g_self_deref = saved_self_deref;
+    CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
     /* A rest param collects the middle arguments into an Array rather than
        taking one of them straight into its slot, a keyword hash no parameter
        takes included. */
@@ -502,7 +496,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
       inline_block_ctx_restore(&caller_bc);
     }
     else emit_arg_or_default(c, m, i, provided, b);
-    g_self = svs; g_self_deref = svd;
+    cg_self_unbind(sv_arg_self);
     ren_unpark(&park);
     buf_puts(b, pc ? ");\n" : ";\n");
     if (ran_first) {
@@ -534,9 +528,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
 
   block_ret_home_leave(fwd_block ? saved_block : block, saved_brh);
   g_nren = saved_nren;
-  g_self = saved_self;
-  g_self_deref = saved_self_deref;
-  g_emitting_class_id = saved_emcls;
+  cg_self_unbind(sv_ctor_self);
   /* the caller's block context, its break context among it (a `break`
      after this `new` in the caller's block addresses the caller's wrapper) */
   inline_block_ctx_restore(&caller_bc);
@@ -8015,11 +8007,10 @@ static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
   /* a declared keyword param binds by NAME from the split-off keyword
      hash; unmatched keywords fall back to the param default (#3268) */
   if (!pnm || !callee_param_is_declared_kwarg(c, ms, pnm)) return 0;
-  const char *saved_self = g_self;
-  int saved_cls = g_emitting_class_id;
   /* the default runs on the receiver, so its bare calls are the callee
      class's methods, not the caller's */
-  if (selfp) { g_self = selfp; g_emitting_class_id = ms->class_id; }
+  CgSelfBind sv_sb = selfp ? cg_self_bind(selfp, g_self_deref, ms->class_id)
+                           : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
   /* a key written twice binds its last value, as CRuby binds it; each
      value already ran once, in order, into its temp */
   int e_found = -1;
@@ -8053,7 +8044,7 @@ static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
     else { emit_obj_upcast_prefix(c, kpt, at, pa); buf_puts(pa, tn); }
   }
   else emit_arg_or_default(c, ms, a, -1, pa);
-  g_self = saved_self; g_emitting_class_id = saved_cls;
+  cg_self_unbind(sv_sb);
   return 1;
 }
 
@@ -10650,8 +10641,6 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
      (emit_method's rule), so the argument arrives boxed (#4499) */
   TyKind pt = pv ? pv->type : TY_POLY;
   if (pt == TY_UNKNOWN) pt = TY_POLY;
-  const char *saved_self = g_self;
-  int saved_cls = g_emitting_class_id;
   switch (L->from[a]) {
   case ARG_BY_NAME:
     if (emit_poly_kw_param(c, ms, a, A->kw, selfd, pa)) return;
@@ -10687,17 +10676,20 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
     emit_poly_arm_rest(c, ms, a, L, A, pa);
     return;
   case ARG_ELEM:
-  case ARG_GATHERED:
-    if (selfd) { g_self = selfd; g_emitting_class_id = ms->class_id; }
+  case ARG_GATHERED: {
+    CgSelfBind sv_sb = selfd ? cg_self_bind(selfd, g_self_deref, ms->class_id)
+                             : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
     emit_gathered_param(c, ms, a, ct, pa);
-    g_self = saved_self; g_emitting_class_id = saved_cls;
+    cg_self_unbind(sv_sb);
     return;
+  }
   case ARG_DEFAULT:
     break;
   }
-  if (selfd) { g_self = selfd; g_emitting_class_id = ms->class_id; }
+  CgSelfBind sv_sb = selfd ? cg_self_bind(selfd, g_self_deref, ms->class_id)
+                           : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
   emit_arg_or_default(c, ms, a, -1, pa);
-  g_self = saved_self; g_emitting_class_id = saved_cls;
+  cg_self_unbind(sv_sb);
 }
 
 /* The last handle read needs no root before a callee roots its parameters
@@ -33058,16 +33050,14 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
       Buf dpre = {0}, dexpr = {0};
       int hasdef = tm->pdefault && tm->pdefault[k] >= 0;
       if (hasdef) {
-        Buf *sv_pre2 = g_pre;
-        const char *sv_self2 = g_self, *sv_deref2 = g_self_deref;
-        int sv_cls2 = g_emitting_class_id;
+        CgPre sv_pre2 = cg_pre_enter(&dpre, g_indent);
+        CgSelfBind sv_sb2 = { g_self, g_self_deref, g_emitting_class_id };
         /* The default's statements and value are spliced mid-line (after
            `else { ` / `= `), so a `#line` directive from the emitter would
            be a stray `#` token -- the same reason codegen_fold.c disables
            the line map inside its statement-expression splices. */
         int sv_lm2 = g_line_map; g_line_map = 0;
         char sb[96];
-        g_pre = &dpre;
         /* Key off the TARGET being an object-bound instance method, not
            the syntactic receiver: a bare `method(:m)` in an instance
            method names no receiver but binds the enclosing self, so its
@@ -33076,13 +33066,11 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
         if (tm->class_id >= 0 && !tm->is_cmethod) {
           if (repr_self_boxed(c, (int)(tm - c->scopes))) snprintf(sb, sizeof sb, "sp_bm_self_boxed(_m)");
           else snprintf(sb, sizeof sb, "((sp_%s *)_m->self)", c->classes[tm->class_id].c_name);
-          g_self = sb;
-          g_self_deref = comp_ty_value_obj(c, ty_object(tm->class_id)) ? "." : "->";
-          g_emitting_class_id = tm->class_id;
+          (void)cg_self_bind(sb, comp_ty_value_obj(c, ty_object(tm->class_id)) ? "." : "->", tm->class_id);
         }
         emit_arg_or_default(c, tm, k, -1, &dexpr);
-        g_pre = sv_pre2;
-        g_self = sv_self2; g_self_deref = sv_deref2; g_emitting_class_id = sv_cls2;
+        cg_pre_leave(sv_pre2);
+        cg_self_unbind(sv_sb2);
         g_line_map = sv_lm2;
       }
       buf_puts(pb, "  ");

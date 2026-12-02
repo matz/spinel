@@ -1,0 +1,34 @@
+[1, 2]
+[7, 8]
+[3, nil]
+[NoAry, nil]
+[NilAry, nil]
+[:k, nil]
+[:j, nil]
+[:n, nil]
+[:z, nil]
+[:q, nil]
+[1, 2]
+[4, 5]
+{k: 2, j: 8, n: nil, z: nil, q: nil}
+{2 => 1, 5 => 2}
+{k: 2}
+[2, 8, nil, nil, nil]
+10
+4
+2
+[:enum, 1, 2]
+[:enum, 7, 8]
+[:enum, 3, nil]
+[:enum, NoAry, nil]
+[:enum, NilAry, nil]
+[1, 2]
+[:a, :b]
+[2, :b]
+[[2, 0], [:b, 1]]
+P3
+[2, :b]
+2
+:b
+[[2, 0], [:b, 1]]
+[[1, 2], [nil, nil], [5, nil]]

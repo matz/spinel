@@ -1042,6 +1042,9 @@ int cplan_to_ary_class_of(Compiler *c, TyKind t);
    object through its class or a subclass of it, a String through the
    program's String or a String subclass, anything else through none */
 int cplan_to_ary_takes(Compiler *c, int k, TyKind t);
+/* Has the program a class whose objects a box may hold that converts through
+   a no-argument to_ary of its own (a value of unknown class may be one)? */
+int cplan_any_to_ary(Compiler *c);
 /* Can a value of type t convert through a to_ary of the program's that
    takes no argument, a block of several parameters then taking the Array
    it answers apart? The early census the analysis asks before the

@@ -25393,6 +25393,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       if (s.O == 0 && s.Q == 0 && !splat && m != 1 && !ty_is_hash(rt) && !via_enum && rest_bound && !extras) continue;
       if (s.O == 0 && s.Q == 0 && splat && !hash_pair && !dyn && rest_bound && !extras && !conv) continue; }
     if (plain && !dyn && !extras && !conv) continue;
+    int dyn_conv = dyn == 2 && !via_enum && cplan_any_to_ary(c);
 
     BsB b = { nt, 1, blk };
     int base = nt->count;
@@ -25419,6 +25420,21 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     }
     else if (dyn == 0) np = bs_bind_static(&b, &s, argn, m, 0, pro);
     else if (dyn == 1) np = bs_bind_dynamic(&b, &s, argn[0], 0, pro);
+    else if (dyn_conv) {
+      /* a value of unknown class may be an object of the program's whose
+         to_ary takes it apart, as CRuby's yield of one value to several
+         parameters converts it (rb_check_array_type): `__bsc =
+         Array.try_convert(v)`, spread when it answers an Array */
+      int dw[16], sw[16];
+      int nd = bs_bind_dynamic(&b, &s, cname, 1, dw);
+      int ns = bs_bind_static(&b, &s, argn, 1, 0, sw);
+      int cr = bs_new(&b, "ConstantReadNode");
+      if (cr >= 0) nt_node_set_str(nt, cr, "name", "Array");
+      int va = bs_read(&b, argn[0]);
+      int tc = cr >= 0 ? bs_call(&b, cr, "try_convert", &va, 1) : -1;
+      pro[np++] = bs_write(&b, cname, tc);
+      pro[np++] = bs_if(&b, bs_read(&b, cname), dw, nd, sw, ns);
+    }
     else {
       int dw[16], sw[16];
       int nd = bs_bind_dynamic(&b, &s, argn[0], 1, dw);
@@ -25449,7 +25465,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       LocalVar *lv = scope_local_intern(bs, argn[k]);
       if (lv) lv->is_block_param = 1;
     }
-    if (conv) scope_local_intern(bs, cname);
+    if (conv || dyn_conv) scope_local_intern(bs, cname);
     /* the original names are plain locals now, and one nothing reads still
        needs its slot for the prologue's write */
     for (int i = 0; i < s.P; i++) scope_local_intern(bs, nt_str(nt, s.pre[i], "name"));

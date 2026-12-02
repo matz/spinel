@@ -1153,6 +1153,33 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
       else buf_printf(g_pre, "lv_%s = sp_%sHash_get(_t%d, _t%d);\n", p0, shn, ts, tk);
     }
   }
+  /* A block of two or more parameters takes the one key or value apart, as
+     CRuby's yield of one value does: an Array spreads, and an object of the
+     program's through its to_ary (emit_autosplat_params) */
+  {
+    int nps = 0; while (block_param_name(c, block, nps)) nps++;
+    if (nps >= 2 && !block_param_is_multi(c, block, 0)) {
+      char gv[160];
+      Buf bx = {0};
+      if (keys) {
+        snprintf(gv, sizeof gv, "_t%d", tk);
+        emit_boxed_text(c, skt, gv, &bx);
+      }
+      else if (svn) {
+        snprintf(gv, sizeof gv, "sp_box_oint(sp_%sHash_vget(_t%d, _t%d))", shn, ts, tk);
+        buf_puts(&bx, gv);
+      }
+      else {
+        snprintf(gv, sizeof gv, "sp_%sHash_get%s(_t%d, _t%d)", shn, typed_elem_store_sfx(rr.as_ty), ts, tk);
+        emit_held_boxed_text(c, typed_elem_held(rr.as_ty), gv, &bx);
+      }
+      int te = ++g_tmp;
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", te, bx.p ? bx.p : "sp_box_nil()", te);
+      free(bx.p);
+      emit_autosplat_params(c, block, nps, te, g_indent + 1);
+    }
+  }
   TyKind bret = block_value_join_ty(c, body, repr_of(c, bb[bn - 1]).as_ty);
   Buf vb; memset(&vb, 0, sizeof vb);
   /* the block's value carries its nil into a result whose values may be nil:
@@ -2378,6 +2405,8 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
       if (nps >= 2 && !block_param_is_multi(c, block, 0)) {
         int te = ++g_tmp;
         buf_printf(b, "sp_RbVal _t%d = sp_%sArray_get(_t%d, _t%d); ", te, k, ta, ti);
+        /* (the parameters' implied to_ary of the element: its row) */
+        te = emit_boxed_to_ary(c, nt_ref(c->nt, block, "parameters"), NTI_YIELDED, te, b, 0);
         Scope *bsc = comp_scope_of(c, block);
         for (int pj = 0; pj < nps; pj++) {
           const char *pn = block_param_name(c, block, pj);
@@ -2487,6 +2516,8 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
     if (nps >= 2 && sp_streq(k, "Poly") && !block_param_is_multi(c, block, 0)) {
       int te = ++g_tmp;
       buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d); ", te, ta, ti);
+      /* (the parameters' implied to_ary of the element: its row) */
+      te = emit_boxed_to_ary(c, nt_ref(c->nt, block, "parameters"), NTI_YIELDED, te, b, 0);
       Scope *bsc = comp_scope_of(c, block);
       for (int pj = 0; pj < nps; pj++) {
         const char *pn = block_param_name(c, block, pj);

@@ -9398,9 +9398,15 @@ static void synth_to_enum_generators(Compiler *c) {
         sp_streq(cn, "include?") || sp_streq(cn, "member?") || is_each_gen_reader(cn))
       names[nnames++] = sp_xstrdup("each");
   }
+  /* "each" seeded only for those calls serves a class whose objects they
+     reach: one that reaches Enumerable (the redirect's and sp_obj_each_gen's
+     classes). An `each` a program reopening NilClass or Object defines is
+     none of those, and its generator did not compile. */
+  int each_seeded_only = nnames == 1;
   for (int id = 0; id < n0; id++) {
     char buf[128];
     if (!to_enum_target(c, id, buf, sizeof buf, NULL, NULL)) continue;
+    if (sp_streq(buf, "each")) each_seeded_only = 0;
     int dup = 0;
     for (int k = 0; k < nnames; k++) if (sp_streq(names[k], buf)) { dup = 1; break; }
     if (dup) continue;
@@ -9431,6 +9437,8 @@ static void synth_to_enum_generators(Compiler *c) {
     int hit = 0;
     for (int k = 0; k < nnames; k++) if (sp_streq(names[k], m->name)) { hit = 1; break; }
     if (!hit) continue;
+    if (each_seeded_only && sp_streq(m->name, "each") &&
+        (m->class_id < 0 || !an_enum_reaches(c, m->class_id))) continue;
     char hname[160]; snprintf(hname, sizeof hname, "__to_enum_%s", m->name);
     if (call_target(c, -1, m->class_id, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;   /* already synthesized */
     int dup = 0;

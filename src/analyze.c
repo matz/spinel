@@ -9287,7 +9287,7 @@ static void synth_to_enum_generators(Compiler *c) {
     if (!cn) continue;
     if (sp_streq(cn, "first") || sp_streq(cn, "take") || sp_streq(cn, "find") ||
         sp_streq(cn, "detect") || sp_streq(cn, "take_while") || sp_streq(cn, "lazy") ||
-        sp_streq(cn, "include?") || sp_streq(cn, "member?"))
+        sp_streq(cn, "include?") || sp_streq(cn, "member?") || is_each_gen_reader(cn))
       names[nnames++] = sp_xstrdup("each");
   }
   for (int id = 0; id < n0; id++) {
@@ -14539,6 +14539,21 @@ static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int
   return cache.ids;
 }
 
+/* A blockless each_slice(n) or each_cons(n), or find_index(value) or
+   find_index { }: an Enumerator, or a search, that reads the receiver's
+   #each only as far as its reader asks (a.each_slice(2).first,
+   a.find_index(5)), so it rides the
+   fiber-backed generator, as first and include? do, and not the element
+   array, which ran #each to its end first. */
+static int enum_gen_reads_only(const NodeTable *nt, int id, const char *nm) {
+  int args = nt_ref(nt, id, "arguments"), ac = 0;
+  if (args >= 0) nt_arr(nt, args, "arguments", &ac);
+  /* find_index { } stops at its first hit too */
+  if (nt_ref(nt, id, "block") >= 0) return ac == 0 && sp_streq(nm, "find_index");
+  if (ac != 1) return 0;
+  return is_each_window(nm) || sp_streq(nm, "find_index");
+}
+
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -14882,7 +14897,8 @@ static int desugar_enum_method_recv(Compiler *c) {
          ((is_find_or_take_while(nm)) &&
           nt_ref(nt, id, "block") >= 0) ||
          ((is_membership_alias(nm)) &&
-          nt_ref(nt, id, "block") < 0)))
+          nt_ref(nt, id, "block") < 0) ||
+         enum_gen_reads_only(nt, id, nm)))
       matn = "__to_enum_each";
     if (an_interpose_recv_call(c, id, matn, -1) >= 0) changed = 1;
   }

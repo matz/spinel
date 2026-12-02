@@ -183,6 +183,7 @@ int is_seq_index_call(const char *n); /* [] []= slice slice! byteslice: an Array
 int is_shift_op(const char *n); /* << >> */
 int is_hash_merge_bang(const char *n); /* merge! update */
 int is_membership_alias(const char *n); /* include? member? */
+int is_each_gen_reader(const char *n);  /* each_slice each_cons each_with_index find_index */
 int is_eql_or_equal(const char *n); /* eql? equal? */
 int is_equal_name(const char *n);   /* equal? */
 int is_eqeq_name(const char *n);    /* == */

@@ -706,6 +706,13 @@ int is_find_or_take_while(const char *n) {
   return sp_streq(n, "find") || sp_streq(n, "detect") || sp_streq(n, "take_while");
 }
 
+/* each_slice each_cons each_with_index find_index: the Enumerable names
+   whose blockless Enumerator, or value search, a program Enumerable answers
+   by running its #each only as far as it is read (__to_enum_each) */
+int is_each_gen_reader(const char *n) {
+  return n && (is_each_window(n) || sp_streq(n, "each_with_index") || sp_streq(n, "find_index"));
+}
+
 int is_membership_alias(const char *n) {
   return sp_streq(n, "include?") || sp_streq(n, "member?");
 }

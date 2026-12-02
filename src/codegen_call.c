@@ -3330,6 +3330,27 @@ int poly_cls_value_owns(Compiler *c, int id, const char *name) {
   return poly_recv_cls_method_owns(c, id, name);
 }
 
+/* ...or, where the walk leaves the values unbounded too, a class method of
+   `name` the boxed dispatch of call `id` would take a class-value arm for
+   (poly_cls_value_cands' filters): a fast path that answers only a builtin's
+   face of the name leaves that method out. `Store.adapter.truncate(t)` on a
+   module held in an ivar ran Float#truncate on the module. (Not inside that
+   dispatch's arm for a value that is no Class, g_cls_tag_skip: the fast
+   path is that arm.) */
+int poly_cls_value_may_arm(Compiler *c, int id, const char *name) {
+  if (g_poly_builtin_arm || g_cls_tag_skip == id) return 0;
+  int n = 0;
+  const PolyCand *cc = comp_cmethod_candidates(c, name, &n);
+  for (int i = 0; i < n; i++) {
+    int k = cc[i].cls;
+    if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k)) continue;
+    int kmi = cplan_cand_target(c, id, name, &cc[i], CT_CMETHOD);
+    if (kmi < 0 || poly_cls_arm_left_out(c, id, k, kmi)) continue;
+    return 1;
+  }
+  return 0;
+}
+
 /* BasicObject's own instance methods (the spinel-relevant surface). */
 int basicobject_own_method(const char *n) {
   static const char *const B[] = { "==", "!=", "!", "equal?", "instance_eval",

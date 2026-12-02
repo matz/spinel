@@ -19025,7 +19025,7 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
       is_round_family(name) &&
       nt_ref(nt, id, "block") < 0 &&
       nt_argv_kwh(nt, argv, argc) >= 0) {
-    int has_user_kw = cplan_boxed_own_arm(c, name, argc);
+    int has_user_kw = cplan_boxed_own_arm(c, name, argc) || poly_cls_value_may_arm(c, id, name);
     /* Which keywords were written is a compile-time fact for a literal key;
        a `**splat` is read at run time, and a key spelled some other way is
        not read at all -- nothing may be called an unknown keyword on the
@@ -19094,7 +19094,10 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
   if (recv >= 0 && rt == TY_POLY && argc == 1 &&
       is_round_family(name) &&
       nt_ref(nt, id, "block") < 0) {
-    if (!cplan_boxed_own_arm(c, name, argc)) {
+    /* (not where a Class value the receiver may hold has a class method of
+       the name, `adapter.truncate(table)`: the dispatch's class arm runs it,
+       its default arm the number's) */
+    if (!cplan_boxed_own_arm(c, name, argc) && !poly_cls_value_may_arm(c, id, name)) {
       /* ceil / floor / truncate with a precision had no arm at all and
          raised NoMethodError on a Float (#4532) */
       const char *mode = sp_streq(name, "round") ? NULL

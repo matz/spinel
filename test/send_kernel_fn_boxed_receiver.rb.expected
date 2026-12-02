@@ -1,0 +1,18 @@
+18
+31
+recv 5
+1.5
+recv 5.0
+"3"
+recv 5
+"007"
+recv 5
+"ff"
+recv :x
+[]
+recv 5
+(3/1)
+recv [1]
+-4
+10
+ArgumentError

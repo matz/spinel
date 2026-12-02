@@ -15695,6 +15695,12 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   TyKind rt = comp_ntype(c, recv);
   if (dflt && rt == TY_POLY) rt = cg_natural_type(c, recv);
   if (!bop_kernel_fn(name, argc, 0, -1)) return 0;
+  /* (a boxed receiver may hold an instance of any class: Kernel's answers where no class of CRuby's tables owns or
+     undefines the name ahead of Object, no class of the program defines or undefines it, no root answers it and
+     every class has Kernel) */
+  if (rt == TY_POLY)
+    return !builtin_some_class_answers_ahead_of(name, "Object") && !an_user_defines_method(c, name) &&
+           !cplan_self_may_lack_kernel(c, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
   /* (a receiver of a builtin type, nil's included: its class's chain, by CRuby's tables and the program's methods; a
      Boolean's both classes. Not a class object, whose singleton methods its class's chain does not hold) */
   if (rt == TY_BOOL)

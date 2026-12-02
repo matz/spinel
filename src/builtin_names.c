@@ -2864,6 +2864,14 @@ int builtin_answers_ahead_of(const char *cls, const char *m, const char *root) {
   return below && bmt_ancestors_have(t, m, 0, must, 0, root, NULL) != 0;
 }
 /* See builtin_names.h. */
+int builtin_some_class_answers_ahead_of(const char *m, const char *root) {
+  if (!bmt_ht_built) bmt_tables_init();
+  size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
+  for (size_t i = 0; i < n; i++)
+    if (!BUILTIN_METHOD_TABLES[i].module && builtin_answers_ahead_of(BUILTIN_METHOD_TABLES[i].name, m, root)) return 1;
+  return 0;
+}
+/* See builtin_names.h. */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root) {
   if (!builtin_answers_ahead_of(cls, m, root)) return 0;
   /* (a superclass with a class row of its own that answers too lists the subtree; one with none, Random's

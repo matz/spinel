@@ -523,6 +523,7 @@ int sp_net_udp_recv_from(int fd, char *buf, int cap, char *ipbuf, int ipcap, int
 int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out) {
     if (fd < 0 || cap < 0) return -1;
     struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof ss);
     socklen_t sl = sizeof ss;
     ssize_t n;
     do { n = SP_SIG_BLOCKING(recvfrom(fd, buf, (size_t)cap, flags, (struct sockaddr *)&ss, &sl)); }
@@ -530,17 +531,17 @@ int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbu
     if (n < 0) return -1;
     if (ipbuf && ipcap > 0) {
         ipbuf[0] = '\0';
-        if (ss.ss_family == AF_INET) {
+        if (port_out) *port_out = 0;
+        if (sl > 0 && ss.ss_family == AF_INET) {
             struct sockaddr_in *a = (struct sockaddr_in *)&ss;
             inet_ntop(AF_INET, &a->sin_addr, ipbuf, (socklen_t)ipcap);
             if (port_out) *port_out = ntohs(a->sin_port);
         }
-        else if (ss.ss_family == AF_INET6) {
+        else if (sl > 0 && ss.ss_family == AF_INET6) {
             struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
             inet_ntop(AF_INET6, &a->sin6_addr, ipbuf, (socklen_t)ipcap);
             if (port_out) *port_out = ntohs(a->sin6_port);
         }
-        else if (port_out) *port_out = 0;
     }
     return (int)n;
 }

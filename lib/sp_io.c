@@ -2832,6 +2832,10 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
   FILE *fp = sp_io_try_use(f);
   if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
   int fd = fileno(fp);
+  int st = 0; socklen_t stl = sizeof st;
+  int is_stream = getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &stl) == 0 && st == SOCK_STREAM;
+  struct sockaddr_storage la; socklen_t lal = sizeof la;
+  int is_unix = getsockname(fd, (struct sockaddr *)&la, &lal) == 0 && la.ss_family == AF_UNIX;
   int n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, ipbuf, (int)sizeof ipbuf, &port);
   { int e = errno; sp_io_unuse(f); errno = e; }
   /* a handle with its own buffer has a non-blocking descriptor: park on
@@ -2847,21 +2851,36 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
     { int e = errno; sp_io_unuse(f); errno = e; }
   }
   if (n < 0) sp_sock_raise_errno("recvfrom(2)");
+  /* A stream socket at EOF answers nil (Ruby 3.3+); an empty datagram is
+     still ["", sender]. */
+  if (n == 0 && is_stream) return NULL;
   sp_RbVal payload = sp_box_obj(sp_String_from_cbinstr(buf, n), SP_BUILTIN_STRBUF);
   SP_GC_ROOT_RBVAL(payload);
-  sp_PolyArray *from = sp_PolyArray_new();
-  SP_GC_ROOT(from);
-  const char *family = strchr(ipbuf, ':') ? "AF_INET6" : "AF_INET";
-  sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr(family), SP_BUILTIN_STRBUF));
-  sp_PolyArray_push(from, sp_box_int(port));
-  sp_RbVal address = sp_box_obj(sp_String_from_cstr(ipbuf), SP_BUILTIN_STRBUF);
-  SP_GC_ROOT_RBVAL(address);
-  sp_PolyArray_push(from, address);
-  sp_PolyArray_push(from, address);
   sp_PolyArray *result = sp_PolyArray_new();
   SP_GC_ROOT(result);
   sp_PolyArray_push(result, payload);
-  sp_PolyArray_push(result, sp_box_poly_array(from));
+  if (is_unix) {
+    sp_PolyArray *from = sp_PolyArray_new();
+    SP_GC_ROOT(from);
+    sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr("AF_UNIX"), SP_BUILTIN_STRBUF));
+    sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr(ipbuf), SP_BUILTIN_STRBUF));
+    sp_PolyArray_push(result, sp_box_poly_array(from));
+  }
+  else if (is_stream || (ipbuf[0] == '\0' && port == 0)) {
+    sp_PolyArray_push(result, sp_box_nil());
+  }
+  else {
+    sp_PolyArray *from = sp_PolyArray_new();
+    SP_GC_ROOT(from);
+    const char *family = strchr(ipbuf, ':') ? "AF_INET6" : "AF_INET";
+    sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr(family), SP_BUILTIN_STRBUF));
+    sp_PolyArray_push(from, sp_box_int(port));
+    sp_RbVal address = sp_box_obj(sp_String_from_cstr(ipbuf), SP_BUILTIN_STRBUF);
+    SP_GC_ROOT_RBVAL(address);
+    sp_PolyArray_push(from, address);
+    sp_PolyArray_push(from, address);
+    sp_PolyArray_push(result, sp_box_poly_array(from));
+  }
   return result;
 }
 sp_int sp_sock_shutdown(sp_File *f, sp_int how) {SP_GC_ROOT(f);

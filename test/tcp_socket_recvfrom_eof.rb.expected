@@ -1,0 +1,4 @@
+["ok", true, true]
+[["hi", ["AF_UNIX", ""]], true]
+["yo", "AF_INET", "127.0.0.1", true]
+["", "AF_INET", "127.0.0.1", true]

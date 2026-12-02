@@ -34420,6 +34420,10 @@ static int scope_yields_inside_lifted_body(Compiler *c, int mi) {
        blk.nil?` is that callee, and campfire's `yield response` inside the
        block it is given raised LocalJumpError (#4438). */
     if (a_block_is_lifted(c, id)) return 1;
+    /* and for a block the call also hands on as a proc beside its inline
+       walk: a boxed receiver's `each { yield x }` that may hold a
+       collector's or a generator's Enumerator (an_each_collector_arm) */
+    if (a_block_forwarded_to_proc(c, id)) return 1;
   }
   return 0;
 }

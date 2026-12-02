@@ -2820,7 +2820,7 @@ sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len) {
 sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT(f);
   extern int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
   sp_sock_require(f, "recvfrom");
-  char ipbuf[64];
+  char ipbuf[128];
   int port = 0;
   if (len < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
   /* (a zero-length read waits and takes a datagram too, as sp_sock_recv) */

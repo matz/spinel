@@ -542,6 +542,19 @@ int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbu
             inet_ntop(AF_INET6, &a->sin6_addr, ipbuf, (socklen_t)ipcap);
             if (port_out) *port_out = ntohs(a->sin6_port);
         }
+        else if (ss.ss_family == AF_UNIX) {
+            struct sockaddr_un *a = (struct sockaddr_un *)&ss;
+            size_t hdr = (size_t)((const char *)a->sun_path - (const char *)a);
+            if ((size_t)sl > hdr) {
+                size_t maxn = (size_t)sl - hdr;
+                if (maxn > sizeof a->sun_path) maxn = sizeof a->sun_path;
+                size_t nlen = 0;
+                while (nlen < maxn && a->sun_path[nlen] != '\0') nlen++;
+                if (nlen >= (size_t)ipcap) nlen = (size_t)ipcap - 1;
+                memcpy(ipbuf, a->sun_path, nlen);
+                ipbuf[nlen] = '\0';
+            }
+        }
     }
     return (int)n;
 }

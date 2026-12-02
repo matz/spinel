@@ -6134,7 +6134,37 @@ static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth) {
     int v = local_sole_write(c, recv);
     return v >= 0 ? method_expr_kind_d(c, v, depth + 1) : MK_UNTOLD;
   }
-  return MK_UNTOLD;
+  /* (an expression of branches, `c ? a.unbind : b.unbind`: the kind every
+     branch's value has, untold where they differ; a branch left out is
+     nil, of no kind) */
+  NodeKind k = nt_kind(nt, recv);
+  int arms[66], na = 0;
+  if (k == NK_StatementsNode) {
+    int n = 0; const int *b = nt_arr(nt, recv, "body", &n);
+    return n > 0 ? method_expr_kind_d(c, b[n - 1], depth + 1) : MK_UNTOLD;
+  }
+  if (k == NK_ParenthesesNode) return method_expr_kind_d(c, nt_ref(nt, recv, "body"), depth + 1);
+  if (k == NK_LocalVariableWriteNode) return method_expr_kind_d(c, nt_ref(nt, recv, "value"), depth + 1);
+  if (k == NK_ElseNode) return method_expr_kind_d(c, nt_ref(nt, recv, "statements"), depth + 1);
+  if (nt_is_cond_kind(k)) {
+    arms[na++] = nt_ref(nt, recv, "statements");
+    arms[na++] = nt_ref(nt, recv, k == NK_UnlessNode ? "else_clause" : "subsequent");
+  }
+  else if (k == NK_CaseNode) {
+    int nw = 0; const int *whens = nt_arr(nt, recv, "conditions", &nw);
+    if (nw > 64) return MK_UNTOLD;
+    for (int w = 0; w < nw; w++) arms[na++] = nt_ref(nt, whens[w], "statements");
+    arms[na++] = nt_ref(nt, recv, "else_clause");
+  }
+  else return MK_UNTOLD;
+  MethodKind kind = MK_UNTOLD;
+  for (int i = 0; i < na; i++) {
+    if (arms[i] < 0) continue;
+    MethodKind ak = method_expr_kind_d(c, arms[i], depth + 1);
+    if (ak == MK_UNTOLD || (kind != MK_UNTOLD && ak != kind)) return MK_UNTOLD;
+    kind = ak;
+  }
+  return kind;
 }
 MethodKind method_expr_kind(Compiler *c, int recv) { return method_expr_kind_d(c, recv, 0); }
 

@@ -15809,7 +15809,10 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
       if (lit_tmp && lit_tmp[a] >= 0) continue;
       if (spread_tail && a == argc - 1) made += !arg_wants_root(c, mt, -1);
       else if (vnode < 0) made += splat_tmp >= 0;
-      else if (!arg_ran_first(vnode, argov_saved) && !arg_wants_root(c, mt, vnode))
+      /* (a value that ran first is a temp; its box for a poly member copies a
+         Rational, Complex or Range into a new cell all the same) */
+      else if (arg_ran_first(vnode, argov_saved)) made += arg_read_boxes_cell(c, mt, vnode);
+      else if (!arg_wants_root(c, mt, vnode))
         made += arg_read_converts(c, mt, vnode) || arg_read_boxes_cell(c, mt, vnode) ||
                 (operand_may_allocate(c, vnode) && !subtree_is_plain_value(c, vnode));
     }
@@ -15857,8 +15860,9 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
         else if (!first && made >= 2 && mv.p && cls->ivar_types[a] == TY_STRBUF &&
                  arg_read_converts(c, TY_STRBUF, vnode))
           emit_rooted_conversion(c, TY_STRBUF, mv.p, b);
-        /* (and so is a read a poly member boxes into a new cell) */
-        else if (!first && made >= 2 && mv.p && arg_read_boxes_cell(c, cls->ivar_types[a], vnode))
+        /* (and so is a read a poly member boxes into a new cell, or a value
+           that ran first, whose box is a new cell too) */
+        else if (made >= 2 && mv.p && arg_read_boxes_cell(c, cls->ivar_types[a], vnode))
           emit_rooted_conversion(c, TY_POLY, mv.p, b);
         else buf_puts(b, mv.p ? mv.p : "");
         free(mv.p);

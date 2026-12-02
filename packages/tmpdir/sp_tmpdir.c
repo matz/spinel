@@ -147,14 +147,18 @@ static const char *tmpdir_mkdtemp(const char *prefix, const char *suffix,
    not exist, is not a directory, or cannot be written is not usable, and
    neither is one that is world-writable without the sticky bit. The next
    candidate is tried. Returning it raw only moved the failure to the
-   mkdir, with an error naming a path the program never chose. */
-static int tmpdir_usable(const char *p) {
+   mkdir, with an error naming a path the program never chose.
+
+   The verdict, in the order tmpdir.rb checks: 0 usable, 1 cannot be
+   stat'ed (passed over without a word), 2 not a directory, 3 not
+   writable, 4 world-writable and not sticky. Dir.tmpdir warns on 2-4. */
+sp_int sp_Dir_tmpdir_check(const char *p) {
   struct stat st;
-  if (stat(p, &st) != 0) return 0;
-  if (!S_ISDIR(st.st_mode)) return 0;
-  if (access(p, W_OK) != 0) return 0;
-  if ((st.st_mode & 0002) && !(st.st_mode & S_ISVTX)) return 0;
-  return 1;
+  if (stat(p, &st) != 0) return 1;
+  if (!S_ISDIR(st.st_mode)) return 2;
+  if (access(p, W_OK) != 0) return 3;
+  if ((st.st_mode & 0002) && !(st.st_mode & S_ISVTX)) return 4;
+  return 0;
 }
 
 /* CRuby runs each candidate through File.expand_path before handing it
@@ -171,9 +175,9 @@ static int tmpdir_usable(const char *p) {
    "b" without asking the filesystem whether "a" was a symlink pointing
    somewhere else. `~` is the one form not expanded: a literal "~/tmp"
    becomes "<cwd>/~/tmp", which is not a directory that exists, so the
-   usability check on the expanded path rejects it and the answer is the
-   /tmp fallback. */
-static const char *tmpdir_expand(const char *p) {
+   usability check on the expanded path rejects it and the next candidate
+   is tried. */
+const char *sp_Dir_tmpdir_expand(const char *p) {
   char raw[PATH_MAX];
   size_t n = 0;
 #if defined(_WIN32)
@@ -249,59 +253,30 @@ static const char *tmpdir_expand(const char *p) {
   return r;
 }
 
-/* A candidate as Dir.tmpdir answers it, or NULL to try the next. */
-static const char *tmpdir_try(const char *dir) {
-  if (!dir || !*dir) return NULL;
-  /* Expand BEFORE the usability check, on the path that is actually handed
-     back. The expansion is lexical, so a `..` after a symlink names a
-     different directory than the string the shell left: with $TMPDIR set to
-     "<dir>/ro/ln/.." where ln points out of ro, the raw path is writable (it
-     resolves through the link) while the expanded "<dir>/ro" is not, and
-     checking the raw one answered a directory nothing can be created in --
-     Dir.mktmpdir then raised where CRuby falls back to /tmp. CRuby runs
-     File.expand_path on each candidate and stats THAT. */
-  const char *ex = tmpdir_expand(dir);
-  return tmpdir_usable(ex) ? ex : NULL;
-}
-
+/* Etc.systmpdir: the system's temporary directory as CRuby answers it.
+   The caller expands it, which turns '\' into '/' and drops the trailing
+   separator both of the native answers leave. */
+const char *sp_Dir_systmpdir(void) {
+  char u[PATH_MAX];
+  int n = 0;
 #if defined(_WIN32)
-/* Etc.systmpdir on Windows: GetTempPathW, which the expansion answers in
-   UTF-8 with '/' separators and no trailing one, as CRuby does. "/tmp" is
-   a path only Spinel's own file layer maps; a native program handed it
-   cannot open it. */
-static const char *tmpdir_system(void) {
+  /* GetTempPathW, in UTF-8. "/tmp" is a path only Spinel's own file layer
+     maps; a native program handed it cannot open it. */
   wchar_t w[MAX_PATH + 1];
   DWORD wn = GetTempPathW(MAX_PATH + 1, w);
-  if (wn == 0 || wn > MAX_PATH) return NULL;
-  char u[PATH_MAX];
-  int n = WideCharToMultiByte(CP_UTF8, 0, w, (int)wn, u, (int)sizeof(u) - 1, NULL, NULL);
-  if (n <= 0) return NULL;
-  u[n] = '\0';
-  return tmpdir_try(u);
-}
+  if (wn > 0 && wn <= MAX_PATH)
+    n = WideCharToMultiByte(CP_UTF8, 0, w, (int)wn, u, (int)sizeof(u) - 1, NULL, NULL);
+#elif defined(__APPLE__) && defined(_CS_DARWIN_USER_TEMP_DIR)
+  /* the per-user directory under /var/folders, which $TMPDIR names */
+  size_t cn = confstr(_CS_DARWIN_USER_TEMP_DIR, u, sizeof(u));
+  if (cn > 1 && cn <= sizeof(u)) n = (int)cn - 1;   /* confstr counts the NUL */
 #endif
-
-/* CRuby's candidates, in its order: $TMPDIR, $TMP, $TEMP, Etc.systmpdir,
-   /tmp, then the current directory. A rejected one is skipped silently,
-   where CRuby warns. Etc.systmpdir is GetTempPathW on Windows and /tmp
-   elsewhere. */
-const char *sp_Dir_tmpdir(void) {
-  const char *r;
-  if ((r = tmpdir_try(getenv("TMPDIR")))) return r;
-  if ((r = tmpdir_try(getenv("TMP")))) return r;
-  if ((r = tmpdir_try(getenv("TEMP")))) return r;
-#if defined(_WIN32)
-  if ((r = tmpdir_system())) return r;
-#endif
-  if ((r = tmpdir_try("/tmp"))) return r;
-  if ((r = tmpdir_try("."))) return r;
-  sp_raise_cls("ArgumentError", "could not find a temporary directory");
-  return sp_str_empty;  /* unreachable */
-}
-
-const char *sp_Dir_mktmpdir(const char *prefix) {
-  const char *parent = sp_Dir_tmpdir();
-  return tmpdir_mkdtemp(prefix, NULL, parent, TMPDIR_RETRIES);
+  if (n <= 0) { memcpy(u, "/tmp", 4); n = 4; }
+  char *r = sp_str_alloc_raw(n + 1);
+  memcpy(r, u, n);
+  r[n] = '\0';
+  sp_str_set_len(r, n);
+  return r;
 }
 
 const char *sp_Dir_mktmpdir_pps(const char *prefix, const char *parent,

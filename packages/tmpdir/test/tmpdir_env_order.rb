@@ -1,17 +1,35 @@
 # Dir.tmpdir tries $TMPDIR, $TMP and $TEMP in that order, as CRuby does,
 # and skips a candidate that is not usable: one that does not exist, is
 # not a directory, cannot be written, or is world-writable without the
-# sticky bit. Dir.mktmpdir builds on the directory it answers.
+# sticky bit. Dir.mktmpdir builds on the directory it answers. Each
+# candidate passed over is reported on $stderr with tmpdir.rb's warning
+# (one that cannot be stat'ed is passed over without a word).
 #
 # Only $TMP and $TEMP used to be ignored, so a program run where only they
 # are set (a Windows shell) got the fallback instead of the directory the
 # environment named. ENV is read at the call, so each arm sets it first.
 #
-# The arms print booleans, not paths, so the output does not depend on
+# The arms print booleans and warnings, not paths, so the output does not depend on
 # where the test runs. Every mode change is on a directory this test made,
 # and the ensure puts it back and removes it.
 require "tmpdir"
 require "fileutils"
+require "stringio"
+
+# Dir.tmpdir, then the warnings it wrote, with the test's base directory
+# spelled <base> so the output does not depend on where the test runs
+def tmpdir_warned(base)
+  saved = $stderr
+  io = StringIO.new
+  $stderr = io
+  begin
+    d = Dir.tmpdir
+  ensure
+    $stderr = saved
+  end
+  print io.string.gsub(base, "<base>")
+  d
+end
 
 base = File.join(Dir.tmpdir, "sp_tmpdir_env_order_#{Process.pid}")
 a = File.join(base, "a")
@@ -35,40 +53,40 @@ begin
   ENV["TMPDIR"] = a
   ENV["TMP"] = b
   ENV["TEMP"] = c
-  p Dir.tmpdir == a
+  p tmpdir_warned(base) == a
 
   # then TMP
   ENV.delete("TMPDIR")
-  p Dir.tmpdir == b
+  p tmpdir_warned(base) == b
 
   # then TEMP
   ENV.delete("TMP")
-  p Dir.tmpdir == c
+  p tmpdir_warned(base) == c
 
   # an empty value is passed over
   ENV["TMPDIR"] = ""
   ENV["TMP"] = ""
-  p Dir.tmpdir == c
+  p tmpdir_warned(base) == c
 
   # a missing directory, a file and a read-only directory are passed over
   ENV["TMPDIR"] = missing
   ENV["TMP"] = file
-  p Dir.tmpdir == c
+  p tmpdir_warned(base) == c
   ENV["TMPDIR"] = ro
-  p Dir.tmpdir == c
+  p tmpdir_warned(base) == c
 
   # world-writable without the sticky bit is passed over, with it is fine
   ENV["TMPDIR"] = ww
-  p Dir.tmpdir == c
+  p tmpdir_warned(base) == c
   ENV["TMPDIR"] = st
-  p Dir.tmpdir == st
+  p tmpdir_warned(base) == st
 
   # a relative TEMP is answered expanded, trailing separator and all
   ENV.delete("TMPDIR")
   ENV.delete("TMP")
   Dir.chdir(base) do
     ENV["TEMP"] = "b/../c/"
-    p Dir.tmpdir == c
+    p tmpdir_warned(base) == c
   end
 
   # Dir.mktmpdir makes its directory in what Dir.tmpdir answered

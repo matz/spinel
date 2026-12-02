@@ -2,8 +2,13 @@ true
 true
 true
 true
+TMP is not a directory: <base>/file
 true
+TMPDIR is not writable: <base>/ro
+TMP is not a directory: <base>/file
 true
+TMPDIR is world-writable: <base>/ww
+TMP is not a directory: <base>/file
 true
 true
 true

@@ -3505,7 +3505,17 @@ static int ver_scope_faced(Compiler *c, int t) {
 }
 int cplan_guarded_call_visibility(Compiler *c, int id, int cls, const char *name) {
   if (!c->ver_built || !cplan_call_enforces_vis(c, id)) return 0;
-  if (ver_scope_faced(c, call_target(c, id, cls, name, 0, NULL))) return 1;
+  MethodLookup ml = { .def_class = -1 };
+  int t = call_target(c, id, cls, name, 0, &ml);
+  if (ver_scope_faced(c, t)) return 1;
+  int oc = comp_core_class(c, CORE_OBJECT);
+  char base[256];
+  int own_attr = ml.kind == ML_ATTR ||
+                 (cls >= 0 && setter_base_name(name, base, sizeof base) &&
+                  call_attr_target(c, -1, cls, base, CT_ATTR | CT_WRITER, NULL));
+  if (t < 0 && !own_attr && oc >= 0 && cls != oc && (cls < 0 || !class_is_blank_slate(c, cls)) &&
+      ver_scope_faced(c, call_target(c, id, oc, name, 0, NULL)))
+    return 1;
   int mi = conditional_guard_method(c, cls, name);
   if (mi < 0) return 0;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
@@ -14856,6 +14866,7 @@ int cplan_root_closed(Compiler *c, int id, int *vis) {
   if (mi < 0 && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED))
     mi = cplan_root_method(c, id, core_class_name(CORE_OBJECT), name, NULL);
   if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED)) return -1;
+  if (cplan_guarded_call_visibility(c, id, own >= 0 ? own : comp_core_class(c, CORE_OBJECT), name)) return -1;
   if (vis) *vis = v;
   return mi;
 }

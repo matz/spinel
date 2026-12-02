@@ -913,13 +913,11 @@ static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
         }
       }
     }
+    int ec = comp_node_explicit_class(c, v);
+    if (ec >= 0) { if (out_ci) *out_ci = ec; return c->classes[ec].name; }
     const char *kn = key_name(c, v);
     if (kn && comp_class_c_name_exists(c, kn)) {
-      if (out_ci) {
-        long long qcls = nt_int(nt, v, "qc_cls", 0);
-        if (qcls > 0 && qcls <= c->nclasses) *out_ci = (int)qcls - 1;
-        else *out_ci = comp_class_at_ruby_path(c, kn);
-      }
+      if (out_ci) *out_ci = comp_class_at_ruby_path(c, kn);
       return kn;
     }
     return NULL;
@@ -8134,13 +8132,19 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
   if (sc < 0) return NULL;
   NodeKind k = nt_kind(nt, sc);
   if (!nt_is_const_ref_kind(k)) return NULL;
+  int sci = const_node_class_index(c, sc);
+  if (sci >= 0 && (comp_class_in_namespace(c, sci) || !is_builtin_reopen(c->classes[sci].name))) return NULL;
   const char *nm = key_name(c, sc);
   if (!nm) return NULL;
   /* a constant that holds one (`Impl = ::Hash; class H < Impl`), written once, followed to it
      (const_single_write, as superclass_alias_target follows a class of the program) */
   if (!str_in(nm, refused)) {
+    if (sci >= 0 && c->classes[sci].name && str_in(c->classes[sci].name, refused)) {
+      const char *rn = c->classes[sci].name;
+      return (str_in(rn, sockets) && !io_family_name(rn)) ? NULL : rn;
+    }
     int top = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int w = top && depth < 8 && const_node_class_index(c, sc) < 0 ? const_single_write(c, nm) : -1;
+    int w = top && depth < 8 && sci < 0 ? const_single_write(c, nm) : -1;
     return w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
   }
   if (str_in(nm, sockets) && !io_family_name(nm)) return NULL;

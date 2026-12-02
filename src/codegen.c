@@ -24905,11 +24905,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         /* canonicalize a user parent to its qualified Ruby name so the
            hierarchy walk meets the raised / rescue-arm names (both emitted
            qualified); a builtin parent keeps its runtime name */
-        if (par && !is_exc_name(par)) {
-          if (pci >= 0) {
-            const char *pqn = class_ruby_name(c, pci);
-            if (pqn) par = pqn;
-          }
+        if (pci >= 0 && !class_is_builtin_reopen(c, pci)) {
+          const char *pqn = class_ruby_name(c, pci);
+          if (pqn) par = pqn;
         }
         if (par) {
           /* the leaf name too, when it differs from the qualified one */

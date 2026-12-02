@@ -14821,6 +14821,8 @@ int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *
   if (nt_is_const_ref_kind(rk)) {
     const char *bn = const_node_builtin_name((Compiler *)c, recv);
     if (bn) return sp_streq(bn, name);
+    int rci = const_node_class_index((Compiler *)c, recv);
+    if (rci >= 0 && comp_class_in_namespace(c, rci)) return 0;
   }
   if (rk == NK_ConstantReadNode ||
       (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) {

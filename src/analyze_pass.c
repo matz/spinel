@@ -25503,14 +25503,14 @@ int isa_guard_class(Compiler *c, int id, int *ret) {
   if (nt_is_const_ref_kind(ak)) {
     const char *kn = key_name(c, pav[0]);
     kcid = kn ? const_node_class_index(c, pav[0]) : -1;
-    if (kcid >= 0 && is_builtin_reopen(kn)) return -1;
   }
   else if (ak == NK_SelfNode) {
     Scope *sc = comp_scope_of(c, id);
     kcid = sc && sc->is_cmethod ? sc->class_id : -1;
-    if (kcid >= 0 && kcid < c->nclasses && is_builtin_reopen(c->classes[kcid].name)) return -1;
   }
-  if (kcid < 0 || kcid >= c->nclasses || comp_class_is_module(c, &c->classes[kcid])) return -1;
+  if (kcid < 0 || kcid >= c->nclasses || comp_class_is_module(c, &c->classes[kcid]) ||
+      (!comp_class_in_namespace(c, kcid) &&
+       (is_builtin_exception_name(c->classes[kcid].name) || is_builtin_reopen(c->classes[kcid].name)))) return -1;
   /* single-statement then-arm returning the SAME variable */
   int stm = nt_ref(nt, id, "statements");
   int sn = 0; const int *sb = stm >= 0 ? nt_arr(nt, stm, "body", &sn) : NULL;

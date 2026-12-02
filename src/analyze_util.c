@@ -418,10 +418,7 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
     if (!*missing && builtin_scope_lacks_member(c, seg)) { *missing = 1; return -1; }
     /* a builtin, the top level, a value: ask the record or the written path */
     int k = elab_class_ref_at(c, seg, NULL);
-    if (k < 0) {
-      long long qcls = nt_int(nt, seg, "qc_cls", 0);
-      if (qcls > 0 && qcls <= c->nclasses) k = (int)qcls - 1;
-    }
+    if (k < 0) k = comp_node_explicit_class(c, seg);
     if (k < 0) {
       char path[512] = "";
       const_path_written(nt, seg, path, sizeof path);
@@ -983,12 +980,8 @@ static int const_node_class_index_tree(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *key = const_key_at(c, id);
   int k = -1;
-  if (id >= 0 && id < nt->count) {
-    long long qcls = nt_int(nt, id, "qc_cls", 0);
-    if (qcls > 0 && qcls <= c->nclasses) k = (int)qcls - 1;
-  }
   int skip_written_path = 0;
-  if (k < 0 && nt_kind(nt, id) == NK_ConstantPathNode) {
+  if (nt_kind(nt, id) == NK_ConstantPathNode) {
     int par = nt_ref(nt, id, "parent");
     if (par >= 0 && !nt_is_const_ref_kind(nt_kind(nt, par))) {
       if (key && comp_class_c_name_exists(c, key)) {
@@ -1721,6 +1714,11 @@ const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, 
   if (!sty) return NULL;
   int is_read = sk == NK_ConstantReadNode, is_path = sk == NK_ConstantPathNode;
   if (!is_read && !is_path) return NULL;
+  /* a non-reopen program class (e.g. `Store::Exception` shadowing builtin
+     `Exception`) is not a builtin exception superclass */
+  int sci = const_node_class_index((Compiler *)c, sc);
+  if (sci >= 0 && (comp_class_in_namespace(c, sci) || !is_builtin_reopen(c->classes[sci].name)))
+    return NULL;
   const char *leaf = key_name(c, sc);
   if (!leaf) return NULL;
   if (is_path) {

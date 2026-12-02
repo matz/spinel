@@ -18316,6 +18316,8 @@ int elab_class_super_owner(Compiler *c, int cls, int own, const char *name, int 
 /* See analyze.h. */
 const char *key_name(const Compiler *c, int n) {
   const NodeTable *nt = c->nt;
+  int ec = comp_node_explicit_class(c, n);
+  if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
   /* a class or module header the qualify pass named: the class the header
      opened, as the load record holds it (the name the class was given) */
   if (c->lrec && n >= 0 && nt_str(nt, n, "qc_name")) {

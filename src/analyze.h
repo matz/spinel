@@ -392,12 +392,15 @@ static inline int const_key_differs(Compiler *c, int node) {
    qc_orig_name)? Such a read is that member's: no run-time question of
    which class the path's receiver holds (analyze_infer.c, codegen_expr.c). */
 static inline int const_leaf_bound(Compiler *c, int node) {
-  return nt_str(c->nt, node, "qc_orig_name") != 0 || const_key_differs(c, node);
+  return nt_str(c->nt, node, "qc_orig_name") != 0 || comp_node_explicit_class(c, node) >= 0 || const_key_differs(c, node);
 }
 /* the name a constant node's slot goes by: its entity's key, else the name it carries */
 static inline const char *const_key_at(Compiler *c, int node) {
   const char *k = elab_const_node_key(c, node);
-  return k ? k : nt_key_name(c->nt, node);
+  if (k) return k;
+  int ec = comp_node_explicit_class(c, node);
+  if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
+  return nt_key_name(c->nt, node);
 }
 /* The value constant slot the node names (its entity's key, const_key_at),
    or NULL for none registered: the analysis readers ask by node (#10787

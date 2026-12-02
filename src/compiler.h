@@ -2630,6 +2630,25 @@ int comp_class_ref_enclosing(const Compiler *c, int ref);
 int comp_class_ref_is_module(Compiler *c, int ref);
 int comp_class_ref_is_a(Compiler *c, int sub, int anc);
 void comp_node_set_class(Compiler *c, int id, int ref);
+static inline int comp_node_explicit_class(const Compiler *c, int id) {
+  if (id < 0) return -1;
+  if (id < c->node_cap && c->node_class_epoch[id] == UINT32_MAX) {
+    int r = c->node_class[id];
+    return (r >= 0 && r < c->nclasses) ? r : -1;
+  }
+  const NodeTable *nt = c->nt;
+  if (nt && id < nt->count) {
+    int src = nt_clone_source(nt, id);
+    for (int d = 0; src >= 0 && d < 8; d++) {
+      if (src < c->node_cap && c->node_class_epoch[src] == UINT32_MAX) {
+        int r = c->node_class[src];
+        return (r >= 0 && r < c->nclasses) ? r : -1;
+      }
+      src = nt_clone_source(nt, src);
+    }
+  }
+  return -1;
+}
 void comp_node_class_invalidate(Compiler *c);
 void comp_build_node_class_map(Compiler *c);
 int const_node_class_ref(Compiler *c, int id);

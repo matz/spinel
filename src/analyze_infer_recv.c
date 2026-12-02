@@ -1094,19 +1094,19 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
                  ty_array_elem(rt) != TY_POLY &&
                  !fold_seed_typed(it, ty_array_elem(rt)))
           it = TY_POLY;
-        /* A hash/array/object seed whose block body reassigns the
-           accumulator to a boxed poly value (e.g. a method that returns
-           poly because it is also used in a poly context elsewhere) widens
+        /* A seed of any other kind (a hash, an array, an object, a String,
+           a Symbol, ...) whose block body reassigns the accumulator to a
+           boxed poly value (e.g. a method that returns poly because it is
+           also used in a poly context elsewhere) widens
            the fold to poly: the concrete seed slot cannot hold the boxed
            block result each iteration (#3240). A body that simply returns
            the accumulator param (`h[x]=...; h`) is the seed's own type --
            it only infers poly because the block param is poly -- so it must
            not trip the widening. */
-        if (rbn > 0 && it != TY_POLY &&
-            (ty_is_hash(it) || ty_is_array(it) || ty_is_object(it))) {
+        if (rbn > 0 && it != TY_POLY) {
           int rblk2 = nt_ref(nt, id, "block");
           const char *accp = rblk2 >= 0 ? block_param_name(c, rblk2, 0) : NULL;
-          if (!reduce_tail_from_acc(c, rbb[rbn - 1], accp) &&
+          if (!reduce_tail_from_acc(c, rbb[rbn - 1], accp, it) &&
               infer_type(c, rbb[rbn - 1]) == TY_POLY)
             it = TY_POLY;
         }

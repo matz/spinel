@@ -2549,8 +2549,10 @@ int hash_enum_redispatch(Compiler *c, int id) {
    `accp`: a bare read of it (`...; acc`) or a call whose receiver is it
    (`acc << x`, `acc.merge(...)`). Such a tail carries the accumulator's own
    (seed) type even when the param currently infers poly, so it must not trip
-   the poly-widening of the fold's result type (#3240). */
-int reduce_tail_from_acc(Compiler *c, int tail, const char *accp) {
+   the poly-widening of the fold's result type (#3240). A call of a method
+   of the seed's own class (`acc.step(x)`) answers what that method answers
+   instead: one known to answer another type is not the accumulator. */
+int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed) {
   const NodeTable *nt = c->nt;
   if (tail < 0 || !accp) return 0;
   NodeKind ty_k = nt_kind(nt, tail);
@@ -2563,8 +2565,13 @@ int reduce_tail_from_acc(Compiler *c, int tail, const char *accp) {
     const char *cn = nt_str(nt, tail, "name");
     if (cn && (sp_streq(cn, "[]") || sp_streq(cn, "dig") || sp_streq(cn, "fetch"))) return 0;
     int rcv = nt_ref(nt, tail, "receiver");
-    if (rcv >= 0 && nt_kind(nt, rcv) == NK_LocalVariableReadNode)
-      return nt_str(nt, rcv, "name") && sp_streq(nt_str(nt, rcv, "name"), accp);
+    if (rcv < 0 || nt_kind(nt, rcv) != NK_LocalVariableReadNode ||
+        !nt_str(nt, rcv, "name") || !sp_streq(nt_str(nt, rcv, "name"), accp)) return 0;
+    if (cn && ty_is_object(seed)) {
+      int mi = comp_name_responder(c, ty_object_class(seed), cn, 0);
+      if (mi >= 0 && c->scopes[mi].ret != TY_UNKNOWN && c->scopes[mi].ret != seed) return 0;
+    }
+    return 1;
   }
   return 0;
 }

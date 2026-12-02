@@ -4051,14 +4051,14 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      boxed, as the inference types the fold (fold_block_may_answer_nil) */
   if (init >= 0 && acc_ty != TY_POLY && fold_seed_slot_has_no_nil(acc_ty) && fold_block_may_answer_nil(c, block))
     acc_ty = TY_POLY;
-  /* A hash/array/object seed whose block body evaluates to a boxed poly value
+  /* A seed of any kind (a hash, an array, an object, a String, a Symbol, ...)
+     whose block body evaluates to a boxed poly value
      (e.g. a method returning poly because it is also folded in a poly context)
      cannot take that value back into the concrete accumulator slot -- keep the
      accumulator boxed (mirrors the inference widening, #3240). A body that just
      returns the accumulator param (`h[x]=...; h`) keeps the seed's type. */
   if (acc_ty != TY_POLY && init >= 0 &&
-      (ty_is_hash(acc_ty) || ty_is_array(acc_ty) || ty_is_object(acc_ty)) &&
-      !reduce_tail_from_acc(c, bb[bn - 1], p0_orig) &&
+      !reduce_tail_from_acc(c, bb[bn - 1], p0_orig, acc_ty) &&
       repr_of(c, bb[bn - 1]).kind == RK_BOXED)
     acc_ty = TY_POLY;
   /* A typed-array seed whose block value is BOXED -- `a + r` over poly elements

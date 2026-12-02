@@ -7945,7 +7945,9 @@ int class_is_builtin_module_reopen(Compiler *c, int cid) {
 int class_is_builtin_class_reopen(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return 0;
   int def = c->classes[cid].def_node;
-  if (def < 0 || nt_kind(c->nt, def) != NK_ClassNode) return 0;
+  if (def >= 0 && nt_kind(c->nt, def) != NK_ClassNode) return 0;
+  if (def < 0 && (comp_class_in_namespace(c, cid) || c->classes[cid].is_singleton_of ||
+                  comp_class_is_module(c, &c->classes[cid]))) return 0;
   const char *qn = class_ruby_name(c, cid);
   return qn && is_builtin_class_name(qn);
 }

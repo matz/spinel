@@ -581,7 +581,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* TrueClass/FalseClass/NilClass === <literal/typed value>: decide
          statically from the arg's node kind or scalar type. */
       NodeKind ak = nt_kind(nt, argv[0]);
-      if (is_immediate_class_name(cn)) {
+      if (is_immediate_class_name(cn) && (rci < 0 || class_is_builtin_class_reopen(c, rci))) {
         int yn = -1;
         /* an object slot holds nil as NULL: asked at run time below */
         if (sp_streq(cn, "NilClass"))

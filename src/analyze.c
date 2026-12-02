@@ -1422,12 +1422,16 @@ static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
   Compiler *c = ud;
   int ci2 = comp_class_at_ruby_path(c, cls);
   if (ci2 < 0 && cls && !strstr(cls, "::")) {
+    for (int k = 0; k < c->nclasses && ci2 < 0; k++)
+      if (c->classes[k].name && sp_streq(c->classes[k].name, cls)) ci2 = k;
+  }
+  if (ci2 < 0 && cls && !strstr(cls, "::")) {
     int hit = -1, nhits = 0;
     for (int k = 0; k < c->nclasses; k++) {
       const char *rn = class_ruby_name(c, k);
       const char *lf = rn ? strrchr(rn, ':') : NULL;
       lf = lf ? lf + 1 : rn;
-      if ((lf && sp_streq(lf, cls)) || (c->classes[k].name && sp_streq(c->classes[k].name, cls))) {
+      if (lf && sp_streq(lf, cls)) {
         hit = k;
         nhits++;
       }
@@ -7022,7 +7026,8 @@ static void qc_enclosing_path(const NodeTable *nt, const int *par, int id, char 
 }
 
 /* Owner scope path of class/module header `rh` (e.g. `class A::Point` at top
-   level -> "A"; `class Point` inside `module A` -> "A"; `class ::Point` -> ""). */
+   level -> "A"; `class A::Point` inside `module A; module B` -> "A";
+   `class Point` inside `module A` -> "A"; `class ::Point` -> ""). */
 static void qc_header_owner_path(const NodeTable *nt, const int *par, int rh, char *out, size_t outsz) {
   int rcp = nt_ref(nt, rh, "constant_path");
   if (rcp < 0 || nt_kind(nt, rcp) != NK_ConstantPathNode) {
@@ -7035,8 +7040,36 @@ static void qc_header_owner_path(const NodeTable *nt, const int *par, int rh, ch
   size_t pos = 0;
   out[0] = 0;
   if (!abs_anchor) {
-    qc_enclosing_path(nt, par, rh, out, outsz);
-    pos = strlen(out);
+    char encl[256];
+    qc_enclosing_path(nt, par, rh, encl, sizeof encl);
+    /* If the first segment `chain[0]` of a relative compact header matches an
+       enclosing lexical module/class (e.g. `class A::Point` inside `module A;
+       module B`), resolve `chain[0]` to that enclosing prefix rather than
+       appending `A` underneath `A::B`. */
+    int matched_outer = 0;
+    if (nc >= 2 && encl[0]) {
+      size_t c0len = strlen(chain[0]);
+      for (const char *p = encl + strlen(encl); p > encl; ) {
+        const char *seg_end = p;
+        const char *sep = p;
+        while (sep > encl && !(sep >= encl + 2 && sep[-1] == ':' && sep[-2] == ':')) sep--;
+        if ((size_t)(seg_end - sep) == c0len && memcmp(sep, chain[0], c0len) == 0) {
+          size_t plen = (size_t)(sep - encl);
+          if (plen >= 2) plen -= 2;   /* drop trailing "::" before chain[0] */
+          if (plen >= outsz) plen = outsz - 1;
+          memcpy(out, encl, plen);
+          out[plen] = 0;
+          pos = plen;
+          matched_outer = 1;
+          break;
+        }
+        p = sep >= encl + 2 ? sep - 2 : encl;
+      }
+    }
+    if (!matched_outer && encl[0]) {
+      snprintf(out, outsz, "%s", encl);
+      pos = strlen(out);
+    }
   }
   for (int i = 0; i < nc - 1; i++) {
     int w = snprintf(out + pos, outsz - pos, "%s%s", pos ? "::" : "", chain[i]);
@@ -7057,7 +7090,9 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
       int cp = nt_ref(nt, id, "constant_path");
       if (cp < 0 || nt_kind(nt, cp) != NK_ConstantPathNode) continue;
       int p = nt_ref(nt, cp, "parent");
-      const char *hn = p >= 0 && nt_kind(nt, p) == NK_ConstantReadNode ? nt_str(nt, p, "name") : NULL;
+      const char *hn = p >= 0 && (nt_kind(nt, p) == NK_ConstantReadNode ||
+                                  (nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0))
+                       ? nt_str(nt, p, "name") : NULL;
       if (!hn || !(is_builtin_class_name(hn) || is_builtin_module_name(hn))) continue;
       if (!nt_key_name(nt, cp)) continue;
       SP_VEC_ENSURE(hdrs, ch, nh + 1, 8);
@@ -7087,15 +7122,17 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
   for (int i = 0; i < nh; i++) {
     int id = hdrs[i], cp = nt_ref(nt, id, "constant_path");
     const char *leaf = nt_key_name(nt, cp);
-    const char *head = nt_str(nt, nt_ref(nt, cp, "parent"), "name");
+    int p = nt_ref(nt, cp, "parent");
+    int root_anc = nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0;
+    const char *head = nt_str(nt, p, "name");
     char bpath[256];
     qc_enclosing_path(nt, par, id, bpath, sizeof bpath);
-    /* If `head` resolves to a nested program constant defined earlier in an
-       enclosing lexical scope (e.g. `module App; module String; end; class String::Helper`),
-       the header is not under the builtin. */
+    /* If `head` is not root-anchored and resolves to a nested program constant
+       defined earlier in an enclosing lexical scope (e.g. `module App; module
+       String; end; class String::Helper`), the header is not under the builtin. */
     int shadowed = 0;
     int cur = id;
-    for (int b = par[id]; b >= 0 && !shadowed; b = par[b]) {
+    for (int b = root_anc ? -1 : par[id]; b >= 0 && !shadowed; b = par[b]) {
       if (!class_def_opens_cref(nt, b)) continue;
       char sc[256];
       qc_enclosing_path(nt, par, cur, sc, sizeof sc);
@@ -7165,23 +7202,57 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
    `class Point` body reopening it. */
 static void qc_refuse_struct_holder_headers(Compiler *c) {
   const NodeTable *nt = c->nt;
-  ANameIndex holders = { 0 }, reopens = { 0 };
+  const int *par = comp_parent_map(c);
+  ANameHash hleaves = { 0 };
+  ANameIndex holders = { 0 }, reopens = { 0 }, builders = { 0 };
+  char **owned = NULL; int nowned = 0, cowned = 0;
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
-    if (wn && class_def_is_record_call(nt, nt_ref(nt, w, "value"))) ani_add(&holders, wn, w);
+    if (!wn) continue;
+    int val = nt_ref(nt, w, "value");
+    if (class_def_is_record_call(nt, val)) {
+      if (!anh_has(&hleaves, wn)) anh_add(&hleaves, wn);
+      char owner[256], key[320];
+      qc_enclosing_path(nt, par, w, owner, sizeof owner);
+      snprintf(key, sizeof key, "%s\x1f%s", owner, wn);
+      char *kd = sp_xstrdup(key);
+      SP_VEC_ENSURE(owned, cowned, nowned + 1, 16);
+      owned[nowned++] = kd;
+      ani_add(&holders, kd, w);
+    }
   }
-  if (!holders.n) return;
+  if (!holders.n) { anh_free(&hleaves); return; }
   ani_sort(&holders);
+  /* Collect non-record constant writes (e.g. `Point = Class.new`) that share a
+     holder leaf, indexed by owner+leaf, so an earlier local binding stops lookup. */
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !anh_has(&hleaves, wn) || class_def_is_record_call(nt, nt_ref(nt, w, "value"))) continue;
+    char owner[256], key[320];
+    qc_enclosing_path(nt, par, w, owner, sizeof owner);
+    snprintf(key, sizeof key, "%s\x1f%s", owner, wn);
+    char *kd = sp_xstrdup(key);
+    SP_VEC_ENSURE(owned, cowned, nowned + 1, 16);
+    owned[nowned++] = kd;
+    ani_add(&builders, kd, w);
+  }
+  ani_sort(&builders);
   const NodeKind HK[2] = { NK_ClassNode, NK_ModuleNode };
   for (int ri = 0; ri < 2; ri++)
     NT_FOREACH_KIND(nt, HK[ri], rh) {
       int rcp = nt_ref(nt, rh, "constant_path");
       NodeKind rk = rcp >= 0 ? nt_kind(nt, rcp) : NK_NONE;
       const char *rn = (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) ? nt_str(nt, rcp, "name") : NULL;
-      if (rn) ani_add(&reopens, rn, rh);
+      if (!rn || !anh_has(&hleaves, rn)) continue;
+      char owner[256], key[320];
+      qc_header_owner_path(nt, par, rh, owner, sizeof owner);
+      snprintf(key, sizeof key, "%s\x1f%s", owner, rn);
+      char *kd = sp_xstrdup(key);
+      SP_VEC_ENSURE(owned, cowned, nowned + 1, 16);
+      owned[nowned++] = kd;
+      ani_add(&reopens, kd, rh);
     }
   ani_sort(&reopens);
-  const int *par = comp_parent_map(c);
   for (int hi = 0; hi < 2; hi++)
     NT_FOREACH_KIND(nt, HK[hi], id) {
       int cp = nt_ref(nt, id, "constant_path");
@@ -7192,10 +7263,7 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
       while (nt_kind(nt, hd) == NK_ConstantPathNode && nt_ref(nt, hd, "parent") >= 0) hd = nt_ref(nt, hd, "parent");
       int root_anc = nt_kind(nt, hd) == NK_ConstantPathNode && nt_ref(nt, hd, "parent") < 0;
       const char *hn = (nt_kind(nt, hd) == NK_ConstantReadNode || root_anc) ? nt_str(nt, hd, "name") : NULL;
-      if (!hn) continue;
-      int fi = ani_first(&holders, hn);
-      if (fi >= holders.n || !sp_streq(holders.e[fi].name, hn)) continue;
-      int rfi = ani_first(&reopens, hn);
+      if (!hn || !anh_has(&hleaves, hn)) continue;
       /* Collect the actual lexical scopes visible from `id` (innermost first,
          then top level ""). A compact header `module A::B` opens only `A::B`,
          not `A`, while `module ::B` inside `module A` keeps `A` in nesting. */
@@ -7213,41 +7281,38 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
       nsc++;
       char hpath[256];
       qc_enclosing_path(nt, par, id, hpath, sizeof hpath);
-      /* Lexical lookup of `hn`: innermost visible scope defining `hn` wins. */
+      /* Lexical lookup of `hn`: innermost visible scope with an earlier binding wins. */
       int resolved_w = -1;
       char wpath[256] = "";
       for (int si = 0; si < nsc; si++) {
-        int found_w = -1, found_r = 0;
-        for (int q = fi; q < holders.n && sp_streq(holders.e[q].name, hn); q++) {
-          char cand[256];
-          qc_enclosing_path(nt, par, holders.e[q].v, cand, sizeof cand);
-          if (sp_streq(cand, scopes[si])) { found_w = holders.e[q].v; break; }
+        char skey[320];
+        snprintf(skey, sizeof skey, "%s\x1f%s", scopes[si], hn);
+        int found_w = -1, found_shadow = 0;
+        for (int q = ani_first(&holders, skey); q < holders.n && sp_streq(holders.e[q].name, skey); q++) {
+          if (qc_header_runs_first(c, par, holders.e[q].v, id)) { found_w = holders.e[q].v; break; }
         }
         if (found_w >= 0) {
           resolved_w = found_w;
           snprintf(wpath, sizeof wpath, "%s", scopes[si]);
           break;
         }
-        for (int q = rfi; q < reopens.n && sp_streq(reopens.e[q].name, hn); q++) {
-          int rh = reopens.e[q].v;
-          if (!qc_header_runs_first(c, par, rh, id)) continue;
-          char cand[256];
-          qc_header_owner_path(nt, par, rh, cand, sizeof cand);
-          if (sp_streq(cand, scopes[si])) { found_r = 1; break; }
+        for (int q = ani_first(&builders, skey); q < builders.n && sp_streq(builders.e[q].name, skey); q++) {
+          if (qc_header_runs_first(c, par, builders.e[q].v, id)) { found_shadow = 1; break; }
         }
-        if (found_r) break;   /* shadowed by an earlier regular class/module in this lexical scope */
+        if (found_shadow) break;
+        for (int q = ani_first(&reopens, skey); q < reopens.n && sp_streq(reopens.e[q].name, skey); q++) {
+          if (qc_header_runs_first(c, par, reopens.e[q].v, id)) { found_shadow = 1; break; }
+        }
+        if (found_shadow) break;
       }
       if (resolved_w < 0) continue;
       int away = !sp_streq(hpath, wpath);
       int reopened = 0, reopened_before = 0;
-      for (int q = rfi; q < reopens.n && sp_streq(reopens.e[q].name, hn); q++) {
-        int rh = reopens.e[q].v;
-        char rpath[256];
-        qc_header_owner_path(nt, par, rh, rpath, sizeof rpath);
-        if (sp_streq(rpath, wpath)) {
-          reopened = 1;
-          if (qc_header_runs_first(c, par, rh, id)) reopened_before = 1;
-        }
+      char wkey[320];
+      snprintf(wkey, sizeof wkey, "%s\x1f%s", wpath, hn);
+      for (int q = ani_first(&reopens, wkey); q < reopens.n && sp_streq(reopens.e[q].name, wkey); q++) {
+        reopened = 1;
+        if (qc_header_runs_first(c, par, reopens.e[q].v, id)) reopened_before = 1;
       }
       if (!away && (!reopened || reopened_before)) continue;
       char msg[512];
@@ -7257,7 +7322,11 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
       unsupported_feature(c, id, msg);
     }
   ani_free(&reopens);
+  ani_free(&builders);
   ani_free(&holders);
+  anh_free(&hleaves);
+  for (int i = 0; i < nowned; i++) free(owned[i]);
+  free(owned);
 }
 
 static void prepare_class_headers(Compiler *c) {

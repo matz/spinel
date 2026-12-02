@@ -3843,8 +3843,9 @@ static int lr_body_def_public(Compiler *c, const int *par, int n, int d, int sg)
    (lr_body_def_version): the ones the call plan cannot answer as versions
    next to a body's version. Anywhere in the program, a body or the top
    level, any class, either side: initialize and its kin
-   (lr_kin_name), a def, an alias or an undef that lands on main
-   (lr_frame_main: Object's private method, whatever word takes it), the
+   (lr_kin_name), a `def self.m`, an alias or an undef that lands on main
+   (lr_frame_main: main's singleton's method, or Object's private method,
+   whatever word takes it; a `def m` there is a version of main's history), the
    names a visibility word takes (on self) that is no body's version (one
    at the top level, one with a name only the run spells, module_function,
    which copies; a body's `private`, `public` or `protected` with literal
@@ -3911,9 +3912,10 @@ static void lr_bform_check(const struct LrBodyForm *old, int nold, const LoadRec
    lr_body_frame climbs to it: no class or module body, `class << x` body
    or frame-opening block (a class_eval's, a builder's) around it, only
    method, lambda and block bodies, which keep the scope they are written
-   in? Such an entry is Object's private method main answers (a def, an
-   alias, an undef), on a path the call plan answers no body's version
-   over (the main-object readers). A `module Kernel` def hoisted to the
+   in? Such an entry is Object's private method main answers (an alias, an
+   undef) or main's singleton's (`def self.m`), on a path the call plan
+   answers no body's version over (the main-object readers); a `def m` is a
+   version of main's history, which the plan answers as Object's. A `module Kernel` def hoisted to the
    top level (desugar_kernel_reopen, kernel_def) is Kernel's entry, with
    Kernel's visibility (lr_kernel_copy), which its caller leaves out. */
 static int lr_frame_main(const NodeTable *nt, const int *par, int n, int node) {
@@ -4505,8 +4507,11 @@ static int lr_bform_bars(Compiler *c, const int *par, int n, int id, LrBodyNames
   if (lr_body_call(c, id) >= 0 && lr_body_around(nt, par, n, id) >= 0 && !lr_body_call_barred(c, par, n, id, x)) return 0;
   if (k != NK_DefNode) return 1;
   int dr = nt_ref(nt, id, "receiver");
+  /* (a `def m` that lands on main is a version of main's history as a class's def is of its class's: the plan
+     answers main's versions, a body's among them, as Object's; a `def self.m` there is main's singleton's, which
+     still bars) */
   return lr_kin_name(nt_str(nt, id, "name"), dr >= 0) ||
-         ((dr < 0 || nt_kind(nt, dr) == NK_SelfNode) && !nt_int(nt, id, "kernel_def", 0) && lr_frame_main(nt, par, n, id)) ||
+         (dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && !nt_int(nt, id, "kernel_def", 0) && lr_frame_main(nt, par, n, id)) ||
          (lr_body_around(nt, par, n, id) >= 0 && !lr_body_def_public(c, par, n, id, dr >= 0) && lr_body_def_barred(c, par, n, id, x));
 }
 static void lr_body_forms(Compiler *c, const int *par, int n) {

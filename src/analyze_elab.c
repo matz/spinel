@@ -14940,7 +14940,7 @@ static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner, in
   }
   if (ci < 0 && !(rel_path && resolved_owner >= 0 && resolved_owner < c->nclasses))
     ci = comp_class_at_ruby_path(c, cname);
-  if (ci < 0 && resolved_owner >= 0 && resolved_owner < c->nclasses) {
+  if (ci < 0 && resolved_owner >= 0 && resolved_owner < c->nclasses && comp_class_c_name_exists(c, cname)) {
     for (int k = 0; k < c->nclasses; k++)
       if (c->classes[k].enclosing_class == resolved_owner && c->classes[k].name && sp_streq(c->classes[k].name, cname)) {
         ci = k; break;
@@ -15048,6 +15048,7 @@ void elab_prov_apply(Compiler *c) {
     free(c->classes[ci].ruby_name_cache);
     c->classes[ci].ruby_name_cache = sp_xstrdup(rb);
     c->classes[ci].ruby_name_derived = 0;
+    comp_class_path_moved();
   }
   comp_class_relink(c);
   anh_free(&done);
@@ -15117,11 +15118,11 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
     }
     else comp_class_new(c, cname, node);
     ci = c->nclasses - 1;
-    c->classes[ci].enclosing_class = encl; comp_class_path_moved();
+    c->classes[ci].enclosing_class = encl; comp_class_path_moved_at(ci);
     /* a qualified name comes with the Ruby path the walk resolved the
        header to (`AP = P; class AP::Foo` is P::Foo: walk_class_c_name) */
     const char *qrn = rname;
-    if (qrn) c->classes[ci].ruby_name_cache = sp_xstrdup(qrn);
+    if (qrn) { c->classes[ci].ruby_name_cache = sp_xstrdup(qrn); comp_class_path_moved_at(ci); }
     /* `class A::B`: A encloses B wherever it is written. The leaf is the
        header's as written: a `__` in it is the program's own, not the
        nesting mark the walk strips */
@@ -15133,7 +15134,7 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
     /* `class ::B` (`::B = Class.new do ... end`) names B at the top level
        wherever it is written: no module encloses it, and its name is B */
     else if (par < 0 && path) {
-      c->classes[ci].enclosing_class = -1; comp_class_path_moved();
+      c->classes[ci].enclosing_class = -1; comp_class_path_moved_at(ci);
     }
     /* (a class inside another is not the builtin of its leaf's name) */
     if (c->classes[ci].enclosing_class >= 0) comp_class_nested(c, ci, c->classes[ci].enclosing_class);
@@ -15683,7 +15684,7 @@ static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss
   }
   int ci = comp_class_at_ruby_path(c, nm);
   const LrClass *kc = ci >= 0 ? lr_class(r, ci) : NULL;
-  if (ci < 0) {
+  if (ci < 0 && comp_class_c_name_exists(c, nm)) {
     for (int j = 0; j < c->nclasses; j++) {
       if (!c->classes[j].name || !sp_streq(c->classes[j].name, nm)) continue;
       const LrClass *jc = lr_class(r, j);

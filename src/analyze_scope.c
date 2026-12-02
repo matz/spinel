@@ -1722,6 +1722,7 @@ void header_parent_encloses(Compiler *c, int par, int child, const char *leaf, i
   char rn[320];
   snprintf(rn, sizeof rn, "%s::%s", path, leaf);
   c->classes[child].ruby_name_cache = sp_xstrdup(rn);
+  comp_class_path_moved();
 }
 
 
@@ -6640,7 +6641,7 @@ void register_ffi_decls(Compiler *c) {
       ClassInfo *nc = &c->classes[cid];
       nc->is_native_class = 1;
       if (!nc->native_decl) nc->native_decl = s + 1;
-      if (leaf != clsname && !nc->ruby_name_cache) nc->ruby_name_cache = sp_xstrdup(clsname);
+      if (leaf != clsname && !nc->ruby_name_cache) { nc->ruby_name_cache = sp_xstrdup(clsname); comp_class_path_moved(); }
       free(nc->c_struct); nc->c_struct = sp_xstrdup(cstruct);
       if (freesym) { free(nc->native_free); nc->native_free = sp_xstrdup(freesym); }
     }

@@ -20048,17 +20048,31 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       }
     }
     if (want_rx) {
-      int trx = ++g_tmp;
+      /* the receiver read once: a Regexp takes the Regexp's call, and
+         another value raises NoMethodError (no class of the program
+         defines the name, or the arm above takes the call) */
+      int tbx = ++g_tmp, trx = ++g_tmp;
       Buf rbx; memset(&rbx, 0, sizeof rbx); emit_expr(c, recv, &rbx);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_poly_as_pattern(%s);\n",
-                 trx, rbx.p ? rbx.p : "sp_box_nil()");
+      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tbx, rbx.p ? rbx.p : "sp_box_nil()", tbx);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "mrb_regexp_pattern *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (mrb_regexp_pattern *)_t%d.v.p : NULL;\n",
+                 trx, tbx, tbx, tbx);
       free(rbx.p);
+      Buf rx; memset(&rx, 0, sizeof rx);
       view_bind_temp(recv, trx);
       int v = view_push(c, recv, TY_REGEX);
-      emit_call(c, id, b);
+      /* (a boxed call, where a module of the program defines the name too:
+         the Regexp's value boxed) */
+      if (repr_of(c, id).kind != RK_BOXED || !emit_builtin_op_arm_boxed(c, id, recv, TY_REGEX, name, &rx))
+        emit_call(c, id, &rx);
       view_pop(c, v);
       view_unbind(g_n_argov - 1);
+      /* (the raise's arm repeats the call's text for its C type; the raise
+         does not return) */
+      const char *rxt = rx.p ? rx.p : "sp_box_nil()";
+      buf_printf(b, "(_t%d ? %s : (sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), %s))", trx, rxt, name, tbx, rxt);
+      free(rx.p);
       return 1;
     }
   }

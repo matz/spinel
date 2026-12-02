@@ -859,6 +859,36 @@ static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, c
   anh_add(index, (*tab)[*n].key); (*n)++;
 }
 
+/* An ivar the seed declares with untyped elements (`Array[untyped]`, or
+   `Hash[untyped, untyped]` and `untyped`, which seed the box) may come to
+   hold any element, and nothing follows a store through the pinned slot
+   back to the literal it holds: a literal written into it, its own and its
+   subclasses' writes, is built with boxed elements, as a literal is built
+   whose local is given an element of another kind. Typed by its elements,
+   `@list = [1.5]` was refused as an Array[Float] in an Array[untyped] slot,
+   and `@c = {"a" => 1}` boxed whole raised on a store of a Symbol key. */
+static void seed_ivar_literals_untyped(Compiler *c, int cur_ci, const char *ivn, TyKind t) {
+  if (t != TY_POLY_ARRAY && t != TY_POLY && t != TY_POLY_POLY_HASH) return;
+  if (!c->arr_want || !c->hash_want) return;
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < 2; k++) {
+    NT_FOREACH_KIND(nt, k ? NK_InstanceVariableOrWriteNode : NK_InstanceVariableWriteNode, wid) {
+      const char *wn = nt_str(nt, wid, "name");
+      if (!wn || !sp_streq(wn, ivn)) continue;
+      Scope *wsc = comp_scope_of(c, wid);
+      if (!wsc || wsc->is_cmethod || wsc->class_id < 0 ||
+          (wsc->class_id != cur_ci && !is_descendant(c, wsc->class_id, cur_ci))) continue;
+      int wv = nt_paren_single(nt, nt_ref(nt, wid, "value"));
+      if (wv < 0 || wv >= c->node_cap) continue;
+      NodeKind vk = nt_kind(nt, wv);
+      if (vk == NK_ArrayNode && t != TY_POLY_POLY_HASH && c->arr_want[wv] == TY_UNKNOWN)
+        comp_set_arr_want(c, wv, TY_POLY_ARRAY);
+      else if (vk == NK_HashNode && t != TY_POLY_ARRAY && c->hash_want[wv] == TY_UNKNOWN)
+        comp_set_hash_want(c, wv, TY_POLY_POLY_HASH);
+    }
+  }
+}
+
 /* Pin instance variable `a1` of class `cur_ci` to seed type `a2`, as an
    `ivar` seed line does (an Array[Foo] or nested table type is a request for
    narrow_object_arrays rather than a pin). */
@@ -903,6 +933,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
     ivar_set_type(ci, idx, t);
     class_pin_ivar(ci, ivn);
     class_record_rbs_ivar(ci, ivn, t);
+    seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }
 }
 

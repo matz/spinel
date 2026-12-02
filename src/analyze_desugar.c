@@ -1249,12 +1249,10 @@ int desugar_blk_param_writes_at(Compiler *c, LowerCtx *lc, int id) {
 /* The statement of method body `bb` a copy prepended to it swaps numbers
    with, so the write-type fold (ascending ids) meets the copy's write ahead
    of the reads it feeds: the first that is not a def, a class or a module.
-   None of those reads a local of the body, and the passes that take a def's
-   subtree as the id range [def, fwd_subtree_max] need the def numbered
-   ahead of its children; swapped with a write numbered after the whole
-   body it was not, and a `...` forwarder that opened the body forwarded
-   nothing (its range was empty). -1 when no statement qualifies or the
-   first is numbered above the write. */
+   None of those reads a local of the body, and keeping a def/class/module
+   numbered ahead of its children avoids surprising passes that still scan
+   by id. -1 when no statement qualifies or the first is numbered above the
+   write. */
 static int bpw_swap_partner(const NodeTable *nt, const int *bb, int bn, int wr) {
   for (int j = 0; j < bn; j++) {
     NodeKind k = nt_kind(nt, bb[j]);
@@ -16003,15 +16001,14 @@ int desugar_enumerable_via_to_a(Compiler *c) {
    left out with nil where the callee has a default, and carries no block.
    `*` / `**` follow the callee's params, and `&` is added when the callee
    takes a block or a caller passes one. */
-/* highest node id under `id`; ids are pre-order, so [id, max] is the subtree */
-static int fwd_subtree_max(const NodeTable *nt, int id) {
-  if (id < 0 || id >= nt->count) return -1;
-  const SpNode *nd = &nt->nodes[id];
-  int mx = id;
-  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) { int m = fwd_subtree_max(nt, nt_ref_at(nt, id, j)); if (m > mx) mx = m; }
-  for (int j = 0; j < nd->na; j++)
-    for (int k = 0; k < nd->a[j].n; k++) { int m = fwd_subtree_max(nt, nd->a[j].ids[k]); if (m > mx) mx = m; }
-  return mx;
+/* Does the subtree rooted at `id` contain any `super` expression? */
+static int subtree_has_super(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  if (nt_is_super_kind(nt_kind(nt, id))) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (subtree_has_super(nt, ch)) return 1;
+  return 0;
 }
 /* Walked through the references, not swept as an id range: a forwarder this
    pass has rewritten holds its new `*` / `**` parameters at the end of the
@@ -16971,10 +16968,23 @@ static int fwd_call_names(const NodeTable *nt, int id, const char *name, int *sk
   *skip = 1;
   return 1;
 }
-/* The innermost def around call `id`, or -1 */
+/* The innermost def around call `target` in the AST (-2 = found outside any def) */
+static int fwd_find_def_around(const NodeTable *nt, int cur, int target, int enc_def) {
+  if (cur < 0 || cur >= nt->count) return -1;
+  if (cur == target) return enc_def >= 0 ? enc_def : -2;
+  if (nt_kind(nt, cur) == NK_DefNode) enc_def = cur;
+  int ch;
+  for (NtChildIter it = nt_children(nt, cur); nt_child_next(nt, &it, &ch); ) {
+    int r = fwd_find_def_around(nt, ch, target, enc_def);
+    if (r != -1) return r;
+  }
+  return -1;
+}
 static int fwd_def_around(const NodeTable *nt, int id) {
-  for (int d = id - 1; d >= 0; d--)
-    if (nt_kind(nt, d) == NK_DefNode && id <= fwd_subtree_max(nt, d)) return d;
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    int d = fwd_find_def_around(nt, nt_root(nt, r), id, -1);
+    if (d != -1) return d >= 0 ? d : -1;
+  }
   return -1;
 }
 /* Is call `id` (args av, ac) a forward of the def around it, named `name`,
@@ -17766,12 +17776,11 @@ static int dmo_module_def(const NodeTable *nt, const char *mod, const char *x) {
 /* Does def `d` name a constant module `mod` defines in its own body, or use
    `super`? A copy elsewhere would resolve the constant from its new place,
    and reach another method by super. */
-static int dmo_body_unmovable(const NodeTable *nt, int d, const char *mod) {
-  int hi = fwd_subtree_max(nt, d);
-  for (int s = d; s <= hi; s++) {
-    NodeKind k = nt_kind(nt, s);
-    if (nt_is_super_kind(k)) return 1;
-    if (k != NK_ConstantReadNode) continue;
+static int dmo_body_unmovable(const NodeTable *nt, int s, const char *mod) {
+  if (s < 0 || s >= nt->count) return 0;
+  NodeKind k = nt_kind(nt, s);
+  if (nt_is_super_kind(k)) return 1;
+  if (k == NK_ConstantReadNode) {
     const char *cn = nt_str(nt, s, "name");
     for (int id = 0; cn && id < nt->count; id++) {
       if (!class_def_is_module(nt, id)) continue;
@@ -17787,6 +17796,9 @@ static int dmo_body_unmovable(const NodeTable *nt, int d, const char *mod) {
       }
     }
   }
+  int ch;
+  for (NtChildIter it = nt_children(nt, s); nt_child_next(nt, &it, &ch); )
+    if (dmo_body_unmovable(nt, ch, mod)) return 1;
   return 0;
 }
 
@@ -18215,9 +18227,10 @@ static int fwd_other_def_named(const NodeTable *nt, const char *name, int self) 
    `...`? That def has no shape to read until it is rewritten itself. A
    `new(...)` reaches an initialize; `super(...)` names its one parent
    method, whose shape is refused while that still takes `...`. */
-static int fwd_waits_on_forwarder(const NodeTable *nt, int def, int hi) {
-  for (int id = def + 1; id < hi; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+static int fwd_waits_on_forwarder(const NodeTable *nt, int def, const int *sub, int nsub) {
+  for (int i = 0; i < nsub; i++) {
+    int id = sub[i];
+    if (id == def || nt_kind(nt, id) != NK_CallNode) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
     const char *cn = nt_str(nt, id, "name");
     if (ac < 1 || !av || !cn || nt_kind(nt, av[ac - 1]) != NK_ForwardingArgumentsNode) continue;
@@ -18262,8 +18275,9 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
     if (pn < 0 || nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) != NK_ForwardingParameterNode) continue;
     const char *dname = nt_str(nt, def, "name");
     if (!dname) continue;
-    if (wait && fwd_waits_on_forwarder(nt, def, fwd_subtree_max(nt, def) + 1)) continue;
-    int hi = fwd_subtree_max(nt, def) + 1;
+    int nsub = 0;
+    int *sub = nt_subtree_ids(nt, &def, 1, &nsub);
+    if (wait && fwd_waits_on_forwarder(nt, def, sub, nsub)) { free(sub); continue; }
     if (!calls) {
       calls = sp_xmalloc(sizeof *calls * (size_t)n0);
     }
@@ -18276,7 +18290,9 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       if (nt_kind(nt, reqs[i]) != NK_RequiredParameterNode) nlead = -1;
     int leads[nlead + 1 > 0 ? nlead + 1 : 1];
     for (int i = 0; i < nlead; i++) leads[i] = i < nreq ? reqs[i] : opts[i - nreq];
-    for (int id = def + 1; id < hi && id < n0; id++) {
+    for (int si = 0; si < nsub; si++) {
+      int id = sub[si];
+      if (id == def || id >= n0) continue;
       /* a bare `super` forwards everything, as `super(...)` does */
       int is_zsuper = nt_kind(nt, id) == NK_ForwardingSuperNode;
       /* ...but one from a method_missing no other def answers reaches
@@ -18378,6 +18394,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       shape = sh;
       calls[ncalls++] = id;
     }
+    free(sub);
     /* A target taking no argument at all forwards the two channels too:
        its own count check has to see what the call passes, which the
        __fwd_N model binds into slots it hands nowhere, so `w(1)` and
@@ -19553,9 +19570,7 @@ int desugar_conditional_defs(Compiler *c) {
     for (int j = 0; j < jend; j++) {
       if (v[j].def < 0 || v[j].cm != v[i].cm || strcmp(v[j].path, v[i].path) ||
           !sp_streq(nt_str(nt, v[j].def, "name"), base)) continue;
-      int hi = fwd_subtree_max(nt, v[j].def);
-      for (int s = v[j].def; s <= hi; s++)
-        bad |= nt_is_super_kind(nt_kind(nt, s));
+      bad |= subtree_has_super(nt, v[j].def);
       blk |= fwd_subtree_uses_yield_or_block(nt, v[j].def);
       bad |= !sp_streq(v[j].vis, v[i].vis);
       if (cdef_arity(nt, v[j].def) != ar) ar = -1;
@@ -20060,48 +20075,75 @@ static int program_defines_name_off_class(const NodeTable *nt, int n0, const cha
   return 0;
 }
 
-/* `self` in nodes [lo, hi] reads the `__self` parameter, and the
+/* `self` in the subtree rooted at `root` reads the `__self` parameter, and the
    receiverless calls there (Kernel's aside) take it as their receiver; cls
-   and own as bi_keeps_receiverless takes them */
-static void bi_self_to_local(NodeTable *nt, BiRoots *br, int lo, int hi, const char *cls, int own) {
-  /* the block of a call that runs it with another self (`7.instance_exec
-     { inspect }`): a public Object method there stays as it was. The nodes
-     are pre-order, so a block's subtree is one range; a block passed as a
-     value (`instance_exec(&pr)`) may be any proc of the body, so then every
-     such call stays. */
+   and own as bi_keeps_receiverless takes them. */
+static int bi_is_rebind_call(const char *cn) {
   static const char *const rebinds[] = { "instance_eval", "instance_exec", "class_eval", "class_exec",
                                          "module_eval", "module_exec", "define_method", NULL };
-  unsigned char *rebound = own && hi >= lo ? (unsigned char *)sp_xcalloc((size_t)(hi - lo + 1), 1) : NULL;
-  int keep_all = 0;
-  for (int id = lo; rebound && id <= hi; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0 || !nt_str(nt, id, "name")) continue;
-    const char *cn = nt_str(nt, id, "name");
-    int k = 0;
-    while (rebinds[k] && !sp_streq(cn, rebinds[k])) k++;
-    if (!rebinds[k]) continue;
+  if (!cn) return 0;
+  for (int k = 0; rebinds[k]; k++) if (sp_streq(cn, rebinds[k])) return 1;
+  return 0;
+}
+
+static int bi_has_dynamic_rebind(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 && bi_is_rebind_call(nt_str(nt, id, "name"))) {
+    if (nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (bi_has_dynamic_rebind(nt, ch)) return 1;
+  return 0;
+}
+
+static void bi_self_to_local_walk(NodeTable *nt, BiRoots *br, int id, const char *cls, int own, int in_rebound) {
+  if (id < 0 || id >= nt->count) return;
+  NodeKind kind = nt_kind(nt, id);
+  int rb_blk = -1;
+  if (own && kind == NK_CallNode && nt_ref(nt, id, "block") >= 0 && bi_is_rebind_call(nt_str(nt, id, "name"))) {
     int blk = nt_ref(nt, id, "block");
-    if (nt_kind(nt, blk) != NK_BlockNode) { keep_all = 1; break; }
-    int bhi = fwd_subtree_max(nt, blk);
-    for (int j = blk; j <= bhi && j <= hi; j++) if (j >= lo) rebound[j - lo] = 1;
+    if (nt_kind(nt, blk) == NK_BlockNode) rb_blk = blk;
   }
-  for (int id = lo; id <= hi; id++) {
-    NodeKind kind = nt_kind(nt, id);
-    if (kind == NK_SelfNode) {
-      nt_node_set_type(nt, id, "LocalVariableReadNode");
-      nt_node_set_str(nt, id, "name", "__self");
-      nt_node_set_int(nt, id, "depth", 0);
-    }
-    else if (kind == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm || an_builtin_enum_item_call(nt, id) || bi_keeps_receiverless(nt, br, cls, own, nm)) continue;
-      if ((keep_all || (rebound && rebound[id - lo])) && object_public_method_name(nm)) continue;
-      int rd = nt_new_node(nt, "LocalVariableReadNode"); if (rd < 0) break;
-      nt_node_set_str(nt, rd, "name", "__self");
-      nt_node_set_int(nt, rd, "depth", 0);
-      nt_set_self_receiver(nt, id, rd);
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) {
+    int ch = nt_ref_at(nt, id, i);
+    if (ch >= 0) bi_self_to_local_walk(nt, br, ch, cls, own, in_rebound || ch == rb_blk);
+  }
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n = 0;
+    nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) {
+      int n2 = 0;
+      const int *a = nt_arr_at(nt, id, i, &n2);
+      if (j < n2 && a[j] >= 0) bi_self_to_local_walk(nt, br, a[j], cls, own, in_rebound);
     }
   }
-  free(rebound);
+  if (kind == NK_SelfNode) {
+    nt_node_set_type(nt, id, "LocalVariableReadNode");
+    nt_node_set_str(nt, id, "name", "__self");
+    nt_node_set_int(nt, id, "depth", 0);
+  }
+  else if (kind == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || an_builtin_enum_item_call(nt, id) || bi_keeps_receiverless(nt, br, cls, own, nm)) return;
+    if (in_rebound && object_public_method_name(nm)) return;
+    int rd = nt_new_node(nt, "LocalVariableReadNode");
+    if (rd < 0) return;
+    nt_node_set_str(nt, rd, "name", "__self");
+    nt_node_set_int(nt, rd, "depth", 0);
+    nt_set_self_receiver(nt, id, rd);
+  }
+}
+
+static void bi_self_to_local(NodeTable *nt, BiRoots *br, int root, const char *cls, int own) {
+  /* the block of a call that runs it with another self (`7.instance_exec
+     { inspect }`): a public Object method there stays as it was; a block
+     passed as a value (`instance_exec(&pr)`) may be any proc of the body,
+     so then every such call stays. */
+  int keep_all = own ? bi_has_dynamic_rebind(nt, root) : 0;
+  bi_self_to_local_walk(nt, br, root, cls, own, keep_all);
 }
 
 /* A method a program's own `module Enumerable` reopening adds is CRuby's
@@ -20139,14 +20181,10 @@ static int own_enum_name_routable(const char *nm) {
   return !bi_enum_receivers_answer(nm);
 }
 
-/* does def d call super anywhere in its subtree (ids are pre-order, so
-   [d, fwd_subtree_max(d)] is the subtree)? A copy has no method above it
-   for super to reach. */
+/* does def d call super anywhere in its subtree? A copy has no method above
+   it for super to reach. */
 static int bi_def_calls_super(const NodeTable *nt, int d) {
-  int hi = fwd_subtree_max(nt, d);
-  for (int id = d; id <= hi; id++)
-    if (nt_is_super_kind(nt_kind(nt, id))) return 1;
-  return 0;
+  return subtree_has_super(nt, d);
 }
 
 /* Push onto own[] the body statements of the class or module `leaf` in
@@ -20192,7 +20230,7 @@ static void own_enum_mixin_defs(const NodeTable *nt, const char *ns, const char 
 static int own_enum_generic(NodeTable *nt, BiRoots *br, int def, const char *cls) {
   int copy = nt_clone_subtree(nt, def);
   if (copy < 0) return -1;
-  bi_self_to_local(nt, br, copy, nt->count - 1, cls, 1);
+  bi_self_to_local(nt, br, copy, cls, 1);
   int pn = nt_ref(nt, copy, "parameters");
   if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) return -1; nt_node_set_ref(nt, copy, "parameters", pn); }
   int sp = nt_new_node(nt, "RequiredParameterNode"); if (sp < 0) return -1;
@@ -20560,7 +20598,6 @@ int desugar_builtins(Compiler *c) {
       const char *name = nt_str(nt, def, "name");
       int bi = builtin_enum_name_index(name);
       /* the receiver becomes the first required parameter */
-      int hi = fwd_subtree_max(nt, def);
       int pn = nt_ref(nt, def, "parameters");
       if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) break; nt_node_set_ref(nt, def, "parameters", pn); }
       int sp = nt_new_node(nt, "RequiredParameterNode"); if (sp < 0) break;
@@ -20572,8 +20609,7 @@ int desugar_builtins(Compiler *c) {
         nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
       /* `self` and the receiverless calls in the body */
       int dbody = nt_ref(nt, def, "body");
-      int lo = dbody >= 0 ? dbody : def;
-      bi_self_to_local(nt, &br, lo, hi, mn, 0);
+      bi_self_to_local(nt, &br, dbody >= 0 ? dbody : def, mn, 0);
       /* the generic definition itself stays out of the program: the copies
          below are what the call sites use. It keeps a name of its own so
          that, orphaned in the node table, it cannot be mistaken for a
@@ -22788,7 +22824,6 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         int def = bb[k];
         const char *name = nt_str(nt, def, "name");
         int bi = sp_builtin_extra_name_index(bx, name);
-        int hi = fwd_subtree_max(nt, def);
         int pn = nt_ref(nt, def, "parameters");
         if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) break; nt_node_set_ref(nt, def, "parameters", pn); }
         int spself = nt_new_node(nt, "RequiredParameterNode"); if (spself < 0) break;
@@ -22799,8 +22834,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
           nr[0] = spself; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
           nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
         int dbody = nt_ref(nt, def, "body");
-        int lo = dbody >= 0 ? dbody : def;
-        bi_self_to_local(nt, &br, lo, hi, mn, 0);
+        bi_self_to_local(nt, &br, dbody >= 0 ? dbody : def, mn, 0);
         { char gn[256]; snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name); nt_node_set_str(nt, def, "name", gn); }
         if (bi >= 0) gdef[bx][bi] = def;
       }
@@ -22869,7 +22903,6 @@ int desugar_builtin_scalar_defs(Compiler *c) {
       /* (the def it copies, which stands at a point of the program:
          desugar_builtin_scalar_calls keeps a call ahead of it builtin) */
       nt_node_set_int(nt, clone, "bx_orig_def", def + 1);
-      int hi = fwd_subtree_max(nt, clone);
       int pn = nt_ref(nt, clone, "parameters");
       if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) continue; nt_node_set_ref(nt, clone, "parameters", pn); }
       int spself = nt_new_node(nt, "RequiredParameterNode"); if (spself < 0) continue;
@@ -22879,8 +22912,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         if (!nr) continue;
         nr[0] = spself; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
         nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
-      int lo = clone;
-      bi_self_to_local(nt, &br, lo, hi, mn, 1);
+      bi_self_to_local(nt, &br, clone, mn, 1);
       { char gn[256]; snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name); nt_node_set_str(nt, clone, "name", gn); }
       if (closed) nt_node_set_int(nt, clone, "bx_closed", 1);
       int bi = sp_builtin_extra_name_index(bx, name);

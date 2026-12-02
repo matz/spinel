@@ -42805,6 +42805,19 @@ static void desugar_begin_args(Compiler *c) {
   }
 }
 
+/* Does argument `a` never give its value: a diverging call (an_call_diverges),
+   bare or as the last statement of parentheses, `(x; throw :t, 3)`, whose
+   statements before it run first all the same? */
+static int arg_diverges(Compiler *c, int a) {
+  const NodeTable *nt = c->nt;
+  while (nt_kind(nt, a) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, a, "body"), cnt = 0;
+    const int *stmts = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
+    if (!stmts || cnt < 1) return 0;
+    a = stmts[cnt - 1];
+  }
+  return nt_kind(nt, a) == NK_CallNode && an_call_diverges(c, a);
+}
 static void desugar_diverging_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -42814,8 +42827,7 @@ static void desugar_diverging_args(Compiler *c) {
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     for (int i = 0; i < n && k < 0; i++) {
       if (nt_kind(nt, av[i]) == NK_SplatNode) break;
-      /* (a parenthesised one is left: its operand order is another shape) */
-      if (nt_kind(nt, av[i]) == NK_CallNode && an_call_diverges(c, av[i])) k = i;
+      if (arg_diverges(c, av[i])) k = i;
     }
     if (k < 0) continue;
     int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");

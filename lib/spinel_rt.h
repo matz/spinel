@@ -18689,6 +18689,19 @@ static sp_Proc *sp_curry_to_proc(sp_Curry *cy) {
                           cy->target ? cy->target->lambda_p : TRUE, 1, NULL, NULL);
 }
 
+/* The Method a Method#to_proc lambda wraps, when its bind site synthesized
+   a thunk for it; NULL for any other Proc. The lambda's own trampoline binds
+   each argument from the raw register the site laundered, by the type the
+   program's visible calls gave the parameter, which a boxed call site cannot
+   vouch for: a String handed to an Integer parameter was read as its
+   pointer's bits. The thunk reads the boxed side channel the site publishes
+   and checks each argument's kind, as for the Method itself read out of the
+   same slot. */
+static SP_INLINE sp_BoundMethod *sp_method_proc_thunk_of(sp_Proc *p) {
+  if (!p || p->cap_scan != sp_method_proc_scan || !p->cap) return NULL;
+  sp_BoundMethod *m = (sp_BoundMethod *)p->cap;
+  return m->fn && m->thunk && !m->unbound ? m : NULL;
+}
 /* Call a boxed callable. A Proc runs; a curried Proc (which a poly slot now
    carries, #3885) takes the arguments and realizes once it has them, the way
    the typed `curry[x]` path does. */
@@ -18721,7 +18734,12 @@ static sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *arg
   sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
   for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
   _sp_proc_kwpos = kwpos;
-  sp_proc_call((sp_Proc *)v.v.p, n, slots);
+  sp_BoundMethod *mt = sp_method_proc_thunk_of((sp_Proc *)v.v.p);
+  if (mt) {
+    _sp_proc_blk = NULL;
+    ((sp_int (*)(void *, sp_int, sp_int *))(uintptr_t)mt->thunk)((void *)mt, n, slots);
+  }
+  else sp_proc_call((sp_Proc *)v.v.p, n, slots);
   return _sp_proc_poly_ret;
 }
 static sp_RbVal sp_poly_callable_call(sp_RbVal v, sp_int n, const sp_int *args) {
@@ -18754,6 +18772,8 @@ static sp_RbVal sp_poly_callable_call_blk(sp_RbVal v, sp_int n, const sp_int *ar
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
     if (v.cls_id == SP_BUILTIN_METHOD) sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, blk);
+    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p))
+      sp_bm_enter(sp_method_proc_thunk_of((sp_Proc *)v.v.p), n, slots, kwpos, blk);
     else { _sp_proc_kwpos = kwpos; sp_proc_call_blk((sp_Proc *)v.v.p, blk, n, slots); }
     return _sp_proc_poly_ret;
   }

@@ -1337,9 +1337,14 @@ module URI
   end
 
   # Each "%" and two hex digits as that byte, and with +plus+ each "+" as a
-  # space; any other "%" is CRuby's ArgumentError.
+  # space; any other "%" is CRuby's ArgumentError. +str+ is not converted
+  # with to_s: as in CRuby, a value other than a String, Symbol or nil is a
+  # TypeError, and nil or a Symbol is a NoMethodError for #b.
   def self.percent_decode(str, enc, plus)
-    percent_decode_bytes(str.to_s, plus, true).force_encoding(enc)
+    unless str.nil? || str.is_a?(String) || str.is_a?(Symbol)
+      raise TypeError, "no implicit conversion of #{str.class} into String"
+    end
+    percent_decode_bytes(str, plus, true).force_encoding(enc)
   end
 
   # The www-form decoding of one key or value: "+" is a space and a "%" with two

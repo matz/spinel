@@ -1,0 +1,13 @@
+"a b"
+decode_www_form_component(nil): NoMethodError
+decode_uri_component(nil): NoMethodError
+""
+""
+decode_www_form_component(12): TypeError
+decode_uri_component(12): TypeError
+"12"
+"12"
+decode_www_form_component(:a): NoMethodError
+decode_uri_component(:a): NoMethodError
+"a"
+"a"

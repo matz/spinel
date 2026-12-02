@@ -16967,6 +16967,42 @@ static int bare_call_on_class(Compiler *c, int ci, const char *nm) {
   return call_target(c, -1, ci, nm, CT_CMETHOD | CT_SHARED, NULL) >= 0 || is_name_reader(nm) ||
          bare_self_reflection_name(nm);
 }
+/* Does class ci answer every `self.m` under root (bare_call_on_class, or a
+   singleton writer for `self.m = v`), outside a nested def or a block run
+   with its own self? Once self is the constant, a name it does not answer
+   is refused when the program is compiled, where the block left as it was
+   raises NoMethodError when it runs. */
+static int self_calls_on_class(Compiler *c, int root, int ci, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (root < 0 || root >= nt->count || depth > 200) return depth <= 200;
+  NodeKind k = nt_kind(nt, root);
+  if (nt_is_class_mod_def_kind(k)) return 1;
+  int keep = -1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, root, "name");
+    int rv = nt_ref(nt, root, "receiver");
+    if (rv >= 0 && nt_kind(nt, rv) == NK_SelfNode && !bare_call_on_class(c, ci, nm)) {
+      size_t ln = nm ? strlen(nm) : 0;
+      int sg_w = 0;
+      if (ln > 1 && nm[ln - 1] == '=' && ln < 256) {
+        char base[256]; memcpy(base, nm, ln - 1); base[ln - 1] = 0;
+        for (int a = ci, n = 0; !sg_w && a >= 0 && a < c->nclasses && n <= c->nclasses; a = c->classes[a].parent, n++)
+          sg_w = comp_is_sg_writer(&c->classes[a], base);
+      }
+      if (!sg_w) return 0;
+    }
+    keep = block_with_own_self(c, root);
+  }
+  for (int i = 0; i < nt_num_refs(nt, root); i++) {
+    int ch = nt_ref_at(nt, root, i);
+    if (ch != keep && !self_calls_on_class(c, ch, ci, depth + 1)) return 0;
+  }
+  for (int i = 0; i < nt_num_arrs(nt, root); i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, root, i, &m);
+    for (int j = 0; j < m; j++) if (!self_calls_on_class(c, ids[j], ci, depth + 1)) return 0;
+  }
+  return 1;
+}
 /* What a block's self becomes once the block runs as part of the code
    around it, a node at `at`'s scope: a read of the class constant cname
    (class ci), or, for a call on a local holding a site's class
@@ -17128,19 +17164,34 @@ static int exec_param_reads_arg(Compiler *c, int body, const char *pn, int arg) 
    reusing the block's own parameters/body nodes, with SelfNode occurrences in
    the body, and the receiver of a bare class_variable_get / _set /
    _defined?, repointed at the receiver constant, or at a local that holds
-   a site's class (class_eval_site_local). #2697 */
+   a site's class (class_eval_site_local). #2697
+
+   instance_eval and instance_exec on such a receiver run their block with
+   the same self, the class, and are rewritten alike, so a receiverless
+   call there reaches the class's own class method. A body that puts
+   something on the receiver's singleton class (a def, which stays out as
+   above, an alias or an undef) stays out, and so does one with an ivar
+   left in it (desugar_class_eval_ivars rewrites an instance_eval block's
+   reads, not its writes) or a `self.m` the class does not answer
+   (self_calls_on_class), as does every such call in a program with a
+   method of its own of either name. */
 static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth);
 int desugar_class_eval_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  int *calls, ncalls = an_calls_named_if(c, is_class_eval_family, n0, &calls);
+  int *calls, ncalls = an_calls_named_if(c, is_eval_exec_family, n0, &calls);
+  int own_ie = -1;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_class_eval_family(nm)) continue;
+    if (!nm || !is_eval_exec_family(nm)) continue;
+    int ie = is_instance_eval_family(nm);
+    if (ie && own_ie < 0) own_ie = an_user_defines_method(c, "instance_eval") || an_user_defines_method(c, "instance_exec");
+    if (ie && own_ie) continue;
     int recv = nt_ref(nt, id, "receiver");
+    if (ie && (recv < 0 || is_class_const(nt, recv))) continue;
     /* (a constant path -- `Outer::Inner.class_eval { }`, `::Base.class_eval { }` -- names its class as a bare constant does) */
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
     int site = rk == NK_LocalVariableReadNode ? class_eval_site_local(c, recv) : -1;
@@ -17153,6 +17204,8 @@ int desugar_class_eval_value(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (body < 0) continue;
     if (nt_subtree_has_kind(nt, body, NK_DefNode)) continue;   /* reopen path */
+    if (ie && (nt_subtree_has_kind(nt, body, NK_AliasMethodNode) || nt_subtree_has_kind(nt, body, NK_UndefNode) ||
+               an_subtree_has_ivar(nt, body, 0) || !self_calls_on_class(c, body, rci, 0))) continue;
     /* (a next, break or redo of the block's own binds to no loop once the
        body stands where the call does: desugar_once_block_next puts a next's
        body in a `then` of its own first) */

@@ -20999,7 +20999,8 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
   NodeTable *nt = x->nt;
   int *nb = *nbp, nbn = *nbnp, cap = *capp;
 #define RET(v) do { *nbp = nb; *nbnp = nbn; *capp = cap; return (v); } while (0)
-    const char *cn0 = nt_str(nt, id, "name");
+    int super_site = nt_is_super_kind(nt_kind(nt, id));
+    const char *cn0 = nt_str(nt, id, super_site ? "enum_super_name" : "name");
     int send_site = 0;   /* cn0 is a literal send's name */
     int each_site = 0;   /* cn0 is the inner call's name, on the outer each */
     int cr0 = nt_ref(nt, id, "receiver");   /* the receiver of the call cn0 names */
@@ -21051,7 +21052,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
        method of the alias keeps every call of it as written
        (program_defines_name_off_class), and a top-level one each call
        that can reach it. */
-    const LowerRow *alias = lower_row_named(LR_ENUM_NAME, cn0);
+    const LowerRow *alias = super_site ? NULL : lower_row_named(LR_ENUM_NAME, cn0);
     if (alias && builtin_enum_name_index(alias->target) >= 0 &&
         !program_defines_name_off_class(nt, x->n0, alias->name, cr0)) {
       /* (a send keeps its own name until desugar_public_send_recv
@@ -21413,6 +21414,23 @@ int desugar_builtins(Compiler *c) {
       g_enum_send_copy[bi] = copy;
     }
   anh_free(&spelled);
+  /* A super in an instance method named as a builtin is a site too: where no method of the program answers it and
+     Enumerable is in the class's chain, lower_builtin_supers makes it the builtin's call on self, which takes this
+     copy. The scopes that tell so are built after this pass. */
+  { const int *par = comp_parent_map(c);
+    for (int id = 0; id < own_lo; id++) {
+      if (in_generic[id] || !nt_is_super_kind(nt_kind(nt, id))) continue;
+      int d = par[id];
+      while (d >= 0 && nt_kind(nt, d) != NK_DefNode && nt_kind(nt, d) != NK_ClassNode && nt_kind(nt, d) != NK_ModuleNode &&
+             nt_kind(nt, d) != NK_SingletonClassNode)
+        d = par[d];
+      const char *dn = d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
+      if (!dn || builtin_enum_name_index(dn) < 0) continue;
+      nt_node_set_str(nt, id, "enum_super_name", dn);
+      EnumSiteCtx x = { nt, n0, in_generic, gdef, bdef, nbdef, nbuiltin, 0 };
+      if (!enum_site_one(c, &x, id, &nb, &nbn, &cap)) break;
+    }
+  }
   for (int id = 0; id < nt->count; id++) {
     if (id == own_lo) id = n0;
     if (id >= nt->count) break;
@@ -22989,6 +23007,8 @@ int desugar_builtin_enum_calls(Compiler *c) {
       /* an Array subclass is Enumerable through Array (#7449) */
       ok = (an_class_includes_enumerable(c, ci) || comp_ary_root(c, ci) >= 0) &&
            comp_enum_answers_first(c, id, ci, qn);
+      /* a super lowered onto the builtin (lower_builtin_supers) is Enumerable's, past the class's own method */
+      if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) && comp_enum_reaches(c, ci)) ok = 1;
       /* a class that answers the name itself keeps the name it was called by */
       if (!ok && enum_unrename(nt, id)) changed = 1;
     }
@@ -23328,6 +23348,8 @@ int desugar_builtin_enum_calls(Compiler *c) {
     free(na);
     nt_node_set_ref(nt, generic, "receiver", -1);
     { char gnb[256]; snprintf(gnb, sizeof gnb, "%s", gn); nt_node_set_str(nt, generic, "name", gnb); }
+    /* (a lowered super, onto the copy now: its builtin mark kept the program's methods, the copy among them, from it) */
+    if (nt_int(nt, generic, "enum_super", 0)) nt_clear_builtin_call(nt, generic);
     /* the own arm: the builtins/ definition's copy of the generic call */
     if (own_arm && own_stmts != -1) {
       int g2 = nt_clone_subtree(nt, generic);

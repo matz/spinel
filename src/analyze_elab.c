@@ -8844,6 +8844,18 @@ static int lr_builtin_mod_id(int id) {
     if (builtin_class_at(k)->id == id) return 1;
   return 0;
 }
+/* ...the name of the builtin mixin module (Comparable, Enumerable, Kernel, Math) of that id; NULL for any other */
+static const char *lr_builtin_mixin_name(int id) {
+  if (id >= LR_MAIN) return NULL;
+  for (int k = 0; builtin_class_at(k); k++)
+    if (builtin_class_at(k)->id == id) return builtin_mixin_module_id(builtin_class_at(k)->name) ? builtin_class_at(k)->name : NULL;
+  return NULL;
+}
+/* Does builtin mixin module bn (lr_builtin_mixin_name), one the program does not reopen, lack method `name`: CRuby's
+   core gives it none of that name, so it holds no version of it, and a mixin of it moves no call of the name */
+static int lr_builtin_mixin_lacks(const char *bn, const char *name) {
+  return bn && name && core_method_vis(bn, name, 1, NULL) == 0;
+}
 
 static int lr_is_unreopened_builtin_mod_ref(Compiler *c, int ref) {
   NodeKind k = ref >= 0 ? nt_kind(c->nt, ref) : NK_NilNode;
@@ -8868,8 +8880,9 @@ static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const 
      LR_MIXIN_STOPS it keeps an undef's stop, which lr_search's end drops) */
   int mc = lr_mixin_class(c, m);
   /* an unreopened builtin module (Comparable, Enumerable, Kernel, Math) cannot
-     be or include a program module */
-  int o = mc < 0 ? (!name && mod >= 0 && lr_builtin_mod_id(mc) ? ELAB_NO : ELAB_UNKNOWN)
+     be or include a program module, nor has a method its core one lacks */
+  int o = mc < 0 ? (!name && mod >= 0 && lr_builtin_mod_id(mc) ? ELAB_NO
+                    : lr_builtin_mixin_lacks(lr_builtin_mixin_name(mc), name) ? ELAB_NO : ELAB_UNKNOWN)
         : !name && m->mod == mod ? ELAB_YES
         : !(how & LR_MIXIN_STOPS) ? lr_search(c, m->mod, 0, name, mod, p, late, vis, out, depth + 1)
         : depth >= lr_chain_bound(c) ? ELAB_UNKNOWN

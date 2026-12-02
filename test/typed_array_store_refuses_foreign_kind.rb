@@ -1,3 +1,4 @@
+# spinel: not-cruby
 # The snapshot is hand-written: the last section's lines are not CRuby's (see there).
 # A value of another kind whose kind is decided at run time, stored into a
 # typed Array through every route (a push, unshift, insert, concat, []= or

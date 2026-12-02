@@ -17,3 +17,4 @@ x1[nil, nil, nil]
 ArgumentError: wrong number of arguments (given 2, expected 0..1)
 ["a", "\n", "b"]
 ArgumentError: wrong number of arguments (given 1, expected 0; required keyword: k)
+["a", "\n"]

@@ -13438,6 +13438,22 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
               if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
             }
           }
+          if (ck->is_struct && !ck->is_data) {
+            int rm = comp_ivar_index(ck, ivn);
+            if (rm >= 0 && rm < ck->nmembers) {
+              NT_FOREACH_KIND(nt, NK_CallNode, w) {
+                const char *cn = nt_str(nt, w, "name");
+                int wr = nt_ref(nt, w, "receiver");
+                if (!cn || !is_index_assign(cn) || wr < 0) continue;
+                int wac; const int *wav = nt_call_args(nt, w, &wac);
+                if (wac != 2 || nt_ref(nt, w, "block") >= 0) continue;
+                if (cls_fact_excludes(c, wr, k)) continue;
+                int lo, hi;
+                if (!struct_aset_members(c, w, k, &lo, &hi) || rm < lo || rm >= hi) continue;
+                if (!pivs_value(c, nt_paren_single(nt, wav[1]), set, depth + 1)) return 0;
+              }
+            }
+          }
           attrs++;
         }
       }
@@ -14403,11 +14419,16 @@ static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, Struct
   }
   int changed = 0;
   int recv = nt_ref(nt, id, "receiver");
+  const ClsSet *cs = how == 2 ? cls_fact_node(c, recv) : NULL;
   for (int i = 0; i < nk; i++) {
     int k = ks[i], lo, hi;
     /* a Struct the class facts keep out of the box (`scopes.last[k] = v`
        on a Hash read out of an Array) is not stored into (#10016) */
     if (how == 2 && cls_fact_excludes(c, recv, k)) continue;
+    /* When the class facts bound the box and explicitly place Struct k in it,
+       this store can genuinely reach k even if poly_recv_classes could not
+       trace the receiver (e.g. through instance_variable_get). */
+    int unk = unknown && !(cs && !cs->all && cls_fact_bounded(c, k) && k < c->cls_fact_ncls && cls_set_has(cs, k));
     if (!struct_aset_members(c, id, k, &lo, &hi)) continue;
     ClassInfo *ci = &c->classes[k];
     for (int m = lo; m < hi; m++) {
@@ -14430,16 +14451,21 @@ static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, Struct
          an immediate kind, which a box holds as it is, or under the flag a
          String one, whose box holds the handle; the reads of a member
          holding a container keep their type. */
-      if (unknown && mt != TY_INT && mt != TY_FLOAT && mt != TY_BOOL && mt != TY_SYMBOL && mt != TY_NIL &&
+      if (unk && mt != TY_INT && mt != TY_FLOAT && mt != TY_BOOL && mt != TY_SYMBOL && mt != TY_NIL &&
           !((ty_is_string(mt)))) continue;
       /* ...and with a value of such a kind: a nil member took an object's
          type from a store that may be no Struct's (`@vars[name] =
          VarInfo.new` on a Hash), and the writes of a String the member
          really holds then found no arm for its class (#10346) */
-      if (unknown && vt != TY_INT && vt != TY_FLOAT && vt != TY_BOOL && vt != TY_SYMBOL && vt != TY_NIL &&
+      if (unk && vt != TY_INT && vt != TY_FLOAT && vt != TY_BOOL && vt != TY_SYMBOL && vt != TY_NIL &&
           vt != TY_STRING && vt != TY_STRBUF && vt != TY_POLY) continue;
       if (vt == TY_NIL) { nil_write_note(writes, k, ci->ivars[m]); continue; }
       TyKind merged = ty_unify(ci->ivar_types[m], empty_container_write(c, v, vt, ci->ivar_types[m]));
+      /* When poly_recv_classes did not bound the box (only class facts placed k
+         in it), never specialize a nil/uninitialized member to one concrete
+         type from a store that might also target a Hash; widen to TY_POLY. */
+      if (unknown && (mt == TY_NIL || mt == TY_UNKNOWN) && merged != TY_NIL && merged != TY_UNKNOWN)
+        merged = TY_POLY;
       if (merged != ci->ivar_types[m]) { ivar_set_type(ci, m, merged); changed = 1; }
     }
   }

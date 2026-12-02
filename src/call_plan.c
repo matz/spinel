@@ -10100,9 +10100,31 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
     else fp->dynamic = 1;
   }
   ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  /* A Method `obj.method(x)` makes runs obj's own lookup of the name, as a
+     call does: only its super_method, or an unbind bound to another object,
+     runs an ancestor's on a subclass's self. Without either in the program
+     (spelled as a call, a Symbol or a String) such a Method is no way into e;
+     aasm's `record.method(subject)`, whose arms name each method, had
+     Date#marshal_load's `initialize(jd, sg, nil, ...)` checked against
+     DateTime's. */
+  int reach_up = 0;
+  for (int i = 0; i < n && !reach_up; i++) {
+    const char *cn = nt_str(nt, ids[i], "name");
+    reach_up = cn && (sp_streq(cn, "super_method") || sp_streq(cn, "unbind"));
+  }
+  static const NodeKind lit_kinds[] = { NK_SymbolNode, NK_StringNode };
+  for (size_t q = 0; q < sizeof lit_kinds / sizeof lit_kinds[0] && !reach_up; q++) {
+    int ln = 0;
+    const int *lids = nt_nodes_of_kind(nt, lit_kinds[q], &ln);
+    for (int i = 0; i < ln && !reach_up; i++) {
+      const char *v = nt_str(nt, lids[i], lit_kinds[q] == NK_SymbolNode ? "value" : "content");
+      reach_up = v && (sp_streq(v, "super_method") || sp_streq(v, "unbind"));
+    }
+  }
   for (int i = 0; i < n; i++) {
     const char *cn = nt_str(nt, ids[i], "name");
     if (!is_method_relocating_call(cn) && !is_method_object_maker(cn)) continue;
+    if ((is_bound_method_maker(cn) || sp_streq(cn, "singleton_method")) && !reach_up) continue;
     int ac = 0;
     const int *av = nt_call_args(nt, ids[i], &ac);
     for (int j = 0; j < ac; j++) {

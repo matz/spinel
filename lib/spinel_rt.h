@@ -15105,11 +15105,11 @@ int sp_fnmatch1(const char *pat, const char *str);
 /* sp_dir_glob_rec: moved to lib/sp_cold.c */
 void sp_dir_glob_rec(const char *fsdir, const char *outprefix,
                             const char *tail, sp_StrArray *a);
-/* Dir.glob(pattern): list directory entries matching the last component
-   of `pattern` (an optional leading `dir/` selects the directory). A recursive
-   double-star component walks that subtree (the tail after it matches per
-   directory). Hidden entries match only when the pattern itself begins with
-   `.`. Results are sorted, matching Ruby 3.0+ default glob ordering. */
+/* Dir.glob(pattern): the paths matching `pattern`, component by component.
+   A recursive double-star component walks that subtree. Hidden entries
+   match only when the pattern itself begins with `.`. The order is
+   CRuby's: each directory's names sorted, depth first (sp_glob_helper in
+   lib/sp_cold.c). */
 /* sp_dir_glob: moved to lib/sp_cold.c */
 sp_StrArray *sp_dir_glob(const char *pattern);
 sp_StrArray *sp_dir_glob_base(const char *pattern, const char *base);

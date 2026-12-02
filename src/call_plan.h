@@ -1700,7 +1700,7 @@ void pa_report(void);
    builtin of its type, and what nil answers there. Decided from the
    settled types, the representation (repr_of) and the nil fact
    (analyze_nil.c) alone; pure. A receiver qualifies when it is a typed
-   pointer of a String, an Array, a Hash or an IO, and the fact says it may
+   pointer of a String, an Array, a Hash, an IO or a Method, and the fact says it may
    be nil from a nil the program writes (NFW_NIL, NFW_NO_ELSE,
    NFW_SAFE_NAV, NFW_UNSET). An ivar keeps ivar_nil_recv_guard's policy;
    a local or a global qualifies when its slot holds the pointer or a

@@ -15176,12 +15176,22 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
 /* User-object #dig, installed as sp_obj_dig_fn: a dig walk (Hash#dig,
    Array#dig, Struct#dig) that lands on a program object hands it the keys
    left, as CRuby's rb_obj_dig calls its #dig. A case for each instantiated
-   class whose dig is a def of the program's with positional parameters
-   only (requireds, then optionals, then a rest), which the walk's keys bind
-   as a call of that many arguments binds them: they are boxed
+   class whose dig is a def of the program's with requireds, then
+   optionals, then a rest, and keywords after them, which the walk's keys
+   bind as a call of that many arguments binds them: they are boxed
    (widen_dig_walk_params), the optionals the walk does not give take their
-   defaults, the rest the keys past them, and a count the method cannot
-   take is CRuby's ArgumentError. */
+   defaults, the rest the keys past them, the keywords (the walk passes
+   none) theirs, and a count the method cannot take, or a required keyword,
+   is CRuby's ArgumentError. */
+/* (the requireds and optionals of def scope s, which its def's parameter
+   list counts; -1 for none) */
+static int obj_dig_nfixed(Compiler *c, const Scope *s) {
+  int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1, nreq = 0, nopt = 0;
+  if (pn < 0) return -1;
+  nt_arr(c->nt, pn, "requireds", &nreq);
+  nt_arr(c->nt, pn, "optionals", &nopt);
+  return nreq + nopt;
+}
 static int obj_dig_method(Compiler *c, int cid, int *defc) {
   MethodLookup ml = { .def_class = -1 };
   mtab_enter(c);   /* (the dispatcher's arm for every class: it serves a value at run time, no call's question) */
@@ -15190,14 +15200,11 @@ static int obj_dig_method(Compiler *c, int cid, int *defc) {
   if (defc) *defc = ml.def_class;
   if (mi < 0 || ml.def_class < 0 || cplan_undefined(c, cid, 0, "dig") || !scope_has_callable_symbol(c, mi)) return -1;
   Scope *s = &c->scopes[mi];
-  if (s->is_cmethod || s->yields || s->nparams < 1 || s->kwrest_idx >= 0 || s->npost_rest > 0 || s->def_node < 0) return -1;
-  int pn = nt_ref(c->nt, s->def_node, "parameters"), nkw = 0;
-  if (pn < 0) return -1;
-  nt_arr(c->nt, pn, "keywords", &nkw);
-  if (nkw > 0 || nt_ref(c->nt, pn, "keyword_rest") >= 0) return -1;
-  int nfixed = s->rest_idx >= 0 ? s->rest_idx : s->nparams, opt = 0;
-  if (s->rest_idx >= 0 && s->rest_idx != s->nparams - 1) return -1;
-  for (int i = 0; i < s->nparams; i++) {
+  if (s->is_cmethod || s->yields || s->nparams < 1 || s->npost_rest > 0 || s->def_node < 0) return -1;
+  int nfixed = obj_dig_nfixed(c, s);
+  if (nfixed < 0 || (s->rest_idx >= 0 && s->rest_idx != nfixed)) return -1;
+  int opt = 0;
+  for (int i = 0; i < nfixed + (s->rest_idx >= 0); i++) {
     LocalVar *lv = s->pnames[i] ? scope_local(s, s->pnames[i]) : NULL;
     if (!lv || lv->type != (i == s->rest_idx ? TY_POLY_ARRAY : TY_POLY)) return -1;
     if (i < nfixed && s->pdefault && s->pdefault[i] >= 0) opt = 1;
@@ -15232,7 +15239,7 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
     int defc = -1, mi = obj_dig_method(c, i, &defc);
     if (mi < 0) continue;
     Scope *ts = &c->scopes[mi];
-    int rest = ts->rest_idx >= 0, nfixed = rest ? ts->rest_idx : ts->nparams, nreq = 0;
+    int rest = ts->rest_idx >= 0, nfixed = obj_dig_nfixed(c, ts), nreq = 0;
     while (nreq < nfixed && !(ts->pdefault && ts->pdefault[nreq] >= 0)) nreq++;
     int vobj = comp_ty_value_obj(c, ty_object(defc));
     char self[160];
@@ -15264,18 +15271,24 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
       }
       free(pre.p); free(args.p);
     }
-    if (rest) {
+    if (rest && nfixed <= 64) {
       /* more keys than the fixed parameters: the rest takes those past them */
-      int takes_blk = ts->blk_param && ts->blk_param[0] && !ts->yields;
-      Buf cx = {0};
-      buf_printf(&cx, "%s(%s", mc_method(c, ts), self);
-      for (int k = 0; k < nfixed; k++) buf_printf(&cx, ", keys[%d]", k);
-      buf_printf(&cx, ", _a%s)", takes_blk ? ", NULL" : "");
+      Buf pre = {0}, args = {0};
+      char raise[640];
+      int builds = 0;
+      int bound = emit_arm_args_text_rest(c, mi, self, kv, nfixed, "_a", &pre, &args, &builds, raise, sizeof raise);
       buf_printf(b, "      { sp_PolyArray *_a = sp_PolyArray_new(); SP_GC_ROOT(_a);"
-                    " for (sp_int _i = %d; _i < n; _i++) sp_PolyArray_push(_a, keys[_i]); return ", nfixed);
-      emit_obj_dig_ret(c, mi, cx.p, b);
-      buf_puts(b, "; }\n");
-      free(cx.p);
+                    " for (sp_int _i = %d; _i < n; _i++) sp_PolyArray_push(_a, keys[_i]); ", nfixed);
+      if (!bound) buf_printf(b, "%s return sp_box_nil(); }\n", raise);
+      else {
+        Buf cx = {0};
+        buf_printf(&cx, "%s(%s%s)", mc_method(c, ts), self, args.p ? args.p : "");
+        buf_printf(b, "%sreturn ", pre.p ? pre.p : "");
+        emit_obj_dig_ret(c, mi, cx.p, b);
+        buf_puts(b, "; }\n");
+        free(cx.p);
+      }
+      free(pre.p); free(args.p);
     }
     else buf_puts(b, "      return sp_box_nil();\n");
     buf_puts(b, "    }\n");

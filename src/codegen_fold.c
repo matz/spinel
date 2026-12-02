@@ -13581,8 +13581,21 @@ int arm_arg_param(Compiler *c, Scope *m) {
 }
 
 /* See codegen_internal.h. */
+static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
+                                const char *rest_arr, Buf *pre, Buf *out, int *builds, char *raise, size_t rn);
 int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
                        Buf *pre, Buf *out, int *builds, char *raise, size_t rn) {
+  return emit_arm_args_text_r(c, mi, armself, argv, argc, NULL, pre, out, builds, raise, rn);
+}
+/* (codegen_internal.h) */
+int emit_arm_args_text_rest(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
+                            const char *rest_arr, Buf *pre, Buf *out, int *builds, char *raise, size_t rn) {
+  return emit_arm_args_text_r(c, mi, armself, argv, argc, rest_arr, pre, out, builds, raise, rn);
+}
+/* rest_arr: a rooted sp_PolyArray * the rest parameter takes in place of
+   the Array of the arguments past the others (none of which argv holds) */
+static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
+                                const char *rest_arr, Buf *pre, Buf *out, int *builds, char *raise, size_t rn) {
   Scope *m = &c->scopes[mi];
   char msg[512];
   /* the count first, then a required keyword the call does not give (the
@@ -13621,7 +13634,12 @@ int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *con
   for (int i = 0; i < m->nparams; i++) {
     Buf vb; memset(&vb, 0, sizeof vb);
     if (L.from[i] != ARG_NODE) built = 1;
-    if (L.from[i] == ARG_REST) emit_ctor_arm_param(c, m, i, &L, atmp, pre, &vb);
+    if (L.from[i] == ARG_REST && rest_arr) {
+      LocalVar *rp = m->pnames && m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+      if (rp && rp->type == TY_POLY) emit_boxed_text(c, TY_POLY_ARRAY, rest_arr, &vb);
+      else buf_puts(&vb, rest_arr);
+    }
+    else if (L.from[i] == ARG_REST) emit_ctor_arm_param(c, m, i, &L, atmp, pre, &vb);
     else if (L.from[i] == ARG_NODE) buf_puts(&vb, argv[L.arg[i]]);
     /* a default that builds a value is held in a temp rooted in `pre`, as a
        direct call holds it (emit_arg_rooted): spelled inside the call, the

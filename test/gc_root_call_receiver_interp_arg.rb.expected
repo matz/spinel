@@ -1,0 +1,9 @@
+[1, true, true, 1, ["a", 1]]
+[1, 1, 1, 0, 9]
+[1, true, true, 1, [:a, 1]]
+"a"
+["z", "z", "z"]
+["a", "z", "z"]
+["z", "z", "c"]
+[true, true, false, false, -1]
+[true, true, false, true, false, false, true, true, true, false]

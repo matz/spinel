@@ -1107,17 +1107,23 @@ static const BuiltinOp bop_rows[] = {
      runtime compares (#3382). Anything else is never == (#2572). */
   { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_to_f($r) == $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_eq($r, $q0))", RAT_IR },
-  { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_poly_eq(sp_box_rational($r), $b0))", BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
+  { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_eq(sp_box_rational(_t$t), _t$u); })",
+    BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
   { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(({ sp_Rational _t$u = $r; sp_Complex _t$t = $c0; sp_rational_eq_complex(_t$u, _t$t); }))", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($b0), 0)" },
   { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_to_f($r) == $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_eq($r, $q0))", RAT_IR },
-  { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_poly_eq(sp_box_rational($r), $b0))", BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
+  { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_eq(sp_box_rational(_t$t), _t$u); })",
+    BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
   { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(({ sp_Rational _t$u = $r; sp_Complex _t$t = $c0; sp_rational_eq_complex(_t$u, _t$t); }))", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($b0), 0)" },
   { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_to_f($r) != $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(!sp_rational_eq($r, $q0))", RAT_IR },
-  { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(!sp_poly_eq(sp_box_rational($r), $b0))", BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
+  { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); !sp_poly_eq(sp_box_rational(_t$t), _t$u); })",
+    BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
   { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(!({ sp_Rational _t$u = $r; sp_Complex _t$t = $c0; sp_rational_eq_complex(_t$u, _t$t); }))", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($b0), 1)" },
   /* Comparable#between? / #clamp via <=> (#2563): clamp between two
@@ -1130,14 +1136,16 @@ static const BuiltinOp bop_rows[] = {
     "({ sp_Rational _t$t = $r; sp_Rational _t$u = $e0; sp_Rational _t$v = $e1;"
     " sp_rational_cmp(_t$t, _t$u) < 0 ? _t$u : (sp_rational_cmp(_t$t, _t$v) > 0 ? _t$v : _t$t); })",
     BOP_K(TY_RATIONAL), BOP_K(TY_RATIONAL) },
-  { TY_RATIONAL, "clamp",    2, 2, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_num_clamp(sp_box_rational($r), $b0, $b1)" },
+  { TY_RATIONAL, "clamp",    2, 2, BF_ANY, TY_POLY, BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_RbVal _t$v = $b1; SP_GC_ROOT_RBVAL(_t$v);"
+    " sp_num_clamp(sp_box_rational(_t$t), _t$u, _t$v); })" },
   /* eql? / equal? on the unboxed value: component equality against a
      Rational; eql? asks a poly operand at run time whether it IS a
      Rational (Rational(1,1).eql?(1) is false, #3382); constant false
      otherwise */
   { TY_RATIONAL, "eql?",   1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_rational_eq($r, $e0)", BOP_K(TY_RATIONAL) },
   { TY_RATIONAL, "eql?",   1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE,
-    "({ sp_RbVal _t$t = $b0; sp_poly_is_rational(_t$t) && sp_poly_eq(sp_box_rational($r), _t$t); })",
+    "({ sp_Rational _t$u = $r; sp_RbVal _t$t = $b0; SP_GC_ROOT_RBVAL(_t$t); sp_poly_is_rational(_t$t) && sp_poly_eq(sp_box_rational(_t$u), _t$t); })",
     BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
   { TY_RATIONAL, "eql?",   1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), 0)" },
   { TY_RATIONAL, "equal?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_rational_eq($r, $e0)", BOP_K(TY_RATIONAL) },

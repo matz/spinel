@@ -14735,12 +14735,16 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
   if (ty_is_array(ct) || ct == TY_POLY_ARRAY) {
     const char *k = array_kind(ct);
     int ta = ++g_tmp, ti = ++g_tmp;
+    /* The Array walked is held in a temp, rooted: one a call answers (a
+       method's, a sort's, a Hash's keys) is held by nothing else, and a
+       collection in the body would free it under the loop. */
     /* Multi-variable for: `for a, b in coll` -- each element is an inner array. */
     NodeKind idx_k = nt_kind(nt, idx);
     if (idx_k == NK_MultiTargetNode) {
       int tv = ++g_tmp;
       emit_indent(b, indent);
-      buf_printf(b, "{ sp_%sArray *_t%d = ", k ? k : "Poly", ta); emit_expr(c, coll, b); buf_puts(b, ";\n");
+      buf_printf(b, "{ sp_%sArray *_t%d = ", k ? k : "Poly", ta); emit_expr(c, coll, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d);\n", ta);
       emit_indent(b, indent + 1);
       buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
                  ti, ti, k ? k : "Poly", ta, ti);
@@ -14759,7 +14763,8 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
       return;
     }
     emit_indent(b, indent);
-    buf_printf(b, "{ sp_%sArray *_t%d = ", k ? k : "Poly", ta); emit_expr(c, coll, b); buf_puts(b, ";\n");
+    buf_printf(b, "{ sp_%sArray *_t%d = ", k ? k : "Poly", ta); emit_expr(c, coll, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d);\n", ta);
     emit_indent(b, indent + 1);
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
                ti, ti, k ? k : "Poly", ta, ti);

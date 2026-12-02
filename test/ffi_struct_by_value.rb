@@ -1,10 +1,11 @@
+# spinel: not-cruby -- the spinel-native FFI DSL; the .expected is authored
 # An ffi_func arg or return spec naming an ffi_struct of the same module
 # passes that struct by value, as raylib's Color / Vector2 / Rectangle are.
 # The Ruby side holds the struct's pointer (Name_new's), the C side gets and
 # gives the struct itself. Each struct here takes another path through the
 # x86-64 / AArch64 ABI: four bytes packed in one integer register, two floats
 # in a vector register, mixed int + double, and one too big for registers
-# (memory). (Spinel-native FFI DSL, not valid CRuby: the .expected is authored.)
+# (memory).
 module Geo
   ffi_source <<~C
     #include <stdint.h>

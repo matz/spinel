@@ -3025,7 +3025,11 @@ int an_each_collector_arm(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "each")) return 0;
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0) return 0;
+  /* (an Enumerator's each reads through its enum_each_wrap hop) */
+  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") && nt_ref(nt, recv, "receiver") >= 0)
+    recv = nt_ref(nt, recv, "receiver");
+  if (nt_kind(nt, recv) == NK_SelfNode) return 0;
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), "__self")) return 0;
   return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c);
 }

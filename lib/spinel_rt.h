@@ -11251,6 +11251,12 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) {
     sp_String_freeze((sp_String *)v.v.p);
     return v;
   }
+  /* a Class or Module flips its per-class flag, as the typed Class#freeze
+     does; the boxed value carries the class id */
+  if (v.tag == SP_TAG_CLASS) {
+    sp_class_freeze_id(v.cls_id);
+    return v;
+  }
   if (v.tag == SP_TAG_OBJ) {
     /* (a Queue refuses to freeze, as the typed call raises: CRuby's
        TypeError, and the queue stays as it was) */
@@ -11283,6 +11289,9 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
   if (v.tag == SP_TAG_OBJ) return sp_gc_is_frozen(v.v.p) || (v.v.p && sp_poly_array_frozen(v));
+  /* a Class or Module is frozen only once frozen, as the typed
+     Class#frozen? reads it */
+  if (v.tag == SP_TAG_CLASS) return sp_class_frozen_id(v.cls_id);
   return TRUE;
 }
 /* The instance variables of a builtin value (lib/sp_gc.c's map, which does

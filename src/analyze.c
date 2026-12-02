@@ -7901,7 +7901,10 @@ void qc_rule_prepare(Compiler *c, char **keys) {
   qcr.lcls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   for (int j = 0; j < c->nclasses; j++)
     if (!class_ruby_name(c, j)) continue;
-    else if (!c->classes[j].is_builtin_const) { qcr.lcls[qcr.ncls++] = j; anh_add(&qcr.leaves, qcr_leaf(c, j)); }
+    /* (a class nested in another is the program's own even when its leaf
+       is a builtin's, `class A; module Process`: two such leaves are two
+       classes, and the C name of each is its own) */
+    else if (!c->classes[j].is_builtin_const || comp_class_in_namespace(c, j)) { qcr.lcls[qcr.ncls++] = j; anh_add(&qcr.leaves, qcr_leaf(c, j)); }
     else anh_add(&qcr.opened, class_ruby_name(c, j));
   int cap = 0;
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {

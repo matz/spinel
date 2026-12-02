@@ -7403,7 +7403,7 @@ static int si_class_may_stop(Compiler *c, int ref, int depth) {
      in OpenSSL::SSL, names no class by itself, and was taken for one that
      may stop) */
   NodeKind rk = nt_kind(c->nt, ref);
-  int k = nt_is_const_ref_kind(rk) ? const_node_class_index(c, ref) : comp_class_index(c, nm);
+  int k = nt_is_const_ref_kind(rk) ? const_node_class_index(c, ref) : -1;
   if (k < 0) return !is_builtin_exception_name(nm);
   for (int d = 0; k >= 0 && d < 64; d++) {
     ClassInfo *ci = &c->classes[k];

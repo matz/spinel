@@ -209,12 +209,17 @@ static int cplan_module_put_ahead(Compiler *c, const char *mname) {
       const int *argv = call_args(c->nt, id, &argc);
       for (int i = 0; i < argc; i++) {
         NodeKind k = nt_kind(c->nt, argv[i]);
-        const char *an = nt_is_const_ref_kind(k) ? nt_str(c->nt, argv[i], "name") : NULL;
-        for (int d = 0; an && comp_class_index(c, an) < 0 && d < c->nconsts; d++) {
-          const char *src = const_alias_source(c, an);
-          if (!src) break;
-          an = src;
-        }
+        int ci = nt_is_const_ref_kind(k) ? const_node_class_index(c, argv[i]) : -1;
+        const char *rn = ci >= 0 ? class_ruby_name(c, ci) : NULL;
+        const char *cl = rn ? strrchr(rn, ':') : NULL;
+        const char *an = rn ? (cl ? cl + 1 : rn)
+                       : nt_is_const_ref_kind(k) ? nt_str(c->nt, argv[i], "name") : NULL;
+        if (ci < 0)
+          for (int d = 0; an && d < c->nconsts; d++) {
+            const char *src = const_alias_source(c, an);
+            if (!src) break;
+            an = src;
+          }
         if (!an || (tail && sp_streq(an, tail))) return 1;
       }
     }
@@ -1125,7 +1130,7 @@ void cplan_root_ahead_free(Compiler *c) {
   free(c->root_ahead); c->root_ahead = NULL; c->nroot_ahead = c->croot_ahead = 0;
 }
 /* See call_plan.h. */
-int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead) {
+int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name"), *obj = core_class_name(CORE_OBJECT);
   int argc = 0;
@@ -1145,7 +1150,10 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *na
   /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
   if (e->blank) return -1;
   if (e->nbi > cap) return -1;
-  for (int i = 0; i < e->nbi; i++) ahead[(*nahead)++] = e->bi[i];
+  for (int i = 0; i < e->nbi; i++) {
+    if (ahead_ci) ahead_ci[*nahead] = -1;
+    ahead[(*nahead)++] = e->bi[i];
+  }
   /* (a program class of those that reaches the root method, the topmost of each such subtree: the call's own
      lookup, from its point, as the dispatch's arms are) */
   int *t = sp_xcalloc((size_t)(e->ncls > 0 ? e->ncls : 1), sizeof *t);
@@ -1157,6 +1165,7 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *na
       covered = j != i && t[j] == t[i] && is_descendant(c, e->cls[i], e->cls[j]);
     if (covered) continue;
     if (*nahead >= cap) { free(t); return -1; }
+    if (ahead_ci) ahead_ci[*nahead] = e->cls[i];
     ahead[(*nahead)++] = c->classes[e->cls[i]].name;
   }
   free(t);
@@ -9409,7 +9418,7 @@ const BuiltinClassOp *cplan_builtin_class_row(Compiler *c, int id, const char *c
   if (cop && cop->op.emit == BOPE_CLASS_NEW && cplan_class_new(c, id, NULL) == CNEW_NONE) return NULL;
   const char *a;
   for (int i = 0; cop && (a = builtin_ancestor_at(cls, i)); i++) {
-    int ci = comp_class_index(c, a);
+    int ci = comp_builtin_class_named(c, a);
     if (ci >= 0 && cplan_cmethod_target(c, id, ci, name, 0) >= 0) return NULL;
     if (sp_streq(a, cop->cls)) break;
   }
@@ -14579,7 +14588,7 @@ static int cpoly_obj_default_n(Compiler *c, int id, const char *name, int kwh, i
    class answers ahead, and it is the whole default. */
 static int cpoly_root_default_n(Compiler *c, int id, TyKind ret, int is_setter_val, PolyPlan *p, int *cap) {
   const char *ahead[CPLAN_ROOT_AHEAD];
-  int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, CPLAN_ROOT_AHEAD, &nahead);
+  int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Scope *ms = &c->scopes[mi];
   TyKind rs = repr_method_ret_storage(ms);

@@ -1575,6 +1575,10 @@ int comp_class_index(Compiler *c, const char *name) {
   return i;
 }
 
+int comp_class_c_name_exists(Compiler *c, const char *name) {
+  return c && name && class_hash_find(c, name) >= 0;
+}
+
 /* The lowest-index class whose def_node is node, -1 for none, and the next
    class of the same def_node after k. SPINEL_ELAB_CHECK=1 also scans the
    classes and reports where the chains answer otherwise. */
@@ -1616,7 +1620,7 @@ int comp_core_class(const Compiler *c, int k) {
    has is looked up by name as before (#10793) */
 int comp_builtin_class_named(Compiler *c, const char *name) {
   int k = builtin_core_class_slot(name);
-  return k >= 0 ? comp_core_class(c, k) : comp_class_index(c, name);
+  return k >= 0 ? comp_core_class(c, k) : comp_class_at_ruby_path(c, name);
 }
 
 static unsigned name_idx_hash(const char *s) { return sp_strhash(s); }

@@ -474,7 +474,7 @@ void an_const_presence(Compiler *c) {
      read tests it early. */
   for (int i = 0; i < c->nconsts; i++)
     if (c->consts[i].const_early &&
-        ((w.cmissing && !listed_only[i]) || comp_class_index(c, c->consts[i].name) >= 0))
+        ((w.cmissing && !listed_only[i]) || comp_class_c_name_exists(c, c->consts[i].name)))
       c->consts[i].const_early = 0;
   /* the name a flagged read shows ahead of the constant: "" at the top
      level. Each mark is a string (nt_node_set_str); every mark is found
@@ -666,9 +666,8 @@ static int const_read_written(const NodeTable *nt, int id) {
 static int const_class_presence(Compiler *c, int id, int program) {
   /* (a class test a split made: no instance of a class not yet defined exists) */
   if (nt_int(c->nt, id, "class_test", 0)) return 0;
-  const char *nm = key_name(c, id);
   NodeKind ik = nt_kind(c->nt, id);
-  int ci = !nm ? -1 : nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : comp_class_index(c, nm);
+  int ci = nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : -1;
   int plain = 0;
   if (!an_class_needs_presence(c, ci)) {
     /* (a plain header's class: the constant pass answers each read once and
@@ -741,5 +740,5 @@ int an_const_read_is_value(Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
   const char *nm = const_key_at(c, id);
   return (nt_kind_is_constant(k)) && nm &&
-         comp_class_index(c, nm) < 0 && !is_builtin_class_name(nm) && comp_const(c, nm);
+         const_node_class_index(c, id) < 0 && !is_builtin_class_name(nm) && comp_const(c, nm);
 }

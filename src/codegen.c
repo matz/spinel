@@ -21708,8 +21708,10 @@ int class_builtin_superclass(Compiler *c, int i) {
     if (exc_nm) sc_nm = exc_nm;
     /* a constant that holds a builtin (`Impl = ::Hash`), written once (const_single_write) */
     int sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, sc_node, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && comp_class_index(c, sc_nm) < 0 && d < 8; d++) {
+    int sc_cur = sc_node;
+    for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && const_node_class_index(c, sc_cur) < 0 && d < 8; d++) {
       int w = const_single_write(c, sc_nm), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
+      sc_cur = v;
       sc_k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
       sc_nm = nt_is_const_ref_kind(sc_k) ? key_name(c, v) : NULL;
       sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, v, "parent") < 0);
@@ -25215,7 +25217,7 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
                     "static void sp_ffi_fp_note(const char *mod, const char *name, sp_int addr) {\n");
         for (int fi = 0; fi < cf->n_ffi_funcs; fi++) {
           if (!cf->ffi_funcs[fi].via_fp) continue;
-          int ci = comp_class_index(cf, cf->ffi_funcs[fi].mod);
+          int ci = cf->ffi_funcs[fi].mod_cid;
           const char *rn = ci >= 0 ? class_ruby_name(cf, ci) : NULL;
           buf_printf(b, "  if (!strcmp(mod, \"%s\") && !strcmp(name, \"%s\")) ",
                      rn ? rn : cf->ffi_funcs[fi].mod, cf->ffi_funcs[fi].name);

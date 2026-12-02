@@ -5076,7 +5076,7 @@ void ffi_extern_name(Compiler *c, int fi, Buf *out) {
   if (!f->via_fp) { buf_printf(out, "sp_ffi_f%d_%s", fi, sym); return; }
   /* through the pointer the package's attach resolved (#11362), cast to the
      function type the specs declare */
-  int ci = comp_class_index(c, f->mod);
+  int ci = f->mod_cid;
   const char *rn = ci >= 0 ? class_ruby_name(c, ci) : NULL;
   buf_printf(out, "((%s (*)(", ffi_c_type(f->ret));
   for (int ai = 0; ai < f->nargs; ai++) buf_printf(out, "%s%s", ai ? ", " : "", ffi_c_type(f->args[ai]));
@@ -7405,7 +7405,7 @@ const char *mc_top(Compiler *c, const char *name) {
      Array() are all a method sharing a name with a type. Without this the two
      collide and the program fails to build on a C diagnostic that never
      mentions either. Same remedy as the runtime clash below. */
-  if (c && comp_class_index(c, name) >= 0) {
+  if (c && comp_class_c_name_exists(c, name)) {
     snprintf(buf, sizeof buf, "rb_%s", m);
     return buf;
   }

@@ -1300,6 +1300,7 @@ typedef struct {
                       NULL when no arg names one */
   int ret_struct;  /* likewise for the return: a struct returned by value,
                       copied into a fresh calloc'd one the call answers */
+  int mod_cid;     /* class index of the declaring module (-1 if unknown) */
 } FfiFunc;
 
 typedef struct { char *mod; char *name; int val; } FfiConst;     /* ffi_const */
@@ -2657,6 +2658,7 @@ int        comp_class_in_namespace(const Compiler *c, int k);   /* does class k 
 int comp_toplevel_class_make(Compiler *c);
 int comp_main_extend_defines(Compiler *c, int call_id, const char *name);
 int        comp_class_index(Compiler *c, const char *name);   /* -1 if none */
+int        comp_class_c_name_exists(Compiler *c, const char *name); /* 1 if any class uses C name `name` */
 /* The first-created class for a CORE_* slot, -1 if no class has been made
    or the slot is negative. */
 int        comp_core_class(const Compiler *c, int k);   /* CORE_* or a negative slot; -1 if none */

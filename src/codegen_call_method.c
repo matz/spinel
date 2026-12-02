@@ -3818,10 +3818,17 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           char kwp[24];
           int ta = emit_spread_args_kw(c, argv, argc, kwp, sizeof kwp);
           int tblk = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
+          /* (a yielder's step of the spread values, as the hoisted arguments' below (yb): the spread holds the
+             keywords as its last element where there are any, the Hash a yielder hands on) */
+          char syelse[256];
+          if (is_yield)
+            snprintf(syelse, sizeof syelse, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? "
+                     "sp_yielder_yield_v(_t%d->len, _t%d->data) : %s)", t, t, ta, ta, yield_else + 3);
+          const char *selse = is_yield ? syelse : yield_else;
           if (tblk >= 0)
-            buf_printf(b, "sp_poly_callable_spread_blk(_t%d, sp_box_poly_array(_t%d), %s, _t%d)%s", t, ta, kwp, tblk, yield_else);
+            buf_printf(b, "sp_poly_callable_spread_blk(_t%d, sp_box_poly_array(_t%d), %s, _t%d)%s", t, ta, kwp, tblk, selse);
           else
-            buf_printf(b, "sp_poly_callable_spread(_t%d, sp_box_poly_array(_t%d), %s)%s", t, ta, kwp, yield_else);
+            buf_printf(b, "sp_poly_callable_spread(_t%d, sp_box_poly_array(_t%d), %s)%s", t, ta, kwp, selse);
           return 1;
         }
       }
@@ -3843,10 +3850,12 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       TyKind *aptys = argc ? sp_xcalloc(argc, sizeof(TyKind)) : NULL;
       if (aptmp && !aptys) { free(aptmp); aptmp = NULL; }
       Buf pubs; memset(&pubs, 0, sizeof pubs);
-      /* `y.yield(...)` on a yielder a Class value's Enumerator.new hands its
-         block (an_pin_value_enum_yielders): the generator's step, ahead of
-         the NoMethodError for any other value; its arguments boxed (yb) */
-      int yv = is_yield && c->has_value_enum_new;
+      /* `y.yield(...)` on a yielder read as a value: the one a Class value's
+         Enumerator.new hands its block (an_pin_value_enum_yielders), or the
+         static generator's read back out of an Array or `(x; y)`: the
+         generator's step, ahead of the NoMethodError for any other value; its
+         arguments boxed (yb) */
+      int yv = is_yield;
       Buf yb; memset(&yb, 0, sizeof yb);
       if (yv) buf_printf(&yb, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? sp_yielder_yield_v(%d, ", t, t, argc);
       if (yv && !aptmp) buf_puts(&yb, "NULL");

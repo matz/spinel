@@ -8689,9 +8689,10 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
      method_legacy_int_abi at bind time; the call site cannot see it. A Method
      that fails either test falls through to the dispatch's NoMethodError
      default rather than being called with an ABI it cannot read. */
-  /* a yielder a Class value's Enumerator.new hands its block
-     (an_pin_value_enum_yielders): `y.yield(...)` is the generator's step */
-  if (c->has_value_enum_new && sp_streq(name, "yield") && tblk < 0) {
+  /* a yielder read as a value (a Class value's Enumerator.new hands its
+     block one, an_pin_value_enum_yielders; a static generator's is read back
+     out of an Array or `(x; y)`): `y.yield(...)` is the generator's step */
+  if (sp_streq(name, "yield") && tblk < 0) {
     Buf yb = {0}, yh = {0};
     buf_printf(&yb, "sp_yielder_yield_v(%d, ", argc);
     if (argc == 0) buf_puts(&yb, "NULL");

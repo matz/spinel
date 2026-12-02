@@ -54,6 +54,9 @@ int sp_pre_is_folded_op(const char *op);
 
 /* Is `name` a core class/module whose reopening can change a folded op? */
 int sp_pre_is_core_op_owner(const char *name, size_t len);
+/* `$~`, and the globals that read through it (`$&`, `` $` ``, `$'`, `$+`): a
+   match sets them for its frame */
+int sp_pre_is_match_global(const char *name, size_t len);
 
 /* Pure evaluation of compile-time values and predicates. */
 int sp_pre_val_truthy(const SpPreVal *v);

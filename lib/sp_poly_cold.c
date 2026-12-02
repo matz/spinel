@@ -610,6 +610,8 @@ static const char *sp_poly_obj_class_display(sp_RbVal v) {
 const char *sp_sym_inspect(sp_sym id)
 { if (id == (sp_sym)-1) return SPL("nil"); /* nilable-symbol sentinel */ return sp_sym_inspect_name(sp_sym_to_s(id)); }
 
+sp_RbVal sp_poly_puts_operand(sp_RbVal v) { return sp_poly_ary_operand(v); }
+
 void sp_poly_puts(sp_RbVal v)
 {
   switch (v.tag) {
@@ -694,8 +696,13 @@ void sp_poly_puts(sp_RbVal v)
         /* A user object (or any non-array OBJ) prints via to_s: delegate to
            sp_poly_to_s, which dispatches the class's user #to_s (falling back to
            the default #<Name:0x..>). The bare #<Object> print skipped the user
-           to_s for an object read from a collection (#3189). */
-        default: sp_puts_line(sp_poly_to_s(v)); break;
+           to_s for an object read from a collection (#3189). One that answers
+           to_ary with an Array prints that Array's elements, as CRuby's does. */
+        default: {
+          sp_RbVal a = sp_poly_puts_operand(v);
+          if (a.v.p != v.v.p) { sp_poly_puts(a); break; }
+          sp_puts_line(sp_poly_to_s(v)); break;
+        }
       }
       break;
     }
@@ -9992,8 +9999,9 @@ sp_Exception *sp_syserr_new_v(sp_int argc, const sp_RbVal *av) {
 
 void sp_File_puts_val(sp_File *f, sp_RbVal v) {
   /* rooted while it renders: a fresh Array is held by this call alone, and
-     an element's to_s allocates */
+     an element's to_s allocates; an object answering to_ary is its Array */
   SP_GC_ROOT_RBVAL(v);
+  v = sp_poly_puts_operand(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     sp_int n = sp_poly_length(v);
     for (sp_int i = 0; i < n; i++) sp_File_puts_val(f, sp_poly_arr_get(v, i));

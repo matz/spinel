@@ -1724,6 +1724,13 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         int wivx = comp_ivar_index(&c->classes[wcid], wivn);
         TyKind wivt = wivx >= 0 ? c->classes[wcid].ivar_types[wivx] : TY_UNKNOWN;
         if (wivt == TY_POLY && rhsk != TY_POLY) { *out = TY_POLY; return 1; }
+        /* an empty `[]` / `{}` / `Array.new` has no type of its own: the
+           store builds it as the slot's container, and the expression's
+           value is that container, as `@x = []` answers its slot */
+        if (rhsk == TY_UNKNOWN && wivx >= 0 && an_empty_container_kind(c, argv[0])) {
+          *out = ivar_value_ty(&c->classes[wcid], wivx);
+          return 1;
+        }
         { *out = rhsk; return 1; }
       }
       /* A hand-written `def x=(v)` is an assignment expression as well: its

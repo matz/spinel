@@ -3151,6 +3151,10 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           buf_printf(b, "_t%d->iv_%s = ", _atmp, iv_c(_abase));
           if (argc >= 1) {
             if (_aivt == TY_POLY && repr_of(c, argv[0]).kind != RK_BOXED) emit_one_arg(c, argv[0], 1, b);
+            /* an empty `[]` / `{}` or a bare Array.new / Hash.new is built
+               at the slot's kind, as the statement form builds it: the
+               assignment's value is the slot's container */
+            else if ((ty_is_array(_aivt) || ty_is_hash(_aivt)) && emit_empty_literal_as(c, argv[0], _aivt, b)) { }
             /* the other way: a typed slot (an --rbs seed pins it) given a
                boxed value, which the statement form already unboxes; stored
                raw, an sp_RbVal went into an sp_int (#4856) */

@@ -27956,7 +27956,10 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
              freeze), at a count it takes: one without a method of its own
              takes the builtin's answer, which that arm's re-entry gives a
              Class value too */
-          else if (eb2.p && eb2.p[0] && cplan_cls_value_arm(c, id) && class_value_builtin_answers(c, nm, 0))
+          else if (eb2.p && eb2.p[0] &&
+                   ((cplan_cls_value_arm(c, id) && class_value_builtin_answers(c, nm, 0)) ||
+                    (argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
+                     is_record_block_self_cmethod(nm))))
             snprintf(cls_raise, sizeof cls_raise, "%s", "");
           else snprintf(cls_raise, sizeof cls_raise, "%s", raise);
           /* The class arms read the receiver and the arguments hoisted

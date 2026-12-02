@@ -222,3 +222,18 @@ begin
 rescue ArgumentError
   puts "14b: ArgumentError"
 end
+
+# 15. User-defined self.members on a class or Struct subclass inside instance_eval
+class CustomMembers
+  def self.members = :custom_class
+end
+CustomStructMembers = Struct.new(:x)
+class SubStructMembers < CustomStructMembers
+  def self.members = :custom_struct
+end
+puts "15a: #{CustomMembers.instance_eval { members }.inspect}"
+puts "15b: #{SubStructMembers.instance_eval { members }.inspect}"
+puts "15c: #{CustomStructMembers.instance_eval { members }.inspect}"
+puts "15d: #{CustomStructMembers.instance_eval { self.members }.inspect}"
+members_proc = proc { members }
+puts "15e: #{CustomMembers.instance_eval(&members_proc).inspect} / #{SubStructMembers.instance_eval(&members_proc).inspect} / #{CustomStructMembers.instance_eval(&members_proc).inspect}"

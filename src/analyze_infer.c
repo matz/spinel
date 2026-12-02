@@ -7053,7 +7053,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         *out = uret == TY_UNKNOWN ? TY_POLY : uret;
         return 1;
       }
-      if ((recv_is_var || (nt_kind(nt, recv) == NK_SelfNode && ie_class_eval_target(c, recv) >= 0)) &&
+      int ie_rci = nt_kind(nt, recv) == NK_SelfNode ? ie_class_eval_target(c, recv) : -1;
+      int ie_rec_ok = ie_rci >= 0 && call_target(c, id, ie_rci, name, CT_CMETHOD, NULL) < 0;
+      if ((recv_is_var || ie_rec_ok) &&
           !has_blk && argc == 0 && nc <= 0 && nwrong == 0 && nblk == 0 &&
           is_record_block_self_cmethod(name)) {
         *out = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;

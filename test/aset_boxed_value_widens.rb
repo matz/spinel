@@ -154,3 +154,36 @@ mm = Mem.new
 mm.store(1, H[:r])
 mm.store(2, 5)
 p mm.ram
+
+# ... passed as a block (`each(&m)`)
+class Sink
+  attr_reader :buf
+
+  def initialize
+    @buf = [0, 0]
+  end
+
+  def put(v)
+    @buf[0] = v
+  end
+
+  def fill(src) = src.each(&method(:put))
+end
+sk = Sink.new
+sk.fill([H[:r]])
+p sk.buf
+
+# a store through a local that aliases the Array, and through a
+# parameter, read back out of the Array (through a Hash, boxed)
+al = Array.new(2, 1)
+bl = al
+bl[0] = H[:y]
+abox = {k: al}
+rl = [0]
+rl[0] = abox[:k][0]
+def setp(a, v) = a[1] = v
+pa = [1, 2]
+setp(pa, H[:f])
+rp = [0]
+rp[0] = pa[1]
+p [al, rl, pa, rp]

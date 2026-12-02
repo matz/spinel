@@ -4053,7 +4053,7 @@ static int value_kind_1(Compiler *c, int n, int depth);
 /* The stores into a variable's containers (vk_stores_build): a `[]=`, a
    push, an op-assign through an index, ... whose receiver is the variable,
    or an element read out of it `depth` levels down. */
-typedef struct { unsigned h; int vkind, key, depth, node; } VkStore;
+typedef struct { unsigned h; int vkind, key, depth, node; const char *name; } VkStore;
 static struct { const NodeTable *nt; int count; unsigned long edits; VkStore *v; int n; } vk_stores;
 static unsigned vk_name_hash(const char *s) {
   unsigned h = 2166136261u;
@@ -4094,7 +4094,7 @@ static void vk_writes_build(Compiler *c) {
         cap = cap ? cap * 2 : 256;
         vk_writes.v = sp_xrealloc(vk_writes.v, sizeof *vk_writes.v * (size_t)cap);
       }
-      vk_writes.v[vk_writes.n++] = (VkStore){ vk_name_hash(wn), q < 4 ? 2 : 3, 0, 0, w };
+      vk_writes.v[vk_writes.n++] = (VkStore){ vk_name_hash(wn), q < 4 ? 2 : 3, 0, 0, w, wn };
     }
   }
   qsort(vk_writes.v, (size_t)vk_writes.n, sizeof *vk_writes.v, vk_index_cmp);
@@ -4130,18 +4130,67 @@ static int vk_store_name(const char *nm) {
     if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
+/* Is call id `recv.method(:[]=)`, a Method object of a container's store? */
+static int vk_aset_method(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  int an; const int *av = nt_call_args(nt, id, &an);
+  return nm && sp_streq(nm, "method") && an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode &&
+         nt_str(nt, av[0], "value") && sp_streq(nt_str(nt, av[0], "value"), "[]=") &&
+         nt_ref(nt, id, "receiver") >= 0;
+}
+static int vk_cap_stores;
+static void vk_store_add(unsigned h, int vkind, int key, int d, int node, const char *name) {
+  if (vk_stores.n == vk_cap_stores) {
+    vk_cap_stores = vk_cap_stores ? vk_cap_stores * 2 : 256;
+    vk_stores.v = sp_xrealloc(vk_stores.v, sizeof *vk_stores.v * (size_t)vk_cap_stores);
+  }
+  vk_stores.v[vk_stores.n++] = (VkStore){ h, vkind, key, d, node, name };
+}
+static const int *vk_call_candidates(Compiler *c, int mi, int *n);
+/* The variables local `name` of scope sid holds the very object of (an
+   alias): a variable it is assigned (`y = x`), and for a method's
+   parameter each call's variable argument for it. A store through it is a
+   store into each of theirs. Answers how many went in out[]. */
+static int vk_alias_sources(Compiler *c, int sid, const char *name, int *out, int cap) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  for (int w = comp_lvw_first_valued(c, sid, name); w >= 0 && n < cap; w = comp_lvw_next_valued(c, w, sid, name)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+    int v = nt_paren_single(c->nt, nt_ref(nt, w, "value"));
+    int k2 = 0; const char *n2 = NULL;
+    if (v >= 0 && vk_var_of(c, v, &k2, &n2)) out[n++] = v;
+  }
+  Scope *sc = &c->scopes[sid];
+  LocalVar *lv = scope_local(sc, name);
+  if (!lv || !lv->is_param || sc->def_node < 0) return n;
+  int pk = -1;
+  for (int q = 0; q < sc->nparams; q++)
+    if (sc->pnames[q] && sp_streq(sc->pnames[q], name)) pk = q;
+  if (pk < 0) return n;
+  int ncand = 0;
+  const int *cand = vk_call_candidates(c, sid, &ncand);
+  for (int i = 0; i < ncand && n < cap; i++) {
+    if (nt_kind(nt, cand[i]) != NK_CallNode) continue;
+    int an; const int *av = nt_call_args(nt, cand[i], &an);
+    if (pk >= an) continue;
+    int v = nt_paren_single(c->nt, av[pk]);
+    int k2 = 0; const char *n2 = NULL;
+    if (v >= 0 && vk_var_of(c, v, &k2, &n2)) out[n++] = v;
+  }
+  return n;
+}
 static void vk_stores_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (vk_stores.nt == nt && vk_stores.count == nt->count && vk_stores.edits == nt->edits) return;
   free(vk_stores.v);
-  vk_stores.v = NULL; vk_stores.n = 0;
-  int cap = 0;
+  vk_stores.v = NULL; vk_stores.n = 0; vk_cap_stores = 0;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     int r;
     if (k == NK_CallNode) {
       const char *nm = nt_str(nt, id, "name");
-      if (!vk_store_name(nm)) continue;
+      /* (`a.method(:[]=)`: what its calls store, vk_store_value) */
+      if (!vk_store_name(nm) && !vk_aset_method(nt, id)) continue;
       r = nt_ref(nt, id, "receiver");
       if (r >= 0 && sp_streq(nm, "<<")) r = push_chain_base(c, r);
     }
@@ -4158,15 +4207,34 @@ static void vk_stores_build(Compiler *c) {
     int key = 0; const char *name = NULL;
     int vkind = r >= 0 ? vk_var_of(c, r, &key, &name) : 0;
     if (!vkind) continue;
-    if (vk_stores.n == cap) {
-      cap = cap ? cap * 2 : 256;
-      vk_stores.v = sp_xrealloc(vk_stores.v, sizeof *vk_stores.v * (size_t)cap);
+    vk_store_add(vk_name_hash(name), vkind, key, d, id, name);
+    /* ... and into what a local aliases, as far as a chain of four */
+    int work[32], nw = 0, seen[32], ns = 0;
+    if (vkind == 1) work[nw++] = r;
+    while (nw > 0) {
+      int a = work[--nw];
+      if (ns >= 32) break;
+      seen[ns++] = a;
+      int ak = 0; const char *an = NULL;
+      if (vk_var_of(c, a, &ak, &an) != 1 || ns > 4) continue;
+      int src[16], nsrc = vk_alias_sources(c, ak, an, src, 16);
+      for (int q = 0; q < nsrc; q++) {
+        int sk = 0; const char *sn = NULL;
+        int sv = vk_var_of(c, src[q], &sk, &sn), dup = 0;
+        for (int t = 0; t < ns && !dup; t++) {
+          int tk = 0; const char *tn = NULL;
+          dup = vk_var_of(c, seen[t], &tk, &tn) == sv && tk == sk && sp_streq(tn, sn);
+        }
+        if (dup) continue;
+        vk_store_add(vk_name_hash(sn), sv, sk, d, id, sn);
+        if (sv == 1 && nw < 32) work[nw++] = src[q];
+      }
     }
-    vk_stores.v[vk_stores.n++] = (VkStore){ vk_name_hash(name), vkind, key, d, id };
   }
   qsort(vk_stores.v, (size_t)vk_stores.n, sizeof *vk_stores.v, vk_index_cmp);
   vk_stores.nt = nt; vk_stores.count = nt->count; vk_stores.edits = nt->edits;
 }
+static int vk_aset_method_values(Compiler *c, int s, int depth);
 /* The element kind store `s` puts into its container (vk_stores) */
 static int vk_store_value(Compiler *c, int s, int depth) {
   const NodeTable *nt = c->nt;
@@ -4177,6 +4245,7 @@ static int vk_store_value(Compiler *c, int s, int depth) {
   const char *nm = nt_str(nt, s, "name");
   int an; const int *av = nt_call_args(nt, s, &an);
   if (nt_ref(nt, s, "block") >= 0 || !nm) return VK_ANY;
+  if (vk_aset_method(nt, s)) return vk_aset_method_values(c, s, depth);
   int v = VK_PENDING, from = 0, elems = 0;
   if (sp_streq(nm, "[]=")) {
     if (an == 3) { from = 2; elems = 1; }
@@ -4219,14 +4288,7 @@ static int vk_with_stores(Compiler *c, int v, int vkind, int key, const char *na
     if (s->vkind != vkind) continue;
     if (vkind == 1 && s->key != key) continue;
     if (vkind == 2 && !ivar_class_line(c, s->key, key) && !ivar_class_line(c, key, s->key)) continue;
-    int sr = nt_ref(c->nt, s->node, "receiver");
-    const char *sn = NULL; int sk = 0;
-    for (int r = nt_paren_single(c->nt, sr); r >= 0; ) {   /* (the base's own name) */
-      if (vk_var_of(c, r, &sk, &sn)) break;
-      if (nt_kind(c->nt, r) != NK_CallNode) break;
-      r = nt_paren_single(c->nt, nt_ref(c->nt, r, "receiver"));
-    }
-    if (!sn || !sp_streq(sn, name)) continue;
+    if (!s->name || !sp_streq(s->name, name)) continue;
     v = vk_apply(v, s->depth, vk_store_value(c, s->node, depth));
   }
   return v;
@@ -4279,13 +4341,24 @@ static int vk_spelled(Compiler *c, int mi) {
 }
 /* The calls that may call a Method object (`m.call(a)`, `m[a]`, `m.(a)`,
    `m === a`), made once per node table */
-static struct { const NodeTable *nt; int count; unsigned long edits; int *v, n; } vk_mcalls;
+static struct { const NodeTable *nt; int count; unsigned long edits; int *v, n, *b, nb; } vk_mcalls;
 static void vk_mcalls_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (vk_mcalls.nt == nt && vk_mcalls.count == nt->count && vk_mcalls.edits == nt->edits) return;
-  free(vk_mcalls.v);
-  vk_mcalls.v = NULL; vk_mcalls.n = 0;
-  int cap = 0;
+  free(vk_mcalls.v); free(vk_mcalls.b);
+  vk_mcalls.v = NULL; vk_mcalls.n = 0; vk_mcalls.b = NULL; vk_mcalls.nb = 0;
+  int cap = 0, bcap = 0;
+  /* ... and the values a call passes as its block (`each(&m)`), but a
+     Symbol's */
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, id) {
+    int e = nt_ref(nt, id, "expression");
+    if (e < 0 || nt_kind(nt, e) == NK_SymbolNode) continue;
+    if (vk_mcalls.nb == bcap) {
+      bcap = bcap ? bcap * 2 : 64;
+      vk_mcalls.b = sp_xrealloc(vk_mcalls.b, sizeof(int) * (size_t)bcap);
+    }
+    vk_mcalls.b[vk_mcalls.nb++] = id;
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || nt_ref(nt, id, "receiver") < 0 ||
@@ -4299,9 +4372,39 @@ static void vk_mcalls_build(Compiler *c) {
   }
   vk_mcalls.nt = nt; vk_mcalls.count = nt->count; vk_mcalls.edits = nt->edits;
 }
+/* Does set kind v hold entry (tag, val)? */
+static int vk_set_has(int v, int tag, int val) {
+  if (!vk_is_set(v)) return 0;
+  const VkSet *st = vk_set_of(v);
+  for (int q = 0; q < st->n; q++)
+    if (st->e[q].tag == tag && st->e[q].val == val) return 1;
+  return 0;
+}
+static int vk_iter_param(Compiler *c, int call, int at, int rn, int depth);
+/* The kind the blocks passed as `&m` that may be Method object (tag, val)
+   hand its parameter `pk` of `np`: a builtin iterator's elements, as to a
+   literal block's (vk_iter_param); any other call's, or a block whose
+   kind nothing here knows, of any kind. */
+static int vk_method_object_blocks(Compiler *c, int tag, int val, int pk, int np, int depth) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int k = VK_PENDING;
+  for (int i = 0; i < vk_mcalls.nb && k != VK_ANY; i++) {
+    int b = vk_mcalls.b[i];
+    int rk = value_kind_1(c, nt_ref(nt, b, "expression"), depth + 1);
+    if (rk == VK_UNSETTLED || rk == VK_ANY) { k = vk_join(k, rk); continue; }
+    if (!vk_set_has(rk, tag, val)) continue;
+    int call = par ? par[b] : -1;
+    if (call >= 0 && nt_kind(nt, call) == NK_ArgumentsNode) call = par[call];
+    if (tag != VE_METH || call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != b) return VK_ANY;
+    k = vk_join(k, vk_iter_param(c, call, pk, np, depth));
+  }
+  return k;
+}
 /* The kind the calls of a Method object of method `mi` pass for its
-   parameter `pk` of `np`: each call whose receiver may hold it. A receiver
-   of a kind nothing here knows may hold it as well. */
+   parameter `pk` of `np`: each call whose receiver may hold it, and each
+   block it may be passed as. A receiver of a kind nothing here knows may
+   hold it as well. */
 static int vk_method_object_args(Compiler *c, int mi, int pk, int np, int depth) {
   const NodeTable *nt = c->nt;
   vk_mcalls_build(c);
@@ -4325,6 +4428,31 @@ static int vk_method_object_args(Compiler *c, int mi, int pk, int np, int depth)
       if (nt_kind(nt, av[q]) == NK_SplatNode || nt_kind(nt, av[q]) == NK_BlockArgumentNode) return VK_ANY;
     k = vk_join(k, value_kind_1(c, av[pk], depth + 1));
   }
+  if (k != VK_ANY) k = vk_join(k, vk_method_object_blocks(c, VE_METH, mi, pk, np, depth));
+  return k;
+}
+/* The kind of the values `a.method(:[]=)` made at call s stores: each
+   call `m[i, v]` / `m.call(i, v)` of a Method object it may be stores v;
+   passed as a block, or held by a value of a kind nothing here knows,
+   anything. */
+static int vk_aset_method_values(Compiler *c, int s, int depth) {
+  const NodeTable *nt = c->nt;
+  vk_mcalls_build(c);
+  int k = VK_PENDING;
+  for (int i = 0; i < vk_mcalls.n && k != VK_ANY; i++) {
+    int u = vk_mcalls.v[i];
+    int an; const int *av = nt_call_args(nt, u, &an);
+    if (an != 2 || nt_ref(nt, u, "block") >= 0) continue;
+    int r = nt_ref(nt, u, "receiver");
+    TyKind rt = infer_type(c, r);
+    if (rt != TY_POLY && rt != TY_METHOD && rt != TY_UNKNOWN) continue;
+    int rk = value_kind_1(c, r, depth + 1);
+    if (rk == VK_UNSETTLED || rk == VK_ANY) { k = vk_join(k, rk); continue; }
+    if (!vk_set_has(rk, VE_ASET, s)) continue;
+    if (nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[1]) == NK_SplatNode) return VK_ANY;
+    k = vk_join(k, value_kind_1(c, av[1], depth + 1));
+  }
+  if (k != VK_ANY) k = vk_join(k, vk_method_object_blocks(c, VE_ASET, s, 1, 2, depth));
   return k;
 }
 /* an_scope_call_candidates of method scope mi, kept per scope while the
@@ -4461,6 +4589,7 @@ static int vk_method_answer(Compiler *c, int mi, int depth) {
    to hands it. Only the builtin iterators over a container or a count are
    followed: each element of an Array (or a Hash's value) of one kind, an
    index, an Integer of a count or a Range. */
+static int vk_iter_param(Compiler *c, int call, int at, int rn, int depth);
 static int vk_block_param_kind(Compiler *c, int n, const char *nm, int depth) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -4481,6 +4610,12 @@ static int vk_block_param_kind(Compiler *c, int n, const char *nm, int depth) {
   if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return VK_ANY;
   int rn = 0;
   while (rn < 9 && block_param_name(c, blk, rn)) rn++;
+  return vk_iter_param(c, call, at, rn, depth);
+}
+/* The kind the builtin iterator `call` hands its block's parameter number
+   `at` of `rn` (a literal block's, or a Method's passed with `&m`) */
+static int vk_iter_param(Compiler *c, int call, int at, int rn, int depth) {
+  const NodeTable *nt = c->nt;
   const char *it = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver");
   if (!it || recv < 0) return VK_ANY;
@@ -4655,7 +4790,7 @@ static int vk_method_object(Compiler *c, int n, int recv, const char *sym, int d
     else {
       /* a builtin container's `[]=` taken as a Method answers the value it
          stores, whatever the container holds */
-      if (sp_streq(sym, "[]=") && (ty_is_array(rt) || ty_is_hash(rt))) return vk_set1(VE_ASET, 0);
+      if (sp_streq(sym, "[]=") && (ty_is_array(rt) || ty_is_hash(rt))) return vk_set1(VE_ASET, n);
       int rk = value_kind_1(c, recv, depth + 1);
       /* (a boxed receiver every source of which is one class's object) */
       if (rk >= 0 && vk_lvl(rk) == 0 && ty_is_object((TyKind)rk)) {
@@ -4664,7 +4799,7 @@ static int vk_method_object(Compiler *c, int n, int recv, const char *sym, int d
       }
       else if (rk < 0 || vk_lvl(rk) < 1) return rk == VK_UNSETTLED ? rk : VK_ANY;
       else if (sp_streq(sym, "[]")) return vk_set1(VE_AREF, rk);
-      else if (sp_streq(sym, "[]=")) return vk_set1(VE_ASET, rk);
+      else if (sp_streq(sym, "[]=")) return vk_set1(VE_ASET, n);
       else return VK_ANY;
     }
   }
@@ -4805,8 +4940,14 @@ static int value_kind_2(Compiler *c, int n, int depth) {
     return VK_PENDING;
   TyKind t = infer_type(c, n);
   if (t != TY_POLY && t != TY_POLY_ARRAY && t != TY_SYM_POLY_HASH && t != TY_STR_POLY_HASH && t != TY_POLY_POLY_HASH &&
-      t != TY_METHOD)
-    return vk_of_type(t);
+      t != TY_METHOD) {
+    int v = vk_of_type(t);
+    /* a typed container a variable holds takes the stores into it through
+       an alias too, which its type does not see (`b = a; b[0] = s`) */
+    int key = 0; const char *name = NULL;
+    int vkind = v >= 0 && vk_lvl(v) >= 1 ? vk_var_of(c, n, &key, &name) : 0;
+    return vkind ? vk_with_stores(c, v, vkind, key, name, depth) : v;
+  }
   switch (nt_kind(nt, n)) {
   case NK_ArrayNode: {
     int en = 0; const int *el = nt_arr(nt, n, "elements", &en);
@@ -5710,7 +5851,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            for an op-assign below: `t[1][1] = t[0][1] * q` stores a Rational) */
         if (vt == TY_POLY) {
           TyKind pv = infer_type_oa_pinned(c, argv[1]);
-          if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) vt = pv;
+          /* (unless the value's sources say it may be of another kind: a
+             store into the table through an alias, value_kind) */
+          if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) {
+            int pk = value_kind(c, argv[1]);
+            if (pk == VK_UNSETTLED || pk == vk_of_type(pv)) vt = pv;
+          }
         }
         knode = argv[0]; vnode = argv[1];
         /* a range key is a splice: the RHS contributes element evidence */

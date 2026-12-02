@@ -9215,7 +9215,9 @@ static int pre_nt_frame_reads_match(const NodeTable *nt, int id, int root) {
   NodeKind k = nt_kind(nt, id);
   if (!root && pre_nt_is_frame_kind(k)) return 0;
   if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode) return 1;
-  if (k == NK_GlobalVariableReadNode) {
+  /* (`$~ ||= v`, `&&=`: a read of the state before the write) */
+  if (k == NK_GlobalVariableReadNode || k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
+      k == NK_GlobalVariableOperatorWriteNode) {
     const char *gn = nt_str(nt, id, "name");
     if (gn && sp_pre_is_match_global(gn, strlen(gn))) return 1;
   }

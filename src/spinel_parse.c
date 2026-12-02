@@ -1632,7 +1632,9 @@ static int sp_pre_pm_match_hot(const SpPreFileCtx *ctx, const pm_parser_t *p, co
   for (int i = 0; i < ctx->nframes; i++) {
     const SpPreFrame *f = &ctx->frames[i];
     if (f->p != p || node->location.start < f->start || node->location.start >= f->end) continue;
-    if (!in || f->start >= in->start) in = f;
+    /* the innermost: the later start, or on one start the narrower (a file
+       that opens with a def starts with its method) */
+    if (!in || f->start > in->start || (f->start == in->start && f->end < in->end)) in = f;
   }
   return in ? in->hot : 1;
 }
@@ -2095,8 +2097,14 @@ static bool sp_pre_pm_match_read_visit(const pm_node_t *node, void *data) {
   switch (PM_NODE_TYPE(node)) {
   case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: return false;
   case PM_BACK_REFERENCE_READ_NODE: case PM_NUMBERED_REFERENCE_READ_NODE: m->hit = 1; return false;
-  case PM_GLOBAL_VARIABLE_READ_NODE: {
-    const pm_constant_t *nm = pm_constant_pool_id_to_constant(&m->p->constant_pool, ((const pm_global_variable_read_node_t *)node)->name);
+  /* `$~ ||= v`, `&&=`: a read of the state before the write */
+  case PM_GLOBAL_VARIABLE_READ_NODE: case PM_GLOBAL_VARIABLE_OR_WRITE_NODE:
+  case PM_GLOBAL_VARIABLE_AND_WRITE_NODE: case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {
+    pm_constant_id_t id = PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_READ_NODE ? ((const pm_global_variable_read_node_t *)node)->name
+                        : PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_OR_WRITE_NODE ? ((const pm_global_variable_or_write_node_t *)node)->name
+                        : PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_AND_WRITE_NODE ? ((const pm_global_variable_and_write_node_t *)node)->name
+                        : ((const pm_global_variable_operator_write_node_t *)node)->name;
+    const pm_constant_t *nm = pm_constant_pool_id_to_constant(&m->p->constant_pool, id);
     if (sp_pre_is_match_global((const char *)nm->start, nm->length)) { m->hit = 1; return false; }
     return true;
   }
@@ -2125,6 +2133,9 @@ static void sp_pre_note_frame(const pm_parser_t *p, SpPreFileCtx *ctx, const pm_
   default: return;
   }
   SpPreMatchScan m = { p, 0 };
+  /* a method's parameter defaults are its frame's (its receiver, `def obj.m`, the enclosing one's) */
+  if (PM_NODE_TYPE(node) == PM_DEF_NODE && ((const pm_def_node_t *)node)->parameters)
+    pm_visit_node((const pm_node_t *)((const pm_def_node_t *)node)->parameters, sp_pre_pm_match_read_visit, &m);
   if (body) pm_visit_node(body, sp_pre_pm_match_read_visit, &m);
   SpPreFrame f = { p, node->location.start, node->location.end, m.hit };
   sp_pre_frame_add(ctx, &f);

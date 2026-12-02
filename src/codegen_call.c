@@ -28420,7 +28420,13 @@ static int operand_raises(Compiler *c, int v) {
    operand anyway, so binding it ahead of the call moves nothing; only the
    root is new. The receiver (operand 0 when has_recv) is one too: a call's
    answer passed bare beside an interpolated key (`mk["#{k}"]`) was
-   collected while the key was built. */
+   collected while the key was built. But not a boxed receiver: the call
+   dispatches on it, and the dispatch holds it and then the arguments, in
+   order, as each arm takes them (string_group_at leaves them to it too).
+   Bound ahead, the receiver took the arguments after it into the
+   ordering, which left a variable's read to the dispatch while it ran the
+   argument that rebinds the variable first: `pick.put(s, (s = nil; w))`
+   passed nil. */
 static void operands_held_for_later(Compiler *c, const int *operand, int nop, int has_recv, int *held) {
   int later = 0, raises_later = 0;
   for (int i = nop - 1; i >= 0; i--) {
@@ -28451,7 +28457,8 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
        parenthesized String is no operand the ordering binds, and
        `s.sub((f; "b"), g)` ran in C's order, g possibly first. Whether f
        has an effect is not asked: `1 / z` raises) */
-    if (later && !ran && operand_binds_as_value(nt_kind(c->nt, v)) && !operand_reads_string_slot(c, v) &&
+    if (later && !ran && (i >= has_recv || r.as_ty != TY_POLY) &&
+        operand_binds_as_value(nt_kind(c->nt, v)) && !operand_reads_string_slot(c, v) &&
         (needs_root(r.as_ty) || r.as_ty == TY_POLY) && r.as_ty != TY_STRBUF && !r.handle && !r.demand &&
         !repr_frozen_literal_alone(c, v) && operand_allocates_beside(c, v))
       held[i] = 1;

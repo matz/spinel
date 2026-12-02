@@ -119,3 +119,17 @@ fz = [0.5, 1.5]
 fz[0] = (x - 2) * 0.5
 fz[1] = fz[0] / (x + 1)
 p fz
+
+# a value read out of a constant Hash, a general Array or a block parameter
+# widens only when one of its sources is of another kind
+TBL = {a: [1, 2], b: [3, Rational(1, 2)]}
+ra = [1, 2]
+ra[0] = TBL[:a][1]
+rb = [1, 2]
+rb[0] = TBL[:b][1]
+mixed = [1, "s", 2.5]
+rc = [0, 0, 0]
+mixed.each_with_index { |e, i| rc[i] = e }
+rd = [0, 0]
+[[1, 2]].each { |i, b| rd[i] = b }
+p [ra, rb, rc, rd]

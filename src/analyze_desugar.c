@@ -32529,8 +32529,9 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     }
     int a = nt_ref(nt, sup[i], "arguments"), an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    /* (the name read twice, for the message and the error: a variable or a Symbol) */
-    if (an < 1 || an > 65 || (nt_kind(nt, av[0]) != NK_LocalVariableReadNode && nt_kind(nt, av[0]) != NK_SymbolNode)) return 0;
+    /* (the name read twice, for the message and the error: a variable or a Symbol, another expression held in a
+       local first) */
+    if (an < 1 || an > 65) return 0;
     /* (keywords last, `super(n, *a, **k)`: the list's last element, as a bare super's) */
     for (int j = 0; j < an; j++)
       if ((!mms_plain_arg(nt, av[j]) && !(j > 0 && j == an - 1 && nt_kind(nt, av[j]) == NK_KeywordHashNode)) ||
@@ -32633,14 +32634,17 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
        local ahead of both, the name first where a later one writes its
        variable, `super(name, (name = :x))`, as the call reads it first) */
     int guarded = nt_kind(nt, name) != NK_SymbolNode, hold[2], nh = 0;
+    /* (a name that is neither, `super([n, 1][0], 1)` or `super((x; n), ...)`: evaluated once, ahead of the rest) */
+    if (nt_kind(nt, sp) == NK_SuperNode && guarded && nt_kind(nt, name) != NK_LocalVariableReadNode)
+      hold[nh++] = mms_hold(c, nt, sp, "f", name, &name);
     if (ne > 0 && nt_kind(nt, sp) == NK_SuperNode) {
       int rewrites = 0, runs = 0;
-      for (int j = 0; j < ne && guarded && !rewrites; j++) {
+      for (int j = 0; j < ne && guarded && !nh && !rewrites; j++) {
         rewrites = subtree_writes_var(c, elems[j], nt_str(nt, name, "name"), VW_LOCAL);
         runs |= subtree_may_run_proc(c, elems[j]);
       }
       /* (...or runs a proc of the body's that writes it: `super(name, mutate.call)`) */
-      if (!rewrites && runs) rewrites = mms_proc_writes(c, nt, body, nt_str(nt, name, "name"));
+      if (!nh && !rewrites && runs) rewrites = mms_proc_writes(c, nt, body, nt_str(nt, name, "name"));
       if (rewrites) hold[nh++] = mms_hold(c, nt, sp, "f", name, &name);
       hold[nh++] = mms_hold(c, nt, sp, "a", list, &list);
     }

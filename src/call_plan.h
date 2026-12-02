@@ -1770,8 +1770,8 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
    before the lookup, so a def that stays private to a receiver costs nothing more. A top-level def's lowering takes
    main's self, so a call that runs it with another self holds or refuses where it does. */
 int cplan_top_name_reads_self(Compiler *c, const char *name);
-/* ...run on a Class value: a self or ivar read, a bare call the program or Class and Module answer, a call of a
-   top-level def that does; not a bare call only a builtin below Object answers (Thread#raise) */
+/* ...run on a Class value: as cplan_top_name_reads_self, but a bare call of a Kernel function that ignores self
+   (`raise`), which a builtin below Object also answers (Thread#raise), is none */
 int cplan_top_name_reads_class_self(Compiler *c, const char *name);
 /* nil's method for the call when it is closed to it (private, or
    protected to this caller): cplan_root_method's from NilClass; -1

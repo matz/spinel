@@ -582,8 +582,7 @@ static void cplan_top_edge_add(int **edges, int *n, int *cap, int from, int to) 
    reversed edges with one worklist, so the cost is linear in the nodes. They
    are asked again only for another tree. */
 /* Does a Class value answer `m` itself, through Class or Module: a bare call
-   of it in a top-level def reads the class it runs on, where a builtin
-   below Object answering it (Thread#raise) does not apply */
+   of it in a top-level def reads the class it runs on */
 static int class_value_answers_builtin(const char *m) {
   static SpStrSet names; static int ready = 0;
   if (!ready) {
@@ -628,9 +627,12 @@ static void cplan_top_self_marks(Compiler *c) {
       if (!nm) { mk[sc] = 3; break; }
       if (nt_ref(nt, id, "receiver") >= 0) break;
       if (comp_name_answered_any_side(c, nm)) { mk[sc] = 3; break; }
-      /* (a builtin below Object answering it, Thread#raise, reads self (bit 1); on a Class value only Class's and
-         Module's own (bit 2)) */
-      if (builtin_name_below_object(nm)) { mk[sc] |= class_value_answers_builtin(nm) ? 3 : 1; break; }
+      /* (a builtin below Object answering it, Thread#raise, reads self (bit 1); on a Class value (bit 2) the name is
+         Class's or Module's, or a Kernel function that ignores self, or reaches the class's method_missing) */
+      if (builtin_name_below_object(nm)) {
+        mk[sc] |= class_value_answers_builtin(nm) || !kernel_function_ignores_self(nm) ? 3 : 1;
+        break;
+      }
       int found = 0;
       for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t))
         if (cplan_is_top_def_scope(c, t)) { found = 1; if (canon[t] != sc) cplan_top_edge_add(&edges, &ne, &cap, sc, canon[t]); }

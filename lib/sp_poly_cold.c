@@ -6035,6 +6035,14 @@ sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
     r->meth = SPL("each_with_index");
     return r;
   }
+  /* ...and so is a program Enumerable, whose #each runs only as far as the
+     pairs are read */
+  { sp_RbVal g = sp_poly_user_gen(arr);
+    if (g.tag == SP_TAG_OBJ) {
+      SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT_RBVAL(g);
+      sp_Enumerator *r = sp_Enumerator_with_index((sp_Enumerator *)g.v.p, off);
+      return sp_enum_with_src(r, arr, SPL("each_with_index"));
+    } }
   /* ...and so is an endless String Range, which streams by succ */
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_STR_RANGE && arr.v.p &&
       !sp_srange_value(arr.v.p).last) {
@@ -9445,7 +9453,12 @@ int sp_poly_enum_find_index_val(sp_RbVal v, sp_RbVal x, sp_oint *out) {
   if (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE ||
       v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_ENUMERATOR)
     items = sp_enum_items_from(v);
-  else items = sp_poly_user_elems(v);
+  else {
+    /* a program Enumerable's #each runs only to the first hit */
+    sp_RbVal g = sp_poly_user_gen(v);
+    if (g.tag == SP_TAG_OBJ) { *out = sp_enum_find_index_val(g, x); return 1; }
+    items = sp_poly_user_elems(v);
+  }
   if (!items) return 0;
   SP_GC_ROOT(items);
   *out = sp_oint_nil();
@@ -10119,6 +10132,14 @@ sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
       ((sp_Range *)v.v.p)->noend)
     return sp_Enumerator_regroup(sp_Enumerator_new_from(v), n, cons);
   SP_GC_ROOT_RBVAL(v);
+  /* a program Enumerable's #each runs only as far as the windows are read,
+     through the Enumerator over it; labeled with the receiver */
+  { sp_RbVal g = sp_poly_user_gen(v);
+    if (g.tag == SP_TAG_OBJ) {
+      SP_GC_ROOT_RBVAL(g);
+      sp_Enumerator *r = sp_Enumerator_regroup((sp_Enumerator *)g.v.p, n, cons);
+      return r ? sp_enum_with_src(r, v, r->meth) : r;
+    } }
   sp_RbVal a = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE ? v
              : sp_box_poly_array(sp_poly_to_a_arr_as(v, cons ? "each_cons" : "each_slice", 0));
   sp_Enumerator *e = cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n);

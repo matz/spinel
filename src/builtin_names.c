@@ -3845,9 +3845,11 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   else if (sp_streq(name, "__noarg inspect")) stands = i == 0 ? "inspect" : NULL;
   else if (sp_streq(name, "__enum_to_a")) stands = i == 0 ? "each" : i == 1 ? "to_a" : i == 2 ? "deconstruct" : NULL;
   /* the generator over #each (synth_to_enum_generators): the boxed
-     receiver's first, take, include? and lazy run it (sp_obj_each_gen) */
+     receiver's first, take, include?, lazy, blockless windows and
+     each_with_index, and find_index run it (sp_obj_each_gen) */
   else if (sp_streq(name, "__to_enum_each"))
-    stands = i == 0 ? "first" : i == 1 ? "take" : i == 2 ? "include?" : i == 3 ? "member?" : i == 4 ? "lazy" : NULL;
+    stands = i == 0 ? "first" : i == 1 ? "take" : i == 2 ? "include?" : i == 3 ? "member?" : i == 4 ? "lazy" :
+             i == 5 ? "each_slice" : i == 6 ? "each_cons" : i == 7 ? "each_with_index" : i == 8 ? "find_index" : NULL;
   if (stands && proto) *proto = stands;
   return stands != NULL;
 }

@@ -969,15 +969,14 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* Dir.glob(pattern, flags, base:, sort:): the positional flags beside the keywords */
     if (sp_streq(name, "glob") && argc == 3 && nt_kind(nt, argv[2]) == NK_KeywordHashNode &&
         nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
-        !(cplan_builtin_call(c, id) && ty_is_string(comp_ntype(c, argv[1]))) &&
+        !nt_pass_flag(nt, id, NT_PF_DIR_AREF) &&
         emit_dir_glob_options(c, argv[0], argv[2], argv[1], b)) return 1;
     /* Dir.glob(pattern, flags): a positional flag word with no keyword, which
        sp_dir_glob_keywords reads as flags: does, over a pattern or an Array
-       of them. The Dir[] surface alias is marked builtin-only and keeps its
-       multiple-pattern route. */
+       of them. Dir[] (NT_PF_DIR_AREF) keeps its multiple-pattern route. */
     if (sp_streq(name, "glob") && argc == 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
         nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
-        !cplan_builtin_call(c, id)) {
+        !nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
       buf_puts(b, "({ ");
       int first = emit_rooted_arg_list(c, argv, 2, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
       buf_printf(b, "sp_dir_glob_keywords(_t%d, sp_box_nil(), _t%d, 1, sp_box_nil(), 0); })", first, first + 1);
@@ -985,20 +984,18 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     /* Dir[*pats] / Dir.glob(*pats), and Dir[a, b]: every pattern a splat
        holds or an argument names, gathered into one list for the union.
-       Dir[a, b, base:, sort:], its patterns Strings, hands the list and its
+       Dir[a, b, base:, sort:] (NT_PF_DIR_AREF) hands the list and its
        keywords to sp_dir_glob_keywords, the keyword values evaluated after
        the patterns, in source order. */
     if (sp_streq(name, "glob") && argc >= 1 &&
         (argc > 1 || nt_kind(nt, argv[0]) == NK_SplatNode)) {
       int pats = 1, kwh = -1, npat = argc;
-      if (argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && cplan_builtin_call(c, id)) {
+      if (argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
         kwh = argv[argc - 1]; npat = argc - 1;
       }
       for (int ai = 0; ai < npat; ai++) {
         if (nt_kind(nt, argv[ai]) == NK_KeywordHashNode || comp_ntype(c, argv[ai]) == TY_INT ||
             nt_kind(nt, argv[ai]) == NK_ConstantPathNode) pats = 0;
-        /* beside keywords, a second argument that is no String is glob's flags */
-        if (kwh >= 0 && nt_kind(nt, argv[ai]) != NK_SplatNode && !ty_is_string(comp_ntype(c, argv[ai]))) pats = 0;
       }
       int kvals[2], kn = 0, bi = -1, si = -1;
       if (kwh >= 0) {

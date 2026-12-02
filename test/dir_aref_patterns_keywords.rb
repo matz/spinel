@@ -19,6 +19,25 @@ begin
   rescue ArgumentError => e
     p e.message
   end
+  # Dir.glob's second argument is its flags, with a block or without
+  begin
+    Dir.glob("v*", "b*", base: dir) { |f| p f }
+  rescue TypeError => e
+    p e.class
+  end
+  begin
+    Dir.glob("v*", "b*", base: dir)
+  rescue TypeError => e
+    p e.class
+  end
+  r = []
+  Dir.glob(["v*", "b*"], 0, base: dir) { |f| r << f }
+  p r
+  Dir.chdir(dir) do
+    r = []
+    Dir.glob(["v*", "b*"], 0) { |f| r << f }
+    p r
+  end
 ensure
   %w[visible b.txt a a-b].each { |f| File.delete(File.join(dir, f)) }
   Dir.rmdir(dir)

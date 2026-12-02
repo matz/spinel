@@ -18611,6 +18611,9 @@ int desugar_dir_surface(Compiler *c) {
     const char *alias = dir_surface_alias(nm, 0);
     if (alias) {
       nt_node_set_str(nt, id, "name", alias);
+      /* Dir[] takes patterns only, where Dir.glob's second is its flags:
+         the emitter tells the two apart by this mark */
+      if (is_aref_name(nm)) nt_pass_flag_set(nt, id, NT_PF_DIR_AREF);
       nt_mark_builtin_call(nt, id); changed = 1; continue;
     }
 
@@ -18679,6 +18682,9 @@ int desugar_dir_surface(Compiler *c) {
             ? NULL : dir_surface_alias(nm, 1);
     if (alias) {
       nt_node_set_str(nt, id, "name", alias);
+      /* Dir[] takes patterns only, where Dir.glob's second is its flags:
+         the emitter tells the two apart by this mark */
+      if (is_aref_name(nm)) nt_pass_flag_set(nt, id, NT_PF_DIR_AREF);
       nt_mark_builtin_call(nt, id); changed = 1; continue;
     }
 

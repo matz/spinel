@@ -18,3 +18,5 @@
 [:b3_kernel_str_arr, :kept_val, false, false, false, false, false, false]
 [:b3_mod_loop, 0, true, false]
 [:b3_mod_loop, 1, false, true]
+[:b4_dyn_first, 3, [3, 1], [:vf, 4]]
+[:b4_pub_first, :err]

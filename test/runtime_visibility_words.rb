@@ -106,3 +106,14 @@ while m < 2
   module UserMod; private :um; end
   m += 1
 end
+
+# A visibility-gated user method sharing a builtin name must not prevent
+# dynamic send splat length dispatch from reaching the builtin arm.
+class VisFirst
+  def first(n = 1) = [:vf, n]
+  private :first if ARGV.empty?
+end
+def vis_dyn(o, m, *a) = o.send(m, *a)
+def vis_pub_first(o, *a) = o.public_send(:first, *a)
+p [:b4_dyn_first, vis_dyn([3, 1], :first), vis_dyn([3, 1, 4], :first, 2), vis_dyn(VisFirst.new, :first, 4)]
+p [:b4_pub_first, begin; vis_pub_first(VisFirst.new, 2); :ok; rescue NoMethodError; :err; end]

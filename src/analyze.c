@@ -45706,6 +45706,31 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
          `def self.new` is not the one `Hash.new` reaches. */
       if (ctor >= 0 && splat_ctor_other_cnew(c, s, recv)) continue;
       if (splat_builtin_ctor_other_cnew(c, s, id)) continue;
+      if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) {
+        /* A version/visibility dispatch entry gathers (*__condr, **__condk)
+           only to forward to its real targets; check those targets instead of
+           letting its synthetic kwrest/rest abort length dispatch. */
+        int to[VER_MAX_ARMS + 1], ntgt = ver_entry_targets(c, si, to, NULL);
+        for (int ti = 0; ti < ntgt; ti++) {
+          int tm = to[ti];
+          if (tm < 0 || tm == si) continue;
+          Scope *ts = &c->scopes[tm];
+          if (ts->name && sp_streq(ts->name, cnm)) continue;
+          if (ts->entry != ENTRY_NONE) return 0;
+          if (ts->kwrest_idx >= 0) return 0;
+          if (ts->rest_idx >= 0 && (odyn || !ex_local || splat_builtin_arity(cnm) < 0)) return 0;
+          if (ts->rest_idx >= 0) urest = 1;
+          nuser++;
+          int pn = ts->def_node >= 0 ? nt_ref(nt, ts->def_node, "parameters") : -1, kn = 0;
+          if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+          if (kn > 0) ukw = 1;
+          int req = 0;
+          for (int p = 0; p < ts->nparams; p++) if (ts->pdefault && ts->pdefault[p] < 0 && p != ts->rest_idx) req++;
+          if (req < lo) lo = req;
+          if (ts->nparams > hi) hi = ts->nparams;
+        }
+        continue;
+      }
       if (s->kwrest_idx >= 0) {
         const Scope *caller = comp_scope_of(c, id);
         if (s->entry == ENTRY_TABLE && s->class_id == comp_core_class(c, CORE_STRING) &&

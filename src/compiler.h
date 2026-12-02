@@ -1766,6 +1766,8 @@ typedef struct {
   int has_record;      /* some class is a Struct or Data class (register_struct_members) */
   unsigned bo_ref_ver; /* nt->version when bo_ref was computed (+1; 0 = uncached) */
   signed char bo_ref;  /* cached program_has_basic_object answer */
+  unsigned sock_cls_ver; /* nt->version when sock_cls was computed (+1; 0 = uncached) */
+  signed char sock_cls;  /* cached program_makes_socket_class answer */
   /* the nodes infer_type answered as an Array subclass instance's Array
      (ary_operand, an_ary_viewed_mark), indexed by node; NULL until one is */
   unsigned char *ary_viewed;
@@ -2666,6 +2668,11 @@ const char *comp_class_inspect_suffix(Compiler *c, int ci, const char *name);   
 const char *comp_class_base_display_fn(Compiler *c);
 int cls_user_display_mi(Compiler *c, int site, int k, const char *nm);
 int prog_has_cls_user_display(Compiler *c, const char *nm);
+/* Does the program make a handle of class Socket (Socket.new, .pair,
+   .for_fd ...)? Only then can an accept meet a Socket server, whose
+   accept answers [Socket, Addrinfo] where a TCPServer's answers the
+   connection alone. */
+int program_makes_socket_class(Compiler *c);
 int        class_var_static_ci(Compiler *c, int node);  /* local holding one class const */
 int        class_recv_static_ci(Compiler *c, int node); /* constant or local naming one class, or self in a class body */
 int        class_ivar_static_ci(Compiler *c, int node); /* ivar read in an instance method holding one class const (analyze_util.c) */

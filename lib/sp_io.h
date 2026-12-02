@@ -356,6 +356,7 @@ const char *sp_File_inspect(sp_File *f);
 const char *sp_io_kind_name(sp_File *f);
 sp_File *sp_sock_accept(sp_File *f);
 sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc);
+sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn);
 const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv, sp_bool *eof);
 /* the byte count, or nil when the call would block (exception: false) */
 sp_oint sp_sock_write_nb(sp_File *f, const char *data, sp_bool exc);

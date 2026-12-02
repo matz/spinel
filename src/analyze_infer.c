@@ -4839,7 +4839,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          connection, or with `exception: false` the connection or the
          :wait_readable marker; to_io answers the handle itself */
       if (sp_feature_required("socket") && sp_streq(name, "accept") && argc == 0)
-        { *out = an_poly_concrete(c, id, name, TY_IO); return 1; }
+        { *out = an_poly_concrete(c, id, name, program_makes_socket_class(c) ? TY_POLY : TY_IO); return 1; }
       /* and its shutdown, as the TY_IO arm types it */
       if (sp_feature_required("socket") && sp_streq(name, "shutdown") && argc <= 1)
         { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
@@ -4867,7 +4867,8 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
           { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
       }
       if (sp_feature_required("socket") && sp_streq(name, "accept_nonblock"))
-        { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_IO); return 1; }
+        { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) || program_makes_socket_class(c)
+                                                ? TY_POLY : TY_IO); return 1; }
       /* (a program class with a to_io of its own among the receiver's
          kinds -- a package's StringIO reopened with one -- answers itself:
          the join is boxed, where the IO's type alone made the arm assign a
@@ -5738,7 +5739,10 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
     if (sp_streq(name, "sync=") && argc >= 1) { *out = infer_type(c, argv[0]); return 1; }
     /* socket methods on the IO handle (#2922) */
     if (sp_feature_required("socket")) {
-      if (sp_streq(name, "accept") && argc == 0) { *out = TY_IO; return 1; }
+      /* a Socket server's accept answers [Socket, Addrinfo]: boxed where one
+         can meet another server's */
+      if (sp_streq(name, "accept") && argc == 0)
+        { *out = program_makes_socket_class(c) ? TY_POLY : TY_IO; return 1; }
       if ((is_socket_address(name)) && argc <= 1)
         { *out = TY_POLY_ARRAY; return 1; }
       /* the reverse-lookup flag; its writer answers its argument */
@@ -5754,7 +5758,7 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
           sp_streq(name, "connect_nonblock"))
         { *out = an_nonblock_no_exception(c, id)
                ? TY_POLY                                  /* :wait_* or the value */
-               : sp_streq(name, "accept_nonblock") ? TY_IO
+               : sp_streq(name, "accept_nonblock") ? (program_makes_socket_class(c) ? TY_POLY : TY_IO)
                : sp_streq(name, "recv_nonblock") ? TY_STRING : TY_INT; return 1; }
       if (sp_streq(name, "recv") && (argc == 1 || argc == 2)) { *out = TY_STRING; return 1; }
       if (sp_streq(name, "recvfrom") && (argc == 1 || argc == 2)) { *out = TY_POLY_ARRAY; return 1; }

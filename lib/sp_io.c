@@ -3176,6 +3176,48 @@ static const char *sp_sock_accepted_kind(sp_File *f) {
   if (f && f->mode && strcmp(f->mode, "socket") == 0) return SPL("socket");
   return f && f->mode && strcmp(f->mode, "unixserver") == 0 ? SPL("unix") : SPL("tcp");
 }
+/* The peer of a connection a Socket accepted, as the Addrinfo CRuby's
+   Socket#accept pairs it with: an IP address and port, or a UNIX path
+   (empty for an unbound client), of the connection's socket type. */
+static sp_RbVal sp_sock_peer_addrinfo(sp_File *conn) {SP_GC_ROOT(conn);
+  extern int sp_net_sock_name(int fd, int peer, void *out, int cap);
+  extern int sp_net_unpack_sockaddr_in(const void *sa, int salen, char *ipbuf, int cap);
+  extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  extern sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
+  struct sockaddr_storage ss;
+  char buf[256];
+  int st = 0;
+  socklen_t sl = sizeof st;
+  int fd = sp_io_fd_use(conn);
+  int n = sp_net_sock_name(fd, 1, &ss, (int)sizeof ss);
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) != 0) st = SOCK_STREAM;
+  sp_io_fd_unuse(conn);
+  if (n <= 0) return sp_box_addrinfo(sp_addrinfo_empty(st));
+  int port = sp_net_unpack_sockaddr_in(&ss, n, buf, (int)sizeof buf);
+  if (port >= 0)
+    return sp_box_addrinfo(sp_addrinfo_new(sp_str_dup_external(buf), (sp_int)port, st, 0));
+  int plen = sp_net_unpack_sockaddr_un(&ss, n, buf, (int)sizeof buf);
+  if (plen >= 0)
+    return sp_box_addrinfo(sp_addrinfo_new(sp_str_from_bytes(buf, (size_t)plen), 0, st, 1));
+  return sp_box_addrinfo(sp_addrinfo_empty(st));
+}
+/* What accept and accept_nonblock answer for the connection conn that
+   server srv took, in a program where a Socket server can meet a TCPServer
+   or a UNIXServer: a Socket's [Socket, Addrinfo], the others' connection
+   alone, boxed. */
+sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn) {SP_GC_ROOT(srv); SP_GC_ROOT(conn);
+  sp_RbVal io = sp_box_nullable_obj(conn, SP_BUILTIN_IO);
+  if (!conn || !srv || strcmp(sp_io_kind_name(srv), "Socket") != 0) return io;
+  SP_GC_ROOT_RBVAL(io);
+  sp_RbVal ai = sp_sock_peer_addrinfo(conn);
+  SP_GC_ROOT_RBVAL(ai);
+  sp_PolyArray *pair = sp_PolyArray_new();
+  SP_GC_ROOT(pair);
+  sp_PolyArray_push(pair, io);
+  sp_PolyArray_push(pair, ai);
+  return sp_box_poly_array(pair);
+}
 /* accept_nonblock -> the new handle, or nil / the :wait_readable marker. */
 sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc) {SP_GC_ROOT(f);
   extern int sp_net_accept_nb(int sfd);

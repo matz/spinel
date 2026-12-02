@@ -165,6 +165,33 @@ static const ANameHash *const_pairs_of(Compiler *c) {
   p->nt = nt; p->ver = nt->version; p->edits = nt->edits; p->count = nt->count;
   return &p->keys;
 }
+/* Does the program make a handle of class Socket? A call on the constant
+   Socket (or ::Socket) that answers one: new, pair, socketpair, for_fd,
+   tcp, unix and the server-socket makers. */
+int program_makes_socket_class(Compiler *c) {
+  unsigned ver = c->nt->version + 1u;
+  if (c->sock_cls_ver == ver) return c->sock_cls;
+  c->sock_cls_ver = ver;
+  c->sock_cls = 0;
+  static const char *const makers[] = { "new", "pair", "socketpair", "for_fd", "tcp", "unix",
+                                        "tcp_server_sockets", "udp_server_sockets",
+                                        "unix_server_socket", NULL };
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, i) {
+    const char *nm = nt_str(nt, i, "name");
+    int k = 0;
+    while (nm && makers[k] && strcmp(nm, makers[k]) != 0) k++;
+    if (!nm || !makers[k]) continue;
+    int r = nt_ref(nt, i, "receiver");
+    if (r < 0) continue;
+    NodeKind rk = nt_kind(nt, r);
+    if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0))
+      continue;
+    const char *cn = nt_str(nt, r, "name");
+    if (cn && strcmp(cn, "Socket") == 0) { c->sock_cls = 1; break; }
+  }
+  return c->sock_cls;
+}
 /* Does the program write the constant nm into the class or module named pn:
    in a body of it, or through the path `pn::nm = v`? */
 int program_writes_const_in(Compiler *c, const char *pn, const char *nm) {

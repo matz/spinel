@@ -23573,6 +23573,73 @@ static void emit_anc_mod_step(Buf *b, int m) {
     buf_printf(b, "if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){%d}))))return 1;", m);
 }
 
+/* ...the step of module m behind guard g, a C test of the cells of the
+   mixins under a run-time condition that bring it (NULL: none, a step
+   whenever the walk passes) */
+static void emit_anc_guarded_step(Buf *b, int m, const char *g) {
+  if (g) buf_printf(b, "if(%s){", g);
+  emit_anc_mod_step(b, m);
+  if (g) buf_puts(b, "}");
+}
+/* The C test that the cell a conditional mixin sets as it runs
+   (mixin_ancestry_cells) says it ran, into out; "" where the plan dropped
+   the cell or it is of no type the test reads */
+static void anc_cell_test(Compiler *c, int cell, char *out, size_t cap) {
+  char name[32];
+  ver_prepend_cell_name(cell, name);
+  const LocalVar *g = comp_gvar(c, name + 1);
+  *out = 0;
+  if (!g || cplan_cell_dropped(c, g)) return;
+  if (g->type == TY_INT) snprintf(out, cap, "gv_%s==1", name + 1);
+  else if (g->type == TY_POLY) snprintf(out, cap, "sp_poly_eq(gv_%s,sp_box_int(1LL))", name + 1);
+}
+/* guard g (freed) or test t */
+static char *anc_guard_or(char *g, const char *t) {
+  size_t n = strlen(g) + strlen(t) + 3;
+  char *r = sp_xmalloc(n);
+  snprintf(r, n, "%s||%s", g, t);
+  free(g);
+  return r;
+}
+/* Does a mixin of kind kind among a class's mixins mx bring module mod
+   under no run-time condition (LrMixin.cond)? */
+static int anc_plain_mixin_of(Compiler *c, const LrMixin *mx, int nmx, int kind, int mod) {
+  for (int i = 0; i < nmx; i++)
+    if (mx[i].kind == kind && !mx[i].cond && elab_mixin_module(c, &mx[i]) == mod) return 1;
+  return 0;
+}
+/* The guard of module m in a class's closed include list: the direct
+   includes dir (their guards dg) that bring it, itself or among a module's
+   closed includes (incs); NULL where one of them is under no condition */
+static char *anc_closed_guard(Compiler *c, int m, const int *dir, char **dg, int nd, int **incs, const int *nincs) {
+  char *g = NULL;
+  for (int q = 0; q < nd; q++) {
+    int d = dir[q], brings = d == m;
+    for (int r = 0; !brings && d >= 0 && d < c->nclasses && r < nincs[d]; r++) brings = incs[d][r] == m;
+    if (!brings) continue;
+    if (!dg || !dg[q]) { free(g); return NULL; }
+    g = g ? anc_guard_or(g, dg[q]) : sp_xstrdup(dg[q]);
+  }
+  return g;
+}
+/* ...and of module m in class k's prepend zone: the prepends of k that
+   bring it, itself, in the zone it brings (memo) or among its closed
+   includes */
+static char *anc_zone_guard(Compiler *c, int k, int m, int **preps, const int *npreps, char ***pg,
+                            int **incs, const int *nincs, int **memo, const int *memo_n) {
+  char *g = NULL;
+  for (int q = 0; q < npreps[k]; q++) {
+    int p = preps[k][q], brings = p == m;
+    int in = p >= 0 && p < c->nclasses && p != k;
+    for (int r = 0; !brings && in && memo_n[p] > 0 && r < memo_n[p]; r++) brings = memo[p][r] == m;
+    for (int r = 0; !brings && in && r < nincs[p]; r++) brings = incs[p][r] == m;
+    if (!brings) continue;
+    if (!pg[k] || !pg[k][q]) { free(g); return NULL; }
+    g = g ? anc_guard_or(g, pg[k][q]) : sp_xstrdup(pg[k][q]);
+  }
+  return g;
+}
+
 /* Whether builtin module `mod` is already on builtin class `bid`'s own
    chain, as the ancestors walk's builtin arm emits it (Numeric, String,
    Symbol and Time include Comparable; Array, Hash, Range, Enumerator,
@@ -23593,8 +23660,10 @@ static int builtin_chain_has_module(int bid, int mod) {
 }
 
 /* The include and prepend lists of each class, with the node of the
-   statement that brought each module (-1: none, an `extend`'s). */
-typedef struct { int **incs, *nincs, **inc_at, **preps, *npreps, **prep_at; } AncMods;
+   statement that brought each module (-1: none, an `extend`'s) and the
+   guard of each, the cells of the mixins under a run-time condition that
+   bring it (NULL: none). */
+typedef struct { int **incs, *nincs, **inc_at, **preps, *npreps, **prep_at; char ***inc_g, ***prep_g; } AncMods;
 
 /* Did the include or prepend at node sup run before the statement at node
    at (a node the record does not order: taken as before; two nodes in
@@ -23616,11 +23685,12 @@ static int anc_ran_earlier(Compiler *c, int a, int b) {
    before the statement at node at, or among the includes of a module k
    prepends? */
 static int anc_mods_has_before(Compiler *c, const AncMods *am, int k, int m, int at) {
+  /* (not one under a run-time condition, which may not have run: its guard, AncMods.inc_g and prep_g) */
   for (int q = 0; q < am->nincs[k]; q++)
-    if (am->incs[k][q] == m && anc_ran_before(c, am->inc_at[k][q], at)) return 1;
+    if (am->incs[k][q] == m && anc_ran_before(c, am->inc_at[k][q], at) && !(am->inc_g && am->inc_g[k][q])) return 1;
   for (int q = 0; q < am->npreps[k]; q++) {
     int p = am->preps[k][q];
-    if (!anc_ran_before(c, am->prep_at[k][q], at)) continue;
+    if (!anc_ran_before(c, am->prep_at[k][q], at) || (am->prep_g && am->prep_g[k][q])) continue;
     if (p == m) return 1;
     for (int j = 0; p >= 0 && p < c->nclasses && j < am->nincs[p]; j++)
       if (am->incs[p][j] == m && anc_ran_before(c, am->inc_at[p][j], at)) return 1;
@@ -24098,29 +24168,48 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        the order they run (a Struct.new block's too): one call's modules
        last first, as `include A, B` includes B first and `prepend A, B`
        prepends B first. One under a condition in its body (LrMixin.cond),
-       which may not run, is left out. */
+       which may not run, is there only where it ran: its step tests the cell
+       it sets as it runs (mixin_ancestry_cells), the guard (cls_inc_g,
+       cls_prep_g: NULL for none) that joins with `||` the cell of each such mixin of the
+       module. One with no cell, or of a module a mixin of the same kind
+       under no condition brings, is left out. */
+    char ***cls_inc_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
+    char ***cls_prep_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
+    int any_guard = 0;
     for (int ci = 0; ci < c->nclasses; ci++) {
       int nmx = 0;
       const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
       for (int g = 0, ge; g < nmx; g = ge) {
         for (ge = g + 1; ge < nmx && mx[ge].node == mx[g].node; ge++) {}
         int prep = mx[g].kind == LR_PREPEND;
-        if ((!prep && mx[g].kind != LR_INCLUDE) || mx[g].cond) continue;
+        int cell = mx[g].cond ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
+        if ((!prep && mx[g].kind != LR_INCLUDE) || (mx[g].cond && !cell)) continue;
         int **tgt_mods = prep ? cls_preps : cls_incs;
         int  *tgt_n    = prep ? cls_npreps : cls_nincs;
         int **tgt_at   = prep ? cls_prep_at : cls_inc_at;
+        char ***tgt_g  = prep ? cls_prep_g : cls_inc_g;
+        char guard[64] = "";
+        if (cell) anc_cell_test(c, cell, guard, sizeof guard);
+        if (cell && !*guard) continue;
         for (int x = g; x < ge; x++) {
           const LrMixin *m = &mx[x];
           int mid2 = elab_mixin_module(c, m);
           if (mid2 == -1 && m->ref >= 0) mid2 = anc_name_code(&c->classes[ci], nt_str(c->nt, m->ref, "name"));
           if (mid2 == -1) continue;
-          int found2 = 0;
-          for (int q = 0; q < tgt_n[ci] && !found2; q++) found2 = tgt_mods[ci][q] == mid2;
-          if (found2) continue;
+          if (cell && anc_plain_mixin_of(c, mx, nmx, mx[g].kind, mid2)) continue;
+          int found2 = -1;
+          for (int q = 0; q < tgt_n[ci] && found2 < 0; q++) if (tgt_mods[ci][q] == mid2) found2 = q;
+          if (found2 >= 0) {
+            if (cell && tgt_g[ci][found2]) tgt_g[ci][found2] = anc_guard_or(tgt_g[ci][found2], guard);
+            continue;
+          }
           tgt_mods[ci] = sp_xrealloc(tgt_mods[ci],
                                      sizeof(int) * (size_t)(tgt_n[ci] + 1));
           tgt_at[ci] = sp_xrealloc(tgt_at[ci],
                                    sizeof(int) * (size_t)(tgt_n[ci] + 1));
+          tgt_g[ci] = sp_xrealloc(tgt_g[ci], sizeof(char *) * (size_t)(tgt_n[ci] + 1));
+          tgt_g[ci][tgt_n[ci]] = cell ? sp_xstrdup(guard) : NULL;
+          any_guard |= cell != 0;
           tgt_at[ci][tgt_n[ci]] = m->node;
           tgt_mods[ci][tgt_n[ci]++] = mid2;
         }
@@ -24142,8 +24231,24 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
                                    sizeof(int) * (size_t)(cls_nincs[ci] + 1));
         cls_inc_at[ci] = sp_xrealloc(cls_inc_at[ci],
                                      sizeof(int) * (size_t)(cls_nincs[ci] + 1));
+        cls_inc_g[ci] = sp_xrealloc(cls_inc_g[ci], sizeof(char *) * (size_t)(cls_nincs[ci] + 1));
+        cls_inc_g[ci][cls_nincs[ci]] = NULL;
         cls_inc_at[ci][cls_nincs[ci]] = -1;
         cls_incs[ci][cls_nincs[ci]++] = mid3;
+      }
+    }
+    /* (the direct includes and their guards, which the closure below
+       replaces: a module the closure brings has the guards of the includes
+       that bring it, anc_closed_guard) */
+    int **dir_incs = NULL, *dir_n = NULL;
+    char ***dir_g = cls_inc_g;
+    if (any_guard) {
+      dir_incs = sp_xcalloc((size_t)c->nclasses, sizeof(int *));
+      dir_n = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+      for (int ci = 0; ci < c->nclasses; ci++) {
+        dir_n[ci] = cls_nincs[ci];
+        dir_incs[ci] = sp_xmalloc(sizeof(int) * (size_t)(cls_nincs[ci] + 1));
+        if (cls_nincs[ci]) memcpy(dir_incs[ci], cls_incs[ci], sizeof(int) * (size_t)cls_nincs[ci]);
       }
     }
     /* A module's own includes are part of every includer's ancestry:
@@ -24205,6 +24310,18 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       }
       free(closed); free(closed_at); free(nclosed);
     }
+    cls_inc_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
+    for (int ci = 0; ci < c->nclasses; ci++) {
+      cls_inc_g[ci] = sp_xcalloc((size_t)cls_nincs[ci] + 1, sizeof(char *));
+      for (int q = 0; any_guard && q < cls_nincs[ci]; q++)
+        cls_inc_g[ci][q] = anc_closed_guard(c, cls_incs[ci][q], dir_incs[ci], dir_g[ci], dir_n[ci], cls_incs, cls_nincs);
+    }
+    for (int ci = 0; ci < c->nclasses; ci++) {
+      for (int q = 0; dir_g[ci] && dir_n && q < dir_n[ci]; q++) free(dir_g[ci][q]);
+      free(dir_g[ci]);
+      if (dir_incs) free(dir_incs[ci]);
+    }
+    free(dir_g); free(dir_incs); free(dir_n);
     /* The ancestors walk, emitted once with the include info. With an
        array `a` it pushes each ancestor in order (sp_class_ancestors); with
        none it answers whether `want` is among them, stopping at the first
@@ -24213,6 +24330,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        dynamic is_a?, ===, kind_of? and Class comparison, to scan it once. */
     /* an ancestor that is a builtin the program reopens goes into the
        array as the reopening's index, as Class#superclass answers it */
+    /* (the cells the guarded steps test, declared ahead of the walk where
+       the method_defined? table did not declare them) */
+    if (any_guard && !refl_md_dynamic_used(c)) emit_cell_gvar_decls(c, b);
     buf_puts(b, "static int sp_class_anc_step(sp_PolyArray *a,sp_Class want,sp_RbVal v){\n");
     if (comp_reopens_cv_builtin(c))
       buf_puts(b, "  if(a&&v.tag==SP_TAG_CLASS&&v.cls_id<0){int k=sp_cls_reopen((int)v.cls_id);if(k>=0)v=sp_box_class(((sp_Class){k}));}\n");
@@ -24251,7 +24371,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     buf_puts(b, "      while(1){\n");
     /* ... and the modules a reopening prepends (`class String; prepend M;
        end`) come right before it, for the same reason */
-    const AncMods am0 = { cls_incs, cls_nincs, cls_inc_at, cls_preps, cls_npreps, cls_prep_at };
+    const AncMods am0 = { cls_incs, cls_nincs, cls_inc_at, cls_preps, cls_npreps, cls_prep_at, cls_inc_g, cls_prep_g };
     emit_builtin_reopen_mod_arms(c, cls_preps, cls_npreps, cls_incs, cls_nincs, NULL, &am0, b);
     buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1;\n");
     /* the modules a program's reopening of this builtin includes (`class
@@ -24294,7 +24414,13 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
           int cap = c->nclasses * 4 + 16, nz = 0;
           int *zone = sp_xmalloc(sizeof(int) * (size_t)cap);
           nz = prep_zone_build(c, ci, cls_preps, cls_npreps, cls_incs, cls_nincs, zone, cap, zone_busy, zone_memo, zone_memo_n);
-          for (int z = 0; z < nz; z++) { buf_puts(b, " "); emit_anc_mod_step(b, zone[z]); }
+          for (int z = 0; z < nz; z++) {
+            char *gd = any_guard ? anc_zone_guard(c, ci, zone[z], cls_preps, cls_npreps, cls_prep_g, cls_incs, cls_nincs,
+                                                  zone_memo, zone_memo_n) : NULL;
+            buf_puts(b, " ");
+            emit_anc_guarded_step(b, zone[z], gd);
+            free(gd);
+          }
           free(zone);
           buf_puts(b, " break;\n");
         }
@@ -24311,10 +24437,10 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       buf_printf(b, "    case %d:", ci);
       /* Ruby includes are prepended: last include is highest priority, so
          insert in reverse include order after the class itself. */
-      const AncMods am = { cls_incs, cls_nincs, cls_inc_at, cls_preps, cls_npreps, cls_prep_at };
+      const AncMods am = { cls_incs, cls_nincs, cls_inc_at, cls_preps, cls_npreps, cls_prep_at, cls_inc_g, cls_prep_g };
       for (int q = cls_nincs[ci] - 1; q >= 0; q--) {
         if (super_has_module(c, ci, cls_incs[ci][q], cls_inc_at[ci][q], &am)) continue;
-        buf_puts(b, " "); emit_anc_mod_step(b, cls_incs[ci][q]);
+        buf_puts(b, " "); emit_anc_guarded_step(b, cls_incs[ci][q], cls_inc_g[ci][q]);
       }
       buf_puts(b, " break;\n");
     }
@@ -24500,6 +24626,12 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       "  case 3: return sp_class_ge3(x,y);\n"
       "  default: return sp_class_cmp3(x,y);\n"
       "  }\n}\n");
+    for (int ci = 0; ci < c->nclasses; ci++) {
+      for (int q = 0; q < cls_nincs[ci]; q++) free(cls_inc_g[ci][q]);
+      for (int q = 0; cls_prep_g[ci] && q < cls_npreps[ci]; q++) free(cls_prep_g[ci][q]);
+      free(cls_inc_g[ci]); free(cls_prep_g[ci]);
+    }
+    free(cls_inc_g); free(cls_prep_g);
     for (int ci = 0; ci < c->nclasses; ci++) { free(cls_incs[ci]); free(cls_preps[ci]); free(cls_inc_at[ci]); free(cls_prep_at[ci]); }
     free(cls_incs); free(cls_nincs); free(cls_preps); free(cls_npreps); free(cls_inc_at); free(cls_prep_at);
   }

@@ -9337,6 +9337,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *
 }
 
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
+static int prepend_cell(Compiler *c, int *cell);
 static void cell_writes_defer(Compiler *c);
 static void cell_writes_flush(Compiler *c);
 static void prepend_cell_set(Compiler *c, int list, int after, int cell);
@@ -9807,6 +9808,39 @@ static void unbound_module_methods_away(Compiler *c) {
   free(bound);
 }
 
+/* A class's include or prepend under a run-time condition of its body
+   (LrMixin.cond) is among the class's ancestors only once it ran, as in
+   CRuby: `include?`, `ancestors`, `is_a?` and `===` read a cell of its own,
+   set where it runs (the call's node carries it, "mixin_anc_cell", for the
+   ancestors walk). Only for a module of the program in a class of the
+   program (not a builtin's reopening), the include in the list it runs in
+   (elab_conditional_mixin_list); any other stays left out, as one that may
+   not run. */
+static void mixin_ancestry_cells(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    const ClassInfo *k = &c->classes[ci];
+    /* (a builtin's reopening walks as the builtin, emit_builtin_reopen_mod_arms) */
+    if (comp_class_is_module(c, k) || !k->name || builtin_class_id(k->name) || is_builtin_reopen_name(k->name) ||
+        is_builtin_module_name(k->name) || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      const LrMixin *m = &mx[i];
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !m->cond || m->unplaced || m->node < 0 ||
+          nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
+      int mod = elab_mixin_module(c, m);
+      if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
+      int list = elab_conditional_mixin_list(c, m);
+      if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
+      int cell = 0;
+      prepend_cell(c, &cell);
+      prepend_cell_write(c, m->node, list, m->node, cell);
+      nt_node_set_int(nt, m->node, "mixin_anc_cell", cell);
+    }
+  }
+}
+
 void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -9849,6 +9883,7 @@ void register_includes(Compiler *c) {
     }
   }
   free(bo); free(remaining); free(done);
+  mixin_ancestry_cells(c);
   cell_writes_flush(c);
   /* What the program adds to Struct or Data by reopening it, every
      Struct.new / Data.define class answers, each with its own self: copied

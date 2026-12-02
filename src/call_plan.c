@@ -19367,6 +19367,18 @@ void ver_cells_settle(Compiler *c) {
     if (ver_scope_written(comp_scope_of(c, id))) list_asks(c, id, ver_presence_keep, NULL);
   if (any) presence_readers(c, 1, ver_obj_presence_keep, NULL);
   if (any && c->n_prepend_cells) guard_presence_cells_keep(c);
+  /* (a conditional mixin's ancestry cell, which the ancestors walk tests: mixin_ancestry_cells) */
+  for (int ci = 0; any && c->n_prepend_cells && ci < c->nclasses; ci++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      int cell = mx[i].node >= 0 ? (int)nt_int(nt, mx[i].node, "mixin_anc_cell", 0) : 0;
+      if (!cell) continue;
+      char name[32];
+      ver_prepend_cell_name(cell, name);
+      ver_cell_keep(c, name);
+    }
+  }
   /* (the method_defined? table's guarded rows, emit_refl_method_defined) */
   if (any) refl_md_table_cells(c, ver_cell_keep);
 }

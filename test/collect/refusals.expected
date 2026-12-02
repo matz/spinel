@@ -666,6 +666,50 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_inject_of_a_defining_name.rb [promote] rc=1
 spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_calling_back_marshal_load.rb [default] rc=1
+spinel: test/reject/class_macro_after_marshal_load_calling_back_marshal_load.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_calling_back_marshal_load.rb [promote] rc=1
+spinel: test/reject/class_macro_after_marshal_load_calling_back_marshal_load.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_calling_back_to_str.rb [default] rc=1
+spinel: test/reject/class_macro_after_marshal_load_calling_back_to_str.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_calling_back_to_str.rb [promote] rc=1
+spinel: test/reject/class_macro_after_marshal_load_calling_back_to_str.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_calling_back_underscore_load.rb [default] rc=1
+spinel: test/reject/class_macro_after_marshal_load_calling_back_underscore_load.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_calling_back_underscore_load.rb [promote] rc=1
+spinel: test/reject/class_macro_after_marshal_load_calling_back_underscore_load.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_of_another_marshal.rb [default] rc=1
+spinel: test/reject/class_macro_after_marshal_load_of_another_marshal.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_of_another_marshal.rb [promote] rc=1
+spinel: test/reject/class_macro_after_marshal_load_of_another_marshal.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_the_program_defines.rb [default] rc=1
+spinel: test/reject/class_macro_after_marshal_load_the_program_defines.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_the_program_defines.rb [promote] rc=1
+spinel: test/reject/class_macro_after_marshal_load_the_program_defines.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_through_const_missing.rb [default] rc=1
+spinel: test/reject/class_macro_after_marshal_load_through_const_missing.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_through_const_missing.rb [promote] rc=1
+spinel: test/reject/class_macro_after_marshal_load_through_const_missing.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_marshal_load_with_a_proc.rb [default] rc=1
+spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:8: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_marshal_load_with_a_proc.rb [promote] rc=1
+spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:8: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_program_nested_send.rb [default] rc=1
 spinel: test/reject/class_macro_after_program_nested_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

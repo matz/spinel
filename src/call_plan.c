@@ -9930,22 +9930,26 @@ int cplan_bare_settled(Compiler *c, int id, int self) {
   const char *names[2] = { nt_str(c->nt, id, "name"), METHOD_MISSING_NAME };
   /* (the call's window, taken once for every def of the names) */
   ElabWindow w;
-  int win = -1;
-  for (int k = 0; k < 2; k++) {
+  int win = -1, r = 1;
+  /* (the modules self's chain mixes in, gathered once for every def of the names) */
+  int *mix = NULL, nmix = -1, mcap = 0;
+  for (int k = 0; k < 2 && r; k++) {
     if (!names[k]) continue;
-    if (elab_method_late(c, names[k])) return 0;
-    for (int s = an_scopes_named_first(c, names[k]); s >= 0; s = an_scopes_named_next(c, names[k], s)) {
+    if (elab_method_late(c, names[k])) { r = 0; break; }
+    for (int s = an_scopes_named_first(c, names[k]); s >= 0 && r; s = an_scopes_named_next(c, names[k], s)) {
       int d = c->scopes[s].def_node, j = c->scopes[s].class_id;
       /* (an instance's chain holds its class's, its ancestors' and their modules' defs, and Object's) */
-      if (self >= 0 && j >= 0 && j != self && !is_descendant(c, self, j) && !class_mixes_in(c, self, j, 0) &&
-          j != comp_core_class(c, CORE_OBJECT))
-        continue;
+      if (self >= 0 && j >= 0 && j != self && !is_descendant(c, self, j) && j != comp_core_class(c, CORE_OBJECT)) {
+        if (nmix < 0) nmix = class_mixin_set(c, self, &mix, &mcap);
+        if (!mixin_set_has(mix, nmix, j)) continue;
+      }
       if (d < 0 || nt_kind(c->nt, d) != NK_DefNode) continue;
       if (win < 0) win = elab_call_window(c, id, &w) == ELAB_YES;
-      if (!win || !elab_def_before_window(c, &w, d)) return 0;
+      if (!win || !elab_def_before_window(c, &w, d)) r = 0;
     }
   }
-  return 1;
+  free(mix);
+  return r;
 }
 /* (main's chain: a module main extends, or one Object prepends or includes, where the call meets it) */
 static int bare_main_chain_owns(Compiler *c, int id, const char *nm) {

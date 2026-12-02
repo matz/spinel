@@ -20514,36 +20514,59 @@ int any_class_defines(Compiler *c, const char *qm) {
     if (c->classes[k].is_native_class && comp_native_method_find(c, k, qm, 0, 0) >= 0) return 1;
   return 0;
 }
-/* Does the class, an ancestor, or a module one of them includes include
-   module mod? class_includes_module reads the load record's includes along
-   the parent chain; the user modules a class includes are followed through
-   the table, since a bare `include Enumerable` inside a module is recorded
-   on the module alone. */
-/* Each class or module is asked once (seen): modules that share included
-   modules (a diamond, or a cycle) would otherwise be walked once per path,
-   a cost that doubles with each level of the shared chain. */
-static int class_mixes_in_seen(Compiler *c, int cid, int mod, unsigned char *seen) {
-  if (cid < 0 || cid >= c->nclasses || seen[cid]) return 0;
-  seen[cid] = 1;
-  if (class_includes_module(c, cid, mod)) return 1;
-  for (int cur = cid; cur >= 0; cur = c->classes[cur].parent) {
+/* (one id into v[0..n), once) */
+static void mixin_set_add(int **v, int *n, int *cap, int x) {
+  for (int i = 0; i < *n; i++)
+    if ((*v)[i] == x) return;
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 8);
+  (*v)[(*n)++] = x;
+}
+/* (cid's chain's own includes, as the load record holds them, and its prepends, into out; the program modules it
+   includes or prepends are walked for theirs, each class or module once, seen: modules that share included modules
+   (a diamond, or a cycle) would otherwise be walked once per path, a cost that doubles with each level of the shared
+   chain) */
+static void mixin_set_walk(Compiler *c, int cid, int **out, int *n, int *cap, int **seen, int *ns, int *scap) {
+  if (cid < 0 || cid >= c->nclasses) return;
+  for (int i = 0; i < *ns; i++)
+    if ((*seen)[i] == cid) return;
+  mixin_set_add(seen, ns, scap, cid);
+  for (int cur = cid; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
+    int nm = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &nm);
+    for (int i = 0; i < nm; i++) {
+      /* (a core module's id is negative; -1 is none) */
+      int m = mx[i].kind == LR_INCLUDE && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
+      if (m != -1) mixin_set_add(out, n, cap, m);
+    }
     for (int m = 0; m < c->classes[cur].nincluded_mods; m++)
-      if (class_mixes_in_seen(c, c->classes[cur].included_mods[m], mod, seen)) return 1;
+      mixin_set_walk(c, c->classes[cur].included_mods[m], out, n, cap, seen, ns, scap);
     /* a prepended module brings the modules it includes too */
     for (int m = 0; m < c->classes[cur].nprepended_mods; m++) {
       int pm = c->classes[cur].prepended_mods[m];
-      if (pm == mod || class_mixes_in_seen(c, pm, mod, seen)) return 1;
+      mixin_set_add(out, n, cap, pm);
+      mixin_set_walk(c, pm, out, n, cap, seen, ns, scap);
     }
     if (c->classes[cur].parent == cur) break;
   }
+}
+/* See codegen_internal.h. */
+int class_mixin_set(Compiler *c, int cid, int **out, int *cap) {
+  int n = 0, *seen = NULL, ns = 0, scap = 0;
+  mixin_set_walk(c, cid, out, &n, cap, &seen, &ns, &scap);
+  free(seen);
+  return n;
+}
+/* See codegen_internal.h. */
+int mixin_set_has(const int *v, int n, int x) {
+  for (int i = 0; i < n; i++)
+    if (v[i] == x) return 1;
   return 0;
 }
+/* See codegen_internal.h. */
 int class_mixes_in(Compiler *c, int cid, int mod, int depth) {
   (void)depth;
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
-  int r = class_mixes_in_seen(c, cid, mod, seen);
-  free(seen);
+  int *v = NULL, cap = 0, n = class_mixin_set(c, cid, &v, &cap), r = mixin_set_has(v, n, mod);
+  free(v);
   return r;
 }
 /* Does an instance of the class answer Comparable's methods (<, <=, >, >=,

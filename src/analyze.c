@@ -3988,8 +3988,13 @@ static int dyn_class_ref(Compiler *c, int k, int *holder) {
   const ClassInfo *ci = &c->classes[k];
   int h = ci->enclosing_class;
   *holder = -1;
-  if (h >= 0 && h < c->nclasses && c->classes[h].name) *holder = te_const(nt, c->classes[h].name);
-  return te_const(nt, ci->name);
+  if (h >= 0 && h < c->nclasses && c->classes[h].name) {
+    *holder = te_const(nt, c->classes[h].name);
+    if (*holder >= 0) nt_node_set_int(nt, *holder, "made_class", h + 1);
+  }
+  int r = te_const(nt, ci->name);
+  if (r >= 0) nt_node_set_int(nt, r, "made_class", k + 1);
+  return r;
 }
 /* `m::Foo` where m is a value (a local, a parameter, self, `.class` of
    one): which Foo it names is the one m's class or module holds, known
@@ -4245,8 +4250,10 @@ static int dyn_arm_copy(NodeTable *nt, int a) {
   snprintf(nm, sizeof nm, "%s", nt_str(nt, a, "name") ? nt_str(nt, a, "name") : "");
   const char *cr0 = nt_str(nt, a, "const_cref");
   if (cr0) snprintf(cr, sizeof cr, "%s", cr0);
+  long long mc = nt_int(nt, a, "made_class", 0);
   int n = te_const(nt, nm);
   if (cr0) nt_node_set_str(nt, n, "const_cref", cr);
+  if (mc > 0) nt_node_set_int(nt, n, "made_class", mc);
   return n;
 }
 static void desugar_dyn_parent_class_leaf(Compiler *c) {
@@ -4345,6 +4352,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
         for (int i = 0; i < na; i++) if (arms_k[i] == k) dup = 1;
         if (dup) continue;
         arms_c[na] = te_const(nt, key); arms_h[na] = te_const(nt, c->classes[k].name);
+        if (arms_h[na] >= 0) nt_node_set_int(nt, arms_h[na], "made_class", k + 1);
         /* (a NameError before the write runs names the holder, `Ext::Foo`) */
         nt_node_set_str(nt, arms_c[na], "const_cref", hn);
         arms_k[na] = k; na++;

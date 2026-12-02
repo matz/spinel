@@ -105,11 +105,16 @@ may be any class the Loader makes (`object_class`, `create_additions`).
   takes the State walk below, which lays out a program's own `#to_json` as
   json does.) When it meets an object with its own `#to_json`, it
   calls back into the program through the hook the compiler emits
-  (`sp_obj_to_json_fn`).
+  (`sp_obj_to_json_fn`). The hook passes the method a `JSON::State` made
+  for each walk, at the value's depth, as json's generate passes its State.
+  The walk stores the State in its own buffer, on its own stack, so a nested
+  walk and another Thread's walk each have their own.
 - **Options or a State: Ruby.** `JSON::State#generate` walks the value in
   Ruby (`State#__emit`):
   - core values are handled in place;
-  - a program object gets `obj.to_json(self)`, just as json calls it;
+  - a program object gets `obj.to_json(self)`, just as json calls it, through
+    the generated hook (`JSON.__user_call`) where the hook has an arm for its
+    class, so an answer that is not a String raises TypeError;
   - anything else is `obj.to_s` as a JSON string.
 
   C still writes every String (`sp_json_escape`, which does ascii_only,

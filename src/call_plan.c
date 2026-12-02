@@ -1494,15 +1494,49 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   return is_backtick_name(uname) && an_super_backtick_shape(c, id, s, &bt_arg) >= 0 ? BSUP_BACKTICK : BSUP_NONE;
 }
 
-/* Can a block reach a program method named name: a call of it with a block (a literal one or a `&` argument), or a
-   super with one from a method of that name, whose block a bare super above it hands on? A call on a receiver typed
-   as a builtin value (`pairs.to_h { ... }` on an Array or a Hash) runs the builtin's method, not the program's; any
-   other receiver, an untyped or boxed one included, counts. */
+/* Does name node n spell nm (1), another name (0), or a name only the run gives (-1)? */
+static int spelled_name(const NodeTable *nt, int n, const char *nm) {
+  if (n < 0) return -1;
+  NodeKind k = nt_kind(nt, n);
+  const char *s = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+  return s ? sp_streq(s, nm) : -1;
+}
+
+/* The name argument at index i of call id (-1 when there is none). */
+static int call_arg(const NodeTable *nt, int id, int i) {
+  int n;
+  const int *av = nt_call_args(nt, id, &n);
+  return i < n ? av[i] : -1;
+}
+
+/* Can a block reach a program method named name? A call of it with a block (a literal one or a `&` argument); a
+   super with one from a method of that name, whose block a bare super above it hands on; a send of the name with a
+   block; or a way to call it by another name: a Method of it (`method(:to_h)`, `instance_method(:to_h)`), whose
+   `call` takes a block, or an alias. A name only the run gives counts as the name. A call on a receiver typed as a
+   builtin value (`pairs.to_h { ... }` on an Array or a Hash) runs the builtin's method, not the program's; any other
+   receiver, an untyped or boxed one included, counts. Only blocks written in the program count. */
 static int program_calls_with_block(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (nt_ref(nt, id, "block") < 0) continue;
+    if (k == NK_AliasMethodNode && spelled_name(nt, nt_ref(nt, id, "old_name"), name) == 1) return 1;
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if ((sp_streq(cn, "method") || sp_streq(cn, "public_method") || sp_streq(cn, "instance_method") ||
+           sp_streq(cn, "public_instance_method") || sp_streq(cn, "singleton_method")) &&
+          spelled_name(nt, call_arg(nt, id, 0), name) != 0)
+        return 1;
+      if (sp_streq(cn, "alias_method") && spelled_name(nt, call_arg(nt, id, 1), name) != 0) return 1;
+    }
+    /* (a block the analysis builds and may drop again, at no line of the source, is not the program's) */
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_int(nt, blk, "node_line", 0) <= 0) continue;
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if ((sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) &&
+          spelled_name(nt, call_arg(nt, id, 0), name) != 0)
+        return 1;
+    }
     if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), name)) {
       int recv = nt_ref(nt, id, "receiver");
       TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
@@ -1518,6 +1552,30 @@ static int program_calls_with_block(Compiler *c, const char *name) {
   return 0;
 }
 
+/* The block scan's answer for each to_h super as the type inference last asked it (1 taken, 2 not). The super's
+   inferred type follows that answer (the conversion's Hash, or no value for the NoMethodError), so its emission
+   takes the same answer: receiver types the analysis settles later, or nodes it adds and drops, could otherwise
+   answer differently after the method's type was fixed. */
+int g_cplan_inferring;
+static signed char *g_struct_conv_answer;
+static int g_struct_conv_cap;
+
+static int struct_conv_to_h_taken(Compiler *c, int id) {
+  if (!g_cplan_inferring && id < g_struct_conv_cap && g_struct_conv_answer[id])
+    return g_struct_conv_answer[id] == 1;
+  int taken = !program_calls_with_block(c, "to_h");
+  if (g_cplan_inferring) {
+    if (id >= g_struct_conv_cap) {
+      int cap = id + 1 > 2 * g_struct_conv_cap ? id + 1 : 2 * g_struct_conv_cap;
+      g_struct_conv_answer = sp_xrealloc(g_struct_conv_answer, (size_t)cap);
+      memset(g_struct_conv_answer + g_struct_conv_cap, 0, (size_t)(cap - g_struct_conv_cap));
+      g_struct_conv_cap = cap;
+    }
+    g_struct_conv_answer[id] = taken ? 1 : 2;
+  }
+  return taken;
+}
+
 /* Is super id in s, from the program's own uname in a Struct or Data class, one of the conversions the builtin
    answers from the members (BSUP_STRUCT_CONV)? Not with arguments, nor a block of its own; a to_h's bare super hands
    on its caller's block, which Struct#to_h would run, so it is taken only where no call of a to_h passes one. */
@@ -1526,7 +1584,7 @@ static int cplan_struct_conv_super(Compiler *c, int id, const Scope *s, const ch
              (!is_data && (sp_streq(uname, "to_a") || sp_streq(uname, "values")));
   if (!conv || cplan_super_argc(c, id, s) != 0) return 0;
   if (!super_forwards_caller_block(c, id)) return 0;
-  return !sp_streq(uname, "to_h") || !program_calls_with_block(c, "to_h");
+  return !sp_streq(uname, "to_h") || struct_conv_to_h_taken(c, id);
 }
 
 /* An instance method's super that no program method answers: the builtin's arm (BsuperArm); *unread as

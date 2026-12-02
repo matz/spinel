@@ -10,3 +10,15 @@ p S.new(1).to_h
 p [1, 2].to_h { |v| [v, v * 10] }
 pairs = { a: 1 }
 p pairs.to_h { |k, v| [v, k] }
+
+# Asking whether the override exists, or sending its name with no block, is
+# no way for a block to reach it.
+W = Struct.new(:x) do
+  def to_h
+    super
+  end
+end
+
+p W.new(1).to_h
+p W.new(1).respond_to?(:to_h)
+p W.new(1).send(:to_h)

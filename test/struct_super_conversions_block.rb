@@ -32,3 +32,27 @@ begin
 rescue NoMethodError => e
   puts "NoMethodError: #{e.message}"
 end
+
+# A block can also reach a program to_h by another way of calling it: a
+# Method of it, a send, an UnboundMethod bound to the object, an alias.
+V = Struct.new(:x) do
+  def to_h
+    super
+  end
+end
+
+class V
+  alias via_alias to_h
+end
+
+calls = [
+  -> { V.new(1).method(:to_h).call { |k, v| [k, v + 1] } },
+  -> { V.new(1).send(:to_h) { |k, v| [k, v + 1] } },
+  -> { V.instance_method(:to_h).bind_call(V.new(1)) { |k, v| [k, v + 1] } },
+  -> { V.new(1).via_alias { |k, v| [k, v + 1] } }
+]
+calls.each do |call|
+  p call.call
+rescue NoMethodError => e
+  puts "NoMethodError: #{e.message}"
+end

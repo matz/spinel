@@ -814,6 +814,9 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
    the analysis, before the memo is codegen's to fill (the nil facts,
    analyze_nil.c): it answers from the types as they stand. */
 CallPlan cplan_user_fresh(Compiler *c, int id);
+/* Set while the type inference asks a super's plan (super_builtin_type), so answers whose type it fixes are kept
+   for the emission (struct_conv_to_h_taken) */
+extern int g_cplan_inferring;
 /* Does call id bind the builtin's own method of its name, whatever the program
    defines? A call a desugar wrote for the compiler's own use, or an alias that
    captured the builtin (nt_mark_builtin_call). It reads the node's record only,

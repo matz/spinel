@@ -12474,7 +12474,10 @@ static TyKind ctr_site_join(TyKind nat, TyKind want) {
 /* The type a super into a builtin answers, where no method of the program's does: the call plan's arm's
    (CallPlan.bsuper), the one the super emission renders */
 static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *uname) {
-  switch ((BsuperArm)cplan_user_fresh(c, id).bsuper) {
+  g_cplan_inferring = 1;
+  BsuperArm arm = (BsuperArm)cplan_user_fresh(c, id).bsuper;
+  g_cplan_inferring = 0;
+  switch (arm) {
   case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_BACKTICK: return TY_STRING;
   case BSUP_CLASS_NEW:
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant

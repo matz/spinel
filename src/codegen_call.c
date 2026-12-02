@@ -31355,6 +31355,12 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) ||
       g_n_argov + argc + 2 > MAX_ARG_OVERRIDE || !core_aref_class_valued(c))
     return 0;
+  /* The holds and the call's own statements are written into buffers of
+     this expression's, not the statement's prelude: the call may be an
+     operand that an enclosing emitter renders inside its own `({ })`,
+     after the temps its receiver or arguments read are declared there. */
+  Buf hp = {0}, ip = {0};
+  CgPre sv_pre = cg_pre_enter(&hp, 0);
   int tv = hoist_boxed_rooted(c, recv);
   int *hsv = NULL, *hvw = NULL;
   int hn = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), &hsv, &hvw);
@@ -31366,10 +31372,13 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
     emit_boxed(c, argv[a], &ab);
   }
   buf_puts(&ab, argc ? "}" : "NULL");
+  cg_pre_leave(sv_pre);
   Buf eb; memset(&eb, 0, sizeof eb);
   int sv = g_core_aref_skip;
   g_core_aref_skip = id;
+  sv_pre = cg_pre_enter(&ip, 0);
   emit_boxed(c, id, &eb);
+  cg_pre_leave(sv_pre);
   g_core_aref_skip = sv;
   view_unbind(g_n_argov - 1);
   char tvn[24], key[64];
@@ -31378,10 +31387,11 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   int ka = comp_core_class(c, CORE_ARRAY), kh = comp_core_class(c, CORE_HASH);
   if (ka < 0) ka = builtin_class_id("Array");
   if (kh < 0) kh = builtin_class_id("Hash");
-  buf_printf(b, "((%s.tag == SP_TAG_CLASS && (%s == %d || %s == %d)) ? "
-                "sp_builtin_class_aref(%s == %d ? 'A' : 'H', %d, %s) : %s)",
-             tvn, key, ka, key, kh, key, ka, argc, ab.p, eb.p ? eb.p : "sp_box_nil()");
-  free(ab.p); free(eb.p);
+  buf_printf(b, "({ %s(%s.tag == SP_TAG_CLASS && (%s == %d || %s == %d)) ? "
+                "sp_builtin_class_aref(%s == %d ? 'A' : 'H', %d, %s) : ({ %s%s; }); })",
+             hp.p ? hp.p : "", tvn, key, ka, key, kh, key, ka, argc, ab.p, ip.p ? ip.p : "",
+             eb.p ? eb.p : "sp_box_nil()");
+  free(ab.p); free(eb.p); free(hp.p); free(ip.p);
   unhoist_dispatch_args(c, hn, hsv, hvw);
   return 1;
 }

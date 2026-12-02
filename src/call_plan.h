@@ -1759,6 +1759,12 @@ int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name);
    (not one that reads the calling frame): inference types it as the bare call, and Kernel's emitters render it so
    (emit_kernel_fn), the receiver run first for its effect. */
 int cplan_send_kernel_fn(Compiler *c, int id);
+/* Is send call id of a Kernel function that IO has a method of too (`v.send(:puts, x)`), on a boxed receiver that
+   no class of the program answers? Then an IO takes IO's method and every other value Kernel's function: the IO arms
+   of a boxed receiver split it by the value's class, and emit the Kernel arm with g_kernel_send_arm naming the call,
+   which cplan_send_kernel_fn answers there. */
+int cplan_send_kernel_io_split(Compiler *c, int id);
+extern int g_kernel_send_arm;
 /* Does a nil receiver of send call id reach Kernel's function: the call's target is Kernel's, or the call re-enters
    the dispatch over its receiver's subclasses, whose default arm, which a box of nil takes, is; and NilClass, by
    CRuby's tables and the program, has no method of the name? Then the call needs no nil test (cplan_nil). */

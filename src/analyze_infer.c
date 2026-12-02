@@ -5029,8 +5029,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          is the int-or-nil count */
       if (argc == 0 && (sp_streq(name, "size?") || boxed_stat_pred(name) >= 0) && !an_any_class_cmethod(c, name))
         { *out = an_poly_concrete(c, id, name, sp_streq(name, "size?") ? TY_INT : TY_BOOL); return 1; }
-      if (sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "putc"))
+      if (sp_streq(name, "puts") || sp_streq(name, "print"))
         { *out = an_poly_concrete(c, id, name, TY_NIL); return 1; }
+      /* putc answers its argument, boxed (sp_File_putc) */
+      if (sp_streq(name, "putc")) { *out = TY_POLY; return 1; }
       /* printf answers the boxed nil the TY_IO arm answers */
       if (is_printf_name(name)) { *out = TY_POLY; return 1; }
       if (sp_streq(name, "synchronize")) {

@@ -2872,6 +2872,21 @@ int builtin_some_class_answers_ahead_of(const char *m, const char *root) {
   return 0;
 }
 /* See builtin_names.h. */
+int builtin_answering_classes_under(const char *m, const char *root, const char *base) {
+  if (!bmt_ht_built) bmt_tables_init();
+  size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
+  int any = 0;
+  for (size_t i = 0; i < n; i++) {
+    const BuiltinMethodTable *t = &BUILTIN_METHOD_TABLES[i];
+    if (t->module || !builtin_answers_ahead_of(t->name, m, root)) continue;
+    int under = 0;
+    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base);
+    if (!under) return 0;
+    any = 1;
+  }
+  return any;
+}
+/* See builtin_names.h. */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root) {
   if (!builtin_answers_ahead_of(cls, m, root)) return 0;
   /* (a superclass with a class row of its own that answers too lists the subtree; one with none, Random's

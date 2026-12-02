@@ -752,10 +752,71 @@ static int boxed_io_byte_mode(const NodeTable *nt, const char *name, int argc, c
          !nt_argv_has_splat(nt, argv, argc) && nt_argv_kwh(nt, argv, argc) < 0;
 }
 
+/* The send of a Kernel function IO has too, on a boxed receiver (cplan_send_kernel_io_split): the receiver and then
+   the arguments held, IO's method where the value is an IO, Kernel's function for every other value. Both arms
+   read the held temps, so each operand runs once. 0 and nothing written where either arm declines. */
+static int g_io_split_skip = -1;
+static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc,
+                                const int *argv) {
+  /* (the output family, whose value both methods agree on: nil, or putc's argument) */
+  int putc = sp_streq(name, "putc");
+  if (!(putc || sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "printf"))) return 0;
+  if (argc > 8 || (putc && argc != 1) || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS))
+    return 0;
+  Buf hb; memset(&hb, 0, sizeof hb);
+  Buf *saved_pre = g_pre;
+  g_pre = &hb;
+  int vmark = view_mark();
+  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &hb), held[8], marks[8], views[8];
+  /* (an argument is held as its own kind, which both arms read it as; one that may be nil as its oint is held
+     boxed and read boxed) */
+  int boxed[8];
+  for (int i = 0; i < argc; i++) {
+    TyKind at = comp_ntype(c, argv[i]);
+    boxed[i] = at == TY_POLY || (oint_kind(repr_of(c, argv[i]).as_ty) && node_has_oint_form(c, argv[i]));
+    held[i] = hold_operand(c, argv[i], boxed[i] ? TY_POLY : at, boxed[i], ++g_tmp, 1, " ", &hb);
+  }
+  g_pre = saved_pre;
+  int rmark = view_bind_temp(recv, tr), rview = view_push(c, recv, TY_POLY);
+  for (int i = 0; i < argc; i++) {
+    marks[i] = view_bind_temp(argv[i], held[i]);
+    views[i] = boxed[i] ? view_push(c, argv[i], TY_POLY) : -1;
+  }
+  Buf iob, kb; memset(&iob, 0, sizeof iob); memset(&kb, 0, sizeof kb);
+  int sv = g_io_split_skip; g_io_split_skip = id;
+  int ok = emit_call_poly_io_arms(c, id, &iob, nt, name, recv, argc, argv);
+  g_io_split_skip = sv;
+  int sk = g_kernel_send_arm; g_kernel_send_arm = id;
+  if (ok) ok = emit_call_kernel_arms(c, id, &kb, nt, name, recv, argc, argv);
+  g_kernel_send_arm = sk;
+  for (int i = argc - 1; i >= 0; i--) { if (views[i] >= 0) view_pop(c, views[i]); view_unbind(marks[i]); }
+  view_pop(c, rview); view_unbind(rmark);
+  if (!ok) view_unwind(vmark);
+  if (ok) {
+    buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && _t%d.v.p) (void)(%s); else (void)(%s); ",
+               hb.p ? hb.p : "", tr, tr, tr, iob.p ? iob.p : "0", kb.p ? kb.p : "0");
+    Repr r = repr_of(c, id);
+    char held0[24]; snprintf(held0, sizeof held0, "_t%d", putc ? held[0] : 0);
+    TyKind at0 = putc ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
+    if (putc && boxed[0] && r.kind == RK_BOXED) buf_puts(b, held0);
+    else if (putc && boxed[0]) emit_unbox_text(c, r.as_ty, held0, b);
+    else if (putc && r.kind == RK_BOXED) emit_boxed_text(c, at0, held0, b);
+    else if (putc) buf_puts(b, held0);
+    else buf_puts(b, r.kind == RK_BOXED || r.as_ty == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, r.as_ty));
+    buf_puts(b, "; })");
+  }
+  free(hb.p); free(iob.p); free(kb.p);
+  return ok;
+}
+
 /* the IO methods on a poly receiver that may hold a stream (write, read, gets, puts, print, ...) */
 int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* (a send whose target is Kernel's function, a dispatch's default arm among them: Kernel's arms, cplan_send_kernel_fn) */
   if (recv >= 0 && cplan_send_kernel_fn(c, id)) return 0;
+  /* (a send of a Kernel function IO has too: IO's for an IO, Kernel's for every other value) */
+  if (recv >= 0 && g_io_split_skip != id && cplan_send_kernel_io_split(c, id) &&
+      emit_kernel_io_split(c, id, b, nt, name, recv, argc, argv))
+    return 1;
   if (emit_io_read_nonblock_outbuf(c, id, b)) return 1;
   /* IO instance methods on a poly-carried handle (an IO.pipe element): unbox
      and dispatch, unless a user class defines the name (then the general poly
@@ -1246,6 +1307,14 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       else if (sp_streq(name, "putc") && argc == 1) {
         buf_printf(b, "sp_File_putc(_t%d, ", tio2); emit_boxed(c, argv[0], b); buf_puts(b, "); })");
+      }
+      /* putc of another count: the arity error CRuby raises after the arguments run, answering the value the
+         call is typed as (its argument, boxed), where the fileno below is an Integer */
+      else if (sp_streq(name, "putc") && !nt_argv_has_splat(nt, argv, argc)) {
+        buf_printf(b, "(void)_t%d; ", tio2);
+        for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); "); }
+        buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 1)\"); %s; })",
+                   argc, raise_tail_value_node(c, id));
       }
       else if (sp_streq(name, "eof?")) buf_printf(b, "sp_File_eof_p(_t%d); })", tio2);
       else if (sp_streq(name, "closed?")) buf_printf(b, "sp_File_closed_p(_t%d); })", tio2);

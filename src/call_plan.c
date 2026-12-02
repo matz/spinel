@@ -15680,6 +15680,9 @@ static int send_kernel_builtin_cls(Compiler *c, int id, const char *cls, const c
   return !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
 }
 
+/* See call_plan.h. */
+int g_kernel_send_arm = -1;
+
 /* cplan_send_kernel_fn's, and with nilq set, cplan_send_kernel_nil's: a call that re-enters the dispatch over the
    receiver's subclasses answers too, whose default arm takes nil (a box of nil is no arm's class) */
 static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
@@ -15694,6 +15697,8 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
       is_frame_reading_function(name))
     return 0;
   call_args(nt, id, &argc);
+  /* (the Kernel arm of a send that IO's method of the name splits by its receiver: cplan_send_kernel_io_split) */
+  if (g_kernel_send_arm == id) return 1;
   /* (the default arm of the dispatch on the receiver's class, the builtin reading of the call, which views the
      receiver boxed where it emits: the receivers no class's method of the name takes, of that class or a class below
      it; not an arm that pins it to a builtin's face) */
@@ -15728,6 +15733,26 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
 
 /* See call_plan.h. */
 int cplan_send_kernel_fn(Compiler *c, int id) { return send_kernel_fn_of(c, id, 0); }
+
+/* See call_plan.h. */
+int cplan_send_kernel_io_split(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int recv = name ? nt_ref(nt, id, "receiver") : -1, argc = 0;
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || !nt_str(nt, id, "send_blind") || cplan_call_enforces_vis(c, id) ||
+      nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 || cplan_builtin_call(c, id) || !kernel_private_method(name) ||
+      is_frame_reading_function(name) || comp_ntype(c, recv) != TY_POLY)
+    return 0;
+  call_args(nt, id, &argc);
+  if (!bop_kernel_fn(name, argc, 0, -1) || !builtin_answering_classes_under(name, "Object", "IO")) return 0;
+  /* (no class of the program below IO, whose instances box as their own class; and the rest as a boxed receiver's
+     Kernel function asks, send_kernel_fn_of) */
+  int io = comp_builtin_class_named(c, "IO");
+  for (int k = 0; io >= 0 && k < c->nclasses; k++)
+    if (k != io && is_descendant(c, k, io)) return 0;
+  return !an_user_defines_method(c, name) && !cplan_self_may_lack_kernel(c, name) &&
+         !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
+}
 
 /* See call_plan.h. */
 int cplan_send_kernel_nil(Compiler *c, int id) {

@@ -9357,23 +9357,52 @@ static int src_walk_poly_call(Compiler *c, int v, const char *cn, int apply, Src
   if (!cn || cr < 0 || nt_ref(nt, v, "block") >= 0 ||
       !(crt == TY_CLASS || crt == TY_POLY || crt == TY_UNKNOWN || ty_is_object(crt)))
     return -1;
-  int ch = 0, any = 0;
-  for (int t = an_scopes_named_first(c, cn); t >= 1; t = an_scopes_named_next(c, cn, t)) {
-    if (c->scopes[t].class_id < 0) continue;
-    int got = src_walk_any_body(c, t, apply, st, depth, &ch);
-    if (got <= 0) return got < 0 ? !apply : 0;
-    any = 1;
+  int ch = 0, any = 0, saw_rec = 0;
+  if (crt == TY_CLASS) {
+    for (int t = an_scopes_named_first(c, cn); t >= 1; t = an_scopes_named_next(c, cn, t)) {
+      int cid = c->scopes[t].class_id;
+      if (cid < 0 || !c->scopes[t].is_cmethod) continue;
+      if (cls_fact_excludes_class_value(c, cr, cid)) {
+        int nd = 0, reach = 0;
+        const int *ds = comp_descendants(c, cid, &nd);
+        for (int j = 0; j < nd && !reach; j++)
+          if (!cls_fact_excludes_class_value(c, cr, ds[j])) reach = 1;
+        if (!reach) continue;
+      }
+      int got = src_walk_any_body(c, t, apply, st, depth, &ch);
+      if (got == 0) return 0;
+      if (got < 0) { saw_rec = 1; continue; }
+      any = 1;
+    }
+    return any ? (apply ? ch : 1) : (saw_rec ? !apply : -1);
   }
+  int rcid = ty_is_object(crt) ? ty_object_class(crt) : -1;
   int npc = 0;
   const PolyCand *pc = comp_poly_candidates_at(c, v, cn, &npc);
   for (int i = 0; i < npc; i++) {
-    if (pc[i].native || pc[i].mi < 0 || sp_streq(c->scopes[pc[i].mi].name, cn) ||
-        sp_streq(comp_resolve_alias(c, pc[i].cls, cn), cn)) continue;
+    if (rcid >= 0 && pc[i].cls != rcid && !is_descendant(c, pc[i].cls, rcid)) continue;
+    if (pc[i].native) return 0;
+    if (pc[i].mi < 0) {
+      if (pc[i].rdcls < 0) return 0;
+      char ivbuf[256];
+      snprintf(ivbuf, sizeof ivbuf, "@%s", cn);
+      int got = ivar_src_walk(c, v, pc[i].cls, ivbuf, apply, st, depth);
+      if (!apply && !got) return 0;
+      ch |= got; any = 1;
+      continue;
+    }
+    int dup = 0;
+    for (int j = 0; j < i && !dup; j++) {
+      if (rcid >= 0 && pc[j].cls != rcid && !is_descendant(c, pc[j].cls, rcid)) continue;
+      if (pc[j].mi == pc[i].mi) dup = 1;
+    }
+    if (dup) continue;
     int got = src_walk_any_body(c, pc[i].mi, apply, st, depth, &ch);
-    if (got <= 0) return got < 0 ? !apply : 0;
+    if (got == 0) return 0;
+    if (got < 0) { saw_rec = 1; continue; }
     any = 1;
   }
-  return any ? (apply ? ch : 1) : -1;
+  return any ? (apply ? ch : 1) : (saw_rec ? !apply : -1);
 }
 /* The arrays the value `v` can be, followed back to where each is built or
    held: through a local's writes, a method's values (and a method answering
@@ -9432,12 +9461,14 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
       lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1;
       return 1;
     }
-    int saw = 0, ch = 0;
+    int saw = 0, ch = 0, sc_idx = (int)(sc - c->scopes);
     /* a target of a multiple assignment takes its element of the right
        side, which its store converts as a plain write's does: walked as a
        write's value is (masgn_target_walk) */
-    NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
-      if (comp_scope_of(c, t) != sc || !sp_streq(nt_str(nt, t, "name"), nm)) continue;
+    for (int t = comp_lvw_first_sc(c, sc_idx, nm); t >= 0; t = comp_lvw_next_sc(c, t)) {
+      if (nt_kind(nt, t) != NK_LocalVariableTargetNode) continue;
+      const char *tn = nt_str(nt, t, "name");
+      if (!tn || !sp_streq(tn, nm) || comp_scope_of(c, t) != sc) continue;
       AttrArgWalk tw = { st, depth, apply, 0, 0 };
       if (masgn_target_walk(c, t, &tw) && !apply) return 0;
       ch |= tw.ch; saw = 1;
@@ -9550,9 +9581,11 @@ static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) 
       }
       return 1;
     }
-    int saw = 0, ch = 0;
-    NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
-      if (comp_scope_of(c, t) != sc || !sp_streq(nt_str(nt, t, "name"), nm)) continue;
+    int saw = 0, ch = 0, sc_idx = (int)(sc - c->scopes);
+    for (int t = comp_lvw_first_sc(c, sc_idx, nm); t >= 0; t = comp_lvw_next_sc(c, t)) {
+      if (nt_kind(nt, t) != NK_LocalVariableTargetNode) continue;
+      const char *tn = nt_str(nt, t, "name");
+      if (!tn || !sp_streq(tn, nm) || comp_scope_of(c, t) != sc) continue;
       AttrArgWalk tw = { st, depth, apply, 0, 0 };
       if (masgn_target_walk(c, t, &tw) && !apply) return 0;
       ch |= tw.ch; saw = 1;

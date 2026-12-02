@@ -64,14 +64,33 @@ t = 1.then { { a: 1 } }
 put(t, 1, "then")
 p t
 
+class Noise
+  def bag = 42
+end
 class Base
   def bag = { a: 1 }
 end
 class Sub < Base
   def bag = { b: 2 }
 end
+p Noise.new.bag
 [Base.new, Sub.new].each do |o|
   h = o.bag
   put(h, 1, "ovr")
+  p h
+end
+
+class RecA
+  def initialize(n) = @n = n
+  def rbag
+    @n ? @n.rbag : { a: 1 }
+  end
+end
+class RecB
+  def rbag = { b: 2 }
+end
+[RecA.new(RecB.new), RecB.new].each do |o|
+  h = o.rbag
+  put(h, 1, "rec")
   p h
 end

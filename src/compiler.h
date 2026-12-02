@@ -1292,6 +1292,12 @@ typedef struct {
   int via_fp;      /* a literal attach_function of the bundled ffi package: the
                       callee is the function pointer the attach resolves at run
                       time (FFI::Native.note_fp), not an extern (#11362) */
+  int *arg_struct; /* per arg: 1 + the ffi_struct index an arg spec names, the
+                      struct then passed by value (its spec rewritten to "ptr":
+                      the Ruby side holds the struct's pointer); 0 for none.
+                      NULL when no arg names one */
+  int ret_struct;  /* likewise for the return: a struct returned by value,
+                      copied into a fresh calloc'd one the call answers */
 } FfiFunc;
 
 typedef struct { char *mod; char *name; int val; } FfiConst;     /* ffi_const */

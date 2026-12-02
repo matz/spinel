@@ -2775,6 +2775,16 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
                             hold || (root_strs && ffi_spec_is_str(spec) && ffi_str_arg_collectable(c, argv[ai])));
           }
           else if (hold) ffi_arg_hold(&call_buf, arg_at, &pre_buf, tb, ai);
+          /* an ffi_struct passed by value: C takes the struct the pointer
+             (its temp, in the temp form) points at */
+          int as = c->ffi_funcs[fi].arg_struct ? c->ffi_funcs[fi].arg_struct[ai] : 0;
+          if (as) {
+            char head[256];
+            snprintf(head, sizeof head, "(*(sp_ffi_struct_%s_%s *)sp_ffi_struct_arg(",
+                     c->ffi_structs[as - 1].mod, c->ffi_structs[as - 1].name);
+            buf_insert_at(&call_buf, arg_at, head);
+            buf_puts(&call_buf, "))");
+          }
         }
         /* Extra variadic args: promote by inferred type (int->sp_int,
            float->double, str->const char*, ptr->void*). A poly-typed vararg
@@ -2817,6 +2827,16 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           }
         }
         buf_puts(&call_buf, ")");
+        /* an ffi_struct returned by value: copied out to a fresh one, its
+           pointer the answer, as the "ptr" spec it was resolved to says */
+        if (c->ffi_funcs[fi].ret_struct) {
+          int rs = c->ffi_funcs[fi].ret_struct;
+          char head[256];
+          snprintf(head, sizeof head, "sp_ffi_struct_%s_%s_copy(",
+                   c->ffi_structs[rs - 1].mod, c->ffi_structs[rs - 1].name);
+          buf_insert_at(&call_buf, 0, head);
+          buf_puts(&call_buf, ")");
+        }
         if (blocking && c->ffi_funcs[fi].offload) {
           /* `offload: true`: the call runs on another OS thread, the
              arguments and the answer in a struct the thunk reads and

@@ -943,10 +943,10 @@ The build kit is the set of files that such a build needs.
 | Part | Files |
 |---|---|
 | The compiler of spinel | `bin/spinel`, `bin/spin`, and the packages with their objects |
-| The runtime of spinel | the headers of `lib`, one runtime archive, `build/libprism.a`, the headers of prism |
+| The runtime of spinel | the headers of `lib`, one runtime archive, the headers of prism |
 | The source of Fluxpinel | `src/*.c` and `src/*.h`, `kernel/fluxpinel.rb` |
 | The tools | `tools/entry_gen.rb`, `tools/ivar_gen.rb`, `tools/c_box.rb` |
-| The generated files | `bop_gen_out.c`, `off.flags`, `native.flags`, `prelude.inc`, `responds.inc`, `gem_dirs.h` |
+| The generated files | `bop_gen_out.c`, `off.flags`, `native.flags`, `prelude.inc`, `responds.inc`, `gem_dirs.h`, `libprism.a` |
 
 - **`kit.conf` names each part.** The Makefile writes the file: a line
   `name=value` for each path, and for the flags of the compile and of the
@@ -958,7 +958,7 @@ The build kit is the set of files that such a build needs.
 - **`make install` copies the kit.** The files of Fluxpinel go to
   `dir/lib/fluxpinel/kit`, and the files of spinel go to
   `dir/lib/fluxpinel/spinel`. The `kit.conf` of a build with `PREFIX`
-  names the copies. An install is 52 MB with the kit: the compiler of
+  names the copies. An install is 53 MB with the kit: the compiler of
   spinel is 18 MB of it.
 - **No CRuby.** The interpreter runs the tools of the kit, as the second
   stage of a bootstrap build does (section 3.3.11).
@@ -1673,10 +1673,15 @@ of a CRuby.
   the version of each and the SHA-256 of its `.gem` file. `make libs`
   (`tools/fetch_libs.rb`) fetches each file from rubygems.org into
   `deps/libs`. It stops when a checksum is not the one of `IRB_LIBS`.
-- **prism.** spinel fetches the whole gem of prism into `vendor/prism`,
-  and Fluxpinel links the C library of that directory. `make libs` copies
-  `lib` and `include` of that directory to `deps/libs/prism`. The Ruby
-  library and the C library are then one version at each pin.
+- **prism.** spinel fetches the whole gem of prism into `vendor/prism`.
+  Fluxpinel compiles the C library of that directory into
+  `build/libprism.a` and links it. `make libs` copies `lib` and `include`
+  of that directory to `deps/libs/prism`. The Ruby library and the C
+  library are then one version at each pin.
+- **The archive of spinel is not enough.** The `libprism.a` of spinel
+  leaves out the serialization functions (`pm_serialize_*`). The Ruby
+  library of prism calls them, so Fluxpinel builds an archive of its own
+  with all functions.
 - **One copy of the parser.** `patches/prism_ffi.patch` changes
   `lib/prism/ffi.rb` of the copy. The file then reads the C functions of
   prism from the process that runs it (`FFI::CURRENT_PROCESS`), not from
@@ -1955,6 +1960,14 @@ from step 1. A change of `apply.rb`, `spin_flags.rb`, `console.rb`,
 rh and Bundler use the Ruby of `.ruby-version` of Fluxpinel. Rails must be
 installed for that Ruby.
 
+The spinel of `SPINEL_COMMIT` refuses the kernel of the blog in step 5.
+With `--ext-class ::ActiveRecord::Base`, spinel reads the call
+`to_f.truncate(ndigits)` of its own `Numeric#truncate` as a call of
+`ActionView::ViewHelpers.truncate`. The RBS seed of that method declares
+a String, and spinel stops with `--rbs seed contradicted`. `make
+roundhouse` and `make test-roundhouse` fail until spinel reads the call
+correctly.
+
 ### 5.4.4 Run
 
 Seed the database and run the server with the console:
@@ -2051,7 +2064,7 @@ steps as the blog. Nothing in the make rules names a model or a package
 of Campfire.
 
 You need the tools of section 5.4.3 and the headers of libvips
-(`libvips-dev`). The build takes about 30 minutes.
+(`libvips-dev`). The build takes about 40 minutes.
 
 `make campfire` does these steps:
 
@@ -2069,11 +2082,18 @@ require each other. The load graph of spinel places such files since
 spinel 4cc507c2b (matz/spinel#12524); with an older spinel the start
 raises `NameError`.
 
-The spinel of `SPINEL_COMMIT` does not compile the kernel of Campfire.
-A scope method of the Spinel output takes a relation with a default,
-`def self.member(__rel = ActiveRecord::Relation.new(self))`. spinel
-finds no class for `__rel` in the whole application, and refuses each
-`__rel.spawn`. `make campfire` fails until spinel finds the class.
+The spinel of `SPINEL_COMMIT` compiles the kernel of Campfire, and the
+host has two limits:
+
+- **Each page answers 500.** A controller calls
+  `importmap.to_json(resolver: helpers)`. The json package of spinel
+  passes the keyword as a positional argument to a `to_json` of another
+  class, which raises `ArgumentError`. The console works.
+- **The IRB of `--irb-port` does not start.** Campfire calls
+  `Pathname.new`, so `Pathname` is a class of the kernel. The kernel has
+  no row of `new` for it, and IRB cannot make a `Pathname`.
+
+`make test-campfire` fails on these two items.
 
 Run the server with the console:
 

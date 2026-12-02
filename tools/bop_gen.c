@@ -40,7 +40,6 @@ int is_builtin_exception_name(const char *n) { (void)n; abort(); }
 int builtin_class_parent_id(int id) { (void)id; abort(); }
 int builtin_method_known(const char *cls, const char *m) { (void)cls; (void)m; abort(); }
 int builtin_cmethod_known(const char *cls, const char *m) { (void)cls; (void)m; abort(); }
-int builtin_instance_method_known(const char *cls, const char *m) { (void)cls; (void)m; abort(); }
 /* fresh_array_builtin_name asks str_in (src/analyze_util.c), a lookup of a
    name in a NULL-ended list; the generator does not call it either */
 int str_in(const char *s, const char *const *set) { (void)s; (void)set; abort(); }
@@ -60,12 +59,6 @@ int builtin_method_fixed_any(const char *m) { (void)m; abort(); }
 int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
                              const char **lo_exp, const char **hi_exp) {
   (void)cls; (void)m; (void)min; (void)max; (void)lo_exp; (void)hi_exp; abort();
-}
-/* builtin_module_method_known asks core_method_vis (src/codegen_call_class.c)
-   for the visibility of a method of a core class; the generator does not
-   call it either */
-int core_method_vis(const char *cls, const char *m, int inherit, const char **owner) {
-  (void)cls; (void)m; (void)inherit; (void)owner; abort();
 }
 
 typedef struct {

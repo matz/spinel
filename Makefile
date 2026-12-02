@@ -268,7 +268,13 @@ endif
 else
 CRYPT_LIBS = -lcrypt
 endif
-LIBS = $(RT_ARCHIVE) $(SPINEL)/build/libprism.a -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
+# The prism of the binary: the whole library, made here from the source
+# that spinel fetches (vendor/prism). The libprism.a of spinel leaves the
+# serialization API out, which spinel does not call. The prism gem of
+# --irb calls it through FFI (pm_serialize_parse and others).
+PRISM_DIR = $(SPINEL)/vendor/prism
+PRISM_LIB = $(BUILD)/libprism.a
+LIBS = $(RT_ARCHIVE) $(PRISM_LIB) -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
 
 # The other names of the command (src/xpin.c): links to the binary.
 NAMES = $(BUILD)/ruby $(BUILD)/irb $(BUILD)/xpin
@@ -289,7 +295,7 @@ XPIN_INT_OVERFLOW ?= PROMOTE
 KIT_OVERFLOW = $(shell echo $(XPIN_INT_OVERFLOW) | tr A-Z a-z)
 export FX_KIT_CFLAGS = $(subst -Isrc ,-I$(KIT)/src ,$(subst -I$(BUILD) ,-I$(KIT_GEN) ,$(subst $(SPINEL)/,$(KIT_SPINEL)/,$(BASE_CFLAGS)))) \
   -DSP_INT_OVERFLOW_MODE_$(XPIN_INT_OVERFLOW)
-export FX_KIT_LIBS = $(subst $(SPINEL)/,$(KIT_SPINEL)/,$(LIBS))
+export FX_KIT_LIBS = $(subst $(PRISM_LIB),$(KIT_GEN)/libprism.a,$(subst $(SPINEL)/,$(KIT_SPINEL)/,$(LIBS)))
 $(BUILD)/kit.conf: FORCE
 	@mkdir -p $(BUILD)
 	@{ printf 'stamp=%s\n' '$(FX_VERSION) $(FX_SPINEL_REV)'; \
@@ -449,9 +455,19 @@ $(BUILD)/embed.inc: tools/embed_gen.rb $(EMBED_SOURCES) SPINEL_COMMIT $(BUILD)/e
 	@mkdir -p $(BUILD)
 	$(RUBY) tools/embed_gen.rb $(EMBED_DIRS) $(if $(EMBED_EXTRA),--extra $(EMBED_EXTRA)) > $@.tmp && mv $@.tmp $@
 
+# Each source file of prism compiles to an object of its own name; the
+# names of src and src/util do not repeat.
+$(PRISM_LIB): SPINEL_COMMIT $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util/*.c $(PRISM_DIR)/include/prism/*.h)
+	rm -rf $(BUILD)/prism $@
+	mkdir -p $(BUILD)/prism
+	for f in $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util/*.c; do \
+	  $(CC) -c -O2 -I$(PRISM_DIR)/include -I$(PRISM_DIR)/src -o $(BUILD)/prism/$$(basename $$f .c).o $$f || exit 1; \
+	done
+	$(AR) rcs $@ $(BUILD)/prism/*.o
+
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
                     $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
-                    $(BUILD)/prefix_mode
+                    $(BUILD)/prefix_mode $(PRISM_LIB)
 	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
 	  $(LIBS)
 	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev
@@ -558,7 +574,7 @@ $(HOST)/ivars.c: $(HOST)/kernel.c tools/ivar_gen.rb tools/c_box.rb
 
 $(HOST)/$(HOST_NAME): src/*.c src/*.h $(HOST)/kernel.c $(HOST)/entries.c $(HOST)/ivars.c $(BUILD)/bop_gen_out.c \
               $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
-              $(HOST)/link.args $(HOST)/kernel.libs $(HOST)/embed_mode $(EMBED_INC)
+              $(HOST)/link.args $(HOST)/kernel.libs $(HOST)/embed_mode $(EMBED_INC) $(PRISM_LIB)
 	$(CC) $(HOST_CFLAGS) -I$(HOST) -DFX_KERNEL=fx_kernel_init $(if $(KERNEL_MAIN),'-DFX_KERNEL_MAIN="$(KERNEL_MAIN)"') \
 	  -include src/kernel_prelude.h -include $(HOST)/kernel.c \
 	  -include $(HOST)/entries.c -include $(HOST)/ivars.c $$(cat $(BUILD)/off.flags) -o $@ src/main.c \
@@ -685,7 +701,8 @@ libs:
 #                                        named test stays out
 #   PREFIX/lib/fluxpinel/kit             the build kit of `xpin build`:
 #                                        kit.conf, src, tools, kernel, gen
-#   PREFIX/lib/fluxpinel/spinel/bin, lib, build, vendor, include
+#                                        (gen has libprism.a)
+#   PREFIX/lib/fluxpinel/spinel/bin, lib, vendor, include
 #                                        the build kit: the compiler and the
 #                                        runtime of spinel
 #
@@ -696,7 +713,7 @@ INSTALL_TO = $(DESTDIR)$(PREFIX)
 INSTALL_HOME = $(DESTDIR)$(FX_HOME)
 # The tools and the generated files of the build kit.
 KIT_TOOLS = tools/entry_gen.rb tools/ivar_gen.rb tools/c_box.rb
-KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc gem_dirs.h
+KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc gem_dirs.h libprism.a
 install:
 	@test -n "$(PREFIX)" || { echo "make install: set PREFIX, the directory of the install" >&2; exit 1; }
 	$(MAKE) BUILD=$(INSTALL_BUILD) PREFIX=$(PREFIX) all
@@ -713,7 +730,7 @@ install:
 	rm -rf $(INSTALL_HOME)/kit $(INSTALL_HOME)/spinel/bin $(INSTALL_HOME)/spinel/lib $(INSTALL_HOME)/spinel/build \
 	  $(INSTALL_HOME)/spinel/vendor $(INSTALL_HOME)/spinel/include
 	mkdir -p $(INSTALL_HOME)/kit/src $(INSTALL_HOME)/kit/tools $(INSTALL_HOME)/kit/kernel $(INSTALL_HOME)/kit/gen \
-	  $(INSTALL_HOME)/spinel/bin $(INSTALL_HOME)/spinel/build $(INSTALL_HOME)/spinel/vendor/prism
+	  $(INSTALL_HOME)/spinel/bin $(INSTALL_HOME)/spinel/vendor/prism
 	cp src/*.c src/*.h $(INSTALL_HOME)/kit/src
 	cp $(KIT_TOOLS) $(INSTALL_HOME)/kit/tools
 	cp kernel/fluxpinel.rb $(INSTALL_HOME)/kit/kernel
@@ -721,7 +738,6 @@ install:
 	$(if $(NATIVE_FLAGS),sed 's|$(SPINEL)/|$(KIT_SPINEL)/|g' $(INSTALL_BUILD)/native.flags > $(INSTALL_HOME)/kit/gen/native.flags)
 	cp $(INSTALL_BUILD)/kit.conf $(INSTALL_HOME)/kit/kit.conf
 	cp $(SPINEL)/bin/spinel $(SPINEL)/bin/spin $(INSTALL_HOME)/spinel/bin
-	cp $(SPINEL)/build/libprism.a $(INSTALL_HOME)/spinel/build
 	cp -R $(SPINEL)/vendor/prism/include $(INSTALL_HOME)/spinel/vendor/prism/include
 	cp -R $(SPINEL)/include $(INSTALL_HOME)/spinel/include
 	cd $(SPINEL) && find lib -type f \( -name '*.h' -o -name '*.inc' \) \

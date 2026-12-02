@@ -295,6 +295,9 @@ static int fx_num_prec(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
                                                              : sp_poly_round_digits(r, argv[0]);
   if (r.tag == SP_TAG_BIGINT && !has_half) {
     *out = fx_bigint_prec((sp_Bigint *)r.v.p, n, round ? SP_PREC_ROUND : op);
+  } else if (!round && r.tag == SP_TAG_INT) {
+    /* a multiple of 10**-n past the word is a Bignum (1.ceil(-20)) */
+    *out = sp_int_round_digits_v(op == SP_PREC_FLOOR ? 'f' : op == SP_PREC_CEIL ? 'c' : 't', r.v.i, n);
   } else if (!round) {
     *out = sp_poly_prec_n(r, n, op);
   } else if (r.tag == SP_TAG_FLT && has_half) {
@@ -307,8 +310,7 @@ static int fx_num_prec(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     sp_int_round_check_ndigits(n);
     *out = sp_box_int(sp_int_round_half_v(r.v.i, n, half));
   } else if (r.tag == SP_TAG_INT) {
-    sp_int_round_check_ndigits(n);
-    *out = n >= 0 ? r : sp_box_int(sp_int_round(r.v.i, n));
+    *out = sp_int_round_digits_v('r', r.v.i, n);
   } else {
     *out = has_half ? sp_poly_round_half(r, n, half) : sp_poly_round_n(r, n);
   }

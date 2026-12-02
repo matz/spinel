@@ -7455,8 +7455,13 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
      the defs' cells, or the chain's, and a reader of the name reads those entries' cells, presence_cells, or takes
      their arms, cplan_method_arms, as the call does: no reader exempts them) */
   int beside = !extent && nh > 1 && !cside && !str_reader && lr_late_defs_beside_open(c, x, h);
+  /* (on the instance side, a presence reader of the name, a respond_to?, defined? or method_defined? the plan's
+     presence answers (cplan_presence), reads the cells as the call does: only the readers that answer from the table
+     (refl_fixed) or make a Method keep it off) */
+  int table_read = cside ? lr_refl_has(r->refl, r->nrefl, x->name)
+                         : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name);
   if (!extent && !beside &&
-      (lr_refl_wide(r) || (!cside && r->refl_cell_list) || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_cell_table(c, x->name, cside) ||
+      (lr_refl_wide(r) || (!cside && r->refl_cell_list) || table_read || lr_refl_cell_table(c, x->name, cside) ||
        (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)) || (nh > 1 && !cside && !str_reader))) return 0;
   /* (whatever a builtin's method of the name: the else arm's kind asks the
      chain's own, ver_named_kind) */
@@ -7550,8 +7555,17 @@ static void lr_late_make(Compiler *c) {
     }
   }
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
-    const char *nm[2];
+    const char *nm[3];
     int nn = call_node_names(c, id, nm);
+    /* (a presence reader of a literal name, which the plan's presence answers by the cells as a call of the name
+       does, meets the history where it runs as such a call would: lr_late_asked) */
+    int pa = 0, pac = 0;
+    const char *pq = call_sent_name(c->nt, id, &pa);
+    const int *pav = call_args(c->nt, id, &pac);
+    if (pq && is_method_presence_query(pq) == 1 && !is_method_object_maker(pq) && pa < pac) {
+      const char *qn = vis_arg_name(c->nt, pav[pa]);
+      if (qn) nm[nn++] = qn;
+    }
     ElabWindow w;
     int win = -1;   /* the node's window: not opened yet, none, or open */
     int all = (r->refl_cell_list & 1) && list_cells_shape(c->nt, id) == 1;   /* (a class-side list asks every name it may list) */

@@ -1862,6 +1862,12 @@ spinel: 1 refusal, nothing written
 == test/reject/pattern_value_const_range.rb [promote] rc=1
 spinel: test/reject/pattern_value_const_range.rb:7: unsupported value constant pattern other than an Integer, Float, String or Symbol: node N (ConstantPathNode)
 spinel: 1 refusal, nothing written
+== test/reject/platform_guard_match_state_logical_write.rb [default] rc=1
+spinel: test/reject/platform_guard_match_state_logical_write.rb:5: unsupported global variable or/and-write (unregistered global): node N (GlobalVariableOrWriteNode)
+spinel: 1 refusal, nothing written
+== test/reject/platform_guard_match_state_logical_write.rb [promote] rc=1
+spinel: test/reject/platform_guard_match_state_logical_write.rb:5: unsupported global variable or/and-write (unregistered global): node N (GlobalVariableOrWriteNode)
+spinel: 1 refusal, nothing written
 == test/reject/platform_guard_match_state_read.rb [default] rc=1
 spinel: test/reject/platform_guard_match_state_read.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written

@@ -2878,18 +2878,39 @@ int emit_strbuf_route(Compiler *c, int v, Buf *b) {
     int t = ++g_tmp, recv = nt_ref(nt, v, "receiver");
     buf_printf(b, "({ sp_RbVal _b%d = ", t);
     emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_b%d); (_b%d.tag == SP_TAG_OBJ && _b%d.v.p && (_b%d.cls_id == SP_BUILTIN_EXCEPTION || "
-                  "sp_is_exc_subclass_cls(_b%d.cls_id))) ? sp_exc_kept_message_handle((sp_Exception *)_b%d.v.p) : ",
-               t, t, t, t, t, t);
-    str_new_handle_open(b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_b%d); ", t);
+    /* the other arm reads the receiver as _b, declared here: what it puts
+       ahead of its value (a safe-navigation call's held receiver) is kept
+       in this expression, on that arm's path, not hoisted out of _b's
+       scope */
+    Buf ab, pb; memset(&ab, 0, sizeof ab); memset(&pb, 0, sizeof pb);
+    Buf *sv_pre = g_pre; g_pre = &pb;
     int mark = view_bind(recv, "_b%d", t);
     int sv = view_push_repr(c, v, VR_STRBUF_BOX, 0), sd = view_push_repr(c, v, VR_HANDLE_DEMAND, 0);
     int st = view_push(c, v, TY_STRING);
-    emit_expr(c, v, b);
+    emit_expr(c, v, &ab);
     view_pop(c, st); view_pop(c, sd); view_pop(c, sv);
     view_unbind(mark);
-    str_new_handle_close(b);
-    buf_puts(b, "; })");
+    g_pre = sv_pre;
+    if (pb.len > 0) {
+      buf_printf(b, "sp_String *_h%d; if (_b%d.tag == SP_TAG_OBJ && _b%d.v.p && (_b%d.cls_id == SP_BUILTIN_EXCEPTION || "
+                    "sp_is_exc_subclass_cls(_b%d.cls_id))) _h%d = sp_exc_kept_message_handle((sp_Exception *)_b%d.v.p);\n"
+                    "else {\n%s_h%d = ", t, t, t, t, t, t, t, pb.p, t);
+      str_new_handle_open(b);
+      buf_puts(b, ab.p ? ab.p : "NULL");
+      str_new_handle_close(b);
+      buf_printf(b, ";\n} _h%d; })", t);
+    }
+    else {
+      buf_printf(b, "(_b%d.tag == SP_TAG_OBJ && _b%d.v.p && (_b%d.cls_id == SP_BUILTIN_EXCEPTION || "
+                    "sp_is_exc_subclass_cls(_b%d.cls_id))) ? sp_exc_kept_message_handle((sp_Exception *)_b%d.v.p) : ",
+                 t, t, t, t, t);
+      str_new_handle_open(b);
+      buf_puts(b, ab.p ? ab.p : "");
+      str_new_handle_close(b);
+      buf_puts(b, "; })");
+    }
+    free(ab.p); free(pb.p);
     return 1;
   }
   /* ...and a yield that calls the block's proc: the box the proc answered */

@@ -348,7 +348,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int root = !strncmp(cn, "::", 2);
       nt_node_set_str(nt, cr, "name", root ? cn + 2 : cn);
       if (root) nt_node_set_int(nt, cr, "root_anchored", 1);
-      if (t.fact_ci[l] >= 0) nt_node_set_int(nt, cr, "made_class", t.fact_ci[l] + 1);
+      if (t.fact_ci[l] >= 0) comp_node_set_class(c, cr, t.fact_ci[l]);
       comp_grow_node_arrays(c);
       c->nscope[cr] = c->nscope[id];
       if (hasnil[l]) {
@@ -743,7 +743,7 @@ int desugar_class_body_bare_new(Compiler *c) {
     int cr = nt_new_node(nt, "ConstantReadNode");
     if (cr < 0) continue;
     nt_node_set_str(nt, cr, "name", cn);
-    nt_node_set_int(nt, cr, "made_class", cid + 1);
+    comp_node_set_class(c, cr, cid);
     comp_grow_node_arrays(c);
     c->nscope[cr] = c->nscope[id];
     c->node_cbody[cr] = cid;
@@ -7182,7 +7182,7 @@ static int sus_class_const(Compiler *c, int ci) {
     k = n;
     p = q ? q + 2 : NULL;
   }
-  if (k >= 0) nt_node_set_int(nt, k, "made_class", ci + 1);   /* (the class it names, which no lookup need find again) */
+  if (k >= 0) comp_node_set_class(c, k, ci);   /* (the class it names, which no lookup need find again) */
   return k;
 }
 /* `r.send(:m, args)` on a boxed receiver no class set describes, in a program
@@ -7407,9 +7407,15 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     int kc = ast_const_read(nt, arms[i]);
     /* (a builtin's arm names the builtin, not a class of that leaf the
        call's scope holds: `File` in module URI is not URI::File here) */
-    if (arm_ci[i] >= 0) nt_node_set_int(nt, kc, "made_class", arm_ci[i] + 1);
-    else if (builtin_class_id(arms[i])) nt_node_set_int(nt, kc, "builtin_ref", 1);
+    int kref = CLASS_REF_NONE;
+    if (arm_ci[i] >= 0) kref = arm_ci[i];
+    else if (builtin_class_id(arms[i])) {
+      int bc = builtin_core_class_slot(arms[i]);
+      if (bc >= 0) kref = comp_class_ref_from_core(c, bc);
+    }
+    if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc, kref);
     int kc2 = nt_clone_subtree(nt, kc);
+    if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc2, kref);
     int arm = nt_clone_subtree(nt, id);
     nt_node_set_ref(nt, arm, "receiver", kc2);
     nt_node_set_int(nt, arm, "cvb_split", 1);
@@ -16459,11 +16465,13 @@ int desugar_errno_aliases_at(Compiler *c, LowerCtx *lc, int id) {
   const char *leaf = nt_str(nt, id, "name");
   if (sp_streq(nt_str(nt, nt_ref(nt, id, "parent"), "name"), "IO")) {
     nt_node_set_str(nt, id, "name", sp_streq(leaf, "EWOULDBLOCKWaitReadable") ? "EAGAINWaitReadable" : "EAGAINWaitWritable");
+    comp_node_class_invalidate(c);
     return 1;
   }
   char q[96];
   snprintf(q, sizeof q, "Errno::%s", leaf);
   nt_node_set_str(nt, id, "name", errno_canonical_name(q) + 7);
+  comp_node_class_invalidate(c);
   return 1;
 }
 
@@ -38281,7 +38289,7 @@ int comp_ffi_library_module(const NodeTable *nt, const char *mn) {
   return mn && ffi_library_module(nt, mn, nt->count);
 }
 
-static int native_twin_def(NodeTable *nt, int like, const char *mn, int mci, const char *fname, int np);
+static int native_twin_def(Compiler *c, int like, const char *mn, int mci, const char *fname, int np);
 int desugar_ffi_library_functions(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -38312,7 +38320,7 @@ int desugar_ffi_library_functions(Compiler *c) {
         int arr = -1, np = 0;
         ffi_attach_direct(nt, at[i].at, NULL, NULL, &arr, NULL);
         (void)nt_arr(nt, arr, "elements", &np);
-        int d = native_twin_def(nt, at[i].at, mn, elab_header_class(c, m, NULL, NULL), at[i].name, np);
+        int d = native_twin_def(c, at[i].at, mn, elab_header_class(c, m, NULL, NULL), at[i].name, np);
         if (d >= 0) out[no++] = d;
       }
       else if (at[i].kind == 0) {
@@ -38355,7 +38363,8 @@ int desugar_ffi_library_functions(Compiler *c) {
    on the constant that reaches this def calls C directly instead
    (cplan_resolve_call), keeping the binding's own argument handling
    (JSON.parse's symbolize_names). */
-static int native_twin_def(NodeTable *nt, int like, const char *mn, int mci, const char *fname, int np) {
+static int native_twin_def(Compiler *c, int like, const char *mn, int mci, const char *fname, int np) {
+  NodeTable *nt = (NodeTable *)c->nt;
   int body = -1;
   int def = self_def_start(nt, like, &body);
   int call = fwd_new_node_like(nt, like, "CallNode");
@@ -38368,7 +38377,7 @@ static int native_twin_def(NodeTable *nt, int like, const char *mn, int mci, con
   nt_node_set_arr(nt, args, "arguments", el, np);
   free(el);
   nt_node_set_str(nt, recv, "name", mn);
-  if (mci >= 0) nt_node_set_int(nt, recv, "made_class", mci + 1);   /* (the module the def is in) */
+  if (mci >= 0) comp_node_set_class(c, recv, mci);   /* (the module the def is in) */
   nt_node_set_ref(nt, call, "receiver", recv);
   nt_node_set_str(nt, call, "name", fname);
   /* the call into C, never back into this def (a twin gets a record of its
@@ -38406,7 +38415,7 @@ int desugar_native_func_defs(Compiler *c) {
       if (dup) continue;
       int np = 0;
       (void)nt_arr(nt, av[1], "elements", &np);
-      int def = native_twin_def(nt, s, mn, elab_header_class(c, m, NULL, NULL), fname, np);
+      int def = native_twin_def(c, s, mn, elab_header_class(c, m, NULL, NULL), fname, np);
       if (def < 0) continue;
       if (!out) out = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
       out[no++] = def;

@@ -18553,7 +18553,7 @@ static int self_stand_in(Compiler *c, int recv, const char *cname, int ci, int a
   if (cr < 0) return -1;
   if (!local) {
     nt_node_set_str(nt, cr, "name", cname);
-    if (ci >= 0) nt_node_set_int(nt, cr, "made_class", ci + 1);
+    if (ci >= 0) comp_node_set_class(c, cr, ci);
   }
   comp_grow_node_arrays(c);
   c->nscope[cr] = c->nscope[at];

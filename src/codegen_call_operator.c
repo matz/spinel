@@ -1389,9 +1389,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     /* a bool receiver's class depends on its VALUE: true is a TrueClass,
        false a FalseClass (ty_matches_class carries only the type) */
     {
+      int bci = nt_is_const_ref_kind(nt_kind(nt, argv[0])) ? const_node_class_index(c, argv[0]) : -1;
       const char *bcn = key_name(c, argv[0]);
-      if (rt == TY_BOOL && bcn &&
-          (is_boolean_class_name(bcn))) {
+      if (rt == TY_BOOL && bcn && (bci < 0 || class_is_builtin_class_reopen(c, bci)) && is_boolean_class_name(bcn)) {
         buf_puts(b, "(("); emit_expr(c, recv, b);
         buf_printf(b, ") %s 0)", sp_streq(bcn, "TrueClass") ? "!=" : "==");
         return 1;

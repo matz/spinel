@@ -14949,11 +14949,15 @@ static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner, in
     char path[512] = "", ppath[512] = "";
     const_path_written(c->nt, cp, path, sizeof path);
     if (rel_path) const_path_written(c->nt, p, ppath, sizeof ppath);
-    if (rel_path && resolved_owner == LR_UNKNOWN_CLASS && encl >= 0 && encl < c->nclasses &&
-        encl != comp_core_class(c, CORE_OBJECT)) {
+    if (rel_path && resolved_owner == LR_UNKNOWN_CLASS && cp >= 0) {
+      const int *par_map = comp_parent_map(c);
       int obj = comp_core_class(c, CORE_OBJECT);
-      for (int e = encl, d = 0; e >= 0 && e < c->nclasses && e != obj && d < 64;
-           e = c->classes[e].enclosing_class, d++) {
+      for (int a = par_map[cp]; a >= 0; a = par_map[a]) {
+        NodeKind ak = nt_kind(c->nt, a);
+        if (!nt_is_class_or_mod_kind(ak)) continue;
+        if (nt_ref(c->nt, a, "constant_path") == cp) continue;
+        int e = elab_header_class(c, a, NULL, NULL);
+        if (e < 0 || e >= c->nclasses || e == obj) continue;
         const char *ern = class_ruby_name(c, e);
         if (!ern || !ern[0]) continue;
         char cand[512];
@@ -16455,7 +16459,15 @@ int elab_mixin_module(Compiler *c, const LrMixin *m) {
   if (m->mod >= 0) return m->mod;
   NodeKind k = m->ref >= 0 ? nt_kind(c->nt, m->ref) : NK_NilNode;
   if (!nt_is_const_ref_kind(k)) return -1;
-  int mod = const_node_class_index(c, m->ref);
+  int reentered = (c->mix_mod_n >= 32);
+  for (int i = 0; !reentered && i < c->mix_mod_n; i++)
+    if (c->mix_mod_in[i] == m->ref) reentered = 1;
+  int mod = -1;
+  if (!reentered) {
+    c->mix_mod_in[c->mix_mod_n++] = m->ref;
+    mod = const_node_class_index(c, m->ref);
+    c->mix_mod_n--;
+  }
   if (mod < 0) mod = elab_module_named(c, key_name(c, m->ref));
   return const_path_builtin_other(c, m->ref, mod) ? -1 : mod;
 }

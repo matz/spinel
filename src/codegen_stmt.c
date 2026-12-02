@@ -7782,10 +7782,11 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
     const char *ra = resolve_class_alias(c, cn);
     if (ra) cn = ra;
   }
-  if (obj_is_root_class(c, cid, cn)) { buf_puts(b, "1"); return 1; }
+  int is_builtin_pat = pk < 0 || class_is_builtin_reopen(c, pk);
+  if (is_builtin_pat && obj_is_root_class(c, cid, cn)) { buf_puts(b, "1"); return 1; }
   /* NilClass; Object and Kernel over a blank slate (`< BasicObject`), which
      the object is not but its nil is */
-  if (!comp_const(c, cn) &&
+  if (is_builtin_pat && !comp_const(c, cn) &&
       (sp_streq(cn, "NilClass") || sp_streq(cn, "Object") || sp_streq(cn, "Kernel"))) {
     emit_obj_nil(c, pt, t, b);
     return 1;
@@ -8148,7 +8149,9 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
                  aliased ? (en ? en : cn2) : exc_when_cls_name(c, pat, cq, sizeof cq));
       return 1;
     }
+    int pcls = const_node_class_index(c, pat);
     if (pt == TY_BOOL && (is_boolean_class_name(cn2)) &&
+        (pcls < 0 || class_is_builtin_reopen(c, pcls)) &&
         !comp_const(c, cn2)) {
       /* true vs false is the value, not the static type -- as in `when` (#2966);
          a program that reassigns the constant names some other class */
@@ -8171,7 +8174,6 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       return 1;
     }
     if (emit_io_kind_when(pt, cn2, t, b)) return 1;
-    int pcls = const_node_class_index(c, pat);
     int yes = ty_matches_class(c, pt, cn2, pcls, 0);
     int nilcls = sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, pcls, 0) == 1;
     /* a scalar subject holding nil (its nil flag) is a NilClass, and is not
@@ -8364,7 +8366,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
        element holds nil as NULL, so NilClass can match it. */
     {
       TyKind et2 = ty_array_elem(pt);
-      int class_mismatch = 0;
+      int class_mismatch = 0, prior_effect = 0;
       for (int gi = 0; gi < apn + npost && !class_mismatch; gi++) {
         int pn2 = gi < apn ? reqs[gi] : posts[gi - apn];
         NodeKind rk = nt_kind(nt, pn2);
@@ -8378,9 +8380,12 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
           const char *cn2 = pm_class_name(c, classpat);
           int ck2 = const_node_class_index(c, classpat);
           int custom_eqq = ck2 >= 0 && call_target(c, classpat, ck2, "===", CT_CMETHOD, NULL) >= 0;
-          if (cn2 && !custom_eqq && ty_matches_class(c, et2, cn2, ck2, 0) <= 0 &&
+          if (custom_eqq) { prior_effect = 1; continue; }
+          if (!prior_effect && cn2 && ty_matches_class(c, et2, cn2, ck2, 0) <= 0 &&
               !(et2 == TY_STRING && sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, ck2, 0) == 1))
             class_mismatch = 1;
+        } else if (subtree_has_side_effect(c, pn2)) {
+          prior_effect = 1;
         }
       }
       if (class_mismatch) { buf_puts(b, "0"); return 1; }

@@ -24681,6 +24681,18 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       return 1;
     }
   }
+  /* chunk_while and slice_when make their block a Proc first: without one
+     they are CRuby's ArgumentError (an_blockless_chunk_raises, which types
+     the call as the Enumerator its block form answers). A boxed value that
+     is no collection is the call's NoMethodError (sp_poly_enum_chk). */
+  if (an_blockless_chunk_raises(c, id)) {
+    int boxed = comp_ntype(c, recv) == TY_POLY;
+    buf_puts(b, "({ ");
+    if (boxed) { buf_puts(b, "(void)sp_poly_enum_chk("); emit_boxed(c, recv, b); buf_printf(b, ", \"%s\")", name); }
+    else emit_expr_for_effect(c, recv, b);
+    buf_puts(b, "; sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"tried to create Proc object without a block\")[1])); (sp_Enumerator *)NULL; })");
+    return 1;
+  }
   /* arr.each / arr.reverse_each with no block -> an external Enumerator over a
      snapshot of the array's (boxed) elements. Block-form and chained
      (each.with_index, each.map) uses are matched earlier and never reach here. */

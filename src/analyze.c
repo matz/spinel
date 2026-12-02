@@ -2986,6 +2986,24 @@ static int an_program_reads_yielder_yield(Compiler *c) {
   memo_nt = nt; memo_n = nt->count;
   return memo;
 }
+/* Is call id a chunk_while or slice_when with no block on a builtin
+   collection (an Array, a Hash, a Range, an Enumerator) or on a boxed value
+   no program class answers the name for? Both make their block a Proc
+   first, so without one they raise CRuby's ArgumentError (a boxed value
+   that is no collection, NoMethodError): codegen's
+   emit_blockless_enumerator. */
+int an_blockless_chunk_raises(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !(sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when"))) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  call_args(nt, id, &argc);
+  if (recv < 0 || argc) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_ENUMERATOR) return 1;
+  return rt == TY_POLY && !an_user_recv_defines_method(c, nm);
+}
 /* Is call id an `each { }` that, on a boxed receiver, takes the arm for a
    collector's Enumerator? An Enumerable method's walk of its own receiver
    (`self`, or the `__self` of a yielding method inlined at its call) is

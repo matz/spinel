@@ -10809,6 +10809,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && (rt == TY_BOOL || rt == TY_SYMBOL || rt == TY_FLOAT) && argc == 1 &&
       (is_eql_or_equal(name))) return rt == TY_SYMBOL ? infer_symbol_identity(c, id, nt, name, argv) : TY_BOOL;
   if (recv >= 0 && rt == TY_FLOAT && argc == 1 && sp_streq(name, "===")) return TY_BOOL;  /* (#2400) */
+  /* chunk_while and slice_when with no block raise ArgumentError on a
+     builtin collection (codegen's emit_blockless_enumerator), and the call
+     is typed as the Enumerator its block form answers */
+  if (an_blockless_chunk_raises(c, id)) return TY_ENUMERATOR;
   { TyKind r; if (infer_nil_chain_call(c, id, nt, name, recv, rt, &r)) return r; }
 
   /* an empty array literal used directly as a receiver (`[].flatten`) has no

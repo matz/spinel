@@ -503,6 +503,7 @@ typedef struct {
   int         brk_exc_base;
   int         brk_rescue_base;
   int         brk_skip_id;
+  int         enum_item_empty_tmp;
 } CgLoopState;
 
 typedef struct {

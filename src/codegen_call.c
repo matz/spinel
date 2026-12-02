@@ -6459,29 +6459,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
     return 1;
   }
-  if ((argc == 2 || argc == 3) && an_builtin_enum_item_call(nt, id)) {
-    Repr sr = repr_of(c, argv[0]);
-    if (sr.kind != RK_BOXED && sr.as_ty != TY_ENUMERATOR) {
-      emit_expr(c, argv[1], b);
-      return 1;
-    }
-    if (argc == 3 && nt_kind(nt, argv[2]) == NK_TrueNode) {
-      int tv = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-      emit_boxed(c, argv[1], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_is_empty_step(_t%d) ? _t%d : sp_enum_step_item(sp_poly_yields_pair(",
-                 tv, tv, tv);
-      emit_boxed(c, argv[0], b);
-      buf_printf(b, "), _t%d); })", tv);
-      return 1;
-    }
-    if (argc == 3 && nt_kind(nt, argv[2]) == NK_FalseNode) {
-      int tv = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-      emit_boxed(c, argv[1], b);
-      buf_printf(b, "; sp_poly_is_empty_step(_t%d) ? sp_box_nil() : _t%d; })", tv, tv);
-      return 1;
-    }
+  if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
     buf_puts(b, "sp_enum_step_item(sp_poly_yields_pair(");
     emit_boxed(c, argv[0], b);
     buf_puts(b, "), ");

@@ -9789,13 +9789,8 @@ int an_push_lifts_boxed(Compiler *c, int id) {
 /* The receiverless calls the Enumerator desugaring emits: __enum_chain_of
    and __enum_pairs construct Enumerators, __enum_count_int converts a count,
    and __enum_item projects a yielded step to a boxed Ruby item. */
-static int infer_enum_desugar_call(Compiler *c, const NodeTable *nt, int id, const char *name,
-                                   int argc, const int *argv, TyKind *out) {
-  if ((argc == 2 || argc == 3) && an_builtin_enum_item_call(nt, id)) {
-    TyKind st = infer_type(c, argv[0]);
-    *out = (st == TY_POLY || st == TY_ENUMERATOR) ? TY_POLY : infer_type(c, argv[1]);
-    return 1;
-  }
+static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name, int argc, TyKind *out) {
+  if (argc == 2 && an_builtin_enum_item_call(nt, id)) { *out = TY_POLY; return 1; }
   /* (__enum_pairs(pairs, receiver, memo): a blockless each_with_object's) */
   if (argc == 3 && sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
   if (argc != 1) return 0;
@@ -10616,7 +10611,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       (rt == TY_BOOL || rt == TY_NIL)) return an_planned_call_ret(c, id, TY_POLY);
   /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+ (#2545) */
   if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) return TY_ENUMERATOR;
-  { TyKind ed; if (recv < 0 && infer_enum_desugar_call(c, nt, id, name, argc, argv, &ed)) return ed; }
+  { TyKind ed; if (recv < 0 && infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
   if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);

@@ -2218,8 +2218,12 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
                  tstep, pb2.p ? pb2.p : "sp_box_nil()", tstep);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_item_args(0, _t%d, sp_poly_is_empty_step(_t%d) ? sp_box_nil() : _t%d); SP_GC_ROOT(_t%d);\n",
-                 splat_tmp, tstep, tstep, tstep, splat_tmp);
+      if (g_cg.loop.enum_item_empty_tmp > 0)
+        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_item_args(0, _t%d ? sp_box_empty_step() : _t%d, _t%d); SP_GC_ROOT(_t%d);\n",
+                   splat_tmp, g_cg.loop.enum_item_empty_tmp, tstep, tstep, splat_tmp);
+      else
+        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_item_args(0, _t%d, sp_poly_is_empty_step(_t%d) ? sp_box_nil() : _t%d); SP_GC_ROOT(_t%d);\n",
+                   splat_tmp, tstep, tstep, tstep, splat_tmp);
     }
     else {
       emit_indent(g_pre, g_indent);
@@ -7093,7 +7097,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     /* `each { |x| }` over an Enumerator yielding several values in a step
        binds x the first of them; the builtins/ walks (`each { |x| yield x }`)
        hand the step on whole */
-    int tpair = 0, forwarded_pair = 0;
+    int tpair = 0, forwarded_pair = 0, forwarded_item = 0;
     int gather = block_binds_gathered(c, block);
     {
       Scope *ss = comp_scope_of(c, id);
@@ -7105,7 +7109,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         tpair = ++g_tmp;
         emit_indent(b, indent); buf_printf(b, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, ta);
       }
-      if (builtin_yield_self_pair(c, id, NULL) == TY_POLY) {
+      if (builtin_yield_self_pair(c, id, &forwarded_item) == TY_POLY) {
         forwarded_pair = ++g_tmp;
         emit_indent(b, indent);
         buf_printf(b, "int _t%d = sp_poly_yields_pair(_t%d);\n", forwarded_pair, ta);
@@ -7159,6 +7163,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        when the element is itself an Array (sp_poly_each_elem already renders a
        hash pair as a 2-element array, so |k, v| over a hash still splats); a
        non-array element binds param 0 with the rest nil. */
+    int item_empty_tmp = 0;
     if (is_ewi) {
       /* each_with_index { |v, i| }: bind param 0 to the WHOLE element (never
          splatting a nested array, unlike `each`) and param 1 to the loop index;
@@ -7269,6 +7274,17 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       char src[128];
       if (tpair) snprintf(src, sizeof src, "sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem))",
                           tpair, ta, ti, tpair);
+      else if (forwarded_pair && forwarded_item) {
+        int traw = ++g_tmp;
+        item_empty_tmp = ++g_tmp;
+        emit_indent(b, indent + 1);
+        buf_printf(b, "sp_RbVal _t%d = sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem); SP_GC_ROOT_RBVAL(_t%d);\n",
+                   traw, ta, ti, forwarded_pair, traw);
+        emit_indent(b, indent + 1);
+        buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", item_empty_tmp, traw);
+        snprintf(src, sizeof src, "(_t%d ? sp_box_nil() : sp_enum_step_item(_t%d, _t%d))",
+                 item_empty_tmp, forwarded_pair, traw);
+      }
       else if (forwarded_pair) snprintf(src, sizeof src, "sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem)",
                                        ta, ti, forwarded_pair);
       else snprintf(src, sizeof src, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
@@ -7285,7 +7301,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       emit_indent(b, indent + 1);
       buf_printf(b, "if (sp_enum_is_walker(_t%d)) (void)sp_poly_each_elem(_t%d, _t%d);\n", ta, ta, ti);
     }
-    emit_loop_body(c, body, b, indent + 1);
+    { int sv_es = g_cg.loop.enum_item_empty_tmp;
+      g_cg.loop.enum_item_empty_tmp = item_empty_tmp;
+      emit_loop_body(c, body, b, indent + 1);
+      g_cg.loop.enum_item_empty_tmp = sv_es; }
     emit_indent(b, indent); buf_puts(b, "}\n");
     if (twres) {
       Buf ob; memset(&ob, 0, sizeof ob); emit_expr(c, recv, &ob);
@@ -7814,17 +7833,26 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       /* a lone `|x|` / `|*r|` over an Enumerator yielding two values
          (desugar's enum_hop_yield_view) */
       const char *view = ewi_walk ? NULL : nt_str(nt, recv, "enum_yield_view");
+      int enum_item_step = 0, enum_empty_tmp = 0;
+      if (!ewi_walk && !q1 && !view && builtin_yield_self_pair(c, id, &enum_item_step) == TY_ENUMERATOR && enum_item_step) {
+        enum_empty_tmp = ++g_tmp;
+        emit_indent(b, indent + 2);
+        buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", enum_empty_tmp, tv);
+      }
       for (int k = 0; k < 2; k++) {
         if (!qs[k]) continue;
         LocalVar *lvq = bsc ? scope_local(bsc, qs[k]) : NULL;
         if (!lvq) continue;
-        char vx[96];
+        char vx[128];
         if (view && sp_streq(view, "first"))
           snprintf(vx, sizeof vx, "sp_yielded_first(_t%d->yields_pair, _t%d)", te, tv);
         else if (view)
           snprintf(vx, sizeof vx, "sp_box_poly_array(sp_yielded_args(_t%d->yields_pair, _t%d))", te, tv);
         else if (ewi_walk && k == 1) snprintf(vx, sizeof vx, "sp_box_int(_t%d - 1)", ti2);
         else if (q1 && !ewi_walk) snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, %d)", tv, k);
+        else if (enum_empty_tmp > 0 && k == 0)
+          snprintf(vx, sizeof vx, "(_t%d ? sp_box_nil() : sp_enum_step_item(_t%d->yields_pair, _t%d))",
+                   enum_empty_tmp, te, tv);
         else snprintf(vx, sizeof vx, "_t%d", tv);
         emit_indent(b, indent + 2);
         buf_printf(b, "lv_%s = ", rename_local(qs[k]));
@@ -7835,7 +7863,10 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       if (body >= 0) {
         char dst[24]; snprintf(dst, sizeof dst, "_t%d", tbv);
         CgPre sv_pre = cg_pre_enter(b, indent + 2);
+        int sv_es = g_cg.loop.enum_item_empty_tmp;
+        g_cg.loop.enum_item_empty_tmp = enum_empty_tmp;
         emit_block_value_into(c, block, dst, 1, indent + 2);
+        g_cg.loop.enum_item_empty_tmp = sv_es;
         cg_pre_leave(sv_pre);
       }
       emit_indent(b, indent + 1);

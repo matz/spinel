@@ -2863,8 +2863,8 @@ static void cf_struct_aset(CF *f, int x, const int *argv, int argc) {
   for (int r = 0; r < k->nreaders; r++)
     if (!kn || sp_streq(kn, k->readers[r])) {
       int me = cf_member_el(f, x, k->readers[r]);
+      cf_flow(f, src, me);
       if (is_splat) cf_load(f, src, me);
-      else cf_flow(f, src, me);
     }
 }
 

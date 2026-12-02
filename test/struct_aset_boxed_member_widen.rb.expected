@@ -6,3 +6,4 @@
 [:nil_tag, "from_nil"]
 [:nil_str, "plain"]
 [:splat_tag, "from_splat"]
+[:scalar_splat_tag, "from_scalar_splat"]

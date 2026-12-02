@@ -64,3 +64,12 @@ SplatRow = Struct.new(:slot)
 hs = SplatHolder.new([SplatRow.new(0)])
 hs.put_splat(:slot, [Tag.new("from_splat")])
 p [:splat_tag, hs.rows.first.slot.label]
+
+class ScalarTag
+  def initialize(label) = @label = label
+  def label = @label
+end
+ScalarSplatRow = Struct.new(:slot)
+hss = SplatHolder.new([ScalarSplatRow.new(0)])
+hss.put_splat(:slot, ScalarTag.new("from_scalar_splat"))
+p [:scalar_splat_tag, hss.rows.first.slot.label]

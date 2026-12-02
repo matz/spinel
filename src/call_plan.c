@@ -628,10 +628,11 @@ static void cplan_top_self_marks(Compiler *c) {
       if (nt_ref(nt, id, "receiver") >= 0) break;
       if (comp_name_answered_any_side(c, nm)) { mk[sc] = 3; break; }
       /* (a builtin below Object answering it, Thread#raise, reads self (bit 1); on a Class value (bit 2) the name is
-         Class's or Module's, or a Kernel function that ignores self, or reaches the class's method_missing) */
+         Class's or Module's, or reaches the class's method_missing, unless it is a Kernel function that ignores self,
+         whose top-level def, if the program has one, is followed below as any other) */
       if (builtin_name_below_object(nm)) {
-        mk[sc] |= class_value_answers_builtin(nm) || !kernel_function_ignores_self(nm) ? 3 : 1;
-        break;
+        if (class_value_answers_builtin(nm) || !kernel_function_ignores_self(nm)) { mk[sc] = 3; break; }
+        mk[sc] |= 1;
       }
       int found = 0;
       for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t))

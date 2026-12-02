@@ -20553,12 +20553,28 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
     j++;
   }
   buf_puts(b, ") -> ");
-  if (ty_is_unknown_or_void(s->ret)) {
+  /* a yielding method called without a block answers another value
+     (ret_noblock: the Enumerator of `return to_enum unless block_given?`,
+     or of a builtin iterator given the method's own block), which the
+     return holds beside the value with a block */
+  TyKind nb = s->ret_noblock;
+  int two = nb != TY_UNKNOWN && nb != s->ret;
+  if (two && ty_is_unknown_or_void(s->ret)) {
+    buf_puts(b, "untyped");
+  }
+  else if (ty_is_unknown_or_void(s->ret)) {
     buf_puts(b, "void");
   }
   else {
+    if (two) buf_puts(b, "(");
     ty_to_rbs_into(c, s->ret, b);
     if (ty_degraded(s->ret)) degraded = 1;
+    if (two) {
+      buf_puts(b, " | ");
+      if (nb == TY_ENUMERATOR) buf_puts(b, "Enumerator[untyped, untyped]");
+      else ty_to_rbs_into(c, nb, b);
+      buf_puts(b, ")");
+    }
   }
   return degraded;
 }

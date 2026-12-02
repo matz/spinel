@@ -2284,9 +2284,8 @@ static inline const char *isa_match_class(Compiler *c, int arg, char *buf, size_
     int n = const_node_class_index(c, arg);
     if (n >= 0 && c->classes[n].name) { *ci = n; return c->classes[n].name; }
   }
-  const char *cn = isa_match_name(c->nt, arg, buf, bufsz);
-  *ci = cn ? comp_class_index(c, cn) : -1;
-  return cn;
+  *ci = -1;
+  return isa_match_name(c->nt, arg, buf, bufsz);
 }
 /* ...the same by the slot a value constant's entity keys (const_key_at) */
 static inline const char *isa_match_key(Compiler *c, int arg, char *buf, size_t bufsz) {

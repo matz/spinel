@@ -3931,7 +3931,7 @@ int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int n
   for (int i = 0; i < nl; i++) {
     int s = builtin_core_class_slot(owners[i]);
     if (no_class_values && (s == CORE_MODULE || s == CORE_CLASS)) continue;
-    nprog += comp_class_index(c, owners[i]) >= 0;
+    nprog += comp_class_at_ruby_path(c, owners[i]) >= 0;
     ntag += builtin_boxed_by_tag(s);
   }
   /* a builtin class by its class id, which the value's class name comes

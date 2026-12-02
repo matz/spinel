@@ -2278,7 +2278,7 @@ static int ct_loop_core_changed_at(const CtLoopAt *at, const CtRan *ran, int n) 
   int obj = comp_core_class(c, CORE_OBJECT);
   for (int i = 0; i < n; i++) {
     if (f && name_list_has(f->made, f->nmade, ran[i].meth)) return 1;
-    int k = ran[i].cls ? comp_class_index(c, ran[i].cls) : -1;
+    int k = ran[i].cls ? comp_builtin_class_named(c, ran[i].cls) : -1;
     if (k < 0) k = obj;
     if (k >= 0 && elab_method_at(c, k, ran[i].meth, 0, at->p, NULL) != ELAB_NO) return 1;
   }

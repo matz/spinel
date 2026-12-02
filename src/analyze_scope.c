@@ -5971,7 +5971,7 @@ void register_globals_consts(Compiler *c) {
          target (`Mod::A, ::B = ...`) interns its leaf name flat, as the
          path write does */
       const char *nm = const_key_at(c, id);
-      if (nm && is_c_ident(nm) && comp_class_index(c, nm) < 0)
+      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm))
         comp_const_intern(c, nm)->const_def_write = 1;
     }
     else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
@@ -5981,7 +5981,7 @@ void register_globals_consts(Compiler *c) {
          leaf name is interned flat like a top-level constant. */
       int tgt = nt_ref(nt, id, "target");
       const char *nm = tgt >= 0 ? const_key_at(c, tgt) : NULL;
-      if (nm && is_c_ident(nm) && comp_class_index(c, nm) < 0 && class_def_builder(nt, id) < 0) {
+      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm) && class_def_builder(nt, id) < 0) {
         LocalVar *cv = comp_const_intern(c, nm);
         if (k == NK_ConstantPathWriteNode) cv->const_def_write = 1;
       }
@@ -5990,7 +5990,7 @@ void register_globals_consts(Compiler *c) {
              k == NK_ConstantOperatorWriteNode) {
       /* `CONST ||= v` (and friends) may be the constant's only definition */
       const char *nm = const_key_at(c, id);
-      if (nm && is_c_ident(nm) && comp_class_index(c, nm) < 0)
+      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm))
         comp_const_intern(c, nm);
     }
     else if (k == NK_ConstantWriteNode) {
@@ -6400,6 +6400,7 @@ void register_ffi_decls(Compiler *c) {
         f->args = specs;
         f->nargs = en;
         f->via_fp = 1;
+        f->mod_cid = elab_header_class(c, id, NULL, NULL);
       }
       continue;
     }
@@ -6640,9 +6641,7 @@ void register_ffi_decls(Compiler *c) {
          follow it belong to. */
       if (sp_streq(dname, "native_struct")) {
         const char *sname = an >= 1 ? ffi_arg_str(nt, args[0]) : NULL;
-        const char *sleaf = sname ? strrchr(sname, ':') : NULL;
-        sleaf = sleaf ? sleaf + 1 : sname;
-        int scid = sleaf ? comp_class_index(c, sleaf) : -1;
+        int scid = sname ? comp_class_at_ruby_path(c, sname) : -1;
         if (scid >= 0) native_cid = scid;
         continue;
       }
@@ -6853,6 +6852,7 @@ void register_ffi_decls(Compiler *c) {
         c->ffi_funcs[fi].blocking = blocking || offload;
         c->ffi_funcs[fi].offload = offload ? s + 1 : 0;   /* (its declaration, for the refusal below) */
         c->ffi_funcs[fi].via_fp = 0;
+        c->ffi_funcs[fi].mod_cid = elab_header_class(c, id, NULL, NULL);
         continue;
       }
 
@@ -7998,7 +7998,7 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
      (const_single_write, as superclass_alias_target follows a class of the program) */
   if (!str_in(nm, refused)) {
     int top = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int w = top && depth < 8 && comp_class_index(c, nm) < 0 ? const_single_write(c, nm) : -1;
+    int w = top && depth < 8 && const_node_class_index(c, sc) < 0 ? const_single_write(c, nm) : -1;
     return w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
   }
   if (str_in(nm, sockets) && !io_family_name(nm)) return NULL;
@@ -8255,8 +8255,8 @@ static int superclass_alias_target(Compiler *c, const char *name, int depth, int
    class lookups read the record. */
 int class_super_index(Compiler *c, int i, int *wr) {
   const NodeTable *nt = c->nt;
-  const char *spn = c->classes[i].def_node >= 0 ? nt_str(nt, c->classes[i].def_node, "struct_parent") : NULL;
-  if (spn) return comp_class_index(c, spn);
+  int spn = c->classes[i].def_node >= 0 ? (int)nt_int(nt, c->classes[i].def_node, "struct_parent_node", -1) : -1;
+  if (spn >= 0) return const_node_class_index(c, spn);
   int sc = class_def_super(nt, c->classes[i].def_node);
   if (sc < 0) return -1;
   NodeKind sk = nt_kind(nt, sc);

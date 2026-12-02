@@ -10887,7 +10887,7 @@ static void lr_rta_names(LrRta *t) {
 
 static void lr_rta_entry(const char *cls, const char *meth, void *ud) {
   LrRta *t = ud;
-  int k = comp_class_index(t->c, cls);
+  int k = comp_class_at_ruby_path(t->c, cls);
   if (k >= 0) lr_rta_chain(t, meth, k, 0);
 }
 
@@ -14891,7 +14891,7 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
          : h && h->want == LR_NEW && (nested_hdr || elab_prov_index(c, cname, fown) < 0) ? -1
          /* (a builtin's reopening at the top level: never a nested class
             that goes by the builtin's leaf during the walk) */
-         : h && h->want == LR_BUILTIN ? comp_class_index(c, cname)
+         : h && h->want == LR_BUILTIN ? comp_builtin_class_named(c, cname)
          : elab_prov_index(c, cname, fown);
   int made = ci < 0;
   if (made) {

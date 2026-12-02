@@ -564,7 +564,8 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           const char *_prn = isa_const_qualname(nt, recv, _prq, sizeof _prq);
           _prn && (builtin_class_id(_prn) != 0 || is_builtin_exception_name(_prn)); })))) {
     char rq[192];
-    const char *cn = isa_match_name(nt, recv, rq, sizeof rq);
+    int rci = -1;
+    const char *cn = isa_match_class(c, recv, rq, sizeof rq, &rci);
     if (cn) {
       Repr at2r = repr_of(c, argv[0]);
       TyKind at2 = at2r.as_ty;
@@ -611,7 +612,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, argv[0], b); buf_printf(b, "; ");
         char v[32]; snprintf(v, sizeof v, "_t%d", tv);
-        emit_poly_isa_test(c, cn, v, 0, b);
+        emit_poly_isa_test(c, cn, rci, v, 0, b);
         buf_puts(b, "; })");
         return 1;
       }

@@ -22,18 +22,15 @@
    require-only stdlib (stringio, io/console, ...) so they match CRuby's
    uninitialized-constant / NoMethodError when the require is absent. */
 extern int g_strict_require;
-/* the program may load a file the compiler did not read (spinel_parse.c,
-   above resolve_requires): what that file would define is not in the node table */
+/* the program may load a file the compiler did not read (spinel_parse.c):
+   what that file would define is not in the node table */
 extern int g_require_unread;
-extern const char **g_required_features;   /* spinel_parse.c */
-extern int g_nrequired_features;
-/* a feature in it that is not a library the program's start loads (a core
-   library CRuby has loaded before it starts): a require the program makes */
+/* a feature the program requires that is not a boot library loaded at start */
 int sp_requires_non_boot_feature(void);
 int sp_feature_enabled(const char *name);
 int        sp_feature_required(const char *name); /* require was actually written (gate-independent) */
 int        sp_features_required_count(void);
-/* Add a `-I <dir>` feature search root (see resolve_plain_requires). */
+/* Add a `-I <dir>` feature search root. */
 void sp_add_feature_root(const char *dir);
 
 /* Method visibility (see ClassInfo.vis_names). Default/absent is public. */

@@ -5085,10 +5085,12 @@ int cplan_typed_to_ary_held(Compiler *c, TyKind t, int at, int op, int *boxed, i
     }
   }
   int mi = cls >= 0 ? comp_implicit_to_ary_mi(c, at, op, cls) : -1;
-  if (mi < 0 || c->scopes[mi].nparams != 0) return -1;
+  /* (a to_ary the zero-argument call can enter: the desugared `t&.to_ary` call
+     fills its defaults as any call does) */
+  if (mi < 0 || !cplan_conv_zero_enters(c, mi)) return -1;
   MethodLookup ml;
   int vi = cplan_implied_target(c, at, op, cls, "to_ary", 0, &ml);
-  if (vi < 0 || ml.kind == ML_TABLE || c->scopes[vi].nparams != 0) return -1;
+  if (vi < 0 || ml.kind == ML_TABLE || !cplan_conv_zero_enters(c, vi)) return -1;
   /* (an instance of a String subclass is a String box: the typed call has no String to take it as) */
   if (ty_is_object(t) && comp_ary_is_str(c, cls)) {
     if (boxed) *boxed = 1;

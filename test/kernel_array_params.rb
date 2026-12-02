@@ -27,3 +27,11 @@ a, b = Opt.new
 p [a, b]
 x, *y = Opt.new
 p [x, y]
+k = Opt.new
+c, d = k
+p [c, d]
+def apart(o)
+  e, f = o
+  [e, f]
+end
+p apart(Opt.new)

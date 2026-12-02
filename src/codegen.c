@@ -4674,10 +4674,10 @@ static const char *method_unit_group(Compiler *c, Scope *s, char *out, size_t sz
 static int obj_conv_takes_none(Compiler *c, int mi);
 static int obj_conv_arity_error(Compiler *c, int mi, char *msg, size_t n);
 /* Can the conversion's zero-argument call enter this to_a: an instance method
-   whose parameters a default or a rest fills (a `**kwrest` takes none here)? */
+   whose parameters a default, a rest or a `**kwrest` fills? */
 static int obj_to_a_qualifies(Compiler *c, int mi) {
   Scope *s = &c->scopes[mi];
-  return !s->is_cmethod && s->kwrest_idx < 0 && obj_conv_takes_none(c, mi);
+  return !s->is_cmethod && obj_conv_takes_none(c, mi);
 }
 /* The C arguments after self of that call: each parameter's default or empty
    rest (emit_args_filled), then no block; a default that runs first goes to pre. */

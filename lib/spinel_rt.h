@@ -16451,8 +16451,11 @@ static sp_Enumerator *sp_enum_pairs_new(sp_RbVal arr) {
    (gen_result), which with_index answers and #inspect prints as
    `each_with_object(memo)`, as CRuby's does at the time it is asked */
 static sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal memo) SP_UNUSED;
+/* (an Array receiver's is walked live: sp_enum_ewo_live) */
+sp_Enumerator *sp_enum_ewo_live(sp_RbVal src, sp_RbVal memo);
 static sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal memo) {
   SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(memo);
+  if (src.tag == SP_TAG_OBJ && src.v.p && sp_poly_is_array_kind(src.cls_id)) return sp_enum_ewo_live(src, memo);
   sp_Enumerator *e = sp_enum_pairs_new(arr); SP_GC_ROOT(e);
   sp_gc_wb((void *)e);
   e->source = src; e->has_src = TRUE; e->meth = SPL("each_with_object"); e->gen_result = memo;
@@ -18016,6 +18019,8 @@ static SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *bl
     /* the memo is the value the walk answers (sp_enum_pairs_ewo); each
        item is the [element, memo] pair a step yields */
     sp_Enumerator *e = (sp_Enumerator *)v.v.p;
+    /* an Array's reads the Array at each step (sp_enum_ewo_live) */
+    if (e->gen) return sp_enum_gen_each(e, blk);
     sp_RbVal memo = e->gen_result; SP_GC_ROOT_RBVAL(memo);
     sp_PolyArray *items = sp_Enumerator_to_a(e); SP_GC_ROOT(items);
     for (sp_int i = 0; i < items->len; i++) sp_penum_call2(blk, sp_poly_arr_get(items->data[i], 0), memo);

@@ -4618,6 +4618,64 @@ static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal feed,
   return SP_ENUM_RUN_YIELD;
 }
 
+/* A blockless each_with_object's Enumerator over an Array: each step reads
+   the Array's element at its index then, as CRuby's walk does, so a block
+   that appends to the Array or shortens it changes what is walked. A step
+   yields the element and the memo; the walk answers the memo. */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_RbVal source, memo;
+  sp_int index;
+} sp_EwoRun;
+
+static void sp_ewo_run_scan(void *p) {
+  sp_EwoRun *run = (sp_EwoRun *)p;
+  sp_mark_rbval(run->direct.last);
+  sp_mark_rbval(run->source);
+  sp_mark_rbval(run->memo);
+}
+
+static sp_EnumDirect *sp_ewo_run_fresh(sp_EnumDirect *direct) {
+  sp_EwoRun *source = (sp_EwoRun *)direct;
+  SP_GC_ROOT(source);
+  sp_EwoRun *run = (sp_EwoRun *)sp_gc_alloc(sizeof *run, NULL, sp_ewo_run_scan);
+  run->direct.fresh = direct->fresh;
+  run->direct.pull = direct->pull;
+  run->source = source->source;
+  run->memo = source->memo;
+  return &run->direct;
+}
+
+static sp_EnumRunStep sp_ewo_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
+  sp_EwoRun *run = (sp_EwoRun *)direct;
+  SP_GC_ROOT(run);
+  if (run->index >= sp_poly_arr_len(run->source)) {
+    *out = run->memo;
+    return SP_ENUM_RUN_RETURN;
+  }
+  sp_RbVal item = sp_poly_arr_get(run->source, run->index++);
+  SP_GC_ROOT_RBVAL(item);
+  sp_PolyArray *step = sp_PolyArray_new(); SP_GC_ROOT(step);
+  sp_PolyArray_push(step, item);
+  sp_PolyArray_push(step, run->memo);
+  *out = sp_box_poly_array(step);
+  return SP_ENUM_RUN_YIELD;
+}
+
+sp_Enumerator *sp_enum_ewo_live(sp_RbVal src, sp_RbVal memo) {
+  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(memo);
+  sp_EwoRun *saved = (sp_EwoRun *)sp_gc_alloc(sizeof *saved, NULL, sp_ewo_run_scan);
+  *saved = (sp_EwoRun){.direct = {.fresh = sp_ewo_run_fresh, .pull = sp_ewo_run_pull},
+                       .source = src, .memo = memo};
+  sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_int(sp_poly_arr_len(src)));
+  SP_GC_ROOT(e);
+  sp_gc_wb((void *)e);
+  e->source = src; e->has_src = TRUE; e->meth = SPL("each_with_object"); e->gen_result = memo;
+  e->yields_pair = TRUE;
+  return e;
+}
+
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, sp_bool split_on_true) {
   SP_GC_ROOT_RBVAL(source); SP_GC_ROOT(predicate);
   sp_poly_iter_check(source, split_on_true ? "slice_when" : "chunk_while");

@@ -6488,6 +6488,15 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   /* __enum_pairs(pairs, receiver, memo): a blockless each_with_object's */
   if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 3) {
     int tp = ++g_tmp, ts = ++g_tmp, tm = ++g_tmp;
+    /* over an Enumerator, the pairs are made from it as they are pulled
+       (sp_Enumerator_with_object_enum), and the eager pair walk of the first
+       argument is not run: a generator runs only as far as it is read */
+    if (comp_ntype(c, argv[1]) == TY_ENUMERATOR) {
+      buf_printf(b, "({ sp_Enumerator *_t%d = ", ts); emit_expr(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
+      buf_printf(b, "; sp_Enumerator_with_object_enum(_t%d, _t%d); })", ts, tm);
+      return 1;
+    }
     buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
@@ -24492,6 +24501,21 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   (void)nt; (void)argv; (void)recv;
   if (!name) return 0;
+  /* e.each_entry with no block on an Enumerator, which the analysis routed
+     through a marked `to_a` hop: the Enumerator's own items as they are
+     pulled, so a generator or an endless one is not drained first
+     (sp_Enumerator_entries_enum), ahead of the Array arm below */
+  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "each_entry")) {
+    int er = enum_hop_enumerator(c, recv);
+    if (er >= 0) {
+      int te = ++g_tmp;
+      Buf eb = expr_buf(c, er);
+      buf_printf(b, "({ sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d); sp_Enumerator_entries_enum(_t%d); })",
+                 te, eb.p ? eb.p : "NULL", te, te);
+      free(eb.p);
+      return 1;
+    }
+  }
   /* arr.each / arr.reverse_each with no block -> an external Enumerator over a
      snapshot of the array's (boxed) elements. Block-form and chained
      (each.with_index, each.map) uses are matched earlier and never reach here. */
@@ -36891,4 +36915,16 @@ void codegen_call_caches_free(const Compiler *c) {
   if (plain_parsed_nt == c->nt) {
     plain_parsed_nt = NULL; plain_parsed_unseen = 0;
   }
+}
+
+/* The Enumerator under the `to_a` hop the analysis routes an Enumerator's
+   blockless call through (enum_hop, desugar_enum_method_recv), or -1 when
+   recv is no such hop. (codegen_internal.h) */
+int enum_hop_enumerator(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_str(nt, recv, "enum_hop")) return -1;
+  const char *rn = nt_str(nt, recv, "name");
+  int rr = nt_ref(nt, recv, "receiver");
+  if (!rn || !sp_streq(rn, "to_a") || rr < 0 || comp_ntype(c, rr) != TY_ENUMERATOR) return -1;
+  return rr;
 }

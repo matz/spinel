@@ -3529,8 +3529,9 @@ static const LowerRow lower_rows[] = {
   /* Array#index with a block and no argument is find_index */
   { LR_INDEX_BLOCK, "index", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK | LR_NO_ARGS, 0, 0, 0,
     "find_index", "builtins/enumerable" },
-  /* a stored Enumerator's with_object(memo) { } is each_with_object */
-  { LR_WITH_OBJECT, "with_object", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK, 0, 0, 0,
+  /* a stored Enumerator's with_object(memo), with a block or without one,
+     is each_with_object */
+  { LR_WITH_OBJECT, "with_object", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, 0, 0, 0, 0,
     "each_with_object", "builtins/enumerable" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },

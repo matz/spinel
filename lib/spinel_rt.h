@@ -16381,6 +16381,25 @@ static sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal mem
   e->source = src; e->has_src = TRUE; e->meth = SPL("each_with_object"); e->gen_result = memo;
   return e;
 }
+/* A blockless each_with_object(memo) on an Enumerator (__enum_pairs over
+   it): a generator or an endless one pairs its items with memo as they are
+   pulled, so e.each_with_object(m).first runs it only to its first yield;
+   any other pairs its items, each step's values packed into one Array. */
+sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo);
+static sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) SP_UNUSED;
+static sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
+  if (e && (e->gen || e->endless)) return sp_Enumerator_with_object_gen(e, memo);
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(memo);
+  sp_PolyArray *items = sp_Enumerator_to_a(e); SP_GC_ROOT(items);
+  sp_PolyArray *pairs = sp_PolyArray_new(); SP_GC_ROOT(pairs);
+  for (sp_int i = 0; i < items->len; i++) {
+    sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+    sp_PolyArray_push(pair, sp_enum_step_item(e ? e->yields_pair : 0, items->data[i]));
+    sp_PolyArray_push(pair, memo);
+    sp_PolyArray_push(pairs, sp_box_poly_array(pair));
+  }
+  return sp_enum_pairs_ewo(sp_box_poly_array(pairs), sp_box_obj(e, SP_BUILTIN_ENUMERATOR), memo);
+}
 /* What a generator step `y.yield(*xs)` yields: one value for a one-element
    xs, an empty step for an empty one, a pack of xs's values for more, and a value
    that is no Array as itself. */
@@ -16720,6 +16739,16 @@ sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n);
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons);
 sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool cons);
+sp_Enumerator *sp_Enumerator_entries_gen(sp_Enumerator *e);
+sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo);
+/* Blockless each_entry on an Enumerator: a generator or an endless one is
+   read as it is pulled, any other through its items, as before. */
+static sp_Enumerator *sp_Enumerator_entries_enum(sp_Enumerator *e) SP_UNUSED;
+static sp_Enumerator *sp_Enumerator_entries_enum(sp_Enumerator *e) {
+  if (e && (e->gen || e->endless)) return sp_Enumerator_entries_gen(e);
+  SP_GC_ROOT(e);
+  return sp_Enumerator_new_from(sp_box_poly_array(sp_Enumerator_to_a(e)));
+}
 /* Blockless each_slice(n) / each_cons(n) / each_with_index on an
    Enumerator: a generator or an endless one is regrouped as it is pulled,
    any other through its items, as before. */

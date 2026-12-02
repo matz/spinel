@@ -2152,8 +2152,11 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
      it is then (sp_poly_cycle, sp_Enumerator_cycle_gen) */
   const NodeTable *nt = c->nt;
   int r = x->recv, rr = r >= 0 && nt_kind(nt, r) == NK_CallNode ? nt_ref(nt, r, "receiver") : -1;
-  if (rr >= 0 && nt_int(nt, r, "made_to_a", 0) && is_to_array_alias(nt_str(nt, r, "name")) &&
-      comp_ntype(c, rr) == TY_ENUMERATOR && str_enum_h_made(c)) {
+  if (rr >= 0 && ((nt_int(nt, r, "made_to_a", 0) && is_to_array_alias(nt_str(nt, r, "name")) &&
+                   comp_ntype(c, rr) == TY_ENUMERATOR && str_enum_h_made(c)) ||
+                  /* ...and so is any Enumerator's, through the hop the analysis routes it
+                     by: a generator runs only as far as the cycle is read */
+                  enum_hop_enumerator(c, r) >= 0)) {
     buf_puts(b, "sp_poly_cycle(sp_box_obj(");
     emit_expr(c, rr, b);
     buf_puts(b, ", SP_BUILTIN_ENUMERATOR))");

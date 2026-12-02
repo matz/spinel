@@ -2606,6 +2606,7 @@ int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b);
 int lazy_endpoint_is_infinite(Compiler *c, int right); /* endless / Float::INFINITY literal end */
 int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b);
 int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b);
+int enum_hop_enumerator(Compiler *c, int recv);   /* the Enumerator under an enum_hop `to_a`, or -1 */
 int emit_predicate_expr(Compiler *c, int id, Buf *b);
 int emit_find_index_poly_expr(Compiler *c, int id, Buf *b);
 void bp_elem_read(Compiler *c, int block, const char *orig, const char *k, int ta, int ti, Buf *b);

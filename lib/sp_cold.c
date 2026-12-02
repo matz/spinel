@@ -4457,6 +4457,7 @@ typedef struct {
   sp_Enumerator *source, *walk;
   sp_Fiber *fiber;
   sp_PolyArray *items;
+  sp_RbVal memo;   /* each_with_object's object */
   sp_int cursor, arg, index;
   sp_bool cons, exhausted;
 } sp_EnumDerivedRun;
@@ -4464,6 +4465,7 @@ typedef struct {
 static void sp_enum_derived_scan(void *p) {
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)p;
   sp_mark_rbval(run->direct.last);
+  sp_mark_rbval(run->memo);
   sp_gc_mark(run->source);
   if (run->walk) sp_gc_mark(run->walk);
   if (run->fiber) sp_gc_mark(run->fiber);
@@ -4482,6 +4484,7 @@ static sp_EnumDirect *sp_enum_derived_fresh(sp_EnumDirect *direct) {
   run->walk = source;
   run->arg = capture->arg;
   run->cons = capture->cons;
+  run->memo = capture->memo;
   return &run->direct;
 }
 
@@ -4608,6 +4611,7 @@ static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(s
   capture->source = e;
   capture->arg = arg;
   capture->cons = cons;
+  capture->memo = sp_box_nil();
   sp_Enumerator *r = sp_Enumerator_new_direct(&capture->direct, size);
   r->source = e->source;
   return sp_enum_inherit_size(r, e);
@@ -4617,6 +4621,72 @@ sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, 0, FALSE, sp_box_nil());
   r->yields_pair = e->yields_pair;
+  return r;
+}
+
+/* each_entry's step: the item the source yields, several values a step
+   packed into one Array, as CRuby's each_entry yields them */
+static sp_EnumRunStep sp_enum_entries_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  sp_RbVal value;
+  sp_EnumRunStep step = sp_enum_derived_pull(run, feed, &value);
+  if (step != SP_ENUM_RUN_YIELD) {
+    if (step == SP_ENUM_RUN_RETURN) *out = value;
+    return step;
+  }
+  *out = sp_enum_step_item(run->walk->yields_pair, value);
+  return SP_ENUM_RUN_YIELD;
+}
+
+/* Blockless each_entry on a generator or endless Enumerator: its items as
+   they are pulled, so e.each_entry.first runs the generator only to its
+   first yield */
+sp_Enumerator *sp_Enumerator_entries_gen(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_entries_pull, 0, FALSE, e ? e->size : sp_box_nil());
+  sp_gc_wb(r);
+  if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+  r->meth = SPL("each_entry");
+  return r;
+}
+
+/* each_with_object's step: the item the source yields (several values a
+   step packed into one Array) and the object, two values; its walk answers
+   the object */
+static sp_EnumRunStep sp_enum_with_object_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  sp_RbVal value;
+  sp_EnumRunStep step = sp_enum_derived_pull(run, feed, &value);
+  if (step != SP_ENUM_RUN_YIELD) {
+    if (step == SP_ENUM_RUN_RETURN) *out = run->memo;
+    return step;
+  }
+  SP_GC_ROOT_RBVAL(value);
+  sp_PolyArray *pair = sp_PolyArray_new();
+  SP_GC_ROOT(pair);
+  sp_PolyArray_push(pair, sp_enum_step_item(run->walk->yields_pair, value));
+  sp_PolyArray_push(pair, run->memo);
+  *out = sp_box_poly_array(pair);
+  return SP_ENUM_RUN_YIELD;
+}
+
+/* Blockless each_with_object(memo) on a generator or endless Enumerator:
+   the pairs as they are pulled, labeled as sp_enum_pairs_ewo labels the
+   materialized one */
+sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo) {
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(memo);
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_object_pull, 0, FALSE, e ? e->size : sp_box_nil());
+  SP_GC_ROOT(r);
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)r->gen_cap;
+  sp_gc_wb(capture);
+  capture->memo = memo;
+  sp_gc_wb(r);
+  r->yields_pair = SP_PAIR_EACH;
+  if (e) { r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); r->has_src = TRUE; }
+  r->meth = SPL("each_with_object");
+  r->gen_result = memo;
   return r;
 }
 

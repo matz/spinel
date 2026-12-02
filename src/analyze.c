@@ -13512,6 +13512,18 @@ static int desugar_poly_to_h_block_late(Compiler *c) {
    ones: Enumerator and Hash chains, Struct and Set members, the finders, step
    and % (desugar_enum_method_recv's rewrites, in their order) */
 static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const char *nm, int *changed) {
+  /* e.with_object(memo) with no block on an Enumerator is its
+     each_with_object(memo): the same pairs, which the blockless form of the
+     builtin makes (the block form is served under its own name) */
+  if (nm && sp_streq(nm, "with_object") && nt_ref(nt, id, "block") < 0 && !nt_safe_nav(nt, id)) {
+    int wr = nt_ref(nt, id, "receiver"), wa = nt_ref(nt, id, "arguments"), wn = 0;
+    if (wa >= 0) nt_arr(nt, wa, "arguments", &wn);
+    if (wr >= 0 && wn == 1 && infer_type(c, wr) == TY_ENUMERATOR) {
+      nt_node_set_str(nt, id, "name", "each_with_object");
+      *changed = 1;
+      return 1;
+    }
+  }
   /* n.times.each { } is n.times { }: the blockless times is a Range here,
      whose each answered 0...n where the Enumerator's each answers n */
   if (nm && sp_streq(nm, "each") && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&

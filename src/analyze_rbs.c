@@ -364,7 +364,10 @@ static int seed_symkey_box_gives_way(TyKind seed, TyKind val) {
    box may hold an Integer past the machine word (`[2**70, "s"].first`),
    which is an Integer as the seed says but which the word slot cannot
    hold, and unboxing it raised RangeError where CRuby goes on with it. The
-   slot takes the box. (An ivar's pin keeps its checked store.) */
+   slot takes the box. (An ivar's pin keeps its checked store, and so does
+   a method a host calls through its C signature, an --ext-entry or an
+   --ext-class method: the body boxes, and the value is converted at the
+   boundary, raising as CRuby's conversion does.) */
 static int seed_int_box_gives_way(TyKind seed, TyKind val) {
   return seed == TY_INT && val == TY_POLY;
 }
@@ -390,7 +393,7 @@ int param_seed_holds(LocalVar *lv, TyKind at) {
   /* (a box handed to a container seed is the caller's object: unboxed into
      the seed's form it would be a copy the method changes in vain) */
   int form = seed_form_gives_way(lv->rbs_type, at) || seed_symkey_box_gives_way(lv->rbs_type, at);
-  int box = seed_box_gives_way(lv->rbs_type, at) || seed_int_box_gives_way(lv->rbs_type, at);
+  int box = seed_box_gives_way(lv->rbs_type, at) || (!lv->ext_abi && seed_int_box_gives_way(lv->rbs_type, at));
   if (!form && !box) return 1;
   /* (only a box the settled types still hand it: one seen mid-fixpoint may be
      a transient, and a seed it dropped never came back -- the parameter
@@ -423,7 +426,7 @@ int ret_seed_holds(Scope *s, TyKind r) {
   int symkey = seed_symkey_box_gives_way(s->ret, r);
   int boxed = seed_box_gives_way(s->ret, r) || symkey;
   int form = seed_form_gives_way(s->ret, r);
-  int intbox = seed_int_box_gives_way(s->ret, r);
+  int intbox = !s->is_ext_entry && !s->is_ext_method && seed_int_box_gives_way(s->ret, r);
   if (!form && !boxed && !intbox) return 1;
   if (!form && !symkey && !g_seed_box_settled) { s->ret_rbs_box_held = 1; return 1; }
   /* The box the body answers keeps its form, which only the run time knows,

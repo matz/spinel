@@ -1474,6 +1474,15 @@ void compute_reachable(Compiler *c, int typed) {
         if (ext_method_exported(c, ci2, s, 0)) c->scopes[s].is_ext_method = 1;
     }
   }
+  /* an exported method's parameters are the ABI the host calls with */
+  for (int s = 1; s < c->nscopes; s++) {
+    Scope *es = &c->scopes[s];
+    if (!es->is_ext_entry && !es->is_ext_method) continue;
+    for (int i = 0; i < es->nparams; i++) {
+      LocalVar *ep = es->pnames[i] ? scope_local(es, es->pnames[i]) : NULL;
+      if (ep) ep->ext_abi = 1;
+    }
+  }
   CrLive lv;
   cr_live_begin(&lv, c, queue, &qtail);
   lv.typed = typed == 2;

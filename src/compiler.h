@@ -229,6 +229,9 @@ typedef struct {
                        left unpinned -- but the element evidence
                        narrow_object_arrays starts its slot from, as an
                        ivar's ivar_oa_seed is a request (seed_method) */
+  int ext_abi;      /* (params) of an --ext-entry or an --ext-class method:
+                       its C type is the ABI a host calls, so a seed keeps
+                       it (param_seed_holds) */
   int rbs_box_held; /* (params) a box reached the container seed while the
                        fixpoint ran and the seed held: it may have been a
                        transient, so the settled types decide whether the

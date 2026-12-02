@@ -37430,13 +37430,30 @@ static int ffi_package_loaded(const NodeTable *nt) {
   return memo;
 }
 
+/* (the names of the definitions among the first n0 nodes whose body extends
+   the library, found in one walk for each state of the table, its count,
+   version and edits, and kept on the table, which frees them: the passes ask
+   once per class definition, and each walk was the size of the program) */
+struct NtFfiLibs { int n0, count, n, cap; unsigned version; unsigned long edits; const char *names[]; };
 static int ffi_library_module(const NodeTable *nt, const char *mn, int n0) {
   if (!ffi_package_loaded(nt)) return 0;
-  for (int m = 0; m < n0; m++) {
-    if (!class_def_is_module(nt, m) && !class_def_is_class(nt, m)) continue;
-    const char *nm = class_def_name(nt, m);
-    if (nm && sp_streq(nm, mn) && body_extends_ffi_library(nt, class_def_body(nt, m))) return 1;
+  NodeTable *w = (NodeTable *)nt;   /* (the names are the table's own) */
+  struct NtFfiLibs *f = w->ffi_libs;
+  if (!f || f->n0 != n0 || f->count != nt->count || f->version != nt->version || f->edits != nt->edits) {
+    if (!f) { f = sp_xcalloc(1, sizeof *f + 8 * sizeof f->names[0]); f->cap = 8; }
+    f->n = 0;
+    int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+    for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], m) {
+      if (m >= n0 || (!class_def_is_module(nt, m) && !class_def_is_class(nt, m))) continue;
+      const char *nm = class_def_name(nt, m);
+      if (!nm || !body_extends_ffi_library(nt, class_def_body(nt, m))) continue;
+      if (f->n == f->cap) { f = sp_xrealloc(f, sizeof *f + 2 * (size_t)f->cap * sizeof f->names[0]); f->cap *= 2; }
+      f->names[f->n++] = nm;
+    }
+    f->n0 = n0; f->count = nt->count; f->version = nt->version; f->edits = nt->edits;
+    w->ffi_libs = f;
   }
+  for (int i = 0; i < f->n; i++) if (sp_streq(f->names[i], mn)) return 1;
   return 0;
 }
 
@@ -37944,28 +37961,34 @@ static int ffi_cls_is_lib(Compiler *c, int ci) {
   leaf = leaf ? leaf + 1 : nm;
   return comp_ffi_library_module(c->nt, leaf);
 }
+/* Each class's answer in lib[]; whether any is yes. */
+static int ffi_cls_answers(Compiler *c, unsigned char *lib) {
+  int any = 0;
+  for (int k = 0; k < c->nclasses; k++) if ((lib[k] = (unsigned char)ffi_cls_is_lib(c, k))) any = 1;
+  return any;
+}
 
 /* The FFI library modules a bare call in scope `s` reaches, in the order
    Ruby's method lookup meets them: the module itself (its own class methods
    and body), those included into the scope's class chain (the latest include
    first, a class before its superclass), then those included at the top
    level. At most `max` are written to `out`; the count is returned. */
-static void ffi_reach_add(Compiler *c, int k, int *out, int *n, int max) {
-  if (!ffi_cls_is_lib(c, k)) return;
+static void ffi_reach_add(Compiler *c, const unsigned char *lib, int k, int *out, int *n, int max) {
+  if (k < 0 || k >= c->nclasses || !lib[k]) return;
   for (int q = 0; q < *n; q++) if (out[q] == k) return;
   if (*n < max) out[(*n)++] = k;
 }
 
-static int ffi_bare_reach(Compiler *c, Scope *s, int *out, int max) {
+static int ffi_bare_reach(Compiler *c, const unsigned char *lib, Scope *s, int *out, int max) {
   int n = 0;
   int ci = s ? s->class_id : -1;
-  if (ci >= 0) ffi_reach_add(c, ci, out, &n, max);
+  if (ci >= 0) ffi_reach_add(c, lib, ci, out, &n, max);
   for (int k = ci; k >= 0; k = c->classes[k].parent) {
     ClassInfo *ki = &c->classes[k];
-    for (int j = ki->nincluded_mods - 1; j >= 0; j--) ffi_reach_add(c, ki->included_mods[j], out, &n, max);
+    for (int j = ki->nincluded_mods - 1; j >= 0; j--) ffi_reach_add(c, lib, ki->included_mods[j], out, &n, max);
   }
   for (int j = c->ntoplevel_includes - 1; j >= 0; j--)
-    ffi_reach_add(c, c->toplevel_includes[j], out, &n, max);
+    ffi_reach_add(c, lib, c->toplevel_includes[j], out, &n, max);
   return n;
 }
 
@@ -38040,10 +38063,18 @@ static int ffi_sclass_defines(Compiler *c, int ci, const char *name) {
 
 int rewrite_ffi_dynamic_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int any_lib = 0;
-  for (int k = 0; k < c->nclasses && !any_lib; k++) if (ffi_cls_is_lib(c, k)) any_lib = 1;
-  if (!any_lib) return 0;
+  /* (each class's answer, asked before the rewrites below add nodes: they
+     define no class and write no `extend`, so the answers hold until one
+     renames a call a constant path has as its parent, `x.FFI()::Library`,
+     whose name the question reads: then they are asked again) */
+  unsigned char *lib = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  if (!ffi_cls_answers(c, lib)) { free(lib); return 0; }
   int n0 = nt->count;
+  unsigned char *cpar = sp_xcalloc((size_t)n0 + 1, 1);
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, cp) {
+    int par = nt_ref(nt, cp, "parent");
+    if (par >= 0 && par < n0 && nt_kind(nt, par) == NK_CallNode) cpar[par] = 1;
+  }
   int first_new = n0;
   int changed = 0;
   /* the class whose body (not one of its methods) each node sits in */
@@ -38083,7 +38114,7 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
       else if (rk == NK_SelfNode)
         ci = self_ci;
       else continue;
-      if (!ffi_cls_is_lib(c, ci)) continue;
+      if (ci < 0 || ci >= c->nclasses || !lib[ci]) continue;
       if (call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0) continue;
       if (ffi_sclass_defines(c, ci, name)) continue;
       /* a nested class or constant written as a call (`Mod::Name`) is not one */
@@ -38096,6 +38127,7 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
       nt_node_set_arr(nt, args, "arguments", av, 2);
       nt_node_set_ref(nt, id, "arguments", args);
       nt_node_set_str(nt, id, "name", "__ffi_call");
+      if (cpar[id]) ffi_cls_answers(c, lib);
       changed = 1;
     }
     else {
@@ -38120,7 +38152,7 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
       int reach_ci = bk == -2 && (!s || s->class_id < 0) ? c->node_cbody[id] : bk;
       if (reach_ci >= 0) { memset(&body_s, 0, sizeof body_s); body_s.class_id = reach_ci; reach_s = &body_s; }
       int libs[32];
-      int nlibs = ffi_bare_reach(c, reach_s, libs, 32);
+      int nlibs = ffi_bare_reach(c, lib, reach_s, libs, 32);
       if (nlibs == 0) continue;
       /* In a library's own singleton context, use its function table. */
       if (self_ci >= 0 && libs[0] == self_ci) {
@@ -38132,6 +38164,7 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
         nt_node_set_arr(nt, args, "arguments", av, 2);
         nt_node_set_ref(nt, id, "arguments", args);
         nt_node_set_str(nt, id, "name", "__ffi_call");
+        if (cpar[id]) ffi_cls_answers(c, lib);
         changed = 1;
         continue;
       }
@@ -38158,10 +38191,13 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
       nt_node_set_ref(nt, id, "arguments", args);
       nt_node_set_ref(nt, id, "receiver", reg);
       nt_node_set_str(nt, id, "name", "__ffi_dispatch");
+      if (cpar[id]) ffi_cls_answers(c, lib);
       changed = 1;
     }
   }
   free(body_cls);
+  free(lib);
+  free(cpar);
   if (changed) {
     comp_grow_node_arrays(c);
     /* the new nodes belong to the scope of the call they were made for:

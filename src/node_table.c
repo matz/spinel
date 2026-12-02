@@ -1526,6 +1526,7 @@ void nt_free(NodeTable *nt) {
   nt_pool_free(nt->key_pool);
   nt_pool_free(nt->val_pool);
   if (nt->builders) { free(nt->builders->call); free(nt->builders->module); free(nt->builders->stamp); free(nt->builders); }
+  free(nt->ffi_libs);
   free(nt);
 }
 

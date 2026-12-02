@@ -4038,6 +4038,27 @@ static int vk_operator(const char *nm, int kr, int ka) {
   return VK_ANY;
 }
 
+/* The types the walk reads, a round's worth (vk_log: the node and the type
+   the table settled for it, vk_ty), so an answer of an earlier round
+   stands in a later one when none of them moved (vk_kept_answer). The
+   walk reads a node's settled type, the answer so far, and infers one
+   only that has none yet: a round re-reads what the one before settled. */
+typedef struct { int node; TyKind t; } VkRead;
+static struct { VkRead *v; int n, cap; unsigned round; } vk_log, vk_log_prev;
+static void vk_log_add(int node, TyKind t) {
+  if (vk_log.n == vk_log.cap) {
+    vk_log.cap = vk_log.cap ? vk_log.cap * 2 : 1024;
+    vk_log.v = sp_xrealloc(vk_log.v, sizeof *vk_log.v * (size_t)vk_log.cap);
+  }
+  vk_log.v[vk_log.n].node = node; vk_log.v[vk_log.n].t = t; vk_log.n++;
+}
+static TyKind vk_ty(Compiler *c, int n) {
+  if (n < 0) return TY_UNKNOWN;
+  TyKind t = comp_ntype_settled(c, n);
+  if (t == TY_UNKNOWN) t = infer_type(c, n);
+  vk_log_add(n, comp_ntype_settled(c, n));
+  return t;
+}
 /* the walk's state: the variables whose writes it is reading (a read of
    one again is VK_PENDING; each entry's frame number tells one reading of
    a variable from a later one at the same place), the nodes it may still
@@ -4414,7 +4435,7 @@ static int vk_method_object_args(Compiler *c, int mi, int pk, int np, int depth)
     int an; const int *av = nt_call_args(nt, u, &an);
     if (an != np || nt_ref(nt, u, "block") >= 0) continue;
     int r = nt_ref(nt, u, "receiver");
-    TyKind rt = infer_type(c, r);
+    TyKind rt = vk_ty(c, r);
     /* (a receiver typed as anything but a Method or a box holds none) */
     if (rt != TY_POLY && rt != TY_METHOD && rt != TY_UNKNOWN) continue;
     int rk = value_kind_1(c, r, depth + 1);
@@ -4444,7 +4465,7 @@ static int vk_aset_method_values(Compiler *c, int s, int depth) {
     int an; const int *av = nt_call_args(nt, u, &an);
     if (an != 2 || nt_ref(nt, u, "block") >= 0) continue;
     int r = nt_ref(nt, u, "receiver");
-    TyKind rt = infer_type(c, r);
+    TyKind rt = vk_ty(c, r);
     if (rt != TY_POLY && rt != TY_METHOD && rt != TY_UNKNOWN) continue;
     int rk = value_kind_1(c, r, depth + 1);
     if (rk == VK_UNSETTLED || rk == VK_ANY) { k = vk_join(k, rk); continue; }
@@ -4498,6 +4519,7 @@ static int vk_param_kind(Compiler *c, Scope *sc, const char *nm, int depth) {
     const char *un = nt_str(nt, u, "name");
     /* (a send or a method object reaches it by a name no call spells) */
     if (!un || !sp_streq(un, sc->name)) { k = VK_ANY; break; }
+    vk_ty(c, nt_ref(nt, u, "receiver"));   /* (the target is read off it) */
     if (backprop_call_target(c, u) != mi) continue;
     int an; const int *av = nt_call_args(nt, u, &an);
     if (nt_ref(nt, u, "block") >= 0 || an != sc->nparams) { k = VK_ANY; break; }
@@ -4636,7 +4658,7 @@ static int vk_iter_param(Compiler *c, int call, int at, int rn, int depth) {
   int known = 0;
   for (int k = 0; elem_its[k] && !known; k++) known = sp_streq(it, elem_its[k]);
   if (!known) return VK_ANY;
-  TyKind rt = infer_type(c, recv);
+  TyKind rt = vk_ty(c, recv);
   int e, is_hash = 0;
   if (rt == TY_RANGE) e = TY_INT;
   else if (rt == TY_FLOAT_RANGE) e = TY_FLOAT;
@@ -4785,7 +4807,7 @@ static int vk_method_object(Compiler *c, int n, int recv, const char *sym, int d
     rcls = -2;
   }
   else {
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = vk_ty(c, recv);
     if (ty_is_object(rt)) { rcls = ty_object_class(rt); mi = call_target(c, n, rcls, sym, 0, NULL); }
     else {
       /* a builtin container's `[]=` taken as a Method answers the value it
@@ -4852,7 +4874,7 @@ static int vk_call(Compiler *c, int n, int depth) {
     return value_kind_1(c, av[an - 1], depth + 1);
   /* a call of a Method object (or of a container held in its place) */
   if (recv >= 0 && blk < 0 && (sp_streq(nm, "call") || sp_streq(nm, "[]") || sp_streq(nm, "==="))) {
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = vk_ty(c, recv);
     if (rt == TY_POLY || rt == TY_METHOD) {
       int rk = value_kind_1(c, recv, depth + 1);
       if (vk_is_set(rk)) return vk_method_object_call(c, rk, nm, av, an, depth);
@@ -4926,6 +4948,7 @@ static int vk_call(Compiler *c, int n, int depth) {
   }
   /* a method of the program's own answers the kind of every value it
      answers (`def ev(i) = 1.0 / (i + 1)`) */
+  if (recv >= 0) vk_ty(c, recv);   /* (the target is read off it) */
   int mi = backprop_call_target(c, n);
   if (mi < 0 || method_has_other_body(c, mi)) return VK_ANY;
   return vk_method_answer(c, mi, depth);
@@ -4938,7 +4961,7 @@ static int value_kind_2(Compiler *c, int n, int depth) {
   if (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
       (sp_streq(nt_str(nt, n, "name"), "raise") || sp_streq(nt_str(nt, n, "name"), "fail")))
     return VK_PENDING;
-  TyKind t = infer_type(c, n);
+  TyKind t = vk_ty(c, n);
   if (t != TY_POLY && t != TY_POLY_ARRAY && t != TY_SYM_POLY_HASH && t != TY_STR_POLY_HASH && t != TY_POLY_POLY_HASH &&
       t != TY_METHOD) {
     int v = vk_of_type(t);
@@ -5044,15 +5067,68 @@ static int value_kind_1(Compiler *c, int n, int depth) {
 }
 /* The one kind boxed value `n` is (a vk), VK_UNSETTLED when a part of it
    is not typed yet, else VK_ANY. */
+/* the rounds of the store evidence (infer_write_container_usage), each
+   one the walk keeps its answers for */
+static unsigned vk_round;
+/* An answer kept from a round (vk_kept): the walk's types read up to
+   it are the first len of that round's log. One of the round before
+   stands in this one when each of those reads the table still settles the
+   same (checked once per round, as far as asked: vk_prev_ok, vk_prev_bad),
+   and its reads join this round's log, as its own would. */
+typedef struct { unsigned round; int len, val, stage, count; unsigned long edits; } VkKept;
+static VkKept *vk_kept;
+static int vk_kept_cap, vk_prev_ok, vk_prev_bad, vk_prev_copied;
+static int vk_stage(void) { return 1 + (g_infer_optimistic ? 1 : 0) + (g_promote_mode ? 2 : 0); }
+static int vk_kept_answer(Compiler *c, int n) {
+  if (n < 0 || n >= vk_kept_cap || vk_round == 0) return VK_PENDING;
+  VkKept *e = &vk_kept[n];
+  if (e->round != vk_log_prev.round || e->round == 0 || e->stage != vk_stage() ||
+      e->edits != c->nt->edits || e->count != c->nt->count || e->len > vk_log_prev.n)
+    return VK_PENDING;
+  if (e->len > vk_prev_bad) return VK_PENDING;
+  for (; vk_prev_ok < e->len; vk_prev_ok++) {
+    const VkRead *r = &vk_log_prev.v[vk_prev_ok];
+    if (comp_ntype_settled(c, r->node) != r->t) { vk_prev_bad = vk_prev_ok; return VK_PENDING; }
+  }
+  for (; vk_prev_copied < e->len; vk_prev_copied++)
+    vk_log_add(vk_log_prev.v[vk_prev_copied].node, vk_log_prev.v[vk_prev_copied].t);
+  e->round = vk_round; e->len = vk_log.n;
+  return e->val;
+}
+static void vk_keep_answer(Compiler *c, int n, int val) {
+  if (n < 0 || vk_round == 0) return;
+  if (n >= vk_kept_cap) {
+    int cap = c->nt->count + 64 > n + 1 ? c->nt->count + 64 : n + 1;
+    vk_kept = sp_xrealloc(vk_kept, sizeof *vk_kept * (size_t)cap);
+    memset(vk_kept + vk_kept_cap, 0, sizeof *vk_kept * (size_t)(cap - vk_kept_cap));
+    vk_kept_cap = cap;
+  }
+  VkKept *e = &vk_kept[n];
+  e->round = vk_round; e->len = vk_log.n; e->val = val; e->stage = vk_stage();
+  e->edits = c->nt->edits; e->count = c->nt->count;
+}
 static int value_kind(Compiler *c, int n) {
-  /* The answers kept from the last question hold while nothing they read
-     has moved: no type (comp_ty_edits), no node, the same stage; and only
-     after a question that did not run out of its budget, whose answers on
-     the way could be cut short. */
-  static struct { const NodeTable *nt; unsigned long ty_edits, edits; int count, optimistic, spent; } last;
+  /* The answers kept from the last question hold for the round of the
+     store evidence it was asked in: a type a store of the round moves is
+     read again in the next one, which the move makes the fixpoint run (a
+     round that moves nothing reads what the round before it settled). They
+     go with the node table, the stage, and a question that ran out of its
+     budget, whose answers on the way could be cut short. Outside a round,
+     while no type moves. */
+  static struct { const NodeTable *nt; unsigned long ty_edits, edits; unsigned round; int count, optimistic, spent; } last;
   const NodeTable *nt = c->nt;
-  if (last.spent || last.nt != nt || last.ty_edits != comp_ty_edits || last.edits != nt->edits ||
-      last.count != nt->count || last.optimistic != g_infer_optimistic) {
+  /* a new round: this round's log begins, the last one's is what the
+     answers kept from it are checked against */
+  if (vk_round != vk_log.round) {
+    VkRead *v = vk_log_prev.v; int cap = vk_log_prev.cap;
+    vk_log_prev = vk_log;
+    vk_log.v = v; vk_log.cap = cap; vk_log.n = 0; vk_log.round = vk_round;
+    vk_prev_ok = 0; vk_prev_bad = INT_MAX; vk_prev_copied = 0;
+  }
+  int kept = vk_kept_answer(c, n);
+  if (kept != VK_PENDING) return kept;
+  if (last.spent || last.nt != nt || last.round != vk_round || (vk_round == 0 && last.ty_edits != comp_ty_edits) ||
+      last.edits != nt->edits || last.count != nt->count || last.optimistic != g_infer_optimistic) {
     if (++vk_gen == 0) {
       vk_gen = 1;
       if (vk_memo_gen) memset(vk_memo_gen, 0, sizeof(int) * (size_t)vk_memo_cap);
@@ -5062,18 +5138,21 @@ static int value_kind(Compiler *c, int n) {
   }
   vk_depth = 0; vk_budget = 20000; vk_lean = INT_MAX;
   int k = value_kind_1(c, n, 0);
-  last.nt = nt; last.ty_edits = comp_ty_edits; last.edits = nt->edits; last.count = nt->count;
+  last.nt = nt; last.ty_edits = comp_ty_edits; last.edits = nt->edits; last.count = nt->count; last.round = vk_round;
   last.optimistic = g_infer_optimistic; last.spent = vk_budget < 0;
-  return k == VK_PENDING ? VK_ANY : k;
+  k = k == VK_PENDING ? VK_ANY : k;
+  if (!last.spent) vk_keep_answer(c, n, k);
+  return k;
 }
 /* How a boxed value `v` stored or pushed into a typed Array widens it
    (boxed_store_widens), *fit the kind it is with BOXED_STORE_KIND: a value
    of one kind widens all but an Array of its kind, one that may be of any
    kind widens any. A value whose parts are not typed yet is no evidence
-   until they settle, nor, while the first stage of inference runs, one
-   not known to be of one kind: its parts (a parameter, a method's answer)
-   are still settling, and a widening on such a guess reached the method's
-   answer and its callers' Arrays and stayed. */
+   until they settle, and no boxed value is while the first stage of
+   inference runs: its parts (a parameter, a method's answer) are still
+   settling, a widening on such a guess reached the method's answer and
+   its callers' Arrays and stayed, and the second stage reads each store
+   again. */
 static int boxed_store_of(Compiler *c, int v, int *fit);
 /* bx's kind, read now if it is not yet */
 static int boxed_st_how(Compiler *c, BoxedSt *bx) {
@@ -5102,9 +5181,10 @@ static void bx_resolve_for(Compiler *c, BoxedSt *bx, int recv) {
   else bx->how = BOXED_STORE_NONE;
 }
 static int boxed_store_of(Compiler *c, int v, int *fit) {
+  if (g_infer_optimistic) return BOXED_STORE_NONE;
   int k = value_kind(c, v);
   if (k >= 0 && (k & VK_BASE_MASK) != VK_EMPTY) { *fit = k; return BOXED_STORE_KIND; }
-  if (k == VK_UNSETTLED || g_infer_optimistic) return BOXED_STORE_NONE;
+  if (k == VK_UNSETTLED) return BOXED_STORE_NONE;
   return BOXED_STORE_ANY;
 }
 
@@ -5615,6 +5695,7 @@ static int value_is_hash_new(const NodeTable *nt, int id) {
 }
 static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
   int changed = 0, any = 0;
+  if (++vk_round == 0) vk_round = 1;
   /* the walks the stores start share what they found unchanged, until a
      store reports a change (widen_boxed_array_sources) */
   wbas_share_begin(&changed, &any);

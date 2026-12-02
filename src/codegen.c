@@ -22218,8 +22218,12 @@ static void scan_prologue_features(Compiler *c) {
     if (nk != NK_CallNode) continue;
     int nrv = nt_ref(c->nt, nid, "receiver");
     const char *nnm = nt_str(c->nt, nid, "name");
-    /* and #subclasses on a Class value no constant names */
-    if (nrv >= 0 && comp_ntype(c, nrv) == TY_CLASS && nnm && sp_streq(nnm, "subclasses") &&
+    /* and #subclasses / #members / #keyword_init? on a Class value no constant names */
+    if (nrv >= 0 && comp_ntype(c, nrv) == TY_CLASS && nnm &&
+        (sp_streq(nnm, "subclasses") ||
+         (is_record_block_self_cmethod(nnm) &&
+          (class_recv_is_dynamic(c, nrv) ||
+           (nt_kind(c->nt, nrv) == NK_SelfNode && ie_class_eval_target(c, nrv) >= 0)))) &&
         (nt_kind(c->nt, nrv) != NK_ConstantReadNode ||
          const_node_class_index(c, nrv) < 0)) { g_gen_cls_answers = 1; break; }
     /* and #allocate on one (`x.class.allocate`) */

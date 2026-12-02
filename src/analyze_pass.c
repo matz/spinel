@@ -18768,6 +18768,7 @@ int desugar_class_eval_value(Compiler *c) {
     const char *cname = site >= 0 ? c->classes[site].name : key_name(c, recv);
     int rci = site >= 0 ? site : cname ? const_node_class_index(c, recv) : -1;
     if (rci < 0) continue;
+    if (ie && call_target(c, id, rci, nm, CT_CMETHOD, NULL) >= 0) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body");

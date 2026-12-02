@@ -14,4 +14,7 @@
 10: Europe/London / Asia/Tokyo / Europe/London+Asia/Tokyo
 11: from-body
 12: custom:hi
+12b: custom:caller_side
 13: :sym / 42 / "str"
+14a: from-object
+14b: ArgumentError

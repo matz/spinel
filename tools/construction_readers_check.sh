@@ -35,8 +35,8 @@ src/analyze_scope.c:include_module_methods
 src/analyze_scope.c:extend_class_with
 src/analyze.c:make_yield_proc_forms
 src/analyze_elab.c:lr_sg_makers
-src/analyze.c:inline_replacing_def
-src/analyze.c:check_seed_contradictions
+src/analyze_rbs.c:inline_replacing_def
+src/analyze_rbs.c:check_seed_contradictions
 src/codegen_util.c:mc_number_versions
 src/analyze.c:desugar_missing_method_obj
 "

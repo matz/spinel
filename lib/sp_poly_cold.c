@@ -8150,6 +8150,41 @@ sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int arg
 sp_RbVal sp_class_value_new_fallback(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av) {
   return sp_class_value_new_fallback_blk(cls, cn, argc, av, NULL);
 }
+/* `y.yield(*args)` on a boxed yielder: the step the static generator's
+   yield makes (none, one value, or a pack of them), and the value fed back */
+sp_RbVal sp_yielder_yield_v(sp_int argc, const sp_RbVal *av) {
+  if (argc == 0) return sp_Fiber_yield(sp_box_empty_step());
+  if (argc == 1) return sp_Fiber_yield(sp_yield_one(av[0]));
+  sp_PolyArray *r = sp_PolyArray_new_pack(); SP_GC_ROOT(r);
+  for (sp_int i = 0; i < argc; i++) sp_PolyArray_push(r, av[i]);
+  return sp_Fiber_yield(sp_box_poly_array(r));
+}
+/* Yielder#to_proc: a Proc whose call is the yielder's yield */
+static sp_int sp_yielder_proc_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)cap; (void)args;
+  sp_RbVal av[16];
+  sp_int n = argc < 16 ? argc : 16;
+  for (sp_int i = 0; i < n; i++) av[i] = _sp_proc_poly_args[i];
+  _sp_proc_poly_ret = sp_yielder_yield_v(n, av);
+  return 0;
+}
+sp_RbVal sp_yielder_to_proc(sp_RbVal y) {
+  return sp_box_proc(sp_proc_new((void *)sp_yielder_proc_fn, y.v.p, NULL));
+}
+/* The generator of an Enumerator built from a Class value's `new`: the
+   block (the fiber's user data) runs on the enumerator's fiber, handed the
+   yielder, whose `<<`, `yield` and `call` are Fiber.yield on that fiber (the
+   block's parameter is boxed, an_pin_value_enum_yielders); its value is the
+   run's, as the static form's generator body leaves it */
+static void sp_enum_proc_gen(sp_Fiber *f) {
+  sp_Proc *blk = (sp_Proc *)f->user_data;
+  SP_GC_ROOT(blk);
+  sp_int slot = (sp_int)(uintptr_t)f;
+  _sp_proc_poly_args[0] = sp_box_obj((void *)f, SP_BUILTIN_YIELDER);
+  _sp_proc_poly_ret = sp_box_nil();
+  sp_proc_call(blk, 1, &slot);
+  f->yielded_value = _sp_proc_poly_ret;
+}
 sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
   SP_GC_ROOT(blk);
   if (cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i))
@@ -8186,6 +8221,12 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
     return sp_cold_range_new(av[0], av[1], argc == 3 && sp_poly_truthy(av[2]));
   }
   if (cn && !strcmp(cn, "Time")) return sp_box_obj(sp_time_new_list(argc, av), SP_BUILTIN_TIME);
+  if (cn && !strcmp(cn, "Enumerator")) {
+    sp_dyn_new_arity(argc, 1);
+    if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+    sp_Enumerator *e = sp_Enumerator_new_gen(sp_enum_proc_gen, blk, argc ? av[0] : sp_box_nil());
+    return sp_box_obj(sp_enum_mark_pair(e), SP_BUILTIN_ENUMERATOR);
+  }
   if (cn && !strcmp(cn, "Proc")) {
     sp_dyn_new_arity(argc, 0);
     if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");

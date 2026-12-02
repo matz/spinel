@@ -127,10 +127,12 @@ static inline void comp_touch_key(int key) {
    an OpenStruct; `pr` (with bv) a Proc, whose `[]` is its call. Read with cls_set_has and cls_set_next.
    `bk` is the builtin part by class: bit k (0 <= k < CORE_N) says the value may be an instance of exactly
    CORE_k, bit CLS_BK_OTHER one of a builtin class the core table does not list, and every bit set is any
-   builtin. nil is not tracked (the nil fact's). Read with cls_bk_has and cls_fact_may_hold_builtin. */
+   builtin. nil is not tracked (the nil fact's). Read with cls_bk_has and cls_fact_may_hold_builtin.
+   `ec` (with bc): the builtin Class object may be Enumerator's, whose `new`
+   takes a block that a yielder is handed to (cls_fact_may_be_enum_class). */
 #define CLS_BK_OTHER CORE_N
 #define CLS_BK_WORDS ((CORE_N + 64) / 64)
-typedef struct { unsigned char all, bv, os, pr, bc; unsigned long long bk[CLS_BK_WORDS]; int n, nw; unsigned long long *w; int *wi; } ClsSet;
+typedef struct { unsigned char all, bv, os, pr, bc, ec; unsigned long long bk[CLS_BK_WORDS]; int n, nw; unsigned long long *w; int *wi; } ClsSet;
 /* A hashed name set (keys borrowed, not copied); zero-initialize to start (anh_*, analyze_internal.h). */
 typedef struct { const char **key; int *next, *head, n, cap, nb; } ANameHash;
 static inline int cls_bk_has(const ClsSet *s, int k) { return (int)((s->bk[k >> 6] >> (k & 63)) & 1); }
@@ -1643,6 +1645,7 @@ typedef struct {
   int *anon_struct_ids;
   int n_anon_struct_ids, anon_struct_ids_valid;
   int has_anonymous_classes; /* Class.new identities with execution-time names */
+  int has_value_enum_new;   /* a `new` with a block on a value that may be the Enumerator Class object (an_pin_value_enum_yielders): its block's first parameter is a boxed yielder */
   int has_rt_classes;  /* some class is a run-time class's site (cplan_rt_site) */
   int rt_identity_per_eval; /* the program answers class identity per evaluation: no
                           repeated Class.new with a block, Struct.new or
@@ -3023,6 +3026,9 @@ int        comp_is_nested_int_array_literal(Compiler *c, int node); /* `[[ints],
    pass did not see, a value it cannot bound). A class the set leaves out
    is one no instance of which reaches the node (analyze_cls.c, #8530). */
 const ClsSet *cls_fact_node(Compiler *c, int node);
+/* May the value of node be the Enumerator Class object: a set that names
+   it (ec), one of any builtin class's Class object, or no bound at all */
+int cls_fact_may_be_enum_class(Compiler *c, int node);
 /* May the value at `node` be an instance of builtin class `core` (CORE_*; -1
    for a class the core table does not list) or of a builtin class below it?
    1 when the facts cannot say: no fact (a node made after the pass), every

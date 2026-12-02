@@ -7633,9 +7633,12 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
                   /* a Method read out of a container wraps into a Proc, as the
                      typed receiver's #to_proc does (#3692) */
                   " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD"
-                  " ? sp_box_obj(sp_method_to_proc((sp_BoundMethod *)_t%d.v.p), SP_BUILTIN_PROC)"
-                  " : (sp_raise_nomethod(sp_nomethod_msg(\"to_proc\", _t%d)), sp_box_nil()); })",
-               tv, tv, tv, tv, tv, tv, tv, tv);
+                  " ? sp_box_obj(sp_method_to_proc((sp_BoundMethod *)_t%d.v.p), SP_BUILTIN_PROC)",
+               tv, tv, tv, tv, tv, tv, tv);
+    /* (a yielder of a Class value's Enumerator.new: a Proc of its yield) */
+    if (c->has_value_enum_new)
+      buf_printf(b, " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER ? sp_yielder_to_proc(_t%d)", tv, tv, tv);
+    buf_printf(b, " : (sp_raise_nomethod(sp_nomethod_msg(\"to_proc\", _t%d)), sp_box_nil()); })", tv);
     return 1;
   }
   /* Method#unbind on a value read out of a container: the same target with the
@@ -8684,6 +8687,30 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
      method_legacy_int_abi at bind time; the call site cannot see it. A Method
      that fails either test falls through to the dispatch's NoMethodError
      default rather than being called with an ABI it cannot read. */
+  /* a yielder a Class value's Enumerator.new hands its block
+     (an_pin_value_enum_yielders): `y.yield(...)` is the generator's step */
+  if (c->has_value_enum_new && sp_streq(name, "yield") && tblk < 0) {
+    Buf yb = {0}, yh = {0};
+    buf_printf(&yb, "sp_yielder_yield_v(%d, ", argc);
+    if (argc == 0) buf_puts(&yb, "NULL");
+    else {
+      buf_puts(&yb, "(sp_RbVal[]){");
+      for (int k = 0; k < argc; k++) {
+        char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[k]);
+        if (k) buf_puts(&yb, ", ");
+        if (atmp_ty[k] == TY_POLY) buf_puts(&yb, tn);
+        else emit_proc_arg_boxed(c, atmp_ty[k], tn, proc_arg_box_hold(c, atmp_ty[k], &yh, 0), &yb);
+      }
+      buf_puts(&yb, "}");
+    }
+    buf_puts(&yb, ")");
+    buf_printf(b, "if (%s_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) { %s_t%d = ",
+               guard ? guard : "", tv, tv, yh.p ? yh.p : "", tr);
+    if (ret == TY_POLY) buf_puts(b, yb.p);
+    else emit_unbox_poly_ret(c, ret, yb.p, b);
+    buf_puts(b, "; }\nelse ");
+    free(yb.p); free(yh.p);
+  }
   buf_printf(b, "if (%s_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC"
                 " || _t%d.cls_id == SP_BUILTIN_CURRY", guard ? guard : "", tv, tv, tv);
   /* a Method is admitted on its stamped ABI, or on the thunk its bind site
@@ -14180,9 +14207,9 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
    class `_t<kt>` (an sp_Class, or a boxed value when `boxed`), writing the
    boxed result to `_t<rt2>`: String, Array, Hash and Object construct
    through sp_builtin_class_new; a builtin exception class, BasicObject,
-   Random, Range, Time, Proc and the Thread primitives (Queue, SizedQueue,
-   Mutex, ConditionVariable) through sp_class_value_new_fallback, which
-   raises NoMethodError for any other.
+   Random, Range, Time, Proc, Enumerator and the Thread primitives (Queue,
+   SizedQueue, Mutex, ConditionVariable) through sp_class_value_new_fallback,
+   which raises NoMethodError for any other.
    Each arm runs `pre` and then passes `argc_txt` boxed arguments at
    `argv_txt`; the block is the hoisted g_ctor_blk_tmp. */
 static void emit_builtin_new_arms_text(Compiler *c, const char *pre, const char *argc_txt,

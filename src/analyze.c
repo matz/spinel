@@ -55209,6 +55209,30 @@ static void note_program_attribute_methods(Compiler *c) {
   attr_synonyms_set(on);
 }
 
+/* `k.new { |y| ... }` where k is a value the class facts say may be the
+   Enumerator Class object (`[Enumerator, x][0]`, a parameter it is passed
+   to): the block is the generator sp_class_value_new_fallback_blk runs, and
+   y the yielder it is handed, a boxed value of its own as the static
+   form's (desugar_yielder_block_arg). Pinned boxed so the pushes on it
+   (`y << v`) do not make it an Array. A `new` on a constant is the static
+   form's, and a receiver that cannot be Enumerator's (Array.new, Hash.new
+   through a value) keeps its block's types. */
+static void an_pin_value_enum_yielders(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) continue;
+    if (!cls_fact_may_be_enum_class(c, recv)) continue;
+    c->has_value_enum_new = 1;
+    const char *yname = block_param_name(c, blk, 0);
+    Scope *ysc = yname ? comp_scope_of(c, blk) : NULL;
+    LocalVar *ylv = ysc ? scope_local_intern(ysc, yname) : NULL;
+    if (ylv && !ylv->rbs_seeded) { lv_set_type(ylv, TY_POLY); ylv->rbs_seeded = 1; ylv->is_block_param = 1; }
+  }
+}
+
 void analyze_program(Compiler *c) {
   note_program_attribute_methods(c);   /* (before any pass reads a class body's declarations) */
   refuse_end_beside_own_at_exit(c);
@@ -55226,6 +55250,7 @@ void analyze_program(Compiler *c) {
   /* the classes a value can hold, decided once from the program's shape
      (#8530): the fixpoint's binding of a boxed receiver's call reads it */
   AN_PHASE("cls_facts", an_cls_facts(c));
+  an_pin_value_enum_yielders(c);
   double tm_fp = sp_timing_now();
   AN_STEP_V("an_phase_infer_fixpoint", an_phase_infer_fixpoint(c));
   refuse_self_singleton_calls(c);   /* (on the settled receiver types, #11157) */

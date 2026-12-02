@@ -3735,6 +3735,14 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       TyKind *aptys = argc ? sp_xcalloc(argc, sizeof(TyKind)) : NULL;
       if (aptmp && !aptys) { free(aptmp); aptmp = NULL; }
       Buf pubs; memset(&pubs, 0, sizeof pubs);
+      /* `y.yield(...)` on a yielder a Class value's Enumerator.new hands its
+         block (an_pin_value_enum_yielders): the generator's step, ahead of
+         the NoMethodError for any other value; its arguments boxed (yb) */
+      int yv = is_yield && c->has_value_enum_new;
+      Buf yb; memset(&yb, 0, sizeof yb);
+      if (yv) buf_printf(&yb, " : ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) ? sp_yielder_yield_v(%d, ", t, t, argc);
+      if (yv && !aptmp) buf_puts(&yb, "NULL");
+      if (yv && aptmp) buf_puts(&yb, "(sp_RbVal[]){");
       if (aptmp) {
         g_needs_proc_poly_argslot = 1;
         if (argc > SP_PROC_ARG_SLOTS) buf_printf(&pubs, "sp_proc_wide_open(%d), ", argc);
@@ -3777,11 +3785,20 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           if (k < SP_PROC_ARG_SLOTS) buf_printf(&pubs, "_sp_proc_poly_args[%d] = ", k);
           else buf_printf(&pubs, "sp_proc_arg_set(%d, ", k);
           { char tn[24]; snprintf(tn, sizeof tn, "_t%d", aptmp[k]);
-            if (storable) emit_proc_arg_boxed(c, at, tn, hold, &pubs); else buf_puts(&pubs, "sp_box_nil()"); }
+            if (storable) emit_proc_arg_boxed(c, at, tn, hold, &pubs); else buf_puts(&pubs, "sp_box_nil()");
+            if (yv) {
+              if (k) buf_puts(&yb, ", ");
+              if (storable) emit_proc_arg_boxed(c, at, tn, hold, &yb); else buf_puts(&yb, "sp_box_nil()");
+            } }
           buf_puts(&pubs, k < SP_PROC_ARG_SLOTS ? ", " : "), ");
           free(inner.p); free(valb.p);
         }
       }
+      if (yv) {
+        if (aptmp) buf_puts(&yb, "}");
+        buf_printf(&yb, ") : %s)", yield_else + 3);   /* (the raise, and the parens it closes) */
+      }
+      const char *yelse = yv ? yb.p : yield_else;
       /* sp_poly_to_i for a bound Method's legacy slot, sp_poly_slot_i for
          the Proc's speculative one (see PA_SLOT) */
       const char *pc_conv = "sp_poly_to_i";
@@ -3828,8 +3845,8 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (tblk >= 0) {
         emit_poly_callable_blk_call(c, t, argc, argv, aptmp, pubs.p, argc == 0 ? 0 :
                                     nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? 2 : 1, tblk, b);
-        buf_puts(b, yield_else);
-        free(pubs.p); free(aptmp); free(aptys);
+        buf_puts(b, yelse);
+        free(pubs.p); free(aptmp); free(aptys); free(yb.p);
         return 1;
       }
       if (pubs.p) { buf_puts(b, "("); buf_puts(b, pubs.p); }
@@ -3923,11 +3940,11 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (argc == 0) buf_puts(b, "0");  /* C99: no empty initializer list */
       buf_printf(b, "}, %d))", argc == 0 ? 0 : nt_argv_kwh(nt, argv, argc) >= 0 ? 2 : 1);
       if (pubs.p) buf_puts(b, ")");
-      buf_puts(b, yield_else);
+      buf_puts(b, yelse);
       free(pubs.p);
       #undef EMIT_POLY_CALL_MARG
       #undef EMIT_POLY_CALL_SLOT
-      free(aptmp); free(aptys);
+      free(aptmp); free(aptys); free(yb.p);
       return 1;
     }
   }

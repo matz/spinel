@@ -17129,6 +17129,7 @@ static int exec_param_reads_arg(Compiler *c, int body, const char *pn, int arg) 
    the body, and the receiver of a bare class_variable_get / _set /
    _defined?, repointed at the receiver constant, or at a local that holds
    a site's class (class_eval_site_local). #2697 */
+static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth);
 int desugar_class_eval_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -17152,6 +17153,11 @@ int desugar_class_eval_value(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (body < 0) continue;
     if (nt_subtree_has_kind(nt, body, NK_DefNode)) continue;   /* reopen path */
+    /* (a next, break or redo of the block's own binds to no loop once the
+       body stands where the call does: desugar_once_block_next puts a next's
+       body in a `then` of its own first) */
+    if (once_block_jump(nt, body, NK_NextNode, 0) >= 0 || once_block_jump(nt, body, NK_BreakNode, 0) >= 0 ||
+        once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
     /* (an ivar in the block is the class's own: a site's classes made at
        run time would share the one set its accessors keep, so such a
        block is left to the refusal) */
@@ -17436,6 +17442,14 @@ static int runs_block_once_unlooped(Compiler *c, int id) {
   if (!nm) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (sp_streq(nm, "catch")) return recv < 0 && !program_defines(c, "catch");
+  /* (on a class, an eval form's block that defines no method is spliced
+     where the call stands, desugar_class_eval_value, and a `break` there
+     leaves the `then` with its value as it leaves the call: 2. One that
+     defines methods is a reopening, which a class_eval keeps the form of) */
+  if (is_eval_exec_family(nm) && recv >= 0 && infer_type(c, recv) == TY_CLASS) {
+    int defs = nt_subtree_has_kind(nt, nt_ref(nt, nt_ref(nt, id, "block"), "body"), NK_DefNode);
+    return !defs ? 2 : is_instance_eval_family(nm);
+  }
   if (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec")) {
     if (recv < 0) return 0;
     TyKind rt = infer_type(c, recv);
@@ -17476,6 +17490,9 @@ static int once_new_call_like(NodeTable *nt, int like) {
    the block's type joins the `next` values (then_block_value_ty). A body
    with a `break` or `redo` of its own stays as it is: either would bind to
    the `then`. So does every body of a program with a `then` of its own.
+   Only where the call is on a class, whose block desugar_class_eval_value
+   splices in place of the call, is a `break` wrapped too (with or without
+   a `next`): it leaves the `then` with its value as it would leave the call.
 
    A Struct's to_h is unrolled into one store per member, the pair read off
    the block's last statement, so there the members go into a Hash first:
@@ -17485,8 +17502,9 @@ static int once_new_call_like(NodeTable *nt, int like) {
 static int desugar_once_block_next(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  if (comp_kind_first(c, NK_NextNode) < 0) return 0;
-  refuse_class_body_next(c);
+  int any_next = comp_kind_first(c, NK_NextNode) >= 0;
+  if (!any_next && comp_kind_first(c, NK_BreakNode) < 0) return 0;
+  if (any_next) refuse_class_body_next(c);
   int user_then = program_defines(c, "then");
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
@@ -17495,8 +17513,10 @@ static int desugar_once_block_next(Compiler *c) {
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     if (nt_int(nt, blk, "next_wrapped", 0)) continue;   /* fixpoint: wrap once */
     int body = nt_ref(nt, blk, "body");
-    if (body < 0 || once_block_jump(nt, body, NK_NextNode, 0) < 0) continue;
-    if (struct_to_h_with_block(c, id)) {
+    if (body < 0) continue;
+    int nx = once_block_jump(nt, body, NK_NextNode, 0) >= 0, br = once_block_jump(nt, body, NK_BreakNode, 0) >= 0;
+    if (!nx && !br) continue;
+    if (nx && struct_to_h_with_block(c, id)) {
       /* the Hash's to_h runs its block in a loop, where a `next` hands in
          the pair for that member */
       int base = nt->count;
@@ -17512,11 +17532,14 @@ static int desugar_once_block_next(Compiler *c) {
       changed = 1;
       continue;
     }
-    if (once_block_jump(nt, body, NK_BreakNode, 0) >= 0 || once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
+    if (once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
     { int bp = nt_ref(nt, blk, "parameters");
       NodeKind bpk = bp >= 0 ? nt_kind(nt, bp) : NK_BlockParametersNode;
       if (bpk != NK_BlockParametersNode) continue; }   /* _1 / it name the block they are read in */
-    if (user_then || !runs_block_once_unlooped(c, id)) continue;
+    /* (a break binds to the `then` as it does to the call only where the
+       block is spliced where the call stands: runs_block_once_unlooped's 2) */
+    int once = user_then ? 0 : runs_block_once_unlooped(c, id);
+    if (!once || (br && once != 2)) continue;
 
     int base = nt->count;
     int inner = nt_new_node(nt, "BlockNode");

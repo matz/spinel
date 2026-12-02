@@ -10383,6 +10383,12 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
    (`a.map(&4.method(:fdiv))`, or `&m` on a local holding it): the block's
    call is no site here. */
 enum { BAM_VARIADIC = -2 };
+/* A copy of a split call's receiver, with the classes the call's own receiver can be */
+static int spl_recv_clone(Compiler *c, NodeTable *nt, int recv, int as) {
+  int r = nt_clone_subtree(nt, recv);
+  if (r >= 0) cls_fact_same(c, r, as);
+  return r;
+}
 static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
                                     int sp_at, int ex, const int *range);
 /* The sites bam_call_argc counts, resolved once per desugar_builtin_method_obj
@@ -43072,10 +43078,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      key calls, and a nil one leaves the default or the KeyError, where the
      kept splat call handed the whole Array over as the default. A name a
      block changes (`index { }`) keeps its splat. A reader that takes none
-     (`size`, `keys`) ignores a block, so its one arm takes it too. */
+     (`size`, `keys`) ignores a block, so its one arm takes it too, and so
+     does each reader that leaves a block unused at every count
+     (builtin_read_ignores_block: `first(*args, &block)` in a delegator's
+     method_missing). */
   int none = !odyn && !spec && ctor < 0 && hi == 0;
   if (blk >= 0 && !subst && nt_kind(nt, blk) == NK_BlockArgumentNode &&
-      (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || (sp_streq(cnm, "fetch") && sp_at == 1) || none)) {
+      (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || (sp_streq(cnm, "fetch") && sp_at == 1) || none ||
+       builtin_read_ignores_block(cnm))) {
     int bx = nt_ref(nt, blk, "expression");
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) fwd_blk = 1;
   }
@@ -43231,6 +43241,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   if (bxk == NK_LocalVariableReadNode || bxk == NK_NilNode || bxk == NK_SymbolNode) bxh = -1;
   if (bxh >= 0) last_run = argc;
   NodeKind rk = nt_kind(nt, recv);
+  /* (each arm's receiver holds what the call's did: the classes it can be, cls_fact_same) */
+  int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
   if (!splat_leaf_node(nt, recv) ||
       (last_run >= 0 && (nt_is_lvar_or_ivar_read_kind(rk)))) {
     recv = sd_hold(c, nt, comp_scope_of(c, id), id, "splr", -1, recv, pre, &npre);
@@ -43414,7 +43426,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, arm, "send_blind", "1");
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, arm, "vis_enforce", "1");
     nt_node_set_int(nt, arm, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
-    nt_node_set_ref(nt, arm, "receiver", nt_clone_subtree(nt, recv));
+    nt_node_set_ref(nt, arm, "receiver", spl_recv_clone(c, nt, recv, frecv));
     nt_node_set_ref(nt, arm, "arguments", an);
     nt_node_set_ref(nt, arm, "block", odyn ? (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
   }
@@ -43444,7 +43456,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, cl, "send_blind", "1");
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
     nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
-    nt_node_set_ref(nt, cl, "receiver", nt_clone_subtree(nt, recv));
+    nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
     nt_node_set_ref(nt, cl, "block", fwd_blk ? nt_clone_subtree(nt, blk) :
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
                                      blk >= 0 && (m == 1 || odyn || ctor >= 0) ?
@@ -43476,7 +43488,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       nt_node_set_str(nt, bare, "name", cnm);
       if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, bare, "send_blind", "1");
       if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, bare, "vis_enforce", "1");
-      nt_node_set_ref(nt, bare, "receiver", nt_clone_subtree(nt, recv));
+      nt_node_set_ref(nt, bare, "receiver", spl_recv_clone(c, nt, recv, frecv));
       nt_node_set_ref(nt, bare, "arguments", -1);
       nt_node_set_ref(nt, bare, "block", -1);
       /* a falsy `&b` is nil or false, and false raises TypeError */

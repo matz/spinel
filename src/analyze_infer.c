@@ -343,6 +343,28 @@ static int an_block_unused_by_builtin(Compiler *c, int id) {
                       sp_streq(nm, "line") || sp_streq(nm, "column") ||
                       (an_exc_um_reentry(id) && exc_gated_acc_fn(nm)));
 }
+/* `x.first(&b)` on a boxed receiver where no class of the program answers the name, nor takes it in a
+   method_missing: every receiver that answers is a builtin, and the readers builtin_read_ignores_block names
+   leave the block unused, so the call is the blockless one. The caller has the receiver boxed. A `&b` of
+   anything but a local or nil runs code, and keeps the call as it is. */
+int call_ignored_block_drops(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !builtin_read_ignores_block(name)) return 0;
+  int bx = nt_ref(nt, blk, "expression");
+  if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
+  if (comp_name_answered(c, name, 0)) return 0;
+  /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
+     the receiver's classes are not known, any class's) */
+  const ClsSet *set = cls_fact_node(c, nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (set && !set->all && !cls_set_has(set, k) && c->classes[k].core_slot < 0) continue;
+    if (cplan_has_method_missing(c, id, k, 0)) return 0;
+  }
+  return 1;
+}
 TyKind an_builtin_answer(Compiler *c, int id) {
   int was = an_builtin_only, was_recv = an_bo_recv;
   if (!was) bomemo_new_gen();
@@ -3282,6 +3304,16 @@ static int poly_cls_value_answers(Compiler *c, int id) {
 TyKind infer_call(Compiler *c, int id) {
   int n; comp_autoloads(c, id, &n);
   if (n) return TY_NIL;
+  /* (a boxed receiver's reader that leaves its `&b` unused answers the blockless call, as it is emitted) */
+  { int r = nt_ref(c->nt, id, "receiver");
+    if (r >= 0 && nt_ref(c->nt, id, "block") >= 0 && comp_ntype(c, r) == TY_POLY && call_ignored_block_drops(c, id)) {
+      NodeTable *wnt = (NodeTable *)c->nt;
+      int blk = nt_ref(wnt, id, "block");
+      nt_node_set_ref(wnt, id, "block", -1);
+      TyKind t = infer_call(c, id);
+      nt_node_set_ref(wnt, id, "block", blk);
+      return t;
+    } }
   /* a receiver that folded to a constant after the early rewrite of a
      singleton alias of a builtin's class method (`k = Integer; k.root(25)`) */
   if (c->has_cm_builtin_alias && !an_pure_reads && nt_ref(c->nt, id, "receiver") >= 0) rewrite_builtin_cm_alias_call(c, id);

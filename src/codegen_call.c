@@ -9304,7 +9304,10 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 sp_streq(name, "line") || sp_streq(name, "column") ||
                 (exc_um_reentered(id) && exc_gated_acc_fn(name)) ||
                 (nt_kind(nt, fb0) == NK_BlockArgumentNode &&
-                 resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1))); }
+                 resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1)) ||
+                /* (a reader that leaves any `&b` unused, `x.first(&b)` with a block given: its arm is the
+                   blockless call, as bi_default_probe emits it) */
+                (nt_kind(nt, fb0) == NK_BlockArgumentNode && builtin_read_ignores_block(name))); }
   /* a block call without arguments takes the builtin's arm only for the
      in-place mutators, which answer the receiver (or nil), into a call
      answering a box, or run for its effect alone (a statement's, whose
@@ -36512,6 +36515,17 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
   emit_trace_node(c, id, 'c');
 #endif
   if (emit_cext_call(c, id, b) || emit_missing_call(c, id, b)) return;
+  /* (a boxed receiver's reader that leaves its `&b` unused is the blockless call, as the analysis types it:
+     the emitters of a boxed receiver's builtins take no block, and the call fell through to a Hash's face) */
+  { int r = nt_ref(c->nt, id, "receiver");
+    if (r >= 0 && repr_of(c, r).as_ty == TY_POLY && call_ignored_block_drops(c, id)) {
+      NodeTable *wnt = (NodeTable *)c->nt;
+      int blk = nt_ref(wnt, id, "block");
+      nt_node_set_ref(wnt, id, "block", -1);
+      if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
+      nt_node_set_ref(wnt, id, "block", blk);
+      return;
+    } }
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
 }
 

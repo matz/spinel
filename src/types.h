@@ -408,6 +408,7 @@ static inline TyKind ty_poly_handle_face_args(const char *nm, int argc) {
     { "offset", TY_MATCHDATA, 1, 1 }, { "byteoffset", TY_MATCHDATA, 1, 1 },
     { "match_length", TY_MATCHDATA, 1, 1 },
     { "with_index", TY_ENUMERATOR, 1, 1 },
+    { "feed", TY_ENUMERATOR, 1, 1 },
     { 0, TY_UNKNOWN, 0, 0 } };
   for (int i = 0; ARGS[i].nm; i++)
     if (sp_streq(nm, ARGS[i].nm) && argc >= ARGS[i].lo && argc <= ARGS[i].hi) return ARGS[i].k;

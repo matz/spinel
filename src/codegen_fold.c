@@ -5542,6 +5542,10 @@ else {
   emit_indent(g_pre, g_indent + 3); buf_puts(g_pre, "}\n");
   if (slv0) lv_set_storage_type(slv0, spt0);
   if (slv1) lv_set_storage_type(slv1, spt1);
+  /* (and the body's types back under them: a block the program also hands
+     to another iteration -- a `__send__(m, &b)` forwarding it to each arm --
+     read its parameter as the element there, #12853) */
+  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
   emit_indent(g_pre, g_indent + 2); buf_puts(g_pre, "}\n");   /* while merge */
   emit_indent(g_pre, g_indent + 2);
   { char rd[96];
@@ -5730,6 +5734,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (lv_p0) lv_set_storage_type(lv_p0, saved_p0);
   if (lv_p1) lv_set_storage_type(lv_p1, saved_p1);
+  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* (as sort's, above) */
   g_indent = save;
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   free(ect.p);

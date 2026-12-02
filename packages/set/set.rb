@@ -589,12 +589,18 @@ class Set
   def classify
     return enum_for(:classify) unless block_given?
     # The nil pre-write pins k to a boxed (poly) key; see divide.
+    # A while loop, as map! and select! walk @data: in a program where @data
+    # is boxed, `@data.each do ... yield ... end` made its block a Proc, and
+    # spliced into __to_enum_classify (enum_for above) the yield was refused.
     h = {}
-    @data.each do |x|
+    _i = 0
+    while _i < @data.size
+      x = @data[_i]
       k = nil
       k = yield(x)
       h[k] = self.class.new unless h.key?(k)
       h[k].add(x)
+      _i += 1
     end
     h
   end

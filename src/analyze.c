@@ -2932,7 +2932,9 @@ int an_program_makes_collector_enum(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static int memo_n = -1, memo = 0;
   static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
-                                       "sort_by", "index", "find_index", NULL };
+                                       "sort_by", "index", "find_index", "rindex", "find", "detect",
+                                       "min_by", "max_by", "minmax_by", "flat_map", "collect_concat",
+                                       "filter_map", "group_by", "partition", NULL };
   const NodeTable *nt = c->nt;
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;
@@ -2943,6 +2945,18 @@ int an_program_makes_collector_enum(Compiler *c) {
     int argc = 0; call_args(nt, id, &argc);
     /* (gsub and gsub! take their pattern) */
     if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!"))) { memo = 1; break; }
+    /* (a call of an Enumerable method builtins/ defines is renamed to its
+       copy, `__enum_flat_map__0(recv)`, which takes the receiver first) */
+    char base[64];
+    if (nm && strncmp(nm, "__enum_", 7) == 0 && nt_ref(nt, id, "receiver") < 0) {
+      const char *sfx = strstr(nm + 7, "__");
+      size_t n = sfx ? (size_t)(sfx - (nm + 7)) : 0;
+      if (!n || n >= sizeof base || argc < 1) continue;
+      memcpy(base, nm + 7, n); base[n] = 0;
+      nm = base; argc--;
+    }
+    /* (each_with_object takes its memo) */
+    if (nm && argc == 1 && sp_streq(nm, "each_with_object")) { memo = 1; break; }
     if (argc) continue;
     for (int i = 0; nm && names[i]; i++)
       if (sp_streq(nm, names[i])) { memo = 1; break; }

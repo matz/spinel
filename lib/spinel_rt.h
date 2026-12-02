@@ -17892,7 +17892,13 @@ enum {
   SP_PENUM_FILTER_BANG,  /* select! by its other name, for the error */
   /* min/max with a comparing block (two elements in), min_by/max_by with a
      key block: the first winner is kept, as CRuby keeps it */
-  SP_PENUM_MIN, SP_PENUM_MAX, SP_PENUM_MIN_BY, SP_PENUM_MAX_BY
+  SP_PENUM_MIN, SP_PENUM_MAX, SP_PENUM_MIN_BY, SP_PENUM_MAX_BY,
+  /* the collectors a blockless call's Enumerator runs with the block its
+     each is given (sp_enum_collector_op): rindex walks from the last
+     element; flat_map, filter_map, group_by, partition and minmax_by answer
+     as their block forms do */
+  SP_PENUM_RINDEX, SP_PENUM_FLAT_MAP, SP_PENUM_FILTER_MAP, SP_PENUM_GROUP_BY,
+  SP_PENUM_PARTITION, SP_PENUM_MINMAX_BY
 };
 /* Call `blk` with one element. Both channels are filled, as every other
    proc-driving site does: a poly parameter reads the boxed side-channel, a
@@ -17962,6 +17968,8 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
    Enumerator's source (SP_ENUM_GSUB_OP for gsub's and gsub!'s), or -1
    for any other value. */
 #define SP_ENUM_GSUB_OP (-2)   /* a gsub or gsub! Enumerator: sp_enum_gsub_each */
+#define SP_ENUM_EWO_OP (-3)    /* an each_with_object Enumerator: the block takes each
+                                  item and the memo, and each answers the memo */
 static SP_UNUSED int sp_enum_collector_op(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)) return -1;
   const sp_Enumerator *e = (const sp_Enumerator *)v.v.p;
@@ -17974,7 +17982,12 @@ static SP_UNUSED int sp_enum_collector_op(sp_RbVal v) {
     { "map", SP_PENUM_MAP }, { "collect", SP_PENUM_MAP },
     { "select", SP_PENUM_SELECT }, { "filter", SP_PENUM_SELECT }, { "find_all", SP_PENUM_SELECT },
     { "reject", SP_PENUM_REJECT }, { "sort_by", SP_PENUM_SORT_BY },
-    { "index", SP_PENUM_FIND_INDEX }, { "find_index", SP_PENUM_FIND_INDEX } };
+    { "index", SP_PENUM_FIND_INDEX }, { "find_index", SP_PENUM_FIND_INDEX },
+    { "rindex", SP_PENUM_RINDEX }, { "find", SP_PENUM_FIND }, { "detect", SP_PENUM_FIND },
+    { "min_by", SP_PENUM_MIN_BY }, { "max_by", SP_PENUM_MAX_BY }, { "minmax_by", SP_PENUM_MINMAX_BY },
+    { "flat_map", SP_PENUM_FLAT_MAP }, { "collect_concat", SP_PENUM_FLAT_MAP },
+    { "filter_map", SP_PENUM_FILTER_MAP }, { "group_by", SP_PENUM_GROUP_BY },
+    { "partition", SP_PENUM_PARTITION }, { "each_with_object", SP_ENUM_EWO_OP } };
   for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++)
     if (strcmp(m, ops[i].name) == 0) return ops[i].op;
   return -1;
@@ -17987,6 +18000,15 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk);
 static SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
   if (op == SP_ENUM_GSUB_OP) return sp_enum_gsub_each((sp_Enumerator *)v.v.p, blk);
+  if (op == SP_ENUM_EWO_OP) {
+    /* the memo is the value the walk answers (sp_enum_pairs_ewo); each
+       item is the [element, memo] pair a step yields */
+    sp_Enumerator *e = (sp_Enumerator *)v.v.p;
+    sp_RbVal memo = e->gen_result; SP_GC_ROOT_RBVAL(memo);
+    sp_PolyArray *items = sp_Enumerator_to_a(e); SP_GC_ROOT(items);
+    for (sp_int i = 0; i < items->len; i++) sp_penum_call2(blk, sp_poly_arr_get(items->data[i], 0), memo);
+    return memo;
+  }
   return sp_poly_enum_proc(((sp_Enumerator *)v.v.p)->source, op, blk);
 }
 /* sum(init) { } on a boxed Array, Hash or Range: init plus each answer.
@@ -18389,6 +18411,73 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
         if (op == SP_PENUM_MAX ? c.v > 0 : c.v < 0) best = e;
       }
       return best;
+    }
+    case SP_PENUM_RINDEX:
+      /* from the last element down; a block that shortens the receiver
+         moves the walk to its new end, as Array#rindex does */
+      for (sp_int i = SP_PENUM_LEN - 1; i >= 0; i--) {
+        if (sp_poly_truthy(sp_penum_call1(blk, SP_PENUM_AT(i)))) return sp_box_int(i);
+        if (live && sp_poly_arr_len(walk) < i) i = sp_poly_arr_len(walk);
+      }
+      return sp_box_nil();
+    case SP_PENUM_FLAT_MAP: case SP_PENUM_FILTER_MAP: {
+      /* flat_map splices an Array answer and keeps any other as one
+         element; filter_map keeps the truthy answers */
+      sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+      for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
+        sp_RbVal r = sp_penum_call1(blk, SP_PENUM_AT(i)); SP_GC_ROOT_RBVAL(r);
+        if (op == SP_PENUM_FILTER_MAP) { if (sp_poly_truthy(r)) sp_PolyArray_push(out, r); }
+        else if (r.tag == SP_TAG_OBJ && sp_poly_is_array_kind(r.cls_id)) sp_PolyArray_concat_into(out, r);
+        else sp_PolyArray_push(out, r);
+      }
+      return sp_box_poly_array(out);
+    }
+    case SP_PENUM_GROUP_BY: {
+      /* the elements under the key the block answers, keys in the order
+         they first came */
+      sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
+      for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
+        sp_RbVal e = SP_PENUM_AT(i); SP_GC_ROOT_RBVAL(e);
+        sp_RbVal k = sp_penum_call1(blk, e); SP_GC_ROOT_RBVAL(k);
+        sp_PolyArray *g;
+        if (sp_PolyPolyHash_has_key(h, k)) g = (sp_PolyArray *)sp_PolyPolyHash_get(h, k).v.p;
+        else { g = sp_PolyArray_new(); sp_PolyPolyHash_set(h, k, sp_box_poly_array(g)); }
+        sp_PolyArray_push(g, e);
+      }
+      return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+    }
+    case SP_PENUM_PARTITION: {
+      sp_PolyArray *yes = sp_PolyArray_new(); SP_GC_ROOT(yes);
+      sp_PolyArray *no = sp_PolyArray_new(); SP_GC_ROOT(no);
+      for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
+        sp_RbVal e = SP_PENUM_AT(i); SP_GC_ROOT_RBVAL(e);
+        sp_PolyArray_push(sp_poly_truthy(sp_penum_call1(blk, e)) ? yes : no, e);
+      }
+      sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+      sp_PolyArray_push(r, sp_box_poly_array(yes));
+      sp_PolyArray_push(r, sp_box_poly_array(no));
+      return sp_box_poly_array(r);
+    }
+    case SP_PENUM_MINMAX_BY: {
+      /* the first element of the least key and the first of the greatest,
+         [nil, nil] for none */
+      sp_RbVal mn = sp_box_nil(), mx = sp_box_nil(); SP_GC_ROOT_RBVAL(mn); SP_GC_ROOT_RBVAL(mx);
+      sp_RbVal mnk = sp_box_nil(), mxk = sp_box_nil(); SP_GC_ROOT_RBVAL(mnk); SP_GC_ROOT_RBVAL(mxk);
+      for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
+        sp_RbVal e = SP_PENUM_AT(i); SP_GC_ROOT_RBVAL(e);
+        sp_RbVal k = sp_penum_call1(blk, e); SP_GC_ROOT_RBVAL(k);
+        if (i == 0) { mn = mx = e; mnk = mxk = k; continue; }
+        sp_oint c = sp_sort_key_cmp(k, mnk);
+        if (c.nil) sp_poly_cmp_fail(k, mnk);
+        if (c.v < 0) { mn = e; mnk = k; }
+        c = sp_sort_key_cmp(k, mxk);
+        if (c.nil) sp_poly_cmp_fail(k, mxk);
+        if (c.v > 0) { mx = e; mxk = k; }
+      }
+      sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+      sp_PolyArray_push(r, mn);
+      sp_PolyArray_push(r, mx);
+      return sp_box_poly_array(r);
     }
     case SP_PENUM_MIN_BY: case SP_PENUM_MAX_BY: {
       sp_RbVal best = sp_box_nil(); SP_GC_ROOT_RBVAL(best);

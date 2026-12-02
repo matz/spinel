@@ -10055,6 +10055,47 @@ sp_StrArray *sp_dir_glob_multi_dot(sp_RbVal pats) {
   return out;
 }
 
+sp_StrArray *sp_dir_glob_multi_flags(sp_RbVal pats, const char *base, sp_int flags, sp_RbVal sort) {
+  SP_GC_ROOT_RBVAL(pats);
+  SP_GC_ROOT_STR(base);
+  SP_GC_ROOT_RBVAL(sort);
+  sp_PolyArray *ps = sp_enum_items_from(pats);
+  SP_GC_ROOT(ps);
+  sp_StrArray *out = sp_StrArray_new();
+  SP_GC_ROOT(out);
+  for (sp_int i = 0; ps && i < ps->len; i++) {
+    const char *pat = sp_poly_arg_path(ps->data[i]);
+    SP_GC_ROOT_STR(pat);
+    sp_StrArray *one = sp_dir_glob_flags(pat, base, flags, sort);
+    SP_GC_ROOT(one);
+    for (sp_int j = 0; one && j < one->len; j++)
+      sp_StrArray_push_e(out, sp_StrArray_get_e(one, j));
+  }
+  return out;
+}
+
+sp_StrArray *sp_dir_glob_keywords_multi(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
+                                        int flags_given, sp_RbVal sort, int sort_given) {
+  SP_GC_ROOT_RBVAL(pattern);
+  SP_GC_ROOT_RBVAL(base);
+  SP_GC_ROOT_RBVAL(flags);
+  SP_GC_ROOT_RBVAL(sort);
+  sp_RbVal sv = sort_given ? sort : sp_box_bool(TRUE);
+  SP_GC_ROOT_RBVAL(sv);
+  if (pattern.tag == SP_TAG_OBJ && sp_poly_is_array_kind(pattern.cls_id)) {
+    const char *bp = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base);
+    SP_GC_ROOT_STR(bp);
+    sp_int f = flags_given ? sp_poly_arg_int_chk(flags) : 0;
+    return sp_dir_glob_multi_flags(pattern, bp, f, sv);
+  }
+  const char *p = sp_poly_arg_path(pattern);
+  SP_GC_ROOT_STR(p);
+  const char *bp = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base);
+  SP_GC_ROOT_STR(bp);
+  sp_int f = flags_given ? sp_poly_arg_int_chk(flags) : 0;
+  return sp_dir_glob_flags(p, bp, f, sv);
+}
+
 sp_PolyArray *sp_orange_walk_n(const sp_ObjRange *r, sp_int n, int one_more) {
   SP_GC_ROOT(r);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);

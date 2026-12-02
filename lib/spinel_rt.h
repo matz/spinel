@@ -15082,6 +15082,9 @@ sp_StrArray *sp_dir_glob(const char *pattern);
 sp_StrArray *sp_dir_glob_base(const char *pattern, const char *base);
 sp_StrArray *sp_dir_glob_options(const char *pattern, const char *base, sp_bool dotmatch, sp_RbVal sort);
 sp_StrArray *sp_dir_glob_flags(const char *pattern, const char *base, sp_int flags, sp_RbVal sort);
+sp_StrArray *sp_dir_glob_multi_flags(sp_RbVal pats, const char *base, sp_int flags, sp_RbVal sort);
+sp_StrArray *sp_dir_glob_keywords_multi(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
+                                        int flags_given, sp_RbVal sort, int sort_given);
 /* Dir.glob(pattern, base:, flags:, sort:): the values come boxed, in source
    order; a keyword not given is nil with its `given` flag 0. A nil base: is
    no base, flags: converts as an Integer argument (a Float truncates, a

@@ -17270,6 +17270,38 @@ int an_subtree_has_ivar(const NodeTable *nt, int node, int depth) {
   return 0;
 }
 
+/* Does the subtree contain an explicit `self.m` / `self&.m` call to a Kernel
+   function or conversion that builtin class `rcls` does not own? Splicing
+   retargets `self` to a local temp (`__ie_N`), turning `self&.format` or
+   `self&.Integer` into an external call that raises private-method
+   NoMethodError; declining keeps `self` on the non-object instance_eval path. */
+static int ie_subtree_has_self_kernel_call(Compiler *c, int node, const char *rcls, int depth) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= nt->count || depth > 200) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  int skip = -1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int recv = nt_ref(nt, node, "receiver");
+    if (nm && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode &&
+        (ie_kernel_global(nm) || is_kernel_conversion_name(nm)) &&
+        !(rcls && (builtin_method_known(rcls, nm) || cplan_builtin_reopen_def(c, node, rcls, nm, NULL) >= 0)))
+      return 1;
+    if (nm && is_instance_eval_family(nm)) skip = nt_ref(nt, node, "block");
+  }
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
+    int ch = nt_ref_at(nt, node, i);
+    if (ch != skip && ie_subtree_has_self_kernel_call(c, ch, rcls, depth + 1)) return 1;
+  }
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
+    for (int j = 0; j < n; j++)
+      if (ie_subtree_has_self_kernel_call(c, ids[j], rcls, depth + 1)) return 1;
+  }
+  return 0;
+}
+
 /* instance_eval / instance_exec with a block on a BUILTIN receiver: splice the
    body inline with self bound to a temp (#2634). User-object receivers keep
    the dedicated codegen path (ie_direct), which handles their ivars/methods.
@@ -17325,6 +17357,9 @@ int desugar_instance_eval_builtin(Compiler *c) {
                        : rt == TY_REGEX ? "Regexp" : rt == TY_COMPLEX ? "Complex"
                        : rt == TY_RATIONAL ? "Rational" : builtin_class_of_type(rt);
       changed |= ie_subtree_self_calls(c, body, rcls, 0);
+      if (ie_subtree_has_self_kernel_call(c, nt_ref(nt, blk, "parameters"), rcls, 0) ||
+          ie_subtree_has_self_kernel_call(c, body, rcls, 0))
+        continue;
     }
 
     int is_exec = sp_streq(nm, "instance_exec");

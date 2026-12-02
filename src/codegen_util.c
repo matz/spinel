@@ -7888,10 +7888,8 @@ static int tmc_includes(const Compiler *c, int k, int mod, int depth) {
    by way of a program reopening of it or of a builtin ancestor (`class Hash;
    include DeepMergeable; end`, `class Numeric; include M; end`, `module
    Enumerable; include M; end`)? */
-static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, const char *cn) {
-  if (!cn) return 0;
-  int mod = comp_class_index(c, cn);
-  if (mod < 0 || !comp_class_is_module(c, &c->classes[mod])) return 0;
+static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod) {
+  if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
   const char *chain[8]; int n = 0;
   chain[n++] = self_cls;
   if (sp_streq(self_cls, "Integer") || sp_streq(self_cls, "Float") ||
@@ -7946,7 +7944,7 @@ int class_is_builtin_class_reopen(Compiler *c, int cid) {
   const char *qn = class_ruby_name(c, cid);
   return qn && is_builtin_class_name(qn);
 }
-int ty_matches_class(Compiler *c, TyKind t, const char *cn, int exact) {
+int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) {
   const char *self_cls = NULL;
   switch (t) {
   case TY_STRING: case TY_STRBUF: self_cls = "String"; break;
@@ -7989,7 +7987,7 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int exact) {
                                      t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
                                      t == TY_ENUMERATOR)) return 1;
   /* a program module the program mixed into this builtin by reopening it */
-  if (tmc_prog_module_in_builtin(c, self_cls, cn)) return 1;
+  if (tmc_prog_module_in_builtin(c, self_cls, mod)) return 1;
   return 0;
 }
 

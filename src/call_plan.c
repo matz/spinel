@@ -12420,7 +12420,7 @@ static int ver_list_held(Compiler *c, int id) {
     int k = cplan_const_recv_class(c, id, r, NULL);
     /* a read a pass rewrote from a local has no place in the record: its
        name, as the list builtin resolves it */
-    if (k < -1 && rk == NK_ConstantReadNode) k = comp_class_index(c, nt_str(nt, r, "name"));
+    if (k < -1 && rk == NK_ConstantReadNode) k = const_node_class_index(c, r);
     return k < 0 || ver_list_chain(c, k, sg);
   }
   /* self in a class or module body is that class, as a constant naming

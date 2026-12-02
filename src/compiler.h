@@ -2651,7 +2651,6 @@ void       comp_class_nested(Compiler *c, int k, int encl);   /* class k lies in
 int        comp_class_in_namespace(const Compiler *c, int k);   /* does class k lie inside a class or module other than Object, whose body is the top level's? */
 int comp_toplevel_class_make(Compiler *c);
 int comp_main_extend_defines(Compiler *c, int call_id, const char *name);
-int        comp_class_index(Compiler *c, const char *name);   /* -1 if none */
 int        comp_class_c_name_exists(Compiler *c, const char *name); /* 1 if any class uses C name `name` */
 /* The first-created class for a CORE_* slot, -1 if no class has been made
    or the slot is negative. */
@@ -2669,6 +2668,7 @@ int        const_name_resolves_top_level(Compiler *c, const char *cn);
 /* Does constant segment node seg (a ConstantReadNode or a path's segment)
    resolve: by its name, as a builtin, or as a program class the path names? */
 int        const_seg_resolves(Compiler *c, int seg);
+void       const_path_written(const NodeTable *nt, int id, char *out, size_t cap);
 /* The class Ruby sees for `ci`: a synthesized singleton subclass reports its
    parent (CRuby hides the singleton class), every other class reports itself. */
 static inline int singleton_visible_ci(Compiler *c, int ci) {

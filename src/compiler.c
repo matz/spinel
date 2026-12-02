@@ -1552,21 +1552,6 @@ int comp_any_computed_ivar_set(Compiler *c) {
   return 0;
 }
 
-/* The class named `name`, its lowest index (the first definition) when
-   two have it; -1 for none. SPINEL_ELAB_CHECK=1 also scans the classes
-   and reports where the hash answers otherwise. */
-int comp_class_index(Compiler *c, const char *name) {
-  if (!name) return -1;
-  int i = class_hash_find(c, name);
-  if (c->class_hash_check) {
-    int k = 0;
-    while (k < c->nclasses && !(c->classes[k].name && sp_streq(c->classes[k].name, name))) k++;
-    if (k == c->nclasses) k = -1;
-    if (k != i) fprintf(stderr, "spinel: class index check: %s is class %d, the scan finds %d\n", name, i, k);
-  }
-  return i;
-}
-
 int comp_class_c_name_exists(Compiler *c, const char *name) {
   return c && name && class_hash_find(c, name) >= 0;
 }
@@ -3506,17 +3491,13 @@ int const_name_resolves_top_level(Compiler *c, const char *cn) {
   if (comp_is_wellknown_const(cn)) return 1;
   return anh_has(const_top_level_names(c->nt), cn);
 }
-static int const_name_resolves(Compiler *c, const char *cn) {
-  if (!cn) return 0;
-  if (comp_const(c, cn) || comp_class_index(c, cn) >= 0) return 1;
-  if (comp_is_wellknown_const(cn)) return 1;
-  return 0;
-}
-/* A constant (path) segment that resolves: by its name, as a builtin
-   class, module or builtin class's constant (Encoding::UTF_8), or as a
-   program class the path names (A::B, renamed apart from an X::B) */
+/* A constant (path) segment that resolves: by its constant slot or well-known
+   name, as a class node, as a builtin class/module/constant (Encoding::UTF_8),
+   or as a program class the path names (A::B, renamed apart from an X::B) */
 int const_seg_resolves(Compiler *c, int seg) {
-  return const_name_resolves(c, const_key_at(c, seg)) || const_seg_builtin(c, seg) ||
+  const char *cn = const_key_at(c, seg);
+  if (cn && (comp_const(c, cn) || comp_is_wellknown_const(cn))) return 1;
+  return const_node_class_index(c, seg) >= 0 || const_seg_builtin(c, seg) ||
          const_path_class(c, seg) >= 0;
 }
 

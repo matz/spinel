@@ -293,7 +293,7 @@ static int class_may_have_const_from(Compiler *c, int k, const char *nm, int *su
   const char *kl = class_leaf_name(ki->name);
   if (program_writes_const_in(c, ki->name, nm) || (kl != ki->name && program_writes_const_in(c, kl, nm)) ||
       program_writes_const_through(c, k, nm)) {
-    *sub = comp_class_index(c, nm);
+    *sub = comp_class_at_ruby_path(c, nm);
     return 1;
   }
   if (class_may_have_const_from(c, ki->parent, nm, sub, depth + 1, seen)) return 1;
@@ -407,8 +407,18 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
     /* a builtin scope holds only its own members (String::Foo, with Foo
        defined at the top level, names nothing) */
     if (!*missing && builtin_scope_lacks_member(c, seg)) { *missing = 1; return -1; }
-    /* a builtin, the top level, a value: the leaf decides, by its name */
-    int k = comp_class_index(c, nm);
+    /* a builtin, the top level, a value: ask the record or the written path */
+    int k = elab_class_ref_at(c, seg, NULL);
+    if (k < 0) {
+      long long qcls = nt_int(nt, seg, "qc_cls", 0);
+      if (qcls > 0 && qcls <= c->nclasses) k = (int)qcls - 1;
+    }
+    if (k < 0) {
+      char path[512] = "";
+      const_path_written(nt, seg, path, sizeof path);
+      if (path[0]) k = comp_class_at_ruby_path(c, path);
+    }
+    if (k < 0) k = comp_class_at_ruby_path(c, nm);
     return !*missing && k >= 0 && !c->classes[k].is_builtin_const && !comp_const(c, nm) ? k : -1;
   }
   int sub = -1;
@@ -724,19 +734,46 @@ int const_node_match_class_or_named(Compiler *c, int node) {
   int k = const_node_match_class(c, node);
   if (k >= 0) return k;
   const char *n = const_node_match_class_name(c, node);
-  if (!n) n = nt_str(c->nt, node, "name");
-  k = n ? comp_class_index(c, n) : -1;
+  if (n) {
+    k = comp_builtin_class_named(c, n);
+    return const_path_builtin_other(c, node, k) ? -1 : k;
+  }
+  char path[512] = "";
+  if (nt_kind(c->nt, node) == NK_ConstantPathNode) const_path_written(c->nt, node, path, sizeof path);
+  k = path[0] ? comp_class_at_ruby_path(c, path) : -1;
+  if (k < 0) {
+    const char *lf = nt_str(c->nt, node, "name");
+    k = lf ? comp_class_at_ruby_path(c, lf) : -1;
+  }
   return const_path_builtin_other(c, node, k) ? -1 : k;
 }
 static int const_node_class_index_tree(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int k = comp_class_index(c, const_key_at(c, id));
+  const char *key = const_key_at(c, id);
+  int k = -1;
+  if (id >= 0 && id < nt->count) {
+    long long qcls = nt_int(nt, id, "qc_cls", 0);
+    if (qcls > 0 && qcls <= c->nclasses) k = (int)qcls - 1;
+  }
+  if (k < 0 && nt_kind(nt, id) == NK_ConstantPathNode) {
+    int par = nt_ref(nt, id, "parent");
+    if (par >= 0 && !nt_is_const_ref_kind(nt_kind(nt, par))) {
+      if (key && comp_class_c_name_exists(c, key)) {
+        for (int j = 0; j < c->nclasses; j++)
+          if (c->classes[j].name && sp_streq(c->classes[j].name, key)) { k = j; break; }
+      }
+    } else {
+      char path[512] = "";
+      const_path_written(nt, id, path, sizeof path);
+      if (path[0]) k = comp_class_at_ruby_path(c, path);
+    }
+  }
+  if (k < 0 && key) k = comp_class_at_ruby_path(c, key);
   /* a class alias the alias table resolves (`K = k`, k holding a Class.new);
      a path's only where its scope holds the alias (a builtin's, `class
      Exception; EA = Al2; end` read as ArgumentError::EA, among them) */
   if (k < 0) {
-    const char *key = const_key_at(c, id), *real = key ? resolve_class_alias(c, key) : NULL;
-    int ak = real && !sp_streq(real, key) ? comp_class_index(c, real) : -1;
+    int ak = key ? resolve_class_alias_id(c, key) : -1;
     if (ak < 0) return k;
     if (nt_kind(nt, id) != NK_ConstantPathNode) return ak;
     return const_path_misses_member(c, id) || builtin_scope_lacks_member(c, id) ? -1 : ak;
@@ -755,7 +792,7 @@ static int const_node_class_index_tree(Compiler *c, int id) {
   int par = nt_ref(nt, id, "parent");
   NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
   const char *pn = nt_is_const_ref_kind(pk) ? const_key_at(c, par) : NULL;
-  int pk2 = pn ? comp_class_index(c, pn) : -1;
+  int pk2 = nt_is_const_ref_kind(pk) ? const_node_class_index(c, par) : -1;
   if (!pn || is_object_class_name(pn) || comp_const(c, pn)) return k;
   /* (a builtin scope the program never reopened has no class entry,
      String::Foo) */
@@ -1099,15 +1136,18 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
     int e = c->classes[j].enclosing_class;
     if (e >= 0 && held[e] && c->classes[j].name) anh_add(&g->names, class_leaf_name(c->classes[j].name));
   }
+  ANameHash held_names = { 0 };
+  for (int j = 0; j < c->nclasses; j++)
+    if (held[j] && c->classes[j].name) anh_add(&held_names, c->classes[j].name);
   for (int i = 0; i < c->nconsts; i++) {       /* a body constant is keyed OWNER__NAME */
     const char *key = c->consts[i].name, *sep = NULL, *own = key;
     for (const char *p = key; (p = strstr(p, "__")) != NULL; p += 2) { own = sep ? sep + 2 : key; sep = p; }
     if (!sep || sep == key) continue;
     char ob[256];
     snprintf(ob, sizeof ob, "%.*s", (int)(sep - own), own);
-    int o = comp_class_index(c, ob);
-    if (o >= 0 && held[o]) anh_add(&g->names, sep + 2);
+    if (anh_has(&held_names, ob)) anh_add(&g->names, sep + 2);
   }
+  anh_free(&held_names);
   const struct ConstWrites *cw = const_writes_of(c);
   for (int i = 0; i < cw->names.n; i++) {
     /* a constant written in such a body, by the name the program wrote (a
@@ -1163,7 +1203,7 @@ static int builtin_scope_lacks_member(Compiler *c, int seg) {
   nm = class_leaf_name(wn ? wn : nm);
   /* a top-level class, by the key the node reads (an alias receiver is
      renamed to its class, rewrite_builtin_alias_receivers) */
-  int k = comp_class_index(c, const_key_at(c, seg));
+  int k = comp_class_at_ruby_path(c, const_key_at(c, seg));
   if (!is_constless_builtin_name(pn)) return 0;
   /* a top-level builtin class or module (Array::String) is no member
      either, unless the program reopens it or gives it its own entry */
@@ -2978,7 +3018,11 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
     if (ov && ov->type != TY_UNKNOWN) return own;
   }
   if (!cg_flat_seen(c, rk, cgn)) return NULL;
-  *cls = comp_class_index(c, cgn);
+  *cls = comp_class_at_ruby_path(c, cgn);
+  if (*cls < 0 && rk == CG_NONE && cgn && comp_class_c_name_exists(c, cgn)) {
+    for (int j = 0; j < c->nclasses; j++)
+      if (c->classes[j].name && sp_streq(c->classes[j].name, cgn)) { *cls = j; break; }
+  }
   if (!cv || cv->type == TY_UNKNOWN) return NULL;
   return *cls < 0 ? cgn : NULL;
 }
@@ -3028,8 +3072,9 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
    class R's const_get finds under a qualified key. A named receiver the
    class table lacks still reaches that lookup. */
 int const_defined_known(Compiler *c, int rk, const char *cgn) {
-  if (comp_const(c, cgn) || comp_class_index(c, cgn) >= 0 || comp_is_wellknown_const(cgn) ||
-      is_builtin_toplevel_const(cgn))
+  if (comp_const(c, cgn) || comp_class_at_ruby_path(c, cgn) >= 0 ||
+      ((rk == CG_NONE || rk == CG_UNTABLED) && comp_class_c_name_exists(c, cgn)) ||
+      comp_is_wellknown_const(cgn) || is_builtin_toplevel_const(cgn))
     return 1;
   int cls = -1;
   if (rk != CG_NONE) const_get_resolve(c, rk, cgn, &cls);

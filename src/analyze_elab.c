@@ -8898,6 +8898,7 @@ static int lr_builtin_mixin_lacks(const char *bn, const char *name) {
 static int lr_is_unreopened_builtin_mod_ref(Compiler *c, int ref) {
   NodeKind k = ref >= 0 ? nt_kind(c->nt, ref) : NK_NilNode;
   if (!nt_is_const_ref_kind(k)) return 0;
+  if (const_node_class_index(c, ref) >= 0) return 0;
   int mod = elab_module_named(c, key_name(c, ref));
   if (const_path_builtin_other(c, ref, mod)) return 0;
   return lr_builtin_mod_id(mod);
@@ -14902,8 +14903,20 @@ int elab_class_provisional(const Compiler *c, int k) {
    one the walk gave cname under the same owner (a provisional class goes
    by its leaf, which classes of other owners share); with no owner the
    record holds, any of them. The lowest index, as comp_class_index answers */
-static int elab_prov_index(Compiler *c, const char *cname, int owner) {
-  int ci = comp_class_index(c, cname);
+static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner) {
+  int ci = -1;
+  if (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode) {
+    char path[512] = "";
+    const_path_written(c->nt, cp, path, sizeof path);
+    if (path[0]) ci = comp_class_at_ruby_path(c, path);
+  }
+  if (ci < 0) ci = comp_class_at_ruby_path(c, cname);
+  if (ci < 0 && owner >= 0 && owner < c->nclasses) {
+    for (int k = 0; k < c->nclasses; k++)
+      if (c->classes[k].enclosing_class == owner && c->classes[k].name && sp_streq(c->classes[k].name, cname)) {
+        ci = k; break;
+      }
+  }
   for (int i = anh_find(&g_prov_names, cname); i >= 0; i = g_prov_names.next[i])
     if (sp_streq(g_prov_names.key[i], cname) && (owner == LR_UNKNOWN_CLASS || g_prov_owner[i] == owner) &&
         (ci < 0 || g_prov_cls[i] < ci)) ci = g_prov_cls[i];
@@ -14979,7 +14992,11 @@ void elab_prov_apply(Compiler *c) {
     char out[600], rb[600];
     for (int salt = 0; ; salt++) {
       scope_qualified_name(c, g_prov_hdr[i], np, salt, out, sizeof out, rb, sizeof rb);
-      int o = comp_class_index(c, out);
+      int o = -1;
+      if (comp_class_c_name_exists(c, out)) {
+        for (int k = 0; k < c->nclasses; k++)
+          if (c->classes[k].name && sp_streq(c->classes[k].name, out)) { o = k; break; }
+      }
       if (salt == 0 && o >= 0 && o != ci && !elab_prov_of(o) && !anh_has(&done, out))
         elab_prov_refuse_salted(c, i, out);
       if (!((o >= 0 && o != ci) || anh_has(&done, out)) || salt > 8) break;
@@ -15052,11 +15069,11 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
      of its name, which an opening the record has no point for (a proc's
      `class Foo` under the load graph) made */
   int ci = h && h->want >= 0 && h->want < c->nclasses ? h->want
-         : h && h->want == LR_NEW && (nested_hdr || elab_prov_index(c, cname, fown) < 0) ? -1
+         : h && h->want == LR_NEW && (nested_hdr || elab_prov_index(c, cp, cname, fown) < 0) ? -1
          /* (a builtin's reopening at the top level: never a nested class
             that goes by the builtin's leaf during the walk) */
          : h && h->want == LR_BUILTIN ? comp_builtin_class_named(c, cname)
-         : elab_prov_index(c, cname, fown);
+         : elab_prov_index(c, cp, cname, fown);
   int made = ci < 0;
   if (made) {
     /* a nested class (the entity's owner, as the record holds it, is a
@@ -15528,13 +15545,21 @@ static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss
   if (o == ELAB_YES) { *cls = lr_class_of(c, d, NULL); return o; }
   if (o != ELAB_NO) return o;
   /* a builtin's, or a class made where the record does not see it */
-  int ci = comp_class_index(c, nm);
   if (is_toplevel_const_name(nm)) {
     if (scoped) return ELAB_UNKNOWN;
+    int ci = comp_builtin_class_named(c, nm);
     *cls = ci >= 0 ? ci : LR_UNKNOWN_CLASS;
     return ELAB_YES;
   }
+  int ci = comp_class_at_ruby_path(c, nm);
   const LrClass *kc = ci >= 0 ? lr_class(r, ci) : NULL;
+  if (ci < 0) {
+    for (int j = 0; j < c->nclasses; j++) {
+      if (!c->classes[j].name || !sp_streq(c->classes[j].name, nm)) continue;
+      const LrClass *jc = lr_class(r, j);
+      if (!jc || !jc->nopen) { ci = j; kc = jc; break; }
+    }
+  }
   if ((ci >= 0 && (!kc || !kc->nopen)) || lr_reopened(r, nm) || !lr_const_seen(c, nm)) return ELAB_UNKNOWN;
   *miss = nm; *owner = in;
   return ELAB_NO;
@@ -16247,12 +16272,12 @@ int elab_conditional_mixin_list(Compiler *c, const LrMixin *m) {
    which reads every constant write: a class's includes of Comparable or
    Enumerable are asked for on every ancestor walk. */
 int elab_module_named(Compiler *c, const char *nm) {
-  int id = nm ? comp_class_index(c, nm) : -1;
+  int id = nm ? comp_builtin_class_named(c, nm) : -1;
   if (id >= 0 || !nm) return id;
   if (builtin_mixin_module_id(nm)) return builtin_mixin_module_id(nm);
   const char *al = resolve_class_alias_chain(c, nm);
   if (!al) return -1;
-  id = comp_class_index(c, al);
+  id = comp_builtin_class_named(c, al);
   return id >= 0 ? id : builtin_mixin_module_id(al) ? builtin_mixin_module_id(al) : -1;
 }
 
@@ -16266,7 +16291,9 @@ int elab_defines(Compiler *c, int cls, const char *name) {
 int elab_mixin_module(Compiler *c, const LrMixin *m) {
   if (m->mod >= 0) return m->mod;
   NodeKind k = m->ref >= 0 ? nt_kind(c->nt, m->ref) : NK_NilNode;
-  int mod = nt_is_const_ref_kind(k) ? elab_module_named(c, key_name(c, m->ref)) : -1;
+  if (!nt_is_const_ref_kind(k)) return -1;
+  int mod = const_node_class_index(c, m->ref);
+  if (mod < 0) mod = elab_module_named(c, key_name(c, m->ref));
   return const_path_builtin_other(c, m->ref, mod) ? -1 : mod;
 }
 
@@ -17632,7 +17659,17 @@ void elab_const_keys(Compiler *c) {
   free(q);
   free(ent); free(skip);
   elab_names_end(&nx);
-  elab_names_end(&nx);
+  const char **qleaves = NULL; int nql = 0, cql = 0;
+  for (int i = 0; i < ne; i++) {
+    const LrHist *h = &r->hist[es[i].h];
+    if (!es[i].cls_ent && es[i].key && !sp_streq(es[i].key, h->name)) {
+      qc_const_qual_add(c, sp_xstrdup(es[i].key));
+      SP_VEC_ENSURE(qleaves, cql, nql + 1, 16);
+      qleaves[nql++] = h->name;
+    }
+  }
+  if (nql > 0) qc_value_reads(c, qleaves, nql);
+  free(qleaves);
   for (int i = 0; i < ne; i++) { free(es[i].path); free(es[i].key); }
   free(es);
 }

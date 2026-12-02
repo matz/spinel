@@ -3803,11 +3803,11 @@ static void ask_const_alias_name(Compiler *c, int node, AliasRenames *q, int any
      and a path receiver with a real class leaf already dispatches. */
   if (!nt_is_const_ref_kind(k)) return;
   const char *rn = const_key_at(c, node);
-  if (!rn || comp_class_index(c, rn) >= 0) return;  /* already a class name */
+  if (!rn || comp_class_c_name_exists(c, rn)) return;  /* already a class name */
   const char *real = resolve_class_alias(c, rn);
   /* (a builtin the program reopens, IO::Buffer in packages/io, is still
      dispatched as the builtin, by its name) */
-  if (!real || sp_streq(real, rn) || (!any_class && comp_class_index(c, real) >= 0 && !is_builtin_class_name(real))) return;
+  if (!real || sp_streq(real, rn) || (!any_class && comp_class_c_name_exists(c, real) && !is_builtin_class_name(real))) return;
   alias_rename_add(q, node, real, alias_read_held(c, node));
 }
 
@@ -6531,334 +6531,6 @@ int blkp_binds_param(Compiler *c, int create, const char *name) {
   return 0;
 }
 
-/* ---- Colliding nested-constant qualification --------------------------
- * Constants live in a flat cst_<NAME> namespace, so `RootNS::Mid::LEAF` and
- * `Lex::RootNS::Mid::LEAF` collide. When the same constant name is written
- * under 2+ distinct module paths, rename each nested write to a qualified
- * `<Mod>__..__<NAME>` and rewrite every path read to whichever qualified
- * constant it denotes (relative reads prefer the lexically enclosing module
- * chain; `::`-anchored reads resolve from the root). Collision-gated: programs
- * with unique constant names are untouched. */
-
-/* QCWrite: moved to analyze_internal.h */
-
-/* The module path segments a compact header names before its leaf --
-   `class A::B::C` gives ["A", "B"] -- into segs, outermost first: the body
-   of `class A::B::C` is lexically inside A::B::C, as with
-   `module A; module B; class C`, so these passes push A and B too. Answers
-   their count, or 0 for a plain `class C`, a `class ::C`, or a path that is
-   not all plain constant names or reaches into a builtin's namespace
-   (`class IO::Buffer`, whose runtime and package classes are registered by
-   the leaf). */
-/* The constants holding a module (`A = ::P`), with the module path each
-   stands for (tl segments, 0 when unknown), recorded by qc_resolve_headers
-   in source order. qc_hdr_alias[cp] is the entry, without a name, that
-   holds the full module path of a compact header reached through one, or
-   -1. */
-typedef struct { int depth; char scope[QC_MAXDEPTH][64]; char name[64];
-                 int tl; char target[QC_MAXDEPTH][64]; int sd; } QCAlias;
-static QCAlias *qc_aliases = NULL;
-/* a lookup scope: the body path[0..n) */
-typedef struct { char (*path)[64]; int n; } QCScope;
-static int qc_naliases = 0, qc_caliases = 0;
-static int *qc_hdr_alias = NULL;
-/* the named entries again as writes (node: the entry's index), for the
-   ancestor lookup reads use, and the program the walk is over */
-static QCWrite *qc_alias_ws = NULL;
-static int qc_nalias_ws = 0, qc_calias_ws = 0;
-static const NodeTable *qc_hdr_nt = NULL;
-static Compiler *qc_hdr_cc = NULL;
-static int qc_nhdr = 0;
-static int qc_builtin_head(char (*chain)[64], int cl, int *abs_anchor);
-static int qc_header_segs(const NodeTable *nt, int cp, char (*segs)[64]) {
-  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantPathNode) return 0;
-  const char *rev[QC_MAXDEPTH]; int ns = 0, builtin = 0;
-  for (int q = nt_ref(nt, cp, "parent"); ; ) {
-    if (q < 0 || ns >= QC_MAXDEPTH) return 0;
-    NodeKind qk = nt_kind(nt, q);
-    if (!nt_is_const_ref_kind(qk)) return 0;
-    const char *nm = nt_str(nt, q, "name");
-    if (!nm) return 0;
-    builtin |= is_builtin_class_name(nm) || is_builtin_module_name(nm);
-    rev[ns++] = nm;
-    if (qk == NK_ConstantReadNode) break;
-    q = nt_ref(nt, q, "parent");
-  }
-  /* a path through a compact header under a builtin (`module
-     Regexp::Expression` before `module Regexp::Expression::Escape`) is the
-     body that header opened ([Expression]); any other builtin segment
-     leaves the header registered by its leaf */
-  if (builtin) {
-    char bchain[QC_MAXDEPTH + 1][64];
-    for (int i = 0; i < ns; i++) snprintf(bchain[i], 64, "%s", rev[ns - 1 - i]);
-    int abs_anchor = 0, bl = qc_builtin_head(bchain, ns, &abs_anchor);
-    if (!abs_anchor || bl < 1 || bl >= QC_MAXDEPTH) return 0;
-    for (int i = 0; i < bl; i++) {
-      if (is_builtin_class_name(bchain[i]) || is_builtin_module_name(bchain[i])) return 0;
-      snprintf(segs[i], 64, "%s", bchain[i]);
-    }
-    return bl;
-  }
-  /* a head that is a constant holding a module (`M = X; class M::Foo`)
-     stands for the module's own path, X::Foo */
-  char chain[QC_MAXDEPTH * 2][64];
-  int cl = 0;
-  int a = qc_hdr_alias && cp < qc_nhdr ? qc_hdr_alias[cp] : -1;
-  if (a >= 0) for (int i = 0; i < qc_aliases[a].tl; i++) snprintf(chain[cl++], 64, "%s", qc_aliases[a].target[i]);
-  else for (int i = ns - 1; i >= 0; i--) snprintf(chain[cl++], 64, "%s", rev[i]);
-  for (int i = 0; i < cl; i++) {
-    if (is_builtin_class_name(chain[i]) || is_builtin_module_name(chain[i])) return 0;
-    snprintf(segs[i], 64, "%s", chain[i]);
-  }
-  return cl;
-}
-/* Where each compact header's path starts: qc_hdr_base[node] is the depth
-   of the enclosing path its first segment resolves under -- for
-   `module A; class A::Foo` that is 0, the top-level A, not A::A -- or -1
-   for a node that is not a compact header. Ruby looks the first segment up
-   in the lexical scopes innermost first, then at the top level, among the
-   classes and modules defined before it; qc_resolve_headers does the same
-   and the passes below read the answer. A first segment it finds no
-   definition for (`A = Module.new`, a constant set some other way) stays
-   relative to the enclosing body, the depth the passes used before this
-   lookup, rather than guessing the top level. A head that names a constant
-   holding a module (`A = ::P`) starts at the top level with that module's
-   path; see qc_note_alias. */
-static int *qc_hdr_base = NULL;
-/* A body whose compact header's path starts above the enclosing body's
-   depth: its own path buffer, since the caller's is still in use for the
-   siblings, and the lexical flags it overwrote. */
-typedef struct { char path[QC_MAXDEPTH][64]; unsigned char lex[QC_MAXDEPTH + 1]; } QCRebase;
-/* Push a class or module header onto a pass's lexical path: the compact
-   header's segments, then the leaf. Answers the new depth; *pathp moves to
-   a buffer of its own (*own, for qc_pop_header) when the header's path
-   starts above `depth`. lex[d] (when given) is set for the depths that
-   close a lexical scope -- the leaf's, and a segment's only where it is
-   one of the enclosing bodies, since `class A::B` does not see A's
-   constants. */
-static int qc_push_header(const NodeTable *nt, int node, char (**pathp)[64], int depth,
-                          unsigned char *lex, QCRebase **own) {
-  *own = NULL;
-  int cp = nt_ref(nt, node, "constant_path");
-  const char *mn = cp >= 0 ? nt_key_name(nt, cp) : NULL;
-  if (!mn) return depth;
-  char segs[QC_MAXDEPTH][64];
-  int ns = qc_header_segs(nt, cp, segs);
-  /* `class ::Foo` is Foo at the top level, wherever it is written */
-  int anchored = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0;
-  int base = anchored ? 0
-             : ns > 0 && node < qc_nhdr && qc_hdr_base[node] >= 0 && qc_hdr_base[node] < depth
-             ? qc_hdr_base[node] : depth;
-  if (base + ns + 1 > QC_MAXDEPTH) { ns = 0; base = depth; }
-  char (*old)[64] = *pathp;
-  const unsigned char *olex = lex;
-  if (base < depth) {
-    QCRebase *r = sp_xmalloc(sizeof *r);
-    for (int i = 0; i < base; i++) snprintf(r->path[i], 64, "%s", old[i]);
-    if (lex) { memcpy(r->lex, lex, sizeof r->lex); olex = r->lex; }
-    *own = r; *pathp = r->path;
-  }
-  /* Object's body is the top level's: Object holds the top-level
-     constants, so `class Object` there (or `class ::Object` anywhere)
-     opens no path of its own, and a header in its body names what it
-     names at the top level -- `class Object; class Object` is Object
-     itself, `class Object; class Foo` the top-level Foo */
-  if (base == 0 && ns == 0 && is_object_class_name(mn)) return 0;   /* (its own buffer above: the caller's path stays for the siblings) */
-  char (*path)[64] = *pathp;
-  int same = 1;   /* path[0..d) is still the enclosing path's */
-  for (int i = 0; i < ns; i++) {
-    snprintf(path[base + i], 64, "%s", segs[i]);
-    same = same && base + i < depth && sp_streq(old[base + i], segs[i]);
-    if (lex) lex[base + i + 1] = same && olex[base + i + 1];
-  }
-  snprintf(path[base + ns], 64, "%s", mn);
-  if (lex) lex[base + ns + 1] = 1;
-  return base + ns + 1;
-}
-static void qc_pop_header(QCRebase *own, unsigned char *lex) {
-  if (!own) return;
-  if (lex) memcpy(lex, own->lex, sizeof own->lex);
-  free(own);
-}
-
-/* Every class and module body with its path in the qualify passes' model
-   (the enclosing bodies' names, then its own), in source order:
-   qc_resolve_headers looks a compact header's first segment up among the
-   ones before it, and the ancestor lookup below uses them all. */
-typedef struct { int node; int depth; char path[QC_MAXDEPTH][64]; } QCDef;
-static QCDef *qc_defs = NULL;
-static int qc_ndefs = 0, qc_cdefs = 0;
-static void qc_free_defs(void) { free(qc_defs); qc_defs = NULL; qc_ndefs = qc_cdefs = 0; }
-/* the body defined so far that has the path path[0..n) + head, or -1 */
-static int qc_def_find(char (*path)[64], int n, const char *head) {
-  for (int d = 0; d < qc_ndefs; d++) {
-    if (qc_defs[d].depth != n + 1 || !sp_streq(qc_defs[d].path[n], head)) continue;
-    int ok = 1;
-    for (int i = 0; i < n && ok; i++) if (!sp_streq(qc_defs[d].path[i], path[i])) ok = 0;
-    if (ok) return d;
-  }
-  return -1;
-}
-static int qc_known_has(char (*path)[64], int n, const char *head) {
-  return qc_def_find(path, n, head) >= 0;
-}
-/* the latest alias written so far as `name` directly in the body path[0..n) */
-static int qc_alias_find(char (*path)[64], int n, const char *name) {
-  for (int a = qc_naliases - 1; a >= 0; a--) {
-    if (qc_aliases[a].depth != n) continue;
-    if (!sp_streq(qc_aliases[a].name, name)) continue;
-    int ok = 1;
-    for (int i = 0; i < n && ok; i++) if (!sp_streq(qc_aliases[a].scope[i], path[i])) ok = 0;
-    if (ok) return a;
-  }
-  return -1;
-}
-/* A head found in no lexical scope may still be a constant an ancestor
-   holds (`class Base; A = P; end; class Sub < Base; class A::Foo`): follow
-   the alias when it is the program's only write of that name and no class
-   is registered under the name, the rule this lookup had before it knew
-   scopes. */
-static int qc_alias_unique(const char *head) {
-  int found = -1;
-  for (int a = 0; a < qc_naliases; a++) {
-    if (!sp_streq(qc_aliases[a].name, head)) continue;
-    if (found >= 0) return -1;
-    found = a;
-  }
-  if (found < 0 || (qc_hdr_cc && comp_class_index(qc_hdr_cc, head) >= 0)) return -1;
-  return found;
-}
-/* The scopes a name read in the body path[0..depth) is looked up in by the
-   header passes, innermost first, the top level last. */
-static int qc_hdr_scopes(char (*path)[64], int depth, const unsigned char *lex, QCScope *out) {
-  int k = 0;
-  for (int p = depth; p >= 1; p--) if (lex[p]) { out[k].path = path; out[k++].n = p; }
-  out[k].path = path; out[k++].n = 0;
-  return k;
-}
-static int qc_ancestor_lookup(const NodeTable *nt, char (*path)[64], int n, const char *nm,
-                              QCWrite *ws, int wn, int own, int depth);
-/* The module path a constant path in[0..n) names, from the top level, for
-   a read made in the scopes sc: the head is looked up in them innermost
-   first, among the bodies and aliases defined so far, and each segment
-   that is an alias rather than a body (`B = S::M` where S has `M = X`) is
-   replaced by the path the alias stands for. Answers its length (0 when
-   the head is not found, or the path grows past QC_MAXDEPTH), and sets
-   *via when an alias was followed. A head no lexical scope has is looked
-   for in the innermost body's ancestors, then taken from the program's
-   only write of that name. */
-static int qc_holder = -1;   /* the alias of the last lookup whose head holds no module, or -1 */
-static int qc_alias_chain(const QCScope *sc, int nsc, char (*in)[64], int n,
-                            char (*out)[64], int *via) {
-  *via = 0;
-  qc_holder = -1;
-  if (n < 1) return 0;
-  int len = -1, a = -1, anc = 0;
-  for (int q = 0; q < nsc && len < 0 && a < 0; q++) {
-    /* the innermost body's ancestors come before the top level (`class
-       Sub < Base` sees Base's A) */
-    if (sc[q].n == 0 && !anc && q > 0 && sc[0].n > 0 && qc_hdr_nt) {
-      anc = 1;
-      int m = qc_ancestor_lookup(qc_hdr_nt, sc[0].path, sc[0].n, in[0], qc_alias_ws, qc_nalias_ws, 1, 0);
-      if (m >= 0) { a = qc_alias_ws[m].node; break; }
-      /* or a class or module an ancestor defines (`class Sub < Base;
-         class A::Foo` where Base has a class A) */
-      m = qc_ancestor_lookup(qc_hdr_nt, sc[0].path, sc[0].n, in[0], NULL, -1, 1, 0);
-      if (m >= 0) {
-        len = 0;
-        for (int i = 0; i < qc_defs[m].depth; i++) snprintf(out[len++], 64, "%s", qc_defs[m].path[i]);
-        *via = 1;
-        break;
-      }
-    }
-    if (qc_known_has(sc[q].path, sc[q].n, in[0])) {
-      len = 0;
-      for (int i = 0; i < sc[q].n; i++) snprintf(out[len++], 64, "%s", sc[q].path[i]);
-      snprintf(out[len++], 64, "%s", in[0]);
-    }
-    else a = qc_alias_find(sc[q].path, sc[q].n, in[0]);
-  }
-  /* then the only write of that name */
-  if (len < 0 && a < 0) a = qc_alias_unique(in[0]);
-  if (len < 0 && a < 0) return 0;
-  if (len < 0 && qc_aliases[a].tl == 0) {
-    /* a constant holding something else (`S = Struct.new`) is its own
-       namespace, where it is written */
-    len = 0;
-    for (int i = 0; i < qc_aliases[a].depth; i++) snprintf(out[len++], 64, "%s", qc_aliases[a].scope[i]);
-    snprintf(out[len++], 64, "%s", qc_aliases[a].name);
-    qc_holder = a;
-  }
-  else if (len < 0) {
-    len = 0;
-    for (int i = 0; i < qc_aliases[a].tl; i++) snprintf(out[len++], 64, "%s", qc_aliases[a].target[i]);
-    *via = 1;
-  }
-  for (int i = 1; i < n; i++) {
-    if (len >= QC_MAXDEPTH) return 0;
-    if (!qc_known_has(out, len, in[i])) {
-      int b = qc_alias_find(out, len, in[i]);
-      if (b >= 0 && qc_aliases[b].tl > 0) {
-        len = 0;
-        for (int j = 0; j < qc_aliases[b].tl; j++) snprintf(out[len++], 64, "%s", qc_aliases[b].target[j]);
-        *via = 1;
-        continue;
-      }
-    }
-    snprintf(out[len++], 64, "%s", in[i]);
-  }
-  /* a head found in a body QC_MAXDEPTH deep leaves no room for a path
-     that a QCAlias target or a header's segments can hold */
-  return len <= QC_MAXDEPTH ? len : 0;
-}
-static QCAlias *qc_alias_new(void) {
-  SP_VEC_ENSURE(qc_aliases, qc_caliases, qc_naliases + 1, 16);
-  QCAlias *al = &qc_aliases[qc_naliases++];
-  memset(al, 0, sizeof *al);
-  return al;
-}
-/* `A = ::P`, `A = P`, `A = B::C`: record the module path A stands for,
-   resolved where the write is, the way a header's head is (so `module Q;
-   module P; end; A = P` is Q::P), through an alias written before it. An
-   anchored value starts at the top level. The value's tail need not be a
-   body (`A = X::S` where S is a Struct). tl is 0 when the value's head
-   names nothing defined around the write, and a header under A then keeps
-   its written path. A value under a builtin's name is kept as written,
-   which leaves a header under it registered by its leaf as before. */
-static void qc_note_alias(const NodeTable *nt, int w, char (*path)[64], int depth, const unsigned char *lex) {
-  const char *wn = nt_str(nt, w, "name");
-  int val = nt_ref(nt, w, "value");
-  if (!wn || val < 0) return;
-  NodeKind vk = nt_kind(nt, val);
-  char vchain[QC_MAXDEPTH + 1][64];
-  int vabs = 0;
-  int vl = nt_is_const_ref_kind(vk) ? qc_read_chain(nt, val, vchain, &vabs) : 0;
-  char out[QC_MAXDEPTH + 1][64];
-  int n = 0, via;
-  if (vl >= 1 && vl <= QC_MAXDEPTH) {
-    if (is_builtin_class_name(vchain[0]) || is_builtin_module_name(vchain[0])) {
-      for (int i = 0; i < vl; i++) snprintf(out[n++], 64, "%s", vchain[i]);
-    }
-    else {
-      QCScope sc[QC_MAXDEPTH + 2];
-      int nsc = vabs ? 1 : qc_hdr_scopes(path, depth, lex, sc);
-      if (vabs) { sc[0].path = path; sc[0].n = 0; }
-      n = qc_alias_chain(sc, nsc, vchain, vl, out, &via);
-    }
-  }
-  QCAlias *al = qc_alias_new();
-  al->depth = depth;
-  snprintf(al->name, 64, "%s", wn);
-  for (int i = 0; i < depth; i++) snprintf(al->scope[i], 64, "%s", path[i]);
-  al->tl = n;
-  al->sd = class_def_is_record_call(nt, val);
-  for (int i = 0; i < n; i++) snprintf(al->target[i], 64, "%s", out[i]);
-  SP_VEC_ENSURE(qc_alias_ws, qc_calias_ws, qc_nalias_ws + 1, 16);
-  QCWrite *aw = &qc_alias_ws[qc_nalias_ws++];
-  aw->node = qc_naliases - 1; aw->depth = depth; aw->salt = 0; aw->head[0] = 0;
-  for (int i = 0; i < depth; i++) snprintf(aw->path[i], 64, "%s", path[i]);
-  snprintf(aw->name, sizeof aw->name, "%s", al->name);
-}
 /* `class Object::Foo` is `class ::Foo`: Object is the top level, so Foo is
    not defined under the body around the header. The passes and walk_scope
    read the anchored form, which they already place at the top level. */
@@ -6872,225 +6544,6 @@ static void qc_anchor_object_header(const NodeTable *nt, int cp) {
     q = par;
   }
 }
-/* The compact headers whose head is a constant holding no module (`Point =
-   Struct.new`), for qc_refuse_holder_headers: the header node, the
-   constant's alias, and whether the body path the header is written in is
-   not the constant's own. */
-typedef struct { int node, alias, away; } QCHolderHdr;
-static QCHolderHdr *qc_holder_hdrs = NULL;
-static int qc_nholder_hdrs = 0, qc_cholder_hdrs = 0;
-static void qc_note_holder_header(int node, int alias, char (*path)[64], int depth) {
-  SP_VEC_ENSURE(qc_holder_hdrs, qc_cholder_hdrs, qc_nholder_hdrs + 1, 8);
-  QCHolderHdr *h = &qc_holder_hdrs[qc_nholder_hdrs++];
-  h->node = node; h->alias = alias;
-  h->away = qc_aliases[alias].depth != depth;
-  for (int i = 0; i < depth && !h->away; i++) h->away = !sp_streq(qc_aliases[alias].scope[i], path[i]);
-}
-/* The compact headers under a builtin's name (`module Regexp::Syntax`,
-   `class Regexp::Syntax::V1 < ...`), whose segments qc_header_segs leaves
-   out: the path as written, builtin head first, and the path of the body
-   it opens in the passes' model ([Syntax], [V1]). A read of the written
-   path names that body (qc_builtin_head). */
-typedef struct { int n; char chain[QC_MAXDEPTH + 1][64]; int depth; char path[QC_MAXDEPTH][64]; } QCBuiltinHdr;
-static QCBuiltinHdr *qc_bhdrs = NULL;
-static int qc_nbhdrs = 0, qc_cbhdrs = 0;
-static void qc_note_builtin_header(const NodeTable *nt, int cp, char (*path)[64], int depth) {
-  char chain[QC_MAXDEPTH + 1][64];
-  int abs_anchor = 0;
-  int n = qc_read_chain(nt, cp, chain, &abs_anchor);
-  if (n < 2 || !(is_builtin_class_name(chain[0]) || is_builtin_module_name(chain[0]))) return;
-  SP_VEC_ENSURE(qc_bhdrs, qc_cbhdrs, qc_nbhdrs + 1, 8);
-  QCBuiltinHdr *h = &qc_bhdrs[qc_nbhdrs++];
-  h->n = n; h->depth = depth;
-  for (int i = 0; i < n; i++) snprintf(h->chain[i], 64, "%s", chain[i]);
-  for (int i = 0; i < depth; i++) snprintf(h->path[i], 64, "%s", path[i]);
-}
-static int qc_path_eq(char (*a)[64], int an, char (*b)[64], int bn);
-/* A path read chain[0..cl) whose head is a builtin's name and that starts
-   with the written path of such a header (the longest) names that
-   header's body: the prefix is replaced by the body's path, and the read is
-   anchored at the top level. Answers the new length, or cl unchanged. */
-static int qc_builtin_head(char (*chain)[64], int cl, int *abs_anchor) {
-  if (cl < 2 || !(is_builtin_class_name(chain[0]) || is_builtin_module_name(chain[0]))) return cl;
-  int best = -1;
-  for (int i = 0; i < qc_nbhdrs; i++) {
-    const QCBuiltinHdr *h = &qc_bhdrs[i];
-    if (h->n > cl || (best >= 0 && h->n <= qc_bhdrs[best].n)) continue;
-    int ok = 1;
-    for (int j = 0; j < h->n && ok; j++) ok = sp_streq(h->chain[j], chain[j]);
-    if (ok) best = i;
-  }
-  if (best < 0) return cl;
-  const QCBuiltinHdr *h = &qc_bhdrs[best];
-  int nl = h->depth + cl - h->n;
-  if (nl > QC_MAXDEPTH + 1) return cl;
-  char out[QC_MAXDEPTH + 1][64];
-  for (int i = 0; i < h->depth; i++) snprintf(out[i], 64, "%s", h->path[i]);
-  for (int i = h->n; i < cl; i++) snprintf(out[h->depth + i - h->n], 64, "%s", chain[i]);
-  for (int i = 0; i < nl; i++) snprintf(chain[i], 64, "%s", out[i]);
-  *abs_anchor = 1;
-  return nl;
-}
-/* One node of qc_resolve_walk: a constant write's alias, a header's
-   lookup and push. Returns the depth its children are walked at, with
-   *pathp and *own as qc_push_header leaves them. */
-static int qc_resolve_node(const NodeTable *nt, int node, char (**pathp)[64], int depth, unsigned char *lex,
-                           QCRebase **own) {
-  char (*path)[64] = *pathp;
-  NodeKind k = nt_kind(nt, node);
-  *own = NULL;
-  if (k == NK_ConstantWriteNode) qc_note_alias(nt, node, path, depth, lex);
-  if (class_def_opens_cref(nt, node) && depth < QC_MAXDEPTH) {
-    int cp = nt_ref(nt, node, "constant_path");
-    qc_anchor_object_header(nt, cp);
-    const char *mn = cp >= 0 ? nt_key_name(nt, cp) : NULL;
-    char segs[QC_MAXDEPTH][64];
-    int aliased = 0, ns = mn ? qc_header_segs(nt, cp, segs) : 0;
-    int builtin_hdr = mn && ns == 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
-    if (ns > 0) {
-      int p = depth;
-      while (p >= 0 && !((p == 0 || lex[p]) && qc_known_has(path, p, segs[0]))) p--;
-      qc_hdr_base[node] = p >= 0 ? p : depth;
-      /* a header reached through an alias (`A = ::P; class A::Foo`) is
-         recorded with the module path it resolved to, from the top */
-      QCScope sc[QC_MAXDEPTH + 2];
-      char full[QC_MAXDEPTH + 1][64];
-      int via, fl = qc_alias_chain(sc, qc_hdr_scopes(path, depth, lex, sc), segs, ns, full, &via);
-      if (fl > 0 && !via && qc_holder >= 0 && qc_aliases[qc_holder].sd)
-        qc_note_holder_header(node, qc_holder, path, depth);
-      if (fl > 0 && via && cp < qc_nhdr) {
-        QCAlias *al = qc_alias_new();   /* nameless: only the header reads it */
-        al->tl = fl;
-        for (int i = 0; i < fl; i++) snprintf(al->target[i], 64, "%s", full[i]);
-        qc_hdr_alias[cp] = qc_naliases - 1; qc_hdr_base[node] = 0; aliased = 1;
-      }
-    }
-    if (mn) {
-      depth = qc_push_header(nt, node, &path, depth, lex, own);
-      if (builtin_hdr) qc_note_builtin_header(nt, cp, path, depth);
-      SP_VEC_ENSURE(qc_defs, qc_cdefs, qc_ndefs + 1, 32);
-      QCDef *d = &qc_defs[qc_ndefs++];
-      d->node = node; d->depth = depth;
-      for (int i = 0; i < depth; i++) snprintf(d->path[i], 64, "%s", path[i]);
-      /* an aliased header's Ruby name is the module path it resolved to,
-         which the enclosing class chain registration builds does not spell */
-      int ta = aliased ? qc_hdr_alias[cp] : -1;
-      int rebased = ta >= 0 && depth > qc_aliases[ta].tl;
-      for (int i = 0; rebased && i < qc_aliases[ta].tl; i++)
-        if (!sp_streq(path[i], qc_aliases[ta].target[i])) rebased = 0;
-      if (rebased) {
-        char rn[QC_MAXDEPTH * 66]; rn[0] = 0;
-        for (int i = 0; i < depth; i++) {
-          if (i) strncat(rn, "::", sizeof rn - strlen(rn) - 1);
-          strncat(rn, path[i], sizeof rn - strlen(rn) - 1);
-        }
-        nt_node_set_str((NodeTable *)nt, cp, "qc_ruby_name", rn);
-      }
-    }
-  }
-  *pathp = path;
-  return depth;
-}
-/* A qualify pass's walk over a tree: VISIT takes each node with the
-   lexical path and depth its parent's header left, and returns the depth
-   its children are walked at (-1 to skip them), with *pathp and *own as
-   qc_push_header leaves them; *own is popped after the children. The walk
-   uses its own stack: an elsif ladder nests one level per arm, and a C
-   frame per level overflowed the stack. */
-typedef int (*QCVisit)(void *ctx, int node, char (**pathp)[64], int depth, unsigned char *lex, QCRebase **own);
-typedef struct { int node; char (*path)[64]; int depth; QCRebase *own; int pop; } QCWalkItem;
-static void qc_walk(const NodeTable *nt, int root, char (*path)[64], int depth, unsigned char *lex,
-                    QCVisit visit, void *ctx) {
-  QCWalkItem *st = NULL; int sn = 0, sc = 0;
-  int *kids = NULL; int kc = 0;
-#define QC_PUSH(...) do { \
-    if (sn == sc) { sc = sc ? sc * 2 : 64; st = sp_xrealloc(st, sizeof *st * (size_t)sc); } \
-    st[sn++] = (QCWalkItem){ __VA_ARGS__ }; } while (0)
-#define QC_KID(k_) do { \
-    if (m == kc) { kc = kc ? kc * 2 : 64; kids = sp_xrealloc(kids, sizeof *kids * (size_t)kc); } \
-    kids[m++] = (k_); } while (0)
-  QC_PUSH(root, path, depth, NULL, 0);
-  while (sn > 0) {
-    QCWalkItem it = st[--sn];
-    if (it.pop) { qc_pop_header(it.own, lex); continue; }
-    if (it.node < 0) continue;
-    int node = it.node;
-    char (*p)[64] = it.path;
-    QCRebase *own = NULL;
-    int d = visit(ctx, node, &p, it.depth, lex, &own);
-    if (d < 0) continue;
-    QC_PUSH(-1, NULL, 0, own, 1);
-    int m = 0;
-    int nr = nt_num_refs(nt, node);
-    for (int i = 0; i < nr; i++) QC_KID(nt_ref_at(nt, node, i));
-    int na = nt_num_arrs(nt, node);
-    for (int i = 0; i < na; i++) {
-      int an = 0; const int *ids = nt_arr_at(nt, node, i, &an);
-      for (int j = 0; j < an; j++) QC_KID(ids[j]);
-    }
-    while (m > 0) QC_PUSH(kids[--m], p, d, NULL, 0);
-  }
-#undef QC_KID
-#undef QC_PUSH
-  free(kids); free(st);
-}
-static int qc_resolve_visit(void *ctx, int node, char (**pathp)[64], int depth, unsigned char *lex, QCRebase **own) {
-  return qc_resolve_node((const NodeTable *)ctx, node, pathp, depth, lex, own);
-}
-static void qc_resolve_walk(const NodeTable *nt, int root, char (*path)[64], int depth, unsigned char *lex) {
-  qc_walk(nt, root, path, depth, lex, qc_resolve_visit, (void *)nt);
-}
-/* A compact header under a constant that holds a Struct or Data class
-   (`Point = Struct.new`) names the class Point::Formatter. Two forms put
-   it in the wrong place, and are refused. The first is a header in another
-   body than the one that writes the constant: its class stays under its own
-   body. The second is a header before a `class Point` body: spinel makes
-   Point a parent only when that body starts. Run after the walk, when
-   every body is known. */
-static void qc_refuse_holder_headers(Compiler *c) {
-  for (int i = 0; i < qc_nholder_hdrs; i++) {
-    const QCAlias *al = &qc_aliases[qc_holder_hdrs[i].alias];
-    int reopened = qc_def_find((char (*)[64])al->scope, al->depth, al->name) >= 0;
-    if (!qc_holder_hdrs[i].away && !reopened) continue;
-    char msg[512];
-    snprintf(msg, sizeof msg, "a class or module under %s, a constant that holds a Struct or Data class, "
-             "is not supported here; write it in the body that writes %s, after any `class %s` body",
-             al->name, al->name, al->name);
-    unsupported_feature(c, qc_holder_hdrs[i].node, msg);
-  }
-}
-static void qc_free_headers(void) {
-  free(qc_holder_hdrs); qc_holder_hdrs = NULL; qc_nholder_hdrs = qc_cholder_hdrs = 0;
-  free(qc_hdr_base); qc_hdr_base = NULL;
-  free(qc_hdr_alias); qc_hdr_alias = NULL; qc_nhdr = 0;
-  free(qc_aliases); qc_aliases = NULL; qc_naliases = qc_caliases = 0;
-  free(qc_alias_ws); qc_alias_ws = NULL; qc_nalias_ws = qc_calias_ws = 0;
-  free(qc_bhdrs); qc_bhdrs = NULL; qc_nbhdrs = qc_cbhdrs = 0;
-  qc_hdr_nt = NULL; qc_hdr_cc = NULL;
-  qc_free_defs();
-}
-/* One top-level statement (or a file's root) of the header walk, from the
-   top level's path. */
-static void qc_resolve_top(void *ud, int node, int file) {
-  (void)ud; (void)file;
-  char path[QC_MAXDEPTH][64];
-  unsigned char lex[QC_MAXDEPTH + 1] = {1};
-  qc_resolve_walk(qc_hdr_nt, node, path, 0, lex);
-}
-static void qc_resolve_headers(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  qc_free_headers();
-  qc_nhdr = nt->count;
-  qc_hdr_base = sp_xmalloc(sizeof(int) * (size_t)(qc_nhdr > 0 ? qc_nhdr : 1));
-  qc_hdr_alias = sp_xmalloc(sizeof(int) * (size_t)(qc_nhdr > 0 ? qc_nhdr : 1));
-  for (int i = 0; i < qc_nhdr; i++) qc_hdr_base[i] = qc_hdr_alias[i] = -1;
-  qc_hdr_nt = nt; qc_hdr_cc = c;
-  /* in load order (prog_visit_files): a header reads the classes, modules
-     and aliases defined before it, a required file's among them */
-  prog_visit_files(c, qc_resolve_top, NULL);
-  qc_refuse_holder_headers(c);
-}
-
 /* Does the program have a `class` or `module` whose name ends in leaf?
    (The classes are not registered yet when the constants are qualified.) */
 static int qc_program_defines_class(const NodeTable *nt, const char *leaf) {
@@ -7100,15 +6553,6 @@ static int qc_program_defines_class(const NodeTable *nt, const char *leaf) {
       const char *cn = class_def_is_class(nt, id) || class_def_is_module(nt, id) ? class_def_name(nt, id) : NULL;
       if (cn && sp_streq(cn, leaf)) return 1;
     }
-  return 0;
-}
-/* Does the program write `leaf = Struct.new(...)` or `leaf = Data.define(...)`?
-   Such a constant names a class as a `class` header does. */
-static int qc_program_defines_struct_or_data(const NodeTable *nt, const char *leaf) {
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
-    const char *cn = nt_str(nt, id, "name");
-    if (cn && sp_streq(cn, leaf) && class_def_is_record_call(nt, nt_ref(nt, id, "value"))) return 1;
-  }
   return 0;
 }
 /* `M.const_set(:N, v)` with a literal name sets M's constant N and answers
@@ -7197,64 +6641,6 @@ int desugar_const_set_write_at(Compiler *c, LowerCtx *lc, int id) {
   free(n);
   return 1;
 }
-/* A top-level path write's target `A::B::NAME`, as a write of NAME under
-   the module path A::B names from the top level (through an alias, `A =
-   Base`) -- when each segment of it is a class or module of the program, or
-   a constant that holds `Struct.new(...)` or `Data.define(...)`. */
-static void qc_note_path_write(Compiler *c, int tgt, QCWrite **ws, int *n, int *cap) {
-  char chain[QC_MAXDEPTH + 1][64], mods[QC_MAXDEPTH + 1][64];
-  int abs = 0, cn = tgt >= 0 ? qc_read_chain(c->nt, tgt, chain, &abs) : 0;
-  if (cn < 2 || cn > QC_MAXDEPTH) return;
-  QCScope top = { chain, 0 };
-  int via, md = qc_alias_chain(&top, 1, chain, cn - 1, mods, &via);
-  if (md < 1 || (qc_holder >= 0 && !qc_aliases[qc_holder].sd)) return;
-  for (int i = 0; i < md; i++)
-    if (!qc_program_defines_class(c->nt, mods[i]) && !qc_program_defines_struct_or_data(c->nt, mods[i])) return;
-  if (!qc_program_defines_class(c->nt, mods[md - 1]) && holder_subclass_defines(c->nt, mods[md - 1], chain[cn - 1])) return;
-  if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
-  if (!*ws) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  QCWrite *w = &(*ws)[(*n)++];
-  w->node = tgt; w->depth = md; w->salt = 0; w->head[0] = 0; w->is_class = 0;
-  for (int i = 0; i < md; i++) snprintf(w->path[i], 64, "%s", mods[i]);
-  snprintf(w->name, sizeof w->name, "%s", chain[cn - 1]);
-}
-/* (the writes qc_collect_writes and qc_collect_class_writes collect into) */
-typedef struct { Compiler *c; QCWrite **ws; int *n, *cap; } QCWriteCtx;
-static int qc_collect_writes_visit(void *ctx, int node, char (**pathp)[64], int depth, unsigned char *lex, QCRebase **own) {
-  QCWriteCtx *x = ctx;
-  Compiler *c = x->c; QCWrite **ws = x->ws; int *n = x->n, *cap = x->cap;
-  const NodeTable *nt = c->nt;
-  if (node < 0) return -1;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return -1;
-  char (*path)[64] = *pathp;
-  if (class_def_opens_cref(nt, node) && depth < QC_MAXDEPTH)
-    depth = qc_push_header(nt, node, &path, depth, NULL, own);
-  else if (ty_k == NK_ConstantWriteNode) {
-    const char *nm = nt_str(nt, node, "name");
-    if (nm) {
-      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
-      QCWrite *w = &(*ws)[(*n)++];
-      w->node = node; w->depth = depth; w->salt = 0; w->head[0] = 0; w->is_class = 0;
-      for (int i = 0; i < depth; i++) snprintf(w->path[i], 64, "%s", path[i]);
-      snprintf(w->name, sizeof w->name, "%s", nm);
-    }
-  }
-  /* `Base::NAME = v` at the top level writes NAME under Base, as `NAME = v`
-     in Base's body does: the target is that write's node */
-  else if (depth == 0 && (ty_k == NK_ConstantPathWriteNode || ty_k == NK_ConstantPathOrWriteNode ||
-                          ty_k == NK_ConstantPathAndWriteNode || ty_k == NK_ConstantPathOperatorWriteNode))
-    qc_note_path_write(c, nt_ref(nt, node, "target"), ws, n, cap);
-  (void)lex;
-  *pathp = path;
-  return depth;
-}
-void qc_collect_writes(Compiler *c, int node, char (*path)[64], int depth,
-                              QCWrite **ws, int *n, int *cap) {
-  QCWriteCtx x = { c, ws, n, cap };
-  qc_walk(c->nt, node, path, depth, NULL, qc_collect_writes_visit, &x);
-}
-
 /* Reconstruct a path read's chain (["RootNS","Mid","LEAF"]) and whether it is
    root-anchored. Returns the chain length, or 0 if unsupported. */
 int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anchor) {
@@ -7276,13 +6662,6 @@ int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anc
   }
   for (int i = 0; i < n; i++) snprintf(chain[i], 64, "%s", rev[n - 1 - i]);
   return n;
-}
-
-static void qc_qualified_name(char *out, size_t cap, const QCWrite *w) {
-  out[0] = 0;
-  for (int i = 0; i < w->salt; i++) strncat(out, "_", cap - strlen(out) - 1);
-  for (int i = 0; i < w->depth; i++) { strncat(out, w->path[i], cap - strlen(out) - 1); strncat(out, "__", cap - strlen(out) - 1); }
-  strncat(out, w->name, cap - strlen(out) - 1);
 }
 
 /* Reverse-reference flags for the qualify passes' reads, built once per top-level call
@@ -7320,124 +6699,6 @@ static void qc_free_reverse_flags(void) {
   free(qc_def_cpath); qc_def_cpath = NULL;
 }
 
-static int qc_path_eq(char (*a)[64], int an, char (*b)[64], int bn) {
-  if (an != bn) return 0;
-  for (int i = 0; i < an; i++) if (!sp_streq(a[i], b[i])) return 0;
-  return 1;
-}
-/* The class or module a constant written as `ref` (a read or a path) names
-   from inside a body at `scope` (scope_n names deep): the enclosing bodies'
-   paths innermost first, then the top level, as Ruby resolves it. Its path
-   goes in `out`; the answer is its depth, or 0 when nothing defines it. */
-static int qc_resolve_chain(char (*chain)[64], int cl, int abs_anchor, char (*scope)[64],
-                            int scope_n, char (*out)[64]);
-static int qc_resolve_ref(const NodeTable *nt, int ref, char (*scope)[64], int scope_n,
-                          char (*out)[64]) {
-  char chain[QC_MAXDEPTH + 1][64];
-  int abs_anchor = 0;
-  int cl = ref >= 0 ? qc_read_chain(nt, ref, chain, &abs_anchor) : 0;
-  return qc_resolve_chain(chain, cl, abs_anchor, scope, scope_n, out);
-}
-/* Does a body enclosing scope[0..scope_n) define `head` (a class or module
-   of the program at scope[0..p) + head, p >= 1)? */
-static int qc_head_shadowed(const char *head, char (*scope)[64], int scope_n) {
-  for (int p = scope_n; p >= 1; p--) {
-    if (p + 1 > QC_MAXDEPTH) continue;
-    char cand[QC_MAXDEPTH][64];
-    for (int i = 0; i < p; i++) snprintf(cand[i], 64, "%s", scope[i]);
-    snprintf(cand[p], 64, "%s", head);
-    for (int d = 0; d < qc_ndefs; d++)
-      if (qc_path_eq(qc_defs[d].path, qc_defs[d].depth, cand, p + 1)) return 1;
-  }
-  return 0;
-}
-/* ... the same for a chain already read (cl names) */
-static int qc_resolve_chain(char (*chain)[64], int cl, int abs_anchor, char (*scope)[64],
-                            int scope_n, char (*out)[64]) {
-  if (cl <= 0) return 0;
-  /* a path through a header under a builtin (`Regexp::Syntax::Base`) is
-     the body that header opened, unless an enclosing body defines a
-     module of the head's name, which the read finds first, as Ruby's
-     lexical lookup does */
-  char bchain[QC_MAXDEPTH + 1][64];
-  if (cl <= QC_MAXDEPTH + 1 && (is_builtin_class_name(chain[0]) || is_builtin_module_name(chain[0])) &&
-      (abs_anchor || !qc_head_shadowed(chain[0], scope, scope_n))) {
-    for (int i = 0; i < cl; i++) snprintf(bchain[i], 64, "%s", chain[i]);
-    cl = qc_builtin_head(bchain, cl, &abs_anchor);
-    chain = bchain;
-  }
-  for (int p = abs_anchor ? 0 : scope_n; p >= 0; p--) {
-    if (p + cl > QC_MAXDEPTH) continue;
-    char cand[QC_MAXDEPTH][64];
-    for (int i = 0; i < p; i++) snprintf(cand[i], 64, "%s", scope[i]);
-    for (int i = 0; i < cl; i++) snprintf(cand[p + i], 64, "%s", chain[i]);
-    for (int d = 0; d < qc_ndefs; d++)
-      if (qc_path_eq(qc_defs[d].path, qc_defs[d].depth, cand, p + cl)) {
-        for (int i = 0; i < p + cl; i++) snprintf(out[i], 64, "%s", cand[i]);
-        return p + cl;
-      }
-  }
-  return 0;
-}
-/* The colliding write of `nm` made directly in the body at `path`, or -1. */
-static int qc_write_in(char (*path)[64], int n, const char *nm, QCWrite *ws, int wn) {
-  for (int i = 0; i < wn; i++)
-    if (sp_streq(ws[i].name, nm) && qc_path_eq(ws[i].path, ws[i].depth, path, n)) return i;
-  return -1;
-}
-/* A read of `nm` that no enclosing body defines is looked up in the
-   ancestors of the innermost one, at `path`: the modules it prepends, the
-   modules it includes, the one prepended or included last first, and theirs
-   in turn, then its superclass and on up. A prepended module comes before
-   the body's own constants. Each superclass and module is resolved from the
-   body that names it, by its whole path, so `B` inside `Outer` is
-   `Outer::B` where there is one. The walk is bounded, so an include cycle
-   ends. Without this, a constant a superclass defines, where another class
-   defines the same name, read as undefined. With a negative wn it
-   looks for a class or module body of that name instead, and answers its
-   index in qc_defs. */
-static int qc_ancestor_lookup(const NodeTable *nt, char (*path)[64], int n, const char *nm,
-                              QCWrite *ws, int wn, int own, int depth);
-static int qc_mixin_lookup(const NodeTable *nt, char (*path)[64], int n, const char *mixer,
-                           const char *nm, QCWrite *ws, int wn, int depth) {
-  for (int d = qc_ndefs - 1; d >= 0; d--) {
-    if (!qc_path_eq(qc_defs[d].path, qc_defs[d].depth, path, n)) continue;
-    int body = nt_ref(nt, qc_defs[d].node, "body");
-    int bn = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int q = bn - 1; q >= 0; q--) {
-      if (nt_kind(nt, st[q]) != NK_CallNode || nt_ref(nt, st[q], "receiver") >= 0) continue;
-      const char *cn = nt_str(nt, st[q], "name");
-      if (!cn || !sp_streq(cn, mixer)) continue;
-      int an; const int *av = nt_call_args(nt, st[q], &an);
-      for (int a = 0; a < an; a++) {
-        char inc[QC_MAXDEPTH][64];
-        int incn = qc_resolve_ref(nt, av[a], path, n, inc);
-        if (incn <= 0 || qc_path_eq(inc, incn, path, n)) continue;
-        int m = qc_ancestor_lookup(nt, inc, incn, nm, ws, wn, 0, depth + 1);
-        if (m >= 0) return m;
-      }
-    }
-  }
-  return -1;
-}
-static int qc_ancestor_lookup(const NodeTable *nt, char (*path)[64], int n, const char *nm,
-                              QCWrite *ws, int wn, int own, int depth) {
-  if (n <= 0 || depth > 32) return -1;
-  int m = qc_mixin_lookup(nt, path, n, "prepend", nm, ws, wn, depth);
-  if (m >= 0) return m;
-  if (!own && (m = wn >= 0 ? qc_write_in(path, n, nm, ws, wn) : qc_def_find(path, n, nm)) >= 0) return m;
-  if ((m = qc_mixin_lookup(nt, path, n, "include", nm, ws, wn, depth)) >= 0) return m;
-  char sup[QC_MAXDEPTH][64];
-  int supn = 0;
-  for (int d = qc_ndefs - 1; d >= 0 && !supn; d--) {
-    if (!qc_path_eq(qc_defs[d].path, qc_defs[d].depth, path, n)) continue;
-    int dn = qc_defs[d].node;
-    if (class_def_is_class(nt, dn))
-      supn = qc_resolve_ref(nt, class_def_super(nt, dn), path, n - 1, sup);
-  }
-  return supn > 0 ? qc_ancestor_lookup(nt, sup, supn, nm, ws, wn, 0, depth + 1) : -1;
-}
-
 /* The name a read had before a rename (`X8::S` read as `X8::X8__S`). The
    path lookups take a kept name as proof that the scope holds the constant
    (const_node_class_index): the class pass renames a path only after it
@@ -7463,7 +6724,7 @@ static struct QcConstNames *qc_const_names(Compiler *c) {
    asked of each constant set in the program, so it looks a set up rather
    than scanning every name given (test/scale/const_collisions.sh). */
 int qc_leaf_qualified(Compiler *c, const char *leaf) { return c->qc_consts && anh_has(&c->qc_consts->leaves, leaf); }
-static void qc_const_qual_add(Compiler *c, const char *qn) {
+void qc_const_qual_add(Compiler *c, const char *qn) {
   struct QcConstNames *q = qc_const_names(c);
   anh_add(&q->quals, qn);
   for (const char *p = qn + 1; p[0] && p[1] && p[2]; p++)
@@ -7478,55 +6739,12 @@ static void qc_const_names_free(Compiler *c) {
   c->qc_consts = NULL;
 }
 
-/* Writes ordered by name, then by module path: the writes of one name are
-   adjacent, and those under one path too. */
-static const QCWrite *qc_order_ws;
-static int qc_write_order(const void *a, const void *b) {
-  const QCWrite *x = &qc_order_ws[*(const int *)a], *y = &qc_order_ws[*(const int *)b];
-  int r = strcmp(x->name, y->name);
-  if (r) return r;
-  if (x->depth != y->depth) return x->depth < y->depth ? -1 : 1;
-  for (int k = 0; k < x->depth; k++) if ((r = strcmp(x->path[k], y->path[k]))) return r;
-  return 0;
-}
 static int qc_name_order(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
-/* The writes of a list os by name and by node, for the questions asked of
-   each write of another list (qc_is_class_write, qc_leaf_elsewhere): each
-   scanned all of os, N^2 for N constants of N names beside N classes
-   (test/scale/const_collisions.sh). os stays as it is while the index is
-   asked. */
-typedef struct { const QCWrite *os; ANameIndex names; int *by_node, n; } QCIndex;
 static int qc_int_order(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return x < y ? -1 : x > y;
-}
-static void qci_build(QCIndex *x, const QCWrite *os, int on) {
-  x->os = os; x->n = on;
-  x->by_node = sp_xmalloc(sizeof(int) * (size_t)(on ? on : 1));
-  memset(&x->names, 0, sizeof x->names);
-  for (int i = 0; i < on; i++) { x->by_node[i] = os[i].node; ani_add(&x->names, os[i].name, i); }
-  ani_sort(&x->names);
-  qsort(x->by_node, (size_t)on, sizeof(int), qc_int_order);
-}
-static void qci_free(QCIndex *x) { ani_free(&x->names); free(x->by_node); }
-/* Is `w` the same node as an entry of the index (a `Point = Struct.new(...)`,
-   both a constant write and a class definition)? */
-static int qc_is_class_write(const QCWrite *w, const QCIndex *x) {
-  return bsearch(&w->node, x->by_node, (size_t)x->n, sizeof(int), qc_int_order) != NULL;
-}
-/* Is the name `w` writes also defined at another place by an entry of the
-   index -- the same leaf under a different module path? An entry that is
-   the same node is the write itself, not another definition. */
-static int qc_leaf_elsewhere(const QCWrite *w, const QCIndex *x) {
-  for (int q = ani_first(&x->names, w->name); q < x->names.n && sp_streq(x->names.e[q].name, w->name); q++) {
-    const QCWrite *o = &x->os[x->names.e[q].v];
-    if (o->node == w->node) continue;
-    if (o->depth != w->depth) return 1;
-    for (int k = 0; k < w->depth; k++) if (!sp_streq(o->path[k], w->path[k])) return 1;
-  }
-  return 0;
 }
 /* What the constant pass does to reads, all the writes in ws colliding: a
    `::X` read of a colliding name is Object's X, read as the bare constant
@@ -7534,7 +6752,7 @@ static int qc_leaf_elsewhere(const QCWrite *w, const QCIndex *x) {
    receivers such as `Hash.new` are recognised by the bare name); and the
    superclass of `class Foo < Foo` is read around the header
    (qc_outer_super), which the class pass's reads leave alone. */
-static void qc_value_reads(Compiler *c, const char *const *leaves, int wn) {
+void qc_value_reads(Compiler *c, const char *const *leaves, int wn) {
   const NodeTable *nt = c->nt;
   const char **names = sp_xmalloc(sizeof(char *) * (size_t)(wn ? wn : 1));
   for (int i = 0; i < wn; i++) names[i] = leaves[i];
@@ -7566,165 +6784,6 @@ static void qc_value_reads(Compiler *c, const char *const *leaves, int wn) {
   qc_free_reverse_flags();
   free(names);
 }
-static void qc_value_reads_ws(Compiler *c, const QCWrite *ws, int wn) {
-  const char **wl = sp_xmalloc(sizeof(char *) * (size_t)(wn + 1));
-  for (int i = 0; i < wn; i++) wl[i] = ws[i].name;
-  qc_value_reads(c, wl, wn);
-  free(wl);
-}
-
-/* The value constants the class pass must keep apart from its classes: those
-   of a leaf written under 2+ module paths, or named like a builtin or a class
-   defined elsewhere. Their slots' keys are the load record's (elab_const_keys);
-   the class pass, which runs before the record exists, asks the same rule here
-   and renames no constant. */
-static void qc_value_collisions(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  QCWrite *ws = NULL; int wn = 0, wcap = 0;
-  char path[QC_MAXDEPTH][64];
-  qc_resolve_headers(c);
-  for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-    qc_collect_writes(c, nt_root(nt, r), path, 0, &ws, &wn, &wcap);
-  /* the class and module definitions, for a constant that shares a class's
-     leaf name: `module Config; FileHandler = {...}` beside
-     `module Servlet; class FileHandler`. The constant was stored under the
-     bare leaf, so every read of the class by its path (`Servlet::FileHandler`)
-     answered the Hash. */
-  QCWrite *cws = NULL; int cwn = 0, cwcap = 0;
-  for (int r = 0; r < nt_nroots(nt); r++)
-    qc_collect_class_writes(c, nt_root(nt, r), path, 0, &cws, &cwn, &cwcap);
-  /* keep only names written under 2+ distinct module paths: in name order,
-     a name's writes are under two paths when its first and last differ */
-  int *ord = sp_xmalloc(sizeof(int) * (size_t)(wn ? wn : 1));
-  unsigned char *two = sp_xcalloc((size_t)wn + 1, 1);
-  for (int i = 0; i < wn; i++) ord[i] = i;
-  qc_order_ws = ws;
-  qsort(ord, (size_t)wn, sizeof *ord, qc_write_order);
-  for (int s0 = 0, e; s0 < wn; s0 = e) {
-    for (e = s0 + 1; e < wn && sp_streq(ws[ord[e]].name, ws[ord[s0]].name); e++) {}
-    const QCWrite *f = &ws[ord[s0]], *l = &ws[ord[e - 1]];
-    if (!qc_path_eq((char (*)[64])f->path, f->depth, (char (*)[64])l->path, l->depth))
-      for (int q = s0; q < e; q++) two[ord[q]] = 1;
-  }
-  free(ord);
-  int any = 0;
-  QCIndex cx;
-  qci_build(&cx, cws, cwn);
-  for (int i = 0; i < wn; i++) {
-    int collide = two[i];
-    if (!collide && ws[i].depth > 0 && builtin_class_id(ws[i].name) != 0) collide = 1;
-    /* ... and a nested constant named like a class defined elsewhere. A
-       class-defining write (`Point = Struct.new`) is the class pass's to
-       qualify, as a class. */
-    if (!collide && ws[i].depth > 0 && !qc_is_class_write(&ws[i], &cx) &&
-        qc_leaf_elsewhere(&ws[i], &cx)) collide = 1;
-    if (!collide) { ws[i] = ws[--wn]; two[i] = two[wn]; i--; continue; }
-    any = 1;
-  }
-  qci_free(&cx);
-  free(two);
-  free(cws);
-  if (any) {
-    qc_value_reads_ws(c, ws, wn);
-    for (int i = 0; i < wn; i++) {
-      if (ws[i].depth == 0) continue;
-      char qn[512]; qc_qualified_name(qn, sizeof qn, &ws[i]);
-      char *own = sp_xstrdup(qn);
-      qc_const_qual_add(c, own);
-    }
-  }
-  qc_free_headers();
-  free(ws);
-}
-
-/* ---- Colliding class/module-name qualification ------------------------
- * Classes/modules live in a flat sp_<Name> C namespace keyed by the leaf
- * name, so `Web::Response` and `Chat::Response` would collapse onto one
- * ClassInfo. The walk makes each nested class under a provisional name, and
- * after it the rule (qc_rule_qualifies, in elab_prov_apply) gives the ones
- * whose leaf collides a qualified `<Mod>__..__<NAME>`; qualify_colliding_reads
- * then keys the reads of them. Before the walk only the class writes are
- * collected here, for the refusal of a class under a builtin parent that
- * another definition of its leaf would merge with. */
-static int qc_collect_class_writes_visit(void *ctx, int node, char (**pathp)[64], int depth, unsigned char *lex,
-                                         QCRebase **own) {
-  QCWriteCtx *x = ctx;
-  Compiler *c = x->c; QCWrite **ws = x->ws; int *n = x->n, *cap = x->cap;
-  const NodeTable *nt = c->nt;
-  if (node < 0) return -1;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return -1;
-  char (*path)[64] = *pathp;
-  if (class_def_opens_cref(nt, node) && depth < QC_MAXDEPTH) {
-    int cp = nt_ref(nt, node, "constant_path");
-    const char *mn = cp >= 0 ? key_name(c, cp) : NULL;
-    if (mn) {
-      /* `class A::B`: B is defined in A, so it is recorded as a write under
-         A as well as under the module it is written in -- `class X::Foo`
-         and `class Y::Foo` are two classes, as `module X; class Foo` and
-         `module Y; class Foo` are -- and its body's lexical path is A::B
-         (#8369). ws[i].node is the constant_path node whose name the
-         write-rewrite pass will qualify. */
-      depth = qc_push_header(nt, node, &path, depth, NULL, own);
-      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
-      QCWrite *w = &(*ws)[(*n)++];
-      w->node = cp; w->depth = depth - 1; w->salt = 0; w->head[0] = 0;
-      w->is_class = ty_k == NK_ClassNode;
-      for (int i = 0; i < depth - 1; i++) snprintf(w->path[i], 64, "%s", path[i]);
-      snprintf(w->name, sizeof w->name, "%s", mn);
-      /* a builtin parent (`class String::Helper`) is no body the passes
-         place the class under: it stays registered by its leaf, under the
-         body it is written in. The parent's name tells two of them apart. */
-      int par = nt_kind(nt, cp) == NK_ConstantPathNode ? nt_ref(nt, cp, "parent") : -1;
-      const char *hn = par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
-      if (hn && (is_builtin_class_name(hn) || is_builtin_module_name(hn))) snprintf(w->head, sizeof w->head, "%s", hn);
-    }
-  }
-  /* `Node = Struct.new(...)` / `Data.define(...)` / `Class.new` /
-     `Module.new` inside a class or module defines a class (or module) just
-     as `class Node` does, and its leaf name collides the same way -- two
-     sibling namespaces each with their own `TreeNode` bound every reference
-     to whichever was registered first. */
-  if (ty_k == NK_ConstantWriteNode && depth > 0) {
-    const char *cn = nt_str(nt, node, "name");
-    int bld = class_def_builder(nt, node) >= 0;
-    if (cn && (class_def_is_record_call(nt, nt_ref(nt, node, "value")) || bld)) {
-      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
-      QCWrite *w = &(*ws)[(*n)++];
-      w->node = node; w->depth = depth; w->salt = 0; w->head[0] = 0; w->is_class = bld ? !class_def_is_module(nt, node) : 1;
-      for (int i = 0; i < depth; i++) snprintf(w->path[i], 64, "%s", path[i]);
-      snprintf(w->name, sizeof w->name, "%s", cn);
-    }
-  }
-  /* `A::B = Class.new` (or `Struct.new`) at the top level defines B under
-     A, as `class A::B` does: ws[i].node is the target, whose name the
-     rewrite qualifies */
-  if (ty_k == NK_ConstantPathWriteNode && depth == 0 &&
-      (class_def_builder(nt, node) >= 0 || class_def_is_record_call(nt, nt_ref(nt, node, "value")))) {
-    int tgt = nt_ref(nt, node, "target");
-    char chain[QC_MAXDEPTH + 1][64], mods[QC_MAXDEPTH + 1][64];
-    int abs = 0, cn = tgt >= 0 ? qc_read_chain(nt, tgt, chain, &abs) : 0;
-    QCScope top = { chain, 0 };
-    int via, md = cn >= 2 && cn <= QC_MAXDEPTH ? qc_alias_chain(&top, 1, chain, cn - 1, mods, &via) : 0;
-    if (md >= 1) {
-      if (*n >= *cap) { *cap = *cap ? *cap * 2 : 16; *ws = sp_xrealloc(*ws, sizeof(QCWrite) * (size_t)*cap); }
-      QCWrite *w = &(*ws)[(*n)++];
-      w->node = tgt; w->depth = md; w->salt = 0; w->head[0] = 0;
-      w->is_class = class_def_builder(nt, node) < 0 || !class_def_is_module(nt, node);
-      for (int i = 0; i < md; i++) snprintf(w->path[i], 64, "%s", mods[i]);
-      snprintf(w->name, sizeof w->name, "%s", chain[cn - 1]);
-    }
-  }
-  (void)lex;
-  *pathp = path;
-  return depth;
-}
-void qc_collect_class_writes(Compiler *c, int node, char (*path)[64], int depth,
-                             QCWrite **ws, int *n, int *cap) {
-  QCWriteCtx x = { c, ws, n, cap };
-  qc_walk(c->nt, node, path, depth, NULL, qc_collect_class_writes_visit, &x);
-}
-
 /* Is the program's write a before node b in the source (same file)? */
 static int qc_written_before(const NodeTable *nt, int a, int b) {
   if (nt_int(nt, a, "node_file", 0) != nt_int(nt, b, "node_file", 0)) return 0;
@@ -7912,43 +6971,200 @@ static void qc_refuse_conditional_builder(Compiler *c) {
   qc_builder_idx_free(&bx);
 }
 
-void qualify_colliding_classes(Compiler *c) {
+/* Lexical enclosing module/class path of node `id` (segments joined by "::",
+   "" at the top level), ignoring builtin-parent heads as the compiler does. */
+static void qc_enclosing_path(const NodeTable *nt, const int *par, int id, char *out, size_t cap) {
+  const char *segs[32];
+  int ns = 0;
+  for (int p = par[id]; p >= 0 && ns < 32; p = par[p]) {
+    if (!class_def_opens_cref(nt, p)) continue;
+    int cp = nt_ref(nt, p, "constant_path");
+    char chain[QC_MAXDEPTH + 1][64];
+    int abs_anchor = 0, cl = cp >= 0 ? qc_read_chain(nt, cp, chain, &abs_anchor) : 0;
+    if (cl <= 0) continue;
+    /* a compact path headed by a builtin class/module (`class String::Helper`)
+       only pushes its leaf onto the lexical path */
+    int start = (cl == 2 && !abs_anchor &&
+                 (is_builtin_class_name(chain[0]) || is_builtin_module_name(chain[0]))) ? 1 : 0;
+    for (int q = cp, k = 0; q >= 0 && k < cl - start && ns < 32; k++) {
+      const char *nm = nt_key_name(nt, q);
+      if (nm) segs[ns++] = nm;
+      q = nt_kind(nt, q) == NK_ConstantPathNode ? nt_ref(nt, q, "parent") : -1;
+    }
+    if (abs_anchor) break;
+  }
+  out[0] = 0;
+  for (int i = ns - 1; i >= 0; i--) {
+    if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
+    strncat(out, segs[i], cap - strlen(out) - 1);
+  }
+}
+
+/* Refuse a class or module under a builtin parent (`class String::Helper`)
+   beside another definition of the same leaf that would collide or merge. */
+static void qc_refuse_builtin_parent_collisions(Compiler *c) {
   const NodeTable *nt = c->nt;
-  QCWrite *ws = NULL; int wn = 0, wcap = 0;
-  char path[QC_MAXDEPTH][64];
-  qc_value_collisions(c);
-  qc_refuse_conditional_builder(c);
-  qc_resolve_headers(c);
-  for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-    qc_collect_class_writes(c, nt_root(nt, r), path, 0, &ws, &wn, &wcap);
-  /* A class under a builtin parent (`class String::Helper`) stays under the
-     body it is written in, registered by its leaf. Another definition of
-     that leaf in the same body, with another parent or none, would merge
-     with it. When the class is nested, any other definition of the leaf
-     makes the passes qualify it, and a read of its path then reaches the
-     other one. A top-level class is left alone beside a nested one. */
-  QCIndex wx;
-  qci_build(&wx, ws, wn);
-  for (int i = 0; i < wn; i++) {
-    if (!ws[i].head[0]) continue;
-    for (int q = ani_first(&wx.names, ws[i].name); q < wx.names.n && sp_streq(wx.names.e[q].name, ws[i].name); q++) {
-      int j = wx.names.e[q].v;
-      if (j == i) continue;
-      int same_body = qc_path_eq(ws[i].path, ws[i].depth, ws[j].path, ws[j].depth);
-      if (same_body && sp_streq(ws[j].head, ws[i].head)) continue;
-      if (!same_body && ws[i].depth == 0) continue;
+  int nh = 0, ch = 0;
+  int *hdrs = NULL;
+  const NodeKind HK[2] = { NK_ClassNode, NK_ModuleNode };
+  for (int hi = 0; hi < 2; hi++)
+    NT_FOREACH_KIND(nt, HK[hi], id) {
+      int cp = nt_ref(nt, id, "constant_path");
+      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantPathNode) continue;
+      int p = nt_ref(nt, cp, "parent");
+      const char *hn = p >= 0 && nt_kind(nt, p) == NK_ConstantReadNode ? nt_str(nt, p, "name") : NULL;
+      if (!hn || !(is_builtin_class_name(hn) || is_builtin_module_name(hn))) continue;
+      if (!nt_key_name(nt, cp)) continue;
+      SP_VEC_ENSURE(hdrs, ch, nh + 1, 8);
+      hdrs[nh++] = id;
+    }
+  if (!nh) return;
+  const int *par = comp_parent_map(c);
+  ANameIndex defs = { 0 };
+  for (int hi = 0; hi < 2; hi++)
+    NT_FOREACH_KIND(nt, HK[hi], id) {
+      int cp = nt_ref(nt, id, "constant_path");
+      const char *lf = cp >= 0 ? nt_key_name(nt, cp) : NULL;
+      if (lf) ani_add(&defs, lf, id);
+    }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    const char *lf = nt_str(nt, w, "name");
+    if (lf && (class_def_builder(nt, w) >= 0 || class_def_is_record_call(nt, nt_ref(nt, w, "value"))))
+      ani_add(&defs, lf, w);
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+    int tgt = nt_ref(nt, w, "target");
+    const char *lf = tgt >= 0 ? nt_str(nt, tgt, "name") : NULL;
+    if (lf && (class_def_builder(nt, w) >= 0 || class_def_is_record_call(nt, nt_ref(nt, w, "value"))))
+      ani_add(&defs, lf, w);
+  }
+  ani_sort(&defs);
+  for (int i = 0; i < nh; i++) {
+    int id = hdrs[i], cp = nt_ref(nt, id, "constant_path");
+    const char *leaf = nt_key_name(nt, cp);
+    const char *head = nt_str(nt, nt_ref(nt, cp, "parent"), "name");
+    char bpath[256];
+    qc_enclosing_path(nt, par, id, bpath, sizeof bpath);
+    for (int q = ani_first(&defs, leaf); q < defs.n && sp_streq(defs.e[q].name, leaf); q++) {
+      int j = defs.e[q].v;
+      if (j == id) continue;
+      char jpath[256];
+      const char *jhead = "";
+      NodeKind jk = nt_kind(nt, j);
+      if (jk == NK_ClassNode || jk == NK_ModuleNode) {
+        int jcp = nt_ref(nt, j, "constant_path");
+        int jp = nt_kind(nt, jcp) == NK_ConstantPathNode ? nt_ref(nt, jcp, "parent") : -1;
+        if (nt_kind(nt, jcp) == NK_ConstantPathNode && jp < 0) jpath[0] = 0;
+        else if (jp >= 0 && nt_kind(nt, jp) == NK_ConstantReadNode &&
+                 (is_builtin_class_name(nt_str(nt, jp, "name")) || is_builtin_module_name(nt_str(nt, jp, "name")))) {
+          qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
+          jhead = nt_str(nt, jp, "name");
+        } else if (jp >= 0) {
+          qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
+          char pbuf[256] = "";
+          const_path_written(nt, jp, pbuf, sizeof pbuf);
+          if (jpath[0] && pbuf[0]) strncat(jpath, "::", sizeof jpath - strlen(jpath) - 1);
+          strncat(jpath, pbuf, sizeof jpath - strlen(jpath) - 1);
+        } else {
+          qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
+        }
+      } else if (jk == NK_ConstantWriteNode) {
+        qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
+      } else {
+        int tgt = nt_ref(nt, j, "target"), jp = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
+        jpath[0] = 0;
+        if (jp >= 0) const_path_written(nt, jp, jpath, sizeof jpath);
+      }
+      int same_body = sp_streq(bpath, jpath);
+      if (same_body && sp_streq(jhead, head)) continue;
+      if (!same_body && !bpath[0]) continue;
       char msg[512];
       snprintf(msg, sizeof msg, "a class or module named %s under the builtin %s is not supported beside "
                "another definition of %s: spinel cannot keep the two apart; rename one of them",
-               ws[i].name, ws[i].head, ws[i].name);
-      unsupported_feature(c, ws[i].node, msg);
+               leaf, head, leaf);
+      unsupported_feature(c, cp, msg);
     }
   }
-  qci_free(&wx);
-  /* (which nested classes take a qualified name is decided after the
-     walk, by qc_rule_qualifies: elab_prov_apply) */
-  qc_free_headers();
-  free(ws);
+  ani_free(&defs);
+  free(hdrs);
+}
+
+/* Refuse a compact header `class Point::Sub` under a constant that holds a
+   Struct.new or Data.define class when written in another body or before a
+   `class Point` body reopening it. */
+static void qc_refuse_struct_holder_headers(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ANameIndex holders = { 0 };
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && class_def_is_record_call(nt, nt_ref(nt, w, "value"))) ani_add(&holders, wn, w);
+  }
+  if (!holders.n) return;
+  ani_sort(&holders);
+  const int *par = comp_parent_map(c);
+  const NodeKind HK[2] = { NK_ClassNode, NK_ModuleNode };
+  for (int hi = 0; hi < 2; hi++)
+    NT_FOREACH_KIND(nt, HK[hi], id) {
+      int cp = nt_ref(nt, id, "constant_path");
+      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantPathNode) continue;
+      int p = nt_ref(nt, cp, "parent");
+      if (p < 0) continue;
+      int hd = p;
+      while (nt_kind(nt, hd) == NK_ConstantPathNode && nt_ref(nt, hd, "parent") >= 0) hd = nt_ref(nt, hd, "parent");
+      int root_anc = nt_kind(nt, hd) == NK_ConstantPathNode && nt_ref(nt, hd, "parent") < 0;
+      const char *hn = (nt_kind(nt, hd) == NK_ConstantReadNode || root_anc) ? nt_str(nt, hd, "name") : NULL;
+      if (!hn) continue;
+      int fi = ani_first(&holders, hn);
+      if (fi >= holders.n || !sp_streq(holders.e[fi].name, hn)) continue;
+      char hpath[256];
+      qc_enclosing_path(nt, par, id, hpath, sizeof hpath);
+      for (int q = fi; q < holders.n && sp_streq(holders.e[q].name, hn); q++) {
+        int w = holders.e[q].v;
+        char wpath[256];
+        qc_enclosing_path(nt, par, w, wpath, sizeof wpath);
+        if (root_anc && wpath[0]) continue;
+        /* w must be visible from hpath (same body or an enclosing scope) */
+        size_t wl = strlen(wpath);
+        if (wl > 0 && !(sp_streq(hpath, wpath) ||
+                        (strncmp(hpath, wpath, wl) == 0 && hpath[wl] == ':' && hpath[wl + 1] == ':'))) continue;
+        int away = !sp_streq(hpath, wpath);
+        int shadowed = 0, reopened = 0, reopened_before = 0;
+        for (int ri = 0; ri < 2; ri++)
+          NT_FOREACH_KIND(nt, HK[ri], rh) {
+            int rcp = nt_ref(nt, rh, "constant_path");
+            const char *rn = rcp >= 0 && nt_kind(nt, rcp) == NK_ConstantReadNode ? nt_str(nt, rcp, "name") : NULL;
+            if (!rn || !sp_streq(rn, hn)) continue;
+            char rpath[256];
+            qc_enclosing_path(nt, par, rh, rpath, sizeof rpath);
+            if (sp_streq(rpath, wpath)) {
+              reopened = 1;
+              if (qc_header_runs_first(c, par, rh, id)) reopened_before = 1;
+            } else if (away && sp_streq(rpath, hpath)) {
+              shadowed = 1;
+            }
+          }
+        if (shadowed) continue;
+        if (!away && (!reopened || reopened_before)) continue;
+        char msg[512];
+        snprintf(msg, sizeof msg, "a class or module under %s, a constant that holds a Struct or Data class, "
+                 "is not supported here; write it in the body that writes %s, after any `class %s` body",
+                 hn, hn, hn);
+        unsupported_feature(c, id, msg);
+        break;
+      }
+    }
+  ani_free(&holders);
+}
+
+static void prepare_class_headers(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const NodeKind HK[2] = { NK_ClassNode, NK_ModuleNode };
+  for (int hi = 0; hi < 2; hi++)
+    NT_FOREACH_KIND(nt, HK[hi], id)
+      qc_anchor_object_header(nt, nt_ref(nt, id, "constant_path"));
+  qc_refuse_conditional_builder(c);
+  qc_refuse_builtin_parent_collisions(c);
+  qc_refuse_struct_holder_headers(c);
 }
 
 /* The rule that decides, after the walk, whether header id (of class k)
@@ -8135,7 +7351,7 @@ void qualify_colliding_reads(Compiler *c) {
        (elab_block_when, through key_name); renaming after the questions
        makes each see such a receiver as the registration walk saw it,
        whichever order the reads are met in. */
-    int *rn = NULL, nrn = 0, crn = 0;
+    int *rn = NULL, *rci = NULL, nrn = 0, crn = 0;
     const char **rcn = NULL;
     for (int i = 0; i < nt->count; i++) {
       NodeKind k = nt_kind(nt, i);
@@ -8147,16 +7363,18 @@ void qualify_colliding_reads(Compiler *c) {
       if (nrn == crn) {
         crn = crn ? crn * 2 : 64;
         rn = sp_xrealloc(rn, sizeof *rn * (size_t)crn);
+        rci = sp_xrealloc(rci, sizeof *rci * (size_t)crn);
         rcn = sp_xrealloc(rcn, sizeof *rcn * (size_t)crn);
       }
-      rn[nrn] = i; rcn[nrn++] = cn;
+      rn[nrn] = i; rci[nrn] = ci; rcn[nrn++] = cn;
     }
     elab_names_end(&nx);
     for (int q = 0; q < nrn; q++) {
       qc_keep_orig_name(nt, rn[q]);
       nt_node_set_str((NodeTable *)nt, rn[q], "qc_name", rcn[q]);
+      nt_node_set_int((NodeTable *)nt, rn[q], "qc_cls", rci[q] + 1);
     }
-    free(rn); free(rcn);
+    free(rn); free(rci); free(rcn);
     qc_free_reverse_flags();
   }
   elab_prov_free_leaves();
@@ -45871,7 +45089,10 @@ void rewrite_builtin_cm_alias_call(Compiler *c, int id) {
     nt_node_set_ref(nt, id, "receiver", recv);
   }
   else if (nt_kind(nt, recv) == NK_SelfNode) nt_node_reset(nt, recv, "ConstantReadNode");
-  if (nt_kind(nt, recv) == NK_ConstantReadNode) nt_node_set_str(nt, recv, "name", c->classes[ci].name);
+  if (nt_kind(nt, recv) == NK_ConstantReadNode) {
+    nt_node_set_str(nt, recv, "name", c->classes[ci].name);
+    nt_node_set_int(nt, recv, "made_class", ci + 1);
+  }
   nt_node_set_str(nt, id, "name", target);
   nt_mark_builtin_call(nt, id);
   free(target);
@@ -46888,7 +46109,10 @@ static int tmcv_sub_owns_maker(Compiler *c, int id, int k, const char *nm) {
    `Parser`s), which then resolves to no class */
 static int tmcv_class_read(Compiler *c, int at, int k) {
   int n = tmcv_node(c, "ConstantReadNode", at);
-  if (n >= 0) nt_node_set_str((NodeTable *)c->nt, n, "name", c->classes[k].name);
+  if (n >= 0) {
+    nt_node_set_str((NodeTable *)c->nt, n, "name", c->classes[k].name);
+    nt_node_set_int((NodeTable *)c->nt, n, "made_class", k + 1);
+  }
   return n;
 }
 static int tmcv_sub_arm(Compiler *c, int id, int k, const char *nm, int args) {
@@ -49243,7 +48467,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_ENUMERATOR_PRODUCE);         /* Enumerator.produce -> fiber generator */
   lower_run(c, &lc, LW_PARAM_DEFAULT_ASSIGNS_LOCAL); /* def m(p = (x = e)) reading x -> sentinel + callee guard */
   lower_run(c, &lc, LW_RECURSIVE_PARAM_DEFAULTS);   /* def m(x, y = m(..)) -> default helper method */
-  an_work_step(c, "qualify_colliding_classes", qualify_colliding_classes);
+  an_work_step(c, "prepare_class_headers", prepare_class_headers);
   /* the walk is a step of its own: a form it runs splices through the host,
      which lowers each splice as it is made; the rows a splice leaves to the
      program run once, at the walk's end */
@@ -55405,7 +54629,6 @@ void analyze_caches_free(Compiler *c) {
   memset(&g_cr_live_dyn, 0, sizeof g_cr_live_dyn);
   memset(&g_cr_live_adm, 0, sizeof g_cr_live_adm);
   g_cr_live_owner = NULL;
-  qc_free_headers();
   qc_free_reverse_flags();
   analyze_rbs_reset(c);
   bam_tab_free();

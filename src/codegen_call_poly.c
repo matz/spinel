@@ -235,6 +235,27 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     free(fv.p);
     return 1;
   }
+  /* and a boxed Thread's priority, stop?, wakeup, run and its writers
+     name=, report_on_exception= and priority= (sp_poly_thread_*), the
+     receiver read first, where no class of the program has the method,
+     instance or class side (`def self.run` on a boxed Class value) */
+  if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 && boxed_thread_method_fn(name, argc) &&
+      !nt_argv_has_splat(nt, argv, argc) && !cplan_boxed_own_arm(c, name, argc) &&
+      (g_poly_builtin_arm || !comp_name_answered(c, name, 1))) {
+    const char *fn = boxed_thread_method_fn(name, argc);
+    Buf fv; memset(&fv, 0, sizeof fv);
+    if (argc == 0) { buf_printf(&fv, "%s(", fn); emit_boxed(c, recv, &fv); buf_puts(&fv, ")"); }
+    else {
+      int tv = ++g_tmp, ta = ++g_tmp;
+      buf_printf(&fv, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, &fv);
+      buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+      poly_sync_arg_after_recv(c, argv[0], ta, &fv);
+      buf_printf(&fv, "%s(_t%d, _t%d); })", fn, tv, ta);
+    }
+    emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+    free(fv.p);
+    return 1;
+  }
   /* resume / transfer / raise on a boxed Fiber (one read out of an Array, or
      a local that was nil first). Anything else in the slot raises
      NoMethodError at run time -- but a boxed Thread answers #raise too (one

@@ -17657,6 +17657,16 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
     if (native_answer) buf_printf(b, "_t%d = _t%d; ", src_tv, box_tv);
     buf_puts(b, "break; }");
   }
+  /* and a Thread its name=, report_on_exception= and priority=, beside a
+     program's `attr_accessor :name`; each answers the value, which a send's
+     value temp (native_answer) holds already */
+  const char *thw = box_tv >= 0 ? boxed_thread_method_fn(nm, 1) : NULL;
+  if (thw) {
+    buf_printf(b, " case SP_BUILTIN_THREAD: (void)%s(_t%d, ", thw, box_tv);
+    if (at == TY_POLY || at == TY_UNKNOWN) buf_puts(b, src);
+    else emit_boxed_text(c, at, src, b);
+    buf_puts(b, "); break;");
+  }
   /* --share-strings: a String a shared boxed slot takes is its handle, as
      the typed store boxes it (emit_boxed's lift, share_lift_poly_ivar_stores) */
   int lift = vnode >= 0 && comp_poly_strbuf_lift_stored(c, vnode) && at == TY_STRING;

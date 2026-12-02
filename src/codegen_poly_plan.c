@@ -2949,6 +2949,20 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     else emit_unbox_text(c, ret, tv2, b);
     buf_puts(b, "; break;");
   }
+  /* and its priority, stop?, wakeup and run (sp_poly_thread_*, a boxed answer)
+     where the slot takes the value; another slot (a program's `def wakeup`
+     answering a Symbol) leaves the Thread to the dispatch's default arm */
+  if (argc == 0 && nt_ref(nt, id, "block") < 0 && boxed_thread_method_fn(name, 0) &&
+      (ret == TY_POLY || (sp_streq(name, "priority") && ret == TY_INT) || (sp_streq(name, "stop?") && ret == TY_BOOL))) {
+    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_N_THREAD_READER, -1, TY_UNKNOWN, PC_SAME);
+    char tv2[96];
+    snprintf(tv2, sizeof tv2, "%s(_t%d)", boxed_thread_method_fn(name, 0), tv);
+    buf_printf(b, " case SP_BUILTIN_THREAD: _t%d = ", tr);
+    if (ret == TY_POLY) buf_puts(b, tv2);
+    else if (is_scalar_ret(ret)) plan_put_boxed(c, plan_slot_oint(c, id, ret), ret, tv2, b);
+    else emit_unbox_text(c, ret, tv2, b);
+    buf_puts(b, "; break;");
+  }
   /* IO#read on a poly value when a user class owns `read` (ffi's
      Pointer#read(type)): a File in the same slot still reads itself */
   if (argc == 0 && sp_streq(name, "read") && (ret == TY_POLY || ret == TY_STRING)) {

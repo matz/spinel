@@ -1,0 +1,41 @@
+"worker"
+"worker"
+false
+false
+false
+0
+10
+3
+-2
+"no implicit conversion from nil to integer"
+"no implicit conversion from nil to integer"
+"no implicit conversion of Symbol into Integer"
+"no implicit conversion of Symbol into Integer"
+"no implicit conversion of String into Integer"
+"no implicit conversion of String into Integer"
+-2
+[:boxed, "wk", true]
+[:boxed, "no implicit conversion of Symbol into String", "wk"]
+[:boxed, "string contains null byte", "wk"]
+[:boxed, "integer 2147483648 too big to convert to 'int'"]
+[:boxed, "integer -2147483649 too small to convert to 'int'"]
+[:typed, "wk", true]
+[:typed, "no implicit conversion of Symbol into String", "wk"]
+[:typed, "string contains null byte", "wk"]
+[:typed, "integer 2147483648 too big to convert to 'int'"]
+[:typed, "integer -2147483649 too small to convert to 'int'"]
+true
+true
+true
+:woken
+true
+true
+2
+"killed thread"
+"undefined method 'priority' for an instance of Integer"
+"undefined method 'wakeup' for an instance of Integer"
+"undefined method 'run' for an instance of Integer"
+"undefined method 'stop?' for an instance of Integer"
+"undefined method 'name=' for an instance of Integer"
+"undefined method 'priority=' for an instance of Integer"
+[true, true, true, true, true, true, true, true, true, true, true, true]

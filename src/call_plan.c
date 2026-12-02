@@ -8546,6 +8546,18 @@ typedef enum { CTL_VALUE, CTL_SELF, CTL_ANY } CtLandKind;
 /* except: the CORE_ slot of a conversion's own class (IcCall.target), whose
    values (an instance of a subclass too) it leaves as they are; -1 for none */
 typedef struct { CtLandKind kind; int node, except, inst_only; } CtLanding;   /* inst_only: only the classes' instance sides are asked (a reader of an instance's methods) */
+/* May a call that node id makes, landing on at (whose value is of type
+   rt), run on class k's Class object: not where the value is of a builtin
+   kind other than Class (a Float, a String), nor where the walk bounds the
+   Class values the call's receiver holds and none is k or under it
+   (poly_cls_value_reaches), as the boxed dispatch takes no arm for k there
+   (poly_cls_value_cands). `to_f.truncate(n)` asked a module's
+   `def self.truncate(s)` and made its entry, which passes n to s. */
+static int ct_class_value_lands(Compiler *c, int id, CtLanding at, TyKind rt, int k) {
+  if (at.kind != CTL_VALUE || at.node < 0) return 1;
+  if (!ty_is_untyped(rt)) return rt == TY_CLASS;
+  return at.node != nt_ref(c->nt, id, "receiver") || poly_cls_value_reaches(c, id, k);
+}
 /* The classes (and sides) a call of nm that node id makes may run on, landing
    on at (self too where at's node is a SelfNode). Each handed to fn with the
    flags call_target is asked with (ct_version_classes, ct_implied_classes). */
@@ -8594,7 +8606,8 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
     const int *hold = ver_holders(c, nm, &nh);
     fn(c, id, nm, -1, CT_TOP, arg);
     for (int i = 0; i < nh; i++)
-      if (!at.inst_only || !hold[2 * i + 1]) fn(c, id, nm, hold[2 * i], hold[2 * i + 1] ? CT_CMETHOD : 0, arg);
+      if (!hold[2 * i + 1] || (!at.inst_only && ct_class_value_lands(c, id, at, rt, hold[2 * i])))
+        fn(c, id, nm, hold[2 * i], hold[2 * i + 1] ? CT_CMETHOD : 0, arg);
     /* a name a call may run ahead of (elab_method_late) has its entries made
        per class the call meets (ver_absent_note), a holder's descendant or
        includer among them: each class its boxed dispatch takes an arm for,
@@ -8609,14 +8622,15 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
       const PolyCand *pcs = comp_poly_candidates_at(c, id, nm, &npc);
       for (int i = 0; i < npc; i++) fn(c, id, nm, pcs[i].cls, 0, arg);
       pcs = at.inst_only ? NULL : comp_cmethod_candidates(c, nm, &npc);
-      for (int i = 0; pcs && i < npc; i++) fn(c, id, nm, pcs[i].cls, CT_CMETHOD, arg);
+      for (int i = 0; pcs && i < npc; i++)
+        if (ct_class_value_lands(c, id, at, rt, pcs[i].cls)) fn(c, id, nm, pcs[i].cls, CT_CMETHOD, arg);
     }
     int obj = oc;
     oc = -1;   /* (Object among them, where its chain holds two) */
     for (int i = c->ver_ix_nb ? c->ver_names[sp_strhash(nm) % c->ver_ix_nb] : -1;
          i >= 0; i = c->ver_names_next[i]) {   /* and the class of each later prepend's copy */
       const struct VerEntry *e = &c->ver_entries[i];
-      if (e->guard != VER_ENTRY_CHAIN && sp_streq(e->name, nm)) fn(c, id, nm, e->cls, e->sg ? CT_CMETHOD : 0, arg);
+      if (e->guard != VER_ENTRY_CHAIN && sp_streq(e->name, nm) && (!e->sg || ct_class_value_lands(c, id, at, rt, e->cls))) fn(c, id, nm, e->cls, e->sg ? CT_CMETHOD : 0, arg);
       /* (a value no class of the program holds meets Object's chain entry: a module included into Object, or a top-level def, beside versions) */
       else if (e->guard == VER_ENTRY_CHAIN && !e->sg && e->cls == obj && sp_streq(e->name, nm)) fn(c, id, nm, obj, 0, arg);
     }

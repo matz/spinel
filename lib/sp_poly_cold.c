@@ -10059,6 +10059,8 @@ sp_StrArray *sp_dir_glob_multi_flags(sp_RbVal pats, const char *base, sp_int fla
   SP_GC_ROOT_RBVAL(pats);
   SP_GC_ROOT_STR(base);
   SP_GC_ROOT_RBVAL(sort);
+  if (sort.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("expected true or false as sort: %s", sp_poly_inspect(sort)));
   sp_PolyArray *ps = sp_enum_items_from(pats);
   SP_GC_ROOT(ps);
   sp_StrArray *out = sp_StrArray_new();

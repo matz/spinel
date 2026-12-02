@@ -968,7 +968,7 @@ int emit_output_call(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv >= 0) return 0;
+  if (!name || recv >= 0 || (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0))) return 0;
   /* (a tail output call, a proc's or a block's last statement, comes here and not through emit_call_stmt: under
      --defer-refusals its refusal stands at the call all the same) */
   refuse_prepass_at_emit(c, id);

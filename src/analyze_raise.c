@@ -433,6 +433,7 @@ static int rf_call(RF *f, int from_scope, int id, int in_block, int depth) {
   /* (a bare call raises where its owner gives one of its selves the raise, whatever method the plan targets:
      cplan_bare_may_raise) */
   if (cplan_bare_may_raise(c, id) > 0) return 1;
+  if (nt_str(nt, id, "vis_enforce")) return 1;
 
   CallPlan pl = cplan_user(c, id);
   if (pl.dispatch == CP_REFUSE || pl.vis_cell || pl.closed || pl.absent ||

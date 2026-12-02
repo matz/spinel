@@ -1424,11 +1424,16 @@ static void emit_poly_index_cases(TyKind ret, int tr, int tv, const char *idxref
 /* Whether a user class defines `name` as a class-level method. Only that one
    can answer a class-tagged value: an instance method's receiver carries
    SP_TAG_OBJ, so the class-tagged arm stays beside the user arms (a class
-   value must not reach them by its cls_id, which is the class's own id). */
+   value must not reach them by its cls_id, which is the class's own id).
+   A class whose Class object the receiver cannot hold (poly_cls_value_reaches)
+   does not count: the class-side switch (emit_poly_cls_value_prearm) has no
+   arm for it either, so declining would leave every class value with no
+   answer at all (a `def self.name` in one class made `k.name` raise for an
+   unrelated class held in k). */
 static int recv_user_cdefines(Compiler *c, int id, const char *name) {
   if (g_poly_builtin_arm) return 0;
   for (int uk = 0; uk < c->nclasses; uk++)
-    if (call_target(c, id, uk, name, CT_CMETHOD, NULL) >= 0) return 1;
+    if (call_target(c, id, uk, name, CT_CMETHOD, NULL) >= 0 && poly_cls_value_reaches(c, id, uk)) return 1;
   return 0;
 }
 

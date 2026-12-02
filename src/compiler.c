@@ -7299,6 +7299,13 @@ int class_recv_may_be_dynamic(Compiler *c, int recv) {
       rk == NK_IfNode || rk == NK_UnlessNode || rk == NK_CaseNode ||
       nt_is_logical_op_kind(rk))
     return 1;
+  /* ...as does a parenthesized sequence (`(Object.new; klass)`), whose
+     value is its last statement's; one wrapped expression is that
+     expression's */
+  if (rk == NK_ParenthesesNode) {
+    int in = nt_paren_single(nt, recv);
+    return in != recv ? class_recv_may_be_dynamic(c, in) : nt_ref(nt, recv, "body") >= 0;
+  }
   /* A constant assigned a class value (`K = make`) names no class it knows */
   if (nt_is_const_ref_kind(rk)) return const_writes_may_hold_class(c, recv);
   if (rk != NK_CallNode) return 0;

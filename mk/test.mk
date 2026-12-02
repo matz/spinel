@@ -1986,7 +1986,13 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	    { echo "backtrace-test: FAIL (compile joint_guard_line)"; ok=0; }; \
 	  "$$tmp/jg" > "$$tmp/jg.out" 2>&1; \
 	  grep -q "joint_guard_line.rb:8:in .upd'" "$$tmp/jg.out" || \
-	    { echo "backtrace-test: FAIL (a joint guard's first index raised under another statement's line)"; cat "$$tmp/jg.out"; ok=0; };; \
+	    { echo "backtrace-test: FAIL (a joint guard's first index raised under another statement's line)"; cat "$$tmp/jg.out"; ok=0; }; \
+	  $(SPINEL) --debug --no-inline-hot test/backtrace/repeated_raise.rb -o "$$tmp/rr" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile repeated_raise)"; ok=0; }; \
+	  "$$tmp/rr" > "$$tmp/rr.out" 2>&1; \
+	  for f in "repeated_raise.rb:10:in .find'" "repeated_raise.rb:11:in .block in find'" "repeated_raise.rb:13:in .lookup'" "^same$$" "^fast$$"; do \
+	    grep -q "$$f" "$$tmp/rr.out" || { echo "backtrace-test: FAIL (repeated raises: no $$f; each one's lines asked of addr2line again?)"; cat "$$tmp/rr.out"; ok=0; }; \
+	  done;; \
 	esac; \
 	$(SPINEL) -g test/backtrace/cold_split.rb -o "$$tmp/cs" >/dev/null 2>&1 || \
 	  { echo "backtrace-test: FAIL (compile cold_split)"; ok=0; }; \

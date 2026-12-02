@@ -2762,14 +2762,16 @@ else {                                        /* macOS: "<idx> <image> <addr> <s
    without a line, leaves the frame without one (lines[i] stays 0). A return
    address is one past the call, so the call's own line is asked at addr - 1.
    The file of the line goes to files[i] (malloc'd), for sp_bt_block_depth. */
-static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
+static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   char exe[1024];
   ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1);
   if (el <= 0) return;
   exe[el] = 0;   /* readlink writes no NUL: end the path before searching it */
   if (strchr(exe, '\'')) return;
   Dl_info di;
-  if (!dladdr(buf[0], &di) || !di.dli_fbase) return;
+  /* the program's own load address, from a function of it: buf is the
+     frames sp_bt_lines has no line for yet, and its first may be any of them */
+  if (!dladdr((void *)sp_bt_lines_ask, &di) || !di.dli_fbase) return;
   const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)di.dli_fbase;
   uintptr_t bias = eh->e_type == ET_DYN ? (uintptr_t)di.dli_fbase : 0;
   char cmd[4096];
@@ -2783,6 +2785,7 @@ static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
   if (!p) return;
   char line[2048];
   for (int i = 0; i < n && SP_SIG_BLOCKING(fgets(line, sizeof line, p)); i++) {
+    lines[i] = 0;   /* answered, if with no line (sp_bt_lines keeps it) */
     char *c = strrchr(line, ':');
     if (c && c[1] >= '1' && c[1] <= '9') {
       lines[i] = atoi(c + 1);
@@ -2798,7 +2801,7 @@ static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
    step). The main image's load address is handed over with -l, so the
    run-time addresses are asked as they are; each answer line ends in
    "(file:line)". */
-static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
+static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   char exe[1024];
   uint32_t el = sizeof exe;
   if (_NSGetExecutablePath(exe, &el) != 0 || strchr(exe, '\'')) return;
@@ -2813,6 +2816,7 @@ static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
   if (!p) return;
   char line[2048];
   for (int i = 0; i < n && SP_SIG_BLOCKING(fgets(line, sizeof line, p)); i++) {
+    lines[i] = 0;   /* answered, if with no line (sp_bt_lines keeps it) */
     char *close = strrchr(line, ')');
     char *open = close ? strrchr(line, '(') : NULL;
     char *c = open ? strrchr(open, ':') : NULL;
@@ -2822,6 +2826,84 @@ static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
     }
   }
   pclose(p);
+}
+#endif
+
+#if (defined(__linux__) || defined(__APPLE__)) && defined(HAVE_EXECINFO_H)
+#ifdef SP_THREADS
+#include <pthread.h>
+/* only the threaded runtime runs Ruby on more than one OS thread; the other
+   links no libpthread (a -static link with an older glibc would miss it) */
+static pthread_mutex_t sp_bt_line_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_BT_LINE_LOCK()   pthread_mutex_lock(&sp_bt_line_lock)
+#define SP_BT_LINE_UNLOCK() pthread_mutex_unlock(&sp_bt_line_lock)
+#else
+#define SP_BT_LINE_LOCK()   ((void)0)
+#define SP_BT_LINE_UNLOCK() ((void)0)
+#endif
+/* The lines sp_bt_lines_ask found, by return address. Every rescue in a debug
+   build formats the backtrace of its raise, and each ask starts addr2line (or
+   atos), a few milliseconds a time: a program raising and rescuing in a loop
+   ran about 2,000 times slower under --debug. The program's file does not
+   change while it runs, so an address answered once is answered from here;
+   only addresses not seen yet are asked. An answer without a line is kept
+   too, but an address the tool gave no answer for (it failed to start) is
+   not, so a later backtrace asks it again. The table stops growing when
+   full; what does not fit is asked each time, as before. */
+#define SP_BT_LINE_CACHE 4096   /* a power of two */
+typedef struct { void *addr; int line; char *file; } sp_bt_line_ent;
+static sp_bt_line_ent sp_bt_line_cache[SP_BT_LINE_CACHE];
+static int sp_bt_line_cached = 0;
+
+static sp_bt_line_ent *sp_bt_line_slot(void *addr) {   /* under the lock */
+  size_t h = ((uintptr_t)addr >> 2) * (size_t)0x9E3779B97F4A7C15ULL;
+  for (size_t k = 0; k < SP_BT_LINE_CACHE; k++) {
+    sp_bt_line_ent *e = &sp_bt_line_cache[(h + k) & (SP_BT_LINE_CACHE - 1)];
+    if (!e->addr || e->addr == addr) return e;
+  }
+  return NULL;
+}
+
+static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
+  void **miss = (void **)malloc(sizeof *miss * (size_t)n);
+  int *mi = (int *)malloc(sizeof *mi * (size_t)n);
+  int m = 0;
+  if (!miss || !mi) { free(miss); free(mi); sp_bt_lines_ask(buf, n, lines, files); return; }
+  SP_BT_LINE_LOCK();
+  for (int i = 0; i < n; i++) {
+    sp_bt_line_ent *e = sp_bt_line_slot(buf[i]);
+    if (e && e->addr) {
+      lines[i] = e->line;
+      if (files && e->file) files[i] = strdup(e->file);
+    } else { miss[m] = buf[i]; mi[m] = i; m++; }
+  }
+  SP_BT_LINE_UNLOCK();
+  if (m > 0) {
+    /* asked outside the lock: the tool runs for milliseconds. A frame the
+       tool answered has a line, or the line 0 an answer without one leaves;
+       ml < 0 marks one it never answered (a negative line never comes back) */
+    int *ml = (int *)malloc(sizeof *ml * (size_t)m);
+    char **mf = (char **)calloc((size_t)m, sizeof *mf);
+    if (ml && mf) {
+      for (int k = 0; k < m; k++) ml[k] = -1;
+      sp_bt_lines_ask(miss, m, ml, mf);
+      SP_BT_LINE_LOCK();
+      for (int k = 0; k < m; k++) {
+        if (ml[k] < 0) continue;
+        lines[mi[k]] = ml[k];
+        if (files && mf[k]) files[mi[k]] = strdup(mf[k]);
+        sp_bt_line_ent *e = sp_bt_line_cached < SP_BT_LINE_CACHE * 3 / 4 ? sp_bt_line_slot(miss[k]) : NULL;
+        if (e && !e->addr) {
+          e->addr = miss[k]; e->line = ml[k]; e->file = mf[k]; mf[k] = NULL;
+          sp_bt_line_cached++;
+        }
+      }
+      SP_BT_LINE_UNLOCK();
+      for (int k = 0; k < m; k++) free(mf[k]);
+    }
+    free(ml); free(mf);
+  }
+  free(miss); free(mi);
 }
 #else
 static void sp_bt_lines(void **buf, int n, int *lines, char **files) { (void)buf; (void)n; (void)lines; (void)files; }

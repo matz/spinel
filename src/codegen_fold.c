@@ -4468,6 +4468,11 @@ int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   int rd_lbl = (body >= 0 && subtree_has_own_redo(nt, body)) ? redo_label_push(body) : 0;
   int rd_head = rd_lbl ? block_param_rebind_len(nt, body) : 0;
+  /* (the body's own calls, as emit_iter_loop_stmts reads them: inside a
+     dispatch's builtin arm a program class still owns their names -- an
+     `inject` block's `x.to_str` took String's row and wrote its C string
+     into a boxed local beside an alias_method :to_str) */
+  int arm = step_arm_begin();
   for (int j = 0; j <= bn - 1; j++) {
     if (rd_lbl && j == (rd_head < bn - 1 ? rd_head : bn - 1)) {
       if (sep) buf_printf(b, "_redo_%d: ; ", rd_lbl);
@@ -4477,6 +4482,7 @@ int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *
     emit_stmt(c, bb[j], b, indent);
     if (sep) buf_puts(b, sep);
   }
+  step_arm_end(c, arm);
   return rd_lbl;
 }
 

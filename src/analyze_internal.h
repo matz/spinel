@@ -587,6 +587,9 @@ void seed_unsupplied_nil_defaults(Compiler *c);
 int infer_container_flow(Compiler *c);
 void an_cls_facts(Compiler *c);   /* analyze_cls.c (#8530) */
 int an_builtin_only_p(void);
+/* Is the builtin-only re-derivation (an_builtin_answer) asking about the call whose receiver is recv: the answer of
+   a dispatch's default arm, which takes the receivers no class's method of the name answers? */
+int an_builtin_reading(int recv);
 int an_read_only_inference(void);
 unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is keyed by */
 int infer_memo_usable(void);                       /* ... and whether it is in use */

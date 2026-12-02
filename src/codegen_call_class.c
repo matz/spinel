@@ -7100,11 +7100,15 @@ static int refl_md_asked_names(Compiler *c, ReflNames *out) {
   }
   return 1;
 }
-/* The names the table holds rows for (emit_refl_method_defined), into rn */
-static void refl_md_table_names(Compiler *c, ReflNames *rn) {
-  ReflNames asked;
-  memset(&asked, 0, sizeof asked);
-  int only = refl_md_asked_names(c, &asked);
+/* Is m among r's names? */
+static int refl_names_has(const ReflNames *r, const char *m) {
+  for (int i = 0; i < r->n; i++) if (sp_streq(r->v[i], m)) return 1;
+  return 0;
+}
+/* The names the table holds rows for (emit_refl_method_defined), into rn; the names its callers ask, into asked,
+   where every caller names its method by a literal (the return is 1), which the caller frees */
+static int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked) {
+  int only = refl_md_asked_names(c, asked);
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && c->scopes[s].class_id >= 0) refl_note(rn, c->scopes[s].name, 0);
   for (int k = 0; k < c->nclasses; k++) cplan_chain_names(c, k, md_name_note, rn);
@@ -7113,21 +7117,21 @@ static void refl_md_table_names(Compiler *c, ReflNames *rn) {
   if (only) {
     int w = 0;
     for (int i = 0; i < rn->n; i++) {
-      int keep = 0;
-      for (int j = 0; j < asked.n && !keep; j++) keep = sp_streq(rn->v[i], asked.v[j]);
-      if (keep) { rn->v[w] = rn->v[i]; rn->show[w] = rn->show[i]; w++; }
+      if (refl_names_has(asked, rn->v[i])) { rn->v[w] = rn->v[i]; rn->show[w] = rn->show[i]; w++; }
       else free(rn->v[i]);
     }
     rn->n = w;
   }
-  refl_free(&asked);
+  return only;
 }
 /* See codegen_call_arms.h. */
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
   if (!refl_md_dynamic_used(c)) return;
-  ReflNames rn;
+  ReflNames rn, asked;
   memset(&rn, 0, sizeof rn);
-  refl_md_table_names(c, &rn);
+  memset(&asked, 0, sizeof asked);
+  refl_md_table_names(c, &rn, &asked);
+  refl_free(&asked);
   for (int k = 0; k < c->nclasses; k++)
     for (int i = 0; i < rn.n; i++)
       for (int own = 0; own < 2; own++) {
@@ -7140,14 +7144,43 @@ void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
       }
   refl_free(&rn);
 }
+/* The rows of Kernel's functions for class k: private methods of every class under Object (a module has none),
+   except where a word on k's chain undefines one or opens it (`public :putc`), which answers as it says. A
+   function the program defines on the chain has its row among the names'. Only the names the callers ask
+   (asked; NULL where one asks by a value). The count of rows. */
+static int refl_md_kernel_rows(Compiler *c, int k, const ReflNames *asked, Buf *rows) {
+  if (comp_class_is_module(c, &c->classes[k]) || !cplan_self_reaches_object(c, k)) return 0;
+  int n = 0;
+  for (int i = 0; kernel_private_method_at(i); i++) {
+    const char *kn = kernel_private_method_at(i);
+    if (asked && !refl_names_has(asked, kn)) continue;
+    int at = -1, v = cplan_method_vis(c, -1, k, kn, 0, &at), undef = cplan_undefined(c, k, 0, kn);
+    CplanPresence pr;
+    cplan_table_presence(c, k, 0, kn, &pr);
+    if (pr.table) continue;
+    n++;
+    if (!undef && at < 0) {
+      /* (the function itself: one row per name asked, or one for them all) */
+      if (asked) buf_printf(rows, "      if (inherit && (mask & 4) && !strcmp(name, \"%s\")) return 1;\n", kn);
+      continue;
+    }
+    buf_printf(rows, "      if (!strcmp(name, \"%s\")) return ", kn);
+    if (undef) buf_puts(rows, "0;\n");
+    else buf_printf(rows, "(inherit || %d) && (%d & mask) != 0;\n", at == k, core_bit_of_vis(v));
+  }
+  if (asked) return n;
+  buf_puts(rows, "      if (inherit && (mask & 4) && sp_nomethod_kernel_private(name)) return 1;\n");
+  return 1;
+}
 void emit_refl_method_defined(Compiler *c, Buf *b) {
   /* every name a method or attr accessor of any class carries; where every
      caller names its method by a literal, those names alone: a row of
      another name is one no caller reads. The cells the rows' guarded
      presences read are kept for them (refl_md_table_cells) */
-  ReflNames rn;
+  ReflNames rn, asked;
   memset(&rn, 0, sizeof rn);
-  refl_md_table_names(c, &rn);
+  memset(&asked, 0, sizeof asked);
+  int only = refl_md_table_names(c, &rn, &asked);
   char **names = rn.v;
   int nn = rn.n;
   buf_puts(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
@@ -7191,6 +7224,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       } else buf_printf(&rows, "\")) return (inherit || %d) && (%d & mask) != 0;\n", own, vis);
       nrows++;
     }
+    nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
       buf_puts(b, rows.p);
@@ -7207,6 +7241,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   }
   buf_puts(b, "  }\n  return 0;\n}\n");
   refl_free(&rn);
+  refl_free(&asked);
 }
 
 int refl_im_params_used(Compiler *c) {

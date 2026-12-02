@@ -1685,7 +1685,8 @@ void pa_report(void);
 typedef enum {
   CN_NONE,     /* not nil here, a `&.` call, or a method the program gives nil */
   CN_RAISE,    /* nil has no such method: NoMethodError, after the operands */
-  CN_ANSWER,   /* nil has it (is_nil_method): NilClass answers, where its
+  CN_ANSWER,   /* nil has it (is_nil_method, or respond_to_missing? where the
+                  call ignores visibility): NilClass answers, where its
                   answer has the call's type (nil_answer_text); a call whose
                   answer has not is emitted as before, untested */
   CN_PROGRAM   /* the program gives nil the method (NilClass's or Object's,
@@ -1716,6 +1717,25 @@ int cplan_top_def_vis(Compiler *c, int call, const char *name);
    has the def private at it? Such a call does not find the def: the receiver's
    method_missing answers it, or the private-method raise does. */
 int cplan_top_def_closed(Compiler *c, int call, const char *name);
+/* Is Kernel's function `name`, a private method of every object, closed to call `call` on an instance of class k
+   (-1: of any class): a public_send, or a call with an explicit receiver that is not self, unless a word on k's
+   chain makes it public (`public :putc`)? CRuby's lookup finds it and refuses it, so the receiver's
+   method_missing answers the call, or BasicObject's raises the private-method error. */
+int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name);
+/* Is Kernel's function the target of call id, a send's retargeted call (`o.send(:format, ...)`, `o.__send__`):
+   o is an object of a program class with Kernel above it, and neither that class, a class below it that may have
+   instances (the classes the dispatch on o's class gives arms), nor a top-level def has a method of the name; or o
+   is of a builtin type (nil, an Integer, a String, ...) whose class's chain has none, by CRuby's tables and the
+   program's methods? Or, where a class below o's has one, is the call being read for the
+   default arm of the dispatch on o's class (the builtin reading: an_builtin_reading, the arm's g_poly_builtin_arm),
+   which takes the receivers without one? The send reaches the private function, which does not read its receiver
+   (not one that reads the calling frame): inference types it as the bare call, and Kernel's emitters render it so
+   (emit_kernel_fn), the receiver run first for its effect. */
+int cplan_send_kernel_fn(Compiler *c, int id);
+/* Does a nil receiver of send call id reach Kernel's function: the call's target is Kernel's, or the call re-enters
+   the dispatch over its receiver's subclasses, whose default arm, which a box of nil takes, is; and NilClass, by
+   CRuby's tables and the program, has no method of the name? Then the call needs no nil test (cplan_nil). */
+int cplan_send_kernel_nil(Compiler *c, int id);
 /* Is method_missing scope mi only a super that reaches BasicObject's (desugar_method_missing_super marks it)?
    Then it adds nothing to the lookup's own raise: a call closed to its receiver raises its private-method
    error whether or not the class has it. */
@@ -2084,7 +2104,7 @@ int cplan_scope_runs_on(Compiler *c, int e, int k);
 int cplan_bare_kernel(Compiler *c, int id);
 /* What Kernel's function of bare call id's name answers for the code being
    made (name: the one the emission calls it by, which a view may retarget).
-   The kconv guard of emit_call_kernel_arms asks it; cplan_bare_kernel,
+   Kernel's emitters ask it (kernel_fn_reaches, emit_kernel_fn); cplan_bare_kernel,
    cplan_kernel_row and the eval refusal read the walk over the selves alone
    (kernel_reach, KF_MISS to KF_HELD), which does not depend on the emission:
      KF_NONE  the enclosing chain of the self the code names (cplan_bare_self_at

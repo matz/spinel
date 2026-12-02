@@ -743,6 +743,8 @@ static int boxed_io_byte_mode(const NodeTable *nt, const char *name, int argc, c
 
 /* the IO methods on a poly receiver that may hold a stream (write, read, gets, puts, print, ...) */
 int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  /* (a send whose target is Kernel's function, a dispatch's default arm among them: Kernel's arms, cplan_send_kernel_fn) */
+  if (recv >= 0 && cplan_send_kernel_fn(c, id)) return 0;
   if (emit_io_read_nonblock_outbuf(c, id, b)) return 1;
   /* IO instance methods on a poly-carried handle (an IO.pipe element): unbox
      and dispatch, unless a user class defines the name (then the general poly

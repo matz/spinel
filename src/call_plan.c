@@ -10444,6 +10444,8 @@ static KernelFn kernel_reach(Compiler *c, int id, int priv) {
 }
 /* See call_plan.h. */
 int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
+  /* (a send whose target is Kernel's function has no owner: the receiver's chain has none, cplan_send_kernel_fn) */
+  if (cplan_send_kernel_fn(c, id)) return 0;
   return cplan_bare_owned(c, id, cplan_bare_self_at(c, id, iec, emc));
 }
 /* See call_plan.h. */
@@ -10477,8 +10479,10 @@ int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int em
 }
 /* See call_plan.h. */
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc) {
+  if (cplan_send_kernel_fn(c, id)) return KF_ALL;
   if (cplan_kernel_owned(c, id, iec, emc)) return KF_NONE;
-  if (cplan_kernel_shadowed(c, id, name, iec, emc)) return KF_TOP;
+  /* (cplan_kernel_shadowed's other half: the owner was asked above) */
+  if (name && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return KF_TOP;
   return kernel_reach(c, id, 1);
 }
 /* See call_plan.h. */
@@ -14807,6 +14811,73 @@ int cplan_top_def_closed(Compiler *c, int call, const char *name) {
 }
 
 /* See call_plan.h. */
+int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name) {
+  if (call < 0 || !kernel_private_method(name) || !cplan_call_enforces_vis(c, call)) return 0;
+  /* (a word on k's chain, `public :putc`, opens it: the visibility it declares) */
+  int at = -1, v = k >= 0 ? cplan_method_vis(c, call, k, name, 0, &at) : SP_VIS_PRIVATE;
+  return at < 0 || v != SP_VIS_PUBLIC;
+}
+
+/* Does an instance of builtin class cls reach Kernel's function `name` by a send: CRuby's tables give no class on its
+   chain ahead of Object a method of the name (nor undefine it there), and the program gives none on the chain, Object
+   and Kernel included, nor a top-level def? (cplan_send_kernel_fn's, for a receiver of a builtin type) */
+static int send_kernel_builtin_cls(Compiler *c, int id, const char *cls, const char *name) {
+  if (!cls || builtin_answers_ahead_of(cls, name, "Object")) return 0;
+  for (int i = 0; builtin_ancestor_at(cls, i); i++) {
+    int k = comp_builtin_class_named(c, builtin_ancestor_at(cls, i));
+    if (k >= 0 && (call_target(c, id, k, name, CT_OWN, NULL) >= 0 || cplan_undefined(c, k, 0, name))) return 0;
+  }
+  return call_target(c, id, -1, name, CT_TOP, NULL) < 0;
+}
+
+/* cplan_send_kernel_fn's, and with nilq set, cplan_send_kernel_nil's: a call that re-enters the dispatch over the
+   receiver's subclasses answers too, whose default arm takes nil (a box of nil is no arm's class) */
+static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int recv = name ? nt_ref(nt, id, "receiver") : -1, argc = 0;
+  /* (not a send with a block, whose break and next leave the send: the bare call's lowering of the block is its own;
+     nor one that keeps the visibility rules, a send of public_send) */
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || !nt_str(nt, id, "send_blind") || cplan_call_enforces_vis(c, id) ||
+      nt_safe_nav(nt, id) ||
+      nt_ref(nt, id, "block") >= 0 || cplan_builtin_call(c, id) || !kernel_private_method(name) ||
+      is_frame_reading_function(name))
+    return 0;
+  call_args(nt, id, &argc);
+  /* (the default arm of the dispatch on the receiver's class, the builtin reading of the call, which views the
+     receiver boxed where it emits: the receivers no class's method of the name takes, of that class or a class below
+     it; not an arm that pins it to a builtin's face) */
+  int dflt = an_builtin_reading(recv) || (g_poly_builtin_arm && g_pd_skip == id);
+  TyKind rt = comp_ntype(c, recv);
+  if (dflt && rt == TY_POLY) rt = cg_natural_type(c, recv);
+  if (!bop_kernel_fn(name, argc, 0, -1)) return 0;
+  /* (a receiver of a builtin type, nil's included: its class's chain, by CRuby's tables and the program's methods; a
+     Boolean's both classes. Not a class object, whose singleton methods its class's chain does not hold) */
+  if (rt == TY_BOOL)
+    return send_kernel_builtin_cls(c, id, "TrueClass", name) && send_kernel_builtin_cls(c, id, "FalseClass", name);
+  if (!ty_is_object(rt))
+    return rt != TY_CLASS && core_of_type(rt) >= 0 && send_kernel_builtin_cls(c, id, core_class_name(core_of_type(rt)), name);
+  int k = ty_object_class(rt);
+  if (k < 0 || k >= c->nclasses || cplan_class_kernel(c, k) != KERN_HAS || call_target(c, id, -1, name, CT_TOP, NULL) >= 0)
+    return 0;
+  /* (nor where an undef of the name stands on the chain of the class or a class below it: the lookup stops there,
+     and method_missing answers. A dispatch's default arm takes those classes too, so it keeps its answer) */
+  for (int d = 0; d < c->nclasses; d++)
+    if ((d == k || is_descendant(c, d, k)) && cplan_undefined(c, d, 0, name)) return 0;
+  /* (else the receiver's class and every class below it that may have instances, which the dispatch on the class
+     gives arms, have none: UC_SEND_BLIND's) */
+  return dflt || (!send_blind_recv_owns(c, id, recv, rt, name) && (nilq || !comp_built_subclass_answers(c, k, name)));
+}
+
+/* See call_plan.h. */
+int cplan_send_kernel_fn(Compiler *c, int id) { return send_kernel_fn_of(c, id, 0); }
+
+/* See call_plan.h. */
+int cplan_send_kernel_nil(Compiler *c, int id) {
+  return send_kernel_fn_of(c, id, 1) && send_kernel_builtin_cls(c, id, core_class_name(CORE_NILCLASS), nt_str(c->nt, id, "name"));
+}
+
+/* See call_plan.h. */
 int cplan_top_def_absent(Compiler *c, int call, const char *name) {
   int tm = call >= 0 && name ? call_target(c, -1, -1, name, CT_TOP, NULL) : -1;
   return tm >= 0 && ct_undefined_at(c, call, -1, name, CT_TOP, tm);
@@ -15093,6 +15164,8 @@ int cplan_nil(Compiler *c, int id) {
     int k = ty_object_class(rt);
     if (!call_answers(c, id, k, nm, 0, NULL)) return CN_NONE;
   }
+  /* ...and a send whose target, or its dispatch's default arm's, is Kernel's function, which nil reaches too */
+  if (cplan_send_kernel_nil(c, id)) return CN_NONE;
   /* the typed String bang emitter tests a receiver it does not write back
      into a variable itself (sp_nil_recv), and marks the plain form it emits
      for it: a second test here would only repeat that one */
@@ -15100,6 +15173,9 @@ int cplan_nil(Compiler *c, int id) {
   if (rt == TY_STRING && ty_str_typed_bang_flags(nm) && comp_ntype(c, id) != TY_ENUMERATOR &&
       !str_mut_var_recv(c, r) && !sb_shadowed_reader(c, r))
     return CN_NONE;
+  /* respond_to?'s own ask of respond_to_missing?, which ignores visibility (desugar_respond_to_missing), reaches
+     nil's private one, Object's: false (nil_answer_text) */
+  if (is_respond_to_missing_method(nm) && nt_ignore_visibility(nt, id)) return CN_ANSWER;
   return is_nil_method(nm) ? CN_ANSWER : CN_RAISE;
 }
 

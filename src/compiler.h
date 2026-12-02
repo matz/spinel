@@ -2444,7 +2444,9 @@ int comp_kind_first(Compiler *c, int kind);
 int comp_kind_next(const Compiler *c, int id);
 int comp_sret_first(Compiler *c, int scope_idx);
 int comp_sret_next(const Compiler *c, int r);
-int comp_bare_gets_is_argf(Compiler *c);
+/* Does a bare-form gets or readline read ARGF's next line (compiler.c, bare_gets_scan)? kernel_self: the call's self
+   is known to have Kernel (a send whose target is Kernel's function), which a BasicObject the program names cannot be. */
+int comp_bare_gets_is_argf(Compiler *c, int kernel_self);
 /* A $_ read in the method (its blocks included) that holds node (analyze_desugar.c) */
 int comp_frame_reads_lastline(Compiler *c, int node);
 int    comp_method_index(Compiler *c, const char *name); /* -1 if none */
@@ -3071,6 +3073,8 @@ int        comp_reader_in_chain(Compiler *c, int class_id, const char *name, int
 int        comp_writer_in_chain(Compiler *c, int class_id, const char *name, int *def_class);
 /* A strict subclass answers `name` (a method or a reader in its chain). */
 int        comp_subclass_answers(Compiler *c, int class_id, const char *name);
+/* ...one that may have instances (ctor_reachable): a class the dispatch on a receiver's class gives an arm */
+int        comp_built_subclass_answers(Compiler *c, int class_id, const char *name);
 void       comp_add_reader(ClassInfo *ci, const char *name);
 void       comp_add_writer(ClassInfo *ci, const char *name);
 int        comp_is_reader(ClassInfo *ci, const char *name);

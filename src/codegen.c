@@ -21614,7 +21614,7 @@ static void scan_prologue_features(Compiler *c) {
          count is what the arm in codegen_call.c sees: an expanded `*[]`
          leaves an arguments node with none. */
       if (sp_streq(nm, "gets") && nt_ref(nt, i, "receiver") < 0 &&
-          comp_bare_gets_is_argf(c)) {
+          comp_bare_gets_is_argf(c, 0)) {
         int gac = 0, gargs = nt_ref(nt, i, "arguments");
         if (gargs >= 0) nt_arr(nt, gargs, "arguments", &gac);
         if (gac == 0) g_uses_argv = 1;

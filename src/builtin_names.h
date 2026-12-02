@@ -143,6 +143,15 @@ int is_unpack_name(const char *n); /* unpack: a String decoded into values, whic
 int is_catch_name(const char *n); /* catch: a tagged non-local jump target */
 int is_throw_name(const char *n); /* throw: a tagged non-local jump */
 int is_exit_name(const char *n); /* exit exit!: ends the program, by a SystemExit or at once */
+int is_abort_name(const char *n); /* abort: ends the program with a message, by a SystemExit */
+int is_fork_name(const char *n); /* fork: a child process */
+int is_sleep_name(const char *n); /* sleep: Kernel's pause, a Kernel module function */
+int is_select_name(const char *n); /* select: Kernel's private IO.select */
+int is_warn_name(const char *n); /* warn: a message to $stderr */
+int is_caller_name(const char *n); /* caller: the call stack as Strings */
+int is_caller_locations_name(const char *n); /* caller_locations: the call stack as locations */
+int is_system_name(const char *n); /* system: a command in a subshell */
+int is_trap_name(const char *n); /* trap: a signal handler */
 int is_kernel_conversion_name(const char *n); /* Integer Float String Array Hash Rational Complex: Kernel's conversion functions */
 int is_diverging_call(const char *n); /* raise fail throw exit exit! abort: a Kernel call that never returns */
 int is_block_loop_method(const char *n); /* times each upto downto step loop each_with_index: a block run an unbounded number of times */
@@ -400,6 +409,7 @@ int is_method_missing_name(const char *n); /* method_missing respond_to_missing?
 extern const char METHOD_MISSING_NAME[];   /* "method_missing", the name a lookup of that method asks */
 int is_method_missing_method(const char *n);   /* method_missing itself, not respond_to_missing? (is_method_missing_name) */
 extern const char RESPOND_TO_MISSING_NAME[];   /* "respond_to_missing?", what a Method capture asks of a name it finds no method by */
+int is_respond_to_missing_method(const char *n);   /* respond_to_missing? itself */
 int definition_form_hooks(const char *form, int sg, const char **out); /* the hooks a definition form fires: included and append_features for include, method_added for attr_accessor, ... (up to 2) */
 int is_const_missing_name(const char *n); /* const_missing */
 int is_const_table_def_name(const char *n); /* __const_get__ __const_defined__ */
@@ -614,6 +624,7 @@ int is_backtick_name(const char *n);   /* ` (Kernel#`) */
 int is_with_name(const char *n);   /* with (Data#with) */
 int builtin_module_method_known(const char *m);   /* one of Module's own methods a class answers, and no object's */
 int kernel_private_method(const char *name);   /* one of the methods Kernel defines private */
+const char *kernel_private_method_at(int i);   /* ...the i-th of them, NULL past the last */
 int is_object_method_name(const char *nm);   /* one of Object's public or private instance methods, Kernel's private ones too */
 const char *builtin_method_owner(const char *cls, const char *m);   /* the class or module defining builtin cls's m */
 const char *builtin_bool_method_owner(const char *cls, const char *m);   /* ...a true's or false's m, of class cls when known; NULL where it is not known */

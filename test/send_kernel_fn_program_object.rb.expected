@@ -1,0 +1,64 @@
+fmt "002.5"
+spr "ff"
+A
+putc nil
+rand 0
+randr 3
+int 7
+pp
+puts nil
+q
+print nil
+1
+2
+p [1, 2]
+p0 nil
+5
+printf nil
+raise ArgumentError boom
+sleep 0
+__send__ "4"
+public_send NoMethodError private method 'format' called for an instance of R
+splat "1-2"
+kw "9"
+Erecv once "6"
+Trecv block "1"
+Aarg once "8"
+two ["1", "2"]
+ST
+stmts 1
+go "007"
+tail "1|"
+own :own
+B
+mm putc nil
+mm format "3"
+mm explicit [:mm, :format]
+nullable "2"
+sub fmt "2"
+sub rand 0
+sub mid "009"
+sub own 41
+sub nullable 0
+V
+sub stmt 2
+1 nil fmt "1"
+1 nil sub 0
+N
+1 nil print 1
+2 nil fmt "2"
+2 nil sub 0
+N
+2 nil print 2
+unbuilt "5"
+"6"
+send ps NoMethodError private method 'format' called for an instance of R
+__send__ ps NoMethodError private method 'format' called for an instance of R
+int ps NoMethodError private method 'format' called for an instance of Integer
+nil ps NoMethodError private method 'format' called for nil
+ps puts NoMethodError private method 'puts' called for an instance of R
+ps send "5"
+send send "6"
+ps __send__ "7"
+ps yield NoMethodError private method 'format' called for an instance of R
+ps rescue NoMethodError

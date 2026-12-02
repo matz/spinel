@@ -1596,7 +1596,6 @@ void emit_stmts_tail(Compiler *c, int id, Buf *b, int indent);
 void emit_op_assign(Compiler *c, int id, Buf *b, int indent);
 void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar);
 int  emit_array_mutate_stmt(Compiler *c, int id, Buf *b, int indent);
-int  emit_output_call(Compiler *c, int id, Buf *b, int indent);
 TyKind emit_range_step_array(Compiler *c, int id, Buf *b);
 void emit_range_step_stride(Compiler *c, int argc, const int *argv, int as_float, Buf *b);
 int  emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
@@ -3525,7 +3524,9 @@ void emit_synth_line_marker(Buf *b);
 void emit_interp(Compiler *c, int id, Buf *b);
 void emit_puts_one(Compiler *c, int arg, Buf *b, int indent);
 void emit_print_one(Compiler *c, int arg, Buf *b, int indent);
-int emit_output_call(Compiler *c, int id, Buf *b, int indent);
+/* Kernel's output function call id as a statement: recv is its receiver as emitted, -1 for a bare call or a send
+   whose target is Kernel's function (emit_kernel_fn, cplan_send_kernel_fn); 0 for any other receiver */
+int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent);
 void refuse_unredirected_output(Compiler *c, int id);   /* a bare print past a reassigned $stdout */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b);
 int int_value_plain(Compiler *c, int node);   /* an Integer that can never be nil */

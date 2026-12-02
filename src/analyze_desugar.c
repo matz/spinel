@@ -6813,6 +6813,9 @@ int desugar_public_send_recv(Compiler *c) {
     nt_node_set_arr(nt, newargs, "arguments", rest, nrest);
     nt_node_set_str(nt, id, "name", namebuf);
     nt_node_set_ref(nt, id, "arguments", newargs);
+    /* (the literal that named the method is the call's name now, no longer a symbol the program holds:
+       bare_gets_scan) */
+    nt_node_set_int(nt, argv[0], "send_named", 1);
     /* `a.send(:detect)` took find's copy (desugar_builtins): the call is
        find's, called by the name it was written with, as a written detect */
     { const LowerRow *al = nt_int(nt, id, "enum_copy", -1) >= 0 ? lower_row_named(LR_ENUM_NAME, namebuf) : NULL;
@@ -31602,12 +31605,14 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
   const int *opt = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
   const int *post = pn >= 0 ? nt_arr(nt, pn, "posts", &qn) : NULL;
-  if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+  const int *kw = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
   int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kwrest = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
   /* (a bare super hands on every parameter, which the error's list holds) */
-  if (rn + on + qn + (rest >= 0) > 64) return 0;
-  /* (a hook with keywords is left as it was, whichever super it writes) */
-  if (kn > 0 || kwrest >= 0) return 0;
+  if (rn + on + qn + (rest >= 0) + (kwrest >= 0 || kn > 0) > 64 || kn > 64) return 0;
+  /* (the keywords a bare super hands on as the list's last element, a Hash where it is not empty: a named `**k`,
+     then each named keyword) */
+  for (int j = 0; j < kn; j++) if (!nt_str(nt, kw[j], "name")) return 0;
+  if (kwrest >= 0 && (nt_kind(nt, kwrest) != NK_KeywordRestParameterNode || !nt_str(nt, kwrest, "name"))) return 0;
   int sup[64], dep[64], ns = 0;
   if (dry) {
     /* (the supers mm_scope_supers keeps: mm_chain asks for every call site, the rewrite runs once) */
@@ -31636,7 +31641,11 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     /* (the name read twice, for the message and the error: a variable or a Symbol) */
     if (an < 1 || an > 65 || (nt_kind(nt, av[0]) != NK_LocalVariableReadNode && nt_kind(nt, av[0]) != NK_SymbolNode)) return 0;
-    for (int j = 0; j < an; j++) if (!mms_plain_arg(nt, av[j]) || (j == 0 && nt_kind(nt, av[j]) == NK_SplatNode)) return 0;
+    /* (keywords last, `super(n, *a, **k)`: the list's last element, as a bare super's) */
+    for (int j = 0; j < an; j++)
+      if ((!mms_plain_arg(nt, av[j]) && !(j > 0 && j == an - 1 && nt_kind(nt, av[j]) == NK_KeywordHashNode)) ||
+          (j == 0 && nt_kind(nt, av[j]) == NK_SplatNode))
+        return 0;
     /* (a super among the arguments: `super(:a, super(:b))`, whose inner raise comes first) */
     if (mm_has_super(nt, a)) return 0;
   }
@@ -31701,6 +31710,26 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         elems[ne++] = sn;
       }
       for (int j = 0; j < qn; j++) elems[ne++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
+      if (kn > 0 || kwrest >= 0) {
+        /* (CRuby's order: the `**k` it was handed, then each named keyword) */
+        int kh = fwd_new_node_like(nt, sp, "KeywordHashNode"), ke[65], nke = 0;
+        if (kwrest >= 0) {
+          int as = fwd_new_node_like(nt, sp, "AssocSplatNode");
+          nt_node_set_ref(nt, as, "value", mms_local(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
+          ke[nke++] = as;
+        }
+        for (int j = 0; j < kn; j++) {
+          const char *kwn = nt_str(nt, kw[j], "name");
+          int as = fwd_new_node_like(nt, sp, "AssocNode"), key = fwd_new_node_like(nt, sp, "SymbolNode");
+          nt_node_set_str(nt, key, "value", kwn);
+          comp_sym_intern(c, kwn);
+          nt_node_set_ref(nt, as, "key", key);
+          nt_node_set_ref(nt, as, "value", mms_local(nt, sp, kwn, dep[i]));
+          ke[nke++] = as;
+        }
+        nt_node_set_arr(nt, kh, "elements", ke, nke);
+        elems[ne++] = kh;
+      }
     } else {
       int an = 0;
       const int *av = nt_call_args(nt, sp, &an);
@@ -31871,6 +31900,8 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
   nt_node_set_arr(nt, na, "arguments", nv, an + 1);
   free(nv);
   nt_node_set_str(nt, call, "name", "method_missing");
+  /* (a nil receiver answers the name the program called, cplan_call_name: nil has no method_missing of its own) */
+  nt_node_set_str(nt, call, "written_name", nm);
   nt_node_set_ref(nt, call, "receiver", r);
   nt_node_set_ref(nt, call, "arguments", na);
   nt_node_set_ref(nt, call, "block", blk);
@@ -32261,6 +32292,11 @@ static int mm_bk_has_hook(Compiler *c, int id, const ClsSet *set, const char *nm
   }
   return 0;
 }
+/* Does class k answer call id's nm only by Kernel's function, which is closed to the call (cplan_kernel_fn_closed):
+   no method of its chain or of the builtin above it has the name? Then method_missing takes the call. */
+static int mm_kernel_closed(Compiler *c, int id, int k, const char *nm) {
+  return cplan_kernel_fn_closed(c, id, k, nm) && !mm_defines(c, id, k, nm) && !mm_builtin_above_answers(c, k, nm, 0);
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -32314,7 +32350,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (unless a class may make the name private or protected and the call is a public_send or on another receiver:
        method_missing takes such a call) */
     if (object_answers && (nt_str(nt, id, "vis_enforce") || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) &&
-        elab_method_may_be_hidden(c, nm))
+        (elab_method_may_be_hidden(c, nm) || cplan_kernel_fn_closed(c, id, -1, nm)))
       object_answers = 0;
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
@@ -32348,7 +32384,7 @@ int desugar_missing_method_calls(Compiler *c) {
       for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
         if (k != base && !is_descendant(c, k, base)) continue;
         if (comp_class_is_module(c, &c->classes[k])) continue;
-        int mu = mm_answers(c, id, k, nm) ? -1 : mm_user(c, id, k);
+        int mu = mm_answers(c, id, k, nm) && !mm_kernel_closed(c, id, k, nm) ? -1 : mm_user(c, id, k);
         /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
            plan's arms have it, mm_made_after_a_call) */
         if (mu < 0 || (vcall_site && mm_made_after_a_call(c, nm, mu, k))) { others = 1; continue; }
@@ -32407,7 +32443,7 @@ int desugar_missing_method_calls(Compiler *c) {
         for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
           if (str_arm && k == str_class) continue;
           if (k >= c->nclasses) { others = 1; continue; }
-          if (mm_answers(c, id, k, nm)) { others = 1; continue; }
+          if (mm_answers(c, id, k, nm) && !mm_kernel_closed(c, id, k, nm)) { others = 1; continue; }
           if (top_closed && cplan_class_name_entry(c, id, k, nm) != -1) {
             /* (a public entry: k answers, not its hook; a private or protected one is the visibility rules' split, whole) */
             if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) { others = 1; continue; }
@@ -32553,6 +32589,8 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_arr(nt, a, "arguments", nv, an + 1);
       free(nv);
       nt_node_set_str(nt, id, "name", "method_missing");
+      /* (as mm_call's: a nil receiver answers the name the program called) */
+      if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", nm);
       nt_set_ignore_visibility(nt, id, 1);
       mm_why_mark(nt, id, why);
       for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);

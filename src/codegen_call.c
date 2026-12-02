@@ -30267,6 +30267,8 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
     snprintf(buf, cap, "sp_%sHash_new()", ty_hash_cname(t));
     return buf;
   }
+  /* Object's respond_to_missing?, which nil reaches where the call ignores visibility (cplan_nil): false */
+  if (is_respond_to_missing_method(nm) && an == 2) return tr.kind == RK_BOXED ? "sp_box_bool(0)" : t == TY_BOOL ? "0" : NULL;
   if (t != TY_BOOL) return NULL;
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return "1";
   if ((is_kind_query(nm)) && an == 1) {
@@ -30304,6 +30306,7 @@ int cplan_nil_answer_served(Compiler *c, int id) {
     return t == TY_POLY_ARRAY || tr.kind == RK_BOXED || (ty_is_array(t) && array_kind(t) != NULL);
   if (sp_streq(nm, "to_h") && an == 0 && nt_ref(nt, id, "block") < 0)
     return tr.kind == RK_BOXED || (ty_is_hash(t) && ty_hash_cname(t) != NULL);
+  if (is_respond_to_missing_method(nm) && an == 2) return tr.kind == RK_BOXED || t == TY_BOOL;
   if (t != TY_BOOL) return 0;
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return 1;
   if ((is_kind_query(nm)) && an == 1)
@@ -31798,9 +31801,10 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   /* first and last were rewritten to [] reads too (desugar_array_first_last):
      a boxed receiver that is nil raises under the name as written, which the
-     index read behind them cannot say */
+     index read behind them cannot say (a method_missing call the name was
+     written for is not such a read) */
   const char *fl = nt_str(nt, id, "written_name");
-  if (fl && !is_endpoint_query(fl)) fl = NULL;
+  if (fl && (!is_endpoint_query(fl) || !is_aref_name(nt_str(nt, id, "name")))) fl = NULL;
   if (!nt_int(nt, id, "was_at", 0) && !fl) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
@@ -35307,7 +35311,8 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
 /* nil's static answer to respond_to?(qm, ...): by the program's method on
    NilClass, Object, Kernel or BasicObject (*prog set), a public one or any
    one with a true include_all (2: a private one where only the run time
-   knows the include_all); else by its builtin surface */
+   knows the include_all); else by its builtin surface, its private methods
+   too with a true include_all */
 int nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog) {
   int ia = 0;
   if (argc == 2) {
@@ -35316,6 +35321,8 @@ int nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int
   }
   int r = argc <= 2 ? cplan_nil_program_responds(c, id, qm, ia) : -1;
   *prog = r >= 0;
+  /* (with a true include_all, a private method of nil's too: Kernel's functions, initialize, by CRuby's tables) */
+  if (r < 0 && ia == 1 && builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), qm, NULL)) return 1;
   return r >= 0 ? r : nil_answers_name(qm) || sp_streq(qm, "rationalize");
 }
 /* the predicate form for the branch folds: a `respond_to?` call with a

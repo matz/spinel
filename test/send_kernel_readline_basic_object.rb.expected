@@ -1,0 +1,5 @@
+"one\n"
+"two\n"
+1
+nil
+EOFError

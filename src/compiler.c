@@ -4314,7 +4314,7 @@ int comp_reader_in_chain(Compiler *c, int class_id, const char *name, int *def_c
 /* Whether a strict subclass of class_id answers `name` with a method or a
    reader of its own chain: a slot typed class_id may hold that subclass,
    so a call there dispatches at run time (#4023). */
-int comp_subclass_answers(Compiler *c, int class_id, const char *name) {
+static int subclass_answers(Compiler *c, int class_id, const char *name, int built) {
   if (class_id < 0) return 0;
   /* the strict subclasses alone (comp_descendants), where every class and
      its parent chain was walked at every call asked */
@@ -4324,11 +4324,14 @@ int comp_subclass_answers(Compiler *c, int class_id, const char *name) {
   mtab_enter(c);
   for (int i = 0; i < nd && !ans; i++) {
     int k = ds[i];
+    if (built && !c->classes[k].ctor_reachable) continue;
     ans = comp_method_in_chain(c, k, name, NULL) >= 0 || comp_reader_in_chain(c, k, name, NULL);
   }
   mtab_leave(c);
   return ans;
 }
+int comp_subclass_answers(Compiler *c, int class_id, const char *name) { return subclass_answers(c, class_id, name, 0); }
+int comp_built_subclass_answers(Compiler *c, int class_id, const char *name) { return subclass_answers(c, class_id, name, 1); }
 int comp_writer_in_chain(Compiler *c, int class_id, const char *name, int *def_class) {
   if (g_method_table_check) mtab_read(c, MT_WRITER_IN_CHAIN, class_id, MTS_INST, name);
   return accessor_chain(c, class_id, name, def_class, 1);
@@ -6020,39 +6023,47 @@ int comp_sret_next(const Compiler *c, int r) {
 
 /* Whether a bare `gets` may answer ARGF's next line, as `ARGF.gets` does.
    Not when the program has a `gets` of its own anywhere: a def, an alias, a
-   symbol or string spelling the name (define_method, send, attr_reader), or a
-   symbol built at run time, which may reach the call through include, extend
+   symbol or string spelling the name (define_method, a dynamic send,
+   attr_reader; not the literal a retargeted send's name was), or a symbol
+   built at run time, which may reach the call through include, extend
    or a reopened Object or Kernel. Nor when it reads `$_`, which Kernel#gets
    sets and this does not: by name, through a `print` with no arguments (a
    symbol or string spelling `print` counts too), or through a unary `~`. Nor
-   when it names BasicObject, whose instances have no Kernel#gets: the call
-   may run with one as self, through instance_eval, from places the arm
-   cannot see. Such a program keeps its NameError rather than a silent wrong
-   answer. Syntax only, over the whole node table (a required package's
-   source too), so it is asked once per version of the table and again when
-   the table grows. */
+   when it names BasicObject, whose instances have no Kernel#gets, unless the
+   call's self is known to have Kernel (kernel_self: a send whose target is
+   Kernel's function, cplan_send_kernel_fn): a bare call may run with one as
+   self, through instance_eval, from places the arm cannot see. Such a program
+   keeps its NameError rather than a silent wrong answer. Syntax only, over the
+   whole node table (a required package's source too), so it is asked once per
+   version of the table and again when the table grows: BGS_OWN for the
+   program's own gets or $_, BGS_BLANK for a BasicObject named. */
+enum { BGS_OWN = 1, BGS_BLANK = 2 };
 static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
+  int blank = 0;
   for (int i = 0; i < nt->count; i++) {
     NodeKind ty_k = nt_kind(nt, i);
     if (ty_k == NK_NONE) continue;
     const char *v = NULL;
     if (ty_k == NK_DefNode) v = nt_str(nt, i, "name");
     else if (ty_k == NK_SymbolNode) {
+      /* (not the literal a retargeted send's name was: the call names it now, desugar_public_send_recv) */
+      if (nt_int(nt, i, "send_named", 0)) continue;
       v = nt_str(nt, i, "value");
       if (!v) v = nt_str(nt, i, "unescaped");
     }
     else if (ty_k == NK_StringNode) {
+      if (nt_int(nt, i, "send_named", 0)) continue;
       v = nt_str(nt, i, "content");
       if (!v) v = nt_str(nt, i, "unescaped");
     }
-    else if (ty_k == NK_InterpolatedSymbolNode) return 0;
+    else if (ty_k == NK_InterpolatedSymbolNode) return BGS_OWN;
     else if (nt_is_const_ref_kind(ty_k)) {
       const char *cn = key_name(c, i);
-      if (cn && sp_streq(cn, "BasicObject")) return 0;
+      if (cn && sp_streq(cn, "BasicObject")) blank = BGS_BLANK;
     }
     else if (ty_k == NK_GlobalVariableReadNode) {
       const char *gn = nt_str(nt, i, "name");
-      if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"))) return 0;
+      if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"))) return BGS_OWN;
     }
     else if (ty_k == NK_CallNode) {
       const char *cn = nt_str(nt, i, "name");
@@ -6060,7 +6071,7 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       int splats_only = 1;
       for (int k = 0; k < ac; k++)
         if (nt_kind(nt, av[k]) != NK_SplatNode) splats_only = 0;
-      if (cn && sp_streq(cn, "print") && splats_only) return 0;
+      if (cn && sp_streq(cn, "print") && splats_only) return BGS_OWN;
       /* `~re` is Regexp#~, a match against $_. `~5`, `~x` and `~self` are
          Integer#~ (builtins/integer.rb spells the last in bit_length, so any
          program that requires securerandom has one), and a bare gets beside
@@ -6069,14 +6080,14 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       if (cn && sp_streq(cn, "~") && ac == 0) {
         int rcv = nt_ref(nt, i, "receiver");
         if (rcv < 0 || nt_kind(nt, rcv) == NK_RegularExpressionNode ||
-            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) return 0;
+            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) return BGS_OWN;
       }
     }
-    if (v && (sp_streq(v, "gets") || sp_streq(v, "print"))) return 0;
+    if (v && (sp_streq(v, "gets") || sp_streq(v, "print"))) return BGS_OWN;
   }
-  return 1;
+  return blank;
 }
-int comp_bare_gets_is_argf(Compiler *c) {
+int comp_bare_gets_is_argf(Compiler *c, int kernel_self) {
   static const NodeTable *memo_nt = NULL;
   static unsigned memo_ver = 0;
   static int memo_count = -1, memo_ans = 0;
@@ -6084,7 +6095,7 @@ int comp_bare_gets_is_argf(Compiler *c) {
     memo_nt = c->nt; memo_ver = c->nt->version; memo_count = c->nt->count;
     memo_ans = bare_gets_scan(c, c->nt);
   }
-  return memo_ans;
+  return !(memo_ans & BGS_OWN) && (kernel_self || !(memo_ans & BGS_BLANK));
 }
 
 static int comp_method_index_direct(Compiler *c, const char *name);

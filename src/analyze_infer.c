@@ -1323,7 +1323,12 @@ int call_breaks(Compiler *c, int id) {
   if (bk != NK_BlockNode) return 0;   /* not &proc / &:sym */
   const char *name = nt_str(nt, id, "name");
   if (name && (is_instance_eval_family(name))) return 0;
-  if (nt_ref(nt, id, "receiver") < 0 && comp_self_call_mi(c, id, name) < 0) return 0;
+  if (nt_ref(nt, id, "receiver") < 0 && comp_self_call_mi(c, id, name) < 0) {
+    int pk[64], npk = ie_poly_classes_at(c, id, pk, 64), hit = 0;
+    for (int i = 0; i < npk && !hit; i++)
+      hit = call_target(c, id, pk[i], name, 0, NULL) >= 0;
+    if (!hit) return 0;
+  }
   /* an inner step of a folded `h.merge(a, b) { break ... }` (analyze.c):
      its break leaves the outer call, whose wrapper it runs inside */
   if (nt_str(nt, id, "merge_fold_step")) return 0;
@@ -7371,6 +7376,22 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
 }
 
 
+static int infer_kernel_fallback_ret(Compiler *c, int id, const NodeTable *nt, const char *name, int argc, const int *argv, TyKind *out) {
+  if (infer_kernel_bare(c, id, nt, name, argc, argv, out)) return 1;
+  if (nt_ref(nt, id, "block") >= 0) return 0;
+  const BuiltinOp *ko = bop_kernel_fn_named(name);
+  if (!ko || ko->emit != BOPE_KERNEL_OUTPUT) return 0;
+  if (is_inspect_print(name)) {
+    if (argc == 0) { *out = TY_NIL; return 1; }
+    if (nt_argv_has_splat(nt, argv, argc)) { *out = TY_POLY; return 1; }
+    *out = argc >= 2 ? TY_POLY_ARRAY : infer_type(c, argv[0]);
+    return 1;
+  }
+  if (ko->result == BOPR_ARG0 && argc == 1) { *out = infer_type(c, argv[0]); return 1; }
+  if (ko->result == TY_VOID) { *out = TY_NIL; return 1; }
+  return 0;
+}
+
 static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* `Kernel.sleep(x)` with its receiver dropped (desugar_kernel_recv) is
      Kernel's: no method of self's answers it, as comp_self_call_mi says */
@@ -7378,8 +7399,8 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
   /* implicit-self call inside an instance method */
   if (recv < 0 && !kernel) {
     Scope *self = comp_scope_of(c, id);
-    /* (not a block an instance_exec runs on a boxed self, whose candidates answer below) */
-    if (self->class_id >= 0 && ie_class_of(c, id) == -1) {
+    /* (not a block an instance_exec runs on a boxed or rebound non-object self, whose candidates answer below) */
+    if (self->class_id >= 0 && ie_class_of(c, id) == -1 && !ie_rebound_node(c, id)) {
       /* inside a class method self is the class, so its class methods come
          first, as comp_self_call_mi and the inline splice resolve the call:
          an instance method or reader of the same name stood in for
@@ -7505,7 +7526,15 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
       else continue;
       pr = pr == TY_UNKNOWN ? t : ty_unify(pr, t);
     }
-    if (pr != TY_UNKNOWN) { *out = pr; return 1; }
+    if (pr != TY_UNKNOWN) {
+      /* For a Kernel method overridden by one or more candidate classes (e.g.
+         format on Inner beside Kernel#format on nil/Other), unify with Kernel's
+         return type so the poly instance_eval slot holds both arms. */
+      TyKind kr = TY_UNKNOWN;
+      if (ie_kernel_global(name) && infer_kernel_fallback_ret(c, id, nt, name, argc, argv, &kr) && kr != TY_UNKNOWN)
+        pr = ty_unify(pr, kr);
+      *out = pr; return 1;
+    }
   }
   if (infer_kernel_conv_recv(c, id, nt, name, recv, argc, argv, out)) return 1;
 
@@ -10057,6 +10086,13 @@ static int infer_kernel_stack(Compiler *c, int id, const char *name, int recv, i
 
 /* Kernel#p, #pp, #puts, #print, #warn, #printf and #putc as a value, typed (infer_call_inner's) */
 static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
+  if (recv < 0) {
+    int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
+    TyKind at;
+    for (int i = 0; i < npk; i++)
+      if (call_target(c, id, pk[i], name, 0, NULL) >= 0 || (argc == 0 && attr_reader_ty(c, pk[i], name, &at)))
+        return 0;
+  }
   /* Kernel#p returns its argument (one arg; several return the array), so it
      composes as an expression: x = p(y), f(p(y)). Statement-position p keeps
      its own emitter; this types the value form. */
@@ -12469,8 +12505,10 @@ static TyKind infer_super(Compiler *c, int id) {
 static int ie_poly_ivar_ty(Compiler *c, int id, const char *nm, int read, TyKind *out) {
   int v = ie_class_of(c, id);
   if (v >= -1) return 0;
+  int call = -2 - v;
+  if (read && c->ie_map.poly_else == call + 1) { *out = TY_NIL; return 1; }
   int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
-  TyKind pr = read && npk > 0 && poly_recv_builtin(c, -2 - v) ? TY_NIL : TY_UNKNOWN;
+  TyKind pr = read && npk > 0 && poly_recv_builtin(c, call) ? TY_NIL : TY_UNKNOWN;
   for (int i = 0; i < npk; i++) {
     ClassInfo *pci = &c->classes[pk[i]];
     int piv = comp_ivar_index(pci, nm);

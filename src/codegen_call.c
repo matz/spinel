@@ -33455,7 +33455,10 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     int sv_nil = g_ie_nil_ivars; g_ie_nil_ivars = id + 1;
     /* the receiver already evaluated into _t<tv> for the dispatch */
     view_bind_temp(recv, tv);
-    /* typed as the boxed self, not as a lone candidate class */
+    /* typed as the boxed self, past every candidate class handled above */
+    int sv_pe = c->ie_map.poly_else;
+    c->ie_map.poly_else = id + 1;
+    infer_memo_boundary();
     int *fsnap = ie_body_retype(c, body, -2 - id);
     if (fsnap) infer_subtree(c, body);
     Buf vb; memset(&vb, 0, sizeof vb);
@@ -33463,6 +33466,10 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     int fb_o = node_is_oint(c, id);
     TyKind vty = bn > 0 ? repr_of(c, bb[bn - 1]).as_ty : TY_NIL;
     if (ret == TY_STRBUF && vty == TY_STRING) vty = TY_STRBUF;
+    TyKind bnt = ie_splice_value_ty(c, body);
+    if (bnt != TY_UNKNOWN) vty = (vty == TY_NIL || vty == TY_UNKNOWN) ? bnt : ty_unify(vty, bnt);
+    c->ie_map.poly_else = sv_pe;
+    infer_memo_boundary();
     ie_body_restore(c, fsnap);
     view_unbind(g_n_argov - 1);
     g_ie_nil_ivars = sv_nil;
@@ -33475,9 +33482,27 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     if (rr.kind == RK_BOXED && vty != TY_POLY) vty = TY_POLY;
     emit_indent(g_pre, g_indent + 1);
     if (tro && vty == ret && vb.p) buf_printf(g_pre, fb_o ? "_t%d = %s%s;\n" : "_t%d = %s(%s);\n", tr, fb_o ? "" : oint_of(ret), vb.p);
+    else if (tro && is_scalar_ret(vty) && !ty_is_nil_void_or_unknown(vty) && vb.p) {
+      Buf xb; memset(&xb, 0, sizeof xb);
+      if (fb_o && oint_kind(vty)) buf_printf(&xb, "%s(%s)", oint_box(vty), vb.p);
+      else emit_boxed_text(c, vty, vb.p, &xb);
+      buf_printf(g_pre, "_t%d = %s(%s);\n", tr, oint_unbox(ret), xb.p ? xb.p : "sp_box_nil()");
+      free(xb.p);
+    }
     else if (keep && vty == ret && vb.p) buf_printf(g_pre, "_t%d = %s;\n", tr, vb.p);
     else if (keep && ret == TY_POLY_ARRAY && array_to_poly_fn(vty) && vb.p)
       buf_printf(g_pre, "_t%d = %s(%s);\n", tr, array_to_poly_fn(vty), vb.p);
+    else if (keep && is_scalar_ret(vty) && !ty_is_nil_void_or_unknown(vty) && vb.p) {
+      buf_printf(g_pre, "_t%d = ", tr);
+      if (vty == TY_POLY) emit_unbox_text(c, ret, vb.p, g_pre);
+      else {
+        Buf xb; memset(&xb, 0, sizeof xb);
+        emit_boxed_text(c, vty, vb.p, &xb);
+        emit_unbox_text(c, ret, xb.p ? xb.p : "sp_box_nil()", g_pre);
+        free(xb.p);
+      }
+      buf_puts(g_pre, ";\n");
+    }
     else buf_printf(g_pre, "(void)(%s);\n", vb.p ? vb.p : "0");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     free(ab.p); free(vb.p);

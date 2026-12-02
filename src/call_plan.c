@@ -10082,6 +10082,9 @@ int cplan_scope_runs_on(Compiler *c, int e, int k) {
 int cplan_bare_self_at(Compiler *c, int id, int iec, int emc) {
   const Scope *sc = comp_scope_of(c, id);
   if (!sc) return BARE_SELF_ANY;
+  /* (inside an instance_eval/exec block whose receiver is boxed or non-object,
+     self is not the enclosing lexical class or class body) */
+  if (iec < 0 && ie_rebound_node(c, id)) return BARE_SELF_ANY;
   /* (in a class or module body self is the class) */
   int bk = iec < 0 && !sc->name ? self_class_body(c, id) : -1;
   if (bk >= 0 && bk < c->nclasses) return bare_self_of_class(bk);

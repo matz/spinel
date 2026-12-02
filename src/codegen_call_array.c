@@ -2929,12 +2929,12 @@ int frange_index_view(Compiler *c, int id) {
   for (int i = 0; i < n; i++) {
     if (comp_ntype(c, argv[i]) != TY_FLOAT_RANGE) continue;
     if (!subtree_is_pure_read(c, argv[i]) && g_pre) {
-      if (!held) view_bind_temp(recv, hold_operand_pre(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1));
+      if (!held) hold_and_bind_pre(c, recv, 1);
       held = 1;
       for (; done < i; done++)
         if (comp_ntype(c, argv[done]) != TY_FLOAT_RANGE &&
             (!subtree_is_pure_read(c, argv[done]) || read_rebound_by(c, argv[done], argv[i])))
-          view_bind_temp(argv[done], hold_operand_pre(c, argv[done], repr_of(c, argv[done]).as_ty, 0, ++g_tmp, 1));
+          hold_and_bind_pre(c, argv[done], 1);
       done = i + 1;
       /* (a literal in parentheses too: `(f(1.5)..f(2.5))` left its ends
          to the C argument order, which runs the last first under gcc) */
@@ -2943,7 +2943,7 @@ int frange_index_view(Compiler *c, int id) {
         for (int e = 0; e < 2; e++) {
           int x = nt_ref(nt, rn, e ? "right" : "left");
           if (x >= 0 && !subtree_is_pure_read(c, x))
-            view_bind_temp(x, hold_operand_pre(c, x, repr_of(c, x).as_ty, 0, ++g_tmp, 1));
+            hold_and_bind_pre(c, x, 1);
         }
     }
     Buf ab = expr_buf(c, argv[i]);

@@ -1769,6 +1769,10 @@ void hold_string_handle_decl(Compiler *c, int node, int t, int root, Buf *b);
 int hold_string_handle(Compiler *c, int node, Buf *b);
 /* hold_operand as a statement of its own in g_pre, at the current indent. */
 int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int root);
+/* hold_operand_pre using the node's Repr directly (preserving RK_OPT / RK_BOXED). */
+int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
+/* hold_operand_pre_repr and bind the temp to `node` (view_bind_temp_o for RK_OPT). */
+int hold_and_bind_pre(Compiler *c, int node, int root);
 int emit_splat_gather(Compiler *c, Scope *m, const int *argv, const ArgLayout *L);
 /* Does parameter i take the argument written at index i ahead of the first
    splat, however long the splats run? */
@@ -2347,6 +2351,7 @@ int conv_to_ary_misfit(Compiler *c, TyKind t);
 const char *conv_builtin_class_name(TyKind t);
 void ty_traits_render(const char *cell, const char *expr, Buf *b);
 const char *raise_tail_value_c(Compiler *c, TyKind t);
+const char *raise_tail_value_node(Compiler *c, int id);
 const char *array_times_type_error(TyKind at);
 void emit_bigint_operand_ext(Compiler *c, int node, Buf *b);
 const char *nil_value(TyKind t);

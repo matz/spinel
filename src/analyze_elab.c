@@ -8133,8 +8133,9 @@ int elab_closure_runs(Compiler *c, int id, int *sites, int cap) {
 static int lr_lazy_forces(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
-  int b = nt_ref(nt, call, "block");
-  return is_lazy_forcing_name(nm, b >= 0 && nt_kind(nt, b) == NK_BlockNode) && (!c->lrec || !lr_defines(c->lrec, nm));
+  int b = nt_ref(nt, call, "block"), argc = 0;
+  call_args(nt, call, &argc);
+  return is_lazy_forcing_name(nm, b >= 0 && nt_kind(nt, b) == NK_BlockNode, argc) && (!c->lrec || !lr_defines(c->lrec, nm));
 }
 static int lr_lazy_value_runs(Compiler *c, const int *par, int n, int q, LrChainWrites *seen, int *sites, int cap);
 /* The calls that force lazy chain x, a use of it, for lr_lazy_value_runs:

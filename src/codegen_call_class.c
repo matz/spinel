@@ -2501,7 +2501,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           buf_puts(b, "({ ");
           for (int ai = 0; ai < argc; ai++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ai], b); buf_puts(b, "); "); }
           buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"); %s; })",
-                     argc, nf->nargs, raise_tail_value_c(c, comp_ntype(c, id)));
+                     argc, nf->nargs, raise_tail_value_node(c, id));
           return 1;
         }
         if (bytes) buf_puts(b, "sp_strbuf_read(");
@@ -6786,7 +6786,7 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
   int held = subtree_has_side_effect(c, recv), mark = g_n_argov;
   if (held) {
     argov_reserve();
-    view_bind_temp(recv, hold_operand_pre(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1));
+    hold_and_bind_pre(c, recv, 1);
   }
   int made = emit_vis_refusal_guard(c, id, &refuse) && emit_root_reopen_call_plain(c, id, &call, nt, recv, p->owner_ci, p->mi);
   if (held) view_unbind(mark);

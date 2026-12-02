@@ -2179,12 +2179,15 @@ int is_lazy_chain_name(const char *n) {
    nor are next and peek (they run it a step at a time). The calls code
    generation lowers a chain into as its terminal (is_lazy_force: to_a,
    force; `first`) are a subset of these. */
-int is_lazy_forcing_name(const char *n, int block) {
+int is_lazy_forcing_name(const char *n, int block, int argc) {
   static const char *const ALWAYS[] = { "all?", "any?", "count", "entries", "first", "force", "include?", "inject", "max",
     "member?", "min", "minmax", "none?", "one?", "reduce", "sort", "sum", "tally", "to_a", "to_h", "to_set", NULL };
   static const char *const BLOCK[] = { "cycle", "detect", "each", "each_with_index", "each_with_object", "find",
     "find_index", "group_by", "max_by", "min_by", "minmax_by", "partition", "sort_by", "with_object", "zip", NULL };
-  return n && (builtin_name_in(n, ALWAYS) || (block && builtin_name_in(n, BLOCK)));
+  if (!n) return 0;
+  if (builtin_name_in(n, ALWAYS)) return 1;
+  if (argc > 0 && sp_streq(n, "find_index")) return 1;
+  return block && builtin_name_in(n, BLOCK);
 }
 int is_concat_name(const char *n) { return sp_streq(n, "concat"); }
 

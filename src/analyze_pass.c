@@ -19021,7 +19021,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
   return changed;
 }
 static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int depth) {
-  return ie_subtree_self_calls_cls(c, root, cls, -1, depth);
+  return ie_subtree_self_calls_cls(c, root, cls, -2, depth);
 }
 
 /* The first jump of kind `k` in the subtree that binds to the block `node`

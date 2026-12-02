@@ -7292,6 +7292,14 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
           /* the tail answered its oint (emit_paren_tail): the temp holds it */
           if (oint_kind(pvt) && node_is_oint(c, id)) buf_puts(g_pre, oint_ctype(pvt)); else emit_ctype(c, pvt, g_pre);
           buf_printf(g_pre, " _t%d = %s;\n", tpv, vb.p ? vb.p : "0");
+          /* (a heap value in the temp is held by nothing else while the
+             operands beside the parentheses run, and one that allocates
+             collected it: `[(f; Q.new), Q.new]`) */
+          if (!(oint_kind(pvt) && node_is_oint(c, id)) && (pvt == TY_POLY || ty_gc_holds_refs(c, pvt))) {
+            emit_indent(g_pre, g_indent);
+            emit_gc_root_tmp_refs(c, pvt, tpv, g_pre);
+            buf_puts(g_pre, "\n");
+          }
           buf_printf(b, "_t%d", tpv);
         }
         else {

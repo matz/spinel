@@ -94,13 +94,16 @@ static const char *kconv_blk_arg(const Compiler *c, int mi) {
   const Scope *s = &c->scopes[mi];
   return s->blk_param && s->blk_param[0] && !s->yields ? ", NULL" : "";
 }
-static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, const char *m2, Buf *b) {
+static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, const char *m2, int want_array, Buf *b) {
   int host = ic_operand_host(c, arg);
   MethodLookup ml;
   int mi = cplan_implied_target(c, host, arg, ci, m1, 0, &ml), d = ml.def_class;
   if (mi < 0 && m2) { m1 = m2; mi = cplan_implied_target(c, host, arg, ci, m2, 0, &ml); d = ml.def_class; }
   if (mi < 0 || !repr_of(c, arg).may_nil) return 0;
   TyKind rt = (TyKind)c->scopes[mi].ret;
+  /* Kernel#Array takes the method's answer only when it is typed an Array: any
+     other goes through sp_kernel_array, which raises for an answer that is none */
+  if (want_array && !ty_is_array(rt)) return 0;
   char nil_c[64];
   if (!kconv_empty_c(rt, nil_c, sizeof nil_c)) return 0;
   const char *cn = c->classes[d].c_name;
@@ -481,7 +484,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       }
       buf_printf(b, "; _t%d; })", t);
     }
-    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_ary", "to_a", b)) {}
+    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_ary", "to_a", 1, b)) {}
     /* Kernel#Array asks the object for #to_ary, then #to_a (#3721) */
     else if (ty_is_object(at) &&
              (cplan_implied_target(c, id, av[0], ty_object_class(at), "to_ary", CIT_TABLE, NULL) >= 0 ||
@@ -540,7 +543,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, av[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH) : _t%d; })", th, th, th);
     }
-    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_hash", NULL, b)) {}
+    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_hash", NULL, 0, b)) {}
     /* an object answers through its own #to_hash (#3721) */
     else if (ty_is_object(at) &&
              cplan_implied_target(c, id, av[0], ty_object_class(at), "to_hash", CIT_TABLE, NULL) >= 0) {

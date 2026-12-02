@@ -6264,10 +6264,21 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
       Buf bx; memset(&bx, 0, sizeof bx);
       const char *rd = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
       emit_boxed_text(c, t, rd, &bx);
-      buf_printf(b, "%s = sp_poly_as_rational(%s(%s, ", lval, pfn, bx.p ? bx.p : rd);
+      /* (the local's box is a new cell: rooted while a value that
+         allocates is built beside it, `t += mul(a, b)`) */
+      if (operand_may_allocate(c, v)) {
+        int tb = ++g_tmp;
+        buf_printf(b, "%s = sp_poly_as_rational(({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); %s(_t%d, ",
+                   lval, tb, bx.p ? bx.p : rd, tb, pfn, tb);
+        emit_boxed(c, v, b);
+        buf_puts(b, "); }));\n");
+      }
+      else {
+        buf_printf(b, "%s = sp_poly_as_rational(%s(%s, ", lval, pfn, bx.p ? bx.p : rd);
+        emit_boxed(c, v, b);
+        buf_puts(b, "));\n");
+      }
       free(bx.p);
-      emit_boxed(c, v, b);
-      buf_puts(b, "));\n");
       return;
     }
   }

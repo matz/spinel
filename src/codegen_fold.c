@@ -9227,6 +9227,14 @@ int arg_read_converts(Compiler *c, TyKind pt, int provided) {
   return !same && !ty_is_nil_void_or_unknown(st);
 }
 
+/* True when a bare read `provided` (one arg_wants_root leaves unrooted) of a
+   Rational, Complex or Range reaches a poly parameter of type `pt` as a box
+   that copies it into a new cell (box_copies_struct): held by nothing until
+   the callee roots it, and a sibling argument's box or build can collect it. */
+int arg_read_boxes_cell(Compiler *c, TyKind pt, int provided) {
+  return pt == TY_POLY && provided >= 0 && box_copies_struct(c, provided);
+}
+
 /* Root a converted bare read across the call without moving its evaluation:
    the temp is declared NULL and rooted in g_pre, and assigned where the
    argument stands, so the read sees the value at its own position (the stale
@@ -9236,8 +9244,12 @@ int arg_read_converts(Compiler *c, TyKind pt, int provided) {
 void emit_rooted_conversion(Compiler *c, TyKind pt, const char *expr, Buf *out) {
   int t = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  emit_ctype(c, pt, g_pre);
-  buf_printf(g_pre, " _t%d = NULL; SP_GC_ROOT(_t%d);\n", t, t);
+  /* (a box, `sp_RbVal _tN = sp_box_nil(); SP_GC_ROOT_RBVAL(_tN);`) */
+  if (pt == TY_POLY) buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", t, t);
+  else {
+    emit_ctype(c, pt, g_pre);
+    buf_printf(g_pre, " _t%d = NULL; SP_GC_ROOT(_t%d);\n", t, t);
+  }
   buf_printf(out, "(_t%d = %s)", t, expr);
 }
 
@@ -9250,13 +9262,14 @@ static int held_line_tmp(const char *q, size_t n, const char *tail) {
 }
 
 /* Is the prelude `p` nothing but temps declared NULL and rooted, the line
-   emit_rooted_conversion writes (`<type> _tN = NULL; SP_GC_ROOT(_tN);`)?
+   emit_rooted_conversion writes (`<type> _tN = NULL; SP_GC_ROOT(_tN);`, or
+   a box's `sp_RbVal _tN = sp_box_nil(); SP_GC_ROOT_RBVAL(_tN);`)?
    Read off the text, since an emitter that catches an operand's prelude in
    a buffer of its own passes the lines on as bytes
    (emit_operands_in_order). Such a prelude assigns no variable and calls
    nothing, so it may run ahead of anything. */
 int prelude_is_held_decls(const char *p) {
-  static const char mid[] = " = NULL; SP_GC_ROOT(";
+  static const char mid_ptr[] = " = NULL; SP_GC_ROOT(", mid_box[] = " = sp_box_nil(); SP_GC_ROOT_RBVAL(";
   int lines = 0;
   while (p && *p) {
     const char *nl = strchr(p, '\n');
@@ -9265,7 +9278,8 @@ int prelude_is_held_decls(const char *p) {
     p = nl ? nl + 1 : p + n;
     while (n && *q == ' ') { q++; n--; }
     if (!n) continue;
-    const char *eq = strstr(q, mid);
+    const char *mid = mid_ptr, *eq = strstr(q, mid);
+    if (!eq || eq >= q + n) { mid = mid_box; eq = strstr(q, mid); }
     if (!eq || eq >= q + n) return 0;
     /* `<type> _tN`: the type is names, spaces and stars */
     size_t e = (size_t)(eq - q), k = e;
@@ -9274,7 +9288,7 @@ int prelude_is_held_decls(const char *p) {
     for (size_t i = 0; i < k; i++)
       if (!(isalnum((unsigned char)q[i]) || q[i] == '_' || q[i] == ' ' || q[i] == '*')) return 0;
     /* `_tN);`, the same temp */
-    const char *r = eq + sizeof mid - 1;
+    const char *r = eq + strlen(mid);
     size_t rn = n - (size_t)(r - q);
     if (rn != e - k + 2 || strncmp(r, q + k, e - k) || strncmp(r + rn - 2, ");", 2)) return 0;
     lines++;
@@ -9311,7 +9325,11 @@ static void emit_arg_rooted(Compiler *c, Scope *m, int idx, int provided, int he
      binds them in order instead (call_defaults_ordered). */
   int dn = provided < 0 && m->pdefault ? m->pdefault[idx] : provided;
   if (!arg_wants_root(c, pt, dn)) {
-    if (!arg_read_converts(c, pt, dn)) { emit_arg_or_default(c, m, idx, provided, out); return; }
+    /* (a read of a Rational, Complex or Range a poly parameter takes is
+       boxed into a new cell, which nothing holds while a sibling's box
+       allocates: rooted where it is built, as a conversion is) */
+    int boxes = arg_read_boxes_cell(c, pt, dn);
+    if (!boxes && !arg_read_converts(c, pt, dn)) { emit_arg_or_default(c, m, idx, provided, out); return; }
     Buf cb; memset(&cb, 0, sizeof cb);
     emit_arg_or_default(c, m, idx, provided, &cb);
     emit_rooted_conversion(c, pt, cb.p ? cb.p : "NULL", out);
@@ -12584,7 +12602,8 @@ static int param_made_in_place(Compiler *c, Scope *m, const ArgLayout *L, int i,
     case ARG_NODE: {
       int n = argv[L->arg[i]];
       if (arg_ran_first(n, argov_from) || arg_wants_root(c, pt, n)) return 0;
-      return arg_read_converts(c, pt, n) || (operand_may_allocate(c, n) && !subtree_is_plain_value(c, n));
+      return arg_read_converts(c, pt, n) || arg_read_boxes_cell(c, pt, n) ||
+             (operand_may_allocate(c, n) && !subtree_is_plain_value(c, n));
     }
     default: return !arg_wants_root(c, pt, -1) && dflt_made;
   }

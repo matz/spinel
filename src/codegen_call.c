@@ -15778,7 +15778,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
       if (spread_tail && a == argc - 1) made += !arg_wants_root(c, mt, -1);
       else if (vnode < 0) made += splat_tmp >= 0;
       else if (!arg_ran_first(vnode, argov_saved) && !arg_wants_root(c, mt, vnode))
-        made += arg_read_converts(c, mt, vnode) ||
+        made += arg_read_converts(c, mt, vnode) || arg_read_boxes_cell(c, mt, vnode) ||
                 (operand_may_allocate(c, vnode) && !subtree_is_plain_value(c, vnode));
     }
     emit_struct_members_ctor_name(c, (int)(cls - c->classes), b);
@@ -15825,6 +15825,9 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
         else if (!first && made >= 2 && mv.p && cls->ivar_types[a] == TY_STRBUF &&
                  arg_read_converts(c, TY_STRBUF, vnode))
           emit_rooted_conversion(c, TY_STRBUF, mv.p, b);
+        /* (and so is a read a poly member boxes into a new cell) */
+        else if (!first && made >= 2 && mv.p && arg_read_boxes_cell(c, cls->ivar_types[a], vnode))
+          emit_rooted_conversion(c, TY_POLY, mv.p, b);
         else buf_puts(b, mv.p ? mv.p : "");
         free(mv.p);
       }
@@ -28452,7 +28455,9 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
         (needs_root(r.as_ty) || r.as_ty == TY_POLY) && r.as_ty != TY_STRBUF && !r.handle && !r.demand &&
         !repr_frozen_literal_alone(c, v) && operand_allocates_beside(c, v))
       held[i] = 1;
-    if (!ran && operand_allocates_beside(c, v)) later = 1;
+    /* (a read of a Rational, Complex or Range a dispatch boxes copies it
+       into a new cell: `half(3) * b`, with b a Rational) */
+    if (!ran && (operand_allocates_beside(c, v) || box_copies_struct(c, v))) later = 1;
     if (raises) raises_later = 1;
   }
 }

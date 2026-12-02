@@ -458,33 +458,44 @@ int elab_block_runs(Compiler *c, int node) {
    A chain name the program defines somewhere (a reopened
    Enumerator::Lazy#map, say) may run the block as it is called, so the
    chain is not known to be later either. */
-static int lr_lazy_chain_call(const LoadRecord *r, const char *name) {
-  return is_lazy_chain_name(name) && (!r || !(r->names_any || r->nanon || lr_defines(r, name)));
+static int lr_lazy_chain_call(const LoadRecord *r, const char *name, int *ambig) {
+  if (!is_lazy_chain_name(name)) return 0;
+  if (!r) return 1;
+  if (lr_defines(r, name)) return 0;
+  if (r->names_any || r->nanon) {
+    if (!ambig) return 0;
+    *ambig = 1;
+  }
+  return 1;
 }
 static int lr_lazy_later(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
-  int lz = 0;
-  if (!lr_lazy_chain_call(r, nt_str(nt, call, "name"))) return 0;
+  int lz = 0, ambig = 0;
+  if (!lr_lazy_chain_call(r, nt_str(nt, call, "name"), &ambig)) return 0;
   for (int v = nt_ref(nt, call, "receiver"); !lz && v >= 0 && nt_kind(nt, v) == NK_CallNode; v = nt_ref(nt, v, "receiver")) {
     const char *nm = nt_str(nt, v, "name");
-    if (is_lazy_name(nm)) lz = !r || !(r->names_any || r->nanon || lr_defines(r, nm)) ? 1 : -1;
-    else if (!lr_lazy_chain_call(r, nm)) return 0;
+    if (is_lazy_name(nm)) {
+      if (!r || !lr_defines(r, nm)) { lz = 1; if (r && (r->names_any || r->nanon)) ambig = 1; }
+      else lz = -1;
+    }
+    else if (!lr_lazy_chain_call(r, nm, &ambig)) return 0;
   }
   if (lz != 1) return 0;
   const int *par = comp_parent_map(c);
   for (int v = call;;) {
     VpUp up;
     VpUpKind k = vp_climb(nt, par, v, VPS_ALL | VP_WRITES, &up);
-    if (k == VPU_DROPPED) return 1;
+    if (k == VPU_DROPPED) return ambig ? -1 : 1;
     if (k != VPU_ENDED) return 0;   /* (a subtree a pass moved out of the tree too: the parent map names its old place) */
     NodeKind pk = nt_kind(nt, up.parent);
     if (pk == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node) {
-      if (!lr_lazy_chain_call(r, nt_str(nt, up.parent, "name"))) return 0;
+      if (!lr_lazy_chain_call(r, nt_str(nt, up.parent, "name"), &ambig)) return 0;
       v = up.parent;
       continue;
     }
-    return pk == NK_ArgumentsNode || pk == NK_ProgramNode || pk == NK_ReturnNode || pk == NK_NextNode || pk == NK_BreakNode || vp_up_def(nt, &up) >= 0;
+    int leaves = pk == NK_ArgumentsNode || pk == NK_ProgramNode || pk == NK_ReturnNode || pk == NK_NextNode || pk == NK_BreakNode || vp_up_def(nt, &up) >= 0;
+    return leaves ? (ambig ? -1 : 1) : 0;
   }
 }
 
@@ -8165,7 +8176,7 @@ static int lr_lazy_use(Compiler *c, const int *par, int n, int x, LrChainWrites 
     sites[0] = up.parent;
     return 1;
   }
-  return lr_lazy_chain_call(c->lrec, nt_str(c->nt, up.parent, "name")) ? lr_lazy_value_runs(c, par, n, up.parent, seen, sites, cap)
+  return lr_lazy_chain_call(c->lrec, nt_str(c->nt, up.parent, "name"), NULL) ? lr_lazy_value_runs(c, par, n, up.parent, seen, sites, cap)
                                                                         : -1;
 }
 /* The calls that force the lazy chain call q answers: past the calls that
@@ -8177,7 +8188,7 @@ static int lr_lazy_value_runs(Compiler *c, const int *par, int n, int q, LrChain
   VpUp up;
   VpUpKind k;
   while ((k = vp_climb(nt, par, q, VPS_ALL, &up)) == VPU_ENDED && nt_kind(nt, up.parent) == NK_CallNode &&
-         nt_ref(nt, up.parent, "receiver") == up.node && lr_lazy_chain_call(c->lrec, nt_str(nt, up.parent, "name")))
+         nt_ref(nt, up.parent, "receiver") == up.node && lr_lazy_chain_call(c->lrec, nt_str(nt, up.parent, "name"), NULL))
     q = up.parent;
   if (k == VPU_ENDED && nt_kind(nt, up.parent) == NK_LocalVariableWriteNode) {
     for (int i = 0; i < seen->n; i++) if (seen->w[i] == up.parent) return -1;
@@ -8196,7 +8207,8 @@ int elab_lazy_runs(Compiler *c, int id, int *sites, int cap) {
     if (k == NK_DefNode || k == NK_LambdaNode || k == NK_PostExecutionNode) return -1;
     if (k != NK_BlockNode || par[p] < 0 || nt_ref(nt, par[p], "block") != p) continue;
     int w = elab_block_runs(c, par[p]);
-    if (w == ELAB_BLK_LATER && nt_kind(nt, par[p]) == NK_CallNode && lr_lazy_later(c, par[p])) q = par[p];
+    if (w == ELAB_BLK_LATER && nt_kind(nt, par[p]) == NK_CallNode &&
+        (!c->lrec || !(c->lrec->names_any || c->lrec->nanon)) && lr_lazy_later(c, par[p]) > 0) q = par[p];
     else if (w != ELAB_BLK_NOW) return -1;
   }
   return q < 0 ? -1 : lr_lazy_value_runs(c, par, n, q, &seen, sites, cap);

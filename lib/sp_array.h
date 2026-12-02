@@ -143,11 +143,11 @@ static void sp_IntArray_fin(void*p){sp_IntArray*a=(sp_IntArray*)p;sp_pl_free(a->
    number, as a literal or map's result does. Four 8-byte elements are the
    slab's smallest class; an empty `[]` (_new) still takes sixteen. */
 static sp_IntArray*sp_IntArray_new_cap(sp_int n){sp_IntArray*a=(sp_IntArray*)sp_gc_alloc(sizeof(sp_IntArray),sp_IntArray_fin,NULL);if(n<4)n=4;if((uintmax_t)n>SIZE_MAX/sizeof(sp_int))sp_oom_die();a->cap=n;a->data=(sp_int*)sp_pl_alloc(sizeof(sp_int)*a->cap);if(!a->data)sp_oom_die();a->start=0;a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_int)*a->cap;sp_gc_bytes_add(sizeof(sp_int)*a->cap);}return a;}
-static sp_IntArray*sp_IntArray_new(void){return sp_IntArray_new_cap(16);}
+static sp_IntArray*sp_IntArray_new(void){return sp_IntArray_new_cap(SP_ARRAY_INIT_CAP);}
 /* An Array set up inside a bigger object that starts with it -- an Array
    subclass instance, whose struct embeds its Array (#7449) -- as _new sets a
    fresh one up; the payload is counted to the enclosing object's header. */
-static void sp_IntArray_init_embedded(sp_IntArray*a){a->cap=16;a->data=(sp_int*)sp_pl_alloc(sizeof(sp_int)*a->cap);if(!a->data)sp_oom_die();a->start=0;a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_int)*a->cap;sp_gc_bytes_add(sizeof(sp_int)*a->cap);}}
+static void sp_IntArray_init_embedded(sp_IntArray*a){a->cap=SP_ARRAY_INIT_CAP;a->data=(sp_int*)sp_pl_alloc(sizeof(sp_int)*a->cap);if(!a->data)sp_oom_die();a->start=0;a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_int)*a->cap;sp_gc_bytes_add(sizeof(sp_int)*a->cap);}}
 /* The one place `cap` changes: the data buffer is reallocated and
    re-counted, and the nil bitmap (when there is one) follows it. */
 static SP_NOINLINE void sp_IntArray_set_cap(sp_IntArray*a,sp_int nc){sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));sp_int oc=a->cap;if((uintmax_t)nc>SIZE_MAX/sizeof(sp_int))sp_oom_die();sp_gc_bytes_sub(sizeof(sp_int)*oc);h->size-=sizeof(sp_int)*oc;void*nd=sp_pl_realloc(a->data,sizeof(sp_int)*nc);if(!nd)sp_oom_die();a->data=(sp_int*)nd;a->cap=nc;h->size+=sizeof(sp_int)*nc;sp_gc_bytes_add(sizeof(sp_int)*nc);if(SP_UNLIKELY(a->nilbits))a->nilbits=sp_nilbits_resize(a,a->nilbits,oc,nc);}
@@ -350,8 +350,8 @@ sp_oint sp_IntArray_cmp_o(sp_IntArray *a, sp_IntArray *b);   /* <=>: nil once a 
 static void sp_FloatArray_fin(void*p){sp_FloatArray*a=(sp_FloatArray*)p;sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));sp_gc_bytes_sub(sizeof(sp_float)*SP_ARR_BUF_CAP(a));h->size-=sizeof(sp_float)*SP_ARR_BUF_CAP(a);sp_pl_free(SP_ARR_BUF(a));sp_pl_free(a->nilbits);}
 /* see sp_IntArray_new_cap */
 static sp_FloatArray*sp_FloatArray_new_cap(sp_int n){sp_FloatArray*a=(sp_FloatArray*)sp_gc_alloc(sizeof(sp_FloatArray),sp_FloatArray_fin,NULL);if(n<4)n=4;if((uintmax_t)n>SIZE_MAX/sizeof(sp_float))sp_oom_die();a->cap=n;a->data=(sp_float*)sp_pl_alloc(sizeof(sp_float)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_float)*a->cap;sp_gc_bytes_add(sizeof(sp_float)*a->cap);}return a;}
-static sp_FloatArray*sp_FloatArray_new(void){return sp_FloatArray_new_cap(16);}
-static void sp_FloatArray_init_embedded(sp_FloatArray*a){a->cap=16;a->data=(sp_float*)sp_pl_alloc(sizeof(sp_float)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_float)*a->cap;sp_gc_bytes_add(sizeof(sp_float)*a->cap);}}  /* see sp_IntArray_init_embedded */
+static sp_FloatArray*sp_FloatArray_new(void){return sp_FloatArray_new_cap(SP_ARRAY_INIT_CAP);}
+static void sp_FloatArray_init_embedded(sp_FloatArray*a){a->cap=SP_ARRAY_INIT_CAP;a->data=(sp_float*)sp_pl_alloc(sizeof(sp_float)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_float)*a->cap;sp_gc_bytes_add(sizeof(sp_float)*a->cap);}}  /* see sp_IntArray_init_embedded */
 /* see sp_IntArray_set_cap. A shift steps data past the first element
    (sp_FloatArray_shift_o); this gives the slots it stepped past back to the
    buffer first: a push that finds the array full moves the elements, which

@@ -23,7 +23,7 @@ void sp_StrIntHash_scan(void*p){sp_StrIntHash*h=(sp_StrIntHash*)p;for(sp_int i=0
    to N via _new_with_default. Proven-present internal reads use _get on
    present keys, so this only governs the miss path. */
 static void sp_StrIntHash_init_cap(sp_StrIntHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(const char**)sp_pl_zalloc((size_t)h->cap*sizeof(const char*));h->vals=(sp_int*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_int));h->order=(const char**)sp_pl_alloc(sizeof(const char*)*h->cap);h->len=0;h->default_v=0;h->default_nil=TRUE;h->vnil=NULL;sp_gc_payload_resize(h,0,(size_t)h->cap*SP_STRINTHASH_SLOT);}
-void sp_StrIntHash_init_embedded(sp_StrIntHash*h){sp_StrIntHash_init_cap(h,16);}
+void sp_StrIntHash_init_embedded(sp_StrIntHash*h){sp_StrIntHash_init_cap(h,SP_HASH_INIT_CAP);}
 sp_StrIntHash*sp_StrIntHash_new(void){sp_StrIntHash*h=(sp_StrIntHash*)sp_gc_alloc(sizeof(sp_StrIntHash),sp_StrIntHash_fin,sp_StrIntHash_scan);sp_StrIntHash_init_embedded(h);return h;}
 sp_StrIntHash*sp_StrIntHash_new_cap(sp_int n){sp_StrIntHash*h=(sp_StrIntHash*)sp_gc_alloc(sizeof(sp_StrIntHash),sp_StrIntHash_fin,sp_StrIntHash_scan);sp_StrIntHash_init_cap(h,sp_hash_cap_for(n));return h;}
 sp_StrIntHash*sp_StrIntHash_new_with_default(sp_int d){sp_StrIntHash*h=sp_StrIntHash_new();h->default_v=d;h->default_nil=FALSE;return h;}
@@ -69,7 +69,7 @@ sp_bool sp_StrIntHash_eq(sp_StrIntHash*a,sp_StrIntHash*b){SP_GC_ROOT(a);SP_GC_RO
 void sp_StrStrHash_fin(void*p){sp_StrStrHash*h=(sp_StrStrHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRSTRHASH_SLOT,0);sp_pl_free(h->keys);sp_pl_free(h->vals);sp_pl_free(h->order);}
 void sp_StrStrHash_scan(void*p){sp_StrStrHash*h=(sp_StrStrHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]){sp_mark_string(h->keys[i]);sp_strelem_mark(h->vals[i]);}}if(h->default_v)sp_strelem_mark(h->default_v);}
 static void sp_StrStrHash_init_cap(sp_StrStrHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(const char**)sp_pl_zalloc((size_t)h->cap*sizeof(const char*));h->vals=(sp_strelem*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_strelem));h->order=(const char**)sp_pl_alloc(sizeof(const char*)*h->cap);h->len=0;h->default_v=NULL;sp_gc_payload_resize(h,0,(size_t)h->cap*SP_STRSTRHASH_SLOT);}
-void sp_StrStrHash_init_embedded(sp_StrStrHash*h){sp_StrStrHash_init_cap(h,16);}
+void sp_StrStrHash_init_embedded(sp_StrStrHash*h){sp_StrStrHash_init_cap(h,SP_HASH_INIT_CAP);}
 sp_StrStrHash*sp_StrStrHash_new(void){sp_StrStrHash*h=(sp_StrStrHash*)sp_gc_alloc(sizeof(sp_StrStrHash),sp_StrStrHash_fin,sp_StrStrHash_scan);sp_StrStrHash_init_embedded(h);return h;}
 sp_StrStrHash*sp_StrStrHash_new_cap(sp_int n){sp_StrStrHash*h=(sp_StrStrHash*)sp_gc_alloc(sizeof(sp_StrStrHash),sp_StrStrHash_fin,sp_StrStrHash_scan);sp_StrStrHash_init_cap(h,sp_hash_cap_for(n));return h;}
 sp_StrStrHash*sp_StrStrHash_new_with_default_e(sp_strelem d){SP_GC_ROOT(d);sp_StrStrHash*h=sp_StrStrHash_new();h->default_v=d;return h;}
@@ -121,7 +121,7 @@ sp_bool sp_StrStrHash_eq(sp_StrStrHash*a,sp_StrStrHash*b){SP_GC_ROOT(a);SP_GC_RO
 void sp_IntStrHash_fin(void*p){sp_IntStrHash*h=(sp_IntStrHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_INTSTRHASH_SLOT,0);sp_pl_free(h->keys);sp_pl_free(h->vals);sp_pl_free(h->order);sp_pl_free(h->used);}
 void sp_IntStrHash_scan(void*p){sp_IntStrHash*h=(sp_IntStrHash*)p;for(sp_int i=0;i<h->cap;i++)if(h->used[i])sp_strelem_mark(h->vals[i]);if(h->default_v)sp_strelem_mark(h->default_v);}
 static void sp_IntStrHash_init_cap(sp_IntStrHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(sp_int*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_int));h->vals=(sp_strelem*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_strelem));h->order=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->used=(sp_bool*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_bool));h->len=0;h->default_v=NULL;sp_gc_payload_resize(h,0,(size_t)h->cap*SP_INTSTRHASH_SLOT);}
-void sp_IntStrHash_init_embedded(sp_IntStrHash*h){sp_IntStrHash_init_cap(h,16);}
+void sp_IntStrHash_init_embedded(sp_IntStrHash*h){sp_IntStrHash_init_cap(h,SP_HASH_INIT_CAP);}
 sp_IntStrHash*sp_IntStrHash_new(void){sp_IntStrHash*h=(sp_IntStrHash*)sp_gc_alloc(sizeof(sp_IntStrHash),sp_IntStrHash_fin,sp_IntStrHash_scan);sp_IntStrHash_init_embedded(h);return h;}
 sp_IntStrHash*sp_IntStrHash_new_cap(sp_int n){sp_IntStrHash*h=(sp_IntStrHash*)sp_gc_alloc(sizeof(sp_IntStrHash),sp_IntStrHash_fin,sp_IntStrHash_scan);sp_IntStrHash_init_cap(h,sp_hash_cap_for(n));return h;}
 sp_IntStrHash*sp_IntStrHash_new_with_default_e(sp_strelem d){SP_GC_ROOT(d);sp_IntStrHash*h=sp_IntStrHash_new();h->default_v=d;return h;}
@@ -159,7 +159,7 @@ void sp_IntIntHash_fin(void*p){sp_IntIntHash*h=(sp_IntIntHash*)p;sp_gc_payload_r
    `[]` read surfaces Ruby nil (#801). Hash.new(N) sets default_v via
    _new_with_default. */
 static void sp_IntIntHash_init_cap(sp_IntIntHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(sp_int*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_int));h->vals=(sp_int*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_int));h->order=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->used=(sp_bool*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_bool));h->len=0;h->default_v=0;h->default_nil=TRUE;h->vnil=NULL;sp_gc_payload_resize(h,0,(size_t)h->cap*SP_INTINTHASH_SLOT);}
-void sp_IntIntHash_init_embedded(sp_IntIntHash*h){sp_IntIntHash_init_cap(h,16);}
+void sp_IntIntHash_init_embedded(sp_IntIntHash*h){sp_IntIntHash_init_cap(h,SP_HASH_INIT_CAP);}
 sp_IntIntHash*sp_IntIntHash_new(void){sp_IntIntHash*h=(sp_IntIntHash*)sp_gc_alloc(sizeof(sp_IntIntHash),sp_IntIntHash_fin,NULL);sp_IntIntHash_init_embedded(h);return h;}
 sp_IntIntHash*sp_IntIntHash_new_cap(sp_int n){sp_IntIntHash*h=(sp_IntIntHash*)sp_gc_alloc(sizeof(sp_IntIntHash),sp_IntIntHash_fin,NULL);sp_IntIntHash_init_cap(h,sp_hash_cap_for(n));return h;}
 sp_IntIntHash*sp_IntIntHash_new_with_default(sp_int d){sp_IntIntHash*h=sp_IntIntHash_new();h->default_v=d;h->default_nil=FALSE;return h;}

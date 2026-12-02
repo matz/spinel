@@ -27,8 +27,15 @@ void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
 
 /* Single-char substring cache (sub_range fast path); per-process, only
    used by the sub_range helpers that live in this file. */
+/* -DSP_STR_CHAR_CACHE=0 (small-RAM targets): no tables (16.8 KB of .bss on
+   a 32-bit part); a one-character String is allocated like any other. */
+#ifndef SP_STR_CHAR_CACHE
+#define SP_STR_CHAR_CACHE 1
+#endif
+#if SP_STR_CHAR_CACHE
 static char sp_char_cache[256][3];
 static int sp_char_cache_init = 0;
+#endif
 /* The same table for a BINARY receiver, where the slice has to keep the tag.
    The tag lives in an sp_str_hdr, and the 0xff entries above have none -- so
    these entries carry one, under the 0xfb marker (static storage WITH a
@@ -40,6 +47,14 @@ typedef struct { sp_str_hdr h; char m; char d[2]; } sp_hdr_char_ent;
 /* [0] plain (whatever the default encoding is -- spinel names one), [1] BINARY.
    Two tables rather than one because the tag is the only thing that differs and
    it has to be in the header the entry carries. */
+#if !SP_STR_CHAR_CACHE
+static const char *sp_hdr_char(unsigned char c, int binary) {
+  char *r = sp_str_alloc_raw(2);
+  r[0] = (char)c; r[1] = 0; sp_str_set_len(r, 1);
+  if (binary) sp_str_mark_binary(r);
+  return r;
+}
+#else
 static sp_hdr_char_ent sp_hdr_char_cache[2][256];
 static int sp_hdr_char_cache_init = 0;
 static const char *sp_hdr_char(unsigned char c, int binary) {
@@ -58,6 +73,7 @@ static const char *sp_hdr_char(unsigned char c, int binary) {
   }
   return sp_hdr_char_cache[binary ? 1 : 0][c].d;
 }
+#endif
 /* Integer#chr: a 1-byte string, no allocation. spinel does not let a program
    name an encoding, so nothing but pack and String#b asks for BYTES -- and a
    chr result is not one of those. It stays on the plain table, which is what
@@ -1284,11 +1300,15 @@ sp_oint sp_str_byterindex_from(const char*s,const char*sub,sp_int pos){if(!s)sp_
 static const char *sp_char_one(unsigned char c, int bin) {
   if (bin) return sp_bin_char(c);
   if (c == 0) return NULL;
+#if !SP_STR_CHAR_CACHE
+  return NULL;   /* the caller allocates */
+#else
   if (!sp_char_cache_init) {
     for (int i = 0; i < 256; i++) { sp_char_cache[i][0] = (char)0xff; sp_char_cache[i][1] = (char)i; sp_char_cache[i][2] = 0; }
     sp_char_cache_init = 1;
   }
   return &sp_char_cache[c][1];
+#endif
 }
 /* `s[start, len]` char-indexed slice (UTF-8 aware). Negative start counts
    back from the char length. CRuby's nil contract: start past the length

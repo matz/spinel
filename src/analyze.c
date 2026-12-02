@@ -7075,29 +7075,50 @@ static void qc_refuse_conditional_builder(Compiler *c) {
 /* Lexical enclosing module/class path of node `id` (segments joined by "::",
    "" at the top level), ignoring builtin-parent heads as the compiler does. */
 static void qc_enclosing_path(const NodeTable *nt, const int *par, int id, char *out, size_t cap) {
-  const char *segs[32];
-  int ns = 0;
-  for (int p = par[id]; p >= 0 && ns < 32; p = par[p]) {
+  int frames[32];
+  int nf = 0;
+  for (int p = par[id]; p >= 0 && nf < 32; p = par[p]) {
     if (!class_def_opens_cref(nt, p)) continue;
+    frames[nf++] = p;
     int cp = nt_ref(nt, p, "constant_path");
+    char chain[QC_MAXDEPTH + 1][64];
+    int abs_anchor = 0;
+    if (cp >= 0 && qc_read_chain(nt, cp, chain, &abs_anchor) > 0 && abs_anchor) break;
+  }
+  out[0] = 0;
+  size_t pos = 0;
+  for (int f = nf - 1; f >= 0; f--) {
+    int cp = nt_ref(nt, frames[f], "constant_path");
     char chain[QC_MAXDEPTH + 1][64];
     int abs_anchor = 0, cl = cp >= 0 ? qc_read_chain(nt, cp, chain, &abs_anchor) : 0;
     if (cl <= 0) continue;
+    if (abs_anchor) { out[0] = 0; pos = 0; }
     /* a compact path headed by a builtin class/module (`class String::Helper`)
        only pushes its leaf onto the lexical path */
     int start = (cl == 2 && !abs_anchor &&
                  (is_builtin_class_name(chain[0]) || is_builtin_module_name(chain[0]))) ? 1 : 0;
-    for (int q = cp, k = 0; q >= 0 && k < cl - start && ns < 32; k++) {
-      const char *nm = nt_key_name(nt, q);
-      if (nm) segs[ns++] = nm;
-      q = nt_kind(nt, q) == NK_ConstantPathNode ? nt_ref(nt, q, "parent") : -1;
+    /* resolve a compact header's leading segment against an enclosing lexical
+       owner (`module A; module A::B` -> `A::B`, not `A::A::B`) */
+    if (start == 0 && cl >= 2 && !abs_anchor && pos > 0) {
+      size_t c0len = strlen(chain[0]);
+      for (const char *p = out + pos; p > out; ) {
+        const char *seg_end = p, *sep = p;
+        while (sep > out && !(sep >= out + 2 && sep[-1] == ':' && sep[-2] == ':')) sep--;
+        if ((size_t)(seg_end - sep) == c0len && memcmp(sep, chain[0], c0len) == 0) {
+          size_t plen = (size_t)(sep - out);
+          if (plen >= 2) plen -= 2;
+          out[plen] = 0;
+          pos = plen;
+          break;
+        }
+        p = sep >= out + 2 ? sep - 2 : out;
+      }
     }
-    if (abs_anchor) break;
-  }
-  out[0] = 0;
-  for (int i = ns - 1; i >= 0; i--) {
-    if (out[0]) strncat(out, "::", cap - strlen(out) - 1);
-    strncat(out, segs[i], cap - strlen(out) - 1);
+    for (int i = start; i < cl; i++) {
+      int w = snprintf(out + pos, cap - pos, "%s%s", pos ? "::" : "", chain[i]);
+      if (w < 0 || (size_t)w >= cap - pos) break;
+      pos += (size_t)w;
+    }
   }
 }
 
@@ -7239,7 +7260,9 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
         int jcp = nt_ref(nt, j, "constant_path");
         int jp = nt_kind(nt, jcp) == NK_ConstantPathNode ? nt_ref(nt, jcp, "parent") : -1;
         if (nt_kind(nt, jcp) == NK_ConstantPathNode && jp < 0) jpath[0] = 0;
-        else if (jp >= 0 && nt_kind(nt, jp) == NK_ConstantReadNode &&
+        else if (jp >= 0 &&
+                 (nt_kind(nt, jp) == NK_ConstantReadNode ||
+                  (nt_kind(nt, jp) == NK_ConstantPathNode && nt_ref(nt, jp, "parent") < 0)) &&
                  (is_builtin_class_name(nt_str(nt, jp, "name")) || is_builtin_module_name(nt_str(nt, jp, "name")))) {
           qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
           jhead = nt_str(nt, jp, "name");

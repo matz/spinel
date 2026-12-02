@@ -7097,6 +7097,30 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
   free(hdrs);
 }
 
+/* Owner scope path of class/module header `rh` (e.g. `class A::Point` at top
+   level -> "A"; `class Point` inside `module A` -> "A"; `class ::Point` -> ""). */
+static void qc_header_owner_path(const NodeTable *nt, const int *par, int rh, char *out, size_t outsz) {
+  int rcp = nt_ref(nt, rh, "constant_path");
+  if (rcp < 0 || nt_kind(nt, rcp) != NK_ConstantPathNode) {
+    qc_enclosing_path(nt, par, rh, out, outsz);
+    return;
+  }
+  char chain[QC_MAXDEPTH + 1][64];
+  int abs_anchor = 0;
+  int nc = qc_read_chain(nt, rcp, chain, &abs_anchor);
+  size_t pos = 0;
+  out[0] = 0;
+  if (!abs_anchor) {
+    qc_enclosing_path(nt, par, rh, out, outsz);
+    pos = strlen(out);
+  }
+  for (int i = 0; i < nc - 1; i++) {
+    int w = snprintf(out + pos, outsz - pos, "%s%s", pos ? "::" : "", chain[i]);
+    if (w < 0 || (size_t)w >= outsz - pos) break;
+    pos += (size_t)w;
+  }
+}
+
 /* Refuse a compact header `class Point::Sub` under a constant that holds a
    Struct.new or Data.define class when written in another body or before a
    `class Point` body reopening it. */
@@ -7113,7 +7137,8 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
   for (int ri = 0; ri < 2; ri++)
     NT_FOREACH_KIND(nt, HK[ri], rh) {
       int rcp = nt_ref(nt, rh, "constant_path");
-      const char *rn = rcp >= 0 && nt_kind(nt, rcp) == NK_ConstantReadNode ? nt_str(nt, rcp, "name") : NULL;
+      NodeKind rk = rcp >= 0 ? nt_kind(nt, rcp) : NK_NONE;
+      const char *rn = (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) ? nt_str(nt, rcp, "name") : NULL;
       if (rn) ani_add(&reopens, rn, rh);
     }
   ani_sort(&reopens);
@@ -7133,8 +7158,8 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
       if (fi >= holders.n || !sp_streq(holders.e[fi].name, hn)) continue;
       int rfi = ani_first(&reopens, hn);
       /* Collect the actual lexical scopes visible from `id` (innermost first,
-         stopping at an `::`-anchored outer header, then top level ""). A
-         compact header `module A::B` opens only `A::B`, not `A`. */
+         then top level ""). A compact header `module A::B` opens only `A::B`,
+         not `A`, while `module ::B` inside `module A` keeps `A` in nesting. */
       char scopes[34][256];
       int nsc = 0;
       if (!root_anc) {
@@ -7143,11 +7168,6 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
           if (!class_def_opens_cref(nt, b)) continue;
           qc_enclosing_path(nt, par, cur, scopes[nsc++], sizeof scopes[0]);
           cur = b;
-          int bcp = nt_ref(nt, b, "constant_path");
-          char chain[QC_MAXDEPTH + 1][64];
-          int abs_anchor = 0;
-          if (bcp >= 0) (void)qc_read_chain(nt, bcp, chain, &abs_anchor);
-          if (abs_anchor) break;
         }
       }
       scopes[nsc][0] = 0;
@@ -7170,11 +7190,13 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
           break;
         }
         for (int q = rfi; q < reopens.n && sp_streq(reopens.e[q].name, hn); q++) {
+          int rh = reopens.e[q].v;
+          if (!qc_header_runs_first(c, par, rh, id)) continue;
           char cand[256];
-          qc_enclosing_path(nt, par, reopens.e[q].v, cand, sizeof cand);
+          qc_header_owner_path(nt, par, rh, cand, sizeof cand);
           if (sp_streq(cand, scopes[si])) { found_r = 1; break; }
         }
-        if (found_r) break;   /* shadowed by a regular class/module in this lexical scope */
+        if (found_r) break;   /* shadowed by an earlier regular class/module in this lexical scope */
       }
       if (resolved_w < 0) continue;
       int away = !sp_streq(hpath, wpath);
@@ -7182,7 +7204,7 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
       for (int q = rfi; q < reopens.n && sp_streq(reopens.e[q].name, hn); q++) {
         int rh = reopens.e[q].v;
         char rpath[256];
-        qc_enclosing_path(nt, par, rh, rpath, sizeof rpath);
+        qc_header_owner_path(nt, par, rh, rpath, sizeof rpath);
         if (sp_streq(rpath, wpath)) {
           reopened = 1;
           if (qc_header_runs_first(c, par, rh, id)) reopened_before = 1;

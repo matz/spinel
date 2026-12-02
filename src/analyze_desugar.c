@@ -32356,8 +32356,21 @@ int desugar_missing_method_calls(Compiler *c) {
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
         }
-        if (set->bv) {
-          others = 1;
+        if (set->bv || (cls_bk_any(set) && mm_bk_has_hook(c, id, set, nm))) {
+          if (set->bv || cls_bk_has(set, CLS_BK_OTHER)) others = 1;
+          else {
+            for (int cs = 0; cs < CORE_N && !others; cs++) {
+              if (!cls_bk_has(set, cs)) continue;
+              int bk = comp_core_class(c, cs);
+              if (bk < 0 || bk >= c->nclasses ||
+                  mm_answers(c, id, bk, nm) ||
+                  (top_closed && cplan_class_name_entry(c, id, bk, nm) == SP_VIS_PUBLIC) ||
+                  mm_user(c, id, bk) < 0 ||
+                  (top_closed && (cplan_mm_is_default(c, mm_user(c, id, bk)) || mm_super_renames(c, mm_user(c, id, bk)))) ||
+                  (dyn && !mm_defines(c, id, bk, nm)))
+                others = 1;
+            }
+          }
           for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
             int cs = c->classes[k].core_slot;
             if (cs < 0 || cs == CORE_OBJECT || cs == CORE_BASIC_OBJECT) continue;

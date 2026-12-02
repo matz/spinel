@@ -17,3 +17,8 @@ private method 'pv' called for false
 [:kmm, :pv, [1], 9]
 private method 'pv' called for nil
 [:kmm, :pv, [1], 9]
+[:kmm, :pv, [1], 9]
+[:imm, :pv, [1], 9]
+[:kmm, :pv, [1], 9]
+[:imm, :pv, [1], 9]
+private method 'pv' called for nil

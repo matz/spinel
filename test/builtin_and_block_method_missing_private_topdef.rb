@@ -58,3 +58,19 @@ nk_nil = ARGV.size > 5 ? K.new : nil
 tr { nk_nil.pv(1) { 9 } }
 nk_obj = ARGV.size < 5 ? K.new : nil
 tr { nk_obj.pv(1) { 9 } }
+
+# 4. Mixed user class + reopened Integer conditional with literal block
+def mixed_k_int(flag)
+  x = flag ? K.new : 1
+  x.pv(1) { 9 }
+end
+tr { mixed_k_int(true) }
+tr { mixed_k_int(false) }
+
+def mixed_k_int_nil(mode)
+  x = mode == 0 ? K.new : (mode == 1 ? 1 : nil)
+  x.pv(1) { 9 }
+end
+tr { mixed_k_int_nil(0) }
+tr { mixed_k_int_nil(1) }
+tr { mixed_k_int_nil(2) }

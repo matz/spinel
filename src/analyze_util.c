@@ -780,7 +780,7 @@ static int const_node_class_index_tree(Compiler *c, int id) {
               if (snprintf(cand, sizeof cand, "%s::%s", prn, lf) < (int)sizeof cand)
                 k = comp_class_at_ruby_path(c, cand);
             }
-            for (int m = 0; k < 0 && m < c->classes[a].nincluded_mods; m++) {
+            for (int m = c->classes[a].nincluded_mods - 1; k < 0 && m >= 0; m--) {
               int mi = c->classes[a].included_mods[m];
               const char *mrn = mi >= 0 && mi < c->nclasses ? class_ruby_name(c, mi) : NULL;
               if (mrn) {

@@ -7405,7 +7405,12 @@ const char *mc_top(Compiler *c, const char *name) {
      Array() are all a method sharing a name with a type. Without this the two
      collide and the program fails to build on a C diagnostic that never
      mentions either. Same remedy as the runtime clash below. */
-  if (c && comp_class_c_name_exists(c, name)) {
+  int cls_clash = c && comp_class_c_name_exists(c, name);
+  if (c && !cls_clash) {
+    for (int i = 0; i < c->nclasses; i++)
+      if (c->classes[i].c_name && sp_streq(c->classes[i].c_name, m)) { cls_clash = 1; break; }
+  }
+  if (cls_clash) {
     snprintf(buf, sizeof buf, "rb_%s", m);
     return buf;
   }

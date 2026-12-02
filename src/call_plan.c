@@ -199,7 +199,9 @@ int cplan_overridden(Compiler *c, int cid, const char *name, int cmeth) {
    them (`Outer = Inner`, `Inner = Overrides`): each link is followed
    (const_alias_source) until a class or module of the program's own, at
    most once per constant, so a cycle ends. */
-static int cplan_module_put_ahead(Compiler *c, const char *mname) {
+static int cplan_module_put_ahead(Compiler *c, int mci) {
+  const char *mrn = mci >= 0 && mci < c->nclasses ? class_ruby_name(c, mci) : NULL;
+  const char *mname = mrn ? mrn : (mci >= 0 && mci < c->nclasses ? c->classes[mci].name : NULL);
   const char *tail = mname ? strrchr(mname, ':') : NULL;
   tail = tail ? tail + 1 : mname;
   const char *names[2] = { "prepend", "extend" };
@@ -210,17 +212,18 @@ static int cplan_module_put_ahead(Compiler *c, const char *mname) {
       for (int i = 0; i < argc; i++) {
         NodeKind k = nt_kind(c->nt, argv[i]);
         int ci = nt_is_const_ref_kind(k) ? const_node_class_index(c, argv[i]) : -1;
-        const char *rn = ci >= 0 ? class_ruby_name(c, ci) : NULL;
-        const char *cl = rn ? strrchr(rn, ':') : NULL;
-        const char *an = rn ? (cl ? cl + 1 : rn)
-                       : nt_is_const_ref_kind(k) ? nt_str(c->nt, argv[i], "name") : NULL;
-        if (ci < 0)
-          for (int d = 0; an && d < c->nconsts; d++) {
-            const char *src = const_alias_source(c, an);
-            if (!src) break;
-            an = src;
-          }
-        if (!an || (tail && sp_streq(an, tail))) return 1;
+        if (ci >= 0) {
+          if (ci == mci) return 1;
+          continue;
+        }
+        const char *an = nt_is_const_ref_kind(k) ? nt_str(c->nt, argv[i], "name") : NULL;
+        for (int d = 0; an && d < c->nconsts; d++) {
+          const char *src = const_alias_source(c, an);
+          if (!src) break;
+          an = src;
+        }
+        if (!an || (mci >= 0 && comp_class_at_ruby_path(c, an) == mci) ||
+            (tail && sp_streq(an, tail))) return 1;
       }
     }
   return 0;
@@ -233,7 +236,7 @@ int cplan_builtin_overridden(Compiler *c, const char *cls, const char *name) {
     if (p[i].mi < 0 && p[i].rdcls < 0) continue;
     ClassInfo *ci = &c->classes[p[i].cls];
     if (ci->name && sp_streq(ci->name, cls)) return 1;
-    if (comp_class_is_module(c, ci) && cplan_module_put_ahead(c, ci->name)) return 1;
+    if (comp_class_is_module(c, ci) && cplan_module_put_ahead(c, p[i].cls)) return 1;
   }
   return 0;
 }

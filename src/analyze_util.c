@@ -1100,6 +1100,16 @@ static int builtin_scope_lacks_member(Compiler *c, int seg) {
      either, unless the program reopens it or gives it its own entry */
   int top_builtin = k < 0 && !strchr(nm, ':') && builtin_class_id(nm) != 0 &&
                     !(sp_streq(pn, "BasicObject") && sp_streq(nm, "BasicObject"));   /* BasicObject holds its own name */
+  /* a compact header defined under this builtin (`module Comparable::Ext`,
+     `class IO::Buffer`) has enclosing_class == -1 and carries its Ruby path
+     in ruby_name_cache: it IS a member of pn */
+  if (k >= 0 && c->classes[k].ruby_name_cache) {
+    size_t pl = strlen(pn);
+    if (strncmp(c->classes[k].ruby_name_cache, pn, pl) == 0 &&
+        c->classes[k].ruby_name_cache[pl] == ':' &&
+        c->classes[k].ruby_name_cache[pl + 1] == ':' &&
+        sp_streq(c->classes[k].ruby_name_cache + pl + 2, nm)) return 0;
+  }
   if (!top_builtin && (k < 0 || c->classes[k].enclosing_class >= 0)) return 0;
   return !program_gives_builtin_const(c, nm) && !program_places_const_dynamically(c, nm);
 }

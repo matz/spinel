@@ -20587,6 +20587,20 @@ static int rbs_internal_name(const char *name) {
     if (strncmp(name, pre[i], strlen(pre[i])) == 0) return 1;
   return 0;
 }
+/* Does name hold a byte past ASCII (`café`)? The RBS lexer spells an
+   identifier in ASCII letters only, so such a method name is written quoted,
+   `def `café`:`, and such an ivar, which RBS cannot quote, is left out. */
+static int rbs_name_non_ascii(const char *name) {
+  for (const unsigned char *p = (const unsigned char *)name; p && *p; p++)
+    if (*p >= 0x80) return 1;
+  return 0;
+}
+/* Append `def <name>` (`def self.<name>` for a singleton method), the name
+   quoted when RBS cannot spell it bare. */
+static void rbs_def_prefix(Buf *b, int cmeth, const char *name) {
+  const char *q = rbs_name_non_ascii(name) ? "`" : "";
+  buf_printf(b, "def %s%s%s%s", cmeth ? "self." : "", q, name, q);
+}
 /* One `def` line for scope s and every later version of the same method (a
    def the program runs again: the same class, side and name), joined as
    RBS overloads, `(Integer) -> Integer | (Symbol, Symbol) -> String`: a
@@ -20619,7 +20633,7 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
     if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_internal_name(s->name)) continue;
     done[si] = 1;
     Buf pre; memset(&pre, 0, sizeof pre);
-    buf_printf(&pre, "def %s%s", cmeth ? "self." : "", s->name);
+    rbs_def_prefix(&pre, cmeth, s->name);
     rbs_method_line(c, b, pre.p ? pre.p : "def ?", s, done);
     free(pre.p);
   }
@@ -20643,7 +20657,7 @@ static char *build_rbs_text(Compiler *c) {
       if (s->class_id < 0 && s->name && *s->name && !rbs_internal_name(s->name) && !done[si]) {
         done[si] = 1;
         Buf pre; memset(&pre, 0, sizeof pre);
-        buf_printf(&pre, "def %s", s->name);
+        rbs_def_prefix(&pre, 0, s->name);
         rbs_method_line(c, &b, pre.p ? pre.p : "def ?", s, done);
         free(pre.p);
       }
@@ -20677,7 +20691,7 @@ static char *build_rbs_text(Compiler *c) {
        both */
     for (int k = 0; k < cls->nivars; k++) {
       const char *iv = cls->ivars[k];
-      if (!iv || !*iv) continue;
+      if (!iv || !*iv || rbs_name_non_ascii(iv)) continue;
       for (int side = IVS_INST; side <= IVS_CLASS; side++) {
         if (!comp_ivar_on(cls, k, side)) continue;
         buf_printf(&b, "  %s%s: ", side == IVS_CLASS ? "self." : "", iv);

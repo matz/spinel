@@ -806,9 +806,10 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      so that call keeps the builtin's, as before the def. One in a block the
      record runs at once (`[1].map { |o| o.tap }`) has its statement's
      point, where the record answers below. */
-  if (cplan_root_keeps_builtin(c, call, cls, name)) return;
+  int in_clo = cplan_root_keeps_builtin(c, call, cls, name);
   int rci = comp_core_class(c, root);
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
+  if (mi >= 0 && in_clo) return;
   /* Where the builtin has the name, the program's def answers only if the
      load record has it live at the call: a def under any condition, one that
      runs or not, keeps the builtin's. */
@@ -818,7 +819,8 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      which a Numeric's or a NilClass's must not stand for) */
   if (mi >= 0 && (root == CORE_OBJECT || c->scopes[mi].class_id == rci)) cplan_set(p, mi, rci, UC_REOPEN, CP_DIRECT);
   /* no method of Object's table: the top level's def, which the lookup finds
-     open to the call, ends it */
+     open to the call, ends it (cplan_root_top_def checks load-order liveness
+     via cplan_root_method/cplan_root_def_ran and leaves public builtins alone) */
   else if (mi < 0 && root == CORE_OBJECT) {
     int cell, tm = cplan_root_top_def(c, call, name, cls, &cell);
     if (tm >= 0) {
@@ -20230,6 +20232,10 @@ void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
           : plain ? method_vis_for_caller(c, id, vcid, vnm)
                   : cplan_method_vis(c, id, vcid, vnm, 0, NULL);
   if (vis == SP_VIS_PUBLIC) return;
+  if (!at_main && top_priv && top_vis < 0) {
+    CallPlan up = cplan_user(c, id);
+    if (up.via == UC_REOPEN && up.vis_cell) return;
+  }
   if (!at_main && cplan_guarded_call_visibility(c, id, vcid, vnm)) return;
   if (top_priv && !c->scopes[top_tm].is_cmethod && vis == SP_VIS_PRIVATE) {
     int lcell = -1;

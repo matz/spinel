@@ -15158,6 +15158,17 @@ static int obj_to_ary_method(Compiler *c, int cid, int *defc) {
   if (mi >= 0 && c->scopes[mi].nparams == 0 && scope_has_callable_symbol(c, mi)) return mi;
   return -1;
 }
+/* Does an instance of class cls, or of a class below it, answer to_ary?
+   Then a typed puts of it prints through the boxed path, which asks
+   (sp_poly_puts_operand). */
+int class_puts_to_ary(Compiler *c, int cls) {
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
+    if ((k == cls || is_descendant(c, k, cls)) && obj_to_ary_method(c, k, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 static int obj_to_ary_any(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];

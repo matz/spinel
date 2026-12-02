@@ -2430,6 +2430,12 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           aarr[k] = 2;
           emit_boxed(c, argv[k], &abs[k]);
         }
+        /* an object that may answer to_ary prints that Array's elements
+           (sp_File_puts_val asks, as CRuby's puts does) */
+        else if (is_puts_name(name) && ty_is_object(akt) && class_puts_to_ary(c, ty_object_class(akt))) {
+          aarr[k] = 1;
+          emit_boxed(c, argv[k], &abs[k]);
+        }
         else if (akt == TY_STRING) emit_expr(c, argv[k], &abs[k]);
         /* a boxed operand is written by its runtime tag: a String keeps its
            byte count, as the write arm does */

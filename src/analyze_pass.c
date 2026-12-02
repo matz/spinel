@@ -15806,6 +15806,18 @@ const char *block_param_name(Compiler *c, int block, int idx) {
   return NULL;
 }
 
+/* Whether the block's required parameter idx is one the program wrote,
+   not one a desugar made or renamed (its "desugared_param" mark). */
+static int block_param_is_programs(Compiler *c, int block, int idx) {
+  int bp = nt_ref(c->nt, block, "parameters");
+  if (bp < 0 || nt_kind(c->nt, bp) != NK_BlockParametersNode) return 0;
+  int pn = nt_ref(c->nt, bp, "parameters");
+  if (pn < 0) return 0;
+  int n = 0;
+  const int *reqs = nt_arr(c->nt, pn, "requireds", &n);
+  return idx < n && nt_int(c->nt, reqs[idx], "desugared_param", -1) == -1;
+}
+
 /* Does a literal block take no values at all: no parameters list, or one
    with locals only (`|;y|`)? Any parameter of any kind (required, optional,
    rest, post, keyword, keyword rest, block, a destructuring one, a numbered
@@ -23000,7 +23012,16 @@ int infer_block_params(Compiler *c) {
           /* Don't widen a param already typed as a concrete array (e.g. a
              desugared destructure temp bound to an each_cons/each_slice window)
              down to a poly scalar; that mismatches the array the codegen binds. */
-          if (ty_is_array(lp2->type)) continue;
+          if (ty_is_array(lp2->type)) {
+            /* ...but the program's own parameter, one no write site in the
+               scope assigns, took its array type only from a push in the
+               body (`e.map { |x, i| x << i.to_s }`) read in a round before
+               the receiver had a type, as the lone parameter's case below
+               says: the element it is bound to is boxed */
+            if (!block_param_is_programs(c, block, pj2) || !pure_block_param(c, s, pnj2)) continue;
+            lv_set_type(lp2, TY_POLY); changed = 1;
+            continue;
+          }
           if (lv_widen(lp2, TY_POLY)) changed = 1;
         }
         continue;

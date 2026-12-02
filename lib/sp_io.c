@@ -3151,8 +3151,10 @@ static int sp_sock_would_block(void) {
   return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 /* The kind of a connection server f accepts: a UNIXServer's is a
-   UNIXSocket, a TCPServer's a TCPSocket (#11346) */
+   UNIXSocket, a TCPServer's a TCPSocket (#11346), and a Socket's a
+   Socket, as CRuby's Socket#accept answers */
 static const char *sp_sock_accepted_kind(sp_File *f) {
+  if (f && f->mode && strcmp(f->mode, "socket") == 0) return SPL("socket");
   return f && f->mode && strcmp(f->mode, "unixserver") == 0 ? SPL("unix") : SPL("tcp");
 }
 /* accept_nonblock -> the new handle, or nil / the :wait_readable marker. */

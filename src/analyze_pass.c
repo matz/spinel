@@ -11,6 +11,19 @@
 #include "method_table_check.h"
 int is_fresh_array(Compiler *c, int v);
 static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, int boxed_widens);
+/* How a store of a value whose kind is decided at run time (a boxed value)
+   widens the typed Array it goes into: an op-assign's answer an Integer or
+   Float one (it may be a Rational, a Float or a Complex), a plain store's
+   any one, as a push of it does, and under --int-overflow=promote a plain
+   store of an Integer the promotion boxed any but an Integer one, whose
+   setter takes it. */
+enum { BOXED_STORE_NONE, BOXED_STORE_NUMERIC, BOXED_STORE_ANY, BOXED_STORE_NOT_INT };
+static int boxed_store_widens(int how, TyKind arr) {
+  if (how == BOXED_STORE_NONE || !ty_is_array(arr) || arr == TY_POLY_ARRAY) return 0;
+  TyKind e = ty_array_elem(arr);
+  if (how == BOXED_STORE_NUMERIC) return e == TY_INT || e == TY_FLOAT;
+  return how == BOXED_STORE_ANY || e != TY_INT;
+}
 #include <stdint.h>
 #include <limits.h>
 #include <stdio.h>
@@ -4016,7 +4029,7 @@ static int widen_local_array_stores(Compiler *c, int call, int recv, const int *
 }
 
 static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_splice,
-                                    int is_idx_write, TyKind kt, TyKind vt) {
+                                    int is_idx_write, TyKind kt, TyKind vt, int boxed_store) {
   /* a qualified constant (`Codes::T["k"] = v`, `H::L << 64`) is the
      constant of its leaf, as constants are kept */
   TyRef nslot = named_array_slot(c, recv);
@@ -4027,6 +4040,8 @@ static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_s
      row already: folding the row's kind would widen it to the poly array
      each round, and the narrowing would put it back */
   if (ty_is_ptr_array(*nslot)) return 0;
+  /* (a boxed value stored widens it, as it does a local's) */
+  if (boxed_store_widens(boxed_store, *nslot)) vt = TY_POLY_ARRAY;
   TyKind nt2 = *nslot;
   fold_evidence(&nt2, is_push, is_splice, kt, vt);
   if (nt2 == *nslot || (nhash && !ty_is_hash(nt2))) return 0;
@@ -4418,7 +4433,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     int recv, kt = TY_UNKNOWN, vt = TY_UNKNOWN, is_push = 0, is_idx_write = 0, is_splice = 0;
     int is_fill = 0;  /* a fill's span: one value, the element evidence a store's is */
     int fill_alt = TY_UNKNOWN;  /* a second kind a block's values store, its own evidence */
-    int opw_boxed = 0;          /* an op-assign whose stored value is decided at run time */
+    int boxed_store = BOXED_STORE_NONE;  /* a store whose value is decided at run time */
     int concat_scalar = 0;  /* a concat of no array, which raises rather than stores */
     int splice_arr = 0;     /* a splice's source is a typed array: its kind is the elements' */
     int is_merge = 0;  /* merge!/update: kt and vt are the merged hashes' */
@@ -4609,6 +4624,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            write can still settle the hash variant (`h = {}; h[k] = []`
            stayed Str-keyed and stored the int key as a pointer, #2442) */
         else if (vt == TY_UNKNOWN && node_is_empty_container(c, argv[1])) vt = TY_POLY;   /* (a bare `Array.new` too) */
+        /* a boxed value may be of any kind, and an Array it is stored into
+           holds it as CRuby does, as a push of it makes the Array the
+           general one; the typed setter raised for a foreign one */
+        else if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
+          boxed_store = g_promote_mode && promote_int_value(c, argv[1], 0) ? BOXED_STORE_NOT_INT : BOXED_STORE_ANY;
       }
       else if (name && sp_streq(name, "store") && an == 2) {
         /* Hash#store is []= (#2433) */
@@ -4839,7 +4859,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         }
         vt = index_op_write_value_type(c, id, recv, (TyKind)vt);
         /* (under promote an Integer is boxed, and an Integer Array holds it) */
-        opw_boxed = vt == TY_POLY && !(g_promote_mode && promote_int_value(c, nt_ref(nt, id, "value"), 0));
+        if (vt == TY_POLY && !(g_promote_mode && promote_int_value(c, nt_ref(nt, id, "value"), 0)))
+          boxed_store = BOXED_STORE_NUMERIC;
       }
     }
     else {
@@ -4909,7 +4930,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         for (int ai = elem_from; ai < elem_an; ai++)
           changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, push_elem_ty(c, elem_argv[ai]), 0);
       else
-        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)vt, opw_boxed);
+        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)vt, boxed_store);
       if (fill_alt != TY_UNKNOWN)
         changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)fill_alt, 0);
     }
@@ -4981,6 +5002,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         /* A merged hash's boxed keys or values are of kinds nothing here
            knows, not one boxed value the setter converts: evidence. */
         if (is_idx_write && !is_push && lv->type == TY_POLY) {
+          /* A boxed value stored is an element of any kind for the caller's
+             Array, as a pushed one is (under promote an Integer the
+             promotion boxed is an Integer one) */
+          if ((boxed_store == BOXED_STORE_ANY || boxed_store == BOXED_STORE_NOT_INT) && !is_splice &&
+              (kt == TY_INT || kt == TY_POLY)) {
+            changed |= fold_store_kind(&lv->boxed_push_elem,
+                                       boxed_store == BOXED_STORE_NOT_INT ? TY_INT : TY_POLY);
+            continue;
+          }
           if (vt == TY_UNKNOWN || (vt == TY_POLY && !is_merge) || (is_splice && !is_fill && !splice_arr)) continue;
           /* a fill's value and a typed array's spliced elements are
              elements, as a push's are */
@@ -5023,9 +5053,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
              knows: the typed array cannot be trusted to hold them */
           int poly_src = is_splice && !is_fill && vt == TY_POLY_ARRAY;
           if (is_splice ? !is_fill && !splice_arr && !poly_src : kt != TY_INT && kt != TY_POLY) continue;
-          /* (an op-assign's boxed value widens a numeric one, as below) */
-          int opw_widens = opw_boxed && (ty_array_elem(lv->type) == TY_INT || ty_array_elem(lv->type) == TY_FLOAT);
-          if ((ty_is_untyped(vt) && !opw_widens) || vt == ty_array_elem(lv->type)) continue;
+          /* (a boxed value widens it, as below) */
+          int boxed_widens = boxed_store_widens(boxed_store, lv->type);
+          if ((ty_is_untyped(vt) && !boxed_widens) || vt == ty_array_elem(lv->type)) continue;
           lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1; changed = 1;
           continue;
         }
@@ -5168,7 +5198,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         }
         continue;
       }
-      changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt);
+      changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt, boxed_store);
       continue;
     }
     else if (is_push && rk == NK_ArrayNode) {
@@ -5370,6 +5400,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         /* A boxed value is exempt, as it is for an array element: the typed
            setter converts it at run time (#651). */
         if (!is_push && tvt == TY_POLY && ty_is_hash(tbefore)) tvt = ty_hash_val(tbefore);
+        /* (except a boxed value stored into an Array, which may be of any
+           kind: it widens the Array, as it does a local's) */
+        if (!is_push && boxed_store_widens(boxed_store, tbefore)) tvt = TY_POLY_ARRAY;
         int fits = fold_container_evidence(c, tslot, is_push, is_splice, (TyKind)kt, tvt);
         /* A hash the evidence does not fit widens to the poly-keyed variant,
            and so do the hash literals the ivar is assigned: they take their
@@ -5411,14 +5444,13 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     if (!is_push && !is_splice && vt == TY_POLY && vnode >= 0 && ty_is_array(*slot) && *slot != TY_POLY_ARRAY &&
         !ty_is_array(ty_array_elem(*slot)) && node_is_empty_container(c, vnode))
       vt = TY_POLY_ARRAY;
-    /* `a[i] op= v` with a boxed v stores what the operator answers, which
-       for an Integer or Float element may be a Rational, a Complex or a
-       Float: the typed setter's conversion truncated it (`r[0] -= h[:k]`
-       with a Rational stored 0). The array is the general one, as a store
-       of such a kind makes it; a boxed value is exempt only for a plain
-       store, whose conversion checks the value it is given. */
-    if (opw_boxed && ty_is_array(*slot) && *slot != TY_POLY_ARRAY &&
-        (ty_array_elem(*slot) == TY_INT || ty_array_elem(*slot) == TY_FLOAT))
+    /* `a[i] = v` with a boxed v stores a value of any kind, and `a[i] op=
+       v` what the operator answers, which for an Integer or Float element
+       may be a Rational, a Complex or a Float: the typed setter refused the
+       one (`r[0] = h[:k]` with a Rational) and truncated the other
+       (`r[0] -= h[:k]` stored 0). The array is the general one, as a push
+       of such a value makes it (boxed_store_widens). */
+    if (boxed_store_widens(boxed_store, *slot))
       vt = TY_POLY_ARRAY;
     int fits = fold_container_evidence(c, slot, is_push, is_splice, kt, vt);
     /* An ivar hash the write does not fit widens to the poly-keyed variant,
@@ -8359,11 +8391,11 @@ static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt)
    `a[0] << v`), or a parenthesized sequence ending in a literal, stores
    into a container literal (nested in another): widens
    each such literal the evidence does not fit, as a store through a
-   variable holding it would. A boxed value is exempt, as it is there,
-   except with `boxed_widens`: `t[i][j] op= v` stores what the operator
-   answers, which for a boxed v may be a Rational, a Float or an Integer
-   past the row's range, and a typed row raised for it where CRuby stores
-   it. Returns 1 on a change. */
+   variable holding it would. A boxed value widens it, as it does there,
+   with `boxed_widens` (a BOXED_STORE_ kind): `t[i][j] = v` stores a value
+   of any kind, and `t[i][j] op= v` what the operator answers, which for a
+   boxed v may be a Rational, a Float or an Integer past the row's range;
+   a typed row raised for it where CRuby stores it. Returns 1 on a change. */
 static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, int boxed_widens) {
   const NodeTable *nt = c->nt;
   int r = nt_paren_single(c->nt, recv), seq = 0;
@@ -8408,6 +8440,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     }
     else {
       if (lt == TY_POLY_ARRAY || vt == TY_UNKNOWN || (vt == TY_POLY && !boxed_widens)) continue;
+      /* (under promote an Integer the promotion boxed fits an Integer row) */
+      if (vt == TY_POLY && boxed_widens == BOXED_STORE_NOT_INT && ty_is_array(lt) && ty_array_elem(lt) == TY_INT) continue;
       if (!is_push && kt != TY_INT && kt != TY_POLY) continue;
       if (ty_is_array(lt) && vt == ty_array_elem(lt)) continue;
       /* (a String fits an Array of Strings, a String handle's value too) */

@@ -1,0 +1,88 @@
+# A value whose kind is decided at run time stored with []= into a typed
+# Array widens it to the general Array, as a push << of such a value does:
+# through a local, an ivar, a parameter, a global, a constant and a nested row.
+
+H = {i: 7, r: Rational(1, 2), f: 1.5, c: Complex(1, 2), g: 2**70, s: "x", y: :y, k: Integer, n: nil}
+KEYS = [:i, :r, :f, :c, :g, :s, :y, :k, :n]
+
+def boxed(k)
+  H[k]
+end
+
+# a local
+KEYS.each do |k|
+  a = [1, 2]
+  a[0] = H[k]
+  b = [1, 2]
+  b << H[k]
+  f = [1.5, 2.5]
+  f[1] = boxed(k)
+  s = ["a", "b"]
+  s[0] = H[k]
+  p [k, a, b, f, s]
+end
+
+# an ivar
+class Box
+  def initialize
+    @a = [1, 2]
+    @b = [1, 2]
+  end
+
+  def store(v)
+    @a[1] = v
+    @b << v
+    [@a, @b]
+  end
+end
+KEYS.each { |k| p Box.new.store(H[k]) }
+
+# a parameter
+def put(arr, v)
+  arr[0] = v
+  arr
+end
+
+KEYS.each { |k| p put([1, 2], H[k]) }
+
+# a parameter boxed because its callers pass Arrays of several kinds: the
+# caller's own Array takes the value
+def put_any(arr, v)
+  arr[0] = v
+end
+ia = [1, 2]
+put_any(ia, H[:r])
+sa = ["a", "b"]
+put_any(sa, H[:y])
+fa = [1.5, 2.5]
+put_any(fa, H[:s])
+p [ia, sa, fa]
+
+# a global and a constant
+$g = [1, 2]
+$g[0] = H[:r]
+p $g
+T = [1, 2]
+T[1] = H[:s]
+p T
+
+# a nested row
+KEYS.each do |k|
+  t = [[1, 2], [3, 4]]
+  t[1][0] = H[k]
+  u = [[1, 2], [3, 4]]
+  u[1] << H[k]
+  p [t, u]
+end
+
+# an Integer value keeps the Array of Integers, a computed one under
+# --int-overflow=promote too
+x = ARGV.size + 7
+z = [1, 2]
+z[0] = x + 1
+z[1] = z[0] * 3
+p z
+fl = [1.5, 2.5]
+fl[0] = x + 1
+p fl
+p put([1, 2], x * 2)

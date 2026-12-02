@@ -28410,12 +28410,14 @@ static int operand_binds_user_box(Compiler *c, int v) {
 static int operand_raises(Compiler *c, int v) {
   return cvar_read_raises(c, nt_paren_single(c->nt, v));
 }
-/* held[i]: is argument operand[i] (the receiver, operand 0 when has_recv,
-   is never one) a new heap value only the C argument list would hold -- one
-   that allocates where it stands, of a reference type, not a container
-   literal the arms take as written, not a shared String's handle -- with a
-   later operand that can allocate? Ruby runs it before that operand anyway,
-   so binding it ahead of the call moves nothing; only the root is new. */
+/* held[i]: is operand[i] a new heap value only the C argument list would
+   hold -- one that allocates where it stands, of a reference type, not a
+   container literal the arms take as written, not a shared String's handle
+   -- with a later operand that can allocate? Ruby runs it before that
+   operand anyway, so binding it ahead of the call moves nothing; only the
+   root is new. The receiver (operand 0 when has_recv) is one too: a call's
+   answer passed bare beside an interpolated key (`mk["#{k}"]`) was
+   collected while the key was built. */
 static void operands_held_for_later(Compiler *c, const int *operand, int nop, int has_recv, int *held) {
   int later = 0, raises_later = 0;
   for (int i = nop - 1; i >= 0; i--) {
@@ -28446,7 +28448,7 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
        parenthesized String is no operand the ordering binds, and
        `s.sub((f; "b"), g)` ran in C's order, g possibly first. Whether f
        has an effect is not asked: `1 / z` raises) */
-    if (i >= has_recv && later && !ran && operand_binds_as_value(nt_kind(c->nt, v)) && !operand_reads_string_slot(c, v) &&
+    if (later && !ran && operand_binds_as_value(nt_kind(c->nt, v)) && !operand_reads_string_slot(c, v) &&
         (needs_root(r.as_ty) || r.as_ty == TY_POLY) && r.as_ty != TY_STRBUF && !r.handle && !r.demand &&
         !repr_frozen_literal_alone(c, v) && operand_allocates_beside(c, v))
       held[i] = 1;
@@ -28704,8 +28706,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   for (int i = 0; i < nop; i++) {
     nheld += held[i];
     /* (a class read held only for its effect runs first with the operands
-       before an unbound one, emit_operands_before_unbound) */
-    if (held[i] && !an_const_read_keeps_class(c, operand[i])) nheld_value++;
+       before an unbound one, emit_operands_before_unbound; so does a held
+       receiver, which runs first there too: `"%#{w}d" % [(w += 1)]`) */
+    if (held[i] && i >= nrecv && !an_const_read_keeps_class(c, operand[i])) nheld_value++;
   }
   int effects = 0;
   for (int i = 0; i < nop; i++)

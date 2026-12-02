@@ -1443,8 +1443,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
      call is the general dispatch's (kind_query_to_dispatch) */
   if (recv >= 0 && rt == TY_POLY && argc == 1 &&
       is_kind_query(name) && !kind_query_to_dispatch(c, id, name, rt)) {
-    char cnq[192];
-    const char *cn = isa_match_class_name(c, argv[0], cnq, sizeof cnq);
+    char cnq[192]; int cid = -1;
+    const char *cn = isa_match_class(c, argv[0], cnq, sizeof cnq, &cid);
     if (cn) {
       int t = ++g_tmp;
       /* the call typed as a box, as above (a program class's own `is_a?`
@@ -1455,7 +1455,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (boxed_ans) buf_puts(b, "sp_box_bool(");
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b); buf_printf(b, "; ");
       char v[32]; snprintf(v, sizeof v, "_t%d", t);
-      emit_poly_isa_test(c, cn, v, sp_streq(name, "instance_of?"), b);
+      emit_poly_isa_test(c, cn, cid, v, sp_streq(name, "instance_of?"), b);
       buf_puts(b, boxed_ans ? "; }))" : "; })");
       return 1;
     }

@@ -243,8 +243,8 @@ static int seed_name_und_eq(const char *a, const char *b) {
 }
 
 static int seed_class_index(Compiler *c, const char *name) {
-  /* a Ruby path names its class exactly (a qualified class keeps its own) */
-  if (name && strstr(name, "::")) { int rp = comp_class_at_ruby_path(c, name); if (rp >= 0) return rp; }
+  /* a Ruby path (top-level or nested) names its class directly */
+  if (name) { int rp = comp_class_at_ruby_path(c, name); if (rp >= 0) return rp; }
   char buf[256];
   size_t j = 0;
   for (const char *p = name; *p && j < sizeof buf - 1; ) {
@@ -252,8 +252,6 @@ static int seed_class_index(Compiler *c, const char *name) {
     else buf[j++] = *p++;
   }
   buf[j] = '\0';
-  int direct = comp_class_index(c, buf);
-  if (direct >= 0) return direct;
   /* A native class declared under a qualified name (`native_struct
      "IO::Buffer"`) is keyed by its leaf with no enclosing link; its Ruby
      name keeps the path. Match that name in the `_` form. */

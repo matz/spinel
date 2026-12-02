@@ -4343,7 +4343,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
   }
   free(cands);
   /* (Object: a top-level constant or class) */
-  int tck = comp_class_index(c, nm), topcls = tck >= 0 && c->classes[tck].enclosing_class < 0;
+  int tck = comp_class_at_ruby_path(c, nm), topcls = tck >= 0 && c->classes[tck].enclosing_class < 0;
   if (topc || topcls || comp_is_wellknown_const(nm)) {
     int ob = builtin_class_id("Object");
     buf_printf(b, " case %d:", ob);

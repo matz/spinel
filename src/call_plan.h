@@ -201,7 +201,7 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls);
    cannot tell: a blank slate the default would reach, a splatted argument
    or a block, a top-level def (no class's table holds it), a visibility that refuses the call or that only the run
    tells, or a def the record does not place before the call. */
-int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead);
+int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead);
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);

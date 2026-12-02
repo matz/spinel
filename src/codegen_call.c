@@ -7218,7 +7218,7 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
          sp_bsub_cls_of, and Hash and Array test the builtin's ids, where
          a chain check on cls_id and sp_poly_kind_of_builtin both answered
          false for it beside a class's own is_a? */
-      return emit_poly_isa_test(c, cn, tvref, 0, b);
+      return emit_poly_isa_test(c, cn, target, tvref, 0, b);
     }
     /* Runtime class value (a method param, a non-literal): resolve by the
        class's name at runtime. `argref` is the boxed class; when absent (the
@@ -9554,7 +9554,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
 int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                            const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b) {
   const char *ahead[CPLAN_ROOT_AHEAD];
-  int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, CPLAN_ROOT_AHEAD, &nahead);
+  int ahead_ci[CPLAN_ROOT_AHEAD];
+  int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, ahead_ci, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
@@ -9569,7 +9570,7 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
   buf_puts(b, " ");
   for (int i = 0; i < nahead; i++) {
     buf_puts(b, i ? " || " : "if (!(");
-    emit_poly_isa_test(c, ahead[i], v, 0, b);
+    emit_poly_isa_test(c, ahead[i], ahead_ci[i], v, 0, b);
   }
   if (nahead) buf_printf(b, ")) { %s _t%d = %s; break; }", arm_pre ? arm_pre : "", tr, nb->p);
   else if (arm_pre) buf_printf(b, "{ %s _t%d = %s; } break;", arm_pre, tr, nb->p);
@@ -23012,7 +23013,7 @@ static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char
   const char *a = cls;
   for (int i = 0; a; a = builtin_ancestor_at(cls, ++i)) {
     if (i > 0 && is_builtin_module_name(a)) continue;
-    int ci = i > 0 ? comp_class_index(c, a) : -1;
+    int ci = i > 0 ? comp_builtin_class_named(c, a) : -1;
     if (ci >= 0 && cplan_cmethod_target(c, id, ci, name, 0) >= 0) return 0;
     if (arity_spec_find(sp_builtin_cmeth_arity_spec_tbl, a, name, 0)) {
       if (kwh && !hash_counted(c, id, a, name, 1, argc)) return 0;
@@ -27660,7 +27661,7 @@ void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *
    answered a constant false for every class it did not list -- `Rational === v`
    was simply never true (#3959). Emits nothing and answers 0 when the name is
    not a class at all. */
-int emit_poly_isa_test(Compiler *c, const char *cn, const char *v, int exact, Buf *b) {
+int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int exact, Buf *b) {
   if (!cn) return 0;
   /* CRuby has unified Fixnum into Integer since 2.4, and spinel's own
      Bignum tag is that same visible class (SP_TAG_BIGINT's class name is
@@ -27697,7 +27698,6 @@ int emit_poly_isa_test(Compiler *c, const char *cn, const char *v, int exact, Bu
   else if (sp_streq(cn, "Hash"))     buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34))", v, v, v, v);
   else if (sp_streq(cn, "Encoding")) buf_printf(b, "%s.tag == SP_TAG_ENCODING", v);
   else {
-    int cid = comp_class_index(c, cn);
     /* a reopened builtin's entry (`class Time; def m`) is not the class a
        boxed Time carries (SP_BUILTIN_TIME): the runtime ancestry answers
        for it, as for a builtin with no entry */
@@ -35571,7 +35571,7 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
         snprintf(name, sizeof name, "%.*s", (int)len, a);
         if (is_object_class_name(name)) break;
         a = next;
-        int k = comp_class_index(c, name);
+        int k = comp_builtin_class_named(c, name);
         if (k < 0) continue;
         if (cplan_undefined(c, k, 0, qm) || builtin_ancestor_accessor(c, k, qm)) break;
         if (call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;

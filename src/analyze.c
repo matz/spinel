@@ -1420,7 +1420,7 @@ void ext_entries_each(void (*f)(const char *cls, const char *meth, void *ud), vo
 }
 static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
   Compiler *c = ud;
-  int ci2 = comp_class_index(c, cls);
+  int ci2 = comp_class_at_ruby_path(c, cls);
   int mi2 = ci2 >= 0 ? comp_cmethod_in_chain(c, ci2, meth, NULL) : -1;
   if (mi2 < 0) {
     fprintf(stderr, "spinel: --ext-entry `%s.%s` does not name a "
@@ -20980,7 +20980,7 @@ static TyKind isa_narrow_type(Compiler *c, int arg, const Scope *s) {
      read unboxes to K and its calls bind statically. A subclass instance
      would also pass, and K's static dispatch would skip its overrides. */
   int ci = is_builtin_class_name(cn) || is_builtin_module_name(cn) ? -1 :
-           nt_is_const_ref_kind(ak) ? const_node_class_index(c, arg) : comp_class_index(c, cn);
+           nt_is_const_ref_kind(ak) ? const_node_class_index(c, arg) : -1;
   if (ci >= 0) {
     const ClassInfo *k = &c->classes[ci];
     if (!(class_def_is_class(c->nt, k->def_node) &&
@@ -48947,15 +48947,13 @@ int desugar_struct_subclass_new_write_at(Compiler *c, LowerCtx *lc, int id) {
   if (!struct_new_write_class(ntc, id)) return 0;
   int v = nt_ref(ntc, id, "value");
   int rv = nt_ref(ntc, v, "receiver");
-  char kbuf[256];
-  snprintf(kbuf, sizeof kbuf, "%s", nt_str(ntc, rv, "name"));
   int st = nt_new_node(ntc, "ConstantReadNode");
   if (st < 0) return 0;
   nt_node_set_str(ntc, st, "name", "Struct");
   comp_grow_node_arrays(c);
   c->nscope[st] = c->nscope[rv];
   nt_node_set_ref(ntc, v, "receiver", st);
-  nt_node_set_str(ntc, id, "struct_parent", kbuf);
+  nt_node_set_int(ntc, id, "struct_parent_node", rv);
   return 1;
 }
 /* A superclass is a constant or a call (`Struct.new(:a)`); the parser peels
@@ -48982,15 +48980,13 @@ int refuse_superclass_exprs_at(Compiler *c, LowerCtx *lc, int id) {
        parent (#9292) */
     if (rv >= 0 && (nt_is_const_ref_kind(nt_kind(ntc, rv))) &&
         mn && sp_streq(mn, "new") && struct_subclass_maker(ntc, nt_str(ntc, rv, "name"), 0)) {
-      char kbuf[256];
-      snprintf(kbuf, sizeof kbuf, "%s", nt_str(ntc, rv, "name"));
       int st = nt_new_node(ntc, "ConstantReadNode");
       if (st >= 0) {
         nt_node_set_str(ntc, st, "name", "Struct");
         comp_grow_node_arrays(c);
         c->nscope[st] = c->nscope[rv];
         nt_node_set_ref(ntc, sc, "receiver", st);
-        nt_node_set_str(ntc, id, "struct_parent", kbuf);
+        nt_node_set_int(ntc, id, "struct_parent_node", rv);
         return 1;
       }
     }

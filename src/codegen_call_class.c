@@ -698,7 +698,7 @@ static int builtin_ancestor_holders(Compiler *c, int k, const char *qm, const ch
     if (core_method_vis(rows[r].cls, qm, 1, NULL) > 0 || core_method_undefined(rows[r].cls, qm)) continue;
     for (int i = 0; i < 3; i++) {
       if (!chain[i]) continue;
-      int a = comp_class_index(c, chain[i]);
+      int a = comp_builtin_class_named(c, chain[i]);
       if (a < 0) continue;
       /* (a `private :m` in a nearer class decides there too) */
       if (cplan_undefined(c, a, 0, qm) || call_target(c, -1, a, qm, CT_OWN, NULL) >= 0 ||
@@ -5681,7 +5681,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (is_builtin_reopen(rcn2)) {
           char tv[24]; snprintf(tv, sizeof tv, "_t%d", o);
           Buf tb = {0, 0, 0};
-          if (emit_poly_isa_test(c, rcn2, tv, 0, &tb) && tb.p) {
+          if (emit_poly_isa_test(c, rcn2, rci2, tv, 0, &tb) && tb.p) {
             buf_printf(b, "({ sp_RbVal _t%d = ", o); emit_boxed(c, argv[0], b);
             buf_printf(b, "; (sp_bool)(%s); })", tb.p);
             free(tb.p);

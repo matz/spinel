@@ -4034,6 +4034,33 @@ static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_s
   return 1;
 }
 
+/* `m::H[k] = v`, `m::H.store(k, v)`, `m::H.merge!(h)` with m a class
+   value (const_path_value_keys): each Hash constant the path can read
+   takes the key and value, as fold_named_slot_evidence folds them into
+   the one a plain path names, and its literals are built as the Hash it
+   widened to. 1 when one widened. */
+static int fold_const_path_hash_evidence(Compiler *c, int recv, TyKind kt, TyKind vt) {
+  const char *keys[16];
+  int n = const_path_value_keys(c, recv, keys, 16), changed = 0;
+  for (int i = 0; i < n; i++) {
+    LocalVar *cv = comp_const(c, keys[i]);
+    if (!cv || !ty_is_hash(cv->type)) continue;
+    TyKind now = cv->type;
+    fold_evidence(&now, 0, 0, kt, vt);
+    if (now != cv->type && !ty_is_hash(now)) now = TY_POLY_POLY_HASH;
+    if (now == cv->type) continue;
+    ty_ref_set(c, &cv->type, now);
+    for (int w = const_writes_head(c, keys[i]); w >= 0; w = const_writes_next(c, w)) {
+      int v = nt_ref(c->nt, w, "value"), one;
+      if (v < 0) continue;
+      if (vp_one(c->nt, v, VPS_BEGIN_PLAIN, &one) == VP1_NODE) v = one;
+      widen_value_hash_literals(c, v, now);
+    }
+    changed = 1;
+  }
+  return changed;
+}
+
 static int value_leaves(Compiler *c, int n, int *out, int nout, int cap);
 static int *cext_walk_values(Compiler *c);
 /* Is n (through parentheses) an element read out of the general Array,
@@ -5130,10 +5157,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
          `m::L << v` or `m::L[i] = v` with m a class value is any class's
          L, each widened as a store through a boxed local widens the Arrays
          it can be) */
-      if ((is_push || (is_idx_write && (is_splice || kt == TY_INT))) && !concat_scalar &&
-          (!is_splice || is_fill || splice_arr) && const_path_value_keys(c, recv, NULL, 0) >= 0) {
-        if (is_push) changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
-        else changed |= widen_local_array_stores(c, id, recv, elem_argv, elem_from, elem_an, (TyKind)vt);
+      if (const_path_value_keys(c, recv, NULL, 0) >= 0) {
+        /* (a Hash among them takes the key and value as its own store's) */
+        if (is_idx_write && !is_push && !is_splice) changed |= fold_const_path_hash_evidence(c, recv, (TyKind)kt, (TyKind)vt);
+        if ((is_push || (is_idx_write && (is_splice || kt == TY_INT))) && !concat_scalar &&
+            (!is_splice || is_fill || splice_arr)) {
+          if (is_push) changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
+          else changed |= widen_local_array_stores(c, id, recv, elem_argv, elem_from, elem_an, (TyKind)vt);
+        }
         continue;
       }
       changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt);

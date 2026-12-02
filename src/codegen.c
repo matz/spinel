@@ -15173,6 +15173,64 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
   }
   buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
 }
+/* User-object #dig, installed as sp_obj_dig_fn: a dig walk (Hash#dig,
+   Array#dig, Struct#dig) that lands on a program object hands it the keys
+   left, as CRuby's rb_obj_dig calls its #dig. A case for each instantiated
+   class whose dig is a def of the program's that takes the keys as one rest
+   parameter (`def dig(*keys)`), its Array a PolyArray. */
+static int obj_dig_method(Compiler *c, int cid, int *defc) {
+  MethodLookup ml = { .def_class = -1 };
+  mtab_enter(c);   /* (the dispatcher's arm for every class: it serves a value at run time, no call's question) */
+  int mi = call_target(c, -1, cid, "dig", CT_METHODS | CT_SHARED, &ml);
+  mtab_leave(c);
+  if (defc) *defc = ml.def_class;
+  if (mi < 0 || ml.def_class < 0 || cplan_undefined(c, cid, 0, "dig") || !scope_has_callable_symbol(c, mi)) return -1;
+  Scope *s = &c->scopes[mi];
+  if (s->is_cmethod || s->nparams != 1 || s->rest_idx != 0 || s->kwrest_idx >= 0 || s->npost_rest > 0 || s->def_node < 0) return -1;
+  int pn = nt_ref(c->nt, s->def_node, "parameters"), nkw = 0;
+  if (pn < 0) return -1;
+  nt_arr(c->nt, pn, "keywords", &nkw);
+  if (nkw > 0 || nt_ref(c->nt, pn, "keyword_rest") >= 0) return -1;
+  LocalVar *lv = s->pnames[0] ? scope_local(s, s->pnames[0]) : NULL;
+  if (!lv || lv->type != TY_POLY_ARRAY) return -1;
+  return mi;
+}
+static int obj_dig_any(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
+    if (obj_dig_method(c, i, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
+  if (!obj_dig_any(c)) return;
+  buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
+  buf_puts(b, "  switch (v.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
+    int defc = -1, mi = obj_dig_method(c, i, &defc);
+    if (mi < 0) continue;
+    const Scope *ts = &c->scopes[mi];
+    int takes_blk = ts->blk_param && ts->blk_param[0] && !ts->yields;
+    int vobj = comp_ty_value_obj(c, ty_object(defc));
+    Buf cx = {0};
+    buf_printf(&cx, vobj ? "%s(*(sp_%s *)v.v.p, _a%s)" : "%s((sp_%s *)v.v.p, _a%s)",
+               mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, takes_blk ? ", NULL" : "");
+    buf_printf(b, "    case %d: { sp_PolyArray *_a = sp_PolyArray_new(); SP_GC_ROOT(_a);"
+                  " for (sp_int _i = 0; _i < n; _i++) sp_PolyArray_push(_a, keys[_i]); *found = 1; return ", i);
+    TyKind mret = (TyKind)ts->ret;
+    if (mret == TY_POLY) buf_puts(b, cx.p);
+    else if (method_ret_is_oint(&c->scopes[mi])) buf_printf(b, "%s(%s)", oint_box(mret), cx.p);
+    else { Buf bx = {0}; emit_boxed_text(c, mret, cx.p, &bx);
+           buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }
+    buf_puts(b, "; }\n");
+    free(cx.p);
+  }
+  buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
+}
 /* (codegen_internal.h) */
 void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) {
   TyKind mret = (TyKind)c->scopes[mi].ret;
@@ -19990,6 +20048,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
+  if (obj_dig_any(c))
+    buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found);\n");
   if (obj_deconstruct_any(c)) {
     buf_puts(b, "static sp_RbVal sp_obj_deconstruct(sp_RbVal v);\n");
     buf_puts(b, "static int sp_obj_is_data(int cls_id);\n");
@@ -20218,6 +20278,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
+  if (obj_dig_any(c))
+    buf_puts(b, "  sp_obj_dig_fn = sp_obj_dig;\n");
   if (obj_deconstruct_any(c)) {
     buf_puts(b, "  sp_obj_deconstruct_fn = sp_obj_deconstruct;\n");
     buf_puts(b, "  sp_obj_is_data_fn = sp_obj_is_data;\n");
@@ -25713,6 +25775,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   emit_obj_each_gen_dispatch(c, body);
   emit_obj_yields_pair_dispatch(c, body);
   emit_obj_to_ary_dispatch(c, body);
+  emit_obj_dig_dispatch(c, body);
   emit_obj_with_dispatch(c, body);
 }
 /* The program after its header region: the procs' prototypes, the

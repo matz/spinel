@@ -10985,8 +10985,19 @@ static sp_RbVal sp_poly_dig_index(sp_RbVal recv, sp_RbVal key) {
   }
   return sp_poly_index_poly(recv, key);
 }
+/* A dig step that lands on a program object whose class defines #dig hands
+   it the keys left, and its answer is the dig's (CRuby's rb_obj_dig). */
+static inline int sp_poly_user_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, sp_RbVal *out) {
+  if (!sp_obj_dig_fn || !sp_poly_is_user_obj(v) || !v.v.p) return 0;
+  int found = 0;
+  sp_RbVal r = sp_obj_dig_fn(v, n, keys, &found);
+  if (found) *out = r;
+  return found;
+}
+/* (the last step of a walk: one key left) */
 static sp_RbVal sp_poly_dig_step_key(sp_RbVal a, sp_RbVal k) {
   if (a.tag == SP_TAG_NIL) return sp_box_nil();
+  { sp_RbVal r; if (sp_poly_user_dig(a, 1, &k, &r)) return r; }
   if (a.tag == SP_TAG_OBJ && a.v.p &&
       (sp_poly_is_array_kind(a.cls_id) || sp_poly_is_hash_kind(a.cls_id) ||
        (a.cls_id >= 0 && sp_obj_to_h_fn &&
@@ -11108,6 +11119,10 @@ static void sp_poly_dig_check(sp_RbVal v) {
                                        sp_poly_class_name(v)));
 }
 sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys);
+/* The rest of a dig from the value a step answered: nil ends it, a container
+   or a Struct goes on, a program object with its own #dig takes the keys
+   left, and anything else is CRuby's TypeError. */
+sp_RbVal sp_poly_dig_from(sp_RbVal cur, sp_int n, const sp_RbVal *keys);
 sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx);
 sp_RbVal sp_poly_values_at_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys);
 

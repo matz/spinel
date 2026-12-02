@@ -7505,15 +7505,24 @@ sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) {
      RECEIVER has no dig (#4485) */
   /* nor has any other receiver that cannot be dug: the call's NoMethodError,
      with the keys as its args (the TypeError below is a step's) */
+  { sp_RbVal r; if (n > 0 && sp_poly_user_dig(recv, n, keys, &r)) return r; }
   if (!sp_poly_dig_recv_ok(recv)) sp_raise_nomethod(sp_nomethod_msg_args("dig", recv, n, (sp_RbVal *)keys));
   if (n == 0) sp_raise_arity(0, 1, -1, NULL);
   sp_poly_coll_chk(recv, "dig");
-  sp_RbVal cur = recv;
+  return sp_poly_dig_from(sp_poly_dig_index(recv, keys[0]), n - 1, keys + 1);
+}
+
+sp_RbVal sp_poly_dig_from(sp_RbVal cur, sp_int n, const sp_RbVal *keys) {
+  SP_GC_ROOT_RBVAL(cur);
+  SP_GC_SAVE();
+  for (sp_int i = 0; i < n; i++) _sp_gc_root_push((void **)((uintptr_t)&keys[i] | (uintptr_t)1));
   for (sp_int i = 0; i < n; i++) {
     if (cur.tag == SP_TAG_NIL) return cur;
+    { sp_RbVal r; if (sp_poly_user_dig(cur, n - i, keys + i, &r)) return r; }
     /* a step onto something that cannot be dug is a TypeError naming the
-       class, not a quiet nil: only nil short-circuits (#3567) */
-    if (!sp_poly_diggable(cur))
+       class, not a quiet nil: only nil short-circuits (#3567); a program
+       object digs only as a Struct or through its own #dig */
+    if (!sp_poly_dig_recv_ok(cur))
       sp_raise_cls("TypeError", sp_sprintf("%s does not have #dig method",
                                            sp_poly_class_name(cur)));
     cur = sp_poly_dig_index(cur, keys[i]);

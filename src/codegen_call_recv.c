@@ -4282,9 +4282,12 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
          intermediate raises TypeError instead of bit/char-indexing (#2983) */
       /* the key goes boxed: a Struct member can be named, and a String or
          Symbol reached the integer offset slot as a pointer (#3575) */
-      for (int di = argc - 1; di >= 1; di--) buf_printf(b, "sp_poly_dig_step_key(");
-      buf_printf(b, "sp_PolyArray_get(%s, ", rb.p); free(rb.p); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
-      for (int di = 1; di < argc; di++) { buf_puts(b, ", "); emit_boxed(c, argv[di], b); buf_puts(b, ")"); }
+      /* (the keys left walk at run time, sp_poly_dig_from: a program
+         object with its own #dig takes them all) */
+      Buf fb = {0};
+      buf_printf(&fb, "sp_PolyArray_get(%s, ", rb.p); free(rb.p); emit_int_expr(c, argv[0], &fb); buf_puts(&fb, ")");
+      emit_rooted_key_call(c, "sp_poly_dig_from", fb.p, argv + 1, argc - 1, b);
+      free(fb.p);
     }
     if (nil_t >= 0) nil_recv_close("dig", nil_t, 1, b);
     else if (ch) buf_puts(b, "; })");
@@ -7338,48 +7341,16 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
             emit_hash_key(c, argv[0], kt, b);
             buf_puts(b, ");");
           }
-          /* remaining keys via sp_poly_get_sym / sp_poly_get_str / sp_poly_arr_get */
-          for (int di = 1; di < argc; di++) {
-            int tk = ++g_tmp;
-            /* Ruby's dig stops at nil and raises on anything else that has no
-               #dig; only the first receiver is known to be a container, so
-               every later step has to check what it landed on (#3567). */
-            buf_printf(b, " sp_poly_dig_check(_t%d);", tr);
-            /* the reads below raise NoMethodError for a nil receiver now
-               (#4485); a nil met part way through a dig is the walk's end,
-               so the key is still evaluated (CRuby takes every argument
-               first) and the read is skipped */
-            /* Past the first key the receiver `_tr` is whatever the previous
-               step returned (a nested hash, an Array element, ...), whose key
-               type is not the top hash's key type. So `{a:[10,20]}.dig(:a,1)`
-               must index the Array with `1`, not look up symbol `1`. Infer the
-               sub-key type from the argument node itself; sp_poly_arr_get_hash
-               then dispatches on the runtime receiver (array/hash/etc.). */
-            Repr dktr = repr_of(c, argv[di]);
-            TyKind dkt = dktr.as_ty;
-            if (dkt == TY_SYMBOL) {
-              buf_printf(b, " sp_sym _t%d = ", tk);
-              emit_expr(c, argv[di], b);
-              buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) _t%d = sp_poly_get_sym(_t%d, _t%d);", tr, tr, tr, tk);
-            }
-            else if (dkt == TY_STRING) {
-              buf_printf(b, " const char *_t%d = ", tk);
-              emit_expr(c, argv[di], b);
-              buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) _t%d = sp_poly_get_str(_t%d, _t%d);", tr, tr, tr, tk);
-            }
-            else if (dktr.kind == RK_BOXED) {
-              /* A poly sub-key is stored as sp_RbVal, not sp_int; dispatch on
-                 both the runtime receiver and key kind. */
-              buf_printf(b, " sp_RbVal _t%d = ", tk);
-              emit_expr(c, argv[di], b);
-              buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) _t%d = sp_poly_index_poly(_t%d, _t%d);", tr, tr, tr, tk);
-            }
-            else {
-              buf_printf(b, " sp_int _t%d = ", tk);
-              emit_int_expr(c, argv[di], b);
-              buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) _t%d = sp_poly_arr_get_hash(_t%d, _t%d);", tr, tr, tr, tk);
-            }
-          }
+          /* the keys left walk at run time (sp_poly_dig_from): only the
+             first receiver is known to be a container, so every later step
+             checks what it landed on; nil ends the walk, anything that
+             cannot be dug is CRuby's TypeError (#3567), a program object
+             with its own #dig takes the keys left, and an Array step
+             converts its key as an index whatever the top hash's key type */
+          char cur[32]; snprintf(cur, sizeof cur, "_t%d", tr);
+          buf_printf(b, " _t%d = ", tr);
+          emit_rooted_key_call(c, "sp_poly_dig_from", cur, argv + 1, argc - 1, b);
+          buf_puts(b, ";");
           buf_printf(b, " _t%d; })", tr);
         }
         return 1;
@@ -12532,7 +12503,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
            one step into a member, and the rest were silently dropped, which
            emitted the member itself where a dug value was wanted (#3881) */
         Buf vb = {0}; emit_boxed_text(c, mt, fld, &vb);
-        emit_rooted_key_call(c, "sp_poly_dig_n", vb.p, argv + 1, argc - 1, b); free(vb.p);
+        emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
       }
       else buf_puts(b, fld);
       buf_puts(b, "; })");
@@ -12549,7 +12520,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       if (argc == 1) emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, 1, b);
       else {
         Buf vb = {0}; emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, 1, &vb);
-        emit_rooted_key_call(c, "sp_poly_dig_n", vb.p, argv + 1, argc - 1, b); free(vb.p);
+        emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
       }
       buf_puts(b, "; })");
       { *out = 1; return 1; }

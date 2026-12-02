@@ -5,7 +5,7 @@
 # lookups whose name argument is NAME.
 files: src/analyze.c src/analyze_cls.c src/analyze_desugar.c src/analyze_infer.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
-files: src/analyze_scope.c src/analyze_util.c src/call_plan.c src/compiler.c src/repr.c
+files: src/analyze_scope.c src/analyze_strbuf.c src/analyze_util.c src/call_plan.c src/compiler.c src/repr.c
 files: src/codegen.c src/codegen_call.c src/codegen_call_array.c
 files: src/codegen_call_class.c src/codegen_call_concurrency.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c
@@ -134,8 +134,8 @@ src/analyze.c an_super_object_text super, by its def's name
 src/analyze.c an_super_struct_text super, by its def's name
 src/analyze.c proc_form_origin_kwrest_any the method a proc-form clone was made from, by the clone's name less its #pf
 src/analyze.c check_seed_contradictions =sc->name a scope's own name
-src/analyze.c dyn_site_may_reach a scope's own name
-src/analyze.c dyn_site_misses a scope's own name
+src/analyze_strbuf.c dyn_site_may_reach a scope's own name
+src/analyze_strbuf.c dyn_site_misses a scope's own name
 src/analyze.c inline_replacing_def a scope's own name
 src/analyze.c iter_disc_self_targets =cur->name a scope's own name
 src/analyze.c pf_in_class_dispatch a scope's own name
@@ -214,9 +214,9 @@ src/codegen_stmt.c emit_call_stmt =mn a visibility call's Symbol argument
 src/analyze.c desugar_builtin_method_obj a Symbol argument's method, and its wrapper's name
 src/analyze.c desugar_missing_method_obj a Symbol argument's helpers, found by their hidden names
 src/analyze.c desugar_kernel_method_block_arg a Symbol argument's method
-src/analyze.c dyn_method_prints a Symbol argument's method
+src/analyze_strbuf.c dyn_method_prints a Symbol argument's method
 src/analyze.c oa_printer_takes_args whether the program defines a method of a printer's name
-src/analyze.c dyn_reach_value a String argument's method
+src/analyze_strbuf.c dyn_reach_value a String argument's method
 
 # a method, alias, member or mixin being registered, by its own name (an
 # alias captures the method its original name has where it is defined)
@@ -266,7 +266,7 @@ src/analyze.c desugar_redef_version_calls the renaming of a redefined method's c
 # the String sharing analysis and routes, which are being removed (#9258)
 src/analyze.c promote_shared_stored_strings_pass the String sharing analysis
 src/analyze.c strbuf_block_forward_container the String sharing analysis
-src/analyze.c strbuf_container_source_walk_body the String sharing analysis
+src/analyze_strbuf.c strbuf_container_source_walk_body the String sharing analysis
 src/analyze.c strbuf_demand_user_elem_call the String sharing analysis
 src/analyze.c cr_live_weak which segment classes answer a constant call's name (class liveness)
 src/analyze.c cr_live_event which segment classes answer a constant call's name (class liveness)

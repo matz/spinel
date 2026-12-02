@@ -3059,6 +3059,9 @@ void comp_poly_candidates_reset(void);
    each with the scope comp_cmethod_in_chain gives (`cls`, `mi`; the other
    fields unused). Memoized under the same stamps as comp_poly_candidates. */
 const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n);
+/* The same for the call `id`, less the classes/modules its receiver never
+   holds as a class value (cls_fact_excludes_class_value). */
+const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name, int *n);
 /* Can class `k`'s class object be a value: held by a variable, a box or a
    container, so that a call on a receiver of no fixed class may reach its
    class methods? Not when the program only ever names it to call it, define

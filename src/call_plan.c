@@ -1895,7 +1895,7 @@ static void cplan_resolve_poly(Compiler *c, int call, const char *name, CallPlan
   }
   /* a boxed class value: the dispatch's class-method arms */
   int ncc = 0;
-  const PolyCand *ccs = comp_cmethod_candidates(c, name, &ncc);
+  const PolyCand *ccs = comp_cmethod_candidates_at(c, call, name, &ncc);
   for (int i = 0; i < ncc; i++)
     if (ccs[i].mi >= 0) { cplan_set(p, ccs[i].mi, ccs[i].cls, UC_POLY, CP_SWITCH); return; }
   return;
@@ -2068,7 +2068,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
      method of the name */
   else if (rt == TY_CLASS) {
     int ncc = 0;
-    const PolyCand *ccs = comp_cmethod_candidates(c, name, &ncc);
+    const PolyCand *ccs = comp_cmethod_candidates_at(c, id, name, &ncc);
     /* (self in a class method is that class or one under it: a class
        method of an unrelated class or module, a module function's copy
        among them, is not on its chain) */
@@ -8614,6 +8614,25 @@ static int ct_class_value_lands(Compiler *c, int id, CtLanding at, TyKind rt, in
   if (!ty_is_untyped(rt)) return rt == TY_CLASS;
   return at.node != nt_ref(c->nt, id, "receiver") || poly_cls_value_reaches(c, id, k);
 }
+/* Does receiver r's class fact exclude class/module k and every descendant
+   of k (which inherits k's versioned method)? Used to filter ver_holders
+   without dropping a base holder reached through a non-excluded subclass.
+   mode: 0 = instance receiver, 1 = class-value receiver, 2 = either (for
+   reflection/capture calls like instance_method or respond_to?). */
+static int ct_cls_fact_excludes_one(Compiler *c, int r, int k, int mode) {
+  if (mode == 1) return cls_fact_excludes_class_value(c, r, k);
+  if (mode == 2) return cls_fact_excludes(c, r, k) && cls_fact_excludes_class_value(c, r, k);
+  return cls_fact_excludes(c, r, k);
+}
+static int ct_cls_fact_excludes_subtree(Compiler *c, int r, int k, int mode) {
+  if (r < 0) return 0;
+  if (!ct_cls_fact_excludes_one(c, r, k, mode)) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int j = 0; j < nd; j++)
+    if (!ct_cls_fact_excludes_one(c, r, ds[j], mode)) return 0;
+  return 1;
+}
 /* The classes (and sides) a call of nm that node id makes may run on, landing
    on at (self too where at's node is a SelfNode). Each handed to fn with the
    flags call_target is asked with (ct_version_classes, ct_implied_classes). */
@@ -8657,13 +8676,44 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
   }
   else if (ty_is_object(rt))
     ct_class_and_descendants(c, id, nm, ty_object_class(rt), 0, fn, arg);
+  else if (r >= 0 && (rt == TY_BOOL || (core_of_type(rt) >= 0 && rt != TY_CLASS && rt != TY_EXCEPTION))) {
+    /* A concrete non-Class builtin value (e.g. Float from to_f in
+       Numeric#truncate) can only reach top-level defs, its own core class
+       reopening (plus Numeric for numeric values, IO for File/IO,
+       TrueClass/FalseClass for bool), and Object -- never a program class's
+       singleton method. */
+    fn(c, id, nm, -1, CT_TOP, arg);
+    if (rt == TY_BOOL) {
+      int tc = comp_core_class(c, CORE_TRUECLASS), fc = comp_core_class(c, CORE_FALSECLASS);
+      if (tc >= 0) ct_class_and_descendants(c, id, nm, tc, 0, fn, arg);
+      if (fc >= 0) ct_class_and_descendants(c, id, nm, fc, 0, fn, arg);
+    }
+    else {
+      int bc = core_of_type(rt), bci = comp_core_class(c, bc);
+      if (bci >= 0) ct_class_and_descendants(c, id, nm, bci, 0, fn, arg);
+      if (ty_is_numeric(rt)) {
+        int nci = comp_core_class(c, CORE_NUMERIC);
+        if (nci >= 0 && nci != bci) ct_class_and_descendants(c, id, nm, nci, 0, fn, arg);
+      }
+      if (rt == TY_IO) {
+        int ici = comp_core_class(c, CORE_IO);
+        if (ici >= 0 && ici != bci) ct_class_and_descendants(c, id, nm, ici, 0, fn, arg);
+      }
+    }
+  }
   else {
+    int no_cm = at.inst_only || (r >= 0 && rt != TY_UNKNOWN && rt != TY_POLY && rt != TY_CLASS);
+    const char *call_nm = id >= 0 && nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int inst_mode = (at.inst_only || rt == TY_CLASS || (call_nm && is_instance_method_name(call_nm))) ? 2 : 0;
     int nh = 0;
     const int *hold = ver_holders(c, nm, &nh);
     fn(c, id, nm, -1, CT_TOP, arg);
-    for (int i = 0; i < nh; i++)
-      if (!hold[2 * i + 1] || (!at.inst_only && ct_class_value_lands(c, id, at, rt, hold[2 * i])))
-        fn(c, id, nm, hold[2 * i], hold[2 * i + 1] ? CT_CMETHOD : 0, arg);
+    for (int i = 0; i < nh; i++) {
+      int sg = hold[2 * i + 1];
+      if (sg && (no_cm || !ct_class_value_lands(c, id, at, rt, hold[2 * i]))) continue;
+      if (ct_cls_fact_excludes_subtree(c, r, hold[2 * i], sg ? 1 : inst_mode)) continue;
+      fn(c, id, nm, hold[2 * i], sg ? CT_CMETHOD : 0, arg);
+    }
     /* a name a call may run ahead of (elab_method_late) has its entries made
        per class the call meets (ver_absent_note), a holder's descendant or
        includer among them: each class its boxed dispatch takes an arm for,
@@ -8677,7 +8727,7 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
       int npc = 0;
       const PolyCand *pcs = comp_poly_candidates_at(c, id, nm, &npc);
       for (int i = 0; i < npc; i++) fn(c, id, nm, pcs[i].cls, 0, arg);
-      pcs = at.inst_only ? NULL : comp_cmethod_candidates(c, nm, &npc);
+      pcs = no_cm ? NULL : comp_cmethod_candidates_at(c, id, nm, &npc);
       for (int i = 0; pcs && i < npc; i++)
         if (ct_class_value_lands(c, id, at, rt, pcs[i].cls)) fn(c, id, nm, pcs[i].cls, CT_CMETHOD, arg);
     }
@@ -8686,7 +8736,10 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
     for (int i = c->ver_ix_nb ? c->ver_names[sp_strhash(nm) % c->ver_ix_nb] : -1;
          i >= 0; i = c->ver_names_next[i]) {   /* and the class of each later prepend's copy */
       const struct VerEntry *e = &c->ver_entries[i];
-      if (e->guard != VER_ENTRY_CHAIN && sp_streq(e->name, nm) && (!e->sg || ct_class_value_lands(c, id, at, rt, e->cls))) fn(c, id, nm, e->cls, e->sg ? CT_CMETHOD : 0, arg);
+      if (e->guard != VER_ENTRY_CHAIN && sp_streq(e->name, nm) &&
+          (!e->sg || (!no_cm && ct_class_value_lands(c, id, at, rt, e->cls))) &&
+          !ct_cls_fact_excludes_subtree(c, r, e->cls, e->sg ? 1 : inst_mode))
+        fn(c, id, nm, e->cls, e->sg ? CT_CMETHOD : 0, arg);
       /* (a value no class of the program holds meets Object's chain entry: a module included into Object, or a top-level def, beside versions) */
       else if (e->guard == VER_ENTRY_CHAIN && !e->sg && e->cls == obj && sp_streq(e->name, nm)) fn(c, id, nm, obj, 0, arg);
     }

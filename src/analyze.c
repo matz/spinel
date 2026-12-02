@@ -15058,6 +15058,37 @@ static int enum_gen_reads_only(const NodeTable *nt, int id, const char *nm) {
   return is_each_window(nm) || sp_streq(nm, "find_index");
 }
 
+/* `e.each { }` put behind its `to_a` hop (enum_each_wrap, in
+   desugar_enum_method_recv) while e was typed an Enumerator, and e since
+   widened past one (a method answering an Enumerator or an object of its
+   own, `Matrix.build` without a block): the rules that answer the walk's
+   value key on the Enumerator, so the call answered the hop's array. The
+   call takes its receiver back, and the boxed walk answers it. */
+static int enum_each_hop_unwrap(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_str(nt, recv, "enum_each_wrap") ||
+      nt_ref(nt, id, "block") < 0) return 0;
+  int er = nt_ref(nt, recv, "receiver");
+  TyKind ert = er >= 0 ? infer_type(c, er) : TY_UNKNOWN;
+  if (er < 0 || ert == TY_ENUMERATOR || ty_is_unknown_or_void(ert)) return 0;
+  nt_node_set_ref(nt, id, "receiver", er);
+  return 1;
+}
+/* (after the backstops widened what the fixpoint left: the same unwrap
+   over the program, and the fixpoint once more where one ran) */
+static void an_enum_each_hop_unwrap_late(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    if (!enum_each_hop_unwrap(c, id)) continue;
+    /* (the call's scope typed again around it, its value now the boxed
+       walk's: not the whole program, which the backstops already settled) */
+    Scope *s = comp_scope_of(c, id);
+    int body = s && s->body >= 0 ? s->body : -1;
+    if (body >= 0) infer_subtree(c, body);
+    else infer_subtree(c, nt_root(c->nt, 0));
+  }
+}
+
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -15086,6 +15117,7 @@ static int desugar_enum_method_recv(Compiler *c) {
        (detect to find): the one a class's own reader or method answers */
     const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
     int recv = nt_ref(nt, id, "receiver");
+    if (enum_each_hop_unwrap(c, id)) { changed = 1; continue; }
     if (recv < 0) {
       /* `count` with no receiver inside another method of the same class: the
          redirect below keys on the receiver's type, and an implicit self has
@@ -55674,6 +55706,7 @@ void analyze_program(Compiler *c) {
   AN_PHASE("enum_late", an_phase_enum_late(c));
   AN_PHASE("procs", an_phase_procs(c));
   AN_PHASE("method_backstops", an_phase_method_backstops(c));
+  AN_STEP_V("an_enum_each_hop_unwrap_late", an_enum_each_hop_unwrap_late(c));
   NodeTypes promoted = { NULL, 0 };
   AN_PHASE("late_widen", an_phase_late_widen(c, &promoted));
   AN_PHASE("nullable_returns", an_phase_nullable_returns(c, &promoted));

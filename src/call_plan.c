@@ -658,7 +658,7 @@ int cplan_top_name_reads_self(Compiler *c, const char *name) {
   return tm_top && c->top_self_marks[tm];
 }
 
-static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell);
+static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell, int live);
 /* The visibility the record has for main's only version of `name` (the
    histories of one version, with no reopened Object's twin: the lone
    version's answer, which a face entry does not make): its arm's
@@ -680,6 +680,30 @@ static int cplan_top_def_surely_live(Compiler *c, int call, const char *name) {
   LoadPoint p = elab_point_of(c, call);
   if (p.region < 0) return cplan_root_def_ran(c, call, -1, name);
   return elab_method_at(c, -1 /* main */, name, 0, p, &d) == ELAB_YES && d && !d->may;
+}
+/* Is main's history of `name` a private top-level def (no Object twin, no
+   builtin on Object/Kernel/BasicObject, no `undef`) whose version cell *cell
+   is 0 before the def runs and non-zero once live? */
+static int cplan_top_def_live_hist(Compiler *c, const char *name, int *cell) {
+  ElabVersion vs[VER_MAX_ARMS];
+  if (!name || elab_main_object_one_entry(c, name) ||
+      builtin_answers_ahead_of(core_class_name(CORE_OBJECT), name, NULL)) return 0;
+  int nv = elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
+  if (nv < 1 || vs[0].cell < 0) return 0;
+  for (int i = 0; i < nv; i++) {
+    if (vs[i].v->kind == LR_UNDEF) return 0;
+    if (vs[i].v->kind == LR_DEF && elab_version_vis(c, &vs[i]) != SP_VIS_PRIVATE) return 0;
+  }
+  if (cell) *cell = vs[0].cell;
+  return 1;
+}
+/* Does `call` reach a private top-level def `name` whose liveness at `call`
+   is only known at run time (neither surely absent nor surely live)? */
+static int cplan_top_def_live_cell(Compiler *c, int call, const char *name, int *cell) {
+  if (call < 0 || !name || call_target(c, -1, -1, name, CT_TOP, NULL) < 0) return 0;
+  if (elab_main_method_vis_at(c, call, name) == 0) return 0;
+  if (cplan_top_def_surely_live(c, call, name)) return 0;
+  return cplan_top_def_live_hist(c, name, cell);
 }
 /* The live version of the top-level def `name` that call `call`, which has
    an explicit receiver, runs where the root lookup finds the def open to it:
@@ -751,7 +775,7 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
     if (tm >= 0) {
       cplan_set(p, tm, c->scopes[tm].class_id, UC_REOPEN, CP_DIRECT);
       p->vis_cell = cell;
-      if (cell) ver_vis_read_add(c, call, name, cell - 1);
+      if (cell) ver_vis_read_add(c, call, name, cell - 1, 0);
     }
   }
 }
@@ -2008,7 +2032,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
           else cplan_root_method(c, id, core_class_name(CORE_OBJECT), name, &vis);
           if (vis < 0 && cplan_top_lone_vis(c, name, sg, &cl) == -1 && cl >= 0) {
             p->vis_cell = cl + 1;
-            ver_vis_read_add(c, id, name, cl);
+            ver_vis_read_add(c, id, name, cl, 0);
           }
         }
         return;
@@ -2189,7 +2213,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
       if (tm >= 0) {
         cplan_set(p, tm, c->scopes[tm].class_id, UC_REOPEN, CP_DIRECT);
         p->vis_cell = cell;
-        if (cell) ver_vis_read_add(c, id, name, cell - 1);
+        if (cell) ver_vis_read_add(c, id, name, cell - 1, 0);
       }
     }
     return;
@@ -14856,6 +14880,13 @@ int cplan_nil_closed_method(Compiler *c, int call, const char *name, int *vis) {
   /* (a method_missing nil reaches answers the call instead: NilClass's, Object's or the top level's) */
   if (cplan_mm_method(c, call, comp_core_class(c, CORE_NILCLASS), 0) >= 0) return -1;
   int v = SP_VIS_PUBLIC, mi = cplan_root_method(c, call, core_class_name(CORE_NILCLASS), name, &v);
+  if (mi >= 0 && c->scopes[mi].class_id < 0 && v == -1 && !builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), name, NULL)) {
+    int lcell = -1;
+    if (cplan_top_def_live_cell(c, call, name, &lcell)) {
+      ver_vis_read_add(c, call, name, lcell, 1);
+      v = SP_VIS_PRIVATE;
+    }
+  }
   if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED)) return -1;
   /* (a def under a run-time condition may not have run where the call does: where the program has a method_missing
      the call stays the dispatcher's, as it was before nil's chain was asked, whichever way the condition falls) */
@@ -14967,6 +14998,13 @@ int cplan_root_closed(Compiler *c, int id, int *vis) {
      closes the call to the program's root method behind it too */
   if (mi < 0 && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED))
     mi = cplan_root_method(c, id, core_class_name(CORE_OBJECT), name, NULL);
+  if (mi >= 0 && c->scopes[mi].class_id < 0 && v == -1 && (!cls || !builtin_answers_ahead_of(cls, name, NULL))) {
+    int lcell = -1;
+    if (cplan_top_def_live_cell(c, id, name, &lcell)) {
+      ver_vis_read_add(c, id, name, lcell, 1);
+      v = SP_VIS_PRIVATE;
+    }
+  }
   if (mi < 0 || (v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED)) return -1;
   if (cplan_guarded_call_visibility(c, id, own >= 0 ? own : comp_core_class(c, CORE_OBJECT), name)) return -1;
   if (vis) *vis = v;
@@ -15474,6 +15512,11 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
   comp_sym_intern(c, name);   /* (the error's name, a Symbol made after the literals were interned) */
   if (cls >= 0) comp_descendants(c, cls, &nd);
   if (cls < 0) snprintf(msg, sizeof msg, "%s '%s' for main", what, name);
+  else if (!sg && (cls == comp_core_class(c, CORE_OBJECT) || cls == comp_core_class(c, CORE_BASIC_OBJECT) ||
+                   cls == comp_core_class(c, CORE_KERNEL))) {
+    snprintf(msg, sizeof msg, "%s '%s' for ", what, name);
+    return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
+  }
   else if (nd || (mod && !sg) || comp_class_anonymous(c, cls)) {
     snprintf(msg, sizeof msg, "%s '%s' for %s", what, name, sg ? "class " : "an instance of ");
     return disp_raise_no_method_self(c, name, msg, !sg, ar, vcall);
@@ -18743,7 +18786,8 @@ void ver_cells_settle(Compiler *c) {
   /* (a guarded call's cell: kept where the call is in a scope the C writes) */
   for (int i = 0; any && i < c->nver_vis_reads; i++) {
     char cell[32];
-    ver_vis_cell_name(c->ver_vis_reads[i].cell, cell);
+    if (c->ver_vis_reads[i].live) ver_cell_name(c->ver_vis_reads[i].cell, cell);
+    else ver_vis_cell_name(c->ver_vis_reads[i].cell, cell);
     if (c->ver_vis_reads[i].call >= 0 && ver_scope_written(comp_scope_of(c, c->ver_vis_reads[i].call))) ver_cell_keep(c, cell);
   }
   for (int i = 0; any && i < c->nver_entries; i++) {
@@ -18905,31 +18949,33 @@ static void ver_presence_mark(Compiler *c) {
    `name`), where a call reads it for its guard (CallPlan.vis_cell: call >= 0, which
    keeps the cell, ver_cells_settle), or which the history's versions write (call -1,
    ver_guard_writes), once per call and cell */
-static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell) {
+static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell, int live) {
   int n = c->nver_vis_reads;
   if (call >= 0) {   /* (one cell a call: its node holds it) */
+    int tag = live ? -(cell + 1) : (cell + 1);
     if (call >= c->ver_vis_call_cap) {
       int ncap = c->node_cap > call ? c->node_cap : call + 1;
       c->ver_vis_call_cell = sp_xrealloc(c->ver_vis_call_cell, sizeof(int) * (size_t)ncap);
       memset(c->ver_vis_call_cell + c->ver_vis_call_cap, 0, sizeof(int) * (size_t)(ncap - c->ver_vis_call_cap));
       c->ver_vis_call_cap = ncap;
     }
-    if (c->ver_vis_call_cell[call] == cell + 1) return;
-    c->ver_vis_call_cell[call] = cell + 1;
+    if (c->ver_vis_call_cell[call] == tag) return;
+    c->ver_vis_call_cell[call] = tag;
   }
   else {   /* (and a history once: its cell holds it) */
+    unsigned char bit = (unsigned char)(1u << (live ? 1 : 0));
     if (cell >= c->ver_vis_hist_cap) {
       int ncap = 2 * cell + 8;
       c->ver_vis_hist_seen = sp_xrealloc(c->ver_vis_hist_seen, (size_t)ncap);
       memset(c->ver_vis_hist_seen + c->ver_vis_hist_cap, 0, (size_t)(ncap - c->ver_vis_hist_cap));
       c->ver_vis_hist_cap = ncap;
     }
-    if (c->ver_vis_hist_seen[cell]) return;
-    c->ver_vis_hist_seen[cell] = 1;
+    if (c->ver_vis_hist_seen[cell] & bit) return;
+    c->ver_vis_hist_seen[cell] |= bit;
   }
   if (!(n & (n - 1))) c->ver_vis_reads = sp_xrealloc(c->ver_vis_reads, sizeof *c->ver_vis_reads * (size_t)(n ? 2 * n : 1));
   char *nm = sp_xstrdup(name);
-  c->ver_vis_reads[c->nver_vis_reads++] = (struct VerVisRead){ nm, cell, call, 0 };
+  c->ver_vis_reads[c->nver_vis_reads++] = (struct VerVisRead){ nm, cell, call, 0, live };
   if (call < 0) c->ver_vis_read_new = 1;
 }
 /* The histories a call on an explicit receiver may be guarded by (cplan_root_top_def), made
@@ -18951,18 +18997,39 @@ static void ver_vis_guard_hists(Compiler *c) {
   }
   for (int s = 1; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (c->ver_vis_scope_mark[s] || sc->class_id >= 0 || !sc->name || sc->def_node < 0 || sc->is_proc_form || sc->replaced) continue;
-    int cell = -1, sg = sc->is_cmethod != 0;
+    if (sc->class_id >= 0 || !sc->name || sc->def_node < 0 || sc->is_proc_form || sc->replaced) continue;
+    int sg = sc->is_cmethod != 0;
     if (an_calls_named_first(c, sc->name) < 0) continue;
-    if (cplan_top_lone_vis(c, sc->name, sg, &cell) != -1 || cell < 0) { c->ver_vis_scope_mark[s] = 2; continue; }
-    for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), sc->name)) continue;
-      int recv = nt_ref(nt, id, "receiver");
-      int vis_enf = nt_str(nt, id, "vis_enforce") != NULL;
-      if (sg ? !vis_enf : ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !vis_enf)) continue;
-      ver_vis_read_add(c, -1, sc->name, cell);
-      c->ver_vis_scope_mark[s] = 1;
-      break;
+    if (!(c->ver_vis_scope_mark[s] & 1)) {
+      int cell = -1;
+      if (cplan_top_lone_vis(c, sc->name, sg, &cell) != -1 || cell < 0) c->ver_vis_scope_mark[s] |= 1;
+      else {
+        for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
+          if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), sc->name)) continue;
+          int recv = nt_ref(nt, id, "receiver");
+          int vis_enf = nt_str(nt, id, "vis_enforce") != NULL;
+          if (sg ? !vis_enf : ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !vis_enf)) continue;
+          ver_vis_read_add(c, -1, sc->name, cell, 0);
+          c->ver_vis_scope_mark[s] |= 1;
+          break;
+        }
+      }
+    }
+    if (!sg && !(c->ver_vis_scope_mark[s] & 2)) {
+      int lcell = -1;
+      if (!cplan_top_def_live_hist(c, sc->name, &lcell)) c->ver_vis_scope_mark[s] |= 2;
+      else {
+        for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
+          if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), sc->name)) continue;
+          int recv = nt_ref(nt, id, "receiver");
+          int enforces = (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_str(nt, id, "vis_enforce") != NULL;
+          if (!enforces || !cplan_top_def_live_cell(c, id, sc->name, NULL)) continue;
+          ver_vis_read_add(c, -1, sc->name, lcell, 1);
+          ver_vis_read_add(c, id, sc->name, lcell, 1);
+          c->ver_vis_scope_mark[s] |= 2;
+          break;
+        }
+      }
     }
   }
   /* (and a respond_to? of such a name, which reads the cell for its answer, cplan_top_def_cell) */
@@ -18971,8 +19038,8 @@ static void ver_vis_guard_hists(Compiler *c) {
     int cell = -1;
     if (!qm || nt_ref(nt, id, "receiver") < 0 || cplan_top_lone_vis(c, qm, 0, &cell) != -1 || cell < 0 ||
         call_target(c, -1, -1, qm, CT_TOP, NULL) < 0) continue;
-    ver_vis_read_add(c, -1, qm, cell);
-    ver_vis_read_add(c, id, qm, cell);
+    ver_vis_read_add(c, -1, qm, cell, 0);
+    ver_vis_read_add(c, id, qm, cell, 0);
   }
 }
 /* See call_plan.h. */
@@ -18980,6 +19047,15 @@ const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p) {
   char cell[32];
   if (p->vis_cell <= 0) return NULL;
   ver_vis_cell_name(p->vis_cell - 1, cell);
+  const LocalVar *g = comp_gvar(c, cell + 1);
+  return g && !cplan_cell_dropped(c, g) ? g : NULL;
+}
+/* See call_plan.h. */
+const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *name) {
+  char cell[32];
+  int cid = -1;
+  if (!cplan_top_def_live_cell(c, call, name, &cid) || cid < 0) return NULL;
+  ver_cell_name(cid, cell);
   const LocalVar *g = comp_gvar(c, cell + 1);
   return g && !cplan_cell_dropped(c, g) ? g : NULL;
 }
@@ -19021,6 +19097,12 @@ static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, Ver
     if (r->call >= 0 || r->written == pass) continue;   /* (written ones claim their keys first, then the new ones write) */
     r->written = 1;
     int nv = elab_history_versions(c, -1 /* main */, 0, r->name, vs, VER_MAX_ARMS);
+    if (r->live) {
+      if (nv < 1 || vs[0].cell != r->cell) continue;
+      for (int j = 0; j < nv; j++)
+        ver_write_version(c, (NodeTable *)nt, par, cells, &vs[j], 0, pass, w, nw, nh);
+      continue;
+    }
     if (nv != 1 || vs[0].cell != r->cell)
       nv = elab_history_versions(c, -1 /* main */, 1, r->name, vs, VER_MAX_ARMS);
     if (nv != 1 || vs[0].cell != r->cell) continue;
@@ -19453,9 +19535,10 @@ void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
   int vrecv = out->vrecv, stamped = out->stamped, plain = out->plain, vcid = out->vcid;
   const char *vnm = out->vnm;
   if (plain && nt_kind(nt, vrecv) == NK_SelfNode && cplan_has_method_missing(c, id, vcid, 0)) return;
-  int top_priv = (stamped || (plain && self_is_main(c, id) && nt_kind(nt, vrecv) == NK_SelfNode)) && vnm &&
-                 call_target(c, id, -1, vnm, CT_TOP, NULL) >= 0 && !name_is_synth_method(c, vnm) &&
-                 strncmp(vnm, "__enum_", 7) != 0 &&
+  int top_tm = (stamped || (plain && self_is_main(c, id) && nt_kind(nt, vrecv) == NK_SelfNode)) && vnm
+                 ? call_target(c, id, -1, vnm, CT_TOP, NULL) : -1;
+  int top_priv = top_tm >= 0 && (c->scopes[top_tm].is_cmethod || elab_main_method_vis_at(c, id, vnm) != 0) &&
+                 !name_is_synth_method(c, vnm) && strncmp(vnm, "__enum_", 7) != 0 &&
                  (vrecv < 0 ? self_is_main(c, id) : !send_blind_recv_owns(c, id, vrecv, comp_ntype(c, vrecv), vnm));
   int kern_priv = 0;
   if (stamped && !top_priv && vnm && kernel_private_method(vnm) &&
@@ -19479,6 +19562,10 @@ void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
                   : cplan_method_vis(c, id, vcid, vnm, 0, NULL);
   if (vis == SP_VIS_PUBLIC) return;
   if (!at_main && cplan_guarded_call_visibility(c, id, vcid, vnm)) return;
+  if (top_priv && !c->scopes[top_tm].is_cmethod && vis == SP_VIS_PRIVATE) {
+    int lcell = -1;
+    if (cplan_top_def_live_cell(c, id, vnm, &lcell)) ver_vis_read_add(c, id, vnm, lcell, 1);
+  }
   out->kind = CVR_INSTANCE;
   out->vis = vis;
   out->vcid = vcid;

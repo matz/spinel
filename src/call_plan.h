@@ -719,6 +719,12 @@ void ver_cells_settle(Compiler *c);
    (CallPlan.vis_cell): an Integer, SP_VIS_PRIVATE where the live version is private. NULL
    for a call with no guard, and for a cell no emitted code reads (ver_cells_settle) */
 const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p);
+/* The global holding the version cell (`$__spinel_ver_N`, 0 until defined)
+   of a private top-level def whose liveness at `call` is only known at run
+   time, so visibility-refusal raises distinguish "undefined method" (0) from
+   "private method" (non-zero). NULL when surely live, surely absent, or
+   dropped. */
+const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *name);
 /* Is global g such a cell? */
 int cplan_cell_dropped(const Compiler *c, const LocalVar *g);
 /* Is node id a write of such a cell the plan made (ver_cell_node), which the

@@ -2558,7 +2558,7 @@ int desugar_kernel_reopen(Compiler *c) {
    top-level defs are in statement position and unaliased. */
 typedef struct {
   const char *name;
-  unsigned char has_def, reads_self, is_public, is_private, sub_public, blocked;
+  unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked;
 } TpoEntry;
 
 static int tpo_find_or_add(TpoEntry **arr, int *n, int *cap, const char *name) {
@@ -2708,7 +2708,7 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
         if (nt_int(nt, st, "kernel_def", 0)) (*ents)[ei].blocked = 1;
         else {
           if ((*ents)[ei].has_def < 2) (*ents)[ei].has_def++;
-          if (*sect == BVIS_PUBLIC) (*ents)[ei].is_public = 1;
+          if (*sect == BVIS_PUBLIC) (*ents)[ei].is_public = (*ents)[ei].def_public = 1;
           else (*ents)[ei].is_private = 1;
         }
       }
@@ -2724,7 +2724,7 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
           (*ents)[ei].blocked = 1;
         else {
           if ((*ents)[ei].has_def < 2) (*ents)[ei].has_def++;
-          if (vis == BVIS_PUBLIC) (*ents)[ei].is_public = 1;
+          if (vis == BVIS_PUBLIC) (*ents)[ei].is_public = (*ents)[ei].def_public = 1;
           else if (vis == BVIS_PRIVATE) (*ents)[ei].is_private = 1;
         }
       }
@@ -2796,7 +2796,26 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
   }
 }
 
-static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, TpoEntry *ents, int nent) {
+static void tpo_mark_late_refs(const NodeTable *nt, int id, TpoEntry *ents, int nent) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_CallNode) {
+    int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
+    if (ei >= 0 && ents[ei].def_public && !ents[ei].seen_def) ents[ei].late_public = 1;
+  }
+  else if (k == NK_SymbolNode) {
+    int ei = tpo_find(ents, nent, nt_str(nt, id, "value"));
+    if (ei >= 0 && ents[ei].def_public && !ents[ei].seen_def) ents[ei].late_public = 1;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
+    tpo_mark_late_refs(nt, nt_ref_at(nt, id, i), ents, nent);
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) tpo_mark_late_refs(nt, a[j], ents, nent);
+  }
+}
+
+static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body, TpoEntry *ents, int nent) {
   if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return;
   int bn = 0; const int *bb = nt_arr(nt, stmts, "body", &bn);
   for (int i = 0; i < bn; i++) {
@@ -2805,44 +2824,55 @@ static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, TpoEntry *ents, 
     int d = (k == NK_DefNode && nt_ref(nt, st, "receiver") < 0) ? st : kr_worded_def(nt, st);
     if (d >= 0 && !nt_int(nt, d, "kernel_def", 0)) {
       int ei = tpo_find(ents, nent, nt_str(nt, d, "name"));
-      if (ei >= 0 && !ents[ei].blocked &&
-          (tpo_subtree_reads_self(nt, nt_ref(nt, d, "body"), ents, nent) ||
-           tpo_subtree_reads_self(nt, nt_ref(nt, d, "parameters"), ents, nent)))
-        ents[ei].reads_self = 1;
+      if (ei >= 0 && !ents[ei].blocked) {
+        if (tpo_subtree_reads_self(nt, nt_ref(nt, d, "body"), ents, nent) ||
+            tpo_subtree_reads_self(nt, nt_ref(nt, d, "parameters"), ents, nent))
+          ents[ei].reads_self = 1;
+        if (in_top_body) ents[ei].seen_def = 1;
+        else if (ents[ei].def_public) ents[ei].late_public = 1;
+      }
+      tpo_mark_late_refs(nt, nt_ref(nt, d, "body"), ents, nent);
+      tpo_mark_late_refs(nt, nt_ref(nt, d, "parameters"), ents, nent);
       continue;
     }
     if (k == NK_IfNode || k == NK_UnlessNode) {
-      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), ents, nent);
+      tpo_mark_late_refs(nt, nt_ref(nt, st, "predicate"), ents, nent);
+      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent);
       for (int cur = nt_ref(nt, st, "subsequent"); cur >= 0; ) {
         NodeKind ck = nt_kind(nt, cur);
         if (ck == NK_IfNode || ck == NK_UnlessNode) {
-          tpo_mark_self_stmts(nt, nt_ref(nt, cur, "statements"), ents, nent);
+          tpo_mark_late_refs(nt, nt_ref(nt, cur, "predicate"), ents, nent);
+          tpo_mark_self_stmts(nt, nt_ref(nt, cur, "statements"), 0, ents, nent);
           cur = nt_ref(nt, cur, "subsequent");
         }
         else if (ck == NK_ElseNode) {
-          tpo_mark_self_stmts(nt, nt_ref(nt, cur, "statements"), ents, nent);
+          tpo_mark_self_stmts(nt, nt_ref(nt, cur, "statements"), 0, ents, nent);
           break;
         }
         else break;
       }
     }
-    else if (k == NK_WhileNode || k == NK_UntilNode)
-      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), ents, nent);
+    else if (k == NK_WhileNode || k == NK_UntilNode) {
+      tpo_mark_late_refs(nt, nt_ref(nt, st, "predicate"), ents, nent);
+      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent);
+    }
     else if (k == NK_BeginNode) {
-      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), ents, nent);
+      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent);
       for (int rc = nt_ref(nt, st, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent"))
-        tpo_mark_self_stmts(nt, nt_ref(nt, rc, "statements"), ents, nent);
+        tpo_mark_self_stmts(nt, nt_ref(nt, rc, "statements"), 0, ents, nent);
       int ec = nt_ref(nt, st, "else_clause");
-      if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), ents, nent);
+      if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), 0, ents, nent);
       int en = nt_ref(nt, st, "ensure_clause");
-      if (en >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, en, "statements"), ents, nent);
+      if (en >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, en, "statements"), 0, ents, nent);
     }
     else if (k == NK_CaseNode) {
+      tpo_mark_late_refs(nt, nt_ref(nt, st, "predicate"), ents, nent);
       int cn = 0; const int *cc = nt_arr(nt, st, "conditions", &cn);
-      for (int j = 0; j < cn; j++) tpo_mark_self_stmts(nt, nt_ref(nt, cc[j], "statements"), ents, nent);
+      for (int j = 0; j < cn; j++) tpo_mark_self_stmts(nt, nt_ref(nt, cc[j], "statements"), 0, ents, nent);
       int ec = nt_ref(nt, st, "else_clause");
-      if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), ents, nent);
+      if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), 0, ents, nent);
     }
+    else tpo_mark_late_refs(nt, st, ents, nent);
   }
 }
 
@@ -2879,7 +2909,7 @@ static int tpo_wrap_in_object(NodeTable *nt, int st, int bare_def, int sect) {
 static int tpo_should_promote(const TpoEntry *e) {
   if (!e || !e->has_def || e->blocked) return 0;
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
-  return (e->is_public && e->reads_self) || e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
+  return (e->is_public && (e->reads_self || e->late_public)) || e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
 }
 
 static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_body,
@@ -2980,7 +3010,7 @@ int desugar_top_public_object(Compiler *c) {
   }
   if (!nent) { free(ents); return 0; }
   for (int r = 0; r < nt_nroots(nt); r++)
-    tpo_mark_self_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), ents, nent);
+    tpo_mark_self_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), 1, ents, nent);
   int any = 0;
   for (int i = 0; i < nent && !any; i++) any = tpo_should_promote(&ents[i]);
   if (!any) { free(ents); return 0; }
@@ -19651,6 +19681,12 @@ int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, i
   nt_node_set_arr(nt, em, "parts", parts, 2);
   return disp_raise_with(c, name, em, ar, vcall);
 }
+int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int em = ast_str(nt, head);
+  nt_node_set_int(nt, em, "disp_recv_desc", 1);
+  return disp_raise_with(c, name, em, ar, vcall);
+}
 
 /* `callee(<args>)`, a dispatcher arm's call: the dispatcher's ar required
    parameters (__cond0, ...), or with ar -1 `*__condr, **__condk`, passed
@@ -20293,7 +20329,13 @@ int desugar_conditional_defs(Compiler *c) {
     }
     /* a class's or module's hook (included, inherited, method_added and
        the like) left undefined is the core's, a no-op: super reaches it */
-    int els = g[0].cm && is_module_hook_name(base) ? disp_super_call(nt, ar, blk) : disp_raise_no_method(c, base, msg, ar, 0);
+    int els;
+    if (g[0].cm && is_module_hook_name(base)) els = disp_super_call(nt, ar, blk);
+    else if (!g[0].cm && (!cn || is_object_root(cn))) {
+      snprintf(msg, sizeof msg, "undefined method '%s' for ", base);
+      els = disp_raise_no_method_recv_desc(c, base, msg, ar, 0);
+    }
+    else els = disp_raise_no_method(c, base, msg, ar, 0);
     /* a module that answers its own defs (module_function, extend self):
        the dispatcher runs on the module or on an includer's object, and
        CRuby's NoMethodError names the one it ran on */

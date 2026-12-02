@@ -4022,6 +4022,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
              (br.kind == RK_BOXED || bt == TY_UNKNOWN))
       acc_ty = TY_POLY;
   }
+  /* A block that may answer nil leaves nil in the accumulator, which the
+     slot of a number, a Symbol or a boolean seed cannot hold: accumulate
+     boxed, as the inference types the fold (fold_block_may_answer_nil) */
+  if (init >= 0 && acc_ty != TY_POLY && fold_seed_slot_has_no_nil(acc_ty) && fold_block_may_answer_nil(c, block))
+    acc_ty = TY_POLY;
   /* A hash/array/object seed whose block body evaluates to a boxed poly value
      (e.g. a method returning poly because it is also folded in a poly context)
      cannot take that value back into the concrete accumulator slot -- keep the
@@ -4278,6 +4283,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     else if (acc_ty == TY_POLY && !rb_boxed && (ty_is_string(rbt)) &&
              strbuf_value_carries(c, bb[bn - 1]))
       emit_boxed_next_value(c, bb[bn - 1], &tail);
+    /* an Integer or Float value that can be nil boxes its nil as nil */
+    else if (acc_ty == TY_POLY && !rb_boxed && oint_kind(rbt) && node_is_oint(c, bb[bn - 1]))
+      emit_boxed(c, bb[bn - 1], &tail);
     /* The mirror: a concretely typed block value going back into a boxed
        accumulator has to be boxed. Without this a fold with no init over
        Hashes assigned a hash pointer into the sp_RbVal seed slot. */
@@ -4285,6 +4293,12 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
       Buf raw; memset(&raw, 0, sizeof raw); emit_expr(c, bb[bn - 1], &raw);
       emit_boxed_text(c, rbt, raw.p ? raw.p : "0", &tail);
       free(raw.p);
+    }
+    /* a value typed nil (a method answering nil) into a pointer slot is
+       its NULL, after the value has run */
+    else if (rbt == TY_NIL && acc_ty != TY_POLY && !fold_seed_slot_has_no_nil(acc_ty) &&
+             !comp_ty_value_obj(c, acc_ty)) {
+      buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), NULL)");
     }
     else emit_expr(c, bb[bn - 1], &tail);
     g_pre = saved_pre;

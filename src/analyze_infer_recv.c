@@ -899,6 +899,27 @@ TyKind reduce_empty_seed_kind(Compiler *c, int id) {
   return elem == TY_INT ? TY_INT_ARRAY : elem == TY_FLOAT ? TY_FLOAT_ARRAY : TY_POLY_ARRAY;
 }
 
+/* A fold accumulator of kind t is a C scalar with no nil of its own */
+int fold_seed_slot_has_no_nil(TyKind t) {
+  return ty_is_numeric(t) || t == TY_SYMBOL || t == TY_BOOL;
+}
+
+/* Can the fold block `blk` answer nil: a tail typed nil (`{ nil }`, a
+   method answering nil), an Integer or Float tail that can be nil (an arm
+   without a value), or a `next` handing on nil? The accumulator then holds
+   that nil (fold_seed_slot_has_no_nil says which slots cannot). */
+int fold_block_may_answer_nil(Compiler *c, int blk) {
+  const NodeTable *nt = c->nt;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int body = nt_ref(nt, blk, "body");
+  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn > 0) {
+    TyKind bt = infer_type(c, bb[bn - 1]);
+    if (bt == TY_NIL || (ty_is_int_or_float(bt) && nullable_int_value(c, bb[bn - 1]))) return 1;
+  }
+  return block_next_value_nullable(c, blk);
+}
+
 /* Array receivers: the array face of infer_call */
 /* What a reduce or an inject on Array kind rt answers (infer_array_call's
    arm), its own function so a narrowed Array of one class, whose element
@@ -1005,6 +1026,12 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           else if (it != TY_POLY && ty_is_numeric(it) &&
                    (bt == TY_RATIONAL || bt == TY_COMPLEX ||
                     bt == TY_POLY || bt == TY_BIGINT || ty_is_object(bt))) it = TY_POLY;
+          /* a block that may answer nil (`{ nil }`, a method answering
+             nil, an arm without a value) leaves nil in the accumulator,
+             which the slot of a number, a Symbol or a boolean seed cannot
+             hold: the fold is boxed */
+          if (it != TY_POLY && fold_seed_slot_has_no_nil(it) && fold_block_may_answer_nil(c, rblk))
+            it = TY_POLY;
         }
         /* An ARRAY seed is reassigned to the block's value too. A boxed
            result -- `a + r` over a poly element -- cannot go back into the

@@ -1536,6 +1536,8 @@ TyKind block_next_value_ty(Compiler *c, int node);
 TyKind block_next_value_ntype(const Compiler *c, int node);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
+int fold_seed_slot_has_no_nil(TyKind t);
+int fold_block_may_answer_nil(Compiler *c, int blk);
 TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKind elem, unsigned *num);
 
 /* True if CallNode `id` is an Enumerable method on a Range that spinel does not

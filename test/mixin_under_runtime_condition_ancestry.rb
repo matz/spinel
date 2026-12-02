@@ -44,3 +44,16 @@ class Plain
   include Empty
 end
 p Plain.ancestors.take(3)
+
+# an UnboundMethod of a name such a mixin brings, beside a question of the
+# ancestry
+module Um; def um = :um; end
+class UmYes
+  include Um if ARGV.empty?
+end
+class UmNo
+  include Um if ARGV.size > 5
+end
+p UmYes.include?(Um), UmNo.include?(Um)
+p UmYes.instance_method(:um).bind_call(UmYes.new)
+p((UmNo.instance_method(:um) rescue $!.class))

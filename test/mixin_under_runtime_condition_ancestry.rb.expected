@@ -18,3 +18,7 @@ true
 true
 [Sub, Pre, Inc, Outer, Inner]
 [Plain, Empty, Object]
+true
+false
+:um
+NameError

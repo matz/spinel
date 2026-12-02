@@ -4981,7 +4981,7 @@ static int method_inline_hint(Compiler *c, Scope *s) {
    super), and does not lie on a cycle in the call graph restricted to the
    other qualifying methods. A cycle needs every member to be forced, so
    dropping every member of every cycle leaves a set that cannot recurse. */
-static unsigned char *g_fi_state = NULL;   /* 0 unknown, 1 forced, 2 not */
+static unsigned char *g_fi_state = NULL;   /* 0 unknown, 1 forced, 2 not, 3 trimmed by budget */
 static int g_fi_nscopes = 0;
 static const NodeTable *g_fi_nt = NULL;
 
@@ -5593,7 +5593,7 @@ static void fi_build(Compiler *c) {
         for (int round = 0; round <= dlimit; round++) {
           int changed = 0;
           for (int si = 0; si < c->nscopes; si++) {
-            if (!cand[si]) { dep[si] = 0; continue; }
+            if (cand[si] != 1) { dep[si] = 0; continue; }
             int calls[512]; int nc = 0;
             fi_collect_calls(c, c->scopes[si].body, calls, &nc, 512, 0);
             int deepest = 0;
@@ -5601,14 +5601,14 @@ static void fi_build(Compiler *c) {
               int cal[32]; int n2 = 0;
               fi_callees(c, calls[i], cal, &n2, 32);
               for (int j = 0; j < n2; j++)
-                if (cand[cal[j]] && dep[cal[j]] > deepest) deepest = dep[cal[j]];
+                if (cand[cal[j]] == 1 && dep[cal[j]] > deepest) deepest = dep[cal[j]];
             }
             if (dep[si] != deepest + 1) { dep[si] = deepest + 1; changed = 1; }
           }
           if (!changed) break;
         }
         for (int si = 0; si < c->nscopes; si++)
-          if (cand[si] && dep[si] > dlimit) cand[si] = 0;
+          if (cand[si] == 1 && dep[si] > dlimit) cand[si] = 2;
         free(dep);
       }
     }
@@ -5644,7 +5644,7 @@ static void fi_build(Compiler *c) {
           int ch = 0;
           for (int si = 0; si < c->nscopes; si++) {
             long v = 0;
-            if (cand[si]) {
+            if (cand[si] == 1) {
               v = fi_own_frame(c, si);
               int nc = 0;
               g_fi_trunc = 0;
@@ -5652,7 +5652,7 @@ static void fi_build(Compiler *c) {
               for (int i = 0; i < nc; i++) {
                 int n2 = 0;
                 fi_callees(c, calls[i], cal, &n2, 32);
-                for (int j = 0; j < n2; j++) if (cand[cal[j]]) v += cost[cal[j]];
+                for (int j = 0; j < n2; j++) if (cand[cal[j]] == 1) v += cost[cal[j]];
               }
             }
             if (cost[si] != v) { cost[si] = v; ch = 1; }
@@ -5673,10 +5673,10 @@ static void fi_build(Compiler *c) {
             int n2 = 0;
             fi_callees(c, calls[i], cal, &n2, 32);
             for (int j = 0; j < n2; j++) {
-              if (!cand[cal[j]]) continue;
+              if (cand[cal[j]] != 1) continue;
               if (!over && tot + cost[cal[j]] <= fbudget) { tot += cost[cal[j]]; continue; }
               /* past the budget: this and every later arm keeps its call */
-              over = 1; cand[cal[j]] = 0; trimmed = 1;
+              over = 1; cand[cal[j]] = 2; trimmed = 1;
             }
           }
         }
@@ -5714,7 +5714,7 @@ static void fi_build(Compiler *c) {
             int ch = 0;
             for (int si = 0; si < c->nscopes; si++) {
               long v = 0;
-              if (cand[si]) {
+              if (cand[si] == 1) {
                 v = own[si];
                 int nc = 0;
                 if (!fi_all_calls(c, c->scopes[si].body, &calls, &ccap, &nc)) v = sbudget + 1;
@@ -5722,7 +5722,7 @@ static void fi_build(Compiler *c) {
                   int n2 = 0;
                   fi_callees(c, calls[i], cal, &n2, FI_SCALLEES_MAX);
                   if (n2 >= FI_SCALLEES_MAX) { v = sbudget + 1; break; }
-                  for (int j = 0; j < n2 && v <= sbudget; j++) if (cand[cal[j]]) v += size[cal[j]];
+                  for (int j = 0; j < n2 && v <= sbudget; j++) if (cand[cal[j]] == 1) v += size[cal[j]];
                 }
                 if (v > sbudget) v = sbudget + 1;
               }
@@ -5741,9 +5741,9 @@ static void fi_build(Compiler *c) {
               fi_callees(c, calls[i], cal, &n2, FI_SCALLEES_MAX);
               int wide = n2 >= FI_SCALLEES_MAX;
               for (int j = 0; j < n2; j++) {
-                if (!cand[cal[j]]) continue;
+                if (cand[cal[j]] != 1) continue;
                 if (!over && !wide && tot + size[cal[j]] <= sbudget) { tot += size[cal[j]]; continue; }
-                over = 1; cand[cal[j]] = 0; trimmed = 1;
+                over = 1; cand[cal[j]] = 2; trimmed = 1;
               }
             }
           }
@@ -5756,7 +5756,7 @@ static void fi_build(Compiler *c) {
       free(size);
     }
   }
-  for (int si = 0; si < c->nscopes; si++) g_fi_state[si] = cand[si] ? 1 : 2;
+  for (int si = 0; si < c->nscopes; si++) g_fi_state[si] = cand[si] == 1 ? 1 : cand[si] == 2 ? 3 : 2;
   free(cand);
   fi_memo_reset(0);
 }
@@ -5797,6 +5797,15 @@ static int method_inline_force(Compiler *c, Scope *s) {
   if (si < 0 || si >= g_fi_nscopes) return 0;
   if (g_fi_state[si] != 1) return 0;
   return decide_fn("inline-force", decide_method_site(c, s), NULL);
+}
+
+/* True when fi_build explicitly trimmed this method for depth, frame-breadth,
+   or code-size blowup: omit the `inline` hint too so the C compiler does not
+   cascade-inline a diamond call chain past the budget at -O2. */
+static int method_inline_trimmed(Compiler *c, Scope *s) {
+  if (!g_fi_state || g_fi_nt != c->nt || g_fi_nscopes != c->nscopes) return 0;
+  int si = (int)(s - c->scopes);
+  return si >= 0 && si < g_fi_nscopes && g_fi_state[si] == 3;
 }
 
 /* ---- wasm32: callees kept out of a function that holds a setjmp -----------
@@ -6344,7 +6353,7 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
                     : s->is_ext_entry ? ""   /* exported: no inline linkage */
                     : method_noinline_sjlj(c, s) ? "SP_NOINLINE "
                     : method_inline_force(c, s) ? "inline SP_ALWAYS_INLINE "
-                    : (method_inline_hint(c, s) ? "inline " : "");
+                    : (!method_inline_trimmed(c, s) && method_inline_hint(c, s) ? "inline " : "");
   if (method_is_void(s)) { buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused); buf_puts(b, "void "); }
   else { buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused); emit_method_ret_ctype(c, s, b); buf_puts(b, " "); }
   const char *cn = mc_method(c, s);

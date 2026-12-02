@@ -1494,14 +1494,21 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   return is_backtick_name(uname) && an_super_backtick_shape(c, id, s, &bt_arg) >= 0 ? BSUP_BACKTICK : BSUP_NONE;
 }
 
-/* Can a block reach a method named name: a call of it with a block (a literal one or a `&` argument), or a super
-   with one from a method of that name, whose block a bare super above it hands on? */
+/* Can a block reach a program method named name: a call of it with a block (a literal one or a `&` argument), or a
+   super with one from a method of that name, whose block a bare super above it hands on? A call on a receiver typed
+   as a builtin value (`pairs.to_h { ... }` on an Array or a Hash) runs the builtin's method, not the program's; any
+   other receiver, an untyped or boxed one included, counts. */
 static int program_calls_with_block(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (nt_ref(nt, id, "block") < 0) continue;
-    if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), name)) return 1;
+    if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), name)) {
+      int recv = nt_ref(nt, id, "receiver");
+      TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
+      if (recv >= 0 && rt != TY_UNKNOWN && rt != TY_POLY && !ty_is_object(rt)) continue;
+      return 1;
+    }
     if (nt_is_super_kind(k)) {
       const Scope *s = comp_scope_of(c, id);
       const char *m = s && s->name ? comp_scope_def_name(c, s) : NULL;

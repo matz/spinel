@@ -19,3 +19,16 @@ begin
 rescue NoMethodError => e
   puts "NoMethodError: #{e.message}"
 end
+
+# A block given to the Struct's own to_h reaches Struct#to_h the same way.
+U = Struct.new(:x) do
+  def to_h
+    super
+  end
+end
+
+begin
+  p U.new(1).to_h { |k, v| [k, v + 1] }
+rescue NoMethodError => e
+  puts "NoMethodError: #{e.message}"
+end

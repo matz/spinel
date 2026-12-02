@@ -1,1 +1,2 @@
 NoMethodError: super: no superclass method 'to_h' for an instance of S
+NoMethodError: super: no superclass method 'to_h' for an instance of U

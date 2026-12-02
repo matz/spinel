@@ -11916,7 +11916,15 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     if (p->type == TY_POLY && ty_is_array(at) && at != TY_POLY_ARRAY &&
         ((p->boxed_push_elem != TY_UNKNOWN && p->boxed_push_elem != ty_array_elem(at)) || src_misfit)) {
       int w = widen_arg_array(c, anode);
-      changed |= w;
+      /* a new Array a builtin answers (`f([1].map { ... })`, through a
+         sequence or the arms of a conditional) is held by the parameter's
+         box alone: boxed as the general Array (box_lift_arr) */
+      int lift = nt_paren_single(c->nt, anode);
+      if (!w && !g_infer_optimistic && lift >= 0 && lift < c->node_cap && row_fresh(c, anode, RF_NIL | RF_LIFT)) {
+        if (!c->box_lift_arr[lift]) { c->box_lift_arr[lift] = 1; changed = 1; }
+        w = -1;
+      }
+      changed |= w > 0;
       if (!w && (src_misfit || p->boxed_push_elem != TY_POLY) && c->store_misfit_arg && anode < c->node_cap)
         c->store_misfit_arg[anode] = 1;
     }

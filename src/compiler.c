@@ -7146,17 +7146,17 @@ int allocate_super_reaches_class(Compiler *c, int id) {
   if (!sp_streq(comp_scope_user_name(s), "allocate") || comp_super_shadow(c, s)) return 0;
   /* the class that defines the method: a copy made for a subclass
      (is_cmethod_copy) shares its def with the original */
-  int cid = s->class_id;
+  const Scope *orig = s;
   for (int i = 1; s->is_cmethod_copy && i < c->nscopes; i++)
     if (c->scopes[i].def_node == s->def_node && c->scopes[i].is_cmethod && !c->scopes[i].is_cmethod_copy) {
-      cid = c->scopes[i].class_id;
+      orig = &c->scopes[i];
       break;
     }
+  int cid = orig->class_id;
   if (cid < 0) return 0;
   if (comp_class_is_module(c, &c->classes[cid]) || class_is_exc_subclass(c, cid) ||
       c->classes[cid].is_native_class || class_builtin_parent(c, cid) != -116) return 0;   /* (Object) */
-  int p = comp_super_parent(c, cid, 1);
-  if (p >= 0 && call_target(c, id, p, "allocate", CT_CMETHOD | CT_REACH, NULL) >= 0) return 0;
+  if (cplan_super_target(c, id, orig, NULL) >= 0) return 0;
   /* nor one a module the class extends defines (the super reaches it) */
   for (int i = 1; i < c->nscopes; i++)
     if (c->scopes[i].is_cmethod && c->scopes[i].class_id == cid && c->scopes[i].origin_module_ci > 0 &&

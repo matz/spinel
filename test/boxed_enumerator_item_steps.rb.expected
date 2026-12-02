@@ -30,3 +30,4 @@
 [:proc_find_empty, nil, [[]]]
 [:proc_dw_all, [], [[], [nil], [[1, 2]]]]
 [:proc_dw_opt, [], [:def, nil, [1, 2]]]
+[:default_expr_yield, [nil, [1, 2]], [[7]]]

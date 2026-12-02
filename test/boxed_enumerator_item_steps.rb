@@ -99,3 +99,11 @@ p [:proc_dw_all, boxed[0].drop_while(&fp_dw), sfp2]
 sfp3 = []
 fp_opt = proc { |a = :def| sfp3 << a; true }
 p [:proc_dw_opt, boxed[0].drop_while(&fp_opt), sfp3]
+
+# Block parameter default expressions must not inherit the outer empty-step marker
+def invoke_one(&b)
+  yield 7
+end
+sdef = []
+def_cb = proc { |*a| sdef << a; 99 }
+p [:default_expr_yield, boxed[0].drop_while { |x = invoke_one(&def_cb)| x == 99 }, sdef]

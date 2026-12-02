@@ -1602,10 +1602,13 @@ static void bi_method_side(BiRen *r) {
    a yielded one: coerced, the default bound a copy of s. The default build
    coerces it as before. */
 static void emit_block_default(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiRen *bi, Buf *b) {
+  int sv_es = g_cg.loop.enum_item_empty_tmp;
+  g_cg.loop.enum_item_empty_tmp = 0;
   bi_block_side(bi);
   if (!(repr_of_slot(c, pl).handle && emit_handle_var_ref(c, dv, b)))
     emit_block_arg_coerced_lv(c, dv, pl, pt, b);
   bi_method_side(bi);
+  g_cg.loop.enum_item_empty_tmp = sv_es;
 }
 
 /* Bind block `blk`'s keyword parameters and **kwrest from a call's trailing
@@ -1975,7 +1978,12 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else if (oint_kind(et) && slot_is_oint(ol)) buf_printf(b, "%s(%s)", oint_of(ot), eb.p ? eb.p : "0");
     else buf_puts(b, eb.p ? eb.p : "");
     buf_puts(b, " : ");
-    if (dv >= 0) { bi_block_side(bi); emit_block_arg_coerced_lv(c, dv, ol, ot, b); bi_method_side(bi); }
+    if (dv >= 0) {
+      int sv_es = g_cg.loop.enum_item_empty_tmp;
+      g_cg.loop.enum_item_empty_tmp = 0;
+      bi_block_side(bi); emit_block_arg_coerced_lv(c, dv, ol, ot, b); bi_method_side(bi);
+      g_cg.loop.enum_item_empty_tmp = sv_es;
+    }
     else buf_puts(b, odflt);
     buf_puts(b, ")");
     free(eb.p);

@@ -1207,6 +1207,11 @@ int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int
    there (a module method a singleton def shadows) is no target of it. */
 int cplan_cbody_direct(Compiler *c, int id);
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name);
+/* Can call id's boxed receiver hold a Class value whose class method of the
+   call's name the dispatch arms? The builtin shortcuts for a boxed receiver
+   then stand aside for the dispatch, whose arm for any other value takes
+   them (g_cls_tag_skip), and the call's type joins the method's answer. */
+int cplan_cls_value_arm(Compiler *c, int id);
 int poly_round_half_call(const NodeTable *nt, int id, const char *name, int pos_argc);   /* round(half: m) / round(n, half: m) on a poly receiver */
 /* Can class method encl run with descendant class k as its receiving class?
    0 only when k's singleton chain unconditionally shadows encl (and any

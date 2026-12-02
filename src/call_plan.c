@@ -11518,6 +11518,36 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* See call_plan.h. The class methods it counts are the ones the dispatch
+   arms (poly_cls_value_cands) and the analysis joins into the call's type
+   (an_class_concrete). */
+int cplan_cls_value_arm(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || !cplan_boxed_cmethod(c, id, name)) return 0;
+  /* (a name every Class value answers, Class's or Module's own `new` or
+     `name`: the class-value emitters arm each class, those without a
+     method of their own too) */
+  if (core_class_value_answers("Class#", name) || core_class_value_answers("Module#", name)) return 0;
+  /* (nor a name a class of the program gives an instance arm: the builtin
+     shortcuts stand aside for that dispatch already, and it arms the class
+     methods with the instance methods) */
+  int argc = 0;
+  call_args(nt, id, &argc);
+  if (cplan_boxed_own_arm(c, name, argc)) return 0;
+  int ncc = 0;
+  const PolyCand *cc = comp_cmethod_candidates(c, name, &ncc);
+  for (int i = 0; i < ncc; i++) {
+    int k = cc[i].cls, mi = cplan_cand_target(c, id, name, &cc[i], CT_CMETHOD);
+    if (mi < 0 || mi >= c->nscopes || is_builtin_reopen(c->classes[k].name)) continue;
+    if (!poly_cls_value_reaches(c, id, k) || poly_cls_arm_left_out(c, id, k, mi) ||
+        !cplan_target_binds(c, id, mi)) continue;
+    return 1;
+  }
+  return 0;
+}
+
 /* ---- CP_REFUSE ---- */
 
 /* The positional-argument count of a CallNode (0 when it has none). */

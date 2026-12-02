@@ -3345,6 +3345,11 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* a Class value the boxed receiver holds answers by its class method of
+     the name, which the dispatch arms ahead of the builtin's shortcut
+     (cplan_cls_value_arm): the slot holds that answer too */
+  if (!an_builtin_only && !ty_is_untyped(t) && cplan_cls_value_arm(c, id))
+    t = an_class_concrete(c, id, nt_str(c->nt, id, "name"), t);
   if (t == TY_UNKNOWN && boxed_struct_aref_may_construct(c, id)) return TY_POLY;
   int av = t == TY_UNKNOWN ? builtin_arity_violation(c, id, 0) : 0;
   if (av) return av == 2 ? TY_POLY : TY_NIL;

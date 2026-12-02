@@ -1980,7 +1980,7 @@ int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls
    the call first; ask the operation row at this call's arity. Stat fields
    already defer to class methods in the boxed IO arm. */
 static int poly_cmethod_collision(Compiler *c, int id, const char *name) {
-  if (!cplan_boxed_cmethod(c, id, name)) return 0;
+  if (!cplan_boxed_cmethod(c, id, name) || (g_cls_tag_skip == id && cplan_cls_value_arm(c, id))) return 0;
   int argc;
   call_args(c->nt, id, &argc);
   Repr r = repr_of(c, id);
@@ -2407,6 +2407,9 @@ static int emit_cls_value_switch(Compiler *c, int id, Buf *b) {
 int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const int *htmp,
                                const PolyKw *kw, int tv, int tr, TyKind ret, int blk_tmp, Buf *b) {
+  /* the arm a class-method dispatch takes for a value that is not a Class
+     (g_cls_tag_skip): no Class value reaches it */
+  if (g_cls_tag_skip == id && cplan_cls_value_arm(c, id)) return 0;
   const NodeTable *nt = c->nt;
   int ncc8 = 0;
   (void)comp_cmethod_candidates(c, name, &ncc8);
@@ -3050,8 +3053,7 @@ int emit_clock_id(Compiler *c, int node, Buf *b) {
    the class-method dispatch tests the tag first and, for any other value,
    re-emits the call with g_cls_tag_skip set to it, where the builtin takes
    the call as it would with no class method in the program. (A Hash
-   method's conversion other than `key`'s is staged ahead of that test, so
-   its class method is still not reached.) */
+   method's conversion is made inside that arm, after the test.) */
 int cls_value_owns_name(Compiler *c, int id, const char *name) {
   if (g_cls_tag_skip == id || g_poly_builtin_arm) return 0;
   /* the dispatch is taken only for a boxed result (emit_unresolved_call) */
@@ -26678,8 +26680,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       /* Inside a safe-navigation value arm the conversion must NOT go to the
          statement prelude: that lands in front of the nil guard, and
          sp_poly_as_pp_hash raises on the nil the guard exists to catch. Keep it
-         inline there, in a statement expression around the re-emitted call. */
-      int hinl = (g_sn_skip >= 0);
+         inline there, in a statement expression around the re-emitted call.
+         The same in the arm a class-method dispatch takes for a value that
+         is not a Class (g_cls_tag_skip): in the prelude it ran ahead of the
+         tag test and raised for the Class value the dispatch serves. */
+      int hinl = (g_sn_skip >= 0) || g_cls_tag_skip == id;
       Buf hib; memset(&hib, 0, sizeof hib);
       if (hinl)
         buf_printf(&hib, "({ sp_PolyPolyHash *_t%d = sp_poly_as_pp_hash(%s, \"%s\"); SP_GC_ROOT(_t%d); ",
@@ -26929,7 +26934,19 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
             /* (Array#at kept by name for a class method `at`) */
             char *sv_nm = NULL;
             int as_at = at_kept_by_name_swap(c, id, nm, argc, argv, &sv_nm);
-            emit_boxed(c, id, &eb2);
+            /* the builtin's own answer, boxed: the call's type joined the
+               class methods' (an_class_concrete), which its emitters do not
+               answer in */
+            TyKind bt = cplan_cls_value_arm(c, id) ? an_builtin_answer(c, id) : TY_UNKNOWN;
+            if (bt != TY_UNKNOWN && bt != TY_POLY && bt != TY_VOID && bt != comp_ntype(c, id)) {
+              int vg = view_push(c, id, bt);
+              Buf fb; memset(&fb, 0, sizeof fb);
+              emit_expr(c, id, &fb);
+              emit_boxed_text(c, bt, fb.p ? fb.p : "0", &eb2);
+              free(fb.p);
+              view_pop(c, vg);
+            }
+            else emit_boxed(c, id, &eb2);
             if (as_at) at_kept_by_name_restore(c, id, sv_nm);
             g_cls_tag_skip = sv2;
             view_unbind(g_n_argov - 1);
@@ -36288,6 +36305,13 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (enum_own_outside_brk_wrapper(c, id) && emit_poly_method_dispatch(c, id, b)) {
     nd_stamp(id, ND_SWITCH);
     return;
+  }
+  /* a Class value the boxed receiver may hold answers by its class method
+     of the name: the dispatch arms it ahead of the builtin shortcuts below,
+     which its arm for any other value comes back to (g_cls_tag_skip) */
+  if (g_cls_tag_skip != id && !g_poly_builtin_arm && cplan_cls_value_arm(c, id)) {
+    if (emit_poly_method_dispatch(c, id, b)) { nd_stamp(id, ND_SWITCH); return; }
+    if (cls_value_owns_name(c, id, nt_str(c->nt, id, "name")) && emit_unresolved_call(c, id, b)) return;
   }
   /* A value read of a boxed-value hash whose values are all one class
      (hv_value_class): inference typed it as that class, and `values` as an

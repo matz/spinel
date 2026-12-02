@@ -739,6 +739,16 @@ int an_const_read_keeps_class(Compiler *c, int id) {
 int an_const_read_is_value(Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
   const char *nm = const_key_at(c, id);
-  return (nt_kind_is_constant(k)) && nm &&
-         const_node_class_index(c, id) < 0 && !is_builtin_class_name(nm) && comp_const(c, nm);
+  if (!nt_kind_is_constant(k) || !nm || is_builtin_class_name(nm) || !comp_const(c, nm)) return 0;
+  int ci = const_node_class_index(c, id);
+  if (ci < 0) return 1;
+  /* Reassigned constants (e.g. `K = A; K = B if cond`) have no single class
+     provable across all paths; keep them on the run-time value route. */
+  int core = -1;
+  if (elab_class_ref_at(c, id, &core) < 0 && elab_class_ref_one(c, id) < 0) return 1;
+  /* A constant alias holding another class (`BLOCK = Probe::Block`) stays on
+     the value route rather than becoming a static path lookup (#4259). */
+  const char *leaf = nt_str(c->nt, id, "name");
+  if (!leaf || !c->classes[ci].name || !sp_streq(c->classes[ci].name, leaf)) return 1;
+  return 0;
 }

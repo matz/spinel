@@ -23272,11 +23272,12 @@ static int native_covers(const NativeMethod *m, const NativeMethod *o) {
    no array form, two bindings of one count told apart only by static types
    (putc(65) vs putc("A")), a slot a boxed element cannot fill -- is refused:
    the fixed-count binding would take the array itself. recv < 0 for a
-   constructor. Answers 0 for a call without a splat. */
-int emit_native_splat_call(Compiler *c, int id, int cid, const char *name, int recv,
-                           int argc, const int *argv, Buf *b) {
+   constructor, or for a receiver given as C text, recv_c (a native
+   subclass's super, on self). Answers 0 for a call without a splat. */
+static int native_splat_call(Compiler *c, int id, int cid, const char *name, int recv, const char *recv_c,
+                             int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
-  int kind = recv < 0;
+  int kind = recv < 0 && !recv_c;
   int has_splat = nt_argv_has_splat(nt, argv, argc);
   if (!has_splat) return 0;
   char why[160];
@@ -23337,6 +23338,16 @@ int emit_native_splat_call(Compiler *c, int id, int cid, const char *name, int r
   int voidret = ty_is_nil_void_or_unknown(ret);
   int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp;
   Buf sw; memset(&sw, 0, sizeof sw);
+  /* (a class with CRuby's count for the name, the argument-count table's
+     row: a count outside it is that ArgumentError, though a binding takes
+     it -- gets's [:any, :any, :any] is its keyword form) */
+  int rlo, rhi; const char *rle, *rhe;
+  if (!kind && builtin_class_arity_spec(c->classes[cid].name, name, &rlo, &rhi, &rle, &rhe)) {
+    char given[32]; snprintf(given, sizeof given, "_t%d->len", ta);
+    buf_printf(&sw, " if (_t%d->len < %d || _t%d->len > %d) ", ta, rlo, ta, rhi);
+    emit_arity_raise(&sw, given, rlo, rhi, NULL);
+    buf_puts(&sw, ";");
+  }
   buf_printf(&sw, " switch (_t%d->len) {", ta);
   for (int j = 0; j <= nc; j++) {
     NativeMethod *m = j < nc ? arm[j] : rest;
@@ -23367,7 +23378,9 @@ int emit_native_splat_call(Compiler *c, int id, int cid, const char *name, int r
   }
   buf_puts(&sw, " }");
   buf_puts(b, "({");
-  if (!kind) {
+  if (recv_c)
+    buf_printf(b, " sp_RbVal _t%d = {0}; _t%d.tag = SP_TAG_OBJ; _t%d.v.p = (void *)(%s);", tv, tv, tv, recv_c);
+  else if (!kind) {
     buf_printf(b, " sp_RbVal _t%d = ", tv);
     emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tv);
@@ -23398,6 +23411,15 @@ int emit_native_splat_call(Compiler *c, int id, int cid, const char *name, int r
   else buf_puts(b, " (void)0; })");
   free(sw.p);
   return 1;
+}
+int emit_native_splat_call(Compiler *c, int id, int cid, const char *name, int recv,
+                           int argc, const int *argv, Buf *b) {
+  return native_splat_call(c, id, cid, name, recv, NULL, argc, argv, b);
+}
+/* `super(*args)` from a native subclass's method into binding name of the
+   native class cid: the same length dispatch, on self */
+int emit_native_super_splat_call(Compiler *c, int id, int cid, const char *name, int argc, const int *argv, Buf *b) {
+  return native_splat_call(c, id, cid, name, -1, g_self, argc, argv, b);
 }
 
 /* A call on a native class (kind 0: instance method, 1: constructor) whose

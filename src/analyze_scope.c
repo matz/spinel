@@ -8330,8 +8330,9 @@ void resolve_parents(Compiler *c) {
   /* A bare `super` in an instance method of such a class that reaches the
      native class: its arguments written out, the method's positional
      parameters, as the native constructor's and binding's emitters take
-     argument nodes. A method with a rest, keyword or block parameter keeps
-     its bare super. */
+     argument nodes; a rest passed on as a splat, which the binding's emitter
+     spreads by its run-time length. A method with a keyword or block
+     parameter keeps its bare super. */
   {
     NodeTable *ntw = (NodeTable *)c->nt;
     int n0 = ntw->count;
@@ -8343,16 +8344,23 @@ void resolve_parents(Compiler *c) {
       if (par >= 0 && call_target(c, id, par, s->name, CT_METHODS | CT_REACH, NULL) >= 0) continue;
       int pnd = s->def_node >= 0 ? nt_ref(ntw, s->def_node, "parameters") : -1, nkw = 0;
       if (pnd >= 0) (void)nt_arr(ntw, pnd, "keywords", &nkw);
-      if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || nkw > 0 || s->blk_param || s->nparams > 64) continue;
-      int ids[64];
+      if (s->kwrest_idx >= 0 || nkw > 0 || s->blk_param || s->nparams > 64) continue;
+      int ids[64], rd = -1;
       for (int i = 0; i < s->nparams; i++) {
-        ids[i] = nt_new_node(ntw, "LocalVariableReadNode");
-        nt_node_set_str(ntw, ids[i], "name", s->pnames[i]);
-        nt_node_set_int(ntw, ids[i], "depth", 0);
+        int rv = nt_new_node(ntw, "LocalVariableReadNode");
+        nt_node_set_str(ntw, rv, "name", s->pnames[i]);
+        nt_node_set_int(ntw, rv, "depth", 0);
+        ids[i] = rv;
+        if (i == s->rest_idx) {
+          ids[i] = nt_new_node(ntw, "SplatNode");
+          nt_node_set_ref(ntw, ids[i], "expression", rv);
+          rd = rv;
+        }
       }
       int an = nt_new_node(ntw, "ArgumentsNode");
       comp_grow_node_arrays(c);
       for (int i = 0; i < s->nparams; i++) c->nscope[ids[i]] = c->nscope[id];
+      if (rd >= 0) c->nscope[rd] = c->nscope[id];
       c->nscope[an] = c->nscope[id];
       nt_node_set_arr(ntw, an, "arguments", ids, s->nparams);
       nt_node_set_type(ntw, id, "SuperNode");

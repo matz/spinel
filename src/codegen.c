@@ -18386,6 +18386,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       free(ib.p);
       return;
     }
+    /* (a splat's count is the run's: the bindings by its length) */
+    if (nt_argv_has_splat(c->nt, sav, sac) && emit_native_super_splat_call(c, id, root, uname, sac, sav, b)) return;
     emit_native_super_call(c, id, cplan_super_native(c, id), sac, sav, b);
     return;
   }

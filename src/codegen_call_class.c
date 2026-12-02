@@ -6814,7 +6814,11 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
     free(call.p); free(refuse.p);
     return 0;
   }
-  buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? %s : %s)" : "(gv_%s == %dLL ? %s : %s)",
+  /* (the refusal raises and never answers: it runs for its effect ahead of the call, whose value and C type the
+     expression keeps; as a conditional's arm its dead value, a NULL behind a comma, would give the expression the
+     type void * and the slot would read the call's handle as bytes) */
+  buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "((sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? (void)%s : (void)0), %s)"
+                                                 : "((gv_%s == %dLL ? (void)%s : (void)0), %s)",
              g->name, SP_VIS_PRIVATE, refuse.p, call.p);
   free(call.p); free(refuse.p);
   return 1;

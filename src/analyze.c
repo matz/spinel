@@ -2964,6 +2964,28 @@ int an_program_makes_collector_enum(Compiler *c) {
   memo_nt = nt; memo_n = nt->count;
   return memo;
 }
+/* Does the program read what a generator's `y.yield(v)` answers (the
+   value of the block its Enumerator's each is given)? A `yield` call on a
+   receiver whose value is not thrown away as a statement before its list's
+   last (an_def_value_used's climb). Only then does a boxed receiver's
+   `each { }` hand its block on as a proc to a generator's run
+   (sp_enum_gen_each), which feeds the block's value back. */
+static int an_program_reads_yielder_yield(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  memo = 0;
+  const int *par = NULL;
+  for (int id = 0; id < nt->count && !memo; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0 ||
+        !sp_streq(nt_str(nt, id, "name"), "yield")) continue;
+    if (!par) par = comp_parent_map(c);
+    if (an_def_value_used(nt, par, id)) memo = 1;
+  }
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
 /* Is call id an `each { }` that, on a boxed receiver, takes the arm for a
    collector's Enumerator? An Enumerable method's walk of its own receiver
    (`self`, or the `__self` of a yielding method inlined at its call) is
@@ -2974,7 +2996,7 @@ int an_each_collector_arm(Compiler *c, int id) {
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), "__self")) return 0;
-  return an_program_makes_collector_enum(c);
+  return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c);
 }
 
 /* Can a boxed value in the program be an IO? A conservative syntactic

@@ -6171,6 +6171,47 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
   return recv;
 }
 
+sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
+  SP_GC_ROOT(e); SP_GC_ROOT(blk);
+  int pair = e->yields_pair;
+  sp_Enumerator *run = sp_enum_prepare_run(e); SP_GC_ROOT(run);
+  sp_Fiber *fiber = sp_enum_run_fiber(run); SP_GC_ROOT(fiber);
+  sp_RbVal feed = sp_box_nil(), out = sp_box_nil(), r = sp_box_nil();
+  SP_GC_ROOT_RBVAL(feed); SP_GC_ROOT_RBVAL(out); SP_GC_ROOT_RBVAL(r);
+  sp_int cursor = 0;
+  const char *ecls = NULL, *emsg = NULL; void *eobj = NULL; int excf = 0;
+  SP_GC_ROOT_STR(emsg); SP_GC_ROOT(eobj);
+  sp_exc_check_depth();
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    for (;;) {
+      sp_EnumRunStep step = sp_enum_run_pull(run, &fiber, &cursor, feed, &out);
+      if (step != SP_ENUM_RUN_YIELD) { if (step == SP_ENUM_RUN_RETURN) r = out; break; }
+      /* a step of several values: a one-parameter block takes the first,
+         any other takes them spread, as a block's parameters bind a yield */
+      if (sp_yielded_packed(pair, out) && blk->arity != 1) {
+        _sp_proc_poly_ret = sp_box_nil();
+        sp_proc_call_spread(blk, sp_poly_is_empty_step(out) ? sp_box_poly_array(sp_PolyArray_new()) : out, 0);
+        feed = _sp_proc_poly_ret;
+      }
+      else feed = sp_penum_call1(blk, sp_yielded_first(pair, out));
+    }
+    sp_exc_top--;
+  }
+  else {
+    sp_exc_top--;
+    sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+    if (sp_unwind_kind == SP_UNWIND_NONE) {
+      excf = 1; emsg = sp_exc_msg[sp_exc_top]; ecls = sp_exc_cls[sp_exc_top]; eobj = sp_exc_obj[sp_exc_top];
+    }
+  }
+  sp_enum_run_close(run, fiber);
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  if (excf) { sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg); }
+  if (!run || !run->gen) r = sp_enum_walk_result(run);
+  return r;
+}
 sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   SP_GC_ROOT(e); SP_GC_ROOT(blk);
   sp_RbVal pat = e->sub_pat, recv = e->source;

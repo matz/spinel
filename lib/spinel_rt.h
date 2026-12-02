@@ -17968,13 +17968,20 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
    Enumerator's source (SP_ENUM_GSUB_OP for gsub's and gsub!'s), or -1
    for any other value. */
 #define SP_ENUM_GSUB_OP (-2)   /* a gsub or gsub! Enumerator: sp_enum_gsub_each */
+#define SP_ENUM_GEN_OP (-4)    /* a generator's: sp_enum_gen_each, which hands the block's
+                                  value back to the generator's y.yield */
 #define SP_ENUM_EWO_OP (-3)    /* an each_with_object Enumerator: the block takes each
                                   item and the memo, and each answers the memo */
 static SP_UNUSED int sp_enum_collector_op(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)) return -1;
   const sp_Enumerator *e = (const sp_Enumerator *)v.v.p;
   const char *m = e->meth;
-  if (!m || (e->source.tag == SP_TAG_NIL && !e->has_src)) return -1;
+  /* a generator (`Enumerator.new { |y| y.yield(v) }`, a blockless
+     take_while): y.yield answers what the block answers for v, and each
+     the body's value, which the inline walk feeding y.yield nil does not
+     compute */
+  sp_bool gen = e->gen && !e->is_bsearch;
+  if (!m || (e->source.tag == SP_TAG_NIL && !e->has_src)) return gen ? SP_ENUM_GEN_OP : -1;
   if (((e->sub_pat.tag == SP_TAG_OBJ && e->sub_pat.cls_id == SP_BUILTIN_REGEX) || sp_rbval_is_string(e->sub_pat)) &&
       (strncmp(m, "gsub(", 5) == 0 || strncmp(m, "gsub!(", 6) == 0))
     return SP_ENUM_GSUB_OP;
@@ -17990,16 +17997,21 @@ static SP_UNUSED int sp_enum_collector_op(sp_RbVal v) {
     { "partition", SP_PENUM_PARTITION }, { "each_with_object", SP_ENUM_EWO_OP } };
   for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++)
     if (strcmp(m, ops[i].name) == 0) return ops[i].op;
-  return -1;
+  return gen ? SP_ENUM_GEN_OP : -1;
 }
 /* A gsub or gsub! Enumerator's each with a block (sp_enum_collector_op's
    SP_ENUM_GSUB_OP): the substitution, each match replaced by what the block
    answers for it. gsub answers the new String; gsub! changes the receiver
    (the Enumerator's source) and answers it, or nil when nothing matched. */
 sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk);
+/* A generator Enumerator's each with a block (SP_ENUM_GEN_OP): the run the
+   typed each makes, each step's value handed to the block and the block's
+   value back to the step; it answers the body's value */
+sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk);
 static SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
   if (op == SP_ENUM_GSUB_OP) return sp_enum_gsub_each((sp_Enumerator *)v.v.p, blk);
+  if (op == SP_ENUM_GEN_OP) return sp_enum_gen_each((sp_Enumerator *)v.v.p, blk);
   if (op == SP_ENUM_EWO_OP) {
     /* the memo is the value the walk answers (sp_enum_pairs_ewo); each
        item is the [element, memo] pair a step yields */
@@ -18205,6 +18217,9 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
   sp_bool first_of_pair = FALSE, spread_pair = FALSE;
   int pair = sp_poly_yields_pair(recv);
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR) {
+    /* a generator's each hands the block's value back to its y.yield */
+    if (op == SP_PENUM_EACH && blk && sp_enum_collector_op(recv) == SP_ENUM_GEN_OP)
+      return sp_enum_gen_each((sp_Enumerator *)recv.v.p, blk);
     first_of_pair = sp_poly_yields_pair(recv) && blk && blk->arity == 1 &&
       (op == SP_PENUM_MAP || op == SP_PENUM_FIND_INDEX || op == SP_PENUM_COUNT ||
        op == SP_PENUM_ANY || op == SP_PENUM_ALL || op == SP_PENUM_NONE);

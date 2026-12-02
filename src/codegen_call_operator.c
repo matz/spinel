@@ -1798,8 +1798,16 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(b, "), %s)", unset ? "sp_box_nil()" : default_value_from_compiler(c, ret));
     }
     else if (rt == TY_BIGINT) {
-      /* -@ negates via 0 - b (no unary neg on a bigint pointer); +@ is self (#2304) */
-      if (name[0] == '-') { buf_puts(b, "sp_bigint_sub(sp_bigint_new_int(0), "); emit_expr(c, recv, b); buf_puts(b, ")"); }
+      /* -@ negates via 0 - b (no unary neg on a bigint pointer); +@ is self (#2304).
+         The operand is evaluated into a rooted temp first: the two arguments
+         of sp_bigint_sub are unsequenced, and a fresh 0 made before an
+         operand that allocates (a method call) was collected by that call. */
+      if (name[0] == '-') {
+        int t = ++g_tmp;
+        buf_printf(b, "({ sp_Bigint *_t%d = ", t);
+        emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_sub(sp_bigint_new_int(0), _t%d); })", t, t);
+      }
       else emit_expr(c, recv, b);
     }
     else {

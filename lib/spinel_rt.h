@@ -15004,35 +15004,43 @@ static sp_File *sp_poly_as_io(sp_RbVal v, const char *m) {
    to write as it is. Anything else raises the NoMethodError the IO
    conversion raises. */
 static void sp_poly_write_through(sp_RbVal recv, const char *m, int argc, sp_RbVal *argv) {
-  if (!(recv.tag == SP_TAG_OBJ && recv.cls_id >= 0 && recv.v.p && sp_user_write_hook &&
-        sp_user_write_hook(recv, argc, argv)))
+  if (!(recv.tag == SP_TAG_OBJ && recv.v.p && sp_user_write_hook && sp_user_write_hook(recv, argc, argv)))
     sp_raise_poly_nomethod(m, recv);
 }
-static void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) {
-  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_puts_val((sp_File *)recv.v.p, v); return; }
-  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
-    sp_int n = sp_poly_length(v);
-    for (sp_int i = 0; i < n; i++) sp_poly_puts_to(recv, sp_poly_arr_get(v, i));
-    return;
-  }
-  const char *txt = sp_rbval_string_bytes(v);
-  sp_RbVal line = v;
-  size_t n;
-  if (txt) n = sp_str_byte_len(txt);
-  else {
-    txt = v.tag == SP_TAG_NIL ? "" : sp_poly_to_s(v);
-    if (!txt) txt = "";
-    n = strlen(txt);
-    line = sp_box_str_new(sp_str_dup(txt));
-  }
+/* One line of puts through write: the String `line` (the argument itself, as
+   CRuby hands it) when it is one, else a String of the n bytes at txt, which
+   the caller roots; then the newline, unless the line ends in one. */
+static void sp_poly_puts_line_to(sp_RbVal recv, sp_RbVal line, const char *txt, size_t n) {
+  int need_nl = n == 0 || txt[n - 1] != '\n';
+  if (line.tag == SP_TAG_NIL && n > 0) line = sp_box_str_new(sp_str_dup(txt));
   SP_GC_ROOT_RBVAL(line);
   sp_RbVal nl = sp_box_str_new(sp_str_dup("\n"));
   SP_GC_ROOT_RBVAL(nl);
   sp_RbVal av[2]; int ac = 0;
   if (n > 0) av[ac++] = line;
-  if (n == 0 || txt[n - 1] != '\n') av[ac++] = nl;
+  if (need_nl) av[ac++] = nl;
   sp_poly_write_through(recv, "puts", ac, av);
+}
+static void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) {
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_puts_val((sp_File *)recv.v.p, v); return; }
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
+    /* one element per line, recursively; an Array holding itself prints
+       CRuby's one `[...]` line instead of an endless descent */
+    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_poly_puts_line_to(recv, sp_box_nil(), "[...]", 5); return; }
+    int pm = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
+    sp_int n = sp_poly_length(v);
+    for (sp_int i = 0; i < n; i++) sp_poly_puts_to(recv, sp_poly_arr_get(v, i));
+    sp_poly_recur_pop(pm);
+    return;
+  }
+  const char *txt = sp_rbval_string_bytes(v);
+  if (txt) { sp_poly_puts_line_to(recv, v, txt, sp_str_byte_len(txt)); return; }
+  /* a to_s result keeps every byte, a NUL among them (sp_str_byte_len) */
+  txt = v.tag == SP_TAG_NIL ? "" : sp_poly_to_s(v);
+  if (!txt) txt = "";
+  SP_GC_ROOT_STR(txt);
+  sp_poly_puts_line_to(recv, sp_box_nil(), txt, sp_str_byte_len(txt));
 }
 /* puts with no argument: the newline alone */
 static void sp_poly_puts_nl_to(sp_RbVal recv) {

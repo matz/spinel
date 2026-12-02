@@ -1215,11 +1215,17 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         /* each argument through the stream: an IO as IO#puts and IO#write
            take it, an object with a write through that (sp_poly_puts_to) */
         int is_puts2 = sp_streq(name, "puts");
+        /* every argument is read before the first write, as CRuby reads
+           them: a write of the program's may change what a later one reads */
+        int ta0 = g_tmp + 1;
+        g_tmp += argc;
         for (int k2 = 0; k2 < argc; k2++) {
-          buf_printf(b, "%s(_t%d, ", is_puts2 ? "sp_poly_puts_to" : "sp_poly_print_to", trv);
+          buf_printf(b, "sp_RbVal _t%d = ", ta0 + k2);
           emit_boxed(c, argv[k2], b);
-          buf_puts(b, "); ");
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ta0 + k2);
         }
+        for (int k2 = 0; k2 < argc; k2++)
+          buf_printf(b, "%s(_t%d, _t%d); ", is_puts2 ? "sp_poly_puts_to" : "sp_poly_print_to", trv, ta0 + k2);
         if (is_puts2 && argc == 0) buf_printf(b, "sp_poly_puts_nl_to(_t%d); ", trv);
         buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_nil(); })" : "((sp_int)0); })");   /* (a boxed answer is nil, not the int a nil statement stands for) */
       }

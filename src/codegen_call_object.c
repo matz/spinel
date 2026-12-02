@@ -595,8 +595,9 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       }
       /* an exception instance matches by name up its class chain (#2759) */
       if (at2 == TY_EXCEPTION && (is_exc_name(cn) || is_builtin_class_name(cn))) {
+        const char *en = (rci >= 0 && !class_is_builtin_reopen(c, rci)) ? class_ruby_name(c, rci) : cn;
         buf_puts(b, "sp_exc_is_a("); emit_expr(c, argv[0], b);
-        buf_printf(b, ", \"%s\")", cn);
+        buf_printf(b, ", \"%s\")", en ? en : cn);
         return 1;
       }
       int yes = ty_matches_class(c, at2, cn, rci, 0);

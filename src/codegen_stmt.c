@@ -8164,16 +8164,18 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       return 1;
     }
     if (emit_io_kind_when(pt, cn2, t, b)) return 1;
-    int yes = ty_matches_class(c, pt, cn2, const_node_class_index(c, pat), 0);
+    int pcls = const_node_class_index(c, pat);
+    int yes = ty_matches_class(c, pt, cn2, pcls, 0);
+    int nilcls = sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, pcls, 0) == 1;
     /* a scalar subject holding nil (its nil flag) is a NilClass, and is not
        the Integer or Float its slot is; Object and its ancestors hold for
        nil too, as in the is_a? fold. A String slot, a typed Hash or Array
        slot and the other builtin pointers hold nil as NULL. */
     if ((t == g_pm_sentinel_t || ty_null_is_nil(pt)) && !is_object_root(cn2) &&
-        (yes > 0 || sp_streq(cn2, "NilClass"))) {
+        (yes > 0 || nilcls)) {
       /* the nullable subject's oint (emit_case_match); a pointer subject is its pointer */
       char ref[24]; snprintf(ref, sizeof ref, t == g_pm_sentinel_t ? "_o%d" : "_t%d", t);
-      if (!sp_streq(cn2, "NilClass")) emit_slot_truthy(pt, ref, b);
+      if (!nilcls) emit_slot_truthy(pt, ref, b);
       else { buf_puts(b, "!"); emit_slot_truthy(pt, ref, b); }
       return 1;
     }

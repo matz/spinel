@@ -15093,6 +15093,60 @@ static sp_File *sp_poly_as_io(sp_RbVal v, const char *m) {
   sp_raise_poly_nomethod(m, v);
   return NULL;
 }
+/* Kernel#puts and Kernel#print through a boxed $stdout (the boxed receiver's
+   arm of a bare puts the program's $stdout assignment routes through it): an
+   IO takes the argument as IO#puts and IO#write do; an object of the
+   program's whose class has a write takes it through that write, as
+   CRuby's Kernel#puts does on an object that is no IO (rb_io_puts): each
+   line, and its newline when the line ends in none, handed to write
+   (sp_user_write_hook, which makes the two one call or two by the write's
+   arity), a String argument as the String it is; print hands each argument
+   to write as it is. Anything else raises the NoMethodError the IO
+   conversion raises. */
+static void sp_poly_write_through(sp_RbVal recv, const char *m, int argc, sp_RbVal *argv) {
+  if (!(recv.tag == SP_TAG_OBJ && recv.cls_id >= 0 && recv.v.p && sp_user_write_hook &&
+        sp_user_write_hook(recv, argc, argv)))
+    sp_raise_poly_nomethod(m, recv);
+}
+static void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) {
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_puts_val((sp_File *)recv.v.p, v); return; }
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
+    sp_int n = sp_poly_length(v);
+    for (sp_int i = 0; i < n; i++) sp_poly_puts_to(recv, sp_poly_arr_get(v, i));
+    return;
+  }
+  const char *txt = sp_rbval_string_bytes(v);
+  sp_RbVal line = v;
+  size_t n;
+  if (txt) n = sp_str_byte_len(txt);
+  else {
+    txt = v.tag == SP_TAG_NIL ? "" : sp_poly_to_s(v);
+    if (!txt) txt = "";
+    n = strlen(txt);
+    line = sp_box_str_new(sp_str_dup(txt));
+  }
+  SP_GC_ROOT_RBVAL(line);
+  sp_RbVal nl = sp_box_str_new(sp_str_dup("\n"));
+  SP_GC_ROOT_RBVAL(nl);
+  sp_RbVal av[2]; int ac = 0;
+  if (n > 0) av[ac++] = line;
+  if (n == 0 || txt[n - 1] != '\n') av[ac++] = nl;
+  sp_poly_write_through(recv, "puts", ac, av);
+}
+/* puts with no argument: the newline alone */
+static void sp_poly_puts_nl_to(sp_RbVal recv) {
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_write((sp_File *)recv.v.p, "\n"); return; }
+  SP_GC_ROOT_RBVAL(recv);
+  sp_RbVal nl = sp_box_str_new(sp_str_dup("\n"));
+  SP_GC_ROOT_RBVAL(nl);
+  sp_poly_write_through(recv, "puts", 1, &nl);
+}
+static void sp_poly_print_to(sp_RbVal recv, sp_RbVal v) {
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_write_poly((sp_File *)recv.v.p, v); return; }
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
+  sp_poly_write_through(recv, "print", 1, &v);
+}
 /* File.fnmatch, by CRuby's rules; the flags are SP_FNM_* (sp_io.h) */
 sp_bool sp_file_fnmatch(const char *pat, const char *path, sp_int flags);
 const char *sp_file_dirname(const char *path);

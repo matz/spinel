@@ -1244,10 +1244,15 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           else buf_printf(b, "%s((sp_Dir *)_t%d.v.p) : ", dirfn, tdr);
         }
       }
-      buf_printf(b, "({ sp_File *_t%d = sp_poly_as_io(", tio2);
+      /* puts and print take the receiver boxed: an object of the program's
+         whose class has a write takes the lines through it (sp_poly_puts_to) */
+      int tp = is_text_print(name), trv = tp ? ++g_tmp : 0;
+      if (tp) buf_printf(b, "({ sp_RbVal _t%d = ", trv);
+      else buf_printf(b, "({ sp_File *_t%d = sp_poly_as_io(", tio2);
       if (tdr) buf_printf(b, "_t%d", tdr);
       else emit_boxed(c, recv, b);
-      buf_printf(b, ", \"%s\"); ", name);
+      if (tp) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", trv);
+      else buf_printf(b, ", \"%s\"); ", name);
       if (sp_streq(name, "timeout") && argc == 0) {
         buf_printf(b, "sp_File_timeout(_t%d); })", tio2);
       }
@@ -1269,40 +1274,16 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         }
         buf_puts(b, "); })");
       }
-      else if (is_text_print(name)) {
-        /* sp_File_puts appends a newline per argument unless the argument
-           already ends in one, and flattens an array argument through
-           sp_File_puts_val -- the same split the TY_IO arm makes. */
+      else if (tp) {
+        /* each argument through the stream: an IO as IO#puts and IO#write
+           take it, an object with a write through that (sp_poly_puts_to) */
         int is_puts2 = sp_streq(name, "puts");
         for (int k2 = 0; k2 < argc; k2++) {
-          Repr arg_repr = repr_of(c, argv[k2]);
-          TyKind akt2 = arg_repr.as_ty;
-          Buf ab2; memset(&ab2, 0, sizeof ab2);
-          int arr2 = 0;
-          if (is_puts2 && (ty_is_array(akt2) || arg_repr.kind == RK_BOXED)) { arr2 = 1; emit_boxed(c, argv[k2], &ab2); }
-          /* a String the dispatch holds as its handle (a user `puts(*args)`
-             beside this arm takes it so) is read as its bytes, as the write
-             arm reads its payload (emit_to_s_expr) */
-          else if (akt2 == TY_STRING) emit_to_s_expr(c, argv[k2], &ab2);
-          else if (arg_repr.kind == RK_BOXED) { arr2 = 1; emit_boxed(c, argv[k2], &ab2); }
-          else { buf_puts(&ab2, "sp_poly_to_s("); emit_boxed(c, argv[k2], &ab2); buf_puts(&ab2, ")"); }
-          const char *at2 = ab2.p ? ab2.p : "\"\"";
-          /* the same String/non-String split the typed arm makes (#4629) */
-          int bin2 = (akt2 == TY_STRING);
-          if (is_puts2 && arr2) buf_printf(b, "sp_File_puts_val(_t%d, %s); ", tio2, at2);
-          else if (is_puts2) {
-            if (bin2) buf_printf(b, "sp_File_puts_bin(_t%d, %s); ", tio2, at2);
-            else {
-              int ts2 = ++g_tmp;
-              buf_printf(b, "sp_File_puts(_t%d, ({ const char *_t%d = %s; _t%d ? _t%d : \"\"; })); ",
-                         tio2, ts2, at2, ts2, ts2);
-            }
-          }
-          else buf_printf(b, "%s(_t%d, %s); ",
-                          arr2 ? "sp_File_write_poly" : bin2 ? "sp_File_write_bin" : "sp_File_write", tio2, at2);
-          free(ab2.p);
+          buf_printf(b, "%s(_t%d, ", is_puts2 ? "sp_poly_puts_to" : "sp_poly_print_to", trv);
+          emit_boxed(c, argv[k2], b);
+          buf_puts(b, "); ");
         }
-        if (is_puts2 && argc == 0) buf_printf(b, "sp_File_write(_t%d, \"\\n\"); ", tio2);
+        if (is_puts2 && argc == 0) buf_printf(b, "sp_poly_puts_nl_to(_t%d); ", trv);
         buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_nil(); })" : "((sp_int)0); })");   /* (a boxed answer is nil, not the int a nil statement stands for) */
       }
       else if (sp_streq(name, "putc") && argc == 1) {

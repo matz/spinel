@@ -12316,24 +12316,19 @@ int std_stream_value_classes(Compiler *c, char *set) {
   return 1;
 }
 
-/* Can $stdout / $stderr hold an object the emitted output cannot write to?
-   With `nm` (puts / print): an object whose class has its own write but not
-   that method -- stored into $stdout, Ruby's bare puts reaches Kernel#puts
-   on it, which writes each line through that write, and the receiver form
-   of the call has no such fallback. Without (warn): any program object but
-   a StringIO, whose own write warn would have to call. Only the classes the
+/* Can $stderr hold an object warn cannot write to: any program object but a
+   StringIO, whose own write warn would have to call? Only the classes the
    streams' stores can hold count (std_stream_value_classes); when those
-   cannot be bounded, every class of the program does. */
-int std_stream_foreign_writer(Compiler *c, const char *nm) {
+   cannot be bounded, every class of the program does. (A bare puts or print
+   writes through such an object's write: sp_poly_puts_to.) */
+int std_stream_foreign_writer(Compiler *c) {
   char *set = sp_xcalloc((size_t)c->nclasses + 1, 1);
   int bounded = set && std_stream_value_classes(c, set);
   int sio = comp_core_class(c, CORE_STRINGIO), hit = 0;
-  mtab_enter(c);   /* (the candidate owner of the classes that write without answering nm: every class is asked by design, no call's question) */
+  mtab_enter(c);   /* (every class is asked by design, no call's question) */
   for (int k = 0; k < c->nclasses && !hit; k++) {
     if (k == sio || (bounded && !set[k])) continue;
-    int writes = comp_method_in_chain(c, k, "write", NULL) >= 0;
-    if (nm) hit = writes && comp_method_in_chain(c, k, nm, NULL) < 0;
-    else hit = bounded || writes || (sio >= 0 && c->classes[k].parent == sio);
+    hit = bounded || comp_method_in_chain(c, k, "write", NULL) >= 0 || (sio >= 0 && c->classes[k].parent == sio);
   }
   mtab_leave(c);
   free(set);

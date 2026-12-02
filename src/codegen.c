@@ -19766,6 +19766,89 @@ static void emit_user_to_io_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: break;\n  }\n  return NULL;\n}\n");
 }
 
+/* Does class k's write take an arm of sp_user_write_dispatch, the write a
+   bare puts or print reaches through a boxed $stdout (sp_poly_puts_to)?
+   Then mi is its scope and *defcls the class defining it. */
+static int user_write_scope(Compiler *c, int k, int *defcls) {
+  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return -1;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || ml.def_class < 0) return -1;
+  *defcls = ml.def_class;
+  Scope *m = &c->scopes[mi];
+  if (!m->reachable || m->yields || m->nparams < 1 || scope_is_shadowed(c, mi) || m->is_transplanted_source ||
+      c->classes[*defcls].is_value_type) return -1;
+  return mi;
+}
+/* The arguments of one arm's call of write `mi`, the texts argv[0..n): a
+   parameter takes its argument converted to its slot (user_dispatch_arg,
+   whose guard joins `guard`), a rest takes the rest boxed. 0 when a slot
+   can hold no boxed value. */
+static int user_write_arm_args(Compiler *c, int mi, const char *self, int n, const char *const *texts,
+                               Buf *guard, Buf *pre, Buf *args) {
+  Scope *m = &c->scopes[mi];
+  char g[2][96], a[2][160];
+  const char *conv[2];
+  for (int i = 0; i < n; i++) {
+    if (m->rest_idx >= 0 && i >= m->rest_idx) { snprintf(a[i], sizeof a[i], "%s", texts[i]); g[i][0] = 0; }
+    else if (!user_dispatch_arg(c, m, i, texts[i], g[i], sizeof g[i], a[i], sizeof a[i])) return 0;
+    if (g[i][0]) buf_printf(guard, "%s(%s)", guard->len ? " && " : "", g[i]);
+    conv[i] = a[i];
+  }
+  char raise[640]; int builds = 0;
+  return emit_arm_args_text(c, mi, self, conv, n, pre, args, &builds, raise, sizeof raise);
+}
+/* The statement that leaves an argument no slot can hold unhandled, or
+   nothing when every slot takes a boxed value: the guard the arguments joined
+   (a static buffer: one call per emitted line). */
+static const char *user_write_guard(const Buf *guard) {
+  static char out[320];
+  if (!guard->len) return "";
+  snprintf(out, sizeof out, "if (!(%s)) return FALSE; ", guard->p);
+  return out;
+}
+/* Generate sp_user_write_dispatch (sp_user_write_hook): the write of an
+   object stored into $stdout or $stderr, which a bare puts or print reaches
+   through the stream (sp_poly_puts_to). argv is a line and its newline, or
+   print's one argument. A write of exactly one required parameter takes
+   them one call each, as CRuby's rb_io_writev hands them to a write whose
+   arity is 1; any other takes them in one call. An argument a parameter's
+   slot cannot hold, or a count the write cannot take, leaves the call
+   unhandled (FALSE): the stream raises its NoMethodError. */
+static void emit_user_write_dispatch(Compiler *c, Buf *b) {
+  buf_puts(b, "static sp_bool sp_user_write_dispatch(sp_RbVal a, int argc, sp_RbVal *argv) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
+  buf_puts(b, "  switch (a.cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    int defcls = -1, mi = user_write_scope(c, k, &defcls);
+    if (mi < 0) continue;
+    Scope *m = &c->scopes[mi];
+    char self[200]; snprintf(self, sizeof self, "((sp_%s *)a.v.p)", c->classes[defcls].c_name);
+    buf_printf(b, "    case %d:", k);
+    int one = m->rest_idx < 0 && m->nparams == 1 && (!m->pdefault || m->pdefault[0] < 0);
+    if (one) {
+      const char *text = "argv[_i]";
+      Buf guard = {0}, pre = {0}, args = {0};
+      if (user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args))
+        buf_printf(b, " for (int _i = 0; _i < argc; _i++) { %s%s(void)%s(%s%s); } return TRUE;\n",
+                   user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+      else buf_puts(b, " return FALSE;\n");
+      free(guard.p); free(pre.p); free(args.p);
+      continue;
+    }
+    for (int n = 1; n <= 2; n++) {
+      const char *texts[2] = { "argv[0]", "argv[1]" };
+      Buf guard = {0}, pre = {0}, args = {0};
+      if (user_write_arm_args(c, mi, self, n, texts, &guard, &pre, &args))
+        buf_printf(b, " if (argc == %d) { %s%s(void)%s(%s%s); return TRUE; }",
+                   n, user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+      free(guard.p); free(pre.p); free(args.p);
+    }
+    buf_puts(b, " return FALSE;\n");
+  }
+  buf_puts(b, "    default: return FALSE;\n  }\n}\n");
+}
+
 /* Generate sp_user_coerce_dispatch: a cls_id switch that runs the numeric
    coerce protocol from the ARGUMENT side. `5 + obj` is CRuby's
    `a, b = obj.coerce(5); a <op> b`; the static path already emits that
@@ -20158,6 +20241,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_user_coerce_dispatch(const char *op, sp_RbVal recv, sp_RbVal obj, sp_bool *handled);\n");
   if (g_has_user_to_io)
     buf_puts(b, "static sp_File *sp_user_to_io_dispatch(sp_RbVal v);\n");
+  if (g_has_user_write)
+    buf_puts(b, "static sp_bool sp_user_write_dispatch(sp_RbVal a, int argc, sp_RbVal *argv);\n");
   if (g_has_user_succ)
     buf_puts(b, "static sp_RbVal sp_obj_succ_dispatch(sp_RbVal v, int probe, sp_bool *ok);\n");
   if (g_has_user_init_copy)
@@ -20295,6 +20380,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_coerce_hook, sp_user_coerce_dispatch);\n");
   if (g_has_user_to_io)
     buf_puts(b, "  sp_user_to_io_hook = sp_user_to_io_dispatch;\n");
+  if (g_has_user_write)
+    buf_puts(b, "  sp_user_write_hook = sp_user_write_dispatch;\n");
   if (g_has_user_succ)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_succ_hook, sp_obj_succ_dispatch);\n");
   if (g_has_user_init_copy)
@@ -27001,6 +27088,9 @@ char *codegen_program(const NodeTable *nt) {
     if (class_coerce_emittable(c, k)) { g_has_user_coerce = 1; break; }
   }
   for (int k = 0; k < c->nclasses && !g_has_user_to_io; k++) g_has_user_to_io = class_to_io_dispatched(c, -1, -1, k);
+  /* (a stream the program assigns may hold an object whose write a bare puts reaches) */
+  if (std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr"))
+    for (int k = 0, dc; k < c->nclasses && !g_has_user_write; k++) g_has_user_write = user_write_scope(c, k, &dc) >= 0;
   g_exc_reinit_hook = exc_has_reopen_initialize(c);
   /* a Range with boxed ends (sp_range_new_box) may turn out a Range of objects */
   for (int i = 0; i < c->nt->count && !g_obj_range_used; i++)
@@ -27134,6 +27224,7 @@ char *codegen_program(const NodeTable *nt) {
   if (g_has_user_aset) emit_user_aset_dispatch(c, body);
   if (g_has_user_coerce) emit_user_coerce_dispatch(c, body);
   if (g_has_user_to_io) emit_user_to_io_dispatch(c, body);
+  if (g_has_user_write) emit_user_write_dispatch(c, body);
   if (g_has_user_succ) emit_obj_succ_dispatch(c, body);
   if (g_has_user_init_copy) emit_user_init_copy_dispatch(c, body);
   if (program_has_arysub(c)) emit_arysub_dup_dispatch(c, body);

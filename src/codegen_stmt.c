@@ -954,12 +954,9 @@ void refuse_unredirected_output(Compiler *c, int id) {
   if (!prints || !std_stream_assigned(c, "$stdout")) return;
   if (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) || std_stream_bare_call_own(c, id, name)) return;
   char msg[200];
-  if (is_text_print(name) && std_stream_foreign_writer(c, name))
-    snprintf(msg, sizeof msg, "%s while $stdout can hold an object whose class has a write but no %s", name, name);
-  else
-    snprintf(msg, sizeof msg, "%s%s while the program reassigns $stdout (puts, print, printf and p"
-             " without a splat or block argument write through it)", name,
-             sp_streq(name, "print") && argc == 0 ? " with no argument" : "");
+  snprintf(msg, sizeof msg, "%s%s while the program reassigns $stdout (puts, print, printf and p"
+           " without a splat or block argument write through it)", name,
+           sp_streq(name, "print") && argc == 0 ? " with no argument" : "");
   unsupported(c, id, msg);
 }
 
@@ -1270,7 +1267,7 @@ else {
     int redirect_boxed = -1;
     if (std_stream_boxed(c, "$stderr")) {
       int sio = comp_core_class(c, CORE_STRINGIO);
-      if (std_stream_foreign_writer(c, NULL)) {
+      if (std_stream_foreign_writer(c)) {
         if (argc > 0) unsupported(c, id, "warn while $stderr can hold an object whose class has its own write");
       }
       else if (sio >= 0) redirect_boxed = sio;

@@ -459,7 +459,7 @@ int elab_block_runs(Compiler *c, int node) {
    Enumerator::Lazy#map, say) may run the block as it is called, so the
    chain is not known to be later either. */
 static int lr_lazy_chain_call(const LoadRecord *r, const char *name) {
-  return is_lazy_chain_name(name) && (!r || !lr_defines(r, name));
+  return is_lazy_chain_name(name) && (!r || !(r->names_any || r->nanon || lr_defines(r, name)));
 }
 static int lr_lazy_later(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
@@ -468,7 +468,7 @@ static int lr_lazy_later(Compiler *c, int call) {
   if (!lr_lazy_chain_call(r, nt_str(nt, call, "name"))) return 0;
   for (int v = nt_ref(nt, call, "receiver"); !lz && v >= 0 && nt_kind(nt, v) == NK_CallNode; v = nt_ref(nt, v, "receiver")) {
     const char *nm = nt_str(nt, v, "name");
-    if (is_lazy_name(nm)) lz = !r || !lr_defines(r, nm) ? 1 : -1;
+    if (is_lazy_name(nm)) lz = !r || !(r->names_any || r->nanon || lr_defines(r, nm)) ? 1 : -1;
     else if (!lr_lazy_chain_call(r, nm)) return 0;
   }
   if (lz != 1) return 0;
@@ -8145,7 +8145,8 @@ static int lr_lazy_forces(Compiler *c, int call) {
         if (nt_kind(nt, kv[j]) == NK_AssocSplatNode) { splat = 1; break; }
     }
   }
-  return is_lazy_forcing_name(nm, b >= 0 && nt_kind(nt, b) == NK_BlockNode, splat ? 0 : argc) && (!c->lrec || !lr_defines(c->lrec, nm));
+  return is_lazy_forcing_name(nm, b >= 0 && nt_kind(nt, b) == NK_BlockNode, splat ? 0 : argc) &&
+         (!c->lrec || !(c->lrec->names_any || c->lrec->nanon || lr_defines(c->lrec, nm)));
 }
 static int lr_lazy_value_runs(Compiler *c, const int *par, int n, int q, LrChainWrites *seen, int *sites, int cap);
 /* The calls that force lazy chain x, a use of it, for lr_lazy_value_runs:

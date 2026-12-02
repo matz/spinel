@@ -18,3 +18,7 @@ end
 u.__setobj__(User.new("ann"))
 p u.name
 p u == u.__getobj__
+# a wrapper's hash is its target's, so eql? and hash agree
+t = User.new("key")
+w = SimpleDelegator.new(t)
+p w.hash == t.hash, w.eql?(t)

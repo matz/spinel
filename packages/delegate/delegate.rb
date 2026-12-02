@@ -9,6 +9,9 @@
 # constructor and all methods supported by the object will be delegated.  This
 # object can be changed later.
 #
+# (spinel: this package leaves DelegateClass out; the DelegateClass examples in
+# this documentation are upstream's -- use SimpleDelegator or a Delegator subclass.)
+#
 # Going a step further, the top level DelegateClass method allows you to easily
 # setup delegation through class inheritance.  This is considerably more
 # flexible and thus probably the most common use for this library.
@@ -45,17 +48,19 @@ class Delegator < BasicObject
   # spinel: ::Kernel itself where 0.6.1 includes a ::Kernel.dup with most methods undefined (a module computed at load time)
   include ::Kernel
   # spinel: __raise__ defined where 0.6.1 aliases it inside the Kernel copy
-  private def __raise__(*args) = ::Kernel.raise(*args)
+  private def __raise__(klass, message) = ::Kernel.raise(klass, message)
   # spinel: respond_to? defined where 0.6.1 has Kernel#respond_to? from the Kernel copy:
   # the delegator's own public methods, then respond_to_missing? (the target's)
   def respond_to?(m, include_private = false)
-    m = m.to_sym
-    return true if m == :__getobj__ || m == :__setobj__ || m == :method_missing ||
-                   m == :respond_to? || m == :== || m == :!= || m == :eql? || m == :hash ||
-                   m == :! || m == :methods || m == :public_methods || m == :protected_methods ||
-                   m == :freeze || m == :frozen?
+    return true if OWN_PUBLIC_METHODS.include?(m.to_sym)
     respond_to_missing?(m, include_private)
   end
+  # spinel: the delegator's own public methods, written out where 0.6.1 reads
+  # them from Kernel's (`super` in #methods and #public_methods)
+  OWN_PUBLIC_METHODS = [:__getobj__, :__setobj__, :method_missing, :respond_to?,
+                        :==, :!=, :eql?, :hash, :!, :methods, :public_methods,
+                        :protected_methods, :private_methods, :freeze, :frozen?].freeze
+  private_constant :OWN_PUBLIC_METHODS
 
   # :stopdoc:
   def self.const_missing(n)
@@ -120,7 +125,7 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ methods.
   #
   def methods(all=true)
-    __getobj__.methods(all) | super
+    __getobj__.methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
   end
 
   #
@@ -128,7 +133,7 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ public methods.
   #
   def public_methods(all=true)
-    __getobj__.public_methods(all) | super
+    __getobj__.public_methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
   end
 
   #
@@ -136,10 +141,14 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ protected methods.
   #
   def protected_methods(all=true)
-    __getobj__.protected_methods(all) | super
+    __getobj__.protected_methods(all) # spinel: not `| super` (a delegator has no protected methods of its own)
   end
 
   # Note: no need to specialize private_methods, since they are not forwarded
+  # spinel: defined (0.6.1 has Kernel's): the delegator's own private methods
+  def private_methods(all=true)
+    [:__raise__, :target_respond_to?, :initialize, :respond_to_missing?]
+  end
 
   #
   # Returns true if two objects are considered of equal value.
@@ -164,6 +173,10 @@ class Delegator < BasicObject
     return true if obj.equal?(self)
     obj.eql?(__getobj__)
   end
+
+  # spinel: the target's hash, as 0.6.1 forwards it through method_missing
+  # (its Kernel copy has no hash; ::Kernel's is the identity's)
+  def hash = __getobj__.hash
 
   #
   # Delegates ! to the +__getobj__+
@@ -227,8 +240,12 @@ class Delegator < BasicObject
   #
   def freeze
     __getobj__.freeze
-    super()
+    # spinel: a flag frozen? reads, where 0.6.1 freezes self through Kernel#freeze
+    @delegator_frozen = true
+    self
   end
+
+  def frozen? = @delegator_frozen == true # spinel: defined (0.6.1 has Kernel's)
 
   # spinel: no Delegator.public_api (0.6.1 records public_instance_methods for DelegateClass, which this package leaves out)
 end

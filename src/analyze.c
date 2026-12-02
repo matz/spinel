@@ -8958,6 +8958,21 @@ static void synth_struct_each(Compiler *c) {
       comp_grow_node_arrays(c);
       walk_scope(c, pbody, c->nscopes - 1, ci);
     }
+    /* def to_ary; @to_ary; end: a member named to_ary is the conversion
+       CRuby's multiple assignment and a block of several parameters ask
+       for, which the plan's to_ary answers take from a method scope */
+    if (struct_has_member(cls, "to_ary") && call_target(c, -1, ci, "to_ary", CT_OWN | CT_SHARED, NULL) < 0) {
+      int tbody = ast_stmts(nt, (int[]){ ast_ivar_read(nt, "@to_ary") }, 1);
+      int tdef = nt_new_node(nt, "DefNode");
+      nt_node_set_str(nt, tdef, "name", "to_ary");
+      nt_node_set_str(nt, tdef, "synth", "struct");
+      nt_node_set_ref(nt, tdef, "body", tbody);
+      Scope *ts = comp_scope_new(c, "to_ary", tdef);
+      { ts->class_id = ci; comp_touch_scope_shape(c, ts->idx); }
+      { ts->body = tbody; comp_touch_scope(ts->idx); }
+      comp_grow_node_arrays(c);
+      walk_scope(c, tbody, c->nscopes - 1, ci);
+    }
     /* def each_with_index; yield @m1, 0; yield @m2, 1; ...; self; end
        (returns the receiver, unlike the __enum_to_a redirect which would
        return the flat member array). The index is a literal per member. */

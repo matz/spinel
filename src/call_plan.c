@@ -4439,6 +4439,23 @@ int cplan_new_arm_class(Compiler *c, int recv, int ci) {
   return !is_builtin_reopen(k->name) && !k->is_native_class && !cls_fact_excludes_class_value(c, recv, ci);
 }
 /* The window step of cplan_implied_target, for a call node id makes */
+/* ct_implied_at's answer where the record has none (n: its span): on a
+   singleton class of an object, whose window the record cannot place
+   (ELAB_SPAN_ANY), and for a Struct's synthesized method, of which the
+   record holds no version (0) or cannot place one, call_target's method */
+static int ct_made_after_record(Compiler *c, int n, int cls, int id, const char *name, MethodLookup *m, int *vi) {
+  if ((n != 0 && n != ELAB_SPAN_ANY) || cls < 0 || cls >= c->nclasses) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, cls, name, CT_IMPLIED, &ml);
+  if (mi < 0 || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) return 0;
+  int dn = c->scopes[mi].def_node;
+  const char *syn = dn >= 0 ? nt_str(c->nt, dn, "synth") : NULL;
+  int synth = syn && sp_streq(syn, "struct");
+  if (!synth && !(n == ELAB_SPAN_ANY && c->classes[cls].is_singleton_of)) return 0;
+  *m = ml;
+  *vi = mi;
+  return 1;
+}
 static int ct_implied_at(Compiler *c, int id, int cls, const char *name, MethodLookup *m) {
   const LrDef *ds[VER_MAX_ARMS];
   int framed = elab_plan_enter(c, id), vi = -1, n = ct_every_span(c, id, cls, name, 0, ds, VER_MAX_ARMS);
@@ -4458,12 +4475,12 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, MethodL
     if (m->kind == ML_ENTRY && mi >= 0) vi = mi;
     else if (body || (m->kind != ML_TABLE && m->kind != ML_NONE)) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = -1 };
   }
-  /* (an object's singleton class (`def obj.to_ary`) is made after the
-     record, which holds no history of it and cannot place a window: the
-     explicit call the lowering makes binds as call_target answers it, so
-     a method it proves there is the version) */
-  else if (n == ELAB_SPAN_ANY && cls >= 0 && cls < c->nclasses && c->classes[cls].is_singleton_of &&
-           (vi = call_target(c, id, cls, name, CT_IMPLIED, m)) >= 0 && (m->kind == ML_METHOD || m->kind == ML_ENTRY)) {}
+  /* (what the analysis makes after the record, which holds no history of
+     it and cannot place a window: an object's singleton class (`def
+     obj.to_ary`), or a Struct's method made for a member (its to_ary). The
+     explicit call the lowering makes binds as call_target answers it, so a
+     method it proves there is the version) */
+  else if (ct_made_after_record(c, n, cls, id, name, m, &vi)) {}
   else {
     vi = -1;
     *m = (MethodLookup){ .kind = ML_TABLE, .why = n == ELAB_SPAN_NO_WINDOW ? MLW_UNPLACED : n == -1 ? MLW_MOVES : MLW_MANY, .def_class = -1 };

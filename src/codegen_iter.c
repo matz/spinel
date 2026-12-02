@@ -2680,7 +2680,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       emit_args_before(c, yargs, yc, NULL, 0, g_pre);
       int kw = nt_argv_kwh(nt, yargs, yc);
       if (kw >= 0 && nt_hash_has_splat(nt, kw)) {
-        int kt = hold_operand_pre(c, kw, repr_of(c, kw).as_ty, 0, ++g_tmp, 1);
+        int kt = hold_operand_pre_repr(c, kw, repr_of(c, kw), ++g_tmp, 1);
         view_hold(view_bind_temp(kw, kt));
       }
       t = hoist_block_proc(c, cb);

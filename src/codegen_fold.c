@@ -10111,6 +10111,27 @@ int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int roo
   return t;
 }
 
+/* See codegen_internal.h. */
+int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root) {
+  if (r.kind == RK_OPT && oint_kind(r.as_ty)) {
+    Buf ob; memset(&ob, 0, sizeof ob); emit_oint_expr(c, node, r.as_ty, &ob);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(r.as_ty), t, ob.p ? ob.p : oint_nil(r.as_ty));
+    free(ob.p);
+    return t;
+  }
+  return hold_operand_pre(c, node, r.as_ty, r.kind == RK_BOXED, t, root);
+}
+
+/* See codegen_internal.h. */
+int hold_and_bind_pre(Compiler *c, int node, int root) {
+  Repr r = repr_of(c, node);
+  int t = hold_operand_pre_repr(c, node, r, ++g_tmp, root);
+  if (r.kind == RK_OPT && oint_kind(r.as_ty)) view_bind_temp_o(node, t);
+  else view_bind_temp(node, t);
+  return t;
+}
+
 /* The walk of read_rebound_by and read_code_rebound_by. `bound`: a node
    bound to a temp the binder marked as run first (view_ran_first) reads
    that temp, which nothing after it rebinds. */

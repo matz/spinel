@@ -3094,10 +3094,7 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
 /* The dead value after that raise, in the C form call `id` already has:
    boxed, an oint that carries its nil, or the plain zero of its type. */
 const char *ivar_raise_tail(Compiler *c, int id) {
-  Repr rp = repr_of(c, id);
-  if (rp.kind == RK_BOXED) return "sp_box_nil()";
-  if (oint_kind(rp.as_ty) && node_is_oint(c, id)) return oint_nil(rp.as_ty);
-  return raise_tail_value_c(c, rp.as_ty);
+  return raise_tail_value_node(c, id);
 }
 void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
   size_t n = strlen(sym ? sym : "") + 64;

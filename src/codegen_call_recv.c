@@ -19263,9 +19263,11 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
     for (int i = 0; i < argc; i++) {
       Repr r = repr_of(c, argv[i]);
       int boxed = r.kind == RK_STRBUF;
-      ta[i] = hold_operand_pre(c, argv[i], r.as_ty, boxed, ++g_tmp, 1);
+      ta[i] = boxed ? hold_operand_pre(c, argv[i], TY_POLY, 1, ++g_tmp, 1)
+                    : hold_operand_pre_repr(c, argv[i], r, ++g_tmp, 1);
       if (boxed) views[i] = view_push(c, argv[i], TY_POLY);
-      view_bind_temp(argv[i], ta[i]);
+      if (!boxed && r.kind == RK_OPT && oint_kind(r.as_ty)) view_bind_temp_o(argv[i], ta[i]);
+      else view_bind_temp(argv[i], ta[i]);
     }
     int ts = ++g_tmp;
     emit_indent(g_pre, g_indent);

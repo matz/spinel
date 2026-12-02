@@ -16575,16 +16575,8 @@ static int array_new_size_hold(Compiler *c, int size, int fill, int after, int t
     free(nb.p);
     return 0;
   }
-  if (sr.kind != RK_BOXED && repr_opt_kind(c, size) == TY_INT) {
-    *ts = ++g_tmp;
-    Buf ob; memset(&ob, 0, sizeof ob); emit_oint_expr(c, size, TY_INT, &ob);
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(TY_INT), *ts, ob.p ? ob.p : oint_nil(TY_INT));
-    free(ob.p);
-    return 2;
-  }
-  *ts = hold_operand_pre(c, size, sr.as_ty, sr.kind == RK_BOXED, ++g_tmp, 1);
-  return 1;
+  *ts = hold_operand_pre_repr(c, size, sr, ++g_tmp, 1);
+  return sr.kind == RK_OPT && sr.as_ty == TY_INT ? 2 : 1;
 }
 /* The size array_new_size_hold held in _t<ts> (form 1, or 2 for its oint),
    converted into the sp_int _t<tn> where CRuby converts it; then the
@@ -19954,7 +19946,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, &_t%d)); %s; })",
-                 ta, name, tr, ta, raise_tail_value_c(c, comp_ntype(c, id)));
+                 ta, name, tr, ta, raise_tail_value_node(c, id));
       return 1;
     }
     /* Re-derive result type when cache may be stale due to block-param widening */

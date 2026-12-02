@@ -5629,6 +5629,13 @@ const char *raise_tail_value_c(Compiler *c, TyKind t) {
   return raise_tail_value(t);
 }
 
+const char *raise_tail_value_node(Compiler *c, int id) {
+  Repr rp = repr_of(c, id);
+  if (rp.kind == RK_BOXED) return "sp_box_nil()";
+  if (oint_kind(rp.as_ty) && (rp.kind == RK_OPT || node_is_oint(c, id))) return oint_nil(rp.as_ty);
+  return raise_tail_value_c(c, rp.as_ty);
+}
+
 /* The value a typed slot holds when Ruby's answer is nil: a declared but
    unassigned local, a `next` with no value, an if with no else, a case no
    arm matched, a bare return. For an Integer or a Float that is its oint's

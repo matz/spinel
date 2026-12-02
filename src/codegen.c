@@ -18320,7 +18320,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
          (sp_super_nomethod_text). A method_missing's super is BasicObject#method_missing, whose message names the
          call (the instance side's mms_rewrite): master's text until that rewrite takes a class method
          (cplan_super_names_class; the text is written for those in a method written out, super_names_class_emitted). */
-      const char *tail = raise_tail_value_c(c, repr_of(c, id).as_ty);
+      const char *tail = raise_tail_value_node(c, id);
       if (super_names_class_emitted(c, id)) {
         char own[48];
         snprintf(own, sizeof own, "((sp_Class){%d, NULL})", s->class_id);
@@ -18843,7 +18843,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
        says what it answers -- has no concrete type, and default_value's "0"
        did not fit the sp_RbVal an interpolation reads (#4034). */
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"), %s)",
-               uname, scn, raise_tail_value_c(c, repr_of(c, id).as_ty));
+               uname, scn, raise_tail_value_node(c, id));
     return;
   }
   /* a top-level def (Object's private method) is a function with no self to pass */

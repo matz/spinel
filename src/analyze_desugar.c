@@ -8639,7 +8639,7 @@ static int pre_nt_frame_reads_match(const NodeTable *nt, int id, int root) {
   }
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, id, "name");
-    const char *rn = nm && sp_streq(nm, "last_match") ? pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1) : NULL;
+    const char *rn = nm && sp_streq(nm, "last_match") ? pre_nt_const_name((NodeTable *)nt, nt_ref(nt, id, "receiver"), 1) : NULL;
     if (rn && sp_streq(rn, "Regexp")) return 1;
   }
   int ch;
@@ -8717,7 +8717,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
            sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method") ||
            sp_streq(nm, "include") || sp_streq(nm, "prepend") ||
            sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval"))) {
-        const char *rn = pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1);
+        const char *rn = pre_nt_const_name((NodeTable *)nt, nt_ref(nt, id, "receiver"), 1);
         if (rn && pre_nt_is_core_op_owner(rn)) ctx->core_ops_reopened = 1;
       }
       continue;

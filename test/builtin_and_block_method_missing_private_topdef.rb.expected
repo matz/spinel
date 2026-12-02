@@ -1,0 +1,24 @@
+[:imm, :pv, []]
+[:imm, :nope, []]
+[:imm, :pv, [2], 9]
+[:imm, :pv, []]
+:top_pub
+:top
+[:imm, :pv, []]
+private method 'pv' called for nil
+[:imm, :pv, []]
+private method 'pv' called for an instance of String
+private method 'pv' called for an instance of String
+[:tmm, :pv, []]
+[:tmm, :pv, [], 5]
+private method 'pv' called for false
+[:tmm, :pv, []]
+private method 'pv' called for false
+[:kmm, :pv, [1], 9]
+private method 'pv' called for nil
+[:kmm, :pv, [1], 9]
+[:kmm, :pv, [1], 9]
+[:imm, :pv, [1], 9]
+[:kmm, :pv, [1], 9]
+[:imm, :pv, [1], 9]
+private method 'pv' called for nil

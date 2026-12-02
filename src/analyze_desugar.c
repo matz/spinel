@@ -32233,16 +32233,18 @@ static int mm_super_renames(Compiler *c, int mi) {
 /* Does the split of call id decline it, leaving the call as written: an unbounded computed receiver, a literal
    block, a call outside a statement, a held receiver outside a scope, or a missing class with no name? */
 static int mm_split_declines(Compiler *c, int id, int r, int blk, int reread, int str_arm, int guard,
+                             int typed_builtin, int top_only_nil,
                              const int *parent, const int *miss, int nmiss) {
   const NodeTable *nt = c->nt;
   /* (an unbounded computed receiver gives no class evidence for a split,
      but an assignment left unsplit loses its value on a missing class) */
   /* (a receiver typed as one class of the program's is evidence: the
      call is planned on that class, which misses nm) */
-  if (!reread && !str_arm && !nt_int(nt, id, "attr_write", 0) && cls_fact_unbounded(c, r) &&
+  if (!reread && !str_arm && !typed_builtin && !nt_int(nt, id, "attr_write", 0) && cls_fact_unbounded(c, r) &&
       !ty_is_object(infer_type(c, r))) return 1;
-  /* (a literal block would be the two calls' one block) */
-  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) return 1;
+  /* (a literal block would be the two calls' one block; when only nil can
+     reach the else arm, the block belongs solely to the method_missing arm) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !top_only_nil) return 1;
   if (!parent || parent[id] < 0) return 1;
   if ((!reread || guard) && !comp_scope_of(c, id)) return 1;
   for (int i = 0; i < nmiss; i++) if (!c->classes[miss[i]].name) return 1;
@@ -32320,7 +32322,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (a dynamic send's arm: a name no class defines is the switch's default arm, method_missing already) */
     int dyn = nt_int(nt, id, "dyn_arm", 0);
     int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;
-    int own_vis = 0;
+    int own_vis = 0, typed_builtin = 0, non_nil_lit = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
     /* (`self.m` in a block the map runs on one class asks that class, as a bare `m` there does: its self is typed boxed) */
@@ -32370,10 +32372,38 @@ int desugar_missing_method_calls(Compiler *c) {
         }
       }
       if (object_answers && !str_arm) continue;
-      if (!ty_is_object(rt) && rt != TY_POLY && !str_arm) continue;
+      int bcores[2] = { -1, -1 };
+      if (!ty_is_object(rt) && rt != TY_POLY) {
+        if (rk == NK_TrueNode) bcores[0] = CORE_TRUECLASS;
+        else if (rk == NK_FalseNode) bcores[0] = CORE_FALSECLASS;
+        else if (rt == TY_BOOL) { bcores[0] = CORE_TRUECLASS; bcores[1] = CORE_FALSECLASS; }
+        else if (builtin_class_of_type(rt)) bcores[0] = core_of_type(rt);
+        typed_builtin = bcores[0] >= 0;
+        non_nil_lit = rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_StringNode ||
+                      rk == NK_SymbolNode || rk == NK_ArrayNode || rk == NK_HashNode ||
+                      rk == NK_RangeNode || rk == NK_TrueNode || rk == NK_FalseNode || rk == NK_NilNode;
+      }
+      if (!ty_is_object(rt) && rt != TY_POLY && !str_arm && !typed_builtin) continue;
       int fr = nt_int(nt, r, "fact_like", 0) ? (int)nt_int(nt, r, "fact_like", 0) - 1 : r;
       const ClsSet *set = cls_fact_node(c, fr);
-      if (!object_answers && set && !set->all) {
+      if (typed_builtin && !object_answers) {
+        for (int bi = 0; bi < 2 && bcores[bi] >= 0; bi++) {
+          int bk = comp_core_class(c, bcores[bi]);
+          if (bk < 0) { others = 1; continue; }
+          if (str_arm && bk == str_class) continue;
+          if (mm_answers(c, id, bk, nm)) { others = 1; continue; }
+          if (top_closed && cplan_class_name_entry(c, id, bk, nm) != -1) {
+            if (cplan_class_name_entry(c, id, bk, nm) == SP_VIS_PUBLIC) { others = 1; continue; }
+            own_vis = 1;
+          }
+          if (mm_user(c, id, bk) < 0 || (top_closed && (cplan_mm_is_default(c, mm_user(c, id, bk)) || mm_super_renames(c, mm_user(c, id, bk))))) { others = 1; continue; }
+          if (dyn && !mm_defines(c, id, bk, nm)) { others = 1; continue; }
+          if (nmiss >= 16) { nmiss = -1; break; }
+          miss[nmiss++] = bk;
+        }
+        if (bcores[0] != CORE_NILCLASS && !non_nil_lit) others = 1;
+      }
+      else if (!object_answers && set && !set->all) {
         for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
           if (str_arm && k == str_class) continue;
           if (k >= c->nclasses) { others = 1; continue; }
@@ -32388,7 +32418,37 @@ int desugar_missing_method_calls(Compiler *c) {
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
         }
-        if (set->bv) others = 1;
+        if (set->bv || (cls_bk_any(set) && mm_bk_has_hook(c, id, set, nm))) {
+          if (set->bv || cls_bk_has(set, CLS_BK_OTHER)) others = 1;
+          else {
+            for (int cs = 0; cs < CORE_N && !others; cs++) {
+              if (!cls_bk_has(set, cs)) continue;
+              int bk = comp_core_class(c, cs);
+              if (bk < 0 || bk >= c->nclasses ||
+                  mm_answers(c, id, bk, nm) ||
+                  (top_closed && cplan_class_name_entry(c, id, bk, nm) == SP_VIS_PUBLIC) ||
+                  mm_user(c, id, bk) < 0 ||
+                  (top_closed && (cplan_mm_is_default(c, mm_user(c, id, bk)) || mm_super_renames(c, mm_user(c, id, bk)))) ||
+                  (dyn && !mm_defines(c, id, bk, nm)))
+                others = 1;
+            }
+          }
+          for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
+            int cs = c->classes[k].core_slot;
+            if (cs < 0 || cs == CORE_OBJECT || cs == CORE_BASIC_OBJECT) continue;
+            if ((str_arm && k == str_class) || cls_set_has(set, k)) continue;
+            if (!cls_fact_may_hold_builtin(c, fr, cs)) continue;
+            if (mm_answers(c, id, k, nm)) continue;
+            if (top_closed && cplan_class_name_entry(c, id, k, nm) != -1) {
+              if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) continue;
+              own_vis = 1;
+            }
+            if (mm_user(c, id, k) < 0 || (top_closed && (cplan_mm_is_default(c, mm_user(c, id, k)) || mm_super_renames(c, mm_user(c, id, k))))) continue;
+            if (dyn && !mm_defines(c, id, k, nm)) continue;
+            if (nmiss >= 16) { nmiss = -1; break; }
+            miss[nmiss++] = k;
+          }
+        }
         else if (!others && cls_bk_any(set) && !mm_bk_has_hook(c, id, set, nm)) others = bk_only = 1;   /* (a literal's seed: String in bk, bv 0) */
       } else if (!str_arm) continue;
       if (str_arm && nmiss >= 0 && nmiss < 16) {
@@ -32400,8 +32460,9 @@ int desugar_missing_method_calls(Compiler *c) {
     }
     if (nmiss <= 0) continue;
     /* (a builtin part in bk alone, on a call the split declines: rewritten whole, as a set of the program's classes is) */
-    if (bk_only && mm_split_declines(c, id, r, blk, reread, 0, 0, parent, miss, nmiss)) others = bk_only = 0;
+    if (bk_only && mm_split_declines(c, id, r, blk, reread, 0, 0, typed_builtin, 0, parent, miss, nmiss)) others = bk_only = 0;
     if (own_vis) top_closed = 0;   /* (as the visibility rules split it) */
+    int top_only_nil = 0;
     if (top_closed) {
       /* (a singleton's, an extended instance's or an anonymous class's own method_missing: its instances are
          told by no class test, `instance_of?` names the class they masquerade as, so the call is rewritten
@@ -32412,9 +32473,16 @@ int desugar_missing_method_calls(Compiler *c) {
         if (!bk_only) continue;
         others = 0;
       }
-      if (!hidden) {
-        if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) continue;
-        others = 1;
+      if (!hidden && !non_nil_lit) {
+        if (!others && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+            mm_user(c, id, comp_core_class(c, CORE_NILCLASS)) < 0 &&
+            mm_user(c, id, comp_core_class(c, CORE_OBJECT)) < 0 &&
+            call_target(c, id, -1, "method_missing", CT_TOP, NULL) < 0) {
+          top_only_nil = 1;
+          others = 1;
+        }
+        else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) continue;
+        else others = 1;
       }
     }
     /* an assignment (`s.port = v`, `s[:a] = v`) answers the value it assigns, not what method_missing
@@ -32494,7 +32562,7 @@ int desugar_missing_method_calls(Compiler *c) {
     }
     if (!parent) parent = an_parent_map(nt);
     int guard = str_arm && (str_guard >= 0 || hook_guard >= 0);
-    if (mm_split_declines(c, id, r, blk, reread, str_arm, guard, parent, miss, nmiss)) continue;
+    if (mm_split_declines(c, id, r, blk, reread, str_arm, guard, typed_builtin, top_only_nil, parent, miss, nmiss)) continue;
     int p = parent[id];
     Scope *sc = !reread || guard ? comp_scope_of(c, id) : NULL;
     /* (no check below declines a writer: sd_hold_call_operands fails only for `...`) */
@@ -32554,7 +32622,12 @@ int desugar_missing_method_calls(Compiler *c) {
       int mr = hold >= 0 ? local_read_like(nt, id, held)
              : r >= 0 ? nt_clone_subtree(nt, r) : fwd_new_node_like(nt, id, "SelfNode");
       if (r >= 0) clones[ncl++] = mr;
-      int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1, why);
+      int mm_blk = top_only_nil ? blk : (blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+      int mm = mm_call(c, nt, id, mr, nm, a >= 0 ? nt_clone_subtree(nt, a) : -1, mm_blk, why);
+      if (top_only_nil && blk >= 0) {
+        nt_node_set_ref(nt, id, "block", -1);
+        if (blk < n0) parent[blk] = mm;
+      }
       replacement = mm_if_call(nt, id, pred, mm, replacement, &es);
       if (top_closed) nt_node_set_int(nt, replacement, "mm_if", 1);   /* (typed boxed where its arms only raise: infer_if_unless) */
     }

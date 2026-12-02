@@ -6126,18 +6126,20 @@ static const struct VerActiveCls *ver_reader_active(Compiler *c, const char *nm,
 static struct VerActive *ver_reader_active_all(Compiler *c) {
   struct VerActive *m = ver_active_sync(c);
   if (m->act_built) return m;
-  int cap = 0;
   for (int i = 0; elab_version_name(c, i); i++) {
     const char *nm = elab_version_name(c, i);
     if (!ct_version_named(c, nm)) continue;
     int na = 0;
     (void)ver_reader_active(c, nm, &na);
-    m = c->ver_active;
-    if (na <= 0) continue;
-    int ix = anh_find(&m->names, nm);
-    if (ix < 0) continue;
+    if (c->ver_active != m) { m = c->ver_active; i = -1; }
+  }
+  m = c->ver_active;
+  int cap = 0;
+  free(m->act_ix); m->act_ix = NULL; m->nact_ix = 0;
+  for (int i = 0; i < m->names.n; i++) {
+    if (m->n[i] <= 0) continue;
     SP_VEC_ENSURE(m->act_ix, cap, m->nact_ix + 1, 32);
-    m->act_ix[m->nact_ix++] = ix;
+    m->act_ix[m->nact_ix++] = i;
   }
   m->act_built = 1;
   return m;

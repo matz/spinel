@@ -3350,6 +3350,10 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   if (sp_streq(nm, "with"))
     for (int k = 0; k < c->nclasses; k++)
       if (c->classes[k].is_data && comp_method_in_chain(c, k, "with", NULL) < 0) cf_data_with(f, -1, k, argv, argc);
+  /* Struct#[]=: into each Struct's members that takes it */
+  if (is_index_assign(nm) && argc == 2)
+    for (int k = 0; k < c->nclasses; k++)
+      if (c->classes[k].is_struct && comp_method_in_chain(c, k, "[]=", NULL) < 0) cf_struct_aset(f, k, argv);
   /* the block's parameters and the arguments may go anywhere */
   if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockNode) {
     cf_all_block_params(f, blk);

@@ -1,0 +1,7 @@
+[:items_int, 5]
+[:meta_sym, :replaced]
+[:count_tag, Tag, "ok"]
+[:offset_stores, "plain_str", [1, 2]]
+[:other_ok, ["u", "v", "w"], {a: 1}]
+[:nil_tag, "from_nil"]
+[:nil_str, "plain"]

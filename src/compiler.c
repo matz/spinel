@@ -5238,11 +5238,9 @@ const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name
   e->cands = ncc ? sp_xmalloc(sizeof *e->cands * (size_t)ncc) : NULL;
   e->n = 0;
   int cr = comp_core_class(c, CORE_CLASS_REOPEN);
-  int cc = comp_core_class(c, CORE_CLASS);
-  int cm = comp_core_class(c, CORE_MODULE);
   for (int i = 0; i < ncc; i++) {
     int k = p[i].cls;
-    if (k == cr || k == cc || k == cm || !cls_fact_excludes_class_value(c, recv, k))
+    if (k == cr || !cls_fact_excludes_class_value(c, recv, k))
       e->cands[e->n++] = p[i];
   }
   *n = e->n; return e->cands;

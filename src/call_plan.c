@@ -8620,9 +8620,9 @@ static int ct_class_value_lands(Compiler *c, int id, CtLanding at, TyKind rt, in
    mode: 0 = instance receiver, 1 = class-value receiver, 2 = either (for
    reflection/capture calls like instance_method or respond_to?). */
 static int ct_cls_fact_excludes_one(Compiler *c, int r, int k, int mode) {
-  int meta = k == comp_core_class(c, CORE_CLASS_REOPEN) || k == comp_core_class(c, CORE_CLASS) ||
-             k == comp_core_class(c, CORE_MODULE);
-  if (mode == 1) return !meta && cls_fact_excludes_class_value(c, r, k);
+  int cr = k == comp_core_class(c, CORE_CLASS_REOPEN);
+  int meta = cr || k == comp_core_class(c, CORE_CLASS) || k == comp_core_class(c, CORE_MODULE);
+  if (mode == 1) return !cr && cls_fact_excludes_class_value(c, r, k);
   if (mode == 2) return cls_fact_excludes(c, r, k) && !meta && cls_fact_excludes_class_value(c, r, k);
   return cls_fact_excludes(c, r, k);
 }

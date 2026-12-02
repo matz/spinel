@@ -2064,7 +2064,26 @@ static const BuiltinOp bop_rows[] = {
     " sp_str_cmp_bytes(sp_sym_to_s(_t$t), sp_sym_to_s(_t$u)) < 0 ? _t$u :"
     " (sp_str_cmp_bytes(sp_sym_to_s(_t$t), sp_sym_to_s(_t$v)) > 0 ? _t$v : _t$t); })",
     BOP_K(TY_SYMBOL), BOP_K(TY_SYMBOL) },
-  { TY_SYMBOL, "casecmp",         1,   1, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_casecmp(sp_sym_to_s($r), sp_sym_to_s($e0))", BOP_K(TY_SYMBOL) },
+  /* Comparable against an operand that is not a Symbol (a String, a number,
+     nil, or one known only at run time): the boxed compare, which orders
+     Symbols by name and raises "comparison of Symbol with ... failed" for
+     anything else. Symbol operands never reach these: the rewrite reads both
+     sides as names first (desugar_symbol_string_methods). The answer of
+     clamp is the receiver or a bound, a Symbol either way. */
+  { TY_SYMBOL, "clamp",           2,   2, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_RbVal _t$v = $b1;"
+    " SP_GC_ROOT_RBVAL(_t$v); (sp_sym)sp_obj_clamp(_t$t, _t$u, _t$v).v.i; })", 0 },
+  { TY_SYMBOL, "clamp",           1,   1, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); (sp_sym)sp_poly_clamp_range_box(_t$t, $b0).v.i; })", 0 },
+  { TY_SYMBOL, "<",               1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_lt(_t$t, $b0); })", 0 },
+  { TY_SYMBOL, "<=",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_le(_t$t, $b0); })", 0 },
+  { TY_SYMBOL, ">",               1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_gt(_t$t, $b0); })", 0 },
+  { TY_SYMBOL, ">=",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_ge(_t$t, $b0); })", 0 },
+  { TY_SYMBOL, "casecmp",       1,   1, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_casecmp(sp_sym_to_s($r), sp_sym_to_s($e0))", BOP_K(TY_SYMBOL) },
   { TY_SYMBOL, "casecmp",         1,   1, BF_ANY,      TY_NIL,        BOPE_TEMPLATE, "((void)($r), (void)($e0), 0)", 0 },
   { TY_SYMBOL, "casecmp?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_str_casecmp_p(sp_sym_to_s($r), sp_sym_to_s($e0))", BOP_K(TY_SYMBOL) },
   { TY_SYMBOL, "casecmp?",        1,   1, BF_ANY,      TY_NIL,        BOPE_TEMPLATE, "((void)($r), (void)($e0), 0)", 0 },

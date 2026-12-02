@@ -11987,7 +11987,9 @@ static int desugar_symbol_string_methods(Compiler *c) {
        operand (a Symbol read out of a mixed Array) is a Symbol only at run
        time, and the rewrite would compare the receiver's text against the
        box itself: such a comparison stays on the Symbol, which the boxed
-       compare answers by name and refuses for a non-Symbol. */
+       compare answers by name and refuses for a non-Symbol. So does an
+       ordering against a String, a number or nil, which CRuby refuses
+       ("comparison of Symbol with String failed") where the texts compared. */
     if (sp_streq(nm, "<=>") || sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") ||
         sp_streq(nm, ">=") || sp_streq(nm, "between?")) {
       int cn; const int *cv = nt_call_args(nt, id, &cn);
@@ -11995,8 +11997,7 @@ static int desugar_symbol_string_methods(Compiler *c) {
       for (int j = 0; cv && j < cn; j++) {
         if (cv[j] < 0) continue;
         TyKind cat = infer_type(c, cv[j]);
-        if (cat == TY_POLY ||
-            (sp_streq(nm, "<=>") && cat != TY_SYMBOL && cat != TY_UNKNOWN)) keep = 1;
+        if (cat != TY_SYMBOL && cat != TY_UNKNOWN) keep = 1;
       }
       if (keep) continue;
     }

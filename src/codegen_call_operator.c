@@ -1333,6 +1333,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
     }
     if (rt == TY_UNKNOWN) return emit_untyped_recv_cmp(c, name, recv, argv[0], b);
+    /* a Symbol against an operand that is no Symbol: its builtin-op row
+       (the boxed compare, which raises CRuby's comparison error) */
+    if (rt == TY_SYMBOL && emit_builtin_op(c, id, recv, TY_SYMBOL, name, b)) return 1;
     /* a nil receiver whose call the plan proves raises (nil has no `<`):
        the general call's missing-method gate, as for arithmetic
        (emit_array_arith_call) */

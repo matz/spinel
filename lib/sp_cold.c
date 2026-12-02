@@ -1059,22 +1059,28 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
     sp_glob_mask left = set;
     for (int i = 0; i < g->ncomp && !sp_glob_bad; i++) {
       if (!(left & (1ULL << i))) continue;
-      char comp[NAME_MAX + 1];
+      /* the name, its escapes removed; an escaped separator leaves one in
+         it ("a\\/x" names "a/x"), so it can be more than one level */
+      char comp[2048];
       sp_glob_unescape(g->comps[i], comp, sizeof comp);
       sp_glob_mask next = 1ULL << (i + 1);
       for (int j = i + 1; j < g->ncomp; j++)
         if ((left & (1ULL << j)) && strcmp(g->comps[j], g->comps[i]) == 0) { next |= 1ULL << (j + 1); left &= ~(1ULL << j); }
-      /* a literal name needs no readdir: join it, spelled as the disk
-         does (a folding volume finds the name in another case) */
-      snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), comp);
-      char disk[NAME_MAX + 1];
-      const char *name = comp;
+      /* a literal name needs no readdir: join it, its last level spelled as
+         the disk does (a folding volume finds the name in another case), as
+         CRuby's replace_real_basename spells only the basename */
+      if ((size_t)snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), comp) >= sizeof fspath) continue;
+      char name[2048], disk[NAME_MAX + 1];
+      const char *slash = strrchr(comp, '/');
+      const char *last = slash ? slash + 1 : comp;
+      size_t dirlen = (size_t)(last - comp);
+      snprintf(name, sizeof name, "%s", comp);
       /* ("." and ".." name a directory by another path: the disk's name for
          them is that directory's own, which is no name under this one) */
-      int dots = comp[0] == '.' && (comp[1] == 0 || (comp[1] == '.' && comp[2] == 0));
-      if (!dots && sp_glob_exists(fspath) && sp_glob_disk_name(fspath, disk, sizeof disk) && strcmp(disk, comp)) {
-        name = disk;
-        snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
+      int dots = last[0] == '.' && (last[1] == 0 || (last[1] == '.' && last[2] == 0));
+      if (!dots && last[0] && sp_glob_exists(fspath) && sp_glob_disk_name(fspath, disk, sizeof disk) && strcmp(disk, last)) {
+        snprintf(name + dirlen, sizeof name - dirlen, "%s", disk);
+        if ((size_t)snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name) >= sizeof fspath) continue;
       }
       if ((size_t)snprintf(outp, sizeof outp, "%s%s", prefix, name) >= sizeof outp) continue;
       sp_glob_helper(g, fspath, outp, next, skipdot, 0);

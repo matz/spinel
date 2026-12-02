@@ -8946,6 +8946,17 @@ static int bind_dynamic_new_initializers(Compiler *c, int call_id) {
     if (!dynamic_new_fits_initialize(c, imi, npos, kwh)) continue;
     changed |= bind_call_params(c, call_id, imi);
   }
+  /* A builtin exception class the value holds is built through the
+     initialize of the nearest reopening up its ancestry that defines one
+     (sp_user_exc_new), which no class of the loop above is: each of those
+     takes the arguments, as a static `KeyError.new(v)` gives them */
+  int xr[64], xn = exc_reopen_definers(c, "initialize", xr, 64);
+  for (int q = 0; q < xn; q++) {
+    int imi = call_target(c, -1, xr[q], "initialize", CT_METHODS, NULL);
+    if (imi < 0 || imi >= c->nscopes || seen[imi]) continue;
+    seen[imi] = 1;
+    if (dynamic_new_fits_initialize(c, imi, npos, kwh)) changed |= bind_call_params(c, call_id, imi);
+  }
   free(seen);
   return changed;
 }
@@ -16712,6 +16723,16 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
             changed |= bind_call_params(c, id, cmi);
           }
           continue;
+        }
+        /* `StopIteration.new(v)` under a reopened StandardError#initialize:
+           the reopening's initialize runs on the builtin's exception
+           (emit_builtin_exc_new_reopened), so it takes v as a call of its own
+           class does */
+        int xr1[1];
+        if (sp_streq(name, "new") && rty_k == NK_ConstantReadNode && exc_reopen_definers(c, "initialize", xr1, 1) > 0) {
+          int xac; const int *xav = nt_call_args(nt, id, &xac);
+          int rim = exc_builtin_reopen_initialize(c, id, nt_str(nt, recv, "name"), xac, xav);
+          if (rim >= 0) changed |= bind_call_params(c, id, rim);
         }
       }
       /* `self.new(...)` in a struct's own class method constructs it too */

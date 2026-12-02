@@ -5753,12 +5753,14 @@ void emit_exc_args_super(Compiler *c, int id, const char *self_text, int attrs, 
 }
 /* Is `name` a builtin exception whose initialize takes arguments of its own
    (SystemExit's status, SignalException's signal, ...), not a message alone? */
+static const char *const exc_own_args_names[] = { "SystemExit", "UncaughtThrowError", "SignalException",
+                                                   "Interrupt", "NoMatchingPatternKeyError", NULL };
 int exc_init_takes_own_args(const char *name) {
-  static const char *const other[] = { "SystemExit", "UncaughtThrowError", "SignalException",
-                                       "Interrupt", "NoMatchingPatternKeyError", NULL };
-  for (int i = 0; name && other[i]; i++) if (sp_streq(name, other[i])) return 1;
+  for (int i = 0; name && exc_own_args_names[i]; i++) if (sp_streq(name, exc_own_args_names[i])) return 1;
   return 0;
 }
+/* The i-th of those classes, NULL past the last */
+const char *exc_init_own_args_name(int i) { return exc_own_args_names[i]; }
 /* Does a `super` from the reopening of the builtin exception `name` reach
    an initialize that takes keywords (receiver:)? NoMethodError's does: its
    superclass is NameError. Those of KeyError, NameError and FrozenError
@@ -12186,6 +12188,20 @@ static int class_new_pos_arity(Compiler *c, int initm, int *pmin, int *pmax) {
   *pmin = rn + postn;
   *pmax = rn + postn + on;
   return 1;
+}
+/* (codegen_internal.h) */
+int class_new_arity_window(Compiler *c, int initm, int *pmin, int *pmax) {
+  if (class_new_pos_arity(c, initm, pmin, pmax)) return 1;
+  int def = c->scopes[initm].def_node;
+  int pn = def >= 0 ? nt_ref(c->nt, def, "parameters") : -1;
+  int rn = 0, on = 0, postn = 0;
+  if (pn < 0) { *pmin = *pmax = 0; return 0; }
+  nt_arr(c->nt, pn, "requireds", &rn);
+  nt_arr(c->nt, pn, "optionals", &on);
+  nt_arr(c->nt, pn, "posts", &postn);
+  *pmin = rn + postn;
+  *pmax = rn + postn + on;
+  return 0;
 }
 
 /* Whether a seconds field may carry a fraction: a Float, a Rational, or a

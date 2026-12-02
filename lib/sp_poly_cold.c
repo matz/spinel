@@ -8208,6 +8208,11 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
     return sp_box_obj(e, SP_BUILTIN_EXCEPTION);
   }
   if (cn && (!strcmp(cn, "Exception") || sp_exc_parent_of_name(cn))) {
+    /* a program's reopening that defines initialize builds it, as K.new does */
+    if (sp_user_exc_new_fn) {
+      void *made = sp_user_exc_new_fn(cn, argc, av);
+      if (made) return sp_box_obj(made, SP_BUILTIN_EXCEPTION);
+    }
     sp_dyn_new_arity(argc, 1);
     const char *msg = sp_str_empty;
     if (argc == 1 && av[0].tag != SP_TAG_NIL)

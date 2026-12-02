@@ -20300,7 +20300,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (exc_has_user_msg_override(c))
     buf_puts(b, "  sp_user_exc_to_s_fn = sp_user_exc_to_s;\n  sp_user_exc_message_fn = sp_user_exc_message;\n");
   if (exc_has_reopen_initialize(c))
-    buf_puts(b, "  sp_user_exc_reinit_fn = sp_user_exc_reinit;\n");
+    buf_puts(b, "  sp_user_exc_reinit_fn = sp_user_exc_reinit;\n  sp_user_exc_new_fn = sp_user_exc_new;\n");
   if (prog_super_names_class(c)) buf_puts(b, "  sp_exc_super_text_fn = sp_super_nomethod_text;\n");
   if (c->bivar_table)
     buf_puts(b, "  sp_exc_bivar_copy_fn = sp_exc_bivar_copy;\n");
@@ -25781,6 +25781,96 @@ static void emit_exc_reinit_dispatch(Compiler *c, Buf *b) {
   free(xr);
 }
 
+/* One arm of sp_user_exc_new: initialize im of the reopening xci run on the
+   exception `e` with the n boxed arguments av[0..n), each taken as its
+   parameter's type, or the ArgumentError the call raises for n. */
+static void emit_exc_new_argc_arm(Compiler *c, int xci, int im, int n, Buf *b) {
+  char am[256];
+  buf_printf(b, "case %d: ", n);
+  if (ctor_arity_error(c, xci, im, n, am, sizeof am)) {
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); return NULL;\n", am);
+    return;
+  }
+  Scope *is = &c->scopes[im];
+  int *atmp = sp_xcalloc((size_t)n + 1, sizeof *atmp);
+  Buf pre = {0}, ab = {0};
+  for (int a = 0; a < n; a++) {
+    atmp[a] = ++g_tmp;
+    buf_printf(&pre, "sp_RbVal _t%d = av[%d]; SP_GC_ROOT_RBVAL(_t%d); ", atmp[a], a, atmp[a]);
+  }
+  /* a default reads self as the exception being built (emit_exc_reopen_construct_as) */
+  const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
+  g_ctor_self = "e"; g_ctor_self_deref = "->";
+  CgPre sv_pre = cg_pre_enter(&pre, 0);
+  int pd_uid = default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
+  ArgLayout L;
+  arg_layout(c, is, NULL, n, -1, 0, &L);
+  for (int j = 0; j < is->nparams; j++) {
+    Buf ub = {0};
+    buf_puts(&ab, ", ");
+    emit_ctor_arm_param(c, is, j, &L, atmp, &pre, &ub);
+    ctor_arm_arg(c, is, j, ub.p ? ub.p : "", pd_uid, &pre, &ab);
+    free(ub.p);
+  }
+  arg_layout_free(&L);
+  g_nren = pd_base;
+  cg_pre_leave(sv_pre);
+  g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+  if (ctor_init_takes_block(c, im)) buf_puts(&ab, ", NULL");
+  buf_printf(b, "{ %s%s(e%s); return e; }\n", pre.p ? pre.p : "", mc_method(c, is), ab.p ? ab.p : "");
+  free(pre.p); free(ab.p); free(atmp);
+}
+
+/* sp_user_exc_new, the hook sp_class_value_new_fallback asks for `k.new(...)`
+   on a Class value holding a builtin exception class: the nearest reopening up
+   the class's ancestry that defines initialize builds it from the call's
+   arguments, as a static `Cls.new(...)` does (emit_builtin_exc_new_reopened).
+   A reopening above a class whose own initialize reads more than the message
+   (SystemExit's status, ...), or one given more than the message, leaves the
+   runtime's construction, as the static call keeps its native arms
+   (exc_builtin_reopen_initialize). Answers the exception, or NULL. */
+static void emit_exc_new_dispatch(Compiler *c, Buf *b) {
+  if (!exc_has_reopen_initialize(c)) return;
+  int *xr = sp_xcalloc((size_t)c->nclasses + 1, sizeof *xr);
+  int xn = exc_reopen_definers(c, "initialize", xr, c->nclasses);
+  buf_puts(b, "static void *sp_user_exc_new(const char *cls, sp_int argc, const sp_RbVal *av){\n  ");
+  int pk = emit_exc_reopen_pick_head(c, xr, xn, "cls", b);
+  static const char *const rkw[] = { "FrozenError", "KeyError", "NameError", "NoMethodError" };
+  buf_printf(b, "\n  if (_xi%d < 0) return NULL;\n  int rkw = 0", pk);
+  for (size_t i = 0; i < sizeof rkw / sizeof rkw[0]; i++)
+    if (is_exc_receiver_kw_class(rkw[i])) buf_printf(b, " || !strcmp(cls, \"%s\")", rkw[i]);
+  /* a reopening above a class whose own initialize reads its arguments: that
+     one hands its super the message alone, which the reopenings of StandardError
+     and Exception take as the static call gives it (one at most) */
+  buf_printf(b, ";\n  const char *xd = _xn%d[_xi%d];\n"
+                "  if (strcmp(cls, xd) != 0 && (rkw && (argc > 1 || (strcmp(xd, \"StandardError\") && strcmp(xd, \"Exception\")))", pk, pk);
+  for (int i = 0; exc_init_own_args_name(i); i++) buf_printf(b, " || !strcmp(cls, \"%s\")", exc_init_own_args_name(i));
+  buf_puts(b, ")) return NULL;\n"
+              "  sp_Exception *e = sp_exc_new(cls, (&(\"\\xff\")[1]));\n"
+              "  SP_GC_ROOT(e);\n"
+              /* sp_exc_new marks a receiver and a key as recorded: as in the static
+                 construction, an initialize records them */
+              "  if (rkw) e->has_recv = 0;\n  if (!strcmp(cls, \"KeyError\")) e->has_key = 0;\n");
+  for (int q = 0; q < xn; q++) {
+    int im = call_target(c, -1, xr[q], "initialize", CT_METHODS, NULL);
+    if (im < 0) continue;
+    /* a yielding initialize has no function of its own: its proc-form clone runs it, without a block */
+    int pf = c->scopes[im].yields ? scope_proc_form_of(c, im) : -1;
+    if (pf >= 0) im = pf;
+    else if (c->scopes[im].yields) continue;
+    int lo = 0, hi = 0, fixed = class_new_arity_window(c, im, &lo, &hi);
+    /* the counts the arms spell: every one a fixed window takes, and past a rest a few more */
+    int top = fixed ? hi : (hi > 1 ? hi : 1) + 4;
+    buf_printf(b, "  if (_xi%d == %d) switch (argc) {\n", pk, q);
+    for (int n = 0; n <= top; n++) emit_exc_new_argc_arm(c, xr[q], im, n, b);
+    if (fixed) buf_printf(b, "default: sp_raise_arity(argc, %d, %d, NULL); return NULL;\n", lo, hi);
+    else buf_puts(b, "default: return NULL;\n");
+    buf_puts(b, "}\n");
+  }
+  buf_puts(b, "  return NULL;\n}\n");
+  free(xr);
+}
+
 static void emit_exc_text_call(Compiler *c, int mi, const char *self, Buf *b) {
   int fn = scope_unspliced_fn(c, mi);
   if (fn < 0) unsupported(c, c->scopes[mi].def_node, "exception text hook needs a callable proc form");
@@ -25925,7 +26015,8 @@ static void emit_user_exc_dispatch(Compiler *c, Buf *b) {
                 "static const char *sp_user_exc_to_s(sp_Exception *);\n");
   }
   if (exc_has_reopen_initialize(c))
-    buf_puts(b, "static void *sp_user_exc_reinit(const char *, const char *, void *);\n");
+    buf_puts(b, "static void *sp_user_exc_reinit(const char *, const char *, void *);\n"
+                "static void *sp_user_exc_new(const char *, sp_int, const sp_RbVal *);\n");
 }
 
 static void emit_runtime_include(Compiler *c, Buf *b, int blank) {
@@ -27229,6 +27320,7 @@ char *codegen_program(const NodeTable *nt) {
   emit_super_nomethod_text(c, &hooks);
   emit_exc_text_tail(c, &hooks);
   emit_exc_reinit_dispatch(c, &hooks);
+  emit_exc_new_dispatch(c, &hooks);
   { const char *pdt[] = { g_procs.p, body->p, b.p, hooks.p };
     pd_emit_used(pdt, 4, &g_pd_protos, &g_pd_defs);
     /* and the dispatch bodies pd_emit_used just wrote, which can hold a

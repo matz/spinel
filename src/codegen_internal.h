@@ -2268,6 +2268,11 @@ int class_is_sysexit(Compiler *c, int ci);         /* codegen_call.c */
 int class_takes_exc_attrs(Compiler *c, int ci);    /* codegen_call.c */
 void emit_exc_args_super(Compiler *c, int id, const char *self_text, int attrs, int argc, const int *argv, Buf *b);
 int exc_init_takes_own_args(const char *name);
+const char *exc_init_own_args_name(int i);   /* those classes by index, NULL past the last */
+/* The positional counts initialize initm takes, required [*pmin] to all
+   [*pmax]; 1 when that window is the whole of what it takes (no rest, no
+   keywords), as the `.new` arity check enforces it */
+int class_new_arity_window(Compiler *c, int initm, int *pmin, int *pmax);
 int exc_reopen_super_takes_attrs(const char *name);
 void emit_exc_attrs_new(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
 int emit_exc_extra_args(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);

@@ -7738,6 +7738,21 @@ static int iter_boxed_str_block_arm(Compiler *c, int id, Buf *b, int indent, con
   free(rb.p); free(ab.p);
   return 1;
 }
+/* True when `id` is an Enumerator `each` / `each_with_index` block walk routed
+   through `enum_each_wrap` that emits an inline setjmp ensure region to close
+   suspended generator fibers on early exit. */
+int is_enum_stream_walk(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), block = nt_ref(nt, id, "block");
+  if (!name || !is_each_or_index(name) || recv < 0 || block < 0 ||
+      nt_kind(nt, block) != NK_BlockNode) return 0;
+  if (nt_kind(nt, recv) != NK_CallNode || !nt_str(nt, recv, "enum_each_wrap")) return 0;
+  int er = nt_ref(nt, recv, "receiver");
+  return er >= 0 && comp_ntype(c, er) == TY_ENUMERATOR;
+}
+
 static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
@@ -7777,11 +7792,9 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
      one at a time instead, from a walk of its own (the Enumerator's #next
      cursor is not touched), so a `break` in the block ends it. */
   int ewi_walk = sp_streq(name, "each_with_index");
-  if ((sp_streq(name, "each") || ewi_walk) && recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
-      nt_str(nt, recv, "enum_each_wrap") &&
-      nt_kind(nt, block) == NK_BlockNode) {
+  if (is_enum_stream_walk(c, id)) {
     int er = nt_ref(nt, recv, "receiver");
-    if (er >= 0 && comp_ntype(c, er) == TY_ENUMERATOR) {
+    {
       int tres = g_enum_walk_res; g_enum_walk_res = 0;
       const char *q0 = block_param_name(c, block, 0), *q1 = block_param_name(c, block, 1);
       Scope *bsc = comp_scope_of(c, block);

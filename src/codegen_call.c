@@ -20232,6 +20232,7 @@ int brk_wrapper_light(Compiler *c, int id) {
     return m->body >= 0 && brk_block_direct_only(c, nt, m->body, 0);
   }
   if (recv < 0) return 0;
+  if (is_enum_stream_walk(c, id)) return 0;
   TyKind rt = comp_ntype(c, recv);
   return ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||
          rt == TY_RANGE || rt == TY_INT || rt == TY_STRING;

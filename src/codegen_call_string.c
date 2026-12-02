@@ -845,11 +845,11 @@ no_gsub_enum:
       const char *fend = (operand_may_allocate(c, argv[0]) && !subtree_is_pure_read(c, argv[0])) ? emit_str_format_held(c, recv, argv[0], fck, b) : NULL;
       if (fend) buf_puts(b, ", ");
       else if (fck >= 0) {
-        buf_printf(b, "sp_str_format_polyarr(({ const char *_t%d = ", fck);
+        buf_printf(b, "%s(({ const char *_t%d = ", str_format_fn(c, recv), fck);
         emit_expr(c, recv, b);
         buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\"); _t%d; }), ", fck, fck);
       }
-      else { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); buf_puts(b, ", "); }
+      else { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); buf_puts(b, ", "); }
       emit_expr(c, argv[0], b); buf_puts(b, fend ? fend : ")");
       return 1;
     }
@@ -860,11 +860,11 @@ no_gsub_enum:
       const char *fend = emit_str_format_held(c, recv, argv[0], fck, b);
       if (fend) {}
       else if (fck >= 0) {
-        buf_printf(b, "sp_str_format_polyarr(({ const char *_t%d = ", fck);
+        buf_printf(b, "%s(({ const char *_t%d = ", str_format_fn(c, recv), fck);
         emit_expr(c, recv, b);
         buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\"); _t%d; })", fck, fck);
       }
-      else { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); }
+      else { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       buf_puts(b, typed_array_src_held(c, argv[0]) ? ", sp_typed_to_poly((void *)(" : ", sp_typed_to_poly_unheld((void *)(");
       emit_expr(c, argv[0], b);
       buf_printf(b, "), %s)%s", kind, fend ? fend : ")");
@@ -895,7 +895,7 @@ no_gsub_enum:
           emit_str_literal(b, disp);
           buf_puts(b, ")); ");
         }
-        buf_puts(b, "sp_str_format_polyarr(");
+        buf_printf(b, "%s(", str_format_fn_lit(rew.p ? rew.p : ""));
         emit_str_literal(b, rew.p ? rew.p : "");
         buf_printf(b, ", _t%d); })", ta);
         free(rew.p);
@@ -911,7 +911,7 @@ no_gsub_enum:
                     cplan_implied_target(c, id, argv[0], ty_object_class(at), "to_ary", CIT_TABLE, NULL) < 0;
     if (at == TY_POLY || plain_obj) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
-      if (!fend) { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); }
+      if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       buf_puts(b, ", sp_format_args("); emit_boxed(c, argv[0], b); buf_printf(b, ")%s", fend ? fend : ")");
       return 1;
     }
@@ -924,7 +924,7 @@ no_gsub_enum:
         at == TY_NIL || at == TY_BOOL || at == TY_RATIONAL || at == TY_COMPLEX || at == TY_BIGINT ||
         at == TY_CLASS) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
-      if (!fend) { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); }
+      if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       /* the one-element list is held by `_fa` alone while an argument that
          allocates is built (`"%5s|" % ("q" + i.to_s)`); one that already
          ran into a temp was built before the list, which the walk of the

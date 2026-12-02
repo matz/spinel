@@ -606,7 +606,7 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
      optcarrot-layout-sensitive. Only a format whose representation may be nil
      (repr_of's may_nil) is checked. */
   if (!repr_of(c, av[0]).may_nil)
-    buf_printf(b, "sp_str_format_polyarr(SP_STR_B(_t%d), _t%d)", tf, ta);
+    buf_printf(b, "%s(SP_STR_B(_t%d), _t%d)", str_format_fn(c, av[0]), tf, ta);
   else
     buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(SP_STR_B(_t%d)), _t%d)", tf, ta);
   return 1;

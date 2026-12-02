@@ -27002,6 +27002,14 @@ char *codegen_program(const NodeTable *nt) {
     fzl_emit_defs(b.p ? b.p : "", &fz);
     if (fz.len) buf_insert_at(&b, fzl_at, fz.p);
     free(fz.p); }
+  /* String#% without its float arm (str_format_fn) only pays where every
+     format call can take it: a unit that also formats a Float would link both
+     bodies, so its float-free calls go back to the one body (the "_nf" blanked
+     in place, the name and its "(" then a few spaces apart) */
+  if (b.p && strstr(b.p, "sp_str_format_polyarr(") && strstr(b.p, "sp_str_format_polyarr_nf(")) {
+    for (char *q = b.p; (q = strstr(q, "sp_str_format_polyarr_nf(")) != NULL; q += 21)
+      memset(q + 21, ' ', 3);
+  }
   if (g_emit_sym_rt && !g_tu_poly_values)
     buf_insert_at(&b, no_poly_at, "#define SP_TU_NO_POLY_VALUES 1\n");
   if (g_debug) bt_block_table(&b);

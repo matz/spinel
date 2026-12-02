@@ -16341,7 +16341,27 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
     g_method_pr_label = self->oret_label; g_method_pr_var = self->oret_var; g_ret_type = self->oret_ty;
     g_method_pr_exc_depth = self->oret_exc; g_method_pr_ensure_depth = self->oret_ens; g_method_pr_rescue_depth = self->oret_rsc;
     buf_printf(b, "if (_retf%d == 2) { ", eid);
+    /* the frame's slot is typed for its own funnel (an inlined yielding
+       method's), the other funnel's function for its own: a Symbol slot
+       leaving a method that also returns an Integer is boxed first, under
+       the slot's own name so the exits below read it unchanged */
+    int conv = has_retval && self->oret_ty != self->retv_ty &&
+               (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY);
+    if (conv) {
+      char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);
+      emit_ctype(c, self->oret_ty, b);
+      buf_printf(b, " _rvo%d = ", eid);
+      if (self->oret_ty == TY_POLY) {
+        if (oint_kind(self->retv_ty) && self->retv_o) buf_printf(b, "%s(%s)", oint_box(self->retv_ty), rv);
+        else emit_boxed_text(c, self->retv_ty, rv, b);
+      }
+      else emit_unbox_text(c, self->oret_ty, rv, b);
+      buf_puts(b, "; { ");
+      emit_ctype(c, self->oret_ty, b);
+      buf_printf(b, " _retv%d = _rvo%d; ", eid, eid);
+    }
     emit_ensure_return_1(c, eid, has_retval, b, indent);
+    if (conv) buf_puts(b, "}");
     buf_puts(b, "}\n");
     emit_indent(b, indent);
     g_method_pr_label = sl; g_method_pr_var = sv; g_ret_type = st;

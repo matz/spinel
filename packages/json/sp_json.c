@@ -323,7 +323,11 @@ static void jb_int(jbuf *b, sp_int n) {
 /* A key that is an object may run a #to_s of the program's own, which may
    raise, throw, or return past the walk: the buffer moves to the heap first,
    as before any user code. */
+static int sp_json_key_user_b(jbuf *b, sp_RbVal k);
 static void sp_json_key_b(jbuf *b, sp_RbVal k) {
+  /* an object of the program's, or a String, Array or Hash subclass
+     instance, is its class's #to_s, as json_object_i converts it */
+  if (k.tag == SP_TAG_OBJ && k.v.p && sp_obj_to_s_fn && sp_json_key_user_b(b, k)) return;
   /* the usual keys straight into the buffer, without calling #to_s */
   if (sp_rbval_is_string(k)) { jb_rstr(b, sp_rbval_string_bytes(k)); return; }
   switch (k.tag) {
@@ -348,15 +352,67 @@ static void sp_json_key_b(jbuf *b, sp_RbVal k) {
 static int sp_json_is_strbuf(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF && v.v.p;
 }
-/* The value the user #to_json arm dispatches on: a String subclass instance
-   under its own class, read back through the generated program's hook, so
-   the subclass's #to_json is called as CRuby's json calls it. */
+/* The value the user #to_json arm dispatches on: an instance of a String,
+   Array or Hash subclass (boxed under the builtin's id) under its own class,
+   read back through the generated program's hook, so the subclass's
+   #to_json is called as CRuby's json calls it. */
 static sp_RbVal sp_json_user_view(sp_RbVal v) {
-  if (sp_json_is_strbuf(v) && sp_bsub_cls_fn) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p && sp_bsub_cls_fn) {
     int k = sp_bsub_cls_fn(v);
     if (k >= 0) v.cls_id = k;
   }
   return v;
+}
+/* An Array or Hash subclass instance's own #to_json, which CRuby's json
+   calls where it writes a plain Array or Hash itself: its text, or NULL for
+   a plain one or a subclass with none. */
+static const char *sp_json_bsub_json(jbuf *b, sp_RbVal v) {
+  if (!sp_obj_to_json_fn || !sp_bsub_cls_fn || v.cls_id >= 0 || !v.v.p) return NULL;
+  int k = sp_bsub_cls_fn(v);
+  if (k < 0) return NULL;
+  jb_to_heap(b);   /* the user's method may raise, throw, or return past us */
+  v.cls_id = k;
+  return sp_obj_to_json_fn(v);
+}
+
+/* The name of a value's class, for the TypeError below */
+static const char *sp_json_cls_name(sp_RbVal r) {
+  if (r.tag == SP_TAG_NIL) return "NilClass";
+  if (r.tag == SP_TAG_BOOL) return r.v.b ? "TrueClass" : "FalseClass";
+  if (r.tag == SP_TAG_INT || r.tag == SP_TAG_BIGINT) return "Integer";
+  if (r.tag == SP_TAG_FLT) return "Float";
+  if (r.tag == SP_TAG_SYM) return "Symbol";
+  r = sp_json_user_view(r);
+  if (r.tag == SP_TAG_OBJ && r.cls_id >= 0 && sp_obj_cls_name_fn) return sp_obj_cls_name_fn(r.cls_id);
+  int kind = r.tag == SP_TAG_OBJ && sp_json_kind_fn ? sp_json_kind_fn(r) : 0;
+  return kind == 1 ? "Array" : kind == 2 ? "Hash" : "Object";
+}
+/* A key that is an object of the program's or a builtin subclass's
+   instance: its class's #to_s, which must answer a String (CRuby's
+   rb_convert_type and convert_string_subclass raise TypeError otherwise);
+   an answer that is itself a String subclass instance is generated as a
+   value, so its own #to_json writes the key. 0 where the class has no
+   #to_s of its own to call, for the arms below. */
+static int sp_json_key_user_b(jbuf *b, sp_RbVal k) {
+  int ck = k.cls_id >= 0 ? k.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(k) : -1;
+  if (ck < 0) return 0;
+  jb_to_heap(b);   /* the class's own #to_s may raise, throw, or return past us */
+  SP_GC_ROOT_RBVAL(k);
+  int found = 0;
+  sp_RbVal r = sp_obj_to_s_fn(ck, k.v.p, &found);
+  if (!found) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  if (!sp_rbval_is_string(r)) {
+    const char *cn = sp_json_cls_name(k);
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to String (%s#to_s gives %s)", cn, cn, sp_json_cls_name(r)));
+  }
+  const char *uj = sp_json_is_strbuf(r) && sp_obj_to_json_fn && sp_bsub_cls_fn && sp_bsub_cls_fn(r) >= 0
+                   ? sp_obj_to_json_fn(sp_json_user_view(r)) : NULL;
+  if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return 1; }
+  const char *us = sp_rbval_string_bytes(r);
+  SP_GC_ROOT_STR(us);
+  jb_rstr(b, us);
+  return 1;
 }
 
 /* JSON.__user_json: what an object's or a Symbol's own #to_json answers --
@@ -367,6 +423,34 @@ sp_RbVal sp_json_user_text(sp_RbVal v) {
   if (!sp_obj_to_json_fn || !((v.tag == SP_TAG_OBJ && v.v.p) || v.tag == SP_TAG_SYM)) return sp_box_nil();
   const char *t = sp_obj_to_json_fn(sp_json_user_view(v));
   return t ? sp_box_str_new(t) : sp_box_nil();
+}
+
+/* A program #to_json whose answer may be of any class, as the generated
+   hook (sp_obj_to_json) passes it back: a String's bytes, as the generator
+   writes them; anything else CRuby's TypeError (generate_json's
+   Check_Type). */
+const char *sp_json_obj_text(sp_RbVal r) {
+  if (sp_rbval_is_string(r)) return sp_rbval_string_bytes(r);
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected String)", sp_json_cls_name(r)));
+  return NULL;
+}
+
+/* JSON.__user_to_s: the #to_s of a String, Array or Hash subclass
+   instance's class, or of a program object's, as its answer is (of any
+   class) in a one-element Array; nil where the class has none of its own,
+   for the Ruby layer's key conversion (json_object_i) */
+sp_RbVal sp_json_user_to_s(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_obj_to_s_fn) return sp_box_nil();
+  int ck = v.cls_id >= 0 ? v.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(v) : -1;
+  if (ck < 0) return sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  int found = 0;
+  sp_RbVal r = sp_obj_to_s_fn(ck, v.v.p, &found);
+  if (!found) return sp_box_nil();
+  SP_GC_ROOT_RBVAL(r);
+  sp_PolyArray *a = sp_PolyArray_new();
+  sp_PolyArray_push(a, r);
+  return sp_box_poly_array(a);
 }
 
 /* What an object with no #to_json of its own generates: a String held as
@@ -756,6 +840,10 @@ static void sp_json_leaf_b(jbuf *b, sp_RbVal v) {
 static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
   if (v.tag != SP_TAG_OBJ) { sp_json_leaf_b(b, v); return; }
   int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
+  if (kind == 1 || kind == 2) {
+    const char *uj = sp_json_bsub_json(b, v);
+    if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return; }
+  }
   if (kind == 1) {  /* array */
     if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
     sp_int n = sp_json_len_fn(v);
@@ -826,6 +914,23 @@ static void sp_json_indent(jbuf *b, int depth) {
   for (int i = 0; i < depth; i++) jb_add(b, "  ", 2);
 }
 
+static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth);
+/* the user's #to_json answers a compact document; re-read so it lays out
+   with the surrounding indentation instead of on one line */
+static void sp_json_pretty_user(jbuf *b, const char *uj, int depth) {
+  /* the re-parsed document is this walk's only reference to it */
+  sp_RbVal d = sp_json_parse(uj);
+  SP_GC_ROOT_RBVAL(d);
+  /* written as the user's text has it: neither checked as UTF-8 nor
+     escaped for ascii_only or script_safe */
+  int raw = b->raw, esc = b->esc;
+  b->raw = 1;
+  b->esc = 0;
+  sp_json_pretty_val(b, d, depth);
+  b->raw = raw;
+  b->esc = esc;
+}
+
 static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
   if (b->raw && sp_rbval_is_string(v)) {
     /* A String of a re-read document goes straight into the buffer. */
@@ -834,6 +939,10 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
   }
   if (v.tag == SP_TAG_OBJ) {
     int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
+    if (kind == 1 || kind == 2) {   /* (an Array or Hash subclass's own #to_json) */
+      const char *uj = sp_json_bsub_json(b, v);
+      if (uj) { sp_json_pretty_user(b, uj, depth); return; }
+    }
     if (kind == 1) {  /* array */
       if (depth >= sp_json_max_depth(b)) sp_json_too_deep(b);
       sp_int n = sp_json_len_fn(v);
@@ -873,25 +982,11 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
       jb_c(b, '}');
       return;
     }
-    /* the user's #to_json answers a compact document; re-read it so it lays
-       out with the surrounding indentation instead of on one line */
+    /* the user's own #to_json, laid out by sp_json_pretty_user */
     if (sp_obj_to_json_fn) {
       jb_to_heap(b);   /* the user's method may raise, throw, or return past us */
       const char *uj = sp_obj_to_json_fn(sp_json_user_view(v));
-      if (uj) {
-        /* the re-parsed document is this walk's only reference to it */
-        sp_RbVal d = sp_json_parse(uj);
-        SP_GC_ROOT_RBVAL(d);
-        /* written as the user's text has it: neither checked as UTF-8 nor
-           escaped for ascii_only or script_safe */
-        int raw = b->raw, esc = b->esc;
-        b->raw = 1;
-        b->esc = 0;
-        sp_json_pretty_val(b, d, depth);
-        b->raw = raw;
-        b->esc = esc;
-        return;
-      }
+      if (uj) { sp_json_pretty_user(b, uj, depth); return; }
     }
     /* Same fallback as the flat walk: Object#to_json is to_s.to_json, and a
        JSON string has no interior structure for the pretty printer to lay out,

@@ -14344,7 +14344,9 @@ static int obj_to_json_method(Compiler *c, int cid, int *defc) {
   if (jml.def_class >= 0) dc = jml.def_class;
   Scope *m = &c->scopes[mi];
   if (m->is_cmethod) return -1;
-  if (m->ret != TY_STRING) {
+  /* (an answer of any class -- an ivar a variable class's `new` widened, a
+     field of a Struct -- is checked when it comes back: sp_json_obj_text) */
+  if (m->ret != TY_STRING && m->ret != TY_POLY) {
     /* The no-value arm takes only a shape the dispatch below can call and
        CRuby's json would call: an `&block` parameter is one the emitted call
        does not pass, and a private or protected #to_json is one CRuby never
@@ -14426,6 +14428,9 @@ static int obj_to_json_any(Compiler *c) {
 
 static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   if (!g_gen_obj_to_json) return;
+  /* (packages/json/sp_json.c: a #to_json answer of any class, as the
+     generator takes it -- a String, or CRuby's TypeError) */
+  buf_puts(b, "const char *sp_json_obj_text(sp_RbVal r);\n");
   buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
   /* A reopened builtin's arm takes self as the reopen's method does: a
@@ -14473,6 +14478,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       int mi = obj_to_json_method(c, i, &defc);
       if (mi < 0) continue;
       int novalue = scope_ret_is_void(c, mi);
+      int anyval = !novalue && c->scopes[mi].ret == TY_POLY;
       char self[64];
       if (bi && sp_streq(bn, "Symbol")) snprintf(self, sizeof self, "(sp_sym)v.v.i");
       else if (bi && sp_streq(bn, "Time")) snprintf(self, sizeof self, "(sp_Time *)v.v.p");
@@ -14488,7 +14494,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       else if (bi) buf_printf(b, "    case %s: ", sp_streq(bn, "Time") ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");
       else buf_printf(b, "    case %d: ", i);
       if (pass == 0 && novalue) buf_puts(b, "{ ");
-      buf_printf(b, "%s%s(%s%s)", novalue ? "" : "return sp_strbuf_read(",
+      buf_printf(b, "%s%s(%s%s)", novalue ? "" : anyval ? "return sp_json_obj_text(" : "return sp_strbuf_read(",
                  mc_method(c, &c->scopes[mi]), self,
                  c->scopes[mi].nparams == 1 ? obj_to_json_arg(c, mi) : "");
       buf_puts(b, novalue ? (pass == 0 ? "; return NULL; }\n" : "; return NULL;\n") : ");\n");

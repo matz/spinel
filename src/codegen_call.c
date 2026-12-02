@@ -1695,6 +1695,14 @@ void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *
 /* The reopening of builtin `cls` an OBJ box of it keys to in a dispatch of
    `nm`: the program's class, when it has the method (or the dispatch is
    not of one name), else -1. */
+/* whether the method is one of builtins/numeric.rb's (its def's file) */
+static int numeric_rb_method(Compiler *c, int mi) {
+  int d = c->scopes[mi].def_node;
+  if (d < 0) return 0;
+  const char *f = nt_file_path(c->nt, (int)nt_int(c->nt, d, "node_file", 0));
+  size_t n = f ? strlen(f) : 0, k = strlen("builtins/numeric.rb");
+  return n >= k && sp_streq(f + n - k, "builtins/numeric.rb");
+}
 static int poly_key_reopen(Compiler *c, int cls, const char *nm) {
   int idx = comp_core_class(c, cls);
   if (idx < 0 || !nm) return idx;
@@ -1821,11 +1829,16 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
      among the arms the dispatch emits, one per reopening that has the
      method anywhere, as poly_key_reopen asks) */
   int nmi = comp_builtin_class_named(c, "Numeric");
-  if (nmi >= 0 && !(class_is_prim_reopen(c, nmi) &&
-                    (!pick_name || call_target(c, -1, nmi, pick_name, CT_METHODS, NULL) >= 0))) nmi = -1;
-  /* (but not for a name Integer or Float defines itself: builtins/numeric.rb's
-     Numeric#round answers to_f.round, and a Numeric subclass anywhere in the
-     program sent `1.round(1)` there, giving 1.0) */
+  int nmm = nmi >= 0 && pick_name ? call_target(c, -1, nmi, pick_name, CT_METHODS, NULL) : -1;
+  if (nmi >= 0 && !(class_is_prim_reopen(c, nmi) && (!pick_name || nmm >= 0))) nmi = -1;
+  /* (not a method of builtins/numeric.rb's, which is there for a program's
+     own Numeric subclass: an Integer or Float answers each of its names
+     with its own, as CRuby's do -- Float#infinite? is 1 for Infinity, where
+     Numeric's answered nil once a subclass of Numeric loaded the file) */
+  if (nmi >= 0 && nmm >= 0 && numeric_rb_method(c, nmm)) nmi = -1;
+  /* (and, below, not for a name Integer or Float defines itself: a
+     Numeric#round of the program's answers to_f.round, and a Numeric
+     subclass anywhere in the program sent `1.round(1)` there, giving 1.0) */
   for (unsigned i = 0; i < sizeof P / sizeof P[0]; i++) {
     int idx = comp_core_class(c, P[i].cls);
     if (nmi >= 0 && (P[i].cls == CORE_INTEGER || P[i].cls == CORE_FLOAT) &&

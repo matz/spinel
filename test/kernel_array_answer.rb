@@ -36,3 +36,13 @@ begin
 rescue TypeError
   puts "TypeError (value unused)"
 end
+def maybe(o = nil)
+  Array(o)
+end
+begin
+  p maybe(BadAry.new)
+rescue TypeError => e
+  puts e.class
+end
+p maybe(Good.new)
+p maybe

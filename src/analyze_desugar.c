@@ -22298,6 +22298,11 @@ static int spl_arm_on(NodeTable *nt, int id, int recv, const int *args, int argc
   if (argc > 0) { an = nt_new_node(nt, "ArgumentsNode"); nt_node_set_arr(nt, an, "arguments", args, argc); }
   nt_node_set_ref(nt, call, "arguments", an);
   nt_node_set_ref(nt, call, "block", blk);
+  /* (a runtime-name send's arm keeps its name and the send's visibility rule, as desugar_index_value_block_pass
+     has them) */
+  static const char *const keep[] = { "vis_enforce", "send_blind", "dyn_name", NULL };
+  for (int k = 0; keep[k]; k++)
+    if (nt_str(nt, id, keep[k])) nt_node_set_str(nt, call, keep[k], nt_str(nt, id, keep[k]));
   return call;
 }
 /* (on a copy of the receiver, each arm its own) */
@@ -22472,8 +22477,16 @@ int desugar_builtin_splat_forward(Compiler *c) {
     int body = nt_new_node(nt, "StatementsNode");
     int stmts[2] = { hold, tail };
     nt_node_set_arr(nt, body, "body", hold >= 0 ? stmts : &tail, hold >= 0 ? 2 : 1);
+    /* (an arm of a runtime-name send is found by its dyn_name: the sequence that replaces it carries the name,
+       or the send's switch lost the case, `fwd(:first, 2)` through `__send__(m, *a, &b)`) */
+    char *dn = nt_str(nt, id, "dyn_name") ? sp_xstrdup(nt_str(nt, id, "dyn_name")) : NULL;
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
+    if (dn) {
+      nt_node_set_int(nt, id, "dyn_arm", 1);
+      nt_node_set_str(nt, id, "dyn_name", dn);
+      free(dn);
+    }
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {
       c->nscope[j] = c->nscope[id];

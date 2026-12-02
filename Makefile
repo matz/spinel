@@ -2270,6 +2270,19 @@ gate-tool-test:
 gate-full:
 	+@$(MAKE) --no-print-directory gate GATE_CACHE=0
 
+# The nightly gate: gate-full, then the checks that left the per-push gate
+# because they cost minutes and guard what few commits touch (matz,
+# 2026-12-03): scale-test (the analysis's work ratios), incremental-test and
+# unit-stability-test (the --incremental / unit builds), and gate-costs (the
+# cost report, which judges nothing). A regression they find shows up by the
+# next morning instead of at its push.
+.PHONY: gate-nightly gate-nightly-legs
+gate-nightly-legs: scale-test
+gate-nightly:
+	+@$(MAKE) --no-print-directory gate-full
+	+@$(MAKE) --no-print-directory gate-nightly-legs
+	@echo "gate-nightly: ALL GREEN"
+
 # gate-rubyspec is listed first so it starts first: it is the leg that ran
 # last. Its examples run through xargs, outside the job server, and at the
 # default of nproc-2 workers it was still running long after the corpus legs
@@ -2312,7 +2325,7 @@ gate-test:
 # under the gate's job server (they took 181 s one after another, the
 # longest of the gate's legs; spin-check alone is 72 s).
 gate-props:
-	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test scale-test traits-check-test ty-setter-check imemo-shadow-test bop-arity-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test
+	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test traits-check-test ty-setter-check imemo-shadow-test bop-arity-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test
 .PHONY: process-clock-test
 process-clock-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@CC="$(CC)" REF_RUBY="$(REF_RUBY)" ruby tools/process_clock_test.rb $(SPINEL)
@@ -3141,8 +3154,11 @@ scale-test: $(SPINEL_WORK)
 # The run-time cost checks of #7501 (matz, 2026-10-13: items 1, 2 and 4 in
 # the gate). run-scale-test fails past a shape's limit; gate-costs reports
 # the representation and C cost changes against the base and does not fail
-# on them (a cost is explained in the pull request).
-gate-props: run-scale-test gate-costs
+# on them (a cost is explained in the pull request). gate-costs runs in
+# gate-nightly, not in every gate: it judges nothing and took about seven
+# minutes of each one (matz, 2026-12-03).
+gate-props: run-scale-test
+gate-nightly-legs: gate-costs
 gate-costs: $(SPINEL)
 	@tools/gate_costs.sh
 
@@ -3172,7 +3188,7 @@ gate-props: line-map-check
 # back unnoticed and spread one edit's difference over the whole file.
 unit-stability-test: $(SPINEL)
 	@tools/unit_stability.sh $(SPINEL)
-gate-props: unit-stability-test
+gate-nightly-legs: unit-stability-test
 
 # --exceptions=abort on the host (docs/baremetal-exceptions.md): a raise
 # prints `Class: message` after the program's own output and traps, with no
@@ -3202,7 +3218,7 @@ gate-props: exceptions-abort-test
 # prerequisites because every check links, threaded programs included.
 incremental-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@tools/incremental_test.sh $(SPINEL)
-gate-props: incremental-test
+gate-nightly-legs: incremental-test
 
 # Wall times, units and misses of the plain, --jobs and --incremental builds
 # of the scale program, cold, warm after each edit and as a no-op, at two unit

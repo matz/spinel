@@ -1027,7 +1027,12 @@ static const BuiltinOp bop_rows[] = {
      Rational-exponent row returns the Complex) */
   /* a Rational exponent with denominator 1 is the exact power, any other a
      Float (CRuby's rational ** rational): which, only the run time knows */
-  { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_poly_pow(sp_box_rational($r), sp_box_rational($e0))", BOP_K(TY_RATIONAL) },
+  /* (the base's box is rooted before the exponent's box allocates: the two
+     were unsequenced arguments, and a collection in the second freed the
+     first) */
+  { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_POLY, BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_Rational _t$u = $e0; sp_RbVal _t$v = sp_box_rational(_t$t); SP_GC_ROOT_RBVAL(_t$v);"
+    " sp_poly_pow(_t$v, sp_box_rational(_t$u)); })", BOP_K(TY_RATIONAL) },
   { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_pow($r, (sp_int)($e0))", BOP_K(TY_INT) },
   { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "sp_float_pow(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "**", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },

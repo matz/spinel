@@ -1,4 +1,5 @@
 # spinel: int64
+# spinel: gc-stress
 # A boxed negative real raised to a fractional power is a Complex, as
 # CRuby's rb_dbl_complex_new_polar_pi makes it: Spinel returned NaN. The
 # cases here are a half turn (an exact imaginary part) or NaN, which CRuby

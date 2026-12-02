@@ -2417,13 +2417,15 @@ const char *sp_sock_pack_sockaddr_in(sp_int port, const char *host) {SP_GC_ROOT_
 }
 
 const char *sp_sock_pack_sockaddr_un(const char *path) {SP_GC_ROOT_STR(path);
-  extern int sp_net_pack_sockaddr_un(const char *path, void *out, int cap);
-  char buf[128 + 108];
-  int n = sp_net_pack_sockaddr_un(path, buf, (int)sizeof buf);
+  extern int sp_net_pack_sockaddr_un(const char *path, int n, void *out, int cap);
+  struct sockaddr_un su;
+  char buf[sizeof su];
+  int plen = path ? (int)sp_str_byte_len(path) : 0;
+  int n = sp_net_pack_sockaddr_un(path, plen, buf, (int)sizeof buf);
   if (n < 0)
     sp_raise_cls("ArgumentError",
-                 sp_sprintf("too long unix socket path (%d bytes given)",
-                            path ? (int)strlen(path) : 0));
+                 sp_sprintf("too long unix socket path (%d bytes given but %d bytes max)",
+                            plen, (int)sizeof su.sun_path));
   char *r = (char *)sp_str_from_bytes(buf, (size_t)n);
   sp_str_mark_binary(r);
   return r;

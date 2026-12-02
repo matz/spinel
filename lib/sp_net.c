@@ -1472,18 +1472,23 @@ int sp_net_pack_sockaddr_in(const char *host, int port, void *out, int cap) {
     return len;
 }
 
-/* The AF_UNIX form: a path rather than a host and port. Separate because
- * getaddrinfo does not resolve one, and because the length CRuby packs is the
- * offset of sun_path plus the path and its NUL, not the whole struct. */
-int sp_net_pack_sockaddr_un(const char *path, void *out, int cap) {
+/* The AF_UNIX form: a path of n bytes rather than a host and port.
+ * Separate because getaddrinfo does not resolve one. The length is the
+ * one CRuby packs: the whole struct, and on Linux only the family for an
+ * empty path (autobind) and the family and the bytes for an abstract name
+ * (a leading NUL). -1 for a path longer than sun_path. */
+int sp_net_pack_sockaddr_un(const char *path, int n, void *out, int cap) {
     struct sockaddr_un su;
-    size_t n = path ? strlen(path) : 0;
-    if (!out || cap <= 0) return -1;
-    if (n >= sizeof su.sun_path) return -1;
+    if (!out || cap <= 0 || n < 0) return -1;
+    if ((size_t)n > sizeof su.sun_path) return -1;
     memset(&su, 0, sizeof su);
     su.sun_family = AF_UNIX;
-    memcpy(su.sun_path, path ? path : "", n);
-    int len = (int)(offsetof(struct sockaddr_un, sun_path) + n + 1);
+    if (n > 0) memcpy(su.sun_path, path, (size_t)n);
+    int len = (int)sizeof su;
+#ifdef __linux__
+    if (n == 0) len = (int)offsetof(struct sockaddr_un, sun_path);
+    else if (path[0] == '\0') len = (int)offsetof(struct sockaddr_un, sun_path) + n;
+#endif
     if (len > cap) return -1;
     memcpy(out, &su, (size_t)len);
     return len;

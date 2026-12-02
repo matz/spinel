@@ -236,7 +236,7 @@ const char *sp_net_shell_capture(const char *cmd, int max_bytes);
  * and returns the packed length, or -1. sp_net_unpack_sockaddr_in reads one
  * back, returning the port and writing the numeric address into ipbuf. */
 int sp_net_pack_sockaddr_in(const char *host, int port, void *out, int cap);
-int sp_net_pack_sockaddr_un(const char *path, void *out, int cap);
+int sp_net_pack_sockaddr_un(const char *path, int n, void *out, int cap);
 int sp_net_unpack_sockaddr_in(const void *sa, int salen, char *ipbuf, int cap);
 
 #ifdef __cplusplus

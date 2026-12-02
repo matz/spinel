@@ -4048,6 +4048,23 @@ TyKind block_next_value_ty(Compiler *c, int node) {
   return block_next_value_type(c, node, c, NULL);
 }
 
+/* The value of a block whose body is `body` and whose last statement types
+   `tail`: the tail joined with every `next` value. An empty `[]` or `{}`
+   handed to `next` types UNKNOWN (its kind comes from its use), and the
+   join dropped it: `{ |v| next [] if v.zero?; v }` typed Integer and the
+   empty Array was stored into an Integer slot. It is a container all the
+   same, so beside a value of another kind the block answers a boxed one;
+   beside an Array (a Hash) it is built at that kind. */
+TyKind block_value_join_ty(Compiler *c, int body, TyKind tail) {
+  BlockNextCtx u = { c, c, NULL, TY_UNKNOWN, 0 };
+  nt_walk_preorder(c->nt, body, block_next_value_cb, &u);
+  TyKind r = u.r == TY_UNKNOWN ? tail : tail == TY_UNKNOWN ? u.r : ty_unify(tail, u.r);
+  if (u.empty == 3) return TY_POLY;
+  if (u.empty && (r == TY_NIL || r == TY_VOID || an_empty_container_disagrees(u.empty, r)))
+    return TY_POLY;
+  return r;
+}
+
 TyKind block_next_value_ntype(const Compiler *c, int node) {
   return block_next_value_type(c, node, NULL, NULL);
 }

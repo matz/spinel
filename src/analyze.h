@@ -1534,6 +1534,9 @@ TyKind hash_merge_block_value_ty(Compiler *c, int id);
 TyKind block_next_value_ty(Compiler *c, int node);
 /* The same walk reads settled types during emission. */
 TyKind block_next_value_ntype(const Compiler *c, int node);
+/* A block's value: its tail type joined with every `next` value, an empty
+   container handed to `next` included. */
+TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
 int fold_seed_slot_has_no_nil(TyKind t);

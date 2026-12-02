@@ -1153,9 +1153,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
       else buf_printf(g_pre, "lv_%s = sp_%sHash_get(_t%d, _t%d);\n", p0, shn, ts, tk);
     }
   }
-  TyKind bret = repr_of(c, bb[bn - 1]).as_ty;
-  TyKind nx = block_next_value_ty(c, body);
-  if (nx != TY_UNKNOWN) bret = bret == TY_UNKNOWN ? nx : ty_unify(bret, nx);
+  TyKind bret = block_value_join_ty(c, body, repr_of(c, bb[bn - 1]).as_ty);
   Buf vb; memset(&vb, 0, sizeof vb);
   /* the block's value carries its nil into a result whose values may be nil:
      an oint-formed value is emitted as its oint, a boxed one unboxed with it */
@@ -4534,6 +4532,9 @@ static void emit_iter_step_open_body(Compiler *c, int block, int want_poly, int 
   if (iter_step_needs_frame(c, block)) {
     /* the slot holds every answer the step can give, a `next`'s too */
     TyKind vt = want_poly || ty_is_nil_void_or_unknown(tt) ? TY_POLY : tt;
+    /* (a `next` of another kind than the tail, `next "s" if c; [n]`, is
+       held boxed beside it) */
+    if (vt != TY_POLY && block_value_join_ty(c, body, tt) != tt) vt = TY_POLY;
     st->slot = ++g_tmp; st->slot_ty = vt;
     char dst[32]; snprintf(dst, sizeof dst, "_t%d", st->slot);
     /* a number the step can answer as nil (a `next nil`) is held as its

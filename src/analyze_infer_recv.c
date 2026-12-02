@@ -453,6 +453,8 @@ TyKind infer_map_block_elem_ty(Compiler *c, int block) {
      collected value is boxed rather than assigned to a typed temp. */
   TyKind bnt = ie_block_break_next_ty(c, body);
   if (bnt != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? bnt : ty_unify(bt, bnt);
+  /* (an empty `[]` / `{}` given to `next` beside a value of another kind) */
+  if (bt != TY_POLY && block_value_join_ty(c, body, bt) == TY_POLY) bt = TY_POLY;
   return bt;
 }
 
@@ -597,9 +599,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (rt == TY_POLY_POLY_HASH) { *out = rt; return 1; }
       int body = nt_ref(nt, block, "body");
       int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-      TyKind nvt = bn > 0 ? infer_type(c, bb[bn - 1]) : TY_UNKNOWN;
-      TyKind nx = block_next_value_ty(c, body);
-      if (nx != TY_UNKNOWN) nvt = nvt == TY_UNKNOWN ? nx : ty_unify(nvt, nx);
+      TyKind nvt = block_value_join_ty(c, body, bn > 0 ? infer_type(c, bb[bn - 1]) : TY_UNKNOWN);
       TyKind kt = ty_hash_key(rt);
       TyKind r = ty_hash_of(kt, nvt);
       if (r != TY_UNKNOWN) { *out = r; return 1; }

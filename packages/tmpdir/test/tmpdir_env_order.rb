@@ -84,9 +84,11 @@ begin
   # a relative TEMP is answered expanded, trailing separator and all
   ENV.delete("TMPDIR")
   ENV.delete("TMP")
+  # against the working directory, which getcwd answers with symlinks
+  # resolved (macOS's /var is /private/var), not against the base's spelling
   Dir.chdir(base) do
     ENV["TEMP"] = "b/../c/"
-    p tmpdir_warned(base) == c
+    p tmpdir_warned(base) == File.join(Dir.pwd, "c")
   end
 
   # Dir.mktmpdir makes its directory in what Dir.tmpdir answered

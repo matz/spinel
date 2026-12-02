@@ -4458,7 +4458,16 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, MethodL
     if (m->kind == ML_ENTRY && mi >= 0) vi = mi;
     else if (body || (m->kind != ML_TABLE && m->kind != ML_NONE)) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = -1 };
   }
-  else *m = (MethodLookup){ .kind = ML_TABLE, .why = n == ELAB_SPAN_NO_WINDOW ? MLW_UNPLACED : n == -1 ? MLW_MOVES : MLW_MANY, .def_class = -1 };
+  /* (an object's singleton class (`def obj.to_ary`) is made after the
+     record, which holds no history of it and cannot place a window: the
+     explicit call the lowering makes binds as call_target answers it, so
+     a method it proves there is the version) */
+  else if (n == ELAB_SPAN_ANY && cls >= 0 && cls < c->nclasses && c->classes[cls].is_singleton_of &&
+           (vi = call_target(c, id, cls, name, CT_IMPLIED, m)) >= 0 && (m->kind == ML_METHOD || m->kind == ML_ENTRY)) {}
+  else {
+    vi = -1;
+    *m = (MethodLookup){ .kind = ML_TABLE, .why = n == ELAB_SPAN_NO_WINDOW ? MLW_UNPLACED : n == -1 ? MLW_MOVES : MLW_MANY, .def_class = -1 };
+  }
   if (framed) elab_plan_leave(c);
   return vi;
 }

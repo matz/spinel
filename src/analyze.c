@@ -6688,82 +6688,11 @@ static void qc_free_reverse_flags(void) {
   free(qc_def_cpath); qc_def_cpath = NULL;
 }
 
-/* The qualified names qc_value_collisions gives a constant written under a
-   module path */
-/* The qualified names themselves, and each tail after a "__" of one, held
-   by the Compiler (Compiler.qc_consts) for the question below, which the
-   readers of constants ask after the class pass. Freed with it. */
-static struct QcConstNames *qc_const_names(Compiler *c) {
-  if (!c->qc_consts) {
-    c->qc_consts = sp_xcalloc(1, sizeof *c->qc_consts);
-  }
-  return c->qc_consts;
-}
-/* Was some constant of this leaf name given one? A name is "Mod__Leaf": the
-   leaf asked about is any tail after a "__" that something precedes. It is
-   asked of each constant set in the program, so it looks a set up rather
-   than scanning every name given (test/scale/const_collisions.sh). */
-int qc_leaf_qualified(Compiler *c, const char *leaf) { return c->qc_consts && anh_has(&c->qc_consts->leaves, leaf); }
-void qc_const_qual_add(Compiler *c, const char *qn) {
-  struct QcConstNames *q = qc_const_names(c);
-  anh_add(&q->quals, qn);
-  for (const char *p = qn + 1; p[0] && p[1] && p[2]; p++)
-    if (p[0] == '_' && p[1] == '_' && !anh_has(&q->leaves, p + 2)) anh_add(&q->leaves, p + 2);
-}
-static void qc_const_names_free(Compiler *c) {
-  if (!c->qc_consts) return;
-  for (int i = 0; i < c->qc_consts->quals.n; i++) free((char *)c->qc_consts->quals.key[i]);
-  anh_free(&c->qc_consts->quals);
-  anh_free(&c->qc_consts->leaves);
-  free(c->qc_consts);
-  c->qc_consts = NULL;
-}
-
-static int qc_name_order(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
 static int qc_int_order(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return x < y ? -1 : x > y;
 }
-/* What the constant pass does to reads, all the writes in ws colliding: a
-   `::X` read of a colliding name is Object's X, read as the bare constant
-   X with root_anchored (the load record reads it there; the builtin
-   receivers such as `Hash.new` are recognised by the bare name); and the
-   superclass of `class Foo < Foo` is read around the header
-   (qc_outer_super), which the class pass's reads leave alone. */
-void qc_value_reads(Compiler *c, const char *const *leaves, int wn) {
-  const NodeTable *nt = c->nt;
-  const char **names = sp_xmalloc(sizeof(char *) * (size_t)(wn ? wn : 1));
-  for (int i = 0; i < wn; i++) names[i] = leaves[i];
-  qsort(names, (size_t)wn, sizeof *names, qc_name_order);
-  qc_build_reverse_flags(c);
-  int n = nt->count;
-  for (int id = 0; id < n; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (class_def_opens_cref(nt, id)) {
-      int sup = class_def_super(nt, id);
-      int hcp = nt_ref(nt, id, "constant_path");
-      const char *hn = hcp >= 0 ? nt_str(nt, hcp, "name") : NULL;
-      if (sup >= 0 && hn && nt_kind(nt, sup) == NK_ConstantReadNode && nt_str(nt, sup, "name") &&
-          sp_streq(nt_str(nt, sup, "name"), hn))
-        nt_node_set_int((NodeTable *)nt, sup, "qc_outer_super", 1);
-    }
-    else if (k == NK_ConstantPathNode && !(qc_cpath_parent && qc_cpath_parent[id]) &&
-             !(qc_def_cpath && qc_def_cpath[id])) {
-      char chain[QC_MAXDEPTH + 1][64];
-      int abs_anchor = 0;
-      int cl = qc_read_chain(nt, id, chain, &abs_anchor);
-      const char *key = chain[0];
-      if (cl == 1 && abs_anchor && bsearch(&key, names, (size_t)wn, sizeof *names, qc_name_order)) {
-        nt_node_set_type((NodeTable *)nt, id, "ConstantReadNode");
-        nt_node_set_int((NodeTable *)nt, id, "root_anchored", 1);   /* Object's X, for the load record */
-      }
-    }
-  }
-  qc_free_reverse_flags();
-  free(names);
-}
+
 /* Is the program's write a before node b in the source (same file)? */
 static int qc_written_before(const NodeTable *nt, int a, int b) {
   if (nt_int(nt, a, "node_file", 0) != nt_int(nt, b, "node_file", 0)) return 0;
@@ -7647,8 +7576,22 @@ void qualify_colliding_reads(Compiler *c) {
   int nl = 0;
   const char *const *leaves = elab_prov_qualified_leaves(&nl);
   if (nl > 0) {
-    qc_value_reads(c, leaves, nl);
     qc_build_reverse_flags(c);
+    ANameHash lset = {0};
+    for (int i = 0; i < nl; i++) if (leaves[i] && !anh_has(&lset, leaves[i])) anh_add(&lset, leaves[i]);
+    /* Normalize root-anchored `::X` of colliding class leaves to bare
+       root-anchored ConstantReadNode so builtin/top-level dispatch sees them. */
+    for (int i = 0; i < nt->count; i++) {
+      if (nt_kind(nt, i) == NK_ConstantPathNode && !(qc_cpath_parent && qc_cpath_parent[i]) &&
+          !(qc_def_cpath && qc_def_cpath[i]) && nt_ref(nt, i, "parent") < 0) {
+        const char *nm = nt_str(nt, i, "name");
+        if (nm && anh_has(&lset, nm)) {
+          nt_node_set_type((NodeTable *)nt, i, "ConstantReadNode");
+          nt_node_set_int((NodeTable *)nt, i, "root_anchored", 1);
+        }
+      }
+    }
+    anh_free(&lset);
     ElabNames nx = {0};
     /* The reads are renamed after all are asked about: a rename bumps the
        node table's version, and the parent map the next question climbs
@@ -50586,7 +50529,6 @@ int refl_im_params_call(Compiler *c, int id) {
 
 /* Free all file-static heap caches owned by analyze.c (called from comp_free). */
 void analyze_caches_free(Compiler *c) {
-  qc_const_names_free(c);
   scopes_by_name_free(c);
   for (int i = 0; i < g_cr_live_dyn.n; i++) free((char *)g_cr_live_dyn.key[i]);
   for (int i = 0; i < g_cr_live_adm.n; i++) free((char *)g_cr_live_adm.key[i]);

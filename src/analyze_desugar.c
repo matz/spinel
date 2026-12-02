@@ -1700,15 +1700,16 @@ static int me_body_defines(Compiler *c, const char *leaf, const char *m, int ski
   }
   return 0;
 }
-static const char *me_const_leaf(const NodeTable *nt, int n) {
+static const char *me_const_leaf(Compiler *c, int n) {
   if (n < 0) return NULL;
-  NodeKind k = nt_kind(nt, n);
-  return nt_is_const_ref_kind(k) ? nt_const_key_or_name(nt, n) : NULL;
+  NodeKind k = nt_kind(c->nt, n);
+  return nt_is_const_ref_kind(k) ? const_key_at(c, n) : NULL;
 }
 /* every segment of a constant path names a class or module the program defines */
-static int me_path_defined(const NodeTable *nt, int n) {
+static int me_path_defined(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
   for (int seg = n; seg >= 0; ) {
-    const char *leaf = me_const_leaf(nt, seg);
+    const char *leaf = me_const_leaf(c, seg);
     if (!leaf || !me_leaf_defined(nt, leaf)) return 0;
     if (nt_kind(nt, seg) != NK_ConstantPathNode) return 1;
     seg = nt_ref(nt, seg, "parent");
@@ -1730,8 +1731,8 @@ static int me_static_pred(Compiler *c, int pred) {
   }
   if (k == NK_DefinedNode) {
     int v = nt_ref(nt, pred, "value");
-    if (v < 0 || !me_const_leaf(nt, v)) return -1;
-    return me_path_defined(nt, v) ? 1 : 0;
+    if (v < 0 || !me_const_leaf(c, v)) return -1;
+    return me_path_defined(c, v) ? 1 : 0;
   }
   if (k == NK_AndNode) {
     int l = me_static_pred(c, nt_ref(nt, pred, "left"));
@@ -1749,7 +1750,7 @@ static int me_static_pred(Compiler *c, int pred) {
     const char *nm = nt_str(nt, pred, "name");
     if (!nm || (!sp_streq(nm, "method_defined?") && !sp_streq(nm, "public_method_defined?")) ||
         nt_ref(nt, pred, "block") >= 0) return -1;
-    const char *leaf = me_const_leaf(nt, nt_ref(nt, pred, "receiver"));
+    const char *leaf = me_const_leaf(c, nt_ref(nt, pred, "receiver"));
     if (!leaf || !me_leaf_defined(nt, leaf)) return -1;
     int an; const int *av = nt_call_args(nt, pred, &an);
     if (an != 1 || !av) return -1;
@@ -1766,7 +1767,7 @@ static int me_is_own(Compiler *c, int e, const char *own, int depth) {
   if (e < 0 || depth > 8) return 0;
   NodeKind k = nt_kind(nt, e);
   if (k == NK_SelfNode) return 1;
-  const char *leaf = me_const_leaf(nt, e);
+  const char *leaf = me_const_leaf(c, e);
   if (leaf) return sp_streq(leaf, own);
   if (k == NK_ParenthesesNode) {
     int body = nt_ref(nt, e, "body");
@@ -1827,7 +1828,7 @@ int class_eval_on_body_self(Compiler *c, int call) {
   if (!mixed) return 0;
   int frame = -1, list = elab_stmt_list(c, call, &frame);
   if (list < 0 || frame < 0 || !class_def_opens_frame(nt, frame)) return 0;
-  const char *own = me_const_leaf(nt, nt_ref(nt, frame, "constant_path"));
+  const char *own = me_const_leaf(c, nt_ref(nt, frame, "constant_path"));
   int body = class_def_body(nt, frame);
   if (!own || body < 0 || body != list || nt_kind(nt, body) != NK_StatementsNode) return 0;
   if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return me_is_own(c, recv, own, 0);

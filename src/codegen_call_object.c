@@ -889,8 +889,11 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (nblk < 0 && (nexec || argc == 0) && !g_current_scope_is_lowered) {
         int sv_nargov = g_n_argov;
         if (recv >= 0) {
+          Buf rb = {0};
+          emit_expr_for_effect(c, recv, &rb);
           emit_indent(g_pre, g_indent);
-          buf_puts(g_pre, "(void)("); emit_expr_for_effect(c, recv, g_pre); buf_puts(g_pre, ");\n");
+          buf_printf(g_pre, "(void)(%s);\n", rb.p ? rb.p : "0");
+          free(rb.p);
         }
         if (nexec) {
           int an; const int *av = nt_call_args(nt, id, &an);

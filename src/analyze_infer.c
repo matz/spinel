@@ -7024,7 +7024,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         if (at == TY_STRBUF) at = TY_STRING;
         if (at != TY_UNKNOWN) { *out = at; return 1; }
       }
-      if (nc > 0 && !has_blk) {
+      int has_wrong_fallback = nc == 0 && nwrong > 0 && core_method_vis("Class", name, 1, NULL) != 1;
+      if ((nc > 0 || has_wrong_fallback) && !has_blk) {
+        if (nc == 0) uret = wret;
         int oc_ci = comp_core_class(c, CORE_OBJECT);
         int oc_mi = oc_ci >= 0 ? call_target(c, id, oc_ci, name, CT_NOFACE, NULL) : -1;
         int oc_vis = oc_mi >= 0 ? cplan_method_vis(c, id, oc_ci, name, 0, NULL) : SP_VIS_PUBLIC;
@@ -7044,14 +7046,19 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
           TyKind or = (TyKind)c->scopes[oc_mi].ret;
           if (or != uret) uret = TY_POLY;
         }
+        if (argc == 0 && is_record_block_self_cmethod(name)) {
+          TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
+          if (uret != rty) uret = TY_POLY;
+        }
         *out = uret == TY_UNKNOWN ? TY_POLY : uret;
         return 1;
       }
-      /* not where Class's own method answers the classes without one
-         (`def self.freeze(x)` beside every other class's Module#freeze):
-         only the classes defining it raise */
-      if (nc == 0 && nwrong > 0 && !has_blk && core_method_vis("Class", name, 1, NULL) != 1)
-        { *out = wret == TY_UNKNOWN ? TY_POLY : wret; return 1; }
+      if ((recv_is_var || (nt_kind(nt, recv) == NK_SelfNode && ie_class_eval_target(c, recv) >= 0)) &&
+          !has_blk && argc == 0 && nc <= 0 && nwrong == 0 && nblk == 0 &&
+          is_record_block_self_cmethod(name)) {
+        *out = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
+        return 1;
+      }
     }
     if (argc == 1 && is_ivar_access(name) && !is_ivar_set_name(name)) {
       int ci = class_recv_static_ci(c, recv);

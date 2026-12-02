@@ -4799,7 +4799,10 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
         int r = nt_ref(nt, node, "receiver");
         TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
         int cm = r < 0 ? s->is_cmethod : rt == TY_CLASS;
-        int rcls = r < 0 ? self_cls : ty_is_object(rt) ? ty_object_class(rt) : cm ? class_recv_static_ci(c, r) : -1;
+        int rcls = r < 0 ? self_cls
+                 : ty_is_object(rt) ? ty_object_class(rt)
+                 : cm ? class_recv_static_ci(c, r) : -1;
+        if (cm && rcls < 0 && r >= 0 && nt_kind(nt, r) == NK_SelfNode && s->is_cmethod) rcls = self_cls;
         int other = r >= 0 && nt_kind(nt, r) != NK_SelfNode;
         if (is_instance_eval_family(cn) &&
             !(cm && rcls >= 0 && call_target(c, node, rcls, cn, CT_CMETHOD, NULL) >= 0)) {

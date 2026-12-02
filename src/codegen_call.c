@@ -6966,7 +6966,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   /* whether an instance_eval bound the runtime self of the proc around it
      (ie_rself_give_self): its prologue's _sp_rself_bound, false elsewhere */
   if (recv < 0 && sp_streq(name, "__rself_bound") && argc == 0) {
-    buf_puts(b, g_ie_rself_on ? "_sp_rself_bound" : "0");
+    buf_puts(b, g_ie_rself_on ? "_sp_rself_bound" : g_ie_nil_ivars ? "1" : "0");
     return 1;
   }
   if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) {

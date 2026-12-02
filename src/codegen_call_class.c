@@ -6010,7 +6010,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (!uret_set9) { uret9 = kr; uret_set9 = 1; }
         else if (kr != uret9) uret9 = TY_POLY;
       }
-      if (ncand9 > 0) {
+      /* (the inference's guard: where Class's own method answers the
+         classes without one, the call keeps the dispatch below) */
+      if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
+      if (ncand9 == 0 && nwrong9 > 0) { uret9 = wret9; uret_set9 = 1; }
+      if (ncand9 > 0 || nwrong9 > 0) {
         int ovis9 = SP_VIS_PUBLIC;
         int omi9 = cls_value_obj_fallback(c, id, name, &ovis9);
         int ies9 = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
@@ -6022,11 +6026,12 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (!uret_set9) { uret9 = or9; uret_set9 = 1; }
           else if (or9 != uret9) uret9 = TY_POLY;
         }
+        if (argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers && is_record_block_self_cmethod(name)) {
+          TyKind rty9 = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
+          if (!uret_set9) { uret9 = rty9; uret_set9 = 1; }
+          else if (uret9 != rty9) uret9 = TY_POLY;
+        }
       }
-      /* (the inference's guard: where Class's own method answers the
-         classes without one, the call keeps the dispatch below) */
-      if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
-      if (ncand9 == 0) uret9 = wret9;
       /* the plan's answer for the call: its arms, and whether it is lowered as the switch of
          them or by the proc-form dispatch (cplan_cls_value_arms) */
       int *arm_k9 = NULL, *arm_mi9 = NULL;
@@ -6197,6 +6202,15 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           else if (!rdef9 && is_name_reader(name) &&
                    class_name_reader_arity_msg(c, id, name, argc, argv, nb9am, sizeof nb9am))
             buf_printf(b, " default: sp_raise_cls(\"ArgumentError\", \"%s\"); break;", nb9am);
+          else if (!rdef9 && argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
+                   is_record_block_self_cmethod(name) &&
+                   (slot9 == TY_POLY || (name[0] == 'm' && slot9 == TY_POLY_ARRAY))) {
+            if (name[0] == 'm')
+              buf_printf(b, " default: _t%d = %ssp_cls_members(sp_box_class(_t%d))%s; break;", tr9,
+                         slot9 == TY_POLY ? "sp_box_poly_array(" : "", tk9, slot9 == TY_POLY ? ")" : "");
+            else
+              buf_printf(b, " default: _t%d = sp_cls_keyword_init_p(sp_box_class(_t%d)); break;", tr9, tk9);
+          }
           else if (!rdef9 && argc <= 4 && cls_value_row_default(c, id, recv, name, argc, argv, argt9, tk9, tr9, slot9, b)) {}
           else if (!rdef9 && cls_value_object_default(c, id, recv, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, onil9, b)) {}
           else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
@@ -6214,6 +6228,13 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       free(arm_k9); free(arm_mi9);
       if (ncand9 == 0 && emit_cls_value_sg_accessor(c, id, recv, name, argc, argv, b)) return 1;
       skip_cls_cmethod9:;
+      if ((recv_is_var9 || (nt_kind(nt, recv) == NK_SelfNode && ie_class_eval_target(c, recv) >= 0)) &&
+          ncand9 == 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
+          is_record_block_self_cmethod(name)) {
+        buf_puts(b, name[0] == 'm' ? "sp_cls_members(sp_box_class(" : "sp_cls_keyword_init_p(sp_box_class(");
+        emit_expr(c, recv, b); buf_puts(b, "))");
+        return 1;
+      }
     }
   }
   return 0;

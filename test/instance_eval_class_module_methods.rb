@@ -192,8 +192,33 @@ class CustomIE
   def self.instance_eval(&b)
     "custom:#{b.call}"
   end
+  def self.forward_explicit(&b)
+    self.instance_eval(&b)
+  end
+  def self.marker = :class_side
+end
+class CallerCtx
+  def marker = :caller_side
+  def run_forward = CustomIE.forward_explicit { marker }
 end
 puts "12: #{CustomIE.instance_eval { "hi" }}"
+puts "12b: #{CallerCtx.new.run_forward}"
 
 # 13. Divergent block return types across call sites of a forwarding class method
 puts "13: #{Config2.configure { :sym }.inspect} / #{Config2.configure { 42 }.inspect} / #{Config2.configure { "str" }.inspect}"
+
+# 14. Dynamic class dispatch: wrong-arity class method + public Object fallback with different return types
+class Object
+  def ie_arity_fb = "from-object"
+end
+class ArityOnly
+  def self.ie_arity_fb(a, b) = a + b
+end
+class NoArityMethod; end
+def call_arity_fb(k) = k.ie_arity_fb
+puts "14a: #{call_arity_fb(NoArityMethod)}"
+begin
+  call_arity_fb(ArityOnly)
+rescue ArgumentError
+  puts "14b: ArgumentError"
+end

@@ -19503,9 +19503,11 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
     if (one) {
       const char *text = "argv[_i]";
       Buf guard = {0}, pre = {0}, args = {0};
-      if (user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args, raise, sizeof raise) > 0)
+      int r = user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args, raise, sizeof raise);
+      if (r > 0)
         buf_printf(b, " for (int _i = 0; _i < argc; _i++) { %s%s(void)%s(%s%s); } return TRUE;\n",
                    user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+      else if (r < 0) buf_printf(b, " %s\n", raise);   /* (a keyword-only write takes no line) */
       else buf_puts(b, " return FALSE;\n");
       free(guard.p); free(pre.p); free(args.p);
       continue;

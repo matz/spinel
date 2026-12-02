@@ -79,3 +79,16 @@ puts "a"
 print "b"
 $stdout = saved
 p lines
+
+# A write taking only a keyword cannot take the line: CRuby's ArgumentError.
+class Keyed
+  def write(k:); 1; end
+end
+saved = $stdout
+$stdout = Keyed.new
+begin
+  puts "a"
+rescue ArgumentError => e
+  saved.puts "ArgumentError: #{e.message}"
+end
+$stdout = saved

@@ -15014,7 +15014,7 @@ static void sp_poly_puts_line_to(sp_RbVal recv, sp_RbVal line, const char *txt, 
   int need_nl = n == 0 || txt[n - 1] != '\n';
   if (line.tag == SP_TAG_NIL && n > 0) line = sp_box_str_new(sp_str_dup(txt));
   SP_GC_ROOT_RBVAL(line);
-  sp_RbVal nl = sp_box_str_new(sp_str_dup("\n"));
+  sp_RbVal nl = sp_box_str_new(sp_str_dup(SPL("\n")));
   SP_GC_ROOT_RBVAL(nl);
   sp_RbVal av[2]; int ac = 0;
   if (n > 0) av[ac++] = line;
@@ -15027,7 +15027,7 @@ static void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     /* one element per line, recursively; an Array holding itself prints
        CRuby's one `[...]` line instead of an endless descent */
-    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_poly_puts_line_to(recv, sp_box_nil(), "[...]", 5); return; }
+    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_poly_puts_line_to(recv, sp_box_nil(), SPL("[...]"), 5); return; }
     int pm = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
     sp_int n = sp_poly_length(v);
     for (sp_int i = 0; i < n; i++) sp_poly_puts_to(recv, sp_poly_arr_get(v, i));
@@ -15037,8 +15037,8 @@ static void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) {
   const char *txt = sp_rbval_string_bytes(v);
   if (txt) { sp_poly_puts_line_to(recv, v, txt, sp_str_byte_len(txt)); return; }
   /* a to_s result keeps every byte, a NUL among them (sp_str_byte_len) */
-  txt = v.tag == SP_TAG_NIL ? "" : sp_poly_to_s(v);
-  if (!txt) txt = "";
+  txt = v.tag == SP_TAG_NIL ? SPL("") : sp_poly_to_s(v);
+  if (!txt) txt = SPL("");
   SP_GC_ROOT_STR(txt);
   sp_poly_puts_line_to(recv, sp_box_nil(), txt, sp_str_byte_len(txt));
 }
@@ -15046,7 +15046,7 @@ static void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) {
 static void sp_poly_puts_nl_to(sp_RbVal recv) {
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_write((sp_File *)recv.v.p, "\n"); return; }
   SP_GC_ROOT_RBVAL(recv);
-  sp_RbVal nl = sp_box_str_new(sp_str_dup("\n"));
+  sp_RbVal nl = sp_box_str_new(sp_str_dup(SPL("\n")));
   SP_GC_ROOT_RBVAL(nl);
   sp_poly_write_through(recv, "puts", 1, &nl);
 }

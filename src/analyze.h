@@ -1109,6 +1109,11 @@ int elab_const_own_at(Compiler *c, int owner, const char *name, LoadPoint p, con
    names when Object holds no program constant of that name (reopened,
    reopened later, or not), else -1. */
 int elab_class_ref_at(Compiler *c, int node, int *core);
+/* does the record settle that constant path node (A::B) names nothing
+   where it stands: A names a class or module of the program (its index in
+   *scope), and neither it nor its ancestors hold B there? A scoped read does
+   not fall back to Object's constants (CRuby's NameError). */
+int elab_path_names_none(Compiler *c, int node, int *scope);
 /* is node a value no module can be there: a builtin's own constructor
    (`Object.new`), or a constant holding one? */
 int elab_value_not_module(Compiler *c, int node);

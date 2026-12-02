@@ -443,6 +443,12 @@ int const_path_reaches_leaf_const(Compiler *c, int id) {
   /* a read the record bound to one member's slot is that member's, though
      its scope be one only the run makes (a C extension's module) */
   if (const_leaf_bound(c, id)) return 1;
+  /* (nor where the record settles that the scope the path names, a class
+     or module of the program, holds no such constant: Outer::TOPV read in
+     Item, whose own Outer lacks TOPV, does not reach the top-level
+     Outer's) */
+  int scope = -1;
+  if (elab_path_names_none(c, id, &scope) && scope >= 0) return 0;
   static int asking;
   if (asking) return 1;
   asking = 1;
@@ -605,6 +611,37 @@ int env_value_recv(Compiler *c, int recv, TyKind t) {
   return k == NK_ConstantReadNode || k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
          k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode;
 }
+/* Is class j scope or one of its ancestors: a superclass, or a module one
+   of them includes or prepends? */
+static int class_scope_reaches(Compiler *c, int scope, int j, int depth) {
+  for (int k = scope; k >= 0 && k < c->nclasses && depth < 64; k = c->classes[k].parent, depth++) {
+    if (k == j) return 1;
+    const ClassInfo *ki = &c->classes[k];
+    for (int i = 0; i < ki->nincluded_mods; i++)
+      if (class_scope_reaches(c, ki->included_mods[i], j, depth + 1)) return 1;
+    for (int i = 0; i < ki->nprepended_mods; i++)
+      if (class_scope_reaches(c, ki->prepended_mods[i], j, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Is class k, nested in a namespace, one constant path id finds by its
+   leaf only: the record settles that the scope the path names holds no
+   such constant, and k's namespace is not that scope or an ancestor of it?
+   Also when a segment before it is one (Outer::Deep::Leaf). */
+static int const_path_member_elsewhere(Compiler *c, int id, int k) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_ConstantPathNode) return 0;
+  int par = nt_ref(nt, id, "parent");
+  if (par < 0) return 0;
+  if (nt_kind(nt, par) == NK_ConstantPathNode) {
+    int kp = const_node_class_index_tree(c, par);
+    if (kp >= 0 && const_path_member_elsewhere(c, par, kp)) return 1;
+  }
+  int e = c->classes[k].enclosing_class, scope = -1;
+  if (e < 0) return 0;
+  if (!elab_path_names_none(c, id, &scope) || scope < 0) return 0;
+  return !class_scope_reaches(c, scope, e, 0);
+}
 int const_node_class_index(Compiler *c, int id) {
   /* a constant a pass made to name a builtin class (cvb_split's arms) */
   if (id >= 0 && id < c->nt->count && nt_int(c->nt, id, "builtin_ref", 0)) return comp_builtin_class_named(c, nt_str(c->nt, id, "name"));
@@ -639,6 +676,11 @@ int const_node_class_index(Compiler *c, int id) {
   }
   int k = const_node_class_index_tree(c, id);
   if (const_path_builtin_other(c, id, k)) return -1;
+  /* a path the leaf's name finds in another namespace (Outer::Inner read
+     in Item, whose own module Outer holds no Inner): the record settles
+     that the scope the path names lacks the member, and a scoped read
+     does not look past that scope's ancestors */
+  if (k >= 0 && const_path_member_elsewhere(c, id, k)) return -1;
   /* the record resolves the name to the builtin (Object holds no constant of
      the program's by it): only a top-level class of that name can be the
      program's reopening of it, not a nested one that shares its leaf

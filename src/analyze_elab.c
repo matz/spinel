@@ -1919,6 +1919,65 @@ int elab_class_ref_at(Compiler *c, int node, int *core) {
   return ci;
 }
 
+static int lr_path_names_none(Compiler *c, int node, int *scope) {
+  const NodeTable *nt = c->nt;
+  const LrDef *d = NULL;
+  int par = nt_ref(nt, node, "parent");
+  if (par < 0 || !nt_is_const_ref_kind(nt_kind(nt, par))) return 0;
+  int pc = lr_class_ref_at(c, par, NULL);
+  /* (a builtin's scope holds constants the record does not list) */
+  if (pc < 0 || pc >= c->nclasses || c->classes[pc].def_node < 0 || c->classes[pc].is_builtin_const ||
+      is_builtin_class_name(c->classes[pc].name) || is_builtin_module_name(c->classes[pc].name)) return 0;
+  const char *nm = lr_written_name(nt, node);
+  if (!nm) return 0;
+  LoadPoint p = elab_point_of(c, lr_anchor(c, node));
+  if (lr_const_in(c, pc, nm, p, 1, 0, &d, 0, LR_KEY_EITHER) != ELAB_NO) return 0;
+  /* a class's ancestors go on past Object to the modules Object includes
+     (Kernel, a top-level include), whose constants a scoped read finds:
+     settled only where Object's whole lookup, Kernel's among it, lacks
+     the name too */
+  if (!comp_class_is_module(c, &c->classes[pc])) {
+    if (lr_const_in(c, LR_MAIN, nm, p, 1, 1, &d, 0, LR_KEY_EITHER) != ELAB_NO) return 0;
+    int kk = comp_core_class(c, CORE_KERNEL);
+    if (kk >= 0 && lr_const_in(c, kk, nm, p, 1, 0, &d, 0, LR_KEY_EITHER) != ELAB_NO) return 0;
+  }
+  /* (a path write of the name, `A::B::Err = v`, places it where the
+     record's tables may not show: not settled) */
+  static const NodeKind pw[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOperatorWriteNode };
+  for (int i = 0; i < 4; i++)
+    NT_FOREACH_KIND(nt, pw[i], w) {
+      int t = nt_ref(nt, w, "target");
+      const char *tn = t >= 0 ? lr_written_name(nt, t) : NULL;
+      if (tn && sp_streq(tn, nm)) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_ConstantPathTargetNode, t) {
+    const char *tn = lr_written_name(nt, t);
+    if (tn && sp_streq(tn, nm)) return 0;
+  }
+  /* (and one a desugar dropped, keeping its target: a self-alias
+     `Other::Path::C = remove_const(:C)`) */
+  NT_FOREACH_KIND(nt, NK_NilNode, w) {
+    int t = (int)nt_int(nt, w, "dropped_target", -1);
+    const char *tn = t >= 0 ? lr_written_name(nt, t) : NULL;
+    if (tn && sp_streq(tn, nm)) return 0;
+  }
+  *scope = pc;
+  return 1;
+}
+int elab_path_names_none(Compiler *c, int node, int *scope) {
+  *scope = -1;
+  if (node < 0 || node >= c->nt->count || nt_kind(c->nt, node) != NK_ConstantPathNode) return 0;
+  LoadRecord *r = lr_get(c);
+  if (!r->recorded || r->walk || r->plan_depth) return lr_path_names_none(c, node, scope);
+  int ans = 0;
+  if (elab_plan_enter(c, node)) {
+    ans = lr_path_names_none(c, node, scope);
+    elab_plan_leave(c);
+  }
+  return ans;
+}
+
 /* The classes the constant a read names may hold where the record cannot
    settle one, from the writes of the history its lookup ends in: a class
    header, or a write of a class or of a conditional of classes. Only for a

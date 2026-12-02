@@ -2558,7 +2558,7 @@ int desugar_kernel_reopen(Compiler *c) {
    top-level defs are in statement position and unaliased. */
 typedef struct {
   const char *name;
-  unsigned char has_def, reads_self, is_public, sub_public, blocked;
+  unsigned char has_def, reads_self, is_public, is_private, sub_public, blocked;
 } TpoEntry;
 
 static int tpo_find_or_add(TpoEntry **arr, int *n, int *cap, const char *name) {
@@ -2707,8 +2707,9 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
       if (ei >= 0) {
         if (nt_int(nt, st, "kernel_def", 0)) (*ents)[ei].blocked = 1;
         else {
-          (*ents)[ei].has_def = 1;
+          if ((*ents)[ei].has_def < 2) (*ents)[ei].has_def++;
           if (*sect == BVIS_PUBLIC) (*ents)[ei].is_public = 1;
+          else (*ents)[ei].is_private = 1;
         }
       }
       continue;
@@ -2722,8 +2723,9 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
         if (nt_int(nt, wd, "kernel_def", 0) || vis == BVIS_PROTECTED || vis == BVIS_MODULE_FUNCTION)
           (*ents)[ei].blocked = 1;
         else {
-          (*ents)[ei].has_def = 1;
+          if ((*ents)[ei].has_def < 2) (*ents)[ei].has_def++;
           if (vis == BVIS_PUBLIC) (*ents)[ei].is_public = 1;
+          else if (vis == BVIS_PRIVATE) (*ents)[ei].is_private = 1;
         }
       }
       continue;
@@ -2877,7 +2879,7 @@ static int tpo_wrap_in_object(NodeTable *nt, int st, int bare_def, int sect) {
 static int tpo_should_promote(const TpoEntry *e) {
   if (!e || !e->has_def || e->blocked) return 0;
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
-  return (e->is_public && e->reads_self) || e->sub_public;
+  return (e->is_public && e->reads_self) || e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
 }
 
 static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_body,

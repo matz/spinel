@@ -6553,6 +6553,17 @@ void emit_cond(Compiler *c, int id, Buf *b) {
    specialized clone whose param has a known class drop statically-dead branches
    (e.g. `instance.title=` in an arm guarded by `row.is_a?(ArticleRow)` when row
    is a CommentRow), which would otherwise emit an unresolvable call. */
+static int const_read_has_effect(Compiler *c, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(c->nt, id);
+  if (!nt_kind_is_constant(k)) return 1;
+  if (view_const_read_done(c, id)) return 0;
+  if (k == NK_ConstantPathNode && nt_ref(c->nt, id, "parent") >= 0 &&
+      const_read_has_effect(c, nt_ref(c->nt, id, "parent")))
+    return 1;
+  return !an_const_effect_runs_nothing(an_const_read_effect(c, id));
+}
+
 int static_isa_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
@@ -6563,6 +6574,7 @@ int static_isa_cond(Compiler *c, int pred) {
   TyKind rt = comp_ntype(c, recv);
   int ac; const int *av = nt_call_args(nt, pred, &ac);
   if (ac != 1 || !av || nt_kind(nt, av[0]) != NK_ConstantReadNode) return -1;
+  if (const_read_has_effect(c, av[0])) return -1;
   const char *target_name = key_name(c, av[0]);
   if (!target_name) return -1;
   /* A scalar local against a builtin class is answered from its type. Not a
@@ -6602,6 +6614,7 @@ int static_isa_cond(Compiler *c, int pred) {
       (rt == TY_INT || rt == TY_BIGINT || rt == TY_FLOAT || rt == TY_BOOL ||
        rt == TY_SYMBOL || rt == TY_STRING) &&
       target_name && !is_builtin_class_name(target_name)) {
+    if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return -1;
     for (int k = 0; k < c->nclasses; k++) {
       if (!c->classes[k].name || !is_builtin_class_name(c->classes[k].name)) continue;
       for (int m = 0; m < c->classes[k].nincluded_mods; m++)

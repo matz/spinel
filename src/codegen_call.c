@@ -26947,12 +26947,17 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
             if (own_arm) g_pre = &apre;
             Buf ab; memset(&ab, 0, sizeof ab);
             if (bt != TY_UNKNOWN && bt != TY_POLY && bt != TY_VOID && bt != comp_ntype(c, id)) {
+              /* (`&.`: the nil test here, and the call as its value arm
+                 emits it, g_sn_skip, in the builtin's own type) */
+              int sn = nt_safe_nav(nt, id), sv_sn = g_sn_skip;
+              if (sn) { g_sn_skip = id; buf_printf(&ab, "(_t%d.tag == SP_TAG_NIL ? sp_box_nil() : ", tv); }
               int vg = view_push(c, id, bt);
               Buf fb; memset(&fb, 0, sizeof fb);
               emit_expr(c, id, &fb);
               emit_boxed_text(c, bt, fb.p ? fb.p : "0", &ab);
               free(fb.p);
               view_pop(c, vg);
+              if (sn) { g_sn_skip = sv_sn; buf_puts(&ab, ")"); }
             }
             else emit_boxed(c, id, &ab);
             g_pre = sv_pre;
@@ -26968,12 +26973,13 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           char cls_raise[256], am[96];
           if (is_name_reader(nm) && class_name_reader_arity_msg(c, id, nm, argc, argv, am, sizeof am))
             snprintf(cls_raise, sizeof cls_raise, "(sp_raise_cls(\"ArgumentError\", \"%s\"), sp_box_nil())", am);
-          else snprintf(cls_raise, sizeof cls_raise, "%s", raise);
           /* a name every class and module answers (Module's to_s, inspect,
-             freeze): one without a method of its own takes the builtin's
-             answer, which that arm's re-entry gives a Class value too */
-          if (eb2.p && eb2.p[0] && cplan_cls_value_arm(c, id) && class_value_builtin_answers(c, nm, 0))
+             freeze), at a count it takes: one without a method of its own
+             takes the builtin's answer, which that arm's re-entry gives a
+             Class value too */
+          else if (eb2.p && eb2.p[0] && cplan_cls_value_arm(c, id) && class_value_builtin_answers(c, nm, 0))
             snprintf(cls_raise, sizeof cls_raise, "%s", "");
+          else snprintf(cls_raise, sizeof cls_raise, "%s", raise);
           /* The class arms read the receiver and the arguments hoisted
              above: one function every site with the same arms calls
              (pd_hoist, #12511), as a poly dispatch's is, taking them as its

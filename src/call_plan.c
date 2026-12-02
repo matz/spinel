@@ -11526,17 +11526,24 @@ int cplan_cls_value_arm(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
   if (!name || !cplan_boxed_cmethod(c, id, name)) return 0;
-  /* (a name only a Class value answers, Class's own `new` or `allocate`:
-     the class-value emitters arm each class, those without a method of
-     their own too. Module's, `to_s` or `freeze`, every value answers, and
-     the dispatch's arm for one without a method takes the builtin's.) */
-  if (core_class_value_answers("Class#", name) && core_method_vis("Module", name, 1, NULL) != 1) return 0;
+  /* (a name Class or Module answers, `new` or `include?`: the class-value
+     emitters arm each class, those without a method of their own too.
+     One every object answers, `to_s` or `freeze`, is taken: the
+     dispatch's arm for a class without a method takes the builtin's.) */
+  if (core_class_value_answers("Class#", name) && !builtin_every_object_answers(name, 0)) return 0;
   /* (nor a name a class of the program gives an instance arm: the builtin
      shortcuts stand aside for that dispatch already, and it arms the class
      methods with the instance methods) */
   int argc = 0;
   call_args(nt, id, &argc);
   if (cplan_boxed_own_arm(c, name, argc)) return 0;
+  /* (nor a call the plan binds to class methods already: a singleton
+     accessor's slot folding to its classes, whose emitter calls them) */
+  { int recv = nt_ref(nt, id, "receiver"), acc[4];
+    if (comp_sg_reader_const(c, recv) >= 0 || cplan_accessor_classes(c, id, acc, 4) > 0) return 0;
+    /* (nor self, boxed where the top level's main and the class bodies
+       share it: its own emitters answer each) */
+    if (nt_kind(nt, recv) == NK_SelfNode) return 0; }
   int ncc = 0;
   const PolyCand *cc = comp_cmethod_candidates(c, name, &ncc);
   for (int i = 0; i < ncc; i++) {

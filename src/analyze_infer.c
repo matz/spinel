@@ -7363,6 +7363,9 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
        boxed value with an int (#2897). */
     { *out = TY_POLY; return 1; }
   }
+  /* fork without a block: both processes return from the call, the parent with the child's pid and the
+     child with nil (the row covers the block form only) */
+  if (sp_streq(name, "fork") && argc == 0 && nt_ref(nt, id, "block") < 0 && !cplan_kernel_owned(c, id, -1, -1)) { *out = TY_POLY; return 1; }
   /* the functions whose row fixes the result (format, system, fork, trap, srand, select, sleep, ...): the row's
      count and block form decide, and none answers where the enclosing chain owns the name */
   { const BuiltinOp *kr = bop_kernel_fn(name, argc, nt_ref(nt, id, "block") >= 0, -1);

@@ -17405,6 +17405,15 @@ SP_COLD static sp_int sp_kernel_fork_blk(sp_Proc *h) {
   sp_proc_call(h, 0, args);
   exit(sp_at_exit_run(0));
 }
+/* Kernel#fork without a block: both processes return from the call, the
+   parent with the child's pid and the child with nil, each keeping the
+   frames it was in, as CRuby's does. Both output streams are flushed first,
+   as for the block form. */
+SP_COLD static sp_RbVal sp_kernel_fork_plain(void) {
+  sp_File_flush(sp_io_stdout()); sp_File_flush(sp_io_stderr());
+  int pid = sp_sched_fork();
+  return pid == 0 ? sp_box_nil() : sp_box_int((sp_int)pid);
+}
 /* lib/sp_exc.c's raise drains the hooks through this */
 #ifndef SPINEL_EXT_HOST
 SP_CONSTRUCTOR static void sp_exc_install_at_exit(void) { sp_at_exit_run_fn = sp_at_exit_run; }

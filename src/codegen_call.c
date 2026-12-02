@@ -7151,7 +7151,7 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   if (nk == NK_IntegerNode || nk == NK_FloatNode || nk == NK_StringNode) return 0;
   int yes = ty_matches_class(c, t, cn, mod, exact);
   if (yes < 0) return 0;
-  int nilcls = sp_streq(cn, "NilClass");
+  int nilcls = sp_streq(cn, "NilClass") && ty_matches_class(c, TY_NIL, cn, mod, exact) == 1;
   int univ = !exact && is_object_root(cn);
   if (!nilcls && (!yes || univ)) return 0;   /* the same answer for nil */
   int tn = ++g_tmp;

@@ -6610,6 +6610,12 @@ int static_isa_cond(Compiler *c, int pred) {
     return 0;
   }
   if (!ty_is_object(rt)) return -1;
+  {
+    NodeKind rnk = nt_kind(nt, recv);
+    if (!nt_is_lvar_or_ivar_read_kind(rnk) && rnk != NK_SelfNode &&
+        rnk != NK_GlobalVariableReadNode && rnk != NK_ClassVariableReadNode)
+      return -1;
+  }
   int rcls = ty_object_class(rt);
   /* a heap object slot may hold nil (its NULL), which is none of these: a
      yes is answered at run time, where the call emitter tests the slot. A
@@ -8342,8 +8348,11 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
         }
         if (classpat >= 0) {
           const char *cn2 = pm_class_name(c, classpat);
-          if (cn2 && ty_matches_class(c, et2, cn2, const_node_class_index(c, classpat), 0) <= 0 &&
-              !(et2 == TY_STRING && sp_streq(cn2, "NilClass"))) class_mismatch = 1;
+          int ck2 = const_node_class_index(c, classpat);
+          int custom_eqq = ck2 >= 0 && call_target(c, classpat, ck2, "===", CT_CMETHOD, NULL) >= 0;
+          if (cn2 && !custom_eqq && ty_matches_class(c, et2, cn2, ck2, 0) <= 0 &&
+              !(et2 == TY_STRING && sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, ck2, 0) == 1))
+            class_mismatch = 1;
         }
       }
       if (class_mismatch) { buf_puts(b, "0"); return 1; }
@@ -10894,7 +10903,7 @@ static int emit_when_scalar_class(Compiler *c, TyKind pt, const char *cn, int mo
   if (emit_io_kind_when(pt, cn, t, b)) return 1;
   if (pt != TY_INT && pt != TY_FLOAT && pt != TY_STRING) return 0;
   int yes = ty_matches_class(c, pt, cn, mod, 0);
-  int nilcls = sp_streq(cn, "NilClass");
+  int nilcls = sp_streq(cn, "NilClass") && ty_matches_class(c, TY_NIL, cn, mod, 0) == 1;
   int univ = is_object_root(cn);
   if (yes < 0 || (!nilcls && (!yes || univ))) return 0;
   /* an Integer or Float scrutinee that can be nil has its sp_oint beside

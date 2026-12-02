@@ -1421,6 +1421,19 @@ void ext_entries_each(void (*f)(const char *cls, const char *meth, void *ud), vo
 static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
   Compiler *c = ud;
   int ci2 = comp_class_at_ruby_path(c, cls);
+  if (ci2 < 0 && cls && !strstr(cls, "::")) {
+    int hit = -1, nhits = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      const char *rn = class_ruby_name(c, k);
+      const char *lf = rn ? strrchr(rn, ':') : NULL;
+      lf = lf ? lf + 1 : rn;
+      if ((lf && sp_streq(lf, cls)) || (c->classes[k].name && sp_streq(c->classes[k].name, cls))) {
+        hit = k;
+        nhits++;
+      }
+    }
+    if (nhits == 1) ci2 = hit;
+  }
   int mi2 = ci2 >= 0 ? comp_cmethod_in_chain(c, ci2, meth, NULL) : -1;
   if (mi2 < 0) {
     fprintf(stderr, "spinel: --ext-entry `%s.%s` does not name a "
@@ -7008,6 +7021,30 @@ static void qc_enclosing_path(const NodeTable *nt, const int *par, int id, char 
   }
 }
 
+/* Owner scope path of class/module header `rh` (e.g. `class A::Point` at top
+   level -> "A"; `class Point` inside `module A` -> "A"; `class ::Point` -> ""). */
+static void qc_header_owner_path(const NodeTable *nt, const int *par, int rh, char *out, size_t outsz) {
+  int rcp = nt_ref(nt, rh, "constant_path");
+  if (rcp < 0 || nt_kind(nt, rcp) != NK_ConstantPathNode) {
+    qc_enclosing_path(nt, par, rh, out, outsz);
+    return;
+  }
+  char chain[QC_MAXDEPTH + 1][64];
+  int abs_anchor = 0;
+  int nc = qc_read_chain(nt, rcp, chain, &abs_anchor);
+  size_t pos = 0;
+  out[0] = 0;
+  if (!abs_anchor) {
+    qc_enclosing_path(nt, par, rh, out, outsz);
+    pos = strlen(out);
+  }
+  for (int i = 0; i < nc - 1; i++) {
+    int w = snprintf(out + pos, outsz - pos, "%s%s", pos ? "::" : "", chain[i]);
+    if (w < 0 || (size_t)w >= outsz - pos) break;
+    pos += (size_t)w;
+  }
+}
+
 /* Refuse a class or module under a builtin parent (`class String::Helper`)
    beside another definition of the same leaf that would collide or merge. */
 static void qc_refuse_builtin_parent_collisions(Compiler *c) {
@@ -7053,6 +7090,32 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
     const char *head = nt_str(nt, nt_ref(nt, cp, "parent"), "name");
     char bpath[256];
     qc_enclosing_path(nt, par, id, bpath, sizeof bpath);
+    /* If `head` resolves to a nested program constant defined earlier in an
+       enclosing lexical scope (e.g. `module App; module String; end; class String::Helper`),
+       the header is not under the builtin. */
+    int shadowed = 0;
+    int cur = id;
+    for (int b = par[id]; b >= 0 && !shadowed; b = par[b]) {
+      if (!class_def_opens_cref(nt, b)) continue;
+      char sc[256];
+      qc_enclosing_path(nt, par, cur, sc, sizeof sc);
+      cur = b;
+      if (!sc[0]) continue;
+      for (int q = ani_first(&defs, head); q < defs.n && sp_streq(defs.e[q].name, head); q++) {
+        int j = defs.e[q].v;
+        if (j == id || !qc_header_runs_first(c, par, j, id)) continue;
+        char own[256] = "";
+        NodeKind jk = nt_kind(nt, j);
+        if (jk == NK_ClassNode || jk == NK_ModuleNode) qc_header_owner_path(nt, par, j, own, sizeof own);
+        else if (jk == NK_ConstantWriteNode) qc_enclosing_path(nt, par, j, own, sizeof own);
+        else {
+          int tgt = nt_ref(nt, j, "target"), jp = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
+          if (jp >= 0) const_path_written(nt, jp, own, sizeof own);
+        }
+        if (sp_streq(own, sc)) { shadowed = 1; break; }
+      }
+    }
+    if (shadowed) continue;
     for (int q = ani_first(&defs, leaf); q < defs.n && sp_streq(defs.e[q].name, leaf); q++) {
       int j = defs.e[q].v;
       if (j == id) continue;
@@ -7095,30 +7158,6 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
   }
   ani_free(&defs);
   free(hdrs);
-}
-
-/* Owner scope path of class/module header `rh` (e.g. `class A::Point` at top
-   level -> "A"; `class Point` inside `module A` -> "A"; `class ::Point` -> ""). */
-static void qc_header_owner_path(const NodeTable *nt, const int *par, int rh, char *out, size_t outsz) {
-  int rcp = nt_ref(nt, rh, "constant_path");
-  if (rcp < 0 || nt_kind(nt, rcp) != NK_ConstantPathNode) {
-    qc_enclosing_path(nt, par, rh, out, outsz);
-    return;
-  }
-  char chain[QC_MAXDEPTH + 1][64];
-  int abs_anchor = 0;
-  int nc = qc_read_chain(nt, rcp, chain, &abs_anchor);
-  size_t pos = 0;
-  out[0] = 0;
-  if (!abs_anchor) {
-    qc_enclosing_path(nt, par, rh, out, outsz);
-    pos = strlen(out);
-  }
-  for (int i = 0; i < nc - 1; i++) {
-    int w = snprintf(out + pos, outsz - pos, "%s%s", pos ? "::" : "", chain[i]);
-    if (w < 0 || (size_t)w >= outsz - pos) break;
-    pos += (size_t)w;
-  }
 }
 
 /* Refuse a compact header `class Point::Sub` under a constant that holds a

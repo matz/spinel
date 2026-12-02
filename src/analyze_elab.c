@@ -14903,22 +14903,51 @@ int elab_class_provisional(const Compiler *c, int k) {
    one the walk gave cname under the same owner (a provisional class goes
    by its leaf, which classes of other owners share); with no owner the
    record holds, any of them. The lowest index, as comp_class_index answers */
-static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner) {
+static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner, int encl) {
   int ci = -1;
+  int rel_path = 0, resolved_owner = owner;
   if (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode) {
-    char path[512] = "";
+    int p = nt_ref(c->nt, cp, "parent");
+    int hd = p;
+    while (hd >= 0 && nt_kind(c->nt, hd) == NK_ConstantPathNode && nt_ref(c->nt, hd, "parent") >= 0)
+      hd = nt_ref(c->nt, hd, "parent");
+    int abs_anc = p < 0 || (hd >= 0 && nt_kind(c->nt, hd) == NK_ConstantPathNode && nt_ref(c->nt, hd, "parent") < 0);
+    rel_path = !abs_anc && p >= 0;
+    char path[512] = "", ppath[512] = "";
     const_path_written(c->nt, cp, path, sizeof path);
-    if (path[0]) ci = comp_class_at_ruby_path(c, path);
+    if (rel_path) const_path_written(c->nt, p, ppath, sizeof ppath);
+    if (rel_path && resolved_owner == LR_UNKNOWN_CLASS && encl >= 0 && encl < c->nclasses &&
+        encl != comp_core_class(c, CORE_OBJECT)) {
+      int obj = comp_core_class(c, CORE_OBJECT);
+      for (int e = encl, d = 0; e >= 0 && e < c->nclasses && e != obj && d < 64;
+           e = c->classes[e].enclosing_class, d++) {
+        const char *ern = class_ruby_name(c, e);
+        if (!ern || !ern[0]) continue;
+        char cand[512];
+        if (path[0] && snprintf(cand, sizeof cand, "%s::%s", ern, path) < (int)sizeof cand) {
+          int hit = comp_class_at_ruby_path(c, cand);
+          if (hit >= 0) { ci = hit; break; }
+        }
+        if (ppath[0] && snprintf(cand, sizeof cand, "%s::%s", ern, ppath) < (int)sizeof cand) {
+          int po = comp_class_at_ruby_path(c, cand);
+          if (po >= 0) { resolved_owner = po; break; }
+        }
+      }
+    }
+    if (ci < 0 && path[0] && (!rel_path || resolved_owner == LR_UNKNOWN_CLASS))
+      ci = comp_class_at_ruby_path(c, path);
   }
-  if (ci < 0) ci = comp_class_at_ruby_path(c, cname);
-  if (ci < 0 && owner >= 0 && owner < c->nclasses) {
+  if (ci < 0 && !(rel_path && resolved_owner >= 0 && resolved_owner < c->nclasses))
+    ci = comp_class_at_ruby_path(c, cname);
+  if (ci < 0 && resolved_owner >= 0 && resolved_owner < c->nclasses) {
     for (int k = 0; k < c->nclasses; k++)
-      if (c->classes[k].enclosing_class == owner && c->classes[k].name && sp_streq(c->classes[k].name, cname)) {
+      if (c->classes[k].enclosing_class == resolved_owner && c->classes[k].name && sp_streq(c->classes[k].name, cname)) {
         ci = k; break;
       }
   }
   for (int i = anh_find(&g_prov_names, cname); i >= 0; i = g_prov_names.next[i])
-    if (sp_streq(g_prov_names.key[i], cname) && (owner == LR_UNKNOWN_CLASS || g_prov_owner[i] == owner) &&
+    if (sp_streq(g_prov_names.key[i], cname) &&
+        (resolved_owner == LR_UNKNOWN_CLASS || g_prov_owner[i] == resolved_owner) &&
         (ci < 0 || g_prov_cls[i] < ci)) ci = g_prov_cls[i];
   return ci;
 }
@@ -15069,11 +15098,11 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
      of its name, which an opening the record has no point for (a proc's
      `class Foo` under the load graph) made */
   int ci = h && h->want >= 0 && h->want < c->nclasses ? h->want
-         : h && h->want == LR_NEW && (nested_hdr || elab_prov_index(c, cp, cname, fown) < 0) ? -1
+         : h && h->want == LR_NEW && (nested_hdr || elab_prov_index(c, cp, cname, fown, encl) < 0) ? -1
          /* (a builtin's reopening at the top level: never a nested class
             that goes by the builtin's leaf during the walk) */
          : h && h->want == LR_BUILTIN ? comp_builtin_class_named(c, cname)
-         : elab_prov_index(c, cp, cname, fown);
+         : elab_prov_index(c, cp, cname, fown, encl);
   int made = ci < 0;
   if (made) {
     /* a nested class (the entity's owner, as the record holds it, is a

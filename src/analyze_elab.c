@@ -8134,8 +8134,13 @@ static int lr_lazy_forces(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
   int b = nt_ref(nt, call, "block"), argc = 0;
-  call_args(nt, call, &argc);
-  return is_lazy_forcing_name(nm, b >= 0 && nt_kind(nt, b) == NK_BlockNode, argc) && (!c->lrec || !lr_defines(c->lrec, nm));
+  const int *av = call_args(nt, call, &argc);
+  int splat = 0;
+  for (int i = 0; i < argc; i++) {
+    NodeKind ak = nt_kind(nt, av[i]);
+    if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) splat = 1;
+  }
+  return is_lazy_forcing_name(nm, b >= 0 && nt_kind(nt, b) == NK_BlockNode, splat ? 0 : argc) && (!c->lrec || !lr_defines(c->lrec, nm));
 }
 static int lr_lazy_value_runs(Compiler *c, const int *par, int n, int q, LrChainWrites *seen, int *sites, int cap);
 /* The calls that force lazy chain x, a use of it, for lr_lazy_value_runs:

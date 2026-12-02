@@ -766,9 +766,39 @@ static int const_node_class_index_tree(Compiler *c, int id) {
       char path[512] = "";
       const_path_written(nt, id, path, sizeof path);
       if (path[0]) k = comp_class_at_ruby_path(c, path);
+      /* Resolve through a parent alias/path (`FoldOuter::METHOD_PARENT::Child`
+         where METHOD_PARENT = FoldTarget): find a member class of `par`'s
+         resolved class or its ancestors. */
+      if (k < 0 && par >= 0) {
+        int pci = const_node_class_index(c, par);
+        const char *lf = nt_str(nt, id, "name");
+        if (pci >= 0 && lf) {
+          for (int a = pci, d = 0; k < 0 && a >= 0 && a < c->nclasses && d <= c->nclasses; a = c->classes[a].parent, d++) {
+            const char *prn = class_ruby_name(c, a);
+            if (prn) {
+              char cand[512];
+              if (snprintf(cand, sizeof cand, "%s::%s", prn, lf) < (int)sizeof cand)
+                k = comp_class_at_ruby_path(c, cand);
+            }
+            for (int m = 0; k < 0 && m < c->classes[a].nincluded_mods; m++) {
+              int mi = c->classes[a].included_mods[m];
+              const char *mrn = mi >= 0 && mi < c->nclasses ? class_ruby_name(c, mi) : NULL;
+              if (mrn) {
+                char cand[512];
+                if (snprintf(cand, sizeof cand, "%s::%s", mrn, lf) < (int)sizeof cand)
+                  k = comp_class_at_ruby_path(c, cand);
+              }
+            }
+          }
+        }
+      }
     }
   }
   if (k < 0 && key) k = comp_class_at_ruby_path(c, key);
+  if (k < 0 && key && comp_class_c_name_exists(c, key)) {
+    for (int j = 0; j < c->nclasses; j++)
+      if (c->classes[j].name && sp_streq(c->classes[j].name, key)) { k = j; break; }
+  }
   /* a class alias the alias table resolves (`K = k`, k holding a Class.new);
      a path's only where its scope holds the alias (a builtin's, `class
      Exception; EA = Al2; end` read as ArgumentError::EA, among them) */

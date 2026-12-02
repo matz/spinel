@@ -2763,8 +2763,12 @@ int        hash_new_blockless(Compiler *c, int recv);  /* blockless Hash.new / {
 /* The receiver of a const_get family call, as a class id: >= 0 a class of the
    program, CG_OBJECT Object when no class reopens it (the same number as
    comp_core_class's none), CG_NONE no receiver, CG_UNTABLED a named receiver
-   the class table lacks (a builtin module, an unknown name). */
+   the class table lacks (a builtin module, an unknown name). A builtin class
+   or module the table lacks is CG_UNTABLED - 1 - its builtin_class_at row
+   (cg_is_untabled), so a lookup can follow that builtin's ancestors. */
 enum { CG_OBJECT = -1, CG_NONE = -2, CG_UNTABLED = -3 };
+int        cg_is_untabled(int rk);                 /* CG_UNTABLED, or a builtin's below it */
+const char *cg_recv_builtin_name(int rk);          /* the builtin a CG_OBJECT or builtin's untabled rk names, or NULL */
 int        const_owned_by_class(Compiler *c, int rk, const char *constname);
 int        const_get_recv_class(Compiler *c, int call, int recv);
 int        const_get_recv_class_for(Compiler *c, int call, int recv, const char *name);   /* ...for a read of leaf name: self in a class method a descendant overrides the leaf in is dynamic (CG_NONE) */

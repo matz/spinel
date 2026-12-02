@@ -48942,7 +48942,10 @@ static void desugar_literal_const_get(Compiler *c) {
       p = q + 2;
     }
     for (int i = 0; ok && i < ns; i++) ok = lcg_defined(nt, segs[i]);
-    if (!ok || ns == 0) continue;
+    /* the first segment is Object's: a top-level constant. One only a
+       module holds (Enumerable's, M's) Object does not see, and the call
+       left as it is answers the NameError */
+    if (!ok || ns == 0 || !const_name_resolves_top_level(c, segs[0])) continue;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     int scope_of = c->nscope[id];
     /* the prefix as a chain of reads; this node becomes the last segment */

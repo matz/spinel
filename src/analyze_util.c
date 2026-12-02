@@ -2840,8 +2840,14 @@ static int class_leaf_any(Compiler *c, const char *leaf) {
    written in its body, or a class or module nested in it? A receiver the
    class table lacks (CG_UNTABLED) holds none: its header would have made
    it a class. */
+int cg_is_untabled(int rk) { return rk <= CG_UNTABLED; }
+const char *cg_recv_builtin_name(int rk) {
+  if (rk == CG_OBJECT) return "Object";
+  const BuiltinClass *r = rk < CG_UNTABLED ? builtin_class_at(CG_UNTABLED - 1 - rk) : NULL;
+  return r ? r->name : NULL;
+}
 int const_owned_by_class(Compiler *c, int rk, const char *constname) {
-  if (rk == CG_NONE || rk == CG_UNTABLED || !constname) return 0;
+  if (rk == CG_NONE || cg_is_untabled(rk) || !constname) return 0;
   if ((rk == CG_OBJECT || rk == comp_core_class(c, CORE_OBJECT)) && const_name_resolves_top_level(c, constname)) return 1;
   if (const_value_owned(c, rk, constname)) return 1;
   return class_nested_leaf(c, rk, constname) >= 0;
@@ -2870,7 +2876,14 @@ int const_get_recv_class(Compiler *c, int call, int recv) {
     if (!nm) return CG_NONE;
     int k = const_node_class_index(c, recv);
     if (k >= 0) return k;
-    return builtin_core_class_slot(nm) == CORE_OBJECT ? CG_OBJECT : CG_UNTABLED;
+    if (builtin_core_class_slot(nm) == CORE_OBJECT) return CG_OBJECT;
+    /* a builtin class or module: its row, so the lookup knows its ancestors */
+    if (is_builtin_class_name(nm) || is_builtin_module_name(nm)) {
+      const BuiltinClass *r;
+      for (int i = 0; (r = builtin_class_at(i)) != NULL; i++)
+        if (sp_streq(r->name, nm)) return CG_UNTABLED - 1 - i;
+    }
+    return CG_UNTABLED;
   }
   if (rk == NK_SelfNode) {
     Scope *s = comp_scope_of(c, call);
@@ -2933,6 +2946,19 @@ int const_set_slot(Compiler *c, int call, const char *n, const char **key) {
    `include` mixes into Object. `class A; X = 1; end;
    Integer.const_get(:X)` is CRuby's NameError: X is A's alone. */
 int const_seen_by_class(Compiler *c, int k, const char *cgn);
+/* Does builtin RB's constant lookup reach the class or module named KN:
+   one of RB's ancestors, or for a module one of Object's, which its lookup
+   goes on to? -1 when RB's ancestors are not known. */
+static int cg_builtin_reaches(const char *rb, const char *kn) {
+  if (!rb || !builtin_ancestor_at(rb, 0)) return -1;
+  for (int pass = 0; pass < 2; pass++) {
+    if (pass && !is_builtin_module_name(rb)) break;
+    const char *b = pass ? "Object" : rb, *a;
+    for (int i = 0; (a = builtin_ancestor_at(b, i)) != NULL; i++)
+      if (sp_streq(a, kn)) return 1;
+  }
+  return 0;
+}
 int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
   if (rk == CG_NONE || const_name_resolves_top_level(c, cgn)) return 1;
   /* a top-level `include M` mixes M into Object, which every receiver
@@ -2940,10 +2966,25 @@ int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
   for (int i = 0; i < c->ntoplevel_includes; i++)
     if (const_seen_by_class(c, c->toplevel_includes[i], cgn)) return 1;
   if (rk >= 0) return const_seen_by_class(c, rk, cgn);
+  /* a builtin receiver (Object, Integer, Comparable) sees what the
+     program's reopenings of its ancestors hold: Object.const_get(:N) does
+     not find Comparable's N, nor Integer's Enumerable's */
+  const char *rb = cg_recv_builtin_name(rk);
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
+    if (!cg_builtin_reaches(rb, kn)) continue;
     if (const_seen_by_class(c, k, cgn)) return 1;
+  }
+  /* a class of the table declared under a builtin by its qualified name
+     (a native_struct "IO::Buffer", keyed by its leaf with no link to the
+     builtin): seen from that builtin and what has it as an ancestor */
+  for (int k = 0; rb && cgn && k < c->nclasses; k++) {
+    const char *rn = class_ruby_name(c, k), *sep = rn ? strstr(rn, "::") : NULL;
+    if (!sep || strstr(sep + 2, "::") || !sp_streq(sep + 2, cgn) || (size_t)(sep - rn) >= 128) continue;
+    char outer[128];
+    memcpy(outer, rn, (size_t)(sep - rn)); outer[sep - rn] = '\0';
+    if (cg_builtin_reaches(rb, outer) == 1) return 1;
   }
   return 0;
 }
@@ -3392,7 +3433,11 @@ int const_defined_from(Compiler *c, int rk, const char *cgn) {
      own name. BasicObject holds only its own. */
   if (rk >= 0 && rk < c->nclasses && cgn && !strstr(cgn, "::") && class_below_object(c, rk))
     return sp_streq(cgn, "BasicObject") || const_seen_by_class(c, rk, cgn);
-  if (rk < 0 || !cgn || strstr(cgn, "::") || const_defined_top_level(c, cgn)) return 1;
+  if (!cgn || strstr(cgn, "::") || const_defined_top_level(c, cgn)) return 1;
+  /* Object or a builtin the table lacks sees what its ancestors hold (not
+     the constant of a module it does not include); another receiver the
+     table lacks keeps the flat answer */
+  if (rk < 0) return cg_builtin_reaches(cg_recv_builtin_name(rk), "Object") < 0 || cg_flat_seen(c, rk, cgn);
   return const_seen_by_class(c, rk, cgn);
 }
 

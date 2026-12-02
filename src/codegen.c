@@ -19216,6 +19216,7 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
     snprintf(arg, asz, "sp_poly_as_strbuf(%s)", v);
   }
   else if (pt == TY_SYMBOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_SYM", v); snprintf(arg, asz, "(sp_sym)%s.v.i", v); }
+  else if (pt == TY_BOOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_BOOL", v); snprintf(arg, asz, "%s.v.b", v); }
   else return 0;
   return 1;
 }

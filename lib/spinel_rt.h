@@ -7460,6 +7460,13 @@ static sp_StrArray *sp_StrArray_from_elems(sp_RbVal v) {
 }
 static inline sp_RbVal sp_yield_one(sp_RbVal v);
 sp_RbVal sp_poly_str_shl(sp_RbVal a, sp_RbVal b);
+sp_RbVal sp_poly_str_shl_builtin(sp_RbVal a, sp_RbVal b);
+static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b);
+static SP_UNUSED sp_RbVal sp_poly_shl_builtin(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && a.v.p)
+    return sp_poly_str_shl_builtin(a, b);
+  return sp_poly_shl(a, b);
+}
 static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) {
   /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&

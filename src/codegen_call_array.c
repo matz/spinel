@@ -2255,9 +2255,10 @@ static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, cons
     free(cb.p);
   }
   /* (a `<<` a subclass of String, Array or Hash defines: its method first,
-     sp_poly_bsub_op; a super into the builtin's runs the helper) */
+     sp_poly_bsub_op; a super into the builtin's runs the builtin helper) */
   char fn[64];
-  if (bsub_op_call(c, id, "<<")) snprintf(fn, sizeof fn, "sp_poly_bsub_op(\"<<\", sp_poly_shl, ");
+  if (cplan_builtin_call(c, id)) snprintf(fn, sizeof fn, "sp_poly_shl_builtin(");
+  else if (bsub_op_call(c, id, "<<")) snprintf(fn, sizeof fn, "sp_poly_bsub_op(\"<<\", sp_poly_shl, ");
   else snprintf(fn, sizeof fn, "sp_poly_shl(");
   if (arms.p) buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d; %s_t%d = %s_t%d, _t%d); _t%d; })",
                          ta, arg, tr, arms.p, tr, fn, t, ta, tr);

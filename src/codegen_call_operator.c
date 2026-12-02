@@ -1896,8 +1896,11 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      (Integer#<< shift -> boxed int, Array#push append -> the array) and returns
      a poly either way, matching the statement-level path. */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "<<") && argc == 1) {
-    /* (a `<<` a subclass of String, Array or Hash defines: its method first) */
-    buf_puts(b, bsub_op_call(c, id, name) ? "sp_poly_bsub_op(\"<<\", sp_poly_shl, " : "sp_poly_shl(");
+    /* (a `<<` a subclass of String, Array or Hash defines: its method first;
+       a builtin-only call such as `super` into String#<< bypasses hooks) */
+    buf_puts(b, cplan_builtin_call(c, id) ? "sp_poly_shl_builtin("
+              : bsub_op_call(c, id, name) ? "sp_poly_bsub_op(\"<<\", sp_poly_shl, "
+                                          : "sp_poly_shl(");
     emit_expr(c, recv, b); buf_puts(b, ", ");
     emit_boxed(c, argv[0], b); buf_puts(b, ")");
     c->args_in_call = recv;

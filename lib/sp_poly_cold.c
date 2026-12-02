@@ -146,22 +146,12 @@ void sp_strbuf_concat_list(sp_String *s, sp_int argc, const sp_RbVal *args, int 
   else sp_String_append_n(s, parts->data, (size_t)parts->len);
 }
 
-/* String#<< on a boxed String handle: check a subclass or reopened String#<<
-   first, then enforce FrozenError before looking at the operand, reject an
-   out-of-range Bignum with RangeError, append an Integer codepoint, or convert
-   other operands through #to_str (TypeError otherwise). */
-sp_RbVal sp_poly_str_shl(sp_RbVal a, sp_RbVal b) {
+/* Builtin String#<< on a boxed String handle (without subclass/reopen hooks):
+   enforce FrozenError before looking at the operand, reject an out-of-range
+   Bignum with RangeError, append an Integer codepoint, or convert other
+   operands through #to_str (TypeError otherwise). */
+sp_RbVal sp_poly_str_shl_builtin(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
-  if (sp_user_binop_hook) {
-    sp_bool h = FALSE;
-    sp_RbVal sub = sp_poly_bsub_obj(a);
-    if (sp_poly_is_user_obj(sub)) {
-      sp_RbVal r = sp_user_binop_hook("<<", sub, b, &h);
-      if (h) return r;
-    }
-    sp_RbVal r = sp_user_binop_hook("<<", a, b, &h);
-    if (h) return r;
-  }
   sp_String *s = (sp_String *)a.v.p;
   sp_strbuf_check_modifiable(s, "<<");
   if (sp_rbval_is_string(b)) {
@@ -187,6 +177,23 @@ sp_RbVal sp_poly_str_shl(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_STR(text);
   sp_String_append_bin(s, text);
   return a;
+}
+
+/* String#<< on a boxed String handle: check a subclass or reopened String#<<
+   first, then fall back to builtin String#<<. */
+sp_RbVal sp_poly_str_shl(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  if (sp_user_binop_hook) {
+    sp_bool h = FALSE;
+    sp_RbVal sub = sp_poly_bsub_obj(a);
+    if (sp_poly_is_user_obj(sub)) {
+      sp_RbVal r = sp_user_binop_hook("<<", sub, b, &h);
+      if (h) return r;
+    }
+    sp_RbVal r = sp_user_binop_hook("<<", a, b, &h);
+    if (h) return r;
+  }
+  return sp_poly_str_shl_builtin(a, b);
 }
 
 /* A sole chomp: arrives with its truth value. General keyword lists

@@ -1132,9 +1132,12 @@ static int emit_method_source_target(Compiler *c, const BopCtx *x, Buf *b, int t
           emit_arm_cells_test(c, t, b);
           buf_puts(b, ") { ");
         }
-        else closed = 1;
+        else {   /* (the last, under no test: it closes the class's arm too) */
+          closed = 1;
+          buf_puts(b, "{ ");
+        }
         emit_method_source_pair(tr4, fv, lv, b);
-        buf_puts(b, " }\nelse ");
+        buf_puts(b, closed ? " } }\nelse " : " }\nelse ");
       }
       if (!closed) buf_printf(b, "{ _t%d = NULL; } }\nelse ", tr4);
     }

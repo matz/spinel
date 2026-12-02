@@ -6696,6 +6696,9 @@ static int entry_ends_in_layer(Compiler *c, int e) {
    (cplan_entry_finds); -1 for any other, whose else the cells do not tell */
 static int entry_end_finds(Compiler *c, int e) {
   if (entry_ends_in_layer(c, e)) return VER_FINDS_NONE;
+  /* (an open history's that an accessor under a run-time condition holds: its else arm's, ver_named_make) */
+  if (e >= 0 && c->scopes[e].entry == ENTRY_NAMED && nt_int(c->nt, c->scopes[e].def_node, "cond_accessor_entry", 0))
+    return cplan_entry_finds(c, e);
   return e >= 0 && c->scopes[e].entry == ENTRY_DISPATCH ? cplan_entry_finds(c, e) : -1;
 }
 /* The class method t of the program's that a call id of the builtin's own name (`new`, `allocate`) on class ci
@@ -8548,7 +8551,8 @@ int cplan_recv_class(Compiler *c, int id, int recv) {
    hold more than one version of the name, or an alias, which names the
    version it captured? */
 int ct_version_named(Compiler *c, const char *nm) {
-  return nm && (elab_method_replaced(c, nm) || elab_method_versions(c, nm) > 1 || elab_method_late(c, nm) || elab_method_vis_gated(c, nm));
+  return nm && (elab_method_replaced(c, nm) || elab_method_versions(c, nm) > 1 || elab_method_late(c, nm) || elab_method_vis_gated(c, nm) ||
+                elab_method_cond_accessor(c, nm));
 }
 /* ...and does a call of nm bind a method only its call's marks keep
    (cr_collect_versions): a replaced version, which the table does not
@@ -9716,6 +9720,27 @@ static int cplan_ancestry_asked(Compiler *c) {
     if (is_ancestry_list_name(nt_str(nt, id, "name"))) return 1;
   return 0;
 }
+/* Does the ancestors walk tell, by the cells, whether each include or prepend of class ci's chain that may not run
+   has run: every such mixin is one under a run-time condition of a class body the walk steps behind its cell
+   (mixin_ancestry_cells)? */
+static int ancestry_cells_tell(Compiler *c, int ci) {
+  for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < c->nclasses; k = c->classes[k].parent, d++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+    for (int i = 0; i < nmx; i++)
+      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && (mx[i].cond || mx[i].may || !mx[i].applied) &&
+          (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0))) return 0;
+    if (k == c->classes[k].parent) break;
+  }
+  /* (nor a module's, which the walk leaves out: a module the chain mixes in may bring it) */
+  for (int k = 0; k < c->nclasses; k++) {
+    int nmx = 0;
+    const LrMixin *mx = comp_class_is_module(c, &c->classes[k]) ? elab_class_mixins(c, k, &nmx) : NULL;
+    for (int i = 0; i < nmx; i++)
+      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && (mx[i].cond || mx[i].may || !mx[i].applied)) return 0;
+  }
+  return 1;
+}
 /* Does the program bind an UnboundMethod held in a value of other kinds too: a bind or bind_call
    (is_method_bind_name) whose receiver is not typed as a Method (a rescue's value, a nullable local, an Array's
    element, a method's answer)? Such a bind has no arm for the UnboundMethod and raises NoMethodError */
@@ -9745,7 +9770,7 @@ static int cplan_capture_boxed_may(Compiler *c, int id) {
   const Scope *behind = &c->scopes[to[n - 1]];
   if (!behind->super_behind || cplan_super_target(c, -1, behind, NULL) >= 0) return 0;
   if (!guard_behind_finds_none(c, to[n - 1], ci, 0, sym)) return CAPTURE_MAY_BUILTIN;
-  return cplan_ancestry_asked(c) || cplan_boxed_bind_asked(c) ? CAPTURE_MAY_ASKED : 0;
+  return (cplan_ancestry_asked(c) && !ancestry_cells_tell(c, ci)) || cplan_boxed_bind_asked(c) ? CAPTURE_MAY_ASKED : 0;
 }
 /* A capture of a record class's (Struct.new's, Data.define's) class method
    the program defines, which the record neither proves defined where it
@@ -17146,8 +17171,9 @@ typedef struct {
    answers from the final methods), an alias or a `&:sym` names, sorted;
    demand: asked for the deferred histories a call names now) */
 typedef struct VerNamedAsks { Compiler *c; VerNamed *v; int n; const unsigned char *sup; int nsup; const char **vc; int nvc; const char **rn; int nrn, demand;
-  int *mh, *mn, *mk, *seen, *cps, stamp; unsigned long long *bydef; int far; } VerNamedAsks;   /* (ver_mixers_build: the mixins by module, a mark per class side, the scopes by def) */
+  int *mh, *mn, *mk, *seen, *cps, stamp; unsigned long long *bydef; int far, acc; } VerNamedAsks;   /* (acc: the history ver_named_kind asks of is held by an accessor, ver_cond_accessor) */   /* (ver_mixers_build: the mixins by module, a mark per class side, the scopes by def) */
 static int ver_named_else(Compiler *c, const VerNamed *w);
+static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
 /* (a name reflection does not answer: a private one is no public list's, feature_limit) */
 static void ver_refl_count(Compiler *c, int vis) {
   if (vis == SP_VIS_PRIVATE) c->nver_refl_priv++;
@@ -17207,6 +17233,13 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
   int e = ver_entry_emit(c, w->cls, w->sg, w->name, w->ar, w->blk, spliced, arm, to, NULL, w->refuse ? 0 : nv, last, els, 0);
   c->scopes[e].entry = ENTRY_NAMED;
   if (w->refl) { nt_node_set_int(nt, c->scopes[e].def_node, "cond_def_refl", 1); ver_refl_count(c, w->vs[0].v->vis); }
+  /* (one an accessor under a run-time condition holds: its readers answer by the cells, entry_end_finds) */
+  for (int i = 0; !w->refuse && i < nv; i++)
+    if (ver_cond_accessor(c, &w->vs[i])) {
+      nt_node_set_int(nt, c->scopes[e].def_node, "cond_accessor_entry", 1);
+      /* (its NoMethodError is a call's; a variable-like call's twin raises NameError, ver_vcall_twins) */
+      if (w->els == VK_NOMETHOD) nt_node_set_int(nt, c->scopes[e].def_node, "cond_raise_els", 1);
+    }
   if (spell) {
     char *u = c->scopes[e].name;
     c->scopes[e].name = spell;
@@ -17403,7 +17436,12 @@ static const char *other_builtin_root(Compiler *c, int cls, int *root) {
    with one the program requires, at the version CRuby ships, cls's own
    reader too, and no definition hook (a conditional hook def replaces the
    no-op the load fires without). */
+static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader);
 int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int certain) {
+  return other_answers(c, cls, sg, name, certain, 1);
+}
+/* (own_reader 0: not cls's own reader, a version of the history the asker stands for, ver_named_kind) */
+static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader) {
   int root = cls, mod = cls >= 0 && comp_class_is_module(c, &c->classes[cls]);
   if (builtin_every_object_answers(name, sg) || is_object_receiver_handoff(name) || is_method_missing_name(name) ||
       is_implicitly_private_name(name) || (sg && is_class_plain_query(name)) ||
@@ -17435,7 +17473,7 @@ int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int cert
   int w = setter_base_name(name, wb, sizeof wb);
   for (int k = cls; k >= 0; k = other_super(c, k)) {
     int has = w ? comp_is_writer(&c->classes[k], wb) : comp_is_reader(&c->classes[k], comp_resolve_alias(c, k, name));
-    if (has && ((certain && !w && k == cls) || c->classes[k].is_struct || c->classes[k].is_data)) return 1;
+    if (has && ((certain && own_reader && !w && k == cls) || c->classes[k].is_struct || c->classes[k].is_data)) return 1;
   }
   return 0;
 }
@@ -17500,7 +17538,8 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
   if (!sg && cls >= 0 && ar >= 0 && ver_builtin_instance_answers(c, cls, name, ar)) return VK_BUILTIN;
   /* (...and Object's own, public, past the farthest history: with no version run, the builtin's on self) */
   if (!sg && cls >= 0 && ar >= 0 && last >= nc - 1 && ver_object_builtin_answers(c, cls, name, ar, blk)) return VK_BUILTIN;
-  if (!bare && cplan_other_answers(c, cls, sg, name, 1)) return VK_KEEP;
+  /* (an accessor's history, ver_cond_accessor: the class's own reader is one of its versions) */
+  if (!bare && other_answers(c, cls, sg, name, 1, !q->acc)) return VK_KEEP;
   if (par >= 0 && !sg && !ar && !blk) {
     mtab_enter(c);   /* (entry construction: an attribute reader the parent's chain holds, and the visibility its table gives it) */
     int rd = comp_reader_in_chain(c, par, name, NULL), pv = rd ? comp_method_vis_in_chain(c, par, name) : 0;
@@ -17511,7 +17550,9 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
   /* (method_missing where the calls run: there at some and not at
      others, the history keeps its handling; at none, NoMethodError) */
   if (cplan_mm_method(c, -1, cls, sg) >= 0 && (mm & 1)) return mm == 1 ? VK_MM : VK_KEEP;
-  return shared && q->nvc && bsearch(&name, q->vc, (size_t)q->nvc, sizeof *q->vc, ver_name_cmp) ? VK_KEEP : VK_NOMETHOD;
+  /* (an accessor's under a run-time condition: a bare call takes the entry's twin, whose else arm raises NameError,
+     ver_vcall_twins) */
+  return shared && !q->acc && q->nvc && bsearch(&name, q->vc, (size_t)q->nvc, sizeof *q->vc, ver_name_cmp) ? VK_KEEP : VK_NOMETHOD;
 }
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a
@@ -17672,8 +17713,10 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
     for (int i = 0; i < nv; i++)
       str_behind |= to[i] >= 0 && c->scopes[to[i]].shadow == SHADOW_PREP && !c->scopes[to[i]].origin_module_ci;
   if (str_behind && ar != (string_reader ? string_boxed_reader_arity(name) : is_spaceship_name(name))) ar = -1;
+  q->acc = (held & 2) != 0;
   if (!refuse && !bycount)
     els = str_behind ? VK_BUILTIN : ver_named_kind(q, cls, sg, name, to, nv, vs[0].hist, vs[0].v->vis, ar, blk, 1, 1);
+  q->acc = 0;
   if (els == VK_KEEP && !held) return;
   if (els == VK_KEEP) refuse = "cond_def_override";
   eb = refuse ? 0 : ver_else_block(c, cls, sg, last, els);
@@ -17684,7 +17727,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   blk |= eb != 0;
   if (!(q->n & (q->n - 1))) q->v = sp_xrealloc(q->v, sizeof *q->v * (size_t)(q->n ? 2 * q->n : 1));
   VerNamed *w = &q->v[q->n++];
-  *w = (VerNamed){ cls, sg, hcls, nv, ar, blk, els, blk && eb != 1, !refuse && held, 0, bycount, last, 0, name, refuse, { { 0 } }, { 0 } };
+  *w = (VerNamed){ cls, sg, hcls, nv, ar, blk, els, blk && eb != 1, !refuse && (held & 1), 0, bycount, last, 0, name, refuse, { { 0 } }, { 0 } };
   memcpy(w->vs, vs, sizeof *vs * (size_t)nv);
   memcpy(w->to, to, sizeof *to * (size_t)nv);
 }
@@ -17738,6 +17781,12 @@ static void ver_named_refuse_at(VerNamedAsks *q, int cls, int sg, const char *na
   if (!(q->n & (q->n - 1))) q->v = sp_xrealloc(q->v, sizeof *q->v * (size_t)(q->n ? 2 * q->n : 1));
   q->v[q->n++] = (VerNamed){ .cls = cls, .sg = sg, .hcls = cls, .atdef = 1, .name = name, .refuse = "cond_def_override" };
 }
+/* Is v an accessor's version of a history that holds one a class body makes under a run-time condition, the method
+   register_attr_versions made of it (elab_hist_cond_accessor)? The history's entry answers by the cells, as a lone
+   def's there (cond_lone) does. */
+static int ver_cond_accessor(Compiler *c, const ElabVersion *v) {
+  return (v->v->kind == LR_READER || v->v->kind == LR_WRITER) && v->v->scope > 0 && elab_hist_cond_accessor(c, v->hist);
+}
 static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   VerNamedAsks *q = arg;
   Compiler *c = q->c;
@@ -17750,11 +17799,12 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   for (int i = 0; i < nv; i++) {
     const LrDef *d = vs[i].v;
     int s = d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD ||
-            (d->kind == LR_ALIAS && ct_versioned_string_reader(c, cls, sg, name)) ? d->scope : 0;
+            (d->kind == LR_ALIAS && ct_versioned_string_reader(c, cls, sg, name)) ||
+            ver_cond_accessor(c, &vs[i]) ? d->scope : 0;
     int st = d->node;
     while (st >= 0 && par[st] >= 0 && nt_kind(c->nt, par[st]) != NK_StatementsNode) st = par[st];   /* (its cell write's, ver_cells_write) */
     if (nt_int(c->nt, d->node, "cond_arm", 0)) return;
-    held |= nt_int(c->nt, d->node, "cond_lone", 0) != 0;
+    held |= nt_int(c->nt, d->node, "cond_lone", 0) != 0 ? 1 : ver_cond_accessor(c, &vs[i]) ? 2 : 0;
     if (st < 0 || par[st] < 0 || (d->may == LR_MAY_IN && st != d->node) || ver_in_unrun_body(c, par, d->node)) { bad = 1; continue; }
     if (string_guard && d->kind == LR_UNDEF) {
       vs[na] = vs[i];
@@ -17823,7 +17873,8 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
       int once = i == hn, near = cv[0].hist == vs[0].hist;
       i = 0;
       if (once && near)
-        for (; i < nv && (kto[i] = comp_method_version(c, k, name, ksg, vs[i].v->node, &dc)) >= 0 && dc == k; i++) {}
+        /* (an accessor's version is the def made of it, register_attr_versions) */
+        for (; i < nv && (kto[i] = comp_method_version(c, k, name, ksg, ver_cond_accessor(c, &vs[i]) ? c->scopes[to[i]].def_node : vs[i].v->node, &dc)) >= 0 && dc == k; i++) {}
       /* (behind the class's own method, which reaches them only through the copies the include path puts behind it, inc_super_reached) */
       if (once && !near && q->cps[2 * k + 2 + ksg] != q->stamp) continue;
       mtab_enter(c);   /* (entry construction: the method the includer's own table holds, which the versions it was made of must be) */
@@ -17852,7 +17903,7 @@ static void ver_named_refuse_defs(Compiler *c, const VerNamed *w) {
   for (int i = 0; i < nv; i++) {
     const int *par = comp_parent_map(c);
     int d = vs[i].v->node, st = d, n0 = nt->count, r;
-    if (!nt_int(nt, d, "cond_lone", 0)) continue;
+    if (!nt_int(nt, d, "cond_lone", 0) && !ver_cond_accessor(c, &vs[i])) continue;
     while (st >= 0 && par[st] >= 0 && nt_kind(nt, par[st]) != NK_StatementsNode) st = par[st];
     if (st < 0 || par[st] < 0) continue;
     nt_node_set_int(nt, r = disp_raise_no_method(c, w->name, w->name, 0, 0), w->refuse, 1);

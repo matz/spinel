@@ -15902,6 +15902,30 @@ static int lr_attr_placed_may(Compiler *c, const LrDef *d) {
   return b && i < b->placed;
 }
 
+/* (an accessor's version under a run-time condition of a class body, lr_applied 2) */
+static int lr_cond_accessor(Compiler *c, const LrDef *d) {
+  return (d->kind == LR_READER || d->kind == LR_WRITER) && !d->body && lr_applied(c, d) == 2;
+}
+/* (does history h hold one?) */
+static int lr_hist_cond_accessor(Compiler *c, const LrHist *h) {
+  for (int j = 0; j < h->n; j++)
+    if (lr_is_version(&h->v[j]) && lr_cond_accessor(c, &h->v[j])) return 1;
+  return 0;
+}
+/* See analyze.h. */
+int elab_method_cond_accessor(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
+    if (lr_hist_cond_accessor(c, &r->hist[i])) return 1;
+  return 0;
+}
+/* See analyze.h. */
+int elab_hist_cond_accessor(Compiler *c, int hist) {
+  LoadRecord *r = c->lrec;
+  return r && r->recorded && hist >= 0 && hist < r->nhist && lr_hist_cond_accessor(c, &r->hist[hist]);
+}
+
 /* See analyze.h. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
@@ -15913,9 +15937,12 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
     int mixed = lr_attr_mixed(h);
     /* (or, on a class side, one whose visibility a method body's word sets: lr_body_word_of) */
     int word = h->b && lr_body_word_of(h);
+    /* (or one that holds an accessor under a run-time condition of a class body, whose entry tells by the cells
+       whether it ran: every accessor version of it a method of its own, elab_hist_cond_accessor) */
+    int cond = lr_hist_cond_accessor(c, h);
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
-      if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d) || !(mixed || word || d->body || lr_attr_placed_may(c, d))) continue;
+      if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d) || !(mixed || word || cond || d->body || lr_attr_placed_may(c, d))) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
       out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, d->scope };
     }

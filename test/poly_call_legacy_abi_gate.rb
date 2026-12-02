@@ -169,9 +169,8 @@ begin
   [method(:String)][0].call
   puts "kernel_zero: no raise"
 rescue => e
-  # CRuby raises ArgumentError here; the poly gate's documented mismatch
-  # answer is NoMethodError (the same class it uses for every other
-  # arity/type mismatch). No undefined register is read.
+  # The wrapper's thunk counts the arguments and raises CRuby's
+  # ArgumentError. No undefined register is read.
   puts "kernel_zero: #{e.class}"
 end
 

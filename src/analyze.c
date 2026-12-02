@@ -52107,24 +52107,36 @@ static void an_phase_method_backstops(Compiler *c) {
          no call site asks for, and the Method stopped being callable at
          all. */
       int is_bam_wrap = bam_is_wrapper(c, sc->idx);
+      /* A receiver's wrapper takes the receiver as its first parameter
+         (__bam_r), which the Method carries in its self slot: a call's
+         first argument is its second parameter. Read at the parameter's
+         own index, `[h.method(:[])][0].call("a")` took the evidence of a
+         second argument no site passes and pinned the key to Integer. */
+      int ev_shift = is_bam_wrap && !bam_kernel_wrapper(c, sc->idx) ? 1 : 0;
       for (int i = 0; i < sc->nparams; i++) {
         LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
         if (p && p->type == TY_UNKNOWN) {
           /* the position's evidence (above): Integer-only keeps the int
              lane, anything else rides the boxed channel; a bam wrapper's
              signature is fixed by the adapter emission */
-          TyKind ev = (i < ndyn && dyn_seen[i]) ? dyn_arg[i] : TY_INT;
+          int ei = i - ev_shift;
+          TyKind ev = (ei >= 0 && ei < ndyn && dyn_seen[ei]) ? dyn_arg[ei] : TY_INT;
           /* A bam wrapper's parameter takes the one kind the sites pass when
              the legacy signature carries it as itself (a String, a Symbol, a
              bool, a typed array): `method(:Integer).call("42")` stamped an
              Integer slot the String argument could never match, and with no
              thunk on a builtin's wrapper the Method was uncallable in the
-             default mode (#4785). Mixed or boxed evidence keeps the int
-             default: poly is the one kind such a wrapper cannot take here.
+             default mode (#4785). Mixed or boxed evidence makes a wrapper
+             of a fixed count take the value boxed: its thunk converts from
+             the box, where the int default refused a String key the
+             program's other Method calls mixed with an Integer. A rest
+             wrapper's thunk takes the rest whatever this says.
              Under --int-overflow=promote the int default is what widens to
              the poly signature every call site there rides, so it stays. */
           if (is_bam_wrap)
-            lv_set_type(p, (!g_promote_mode && (ev == TY_STRING || ev == TY_SYMBOL || ev == TY_BOOL || ty_is_array(ev))) ? ev : TY_INT);
+            lv_set_type(p, g_promote_mode ? TY_INT :
+                           (ev == TY_STRING || ev == TY_SYMBOL || ev == TY_BOOL || ty_is_array(ev)) ? ev :
+                           ev == TY_POLY && sc->rest_idx < 0 ? TY_POLY : TY_INT);
           else
             lv_set_type(p, ev == TY_INT ? TY_INT : TY_POLY);
           msym_pinned = 1;

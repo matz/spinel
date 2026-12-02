@@ -546,9 +546,9 @@ signature cannot bind is CRuby's `ArgumentError`. What is left:
   inside it). A parameter whose type the analyzer could not see at all is
   `Integer` by default, so a method called ONLY through a Method object takes
   Integer arguments; give it one visible call with the intended kinds.
-- A bound builtin's `__bam_` wrapper has no thunk: it keeps the stamped ABIs
-  and declines with `NoMethodError` outside them
-  (`[method(:puts)][0].call(1, 2)`). The proc ABI packs at most 16
+- A bound builtin's `__bam_` wrapper takes the count its visible call sites
+  pass; a call through a poly slot with another count declines with
+  `NoMethodError` (`[method(:puts)][0].call(1, 2)`). The proc ABI packs at most 16
   positional slots, so `Method#to_proc` of a target with more than 16
   positional parameters is not supported.
 - A typed-array adapter value the typed array cannot hold (`arr.method(:push)`

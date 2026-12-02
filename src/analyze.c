@@ -15004,7 +15004,9 @@ static int desugar_enum_method_recv(Compiler *c) {
       changed = 1;
       continue;
     }
-    if (!comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */
+    /* (a super lowered onto the builtin, lower_builtin_supers, is Enumerable's past the class's own method) */
+    int enum_super = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
+    if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */
     /* minmax only where Enumerable really is: a Struct, or a class that mixes
        it in, itself, through a superclass or through an included module
        (whose own minmax builtins/enumerable.rb also answers); a class with a
@@ -46502,9 +46504,13 @@ static void lower_builtin_supers(Compiler *c) {
     /* (the plan says which supers lower, and to which path: CallPlan.bpath) */
     CallPlan sp = cplan_user_fresh(c, id);
     BsuperPath path = (BsuperPath)sp.bpath;
-    if (path == BSP_NONE) continue;
     const Scope *st = comp_super_site(c, s);
     const char *mname = comp_scope_user_name(st);
+    /* (Enumerable's method, which no builtin owner carries: the site's copy desugar_builtins made answers it) */
+    int ecopy = (int)nt_int(nt, id, "enum_copy", -1);
+    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && comp_enum_reaches(c, st->class_id) &&
+                     (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
+    if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
     if (kfn && blk >= 0) continue;
@@ -46512,7 +46518,9 @@ static void lower_builtin_supers(Compiler *c) {
        the `...`, the keywords among them, and the block, lower_super_call's) */
     unsigned sh = cplan_super_args_shape(c, id, s);
     int bare = k == NK_ForwardingSuperNode || (path == BSP_OBJECT && (sh & SAS_BARE));
-    int args = bare ? super_zsuper_args(c, id, s, par0, path == BSP_ARRAY || k == NK_SuperNode) : nt_ref(nt, id, "arguments");
+    int args = bare ? super_zsuper_args(c, id, s, par0, enum_super || path == BSP_ARRAY || k == NK_SuperNode) : nt_ref(nt, id, "arguments");
+    /* (a splat into Enumerable's definition, which takes none, has no route that spreads it yet: the super stays) */
+    if (enum_super && ((bare && args < 0) || (sh & (SAS_KW | SAS_SPLAT)))) continue;
     if (bare && args < 0) {
       /* (an Array subclass's was refused before, for every such parameter list; the other families keep the
          emission they had, which the corpus answers right for a `to_json(...)` prepended to Array) */
@@ -46539,9 +46547,18 @@ static void lower_builtin_supers(Compiler *c) {
     int range[2], spread = path == BSP_OBJECT && (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &range[0], &range[1]);
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
        passing it would make the method a yielding one, spliced at each call) */
+    int pre = nt->count;
     lower_super_call(c, id, s, mn, 0, args, blk, kfn, path == BSP_PREPENDED || (path == BSP_OBJECT && !object_method_reads_block(mn)));
     c->scopes[st->idx].super_lowered = 1;
     int m0 = nt->count;
+    /* (the call, or each arm of its split on block_given?, takes the site's copy) */
+    for (int n = id; enum_super && n < m0; n = n == id ? pre : n + 1) {
+      if (n >= nt->count) break;
+      if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
+        if (ecopy >= 0) nt_node_set_int(nt, n, "enum_copy", ecopy);
+        nt_node_set_int(nt, n, "enum_super", 1);
+      }
+    }
     /* (a module prepended into a builtin keeps its splat as it was: the length dispatch's poly arm for a boxed self
        calls the prepended method itself, which loses builtin_only: a stack overflow for Hash#fetch) */
     if (nt_kind(nt, id) == NK_CallNode) {

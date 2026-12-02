@@ -16668,6 +16668,7 @@ sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n);
    a generator enumerator never reaches this path. */
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons);
+sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool cons);
 /* Blockless each_slice(n) / each_cons(n) / each_with_index on an
    Enumerator: a generator or an endless one is regrouped as it is pulled,
    any other through its items, as before. */

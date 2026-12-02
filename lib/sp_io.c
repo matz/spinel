@@ -2436,6 +2436,11 @@ const char *sp_sock_pack_sockaddr_un(const char *path) {SP_GC_ROOT_STR(path);
    parse rather than a resolution. */
 const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a) {SP_GC_ROOT(a);
   if (!a) sp_raise_cls("SocketError", "no address");
+  if (a->afamily == AF_UNSPEC) {   /* an empty sockaddr packs as "" */
+    char *r = (char *)sp_str_from_bytes("", 0);
+    sp_str_mark_binary(r);
+    return r;
+  }
   if (a->afname && strcmp(a->afname, "AF_UNIX") == 0)
     return sp_sock_pack_sockaddr_un(a->ip);
   return sp_sock_pack_sockaddr_in(a->port, a->ip);
@@ -2821,8 +2826,19 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
    what recvfrom(2) reports: an IP sender is the 4-element row, a UNIX one
    ["AF_UNIX", path] (an unbound or unreported sender's path is empty), and
    an IP socket's stream, which reports none, answers nil. `sock_fam` is the
-   receiving socket's own family, for when no sender is reported. */
-static sp_RbVal sp_sock_from_row(int fam, const char *addr, int alen, int port, int sock_fam) {
+   receiving socket's own family, for when no sender is reported. A
+   Socket answers an Addrinfo of the receiving socket's type instead (an
+   empty-sockaddr one for no sender), as CRuby's Socket#recvfrom does. */
+static sp_RbVal sp_sock_from_row(sp_File *f, int fam, const char *addr, int alen, int port,
+                                 int sock_fam, int stream) {
+  if (strcmp(sp_io_kind_name(f), "Socket") == 0) {
+    extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+    extern sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
+    sp_int stype = stream ? SOCK_STREAM : SOCK_DGRAM;
+    if (fam == AF_UNSPEC) return sp_box_addrinfo(sp_addrinfo_empty(stype));
+    const char *a = sp_str_from_bytes(addr, (size_t)(fam == AF_UNIX ? alen : (int)strlen(addr)));
+    return sp_box_addrinfo(sp_addrinfo_new(a, fam == AF_UNIX ? 0 : port, stype, fam == AF_UNIX));
+  }
   if (fam == AF_UNSPEC && sock_fam != AF_UNIX) return sp_box_nil();
   sp_PolyArray *from = sp_PolyArray_new();
   SP_GC_ROOT(from);
@@ -2888,7 +2904,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
       SP_GC_ROOT_STR(s);
       sp_RbVal payload = sp_box_obj(sp_String_from_cbinstr(s, (int)sp_str_byte_len(s)), SP_BUILTIN_STRBUF);
       SP_GC_ROOT_RBVAL(payload);
-      return sp_sock_recvfrom_pair(payload, sp_sock_from_row(AF_UNSPEC, "", 0, 0, sock_fam));
+      return sp_sock_recvfrom_pair(payload, sp_sock_from_row(f, AF_UNSPEC, "", 0, 0, sock_fam, 1));
     }
   }
   /* (a zero-length read waits and takes a datagram too, as sp_sock_recv) */
@@ -2917,14 +2933,15 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
   if (n < 0) sp_sock_raise_errno("recvfrom(2)");
   /* a stream socket at its end, or asked for no bytes, answers nil (Ruby
      3.3 and later); an empty datagram is still "" */
-  if (n == 0 || fam == AF_UNSPEC) {
-    int stream = sp_sock_fd_stream(sp_io_fd_use(f), &sock_fam);
+  int stream = 0;
+  if (n == 0 || fam == AF_UNSPEC || strcmp(sp_io_kind_name(f), "Socket") == 0) {
+    stream = sp_sock_fd_stream(sp_io_fd_use(f), &sock_fam);
     sp_io_unuse(f);
     if (n == 0 && stream) return NULL;
   }
   sp_RbVal payload = sp_box_obj(sp_String_from_cbinstr(buf, n), SP_BUILTIN_STRBUF);
   SP_GC_ROOT_RBVAL(payload);
-  return sp_sock_recvfrom_pair(payload, sp_sock_from_row(fam, addr, port, port, sock_fam));
+  return sp_sock_recvfrom_pair(payload, sp_sock_from_row(f, fam, addr, port, port, sock_fam, stream));
 }
 sp_int sp_sock_shutdown(sp_File *f, sp_int how) {SP_GC_ROOT(f);
   extern int sp_net_shutdown(int fd, int how);

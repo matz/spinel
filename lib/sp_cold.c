@@ -2897,6 +2897,7 @@ sp_bool sp_file_executable_real(const char *path);
 const char *sp_file_realdirpath(const char *path);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
+sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
 sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
 const char *sp_sockopt_inspect(sp_SockOpt *o);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
@@ -7801,9 +7802,23 @@ sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int i
   a->protocol = 0;
   return a;
 }
+/* The sender a recvfrom(2) reports none for (a connected stream, an
+   unbound UNIX peer): CRuby's Addrinfo of an empty sockaddr, whose family
+   is AF_UNSPEC and whose packed form is "" */
+sp_Addrinfo *sp_addrinfo_empty(sp_int stype) {
+  sp_Addrinfo *a = sp_addrinfo_new("", 0, stype, 0);
+  SP_GC_ROOT(a);
+  const char *s = sp_sprintf("%s", "AF_UNSPEC");
+  sp_gc_wb((void *)a); a->afname = sp_str_retained(s);
+  a->afamily = AF_UNSPEC;
+  return a;
+}
 const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
   if (!a) return sp_sprintf("nil");
-  if (strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s SOCK_STREAM>", a->ip);
+  const char *ust = a->socktype == SOCK_DGRAM ? " SOCK_DGRAM"
+                  : a->socktype == SOCK_STREAM ? " SOCK_STREAM" : "";
+  if (a->afamily == AF_UNSPEC) return sp_sprintf("#<Addrinfo: empty-sockaddr%s>", ust);
+  if (strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s%s>", a->ip, ust);
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
   if (strcmp(a->afname, "AF_INET6") == 0)

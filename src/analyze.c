@@ -3821,104 +3821,6 @@ static void reject_dynamic_mixin_args(Compiler *c) {
   }
 }
 
-static void qc_keep_orig_name(const NodeTable *nt, int node);
-/* The renames rewrite_builtin_alias_receivers has decided and not yet made: a
-   constant node and the class name it takes (an owned copy), and whether
-   its scope holds the name the program wrote (held: the rename keeps it). */
-typedef struct AliasRename { int node; char *name; int held; } AliasRename;
-typedef struct AliasRenames { AliasRename *v; int n, cap; } AliasRenames;
-
-static void alias_rename_add(AliasRenames *q, int node, const char *name, int held) {
-  SP_VEC_ENSURE(q->v, q->cap, q->n + 1, 64);
-  q->v[q->n].node = node;
-  q->v[q->n].name = sp_xstrdup(name);
-  q->v[q->n].held = held;
-  q->n++;
-}
-
-/* Makes the queued renames and frees the queue. */
-static void alias_renames_apply(Compiler *c, AliasRenames *q) {
-  for (int i = 0; i < q->n; i++) {
-    if (q->v[i].held) qc_keep_orig_name(c->nt, q->v[i].node);
-    /* the path as written, for the NameError text alone (const_path_written):
-       qc_orig_name additionally says the scope holds the name and drives the
-       lookups, which a rename whose scope does not hold it must not claim */
-    const char *was = nt_str(c->nt, q->v[i].node, "name");
-    if (was && !nt_str(c->nt, q->v[i].node, "written_name"))
-      nt_node_set_str((NodeTable *)c->nt, q->v[i].node, "written_name", was);
-    nt_set_str((NodeTable *)c->nt, q->v[i].node, "name", q->v[i].name);
-    free(q->v[i].name);
-  }
-  if (q->n > 0) comp_node_class_invalidate(c);
-  free(q->v);
-}
-
-/* Whether a renamed alias read keeps the name the program wrote: its scope
-   holds that name (const_path_misses_member), and a path read finds the
-   alias assigned where it runs (an_const_read_finds, the presence pass's
-   question): `M::Top2` ahead of `module M; Top2 = Top; end` is CRuby's
-   NameError, which the renamed leaf's class would otherwise answer. Asked
-   before any edit, while the node still carries the written name. */
-static int alias_read_held(Compiler *c, int node) {
-  if (const_path_misses_member(c, node)) return 0;
-  return nt_kind(c->nt, node) != NK_ConstantPathNode || an_const_read_finds(c, node, const_key_at(c, node));
-}
-
-/* Asks the class a constant node names when it names a class alias, and
-   queues its rename to that class's name: an alias of a builtin class (one
-   the program reopens included) in every position, an alias of a class of
-   the program (any_class) as a call's receiver only, whose readers in
-   codegen still go by the name (a class value's reflection: constants,
-   instance_method, ...). A `when` or a kind query's argument asks the node
-   (const_node_class_index). */
-static void ask_const_alias_name(Compiler *c, int node, AliasRenames *q, int any_class) {
-  const NodeTable *nt = c->nt;
-  if (node < 0 || nt_kind(nt, node) == NK_NONE) return;
-  NodeKind k = nt_kind(nt, node);
-  /* A ConstantPathNode whose LEAF is the alias (`Outer::OC.five` where
-     `OC = Util`) resolves the same way: constants register by leaf name,
-     and a path receiver with a real class leaf already dispatches. */
-  if (!nt_is_const_ref_kind(k)) return;
-  const char *rn = const_key_at(c, node);
-  if (!rn || comp_class_c_name_exists(c, rn)) return;  /* already a class name */
-  const char *real = resolve_class_alias(c, rn);
-  /* (a builtin the program reopens, IO::Buffer in packages/io, is still
-     dispatched as the builtin, by its name) */
-  if (!real || sp_streq(real, rn) || (!any_class && comp_class_c_name_exists(c, real) && !is_builtin_class_name(real))) return;
-  alias_rename_add(q, node, real, alias_read_held(c, node));
-}
-
-/* `B = IO::Buffer` (a constant aliasing a builtin class) then `B.for`:
-   rewrite the receiver's name to the builtin class's, so the builtin's
-   class-method dispatch, which goes by the receiver's name, resolves it
-   like the direct `IO::Buffer.for`; and `E = Mod::Err` then `E.constants`
-   the same, for the class value's methods codegen answers by the
-   receiver's name. The class argument of is_a?/kind_of?/instance_of?
-   (`x.is_a?(B)`) and each `when` condition (`when B`) of a builtin's alias
-   resolve the same way. Runs once after classes are registered. */
-static void rewrite_builtin_alias_receivers(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  AliasRenames q = {0};
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_WhenNode) {
-      int wn = 0; const int *wc = nt_arr(nt, id, "conditions", &wn);
-      for (int i = 0; i < wn; i++) ask_const_alias_name(c, wc[i], &q, 0);
-      continue;
-    }
-    if (k != NK_CallNode) continue;
-    ask_const_alias_name(c, nt_ref(nt, id, "receiver"), &q, 1);
-    const char *nm = nt_str(nt, id, "name");
-    if (nm && is_kind_query(nm)) {
-      int an; const int *av = nt_call_args(nt, id, &an);
-      if (an == 1 && av) ask_const_alias_name(c, av[0], &q, 0);
-    }
-  }
-  /* The asks above are the load record's, which rebuilds its point map after
-     an edit: every rename waits until the last one is asked. */
-  alias_renames_apply(c, &q);
-}
-
 /* How many classes and modules of the program have the Ruby leaf name nm
    (`Ext::Foo` and a top-level `Foo` both count), and whether one of them
    is nested under another class or module. */
@@ -20943,6 +20845,10 @@ static TyKind isa_narrow_type(Compiler *c, int arg, const Scope *s) {
       (is_builtin_class_name(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name))) {
     cn = c->classes[ci].name;
     ci = -1;
+  }
+  if (ci < 0 && nt_is_const_ref_kind(ak)) {
+    const char *bn = const_node_builtin_name(c, arg);
+    if (bn) cn = bn;
   }
   if (ci >= 0) {
     const ClassInfo *k = &c->classes[ci];
@@ -42079,14 +41985,13 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* ...but a builtin module's or class's own (Math.sqrt(*a), Integer.sqrt):
      its row in the class methods' table, where no class of the program
      takes the constant's name */
-  if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) {
-    const char *cn = nt_str(nt, r, "name");
+  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
+    const char *cn = const_recv_builtin_name(c, r);
     if (!cn || const_node_class_index(c, r) >= 0 || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
   }
-  if (r >= 0 && (nt_is_const_ref_kind(nt_kind(nt, r)))) return 0;
   /* (between?'s arms compare the receiver with the elements' boxes as
      integers, which the C build rejects: it keeps its splat call) */
   if (sp_streq(name, "between?")) return 0;
@@ -49309,7 +49214,6 @@ static void an_phase_desugar_register(Compiler *c) {
   register_removes(c);
   if (elab_check_on(c)) elab_check_surface(c);
   register_globals_consts(c);
-  AN_STEP_V("rewrite_builtin_alias_receivers", rewrite_builtin_alias_receivers(c));
   AN_STEP_V("desugar_dyn_parent_class_leaf", desugar_dyn_parent_class_leaf(c));
   AN_STEP_V("rewrite_builtin_cm_alias_calls", rewrite_builtin_cm_alias_calls(c));   /* Time.stamp -> Time.now, the builtin's */
   AN_STEP_V("route_self_builtin_calls", route_self_builtin_calls(c));   /* U.rand(2) before U's def self.rand -> rand(2), Kernel's */

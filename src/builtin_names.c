@@ -3067,6 +3067,13 @@ int builtin_core_enclosing(int core) {
   return core_enclosing_cache[core];
 }
 
+const char *builtin_enumerator_flag_field(const char *cls) {
+  if (!cls) return NULL;
+  if (strcmp(cls, "Enumerator::Chain") == 0) return "is_chain";
+  if (strcmp(cls, "Enumerator::Product") == 0) return "is_product";
+  return NULL;
+}
+
 /* The builtins whose keyword hash is one more positional, from CRuby's own
    facts (builtin_arity.inc): BAK the instance methods, BALK a library's,
    with the library (io/console's IO#winsize), which hold where

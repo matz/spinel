@@ -1873,19 +1873,39 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
   else {
     int par = k == NK_ConstantPathNode ? nt_ref(nt, node, "parent") : -1;
     LoadPoint p = elab_point_of(c, at);
-    if (par >= 0) pc = lr_class_ref_at(c, par, NULL);
+    int par_core = -1;
+    if (par >= 0) pc = lr_class_ref_at(c, par, &par_core);
     /* a native class a binding declared under a builtin the program does
-       not open (`native_struct "IO::Buffer"`): the class it declared */
+       not open (`native_struct "IO::Buffer"`), or a nested builtin class/
+       exception (`Errno::ENOENT`, `Math::DomainError`, `Enumerator::Chain`,
+       or through an alias `M = Math; M::DomainError`), provided the parent
+       name is not shadowed by an unrelated program constant */
     if (pc < LR_MAIN && par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode) {
-      int nc = lr_native_qualified(c, nt_str(nt, par, "name"), nm);
-      if (nc >= 0) return nc;
+      const char *pnm = lr_written_name(nt, par);
+      const BuiltinClass *pbc = par_core >= 0 ? builtin_class_at(par_core) : NULL;
+      const char *bpnm = pbc ? pbc->name
+                       : (pnm && lr_const_at(c, at, pnm, p, NULL, LR_KEY_CONST) == ELAB_NO ? pnm : NULL);
+      if (bpnm) {
+        int nc = lr_native_qualified(c, bpnm, nm);
+        if (nc >= 0) return nc;
+        if (nm) {
+          char qpath[256];
+          snprintf(qpath, sizeof qpath, "%s::%s", bpnm, nm);
+          int bslot = builtin_core_class_slot(qpath);
+          if (bslot >= 0) {
+            if (core) *core = bslot;
+            if ((ci = comp_core_class(c, bslot)) >= 0) return ci;
+            if (lr_reopened(c->lrec, qpath)) return LR_LATER;
+          }
+        }
+      }
     }
     if (pc < LR_MAIN) return LR_UNKNOWN_CLASS;
     o = lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
   }
   if (o == ELAB_YES) return lr_class_of(c, d, core);
-  /* a name Object does not hold from the program: a core class's or module's */
-  if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm))) {
+  /* a name Object does not hold from the program: a core class's, module's, or exception's */
+  if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {
     int slot = builtin_core_class_slot(nm);
     if (core) *core = slot;
     if ((ci = comp_core_class(c, slot)) >= 0) return ci;

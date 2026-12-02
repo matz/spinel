@@ -7337,7 +7337,7 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
       }
       /* a reopened builtin (`class Module` with a method added) is a class of
          the program too, but its values are the builtin's */
-      if (target >= 0 && !comp_class_in_namespace(c, target) && !sp_streq(cn, "Hash") && !sp_streq(cn, "Array") &&
+      if (target >= 0 && class_is_builtin_class_reopen(c, target) && !sp_streq(cn, "Hash") && !sp_streq(cn, "Array") &&
           (is_builtin_reopen(c->classes[target].name) || builtin_class_id(c->classes[target].name))) {
         buf_printf(b, "sp_poly_kind_of_builtin(%s, \"%s\")", tvref, cn);
         return 1;
@@ -16635,8 +16635,11 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   if (argc > 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) {
     int an = 0; const int *av = call_args(nt, id, &an);
     int pos = 0;
-    for (int ai = 0; ai < an; ai++)
-      if (nt_kind(nt, av[ai]) != NK_KeywordHashNode) pos++;
+    for (int ai = 0; ai < an; ai++) {
+      NodeKind ak = nt_kind(nt, av[ai]);
+      if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) return 0;
+      if (ak != NK_KeywordHashNode) pos++;
+    }
     if (pos > 0) {
       buf_puts(b, "({ ");
       for (int ai = 0; ai < an; ai++) {
@@ -16977,10 +16980,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* (the error a dispatcher's no-method arm builds, builtin_new, names
        the class as ::NoMethodError / ::NameError where a nested definition
        shadows the name: that path is the builtin's too) */
-    int reopen_builtin_new = ci >= 0 &&
-                             (rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0)) &&
-                             is_builtin_reopen(key_name(c, recv)) &&
-                             cplan_user_new(c, id, ci) < 0;
+    const char *bcn_new = const_recv_builtin_name(c, recv);
+    int reopen_builtin_new = ci >= 0 && (rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0) || bcn_new) &&
+                             is_builtin_reopen(bcn_new ? bcn_new : key_name(c, recv)) && cplan_user_new(c, id, ci) < 0;
     /* native (C-backed) class: the declared constructor (see emit_native_ctor) */
     if (!reopen_builtin_new && emit_native_ctor(c, id, ci, argc, argv, b)) { *out = 1; return 1; }
     if (ci >= 0 && c->classes[ci].is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
@@ -17080,9 +17082,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_puts(b, ")");
       { *out = 1; return 1; }
     }
-    /* a builtin exception by its whole path: Errno::ENOENT, not "ENOENT" */
+    /* a builtin exception by its whole path (Errno::ENOENT) or builtin alias */
     const char *cn = superclass_builtin_exc_name(c, nt, recv);
-    if (!cn) cn = nt_str(nt, recv, "name");
+    if (!cn) cn = const_recv_builtin_name(c, recv); if (!cn) cn = nt_str(nt, recv, "name");
     if (cn && is_exc_name(cn)) {
       /* a reopening's own initialize runs on the runtime's exception, but
          not for the error a dispatcher's no-method arm builds (builtin_new) */
@@ -25421,7 +25423,9 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
        answers the name as a value (File.join), the builtin tables or its
        class chain have it, or a class value of the program answers it */
     NodeKind vk = nt_kind(c->nt, vrecv);
-    const char *bn = ci < 0 && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(c->nt, vrecv, "parent") < 0)) ? nt_str(c->nt, vrecv, "name") : NULL;
+    const char *bn = ci < 0 ? const_recv_builtin_name(c, vrecv) : NULL;
+    if (!bn && ci < 0 && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(c->nt, vrecv, "parent") < 0)))
+      bn = nt_str(c->nt, vrecv, "name");
     int bid = bn ? builtin_class_id(bn) : 0;
     if (bid && comp_builtin_class_named(c, bn) < 0) {
       int mod = is_builtin_module_name(bn);
@@ -25948,8 +25952,9 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   const char *name = nt_str(nt, id, "name");
   if (recv < 0 || !name || comp_ntype(c, recv) != TY_CLASS ||
-      nt_kind(nt, recv) != NK_ConstantReadNode) return 0;
-  const char *rcn = nt_str(nt, recv, "name");
+      !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  const char *rcn = const_recv_builtin_name(c, recv);
+  if (!rcn) rcn = nt_str(nt, recv, "name");
   if (!rcn || builtin_class_id(rcn) == 0) return 0;
   int rci = const_node_class_index(c, recv);
   return rci < 0 || call_target(c, id, rci, name, CT_CMETHOD, NULL) < 0;
@@ -37395,8 +37400,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      class-method arms, which took a reopened Regexp for a class of the
      program's and refused `Regexp.union` as a class method none defines;
      a class method the program gives Regexp itself still goes there */
-  if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && key_name(c, recv) &&
-      sp_streq(key_name(c, recv), "Regexp")) {
+  if (const_recv_core_class(c, recv) == CORE_REGEXP) {
     int rci = comp_core_class(c, CORE_REGEXP);
     if ((rci < 0 || call_target(c, id, rci, name, CT_CMETHOD, NULL) < 0) &&
         emit_call_regexp_class_arms(c, id, b, nt, name, recv, argc, argv)) return;

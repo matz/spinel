@@ -12571,7 +12571,8 @@ const char *class_ruby_name(Compiler *c, int ci) {
   }
   c->classes[ci].ruby_name_cache = sp_xstrdup(buf);
   c->classes[ci].ruby_name_derived = 1;
-  if (depth > 1 && c->classes[chain[depth - 1]].ruby_name_cache) comp_class_path_moved();
+  if (depth > 1 && (c->classes[chain[depth - 1]].ruby_name_cache || strstr(buf, "__")))
+    comp_class_path_moved_at(ci);
   return c->classes[ci].ruby_name_cache;
 }
 

@@ -8639,15 +8639,28 @@ int class_value_escapes(Compiler *c, int cid) {
       /* Bare `instance_eval` / `instance_exec` inside a class body or class
          method hands the receiver class into the block as its rebound `self`. */
       if (is_instance_eval_family(un) && nt_ref(nt, u, "receiver") < 0) {
-        if (body_self[u] >= 0) esc[body_self[u]] = 1;
-        else if (body_self[u] == -2) { all = 1; break; }
-        else {
-          Scope *s = comp_scope_of(c, u);
-          if (s && s->is_cmethod) {
+        Scope *s = comp_scope_of(c, u);
+        if (s && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode) {
+          if (s->is_cmethod) {
             if (s->class_id < 0) { all = 1; break; }
             for (int d = 0; d < c->nclasses; d++)
               if (d == s->class_id || is_descendant(c, d, s->class_id)) esc[d] = 1;
           }
+        }
+        else {
+          for (int p = parent[u]; p >= 0; p = parent[p]) {
+            NodeKind pk = nt_kind(nt, p);
+            if (pk == NK_DefNode) break;
+            if (pk == NK_SingletonClassNode) { all = 1; break; }
+            if (pk == NK_ClassNode || pk == NK_ModuleNode) {
+              int owner = elab_header_class(c, p, NULL, NULL);
+              if (owner < 0) { all = 1; break; }
+              for (int d = 0; d < c->nclasses; d++)
+                if (d == owner || is_descendant(c, d, owner)) esc[d] = 1;
+              break;
+            }
+          }
+          if (all) break;
         }
         continue;
       }

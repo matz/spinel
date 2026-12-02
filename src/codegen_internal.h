@@ -3594,7 +3594,7 @@ int is_blockless_block_param_call(Compiler *c, int id);
 const char *blockless_block_param_call_name(Compiler *c, int id);
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty);
 typedef struct BiRen {
-  int cs_nren, bi_nren, cnt, parked;
+  int cs_nren, bi_nren, cnt, parked, ie_exec;
   RenCopy k;
 } BiRen;
 void bi_block_side(BiRen *r);

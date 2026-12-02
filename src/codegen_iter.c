@@ -2174,7 +2174,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
      arm below). `yield([1], **h)` into `|a, b, **kw|` binds a = [1]. A
      block bound in place (bi NULL) is instance_exec's, a method that drops
      an empty `**h` before it yields, so there a `**` alone keeps it on. */
-  int autosplat = (ykw < 0 || (!bi && kwh_only_spreads(nt, ykw))) && block_auto_splats(P, O, Q, R);
+  int autosplat = (ykw < 0 || ((!bi || bi->ie_exec) && kwh_only_spreads(nt, ykw))) && block_auto_splats(P, O, Q, R);
   /* ...but only an EMPTY one: a `**h` that spreads keywords turns it off as
      any keywords do, and only the run time knows which. The values are
      gathered and the lone Array spread there when every `**` is empty; a

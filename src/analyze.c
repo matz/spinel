@@ -4801,7 +4801,8 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
         int cm = r < 0 ? s->is_cmethod : rt == TY_CLASS;
         int rcls = r < 0 ? self_cls : ty_is_object(rt) ? ty_object_class(rt) : cm ? class_recv_static_ci(c, r) : -1;
         int other = r >= 0 && nt_kind(nt, r) != NK_SelfNode;
-        if (is_instance_eval_family(cn)) {
+        if (is_instance_eval_family(cn) &&
+            !(cm && rcls >= 0 && call_target(c, node, rcls, cn, CT_CMETHOD, NULL) >= 0)) {
           if (!cm && (r < 0 || rcls >= 0)) { *rb |= other; return rcls; }
           if (cm) {
             int tc = rcls >= 0 ? rcls
@@ -5627,7 +5628,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
       if (t <= IE_FWD_CLASS && t > IE_FWD_POLY) { saw_cls = 1; *rb |= (IE_FWD_CLASS - t) & 1; }
       else if (t >= 0) cls = cls == -1 || cls == t ? t : -2 - id;
     }
-    if (saw_cls && cls == -1) {
+    if (saw_cls) {
       if (cls_ie_out) *cls_ie_out = -1;
       return -2 - id;
     }

@@ -472,13 +472,6 @@ int class_lacks_own_const(Compiler *c, int k, const char *nm) {
   }
   return 1;
 }
-/* Does the subtree at `root` hold node `id`? */
-static int subtree_holds(const NodeTable *nt, int root, int id) {
-  if (root < 0) return 0;
-  if (root == id) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_holds(nt, _ch, id)) return 1; }
-  return 0;
-}
 /* Is call `call`, `private_constant` (or public_constant, deprecate_constant)
    in a body of class k, sure to be Module's builtin, run on k itself? Not
    when the program defines a method of that name anywhere (an extended
@@ -507,7 +500,7 @@ int const_visibility_call_is_builtin(Compiler *c, int call, int k) {
   nt_nodes_of_kind(nt, NK_AliasMethodNode, &naliases);
   if (naliases > 0) return 0;
   NT_FOREACH_KIND(nt, NK_SingletonClassNode, sc)
-    if (subtree_holds(nt, sc, call)) return 0;
+    if (nt_subtree_contains(nt, sc, call)) return 0;
   return 1;
 }
 /* The program class a constant or constant path names by its leaf, as

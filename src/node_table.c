@@ -2072,6 +2072,26 @@ static NtWalkAction nt_has_kind_cb(const NodeTable *nt, int id, int depth, void 
 int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k) {
   return nt_walk_preorder(nt, root, nt_has_kind_cb, &k);
 }
+typedef struct { const NodeKind *ks; int nk; } NtKindSet;
+static NtWalkAction nt_has_any_kind_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  if (depth > 200) return NT_WALK_SKIP;
+  const NtKindSet *s = (const NtKindSet *)ud;
+  NodeKind k = nt_kind(nt, id);
+  for (int i = 0; i < s->nk; i++) if (k == s->ks[i]) return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+int nt_subtree_has_any_kind(const NodeTable *nt, int root, const NodeKind *ks, int nk) {
+  NtKindSet s = { ks, nk };
+  return nt_walk_preorder(nt, root, nt_has_any_kind_cb, &s);
+}
+static NtWalkAction nt_contains_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)nt; (void)depth;
+  return id == *(const int *)ud ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+int nt_subtree_contains(const NodeTable *nt, int root, int target) {
+  if (target < 0) return 0;
+  return nt_walk_preorder(nt, root, nt_contains_cb, &target);
+}
 int nt_num_refs(const NodeTable *nt, int id) {
   const SpNode *nd = node_at(nt, id);
   return nd ? node_ref_count(nd) : 0;

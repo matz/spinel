@@ -17726,21 +17726,6 @@ int widen_block_key_cmp_params(Compiler *c) {
    two-param block calling it -- `{ |__fa, __fb| pr.call(__fa, __fb) }` -- so
    the fold machinery sees an ordinary block (#2684). The fold emitter places
    the proc call's prelude inside the loop (see emit_reduce_block_expr). */
-/* Does the subtree contain any of the given kinds? */
-static int subtree_has_any_kind(const NodeTable *nt, int root, const NodeKind *ks, int nk, int depth) {
-  if (root < 0 || root >= nt->count || depth > 200) return 0;
-  NodeKind k = nt_kind(nt, root);
-  for (int i = 0; i < nk; i++) if (k == ks[i]) return 1;
-  const SpNode *nd = &nt->nodes[root];
-  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++)
-    if (subtree_has_any_kind(nt, nt_ref_at(nt, root, i), ks, nk, depth + 1)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (subtree_has_any_kind(nt, nd->a[i].ids[j], ks, nk, depth + 1)) return 1;
-  return 0;
-}
-
-/* Does the subtree read local `nm` under a proc-create (a capture)? */
 /* A block that may be materialized as a real proc rather than spliced: its
    call name is one an instantiated user class owns as a yielding or
    &blk-taking method, so a poly receiver there dispatches and the block is
@@ -17850,7 +17835,7 @@ int desugar_block_capture_wrap(Compiler *c) {
     }
     if (captured != 1) continue;
     static const NodeKind bad[] = { NK_NextNode, NK_BreakNode, NK_ReturnNode, NK_RedoNode, NK_YieldNode };
-    if (subtree_has_any_kind(nt, body, bad, 5, 0)) continue;
+    if (nt_subtree_has_any_kind(nt, body, bad, 5)) continue;
 
     int base = nt->count;
     /* The wrapper's params get FRESH names and the body's references are

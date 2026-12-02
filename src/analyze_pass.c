@@ -3799,6 +3799,61 @@ static TyKind infer_type_oa_pinned(Compiler *c, int node) {
   return t;
 }
 
+/* Is `op` an Integer operator that answers an Integer for Integer operands
+   (`**` answers a Rational for a negative exponent)? */
+static int int_closed_operator(const char *op) {
+  static const char *const ops[] = { "+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^", "-@", "~", NULL };
+  for (int k = 0; op && ops[k]; k++)
+    if (sp_streq(op, ops[k])) return 1;
+  return 0;
+}
+
+/* Under --int-overflow=promote, is `n` an Integer the promotion boxed: an
+   Integer, an operator over such Integers, an element of an Integer Array,
+   or a local every write of which is one? Such a value is the kind an
+   Integer Array's setter takes, where another boxed value may be of any
+   kind. `depth` bounds the walk through locals. */
+static int promote_int_value(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  n = nt_paren_single(c->nt, n);
+  if (n < 0 || depth > 4) return 0;
+  TyKind t = infer_type(c, n);
+  if (t == TY_INT) return 1;
+  if (t != TY_POLY) return 0;
+  switch (nt_kind(nt, n)) {
+  case NK_CallNode: {
+    const char *nm = nt_str(nt, n, "name");
+    int recv = nt_ref(nt, n, "receiver");
+    int an; const int *av = nt_call_args(nt, n, &an);
+    if (!nm || recv < 0 || nt_ref(nt, n, "block") >= 0) return 0;
+    if (sp_streq(nm, "[]") && an == 1) {
+      TyKind rt = infer_type(c, recv);
+      return ty_is_array(rt) && ty_array_elem(rt) == TY_INT && infer_type(c, av[0]) == TY_INT;
+    }
+    if (!int_closed_operator(nm) || an > 1 || !promote_int_value(c, recv, depth + 1)) return 0;
+    return an == 0 || promote_int_value(c, av[0], depth + 1);
+  }
+  case NK_LocalVariableReadNode: {
+    const char *nm = nt_str(nt, n, "name");
+    Scope *sc = nm ? comp_scope_of(c, n) : NULL;
+    if (!sc) return 0;
+    int sid = (int)(sc - c->scopes), any = 0;
+    for (int w = comp_lvw_first_valued(c, sid, nm); w >= 0; w = comp_lvw_next_valued(c, w, sid, nm)) {
+      NodeKind wk = nt_kind(nt, w);
+      if (wk == NK_LocalVariableOperatorWriteNode && !int_closed_operator(nt_str(nt, w, "binary_operator")))
+        return 0;
+      if ((wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOperatorWriteNode) ||
+          !promote_int_value(c, nt_ref(nt, w, "value"), depth + 1))
+        return 0;
+      any = 1;
+    }
+    return any;
+  }
+  default:
+    return 0;
+  }
+}
+
 /* The container a call stores into through the pushes it chains onto:
    `@v << a << b` pushes b into @v, as `@v << a; @v << b` does. Only the
    builtin Array push answers its receiver; any other `<<` (an Integer
@@ -4508,6 +4563,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            Hash's pairs (the second stage still takes it) */
         if (kt == TY_INT && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) continue;
         vt = tuple_elem_evidence(c, argv[1], infer_type(c, argv[1]));
+        /* (a value read out of a narrowed table is that table's element, as
+           for an op-assign below: `t[1][1] = t[0][1] * q` stores a Rational) */
+        if (vt == TY_POLY) {
+          TyKind pv = infer_type_oa_pinned(c, argv[1]);
+          if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) vt = pv;
+        }
         knode = argv[0]; vnode = argv[1];
         /* a range key is a splice: the RHS contributes element evidence */
         if (kt == TY_RANGE) {
@@ -4748,7 +4809,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) vt = pv;
         }
         vt = index_op_write_value_type(c, id, recv, (TyKind)vt);
-        opw_boxed = vt == TY_POLY;
+        /* (under promote an Integer is boxed, and an Integer Array holds it) */
+        opw_boxed = vt == TY_POLY && !(g_promote_mode && promote_int_value(c, nt_ref(nt, id, "value"), 0));
       }
     }
     else {
@@ -4932,7 +4994,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
              knows: the typed array cannot be trusted to hold them */
           int poly_src = is_splice && !is_fill && vt == TY_POLY_ARRAY;
           if (is_splice ? !is_fill && !splice_arr && !poly_src : kt != TY_INT && kt != TY_POLY) continue;
-          if (ty_is_untyped(vt) || vt == ty_array_elem(lv->type)) continue;
+          /* (an op-assign's boxed value widens a numeric one, as below) */
+          int opw_widens = opw_boxed && (ty_array_elem(lv->type) == TY_INT || ty_array_elem(lv->type) == TY_FLOAT);
+          if ((ty_is_untyped(vt) && !opw_widens) || vt == ty_array_elem(lv->type)) continue;
           lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1; changed = 1;
           continue;
         }
@@ -5304,6 +5368,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
        converts at run time */
     if (!is_push && !is_splice && vt == TY_POLY && vnode >= 0 && ty_is_array(*slot) && *slot != TY_POLY_ARRAY &&
         !ty_is_array(ty_array_elem(*slot)) && node_is_empty_container(c, vnode))
+      vt = TY_POLY_ARRAY;
+    /* `a[i] op= v` with a boxed v stores what the operator answers, which
+       for an Integer or Float element may be a Rational, a Complex or a
+       Float: the typed setter's conversion truncated it (`r[0] -= h[:k]`
+       with a Rational stored 0). The array is the general one, as a store
+       of such a kind makes it; a boxed value is exempt only for a plain
+       store, whose conversion checks the value it is given. */
+    if (opw_boxed && ty_is_array(*slot) && *slot != TY_POLY_ARRAY &&
+        (ty_array_elem(*slot) == TY_INT || ty_array_elem(*slot) == TY_FLOAT))
       vt = TY_POLY_ARRAY;
     int fits = fold_container_evidence(c, slot, is_push, is_splice, kt, vt);
     /* An ivar hash the write does not fit widens to the poly-keyed variant,

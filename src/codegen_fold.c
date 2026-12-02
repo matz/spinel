@@ -9119,6 +9119,19 @@ else {
    built --share-strings, their handles): one made in the list is held by
    nothing once its own expression ends, and a later argument that
    allocates (`T.new(a.to_s..b.to_s, :"k#{i}")`) collected its ends. */
+/* Is argument v a read whose box copies a by-value struct (a Rational,
+   Complex or Range) into a new cell, before a later argument whose boxing
+   or build allocates, or of a constructor (ctor), whose `_new` allocates the
+   object first? The variable holds the struct, and nothing holds the cell:
+   arg_wants_root leaves a read unrooted. */
+static int struct_box_beside_later(Compiler *c, int v, const int *later, int nlater, int ctor) {
+  Repr r = repr_of(c, v);
+  if (repr_box_form(c, r) != RF_STRUCT || !repr_box_allocates(c, r) || arg_wants_root(c, TY_POLY, v)) return 0;
+  if (ctor) return 1;
+  for (int j = 0; j < nlater; j++)
+    if (repr_box_allocates(c, repr_of(c, later[j])) || subtree_may_allocate(c, later[j])) return 1;
+  return 0;
+}
 int arg_wants_root(Compiler *c, TyKind pt, int provided) {
   if (pt != TY_POLY && pt != TY_STR_RANGE && !needs_root(pt)) return 0;
   if (provided < 0) return 1;
@@ -13148,7 +13161,20 @@ else {
            keywords, so they still bind here.) A post takes its argument from
            the end of the call's, and a positional after a mid-list splat the
            layout could not gather (`g(1, *m, 4)`) a tail parameter. */
-        emit_arg_rooted(c, m, i, argv[L.arg[i]], held ? held[L.arg[i]] : 0, out);
+        int av = argv[L.arg[i]];
+        LocalVar *pv = scope_local(m, m->pnames[i]);
+        if (pv && pv->type == TY_POLY && !(held && held[L.arg[i]]) &&
+            struct_box_beside_later(c, av, argv + L.arg[i] + 1, argc - L.arg[i] - 1, scope_is_initialize(m))) {
+          /* (a variable's Rational, Complex or Range boxed for a poly
+             parameter is a new cell, which a later argument that allocates
+             collected, or a constructor's allocation of the object before
+             initialize roots its parameters: it goes into a rooted temp) */
+          Buf ab; memset(&ab, 0, sizeof ab);
+          emit_arg_or_default(c, m, i, av, &ab);
+          emit_rooted_operand(c, TY_POLY, av, ab.p ? ab.p : "sp_box_nil()", out);
+          free(ab.p);
+        }
+        else emit_arg_rooted(c, m, i, av, held ? held[L.arg[i]] : 0, out);
       }
       else {
         /* No positional arg and no keyword match. If the param is hash-typed

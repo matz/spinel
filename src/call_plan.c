@@ -761,6 +761,12 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   return call_target(c, call, -1, name, CT_TOP, NULL);
 }
 
+/* Does call `call`, on an instance of builtin class cls, keep the builtin's method of `name` over a program's method
+   at the roots: a builtin ahead of them has the name, and the call is in a closure the record does not place, where
+   it may run before the program's def (cplan_root_reopen's binding, cplan_kernel_fn_closed's opening)? */
+static int cplan_root_keeps_builtin(Compiler *c, int call, const char *cls, const char *name) {
+  return builtin_answers_ahead_of(cls, name, NULL) && cplan_in_closure(c, call, 1);
+}
 /* A program's own method on builtin class root (CORE_OBJECT, CORE_NUMERIC,
    CORE_NILCLASS) that call `call` runs, on an instance of builtin class cls
    (a program object's: its chain's builtin root; NULL: one the root does not
@@ -774,7 +780,7 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      so that call keeps the builtin's, as before the def. One in a block the
      record runs at once (`[1].map { |o| o.tap }`) has its statement's
      point, where the record answers below. */
-  if (builtin_answers_ahead_of(cls, name, NULL) && cplan_in_closure(c, call, 1)) return;
+  if (cplan_root_keeps_builtin(c, call, cls, name)) return;
   int rci = comp_core_class(c, root);
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
   /* Where the builtin has the name, the program's def answers only if the
@@ -15460,7 +15466,18 @@ int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name) {
   if (call < 0 || !kernel_private_method(name) || !cplan_call_enforces_vis(c, call)) return 0;
   /* (a word on k's chain, `public :putc`, opens it: the visibility it declares) */
   int at = -1, v = k >= 0 ? cplan_method_vis(c, call, k, name, 0, &at) : SP_VIS_PRIVATE;
-  return at < 0 || v != SP_VIS_PUBLIC;
+  if (at >= 0) return v != SP_VIS_PUBLIC;
+  /* (past it, a method of the roots every object has, which comes before Kernel's (cplan_root_answers: a reopened
+     `class Object`'s, a module's Object includes), at the visibility the roots' lookup has at the call: a public one
+     opens it; a top-level def is private unless a word makes it public) */
+  int oc = comp_core_class(c, CORE_OBJECT), mi = -1, recv = nt_ref(c->nt, call, "receiver");
+  if (oc < 0 || !cplan_root_answers(c, call, k, name, &mi)) return 1;
+  /* (a top-level def, which no class's chain holds, binds to a call on another receiver only where that call keeps
+     no builtin's method of the name, cplan_root_keeps_builtin, as cplan_root_reopen binds it) */
+  if (mi >= 0 && c->scopes[mi].class_id < 0 && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode &&
+      cplan_root_keeps_builtin(c, call, k >= 0 ? cplan_builtin_name_of(c, k) : core_class_name(CORE_OBJECT), name))
+    return 1;
+  return cplan_method_vis(c, call, oc, name, CPV_ROOT, NULL) != SP_VIS_PUBLIC;
 }
 
 /* Does an instance of builtin class cls reach Kernel's function `name` by a send: CRuby's tables give no class on its

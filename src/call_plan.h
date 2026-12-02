@@ -1738,8 +1738,10 @@ int cplan_top_def_vis(Compiler *c, int call, const char *name);
 int cplan_top_def_closed(Compiler *c, int call, const char *name);
 /* Is Kernel's function `name`, a private method of every object, closed to call `call` on an instance of class k
    (-1: of any class): a public_send, or a call with an explicit receiver that is not self, unless a word on k's
-   chain makes it public (`public :putc`)? CRuby's lookup finds it and refuses it, so the receiver's
-   method_missing answers the call, or BasicObject's raises the private-method error. */
+   chain makes it public (`public :putc`), or past that chain a public method of the roots every object has answers
+   the name (cplan_root_answers: a reopened `class Object`'s or a module's Object includes, not a top-level def,
+   which is private)? CRuby's lookup finds it and refuses it, so the receiver's method_missing answers the call, or
+   BasicObject's raises the private-method error. */
 int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name);
 /* Is Kernel's function the target of call id, a send's retargeted call (`o.send(:format, ...)`, `o.__send__`):
    o is an object of a program class with Kernel above it, and neither that class, a class below it that may have

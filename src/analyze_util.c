@@ -167,11 +167,13 @@ static const ANameHash *const_pairs_of(Compiler *c) {
 }
 /* Does the program make a handle of class Socket? A call on the constant
    Socket (or ::Socket) that answers one: new, pair, socketpair, for_fd,
-   tcp, unix and the server-socket makers. */
+   tcp, unix and the server-socket makers. Asked once, of the program as
+   written: the analysis and the emission must agree on it, and the nodes
+   made later (a dispatch's speculative `K.new` arm per class, Socket among
+   them) are not calls the program makes. */
 int program_makes_socket_class(Compiler *c) {
-  unsigned ver = c->nt->version + 1u;
-  if (c->sock_cls_ver == ver) return c->sock_cls;
-  c->sock_cls_ver = ver;
+  if (c->sock_cls_ver) return c->sock_cls;
+  c->sock_cls_ver = 1;
   c->sock_cls = 0;
   static const char *const makers[] = { "new", "pair", "socketpair", "for_fd", "tcp", "unix",
                                         "tcp_server_sockets", "udp_server_sockets",

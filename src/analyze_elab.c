@@ -15982,6 +15982,15 @@ int elab_hist_cond_accessor(Compiler *c, int hist) {
   return r && r->recorded && hist >= 0 && hist < r->nhist && lr_hist_cond_accessor(c, &r->hist[hist]);
 }
 
+/* Is accessor version d one of a statement that runs only in part (LrStmt.fpartial: a body with rescue clauses, a
+   class body's own among them), which the registration does not apply? It is a method of its own, as a def there
+   is, defined where its statement runs. */
+static int lr_attr_partial(Compiler *c, const LrDef *d) {
+  LrStmt f;
+  const LrStmt *s = d->absent || d->unplaced ? NULL : lr_form_facts(c, d->node, lr_stmt_of(c->lrec, d->node), &f);
+  return s && s->region >= 0 && s->fpartial;
+}
+
 /* See analyze.h. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
@@ -15998,7 +16007,8 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
     int cond = lr_hist_cond_accessor(c, h);
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
-      if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d) || !(mixed || word || cond || d->body || lr_attr_placed_may(c, d))) continue;
+      if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d) ||
+          !(mixed || word || cond || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d))) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
       out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, d->scope };
     }

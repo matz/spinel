@@ -789,12 +789,17 @@ int is_stmt_output_name(const char *n) {
   return n && (sp_streq(n, "puts") || sp_streq(n, "print") || sp_streq(n, "p"));
 }
 
-/* the Kernel calls that act (output, an exception, exit) and so run where
-   they stand in a class body, as CRuby runs it top to bottom */
+/* the Kernel calls that act (output, an exception, exit, the random
+   state, input, a process) and so run where they stand in a class body,
+   as CRuby runs it top to bottom: a conversion function (`Integer("zz")`)
+   or a format raises there, and rand moves the generator */
 int is_class_body_acting_name(const char *n) {
   static const char *const names[] = { "puts", "print", "p", "pp", "printf",
     "putc", "warn", "raise", "fail", "exit", "exit!", "abort", "sleep", "at_exit",
-    "srand", "loop", "catch", NULL };
+    "srand", "loop", "catch",
+    "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex", "format", "sprintf",
+    "rand", "gets", "readline", "readlines", "system", "spawn", "exec", "fork", "`", "trap", "select", "open",
+    "test", "syscall", NULL };
   for (int i = 0; n && names[i]; i++) if (sp_streq(n, names[i])) return 1;
   return 0;
 }

@@ -637,7 +637,8 @@ int cplan_rt_site_body(Compiler *c, int ci);
    `[]`, of a Struct or Data class: cplan_as_new) from its arguments through
    a Class value known only at run time (a parameter, an element, a call's
    answer): `k[..]` while no class of the program defines a class method
-   `[]`, or `k.new(..)` with arguments. The one place that says
+   `[]` (in any program: Array and Hash themselves answer it), or
+   `k.new(..)` with arguments. The one place that says
    so; inference, the kind evidence, the instantiation pass and the emitters
    read it. */
 typedef enum { CVC_NONE, CVC_AREF, CVC_NEW } CvCtor;

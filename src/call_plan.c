@@ -8309,8 +8309,11 @@ int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
 
 CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if ((!c->has_arysub && !c->has_record) || nt_kind(nt, id) != NK_CallNode) return CVC_NONE;
+  if (nt_kind(nt, id) != NK_CallNode) return CVC_NONE;
   const char *nm = nt_str(nt, id, "name");
+  /* (`[]` builds an Array or a Hash on those classes themselves, in any
+     program; `new` takes the plan only for a subclass or a record) */
+  if (!c->has_arysub && !c->has_record && !is_aref_name(nm)) return CVC_NONE;
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (!nm || recv < 0 || !is_record_class_cmethod_with_args(nm) ||
@@ -8327,7 +8330,8 @@ CvCtor cplan_cv_ctor_shape(Compiler *c, int id) {
 }
 
 CvCtor cplan_cv_ctor(Compiler *c, int id) {
-  if ((!c->has_arysub && !c->has_record) || nt_kind(c->nt, id) != NK_CallNode) return CVC_NONE;
+  if (nt_kind(c->nt, id) != NK_CallNode) return CVC_NONE;
+  if (!c->has_arysub && !c->has_record && !is_aref_name(nt_str(c->nt, id, "name"))) return CVC_NONE;
   int recv = nt_ref(c->nt, id, "receiver");
   /* a `[]` on any other type than a Class is an index: the cheap answer for
      most `[]`, ahead of the shape's receiver walks */

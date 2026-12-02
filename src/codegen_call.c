@@ -31304,7 +31304,89 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* Does the program read the class Array or Hash as a value anywhere
+   (`@cls = Array`, `[Array, Hash]`, `make(Hash)`), other than as a call's
+   receiver, a class test's operand or a superclass? Only then can a box
+   hold one of them. Memoized per node table; the nodes appended since the
+   last question are the only ones read again. */
+static int core_aref_class_valued(Compiler *c) {
+  static const NodeTable *memo_nt;
+  static int memo_count, memo;
+  const NodeTable *nt = c->nt;
+  if (memo_nt != nt) { memo_nt = nt; memo_count = 0; memo = 0; }
+  if (memo || memo_count >= nt->count) return memo;
+  const int *par = comp_parent_map(c);
+  int r = 0;
+  for (int n = memo_count; n < nt->count; n++) {
+    if (nt_kind(nt, n) != NK_ConstantReadNode) continue;
+    const char *cn = nt_str(nt, n, "name");
+    if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash"))) continue;
+    int p = par ? par[n] : -1;
+    NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
+    if (pk == NK_ConstantPathNode || pk == NK_ClassNode || pk == NK_WhenNode || pk == NK_InNode ||
+        pk == NK_RescueNode) continue;
+    if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == n) continue;
+    if (pk == NK_ArgumentsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode) {
+      const char *pn = nt_str(nt, par[p], "name");
+      if (pn && (sp_streq(pn, "is_a?") || sp_streq(pn, "kind_of?") || sp_streq(pn, "instance_of?") ||
+                 sp_streq(pn, "==="))) continue;
+    }
+    r = 1;
+    break;
+  }
+  memo_count = nt->count; memo = r;
+  return r;
+}
+/* `k[args]` on a boxed receiver that may hold the class Array or Hash
+   itself: those classes' own `[]` builds an Array of the arguments or a
+   Hash of them (sp_builtin_class_aref); any other value takes the call as
+   it compiles without this test. The receiver and the arguments run once,
+   ahead of the test. */
+static int g_core_aref_skip = -1;
+static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || g_core_aref_skip == id || !g_pre || !is_aref_name(nt_str(nt, id, "name")) ||
+      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || comp_ntype(c, recv) != TY_POLY ||
+      repr_of(c, id).kind != RK_BOXED)
+    return 0;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) ||
+      g_n_argov + argc + 2 > MAX_ARG_OVERRIDE || !core_aref_class_valued(c))
+    return 0;
+  int tv = hoist_boxed_rooted(c, recv);
+  int *hsv = NULL, *hvw = NULL;
+  int hn = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), &hsv, &hvw);
+  argov_reserve();
+  view_bind_temp(recv, tv);
+  Buf ab; memset(&ab, 0, sizeof ab);
+  for (int a = 0; a < argc; a++) {
+    buf_puts(&ab, a ? ", " : "(sp_RbVal[]){");
+    emit_boxed(c, argv[a], &ab);
+  }
+  buf_puts(&ab, argc ? "}" : "NULL");
+  Buf eb; memset(&eb, 0, sizeof eb);
+  int sv = g_core_aref_skip;
+  g_core_aref_skip = id;
+  emit_boxed(c, id, &eb);
+  g_core_aref_skip = sv;
+  view_unbind(g_n_argov - 1);
+  char tvn[24], key[64];
+  snprintf(tvn, sizeof tvn, "_t%d", tv);
+  class_value_key(c, recv, tvn, key, sizeof key);
+  int ka = comp_core_class(c, CORE_ARRAY), kh = comp_core_class(c, CORE_HASH);
+  if (ka < 0) ka = builtin_class_id("Array");
+  if (kh < 0) kh = builtin_class_id("Hash");
+  buf_printf(b, "((%s.tag == SP_TAG_CLASS && (%s == %d || %s == %d)) ? "
+                "sp_builtin_class_aref(%s == %d ? 'A' : 'H', %d, %s) : %s)",
+             tvn, key, ka, key, kh, key, ka, argc, ab.p, eb.p ? eb.p : "sp_box_nil()");
+  free(ab.p); free(eb.p);
+  unhoist_dispatch_args(c, hn, hsv, hvw);
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (emit_core_class_aref_test(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
   if (sp_streq(nt_str(c->nt, id, "name"), "===") &&

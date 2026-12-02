@@ -68,7 +68,7 @@ struct CplanMemo {
   unsigned char *root_plain, *root_cstat;
   int *root_mark, croot_mark, root_stamp, *root_scr, croot_scr;
   int *root_at, croot_at;
-  struct RootSc { int n, nmm, nnp, npl; int *v, *np, *pl; } *root_sc;
+  struct RootSc { int n, nmm, nnp, npl, nexcl; int *v, *np, *pl, *excl; } *root_sc;
   int nroot_sc, croot_sc, root_all;
   SpStrIdxSet root_names;
   struct RootNm { int e, ni, n, nc, nr; int *v, *cv; } *root_nm;
@@ -81,7 +81,8 @@ static struct CplanMemo *cplan_memo(Compiler *c) {
 }
 /* (the per-scope and per-name lists of CplanMemo.root_*, dropped when the facts they read move) */
 static void root_memo_clear(struct CplanMemo *m) {
-  for (int i = 0; i < m->nroot_sc; i++) free(m->root_sc[i].v), free(m->root_sc[i].np), free(m->root_sc[i].pl);
+  for (int i = 0; i < m->nroot_sc; i++)
+    free(m->root_sc[i].v), free(m->root_sc[i].np), free(m->root_sc[i].pl), free(m->root_sc[i].excl);
   m->nroot_sc = m->root_all = 0;
   if (m->root_at) memset(m->root_at, 0, sizeof *m->root_at * (size_t)m->croot_at);
   for (int i = 0; i < m->croot_nm; i++) {
@@ -10584,6 +10585,32 @@ static struct CplanMemo *root_memo(Compiler *c) {
    class whose own method of the name answers first; asked only where another method of the name is the program's;
    by place in it, np, those with a method_missing and the classes that are not plain, and pl, the plain ones. The
    scopes no other method's name filters share one list, root_all's) */
+static const struct RootSc *root_all_list(struct CplanMemo *m) {
+  if (m->root_all) return &m->root_sc[m->root_all - 1];
+  int n = m->nroot_base, nnp = 0, npl = 0;
+  for (int i = 0; i < n; i++) {
+    if (i >= m->root_nmm && m->root_plain[m->root_base[i]]) npl++;
+    else nnp++;
+  }
+  struct RootSc r = {
+    n, m->root_nmm, nnp, npl, 0,
+    sp_xmalloc(sizeof(int) * (size_t)(n + 1)),
+    sp_xmalloc(sizeof(int) * (size_t)(nnp + 1)),
+    sp_xmalloc(sizeof(int) * (size_t)(npl + 1)),
+    NULL
+  };
+  int anp = 0, apl = 0;
+  for (int i = 0; i < n; i++) {
+    int j = m->root_base[i];
+    if (i >= m->root_nmm && m->root_plain[j]) r.pl[apl++] = i;
+    else r.np[anp++] = i;
+    r.v[i] = j;
+  }
+  SP_VEC_ENSURE(m->root_sc, m->croot_sc, m->nroot_sc + 1, 16);
+  m->root_sc[m->nroot_sc++] = r;
+  m->root_all = m->nroot_sc;
+  return &m->root_sc[m->root_all - 1];
+}
 static const struct RootSc *root_scope_list(Compiler *c, struct CplanMemo *m, int e) {
   if (e >= m->croot_at) {
     int old = m->croot_at;
@@ -10595,21 +10622,26 @@ static const struct RootSc *root_scope_list(Compiler *c, struct CplanMemo *m, in
   int other = 0;
   for (int t = an_scopes_named_first(c, nm); t >= 0 && !other; t = an_scopes_named_next(c, nm, t))
     other = t != e && !c->scopes[t].is_cmethod;
-  if (!other && m->root_all) return &m->root_sc[(m->root_at[e] = m->root_all) - 1];
-  size_t sz = sizeof(int) * (size_t)(m->nroot_base + 1);
-  struct RootSc r = { 0, 0, 0, 0, sp_xmalloc(sz), sp_xmalloc(sz), sp_xmalloc(sz) };
-  for (int i = 0; i < m->nroot_base; i++) {
-    int j = m->root_base[i];
-    if (other && !cplan_scope_runs_on(c, e, j)) continue;
-    if (i >= m->root_nmm && m->root_plain[j]) r.pl[r.npl++] = r.n;
-    else r.np[r.nnp++] = r.n;
-    r.v[r.n++] = j;
-    r.nmm += i < m->root_nmm;
+  (void)root_all_list(m);
+  if (!other) return &m->root_sc[(m->root_at[e] = m->root_all) - 1];
+  const struct RootSc *base = &m->root_sc[m->root_all - 1];
+  SP_VEC_ENSURE(m->root_scr, m->croot_scr, base->n + 1, 256);
+  int nexcl = 0, nmm = base->nmm, nnp = base->nnp, npl = base->npl;
+  for (int i = 0; i < base->n; i++) {
+    int j = base->v[i];
+    if (cplan_scope_runs_on(c, e, j)) continue;
+    m->root_scr[nexcl++] = i;
+    if (i < m->root_nmm) nmm--;
+    if (i >= m->root_nmm && m->root_plain[j]) npl--;
+    else nnp--;
   }
+  if (!nexcl) return &m->root_sc[(m->root_at[e] = m->root_all) - 1];
+  int *excl = sp_xmalloc(sizeof(int) * (size_t)nexcl);
+  memcpy(excl, m->root_scr, sizeof(int) * (size_t)nexcl);
+  struct RootSc r = { base->n - nexcl, nmm, nnp, npl, nexcl, NULL, NULL, NULL, excl };
   SP_VEC_ENSURE(m->root_sc, m->croot_sc, m->nroot_sc + 1, 16);
   m->root_sc[m->nroot_sc++] = r;
   m->root_at[e] = m->nroot_sc;
-  if (!other) m->root_all = m->nroot_sc;
   return &m->root_sc[m->nroot_sc - 1];
 }
 /* (is a class marked in the current stamp on class j's chain: j and its parents below Object) */
@@ -10648,25 +10680,44 @@ static const struct RootNm *root_name_list(Compiler *c, struct CplanMemo *m, int
   m->root_stamp++;
   for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
     int k = c->scopes[s].class_id;
-    if (k < 0 || k >= c->nclasses || k == oc) continue;
+    if (k < 0 || k >= c->nclasses) continue;
+    if (k == oc) {
+      if (c->scopes[s].is_cmethod) { m->root_mark[k] = m->root_stamp; cls = 1; }
+      continue;
+    }
     m->root_mark[k] = m->root_stamp;
     inst |= !comp_class_is_module(c, &c->classes[k]);
     cls = 1;
   }
   /* (built in the memo's scratch, root_scr: the selves, the plain ones kept and the class sides; the entry keeps
      only those it lists) */
+  const struct RootSc *base = r->excl ? &m->root_sc[m->root_all - 1] : r;
   int nv = r->n + 2, ncv = m->nroot_cside + m->nroot_cscope + 3;
   SP_VEC_ENSURE(m->root_scr, m->croot_scr, nv + r->npl + 1 + ncv, 256);
   int *v = m->root_scr, *keep = v + nv, *cv = keep + r->npl + 1, n = 0, nc = 0;
   /* (the plain ones kept, by place: each whose chain holds the name, and the first whose chain does not) */
   int nk = 0, rep = 0;
-  for (int i = 0; i < r->npl && (inst || !rep); i++) {
-    int hit = inst && root_chain_marked(c, m, r->v[r->pl[i]], oc);
-    if (hit || !rep) keep[nk++] = r->pl[i];
+  for (int i = 0, ex = 0; i < base->npl && (inst || !rep); i++) {
+    int pos = base->pl[i];
+    if (r->excl) {
+      while (ex < r->nexcl && r->excl[ex] < pos) ex++;
+      if (ex < r->nexcl && r->excl[ex] == pos) continue;
+    }
+    int hit = inst && root_chain_marked(c, m, base->v[pos], oc);
+    if (hit || !rep) keep[nk++] = pos;
     rep |= !hit;
   }
-  for (int a = 0, b = 0; a < r->nnp || b < nk;)
-    v[n++] = r->v[b >= nk || (a < r->nnp && r->np[a] < keep[b]) ? r->np[a++] : keep[b++]];
+  for (int a = 0, b = 0, ex = 0;;) {
+    if (r->excl) {
+      while (a < base->nnp) {
+        while (ex < r->nexcl && r->excl[ex] < base->np[a]) ex++;
+        if (ex < r->nexcl && r->excl[ex] == base->np[a]) { a++; continue; }
+        break;
+      }
+    }
+    if (a >= base->nnp && b >= nk) break;
+    v[n++] = base->v[b >= nk || (a < base->nnp && base->np[a] < keep[b]) ? base->np[a++] : keep[b++]];
+  }
   for (int i = 0; i < m->nroot_cside; i++) cv[nc++] = m->root_cside[i];
   int crep[2] = { m->root_rep[0], m->root_rep[1] };
   for (int i = 0; i < m->nroot_cscope; i++) {
@@ -10695,7 +10746,16 @@ int cplan_root_selves(Compiler *c, int id, int **out, int *cap, int *nmm) {
   struct CplanMemo *m = root_memo(c);
   const struct RootSc *r = root_scope_list(c, m, e);
   SP_VEC_ENSURE(*out, *cap, r->n + 1, 64);
-  memcpy(*out, r->v, sizeof(int) * (size_t)r->n);
+  if (!r->excl) memcpy(*out, r->v, sizeof(int) * (size_t)r->n);
+  else {
+    const struct RootSc *base = &m->root_sc[m->root_all - 1];
+    int n = 0;
+    for (int i = 0, ex = 0; i < base->n; i++) {
+      while (ex < r->nexcl && r->excl[ex] < i) ex++;
+      if (ex < r->nexcl && r->excl[ex] == i) continue;
+      (*out)[n++] = base->v[i];
+    }
+  }
   if (nmm) *nmm = r->nmm;
   return r->n;
 }

@@ -4671,12 +4671,30 @@ static const char *method_unit_group(Compiler *c, Scope *s, char *out, size_t sz
    the forwarding shape `delegate :to_a, to: :@m` produces. Answers 0 when the
    method takes anything that cannot be defaulted here (a required, optional or
    keyword parameter, a class method), so the caller skips it. */
-static int obj_to_a_call_tail(Scope *s, char *out, size_t sz) {
-  if (s->nrequired != 0 || s->is_cmethod || s->kwrest_idx >= 0) return 0;
-  int rest_only = s->rest_idx >= 0 && s->nparams == 1;
-  if (s->nparams != 0 && !rest_only) return 0;
-  snprintf(out, sz, "%s%s", rest_only ? ", sp_PolyArray_new()" : "", s->blk_param ? ", NULL" : "");
-  return 1;
+static int obj_conv_takes_none(Compiler *c, int mi);
+static int obj_conv_arity_error(Compiler *c, int mi, char *msg, size_t n);
+/* Can the conversion's zero-argument call enter this to_a: an instance method
+   whose parameters a default or a rest fills (a `**kwrest` takes none here)? */
+static int obj_to_a_qualifies(Compiler *c, int mi) {
+  Scope *s = &c->scopes[mi];
+  return !s->is_cmethod && s->kwrest_idx < 0 && obj_conv_takes_none(c, mi);
+}
+/* The C arguments after self of that call: each parameter's default or empty
+   rest (emit_args_filled), then no block; a default that runs first goes to pre. */
+static void obj_to_a_call_args(Compiler *c, int mi, Buf *pre, Buf *out) {
+  CgPre sv = cg_pre_enter(pre, 0);
+  emit_args_filled(c, mi, -1, ", ", out);
+  cg_pre_leave(sv);
+  if (c->scopes[mi].blk_param) buf_puts(out, ", NULL");
+}
+/* Does class cid's to_a need an argument, so the conversion's call of it is
+   CRuby's ArgumentError (in msg)? */
+static int obj_to_a_needs(Compiler *c, int cid, char *msg, size_t n) {
+  if (c->classes[cid].is_data) return 0;
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, NULL);
+  mtab_leave(c);
+  return mi >= 0 && obj_conv_arity_error(c, mi, msg, n);
 }
 
 /* See codegen_internal.h. */
@@ -4825,8 +4843,9 @@ void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
        function for a call from poly dispatch (#3399) */
     { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }
     if (mi >= 0 && !iter_scope_emitted(c, mi)) mi = -1;   /* a #to_a nothing reaches is not called */
-    char tail[64] = "";
-    if (mi < 0 || !obj_to_a_call_tail(&c->scopes[mi], tail, sizeof tail)) {
+    Buf tail = {0}, tpre = {0};
+    if (mi >= 0 && obj_to_a_qualifies(c, mi)) obj_to_a_call_args(c, mi, &tpre, &tail);
+    if (mi < 0 || !obj_to_a_qualifies(c, mi)) {
       /* No #to_a, but the class defines #each -- the ordinary way to write an
          enumerable, forwarding the block on. Drive it with a collector and walk
          what it yielded; without this the lowering walked the object AS A
@@ -4852,12 +4871,13 @@ void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
                     : ret == TY_INT_ARRAY   ? "sp_box_int_array"
                     : ret == TY_STR_ARRAY   ? "sp_box_str_array"
                     : ret == TY_FLOAT_ARRAY ? "sp_box_float_array" : NULL;
-    if (!box) continue;
-    buf_printf(&arms, " case %d: _t%d = %s(", k, tv, box);
+    if (!box) { free(tail.p); free(tpre.p); continue; }
+    buf_printf(&arms, " case %d: { %s_t%d = %s(", k, tpre.p ? tpre.p : "", tv, box);
     buf_puts(&arms, mc_method(c, &c->scopes[mi]));
     buf_puts(&arms, "(");
     emit_iter_recv(c, k, mi, tv, &arms);
-    buf_printf(&arms, "%s)); break;", tail);
+    buf_printf(&arms, "%s)); break; }", tail.p ? tail.p : "");
+    free(tail.p); free(tpre.p);
   }
   if (arms.p && arms.p[0])
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) switch (_t%d.cls_id) {%s }\n",
@@ -14920,8 +14940,7 @@ static int obj_to_a_method(Compiler *c, int host, int op, int cid, int *defc) {
   }
   if (defc) *defc = ml_mi.def_class;
   { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }   /* the emitted clone (#3399) */
-  char tail[64];
-  if (mi >= 0 && obj_to_a_call_tail(&c->scopes[mi], tail, sizeof tail) && scope_has_callable_symbol(c, mi)) return mi;
+  if (mi >= 0 && obj_to_a_qualifies(c, mi) && scope_has_callable_symbol(c, mi)) return mi;
   /* Not for a Data class: CRuby's Data has no #to_a at all (Struct does), and
      answering its members here turned that NameError into an array. */
   if (cid >= 0 && cid < c->nclasses && c->classes[cid].is_data) return -1;
@@ -14975,7 +14994,8 @@ int obj_to_a_any(Compiler *c, int host, int op) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
-    if (obj_to_a_method(c, host, op, i, NULL) >= 0 || obj_to_a_reader(c, i) >= 0) return 1;
+    char msg[512];
+    if (obj_to_a_method(c, host, op, i, NULL) >= 0 || obj_to_a_reader(c, i) >= 0 || obj_to_a_needs(c, i, msg, sizeof msg)) return 1;
   }
   return 0;
 }
@@ -15011,7 +15031,13 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       int mi = obj_to_a_method(c, -1, -1, i, &defc);
       if (mi < 0) {
         int j = obj_to_a_reader(c, i);
-        if (j < 0) continue;
+        if (j < 0) {
+          /* a to_a that needs an argument: the call's ArgumentError, as CRuby's */
+          char msg[512];
+          if (obj_to_a_needs(c, i, msg, sizeof msg))
+            buf_printf(b, "    case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
+          continue;
+        }
         char fld[256];
         snprintf(fld, sizeof fld, "((sp_%s *)v.v.p)->iv_%s", ci->c_name, iv_c(ci->ivars[j] + 1));
         Buf bx; memset(&bx, 0, sizeof bx);
@@ -15022,13 +15048,15 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       }
       TyKind mret = (TyKind)c->scopes[mi].ret;
       buf_printf(b, "    case %d: {\n", i);
-      char callx[256];
+      char callx[1024];
       /* a value-type class is passed by value, not behind a pointer */
       int vobj = comp_ty_value_obj(c, ty_object(defc));
-      char tail[64] = "";
-      obj_to_a_call_tail(&c->scopes[mi], tail, sizeof tail);   /* qualified in obj_to_a_method: rest/block only */
+      Buf targs = {0}, tpre = {0};
+      obj_to_a_call_args(c, mi, &tpre, &targs);   /* qualified in obj_to_a_method */
       snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)v.v.p%s)" : "%s((sp_%s *)v.v.p%s)",
-               mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, tail);
+               mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, targs.p ? targs.p : "");
+      if (tpre.len) buf_printf(b, "      %s\n", tpre.p);
+      free(targs.p); free(tpre.p);
       buf_puts(b, "      return ");
       if (mret == TY_POLY) buf_puts(b, callx);
       /* an answer that holds its nil beside the value (sp_oint) */
@@ -15149,13 +15177,27 @@ static void emit_obj_yields_pair_dispatch(Compiler *c, Buf *b) {
    Kernel#Array asks first, distinct from to_a (enumeration). Only classes that
    define a no-arg to_ary get a case; sp_kernel_array falls to the to_a hook
    and then to wrapping, so an absent dispatch costs nothing (#4187). */
+/* Can the conversion's zero-argument call enter instance method mi: no
+   parameter, or only ones a default or a rest fills (the call's count rule,
+   call_static_arity_error)? */
+static int obj_conv_takes_none(Compiler *c, int mi) {
+  char msg[512];
+  Scope *m = &c->scopes[mi];
+  return !m->is_cmethod && !call_static_arity_error(c, m, 0, NULL, msg, sizeof msg);
+}
+/* The ArgumentError CRuby raises for the conversion's zero-argument call of
+   method mi when it needs an argument, in msg; 0 when it takes none. */
+static int obj_conv_arity_error(Compiler *c, int mi, char *msg, size_t n) {
+  Scope *m = &c->scopes[mi];
+  return !m->is_cmethod && call_static_arity_error(c, m, 0, NULL, msg, n);
+}
 static int obj_to_ary_method(Compiler *c, int cid, int *defc) {
   MethodLookup ml_mi = { .def_class = defc ? *defc : -1 };
   int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, &ml_mi);
   if (defc) *defc = ml_mi.def_class;
   /* (an undef_method / undef of it leaves the class without one) */
   if (mi >= 0 && cplan_undefined(c, cid, 0, "to_ary")) return -1;
-  if (mi >= 0 && c->scopes[mi].nparams == 0 && scope_has_callable_symbol(c, mi)) return mi;
+  if (mi >= 0 && obj_conv_takes_none(c, mi) && scope_has_callable_symbol(c, mi)) return mi;
   return -1;
 }
 /* Does an instance of class cls, or of a class below it, answer the to_ary
@@ -15168,15 +15210,23 @@ int class_puts_to_ary(Compiler *c, int site, int op, int cls) {
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
     if (k != cls && !is_descendant(c, k, cls)) continue;
     int mi = cplan_implied_target(c, site, op, k, "to_ary", 0, NULL);
-    if (mi >= 0 && c->scopes[mi].nparams == 0 && scope_has_callable_symbol(c, mi)) return 1;
+    if (mi >= 0 && obj_conv_takes_none(c, mi) && scope_has_callable_symbol(c, mi)) return 1;
   }
   return 0;
 }
+/* Does class cid's to_ary need an argument, so the conversion's call of it is
+   CRuby's ArgumentError (in msg)? */
+static int obj_to_ary_needs(Compiler *c, int cid, char *msg, size_t n) {
+  int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, NULL);
+  if (mi < 0 || cplan_undefined(c, cid, 0, "to_ary")) return 0;
+  return obj_conv_arity_error(c, mi, msg, n);
+}
 static int obj_to_ary_any(Compiler *c) {
+  char msg[512];
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
-    if (obj_to_ary_method(c, i, NULL) >= 0) return 1;
+    if (obj_to_ary_method(c, i, NULL) >= 0 || obj_to_ary_needs(c, i, msg, sizeof msg)) return 1;
   }
   return 0;
 }
@@ -15211,7 +15261,13 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
     int defc = -1;
     int mi = obj_to_ary_method(c, i, &defc);
-    if (mi < 0) continue;
+    if (mi < 0) {
+      /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's */
+      char msg[512];
+      if (obj_to_ary_needs(c, i, msg, sizeof msg))
+        buf_printf(b, "    case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
+      continue;
+    }
     buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); return ", i);
     emit_obj_to_ary_call(c, mi, defc, "v", b);
     buf_puts(b, ";\n");
@@ -15350,8 +15406,18 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
      passes none) */
   const Scope *ts = &c->scopes[mi];
   int takes_blk = ts->blk_param && ts->blk_param[0] && !ts->yields;
-  buf_printf(&cx, vobj ? "%s(*(sp_%s *)%s.v.p%s)" : "%s((sp_%s *)%s.v.p%s)",
-             mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v, takes_blk ? ", NULL" : "");
+  buf_printf(&cx, vobj ? "%s(*(sp_%s *)%s.v.p" : "%s((sp_%s *)%s.v.p",
+             mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
+  /* a parameter a default or a rest fills (the method takes no argument
+     otherwise, obj_conv_takes_none); a default that runs first leads the
+     call in a statement expression */
+  Buf pre = {0}; CgPre sv = cg_pre_enter(&pre, 0);
+  emit_args_filled(c, mi, -1, ", ", &cx);
+  cg_pre_leave(sv);
+  if (takes_blk) buf_puts(&cx, ", NULL");
+  buf_puts(&cx, ")");
+  if (pre.len) { Buf w = {0}; buf_printf(&w, "({ %s %s; })", pre.p, cx.p); free(cx.p); cx = w; }
+  free(pre.p);
   if (mret == TY_POLY) buf_puts(b, cx.p);
   else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, mret, cx.p, &bx);
          buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }

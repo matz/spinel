@@ -7401,8 +7401,13 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
       int aci2 = ty_object_class(at), ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_ary", CIT_TABLE, NULL);
       if (ami2 < 0) ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_a", CIT_TABLE, NULL);
       /* an answer that is no Array is the conversion's TypeError (or to_a's
-         turn, for nil): the call is an Array whatever the method's type says */
-      if (ami2 >= 0) { TyKind r = (TyKind)c->scopes[ami2].ret; *out = ty_is_array(r) ? r : TY_POLY_ARRAY; return 1; }
+         turn, for nil): the call is an Array whatever the method's type says.
+         (a method with a parameter is called by the runtime's hook: a poly Array) */
+      if (ami2 >= 0) {
+        TyKind r = (TyKind)c->scopes[ami2].ret;
+        *out = c->scopes[ami2].nparams == 0 && ty_is_array(r) ? r : TY_POLY_ARRAY;
+        return 1;
+      }
     }
     if (at == TY_INT)    { *out = TY_INT_ARRAY; return 1; }    /* Array(int)   -> [int]   */
     if (at == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }  /* Array(float) -> [float] */

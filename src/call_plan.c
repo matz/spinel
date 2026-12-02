@@ -4987,10 +4987,19 @@ int cplan_to_ary_takes(Compiler *c, int k, TyKind t) {
    `instantiated`, ctor_reachable stands in), or the program's String. */
 static int cplan_to_ary_candidate(Compiler *c, int id, int op, const PolyCand *pc, int early) {
   int k = pc->cls, mi = comp_implicit_to_ary_mi(c, id, op, k);
-  if (pc->native || mi < 0 || mi != pc->mi || c->scopes[mi].nparams != 0) return -1;
+  if (pc->native || mi < 0 || mi != pc->mi || !cplan_conv_zero_enters(c, mi)) return -1;
   if (k == cplan_to_ary_string_class(c)) return mi;
   const ClassInfo *ci = &c->classes[k];
   return ci->instantiated || (early && ci->ctor_reachable) ? mi : -1;
+}
+/* Can a conversion's zero-argument call (to_ary, to_a) enter instance method
+   mi: no parameter, or only ones a default or a rest fills? The call's count
+   rule (call_static_arity_error); the arms fill the defaults
+   (emit_obj_to_ary_call). */
+int cplan_conv_zero_enters(Compiler *c, int mi) {
+  char msg[512];
+  Scope *m = &c->scopes[mi];
+  return !m->is_cmethod && !call_static_arity_error(c, m, 0, NULL, msg, sizeof msg);
 }
 /* See call_plan.h. A class whose to_ary the plan answers none for (a call
    that may run before any version exists) keeps the object, as CRuby's
@@ -5038,7 +5047,7 @@ int cplan_boxed_to_ary_classes(Compiler *c, int id, int op, int *out, CplanToAry
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
     int vi = cplan_implied_target(c, id, op, k, "to_ary", 0, &ml);
-    if (vi < 0 || ml.kind == ML_TABLE || c->scopes[vi].nparams != 0) continue;
+    if (vi < 0 || ml.kind == ML_TABLE || !cplan_conv_zero_enters(c, vi)) continue;
     /* (a String subclass that inherits the program's String's to_ary is that String's arm) */
     if (k != cplan_to_ary_string_class(c) && comp_ary_is_str(c, k) && c->scopes[vi].class_id == cplan_to_ary_string_class(c)) continue;
     /* (a String subclass's to_ary has no version entry, so the plan answers its one method wherever it is asked: a value of unknown class gets the arm only where the record proves the method is there when the call runs, and a call it cannot place keeps the String, as the call did before) */

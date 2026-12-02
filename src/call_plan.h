@@ -1043,6 +1043,7 @@ typedef struct CplanToAry { int mi; CtaHow how; } CplanToAry;
 /* The classes whose to_ary that call reaches on a boxed operand, where
    the record proves it: into out[0..cap), with the method each runs
    there and how into ans[0..cap) (may be NULL); the count */
+int cplan_conv_zero_enters(Compiler *c, int mi);   /* a to_ary or to_a the conversion's zero-argument call can enter */
 int cplan_boxed_to_ary_classes(Compiler *c, int id, int op, int *out, CplanToAry *ans, int cap);
 /* The class a value of type t converts as: a program object's class, the
    program's String (CORE_STRING) for a String of either face, -1 for any

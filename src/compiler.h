@@ -2670,6 +2670,9 @@ void comp_node_class_invalidate(Compiler *c);
 void comp_build_node_class_map(Compiler *c);
 int const_node_class_ref(Compiler *c, int id);
 int const_node_core_class(Compiler *c, int id);
+int const_recv_core_class(Compiler *c, int recv);
+const char *const_node_builtin_name(Compiler *c, int id);
+const char *const_recv_builtin_name(Compiler *c, int recv);
 int const_node_class_index(Compiler *c, int id);
 /* Does scope s call `super` in its body or its parameter defaults (analyze.c).
    Analysis and codegen both ask it. */

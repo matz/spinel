@@ -2293,14 +2293,19 @@ static inline const char *isa_match_name(const NodeTable *nt, int arg, char *buf
       (is_builtin_exception_name(q) || builtin_class_id(q) != 0)) return q;
   return l;
 }
-/* ...the same for a constant naming a class of the program: that class's
-   name, as the load record resolves the reference (const_node_class_index),
-   so an alias (`Money = Support::Money`) tests the class it holds */
+/* ...the same for a constant naming a class of the program or a builtin
+   (including constant aliases such as `Money = Support::Money`, `I = Integer`):
+   that class's name via const_node_class_ref / const_node_builtin_name */
 static inline const char *isa_match_class_name(Compiler *c, int arg, char *buf, size_t bufsz) {
   NodeKind k = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
   if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
-    int ci = const_node_class_index(c, arg);
-    if (ci >= 0 && c->classes[ci].name) return c->classes[ci].name;
+    int ref = const_node_class_ref(c, arg);
+    if (ref != CLASS_REF_NONE) {
+      const char *nm = comp_class_ref_name(c, ref);
+      if (nm) return nm;
+    }
+    const char *bn = const_node_builtin_name(c, arg);
+    if (bn) return bn;
   }
   return isa_match_name(c->nt, arg, buf, bufsz);
 }
@@ -2309,8 +2314,16 @@ static inline const char *isa_match_class_name(Compiler *c, int arg, char *buf, 
 static inline const char *isa_match_class(Compiler *c, int arg, char *buf, size_t bufsz, int *ci) {
   NodeKind k = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
   if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
-    int n = const_node_class_index(c, arg);
-    if (n >= 0 && c->classes[n].name) { *ci = n; return c->classes[n].name; }
+    int ref = const_node_class_ref(c, arg);
+    if (CLASS_REF_IS_PROG(ref) && c->classes[ref].name) { *ci = ref; return c->classes[ref].name; }
+    *ci = -1;
+    if (CLASS_REF_IS_CORE(ref)) {
+      const char *nm = core_class_name(CLASS_REF_TO_CORE(ref));
+      if (nm) return nm;
+    }
+    const char *bn = const_node_builtin_name(c, arg);
+    if (bn) return bn;
+    return isa_match_name(c->nt, arg, buf, bufsz);
   }
   *ci = -1;
   return isa_match_name(c->nt, arg, buf, bufsz);

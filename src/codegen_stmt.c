@@ -6575,14 +6575,16 @@ int static_isa_cond(Compiler *c, int pred) {
   if (recv < 0) return -1;
   TyKind rt = comp_ntype(c, recv);
   int ac; const int *av = nt_call_args(nt, pred, &ac);
-  if (ac != 1 || !av || nt_kind(nt, av[0]) != NK_ConstantReadNode) return -1;
+  if (ac != 1 || !av || !nt_is_const_ref_kind(nt_kind(nt, av[0]))) return -1;
   { ConstReadEffect ce = an_const_read_effect(c, av[0]);
     int par_eff = nt_kind(nt, av[0]) == NK_ConstantPathNode && nt_ref(nt, av[0], "parent") >= 0 &&
                   const_read_has_effect(c, nt_ref(nt, av[0], "parent"));
     if (ce.autoload || ce.presence ||
         (ce.class_presence && an_class_needs_presence(c, ce.class_presence - 1)) || par_eff ||
         (!ty_is_object(rt) && const_read_has_effect(c, av[0]))) return -1; }
-  const char *target_name = key_name(c, av[0]);
+  char tnbuf[192];
+  const char *target_name = isa_match_class_name(c, av[0], tnbuf, sizeof tnbuf);
+  if (!target_name) target_name = key_name(c, av[0]);
   if (!target_name) return -1;
   /* A scalar local against a builtin class is answered from its type. Not a
      bool (TrueClass/FalseClass depends on the value), not a Queue (shares its

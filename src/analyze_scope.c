@@ -881,18 +881,37 @@ static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
     if (ci < 0) ci = elab_class_ref_one(c, v);
     if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
     char path[512] = "";
-    if (vk == NK_ConstantPathNode) const_path_written(nt, v, path, sizeof path);
+    if (vk == NK_ConstantPathNode) {
+      const char *en = const_node_errno_name(c, v);
+      if (en) return en;
+      const_path_written(nt, v, path, sizeof path);
+    }
     if (path[0]) {
       ci = comp_class_at_ruby_path(c, path);
       if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
     }
     const char *vn = nt_str(nt, v, "name");
     if (vn && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(nt, v, "parent") < 0))) {
-      ci = comp_class_at_ruby_path(c, vn);
-      if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
-      if (is_builtin_class_name(vn)) {
-        if (out_ci) *out_ci = comp_builtin_class_named(c, vn);
-        return vn;
+      int lex_ambig = 0;
+      if (vk == NK_ConstantReadNode) {
+        Scope *vsc = comp_scope_of(c, v);
+        for (int ec = vsc ? vsc->class_id : -1, d = 0;
+             ec >= 0 && ec != c->toplevel_class && ec != comp_core_class(c, CORE_OBJECT) && d < 16;
+             ec = c->classes[ec].enclosing_class, d++) {
+          const char *ern = class_ruby_name(c, ec);
+          if (!ern) continue;
+          char qn[512];
+          snprintf(qn, sizeof qn, "%s::%s", ern, vn);
+          if (comp_class_at_ruby_path(c, qn) >= 0) { lex_ambig = 1; break; }
+        }
+      }
+      if (!lex_ambig) {
+        ci = comp_class_at_ruby_path(c, vn);
+        if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
+        if (is_builtin_class_name(vn)) {
+          if (out_ci) *out_ci = comp_builtin_class_named(c, vn);
+          return vn;
+        }
       }
     }
     const char *kn = key_name(c, v);

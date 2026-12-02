@@ -371,8 +371,10 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
   /* Queue and SizedQueue are one runtime object told apart by its bound, so
      these two cannot be answered statically from TY_QUEUE alone -- a
      SizedQueue reported false for its own class (#3466). */
-  { const char *qcn = key_name(c, argv[0]);
-    if (eff_rt == TY_QUEUE && qcn &&
+  { char qbuf[192]; int qci = -1;
+    const char *qcn = isa_match_class(c, argv[0], qbuf, sizeof qbuf, &qci);
+    if (!qcn) qcn = key_name(c, argv[0]);
+    if (eff_rt == TY_QUEUE && qcn && (qci < 0 || class_is_builtin_class_reopen(c, qci)) &&
         (is_queue_class_name(qcn))) {
       int tq3 = ++g_tmp;
       int want_sized = sp_streq(qcn, "SizedQueue");
@@ -390,16 +392,26 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
      and is_a?(Enumerator::Product) are asked at run time; from TY_ENUMERATOR
      alone they folded to false. Both classes are leaves under Enumerator,
      so instance_of? asks the same. */
-  if (eff_rt == TY_ENUMERATOR && nt_kind(nt, argv[0]) == NK_ConstantPathNode) {
-    int epar = nt_ref(nt, argv[0], "parent");
-    const char *ecn = nt_str(nt, argv[0], "name");
-    if (epar >= 0 && nt_kind(nt, epar) == NK_ConstantReadNode && ecn &&
-        nt_str(nt, epar, "name") && sp_streq(nt_str(nt, epar, "name"), "Enumerator") &&
-        (sp_streq(ecn, "Chain") || sp_streq(ecn, "Product"))) {
+  if (eff_rt == TY_ENUMERATOR) {
+    char eqbuf[192];
+    int eci = -1;
+    const char *eq = isa_match_class(c, argv[0], eqbuf, sizeof eqbuf, &eci);
+    const char *fld = (eq && (eci < 0 || class_is_builtin_class_reopen(c, eci))) ? builtin_enumerator_flag_field(eq) : NULL;
+    if (!fld && eci < 0 && nt_kind(nt, argv[0]) == NK_ConstantPathNode) {
+      int epar = nt_ref(nt, argv[0], "parent");
+      const char *ecn = nt_str(nt, argv[0], "name");
+      const char *epbn = epar >= 0 ? const_node_builtin_name(c, epar) : NULL;
+      if (!epbn && epar >= 0 && nt_kind(nt, epar) == NK_ConstantReadNode) epbn = nt_str(nt, epar, "name");
+      if (epbn && ecn) {
+        char pbuf[192];
+        snprintf(pbuf, sizeof pbuf, "%s::%s", epbn, ecn);
+        fld = builtin_enumerator_flag_field(pbuf);
+      }
+    }
+    if (fld) {
       int te = ++g_tmp;
       buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, recv, b);
-      buf_printf(b, "; (sp_bool)(_t%d && _t%d->%s); })", te, te,
-                 sp_streq(ecn, "Chain") ? "is_chain" : "is_product");
+      buf_printf(b, "; (sp_bool)(_t%d && _t%d->%s); })", te, te, fld);
       return 1;
     }
   }
@@ -1388,19 +1400,17 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     }
     /* a bool receiver's class depends on its VALUE: true is a TrueClass,
        false a FalseClass (ty_matches_class carries only the type) */
-    {
-      int bci = nt_is_const_ref_kind(nt_kind(nt, argv[0])) ? const_node_class_index(c, argv[0]) : -1;
-      const char *bcn = key_name(c, argv[0]);
-      if (rt == TY_BOOL && bcn && (bci < 0 || class_is_builtin_class_reopen(c, bci)) && is_boolean_class_name(bcn)) {
-        buf_puts(b, "(("); emit_expr(c, recv, b);
-        buf_printf(b, ") %s 0)", sp_streq(bcn, "TrueClass") ? "!=" : "==");
-        return 1;
-      }
+    char kbuf[192]; int kcls = -1;
+    const char *kcn = isa_match_class(c, argv[0], kbuf, sizeof kbuf, &kcls);
+    const char *bcn = kcn ? kcn : key_name(c, argv[0]);
+    if (rt == TY_BOOL && bcn && (kcls < 0 || class_is_builtin_class_reopen(c, kcls)) && is_boolean_class_name(bcn)) {
+      buf_puts(b, "(("); emit_expr(c, recv, b);
+      buf_printf(b, ") %s 0)", sp_streq(bcn, "TrueClass") ? "!=" : "==");
+      return 1;
     }
     if (emit_isa_runtime_flag_class(c, nt, name, eff_rt, recv, argv, b)) return 1;
     /* (the class the constant names: an alias's is the class it holds) */
-    int kcls = nt_is_const_ref_kind(nt_kind(nt, argv[0])) ? const_node_class_index(c, argv[0]) : -1;
-    const char *kcn = kcls >= 0 && c->classes[kcls].name ? c->classes[kcls].name : nt_str(nt, argv[0], "name");
+    if (!kcn) kcn = nt_str(nt, argv[0], "name");
     int yes = ty_matches_class(c, eff_rt, kcn, kcls, sp_streq(name, "instance_of?"));
     /* an Integer or a Float reads its nil flag at run time, as nil?
        does: the nullable-value analysis does not see every way nil reaches

@@ -3518,6 +3518,11 @@ static void emit_const_undefined_raise(Buf *b, const char *checks, const char *n
    PAR_ID the parent node (builtin_scoped_const_type gives its type); 0 for
    a name the compiler does not read there. */
 int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b) {
+  if (par_id >= 0) {
+    const char *bn = const_node_builtin_name(c, par_id);
+    if (bn) par_nm = bn;
+    else if (const_node_class_index(c, par_id) >= 0) par_nm = NULL;
+  }
   if (par_nm && sp_streq(par_nm, "Float") && nm) {
     if (sp_streq(nm, "MAX"))      { buf_puts(b, "DBL_MAX"); return 1; }
     if (sp_streq(nm, "MIN"))      { buf_puts(b, "DBL_MIN"); return 1; }
@@ -3747,17 +3752,19 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         buf_printf(b, "((sp_Class){%d})", _cidx);  /* user class as value: TY_CLASS unboxed */
       }
       else {
-        int _bcid = builtin_class_id(nm);
+        const char *bn = const_node_builtin_name(c, id);
+        const char *cnm = bn ? bn : nm;
+        int _bcid = builtin_class_id(cnm);
         if (_bcid != 0)
           buf_printf(b, "((sp_Class){%d})", _bcid);  /* builtin class as value */
-        else if (is_builtin_exception_name(nm) || is_builtin_class_name(nm) ||
-                 is_builtin_module_name(nm)) {
+        else if (is_builtin_exception_name(cnm) || is_builtin_class_name(cnm) ||
+                 is_builtin_module_name(cnm)) {
           /* a builtin class, module or exception class with no cls_id of its
              own (SystemCallError, LoadError, Process, GC, Method, Random,
              OpenStruct): a name-backed Class value -- sp_class_eq and the
              boxed form both compare by name, and an instance's #class
              answers the same (`Random.new.class`) */
-          emit_builtin_class_value(c, nm, b);
+          emit_builtin_class_value(c, cnm, b);
         }
         else {
           /* A constant defined NOWHERE in the program: spinel is closed-world
@@ -3819,35 +3826,45 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         }
       }
     }
-    /* a ::-scoped BUILTIN class is a first-class Class value (#2840) */
-    if (par_nmc && nm) {
-      char qbuf[160];
-      snprintf(qbuf, sizeof qbuf, "%s::%s", par_nmc, nm);
-      int qid = builtin_class_id(qbuf);
-      /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
-         class (const_path_program_member) */
-      int prog = (qid != 0 || is_builtin_exception_name(qbuf)) &&
-                 (const_path_program_member(c, id, par_idc, par_nmc, nm) ||
-                  const_path_program_const(c, par_idc, nm));
-      if (qid != 0 && !prog) {
-        emit_builtin_class_value(c, qbuf, b);
-        return 1;
-      }
-      /* the Errno:: family (and its id-less siblings) is a name-backed
-         Class value; raised exceptions carry this same qualified name */
-      if (is_builtin_exception_name(qbuf) && !prog) {
-        emit_builtin_class_value(c, qbuf, b);
-        return 1;
-      }
-    }
     /* Errno::ENOENT::Errno: the class's number, from the runtime table
-       (the numbers differ by platform) (#4560) */
+       (the numbers differ by platform) (#4560). Checked before the ::-scoped
+       builtin class path below, which would otherwise match `Errno::*::*` as
+       an Errno exception class value. */
     if (nm && sp_streq(nm, "Errno") && par_idc >= 0) {
       char pq[160];
-      const char *pqn = isa_const_qualname(nt, par_idc, pq, sizeof pq);
+      const char *pqn = const_node_builtin_name(c, par_idc);
+      if (!pqn) pqn = isa_const_qualname(nt, par_idc, pq, sizeof pq);
       if (pqn && !strncmp(pqn, "Errno::", 7) && is_builtin_exception_name(pqn)) {
         buf_printf(b, "sp_errno_num(\"%s\")", pqn);
         return 1;
+      }
+    }
+    /* a ::-scoped BUILTIN class is a first-class Class value (#2840) */
+    {
+      const char *pbn = par_idc >= 0 ? const_node_builtin_name(c, par_idc) : NULL;
+      const char *qpar = pbn ? pbn : par_nmc;
+      if (qpar && nm) {
+        char qbuf[160];
+        snprintf(qbuf, sizeof qbuf, "%s::%s", qpar, nm);
+        int qid = builtin_class_id(qbuf);
+        /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
+           class (const_path_program_member) */
+        int pcore = const_node_core_class(c, par_idc);
+        int pslot = builtin_core_class_slot(qpar);
+        int prog = (qid != 0 || is_builtin_exception_name(qbuf)) &&
+                   (const_path_program_member(c, id, par_idc, qpar, nm) ||
+                    const_path_program_const(c, par_idc, nm) ||
+                    (pcore >= 0 && pslot >= 0 && pcore != pslot));
+        if (qid != 0 && !prog) {
+          emit_builtin_class_value(c, qbuf, b);
+          return 1;
+        }
+        /* the Errno:: family (and its id-less siblings) is a name-backed
+           Class value; raised exceptions carry this same qualified name */
+        if (is_builtin_exception_name(qbuf) && !prog) {
+          emit_builtin_class_value(c, qbuf, b);
+          return 1;
+        }
       }
     }
     int cptr = view_const_slot(c, id);
@@ -4049,6 +4066,17 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       if (is_builtin_class_name(fullname) || is_builtin_module_name(fullname)) {
         emit_builtin_class_value(c, fullname, b);
         return 1;
+      }
+      if (par_idc >= 0 && nm) {
+        const char *pbn = const_node_builtin_name(c, par_idc);
+        if (pbn) {
+          char cbuf[160];
+          snprintf(cbuf, sizeof cbuf, "%s::%s", pbn, nm);
+          if (is_builtin_class_name(cbuf) || is_builtin_module_name(cbuf)) {
+            emit_builtin_class_value(c, cbuf, b);
+            return 1;
+          }
+        }
       }
       if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
         warn_undefined_constant(c, id, fullname);

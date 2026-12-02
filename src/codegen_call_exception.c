@@ -214,7 +214,7 @@ const char *isa_exc_class_name(Compiler *c, int arg, char *buf, size_t bufsz) {
   const char *qn = isa_const_qualname(c->nt, arg, buf, bufsz);
   if (!qn) return NULL;
   int qi = const_node_class_index(c, arg);
-  const char *rn = qi >= 0 ? class_ruby_name(c, qi) : NULL;
+  const char *rn = qi >= 0 ? class_ruby_name(c, qi) : const_node_builtin_name(c, arg);
   if (!rn) return qn;
   snprintf(buf, bufsz, "%s", rn);
   return buf;

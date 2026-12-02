@@ -4007,7 +4007,8 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
        un-allocatable builtins (Integer, Symbol, ...) keep their TypeError
        path by falling through. */
     if (acid < 0) {
-      const char *bcn = nt_str(nt, recv, "name");
+      const char *bcn = const_recv_builtin_name(c, recv);
+      if (!bcn) bcn = nt_str(nt, recv, "name");
       if (bcn && sp_streq(bcn, "String")) { buf_puts(b, "sp_str_empty_binary()"); return 1; }
       if (bcn && sp_streq(bcn, "Array"))  { buf_puts(b, "sp_PolyArray_new()"); return 1; }
       if (bcn && sp_streq(bcn, "Hash"))   { buf_puts(b, "sp_PolyPolyHash_new()"); return 1; }
@@ -5703,6 +5704,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        the class it names: ask the node which class it is */
     int rci2 = rcn2 ? const_node_class_index(c, recv) : -1;
     if (rci2 >= 0) rcn2 = c->classes[rci2].name;
+    else if (rcn2) {
+      const char *bn2 = const_node_builtin_name(c, recv);
+      if (bn2) rcn2 = bn2;
+    }
     int eqmi = -1;
     if (rcn2 && sp_streq(name, "===") && argc == 1) {
       const CallPlan eqp = cplan_user(c, id);

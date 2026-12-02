@@ -4758,6 +4758,7 @@ int comp_chain_includes_core(Compiler *c, int cid, const char *mod) {
 int comp_const_path_on_math(Compiler *c, int par_id) {
   NodeKind k = nt_kind(c->nt, par_id);
   if (!nt_is_const_ref_kind(k)) return 0;
+  if (const_recv_core_class(c, par_id) == CORE_MATH) return 1;
   const char *nm = nt_str(c->nt, par_id, "name");
   if (nm && sp_streq(nm, "Math")) return 1;
   int ci = const_node_class_index(c, par_id);

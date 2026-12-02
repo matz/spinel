@@ -3541,13 +3541,17 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
       return 1;
     }
   }
-  if (par_nm && sp_streq(par_nm, "File") && nm) {
+  int io_par = par_nm && nm && is_io_class_name(par_nm) && builtin_io_par(c, par_id);
+  if (io_par && sp_streq(par_nm, "File")) {
     /* Frozen Strings, as CRuby's are: framed as a frozen literal is
        (emit_str_literal_src), whose header frozen? reads. A bare literal
        answered false. */
     if (sp_streq(nm, "SEPARATOR"))      { emit_str_literal_src(b, "/", 1, 1); return 1; }
     if (sp_streq(nm, "PATH_SEPARATOR")) { emit_str_literal_src(b, ":", 1, 1); return 1; }
     if (sp_streq(nm, "ALT_SEPARATOR"))  { buf_puts(b, "((const char *)0)"); return 1; }  /* nil off Windows (#2781) */
+  }
+  /* File::Constants' names, which IO includes and File inherits */
+  if (io_par) {
     /* the open(2) flag constants, via the C macros (#2788) */
     if (sp_streq(nm, "RDONLY"))   { buf_puts(b, "((sp_int)O_RDONLY)"); return 1; }
     if (sp_streq(nm, "WRONLY"))   { buf_puts(b, "((sp_int)O_WRONLY)"); return 1; }
@@ -3579,12 +3583,16 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     if (sp_streq(nm, "FNM_SYSCASE"))   { buf_puts(b, "((sp_int)0)"); return 1; }
     if (sp_streq(nm, "FNM_SHORTNAME")) { buf_puts(b, "((sp_int)0)"); return 1; }
   }
-  if (par_nm && (is_io_class_name(par_nm)) && nm) {
+  if (io_par) {
     /* IO#seek whence constants (File inherits them from IO); the Ruby
        values 0/1/2 are what sp_File_seek expects. */
     if (sp_streq(nm, "SEEK_SET")) { buf_puts(b, "((sp_int)0)"); return 1; }
     if (sp_streq(nm, "SEEK_CUR")) { buf_puts(b, "((sp_int)1)"); return 1; }
     if (sp_streq(nm, "SEEK_END")) { buf_puts(b, "((sp_int)2)"); return 1; }
+    /* IO#wait's event masks, CRuby's RUBY_IO_* values */
+    if (sp_streq(nm, "READABLE")) { buf_puts(b, "((sp_int)1)"); return 1; }
+    if (sp_streq(nm, "PRIORITY")) { buf_puts(b, "((sp_int)2)"); return 1; }
+    if (sp_streq(nm, "WRITABLE")) { buf_puts(b, "((sp_int)4)"); return 1; }
     /* the null device, the name Process.spawn/File.open take to discard a
        stream: IO's, and File's through it, a frozen String as CRuby's is.
        Windows is not a target, so it is /dev/null (#4284). */

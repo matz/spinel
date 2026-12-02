@@ -1,0 +1,39 @@
+7
+7
+7
+7
+true
+true
+99
+99
+true
+uninitialized constant IO::WRONLY
+1
+1
+0
+"/"
+"/"
+NameError
+NameError
+NameError
+NameError
+NameError
+NameError
+7
+"x"
+5
+5
+uninitialized constant App::IO::WRONLY
+uninitialized constant App::IO::WRITABLE
+uninitialized constant App::IO::SEEK_END
+uninitialized constant App::IO::WRONLY
+uninitialized constant App::File::PATH_SEPARATOR
+uninitialized constant App::File::APPEND
+uninitialized constant App::File::PATH_SEPARATOR
+NameError
+1
+4
+"/"
+true
+7
+7

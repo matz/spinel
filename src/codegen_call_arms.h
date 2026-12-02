@@ -153,6 +153,9 @@ int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, con
 int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv);
+/* Is program class k a reopening of a builtin class that undefines class method qm on its own side (Integer.new)
+   and defines none of the name itself? */
+int builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm);
 int respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name);
 struct CplanCells;
 void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);

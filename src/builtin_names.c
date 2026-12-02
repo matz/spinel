@@ -2835,6 +2835,13 @@ const char *builtin_singleton_owner(const char *cls, const char *name) {
   if (!t || !(t->flags & must)) return NULL;
   return bmt_singleton_chain(t, name, must, &who) > 0 ? who : NULL;
 }
+/* See builtin_names.h. */
+int builtin_singleton_undefines(const char *cls, const char *name) {
+  const BuiltinMethodTable *t = cls && name ? bmt_find(cls) : NULL;
+  unsigned must = bmt_loaded();
+  if (!t || t->module || !(t->flags & must)) return 0;
+  return bmt_singleton_chain(t, name, must, NULL) < 0;
+}
 
 /* Does an ancestor of builtin class cls ahead of root (NULL: any ancestor) own instance method m, of any
    visibility (a lookup finds a private builtin method first too), in a library the program has (none, or one

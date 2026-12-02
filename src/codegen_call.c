@@ -21717,6 +21717,20 @@ static int kernel_module_function_name(const char *nm) {
   for (int i = 0; not_fn[i]; i++) if (sp_streq(nm, not_fn[i])) return 0;
   return 1;
 }
+/* Class's own methods (new, allocate, ...) as an sp_str_in_list term, but
+   those builtin class cls undefines on its own side (Integer.new); nothing
+   where none is left */
+static void class_only_names_term(Compiler *c, int k, const char *cls, Buf *b) {
+  Buf l; memset(&l, 0, sizeof l);
+  for (int u = 0; class_object_universal_name(u); u++) {
+    const char *nm = class_object_universal_name(u);
+    if (!class_only_method(nm)) continue;
+    if (k >= 0 ? builtin_class_lacks_cmethod(c, k, nm) : (cls && builtin_singleton_undefines(cls, nm))) continue;
+    buf_puts(&l, "\""); emit_c_escaped(&l, nm); buf_puts(&l, "\", ");
+  }
+  if (l.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", l.p);
+  free(l.p);
+}
 void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos, Buf *defs) {
   int any = 0;
   for (int t = 0; t < ntexts && !any; t++) any = texts[t] && strstr(texts[t], "sp_class_value_responds(") != NULL;
@@ -21760,7 +21774,7 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
     buf_printf(b, " case %d: r = ", k);
     if (nb.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", nb.p);
     if (!is_module) {
-      if (cls_only.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", cls_only.p);
+      class_only_names_term(c, k, NULL, b);
       if (reopen.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", reopen.p);
     }
     buf_puts(b, "0; break;");
@@ -21783,6 +21797,22 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
         }
         buf_puts(b, "NULL}) || ");
       }
+      buf_puts(b, "0; break;");
+    }
+  }
+  /* a core class that undefines one of Class's own on its own side
+     (Integer.new, Rational.allocate): the rest of them */
+  {
+    const BuiltinClass *br;
+    for (int i = 0; (br = builtin_class_at(i)); i++) {
+      int lacks = 0;
+      for (int u = 0; br->id && (br->flags & BC_CLASS) && class_object_universal_name(u) && !lacks; u++)
+        lacks = class_only_method(class_object_universal_name(u)) &&
+                builtin_singleton_undefines(br->name, class_object_universal_name(u));
+      if (!lacks) continue;
+      buf_printf(b, " case %d: r = ", br->id);
+      class_only_names_term(c, -1, br->name, b);
+      if (reopen.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", reopen.p);
       buf_puts(b, "0; break;");
     }
   }
@@ -35172,6 +35202,12 @@ int is_enum_cursor_name(const char *n) {
   for (int u = 0; n && iterm[u]; u++) if (sp_streq(n, iterm[u])) return 1;
   return 0;
 }
+/* See codegen_call_arms.h. */
+int builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm) {
+  const char *n = c->classes[k].name;
+  return n && is_builtin_class_name(n) && !comp_class_is_module(c, &c->classes[k]) &&
+         builtin_singleton_undefines(n, qm) && call_target(c, -1, k, qm, CT_CMETHOD, NULL) < 0;
+}
 int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                     int argc, const int *argv) {
   const NodeTable *nt = c->nt;
@@ -35426,9 +35462,13 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
          cannot type a bare `Range.new` (#3494). Answer those here. A
          module is excluded from `new` the same way cplan_class_responds
          excludes it. */
+      /* (but not one the class undefines on its own side: Integer.new,
+         Rational.allocate) */
       if (!resolved && rcn && ci < 0 && builtin_class_id(rcn) != 0 &&
           class_object_universal_method(qm) &&
-          !(class_only_method(qm) && is_builtin_module_name(rcn))) { resolved = 1; yes = 1; }
+          !(class_only_method(qm) && is_builtin_module_name(rcn))) {
+        resolved = 1; yes = !builtin_singleton_undefines(rcn, qm);
+      }
       /* Symbol's own class method */
       else if (!resolved && rcn && ci < 0 && sp_streq(rcn, "Symbol") &&
                sp_streq(qm, "all_symbols")) { resolved = 1; yes = 1; }
@@ -35441,6 +35481,8 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
       else if (ci >= 0) {
         resolved = 1;
         yes = cplan_class_responds(c, ci, qm, id);
+        /* (a reopened builtin class that undefines the name: Integer.new) */
+        if (yes && builtin_class_lacks_cmethod(c, ci, qm)) yes = 0;
         /* A reopening retains the builtin methods its own table does not list. */
         if (!yes && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn)) &&
             !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)) && rt_probe_answer(c, id, &yes) &&

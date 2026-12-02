@@ -684,6 +684,10 @@ char *builtin_method_class_canon_map(const char *name, int (*skip)(void *, const
    where none holds it there, or an undefine ends the lookup first
    (Rational.allocate). */
 const char *builtin_singleton_owner(const char *cls, const char *name);
+/* Does builtin class cls (or a superclass) undefine class method `name`
+   ahead of Class's instance methods (Integer.new, Rational.allocate), so a
+   class object of it does not answer the Class method of the name? */
+int builtin_singleton_undefines(const char *cls, const char *name);
 /* Does a builtin answer `name` on a self of the kind: main (Kernel's,
    Object's and main's own methods), a module (also Module's) or a class
    (also Class's)? */

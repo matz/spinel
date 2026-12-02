@@ -385,11 +385,13 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      **kwrest collects from (emit_ds_hash_materialize), the positionals run
      ahead of it where it has an effect. Call-site code, written here rather
      than hoisted out of the inline. A callee without keywords takes the
-     hash as a positional, as it did. */
+     hash as a positional, as it did. A splat's gather of the positionals
+     leaves the hash out unless it carries it (gather_kwh): the keywords
+     still read it by name, where `new(*a, **h)` bound them their zero. */
   int kw_merged = kwh >= 0 && kwh_merged(c, m, kwh);
   TyKind ds_type = TY_UNKNOWN;
   int ds_tmp = -1;
-  if (kwh >= 0 && !L.gather && nt_hash_has_splat(nt, kwh) &&
+  if (kwh >= 0 && !L.gather_kwh && nt_hash_has_splat(nt, kwh) &&
       (m->kwrest_idx >= 0 || callee_declares_kwargs(c, m))) {
     RenPark park = ren_park(saved_nren);
     const char *svs = g_self, *svd = g_self_deref;
@@ -398,6 +400,9 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     CgPre sv_pre = cg_pre_enter(&kb, din);
     if (!ran_first && kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv2, argc2);
     ds_tmp = emit_ds_hash_materialize(c, m, kwh, &ds_type);
+    /* the keywords it brings, checked as an inlined call checks them: a
+       missing or unknown one is CRuby's ArgumentError, not a nil binding */
+    emit_ds_kwarg_check(c, m, kwh, ds_tmp, ds_type);
     cg_pre_leave(sv_pre);
     buf_puts(b, kb.p ? kb.p : "");
     free(kb.p);

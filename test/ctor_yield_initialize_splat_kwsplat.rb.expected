@@ -1,0 +1,14 @@
+[:first, :kept, :none]
+[:first, false, :none]
+[:first, :kept, :blk]
+[:first, :kept, :none]
+[:first, :kept, 2]
+[:a, :b, :none]
+[:a, :b, 1]
+[1, 2, 3, {}, nil]
+[1, 5, 10, {z: 4}, nil]
+[1, 2, 7, {q: 8}, :b]
+[1, 2, 10, {}, nil]
+"missing keyword: :token"
+"unknown keyword: :extra"
+"unknown keyword: :extra"

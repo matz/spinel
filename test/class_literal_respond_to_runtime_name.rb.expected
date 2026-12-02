@@ -1,0 +1,22 @@
+hook: [false, false, true]
+inst: [false, false, false]
+helper_a: [false, true, false]
+mixed: [false, false, false]
+puts: [true, false, false]
+format: [true, false, false]
+open: [true, false, false]
+raise: [true, false, false]
+lambda: [true, false, false]
+class: [true, true, true]
+name: [true, true, true]
+new: [false, false, true]
+nope: [false, false, false]
+ancestors: [true, true, true]
+hook: [true, false, false] true
+puts: [false, false, true] true
+new: [true, false, false] true
+mixed: [false, false, false] true
+new: [false, false, false, false]
+allocate: [false, false, false, false]
+superclass: [false, false, false, false]
+name: [true, true, true, true]

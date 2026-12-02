@@ -1356,7 +1356,10 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         }
       }
     }
-    else if (recv >= 0 && rt != TY_CLASS && nt_kind(nt, argv[0]) != NK_SplatNode &&
+    /* (a class or module value too -- a literal's, or a class-typed slot's:
+       the key guard keeps it out of the classes' arms, and sp_class_value_responds
+       answers its own methods and the Class/Module surface) */
+    else if (recv >= 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
              respond_to_runtime_reaches(c, id, rt)) {
       emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
       return 1;

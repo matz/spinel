@@ -1,0 +1,17 @@
+1: "Asia/Tokyo"
+2: "Asia/Tokyo"
+3: "JP:Asia/Tokyo"
+4a: "Asia/Tokyo"
+4b: "America/New_York"
+5: "Asia/Tokyo"
+6: "Asia/Tokyo"
+7a: sub:ok s1 lbl base=nil
+7b: s2 base=nil
+8a: "UTC"
+8b: "EU/Berlin"
+9a: "Europe/London"
+9b: Europe/London / [42]
+10: Europe/London / Asia/Tokyo / Europe/London+Asia/Tokyo
+11: from-body
+12: custom:hi
+13: :sym / 42 / "str"

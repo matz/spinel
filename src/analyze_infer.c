@@ -9050,12 +9050,20 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
      method `recv.M { ... }` resolves the same way. */
   int ie_kind = (recv >= 0 && (is_instance_eval_family(name)) &&
                  ty_is_object(rt) && call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0);
-  /* a non-object receiver (nil, a scalar) is served by the non-object splice;
-     type it by the block's last-expression the same way (#2956) */
+  /* a non-object receiver (nil, a scalar, a Class/Module) is served by the
+     non-object splice; type it by the block's last-expression or forwarded
+     block value the same way (#2956, #13414) */
   if (!ie_kind && recv >= 0 && !ty_is_object(rt) &&
       (is_instance_eval_family(name))) {
     int nblk = nt_ref(nt, id, "block");
-    if (nblk >= 0 && nt_kind(nt, nblk) == NK_BlockNode) ie_kind = 1;
+    int own_cm = 0;
+    if (rt == TY_CLASS) {
+      int rci = class_recv_static_ci(c, recv);
+      if (rci < 0) rci = self_class_static_ci(c, recv);
+      if (rci >= 0 && call_target(c, id, rci, name, CT_CMETHOD, NULL) >= 0) own_cm = 1;
+    }
+    if (!own_cm && nblk >= 0 && nt_kind(nt, nblk) == NK_BlockNode) ie_kind = 1;
+    else if (!own_cm && rt == TY_CLASS && nblk >= 0 && nt_kind(nt, nblk) == NK_BlockArgumentNode) ie_kind = 1;
     else if (nt_int(nt, id, "ie_usite", 0)) { *out = TY_POLY; return 1; }
   }
   if (!ie_kind && recv >= 0 && ty_is_object(rt) && nt_ref(nt, id, "block") >= 0)
@@ -13186,6 +13194,7 @@ TyKind infer_uncached(Compiler *c, int id) {
   { TyKind r; if (infer_constant_path(c, id, nt, nk, &r)) return r; }
   if (nk == NK_SelfNode) { if (!g_self_raw && nt_int(nt, id, "ie_rself", 0)) return TY_POLY;
     if (nt_int(nt, id, "main_self", 0)) return TY_POLY;   /* main, a boxed Object (#4926): a split on self names it */
+    if (ie_class_eval_target(c, id) >= -1) return TY_CLASS;
     Scope *s = comp_scope_of(c, id);
     int self_cls = s->class_id;
     /* inside a class method, bare `self` is the Class object (#2443) --

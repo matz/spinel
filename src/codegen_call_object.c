@@ -678,13 +678,21 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
      (exec: the call args; eval: the receiver) and emit the body, self boxed
      (a self-using body dispatches through the poly runtime). (#2956) */
   if (ie_direct && recv >= 0) {
-    int nblk = nt_ref(nt, id, "block");
+    int orig_blk = nt_ref(nt, id, "block");
+    int nblk = orig_blk;
     Repr nrr = repr_of(c, recv);
     TyKind nrt = nrr.as_ty;
-    if (nrr.kind == RK_BOXED) nblk = resolve_forwarded_block(c, nblk);
-    if (!ty_is_object(nrt) && nblk >= 0 &&
+    int own_cm = 0;
+    if (nrt == TY_CLASS) {
+      int rci = class_recv_static_ci(c, recv);
+      if (rci < 0) rci = self_class_static_ci(c, recv);
+      if (rci >= 0 && call_target(c, id, rci, name, CT_CMETHOD, NULL) >= 0) own_cm = 1;
+    }
+    if (!own_cm && !ty_is_object(nrt)) nblk = resolve_forwarded_block(c, nblk);
+    int nblk_fwd = (nblk != orig_blk);
+    int nexec = sp_streq(name, "instance_exec");
+    if (!own_cm && !ty_is_object(nrt) && nblk >= 0 &&
         nt_kind(nt, nblk) == NK_BlockNode) {
-      int nexec = sp_streq(name, "instance_exec");
       int nbp = nt_ref(nt, nblk, "parameters");
       int ninner = nbp >= 0 ? nt_ref(nt, nbp, "parameters") : -1;
       int npnode = ninner >= 0 ? ninner : nbp;
@@ -704,16 +712,23 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                                     "on a value with no instance variable layout (nil, a builtin value, Object.new): "
                                     "the value has no slot to hold it at run time"); }
       int tself = ++g_tmp;
+      int is_cls_ie = (nrt == TY_CLASS);
       {
         Buf rb; memset(&rb, 0, sizeof rb);
-        emit_boxed(c, recv, &rb);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tself, rb.p ? rb.p : "sp_box_nil()");
+        if (is_cls_ie) {
+          emit_expr(c, recv, &rb);
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "sp_Class _t%d = %s;\n", tself, rb.p ? rb.p : "((sp_Class){0})");
+        } else {
+          emit_boxed(c, recv, &rb);
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tself, rb.p ? rb.p : "sp_box_nil()");
+        }
         free(rb.p);
         /* a fresh boxed receiver is rooted while a body that reads self
            and can allocate runs, as the object splice's receiver is; the
            dispatch over several classes roots the value it switches on */
-        if (g_ie_poly_node != id && ie_value_box_fresh(c, recv, nrt) &&
+        if (!is_cls_ie && g_ie_poly_node != id && ie_value_box_fresh(c, recv, nrt) &&
             ie_value_body_reads_self(nt, nblk) && operand_may_allocate(c, nblk)) {
           emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tself);
         }
@@ -727,6 +742,9 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int sv_nil_ie = g_ie_nil_ivars; g_ie_nil_ivars = 0;
       if (nexec) emit_args_off_self(c, niav, niac, g_pre);
       g_ie_nil_ivars = id + 1;
+      BiRen nbi = { .cs_nren = g_nren };
+      nbi.bi_nren = nblk_fwd && g_block_nren < nbi.cs_nren ? g_block_nren : nbi.cs_nren;
+      nbi.cnt = nbi.cs_nren - nbi.bi_nren;
       /* --share-strings: the call read as the handle (strbuf_route_ie)
          answers the tail's handle */
       TyKind ntt = nbn > 0 ? repr_of(c, nbb[nbn - 1]).as_ty : TY_NIL;
@@ -734,34 +752,57 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (nexec) {
         /* into a side buffer: a value's own prelude drains into g_pre first */
         Buf bb; memset(&bb, 0, sizeof bb);
-        emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, NULL);
+        emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
         buf_drain_to(&bb, g_pre);
       }
-      else for (int p = 0; p < nnp; p++) {
-        const char *pn = nreqs ? nt_str(nt, nreqs[p], "name") : NULL;
-        if (!pn) continue;
-        LocalVar *plv = scope_local(comp_scope_of(c, nreqs[p]), pn);
-        if (!plv || plv->type == TY_UNKNOWN) continue;   /* unused param */
-        emit_indent(g_pre, g_indent);
-        if (plv->type == TY_POLY) buf_printf(g_pre, "lv_%s = _t%d;\n", rename_local(pn), tself);
-        else { buf_printf(g_pre, "lv_%s = ", rename_local(pn)); emit_ie_param_default(c, plv->type, g_pre); buf_puts(g_pre, ";\n"); }
+      else {
+        if (nblk_fwd) bi_block_side(&nbi);
+        char tself_b[32]; snprintf(tself_b, sizeof tself_b, "_t%d", tself);
+        for (int p = 0; p < nnp; p++) {
+          const char *pn = nreqs ? nt_str(nt, nreqs[p], "name") : NULL;
+          if (!pn) continue;
+          LocalVar *plv = scope_local(comp_scope_of(c, nreqs[p]), pn);
+          if (!plv || plv->type == TY_UNKNOWN) continue;   /* unused param */
+          emit_indent(g_pre, g_indent);
+          if (plv->type == TY_POLY) buf_printf(g_pre, is_cls_ie ? "lv_%s = sp_box_class(_t%d);\n" : "lv_%s = _t%d;\n", rename_local(pn), tself);
+          else if (plv->type == TY_CLASS) buf_printf(g_pre, is_cls_ie ? "lv_%s = _t%d;\n" : "lv_%s = sp_poly_to_class(_t%d);\n", rename_local(pn), tself);
+          else { buf_printf(g_pre, "lv_%s = ", rename_local(pn)); emit_ie_param_default(c, plv->type, g_pre); buf_puts(g_pre, ";\n"); }
+        }
+        if (nblk_fwd) bi_method_side(&nbi);
+        (void)tself_b;
       }
       if (!nexec && (block_keyword_name(c, nblk, 0) || block_kwrest_name(c, nblk)))
-        emit_block_kw_binds(c, nblk, -1, comp_scope_of(c, id), g_pre, g_indent, 0, NULL);
+        emit_block_kw_binds(c, nblk, -1, comp_scope_of(c, nblk), g_pre, g_indent, 0, nblk_fwd ? &nbi : NULL);
       view_unbind(sv_nargov);
       Repr nbtr = repr_of(c, nbn > 0 ? nbb[nbn - 1] : -1);
       TyKind nbt = nbn > 0 ? nbtr.as_ty : TY_NIL;
       char selfb[32]; snprintf(selfb, sizeof selfb, "_t%d", tself);
-      CgSelfBind sv_sb = cg_self_bind(selfb, ".", g_emitting_class_id);
+      CgSelfBind sv_sb = cg_self_bind(selfb, is_cls_ie ? NULL : ".", g_emitting_class_id);
+      CgYieldState sv_nyield = g_cg.yield;
+      if (nblk_fwd) {
+        bi_block_side(&nbi);
+        g_block_id = g_yield_block_fallback; g_yield_block_fallback = -1;
+        g_block_param_name = g_block_owner_param_name;
+        g_block_owner_param_name = g_yield_block_fallback_param_name;
+      }
       int *nsnap = ie_body_retype(c, nbody, -2 - id);
       for (int j = 0; j < nbn - 1; j++) emit_stmt(c, nbb[j], g_pre, g_indent);
       if (nbn == 0) {
-        ie_body_restore(c, nsnap); cg_self_unbind(sv_sb);
+        ie_body_restore(c, nsnap);
+        g_cg.yield = sv_nyield;
+        if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
+        cg_self_unbind(sv_sb);
         g_ie_nil_ivars = sv_nil_ie;
         buf_puts(b, "sp_box_nil()"); return 1;
       }
       int nscalar = is_scalar_ret(nbt) && !ty_is_nil_void_or_unknown(nbt);
-      int nbox = repr_of(c, id).kind == RK_BOXED && nbtr.kind != RK_BOXED;
+      int cls_fwd_tail = 0;
+      if (is_cls_ie && nblk_fwd && call_forwards_own_block(c, id)) {
+        Scope *fsc = comp_scope_of(c, id);
+        int fmi = fsc ? (int)(fsc - c->scopes) : -1;
+        cls_fwd_tail = fmi >= 0 && node_is_scope_tail(c, fmi, id);
+      }
+      int nbox = (cls_fwd_tail ? g_result_poly : repr_of(c, id).kind == RK_BOXED) && nbtr.kind != RK_BOXED;
       if (nhandle) {
         int tr = ++g_tmp;
         Buf vb; memset(&vb, 0, sizeof vb);
@@ -770,18 +811,22 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", tr, vb.p ? vb.p : "NULL", tr);
         free(vb.p);
         ie_body_restore(c, nsnap);
+        g_cg.yield = sv_nyield;
+        if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
         buf_printf(b, "_t%d", tr);
       }
       /* an Integer or Float tail the consumer takes with its nil (a
          receiver without the ivar reads it nil): held as the oint */
-      else if (nscalar && oint_kind(nbt) && (node_is_oint(c, id) || nbox)) {
+      else if (nscalar && oint_kind(nbt) && (node_is_oint(c, id) || (cls_fwd_tail && g_result_oint) || nbox)) {
         int tr = ++g_tmp;
         Buf vb; memset(&vb, 0, sizeof vb);
         emit_oint_expr(c, nbb[nbn - 1], nbt, &vb);
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(nbt), tr, vb.p ? vb.p : oint_nil(nbt)); free(vb.p);
         ie_body_restore(c, nsnap);
+        g_cg.yield = sv_nyield;
+        if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
         if (nbox) buf_printf(b, "%s(_t%d)", oint_box(nbt), tr);
         else buf_printf(b, "_t%d", tr);
@@ -792,6 +837,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         emit_indent(g_pre, g_indent); emit_ctype(c, nbt, g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0"); free(vb.p);
         ie_body_restore(c, nsnap);
+        g_cg.yield = sv_nyield;
+        if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
         char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);
         if (nbox) emit_boxed_text(c, nbt, trb, b);
@@ -800,12 +847,55 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       else {
         Buf vb = expr_buf(c, nbb[nbn - 1]);
         ie_body_restore(c, nsnap);
+        g_cg.yield = sv_nyield;
+        if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
         if (nbox && vb.p) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s;\n", vb.p); }
         buf_printf(b, "%s", vb.p && !nbox ? vb.p : "sp_box_nil()"); free(vb.p);
       }
       g_ie_nil_ivars = sv_nil_ie;
       return 1;
+    }
+    /* Non-object receiver (e.g. TY_CLASS) forwarding &block when caller passed
+       no block (nblk < 0) or a runtime proc (g_yield_proc_ref) or a stored proc. */
+    if (!own_cm && !ty_is_object(nrt) && orig_blk >= 0 && nt_kind(nt, orig_blk) == NK_BlockArgumentNode) {
+      if (nblk < 0 && g_yield_proc_ref) {
+        int an; const int *av = nt_call_args(nt, id, &an);
+        int sv_nargov = g_n_argov;
+        Repr t_repr = repr_of(c, id); TyKind t = t_repr.as_ty;
+        Buf rb, eb; memset(&rb, 0, sizeof rb); memset(&eb, 0, sizeof eb);
+        int tr = ++g_tmp, tp = ++g_tmp;
+        emit_boxed(c, recv, &rb);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);
+        if (nexec) emit_args_off_self(c, av, an, g_pre);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, g_yield_proc_ref, tp);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, nexec ? "LocalJumpError" : "ArgumentError",
+                   nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+        char ref[64]; snprintf(ref, sizeof ref, "sp_ie_bind(_t%d, _t%d)", tp, tr);
+        const char *sv = g_yield_proc_ref; g_yield_proc_ref = ref;
+        if (nexec) emit_yield_proc_call(c, id, t, b, g_indent, 1);
+        else {
+          buf_printf(&eb, "sp_penum_call1(%s, _t%d)", ref, tr);
+          if (t_repr.kind == RK_BOXED || t == TY_UNKNOWN) buf_puts(b, eb.p); else emit_unbox_text(c, t, eb.p, b);
+        }
+        g_yield_proc_ref = sv;
+        view_unbind(sv_nargov);
+        free(rb.p); free(eb.p);
+        return 1;
+      }
+      if (nblk < 0 && (nexec || argc == 0) && !g_current_scope_is_lowered) {
+        buf_printf(b, "(sp_raise_cls(\"%s\", \"%s\"), ", nexec ? "LocalJumpError" : "ArgumentError",
+                   nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+        emit_ie_param_default(c, repr_of(c, id).as_ty, b);
+        buf_puts(b, ")");
+        return 1;
+      }
+      if (nblk >= 0 && nt_kind(nt, nblk) == NK_BlockArgumentNode && nrt == TY_CLASS &&
+          emit_ie_untraced(c, id, recv, nblk, b))
+        return 1;
     }
   }
   int ie_tramp = 0;

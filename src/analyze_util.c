@@ -2395,7 +2395,11 @@ int class_recv_static_ci(Compiler *c, int node) {
   if ((nt_is_const_ref_kind(k)) &&
       key_name(c, node))
     return const_node_class_index(c, node);
-  if (k == NK_SelfNode) return class_body_self_ci(c, node);
+  if (k == NK_SelfNode) {
+    int iec = ie_class_eval_target(c, node);
+    if (iec >= 0) return iec;
+    return class_body_self_ci(c, node);
+  }
   return class_var_static_ci(c, node);
 }
 /* Is class a class b or one above or below it, by the parent chain as
@@ -2477,7 +2481,10 @@ static int class_ivar_static_ci_raw(Compiler *c, int node) {
 int class_body_self_ci(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0 || nt_kind(nt, node) != NK_SelfNode) return -1;
-  if (nt_pass_flag(nt, node, NT_PF_SCLASS_VALUE) || nt_int(nt, node, "ie_rself", 0) || nt_int(nt, node, "ie_self", 0)) return -1;
+  if (nt_pass_flag(nt, node, NT_PF_SCLASS_VALUE) || nt_int(nt, node, "ie_rself", 0)) return -1;
+  int iec = ie_class_eval_target(c, node);
+  if (iec >= 0 && iec < c->nclasses && c->classes[iec].name) return iec;
+  if (nt_int(nt, node, "ie_self", 0)) return -1;
   int k = self_class_body(c, node);
   return k >= 0 && k < c->nclasses && c->classes[k].name ? k : -1;
 }

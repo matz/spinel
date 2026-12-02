@@ -11266,53 +11266,43 @@ static const char *cls_call_name(Compiler *c, int id) {
   return sym ? sym : nm;
 }
 
+static int node_inside_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int u = par && id >= 0 && id < nt->count ? par[id] : -1; u >= 0; u = par[u]) {
+    NodeKind k = nt_kind(nt, u);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (nt_is_scope_owner_kind(k)) return 0;
+  }
+  return 0;
+}
+
 /* Is the class method mi called anywhere, on one of the classes `from`, with
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
-   method's) literal name: `k.send(:m)` runs m on k's class too. */
-/* Does the program run a Proc on a class value: an instance_eval or
-   instance_exec handed `&x` on self or a constant
-   (desugar_self_eval_block_args gives the forms on a class those)? A block
-   it may be is run with whichever class reaches the call as self. */
-static int program_runs_procs_on_classes(const NodeTable *nt, int node_count) {
-  for (int id = 0; id < node_count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || !is_instance_eval_family(nt_str(nt, id, "name"))) continue;
-    int b = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
-    if (b < 0 || nt_kind(nt, b) != NK_BlockArgumentNode || r < 0) continue;
-    if (nt_kind(nt, r) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, r))) return 1;
-  }
-  return 0;
-}
-/* Is call id in a block or a lambda, outside any def or class body inside it? */
-static int call_in_block(Compiler *c, int id) {
-  const int *par = comp_parent_map(c);
-  const NodeTable *nt = c->nt;
-  for (int a = par ? par[id] : -1; a >= 0; a = par[a]) {
-    NodeKind k = nt_kind(nt, a);
-    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
-    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
-  }
-  return 0;
-}
+   method's) literal name: `k.send(:m)` runs m on k's class too. When the
+   program uses instance_eval/instance_exec, a bare or `self.` call inside a
+   block can also run on any class passed as the rebound receiver. */
 static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int nfrom, int node_count,
-                                       const SgAliasNames *an) {
+                                       const SgAliasNames *an, int has_ie) {
   const NodeTable *nt = c->nt;
   signed char *memo = cm_names_memo(an);
-  int found = 0, procs_on_classes = -1;
+  int found = 0;
   for (int id = 0; id < node_count && !found; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = cls_call_name(c, id);
     if (!nm || !cm_call_names(c, nm, mi, from, nfrom, an, memo)) continue;
     int r = nt_ref(nt, id, "receiver");
-    /* (a receiverless call in a block that may be run with a class value as
-       its self: ie_untraced_site's literals) */
     if (r < 0) {
-      if (procs_on_classes < 0) procs_on_classes = program_runs_procs_on_classes(nt, node_count);
-      if (procs_on_classes && call_in_block(c, id)) found = 1;
+      if (has_ie && node_inside_block(c, id)) found = 1;
       continue;
     }
     NodeKind rk = nt_kind(nt, r);
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode || rk == NK_SelfNode) continue;
+    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) continue;
+    if (rk == NK_SelfNode) {
+      if (has_ie && node_inside_block(c, id)) found = 1;
+      continue;
+    }
     found = 1;
   }
   free(memo);
@@ -11522,6 +11512,13 @@ void specialize_inherited_cls_new(Compiler *c) {
      targets are chosen before any copy exists: a copy made for an
      intermediate class would otherwise hide the original from its
      subclasses. */
+  int has_ie = 0;
+  for (int id = 0; id < node_count; id++) {
+    if (nt_kind(nt, id) == NK_CallNode && is_instance_eval_family(nt_str(nt, id, "name"))) {
+      has_ie = 1;
+      break;
+    }
+  }
   comp_scope_batch_begin(c);   /* (as above: the targets are chosen by lookups alone) */
   for (int mi = 1; mi < snap; mi++) {
     if (!c->scopes[mi].is_cmethod || !c->scopes[mi].name || c->scopes[mi].class_id < 0) continue;
@@ -11542,7 +11539,7 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (!nt2) break;
       tgt = nt2; tgt[ntgt++] = k;
     }
-    if (ntgt > 0 && name_called_on_dynamic_recv(c, mi, tgt, ntgt, node_count, &an)) {
+    if (ntgt > 0 && name_called_on_dynamic_recv(c, mi, tgt, ntgt, node_count, &an, has_ie)) {
       comp_scope_batch_end();
       for (int t = 0; t < ntgt; t++) specialize_cmethod_for(c, mi, NULL, def_cls, tgt[t], 0, -1);
       comp_scope_batch_begin(c);
@@ -11684,7 +11681,7 @@ void specialize_inherited_cls_new(Compiler *c) {
     /* ... or if the defining class itself escapes as a value a dynamic
        receiver's call can reach */
     if (!called_direct && class_value_escapes(c, src->class_id) &&
-        name_called_on_dynamic_recv(c, s, &src->class_id, 1, node_count, &an)) called_direct = 1;
+        name_called_on_dynamic_recv(c, s, &src->class_id, 1, node_count, &an, has_ie)) called_direct = 1;
     /* ... or if a host calls it by name through the table of --ext-class:
        the thunk of the defining class's row is emitted against this source */
     if (!called_direct && ext_scope_host_callable(c, s)) called_direct = 1;

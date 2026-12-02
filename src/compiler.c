@@ -684,7 +684,7 @@ void comp_free(Compiler *c) {
   dsn_free(c);
   order_facts_free(c);
   free(c->ie_map.cls); free(c->ie_map.nonobj); free(c->ie_map.own); free(c->ie_map.pending);
-  free(c->ie_map.rb); free(c->ie_map.prm);
+  free(c->ie_map.rb); free(c->ie_map.prm); free(c->ie_map.ccls);
   builtin_given_free(c);
   ic_free(c);
   cplan_to_ary_entries_free(c);
@@ -7545,6 +7545,10 @@ int class_recv_may_be_dynamic(Compiler *c, int recv) {
     int in = nt_paren_single(nt, recv);
     return in != recv ? class_recv_may_be_dynamic(c, in) : nt_ref(nt, recv, "body") >= 0;
   }
+  /* `self` inside a dynamic TY_CLASS instance_eval/instance_exec block
+     (`k.instance_eval { ... }` or `self.instance_exec { ... }` in a class
+     method) holds a runtime Class value. */
+  if (rk == NK_SelfNode && ie_class_eval_target(c, recv) == -1) return 1;
   /* A constant assigned a class value (`K = make`) names no class it knows */
   if (nt_is_const_ref_kind(rk)) return const_writes_may_hold_class(c, recv);
   if (rk != NK_CallNode) return 0;

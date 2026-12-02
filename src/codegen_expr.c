@@ -3471,6 +3471,23 @@ static const char *const_missing_name(Compiler *c, int id, const char *nm, char 
   return buf;
 }
 
+/* Does constant path seg name nothing because the scope its parent names, a
+   class or module of the program, holds no such constant (the record's
+   answer)? Then CRuby's NameError names that scope by its Ruby name
+   (Item::Outer::Inner for Outer::Inner read in Item), written to out. */
+static int const_path_scope_lacks(Compiler *c, int seg, char *out, size_t cap) {
+  int scope = -1;
+  const char *nm = nt_kind(c->nt, seg) == NK_ConstantPathNode ? nt_str(c->nt, seg, "name") : NULL;
+  if (!nm || !elab_path_names_none(c, seg, &scope) || scope < 0 || scope >= c->nclasses) return 0;
+  /* (the leaf as written, not the name a pass renamed it to) */
+  if (nt_str(c->nt, seg, "written_name")) nm = nt_str(c->nt, seg, "written_name");
+  else if (nt_str(c->nt, seg, "qc_orig_name")) nm = nt_str(c->nt, seg, "qc_orig_name");
+  const char *rn = class_ruby_name(c, scope);
+  if (!rn || is_object_root(rn)) return 0;
+  snprintf(out, cap, "%s::%s", rn, nm);
+  return 1;
+}
+
 /* The NameError raise of a read of a constant defined nowhere, valued as a
    Class placeholder: const_raise_open, the message operand, const_raise_close.
    Whatever the message evaluates first (a parent's presence checks, the Class
@@ -4057,16 +4074,20 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
              (nt_kind_is_constant(nt_kind(nt, s)));
              s = nt_kind(nt, s) == NK_ConstantPathNode ? nt_ref(nt, s, "parent") : -1)
           segs[ns++] = s;
-        for (int i = ns - 1; i >= 0; i--)
-          if (!const_seg_resolves(c, segs[i])) {
+        int named = 0;
+        for (int i = ns - 1; i >= 0 && !named; i--) {
+          if (const_path_scope_lacks(c, segs[i], fullname, sizeof fullname)) named = 1;
+          else if (!const_seg_resolves(c, segs[i])) {
             char miss[512];
             const_path_written(nt, segs[i], miss, sizeof miss);
             /* (the path's head is a bare read, under its lexical scope) */
             char mname[600];
             if (miss[0]) snprintf(fullname, sizeof fullname, "%s",
                                   nt_kind(nt, segs[i]) == NK_ConstantReadNode ? const_missing_name(c, segs[i], miss, mname, sizeof mname) : miss);
-            break;
-          } }
+            named = 1;
+          }
+        }
+        if (!named) (void)const_path_scope_lacks(c, id, fullname, sizeof fullname); }
       /* a class scope reaches Object's constants: a registration there runs
          its file before the NameError */
       if (an_const_read_effect(c, id).autoload) {

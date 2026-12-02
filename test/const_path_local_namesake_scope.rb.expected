@@ -1,12 +1,12 @@
-NameError
-NameError
+"uninitialized constant Item::Outer::Inner"
+"uninitialized constant Item::Outer::Inner"
 "nil"
-NameError
-NameError
+"uninitialized constant Item::Outer::TOPV"
+"uninitialized constant Item::Outer::Deep"
 "Outer::Inner"
 "local"
 "top inner"
 7
 Mixin::Part
 Mixin::Part
-NameError
+"uninitialized constant Other::Holder::Part"

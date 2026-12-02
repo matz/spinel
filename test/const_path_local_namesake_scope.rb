@@ -17,13 +17,13 @@ class Item
   def self.value
     Outer::Inner.name
   rescue NameError => e
-    e.class
+    e.message
   end
 
   def self.call_through
     Outer::Inner.hi
   rescue NameError => e
-    e.class
+    e.message
   end
 
   def self.defined_inner = defined?(Outer::Inner).inspect
@@ -31,13 +31,13 @@ class Item
   def self.topv
     Outer::TOPV
   rescue NameError => e
-    e.class
+    e.message
   end
 
   def self.deep
     Outer::Deep::Leaf
   rescue NameError => e
-    e.class
+    e.message
   end
 
   def self.root = ::Outer::Inner.name
@@ -57,7 +57,7 @@ class Other
   def self.part
     Holder::Part
   rescue NameError => e
-    e.class
+    e.message
   end
 end
 

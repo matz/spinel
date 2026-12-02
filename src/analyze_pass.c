@@ -9482,6 +9482,26 @@ static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth)
   if (*ns != TY_POLY_ARRAY) { ty_ref_set(c, ns, TY_POLY_ARRAY); x.aw.ch = 1; }
   return x.aw.ch;
 }
+/* A write of the constant a const_get call `v` of a literal name resolves
+   to (as infer_type reads its type), -1 when it names none of the
+   program's value constants: a class, a leaf the receiver does not see, an
+   own-only lookup the receiver does not hold. */
+static int const_get_literal_write(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  int recv = nt_ref(nt, v, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, v, &argc);
+  if (!nm || !sp_streq(nm, "const_get") || recv < 0 || argc < 1 || nt_ref(nt, v, "block") >= 0) return -1;
+  NodeKind ak = nt_kind(nt, argv[0]);
+  const char *cgn = ak == NK_SymbolNode ? nt_str(nt, argv[0], "value") : ak == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+  if (!cgn) return -1;
+  int rk = const_get_recv_class_for(c, v, recv, cgn);
+  if (const_get_own_arg(c, recv, argv, argc, cgn, rk) && (rk == CG_NONE || !const_owned_by_class(c, rk, cgn))) return -1;
+  int cls = -1;
+  const char *key = const_get_resolve_at(c, v, rk, cgn, &cls);
+  if (!key && (cls >= 0 || !cg_flat_seen(c, rk, cgn))) return -1;
+  return const_writes_head(c, key ? key : cgn);
+}
 /* array_src_walk's step for method t, one a call no one target is
    resolved for may run (the #10058 arm): each of its values followed and
    pinned, and its own value pinned, *ch set on a change. 1 when followed,
@@ -9618,6 +9638,10 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
     return ch;
   }
   if (k != NK_CallNode) return 0;
+  /* `M.const_get(:K)` (an arm of a run-time name's, too): the constant it
+     resolves to, as a read of K is */
+  { int cw = const_get_literal_write(c, v);
+    if (cw >= 0) return named_src_walk(c, cw, apply, st, depth); }
   int mi = backprop_call_target(c, v);
   /* `v.then { ... }`: the block's value */
   const char *cn = nt_str(nt, v, "name");
@@ -10482,6 +10506,16 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   if (!nm || nt_ref(nt, v, "block") >= 0) return 0;
   if (elem_read_call(nt, v))
     return widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1);
+  /* a const_get of a name the run time gives (desugar_dynamic_const_get_arms):
+     the arrays each of its literal-name arms answers, as `const_get(:M)` does */
+  { int narm = 0; const int *arms = nt_arr(nt, v, "dyn_cget_arms", &narm);
+    if (narm > 0) {
+      int ch = 0, *cp = sp_xmalloc(sizeof(int) * (size_t)narm);
+      memcpy(cp, arms, sizeof(int) * (size_t)narm);
+      for (int i = 0; i < narm; i++) ch |= widen_boxed_array_sources(c, cp[i], elem, depth + 1);
+      free(cp);
+      return ch;
+    } }
   int mi = backprop_call_target(c, v);
   if (mi >= 0) return widen_method_value_sources(c, v, mi, elem, depth, 0);
   /* a call no one method is resolved for, on a receiver whose class only the

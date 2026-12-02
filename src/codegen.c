@@ -15526,7 +15526,8 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
    converts a boxed `**` operand through its #to_hash (row 5,
    Compiler.uses_kw_to_hash; sp_kw_splat_conv judges the answer), or a boxed
    `&` operand through its #to_proc (row 6, Compiler.uses_blk_conv;
-   sp_poly_blk_conv judges the answer). */
+   sp_poly_blk_conv judges the answer), or a Regexp.try_convert argument
+   through its #to_regexp (row 7, Compiler.uses_re_conv). */
 static const char *kconv_name(int w) {
   switch (w) {
     case 0: return "to_int";
@@ -15535,11 +15536,12 @@ static const char *kconv_name(int w) {
     case 3: return "to_str";
     case 5: return "to_hash";
     case 6: return "to_proc";
+    case 7: return "to_regexp";
     default: return NULL;
   }
 }
 static int kconv_row_wanted(Compiler *c, int w) {
-  return w == 5 ? c->uses_kw_to_hash : w == 6 ? c->uses_blk_conv : w < 4 && c->uses_kconv;
+  return w == 5 ? c->uses_kw_to_hash : w == 6 ? c->uses_blk_conv : w == 7 ? c->uses_re_conv : w < 4 && c->uses_kconv;
 }
 static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   int tmi = -1;
@@ -15559,7 +15561,7 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
 }
 static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
-    for (int w = 0; w < 7; w++) {
+    for (int w = 0; w < 8; w++) {
       if (!kconv_row_wanted(c, w)) continue;
       int tmi = -1;
       int callee = conv_bridge_callee(c, i, kconv_name(w), TY_UNKNOWN, 1, &tmi);
@@ -15603,7 +15605,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
                    rn ? rn : c->classes[i].name);
       }
     }
-    for (int w = 5; w < 7; w++)
+    for (int w = 5; w < 8; w++)
       if (kconv_row_wanted(c, w)) emit_kconv_row(c, i, w, &rows, b);
     if (rows) buf_puts(b, "      default: return 0;\n    }\n");
   }
@@ -16143,7 +16145,7 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
   emit_conv_bridge(c, b, "to_path", TY_STRING,
                    "static const char *sp_obj_to_path_sw(int cls_id, void *p)",
                    TY_STRING, "return NULL;");
-  if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv) emit_kconv_bridge(c, b);
+  if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv) emit_kconv_bridge(c, b);
   emit_obj_cls_name_rt(c, b);
   /* the switch is built aside: the walk's table, built with it, comes first */
   Buf sw = {0}, irows = {0};
@@ -20145,7 +20147,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_int_fn = sp_obj_to_int_sw;\n");
     buf_puts(b, "  sp_obj_to_str_fn = sp_obj_to_str_sw;\n");
     buf_puts(b, "  sp_obj_to_path_fn = sp_obj_to_path_sw;\n");
-    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
+    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
   }
   if (c->nclasses > 0) buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
   if (program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
@@ -26204,7 +26206,7 @@ char *codegen_program(const NodeTable *nt) {
     buf_puts(&b, "static sp_int sp_obj_to_int_sw(int cls_id, void *p, int *ok) SP_COLD SP_NOINLINE;\n");
     buf_puts(&b, "static sp_RbVal sp_obj_to_str_sw(int cls_id, void *p, int *found) SP_COLD SP_NOINLINE;\n");
     buf_puts(&b, "static const char *sp_obj_to_path_sw(int cls_id, void *p) SP_COLD SP_NOINLINE;\n");
-    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv)
+    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv)
       buf_puts(&b, "static int sp_obj_conv_sw(int cls_id, void *p, int which, sp_RbVal *out) SP_COLD SP_NOINLINE;\n");
   }
   if (c->nclasses > 0) buf_puts(&b, "static const char *sp_obj_cls_name_rt(int cls_id) SP_COLD SP_NOINLINE;\n");

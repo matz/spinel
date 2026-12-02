@@ -1762,7 +1762,7 @@ void compute_reachable(Compiler *c, int typed) {
      define_method of it in the program) implicitly; format, sprintf, printf
      and a String's % keep that conversion and its bridge. */
   {
-    int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0;
+    int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_tryconv = 0;
     NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm) continue;
@@ -1773,6 +1773,7 @@ void compute_reachable(Compiler *c, int typed) {
                  (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&
                 SN_FIRST("to_f") >= 0)) has_kflt = 1;
       else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash")) has_hmerge = 1;
+      else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
     }
     /* a Numeric of the program's own converts through its #to_f wherever a
        Float argument is taken (Math.sqrt(big_decimal)): the same bridge */
@@ -1787,25 +1788,32 @@ void compute_reachable(Compiler *c, int typed) {
     /* a `**` operand converts through its #to_hash, which a boxed one
        reaches through the same bridge (sp_kw_splat_conv), named nowhere in
        the AST either */
-    int has_kwsplat = 0, has_to_hash = 0;
+    int has_kwsplat = 0, has_to_hash = 0, has_to_regexp = 0;
     NT_FOREACH_KIND(c->nt, NK_AssocSplatNode, sid) {
       if (nt_ref(c->nt, sid, "value") >= 0) has_kwsplat = 1;
     }
     NT_FOREACH_KIND(c->nt, NK_DefNode, did) {
       const char *dn = nt_str(c->nt, did, "name");
       if (dn && sp_streq(dn, "to_hash")) has_to_hash = 1;
+      if (dn && sp_streq(dn, "to_regexp")) has_to_regexp = 1;
     }
     NT_FOREACH_KIND(c->nt, NK_AliasMethodNode, aid) {
       int nn = nt_ref(c->nt, aid, "new_name");
-      if (nn >= 0 && nt_str(c->nt, nn, "value") && sp_streq(nt_str(c->nt, nn, "value"), "to_hash")) has_to_hash = 1;
+      const char *an = nn >= 0 ? nt_str(c->nt, nn, "value") : NULL;
+      if (an && sp_streq(an, "to_hash")) has_to_hash = 1;
+      if (an && sp_streq(an, "to_regexp")) has_to_regexp = 1;
     }
-    c->uses_kw_to_hash = (has_kwsplat || has_hmerge) && has_to_hash;
+    /* Hash.try_convert and Regexp.try_convert convert a program object
+       through its #to_hash and #to_regexp the same way (rows 5 and 7) */
+    c->uses_kw_to_hash = (has_kwsplat || has_hmerge || has_tryconv) && has_to_hash;
+    c->uses_re_conv = has_tryconv && has_to_regexp;
     if (has_kint) { MARK_NAME("to_int"); MARK_NAME("to_str"); MARK_NAME("to_i"); }
     if (has_kcap) MARK_NAME("to_int");
     if (has_kflt || has_unum) MARK_NAME("to_f");
     if (c->uses_kw_to_hash) MARK_NAME("to_hash");
     if (c->uses_blk_conv) MARK_NAME("to_proc");
-    if (has_kint || has_kcap || has_kflt || has_unum || c->uses_kw_to_hash || c->uses_blk_conv)
+    if (c->uses_re_conv) MARK_NAME("to_regexp");
+    if (has_kint || has_kcap || has_kflt || has_unum || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv)
       while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
 

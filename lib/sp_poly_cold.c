@@ -8999,6 +8999,30 @@ const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a) {
   return sp_str_byteslice1(sp_poly_recv_s(recv, "byteslice"), i);
 }
 
+/* Array, Hash and Regexp.try_convert on a program object: its #to_ary,
+   #to_hash or #to_regexp (public or not), reached through the generated
+   bridges, as CRuby's rb_check_convert_type calls it. No such method, or
+   an answer of nil, is nil; an answer of another class is CRuby's
+   TypeError. */
+static sp_RbVal sp_poly_try_convert_obj(sp_RbVal x, const char *cn, const char *mn, int which) {
+  sp_RbVal a = sp_box_nil();
+  SP_GC_ROOT_RBVAL(x);
+  if (which < 0) {
+    if (!sp_obj_to_ary_fn) return a;
+    a = sp_obj_to_ary_fn(x);
+  }
+  else if (!sp_obj_conv_fn || !sp_obj_conv_fn((int)x.cls_id, x.v.p, which, &a)) return sp_box_nil();
+  SP_GC_ROOT_RBVAL(a);
+  if (a.tag == SP_TAG_NIL) return a;
+  int ok = which < 0 ? a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)
+         : which == 5 ? a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id)
+         : a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_REGEX;
+  if (ok) return a;
+  const char *xn = sp_poly_class_name(x);
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to %s (%s#%s gives %s)", xn, cn, xn, mn, sp_poly_class_name(a)));
+  return a;
+}
+
 sp_RbVal sp_poly_class_try_convert(sp_RbVal k, sp_RbVal x) {
   const char *n = sp_class_val_name(k);
   int ok;
@@ -9012,6 +9036,11 @@ sp_RbVal sp_poly_class_try_convert(sp_RbVal k, sp_RbVal x) {
     ok = x.tag == SP_TAG_INT || x.tag == SP_TAG_BIGINT;
   }
   else return sp_raise_nomethod(sp_nomethod_msg("try_convert", k));
+  if (!ok && sp_poly_is_user_obj(x) && x.v.p) {
+    if (strcmp(n, "Array") == 0) return sp_poly_try_convert_obj(x, n, "to_ary", -1);
+    if (strcmp(n, "Hash") == 0) return sp_poly_try_convert_obj(x, n, "to_hash", 5);
+    if (strcmp(n, "Regexp") == 0) return sp_poly_try_convert_obj(x, n, "to_regexp", 7);
+  }
   return ok ? x : sp_box_nil();
 }
 

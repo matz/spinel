@@ -16136,8 +16136,10 @@ static int try_convert_arysub(Compiler *c, int arg, int emb, Buf *b) {
   return 1;
 }
 
+/* A program object (typed as its class) goes the same way: the runtime
+   calls its #to_ary, #to_hash or #to_regexp through the generated bridges. */
 int emit_try_convert_boxed(Compiler *c, const char *cname, int arg, Buf *b) {
-  if (repr_of(c, arg).kind != RK_BOXED) return 0;
+  if (repr_of(c, arg).kind != RK_BOXED && !ty_is_object(comp_ntype(c, arg))) return 0;
   buf_printf(b, "sp_poly_class_try_convert(sp_box_class_name(SPL(\"%s\")), ", cname);
   emit_boxed(c, arg, b);
   buf_puts(b, ")");

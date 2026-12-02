@@ -11203,13 +11203,15 @@ static SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVal key, int ha
    they keep their dedicated copy paths. clone preserves the frozen bit. */
 sp_PolyPolyHash*sp_PolyPolyHash_dup(sp_PolyPolyHash*h);  /* fwd */
 /* The generated unit keeps this hook static, so a hook no code sets folds away; lib/sp_poly_cold.c
-   reads sp_user_init_copy_hook_lib, which SP_INSTALL_HOOK sets beside it. */
+   reads sp_user_init_copy_hook_lib, which SP_INSTALL_HOOK sets beside it.
+   It takes the copy, the original, and whether the copy is a clone (which
+   runs the program's initialize_clone, where dup runs its initialize_dup). */
 #ifdef SPINEL_EXT_HOST
-extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal);
+extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 #define sp_user_init_copy_hook sp_user_init_copy_hook_lib
 #else
-static void (*sp_user_init_copy_hook)(sp_RbVal, sp_RbVal) = NULL;
-extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal);
+static void (*sp_user_init_copy_hook)(sp_RbVal, sp_RbVal, int) = NULL;
+extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 #endif
 /* dup / clone (keep_frozen) of a builtin subclass instance boxed as its
    builtin (#7449): the program's own copy of its class, with the class's
@@ -11224,6 +11226,10 @@ static sp_RbVal (*sp_bsub_dup_hook)(sp_RbVal, int, sp_bool *) = NULL;
 extern sp_RbVal (*sp_bsub_dup_hook_lib)(sp_RbVal, int, sp_bool *);
 #endif
 sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen);
+/* sp_poly_dup that says whether the copy is a clone apart from keeping the
+   frozen state: clone(freeze: false) keeps none and is a clone all the same
+   (sp_poly_dup's keep_frozen is clone's) */
+sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone);
 sp_queue *sp_Queue_copy_error(sp_queue *q); /* Queue copy hooks are undefined */
 /* clone(freeze: ...) on a boxed value. An immutable immediate (nil/bool/int/
    float/sym/bigint) can't be unfrozen, so `freeze: false` raises ArgumentError
@@ -11238,7 +11244,7 @@ static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
       sp_raise_cls("ArgumentError", sp_sprintf("can't unfreeze %s", sp_poly_class_name(v)));
     return v;
   }
-  sp_RbVal r = sp_poly_dup(v, fz != 0);
+  sp_RbVal r = sp_poly_copy(v, fz != 0, 1);
   if (fz == 1) return sp_poly_freeze(r);
   return r;
 }

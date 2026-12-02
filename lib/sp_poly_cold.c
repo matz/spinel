@@ -579,7 +579,7 @@ static sp_PolyArray *sp_orange_walk_checked(const sp_ObjRange *r) {
 sp_obj_eq_fn sp_obj_eq_hook_lib;
 sp_obj_hash_fn sp_obj_hash_hook_lib;
 sp_obj_eql_fn sp_obj_eql_hook_lib;
-void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal);
+void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 sp_RbVal (*sp_bsub_dup_hook_lib)(sp_RbVal, int, sp_bool *);
 /* the symbol interner is generated per program too; a keyword name that is not
    a known symbol reaches it through the hook the generated unit installs */
@@ -1363,6 +1363,11 @@ sp_queue *sp_Queue_copy_error(sp_queue *q) {
 
 sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen)
 {
+  return sp_poly_copy(v, keep_frozen, keep_frozen != 0);
+}
+
+sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
+{
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p)
     sp_Queue_copy_error((sp_queue *)v.v.p);
 #ifdef SP_CEXT
@@ -1496,7 +1501,7 @@ sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen)
       sp_gc_wb(n);   /* the copy can collect and promote the rooted object */
       ((sp_Object *)n)->ivars = t;
     }
-    if (sp_user_init_copy_hook) { SP_GC_ROOT(n); sp_RbVal r = v; r.v.p = n; sp_user_init_copy_hook(r, v); }
+    if (sp_user_init_copy_hook) { SP_GC_ROOT(n); sp_RbVal r = v; r.v.p = n; sp_user_init_copy_hook(r, v, clone); }
     if (keep_frozen && h->frozen)
       ((sp_gc_hdr *)((char *)n - sizeof(sp_gc_hdr)))->frozen = 1;
     v.v.p = n;

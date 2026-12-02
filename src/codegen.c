@@ -19293,16 +19293,63 @@ static void emit_user_aset_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: break;\n  }\n}\n");
 }
 
-static int user_init_copy_scope(Compiler *c, int k, int *defcls) {
+/* The copy hook a dup (clone 0) or a clone (clone 1) of a class k instance
+   runs: the program's initialize_dup / initialize_clone, else its
+   initialize_copy, which Object's of those names calls, as the typed copy
+   picks it. The parameters after the original take their defaults
+   (emit_init_copy_rest_args); one more required parameter is not run. */
+static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
+  if (!c->classes[k].instantiated) return -1;
   MethodLookup ml = { .def_class = -1 };
-  int mi = c->classes[k].instantiated ? cplan_hook_target(c, -1, k, "initialize_copy", &ml) : -1;
+  int mi = cplan_hook_target(c, -1, k, clone ? "initialize_clone" : "initialize_dup", &ml);
+  if (mi < 0) {
+    ml = (MethodLookup){ .def_class = -1 };
+    mi = cplan_hook_target(c, -1, k, "initialize_copy", &ml);
+  }
   if (mi < 0) return -1;
   *defcls = ml.def_class;
   Scope *m = &c->scopes[mi];
-  LocalVar *p = m->nparams == 1 && m->rest_idx < 0 ? scope_local(m, m->pnames[0]) : NULL;
+  LocalVar *p = m->nparams >= 1 && m->rest_idx != 0 ? scope_local(m, m->pnames[0]) : NULL;
   if (!p || !(ty_is_object(p->type) || p->type == TY_POLY) || !m->reachable || m->yields ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
+  for (int i = 1; i < m->nparams; i++)
+    if (i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
   return mi;
+}
+
+/* The call of copy hook mi (defined at defcls, user_init_copy_scope) on the
+   copy `copy` (a pointer) of the original, `orig_box` boxed and `orig_ptr`
+   its object pointer: the parameter takes whichever it is typed */
+static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char *copy,
+                                     const char *orig_box, const char *orig_ptr, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  TyKind pt = scope_local(m, m->pnames[0])->type;
+  char self[160], a0[160];
+  snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
+  if (pt == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
+  else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(pt)].c_name, orig_ptr);
+  Buf rest; memset(&rest, 0, sizeof rest);
+  emit_init_copy_rest_args(c, -1, m, self, a0, &rest);
+  buf_puts(b, mc_method(c, m));
+  buf_printf(b, "(%s, %s%s%s);", self, a0, rest.p ? rest.p : "", m->blk_param && m->blk_param[0] ? ", NULL" : "");
+  free(rest.p);
+}
+
+/* class k's copy hooks, a dup's and a clone's, as a statement: one call where
+   they are the same method (an initialize_copy alone), else the one `clone`
+   (a C expression) picks. 0 when the class has neither. */
+static int emit_user_init_copy_calls(Compiler *c, int k, const char *clone, const char *copy,
+                                     const char *orig_box, const char *orig_ptr, Buf *b) {
+  int ddef = -1, dmi = user_init_copy_scope(c, k, 0, &ddef);
+  int cdef = -1, cmi = user_init_copy_scope(c, k, 1, &cdef);
+  if (dmi < 0 && cmi < 0) return 0;
+  if (dmi == cmi) { emit_user_init_copy_call(c, dmi, ddef, copy, orig_box, orig_ptr, b); return 1; }
+  buf_printf(b, "if (%s) { ", clone);
+  if (cmi >= 0) emit_user_init_copy_call(c, cmi, cdef, copy, orig_box, orig_ptr, b);
+  buf_puts(b, " } else { ");
+  if (dmi >= 0) emit_user_init_copy_call(c, dmi, ddef, copy, orig_box, orig_ptr, b);
+  buf_puts(b, " }");
+  return 1;
 }
 
 /* Does a class of the program define its own class method `===`? */
@@ -19330,20 +19377,14 @@ static void emit_cmeth_eqq_dispatch(Compiler *c, Buf *b) {
 }
 
 static void emit_user_init_copy_dispatch(Compiler *c, Buf *b) {
-  buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig) {\n");
+  buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "copy");
-  buf_puts(b, "  switch (copy.cls_id) {\n");
+  buf_puts(b, "  (void)clone;\n  switch (copy.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
-    int defcls = -1, mi = user_init_copy_scope(c, k, &defcls);
-    if (mi < 0) continue;
-    TyKind pt = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0])->type;
-    const char *dcn = c->classes[defcls].c_name;
-    buf_printf(b, "    case %d: ", k);
-    buf_puts(b, mc_method(c, &c->scopes[mi]));
-    buf_printf(b, "((sp_%s *)copy.v.p, ", dcn);
-    if (pt == TY_POLY) buf_puts(b, "orig");
-    else buf_printf(b, "(sp_%s *)orig.v.p", c->classes[ty_object_class(pt)].c_name);
-    buf_puts(b, c->scopes[mi].blk_param && c->scopes[mi].blk_param[0] ? ", NULL); break;\n" : "); break;\n");
+    Buf t; memset(&t, 0, sizeof t);
+    if (emit_user_init_copy_calls(c, k, "clone", "copy.v.p", "orig", "orig.v.p", &t))
+      buf_printf(b, "    case %d: %s break;\n", k, t.p);
+    free(t.p);
   }
   buf_puts(b, "    default: break;\n  }\n}\n");
 }
@@ -19352,7 +19393,7 @@ static void emit_user_init_copy_dispatch(Compiler *c, Buf *b) {
    subclass instance held in a boxed value (#7449). The box is its Array's,
    which the runtime's dup would copy as a plain Array; the class its scan
    names (sp_bsub_cls_of) makes its own copy (sp_X__dup), then runs that
-   class's initialize_copy, as a typed dup does. */
+   class's copy hook (user_init_copy_scope), as a typed dup does. */
 static void emit_arysub_dup_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int keep_frozen, sp_bool *handled) {\n"
               "  switch (sp_bsub_cls_of(v)) {\n");
@@ -19362,16 +19403,11 @@ static void emit_arysub_dup_dispatch(Compiler *c, Buf *b) {
     buf_printf(b, "    case %d: {\n      sp_%s *o = (sp_%s *)v.v.p; SP_GC_ROOT(o);\n"
                   "      sp_%s *d = (sp_%s *)sp_%s__dup(o, keep_frozen ? 1 : 0); SP_GC_ROOT(d);\n",
                k, cn, cn, cn, cn, cn);
-    int defcls = -1, mi = user_init_copy_scope(c, k, &defcls);
-    if (mi >= 0) {
-      TyKind pt = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0])->type;
-      buf_puts(b, "      ");
-      buf_puts(b, mc_method(c, &c->scopes[mi]));
-      buf_printf(b, "((sp_%s *)d, ", c->classes[defcls].c_name);
-      if (pt == TY_POLY) buf_puts(b, "v");
-      else buf_printf(b, "(sp_%s *)o", c->classes[ty_object_class(pt)].c_name);
-      buf_puts(b, c->scopes[mi].blk_param && c->scopes[mi].blk_param[0] ? ", NULL);\n" : ");\n");
-    }
+    /* (a clone's hook where the copy keeps the frozen state, as
+       sp_poly_dup tells a clone) */
+    Buf t; memset(&t, 0, sizeof t);
+    if (emit_user_init_copy_calls(c, k, "keep_frozen", "d", "v", "o", &t)) buf_printf(b, "      %s\n", t.p);
+    free(t.p);
     buf_puts(b, "      sp_RbVal r = v; r.v.p = d; *handled = TRUE; return r;\n    }\n");
   }
   buf_puts(b, "    default: return v;\n  }\n}\n");
@@ -20105,7 +20141,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (g_has_user_succ)
     buf_puts(b, "static sp_RbVal sp_obj_succ_dispatch(sp_RbVal v, int probe, sp_bool *ok);\n");
   if (g_has_user_init_copy)
-    buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig);\n");
+    buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone);\n");
   if (program_has_arysub(c))
     buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int keep_frozen, sp_bool *handled);\n");
   if (g_needs_class_machinery)
@@ -26625,7 +26661,7 @@ char *codegen_program(const NodeTable *nt) {
     if (dn && is_object_copy(dn) &&
         (r = nt_ref(c->nt, id, "receiver")) >= 0 && repr_of(c, r).kind == RK_BOXED)
       for (int k = 0; k < c->nclasses && !g_has_user_init_copy; k++)
-        if (user_init_copy_scope(c, k, &dc) >= 0) g_has_user_init_copy = 1;
+        if (user_init_copy_scope(c, k, 0, &dc) >= 0 || user_init_copy_scope(c, k, 1, &dc) >= 0) g_has_user_init_copy = 1;
   }
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated) continue;

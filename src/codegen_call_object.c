@@ -68,7 +68,7 @@ void ie_frame_scope(Compiler *c, int frame, int outside, int *moved) {
    A default may read the first parameter, bound to arg0 (the original as
    that parameter takes it) around it. Writes ", <arg>" per parameter; 0
    when refused. */
-static int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself,
+int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself,
                                     const char *arg0, Buf *b) {
   LocalVar *p0 = m->nparams >= 1 ? scope_local(m, m->pnames[0]) : NULL;
   for (int k = 1; k < m->nparams; k++) {

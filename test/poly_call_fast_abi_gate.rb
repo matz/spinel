@@ -31,10 +31,10 @@
 #
 # The snapshot is hand-written. Since #4542 a target the stamped ABI cannot
 # take rides the per-target thunk its bind site stamped, so most of the
-# former declines answer as CRuby does; what still diverges is the thunk's
-# boundary check (an argument of another kind than the compiled parameter is
-# a TypeError here, where CRuby runs the body with it), a class method that
-# takes its class, a bound builtin's wrapper, and the 16-slot cap.
+# former declines answer as CRuby does, and an argument of another kind than
+# the method's visible calls pass reaches the body as in CRuby; what still
+# diverges is a class method that takes its class, a bound builtin's
+# wrapper, and the 16-slot cap.
 
 def expect_nome(label)
   yield

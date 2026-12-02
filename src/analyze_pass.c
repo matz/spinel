@@ -14426,10 +14426,12 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, changed = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
   /* (a keyword hash may hold a boxed value: each target's layout says) */
+  /* (a typed argument may be of another kind than a target's parameter:
+     see below) */
   for (int k = 0; k < argc && !boxed; k++)
     boxed = nt_kind(nt, argv[k]) == NK_KeywordHashNode ||
             (nt_kind(nt, argv[k]) != NK_SplatNode && nt_kind(nt, argv[k]) != NK_BlockArgumentNode &&
-             infer_type(c, argv[k]) == TY_POLY);
+             infer_type(c, argv[k]) != TY_UNKNOWN);
   if (!boxed) return 0;
   if (*ncaps < 0) {
     int cap = 0;
@@ -14466,7 +14468,27 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
          receiver-less bind at compile time. The gate still checks the value. */
       if (p->type == TY_METHOD) continue;
       int a = layout_source_arg(c, m, argv, &L, i);
-      if (a < 0 || infer_type(c, a) != TY_POLY) continue;
+      TyKind at = a >= 0 ? infer_type(c, a) : TY_UNKNOWN;
+      /* a keyword no key names, where the call spreads a `**` hash or
+         computes a key: the value the run time finds for it may be of any
+         kind */
+      if (a < 0 && (L.kw.spread || L.kw.computed) && m->pnames[i] &&
+          callee_param_is_declared_kwarg(c, m, m->pnames[i]))
+        at = TY_POLY;
+      if (at == TY_UNKNOWN) continue;
+      /* A typed argument of another kind than the parameter holds is a
+         value the method takes, as from a call naming it: the parameter
+         joins it, so `[method(:m)][0].call("s")` on an Integer `m(1)` runs
+         the body with the String, and an Integer into a parameter a Float
+         typed stays an Integer, as in CRuby. A kind the parameter already
+         holds changes nothing. A bound builtin's wrapper keeps the
+         signature its stamped ABIs were made for (it has no thunk). */
+      if (at != TY_POLY) {
+        if (bam_is_wrapper(c, tmi) || ty_unify(p->type, at) == p->type) continue;
+        changed |= slot_take(c, p, at, a);
+        if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
+        continue;
+      }
       /* (it stays boxed through the re-narrow, as a boxed receiver's argument
          does (#4294): reset and typed again by the direct call, the Integer
          went down the methods it calls a round ahead of the boxed value) */

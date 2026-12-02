@@ -1,9 +1,10 @@
-# A Method#to_proc lambda read back from a boxed slot (a local that may
-# also be nil, an Array element) and called there. Arguments of the kinds
-# the program's visible calls pass answer as CRuby does. An argument of
-# another kind either answers as CRuby does or is refused with TypeError at
-# the boundary, as the Method itself is; it is never read as the raw bits
-# of the parameter's type.
+# A Method, or its Method#to_proc lambda, read back from a boxed slot (a
+# local that may also be nil, an Array element) and called there with an
+# argument of another kind than the method's visible calls pass: the
+# parameter takes the value, and the body runs with it as in CRuby. Before,
+# the lambda read the argument's bits as the parameter's type (a String came
+# back as a large number, a Float as 0), and an Integer handed to a
+# parameter a Float typed was turned into a Float.
 
 def ident(a) = a
 ident(1)
@@ -16,6 +17,9 @@ pair(1, 2)
 
 def opt(a, b = 0) = [a, b]
 opt(1)
+
+def halve(x) = x / 2
+halve(1.0)
 
 def add(a, b = 10) = a + b
 add(1)
@@ -39,27 +43,28 @@ end
 counter = Counter.new(3)
 counter.plus(1)
 
-# Either CRuby's answer or the boundary's TypeError
-def same_or_refused(want)
-  got = yield
-  got == want ? "ok" : "wrong: #{got.inspect}"
-rescue TypeError
-  "ok"
-end
-
 pr = method(:ident).to_proc
 pr = nil if ARGV.size > 99
-puts same_or_refused("s") { pr.call("s") }
-puts same_or_refused([]) { pr.call([]) }
+p pr.call("s")
+p pr.call([])
 p pr.call(4)
 
-puts same_or_refused("s") { [method(:ident).to_proc][0].call("s") }
-puts same_or_refused("s") { [method(:ident).to_proc][0]["s"] }
-puts same_or_refused([]) { [method(:ident).to_proc][0].call([]) }
-puts same_or_refused(3.0) { [method(:twice).to_proc][0].call(1.5) }
-puts same_or_refused([5.5, 6]) { [method(:pair).to_proc][0].call(5.5, 6) }
-puts same_or_refused(["a", "b"]) { [method(:opt).to_proc][0]["a", "b"] }
-puts same_or_refused(["a", "b"]) { [method(:opt).to_proc][0].call("a", "b") }
+mo = method(:ident)
+mo = nil if ARGV.size > 99
+p mo.call("m")
+
+p [method(:ident).to_proc][0].call("s")
+p [method(:ident).to_proc][0]["s"]
+p [method(:ident).to_proc][0].call([])
+p [method(:ident)][0].call("s")
+p [method(:twice).to_proc][0].call(1.5)
+p [method(:twice)][0].call(1.5)
+p [method(:pair).to_proc][0].call(5.5, 6)
+p [method(:opt).to_proc][0]["a", "b"]
+p [method(:opt).to_proc][0].call("a", "b")
+p [method(:halve)][0].call(3)
+p [method(:halve).to_proc][0].call(3)
+p [counter.method(:plus)][0].call(2.5)
 
 p [method(:twice).to_proc][0].call(5)
 p [method(:twice).to_proc][0][6]

@@ -15,7 +15,7 @@
 10.0
 2.0
 "k3"
-wrong argument type String (expected Float)
+no implicit conversion of Float into String
 wrong number of arguments (given 0, expected 1..3)
 wrong number of arguments (given 3, expected 2)
 [2, -2, -2, 1, 1, 0, -2, 1]

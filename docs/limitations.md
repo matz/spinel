@@ -536,16 +536,12 @@ converts each to the parameter's C type, fills an omitted optional from its
 default, packs a rest, calls the target with its real signature and boxes the
 result. So a Float parameter or return, a call below full arity, a rest
 parameter and a mixed promote signature all answer as CRuby does; a count the
-signature cannot bind is CRuby's `ArgumentError`. What is left:
+signature cannot bind is CRuby's `ArgumentError`. A parameter such a call may
+hand a value of another kind than the method's visible calls pass (a String
+where they pass Integers, an Integer where they pass Floats) is boxed, so the
+body runs with the value as in CRuby; the same holds for a `Method#to_proc`
+lambda read out of a container or a local that may be nil. What is left:
 
-- The thunk converts at the boundary, by the parameter's compiled type. An
-  argument of another kind -- a Float into a parameter the analyzer typed
-  `Integer` because every visible call passed one, a String into a Float
-  parameter -- raises `TypeError` (`wrong argument type Float (expected
-  Integer)`) there, where CRuby would run the body with it (and usually fail
-  inside it). A parameter whose type the analyzer could not see at all is
-  `Integer` by default, so a method called ONLY through a Method object takes
-  Integer arguments; give it one visible call with the intended kinds.
 - A bound builtin's `__bam_` wrapper takes the count its visible call sites
   pass, or the builtin's own when none is visible; a call through a poly slot
   with a count the wrapper does not take is `ArgumentError` naming that

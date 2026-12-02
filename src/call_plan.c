@@ -1034,9 +1034,8 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *na
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
   cplan_root_reopen(c, id, name, obj, CORE_OBJECT, &p);
-  /* (a top-level def is in no class's method table: a boxed call of its name gets a dispatch of the program's
-     classes only where one of them defines the name too, and elsewhere the builtin's arm, so it is held) */
-  if (p.mi < 0 || p.vis_cell || c->scopes[p.mi].class_id < 0 || !cplan_root_reopen_call(c, id, &p)) return -1;
+  /* (a top-level def is in no class's method table: allow it as root default when open and cell-free) */
+  if (p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p)) return -1;
   const struct RootAhead *e = cplan_root_ahead(c, id, name);
   /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
   if (e->blank) return -1;
@@ -1056,8 +1055,20 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *na
     ahead[(*nahead)++] = c->classes[e->cls[i]].name;
   }
   free(t);
-  /* (a name nothing answers ahead of Object's own method is the dispatch's own default's: the builtin trial lands on it) */
-  if (!*nahead && !e->any_below) return -1;
+  /* (a name nothing answers ahead of Object's own method is the dispatch's own default's: the builtin trial lands on it;
+     a top-level def has no Object class method, so it still takes the root default) */
+  if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0) return -1;
+  return p.mi;
+}
+
+/* See call_plan.h. */
+int cplan_root_top_default(Compiler *c, int id, const char *name) {
+  if (!name || nt_ref(c->nt, id, "receiver") < 0 || cplan_builtin_call(c, id)) return -1;
+  CallPlan p;
+  cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
+  cplan_root_reopen(c, id, name, core_class_name(CORE_OBJECT), CORE_OBJECT, &p);
+  if (p.mi < 0 || p.vis_cell || c->scopes[p.mi].class_id >= 0 || !cplan_root_reopen_call(c, id, &p)) return -1;
+  if (cplan_root_ahead(c, id, name)->blank) return -1;
   return p.mi;
 }
 
@@ -13509,11 +13520,16 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
    dispatch: the Object reopening's method of the name. */
 static void cpoly_obj_default0(Compiler *c, int id, const char *name, TyKind ret, PolyPlan *p, int *cap) {
   int obj_cls = comp_core_class(c, CORE_OBJECT);
-  if (obj_cls < 0) return;
   MethodLookup ml = { .def_class = -1 };
-  int obj_mi = call_target(c, id, obj_cls, name, 0, &ml);
+  int obj_mi = obj_cls >= 0 ? call_target(c, id, obj_cls, name, 0, &ml) : -1;
+  int has_target = obj_mi >= 0 && ml.def_class == obj_cls;
+  if (!has_target) {
+    obj_mi = cplan_root_top_default(c, id, name);
+    has_target = obj_mi >= 0;
+  }
+  if (!has_target) return;
   int blk = nt_ref(c->nt, id, "block");
-  int obj_pf = obj_mi >= 0 && ml.def_class == obj_cls && c->scopes[obj_mi].yields && blk >= 0
+  int obj_pf = c->scopes[obj_mi].yields && blk >= 0
                ? scope_proc_form_of(c, obj_mi) : -1;
   if (obj_pf >= 0 && (c->scopes[obj_pf].nparams != 0 || c->scopes[obj_pf].rest_idx >= 0)) obj_pf = -1;
   if (obj_pf >= 0 && resolve_forwarded_block(c, blk) < 0) obj_pf = -1;
@@ -13523,13 +13539,12 @@ static void cpoly_obj_default0(Compiler *c, int id, const char *name, TyKind ret
     cpoly_add(p, cap, PA_PROC_FORM, PA_KEY_DEFAULT, obj_mi, repr_method_ret_storage(ps),
               method_is_void(ps) ? PC_VOID : cpoly_conv(ret, repr_method_ret_storage(ps)));
   }
-  else if (obj_mi >= 0 && ml.def_class == obj_cls && c->scopes[obj_mi].nrequired == 0 &&
-           scope_has_callable_symbol(c, obj_mi)) {
+  else if (c->scopes[obj_mi].nrequired == 0 && scope_has_callable_symbol(c, obj_mi)) {
     Scope *ms = &c->scopes[obj_mi];
     cpoly_add(p, cap, PA_USER, PA_KEY_DEFAULT, obj_mi, repr_method_ret_storage(ms),
               method_is_void(ms) ? PC_VOID : cpoly_conv(ret, repr_method_ret_storage(ms)));
   }
-  else if (ml.def_class == obj_cls && poly_arm_refuses_none(c, obj_mi, oexp, sizeof oexp))
+  else if (poly_arm_refuses_none(c, obj_mi, oexp, sizeof oexp))
     cpoly_add(p, cap, PA_ARITY, PA_KEY_DEFAULT, obj_mi, TY_UNKNOWN, PC_VOID);
 }
 

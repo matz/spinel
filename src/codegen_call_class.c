@@ -6840,7 +6840,7 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
   Buf call = {0};
   if (top) {
     emit_top_recv_effect(c, recv);
-    emit_method_call(c, id, &call);
+    emit_method_call_mi(c, id, mi, &call);
   }
   else {
     buf_printf(&call, "%s(", mc_method(c, &c->scopes[mi]));

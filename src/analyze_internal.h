@@ -902,6 +902,7 @@ int enumerator_own_with_object(Compiler *c, int id);
 int block_body_breaks(const NodeTable *nt, int node);   /* a break that leaves this block */
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
 int desugar_kernel_reopen(Compiler *c);
+int desugar_top_public_object(Compiler *c);
 int desugar_singleton_class_mixin(Compiler *c);
 int desugar_explicit_receiver_mixin(Compiler *c);
 int desugar_table_loop_const_sets(Compiler *c);

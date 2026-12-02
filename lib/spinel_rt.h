@@ -17639,6 +17639,22 @@ static int sp_at_exit_run(int status) {
   sp_fin_run_exit();
   return st;
 }
+/* fork(2) for both forms, after flushing both output streams: on EAGAIN
+   it sleeps a second and flushes and forks again, and on the first ENOMEM
+   it collects and forks again, as CRuby's rb_fork_ruby does; another
+   failure raises the errno's class, "<strerror> - fork(2)" */
+SP_COLD static int sp_kernel_fork_pid(void) {
+  int try_gc = 1;
+  for (;;) {
+    sp_File_flush(sp_io_stdout()); sp_File_flush(sp_io_stderr());
+    int pid = sp_sched_fork();
+    if (pid >= 0) return pid;
+    int e = errno;
+    if (e == ENOMEM && try_gc-- > 0) { sp_gc_collect_request(); continue; }
+    if (e != EAGAIN && e != EWOULDBLOCK) sp_raise_cls(sp_errno_class_name(e), sp_sprintf("%s - fork(2)", strerror(e)));
+    sp_sleep(1.0);
+  }
+}
 /* Kernel#fork with a block: the block runs in the child, and the child ends
    after it through the at_exit hooks, as CRuby's does (rb_f_fork yields
    under a protect and calls ruby_stop): falling off the block's end exits 0,
@@ -17652,10 +17668,9 @@ static int sp_at_exit_run(int status) {
    the child would write the parent's buffered lines again at its end. The
    parent is handed the child's pid. */
 SP_COLD static sp_int sp_kernel_fork_blk(sp_Proc *h) {
-  sp_File_flush(sp_io_stdout()); sp_File_flush(sp_io_stderr());
-  int pid = sp_sched_fork();
+  SP_GC_ROOT(h);   /* across the retry's sleep, where another thread can collect */
+  int pid = sp_kernel_fork_pid();
   if (pid != 0) return (sp_int)pid;
-  SP_GC_ROOT(h);
   sp_exc_top = 0; sp_proc_ret_head = NULL; sp_brk_top = 0; sp_catch_top = 0;
   sp_int args[16] = {0};   /* sp_proc_call's fixed slot convention */
   sp_proc_call(h, 0, args);
@@ -17666,8 +17681,7 @@ SP_COLD static sp_int sp_kernel_fork_blk(sp_Proc *h) {
    frames it was in, as CRuby's does. Both output streams are flushed first,
    as for the block form. */
 SP_COLD static sp_RbVal sp_kernel_fork_plain(void) {
-  sp_File_flush(sp_io_stdout()); sp_File_flush(sp_io_stderr());
-  int pid = sp_sched_fork();
+  int pid = sp_kernel_fork_pid();
   return pid == 0 ? sp_box_nil() : sp_box_int((sp_int)pid);
 }
 /* lib/sp_exc.c's raise drains the hooks through this */

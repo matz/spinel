@@ -3987,6 +3987,7 @@ static void widen_named_hash_literals(Compiler *c, int recv, TyKind want) {
 /* ...each value of a push of several kinds its own evidence: their join
    is the boxed reading push_escape_widen leaves alone (`f.concat([2], ["s"])`);
    one value's is its own */
+static int const_path_value_keys(Compiler *c, int v, const char **keys, int cap);
 static int push_escape_widen_each(Compiler *c, int id, int recv, int is_push, TyKind vt) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -5125,7 +5126,16 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     else if ((is_push || is_idx_write) &&
              (rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode ||
               nt_is_const_ref_kind(rk))) {
-      /* (`Codes::T["k"] = v`, `H::L << 64`: a constant named by its path) */
+      /* (`Codes::T["k"] = v`, `H::L << 64`: a constant named by its path;
+         `m::L << v` or `m::L[i] = v` with m a class value is any class's
+         L, each widened as a store through a boxed local widens the Arrays
+         it can be) */
+      if ((is_push || (is_idx_write && (is_splice || kt == TY_INT))) && !concat_scalar &&
+          (!is_splice || is_fill || splice_arr) && const_path_value_keys(c, recv, NULL, 0) >= 0) {
+        if (is_push) changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
+        else changed |= widen_local_array_stores(c, id, recv, elem_argv, elem_from, elem_an, (TyKind)vt);
+        continue;
+      }
       changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt);
       continue;
     }
@@ -9502,6 +9512,57 @@ static int const_get_literal_write(Compiler *c, int v) {
   if (!key && (cls >= 0 || !cg_flat_seen(c, rk, cgn))) return -1;
   return const_writes_head(c, key ? key : cgn);
 }
+/* The constants `m::NM` (path `v`) can read when m is a class value
+   (const_path_on_class_value): the one each class's chain holds, and the
+   top-level one Object reads, as infer_constant_path lists them. Their
+   keys go to *keys (up to cap, unique; NULL only counts them); answers the
+   count, or -1 when `v` is no such path or has more. */
+static int const_path_value_keys(Compiler *c, int v, const char **keys, int cap) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, v) != NK_ConstantPathNode) return -1;
+  int par = nt_ref(nt, v, "parent");
+  const char *nm = const_key_at(c, v);
+  if (par < 0 || !nm || !const_path_on_class_value(c, v, infer_type(c, par))) return -1;
+  int *cands, ncands = comp_const_tail_cands(c, nm, &cands), n = 0;
+  int obj_k = comp_core_class(c, CORE_OBJECT), through = const_written_through_value(c, nm);
+  for (int k = 0; k < c->nclasses && n >= 0; k++) {
+    if (k == obj_k) continue;
+    int ci = through ? comp_class_owned_const(c, k, nm, cands, ncands) : const_path_value_const(c, k, nm, cands, ncands);
+    if (ci < 0) continue;
+    const char *key = c->consts[ci].name;
+    int seen = 0;
+    for (int i = 0; keys && i < n && !seen; i++) seen = sp_streq(keys[i], key);
+    if (seen) continue;
+    if (!keys) { n++; continue; }
+    if (n == cap) n = -1;
+    else keys[n++] = key;
+  }
+  free(cands);
+  const LocalVar *topc = through || n < 0 ? NULL : const_value_path_top(c, nm);
+  if (topc) {
+    int seen = 0;
+    for (int i = 0; keys && i < n && !seen; i++) seen = sp_streq(keys[i], topc->name);
+    if (!keys) n++;
+    else if (!seen) { if (n == cap) n = -1; else keys[n++] = topc->name; }
+  }
+  return n;
+}
+/* array_src_walk for a path read off a class value (const_path_value_keys):
+   every constant it can read is followed, each by its writes as a read of
+   it is, and widened only when all of them can be. -2 when `v` is no such
+   path. */
+static int const_path_value_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) {
+  const char *keys[16];
+  int n = const_path_value_keys(c, v, keys, 16);
+  if (n < 0) return -2;
+  int w[16], ok = n > 0, ch = 0;
+  for (int i = 0; i < n && ok; i++) ok = (w[i] = const_writes_head(c, keys[i])) >= 0;
+  for (int i = 0; i < n && ok; i++) ok = named_src_walk(c, w[i], 0, st, depth) == 1;
+  if (!ok) return 0;
+  if (!apply) return 1;
+  for (int i = 0; i < n; i++) ch |= named_src_walk(c, w[i], 1, st, depth);
+  return ch;
+}
 /* array_src_walk's step for method t, one a call no one target is
    resolved for may run (the #10058 arm): each of its values followed and
    pinned, and its own value pinned, *ch set on a change. 1 when followed,
@@ -9610,6 +9671,10 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
     if (!lv->poly_array_pin || lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); lv->poly_array_pin = 1; ch = 1; }
     return ch;
   }
+  /* `m::NM` with m a class value: each constant it can read (one slot is
+     the leaf's alone, and another class's NM is another constant) */
+  { int got = const_path_value_src_walk(c, v, apply, st, depth);
+    if (got != -2) return got; }
   int fam = named_slot_family(k);
   if (fam != NS_NONE && fam != NS_IVAR) return named_src_walk(c, v, apply, st, depth);
   /* An ivar, read here or through an attr_reader, widens after the
@@ -10497,6 +10562,22 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     unsigned gen = wbas_gen;
     int ch = widen_boxed_local_sources(c, sc, nm, lv, elem, depth);
     if (!ch) wbas_local_note(lv, elem, depth, gen);
+    return ch;
+  }
+  /* `m::NM` with m a class value, the read boxed as its constants are of
+     several kinds: each Array among them that cannot hold the element */
+  if (k == NK_ConstantPathNode) {
+    const char *keys[16];
+    int n = const_path_value_keys(c, v, keys, 16), ch = 0;
+    for (int i = 0; i < n; i++) {
+      LocalVar *cv = comp_const(c, keys[i]);
+      int w = const_writes_head(c, keys[i]);
+      if (!cv || w < 0 || !ty_is_array(cv->type) || cv->type == TY_POLY_ARRAY || ty_is_ptr_array(cv->type) ||
+          ty_array_elem(cv->type) == elem) continue;
+      SrcWalk st = { .nslot = 0 };
+      if (named_src_walk(c, w, 0, &st, 0) == 1) ch |= named_src_walk(c, w, 1, &st, 0);
+    }
+    if (ch) wbas_touch();
     return ch;
   }
   if (k != NK_CallNode) return 0;

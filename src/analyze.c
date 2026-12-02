@@ -53268,6 +53268,33 @@ static void an_phase_proc_returns(Compiler *c) {
             if (nw != cur) { ivar_set_type(&c->classes[k], iv, nw); changed = 1; }
           }
         }
+        /* (6d) an instance_variable_set by a literal name
+           (`o.instance_variable_set(:@s, [x])`): the slot in the receiver's
+           class, or in every class with such a slot when the receiver is
+           boxed, as (6c) widens an attribute's. A REPL that hands its Integer
+           stack to a context object this way left the context's slot the
+           Integer array the fixpoint settled on, against the poly array the
+           stack became here. */
+        NT_FOREACH_KIND(nt, NK_CallNode, id) {
+          const char *nm = nt_str(nt, id, "name");
+          if (!nm || !sp_streq(nm, "instance_variable_set")) continue;
+          int recv = nt_ref(nt, id, "receiver");
+          int aa = nt_ref(nt, id, "arguments"), argc = 0;
+          const int *argv = aa >= 0 ? nt_arr(nt, aa, "arguments", &argc) : NULL;
+          if (recv < 0 || argc != 2) continue;
+          const char *ivn = an_literal_name(nt, argv[0]);
+          if (!ivn || ivn[0] != '@') continue;
+          TyKind vt = infer_type(c, argv[1]);
+          if (vt != TY_POLY_ARRAY && vt != TY_POLY && !(ty_is_hash(vt) && ty_hash_val(vt) == TY_POLY)) continue;
+          TyKind rt = infer_type(c, recv);
+          for (int k = 0; k < c->nclasses; k++) {
+            if (ty_is_object(rt) ? k != ty_object_class(rt) : (!ty_is_untyped(rt))) continue;
+            int iv = comp_ivar_index(&c->classes[k], ivn);
+            if (iv < 0) continue;
+            TyKind cur = c->classes[k].ivar_types[iv], nw = PW_JOIN(cur, vt);
+            if (nw != cur) { ivar_set_type(&c->classes[k], iv, nw); changed = 1; }
+          }
+        }
         /* (6b) ...and the same field in every class that shares it through
            inheritance. (6) widens the class whose method writes the ivar, but
            a subclass holds a copy of the slot (inherit_members) and an

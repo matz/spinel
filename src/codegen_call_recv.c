@@ -16893,15 +16893,32 @@ static void emit_poly_str_array_call(Compiler *c, int id, int recv, const char *
   free(eb.p);
 }
 
+/* True when a user instance method/reader or a reachable class method owns
+   `name` on this boxed call, so the builtin-only shortcut yields to poly
+   dispatch (whose builtin default arm re-enters with g_poly_builtin_arm, or
+   whose class-tag dispatch re-enters with g_cls_tag_skip == id). */
+static int boxed_own_or_cmethod(Compiler *c, int id, const char *name, int argc) {
+  return cplan_boxed_own_arm(c, name, argc) ||
+         (!g_poly_builtin_arm && g_cls_tag_skip != id && cplan_boxed_cmethod(c, id, name));
+}
+
 /* A zero-argument call on a boxed receiver (emit_poly_call's arms, in their order) */
 static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, int *out) {
   if (!(recv >= 0 && rt == TY_POLY && argc == 0)) return 0;
   if (poly_ostruct_member_call(c, id)) return 0;
+  /* When re-entered from the class-tag dispatch's non-class branch for a call
+     whose type was widened to TY_POLY by a class method, box raw builtin
+     results so they fit the sp_RbVal slot. */
+  int box_cls_fb = g_cls_tag_skip == id && !g_poly_builtin_arm && repr_of(c, id).kind == RK_BOXED;
   /* Skip when a user class defines nil? so its method wins the dispatch --
      the same reason the to_a arm below gives. A Null Object answering true
      was folded to the tag test and its guard silently never fired. */
-  if (sp_streq(name, "nil?") && !user_defines_or_reads(c, name)) {
-    buf_puts(b, "sp_poly_nil_p("); emit_expr(c, recv, b); buf_puts(b, ")"); { *out = 1; return 1; }
+  if (sp_streq(name, "nil?") && !user_defines_or_reads(c, name) &&
+      (g_poly_builtin_arm || g_cls_tag_skip == id || !cplan_boxed_cmethod(c, id, name))) {
+    if (box_cls_fb) buf_puts(b, "sp_box_bool(");
+    buf_puts(b, "sp_poly_nil_p("); emit_expr(c, recv, b); buf_puts(b, ")");
+    if (box_cls_fb) buf_puts(b, ")");
+    { *out = 1; return 1; }
   }
   /* to_a on a runtime-tagged value: nil -> [], array -> itself, hash -> its
      pairs, anything else CRuby's NoMethodError. Skip when a user class
@@ -16911,7 +16928,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      hook); for an array/hash it is the elements/pairs. */
   if ((sp_streq(name, "to_a") || sp_streq(name, "deconstruct")) && argc == 0 &&
       nt_ref(nt, id, "block") < 0) {
-    if (!cplan_boxed_own_arm(c, name, argc)) {
+    if (!boxed_own_or_cmethod(c, id, name, argc)) {
       /* the hop a block of map and its kin reads over a boxed Enumerator
          (desugar's enum_hop_yield_view) */
       /* the hop the compiler put in front of an Enumerable call (made_to_a):
@@ -16928,20 +16945,26 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (hop_of) { buf_puts(&rv, "sp_poly_hop_recv("); emit_expr(c, recv, &rv); buf_puts(&rv, ", "); emit_str_literal(&rv, hop_of); buf_puts(&rv, ")"); }
       else if (view) emit_expr(c, recv, &rv);
       if (view) {
+        if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
         buf_printf(b, "sp_poly_to_a_yielded(%s, %d)", rv.p ? rv.p : "sp_box_nil()", sp_streq(view, "args"));
+        if (box_cls_fb) buf_puts(b, ")");
         free(rv.p);
         { *out = 1; return 1; }
       }
       if (hop_of) {
+        if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
         buf_printf(b, "sp_poly_to_a_call(%s)", rv.p);
+        if (box_cls_fb) buf_puts(b, ")");
         free(rv.p);
         { *out = 1; return 1; }
       }
       free(rv.p);
       /* to_a itself also answers a Time's fields (sp_poly_to_a_call);
          deconstruct answers MatchData captures, Arrays, and Struct/Data. */
+      if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
       buf_puts(b, sp_streq(name, "to_a") ? "sp_poly_to_a_call(" : "sp_poly_deconstruct_call(");
       emit_expr(c, recv, b); buf_puts(b, ")");
+      if (box_cls_fb) buf_puts(b, ")");
       { *out = 1; return 1; }
     }
   }
@@ -16950,7 +16973,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      class with a method or a reader of the name wins the dispatch. */
   if (sp_streq(name, "entries") && nt_ref(nt, id, "block") < 0 &&
       repr_of(c, id).elem == TY_POLY) {
-    if (!cplan_boxed_own_arm(c, name, argc)) {
+    if (!boxed_own_or_cmethod(c, id, name, argc)) {
       buf_puts(b, "sp_poly_entries("); emit_expr(c, recv, b); buf_puts(b, ")");
       { *out = 1; return 1; }
     }
@@ -16960,33 +16983,39 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      the dispatch instead, whose default still answers a Struct's names;
      answered here, `room.members` read out of a Hash was the names. */
   if (sp_streq(name, "members") && argc == 0 && nt_ref(nt, id, "block") < 0) {
-    if (!cplan_boxed_own_arm(c, "members", argc)) {
+    if (!boxed_own_or_cmethod(c, id, "members", argc)) {
       /* a Class read out of the slot answers the class-side members list
          through the generated sp_cls_members, when the program has it;
          anything else answers through the instance helper */
+      if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
       if (g_gen_cls_answers) {
         int tm = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tm);
         emit_expr(c, recv, b);
         buf_printf(b, "; _t%d.tag == SP_TAG_CLASS ? sp_cls_members(_t%d)"
                       " : sp_poly_struct_members(_t%d); })", tm, tm, tm);
-        { *out = 1; return 1; }
+      } else {
+        buf_puts(b, "sp_poly_struct_members("); emit_expr(c, recv, b); buf_puts(b, ")");
       }
-      buf_puts(b, "sp_poly_struct_members("); emit_expr(c, recv, b); buf_puts(b, ")");
+      if (box_cls_fb) buf_puts(b, ")");
       { *out = 1; return 1; }
     }
   }
   /* Hash#keys / #values on a poly value (e.g. an evidence-free empty `{}` that
-     stayed poly). Skip when a user class defines keys/values so its method wins. */
+     stayed poly). Skip when a user class defines keys/values (instance or
+     reachable class method) so its method wins. */
   if (sp_streq(name, "keys") || sp_streq(name, "values")) {
-    if (!cplan_boxed_own_arm(c, name, argc)) {
-      buf_printf(b, "sp_poly_%s(", name); emit_expr(c, recv, b); buf_puts(b, ")"); { *out = 1; return 1; }
+    if (!boxed_own_or_cmethod(c, id, name, argc)) {
+      if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
+      buf_printf(b, "sp_poly_%s(", name); emit_expr(c, recv, b); buf_puts(b, ")");
+      if (box_cls_fb) buf_puts(b, ")");
+      { *out = 1; return 1; }
     }
   }
   if (sp_streq(name, "count")) {
     /* count / count(v) / count { |x| } on a boxed array (skip when any
        user class defines count -- same rule as length below) */
-    int has_user_cnt = cplan_boxed_own_arm(c, "count", argc);
+    int has_user_cnt = boxed_own_or_cmethod(c, id, "count", argc);
     int cblk = nt_ref(nt, id, "block");
     if (!has_user_cnt && argc == 0 && cblk >= 0) {
       int cbody = nt_ref(nt, cblk, "body");
@@ -17032,8 +17061,10 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* never nil, lifted where the slot holds its nil (a dispatch whose
          reader arm can answer nil) */
       int lo = node_is_oint(c, id);
+      if (box_cls_fb) buf_puts(b, "sp_box_int(");
       buf_puts(b, lo ? "sp_oint_of(sp_poly_count(" : "sp_poly_count("); emit_expr(c, recv, b);
       buf_puts(b, lo ? "))" : ")");
+      if (box_cls_fb) buf_puts(b, ")");
       { *out = 1; return 1; }
     }
   }
@@ -17050,14 +17081,13 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
        anywhere down the dispatch path, where nothing answers `empty?` --
        so the call became an unconditional raise whatever the receiver was
        (#3805). Defining `length` does not define `empty?` in Ruby either. */
-    int has_user_len = cplan_boxed_own_arm(c, name, argc);
-    /* A Class value's own method takes the general dispatch too. */
-    if (!has_user_len && !g_poly_builtin_arm) has_user_len = cplan_boxed_cmethod(c, id, name);
+    int has_user_len = boxed_own_or_cmethod(c, id, name, argc);
     if (!has_user_len) {
       if (sp_streq(name, "empty?")) {
         /* A user object has no #empty? of its own here, and sp_poly_length
            answers 0 for one, which would make every such object empty.
            Raise instead, as Ruby does. */
+        if (box_cls_fb) buf_puts(b, "sp_box_bool(");
         buf_puts(b, "({ sp_RbVal _ep = "); emit_boxed(c, recv, b);
         /* nil, a number and a boolean have none either, and read as empty
            through the same 0 (#4485) */
@@ -17066,6 +17096,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, "; sp_poly_coll_chk(_ep, \"empty?\");"
                     " sp_poly_no_empty(_ep) ? (sp_raise_poly_nomethod(\"empty?\", _ep), 0)"
                     " : (sp_poly_length(_ep) == 0); })");
+        if (box_cls_fb) buf_puts(b, ")");
       }
       else if (sp_streq(name, "size")) {
         /* Integer#size is the byte width of the machine representation, not
@@ -17091,6 +17122,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     int has_user_method = 0;
     for (int k = 0; k < c->nclasses && !cplan_builtin_call(c, id); k++)
       if (comp_poly_arm_defines_n(c, k, name, argc)) { has_user_method = 1; break; }
+    if (!has_user_method && !g_poly_builtin_arm && g_cls_tag_skip != id && !cplan_builtin_call(c, id))
+      has_user_method = cplan_boxed_cmethod(c, id, name);
     if (!has_user_method) {
       Repr r = repr_of(c, id);
       TyKind slot = r.as_ty != TY_STRBUF && r.kind == RK_BOXED ? TY_POLY : r.as_ty;
@@ -17106,21 +17139,25 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* `to_int` is the same method by its other name (#2317): a boxed
      Rational answered NoMethodError for it while answering to_i fine. */
   if (sp_streq(name, "to_i") || sp_streq(name, "to_int") || sp_streq(name, "to_f")) {
-    if (!cplan_boxed_own_arm(c, name, argc)) {
+    if (!boxed_own_or_cmethod(c, id, name, argc)) {
       /* sp_poly_to_i_meth / sp_poly_to_f_meth: this is the METHOD, named by
          the program, so an object without it is NoMethodError rather than
          the conversion protocol's TypeError, and nil.to_f is 0.0 */
-      buf_printf(b, "%s(", !sp_streq(name, "to_f")
+      int is_f = sp_streq(name, "to_f");
+      if (is_f && box_cls_fb) buf_puts(b, "sp_box_float(");
+      buf_printf(b, "%s(", !is_f
                             ? (repr_of(c, id).kind == RK_BOXED ? "sp_poly_to_i_meth_v" : "sp_poly_to_i_meth")
                             : "sp_poly_to_f_meth");
-      emit_expr(c, recv, b); buf_puts(b, ")"); { *out = 1; return 1; }
+      emit_expr(c, recv, b); buf_puts(b, ")");
+      if (is_f && box_cls_fb) buf_puts(b, ")");
+      { *out = 1; return 1; }
     }
   }
   /* Complex#real / #imaginary on a poly value (a Complex read out of a
      container). A user class defining the same name wins via poly dispatch. */
   if ((sp_streq(name, "real") || sp_streq(name, "imaginary") || sp_streq(name, "imag") ||
        sp_streq(name, "conjugate") || sp_streq(name, "conj")) && argc == 0) {
-    if (!cplan_boxed_own_arm(c, name, argc)) {
+    if (!boxed_own_or_cmethod(c, id, name, argc)) {
       const char *pfn = sp_streq(name, "real") ? "sp_poly_real"
                       : (sp_streq(name, "imaginary") || sp_streq(name, "imag")) ? "sp_poly_imaginary"
                       : "sp_poly_conjugate";
@@ -17164,7 +17201,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      (poly_ostruct_member_call, #3197). */
   int intern_read = sp_streq(name, "intern") && user_defines_or_reads(c, name);
   if (sp_streq(name, "to_sym") || (sp_streq(name, "intern") && !intern_read)) {
-    if (!cplan_boxed_own_arm(c, name, argc)) {
+    if (!boxed_own_or_cmethod(c, id, name, argc)) {
       int t = ++g_tmp;
       /* The arm yields a raw sp_sym. When the call's own slot is poly (a
          case-result carrier, a boxed argument) it must be boxed HERE -- the

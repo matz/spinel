@@ -1596,12 +1596,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
 /* The rename entries a spliced block's text and its yield's argument text
    each resolve against (see emit_block_invoke); NULL for a block bound in
    place, whose parameters need no switching. */
-struct BiRen {
-  int cs_nren, bi_nren, cnt, parked;
-  RenCopy k;
-};
-
-static void bi_block_side(BiRen *r) {
+void bi_block_side(BiRen *r) {
   if (!r) return;
   if (r->cnt > 0 && !r->parked) {
     ren_copy_out(&r->k, r->bi_nren, r->cnt);
@@ -1610,7 +1605,7 @@ static void bi_block_side(BiRen *r) {
   g_nren = r->bi_nren;
 }
 
-static void bi_method_side(BiRen *r) {
+void bi_method_side(BiRen *r) {
   if (!r) return;
   if (r->cnt > 0 && r->parked) {
     ren_copy_in(&r->k, r->bi_nren);

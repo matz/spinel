@@ -3593,7 +3593,12 @@ int yield_hands_no_value(Compiler *c, int node);
 int is_blockless_block_param_call(Compiler *c, int id);
 const char *blockless_block_param_call_name(Compiler *c, int id);
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty);
-typedef struct BiRen BiRen;
+typedef struct BiRen {
+  int cs_nren, bi_nren, cnt, parked;
+  RenCopy k;
+} BiRen;
+void bi_block_side(BiRen *r);
+void bi_method_side(BiRen *r);
 void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int indent,
                          int as_expr, BiRen *bi);
 void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,

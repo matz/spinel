@@ -2254,6 +2254,7 @@ typedef struct {
     unsigned char *pending;
     unsigned char *rb;
     int *prm;
+    int *ccls;   /* per block body: 0 none, 1 dynamic TY_CLASS, k+2 static Class/Module k */
     unsigned rb_ver;
     int rb_scan;
     int poly_else;   /* active emit_ie_poly fallback call_id + 1, or 0 */
@@ -3515,6 +3516,7 @@ int class_recv_is_dynamic(Compiler *c, int recv);
 /* ...the same on the receiver's shape alone, a constant judged by its
    writes: no type read (the census ahead of the type fixpoint) */
 int class_recv_may_be_dynamic(Compiler *c, int recv);
+int ie_class_eval_target(Compiler *c, int body);
 int self_class_static_ci(Compiler *c, int recv);  /* self.class naming one class */
 int self_class_base_ci(Compiler *c, int recv);    /* self.class: the instance method's own class */
 int allocate_on_own_class(Compiler *c, int id);    /* allocate on the method's own class */

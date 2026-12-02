@@ -4734,10 +4734,11 @@ int ie_tramp_effective_arg(Compiler *c, int caller_id, int p) {
 
 static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb);
 /* ie_forward_target's answer for a forward to `X.instance_eval/exec(&blk)` on a boxed X at site: IE_FWD_POLY - 2 * site - rebound */
-#define IE_FWD_POLY (-(1 << 29))
+#define IE_FWD_POLY  (-(1 << 29))
+#define IE_FWD_CLASS (-(1 << 28))
 static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_POLY - (v | (rb ? 1 : 0)); }
-static int ie_fwd_resolve(Compiler *c, int t, int blk, int *rb);
-static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb);
+static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
+static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
 
 /* Not re-walked per call: a poly receiver re-walks every class's method at every hop, exponential in the hop depth. */
@@ -4802,6 +4803,11 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
         int other = r >= 0 && nt_kind(nt, r) != NK_SelfNode;
         if (is_instance_eval_family(cn)) {
           if (!cm && (r < 0 || rcls >= 0)) { *rb |= other; return rcls; }
+          if (cm) {
+            int tc = rcls >= 0 ? rcls
+                   : ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && s->is_cmethod ? self_cls : -1);
+            return IE_FWD_CLASS - (2 * (tc + 1) + (other ? 1 : 0));
+          }
           /* (the literal's own self calls say which classes it runs on: the caller asks, ie_fwd_resolve) */
           if (!cm && rt == TY_POLY) return IE_FWD_POLY - (2 * node + other);
         }
@@ -4809,9 +4815,13 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
           int hop = 0;
           ie_forward_hops++;
           int t = ie_forward_target(c, node, rcls, cm, cn, r < 0, &hop);
-          if (t < 0 && rt == TY_POLY) t = ie_class_value_target(c, node, r, rt, barg, &hop);
+          if (t < 0 && rt == TY_POLY) t = ie_class_value_target(c, node, r, rt, barg, &hop, NULL);
           ie_forward_hops--;
           if (t <= IE_FWD_POLY) return ie_fwd_mark(t, other | hop);
+          if (t <= IE_FWD_CLASS) {
+            int enc = IE_FWD_CLASS - t;
+            return IE_FWD_CLASS - (enc | ((other | hop) ? 1 : 0));
+          }
           if (t >= 0) { *rb |= other | hop; return t; }
         }
       }
@@ -4822,7 +4832,7 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
   for (int i = 0; i < nr; i++) {
     int f = ie_forward_find(c, nt_ref_at(nt, node, i), s, self_cls, depth + 1, rb);
     if (f >= 0) return f;
-    if (f <= IE_FWD_POLY && poly == -1) poly = f;
+    if (f <= IE_FWD_CLASS && poly == -1) poly = f;
   }
   int na = nt_num_arrs(nt, node);
   for (int i = 0; i < na; i++) {
@@ -4830,7 +4840,7 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
     for (int j = 0; j < n; j++) {
       int f = ie_forward_find(c, ids[j], s, self_cls, depth + 1, rb);
       if (f >= 0) return f;
-      if (f <= IE_FWD_POLY && poly == -1) poly = f;
+      if (f <= IE_FWD_CLASS && poly == -1) poly = f;
     }
   }
   return poly;
@@ -5580,7 +5590,13 @@ static int ie_name_may_forward(Compiler *c, const char *nm) {
 /* A forward to a boxed receiver's instance_eval/exec runs literal blk on the
    one class its self calls pick (ie_poly_self_classes), the proc checked
    there at run time (emit_ie_proc); -1 when they pick none or several. */
-static int ie_fwd_resolve(Compiler *c, int t, int blk, int *rb) {
+static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out) {
+  if (t <= IE_FWD_CLASS && t > IE_FWD_POLY) {
+    int enc = IE_FWD_CLASS - t;
+    *rb |= enc & 1;
+    if (cls_ie_out) *cls_ie_out = (enc >> 1) - 1;
+    return -2 - call_id;
+  }
   if (t > IE_FWD_POLY) return t;
   int site = (IE_FWD_POLY - t) >> 1, body = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode ? nt_ref(c->nt, blk, "body") : -1, k[2];
   if (body < 0) return -1;
@@ -5588,16 +5604,34 @@ static int ie_fwd_resolve(Compiler *c, int t, int blk, int *rb) {
   *rb |= (IE_FWD_POLY - t) & 1;
   return k[0];
 }
-static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb) {
+static int ie_untraced_site(Compiler *c, int id);
+static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out) {
   const char *nm = nt_str(c->nt, id, "name");
   int arg = nt_kind(c->nt, blk) == NK_BlockArgumentNode, cls = -1;
-  /* (a Proc handed to it runs on the class value at run time, the call an
-     untraced site's: ie_untraced_site) */
-  if (rt == TY_CLASS && is_instance_eval_family(nm)) return arg ? -1 : -2 - id;
   if (rt == TY_CLASS) {
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
-    return ie_fwd_resolve(c, ie_forward_target(c, id, sci >= 0 ? sci : self_class_static_ci(c, recv), 1, nm, 0, rb), blk, rb);
+    if (sci < 0) sci = self_class_static_ci(c, recv);
+    if (is_instance_eval_family(nm) && (sci < 0 || call_target(c, id, sci, nm, CT_CMETHOD, NULL) < 0)) {
+      if (arg && ie_untraced_site(c, id)) return -1;
+      if (cls_ie_out) *cls_ie_out = sci;
+      return -2 - id;
+    }
+    if (sci >= 0)
+      return ie_fwd_resolve(c, id, ie_forward_target(c, id, sci, 1, nm, 0, rb), blk, rb, cls_ie_out);
+    /* Dynamic TY_CLASS receiver calling a forwarding class method (`k.configure { ... }`). */
+    int ncc = 0; const PolyCand *cc = comp_cmethod_candidates(c, nm, &ncc);
+    int saw_cls = 0;
+    for (int i = 0; i < ncc && cls >= -1; i++) {
+      int t = ie_forward_target(c, id, cc[i].cls, 1, nm, 0, rb);
+      if (t <= IE_FWD_CLASS && t > IE_FWD_POLY) { saw_cls = 1; *rb |= (IE_FWD_CLASS - t) & 1; }
+      else if (t >= 0) cls = cls == -1 || cls == t ? t : -2 - id;
+    }
+    if (saw_cls && cls == -1) {
+      if (cls_ie_out) *cls_ie_out = -1;
+      return -2 - id;
+    }
+    return cls;
   }
   int may = rt == TY_POLY && ie_name_may_forward(c, nm);
   /* The classes whose chain answers the name, on each side, in place of
@@ -6015,8 +6049,10 @@ static void ie_map_fit(Compiler *c) {
   unsigned char *gp = go ? sp_xrealloc(c->ie_map.pending, (size_t)nt->count) : NULL;
   unsigned char *gr = gp ? sp_xrealloc(c->ie_map.rb, (size_t)nt->count) : NULL;
   int *gq = gr ? sp_xrealloc(c->ie_map.prm, sizeof(int) * (size_t)nt->count) : NULL;
-  if (!gq) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  for (int i = c->ie_map.cap; i < nt->count; i++) { gc[i] = -1; gn[i] = 0; go[i] = -1; gp[i] = 0; gr[i] = 0; gq[i] = -1; }
+  int *gx = gq ? sp_xrealloc(c->ie_map.ccls, sizeof(int) * (size_t)nt->count) : NULL;
+  if (!gx) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  for (int i = c->ie_map.cap; i < nt->count; i++) { gc[i] = -1; gn[i] = 0; go[i] = -1; gp[i] = 0; gr[i] = 0; gq[i] = -1; gx[i] = 0; }
+  c->ie_map.ccls = gx;
   c->ie_map.prm = gq;
   c->ie_map.cls = gc;
   c->ie_map.nonobj = gn;
@@ -6081,6 +6117,31 @@ static int ie_program_has_eval(Compiler *c) {
   return 0;
 }
 
+static void ie_mark_ccls_tree(Compiler *c, int node, int enc, int depth) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= c->ie_map.cap || !c->ie_map.ccls || depth > 200) return;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return;
+  int cur = c->ie_map.ccls[node];
+  int next = (cur == 0 || cur == enc) ? enc : 1;
+  if (cur != next) { c->ie_map.ccls[node] = next; comp_touch_node(c, node); }
+  int skip = (k == NK_CallNode && is_instance_eval_family(nt_str(nt, node, "name"))) ? nt_ref(nt, node, "block") : -1;
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
+    int ch = nt_ref_at(nt, node, i);
+    if (ch != skip) ie_mark_ccls_tree(c, ch, enc, depth + 1);
+  }
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
+    for (int j = 0; j < n; j++) ie_mark_ccls_tree(c, ids[j], enc, depth + 1);
+  }
+}
+static void ie_mark_ccls(Compiler *c, int body, int tc) {
+  if (body < 0 || body >= c->ie_map.cap || !c->ie_map.ccls) return;
+  int enc = tc >= 0 ? tc + 2 : 1;
+  ie_mark_ccls_tree(c, body, enc, 0);
+  int prm = ie_body_params(c, body);
+  if (prm >= 0) ie_mark_ccls_tree(c, prm, enc, 0);
+}
 /* (Re)build the instance_eval/exec node→class map from current receiver types. */
 void build_ie_map(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -6097,6 +6158,7 @@ void build_ie_map(Compiler *c) {
       if (c->ie_map.nonobj[i]) { c->ie_map.nonobj[i] = 0; comp_touch_node(c, i); had = 1; }
       if (c->ie_map.pending[i]) { c->ie_map.pending[i] = 0; comp_touch_node(c, i); had = 1; }
       c->ie_map.own[i] = -1;
+      c->ie_map.ccls[i] = 0;
       if (c->ie_map.rb[i]) { c->ie_map.rb[i] = 0; had = 1; }
     }
     if (had) c->ie_map.rb_ver++;
@@ -6123,11 +6185,12 @@ void build_ie_map(Compiler *c) {
   for (int i = 0; i < nt->count; i++) {
     pend[i] = -1;
     c->ie_map.own[i] = -1;
+    c->ie_map.ccls[i] = 0;
     if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; comp_touch_node(c, i); }
   }
   ie_param_n = 0;
   int dfr_n = 0;
-  int *dfr = sp_xmalloc(sizeof(int) * 3 * (size_t)nt->count);
+  int *dfr = sp_xmalloc(sizeof(int) * 4 * (size_t)nt->count);
   int *cands = NULL, ncands = 0, ccands = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int blk = nt_ref(nt, id, "block");
@@ -6154,13 +6217,18 @@ void build_ie_map(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     if (!pass && nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
     int recv = nt_ref(nt, id, "receiver");
-    int cls, rb = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
+    int cls, cls_ie = -2, rb = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
     if (recv < 0) {
       /* receiverless instance_eval/exec inside an instance method: self. */
       cls = ie_implicit_self_class(c, id);
-      if (cls < 0) cls = ie_fwd_resolve(c, ie_forward_target(c, id, ie_receiverless_self_class(c, id), 0, nm, 1, &rb), blk, &rb);
-      if (cls < 0 && id < c->node_cap) cls = ie_fwd_resolve(c, ie_forward_target(c, id, c->node_cbody[id], 1, nm, 0, &rb), blk, &rb);
-      if (cls < 0) continue;
+      if (cls == -1) cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, ie_receiverless_self_class(c, id), 0, nm, 1, &rb), blk, &rb, &cls_ie);
+      if (cls == -1 && id < c->node_cap) cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, c->node_cbody[id], 1, nm, 0, &rb), blk, &rb, &cls_ie);
+      if (cls == -1) {
+        Scope *sc_cm = comp_scope_of(c, id);
+        if (sc_cm && sc_cm->is_cmethod && sc_cm->class_id >= 0)
+          cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, sc_cm->class_id, 1, nm, 1, &rb), blk, &rb, &cls_ie);
+      }
+      if (cls == -1) continue;
     }
     else {
       TyKind rt = infer_type(c, recv);
@@ -6175,21 +6243,21 @@ void build_ie_map(Compiler *c) {
       cls = ie_recv_mark(c, id, rt);
       /* (`self.m { }` in a block the map runs on one class, its self typed boxed: that class's m forwards it) */
       if (cls == -1 && nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(rt) && !is_instance_eval_family(nm) && ie_class_of(c, id) >= 0)
-        cls = ie_fwd_resolve(c, ie_forward_target(c, id, ie_class_of(c, id), 0, nm, 1, &rb), blk, &rb);
-      if (cls == -1 && !ty_is_object(rt)) cls = ie_class_value_target(c, id, recv, rt, blk, &rb);
+        cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, ie_class_of(c, id), 0, nm, 1, &rb), blk, &rb, &cls_ie);
+      if (cls == -1 && !ty_is_object(rt)) cls = ie_class_value_target(c, id, recv, rt, blk, &rb, &cls_ie);
       /* (a boxed receiver no class of the program's can be -- Object.new --
          counts too: ie_poly_mark found none, or found the self rebound with
          no class it must be, -2 - id; either way its ivars can read nil.
          The mark is the nil question's alone, so it only widens.) */
       if (cls < 0 && pass && rt != TY_UNKNOWN && !ty_is_object(rt) &&
-          is_instance_eval_family(nm) && nt_kind(nt, blk) == NK_BlockNode)
+          (is_instance_eval_family(nm) || cls_ie >= -1) && nt_kind(nt, blk) == NK_BlockNode)
         mark_ie_flag(c, c->ie_map.nonobj, blk);
       /* (a receiver this round has not typed yet -- a local the round
          assigns after the build -- still runs the block on itself, never on
          the scope's self: its ivars wait for the receiver's class) */
       if (pass && rt == TY_UNKNOWN && is_instance_eval_family(nm) && nt_kind(nt, blk) == NK_BlockNode)
         mark_ie_flag(c, c->ie_map.pending, blk);
-      if (cls == -1 && !pass && !nt_int(nt, id, "ie_usite", 0) && ie_untraced_site(c, id)) {
+      if ((cls == -1 || cls_ie >= -1) && !pass && !nt_int(nt, id, "ie_usite", 0) && ie_untraced_site(c, id)) {
         nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1);
         ie_rself_mark_literals(c);
       }
@@ -6197,8 +6265,8 @@ void build_ie_map(Compiler *c) {
       if (ty_is_object(rt) && !is_instance_eval_family(nm)) {
         /* not a direct instance_eval/exec: maybe a trampoline method on `cls`? */
         if (!comp_trampoline_kind(c, call_target(c, id, cls, nm, 0, NULL))) {
-          cls = ie_fwd_resolve(c, ie_forward_target(c, id, cls, 0, nm, 0, &rb), blk, &rb);
-          if (cls < 0) continue;
+          cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, cls, 0, nm, 0, &rb), blk, &rb, &cls_ie);
+          if (cls == -1) continue;
         }
       }
     }
@@ -6217,6 +6285,7 @@ void build_ie_map(Compiler *c) {
         if (tb < 0) continue;
         pend[tb] = pend[tb] == -1 || pend[tb] == cls ? cls : -2 - id;
         mark_ie_own(c, tb, pend[tb]);
+        if (cls_ie >= -1) { ie_mark_ccls(c, tb, cls_ie); mark_ie_flag(c, c->ie_map.nonobj, tb); }
         if (rb) {
           ie_rb_mark(nt, rb_new, rb_n, tb, IE_RB_IN);
           ie_rb_mark(nt, rb_new, rb_n, ie_body_params(c, tb), IE_RB_IN);
@@ -6225,9 +6294,10 @@ void build_ie_map(Compiler *c) {
     }
     /* (a `&x` handed on to a method running it on cls: traced below) */
     if (body < 0 && pass && nt_kind(nt, blk) == NK_BlockArgumentNode && !is_instance_eval_family(nm)) {
-      dfr[3 * dfr_n] = id; dfr[3 * dfr_n + 1] = cls; dfr[3 * dfr_n + 2] = rb; dfr_n++;
+      dfr[4 * dfr_n] = id; dfr[4 * dfr_n + 1] = cls; dfr[4 * dfr_n + 2] = rb; dfr[4 * dfr_n + 3] = cls_ie; dfr_n++;
     }
     if (body < 0) continue;
+    if (cls_ie >= -1 && pass) ie_mark_ccls(c, body, cls_ie);
     if (rb) ie_rb_mark(nt, rb_new, rb_n, nt_kind(nt, blk) == NK_BlockNode ? blk : body, IE_RB_IN);
     if (rb && !is_instance_eval_family(nm) && nt_kind(nt, blk) == NK_BlockNode && blk < rb_n) rb_new[blk] |= IE_RB_FWD;
     if (pass) pend[body] = pend[body] == -1 || pend[body] == cls ? cls : -2 - id;
@@ -6239,13 +6309,14 @@ void build_ie_map(Compiler *c) {
   for (int round = 0, more = dfr_n > 0; more && round < 4; round++) {
     more = 0;
     for (int d = 0; d < dfr_n; d++) {
-      int id = dfr[3 * d], cls = dfr[3 * d + 1], rb = dfr[3 * d + 2], traced[16];
+      int id = dfr[4 * d], cls = dfr[4 * d + 1], rb = dfr[4 * d + 2], cls_ie = dfr[4 * d + 3], traced[16];
       int tn = ie_trace_bodies(c, nt_ref(nt, nt_ref(nt, id, "block"), "expression"), traced, 16, 0);
       for (int t = 0; t < tn; t++) {
         int tb = traced[t], was;
         if (tb < 0) continue;
         was = pend[tb];
         pend[tb] = pend[tb] == -1 || pend[tb] == cls ? cls : -2 - id;
+        if (cls_ie >= -1) { ie_mark_ccls(c, tb, cls_ie); mark_ie_flag(c, c->ie_map.nonobj, tb); }
         if (rb) {
           ie_rb_mark(nt, rb_new, rb_n, tb, IE_RB_IN);
           ie_rb_mark(nt, rb_new, rb_n, ie_body_params(c, tb), IE_RB_IN);
@@ -6281,6 +6352,11 @@ int ie_class_of(Compiler *c, int node) {
 /* The class a block body's own instance_eval/exec runs it on, or -1. */
 int ie_own_class_of(Compiler *c, int node) {
   return (c->ie_map.own && node >= 0 && node < c->ie_map.cap) ? c->ie_map.own[node] : -1;
+}
+
+int ie_class_eval_target(Compiler *c, int body) {
+  if (!c->ie_map.ccls || body < 0 || body >= c->ie_map.cap || !c->ie_map.ccls[body]) return -2;
+  return c->ie_map.ccls[body] - 2;
 }
 
 int *ie_body_retype(Compiler *c, int body, int cls) {
@@ -13775,7 +13851,8 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     int srecv = nt_ref(nt, id, "receiver");
     if (nm && srecv >= 0 &&
         nt_kind(nt, srecv) == NK_SelfNode && nm[0] &&
-        !nt_int(nt, srecv, "ie_rself", 0)) {   /* a rebindable block's self is whatever instance_exec binds */
+        !nt_int(nt, srecv, "ie_rself", 0) && !nt_int(nt, srecv, "ie_self", 0) &&
+        ie_class_eval_target(c, id) < -1 && ie_class_of(c, id) == -1) {   /* a rebindable block's self is whatever instance_exec binds */
       Scope *ssc = comp_scope_of(c, id);
       if (ssc && ssc->is_cmethod && ssc->class_id >= 0 &&
           call_target(c, id, ssc->class_id, nm, CT_CMETHOD, NULL) >= 0) {

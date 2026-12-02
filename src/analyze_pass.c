@@ -8636,6 +8636,21 @@ int class_value_escapes(Compiler *c, int cid) {
         }
         all = 1; break;
       }
+      /* Bare `instance_eval` / `instance_exec` inside a class body or class
+         method hands the receiver class into the block as its rebound `self`. */
+      if (is_instance_eval_family(un) && nt_ref(nt, u, "receiver") < 0) {
+        if (body_self[u] >= 0) esc[body_self[u]] = 1;
+        else if (body_self[u] == -2) { all = 1; break; }
+        else {
+          Scope *s = comp_scope_of(c, u);
+          if (s && s->is_cmethod) {
+            if (s->class_id < 0) { all = 1; break; }
+            for (int d = 0; d < c->nclasses; d++)
+              if (d == s->class_id || is_descendant(c, d, s->class_id)) esc[d] = 1;
+          }
+        }
+        continue;
+      }
       int is_new_or_def = (c0 == 'n' && sp_streq(un, "new")) || (c0 == 'd' && sp_streq(un, "define"));
       int is_cls_q = (c0 == 'c' && sp_streq(un, "class")) ||
                      (c0 == 's' && (sp_streq(un, "superclass") || sp_streq(un, "singleton_class")));
@@ -8651,12 +8666,16 @@ int class_value_escapes(Compiler *c, int cid) {
     else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
     int passed = value_handed_on(nt, parent, u);
     /* An Object reopening receives its receiver boxed, including a class
-       constant consumed directly by the call. */
+       constant consumed directly by the call. Likewise `C.instance_eval` /
+       `self.instance_eval` hands the receiver class into its block as `self`. */
     int p = parent[u];
     if (!passed && p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == u) {
-      const CallPlan cp = cplan_user_fresh(c, p);
-      if (cp.mi >= 0 && cp.via == UC_REOPEN && cp.owner_ci >= 0 &&
-          is_object_root(c->classes[cp.owner_ci].name)) passed = 1;
+      if (is_instance_eval_family(nt_str(nt, p, "name"))) passed = 1;
+      else {
+        const CallPlan cp = cplan_user_fresh(c, p);
+        if (cp.mi >= 0 && cp.via == UC_REOPEN && cp.owner_ci >= 0 &&
+            is_object_root(c->classes[cp.owner_ci].name)) passed = 1;
+      }
     }
     if (!passed) continue;
     if (k == NK_CallNode) {
@@ -18917,7 +18936,27 @@ static void ie_subtree_retarget(Compiler *c, int root, const char *tmp, int dept
    Kernel global) a `self` receiver, so a body the splice below declines still
    dispatches it on the rebound self rather than on main. Skips nested
    class/module/def bodies and nested self-rebinding blocks. */
-static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int depth) {
+static int ie_class_answers_bare(Compiler *c, int root, const char *nm, int rci) {
+  if (!nm) return 0;
+  char base[256] = "";
+  int is_w = setter_base_name(nm, base, sizeof base);
+  if (rci >= 0 && rci < c->nclasses) {
+    if (call_target(c, root, rci, nm, CT_CMETHOD, NULL) >= 0) return 1;
+    ClassInfo *ci = &c->classes[rci];
+    if (comp_is_sg_reader(ci, nm) || (is_w && comp_is_sg_writer(ci, base))) return 1;
+    return 0;
+  }
+  int ncc = 0;
+  (void)comp_cmethod_candidates(c, nm, &ncc);
+  if (ncc > 0) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (comp_is_sg_reader(ci, nm) || (is_w && comp_is_sg_writer(ci, base))) return 1;
+  }
+  return 0;
+}
+
+static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int rci, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return 0;
   NodeKind k = nt_kind(nt, root);
@@ -18940,7 +18979,9 @@ static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int dep
     int pub_send = nt_str(nt, root, "vis_enforce") != NULL;
     /* the receiver's own method binds ahead of a top-level def (a private
        Object method) or the Kernel one of that name */
+    int is_cls_recv = rci >= -1;
     int answers = nm && ((cls && builtin_method_known(cls, nm)) ||
+                         (is_cls_recv && ie_class_answers_bare(c, root, nm, rci)) ||
                          (builtin_object_method_known(nm) && !top_obj));
     if (nm && nt_ref(nt, root, "receiver") < 0 &&
         (answers || pub_send || (!ie_kernel_global(nm) && !top_obj))) {
@@ -18957,14 +18998,17 @@ static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int dep
   int nr = nt_num_refs(nt, root);
   for (int i = 0; i < nr; i++) {
     int ch = nt_ref_at(nt, root, i);
-    if (ch != skip) changed |= ie_subtree_self_calls(c, ch, cls, depth + 1);
+    if (ch != skip) changed |= ie_subtree_self_calls_cls(c, ch, cls, rci, depth + 1);
   }
   int na = nt_num_arrs(nt, root);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) changed |= ie_subtree_self_calls(c, ids[j], cls, depth + 1);
+    for (int j = 0; j < n; j++) changed |= ie_subtree_self_calls_cls(c, ids[j], cls, rci, depth + 1);
   }
   return changed;
+}
+static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int depth) {
+  return ie_subtree_self_calls_cls(c, root, cls, -1, depth);
 }
 
 /* The first jump of kind `k` in the subtree that binds to the block `node`
@@ -19216,6 +19260,47 @@ int desugar_instance_eval_builtin(Compiler *c) {
   int n0 = nt->count;
   static const char *const calls_of[] = { "instance_eval", "instance_exec", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  /* Rewrite receiverless `instance_eval`/`instance_exec` (with a literal block
+     or `&block`) inside a class method (including `extend self` and
+     `module_function`) or class/module body into `self.instance_eval` /
+     `self.instance_exec`, so it takes the TY_CLASS instance_eval path (#13414). */
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !is_instance_eval_family(nm)) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)) continue;
+    if (ie_class_of(c, id) != -1) continue;
+    Scope *sc = comp_scope_of(c, id);
+    int cls = sc && sc->is_cmethod && sc->class_id >= 0 ? sc->class_id : self_class_body(c, id);
+    if (cls < 0) continue;
+    if (call_target(c, id, cls, nm, CT_CMETHOD, NULL) >= 0 ||
+        call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
+    int sn = nt_new_node(nt, "SelfNode");
+    if (sn < 0) continue;
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    c->node_cbody[sn] = c->node_cbody[id];
+    nt_set_self_receiver(nt, id, sn);
+    changed = 1;
+  }
+  /* Rewrite bare calls inside any block run by instance_eval/instance_exec on a
+     Module or Class (both direct `Config.instance_eval { ... }` and forwarded
+     `Config.configure { ... }`) to `self.m` so they dispatch to class methods
+     and singleton accessors on the rebound Class/Module self (#13414). */
+  if (c->ie_map.ccls) {
+    NT_FOREACH_KIND(nt, NK_BlockNode, bl) {
+      if (bl >= n0) break;
+      int body = nt_ref(nt, bl, "body");
+      int rci = ie_class_eval_target(c, body);
+      if (rci < -1 || body < 0 || nt_subtree_has_kind(nt, body, NK_DefNode)) continue;
+      const char *rcls = (rci >= 0 && rci < c->nclasses && comp_class_is_module(c, &c->classes[rci])) ? "Module" : "Class";
+      changed |= ie_subtree_self_calls_cls(c, body, rcls, rci, 0);
+      int prms = nt_ref(nt, bl, "parameters");
+      if (prms >= 0) changed |= ie_subtree_self_calls_cls(c, prms, rcls, rci, 0);
+    }
+  }
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;

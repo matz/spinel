@@ -4917,8 +4917,7 @@ const char *handle_attr_decl(const NodeTable *nt, int call) {
   const char *nm = nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") < 0 ? nt_str(nt, call, "name") : NULL;
   int recv = nm && (is_attr_reader_family(nm) || is_attr_writer_family(nm)) ? nt_ref(nt, call, "receiver") : -1;
   int read = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode;
-  const char *rn = read ? nt_str(nt, recv, "qc_orig_name") : NULL;
-  if (read && !rn) rn = nt_str(nt, recv, "name");
+  const char *rn = read ? nt_str(nt, recv, "name") : NULL;
   int args = rn && handle_attr_store(rn, 0) ? nt_ref(nt, call, "arguments") : -1;
   int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   for (int a = 0; a < an; a++) if (nt_kind(nt, av[a]) != NK_SymbolNode || !nt_str(nt, av[a], "value")) return NULL;
@@ -7169,15 +7168,6 @@ static int sus_class_const(Compiler *c, int ci) {
     int n = nt_new_node(nt, k < 0 ? "ConstantReadNode" : "ConstantPathNode");
     if (n < 0) return -1;
     nt_node_set_str(nt, n, "name", seg);
-    /* the leaf of a class that qualify_colliding_classes renamed (`NS::Q`
-       beside a top-level Q is read as NS::NS__Q): name the slot ci has, as
-       that pass names the program's own reads, so a lookup does not find
-       the other class of the same leaf name */
-    const char *own = c->classes[ci].name;
-    if (!q && k >= 0 && own && !sp_streq(own, seg)) {
-      nt_node_set_str(nt, n, "qc_orig_name", seg);
-      nt_node_set_str(nt, n, "name", own);
-    }
     if (k >= 0) nt_node_set_ref(nt, n, "parent", k);
     k = n;
     p = q ? q + 2 : NULL;

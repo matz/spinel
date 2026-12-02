@@ -6689,15 +6689,6 @@ static void qc_free_reverse_flags(void) {
   free(qc_def_cpath); qc_def_cpath = NULL;
 }
 
-/* The name a read had before a rename (`X8::S` read as `X8::X8__S`). The
-   path lookups take a kept name as proof that the scope holds the constant
-   (const_node_class_index): the class pass renames a path only after it
-   finds the member. */
-static void qc_keep_orig_name(const NodeTable *nt, int node) {
-  const char *nm = nt_key_name(nt, node);
-  if (nm && !nt_str(nt, node, "qc_orig_name")) nt_node_set_str((NodeTable *)nt, node, "qc_orig_name", nm);
-}
-
 /* The qualified names qc_value_collisions gives a constant written under a
    module path */
 /* The qualified names themselves, and each tail after a "__" of one, held
@@ -7669,7 +7660,6 @@ void qualify_colliding_reads(Compiler *c) {
        makes each see such a receiver as the registration walk saw it,
        whichever order the reads are met in. */
     int *rn = NULL, *rci = NULL, nrn = 0, crn = 0;
-    const char **rcn = NULL;
     for (int i = 0; i < nt->count; i++) {
       NodeKind k = nt_kind(nt, i);
       if ((!nt_is_const_ref_kind(k)) || (qc_def_cpath && qc_def_cpath[i])) continue;
@@ -7681,17 +7671,12 @@ void qualify_colliding_reads(Compiler *c) {
         crn = crn ? crn * 2 : 64;
         rn = sp_xrealloc(rn, sizeof *rn * (size_t)crn);
         rci = sp_xrealloc(rci, sizeof *rci * (size_t)crn);
-        rcn = sp_xrealloc(rcn, sizeof *rcn * (size_t)crn);
       }
-      rn[nrn] = i; rci[nrn] = ci; rcn[nrn++] = cn;
+      rn[nrn] = i; rci[nrn++] = ci;
     }
     elab_names_end(&nx);
-    for (int q = 0; q < nrn; q++) {
-      qc_keep_orig_name(nt, rn[q]);
-      nt_node_set_str((NodeTable *)nt, rn[q], "qc_name", rcn[q]);
-      nt_node_set_int((NodeTable *)nt, rn[q], "qc_cls", rci[q] + 1);
-    }
-    free(rn); free(rci); free(rcn);
+    for (int q = 0; q < nrn; q++) comp_node_set_class(c, rn[q], rci[q]);
+    free(rn); free(rci);
     qc_free_reverse_flags();
   }
   elab_prov_free_leaves();

@@ -5136,7 +5136,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         }
         /* a reopened builtin (`class String; def ...`) keeps its builtin
            representation: `String.new` is a String, not a user object (#3109) */
-        if (!(cn && is_builtin_reopen(cn))) { *out = ty_object(ci); return 1; }
+        if (comp_class_in_namespace(c, ci) || !is_builtin_reopen(c->classes[ci].name)) { *out = ty_object(ci); return 1; }
       }
       /* a builtin exception by its whole path (Errno::ENOENT.new) */
       if (cn && (is_builtin_exception_name(cn) || superclass_builtin_exc_name(c, nt, recv)))
@@ -5192,7 +5192,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
           *out = rr != TY_UNKNOWN ? rr : (TyKind)c->scopes[ucnew].ret; return 1;
         }
         /* a reopened builtin keeps its builtin representation (#3109) */
-        if (!(cn && is_builtin_reopen(cn))) { *out = ty_object(ci); return 1; }
+        if (comp_class_in_namespace(c, ci) || !is_builtin_reopen(c->classes[ci].name)) { *out = ty_object(ci); return 1; }
       }
       if (cn && is_builtin_exception_name(cn)) { *out = TY_EXCEPTION; return 1; }
       int anblk = infer_new_block(c, id);

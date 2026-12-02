@@ -16982,7 +16982,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        shadows the name: that path is the builtin's too) */
     const char *bcn_new = const_recv_builtin_name(c, recv);
     int reopen_builtin_new = ci >= 0 && (rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0) || bcn_new) &&
-                             is_builtin_reopen(bcn_new ? bcn_new : key_name(c, recv)) && cplan_user_new(c, id, ci) < 0;
+                             class_is_builtin_reopen(c, ci) && cplan_user_new(c, id, ci) < 0;
     /* native (C-backed) class: the declared constructor (see emit_native_ctor) */
     if (!reopen_builtin_new && emit_native_ctor(c, id, ci, argc, argv, b)) { *out = 1; return 1; }
     if (ci >= 0 && c->classes[ci].is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");

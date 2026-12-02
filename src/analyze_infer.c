@@ -12482,6 +12482,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     return comp_super_class_new_boxed(c, id) ? TY_POLY : ty_object(s->class_id);
   case BSUP_ALLOCATE: case BSUP_FREEZE: case BSUP_DATA_WITH: return ty_object(s->class_id);
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: return TY_POLY_ARRAY;
+  case BSUP_STRUCT_CONV: return sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_SUPERCLASS: return TY_CLASS;
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,
      which a caller's other value joins) */

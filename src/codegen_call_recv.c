@@ -254,6 +254,32 @@ static void emit_member_box(Compiler *c, ClassInfo *sc, int i, const char *fld, 
   emit_member_boxed_text(c, sc, i, pfx, fld, b);
 }
 
+/* A Struct's or Data's conversion of its members on recv (C text of the class's pointer type): to_h's
+   Symbol-keyed Hash, to_a's / values' / deconstruct's Array of the values, members' Array of the names. A call of
+   members on a receiver and a super from the program's own method of one of the names (CallPlan.bsuper
+   BSUP_STRUCT_CONV) emit it. */
+void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *recv, Buf *b) {
+  int t = ++g_tmp, r = ++g_tmp;
+  if (sp_streq(name, "members")) {
+    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", r, r);
+    for (int i = 0; i < sc->nmembers; i++)
+      buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", r, comp_sym_intern(c, sc->ivars[i] + 1));
+    buf_printf(b, " _t%d; })", r);
+    return;
+  }
+  int to_h = sp_streq(name, "to_h");
+  buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d); sp_%s *_t%d = sp_%s_new(); SP_GC_ROOT(_t%d);",
+             sc->c_name, t, recv, t, to_h ? "SymPolyHash" : "PolyArray", r, to_h ? "SymPolyHash" : "PolyArray", r);
+  for (int i = 0; i < sc->nmembers; i++) {
+    if (to_h) buf_printf(b, " sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", r, comp_sym_intern(c, sc->ivars[i] + 1));
+    else buf_printf(b, " sp_PolyArray_push(_t%d, ", r);
+    char fld[300]; snprintf(fld, sizeof fld, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
+    emit_member_box(c, sc, i, fld, b);
+    buf_puts(b, ");");
+  }
+  buf_printf(b, " _t%d; })", r);
+}
+
 static void emit_struct_member_by_key(Compiler *c, ClassInfo *sc, const char *rtxt,
                                       int key, int int_only, int nil_on_miss, Buf *b) {
   int tk = ++g_tmp, tk0 = ++g_tmp, tr = ++g_tmp;
@@ -12208,11 +12234,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     }
   }
   if ((sp_streq(name, "members")) && argc == 0) {
-    int rm = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", rm, rm);
-    for (int i = 0; i < sc->nmembers; i++)
-      buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", rm, comp_sym_intern(c, sc->ivars[i] + 1));
-    buf_printf(b, " _t%d; })", rm);
+    emit_struct_conv(c, sc, "members", NULL, b);
     { *out = 1; return 1; }
   }
   if (sp_streq(name, "with") && sc->is_data) {

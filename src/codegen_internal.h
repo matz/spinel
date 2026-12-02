@@ -3843,6 +3843,7 @@ void emit_native_super_keeps_handle(Compiler *c, int id, Buf *b); /* the handle 
 /* member i of class ci read as `expr` through `objprefix` ("_t3->"), boxed
    with its nil: an Integer / Float member by its nil bit (codegen.c) */
 void emit_member_boxed_text(Compiler *c, ClassInfo *ci, int i, const char *objprefix, const char *expr, Buf *b);
+void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *recv, Buf *b);
 /* Compare rendered member boxes, retaining any newly allocated boxes. */
 void emit_member_cmp_text(Compiler *c, ClassInfo *ci, int i, const char *fn,
                           const char *left, const char *right, Buf *b);

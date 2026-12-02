@@ -1,0 +1,11 @@
+{x: 1, y: 2.5, kind: :point}
+[1, 2.5, :extra]
+[2.5, 1]
+[10, 25.0]
+[10, 25.0]
+[:y, :x]
+{name: "n", tags: "a,b"}
+{a: 1}
+{a: "1", b: "x"}
+[:a, :b, :c]
+{x: 3, y: 4, kind: :point, sub: true}

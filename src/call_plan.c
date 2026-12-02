@@ -1494,6 +1494,26 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   return is_backtick_name(uname) && an_super_backtick_shape(c, id, s, &bt_arg) >= 0 ? BSUP_BACKTICK : BSUP_NONE;
 }
 
+/* Does the program call a method named name with a block (a literal one or a `&` argument)? */
+static int program_calls_with_block(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++)
+    if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 && sp_streq(nt_str(nt, id, "name"), name))
+      return 1;
+  return 0;
+}
+
+/* Is super id in s, from the program's own uname in a Struct or Data class, one of the conversions the builtin
+   answers from the members (BSUP_STRUCT_CONV)? Not with arguments, nor a block of its own; a to_h's bare super hands
+   on its caller's block, which Struct#to_h would run, so it is taken only where no call of a to_h passes one. */
+static int cplan_struct_conv_super(Compiler *c, int id, const Scope *s, const char *uname, int is_data) {
+  int conv = sp_streq(uname, "to_h") || sp_streq(uname, "members") || sp_streq(uname, "deconstruct") ||
+             (!is_data && (sp_streq(uname, "to_a") || sp_streq(uname, "values")));
+  if (!conv || cplan_super_argc(c, id, s) != 0) return 0;
+  if (!super_forwards_caller_block(c, id)) return 0;
+  return !sp_streq(uname, "to_h") || !program_calls_with_block(c, "to_h");
+}
+
 /* An instance method's super that no program method answers: the builtin's arm (BsuperArm); *unread as
    cplan_super_arm_takes says */
 static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, const char *uname, const char *bowner,
@@ -1535,6 +1555,8 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   default: break;
   }
   if (is_with_name(uname) && ci->is_struct && ci->is_data) return BSUP_DATA_WITH;
+  if (ci->is_struct && builtin_owner_kind(bowner) == BOWN_STRUCT && cplan_struct_conv_super(c, id, s, uname, ci->is_data))
+    return BSUP_STRUCT_CONV;
   int bt_arg;
   if (is_backtick_name(uname) && an_super_backtick_shape(c, id, s, &bt_arg) >= 0) return BSUP_BACKTICK;
   switch (comp_super_object_builtin(c, s, uname, id)) {

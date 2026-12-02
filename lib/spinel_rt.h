@@ -15129,8 +15129,8 @@ static void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) {
        CRuby's one `[...]` line instead of an endless descent */
     if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_poly_puts_line_to(recv, sp_box_nil(), SPL("[...]"), 5); return; }
     int pm = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
-    sp_int n = sp_poly_length(v);
-    for (sp_int i = 0; i < n; i++) sp_poly_puts_to(recv, sp_poly_arr_get(v, i));
+    /* (the length read each time: a write of the program's may shorten it) */
+    for (sp_int i = 0; i < sp_poly_length(v); i++) sp_poly_puts_to(recv, sp_poly_arr_get(v, i));
     sp_poly_recur_pop(pm);
     return;
   }

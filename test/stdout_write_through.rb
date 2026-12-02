@@ -92,3 +92,17 @@ rescue ArgumentError => e
   saved.puts "ArgumentError: #{e.message}"
 end
 $stdout = saved
+
+# A write that empties the Array being written stops the walk there.
+class Clearing
+  attr_reader :calls
+  def initialize(arr); @arr = arr; @calls = []; end
+  def write(s); @calls << s.dup; @arr.clear; 1; end
+end
+arr = ["a", "b"]
+sink = Clearing.new(arr)
+saved = $stdout
+$stdout = sink
+puts arr
+$stdout = saved
+p sink.calls

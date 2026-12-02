@@ -14155,8 +14155,10 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
 /* The builtin arms and the default of a Class-value `new` switch on the
    class `_t<kt>` (an sp_Class, or a boxed value when `boxed`), writing the
    boxed result to `_t<rt2>`: String, Array, Hash and Object construct
-   through sp_builtin_class_new, a builtin exception class through
-   sp_class_value_new_fallback, which raises NoMethodError for any other.
+   through sp_builtin_class_new; a builtin exception class, BasicObject,
+   Random and the Thread primitives (Queue, SizedQueue, Mutex,
+   ConditionVariable) through sp_class_value_new_fallback, which raises
+   NoMethodError for any other.
    Each arm runs `pre` and then passes `argc_txt` boxed arguments at
    `argv_txt`; the block is the hoisted g_ctor_blk_tmp. */
 static void emit_builtin_new_arms_text(Compiler *c, const char *pre, const char *argc_txt,

@@ -8029,6 +8029,14 @@ sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av)
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
+/* An Integer argument of a builtin's `new` (a Float truncated, as its
+   to_int answers) */
+static sp_int sp_class_value_new_int_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  if (v.tag == SP_TAG_FLT) return sp_float_to_i_checked(v.v.f);
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(v)));
+  return 0;
+}
 sp_RbVal sp_class_value_new_fallback(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av) {
   if (cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i))
     sp_raise_cls("TypeError", "can't create instance of singleton class");
@@ -8056,6 +8064,42 @@ sp_RbVal sp_class_value_new_fallback(sp_RbVal cls, const char *cn, sp_int argc, 
     if (argc == 1 && av[0].tag != SP_TAG_NIL)
       msg = sp_exc_msg_given(sp_poly_to_s(av[0]));
     return sp_box_obj(sp_exc_new(cn, msg), SP_BUILTIN_EXCEPTION);
+  }
+  /* the builtin classes whose instances the runtime builds from no more than
+     an Integer, each as its static `K.new(...)` builds it */
+  if (cn && !strncmp(cn, "Thread::", 8)) cn += 8;
+  if (cn && !strcmp(cn, "Random")) {
+    sp_dyn_new_arity(argc, 1);
+    if (argc == 0) return sp_box_obj(sp_Random_new_auto(), SP_BUILTIN_RANDOM);
+    sp_RbVal s = av[0];
+    if (s.tag == SP_TAG_FLT) return sp_box_obj(sp_Random_new_float(s.v.f), SP_BUILTIN_RANDOM);
+    if (s.tag == SP_TAG_BIGINT) return sp_box_obj(sp_Random_new(sp_bigint_to_int((sp_Bigint *)s.v.p)), SP_BUILTIN_RANDOM);
+    return sp_box_obj(sp_Random_new(sp_class_value_new_int_arg(s)), SP_BUILTIN_RANDOM);
+  }
+  if (cn && !strcmp(cn, "BasicObject")) {
+    sp_dyn_new_arity(argc, 0);
+    return sp_box_obj(sp_Object_new(), SP_BUILTIN_BASIC_OBJECT);
+  }
+  if (cn && !strcmp(cn, "Queue")) {
+    sp_dyn_new_arity(argc, 1);
+    sp_queue *q = sp_Queue_new(); SP_GC_ROOT(q);
+    if (argc == 1) {
+      sp_PolyArray *items = sp_poly_to_a_arr_as(av[0], "to_a", 1); SP_GC_ROOT(items);
+      for (sp_int i = 0; i < sp_PolyArray_length(items); i++) sp_Queue_push(q, sp_PolyArray_get(items, i));
+    }
+    return sp_box_obj(q, SP_BUILTIN_QUEUE);
+  }
+  if (cn && !strcmp(cn, "SizedQueue")) {
+    sp_arity_check(argc, 1, 1, NULL);
+    return sp_box_obj(sp_SizedQueue_new(sp_class_value_new_int_arg(av[0])), SP_BUILTIN_QUEUE);
+  }
+  if (cn && !strcmp(cn, "Mutex")) {
+    sp_dyn_new_arity(argc, 0);
+    return sp_box_obj(sp_Mutex_new(), SP_BUILTIN_MUTEX);
+  }
+  if (cn && !strcmp(cn, "ConditionVariable")) {
+    sp_dyn_new_arity(argc, 0);
+    return sp_box_obj(sp_CondVar_new(), SP_BUILTIN_CONDVAR);
   }
   sp_raise_nomethod(sp_nomethod_msg("new", cls));
   return sp_box_nil();

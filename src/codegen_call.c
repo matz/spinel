@@ -24763,7 +24763,7 @@ static void emit_vis_msg_boxed(int vis, const char *vnm, int tv, const char *arg
   if (args) buf_printf(b, "SP_GC_ROOT_STR(_t%d); sp_stage_args_msg(_t%d, %s); })", tm, tm, args);
   else buf_printf(b, "_t%d; })", tm);
 }
-static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard);
+static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override);
 static void emit_raise_placeholder(Compiler *c, int id, Buf *b);
 /* Does a reopened builtin class or module (`class Proc; def top`, `module
    Comparable; def top`) other than own (the closed method's) answer vnm?
@@ -25027,15 +25027,18 @@ static int call_vis_exempt(const NodeTable *nt, int id, int recv) {
 
 /* --plan-check: a call refused for its visibility binds no method */
 int emit_vis_refusal(Compiler *c, int id, Buf *b) {
-  int r = emit_vis_refusal_x(c, id, b, 0);
+  int r = emit_vis_refusal_x(c, id, b, 0, -1);
   if (r && g_plan_check) ucall_refused(id);
   return r;
 }
 /* See codegen_call_arms.h. */
 int emit_vis_refusal_guard(Compiler *c, int id, Buf *b) {
-  return emit_vis_refusal_x(c, id, b, 1);
+  return emit_vis_refusal_x(c, id, b, 1, -1);
 }
-static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard) {
+int emit_vis_refusal_guard_vis(Compiler *c, int id, int vis, Buf *b) {
+  return emit_vis_refusal_x(c, id, b, 1, vis);
+}
+static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
   CplanVisRefusal vr;
   if (cplan_vis_refusal_begin(c, id, &vr)) {
@@ -25043,8 +25046,13 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard) {
         emit_object_reopen_vis_refusal(c, id, vr.vrecv, vr.vrt, vr.vcid, vr.vnm, vr.stamped, guard, b))
       return 1;
     cplan_vis_refusal_finish(c, id, &vr);
+    if (!guard && vr.kind == CVR_INSTANCE && vr.at_main) {
+      CallPlan vp = cplan_user(c, id);
+      if (vp.vis_cell && cplan_vis_cell_var(c, &vp)) return 0;
+    }
   }
   if (vr.kind == CVR_NONE) return 0;
+  if (vis_override >= 0) vr.vis = vis_override;
   if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, vr.vcid, vr.vis, vr.vnm, b);
   int vrecv = vr.vrecv, vcid = vr.vcid, at_main = vr.at_main, vis = vr.vis;
   const char *vnm = vr.vnm;

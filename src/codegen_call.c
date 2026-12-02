@@ -9065,7 +9065,8 @@ static void builtin_default_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   pr->box_o = pr->ret == TY_POLY && oint_kind(pr->bt) && node_is_oint(c, id);
   /* (the program's root method, the default arm's for a value no builtin answers ahead: cplan_root_default) */
   if (pr->root_mi >= 0)
-    emit_root_reopen_call(c, id, nb, c->nt, nt_ref(c->nt, id, "receiver"), comp_core_class(c, CORE_OBJECT), pr->root_mi);
+    emit_root_reopen_call(c, id, nb, c->nt, nt_ref(c->nt, id, "receiver"),
+                          c->scopes[pr->root_mi].class_id >= 0 ? comp_core_class(c, CORE_OBJECT) : -1, pr->root_mi);
   /* `to_i(base)` on a kind other than String (whose pre-arm answers it):
      every builtin to_i takes no radix, as the boxed fold answers */
   else if (pr->argc == 1 && is_to_i_name(pr->name) && pr->bt == TY_INT)

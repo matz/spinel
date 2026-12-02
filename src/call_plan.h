@@ -202,6 +202,9 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls);
    or a block, a top-level def (no class's table holds it), a visibility that refuses the call or that only the run
    tells, or a def the record does not place before the call. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead);
+/* Self-free public top-level def bound as Object's fallback for boxed dispatch,
+   or -1 when none applies (or a blank slate exists). */
+int cplan_root_top_default(Compiler *c, int id, const char *name);
 /* the most classes cplan_root_default lists ahead, the cap its callers pass */
 #define CPLAN_ROOT_AHEAD 16
 /* The method of the program's that p binds directly to a call on a builtin

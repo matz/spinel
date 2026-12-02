@@ -219,7 +219,7 @@ static int later_default_runs(Compiler *c, Scope *ds) {
    a rooted temp in `pre`, ahead of the call, and the call reads the temp.
    So is every one when the callee makes a captured local's cell as it
    enters, which it does before it roots the parameters (emit_rest_held). */
-static void emit_zero_arg_defaults(Compiler *c, Scope *ds, Buf *cb, Buf *pre) {
+static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb, Buf *pre) {
   int later = 0, cells = 0;
   for (int ai = 0; ai < ds->nparams; ai++) later += zero_arg_default_allocates(c, ds, ai);
   for (int i = 0; i < ds->nlocals && !cells; i++) cells = ds->locals[i].is_cell;
@@ -230,7 +230,7 @@ static void emit_zero_arg_defaults(Compiler *c, Scope *ds, Buf *cb, Buf *pre) {
     const char *pnm = ds->pnames ? ds->pnames[ai] : NULL;
     LocalVar *pv = pnm ? scope_local(ds, pnm) : NULL;
     TyKind pt = pv && pv->type != TY_UNKNOWN ? pv->type : TY_POLY;
-    buf_puts(cb, ", ");
+    if (has_self || ai > 0) buf_puts(cb, ", ");
     if (!allocates || !later || !needs_root(pt)) {
       emit_arg_or_default(c, ds, ai, -1, cb);
       continue;
@@ -521,7 +521,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
            ahead of the switch it read a receiver not yet there */
         Buf *sv_pre9 = g_pre;
         g_pre = &pdpre;
-        emit_zero_arg_defaults(c, ds, &cb, &dpre);
+        emit_zero_arg_defaults(c, ds, 1, &cb, &dpre);
         g_pre = sv_pre9;
       }
       else {
@@ -1644,14 +1644,19 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
   const NodeTable *nt = c->nt;
   int done = 0;
   { int obj_cls = comp_core_class(c, CORE_OBJECT);
-    if (obj_cls >= 0) {
-      MethodLookup ml = { .def_class = -1 };
-      int obj_mi = call_target(c, id, obj_cls, name, 0, &ml);
+    MethodLookup ml = { .def_class = -1 };
+    int obj_mi = obj_cls >= 0 ? call_target(c, id, obj_cls, name, 0, &ml) : -1;
+    int has_target = obj_mi >= 0 && ml.def_class == obj_cls;
+    if (!has_target) {
+      obj_mi = cplan_root_top_default(c, id, name);
+      has_target = obj_mi >= 0;
+    }
+    if (has_target) {
+      int has_self = c->scopes[obj_mi].class_id >= 0;
       /* A yielding one is reached with the call's block through its proc
          form: a user class's chain does not name Object, so without this
          arm an instance of it took the raise (#5101) */
-      int obj_pf = (obj_mi >= 0 && ml.def_class == obj_cls && argc == 0 &&
-                    c->scopes[obj_mi].yields && nt_ref(nt, id, "block") >= 0)
+      int obj_pf = (argc == 0 && c->scopes[obj_mi].yields && nt_ref(nt, id, "block") >= 0)
                    ? scope_proc_form_of(c, obj_mi) : -1;
       if (obj_pf >= 0 && (c->scopes[obj_pf].nparams != 0 || c->scopes[obj_pf].rest_idx >= 0))
         obj_pf = -1;
@@ -1663,7 +1668,8 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
       if (obj_pf >= 0) {
         Buf oc; memset(&oc, 0, sizeof oc);
         buf_puts(&oc, mc_method(c, &c->scopes[obj_pf]));
-        buf_printf(&oc, "(_t%d, _t%d)", tv, (*blk_tmp0));
+        if (has_self) buf_printf(&oc, "(_t%d, _t%d)", tv, (*blk_tmp0));
+        else buf_printf(&oc, "(_t%d)", (*blk_tmp0));
         TyKind pr = repr_method_ret_storage(&c->scopes[obj_pf]);
         buf_puts(b, " default: ");
         emit_poly_obj_default_class_guard(c, id, name, tv, b);
@@ -1687,8 +1693,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         done = 1;
         if (g_plan_check) pa_observe(PA_PROC_FORM, PA_KEY_DEFAULT, obj_mi, pr, pconv);
       }
-      else if (obj_mi >= 0 && ml.def_class == obj_cls && c->scopes[obj_mi].nrequired == 0 &&
-          scope_has_callable_symbol(c, obj_mi)) {
+      else if (c->scopes[obj_mi].nrequired == 0 && scope_has_callable_symbol(c, obj_mi)) {
         /* an optional parameter takes its default, spelled with the
            boxed receiver as self. What a default puts ahead of the call (a
            temp of its own, an earlier parameter it reads) is this arm's
@@ -1699,7 +1704,8 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
            call's does. */
         Scope *om = &c->scopes[obj_mi];
         Buf ob = {0}, apre = {0};
-        buf_printf(&ob, "%s(_t%d", mc_method(c, om), tv);
+        if (has_self) buf_printf(&ob, "%s(_t%d", mc_method(c, om), tv);
+        else buf_printf(&ob, "%s(", mc_method(c, om));
         { const char *saved_self = g_self;
           char oselfbuf[32]; snprintf(oselfbuf, sizeof oselfbuf, "_t%d", tv);
           g_self = oselfbuf;
@@ -1709,7 +1715,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
           char tn[64][64];
           /* (an empty rest's Array and an empty **kwrest's Hash are held
              in the arm's temps as a class arm's are) */
-          if (!sibling) emit_zero_arg_defaults(c, om, &ob, &apre);
+          if (!sibling) emit_zero_arg_defaults(c, om, has_self, &ob, &apre);
           for (int a = 0; sibling && a < om->nparams; a++) {
             Buf vb; memset(&vb, 0, sizeof vb);
             emit_arg_or_default(c, om, a, -1, &vb);
@@ -1718,12 +1724,20 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
           }
           if (sibling) {
             emit_pd_cell_copyback(c, om, uid, tn);
-            for (int a = 0; a < om->nparams; a++) { buf_puts(&ob, ", "); buf_puts(&ob, tn[a]); }
+            for (int a = 0; a < om->nparams; a++) {
+              if (has_self || a > 0) buf_puts(&ob, ", ");
+              buf_puts(&ob, tn[a]);
+            }
           }
           g_nren = ren_base;
           g_pre = sv_pre;
           g_self = saved_self; }
-        emit_trailing_blk_arg(c, om, id, (*blk_tmp0), &ob);
+        if (has_self || om->nparams > 0) emit_trailing_blk_arg(c, om, id, (*blk_tmp0), &ob);
+        else {
+          Buf tb = {0};
+          emit_trailing_blk_arg(c, om, id, (*blk_tmp0), &tb);
+          if (tb.p) { buf_puts(&ob, strncmp(tb.p, ", ", 2) == 0 ? tb.p + 2 : tb.p); free(tb.p); }
+        }
         buf_puts(&ob, ")");
         const char *ocall = ob.p;
         buf_puts(b, " default: ");
@@ -1756,7 +1770,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
       }
       /* ... and one that needs arguments refuses them for any receiver */
       else { char oexp[600];
-        if (ml.def_class == obj_cls && poly_arm_refuses_none(c, obj_mi, oexp, sizeof oexp)) {
+        if (poly_arm_refuses_none(c, obj_mi, oexp, sizeof oexp)) {
           buf_puts(b, " default: "); emit_poly_obj_default_class_guard(c, id, name, tv, b);
           emit_poly_arity_raise(b, oexp); buf_puts(b, " break;");
           done = 1;

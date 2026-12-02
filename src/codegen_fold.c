@@ -14649,6 +14649,33 @@ int sp_is_fiber_storage_recv(const NodeTable *nt, int recv) {
   return 0;
 }
 
+void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  if (m && m->name && !sp_streq(m->name, name) && scope_reads_callee(c, mi)) {
+    emit_indent(g_pre, g_indent);
+    buf_puts(g_pre, "sp_callee_name = ");
+    emit_str_literal(g_pre, name);
+    buf_puts(g_pre, ";\n");
+  }
+  if (m) nd_callee(c, id, mi, -1, 0);
+  if (m) buf_printf(b, "%s(", mc_method(c, m));
+  else buf_printf(b, "sp_%s(", mc_top(c, name));
+  emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), "", b);
+  if (m && m->blk_param && m->blk_param[0] && !m->yields) {
+    int blk0 = nt_ref(nt, id, "block");
+    int blk_node = resolve_forwarded_block(c, blk0);
+    const char *fwd = forwarded_real_proc(blk0, blk_node);
+    int wrote_args = m->nparams > 0;
+    if (wrote_args) buf_puts(b, ", ");
+    if (blk_node >= 0) buf_printf(b, "_t%d", emit_blk_proc_tmp(c, blk_node));
+    else if (fwd) buf_puts(b, fwd);
+    else buf_puts(b, "NULL");
+  }
+  buf_puts(b, ")");
+}
+
 /* `Klass.new(args) { block }` where Klass#initialize yields: the constructor
    only allocates (a yielding initialize is never emitted), so inline the
    initialize body at the call site with self bound to the fresh object and the

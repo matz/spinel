@@ -24605,6 +24605,17 @@ static void emit_tail_slot(Compiler *c, TyKind slot, const char *ref, Buf *b, in
   free(bx.p);
 }
 
+/* The empty `[]` / `{}` (or bare `Array.new` / `Hash.new`) that `next`
+   node `id`, written where its block's value is, hands on; -1 for any
+   other node. */
+static int tail_next_empty_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_NextNode || !next_is_block_value(c, id)) return -1;
+  int na = 0; const int *av = nt_call_args(nt, id, &na);
+  if (na != 1) return -1;
+  int v = nt_paren_single(nt, av[0]);
+  return v >= 0 && an_empty_container_kind(c, v) ? v : -1;
+}
 void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -25183,6 +25194,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
                  nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), g_dm_subst_name);
   Repr vtyr = repr_of(c, is_subst ? g_dm_subst_node : id);
   TyKind vty = vtyr.as_ty;
+  int nx_empty = tail_next_empty_value(c, id);
   int want_poly = g_result_var ? g_result_poly : (g_ret_type == TY_POLY);
   TyKind tail_slot_ty = g_result_var ? g_result_ty : g_ret_type;
   /* A bare `nil` in tail position feeding a nullable Integer/Float slot is
@@ -25215,6 +25227,14 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      its arms' values as handles */
   else if (tail_slot_ty == TY_STRBUF && !want_poly)
     emit_string_return_value(c, is_subst ? g_dm_subst_node : id, b);
+  /* a `next {}` the block's boxed value is: the empty literal boxed as the
+     general container of its kind (typed as the `next`, no kind, it boxed
+     nil) */
+  else if (want_poly && nx_empty >= 0) {
+    int vt = view_push(c, nx_empty, an_empty_container_kind(c, nx_empty) == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH);
+    emit_boxed(c, nx_empty, b);
+    view_pop(c, vt);
+  }
   else if (want_poly && vtyr.kind != RK_BOXED) emit_boxed(c, is_subst ? g_dm_subst_node : id, b);
   else if (!g_result_var && emit_ret_hash_widen_conv(c, g_ret_type, vty, is_subst ? g_dm_subst_node : id, b)) { }
   else if (!g_result_var && emit_ret_poly_array_conv(c, g_ret_type, vty, is_subst ? g_dm_subst_node : id, b)) { }
@@ -25246,10 +25266,12 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      result var, which stays poly.) */
   else if (!g_result_var && tail_needs_unbox(vty, g_ret_type)) emit_unbox_node(c, g_ret_type, id, b);
   /* an untyped `Array.new` / `Hash.new` is built at the result slot's type,
-     not taken for a raising call */
-  else if (g_result_var && !g_result_poly && !is_subst && vty == TY_UNKNOWN &&
+     not taken for a raising call; so is the empty `[]` / `{}` a `next` that
+     is the block's value hands (`next [] if c`), which carries no kind of
+     its own: the slot took its kind from the block's other values */
+  else if (g_result_var && !g_result_poly && !is_subst && (vty == TY_UNKNOWN || nx_empty >= 0) &&
            (ty_is_array(g_result_ty) || ty_is_hash(g_result_ty)) &&
-           emit_empty_container_for_slot(c, id, g_result_ty, b)) { }
+           emit_empty_container_for_slot(c, nx_empty >= 0 ? nx_empty : id, g_result_ty, b)) { }
   /* A boxed value feeding a typed result slot (an inlined method whose
      tail forwards its block into a builtin answering boxed) is unboxed into
      it, as a return slot's is, not dropped for the slot's nil below. So is a

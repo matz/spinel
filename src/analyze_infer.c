@@ -1088,7 +1088,22 @@ static int then_next_other_scalar_ex(Compiler *c, int node, TyKind tail, int nil
 }
 
 TyKind then_block_value_ty(Compiler *c, int body, TyKind tail) {
-  if (!then_array_kind_joins(tail)) return then_next_other_scalar(c, body, tail) ? TY_POLY : tail;
+  if (!then_array_kind_joins(tail)) {
+    if (then_next_other_scalar(c, body, tail)) return TY_POLY;
+    /* an Array a `next` hands beside a tail of no array kind (nil, when
+       the tail is a modifier `if` the `next` is the body of), or an empty
+       `[]` / `{}` beside one of another kind (block_next_value_ty): the
+       block answers either, which the box holds (the empty literal is
+       built boxed). Left to the tail, `next [1] if c; nil` and `next []
+       if c` answered nil. */
+    TyKind a = then_next_array_ty(c, body);
+    if (a == TY_UNKNOWN) {
+      TyKind nx = block_next_value_ty(c, body);
+      if (ty_is_array(nx) || ty_is_hash(nx) || nx == TY_POLY) return tail == TY_UNKNOWN ? tail : TY_POLY;
+      return tail;
+    }
+    return tail == TY_UNKNOWN ? a : ty_unify(a, tail);
+  }
   /* an array tail beside a `next` of a String, a Float or an Integer: only a
      box holds both (an arm's nil is the array's own) */
   if (then_next_other_scalar_ex(c, body, tail, 1)) return TY_POLY;

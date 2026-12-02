@@ -11359,6 +11359,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (ty_is_nil_or_void(ret)) {
     TyKind nx = ie_block_break_next_ty(c, body);
     if (!ty_is_nil_void_or_unknown(nx)) ret = TY_POLY;
+    /* ...and so does an empty `[]` / `{}`, which types no kind of its own
+       (block_next_value_ty answers the container) */
+    else if (!ty_is_nil_void_or_unknown(block_next_value_ntype(c, body))) ret = TY_POLY;
   }
   if (ret_proc && tail_is_return) { tail_ret_arg = -1; ret = TY_NIL; }
   /* A block passed as a method's &block argument must return the value type the

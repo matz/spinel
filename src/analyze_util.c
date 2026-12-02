@@ -3987,7 +3987,7 @@ static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth);
    The mutable compiler is passed as infer for a live type lookup, or NULL
    to read settled types. A block store gathers individual value arms,
    since joining types may hide one of them. */
-typedef struct { const Compiler *c; Compiler *infer; BsvArms *arms; TyKind r; } BlockNextCtx;
+typedef struct { const Compiler *c; Compiler *infer; BsvArms *arms; TyKind r; int empty; } BlockNextCtx;
 static NtWalkAction block_next_value_cb(const NodeTable *nt, int node, int depth, void *ud) {
   (void)depth;
   BlockNextCtx *u = (BlockNextCtx *)ud;
@@ -3999,6 +3999,7 @@ static NtWalkAction block_next_value_cb(const NodeTable *nt, int node, int depth
       if (!u->arms) {
         TyKind t = u->infer ? infer_type(u->infer, av[0]) : comp_ntype_settled(u->c, av[0]);
         if (t != TY_UNKNOWN) u->r = (u->r == TY_UNKNOWN) ? t : ty_unify(u->r, t);
+        else u->empty |= an_empty_container_kind((Compiler *)u->c, av[0]);
       } else {
         bsv_arms(u->infer, av[0], u->arms, 0);
       }
@@ -4014,9 +4015,32 @@ static NtWalkAction block_next_value_cb(const NodeTable *nt, int node, int depth
     return NT_WALK_SKIP;
   return NT_WALK_CONTINUE;
 }
+/* An empty `[]` / `{}` handed by a `next` (`empty`, the
+   an_empty_container_kind bits) has no element type of its own and types
+   UNKNOWN, so the join above drops it. Beside the block's other values
+   (`r`, the other `next`s', and its tail) when they are nil or of another
+   kind (and, once the rounds are no longer optimistic, when nothing types
+   them) it is the container it is, as for a method's `return [] if c;
+   nil`: typed from the rest alone, `{ |v| next [] if v.zero? }` answered
+   nil. Beside values of its own kind it is left to them. */
+static TyKind block_next_empty_value(const Compiler *c, int node, Compiler *infer, int empty, TyKind r) {
+  if (!empty) return r;
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *b = node >= 0 && nt_kind(nt, node) == NK_StatementsNode ? nt_arr(nt, node, "body", &n) : NULL;
+  TyKind tt = !b || n <= 0 ? TY_NIL : infer ? infer_type(infer, b[n - 1]) : comp_ntype_settled(c, b[n - 1]);
+  TyKind other = r == TY_UNKNOWN ? tt : tt == TY_UNKNOWN ? r : ty_unify(r, tt);
+  /* (an empty Array beside an empty Hash: only a box holds both) */
+  TyKind e = empty == 1 ? TY_POLY_ARRAY : empty == 2 ? TY_POLY_POLY_HASH : TY_POLY;
+  if (empty == 3 || other == TY_NIL || an_empty_container_disagrees(empty, other) ||
+      (other == TY_UNKNOWN && !g_infer_optimistic))
+    return r == TY_UNKNOWN ? e : ty_unify(r, e);
+  return r;
+}
 static TyKind block_next_value_type(const Compiler *c, int node, Compiler *infer, BsvArms *arms) {
-  BlockNextCtx u = { c, infer, arms, TY_UNKNOWN };
+  BlockNextCtx u = { c, infer, arms, TY_UNKNOWN, 0 };
   nt_walk_preorder(c->nt, node, block_next_value_cb, &u);
+  if (!arms) u.r = block_next_empty_value(c, node, infer, u.empty, u.r);
   return u.r;
 }
 
@@ -5408,6 +5432,13 @@ TyKind proc_node_ret(Compiler *c, int create) {
   TyKind ir = proc_interior_return_ty(c, body);
   TyKind bnt = ie_block_break_next_ty(c, body);
   if (bnt != TY_UNKNOWN) ir = (ir == TY_UNKNOWN) ? bnt : ty_unify(ir, bnt);
+  /* An empty `[]` / `{}` a `next` hands types no kind of its own, so the
+     join above dropped it: beside a nil or a value of another kind it is a
+     container all the same (block_next_value_ty answers one where the
+     join did not), and the proc answers it boxed. */
+  TyKind enx = block_next_value_ty(c, body);
+  if (enx != TY_UNKNOWN && enx != bnt && (ty_is_array(enx) || ty_is_hash(enx) || enx == TY_POLY))
+    return TY_POLY;
   if (ir != TY_UNKNOWN && tail_ty != TY_UNKNOWN && ir != tail_ty)
     return ty_unify(tail_ty, ir);
   return tail_ty;

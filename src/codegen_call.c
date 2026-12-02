@@ -29533,9 +29533,19 @@ const char *str_format_fn(Compiler *c, int recv) {
   return str_format_fn_lit(nt_str(c->nt, r, "content"));
 }
 /* See codegen_call_arms.h. */
+/* Does building the format run code that allocates, though what it answers
+   is held (`(Object.new; "%d")`, a choice whose arms are held)? The
+   arguments, converted to the list the formatter reads (an Array literal,
+   a typed Array made poly), may be built ahead of it, and nothing roots
+   that list while the format runs. */
+static int format_build_allocates(Compiler *c, int r) {
+  return !format_value_held(c, r) && !subtree_is_pure_read(c, r);
+}
 const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b) {
   int r = nt_paren_single(c->nt, recv);
-  if (r < 0 || format_ran_first(recv, r) || format_is_held(c, r) || str_format_left_alone(c, recv, arg)) return NULL;
+  if (r < 0 || format_ran_first(recv, r) ||
+      (format_is_held(c, r) && !format_build_allocates(c, r)) ||
+      str_format_left_alone(c, recv, arg)) return NULL;
   int t = fck >= 0 ? fck : ++g_tmp;
   /* (one representation: the receiver is held by its face and read as bytes) */
   buf_printf(b, "({ __auto_type _t%d = (", t);

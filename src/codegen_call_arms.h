@@ -356,7 +356,9 @@ void emit_top_recv_effect(Compiler *c, int recv);
    sp_str_format_polyarr(_tN`, with the nil check where `fck` names the
    temp, and answers the text that closes it after the arguments. NULL, with
    nothing written, for a format something else holds while the arguments
-   are built (a literal, a read that cannot allocate, a read out of a slot),
+   are built (a literal, a read that cannot allocate, a read out of a slot)
+   and whose building allocates nothing that could collect the arguments'
+   list made ahead of it (`(Object.new; "%d") % [42]` is held),
    and for a call's answer beside an argument `arg` that runs code: that
    code may append to the String the call answered, which a temp read
    ahead of it would miss. The caller then emits the call as before. */

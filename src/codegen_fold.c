@@ -6530,6 +6530,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     if (!nx2) emit_iter_step_lead(c, body2, bn2 - 1, g_pre, g_indent + 2);
     int saveIndent2 = g_indent; g_indent = g_indent + 2;
     Buf vb2; memset(&vb2, 0, sizeof vb2);
+    int tail_o2 = 0;
     if (spair >= 0 && bn2 >= 1) {
       /* the call with the second value, when this Enumerator yields two */
       int tv3 = ++g_tmp;
@@ -6580,13 +6581,18 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     }
     else if (bn2 < 1) buf_puts(&vb2, "sp_box_nil()");
     else if (res_poly2) emit_boxed(c, bb2[bn2 - 1], &vb2);
+    /* (a tail that can answer nil, `f(k)` of a method whose value may be nil, is read in its oint form and stored
+       with its nil: read as a plain number, the nil raised) */
+    else if (*nil_store_sfx(c, rk2, bb2[bn2 - 1])) { emit_elem_store_value(c, rk2, bb2[bn2 - 1], &vb2); tail_o2 = 1; }
     else emit_expr(c, bb2[bn2 - 1], &vb2);
     g_indent = saveIndent2;
     emit_indent(g_pre, g_indent + 2);
     { const char *sfx = nil_store_sfx(c, rk2, bn2 >= 1 ? bb2[bn2 - 1] : -1);
       const char *psfx = array_push_sfx(rk2, sfx);   /* (a String value of either face: the String Array holds the handle) */
       emit_elem_entry(g_pre, 0, array_kind_ty(rk2), rk2, "push", sfx); buf_printf(g_pre, "(_t%d, ", tres2);
-      emit_lifted(c, g_pre, rk2, psfx, vb2.p ? vb2.p : ""); buf_puts(g_pre, ");\n"); }
+      if (tail_o2) buf_puts(g_pre, vb2.p ? vb2.p : "");
+      else emit_lifted(c, g_pre, rk2, psfx, vb2.p ? vb2.p : "");
+      buf_puts(g_pre, ");\n"); }
     free(vb2.p);
     emit_indent(g_pre, g_indent + 1);
     buf_puts(g_pre, "}\n");

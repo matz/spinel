@@ -9758,6 +9758,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     NodeKind mbk = nt_kind(nt, mblk);
     NodeKind mek = mbk == NK_BlockArgumentNode
                    ? nt_kind(nt, nt_ref(nt, mblk, "expression")) : NK_NONE;
+    /* (a splat, `max(*a, &b)` -- the arms `__send__(m, *a, &b)` makes --
+       holds n or nothing: max takes from the reversed sort with first, which
+       answers the element or the n as the splat says; read as n, a bare max
+       answered the reverse of an Integer) */
+    int msplat = man == 1 && nt_kind(nt, nt_arr(nt, margs, "arguments", &man)[0]) == NK_SplatNode;
     if (man == 1 && mbty && (mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
                              mek == NK_ConstantReadNode || mek == NK_SymbolNode) &&
         !nt_int(nt, id, "minmax_kept", 0)) {
@@ -9768,6 +9773,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       if (sortc < 0) return;
       nt_node_set_ref(nt, sortc, "block", mblk);
       if (sp_streq(nm, "min")) {
+        nt_node_set_str(nt, id, "name", "first");
+        nt_node_set_ref(nt, id, "block", -1);
+      }
+      else if (msplat) {
+        if (an_interpose_recv_call(c, id, "reverse", -1) < 0) return;
         nt_node_set_str(nt, id, "name", "first");
         nt_node_set_ref(nt, id, "block", -1);
       }

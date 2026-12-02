@@ -7093,6 +7093,8 @@ static void qc_enclosing_path(const NodeTable *nt, const int *par, int id, char 
     int abs_anchor = 0, cl = cp >= 0 ? qc_read_chain(nt, cp, chain, &abs_anchor) : 0;
     if (cl <= 0) continue;
     if (abs_anchor) { out[0] = 0; pos = 0; }
+    /* root `class Object` / `class ::Object` reopens the top-level namespace */
+    if (cl == 1 && sp_streq(chain[0], "Object") && (abs_anchor || pos == 0)) continue;
     /* a compact path headed by a builtin class/module (`class String::Helper`)
        only pushes its leaf onto the lexical path */
     int start = (cl == 2 && !abs_anchor &&
@@ -7197,25 +7199,38 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
     }
   if (!nh) return;
   const int *par = comp_parent_map(c);
-  ANameIndex defs = { 0 };
+  ANameIndex defs = { 0 }, shadows = { 0 };
   for (int hi = 0; hi < 2; hi++)
     NT_FOREACH_KIND(nt, HK[hi], id) {
       int cp = nt_ref(nt, id, "constant_path");
       const char *lf = cp >= 0 ? nt_key_name(nt, cp) : NULL;
-      if (lf) ani_add(&defs, lf, id);
+      if (lf) { ani_add(&defs, lf, id); ani_add(&shadows, lf, id); }
     }
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
     const char *lf = nt_str(nt, w, "name");
-    if (lf && (class_def_builder(nt, w) >= 0 || class_def_is_record_call(nt, nt_ref(nt, w, "value"))))
+    if (!lf) continue;
+    int val = nt_ref(nt, w, "value");
+    if (class_def_builder(nt, w) >= 0 || class_def_is_record_call(nt, val)) {
       ani_add(&defs, lf, w);
+      ani_add(&shadows, lf, w);
+    } else if (val >= 0 && nt_is_const_ref_kind(nt_kind(nt, val))) {
+      ani_add(&shadows, lf, w);
+    }
   }
   NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
     int tgt = nt_ref(nt, w, "target");
     const char *lf = tgt >= 0 ? nt_str(nt, tgt, "name") : NULL;
-    if (lf && (class_def_builder(nt, w) >= 0 || class_def_is_record_call(nt, nt_ref(nt, w, "value"))))
+    if (!lf) continue;
+    int val = nt_ref(nt, w, "value");
+    if (class_def_builder(nt, w) >= 0 || class_def_is_record_call(nt, val)) {
       ani_add(&defs, lf, w);
+      ani_add(&shadows, lf, w);
+    } else if (val >= 0 && nt_is_const_ref_kind(nt_kind(nt, val))) {
+      ani_add(&shadows, lf, w);
+    }
   }
   ani_sort(&defs);
+  ani_sort(&shadows);
   for (int i = 0; i < nh; i++) {
     int id = hdrs[i], cp = nt_ref(nt, id, "constant_path");
     const char *leaf = nt_key_name(nt, cp);
@@ -7226,7 +7241,8 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
     qc_enclosing_path(nt, par, id, bpath, sizeof bpath);
     /* If `head` is not root-anchored and resolves to a nested program constant
        defined earlier in an enclosing lexical scope (e.g. `module App; module
-       String; end; class String::Helper`), the header is not under the builtin. */
+       String; end; class String::Helper` or `String = Text`), the header is not
+       under the builtin. */
     int shadowed = 0;
     int cur = id;
     for (int b = root_anc ? -1 : par[id]; b >= 0 && !shadowed; b = par[b]) {
@@ -7235,8 +7251,8 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
       qc_enclosing_path(nt, par, cur, sc, sizeof sc);
       cur = b;
       if (!sc[0]) continue;
-      for (int q = ani_first(&defs, head); q < defs.n && sp_streq(defs.e[q].name, head); q++) {
-        int j = defs.e[q].v;
+      for (int q = ani_first(&shadows, head); q < shadows.n && sp_streq(shadows.e[q].name, head); q++) {
+        int j = shadows.e[q].v;
         if (j == id || !qc_header_runs_first(c, par, j, id)) continue;
         char own[256] = "";
         NodeKind jk = nt_kind(nt, j);
@@ -7292,6 +7308,7 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
       unsupported_feature(c, cp, msg);
     }
   }
+  ani_free(&shadows);
   ani_free(&defs);
   free(hdrs);
 }
@@ -7320,15 +7337,43 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
       ani_add(&holders, kd, w);
     }
   }
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+    int tgt = nt_ref(nt, w, "target");
+    const char *wn = tgt >= 0 ? nt_str(nt, tgt, "name") : NULL;
+    if (!wn || !class_def_is_record_call(nt, nt_ref(nt, w, "value"))) continue;
+    if (!anh_has(&hleaves, wn)) anh_add(&hleaves, wn);
+    char owner[256] = "", key[320];
+    int wp = nt_ref(nt, tgt, "parent");
+    if (wp >= 0) const_path_written(nt, wp, owner, sizeof owner);
+    snprintf(key, sizeof key, "%s\x1f%s", owner, wn);
+    char *kd = sp_xstrdup(key);
+    SP_VEC_ENSURE(owned, cowned, nowned + 1, 16);
+    owned[nowned++] = kd;
+    ani_add(&holders, kd, w);
+  }
   if (!holders.n) { anh_free(&hleaves); return; }
   ani_sort(&holders);
-  /* Collect non-record constant writes (e.g. `Point = Class.new`) that share a
-     holder leaf, indexed by owner+leaf, so an earlier local binding stops lookup. */
+  /* Collect non-record constant writes (e.g. `Point = Class.new` or a later
+     reassignment `Point = RealPoint`) that share a holder leaf, indexed by
+     owner+leaf, so an overriding binding stops lookup. */
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !anh_has(&hleaves, wn) || class_def_is_record_call(nt, nt_ref(nt, w, "value"))) continue;
     char owner[256], key[320];
     qc_enclosing_path(nt, par, w, owner, sizeof owner);
+    snprintf(key, sizeof key, "%s\x1f%s", owner, wn);
+    char *kd = sp_xstrdup(key);
+    SP_VEC_ENSURE(owned, cowned, nowned + 1, 16);
+    owned[nowned++] = kd;
+    ani_add(&builders, kd, w);
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+    int tgt = nt_ref(nt, w, "target");
+    const char *wn = tgt >= 0 ? nt_str(nt, tgt, "name") : NULL;
+    if (!wn || !anh_has(&hleaves, wn) || class_def_is_record_call(nt, nt_ref(nt, w, "value"))) continue;
+    char owner[256] = "", key[320];
+    int wp = nt_ref(nt, tgt, "parent");
+    if (wp >= 0) const_path_written(nt, wp, owner, sizeof owner);
     snprintf(key, sizeof key, "%s\x1f%s", owner, wn);
     char *kd = sp_xstrdup(key);
     SP_VEC_ENSURE(owned, cowned, nowned + 1, 16);
@@ -7358,67 +7403,124 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
       if (cp < 0 || nt_kind(nt, cp) != NK_ConstantPathNode) continue;
       int p = nt_ref(nt, cp, "parent");
       if (p < 0) continue;
+      char hpath[256];
+      qc_enclosing_path(nt, par, id, hpath, sizeof hpath);
       int hd = p;
       while (nt_kind(nt, hd) == NK_ConstantPathNode && nt_ref(nt, hd, "parent") >= 0) hd = nt_ref(nt, hd, "parent");
       int root_anc = nt_kind(nt, hd) == NK_ConstantPathNode && nt_ref(nt, hd, "parent") < 0;
       const char *hn = (nt_kind(nt, hd) == NK_ConstantReadNode || root_anc) ? nt_str(nt, hd, "name") : NULL;
-      if (!hn || !anh_has(&hleaves, hn)) continue;
-      /* Collect the actual lexical scopes visible from `id` (innermost first,
-         then top level ""). A compact header `module A::B` opens only `A::B`,
-         not `A`, while `module ::B` inside `module A` keeps `A` in nesting. */
-      char scopes[34][256];
-      int nsc = 0;
-      if (!root_anc) {
-        int cur = id;
-        for (int b = par[id]; b >= 0 && nsc < 32; b = par[b]) {
-          if (!class_def_opens_cref(nt, b)) continue;
-          qc_enclosing_path(nt, par, cur, scopes[nsc++], sizeof scopes[0]);
-          cur = b;
+      /* Check both a qualified parent's leaf (`class A::Point::Sub` where
+         `A::Point` holds a Struct/Data) and the leading segment `hd`. */
+      const char *cand_leaf[2] = { NULL, NULL };
+      char cand_own[2][256];
+      int cand_direct[2] = { 0, 0 };
+      int ncands = 0;
+      if (p != hd && nt_kind(nt, p) == NK_ConstantPathNode) {
+        const char *plf = nt_str(nt, p, "name");
+        int pp = nt_ref(nt, p, "parent");
+        if (plf && anh_has(&hleaves, plf) && pp >= 0) {
+          cand_leaf[ncands] = plf;
+          cand_own[ncands][0] = 0;
+          const_path_written(nt, pp, cand_own[ncands], sizeof cand_own[0]);
+          cand_direct[ncands] = 1;
+          ncands++;
         }
       }
-      scopes[nsc][0] = 0;
-      nsc++;
-      char hpath[256];
-      qc_enclosing_path(nt, par, id, hpath, sizeof hpath);
-      /* Lexical lookup of `hn`: innermost visible scope with an earlier binding wins. */
-      int resolved_w = -1;
-      char wpath[256] = "";
-      for (int si = 0; si < nsc; si++) {
-        char skey[320];
-        snprintf(skey, sizeof skey, "%s\x1f%s", scopes[si], hn);
-        int found_w = -1, found_shadow = 0;
-        for (int q = ani_first(&holders, skey); q < holders.n && sp_streq(holders.e[q].name, skey); q++) {
-          if (qc_header_runs_first(c, par, holders.e[q].v, id)) { found_w = holders.e[q].v; break; }
-        }
-        if (found_w >= 0) {
-          resolved_w = found_w;
-          snprintf(wpath, sizeof wpath, "%s", scopes[si]);
-          break;
-        }
-        for (int q = ani_first(&builders, skey); q < builders.n && sp_streq(builders.e[q].name, skey); q++) {
-          if (qc_header_runs_first(c, par, builders.e[q].v, id)) { found_shadow = 1; break; }
-        }
-        if (found_shadow) break;
-        for (int q = ani_first(&reopens, skey); q < reopens.n && sp_streq(reopens.e[q].name, skey); q++) {
-          if (qc_header_runs_first(c, par, reopens.e[q].v, id)) { found_shadow = 1; break; }
-        }
-        if (found_shadow) break;
+      if (hn && anh_has(&hleaves, hn)) {
+        cand_leaf[ncands] = hn;
+        cand_own[ncands][0] = 0;
+        cand_direct[ncands] = 0;
+        ncands++;
       }
-      if (resolved_w < 0) continue;
-      int away = !sp_streq(hpath, wpath);
-      int reopened = 0, reopened_before = 0;
-      char wkey[320];
-      snprintf(wkey, sizeof wkey, "%s\x1f%s", wpath, hn);
-      for (int q = ani_first(&reopens, wkey); q < reopens.n && sp_streq(reopens.e[q].name, wkey); q++) {
-        reopened = 1;
-        if (qc_header_runs_first(c, par, reopens.e[q].v, id)) reopened_before = 1;
+      for (int ci = 0; ci < ncands; ci++) {
+        const char *ln = cand_leaf[ci];
+        int resolved_w = -1;
+        char wpath[256] = "";
+        if (cand_direct[ci]) {
+          char skey[320];
+          snprintf(skey, sizeof skey, "%s\x1f%s", cand_own[ci], ln);
+          int best_h = -1, best_b = -1;
+          for (int q = ani_first(&holders, skey); q < holders.n && sp_streq(holders.e[q].name, skey); q++) {
+            int w = holders.e[q].v;
+            if (qc_header_runs_first(c, par, w, id) && (best_h < 0 || qc_header_runs_first(c, par, best_h, w))) best_h = w;
+          }
+          for (int q = ani_first(&builders, skey); q < builders.n && sp_streq(builders.e[q].name, skey); q++) {
+            int w = builders.e[q].v;
+            if (qc_header_runs_first(c, par, w, id) && (best_b < 0 || qc_header_runs_first(c, par, best_b, w))) best_b = w;
+          }
+          if (best_h >= 0 && (best_b < 0 || qc_header_runs_first(c, par, best_b, best_h))) {
+            resolved_w = best_h;
+            snprintf(wpath, sizeof wpath, "%s", cand_own[ci]);
+          }
+        } else {
+          /* Collect the actual lexical scopes visible from `id` (innermost first,
+             then enclosing class's superclass if any, then top level ""). */
+          char scopes[36][256];
+          int nsc = 0;
+          if (!root_anc) {
+            int cur = id, first_cls = -1;
+            for (int b = par[id]; b >= 0 && nsc < 32; b = par[b]) {
+              if (!class_def_opens_cref(nt, b)) continue;
+              if (first_cls < 0 && nt_kind(nt, b) == NK_ClassNode) first_cls = b;
+              qc_enclosing_path(nt, par, cur, scopes[nsc++], sizeof scopes[0]);
+              cur = b;
+            }
+            if (first_cls >= 0) {
+              int sup = nt_ref(nt, first_cls, "superclass");
+              if (sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup))) {
+                char spath[256] = "";
+                const_path_written(nt, sup, spath, sizeof spath);
+                if (spath[0]) snprintf(scopes[nsc++], sizeof scopes[0], "%s", spath);
+              }
+            }
+          }
+          scopes[nsc][0] = 0;
+          nsc++;
+          /* Lexical lookup of `ln`: innermost visible scope with an earlier binding wins;
+             within a scope, the latest earlier write wins (so `Point = Struct.new; Point = Other`
+             is no longer a Struct holder). */
+          for (int si = 0; si < nsc; si++) {
+            char skey[320];
+            snprintf(skey, sizeof skey, "%s\x1f%s", scopes[si], ln);
+            int best_h = -1, best_b = -1, found_reopen = 0;
+            for (int q = ani_first(&holders, skey); q < holders.n && sp_streq(holders.e[q].name, skey); q++) {
+              int w = holders.e[q].v;
+              if (qc_header_runs_first(c, par, w, id) && (best_h < 0 || qc_header_runs_first(c, par, best_h, w))) best_h = w;
+            }
+            for (int q = ani_first(&builders, skey); q < builders.n && sp_streq(builders.e[q].name, skey); q++) {
+              int w = builders.e[q].v;
+              if (qc_header_runs_first(c, par, w, id) && (best_b < 0 || qc_header_runs_first(c, par, best_b, w))) best_b = w;
+            }
+            if (best_h >= 0 || best_b >= 0) {
+              if (best_h >= 0 && (best_b < 0 || qc_header_runs_first(c, par, best_b, best_h))) {
+                resolved_w = best_h;
+                snprintf(wpath, sizeof wpath, "%s", scopes[si]);
+              }
+              break;
+            }
+            for (int q = ani_first(&reopens, skey); q < reopens.n && sp_streq(reopens.e[q].name, skey); q++) {
+              if (qc_header_runs_first(c, par, reopens.e[q].v, id)) { found_reopen = 1; break; }
+            }
+            if (found_reopen) break;
+          }
+        }
+        if (resolved_w < 0) continue;
+        int away = !sp_streq(hpath, wpath);
+        int reopened = 0, reopened_before = 0;
+        char wkey[320];
+        snprintf(wkey, sizeof wkey, "%s\x1f%s", wpath, ln);
+        for (int q = ani_first(&reopens, wkey); q < reopens.n && sp_streq(reopens.e[q].name, wkey); q++) {
+          reopened = 1;
+          if (qc_header_runs_first(c, par, reopens.e[q].v, id)) reopened_before = 1;
+        }
+        if (!away && (!reopened || reopened_before)) continue;
+        char msg[512];
+        snprintf(msg, sizeof msg, "a class or module under %s, a constant that holds a Struct or Data class, "
+                 "is not supported here; write it in the body that writes %s, after any `class %s` body",
+                 ln, ln, ln);
+        unsupported_feature(c, id, msg);
+        break;
       }
-      if (!away && (!reopened || reopened_before)) continue;
-      char msg[512];
-      snprintf(msg, sizeof msg, "a class or module under %s, a constant that holds a Struct or Data class, "
-               "is not supported here; write it in the body that writes %s, after any `class %s` body",
-               hn, hn, hn);
-      unsupported_feature(c, id, msg);
     }
   ani_free(&reopens);
   ani_free(&builders);

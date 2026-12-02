@@ -798,6 +798,7 @@ void comp_free(Compiler *c) {
   free(c->class_next);
   free(c->class_def_head);
   free(c->class_def_next);
+  free(c->class_cname_slots);
   free(c->cls_value);
   free_lv_vec(c->gvars, c->ngvars);
   free_str_vec(c->gvar_alias_from, c->ngvar_aliases);
@@ -1044,7 +1045,10 @@ int comp_class_at_ruby_path(Compiler *c, const char *path) {
   }
   key[j] = 0;
   int k = class_with_path_key(c, key);
-  if (k >= 0 && !(c->classes[k].ruby_name_cache && !sp_streq(c->classes[k].ruby_name_cache, path))) return k;
+  if (k >= 0) {
+    const char *rn = class_ruby_name(c, k);
+    if (rn && sp_streq(rn, path)) return k;
+  }
   for (int i = 0; i < c->nclasses; i++)
     if (c->classes[i].ruby_name_cache && sp_streq(c->classes[i].ruby_name_cache, path)) return i;
   return -1;
@@ -1562,6 +1566,36 @@ int comp_any_computed_ivar_set(Compiler *c) {
 
 int comp_class_c_name_exists(Compiler *c, const char *name) {
   return c && name && class_hash_find(c, name) >= 0;
+}
+
+int comp_class_mangled_name_exists(Compiler *c, const char *mangled) {
+  if (!c || !mangled || c->nclasses <= 0) return 0;
+  if (c->class_cname_n != c->nclasses) {
+    int need = 16;
+    while (need < c->nclasses * 2) need *= 2;
+    if (need > c->class_cname_cap) {
+      free(c->class_cname_slots);
+      c->class_cname_slots = sp_xmalloc(sizeof(int) * (size_t)need);
+      c->class_cname_cap = need;
+    }
+    memset(c->class_cname_slots, 0, sizeof(int) * (size_t)c->class_cname_cap);
+    unsigned mask = (unsigned)(c->class_cname_cap - 1);
+    for (int i = 0; i < c->nclasses; i++) {
+      const char *cn = c->classes[i].c_name;
+      if (!cn) continue;
+      unsigned h = sp_strhash(cn) & mask;
+      while (c->class_cname_slots[h]) {
+        if (sp_streq(c->classes[c->class_cname_slots[h] - 1].c_name, cn)) break;
+        h = (h + 1) & mask;
+      }
+      if (!c->class_cname_slots[h]) c->class_cname_slots[h] = i + 1;
+    }
+    c->class_cname_n = c->nclasses;
+  }
+  unsigned mask = (unsigned)(c->class_cname_cap - 1);
+  for (unsigned h = sp_strhash(mangled) & mask; c->class_cname_slots[h]; h = (h + 1) & mask)
+    if (sp_streq(c->classes[c->class_cname_slots[h] - 1].c_name, mangled)) return 1;
+  return 0;
 }
 
 /* The lowest-index class whose def_node is node, -1 for none, and the next

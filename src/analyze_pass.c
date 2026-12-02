@@ -14423,16 +14423,22 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
 static int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
 static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
   const NodeTable *nt = c->nt;
-  int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, changed = 0;
+  int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, typed = 0, changed = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-  /* (a keyword hash may hold a boxed value: each target's layout says) */
-  /* (a typed argument may be of another kind than a target's parameter:
-     see below) */
-  for (int k = 0; k < argc && !boxed; k++)
-    boxed = nt_kind(nt, argv[k]) == NK_KeywordHashNode ||
-            (nt_kind(nt, argv[k]) != NK_SplatNode && nt_kind(nt, argv[k]) != NK_BlockArgumentNode &&
-             infer_type(c, argv[k]) != TY_UNKNOWN);
-  if (!boxed) return 0;
+  /* (a keyword hash may hold a boxed value: each target's layout says; a
+     typed argument may be of another kind than a target's parameter: see
+     below). Each argument up to the first boxed one is inferred, typed or
+     not: stopping at the first typed one left a later argument uninferred
+     this round, and a captured method's parameter it alone types
+     (`@store[addr][addr, value]`'s value) settled boxed. */
+  for (int k = 0; k < argc && !boxed; k++) {
+    NodeKind ak = nt_kind(nt, argv[k]);
+    TyKind t = ak != NK_SplatNode && ak != NK_BlockArgumentNode && ak != NK_KeywordHashNode
+               ? infer_type(c, argv[k]) : TY_UNKNOWN;
+    boxed = ak == NK_KeywordHashNode || t == TY_POLY;
+    if (t != TY_UNKNOWN) typed = 1;
+  }
+  if (!boxed && !typed) return 0;
   if (*ncaps < 0) {
     int cap = 0;
     *ncaps = 0;

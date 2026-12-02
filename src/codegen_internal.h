@@ -2562,7 +2562,7 @@ int struct_kwarg_value(Compiler *c, int kwh, const char *name);
 int eq_family(TyKind t);
 /* Compile-time `is_a?` for a concrete builtin receiver type: 1 yes, 0 no,
    -1 not determinable here. `exact` is instance_of? (no ancestor match). */
-int ty_matches_class(Compiler *c, TyKind t, const char *cn, int exact);
+int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
 int builtin_reopen_includes_module(Compiler *c, int mod);
 int class_is_builtin_module_reopen(Compiler *c, int cid);
 int class_is_builtin_class_reopen(Compiler *c, int cid);

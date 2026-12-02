@@ -844,9 +844,10 @@ static int local_write_no_class(const NodeTable *nt, int wv) {
   default: return 0;
   }
 }
-static const char *local_holds_class(Compiler *c, int v) {
+static const char *local_holds_class_ci(Compiler *c, int v, int *out_ci) {
   const NodeTable *nt = c->nt;
   const char *ln = nt_str(nt, v, "name"), *held = NULL;
+  int held_ci = -1;
   if (!ln) return NULL;
   static const NodeKind WK[] = { NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
     NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
@@ -857,9 +858,11 @@ static const char *local_holds_class(Compiler *c, int v) {
       int wv = WK[k] == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
       if (WK[k] == NK_LocalVariableWriteNode && local_write_no_class(nt, wv)) continue;
       const char *vn = wv >= 0 && nt_kind(nt, wv) == NK_ConstantReadNode ? nt_str(nt, wv, "name") : NULL;
-      if (!vn || const_node_class_index(c, wv) < 0 || (held && !sp_streq(held, vn))) return NULL;
-      held = vn;
+      int wci = vn ? const_node_class_index(c, wv) : -1;
+      if (!vn || wci < 0 || (held && held_ci != wci)) return NULL;
+      held = vn; held_ci = wci;
     }
+  if (out_ci) *out_ci = held_ci;
   return held;
 }
 
@@ -868,20 +871,50 @@ static const char *local_holds_class(Compiler *c, int v) {
    local q only ever holds one class): a constant reference's class, as
    the load record resolves it at the write's point (elab_class_ref_at,
    which follows an alias chain), or where the record does not know, the
-   class or builtin class of its name; NULL for any other value. */
-static const char *resolve_alias_value(Compiler *c, int v) {
+   class or builtin class of its path; NULL for any other value. */
+static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
   const NodeTable *nt = c->nt;
+  if (out_ci) *out_ci = -1;
   NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
   if (nt_is_const_ref_kind(vk)) {
     int ci = elab_class_ref_at(c, v, NULL);
-    if (ci >= 0) return c->classes[ci].name;
+    if (ci < 0) ci = elab_class_ref_one(c, v);
+    if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
+    char path[512] = "";
+    if (vk == NK_ConstantPathNode) const_path_written(nt, v, path, sizeof path);
+    if (path[0]) {
+      ci = comp_class_at_ruby_path(c, path);
+      if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
+    }
     const char *vn = nt_str(nt, v, "name");
-    return vn && (comp_class_index(c, vn) >= 0 || is_builtin_class_name(vn)) ? vn : NULL;
+    if (vn) {
+      ci = comp_class_at_ruby_path(c, vn);
+      if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
+      if (is_builtin_class_name(vn)) {
+        if (out_ci) *out_ci = comp_builtin_class_named(c, vn);
+        return vn;
+      }
+    }
+    const char *kn = key_name(c, v);
+    if (kn && comp_class_c_name_exists(c, kn)) {
+      if (out_ci) {
+        long long qcls = nt_int(nt, v, "qc_cls", 0);
+        if (qcls > 0 && qcls <= c->nclasses) *out_ci = (int)qcls - 1;
+        else *out_ci = comp_class_at_ruby_path(c, kn);
+      }
+      return kn;
+    }
+    return NULL;
   }
-  if (vk == NK_LocalVariableReadNode) return local_holds_class(c, v);
+  if (vk == NK_LocalVariableReadNode) return local_holds_class_ci(c, v, out_ci);
   const char *nm = vk == NK_CallNode ? nt_str(nt, v, "name") : NULL;
   int r = nm && is_class_query(nm) ? nt_ref(nt, v, "receiver") : -1;
-  return r >= 0 ? builtin_class_of_type(infer_type(c, r)) : NULL;
+  const char *bn = r >= 0 ? builtin_class_of_type(infer_type(c, r)) : NULL;
+  if (bn && out_ci) *out_ci = comp_builtin_class_named(c, bn);
+  return bn;
+}
+static const char *resolve_alias_value(Compiler *c, int v) {
+  return resolve_alias_value_ci(c, v, NULL);
 }
 
 /* If `cname` is a constant assigned a class value (resolve_alias_value),
@@ -924,6 +957,11 @@ static int cw_first(Compiler *c, const char *cname) {
 const char *resolve_class_alias(Compiler *c, const char *cname) {
   int id = cw_first(c, cname);
   return id >= 0 ? resolve_alias_value(c, nt_ref(c->nt, id, "value")) : NULL;
+}
+int resolve_class_alias_id(Compiler *c, const char *cname) {
+  int id = cw_first(c, cname), ci = -1;
+  if (id >= 0) resolve_alias_value_ci(c, nt_ref(c->nt, id, "value"), &ci);
+  return ci;
 }
 
 /* The constant `cname` is assigned from, when its write's value is a
@@ -6539,7 +6577,7 @@ void register_ffi_decls(Compiler *c) {
          `b.class` and sp_class_to_s render it as CRuby does. */
       const char *leaf = strrchr(clsname, ':');
       leaf = leaf ? leaf + 1 : clsname;
-      int ex = comp_class_index(c, leaf);
+      int ex = comp_class_at_ruby_path(c, clsname);
       /* Any class body spelled under the BARE leaf (`class Buffer`) shares
          the leaf key with a qualified declaration ("IO::Buffer"), and the
          leaf-keyed class table would silently merge the user's class into

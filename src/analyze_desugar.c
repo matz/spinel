@@ -96,6 +96,7 @@ typedef struct {
   const char **name;
   Scope **scope;
   const char **fact;
+  int *fact_ci;           /* resolved class id for program classes, -1 for builtins/none */
   int *copies;            /* the first copy write that reads the local */
   int n;
   unsigned mask;
@@ -113,8 +114,9 @@ typedef struct {
    value, or a write that binds no value a constant names (a
    multiple-assignment, for, rescue or pattern target, an op-write). */
 static int rsc_shadowed(char **names, int nn, const char *nm);
-static const char *bcv_write_class(Compiler *c, BcvLocals *t, int w, const char *dyn, const char *nilw) {
+static const char *bcv_write_class(Compiler *c, BcvLocals *t, int w, const char *dyn, const char *nilw, int *out_ci) {
   const NodeTable *nt = c->nt;
+  *out_ci = -1;
   if (!local_write_binds_value(nt_kind(nt, w))) return dyn;
   int val = nt_ref(nt, w, "value");
   NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NONE;
@@ -128,7 +130,7 @@ static const char *bcv_write_class(Compiler *c, BcvLocals *t, int w, const char 
     /* (`Object::X` is top-level unless a body defines a nested Object) */
     root = par < 0 || (pn && sp_streq(pn, "Object") && !rsc_shadowed(c->rsc_names, c->n_rsc_names, "Object"));
     const char *leaf = nt_str(nt, val, "name");
-    if (pci >= 0) cn = c->classes[pci].name;
+    if (pci >= 0) { cn = c->classes[pci].name; *out_ci = pci; }
     /* (a builtin a top-level path names has no class-table entry: its leaf) */
     else if (root && leaf && is_builtin_class_name(leaf)) cn = leaf;
     else return dyn;
@@ -136,7 +138,9 @@ static const char *bcv_write_class(Compiler *c, BcvLocals *t, int w, const char 
     return nt_str(nt, val, "name") ? NULL : dyn;
   } else if (vk == NK_ConstantReadNode) {
     cn = key_name(c, val);
-    if (!cn || !(is_builtin_class_name(cn) || const_node_class_index(c, val) >= 0)) return dyn;
+    int rci = cn ? const_node_class_index(c, val) : -1;
+    if (!cn || !(is_builtin_class_name(cn) || rci >= 0)) return dyn;
+    *out_ci = rci;
     root = nt_int(nt, val, "root_anchored", 0) != 0;
   }
   if (!cn) return dyn;
@@ -158,7 +162,7 @@ static int bcv_local(BcvLocals *t, const char *name, Scope *sc, int add) {
     if (t->scope[l] == sc && sp_streq(t->name[l], name)) return l;
   if (!add) return -1;
   int l = t->n++;
-  t->name[l] = name; t->scope[l] = sc; t->fact[l] = NULL; t->copies[l] = -1;
+  t->name[l] = name; t->scope[l] = sc; t->fact[l] = NULL; t->fact_ci[l] = -1; t->copies[l] = -1;
   t->next[l] = t->head[h];
   t->head[h] = l;
   return l;
@@ -243,10 +247,16 @@ static void bcv_nil_guard(Compiler *c, int id, int recv, int cr) {
 }
 /* The meet of two facts: unknown gives way to a class, and two classes,
    or dynamic, are dynamic. */
-static const char *bcv_meet(const char *a, const char *b, const char *dyn) {
-  if (!a) return b;
-  if (!b || a == b) return a;
-  return a != dyn && b != dyn && sp_streq(a, b) ? a : dyn;
+static const char *bcv_meet(const char *a, int aci, const char *b, int bci, const char *dyn, int *out_ci) {
+  if (!a) { *out_ci = bci; return b; }
+  if (!b) { *out_ci = aci; return a; }
+  if (a == dyn || b == dyn) { *out_ci = -1; return dyn; }
+  if (aci >= 0 || bci >= 0) {
+    if (aci == bci) { *out_ci = aci; return a; }
+    *out_ci = -1; return dyn;
+  }
+  *out_ci = -1;
+  return (a == b || sp_streq(a, b)) ? a : dyn;
 }
 
 int desugar_builtin_class_var_recv(Compiler *c) {
@@ -275,14 +285,15 @@ int desugar_builtin_class_var_recv(Compiler *c) {
   const char *dyn = &dyn_mark, *nilw = &nil_mark;
   BcvLocals t = { sp_xmalloc((size_t)nbuckets * sizeof(int)), sp_xmalloc(nn * sizeof(int)),
                   sp_xmalloc(nn * sizeof(char *)), sp_xmalloc(nn * sizeof(Scope *)),
-                  sp_xmalloc(nn * sizeof(char *)), sp_xmalloc(nn * sizeof(int)), 0,
+                  sp_xmalloc(nn * sizeof(char *)), sp_xmalloc(nn * sizeof(int)),
+                  sp_xmalloc(nn * sizeof(int)), 0,
                   (unsigned)nbuckets - 1, sp_xmalloc(nn * sizeof(char *)), 0 };
   int *wloc = sp_xmalloc(nn * sizeof(int)), *cnext = sp_xmalloc(nn * sizeof(int));
   int *queue = sp_xmalloc(nn * sizeof(int));
   unsigned char *inq = sp_xcalloc(nn, 1);
   /* (a local a nil literal is written to besides its class: bcv_nil_guard) */
   unsigned char *hasnil = sp_xcalloc(nn, 1);
-  int ok = t.head && t.next && t.name && t.scope && t.fact && t.copies && t.rooted && wloc && cnext && queue && inq &&
+  int ok = t.head && t.next && t.name && t.scope && t.fact && t.fact_ci && t.copies && t.rooted && wloc && cnext && queue && inq &&
            hasnil;
   if (ok) {
     for (int i = 0; i < nbuckets; i++) t.head[i] = -1;
@@ -294,15 +305,18 @@ int desugar_builtin_class_var_recv(Compiler *c) {
        and one of a local no write binds is dynamic */
     for (int w = 0; w < n0; w++) {
       if (!comp_is_local_write(nt_kind(nt, w)) || !nt_str(nt, w, "name")) continue;
-      const char *wc = bcv_write_class(c, &t, w, dyn, nilw);
+      int wci = -1;
+      const char *wc = bcv_write_class(c, &t, w, dyn, nilw, &wci);
       if (wc == nilw) { hasnil[wloc[w]] = 1; continue; }
       if (!wc) {
         int val = nt_ref(nt, w, "value");
         int src = bcv_local(&t, nt_str(nt, val, "name"), comp_scope_of(c, val), 0);
         if (src >= 0) { cnext[w] = t.copies[src]; t.copies[src] = w; continue; }
-        wc = dyn;
+        wc = dyn; wci = -1;
       }
-      t.fact[wloc[w]] = bcv_meet(t.fact[wloc[w]], wc, dyn);
+      int mci = -1;
+      t.fact[wloc[w]] = bcv_meet(t.fact[wloc[w]], t.fact_ci[wloc[w]], wc, wci, dyn, &mci);
+      t.fact_ci[wloc[w]] = mci;
     }
     int qhead = 0, qcount = 0;
     for (int l = 0; l < t.n; l++)
@@ -311,10 +325,10 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int l = queue[qhead];
       qhead = (qhead + 1) % t.n; qcount--; inq[l] = 0;
       for (int d = t.copies[l]; d >= 0; d = cnext[d]) {
-        int to = wloc[d];
-        const char *f = bcv_meet(t.fact[to], t.fact[l], dyn);
-        if (f == t.fact[to] && hasnil[to] >= hasnil[l]) continue;
-        t.fact[to] = f;
+        int to = wloc[d], mci = -1;
+        const char *f = bcv_meet(t.fact[to], t.fact_ci[to], t.fact[l], t.fact_ci[l], dyn, &mci);
+        if (f == t.fact[to] && mci == t.fact_ci[to] && hasnil[to] >= hasnil[l]) continue;
+        t.fact[to] = f; t.fact_ci[to] = mci;
         hasnil[to] |= hasnil[l];
         if (!inq[to]) { queue[(qhead + qcount++) % t.n] = to; inq[to] = 1; }
       }
@@ -334,6 +348,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int root = !strncmp(cn, "::", 2);
       nt_node_set_str(nt, cr, "name", root ? cn + 2 : cn);
       if (root) nt_node_set_int(nt, cr, "root_anchored", 1);
+      if (t.fact_ci[l] >= 0) nt_node_set_int(nt, cr, "made_class", t.fact_ci[l] + 1);
       comp_grow_node_arrays(c);
       c->nscope[cr] = c->nscope[id];
       if (hasnil[l]) {
@@ -350,7 +365,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
     }
   }
   for (int i = 0; i < t.nrooted; i++) free(t.rooted[i]);
-  free(t.head); free(t.next); free(t.name); free(t.scope); free(t.fact); free(t.copies); free(t.rooted);
+  free(t.head); free(t.next); free(t.name); free(t.scope); free(t.fact); free(t.fact_ci); free(t.copies); free(t.rooted);
   free(wloc); free(cnext); free(queue); free(inq); free(hasnil);
   return changed;
 }
@@ -728,6 +743,7 @@ int desugar_class_body_bare_new(Compiler *c) {
     int cr = nt_new_node(nt, "ConstantReadNode");
     if (cr < 0) continue;
     nt_node_set_str(nt, cr, "name", cn);
+    nt_node_set_int(nt, cr, "made_class", cid + 1);
     comp_grow_node_arrays(c);
     c->nscope[cr] = c->nscope[id];
     c->node_cbody[cr] = cid;
@@ -7365,21 +7381,22 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      one again (desugar_bare_spawn) -- a program's own `rel.spawn` was refused */
   if (argc == 0 && (sp_streq(nm, "spawn") || sp_streq(nm, "exec"))) return 0;
   const char *arms[64];
+  int arm_ci[64];
   int na = 0, time_arm = 0;
   for (int i = 0; i < nb && na < 64; i++) {
     const char *bn = cvb_builtin_name(bval[i]);
     /* not where B's instances answer m too (`t.utc`): a boxed receiver is far more often the instance */
     if (bn && builtin_cmethod_known(bn, nm) && !builtin_instance_method_known(bn, nm)) {
-      arms[na++] = bn;
+      arms[na] = bn; arm_ci[na++] = -1;
       time_arm |= sp_streq(bn, "Time");
     }
   }
   if (na == 0) return 0;
-  /* a Time subclass is no program class with the maker either: by its own name, which qualify_colliding_classes may have renamed, as `K.m` makes a K */
+  /* a Time subclass is no program class with the maker either: carry its class id on the synthetic read */
   for (int k = 0; time_arm && k < c->nclasses && na < 64; k++) {
     if (!comp_ary_is_time(c, k) || !c->classes[k].name || sp_streq(c->classes[k].name, "Time")) continue;
     if (call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) continue;
-    arms[na++] = c->classes[k].name;
+    arms[na] = c->classes[k].name; arm_ci[na++] = k;
   }
   int base = nt->count;
   /* everything else: the call as written, left to the dispatch */
@@ -7390,7 +7407,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     int kc = ast_const_read(nt, arms[i]);
     /* (a builtin's arm names the builtin, not a class of that leaf the
        call's scope holds: `File` in module URI is not URI::File here) */
-    if (builtin_class_id(arms[i])) nt_node_set_int(nt, kc, "builtin_ref", 1);
+    if (arm_ci[i] >= 0) nt_node_set_int(nt, kc, "made_class", arm_ci[i] + 1);
+    else if (builtin_class_id(arms[i])) nt_node_set_int(nt, kc, "builtin_ref", 1);
     int kc2 = nt_clone_subtree(nt, kc);
     int arm = nt_clone_subtree(nt, id);
     nt_node_set_ref(nt, arm, "receiver", kc2);
@@ -21907,16 +21925,16 @@ static int local_class_test(const Compiler *c, const NodeTable *nt, int pred, in
    settled type is decided for those two alone, as no Array: the other forms
    and classes are left to the run-time test for it, because an object's
    class may be an Array's subclass. */
-static int settled_local_is_a(Compiler *c, TyKind t, const char *kn, int exact, int case_eq) {
+static int settled_local_is_a(Compiler *c, TyKind t, const char *kn, int mod, int exact, int case_eq) {
   /* an object of a class rooted in a builtin's storage (`class SubA <
      Array`, or a Hash, String or Time subclass) is an instance of that
      builtin and its modules: only the run-time test knows those */
   if (comp_ty_ary_root(c, t) >= 0) return -1;
-  int is_array_class = ty_matches_class(c, TY_POLY_ARRAY, kn, 1) == 1;
+  int is_array_class = ty_matches_class(c, TY_POLY_ARRAY, kn, mod, 1) == 1;
   if (!case_eq && !exact && is_array_class) return ty_is_array(t) || ty_is_obj_array(t);
   if (!ty_is_array(t) && !ty_is_obj_array(t)) return -1;
-  int ans = ty_matches_class(c, TY_POLY_ARRAY, kn, exact);
-  return ans == ty_matches_class(c, TY_NIL, kn, exact) ? ans : -1;
+  int ans = ty_matches_class(c, TY_POLY_ARRAY, kn, mod, exact);
+  return ans == ty_matches_class(c, TY_NIL, kn, mod, exact) ? ans : -1;
 }
 
 /* `case v` on a local of settled type t: a `when` whose every test is a
@@ -22066,7 +22084,7 @@ int fold_static_is_a(Compiler *c) {
     if (t == TY_UNKNOWN || t == TY_POLY || t == TY_POLY_ARRAY || t == TY_NIL || t == TY_VOID) continue;
     if (blocks < 0) blocks = merge_block_recorded(c);
     if (blocks) continue;
-    int ans = settled_local_is_a(c, t, kn, exact, case_eq);
+    int ans = settled_local_is_a(c, t, kn, kci, exact, case_eq);
     if (ans < 0) continue;
     if (k == NK_UnlessNode) ans = !ans;
     if (!fold_if_arm(c, id, pred, ans, s, is_elsif, n0)) break;

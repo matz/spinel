@@ -23477,11 +23477,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
          the "calls itself recursively" diagnostic on #4416 is this, three
          steps downstream. */
       if (mi < 0 && recv_is_const) {
-        /* (by the name, not the node: this asks for every such call of
-           each inline round, and a program of many splices pays the
-           record's answer per round -- scale-test's splices read 2.29x) */
-        const char *cname = key_name(c, recv);
-        int cid = cname ? comp_class_index(c, cname) : -1;
+        int cid = const_node_class_index(c, recv);
         if (cid >= 0) mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
       }
       /* A poly / not-yet-resolved receiver (`arr[i].m { }`, a hash value

@@ -577,7 +577,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          set (a String's NULL), which the scalar type cannot say:
          `Integer === x` answered
          true and `NilClass === x` false for a nil x (emit_scalar_class_test). */
-      if (emit_scalar_class_test(c, argv[0], at2, cn, 0, b)) return 1;
+      if (emit_scalar_class_test(c, argv[0], at2, cn, rci, 0, b)) return 1;
       /* TrueClass/FalseClass/NilClass === <literal/typed value>: decide
          statically from the arg's node kind or scalar type. */
       NodeKind ak = nt_kind(nt, argv[0]);
@@ -599,7 +599,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(b, ", \"%s\")", cn);
         return 1;
       }
-      int yes = ty_matches_class(c, at2, cn, 0);
+      int yes = ty_matches_class(c, at2, cn, rci, 0);
       if (yes >= 0) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", yes);
         return 1;

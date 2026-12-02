@@ -7271,7 +7271,7 @@ int poly_pred_kind(const char *name, int argc) {
    the way `nil?` does: nil is a NilClass and not an Integer, and only the
    universal classes hold for both. A literal is never nil and keeps the
    constant. Answers 0 (nothing emitted) for any other operand or class. */
-int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int exact, Buf *b) {
+int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int mod, int exact, Buf *b) {
   const NodeTable *nt = c->nt;
   /* (a typed Array or Hash holds nil as NULL where the nil fact says it can
      be nil: a seeded nilable return, an ivar set later) */
@@ -7279,7 +7279,7 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING && !ptr) || !cn) return 0;
   NodeKind nk = nt_kind(nt, node);
   if (nk == NK_IntegerNode || nk == NK_FloatNode || nk == NK_StringNode) return 0;
-  int yes = ty_matches_class(c, t, cn, exact);
+  int yes = ty_matches_class(c, t, cn, mod, exact);
   if (yes < 0) return 0;
   int nilcls = sp_streq(cn, "NilClass");
   int univ = !exact && is_object_root(cn);
@@ -17953,7 +17953,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            (Holder::Target, though a top-level Target exists, #10577; and
            Other::Top2, though M holds a Top2) */
         char wn[512] = "";
-        if ((comp_class_index(c, cn) >= 0 || comp_const(c, cn)) && const_node_class_index(c, recv) < 0)
+        if ((comp_class_c_name_exists(c, cn) || comp_const(c, cn)) && const_node_class_index(c, recv) < 0)
           const_path_written(nt, recv, wn, sizeof wn);
         buf_printf(b, "(sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
                    wn[0] ? wn : cn, ndflt);

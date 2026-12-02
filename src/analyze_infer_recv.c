@@ -1246,7 +1246,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (argc == 1 && nt_kind(nt, argv[0]) == NK_RangeNode)
         { *out = rt; return 1; }
       /* a boxed index that may be a Range: an element or a subarray, boxed */
-      if (argc == 1 && a0 == TY_POLY && value_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
+      if (argc == 1 && a0 == TY_POLY && index_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
       { *out = ty_array_elem(rt); return 1; }
     }
     if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) {
@@ -1407,7 +1407,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        builtin leaves unused. */
     if ((sp_streq(name, "slice") && argc == 1 && (nt_ref(nt, id, "block") < 0 || call_unused_block(c, id) >= 0)) ||
         (sp_streq(name, "slice!") && argc == 1)) {
-      if (a0 == TY_POLY && value_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
+      if (a0 == TY_POLY && index_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
       { *out = infer_type(c, argv[0]) == TY_RANGE ? rt : ty_array_elem(rt); return 1; }
     }
     /* a[i] = v -> v's type (== element type); a[range] = v / a[s,l] = v is a

@@ -1299,6 +1299,20 @@ int value_may_be_range(Compiler *c, int node) {
   return for_each_value_position(c->nt, node, VP_AND_LEFT | VPS_ALL, range_value_arm, c);
 }
 
+int index_may_be_range(Compiler *c, int node) {
+  if (node < 0) return 0;
+  if (value_may_be_range(c, node)) return 1;
+  /* an element a splat spreads into the call (splat_dispatch_on_length:
+     `a[*r]`, and a builtin's Method wrapper `__bam_r[*__bam_a]`, which
+     every call of the Method reaches) is whatever the splatted Array
+     holds, which no fact tells: a boxed one may be a Range */
+  if (nt_int(c->nt, node, "splat_elem", 0)) return 1;
+  /* (facts that name Range among a few classes: a set open to any class, a
+     boxed Integer's under promote among them, is no evidence of one) */
+  const ClsSet *s = cls_fact_node(c, node);
+  return s && !s->os && !cls_bk_has(s, CLS_BK_OTHER) && cls_bk_has(s, CORE_RANGE);
+}
+
 /* Runtime typedefs `sp_<X>` a user class name could redefine. A user class whose
    name matches one gets a `u_`-prefixed C stem (`sp_u_<name>`) so its emitted
    struct/typedef/methods never collide with the runtime's own type. (Builtin

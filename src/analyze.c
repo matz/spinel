@@ -20618,6 +20618,10 @@ static void narrow_poly_int_locals(Compiler *c) {
           int v = nt_ref(nt, id, "value");
           TyKind vt = v >= 0 ? infer_type(c, v) : TY_UNKNOWN;
           if (vt != TY_INT && vt != TY_POLY) ok = 0;
+          /* a value that may be a Range indexes too, and takes the slice:
+             one whose facts admit a Range (an element of a mixed Array)
+             is no Integer, as a range_held slot's is not */
+          else if (vt == TY_POLY && index_may_be_range(c, v)) ok = 0;
         }
       }
       if (!ok || !saw_write) continue;
@@ -43313,6 +43317,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
         int el = ast_call(nt, rd, "[]", ia);
         nt_node_set_ref(nt, el, "block", -1);
         sd_builtin(nt, el);
+        /* (an element whose kind no fact tells: index_may_be_range) */
+        nt_node_set_int(nt, el, "splat_elem", 1);
         args[m++] = el;
       }
     }

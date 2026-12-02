@@ -5145,7 +5145,7 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
        : (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT && v.v.p && v.v.p == sp_main_obj) ? "main"
        : (v.tag == SP_TAG_CLASS)
          ? sp_sprintf("%s %s", strcmp(sp_poly_class_name(v), "Module") ? "class" : "module",
-                      sp_class_val_name(v))
+                      sp_class_val_display(v))
        : sp_sprintf("an instance of %s", sp_poly_class_name(v));
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {

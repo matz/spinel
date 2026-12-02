@@ -24926,7 +24926,7 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
      instance, so it reaches no class method. Not in a block or a lambda,
      whose self instance_eval and similar calls rebind, and not in a module's
      method, which extend runs with a class as self (compute_reachable). */
-  if (instance_self && k0 == NK_CallNode && nm && names[0] == nm) {
+  if (instance_self && !(sc && cplan_root_scope(c, sc->idx)) && k0 == NK_CallNode && nm && names[0] == nm) {
     int r = nt_ref(nt, id, "receiver");
     if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
       snprintf(inst_name, sizeof inst_name, "\x03%s", nm);

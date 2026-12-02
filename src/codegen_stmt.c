@@ -16668,6 +16668,9 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
   int ensure_c = nt_ref(nt, id, "ensure_clause");
   int else_stmts = else_c >= 0 ? nt_ref(nt, else_c, "statements") : -1;
   int ensure_stmts = ensure_c >= 0 ? nt_ref(nt, ensure_c, "statements") : -1;
+  /* an else after a body that ends in a raise never runs: it gives the
+     begin no value, which is its rescue clauses' alone (an_begin_else_dead) */
+  const char *else_rv = else_c >= 0 && an_begin_else_dead(c, id) ? NULL : resultvar;
   /* A `begin ... end` with no rescue, else or ensure protects nothing -- the
      `begin ... end while cond` do-while idiom is the common shape -- so it
      needs no handler frame at all. Emitting one put a setjmp on APU's
@@ -16774,8 +16777,8 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     g_exc_frame_depth--;
     emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
     if (else_stmts >= 0)
-      emit_ensure_else(c, else_stmts, resultvar, eid, b, indent + 1);
-    else if (else_c >= 0 && resultvar) {
+      emit_ensure_else(c, else_stmts, else_rv, eid, b, indent + 1);
+    else if (else_c >= 0 && else_rv) {
       /* an empty else clause is still the begin's value: nil */
       Repr br = repr_of(c, id);
       TyKind bt = br.as_ty;
@@ -17024,8 +17027,8 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
   g_exc_frame_depth--;
   emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
   if (else_stmts >= 0) {  /* else runs only on success; its value is the begin value */
-    if (resultvar) {
-      const char *sv = g_result_var; g_result_var = resultvar;
+    if (else_rv) {
+      const char *sv = g_result_var; g_result_var = else_rv;
       emit_stmts_tail(c, else_stmts, b, indent + 1);
       g_result_var = sv;
     }
@@ -17033,7 +17036,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       emit_stmts(c, else_stmts, b, indent + 1);
     }
   }
-  else if (else_c >= 0 && resultvar) {
+  else if (else_c >= 0 && else_rv) {
     /* an empty else clause is still the begin's value: nil */
     Repr bt_repr = repr_of(c, id);
     TyKind bt = bt_repr.as_ty;
@@ -25317,9 +25320,11 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      parameter took a boxed value from another path to the yield (a proc
      form's), and the slot this site's call was typed for takes it. (A block
      with a concrete value splices it as that type, and a forwarded proc's
-     yield answers the slot's type already.) */
+     yield answers the slot's type already.) Not a bare call that raises
+     where it runs (cplan_bare_raises_at): it has no value, and takes the
+     diverging tail's arm below. */
   else if (g_result_var && !g_result_poly && !is_subst && vtyr.kind == RK_BOXED &&
-           (k != NK_YieldNode || yield_block_value_boxed(c)) &&
+           (k != NK_YieldNode || yield_block_value_boxed(c)) && !cplan_bare_raises_at(c, id, g_ie_class_id) &&
            g_result_ty != TY_UNKNOWN &&
            !ty_is_nil_or_void(g_result_ty))
     emit_unbox_node(c, g_result_ty, id, b);

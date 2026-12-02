@@ -20514,36 +20514,59 @@ int any_class_defines(Compiler *c, const char *qm) {
     if (c->classes[k].is_native_class && comp_native_method_find(c, k, qm, 0, 0) >= 0) return 1;
   return 0;
 }
-/* Does the class, an ancestor, or a module one of them includes include
-   module mod? class_includes_module reads the load record's includes along
-   the parent chain; the user modules a class includes are followed through
-   the table, since a bare `include Enumerable` inside a module is recorded
-   on the module alone. */
-/* Each class or module is asked once (seen): modules that share included
-   modules (a diamond, or a cycle) would otherwise be walked once per path,
-   a cost that doubles with each level of the shared chain. */
-static int class_mixes_in_seen(Compiler *c, int cid, int mod, unsigned char *seen) {
-  if (cid < 0 || cid >= c->nclasses || seen[cid]) return 0;
-  seen[cid] = 1;
-  if (class_includes_module(c, cid, mod)) return 1;
-  for (int cur = cid; cur >= 0; cur = c->classes[cur].parent) {
+/* (one id into v[0..n), once) */
+static void mixin_set_add(int **v, int *n, int *cap, int x) {
+  for (int i = 0; i < *n; i++)
+    if ((*v)[i] == x) return;
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 8);
+  (*v)[(*n)++] = x;
+}
+/* (cid's chain's own includes, as the load record holds them, and its prepends, into out; the program modules it
+   includes or prepends are walked for theirs, each class or module once, seen: modules that share included modules
+   (a diamond, or a cycle) would otherwise be walked once per path, a cost that doubles with each level of the shared
+   chain) */
+static void mixin_set_walk(Compiler *c, int cid, int **out, int *n, int *cap, int **seen, int *ns, int *scap) {
+  if (cid < 0 || cid >= c->nclasses) return;
+  for (int i = 0; i < *ns; i++)
+    if ((*seen)[i] == cid) return;
+  mixin_set_add(seen, ns, scap, cid);
+  for (int cur = cid; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
+    int nm = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &nm);
+    for (int i = 0; i < nm; i++) {
+      /* (a core module's id is negative; -1 is none) */
+      int m = mx[i].kind == LR_INCLUDE && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
+      if (m != -1) mixin_set_add(out, n, cap, m);
+    }
     for (int m = 0; m < c->classes[cur].nincluded_mods; m++)
-      if (class_mixes_in_seen(c, c->classes[cur].included_mods[m], mod, seen)) return 1;
+      mixin_set_walk(c, c->classes[cur].included_mods[m], out, n, cap, seen, ns, scap);
     /* a prepended module brings the modules it includes too */
     for (int m = 0; m < c->classes[cur].nprepended_mods; m++) {
       int pm = c->classes[cur].prepended_mods[m];
-      if (pm == mod || class_mixes_in_seen(c, pm, mod, seen)) return 1;
+      mixin_set_add(out, n, cap, pm);
+      mixin_set_walk(c, pm, out, n, cap, seen, ns, scap);
     }
     if (c->classes[cur].parent == cur) break;
   }
+}
+/* See codegen_internal.h. */
+int class_mixin_set(Compiler *c, int cid, int **out, int *cap) {
+  int n = 0, *seen = NULL, ns = 0, scap = 0;
+  mixin_set_walk(c, cid, out, &n, cap, &seen, &ns, &scap);
+  free(seen);
+  return n;
+}
+/* See codegen_internal.h. */
+int mixin_set_has(const int *v, int n, int x) {
+  for (int i = 0; i < n; i++)
+    if (v[i] == x) return 1;
   return 0;
 }
+/* See codegen_internal.h. */
 int class_mixes_in(Compiler *c, int cid, int mod, int depth) {
   (void)depth;
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
-  int r = class_mixes_in_seen(c, cid, mod, seen);
-  free(seen);
+  int *v = NULL, cap = 0, n = class_mixin_set(c, cid, &v, &cap), r = mixin_set_has(v, n, mod);
+  free(v);
   return r;
 }
 /* Does an instance of the class answer Comparable's methods (<, <=, >, >=,
@@ -21440,8 +21463,8 @@ int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b) {
 static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl, Buf *b);
 static void emit_word_missing(Compiler *c, const char *mn, int cm, int mod, int vcid, Buf *b);
 static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b);
-static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, int anon, const OrderRun *run,
-                               int holder, Buf *b);
+static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise *vr, const char *self, int self_cls,
+                               int anon, const OrderRun *run, int holder, Buf *b);
 int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b) {
   Buf wb; memset(&wb, 0, sizeof wb);
   int n = emit_vis_cell_write(c, id, &wb), r = emit_vis_word_absent_x(c, id, n ? wb.p : "", decl, b);
@@ -21475,7 +21498,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
     buf_puts(&cn, class_ruby_name(c, nc) ? class_ruby_name(c, nc) : c->classes[nc].name);
     for (int l = 0; l < lv; l++) buf_puts(&cn, ">");
     /* (a bare word, a vcall, raises NameError, as any vcall that finds no method does: emit_missing_raise) */
-    if (nt_vcall(nt, id)) emit_missing_raise(c, id, CM_NAMEERROR, cn.p, -1, NULL, id, b);
+    if (nt_vcall(nt, id)) emit_missing_raise(c, id, CM_NAMEERROR, NULL, cn.p, -1, -1, NULL, id, b);
     else {
       buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'module_function' for ");
       emit_c_escaped(b, cn.p);
@@ -26046,19 +26069,28 @@ void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b) {
   int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, m, fe, b);
 }
+/* The text of a visibility raise of kind (CM_PRIVATE_SELF or
+   CM_PROTECTED_SELF), the method's name its format's first argument. */
+static const char *missing_vis_text(int kind) {
+  return kind == CM_PRIVATE_SELF ? "private method '%s' called for" : "protected method '%s' called for";
+}
 /* The raise of call m, which finds no method where it runs (cplan_missing
-   kind, self, anon): CRuby's NameError or NoMethodError, raised after the
-   operands of run that the value at holder runs ahead of m (none for NULL)
-   and m's own arguments and block argument, in source order (each one's
-   prelude stays in front of it), with the receiver, and a NoMethodError's
-   positional arguments, staged on the exception (#receiver, #args). Every
-   operand is a statement of the raise's message argument, so they run in
-   order; the receiver, a constant naming a class or self, runs nothing.
-   The text leads with the raise, which is how an operand slot knows it
-   diverges (coerce_const_raise, text_diverges), and stands for holder's
-   value, of holder's own C type. */
-static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, int anon, const OrderRun *run,
-                               int holder, Buf *b) {
+   kind, and a visibility raise's reasons vr, picked on self as it runs
+   where they differ; self, anon; self_cls, the class value the text self
+   names, BARE_SELF_MAIN for main, or -1 for the self the record places; no self
+   text names self as it runs, an anonymous class anon's instance by its
+   class's text): CRuby's NameError or NoMethodError,
+   raised after the operands of run that the value at holder runs ahead of
+   m (none for NULL) and m's own arguments and block argument, in source
+   order (each one's prelude stays in front of it), with the receiver, and
+   a NoMethodError's positional arguments, staged on the exception
+   (#receiver, #args). Every operand is a statement of the raise's message
+   argument, so they run in order; the receiver, a constant naming a class
+   or self, runs nothing. The text leads with the raise, which is how an
+   operand slot knows it diverges (coerce_const_raise, text_diverges), and
+   stands for holder's value, of holder's own C type. */
+static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise *vr, const char *self, int self_cls,
+                               int anon, const OrderRun *run, int holder, Buf *b) {
   char head[240];
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, m, "name");
@@ -26078,23 +26110,32 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   buf_puts(b, kind == CM_NAMEERROR ? "(sp_raise_cls(\"NameError\", " : "(sp_raise_cls(\"NoMethodError\", ");
   if (body) { buf_puts(b, "({ "); buf_puts(b, ops.p); }
   free(ops.p);
-  snprintf(head, sizeof head, "%s '%s' for %s ", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
-           name, anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module" : "class");
+  snprintf(head, sizeof head, "%s '%s' for %s", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
+           name, !self ? "an instance of " : anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module " : "class ");
   /* (an object self, CM_NOMETHOD_SELF, a visibility raise or a NameError with no self text: the run time
      describes it, in a heap String rooted while the staging allocates) */
   int ts = -1, tm = -1;
-  if (kind == CM_NOMETHOD_SELF || vis || (kind == CM_NAMEERROR && !self)) {
+  if (kind == CM_NOMETHOD_SELF || vis || (kind == CM_NAMEERROR && !self && anon < 0)) {
     ts = ++g_tmp; tm = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
     if (kind == CM_NAMEERROR || vis) {
       int td = ++g_tmp;
-      const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for"
-                       : kind == CM_PRIVATE_SELF ? "private method '%s' called for" : "protected method '%s' called for";
+      const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for" : missing_vis_text(kind);
+      int cls = vr && vr->cls ? vr->cls : kind;
       /* (the name is the format's argument, not its text: a `%` in it, `private def %`, is no conversion) */
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
-                    "const char *_t%d = sp_sprintf(\"%s %%s\", \"", ts, td, ts, td, tm, what);
+                    "const char *_t%d = sp_sprintf(", ts, td, ts, td, tm);
+      /* (a class self's reason, where it differs: picked on self's tag, and its class where the class's differs) */
+      for (int i = 0; vr && i < vr->nx; i++) {
+        char key[48], uv[24];
+        snprintf(uv, sizeof uv, "sp_unbox_class(_t%d)", ts);
+        buf_printf(b, "_t%d.tag == SP_TAG_CLASS && %s == %d ? \"%s %%s\" : ", ts, class_value_key(c, -1, uv, key, sizeof key),
+                   vr->x[i].cls, missing_vis_text(vr->x[i].why));
+      }
+      if (vis && cls != kind) buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? \"%s %%s\" : ", ts, missing_vis_text(cls));
+      buf_printf(b, "\"%s %%s\", \"", what);
       emit_c_escaped(b, name);
       buf_printf(b, "\", _t%d); SP_GC_ROOT_STR(_t%d); ", td, tm);
     }
@@ -26108,9 +26149,13 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   else if (kind == CM_NAMEERROR) buf_printf(b, "\"undefined local variable or method '%s' for %s\"", name, self);
   else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1])", name, self);
   buf_puts(b, ", ");
-  int si = recv < 0 && ts < 0 ? cplan_self_class(c, m) : -2;
+  /* (an anonymous class's instance with no self text: self as it runs) */
+  int si = recv < 0 && ts < 0 ? self_cls >= 0 ? self_cls : self_cls == BARE_SELF_MAIN ? -1 : !self && anon >= 0 ? -3
+                                                                                        : cplan_self_class(c, m)
+                              : -2;
   if (ts >= 0) buf_printf(b, "_t%d", ts);
   else if (recv >= 0) emit_boxed(c, recv, b);
+  else if (si == -3) emit_call_self_boxed(c, m, b);
   else if (si >= 0) buf_printf(b, "sp_box_class(((sp_Class){%d}))", si);
   else buf_puts(b, si == -1 ? "sp_main_self()" : "sp_box_nil()");
   if (staged) {
@@ -26124,7 +26169,8 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   emit_raise_placeholder(c, holder, b);
 }
 /* A bare call no method answers for its self: CRuby's NameError (kind
-   CM_NAMEERROR) or NoMethodError, naming self as it runs. A superclass's
+   CM_NAMEERROR) or NoMethodError, naming self as it runs, or in fixed text
+   where self is a class value or main (cplan_bare_fixed_self_text). A superclass's
    method or a module's copy runs with an instance of another class, which a
    text fixed at compile time misnames. Where the owner gives every self the
    raise (cplan_bare_all_raise); 0 where the static text stays: an
@@ -26139,21 +26185,26 @@ static int emit_bare_self_raise(Compiler *c, int id, int kind, Buf *b) {
   const Scope *s = comp_scope_of(c, id);
   if (s && s->class_id >= 0 && comp_class_anonymous(c, s->class_id)) return 0;
   if (!cplan_bare_all_raise(c, id)) return 0;
-  emit_missing_raise(c, id, kind, NULL, -1, NULL, id, b);
+  /* (a self fixed when the program is compiled, a class value or main, is named in fixed text) */
+  char st[160];
+  int fk = -1;
+  const char *fixed = cplan_bare_fixed_self_text(c, id, st, sizeof st, &fk);
+  emit_missing_raise(c, id, fixed && kind == CM_NOMETHOD_SELF ? CM_NOMETHOD : kind, NULL, fixed, fixed ? fk : -1, -1, NULL, id, b);
   return 1;
 }
 /* A public_send retargeted onto self that every self it runs on refuses
    for the method's visibility (cplan_bare_vis_raise): CRuby's
    NoMethodError for a private (a top-level def, Kernel's function, a
-   class's private method) or protected method, naming self as it runs; 0
-   where the owner gives none (an instance_eval arm's builtin self too) and
-   the call keeps its arms' answer. */
+   class's private method) or protected method, naming self as it runs,
+   with each self's reason where the objects' and the classes' differ; 0 where
+   the owner gives none (an instance_eval arm's builtin self too) and the
+   call keeps its arms' answer. */
 static int emit_bare_vis_raise(Compiler *c, int id, Buf *b) {
   if (g_ie_class_id >= 0 && !ie_arm_self_is_object(c)) return 0;
-  int k = cplan_bare_vis_raise(c, id, g_ie_class_id);
-  if (!k) return 0;
-  emit_missing_raise(c, id, k == 1 ? CM_PRIVATE_SELF : CM_PROTECTED_SELF, NULL, -1, NULL, id, b);
-  return 1;
+  BareVisRaise v = cplan_bare_vis_raise(c, id, g_ie_class_id, 1);
+  if (v.inst || v.cls) emit_missing_raise(c, id, v.inst ? v.inst : v.cls, &v, NULL, -1, -1, NULL, id, b);
+  free(v.x);
+  return v.inst || v.cls;
 }
 /* A held bare call the gap answers (cplan_top_self_raises): a top-level def
    that reads self answers it, but the def's lowering passes no self yet
@@ -26187,7 +26238,7 @@ static int emit_missing_call(Compiler *c, int id, Buf *b) {
   char self[160];
   int anon = -1, kind = cplan_missing(c, id, self, sizeof self, &anon);
   if (kind == CM_NONE) return 0;
-  emit_missing_raise(c, id, kind, self, anon, NULL, id, b);
+  emit_missing_raise(c, id, kind, NULL, self, -1, anon, NULL, id, b);
   return 1;
 }
 /* A call that runs into one finding no method in its operands, in CRuby's
@@ -26204,7 +26255,7 @@ static int emit_missing_in_operand(Compiler *c, int id, Buf *b) {
   int anon = -1, kind = cplan_missing(c, m, self, sizeof self, &anon);
   OrderRun run = { NULL, 0, 0 };
   missing_call_in_order(c, id, &run);
-  emit_missing_raise(c, m, kind, self, anon, &run, id, b);
+  emit_missing_raise(c, m, kind, NULL, self, -1, anon, &run, id, b);
   free(run.ids);
   return 1;
 }
@@ -26418,14 +26469,13 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     int vac = 0; call_args(nt, id, &vac);
     if (vac == 0) {
       if (emit_bare_self_raise(c, id, CM_NAMEERROR, b)) return 1;
-      const char *vnm = nt_str(nt, id, "name");
-      char head[200], self[160];
-      const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
-      snprintf(head, sizeof head, "undefined local variable or method '%s' for an instance of ", vnm ? vnm : "?");
-      buf_puts(b, "(sp_raise_cls(\"NameError\", ");
-      if (!st && anon_class_text(c, g_emitting_class_id, g_self, head, b)) buf_puts(b, ")");
-      else buf_printf(b, "\"undefined local variable or method '%s' for %s\")", vnm ? vnm : "?", st ? st : "main");
-      emit_raise_placeholder(c, id, b);
+      /* (where the owner gives the call no raise of its own, in a block or a lambda among others: self, the
+         NameError's receiver, is main in fixed text where the owner fixes main as the self its raise names,
+         cplan_bare_raise_self, else named as it runs) */
+      BareRaiseSelf rs = cplan_bare_raise_self(c, id);
+      int at_main = rs.fixed && rs.self == BARE_SELF_MAIN;
+      int anon = !at_main && g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id) ? g_emitting_class_id : -1;
+      emit_missing_raise(c, id, CM_NAMEERROR, NULL, at_main ? "main" : NULL, at_main ? BARE_SELF_MAIN : -1, anon, NULL, id, b);
       return 1;
     }
   }
@@ -26506,15 +26556,19 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
      to it and keeps the raise; a name the program defines only for other
      selves raises where the bare-call owner misses it on every self it
      lists, cplan_bare_misses, outside an instance_eval arm, whose raise
-     the arms below name) */
+     the arms below name; a miss whose arm the plan makes the gate on the
+     receiver, cplan_bare_miss_arm, is left to the arms below, whose
+     NoMethodError names self as it runs) */
   int attr_named = 0;
   for (int k = 0; name && argc == 0 && g_emitting_class_id >= 0 && !attr_named && k < c->nclasses; k++)
     attr_named = is_descendant(c, k, g_emitting_class_id) && comp_is_reader(&c->classes[k], name);
+  int user_def = an_user_defines_method(c, name) ||
+                 (recv >= 0 && ty_is_untyped(repr_of(c, recv).as_ty) && comp_name_answered(c, name, 1));
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && g_gate_raise && !nt_vcall(nt, id) &&
-      nt_ref(nt, id, "block") < 0 && (!an_user_defines_method(c, name) || (g_ie_class_id < 0 && cplan_bare_misses(c, id))) && !attr_named &&
+      nt_ref(nt, id, "block") < 0 && (!user_def || (g_ie_class_id < 0 && cplan_bare_miss_arm(c, id) == BMISS_OWNER)) && !attr_named &&
       !builtin_object_method_known(name) && !cplan_module_call_on_class(c, id) &&
       (call_rescued_as_missing(nt, id) || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce") ||
-       cplan_bare_raises(c, id))) {
+       (cplan_bare_miss_arm(c, id) == BMISS_OWNER && cplan_bare_raises(c, id)))) {
     int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
     if (plain && emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
     if (plain) {

@@ -845,7 +845,7 @@ static int cr_live_call_event(CrLive *lv, int s, int id, const char *call, int c
   else if (rk == NK_CallNode && !sc->is_cmethod && sc->class_id >= 0 && sp_streq(nt_str(nt, r, "name"), "class") &&
            nt_ref(nt, r, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, r, "receiver")) == NK_SelfNode)
     cr_live_add(lv, s, CR_SELF_CALL, NULL, call, sc->class_id, 0);
-  else if (r >= 0 || s == 0)
+  else if (r >= 0 || s == 0 || cplan_root_scope(c, s))
     cr_live_add(lv, s, CR_DYN_CALL, NULL, call, -1, 0);
   return skip;
 }
@@ -54292,6 +54292,15 @@ static void an_phase_value_types(Compiler *c) {
       if (q >= 0 && q < c->nclasses &&
           (cplan_builtin_call(c, id) || (is_identity_value_name(inm) && !call_answers(c, id, q, inm, 0, NULL))))
         c->classes[q].is_value_type = 0;
+    }
+    /* a raise that names self hands the exception the object itself as its
+       receiver (NameError#receiver): self escapes, as in `$s = self`, and a
+       by-value copy would be a stale one once initialize writes on */
+    if (ty_k == NK_CallNode) {
+      /* (the class whose instance the raise names, cplan_bare_raise_self: an instance_eval block's receiver's, not
+         the class the code is written in; asked only while it is still a value object) */
+      int q = cplan_bare_raise_self(c, id).cls;
+      if (q >= 0 && c->classes[q].is_value_type && cplan_raise_names_self(c, id)) c->classes[q].is_value_type = 0;
     }
     /* `instance_variable_set` on self mutates the receiver just like `@x = v`;
        a by-value class would take the write on a copy and silently drop it. */

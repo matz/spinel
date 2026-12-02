@@ -1,0 +1,11 @@
+rescued
+NameError
+[NoMethodError, :nothing_there, [1], main]
+[NameError, :gone, main]
+:gone_again
+"undefined local variable or method 'absent' for an instance of K"
+[:absent_call, [1, 2]]
+:case_rescued
+4
+[1]
+7

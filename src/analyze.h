@@ -130,6 +130,7 @@ void an_nil_facts(Compiler *c);
 void an_raise_facts(Compiler *c);
 int an_expr_may_raise(Compiler *c, int id);
 int an_begin_elides_setjmp(const Compiler *c, int id);
+int an_begin_else_dead(Compiler *c, int id);   /* analyze_infer.c: the body ends in a raise, so the else never runs */
 int an_rescue_mod_elides_setjmp(const Compiler *c, int id);
 int an_rescue_elided(const Compiler *c, int id);
 int an_subtree_has_local_jump(const NodeTable *nt, int id);
@@ -630,9 +631,10 @@ int elab_word_singleton(Compiler *c, int id, int *levels);
    load: does one of its histories hold a protected def, alias or visibility
    word of it? 1 where the load is not recorded. */
 int elab_method_may_be_protected(Compiler *c, const char *name);
-/* ... or private or protected: a version of name in the load record
-   that is not public (1 where nothing is recorded) */
-int elab_method_may_be_hidden(Compiler *c, const char *name);
+/* ... or hidden from a call: an undef or remove of name in the load record, or, unless the call is on self
+   (on_self: a bare or self. call that is no public_send), a version of it that is not public (1 where nothing is
+   recorded) */
+int elab_method_may_be_hidden(Compiler *c, const char *name, int on_self);
 /* does the load record hold a private or protected instance version recorded under a run-time condition (may) on class
    cls's line (cls, a superclass or a subclass)? 0 where nothing is recorded */
 int elab_hidden_may_not_run(Compiler *c, int cls);

@@ -12104,6 +12104,157 @@ static int desugar_reduce_method_symbol(Compiler *c) {
   return changed;
 }
 
+/* The parent of node n (a linear walk of the table), or -1. */
+static int lnl_parent(const NodeTable *nt, int n) {
+  for (int p = 0; p < nt->count; p++) {
+    int ch;
+    for (NtChildIter it = nt_children(nt, p); nt_child_next(nt, &it, &ch); )
+      if (ch == n) return p;
+  }
+  return -1;
+}
+/* The call that forces the lazy chain read at r (`r.map { }.first(2)`,
+   `r.each { }`, `r.sum`): up through the stages to a terminal the lazy
+   emitters fuse (directly or through desugar_lazy_terminal's to_a), or -1.
+   *first gets the call made on r itself. */
+static int lnl_forcing_call(Compiler *c, int r, int *first) {
+  const NodeTable *nt = c->nt;
+  static const char *const TERMS[] = {
+    "sum", "count", "min", "max", "minmax", "min_by", "max_by", "tally",
+    "include?", "member?", "reduce", "inject", "group_by", "partition",
+    "sort", "sort_by", "each_with_object", "find_index", "each_entry", NULL };
+  *first = -1;
+  for (int cur = r, d = 0; d < 16; d++) {
+    int p = -1;
+    for (int k = comp_kind_first(c, NK_CallNode); k >= 0 && p < 0; k = comp_kind_next(c, k))
+      if (nt_ref(nt, k, "receiver") == cur) p = k;
+    if (p < 0 || nt_safe_nav(nt, p)) return -1;
+    if (*first < 0) *first = p;
+    const char *nm = nt_str(nt, p, "name");
+    if (!nm) return -1;
+    int blk = nt_ref(nt, p, "block");
+    if (an_lazy_terminal_fuses(nt, p)) return p;
+    if (sp_streq(nm, "each") && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, p, "arguments") < 0)
+      return p;
+    for (int t = 0; TERMS[t]; t++) if (sp_streq(nm, TERMS[t])) return p;
+    if (!lazy_stage_name(nm) && !is_with_index_alias(nm) && !sp_streq(nm, "zip")) return -1;
+    cur = p;
+  }
+  return -1;
+}
+/* A read of the local that asks only whether it is nil: an if's or an
+   unless's condition, the left of an `&&` (whose value it is only when it
+   is nil), or the receiver of nil? or `!` */
+static int lnl_nil_test_read(const NodeTable *nt, int r, int parent) {
+  if (parent < 0) return 0;
+  NodeKind pk = nt_kind(nt, parent);
+  if ((pk == NK_IfNode || pk == NK_UnlessNode) && nt_ref(nt, parent, "predicate") == r) return 1;
+  if (pk == NK_AndNode && nt_ref(nt, parent, "left") == r) return 1;
+  if (pk == NK_CallNode && nt_ref(nt, parent, "receiver") == r && !nt_safe_nav(nt, parent) &&
+      nt_ref(nt, parent, "arguments") < 0 && nt_ref(nt, parent, "block") < 0) {
+    const char *nm = nt_str(nt, parent, "name");
+    return nm && (sp_streq(nm, "nil?") || sp_streq(nm, "!"));
+  }
+  return 0;
+}
+/* `e = src.lazy.map { }; e = nil if c; e.first(2)`: a local holding a lazy
+   chain, written nil elsewhere. The chain has no value of its own: the
+   lazy emitters fuse it into the call that forces it, which reads the one
+   write that holds it (lazy_alias_chain), and a second write left it
+   refused. A flag local now says whether the local holds the chain: the
+   chain's write sets it, a nil write clears it in the local's stead, a
+   call that forces the chain runs when it is set and otherwise makes its
+   first call on nil (NoMethodError, as CRuby raises), and a read that
+   only tests for nil reads the flag. Any other read keeps the local as it
+   was. */
+static int desugar_lazy_nilable_local(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int w = comp_kind_first(c, NK_LocalVariableWriteNode); w >= 0; w = comp_kind_next(c, w)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+    const char *vn = nt_str(nt, w, "name");
+    int val = nt_ref(nt, w, "value");
+    if (!vn || val < 0 || nt_kind(nt, val) != NK_CallNode || !chain_is_lazy_valued(c, val)) continue;
+    Scope *sc = comp_scope_of(c, w);
+    /* the other writes of the name in the scope: all `v = nil` */
+    int nnil = 0, bad = 0;
+    for (int k = 0; k < nt->count && !bad; k++) {
+      NodeKind kk = nt_kind(nt, k);
+      if (k == w || !nt_is_lvar_write_kind(kk)) continue;
+      const char *kn = nt_str(nt, k, "name");
+      if (!kn || !sp_streq(kn, vn) || comp_scope_of(c, k) != sc) continue;
+      int kv = kk == NK_LocalVariableWriteNode ? nt_ref(nt, k, "value") : -1;
+      if (kv >= 0 && nt_kind(nt, kv) == NK_NilNode) nnil++;
+      else bad = 1;
+    }
+    if (bad || nnil == 0) continue;
+    /* every read: one a call forces the chain through, or a nil test; none
+       from a block or a method nested in the scope */
+    int nr = 0, cap = 8, *rd = sp_xmalloc(sizeof(int) * (size_t)cap), *tp = sp_xmalloc(sizeof(int) * (size_t)cap),
+        *fc = sp_xmalloc(sizeof(int) * (size_t)cap);
+    for (int r = comp_kind_first(c, NK_LocalVariableReadNode); r >= 0 && !bad; r = comp_kind_next(c, r)) {
+      const char *rn = nt_str(nt, r, "name");
+      if (!rn || !sp_streq(rn, vn)) continue;
+      if (comp_scope_of(c, r) != sc) {
+        if (nt_int(nt, r, "depth", 0) > 0) bad = 1;
+        continue;
+      }
+      int first = -1, top = lnl_forcing_call(c, r, &first);
+      if (top < 0 && !lnl_nil_test_read(nt, r, lnl_parent(nt, r))) { bad = 1; break; }
+      if (nr == cap) {
+        cap *= 2;
+        rd = sp_xrealloc(rd, sizeof(int) * (size_t)cap); tp = sp_xrealloc(tp, sizeof(int) * (size_t)cap);
+        fc = sp_xrealloc(fc, sizeof(int) * (size_t)cap);
+      }
+      rd[nr] = r; tp[nr] = top; fc[nr] = first; nr++;
+    }
+    int wpar = bad ? -1 : lnl_parent(nt, w);
+    if (bad || wpar < 0) { free(rd); free(tp); free(fc); continue; }
+    char flag[96]; snprintf(flag, sizeof flag, "__lzn_%s_%s", vn, comp_node_tag(c, w));
+    if (!scope_local_intern(sc, flag)) { free(rd); free(tp); free(fc); continue; }
+    long long line = nt_int(nt, w, "node_line", 0), file = nt_int(nt, w, "node_file", 0);
+    int base = nt->count;
+    /* the nil writes clear the flag instead */
+    for (int k = 0; k < base; k++) {
+      if (k == w || nt_kind(nt, k) != NK_LocalVariableWriteNode) continue;
+      const char *kn = nt_str(nt, k, "name");
+      if (kn && sp_streq(kn, vn) && comp_scope_of(c, k) == sc) nt_node_set_str(nt, k, "name", flag);
+    }
+    /* the chain's write sets it: `(v = chain; flag = true)` */
+    {
+      int fw = ast_lvar_write(nt, flag, nt_new_node(nt, "TrueNode"));
+      nt_node_set_int(nt, fw, "depth", 0);
+      int two[2] = { w, fw };
+      int par = ast_paren(nt, ast_stmts(nt, two, 2));
+      nt_replace_child(nt, wpar, w, par);
+    }
+    for (int i = 0; i < nr; i++) {
+      if (tp[i] < 0) { nt_node_set_str(nt, rd[i], "name", flag); continue; }
+      /* `flag ? <the forcing call> : nil.<the first call>` */
+      int tpar = lnl_parent(nt, tp[i]);
+      if (tpar < 0) continue;
+      int pred = ast_lvar_read(nt, flag); nt_node_set_int(nt, pred, "depth", 0);
+      int nilr = nt_new_node(nt, "NilNode");
+      int miss = ast_call(nt, nilr, nt_str(nt, fc[i], "name"), -1);
+      int ys = ast_stmts(nt, &tp[i], 1), ns = ast_stmts(nt, &miss, 1);
+      int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, el, "statements", ns);
+      nt_node_set_ref(nt, ifn, "predicate", pred);
+      nt_node_set_ref(nt, ifn, "statements", ys);
+      nt_node_set_ref(nt, ifn, "subsequent", el);
+      nt_replace_child(nt, tpar, tp[i], ifn);
+    }
+    free(rd); free(tp); free(fc);
+    comp_stamp_scope_from(c, base, w);
+    for (int j = base; j < nt->count; j++) {
+      if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+      if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+    }
+    /* (one local a round: the rewrite moved the node chains walked here) */
+    return 1;
+  }
+  return 0;
+}
+
 static int desugar_lazy_stateful_stage(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -50934,6 +51085,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("give_object_methods_a_class_self", give_object_methods_a_class_self(c));    /* class method: Object#m on implicit self -> self.m */
     ch |= AN_PASS("give_self_predicates_a_receiver", give_self_predicates_a_receiver(c));    /* is_a?(X) on implicit self -> self.is_a?(X) */
     ch |= AN_PASS("desugar_for_enumerable", desugar_for_enumerable(c));           /* for x in obj -> for x in obj.__enum_to_a */
+    ch |= AN_PASS("desugar_lazy_nilable_local", desugar_lazy_nilable_local(c));  /* e = a.lazy.map{}; e = nil if c; e.first -> a flag for the nil */
     ch |= AN_PASS("desugar_lazy_terminal", desugar_lazy_terminal(c));            /* lz.sum -> lz.to_a.sum */
     ch |= AN_PASS("desugar_string_upto", desugar_string_upto(c));              /* "a".upto("c") -> ("a".."c").each */
     ch |= AN_PASS("desugar_file_stat_new", desugar_file_stat_new(c));            /* File::Stat.new(p) -> File.stat(p) */

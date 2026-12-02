@@ -1005,22 +1005,55 @@ static int class_path_key(Compiler *c, int k, char *out, size_t cap) {
 static struct { const ClassInfo *base; int n, cap; unsigned epoch; int *slot; } cpk_tab = { NULL, -1, 0, 0, NULL };
 static unsigned cpk_epoch;
 void comp_class_path_moved(void) { cpk_epoch++; }
-static int class_with_path_key(Compiler *c, const char *p) {
-  if (cpk_tab.base != c->classes || cpk_tab.n != c->nclasses || cpk_tab.epoch != cpk_epoch) {
-    int cap = 64;
-    while (cap < c->nclasses * 2) cap *= 2;
-    free(cpk_tab.slot);
-    cpk_tab.slot = sp_xmalloc(sizeof(int) * (size_t)cap);
-    for (int i = 0; i < cap; i++) cpk_tab.slot[i] = -1;
-    for (int k = 0; k < c->nclasses; k++) {
-      char kp[512];
-      if (!class_path_key(c, k, kp, sizeof kp)) continue;
-      unsigned j = sp_strhash(kp) & (unsigned)(cap - 1);
-      while (cpk_tab.slot[j] >= 0) j = (j + 1) & (unsigned)(cap - 1);
-      cpk_tab.slot[j] = k;
-    }
-    cpk_tab.base = c->classes; cpk_tab.n = c->nclasses; cpk_tab.cap = cap; cpk_tab.epoch = cpk_epoch;
+void comp_class_path_moved_at(int ci) { if (ci < cpk_tab.n) cpk_epoch++; }
+static void ruby_path_to_key(const char *path, char *out, size_t cap) {
+  if (path[0] == ':' && path[1] == ':') path += 2;
+  size_t j = 0;
+  for (const char *p = path; *p && j + 2 < cap; ) {
+    if (p[0] == ':' && p[1] == ':') { out[j++] = '_'; out[j++] = '_'; p += 2; }
+    else out[j++] = *p++;
   }
+  out[j] = 0;
+}
+static void cpk_insert_one(int *slot, int cap, const char *key, int k) {
+  unsigned j = sp_strhash(key) & (unsigned)(cap - 1);
+  while (slot[j] >= 0) {
+    if (slot[j] == k) return;
+    j = (j + 1) & (unsigned)(cap - 1);
+  }
+  slot[j] = k;
+}
+static void cpk_insert_class(Compiler *c, int k) {
+  char kp[512];
+  int have_kp = class_path_key(c, k, kp, sizeof kp);
+  if (have_kp) cpk_insert_one(cpk_tab.slot, cpk_tab.cap, kp, k);
+  const char *rnc = c->classes[k].ruby_name_cache;
+  if (rnc && *rnc) {
+    char rk[512];
+    ruby_path_to_key(rnc, rk, sizeof rk);
+    if (rk[0] && (!have_kp || !sp_streq(rk, kp)))
+      cpk_insert_one(cpk_tab.slot, cpk_tab.cap, rk, k);
+  }
+}
+static void cpk_ensure(Compiler *c) {
+  if (cpk_tab.base == c->classes && cpk_tab.epoch == cpk_epoch &&
+      cpk_tab.n >= 0 && cpk_tab.n <= c->nclasses && c->nclasses * 4 <= cpk_tab.cap) {
+    if (cpk_tab.n < c->nclasses) {
+      for (int k = cpk_tab.n; k < c->nclasses; k++) cpk_insert_class(c, k);
+      cpk_tab.n = c->nclasses;
+    }
+    return;
+  }
+  int cap = 64;
+  while (cap < c->nclasses * 4) cap *= 2;
+  free(cpk_tab.slot);
+  cpk_tab.slot = sp_xmalloc(sizeof(int) * (size_t)cap);
+  for (int i = 0; i < cap; i++) cpk_tab.slot[i] = -1;
+  cpk_tab.base = c->classes; cpk_tab.n = c->nclasses; cpk_tab.cap = cap; cpk_tab.epoch = cpk_epoch;
+  for (int k = 0; k < c->nclasses; k++) cpk_insert_class(c, k);
+}
+static int class_with_path_key(Compiler *c, const char *p) {
+  cpk_ensure(c);
   for (unsigned j = sp_strhash(p) & (unsigned)(cpk_tab.cap - 1); cpk_tab.slot[j] >= 0; j = (j + 1) & (unsigned)(cpk_tab.cap - 1)) {
     char kp[512];
     int k = cpk_tab.slot[j];
@@ -1037,20 +1070,21 @@ int comp_class_at_ruby_path(Compiler *c, const char *path) {
      class declared as "IO::Buffer", a class under a builtin) by the Ruby
      name it carries */
   char key[512];
-  size_t j = 0;
-  for (const char *p = path; *p && j + 2 < sizeof key; ) {
-    if (p[0] == ':' && p[1] == ':') { key[j++] = '_'; key[j++] = '_'; p += 2; }
-    else key[j++] = *p++;
+  ruby_path_to_key(path, key, sizeof key);
+  cpk_ensure(c);
+  int fallback = -1;
+  for (unsigned j = sp_strhash(key) & (unsigned)(cpk_tab.cap - 1); cpk_tab.slot[j] >= 0; j = (j + 1) & (unsigned)(cpk_tab.cap - 1)) {
+    int k = cpk_tab.slot[j];
+    char kp[512];
+    if (class_path_key(c, k, kp, sizeof kp) && sp_streq(kp, key)) {
+      const char *rn = class_ruby_name(c, k);
+      if (rn && sp_streq(rn, path)) return k;
+    }
+    if ((fallback < 0 || k < fallback) && c->classes[k].ruby_name_cache &&
+        sp_streq(c->classes[k].ruby_name_cache, path))
+      fallback = k;
   }
-  key[j] = 0;
-  int k = class_with_path_key(c, key);
-  if (k >= 0) {
-    const char *rn = class_ruby_name(c, k);
-    if (rn && sp_streq(rn, path)) return k;
-  }
-  for (int i = 0; i < c->nclasses; i++)
-    if (c->classes[i].ruby_name_cache && sp_streq(c->classes[i].ruby_name_cache, path)) return i;
-  return -1;
+  return fallback;
 }
 /* The constant class k owns under NM (comp_const_tail_cands above), or -1:
    the one keyed by k's whole path (A__M__NM) first. Otherwise the first, in
@@ -1564,16 +1598,21 @@ int comp_class_c_name_exists(Compiler *c, const char *name) {
 int comp_class_mangled_name_exists(Compiler *c, const char *mangled) {
   if (!c || !mangled || c->nclasses <= 0) return 0;
   if (c->class_cname_n != c->nclasses) {
-    int need = 16;
-    while (need < c->nclasses * 2) need *= 2;
-    if (need > c->class_cname_cap) {
-      free(c->class_cname_slots);
-      c->class_cname_slots = sp_xmalloc(sizeof(int) * (size_t)need);
-      c->class_cname_cap = need;
+    int start = 0;
+    if (c->class_cname_n > 0 && c->class_cname_n < c->nclasses && c->nclasses * 2 <= c->class_cname_cap) {
+      start = c->class_cname_n;
+    } else {
+      int need = 16;
+      while (need < c->nclasses * 2) need *= 2;
+      if (need > c->class_cname_cap) {
+        free(c->class_cname_slots);
+        c->class_cname_slots = sp_xmalloc(sizeof(int) * (size_t)need);
+        c->class_cname_cap = need;
+      }
+      memset(c->class_cname_slots, 0, sizeof(int) * (size_t)c->class_cname_cap);
     }
-    memset(c->class_cname_slots, 0, sizeof(int) * (size_t)c->class_cname_cap);
     unsigned mask = (unsigned)(c->class_cname_cap - 1);
-    for (int i = 0; i < c->nclasses; i++) {
+    for (int i = start; i < c->nclasses; i++) {
       const char *cn = c->classes[i].c_name;
       if (!cn) continue;
       unsigned h = sp_strhash(cn) & mask;

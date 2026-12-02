@@ -11526,10 +11526,11 @@ int cplan_cls_value_arm(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
   if (!name || !cplan_boxed_cmethod(c, id, name)) return 0;
-  /* (a name every Class value answers, Class's or Module's own `new` or
-     `name`: the class-value emitters arm each class, those without a
-     method of their own too) */
-  if (core_class_value_answers("Class#", name) || core_class_value_answers("Module#", name)) return 0;
+  /* (a name only a Class value answers, Class's own `new` or `allocate`:
+     the class-value emitters arm each class, those without a method of
+     their own too. Module's, `to_s` or `freeze`, every value answers, and
+     the dispatch's arm for one without a method takes the builtin's.) */
+  if (core_class_value_answers("Class#", name) && core_method_vis("Module", name, 1, NULL) != 1) return 0;
   /* (nor a name a class of the program gives an instance arm: the builtin
      shortcuts stand aside for that dispatch already, and it arms the class
      methods with the instance methods) */

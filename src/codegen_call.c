@@ -26937,16 +26937,28 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
             /* the builtin's own answer, boxed: the call's type joined the
                class methods' (an_class_concrete), which its emitters do not
                answer in */
-            TyKind bt = cplan_cls_value_arm(c, id) ? an_builtin_answer(c, id) : TY_UNKNOWN;
+            int own_arm = cplan_cls_value_arm(c, id);
+            TyKind bt = own_arm ? an_builtin_answer(c, id) : TY_UNKNOWN;
+            /* what the builtin puts ahead of its answer (the receiver read
+               as a String) belongs to this arm: in the statement's prelude
+               it ran ahead of the tag test, for the Class value too */
+            Buf apre; memset(&apre, 0, sizeof apre);
+            Buf *sv_pre = g_pre;
+            if (own_arm) g_pre = &apre;
+            Buf ab; memset(&ab, 0, sizeof ab);
             if (bt != TY_UNKNOWN && bt != TY_POLY && bt != TY_VOID && bt != comp_ntype(c, id)) {
               int vg = view_push(c, id, bt);
               Buf fb; memset(&fb, 0, sizeof fb);
               emit_expr(c, id, &fb);
-              emit_boxed_text(c, bt, fb.p ? fb.p : "0", &eb2);
+              emit_boxed_text(c, bt, fb.p ? fb.p : "0", &ab);
               free(fb.p);
               view_pop(c, vg);
             }
-            else emit_boxed(c, id, &eb2);
+            else emit_boxed(c, id, &ab);
+            g_pre = sv_pre;
+            if (apre.p && apre.p[0]) buf_printf(&eb2, "({ %s %s; })", apre.p, ab.p ? ab.p : "sp_box_nil()");
+            else if (ab.p) buf_puts(&eb2, ab.p);
+            free(apre.p); free(ab.p);
             if (as_at) at_kept_by_name_restore(c, id, sv_nm);
             g_cls_tag_skip = sv2;
             view_unbind(g_n_argov - 1);
@@ -26957,6 +26969,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           if (is_name_reader(nm) && class_name_reader_arity_msg(c, id, nm, argc, argv, am, sizeof am))
             snprintf(cls_raise, sizeof cls_raise, "(sp_raise_cls(\"ArgumentError\", \"%s\"), sp_box_nil())", am);
           else snprintf(cls_raise, sizeof cls_raise, "%s", raise);
+          /* a name every class and module answers (Module's to_s, inspect,
+             freeze): one without a method of its own takes the builtin's
+             answer, which that arm's re-entry gives a Class value too */
+          if (eb2.p && eb2.p[0] && cplan_cls_value_arm(c, id) && class_value_builtin_answers(c, nm, 0))
+            snprintf(cls_raise, sizeof cls_raise, "%s", "");
           /* The class arms read the receiver and the arguments hoisted
              above: one function every site with the same arms calls
              (pd_hoist, #12511), as a poly dispatch's is, taking them as its
@@ -26979,6 +26996,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
             }
           }
           if (nt_ref(nt, id, "block") >= 0) boxed_args = 0;
+          /* (nor arms whose class default is the builtin's, read inline) */
+          if (!cls_raise[0]) boxed_args = 0;
           if (blk_tmp < 0 && !setter_val && boxed_args) {
             int tr = ++g_tmp;
             Buf cp; memset(&cp, 0, sizeof cp);
@@ -27017,7 +27036,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
                        (eb2.p && eb2.p[0]) ? eb2.p : raise);
             free(hcall);
           }
-          else buf_printf(b, "%s) : %s; })", cls_raise,
+          else buf_printf(b, "%s) : %s; })", cls_raise[0] ? cls_raise : eb2.p,
                           (eb2.p && eb2.p[0]) ? eb2.p : raise);
           if (setter_val) { buf_puts(b, "; "); emit_boxed(c, argv[0], b); buf_puts(b, "; })"); }
           if (g_plan_check) pa_end(c, pa_frame, cplan_poly_cmeth(c, id));

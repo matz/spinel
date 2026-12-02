@@ -22829,7 +22829,7 @@ int desugar_builtin_enum_calls(Compiler *c) {
        sets the flag): the copy's each walks forwards, and would answer the
        first match where the last one is wanted */
     if (nt_int(nt, id, "rfind", 0)) continue;
-    int ok = 0;
+    int ok = 0, cls_arm = 0;
     /* an Enumerator over a generator is driven lazily through #next by the
        typed emitter of these names, which is what lets a prefix be taken
        from an infinite one (or a search on one to terminate at all); the
@@ -22853,9 +22853,10 @@ int desugar_builtin_enum_calls(Compiler *c) {
     if (range_own && nt_ref(nt, id, "block") < 0 &&
         !(an_enum_prog_method(c, name) && !builtin_method_known("Range", name))) continue;
     /* the Range arm of a boxed receiver's minmax (range_arm below), and the
-       OpenStruct arm (os_arm): the poly dispatch answers them, off the
-       endpoints or with the member */
-    if (nt_int(nt, id, "enum_range_own", 0) || nt_int(nt, id, "enum_os_own", 0)) continue;
+       OpenStruct arm (os_arm), and the Module arm (cls_arm): the poly
+       dispatch answers them, off the endpoints, with the member or by the
+       class method */
+    if (nt_int(nt, id, "enum_range_own", 0) || nt_int(nt, id, "enum_os_own", 0) || nt_int(nt, id, "enum_cls_own", 0)) continue;
     /* minmax's blockless form on an Array or a Hash keeps its dedicated
        C routine (sp_XArray_min/_max, called once each, no per-element
        nullable-int/GC-root bookkeeping): measured ~80% slower as a
@@ -22996,11 +22997,10 @@ int desugar_builtin_enum_calls(Compiler *c) {
        `Object.const_get` hands out) whose class has its own class method of
        the name answers that method: the call is left as written, for the
        poly dispatch's class arm. Rewritten, `klass.find(id)` walked the
-       class's #each (NoMethodError) or was refused. */
-    else if (rt == TY_POLY && poly_recv_cmethod_answers(c, id, nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name)) {
-      if (enum_unrename(nt, id)) changed = 1;
-      continue;
-    }
+       class's #each (NoMethodError) or was refused. Any other value it holds
+       takes the builtin's copy, behind a Module test (cls_arm, below). */
+    else if (rt == TY_POLY && poly_recv_cmethod_answers(c, id, nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name))
+      ok = cls_arm = 1;
     else if (rt == TY_POLY) ok = 1;   /* a class of its own definition is dispatched below */
     if (!ok) continue;
     /* after the fixpoint (an_phase_enum_late) only a block the program
@@ -23146,10 +23146,19 @@ int desugar_builtin_enum_calls(Compiler *c) {
        its OpenStruct arm left to the poly dispatch, which reads the member.
        Beside a class's own method or a reopening's, the OpenStruct takes the
        generic arm, as before. */
-    int os_arm = rt == TY_POLY && !safe_nav && ndef == 0 && !wo_arm && !scal_arm && !own_arm &&
+    int os_arm = rt == TY_POLY && !safe_nav && ndef == 0 && !wo_arm && !scal_arm && !own_arm && !cls_arm &&
                  ostruct_member_read(c, id, rt);
+    /* A Class value whose class method of the name answers (cls_arm): the
+       Range arm's shape,
+         __r.is_a?(Module) ? __r.m : generic
+       its Module arm left to the poly dispatch, which arms the class
+       methods. Beside any other arm the call is left as written, as before. */
+    if (cls_arm && (ndef > 0 || safe_nav || range_arm || wo_arm || scal_arm || own_arm)) {
+      if (enum_unrename(nt, id)) changed = 1;
+      continue;
+    }
     int own_stmts = -1;   /* the statements the generic call sits in, for own_arm */
-    if (ndef > 0 || safe_nav || range_arm || wo_arm || scal_arm || own_arm || os_arm) {
+    if (ndef > 0 || safe_nav || range_arm || wo_arm || scal_arm || own_arm || os_arm || cls_arm) {
       char rn[64]; snprintf(rn, sizeof rn, "__enumrecv_%s", comp_node_tag(c, id));
       int w = nt_new_node(nt, "LocalVariableWriteNode");
       int own = nt_new_node(nt, "CallNode");
@@ -23182,7 +23191,8 @@ int desugar_builtin_enum_calls(Compiler *c) {
       if (own_only) pred = enum_owner_chain(c, rn, qn, blk >= 0);
       else if (!safe_nav) pred = range_arm ? enum_is_a_named(c, rn, "Range")
                           : wo_arm ? enum_array_not_own(c, rn, wo_cls, defcls, exact, wo_nd)
-                          : os_arm ? enum_is_a_named(c, rn, "OpenStruct") : enum_is_a_chain(c, rn, defcls, exact, ndef);
+                          : os_arm ? enum_is_a_named(c, rn, "OpenStruct")
+                          : cls_arm ? enum_is_a_named(c, rn, "Module") : enum_is_a_chain(c, rn, defcls, exact, ndef);
       /* an OpenStruct joins the Range arm, which the poly dispatch answers */
       if (os_arm && range_arm && pred >= 0) {
         int osn = enum_is_a_named(c, rn, "OpenStruct");
@@ -23280,7 +23290,8 @@ int desugar_builtin_enum_calls(Compiler *c) {
         nt_node_set_ref(nt, own, "receiver", ownr);
         /* the class's method: a user arm; a Range's or an OpenStruct's, the
            poly dispatch's; with_object as written, for what is no Enumerator */
-        nt_node_set_int(nt, own, range_arm ? "enum_range_own" : wo_arm ? "enum_wo_own" : os_arm ? "enum_os_own" : "enum_own", 1);
+        nt_node_set_int(nt, own, range_arm ? "enum_range_own" : wo_arm ? "enum_wo_own" : os_arm ? "enum_os_own"
+                                 : cls_arm ? "enum_cls_own" : "enum_own", 1);
         if (args >= 0) nt_node_set_ref(nt, own, "arguments", args);
         if (blk >= 0) nt_node_set_ref(nt, own, "block", blk);
         nt_node_set_arr(nt, wo_arm ? es : ts, "body", &own, 1);

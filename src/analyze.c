@@ -10757,42 +10757,100 @@ static int bam_versions_of(Compiler *c, int k, const char *sym, int any_prepend)
   }
   return defs >= 2;
 }
-/* Is the Method capture `id` makes only ever called: the receiver of call,
-   (), [], === or to_proc, a block argument, or the value of a local whose
-   every read in its scope is one of those? A split capture's value is the
-   arm's, which the reflection on a Method (owner, source_location,
-   parameters) does not follow back to a capture, so it stays the wrapper
-   where the Method may be asked about itself. */
+/* How is the Method capture `id` makes used: 1 where it is only ever
+   called (the receiver of call, (), [], === or to_proc, or a block
+   argument, or the value of a local whose every read in its scope is one
+   of those), 2 where such a local is also asked about itself (owner,
+   parameters, source_location: a read of no argument answering no
+   Method), 0 otherwise. A split capture's value is the arm's: a read
+   asking about the Method is split by the same arm (bam_split_reflect),
+   so it reads the arm's capture. */
 static int bam_use_calls(const NodeTable *nt, const int *par, int v) {
   static const char *const C[] = { "call", "()", "[]", "===", "to_proc", "yield", NULL };
+  static const char *const R[] = { "owner", "name", "original_name", "arity", "parameters", "source_location",
+                                   "receiver", "inspect", "to_s", NULL };
   int p = par[v];
   if (p < 0) return 0;
   if (nt_kind(nt, p) == NK_BlockArgumentNode) return 1;
   if (nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != v) return 0;
   const char *nm = nt_str(nt, p, "name");
   for (int i = 0; nm && C[i]; i++) if (sp_streq(nm, C[i])) return 1;
+  if (nt_ref(nt, p, "arguments") >= 0 || nt_ref(nt, p, "block") >= 0 || nt_safe_nav(nt, p)) return 0;
+  for (int i = 0; nm && R[i]; i++) if (sp_streq(nm, R[i])) return 2;
   return 0;
 }
 static int bam_value_only_called(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   int ok = 0, p = par[id];
-  if (bam_use_calls(nt, par, id)) ok = 1;
+  if (bam_use_calls(nt, par, id) == 1) ok = 1;
   else if (p >= 0 && nt_kind(nt, p) == NK_LocalVariableWriteNode && nt_ref(nt, p, "value") == id) {
     const char *vn = nt_str(nt, p, "name");
-    int reads = 0, other = 0;
+    int reads = 0, other = 0, reflect = 0;
     NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
       if (!vn || !sp_streq(nt_str(nt, r, "name"), vn) || c->nscope[r] != c->nscope[p]) continue;
       reads++;
-      if (!bam_use_calls(nt, par, r)) { other = 1; break; }
+      int u = bam_use_calls(nt, par, r);
+      if (!u) { other = 1; break; }
+      if (u == 2) reflect = 1;
     }
     /* (and nothing else writes it: a write of another value merges with it) */
     int writes = 0;
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w)
       if (vn && sp_streq(nt_str(nt, w, "name"), vn) && c->nscope[w] == c->nscope[p]) writes++;
-    ok = reads > 0 && !other && writes == 1;
+    ok = reads > 0 && !other && writes == 1 ? 1 + reflect : 0;
   }
   return ok;
+}
+/* The statements of a split's arm whose Method is also asked about itself:
+   `sel = n; cap = capture`, the arm's number and its capture kept */
+static int bam_arm_stmts(NodeTable *nt, const char *sel, int n, const char *cap, int capture) {
+  int num = nt_new_node(nt, "IntegerNode");
+  nt_node_set_int(nt, num, "value", n);
+  int st[2] = { ast_lvar_write(nt, sel, num), ast_lvar_write(nt, cap, capture) };
+  return ast_stmts(nt, st, 2);
+}
+/* Each read of the local the split capture `id` is written to that asks
+   the Method about itself (`m.owner`, bam_use_calls) becomes
+   `(if sel == 1 then cap1.owner ... else cap0.owner end)`: the arm the
+   capture took (its number in sel) answers from its own capture (cap[n]),
+   which holds the version the arm bound, where the split's value would
+   have no capture the reflection reads back. */
+static void bam_split_reflect(Compiler *c, int id, int nvk, const char *sel, char (*cap)[96]) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = comp_parent_map(c);
+  int p = par[id];
+  const char *vn = nt_str(nt, p, "name");
+  int n = 0, rcap = 16, *rs = malloc(sizeof(int) * (size_t)rcap);
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    if (!sp_streq(nt_str(nt, r, "name"), vn) || c->nscope[r] != c->nscope[p] || bam_use_calls(nt, par, r) != 2) continue;
+    if (n == rcap) rs = realloc(rs, sizeof(int) * (size_t)(rcap *= 2));
+    rs[n++] = par[r];
+  }
+  for (int j = 0; j < n; j++) {
+    int q = rs[j], base = nt->count;
+    const char *nm = nt_str(nt, q, "name");
+    int tail = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, tail, "statements", te_stmts1(nt, te_call(nt, ast_lvar_read(nt, cap[0]), nm, -1, -1)));
+    for (int i = nvk - 1; i >= 0; i--) {
+      int num = nt_new_node(nt, "IntegerNode");
+      nt_node_set_int(nt, num, "value", i + 1);
+      int ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", te_call(nt, ast_lvar_read(nt, sel), "==", te_args1(nt, num), -1));
+      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, te_call(nt, ast_lvar_read(nt, cap[i + 1]), nm, -1, -1)));
+      nt_node_set_ref(nt, ifn, "subsequent", tail);
+      if (i > 0) {
+        int els = nt_new_node(nt, "ElseNode");
+        nt_node_set_ref(nt, els, "statements", te_stmts1(nt, ifn));
+        tail = els;
+      }
+      else tail = ifn;
+    }
+    nt_node_reset_keep_loc(nt, q, "ParenthesesNode");
+    nt_node_set_ref(nt, q, "body", te_stmts1(nt, tail));
+    comp_stamp_scope_from(c, base, q);
+  }
+  free(rs);
 }
 static int bam_program_prepends(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, id)
@@ -11092,12 +11150,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
        the C did not compile, for any name. */
     int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT));
     /* A boxed local that may hold an instance of a class whose sym has
-       versions (bam_versions_of), its Method only called (bam_value_only_called): `(if x.is_a?(K) then x.method(:sym) ...
+       versions (bam_versions_of), its Method only called or asked about
+       itself (bam_value_only_called): `(if x.is_a?(K) then x.method(:sym) ...
        else x.method(:sym) end)`, each arm a capture on x narrowed to K,
        which holds the version in effect where it stands, and the else the
        wrapper below for every other value. */
+    int bam_use = 0;
     if (rt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode && !nt_int(nt, id, "bam_split_done", 0) &&
-        nt_ref(nt, id, "block") < 0 && bam_value_only_called(c, id)) {
+        nt_ref(nt, id, "block") < 0 && (bam_use = bam_value_only_called(c, id))) {
       int nk = 0, any_prepend = -1;
       const int *ks = poly_recv_classes(c, id, &nk);
       int vk[16], nvk = 0;
@@ -11113,8 +11173,16 @@ static int desugar_builtin_method_obj(Compiler *c) {
         int fb = bo_shallow_copy(nt, id);
         if (fb < 0) continue;
         nt_node_set_int(nt, fb, "bam_split_done", 1);
+        /* (a Method also asked about itself: each arm notes its number and
+           keeps its capture, which those reads read, bam_split_reflect) */
+        char selv[96], capv[17][96];
+        if (bam_use == 2) {
+          snprintf(selv, sizeof selv, "__bms_%s", comp_node_tag(c, id));
+          for (int i = 0; i <= nvk; i++) snprintf(capv[i], sizeof capv[i], "__bmv%d_%s", i, comp_node_tag(c, id));
+          bam_split_reflect(c, id, nvk, selv, capv);
+        }
         int tail = nt_new_node(nt, "ElseNode");
-        nt_node_set_ref(nt, tail, "statements", te_stmts1(nt, fb));
+        nt_node_set_ref(nt, tail, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, 0, capv[0], fb) : te_stmts1(nt, fb));
         for (int i = nvk - 1; i >= 0; i--) {
           int rd = ast_lvar_read(nt, rn);
           int rd2 = ast_lvar_read(nt, rn);
@@ -11124,7 +11192,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
           nt_node_set_int(nt, arm, "bam_typed_arm", 1);
           int ifn = nt_new_node(nt, "IfNode");
           nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rd, "is_a?", te_args1(nt, te_const(nt, c->classes[vk[i]].name)), -1));
-          nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, arm));
+          nt_node_set_ref(nt, ifn, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, i + 1, capv[i + 1], arm) : te_stmts1(nt, arm));
           nt_node_set_ref(nt, ifn, "subsequent", tail);
           if (i > 0) {
             int els = nt_new_node(nt, "ElseNode");
@@ -11136,6 +11204,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
         nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
         nt_node_set_ref(nt, id, "body", te_stmts1(nt, tail));
         comp_stamp_scope_from(c, base, id);
+        if (bam_use == 2) {
+          Scope *ss = comp_scope_of(c, id);
+          if (ss) lv_set_type(scope_local_intern(ss, selv), TY_INT);
+          for (int i = 0; ss && i <= nvk; i++) scope_local_intern(ss, capv[i]);
+        }
         changed = 1;
         continue;
       }

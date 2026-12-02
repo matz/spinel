@@ -1,0 +1,20 @@
+Voice
+[[:req, :a]]
+1
+:speak
+"d1"
+9
+Voice
+Bell
+[[:req, :x], [:opt, :y], [:rest, :z]]
+"ring2"
+Voice
+[[:req, :a], [:opt, :b]]
+"new"
+"new"
+"L new"
+Layer
+[[:rest, :*]]
+"L new"
+[Layer, -1, "L new"]
+[Bell, -2, "ring2"]

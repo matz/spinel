@@ -4820,7 +4820,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
           (nt_kind(nt, argv[1]) == NK_IntegerNode || nt_kind(nt, argv[1]) == NK_ConstantPathNode))
         { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
       /* and its reads, as the TY_IO arm types them */
-      if (sp_feature_required("socket") && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) {
+      if (sp_feature_required("socket") && (argc == 1 || argc == 2) && !nt_argv_has_splat(nt, argv, argc)) {
         if (sp_streq(name, "recv")) { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
         if (sp_streq(name, "recvfrom")) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
       }
@@ -5725,8 +5725,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
                ? TY_POLY                                  /* :wait_* or the value */
                : sp_streq(name, "accept_nonblock") ? TY_IO
                : sp_streq(name, "recv_nonblock") ? TY_STRING : TY_INT; return 1; }
-      if (sp_streq(name, "recv") && argc == 1) { *out = TY_STRING; return 1; }
-      if (sp_streq(name, "recvfrom") && argc == 1) { *out = TY_POLY_ARRAY; return 1; }
+      if (sp_streq(name, "recv") && (argc == 1 || argc == 2)) { *out = TY_STRING; return 1; }
+      if (sp_streq(name, "recvfrom") && (argc == 1 || argc == 2)) { *out = TY_POLY_ARRAY; return 1; }
       /* bind and connect take a host and a port, or (Socket's) a packed
          sockaddr */
       if (((sp_streq(name, "bind") || sp_streq(name, "connect")) &&

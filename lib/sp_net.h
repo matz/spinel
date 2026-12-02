@@ -94,6 +94,7 @@ int sp_net_udp_open(int family);
 int sp_net_fd_family(int fd);
 int sp_net_udp_addr(int family, const char *host, int port, int passive, void *to, int cap);
 int sp_net_udp_recv_from(int fd, char *buf, int cap, char *ipbuf, int ipcap, int *port_out);
+int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
 
 /* ---- UNIX-domain stream sockets ---- */
 int sp_net_unix_listen(const char *path, int backlog);

@@ -591,18 +591,29 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const char 
   return 0;
 }
 
-/* The socket reads emit_io_socket_recv_call answers, at the arity it does */
+/* The socket reads emit_io_socket_recv_call answers, at the arities it
+   does: a length, and optionally recvfrom(2)'s flags */
 static int socket_recv_call(const char *name, int argc) {
-  return (sp_streq(name, "recv") || sp_streq(name, "recvfrom")) && argc == 1;
+  return (sp_streq(name, "recv") || sp_streq(name, "recvfrom")) && (argc == 1 || argc == 2);
 }
 
 /* recv and recvfrom of the socket in C expression r, up to the length node
-   len: the typed arm's, and a socket a block or a thread takes as its
-   parameter (a boxed handle) answers the same way. */
-static void emit_io_socket_recv_call(Compiler *c, const char *name, const char *r, int len, Buf *b) {
-  buf_printf(b, "sp_sock_%s(%s, ", name, r);
-  emit_int_expr(c, len, b);
-  buf_puts(b, ")");
+   argv[0], with the flags node argv[1] when argc is 2: the typed arm's, and
+   a socket a block or a thread takes as its parameter (a boxed handle)
+   answers the same way. */
+static void emit_io_socket_recv_call(Compiler *c, const char *name, const char *r,
+                                     int argc, const int *argv, Buf *b) {
+  if (argc == 1) {
+    buf_printf(b, "sp_sock_%s(%s, ", name, r);
+    emit_int_expr(c, argv[0], b);
+    buf_puts(b, ")");
+    return;
+  }
+  /* the length before the flags, as Ruby evaluates them */
+  int tl = ++g_tmp, tf = ++g_tmp;
+  buf_printf(b, "({ sp_int _t%d = ", tl); emit_int_expr(c, argv[0], b);
+  buf_printf(b, "; sp_int _t%d = ", tf); emit_int_expr(c, argv[1], b);
+  buf_printf(b, "; sp_sock_%s_flags(%s, _t%d, _t%d); })", name, r, tl, tf);
 }
 
 /* The socket calls emit_io_socket_call answers, at the arities it does:
@@ -1327,7 +1338,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       else if (socket_recv_call(name, argc)) {
         buf_printf(b, "SP_GC_ROOT(_t%d); ", tio2);
-        emit_io_socket_recv_call(c, name, tio, argv[0], b);
+        emit_io_socket_recv_call(c, name, tio, argc, argv, b);
         buf_puts(b, "; })");
       }
       /* the same answers the typed arm gives: `exception: false` swaps
@@ -1873,7 +1884,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         free(rb.p); return 1;
       }
       if (socket_recv_call(name, argc)) {
-        emit_io_socket_recv_call(c, name, r, argv[0], b);
+        emit_io_socket_recv_call(c, name, r, argc, argv, b);
         free(rb.p); return 1;
       }
       if (sp_streq(name, "shutdown") && argc <= 1) {

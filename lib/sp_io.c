@@ -2740,13 +2740,18 @@ static const char *sp_io_rbuf_partial(sp_File *f, size_t n, int is_recv) {SP_GC_
 /* #recv reads one datagram (or up to `len` stream bytes) as a String;
    #recvfrom pairs it with the sender's address, CRuby's 4-element form.
    The payload is BINARY in every shape, as CRuby answers it. */
-const char *sp_sock_recv(sp_File *f, sp_int len) {SP_GC_ROOT(f);
-  extern int sp_net_udp_recv_from(int fd, char *buf, int cap, char *ipbuf, int ipcap, int *port_out);
+const char *sp_sock_recv(sp_File *f, sp_int len) {
+  return sp_sock_recv_flags(f, len, 0);
+}
+/* #recv(len, flags): flags go to recvfrom(2) (MSG_PEEK and the rest) once
+   no byte is held on this side; held bytes are served as #recv(len) does */
+const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT(f);
+  extern int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
   sp_sock_require(f, "recv");
   if (len < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
   /* a stream with its own buffer: what it holds, or what one fill brings; a
      zero-length read waits for the peer and answers nil, as below */
-  if (f->own_buf) return sp_io_rbuf_partial(f, (size_t)len, 1);
+  if (f->own_buf && (flags == 0 || sp_io_pending(f))) return sp_io_rbuf_partial(f, (size_t)len, 1);
   /* bytes a read on the stream already pulled into stdio's buffer are the
      peer's next ones: served first, as readpartial does, or recv stepped
      over them (#7195) */
@@ -2781,8 +2786,19 @@ const char *sp_sock_recv(sp_File *f, sp_int len) {SP_GC_ROOT(f);
   FILE *fp = sp_io_try_use(f);
   if (!fp) { free(buf); sp_raise_cls("IOError", "stream closed in another thread"); }
   int fd = fileno(fp);
-  int n = sp_net_udp_recv_from(fd, buf, (int)len, NULL, 0, NULL);
+  int n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, NULL, 0, NULL);
   int e = errno;
+  /* a handle with its own buffer has a non-blocking descriptor: park on
+     EAGAIN and take the read again, as sp_sock_recvfrom_flags does */
+  while (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
+    sp_io_unuse(f);
+    if (e != EINTR) sp_io_rbuf_park(f, fd);
+    fp = sp_io_try_use(f);
+    if (!fp) { free(buf); sp_raise_cls("IOError", "stream closed in another thread"); }
+    fd = fileno(fp);
+    n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, NULL, 0, NULL);
+    e = errno;
+  }
   /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
      datagram is still "" */
   int st = 0; socklen_t sl = sizeof st;
@@ -2797,8 +2813,12 @@ const char *sp_sock_recv(sp_File *f, sp_int len) {SP_GC_ROOT(f);
   return s;
 }
 /* Returns the binary payload and its sender's address row. */
-sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len) {SP_GC_ROOT(f);
-  extern int sp_net_udp_recv_from(int fd, char *buf, int cap, char *ipbuf, int ipcap, int *port_out);
+sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len) {
+  return sp_sock_recvfrom_flags(f, len, 0);
+}
+/* #recvfrom(len, flags): flags go to recvfrom(2) (MSG_PEEK and the rest) */
+sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT(f);
+  extern int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
   sp_sock_require(f, "recvfrom");
   char ipbuf[64];
   int port = 0;
@@ -2812,7 +2832,7 @@ sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len) {SP_GC_ROOT(f);
   FILE *fp = sp_io_try_use(f);
   if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
   int fd = fileno(fp);
-  int n = sp_net_udp_recv_from(fd, buf, (int)len, ipbuf, (int)sizeof ipbuf, &port);
+  int n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, ipbuf, (int)sizeof ipbuf, &port);
   { int e = errno; sp_io_unuse(f); errno = e; }
   /* a handle with its own buffer has a non-blocking descriptor: park on
      EAGAIN and take the read again (the wait above returned at once). The
@@ -2823,7 +2843,7 @@ sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len) {SP_GC_ROOT(f);
     fp = sp_io_try_use(f);
     if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     fd = fileno(fp);
-    n = sp_net_udp_recv_from(fd, buf, (int)len, ipbuf, (int)sizeof ipbuf, &port);
+    n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, ipbuf, (int)sizeof ipbuf, &port);
     { int e = errno; sp_io_unuse(f); errno = e; }
   }
   if (n < 0) sp_sock_raise_errno("recvfrom(2)");

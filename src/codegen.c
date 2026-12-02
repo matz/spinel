@@ -14399,6 +14399,12 @@ static int obj_to_json_method(Compiler *c, int cid, int *defc) {
   if (defc) *defc = dc;
   return mi;
 }
+/* Does cid's chain have a #to_json of the program's, whether or not the
+   dispatch below can call it (obj_to_json_method): the dispatcher's arm for
+   every class, asked as obj_to_json_method asks it, with no call's point. */
+static int obj_to_json_in_chain(Compiler *c, int cid) {
+  return call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, NULL) >= 0;
+}
 /* The argument the dispatch below passes a one-parameter #to_json: an empty
    rest array, or nil of the parameter's type. */
 static const char *obj_to_json_arg(Compiler *c, int mi) {
@@ -14534,12 +14540,12 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
            CRuby's json would not -- private -- keeps the reflection arm
            ahead of the default arm's Object method) */
         if (pass == 1 && root >= 0 && !bi && c->classes[i].instantiated &&
-            (comp_method_in_chain(c, i, "to_json", NULL) >= 0 || class_is_blank_slate(c, i)))
+            (obj_to_json_in_chain(c, i) || class_is_blank_slate(c, i)))
           buf_printf(b, "    case %d: return NULL;\n", i);
         /* (a reopened Symbol's, Time's or Range's #to_json the dispatch cannot
            call, or CRuby's json would not -- private -- stands ahead of
            Object's the same way: the value is written as the walk writes it) */
-        if (bi && root >= 0 && comp_method_in_chain(c, i, "to_json", NULL) >= 0) {
+        if (bi && root >= 0 && obj_to_json_in_chain(c, i)) {
           if (pass == 0) { buf_puts(b, "  if (v.tag == SP_TAG_SYM) return NULL;\n"); sym_arm = 1; }
           else if (sp_streq(bn, "Time") || sp_streq(bn, "Range"))
             buf_printf(b, "    case %s: return NULL;\n", sp_streq(bn, "Time") ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");

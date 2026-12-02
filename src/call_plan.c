@@ -14201,7 +14201,10 @@ int cplan_cmethod_list_vis(Compiler *c, int id, int cls, const char *name, int v
    its visibility. Explicit self may call private methods too.
    The class-body self stamp identifies the caller of a protected call. */
 int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name) {
-  if (nt_ignore_visibility(c->nt, id)) return 1;
+  /* (a `send` reaches a private class method; its split arm keeps send_blind
+     where a later rewrite of the call cleared ignore_visibility:
+     `self.class.send(:new, ..)` under a private_class_method :new) */
+  if (nt_ignore_visibility(c->nt, id) || nt_str(c->nt, id, "send_blind")) return 1;
   int owner = -1;
   int vis = cplan_method_vis(c, id, ci, name, CPV_CMETHOD, &owner);
   if (vis == SP_VIS_PROTECTED && !nt_str(c->nt, id, "vis_enforce")) {

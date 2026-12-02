@@ -28,3 +28,16 @@ end
 d = D.new(3)
 p(d === [1, 2])
 p d.kind([0, "x"])
+
+# A class read before its definition runs is CRuby's NameError: that arm stays.
+def early(v)
+  case v
+  when Later then :matched
+  else :miss
+  end
+rescue NameError => e
+  e.class
+end
+p early([1])
+
+class Later; end

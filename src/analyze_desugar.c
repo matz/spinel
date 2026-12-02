@@ -21772,7 +21772,9 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
     for (int j = 0; dead && j < nc; j++) {
       const char *kn = nt_kind(nt, cv[j]) == NK_ConstantReadNode ? key_name(c, cv[j]) : NULL;
       int kci = kn ? const_node_class_index(c, cv[j]) : -1;
-      if (!kn || (kci < 0 && !is_builtin_class_name(kn) && !is_builtin_module_name(kn)) ||
+      /* (a read that runs something of its own -- a NameError where the constant or class is not there yet, an
+         autoload -- keeps its arm, as the read is CRuby's there) */
+      if (!kn || !an_const_effect_runs_nothing(an_const_read_effect(c, cv[j])) || (kci < 0 && !is_builtin_class_name(kn) && !is_builtin_module_name(kn)) ||
           (kci >= 0 && call_target(c, wn, kci, "===", CT_CMETHOD, NULL) >= 0) ||
           settled_local_is_a(c, t, kn, 0, 1) != 0) dead = 0;
     }

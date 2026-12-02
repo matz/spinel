@@ -7499,11 +7499,17 @@ static int pm_hash_value_class(Compiler *c, int vpat) {
   const NodeTable *nt = c->nt;
   if (vpat < 0 || nt_kind(nt, vpat) == NK_NONE) return -1;
   NodeKind vk = nt_kind(nt, vpat);
-  if (pm_class_const_read(c, vpat)) return vpat;
-  if (vk == NK_ImplicitNode || vk == NK_LocalVariableTargetNode) return -1;
-  if (vk == NK_CapturePatternNode) {
+  int cp = -1;
+  if (pm_class_const_read(c, vpat)) cp = vpat;
+  else if (vk == NK_ImplicitNode || vk == NK_LocalVariableTargetNode) return -1;
+  else if (vk == NK_CapturePatternNode) {
     int cv = nt_ref(nt, vpat, "value");
-    if (pm_class_const_read(c, cv)) return cv;
+    if (pm_class_const_read(c, cv)) cp = cv;
+  }
+  if (cp >= 0) {
+    int ck = const_node_class_index(c, cp);
+    if (ck >= 0 && call_target(c, cp, ck, "===", CT_CMETHOD, NULL) >= 0) return PM_HASH_VAL_REJECT;
+    return cp;
   }
   return PM_HASH_VAL_REJECT;
 }

@@ -495,8 +495,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       int ami = cplan_implied_target(c, id, av[0], acid, anm, CIT_TABLE, &aml), adef = aml.def_class;
       /* a method typed to answer no Array (a String, a poly value, nil among
          its answers) is asked by the runtime, which raises CRuby's TypeError
-         for an answer that is no Array and tries to_a for nil */
-      if (!ty_is_array((TyKind)c->scopes[ami].ret)) {
+         for an answer that is no Array and tries to_a for nil; so is one with
+         a parameter, whose defaults the runtime's hook fills, raising CRuby's
+         ArgumentError for one it cannot fill */
+      if (c->scopes[ami].nparams != 0 || !ty_is_array((TyKind)c->scopes[ami].ret)) {
         buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")");
         return 1;
       }

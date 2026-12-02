@@ -7,6 +7,7 @@
 #include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
+#include "ct_eval.h"
 #include <stdint.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -2954,17 +2955,45 @@ int class_def_opens_cref(const NodeTable *nt, int def_node) {
   return nt_is_class_or_mod_kind(k);
 }
 
-/* Register the symbol members of a Struct.new(...) call onto `cls`. */
-/* Resolve a Struct.new / Data.define member argument to its literal symbol
-   name: a SymbolNode directly, or a local variable whose writes in the same
-   scope are all the SAME symbol literal (compile-time const propagation, so a
-   `name = :port; Struct.new(name)` still names the member) (#3112). A local
-   with any non-symbol / conflicting write is unresolvable -> NULL. */
-static const char *resolve_member_symbol(Compiler *c, int node) {
+static int rsl_own_method(const NodeTable *nt, const char *cls, const char *name);
+/* The Symbol expression `node` answers when the compiler can run it ahead
+   of time (ct_eval: an element of a literal Array, a conditional over
+   literals, a `to_sym` of a literal String, ...), or NULL. A core method
+   the run took that the program reopens may answer something else. */
+static const char *member_symbol_fold(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || nt_kind(nt, node) == NK_NONE) return NULL;
+  CtEnv e; memset(&e, 0, sizeof e);
+  CtVal v;
+  const char *r = NULL;
+  if (ct_eval(nt, &e, node, &v) && v.k == CT_VALUE && v.mv.k == MV_SYM && v.mv.s) {
+    int own = 0;
+    for (int i = 0; i < e.nran && !own; i++) {
+      const char *rc = e.ran[i].cls, *rm = e.ran[i].meth;
+      own = !rc || !rm || rsl_own_method(nt, rc, rm) ||
+            (sp_streq(rc, "Kernel") && rsl_own_method(nt, "Object", rm));
+    }
+    if (!own) {
+      int id = comp_sym_intern_n(c, v.mv.s, strlen(v.mv.s));   /* (may move c->symbols) */
+      r = c->symbols[id];
+    }
+  }
+  ct_env_free(&e);
+  return r;
+}
+
+/* Register the symbol members of a Struct.new(...) call onto `cls`. */
+/* Resolve a Struct.new / Data.define member argument to its symbol name: a
+   SymbolNode directly, an expression the compiler runs ahead of time
+   (member_symbol_fold: `[:a, 1][0]`), or a local variable whose writes in
+   the same scope all resolve to the SAME name (compile-time const
+   propagation, so a `name = :port; Struct.new(name)` still names the
+   member) (#3112). A local with any other or conflicting write is
+   unresolvable -> NULL. */
+static const char *resolve_member_symbol_d(Compiler *c, int node, int depth) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) == NK_NONE || depth > 8) return NULL;
   if (nt_kind(nt, node) == NK_SymbolNode) return nt_str(nt, node, "value");
-  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return NULL;
+  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return member_symbol_fold(c, node);
   const char *vn = nt_str(nt, node, "name");
   if (!vn) return NULL;
   Scope *scp = comp_scope_of(c, node);
@@ -2972,15 +3001,15 @@ static const char *resolve_member_symbol(Compiler *c, int node) {
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != scp) continue;
-    int wv = nt_ref(nt, w, "value");
-    if (wv < 0 || nt_kind(nt, wv) != NK_SymbolNode)
-      return NULL;   /* a non-symbol write: not resolvable */
-    const char *sm = nt_str(nt, wv, "value");
-    if (!sm) return NULL;
+    const char *sm = resolve_member_symbol_d(c, nt_ref(nt, w, "value"), depth + 1);
+    if (!sm) return NULL;   /* a write of another value: not resolvable */
     if (found && !sp_streq(found, sm)) return NULL;  /* conflicting writes */
     found = sm;
   }
   return found;
+}
+static const char *resolve_member_symbol(Compiler *c, int node) {
+  return resolve_member_symbol_d(c, node, 0);
 }
 
 /* Resolve a node to a compile-time list of symbol member names (`out`, up to

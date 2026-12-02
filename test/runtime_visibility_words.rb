@@ -52,6 +52,16 @@ while k < 2
   k += 1
 end
 
+public def top_yield
+  yield :ran
+end
+y_i = 0
+while y_i < 2
+  p [:b2_top_yield, y_i, (begin; public_send(:top_yield) { |v| [:blk, v] }; rescue NoMethodError; :r_y; end)]
+  private :top_yield
+  y_i += 1
+end
+
 # 3. Kernel, Object, and user-module reflection with visibility words in loops and branches
 module Kernel; def kz = 1; end
 j = 0
@@ -67,6 +77,27 @@ if ARGV.empty?
   module Kernel; private :ky; end
 end
 p [:b3_kernel_if_after, Kernel.public_method_defined?(:ky)]
+
+module Kernel
+  def ks = 4
+  def ka = 5
+  def kv = 6
+end
+kept = if ARGV.empty?
+  module Kernel
+    private :kv
+    :kept_val
+  end
+end
+if ARGV.empty?
+  module Kernel
+    private "ks"
+    private [:ka]
+  end
+end
+p [:b3_kernel_str_arr, kept, Kernel.public_method_defined?(:kv), Object.public_method_defined?(:kv),
+   Kernel.public_method_defined?(:ks), Object.public_method_defined?(:ks),
+   Kernel.public_method_defined?(:ka), Object.public_method_defined?(:ka)]
 
 module UserMod; def um = 3; end
 m = 0

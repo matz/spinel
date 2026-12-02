@@ -934,6 +934,25 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
 
   if (as_expr) buf_puts(b, "({\n");
   else { emit_indent(b, indent); buf_puts(b, "{\n"); }
+  if (nt_str(nt, id, "vis_enforce")) {
+    CallPlan vpl = cplan_user(c, id);
+    if (vpl.via == UC_TOP && vpl.vis_cell) {
+      const LocalVar *vg = cplan_vis_cell_var(c, &vpl);
+      if (vg) {
+        Buf vref = {0};
+        if (emit_vis_refusal_guard(c, id, &vref)) {
+          emit_indent(b, indent + 1);
+          if (repr_slot_kind(c, vg) == RK_BOXED)
+            buf_printf(b, "if (sp_poly_eq(gv_%s, sp_box_int(%dLL))) { (void)(%s); }\n",
+                       vg->name, SP_VIS_PRIVATE, vref.p);
+          else
+            buf_printf(b, "if (gv_%s == %dLL) { (void)(%s); }\n",
+                       vg->name, SP_VIS_PRIVATE, vref.p);
+          free(vref.p);
+        }
+      }
+    }
+  }
   /* the `&callable` argument, evaluated once for the whole inlined body */
   if (fwd_proc_expr >= 0) {
     emit_indent(b, indent + 1);

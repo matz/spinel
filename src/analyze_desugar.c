@@ -2391,6 +2391,18 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
   free(tb); free(nb);
   return hoisted;
 }
+static int kr_arg_hits(const NodeTable *nt, int arg, const char **names, int nn) {
+  if (arg < 0) return 0;
+  if (nt_kind(nt, arg) == NK_ArrayNode) {
+    int en = 0; const int *el = nt_arr(nt, arg, "elements", &en);
+    for (int e = 0; e < en; e++) if (kr_arg_hits(nt, el[e], names, nn)) return 1;
+    return 0;
+  }
+  const char *sn = vis_arg_name(nt, arg);
+  for (int m = 0; sn && m < nn; m++) if (sp_streq(names[m], sn)) return 1;
+  return 0;
+}
+
 /* Mirror `module Kernel; private/public/protected/module_function :m; end`
    statements inside nested control-flow (loops, branches) to `class Object`
    whenever `m` is one of the hoisted Kernel defs, matching the top-level
@@ -2424,10 +2436,8 @@ static void kernel_reopen_mirror_nested(const Compiler *c, NodeTable *nt, int no
             if (!vm || !visibility_of_name(vm) || kr_is_visibility_marker(nt, d) || nt_ref(nt, d, "block") >= 0) continue;
             int an = 0; const int *av = nt_call_args(nt, d, &an);
             int hits = 0;
-            for (int a = 0; a < an && !hits; a++) {
-              const char *sn = nt_kind(nt, av[a]) == NK_SymbolNode ? nt_str(nt, av[a], "value") : NULL;
-              for (int m = 0; sn && m < nn && !hits; m++) if (sp_streq(names[m], sn)) hits = 1;
-            }
+            for (int a = 0; a < an && !hits; a++)
+              hits = kr_arg_hits(nt, av[a], names, nn);
             if (!hits) continue;
             int cl = nt_clone_subtree(nt, d);
             if (cl >= 0) {
@@ -2440,18 +2450,27 @@ static void kernel_reopen_mirror_nested(const Compiler *c, NodeTable *nt, int no
               nb = (int *)sp_xmalloc(sizeof(int) * (size_t)(2 * tn));
               for (int p = 0; p < i; p++) nb[nbn++] = tb[p];
             }
-            nb[nbn++] = st;
             int oc = nt_new_node(nt, "ClassNode");
             int ocp = nt_new_node(nt, "ConstantReadNode");
             int ob = nt_new_node(nt, "StatementsNode");
             if (oc >= 0 && ocp >= 0 && ob >= 0) {
               nt_node_set_int(nt, oc, "node_line", nt_int(nt, st, "node_line", 0));
               nt_node_set_int(nt, oc, "node_file", nt_int(nt, st, "node_file", 0));
-              nt_node_set_str(nt, ocp, "name", "Object");
+              nt_node_set_str(nt, ocp, "name", core_class_name(CORE_OBJECT));
               nt_node_set_ref(nt, oc, "constant_path", ocp);
               nt_node_set_arr(nt, ob, "body", objd, nobj);
               nt_node_set_ref(nt, oc, "body", ob);
+            }
+            /* When `module Kernel` is the last statement of a nested block/branch,
+               emit the Object mirror before it so the module's own value remains
+               the branch's result. */
+            if (i == tn - 1 && oc >= 0 && ocp >= 0 && ob >= 0) {
               nb[nbn++] = oc;
+              nb[nbn++] = st;
+            }
+            else {
+              nb[nbn++] = st;
+              if (oc >= 0 && ocp >= 0 && ob >= 0) nb[nbn++] = oc;
             }
             for (int j = made; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
             free(objd);

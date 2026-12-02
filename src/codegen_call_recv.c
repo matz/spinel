@@ -15995,8 +15995,11 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
   int fv = view_push_face(recv, as);
   /* a container face's receiver reader raised for any other value, nil
      too, so the value its row reads is never nil (VR_NIL_TESTED): the row
-     does not test it again */
-  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM ? view_push_repr(c, recv, VR_NIL_TESTED, 1) : -1;
+     does not test it again. So did a String face's (sp_poly_recv_s): its
+     row's own nil test wrapped the row's answer, an arity raise's boxed
+     token included, which then went on boxed as the owner's answer. */
+  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING
+           ? view_push_repr(c, recv, VR_NIL_TESTED, 1) : -1;
   int av[4], an = face_view_index_ranges(c, id, av, 4);
   TyKind nat = cg_natural_type(c, id);
   if (kind == PF_HASH && repr_of(c, id).demand && strbuf_hash_default_arg(c, id) >= 0) nat = TY_STRBUF;

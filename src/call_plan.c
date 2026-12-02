@@ -507,7 +507,7 @@ int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
 static int cplan_call_enforces_vis(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
-  unsigned char cf = nt->nodes[id].cflags;
+  unsigned short cf = nt->nodes[id].cflags;
   if (cf & NT_CF_VIS_ENFORCE) return 1;
   const char *nm = nt_str(nt, id, "name");
   if (nm && is_public_send(nm)) return 1;

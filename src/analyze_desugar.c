@@ -19905,8 +19905,11 @@ static int cdef_same(const NodeTable *nt, int a, int b) {
   const SpNode *x = &nt->nodes[a], *y = &nt->nodes[b];
   int nra = nt_num_refs(nt, a), nrb = nt_num_refs(nt, b);
   if (nt_kind(nt, a) != nt_kind(nt, b) || x->ns != y->ns || x->ni != y->ni || x->posmask != y->posmask || nra != nrb ||
-      x->na != y->na ||
-      (x->name ? !y->name || x->name_len != y->name_len || memcmp(x->name, y->name, x->name_len) : y->name != NULL) ||
+      x->na != y->na || x->name_sym != y->name_sym || x->cflags != y->cflags || x->cmask != y->cmask ||
+      x->himask != y->himask ||
+      ((x->himask & NT_HI_DECL) && x->decl != y->decl) ||
+      ((x->himask & NT_HI_DEPTH) && x->depth != y->depth) ||
+      ((x->himask & (NT_HI_VALUE | NT_HI_FLAGS)) && x->hval != y->hval) ||
       (x->content ? !y->content || strcmp(x->content, y->content) : y->content != NULL)) return 0;
   for (int j = 0; j < x->ns; j++)
     if (strcmp(x->s[j].key, y->s[j].key) || x->s[j].val_len != y->s[j].val_len ||
@@ -22712,6 +22715,11 @@ static int spl_arm_on(NodeTable *nt, int id, int recv, const int *args, int argc
   if (call < 0) return -1;
   const SpNode *src = &nt->nodes[id];
   for (int k = 0; k < 4; k++) if ((src->posmask >> k) & 1) nt_node_set_int(nt, call, NT_POS_KEYS[k], src->pos[k]);
+  for (int k = 0; k < NT_CF_COUNT; k++) if ((src->cmask >> k) & 1) nt_node_set_int(nt, call, NT_CFLAG_KEYS[k], (src->cflags >> k) & 1);
+  if (src->himask & NT_HI_DECL) nt_node_set_int(nt, call, "decl", src->decl);
+  if (src->himask & NT_HI_DEPTH) nt_node_set_int(nt, call, "depth", src->depth);
+  if (src->himask & NT_HI_VALUE) nt_node_set_int(nt, call, "value", src->hval);
+  if (src->himask & NT_HI_FLAGS) nt_node_set_int(nt, call, "flags", src->hval);
   for (int i = 0; i < src->ni; i++) nt_node_set_int(nt, call, src->i[i].key, src->i[i].val);
   nt_pass_flags_copy(nt, call, id);
   nt_node_set_str(nt, call, "name", nt_str(nt, id, "name"));
@@ -42374,11 +42382,12 @@ int prune_unnamed_methods(Compiler *c) {
         if (pum_arg_callback(dn)) arg_cb = 1;
       }
     }
-    if (nd->name && k != NK_DefNode) {
-      if (!anh_has(&named, nd->name)) anh_add(&named, nd->name);
-      if (nt_is_str_or_sym_kind(k) && !anh_has(&defined, nd->name)) {
-        anh_add(&defined, nd->name);
-        if (pum_arg_callback(nd->name)) arg_cb = 1;
+    if (nd->name_sym && k != NK_DefNode) {
+      const char *nm = nt->sym_cstr[nd->name_sym];
+      if (!anh_has(&named, nm)) anh_add(&named, nm);
+      if (nt_is_str_or_sym_kind(k) && !anh_has(&defined, nm)) {
+        anh_add(&defined, nm);
+        if (pum_arg_callback(nm)) arg_cb = 1;
       }
     }
     for (int j = 0; j < nd->ns; j++) {

@@ -425,10 +425,49 @@ static void emit_local_s(int id, const char *w, int depth) {
   emit_str(id, "name", w);
   if (d >= 0) emit_int(id, "decl", d);
 }
-static void emit_const_name(int id, const char *field, pm_constant_id_t cid) {
-  if (cid == 0) { emit_bytes(id, field, "", 0); return; }
+/* Per-parser cache on out_nt mapping Prism's dense pm_constant_id_t (1..size)
+   to out_nt's interned SpSymId, so repeated identifiers in a file resolve in
+   one array lookup instead of rehashing on every AST node. */
+static SpSymId *sp_pm_sym_push(const pm_parser_t *p, size_t *saved_cap) {
+  SpSymId *saved = out_nt->pm_sym_map;
+  *saved_cap = out_nt->pm_sym_cap;
+  size_t need = p ? p->constant_pool.size + 1 : 0;
+  if (need > 1) {
+    out_nt->pm_sym_map = calloc(need, sizeof(SpSymId));
+    if (!out_nt->pm_sym_map) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+    out_nt->pm_sym_cap = need;
+  } else {
+    out_nt->pm_sym_map = NULL;
+    out_nt->pm_sym_cap = 0;
+  }
+  return saved;
+}
+
+static void sp_pm_sym_pop(SpSymId *saved, size_t saved_cap) {
+  free(out_nt->pm_sym_map);
+  out_nt->pm_sym_map = saved;
+  out_nt->pm_sym_cap = saved_cap;
+}
+
+static SpSymId sp_pm_sym(pm_constant_id_t cid) {
+  if (cid == 0) return nt_sym_intern(out_nt, "", 0);
+  if (out_nt->pm_sym_map && (size_t)cid < out_nt->pm_sym_cap) {
+    SpSymId s = out_nt->pm_sym_map[cid];
+    if (s) return s;
+  }
   const pm_constant_t *c = pm_constant_pool_id_to_constant(&g_parser->constant_pool, cid);
-  emit_bytes(id, field, (const char *)c->start, c->length);
+  SpSymId s = nt_sym_intern(out_nt, (const char *)c->start, c->length);
+  if (out_nt->pm_sym_map && (size_t)cid < out_nt->pm_sym_cap) out_nt->pm_sym_map[cid] = s;
+  return s;
+}
+
+static void emit_const_name(int id, const char *field, pm_constant_id_t cid) {
+  SpSymId sym = sp_pm_sym(cid);
+  if (field[0] == 'n' && strcmp(field, "name") == 0) {
+    nt_put_name_sym(out_nt, id, sym);
+    return;
+  }
+  nt_put_str_sym(out_nt, id, field, sym);
 }
 static void emit_local(int id, pm_constant_id_t name, int depth) {
   int d = nt_build_scope_at(out_nt, depth);
@@ -6547,12 +6586,18 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   g_flat_pre = g->has_pre_inherit ? &g->pre_inherit : (r->has_pre ? &r->pre : NULL);
   g_in_pattern = 0;
   g_in_basic_object = 0;
+  size_t saved_sym_cap = 0;
+  SpSymId *saved_sym_map = sp_pm_sym_push(g_parser, &saved_sym_cap);
   int start = node_counter, root = flatten(r->src.root);
+  sp_pm_sym_pop(saved_sym_map, saved_sym_cap);
   if (r->has_data_src) {
     g_parser = &r->data_src.parser;
     pm_statements_node_t *dst = ((pm_program_node_t *)r->data_src.root)->statements;
     if (dst && dst->body.size == 1) {
+      size_t dsym_cap = 0;
+      SpSymId *dsym_map = sp_pm_sym_push(g_parser, &dsym_cap);
       int pre_id = flatten(dst->body.nodes[0]);
+      sp_pm_sym_pop(dsym_map, dsym_cap);
       int st = nt_ref(out_nt, root, "statements"), n = 0;
       if (st >= 0) {
         const int *v = nt_arr(out_nt, st, "body", &n);
@@ -7201,7 +7246,10 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
       /* a snippet (a class_eval / eval String) sees the program's aliases,
          collected when it was parsed, and adds its own */
       sp_gvar_alias_collect(&parser, root, NULL);
+      size_t ssym_cap = 0;
+      SpSymId *ssym_map = sp_pm_sym_push(g_parser, &ssym_cap);
       out_nt->root_id = flatten(root);
+      sp_pm_sym_pop(ssym_map, ssym_cap);
       if (path) nt_put_source_file(out_nt, path);
       res = out_nt;
     }

@@ -875,7 +875,7 @@ static int ct_table(const NodeTable *nt, CtEnv *e, int h, Mv **keys, Mv **vals, 
     CtVal kv, vv;
     ok = nt_kind(nt, el[i]) == NK_AssocNode && ct_eval(nt, e, nt_ref(nt, el[i], "key"), &kv) && kv.k == CT_VALUE &&
          ct_eval(nt, e, nt_ref(nt, el[i], "value"), &vv) && vv.k == CT_VALUE &&
-         kv.mv.k != MV_ARR && vv.mv.k != MV_ARR;
+         kv.mv.k != MV_ARR && vv.mv.k != MV_ARR && kv.mv.k != MV_HASH && vv.mv.k != MV_HASH;
     if (ok) { (*keys)[i] = kv.mv; (*vals)[i] = vv.mv; }
     for (int j = 0; j < i && ok; j++) if (mv_eq((*keys)[i], (*keys)[j])) ok = 0;   /* a repeated key */
   }
@@ -892,8 +892,8 @@ static int ct_spellable(const CtEnv *e, const int *named, CtVal v) {
      made is a new unfrozen String: a node spells either. Not a table's
      unfrozen element, nor a String the loop made and froze */
   case MV_STR: return v.mv.lit == v.mv.frozen;
-  case MV_ARR:
-    for (int i = 0; i < v.mv.n; i++) {
+  case MV_ARR: case MV_HASH:
+    for (int i = 0; i < (v.mv.k == MV_HASH ? 2 : 1) * v.mv.n; i++) {
       CtVal x; memset(&x, 0, sizeof x); x.mv = v.mv.a[i];
       if (!ct_spellable(e, named, x)) return 0;
     }
@@ -905,14 +905,14 @@ static int ct_spellable(const CtEnv *e, const int *named, CtVal v) {
 /* the identities of the objects the loop made that value v holds (a String
    or an Array: a node spells each as a new object) onto *ids */
 static void ct_made_objects(Mv v, const void ***ids, int *n, int *cap) {
-  const void *id = v.k == MV_STR && !v.lit ? (const void *)v.s : v.k == MV_ARR ? (const void *)v.a : NULL;
+  const void *id = v.k == MV_STR && !v.lit ? (const void *)v.s : (v.k == MV_ARR || v.k == MV_HASH) ? (const void *)v.a : NULL;
   if (!id) return;
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 16;
     *ids = sp_xrealloc(*ids, sizeof(void *) * (size_t)*cap);
   }
   (*ids)[(*n)++] = id;
-  for (int i = 0; v.k == MV_ARR && i < v.n; i++) ct_made_objects(v.a[i], ids, n, cap);
+  for (int i = 0; (v.k == MV_ARR || v.k == MV_HASH) && i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) ct_made_objects(v.a[i], ids, n, cap);
 }
 
 /* Is every object the loop made written at one place? Each place writes a
@@ -959,6 +959,20 @@ static int ct_value_node(NodeTable *nt, const CtEnv *e, CtVal v) {
     if (v.mv.frozen) nt_node_set_int(nt, id, "fzl", 1);
     return id;
   case MV_SYM: id = ct_node(nt, "SymbolNode"); nt_node_set_str(nt, id, "value", v.mv.s); return id;
+  case MV_HASH: {   /* `{key => value, ...}` */
+    int *el = sp_xmalloc(sizeof(int) * ((size_t)v.mv.n + 1));
+    for (int i = 0; i < v.mv.n; i++) {
+      CtVal k, x; memset(&k, 0, sizeof k); memset(&x, 0, sizeof x);
+      k.mv = v.mv.a[2 * i]; x.mv = v.mv.a[2 * i + 1];
+      el[i] = ct_node(nt, "AssocNode");
+      nt_node_set_ref(nt, el[i], "key", ct_value_node(nt, e, k));
+      nt_node_set_ref(nt, el[i], "value", ct_value_node(nt, e, x));
+    }
+    id = ct_node(nt, "HashNode");
+    nt_node_set_arr(nt, id, "elements", el, v.mv.n);
+    free(el);
+    return id;
+  }
   default: {
     int *el = sp_xmalloc(sizeof(int) * ((size_t)v.mv.n + 1));
     for (int i = 0; i < v.mv.n; i++) {
@@ -1208,7 +1222,10 @@ static int ct_try_loop(NodeTable *nt, int **parent, int *pcount, const int *befo
 
    The record answers the questions, at the call's point: the macro is the
    method a call of its name on the class finds there (elab_method_at), a
-   def that always ran, of required parameters only; the class is the
+   def that always ran, whose parameters the call's values fill as CRuby
+   fills them (ct_bind_params: required, optional, `*rest`, keywords, a
+   `**kwargs` Hash of the keywords left over, a `&block` of nil, as the call
+   passes none); the class is the
    program's, its body is directly the call's statement list, its
    visibility public (a macro's define_method makes a public method), and
    nothing the record can't follow ran in it (elab_opaque_before); no
@@ -1225,7 +1242,12 @@ static int ct_try_loop(NodeTable *nt, int **parent, int *pcount, const int *befo
    locals, yield to its block, ask block_given? or read its binding; it
    reads a constant or class variable only when the macro is defined in the
    same body as the call (both are lexical); a String of the frame only for
-   its bytes, or frozen where the block answers it. Anything else leaves
+   its bytes, or frozen where the block answers it; an Array or a Hash of
+   the frame (a parameter's, `**kwargs`) as a local the call's statements
+   write once (ct_promote). A statement the run does not follow (a write
+   of self's instance variable, `@defaults[name] = v`, a call on another
+   receiver) stands where the call stood, as written, and the run knows
+   none of the instance variables it names after it. Anything else leaves
    the call as written. */
 
 /* What the walk's macros asked of the whole program, once per walk: the
@@ -1446,6 +1468,12 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
   int body = nt_ref(b->nt, b->e->frames[b->frame].def, "body"), sn = 0, top = 0;
   const int *ss = l->wr >= 0 && body >= 0 ? nt_arr(b->nt, body, "body", &sn) : NULL;
   for (int i = 0; i < sn && !top; i++) top = ss[i] == l->wr;
+  /* a parameter holding an Array or a Hash the kept code reads: the call's
+     statements write it once, as a literal of its values (ct_param_holder) */
+  if (!top && l->wr < 0 && l->v.k == CT_VALUE && (l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH) && ct_spellable(b->e, NULL, l->v))
+    for (int i = 0; i < b->e->nfx && !top; i++)
+      top = b->e->fx[i].k == CT_FX_LOCAL && b->e->fx[i].frame == b->frame && sp_streq(b->e->fx[i].name, nm) &&
+            nt_kind(b->nt, b->e->fx[i].site) != NK_LocalVariableWriteNode;
   if (!top) return 0;
   if (b->nprom == b->cprom) {
     b->cprom = b->cprom ? b->cprom * 2 : 8;
@@ -1545,6 +1573,15 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
     return 1;
   }
+  /* an Array or a Hash is an object the code may hold or change (`[type,
+     kwargs]`, `**kwargs`, `kwargs[:default]`): it reads the local, written
+     once in the call's statements -- the object as it stood when the
+     statement ran, so not one a later write of the local replaced */
+  if ((mv.k == MV_ARR || mv.k == MV_HASH) && !(nt_kind(nt, par) == NK_StatementsNode && gk == NK_EmbeddedStatementsNode)) {
+    if (v->wr != l->wr || v->v.mv.a != l->v.mv.a || !ct_promote(b, l, nm)) return 0;
+    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    return 1;
+  }
   /* an Array whose bytes alone are read (interpolated): a new Array of its
      elements spells them */
   int arr = mv.k == MV_ARR && nt_kind(nt, par) == NK_StatementsNode && gk == NK_EmbeddedStatementsNode &&
@@ -1578,8 +1615,10 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
    body's own calls (attr_*, include, private, a macro). Not a call that
    defines, loads or reflects, nor a class builder: they read those
    through any receiver. No jump out of the macro, alias, undef or super,
-   and no instance or class variable (a module body's are rewritten before
-   the walk). */
+   and no class variable (a module body's are rewritten before the walk, and
+   a def's is its lexical scope's, not the body's). An instance variable is
+   self's, the same class in the macro's frame as in the body: a statement
+   that names one runs as written. */
 /* Is nm a name the steps before the walk read as a class body's own word
    (attr_*, include, private, ...: is_load_effect_call), or one that
    reflects, defines or asks of constants, which they read through any
@@ -1602,8 +1641,6 @@ static int ct_residual_node(const NodeTable *nt, int id, NodeKind k) {
   }
   case NK_AliasMethodNode: case NK_AliasGlobalVariableNode: case NK_UndefNode: case NK_SuperNode:
   case NK_ReturnNode: case NK_BreakNode: case NK_NextNode: case NK_RedoNode: case NK_RetryNode:
-  case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
-  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode:
   case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode:
   case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: case NK_ClassVariableTargetNode:
     return 0;
@@ -1678,7 +1715,8 @@ static void ct_bind_free(CtBind *b) {
    define_method's block, a residual statement, a local write's value) */
 static int ct_fx_code(const CtFx *f, const NodeTable *nt) {
   return f->k == CT_FX_DEFINE_METHOD ? f->block : f->k == CT_FX_RESIDUAL ? f->site :
-         f->k == CT_FX_LOCAL ? nt_ref(nt, f->site, "value") : f->k == CT_FX_CONST_SET ? f->vcode - 1 : -1;
+         f->k == CT_FX_LOCAL ? (nt_kind(nt, f->site) == NK_LocalVariableWriteNode ? nt_ref(nt, f->site, "value") : -1) :
+         f->k == CT_FX_CONST_SET ? f->vcode - 1 : -1;
 }
 
 /* Is the local effect f writes a String the macro made, unfrozen, which no
@@ -1838,6 +1876,15 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     nt_node_set_str(nt, st, "name", ct_promoted(b, f->frame, f->name));
     nt_node_set_int(nt, st, "depth", 0);
     nt_node_set_ref(nt, st, "value", dup);
+    return st;
+  }
+  if (f->k == CT_FX_LOCAL && nt_kind(nt, f->site) != NK_LocalVariableWriteNode) {
+    /* a parameter's Array or Hash (ct_param_holder): written once where the
+       call stands, as a literal of its values */
+    int st = ct_node_at(nt, "LocalVariableWriteNode", call);
+    nt_node_set_str(nt, st, "name", ct_promoted(b, f->frame, f->name));
+    nt_node_set_int(nt, st, "depth", 0);
+    nt_node_set_ref(nt, st, "value", ct_value_node(nt, b->e, f->val));
     return st;
   }
   if (f->k == CT_FX_RESIDUAL || f->k == CT_FX_LOCAL) {
@@ -2019,7 +2066,7 @@ static void ct_ivs_meet(CtIvs *a, CtIvs *b) {
       if (ct_ivs_at(&m, nm)) continue;
       Mv va, vb;
       int ka = ct_ivs_value(a, nm, &va), kb = ct_ivs_value(b, nm, &vb);
-      ct_ivs_put(&m, nm, va, ka && kb && va.k != MV_ARR && mv_eq(va, vb));
+      ct_ivs_put(&m, nm, va, ka && kb && va.k != MV_ARR && va.k != MV_HASH && mv_eq(va, vb));
     }
   m.open = a->open || b->open;
   ct_ivs_free(a);

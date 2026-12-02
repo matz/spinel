@@ -50,7 +50,9 @@ typedef enum {
 
 /* A String value's object -- frozen or not, a literal's or the
    evaluation's own -- is the value's (Mv.frozen, Mv.lit). */
-typedef struct { CtKind k; Mv mv; int node; int cls; } CtVal;
+/* stale: a local's Array or Hash a statement left as written may have
+   changed at run time: its value is not known, its object is still the one */
+typedef struct { CtKind k; Mv mv; int node; int cls; int stale; } CtVal;
 
 /* a class `Class.new(parent)` made: `parent` is the constant node; `name`
    is NULL until a const_set names it */
@@ -125,6 +127,11 @@ typedef struct {
   /* how many loop blocks the run is inside: a local read that many scopes
      out is the frame's (ct_exec_call's each) */
   int blk;
+  /* macro mode: a statement left as written held local `local`'s Array or
+     Hash in self's instance variable or the frame's local `into` (direct:
+     as the value itself, not inside an Array or Hash it made): a later
+     statement that may change what `into` holds makes the local stale */
+  struct CtEsc { char *local; char *into; int direct; } *esc; int nesc, cesc;
 } CtEnv;
 
 /* the value of expression `node`, 1 when it is known */

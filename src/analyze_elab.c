@@ -8864,6 +8864,45 @@ static int lr_is_unreopened_builtin_mod_ref(Compiler *c, int ref) {
   if (const_path_builtin_other(c, ref, mod)) return 0;
   return lr_builtin_mod_id(mod);
 }
+/* ...and the name of the builtin mixin module (lr_builtin_mixin_name) the mixin argument ref names, where the
+   program does not reopen it; NULL for any other */
+static const char *lr_unreopened_builtin_mixin_ref(Compiler *c, int ref) {
+  NodeKind k = ref >= 0 ? nt_kind(c->nt, ref) : NK_NilNode;
+  if (!nt_is_const_ref_kind(k)) return NULL;
+  int mod = elab_module_named(c, key_name(c, ref));
+  if (const_path_builtin_other(c, ref, mod)) return NULL;
+  return lr_builtin_mixin_name(mod);
+}
+/* Does owner k's opaque history hold code that may define (LR_OPAQUE_DEFINES) method `name`? A mixin of builtin
+   modules the program does not reopen is opaque, as the record holds no class of them, but defines only their core
+   methods: one whose every module is such a module lacking the name (lr_builtin_mixin_lacks) or one of the program's,
+   which the record holds as a mixin, defines no method of the name. */
+static int lr_opaque_defines_name(Compiler *c, int k, const char *name) {
+  const LrHist *op = lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(k), "", 0);
+  for (int j = 0; op && j < op->n; j++) {
+    if (op->v[j].vis != LR_OPAQUE_DEFINES) continue;
+    int node = op->v[j].node;
+    const char *nm = node >= 0 && nt_kind(c->nt, node) == NK_CallNode ? nt_str(c->nt, node, "name") : NULL;
+    if (nm && is_mixin_call(nm)) {
+      int ac;
+      const int *av = nt_call_args(c->nt, node, &ac);
+      int ok = ac > 0;
+      for (int q = 0; q < ac && ok; q++) {
+        const char *bn = lr_unreopened_builtin_mixin_ref(c, av[q]);
+        ok = bn ? lr_builtin_mixin_lacks(bn, name) : lr_class_ref_at(c, av[q], NULL) >= 0;
+      }
+      if (ok) continue;
+    }
+    return 1;
+  }
+  return 0;
+}
+static int lr_mixin_class(Compiler *c, LrMixin *m);
+/* Is mixin m's module a builtin one the program does not reopen that lacks method `name` (lr_builtin_mixin_lacks)? */
+static int lr_mixin_lacks(Compiler *c, LrMixin *m, const char *name) {
+  int mc = name ? lr_mixin_class(c, m) : 0;
+  return mc < 0 && lr_builtin_mixin_lacks(lr_builtin_mixin_name(mc), name);
+}
 
 /* One mixin k->mix[i] of cls's search (lr_search_one's step per mixin): its module's part of the search, ELAB_YES or
    LR_STOP where the mixin has run and answers, else ELAB_NO with *unsure raised where it may have run */
@@ -9121,6 +9160,9 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
   int sure = 1;
   for (int j = 0; kc && j < kc->nmix; j++) if (kc->mix[j].ref == ref && elab_mixin_may_not_run(&kc->mix[j])) sure = 0;
   if (core == CORE_KERNEL && sure && v->name && bop_kernel_answers(v->name, -1, 0)) return LR_W_STOP;
+  /* (a builtin module the program does not reopen and that lacks the name holds no version of it: the versions go
+     on behind it) */
+  if (lr_builtin_mixin_lacks(lr_unreopened_builtin_mixin_ref(v->c, ref), v->name)) return 0;
   v->n = -1;
   return LR_W_STOP;
 }
@@ -10083,10 +10125,11 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
     int k = ch ? ch[i].k : mk[i];
     const LrClass *kc = lr_class(r, k);
     if (!lr_chain_on(c, cls, sg, ch ? &ch[i] : NULL, k, end)) continue;
-    if (lr_opaque_defines(r, k)) return 0;
+    if (lr_opaque_defines_name(c, k, name)) return 0;
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
       if (lr_mix_behind_own(held, k, cls, sg, m)) continue;
+      if (lr_mixin_lacks(c, m, name)) continue;
       if (lr_later(c, &m->mod, m->ref) < 0) return 0;
       if (lr_search(c, m->mod, 0, name, -1, end, 1, 0, NULL, 0) == ELAB_NO) continue;
       if (elab_mixin_may(c, m) || elab_cmp(elab_point_of(c, m->node), p) != PROG_BEFORE) return 0;

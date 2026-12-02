@@ -1,0 +1,7 @@
+:from_a
+:from_b
+[false, true, true, false]
+[false, true]
+[true, false]
+[false, false]
+[:wrap_point, :wrap_point_sub, :outer_shadow_deep]

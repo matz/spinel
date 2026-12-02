@@ -1544,6 +1544,7 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   free(ci->c_name);
   ci->c_name = NULL;
   ci->c_name = sp_class_c_name(c, name);
+  c->class_cname_n = 0;
   int nested_leaf = comp_class_in_namespace(c, i) && (!name || !strstr(name, "::"));
   ci->is_builtin_const = !nested_leaf && (is_builtin_class_name(name) || is_builtin_module_const_name(name));
   ci->core_slot = nested_leaf ? -1 : (short)builtin_core_class_slot(name);

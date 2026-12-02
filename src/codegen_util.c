@@ -7350,6 +7350,7 @@ void mc_resolve_clashes(Compiler *c) {
       snprintf(cn, sizeof cn, "%s__%d", c->classes[b].c_name, n);
       free(c->classes[b].c_name);
       c->classes[b].c_name = sp_xstrdup(cn);
+      c->class_cname_n = 0;
       continue;
     }
     /* the name each is spelled from, a replaced version's with its number
@@ -7373,6 +7374,7 @@ void mc_resolve_clashes(Compiler *c) {
           snprintf(cn, sizeof cn, "%s__%d", c->classes[ci].c_name, n);
           free(c->classes[ci].c_name);
           c->classes[ci].c_name = sp_xstrdup(cn);
+          c->class_cname_n = 0;
         }
       }
     }

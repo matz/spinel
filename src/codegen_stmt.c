@@ -8512,6 +8512,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       if (nt_kind(nt, elms[i]) != NK_AssocNode) return 0;
       if (nt_ref(nt, elms[i], "key") < 0) return 0;
       int classpat = pm_hash_value_class(c, nt_ref(nt, elms[i], "value"));
+      if (classpat >= 0 && hvt != TY_POLY && ty_null_is_nil(hvt)) classpat = PM_HASH_VAL_REJECT;
       if (classpat == PM_HASH_VAL_REJECT) {
         /* a value sub-pattern (literal, range, alternation, pin, container):
            trial-emit the recursive condition against the fetched value's type
@@ -8542,6 +8543,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       int key = nt_ref(nt, elms[i], "key");
       int vchk = nt_ref(nt, elms[i], "value");
       int classpat = pm_hash_value_class(c, vchk);
+      if (classpat >= 0 && hvt != TY_POLY && ty_null_is_nil(hvt)) classpat = PM_HASH_VAL_REJECT;
       emit_indent(hs, hi);
       buf_printf(hs, "_t%d = _t%d && sp_%sHash_has_key(_t%d, ", hcond, hcond, hn, t);
       emit_hash_key(c, key, ty_hash_key(pt), hs); buf_puts(hs, ");\n");

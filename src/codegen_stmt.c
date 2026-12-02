@@ -6574,7 +6574,8 @@ int static_isa_cond(Compiler *c, int pred) {
   TyKind rt = comp_ntype(c, recv);
   int ac; const int *av = nt_call_args(nt, pred, &ac);
   if (ac != 1 || !av || nt_kind(nt, av[0]) != NK_ConstantReadNode) return -1;
-  if (const_read_has_effect(c, av[0])) return -1;
+  { ConstReadEffect ce = an_const_read_effect(c, av[0]);
+    if (ce.autoload || ce.presence || (!ty_is_object(rt) && const_read_has_effect(c, av[0]))) return -1; }
   const char *target_name = key_name(c, av[0]);
   if (!target_name) return -1;
   /* A scalar local against a builtin class is answered from its type. Not a

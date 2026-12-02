@@ -1859,11 +1859,12 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     *out = TY_STRING;
     return 1;
   }
-  /* A direct send can select a hash reader whose value is not an Integer.
-     Keep that result boxed across the dispatch. Without a reader the
-     emitter uses the integer key hash, including in promote mode (#4728). */
+  /* A direct send can select a user-defined hash method or reader whose
+     value is not an Integer (or that is private). Keep that result boxed
+     across the dispatch. Without a user override the emitter uses the
+     integer key hash, including in promote mode (#4728). */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && sp_streq(name, "hash")) {
-    *out = comp_has_hash_reader(c) ? TY_POLY : TY_INT;
+    *out = cplan_boxed_own_arm(c, name, 0) ? TY_POLY : TY_INT;
     return 1;
   }
   if (recv >= 0 && rt == TY_POLY && argc == 0) {

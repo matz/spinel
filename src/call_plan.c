@@ -13746,7 +13746,7 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
   else if (blockless && (sp_streq(name, "any?") || sp_streq(name, "none?"))) fam = PB_D_ANY_NONE;
   else if (sp_streq(name, "to_h") && blockless && ret == TY_POLY) fam = PB_D_TO_H;
   else if (sp_streq(name, "display") && blockless) fam = PB_D_DISPLAY;
-  else if (sp_streq(name, "hash") && blockless && (ret == TY_INT || ret == TY_POLY)) fam = PB_D_HASH;
+  else if (sp_streq(name, "hash") && (ret == TY_INT || ret == TY_POLY)) fam = PB_D_HASH;
   if (fam >= 0) cpoly_family(p, cap, fam);
   if (blockless && is_indexed_each(name)) cpoly_family(p, cap, PB_N_EACH_INDEX);
   if (sp_streq(name, "join")) cpoly_family(p, cap, PB_N_JOIN);

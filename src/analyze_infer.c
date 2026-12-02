@@ -8084,7 +8084,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      Hash container uses, so a user `def hash = v.hash` composes consistently. A
      concrete user object is left to its own #hash method dispatch (which may
      return any type -- honored via the sp_obj_hash_hook for keys). */
-  if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt)) { *out = TY_INT; return 1; }
+  if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt) &&
+      !(rt == TY_POLY && cplan_boxed_own_arm(c, name, 0))) { *out = TY_INT; return 1; }
   if (sp_streq(name, "between?") && argc == 2 && (rt == TY_STRING || ty_is_numeric(rt))) { *out = TY_BOOL; return 1; }
   /* int & | ^ a Bignum operand promotes (#2422). `&` too: a negative receiver
      is sign-extended forever, so `-1 & 0xFFFFFFFFFFFFFFFF` IS that mask. */

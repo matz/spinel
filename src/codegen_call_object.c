@@ -430,10 +430,9 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     return 1;
   }
   /* a boxed receiver that may be an object whose class answers hash with a
-     reader (`attr_reader :hash`) is left to the dispatch, which reads it: the
-     key below reaches a def of hash through the runtime's hook (with its
-     recursion guard) but hashes a reader's object by its identity */
-  if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && rt == TY_POLY && comp_has_hash_reader(c)) return 0;
+     method or reader is left to the dispatch, so non-Integer returns,
+     optional parameters, and visibility checks match CRuby */
+  if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && rt == TY_POLY && cplan_boxed_own_call(c, id)) return 0;
   if (sp_streq(name, "hash") && recv >= 0 && argc == 0 &&
       rt != TY_MATCHDATA &&   /* MatchData has a dedicated content hash (#3014) */
       (!ty_is_object(rt) ||

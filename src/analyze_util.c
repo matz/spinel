@@ -671,9 +671,9 @@ static int const_node_class_index_tree(Compiler *c, int id) {
     return const_path_misses_member(c, id) || builtin_scope_lacks_member(c, id) ? -1 : ak;
   }
   /* (a class named under another by a compact header carries that name,
-     ruby_name_cache, P::Foo for `class AliasP::Foo`: no top-level one; nor
-     is a native struct, whose module the walk does not list it in) */
-  if (k < 0 || c->classes[k].enclosing_class >= 0 || c->classes[k].ruby_name_cache ||
+     ruby_name_cache, P::Foo for `class AliasP::Foo`, with no enclosing
+     class; nor is a native struct, whose module the walk does not list it in) */
+  if (k < 0 || (c->classes[k].enclosing_class < 0 && c->classes[k].ruby_name_cache) ||
       c->classes[k].is_native_class || nt_kind(nt, id) != NK_ConstantPathNode) return k;
   /* (nor a path whose leaf the qualifying pass found a member for and
      renamed, qc_orig_name: module M; A = Foo; end makes M::A Foo, renamed
@@ -684,8 +684,10 @@ static int const_node_class_index_tree(Compiler *c, int id) {
   int par = nt_ref(nt, id, "parent");
   NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
   const char *pn = nt_is_const_ref_kind(pk) ? const_key_at(c, par) : NULL;
-  int pk2 = pn ? comp_class_index(c, pn) : -1;
-  if (!pn || is_object_class_name(pn) || comp_const(c, pn)) return k;
+  if (!pn || comp_const(c, pn)) return k;
+  int pk2 = const_node_class_index(c, par);
+  if (pk2 < 0) pk2 = comp_class_index(c, pn);
+  if (is_object_class_name(pn) && (pk2 < 0 || !comp_class_in_namespace(c, pk2))) return k;
   /* (a builtin scope the program never reopened has no class entry,
      String::Foo) */
   if (pk2 < 0) return builtin_scope_lacks_member(c, id) ? -1 : k;

@@ -2300,7 +2300,7 @@ int call_answers_no_value(Compiler *c, int node) {
   }
   else {
     CallPlan pl = cplan_user(c, node);
-    if (pl.mi >= 0) mi = pl.mi;
+    if (pl.mi >= 0 && pl.dispatch == CP_DIRECT) mi = pl.mi;
   }
   if (mi < 0 || c->scopes[mi].yields || !method_is_void(&c->scopes[mi])) return 0;
   for (int k = 0; cid >= 0 && k < c->nclasses; k++) {

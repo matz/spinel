@@ -6116,7 +6116,7 @@ int call_never_returns(Compiler *c, int id) {
     }
     else {
       CallPlan pl = cplan_user(c, id);
-      if (pl.mi >= 0) mi = pl.mi;
+      if (pl.mi >= 0 && pl.dispatch == CP_DIRECT) mi = pl.mi;
     }
   }
   return mi >= 0 && c->scopes[mi].ret == TY_VOID;

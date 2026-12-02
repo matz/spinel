@@ -11881,6 +11881,18 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
      parameter where the callee reads it. */
   ArgLayout L;
   call_layout(c, m, argv, argc, &L);
+  /* The rest holds a Range when an argument it gathers may be one
+     (value_may_be_range): an element a splat spreads out of it is read as
+     `r[k]`, which then may be a Range too, the slice of an Array's [] */
+  LocalVar *rlv = m->rest_idx >= 0 && m->pnames[m->rest_idx] ? scope_local(m, m->pnames[m->rest_idx]) : NULL;
+  for (int k = 0; rlv && !rlv->range_held && !c->range_unheld && k < L.pos_argc && !L.gather; k++) {
+    int own = 0;
+    for (int i = 0; i < m->nparams && !own; i++) own = L.from[i] == ARG_NODE && L.arg[i] == k;
+    if (!own && nt_kind(c->nt, argv[k]) != NK_SplatNode && value_may_be_range(c, argv[k])) {
+      rlv->range_held = 1;
+      changed = 1;
+    }
+  }
   for (int i = 0; i < m->nparams; i++) {
     ArgFrom from = L.from[i];
     if (from == ARG_BY_NAME || from == ARG_DEFAULT || from == ARG_REST || i == m->rest_idx) continue;

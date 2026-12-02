@@ -1262,10 +1262,47 @@ static int local_range_held(Compiler *c, int node) {
   return lv && lv->range_held;
 }
 
+/* Can the Array `recv` names hold a Range, by its own sources: a literal
+   with an element that may be one, a local written such a literal in its
+   scope, or a rest parameter a call passed one (range_held) -- a builtin's
+   Method wrapper's rest takes the Method's calls, which no site shows, so
+   any argument. The walk through the locals' writes is bounded: a local
+   written an Array of its own elements would loop. */
+static int g_range_src_depth = 0;
+static int array_src_holds_range(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || g_range_src_depth > 4) return 0;
+  int r = 0;
+  g_range_src_depth++;
+  if (nt_kind(nt, recv) == NK_ArrayNode) {
+    int ne = 0; const int *el = nt_arr(nt, recv, "elements", &ne);
+    for (int k = 0; k < ne && !r; k++)
+      r = nt_kind(nt, el[k]) != NK_SplatNode && value_may_be_range(c, el[k]);
+  }
+  else if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, recv, "name");
+    Scope *sc = comp_scope_of(c, recv);
+    if (vn && sc && comp_scope_rest_param_is(sc, vn)) {
+      LocalVar *lv = scope_local(sc, vn);
+      r = bam_is_wrapper(c, sc->idx) || (lv && lv->range_held);
+    }
+    for (int w = vn && sc ? an_local_writes_named_first(c, vn) : -1; w >= 0 && !r; w = an_local_writes_named_next(w)) {
+      const char *wn = nt_str(nt, w, "name");
+      int v = nt_ref(nt, w, "value");
+      r = comp_scope_of(c, w) == sc && wn && sp_streq(wn, vn) && v >= 0 &&
+          nt_kind(nt, v) == NK_ArrayNode && array_src_holds_range(c, v);
+    }
+  }
+  g_range_src_depth--;
+  return r;
+}
+
 /* One value position of a value that may be a Range: a Range-typed value, a
-   read of a slot one was written into, a Range literal, or a call of a method
-   whose value can be one (Scope.ret_range). A walk that gave up, which a tree
-   cannot cause, may be one. */
+   read of a slot one was written into, a Range literal, a call of a method
+   whose value can be one (Scope.ret_range), or an element read out of an
+   Array that may hold one (array_src_holds_range: `[1..2, "s"][i]`, and the
+   element a splat spreads into a call, read as `r[k]` out of the rest). A
+   walk that gave up, which a tree cannot cause, may be one. */
 static int range_value_arm(const VpLeaf *leaf, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -1279,6 +1316,8 @@ static int range_value_arm(const VpLeaf *leaf, void *ud) {
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver"), mi = -1;
+    static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
+    if (recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_range(c, recv)) return 1;
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, node, nm);
     else if (ty_is_object(comp_ntype(c, recv))) mi = call_target(c, node, ty_object_class(comp_ntype(c, recv)), nm, 0, NULL);
     return mi >= 0 && mi < c->nscopes && c->scopes[mi].ret_range;
@@ -1300,17 +1339,7 @@ int value_may_be_range(Compiler *c, int node) {
 }
 
 int index_may_be_range(Compiler *c, int node) {
-  if (node < 0) return 0;
-  if (value_may_be_range(c, node)) return 1;
-  /* an element a splat spreads into the call (splat_dispatch_on_length:
-     `a[*r]`, and a builtin's Method wrapper `__bam_r[*__bam_a]`, which
-     every call of the Method reaches) is whatever the splatted Array
-     holds, which no fact tells: a boxed one may be a Range */
-  if (nt_int(c->nt, node, "splat_elem", 0)) return 1;
-  /* (facts that name Range among a few classes: a set open to any class, a
-     boxed Integer's under promote among them, is no evidence of one) */
-  const ClsSet *s = cls_fact_node(c, node);
-  return s && !s->os && !cls_bk_has(s, CLS_BK_OTHER) && cls_bk_has(s, CORE_RANGE);
+  return value_may_be_range(c, node);
 }
 
 /* Runtime typedefs `sp_<X>` a user class name could redefine. A user class whose

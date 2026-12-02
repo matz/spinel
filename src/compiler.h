@@ -2513,10 +2513,11 @@ LocalVar *scope_local(Scope *s, const char *name);
    degrades. slot_set is the same with the merged type already decided. */
 int slot_take(Compiler *c, LocalVar *lv, TyKind t, int node);
 int value_may_be_range(Compiler *c, int node);
-/* ... or by the classes its value may be of (cls_fact_node), where the pass
-   has them: an element of an Array that holds a Range beside other kinds
-   (`[1..2, "s"][i]`) is one only its facts tell. An index that may be a
-   Range takes the slice. */
+/* ... or by its own sources, followed by form: a local written such a
+   value, and an element read out of an Array that holds one (a literal
+   with a Range beside other kinds, `[1..2, "s"][i]`, a local written one,
+   or a rest whose calls pass one, which a splat spreads into the call).
+   An index that may be a Range takes the slice. */
 int index_may_be_range(Compiler *c, int node);
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node);
 /* A rule sets the slot to `t` and says why in its own words, with `node`

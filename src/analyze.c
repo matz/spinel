@@ -43317,8 +43317,6 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
         int el = ast_call(nt, rd, "[]", ia);
         nt_node_set_ref(nt, el, "block", -1);
         sd_builtin(nt, el);
-        /* (an element whose kind no fact tells: index_may_be_range) */
-        nt_node_set_int(nt, el, "splat_elem", 1);
         args[m++] = el;
       }
     }

@@ -1,0 +1,19 @@
+[".hidden", "b.txt", "sub", "visible"]
+["b.txt", "sub", "visible", ".hidden"]
+["visible", "visible"]
+[]
+["b.txt", "visible"]
+["b.txt", "visible"]
+[".", ".hidden", "b.txt", "sub", "visible", "b.txt"]
+[".", ".hidden", "b.txt", "sub", "visible", "b.txt", "sub/c.txt"]
+["visible"]
+["b.txt", "sub/c.txt"]
+["visible", "sub"]
+["b.txt", "visible"]
+nil
+["B.TXT", "VISIBLE"]
+[".", ".hidden", "b.txt", "sub", "visible"]
+["visible", "b.txt"]
+["b.txt", "visible"]
+TypeError
+"expected true or false as sort: 1"

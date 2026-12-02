@@ -107,14 +107,17 @@ static void emit_file_join_args(Compiler *c, const int *argv, int argc, int boxe
   buf_printf(b, "}, %d); })", argc);
 }
 
-/* Dir.glob(pattern, base:, sort:, flags:): one pattern with sort: or flags:;
-   a lone base: keeps its own route. The pattern and the keyword values are
-   evaluated once, in source order, and handed boxed to
-   sp_dir_glob_keywords, which reads them. */
+/* Dir.glob(pattern, base:, sort:, flags:): a pattern or an Array of them,
+   with any of the keywords; one String pattern with a lone base: keeps its
+   own route. The pattern and the keyword values are evaluated once, in source
+   order, and handed boxed to sp_dir_glob_keywords, which reads them. */
 static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, Buf *b) {
   const NodeTable *nt = c->nt;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
-  if (en < 1 || en > 3 || ty_is_array(comp_ntype(c, pattern)) || nt_kind(nt, pattern) == NK_ArrayNode) return 0;
+  if (en < 1 || en > 3 || nt_kind(nt, pattern) == NK_SplatNode) return 0;
+  /* a boxed pattern may hold an Array of patterns, which the runtime reads */
+  int many = ty_is_array(comp_ntype(c, pattern)) || nt_kind(nt, pattern) == NK_ArrayNode ||
+             repr_of(c, pattern).kind == RK_BOXED;
   int nodes[5], n = 1, bi = -1, si = -1, fi = -1;
   nodes[0] = pattern;
   if (flags >= 0) { fi = n; nodes[n++] = flags; }
@@ -129,7 +132,7 @@ static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, B
     else return 0;
     nodes[n++] = val;
   }
-  if (si < 0 && fi < 0) return 0;
+  if (si < 0 && fi < 0 && !many) return 0;
   buf_puts(b, "({ ");
   int first = emit_rooted_arg_list(c, nodes, n, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
   buf_printf(b, "sp_dir_glob_keywords(_t%d", first);
@@ -948,7 +951,8 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     /* Dir.glob(pattern, base: dir): a lone base: keyword; nil is the current directory */
     if (sp_streq(name, "glob") && argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
-        !ty_is_array(comp_ntype(c, argv[0]))) {
+        !ty_is_array(comp_ntype(c, argv[0])) && nt_kind(nt, argv[0]) != NK_ArrayNode &&
+        repr_of(c, argv[0]).kind != RK_BOXED) {
       int en = 0; (void)nt_arr(nt, argv[1], "elements", &en);
       int bv = kwh_lookup(nt, argv[1], "base");
       if (en == 1 && bv >= 0) {
@@ -967,11 +971,11 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
         emit_dir_glob_options(c, argv[0], argv[2], argv[1], b)) return 1;
     /* Dir.glob(pattern, flags): a positional flag word with no keyword, which
-       sp_dir_glob_keywords reads as flags: does. The Dir[] surface alias
-       is marked builtin-only and keeps its multiple-pattern route. */
+       sp_dir_glob_keywords reads as flags: does, over a pattern or an Array
+       of them. The Dir[] surface alias is marked builtin-only and keeps its
+       multiple-pattern route. */
     if (sp_streq(name, "glob") && argc == 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
         nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
-        nt_kind(nt, argv[0]) != NK_ArrayNode && !ty_is_array(comp_ntype(c, argv[0])) &&
         !cplan_builtin_call(c, id)) {
       buf_puts(b, "({ ");
       int first = emit_rooted_arg_list(c, argv, 2, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);

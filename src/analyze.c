@@ -35038,7 +35038,7 @@ static int poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
      its own, whose else arm may answer nil */
   for (int sg = 0; sg < 2; sg++) {
     int npc = 0;
-    const PolyCand *pcs = sg ? comp_cmethod_candidates(c, cn, &npc) : comp_poly_candidates_at(c, v, cn, &npc);
+    const PolyCand *pcs = sg ? comp_cmethod_candidates_at(c, v, cn, &npc) : comp_poly_candidates_at(c, v, cn, &npc);
     for (int k = 0; k < npc; k++) {
       int si = cplan_cand_target(c, v, cn, &pcs[k], sg ? CT_CMETHOD : 0);
       if (si >= 0 && si != pcs[k].mi && (nil_rides ? method_answers_nil(&c->scopes[si]) : c->scopes[si].ret_nullable_int)) return 1;

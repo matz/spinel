@@ -4557,7 +4557,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          slot (#4930). */
       if (found && !an_builtin_only) {
         int ncc = 0;
-        const PolyCand *ccs = comp_cmethod_candidates(c, name, &ncc);
+        const PolyCand *ccs = comp_cmethod_candidates_at(c, id, name, &ncc);
         for (int ki = 0; ki < ncc; ki++) {
           int cmi = cplan_cand_target(c, id, name, &ccs[ki], CT_CMETHOD);
           if (cmi >= 0 && cmi < c->nscopes && c->scopes[cmi].ret != TY_UNKNOWN)

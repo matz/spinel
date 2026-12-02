@@ -2379,6 +2379,10 @@ static void strict_rbs_check_calls(Compiler *c) {
     if (!name) continue;
     const Scope *in = comp_scope_of(c, id);
     if (in && in->name && !in->reachable) continue;
+    /* A version-entry wrapper whose parameters were bound by a polymorphic
+       dispatch call forwards that call's speculative argument into each
+       version; codegen raises TypeError at run time if the arm is ever taken. */
+    if (in && in->entry != ENTRY_NONE && in->cand_bound) continue;
     int mi = seed_call_target_strict(c, id, name);
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];
@@ -2732,6 +2736,11 @@ void check_seed_contradictions(Compiler *c) {
     /* not every call: one in a method codegen drops as dead is never emitted, and its arguments carry only what no caller bound */
     const Scope *in = comp_scope_of(c, id);
     if (in && in->name && !in->reachable) continue;
+    /* A version-entry wrapper whose parameters were bound by a polymorphic
+       dispatch call forwards that call's speculative argument into each
+       version; codegen raises the signature's TypeError at run time if the
+       arm is ever taken rather than refusing the build at synthetic line 0. */
+    if (in && in->entry != ENTRY_NONE && in->cand_bound) continue;
     int mi = seed_call_target(c, id, name);
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];

@@ -4585,11 +4585,11 @@ int comp_comparable_reaches(Compiler *c, int cid) {
    conditions that vary per call (ctor_reachable, an_builtin_only, native arity)
    stay with the consumer. A native class is always listed: its answer depends
    on the call's arity, which the consumer checks. */
-struct pc_entry { char *name; PolyCand *cands; unsigned char *overridden; int n; int fi; struct pc_entry *next; };
+struct pc_entry { char *name; PolyCand *cands; unsigned char *overridden; int n; int fi; unsigned char sg; struct pc_entry *next; };
 #define PC_BUCKETS 4096
 static struct pc_entry *pc_tab[PC_BUCKETS];
 static struct pc_entry *cc_tab[PC_BUCKETS];   /* class methods: comp_cmethod_candidates */
-static struct pc_entry *pf_tab[PC_BUCKETS];   /* per (name, receiver set): comp_poly_candidates_at */
+static struct pc_entry *pf_tab[PC_BUCKETS];   /* per (name, receiver set, sg): comp_*_candidates_at */
 static unsigned pc_gen_stamp; static int pc_nscopes_stamp, pc_nclasses_stamp; static unsigned pc_table_stamp;
 /* Invalidation never frees: a consumer may be iterating a list when a nested
    inference call invalidates the memo (bind_call_params -> infer_type -> this).
@@ -4797,7 +4797,7 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
     (void)pc_memo(c, name);   /* the stamps: a stale table is cleared with pc_tab's */
     unsigned b = (sp_strhash(name) * 31u + (unsigned)fi) % PC_BUCKETS;
     for (e = pf_tab[b]; e; e = e->next)
-      if (e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
+      if (!e->sg && e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
     e = sp_xcalloc(1, sizeof *e);
     e->name = sp_xstrdup(name);
     e->fi = fi;
@@ -5227,6 +5227,8 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
       for (int b = 0; b < PC_BUCKETS; b++) {
         for (struct pc_entry *o = cc_tab[b]; o; ) { struct pc_entry *nx = o->next; o->next = pc_retired; pc_retired = o; o = nx; }
         cc_tab[b] = NULL;
+        for (struct pc_entry *o = pf_tab[b]; o; ) { struct pc_entry *nx = o->next; o->next = pc_retired; pc_retired = o; o = nx; }
+        pf_tab[b] = NULL;
       }
       cc_gen_stamp = sm_gen; cc_nscopes_stamp = c->nscopes; cc_nclasses_stamp = c->nclasses; cc_table_stamp = comp_table_gen;
     }
@@ -5246,6 +5248,44 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
     }
   }
   mtab_leave(c);
+  *n = e->n; return e->cands;
+}
+
+/* The class-method candidates of `name` for the call `id`:
+   comp_cmethod_candidates less the classes/modules the call's receiver never
+   holds as a class value (cls_fact_excludes_class_value), in the same order.
+   Memoized per (name, receiver set) in pf_tab under sg = 1; a receiver with no
+   fact answers the full list itself. */
+const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name, int *n) {
+  int ncc = 0;
+  const PolyCand *p = comp_cmethod_candidates(c, name, &ncc);
+  int recv = id >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
+  int fi = cls_fact_idx(c, recv);
+  if (fi <= 0) { *n = ncc; return p; }
+  struct pc_entry *e = NULL;
+  int memo = sm_frozen && !mv_n;
+  if (memo) {
+    unsigned b = (sp_strhash(name) * 31u + (unsigned)fi + 1u) % PC_BUCKETS;
+    for (e = pf_tab[b]; e; e = e->next)
+      if (e->sg && e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
+    e = sp_xcalloc(1, sizeof *e);
+    e->name = sp_xstrdup(name);
+    e->fi = fi;
+    e->sg = 1;
+    e->next = pf_tab[b]; pf_tab[b] = e;
+  }
+  else {
+    e = sp_xcalloc(1, sizeof *e);
+    e->next = pc_retired; pc_retired = e;
+  }
+  e->cands = ncc ? sp_xmalloc(sizeof *e->cands * (size_t)ncc) : NULL;
+  e->n = 0;
+  int cr = comp_core_class(c, CORE_CLASS_REOPEN);
+  for (int i = 0; i < ncc; i++) {
+    int k = p[i].cls;
+    if (k == cr || !cls_fact_excludes_class_value(c, recv, k))
+      e->cands[e->n++] = p[i];
+  }
   *n = e->n; return e->cands;
 }
 

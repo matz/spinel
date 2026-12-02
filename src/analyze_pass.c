@@ -16951,10 +16951,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
             changed |= bind_call_params(c, id, pm);
           }
         }
-        pcs = comp_cmethod_candidates(c, name, &npc);
+        pcs = comp_cmethod_candidates_at(c, id, name, &npc);
         for (int pi = 0; pi < npc; pi++) {
           int pm = cplan_cand_target(c, id, name, &pcs[pi], CT_CMETHOD);
-          if (method_takes_call_args(c, &c->scopes[pm], id)) {
+          if (pm >= 0 && method_takes_call_args(c, &c->scopes[pm], id)) {
             c->scopes[pm].cand_bound = 1;
             changed |= bind_call_params(c, id, pm);
           }

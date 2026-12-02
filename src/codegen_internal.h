@@ -2989,6 +2989,9 @@ int arm_arg_param(Compiler *c, Scope *m);
 int exc_text_method(Compiler *c, int i, int want_message, int *dcls);
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b);
 void emit_zero_arg_boxed_call(Compiler *c, int mi, const char *self, Buf *b);
+/* Does `given` arguments into m fail its count rule? Then msg holds CRuby's
+   ArgumentError message. (codegen_fold.c) */
+int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n);
 int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
                        Buf *pre, Buf *out, int *builds, char *raise, size_t rn);
 /* emit_arm_args_text, the rest parameter taking the rooted sp_PolyArray *

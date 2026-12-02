@@ -34,3 +34,48 @@ end
   p rs
 end
 p report
+
+# An Array holding itself prints CRuby's one `[...]` line; a to_s with a NUL
+# byte keeps every byte; the arguments are all read before the first write.
+class Odd
+  def to_s; "a\0b"; end
+end
+class Tail
+  attr_reader :calls
+  def initialize; @calls = []; end
+  def write(s); @calls << s.dup; $tail = "new"; 1; end
+end
+$tail = "old"
+sink = Tail.new
+saved = $stdout
+$stdout = sink
+a = []
+a << a
+puts a, Odd.new
+$tail = "old"
+puts "first", $tail
+$stdout = saved
+p sink.calls
+
+# A write that cannot take the line and its newline raises CRuby's
+# ArgumentError; an Array subclass with a write takes them.
+class Narrow
+  def write(s = ""); 1; end
+end
+saved = $stdout
+$stdout = Narrow.new
+begin
+  puts "a"
+rescue ArgumentError => e
+  saved.puts "ArgumentError: #{e.message}"
+end
+$stdout = saved
+class Lines < Array
+  def write(s); self << s.dup; 1; end
+end
+lines = Lines.new
+$stdout = lines
+puts "a"
+print "b"
+$stdout = saved
+p lines

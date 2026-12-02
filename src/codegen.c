@@ -19782,11 +19782,19 @@ static int user_write_scope(Compiler *c, int k, int *defcls) {
 }
 /* The arguments of one arm's call of write `mi`, the texts argv[0..n): a
    parameter takes its argument converted to its slot (user_dispatch_arg,
-   whose guard joins `guard`), a rest takes the rest boxed. 0 when a slot
-   can hold no boxed value. */
+   whose guard joins `guard`), a rest takes the rest boxed. -1 when the
+   write cannot take n arguments (`def write(s = "")` handed a line and its
+   newline): `raise` then holds the statement that raises CRuby's
+   ArgumentError, as rb_io_writev's call would. 0 when a slot can hold no
+   boxed value. */
 static int user_write_arm_args(Compiler *c, int mi, const char *self, int n, const char *const *texts,
-                               Buf *guard, Buf *pre, Buf *args) {
+                               Buf *guard, Buf *pre, Buf *args, char *raise, size_t rn) {
   Scope *m = &c->scopes[mi];
+  char msg[512];
+  if (arity_count_error(c, m, n, msg, sizeof msg)) {
+    snprintf(raise, rn, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
+    return -1;
+  }
   char g[2][96], a[2][160];
   const char *conv[2];
   for (int i = 0; i < n; i++) {
@@ -19795,8 +19803,8 @@ static int user_write_arm_args(Compiler *c, int mi, const char *self, int n, con
     if (g[i][0]) buf_printf(guard, "%s(%s)", guard->len ? " && " : "", g[i]);
     conv[i] = a[i];
   }
-  char raise[640]; int builds = 0;
-  return emit_arm_args_text(c, mi, self, conv, n, pre, args, &builds, raise, sizeof raise);
+  int builds = 0;
+  return emit_arm_args_text(c, mi, self, conv, n, pre, args, &builds, raise, rn);
 }
 /* The statement that leaves an argument no slot can hold unhandled, or
    nothing when every slot takes a boxed value: the guard the arguments joined
@@ -19814,22 +19822,31 @@ static const char *user_write_guard(const Buf *guard) {
    them one call each, as CRuby's rb_io_writev hands them to a write whose
    arity is 1; any other takes them in one call. An argument a parameter's
    slot cannot hold, or a count the write cannot take, leaves the call
-   unhandled (FALSE): the stream raises its NoMethodError. */
+   unhandled (FALSE): the stream raises its NoMethodError. A count the
+   write cannot take raises CRuby's ArgumentError. The switch takes the key
+   every class switch takes (emit_obj_switch_key): an instance of an Array,
+   Hash or String subclass, boxed as its builtin, keys to its class. */
 static void emit_user_write_dispatch(Compiler *c, Buf *b) {
-  buf_puts(b, "static sp_bool sp_user_write_dispatch(sp_RbVal a, int argc, sp_RbVal *argv) {\n");
-  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
-  buf_puts(b, "  switch (a.cls_id) {\n");
+  /* (the receiver is a temp of its own: the arms take temps of theirs) */
+  int tv = ++g_tmp;
+  char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv);
+  buf_printf(b, "static sp_bool sp_user_write_dispatch(sp_RbVal %s, int argc, sp_RbVal *argv) {\n", rv);
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", rv);
+  buf_puts(b, "  switch (");
+  emit_obj_switch_key(c, tv, b);
+  buf_puts(b, ") {\n");
   for (int k = 0; k < c->nclasses; k++) {
     int defcls = -1, mi = user_write_scope(c, k, &defcls);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
-    char self[200]; snprintf(self, sizeof self, "((sp_%s *)a.v.p)", c->classes[defcls].c_name);
+    char self[200]; snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", c->classes[defcls].c_name, rv);
+    char raise[640];
     buf_printf(b, "    case %d:", k);
     int one = m->rest_idx < 0 && m->nparams == 1 && (!m->pdefault || m->pdefault[0] < 0);
     if (one) {
       const char *text = "argv[_i]";
       Buf guard = {0}, pre = {0}, args = {0};
-      if (user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args))
+      if (user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args, raise, sizeof raise) > 0)
         buf_printf(b, " for (int _i = 0; _i < argc; _i++) { %s%s(void)%s(%s%s); } return TRUE;\n",
                    user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
       else buf_puts(b, " return FALSE;\n");
@@ -19839,9 +19856,11 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
     for (int n = 1; n <= 2; n++) {
       const char *texts[2] = { "argv[0]", "argv[1]" };
       Buf guard = {0}, pre = {0}, args = {0};
-      if (user_write_arm_args(c, mi, self, n, texts, &guard, &pre, &args))
+      int r = user_write_arm_args(c, mi, self, n, texts, &guard, &pre, &args, raise, sizeof raise);
+      if (r > 0)
         buf_printf(b, " if (argc == %d) { %s%s(void)%s(%s%s); return TRUE; }",
                    n, user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+      else if (r < 0) buf_printf(b, " if (argc == %d) { %s }", n, raise);
       free(guard.p); free(pre.p); free(args.p);
     }
     buf_puts(b, " return FALSE;\n");

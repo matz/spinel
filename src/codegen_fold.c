@@ -11686,7 +11686,7 @@ void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc
 }
 
 /* See codegen_internal.h. */
-static int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
+int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
   if (arity_unjudged(c, m)) return 0;
   int nfixed = 0, nreq = 0;
   for (int i = 0; i < m->nparams; i++) {

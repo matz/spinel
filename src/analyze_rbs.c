@@ -393,6 +393,20 @@ int param_seed_holds(LocalVar *lv, TyKind at) {
   return 0;
 }
 
+/* An `Integer` seed on a parameter handed a Bignum: in RBS a Bignum is an
+   Integer, so the declaration covers it. The parameter takes the Bignum slot
+   a parameter with no seed takes from the same call (an Integer from another
+   call converts at the boundary), and the seed stays, now on that slot.
+   Pinned to the 64-bit slot, the call raised a TypeError that read "wrong
+   argument type Integer (expected Integer)". 1 on a change. */
+int param_seed_takes_bigint(LocalVar *lv, TyKind at) {
+  if (!lv->rbs_seeded || lv->rbs_type != TY_INT || at != TY_BIGINT) return 0;
+  lv->rbs_type = TY_BIGINT;
+  lv->nullable_int = 0;   /* (a Bignum slot holds nil as its own NULL) */
+  lv_set_type(lv, TY_BIGINT);
+  return 1;
+}
+
 /* And a return's against the value its body answers; a box, again, only on
    the settled types. */
 int ret_seed_holds(Scope *s, TyKind r) {

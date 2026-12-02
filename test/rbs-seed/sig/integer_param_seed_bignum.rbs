@@ -1,0 +1,15 @@
+module IpsbCalc
+  def self.big?: (Integer) -> bool
+  def self.ident: (Integer) -> Integer
+  def self.pair: (Integer, untyped) -> Array[bool]
+  def self.maybe: (Integer?) -> (Integer | Symbol)
+  def self.twice: (?Integer) -> Integer
+  def self.kw: (x: Integer, ?y: Integer) -> Integer
+  def self.info: (Integer) -> Array[untyped]
+end
+
+class IpsbAcc
+  def initialize: () -> void
+  def add: (Integer) -> IpsbAcc
+  def sum: () -> Integer
+end

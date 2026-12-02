@@ -11749,6 +11749,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       TyKind at0 = infer_type(c, anode);
       if (ty_is_hash(at0) && at0 != TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, anode);
     }
+    if (p->rbs_seeded && anode >= 0) changed |= param_seed_takes_bigint(p, infer_type(c, anode));
     if (p->rbs_seeded && (anode < 0 || param_seed_holds_arg(c, p, anode, infer_type(c, anode)))) {
       /* the declaration types the parameter; an empty-`{}`-only local passed
          here still takes the Hash it declares, as it takes an inferred
@@ -12083,6 +12084,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
         if (at == TY_VOID) at = TY_POLY;
         /* a signature's parameter keeps its type, and still types the
            empty `{}` it is handed */
+        changed |= param_seed_takes_bigint(p, at);
         if (!param_seed_holds_arg(c, p, val, at)) changed |= slot_take(c, p, at, val);
         changed |= bind_empty_hash_arg(c, p->type, val);
       }
@@ -12700,6 +12702,7 @@ int infer_default_param_types(Compiler *c) {
          which no C slot holds, and the method refused to compile. */
       if (ty_is_nil_void_or_unknown(dt)) continue;
       LocalVar *p = hp;
+      if (p) changed |= param_seed_takes_bigint(p, dt);
       if (!p || param_seed_holds(p, dt)) continue;
       /* narrow_object_arrays took the default as one of the parameter's
          sources and narrowed it anyway: a default that reads as the poly

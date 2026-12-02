@@ -67,6 +67,7 @@ typedef struct {
   int *cmi; int ncm;
   int *rd; int nrd;
   int *wr; int nwr;
+  int *sg; int nsg;
   int *inst_mi; int *inst_rep; int ninst;
   int *cm_rep;
   int *mod_mi; int *mod_rep; int nmod;
@@ -194,11 +195,10 @@ typedef struct CF {
   int all_data_hub;       /* (directed) aggregates data_hub[k] for all Data/Struct classes (-1) */
   int all_each_hub;       /* (directed) aggregates each_hub[mi] for all classes' each (-1) */
   int all_user_each_hub;  /* (directed) aggregates each_hub[mi] for all non-prelude each (-1) */
-  int *pool_dh, *pool_eh; int pool_hcap; /* (directed) per-pidx hubs for large non-every receiver sets */
+  int *pool_dh, *pool_eh, *pool_pr, *pool_pr_e; int pool_hcap; /* (directed) per-pidx hubs for large non-every receiver sets */
   /* Prebuilt class subsets for O(responders) cf_call_every on unbounded receivers */
   int *aref_cls, naref_cls;
   int *exc_cls, nexc_cls;
-  int *sg_cls, nsg_cls;
   int *mm_cls, nmm_cls;
   int *nat_cls, nnat_cls;
   int *poison_cls, npoison_cls;
@@ -1240,7 +1240,7 @@ static CFByName *cf_byname(CF *f, const char *name) {
   e->name = sp_xstrdup(name);
   e->versioned = (unsigned char)(sp_strset_has(&f->ver_names, name) != 0);
   f->bn_n++;
-  int cap = 8, ccap = 4, rcap = 4, wcap = 4, icap = 4, mcap = 4;
+  int cap = 8, ccap = 4, rcap = 4, wcap = 4, scap = 0, icap = 4, mcap = 4;
   e->mi = sp_xmalloc(sizeof(int) * (size_t)cap); e->cmi = sp_xmalloc(sizeof(int) * (size_t)ccap);
   e->cm_rep = sp_xmalloc(sizeof(int) * (size_t)ccap);
   e->rd = sp_xmalloc(sizeof(int) * (size_t)rcap); e->wr = sp_xmalloc(sizeof(int) * (size_t)wcap);
@@ -1314,6 +1314,10 @@ static CFByName *cf_byname(CF *f, const char *name) {
     if (has_wr) {
       SP_VEC_ENSURE(e->wr, wcap, e->nwr + 1, 4);
       e->wr[e->nwr++] = k;
+    }
+    if (comp_is_sg_reader(&c->classes[k], name) || (is_w && comp_is_sg_writer(&c->classes[k], base))) {
+      SP_VEC_ENSURE(e->sg, scap, e->nsg + 1, 4);
+      e->sg[e->nsg++] = k;
     }
     if (!f->mod[k]) {
       int own = (mi >= 0) || has_rd || has_wr;
@@ -2302,7 +2306,9 @@ static void cf_pool_hub_ensure(CF *f, int pidx) {
   while (ncap <= pidx) ncap *= 2;
   f->pool_dh = sp_xrealloc(f->pool_dh, sizeof(int) * (size_t)ncap);
   f->pool_eh = sp_xrealloc(f->pool_eh, sizeof(int) * (size_t)ncap);
-  for (int i = f->pool_hcap; i < ncap; i++) f->pool_dh[i] = f->pool_eh[i] = -1;
+  f->pool_pr = sp_xrealloc(f->pool_pr, sizeof(int) * (size_t)ncap);
+  f->pool_pr_e = sp_xrealloc(f->pool_pr_e, sizeof(int) * (size_t)ncap);
+  for (int i = f->pool_hcap; i < ncap; i++) f->pool_dh[i] = f->pool_eh[i] = f->pool_pr[i] = f->pool_pr_e[i] = -1;
   f->pool_hcap = ncap;
 }
 
@@ -2312,6 +2318,24 @@ static void cf_protocol_returns(CF *f, int v, int el) {
   if (pidx == CF_ALL || pidx == CF_EMPTY) return;
   if (!f->pr_built) cf_proto_ret_build(f);
   if (f->pool[pidx].n == 0) return;
+  if (f->directed && f->pool[pidx].n > 8) {
+    cf_pool_hub_ensure(f, pidx);
+    int h = f->pool_pr[pidx], he = f->pool_pr_e[pidx];
+    if (h < 0) {
+      h = cf_new_el(f); he = cf_new_el(f);
+      f->pool_pr[pidx] = h; f->pool_pr_e[pidx] = he;
+      for (int q = 0; q < CF_PRN; q++)
+        for (int i = 0; i < f->pr_n[q]; i++) {
+          if (!cf_sets_meet(&f->pool[pidx], &f->pool[f->pr_disp[q][i]])) continue;
+          int mi = f->pr_mi[q][i];
+          cf_flow(f, f->ret_el[mi], h);
+          if (q == 21) { int eh = cf_each_hub(f, mi); cf_flow(f, eh, h); cf_flow(f, eh, he); }
+        }
+    }
+    cf_flow(f, h, v);
+    cf_store(f, v, he);
+    return;
+  }
   for (int q = 0; q < CF_PRN; q++)
     for (int i = 0; i < f->pr_n[q]; i++) {
       /* (by index: a flow adds sets, and the pool they go into moves) */
@@ -3261,8 +3285,8 @@ static void cf_call_every(CF *f, int v, int recv_el, const char *nm, const char 
       int cm = call_target(c, v, kc, nm, CT_CMETHOD, NULL);
       if (cm >= 0) (void)CF_UT_E(cm);
     }
-    for (int i = 0; i < f->nsg_cls; i++) {
-      int kc = f->sg_cls[i];
+    for (int i = 0; i < b->nsg; i++) {
+      int kc = b->sg[i];
       if (is_aref && comp_class_builds_by_aref(c, kc)) continue;
       if (is_exc && exc_ctor_class(c, v, kc)) continue;
       int cm = call_target(c, v, kc, nm, CT_CMETHOD, NULL);
@@ -6075,13 +6099,12 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
     f.fam[k] = r;
   }
   {
-    int caref = 0, cexc = 0, csg = 0, cmm = 0, cnat = 0, cpois = 0, cdata = 0, cstruct = 0, ceach = 0;
+    int caref = 0, cexc = 0, cmm = 0, cnat = 0, cpois = 0, cdata = 0, cstruct = 0, ceach = 0;
     for (int k = 0; k < c->nclasses; k++) {
       const ClassInfo *ci = &c->classes[k];
       if (comp_class_builds_by_aref(c, k)) cf_push_int(&f.aref_cls, &f.naref_cls, &caref, k);
       if (class_is_exc_subclass(c, k) || (ci->name && is_builtin_reopen(ci->name) && is_builtin_exception_name(ci->name)))
         cf_push_int(&f.exc_cls, &f.nexc_cls, &cexc, k);
-      if (ci->nsg_readers > 0 || ci->nsg_writers > 0) cf_push_int(&f.sg_cls, &f.nsg_cls, &csg, k);
       if (!f.mod[k] && comp_method_in_chain(c, k, "method_missing", NULL) >= 0) cf_push_int(&f.mm_cls, &f.nmm_cls, &cmm, k);
       if (cf_class_has_natives(&f, k)) cf_push_int(&f.nat_cls, &f.nnat_cls, &cnat, k);
       if (ci->name && cf_poison_const(ci->name)) cf_push_int(&f.poison_cls, &f.npoison_cls, &cpois, k);
@@ -6410,12 +6433,12 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   for (int k = 0; k < f.ent_cap; k++) free((char *)f.ent[k].name);
   free(f.ent);
   for (int k = 0; k < f.bn_cap; k++) if (f.bn[k].name) {
-    free((char *)f.bn[k].name); free(f.bn[k].mi); free(f.bn[k].cmi); free(f.bn[k].rd); free(f.bn[k].wr);
+    free((char *)f.bn[k].name); free(f.bn[k].mi); free(f.bn[k].cmi); free(f.bn[k].rd); free(f.bn[k].wr); free(f.bn[k].sg);
     free(f.bn[k].inst_mi); free(f.bn[k].inst_rep); free(f.bn[k].cm_rep); free(f.bn[k].mod_mi); free(f.bn[k].mod_rep);
   }
   free(f.bn);
-  free(f.data_hub); free(f.each_hub); free(f.pool_dh); free(f.pool_eh);
-  free(f.aref_cls); free(f.exc_cls); free(f.sg_cls); free(f.mm_cls); free(f.nat_cls);
+  free(f.data_hub); free(f.each_hub); free(f.pool_dh); free(f.pool_eh); free(f.pool_pr); free(f.pool_pr_e);
+  free(f.aref_cls); free(f.exc_cls); free(f.mm_cls); free(f.nat_cls);
   free(f.poison_cls); free(f.data_cls); free(f.struct_cls); free(f.each_cls); free(f.each_mi);
   sp_strset_free_refs(&f.ver_names);
   if (directed && getenv("SPINEL_CLS_FLOW")) fprintf(stderr, "cls-flow-stats: elements %d objects %d edges %ld pts-adds %ld drain-visits %ld rounds %d\n", f.nel, f.nobj, f.st_edges, f.st_pts, f.st_drain, f.round + 1);

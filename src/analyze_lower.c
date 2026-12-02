@@ -75,6 +75,9 @@ typedef struct {
    one row. Where a row must come before another, the order is in the
    stage's list (an_phase_desugar_register). */
 static const Lowering lowerings[LW__COUNT] = {
+  [LW_FORWARDABLE_DELEGATORS] = { "desugar_forwardable_delegators", 0, { NK_StatementsNode },
+    desugar_forwardable_delegators_at, desugar_forwardable_delegators_left,
+    "`def_delegator(s)` in a body", desugar_forwardable_delegators_gate },
   [LW_NIL_BLOCK_ARG] = { "desugar_nil_block_arg", 0, { NK_CallNode },
     desugar_nil_block_arg_at, desugar_nil_block_arg_left, "`m(&nil)`" },
   [LW_GUARDED_INCLUDE] = { "desugar_guarded_include", 0, { NK_UnlessNode },
@@ -389,7 +392,7 @@ static int lower_gate(Compiler *c, LowerCtx *lc, const Lowering *w) {
    as well. */
 static int lower_span_gate(Compiler *c, LowerCtx *lc, const Lowering *w) {
   int row = (int)(w - lowerings);
-  if (!lc->span_gate[row]) {
+  if (!lc->span_gate[row] || (row == LW_FORWARDABLE_DELEGATORS && lc->span_gate[row] == 1)) {
     int yes = w->gate(c, lc) != 0;
     lc->span_gate[row] = yes ? 2 : 1;
     lc->span_ids[row] = lc->ids;
@@ -599,6 +602,8 @@ static int lower_span_sites(Compiler *c, LowerCtx *lc, const Lowering *w) {
     else if (lc->span_now) lower_later(lc, (int)(w - lowerings), s->owner);
     else n += lower_site(c, lc, w, s->owner, 0, NULL);
   }
+  if (s->body >= 0 && kind_set_has(&set, nt_kind(nt, s->body)))
+    n += lower_site(c, lc, w, s->body, 0, NULL);
   for (int i = 0; i < s->nnodes; i++)
     if (s->nodes[i] < lc->n0 && lower_enters(nt, w, &set, s->nodes[i])) n += lower_site(c, lc, w, s->nodes[i], 0, NULL);
   for (int id = s->count0; id < lc->n0; id++)

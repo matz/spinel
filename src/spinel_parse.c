@@ -588,18 +588,11 @@ static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
 }
 
 /* A def's fields: its name, parameters, body and receiver, and its locals */
-static const pm_node_t *g_body_owner_path;   /* (below: the class or module whose body is being flattened) */
 static void flat_def(int id, const pm_def_node_t *n) {
   emit_const_name(id, "name", n->name);
   decl_push(id);
-  /* (in the method's body, and its parameters' defaults, `self` is the
-     receiver the method runs on, a subclass's too, not the class whose body
-     holds it: no owner there) */
-  const pm_node_t *saved_owner = g_body_owner_path;
-  g_body_owner_path = NULL;
   emit_ref(id, "parameters", (pm_node_t *)n->parameters);
   emit_ref(id, "body", (pm_node_t *)n->body);
-  g_body_owner_path = saved_owner;
   decl_pop();
   emit_ref(id, "receiver", (pm_node_t *)n->receiver);
   out_scope_locals(id, &n->locals);
@@ -807,40 +800,6 @@ static size_t sp_quoted_recv_sym(const pm_node_t *n, const char **s) {
 static int sp_word_char(char ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
 }
-/* The text of a String literal with no interpolation or escape (`"@io"`,
-   `'size'`), a slice of the source; 0 for any other node. Forwardable takes a
-   String wherever it takes a Symbol: an accessor is source text either way,
-   a method name the same name. */
-static size_t sp_plain_str(const pm_node_t *n, const char **s) {
-  if (!n || PM_NODE_TYPE(n) != PM_STRING_NODE) return 0;
-  const pm_string_node_t *y = (const pm_string_node_t *)n;
-  if (!y->opening_loc.start || y->opening_loc.end - y->opening_loc.start != 1 ||
-      (*y->opening_loc.start != '"' && *y->opening_loc.start != '\'') ||
-      !y->closing_loc.start || !y->content_loc.start) return 0;
-  for (const uint8_t *p = y->content_loc.start; p < y->content_loc.end; p++) if (*p == '\\') return 0;
-  *s = (const char *)y->content_loc.start;
-  return (size_t)(y->content_loc.end - y->content_loc.start);
-}
-/* A method name given as a String: word characters, with a trailing ?, ! or
-   = (the shapes a plain Symbol of a method name has besides operators). */
-static int sp_str_method_name(const char *s, size_t n) {
-  size_t e = n;
-  if (e > 1 && (s[e - 1] == '?' || s[e - 1] == '!' || s[e - 1] == '=')) e--;
-  if (e == 0 || (s[0] >= '0' && s[0] <= '9')) return 0;
-  for (size_t i = 0; i < e; i++)
-    if (!sp_word_char(s[i]) && (unsigned char)s[i] < 0x80) return 0;
-  return 1;
-}
-/* The source text of a constant accessor (`def_delegators ColorParser, ...`,
-   `Faraday::Utils`): Forwardable writes the Module's name where a Symbol
-   accessor's text goes. A path from the top (`::X`) is not taken. */
-static size_t sp_const_accessor(const pm_node_t *n, const char **s) {
-  const pm_node_t *p = n;
-  while (p && PM_NODE_TYPE(p) == PM_CONSTANT_PATH_NODE) p = ((const pm_constant_path_node_t *)p)->parent;
-  if (!p || PM_NODE_TYPE(p) != PM_CONSTANT_READ_NODE) return 0;
-  *s = (const char *)n->location.start;
-  return (size_t)(n->location.end - n->location.start);
-}
 
 /* `&:name` as a block argument: the block `{ |_spx| _spx.name }` (marked
    sym_proc_block, which a user's own `{ |_spx| _spx.m }` is not), for a
@@ -899,535 +858,6 @@ static pm_node_t *sp_sym_proc_block(pm_node_t *node) {
   pm_node_t *call = sp_made_call(sp_made_lvar("_spx", node), sp_made_id(s, n), NULL, 0, node);
   b->body = &sp_made_stmts(call, node)->base;
   return &b->base;
-}
-
-/* The receiver `def_delegators :recv` names, as Ruby reads `recv.m`: an
-   ivar (`:@io`), a constant, self, nil, true, false, or a method of the
-   object (a vcall unless it ends in `?` or `!`), or a chain of method calls
-   on one of those (`"@resolver.color"`, as pastel writes it: Forwardable
-   pastes the accessor's text in front of the call). A new node per read;
-   NULL for any other spelling. */
-static pm_node_t *sp_fw_recv(const char *s, size_t n, const pm_node_t *at) {
-  if (n == 0) return NULL;
-  /* `recv.name`: the last call of a chain, on the receiver before it */
-  size_t dot = 0;
-  for (size_t k = 1; k + 1 < n; k++) if (s[k] == '.') dot = k;
-  if (dot) {
-    const char *m = s + dot + 1;
-    size_t ml = n - dot - 1;
-    size_t me = ml > 1 && (m[ml - 1] == '?' || m[ml - 1] == '!') ? ml - 1 : ml;
-    if (m[0] >= '0' && m[0] <= '9') return NULL;
-    for (size_t j = 0; j < me; j++) if (!sp_word_char(m[j])) return NULL;
-    pm_node_t *recv = sp_fw_recv(s, dot, at);
-    if (!recv) return NULL;
-    return sp_made_call(recv, sp_made_id(m, ml), NULL, 0, at);
-  }
-  /* a constant path (`:'Faraday::Utils'`): the last segment a constant
-     name, on the path before it */
-  size_t last = 0;
-  for (size_t k = 1; k + 1 < n; k++) if (s[k] == ':' && s[k + 1] == ':') last = k;
-  if (last) {
-    const char *t = s + last + 2;
-    size_t tl = n - last - 2;
-    if (tl == 0 || t[0] < 'A' || t[0] > 'Z') return NULL;
-    for (size_t j = 0; j < tl; j++) if (!sp_word_char(t[j])) return NULL;
-    pm_node_t *parent = sp_fw_recv(s, last, at);
-    if (!parent) return NULL;
-    if (PM_NODE_TYPE(parent) != PM_CONSTANT_READ_NODE && PM_NODE_TYPE(parent) != PM_CONSTANT_PATH_NODE) {
-      pm_node_destroy((pm_parser_t *)g_parser, parent);
-      return NULL;
-    }
-    pm_constant_path_node_t *cp = sp_made(PM_CONSTANT_PATH_NODE, sizeof *cp, at);
-    cp->parent = parent;
-    cp->name = sp_made_id(t, tl);
-    return &cp->base;
-  }
-  size_t i = s[0] == '@' ? 1 : 0, e = n;
-  if (i == 0 && n > 1 && (s[n - 1] == '?' || s[n - 1] == '!')) e = n - 1;
-  if (i >= e || (s[i] >= '0' && s[i] <= '9')) return NULL;
-  for (size_t k = i; k < e; k++) if (!sp_word_char(s[k])) return NULL;
-  pm_node_type_t lit = n == 4 && !memcmp(s, "self", 4) ? PM_SELF_NODE : n == 3 && !memcmp(s, "nil", 3) ? PM_NIL_NODE
-                     : n == 4 && !memcmp(s, "true", 4) ? PM_TRUE_NODE : n == 5 && !memcmp(s, "false", 5) ? PM_FALSE_NODE : 0;
-  if (lit) return sp_made(lit, sizeof(pm_node_t), at);
-  if (i == 1) {
-    pm_instance_variable_read_node_t *v = sp_made(PM_INSTANCE_VARIABLE_READ_NODE, sizeof *v, at);
-    v->name = sp_made_id(s, n);
-    return &v->base;
-  }
-  if (s[0] >= 'A' && s[0] <= 'Z' && e == n) {
-    pm_constant_read_node_t *k = sp_made(PM_CONSTANT_READ_NODE, sizeof *k, at);
-    k->name = sp_made_id(s, n);
-    return &k->base;
-  }
-  return sp_made_call(NULL, sp_made_id(s, n), NULL, e == n, at);
-}
-
-/* One forwarding def, `als` delegating to `meth` of the receiver:
-   `def als(*_fw_a) = _fw_a.length == 0 ? R.meth : R.meth(*_fw_a)`; for an
-   `each` / `each_*` target the caller's block too, as `&_fw_b` where one
-   was given. The arity
-   split keeps a zero-argument delegation off the splat path (a builtin
-   target's optional-argument arm would otherwise see the empty rest array
-   as an argument). A setter alias (`:timer_a=`) is
-   `def als(_fw_v); R.target = _fw_v; end`, the target written as the
-   assignment the delegate would make, whether or not `meth` is itself a
-   setter (#4518). `def self.als` under def_single_delegator(s). */
-static pm_node_t *sp_fw_def(const char *r, size_t rl, const char *meth, size_t ml, const char *als, size_t al,
-                            int single, const pm_node_t *at) {
-  pm_def_node_t *d = sp_made(PM_DEF_NODE, sizeof *d, at);
-  d->name = sp_made_id(als, al);
-  if (single) d->receiver = sp_made(PM_SELF_NODE, sizeof(pm_self_node_t), at);
-  d->parameters = sp_made(PM_PARAMETERS_NODE, sizeof *d->parameters, at);
-  pm_node_t *body;
-  if (al > 1 && als[al - 1] == '=' && sp_word_char(als[al - 2])) {
-    pm_required_parameter_node_t *v = sp_made(PM_REQUIRED_PARAMETER_NODE, sizeof *v, at);
-    v->name = sp_made_id("_fw_v", 5);
-    sp_append(&d->parameters->requireds, &v->base);
-    size_t tl = ml > 1 && meth[ml - 1] == '=' ? ml - 1 : ml;
-    char *tn = malloc(tl + 1);
-    if (!tn) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-    memcpy(tn, meth, tl);
-    tn[tl] = '=';
-    body = sp_made_call(sp_fw_recv(r, rl, at), sp_made_id(tn, tl + 1), sp_made_lvar("_fw_v", at), 0, at);
-    body->flags |= PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE;   /* written as the assignment */
-    free(tn);
-  }
-  else {
-    pm_rest_parameter_node_t *rest = sp_made(PM_REST_PARAMETER_NODE, sizeof *rest, at);
-    rest->name = sp_made_id("_fw_a", 5);
-    d->parameters->rest = &rest->base;
-    /* The caller's block goes on to an each target: `def_delegators :@a,
-       :each` with `include Enumerable` reaches each with Enumerable's
-       block, and without it every Enumerable method answered empty. Only
-       an each, whose target is an iterator too: another name may be a
-       builtin that takes no block, which has no arm for one. */
-    int blk = (ml == 4 && !memcmp(meth, "each", 4)) || (ml > 5 && !memcmp(meth, "each_", 5));
-    if (blk) {
-      pm_block_parameter_node_t *bp = sp_made(PM_BLOCK_PARAMETER_NODE, sizeof *bp, at);
-      bp->name = sp_made_id("_fw_b", 5);
-      d->parameters->block = bp;
-    }
-    /* `block_given? ? <split with &_fw_b> : <split without>`: a call with
-       no block hands the target none, and each answers its Enumerator */
-    pm_node_t *arm[2] = { NULL, NULL };
-    for (int wb = 0; wb < 1 + blk; wb++) {
-      pm_integer_node_t *zero = sp_made(PM_INTEGER_NODE, sizeof *zero, at);
-      pm_node_t *len = sp_made_call(sp_made_lvar("_fw_a", at), sp_made_id("length", 6), NULL, 0, at);
-      pm_if_node_t *f = sp_made(PM_IF_NODE, sizeof *f, at);
-      f->predicate = sp_made_call(len, sp_made_id("==", 2), &zero->base, 0, at);
-      pm_node_t *c0 = sp_made_call(sp_fw_recv(r, rl, at), sp_made_id(meth, ml), NULL, 0, at);
-      f->statements = sp_made_stmts(c0, at);
-      pm_splat_node_t *all = sp_made(PM_SPLAT_NODE, sizeof *all, at);
-      all->expression = sp_made_lvar("_fw_a", at);
-      pm_else_node_t *e = sp_made(PM_ELSE_NODE, sizeof *e, at);
-      pm_node_t *c1 = sp_made_call(sp_fw_recv(r, rl, at), sp_made_id(meth, ml), &all->base, 0, at);
-      e->statements = sp_made_stmts(c1, at);
-      f->subsequent = &e->base;
-      if (wb) {
-        pm_node_t *cs[2] = { c0, c1 };
-        for (int k = 0; k < 2; k++) {
-          pm_block_argument_node_t *ba = sp_made(PM_BLOCK_ARGUMENT_NODE, sizeof *ba, at);
-          ba->expression = sp_made_lvar("_fw_b", at);
-          ((pm_call_node_t *)cs[k])->block = &ba->base;
-        }
-      }
-      arm[wb] = &f->base;
-    }
-    if (blk) {
-      pm_if_node_t *g = sp_made(PM_IF_NODE, sizeof *g, at);
-      g->predicate = sp_made_call(NULL, sp_made_id("block_given?", 12), NULL, 1, at);
-      g->statements = sp_made_stmts(arm[1], at);
-      pm_else_node_t *ge = sp_made(PM_ELSE_NODE, sizeof *ge, at);
-      ge->statements = sp_made_stmts(arm[0], at);
-      g->subsequent = &ge->base;
-      body = &g->base;
-    }
-    else body = arm[0];
-  }
-  d->body = &sp_made_stmts(body, at)->base;
-  return &d->base;
-}
-
-static int sp_const_symbol_list(const char *src, size_t len, size_t before, const char *name,
-                                char (**out)[160], int *nout);
-/* Forwardable's `def_delegator :recv, :meth[, :alias]` and
-   `def_delegators :recv, :m1, :m2, ...` (and def_instance_delegator(s),
-   their aliases, and SingleForwardable's def_single_delegator(s), which
-   delegate at the class level) over literal Symbols or Strings, or the names a
-   constant holds (`*NAMES`, sp_const_symbol_list, as Rack::Lint writes it);
-   the accessor may also be a constant (`ColorParser`, sp_const_accessor),
-   as a statement on lines of its own: the forwarding defs it stands for,
-   appended to `out`. 0 for any other statement; a def_delegators left as a
-   call is refused where it is written (check_unrewritten_delegators). */
-static const pm_node_t *g_body_owner_path = NULL;   /* the class or module whose body is being flattened (flat_class) */
-/* The text of an interpolated Symbol `:"#{var}="` whose parts are literal
-   text and reads of the loop variable `var`, with `elem` for the variable
-   (`completion_proc=`), into buf; 0 for any other node or part. */
-static size_t sp_interp_sym_text(const pm_node_t *n, const char *var, const char *elem, char *buf, size_t cap) {
-  if (!n || !var || PM_NODE_TYPE(n) != PM_INTERPOLATED_SYMBOL_NODE) return 0;
-  const pm_interpolated_symbol_node_t *y = (const pm_interpolated_symbol_node_t *)n;
-  size_t o = 0;
-  for (size_t i = 0; i < y->parts.size; i++) {
-    const pm_node_t *p = y->parts.nodes[i];
-    const char *add = NULL; size_t al = 0;
-    if (PM_NODE_TYPE(p) == PM_STRING_NODE) {
-      add = (const char *)pm_string_source(&((const pm_string_node_t *)p)->unescaped);
-      al = pm_string_length(&((const pm_string_node_t *)p)->unescaped);
-    }
-    else if (PM_NODE_TYPE(p) == PM_EMBEDDED_STATEMENTS_NODE) {
-      const pm_statements_node_t *st = ((const pm_embedded_statements_node_t *)p)->statements;
-      if (!st || st->body.size != 1 || PM_NODE_TYPE(st->body.nodes[0]) != PM_LOCAL_VARIABLE_READ_NODE) return 0;
-      char *vn = cstr(((const pm_local_variable_read_node_t *)st->body.nodes[0])->name);
-      int same = !strcmp(vn, var);
-      free(vn);
-      if (!same) return 0;
-      add = elem; al = strlen(elem);
-    }
-    else return 0;
-    if (o + al + 1 > cap) return 0;
-    memcpy(buf + o, add, al); o += al;
-  }
-  buf[o] = 0;
-  return o;
-}
-static int sp_lower_delegators_subst(pm_node_t *stmt, pm_node_list_t *out, const char *var, const char *elem);
-static int sp_lower_delegators(pm_node_t *stmt, pm_node_list_t *out) {
-  return sp_lower_delegators_subst(stmt, out, NULL, NULL);
-}
-/* ...with the loop variable `var` read as the text `elem` in an interpolated
-   Symbol name (a loop over a table, sp_lower_delegator_loop); NULL for none */
-static int sp_lower_delegators_subst(pm_node_t *stmt, pm_node_list_t *out, const char *var, const char *elem) {
-  if (PM_NODE_TYPE(stmt) != PM_CALL_NODE) return 0;
-  pm_call_node_t *c = (pm_call_node_t *)stmt;
-  if (c->receiver || c->block || !c->arguments || c->arguments->arguments.size < 2) return 0;
-  const pm_constant_t *k = pm_constant_pool_id_to_constant(&g_parser->constant_pool, c->name);
-  const char *nm = (const char *)k->start;
-  size_t bl = k->length > 0 && nm[k->length - 1] == 's' ? k->length - 1 : k->length;
-  int plural = bl < k->length, single = bl == 20 && !memcmp(nm, "def_single_delegator", 20);
-  if (!single && !(bl == 13 && !memcmp(nm, "def_delegator", 13)) &&
-      !(bl == 22 && !memcmp(nm, "def_instance_delegator", 22))) return 0;
-  const uint8_t *src = g_parser->start, *p = stmt->location.start, *q = stmt->location.end;
-  /* (a statement of a loop's block is one by the block's statements, whatever
-     stands beside it on the line: `{ |name| def_delegators ... }`) */
-  if (!var) {
-    while (p > src && (p[-1] == ' ' || p[-1] == '\t')) p--;
-    if (p > src && p[-1] != '\n' && p[-1] != ';') return 0;
-    while (q < g_parser->end && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
-    if (q < g_parser->end && *q != '\n' && *q != '#') return 0;
-  }
-  pm_node_list_t *args = &c->arguments->arguments;
-  const char *r;
-  size_t rl = sp_plain_sym(args->nodes[0], &r);
-  if (!rl) rl = sp_quoted_recv_sym(args->nodes[0], &r);
-  if (!rl) rl = sp_plain_str(args->nodes[0], &r);
-  if (!rl) rl = sp_const_accessor(args->nodes[0], &r);
-  /* `def_instance_delegators self, :m` in a class or module body: Forwardable
-     writes the module's name where a Symbol accessor's text goes */
-  if (!rl && PM_NODE_TYPE(args->nodes[0]) == PM_SELF_NODE && g_body_owner_path)
-    rl = sp_const_accessor(g_body_owner_path, &r);
-  pm_node_t *probe = rl ? sp_fw_recv(r, rl, stmt) : NULL;
-  if (!probe) return 0;
-  pm_node_destroy((pm_parser_t *)g_parser, probe);
-  /* the names, each a copy */
-  size_t n = 0, cap = args->size + 8;
-  char **names = malloc(cap * sizeof *names);
-  if (!names) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  int ok = 1;
-  for (size_t i = 1; i < args->size && ok; i++) {
-    pm_node_t *a = args->nodes[i];
-    const char *s;
-    size_t sl = sp_plain_sym(a, &s);
-    char (*cs)[160] = NULL;
-    int ncs = 0;
-    char ibuf[160];
-    if (!sl && var && (sl = sp_interp_sym_text(a, var, elem, ibuf, sizeof ibuf)) > 0) s = ibuf;
-    if (sl && s[0] != '@' && s[0] != '$') ncs = 1;
-    else if (!sl && (sl = sp_plain_str(a, &s)) > 0 && sp_str_method_name(s, sl)) ncs = 1;
-    else if (PM_NODE_TYPE(a) == PM_SPLAT_NODE && ((pm_splat_node_t *)a)->expression &&
-             PM_NODE_TYPE(((pm_splat_node_t *)a)->expression) == PM_CONSTANT_READ_NODE) {
-      char *cn = cstr(((pm_constant_read_node_t *)((pm_splat_node_t *)a)->expression)->name);
-      if (!sp_const_symbol_list((const char *)src, (size_t)(g_parser->end - src),
-                                (size_t)(stmt->location.start - src), cn, &cs, &ncs)) ok = 0;
-      free(cn);
-    }
-    else ok = 0;
-    for (int j = 0; j < ncs && ok; j++) {
-      if (n == cap) {
-        cap *= 2;
-        char **nn = realloc(names, cap * sizeof *names);
-        if (!nn) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-        names = nn;
-      }
-      size_t l = cs ? strlen(cs[j]) : sl;
-      char *nm1 = malloc(l + 1);
-      if (!nm1) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-      memcpy(nm1, cs ? cs[j] : s, l);
-      nm1[l] = '\0';
-      names[n++] = nm1;
-    }
-    free(cs);
-  }
-  if (ok && (n == 0 || (!plural && n > 2))) ok = 0;
-  if (ok && !plural)
-    sp_append(out, sp_fw_def(r, rl, names[0], strlen(names[0]), names[n - 1], strlen(names[n - 1]),
-                             single, stmt));
-  for (size_t i = 0; ok && plural && i < n; i++)
-    sp_append(out, sp_fw_def(r, rl, names[i], strlen(names[i]), names[i], strlen(names[i]), single, stmt));
-  for (size_t i = 0; i < n; i++) free(names[i]);
-  free(names);
-  return ok;
-}
-
-/* The text of a Symbol or String literal element of a table (`%i(a b)`,
-   `%w(a b)`, `[:a, "b"]`), with no escape or interpolation in it; 0 for any
-   other node */
-static size_t sp_sym_or_str_value(const pm_node_t *n, const char **s) {
-  if (!n) return 0;
-  if (PM_NODE_TYPE(n) == PM_SYMBOL_NODE) {
-    const pm_symbol_node_t *y = (const pm_symbol_node_t *)n;
-    if (!y->value_loc.start) return 0;
-    for (const uint8_t *p = y->value_loc.start; p < y->value_loc.end; p++) if (*p == '\\' || *p == '#') return 0;
-    *s = (const char *)y->value_loc.start;
-    return (size_t)(y->value_loc.end - y->value_loc.start);
-  }
-  if (PM_NODE_TYPE(n) == PM_STRING_NODE) {
-    const pm_string_node_t *y = (const pm_string_node_t *)n;
-    *s = (const char *)pm_string_source(&y->unescaped);
-    return pm_string_length(&y->unescaped);
-  }
-  return 0;
-}
-/* The literal Array of Symbol or String names a node stands for: the Array
-   itself, in parentheses, or through `.freeze`, `.each(&method(:attr_reader))`
-   and the like, whose value the Array is; NULL for another value. */
-static const pm_array_node_t *sp_names_array(const pm_node_t *v) {
-  while (v) {
-    if (PM_NODE_TYPE(v) == PM_ARRAY_NODE) return (const pm_array_node_t *)v;
-    if (PM_NODE_TYPE(v) == PM_PARENTHESES_NODE) {
-      const pm_node_t *b = ((const pm_parentheses_node_t *)v)->body;
-      if (!b || PM_NODE_TYPE(b) != PM_STATEMENTS_NODE || ((const pm_statements_node_t *)b)->body.size != 1) return NULL;
-      v = ((const pm_statements_node_t *)b)->body.nodes[0];
-      continue;
-    }
-    if (PM_NODE_TYPE(v) == PM_CALL_NODE) {
-      const pm_call_node_t *c = (const pm_call_node_t *)v;
-      char *m = cstr(c->name);
-      int freeze = !strcmp(m, "freeze"), each = !strcmp(m, "each");
-      free(m);
-      if (!c->receiver || c->arguments) return NULL;
-      /* (`each` answers its receiver only through a method's block,
-         `&method(:attr_reader)`: a block of its own may `break` another
-         value; `freeze` takes no block) */
-      if (freeze && c->block) return NULL;
-      if (each) {
-        if (!c->block || PM_NODE_TYPE(c->block) != PM_BLOCK_ARGUMENT_NODE) return NULL;
-        const pm_node_t *e = ((const pm_block_argument_node_t *)c->block)->expression;
-        if (!e || PM_NODE_TYPE(e) != PM_CALL_NODE) return NULL;
-        const pm_call_node_t *mc = (const pm_call_node_t *)e;
-        char *mm = cstr(mc->name);
-        int is_method = !strcmp(mm, "method");
-        free(mm);
-        if (!is_method || mc->receiver || mc->block || !mc->arguments || mc->arguments->arguments.size != 1 ||
-            PM_NODE_TYPE(mc->arguments->arguments.nodes[0]) != PM_SYMBOL_NODE) return NULL;
-      }
-      else if (!freeze) return NULL;
-      v = c->receiver;
-      continue;
-    }
-    return NULL;
-  }
-  return NULL;
-}
-/* Does the tree under `node` name the constant `name` (a bare read, a
-   path's last name, or a write of it)? */
-typedef struct { const char *name; int hit; int writes_only; } SpNamesConst;
-static bool sp_names_const_visit(const pm_node_t *node, void *data) {
-  SpNamesConst *w = data;
-  if (w->hit) return false;
-  pm_constant_id_t id = 0;
-  switch (PM_NODE_TYPE(node)) {
-    case PM_CONSTANT_READ_NODE: if (w->writes_only) return true; id = ((const pm_constant_read_node_t *)node)->name; break;
-    case PM_CONSTANT_PATH_NODE: if (w->writes_only) return true; id = ((const pm_constant_path_node_t *)node)->name; break;
-    case PM_CONSTANT_WRITE_NODE: id = ((const pm_constant_write_node_t *)node)->name; break;
-    case PM_CONSTANT_PATH_WRITE_NODE: {
-      const pm_node_t *t = (const pm_node_t *)((const pm_constant_path_write_node_t *)node)->target;
-      if (t && PM_NODE_TYPE(t) == PM_CONSTANT_PATH_NODE) id = ((const pm_constant_path_node_t *)t)->name;
-      break;
-    }
-    case PM_CONSTANT_OR_WRITE_NODE: id = ((const pm_constant_or_write_node_t *)node)->name; break;
-    case PM_CONSTANT_AND_WRITE_NODE: id = ((const pm_constant_and_write_node_t *)node)->name; break;
-    case PM_CONSTANT_OPERATOR_WRITE_NODE: id = ((const pm_constant_operator_write_node_t *)node)->name; break;
-    case PM_CONSTANT_TARGET_NODE: id = ((const pm_constant_target_node_t *)node)->name; break;
-    default: return true;
-  }
-  if (id) {
-    char *cn = cstr(id);
-    if (!strcmp(cn, w->name)) w->hit = 1;
-    free(cn);
-  }
-  return !w->hit;
-}
-/* The constant `name`'s literal Array of names in the body `list` (its
-   `NAME = %i(...)` statement, or the value `.each(&method(:attr_reader))`
-   leaves it), as texts into out; -1 for none or another value. The write
-   must be the one statement of the body that names the constant besides
-   the loop (statement `loop` of the list, or none, for a body a class of
-   the body holds whole) and stand ahead of it: a second write, or a
-   statement that may change the table (`NAMES << :b`), leaves the loop
-   as written. */
-static int sp_body_const_names(const pm_node_list_t *list, const char *name, const pm_node_t *loop, char ***out) {
-  size_t w = (size_t)-1, at = list ? list->size : 0;
-  for (size_t i = 0; list && i < list->size; i++) {
-    const pm_node_t *s = list->nodes[i];
-    if (s == loop) { at = i; continue; }
-    SpNamesConst v = { name, 0, 0 };
-    pm_visit_node(s, sp_names_const_visit, &v);
-    if (!v.hit) continue;
-    if (w != (size_t)-1 || PM_NODE_TYPE(s) != PM_CONSTANT_WRITE_NODE) return -1;
-    char *cn = cstr(((const pm_constant_write_node_t *)s)->name);
-    int hit = !strcmp(cn, name);
-    free(cn);
-    if (!hit) return -1;
-    w = i;
-  }
-  if (w == (size_t)-1 || w >= at) return -1;
-  {
-    const pm_node_t *s = list->nodes[w];
-    const pm_array_node_t *arr = sp_names_array(((const pm_constant_write_node_t *)s)->value);
-    if (!arr) return -1;
-    char **names = malloc(sizeof *names * (arr->elements.size ? arr->elements.size : 1));
-    if (!names) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-    int n = 0;
-    for (size_t e = 0; e < arr->elements.size; e++) {
-      const char *t; size_t tl = sp_sym_or_str_value(arr->elements.nodes[e], &t);
-      if (!tl) { for (int k = 0; k < n; k++) free(names[k]); free(names); return -1; }
-      names[n] = malloc(tl + 1);
-      if (!names[n]) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-      memcpy(names[n], t, tl); names[n][tl] = 0; n++;
-    }
-    *out = names;
-    return n;
-  }
-}
-/* the statements of the body list `list` has for the class or module named
-   `name` by a bare constant (`class Core`, not `class Other::Core`, which
-   is another class's), the one statement of the list that declares it (two
-   would each hold a table), ahead of statement `loop` (one declared after
-   the loop is not the Core the loop's position names); NULL for none or two */
-static const pm_node_list_t *sp_body_class_list(const pm_node_list_t *list, const char *name, const pm_node_t *loop) {
-  const pm_node_list_t *found = NULL;
-  for (size_t i = 0; list && i < list->size; i++) {
-    const pm_node_t *s = list->nodes[i];
-    if (s == loop) break;
-    pm_constant_id_t id; const pm_node_t *body, *path;
-    if (PM_NODE_TYPE(s) == PM_CLASS_NODE) {
-      id = ((const pm_class_node_t *)s)->name; body = ((const pm_class_node_t *)s)->body; path = ((const pm_class_node_t *)s)->constant_path;
-    }
-    else if (PM_NODE_TYPE(s) == PM_MODULE_NODE) {
-      id = ((const pm_module_node_t *)s)->name; body = ((const pm_module_node_t *)s)->body; path = ((const pm_module_node_t *)s)->constant_path;
-    }
-    else continue;
-    char *cn = cstr(id);
-    int hit = !strcmp(cn, name);
-    free(cn);
-    if (!hit || !path || PM_NODE_TYPE(path) != PM_CONSTANT_READ_NODE) continue;
-    if (found) return NULL;
-    found = body && PM_NODE_TYPE(body) == PM_STATEMENTS_NODE ? &((const pm_statements_node_t *)body)->body : NULL;
-    if (!found) return NULL;
-  }
-  return found;
-}
-static const pm_node_list_t *g_lower_list = NULL;   /* the body sp_lower_body is lowering */
-/* `(Core::ATTR_READER_NAMES).each { |name| def_single_delegators :core,
-   :"#{name}", :"#{name}=" }`, a statement of a class or module body: the
-   loop over a table of names, the table a constant the body or a class of
-   the body gave a literal Array of Symbols or Strings, with a block of one
-   variable whose statements are def_delegators forms naming it in
-   interpolated Symbols. Every name's defs, as the form's own would be, into
-   out; 0 for any other statement, which stays as written. */
-static int sp_lower_delegator_loop(pm_node_t *stmt, pm_node_list_t *out) {
-  if (PM_NODE_TYPE(stmt) != PM_CALL_NODE) return 0;
-  pm_call_node_t *c = (pm_call_node_t *)stmt;
-  char *m = cstr(c->name);
-  int each = !strcmp(m, "each");
-  free(m);
-  if (!each || !c->receiver || c->arguments || !c->block || PM_NODE_TYPE(c->block) != PM_BLOCK_NODE) return 0;
-  const pm_block_node_t *blk = (const pm_block_node_t *)c->block;
-  if (!blk->parameters || PM_NODE_TYPE(blk->parameters) != PM_BLOCK_PARAMETERS_NODE) return 0;
-  const pm_parameters_node_t *ps = ((const pm_block_parameters_node_t *)blk->parameters)->parameters;
-  if (!ps || ps->requireds.size != 1 || ps->optionals.size || ps->rest || ps->posts.size || ps->keywords.size ||
-      ps->keyword_rest || ps->block || PM_NODE_TYPE(ps->requireds.nodes[0]) != PM_REQUIRED_PARAMETER_NODE) return 0;
-  if (!blk->body || PM_NODE_TYPE(blk->body) != PM_STATEMENTS_NODE) return 0;
-  const pm_node_list_t *stmts = &((const pm_statements_node_t *)blk->body)->body;
-  if (!stmts->size) return 0;
-  /* the table */
-  const pm_node_t *tbl = c->receiver;
-  while (tbl && PM_NODE_TYPE(tbl) == PM_PARENTHESES_NODE) {
-    const pm_node_t *b = ((const pm_parentheses_node_t *)tbl)->body;
-    if (!b || PM_NODE_TYPE(b) != PM_STATEMENTS_NODE || ((const pm_statements_node_t *)b)->body.size != 1) return 0;
-    tbl = ((const pm_statements_node_t *)b)->body.nodes[0];
-  }
-  char **names = NULL; int n = -1;
-  if (PM_NODE_TYPE(tbl) == PM_CONSTANT_READ_NODE) {
-    char *cn = cstr(((const pm_constant_read_node_t *)tbl)->name);
-    n = sp_body_const_names(g_lower_list, cn, stmt, &names);
-    free(cn);
-  }
-  else if (PM_NODE_TYPE(tbl) == PM_CONSTANT_PATH_NODE) {
-    const pm_constant_path_node_t *pth = (const pm_constant_path_node_t *)tbl;
-    if (!pth->parent || PM_NODE_TYPE(pth->parent) != PM_CONSTANT_READ_NODE) return 0;
-    char *owner = cstr(((const pm_constant_read_node_t *)pth->parent)->name), *cn = cstr(pth->name);
-    const pm_node_list_t *inner = sp_body_class_list(g_lower_list, owner, stmt);
-    /* (the class's body runs whole ahead of the loop; the loop's own body
-       must not name the table elsewhere either, `Core::NAMES << :b`) */
-    if (inner) n = sp_body_const_names(inner, cn, NULL, &names);
-    for (size_t i = 0; n >= 0 && i < g_lower_list->size; i++) {
-      const pm_node_t *s = g_lower_list->nodes[i];
-      if (s == stmt) continue;
-      /* (the owner written again, `Core = Other`: not the class declared) */
-      SpNamesConst vo = { owner, 0, 1 };
-      pm_visit_node(s, sp_names_const_visit, &vo);
-      SpNamesConst v = { cn, 0, 0 };
-      if (!vo.hit && PM_NODE_TYPE(s) != PM_CLASS_NODE && PM_NODE_TYPE(s) != PM_MODULE_NODE) pm_visit_node(s, sp_names_const_visit, &v);
-      if (vo.hit || v.hit) { for (int k = 0; k < n; k++) free(names[k]); free(names); n = -1; }
-    }
-    free(owner); free(cn);
-  }
-  if (n < 0) return 0;
-  char *var = cstr(((const pm_required_parameter_node_t *)ps->requireds.nodes[0])->name);
-  size_t from = out->size;
-  int ok = n > 0;
-  for (int e = 0; e < n && ok; e++)
-    for (size_t i = 0; i < stmts->size && ok; i++)
-      ok = sp_lower_delegators_subst(stmts->nodes[i], out, var, names[e]);
-  if (!ok) {
-    for (size_t i = from; i < out->size; i++) pm_node_destroy((pm_parser_t *)g_parser, out->nodes[i]);
-    out->size = from;
-  }
-  free(var);
-  for (int k = 0; k < n; k++) free(names[k]);
-  free(names);
-  return ok;
-}
-
-/* `body` with each def_delegators statement written as its defs, into `out`
-   (the defs also into `made`, destroyed once flattened); 0 when no
-   statement is one, and `out` is left empty. */
-static int sp_lower_body(const pm_node_list_t *body, pm_node_list_t *out, pm_node_list_t *made) {
-  int any = 0;
-  const pm_node_list_t *saved_list = g_lower_list;
-  g_lower_list = body;
-  for (size_t i = 0; i < body->size; i++) {
-    size_t from = made->size;
-    if (sp_lower_delegators(body->nodes[i], made) || sp_lower_delegator_loop(body->nodes[i], made)) {
-      for (size_t j = 0; !any && j < i; j++) sp_append(out, body->nodes[j]);
-      any = 1;
-      for (size_t j = from; j < made->size; j++) sp_append(out, made->nodes[j]);
-    }
-    else if (any) sp_append(out, body->nodes[i]);
-  }
-  g_lower_list = saved_list;
-  return any;
 }
 
 /* ---- Main flattening ---- */
@@ -1501,15 +931,8 @@ static int flatten(pm_node_t *node) {
   return id;
 }
 
-/* A StatementsNode's body; a def_delegators statement is flattened as the
-   defs it stands for. */
 static void flatten_statements(int id, pm_node_list_t *list) {
-  pm_node_list_t low = { 0 }, made = { 0 };
-  pm_node_list_t *body = sp_lower_body(list, &low, &made) ? &low : list;
-  emit_node_array(id, "body", body);
-  for (size_t i = 0; i < made.size; i++) pm_node_destroy((pm_parser_t *)g_parser, made.nodes[i]);
-  pm_node_list_free(&made);
-  pm_node_list_free(&low);
+  emit_node_array(id, "body", list);
 }
 
 /* The parameter node kinds: the name, an optional default, and Prism's flags,
@@ -2623,10 +2046,6 @@ static void flat_in(int id, pm_in_node_t *n) {
   emit_ref(id, "statements", (pm_node_t *)n->statements);
 }
 
-/* the constant path of the class or module whose body is being flattened
-   (its source text: `Core`, `Reline::Core`), for a def_delegators whose
-   accessor is `self`, which Forwardable spells as the module's name
-   (declared above the delegator lowering) */
 static void flat_class(int id, pm_class_node_t *n) {
   nt_put_kind(out_nt, id, NK_ClassNode);
   out_scope_locals(id, &n->locals);
@@ -2634,10 +2053,7 @@ static void flat_class(int id, pm_class_node_t *n) {
   emit_ref(id, "superclass", flat_superclass(n->superclass));
   int is_bo = sp_pre_pm_is_basic_object(g_parser, n->superclass);
   g_in_basic_object += is_bo;
-  const pm_node_t *saved_owner = g_body_owner_path;
-  g_body_owner_path = n->constant_path;
   flat_scoped(id, "body", n->body);
-  g_body_owner_path = saved_owner;
   g_in_basic_object -= is_bo;
 }
 
@@ -2729,10 +2145,7 @@ static int flatten_node(pm_node_t *node) {
     N(ModuleNode);
     out_scope_locals(id, &n->locals);
     R("constant_path", n->constant_path);
-    { const pm_node_t *saved_owner = g_body_owner_path;
-      g_body_owner_path = n->constant_path;
-      flat_scoped(id, "body", n->body);
-      g_body_owner_path = saved_owner; }
+    flat_scoped(id, "body", n->body);
     break;
   }
   case PM_SINGLETON_CLASS_NODE: {
@@ -2746,10 +2159,7 @@ static int flatten_node(pm_node_t *node) {
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
     N(SingletonClassNode);
     R("expression", n->expression);
-    { const pm_node_t *saved_owner = g_body_owner_path;   /* (its `self` is the singleton class, no module's name) */
-      g_body_owner_path = NULL;
-      flat_scoped(id, "body", n->body);
-      g_body_owner_path = saved_owner; }
+    flat_scoped(id, "body", n->body);
     break;
   }
   case PM_DEF_NODE:
@@ -3409,10 +2819,7 @@ else {
         R("parameters", n->parameters);
       }
     }
-    { const pm_node_t *saved_owner = g_body_owner_path;   /* (a block's self: a class_eval's is another class's; none is the body's to the lowering) */
-      g_body_owner_path = NULL;
-      R("body", n->body);
-      g_body_owner_path = saved_owner; }
+    R("body", n->body);
     decl_pop();
     break;
   }
@@ -3611,10 +3018,7 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
         R("parameters", n->parameters);
       }
     }
-    { const pm_node_t *saved_owner = g_body_owner_path;   /* (as for a block) */
-      g_body_owner_path = NULL;
-      if (n->body) R("body", n->body);
-      g_body_owner_path = saved_owner; }
+    if (n->body) R("body", n->body);
     decl_pop();
     break;
   }
@@ -5269,135 +4673,6 @@ static void sp_lib_dir(const char *exe_path, char *lib_dir, size_t lib_dir_n) {
   if (slash) *slash = '\0';
   else strcpy(lib_dir, ".");
   strcat(lib_dir, "/lib");
-}
-
-/* ---- The names a constant holds, for def_delegators ---- */
-
-/* The names of the constant NAME that the `def_delegators ... *NAME` at
-   `before` splats, read from the source text. Its one definition in the
-   file must be a line of its own at the call's (indented) indentation, in
-   the same class body with no heredoc between, holding a literal Symbol
-   or String Array (`[:a, :b]` or `["a", "b"]` over any lines, `%i[a b]` or
-   `%w[a b]`) followed by nothing but
-   `.freeze` and a comment; every other use of the name must be a splat or a
-   read (`.each`, `.include?`, ...). 0 for anything else, which the caller
-   refuses. */
-static int sp_ident_char(char ch) {
-  return isalnum((unsigned char)ch) || ch == '_';
-}
-static size_t sp_line_start(const char *src, size_t p) {
-  while (p > 0 && src[p - 1] != '\n') p--;
-  return p;
-}
-static size_t sp_indent(const char *src, size_t ls) {
-  size_t q = ls;
-  while (src[q] == ' ' || src[q] == '\t') q++;
-  return q - ls;
-}
-static int sp_const_symbol_list(const char *src, size_t len, size_t before, const char *name,
-                                char (**out)[160], int *nout) {
-  size_t nl = strlen(name);
-  size_t call_ls = sp_line_start(src, before), call_ind = sp_indent(src, call_ls);
-  /* a class body at the top level is not indented: too close to its
-     neighbours to tell apart by indentation alone */
-  if (call_ind == 0) return 0;
-  /* Every use of the name in the file must be one of: its one definition
-     (checked below), a `*NAME` splat, or a call of a method that only reads
-     the Array. Anything else -- a second assignment (in a string, a branch,
-     after `;`), an alias, `<<`, `A::NAME.push` -- could change what it
-     holds, and refuses. */
-  static const char *const reads[] = {
-    ".each", ".each_with_index", ".include?", ".map", ".size", ".length", ".first",
-    ".last", ".join", ".to_a", ".freeze", ".frozen?", ".dup", ".any?", ".all?", ".none?",
-    ".count", ".index", ".sort", ".min", ".max", ".inspect", ".to_s", ".empty?", NULL };
-  int ndefs = 0;
-  for (size_t p = 0; p + nl <= len; p++) {
-    if (strncmp(src + p, name, nl) != 0) continue;
-    if ((p > 0 && sp_ident_char(src[p - 1])) || sp_ident_char(src[p + nl])) continue;
-    if (p > 0 && src[p - 1] == '*') continue;                        /* a splat */
-    size_t q = p + nl;
-    while (q < len && (src[q] == ' ' || src[q] == '\t')) q++;
-    if (src[q] == '=' && src[q + 1] != '=' && src[q + 1] != '~' && src[q + 1] != '>') { ndefs++; continue; }
-    int ok = 0;
-    for (int r = 0; reads[r] && !ok; r++) {
-      size_t rl = strlen(reads[r]);
-      if (strncmp(src + q, reads[r], rl) == 0 && !sp_ident_char(src[q + rl]) &&
-          src[q + rl] != '!' && src[q + rl] != '=') ok = 1;
-    }
-    if (!ok) return 0;
-  }
-  if (ndefs != 1) return 0;
-  /* the last definition line at the call's indentation, walking back */
-  size_t at = (size_t)-1;
-  size_t ls = call_ls;
-  while (ls > 0) {
-    ls = sp_line_start(src, ls - 1);
-    size_t ind = sp_indent(src, ls), t = ls + ind;
-    if (src[t] == '\n' || src[t] == '#' || src[t] == '\r') continue;   /* blank or comment */
-    if (ind < call_ind) return 0;                                     /* left the class body */
-    for (size_t h = t; src[h] != '\n'; h++)                           /* a heredoc opens here */
-      if (src[h] == '<' && src[h + 1] == '<' && (src[h + 2] == '~' || src[h + 2] == '-' ||
-          isupper((unsigned char)src[h + 2]))) return 0;
-    if (ind != call_ind || strncmp(src + t, name, nl) != 0 || sp_ident_char(src[t + nl])) continue;
-    size_t q = t + nl;
-    while (src[q] == ' ' || src[q] == '\t') q++;
-    if (src[q] != '=' || src[q + 1] == '=' || src[q + 1] == '~' || src[q + 1] == '>') continue;
-    at = q + 1;
-    break;
-  }
-  if (at == (size_t)-1) return 0;
-  size_t q = at;
-  while (q < before && (src[q] == ' ' || src[q] == '\t')) q++;
-  int pct = 0;
-  char close = ']';
-  /* `%w[...]` and Strings name the same methods: Forwardable takes either */
-  if (src[q] == '%' && (src[q + 1] == 'i' || src[q + 1] == 'w') && (src[q + 2] == '[' || src[q + 2] == '(')) {
-    pct = 1; close = src[q + 2] == '[' ? ']' : ')'; q += 3;
-  }
-  else if (src[q] == '[') q++;
-  else return 0;
-  int cap = 16, n = 0;
-  char (*names)[160] = malloc(sizeof(*names) * (size_t)cap);
-  if (!names) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  for (;;) {
-    while (q < before && (src[q] == ' ' || src[q] == '\t' || src[q] == '\n' || src[q] == '\r' ||
-                          (!pct && src[q] == ','))) q++;
-    if (q >= before) { free(names); return 0; }
-    if (src[q] == close) { q++; break; }
-    char quote = 0;
-    if (!pct) {
-      if (src[q] == '"' || src[q] == '\'') quote = src[q];
-      else if (src[q] != ':') { free(names); return 0; }
-      q++;
-    }
-    /* a name, with a trailing ? ! or = (closed?, write!, v=), or :<< --
-       the one operator the rewrite is known to delegate right */
-    size_t s0 = q;
-    if (sp_ident_char(src[q])) {
-      while (q < before && sp_ident_char(src[q])) q++;
-      if (src[q] == '?' || src[q] == '!' || (src[q] == '=' && src[q + 1] != '>')) q++;
-    }
-    else if (src[q] == '<' && src[q + 1] == '<' && src[q + 2] != '<' && src[q + 2] != '=') q += 2;
-    if (q == s0 || q - s0 >= 160 || (quote && src[q] != quote)) { free(names); return 0; }
-    size_t e0 = q;
-    if (quote) q++;
-    if (n == cap) {
-      cap *= 2;
-      char (*nn)[160] = realloc(names, sizeof(*names) * (size_t)cap);
-      if (!nn) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-      names = nn;
-    }
-    memcpy(names[n], src + s0, e0 - s0);
-    names[n][e0 - s0] = 0;
-    n++;
-  }
-  /* only `.freeze` and a comment may follow */
-  if (strncmp(src + q, ".freeze", 7) == 0) q += 7;
-  while (src[q] == ' ' || src[q] == '\t' || src[q] == '\r') q++;
-  if (src[q] != '\n' && src[q] != '#' && src[q] != 0) { free(names); return 0; }
-  if (n == 0) { free(names); return 0; }
-  *out = names; *nout = n;
-  return 1;
 }
 
 /* ---- Main ---- */

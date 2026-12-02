@@ -44255,6 +44255,9 @@ static void an_phase_desugar_register(Compiler *c) {
   if (g_exc_abort) reject_exc_abort_constructs(c);
   LowerCtx lc;
   lower_begin(c, &lc);
+  /* Forwardable / SingleForwardable `def_delegator(s)` -> forwarding defs,
+     ahead of class_eval grafting so both initial and spliced bodies lower it */
+  lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
   HostStep hs;
   /* class_eval "<text known now>" -> that code, grafted into the body. First,
      so every pass below reads the grafted code as it reads the program's */

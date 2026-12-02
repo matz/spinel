@@ -1206,6 +1206,8 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
     buf_printf(b, "sp_proc_yield_spread(%s, sp_box_poly_array(_t%d), %s)", ref, ta, kwp);
     return;
   }
+  int empty_tmp = g_cg.loop.enum_item_empty_tmp > 0 && yargc == 1 ? g_cg.loop.enum_item_empty_tmp : 0;
+  if (empty_tmp) buf_printf(b, "(_t%d ? sp_proc_yield(%s, 0, NULL) : ", empty_tmp, ref);
   buf_printf(b, "sp_proc_yield(%s, ", ref);
   /* a String variable that is the shared handle goes over as the handle,
      its read marked for the call alone: the same yield spliced into a
@@ -1233,6 +1235,7 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
   unsigned sv_live = g_yield_live_mask; g_yield_live_mask = live;
   c->proc_arg_src = pf_src;
   emit_proc_call_args(c, -1, yargc, yargv, b, 1);
+  if (empty_tmp) buf_puts(b, ")");
   g_yield_live_mask = sv_live;
   while (nv > 0) view_pop(c, vt[--nv]);
 }
@@ -1599,10 +1602,13 @@ static void bi_method_side(BiRen *r) {
    a yielded one: coerced, the default bound a copy of s. The default build
    coerces it as before. */
 static void emit_block_default(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiRen *bi, Buf *b) {
+  int sv_es = g_cg.loop.enum_item_empty_tmp;
+  g_cg.loop.enum_item_empty_tmp = 0;
   bi_block_side(bi);
   if (!(repr_of_slot(c, pl).handle && emit_handle_var_ref(c, dv, b)))
     emit_block_arg_coerced_lv(c, dv, pl, pt, b);
   bi_method_side(bi);
+  g_cg.loop.enum_item_empty_tmp = sv_es;
 }
 
 /* Bind block `blk`'s keyword parameters and **kwrest from a call's trailing
@@ -1795,22 +1801,38 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
 
 static int subtree_has_own_redo_ex(const NodeTable *nt, int id, int redo);
 /* Is `arg` yielded by one of the builtins/ methods whose block CRuby hands
-   every value a step of the receiver yields (enum_pair_spread_iter), over
-   a receiver whose steps are known only at run time: a boxed one, or an
-   Enumerator the method walks itself (find_index, one item at a time)?
-   Answers the receiver's type, TY_UNKNOWN for none. */
-static TyKind builtin_yield_self_pair(Compiler *c, int arg) {
+   every value a step of the receiver yields (enum_pair_spread_iter), or an
+   item-yielding Enumerable method (0 args for an empty step, 1 projected
+   item otherwise), over a receiver whose steps are known only at run time:
+   a boxed one, or an Enumerator the method walks itself? Sets *item_step = 1
+   for the item-yielding methods. Answers the receiver's type, TY_UNKNOWN for
+   none. */
+static TyKind builtin_yield_self_pair(Compiler *c, int arg, int *item_step) {
+  if (item_step) *item_step = 0;
   Scope *s = comp_scope_of(c, arg);
   if (!s || !s->name || strncmp(s->name, "__enum_", 7) != 0) return TY_UNKNOWN;
-  static const char *const names[] = {
+  static const char *const spread[] = {
     "flat_map", "collect_concat", "filter_map", "count", "any?", "all?", "none?", "one?",
     "find_index", "take_while", NULL };
+  static const char *const item[] = {
+    "drop_while", "find", "detect", "partition", "group_by",
+    "min_by", "max_by", "minmax_by", "__nmin_by", NULL };
   int hit = 0;
   /* the method's name, or a clone's (`__enum_any?__12`) */
-  for (int k = 0; names[k]; k++) {
-    size_t n = strlen(names[k]);
+  for (int k = 0; spread[k]; k++) {
+    size_t n = strlen(spread[k]);
     const char *tail = s->name + 7 + n;
-    if (strncmp(s->name + 7, names[k], n) == 0 && (!*tail || strncmp(tail, "__", 2) == 0)) hit = 1;
+    if (strncmp(s->name + 7, spread[k], n) == 0 && (!*tail || strncmp(tail, "__", 2) == 0)) hit = 1;
+  }
+  if (!hit) {
+    for (int k = 0; item[k]; k++) {
+      size_t n = strlen(item[k]);
+      const char *tail = s->name + 7 + n;
+      if (strncmp(s->name + 7, item[k], n) == 0 && (!*tail || strncmp(tail, "__", 2) == 0)) {
+        hit = 1;
+        if (item_step) *item_step = 1;
+      }
+    }
   }
   if (!hit) return TY_UNKNOWN;
   LocalVar *self = scope_local(s, "__self");
@@ -1956,7 +1978,12 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else if (oint_kind(et) && slot_is_oint(ol)) buf_printf(b, "%s(%s)", oint_of(ot), eb.p ? eb.p : "0");
     else buf_puts(b, eb.p ? eb.p : "");
     buf_puts(b, " : ");
-    if (dv >= 0) { bi_block_side(bi); emit_block_arg_coerced_lv(c, dv, ol, ot, b); bi_method_side(bi); }
+    if (dv >= 0) {
+      int sv_es = g_cg.loop.enum_item_empty_tmp;
+      g_cg.loop.enum_item_empty_tmp = 0;
+      bi_block_side(bi); emit_block_arg_coerced_lv(c, dv, ol, ot, b); bi_method_side(bi);
+      g_cg.loop.enum_item_empty_tmp = sv_es;
+    }
     else buf_puts(b, odflt);
     buf_puts(b, ")");
     free(eb.p);
@@ -2171,9 +2198,10 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
      step yielded (builtin_yield_self_pair): an optional, a post or a rest
      binds the values themselves, gathered (sp_yielded_args). Spread as
      the one value, `count { |*r| }` over each_with_index bound [[3, 0]]. */
+  int step_item = 0;
   TyKind step_ty = (ykw < 0 && yc == 1 && yargs && nt_kind(nt, yargs[0]) != NK_SplatNode &&
                     (O > 0 || Q > 0 || block_rest_name(c, blk)))
-                   ? builtin_yield_self_pair(c, yargs[0]) : TY_UNKNOWN;
+                   ? builtin_yield_self_pair(c, yargs[0], &step_item) : TY_UNKNOWN;
   /* A trailing hash made only of `**h` splats, into a block taking no
      keywords, is a positional only when it is non-empty: `yield(1, **{})`
      yields just 1. The count is known at run time, so the arguments are
@@ -2195,14 +2223,48 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     splat_at = TY_POLY_ARRAY;
     splat_tmp = ++g_tmp;
     Buf pb2; memset(&pb2, 0, sizeof pb2); emit_boxed(c, yargs[0], &pb2);
-    emit_indent(g_pre, g_indent);
-    if (step_ty == TY_POLY)
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_args(sp_poly_yields_pair(lv_%s), %s); SP_GC_ROOT(_t%d);\n",
-                 splat_tmp, rename_local("__self"), pb2.p ? pb2.p : "sp_box_nil()", splat_tmp);
-    else
-      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_args(lv_%s ? lv_%s->yields_pair : 0, %s); SP_GC_ROOT(_t%d);\n",
-                 splat_tmp, rename_local("__self"), rename_local("__self"), pb2.p ? pb2.p : "sp_box_nil()", splat_tmp);
+    if (step_item) {
+      int tstep = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
+                 tstep, pb2.p ? pb2.p : "sp_box_nil()", tstep);
+      emit_indent(g_pre, g_indent);
+      if (g_cg.loop.enum_item_empty_tmp > 0)
+        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_item_args(0, _t%d ? sp_box_empty_step() : _t%d, _t%d); SP_GC_ROOT(_t%d);\n",
+                   splat_tmp, g_cg.loop.enum_item_empty_tmp, tstep, tstep, splat_tmp);
+      else
+        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_item_args(0, _t%d, sp_poly_is_empty_step(_t%d) ? sp_box_nil() : _t%d); SP_GC_ROOT(_t%d);\n",
+                   splat_tmp, tstep, tstep, tstep, splat_tmp);
+    }
+    else {
+      emit_indent(g_pre, g_indent);
+      if (step_ty == TY_POLY)
+        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_args(sp_poly_yields_pair(lv_%s), %s); SP_GC_ROOT(_t%d);\n",
+                   splat_tmp, rename_local("__self"), pb2.p ? pb2.p : "sp_box_nil()", splat_tmp);
+      else
+        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_yielded_args(lv_%s ? lv_%s->yields_pair : 0, %s); SP_GC_ROOT(_t%d);\n",
+                   splat_tmp, rename_local("__self"), rename_local("__self"), pb2.p ? pb2.p : "sp_box_nil()", splat_tmp);
+    }
     free(pb2.p);
+    /* A lone yielded value converts as the parameters' implied to_ary of it
+       before auto-splat (guarded on len == 1 so an empty step has nothing to
+       convert). */
+    {
+      int e0 = ++g_tmp;
+      size_t at = g_pre->len;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "if (_t%d->len == 1) {\n", splat_tmp);
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "sp_RbVal _t%d = sp_PolyArray_get(_t%d, 0); SP_GC_ROOT_RBVAL(_t%d);\n", e0, splat_tmp, e0);
+      int e1 = emit_boxed_to_ary(c, nt_ref(nt, blk, "parameters"), NTI_YIELDED, e0, g_pre, g_indent + 1);
+      if (e1 != e0) {
+        emit_indent(g_pre, g_indent + 1);
+        buf_printf(g_pre, "sp_PolyArray_set(_t%d, 0, _t%d);\n", splat_tmp, e1);
+        emit_indent(g_pre, g_indent);
+        buf_puts(g_pre, "}\n");
+      }
+      else buf_erase(g_pre, at, g_pre->len - at);
+    }
     if (autosplat) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "if (_t%d->len == 1) { sp_RbVal _e = sp_PolyArray_get(_t%d, 0); "
@@ -2280,27 +2342,40 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
                  poly_splat_tmp, pb2.p ? pb2.p : "sp_box_nil()", poly_splat_tmp);
-      /* a lone value, not a `*x` (to_a's), converts as the parameters'
-         implied to_ary of it (its row) */
-      if (inner == yargs[0])
+      if (inner == yargs[0]) {
+        int as_item = 0;
+        TyKind as_ty = builtin_yield_self_pair(c, yargs[0], &as_item);
+        if (as_ty != TY_UNKNOWN && as_item) {
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil();\n",
+                     poly_splat_tmp, poly_splat_tmp);
+        }
+        /* a lone value, not a `*x` (to_a's), converts as the parameters'
+           implied to_ary of it (its row) */
         poly_splat_tmp = emit_boxed_to_ary(c, nt_ref(nt, blk, "parameters"), NTI_YIELDED, poly_splat_tmp, g_pre, g_indent);
+      }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "int _fs%d = (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id));\n",
                  poly_splat_tmp, poly_splat_tmp, poly_splat_tmp);
       free(pb2.p);
     }
     else if (inner < 0 && P == 1 && !O && !Q && !R &&
-             (self_ty = builtin_yield_self_pair(c, yargs[0])) != TY_UNKNOWN) {
+             (self_ty = builtin_yield_self_pair(c, yargs[0], &step_item)) != TY_UNKNOWN) {
       /* A builtin whose block CRuby hands the values one step of an
          Enumerator yields, walking a receiver known only at run time: a
-         lone parameter takes the first of a step that yielded several. */
+         lone parameter takes the first of a step that yielded several (or
+         the projected item itself for item-yielding methods). */
       poly_splat_tmp = ++g_tmp;
       Buf pb2; memset(&pb2, 0, sizeof pb2); emit_boxed(c, yargs[0], &pb2);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
                  poly_splat_tmp, pb2.p ? pb2.p : "sp_box_nil()", poly_splat_tmp);
       emit_indent(g_pre, g_indent);
-      if (self_ty == TY_POLY)
+      if (step_item) {
+        buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); int _fs%d = 0;\n",
+                   poly_splat_tmp, poly_splat_tmp, poly_splat_tmp);
+      }
+      else if (self_ty == TY_POLY)
         buf_printf(g_pre, "int _fs%d = sp_yielded_packed(sp_poly_yields_pair(lv_%s), _t%d);\n",
                    poly_splat_tmp, rename_local("__self"), poly_splat_tmp);
       else
@@ -2619,6 +2694,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   int svb = sv_cg.yield.block_id;
   g_block_id = g_yield_block_fallback;
   g_yield_block_fallback = -1;
+  g_cg.loop.enum_item_empty_tmp = 0;
   /* the body is block-definition-site code: emit it below the callee's
      rename entries, and pair the fallback block with ITS depth so a nested
      yield inside the body splices at the right level */
@@ -7033,7 +7109,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     /* `each { |x| }` over an Enumerator yielding several values in a step
        binds x the first of them; the builtins/ walks (`each { |x| yield x }`)
        hand the step on whole */
-    int tpair = 0, forwarded_pair = 0;
+    int tpair = 0, forwarded_pair = 0, forwarded_item = 0;
     int gather = block_binds_gathered(c, block);
     {
       Scope *ss = comp_scope_of(c, id);
@@ -7045,7 +7121,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         tpair = ++g_tmp;
         emit_indent(b, indent); buf_printf(b, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, ta);
       }
-      if (builtin_yield_self_pair(c, id) == TY_POLY) {
+      if (builtin_yield_self_pair(c, id, &forwarded_item) == TY_POLY) {
         forwarded_pair = ++g_tmp;
         emit_indent(b, indent);
         buf_printf(b, "int _t%d = sp_poly_yields_pair(_t%d);\n", forwarded_pair, ta);
@@ -7099,6 +7175,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        when the element is itself an Array (sp_poly_each_elem already renders a
        hash pair as a 2-element array, so |k, v| over a hash still splats); a
        non-array element binds param 0 with the rest nil. */
+    int item_empty_tmp = 0;
     if (is_ewi) {
       /* each_with_index { |v, i| }: bind param 0 to the WHOLE element (never
          splatting a nested array, unlike `each`) and param 1 to the loop index;
@@ -7209,6 +7286,17 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       char src[128];
       if (tpair) snprintf(src, sizeof src, "sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem))",
                           tpair, ta, ti, tpair);
+      else if (forwarded_pair && forwarded_item) {
+        int traw = ++g_tmp;
+        item_empty_tmp = ++g_tmp;
+        emit_indent(b, indent + 1);
+        buf_printf(b, "sp_RbVal _t%d = sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem); SP_GC_ROOT_RBVAL(_t%d);\n",
+                   traw, ta, ti, forwarded_pair, traw);
+        emit_indent(b, indent + 1);
+        buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", item_empty_tmp, traw);
+        snprintf(src, sizeof src, "(_t%d ? sp_box_nil() : sp_enum_step_item(_t%d, _t%d))",
+                 item_empty_tmp, forwarded_pair, traw);
+      }
       else if (forwarded_pair) snprintf(src, sizeof src, "sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem)",
                                        ta, ti, forwarded_pair);
       else snprintf(src, sizeof src, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
@@ -7225,7 +7313,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       emit_indent(b, indent + 1);
       buf_printf(b, "if (sp_enum_is_walker(_t%d)) (void)sp_poly_each_elem(_t%d, _t%d);\n", ta, ta, ti);
     }
-    emit_loop_body(c, body, b, indent + 1);
+    { int sv_es = g_cg.loop.enum_item_empty_tmp;
+      g_cg.loop.enum_item_empty_tmp = item_empty_tmp;
+      emit_loop_body(c, body, b, indent + 1);
+      g_cg.loop.enum_item_empty_tmp = sv_es; }
     emit_indent(b, indent); buf_puts(b, "}\n");
     if (twres) {
       Buf ob; memset(&ob, 0, sizeof ob); emit_expr(c, recv, &ob);
@@ -7754,17 +7845,26 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       /* a lone `|x|` / `|*r|` over an Enumerator yielding two values
          (desugar's enum_hop_yield_view) */
       const char *view = ewi_walk ? NULL : nt_str(nt, recv, "enum_yield_view");
+      int enum_item_step = 0, enum_empty_tmp = 0;
+      if (!ewi_walk && !q1 && !view && builtin_yield_self_pair(c, id, &enum_item_step) == TY_ENUMERATOR && enum_item_step) {
+        enum_empty_tmp = ++g_tmp;
+        emit_indent(b, indent + 2);
+        buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", enum_empty_tmp, tv);
+      }
       for (int k = 0; k < 2; k++) {
         if (!qs[k]) continue;
         LocalVar *lvq = bsc ? scope_local(bsc, qs[k]) : NULL;
         if (!lvq) continue;
-        char vx[96];
+        char vx[128];
         if (view && sp_streq(view, "first"))
           snprintf(vx, sizeof vx, "sp_yielded_first(_t%d->yields_pair, _t%d)", te, tv);
         else if (view)
           snprintf(vx, sizeof vx, "sp_box_poly_array(sp_yielded_args(_t%d->yields_pair, _t%d))", te, tv);
         else if (ewi_walk && k == 1) snprintf(vx, sizeof vx, "sp_box_int(_t%d - 1)", ti2);
         else if (q1 && !ewi_walk) snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, %d)", tv, k);
+        else if (enum_empty_tmp > 0 && k == 0)
+          snprintf(vx, sizeof vx, "(_t%d ? sp_box_nil() : sp_enum_step_item(_t%d->yields_pair, _t%d))",
+                   enum_empty_tmp, te, tv);
         else snprintf(vx, sizeof vx, "_t%d", tv);
         emit_indent(b, indent + 2);
         buf_printf(b, "lv_%s = ", rename_local(qs[k]));
@@ -7775,7 +7875,10 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       if (body >= 0) {
         char dst[24]; snprintf(dst, sizeof dst, "_t%d", tbv);
         CgPre sv_pre = cg_pre_enter(b, indent + 2);
+        int sv_es = g_cg.loop.enum_item_empty_tmp;
+        g_cg.loop.enum_item_empty_tmp = enum_empty_tmp;
         emit_block_value_into(c, block, dst, 1, indent + 2);
+        g_cg.loop.enum_item_empty_tmp = sv_es;
         cg_pre_leave(sv_pre);
       }
       emit_indent(b, indent + 1);

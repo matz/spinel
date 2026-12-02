@@ -4139,7 +4139,7 @@ static int lazy_alias_write_suppressible_d(Compiler *c, int write, int depth) {
       int ac = 0; int ar = nt_ref(nt, call, "arguments");
       if (ar >= 0) nt_arr(nt, ar, "arguments", &ac);
       /* bare `first` forces too (it is first(1) unwrapped, #3357) */
-      if ((sp_streq(cn, "first") && ac <= 1) || is_lazy_force(cn)) {
+      if ((sp_streq(cn, "first") && ac <= 1) || is_lazy_force(cn) || an_lazy_each_fuses(c, call)) {
         forced = 1; break;
       }
       if (!lazy_stage_name(cn)) break;
@@ -4502,6 +4502,15 @@ static void emit_lazy_item_binds(Compiler *c, int block, const char *value, cons
   buf_puts(g_pre, ";\n");
 }
 
+/* One item of a fused chain handed to its terminal `each { }`'s block: the
+   parameters bound from it as a stage's are, then the body as statements
+   in the pipeline's loop (a `next` is its `continue`). */
+static void emit_lazy_each_step(Compiler *c, int block, const char *value, const char *pair, int indent) {
+  emit_indent(g_pre, indent); buf_puts(g_pre, "{\n");
+  emit_lazy_item_binds(c, block, value, pair, indent + 1);
+  emit_iter_step_body(c, block, g_pre, indent + 1);
+  emit_indent(g_pre, indent); buf_puts(g_pre, "}\n");
+}
 static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b);
 /* (a source the chain's local keeps is bound to its read for the
    emission, and unbound after it) */
@@ -4519,7 +4528,10 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   /* `first(n)` / `to_a` / `force` force the lazy chain; `take(n)` stays lazy in
      CRuby (returns another Lazy) so it is not a forcing terminal here. */
-  if (!an_lazy_terminal_fuses(nt, id)) return 0;
+  /* ...and `each { }` runs its block on each item the stages pass */
+  int is_each = an_lazy_each_fuses(c, id);
+  if (!an_lazy_terminal_fuses(nt, id) && !is_each) return 0;
+  int each_blk = is_each ? nt_ref(nt, id, "block") : -1;
   const char *tname = nt_str(nt, id, "name");
   int is_first = is_lazy_first(tname);
   int is_toa = is_lazy_force(tname);
@@ -4628,6 +4640,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       lazy_src = rr;
   }
   if (lazy_src < 0) return 0;
+  /* An each_slice or each_cons on a Lazy is Enumerable's, whose
+     Enumerator's each answers the Lazy: no fused each answers that */
+  if (is_each) {
+    if (nops == 0) return 0;
+    for (int oi = 0; oi < nops; oi++)
+      if (ops[oi].kind == OP_EACHSLICE || ops[oi].kind == OP_EACHCONS) return 0;
+  }
   /* a source evaluated where the chain's local is written: read off the local */
   int hw = lazy_src_hoist_write(c, lazy_src);
   if (hw >= 0) {
@@ -4698,8 +4717,10 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   /* prelude temps. The pipeline is poly-typed: lazy block params infer poly, so
      each stage carries a boxed value and collects into a PolyArray. */
   int tres = ++g_tmp;
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
+  if (!is_each) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
+  }
   /* Per-stage state for the blockless counter stages: evaluate the count once
      into a limit temp and start a zeroed counter, both before the loop. */
   for (int oi = 0; oi < nops; oi++) {
@@ -5009,13 +5030,24 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) {\n", tfm, tfm);
       emit_indent(g_pre, g_indent + 2);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_length(_t%d)%s; _t%d++)\n", tfj, tfj, tfm, cbuf, tfj);
-      emit_indent(g_pre, g_indent + 3);
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_poly_arr_get(_t%d, _t%d));\n", tres, tfm, tfj);
+      if (is_each) {
+        char item[64]; snprintf(item, sizeof item, "sp_poly_arr_get(_t%d, _t%d)", tfm, tfj);
+        emit_lazy_each_step(c, each_blk, item, "0", g_indent + 3);
+      }
+      else {
+        emit_indent(g_pre, g_indent + 3);
+        buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_poly_arr_get(_t%d, _t%d));\n", tres, tfm, tfj);
+      }
       emit_indent(g_pre, g_indent + 1);
       buf_puts(g_pre, "}\n");
       emit_indent(g_pre, g_indent + 1);
       buf_puts(g_pre, "else ");
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d);\n", tres, tfm);
+      if (is_each) {
+        char item[24]; snprintf(item, sizeof item, "_t%d", tfm);
+        buf_puts(g_pre, "\n");
+        emit_lazy_each_step(c, each_blk, item, "0", g_indent + 2);
+      }
+      else buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d);\n", tres, tfm);
       emit_indent(g_pre, g_indent + 1);
       buf_puts(g_pre, "continue;\n");
     }
@@ -5032,8 +5064,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       free(cb.p);
     }
   }
-  emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tres, vbuf);
+  /* (each's block takes the item as the Lazy hands it, a with_index pair
+     packed in one value) */
+  if (is_each) emit_lazy_each_step(c, each_blk, vbuf, "0", g_indent + 1);
+  else {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tres, vbuf);
+  }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tenum) {
     emit_indent(g_pre, g_indent);
@@ -5045,8 +5082,10 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) > 0%s) sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n",
                ops[oi].cnt, cbuf, tres, ops[oi].cnt);
   }
+  /* each answers nil */
+  if (is_each) buf_puts(b, "sp_box_nil()");
   /* bare `first` yields the element itself, nil when the chain ran dry */
-  if (is_first && count_node < 0)
+  else if (is_first && count_node < 0)
     buf_printf(b, "(sp_PolyArray_length(_t%d) ? sp_PolyArray_get(_t%d, 0) : sp_box_nil())", tres, tres);
   else buf_printf(b, "_t%d", tres);
   return 1;
@@ -20393,7 +20432,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      user `each`, and for an Object or Kernel `each` the plan binds on a
      builtin value: `5.each { }`). */
   CallPlan wp = cplan_user(c, id);
-  int self_ret = wrecv >= 0 && !(wp.mi >= 0 && wp.dispatch == CP_DIRECT) &&
+  /* (a lazy chain's fused each answers nil, and its receiver has no value) */
+  int self_ret = wrecv >= 0 && !(wp.mi >= 0 && wp.dispatch == CP_DIRECT) && !an_lazy_each_fuses(c, id) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
                   (wname && sp_streq(wname, "step") && (comp_ntype(c, wrecv) == TY_FLOAT_RANGE ||

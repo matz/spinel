@@ -5996,6 +5996,10 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
      runtime value, so this is the one non-forcing call it can serve (#3358). */
   if (sp_streq(name, "class") && argc == 0 && recv >= 0 && chain_is_lazy_valued(c, recv))
     { *out = TY_CLASS; return 1; }
+  /* `<lazy chain>.each { }` runs the block on each item the stages pass and
+     answers nil (an_lazy_each_fuses); a `break` answers its value instead,
+     boxed with the nil */
+  if (an_lazy_each_fuses(c, id)) { *out = TY_POLY; return 1; }
 
   /* (range).lazy[.select/reject{blk}].first(n) / .first. The chain may be held
      in a variable (`p = src.lazy.select{}; p.first(n)`) -- resolve the alias to
@@ -10245,7 +10249,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      Fiber.yield, whose value is boxed -- never the array append it looks like */
   if (nt_int(c->nt, id, "yielder_push", 0)) return TY_POLY;
   /* the rewrite recorded that this call answers nil whatever it drives (#3589) */
-  if (nt_int(c->nt, id, "nil_result", 0)) return TY_NIL;
+  /* (and a lazy chain's each made eager, which still answers nil: unlike
+     nil_result, the each it is may become the method it walks) */
+  if (nt_int(c->nt, id, "nil_result", 0) || nt_int(c->nt, id, "lazy_nil_result", 0)) return TY_NIL;
   /* the redirect recorded that this call yields its original receiver (#2981) */
   {
     int sr = nt_int(c->nt, id, "enum_self_result", -1);

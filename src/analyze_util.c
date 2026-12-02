@@ -2366,6 +2366,26 @@ int an_lazy_terminal_fuses(const NodeTable *nt, int id) {
   return is_lazy_force(nm) && ac == 0;
 }
 
+/* Is call id an `each { }` that forces a lazy chain with a stage, which
+   the lazy emitters fuse too (emit_lazy_pipeline_expr): each item that
+   passes the stages runs the block as it comes, and the call answers nil,
+   as a Lazy with a stage does. The chain may be held in a local or
+   answered by a method, as for the other terminals. */
+int an_lazy_each_fuses(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+  if (!nm || !sp_streq(nm, "each") || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0 ||
+      nt_ref(nt, id, "arguments") >= 0)
+    return 0;
+  int ch = lazy_resolve_chain(c, recv);
+  if (!chain_is_lazy_valued(c, ch)) return 0;
+  /* (a bare `lazy` has no stage: its each is the source's) */
+  const char *top = nt_str(nt, ch, "name");
+  return top && !is_lazy_name(top);
+}
+
 /* The node the nil guard of safe-navigation call id tests in place of its
    receiver, or -1. A lazy chain has no value of its own: the lazy emitters
    fuse it into the terminal that forces it (an_lazy_terminal_fuses), and a

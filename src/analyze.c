@@ -12140,9 +12140,64 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
         continue;
       }
     }
+    /* A chain the pipeline fuses whole into an `each { }` stays lazy, its
+       with_index too: the pipeline runs each item through the stages into
+       the block as it comes and hands the block what the Lazy hands it (a
+       with_index pair packed in one value), where the eager form ran each
+       stage over the whole collection first and split the pair */
+    {
+      int up = id, fuses = 0;
+      for (int depth = 0; depth < 16; depth++) {
+        int call = -1;
+        for (int k = 0; k < nt->count && call < 0; k++)
+          if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == up) call = k;
+        const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
+        if (!cn) break;
+        int cb = nt_ref(nt, call, "block"), cac = 0;
+        { int ar = nt_ref(nt, call, "arguments"); if (ar >= 0) nt_arr(nt, ar, "arguments", &cac); }
+        if (sp_streq(cn, "each")) {
+          fuses = cb >= 0 && nt_kind(nt, cb) == NK_BlockNode && cac == 0 && up != id;
+          break;
+        }
+        int ok = cb < 0 ? ((sp_streq(cn, "with_index") && cac <= 1) || (sp_streq(cn, "each_with_index") && cac == 0) ||
+                           ((sp_streq(cn, "take") || sp_streq(cn, "drop")) && cac == 1))
+                        : nt_kind(nt, cb) == NK_BlockNode && cac == 0 &&
+                          (is_map_alias(cn) || sp_streq(cn, "select") || sp_streq(cn, "filter") ||
+                           sp_streq(cn, "find_all") || sp_streq(cn, "reject") || sp_streq(cn, "take_while") ||
+                           sp_streq(cn, "drop_while") || sp_streq(cn, "filter_map") || sp_streq(cn, "flat_map") ||
+                           sp_streq(cn, "collect_concat"));
+        if (!ok) break;
+        up = call;
+      }
+      if (fuses) continue;
+    }
     /* does any consumer up the chain need cross-element state? */
-    int node = id, hit = 0, stage = -1;
-    for (int depth = 0; depth < 16 && !hit; depth++) {
+    int node = id, hit = 0, stage = -1, windowed = 0;
+    for (int depth = 0; depth < 16; depth++) {
+      if (hit) {
+        /* past the stage that needs it, the chain's other stages up to the
+           call that forces it: an `each { }` there answers nil, as a Lazy
+           with a stage does, where the eager each it becomes answers the
+           collection it walked */
+        int call = -1;
+        for (int k = 0; k < nt->count && call < 0; k++)
+          if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == node) call = k;
+        const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
+        if (!cn) break;
+        if (sp_streq(cn, "each_slice") || sp_streq(cn, "each_cons")) windowed = 1;
+        int more = lazy_stage_name(cn) && !sp_streq(cn, "lazy");
+        for (int i = 0; stateful[i] && !more; i++) more = sp_streq(cn, stateful[i]);
+        if (more) { node = call; continue; }
+        int lblk = nt_ref(nt, call, "block");
+        /* (each_slice and each_cons are Enumerable's on a Lazy, whose
+           enumerator's each answers the Lazy: no such mark) */
+        if (!windowed && sp_streq(cn, "each") && lblk >= 0 && nt_kind(nt, lblk) == NK_BlockNode &&
+            nt_ref(nt, call, "arguments") < 0)
+          /* (a block that breaks answers what the break carries, and nil
+             when the walk runs out: emit_brk_wrapped_call's mark) */
+          nt_node_set_int(nt, call, block_has_top_break(c, nt_ref(nt, lblk, "body")) ? "foreach_nil_result" : "lazy_nil_result", 1);
+        break;
+      }
       int call = -1;
       for (int k = 0; k < nt->count; k++)
         if (nt_kind(nt, k) == NK_CallNode &&
@@ -12152,6 +12207,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
       const char *cn = nt_str(nt, call, "name");
       if (!cn) break;
       for (int i = 0; stateful[i]; i++) if (sp_streq(cn, stateful[i])) { hit = 1; break; }
+      if (sp_streq(cn, "each_slice") || sp_streq(cn, "each_cons")) windowed = 1;
       /* each_slice and each_cons fuse only right ahead of the terminal
          (emit_lazy_pipeline_expr): with another stage after them the chain
          is unfused, and over a finite source the eager forms agree */

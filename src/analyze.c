@@ -5617,7 +5617,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     int sci = class_recv_static_ci(c, recv);
     if (sci < 0) sci = self_class_static_ci(c, recv);
     if (is_instance_eval_family(nm) && (sci < 0 || call_target(c, id, sci, nm, CT_CMETHOD, NULL) < 0)) {
-      if (arg && ie_untraced_site(c, id)) return -1;
+      if (arg) return -1;
       if (cls_ie_out) *cls_ie_out = sci;
       return -2 - id;
     }
@@ -5826,6 +5826,7 @@ static void ie_rself_give_self(Compiler *c, int n) {
       comp_stamp_scope_from(c, base, n);
       if (c->node_cbody) for (int i = base; i < nt->count && i < c->node_cap; i++) c->node_cbody[i] = n < c->node_cap ? c->node_cbody[n] : -1;
       nt_node_set_str(nt, pred, "name", "__rself_bound");
+      nt_node_set_int(nt, pred, "rself_maker", 1);
       nt_node_set_ref(nt, pred, "receiver", -1);
       nt_node_set_ref(nt, pred, "arguments", -1);
       nt_node_set_ref(nt, pred, "block", -1);
@@ -6030,6 +6031,10 @@ static void ie_rself_mark_literals(Compiler *c) {
     int take = r < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc"));
     take |= r >= 0 && sp_streq(nm, "new") && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Proc");
     int known = !take && r >= 0 && is_new_name(nm) ? ie_new_takes_block(c, id, r) : -1;
+    if (!take && known < 0 && r >= 0 && is_instance_eval_family(nm)) {
+      int sci = class_recv_static_ci(c, r);
+      if (sci >= 0 && call_target(c, id, sci, nm, CT_CMETHOD, NULL) < 0) known = 0;
+    }
     if (known >= 0) take = known;
     for (int s = 0; s < c->nscopes && !take && known < 0; s++)
       take = c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, sp_streq(nm, "new") ? "initialize" : nm);

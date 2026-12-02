@@ -18,3 +18,8 @@
 13: :sym / 42 / "str"
 14a: from-object
 14b: ArgumentError
+15a: :custom_class
+15b: :custom_struct
+15c: [:x]
+15d: [:x]
+15e: :custom_class / :custom_struct / [:x]

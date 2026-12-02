@@ -12681,9 +12681,11 @@ int cplan_cls_value_arm(Compiler *c, int id) {
   { int recv = nt_ref(nt, id, "receiver"), acc[4];
     if (comp_sg_reader_const(c, recv) >= 0 || cplan_accessor_classes(c, id, acc, 4) > 0) return 0;
     /* (nor self, boxed where the top level's main and the class bodies
-       share it: its own emitters answer each) */
+       share it: its own emitters answer each; an instance_eval/exec rebound
+       self may hold a Class value at run time) */
     const Scope *sc = comp_scope_of(c, id);
-    if (nt_kind(nt, recv) == NK_SelfNode && !(sc && cplan_root_scope(c, (int)(sc - c->scopes)))) return 0; }
+    if (nt_kind(nt, recv) == NK_SelfNode && !nt_int(nt, recv, "ie_rself", 0) &&
+        !nt_int(nt, recv, "ie_self", 0) && !(sc && cplan_root_scope(c, (int)(sc - c->scopes)))) return 0; }
   int ncc = 0;
   const PolyCand *cc = comp_cmethod_candidates(c, name, &ncc);
   int oc = comp_core_class(c, CORE_OBJECT);

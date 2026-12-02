@@ -18534,7 +18534,8 @@ static int bare_call_on_class(Compiler *c, int ci, const char *nm) {
     if (comp_is_sg_reader(&c->classes[a], nm)) return 1;
   /* (what self is inside the block does not move with where the def is: the class's table, asked with no site) */
   return call_target(c, -1, ci, nm, CT_CMETHOD | CT_SHARED, NULL) >= 0 || is_name_reader(nm) ||
-         bare_self_reflection_name(nm);
+         bare_self_reflection_name(nm) ||
+         (c->classes[ci].is_struct && is_record_block_self_cmethod(nm) && (!c->classes[ci].is_data || nm[0] == 'm'));
 }
 /* Does class ci answer every `self.m` under root (bare_call_on_class, or a
    singleton writer for `self.m = v`), outside a nested def or a block run
@@ -18998,6 +18999,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
                          (is_cls_recv && ie_class_answers_bare(c, root, nm, rci)) ||
                          (builtin_object_method_known(nm) && !top_obj));
     if (nm && nt_ref(nt, root, "receiver") < 0 &&
+        !nt_int(nt, root, "rself_maker", 0) &&
         (answers || pub_send || (!ie_kernel_global(nm) && !top_obj))) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) return 0;

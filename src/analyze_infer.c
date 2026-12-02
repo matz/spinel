@@ -6843,7 +6843,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       int ncc = 0, other = 0;
       const PolyCand *pc = NULL;
       if (class_recv_static_ci(c, recv) < 0 && class_recv_is_dynamic(c, recv))
-        pc = comp_cmethod_candidates_at(c, id, name, &ncc);
+        pc = comp_cmethod_candidates(c, name, &ncc);
       for (int k = 0; k < ncc; k++) {
         TyKind kr = (TyKind)c->scopes[cplan_cand_target(c, id, name, &pc[k], CT_CMETHOD)].ret;
         if (kr != TY_STRING && kr != TY_UNKNOWN) other = 1;
@@ -6925,7 +6925,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       TyKind uret = TY_UNKNOWN, wret = TY_UNKNOWN; int nc = recv_is_var ? 0 : -1000, set = 0;
       int ncc = 0, nblk = 0, nwrong = 0;
       int has_blk = nt_ref(nt, id, "block") >= 0, splat = nt_argv_splat_count(nt, argv, argc);
-      const PolyCand *ccs = recv_is_var ? comp_cmethod_candidates_at(c, id, name, &ncc) : NULL;
+      const PolyCand *ccs = recv_is_var ? comp_cmethod_candidates(c, name, &ncc) : NULL;
       for (int ki = 0; ki < ncc; ki++) {
         int k = ccs[ki].cls;
         if (!comp_cv_arm_class(c, k)) continue;

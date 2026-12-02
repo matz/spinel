@@ -499,13 +499,16 @@ def probe_calls(label, mname, counts, build_recv, own: nil, elems: false, own_ro
     # a container of the receiver's own shape as the one argument: two
     # containers compare element by element (Hash#== asks a value's ==)
     shapes << [->(mk) { [like.(mk)] }, nil] if like && n == 1 && %w[== != eql? ===].include?(mname.to_s)
+    # chunk compares consecutive block keys with rb_equal, which skips `==`
+    # when both keys are the same object: alternate two distinct :block probes
+    shapes << [->(_mk) { [] }, ->(mk) { a, b = mk.(:block), mk.(:block); i = 0; proc { |*| (i += 1).odd? ? a : b } }] if mname == :chunk && n == 0
     shapes.each do |args, blk|
       probe(label, mname.to_s, own: own, self_omit: own ? [own] : [], own_role: own_role) do |mk|
         recv = build_recv.(mk)
         a = args.(mk)
         b = blk&.(mk)
         b = (answer = b; proc { |*| answer }) if b && !b.is_a?(Proc)
-        -> { recv.__send__(mname, *a, &b) }
+        -> { r = recv.__send__(mname, *a, &b); r.first(4) if r.is_a?(Enumerator) && %i[chunk chunk_while slice_before slice_after slice_when].include?(mname) }
       end
     end
   end

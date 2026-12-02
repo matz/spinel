@@ -2819,7 +2819,7 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
              tkey, tkey, alone_id, tnew, thas);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "else if (!_t%d || !sp_poly_rb_equal(_t%d, _t%d)) { _t%d = 1; _t%d = 1; _t%d = _t%d; }\n",
-             thas, tkey, tpk, tnew, thas, tpk, tkey);
+             thas, tpk, tkey, tnew, thas, tpk, tkey);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "else _t%d = 0;\n", tnew);
   emit_indent(g_pre, g_indent + 1);
@@ -3198,8 +3198,29 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     }
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tk, kb.p ? kb.p : "sp_box_nil()", tk); free(kb.p);
+    int sep_id = comp_sym_intern(c, "_separator"), alone_id = comp_sym_intern(c, "_alone");
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "if (!_t%d || !sp_poly_rb_equal(_t%d, _t%d)) {\n", thas, tk, tpk);
+    buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL || (_t%d.tag == SP_TAG_SYM && _t%d.v.i == (sp_sym)%d)) {\n",
+               tk, tk, tk, sep_id);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "if (_t%d) { sp_PolyArray *_pr = sp_PolyArray_new(); SP_GC_ROOT(_pr); sp_PolyArray_push(_pr, _t%d); sp_PolyArray_push(_pr, sp_box_poly_array(_t%d)); sp_PolyArray_push(_t%d, sp_box_poly_array(_pr)); _t%d = 0; }\n",
+               thas, tpk, tcur, tout, thas);
+    emit_indent(g_pre, g_indent + 2);
+    buf_puts(g_pre, "continue;\n");
+    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d.tag == SP_TAG_SYM && _t%d.v.i == (sp_sym)%d) {\n", tk, tk, alone_id);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "if (_t%d) { sp_PolyArray *_pr = sp_PolyArray_new(); SP_GC_ROOT(_pr); sp_PolyArray_push(_pr, _t%d); sp_PolyArray_push(_pr, sp_box_poly_array(_t%d)); sp_PolyArray_push(_t%d, sp_box_poly_array(_pr)); _t%d = 0; }\n",
+               thas, tpk, tcur, tout, thas);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "sp_PolyArray *_al = sp_PolyArray_new(); SP_GC_ROOT(_al); sp_PolyArray_push(_al, sp_PolyArray_get(_t%d, _t%d)); sp_PolyArray *_pr = sp_PolyArray_new(); SP_GC_ROOT(_pr); sp_PolyArray_push(_pr, _t%d); sp_PolyArray_push(_pr, sp_box_poly_array(_al)); sp_PolyArray_push(_t%d, sp_box_poly_array(_pr));\n",
+               ta, ti, tk, tout);
+    emit_indent(g_pre, g_indent + 2);
+    buf_puts(g_pre, "continue;\n");
+    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (!_t%d || !sp_poly_rb_equal(_t%d, _t%d)) {\n", thas, tpk, tk);
     emit_indent(g_pre, g_indent + 2);
     buf_printf(g_pre, "if (_t%d) {\n", thas);
     emit_indent(g_pre, g_indent + 3);

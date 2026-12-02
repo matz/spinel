@@ -648,8 +648,103 @@ static void emit_source_path_literal(Buf *b, const char *file) {
    and the file and line of its def (NULL, 0 for none, as source_location's
    nil). The bind site knows each; the run time reads them from the fields,
    never from the rendering. */
+typedef struct { const char *sym; int unbound; const char *fb; } DescArmCtx;
+static void arm_desc_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
+  const DescArmCtx *x = ud;
+  if (mi >= 0) emit_method_desc_literal(c, -1, mi, a->cls, x->sym, x->unbound, b);
+  else buf_puts(b, x->fb);
+}
+/* A builtin's Method rendering as CRuby writes a C method's: the
+   receiver's class, its owner after it where they differ, and the list
+   params gives ("req rest" -> `(_, *)`) */
+static char *builtin_method_desc(const char *cls, const char *own, const char *sym, const char *params, int unbound) {
+  Buf d; memset(&d, 0, sizeof d);
+  buf_printf(&d, "#<%s: ", unbound ? "UnboundMethod" : "Method");
+  if (own && strcmp(own, cls) != 0 && !unbound) buf_printf(&d, "%s(%s)", cls, own);
+  else buf_puts(&d, own ? own : cls);
+  buf_printf(&d, "#%s(", sym);
+  for (const char *p = params; p && *p; ) {
+    size_t n = strcspn(p, " ");
+    const char *colon = memchr(p, ':', n);
+    size_t kl = colon ? (size_t)(colon - p) : n;
+    const char *nm = colon ? colon + 1 : NULL;
+    int nl = colon ? (int)(n - kl - 1) : 0;
+    if (p != params) buf_puts(&d, ", ");
+#define KIS(s) (kl == strlen(s) && strncmp(p, s, kl) == 0)
+    if (KIS("req")) { if (nm) buf_printf(&d, "%.*s", nl, nm); else buf_puts(&d, "_"); }
+    else if (KIS("opt")) { if (nm) buf_printf(&d, "%.*s=...", nl, nm); else buf_puts(&d, "_=..."); }
+    else if (KIS("rest")) { if (nm) buf_printf(&d, "*%.*s", nl, nm); else buf_puts(&d, "*"); }
+    else if (KIS("keyreq")) { if (nm) buf_printf(&d, "%.*s:", nl, nm); else buf_puts(&d, "_:"); }
+    else if (KIS("key")) { if (nm) buf_printf(&d, "%.*s: ...", nl, nm); else buf_puts(&d, "_: ..."); }
+    else if (KIS("keyrest")) { if (nm) buf_printf(&d, "**%.*s", nl, nm); else buf_puts(&d, "**"); }
+    else if (KIS("block")) { if (nm) buf_printf(&d, "&%.*s", nl, nm); else buf_puts(&d, "&"); }
+#undef KIS
+    p += n;
+    while (*p == ' ') p++;
+  }
+  buf_puts(&d, ")>");
+  return d.p;
+}
+/* The rendering (#inspect) of a boxed receiver's wrapper mi (bam_poly_wrapper)
+   for method sym, by the class the receiver _t<tbr> has at run time, as its
+   parameters are (emit_method_params_by_recv): a program class's def of
+   sym as a typed receiver's Method renders it, or a builtin's the facts
+   have a list for. The wrapper's own rendering answers only for a class
+   none of these tells. */
+static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sym, int unbound, int tbr, Buf *b) {
+  Buf fbb; memset(&fbb, 0, sizeof fbb);
+  emit_method_desc_literal(c, mn, mi, -1, sym, unbound, &fbb);
+  int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
+  char *fallback = method_params_str(c, mi);
+  const char *fb = fallback ? fallback : "";
+  buf_puts(b, "(");
+  for (int q = 0; BAM_RECV_CLS[q]; q++) {
+    const char *own = builtin_method_owner(BAM_RECV_CLS[q], sym);
+    if (cplan_builtin_reopen_def(c, site, BAM_RECV_CLS[q], sym, own) != -1) continue;
+    const char *bp = builtin_method_params(own ? own : BAM_RECV_CLS[q], sym, NULL);
+    if (!bp || sp_streq(bp, fb)) continue;
+    char *ds = builtin_method_desc(BAM_RECV_CLS[q], own, sym, bp, unbound);
+    buf_puts(b, "("); buf_printf(b, BAM_RECV_TST[q], tbr, tbr); buf_puts(b, ") ? ");
+    emit_str_literal(b, ds);
+    buf_puts(b, " : ");
+    free(ds);
+  }
+  free(fallback);
+  int na;
+  CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
+  /* (an arm no def tells, an entry's arm of none, renders as the wrapper does: fbb, a C literal already) */
+  DescArmCtx x = { sym, unbound, fbb.p ? fbb.p : "\"\"" };
+  for (int i = 0; i < na; i++) {
+    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", tbr, tbr, arms[i].cls);
+    if (arms[i].kind == CP_CARM_WRITER || arms[i].kind == CP_CARM_READER) {
+      /* an accessor's: `R(Owner)#x()` or `#x=(_)`, at the attr_* call it meets */
+      CplanAccessor acc;
+      cplan_accessor_met(c, site, arms[i].cls, sym, &acc);
+      int own = acc.owner >= 0 ? acc.owner : arms[i].cls, ln = 0;
+      const char *file = NULL;
+      if (acc.node >= 0 && acc.pos) node_source_pos(c->nt, acc.node, &file, &ln);
+      Buf d; memset(&d, 0, sizeof d);
+      buf_printf(&d, "#<%s: ", unbound ? "UnboundMethod" : "Method");
+      if (own != arms[i].cls && !unbound)
+        buf_printf(&d, "%s(%s)", method_desc_class_name(c, arms[i].cls), method_desc_class_name(c, own));
+      else buf_puts(&d, method_desc_class_name(c, own));
+      buf_printf(&d, "#%s(%s)", sym, arms[i].kind == CP_CARM_WRITER ? "_" : "");
+      if (ln > 0) buf_printf(&d, " %s:%d", file, ln);
+      buf_puts(&d, ">");
+      emit_str_literal(b, d.p);
+      free(d.p);
+    }
+    else emit_arm_value(c, site, &arms[i], arm_desc_fn, &x, b);
+    buf_puts(b, " : ");
+  }
+  free(arms);
+  buf_puts(b, x.fb);
+  free(fbb.p);
+  buf_puts(b, ")");
+}
 static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, int tbr, Buf *b) {
-  emit_method_desc_literal(c, mn, mi, from, sym, unbound, b);
+  if (tbr > 0) emit_method_desc_by_recv(c, mn, mi, sym, unbound, tbr, b);
+  else emit_method_desc_literal(c, mn, mi, from, sym, unbound, b);
   buf_puts(b, ", ");
   if (tbr > 0) emit_method_params_by_recv(c, mi, sym, tbr, b);
   else emit_method_params_literal(c, mi, b);
@@ -764,10 +859,17 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
   /* (the source Method's key: two unbinds of one builtin method stay one
      method. Read before the copy is allocated: the allocation may collect the
      source, which nothing here roots.) */
+  /* (a boxed receiver's wrapper renders by its receiver's class, the one
+     the source Method holds: emit_method_desc_by_recv) */
+  int tbu = tmu >= 0 && bam_poly_wrapper(c, tmu) ? ++g_tmp : 0;
+  if (tbu)
+    buf_printf(b, "; sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : sp_box_nil()",
+               tbu, tvu, tvu);
   buf_printf(b, "; const char *_i%d = _t%d->ident; sp_bm_set_ident(", tvu, tvu);
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
-  if (tmu >= 0) emit_method_desc_args(c, mnu, tmu, -1, method_sym_arg(c, mnu), 1, 0, b);
+  if (tmu >= 0)
+    emit_method_desc_args(c, mnu, tmu, -1, tbu ? bam_builtin_sym(c, tmu, method_sym_arg(c, mnu)) : method_sym_arg(c, mnu), 1, tbu, b);
   else buf_printf(b, "NULL, _t%d->params, _t%d->owner, _t%d->src_file, _t%d->src_line", tvu, tvu, tvu, tvu);
   buf_printf(b, "), 0, _t%d->legacy_int_abi, _t%d->legacy_sig, _t%d->legacy_fixed, _t%d->legacy_rest, _t%d->legacy_ret, _t%d->poly_abi, _t%d->poly_fixed))", tvu, tvu, tvu, tvu, tvu, tvu, tvu);
   if (pp) buf_printf(b, ", %s)", pp);

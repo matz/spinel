@@ -7677,15 +7677,17 @@ static int const_toplevel_alias(Compiler *c, const char *name) {
 }
 /* `when Enumerable` (or `in`) on an IO subject: the handle answers, since a
    nil one (NULL) or a File.stat result is none, where a live IO, File or
-   socket is. A Dir subject is a Dir and an Enumerable when it is not nil. */
-static int emit_io_enumerable_when(TyKind pt, const char *cn, int t, Buf *b) {
+   socket is. So does a class below IO (File, UDPSocket, BasicSocket...):
+   which one a handle is is its kind, a runtime property, as is_a? reads it.
+   A Dir subject is a Dir and an Enumerable when it is not nil. */
+static int emit_io_kind_when(TyKind pt, const char *cn, int t, Buf *b) {
   if (!cn) return 0;
   if (pt == TY_DIR && (sp_streq(cn, "Enumerable") || sp_streq(cn, "Dir"))) {
     buf_printf(b, "(_t%d != NULL)", t);
     return 1;
   }
-  if (pt != TY_IO || !sp_streq(cn, "Enumerable")) return 0;
-  buf_printf(b, "sp_io_is_a(_t%d, \"Enumerable\")", t);
+  if (pt != TY_IO || (!sp_streq(cn, "Enumerable") && !io_super_name(cn))) return 0;
+  buf_printf(b, "sp_io_is_a(_t%d, \"%s\")", t, cn);
   return 1;
 }
 /* The class arm of a `when` (statement or value form) or an `in` on a
@@ -8094,7 +8096,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       emit_class_val_when(cn2, t, b);
       return 1;
     }
-    if (emit_io_enumerable_when(pt, cn2, t, b)) return 1;
+    if (emit_io_kind_when(pt, cn2, t, b)) return 1;
     int yes = ty_matches_class(c, pt, cn2, 0);
     /* a scalar subject holding nil (its nil flag) is a NilClass, and is not
        the Integer or Float its slot is; Object and its ancestors hold for
@@ -10847,7 +10849,7 @@ static int when_builtin_value_const(Compiler *c, int cond) {
 }
 
 static int emit_when_scalar_class(Compiler *c, TyKind pt, const char *cn, int t, Buf *b) {
-  if (emit_io_enumerable_when(pt, cn, t, b)) return 1;
+  if (emit_io_kind_when(pt, cn, t, b)) return 1;
   if (pt != TY_INT && pt != TY_FLOAT && pt != TY_STRING) return 0;
   int yes = ty_matches_class(c, pt, cn, 0);
   int nilcls = sp_streq(cn, "NilClass");

@@ -15364,7 +15364,8 @@ static int fwd_local_closure_written(Compiler *c, int cx) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cx, "name");
   Scope *ms = comp_scope_of(c, cx);
-  return !cn || fwd_subtree_writes(nt, ms && ms->def_node >= 0 ? ms->def_node : nt->root_id, cn, 1, 0);
+  int root = ms ? (ms->def_node >= 0 ? ms->def_node : (ms->body >= 0 ? ms->body : nt->root_id)) : nt->root_id;
+  return !cn || fwd_subtree_writes(nt, root, cn, 1, 0);
 }
 /* Does reading e again where the block runs answer what reading it now
    does, and run nothing: no operand, a literal, self, a constant, or a local

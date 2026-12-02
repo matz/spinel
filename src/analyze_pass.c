@@ -15949,12 +15949,12 @@ static void bsi_kept_mark(Compiler *c) {
     int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
     for (int j = 0; j < nr; j++) {
       int ch = nt_ref_at(nt, id, j);
-      if (ch >= 0 && ch < n && parent[ch] < 0 && ch != nt->root_id) { parent[ch] = id; stack[sp++] = ch; }
+      if (ch >= 0 && ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) { parent[ch] = id; stack[sp++] = ch; }
     }
     for (int j = 0; j < na; j++) {
       int an = 0; const int *av = nt_arr_at(nt, id, j, &an);
       for (int k = 0; k < an; k++)
-        if (av[k] >= 0 && av[k] < n && parent[av[k]] < 0 && av[k] != nt->root_id) { parent[av[k]] = id; stack[sp++] = av[k]; }
+        if (av[k] >= 0 && av[k] < n && parent[av[k]] < 0 && nt_kind(nt, av[k]) != NK_ProgramNode) { parent[av[k]] = id; stack[sp++] = av[k]; }
     }
   }
   free(stack);
@@ -15962,12 +15962,12 @@ static void bsi_kept_mark(Compiler *c) {
     int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
     for (int j = 0; j < nr; j++) {
       int ch = nt_ref_at(nt, id, j);
-      if (ch >= 0 && ch < n && parent[ch] < 0 && ch != nt->root_id) parent[ch] = id;
+      if (ch >= 0 && ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) parent[ch] = id;
     }
     for (int j = 0; j < na; j++) {
       int an = 0; const int *av = nt_arr_at(nt, id, j, &an);
       for (int k = 0; k < an; k++)
-        if (av[k] >= 0 && av[k] < n && parent[av[k]] < 0 && av[k] != nt->root_id) parent[av[k]] = id;
+        if (av[k] >= 0 && av[k] < n && parent[av[k]] < 0 && nt_kind(nt, av[k]) != NK_ProgramNode) parent[av[k]] = id;
     }
   }
   for (int si = 1; si < ns; si++) {

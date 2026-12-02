@@ -7208,19 +7208,22 @@ static void mc_number_entry(Compiler *c, McDefNames *dn, int s) {
 void mc_number_versions(Compiler *c) {
   const NodeTable *nt = c->nt;
   mtab_enter(c);   /* (construction: it reads the program's own defs to number or judge them, no call asks) */
-  int body = nt_ref(nt, nt->root_id, "statements"), n = 0, top = 0, cls = 0, main = 0;
-  const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  int top = 0, cls = 0, main = 0;
   McDefNames dn = { 0 };
   for (int s = 1; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     int om = sc->class_id < 0 && sc->is_cmethod && !sc->entry && sc->name ? comp_method_index(c, sc->name) : -1;
     if (om >= 0 && !c->scopes[om].is_cmethod) sc->main_n = mc_number_top(c, &dn, sc, "%s__main%d", &main);
   }
-  for (int i = 0; i < n; i++) {
-    if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) continue;
-    int s = comp_method_version(c, -1, nt_str(nt, st[i], "name"), 0, st[i], NULL);
-    if (s >= 0 && c->scopes[s].replaced && !c->scopes[s].version_n && !c->scopes[s].main_n)
-      c->scopes[s].version_n = mc_number_top(c, &dn, &c->scopes[s], "%s__redef%d", &top);
+  for (int f = 0; f < nt_nroots(nt); f++) {
+    int body = nt_ref(nt, nt_root(nt, f), "statements"), n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) continue;
+      int s = comp_method_version(c, -1, nt_str(nt, st[i], "name"), 0, st[i], NULL);
+      if (s >= 0 && c->scopes[s].replaced && !c->scopes[s].version_n && !c->scopes[s].main_n)
+        c->scopes[s].version_n = mc_number_top(c, &dn, &c->scopes[s], "%s__redef%d", &top);
+    }
   }
   for (int s = 1; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];

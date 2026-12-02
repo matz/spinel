@@ -16960,6 +16960,9 @@ static int bare_self_reflection_name(const char *nm) {
    or one of the questions above? */
 static int bare_call_on_class(Compiler *c, int ci, const char *nm) {
   if (ci < 0 || !nm) return 0;
+  /* (a singleton reader, `class << self; attr_reader :n`, on the class or a superclass, is one of its class methods too) */
+  for (int a = ci, k = 0; a >= 0 && a < c->nclasses && k <= c->nclasses; a = c->classes[a].parent, k++)
+    if (comp_is_sg_reader(&c->classes[a], nm)) return 1;
   /* (what self is inside the block does not move with where the def is: the class's table, asked with no site) */
   return call_target(c, -1, ci, nm, CT_CMETHOD | CT_SHARED, NULL) >= 0 || is_name_reader(nm) ||
          bare_self_reflection_name(nm);

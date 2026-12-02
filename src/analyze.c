@@ -43119,20 +43119,26 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     fargs[k] = nt_new_node(nt, "KeywordHashNode");
     nt_node_set_arr(nt, fargs[k], "elements", &as, 1);
   }
-  /* the else arm: a count outside the range */
+  /* the else arm: a count outside the range. A variadic name's count
+     below its least is CRuby's ArgumentError (`s.delete(*[])`, a builtin's
+     Method called with none), one past the cap the refusal: it had raised
+     the refusal for both. */
+  int vlow = variadic == 1 && lo > fixed;
   char msg[160];
-  if (variadic)
+  if (variadic == 1 && vlow)
+    snprintf(msg, sizeof msg, ", expected %d+)", lo);
+  else if (variadic)
     snprintf(msg, sizeof msg, "spinel: a splat of more than %d arguments into %s is not supported",
              hi - fixed, cnm);
   else if (lo == (mhi >= 0 ? mhi : hi))
     snprintf(msg, sizeof msg, ", expected %d)", lo);
   else
     snprintf(msg, sizeof msg, ", expected %d..%d)", lo, mhi >= 0 ? mhi : hi);
-  int ecn = ast_const_read(nt, variadic ? "NotImplementedError" : "ArgumentError");
+  int ecn = ast_const_read(nt, variadic && !vlow ? "NotImplementedError" : "ArgumentError");
   /* (past a count, the tail of the message `+` builds below: read, never
      handed out) */
   int emn = nt_new_str_like(nt, -1, msg);
-  if (!variadic) nt_str_freeze(nt, emn);
+  if (!variadic || vlow) nt_str_freeze(nt, emn);
   /* index and rindex take 1..2 on a String and 0..1 on an Array (0 is the
      block's form, or an Enumerator): the arms cover both, each call's own
      guard refusing the count its receiver does not take, and a count past
@@ -43145,7 +43151,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     }
     emn = sd_if(nt, sd_is_string(nt, recv), t12, t01);
   }
-  if (!variadic) {
+  if (!variadic || vlow) {
     /* CRuby's message counts what was given:
        "wrong number of arguments (given " + (a.length + fixed).to_s + msg */
     int ard = splat_operand_read(c, nt, anm, adepth, aview);
@@ -43178,7 +43184,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     sd_builtin(nt, p2);
     emn = p2;
   }
-  if (urest && !variadic) {
+  if ((urest && !variadic) || vlow) {
     /* one raise, its class and message picked by the length:
        raise(a.length > cap ? NotImplementedError : ArgumentError,
              a.length > cap ? "..." : <the arity message>) */

@@ -1,0 +1,21 @@
+ArgumentError: too many options
+"ABC"
+ArgumentError: too many options
+ArgumentError: invalid option
+"abc"
+ArgumentError: invalid option
+ArgumentError: option :fold only allowed for downcasing
+ArgumentError: too many options
+"ABC"
+ArgumentError: too many options
+ArgumentError: too many options
+ArgumentError: option :fold only allowed for downcasing
+"abc"
+"Abc"
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+"abc"
+2
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+false

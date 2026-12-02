@@ -23491,6 +23491,55 @@ static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
    wrapper hoists the call it re-enters into g_pre, ahead of the temp this
    check would declare around it. */
 static int g_case_opts_node = -1;
+/* The options of a call that splats them (`s.upcase(*opts)`, and a
+   builtin's Method wrapper, `__bam_r.upcase(*__bam_a)`, which every call of
+   the Method reaches) are known only at run time: gathered into one Array,
+   they are checked as a literal list is, and :turkic (with :lithuanian) or
+   downcase's :fold picks its mapping. Mapped as if absent, an Integer, an
+   unknown Symbol or three options answered where CRuby raises. */
+static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const char *base, int bang,
+                                 int down, int argc, const int *av, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int to = ++g_tmp, tv = ++g_tmp;
+  buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", to, to);
+  for (int i = 0; i < argc; i++) {
+    if (nt_kind(nt, av[i]) == NK_SplatNode) {
+      int ts = ++g_tmp;
+      buf_printf(b, "{ sp_RbVal _t%d = ", ts);
+      emit_boxed(c, nt_ref(nt, av[i], "expression"), b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (!(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)))"
+                    " _t%d = sp_splat_to_array(_t%d); for (sp_int _i = 0; _i < sp_poly_length(_t%d); _i++)"
+                    " sp_PolyArray_push(_t%d, sp_poly_arr_get(_t%d, _i)); } ", ts, ts, ts, ts, ts, ts, to, ts);
+    }
+    else {
+      buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
+      emit_boxed(c, av[i], b);
+      buf_puts(b, "); ");
+    }
+  }
+  emit_ctype(c, rt, b);
+  buf_printf(b, " _t%d = ", tv);
+  emit_expr(c, recv, b);
+  buf_puts(b, "; ");
+  if (rt != TY_SYMBOL) buf_printf(b, "SP_GC_ROOT(_t%d); ", tv);
+  /* (a String's non-bang form maps by the option, as the literal :turkic or
+     :fold does; a `!` form or a Symbol is checked and maps as if absent) */
+  int pick = rt == TY_STRING && !bang;
+  if (pick) {
+    buf_printf(b, "sp_case_opts_is_turkic(_t%d->len, _t%d->data) ? sp_str_%s_turkic(_t%d) : ", to, to, base, tv);
+    if (down) buf_printf(b, "(_t%d->len == 1 && sp_case_opts_is_fold(_t%d->data[0])) ? sp_str_downcase_fold(_t%d) : ", to, to, tv);
+    buf_puts(b, "({ ");
+  }
+  buf_printf(b, "sp_case_opts_check(_t%d->len, _t%d->data, %d, ", to, to, down);
+  { char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv); emit_boxed_text(c, rt, tn, b); }
+  buf_puts(b, "); ");
+  view_bind_temp(recv, tv);
+  int sv = g_case_opts_node; g_case_opts_node = id;
+  emit_call(c, id, b);
+  g_case_opts_node = sv;
+  view_unbind(g_n_argov - 1);
+  buf_puts(b, pick ? "; }); })" : "; })");
+}
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_case_opts_node == id || (id != g_brk_skip_id && call_breaks(c, id))) return 0;
@@ -23510,8 +23559,13 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   int argc; const int *av = nt_call_args(nt, id, &argc);
   /* a block is ignored, as CRuby ignores it, and checks the options all the same */
   if (argc == 0 || user_defines_or_reads(c, name)) return 0;
-  if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_BLOCK) || nt_argv_has_kwsplat(nt, av, argc)) return 0;
+  if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK) || nt_argv_has_kwsplat(nt, av, argc)) return 0;
   int down = sp_streq(base, "downcase");
+  if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT)) {
+    if (g_n_argov >= MAX_ARG_OVERRIDE) return 0;
+    emit_case_opts_splat(c, id, recv, rt, base, bang, down, argc, av, b);
+    return 1;
+  }
   if (*case_map_suffix(c, argc, av)) return 0;
   NodeKind rk = nt_kind(nt, recv);
   int plain = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode ||

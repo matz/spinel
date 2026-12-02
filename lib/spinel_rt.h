@@ -18441,13 +18441,17 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
       }
       return sp_box_nil();
     case SP_PENUM_FLAT_MAP: case SP_PENUM_FILTER_MAP: {
-      /* flat_map splices an Array answer and keeps any other as one
-         element; filter_map keeps the truthy answers */
+      /* flat_map splices an Array answer, or the Array a program object's
+         #to_ary answers, and keeps any other as one element; filter_map
+         keeps the truthy answers */
       sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
       for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
         sp_RbVal r = sp_penum_call1(blk, SP_PENUM_AT(i)); SP_GC_ROOT_RBVAL(r);
-        if (op == SP_PENUM_FILTER_MAP) { if (sp_poly_truthy(r)) sp_PolyArray_push(out, r); }
-        else if (r.tag == SP_TAG_OBJ && sp_poly_is_array_kind(r.cls_id)) sp_PolyArray_concat_into(out, r);
+        if (op == SP_PENUM_FILTER_MAP) { if (sp_poly_truthy(r)) sp_PolyArray_push(out, r); continue; }
+        /* a program object answering #to_ary is spliced as that Array (nil
+           keeps it, anything else is CRuby's TypeError) */
+        r = sp_poly_ary_operand(r);
+        if (r.tag == SP_TAG_OBJ && sp_poly_is_array_kind(r.cls_id)) sp_PolyArray_concat_into(out, r);
         else sp_PolyArray_push(out, r);
       }
       return sp_box_poly_array(out);

@@ -1,0 +1,6 @@
+[1, -1, 2, -2]
+[3, 3]
+[#<NoArray>, 4]
+[#<NoArray>]
+[1, 1, 2, 2]
+"can't convert Bad to Array (Bad#to_ary gives Integer)"

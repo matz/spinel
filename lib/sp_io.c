@@ -2410,7 +2410,10 @@ const char *sp_sock_pack_sockaddr_in(sp_int port, const char *host) {SP_GC_ROOT_
     sp_raise_cls("SocketError",
                  sp_sprintf("getaddrinfo: Name or service not known - %s", host ? host : ""));
   }
-  return sp_str_from_bytes(buf, (size_t)n);
+  /* BINARY, as CRuby answers it */
+  char *r = (char *)sp_str_from_bytes(buf, (size_t)n);
+  sp_str_mark_binary(r);
+  return r;
 }
 
 const char *sp_sock_pack_sockaddr_un(const char *path) {SP_GC_ROOT_STR(path);
@@ -2421,7 +2424,9 @@ const char *sp_sock_pack_sockaddr_un(const char *path) {SP_GC_ROOT_STR(path);
     sp_raise_cls("ArgumentError",
                  sp_sprintf("too long unix socket path (%d bytes given)",
                             path ? (int)strlen(path) : 0));
-  return sp_str_from_bytes(buf, (size_t)n);
+  char *r = (char *)sp_str_from_bytes(buf, (size_t)n);
+  sp_str_mark_binary(r);
+  return r;
 }
 
 /* Addrinfo#to_sockaddr / #to_s -- the same packed form for an endpoint that is

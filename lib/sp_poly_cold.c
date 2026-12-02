@@ -764,6 +764,11 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
         /* Process::Status#to_s, as the typed arm renders it ("pid N exit 3"):
            a boxed one (an interpolation, String(), a join) fell through to "" */
         case SP_BUILTIN_PROCESS_STATUS: return sp_process_status_str((sp_ProcessStatus *)v.v.p, 0);
+        /* Addrinfo#to_s is its packed sockaddr, as the typed arm answers */
+        case SP_BUILTIN_ADDRINFO: {
+          extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
+          return sp_display_counted_bytes(sp_addrinfo_to_sockaddr((sp_Addrinfo *)v.v.p), length);
+        }
         case SP_BUILTIN_TIME_RANGE: return sp_trange_to_s((sp_TimeRange *)v.v.p);
         case SP_BUILTIN_OBJ_RANGE: return sp_orange_to_s((sp_ObjRange *)v.v.p);
         case SP_BUILTIN_FIBER: return sp_Fiber_inspect((sp_Fiber *)v.v.p);
@@ -1152,6 +1157,9 @@ const char *sp_poly_inspect(sp_RbVal v)
         /* Process::Status#inspect ("#<Process::Status: pid N exit 3>"): a boxed
            one (an element of an Array) showed the address below */
         case SP_BUILTIN_PROCESS_STATUS: return sp_process_status_str((sp_ProcessStatus *)v.v.p, 1);
+        /* #<Addrinfo: 127.0.0.1:53 UDP>, as the typed inspect renders it: a
+           boxed one (an element of recvfrom's pair) showed the address below */
+        case SP_BUILTIN_ADDRINFO: return sp_addrinfo_inspect((sp_Addrinfo *)v.v.p);
         default:
           /* a user object: the generated per-class ivar walk renders
              #<Name:0x... @a=..., ...> like CRuby's default inspect */

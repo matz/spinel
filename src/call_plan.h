@@ -2082,6 +2082,27 @@ int cplan_bare_misses(Compiler *c, int id);
    frame. So does a public_send's visibility refusal (emit_vis_refusal):
    the owner's answer stands where it gives no self the raise. */
 int cplan_bare_may_raise(Compiler *c, int id);
+/* The self bare call id's raise names, the one it runs on as far as the
+   owner can tell, which every reader of that self asks: an
+   instance_eval's or instance_exec's block's receiver (a lambda's in it
+   too), an instance of the class the typed map holds (BARE_SELF_ANY where
+   it holds no one class), never the self the code is written with; else
+   the self the code is written with (cplan_bare_self_at), fixed where the
+   owner lists it alone (cplan_bare_selves) or the code is made for it
+   (cplan_bare_one_self), not where a block or a lambda around it may run
+   with another self. cls is the class whose instance the raise may name
+   (the value types): self's class where self is an instance, the class of
+   the instance method around it where self is not fixed, else -1. Fixed
+   text names only a fixed self. */
+typedef struct { int self, cls; unsigned char fixed; } BareRaiseSelf;
+BareRaiseSelf cplan_bare_raise_self(Compiler *c, int id);
+/* Does bare call id's raise name the self it runs on as its receiver:
+   some self the owner lists misses it (cplan_bare_may_raise), or it is in
+   a block or a lambda that may run with another self, whose selves the
+   owner cannot list, and the self its raise names (cplan_bare_raise_self)
+   misses it or is one the owner cannot name? A proc holding it captures
+   self (proc_body_uses_self). */
+int cplan_bare_raise_names_self(Compiler *c, int id);
 /* Does method mi answer bare call id's name on a self the tree lists for it, by that self's lookup: a call
    the emitter makes of mi there runs where the owner says the call misses (an arm of a switch over the
    runtime self that names another class runs on none of them)? */

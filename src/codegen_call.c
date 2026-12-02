@@ -26002,16 +26002,17 @@ void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b) {
   if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, m, fe, b);
 }
 /* The raise of call m, which finds no method where it runs (cplan_missing
-   kind, self, anon): CRuby's NameError or NoMethodError, raised after the
-   operands of run that the value at holder runs ahead of m (none for NULL)
-   and m's own arguments and block argument, in source order (each one's
-   prelude stays in front of it), with the receiver, and a NoMethodError's
-   positional arguments, staged on the exception (#receiver, #args). Every
-   operand is a statement of the raise's message argument, so they run in
-   order; the receiver, a constant naming a class or self, runs nothing.
-   The text leads with the raise, which is how an operand slot knows it
-   diverges (coerce_const_raise, text_diverges), and stands for holder's
-   value, of holder's own C type. */
+   kind, self, anon; no self text names self as it runs, an anonymous class
+   anon's instance by its class's text): CRuby's NameError or NoMethodError,
+   raised after the operands of run that the value at holder runs ahead of
+   m (none for NULL) and m's own arguments and block argument, in source
+   order (each one's prelude stays in front of it), with the receiver, and
+   a NoMethodError's positional arguments, staged on the exception
+   (#receiver, #args). Every operand is a statement of the raise's message
+   argument, so they run in order; the receiver, a constant naming a class
+   or self, runs nothing. The text leads with the raise, which is how an
+   operand slot knows it diverges (coerce_const_raise, text_diverges), and
+   stands for holder's value, of holder's own C type. */
 static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, int anon, const OrderRun *run,
                                int holder, Buf *b) {
   char head[240];
@@ -26033,12 +26034,12 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   buf_puts(b, kind == CM_NAMEERROR ? "(sp_raise_cls(\"NameError\", " : "(sp_raise_cls(\"NoMethodError\", ");
   if (body) { buf_puts(b, "({ "); buf_puts(b, ops.p); }
   free(ops.p);
-  snprintf(head, sizeof head, "%s '%s' for %s ", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
-           name, anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module" : "class");
+  snprintf(head, sizeof head, "%s '%s' for %s", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
+           name, !self ? "an instance of " : anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module " : "class ");
   /* (an object self, CM_NOMETHOD_SELF, a visibility raise or a NameError with no self text: the run time
      describes it, in a heap String rooted while the staging allocates) */
   int ts = -1, tm = -1;
-  if (kind == CM_NOMETHOD_SELF || vis || (kind == CM_NAMEERROR && !self)) {
+  if (kind == CM_NOMETHOD_SELF || vis || (kind == CM_NAMEERROR && !self && anon < 0)) {
     ts = ++g_tmp; tm = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ts);
     if (recv >= 0) emit_boxed(c, recv, b);
@@ -26063,9 +26064,11 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const char *self, i
   else if (kind == CM_NAMEERROR) buf_printf(b, "\"undefined local variable or method '%s' for %s\"", name, self);
   else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1])", name, self);
   buf_puts(b, ", ");
-  int si = recv < 0 && ts < 0 ? cplan_self_class(c, m) : -2;
+  /* (an anonymous class's instance with no self text: self as it runs) */
+  int si = recv < 0 && ts < 0 ? !self && anon >= 0 ? -3 : cplan_self_class(c, m) : -2;
   if (ts >= 0) buf_printf(b, "_t%d", ts);
   else if (recv >= 0) emit_boxed(c, recv, b);
+  else if (si == -3) emit_call_self_boxed(c, m, b);
   else if (si >= 0) buf_printf(b, "sp_box_class(((sp_Class){%d}))", si);
   else buf_puts(b, si == -1 ? "sp_main_self()" : "sp_box_nil()");
   if (staged) {
@@ -26373,14 +26376,13 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     int vac = 0; call_args(nt, id, &vac);
     if (vac == 0) {
       if (emit_bare_self_raise(c, id, CM_NAMEERROR, b)) return 1;
-      const char *vnm = nt_str(nt, id, "name");
-      char head[200], self[160];
-      const char *st = cplan_self_text(c, id, g_emitting_class_id, self, sizeof self);
-      snprintf(head, sizeof head, "undefined local variable or method '%s' for an instance of ", vnm ? vnm : "?");
-      buf_puts(b, "(sp_raise_cls(\"NameError\", ");
-      if (!st && anon_class_text(c, g_emitting_class_id, g_self, head, b)) buf_puts(b, ")");
-      else buf_printf(b, "\"undefined local variable or method '%s' for %s\")", vnm ? vnm : "?", st ? st : "main");
-      emit_raise_placeholder(c, id, b);
+      /* (where the owner gives the call no raise of its own, in a block or a lambda among others: self, the
+         NameError's receiver, is main in fixed text where the owner fixes main as the self its raise names,
+         cplan_bare_raise_self, an anonymous class's instance by its class's text, else named as it runs) */
+      BareRaiseSelf rs = cplan_bare_raise_self(c, id);
+      int at_main = rs.fixed && rs.self == BARE_SELF_MAIN;
+      int anon = !at_main && g_emitting_class_id >= 0 && comp_class_anonymous(c, g_emitting_class_id) ? g_emitting_class_id : -1;
+      emit_missing_raise(c, id, CM_NAMEERROR, at_main ? "main" : NULL, anon, NULL, id, b);
       return 1;
     }
   }

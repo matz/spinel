@@ -9956,13 +9956,15 @@ static int bare_main_chain_owns(Compiler *c, int id, const char *nm) {
   int st = cplan_main_chain_step(c, id, nm);
   return st > EMC_CORE && st != EMC_OWN && st != EMC_KERNEL;
 }
-static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
+/* (settle: whether to ask where the defs of the name and of method_missing are placed, cplan_bare_settled, which
+   holds an answer, BA_HELD, and changes no kind) */
+static BareArm bare_arm_answer(Compiler *c, int id, int self, int settle) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   BareArm a = { BA_RAISE, -1, 0, 0, 0, 0 };
   a.vcall = nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0 &&
             nt_vcall(nt, id);
-  a.held = !cplan_bare_settled(c, id, self);
+  a.held = settle && !cplan_bare_settled(c, id, self);
   int pub = nt_str(nt, id, "vis_enforce") != NULL;
   int cs = bare_self_class_side(self), ci = self >= 0 ? self : cs;
   int argc = 0;
@@ -10050,6 +10052,7 @@ static BareArm bare_arm_lookup(Compiler *c, int id, int self) {
   if (mm >= 0) { a.kind = BA_MM; a.mi = mm; return a; }
   return a;
 }
+static BareArm bare_arm_lookup(Compiler *c, int id, int self) { return bare_arm_answer(c, id, self, 1); }
 /* (memo: one arm per site and self, as the tables stood when asked; the
    tables change while the analysis runs, so it is kept only once the scopes
    are settled) */
@@ -10479,6 +10482,52 @@ int cplan_bare_may_raise(Compiler *c, int id) {
     open |= k == BA_HELD || k == BA_MM;
   }
   return open ? -1 : 0;
+}
+/* See call_plan.h. */
+BareRaiseSelf cplan_bare_raise_self(Compiler *c, int id) {
+  BareRaiseSelf r = { BARE_SELF_ANY, -1, 0 };
+  /* (an instance_eval's or instance_exec's block, a lambda in it too, runs on its receiver, an instance of the class
+     the typed map holds, never on the self it is written with; none where the map holds no one class) */
+  int ieb = ie_block_self_class_of(c, id);
+  if (ieb != -1) {
+    if (ieb >= 0 && ieb < c->nclasses) r.self = r.cls = ieb;
+    return r;
+  }
+  /* (else the self it is written with: fixed where the owner lists it alone or the code is made for it, the self
+     of the code around it where a block or a lambda around it may run with another) */
+  int sel[2], n = cplan_bare_selves(c, id, sel, 2);
+  r.self = n == 1 ? sel[0] : cplan_bare_one_self(c, id, -1);
+  r.fixed = r.self != BARE_SELF_ANY;
+  if (!r.fixed) r.self = cplan_bare_self_at(c, id, -1, -1);
+  /* (an instance of a class; where the self is not fixed, the class of the instance method around it may be the
+     one it runs on) */
+  const Scope *s = comp_scope_of(c, id);
+  r.cls = r.self >= 0 && r.self < c->nclasses ? r.self
+        : !r.fixed && s && !s->is_cmethod && s->class_id >= 0 && s->class_id < c->nclasses ? s->class_id : -1;
+  return r;
+}
+/* (does call id miss on some self the owner lists for it, or the one self the code names, as the tables stand,
+   asked without the defs' places, which hold an answer and make no self miss: bare_arm_answer) */
+static int bare_lookup_misses(Compiler *c, int id) {
+  int sel[64], n = cplan_bare_selves(c, id, sel, 64);
+  if (n < 0 && (sel[0] = cplan_bare_one_self(c, id, -1)) != BARE_SELF_ANY) n = 1;
+  for (int i = 0; i < n; i++)
+    if (bare_arm_answer(c, id, sel[i], 0).kind == BA_RAISE) return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_bare_raise_names_self(Compiler *c, int id) {
+  if (!cplan_bare_site(c, id)) return 0;
+  /* (outside a block that may run with another self, only a listed self's miss names it: where the lookup misses
+     none, no arm does, and the def places are not asked) */
+  int blk = cplan_block_self_call(c, id) >= 0;
+  if (!blk && !bare_lookup_misses(c, id)) return 0;
+  int r = cplan_bare_may_raise(c, id);
+  if (r >= 0 || !blk) return r > 0;
+  /* (in a block or a lambda that may run with another self, whose selves the owner cannot list: where the self it
+     runs on misses the call, nothing answers it there; where the owner cannot name that self, it may) */
+  BareRaiseSelf rs = cplan_bare_raise_self(c, id);
+  return rs.self == BARE_SELF_ANY || cplan_bare_arm(c, id, rs.self).kind == BA_RAISE;
 }
 /* See call_plan.h. */
 int cplan_bare_self_runs(Compiler *c, int id, int mi) {

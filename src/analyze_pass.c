@@ -14,15 +14,22 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
 /* How a store of a value whose kind is decided at run time (a boxed value)
    widens the typed Array it goes into: an op-assign's answer an Integer or
    Float one (it may be a Rational, a Float or a Complex), a plain store's
-   any one, as a push of it does, and under --int-overflow=promote a plain
-   store of an Integer the promotion boxed any but an Integer one, whose
-   setter takes it. */
-enum { BOXED_STORE_NONE, BOXED_STORE_NUMERIC, BOXED_STORE_ANY, BOXED_STORE_NOT_INT };
+   any one, as a push of it does. Under --int-overflow=promote a value
+   boxed only by the promotion is of one kind (promote_num_kind): a plain
+   store of an Integer or a Float widens any but an Array of its kind,
+   whose setter takes it, and an op-assign of a Float an Integer one. */
+enum { BOXED_STORE_NONE, BOXED_STORE_NUMERIC, BOXED_STORE_ANY, BOXED_STORE_INT, BOXED_STORE_FLOAT,
+       BOXED_STORE_OPW_FLOAT };
 static int boxed_store_widens(int how, TyKind arr) {
   if (how == BOXED_STORE_NONE || !ty_is_array(arr) || arr == TY_POLY_ARRAY) return 0;
   TyKind e = ty_array_elem(arr);
-  if (how == BOXED_STORE_NUMERIC) return e == TY_INT || e == TY_FLOAT;
-  return how == BOXED_STORE_ANY || e != TY_INT;
+  switch (how) {
+  case BOXED_STORE_NUMERIC: return e == TY_INT || e == TY_FLOAT;
+  case BOXED_STORE_INT: return e != TY_INT;
+  case BOXED_STORE_FLOAT: return e != TY_FLOAT;
+  case BOXED_STORE_OPW_FLOAT: return e == TY_INT;
+  default: return 1;
+  }
 }
 #include <stdint.h>
 #include <limits.h>
@@ -1829,7 +1836,7 @@ static int param_push_args_foreign(Compiler *c, Scope *sc, const int *argv, int 
    with []= may (boxed_store_widens); under --int-overflow=promote an
    Integer the promotion boxed fits an Array of Integers. A rest
    parameter's elements are checked at the binding (store_rest_src). */
-static int promote_int_value(Compiler *c, int n, int depth);
+static int boxed_store_of(Compiler *c, int v);
 static int param_push_args_boxed(Compiler *c, Scope *sc, int id, const int *argv, int an, int from,
                                  int splat_index, const int *cat_argv, int cat_an, TyKind arr) {
   const NodeTable *nt = c->nt;
@@ -1842,8 +1849,7 @@ static int param_push_args_boxed(Compiler *c, Scope *sc, int id, const int *argv
       continue;
     }
     if (push_elem_ty(c, a) != TY_POLY) continue;
-    int how = g_promote_mode && promote_int_value(c, a, 0) ? BOXED_STORE_NOT_INT : BOXED_STORE_ANY;
-    if (boxed_store_widens(how, arr)) return 1;
+    if (boxed_store_widens(boxed_store_of(c, a), arr)) return 1;
   }
   for (int ai = 0; cat_argv && ai < cat_an; ai++) {
     TyKind et = splice_incoming_elem(c, id, cat_argv[ai]);
@@ -3852,50 +3858,185 @@ static int int_closed_operator(const char *op) {
   return 0;
 }
 
-/* Under --int-overflow=promote, is `n` an Integer the promotion boxed: an
-   Integer, an operator over such Integers, an element of an Integer Array,
-   or a local every write of which is one? Such a value is the kind an
-   Integer Array's setter takes, where another boxed value may be of any
-   kind. `depth` bounds the walk through locals. */
-static int promote_int_value(Compiler *c, int n, int depth) {
+/* Is `op` an arithmetic operator that answers a Float for a Float and a
+   Float or an Integer (`**` answers a Complex for a negative base)? */
+static int float_closed_operator(const char *op) {
+  static const char *const ops[] = { "+", "-", "*", "/", "%", "-@", NULL };
+  for (int k = 0; op && ops[k]; k++)
+    if (sp_streq(op, ops[k])) return 1;
+  return 0;
+}
+
+int backprop_call_target(Compiler *c, int call_id);
+static int method_has_other_body(Compiler *c, int mi);
+int method_value_leaves(Compiler *c, int mi, int *out, int cap);
+/* The number kinds promote_num_kind answers: none known, an Integer, a
+   Float, a value whose type inference has not settled yet (a method's
+   answer while its body is read again), and (inside the walk) a local
+   read while its writes are being read, which takes the kind of whatever
+   it meets. */
+enum { PNK_NONE, PNK_INT, PNK_FLOAT, PNK_PENDING, PNK_UNSETTLED };
+static int pnk_join(int a, int b) {
+  if (a == PNK_NONE || b == PNK_NONE) return PNK_NONE;
+  if (a == PNK_UNSETTLED || b == PNK_UNSETTLED) return PNK_UNSETTLED;
+  if (a == PNK_PENDING) return b;
+  if (b == PNK_PENDING) return a;
+  return a == b ? a : PNK_NONE;
+}
+/* the locals whose writes the walk is reading */
+static struct { int sid; const char *name; } pnk_stack[16];
+static int pnk_depth;
+/* the nodes one question may still read: a bound on the walk through
+   locals, parameters and methods, each read again where it is used */
+static int pnk_budget;
+/* An operator `nm` over operand kinds `kr` and `ka` (PNK_PENDING for the
+   missing operand of a unary one): an Integer for Integers, a Float for a
+   Float with a Float or an Integer. */
+static int pnk_operator(const char *nm, int kr, int ka) {
+  if (kr == PNK_NONE || ka == PNK_NONE) return PNK_NONE;
+  if (kr == PNK_UNSETTLED || ka == PNK_UNSETTLED)
+    return int_closed_operator(nm) || float_closed_operator(nm) ? PNK_UNSETTLED : PNK_NONE;
+  int k = pnk_join(kr, ka);
+  if (k == PNK_PENDING) return int_closed_operator(nm) || float_closed_operator(nm) ? PNK_PENDING : PNK_NONE;
+  if (k == PNK_INT) return int_closed_operator(nm) ? PNK_INT : PNK_NONE;
+  if (k == PNK_FLOAT) return float_closed_operator(nm) ? PNK_FLOAT : PNK_NONE;
+  /* (a Float with an Integer) */
+  return kr != PNK_PENDING && ka != PNK_PENDING && float_closed_operator(nm) ? PNK_FLOAT : PNK_NONE;
+}
+/* The kind every call of the method of scope `sc` passes for its required
+   parameter `nm`: each call is one the method's name reaches and resolves
+   to it, with one plain argument per parameter. A method with an optional,
+   a rest or a keyword parameter, or a call that splats, passes a block or
+   keywords, is not followed. */
+static int promote_num_kind_1(Compiler *c, int n, int depth);
+static int pnk_param_kind(Compiler *c, Scope *sc, const char *nm, int depth) {
+  const NodeTable *nt = c->nt;
+  int mi = (int)(sc - c->scopes);
+  if (sc->def_node < 0 || sc->rest_idx >= 0 || sc->kwrest_idx >= 0 || sc->nrequired != sc->nparams) return PNK_NONE;
+  int pk = -1;
+  for (int q = 0; q < sc->nparams; q++) {
+    if (sc->pdefault && sc->pdefault[q] >= 0) return PNK_NONE;
+    if (sc->pnames[q] && sp_streq(sc->pnames[q], nm)) pk = q;
+  }
+  if (pk < 0) return PNK_NONE;
+  int ncand = 0, k = PNK_PENDING, seen = 0;
+  int *cand = an_scope_call_candidates(c, sc, &ncand);
+  for (int i = 0; i < ncand && k != PNK_NONE; i++) {
+    int u = cand[i];
+    if (nt_kind(nt, u) != NK_CallNode || backprop_call_target(c, u) != mi) continue;
+    int an; const int *av = nt_call_args(nt, u, &an);
+    if (nt_ref(nt, u, "block") >= 0 || an != sc->nparams) { k = PNK_NONE; break; }
+    for (int q = 0; q < an; q++)
+      if (nt_kind(nt, av[q]) == NK_SplatNode || nt_kind(nt, av[q]) == NK_KeywordHashNode ||
+          nt_kind(nt, av[q]) == NK_BlockArgumentNode) { k = PNK_NONE; break; }
+    if (k == PNK_NONE) break;
+    k = pnk_join(k, promote_num_kind_1(c, av[pk], depth + 1));
+    seen = 1;
+  }
+  free(cand);
+  return seen ? k : PNK_NONE;
+}
+static int promote_num_kind_1(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   n = nt_paren_single(c->nt, n);
-  if (n < 0 || depth > 4) return 0;
+  if (n < 0 || depth > 64 || --pnk_budget < 0) return PNK_NONE;
   TyKind t = infer_type(c, n);
-  if (t == TY_INT) return 1;
-  if (t != TY_POLY) return 0;
+  if (t == TY_INT) return PNK_INT;
+  if (t == TY_FLOAT) return PNK_FLOAT;
+  if (t == TY_UNKNOWN) return PNK_UNSETTLED;
+  if (t != TY_POLY) return PNK_NONE;
   switch (nt_kind(nt, n)) {
   case NK_CallNode: {
     const char *nm = nt_str(nt, n, "name");
     int recv = nt_ref(nt, n, "receiver");
     int an; const int *av = nt_call_args(nt, n, &an);
-    if (!nm || recv < 0 || nt_ref(nt, n, "block") >= 0) return 0;
+    if (!nm || nt_ref(nt, n, "block") >= 0) return PNK_NONE;
+    /* a method of the program's own answers the kind of every value it
+       answers (`def ev(i) = 1.0 / (i + 1)`) */
+    if (recv < 0 || !(int_closed_operator(nm) || float_closed_operator(nm) || sp_streq(nm, "[]"))) {
+      int mi = backprop_call_target(c, n);
+      if (mi < 0 || method_has_other_body(c, mi) || c->scopes[mi].ret_rbs_seeded) return PNK_NONE;
+      int lv[16], k = PNK_PENDING;
+      int nl = method_value_leaves(c, mi, lv, 16);
+      if (nl <= 0) return PNK_NONE;
+      for (int q = 0; q < nl && k != PNK_NONE; q++) k = pnk_join(k, promote_num_kind_1(c, lv[q], depth + 1));
+      return k;
+    }
     if (sp_streq(nm, "[]") && an == 1) {
       TyKind rt = infer_type(c, recv);
-      return ty_is_array(rt) && ty_array_elem(rt) == TY_INT && infer_type(c, av[0]) == TY_INT;
+      if (rt == TY_UNKNOWN) return PNK_UNSETTLED;
+      if (!ty_is_array(rt) || (ty_array_elem(rt) != TY_INT && ty_array_elem(rt) != TY_FLOAT)) return PNK_NONE;
+      int ki = promote_num_kind_1(c, av[0], depth + 1);
+      if (ki == PNK_UNSETTLED) return PNK_UNSETTLED;
+      if (ki != PNK_INT && ki != PNK_PENDING) return PNK_NONE;
+      return ty_array_elem(rt) == TY_INT ? PNK_INT : PNK_FLOAT;
     }
-    if (!int_closed_operator(nm) || an > 1 || !promote_int_value(c, recv, depth + 1)) return 0;
-    return an == 0 || promote_int_value(c, av[0], depth + 1);
+    if (an > 1) return PNK_NONE;
+    int kr = promote_num_kind_1(c, recv, depth + 1);
+    int ka = an == 0 ? PNK_PENDING : promote_num_kind_1(c, av[0], depth + 1);
+    return pnk_operator(nm, kr, ka);
   }
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, n, "name");
     Scope *sc = nm ? comp_scope_of(c, n) : NULL;
-    if (!sc) return 0;
-    int sid = (int)(sc - c->scopes), any = 0;
-    for (int w = comp_lvw_first_valued(c, sid, nm); w >= 0; w = comp_lvw_next_valued(c, w, sid, nm)) {
+    if (!sc) return PNK_NONE;
+    int sid = (int)(sc - c->scopes), k = PNK_PENDING, any = 0;
+    /* a local read again inside its own writes (`i = i + 1`) is of the
+       kind its other writes decide */
+    for (int q = 0; q < pnk_depth; q++)
+      if (pnk_stack[q].sid == sid && sp_streq(pnk_stack[q].name, nm)) return PNK_PENDING;
+    if (pnk_depth >= 16) return PNK_NONE;
+    pnk_stack[pnk_depth].sid = sid; pnk_stack[pnk_depth].name = nm; pnk_depth++;
+    for (int w = comp_lvw_first_valued(c, sid, nm); w >= 0 && k != PNK_NONE; w = comp_lvw_next_valued(c, w, sid, nm)) {
       NodeKind wk = nt_kind(nt, w);
-      if (wk == NK_LocalVariableOperatorWriteNode && !int_closed_operator(nt_str(nt, w, "binary_operator")))
-        return 0;
-      if ((wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOperatorWriteNode) ||
-          !promote_int_value(c, nt_ref(nt, w, "value"), depth + 1))
-        return 0;
+      int kv = wk == NK_LocalVariableWriteNode || wk == NK_LocalVariableOperatorWriteNode
+             ? promote_num_kind_1(c, nt_ref(nt, w, "value"), depth + 1) : PNK_NONE;
+      /* (`x op= v` writes x op v, x of the kind the other writes decide) */
+      if (wk == NK_LocalVariableOperatorWriteNode) kv = pnk_operator(nt_str(nt, w, "binary_operator"), PNK_PENDING, kv);
+      k = pnk_join(k, kv);
       any = 1;
     }
-    return any;
+    /* a method's parameter nothing assigns is what its calls pass */
+    if (!any) {
+      k = pnk_param_kind(c, sc, nm, depth);
+      any = 1;
+    }
+    pnk_depth--;
+    return any ? k : PNK_NONE;
   }
   default:
-    return 0;
+    return PNK_NONE;
   }
+}
+/* Under --int-overflow=promote, the one number kind boxed value `n` is:
+   PNK_INT for an Integer the promotion boxed (an Integer, an Integer
+   operator over such Integers, an element of an Integer Array, a local
+   every write of which is one), PNK_FLOAT for a Float computed over
+   Floats and such Integers or read out of a Float Array, else PNK_NONE
+   (a value of any kind). An Integer or Float Array's setter takes the one
+   of its own kind. */
+static int promote_num_kind(Compiler *c, int n) {
+  pnk_depth = 0; pnk_budget = 4096;
+  int k = promote_num_kind_1(c, n, 0);
+  return k == PNK_PENDING ? PNK_NONE : k;
+}
+/* How a boxed value `v` stored or pushed into a typed Array widens it
+   (boxed_store_widens): one of a kind decided at run time widens any one;
+   under --int-overflow=promote an Integer or a Float promote_num_kind
+   knows widens all but an Array of its kind. While the first stage of
+   inference runs, a promoted value's parts (a parameter, a method's
+   answer) are still settling, and a kind not known yet is no evidence:
+   the second stage reads it again (a store widening on a guess there
+   reached the method's answer and its callers, and stayed). */
+static int boxed_store_of(Compiler *c, int v) {
+  if (!g_promote_mode) return BOXED_STORE_ANY;
+  int k = promote_num_kind(c, v);
+  if (k == PNK_INT) return BOXED_STORE_INT;
+  if (k == PNK_FLOAT) return BOXED_STORE_FLOAT;
+  /* (a value inference has not settled is no evidence yet either: the
+     store is read again once it settles) */
+  if (k == PNK_UNSETTLED) return BOXED_STORE_NONE;
+  return g_infer_optimistic ? BOXED_STORE_NONE : BOXED_STORE_ANY;
 }
 
 /* The container a call stores into through the pushes it chains onto:
@@ -4658,7 +4799,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            holds it as CRuby does, as a push of it makes the Array the
            general one; the typed setter raised for a foreign one */
         else if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
-          boxed_store = g_promote_mode && promote_int_value(c, argv[1], 0) ? BOXED_STORE_NOT_INT : BOXED_STORE_ANY;
+          boxed_store = boxed_store_of(c, argv[1]);
       }
       else if (name && sp_streq(name, "store") && an == 2) {
         /* Hash#store is []= (#2433) */
@@ -4723,7 +4864,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         kt = TY_INT;  /* a positional span, never hash evidence */
         /* (a boxed value fills the slots as a store of it does) */
         if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
-          boxed_store = g_promote_mode && promote_int_value(c, argv[0], 0) ? BOXED_STORE_NOT_INT : BOXED_STORE_ANY;
+          boxed_store = boxed_store_of(c, argv[0]);
       }
       else if (name && ((sp_streq(name, "fill") && an <= 2) || (is_map_bang_alias(name) && an == 0) ||
                         map_bang_with_index_local(c, id) >= 0) &&
@@ -4891,9 +5032,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) vt = pv;
         }
         vt = index_op_write_value_type(c, id, recv, (TyKind)vt);
-        /* (under promote an Integer is boxed, and an Integer Array holds it) */
-        if (vt == TY_POLY && !(g_promote_mode && promote_int_value(c, nt_ref(nt, id, "value"), 0)))
-          boxed_store = BOXED_STORE_NUMERIC;
+        /* (under promote an Integer is boxed, and an Integer or Float Array
+           holds what the operator answers for it; a Float makes a Float of
+           an Integer element) */
+        if (vt == TY_POLY) {
+          int ob = boxed_store_of(c, nt_ref(nt, id, "value"));
+          boxed_store = ob == BOXED_STORE_INT || ob == BOXED_STORE_NONE ? BOXED_STORE_NONE
+                      : ob == BOXED_STORE_FLOAT ? BOXED_STORE_OPW_FLOAT : BOXED_STORE_NUMERIC;
+        }
       }
     }
     else {
@@ -5038,10 +5184,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           /* A boxed value stored is an element of any kind for the caller's
              Array, as a pushed one is (under promote an Integer the
              promotion boxed is an Integer one) */
-          if ((boxed_store == BOXED_STORE_ANY || boxed_store == BOXED_STORE_NOT_INT) && !is_splice &&
+          if ((boxed_store == BOXED_STORE_ANY || boxed_store == BOXED_STORE_INT || boxed_store == BOXED_STORE_FLOAT) &&
+              !is_splice &&
               (kt == TY_INT || kt == TY_POLY)) {
             changed |= fold_store_kind(&lv->boxed_push_elem,
-                                       boxed_store == BOXED_STORE_NOT_INT ? TY_INT : TY_POLY);
+                                       boxed_store == BOXED_STORE_INT ? TY_INT :
+                                       boxed_store == BOXED_STORE_FLOAT ? TY_FLOAT : TY_POLY);
             continue;
           }
           if (vt == TY_UNKNOWN || (vt == TY_POLY && !is_merge) || (is_splice && !is_fill && !splice_arr)) continue;
@@ -8478,8 +8626,10 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     }
     else {
       if (lt == TY_POLY_ARRAY || vt == TY_UNKNOWN || (vt == TY_POLY && !boxed_widens)) continue;
-      /* (under promote an Integer the promotion boxed fits an Integer row) */
-      if (vt == TY_POLY && boxed_widens == BOXED_STORE_NOT_INT && ty_is_array(lt) && ty_array_elem(lt) == TY_INT) continue;
+      /* (under promote an Integer or a Float the promotion boxed fits a row
+         of its kind) */
+      if (vt == TY_POLY && boxed_widens != BOXED_STORE_NUMERIC && ty_is_array(lt) && !boxed_store_widens(boxed_widens, lt))
+        continue;
       if (!is_push && kt != TY_INT && kt != TY_POLY) continue;
       if (ty_is_array(lt) && vt == ty_array_elem(lt)) continue;
       /* (a String fits an Array of Strings, a String handle's value too) */

@@ -112,3 +112,10 @@ fl = [1.5, 2.5]
 fl[0] = x + 1
 p fl
 p put([1, 2], x * 2)
+
+# under --int-overflow=promote a Float computed from boxed Integers keeps
+# the Array of Floats
+fz = [0.5, 1.5]
+fz[0] = (x - 2) * 0.5
+fz[1] = fz[0] / (x + 1)
+p fz

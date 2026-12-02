@@ -23595,48 +23595,95 @@ static void anc_cell_test(Compiler *c, int cell, char *out, size_t cap) {
 }
 /* guard g (freed) or test t */
 static char *anc_guard_or(char *g, const char *t) {
-  size_t n = strlen(g) + strlen(t) + 3;
+  size_t n = strlen(g) + strlen(t) + 7;
   char *r = sp_xmalloc(n);
-  snprintf(r, n, "%s||%s", g, t);
+  snprintf(r, n, "(%s)||(%s)", g, t);
   free(g);
   return r;
 }
+/* guard a and guard b, a new one (NULL: both NULL, a step under no
+   condition) */
+static char *anc_guard_and(const char *a, const char *b) {
+  if (!a || !b) return a ? sp_xstrdup(a) : b ? sp_xstrdup(b) : NULL;
+  size_t n = strlen(a) + strlen(b) + 7;
+  char *r = sp_xmalloc(n);
+  snprintf(r, n, "(%s)&&(%s)", a, b);
+  return r;
+}
 /* Does a mixin of kind kind among a class's mixins mx bring module mod
-   under no run-time condition (LrMixin.cond)? */
+   where its statement runs (no LrMixin.cond, may, or unapplied run)? */
 static int anc_plain_mixin_of(Compiler *c, const LrMixin *mx, int nmx, int kind, int mod) {
   for (int i = 0; i < nmx; i++)
-    if (mx[i].kind == kind && !mx[i].cond && elab_mixin_module(c, &mx[i]) == mod) return 1;
+    if (mx[i].kind == kind && !mx[i].cond && !mx[i].may && mx[i].applied && elab_mixin_module(c, &mx[i]) == mod) return 1;
   return 0;
 }
-/* The guard of module m in a class's closed include list: the direct
-   includes dir (their guards dg) that bring it, itself or among a module's
-   closed includes (incs); NULL where one of them is under no condition */
-static char *anc_closed_guard(Compiler *c, int m, const int *dir, char **dg, int nd, int **incs, const int *nincs) {
-  char *g = NULL;
-  for (int q = 0; q < nd; q++) {
-    int d = dir[q], brings = d == m;
-    for (int r = 0; !brings && d >= 0 && d < c->nclasses && r < nincs[d]; r++) brings = incs[d][r] == m;
-    if (!brings) continue;
-    if (!dg || !dg[q]) { free(g); return NULL; }
-    g = g ? anc_guard_or(g, dg[q]) : sp_xstrdup(dg[q]);
+/* The guards of class or module ci's closed include list (incs, its guards
+   into g[ci]): for each module m, the direct includes dir (their guards dg)
+   that bring it, itself or among a module's closed includes, under that
+   module's own guard of it; any of them is (||), and NULL where one of
+   them brings it under no condition. busy: a module whose guards are being
+   built (a cycle takes its modules as brought) */
+static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const int *nd, int **incs, const int *nincs,
+                              int **preps, const int *npreps, char ***pg, char ***g, unsigned char *busy) {
+  if (g[ci] || busy[ci]) return;
+  busy[ci] = 1;
+  for (int q = 0; q < nd[ci]; q++) {
+    int d = dir[ci][q];
+    if (d >= 0 && d < c->nclasses && d != ci) anc_closed_guards(c, d, dir, dg, nd, incs, nincs, preps, npreps, pg, g, busy);
   }
-  return g;
+  char **out = sp_xcalloc((size_t)nincs[ci] + 1, sizeof(char *));
+  for (int e = 0; e < nincs[ci]; e++) {
+    int m = incs[ci][e], any = 0, plain = 0;
+    char *acc = NULL;
+    for (int q = 0; q < nd[ci] && !plain; q++) {
+      int d = dir[ci][q], r = -1, pj = -1;
+      const char *own = dg[ci] ? dg[ci][q] : NULL;
+      int mod = d >= 0 && d < c->nclasses && d != ci;
+      if (d != m) {
+        for (int j = 0; mod && j < nincs[d] && r < 0; j++) if (incs[d][j] == m) r = j;
+        /* (a prepend of d's that may not run, in front of it in the closure) */
+        for (int j = 0; mod && r < 0 && j < npreps[d] && pj < 0; j++) if (preps[d][j] == m && pg[d] && pg[d][j]) pj = j;
+        if (r < 0 && pj < 0) continue;
+      }
+      char *t = anc_guard_and(own, r >= 0 && g[d] ? g[d][r] : pj >= 0 ? pg[d][pj] : NULL);
+      any = 1;
+      if (!t) { plain = 1; break; }
+      acc = acc ? anc_guard_or(acc, t) : sp_xstrdup(t);
+      free(t);
+    }
+    if (plain || !any) { free(acc); acc = NULL; }
+    out[e] = acc;
+  }
+  g[ci] = out;
+  busy[ci] = 0;
 }
-/* ...and of module m in class k's prepend zone: the prepends of k that
-   bring it, itself, in the zone it brings (memo) or among its closed
-   includes */
+/* ...and of module m in class or module k's prepend zone: the prepends of
+   k that bring it (their guards pg), itself, in the zone it brings (memo,
+   that module's own guard of it) or among its closed includes (ig, the
+   module's guard of it); NULL where one of them brings it under no
+   condition */
 static char *anc_zone_guard(Compiler *c, int k, int m, int **preps, const int *npreps, char ***pg,
-                            int **incs, const int *nincs, int **memo, const int *memo_n) {
+                            int **incs, const int *nincs, char ***ig, int **memo, const int *memo_n, int depth) {
   char *g = NULL;
+  int any = 0;
   for (int q = 0; q < npreps[k]; q++) {
-    int p = preps[k][q], brings = p == m;
-    int in = p >= 0 && p < c->nclasses && p != k;
-    for (int r = 0; !brings && in && memo_n[p] > 0 && r < memo_n[p]; r++) brings = memo[p][r] == m;
-    for (int r = 0; !brings && in && r < nincs[p]; r++) brings = incs[p][r] == m;
-    if (!brings) continue;
-    if (!pg[k] || !pg[k][q]) { free(g); return NULL; }
-    g = g ? anc_guard_or(g, pg[k][q]) : sp_xstrdup(pg[k][q]);
+    int p = preps[k][q], in = p >= 0 && p < c->nclasses && p != k, brings = p == m;
+    const char *own = pg[k] ? pg[k][q] : NULL;
+    char *inner = NULL;
+    int r = -1, z = -1;
+    for (int j = 0; !brings && in && memo_n[p] > 0 && j < memo_n[p] && z < 0; j++) if (memo[p][j] == m) z = j;
+    for (int j = 0; !brings && z < 0 && in && j < nincs[p] && r < 0; j++) if (incs[p][j] == m) r = j;
+    if (!brings && z < 0 && r < 0) continue;
+    if (z >= 0 && depth < 16) inner = anc_zone_guard(c, p, m, preps, npreps, pg, incs, nincs, ig, memo, memo_n, depth + 1);
+    else if (r >= 0 && ig[p] && ig[p][r]) inner = sp_xstrdup(ig[p][r]);
+    char *t = anc_guard_and(own, inner);
+    free(inner);
+    any = 1;
+    if (!t) { free(g); return NULL; }
+    g = g ? anc_guard_or(g, t) : sp_xstrdup(t);
+    free(t);
   }
+  if (!any) { free(g); return NULL; }
   return g;
 }
 
@@ -24182,7 +24229,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       for (int g = 0, ge; g < nmx; g = ge) {
         for (ge = g + 1; ge < nmx && mx[ge].node == mx[g].node; ge++) {}
         int prep = mx[g].kind == LR_PREPEND;
-        int cell = mx[g].cond ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
+        int cell = mx[g].cond || mx[g].may || !mx[g].applied ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
         if ((!prep && mx[g].kind != LR_INCLUDE) || (mx[g].cond && !cell)) continue;
         int **tgt_mods = prep ? cls_preps : cls_incs;
         int  *tgt_n    = prep ? cls_npreps : cls_nincs;
@@ -24239,7 +24286,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     }
     /* (the direct includes and their guards, which the closure below
        replaces: a module the closure brings has the guards of the includes
-       that bring it, anc_closed_guard) */
+       that bring it, anc_closed_guards) */
     int **dir_incs = NULL, *dir_n = NULL;
     char ***dir_g = cls_inc_g;
     if (any_guard) {
@@ -24278,7 +24325,18 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
             nfr--;
             if (nfr > 0) { int m = cur; int dup = 0;
               for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, fr_at[nfr], out_at[j])) out_at[j] = fr_at[nfr]; }
-              if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = fr_at[nfr]; out[nout++] = m; } }
+              if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = fr_at[nfr]; out[nout++] = m; }
+              /* (a module's prepend that may not run goes in front of it where it ran, behind its cell:
+                 anc_closed_guards; one that surely runs is an include of the module's includers already,
+                 desugar_module_prepends) */
+              for (int j = 0; m >= 0 && m < c->nclasses && j < cls_npreps[m]; j++) {
+                int pm = cls_preps[m][j], pdup = 0;
+                if (!cls_prep_g[m] || !cls_prep_g[m][j]) continue;
+                for (int x = 0; x < nout && !pdup; x++) pdup = out[x] == pm;
+                if (pdup) continue;
+                out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1));
+                out_at[nout] = fr_at[nfr]; out[nout++] = pm;
+              } }
             continue;
           }
           fr_q[nfr - 1] = q + 1;
@@ -24311,10 +24369,13 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       free(closed); free(closed_at); free(nclosed);
     }
     cls_inc_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
-    for (int ci = 0; ci < c->nclasses; ci++) {
-      cls_inc_g[ci] = sp_xcalloc((size_t)cls_nincs[ci] + 1, sizeof(char *));
-      for (int q = 0; any_guard && q < cls_nincs[ci]; q++)
-        cls_inc_g[ci][q] = anc_closed_guard(c, cls_incs[ci][q], dir_incs[ci], dir_g[ci], dir_n[ci], cls_incs, cls_nincs);
+    {
+      unsigned char *busy = sp_xcalloc((size_t)c->nclasses + 1, 1);
+      for (int ci = 0; any_guard && ci < c->nclasses; ci++)
+        anc_closed_guards(c, ci, dir_incs, dir_g, dir_n, cls_incs, cls_nincs, cls_preps, cls_npreps, cls_prep_g, cls_inc_g, busy);
+      for (int ci = 0; ci < c->nclasses; ci++)
+        if (!cls_inc_g[ci]) cls_inc_g[ci] = sp_xcalloc((size_t)cls_nincs[ci] + 1, sizeof(char *));
+      free(busy);
     }
     for (int ci = 0; ci < c->nclasses; ci++) {
       for (int q = 0; dir_g[ci] && dir_n && q < dir_n[ci]; q++) free(dir_g[ci][q]);
@@ -24416,7 +24477,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
           nz = prep_zone_build(c, ci, cls_preps, cls_npreps, cls_incs, cls_nincs, zone, cap, zone_busy, zone_memo, zone_memo_n);
           for (int z = 0; z < nz; z++) {
             char *gd = any_guard ? anc_zone_guard(c, ci, zone[z], cls_preps, cls_npreps, cls_prep_g, cls_incs, cls_nincs,
-                                                  zone_memo, zone_memo_n) : NULL;
+                                                  cls_inc_g, zone_memo, zone_memo_n, 0) : NULL;
             buf_puts(b, " ");
             emit_anc_guarded_step(b, zone[z], gd);
             free(gd);

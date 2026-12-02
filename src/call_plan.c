@@ -9720,25 +9720,24 @@ static int cplan_ancestry_asked(Compiler *c) {
     if (is_ancestry_list_name(nt_str(nt, id, "name"))) return 1;
   return 0;
 }
-/* Does the ancestors walk tell, by the cells, whether each include or prepend of class ci's chain that may not run
-   has run: every such mixin is one under a run-time condition of a class body the walk steps behind its cell
+/* Does the ancestors walk tell, by the cells, whether each include or prepend that may not run has run: every such
+   mixin of class ci's chain, and of every module (which the chain may mix in), is one the walk steps behind its cell
    (mixin_ancestry_cells)? */
+static int ancestry_mixins_tell(Compiler *c, int k) {
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+  for (int i = 0; i < nmx; i++)
+    if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && (mx[i].cond || mx[i].may || !mx[i].applied) &&
+        (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0))) return 0;
+  return 1;
+}
 static int ancestry_cells_tell(Compiler *c, int ci) {
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < c->nclasses; k = c->classes[k].parent, d++) {
-    int nmx = 0;
-    const LrMixin *mx = elab_class_mixins(c, k, &nmx);
-    for (int i = 0; i < nmx; i++)
-      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && (mx[i].cond || mx[i].may || !mx[i].applied) &&
-          (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0))) return 0;
+    if (!ancestry_mixins_tell(c, k)) return 0;
     if (k == c->classes[k].parent) break;
   }
-  /* (nor a module's, which the walk leaves out: a module the chain mixes in may bring it) */
-  for (int k = 0; k < c->nclasses; k++) {
-    int nmx = 0;
-    const LrMixin *mx = comp_class_is_module(c, &c->classes[k]) ? elab_class_mixins(c, k, &nmx) : NULL;
-    for (int i = 0; i < nmx; i++)
-      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && (mx[i].cond || mx[i].may || !mx[i].applied)) return 0;
-  }
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_class_is_module(c, &c->classes[k]) && !ancestry_mixins_tell(c, k)) return 0;
   return 1;
 }
 /* Does the program bind an UnboundMethod held in a value of other kinds too: a bind or bind_call

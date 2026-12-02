@@ -9808,26 +9808,28 @@ static void unbound_module_methods_away(Compiler *c) {
   free(bound);
 }
 
-/* A class's include or prepend under a run-time condition of its body
-   (LrMixin.cond) is among the class's ancestors only once it ran, as in
-   CRuby: `include?`, `ancestors`, `is_a?` and `===` read a cell of its own,
-   set where it runs (the call's node carries it, "mixin_anc_cell", for the
-   ancestors walk). Only for a module of the program in a class of the
-   program (not a builtin's reopening), the include in the list it runs in
-   (elab_conditional_mixin_list); any other stays left out, as one that may
-   not run. */
+/* An include or prepend of a class's or a module's body that may not run
+   where its statement does (under a run-time condition of the body,
+   LrMixin.cond; in a rescued `begin` or an iterator's block, may or not
+   applied) is among the ancestors only once it ran, as in CRuby:
+   `include?`, `ancestors`, `is_a?` and `===` read a cell of its own, set
+   where it runs (the call's node carries it, "mixin_anc_cell", for the
+   ancestors walk). Only for a module of the program in a class or module
+   of the program (not a builtin's reopening), the mixin in the list it runs
+   in (elab_conditional_mixin_list); any other stays as it was, one under a
+   condition left out. */
 static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   for (int ci = 0; ci < c->nclasses; ci++) {
     const ClassInfo *k = &c->classes[ci];
     /* (a builtin's reopening walks as the builtin, emit_builtin_reopen_mod_arms) */
-    if (comp_class_is_module(c, k) || !k->name || builtin_class_id(k->name) || is_builtin_reopen_name(k->name) ||
+    if (!k->name || builtin_class_id(k->name) || is_builtin_reopen_name(k->name) ||
         is_builtin_module_name(k->name) || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
     int nmx = 0;
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
-      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !m->cond || m->unplaced || m->node < 0 ||
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !(m->cond || m->may || !m->applied) || m->unplaced || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;

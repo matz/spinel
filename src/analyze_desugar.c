@@ -41698,3 +41698,169 @@ void analyze_desugar_caches_free(const Compiler *c) {
   free(mm_supers_memo); mm_supers_memo = NULL;
   mm_supers_n = 0; mm_supers_edits = 0; mm_supers_version = 0;
 }
+
+/* ---- a builtin class or module reopened by a block or a definer call ----
+   A top-level `Enumerable.module_eval do ... end` (class_eval, class_exec,
+   module_exec) on a builtin class or module (Comparable, Enumerable,
+   Kernel, Math; String, Integer, ...) whose block takes no parameters,
+   reads no local from outside it and holds only definitions (defs, alias,
+   the attr_* and visibility words, alias_method, define_method with a
+   literal block, include and prepend, each with literal names) is the
+   reopening `module Enumerable ... end` with the block's statements as its
+   body; a top-level `Kernel.define_method(:m) { }` (also sent: `send`,
+   `__send__`, `public_send` with :define_method first) the reopening that
+   holds `define_method(:m) { }`. Then a define_method with a literal name
+   and a literal block in a reopening of a builtin module, whose block reads
+   no local from outside it and yields nothing, is the def it makes
+   (`def m(params) = body`): those reopenings take defs (desugar_kernel_reopen
+   hoists Kernel's, an Enumerable reopening's reach its includers). */
+static int bce_target(const NodeTable *nt, int recv, int *is_mod) {
+  NodeKind k = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+  if (!(k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0))) return 0;
+  const char *leaf = nt_str(nt, recv, "name");
+  if (!leaf) return 0;
+  if (builtin_mixin_module_id(leaf)) { *is_mod = 1; return 1; }
+  if (is_builtin_reopen_name(leaf) && !is_builtin_module_name(leaf) && !sp_streq(leaf, "Toplevel") && !sp_streq(leaf, "Class") &&
+      !sp_streq(leaf, "Module") && !sp_streq(leaf, "BasicObject")) { *is_mod = 0; return 1; }
+  return 0;
+}
+static int bce_literal_names(const NodeTable *nt, const int *av, int from, int an) {
+  for (int i = from; i < an; i++)
+    if (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_StringNode) return 0;
+  return 1;
+}
+/* a literal block a define_method may become a def of: no numbered or `it` parameter, no block-local, reads no
+   local from outside it, does not yield */
+static int bce_dm_block(const NodeTable *nt, int blk) {
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp >= 0) {
+    if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+    int ln = 0;
+    nt_arr(nt, bp, "locals", &ln);
+    if (ln) return 0;
+  }
+  return !an_block_captures(nt, blk, 0);
+}
+/* Is st a definition the reopening takes as it is */
+static int bce_definition(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode) {
+    int rv = nt_ref(nt, st, "receiver");
+    return rv < 0 || nt_kind(nt, rv) == NK_SelfNode;
+  }
+  if (k == NK_AliasMethodNode) return 1;
+  if (k != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  int an = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  int blk = nt_ref(nt, st, "block");
+  if (!nm) return 0;
+  if (is_define_method_name(nm)) return an == 1 && bce_literal_names(nt, av, 0, 1) && bce_dm_block(nt, blk);
+  if (blk >= 0) return 0;
+  if (visibility_of_name(nm)) {
+    if (an == 1 && nt_kind(nt, av[0]) == NK_DefNode) return bce_definition(nt, av[0]);
+    return bce_literal_names(nt, av, 0, an);
+  }
+  if (sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr") ||
+      is_alias_method_name(nm))
+    return an > 0 && bce_literal_names(nt, av, 0, an);
+  if (sp_streq(nm, "include") || sp_streq(nm, "prepend")) {
+    for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) != NK_ConstantReadNode) return 0;
+    return an > 0;
+  }
+  return 0;
+}
+static int bce_reopening(NodeTable *nt, int at, int recv, int is_mod, int body) {
+  int rn = nt_new_node(nt, is_mod ? "ModuleNode" : "ClassNode");
+  int path = nt_clone_subtree(nt, recv);
+  if (rn < 0 || path < 0) return -1;
+  nt_node_set_int(nt, rn, "node_line", nt_int(nt, at, "node_line", 0));
+  nt_node_set_int(nt, rn, "node_file", nt_int(nt, at, "node_file", 0));
+  nt_node_set_ref(nt, rn, "constant_path", path);
+  nt_node_set_ref(nt, rn, "body", body);
+  return rn;
+}
+/* top-level statement st as a reopening, else st */
+static int bce_rewrite_stmt(NodeTable *nt, int st) {
+  if (nt_kind(nt, st) != NK_CallNode || nt_safe_nav(nt, st)) return st;
+  const char *nm = nt_str(nt, st, "name");
+  int recv = nt_ref(nt, st, "receiver"), is_mod = 0, an = 0, blk = nt_ref(nt, st, "block");
+  const int *av = nt_call_args(nt, st, &an);
+  if (!nm || !bce_target(nt, recv, &is_mod)) return st;
+  if (is_class_eval_family(nm)) {
+    if (an || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 || an_block_captures(nt, blk, 0)) return st;
+    int body = nt_ref(nt, blk, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (!bn) return st;
+    for (int i = 0; i < bn; i++) if (!bce_definition(nt, bb[i])) return st;
+    int rn = bce_reopening(nt, st, recv, is_mod, body);
+    return rn >= 0 ? rn : st;
+  }
+  int first = is_send_family(nm) && an >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode && is_define_method_name(nt_str(nt, av[0], "value")) ? 1
+            : is_define_method_name(nm) ? 0 : -1;
+  if (first < 0 || an - first != 1 || !bce_literal_names(nt, av, first, an) || !bce_dm_block(nt, blk)) return st;
+  int args = nt_ref(nt, st, "arguments"), body = nt_new_node(nt, "StatementsNode");
+  if (body < 0) return st;
+  if (first) {
+    int rest = av[1];
+    nt_node_set_arr(nt, args, "arguments", &rest, 1);
+  }
+  nt_node_set_str(nt, st, "name", "define_method");
+  nt_node_set_ref(nt, st, "receiver", -1);
+  nt_node_set_arr(nt, body, "body", &st, 1);
+  int rn = bce_reopening(nt, st, recv, is_mod, body);
+  return rn >= 0 ? rn : st;
+}
+/* `define_method(:m) { |params| body }` in a builtin module's reopening -> `def m(params) body end` */
+static int bce_dm_defs(NodeTable *nt, int body) {
+  int bn = 0, changed = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    int st = bb[i], an = 0;
+    if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || !is_define_method_name(nt_str(nt, st, "name"))) continue;
+    const int *av = nt_call_args(nt, st, &an);
+    int blk = nt_ref(nt, st, "block");
+    if (an != 1 || !bce_literal_names(nt, av, 0, 1) || !bce_dm_block(nt, blk)) continue;
+    const char *mn = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+    if (!mn || !*mn) continue;
+    char name[256];
+    snprintf(name, sizeof name, "%s", mn);
+    int bp = nt_ref(nt, blk, "parameters"), params = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, mbody = nt_ref(nt, blk, "body");
+    long long line = nt_int(nt, st, "node_line", 0), file = nt_int(nt, st, "node_file", 0);
+    nt_node_reset_keep_loc(nt, st, "DefNode");
+    nt_node_set_str(nt, st, "name", name);
+    nt_node_set_ref(nt, st, "receiver", -1);
+    nt_node_set_ref(nt, st, "parameters", params);
+    nt_node_set_ref(nt, st, "body", mbody);
+    nt_node_set_int(nt, st, "node_line", line);
+    nt_node_set_int(nt, st, "node_file", file);
+    changed = 1;
+  }
+  return changed;
+}
+int desugar_builtin_class_eval(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ProgramNode) continue;
+    int stmts = nt_ref(nt, id, "statements"), bn = 0;
+    const int *bb = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &bn) : NULL;
+    if (!bn) continue;
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)bn), any = 0;
+    for (int i = 0; i < bn; i++) {
+      nb[i] = bce_rewrite_stmt(nt, bb[i]);
+      any |= nb[i] != bb[i];
+    }
+    if (any) { nt_node_set_arr(nt, stmts, "body", nb, bn); changed = 1; }
+    free(nb);
+    bb = nt_arr(nt, stmts, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i], is_mod = 0;
+      if (nt_kind(nt, st) != NK_ModuleNode || !bce_target(nt, nt_ref(nt, st, "constant_path"), &is_mod) || !is_mod) continue;
+      changed |= bce_dm_defs(nt, nt_ref(nt, st, "body"));
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}

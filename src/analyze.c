@@ -13923,9 +13923,20 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     const char *wrn = er >= 0 && nt_kind(nt, er) == NK_CallNode ? nt_str(nt, er, "name") : NULL;
     int wo_poly = wrn && sp_streq(wrn, "with_object") && nt_ref(nt, er, "receiver") >= 0 &&
                   infer_type(c, nt_ref(nt, er, "receiver")) == TY_POLY;
+    /* ...and `e.each_with_object(memo).each { }` / `e.with_object(memo)
+       .each { }` over an Enumerator: the blockless inner call waits for this
+       rule (desugar_builtin_enum_calls leaves it, chained), so it has no
+       type of its own yet, and was refused */
+    int wo_enum = 0;
+    if (wrn && is_with_object_alias(wrn) && nt_ref(nt, er, "receiver") >= 0 &&
+        infer_type(c, nt_ref(nt, er, "receiver")) == TY_ENUMERATOR) {
+      int woa = nt_ref(nt, er, "arguments"), won = 0;
+      if (woa >= 0) nt_arr(nt, woa, "arguments", &won);
+      wo_enum = won == 1;
+    }
     if (eac == 0 && er >= 0 && nt_kind(nt, er) == NK_CallNode &&
         nt_ref(nt, er, "block") < 0 && nt_ref(nt, er, "receiver") >= 0 &&
-        (wo_poly || infer_type(c, er) == TY_ENUMERATOR)) {
+        (wo_poly || wo_enum || infer_type(c, er) == TY_ENUMERATOR)) {
       const char *ern = nt_str(nt, er, "name");
       if (ern && !sp_streq(ern, "lazy")) {
         /* a boxed receiver's to_enum (desugar_to_enum) builds the
@@ -14014,17 +14025,15 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       }
     }
   }
-  /* <stored enumerator>.with_object(memo) { } (LR_WITH_OBJECT's row): drain
-     to an array and ride the array each_with_object machinery (covers both
-     statement and value forms, with the memo's own typing). Type-aware,
-     hence fixpoint. */
+  /* <stored enumerator>.with_object(memo) { } (LR_WITH_OBJECT's row): the
+     Enumerator's each_with_object, which walks it as it is pulled (covers
+     both statement and value forms, with the memo's own typing). Drained to
+     an array first, an endless one never reached a block that breaks.
+     Type-aware, hence fixpoint. */
   const LowerRow *wor = lower_row_nt(nt, id, LR_WITH_OBJECT);
   if (wor) {
     int erecv = nt_ref(nt, id, "receiver");
     if (infer_type(c, erecv) == TY_ENUMERATOR && !enumerator_own_with_object(c, id)) {
-      int toa = an_interpose_recv_call(c, id, "to_a", -1);
-      if (toa < 0) return 0;
-      nt_node_set_int(nt, toa, "made_to_a", 1);
       nt_node_set_str(nt, id, "name", wor->target);
       *changed = 1;
       return 1;

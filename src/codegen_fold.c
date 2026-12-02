@@ -260,16 +260,10 @@ void emit_callee_block_arg(Compiler *c, int id, const Scope *m, Buf *b) {
   else buf_puts(b, ", NULL");
 }
 
-void emit_method_call(Compiler *c, int id, Buf *b) {
+static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *plp) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (nt_str(nt, id, "vis_enforce") && emit_vis_refusal(c, id, b)) return;
-  /* the target is the call's plan (call_plan.c): a top-level def, reached
-     bare, through a retargeted send, or on an explicit receiver it is open to. A plan of another kind does not
-     serve this site, which then takes the top-level def by name as it
-     always did; --plan-check reports both that fallback and any plan that
-     names another method than the by-name lookup. */
-  const CallPlan pl = cplan_user(c, id);
+  const CallPlan pl = *plp;
   int mi;
   if (pl.send_fallback >= 0 || (pl.mi >= 0 && (pl.via == UC_TOP || pl.via == UC_SEND_BLIND || (cplan_root_reopen_owner(c, &pl) && c->scopes[pl.mi].class_id < 0)))) {
     mi = pl.send_fallback >= 0 ? pl.send_fallback : pl.mi;
@@ -320,6 +314,37 @@ void emit_method_call(Compiler *c, int id, Buf *b) {
     }
   }
   buf_puts(b, ")");
+}
+
+void emit_method_call(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_str(nt, id, "vis_enforce") && emit_vis_refusal(c, id, b)) return;
+  /* the target is the call's plan (call_plan.c): a top-level def, reached
+     bare, through a retargeted send, or on an explicit receiver it is open to. A plan of another kind does not
+     serve this site, which then takes the top-level def by name as it
+     always did; --plan-check reports both that fallback and any plan that
+     names another method than the by-name lookup. */
+  const CallPlan pl = cplan_user(c, id);
+  if (pl.via == UC_TOP && pl.vis_cell) {
+    const LocalVar *g = cplan_vis_cell_var(c, &pl);
+    if (g) {
+      Buf call = {0}, refuse = {0};
+      if (emit_vis_refusal_guard(c, id, &refuse)) {
+        emit_method_call_plain(c, id, &call, &pl);
+        int is_void = pl.mi >= 0 && c->scopes[pl.mi].ret == TY_VOID;
+        const char *fmt = repr_slot_kind(c, g) == RK_BOXED
+            ? (is_void ? "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? (void)(%s) : (void)(%s))"
+                       : "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? %s : %s)")
+            : (is_void ? "(gv_%s == %dLL ? (void)(%s) : (void)(%s))"
+                       : "(gv_%s == %dLL ? %s : %s)");
+        buf_printf(b, fmt, g->name, SP_VIS_PRIVATE, refuse.p, call.p);
+        free(call.p); free(refuse.p);
+        return;
+      }
+      free(refuse.p);
+    }
+  }
+  emit_method_call_plain(c, id, b, &pl);
 }
 
 /* The walk being bound reads a typed Integer-valued hash whose values may

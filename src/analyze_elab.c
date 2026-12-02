@@ -9334,17 +9334,32 @@ int elab_physical_version_vis(Compiler *c, const ElabVersion *ev) {
   return lr_version_vis(c, &r->hist[ev->hist], ev->v, &unmapped, 1);
 }
 /* See analyze.h. */
+static int lr_hist_has_partial_vis(Compiler *c, const LrHist *h, const LrHist *t) {
+  for (int k = 0; k < 2; k++)
+    for (int i = 0, n = k ? (t ? t->n : 0) : h->n; i < n; i++) {
+      const LrDef *w = k ? &t->v[i] : &h->v[i];
+      if (w->kind == LR_VIS && (w->unplaced || w->absent || elab_point_partial(c, w->node))) return 1;
+    }
+  return 0;
+}
 int elab_method_vis_gated(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
   if (!x) return 0;
   if (!x->vgate) {
-    int gated = 0;
+    int gated = 0, unm = 0;
     for (int i = x->first; i >= 0 && !gated; i = r->hist[i].nlink) {
       const LrHist *h = &r->hist[i], *t = lr_table_twin(c, h);
-      for (int j = 0; j < h->n && !gated && !h->b; j++) gated = lr_word_gated(c, &h->v[j]) && lr_vis_cellable(c, h, t);
+      int partial = lr_hist_has_partial_vis(c, h, t);
+      for (int j = 0; j < h->n && !gated && !h->b; j++) {
+        if (lr_word_gated(c, &h->v[j]) && lr_vis_cellable(c, h, t)) { gated = 1; break; }
+        if (!partial && lr_is_version(&h->v[j]) && h->v[j].kind != LR_UNDEF && h->v[j].kind != LR_REMOVE &&
+            lr_version_vis(c, h, &h->v[j], &unm, 0) < 0)
+          gated = 1;
+      }
     }
-    x->vgate = (unsigned char)(gated ? 2 : 1);
+    if (!unm || gated) x->vgate = (unsigned char)(gated ? 2 : 1);
+    return gated;
   }
   return x->vgate == 2;
 }
@@ -15333,7 +15348,17 @@ static int lr_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p
    before or after the call, leaves it unknown there: elab_method_body_word); -1 too where the last change before p is a word that only the run decides (elab_method_vis_gated: the visibility is the cell's) */
 int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p) {
   const LrDef *d = NULL;
-  if (!lr_ready(c, p) || (p.region < 0 && elab_method_body_word(c, name, sg))) return -1;
+  if (!lr_ready(c, p)) return -1;
+  if (p.region < 0) {
+    if (elab_method_body_word(c, name, sg)) return -1;
+    if (c->lrec->recorded && elab_method_vis_varies(c, name)) {
+      ElabVersion vs[32];
+      int nv = elab_chain_versions(c, cls, sg, name, vs, 32);
+      if (nv < 0) return -1;
+      for (int i = 0; i < nv; i++)
+        if (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE && elab_version_vis(c, &vs[i]) < 0) return -1;
+    }
+  }
   int v = lr_vis_last(c, cls, name, sg, p, &d);
   return !sg && d && lr_word_gated(c, d) && elab_method_vis_gated(c, name) ? -1 : v;
 }

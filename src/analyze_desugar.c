@@ -2391,6 +2391,86 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
   free(tb); free(nb);
   return hoisted;
 }
+/* Mirror `module Kernel; private/public/protected/module_function :m; end`
+   statements inside nested control-flow (loops, branches) to `class Object`
+   whenever `m` is one of the hoisted Kernel defs, matching the top-level
+   mirror in kernel_reopen_top. */
+static void kernel_reopen_mirror_nested(const Compiler *c, NodeTable *nt, int node,
+                                        const char **names, int nn, int is_root_stmts) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
+      k == NK_SingletonClassNode || k == NK_LambdaNode)
+    return;
+  if (k == NK_StatementsNode) {
+    int tn = 0; const int *tb0 = nt_arr(nt, node, "body", &tn);
+    if (!tb0 || tn == 0) return;
+    int *tb = (int *)sp_xmalloc(sizeof(int) * (size_t)tn);
+    memcpy(tb, tb0, sizeof(int) * (size_t)tn);
+    int *nb = NULL, nbn = 0;
+    for (int i = 0; i < tn; i++) {
+      int st = tb[i];
+      if (!is_root_stmts && nt_kind(nt, st) == NK_ModuleNode) {
+        int cp = nt_ref(nt, st, "constant_path");
+        const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? key_name(c, cp) : NULL;
+        int body = mn && builtin_core_class_slot(mn) == CORE_KERNEL ? nt_ref(nt, st, "body") : -1;
+        if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) {
+          int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+          int *objd = (int *)sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+          int nobj = 0, made = nt->count;
+          for (int j = 0; j < bn; j++) {
+            int d = bb[j];
+            const char *vm = nt_kind(nt, d) == NK_CallNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
+            if (!vm || !visibility_of_name(vm) || kr_is_visibility_marker(nt, d) || nt_ref(nt, d, "block") >= 0) continue;
+            int an = 0; const int *av = nt_call_args(nt, d, &an);
+            int hits = 0;
+            for (int a = 0; a < an && !hits; a++) {
+              const char *sn = nt_kind(nt, av[a]) == NK_SymbolNode ? nt_str(nt, av[a], "value") : NULL;
+              for (int m = 0; sn && m < nn && !hits; m++) if (sp_streq(names[m], sn)) hits = 1;
+            }
+            if (!hits) continue;
+            int cl = nt_clone_subtree(nt, d);
+            if (cl >= 0) {
+              if (visibility_of_name(vm) == BVIS_MODULE_FUNCTION) nt_node_set_str(nt, cl, "name", "private");
+              objd[nobj++] = cl;
+            }
+          }
+          if (nobj) {
+            if (!nb) {
+              nb = (int *)sp_xmalloc(sizeof(int) * (size_t)(2 * tn));
+              for (int p = 0; p < i; p++) nb[nbn++] = tb[p];
+            }
+            nb[nbn++] = st;
+            int oc = nt_new_node(nt, "ClassNode");
+            int ocp = nt_new_node(nt, "ConstantReadNode");
+            int ob = nt_new_node(nt, "StatementsNode");
+            if (oc >= 0 && ocp >= 0 && ob >= 0) {
+              nt_node_set_int(nt, oc, "node_line", nt_int(nt, st, "node_line", 0));
+              nt_node_set_int(nt, oc, "node_file", nt_int(nt, st, "node_file", 0));
+              nt_node_set_str(nt, ocp, "name", "Object");
+              nt_node_set_ref(nt, oc, "constant_path", ocp);
+              nt_node_set_arr(nt, ob, "body", objd, nobj);
+              nt_node_set_ref(nt, oc, "body", ob);
+              nb[nbn++] = oc;
+            }
+            for (int j = made; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+            free(objd);
+            continue;
+          }
+          free(objd);
+        }
+      }
+      if (nb) nb[nbn++] = st;
+      kernel_reopen_mirror_nested(c, nt, st, names, nn, 0);
+    }
+    if (nb) { nt_node_set_arr(nt, node, "body", nb, nbn); free(nb); }
+    free(tb);
+    return;
+  }
+  int nr = nt_num_refs(nt, node);
+  for (int i = 0; i < nr; i++) kernel_reopen_mirror_nested(c, nt, nt_ref_at(nt, node, i), names, nn, 0);
+}
+
 int desugar_kernel_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, hoisted = 0;
@@ -2398,6 +2478,8 @@ int desugar_kernel_reopen(Compiler *c) {
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
     hoisted += kernel_reopen_top(c, nt, nt_ref(nt, nt_root(nt, r), "statements"), names, priv, &nn);
   if (!hoisted) return 0;
+  for (int r = 0; r < nt_nroots(nt); r++)
+    kernel_reopen_mirror_nested(c, nt, nt_ref(nt, nt_root(nt, r), "statements"), names, nn, 1);
   /* Kernel.silence_warnings { } -> silence_warnings { }; not a private method that is no module function, which
      the module does not answer (its last word: priv) */
   for (int id = 0; id < n0; id++) {

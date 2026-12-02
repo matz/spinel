@@ -24964,6 +24964,10 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard) {
         emit_object_reopen_vis_refusal(c, id, vr.vrecv, vr.vrt, vr.vcid, vr.vnm, vr.stamped, guard, b))
       return 1;
     cplan_vis_refusal_finish(c, id, &vr);
+    if (!guard && vr.kind == CVR_INSTANCE && vr.at_main) {
+      CallPlan vp = cplan_user(c, id);
+      if (vp.vis_cell && cplan_vis_cell_var(c, &vp)) return 0;
+    }
   }
   if (vr.kind == CVR_NONE) return 0;
   if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, vr.vcid, vr.vis, vr.vnm, b);

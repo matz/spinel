@@ -1,0 +1,77 @@
+# Runtime visibility words across method bodies, loops, branches, and reflection:
+# 1. Method-body public_send against later top-level visibility words (single and toggling)
+class Foo
+  def sec = :ok
+  def go = public_send(:sec)
+end
+
+f = Foo.new
+p [:b1_before, f.go]
+class Foo; private :sec; end
+p [:b1_after_priv, (f.go rescue :err)]
+class Foo; public :sec; end
+p [:b1_after_pub, f.go]
+
+class Bar
+  def hidden = :bar_ok
+  def call_hidden = public_send(:hidden)
+end
+
+b = Bar.new
+p [:b1_single_before, b.call_hidden]
+class Bar; private :hidden; end
+p [:b1_single_after, (b.call_hidden rescue :bar_err)]
+
+class Baz
+  def cond = :baz_ok
+  def call_cond = public_send(:cond)
+end
+
+z = Baz.new
+p [:b1_cond_before, z.call_cond]
+if ARGV.empty?
+  class Baz; private :cond; end
+end
+p [:b1_cond_after, (z.call_cond rescue :baz_err)]
+
+# 2. Bare public_send on main singleton method and top-level def with visibility word in loop
+def self.secret = :s
+i = 0
+while i < 2
+  p [:b2_main_sg, i, (public_send(:secret) rescue :r)]
+  class << self; private :secret; end
+  i += 1
+end
+
+def top_fn = :t
+public :top_fn
+k = 0
+while k < 2
+  p [:b2_top_def, k, (public_send(:top_fn) rescue :r_top)]
+  private :top_fn
+  k += 1
+end
+
+# 3. Kernel, Object, and user-module reflection with visibility words in loops and branches
+module Kernel; def kz = 1; end
+j = 0
+while j < 2
+  p [:b3_kernel_loop, j, Kernel.public_method_defined?(:kz), Kernel.private_method_defined?(:kz), Object.public_method_defined?(:kz)]
+  module Kernel; private :kz; end
+  j += 1
+end
+
+module Kernel; def ky = 2; end
+p [:b3_kernel_if_before, Kernel.public_method_defined?(:ky)]
+if ARGV.empty?
+  module Kernel; private :ky; end
+end
+p [:b3_kernel_if_after, Kernel.public_method_defined?(:ky)]
+
+module UserMod; def um = 3; end
+m = 0
+while m < 2
+  p [:b3_mod_loop, m, UserMod.public_method_defined?(:um), UserMod.private_method_defined?(:um)]
+  module UserMod; private :um; end
+  m += 1
+end

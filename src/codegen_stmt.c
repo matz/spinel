@@ -10587,7 +10587,26 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
          <=>, and a boxed compare reaches both (`when ORIGIN` against a
          Point). The pointer compare below answered identity for all. */
       TyKind ct = comp_ntype(c, cond);
-      if (ty_is_object(pt) || ty_is_object(ct)) {
+      Repr cr = repr_of(c, cond);
+      /* a Bignum subject against a Rational pattern, or the reverse: ==
+         by value (emit_bigint_rational_cmp_tail), the pattern evaluated
+         and held first */
+      if ((pt == TY_BIGINT && ct == TY_RATIONAL && cr.kind != RK_BOXED) ||
+          (pt == TY_RATIONAL && (ct == TY_BIGINT || cr.big) && cr.kind != RK_BOXED)) {
+        int tp = ++g_tmp;
+        char pv[24]; snprintf(pv, sizeof pv, "_t%d", tp);
+        if (pt == TY_BIGINT) {
+          buf_printf(b, "({ sp_Rational %s = ", pv); emit_expr(c, cond, b); buf_puts(b, "; ");
+          emit_bigint_rational_cmp_tail(sref2, pv, 1, "==", 1, b);
+        }
+        else {
+          buf_printf(b, "({ sp_Bigint *%s = ", pv); emit_bigint_operand(c, cond, b);
+          buf_printf(b, "; SP_GC_ROOT(%s); ", pv);
+          emit_bigint_rational_cmp_tail(pv, sref2, 1, "==", cr.may_nil, b);
+        }
+        buf_puts(b, " })");
+      }
+      else if (ty_is_object(pt) || ty_is_object(ct)) {
         buf_puts(b, "sp_poly_eq(");
         emit_boxed(c, cond, b);
         buf_puts(b, ", ");

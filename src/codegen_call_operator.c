@@ -781,6 +781,27 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       oint_unwrap_close(c, id, b);
       return 1;
     }
+    /* Bignum <=> Rational (either side), by value */
+    if ((lrt == TY_BIGINT || latr.big || lat == TY_BIGINT) && (lrt == TY_RATIONAL || lat == TY_RATIONAL)) {
+      Buf cb; memset(&cb, 0, sizeof cb);
+      if (emit_bigint_rational_cmp(c, recv, argv[0], NULL, &cb)) {
+        /* (a nil Bignum's 2 is nil) */
+        if (bigint_rational_cmp_may_nil(c, recv, argv[0])) {
+          int tr = ++g_tmp;
+          oint_unwrap_open(c, id, TY_INT, b);
+          buf_printf(b, "({ sp_int _t%d = %s; _t%d == 2 ? sp_oint_nil() : sp_oint_of(_t%d); })", tr, cb.p, tr, tr);
+          oint_unwrap_close(c, id, b);
+        }
+        else {
+          oint_lift_open(c, id, TY_INT, b);
+          buf_puts(b, cb.p);
+          oint_lift_close(c, id, b);
+        }
+        free(cb.p);
+        return 1;
+      }
+      free(cb.p);
+    }
     /* Bignum <=> (either side): compare by value, not the pointer identity a
        raw `>`/`<` on the sp_Bigint* would give (always -1) (#2581) */
     if ((lrt == TY_BIGINT || latr.big) &&
@@ -1076,6 +1097,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   }
   if (recv >= 0 && argc == 1 &&
       is_cmp_op(name)) {
+    if (emit_bigint_rational_cmp(c, recv, argv[0], name, b)) return 1;
     if ((rt == TY_BIGINT || repr_of(c, argv[0]).big) &&
         emit_float_bigint_cmp(c, recv, argv[0], name, b)) return 1;
     if ((rt == TY_BIGINT || repr_of(c, argv[0]).big) &&
@@ -1571,6 +1593,32 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     buf_printf(b, "; sp_RbVal _tb%d = ", tb2); emit_boxed(c, argv[0], b);
     buf_printf(b, "; (_tb%d.tag == SP_TAG_BOOL && _tb%d.v.b == (_t%d != 0)); })", tb2, tb2, tb2);
     return 1;
+  }
+  /* a Bignum eql? an Integer (either side a Bignum): both are Integers, so
+     eql? is their value equality */
+  if (recv >= 0 && argc == 1 && sp_streq(name, "eql?")) {
+    Repr er = repr_of(c, recv), ea = repr_of(c, argv[0]);
+    int rbig = er.as_ty == TY_BIGINT || er.big, abig = ea.as_ty == TY_BIGINT || ea.big;
+    /* (an unboxed Bignum receiver eql? a boxed operand, a promote-mode
+       Rational: Integer#eql? at run time) */
+    if (rbig && er.kind != RK_BOXED && ea.kind == RK_BOXED) {
+      int tq = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tq); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_eql(_t%d, ", tq, tq);
+      emit_boxed(c, argv[0], b); buf_puts(b, "); })");
+      return 1;
+    }
+    if ((rbig || abig) && (rbig || er.as_ty == TY_INT) && (abig || ea.as_ty == TY_INT) &&
+        er.kind != RK_BOXED && ea.kind != RK_BOXED) {
+      /* (a nilable Integer's nil is a NULL operand: nil eql? a Bignum is
+         false, nil eql? nil true) */
+      int tq = ++g_tmp, tu = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = ", tq); emit_bigint_operand(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tq, tu);
+      emit_bigint_operand(c, argv[0], b);
+      buf_printf(b, "; (_t%d && _t%d) ? sp_bigint_cmp(_t%d, _t%d) == 0 : _t%d == _t%d; })", tq, tu, tq, tu, tq, tu);
+      return 1;
+    }
   }
   /* Symbol receiver: equal?/eql? compare the interned id */
   /* A statically-typed user object is_a? the universal ancestors */

@@ -223,10 +223,8 @@ static int forwarding_target_scan(Compiler *c, Scope *s, int *sole) {
     int mi = -1;
     if (is_super) {
       const Scope *st = comp_super_site(c, s);
-      if (st->class_id >= 0 && !st->is_cmethod && st->name) {
-        int par = comp_super_parent(c, st->class_id, 0);
-        mi = par >= 0 ? call_target(c, id, par, st->name, CT_METHODS | CT_REACH, NULL) : -1;
-      }
+      if (st->class_id >= 0 && !st->is_cmethod && st->name)
+        mi = cplan_super_target(c, id, s, NULL);
     }
     else {
       const char *cn = nt_str(nt, id, "name");
@@ -10794,9 +10792,14 @@ static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, uns
        class: its @ivars are the calling class's as well */
     if ((nt_is_super_kind(k)) && c->scopes[mi].is_cmethod &&
         c->scopes[mi].name && def_cls >= 0) {
-      int par = comp_super_parent(c, def_cls, 1), pdef = -1;
-      int pm = par >= 0 ? comp_cmethod_in_chain(c, par, c->scopes[mi].name, &pdef) : -1;
-      if (pm >= 0 && pdef >= 0 && cmethod_reaches_class_ivar_walk(c, pm, pdef, seen)) return 1;
+      MethodLookup sml = { .def_class = -1 };
+      int pm = -1;
+      if (c->scopes[mi].class_id == def_cls) pm = cplan_super_target(c, id, &c->scopes[mi], &sml);
+      else {
+        int par = comp_super_parent(c, def_cls, 1);
+        if (par >= 0) pm = call_target(c, id, par, c->scopes[mi].name, CT_CMETHOD | CT_REACH, &sml);
+      }
+      if (pm >= 0 && sml.def_class >= 0 && cmethod_reaches_class_ivar_walk(c, pm, sml.def_class, seen)) return 1;
     }
   }
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {

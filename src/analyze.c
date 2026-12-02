@@ -3012,11 +3012,7 @@ static int a_block_forwarded_to_proc(Compiler *c, int id) {
     if (sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode) return 0;
     Scope *s = comp_scope_of(c, id);
     if (!s || !s->is_proc_form || s->class_id < 0 || !s->name) return 0;
-    const Scope *st = comp_super_site(c, s);
-    int p = comp_super_parent(c, st->class_id, st->is_cmethod);
-    if (p < 0) return 0;
-    const char *u = comp_super_name(c, p, st);
-    int tmi = u ? cplan_super_chain_mi(c, id, st, p, u, NULL) : -1;
+    int tmi = cplan_super_target(c, id, s, NULL);
     return tmi >= 0 && c->scopes[tmi].is_proc_form;
   }
   if (k != NK_CallNode) return 0;
@@ -54178,8 +54174,7 @@ static void an_presence_observe(Compiler *c, int id) {
   if (nt_is_super_kind(k)) {
     /* only where no inspect of the program's sits above: that one runs */
     const Scope *st = s ? comp_super_site(c, s) : NULL;
-    int up = own >= 0 ? comp_super_parent(c, st->class_id, 0) : -1;
-    if (own >= 0 && s->name && is_inspect_name(st->name) && (up < 0 || call_target(c, id, up, st->name, CT_METHODS | CT_REACH, NULL) < 0))
+    if (own >= 0 && s->name && is_inspect_name(st->name) && cplan_super_target(c, id, s, NULL) < 0)
       an_presence_class(c, id, own, OBS_INSPECT, -1);
     return;
   }

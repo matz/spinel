@@ -1994,6 +1994,11 @@ static int strbuf_route_yield(Compiler *c, int v) {
     TyKind nt0 = nac == 1 ? comp_ntype(c, nav[0]) : TY_NIL;
     nxs = ty_is_string(nt0);
   }
+  /* (nor is a block a `next` leaves with another kind, whatever its tail:
+     `{ next 2 if c; raise "x" }` answers the 2, which a `raise` tail, plain
+     for leaving no value, does not make a String) */
+  { TyKind nxv = block_next_value_ntype(c, body);
+    if (!ty_is_unknown_or_void(nxv) && !ty_is_string(nxv) && nxv != TY_NIL) return 0; }
   return strbuf_stmts_tail_plain(c, body) || nxs ||
          /* (a tail that is itself a yield, whose block out answers a held
             String: the splice hands that block's handle on) */

@@ -3021,8 +3021,13 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
          tail for the analysis. A `break` leaves the ITERATOR rather than the
          block, so its value belongs to the iterator call and not to this
          splice; counting it widened blocks that carry one and put an sp_int
-         where the slot was an sp_RbVal. */
+         where the slot was an sp_RbVal.
+
+         A void tail (a `raise`) joins as nil, as yield_value_type's does:
+         joined as void it made the splice poly beside the yield's own
+         Integer, and the plain value went where a box was wanted. */
       { TyKind nx = block_next_value_ty(c, bbody);
+        if (nx != TY_UNKNOWN && bt == TY_VOID) bt = TY_NIL;
         if (nx != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? nx : ty_unify(bt, nx);
         else plain = bt == TY_INT && int_value_plain(c, tail); }
       break;

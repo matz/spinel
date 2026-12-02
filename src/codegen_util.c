@@ -1467,15 +1467,16 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
     tail = fb[fn - 1];
   }
   TyKind bt = comp_ntype_settled(c, tail);
+  /* a `next v` leaves the block with v: the value is the tail OR any next
+     (`{ |i| next 7 if i == 1; nil }` is 7 or nil, not nil). A void tail (a
+     `raise`) beside a `next v` joins as nil, as yield_value_type's does:
+     the site's value is v's, not another site's. */
+  TyKind nx = block_next_value_ntype(c, bbody);
+  if (bt == TY_VOID && !ty_is_unknown_or_void(nx)) bt = TY_NIL;
   /* only a CONCRETE per-site answer overrides the cache; an unresolved tail
      leaves the node's own (unified) type in place */
   if (ty_is_unknown_or_void(bt)) return 0;
-  /* a `next v` leaves the block with v: the value is the tail OR any next
-     (`{ |i| next 7 if i == 1; nil }` is 7 or nil, not nil) */
-  {
-    TyKind nx = block_next_value_ntype(c, bbody);
-    if (!ty_is_unknown_or_void(nx)) bt = ty_unify(bt, nx);
-  }
+  if (!ty_is_unknown_or_void(nx)) bt = ty_unify(bt, nx);
   *out = bt;
   return 1;
 }

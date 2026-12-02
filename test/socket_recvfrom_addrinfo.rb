@@ -33,10 +33,12 @@ p [r[1].afamily, r[1].socktype == Socket::SOCK_STREAM, r[1].to_sockaddr, r[1].ip
 c.close
 p a.recvfrom(5)
 
-# a socket pair's sender is unbound
+# a socket pair's sender is unbound (Linux reports no address, macOS an
+# empty AF_UNIX path: either way not an IP one)
 x, y = Socket.pair(:UNIX, :DGRAM)
 x.send("ud", 0)
-p y.recvfrom(5)
+r = y.recvfrom(5)
+p [r[0], r[1].ip?]
 x, y = Socket.pair(:UNIX, :STREAM)
 x.write("us")
 p y.recvfrom(5)

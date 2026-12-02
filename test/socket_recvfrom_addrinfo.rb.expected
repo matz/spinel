@@ -7,6 +7,6 @@ true
 ["hi", #<Addrinfo: empty-sockaddr SOCK_STREAM>]
 [0, true, "", false, false]
 nil
-["ud", #<Addrinfo: empty-sockaddr SOCK_DGRAM>]
+["ud", false]
 ["us", #<Addrinfo: empty-sockaddr SOCK_STREAM>]
 nil

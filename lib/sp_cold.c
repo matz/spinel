@@ -7908,7 +7908,10 @@ const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
 #ifdef SOCK_SEQPACKET
                   : a->socktype == SOCK_SEQPACKET ? " SOCK_SEQPACKET"
 #endif
-                  : a->socktype == SOCK_RAW ? " SOCK_RAW" : "";
+#ifdef SOCK_RAW
+                  : a->socktype == SOCK_RAW ? " SOCK_RAW"
+#endif
+                  : "";
   if (a->afamily == AF_UNSPEC) return sp_sprintf("#<Addrinfo: empty-sockaddr%s>", ust);
   if (strcmp(a->afname, "AF_UNIX") == 0) {
     /* as CRuby shows the path: an absolute one as it is, another after

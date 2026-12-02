@@ -2059,6 +2059,33 @@ int cplan_bare_owned(Compiler *c, int id, int self);
    than cap). Readers narrow the set (a copy emitted per includer, a typed
    receiver), never widen it. */
 int cplan_bare_selves(Compiler *c, int id, int *out, int cap);
+/* Is method scope e an instance method of the roots every object's chain
+   has: a reopened `class Object`'s or `module Kernel`'s, or a module
+   Object includes? A program class's lookup does not walk on to them. */
+int cplan_root_scope(Compiler *c, int e);
+/* The program objects bare call id may run on where it is in a root method
+   (cplan_root_scope), which cplan_bare_selves cannot list (main and the
+   builtins' values are selves too): the instances of every program class
+   that reaches Object, `Object.new`'s among them, less a class whose own
+   method of the name answers first (cplan_scope_runs_on), into *out (grown
+   to the count and one more), those whose chain has a method_missing
+   first, *nmm of them; once per method scope while the scopes and classes
+   stand. Main and the builtins' values are not listed. -1 for any other
+   call, and in a block whose self the method_missing split does not place
+   (an instance_eval's, ie_class_of), as for a class's own method. */
+int cplan_root_selves(Compiler *c, int id, int **out, int *cap, int *nmm);
+/* Are class k's objects a builtin's values: a builtin class, or a
+   reopening of one (`class String`), whose methods are the builtin's, which
+   the owner does not hold? */
+int cplan_builtin_values_class(Compiler *c, int k);
+/* Does a method of the roots every object has answer nm for self past its
+   own chain, as the bare-call owner finds it: a top-level def, a method of a
+   reopened Object or Kernel or an accessor of Object's, a module Object
+   includes; none for a blank slate, nor where an undef_method on an
+   instance's chain hides the name. Self is a class (an instance of it), a
+   class value's side, main, or BARE_SELF_ANY for every object that reaches
+   Object. The method's scope into *mi (-1 for an accessor). */
+int cplan_root_answers(Compiler *c, int id, int self, const char *nm, int *mi);
 /* Does self's chain reach Object, whose methods, top-level defs and the
    modules the top level includes every object of the program answers? Not a
    class under BasicObject's (a blank slate); main, a class itself and a self
@@ -2093,7 +2120,7 @@ int cplan_bare_may_raise(Compiler *c, int id);
    with another self. cls is the class whose instance the raise may name
    (the value types): self's class where self is an instance, the class of
    the instance method around it where self is not fixed, else -1. Fixed
-   text names only a fixed self. */
+   text (cplan_bare_fixed_self_text) names only a fixed self. */
 typedef struct { int self, cls; unsigned char fixed; } BareRaiseSelf;
 BareRaiseSelf cplan_bare_raise_self(Compiler *c, int id);
 /* Does bare call id's raise name the self it runs on as its receiver:
@@ -2129,13 +2156,33 @@ int cplan_bare_raises_at(Compiler *c, int id, int iec);
    def runs late (BA_HELD); a self another arm answers is a disagreement,
    which --plan-check reports as a cplan-conflict. */
 int cplan_bare_all_raise(Compiler *c, int id);
+/* Which arm raises bare call id where every self it runs on misses it
+   (cplan_bare_misses): none, where some self answers it; the gate on the
+   call's receiver (BMISS_GATE), in a method of the roots every object has
+   (cplan_root_scope), which holds its self and names it as it runs; else the
+   owner's raise (BMISS_OWNER), whose text names each self the owner
+   lists. */
+typedef enum { BMISS_NONE, BMISS_GATE, BMISS_OWNER } BareMissArm;
+BareMissArm cplan_bare_miss_arm(Compiler *c, int id);
+/* The text naming the self bare call id's raise runs on (its owner's raise,
+   cplan_bare_all_raise), into buf, where that self is a value fixed when
+   the program is compiled (cplan_bare_raise_self): a named class or
+   module, *cls (a class method no subclass inherits), or main, *cls
+   BARE_SELF_MAIN. NULL otherwise: the raise names self as it runs. */
+const char *cplan_bare_fixed_self_text(Compiler *c, int id, char *buf, size_t cap, int *cls);
 /* A public_send retargeted onto self (call id, vis_enforce): the
    visibility raise the owner gives it on the self the code runs with
    (cplan_bare_one_self of the instance_eval arm's class iec, or every self
-   it lists), 1 for a private method, 2 for a protected one; 0 where a self
-   has another arm, the owner cannot list them, or a method's block may run
-   with another self. The plan refuses no such call. */
-int cplan_bare_vis_raise(Compiler *c, int id, int iec);
+   it lists), CM_PRIVATE_SELF or CM_PROTECTED_SELF, as the selves that are
+   objects find it (inst) and the classes and modules (cls), CM_NONE for a
+   side no self is on; with classes, the nx class sides whose reason is
+   another than cls's, their class and reason in x, which the caller
+   frees. Both CM_NONE where a self has another arm, two objects' reasons
+   differ, the owner cannot list them, or a method's block may run with
+   another self. The plan refuses no such call. */
+typedef struct { int cls; unsigned char why; } BareVisCls;
+typedef struct { unsigned char inst, cls; int nx; BareVisCls *x; } BareVisRaise;
+BareVisRaise cplan_bare_vis_raise(Compiler *c, int id, int iec, int classes);
 /* Do module k's instance methods run only on instances of program classes:
    no object extends it (or a module that includes it), and Object does not
    include it? */

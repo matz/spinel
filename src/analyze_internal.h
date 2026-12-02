@@ -163,10 +163,12 @@ int object_public_method_name(const char *n); /* analyze_desugar.c: one of Objec
 int object_instance_method_name(const char *n);        /* analyze_desugar.c: one of Object's instance methods, public or private */
 /* analyze_desugar.c, the method_missing facts the bare-call owner
    (cplan_bare_arm) reads: does class k answer nm at call id without
-   method_missing, for the call's form? */
-int mm_answers(Compiler *c, int id, int k, const char *nm);
-/* ...the part of it every object has: a top-level def, Object's or Kernel's method */
-int mm_object_answers(Compiler *c, int id, const char *nm, int reaches);
+   method_missing, for the call's form? roots_none: the caller found that the
+   roots answer nm for k with nothing (cplan_root_answers), so it is not asked again. */
+int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none);
+/* ...the part of it every object has: a method of the roots, a top-level def among them, as the bare-call owner
+   finds it for self (a class, a class value's side, or BARE_SELF_ANY), or Object's or Kernel's method */
+int mm_object_answers(Compiler *c, int id, const char *nm, int self, int roots_none);
 int basicobject_own_method(const char *n);
 /* ...the part of it a builtin class above k's chain answers (String#length for a String subclass); own: only by a
    method of the builtin's own, ahead of Object (not Kernel's Array, which every object has) */

@@ -1,7 +1,11 @@
 # A call with arguments or parentheses, in a method of a `module Kernel`
 # reopening, of a name nothing defines raises NoMethodError naming self when
 # the method runs, in a block too; a program that never runs it builds.
+# `Kernel.m` runs the method with the Kernel module as self.
 class C; end
+class B
+  def method_missing(n, *a) = [:mm, n, a]
+end
 module Kernel
   def k1 = go(1)
   def k0 = go()
@@ -10,6 +14,7 @@ module Kernel
   def kwrap = yield
   def keach = [1].map { go(2) }
   def kyield = kwrap { go() }
+  def kself = self
 end
 module Kernel
   module_function
@@ -28,6 +33,11 @@ end
 end
 show { k1 }
 show { kn("b") }
+show { B.new.keach }
+show { B.new.kyield }
 show { C.new.keach }
 show { C.new.kyield }
+show { B.new.send(:kf) }
 show { kf }
+show { Kernel.kf }
+show { Kernel.kself }

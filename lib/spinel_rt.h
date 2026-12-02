@@ -3061,6 +3061,34 @@ static inline sp_RbVal sp_poly_bsub_obj(sp_RbVal v) {
   }
   return v;
 }
+/* The operator an object of the program's subclass of String, Array or
+   Hash answers on a boxed receiver: its class's own method (the builtin's
+   helpers read the box's builtin id and pass it by). 0 when the class
+   defines no such operator for the operand. */
+static SP_UNUSED int sp_poly_bsub_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) {
+  if (SP_LIKELY(sp_bsub_cls_fn == NULL) || !sp_user_binop_hook || a.tag != SP_TAG_OBJ || a.cls_id >= 0) return 0;
+  sp_RbVal ua = sp_poly_bsub_obj(a);
+  if (ua.cls_id < 0) return 0;
+  sp_bool h = FALSE;
+  sp_RbVal r = sp_user_binop_hook(op, ua, b, &h);
+  if (!h) return 0;
+  *out = r;
+  return 1;
+}
+/* A boxed `a op b` the program writes, where a subclass of String, Array
+   or Hash defines op: that class's method, else the builtin's helper fn.
+   A `super` into the builtin's operator calls fn itself. */
+static SP_UNUSED sp_RbVal sp_poly_bsub_op(const char *op, sp_RbVal (*fn)(sp_RbVal, sp_RbVal), sp_RbVal a, sp_RbVal b) {
+  sp_RbVal u;
+  if (sp_poly_bsub_binop(op, a, b, &u)) return u;
+  return fn(a, b);
+}
+/* (the same for & | ^, sp_poly_bitop's op 0, 1, 2) */
+static SP_UNUSED sp_RbVal sp_poly_bsub_bitop(sp_RbVal a, sp_RbVal b, int op) {
+  sp_RbVal u;
+  if (sp_poly_bsub_binop(op == 0 ? "&" : op == 1 ? "|" : "^", a, b, &u)) return u;
+  return sp_poly_bitop(a, b, op);
+}
 /* ...and the `<=>` such an object's class answers, read as sp_poly_cmp
    answers (0 when no program `<=>` takes the pair) */
 static int sp_poly_bsub_cmp(sp_RbVal a, sp_RbVal b, sp_int *r, sp_bool *comparable);

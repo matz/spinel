@@ -19431,10 +19431,14 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       if (mi < 0) continue;
       if (bcase && defcls != k) continue;   /* the reopening's own */
       Scope *m = &c->scopes[mi];
-      /* only methods this TU actually emits: an unreachable / yielding /
-         shadowed scope has no C function to call */
-      if (!m->reachable || m->yields || scope_is_shadowed(c, mi) ||
-          m->is_transplanted_source) continue;
+      /* only methods this TU actually emits: an unreachable / shadowed scope
+         has no C function to call */
+      if (!m->reachable || scope_is_shadowed(c, mi) || m->is_transplanted_source) continue;
+      /* (the function the call runs, with no block: a yielding one's clone,
+         as a method whose `super` passes the block on is) */
+      mi = scope_unspliced_fn(c, mi);
+      if (mi < 0) continue;
+      m = &c->scopes[mi];
       if (m->nparams < 1) continue;
       const char *dcn = c->classes[defcls].c_name;
       int self_vt = c->classes[defcls].is_value_type;

@@ -34361,6 +34361,21 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   return 0;
 }
 
+/* Is an alias of src's method, in its class or a class below, wanted as
+   pf_wanted wants a name (`alias << concat`: a boxed `<<` reaches concat
+   through the binop hook, which calls the clone)? */
+static int pf_alias_wanted(Compiler *c, const Scope *src) {
+  if (src->class_id < 0 || src->is_cmethod || !src->name) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k != src->class_id && !is_descendant(c, k, src->class_id)) continue;
+    const ClassInfo *cls = &c->classes[k];
+    for (int i = 0; i < cls->naliases; i++)
+      if (cls->alias_old[i] && cls->alias_new[i] && sp_streq(cls->alias_old[i], src->name) &&
+          !(cls->alias_sg && cls->alias_sg[i]) && pf_wanted(c, cls->alias_new[i], src)) return 1;
+  }
+  return 0;
+}
+
 /* Does a class above or below `src`'s define the same name? Then a call on
    the ancestor's type dispatches on cls_id, and an inline-only `src` can only
    take its arm through the clone: with none, the arm was dropped and the
@@ -34512,7 +34527,7 @@ int make_yield_proc_forms(Compiler *c) {
        (pf_init_versions) */
     int init_version = s < n0 && init_versions[s] && pf_scope_named(c, src, src->name) != s;
     if (src->class_id >= 0 && !shadow_clone && !exc_init && !display && !exc_text && !hook && !init_version && !pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) &&
-        !pf_in_class_dispatch(c, src) && !(src->ctor_cycle && ctor_graph_init(c, s)))
+        !pf_alias_wanted(c, src) && !pf_in_class_dispatch(c, src) && !(src->ctor_cycle && ctor_graph_init(c, s)))
       continue;
     /* A method the program reopens has two definitions in the scope table
        and the last one wins (comp_method_in_class): only that one gets the

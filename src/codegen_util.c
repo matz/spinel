@@ -7712,6 +7712,19 @@ int scope_unspliced_fn(Compiler *c, int mi) {
   int pf = scope_proc_form_of(c, mi);
   return pf >= 0 && proc_form_live(c, pf) ? pf : -1;
 }
+/* See codegen_internal.h. */
+int bsub_op_call(Compiler *c, int id, const char *name) {
+  if (!c->has_arysub || !name || g_poly_builtin_arm || cplan_builtin_call(c, id)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].ary_root <= 0 || !c->classes[k].instantiated) continue;
+    MethodLookup ml = { .def_class = -1 };
+    if (call_target(c, id, k, name, 0, &ml) < 0) continue;
+    /* (a method of the builtin's reopen is the builtin's, which the helper runs) */
+    int ro = comp_arysub_reopen(c, k);
+    if (ro < 0 || ml.def_class != ro) return 1;
+  }
+  return 0;
+}
 /* Is proc form `s` one some call can reach? The poly dispatch that names it
    is emitted after the reachability pass, so the clone's own flag cannot say;
    but its source method is reached by name wherever a call could take the

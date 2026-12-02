@@ -2254,9 +2254,14 @@ static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, cons
     buf_printf(&arms, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { %s; _t%d = _t%d; }\nelse ", t, t, k, cb.p, tr, t);
     free(cb.p);
   }
-  if (arms.p) buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d; %s_t%d = sp_poly_shl(_t%d, _t%d); _t%d; })",
-                         ta, arg, tr, arms.p, tr, t, ta, tr);
-  else buf_printf(b, "sp_poly_shl(_t%d, %s)", t, arg);
+  /* (a `<<` a subclass of String, Array or Hash defines: its method first,
+     sp_poly_bsub_op; a super into the builtin's runs the helper) */
+  char fn[64];
+  if (bsub_op_call(c, id, "<<")) snprintf(fn, sizeof fn, "sp_poly_bsub_op(\"<<\", sp_poly_shl, ");
+  else snprintf(fn, sizeof fn, "sp_poly_shl(");
+  if (arms.p) buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d; %s_t%d = %s_t%d, _t%d); _t%d; })",
+                         ta, arg, tr, arms.p, tr, fn, t, ta, tr);
+  else buf_printf(b, "%s_t%d, %s)", fn, t, arg);
   free(arms.p);
 }
 
@@ -2333,7 +2338,9 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
        sp_poly_bitop reaches) is held by nothing else while the argument runs */
     int se = 0;
     int t = poly_binop_recv_temp(c, recv, argv[0], b, &se);
-    buf_printf(b, "sp_poly_bitop(_t%d, ", t);
+    /* (an operator a subclass of String, Array or Hash defines: its method
+       first, sp_poly_bsub_bitop) */
+    buf_printf(b, "%s(_t%d, ", bsub_op_call(c, id, name) ? "sp_poly_bsub_bitop" : "sp_poly_bitop", t);
     emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d)%s", bop, se ? "; })" : "");
     c->args_in_call = recv;

@@ -2509,6 +2509,11 @@ int read_unbound_in_stmt(Compiler *c, int node);
 int  typed_array_src_held(Compiler *c, int node);   /* a typed Array held while it is boxed */
 int  proc_form_live(Compiler *c, int s);
 int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
+/* Does boxed operator call id (named name) go by sp_poly_bsub_op: a subclass
+   of String, Array or Hash of the program defines the operator, which the
+   builtin's helper would pass by? Not a call bound to the builtin's own (a
+   super, a builtin arm) (codegen_util.c) */
+int  bsub_op_call(Compiler *c, int id, const char *name);
 int  proc_form_source(Compiler *c, int s);
 int  ctor_site_on_cycle(Compiler *c, int id, int initm);
 int  ctor_init_proc_form(Compiler *c, int cid);

@@ -24693,6 +24693,18 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     buf_puts(b, "; sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"tried to create Proc object without a block\")[1])); (sp_Enumerator *)NULL; })");
     return 1;
   }
+  /* A blockless in-place call of an Array or a Hash (map!, select!,
+     keep_if, sort_by!, ...) or a Hash's transform_values / transform_keys:
+     an Enumerator over the items, holding the receiver itself, which its
+     each with a block changes (sp_enum_bang_new) */
+  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && an_blockless_bang_enum_name(name) &&
+      comp_ntype(c, id) == TY_ENUMERATOR &&
+      (ty_is_array(comp_ntype(c, recv)) || ty_is_hash(comp_ntype(c, recv)))) {
+    buf_puts(b, "sp_enum_bang_new(");
+    emit_boxed(c, recv, b);
+    buf_printf(b, ", SPL(\"%s\"))", name);
+    return 1;
+  }
   /* arr.each / arr.reverse_each with no block -> an external Enumerator over a
      snapshot of the array's (boxed) elements. Block-form and chained
      (each.with_index, each.map) uses are matched earlier and never reach here. */

@@ -7829,6 +7829,28 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, indent);
       buf_printf(b, "{ sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d);\n", te, rb.p ? rb.p : "NULL", te);
       free(rb.p);
+      /* a blockless collector's Enumerator (`a.map`, `a.select!`) answers
+         what the collector answers with the block, which the walk below
+         does not compute: as on a boxed receiver (iter_ewi_zip_poly_arms),
+         its each hands the block as a proc to the collector run on the
+         Enumerator's source (sp_enum_collector_each). A generator keeps
+         the walk, which feeds it the block's values. Only a program that
+         makes such an Enumerator has the arm, and analysis celled the
+         block's captures for it. */
+      int coll = !ewi_walk && an_each_collector_arm(c, id);
+      if (coll) {
+        int top = ++g_tmp, tproc = ++g_tmp;
+        Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+        emit_indent(b, indent + 1);
+        buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
+        emit_indent(b, indent + 1);
+        buf_printf(b, "if (_t%d != -1 && _t%d != SP_ENUM_GEN_OP) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ",
+                   top, top, tproc, pb.p ? pb.p : "NULL", tproc);
+        if (tres) buf_printf(b, "_t%d = ", tres);
+        buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);
+        emit_indent(b, indent + 1); buf_puts(b, "else {\n");
+        free(pb.p);
+      }
       /* --share-strings: the walk starts here and reads a copy of its own
          (sp_enum_walk) */
       int live_walk = str_enum_h_made(c);
@@ -8014,6 +8036,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, indent + 1);
         buf_printf(b, "if (!_t%d || !_t%d->gen) _t%d = sp_enum_walk_result(_t%d);\n", te, te, tres, te);
       }
+      if (coll) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
       emit_indent(b, indent);
       buf_puts(b, "}\n");
       return 1;

@@ -2958,6 +2958,7 @@ int an_program_makes_collector_enum(Compiler *c) {
     /* (each_with_object takes its memo) */
     if (nm && argc == 1 && sp_streq(nm, "each_with_object")) { memo = 1; break; }
     if (argc) continue;
+    if (an_blockless_bang_enum_name(nm)) { memo = 1; break; }
     for (int i = 0; nm && names[i]; i++)
       if (sp_streq(nm, names[i])) { memo = 1; break; }
   }
@@ -2985,6 +2986,15 @@ static int an_program_reads_yielder_yield(Compiler *c) {
   }
   memo_nt = nt; memo_n = nt->count;
   return memo;
+}
+/* The in-place calls whose blockless form answers an Enumerator holding
+   the receiver (sp_enum_bang_new), whose each with a block changes it */
+int an_blockless_bang_enum_name(const char *nm) {
+  static const char *const names[] = { "map!", "collect!", "select!", "filter!", "reject!", "keep_if",
+                                       "delete_if", "sort_by!", "transform_values", "transform_keys", NULL };
+  for (int i = 0; nm && names[i]; i++)
+    if (sp_streq(nm, names[i])) return 1;
+  return 0;
 }
 /* Is call id a chunk_while or slice_when with no block on a builtin
    collection (an Array, a Hash, a Range, an Enumerator) or on a boxed value
@@ -3087,6 +3097,11 @@ static int a_block_forwarded_to_proc(Compiler *c, int id) {
      collector's Enumerator: its walk takes the block as a proc
      (an_each_collector_arm) */
   if (an_each_collector_arm(c, id) && infer_type(c, recv) == TY_POLY)
+    return 1;
+  /* ...and on an Enumerator the walk reads one value at a time
+     (is_enum_stream_walk): its each tests the value the same way */
+  if (an_each_collector_arm(c, id) && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") &&
+      nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR)
     return 1;
   int cls, mi = a_block_call_target(c, id, 1, &cls, NULL);
   if (mi < 0) return 0;

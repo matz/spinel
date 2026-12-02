@@ -17901,7 +17901,10 @@ enum {
      element; flat_map, filter_map, group_by, partition and minmax_by answer
      as their block forms do */
   SP_PENUM_RINDEX, SP_PENUM_FLAT_MAP, SP_PENUM_FILTER_MAP, SP_PENUM_GROUP_BY,
-  SP_PENUM_PARTITION, SP_PENUM_MINMAX_BY
+  SP_PENUM_PARTITION, SP_PENUM_MINMAX_BY,
+  /* an Array's map! / collect! and sort_by!: the receiver changed in place
+     and answered */
+  SP_PENUM_MAP_BANG, SP_PENUM_SORT_BY_BANG
 };
 /* Call `blk` with one element. Both channels are filled, as every other
    proc-driving site does: a poly parameter reads the boxed side-channel, a
@@ -17997,7 +18000,12 @@ static SP_UNUSED int sp_enum_collector_op(sp_RbVal v) {
     { "min_by", SP_PENUM_MIN_BY }, { "max_by", SP_PENUM_MAX_BY }, { "minmax_by", SP_PENUM_MINMAX_BY },
     { "flat_map", SP_PENUM_FLAT_MAP }, { "collect_concat", SP_PENUM_FLAT_MAP },
     { "filter_map", SP_PENUM_FILTER_MAP }, { "group_by", SP_PENUM_GROUP_BY },
-    { "partition", SP_PENUM_PARTITION }, { "each_with_object", SP_ENUM_EWO_OP } };
+    { "partition", SP_PENUM_PARTITION }, { "each_with_object", SP_ENUM_EWO_OP },
+    /* the in-place ones (sp_enum_bang_new), run on the receiver itself */
+    { "map!", SP_PENUM_MAP_BANG }, { "collect!", SP_PENUM_MAP_BANG }, { "sort_by!", SP_PENUM_SORT_BY_BANG },
+    { "select!", SP_PENUM_SELECT_BANG }, { "filter!", SP_PENUM_FILTER_BANG }, { "reject!", SP_PENUM_REJECT_BANG },
+    { "keep_if", SP_PENUM_KEEP_IF }, { "delete_if", SP_PENUM_DELETE_IF },
+    { "transform_values", SP_PENUM_TRANSFORM_VALUES }, { "transform_keys", SP_PENUM_TRANSFORM_KEYS } };
   for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++)
     if (strcmp(m, ops[i].name) == 0) return ops[i].op;
   return gen ? SP_ENUM_GEN_OP : -1;
@@ -18011,6 +18019,12 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk);
    typed each makes, each step's value handed to the block and the block's
    value back to the step; it answers the body's value */
 sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk);
+/* A blockless map!, collect!, select!, filter!, reject!, keep_if, delete_if
+   or sort_by! (an Array's, or the selecting ones a Hash's), or a Hash's
+   transform_values or transform_keys: an Enumerator over the receiver's
+   items as they are now, with the receiver itself as its source, so its
+   each with a block runs the method on the receiver (sp_enum_collector_op) */
+sp_Enumerator *sp_enum_bang_new(sp_RbVal recv, const char *meth);
 static SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
   if (op == SP_ENUM_GSUB_OP) return sp_enum_gsub_each((sp_Enumerator *)v.v.p, blk);
@@ -18107,6 +18121,26 @@ static void sp_penum_minmax_range_ck(sp_RbVal recv, int is_max) {
   if (is_max && r->noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
 }
 static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
+  if (op == SP_PENUM_MAP_BANG || op == SP_PENUM_SORT_BY_BANG) {
+    if (!(recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_array_kind(recv.cls_id))) {
+      sp_raise_nomethod(sp_nomethod_msg(op == SP_PENUM_MAP_BANG ? "map!" : "sort_by!", recv));
+      return sp_box_nil();
+    }
+    SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
+    /* frozen is refused before the block runs */
+    if (sp_poly_array_frozen(recv)) sp_raise_frozen_array_at(recv.v.p, recv.cls_id);
+    if (op == SP_PENUM_SORT_BY_BANG) {
+      sp_RbVal sorted = sp_poly_enum_proc(recv, SP_PENUM_SORT_BY, blk); SP_GC_ROOT_RBVAL(sorted);
+      sp_poly_replace_any(recv, sorted);
+      return recv;
+    }
+    /* each element replaced by the block's answer for it, read at its step */
+    for (sp_int i = 0; i < sp_poly_length(recv); i++) {
+      sp_RbVal v = sp_penum_call1(blk, sp_poly_arr_get(recv, i)); SP_GC_ROOT_RBVAL(v);
+      sp_poly_arr_set(recv, i, v);
+    }
+    return recv;
+  }
   if (op >= SP_PENUM_SELECT_BANG && op <= SP_PENUM_FILTER_BANG) {
     const char *opname = op == SP_PENUM_SELECT_BANG ? "select!" : op == SP_PENUM_FILTER_BANG ? "filter!" :
                          op == SP_PENUM_REJECT_BANG ? "reject!" : op == SP_PENUM_KEEP_IF ? "keep_if" : "delete_if";

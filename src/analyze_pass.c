@@ -1577,11 +1577,14 @@ int widen_arrays_from_map_bang(Compiler *c) {
     int wi_arr = map_bang_with_index_array(nt, id);
     if (!nm || (!sp_streq(nm, "map!") && !sp_streq(nm, "collect!") && wi_arr < 0)) continue;
     int blk = nt_ref(nt, id, "block");
-    if (blk < 0) continue;
-    int body = nt_ref(nt, blk, "body");
+    /* a blockless one's Enumerator writes what a block given to its each
+       later answers, which no type here tells (sp_enum_bang_new) */
+    int blockless = blk < 0 && wi_arr < 0 && nt_ref(nt, id, "arguments") < 0;
+    if (blk < 0 && !blockless) continue;
+    int body = blockless ? -1 : nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    if (bn <= 0) continue;
-    TyKind tt = infer_type(c, bb[bn - 1]);
+    if (bn <= 0 && !blockless) continue;
+    TyKind tt = blockless ? TY_POLY : infer_type(c, bb[bn - 1]);
     if (tt == TY_UNKNOWN) continue;
     int recv = wi_arr >= 0 ? wi_arr : nt_ref(nt, id, "receiver");
     if (recv >= 0) recv = mutated_array(c, recv);

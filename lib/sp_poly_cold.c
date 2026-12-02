@@ -4663,6 +4663,33 @@ static sp_EnumRunStep sp_ewo_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_R
   return SP_ENUM_RUN_YIELD;
 }
 
+sp_Enumerator *sp_enum_bang_new(sp_RbVal recv, const char *meth) {
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_STR(meth);
+  int hash = recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id);
+  int tk = strcmp(meth, "transform_keys") == 0, tv = strcmp(meth, "transform_values") == 0;
+  sp_PolyArray *items = sp_PolyArray_new(); SP_GC_ROOT(items);
+  sp_int n = sp_poly_length(recv);
+  for (sp_int i = 0; i < n; i++) {
+    if (!hash) { sp_PolyArray_push(items, sp_poly_arr_get(recv, i)); continue; }
+    sp_RbVal k, v;
+    sp_poly_hash_pair(recv, i, &k, &v);
+    SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+    if (tk) sp_PolyArray_push(items, k);
+    else if (tv) sp_PolyArray_push(items, v);
+    else {
+      sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+      sp_PolyArray_push(pair, k);
+      sp_PolyArray_push(pair, v);
+      sp_PolyArray_push(items, sp_box_poly_array(pair));
+    }
+  }
+  sp_Enumerator *e = sp_Enumerator_new_from_items(items); SP_GC_ROOT(e);
+  sp_enum_with_src(e, recv, meth);
+  /* a Hash's selecting walk yields the key and the value */
+  if (hash && !tk && !tv) e->yields_pair = TRUE;
+  return e;
+}
+
 sp_Enumerator *sp_enum_ewo_live(sp_RbVal src, sp_RbVal memo) {
   SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(memo);
   sp_EwoRun *saved = (sp_EwoRun *)sp_gc_alloc(sizeof *saved, NULL, sp_ewo_run_scan);

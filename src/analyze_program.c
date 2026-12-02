@@ -523,6 +523,9 @@ static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char 
     if (f > 0 && f < n) has[f] = 1;
     else if (is_load_how_native(nt_str(nt, id, "how"))) native(ud, id);
   }
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    if (seen[id] && require_is_computed(nt, id))
+      for (int t = 1; t < n; t++) has[t] |= live[t];
 }
 
 /* Which required files run a function of their own when loaded
@@ -589,6 +592,8 @@ int prog_load_sets_flag(Compiler *c, int id) {
       SP_VEC_ENSURE(feat, capfeat, nfeat + 1, 8);
       feat[nfeat++] = path;
     }
+    NT_FOREACH_KIND(nt, NK_CallNode, v)
+      if (seen[v] && require_is_computed(nt, v)) open = 1;
     NT_FOREACH_KIND(nt, NK_LoadNode, v) {
       int f = (int)nt_int(nt, v, "target_file", -1);
       const char *path = nt_str(nt, v, "path");

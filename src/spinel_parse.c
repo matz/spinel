@@ -7300,9 +7300,7 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   r->root = root;
   emit_int(root, "load_file", f);
   emit_str(root, "file_path", g->file[f]);
-  int any_set = 0;   /* the bare features a computed require names it by (prog_load_cand) */
-  for (int e = 0; e < g->nedge; e++) any_set |= g->edge[e].how == SP_LOAD_SET;
-  if (any_set && f > 0) {
+  if (f > 0) {   /* the bare features a computed require may name it by (prog_load_cand / sp_require_search) */
     char *bare = sp_bare_features(g, f);
     if (bare) emit_str(root, "bare_features", bare);
     free(bare);

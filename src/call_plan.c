@@ -11238,8 +11238,14 @@ int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) 
   /* (a nil, boxed or untyped receiver may hold an instance of any class. A call that enforces visibility,
      `v.Float(x)`, reaches Kernel's private function on none of them, so it answers where no class of the
      program defines the name and a method can never be shadowed; a send, which opens them, reaches Kernel's on the
-     receivers whose class lacks the name, and that mixed set keeps the top-level table's answer) */
-  if (!cplan_call_enforces_vis(c, id)) return call_target(c, id, -1, name, CT_TOP, NULL) < 0;
+     receivers whose class lacks the name: where a class of the program defines it, the dispatch on the class has
+     its arm, and Kernel's answers the default arm, which takes the others) */
+  if (!cplan_call_enforces_vis(c, id)) {
+    if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
+    int recv = nt_ref(c->nt, id, "receiver");
+    return rt == TY_NIL || !an_user_defines_method(c, name) || (recv >= 0 && an_builtin_reading(recv)) ||
+           (g_poly_builtin_arm && g_pd_skip == id);
+  }
   return !an_user_defines_method(c, name);
 }
 /* See call_plan.h. */
@@ -15696,10 +15702,11 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   if (dflt && rt == TY_POLY) rt = cg_natural_type(c, recv);
   if (!bop_kernel_fn(name, argc, 0, -1)) return 0;
   /* (a boxed receiver may hold an instance of any class: Kernel's answers where no class of CRuby's tables owns or
-     undefines the name ahead of Object, no class of the program defines or undefines it, no root answers it and
-     every class has Kernel) */
+     undefines the name ahead of Object, no class of the program defines or undefines it (in a dispatch's default
+     arm, none of the classes it takes: the arms took those that define it), no root answers it and every class has
+     Kernel) */
   if (rt == TY_POLY)
-    return !builtin_some_class_answers_ahead_of(name, "Object") && !an_user_defines_method(c, name) &&
+    return !builtin_some_class_answers_ahead_of(name, "Object") && (dflt || !an_user_defines_method(c, name)) &&
            !cplan_self_may_lack_kernel(c, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
   /* (a receiver of a builtin type, nil's included: its class's chain, by CRuby's tables and the program's methods; a
      Boolean's both classes. Not a class object, whose singleton methods its class's chain does not hold) */

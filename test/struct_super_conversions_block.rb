@@ -56,3 +56,26 @@ calls.each do |call|
 rescue NoMethodError => e
   puts "NoMethodError: #{e.message}"
 end
+
+# A block forwarded with `...` reaches to_h too, directly or through another
+# forwarding method, and so does a send of :to_h with `...`.
+F = Struct.new(:x) do
+  def to_h
+    super
+  end
+end
+
+def fwd_to_h(obj, ...) = obj.to_h(...)
+def fwd_twice(...) = fwd_to_h(...)
+def fwd_send(obj, ...) = obj.send(:to_h, ...)
+
+forwarded = [
+  -> { fwd_to_h(F.new(1)) { |k, v| [k, v + 1] } },
+  -> { fwd_twice(F.new(1)) { |k, v| [k, v + 1] } },
+  -> { fwd_send(F.new(1)) { |k, v| [k, v + 1] } }
+]
+forwarded.each do |call|
+  p call.call
+rescue NoMethodError => e
+  puts "NoMethodError: #{e.message}"
+end

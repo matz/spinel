@@ -1509,12 +1509,61 @@ static int call_arg(const NodeTable *nt, int id, int i) {
   return i < n ? av[i] : -1;
 }
 
+/* Does call id pass its arguments on with `...`: as written, or as the analysis spells it out, `*__anon_rest`,
+   where the caller's block may not be spelled at all? (An anonymous `*` spells the same local; counting it too only
+   keeps a conversion out, as master answers.) */
+static int call_forwards_args(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int n;
+  const int *av = nt_call_args(nt, id, &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_ForwardingArgumentsNode) return 1;
+    int e = k == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+    if (e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, e, "name"), "__anon_rest")) return 1;
+  }
+  return 0;
+}
+
+/* Is block slot blk a block literal the analysis built (at no line of the source), which it may drop again? A `&`
+   argument it built (`...` spelled out) passes a caller's block on, so it is not one. */
+static int synthesized_block(const NodeTable *nt, int blk) {
+  return nt_kind(nt, blk) == NK_BlockNode && nt_int(nt, blk, "node_line", 0) <= 0;
+}
+
+/* Can a method named m be given a block: a call of it with a block or a `&` argument, or one that passes `...` on
+   into it (whose caller's block may come along)? */
+static int method_may_get_block(Compiler *c, const char *m) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), m)) continue;
+    int blk = nt_ref(nt, id, "block");
+    if ((blk >= 0 && !synthesized_block(nt, blk)) || call_forwards_args(c, id)) return 1;
+  }
+  return 0;
+}
+
+/* Does call or super id hand a block on: a block literal written in the source, a `&` argument written there, or
+   the block its method's caller gave, passed on through `...` (or a `&` the analysis spelled `...` out to), where
+   that method can be given one? */
+static int passes_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && synthesized_block(nt, blk)) return 0;
+  if (blk >= 0 && (nt_kind(nt, blk) == NK_BlockNode || nt_int(nt, blk, "node_line", 0) > 0)) return 1;
+  if (blk < 0 && !call_forwards_args(c, id)) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  const char *m = s && s->name ? comp_scope_def_name(c, s) : NULL;
+  return !m || method_may_get_block(c, m);
+}
+
 /* Can a block reach a program method named name? A call of it with a block (a literal one or a `&` argument); a
    super with one from a method of that name, whose block a bare super above it hands on; a send of the name with a
    block; or a way to call it by another name: a Method of it (`method(:to_h)`, `instance_method(:to_h)`), whose
    `call` takes a block, or an alias. A name only the run gives counts as the name. A call on a receiver typed as a
    builtin value (`pairs.to_h { ... }` on an Array or a Hash) runs the builtin's method, not the program's; any other
-   receiver, an untyped or boxed one included, counts. Only blocks written in the program count. */
+   receiver, an untyped or boxed one included, counts. Only blocks written in the program count, and a block passed
+   on through `...` (passes_block). */
 static int program_calls_with_block(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
@@ -1528,9 +1577,7 @@ static int program_calls_with_block(Compiler *c, const char *name) {
         return 1;
       if (sp_streq(cn, "alias_method") && spelled_name(nt, call_arg(nt, id, 1), name) != 0) return 1;
     }
-    /* (a block the analysis builds and may drop again, at no line of the source, is not the program's) */
-    int blk = nt_ref(nt, id, "block");
-    if (blk < 0 || nt_int(nt, blk, "node_line", 0) <= 0) continue;
+    if ((k != NK_CallNode && !nt_is_super_kind(k)) || !passes_block(c, id)) continue;
     if (k == NK_CallNode) {
       const char *cn = nt_str(nt, id, "name");
       if ((sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) &&

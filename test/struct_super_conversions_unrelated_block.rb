@@ -22,3 +22,13 @@ end
 p W.new(1).to_h
 p W.new(1).respond_to?(:to_h)
 p W.new(1).send(:to_h)
+
+# `...` forwarding with no block anywhere keeps the conversion.
+G = Struct.new(:x) do
+  def to_h
+    super
+  end
+end
+
+def plain_fwd(obj, ...) = obj.to_h(...)
+p plain_fwd(G.new(1))

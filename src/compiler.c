@@ -726,6 +726,7 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->nver_late; i++) free(c->ver_late[i].name);
   free(c->ver_late); c->ver_late = NULL; c->nver_late = 0;
   ver_hold_free(c);
+  ver_active_free(c);
   name_owners_free(c);
   main_chain_free(c);
   ver_chain_free(c);
@@ -2275,13 +2276,13 @@ int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
 static unsigned cmc_shape = 0;
 void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (a parent link or an alias: every answer may read a chain) */
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
-typedef struct { char *name; unsigned hash; unsigned char def_mask; int sid[5]; } CmcSlot;
+typedef struct { char *name; unsigned hash; unsigned char def_mask; int sid[6]; } CmcSlot;
 typedef struct { int *resp; int n; } CmcResp;
 static CmcSlot *cmc_slots;
 static CmcResp *cmc_resp;
 static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
-static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at;
+static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at, cmc_vis_at;
 static int cmc_nscopes = -1, cmc_nclasses = -1;
 enum { CMC_PCACHE_N = 1024 };
 static struct { const char *name; int j; unsigned epoch; char miss[24]; } cmc_pcache[CMC_PCACHE_N];
@@ -2362,7 +2363,7 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
   cmc_slots[j].name = sp_xstrdup(name);
   cmc_slots[j].hash = h0;
   cmc_slots[j].def_mask = mask_bits;
-  for (int s = 0; s < 5; s++) cmc_slots[j].sid[s] = -1;
+  for (int s = 0; s < 6; s++) cmc_slots[j].sid[s] = -1;
   cmc_nnames++;
   return (int)j;
 }
@@ -2390,26 +2391,30 @@ static void cmc_def_populate(Compiler *c) {
     for (int i = 0; i < ci->naliases; i++) {
       const char *an = ci->alias_new[i];
       if (!an) continue;
-      unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3));
+      unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
       cmc_slot_add(an, bits);
     }
     for (int i = 0; i < ci->nreaders; i++)
       if (ci->readers[i]) cmc_slot_add(ci->readers[i], 1u << 3);
     for (int i = 0; i < ci->nwriters; i++)
       if (ci->writers[i]) cmc_slot_add(ci->writers[i], 1u << 4);
+    for (int i = 0; i < ci->nvis; i++)
+      if (ci->vis_names[i]) cmc_slot_add(ci->vis_names[i], 1u << 5);
   }
 }
-/* (is_cm is 0 the instance side, 1 the class side, 2 a capture's, and 3 and 4
-   the reader and writer chains of accessor_chain; a reader or a writer added
-   (comp_table_gen) drops the answers too.) */
+/* (is_cm is 0 the instance side, 1 the class side, 2 a capture's, 3 and 4
+   the reader and writer chains of accessor_chain, and 5 comp_method_vis_declared;
+   a reader, writer or visibility added drops the answers too.) */
 /* The slot of name in the pre-populated table, -1 when the memo cannot be
    trusted now, or -2 when no class defines/aliases `name` at all. */
 static int cmc_slot_idx(Compiler *c, const char *name) {
   if (!sm_frozen || mv_n || !name || c->nclasses <= 0) return -1;
   if (cmc_c != c || cmc_gen != sm_gen || cmc_shape_at != cmc_shape ||
-      cmc_nscopes != c->nscopes || cmc_nclasses != c->nclasses || cmc_table_at != comp_table_gen) {
+      cmc_nscopes != c->nscopes || cmc_nclasses != c->nclasses || cmc_table_at != comp_table_gen ||
+      cmc_vis_at != comp_vis_gen) {
     cmc_clear();
     cmc_c = c; cmc_gen = sm_gen; cmc_shape_at = cmc_shape; cmc_table_at = comp_table_gen;
+    cmc_vis_at = comp_vis_gen;
     cmc_nscopes = c->nscopes; cmc_nclasses = c->nclasses;
     cmc_def_populate(c);
   }
@@ -3201,6 +3206,7 @@ void comp_cmethod_vis_set(ClassInfo *ci, const char *name, int kind) {
 }
 
 void comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind) {
+  comp_vis_gen++;
   vis_table_set(&ci->xcm_vis_names, &ci->xcm_vis_kinds, &ci->nxcm_vis, &ci->cxcm_vis, name, kind);
 }
 
@@ -3249,43 +3255,59 @@ static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, in
    (register_method_visibility records it), so the alias's own name is looked
    up before the name it resolves to. */
 int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *at) {
+  int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, 5) : -1;
+  if (sid == -2) return SP_VIS_PUBLIC;
+  if (sid >= 0) {
+    int kdc = -1, kv = cmc_get(sid, class_id, &kdc);
+    if (kv != -2) {
+      if (kdc >= 0 && at) *at = kdc;
+      return kv;
+    }
+  }
   const char *alias = name;
-  int v = vis_declared_in_chain(c, class_id, alias, at);
-  if (v >= 0) return v;
-  name = comp_resolve_alias(c, class_id, name);
-  if (name != alias && (v = vis_declared_in_chain(c, class_id, name, at)) >= 0) return v;
-  int mi = comp_method_in_chain(c, class_id, name, NULL);
-  /* an attribute a module declares (`attr_reader :x; private :x` in it) is
-     no method scope with an origin module: the visibility is the included
-     module's own table's (#8201) */
-  if (mi < 0) {
-    for (int cid = class_id, g = 0; cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++) {
-      ClassInfo *ci = &c->classes[cid];
-      for (int m = 0; m < ci->nincluded_mods; m++) {
-        int mci = ci->included_mods[m];
-        if (mci < 0 || mci >= c->nclasses) continue;
-        ClassInfo *mc_ = &c->classes[mci];
-        /* (an attribute's: a module's method the class holds no copy of, an include that added nothing for it, is
-           no answer of the module's) */
-        char base[256];
-        if (!comp_is_reader(mc_, name) && !(setter_base_name(name, base, sizeof base) && comp_is_writer(mc_, base))) continue;
-        for (int i = 0; i < mc_->nvis; i++)
-          if (sp_streq(mc_->vis_names[i], name)) { if (at) *at = mci; return mc_->vis_kinds[i]; }
+  int dc = -1;
+  int v = vis_declared_in_chain(c, class_id, alias, &dc);
+  if (v < 0) {
+    name = comp_resolve_alias(c, class_id, name);
+    if (name != alias) v = vis_declared_in_chain(c, class_id, name, &dc);
+  }
+  if (v < 0) {
+    int mi = comp_method_in_chain(c, class_id, name, NULL);
+    /* an attribute a module declares (`attr_reader :x; private :x` in it) is
+       no method scope with an origin module: the visibility is the included
+       module's own table's (#8201) */
+    if (mi < 0) {
+      for (int cid = class_id, g = 0; v < 0 && cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++) {
+        ClassInfo *ci = &c->classes[cid];
+        for (int m = 0; v < 0 && m < ci->nincluded_mods; m++) {
+          int mci = ci->included_mods[m];
+          if (mci < 0 || mci >= c->nclasses) continue;
+          ClassInfo *mc_ = &c->classes[mci];
+          /* (an attribute's: a module's method the class holds no copy of, an include that added nothing for it, is
+             no answer of the module's) */
+          char base[256];
+          if (!comp_is_reader(mc_, name) && !(setter_base_name(name, base, sizeof base) && comp_is_writer(mc_, base))) continue;
+          for (int i = 0; i < mc_->nvis; i++)
+            if (sp_streq(mc_->vis_names[i], name)) { dc = mci; v = mc_->vis_kinds[i]; break; }
+        }
+      }
+    }
+    if (v < 0 && mi >= 0 && mi < c->nscopes && c->scopes[mi].origin_module_ci > 0) {
+      int mci = c->scopes[mi].origin_module_ci - 1;
+      if (mci >= 0 && mci < c->nclasses) {
+        ClassInfo *mi_ci = &c->classes[mci];
+        for (int pass = 0; v < 0 && pass < 2; pass++) {
+          const char *nm = pass ? name : alias;
+          for (int i = 0; i < mi_ci->nvis; i++)
+            if (sp_streq(mi_ci->vis_names[i], nm)) { dc = mci; v = mi_ci->vis_kinds[i]; break; }
+        }
       }
     }
   }
-  if (mi >= 0 && mi < c->nscopes && c->scopes[mi].origin_module_ci > 0) {
-    int mci = c->scopes[mi].origin_module_ci - 1;
-    if (mci >= 0 && mci < c->nclasses) {
-      ClassInfo *mi_ci = &c->classes[mci];
-      for (int pass = 0; pass < 2; pass++) {
-        const char *nm = pass ? name : alias;
-        for (int i = 0; i < mi_ci->nvis; i++)
-          if (sp_streq(mi_ci->vis_names[i], nm)) { if (at) *at = mci; return mi_ci->vis_kinds[i]; }
-      }
-    }
-  }
-  return SP_VIS_PUBLIC;
+  if (v < 0) v = SP_VIS_PUBLIC;
+  if (sid >= 0) cmc_put(sid, class_id, v, dc);
+  if (dc >= 0 && at) *at = dc;
+  return v;
 }
 
 /* Detect an instance_eval/exec trampoline method: a method whose body is a
@@ -5889,7 +5911,11 @@ static void vsite_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (c->vs.built && comp_scope_index_is_frozen() &&
       c->vs.gen == comp_scope_index_gen() && c->vs.toplevel == toplevel) {
-    if (c->vs.nodes == nt->count && c->vs.version == nt->version) return;
+    if (c->an.vsite_hold && c->an.vsite_hold_ready) return;
+    if (c->vs.nodes == nt->count && c->vs.version == nt->version) {
+      if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
+      return;
+    }
     if (c->vs.built_clean && nt->count >= c->vs.nodes &&
         (nt->version - nt->read_version - nt->str_swap_ver) == c->vs.base_ver &&
         vsite_swaps_harmless(nt)) {
@@ -5910,10 +5936,12 @@ static void vsite_sync(Compiler *c) {
         c->vs.nodes = n;
       }
       c->vs.version = nt->version;
+      if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
       return;
     }
   }
   vsite_build(c, toplevel);
+  if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
 }
 /* the entry e or the first after it of e's own kind */
 static int vsite_same_kind(const Compiler *c, int e, int k) {

@@ -841,60 +841,64 @@ static struct { ElabEntry *we; int nwe; unsigned long gen; Compiler *c; } ivn_we
 static void ivn_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   ivn_reset(&ivn_w); ivn_reset(&ivn_a);
-  ivn_all = 0;
-  for (int t = 0; t < 5; t++) {
-    int kn; const int *ids = nt_nodes_of_kind(nt, ivn_write_kinds[t], &kn);
-    for (int j = 0; j < kn; j++) {
-      int id = ids[j];
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm) continue;
-      Scope *s = comp_scope_of(c, id);
-      int w = s && s->class_id >= 0 ? s->class_id :
-              id < c->node_cap && c->node_cbody && c->node_cbody[id] >= 0 ? c->node_cbody[id] : -1;
-      ivn_note(&ivn_w, nm, w);
+  ivn_all = c->n_cext_extensions > 0 || c->n_cext_classes > 0;
+  if (!ivn_all) NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "value"))) { ivn_all = 1; break; }
+  if (!ivn_all) NT_FOREACH_KIND(nt, NK_StringNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "content"))) { ivn_all = 1; break; }
+  if (!ivn_all) NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "name"))) { ivn_all = 1; break; }
+  if (!ivn_all) NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "name"))) { ivn_all = 1; break; }
+  if (!ivn_all) {
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn) continue;
+      /* (a C extension's manifest call, whichever pass registers it) */
+      if (is_unspelled_ivar_writer(cn) || !strncmp(cn, "__cext_", 7)) { ivn_all = 1; break; }
+      if (!is_attr_may_write(cn)) continue;
+      /* a name the program computes: the class table cannot list it */
+      int an; const int *av = nt_call_args(nt, id, &an);
+      for (int i = 0; i < an; i++) {
+        NodeKind ak = nt_kind(nt, av[i]);
+        if (ak != NK_SymbolNode && ak != NK_StringNode && ak != NK_TrueNode && ak != NK_FalseNode) { ivn_all = 1; break; }
+      }
+      if (ivn_all) break;
     }
   }
-  /* the attr writers the load record registers, those under a run-time
-     condition too (ELAB_ENTRY_MAY), by their writer name ("x="); main's
-     (cls < 0) are Object's, which any object answers */
-  /* (kept while desugar_missing_method_calls runs, if the record's histories
-     stay the same: its splits only add nodes, which add no writer and move no
-     statement, and reading the entries rebuilt the record's map at each of
-     the pass's asks, #12542) */
-  unsigned long gen = elab_hist_gen(c);
-  if (!c->an.ivn_entries_hold || !gen || ivn_we_cache.c != c || ivn_we_cache.gen != gen) {
-    free(ivn_we_cache.we);
-    ivn_we_cache.we = elab_entries(c, 1u << LR_WRITER | ELAB_ENTRY_MAY, &ivn_we_cache.nwe);
-    ivn_we_cache.c = c; ivn_we_cache.gen = gen;
-  }
-  for (int i = 0; i < ivn_we_cache.nwe; i++)
-    if (ivn_we_cache.we[i].name)
-      ivn_note(&ivn_a, ivn_we_cache.we[i].name, ivn_we_cache.we[i].cls >= 0 ? ivn_we_cache.we[i].cls : -1);
-  /* a Struct's or Data's members: the slots its generated constructor
-     and writers set, which no write node spells */
-  for (int k = 0; k < c->nclasses; k++) {
-    ClassInfo *ci = &c->classes[k];
-    if (ci->is_struct || ci->is_data)
-      for (int i = 0; i < ci->nmembers && i < ci->nivars; i++) if (ci->ivars[i]) ivn_note(&ivn_w, ci->ivars[i], k);
-  }
-  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "value"))) ivn_all = 1;
-  NT_FOREACH_KIND(nt, NK_StringNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "content"))) ivn_all = 1;
-  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "name"))) ivn_all = 1;
-  NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) if (is_unspelled_ivar_writer(nt_str(nt, id, "name"))) ivn_all = 1;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn) continue;
-    /* (a C extension's manifest call, whichever pass registers it) */
-    if (is_unspelled_ivar_writer(cn) || !strncmp(cn, "__cext_", 7)) { ivn_all = 1; continue; }
-    if (!is_attr_may_write(cn)) continue;
-    /* a name the program computes: the class table cannot list it */
-    int an; const int *av = nt_call_args(nt, id, &an);
-    for (int i = 0; i < an; i++) {
-      NodeKind ak = nt_kind(nt, av[i]);
-      if (ak != NK_SymbolNode && ak != NK_StringNode && ak != NK_TrueNode && ak != NK_FalseNode) { ivn_all = 1; break; }
+  if (!ivn_all) {
+    for (int t = 0; t < 5; t++) {
+      int kn; const int *ids = nt_nodes_of_kind(nt, ivn_write_kinds[t], &kn);
+      for (int j = 0; j < kn; j++) {
+        int id = ids[j];
+        const char *nm = nt_str(nt, id, "name");
+        if (!nm) continue;
+        Scope *s = comp_scope_of(c, id);
+        int w = s && s->class_id >= 0 ? s->class_id :
+                id < c->node_cap && c->node_cbody && c->node_cbody[id] >= 0 ? c->node_cbody[id] : -1;
+        ivn_note(&ivn_w, nm, w);
+      }
+    }
+    /* the attr writers the load record registers, those under a run-time
+       condition too (ELAB_ENTRY_MAY), by their writer name ("x="); main's
+       (cls < 0) are Object's, which any object answers */
+    /* (kept while desugar_missing_method_calls runs, if the record's histories
+       stay the same: its splits only add nodes, which add no writer and move no
+       statement, and reading the entries rebuilt the record's map at each of
+       the pass's asks, #12542) */
+    unsigned long gen = elab_hist_gen(c);
+    if (!c->an.ivn_entries_hold || !gen || ivn_we_cache.c != c || ivn_we_cache.gen != gen) {
+      free(ivn_we_cache.we);
+      ivn_we_cache.we = elab_entries(c, 1u << LR_WRITER | ELAB_ENTRY_MAY, &ivn_we_cache.nwe);
+      ivn_we_cache.c = c; ivn_we_cache.gen = gen;
+    }
+    for (int i = 0; i < ivn_we_cache.nwe; i++)
+      if (ivn_we_cache.we[i].name)
+        ivn_note(&ivn_a, ivn_we_cache.we[i].name, ivn_we_cache.we[i].cls >= 0 ? ivn_we_cache.we[i].cls : -1);
+    /* a Struct's or Data's members: the slots its generated constructor
+       and writers set, which no write node spells */
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *ci = &c->classes[k];
+      if (ci->is_struct || ci->is_data)
+        for (int i = 0; i < ci->nmembers && i < ci->nivars; i++) if (ci->ivars[i]) ivn_note(&ivn_w, ci->ivars[i], k);
     }
   }
-  if (c->n_cext_extensions > 0 || c->n_cext_classes > 0) ivn_all = 1;
   ivn_c = c; ivn_nt = nt; ivn_ntc = nt->count; ivn_ncls = c->nclasses;
   ivn_ncext = c->n_cext_extensions + c->n_cext_classes;
   ivn_gen = comp_scope_index_gen(); ivn_shape = comp_class_shape_gen();
@@ -925,8 +929,10 @@ static int ivn_set_by(Compiler *c, const IvnSet *v, const char *nm, int cls) {
    every such read is nil (ivn_build). */
 int ivar_never_set_in(Compiler *c, const char *name, int cls) {
   if (!name || name[0] != '@' || cls < 0) return 0;
-  if (ivn_c != c || ivn_nt != c->nt || ivn_ntc != c->nt->count || ivn_ncls != c->nclasses ||
-      ivn_ncext != c->n_cext_extensions + c->n_cext_classes ||
+  /* (while desugar_missing_method_calls holds the record, splits only add
+     nodes and introduce no ivar write, attr writer, or unspelled writer) */
+  if (ivn_c != c || ivn_nt != c->nt || (!c->an.ivn_entries_hold && ivn_ntc != c->nt->count) ||
+      ivn_ncls != c->nclasses || ivn_ncext != c->n_cext_extensions + c->n_cext_classes ||
       ivn_gen != comp_scope_index_gen() || ivn_shape != comp_class_shape_gen()) ivn_build(c);
   if (ivn_all) return 0;
   char wn[256];   /* "@x" -> its writer's name "x=" */

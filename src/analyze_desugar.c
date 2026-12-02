@@ -2815,12 +2815,20 @@ static void tpo_mark_late_refs(const NodeTable *nt, int id, TpoEntry *ents, int 
   }
 }
 
-static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body, TpoEntry *ents, int nent) {
+static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body, TpoEntry *ents, int nent, unsigned char *visited) {
   if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return;
   int bn = 0; const int *bb = nt_arr(nt, stmts, "body", &bn);
   for (int i = 0; i < bn; i++) {
     int st = bb[i];
     NodeKind k = nt_kind(nt, st);
+    if (k == NK_LoadNode) {
+      int tf = (int)nt_int(nt, st, "target_file", -1);
+      if (tf >= 0 && tf < nt_nroots(nt) && !visited[tf]) {
+        visited[tf] = 1;
+        tpo_mark_self_stmts(nt, nt_ref(nt, nt_root(nt, tf), "statements"), in_top_body, ents, nent, visited);
+      }
+      continue;
+    }
     int d = (k == NK_DefNode && nt_ref(nt, st, "receiver") < 0) ? st : kr_worded_def(nt, st);
     if (d >= 0 && !nt_int(nt, d, "kernel_def", 0)) {
       int ei = tpo_find(ents, nent, nt_str(nt, d, "name"));
@@ -2837,16 +2845,16 @@ static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body,
     }
     if (k == NK_IfNode || k == NK_UnlessNode) {
       tpo_mark_late_refs(nt, nt_ref(nt, st, "predicate"), ents, nent);
-      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent);
+      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent, visited);
       for (int cur = nt_ref(nt, st, "subsequent"); cur >= 0; ) {
         NodeKind ck = nt_kind(nt, cur);
         if (ck == NK_IfNode || ck == NK_UnlessNode) {
           tpo_mark_late_refs(nt, nt_ref(nt, cur, "predicate"), ents, nent);
-          tpo_mark_self_stmts(nt, nt_ref(nt, cur, "statements"), 0, ents, nent);
+          tpo_mark_self_stmts(nt, nt_ref(nt, cur, "statements"), 0, ents, nent, visited);
           cur = nt_ref(nt, cur, "subsequent");
         }
         else if (ck == NK_ElseNode) {
-          tpo_mark_self_stmts(nt, nt_ref(nt, cur, "statements"), 0, ents, nent);
+          tpo_mark_self_stmts(nt, nt_ref(nt, cur, "statements"), 0, ents, nent, visited);
           break;
         }
         else break;
@@ -2854,23 +2862,23 @@ static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body,
     }
     else if (k == NK_WhileNode || k == NK_UntilNode) {
       tpo_mark_late_refs(nt, nt_ref(nt, st, "predicate"), ents, nent);
-      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent);
+      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent, visited);
     }
     else if (k == NK_BeginNode) {
-      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent);
+      tpo_mark_self_stmts(nt, nt_ref(nt, st, "statements"), 0, ents, nent, visited);
       for (int rc = nt_ref(nt, st, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent"))
-        tpo_mark_self_stmts(nt, nt_ref(nt, rc, "statements"), 0, ents, nent);
+        tpo_mark_self_stmts(nt, nt_ref(nt, rc, "statements"), 0, ents, nent, visited);
       int ec = nt_ref(nt, st, "else_clause");
-      if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), 0, ents, nent);
+      if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), 0, ents, nent, visited);
       int en = nt_ref(nt, st, "ensure_clause");
-      if (en >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, en, "statements"), 0, ents, nent);
+      if (en >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, en, "statements"), 0, ents, nent, visited);
     }
     else if (k == NK_CaseNode) {
       tpo_mark_late_refs(nt, nt_ref(nt, st, "predicate"), ents, nent);
       int cn = 0; const int *cc = nt_arr(nt, st, "conditions", &cn);
-      for (int j = 0; j < cn; j++) tpo_mark_self_stmts(nt, nt_ref(nt, cc[j], "statements"), 0, ents, nent);
+      for (int j = 0; j < cn; j++) tpo_mark_self_stmts(nt, nt_ref(nt, cc[j], "statements"), 0, ents, nent, visited);
       int ec = nt_ref(nt, st, "else_clause");
-      if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), 0, ents, nent);
+      if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), 0, ents, nent, visited);
     }
     else tpo_mark_late_refs(nt, st, ents, nent);
   }
@@ -3009,8 +3017,13 @@ int desugar_top_public_object(Compiler *c) {
     tpo_scan_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), &sect, 1, &ents, &nent, &cap);
   }
   if (!nent) { free(ents); return 0; }
-  for (int r = 0; r < nt_nroots(nt); r++)
-    tpo_mark_self_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), 1, ents, nent);
+  unsigned char *visited = sp_xcalloc((size_t)nt_nroots(nt) + 1, 1);
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    if (visited[r]) continue;
+    visited[r] = 1;
+    tpo_mark_self_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), 1, ents, nent, visited);
+  }
+  free(visited);
   int any = 0;
   for (int i = 0; i < nent && !any; i++) any = tpo_should_promote(&ents[i]);
   if (!any) { free(ents); return 0; }

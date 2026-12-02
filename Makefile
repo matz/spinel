@@ -3364,6 +3364,9 @@ install: all bin/spin
 	install -d $(SPNLDIR)/lib/wasi/sys
 	for h in lib/wasi/*.h; do install -m 644 $$h $(SPNLDIR)/lib/wasi/; done
 	for h in lib/wasi/sys/*.h; do install -m 644 $$h $(SPNLDIR)/lib/wasi/sys/; done
+	install -d $(SPNLDIR)/lib/newlib/sys $(SPNLDIR)/lib/newlib/arpa $(SPNLDIR)/lib/newlib/netinet
+	for f in lib/newlib/*.h lib/newlib/sp_newlib.c; do install -m 644 $$f $(SPNLDIR)/lib/newlib/; done
+	for d in sys arpa netinet; do for h in lib/newlib/$$d/*.h; do install -m 644 $$h $(SPNLDIR)/lib/newlib/$$d/; done; done
 	$(PLATFORM_INSTALL)
 	@for a in $(SP_RT_WASI_LIB) $(SP_RT_WASI_NOEXC_LIB) $(SP_RT_WASI_NOEXC_REPORT_LIB); do \
 	  if [ -f $$a ]; then \

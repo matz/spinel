@@ -254,9 +254,14 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        hands on (`s.to_sym.to_proc.call(1)`, whose dispatch has an arm for
        between?) are boxed values, and the plain compare below was written
        against the box. */
-    if ((ty_is_int_or_float(rt)) &&
-        (comp_ntype(c, argv[0]) == TY_RATIONAL || comp_ntype(c, argv[1]) == TY_RATIONAL ||
-         comp_ntype(c, argv[0]) == TY_POLY || comp_ntype(c, argv[1]) == TY_POLY)) {
+    /* A Symbol receiver whose bounds are not both Symbols (a boxed one read
+       out of a mixed Array): desugar_symbol_string_methods left the call on
+       the Symbol, and the boxed compare orders Symbols by name and raises
+       the incomparable ArgumentError for anything else, as CRuby does. */
+    if (((ty_is_int_or_float(rt)) &&
+         (comp_ntype(c, argv[0]) == TY_RATIONAL || comp_ntype(c, argv[1]) == TY_RATIONAL ||
+          comp_ntype(c, argv[0]) == TY_POLY || comp_ntype(c, argv[1]) == TY_POLY)) ||
+        (rt == TY_SYMBOL && (comp_ntype(c, argv[0]) != TY_SYMBOL || comp_ntype(c, argv[1]) != TY_SYMBOL))) {
       int ts = hoist_boxed_rooted(c, recv);
       int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);
       buf_printf(b, "(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)",

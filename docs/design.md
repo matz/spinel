@@ -1916,6 +1916,10 @@ calls this method as an entry. `apply.rb` changes four things:
 - A class of records is a class whose superclasses go up to
   `ActiveRecord::Base`. The class right under `ActiveRecord::Base`
   (`ApplicationRecord`) is not one. These classes go in `.fx-ext-class`.
+- `Pathname` goes in `.fx-ext-class` when a file of `app` or `runtime`
+  calls `Pathname.new`. The class is then a class of the kernel, and the
+  interpreter has no `Pathname` of its own. IRB makes a `Pathname` for its
+  history file at the end of a session, and needs the row of `new`.
 - A model with a table is a class of records with a file `NAME_row.rb`
   beside its `NAME.rb`. Roundhouse writes that file for each table. These
   models get a `when` in `console.rb`.
@@ -2083,17 +2087,12 @@ spinel 4cc507c2b (matz/spinel#12524); with an older spinel the start
 raises `NameError`.
 
 The spinel of `SPINEL_COMMIT` compiles the kernel of Campfire, and the
-host has two limits:
-
-- **Each page answers 500.** A controller calls
-  `importmap.to_json(resolver: helpers)`. The json package of spinel
-  passes the keyword as a positional argument to a `to_json` of another
-  class, which raises `ArgumentError`. The console works.
-- **The IRB of `--irb-port` does not start.** Campfire calls
-  `Pathname.new`, so `Pathname` is a class of the kernel. The kernel has
-  no row of `new` for it, and IRB cannot make a `Pathname`.
-
-`make test-campfire` fails on these two items.
+host has one limit: each page answers 500. A controller calls
+`importmap.to_json(resolver: helpers)`. The json package of spinel passes
+the keyword as a positional argument to the `to_json` of the importmap,
+which raises `ArgumentError` (matz/spinel#13400). The console and the IRB
+of `--irb-port` work. `make test-campfire` fails on the items of the
+pages.
 
 Run the server with the console:
 

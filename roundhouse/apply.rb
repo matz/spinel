@@ -105,5 +105,12 @@ File.write(File.join(blog, "fluxpinel.rb"), File.read(File.join(FX, "kernel/flux
 # starts at the top level (`::Message`): the runtime of Roundhouse has
 # classes of the same last name in its modules.
 ext = records.map { |c| c[:name] }.uniq + %w[ActiveRecord::Base ActiveRecord::Relation]
+# An application that makes a Pathname has the class in its kernel, and the
+# interpreter then has no Pathname of its own. IRB makes one for its history
+# file, so the class needs its row of `new` in the table.
+uses_pathname = Dir.glob(File.join(blog, "{app,runtime}/**/*.rb")).any? do |file|
+  File.foreach(file).any? { |line| !line.match?(/\A\s*#/) && line.match?(/\bPathname\.new\b/) }
+end
+ext << "Pathname" if uses_pathname
 File.write(File.join(blog, ".fx-ext-class"), ext.map { |name| "::" + name }.join(",") + "\n")
 puts "apply: changed #{main} (models: #{models.join(", ")})"

@@ -3507,13 +3507,19 @@ int cplan_guarded_call_visibility(Compiler *c, int id, int cls, const char *name
   if (!c->ver_built || !cplan_call_enforces_vis(c, id)) return 0;
   MethodLookup ml = { .def_class = -1 };
   int t = call_target(c, id, cls, name, 0, &ml);
-  if (ver_scope_faced(c, t)) return 1;
   int oc = comp_core_class(c, CORE_OBJECT);
+  int closed_below_obj = 0;
+  if (cls >= 0 && cls != oc) {
+    int at = -1;
+    int vis = cplan_method_vis(c, id, cls, name, 0, &at);
+    if (at >= 0 && at != oc && vis != SP_VIS_PUBLIC) closed_below_obj = 1;
+  }
+  if (ver_scope_faced(c, t) && !(closed_below_obj && oc >= 0 && c->scopes[t].class_id == oc)) return 1;
   char base[256];
   int own_attr = ml.kind == ML_ATTR ||
                  (cls >= 0 && setter_base_name(name, base, sizeof base) &&
                   call_attr_target(c, -1, cls, base, CT_ATTR | CT_WRITER, NULL));
-  if (t < 0 && !own_attr && oc >= 0 && cls != oc && (cls < 0 || !class_is_blank_slate(c, cls)) &&
+  if (t < 0 && !own_attr && !closed_below_obj && oc >= 0 && cls != oc && (cls < 0 || !class_is_blank_slate(c, cls)) &&
       ver_scope_faced(c, call_target(c, id, oc, name, 0, NULL)))
     return 1;
   int mi = conditional_guard_method(c, cls, name);

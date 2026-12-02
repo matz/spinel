@@ -57,3 +57,16 @@ class Holder
   def initialize(v) = (@token = v)
 end
 p [:acc, tr { Holder.new(:sec).public_send(:token) }, Holder.new(:sec).send(:token)]
+
+# 6. Class-level private/protected declaration without own def must not be bypassed
+#    even while Object's faced entry is on its public version
+public def pub_tok = :obj_pub_tok
+class PrivWrap
+  private :pub_tok
+end
+class ProtWrap
+  protected :pub_tok
+end
+p [:wrap1, tr { PrivWrap.new.public_send(:pub_tok) }, tr { ProtWrap.new.public_send(:pub_tok) }, PrivWrap.new.send(:pub_tok)]
+private def pub_tok = :obj_priv_tok
+p [:wrap2, tr { PrivWrap.new.public_send(:pub_tok) }, tr { ProtWrap.new.public_send(:pub_tok) }, PrivWrap.new.send(:pub_tok)]

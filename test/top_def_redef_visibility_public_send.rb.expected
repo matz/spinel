@@ -7,3 +7,5 @@
 [:q1, [:pr1, Q, 5], [:pr1, Q, 5]]
 [:q2, "protected method 'prot_fn' called for an instance of Q", [:pr2, Q, 5]]
 [:acc, "private method 'token' called for an instance of Holder", :sec]
+[:wrap1, "private method 'pub_tok' called for an instance of PrivWrap", "protected method 'pub_tok' called for an instance of ProtWrap", :obj_pub_tok]
+[:wrap2, "private method 'pub_tok' called for an instance of PrivWrap", "protected method 'pub_tok' called for an instance of ProtWrap", :obj_priv_tok]

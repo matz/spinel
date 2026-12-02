@@ -33255,9 +33255,19 @@ int desugar_missing_method_calls(Compiler *c) {
          the owner's arm for the instances of each class with a method_missing says where it answers, BA_MM, and the
          call stays for the rest) */
       if (nroot >= 0) others = 1, root_split = 1;
+      /* (a class no reached code builds has no self of its own to run the method on: only its subclasses'
+         objects reach it, so it takes no arm. An abstract base that leaves the method to its subclasses,
+         delegate.rb's Delegator with SimpleDelegator's __getobj__, had its method_missing call itself.
+         Where no class the self can be is built, the method never runs, and every class keeps its arm) */
+      int any_built = 0;
+      if (nroot < 0)
+        for (int k = 0; k < c->nclasses && !any_built; k++)
+          if ((k == base || is_descendant(c, k, base)) && !comp_class_is_module(c, &c->classes[k]))
+            any_built = c->classes[k].instantiated || c->classes[k].ctor_reachable;
       for (int i = 0; i < (nroot >= 0 ? nmm : c->nclasses) && nmiss >= 0; i++) {
         int k = nroot >= 0 ? rsel[i] : i;
         if (nroot < 0 && ((k != base && !is_descendant(c, k, base)) || comp_class_is_module(c, &c->classes[k]))) continue;
+        if (nroot < 0 && any_built && !(c->classes[k].instantiated || c->classes[k].ctor_reachable)) continue;
         int mu = mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm) ? -1 : mm_user(c, id, k);
         /* (a root's own method_missing, which every object reaches, the call's own dispatch takes) */
         if (nroot >= 0 && mu >= 0 && cplan_root_scope(c, mu)) mu = -1;

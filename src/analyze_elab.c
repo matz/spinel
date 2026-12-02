@@ -8139,6 +8139,11 @@ static int lr_lazy_forces(Compiler *c, int call) {
   for (int i = 0; i < argc; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
     if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) splat = 1;
+    else if (ak == NK_KeywordHashNode) {
+      int ke = 0; const int *kv = nt_arr(nt, av[i], "elements", &ke);
+      for (int j = 0; j < ke; j++)
+        if (nt_kind(nt, kv[j]) == NK_AssocSplatNode) { splat = 1; break; }
+    }
   }
   return is_lazy_forcing_name(nm, b >= 0 && nt_kind(nt, b) == NK_BlockNode, splat ? 0 : argc) && (!c->lrec || !lr_defines(c->lrec, nm));
 }

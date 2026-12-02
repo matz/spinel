@@ -2979,8 +2979,11 @@ static int an_program_reads_yielder_yield(Compiler *c) {
   memo = 0;
   const int *par = NULL;
   for (int id = 0; id < nt->count && !memo; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0 ||
-        !sp_streq(nt_str(nt, id, "name"), "yield")) continue;
+    int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    if (r < 0 || !sp_streq(nt_str(nt, id, "name"), "yield")) continue;
+    /* (a Yielder is a value: `Fiber.yield v` names a class, and its value
+       is what the fiber's next resume hands in, no Enumerator's block) */
+    if (nt_is_const_ref_kind(nt_kind(nt, r))) continue;
     if (!par) par = comp_parent_map(c);
     if (an_def_value_used(nt, par, id)) memo = 1;
   }

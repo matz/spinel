@@ -10,7 +10,7 @@
 #include "share.h"
 #include "method_table_check.h"
 int is_fresh_array(Compiler *c, int v);
-static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt);
+static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, int boxed_widens);
 #include <stdint.h>
 #include <limits.h>
 #include <stdio.h>
@@ -3767,6 +3767,38 @@ static TyKind index_op_write_value_type(Compiler *c, int id, int recv, TyKind vt
   return et == TY_FLOAT ? TY_FLOAT : vt;
 }
 
+/* The type of `node` with each local that narrow_object_arrays narrowed to a
+   table (oa_pin) read as that table. The reset re-derives such a local as the
+   poly array its writes build, so `t[0][1] * q` read a boxed element and was
+   boxed itself, while the emitter, reading the table, computes a Rational and
+   stored it into the Integer row. Read as the table, the value is the kind
+   the emitter computes: a row it does not fit widens, and one it fits keeps
+   its kind. TY_UNKNOWN when no such local is read. The pins are lifted again
+   before returning, as in
+   infer_write_multi_assign_pinned. */
+static TyKind infer_type_oa_pinned(Compiler *c, int node) {
+  enum { PIN_MAX = 8 };
+  LocalVar *pinned[PIN_MAX];
+  int np = 0, nids = 0;
+  int *ids = nt_subtree_ids((NodeTable *)c->nt, &node, 1, &nids);
+  for (int k = 0; k < nids && np < PIN_MAX; k++) {
+    int r = ids[k];
+    if (nt_kind(c->nt, r) != NK_LocalVariableReadNode) continue;
+    const char *nm = nt_str(c->nt, r, "name");
+    Scope *sc = nm ? comp_scope_of(c, r) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+    if (!lv || !ty_is_ptr_array(lv->oa_pin) || lv->type != TY_POLY_ARRAY) continue;
+    lv_set_type(lv, lv->oa_pin);
+    pinned[np++] = lv;
+  }
+  free(ids);
+  if (np == 0) return TY_UNKNOWN;
+  TyKind t = infer_type(c, node);
+  for (int k = 0; k < np; k++)
+    if (pinned[k]->type == pinned[k]->oa_pin) lv_set_type(pinned[k], TY_POLY_ARRAY);
+  return t;
+}
+
 /* The container a call stores into through the pushes it chains onto:
    `@v << a << b` pushes b into @v, as `@v << a; @v << b` does. Only the
    builtin Array push answers its receiver; any other `<<` (an Integer
@@ -4302,6 +4334,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     int recv, kt = TY_UNKNOWN, vt = TY_UNKNOWN, is_push = 0, is_idx_write = 0, is_splice = 0;
     int is_fill = 0;  /* a fill's span: one value, the element evidence a store's is */
     int fill_alt = TY_UNKNOWN;  /* a second kind a block's values store, its own evidence */
+    int opw_boxed = 0;          /* an op-assign whose stored value is decided at run time */
     int concat_scalar = 0;  /* a concat of no array, which raises rather than stores */
     int splice_arr = 0;     /* a splice's source is a typed array: its kind is the elements' */
     int is_merge = 0;  /* merge!/update: kt and vt are the merged hashes' */
@@ -4708,7 +4741,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       kt = infer_type(c, argv[0]); vt = infer_type(c, nt_ref(nt, id, "value"));
       knode = argv[0];
       if (ty_k != NK_IndexOperatorWriteNode) vnode = nt_ref(nt, id, "value");
-      else vt = index_op_write_value_type(c, id, recv, (TyKind)vt);
+      else {
+        /* (a value read out of a narrowed table is that table's element) */
+        if (vt == TY_POLY) {
+          TyKind pv = infer_type_oa_pinned(c, nt_ref(nt, id, "value"));
+          if (pv != TY_UNKNOWN && !ty_is_untyped(pv)) vt = pv;
+        }
+        vt = index_op_write_value_type(c, id, recv, (TyKind)vt);
+        opw_boxed = vt == TY_POLY;
+      }
     }
     else {
       continue;
@@ -4775,11 +4816,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       /* each pushed value is its own evidence (`a[0].push(2, "x")`) */
       if (elem_argv && elem_an - elem_from > 1)
         for (int ai = elem_from; ai < elem_an; ai++)
-          changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, push_elem_ty(c, elem_argv[ai]));
+          changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, push_elem_ty(c, elem_argv[ai]), 0);
       else
-        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)vt);
+        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)vt, opw_boxed);
       if (fill_alt != TY_UNKNOWN)
-        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)fill_alt);
+        changed |= widen_nested_literals(c, recv0, is_push, is_splice, (TyKind)kt, (TyKind)fill_alt, 0);
     }
     /* fold into a local's type or an ivar's type (an empty `@buf=[]` filled by
        `@buf << x` infers its element type the same way a local does) */
@@ -8317,9 +8358,12 @@ static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt)
    `a[0] << v`), or a parenthesized sequence ending in a literal, stores
    into a container literal (nested in another): widens
    each such literal the evidence does not fit, as a store through a
-   variable holding it would. A boxed value is exempt, as it is there.
-   Returns 1 on a change. */
-static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt) {
+   variable holding it would. A boxed value is exempt, as it is there,
+   except with `boxed_widens`: `t[i][j] op= v` stores what the operator
+   answers, which for a boxed v may be a Rational, a Float or an Integer
+   past the row's range, and a typed row raised for it where CRuby stores
+   it. Returns 1 on a change. */
+static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, int boxed_widens) {
   const NodeTable *nt = c->nt;
   int r = nt_paren_single(c->nt, recv), seq = 0;
   /* `(log << :d; [9]).push([2])`: the sequence's value, its last statement,
@@ -8362,7 +8406,7 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
       changed |= want_poly_hash(c, l);
     }
     else {
-      if (lt == TY_POLY_ARRAY || ty_is_untyped(vt)) continue;
+      if (lt == TY_POLY_ARRAY || vt == TY_UNKNOWN || (vt == TY_POLY && !boxed_widens)) continue;
       if (!is_push && kt != TY_INT && kt != TY_POLY) continue;
       if (ty_is_array(lt) && vt == ty_array_elem(lt)) continue;
       /* (a String fits an Array of Strings, a String handle's value too) */

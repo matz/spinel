@@ -27663,14 +27663,12 @@ void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *
    not a class at all. */
 int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int exact, Buf *b) {
   if (!cn) return 0;
-  /* A reopened top-level builtin (`class String; def m`) is not the runtime
-     class tag a boxed builtin carries: treat it as the builtin below. A
-     non-builtin program class (including one nested in a namespace that
-     shadows a builtin leaf name, such as `Box::String`) keeps its cid and
-     must NOT take the builtin tag arms. */
-  if (cid >= 0 && cid < c->nclasses && !comp_class_in_namespace(c, cid) &&
-      (c->classes[cid].core_slot >= 0 || (is_builtin_reopen(cn) && builtin_class_id(cn) != 0)))
-    cid = -1;
+  /* A non-builtin program class (including one nested in a namespace that
+     shadows a builtin leaf name, such as `Box::String`, or a reassigned
+     constant like `BasicObject = Class.new`) must NOT take the builtin tag
+     fast paths below. Only an unresolved builtin (cid < 0) or a true
+     reopening (`class String; def m`) takes them. */
+  int builtin_fast = cid < 0 || class_is_builtin_class_reopen(c, cid);
   /* CRuby has unified Fixnum into Integer since 2.4, and spinel's own
      Bignum tag is that same visible class (SP_TAG_BIGINT's class name is
      "Integer": lib/spinel_rt.h's poly to_s/class-name switches), so a
@@ -27681,31 +27679,38 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
      is_a? test; found via a poly Integer/Bignum split in a builtins/
      migration, reproduces with zero migration mechanism involved:
      `def wrap(v)=v; wrap(2**80).is_a?(Integer)` answered false). */
-  if (cid < 0 && is_integer_class_name(cn)) buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_BIGINT)", v, v);
-  else if (cid < 0 && sp_streq(cn, "String")) {
+  if (builtin_fast && is_integer_class_name(cn)) buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_BIGINT)", v, v);
+  else if (builtin_fast && sp_streq(cn, "String")) {
     buf_printf(b, "(sp_rbval_is_string(%s)", v);
     if (exact && program_has_strsub(c)) buf_printf(b, " && !sp_poly_is_str_subclass(%s)", v);
     buf_puts(b, ")");
   }
-  else if (cid < 0 && sp_streq(cn, "Float"))    buf_printf(b, "%s.tag == SP_TAG_FLT", v);
-  else if (cid < 0 && sp_streq(cn, "Symbol"))   buf_printf(b, "%s.tag == SP_TAG_SYM", v);
-  else if (cid < 0 && sp_streq(cn, "NilClass")) buf_printf(b, "%s.tag == SP_TAG_NIL", v);
-  else if (cid < 0 && sp_streq(cn, "TrueClass"))  buf_printf(b, "(%s.tag == SP_TAG_BOOL && %s.v.b)", v, v);
-  else if (cid < 0 && sp_streq(cn, "FalseClass")) buf_printf(b, "(%s.tag == SP_TAG_BOOL && !%s.v.b)", v, v);
-  else if (cid < 0 && sp_streq(cn, "Numeric"))
+  else if (builtin_fast && sp_streq(cn, "Float"))    buf_printf(b, "%s.tag == SP_TAG_FLT", v);
+  else if (builtin_fast && sp_streq(cn, "Symbol"))   buf_printf(b, "%s.tag == SP_TAG_SYM", v);
+  else if (builtin_fast && sp_streq(cn, "NilClass")) buf_printf(b, "%s.tag == SP_TAG_NIL", v);
+  else if (builtin_fast && sp_streq(cn, "TrueClass"))  buf_printf(b, "(%s.tag == SP_TAG_BOOL && %s.v.b)", v, v);
+  else if (builtin_fast && sp_streq(cn, "FalseClass")) buf_printf(b, "(%s.tag == SP_TAG_BOOL && !%s.v.b)", v, v);
+  else if (builtin_fast && sp_streq(cn, "Numeric"))
     buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_FLT || %s.tag == SP_TAG_BIGINT || "
                   "(%s.tag == SP_TAG_OBJ && (%s.cls_id == SP_BUILTIN_RATIONAL || "
                   "%s.cls_id == SP_BUILTIN_BIG_RATIONAL || %s.cls_id == SP_BUILTIN_COMPLEX)))",
                v, v, v, v, v, v, v);
-  else if (cid < 0 && sp_streq(cn, "Array")) {
+  else if (builtin_fast && sp_streq(cn, "Array")) {
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id)", v, v);
     /* an Array subclass instance is no instance of Array itself (#7449) */
     if (exact && program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
     buf_puts(b, ")");
   }
-  else if (cid < 0 && sp_streq(cn, "Hash"))     buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34))", v, v, v, v);
-  else if (cid < 0 && sp_streq(cn, "Encoding")) buf_printf(b, "%s.tag == SP_TAG_ENCODING", v);
+  else if (builtin_fast && sp_streq(cn, "Hash"))     buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34))", v, v, v, v);
+  else if (builtin_fast && sp_streq(cn, "Encoding")) buf_printf(b, "%s.tag == SP_TAG_ENCODING", v);
   else {
+    /* a reopened builtin's entry (`class Time; def m`) is not the class a
+       boxed Time carries (SP_BUILTIN_TIME): the runtime ancestry answers
+       for it, as for a builtin with no entry. Non-reopen entries (`Box::Time`,
+       `Data = Struct.new`, `BasicObject = Class.new`) and reopened classes
+       that can have program subclasses (`Module`, `Data`, `Comparable`) keep
+       their cid so the program-class and reopen checks below both run. */
+    if (cid >= 0 && class_is_builtin_class_reopen(c, cid) && is_builtin_reopen(cn) && builtin_class_id(cn) != 0) cid = -1;
     if (cid >= 0) {
       /* a class value is an instance of the modules it, or a superclass,
          extends: `[K, N].map { |k| k.is_a?(M) }` */

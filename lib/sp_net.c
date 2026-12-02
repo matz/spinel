@@ -61,6 +61,15 @@ static int sp_net_accept_cloexec(int sfd, struct sockaddr *addr, socklen_t *len)
     return sp_net_set_cloexec(SP_SIG_BLOCKING(accept(sfd, addr, len)));
 #endif
 }
+/* ...on a non-blocking listen descriptor, which does not wait: no signal
+   raises inside it, so a caller holding a lock (sp_io_nb_begin) gets it back */
+static int sp_net_accept_cloexec_now(int sfd, struct sockaddr *addr, socklen_t *len) {
+#if defined(__linux__)
+    return accept4(sfd, addr, len, SOCK_CLOEXEC);
+#else
+    return sp_net_set_cloexec(accept(sfd, addr, len));
+#endif
+}
 
 /* ---------- graceful shutdown ---------- */
 
@@ -457,7 +466,7 @@ int sp_net_accept_nb(int sfd) {
     socklen_t clen = sizeof(caddr);
     int fd;
     do {
-        fd = sp_net_accept_cloexec(sfd, (struct sockaddr *)&caddr, &clen);
+        fd = sp_net_accept_cloexec_now(sfd, (struct sockaddr *)&caddr, &clen);
     } while (fd < 0 && errno == EINTR);
     if (fd >= 0) sp_net_set_nodelay(fd);
     return fd;

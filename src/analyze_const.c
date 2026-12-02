@@ -284,15 +284,10 @@ static void cw_top_stmt(void *w, int id) { cw_stmt(w, id, 0); }
 static const char *cw_read_name(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   switch (nt_kind(nt, id)) {
-    case NK_ConstantReadNode: case NK_ConstantPathNode: {
+    case NK_ConstantReadNode: case NK_ConstantPathNode:
       /* (const_key_at: a read the class pass stamped with its class, `Billing::Invoice` beside a
          top-level Invoice, names that class's key, not the value slot of its leaf) */
-      const char *k = nt_const_key(nt, id);
-      if (k) return k;
-      int ec = comp_node_explicit_class(c, id);
-      if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
-      return nt_key_name(nt, id);
-    }
+      return const_key_at(c, id);
     case NK_CallNode: {
       const char *cn = nt_str(nt, id, "name");
       int an; const int *av = nt_call_args(nt, id, &an);

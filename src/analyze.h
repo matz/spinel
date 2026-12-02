@@ -362,30 +362,21 @@ int elab_autoload_shadow(Compiler *c, int id);
 /* Whether a literal lambda block's constructor reaches builtin Kernel#lambda. */
 int elab_builtin_lambda(Compiler *c, int call, const int *parent);
 void elab_program(Compiler *c, struct HostStep *h);
-void elab_const_keys(Compiler *c);   /* each constant write and resolved read takes its entity's key (#10787)s */
-/* (the same from the node table alone: a key whose node a later pass
-   renamed is stale) */
-static inline const char *nt_const_key(const NodeTable *nt, int node) {
-  const char *k = node >= 0 ? nt_str(nt, node, "ckey") : NULL;
-  if (!k) return NULL;
-  const char *at = nt_str(nt, node, "ckey_at"), *n = nt_str(nt, node, "name");
-  return at && n && sp_streq(at, n) ? k : NULL;
-}
-static inline const char *nt_const_key_or_name(const NodeTable *nt, int node) {
-  const char *k = nt_const_key(nt, node);
-  return k ? k : nt_key_name(nt, node);
-}
+void elab_const_keys(Compiler *c);   /* assign opaque ConstIds to value-constant writes and resolved reads */
+int elab_const_node_id(Compiler *c, int node);   /* ConstId (0..nckey-1) of a value constant write/read, or -1 */
+int elab_const_id_differs(Compiler *c, int cid); /* 1 if ConstId's canonical key differs from its written leaf */
+int elab_const_leaf_collides(Compiler *c, const char *leaf); /* 1 if some value constant of this leaf collided */
 const char *elab_const_node_key(Compiler *c, int node);   /* the key of the value constant entity a write is of or a read names; NULL for none */
 const char *elab_const_owned_key(Compiler *c, int cls, const char *name);   /* the key of the value constant class cls (LR_MAIN: Object's own) holds under leaf name; NULL for none */
 int elab_const_descendant_writes(Compiler *c, int cls, const char *name);   /* does a descendant of cls write leaf name as its own */
 int elab_const_write_owner(Compiler *c, int node);   /* the class a constant write puts its constant on; -2 for none */
 int elab_const_write_on_singleton(Compiler *c, int node);   /* does a constant write put its constant on a singleton's table */
 int elab_const_keys_gen(Compiler *c);   /* bumped each time elab_const_keys keys the entities: a cache by key is of one */
-/* Did the keys give the node a slot other than the name it carries (what a
-   rename to the key did, which qc_orig_name then recorded)? */
+/* Did elab_const_keys bind the node to a value constant whose canonical key
+   differs from the leaf name it carries? */
 static inline int const_key_differs(Compiler *c, int node) {
-  const char *k = elab_const_node_key(c, node), *n = nt_str(c->nt, node, "name");
-  return k && n && !sp_streq(k, n);
+  int cid = elab_const_node_id(c, node);
+  return cid >= 0 && elab_const_id_differs(c, cid);
 }
 /* Was the leaf of a constant path bound to one member's slot (the record
    keyed it, const_key_differs, or the qualifying pass renamed it,

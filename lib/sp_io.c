@@ -2812,17 +2812,80 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
   sp_str_mark_binary(s);
   return s;
 }
-/* Returns the binary payload and its sender's address row. */
+/* The sender row #recvfrom pairs a payload with, as CRuby builds it from
+   what recvfrom(2) reports: an IP sender is the 4-element row, a UNIX one
+   ["AF_UNIX", path] (an unbound or unreported sender's path is empty), and
+   an IP socket's stream, which reports none, answers nil. `sock_fam` is the
+   receiving socket's own family, for when no sender is reported. */
+static sp_RbVal sp_sock_from_row(int fam, const char *addr, int alen, int port, int sock_fam) {
+  if (fam == AF_UNSPEC && sock_fam != AF_UNIX) return sp_box_nil();
+  sp_PolyArray *from = sp_PolyArray_new();
+  SP_GC_ROOT(from);
+  if (fam == AF_UNSPEC || fam == AF_UNIX) {
+    sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr("AF_UNIX"), SP_BUILTIN_STRBUF));
+    sp_PolyArray_push(from, sp_box_obj(sp_String_from_cbinstr(fam == AF_UNIX ? addr : "",
+                                                              fam == AF_UNIX ? alen : 0),
+                                       SP_BUILTIN_STRBUF));
+    return sp_box_poly_array(from);
+  }
+  sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr(fam == AF_INET6 ? "AF_INET6" : "AF_INET"),
+                                     SP_BUILTIN_STRBUF));
+  sp_PolyArray_push(from, sp_box_int(port));
+  sp_RbVal address = sp_box_obj(sp_String_from_cstr(addr), SP_BUILTIN_STRBUF);
+  SP_GC_ROOT_RBVAL(address);
+  sp_PolyArray_push(from, address);
+  sp_PolyArray_push(from, address);
+  return sp_box_poly_array(from);
+}
+/* The payload and its sender row as #recvfrom answers them */
+static sp_PolyArray *sp_sock_recvfrom_pair(sp_RbVal payload, sp_RbVal from) {
+  SP_GC_ROOT_RBVAL(payload);
+  SP_GC_ROOT_RBVAL(from);
+  sp_PolyArray *result = sp_PolyArray_new();
+  SP_GC_ROOT(result);
+  sp_PolyArray_push(result, payload);
+  sp_PolyArray_push(result, from);
+  return result;
+}
+/* The receiving socket's family, and whether it is a stream */
+static int sp_sock_fd_stream(int fd, int *fam_out) {
+  extern int sp_net_fd_family(int fd);
+  int st = 0;
+  socklen_t sl = sizeof st;
+  *fam_out = sp_net_fd_family(fd);
+  return getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) == 0 && st == SOCK_STREAM;
+}
+/* Returns the binary payload and its sender's address row, or NULL (nil)
+   for a stream at its end, as #recv answers nil there. */
 sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len) {
   return sp_sock_recvfrom_flags(f, len, 0);
 }
 /* #recvfrom(len, flags): flags go to recvfrom(2) (MSG_PEEK and the rest) */
 sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT(f);
-  extern int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
+  extern int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
+                                   int *port_out, int *fam_out);
   sp_sock_require(f, "recvfrom");
-  char ipbuf[64];
-  int port = 0;
+  char addr[128];
+  int port = 0, fam = AF_UNSPEC, sock_fam = AF_UNSPEC;
   if (len < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  /* bytes a read on a stream already took into this side's buffer are the
+     peer's next ones: served as #recv serves them, from no reported sender,
+     where a recvfrom(2) below waited past them */
+  (void)sp_io_use(f);
+  int pend = sp_io_pending(f) > 0;
+  sp_io_unuse(f);
+  if (pend) {
+    int stream = sp_sock_fd_stream(sp_io_fd_use(f), &sock_fam);
+    sp_io_unuse(f);
+    if (stream) {
+      const char *s = sp_sock_recv_flags(f, len, flags);
+      if (!s) return NULL;
+      SP_GC_ROOT_STR(s);
+      sp_RbVal payload = sp_box_obj(sp_String_from_cbinstr(s, (int)sp_str_byte_len(s)), SP_BUILTIN_STRBUF);
+      SP_GC_ROOT_RBVAL(payload);
+      return sp_sock_recvfrom_pair(payload, sp_sock_from_row(AF_UNSPEC, "", 0, 0, sock_fam));
+    }
+  }
   /* (a zero-length read waits and takes a datagram too, as sp_sock_recv) */
   sp_io_wait_readable(f);   /* as sp_sock_recv (#7555) */
   /* the collector's memory: the park below can raise, or a Thread#raise
@@ -2832,7 +2895,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
   FILE *fp = sp_io_try_use(f);
   if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
   int fd = fileno(fp);
-  int n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, ipbuf, (int)sizeof ipbuf, &port);
+  int n = sp_net_recv_from_addr(fd, buf, (int)len, (int)flags, addr, (int)sizeof addr, &port, &fam);
   { int e = errno; sp_io_unuse(f); errno = e; }
   /* a handle with its own buffer has a non-blocking descriptor: park on
      EAGAIN and take the read again (the wait above returned at once). The
@@ -2843,26 +2906,20 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
     fp = sp_io_try_use(f);
     if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     fd = fileno(fp);
-    n = sp_net_udp_recv_from_flags(fd, buf, (int)len, (int)flags, ipbuf, (int)sizeof ipbuf, &port);
+    n = sp_net_recv_from_addr(fd, buf, (int)len, (int)flags, addr, (int)sizeof addr, &port, &fam);
     { int e = errno; sp_io_unuse(f); errno = e; }
   }
   if (n < 0) sp_sock_raise_errno("recvfrom(2)");
+  /* a stream socket at its end, or asked for no bytes, answers nil (Ruby
+     3.3 and later); an empty datagram is still "" */
+  if (n == 0 || fam == AF_UNSPEC) {
+    int stream = sp_sock_fd_stream(sp_io_fd_use(f), &sock_fam);
+    sp_io_unuse(f);
+    if (n == 0 && stream) return NULL;
+  }
   sp_RbVal payload = sp_box_obj(sp_String_from_cbinstr(buf, n), SP_BUILTIN_STRBUF);
   SP_GC_ROOT_RBVAL(payload);
-  sp_PolyArray *from = sp_PolyArray_new();
-  SP_GC_ROOT(from);
-  const char *family = strchr(ipbuf, ':') ? "AF_INET6" : "AF_INET";
-  sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr(family), SP_BUILTIN_STRBUF));
-  sp_PolyArray_push(from, sp_box_int(port));
-  sp_RbVal address = sp_box_obj(sp_String_from_cstr(ipbuf), SP_BUILTIN_STRBUF);
-  SP_GC_ROOT_RBVAL(address);
-  sp_PolyArray_push(from, address);
-  sp_PolyArray_push(from, address);
-  sp_PolyArray *result = sp_PolyArray_new();
-  SP_GC_ROOT(result);
-  sp_PolyArray_push(result, payload);
-  sp_PolyArray_push(result, sp_box_poly_array(from));
-  return result;
+  return sp_sock_recvfrom_pair(payload, sp_sock_from_row(fam, addr, port, port, sock_fam));
 }
 sp_int sp_sock_shutdown(sp_File *f, sp_int how) {SP_GC_ROOT(f);
   extern int sp_net_shutdown(int fd, int how);

@@ -11012,17 +11012,47 @@ static const char *cls_call_name(Compiler *c, int id) {
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
    method's) literal name: `k.send(:m)` runs m on k's class too. */
+/* Does the program run a Proc on a class value: an instance_eval or
+   instance_exec handed `&x` on self or a constant
+   (desugar_self_eval_block_args gives the forms on a class those)? A block
+   it may be is run with whichever class reaches the call as self. */
+static int program_runs_procs_on_classes(const NodeTable *nt, int node_count) {
+  for (int id = 0; id < node_count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !is_instance_eval_family(nt_str(nt, id, "name"))) continue;
+    int b = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+    if (b < 0 || nt_kind(nt, b) != NK_BlockArgumentNode || r < 0) continue;
+    if (nt_kind(nt, r) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, r))) return 1;
+  }
+  return 0;
+}
+/* Is call id in a block or a lambda, outside any def or class body inside it? */
+static int call_in_block(Compiler *c, int id) {
+  const int *par = comp_parent_map(c);
+  const NodeTable *nt = c->nt;
+  for (int a = par ? par[id] : -1; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  }
+  return 0;
+}
 static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int nfrom, int node_count,
                                        const SgAliasNames *an) {
   const NodeTable *nt = c->nt;
   signed char *memo = cm_names_memo(an);
-  int found = 0;
+  int found = 0, procs_on_classes = -1;
   for (int id = 0; id < node_count && !found; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = cls_call_name(c, id);
     if (!nm || !cm_call_names(c, nm, mi, from, nfrom, an, memo)) continue;
     int r = nt_ref(nt, id, "receiver");
-    if (r < 0) continue;
+    /* (a receiverless call in a block that may be run with a class value as
+       its self: ie_untraced_site's literals) */
+    if (r < 0) {
+      if (procs_on_classes < 0) procs_on_classes = program_runs_procs_on_classes(nt, node_count);
+      if (procs_on_classes && call_in_block(c, id)) found = 1;
+      continue;
+    }
     NodeKind rk = nt_kind(nt, r);
     if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode || rk == NK_SelfNode) continue;
     found = 1;

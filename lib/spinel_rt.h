@@ -17265,6 +17265,9 @@ static inline sp_RbVal sp_ie_rself(sp_RbVal dflt) {
   _sp_ie_rself_on = 0;
   return _sp_ie_rself;
 }
+/* Has an instance_eval or instance_exec bound the self of the proc that
+   enters (asked ahead of sp_ie_rself, which takes the binding)? */
+static inline sp_bool sp_ie_rself_bound(void) { return _sp_ie_rself_on; }
 /* What the call site's trailing argument is: 1 a positional (a Hash passed
    as `pr.call(5, {k: 2})`), 2 keywords, 3 keywords that came to nothing
    (an empty `**h`, which passes no argument), 0 not said (a runtime path).

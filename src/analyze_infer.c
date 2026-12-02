@@ -10732,6 +10732,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
   /* the class value a desugared `exception` is sent to */
   if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) return TY_CLASS;
+  /* whether an instance_eval bound the runtime self of the proc it is in (ie_rself_give_self) */
+  if (recv < 0 && sp_streq(name, "__rself_bound") && argc == 0) return TY_BOOL;
   { TyKind r; if (infer_kernel_numeric(c, nt, name, recv, argc, argv, &r)) return r; }
   if (recv >= 0) {
     NodeKind rrk = nt_kind(nt, recv);

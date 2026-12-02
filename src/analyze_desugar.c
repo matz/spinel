@@ -30412,6 +30412,66 @@ int desugar_self_class_eval_blocks(Compiler *c) {
   return changed;
 }
 
+/* The same calls given a Proc (`&block`, `&pr`) rather than a literal
+   block, where self is a class or a module: in a `def self.m`, or a def of
+   a `class << self` body, outside any block there, or on a constant. The
+   receiverless call is self's, and class_eval / module_eval / class_exec /
+   module_exec run the Proc as instance_eval / instance_exec do, with the
+   class as self (they differ only in where a `def` in the Proc lands), so
+   they take those names, whose Proc the analysis runs on the class value
+   at run time (ie_untraced_site). A program with a method of its own of
+   either name keeps its calls. */
+int desugar_self_eval_block_args(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  int *parent = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !is_eval_exec_family(nm)) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || nt_ref(nt, blk, "expression") < 0) continue;
+    int cls = is_class_eval_family(nm), r = nt_ref(nt, id, "receiver");
+    if ((!cls && r >= 0) || is_class_const(nt, r)) continue;
+    int an = 0, a = nt_ref(nt, id, "arguments");
+    if (a >= 0) nt_arr(nt, a, "arguments", &an);
+    /* (the eval forms with arguments take a String) */
+    if (an > 0 && !is_class_exec_name(nm) && !sp_streq(nm, "instance_exec")) continue;
+    if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, "instance_eval") ||
+        program_defines_name(nt, n0, "instance_exec")) continue;
+    int on_class = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r));
+    if (!on_class) {
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
+      if (!parent) parent = an_parent_map(nt);
+      if (!parent) continue;
+      int d = parent[id], in_block = 0;
+      while (d >= 0 && nt_kind(nt, d) != NK_DefNode && !class_def_opens_frame(nt, d)) {
+        in_block |= nt_is_block_kind(nt_kind(nt, d));
+        d = parent[d];
+      }
+      if (in_block || d < 0 || nt_kind(nt, d) != NK_DefNode) continue;
+      int dr = nt_ref(nt, d, "receiver");
+      on_class = dr >= 0 && nt_kind(nt, dr) == NK_SelfNode;
+      /* (or a def of the `class << self` body it is directly in) */
+      for (int p = parent[d]; !on_class && dr < 0 && p >= 0; p = parent[p]) {
+        if (nt_kind(nt, p) == NK_SingletonClassNode) {
+          int ex = nt_ref(nt, p, "expression");
+          on_class = ex >= 0 && nt_kind(nt, ex) == NK_SelfNode;
+          break;
+        }
+        if (class_def_opens_frame(nt, p) || nt_kind(nt, p) == NK_DefNode || nt_is_block_kind(nt_kind(nt, p))) break;
+      }
+      if (!on_class) continue;
+      if (r < 0) nt_set_self_receiver(nt, id, fwd_new_node_like(nt, id, "SelfNode"));
+    }
+    if (cls) nt_node_set_str(nt, id, "name", is_class_exec_name(nm) ? "instance_exec" : "instance_eval");
+    changed = 1;
+  }
+  free(parent);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 
 /* ---- the qualified names of the program's classes ----
  *

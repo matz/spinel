@@ -968,15 +968,21 @@ int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b) {
   int exec = sp_streq(nt_str(nt, id, "name"), "instance_exec"), sv_nargov = g_n_argov;
   Repr t_repr = repr_of(c, id);
   TyKind t = t_repr.as_ty;
-  Repr fr = repr_of(c, nt_ref(nt, blk, "expression"));
-  if (fr.as_ty != TY_PROC && fr.as_ty != TY_METHOD && fr.kind != RK_BOXED) return 0;
+  /* (a `&blk` of a method spliced in place forwards its caller's block:
+     the literal, the `&expr` or the real proc the splice was handed) */
+  int fb = resolve_forwarded_block(c, blk);
+  int fe = fb >= 0 && nt_kind(nt, fb) == NK_BlockArgumentNode ? nt_ref(nt, fb, "expression") : -1;
+  Repr fr = repr_of(c, fe);
+  if (fb >= 0 && nt_kind(nt, fb) != NK_BlockNode && fr.as_ty != TY_PROC && fr.as_ty != TY_METHOD && fr.kind != RK_BOXED) return 0;
   Buf rb, pb, eb; memset(&rb, 0, sizeof rb); memset(&pb, 0, sizeof pb); memset(&eb, 0, sizeof eb);
   int tr = ++g_tmp, tp = ++g_tmp;
   emit_boxed(c, recv, &rb);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);
   if (exec) emit_args_off_self(c, av, an, g_pre);
-  if (!emit_block_arg_proc(c, nt_ref(nt, blk, "expression"), &pb)) { free(rb.p); free(pb.p); view_unbind(sv_nargov); return 0; }
+  if (fb < 0) buf_puts(&pb, g_yield_proc_ref ? g_yield_proc_ref : "NULL");
+  else if (nt_kind(nt, fb) == NK_BlockNode) emit_proc_literal(c, fb, &pb);
+  else if (!emit_block_arg_proc(c, fe, &pb)) { free(rb.p); free(pb.p); view_unbind(sv_nargov); return 0; }
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, pb.p, tp);
   emit_indent(g_pre, g_indent);
@@ -6460,6 +6466,12 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) {
     if (comp_ntype(c, argv[0]) == TY_CLASS) { buf_puts(b, "sp_exc_class("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
     else { buf_puts(b, "sp_exc_class(sp_unbox_class("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
+    return 1;
+  }
+  /* whether an instance_eval bound the runtime self of the proc around it
+     (ie_rself_give_self): its prologue's _sp_rself_bound, false elsewhere */
+  if (recv < 0 && sp_streq(name, "__rself_bound") && argc == 0) {
+    buf_puts(b, g_ie_rself_on ? "_sp_rself_bound" : "0");
     return 1;
   }
   if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) {

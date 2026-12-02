@@ -5606,7 +5606,9 @@ static int ie_fwd_resolve(Compiler *c, int t, int blk, int *rb) {
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb) {
   const char *nm = nt_str(c->nt, id, "name");
   int arg = nt_kind(c->nt, blk) == NK_BlockArgumentNode, cls = -1;
-  if (rt == TY_CLASS && is_instance_eval_family(nm)) return -2 - id;
+  /* (a Proc handed to it runs on the class value at run time, the call an
+     untraced site's: ie_untraced_site) */
+  if (rt == TY_CLASS && is_instance_eval_family(nm)) return arg ? -1 : -2 - id;
   if (rt == TY_CLASS) {
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
@@ -5712,7 +5714,7 @@ static int ie_param_literals(Compiler *c, int blk, int cls) {
 
 static int ie_builtin_recv(Compiler *c, int recv) {
   TyKind t = infer_type(c, recv);
-  return t != TY_UNKNOWN && t != TY_POLY && t != TY_VOID && t != TY_CLASS && !ty_is_object(t);
+  return t != TY_UNKNOWN && t != TY_POLY && t != TY_VOID && !ty_is_object(t);
 }
 
 static int ie_untraced_site(Compiler *c, int id) {
@@ -5726,7 +5728,10 @@ static int ie_untraced_site(Compiler *c, int id) {
     Scope *sc = comp_scope_of(c, x);
     const char *pn = nt_str(nt, x, "name");
     int params = sc && sc->def_node >= 0 ? nt_ref(nt, sc->def_node, "parameters") : -1;
-    if (!pn || (sc && sc->blk_param && sp_streq(sc->blk_param, pn))) return 0;
+    if (!pn) return 0;
+    /* (the method's own block handed on to a class value: its callers'
+       literals run on the class at run time, the forward no trace follows) */
+    if (sc && sc->blk_param && sp_streq(sc->blk_param, pn)) return infer_type(c, nt_ref(nt, id, "receiver")) == TY_CLASS;
     if (ie_block_body(c, blk) >= 0) return ie_builtin_recv(c, nt_ref(nt, id, "receiver"));
     static const char *const lists[] = { "requireds", "optionals", "keywords" };
     for (int l = 0; l < 3 && params >= 0; l++) {
@@ -5763,7 +5768,9 @@ static int ie_rself_cmethod_call(Compiler *c, int n) {
   if (r >= 0) return nt_int(nt, n, "self_call", 0) &&
                      (nt_is_const_ref_kind(nt_kind(nt, r)));
   const char *nm = nt_str(nt, n, "name");
-  if (!nm || is_kernel_module_function(nm) || call_target(c, n, -1, nm, CT_TOP, NULL) >= 0) return 0;
+  /* (a top-level def of the name answers where the block runs on its
+     maker's self: ie_rself_give_self keeps that call beside self's) */
+  if (!nm || is_kernel_module_function(nm) || nt_int(nt, n, "rself_maker", 0)) return 0;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && c->scopes[s].class_id >= 0 && c->scopes[s].is_cmethod && sp_streq(c->scopes[s].name, nm)) return 1;
   return 0;
@@ -5775,14 +5782,51 @@ static void ie_rself_give_self(Compiler *c, int n) {
   NodeKind k = nt_kind(nt, n);
   if (nt_is_block_kind(k)) return;
   int selfish = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
+                !nt_int(nt, n, "rself_maker", 0) &&
                 !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"));
-  if (selfish || ie_rself_cmethod_call(c, n)) {
+  /* A name a top-level def answers too is that def's where the block runs
+     on its maker's self (`yield`, `call`), and self's where an
+     instance_eval or instance_exec binds another: the call becomes
+     `__rself_bound ? self.m(..) : m(..)`, the first read off the binding
+     at run time (sp_ie_rself_bound). A call that holds a block of its own
+     keeps the one form, self's. */
+  if ((selfish || ie_rself_cmethod_call(c, n)) && nt_ref(nt, n, "receiver") < 0 &&
+      call_target(c, n, -1, nt_str(nt, n, "name"), CT_TOP | CT_INCLUDED, NULL) >= 0 &&
+      !nt_subtree_has_kind(nt, n, NK_BlockNode) && !nt_subtree_has_kind(nt, n, NK_LambdaNode) &&
+      !nt_subtree_has_kind(nt, n, NK_BlockArgumentNode)) {
+    int base = nt->count;
+    int on_self = nt_clone_subtree(nt, n), on_maker = nt_clone_subtree(nt, n);
+    int pred = nt_new_node(nt, "CallNode"), st1 = nt_new_node(nt, "StatementsNode");
+    int st2 = nt_new_node(nt, "StatementsNode"), els = nt_new_node(nt, "ElseNode");
+    int sn = nt_new_node(nt, "SelfNode");
+    if (on_self >= 0 && on_maker >= 0 && pred >= 0 && st1 >= 0 && st2 >= 0 && els >= 0 && sn >= 0) {
+      comp_stamp_scope_from(c, base, n);
+      if (c->node_cbody) for (int i = base; i < nt->count && i < c->node_cap; i++) c->node_cbody[i] = n < c->node_cap ? c->node_cbody[n] : -1;
+      nt_node_set_str(nt, pred, "name", "__rself_bound");
+      nt_node_set_ref(nt, pred, "receiver", -1);
+      nt_node_set_ref(nt, pred, "arguments", -1);
+      nt_node_set_ref(nt, pred, "block", -1);
+      nt_set_self_receiver(nt, on_self, sn);
+      nt_set_vcall(nt, on_self, 0);
+      nt_node_set_int(nt, on_maker, "rself_maker", 1);
+      nt_node_set_arr(nt, st1, "body", &on_self, 1);
+      nt_node_set_arr(nt, st2, "body", &on_maker, 1);
+      nt_node_set_ref(nt, els, "statements", st2);
+      nt_node_reset_keep_loc(nt, n, "IfNode");
+      nt_node_set_ref(nt, n, "predicate", pred);
+      nt_node_set_ref(nt, n, "statements", st1);
+      nt_node_set_ref(nt, n, "subsequent", els);
+      int made[5] = { pred, st1, st2, els, sn };
+      for (int i = 0; i < 5; i++) nt_copy_loc(nt, made[i], n);
+    }
+  }
+  else if (selfish || ie_rself_cmethod_call(c, n)) {
     int sn = nt_new_node(nt, "SelfNode");
     if (sn >= 0) {
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[n];
       if (c->node_cbody && n < c->node_cap && sn < c->node_cap) c->node_cbody[sn] = c->node_cbody[n];
-      nt_node_set_ref(nt, n, "receiver", sn);
+      nt_set_self_receiver(nt, n, sn);
       nt_set_vcall(nt, n, 0);
     }
   }
@@ -5880,6 +5924,9 @@ static void ie_rself_ivars(Compiler *c, int n) {
   nt_node_set_str(nt, sym, "value", name);
   int av[2] = { sym, value };
   nt_node_set_arr(nt, args, "arguments", av, value >= 0 ? 2 : 1);
+  /* (a write may land on a class value or a builtin one, whose arms of the
+     boxed set the runtime's ivar map backs: emit_class_ivar_arm) */
+  if (value >= 0) c->bivar_table = 1;
   nt_node_set_type(nt, n, "CallNode");
   nt_node_set_str(nt, n, "name", value >= 0 ? "instance_variable_set" : "instance_variable_get");
   nt_node_set_ref(nt, n, "receiver", sn);
@@ -5913,6 +5960,13 @@ static int ie_new_takes_block(Compiler *c, int id, int recv) {
 }
 
 static void ie_rself_mark_literals(Compiler *c);
+/* Is body, a literal's, one of the n a class value's instance_eval or
+   instance_exec of `&x` may run (bodies)? */
+static int ie_body_on_class_value(Compiler *c, const int *bodies, int n, int body) {
+  (void)c;
+  for (int i = 0; body >= 0 && i < n; i++) if (bodies[i] == body) return 1;
+  return 0;
+}
 static void mark_ie_rebindable_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int any = 0;
@@ -6098,6 +6152,16 @@ void build_ie_map(Compiler *c) {
     SP_VEC_ENSURE(cands, ccands, ncands + 1, 32);
     cands[ncands++] = id;
   }
+  /* (the literal bodies a class value's instance_eval or instance_exec of
+     `&x` may run: ie_body_on_class_value) */
+  int ncl_n = 0, *ncl = sp_xmalloc(sizeof(int) * (size_t)(ncands + 1));
+  for (int i = 0; i < ncands; i++) {
+    int id = cands[i], blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+    if (r < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !is_instance_eval_family(nt_str(nt, id, "name")) ||
+        infer_type(c, r) != TY_CLASS) continue;
+    int b = ie_block_body(c, blk);
+    if (b >= 0) ncl[ncl_n++] = b;
+  }
   for (int pass = 0; pass < 2; pass++)
   for (int ci_cand = 0; ci_cand < ncands; ci_cand++) {
     int id = cands[ci_cand];
@@ -6115,6 +6179,14 @@ void build_ie_map(Compiler *c) {
     }
     else {
       TyKind rt = infer_type(c, recv);
+      /* (a Proc literal a class value's instance_eval runs as well runs on
+         its receiver at run time here too: an untraced site, whose literal
+         no class is marked on) */
+      if (ty_is_object(rt) && nt_kind(nt, blk) == NK_BlockArgumentNode && is_instance_eval_family(nm) &&
+          ie_body_on_class_value(c, ncl, ncl_n, ie_block_body(c, blk))) {
+        if (!pass && !nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); ie_rself_mark_literals(c); }
+        continue;
+      }
       cls = ie_recv_mark(c, id, rt);
       /* (`self.m { }` in a block the map runs on one class, its self typed boxed: that class's m forwards it) */
       if (cls == -1 && nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(rt) && !is_instance_eval_family(nm) && ie_class_of(c, id) >= 0)
@@ -6200,6 +6272,7 @@ void build_ie_map(Compiler *c) {
     }
   }
   free(cands);
+  free(ncl);
   free(dfr);
   for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);
   for (int i = 0; i < ie_param_n; i++) mark_ie_own(c, ie_param_marks[i][0], ie_param_marks[i][1]);
@@ -49030,6 +49103,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_sclass_hooks", desugar_sclass_hooks(c));                 /* class << self; def extended(b) -> def self.extended(b) */
   AN_STEP_V("refuse_instance_eval_defs", refuse_instance_eval_defs(c));   /* K.instance_eval { def m } on an unnamed receiver: refused */
   AN_STEP_V("desugar_self_class_eval_blocks", desugar_self_class_eval_blocks(c));   /* class_eval { tag n } in def self.m -> self.instance_exec { tag n } */
+  AN_STEP_V("desugar_self_eval_block_args", desugar_self_eval_block_args(c));       /* instance_eval(&b) / K.class_eval(&b) in def self.m -> self.instance_eval(&b) */
   desugar_class_reopen(c);               /* class Class / Class.class_eval -> a module */
   AN_STEP_V("desugar_inline_struct_blocks", desugar_inline_struct_blocks(c));      /* Struct.new(:x) { .. } -> (__spinel_struct_1 = Struct.new(:x) { .. }) */
   AN_STEP_V("desugar_singleton_class_meta", desugar_singleton_class_meta(c));      /* Foo.singleton_class.attr_accessor :a -> class << Foo; attr_accessor :a; end */

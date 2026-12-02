@@ -2282,49 +2282,17 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       repr_of(c, recv).kind == RK_BOXED) {
     /* the hoisted receiver is rooted across its argument and the dispatch:
        sp_poly_shl can reach a user-defined <<, which can reassign the slot
-       the receiver was read from, so the slot-keeping rule of the array
-       arms (push_recv_in_slot) does not hold here */
-    /* A capture wrapper's parameter the append is made to takes the result
-       back, as the statement form does for any local (#3325): a plain String
-       there appends by concat, and sp_poly_shl answers the new box. In value
-       position -- `-> { a << x }` over the block parameter the wrapper
-       (desugar_block_capture_wrap) renamed `__cap_N_a` -- the cell kept the
-       old String and the append was lost. Only a plain String takes the
-       result back: any other receiver answers itself, or, through a user
-       class's own #<<, something that is not the receiver at all. */
-    /* The same holds for any boxed local or ivar a chain starts at: a
-       block's last line (its value goes nowhere, but it is a value), or
-       `r = (x << y)`, left the variable without the append. It takes the
-       result only while it still holds the receiver: an argument that
-       stored a new String there (`@buf << take`) keeps it, as in CRuby.
-       Each step of a chain comes through here, so each stores back before
-       the next argument runs. */
-    const char *rvn = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
-    int slot = rvn && strncmp(rvn, "__cap_", 6) == 0 ? recv : poly_shl_root_slot(c, recv);
-    HolderRef holder;
-    if (slot >= 0 && (!holder_of_node(c, slot, &holder) || holder.r.kind != RK_BOXED)) slot = -1;
+       the receiver was read from. Boxed Strings are mutable sp_String* handles
+       (SP_BUILTIN_STRBUF), so builtin String#<< mutates in place and returns
+       the receiver, and a reopened String#<< must not overwrite the receiver
+       slot with its return value. */
     int se = 0;
     int t = poly_binop_recv_temp(c, recv, argv[0], b, &se);
     Buf ab; memset(&ab, 0, sizeof ab);
-    if (slot < 0) {
-      emit_boxed(c, argv[0], &ab);
-      emit_poly_shl_call(c, id, argv, t, ab.p, b);
-      free(ab.p);
-      buf_puts(b, se ? "; })" : "");
-      c->args_in_call = recv;
-      return 1;
-    }
-    int got = ++g_tmp, cur = ++g_tmp;
-    if (!se) buf_puts(b, "({ ");
-    buf_printf(b, "sp_RbVal _t%d = ", got);
     emit_boxed(c, argv[0], &ab);
     emit_poly_shl_call(c, id, argv, t, ab.p, b);
     free(ab.p);
-    buf_printf(b, "; if (sp_rbval_is_string(_t%d)) { sp_RbVal _t%d = ", t, cur);
-    holder_slot_buf(c, &holder, b);
-    buf_printf(b, "; if (sp_rbval_is_string(_t%d) && sp_rbval_string_bytes(_t%d) == sp_rbval_string_bytes(_t%d)) ", cur, cur, t);
-    holder_slot_buf(c, &holder, b);
-    buf_printf(b, " = _t%d; } _t%d; })", got, got);
+    buf_puts(b, se ? "; })" : "");
     c->args_in_call = recv;
     return 1;
   }

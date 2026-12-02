@@ -1,0 +1,13 @@
+["RangeError", "seed"]
+["RangeError", "seed"]
+["FrozenError", "frozen"]
+["FrozenError", "frozen"]
+["FrozenError", "frozen"]
+["FrozenError", "frozen"]
+converted
+"seedtag"
+bad_converted
+["TypeError", "seed"]
+["TypeError", "seed"]
+["FrozenError", "live"]
+["aBaB", "aBaB", true]

@@ -146,6 +146,48 @@ void sp_strbuf_concat_list(sp_String *s, sp_int argc, const sp_RbVal *args, int 
   else sp_String_append_n(s, parts->data, (size_t)parts->len);
 }
 
+/* String#<< on a boxed String handle: check a subclass or reopened String#<<
+   first, then enforce FrozenError before looking at the operand, reject an
+   out-of-range Bignum with RangeError, append an Integer codepoint, or convert
+   other operands through #to_str (TypeError otherwise). */
+sp_RbVal sp_poly_str_shl(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  if (sp_user_binop_hook) {
+    sp_bool h = FALSE;
+    sp_RbVal sub = sp_poly_bsub_obj(a);
+    if (sp_poly_is_user_obj(sub)) {
+      sp_RbVal r = sp_user_binop_hook("<<", sub, b, &h);
+      if (h) return r;
+    }
+    sp_RbVal r = sp_user_binop_hook("<<", a, b, &h);
+    if (h) return r;
+  }
+  sp_String *s = (sp_String *)a.v.p;
+  sp_strbuf_check_modifiable(s, "<<");
+  if (sp_rbval_is_string(b)) {
+    sp_String_append_bin(s, sp_rbval_string_bytes(b));
+    return a;
+  }
+  if (b.tag == SP_TAG_BIGINT) {
+    if (!b.v.p || !sp_bigint_fits_int((sp_Bigint *)b.v.p))
+      sp_raise_cls("RangeError", "bignum out of char range");
+    const char *ch = sp_int_codepoint_to_str_in(sp_String_cstr(s), (sp_int)sp_bigint_to_int((sp_Bigint *)b.v.p));
+    SP_GC_ROOT_STR(ch);
+    sp_String_append_bin(s, ch);
+    return a;
+  }
+  if (b.tag == SP_TAG_INT) {
+    const char *ch = sp_int_codepoint_to_str_in(sp_String_cstr(s), b.v.i);
+    SP_GC_ROOT_STR(ch);
+    sp_String_append_bin(s, ch);
+    return a;
+  }
+  const char *text = sp_poly_arg_str_chk(b);
+  SP_GC_ROOT_STR(text);
+  sp_String_append_bin(s, text);
+  return a;
+}
+
 /* A sole chomp: arrives with its truth value. General keyword lists
    still have their original keys for argument checking at method entry. */
 static sp_bool sp_string_line_chomp(sp_RbVal keywords) {

@@ -19459,20 +19459,25 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
        Time#- is minus_with_coercion, on a Time by value. Only the kinds
        boxed as one object id are reached by this switch. */
     const char *bcase = NULL, *bself = NULL;
+    int str_reopen = 0;
     if (is_builtin_reopen(c->classes[k].name)) {
       if (sp_streq(c->classes[k].name, "Time")) { bcase = "SP_BUILTIN_TIME"; bself = "(sp_Time *)a.v.p"; }
       else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = "*(sp_Range *)a.v.p"; }
+      else if (is_string_class_name(c->classes[k].name)) { bcase = "SP_BUILTIN_STRBUF"; bself = "(sp_String *)a.v.p"; str_reopen = 1; }
       else continue;
     }
     else if (!c->classes[k].instantiated) continue;
     int any = 0;
-    for (int u = 0; uops[u] && !any; u++)
+    for (int u = 0; uops[u] && !any; u++) {
+      if (str_reopen && !sp_streq(uops[u], "<<")) continue;
       if (call_target(c, -1, k, uops[u], CT_METHODS | CT_SHARED, NULL) >= 0) any = 1;
+    }
     if (!any) continue;
     int cid = k;
     if (bcase) buf_printf(b, "    case %s: {\n", bcase);
     else buf_printf(b, "    case %d: {\n", cid);
     for (int u = 0; uops[u]; u++) {
+      if (str_reopen && !sp_streq(uops[u], "<<")) continue;
       int defcls = -1;
       MethodLookup ml_mi = { .def_class = defcls };
       int mi = call_target(c, -1, k, uops[u], CT_METHODS | CT_SHARED, &ml_mi);
@@ -26143,6 +26148,8 @@ static int class_has_user_binop(Compiler *c, int k) {
   /* a reopened Time or Range is instantiated by the runtime itself, and
      its operators reach boxed values through the table too */
   const char *kn = c->classes[k].name;
+  if (kn && is_builtin_reopen(kn) && is_string_class_name(kn))
+    return call_target(c, -1, k, "<<", CT_METHODS | CT_SHARED, NULL) >= 0;
   int breopen = kn && is_builtin_reopen(kn) && is_range_or_time_class(kn);
   if (!c->classes[k].instantiated && !breopen) return 0;
   for (int u = 0; uops[u]; u++)

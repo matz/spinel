@@ -1,0 +1,97 @@
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+1
+1
+1
+[ThreadError, "queue empty"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keywords: :foo, :bar"]
+[ArgumentError, "unknown keyword: \"timeout\""]
+[ArgumentError, "unknown keyword: 1"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keywords: :foo, :bar"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keyword: \"timeout\""]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "can't set a timeout if non_block is enabled"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keyword: :foo"]
+[TypeError, "no implicit conversion to float from string"]
+nil
+nil
+nil
+nil
+1
+1
+1
+1
+[ThreadError, "queue full"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keywords: :foo, :bar"]
+[ArgumentError, "unknown keyword: \"timeout\""]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keywords: :foo, :bar"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "can't set a timeout if non_block is enabled"]
+true
+nil
+2
+2
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1)"]
+s false
+s 3
+s {timeout: 0}
+[ArgumentError, "unknown keyword: :a"]
+s 1
+s false
+s 3
+s 4
+[ArgumentError, "unknown keywords: :a, :b"]
+s 2
+s 3
+s {timeout: 0}
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "unknown keyword: :\"timeout\\x00x\""]
+[ArgumentError, "unknown keyword: :\"half\\x00x\""]
+[ArgumentError, "unknown keyword: :\"timeout\\x00x\""]
+[ArgumentError, "unknown keyword: :\"timeout\\x00\""]
+[ArgumentError, "unknown keyword: :\"timeout\\x00\""]
+[ArgumentError, "unknown keyword: :\"timeout\\x00x\""]
+[ArgumentError, "unknown keyword: :\"half\\x00x\""]
+[ArgumentError, "unknown keyword: :\"half\\x00\""]
+[ArgumentError, "unknown keyword: :\"half\\x00\""]
+[ArgumentError, "unknown keyword: :\"a\\x00b\""]
+nil
+1
+7
+[ArgumentError, "unknown keyword: :foo"]
+9
+1
+1
+[ArgumentError, "unknown keyword: :\"foo bar\""]
+[ArgumentError, "unknown keyword: :\"a b\""]
+[ArgumentError, "unknown keywords: :a, :b, :c, :d, :e, :f, :g, :h, :i, :j"]
+[ArgumentError, "unknown keywords: :a, :b, :c, :d, :e, :f, :g, :h, :i, :j"]
+[ArgumentError, "unknown keywords: :\"foo bar\", :x=, nil, 1.5"]
+[ArgumentError, "unknown keywords: :a, :b, :c, :d, :e, :f, :g, :h, :i, :j"]
+[ArgumentError, "unknown keyword: :\"a b\""]
+[ArgumentError, "unknown keyword: :\"a b\""]
+[ArgumentError, "unknown keywords: :a, :b, :c, :d, :e, :f, :g, :h, :i, :j"]
+2
+[ArgumentError, "unknown keywords: :a, :b, :c, :d, :e, :f, :g, :h, :i, :j"]
+[ArgumentError, "unknown keywords: a"]
+[ArgumentError, "unknown keywords: a"]
+[ArgumentError, "unknown keywords: b"]
+[ArgumentError, "missing keyword: :a"]
+[ArgumentError, "unknown keyword: :\"a\\x00x\""]
+[ArgumentError, "unknown keywords: :\"b\\x00\", :\"c d\""]
+[ArgumentError, "unknown keyword: :\"chomp\\x00\""]

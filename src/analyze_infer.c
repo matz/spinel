@@ -2174,8 +2174,7 @@ int an_queue_timeout_arg(const NodeTable *nt, int id) {
   const int *el = kwh >= 0 ? nt_arr(nt, kwh, "elements", &n) : NULL;
   if (n != 1 || nt_kind(nt, el[0]) != NK_AssocNode) return -1;
   int key = nt_ref(nt, el[0], "key");
-  const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-  if (!kn || !sp_streq(kn, "timeout")) return -1;
+  if (key < 0 || nt_kind(nt, key) != NK_SymbolNode || !nt_str_is(nt, key, "value", "timeout")) return -1;
   int pos = argc - 1;
   int pop = is_pop_shift(name) || sp_streq(name, "deq");
   int push = sp_streq(name, "push") || sp_streq(name, "enq") || sp_streq(name, "<<");

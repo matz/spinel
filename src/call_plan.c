@@ -13146,7 +13146,7 @@ int poly_round_half_call(const NodeTable *nt, int id, const char *name, int pos_
   int en = 0; const int *els = nt_arr(nt, av[an - 1], "elements", &en);
   if (en != 1 || nt_kind(nt, els[0]) != NK_AssocNode) return 0;
   int k = nt_ref(nt, els[0], "key");
-  return k >= 0 && nt_kind(nt, k) == NK_SymbolNode && nt_str(nt, k, "value") && sp_streq(nt_str(nt, k, "value"), "half");
+  return k >= 0 && nt_kind(nt, k) == NK_SymbolNode && nt_str_is(nt, k, "value", "half");
 }
 static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind ret,
                           const TyKind *atmp_ty, const PolySpecialsN *ps, int splat_a, PolyPlan *p, int *cap) {

@@ -813,6 +813,12 @@ NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
   }
   return nt_str_len_d(nt, id, key, sp_field_disc(key));
 }
+/* Whether the string field `key` is `lit` over its whole stored length: a
+   value with an embedded NUL (`:"half\0x"`) is another string. */
+static inline int nt_str_is(const NodeTable *nt, int id, const char *key, const char *lit) {
+  const char *v = nt_str(nt, id, key);
+  return v && nt_str_len(nt, id, key) == strlen(lit) && sp_streq(v, lit);
+}
 static const char *const NT_POS_KEYS[4] = { "node_line", "node_file", "node_col", "node_bi" };
 /* The slot a position key is held in (SpNode.pos), -1 for any other key.
    With a literal key, as the callers pass, it folds to a constant. */

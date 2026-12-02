@@ -13023,6 +13023,10 @@ sp_RbVal sp_poly_queue_pop_timeout(sp_RbVal v, const char *name, int has_nb, sp_
    wait for room timed out. A Queue without a max takes the object alone
    (sp_Queue_push_options_check); any other builtin's << takes one. */
 sp_RbVal sp_poly_queue_push_timeout(sp_RbVal v, const char *name, sp_RbVal x, int has_nb, sp_RbVal nb, sp_RbVal timeout);
+/* pop and push on a typed Queue whose keywords are read at run time (a
+   `**` source, a key other than timeout:): kw is the keyword Hash */
+sp_RbVal sp_queue_pop_kw(sp_queue *q, int has_nb, sp_RbVal nb, sp_RbVal kw);
+sp_queue *sp_queue_push_kw(sp_queue *q, sp_RbVal x, int has_nb, sp_RbVal nb, sp_RbVal kw);
 /* The Array arms of sp_poly_shl, for a caller that has no use for its other
    arms: 1 when v, an object, is an Array of one of these kinds and x was
    appended. sp_poly_shl keeps its own: taken out of it, they cost a loop of
@@ -13911,30 +13915,31 @@ static sp_RbVal sp_poly_round_half(sp_RbVal v, sp_int n, sp_RbVal mode) {
      cannot be what decides whether the same value is representable. */
   return isinf(f) ? sp_box_int(0) : sp_box_f_to_int(sp_round_half_c(x / f, md) * f);
 }
-/* `round(**opts)`: the `half:` of a keyword hash the compiler could not read
-   through. A hash without one answers nil -- the plain half-up default --
-   and any other key is CRuby's unknown-keyword ArgumentError, since `round`
-   takes no other. A key is named the way CRuby names it: a Symbol as :text,
-   anything else by its inspect. */
-static sp_RbVal sp_round_half_kwsplat(sp_RbVal h) {
-  if (!(h.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(h.cls_id))) return sp_box_nil();
-  sp_RbVal mode = sp_box_nil();
-  char unk[256]; unk[0] = 0; int nunk = 0;
+/* The value of the Symbol key `name` in the keyword Hash h, nil when h has
+   no such key. Another key raises CRuby's ArgumentError, unknown keyword,
+   with each such key listed by its inspect. */
+static SP_UNUSED sp_RbVal sp_kwargs_one_key(sp_RbVal h, const char *name) {
+  sp_RbVal found = sp_box_nil();
+  char list[256]; int used = 0, cnt = 0; list[0] = 0;
   sp_int n = sp_poly_length(h);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal k = sp_box_nil(), v = sp_box_nil();
     sp_poly_hash_pair_i(h, i, &k, &v);
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
-    if (kn && strcmp(kn, "half") == 0) { mode = v; continue; }
-    if (nunk < 8) {
-      size_t at = strlen(unk);
-      snprintf(unk + at, sizeof unk - at, "%s%s%s", nunk ? ", " : "",
-               kn ? ":" : "", kn ? kn : sp_poly_inspect(k));
-    }
-    nunk++;
+    /* (the whole name: a Symbol's text can have a NUL byte) */
+    if (kn && sp_str_byte_len(kn) == strlen(name) && strcmp(kn, name) == 0) found = v;
+    else sp_kwargs_list_add(list, &used, &cnt, sp_poly_inspect(k));
   }
-  if (nunk) sp_raise_kw_error("unknown", nunk, unk);
-  return mode;
+  if (cnt) sp_raise_kw_error("unknown", cnt, list);
+  return found;
+}
+/* `round(**opts)`: the `half:` of a keyword hash the compiler could not read
+   through. A hash without one answers nil -- the plain half-up default --
+   and any other key is CRuby's unknown-keyword ArgumentError, since `round`
+   takes no other (sp_kwargs_one_key). */
+static sp_RbVal sp_round_half_kwsplat(sp_RbVal h) {
+  if (!(h.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(h.cls_id))) return sp_box_nil();
+  return sp_kwargs_one_key(h, "half");
 }
 
 /* Float#round(ndigits, half: mode) on a TYPED receiver, where the mode is a

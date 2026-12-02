@@ -6426,14 +6426,13 @@ void round_kw_read(Compiler *c, int kwh, RoundKw *o) {
     if (key < 0) { o->nsplat++; continue; }
     NodeKind kk = nt_kind(nt, key);
     const char *kn = (kk == NK_SymbolNode) ? nt_str(nt, key, "value") : NULL;
-    if (kn && sp_streq(kn, "half")) { o->half = val; continue; }  /* a repeated key: the last wins */
+    if (kn && nt_str_is(nt, key, "value", "half")) { o->half = val; continue; }  /* a repeated key: the last wins */
     const char *ks = (!kn && kk == NK_StringNode) ? nt_str(nt, key, "content") : NULL;
     if (!kn && !ks) continue;           /* unreadable: claim nothing */
-    if (o->nunknown < 8) {
-      size_t at = strlen(names);
-      snprintf(names + at, sizeof names - at, "%s%s%s%s", o->nunknown ? ", " : "",
-               kn ? ":" : "\"", kn ? kn : ks, kn ? "" : "\"");
-    }
+    char ki[sizeof names];
+    kw_key_inspect_n(kn ? kn : ks, nt_str_len(nt, key, kn ? "value" : "content"), kn != NULL, ki, sizeof ki);
+    size_t at = strlen(names);
+    snprintf(names + at, sizeof names - at, "%s%s", o->nunknown ? ", " : "", ki);
     o->nunknown++;
   }
   if (n) o->nelem = n;
@@ -7778,8 +7777,7 @@ int struct_kwarg_value(Compiler *c, int kwh, const char *name) {
     if (nt_kind(nt, els[i]) != NK_AssocNode) continue;
     int key = nt_ref(nt, els[i], "key");
     if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode) {
-      const char *kn = nt_str(nt, key, "value");
-      if (kn && sp_streq(kn, name)) return nt_ref(nt, els[i], "value");
+      if (nt_str_is(nt, key, "value", name)) return nt_ref(nt, els[i], "value");
     }
   }
   return -1;
@@ -8375,10 +8373,15 @@ int sym_name_plain(const char *s) {
    name is no identifier (`:"a b"`), a String quoted, with the escapes
    String#inspect makes. */
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
+  kw_key_inspect_n(kn, strlen(kn), is_sym, out, n);
+}
+/* ...of `len` bytes: a key with a NUL byte (`:"half\x00x"`) */
+void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
   size_t o = 0;
-  int quote = !is_sym || !sym_name_plain(kn);
+  int quote = !is_sym || strlen(kn) != len || !sym_name_plain(kn);
   o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
-  for (const unsigned char *p = (const unsigned char *)kn; *p && o < n; p++) {
+  const unsigned char *end = (const unsigned char *)kn + len;
+  for (const unsigned char *p = (const unsigned char *)kn; p < end && o < n; p++) {
     const char *esc = NULL; char hx[8];
     switch (*p) {
       case '"': esc = quote ? "\\\"" : NULL; break;

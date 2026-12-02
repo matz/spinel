@@ -493,12 +493,15 @@ module JSON
   # own (nil for none): their values call it, as CRuby dispatches, rather
   # than json's walk. A program object's own #to_json takes the arguments as
   # given; a core value's continues the State's walk (__to_json).
-  def self.__to_json_call(obj, own, *args) # :nodoc:
-    return obj.to_json(*args) if own && own.any? { |k| obj.is_a?(k) }
+  # Keywords stay keywords for a program's own #to_json (`to_json(resolver: x)`);
+  # a core value's takes them as its one Hash of options, as CRuby's *args does.
+  def self.__to_json_call(obj, own, *args, **kw) # :nodoc:
+    return obj.to_json(*args, **kw) if own && own.any? { |k| obj.is_a?(k) }
     unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
            obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol) || obj.is_a?(Regexp)
-      return obj.to_json(*args).to_s if obj.respond_to?(:to_json)
+      return obj.to_json(*args, **kw).to_s if obj.respond_to?(:to_json)
     end
+    args = args + [kw] unless kw.empty?
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
     __to_json(obj, args[0])
   end

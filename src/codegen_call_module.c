@@ -2044,6 +2044,18 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         buf_puts(b, ", 0, sp_sock_const(\"SOCK_STREAM\"), 1)");
         return 1;
       }
+      /* Addrinfo.unix(path, socktype): a Symbol, a String or an Integer
+         names the type, as Socket.new reads it; nil is SOCK_STREAM. The
+         path is evaluated first, as Ruby does. */
+      if (is_unix && argc == 2) {
+        int tp = ++g_tmp, tt = ++g_tmp;
+        buf_printf(b, "({ const char *_t%d = ", tp); emit_str_expr(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", tp, tt);
+        if (comp_ntype(c, argv[1]) == TY_NIL) buf_puts(b, "sp_sock_const(\"SOCK_STREAM\")");
+        else emit_sock_family_arg(c, argv[1], 0, b);
+        buf_printf(b, "; sp_addrinfo_new(_t%d, 0, _t%d, 1); })", tp, tt);
+        return 1;
+      }
     }
     /* IPSocket.getaddress(host), and on the IPSocket classes below it: the
        first address the name resolves to */

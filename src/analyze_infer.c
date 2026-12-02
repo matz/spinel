@@ -5529,7 +5529,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     if (rk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Addrinfo") && sp_feature_required("socket")) {
       if (((sp_streq(name, "tcp") || sp_streq(name, "udp")) && argc == 2) ||
-          ((sp_streq(name, "ip") || sp_streq(name, "unix")) && argc == 1))
+          ((sp_streq(name, "ip") || sp_streq(name, "unix")) && argc == 1) ||
+          (sp_streq(name, "unix") && argc == 2))
         { *out = TY_ADDRINFO; return 1; }
     }
     /* BasicSocket.do_not_reverse_lookup, on any socket class; the writer

@@ -7816,9 +7816,18 @@ sp_Addrinfo *sp_addrinfo_empty(sp_int stype) {
 const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
   if (!a) return sp_sprintf("nil");
   const char *ust = a->socktype == SOCK_DGRAM ? " SOCK_DGRAM"
-                  : a->socktype == SOCK_STREAM ? " SOCK_STREAM" : "";
+                  : a->socktype == SOCK_STREAM ? " SOCK_STREAM"
+#ifdef SOCK_SEQPACKET
+                  : a->socktype == SOCK_SEQPACKET ? " SOCK_SEQPACKET"
+#endif
+                  : a->socktype == SOCK_RAW ? " SOCK_RAW" : "";
   if (a->afamily == AF_UNSPEC) return sp_sprintf("#<Addrinfo: empty-sockaddr%s>", ust);
-  if (strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s%s>", a->ip, ust);
+  if (strcmp(a->afname, "AF_UNIX") == 0) {
+    /* as CRuby shows the path: an absolute one as it is, another after
+       "UNIX ", and an empty one as the sockaddr it packs */
+    if (!a->ip || !a->ip[0]) return sp_sprintf("#<Addrinfo: empty-path-AF_UNIX-sockaddr%s>", ust);
+    return sp_sprintf(a->ip[0] == '/' ? "#<Addrinfo: %s%s>" : "#<Addrinfo: UNIX %s%s>", a->ip, ust);
+  }
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
   if (strcmp(a->afname, "AF_INET6") == 0)

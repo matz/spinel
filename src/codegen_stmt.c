@@ -770,6 +770,11 @@ static void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
       buf_puts(b, " : \"nil\"); }\n");
     }
   }
+  else if (t == TY_ADDRINFO) {
+    /* #<Addrinfo: ...>, as Addrinfo#inspect renders it; NULL is nil */
+    buf_puts(b, "sp_puts_line(sp_poly_inspect(sp_box_nullable_obj((void *)(");
+    emit_expr(c, arg, b); buf_puts(b, "), SP_BUILTIN_ADDRINFO)));\n");
+  }
   else if (ty_is_ptr_array(t) || ty_is_obj_array(t)) {
     /* a nested numeric table or an array of objects renders through its
        boxed form, as its #inspect does */

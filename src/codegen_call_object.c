@@ -2787,6 +2787,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     const char *bsnm = nt_str(nt, id, "name");
     if (bsnm && ty_is_object(bsrt) && !cplan_builtin_call(c, id)) {
       int bsci = ty_object_class(bsrt);
+      /* (an include of Kernel on the chain that surely runs brings Kernel's methods back: the Object arms serve
+         them, as for any class) */
+      if (bsci >= 0 && class_is_blank_slate(c, bsci) && elab_class_includes_kernel(c, bsci)) bsci = -1;
       if (bsci >= 0 && class_is_blank_slate(c, bsci) && nt_int(nt, id, "defined_ask", 0) &&
           call_target(c, id, bsci, bsnm, 0, NULL) < 0)
         return emit_blank_slate_defined_ask(c, id, bsrecv, bsci, b);

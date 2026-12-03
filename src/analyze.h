@@ -746,6 +746,9 @@ int elab_version_held_row(const LrDef *v, const char *name, int cside);   /* a v
    cplan_class_kernel). */
 enum { KERN_HAS, KERN_LACKS, KERN_CELL };
 int elab_class_kernel(Compiler *c, int cls);
+/* Does class cls's chain, as the record resolves it, surely bring Kernel in: an include of it (through a module too)
+   that surely runs, where elab_class_kernel's KERN_HAS may also be a chain the record cannot tell? */
+int elab_class_includes_kernel(Compiler *c, int cls);
 int elab_is_recorded(const Compiler *c);
 /* Fill out[0..c->nclasses-1] with 1 (superclass chain ends at BasicObject,
    resolving constant aliases and qualified paths), 0 (known non-BasicObject

@@ -16949,16 +16949,19 @@ static int lr_reaches_object(Compiler *c, int cls) {
    record's mixin at that node, which the walk reads by its side (an extend,
    or an include in `class << self`, is the singleton's), and whose hooks
    are the core's no-ops. */
-typedef struct { Compiler *c; unsigned char *seen; } LrKernelWalk;
+typedef struct { Compiler *c; unsigned char *seen; int sure; } LrKernelWalk;
 static int lr_kw_own(void *ud, int cls, int sg) {
   LrKernelWalk *x = ud;
   (void)sg;
-  return cls == lr_core(x->c->lrec, CORE_KERNEL) ? LR_W_STOP : 0;
+  if (cls != lr_core(x->c->lrec, CORE_KERNEL)) return 0;
+  x->sure = 1;
+  return LR_W_STOP;
 }
 static int lr_kw_mixin(void *ud, int cls, int ref) {
   int core = -1;
   (void)cls;
   (void)elab_class_ref_at(((LrKernelWalk *)ud)->c, ref, &core);
+  if (core == CORE_KERNEL) ((LrKernelWalk *)ud)->sure = 1;
   return core < 0 || core == CORE_KERNEL ? LR_W_STOP : 0;
 }
 static int lr_kw_skip(void *ud, int cls, const LrMixin *m) {
@@ -16989,11 +16992,20 @@ static int lr_kw_class(void *ud, int cls) {
    is walked for what it mixes in (lr_kw_class). */
 int elab_class_kernel(Compiler *c, int cls) {
   LoadRecord *r = c->lrec;
-  LrKernelWalk x = { c, NULL };
+  LrKernelWalk x = { c, NULL, 0 };
   int ref, core = -1, root = r && r->recorded ? lr_chain_root(c, cls, lr_kw_class, &x, &ref) : LR_ROOT_UNKNOWN;
   free(x.seen);
   if (root == LR_ROOT_NAMED) (void)elab_class_ref_at(c, ref, &core);
   return root == LR_ROOT_BASIC || core == CORE_BASIC_OBJECT ? KERN_LACKS : KERN_HAS;
+}
+/* See analyze.h. */
+int elab_class_includes_kernel(Compiler *c, int cls) {
+  LoadRecord *r = c->lrec;
+  LrKernelWalk x = { c, NULL, 0 };
+  int ref;
+  if (r && r->recorded) (void)lr_chain_root(c, cls, lr_kw_class, &x, &ref);
+  free(x.seen);
+  return x.sure;
 }
 int elab_is_recorded(const Compiler *c) {
   return c && c->lrec && c->lrec->recorded;

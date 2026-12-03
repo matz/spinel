@@ -33912,14 +33912,108 @@ static void emit_thunk_unbox(Compiler *c, TyKind pt, const char *slot, Buf *pb) 
   }
   emit_unbox_text(c, pt, slot, pb);
 }
+/* Where a trampoline reads the call's inputs and puts its result. The
+   proc ABI (boxed_src 0 and 1) takes them from the thread-local side
+   channel every proc call publishes and the Method its capture holds, and
+   consumes the channel as it reads it. The direct-send ABI (boxed_src 2)
+   takes them as C parameters: the boxed receiver, the count, the boxed
+   arguments (an array its caller roots), the block and the keyword flag,
+   and returns the boxed result. */
+typedef struct TrampSrc {
+  int channel;              /* 1: the proc side channel, consumed here */
+  const char *sig;          /* the signature line, %s the function's name */
+  const char *preamble;     /* the line naming (and voiding) the inputs */
+  const char *slot_fmt;     /* argument %s within the channel's slots */
+  const char *wide_fmt;     /* argument %s at any index */
+  const char *self_raw;     /* the receiver's raw pointer-sized slot */
+  const char *self_boxed;   /* the receiver boxed */
+  const char *bm;           /* the Method text emit_bm_self_arg reads, or NULL */
+  const char *blk;          /* the call's block */
+  const char *kwpos;        /* the call's keyword flag */
+  const char *fn;           /* the target's C function */
+  const char *recv_bound;   /* whether the target takes self, or NULL... */
+  int recv_bound_static;    /* ...when it is known here */
+  const char *ret_sink;     /* the boxed result goes to `<ret_sink><value>;` */
+  const char *ret_tail;     /* the function's last statement, or "" */
+} TrampSrc;
+static const TrampSrc g_tramp_src_proc = {
+  1, "static sp_int %s(void *cap, sp_int argc, sp_int *args) {\n",
+  "  sp_BoundMethod *_m = (sp_BoundMethod *)cap; (void)_m; (void)argc; (void)args;\n",
+  "_sp_proc_poly_args[%s]", "sp_proc_arg(%s)", "_m->self", "sp_bm_self_boxed(_m)", "_m",
+  "_sp_proc_blk", "_sp_proc_kwpos", "_m->fn", "_m->recv_bound", 0,
+  "_sp_proc_poly_ret = ", "  return 0;\n"
+};
+static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int boxed_src,
+                      const TrampSrc *src, int self_cls, int *out_min, int *out_max);
 /* self_cls: the class a class method taking its receiving class
    (cmethod_takes_self_cls) runs on, which the per-site trampoline passes
    first; the thunk declines such a method. */
 int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
                          int boxed_src, int self_cls, int *out_min, int *out_max) {
+  return tramp_emit(c, tm, shift, fname, boxed_src, &g_tramp_src_proc, self_cls, out_min, out_max);
+}
+/* The direct-send entry of method `mi`: `static sp_RbVal _dt_<mi>(sp_RbVal
+   self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos)`, binding
+   boxed arguments onto the target's C signature with the thunk's checks
+   (boxed_src 2) and answering its result boxed. Answers the function name,
+   or NULL when the target's shape declines: where the thunk declines, and
+   also a builtin's wrapper, a class method taking its receiving class and
+   a by-value receiver class, whose self is not the boxed value's pointer.
+   Nothing calls it yet. */
+static char **g_dt_name = NULL;   /* per scope: the entry's name, "" when declined, NULL untried */
+static int *g_dt_min = NULL, *g_dt_max = NULL;
+static int g_dt_cap = 0;
+const char *emit_method_dsend_entry(Compiler *c, int mi, int *out_min, int *out_max) {
+  if (mi < 0 || mi >= c->nscopes) return NULL;
+  if (mi >= g_dt_cap) {
+    int nc = c->nscopes + 16;
+    g_dt_name = sp_xrealloc(g_dt_name, sizeof(char *) * (size_t)nc);
+    g_dt_min = sp_xrealloc(g_dt_min, sizeof(int) * (size_t)nc);
+    g_dt_max = sp_xrealloc(g_dt_max, sizeof(int) * (size_t)nc);
+    for (int i = g_dt_cap; i < nc; i++) { g_dt_name[i] = NULL; g_dt_min[i] = 0; g_dt_max[i] = 0; }
+    g_dt_cap = nc;
+  }
+  if (!g_dt_name[mi]) {
+    Scope *tm = &c->scopes[mi];
+    int ok = 0, tmin = 0, tmax = 0;
+    char nm[48]; snprintf(nm, sizeof nm, "_dt_%d", mi);
+    int self_ful = tm->class_id >= 0 && !tm->is_cmethod;
+    if (tm->body >= 0 && tm->name && !tm->cs_synth && !bam_is_wrapper(c, tm->idx) &&
+        !cmethod_takes_self_cls(c, tm) &&
+        !(self_ful && comp_ty_value_obj(c, ty_object(tm->class_id)))) {
+      char fn[256]; snprintf(fn, sizeof fn, "&%s", mc_method(c, tm));
+      TrampSrc src = {
+        0, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos) {\n",
+        "  (void)self; (void)argc; (void)argv;\n",
+        "argv[%s]", "argv[%s]", "(self).v.p", "self", NULL,
+        "blk", "kwpos", fn, NULL, self_ful,
+        "return ", ""
+      };
+      ok = tramp_emit(c, tm, 0, nm, 2, &src, -1, &tmin, &tmax);
+    }
+    g_dt_name[mi] = sp_xstrdup(ok ? nm : "");
+    g_dt_min[mi] = tmin; g_dt_max[mi] = tmax;
+    if (ok) buf_printf(&g_proc_protos, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos);\n", nm);
+  }
+  if (!g_dt_name[mi][0]) return NULL;
+  if (out_min) *out_min = g_dt_min[mi];
+  if (out_max) *out_max = g_dt_max[mi];
+  return g_dt_name[mi];
+}
+static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int boxed_src,
+                      const TrampSrc *src, int self_cls, int *out_min, int *out_max) {
   const NodeTable *nt = c->nt;
   int np = tm->nparams;
   TyKind tret = (TyKind)tm->ret;
+  int scalar_ret = is_scalar_ret(tret);
+  /* (a target whose C function answers nothing, `initialize`, is called as
+     one: the direct-send entry may name it where a Method does not) */
+  if (scalar_ret && !src->channel) {
+    Buf rt = {0};
+    emit_method_ret_ctype(c, tm, &rt);
+    if (rt.p && strcmp(rt.p, "void") == 0) scalar_ret = 0;
+    free(rt.p);
+  }
   if (out_min) *out_min = 0;
   if (out_max) *out_max = 0;
   /* A proc call hands over whatever count its site has, so the binding is
@@ -33985,6 +34079,7 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
     if (pt == TY_POLY || pt == TY_FLOAT || (bind && (k == tm->rest_idx || proc_slot_via_poly(c, pt))))
       needs_slot = 1;
   }
+  if (!src->channel) needs_slot = 0;   /* (the arguments are argv's) */
   if (needs_slot && !g_needs_proc_poly_argslot) {
     g_needs_proc_poly_argslot = 1;
     buf_puts(&g_proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
@@ -34005,20 +34100,23 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
      literal emitter keep their bodies local). */
   Buf mtp_body; memset(&mtp_body, 0, sizeof mtp_body);
   Buf *pb = &mtp_body;
-  buf_printf(pb, "static sp_int %s(void *cap, sp_int argc, sp_int *args) {\n", fname);
+  buf_printf(pb, src->sig, fname);
   /* the class the call passes first, named before any default is spelled: a default of the method that reads
      its receiving class (`v = new`) spells the class this names (cmethod_cls_token) */
   Buf clsarg = {0};
   const char *clslead = emit_cmethod_self_cls_arg(c, (int)(tm - c->scopes), self_cls, NULL, &clsarg);
   if (bind && tm->rest_idx >= 0) buf_puts(pb, "  SP_GC_SAVE();\n");
-  buf_puts(pb, "  sp_BoundMethod *_m = (sp_BoundMethod *)cap; (void)_m; (void)argc; (void)args;\n");
+  buf_puts(pb, src->preamble);
   /* the block a `.call { }` or `.call(&b)` gave this call (_sp_proc_blk),
      for a target that keeps a `&blk` parameter: passed on, or NULL -- left
      out, the callee read an unset register as its block and crashed calling
      it. Read first, before a default or the arity raise below can enter
      another proc and set the channel for that call. */
   int takes_blk = tm->blk_param && tm->blk_param[0] && !tm->yields;
-  if (takes_blk) buf_puts(pb, "  sp_Proc *_blk = _sp_proc_blk; _sp_proc_blk = NULL;\n");
+  if (takes_blk) {
+    if (src->channel) buf_printf(pb, "  sp_Proc *_blk = %s; %s = NULL;\n", src->blk, src->blk);
+    else buf_printf(pb, "  sp_Proc *_blk = %s;\n", src->blk);
+  }
   /* A default (and any block it inlines) binds its names through the
      METHOD scope's locals (`lv_<p>`), which the method prologue would
      have declared. This separate function has no prologue, so declare
@@ -34030,8 +34128,14 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
      flag or block still set then belonged to the next body entered without
      one -- a `2` made a Method called with a trailing Hash bind it as
      keywords, a block reached the next `&b` proc. */
-  buf_puts(pb, "  int _sp_kwpos = _sp_proc_kwpos; _sp_proc_kwpos = 0; (void)_sp_kwpos;\n");
-  if (!(tm->blk_param && tm->blk_param[0] && !tm->yields)) buf_puts(pb, "  _sp_proc_blk = NULL;\n");
+  if (src->channel) {
+    buf_printf(pb, "  int _sp_kwpos = %s; %s = 0; (void)_sp_kwpos;\n", src->kwpos, src->kwpos);
+    if (!(tm->blk_param && tm->blk_param[0] && !tm->yields)) buf_printf(pb, "  %s = NULL;\n", src->blk);
+  }
+  else {
+    buf_printf(pb, "  int _sp_kwpos = %s; (void)_sp_kwpos;\n", src->kwpos);
+    if (!takes_blk) buf_printf(pb, "  (void)%s;\n", src->blk);
+  }
   /* The wrapper of a bound builtin keeps the plain positional binding
      (bind == 0), but a BINOP wrapper (`__bam_r <op> __bam_a`) has a real
      operand parameter, so a zero-argument proc call read the padding as
@@ -34075,7 +34179,7 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
   }
   if (tramp_declines) {
     buf_puts(pb, "  sp_raise_cls(\"NoMethodError\", \"undefined method 'call' for an instance of Method\");\n");
-    buf_puts(pb, "  return 0;\n}\n");
+    buf_puts(pb, src->channel ? "  return 0;\n}\n" : "  return sp_box_nil();\n}\n");
   }
   else {
   if (bind) {
@@ -34083,18 +34187,19 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
        keywords (_sp_proc_kwpos); a caller that does not say has a trailing
        Hash past the required positionals taken as keywords, as a proc
        prologue does. */
+    char last[64]; snprintf(last, sizeof last, src->wide_fmt, "argc-1");
     if (has_any_kw)
       buf_printf(pb, "  sp_int _sp_haskw = argc > 0"
                      " && (_sp_kwpos == 2 || (_sp_kwpos == 0 && argc > %d))"
-                     " && sp_proc_arg(argc-1).tag == SP_TAG_OBJ"
-                     " && sp_poly_is_hash_kind(sp_proc_arg(argc-1).cls_id);\n"
-                     "  sp_RbVal _sp_kwh = _sp_haskw ? sp_proc_arg(argc-1) : sp_box_nil();"
+                     " && %s.tag == SP_TAG_OBJ"
+                     " && sp_poly_is_hash_kind(%s.cls_id);\n"
+                     "  sp_RbVal _sp_kwh = _sp_haskw ? %s : sp_box_nil();"
                      " SP_GC_ROOT_RBVAL(_sp_kwh);\n"
-                     "  argc -= _sp_haskw;\n", nreq);
+                     "  argc -= _sp_haskw;\n", nreq, last, last, last);
     /* a `**nil` target refuses keywords the call passes as keywords */
     else if (scope_refuses_keywords(c, tm))
-      buf_puts(pb, "  if (_sp_kwpos == 2 && argc > 0 && sp_poly_length(sp_proc_arg(argc-1)) > 0)"
-                   " sp_raise_cls(\"ArgumentError\", \"no keywords accepted\");\n");
+      buf_printf(pb, "  if (_sp_kwpos == 2 && argc > 0 && sp_poly_length(%s) > 0)"
+                     " sp_raise_cls(\"ArgumentError\", \"no keywords accepted\");\n", last);
     /* CRuby names the required keywords in a positional-count error */
     if (nreq > 0 || tm->rest_idx < 0) {
       char kw[256];
@@ -34134,9 +34239,10 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
       if (k == tm->rest_idx) {
         char tail[32] = "";
         if (npost > 0) snprintf(tail, sizeof tail, " - %d", npost);
+        char ith[32]; snprintf(ith, sizeof ith, src->wide_fmt, "_i");
         buf_printf(pb, "  sp_PolyArray *_a%d = sp_PolyArray_new(); SP_GC_ROOT(_a%d);"
                        " for (sp_int _i = %d; _i < argc%s; _i++)"
-                       " sp_PolyArray_push(_a%d, sp_proc_arg(_i));\n", j, j, j, tail, j);
+                       " sp_PolyArray_push(_a%d, %s);\n", j, j, j, tail, j, ith);
         if (tm->pnames[k] && g_nren < MAX_RENAME) {
           buf_printf(pb, "  sp_PolyArray *lv__a%d = _a%d;\n", j, j);
           ren_push(tm->pnames[k], "_a%d", j);
@@ -34169,10 +34275,11 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
       char slot[96];
       char *ie = NULL;
       long ic = strtol(idx, &ie, 10);
-      if (ie && !*ie && ic < SP_PROC_ARG_SLOTS) snprintf(slot, sizeof slot, "_sp_proc_poly_args[%s]", idx);
+      if (!src->channel) snprintf(slot, sizeof slot, src->wide_fmt, idx);
+      else if (ie && !*ie && ic < SP_PROC_ARG_SLOTS) snprintf(slot, sizeof slot, src->slot_fmt, idx);
       else if (ie && !*ie) proc_arg_ref((int)ic, slot, sizeof slot);
-      else if (tm->rest_idx >= 0 || np - shift > SP_PROC_ARG_SLOTS) snprintf(slot, sizeof slot, "sp_proc_arg(%s)", idx);
-      else snprintf(slot, sizeof slot, "_sp_proc_poly_args[%s]", idx);
+      else if (tm->rest_idx >= 0 || np - shift > SP_PROC_ARG_SLOTS) snprintf(slot, sizeof slot, src->wide_fmt, idx);
+      else snprintf(slot, sizeof slot, src->slot_fmt, idx);
       /* A declared keyword parameter binds from the keyword hash, never
          from a positional slot, which may belong to a rest array
          (`def m(a, *r, c: 3)` called `call(1, 2, 9)`). */
@@ -34200,8 +34307,8 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
            ivar-reading default still has to read `_m->self`. A class
            method and a top-level def have no self to read. */
         if (tm->class_id >= 0 && !tm->is_cmethod) {
-          if (repr_self_boxed(c, (int)(tm - c->scopes))) snprintf(sb, sizeof sb, "sp_bm_self_boxed(_m)");
-          else snprintf(sb, sizeof sb, "((sp_%s *)_m->self)", c->classes[tm->class_id].c_name);
+          if (repr_self_boxed(c, (int)(tm - c->scopes))) snprintf(sb, sizeof sb, "%s", src->self_boxed);
+          else snprintf(sb, sizeof sb, "((sp_%s *)%s)", c->classes[tm->class_id].c_name, src->self_raw);
           (void)cg_self_bind(sb, comp_ty_value_obj(c, ty_object(tm->class_id)) ? "." : "->", tm->class_id);
         }
         emit_arg_or_default(c, tm, k, -1, &dexpr);
@@ -34283,7 +34390,7 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
     }
     g_nren = _pd_base;
     /* the channel is consumed, as a lambda body leaves it */
-    if (needs_slot)
+    if (needs_slot)   /* (never with argv: see needs_slot) */
       buf_printf(pb, "  for (sp_int _i = 0; _i < argc%s && _i < 16; _i++) _sp_proc_poly_args[_i] = sp_box_nil();\n",
                  bind && has_any_kw ? " + _sp_haskw" : "");
   }
@@ -34327,7 +34434,7 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
   if (takes_blk) buf_puts(&args, np > shift ? ", _blk" : "_blk");
   Buf selfc = {0}, selfless = {0};
   buf_puts(&selfc, "((");
-  if (is_scalar_ret(tret)) emit_method_ret_ctype(c, tm, &selfc);
+  if (scalar_ret) emit_method_ret_ctype(c, tm, &selfc);
   else buf_puts(&selfc, "void");
   { const char *sct = bm_self_ctype(c, tm, shift);
     buf_printf(&selfc, " (*)(%s", sct);
@@ -34338,13 +34445,15 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
       if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, &selfc); else emit_ctype(c, pp ? pp->type : TY_INT, &selfc);
     }
     if (takes_blk) buf_puts(&selfc, ", sp_Proc *");
-    buf_puts(&selfc, "))(uintptr_t)_m->fn)(");
-    emit_bm_self_arg(sct, "_m", &selfc); }
+    buf_printf(&selfc, "))(uintptr_t)%s)(", src->fn);
+    if (src->bm) emit_bm_self_arg(sct, src->bm, &selfc);
+    else if (strcmp(sct, "sp_RbVal") == 0) buf_puts(&selfc, src->self_boxed);
+    else buf_printf(&selfc, "(%s)(uintptr_t)%s", sct, src->self_raw); }
   if (np > shift || takes_blk) buf_puts(&selfc, ", ");
   buf_puts(&selfc, args.p ? args.p : "");
   buf_puts(&selfc, ")");
   buf_puts(&selfless, "((");
-  if (is_scalar_ret(tret)) emit_method_ret_ctype(c, tm, &selfless);
+  if (scalar_ret) emit_method_ret_ctype(c, tm, &selfless);
   else buf_puts(&selfless, "void");
   buf_puts(&selfless, " (*)(");
   /* an inherited class method reading its class runs on the one the
@@ -34361,7 +34470,7 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
     if (takes_blk) buf_puts(&selfless, np > shift ? ", sp_Proc *" : "sp_Proc *");
   }
   else if (!clsarg.len) buf_puts(&selfless, "void");
-  buf_puts(&selfless, "))(uintptr_t)_m->fn)(");
+  buf_printf(&selfless, "))(uintptr_t)%s)(", src->fn);
   if (clsarg.len) {
     buf_puts(&selfless, clsarg.p);
     if (np > shift || takes_blk) buf_puts(&selfless, clslead);
@@ -34370,21 +34479,22 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
   buf_puts(&selfless, args.p ? args.p : "");
   buf_puts(&selfless, ")");
   Buf cb = {0};
-  buf_printf(&cb, "_m->recv_bound ? %s : %s", selfc.p, selfless.p);
+  if (src->recv_bound) buf_printf(&cb, "%s ? %s : %s", src->recv_bound, selfc.p, selfless.p);
+  else buf_puts(&cb, src->recv_bound_static ? selfc.p : selfless.p);
   free(args.p); free(selfc.p); free(selfless.p);
-  if (is_scalar_ret(tret)) {
+  if (scalar_ret) {
     buf_puts(pb, "  ");
     emit_method_ret_ctype(c, tm, pb);
     buf_printf(pb, " _r = %s;\n", cb.p ? cb.p : "");
-    buf_puts(pb, "  _sp_proc_poly_ret = ");
+    buf_printf(pb, "  %s", src->ret_sink);
     emit_boxed_ret_call(c, tm, "_r", pb);
     buf_puts(pb, ";\n");
   }
   else {
     buf_printf(pb, "  %s;\n", cb.p ? cb.p : "");
-    buf_puts(pb, "  _sp_proc_poly_ret = sp_box_nil();\n");
+    buf_printf(pb, "  %ssp_box_nil();\n", src->ret_sink);
   }
-  buf_puts(pb, "  return 0;\n}\n");
+  buf_printf(pb, "%s}\n", src->ret_tail);
   free(cb.p);
   }
   /* The completed trampoline goes to g_procs after any nested proc

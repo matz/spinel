@@ -1464,6 +1464,13 @@ static int program_defines_builtin_aset(Compiler *c, int cn) {
          !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
 }
 int call_targets_yielding_method(Compiler *c, int id);
+/* Does call id's `&` argument raise TypeError, its type no block
+   (cplan_block_arg's CB_RAISE)? */
+static int block_tail_arg_raises(Compiler *c, int id) {
+  const char *cn;
+  int blk = nt_ref(c->nt, id, "block");
+  return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && cplan_block_arg(c, id, &cn) == CB_RAISE;
+}
 static int block_tail_needs_value_form(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   /* a tail `yield`: the splice is read for the block's value, and that is
@@ -3017,6 +3024,27 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       buf_drain_to(&tb, b);
       }
     buf_puts(b, "; ");
+  }
+  else if (as_expr && !nx_own && want_poly && bn3 > 0 &&
+           nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode && block_tail_arg_raises(c, bd3[bn3 - 1])) {
+    /* a call whose `&` argument cannot become a block raises TypeError
+       before it runs (`t { xs.each(&[1]) }`): its value never comes, and
+       the boxed slot takes nil, where the statement form re-read the
+       iterator's receiver into it */
+    if (block_of_body(c, bbody) >= 0) emit_block_locals_reset(c, block_of_body(c, bbody), b, 0);
+    for (int k3 = 0; k3 < bn3 - 1; k3++) {
+      if (rd_lbl && k3 == rd_head) buf_printf(b, "_redo_%d: ; ", rd_lbl);
+      emit_stmt(c, bd3[k3], b, 0);
+    }
+    if (rd_lbl && rd_head >= bn3 - 1) buf_printf(b, "_redo_%d: ; ", rd_lbl);
+    { Buf tb; memset(&tb, 0, sizeof tb);
+      CgPre svp3 = cg_pre_enter(b, 0);
+      emit_expr(c, bd3[bn3 - 1], &tb);
+      cg_pre_leave(svp3);
+      buf_puts(b, "(void)(");
+      buf_drain_to(&tb, b);
+      buf_puts(b, "); sp_box_nil(); ");
+      }
   }
   else if (as_expr && !nx_own && want_poly && bn3 > 0 &&
            (ty_is_object(comp_ntype(c, bd3[bn3 - 1])) ||

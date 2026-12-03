@@ -423,6 +423,13 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
       buf_printf(b, "; (sp_bool)(_t%d && _t%d->%s); })", te, te, fld);
       return 1;
     }
+    if (is_instance_of_query(name) && eq && (eci < 0 || class_is_builtin_class_reopen(c, eci)) &&
+        builtin_core_class_slot(eq) == CORE_ENUMERATOR) {
+      int te = ++g_tmp;
+      buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, recv, b);
+      buf_printf(b, "; (sp_bool)(_t%d && !_t%d->is_chain && !_t%d->is_product); })", te, te, te);
+      return 1;
+    }
   }
   return 0;
 }

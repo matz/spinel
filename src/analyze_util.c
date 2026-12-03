@@ -794,6 +794,13 @@ static int const_node_class_index_tree(Compiler *c, int id) {
   const char *pn = nt_is_const_ref_kind(pk) ? const_key_at(c, par) : NULL;
   if (!pn || comp_const(c, pn)) return k;
   int pk2 = const_node_class_index(c, par);
+  /* (a parent the lexical lookup does not find, Outer::Deep read in a
+     class whose own Outer lacks Deep: the class of that C name, so the
+     membership check below still answers the miss) */
+  if (pk2 < 0 && comp_class_c_name_exists(c, pn)) {
+    for (int j = 0; j < c->nclasses; j++)
+      if (c->classes[j].name && sp_streq(c->classes[j].name, pn)) { pk2 = j; break; }
+  }
   if (is_object_class_name(pn) && (pk2 < 0 || !comp_class_in_namespace(c, pk2))) return k;
   /* (a builtin scope the program never reopened has no class entry,
      String::Foo) */
@@ -3091,7 +3098,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   }
   if (!cg_flat_seen(c, rk, cgn)) return NULL;
   *cls = comp_class_at_ruby_path(c, cgn);
-  if (*cls < 0 && rk == CG_NONE && cgn && comp_class_c_name_exists(c, cgn)) {
+  if (*cls < 0 && (rk == CG_NONE || cg_is_untabled(rk)) && cgn && comp_class_c_name_exists(c, cgn)) {
     for (int j = 0; j < c->nclasses; j++)
       if (c->classes[j].name && sp_streq(c->classes[j].name, cgn)) { *cls = j; break; }
   }
@@ -3145,7 +3152,7 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
    class table lacks still reaches that lookup. */
 int const_defined_known(Compiler *c, int rk, const char *cgn) {
   if (comp_const(c, cgn) || comp_class_at_ruby_path(c, cgn) >= 0 ||
-      ((rk == CG_NONE || rk == CG_UNTABLED) && comp_class_c_name_exists(c, cgn)) ||
+      ((rk == CG_NONE || cg_is_untabled(rk)) && comp_class_c_name_exists(c, cgn)) ||
       comp_is_wellknown_const(cgn) || is_builtin_toplevel_const(cgn))
     return 1;
   int cls = -1;

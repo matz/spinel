@@ -10823,7 +10823,7 @@ static int settle_call_safe(Compiler *c, int id, int cls) {
   }
   if (!sp_streq(nm, "new") || nt_kind(nt, rv) != NK_ConstantReadNode || nt_ref(nt, id, "block") >= 0) return 0;
   const char *kn = nt_str(nt, rv, "name");
-  int kc = kn ? comp_class_index(c, kn) : -1;
+  int kc = kn ? const_node_class_index(c, rv) : -1;
   if (kc < 0) return kn && is_builtin_class_name(kn) && !scope_named(c, "new", 1);
   if (is_descendant(c, kc, cls) || scope_named(c, "new", 1)) return 0;
   for (int s = 0; s < c->nscopes; s++)

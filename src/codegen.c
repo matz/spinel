@@ -14349,6 +14349,15 @@ static const char *const obj_to_json_guard_cls[][2] = {
 
 /* Is method mi, which cid's lookup of #to_json answers, one the dispatch
    below can call as CRuby's json would call it: -1 for a shape it cannot. */
+/* A #to_json of optional keywords and a keyword rest alone (`def
+   to_json(resolver: nil)`): json's generate passes it the State, one
+   positional argument, and CRuby raises ArgumentError (given 1, expected 0) */
+static int obj_to_json_kwonly(Compiler *c, Scope *m) {
+  if (m->nparams < 1 || m->rest_idx >= 0) return 0;
+  for (int i = 0; i < m->nparams; i++)
+    if (i != m->kwrest_idx && (!callee_has_kwarg(c, m, m->pnames[i]) || !m->pdefault || m->pdefault[i] < 0)) return 0;
+  return 1;
+}
 static int obj_to_json_shape(Compiler *c, int cid, int mi) {
   Scope *m = &c->scopes[mi];
   if (m->is_cmethod) return -1;
@@ -14360,15 +14369,21 @@ static int obj_to_json_shape(Compiler *c, int cid, int mi) {
      reflection arm, as before the no-value arm existed) */
   if (m->blk_param) return -1;
   if (!scope_has_callable_symbol(c, mi)) return -1;
-  if (m->nparams > 1) return -1;
-  if (m->nparams == 1) {
-    LocalVar *lv = scope_local(m, m->pnames[0]);
+  /* The parameters json's generate fills with its State alone: one
+     positional (`state` or `state = nil`), then a rest (`*a`, the State in
+     it where no positional takes it) and a keyword rest (`**k`, empty), as
+     a `def to_json(*a, **k)`, `def to_json(s = nil, *r)` or a `(...)`
+     forwarder has them (obj_to_json_args) */
+  if (obj_to_json_kwonly(c, m)) return mi;
+  int npos = 0;
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *lv = scope_local(m, m->pnames[i]);
     if (!lv) return -1;
-    /* `def to_json(*a)`: an empty rest array. One plain parameter (a
-       `def to_json(...)` forwarder, or `def to_json(state = nil)`) is the
-       State json's generate passes; the option-free C walk passes nil
-       (obj_to_json_arg), as a call with no State would. */
-    if (m->rest_idx == 0 ? lv->type != TY_POLY_ARRAY : m->rest_idx >= 0) return -1;
+    if (i == m->rest_idx) { if (lv->type != TY_POLY_ARRAY) return -1; continue; }
+    if (i == m->kwrest_idx) { if (lv->type != TY_SYM_POLY_HASH) return -1; continue; }
+    /* (a declared keyword, or a positional past the first or after the rest:
+       a value json never passes) */
+    if (callee_has_kwarg(c, m, m->pnames[i]) || npos++ || (m->rest_idx >= 0 && i > m->rest_idx)) return -1;
   }
   return mi;
 }
@@ -14442,23 +14457,33 @@ static int obj_to_json_state_cls(Compiler *c) {
   }
   return -1;
 }
-/* The argument the dispatch below passes a one-parameter #to_json, as
-   json's generate passes its State: a rest array of the walk's State
-   (sp_json_hook_args), the State for a State or poly parameter, or nil of
-   the parameter's type. */
-static const char *obj_to_json_arg(Compiler *c, int mi) {
+/* The arguments the dispatch below passes #to_json method mi (of a shape
+   obj_to_json_shape takes), as json's generate passes its State: to the
+   positional parameter, the State for a State or poly one, nil of its type
+   otherwise; to a rest, an array of the State where no positional took it
+   (sp_json_hook_args), an empty one where one did; to a keyword rest, an
+   empty Hash. Each with its leading comma, into b; one that allocates is a
+   rooted temporary pre declares, as the others allocate after it. */
+static void obj_to_json_args(Compiler *c, int mi, Buf *pre, Buf *b) {
   Scope *m = &c->scopes[mi];
-  int sc = obj_to_json_state_cls(c);
-  if (m->rest_idx == 0) return sc >= 0 ? ", sp_json_hook_args(w)" : ", sp_PolyArray_new()";
-  LocalVar *lv = scope_local(m, m->pnames[0]);
-  static char buf[128];
-  if (sc >= 0 && lv && lv->type == TY_POLY) {
-    snprintf(buf, sizeof buf, ", sp_box_nullable_obj((void *)sp_json_hook_state(w), %d)", sc);
-    return buf;
+  int sc = obj_to_json_state_cls(c), given = 0;
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *lv = scope_local(m, m->pnames[i]);
+    int t = ++g_tmp;
+    if (i == m->kwrest_idx)
+      buf_printf(pre, "sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); SP_GC_ROOT(_t%d); ", t, t);
+    else if (i == m->rest_idx)
+      buf_printf(pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", t,
+                 sc >= 0 && !given ? "sp_json_hook_args(w)" : "sp_PolyArray_new()", t);
+    else if (sc >= 0 && lv && lv->type == TY_POLY)
+      buf_printf(pre, "sp_RbVal _t%d = sp_box_nullable_obj((void *)sp_json_hook_state(w), %d); SP_GC_ROOT_RBVAL(_t%d); ", t, sc, t);
+    else if (sc >= 0 && lv && ty_is_object(lv->type) && ty_object_class(lv->type) == sc)
+      buf_printf(pre, "sp_%s *_t%d = sp_json_hook_state(w); SP_GC_ROOT(_t%d); ", c->classes[sc].c_name, t, t);
+    else t = 0;
+    if (t) buf_printf(b, ", _t%d", t);
+    else buf_printf(b, ", %s", default_value_from_compiler(c, lv ? lv->type : TY_POLY));
+    if (i != m->kwrest_idx) given = 1;
   }
-  if (sc >= 0 && lv && ty_is_object(lv->type) && ty_object_class(lv->type) == sc) return ", sp_json_hook_state(w)";
-  snprintf(buf, sizeof buf, ", %s", default_value_from_compiler(c, lv ? lv->type : TY_POLY));
-  return buf;
 }
 
 /* A reopened Rational or Complex is the guard form (mo_guard_class): its
@@ -14510,8 +14535,15 @@ static int obj_to_json_any(Compiler *c) {
    (sp_json_user_answer: CRuby's TypeError for anything but a String). */
 static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b) {
   Scope *m = &c->scopes[mi];
-  Buf call = {0};
-  buf_printf(&call, "%s(%s%s)", mc_method(c, m), self, m->nparams == 1 ? obj_to_json_arg(c, mi) : "");
+  if (obj_to_json_kwonly(c, m)) {
+    buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); return NULL;");
+    return;
+  }
+  Buf call = {0}, pre = {0};
+  buf_printf(&call, "%s(%s", mc_method(c, m), self);
+  obj_to_json_args(c, mi, &pre, &call);
+  buf_puts(&call, ")");
+  if (pre.p) buf_printf(b, "{ %s", pre.p);
   if (scope_ret_is_void(c, mi))   /* (a nil answer: CRuby's TypeError; a raise never returns here) */
     buf_printf(b, "%s; return sp_json_user_answer(sp_box_nil());", call.p);
   else if (m->ret == TY_STRING)   /* (a nil a String slot holds is CRuby's TypeError, not a missing answer) */
@@ -14521,7 +14553,8 @@ static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b)
     emit_boxed_ret_call(c, m, call.p, b);
     buf_puts(b, "; return sp_json_user_answer(r); }");
   }
-  free(call.p);
+  if (pre.p) buf_puts(b, " }");
+  free(call.p); free(pre.p);
 }
 /* The call of Object's #to_json (obj_to_json_root) on the boxed value v */
 static void emit_obj_to_json_root_call(Compiler *c, int root, Buf *b) {

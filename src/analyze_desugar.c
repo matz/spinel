@@ -387,10 +387,21 @@ int desugar_json_state_to_json(Compiler *c) {
     if (nt_safe_nav(nt, id)) continue;
     int an = 0, args = nt_ref(nt, id, "arguments");
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (an != 1) continue;
+    /* (one argument, or a list with a splat, `*rest, **kwrest` (a `(...)`
+       forwarder's expansion) or `s, *r`, whose length the run decides:
+       __to_json_call takes it as CRuby's *args does. A fixed count past one
+       stays the builtin's, which raises ArgumentError) */
+    if (an < 1 || an > 8) continue;
+    int spread = 0;
+    for (int i = 0; i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      int en = 0;
+      const int *el = ak == NK_KeywordHashNode ? nt_arr(nt, av[i], "elements", &en) : NULL;
+      if (ak == NK_SplatNode || (ak == NK_KeywordHashNode && en == 1 && nt_kind(nt, el[0]) == NK_AssocSplatNode)) spread = 1;
+    }
+    if (an > 1 && !spread) continue;
     if (json_package_main(nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)))) continue;
     if (nown < 0) nown = json_reopened_core_to_json(nt, own);
-    int arg = av[0];
     int cr = nt_new_node(nt, "ConstantReadNode");
     int nargs = nt_new_node(nt, "ArgumentsNode");
     int ow = nt_new_node(nt, nown > 0 ? "ArrayNode" : "NilNode");
@@ -406,8 +417,9 @@ int desugar_json_state_to_json(Compiler *c) {
     if (nown > 0) nt_node_set_arr(nt, ow, "elements", els, nel);
     nt_node_set_str(nt, cr, "name", "JSON");
     nt_node_set_int(nt, cr, "root_anchored", 1);   /* ::JSON, past a nested JSON */
-    int na[3] = { recv, ow, arg };
-    nt_node_set_arr(nt, nargs, "arguments", na, 3);
+    int na[10] = { recv, ow };
+    for (int i = 0; i < an; i++) na[2 + i] = av[i];
+    nt_node_set_arr(nt, nargs, "arguments", na, 2 + an);
     comp_grow_node_arrays(c);
     c->nscope[cr] = c->nscope[id];
     c->nscope[nargs] = c->nscope[id];

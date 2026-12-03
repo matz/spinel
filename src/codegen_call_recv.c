@@ -132,7 +132,7 @@ TyKind comp_recv_type(Compiler *c, int recv) {
      compiled to "unsupported call" (#4363). */
   if (recv >= 0 && t == TY_STRBUF) {
     Repr rp = repr_of(c, recv);
-    if (!rp.handle && rp.demand) t = TY_STRING;
+    if (t == TY_STRBUF && !rp.handle) t = TY_STRING;
   }
   if (t != TY_UNKNOWN || recv < 0) return t;
   NodeKind k = nt_kind(c->nt, recv);
@@ -5184,13 +5184,9 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           int vC = -1, nC = 0;
           int bind_recv = (rd_call || sub_blk) && g_n_argov < MAX_ARG_OVERRIDE;
           if (bind_recv) {
-            /* the call reads as a plain String, its marks lifted and its
-               handle type dropped as views */
+            /* the call reads as a plain String, its handle type dropped as a view */
             int was_sb = repr_of(c, recv).ty == TY_STRBUF;
-            vC = view_push_repr(c, recv, VR_STRBUF_BOX, 0);
-            view_push_repr(c, recv, VR_HANDLE_DEMAND, 0);
-            nC = 2;
-            if (was_sb) { view_push(c, recv, TY_STRING); nC = 3; }
+            if (was_sb) { vC = view_push(c, recv, TY_STRING); nC = 1; }
             view_bind_temp(recv, tob);
             if (late) snprintf(g_argov_text[g_n_argov - 1], ARGOV_TEXT_LEN, "SP_STR_B(_t%d)", tsb);
           }
@@ -13045,7 +13041,7 @@ void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *ar
     Repr hr = repr_of(c, id);
     Buf hb; memset(&hb, 0, sizeof hb);
     emit_native_super_keeps_handle(c, id, &hb);
-    if (hr.handle || hr.demand) buf_puts(b, hb.p);
+    if (hr.handle) buf_puts(b, hb.p);
     else buf_printf(b, "sp_strbuf_read(%s)", hb.p);
     free(hb.p);
     return;
@@ -13834,7 +13830,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         int hiv = comp_ivar_index(&c->classes[hk], hivn);
         Repr hrp = repr_of(c, id);
         int hboxed = hrp.as_ty == TY_POLY;
-        if (hiv >= 0 && c->classes[hk].ivar_types[hiv] == TY_STRBUF && (hrp.handle || hrp.demand || hboxed) &&
+        if (hiv >= 0 && c->classes[hk].ivar_types[hiv] == TY_STRBUF && (hrp.handle || hboxed) &&
             reader_override_handle_arms(c, id, cid, name, hboxed)) {
           NodeKind hrk = nt_kind(nt, recv);
           int hsimple = (hrk == NK_LocalVariableReadNode ||
@@ -13900,9 +13896,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "({ sp_String *_t%d = (", tvR);
         emit_expr(c, recv, b);
         buf_printf(b, ")%siv_%s; ", comp_ty_value_obj(c, rt) ? "." : "->", iv_c(rn2));
-        /* either mark is the same demand: strbuf_box carries it with the
-           node's type, strbuf_handle_demand without it (see compiler.h) */
-        if (repr_of(c, id).handle || repr_of(c, id).demand)
+        if (repr_of(c, id).handle)
           buf_printf(b, "_t%d; })", tvR);
         /* the only consumer READS the bytes and keeps no pointer past the
            call, so the live buffer serves it. The copy below is O(len) and
@@ -17020,7 +17014,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
            a new handle around its bytes, as emit_boxed_string wraps one) */
         if (repr_of(c, argv[i]).strbuf_src == RS_FRESH) {
           buf_puts(b, "SP_STR_HDL(");
-          int mk = view_push_repr(c, argv[i], VR_STRBUF_BOX, 0);
+          int mk = view_push(c, argv[i], TY_STRING);
           emit_str_expr(c, argv[i], b);
           view_pop(c, mk);
           buf_puts(b, ")");
@@ -17926,7 +17920,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          call answers; a String argument that is a handle is held as it,
          the dispatch's poly_arg_storage, and each arm stores it */
       Repr ir = repr_of(c, id);
-      int hv = (ty_is_string(at)) && (ir.handle || ir.demand) &&
+      int hv = (ty_is_string(at)) && ir.handle &&
                repr_write_share(c, id);
       int hs = hv || (at == TY_STRING && ar0.strbuf_src == RS_HANDLE);
       if (hs) at = TY_STRBUF;
@@ -17985,7 +17979,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          the call is read as a String answers the String it holds */
       Repr svr = repr_of(c, id);
       if (at == TY_STRBUF && comp_ntype(c, id) != TY_STRBUF &&
-          !((svr.demand || (svr.handle && repr_write_share(c, id)))))
+          !(svr.handle && repr_write_share(c, id)))
         buf_printf(b, " } (_t%d ? sp_String_cstr(_t%d) : NULL); })", tval, tval);
       /* the boxed nilable number answers as the call is read */
       else if (o_rhs && node_is_oint(c, id))

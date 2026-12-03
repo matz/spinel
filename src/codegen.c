@@ -2011,8 +2011,8 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
      String, with the mark lifted, as emit_boxed_strbuf reads it: this slot
      takes its bytes, and the marked form is the handle, which no
      conversion keeps in a const char * slot */
-  if (node >= 0 && comp_strbuf_box_stored(c, node) && store_value_kind(c, node) == TY_STRBUF) {
-    int sv = view_push_repr(c, node, VR_STRBUF_BOX, 0);
+  if (node >= 0 && store_value_kind(c, node) == TY_STRBUF) {
+    int sv = view_push(c, node, TY_STRING);
     emit_str_expr_ex(c, node, strict, b);
     view_pop(c, sv);
     return;
@@ -2497,18 +2497,6 @@ static int emit_boxed_write_handle(Compiler *c, int node, Buf *b) {
 /* A shared-mutable String's box, by where its handle comes from
    (repr_of's strbuf_src). */
 static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, Buf *b) {
-  /* a demanded `s.to_s` over a local holding the handle: the conversion
-     answers s's String, so the box is s's handle (an_str_conversion_local) */
-  if (comp_strbuf_box_stored(c, node)) {
-    int cr = an_str_conversion_local(c, node);
-    if (cr >= 0 && comp_ntype(c, cr) == TY_STRBUF) {
-      str_box_open(b, 1);
-      emit_local_ref(c, cr, nt_str(c->nt, cr, "name"), b);
-      str_box_close(b);
-      RC(RF_STRBUF_HANDLE, RW_NONE);
-      return;
-    }
-  }
   /* A narrowed read takes the handle out of its box; boxing that read
      hands on the original box, including through a captured local. */
   if (rp->strbuf_src == RS_SLOT_POLY) {
@@ -2595,7 +2583,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
      a string to wrap a fresh handle around (#3993). */
   if (rp->strbuf_src == RS_HANDLE && k == NK_InstanceVariableWriteNode) {
     str_box_open(b, 0);
-    int sv_mw = view_push_repr(c, node, VR_STRBUF_BOX, 0);
+    int sv_mw = view_push(c, node, TY_STRING);
     emit_expr(c, node, b);
     view_pop(c, sv_mw);
     str_box_close(b);
@@ -2611,7 +2599,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   if (rp->strbuf_src == RS_ELEM) {
     str_box_open(b, 1);
     buf_puts(b, "SP_STR_HDL(");   /* (one representation: the read's face) */
-    int sv_m2 = view_push_repr(c, node, VR_STRBUF_BOX, 0);
+    int sv_m2 = view_push(c, node, TY_STRING);
     emit_expr(c, node, b);
     view_pop(c, sv_m2);
     buf_puts(b, ")");
@@ -2629,9 +2617,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
        and a fixed buffer that held it decided between the handle and a
        copy of the String by how long the spliced body's text was) */
     Buf sref_h; memset(&sref_h, 0, sizeof sref_h);
-    int sv_mh = view_push_repr(c, node, VR_STRBUF_BOX, 1);
     int got_h = strbuf_slot_text(c, node, &sref_h);
-    view_pop(c, sv_mh);
     if (got_h) {
       str_box_handle(b, sref_h.p ? sref_h.p : "");
       free(sref_h.p);
@@ -2685,7 +2671,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   }
   { Buf eb0; memset(&eb0, 0, sizeof eb0);
     int sv_oh = g_one_held; g_one_held = 0;
-    int sv_mark = view_push_repr(c, node, VR_STRBUF_BOX, 0);   /* emit the plain string value */
+    int sv_mark = view_push(c, node, TY_STRING);   /* emit the plain string value */
     emit_str_expr(c, node, &eb0);
     view_pop(c, sv_mark);
     g_one_held = sv_oh;
@@ -2913,9 +2899,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
       TyKind ft0 = iv0 >= 0 ? c->classes[g_emitting_class_id].ivar_types[iv0] : TY_UNKNOWN;
       if (!ty_is_untyped(ft0)) {
         Buf ib; memset(&ib, 0, sizeof ib);
-        int sv_m0 = view_push_repr(c, node, VR_STRBUF_BOX, 0);
         emit_expr(c, node, &ib);
-        view_pop(c, sv_m0);
         emit_boxed_text(c, ft0, ib.p ? ib.p : "0", b);
         RC_TEXT(RW_TRANSPLANT);
         free(ib.p);

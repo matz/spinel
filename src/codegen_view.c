@@ -219,16 +219,12 @@ int view_held_handle(int node) { return view_held(node) && view_latest_has(node,
 static int view_read(Compiler *c, int kind, int id) {
   switch (kind) {
   case VK_TYPE:          return (int)c->ntype[id];
-  case VR_STRBUF_BOX:    return c->strbuf_box[id];
-  case VR_HANDLE_DEMAND: return c->strbuf_handle_demand[id];
   default:               return (int)c->nilnarrow[id];
   }
 }
 static void view_write(Compiler *c, int kind, int id, int v) {
   switch (kind) {
   case VK_TYPE:          comp_set_ntype(c, id, (TyKind)v); break;
-  case VR_STRBUF_BOX:    comp_set_strbuf_box(c, id, (unsigned char)v); break;
-  case VR_HANDLE_DEMAND: ((unsigned char *)c->strbuf_handle_demand)[id] = (unsigned char)v; break;
   default:               comp_set_nilnarrow(c, id, (TyKind)v); break;
   }
 }

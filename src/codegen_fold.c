@@ -3997,9 +3997,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   }
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
-  /* A demanded String memo uses the Array fold's handle accumulator.
+  /* A handle-typed String memo uses the Array fold's handle accumulator.
      Range elements come from a counter; the memo never needs an Array. */
-  int range = rt == TY_RANGE && repr_of(c, id).demand;
+  int range = rt == TY_RANGE && repr_of(c, id).as_ty == TY_STRBUF;
   /* an Array of one class (narrow_object_arrays) binds each element as its
      sp_X *, read from the pointer array as a walk's is */
   int objs = ty_is_ptr_array(rt) && ty_is_object(rr.elem);
@@ -4394,11 +4394,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      (e.g. a dyn-send body) boxes its scalar accumulator */
   int seedless_num = start == 1 && oint_kind(acc_ty);   /* an empty receiver answers nil */
   if (bacc) {
-    if (repr_of(c, id).demand) buf_printf(b, "sp_poly_as_strbuf(_t%d); })", tacc);
+    if (repr_of(c, id).as_ty == TY_STRBUF) buf_printf(b, "sp_poly_as_strbuf(_t%d); })", tacc);
     else if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "_t%d; })", tacc);
     else buf_printf(b, "sp_poly_unbox_s(_t%d); })", tacc);
   }
-  else if (hacc && !repr_of(c, id).demand && repr_of(c, id).as_ty == TY_STRING)
+  else if (hacc && repr_of(c, id).as_ty == TY_STRING)
     buf_printf(b, "SP_STR_B(_t%d); })", tacc);
   else if (repr_of(c, id).kind == RK_BOXED && acc_ty != TY_POLY) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
@@ -9996,7 +9996,7 @@ static void emit_arg_temp(Compiler *c, int v) {
   else if (to) emit_oint_expr(c, v, at, &hb);
   else if (fresh) {
     /* The rest store wraps this String in its handle after the hold. */
-    int mark = view_push_repr(c, v, VR_STRBUF_BOX, 0);
+    int mark = view_push(c, v, TY_STRING);
     emit_str_expr(c, v, &hb);
     view_pop(c, mark);
   }
@@ -13122,7 +13122,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       }
       /* As in emit_arg_temp, a fresh handle's input is still plain text. */
       if (fresh) {
-        int mark = view_push_repr(c, argv[k], VR_STRBUF_BOX, 0);
+        int mark = view_push(c, argv[k], TY_STRING);
         emit_str_expr(c, argv[k], &hb);
         view_pop(c, mark);
       }
@@ -13835,7 +13835,7 @@ TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
   /* --share-strings: a shared String slot too, read as its copy or, where
      the call answers a box, as its handle's box; a read under the handle
      demand keeps the slot's route */
-  if (owner->ivar_types[iv] == TY_STRBUF && repr_of(c, id).demand) return TY_UNKNOWN;
+  if (owner->ivar_types[iv] == TY_STRBUF && repr_of(c, id).as_ty == TY_STRBUF) return TY_UNKNOWN;
   return reader_override_arms(c, id, cid, name, owner->ivar_types[iv]) ? owner->ivar_types[iv] : TY_UNKNOWN;
 }
 

@@ -135,8 +135,6 @@ AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
 #define COMP_NODE_ZERO_ARRAYS(X) \
   X(ntype,                TyKind) \
   X(nilnarrow,            TyKind) \
-  X(strbuf_box,           unsigned char) \
-  X(strbuf_handle_demand, unsigned char) \
   X(strbuf_read_raw,      unsigned char) \
   X(nscope,               int) \
   X(empty_arr_recv,       char) \
@@ -7665,14 +7663,6 @@ int comp_class_kw_init(Compiler *c, int ci) {
    its name and to_s, a positional Struct or a Data class (#3947) */
 const char *comp_class_inspect_suffix(Compiler *c, int ci, const char *name) {
   return is_inspect_name(name) && comp_class_kw_init(c, ci) ? "(keyword_init: true)" : "";
-}
-
-TyKind comp_ask_without_box_mark(Compiler *c, int id, TyKind (*ask)(Compiler *, int)) {
-  unsigned char was = c->strbuf_box[id];
-  ((unsigned char *)c->strbuf_box)[id] = 0;
-  TyKind t = ask(c, id);
-  ((unsigned char *)c->strbuf_box)[id] = was;
-  return t;
 }
 
 void comp_stamp_new_scope(Compiler *c, int base, int sc) {

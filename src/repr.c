@@ -1016,7 +1016,7 @@ int repr_call_returns_handle(Compiler *c, int v) {
 int repr_boxed_reader_handle(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0 || nt_kind(nt, v) != NK_CallNode ||
-      (comp_ntype_settled(c, v) != TY_STRING && !(comp_ntype_settled(c, v) == TY_STRBUF && comp_strbuf_box_stored(c, v))) ||
+      comp_ntype_settled(c, v) != TY_STRING ||
       nt_ref(nt, v, "block") >= 0 ||
       nt_ref(nt, v, "arguments") >= 0) return 0;
   int recv = nt_ref(nt, v, "receiver");
@@ -1211,12 +1211,6 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
   /* a reader call (or a call answering its receiver) that renders the
      handle itself */
   if (k == NK_CallNode) {
-    /* A demanded `s.to_s` over a local holding the handle boxes that
-       handle, as emit_boxed_strbuf does (an_str_conversion_local). */
-    if (comp_strbuf_box_stored(c, node)) {
-      int cr = an_str_conversion_local(mc, node);
-      if (cr >= 0 && comp_ntype(c, cr) == TY_STRBUF) return RS_HANDLE;
-    }
     /* A boxed receiver route keeps its handle beside fresh user answers. */
     if (repr_boxed_to_s_operand(mc, node) >= 0) return RS_HANDLE;
     /* A conversion keeps its operand's handle only where the operand has
@@ -1226,21 +1220,16 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
     if (repr_string_conversion_operand(mc, node) >= 0)
       return repr_conversion_hands_handle(mc, node) ? RS_HANDLE : RS_FRESH;
     if (repr_env_store_operand(mc, node) >= 0) return RS_HANDLE;
-    /* A demanded call whose return route carries a handle is already that
+    /* A handle-typed call whose return route carries a handle is already that
        handle, including when operand ordering holds it in a temp. */
-    if (comp_strbuf_handle_demand_stored(c, node) && repr_call_returns_handle(mc, node)) return RS_DEMANDED;
+    if (comp_ntype(c, node) == TY_STRBUF && repr_call_returns_handle(mc, node)) return RS_DEMANDED;
     /* A container store can mark the reader itself as the handle too. */
     if (repr_boxed_reader_handle(mc, node)) return RS_DEMANDED;
     /* The implicit-self reader boxes its slot too, not a fresh String. */
-    if ((comp_strbuf_box_stored(c, node) || comp_strbuf_handle_demand_stored(c, node)) &&
-        strbuf_self_reader_slot(mc, node)) return RS_DEMANDED;
+    if (comp_ntype(c, node) == TY_STRBUF && strbuf_self_reader_slot(mc, node)) return RS_DEMANDED;
     int r = nt_ref(nt, node, "receiver");
-    if (r >= 0 && ty_is_object(comp_ntype(c, r)) &&
-        (strbuf_marked_yields_handle(mc, node) || comp_strbuf_handle_demand_stored(c, node)))
+    if (r >= 0 && ty_is_object(comp_ntype(c, r)) && strbuf_marked_yields_handle(mc, node))
       return RS_DEMANDED;
-    /* A boxed return pickup keeps its published handle too. A demanded
-       reader above already emits the handle, including from a held temp. */
-    if (comp_strbuf_box_stored(c, node) && repr_call_returns_handle(mc, node)) return RS_HANDLE;
   }
   /* a String value stored where a handle is demanded: a fresh one */
   return RS_FRESH;
@@ -1261,14 +1250,9 @@ int repr_handle_apart(Repr r) {
    still dispatching as a String, which comp_recv_type answers for. That
    split is the whole point of the second array (#4363). */
 TyKind repr_stored_type(const Compiler *c, int id, TyKind t) {
-  /* (--share-strings: a value the analysis typed as the handle that is
-     demanded as one is stored as one, as any other demanded value is:
-     `{ |t| u = t }` spliced under a demand, the write of a handle local) */
-  if (t == TY_STRBUF) return comp_strbuf_box_stored(c, id) || (comp_strbuf_handle_demand_stored(c, id)) ? TY_STRBUF : TY_STRING;
-  /* (a boxed value is held in its box whatever is asked of it: a reader
-     whose ivar widened past a String answers the box, which a handle's
-     slot did not take, and the C did not build) */
-  if (comp_strbuf_handle_demand_stored(c, id) && t != TY_POLY) return TY_STRBUF;
+  /* A narrowed TY_POLY local read keeps its byte face while its narrowed
+     slot retains TY_STRBUF identity. */
+  if (t == TY_STRBUF && comp_nilnarrow_stored(c, id) == TY_STRBUF) return TY_STRING;
   return t;
 }
 
@@ -1336,8 +1320,7 @@ Repr repr_of(const Compiler *c, int node) {
   }
   repr_layout(&r, r.as_ty);
   r.narrowed = comp_nilnarrow_stored(c, node);
-  r.handle = comp_strbuf_box_stored(c, node) != 0;
-  r.demand = comp_strbuf_handle_demand_stored(c, node) != 0;
+  r.handle = r.as_ty == TY_STRBUF;
   r.read_raw = c->strbuf_read_raw ? c->strbuf_read_raw[node] != 0 : 0;
   /* a node is boxed as the type it is stored as; a nil-guard narrowing is
      read where the value is used, not where it is boxed */

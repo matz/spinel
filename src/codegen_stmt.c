@@ -1561,10 +1561,8 @@ void emit_strbuf_value(Compiler *c, int v, Buf *b);
    call still performs its normal dispatch, evaluation and nil checks. */
 void emit_native_string_handle(Compiler *c, int v, Buf *b) {
   int vt = view_push(c, v, TY_STRBUF);
-  int vd = view_push_repr(c, v, VR_HANDLE_DEMAND, 1);
-  int vb = view_push_repr(c, v, VR_STRBUF_BOX, 0);
   emit_expr(c, v, b);
-  view_pop(c, vb); view_pop(c, vd); view_pop(c, vt);
+  view_pop(c, vt);
 }
 
 void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
@@ -1623,11 +1621,11 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   if (x < 0) return 0;
   v = nt_paren_single(nt, v);
   if (cplan_user(c, v).dispatch != CP_NONE) {
-    int sb = view_push_repr(c, v, VR_STRBUF_BOX, 0);
-    int sd = view_push_repr(c, v, VR_HANDLE_DEMAND, 1);
-    int st = view_push(c, v, TY_STRING);
+    int sv_oh = g_one_held; g_one_held = 0;
+    buf_puts(b, "SP_STR_HDL(");
     emit_expr(c, v, b);
-    view_pop(c, st); view_pop(c, sd); view_pop(c, sb);
+    buf_puts(b, ")");
+    g_one_held = sv_oh;
     return 1;
   }
   int t = ++g_tmp;
@@ -1642,13 +1640,12 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   if (sn) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_String *)NULL : ", t);
   if (!native) str_new_handle_open(b);
   int mark = view_bind_temp(x, t);
-  int sv = view_push_repr(c, v, VR_STRBUF_BOX, 0);
-  int sd = view_push_repr(c, v, VR_HANDLE_DEMAND, 0);
+  int sv = repr_of(c, v).as_ty == TY_STRBUF ? view_push(c, v, TY_STRING) : -1;
   if (sn) g_sn_skip = v;
   if (native) emit_native_string_handle(c, v, b);
   else emit_expr(c, v, b);
   g_sn_skip = sn_skip;
-  view_pop(c, sd); view_pop(c, sv);
+  if (sv >= 0) view_pop(c, sv);
   view_unbind(mark);
   if (!native) str_new_handle_close(b);
   buf_puts(b, "; })");
@@ -1693,7 +1690,7 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
    NoMethodError for id there, as the copy's own check did. */
 /* A handle held for a nullable receiver must be tested before mutation. */
 static int strbuf_call_result_may_nil(Compiler *c, int recv) {
-  return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && (comp_strbuf_box_stored(c, recv) || comp_strbuf_handle_demand_stored(c, recv));
+  return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && repr_of(c, recv).as_ty == TY_STRBUF;
 }
 static int strbuf_route_recv(Compiler *c, int id, int recv, Buf *out);
 int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
@@ -1911,7 +1908,7 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      the receiver is another call that answers a nullable handle. */
   if (sn_guard_pending(c, v) && repr_call_returns_handle(c, nt_ref(c->nt, v, "receiver"))) {
     const NodeTable *nt = c->nt;
-    int token = view_push_repr(c, v, VR_HANDLE_DEMAND, 1);
+    int token = view_push(c, v, TY_STRBUF);
     int handled = emit_call_safe_nav_arms(c, v, b, nt, nt_str(nt, v, "name"), nt_ref(nt, v, "receiver"));
     view_pop(c, token);
     if (handled) return;
@@ -1998,7 +1995,7 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      conversion (#9278) */
   else if (rpv.as_ty == TY_STRBUF && emit_strbuf_boxed_store(c, v, b)) { }
   else if (rpv.as_ty == TY_STRBUF) {
-    int sv = view_push_repr(c, v, VR_STRBUF_BOX, 0);
+    int sv = view_push(c, v, TY_STRING);
     Buf e; memset(&e, 0, sizeof e);
     emit_str_expr(c, v, &e);
     strbuf_new_of_text(c, v, e.p, b);
@@ -21345,9 +21342,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       int bo = !g_ie_res_poly && g_ie_next_oint && oint_kind(g_ie_next_ty) && g_loop_break_var == g_ie_next_var;
       if (bvargc > 0) {
         emit_indent(b, indent); buf_printf(b, "%s = ", g_loop_break_var);
-        /* a break that leaves a loop read as the handle (emit_strbuf_route) */
-        if (comp_strbuf_handle_demand_stored(c, id)) emit_strbuf_handle_of(c, bvargs[0], b);
-        else if (g_ie_res_poly) emit_boxed(c, bvargs[0], b);
+        if (g_ie_res_poly) emit_boxed(c, bvargs[0], b);
         else if (bo) emit_oint_expr(c, bvargs[0], g_ie_next_ty, b);
         else emit_expr(c, bvargs[0], b);
         buf_puts(b, ";\n");
@@ -21444,7 +21439,6 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         }
         /* (one representation: a bytes slot takes a value of either face as its bytes) */
         else if (g_ie_next_ty == TY_STRING) { buf_puts(b, "SP_STR_B("); emit_expr(c, nv[0], b); buf_puts(b, ")"); }
-        else if (comp_strbuf_handle_demand_stored(c, id)) emit_strbuf_handle_of(c, nv[0], b);
         else if (g_ie_next_oint && oint_kind(g_ie_next_ty)) emit_oint_expr(c, nv[0], g_ie_next_ty, b);
         else if (ty_is_int_or_float(g_ie_next_ty)) {
           /* a plain slot never holds a nil: the backstop */

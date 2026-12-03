@@ -48,8 +48,7 @@ typedef struct {
                              String, Array, Hash or IO the nil fact
                              (analyze_nil.c, #7444) says may be; any other
                              pointer whose NULL is its nil */
-  unsigned handle:1;      /* a read that yields the shared String handle */
-  unsigned demand:1;      /* stored as the handle without moving the type */
+  unsigned handle:1;      /* a read or slot that yields the shared String handle */
   unsigned read_raw:1;    /* a handle read whose consumer only reads bytes */
   unsigned dyn_cls:1;     /* an object of a class with subclasses: its box
                              reads the class id from the object */

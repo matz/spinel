@@ -10725,7 +10725,7 @@ static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int boxed, int t
      own emitter may answer the plain String (`+""`, `"".dup`, an interpolation:
      the mark only asks for it, #7833): the value is taken as the handle, or
      wrapped in a fresh one */
-  int as_handle = !boxed && ty == TY_STRBUF && comp_strbuf_box_stored(c, node) &&
+  int as_handle = !boxed && ty == TY_STRBUF && repr_of(c, node).as_ty == TY_STRBUF &&
                   nt_kind(c->nt, node) != NK_LocalVariableReadNode &&
                   nt_kind(c->nt, node) != NK_InstanceVariableReadNode;
   /* a read that answers a boxed value (an element of a poly Hash) carries
@@ -12015,7 +12015,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          in its place (emit_poly_arg_temp) */
       int ran = subtree_has_side_effect(c, recv);
       Repr svr0 = repr_of(c, id);
-      int setter_handle = is_setter_val && (svr0.demand || (svr0.handle && repr_write_share(c, id)));
+      int setter_handle = is_setter_val && (svr0.handle && repr_write_share(c, id));
       /* --share-strings: a setter read as a String, where a writer changes
          the String it is handed (`(o.a = +"ef").size`): the argument's
          handle too, in its htmp, read once the arm ran */
@@ -12438,7 +12438,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       Repr svr = repr_of(c, id);
       if (!pd_done && setter_late && htmp[0]) buf_printf(b, " sp_strbuf_read(_t%d); })", htmp[0]);
       else if (!pd_done && is_setter_val && atmp_ty[0] == TY_STRBUF && rr.as_ty == TY_STRING &&
-          !((svr.demand || (svr.handle && repr_write_share(c, id))))) {
+          !(svr.handle && repr_write_share(c, id))) {
         char sref[32]; snprintf(sref, sizeof sref, "_t%d", atmp[0]);
         buf_puts(b, " ");
         emit_strbuf_node_read(c, id, sref, b);
@@ -12618,7 +12618,7 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
       argc != 1)
     return 0;
   Repr hr = repr_of(c, id);
-  int shr = native_assign_keeps(c, id) != NULL, hv = shr && (hr.handle || hr.demand);
+  int shr = native_assign_keeps(c, id) != NULL, hv = shr && hr.handle;
   Buf hb; memset(&hb, 0, sizeof hb);
   buf_printf(&hb, "%s(", m->share_csym);
   emit_expr(c, recv, &hb);
@@ -15463,7 +15463,8 @@ static int emit_super_exc_no_init(Compiler *c, int id, int ci, Buf *b) {
   for (int i = 0; i < s->nparams; i++) {
     LocalVar *lv = scope_local(s, s->pnames[i]);
     c->nscope[pv[i]] = c->nscope[rd[i]] = c->nscope[id];
-    comp_set_ntype(c, rd[i], lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY);
+    TyKind pt = lv && lv->type != TY_UNKNOWN ? (lv->type == TY_STRBUF ? TY_STRING : lv->type) : TY_POLY;
+    comp_set_ntype(c, rd[i], pt);
   }
   emit_exc_new_no_init(c, id, ci, s->nparams, pv, b);
   free(pv); free(rd);
@@ -28787,7 +28788,7 @@ int call_is_field_read(Compiler *c, int id, int *allocates) {
   ClassInfo *owner = &c->classes[rdc >= 0 ? rdc : cid];
   int iv = comp_ivar_index(owner, ivn);
   Repr rp = repr_of(c, id);
-  if (allocates && iv >= 0 && owner->ivar_types[iv] == TY_STRBUF && !rp.handle && !rp.demand &&
+  if (allocates && iv >= 0 && owner->ivar_types[iv] == TY_STRBUF && !rp.handle &&
       !(rp.read_raw && decide_node(c->nt, id, "strbuf-raw", NULL)))
     *allocates = 1;
   return 1;
@@ -29393,7 +29394,7 @@ static void render_operand(Compiler *c, int node, int fresh, int handle, int oin
   g_pre = pre;
   if (handle) emit_strbuf_handle_of(c, node, out);
   else if (fresh) {
-    int v = view_push_repr(c, node, VR_STRBUF_BOX, 0);
+    int v = view_push(c, node, TY_STRING);
     emit_str_expr(c, node, out);
     view_pop(c, v);
   }
@@ -29608,7 +29609,7 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
        has an effect is not asked: `1 / z` raises) */
     if (later && !ran && (i >= has_recv || r.as_ty != TY_POLY) &&
         operand_binds_as_value(nt_kind(c->nt, v)) && !operand_reads_string_slot(c, v) &&
-        (needs_root(r.as_ty) || r.as_ty == TY_POLY) && r.as_ty != TY_STRBUF && !r.handle && !r.demand &&
+        (needs_root(r.as_ty) || r.as_ty == TY_POLY) && r.as_ty != TY_STRBUF && !r.handle &&
         !repr_frozen_literal_alone(c, v) && operand_allocates_beside(c, v))
       held[i] = 1;
     /* (a read of a Rational, Complex or Range a dispatch boxes copies it
@@ -31130,9 +31131,9 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       /* (a reader whose box is the handle, repr_boxed_reader_handle, is read
          with the handle demanded) */
       if (!got && nt_kind(nt, node[i]) == NK_CallNode && repr_boxed_reader_handle(c, node[i])) {
-        int sd = view_push_repr(c, node[i], VR_HANDLE_DEMAND, 1);
+        int sv_oh = g_one_held; g_one_held = 0;
         emit_expr(c, node[i], &hb);
-        view_pop(c, sd);
+        g_one_held = sv_oh;
         got = hb.p != NULL;
       }
       if (got) {
@@ -31930,13 +31931,13 @@ static int emit_recv_snapshot(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, ref.p, th);
     free(ref.p);
-    int sv = view_push_repr(c, recv, VR_STRBUF_BOX, 1), st = view_push(c, recv, TY_STRBUF);
+    int st = view_push(c, recv, TY_STRBUF);
     ran_first_bind(recv, th, th);
     int saved = g_recv_snapshot_node;
     g_recv_snapshot_node = id;
     emit_call(c, id, b);
     g_recv_snapshot_node = saved;
-    view_unbind(mark); view_pop(c, st); view_pop(c, sv);
+    view_unbind(mark); view_pop(c, st);
     return 1;
   }
   free(ref.p);
@@ -33372,7 +33373,7 @@ int strbuf_self_reader_slot(Compiler *c, int id) {
 int strbuf_self_reader_handle(Compiler *c, int id) {
   if (!strbuf_self_reader_slot(c, id)) return 0;
   Repr rp = repr_of(c, id);
-  return rp.handle || rp.demand;
+  return rp.handle;
 }
 
 /* The type the dispatch for call `id` (mi its method on dispatch_cid)
@@ -33459,7 +33460,7 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
       snprintf(hb, sizeof hb, "%s%siv_%s", g_self, g_self_deref, iv_c(rn));
       if (emit_reader_override_handle(c, id, dispatch_cid, name, g_self, hb, 1, b)) return 1;
     }
-    if (rty == TY_STRBUF && !rp.handle && !rp.demand) {
+    if (rty == TY_STRBUF && !rp.handle) {
       int tv = ++g_tmp;
       buf_printf(&rb, "({ sp_String *_t%d = %s%siv_%s; sp_strbuf_read(_t%d); })",
                  tv, g_self, g_self_deref, iv_c(rn), tv);
@@ -37572,17 +37573,6 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
     }
   }
-  if (repr_of(c, id).demand && repr_boxed_reader_handle(c, id) && repr_of(c, id).ty == TY_STRING) {
-    int sd = view_push_repr(c, id, VR_HANDLE_DEMAND, 0);
-    int sv = view_push(c, id, TY_POLY);
-    buf_puts(b, "SP_STR_HDL(");
-    emit_expr(c, id, b);
-    buf_puts(b, ")");
-    view_pop(c, sv);
-    view_pop(c, sd);
-    return;
-  }
-
   /* A program's own reopen of a builtin primitive owns the name, as it does
      in CRuby: `class Integer; def abs; 999; end; end` makes `(-5).abs` answer
      999, not the builtin 5. The reopened method is emitted (sp_Integer_abs),

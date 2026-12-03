@@ -9919,7 +9919,7 @@ static TyKind infer_call_prelude(Compiler *c, int id) {
       int value = nt_int(c->nt, id, "cext_const_node", 0) - 1;
       if (value >= 0) {
         TyKind type = infer_type(c, value);
-        return comp_strbuf_box_stored(c, id) && type == TY_STRING ? TY_STRBUF : type;
+        return type;
       }
       int recv = nt_ref(c->nt, id, "receiver"), argc = 0, an = nt_ref(c->nt, id, "arguments");
       const int *argv = an >= 0 ? nt_arr(c->nt, an, "arguments", &argc) : NULL;
@@ -12872,16 +12872,6 @@ TyKind infer_uncached(Compiler *c, int id) {
   const char *ty = nt_type(nt, id);
   if (!ty) return TY_UNKNOWN;
   NodeKind nk = nt_kind(nt, id);
-  /* A read marked strbuf_box yields the shared sp_String* HANDLE, whatever
-     the node kind: a container-stored local read, a demanded string literal
-     element, or a demanded call-result store (#3227). The mark is set on
-     a String; a value that has since widened to poly is no handle -- the
-     demand saw `x.to_s.strip` while the re-narrow had x re-cleared, and
-     the box the value now is was handed on as a String. */
-  if (comp_strbuf_box_stored(c, id)) {
-    TyKind u = comp_ask_without_box_mark(c, id, infer_uncached);
-    return u == TY_POLY ? TY_POLY : TY_STRBUF;
-  }
   /* a multiple assignment's element, read back for desugar_masgn_store_evidence:
      a method returning a fixed tuple answers that element's own type (a
      negative position counts from the end) */
@@ -14367,6 +14357,9 @@ TyKind infer_type(Compiler *c, int id) {
     int sn_recv = nt_ref(c->nt, id, "receiver");
     if (nt_safe_nav(c->nt, id) && sn_recv >= 0) t = TY_POLY;
   }
+  /* TY_STRBUF is a slot-storage refinement; expression nodes carry TY_STRING
+     unless codegen opens an explicit TY_STRBUF view. */
+  if (t == TY_STRBUF) t = TY_STRING;
   /* Nor is a pure read's answer recorded (an_pure_reads): it is asked after
      the analysis, under whatever view codegen has open. */
   if (!an_builtin_only && !an_pure_reads && id != an_pinned_node) {

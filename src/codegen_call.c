@@ -3838,6 +3838,11 @@ void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b) {
 /* Kernel#Rational's argument: as emit_rat_coerce, but a boxed nil is the
    TypeError Rational(nil) raises rather than the integer 0. */
 static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
+  /* a String parses as Rational(String) does, not as its address */
+  if (comp_ntype(c, node) == TY_STRING || comp_ntype(c, node) == TY_STRBUF) {
+    buf_puts(b, "sp_str_to_r_strict("); emit_str_expr(c, node, b); buf_puts(b, ")");
+    return;
+  }
   if (repr_of(c, node).kind == RK_BOXED) {
     buf_puts(b, "sp_poly_kernel_rational_arg("); emit_expr(c, node, b); buf_puts(b, ")");
     return;
@@ -6437,10 +6442,35 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       free(sb.p);
       return 1;
     }
-    /* two String arguments are the quotient of the two parsed values (#3720) */
-    if (argc == 2 && comp_ntype(c, argv[0]) == TY_STRING && comp_ntype(c, argv[1]) == TY_STRING) {
-      buf_puts(b, "sp_rational_div(sp_str_to_r_strict("); emit_expr(c, argv[0], b);
-      buf_puts(b, "), sp_str_to_r_strict("); emit_expr(c, argv[1], b); buf_puts(b, "))");
+    /* A String argument beside another is its parsed value, and the answer
+       the quotient of the two (#3720), whatever the other one is. Beside a
+       Bignum the quotient is the boxed one. */
+    int str_arg = argc == 2 &&
+      (comp_ntype(c, argv[0]) == TY_STRING || comp_ntype(c, argv[0]) == TY_STRBUF ||
+       comp_ntype(c, argv[1]) == TY_STRING || comp_ntype(c, argv[1]) == TY_STRBUF);
+    if (str_arg && (repr_of(c, argv[0]).big || repr_of(c, argv[1]).big)) {
+      buf_puts(b, "sp_poly_quo(");
+      for (int k = 0; k < 2; k++) {
+        if (k) buf_puts(b, ", ");
+        TyKind tk = comp_ntype(c, argv[k]);
+        if (tk == TY_STRING || tk == TY_STRBUF) {
+          /* (a big Rational's reader is promote's) */
+          buf_puts(b, g_promote_mode ? "sp_str_to_r_strict_v(" : "sp_box_rational(sp_str_to_r_strict(");
+          emit_str_expr(c, argv[k], b);
+          buf_puts(b, g_promote_mode ? ")" : "))");
+        }
+        else emit_boxed(c, argv[k], b);
+      }
+      buf_puts(b, ")");
+      return 1;
+    }
+    if (str_arg && comp_ntype(c, argv[0]) != TY_NIL && comp_ntype(c, argv[1]) != TY_NIL &&
+        comp_ntype(c, argv[0]) != TY_COMPLEX && comp_ntype(c, argv[1]) != TY_COMPLEX) {
+      buf_puts(b, "sp_rational_div(");
+      emit_rat_kernel_arg(c, argv[0], b);
+      buf_puts(b, ", ");
+      emit_rat_kernel_arg(c, argv[1], b);
+      buf_puts(b, ")");
       return 1;
     }
     /* Neither component has a rational reading when it is statically nil

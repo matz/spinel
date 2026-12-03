@@ -5517,11 +5517,13 @@ static SP_UNUSED sp_RbVal sp_poly_int_powmod_recv(sp_RbVal v, sp_RbVal e, sp_RbV
 static sp_RbVal sp_poly_int_ceildiv(sp_RbVal v, sp_RbVal d) {
   if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("ceildiv", v);
   if (v.tag == SP_TAG_INT && d.tag == SP_TAG_INT) return sp_box_int(sp_ceildiv(v.v.i, d.v.i));
-  /* CRuby: -div(-other). Integer#div, not `/`: over a Float divisor `/` is
-     the real quotient, so 7.ceildiv(2.5) answered 2.8 (CRuby: 3) and a NaN
-     divisor NaN (CRuby FloatDomainError) */
+  /* CRuby: -div(0 - other). Integer#div, not `/`: over a Float divisor `/`
+     is the real quotient, so 7.ceildiv(2.5) answered 2.8 (CRuby: 3) and a
+     NaN divisor NaN (CRuby FloatDomainError). `0 - other`, not `-other`:
+     the subtraction runs the coerce protocol, so nil, a Symbol or an Array
+     is its TypeError rather than a divisor read as 0. */
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(d);
-  sp_RbVal nd = sp_poly_neg(d); SP_GC_ROOT_RBVAL(nd);
+  sp_RbVal nd = sp_poly_sub(sp_box_int(0), d); SP_GC_ROOT_RBVAL(nd);
   sp_RbVal q = sp_poly_div_m(v, nd); SP_GC_ROOT_RBVAL(q);
   return sp_poly_neg(q);
 }

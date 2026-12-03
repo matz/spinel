@@ -7413,8 +7413,8 @@ static int cvb_reflect_name(const char *m, int cls_typed) {
   return sp_streq(m, "singleton_methods") || (!cls_typed && sp_streq(m, "singleton_class?"));
 }
 /* The constant a const_get or const_defined? asks by a name written out
-   (`:SEEK_SET`, "WNOHANG", one segment), with no second argument or a
-   literal one; NULL for another call. The dispatch of a class value finds
+   (`:SEEK_SET`, "WNOHANG", one segment), with no second argument or one of
+   any value; NULL for another call. The dispatch of a class value finds
    the program's constants at run time, not a builtin's (IO::SEEK_SET),
    which a call on the builtin's constant answers, its NameError or false
    for one it lacks too. */
@@ -7423,13 +7423,21 @@ static const char *cvb_const_arg(const NodeTable *nt, const char *m, int argc, c
   if (argc < 1 || argc > 2) return NULL;
   if (argc == 2) {
     NodeKind k2 = nt_kind(nt, argv[1]);
-    if (k2 != NK_TrueNode && k2 != NK_FalseNode && k2 != NK_NilNode) return NULL;
+    if (k2 == NK_SplatNode || k2 == NK_BlockArgumentNode || k2 == NK_KeywordHashNode) return NULL;
   }
   NodeKind k = nt_kind(nt, argv[0]);
   const char *cn = k == NK_SymbolNode ? nt_str(nt, argv[0], "value")
                  : k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
   if (!cn || !*cn || strstr(cn, "::") || !(cn[0] >= 'A' && cn[0] <= 'Z')) return NULL;
   return cn;
+}
+/* A const_get or const_defined? of a name written out (cvb_const_arg)
+   whose inherit flag is not `true`: the own-only search, or one the flag's
+   value picks at run time. The dispatch of a class value searches with
+   inheritance alone, so each program class the value can be takes an arm
+   too, where the call on its constant answers. */
+static int cvb_const_own(const NodeTable *nt, const char *m, int argc, const int *argv) {
+  return argc == 2 && nt_kind(nt, argv[1]) != NK_TrueNode && cvb_const_arg(nt, m, argc, argv) != NULL;
 }
 static int disp_raise_parts(Compiler *c, const char *name, int em, int recv, int args, int ar, int vcall);
 /* `r.m(args)` on a boxed receiver, where m is a class method of a builtin
@@ -7458,8 +7466,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      (cvb_class_unanswered), so its last arm raises NoMethodError; and not
      for a Time maker, which rewrite_time_maker_class_value gives its arms */
   int cls_typed = rty == TY_CLASS;
-  int reflect = cvb_reflect_name(nm, cls_typed);
   int argc; const int *argv = nt_call_args(nt, id, &argc);
+  int const_own = !nt_int(nt, id, "dyn_arm", 0) && cvb_const_own(nt, nm, argc, argv);
+  int reflect = cvb_reflect_name(nm, cls_typed) || const_own;
   /* (not an arm of a run-time name's const_get, whose candidates are the program's: desugar_dynamic_const_get_arms) */
   const char *carg = nt_int(nt, id, "dyn_arm", 0) ? NULL : cvb_const_arg(nt, nm, argc, argv);
   if (rty != TY_POLY && !(cls_typed && (carg || reflect || (cvb_class_unanswered(c, nm) && !is_time_ctor_name(nm))))) return 0;
@@ -7537,7 +7546,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      a node made for them; not a computed send's arm, which the dispatch
      finds by its node */
   int par = -1, inplace = 0;
-  if (nt_kind(nt, recv) != NK_LocalVariableReadNode && !(cls_typed && !carg) &&
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode && !(cls_typed && !carg) && !const_own &&
       !nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "dyn_name") && !nt_str(nt, id, "dyn_arm_below")) {
     par = nt_parents(nt)[id];
     inplace = par >= 0;
@@ -7557,9 +7566,11 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   }
   /* everything else: the call as written, left to the dispatch; on a
      Class value no class answers, CRuby's NoMethodError for it, after the
-     arguments are evaluated */
+     arguments are evaluated. Past the arms of an own-only constant search,
+     which take every class the value can be, the value is no module:
+     NoMethodError too */
   int keep;
-  if (cls_typed && !carg) {
+  if ((cls_typed && !carg) || const_own) {
     char head[160];
     snprintf(head, sizeof head, "undefined method '%s' for ", nm);
     int em = ast_str(nt, head);
@@ -7679,7 +7690,10 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     TyKind rty = infer_type(c, recv);
     if (rty != TY_POLY && rty != TY_CLASS) continue;
     if (nb < 0) nb = cvb_value_builtins(c, bval, 32);
-    if (nb == 0 && !cvb_reflect_name(nm, 0)) continue;
+    if (nb == 0 && !cvb_reflect_name(nm, 0)) {
+      int argc; const int *argv = nt_call_args(nt, id, &argc);
+      if (!cvb_const_own(nt, nm, argc, argv)) continue;
+    }
     if (cvb_split(c, id, nm, bval, nb)) changed = 1;
   }
   return changed;

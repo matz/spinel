@@ -1241,6 +1241,11 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	  { echo "infer-test: FAIL (each_with_index_map_typed: each_with_index.map / each.with_index.map no longer answers a typed Array: infer_indexed_each_terminal)"; ok=0; }; \
 	[ "$$(awk '/^static [^(]* sp_(rb_)?(fmap|imap|wmap|wmap1)\(.*\{$$/,/^\}/' "$$tmp/ewm.c" | grep -c 'Array_new_fresh')" = 4 ] || \
 	  { echo "infer-test: FAIL (each_with_index_map_typed: each_with_index.map no longer fills its result at the receiver length: map_fills_fresh)"; ok=0; }; \
+	for t in aset push opw; do \
+	  $(SPINEL) test/transient_box_$${t}_keeps_float_array.rb -c --no-line-map -o "$$tmp/tb_$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (transient_box_$${t}_keeps_float_array: -c)"; ok=0; }; \
+	  [ "$$(grep -c 'sp_FloatArray \* iv_pr;' "$$tmp/tb_$$t.c")" = 1 ] || \
+	    { echo "infer-test: FAIL (transient_box_$${t}_keeps_float_array: a value boxed only until the re-narrow widened @pr for good through the local aliasing it: propagate_alias_widening, alias_ivar_widened)"; ok=0; }; \
+	done; \
 	$(SPINEL) test/loop_block_value_while_reads.rb -c --no-line-map -o "$$tmp/lbv.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (loop_block_value_while_reads: -c)"; ok=0; }; \
 	[ "$$(awk '/^static inline [^(]* sp_(rb_)?(dots|dots_int|dots_from_one)\(.*\{$$/,/^\}/' "$$tmp/lbv.c" | grep -c '_hcvr[0-9]*_[0-9]* >= ')" -ge 3 ] || \
 	  { echo "infer-test: FAIL (a while in a map block's value no longer sees the start ahead of it and reads the second row in place: hc_prev_stmt)"; ok=0; }; \

@@ -2147,7 +2147,7 @@ static TyRef named_array_slot(Compiler *c, int recv) {
    slot of the variable a read or write names, as the holder rule resolves
    it (holder_of_node); whether it is a local, which infer_write_types
    resets and re-derives each round; and for an ivar its class and index. */
-typedef struct { TyRef slot; unsigned char local, reader; int cid, iv; } AliasSide;
+typedef struct { TyRef slot; unsigned char local, reader; int cid, iv; const LocalVar *lv; } AliasSide;
 
 /* May the receiver of `call` be an object of class cls, or of one sharing
    its slot? A boxed or unknown one may, and so may self where its class is
@@ -2375,7 +2375,7 @@ static int struct_member_set_by_new(Compiler *c, int cls, int iv) {
    holds, and any node that names no variable or reader. */
 static int alias_side(Compiler *c, int n, AliasSide *out) {
   HolderRef h;
-  out->slot = NULL; out->local = out->reader = 0; out->cid = out->iv = -1;
+  out->slot = NULL; out->local = out->reader = 0; out->cid = out->iv = -1; out->lv = NULL;
   /* a reader's call names the ivar it answers (`o.items`, a Struct
      member), resolved as the array source walk resolves it
      (ivar_src_slots), and taken on the source walk's terms: no writer
@@ -2405,7 +2405,7 @@ static int alias_side(Compiler *c, int n, AliasSide *out) {
   switch (h.kind) {
     case HK_LOCAL:
       if (h.lv->is_param || h.lv->is_block_param) return 0;
-      out->slot = &h.lv->type; out->local = 1;
+      out->slot = &h.lv->type; out->local = 1; out->lv = h.lv;
       return 1;
     case HK_GVAR: case HK_CONST:
       out->slot = &h.lv->type;
@@ -2436,14 +2436,52 @@ enum { VL_NIL = 1, VL_NARROW = 2 };
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts);
 
 static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm);
+/* Is local lv only another name for the slot `slot`: every write of it,
+   in its scope and its blocks', reads that slot (`x = @a`, `x = o.items`
+   of a reader of it: alias_side)? Any other write -- a literal, another
+   name, `||=`, a multiple assignment's target -- says no. */
+static int local_only_names_slot(Compiler *c, const LocalVar *lv, TyRef slot) {
+  static const NodeKind wk[] = {
+    NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode,
+    NK_LocalVariableAndWriteNode, NK_LocalVariableTargetNode };
+  const NodeTable *nt = c->nt;
+  if (!lv || !lv->name) return 0;
+  int saw = 0;
+  for (int k = 0; k < (int)(sizeof wk / sizeof wk[0]); k++)
+    NT_FOREACH_KIND(nt, wk[k], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, lv->name)) continue;
+      Scope *ws = comp_scope_of(c, w);
+      if (!ws || scope_local(ws, wn) != lv) continue;
+      if (wk[k] != NK_LocalVariableWriteNode) return 0;
+      int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+      AliasSide s;
+      if (v < 0 || !(alias_read_kind(nt_kind(nt, v)) || nt_kind(nt, v) == NK_CallNode) ||
+          !alias_side(c, v, &s) || s.slot != slot) return 0;
+      saw = 1;
+    }
+  return saw;
+}
+/* Does a class that inherits from cid, or that cid inherits from, also have
+   ivar ivn? The layouts are copied down, so the two copies of the slot join
+   on every round: a subclass no reached code names counts too
+   (is_descendant leaves it out, but its copy is still laid out). */
+static int ivar_in_class_family(Compiler *c, int cid, const char *ivn) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == cid || comp_ivar_index(&c->classes[k], ivn) < 0) continue;
+    for (int x = c->classes[k].parent; x >= 0; x = c->classes[x].parent) if (x == cid) return 1;
+    for (int x = c->classes[cid].parent; x >= 0; x = c->classes[x].parent) if (x == k) return 1;
+  }
+  return 0;
+}
 /* An ivar side the alias widening made the general container: marked for
    the re-narrow (ivar_alias_wide), and the parameters it is assigned hold
    their callers' Arrays, so they widen with it (a reader's ivar: in every
    class that shares the slot, ivar_writes_fresh). */
-static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const AliasSide *w, TyKind top) {
+static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const AliasSide *w, TyKind top, int keep) {
   int ch = 0;
   const char *ivn = c->classes[w->cid].ivars[w->iv];
-  c->classes[w->cid].ivar_alias_wide[w->iv] = 1;
+  if (keep) c->classes[w->cid].ivar_alias_wide[w->iv] = 1;
   /* a reader's ivar is one slot with its ancestors' and subclasses' (the
      layouts are copied down): they widen together, or the inherited merge
      joins the two kinds into a boxed value */
@@ -2452,7 +2490,7 @@ static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const Alia
              ? comp_ivar_index(&c->classes[k], ivn) : -1;
     if (kv < 0 || class_ivar_pinned(&c->classes[k], ivn) || c->classes[k].ivar_types[kv] == top) continue;
     ivar_set_type(&c->classes[k], kv, top);
-    c->classes[k].ivar_alias_wide[kv] = 1;
+    if (keep) c->classes[k].ivar_alias_wide[kv] = 1;
     ch = 1;
   }
   if (top != TY_POLY_ARRAY) return ch;
@@ -2671,7 +2709,17 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
       if (w->local) continue;
       changed = 1;
       if (w->iv < 0) continue;
-      alias_ivar_widened(c, ivw, w, top);
+      /* (not marked when the other name is a local that only ever holds
+         this ivar: it is re-derived from the ivar each round, so the
+         widening it carried is one its own stores make again or not --
+         a boxed value of a parameter not yet re-narrowed left the ivar the
+         general Array for good, though the value settled a Float. A slot
+         a subclass or an ancestor also lays out stays marked: reset, the
+         other copy joined it into a boxed value.) */
+      AliasSide *o = w == d ? r : d;
+      int sole = o->local && local_only_names_slot(c, o->lv, w->slot) &&
+                 !ivar_in_class_family(c, w->cid, c->classes[w->cid].ivars[w->iv]);
+      alias_ivar_widened(c, ivw, w, top, !sole);
     }
   }
   free(ev); free(big);
@@ -10791,7 +10839,7 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
     if (!member) ivar_writes_fresh(c, icls, ivn, 1, &ch, st, depth);
     AliasSide sd = { &ci->ivar_types[ivi], 0, 1, icls, ivi };
     if (*sd.slot != want) { ty_ref_set(c, sd.slot, want); ch = 1; }
-    ch |= alias_ivar_widened(c, NULL, &sd, want);
+    ch |= alias_ivar_widened(c, NULL, &sd, want, 1);
   }
   else ivar_writes_fresh(c, icls, ivn, 1, &ch, st, depth);
   st->nslot--;
@@ -15166,7 +15214,7 @@ static int struct_member_widens_arg(Compiler *c, int v, TyKind mt, TyKind at) {
   AliasSide sd;
   if (nt_kind(c->nt, v) == NK_CallNode && alias_side(c, v, &sd)) {
     ty_ref_set(c, sd.slot, mt);
-    alias_ivar_widened(c, NULL, &sd, mt);
+    alias_ivar_widened(c, NULL, &sd, mt, 1);
     return 1;
   }
   /* a new Array a builtin answers (`S.new(s.bytes)`) is held by the

@@ -15189,6 +15189,11 @@ static void sp_poly_puts_line_to(sp_RbVal recv, sp_RbVal line, const char *txt, 
 static void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) {
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_puts_val((sp_File *)recv.v.p, v); return; }
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
+  /* an object answering to_ary with an Array is that Array's lines, as
+     CRuby's rb_io_puts asks before it writes and as the IO path above asks
+     (sp_File_puts_val); nil keeps the object's to_s, any other answer is
+     the conversion's TypeError. The fresh Array stays rooted in v. */
+  v = sp_poly_puts_operand(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     /* one element per line, recursively; an Array holding itself prints
        CRuby's one `[...]` line instead of an endless descent */

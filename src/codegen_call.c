@@ -22951,6 +22951,23 @@ int builtin_cmethod_known_any(const char *name) {
   }
   return bsearch(&name, names, N, sizeof names[0], cmeth_name_cmp) != NULL;
 }
+/* ...or a library's, whether or not the program requires it: a name no
+   row of either class method table holds is no builtin's class method
+   (Kernel's module functions aside, which its instance rows hold) */
+int builtin_cmethod_name_any(const char *name) {
+  enum { NC = sizeof sp_builtin_cmeth_arity_spec_tbl / sizeof sp_builtin_cmeth_arity_spec_tbl[0] - 1,
+         NL = sizeof sp_builtin_lib_cmeth_arity_spec_tbl / sizeof sp_builtin_lib_cmeth_arity_spec_tbl[0] - 1 };
+  static const char *names[NC + NL + 1];
+  static int sorted;
+  if (!name) return 0;
+  if (!sorted) {
+    for (int i = 0; i < NC; i++) names[i] = sp_builtin_cmeth_arity_spec_tbl[i].m;
+    for (int i = 0; i < NL; i++) names[NC + i] = sp_builtin_lib_cmeth_arity_spec_tbl[i].m;
+    qsort(names, NC + NL, sizeof names[0], cmeth_name_cmp);
+    sorted = 1;
+  }
+  return bsearch(&name, names, NC + NL, sizeof names[0], cmeth_name_cmp) != NULL;
+}
 
 static void refl_builtin_cls_rows(const char *k, const char *skip, ReflNames *r) {
   int own_new = sp_streq(k, "IO") || sp_streq(k, "Array") || sp_streq(k, "String") || sp_streq(k, "StringIO");

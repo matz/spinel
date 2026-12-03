@@ -7687,11 +7687,17 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
 }
 /* Is nm a class method of some builtin class its instances do not answer
    (cvb_split's arms, before the classes the value can be narrow them)?
-   The tables are fixed, so the answer is kept by name. */
+   The tables are fixed, so the answer is kept by name. A name no class
+   method table holds (a program's own method's, most of them) is answered
+   first, without the memo: past the memo's capacity each such name read
+   every builtin's rows again, once per call each round, which grew with
+   the program's distinct names times its calls. */
 static int cvb_name_may_split(const char *nm) {
   enum { CAP = 1 << 12 };
   static struct { char *nm; signed char may; } memo[CAP];
   static int nmemo;
+  if (!builtin_cmethod_name_any(nm) && !builtin_method_known("Kernel", nm) && !is_kernel_module_function(nm))
+    return cvb_reflect_name(nm, 0) || sp_streq(nm, "const_get") || sp_streq(nm, "const_defined?");
   unsigned h = sp_strhash(nm) & (CAP - 1);
   for (; memo[h].nm; h = (h + 1) & (CAP - 1))
     if (sp_streq(memo[h].nm, nm)) return memo[h].may;

@@ -6577,13 +6577,20 @@ int static_isa_cond(Compiler *c, int pred) {
     return -1;
   /* A scalar local against a builtin class is answered from its type. Not a
      bool (TrueClass/FalseClass depends on the value), not a Queue (shares its
-     runtime object with SizedQueue), not an IO (runtime handle kind selects
-     IO/File/Socket), and only a local read so no receiver evaluation is
-     dropped. */
-  if (!ty_is_object(rt) && rt != TY_BOOL && rt != TY_QUEUE && rt != TY_IO && rt != TY_UNKNOWN &&
+     runtime object with SizedQueue), and only a local read so no receiver
+     evaluation is dropped. */
+  if (!ty_is_object(rt) && rt != TY_BOOL && rt != TY_QUEUE && rt != TY_UNKNOWN &&
       (is_builtin_class_name(target_name) || is_builtin_module_name(target_name))) {
     NodeKind rnk = nt_kind(nt, recv);
     if (rnk != NK_LocalVariableReadNode) return -1;
+    /* An IO's handle kind (IO, File, a socket) is told at run time, so only
+       a yes of is_a?/kind_of? holds for every handle (`io.is_a?(IO)`, the
+       guard io/console's raw/noecho dispatch reads); File or a socket class,
+       instance_of?, and a no are asked of the value. */
+    if (rt == TY_IO) {
+      if (sp_streq(nm, "instance_of?")) return -1;
+      return ty_matches_class(c, rt, target_name, const_node_class_index(c, av[0]), 0) == 1 ? 1 : -1;
+    }
     /* a nullable scalar (a String whose nil is NULL, an Integer or a Float
        that also sees nil) is answered at run time: the emitter tests the
        slot's nil (see the is_a? fold in codegen_call.c). Object and its

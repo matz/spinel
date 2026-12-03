@@ -5850,7 +5850,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
          a hook only of a module it names, so a program's `self.included` would not run; codegen refuses the mixin) */
       {
         /* (by the statement's own name: `include M` in a `class << self` fires M.included, not extended) */
-        const char *hook = is_include_name(nm) ? "included"
+        const char *hook = is_include_name(nm) || nt_int(nt, node, "sclass_include", 0) ? "included"
                          : is_prepend_name(nm) || nt_pass_flag(nt, node, NT_PF_SCLASS_PREPEND) ? "prepended" : "extended";
         int unk = mod == LR_UNKNOWN_CLASS && nt_is_const_ref_kind(nt_kind(nt, av[i])) && hook && lr_named(x->c, hook) &&
                   x->r->walk && x->r->walk->region > 0;

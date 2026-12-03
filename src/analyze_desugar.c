@@ -4153,6 +4153,7 @@ int desugar_singleton_class_mixin(Compiler *c) {
         if (nt_kind(nt, av[a]) != NK_ConstantReadNode && nt_kind(nt, av[a]) != NK_ConstantPathNode) ok = 0;
       if (!ok) continue;
       if (sp_streq(nm, "prepend")) nt_pass_flag_set(nt, st, NT_PF_SCLASS_PREPEND);
+      else nt_node_set_int(nt, st, "sclass_include", 1);   /* (its hook is included, read by the unknown-hook mark) */
       nt_node_set_int(nt, st, "sclass_mixin", 1);
       nt_node_set_str(nt, st, "name", "extend");
       nt_node_set_ref(nt, st, "receiver", -1);

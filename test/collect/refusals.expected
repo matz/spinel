@@ -2096,6 +2096,12 @@ spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_singleton_methods.rb [promote] rc=1
 spinel: test/reject/runtime_condition_def_singleton_methods.rb:8: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/sclass_include_call_hook_in_unplaced_file.rb [default] rc=1
+spinel: test/reject/sclass_include_call_hook_in_unplaced_file/c.rb:2: unsupported `singleton_class.include` in a file whose load order is not known (one a require of a computed path may run first): the module it names cannot be told here, so its `self.included` hook would not run: node N (CallNode `extend`) recv=-/ty-1 argc=1 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/sclass_include_call_hook_in_unplaced_file.rb [promote] rc=1
+spinel: test/reject/sclass_include_call_hook_in_unplaced_file/c.rb:2: unsupported `singleton_class.include` in a file whose load order is not known (one a require of a computed path may run first): the module it names cannot be told here, so its `self.included` hook would not run: node N (CallNode `extend`) recv=-/ty-1 argc=1 arg0ty49
+spinel: 1 refusal, nothing written
 == test/reject/sclass_include_hook_in_unplaced_file.rb [default] rc=1
 spinel: test/reject/sclass_include_hook_in_unplaced_file/d.rb:3: unsupported `include` in a file whose load order is not known (one a require of a computed path may run first): the module it names cannot be told here, so its `self.included` hook would not run: node N (CallNode `include`) recv=-/ty-1 argc=1 arg0ty49
 spinel: 1 refusal, nothing written

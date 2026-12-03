@@ -21372,11 +21372,11 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
          record marks it, and mixes nothing in). */
       if (nt_int(nt, id, "mixin_hook_unknown", 0)) {
         char msg[256];
-        int scp = nt_pass_flag(nt, id, NT_PF_SCLASS_PREPEND) != 0;
+        int scp = nt_pass_flag(nt, id, NT_PF_SCLASS_PREPEND) != 0, sci = nt_int(nt, id, "sclass_include", 0) != 0;
         snprintf(msg, sizeof msg, "`%s` in a file whose load order is not known (one a require of a computed path may run "
                  "first): the module it names cannot be told here, so its `self.%s` hook would not run",
-                 scp ? "singleton_class.prepend" : nm,
-                 sp_streq(nm, "include") ? "included" : sp_streq(nm, "prepend") || scp ? "prepended" : "extended");
+                 scp ? "singleton_class.prepend" : sci ? "singleton_class.include" : nm,
+                 sp_streq(nm, "include") || sci ? "included" : sp_streq(nm, "prepend") || scp ? "prepended" : "extended");
         unsupported(c, id, msg);
         return 1;
       }

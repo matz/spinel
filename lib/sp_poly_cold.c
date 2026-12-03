@@ -5491,6 +5491,8 @@ sp_RbVal sp_poly_insert(sp_RbVal v, sp_int i, sp_RbVal x) {
     return sp_poly_str_become(v, sp_str_splice_at(s, i, 0, sp_poly_to_s(x), 0));
   }
   if (v.tag == SP_TAG_OBJ && v.v.p) {
+    /* frozen before the element kind: a FrozenError, not a TypeError */
+    if (sp_poly_is_array_kind(v.cls_id) && sp_poly_frozen(v)) sp_raise_frozen_array_v(v);
     switch (v.cls_id) {
       case SP_BUILTIN_INT_ARRAY:
         sp_IntArray_insert_nilable((sp_IntArray *)v.v.p, i, sp_poly_elem_i(x));

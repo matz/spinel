@@ -7538,6 +7538,7 @@ static SP_UNUSED sp_RbVal sp_poly_shl_builtin(sp_RbVal a, sp_RbVal b) {
     return sp_poly_str_shl_builtin(a, b);
   return sp_poly_shl(a, b);
 }
+static inline sp_bool sp_poly_frozen(sp_RbVal v);
 static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) {
   /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&
@@ -7554,6 +7555,10 @@ static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) {
      (bit-shift). Falls through to bit-shift only when the recv is
      a non-array. Returns the recv (matching `<<`s chainability). */
   if (a.tag == SP_TAG_OBJ) {
+    /* a frozen Array raises FrozenError before the value is converted to
+       its element kind: a String pushed onto a frozen Integer Array is the
+       FrozenError, not the element's TypeError */
+    if (a.v.p && sp_poly_is_array_kind(a.cls_id) && sp_poly_frozen(a)) sp_raise_frozen_array_v(a);
     if (a.cls_id == SP_BUILTIN_INT_ARRAY) {
       sp_IntArray_push_o((sp_IntArray *)a.v.p, sp_poly_elem_i(b));
       return a;

@@ -1,0 +1,16 @@
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+"can't modify frozen Array: [1, 2]"
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+"can't modify frozen Array: [1, 2]"
+true
+[0, 9, 1, 2, 3]
+[1, 2]

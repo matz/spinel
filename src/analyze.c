@@ -33607,6 +33607,11 @@ int nullable_int_value(Compiler *c, int v) {
         int both = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode && nt_ref(nt, lit, "left") >= 0 && nt_ref(nt, lit, "right") >= 0;
         if ((brt == TY_RANGE || brt == TY_FLOAT_RANGE) && !both) return 1;
       }
+      /* a MatchData's group that took no part in the match has no offset:
+         md.begin(1), md.end(1), md.bytebegin(1), md.byteend(1) are nil */
+      if (br >= 0 && bn && nt_ref(nt, v, "arguments") >= 0 && infer_type(c, br) == TY_MATCHDATA &&
+          (sp_streq(bn, "begin") || sp_streq(bn, "end") || sp_streq(bn, "bytebegin") || sp_streq(bn, "byteend")))
+        return 1;
     }
     if (nn_call_unboxes_nil(c, v)) return 1;
     if (sg_civ_reader_call(c, v)) return 1;

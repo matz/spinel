@@ -5447,6 +5447,86 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   free(pre.p); free(body.p);
 }
 
+/* The default case of a send the run-time method table serves
+   (SPINEL_DSEND=table, codegen_dsend.c): the receiver rnode boxed, the
+   arguments every arm passes (the first named arm's, or the method_missing
+   arm's past its name) boxed into a rooted array, a splat or a `**` spread
+   as a Method call spreads them (sp_bm_call_spread), the block as a proc,
+   and the call of sp_dsend_dyn with the name's symbol _t<t>; then the
+   switch and the expression are closed. Each piece is evaluated here, in
+   order, after the name, as an arm evaluates its call. */
+static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, const int *arms, int narm, int t, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int src = -1, skip = 0;
+  for (int k = 0; k < narm && src < 0; k++) if (nt_str(nt, arms[k], "dyn_name")) src = arms[k];
+  for (int k = 0; k < narm && src < 0; k++) if (nt_int(nt, arms[k], "dsend_mm", 0)) { src = arms[k]; skip = 1; }
+  int ac = 0;
+  const int *av = src >= 0 ? nt_call_args(nt, src, &ac) : NULL;
+  if (av && ac >= skip) { av += skip; ac -= skip; }
+  else { av = NULL; ac = 0; }
+  Buf *outer = g_pre;
+  Buf pre = {0}, e = {0};
+  buf_puts(b, "{ ");
+  /* the receiver */
+  int tr = ++g_tmp;
+  g_pre = &pre;
+  emit_boxed(c, rnode, &e);
+  g_pre = outer;
+  buf_drain_to(&pre, b);
+  buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tr, e.p ? e.p : "sp_box_nil()", tr);
+  free(e.p); memset(&e, 0, sizeof e);
+  /* the arguments */
+  int spread = 0;
+  for (int k = 0; k < ac; k++) {
+    NodeKind ak = nt_kind(nt, av[k]);
+    if (ak == NK_SplatNode || (ak == NK_KeywordHashNode && kwh_only_spreads(nt, av[k]))) spread = 1;
+  }
+  char cnt[48] = "0", vec[48] = "NULL", kwp[24] = "1";
+  if (spread) {
+    g_pre = &pre;
+    int ta = emit_spread_args_kw(c, av, ac, kwp, sizeof kwp);
+    g_pre = outer;
+    buf_drain_to(&pre, b);
+    snprintf(cnt, sizeof cnt, "(int)_t%d->len", ta);
+    snprintf(vec, sizeof vec, "_t%d->data", ta);
+  }
+  else if (ac > 0) {
+    int tv = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d[%d]; ", tv, ac);
+    for (int k = 0; k < ac; k++) buf_printf(b, "_t%d[%d] = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d[%d]); ", tv, k, tv, k);
+    for (int k = 0; k < ac; k++) {
+      g_pre = &pre;
+      emit_boxed(c, av[k], &e);
+      g_pre = outer;
+      buf_drain_to(&pre, b);
+      buf_printf(b, "_t%d[%d] = %s; ", tv, k, e.p ? e.p : "sp_box_nil()");
+      free(e.p); memset(&e, 0, sizeof e);
+    }
+    snprintf(cnt, sizeof cnt, "%d", ac);
+    snprintf(vec, sizeof vec, "_t%d", tv);
+    if (nt_argv_kwh(nt, av, ac) >= 0) snprintf(kwp, sizeof kwp, "2");
+  }
+  /* the block: a forwarded one or the literal's proc, as emit_bm_spread_call takes it */
+  char blk[24] = "NULL";
+  int bn0 = src >= 0 ? nt_ref(nt, src, "block") : -1, bn = resolve_forwarded_block(c, bn0);
+  const char *fwd = forwarded_real_proc(bn0, bn);
+  if (bn >= 0 || fwd) {
+    g_pre = &pre;
+    if (fwd) buf_puts(&e, fwd);
+    else if (!emit_forwarded_proc_arg(c, bn, &e)) emit_proc_literal(c, bn, &e);
+    g_pre = outer;
+    buf_drain_to(&pre, b);
+    int tb = ++g_tmp;
+    buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tb, e.p ? e.p : "NULL", tb);
+    snprintf(blk, sizeof blk, "_t%d", tb);
+    free(e.p); memset(&e, 0, sizeof e);
+  }
+  free(pre.p);
+  int po = sp_streq(nt_str(nt, id, "name"), "public_send");
+  buf_printf(b, "_r%d = sp_dsend_dyn(_t%d, _t%d, %s, %s, %s, %s, %d); } } _r%d; })", t, tr, t, cnt, vec, blk, kwp, po, t);
+  dsend_table_note_use(c);
+}
+
 /* Dynamic `recv.send(name, args)` over a runtime name: desugar_dynamic_send
    stashed one synthesized `recv.m(args)` arm per candidate method name. Emit a
    chain `name == :m1 ? recv.m1(args) : ... : raise NoMethodError`, boxing each
@@ -5571,8 +5651,18 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     g_conv_hold = sv_conv;
   }
   free(sockr.p);
+  /* SPINEL_DSEND=table: a name the run-time method table answers for every
+     class is no case of the switch; the default hands it to the table
+     (sp_dsend_dyn), the method_missing and the NoMethodError a miss reaches
+     with it. Not a `method` capture, nor a receiverless send, nor a
+     public_send in a program with a method_missing: a private method it
+     meets is that method_missing's, called with the private call's status,
+     which its super words as CRuby's dispatch does. */
+  int dt = !mo && recv >= 0 && dsend_table_ready(c) &&
+           !(sp_streq(nt_str(nt, id, "name"), "public_send") && dsend_table_has_mm(c));
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
   for (int k = 0; k < narm; k++) {
+    if (dt && nt_str(nt, arms[k], "dyn_name") && dsend_table_answers(c, nt_str(nt, arms[k], "dyn_name"))) continue;
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */
     MtabMark mt_was = mtab_push(c, arms[k]);
@@ -5591,6 +5681,12 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   }
   free(seen);
   buf_puts(b, "default: ");
+  if (dt) {
+    emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), arms, narm, t, b);
+    view_pop(c, dsend_view);
+    view_unbind(sv_nargov);
+    return 1;
+  }
   /* a name no arm takes, on a receiver whose class has a method_missing:
      that call (desugar_dynamic_send's dsend_mm arm), its name the symbol */
   int mm_arm = -1;

@@ -1,0 +1,11 @@
+#<Rec 7 bob 42>
+"bob"
+42
+7
+undefined method 'id=' for an instance of Rec
+"real"
+"spirit get_x []"
+"spirit get_y []"
+NoMethodError: undefined method 'nope' for an instance of Spirit
+NoMethodError: undefined method 'get_z' for an instance of Rec
+"spirit get_z [1]"

@@ -1,0 +1,24 @@
+Animal: speak -> ...
+Dog: speak -> woof
+Bird: speak -> TWEET!
+Fish: speak -> blub
+Animal: legs -> 4
+Dog: legs -> 4
+Bird: legs -> 2
+Fish: legs -> 0
+Animal: tag -> animal(a)
+Dog: tag -> dog(d)
+Bird: tag -> animal(b)
+Fish: tag -> fish
+Animal: wave -> animal(a) waves
+Dog: wave -> dog(d) waves
+Bird: wave -> animal(b) waves
+Fish: wave -> fish fins
+animal(a) greets you
+dog(d) greets you
+animal(b) greets you
+NoMethodError: undefined method 'greet' for an instance of Fish
+"..."
+4
+"TWEET!"
+0

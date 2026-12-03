@@ -1,0 +1,23 @@
+any two 0
+any two 1
+opt 1 10
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+none
+ArgumentError: wrong number of arguments (given 1, expected 0)
+other opt 1 20
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+other none
+ArgumentError: wrong number of arguments (given 1, expected 0)
+any opt 1
+any opt 0
+any none 0
+any none 1
+rest 1 []
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+kw 1 1 2
+ArgumentError: missing keyword: :k
+ArgumentError: wrong number of arguments (given 1, expected 2+)
+ArgumentError: wrong number of arguments (given 0, expected 2+)
+ArgumentError: wrong number of arguments (given 1, expected 2)
+defaults 1 2
+defaults 5 6

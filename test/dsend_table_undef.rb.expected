@@ -1,0 +1,19 @@
+Base#hello: base hello
+Sub#hello: sub hello
+Sub2#hello: base hello
+base bye
+undefined method 'bye' for an instance of Sub
+base bye
+dyn defined
+undefined method 'never' for an instance of Flex
+solo base hello
+undefined method 'solo' for an instance of Base
+Base.make
+base kind
+undefined method 'make2' for class Base
+Base.make
+sub kind
+undefined method 'make2' for class Sub
+Base.make
+base kind
+undefined method 'make2' for class Sub2

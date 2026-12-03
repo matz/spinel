@@ -432,6 +432,22 @@ share-strings-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS
 # `make test` always runs fresh: it wipes the prior `.ok` stamps first,
 # then runs the suite. (The old incremental `test` + `retest` split is
 # gone -- a stale `.ok` reading PASS was a recurring foot-gun.)
+# dsend-table-test: test/dsend_table_*.rb, which the corpus runs as it runs
+# every test, run again with SPINEL_DSEND=table at compile time (a send by
+# a run-time name through the run-time method table, src/codegen_dsend.c),
+# into a results directory of their own. The switch is temporary: it goes
+# when the compiler chooses the table itself.
+DSEND_TABLE_DIR = build/test-results-dsend-table
+DSEND_TABLE_OKS = $(patsubst test/%.rb,$(DSEND_TABLE_DIR)/%.ok,$(wildcard test/dsend_table_*.rb))
+.PHONY: dsend-table-test
+dsend-table-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
+	@rm -rf $(DSEND_TABLE_DIR); \
+	SPINEL_DSEND=table $(MAKE) --no-print-directory TEST_RESULT_DIR=$(DSEND_TABLE_DIR) $(DSEND_TABLE_OKS) >/dev/null; \
+	ok=1; for f in $(DSEND_TABLE_OKS); do \
+	  if [ "$$(head -1 $$f 2>/dev/null)" != PASS ]; then ok=0; echo "dsend-table-test: FAIL $$f"; cat $$f.diff $$f.err 2>/dev/null; fi; \
+	done; \
+	if [ $$ok = 1 ]; then echo "dsend-table-test: pass"; else exit 1; fi
+
 .PHONY: concat-repr-test
 concat-repr-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	@CC="$(CC)" CFLAGS="$(CFLAGS)" SEC_FLAGS="$(SEC_FLAGS)" REF_RUBY="$(REF_RUBY)" \

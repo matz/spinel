@@ -1,0 +1,22 @@
+send open: open 1
+public_send open: open 1
+send open: open 2
+public_send open: open 2
+send secret: secret 1
+public_send secret: NoMethodError: private method 'secret' called for an instance of Safe
+send secret: secret 2
+public_send secret: NoMethodError: private method 'secret' called for an instance of Vault
+send code: 2
+public_send code: NoMethodError: protected method 'code' called for an instance of Safe
+send code: 4
+public_send code: NoMethodError: protected method 'code' called for an instance of Vault
+send missing: NoMethodError: undefined method 'missing' for an instance of Safe
+public_send missing: NoMethodError: undefined method 'missing' for an instance of Safe
+send missing: NoMethodError: undefined method 'missing' for an instance of Vault
+public_send missing: NoMethodError: undefined method 'missing' for an instance of Vault
+send hidden: hidden 6
+public_send hidden: NoMethodError: private method 'hidden' called for an instance of Safe
+send hidden: hidden 6
+public_send hidden: hidden 6
+secret 2
+true

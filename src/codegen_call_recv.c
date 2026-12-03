@@ -1421,16 +1421,37 @@ void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *
    (cplan_block_arg_builtin_binds) and it is an anonymous `&` or a local's
    read, which leaving unread changes nothing; any other keeps the
    per-argument path. */
+/* Whether a program method of the name can take call id: any, for a boxed
+   receiver; for a typed Array, one Array's chain has (a reopened Array or a
+   module it includes), where `V#push` of a delegator class is out of reach
+   of `@o.push(*a, &b)` on an Integer Array. */
+static int splat_mutator_user_reachable(Compiler *c, int id, const char *name) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  Repr rr = repr_of(c, recv);
+  if (rr.kind == RK_BOXED || !ty_is_array(rr.as_ty)) return 1;
+  int ci = comp_core_class(c, CORE_ARRAY);
+  int mi = ci >= 0 ? call_target(c, id, ci, name, CT_METHODS, NULL) : -1;
+  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+         !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
+}
 int splat_mutator_block_ok(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0) return 1;
   const char *name = nt_str(nt, id, "name");
-  if (!name || an_user_defines_method(c, name)) return 0;
+  if (!name || (an_user_defines_method(c, name) && splat_mutator_user_reachable(c, id, name))) return 0;
   if (nt_kind(nt, blk) == NK_BlockNode) return 1;
   int fe = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -2;
-  return (fe == -1 || (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode)) &&
-         cplan_block_arg_builtin_binds(c, id);
+  if (fe == -1 || (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode && cplan_block_arg_builtin_binds(c, id)))
+    return 1;
+  /* (a method's own `&b`, which no statement writes, is nil or a Proc: a
+     hook's `@o.__send__(m, *a, &b)` holds it boxed for its callers'
+     blocks, and its push arm read the splat as one element) */
+  const char *fn = fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode && nt_int(nt, fe, "depth", 0) == 0
+                   ? nt_str(nt, fe, "name") : NULL;
+  Scope *sc = fn ? comp_scope_of(c, fe) : NULL;
+  return sc && sc->blk_param && sp_streq(sc->blk_param, fn) &&
+         !comp_lvw_any_sc(c, (int)(sc - c->scopes), fn);
 }
 
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {

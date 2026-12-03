@@ -24,6 +24,4 @@ LocalVariableReadNode acc @16 -> ProgramNode @2
 LocalVariableReadNode x @16 -> BlockNode @16
 LocalVariableWriteNode x @17 -> ProgramNode @2
 LocalVariableReadNode acc @18 -> ProgramNode @2
-RequiredParameterNode _spx @18 -> BlockNode @18
-LocalVariableReadNode _spx @18 -> BlockNode @18
 LocalVariableReadNode x @18 -> ProgramNode @2

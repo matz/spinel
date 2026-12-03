@@ -4483,6 +4483,13 @@ int iter_value_answers_recv(Compiler *c, int id) {
           /* a Range receiver is materialized in place rather than through a
              marked hop, and answered the int array it walked (#3920) */
           comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_RANGE)) ||
+        /* combination, permutation, their repeated forms, each_slice and
+           each_cons with a block over an Array answer that Array: as a
+           method's or a block's value the loop left nil or a void
+           expression */
+        ((is_combination_family(name) || is_each_window(name)) &&
+         nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
+         ty_is_array(comp_ntype(c, nt_ref(nt, id, "receiver")))) ||
         /* `str.split(sep) { |piece| }` answers the receiver too; in value
            position the block was dropped and the split array returned */
         sp_streq(name, "split") ||

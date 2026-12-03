@@ -13847,19 +13847,25 @@ static int an_rat_operand(Compiler *c, int n, int infer) {
    s = s + 0.5`, a parameter called with 1 and with 0.5) walks boxed too:
    the walk turns into CRuby's Float walk when one is a Float, where the
    Integer loop cut 1.5 to 1 and 0.5 to 0. Under --int-overflow=promote
-   every Integer local is boxed, so there only a Rational one does. */
+   too: an Integer local boxed there is still typed an Integer, so only a
+   value of no known kind walks boxed. A nil limit (no end) with such a
+   step and a block walks boxed as well, endlessly: the endless Integer
+   loop cut the step as the bounded one did. */
 int an_step_rat_bound(Compiler *c, int id, int infer) {
   const NodeTable *nt = c->nt;
   int sc; const int *sv = nt_call_args(nt, id, &sc);
-  if (sc < 1 || sc > 2 || nt_kind(nt, sv[0]) == NK_NilNode) return 0;
+  if (sc < 1 || sc > 2) return 0;
   int bn = nt_ref(nt, id, "block");
   int blk = bn >= 0 && nt_kind(nt, bn) == NK_BlockNode;
+  if (nt_kind(nt, sv[0]) == NK_NilNode &&
+      !(blk && sc == 2 && (infer ? infer_type(c, sv[1]) : comp_ntype(c, sv[1])) == TY_POLY)) return 0;
   int rat = 0, flt = 0, poly = 0;
   for (int k = 0; k < sc; k++) {
+    if (nt_kind(nt, sv[k]) == NK_NilNode) continue;
     TyKind t = infer ? infer_type(c, sv[k]) : comp_ntype(c, sv[k]);
     if (t == TY_FLOAT) flt = 1;
     else if (an_rat_operand(c, sv[k], infer)) rat = 1;
-    else if (t == TY_POLY && !g_promote_mode) poly = 1;
+    else if (t == TY_POLY) poly = 1;
   }
   /* (without a block, a boxed limit stays with emit_step_boxed_limit: a
      nil one there is an endless Enumerator, and it takes a boxed step) */

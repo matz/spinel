@@ -9514,6 +9514,76 @@ static int sym_proc_yield_block(Compiler *c, int lam, int lblk) {
   comp_grow_node_arrays(c);
   return lblk;
 }
+/* `recv.max(n) { }` (or min's) where the program defs an instance method of
+   the name: the call may reach that method, which the lowering to sort
+   below would take from it. The call becomes
+     recv.is_a?(Array) && !recv.is_a?(K1) && ... ? <the copy lowered> : <the call>
+   for the classes and modules K1, ... whose bodies def it (an Array
+   subclass's own method runs as its class's), and the copy is answered for
+   the lowering; the call kept is marked (minmax_kept) and left to the
+   dispatch. A def at the top level is Object's, below Array's own, and
+   asks nothing. -1 leaves the call to the lowering as it stands (no such
+   def, or an Array literal for the receiver), -2 leaves it alone: a def
+   in Array's own reopening, a singleton's or one not in a class body
+   answers for every Array. A receiver other than a variable, self or a
+   constant is read once, into a local the tests and the calls read. */
+static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int owners[16], no = 0, any = 0;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, nm) || nt_ref(nt, d, "receiver") >= 0) continue;
+    any = 1;
+    if (!par) par = lower_parents(c, lc);
+    int p = par[d];
+    while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode &&
+           nt_kind(nt, p) != NK_SingletonClassNode && nt_kind(nt, p) != NK_DefNode &&
+           nt_kind(nt, p) != NK_BlockNode && nt_kind(nt, p) != NK_LambdaNode) p = par[p];
+    if (p < 0) continue;
+    if (nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) return -2;
+    int cp = nt_ref(nt, p, "constant_path");
+    if (cp < 0 || no == 16) return -2;
+    if (nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Array")) return -2;
+    owners[no++] = cp;
+  }
+  if (!any) return -1;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_ArrayNode) return -1;
+  /* (any other receiver than a variable, self or a constant is read once, into a local of its own) */
+  int held = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
+  char hn[48];
+  snprintf(hn, sizeof hn, "__minmax_recv_%d", id);
+  int lowered = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
+  nt_node_set_int(nt, kept, "minmax_kept", 1);
+  if (held) {
+    nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
+    nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
+  }
+  int ary = nt_new_node(nt, "ConstantReadNode");
+  nt_node_set_str(nt, ary, "name", "Array");
+  int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv), "is_a?", &ary, 1);
+  for (int k = 0; k < no; k++) {
+    int kc = nt_clone_subtree(nt, owners[k]);
+    int rd = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
+    int not = ast_call(nt, ast_call_args(nt, rd, "is_a?", &kc, 1), "!", -1);
+    int both = nt_new_node(nt, "AndNode");
+    nt_node_set_ref(nt, both, "left", cond);
+    nt_node_set_ref(nt, both, "right", not);
+    cond = both;
+  }
+  int then = nt_new_node(nt, "StatementsNode"), other = nt_new_node(nt, "StatementsNode");
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_arr(nt, then, "body", &lowered, 1);
+  nt_node_set_arr(nt, other, "body", &kept, 1);
+  nt_node_set_ref(nt, els, "statements", other);
+  nt_node_reset_keep_loc(nt, id, "IfNode");
+  nt_node_set_ref(nt, id, "predicate", cond);
+  nt_node_set_ref(nt, id, "statements", then);
+  nt_node_set_ref(nt, id, "subsequent", els);
+  comp_grow_node_arrays(c);
+  return lowered;
+}
 /* The shapes of an iterator chain at the call id, lowered to the forms the
    Enumerable and Enumerator routes read: each_char.with_index, the
    each.with_object family and the rest. A run sees shapes an earlier one
@@ -9604,7 +9674,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     NodeKind mek = mbk == NK_BlockArgumentNode
                    ? nt_kind(nt, nt_ref(nt, mblk, "expression")) : NK_NONE;
     if (man == 1 && mbty && (mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
-                             mek == NK_ConstantReadNode || mek == NK_SymbolNode)) {
+                             mek == NK_ConstantReadNode || mek == NK_SymbolNode) &&
+        !nt_int(nt, id, "minmax_kept", 0)) {
+      int own = minmax_n_branch(c, lc, id, recv, nm);
+      if (own == -2) return;
+      if (own >= 0) { id = own; mblk = nt_ref(nt, id, "block"); margs = nt_ref(nt, id, "arguments"); }
       int sortc = an_interpose_recv_call(c, id, "sort", -1);
       if (sortc < 0) return;
       nt_node_set_ref(nt, sortc, "block", mblk);

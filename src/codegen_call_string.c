@@ -1522,16 +1522,12 @@ int emit_str_append_chain_handle(Compiler *c, int id, Buf *b) {
       (nt_kind(nt, cur) != NK_LocalVariableReadNode &&
        nt_kind(nt, cur) != NK_InstanceVariableReadNode) ||
       !strbuf_slot_has(c, cur)) return 0;
-  int sv[64], st[64];
-  for (int i = 0; i < nlinks; i++) {
-    sv[i] = view_push_repr(c, links[i], VR_STRBUF_BOX, 1);
+  int st[64];
+  for (int i = 0; i < nlinks; i++)
     st[i] = view_push(c, links[i], TY_STRBUF);
-  }
   emit_call(c, id, b);
-  for (int i = nlinks - 1; i >= 0; i--) {
+  for (int i = nlinks - 1; i >= 0; i--)
     view_pop(c, st[i]);
-    view_pop(c, sv[i]);
-  }
   return 1;
 }
 

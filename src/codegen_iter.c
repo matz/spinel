@@ -301,10 +301,7 @@ int emit_handle_var_ref(Compiler *c, int a, Buf *b) {
      the new String by now (ran_first_handle, as emit_boxed asks it) */
   int th = ran_first_handle(a);
   if (th >= 0) { buf_printf(b, "_t%d", th); return 1; }
-  int svm = view_push_repr(c, a, VR_STRBUF_BOX, 1);
-  int ok = strbuf_slot_text(c, a, b);
-  view_pop(c, svm);
-  return ok;
+  return strbuf_slot_text(c, a, b);
 }
 /* Bind an inlined yielding method's parameters from a call's arguments:
    a splat spread at run time, a keyword hash by name, a rest and its posts
@@ -1243,10 +1240,8 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
   int vt[32], nv = 0;
   int nm = yargc < 16 ? yargc : 16;
   for (int k = 0; k < nm; k++) {
-    if (!comp_strbuf_box_stored(c, yargv[k]) && (local_is_handle(c, yargv[k]) || ivar_read_is_handle(c, yargv[k]))) {
-      vt[nv++] = view_push_repr(c, yargv[k], VR_STRBUF_BOX, 1);
+    if (repr_of(c, yargv[k]).as_ty != TY_STRBUF && (local_is_handle(c, yargv[k]) || ivar_read_is_handle(c, yargv[k])))
       vt[nv++] = view_push(c, yargv[k], TY_STRBUF);
-    }
   }
   c->proc_arg_src = pf_src;
   emit_proc_call_args(c, -1, yargc, yargv, b, 1);
@@ -1433,11 +1428,9 @@ static void emit_block_arg_coerced(Compiler *c, int node, TyKind ot, Buf *b) {
   /* the shared handle, its read marked for a proc a yield of it may call,
      into a plain String parameter: the copy a plain read takes */
   else if (at == TY_STRBUF && ot == TY_STRING && nk == NK_LocalVariableReadNode) {
-    int svm = view_push_repr(c, node, VR_STRBUF_BOX, 0);
     int svt = view_push(c, node, TY_STRING);
     emit_expr(c, node, b);
     view_pop(c, svt);
-    view_pop(c, svm);
   }
   else emit_expr(c, node, b);
 }
@@ -4205,7 +4198,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   /* --share-strings: `then` read as the handle (emit_strbuf_route), or
      stored as one (a call marked to hand out the handle), answers its
      block's value as one */
-  int hres = is_then && (repr_of(c, id).demand || repr_of(c, id).as_ty == TY_STRBUF);
+  int hres = is_then && repr_of(c, id).as_ty == TY_STRBUF;
   /* (one representation: a String value of either face is collected as the handle) */
   if (is_then && repr_of(c, id).as_ty == TY_STRING) hres = 1;
   if (is_then) {
@@ -4338,7 +4331,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
      same String object. */
   TyKind result_view = TY_UNKNOWN;
   if (is_tap && et == TY_STRBUF && repr_of(c, id).as_ty == TY_STRING &&
-      !repr_of(c, id).demand && !(view_type_top(id, &result_view) && result_view == TY_STRBUF))
+      !(view_type_top(id, &result_view) && result_view == TY_STRBUF))
     buf_printf(b, "sp_strbuf_read(_t%d)", tr);
   /* tap's value is the receiver's oint, unwrapped for a plain reader */
   else if (is_tap && ro && !node_is_oint(c, id)) buf_printf(b, "%s(_t%d)", oint_arg(et), tr);

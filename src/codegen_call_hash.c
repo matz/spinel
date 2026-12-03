@@ -699,7 +699,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     else buf_printf(b, "; sp_gc_wb((void *)_t%d); }", t);
   }
   buf_puts(b, " ");
-  if (str_default && repr_of(c, x->id).as_ty == TY_STRING && !repr_of(c, x->id).demand) buf_printf(b, "sp_strbuf_read(%s)", av);
+  if (str_default && repr_of(c, x->id).as_ty == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", av);
   /* (the setter's value: the argument as the call's own slot holds it) */
   else if (ohold && !node_is_oint(c, x->id)) buf_printf(b, "%s(%s)", at == TY_FLOAT ? "sp_ofloat_arg" : "sp_oint_arg", av);
   else if (held || is_nil) buf_puts(b, av); else emit_expr(c, argv[0], b);

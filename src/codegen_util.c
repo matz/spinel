@@ -3778,9 +3778,7 @@ int emit_strbuf_read_ref(Compiler *c, int recv, Buf *b) {
   /* (one representation: the slot's text may be bound to a temp of either
      face; SP_STR_B reads both and keeps NULL) */
   Buf sref; memset(&sref, 0, sizeof sref);
-  int svm = view_push_repr(c, recv, VR_STRBUF_BOX, 1);
   int is_sb = strbuf_slot_text(c, recv, &sref);
-  view_pop(c, svm);
   if (!is_sb) return 0;
   buf_printf(b, "SP_STR_B(%s)", sref.p);
   free(sref.p);
@@ -3925,8 +3923,7 @@ int strbuf_poly_ivar_mutated(Compiler *c, int n) {
 }
 int strbuf_call_reads_handle(Compiler *c, int recv) {
   return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode &&
-         ((repr_of(c, recv).handle && repr_of(c, recv).as_ty == TY_STRBUF && strbuf_marked_yields_handle(c, recv)) ||
-          repr_of(c, recv).demand);
+         repr_of(c, recv).as_ty == TY_STRBUF && strbuf_marked_yields_handle(c, recv);
 }
 /* --share-strings: is call n a native method answering the String its
    object keeps (`native_share ... "answers"`), on an object whose String

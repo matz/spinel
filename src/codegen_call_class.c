@@ -2400,7 +2400,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
      writer is handed its handle, not a copy of its bytes, and where
      the value is taken as the handle it is that handle (hv) */
   Repr hr = repr_of(c, id);
-  int shr = user_assign_handle(c, id), hv = shr && (hr.handle || hr.demand);
+  int shr = user_assign_handle(c, id), hv = shr && hr.handle;
   if (simple) {
     buf_puts(b, "({ (void)(");
     emit_setter_call_for_effect(c, id, shr, b);
@@ -2651,10 +2651,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         int nstr_args = 0;
         for (int ai = 0; ai < fixed_argc && ai < argc; ai++) {
           if (!ffi_spec_is_str(c->ffi_funcs[fi].args[ai])) continue;
-          /* the same test the read of a shared-mutable slot makes */
-          int vsm = view_push_repr(c, argv[ai], VR_STRBUF_BOX, 1);
           if (strbuf_slot_has(c, argv[ai])) nstr_args++;
-          view_pop(c, vsm);
         }
         /* A call that can run Ruby code -- it is handed an ffi_callback, the
            program has one a C function may call back from an earlier call, or

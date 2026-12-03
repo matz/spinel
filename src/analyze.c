@@ -25171,23 +25171,6 @@ static int strbuf_elem_first_iterator(const char *n) {
     NULL };
   return str_in(n, names);
 }
-/* The local a String's own conversion reads (`s.to_s`, `s.to_str`,
-   `s.itself`, no program method of the name reaching it), whose value is
-   that local's String; -1 for any other node. */
-int an_str_conversion_local(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || call_plain_argc(c, v) != 0)
-    return -1;
-  const char *nm = nt_str(nt, v, "name");
-  int r = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
-  if (!nm || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode ||
-      !(sp_streq(nm, "to_s") || sp_streq(nm, "to_str") || sp_streq(nm, "itself")))
-    return -1;
-  TyKind rt = comp_ntype(c, r);
-  int ms[CPT_MAX];
-  return (ty_is_string(rt)) && cplan_targets(c, v, ms, CPT_MAX) == 0 ? r : -1;
-}
 
 static int an_call_targets_scope(Compiler *c, int u, int mi2, Scope *m2);
 static int an_class_dynamic_new_risk(Compiler *c, int cid);
@@ -26305,7 +26288,7 @@ static int mark_reader_read_only_operands(Compiler *c) {
     if (!run || !an_str_read_only_accessor(run)) continue;
     int rrecv2 = nt_ref(nt, ru, "receiver");
     if (rrecv2 < 0 || nt_kind(nt, rrecv2) != NK_CallNode) continue;
-    if (comp_strbuf_box_stored(c, rrecv2) || c->strbuf_read_raw[rrecv2]) continue;
+    if (c->strbuf_read_raw[rrecv2]) continue;
     if (nt_ref(nt, rrecv2, "block") >= 0) continue;
     { int ra = nt_ref(nt, rrecv2, "arguments"); int rac = 0;
       if (ra >= 0) nt_arr(nt, ra, "arguments", &rac);
@@ -26347,80 +26330,6 @@ static int an_ruby_runs_unseen(Compiler *c) {
     if (is_async_code_entry(rn, nt_str(nt, n, "name"))) return 1;
   }
   return 0;
-}
-
-static int mark_reader_identity_operands(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, w) {
-    const char *nm = nt_str(nt, w, "name");
-    if (!nm || !is_identity_query(nm)) continue;
-    int pair = is_equality_name(nm);
-    int recv = nt_ref(nt, w, "receiver");
-    int a = nt_ref(nt, w, "arguments");
-    int ac = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-    if (recv < 0 || ac != pair) continue;
-    for (int side = pair ? 0 : 1; side < 2; side++) {
-      int opnd = side == 0 ? av[0] : recv;
-      /* A call answering a handle uses the same demand as a reader. Its
-         settled return fact is the one the return route picks up. Replace
-         an earlier box mark too: its storage type lets operand ordering
-         mistake the call for a fresh String to wrap. */
-      if (opnd >= 0 && !comp_strbuf_handle_demand_stored(c, opnd) &&
-          repr_call_returns_handle(c, opnd) && cplan_user_fresh(c, w).dispatch == CP_NONE) {
-        comp_set_strbuf_box(c, opnd, 0);
-        comp_sn_retype(c, opnd, TY_STRING);
-        comp_set_strbuf_handle_demand(c, opnd, 1);
-        /* Boxing a parenthesized operand reads its inner value directly. */
-        int inner = nt_paren_single(c->nt, opnd);
-        if (inner != opnd) {
-          comp_set_strbuf_box(c, inner, 0);
-          comp_sn_retype(c, inner, TY_STRING);
-          comp_set_strbuf_handle_demand(c, inner, 1);
-        }
-        changed = 1;
-        continue;
-      }
-      if (opnd < 0 || comp_strbuf_box_stored(c, opnd) || comp_strbuf_handle_demand_stored(c, opnd)) continue;
-      /* a local the handle pass above made shared: its read is marked the
-         way the in-fixpoint rule marks one shared by then */
-      if (side == 0 && nt_kind(nt, opnd) == NK_LocalVariableReadNode) {
-        const char *vn = nt_str(nt, opnd, "name");
-        Scope *vs = vn ? comp_scope_of(c, opnd) : NULL;
-        LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-        if (lv && lv->type == TY_STRBUF) {
-          comp_set_strbuf_box(c, opnd, 1);
-          comp_sn_retype(c, opnd, TY_STRBUF);
-          changed = 1;
-        }
-        continue;
-      }
-      char ivb[300]; int defc = -1;
-      /* A boxed reader's plan can give the same handle answer as a
-         statically resolved field. Its demand takes the boxed handle. */
-      if (repr_boxed_reader_handle(c, opnd)) {
-        comp_set_strbuf_handle_demand(c, opnd, 1);
-        changed = 1;
-        continue;
-      }
-      const char *ivn = an_reader_ivar_of(c, opnd, &defc, ivb, sizeof ivb);
-      if (!ivn || defc < 0) continue;
-      int iv = comp_ivar_index(&c->classes[defc], ivn);
-      if (iv < 0 || c->classes[defc].ivar_types[iv] != TY_STRBUF) continue;
-      /* (not where the receiver's class answers the name with a def of a
-         class other than the reader's, a subclass's over the reader) */
-      { int orv = nt_ref(nt, opnd, "receiver");
-        MethodLookup ml = { .def_class = -1 };
-        TyKind ort = orv >= 0 ? comp_ntype(c, orv) : TY_UNKNOWN;
-        int ocid = ty_is_object(ort) ? ty_object_class(ort) : -1;
-        if (ocid >= 0 && ocid < c->nclasses &&
-            call_target(c, -1, ocid, nt_str(nt, opnd, "name"), 0, &ml) >= 0 && ml.def_class != defc)
-          continue; }
-      comp_set_strbuf_handle_demand(c, opnd, 1);
-      changed = 1;
-    }
-  }
-  return changed;
 }
 
 /* ---- Block parameter types for proc-call argument slots ---------------- */
@@ -44683,18 +44592,6 @@ static void an_phase_post_fixpoint(Compiler *c) {
         LocalVar *p2 = scope_local(sc2, sc2->pnames[k]);
         if (!p1 || !p2) continue;
         if (p1->type != p2->type && (p1->type == TY_POLY || p2->type == TY_POLY)) {
-          LocalVar *ph = p1->type == TY_POLY ? p2 : p1;
-          if (ph->type == TY_STRBUF) {
-            /* its reads marked to hand out the handle read the box now */
-            Scope *sh = p1->type == TY_POLY ? sc2 : sc1;
-            const char *hn = sh->pnames[k];
-            for (int r = comp_kind_first(c, NK_LocalVariableReadNode); r >= 0; r = comp_kind_next(c, r)) {
-              if (nt_kind(c->nt, r) != NK_LocalVariableReadNode || !comp_strbuf_box_stored(c, r) ||
-                  !sp_streq(nt_str(c->nt, r, "name"), hn) || comp_scope_of(c, r) != sh) continue;
-              comp_set_strbuf_box(c, r, 0);
-              comp_sn_retype(c, r, TY_POLY);
-            }
-          }
           lv_set_type(p1, TY_POLY);
           lv_set_type(p2, TY_POLY);
         }
@@ -46695,7 +46592,7 @@ static int native_str_operand_plain(Compiler *c, int a) {
 /* Is argument a a read of a String slot held as an sp_String * handle? */
 static int native_str_handle_read(Compiler *c, int a) {
   const NodeTable *nt = c->nt;
-  if (comp_strbuf_box_stored(c, a) || comp_strbuf_handle_demand_stored(c, a) || c->strbuf_read_raw[a]) return 0;
+  if (c->strbuf_read_raw[a]) return 0;
   if (nt_kind(nt, a) == NK_LocalVariableReadNode) {
     const char *ln = nt_str(nt, a, "name");
     LocalVar *lv = ln ? scope_local(comp_scope_of(c, a), ln) : NULL;
@@ -47908,26 +47805,6 @@ static void an_env_value_recv_check(Compiler *c) {
                               "supported yet; call it on ENV itself");
   }
 }
-static void an_phase_mutated_answers(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, u) {
-    const char *nm = nt_str(nt, u, "name");
-    int r = nt_ref(nt, u, "receiver");
-    if (!nm || r < 0 || !(sp_str_mutator(nm, 0) || bop_name_mutates(nm, BOP_MUT_STATE))) continue;
-    r = nt_paren_single(nt, r);
-    if (nt_kind(nt, r) != NK_CallNode || infer_type(c, r) != TY_STRING) continue;
-    /* (one that may answer nil keeps the view's path, which raises the
-       NoMethodError a nil receiver gets) */
-    if (nil_fact_node(c, r) == NF_MAY_NIL) continue;
-    /* (only a method of the program's: a reader hands out its slot's
-       String; a builtin's answer is a String of its own) */
-    char ivb[300]; int defc = -1;
-    int tg[CPT_MAX];
-    if (!call_reaches_program_method(c, r) && cplan_targets(c, r, tg, CPT_MAX) <= 0 &&
-        !an_reader_ivar_of(c, r, &defc, ivb, sizeof ivb)) continue;
-    comp_set_strbuf_handle_demand(c, r, 1);
-  }
-}
 
 /* `END { }` is read as Kernel's at_exit (the parser's end_once call). A
    program that defines a method named at_exit, or names one by Symbol
@@ -48271,7 +48148,6 @@ void analyze_program(Compiler *c) {
   AN_PHASE("proc_returns", an_phase_proc_returns(c));
   AN_PHASE("storage", an_phase_storage(c));
   AN_PHASE("value_types", an_phase_value_types(c));
-  AN_PHASE("mutated_answers", an_phase_mutated_answers(c));
   AN_PHASE("env_value_recv_check", an_env_value_recv_check(c));
   AN_PHASE("env_value_flows", an_env_value_flows(c));
   AN_PHASE("reconcile_check", an_phase_reconcile_check(c));
@@ -48348,8 +48224,6 @@ void analyze_program(Compiler *c) {
   /* the operand-order record: where each operand of a list is evaluated,
      from the settled types, before the String marks read it */
   AN_PHASE("operand_order", order_facts_build(c));
-  /* Identity operands can ask the settled call-return fact now. */
-  AN_STEP_V("mark_reader_identity_operands", mark_reader_identity_operands(c));
   /* the representation flags are final from here (repr.h) */
   repr_seal(c);
   /* the block bodies codegen types per arm, typed here once (#7483) */

@@ -1453,9 +1453,11 @@ int emit_strbuf_write_handle(Compiler *c, int v, Buf *b) {
   int th = ran_first_handle(v);
   if (th < 0 && w != v) th = ran_first_handle(w);
   if (th >= 0) { buf_printf(b, "_t%d", th); return 1; }
-  int sv = view_push_repr(c, w, VR_STRBUF_BOX, 1);
+  int sv_oh = g_one_held; g_one_held = 0;
+  buf_puts(b, "SP_STR_HDL(");
   emit_expr(c, w, b);
-  view_pop(c, sv);
+  buf_puts(b, ")");
+  g_one_held = sv_oh;
   return 1;
 }
 
@@ -2988,9 +2990,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     /* a shared-mutable string slot: a marked read yields the live HANDLE, an
        ordinary read a GC copy of the current contents (NULL stays nil) (#3227) */
     { Buf srefI; memset(&srefI, 0, sizeof srefI);
-      int vsm = view_push_repr(c, id, VR_STRBUF_BOX, 1);   /* let slot_text resolve regardless of mark */
       int is_sb = strbuf_slot_text(c, id, &srefI);
-      view_pop(c, vsm);
       if (is_sb) {
         emit_strbuf_slot_read(c, id, rp, srefI.p, b);
         free(srefI.p);
@@ -5726,7 +5726,7 @@ static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr 
   }
   int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
                    !an_empty_container_kind(c, e);
-  int hdem = rt == TY_STRBUF && repr_of(c, id).demand;
+  int hdem = rt == TY_STRBUF;
   if (!e_diverges && e >= 0 && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
       !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
     e_diverges = 1;
@@ -6553,9 +6553,7 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
     return;
   }
   if (repr_self_shared(c, id)) {
-    Repr r = repr_of(c, id);
-    if (r.demand) buf_puts(b, g_self);
-    else emit_strbuf_slot_read(c, id, r, g_self, b);
+    emit_strbuf_slot_read(c, id, repr_of(c, id), g_self, b);
     return;
   }
   /* An inherited method inlined at a call site (a yielding one, say) binds

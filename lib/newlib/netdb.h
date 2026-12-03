@@ -16,8 +16,6 @@ struct addrinfo {
 #define AI_CANONNAME   0x02
 #define AI_NUMERICHOST 0x04
 #define AI_NUMERICSERV 0x400
-#define NI_MAXHOST 1025
-#define NI_MAXSERV 32
 #define NI_NUMERICHOST 1
 #define NI_NUMERICSERV 2
 #define EAI_AGAIN    (-3)
@@ -33,6 +31,12 @@ static inline void freeaddrinfo(struct addrinfo *a) { (void)a; }
 static inline int getnameinfo(const struct sockaddr *a, socklen_t al, char *h, socklen_t hl, char *s, socklen_t sl, int f) {
   (void)a; (void)al; (void)h; (void)hl; (void)s; (void)sl; (void)f; return EAI_FAIL;
 }
+#endif
+#ifndef NI_MAXHOST
+#define NI_MAXHOST 1025
+#endif
+#ifndef NI_MAXSERV
+#define NI_MAXSERV 32
 #endif
 _BEGIN_STD_C
 const char *gai_strerror(int);

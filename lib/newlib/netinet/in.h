@@ -21,8 +21,6 @@ struct sockaddr_in6 { sa_family_t sin6_family; in_port_t sin6_port; uint32_t sin
 #define INADDR_BROADCAST ((in_addr_t)0xffffffff)
 #define INADDR_LOOPBACK  ((in_addr_t)0x7f000001)
 #define INADDR_NONE      ((in_addr_t)0xffffffff)
-#define INET_ADDRSTRLEN  16
-#define INET6_ADDRSTRLEN 46
 #define IPV6_V6ONLY 26
 #ifndef htonl
 static inline uint32_t htonl(uint32_t x) { return __htonl(x); }
@@ -30,5 +28,11 @@ static inline uint16_t htons(uint16_t x) { return __htons(x); }
 static inline uint32_t ntohl(uint32_t x) { return __ntohl(x); }
 static inline uint16_t ntohs(uint16_t x) { return __ntohs(x); }
 #endif
+#endif
+#ifndef INET_ADDRSTRLEN
+#define INET_ADDRSTRLEN  16
+#endif
+#ifndef INET6_ADDRSTRLEN
+#define INET6_ADDRSTRLEN 46
 #endif
 #endif

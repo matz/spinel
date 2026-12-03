@@ -4264,7 +4264,22 @@ static int defined_path_privatized(Compiler *c, const char *nm) {
    self, or a call with no arguments on one of them (or on no receiver).
    Any other one (a constant, a call on a constant that may be missing)
    is defined? only if it is itself, which the path below asks. */
-static int defined_value_parent(const NodeTable *nt, int par) {
+/* A constant (path) every segment of which names a class the program has:
+   `M` or `M::N`, never `Undefined::M` (a segment's type alone is not enough:
+   `Undefined::M` is typed by its last name). */
+static int defined_const_known(Compiler *c, const NodeTable *nt, int r) {
+  for (int n = 0; r >= 0 && n < 16; n++) {
+    NodeKind k = nt_kind(nt, r);
+    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+    if (repr_of(c, r).as_ty != TY_CLASS) return 0;
+    if (k == NK_ConstantReadNode) return 1;
+    int p = nt_ref(nt, r, "parent");
+    if (p < 0) return 1;   /* ::M */
+    r = p;
+  }
+  return 0;
+}
+static int defined_value_parent(Compiler *c, const NodeTable *nt, int par) {
   for (int n = 0; par >= 0 && n < 16; n++) {
     switch (nt_kind(nt, par)) {
       case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_SelfNode:
@@ -4273,6 +4288,11 @@ static int defined_value_parent(const NodeTable *nt, int par) {
         int r = nt_ref(nt, par, "receiver");
         if (nt_ref(nt, par, "arguments") >= 0 || nt_ref(nt, par, "block") >= 0) return 0;
         if (r < 0) return 1;
+        /* a call on a constant the program defines (`M.m::B`): the call answers
+           the scope. A constant that may be missing (`Undefined::M.m::B`) is not
+           run: the path below makes the whole defined? nil. */
+        if (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode)
+          return defined_const_known(c, nt, r);
         par = r;
         break;
       }
@@ -4292,7 +4312,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
   int par = nt_ref(nt, v, "parent");
   const char *nm = key_name(c, v);
   if (par < 0 || !nm) return 0;
-  if (!defined_value_parent(nt, par)) return 0;
+  if (!defined_value_parent(c, nt, par)) return 0;
   Repr pr = repr_of(c, par);
   if (pr.as_ty != TY_CLASS && pr.as_ty != TY_POLY) return 0;
   if (const_written_through_value(c, nm) || defined_path_privatized(c, nm)) return 0;

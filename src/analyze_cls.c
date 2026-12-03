@@ -4409,6 +4409,8 @@ static void cf_call(CF *f, int v) {
     for (int i = first; i < argc; i++) {
       NodeKind ak = nt_kind(nt, argv[i]);
       if (ak == NK_BlockArgumentNode) continue;
+      /* (a forwarded `...` hands on values its node does not carry: catch reads fwd_el for them) */
+      if (ak == NK_ForwardingArgumentsNode && f->fwd_el >= 0) cf_all(f, f->fwd_el);
       if (ak == NK_SplatNode) cf_load(f, nt_ref(nt, argv[i], "expression"), f->dynarg);
       else cf_flow(f, argv[i], f->dynarg);
     }

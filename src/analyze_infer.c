@@ -7771,7 +7771,18 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       char hn2[272]; snprintf(hn2, sizeof hn2, "@%s", name);
       if (comp_inst_ivar_index(sc, hn2) < 0) { *out = TY_INT; return 1; }
     }
-    if (sp_streq(name, "deconstruct_keys") && argc == 1) { *out = TY_SYM_POLY_HASH; return 1; }
+    if (sp_streq(name, "deconstruct_keys") && argc == 1) {
+      /* nil, or Symbols written out, key the answer by Symbol; any other
+         keys (a String, an index, an Array read at run time) are kept as
+         given, so the Hash takes any key */
+      int symk = nt_kind(nt, argv[0]) == NK_NilNode || infer_type(c, argv[0]) == TY_NIL;
+      if (nt_kind(nt, argv[0]) == NK_ArrayNode) {
+        int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
+        symk = 1;
+        for (int e = 0; e < en; e++) if (nt_kind(nt, els[e]) != NK_SymbolNode) symk = 0;
+      }
+      *out = symk ? TY_SYM_POLY_HASH : TY_POLY_POLY_HASH; return 1;
+    }
     if (is_dig_name(name) && argc >= 1) {
       if (nt_argv_has_splat(nt, argv, argc)) { *out = TY_POLY; return 1; }
       int mi = struct_member_idx(c, sc, argv[0]);

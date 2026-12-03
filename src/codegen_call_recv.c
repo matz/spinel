@@ -12202,6 +12202,21 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, " _t%d; })", rh);
       { *out = 1; return 1; }
     }
+    /* keys known only at run time (or written as Strings or indexes):
+       the boxed receiver's answer, as the boxed path computes it */
+    if (nt_kind(nt, argv[0]) != NK_SplatNode) {
+      Buf db; memset(&db, 0, sizeof db);
+      buf_puts(&db, "sp_poly_deconstruct_keys(");
+      emit_boxed(c, recv, &db);
+      buf_puts(&db, ", ");
+      emit_boxed(c, argv[0], &db);
+      buf_puts(&db, ")");
+      if (comp_ntype(c, id) == TY_SYM_POLY_HASH)
+        buf_printf(b, "sp_poly_as_sym_poly_hash(sp_box_obj(%s, SP_BUILTIN_POLY_POLY_HASH))", db.p);
+      else buf_puts(b, db.p);
+      free(db.p);
+      { *out = 1; return 1; }
+    }
   }
   if ((sp_streq(name, "members")) && argc == 0) {
     emit_struct_conv(c, sc, "members", NULL, b);

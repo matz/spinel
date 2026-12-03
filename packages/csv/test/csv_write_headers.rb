@@ -101,6 +101,20 @@ c_empty = CSV.new("a,b\n1,2\n", headers: "")
 p c_empty.shift.to_h
 p c_empty.headers
 
+# Empty shift on headers: true does not block later Array -> Hash writer inference
+c_empty_rw = CSV.new(+"", headers: true)
+p [c_empty_rw.shift, c_empty_rw.headers]
+c_empty_rw << ["a", "b"]
+p c_empty_rw.headers
+c_empty_rw << { "b" => 2, "a" => 1 }
+p c_empty_rw.string
+
+# CSV::Row first under headers: true sets writer headers from its fields
+p CSV.generate(headers: true) { |csv|
+  csv << CSV::Row.new(["x", "y"], ["a", "b"])
+  csv << { "b" => 2, "a" => 1 }
+}
+
 # First written Array sets headers for later Hash rows when headers: true or ""
 p CSV.generate(headers: true) { |csv|
   csv << ["a", "b"]

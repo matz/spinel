@@ -6557,10 +6557,10 @@ int static_isa_cond(Compiler *c, int pred) {
   if (recv < 0) return -1;
   TyKind rt = comp_ntype(c, recv);
   int ac; const int *av = nt_call_args(nt, pred, &ac);
-  if (ac != 1 || !av || nt_kind(nt, av[0]) != NK_ConstantReadNode) return -1;
+  if (ac != 1 || !av || !nt_is_const_ref_kind(nt_kind(nt, av[0]))) return -1;
   { ConstReadEffect ce = an_const_read_effect(c, av[0]);
-    int par_eff = nt_kind(nt, av[0]) == NK_ConstantPathNode && nt_ref(nt, av[0], "parent") >= 0 &&
-                  const_read_has_effect(c, nt_ref(nt, av[0], "parent"));
+    int par = nt_kind(nt, av[0]) == NK_ConstantPathNode ? nt_ref(nt, av[0], "parent") : -1;
+    int par_eff = par >= 0 && (const_read_has_effect(c, par) || an_const_read_is_value(c, par));
     if (ce.autoload || ce.presence ||
         (ce.class_presence && an_class_needs_presence(c, ce.class_presence - 1)) || par_eff ||
         (!ty_is_object(rt) && const_read_has_effect(c, av[0]))) return -1; }
@@ -6568,11 +6568,19 @@ int static_isa_cond(Compiler *c, int pred) {
   const char *target_name = isa_match_class_name(c, av[0], tnbuf, sizeof tnbuf);
   if (!target_name) target_name = key_name(c, av[0]);
   if (!target_name) return -1;
+  /* Enumerator::Chain and Enumerator::Product share TY_ENUMERATOR and are
+     told apart by runtime flags on sp_Enumerator; static TY_ENUMERATOR
+     cannot answer for them (nor instance_of?(Enumerator)). */
+  if (rt == TY_ENUMERATOR &&
+      (builtin_enumerator_flag_field(target_name) ||
+       (is_instance_of_query(nm) && builtin_core_class_slot(target_name) == CORE_ENUMERATOR)))
+    return -1;
   /* A scalar local against a builtin class is answered from its type. Not a
      bool (TrueClass/FalseClass depends on the value), not a Queue (shares its
-     runtime object with SizedQueue), and only a local read so no receiver
-     evaluation is dropped. */
-  if (!ty_is_object(rt) && rt != TY_BOOL && rt != TY_QUEUE && rt != TY_UNKNOWN &&
+     runtime object with SizedQueue), not an IO (runtime handle kind selects
+     IO/File/Socket), and only a local read so no receiver evaluation is
+     dropped. */
+  if (!ty_is_object(rt) && rt != TY_BOOL && rt != TY_QUEUE && rt != TY_IO && rt != TY_UNKNOWN &&
       (is_builtin_class_name(target_name) || is_builtin_module_name(target_name))) {
     NodeKind rnk = nt_kind(nt, recv);
     if (rnk != NK_LocalVariableReadNode) return -1;
@@ -6580,7 +6588,7 @@ int static_isa_cond(Compiler *c, int pred) {
        that also sees nil) is answered at run time: the emitter tests the
        slot's nil (see the is_a? fold in codegen_call.c). Object and its
        ancestors hold for nil as well, so those stay folded. */
-    if ((rt == TY_STRING || ((ty_is_int_or_float(rt)) && nullable_int_value(c, recv))) &&
+    if ((ty_is_string(rt) || ((ty_is_int_or_float(rt)) && nullable_int_value(c, recv))) &&
         !is_object_root(target_name)) {
       int ans = ty_matches_class(c, rt, target_name, const_node_class_index(c, av[0]), sp_streq(nm, "instance_of?"));
       if (ans == 1 || sp_streq(target_name, "NilClass")) return -1;

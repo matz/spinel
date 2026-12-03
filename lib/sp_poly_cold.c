@@ -1043,6 +1043,12 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
      arm above notes the same thing about nil: a missing method, not a bit
      field.) */
   if (a.tag != SP_TAG_OBJ) sp_raise_poly_nomethod("[]", a);
+  /* MatchData#[start, length]: an Array of groups, as the typed form
+     answers; the default below answered nil */
+  if (a.cls_id == SP_BUILTIN_MATCHDATA && a.v.p) {
+    sp_PolyArray *r = sp_MatchData_aref_len((sp_MatchData *)a.v.p, start, len);
+    return r ? sp_box_poly_array(r) : sp_box_nil();
+  }
   /* arr[start, negative] is nil in CRuby (the slice helpers would return []) */
   if (len < 0 && sp_poly_is_array_kind(a.cls_id)) return sp_box_nil();
   /* ...and so is a start past the end or before the beginning; one at the
@@ -3896,6 +3902,15 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) {
   if (idx.tag == SP_TAG_OBJ && idx.cls_id == SP_BUILTIN_RANGE &&
       recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))
     return sp_poly_arr_range(recv, *(sp_Range *)idx.v.p);
+  /* ...and for a MatchData, the Array of the groups the Range selects, as
+     the typed m[range] answers: it fell to the group read below, which took
+     the Range for index 0 and answered the whole match */
+  if (idx.tag == SP_TAG_OBJ && idx.cls_id == SP_BUILTIN_RANGE && idx.v.p &&
+      recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_MATCHDATA && recv.v.p) {
+    sp_Range rg = sp_range_ix(*(sp_Range *)idx.v.p);
+    sp_PolyArray *r = sp_MatchData_aref_range((sp_MatchData *)recv.v.p, rg.first, rg.last, (int)rg.excl);
+    return r ? sp_box_poly_array(r) : sp_box_nil();
+  }
   /* Integer#[range]: the bit field the range names. lo..hi is hi-lo+1 bits
      from lo (an exclusive end one fewer), an endless range is everything
      above lo, and a beginless one is CRuby's ArgumentError -- the field below
@@ -9425,6 +9440,15 @@ static sp_oint sp_complex_cmp_real(sp_Complex a, sp_RbVal b) {
 
 /* the typed Complex receiver's <=>: an object of the program's own answers
    through its #coerce, as on the boxed path */
+sp_RbVal sp_MatchData_aref_poly_v(sp_MatchData *m, sp_RbVal k) {
+  if (m && k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_RANGE && k.v.p) {
+    sp_Range rg = sp_range_ix(*(sp_Range *)k.v.p);
+    sp_PolyArray *r = sp_MatchData_aref_range(m, rg.first, rg.last, (int)rg.excl);
+    return r ? sp_box_poly_array(r) : sp_box_nil();
+  }
+  return sp_box_nullable_str_new(sp_MatchData_aref_poly(m, k));
+}
+
 sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b) {
   if (sp_poly_is_user_obj(b)) {
     SP_GC_ROOT_RBVAL(b);

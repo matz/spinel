@@ -4875,6 +4875,9 @@ static const char *sp_MatchData_aref_poly(sp_MatchData *m, sp_RbVal k) {
   SP_GC_ROOT(m);
   return sp_MatchData_aref(m, sp_poly_arg_int_chk(k));
 }
+/* ...and one that may be a Range, boxed: the groups the Range selects as an
+   Array (sp_poly_cold.c) */
+sp_RbVal sp_MatchData_aref_poly_v(sp_MatchData *m, sp_RbVal k);
 sp_oint sp_MatchData_bytebegin_poly(sp_MatchData *m, sp_RbVal k);
 sp_oint sp_MatchData_byteend_poly(sp_MatchData *m, sp_RbVal k);
 sp_IntArray *sp_MatchData_byteoffset_poly(sp_MatchData *m, sp_RbVal k);

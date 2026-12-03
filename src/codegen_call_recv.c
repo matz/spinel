@@ -14566,8 +14566,11 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
            object answers #to_int, and nil or an Object is CRuby's TypeError,
            where sp_poly_to_i read them as group 0. */
         int mtmp = ++g_tmp;
-        buf_printf(b, "({ sp_MatchData *_t%d = %s; SP_GC_ROOT(_t%d); sp_MatchData_aref_poly(_t%d, ",
-                   mtmp, r, mtmp, mtmp);
+        /* (a key that may be a Range answers a boxed value: an Array of
+           groups for a Range, as the inference typed the call) */
+        int vform = repr_of(c, id).kind == RK_BOXED;
+        buf_printf(b, "({ sp_MatchData *_t%d = %s; SP_GC_ROOT(_t%d); %s(_t%d, ",
+                   mtmp, r, mtmp, vform ? "sp_MatchData_aref_poly_v" : "sp_MatchData_aref_poly", mtmp);
         emit_expr(c, argv[0], b);
         buf_puts(b, "); })");
       }

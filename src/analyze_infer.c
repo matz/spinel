@@ -9477,6 +9477,11 @@ static int infer_regexp_call(Compiler *c, int id, const NodeTable *nt, const cha
         (comp_ntype(c, argv[0]) == TY_RANGE ||
          (nt_kind(nt, argv[0]) == NK_RangeNode)))
       { *out = TY_POLY_ARRAY; return 1; }   /* md[range] (#2532) */
+    /* a boxed key that may be a Range answers an Array of groups for one
+       and a group's String for an index or a name: a value of both kinds */
+    if (sp_streq(name, "[]") && argc == 1 && comp_ntype(c, argv[0]) == TY_POLY &&
+        cls_fact_may_hold_builtin(c, argv[0], CORE_RANGE))
+      { *out = TY_POLY; return 1; }
     if (sp_streq(name, "[]") && argc == 1) { *out = TY_STRING; return 1; }
     if (sp_streq(name, "[]") && argc == 2) { *out = TY_POLY_ARRAY; return 1; }   /* md[start, length] (#2507) */
     if (sp_streq(name, "named_captures") && argc == 1) {

@@ -2724,14 +2724,14 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       /* nil is the slot's nil, as the statement form stores it; converted,
          it raised TypeError (`def initialize = (@a = nil)`) */
       if (v >= 0 && nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
-      else if (strbuf_seq_nil_tail(c, v)) emit_strbuf_ivar_store(c, 0, v, b);
+      else if (strbuf_seq_nil_tail(c, v)) emit_strbuf_seq_nil(c, v, b);
       else if (!strbuf_ivar_store_routes(c, v) && strbuf_slot_text(c, v, &srefW2)) {
         buf_puts(b, srefW2.p);
         free(srefW2.p);
       }
       /* The statement form takes a conditional arm by arm too. */
       else if (strbuf_ivar_store_aliases(c, v))
-        emit_strbuf_ivar_store(c, 1, v, b);
+        emit_strbuf_ivar_store(c, v, b);
       else if (emit_strbuf_write_handle(c, v, b)) { }
       /* a route that hands on the handle (`@a = yield`, emit_strbuf_route) */
       else if (emit_strbuf_route(c, v, b)) { }

@@ -377,7 +377,8 @@ void emit_slot_expr(Compiler *c, int id, Buf *b);
 void emit_boxed_next_value(Compiler *c, int v, Buf *b);
 /* The value a Struct constructor or an attribute writer stores into a String
    ivar slot (codegen_stmt.c) */
-void emit_strbuf_ivar_store(Compiler *c, int shared, int v, Buf *b);
+void emit_strbuf_ivar_store(Compiler *c, int v, Buf *b);
+void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b);
 /* A read of a shared-mutable String slot `sref` at node `id` (codegen_expr.c) */
 void emit_strbuf_node_read(Compiler *c, int id, const char *sref, Buf *b);
 int emit_strbuf_ivar_write_handle(Compiler *c, int v, Buf *b);
@@ -414,9 +415,6 @@ enum {
   RW_HANDLE_ROUTE,   /* a conditional boxed through its shared handle route */
   RW_LITERAL         /* an empty literal or Hash.new boxed by its shape */
 };
-/* Select the String object for a slot that takes its handle. */
-enum { SFD_OWN = 1 };
-void emit_str_handle_form(Compiler *c, int v, unsigned dest, Buf *b);
 /* The box of a String handle (SP_BUILTIN_STRBUF), written in one place
    (codegen_str.c): of text already written, of a temp, or around text the
    caller emits between the open and the close; `nullable` boxes a NULL
@@ -464,7 +462,6 @@ TyKind one_elem_decl_type(const char *k, TyKind et);
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are SP_STR_B */
 int one_face_is(int t, int node);
 int one_str_to_open(Buf *b, TyKind st, const char *fmt, ...);   /* SP_STR_TO(dst, around a String slot write under the mode; close with ")" */
-void one_elem_bind_slot(LocalVar *lv, TyKind bt);
 /* When set, the arms of a boxed `new` (emit_call_new_arms) are only the
    classes it marks: a caller that has already tested the receiver's cls_id
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */

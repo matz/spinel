@@ -3003,7 +3003,7 @@ int reassert_rbs_param_seeds(Compiler *c) {
       if (lv->rbs_type == TY_UNKNOWN || lv->type == lv->rbs_type) continue;
       /* a String the share rule made the handle (share_default_apply): the
          same Ruby type in its shared C form */
-      if (lv->rbs_type == TY_STRING && lv->type == TY_STRBUF && lv->str_shared) continue;
+      if (lv->rbs_type == TY_STRING && lv->type == TY_STRBUF) continue;
       /* and a String Hash whose Strings it shares, boxed as their handles */
       if (lv->rbs_type == TY_STR_STR_HASH && lv->type == TY_STR_POLY_HASH) continue;
       lv_set_type(lv, lv->rbs_type);

@@ -8226,14 +8226,13 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
    mark (a parameter a bare super widened from a handle) takes the mark.
    Answers whether it changed the slot. */
 int slot_take_string_handle(Compiler *c, LocalVar *lv) {
-  if (lv->type != TY_STRING && !(lv->type == TY_STRBUF && !lv->str_shared)) return 0;
+  if (lv->type != TY_STRING) return 0;
   if (lv->rbs_seeded && lv->rbs_type != TY_UNKNOWN && lv->rbs_type != TY_STRING) return 0;
   if (lv->owner >= 0) {
     const Scope *sc = &c->scopes[lv->owner];
     if (sc->dm_subst_name && lv->name && sp_streq(lv->name, sc->dm_subst_name)) return 0;
   }
   lv_set_type(lv, TY_STRBUF);
-  if (!lv->str_shared) { lv->str_shared = 1; comp_touch_scope(lv->owner); }
   return 1;
 }
 
@@ -8285,16 +8284,6 @@ static void lv_keep_decisions(Compiler *c, LocalVar *lv, int stashed) {
   if (stashed && !lv->is_param && !lv->is_block_param && !lv->rbs_seeded &&
       lv->type == TY_UNKNOWN && (TyKind)lv->gc_root != TY_UNKNOWN)
     lv_set_type(lv, (TyKind)lv->gc_root);
-  /* The shared-mutable promotion is durable -- the mark
-     is, and analyze re-asserts the slot type from it after the fixpoint. Do it
-     HERE too, before infer_write_types compares the slot with its stash: the
-     reset wipes the promotion, the writes re-derive TY_STRING, and
-     promote_shared_stored_strings puts TY_STRBUF back later in the same round.
-     Neither yielded, so the fixpoint ran to its cap on every program with a
-     shared-mutable string (#3227, #4116). Same treatment oa_pin gets just
-     above, and for the same reason. */
-  if (lv->str_shared &&
-      (lv->type == TY_STRING || lv->type == TY_STR_ARRAY)) lv_set_type(lv, TY_STRBUF);
   slot_take_string_handle(c, lv);
 }
 
@@ -15933,13 +15922,6 @@ static int struct_super_types_members(Compiler *c, int id, Scope *s) {
       else if (a < an && nt_kind(nt, av[a]) != NK_SplatNode) vnode = av[a];
       if (vnode >= 0) {
         at = infer_type(c, vnode);
-        /* an initialize parameter that is the handle (#6179), handed on as
-           the bare `super` hands it: the member takes the handle, so an
-           append after the `super` is the member's too */
-        if (nt_kind(nt, vnode) == NK_LocalVariableReadNode) {
-          LocalVar *hv = scope_local(s, nt_str(nt, vnode, "name"));
-          if (hv && hv->dyn_handle && hv->type == TY_STRBUF && hv->str_shared) at = TY_STRBUF;
-        }
         nilable = nullable_int_value(c, vnode) ||
                   (nt_kind(nt, vnode) == NK_LocalVariableReadNode &&
                    param_defaults_to_nil(c, s, nt_str(nt, vnode, "name")));

@@ -1136,6 +1136,10 @@ static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const P
        arm passes the handle (emit_poly_shared_arg) */
     if (repr_of_slot(c, pv0).handle && (ty_is_string(at0)))
       continue;
+    /* a handle into a String parameter passes its bytes
+       (emit_poly_temp_as reads the held handle), matching cplan_arm_args_fit */
+    if (pt0 == TY_STRING && at0 == TY_STRBUF)
+      continue;
     int pc = pt0 != TY_POLY && pt0 != TY_UNKNOWN && pt0 != TY_NIL && pt0 != TY_VOID;
     int ac = at0 != TY_POLY && at0 != TY_UNKNOWN && at0 != TY_NIL && at0 != TY_VOID;
     if (pc && ac && pt0 != at0 &&

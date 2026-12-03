@@ -882,7 +882,7 @@ static int repr_boxed_native_handle(Compiler *c, int v) {
    binding's handle form answers the handle it kept. The binding, or NULL. */
 const NativeMethod *repr_super_native_keeps(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
-  if (!c->share_applied || n < 0 || nt_kind(nt, n) != NK_SuperNode) return NULL;
+  if (n < 0 || nt_kind(nt, n) != NK_SuperNode) return NULL;
   int argc = 0;
   (void)call_args(nt, n, &argc);
   if (argc != 1 || nt_ref(nt, n, "block") >= 0) return NULL;
@@ -1766,27 +1766,8 @@ static void repr_check_block_params(Compiler *c) {
   }
 }
 
-/* Global and member storage still needs the String handle mark. */
-static void repr_check_string_slots(Compiler *c) {
-  for (int g = 0; g < c->ngvars; g++)
-    if (c->gvars[g].type == TY_STRBUF && !c->gvars[g].str_shared)
-      fprintf(stderr, "repr-check: conflict: global %s: slot string buffer without the handle mark\n",
-              c->gvars[g].name ? c->gvars[g].name : "?");
-  for (int k = 0; k < c->nclasses; k++) {
-    const ClassInfo *ci = &c->classes[k];
-    for (int i = 0; i < ci->nivars; i++)
-      if (ci->ivar_types[i] == TY_STRBUF && !ci->ivar_str_shared[i])
-        fprintf(stderr, "repr-check: conflict: class %s ivar %s: slot string buffer without the handle mark\n",
-                ci->name ? ci->name : "?", ci->ivars[i] ? ci->ivars[i] : "?");
-    for (int i = 0; i < ci->ncvars; i++)
-      if (ci->cvar_types[i] == TY_STRBUF && !ci->cvar_str_shared[i])
-        fprintf(stderr, "repr-check: conflict: class %s class variable %s: slot string buffer without the handle mark\n",
-                ci->name ? ci->name : "?", ci->cvars[i] ? ci->cvars[i] : "?");
-  }
-}
-
 void repr_seal(Compiler *c) {
-  if (g_repr_check) { repr_check_block_params(c); repr_check_string_slots(c); }
+  if (g_repr_check) repr_check_block_params(c);
 }
 
 
@@ -1908,7 +1889,7 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
     r.may_nil = r.nil_scalar = 1;
   }
   if (repr_may_nil(r.ty, nil_fact_ivar(c, cid, ci->ivars[iv]))) r.may_nil = 1;
-  if (r.ty == TY_STRBUF && ci->ivar_str_shared[iv]) r.handle = 1;
+  if (r.ty == TY_STRBUF) r.handle = 1;
   r.share = r.handle;
   /* the element marking sits on the family's topmost class that has the
      ivar, where every subclass reads it (nullable_elem_ivar_in) */
@@ -1933,8 +1914,7 @@ static ReprKind repr_cvar_kind(const Compiler *c, int cid, int idx) {
   if (cvar_is_oint((Compiler *)c, cid, idx)) return RK_OPT;
   return repr_kind_of_type(c, t);
 }
-/* Only the rule makes a class variable the shared handle
-   (cvar_str_shared). A class variable has no nil fact (analyze_nil.c keeps
+/* A class variable has no nil fact (analyze_nil.c keeps
    one per ivar): a pointer one may be nil (repr_may_nil), as nil_fact_ivar
    answers for an ivar it has none for. */
 Repr repr_of_cvar(const Compiler *c, int cid, int idx) {
@@ -1947,7 +1927,7 @@ Repr repr_of_cvar(const Compiler *c, int cid, int idx) {
   r.kind = (unsigned char)repr_cvar_kind(c, cid, idx);
   if (r.kind == RK_OPT) r.may_nil = r.nil_scalar = 1;
   if (repr_may_nil(r.ty, 1)) r.may_nil = 1;
-  if (r.ty == TY_STRBUF && ci->cvar_str_shared[idx]) r.handle = 1;
+  if (r.ty == TY_STRBUF) r.handle = 1;
   r.share = r.handle;
   repr_set_class_facts(c, &r, r.ty);
   return r;

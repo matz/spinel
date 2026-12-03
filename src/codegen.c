@@ -17984,21 +17984,6 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
   buf_puts(b, " sp_box_nil(); })");
 }
 
-/* A Struct's or Data's `super(a)` / `super(a: a)` handing on an initialize
-   parameter that is the shared handle (#6179): the member, typed from it
-   (struct_super_types_members), takes the handle itself, as the bare
-   `super` does, so an append after the `super` reaches the member. 1 when
-   it emitted. */
-static int struct_super_handle_arg(Compiler *c, int v, Buf *b) {
-  if (v < 0 || nt_kind(c->nt, v) != NK_LocalVariableReadNode) return 0;
-  const char *vn = nt_str(c->nt, v, "name");
-  Scope *vs = vn ? comp_scope_of(c, v) : NULL;
-  LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-  if (!lv || !lv->dyn_handle || !repr_of_slot(c, lv).handle) return 0;
-  emit_local_ref(c, v, vn, b);
-  return 1;
-}
-
 /* self, boxed, in a method of class `cls`: a builtin's reopening holds it
    as the builtin's own C value (emit_method_signature) -- a double for a
    Float, the sp_RbVal already for an Array or Object -- and an ordinary
@@ -18078,7 +18063,7 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
   if (super_member_nilbit(c, cls, a, v, b)) return;
   Repr vr = repr_of(c, v);
   int at_boxed = vr.kind == RK_BOXED;
-  if (ivt == TY_STRBUF && struct_super_handle_arg(c, v, b)) {}
+  if (ivt == TY_STRBUF && !at_boxed && (ty_is_string(vr.as_ty) || vr.as_ty == TY_NIL)) emit_strbuf_handle_of(c, v, b);
   else if (ivt == TY_POLY && !at_boxed) emit_boxed(c, v, b);
   else if (ivt != TY_POLY && at_boxed) {
     Buf ex; memset(&ex, 0, sizeof ex); emit_expr(c, v, &ex);

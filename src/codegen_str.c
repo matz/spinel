@@ -5,15 +5,6 @@
 #include "codegen_call_arms.h"
 #include "repr.h"
 
-/* Is node v `+"lit"`, a String literal's mutable copy? */
-static int str_uplus_literal(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, v) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int r = nt_ref(nt, v, "receiver");
-  return nm && is_unary_plus(nm) && nt_ref(nt, v, "arguments") < 0 && r >= 0 && nt_kind(nt, r) == NK_StringNode;
-}
-
 /* Each helper answers 1 with the handle
    rendered, or 0 with nothing emitted: a value that ran ahead of the
    binding (the handle it took there); a route over a handle; a variable's
@@ -41,15 +32,7 @@ static int str_handle_slot(Compiler *c, int v, Buf *b) {
 
 /* A boxed value carries the String object. For a byte producer, take
    the existing payload owner or materialize the new String it answers. */
-static void str_handle_value(Compiler *c, int v, unsigned dest, Buf *b) {
-  NodeKind k = nt_kind(c->nt, v);
-  int own = (dest & SFD_OWN) && !nt_is_lvar_or_ivar_read_kind(k);
-  if (!arg_ran_first(v, 0) && (dest & SFD_OWN) && str_uplus_literal(c, v)) {
-    buf_puts(b, "sp_String_new_unfrozen(");
-    emit_expr(c, nt_ref(c->nt, v, "receiver"), b);
-    buf_puts(b, ")");
-    return;
-  }
+static void str_handle_value(Compiler *c, int v, Buf *b) {
   /* (a nil that is no bare read -- a call answering nil -- runs first) */
   if (comp_ntype(c, v) == TY_NIL) {
     if (subtree_is_pure_read(c, v)) buf_puts(b, "NULL");
@@ -63,17 +46,10 @@ static void str_handle_value(Compiler *c, int v, unsigned dest, Buf *b) {
     buf_printf(b, "sp_poly_nil_p(_t%d) ? NULL : sp_poly_arg_str_handle(_t%d); })", t, t);
     return;
   }
-  if (own) {
-    buf_puts(b, "sp_String_new_fresh(");
-    emit_str_expr(c, v, b);
-    buf_puts(b, ")");
-  }
-  else {
-    Buf e; memset(&e, 0, sizeof e);
-    emit_str_expr(c, v, &e);
-    strbuf_new_of_text(c, v, e.p, b);
-    free(e.p);
-  }
+  Buf e; memset(&e, 0, sizeof e);
+  emit_str_expr(c, v, &e);
+  strbuf_new_of_text(c, v, e.p, b);
+  free(e.p);
 }
 
 /* The box of a String handle (SP_BUILTIN_STRBUF): the one place its text is
@@ -138,7 +114,7 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   if (temp) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d; })", temp, temp);
 }
 
-void emit_str_handle_form(Compiler *c, int v, unsigned dest, Buf *b) {
+void emit_str_form_handle(Compiler *c, int v, Buf *b) {
   if (!arg_ran_first(v, 0) && repr_native_call_handle(c, v)) {
     emit_native_string_handle(c, v, b);
     return;
@@ -146,11 +122,7 @@ void emit_str_handle_form(Compiler *c, int v, unsigned dest, Buf *b) {
   if (emit_strbuf_local_write_handle(c, v, b) || str_handle_ran_first(c, v, b)) return;
   if (repr_of(c, v).kind != RK_BOXED &&
       (str_handle_route(c, v, b) || str_handle_slot(c, v, b))) return;
-  str_handle_value(c, v, dest, b);
-}
-
-void emit_str_form_handle(Compiler *c, int v, Buf *b) {
-  emit_str_handle_form(c, v, 0, b);
+  str_handle_value(c, v, b);
 }
 
 /* Is v an operand whose identity is a String's: typed a String, or an

@@ -281,10 +281,18 @@ static void cw_top_stmt(void *w, int id) { cw_stmt(w, id, 0); }
 
 /* The constant a node reads by name: a bare or path constant, or the name
    const_get and its kin are given. */
-static const char *cw_read_name(const NodeTable *nt, int id) {
+static const char *cw_read_name(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
   switch (nt_kind(nt, id)) {
-    case NK_ConstantReadNode: case NK_ConstantPathNode:
-      return nt_const_key_or_name(nt, id);   /* (const_key_at) */
+    case NK_ConstantReadNode: case NK_ConstantPathNode: {
+      /* (const_key_at: a read the class pass stamped with its class, `Billing::Invoice` beside a
+         top-level Invoice, names that class's key, not the value slot of its leaf) */
+      const char *k = nt_const_key(nt, id);
+      if (k) return k;
+      int ec = comp_node_explicit_class(c, id);
+      if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
+      return nt_key_name(nt, id);
+    }
     case NK_CallNode: {
       const char *cn = nt_str(nt, id, "name");
       int an; const int *av = nt_call_args(nt, id, &an);
@@ -427,7 +435,7 @@ void an_const_presence(Compiler *c) {
   /* Every read and listing asks at its statement's point, including the
      defining statement of a body that may run later. */
   for (int id = 0; id < nt->count; id++) {
-    const char *rn = cw_read_name(nt, id), *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    const char *rn = cw_read_name(c, id), *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     LocalVar *lv = rn && !cw_path_target(&w, id) ? comp_const(c, rn) : NULL;
     /* (a send lists as the call it sends; one of a computed name onto self in a class body may send `constants`,
        and the dynamic send's arm, made after this pass, lists at the send's point) */

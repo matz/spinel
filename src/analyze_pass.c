@@ -13885,14 +13885,9 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
   int constant = nt_int(nt, v, "cext_const_node", 0) - 1;
   if (constant >= 0) {
     changed |= cext_widen_containers(c, constant, seen);
-    if (comp_strbuf_box_stored(c, constant) && !comp_strbuf_box_stored(c, v)) { comp_set_strbuf_box(c, v, 1); changed = 1; }
     return changed;
   }
-  if (nt_kind(nt, v) == NK_CallNode) changed |= cext_demand_reader(c, v);
   TyKind t = infer_type(c, v);
-  if (ty_is_string(t)) changed |= cext_demand_string(c, v);
-  if (ty_is_array(t) || ty_is_hash(t) || t == TY_POLY)
-    changed |= cext_demand_container_strings(c, v);
   if (ty_is_array(t)) changed |= widen_arg_array(c, v);
   if (ty_is_hash(t)) changed |= widen_hash_arg_for_store(c, v, TY_POLY, TY_POLY);
   NodeKind kind = nt_kind(nt, v);
@@ -17113,11 +17108,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   int changed = 0, any = 0;
   FbScalarIdx fb_idx = {0};
   /* the walks the bindings start share what they found unchanged, until a
-     binding reports a change (widen_boxed_array_sources); so do the
-     share-strings walks back from a parameter, each method's callers
-     (strbuf_scope_callers) */
+     binding reports a change (widen_boxed_array_sources) */
   wbas_share_begin(&changed, &any);
-  sb_targets_share_begin(&changed, &any);
   IptWork w;
   ipt_work_begin(c, &w);
   int *caps = NULL, *ctmi = NULL, ncaps = -1;   /* (bind_boxed_args_to_captures) */
@@ -18100,7 +18092,6 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   fb_scalar_idx_free(&fb_idx);
   ipt_work_end(&w);
   free(caps); free(ctmi);
-  sb_targets_share_end();
   wbas_share_end();
   return changed | any;
 }

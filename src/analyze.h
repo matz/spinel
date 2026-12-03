@@ -1448,7 +1448,6 @@ typedef struct {
 int dyn_call_site(Compiler *c, int n);
 void dyn_call_reach(Compiler *c, int n, int k, DynReach *r);
 void dyn_value_reach(Compiler *c, int v, int k, DynReach *r);
-int dyn_yield_site(Compiler *c, int y);
 int dyn_yield_live(Compiler *c, int mi, int k);
 typedef struct { int unknown, app, keeps, n; TyKind ty[4]; } DynParams;
 void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
@@ -1457,10 +1456,8 @@ void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
    to the bottom */
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
 int refl_im_params_call(Compiler *c, int id);
-/* `new` and `raise C, s` into an initialize that appends to a String
-   parameter (#6179): the initialize methods a call reaches, the argument
-   one binds to a parameter, and whether the initialize appends to it. */
-int ctor_call_targets(Compiler *c, int u, int *first, int *boxed, int *out, int cap);
+/* `new` and `raise C, s` into an initialize: whether the initialize reads
+   its String parameter only without mutating or keeping it. */
 int ctor_param_reads_only(Compiler *c, int mi, int j);
 int an_indexed_each_source(const NodeTable *nt, int recv);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);

@@ -7432,6 +7432,11 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
     emit_expr(c, last, &le);
     buf_puts(&le, ")");
   }
+  else if (rt == TY_STRING && (lt == TY_STRBUF || logic_value_handle(c, last))) {
+    buf_puts(&le, g_one_held ? "SP_STR_BC(" : "SP_STR_B(");
+    emit_expr(c, last, &le);
+    buf_puts(&le, ")");
+  }
   else emit_expr(c, last, &le);
   g_indent = saved_gi;
   emit_indent(b, indent);

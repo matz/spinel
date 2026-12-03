@@ -5406,13 +5406,21 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s);", tbR, lbR.p ? lbR.p : srefR.p);
           free(lbR.p); free(srefR.p);
           emit_route_recv_root(c, hrR, tbR, argc, argv, TY_STRING, b);
-          /* the argument, then the freeze, then a nil argument's TypeError,
-             as CRuby checks them: a nil one was taken as nothing to do */
+          /* the argument, then the freeze, then a non-String argument's
+             TypeError / #to_str, as CRuby checks them */
           int taR = ++g_tmp;
-          buf_printf(b, " const char *_t%d = ", taR);
-          emit_str_expr(c, argv[0], b);
-          buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tbR, tbR);
-          buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)", tbR, taR);   /* the argument's encoding too */
+          if (ty_is_string(yield_site_type(c, argv[0]))) {
+            buf_printf(b, " const char *_t%d = ", taR);
+            emit_str_expr(c, argv[0], b);
+            buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tbR, tbR);
+            buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)", tbR, taR);   /* the argument's encoding too */
+          }
+          else {
+            buf_printf(b, " sp_RbVal _t%d = ", taR);
+            emit_boxed(c, argv[0], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", taR, tbR, tbR);
+            buf_printf(b, " sp_String_set_bin_enc(_t%d, sp_poly_arg_str_chk(_t%d)", tbR, taR);
+          }
           /* marked to hand out the handle (`r = obj.buf.replace(x)`): the
              receiver itself, as for the appends */
           if (repr_of(c, id).handle) buf_printf(b, "); _t%d; })", tbR);
@@ -5424,9 +5432,17 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       int trc = ++g_tmp, ta2 = ++g_tmp, tn2 = ++g_tmp;
       buf_printf(b, "({ const char *_t%d = ", trc);
       emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_STR(_t%d); const char *_t%d = ", trc, ta2);
-      emit_str_expr(c, argv[0], b);
-      buf_printf(b, "; sp_str_check_mutable(_t%d); const char *_t%d = sp_str_dup(sp_str_arg_not_nil(_t%d)); ", trc, tn2, ta2);
+      buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", trc);
+      if (ty_is_string(yield_site_type(c, argv[0]))) {
+        buf_printf(b, "const char *_t%d = ", ta2);
+        emit_str_expr(c, argv[0], b);
+        buf_printf(b, "; sp_str_check_mutable(_t%d); const char *_t%d = sp_str_dup(sp_str_arg_not_nil(_t%d)); ", trc, tn2, ta2);
+      }
+      else {
+        buf_printf(b, "sp_RbVal _t%d = ", ta2);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_str_check_mutable(_t%d); const char *_t%d = sp_str_dup(sp_poly_arg_str_chk(_t%d)); ", ta2, trc, tn2, ta2);
+      }
       { char rt2[24]; snprintf(rt2, sizeof rt2, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, rt2, b); }
       buf_printf(b, "_t%d; })", tn2);
       { *out = 1; return 1; }
@@ -9047,35 +9063,33 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
        and a two-argument min above max is out of order: both raise (#3593).
        An endless one clamps from below, exclusive or not. */
     int excl_r = argc == 1 && !rvar && nt_range_excl(c->nt, argv[0]);
-    int tc = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp, trg = rvar ? ++g_tmp : 0;
-    buf_printf(b, "({ const char *_t%d = %s; ", tc, r);
+    int hc = ++g_tmp, hlo = ++g_tmp, hhi = ++g_tmp, tc = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp;
+    int trg = rvar ? ++g_tmp : 0;
+    buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", hc, r, hc);
     if (rvar) {
-      buf_printf(b, "SP_GC_ROOT_STR(_t%d); sp_StrRange _t%d = ", tc, trg); emit_expr(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d); const char *_t%d = sp_srange_first(_t%d); SP_GC_ROOT_STR(_t%d);"
-                      " const char *_t%d = sp_srange_last(_t%d); SP_GC_ROOT_STR(_t%d);",
-                   trg, tlo, trg, tlo, thi, trg, thi);
-      buf_printf(b, " if (_t%d.excl && _t%d)", trg, thi);
+      buf_printf(b, "sp_StrRange _t%d = ", trg); emit_expr(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d); sp_String *_t%d = SP_STR_HDL(sp_srange_first(_t%d)); SP_GC_ROOT(_t%d);"
+                      " sp_String *_t%d = SP_STR_HDL(sp_srange_last(_t%d)); SP_GC_ROOT(_t%d);",
+                   trg, hlo, trg, hlo, hhi, trg, hhi);
+      buf_printf(b, " if (_t%d.excl && _t%d)", trg, hhi);
       buf_puts(b, " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");");
     }
     else {
-      /* a new receiver or lower bound (`"a#{n}"`) is held across the
-         bounds evaluated after it, which can allocate and collect it (a
-         literal is static) */
-      int lo_alloc = lo_n >= 0 && operand_may_allocate(c, lo_n);
-      int hi_alloc = hi_n >= 0 && operand_may_allocate(c, hi_n);
-      if ((lo_alloc || hi_alloc) && operand_may_allocate(c, recv) &&
-          nt_kind(c->nt, nt_paren_single(c->nt, recv)) != NK_StringNode)
-        buf_printf(b, "SP_GC_ROOT_STR(_t%d); ", tc);
-      buf_printf(b, "const char *_t%d = ", tlo);
-      if (lo_n >= 0 && nt_kind(c->nt, lo_n) != NK_NilNode) emit_str_expr(c, lo_n, b); else buf_puts(b, "NULL");
-      if (hi_alloc && lo_alloc && nt_kind(c->nt, nt_paren_single(c->nt, lo_n)) != NK_StringNode)
-        buf_printf(b, "; SP_GC_ROOT_STR(_t%d)", tlo);
-      buf_printf(b, "; const char *_t%d = ", thi);
-      if (hi_n >= 0 && nt_kind(c->nt, hi_n) != NK_NilNode) emit_str_expr(c, hi_n, b); else buf_puts(b, "NULL");
-      buf_puts(b, ";");
+      /* Hold each endpoint as a rooted sp_String * across the remaining
+         evaluations so upper-bound side effects or GC cannot move or collect
+         the receiver or lower bound before comparison. */
+      buf_printf(b, "sp_String *_t%d = ", hlo);
+      if (lo_n >= 0) { buf_puts(b, "SP_STR_HDL("); emit_str_expr_sep(c, lo_n, b); buf_puts(b, ")"); }
+      else buf_puts(b, "NULL");
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_String *_t%d = ", hlo, hhi);
+      if (hi_n >= 0) { buf_puts(b, "SP_STR_HDL("); emit_str_expr_sep(c, hi_n, b); buf_puts(b, ")"); }
+      else buf_puts(b, "NULL");
+      buf_printf(b, "; SP_GC_ROOT(_t%d);", hhi);
       if (excl_r)
-        buf_printf(b, " if (_t%d) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");", thi);
+        buf_printf(b, " if (_t%d) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");", hhi);
     }
+    buf_printf(b, " const char *_t%d = SP_STR_B(_t%d), *_t%d = SP_STR_B(_t%d), *_t%d = SP_STR_B(_t%d);",
+               tc, hc, tlo, hlo, thi, hhi);
     buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"clamp\");", tc);
     buf_printf(b, " if (_t%d && _t%d && sp_str_cmp_bytes(_t%d, _t%d) > 0)"
                   " sp_raise_cls(\"ArgumentError\", \"min argument must be less than or equal to max argument\");",

@@ -5884,7 +5884,14 @@ sp_RbVal sp_hash_brackets_splat(sp_RbVal args) {
   sp_int n = av->len;
   if (n == 1) {
     sp_RbVal a = av->data[0];
-    if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_dup(a, 0);
+    /* a new Hash of its pairs: neither its default nor its default proc,
+       which a copy kept (Hash.new { } held boxed) */
+    if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id)) {
+      SP_GC_ROOT_RBVAL(a);
+      sp_PolyArray *items = sp_enum_items_from(a);
+      SP_GC_ROOT(items);
+      return sp_poly_to_h_m(sp_box_poly_array(items));
+    }
     if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) {
       /* a list of [key, value] or [key] pairs; Hash[] raises ArgumentError
          for anything else, where Array#to_h raises TypeError */

@@ -16106,9 +16106,15 @@ int desugar_value_callable_forwards(Compiler *c) {
        goes ahead of the receiver, so a local or an instance variable keeps
        the `&b` form where the receiver or an argument may change it (any
        other expression desugar_block_arg_order put in order already). A
-       constant is not read ahead: it keeps the form it had. */
+       constant is not read ahead: it keeps the form it had. The comparator
+       a sort, min, max or minmax takes may be nil the same way, where the
+       call is the blockless one (`sort(&pr)` with a nil pr sorts by <=>);
+       the method's own block is tested by block_given? below instead, as
+       an inlined method's block parameter is no value to read. */
     int fill_nilable = 0;
-    if (sp_streq(name, "fill")) {
+    if (sp_streq(name, "fill") ||
+        ((sp_streq(name, "sort") || sp_streq(name, "sort!") || sp_streq(name, "minmax") || is_minmax_query(name)) &&
+         !blk_nilable)) {
       int fn; const int *fv = nt_call_args(nt, id, &fn);
       int fsplat = 0;
       for (int k = 0; k < fn; k++) if (nt_kind(nt, fv[k]) == NK_SplatNode) fsplat = 1;
@@ -16322,6 +16328,16 @@ int desugar_value_callable_forwards(Compiler *c) {
     else if (ty_is_hash(rt)) wrap_pair = 0;   /* each_key/each_value: the bare key/value */
 
     int base = nt->count;
+    /* (whether the forward is the method's own block, asked of the callable
+       as written: the nil test below reads it into a temp) */
+    Scope *fms = comp_scope_of(c, id);
+    int own = anon || (nt_kind(nt, ex) == NK_LocalVariableReadNode && fms && fms->blk_param &&
+                       nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), fms->blk_param));
+    /* (the method's own block is tested by block_given? wherever it may be
+       nil: read as a value, it is none where the method is inlined) */
+    int by_block_given = own && blockless_form &&
+                         (fwd_method_called_blockless(c, fms) || blk_nilable || fill_nilable);
+    if (by_block_given) fill_nilable = blk_nilable = 0;
     /* The hoist and the nil test below rewrite the `&` node in place, and
        the arms of a send share their send's (dyn_send_arms): this arm takes
        a copy of its own, or every other arm read the temp only this arm
@@ -16446,10 +16462,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        Hash's or a Range's iterator (its Enumerator). One written in Ruby in
        the builtins asks block_given? of the enclosing method's block
        already, and is left to that. */
-    Scope *fms = comp_scope_of(c, id);
-    int own = anon || (nt_kind(nt, ex) == NK_LocalVariableReadNode && fms && fms->blk_param &&
-                       nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), fms->blk_param));
-    if (own && blockless_form && fwd_method_called_blockless(c, fms))
+    if (by_block_given)
       fwd_branch_on_block_given(c, id);
     else if (fill_nilable || blk_nilable) fwd_branch_on_callable(c, id, fill_test);
     /* a splat beside the forward was kept whole while the block was an

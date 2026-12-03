@@ -4664,7 +4664,7 @@ static void emit_iter_collect_proc(void) {
 /* Is scope `s` written out: kept by reachability, or a proc-form clone that
    proc_form_live says emission writes? A call of a scope that is not is a name
    with no function. */
-static int iter_scope_emitted(Compiler *c, int s) {
+int iter_scope_emitted(Compiler *c, int s) {
   return c->scopes[s].reachable || (c->scopes[s].is_proc_form && proc_form_live(c, s));
 }
 
@@ -20474,7 +20474,10 @@ static void emit_regex_section(Compiler *c, Buf *b) {
      called from main, only when at least one hook applies. */
   /* (the hook sp_tu_init installs is emitted with main, below) */
   if (array_user_inspect_mi(c) >= 0) buf_puts(b, "static const char *sp_array_user_inspect(sp_RbVal v);\n");
+  /* (the run-time method table's installer, emit_dsend_table) */
+  if (dsend_table_used(c)) buf_puts(b, "static void sp_dtab_install(void);\n");
   buf_puts(b, "static void sp_tu_init(void) {\n");
+  if (dsend_table_used(c)) buf_puts(b, "  sp_dtab_install();\n");
   /* SPINEL_ALLOC_REPORT type names: attach human names to the scan-fn keys
      the allocation counters use. Runtime-gated on the same flag, so a normal
      run does no work here (#1336). */
@@ -21903,6 +21906,8 @@ static int program_needs_class_machinery(Compiler *c) {
   /* a method_defined? only the run time answers reads the table the bank
      writes (emit_refl_method_defined) */
   if (refl_md_dynamic_used(c)) return 1;
+  /* ...as does the run-time method table's miss, naming the receiver's class (emit_dsend_table) */
+  if (dsend_table_on(c)) return 1;
   for (int k = 0; k < c->nclasses; k++)
     /* a singleton class's methods check the object's class on entry
        (sp_class_le): the object carries its parent's id until `def obj.m` */
@@ -23580,6 +23585,27 @@ static int ext_name_taken(const char **names, int n, const char *name) {
   for (int i = 0; i < n; i++) if (sp_streq(names[i], name)) return 1;
   return 0;
 }
+/* The body of an attr thunk of class ci, after its signature line, which
+   names the boxed receiver self and the arguments argv: a reader (w 0)
+   reads ivar ("@x") by its name as a computed instance_variable_get does,
+   boxed as the literal read boxes the field; a writer stores argv[0] the
+   same way and answers it. The --ext-class tables' thunks and the run-time
+   method table's (codegen_dsend.c) share it. */
+void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf *thunks) {
+  buf_printf(thunks, "  %s *_self = ", class_ctype(c, ci));
+  emit_unbox_text(c, ty_object(ci), "self", thunks);
+  buf_printf(thunks, ";\n  sp_sym _sy = sp_sym_intern(\"%s\");\n", ivar);
+  if (w) {
+    buf_puts(thunks, "  ");
+    emit_ivar_set_by_name(c, ci, "_self", "_sy", "argv[0]", "self", thunks);
+    buf_puts(thunks, "\n  return argv[0];\n}\n");
+  }
+  else {
+    buf_puts(thunks, "  sp_RbVal _out = sp_box_nil();\n  ");
+    emit_ivar_get_by_name(c, ci, "_self->", "_sy", "_out", "self", thunks);
+    buf_puts(thunks, "\n  return _out;\n}\n");
+  }
+}
 /* The attr readers and writers of class ci and its ancestors, as rows of
    the table: a reader's thunk reads the ivar by its name as a computed
    instance_variable_get does, boxed as the literal read boxes the field; a
@@ -23612,19 +23638,8 @@ static void ext_emit_attr_rows(Compiler *c, int ci, const char ***names, int *nn
           owner = a;
         }
         buf_printf(thunks, "static sp_RbVal sp_extm_%c_%d_%d_%d(sp_RbVal self, int argc, const sp_RbVal *argv) {\n"
-                           "  (void)argc; (void)argv;\n  %s *_self = ", w ? 'w' : 'r', ci, k, i, class_ctype(c, ci));
-        emit_unbox_text(c, ty_object(ci), "self", thunks);
-        buf_printf(thunks, ";\n  sp_sym _sy = sp_sym_intern(\"%s\");\n", ivar);
-        if (w) {
-          buf_puts(thunks, "  ");
-          emit_ivar_set_by_name(c, ci, "_self", "_sy", "argv[0]", "self", thunks);
-          buf_puts(thunks, "\n  return argv[0];\n}\n");
-        }
-        else {
-          buf_puts(thunks, "  sp_RbVal _out = sp_box_nil();\n  ");
-          emit_ivar_get_by_name(c, ci, "_self->", "_sy", "_out", "self", thunks);
-          buf_puts(thunks, "\n  return _out;\n}\n");
-        }
+                           "  (void)argc; (void)argv;\n", w ? 'w' : 'r', ci, k, i);
+        emit_attr_ivar_thunk_body(c, ci, w, ivar, thunks);
         buf_puts(rows, "  { ");
         emit_str_literal(rows, mname);
         buf_printf(rows, ", %d, %d, 0, sp_extm_%c_%d_%d_%d, 0, 0 },\n", w, owner, w ? 'w' : 'r', ci, k, i);
@@ -27665,6 +27680,7 @@ char *codegen_program(const NodeTable *nt) {
   emit_exc_text_tail(c, &hooks);
   emit_exc_reinit_dispatch(c, &hooks);
   emit_exc_new_dispatch(c, &hooks);
+  emit_dsend_table(c, &hooks);
   { const char *pdt[] = { g_procs.p, body->p, b.p, hooks.p };
     pd_emit_used(pdt, 4, &g_pd_protos, &g_pd_defs);
     /* and the dispatch bodies pd_emit_used just wrote, which can hold a

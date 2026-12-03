@@ -2526,6 +2526,12 @@ int core_class_value_answers(const char *cls, const char *m) {
   CoreSingletonRow key = { cls, m };
   return bsearch(&key, rows, N, sizeof rows[0], csm_cmp) != NULL;
 }
+/* See builtin_names.h. */
+int core_class_value_name_any(const char *m) {
+  for (int i = 0; m && core_singleton_methods[i].cls; i++)
+    if (sp_streq(core_singleton_methods[i].m, m)) return 1;
+  return 0;
+}
 /* Does the builtin class of cls_id id (class_builtin_parent's answer), or
    a builtin class above it, answer m with a method of its own (with
    cmeth, a class method)? Every name the facts carry counts, the

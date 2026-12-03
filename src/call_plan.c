@@ -20082,6 +20082,8 @@ void ver_cells_settle(Compiler *c) {
   }
   /* (the method_defined? table's guarded rows, emit_refl_method_defined) */
   if (any) refl_md_table_cells(c, ver_cell_keep);
+  /* (the run-time method table's guarded rows, emit_dsend_table) */
+  if (any) dsend_table_cells(c, ver_cell_keep);
 }
 /* See call_plan.h. */
 int cplan_cell_dropped(const Compiler *c, const LocalVar *g) {

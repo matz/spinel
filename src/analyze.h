@@ -1009,6 +1009,9 @@ int elab_stamp_same(ElabStamp a, ElabStamp b);
 /* can the program run code the record has not seen: a load whose target
    it could not resolve (a computed path, a load the parse left)? */
 int elab_runs_unseen(Compiler *c);
+/* does the program define a method by a name the record cannot read (a
+   define_method of a computed name: LoadRecord.names_any)? */
+int elab_names_any(Compiler *c);
 int elab_autoload_read(Compiler *c, int id);
 int elab_autoload_scope_open(Compiler *c, int id);
 int elab_autoload_file_defines(Compiler *c, int slot, int file);

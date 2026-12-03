@@ -33981,10 +33981,12 @@ const char *emit_method_dsend_entry(Compiler *c, int mi, int *out_min, int *out_
     if (tm->body >= 0 && tm->name && !tm->cs_synth && !bam_is_wrapper(c, tm->idx) &&
         !cmethod_takes_self_cls(c, tm) &&
         !(self_ful && comp_ty_value_obj(c, ty_object(tm->class_id)))) {
-      char fn[256]; snprintf(fn, sizeof fn, "&%s", mc_method(c, tm));
+      /* (the target through a variable: a call of the function's own name cast to another type is one gcc refuses) */
+      char fn[16] = "_dtf", pre[320];
+      snprintf(pre, sizeof pre, "  (void)self; (void)argc; (void)argv;\n  uintptr_t _dtf = (uintptr_t)&%s;\n", mc_method(c, tm));
       TrampSrc src = {
         0, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos) {\n",
-        "  (void)self; (void)argc; (void)argv;\n",
+        pre,
         "argv[%s]", "argv[%s]", "(self).v.p", "self", NULL,
         "blk", "kwpos", fn, NULL, self_ful,
         "return ", ""
@@ -33999,6 +34001,46 @@ const char *emit_method_dsend_entry(Compiler *c, int mi, int *out_min, int *out_
   if (out_min) *out_min = g_dt_min[mi];
   if (out_max) *out_max = g_dt_max[mi];
   return g_dt_name[mi];
+}
+/* ...and the entry of a class method taking its receiving class
+   (cmethod_takes_self_cls) as it runs on class cls: `_dt_<mi>_c<cls>`,
+   which passes cls first as the per-site trampoline does. NULL where the
+   shape declines, as for emit_method_dsend_entry. */
+static struct DtCls { int mi, cls, ok, tmin, tmax; char *name; } *g_dt_cls;
+static int g_ndt_cls;
+const char *emit_method_dsend_entry_cls(Compiler *c, int mi, int cls, int *out_min, int *out_max) {
+  if (mi < 0 || mi >= c->nscopes || cls < 0) return NULL;
+  Scope *tm = &c->scopes[mi];
+  if (!cmethod_takes_self_cls(c, tm)) return emit_method_dsend_entry(c, mi, out_min, out_max);
+  int ix = -1;
+  for (int i = 0; i < g_ndt_cls && ix < 0; i++) if (g_dt_cls[i].mi == mi && g_dt_cls[i].cls == cls) ix = i;
+  if (ix < 0) {
+    if (!(g_ndt_cls & (g_ndt_cls - 1)))
+      g_dt_cls = sp_xrealloc(g_dt_cls, sizeof *g_dt_cls * (size_t)(g_ndt_cls ? 2 * g_ndt_cls : 1));
+    ix = g_ndt_cls++;
+    char nm[64]; snprintf(nm, sizeof nm, "_dt_%d_c%d", mi, cls);
+    g_dt_cls[ix] = (struct DtCls){ mi, cls, 0, 0, 0, sp_xstrdup(nm) };
+    int ok = 0, tmin = 0, tmax = 0;
+    if (tm->body >= 0 && tm->name && !tm->cs_synth && !bam_is_wrapper(c, tm->idx)) {
+      /* (the target through a variable: a call of the function's own name cast to another type is one gcc refuses) */
+      char fn[16] = "_dtf", pre[320];
+      snprintf(pre, sizeof pre, "  (void)self; (void)argc; (void)argv;\n  uintptr_t _dtf = (uintptr_t)&%s;\n", mc_method(c, tm));
+      TrampSrc src = {
+        0, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos) {\n",
+        pre,
+        "argv[%s]", "argv[%s]", "(self).v.p", "self", NULL,
+        "blk", "kwpos", fn, NULL, 0,
+        "return ", ""
+      };
+      ok = tramp_emit(c, tm, 0, nm, 2, &src, cls, &tmin, &tmax);   /* (may emit more entries: the list moves) */
+    }
+    g_dt_cls[ix].ok = ok; g_dt_cls[ix].tmin = tmin; g_dt_cls[ix].tmax = tmax;
+    if (ok) buf_printf(&g_proc_protos, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos);\n", nm);
+  }
+  if (!g_dt_cls[ix].ok) return NULL;
+  if (out_min) *out_min = g_dt_cls[ix].tmin;
+  if (out_max) *out_max = g_dt_cls[ix].tmax;
+  return g_dt_cls[ix].name;
 }
 static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int boxed_src,
                       const TrampSrc *src, int self_cls, int *out_min, int *out_max) {

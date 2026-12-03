@@ -12728,6 +12728,10 @@ int elab_version_met(Compiler *c, int cls, int sg, const char *name, int def) {
    file); an autoload on any receiver is one (`Mod.autoload(:X, path)`,
    which the parse leaves). The files of a closed set a computed path may
    name are seen: each is a region of its own. Read from the tree, once. */
+/* See analyze.h. */
+int elab_names_any(Compiler *c) {
+  return lr_get(c)->names_any;
+}
 int elab_runs_unseen(Compiler *c) {
   LoadRecord *r = lr_get(c);
   if (!r->unseen) {

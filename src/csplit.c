@@ -1447,6 +1447,7 @@ static const char *cs_program_family(const char *name) {
   if (strncmp(name, "_sym_", 5) == 0 || strncmp(name, "sp_dsym_", 8) == 0) return "sym";
   for (size_t k = 0; k < sizeof sym / sizeof sym[0]; k++) if (strcmp(name, sym[k]) == 0) return "sym";
   if (strncmp(name, "sp_re_pat_", 10) == 0) return "re";
+  if (strncmp(name, "sp_dtab_", 8) == 0) return "dtab";   /* the run-time method table (codegen_dsend.c) */
   if (strcmp(name, "sp_bigl") == 0 || strcmp(name, "sp_bigl_s") == 0) return "bigl";
   return name;
 }

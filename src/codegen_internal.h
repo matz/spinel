@@ -3527,6 +3527,24 @@ void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);
+/* the body of an attr reader's (w 0) or writer's thunk of class ci for ivar
+   ("@x"), after a signature line naming self and argv (codegen.c) */
+void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf *thunks);
+/* The run-time method table of a send by a run-time name (codegen_dsend.c,
+   SPINEL_DSEND=table at compile time): whether the program's sends may go
+   through it; whether the table answers name for every class (no row of it
+   needs its send's own case); a send's note that it called sp_dsend_dyn;
+   and the table, its entries, its miss function and its installer
+   (sp_dtab_install), written once the sends are. */
+int dsend_table_on(Compiler *c);
+int dsend_table_ready(Compiler *c);   /* ...on, its rows built (the first send asks) */
+int dsend_table_answers(Compiler *c, const char *name);
+int dsend_table_has_mm(Compiler *c);   /* ...and a program method_missing the misses reach */
+void dsend_table_note_use(Compiler *c);
+int dsend_table_used(Compiler *c);
+void emit_dsend_table(Compiler *c, Buf *b);
+/* the cells the table's guarded rows read, each handed to keep (call_plan.c's settlement) */
+void dsend_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
 int  emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int arg, int value, Buf *b);
 int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
@@ -3822,6 +3840,7 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
 void emit_poly_iter_obj_reject_as(Compiler *c, int call, int tv, const char *name, const char *shown, Buf *b);
 void emit_poly_iter_recv_reject(Compiler *c, int call, const char *name, Buf *rb, Buf *out, int indent);
 void emit_method_signature(Compiler *c, Scope *s, Buf *b);
+int iter_scope_emitted(Compiler *c, int s);   /* scope s is written out: reached, or a proc-form clone emission writes (codegen.c) */
 int conv_reads_shared_storage(Compiler *c, int node);
 int emit_array_into_poly_slot(Compiler *c, TyKind slot, int v, Buf *b);
 void proc_collect_used(Compiler *c, int id, NameSet *out);

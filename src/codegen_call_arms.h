@@ -466,6 +466,7 @@ int method_obj_of_native_func(Compiler *c, int recv, const char *sym);
 const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls, int *out_min, int *out_max);
 int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname, int boxed_src, int self_cls, int *out_min, int *out_max);
 const char *emit_method_dsend_entry(Compiler *c, int mi, int *out_min, int *out_max);
+const char *emit_method_dsend_entry_cls(Compiler *c, int mi, int cls, int *out_min, int *out_max);
 int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, size_t sigcap, int *out_fixed, int *out_rest, int *out_ret);
 int method_node_recv_class(Compiler *c, int recv, int dflt);
 int method_poly_abi(Compiler *c, int mi, int recv_bound, int *out_fixed, int *out_ret);

@@ -13945,7 +13945,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
      Enumerator arms. A beginless/endless literal has no array to build and
      falls through to the loud reject. */
   if (nm && nt_ref(nt, id, "block") < 0) {
-    static const char *const RENUM0[] = { "each_with_index", "each_index",
+    static const char *const RENUM0[] = { "each_with_index",
                                           "map", "collect", "cycle", NULL };
     int rargs = nt_ref(nt, id, "arguments");
     int rac = 0;

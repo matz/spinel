@@ -25153,6 +25153,12 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       emit_enum_maker_source(c, recv, b);
       buf_puts(b, ", 0)");
     }
+    /* an Enumerator has no each_index (an Array's): CRuby's NoMethodError */
+    else if (is_enum && sp_streq(name, "each_index")) {
+      buf_puts(b, "({ sp_raise_nomethod(sp_nomethod_msg(\"each_index\", ");
+      emit_boxed(c, recv, b);
+      buf_puts(b, ")); (sp_Enumerator *)NULL; })");
+    }
     else {
       buf_puts(b, "sp_Enumerator_new_indices(");
       if (is_enum) { buf_puts(b, "sp_box_poly_array(sp_Enumerator_to_a("); emit_expr(c, recv, b); buf_puts(b, "))"); }

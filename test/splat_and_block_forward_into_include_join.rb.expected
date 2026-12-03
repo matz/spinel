@@ -1,0 +1,22 @@
+true
+false
+true
+true
+true
+true
+"1-2-3"
+"123"
+"a, b"
+"wrong number of arguments (given 2, expected 1)"
+"wrong number of arguments (given 0, expected 1)"
+"wrong number of arguments (given 2, expected 0..1)"
+true
+true
+"4+5"
+true
+false
+"10/20/30"
+"123"
+true
+true
+true

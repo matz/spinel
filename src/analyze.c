@@ -38318,6 +38318,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     int bx = nt_ref(nt, blk, "expression");
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) fwd_blk = 1;
   }
+  /* (a block written at the call, `t.include?(*a) { }`, on such a reader:
+     each arm takes a copy of it, as it takes the forwarded one) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && builtin_read_ignores_block(cnm)) fwd_blk = 1;
   if (blk >= 0 && !subst && !vob && !is_binary_operator(cnm) && !odyn && !fwd_blk && ctor < 0) return 0;
   if (blk >= 0 && subst) lo = 1;
   /* insert(i, *objs) spreads at run time (emit_array_splat_mutator) */

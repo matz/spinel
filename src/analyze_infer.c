@@ -326,7 +326,7 @@ int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv =
    so the call answers as it would without one. */
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
-    "pack", "at", "dig", NULL };
+    "pack", "at", "dig", "include?", "join", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }

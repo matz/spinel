@@ -887,7 +887,7 @@ static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
       if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
     }
     const char *vn = nt_str(nt, v, "name");
-    if (vn) {
+    if (vn && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(nt, v, "parent") < 0))) {
       ci = comp_class_at_ruby_path(c, vn);
       if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
       if (is_builtin_class_name(vn)) {
@@ -946,12 +946,13 @@ static int cw_first(Compiler *c, const char *cname) {
       if (!k) continue;
       unsigned h = cwk_slot(k, cap);
       while (g_cwk.key[h] && !sp_streq(g_cwk.key[h], k)) h = (h + 1) & (unsigned)(cap - 1);
-      if (!g_cwk.key[h]) { g_cwk.key[h] = k; g_cwk.id[h] = id; }   /* (the first in node order) */
+      if (!g_cwk.key[h]) { g_cwk.key[h] = k; g_cwk.id[h] = id; }
+      else g_cwk.id[h] = -2;   /* reassigned: not a single-write class alias */
     }
     g_cwk.nt = nt; g_cwk.cnt = nt->count; g_cwk.ver = nt->version;
   }
   for (unsigned h = cwk_slot(cname, g_cwk.cap); g_cwk.key[h]; h = (h + 1) & (unsigned)(g_cwk.cap - 1))
-    if (sp_streq(g_cwk.key[h], cname)) return g_cwk.id[h];
+    if (sp_streq(g_cwk.key[h], cname)) return g_cwk.id[h] >= 0 ? g_cwk.id[h] : -1;
   return -1;
 }
 const char *resolve_class_alias(Compiler *c, const char *cname) {

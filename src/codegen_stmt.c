@@ -6577,7 +6577,11 @@ int static_isa_cond(Compiler *c, int pred) {
   int ac; const int *av = nt_call_args(nt, pred, &ac);
   if (ac != 1 || !av || nt_kind(nt, av[0]) != NK_ConstantReadNode) return -1;
   { ConstReadEffect ce = an_const_read_effect(c, av[0]);
-    if (ce.autoload || ce.presence || (!ty_is_object(rt) && const_read_has_effect(c, av[0]))) return -1; }
+    int par_eff = nt_kind(nt, av[0]) == NK_ConstantPathNode && nt_ref(nt, av[0], "parent") >= 0 &&
+                  const_read_has_effect(c, nt_ref(nt, av[0], "parent"));
+    if (ce.autoload || ce.presence ||
+        (ce.class_presence && an_class_needs_presence(c, ce.class_presence - 1)) || par_eff ||
+        (!ty_is_object(rt) && const_read_has_effect(c, av[0]))) return -1; }
   const char *target_name = key_name(c, av[0]);
   if (!target_name) return -1;
   /* A scalar local against a builtin class is answered from its type. Not a
@@ -8553,7 +8557,7 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
            (validated to succeed above) */
         int vtmp = ++g_tmp;
         emit_indent(hs, hi);
-        buf_puts(hs, "{ ");
+        buf_printf(hs, "if (_t%d) { ", hcond);
         emit_ctype(c, hvt, hs);
         buf_printf(hs, " _t%d = sp_%sHash_get(_t%d, ", vtmp, hn, t);
         emit_hash_key(c, key, ty_hash_key(pt), hs); buf_puts(hs, "); ");

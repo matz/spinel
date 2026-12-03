@@ -10005,12 +10005,20 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
   /* Range#first is the begin, with no emptiness check: (5..1).first is 5.
      Before the user_elems read, which materializes a Range and would answer
      nil for an empty one. */
-  if (v.cls_id == SP_BUILTIN_RANGE) return sp_box_int(((sp_Range *)v.v.p)->first);
+  if (v.cls_id == SP_BUILTIN_RANGE) {
+    /* a beginless one has no first element, as the typed Range#first says */
+    if (((sp_Range *)v.v.p)->nobeg) sp_raise_cls("RangeError", "cannot get the first element of beginless range");
+    return sp_box_int(((sp_Range *)v.v.p)->first);
+  }
   /* a Float range answers its begin the same way, and has no elements to
      materialize: without this it fell through to the array read and answered
      nil (a boxed 1.5..2.5 reaching a run-time-typed callable, #4804) */
   if (v.cls_id == SP_BUILTIN_FLOAT_RANGE) return sp_box_float(((sp_FloatRange *)v.v.p)->first);
-  if (v.cls_id == SP_BUILTIN_STR_RANGE) return sp_poly_srange_end_box(v, 0);   /* the String itself */
+  if (v.cls_id == SP_BUILTIN_STR_RANGE) {   /* the String itself */
+    sp_RbVal f = sp_poly_srange_end_box(v, 0);
+    if (f.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the first element of beginless range");
+    return f;
+  }
   if (v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_orange_first((sp_ObjRange *)v.v.p);
   /* an Enumerator answers the first item it yields, running a generator
      only that far */
@@ -10046,8 +10054,11 @@ sp_RbVal sp_poly_last(sp_RbVal v) {
      Integer range above (#4804) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE)
     return sp_box_float(((sp_FloatRange *)v.v.p)->last);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE)
-    return sp_poly_srange_end_box(v, 1);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE) {
+    sp_RbVal l = sp_poly_srange_end_box(v, 1);
+    if (l.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the last element of endless range");
+    return l;
+  }
   { sp_PolyArray *ue = v.tag == SP_TAG_OBJ ? sp_poly_user_elems(v) : NULL;
     if (ue) return ue->len > 0 ? ue->data[ue->len - 1] : sp_box_nil(); }
   sp_int n = sp_poly_length(v);

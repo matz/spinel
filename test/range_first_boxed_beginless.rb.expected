@@ -1,0 +1,15 @@
+#<RangeError: cannot get the first element of beginless range>
+#<RangeError: cannot get the first element of beginless range>
+#<RangeError: cannot get the minimum of beginless range>
+#<RangeError: cannot get the first element of beginless range>
+#<RangeError: cannot get the first element of beginless range>
+#<RangeError: cannot get the first element of beginless range>
+3
+2
+1.5
+"a"
+[4, 5]
+#<RangeError: cannot get the last element of endless range>
+#<RangeError: cannot get the last element of endless range>
+"c"
+4

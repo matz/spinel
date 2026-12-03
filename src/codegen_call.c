@@ -22800,6 +22800,14 @@ int builtin_cmethod_known(const char *cls, const char *name) {
           (builtin_method_known(cls, name) || is_kernel_module_function(name)));
 }
 
+/* Does builtin cls's class method name take argc positional arguments (a
+   method the arity table lacks, a Kernel function, is taken as taking
+   them)? */
+int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc) {
+  const SpAritySpec *r = cls && name ? arity_spec_find(sp_builtin_cmeth_arity_spec_tbl, cls, name, 0) : NULL;
+  if (!r) return 1;
+  return !(r->min >= 0 && argc < r->min) && !(r->max >= 0 && argc > r->max);
+}
 /* Does any builtin class or module have a class method of this name? */
 static int cmeth_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* (the names sorted at the first ask and searched, not the rows read in turn: it is asked of every call on a class value) */

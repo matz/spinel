@@ -133,6 +133,7 @@ int builtin_object_method_known(const char *m);   /* builtin_names.c */
 int core_method_name_any(const char *m);   /* builtin_names.c: an instance method of any core class */
 int builtin_method_arity(const char *cls, const char *m, int *out);
 int builtin_cmethod_known(const char *cls, const char *name);
+int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);   /* codegen_call.c */
 int builtin_cmethod_known_any(const char *name);
 int builtin_instance_method_known(const char *cls, const char *m);   /* builtin_names.c */
 int builtin_super_cmethod_known(const char *cls, const char *name);

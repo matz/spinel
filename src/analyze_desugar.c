@@ -7453,7 +7453,12 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   for (int i = 0; i < nb && na < 64; i++) {
     const BuiltinClass *row = builtin_class_at(bval[i]);
     const char *bn = row ? row->name : NULL;
-    if (bn && (reflect || carg || cvb_builtin_takes(bn, nm))) {
+    /* (past a receiver other than a local's read, only a builtin whose
+       method takes the call's count: another's arm is only its
+       ArgumentError, which the call kept whole raises as NoMethodError) */
+    if (bn && (reflect || carg ||
+               (cvb_builtin_takes(bn, nm) &&
+                (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc))))) {
       armk[na] = -1;
       arms[na++] = bn;
       time_arm |= sp_streq(bn, "Time");
@@ -7502,7 +7507,21 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   int hoist = -1, held_recv = recv;
   char tname[48];
   snprintf(tname, sizeof tname, "__cvb_%d", id);
-  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) {
+  /* the call left to the dispatch past a receiver other than a local's read
+     is the call's own node, its receiver and arguments the ones the analysis
+     typed and converted where it stands (a clone's String argument came out
+     a builder where the call took a `const char *`), and the arms stand in
+     a node made for them; not a computed send's arm, which the dispatch
+     finds by its node */
+  int par = -1, inplace = 0;
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode && !(cls_typed && !carg) &&
+      !nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "dyn_name") && !nt_str(nt, id, "dyn_arm_below")) {
+    par = nt_parents(nt)[id];
+    inplace = par >= 0;
+  }
+  /* (a variable's read the tests read again, as the call reads it; a call's
+     answer is held, and the call reads the local) */
+  if (nt_kind(nt, recv) == NK_CallNode || (nt_kind(nt, recv) != NK_LocalVariableReadNode && !inplace)) {
     hoist = nt_new_node(nt, "LocalVariableWriteNode");
     int rd = nt_new_node(nt, "LocalVariableReadNode");
     if (hoist < 0 || rd < 0) return 0;
@@ -7528,6 +7547,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     nt_node_set_arr(nt, ea, "elements", ev, argc);
     free(ev);
     keep = disp_raise_parts(c, nm, em, nt_clone_subtree(nt, recv), ea, 0, 0);
+  }
+  else if (inplace) {
+    keep = id;
+    nt_node_set_int(nt, keep, "cvb_split", 1);
   }
   else {
     keep = nt_clone_subtree(nt, id);
@@ -7568,21 +7591,29 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   int stmts[2] = { hoist, tail };
   int body = hoist >= 0 ? ast_stmts(nt, stmts, 2) : ast_stmts(nt, &tail, 1);
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_reset_keeping_arm(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, id, "body", body);
-  nt_node_set_int(nt, id, "node_line", line);
-  nt_node_set_int(nt, id, "node_file", file);
+  int at = id;
+  if (inplace) {
+    at = nt_new_node(nt, "ParenthesesNode");
+    nt_node_set_ref(nt, at, "body", body);
+    nt_replace_child(nt, par, id, at);
+  }
+  else {
+    nt_reset_keeping_arm(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+  }
+  nt_node_set_int(nt, at, "node_line", line);
+  nt_node_set_int(nt, at, "node_file", file);
   comp_grow_node_arrays(c);
   /* (no call stands at id now: a binding the inference made of it while
      the receiver settled, a later round than a local's, is the arms') */
-  if (c->ucall_inf && id < c->node_cap) c->ucall_inf[id] = (UCallInf){ -1, -1, UC_NONE };
+  if (!inplace && c->ucall_inf && id < c->node_cap) c->ucall_inf[id] = (UCallInf){ -1, -1, UC_NONE };
   for (int j = base; j < nt->count; j++) {
     c->nscope[j] = c->nscope[id];
     if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
     if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
     /* each arm, and the call left to the dispatch, runs where the call stood, in its frame, once:
        node_in_place says so to the load record (lr_unplaced), which places them there */
-    nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+    if (j != at) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
   }
   /* each read of the local the receiver is held in holds what the receiver
      held: the call left to the dispatch is resolved by its class set, as

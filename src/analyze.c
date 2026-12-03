@@ -14784,7 +14784,8 @@ static int desugar_enum_method_recv(Compiler *c) {
          `.each` over a Range or `n.times` otherwise reads the to_a hop as its
          consumer and settles as a materialized array or Range (#3857). */
       if (nt_int(nt, id, "enum_self_result", -1) >= 0 ||
-          nt_str(nt, id, "enum_recv") || (enum_regroup && is_each_window(nm)))
+          nt_str(nt, id, "enum_recv") || (enum_regroup && is_each_window(nm)) ||
+          (sp_streq(nm, "each_with_index") && nt_ref(nt, id, "block") >= 0))
         nt_node_set_str(nt, wrap, "enum_recv", "1");
       /* a statement `e.each { }` pulls the elements one at a time instead
          (codegen): an endless Enumerator has no array to read */

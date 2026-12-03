@@ -11687,6 +11687,7 @@ int desugar_respond_to_missing(Compiler *c) {
      itself) */
   if (an_scopes_named_first(c, RESPOND_TO_MISSING_NAME) < 0 || program_own_respond_to(c)) return 0;
   int changed = 0, n0 = nt->count;
+  elab_hold(c, 1);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -11768,6 +11769,7 @@ int desugar_respond_to_missing(Compiler *c) {
     }
     changed = 1;
   }
+  elab_hold(c, 0);
   return changed;
 }
 
@@ -33314,18 +33316,57 @@ static int mm_bk_has_hook(Compiler *c, int id, const ClsSet *set, const char *nm
 static int mm_kernel_closed(Compiler *c, int id, int k, const char *nm) {
   return cplan_kernel_fn_closed(c, id, k, nm) && !mm_defines(c, id, k, nm) && !mm_builtin_above_answers(c, k, nm, 0);
 }
+static int mm_user_cached(Compiler *c, int id, int k, const int *mm_cls_cache) {
+  if (k < 0 || k >= c->nclasses) return -1;
+  int v = mm_cls_cache[k];
+  return v == -2 ? mm_user(c, id, k) : v;
+}
+static int mm_set_intersects_bits(const ClsSet *s, const unsigned long long *bits, int nwords) {
+  for (int p = 0; p < s->nw; p++) {
+    int wi = s->wi[p];
+    if (wi < nwords && (s->w[p] & bits[wi])) return 1;
+  }
+  return 0;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
   int str_class = comp_core_class(c, CORE_STRING);
   int str_missing = str_class >= 0;
-  int mm_any = 0;
-  for (int k = 0; k < c->nclasses && !mm_any; k++) mm_any = mm_user(c, -1, k) >= 0;
-  if (!mm_any && !str_missing) return 0;
+  int nc = c->nclasses;
+  int mm_ver = ct_version_named(c, METHOD_MISSING_NAME);
+  int *mm_cls_cache = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
+  int mm_nwords = (nc + 63) / 64;
+  unsigned long long *mm_bits = sp_xcalloc((size_t)(mm_nwords > 0 ? mm_nwords : 1), sizeof(unsigned long long));
+  int mm_any = 0, mm_any_builtin = 0, any_blank_slate = 0;
+  for (int k = 0; k < nc; k++) {
+    int mu;
+    if (!mm_ver) mu = mm_user(c, -1, k);
+    else {
+      ElabVersion vs[VER_MAX_ARMS];
+      int nv = elab_chain_versions(c, k, 0, METHOD_MISSING_NAME, vs, VER_MAX_ARMS);
+      mu = nv > 0 ? -2 : mm_user(c, -1, k);
+    }
+    mm_cls_cache[k] = mu;
+    if (mu != -1) {
+      mm_any = 1;
+      mm_bits[k >> 6] |= 1ULL << (k & 63);
+      int cs = c->classes[k].core_slot;
+      if (cs >= 0 && cs != CORE_OBJECT && cs != CORE_BASIC_OBJECT) mm_any_builtin = 1;
+    }
+    if (!any_blank_slate && !cplan_self_reaches_object(c, k)) any_blank_slate = 1;
+  }
+  if (!mm_any && !str_missing) {
+    free(mm_cls_cache);
+    free(mm_bits);
+    return 0;
+  }
   unsigned long long work = nt_work_now();
   int n0 = nt->count, changed = 0, *parent = NULL, *rsel = NULL, rcap = 0;
   cplan_chain_undef_hold(1);
   c->an.ivn_entries_hold = 1;
+  c->an.vsite_hold = 1;
+  c->an.vsite_hold_ready = 0;
   /* (and the load record: a split adds nodes but moves no statement, so
      each point answers as it did at the pass's start; a new node takes its
      parent's, lr_par. Without the hold the first question after each
@@ -33361,7 +33402,7 @@ int desugar_missing_method_calls(Compiler *c) {
        BasicObject's own methods; a bare call keeps Kernel's (the raise and
        new the lowerings write inside a blank slate's methods are Kernel's,
        and taking them for missing split them again each round) */
-    int reaches_obj = mm_site_reaches_object(c, id);
+    int reaches_obj = any_blank_slate ? mm_site_reaches_object(c, id) : 1;
     int bare = r < 0 || nt_kind(nt, r) == NK_SelfNode;
     int object_answers = reaches_obj ? mm_object_answers(c, id, nm, BARE_SELF_ANY, 0)
                          : bare      ? mm_object_builtin_answers(nm)
@@ -33414,29 +33455,46 @@ int desugar_missing_method_calls(Compiler *c) {
       /* (in a method of the roots every object has, self is any program class's instance, main or a builtin's value:
          the owner's arm for the instances of each class with a method_missing says where it answers, BA_MM, and the
          call stays for the rest) */
-      if (nroot >= 0) others = 1, root_split = 1;
-      /* (a class no reached code builds has no self of its own to run the method on: only its subclasses'
-         objects reach it, so it takes no arm. An abstract base that leaves the method to its subclasses,
-         delegate.rb's Delegator with SimpleDelegator's __getobj__, had its method_missing call itself.
-         Where no class the self can be is built, the method never runs, and every class keeps its arm) */
-      int any_built = 0;
-      if (nroot < 0)
-        for (int k = 0; k < c->nclasses && !any_built; k++)
-          if ((k == base || is_descendant(c, k, base)) && !comp_class_is_module(c, &c->classes[k]))
+      if (nroot >= 0) {
+        others = 1; root_split = 1;
+        for (int i = 0; i < nmm && nmiss >= 0; i++) {
+          int k = rsel[i];
+          int mu = mm_user_cached(c, id, k, mm_cls_cache);
+          /* (a root's own method_missing, which every object reaches, the call's own dispatch takes) */
+          if (mu >= 0 && cplan_root_scope(c, mu)) mu = -1;
+          if (mu < 0) continue;
+          if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) continue;
+          /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
+             plan's arms have it, mm_made_after_a_call) */
+          if (vcall_site && mm_made_after_a_call(c, nm, mu, k)) continue;
+          if (dyn && !mm_defines(c, id, k, nm)) continue;
+          if (nmiss >= 16) { nmiss = -1; break; }
+          miss[nmiss++] = k;
+        }
+      } else {
+        /* (a class no reached code builds has no self of its own to run the method on: only its subclasses'
+           objects reach it, so it takes no arm. Where no class the self can be is built, every class keeps its arm) */
+        int nd = 0, any_built = 0;
+        const int *ds = comp_descendants(c, base, &nd);
+        for (int di = -1; di < nd && !any_built; di++) {
+          int k = di < 0 ? base : ds[di];
+          if (!comp_class_is_module(c, &c->classes[k]))
             any_built = c->classes[k].instantiated || c->classes[k].ctor_reachable;
-      for (int i = 0; i < (nroot >= 0 ? nmm : c->nclasses) && nmiss >= 0; i++) {
-        int k = nroot >= 0 ? rsel[i] : i;
-        if (nroot < 0 && ((k != base && !is_descendant(c, k, base)) || comp_class_is_module(c, &c->classes[k]))) continue;
-        if (nroot < 0 && any_built && !(c->classes[k].instantiated || c->classes[k].ctor_reachable)) continue;
-        int mu = mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm) ? -1 : mm_user(c, id, k);
-        /* (a root's own method_missing, which every object reaches, the call's own dispatch takes) */
-        if (nroot >= 0 && mu >= 0 && cplan_root_scope(c, mu)) mu = -1;
-        /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
-           plan's arms have it, mm_made_after_a_call) */
-        if (mu < 0 || (vcall_site && mm_made_after_a_call(c, nm, mu, k))) { others = 1; continue; }
-        if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
-        if (nmiss >= 16) { nmiss = -1; break; }
-        miss[nmiss++] = k;
+        }
+        for (int di = -1; di < nd && nmiss >= 0; di++) {
+          int k = di < 0 ? base : ds[di];
+          if (comp_class_is_module(c, &c->classes[k])) continue;
+          if (any_built && !(c->classes[k].instantiated || c->classes[k].ctor_reachable)) continue;
+          int mu = mm_user_cached(c, id, k, mm_cls_cache);
+          if (mu < 0) { others = 1; continue; }
+          if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) { others = 1; continue; }
+          /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
+             plan's arms have it, mm_made_after_a_call) */
+          if (vcall_site && mm_made_after_a_call(c, nm, mu, k)) { others = 1; continue; }
+          if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
+          if (nmiss >= 16) { nmiss = -1; break; }
+          miss[nmiss++] = k;
+        }
       }
     }
     else {
@@ -33473,12 +33531,14 @@ int desugar_missing_method_calls(Compiler *c) {
           int bk = comp_core_class(c, bcores[bi]);
           if (bk < 0) { others = 1; continue; }
           if (str_arm && bk == str_class) continue;
+          int mu = mm_user_cached(c, id, bk, mm_cls_cache);
+          if (!top_closed && mu < 0) { others = 1; continue; }
           if (mm_answers(c, id, bk, nm, 0)) { others = 1; continue; }
           if (top_closed && cplan_class_name_entry(c, id, bk, nm) != -1) {
             if (cplan_class_name_entry(c, id, bk, nm) == SP_VIS_PUBLIC) { others = 1; continue; }
             own_vis = 1;
           }
-          if (mm_user(c, id, bk) < 0 || (top_closed && (cplan_mm_is_default(c, mm_user(c, id, bk)) || mm_super_renames(c, mm_user(c, id, bk))))) { others = 1; continue; }
+          if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) { others = 1; continue; }
           if (dyn && !mm_defines(c, id, bk, nm)) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = bk;
@@ -33486,52 +33546,62 @@ int desugar_missing_method_calls(Compiler *c) {
         if (bcores[0] != CORE_NILCLASS && !non_nil_lit) others = 1;
       }
       else if (!object_answers && set && !set->all) {
+        /* fast path: if no class in set (and no builtin class) has method_missing, nothing can land in miss[] */
+        if (!str_arm && !mm_any_builtin && !mm_set_intersects_bits(set, mm_bits, mm_nwords)) continue;
         for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
           if (str_arm && k == str_class) continue;
           if (k >= c->nclasses) { others = 1; continue; }
+          int mu = mm_user_cached(c, id, k, mm_cls_cache);
+          if (!top_closed && mu < 0) { others = 1; continue; }
           if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) { others = 1; continue; }
           if (top_closed && cplan_class_name_entry(c, id, k, nm) != -1) {
             /* (a public entry: k answers, not its hook; a private or protected one is the visibility rules' split, whole) */
             if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) { others = 1; continue; }
             own_vis = 1;
           }
-          if (mm_user(c, id, k) < 0 || (top_closed && (cplan_mm_is_default(c, mm_user(c, id, k)) || mm_super_renames(c, mm_user(c, id, k))))) { others = 1; continue; }
+          if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) { others = 1; continue; }
           if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
         }
-        if (set->bv || (cls_bk_any(set) && mm_bk_has_hook(c, id, set, nm))) {
+        int bk_hook = mm_any_builtin && cls_bk_any(set) && mm_bk_has_hook(c, id, set, nm);
+        if (set->bv || bk_hook) {
           if (set->bv || cls_bk_has(set, CLS_BK_OTHER)) others = 1;
           else {
             for (int cs = 0; cs < CORE_N && !others; cs++) {
               if (!cls_bk_has(set, cs)) continue;
               int bk = comp_core_class(c, cs);
-              if (bk < 0 || bk >= c->nclasses ||
+              int mu = mm_user_cached(c, id, bk, mm_cls_cache);
+              if (bk < 0 || bk >= c->nclasses || mu < 0 ||
                   mm_answers(c, id, bk, nm, 0) ||
                   (top_closed && cplan_class_name_entry(c, id, bk, nm) == SP_VIS_PUBLIC) ||
-                  mm_user(c, id, bk) < 0 ||
-                  (top_closed && (cplan_mm_is_default(c, mm_user(c, id, bk)) || mm_super_renames(c, mm_user(c, id, bk)))) ||
+                  (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu))) ||
                   (dyn && !mm_defines(c, id, bk, nm)))
                 others = 1;
             }
           }
-          for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
-            int cs = c->classes[k].core_slot;
-            if (cs < 0 || cs == CORE_OBJECT || cs == CORE_BASIC_OBJECT) continue;
-            if ((str_arm && k == str_class) || cls_set_has(set, k)) continue;
-            if (!cls_fact_may_hold_builtin(c, fr, cs)) continue;
-            if (mm_answers(c, id, k, nm, 0)) continue;
-            if (top_closed && cplan_class_name_entry(c, id, k, nm) != -1) {
-              if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) continue;
-              own_vis = 1;
+          if (mm_any_builtin) {
+            for (int cs = 0; cs < CORE_N && nmiss >= 0; cs++) {
+              if (cs == CORE_OBJECT || cs == CORE_BASIC_OBJECT) continue;
+              int k = comp_core_class(c, cs);
+              if (k < 0 || k >= c->nclasses) continue;
+              if ((str_arm && k == str_class) || cls_set_has(set, k)) continue;
+              if (!cls_fact_may_hold_builtin(c, fr, cs)) continue;
+              int mu = mm_user_cached(c, id, k, mm_cls_cache);
+              if (!top_closed && mu < 0) continue;
+              if (mm_answers(c, id, k, nm, 0)) continue;
+              if (top_closed && cplan_class_name_entry(c, id, k, nm) != -1) {
+                if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) continue;
+                own_vis = 1;
+              }
+              if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) continue;
+              if (dyn && !mm_defines(c, id, k, nm)) continue;
+              if (nmiss >= 16) { nmiss = -1; break; }
+              miss[nmiss++] = k;
             }
-            if (mm_user(c, id, k) < 0 || (top_closed && (cplan_mm_is_default(c, mm_user(c, id, k)) || mm_super_renames(c, mm_user(c, id, k))))) continue;
-            if (dyn && !mm_defines(c, id, k, nm)) continue;
-            if (nmiss >= 16) { nmiss = -1; break; }
-            miss[nmiss++] = k;
           }
         }
-        else if (!others && cls_bk_any(set) && !mm_bk_has_hook(c, id, set, nm)) others = bk_only = 1;   /* (a literal's seed: String in bk, bv 0) */
+        else if (!others && cls_bk_any(set) && !bk_hook) others = bk_only = 1;   /* (a literal's seed: String in bk, bv 0) */
       } else if (!str_arm) continue;
       if (str_arm && nmiss >= 0 && nmiss < 16) {
         miss[nmiss++] = str_class;
@@ -33783,11 +33853,15 @@ int desugar_missing_method_calls(Compiler *c) {
   }
   cplan_chain_undef_hold(0);
   c->an.ivn_entries_hold = 0;
+  c->an.vsite_hold = 0;
+  c->an.vsite_hold_ready = 0;
   elab_hold(c, 0);
   free(g_mm_sends.n);
   g_mm_sends = (MmSends){ 0 };
   free(parent);
   free(rsel);
+  free(mm_cls_cache);
+  free(mm_bits);
   nt_work_step("desugar_missing_method_calls", work);
   return changed;
 }

@@ -3899,7 +3899,7 @@ static unsigned ver_mix(unsigned h) {
    stands (elab_stamp): every call asked of every class of a name asks it,
    and the answer is the chain's. The names are its own copies, as in the
    other version tables (Compiler.ver_entries). */
-struct VerChain { struct VerChainSlot { char *name; unsigned hash; int rcls, sg, n, def, body, late, bh; } *slot; int cap, used; ElabStamp stamp; };
+struct VerChain { struct VerChainSlot { char *name; unsigned hash; int rcls, sg, n, def, body, late, bh; unsigned char removed; } *slot; int cap, used; ElabStamp stamp; };
 void ver_chain_free(Compiler *c) {
   if (!c->ver_chain) return;
   for (int i = 0; i < c->ver_chain->cap; i++) free(c->ver_chain->slot[i].name);
@@ -3940,7 +3940,11 @@ static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, 
       return &m->slot[j];
   ElabVersion vs[VER_MAX_ARMS];
   int n = elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS), def = n >= 1 && vs[0].v->kind == LR_DEF, any = 0;
-  for (int k = 0; k < n; k++) any |= elab_version_extent(c, &vs[k]) != 0 || elab_version_held_row(vs[k].v, name, sg);
+  unsigned char removed = 0;
+  for (int k = 0; k < n; k++) {
+    any |= elab_version_extent(c, &vs[k]) != 0 || elab_version_held_row(vs[k].v, name, sg);
+    if (vs[k].v->kind == LR_REMOVE) removed = 1;
+  }
   int bh = -1;
   if (!sg && rcls >= 0 && rcls < c->nclasses && !c->classes[rcls].is_builtin_const && n >= 1) {
     int hh = -1, ok = 1;
@@ -3952,7 +3956,7 @@ static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, 
     if (ok && hh >= 0 && hh != rcls && c->classes[hh].is_builtin_const && !is_object_base_name(c->classes[hh].name))
       bh = hh;
   }
-  m->slot[j] = (struct VerChainSlot){ name_dup(name), h, rcls, sg, n, def, any, elab_versions_late(c, name, vs, n), bh };
+  m->slot[j] = (struct VerChainSlot){ name_dup(name), h, rcls, sg, n, def, any, elab_versions_late(c, name, vs, n), bh, removed };
   m->used++;
   return &m->slot[j];
 }
@@ -6164,14 +6168,160 @@ int cplan_self_list_classes(Compiler *c, int id, int recv, const char *name, int
   return n;
 }
 typedef struct { CtClassFn fn; void *arg; } ChainFilter;
+static const int *ver_holders(Compiler *c, const char *nm, int *n);
+static int ver_guard_named(const Compiler *c, const char *nm, int below);
+/* Per-name cache of instance-side classes whose chain of `nm` may hold version
+   cells for a presence reader (a list of methods or a runtime-name respond_to?).
+   Ordinary classes with one placed, non-late, non-vis-gated def on their chain
+   answer from the table (ct_version_at), so excluding them once per name keeps
+   presence_readers from visiting every class that shares a common method name
+   at every reader and every fixpoint round. */
+struct VerActiveCls { int cls; unsigned char always; };
+struct VerActive {
+  ANameHash names;
+  char **key;
+  int *lo, *n;
+  struct VerActiveCls *pool;
+  int npool, cpool;
+  ElabStamp stamp;
+  unsigned tgen, shape;
+  int nclasses, nscopes, ver_built, nver_entries;
+  int *act_ix;
+  int nact_ix, act_built;
+};
+void ver_active_free(Compiler *c) {
+  struct VerActive *m = c->ver_active;
+  if (!m) return;
+  for (int i = 0; i < m->names.n; i++) free(m->key[i]);
+  anh_free(&m->names);
+  free(m->key); free(m->lo); free(m->n); free(m->pool);
+  free(m->act_ix);
+  free(m);
+  c->ver_active = NULL;
+}
+static int ver_active_class_ok(Compiler *c, int k, const char *nm, int mi, int oc,
+                               int vis_gated, int body_word, int guarded) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  const struct VerChainSlot *s = ver_chain_slot(c, k, 0, nm);
+  if (s->n <= 0 || s->removed) return 0;
+  if (s->n != 1 || !s->def || s->body || s->late == 2 || s->bh >= 0 ||
+      vis_gated || body_word || guarded ||
+      comp_class_is_module(c, &c->classes[k]) || k == oc) return 1;
+  return mi < 0 || pos_front(c, mi);
+}
+static struct VerActive *ver_active_sync(Compiler *c) {
+  struct VerActive *m = c->ver_active;
+  ElabStamp st = elab_stamp(c);
+  unsigned tgen = comp_table_gen, shape = comp_class_shape_gen();
+  if (m && (!elab_stamp_same(m->stamp, st) || m->tgen != tgen || m->shape != shape ||
+            m->nclasses != c->nclasses || m->nscopes != c->nscopes ||
+            m->ver_built != c->ver_built || m->nver_entries != c->nver_entries)) {
+    ver_active_free(c);
+    m = NULL;
+  }
+  if (!m) {
+    c->ver_active = m = sp_xcalloc(1, sizeof *m);
+    m->stamp = st;
+    m->tgen = tgen;
+    m->shape = shape;
+    m->nclasses = c->nclasses;
+    m->nscopes = c->nscopes;
+    m->ver_built = c->ver_built;
+    m->nver_entries = c->nver_entries;
+  }
+  return m;
+}
+static void ver_active_add(struct VerActive *m, int cls, unsigned char always) {
+  SP_VEC_ENSURE(m->pool, m->cpool, m->npool + 1, 64);
+  m->pool[m->npool++] = (struct VerActiveCls){ cls, always };
+}
+static const struct VerActiveCls *ver_reader_active(Compiler *c, const char *nm, int *n_out) {
+  struct VerActive *m = ver_active_sync(c);
+  int ix = anh_find(&m->names, nm);
+  if (ix < 0) {
+    int lo = m->npool, nc = c->nclasses;
+    unsigned char *seen = sp_xcalloc((size_t)(nc > 0 ? nc : 1), 1);
+    int oc = comp_core_class(c, CORE_OBJECT);
+    int vis_gated = elab_method_vis_gated(c, nm);
+    int body_word = elab_method_body_word(c, nm, 0);
+    int guarded = ver_guard_named(c, nm, c->nver_entries);
+    int nh = 0;
+    const int *hold = ver_holders(c, nm, &nh);
+    for (int i = 0; i < nh; i++) {
+      if (hold[2 * i + 1]) continue;
+      int k = hold[2 * i];
+      if (k >= 0 && k < nc && !seen[k]) {
+        seen[k] = 1;
+        if (ver_active_class_ok(c, k, nm, -1, oc, vis_gated, body_word, guarded))
+          ver_active_add(m, k, 1);
+      }
+    }
+    for (int i = c->ver_ix_nb ? c->ver_names[sp_strhash(nm) % c->ver_ix_nb] : -1;
+         i >= 0; i = c->ver_names_next[i]) {
+      const struct VerEntry *e = &c->ver_entries[i];
+      if (e->sg || !sp_streq(e->name, nm)) continue;
+      int k = e->guard != VER_ENTRY_CHAIN ? e->cls : (e->cls == oc ? oc : -1);
+      if (k >= 0 && k < nc && !seen[k]) {
+        seen[k] = 1;
+        if (ver_active_class_ok(c, k, nm, -1, oc, vis_gated, body_word, guarded))
+          ver_active_add(m, k, 1);
+      }
+    }
+    if (c->ver_built && ct_version_named(c, nm)) {
+      int npc = 0;
+      const PolyCand *pcs = comp_poly_candidates(c, nm, &npc);
+      for (int i = 0; i < npc; i++) {
+        int k = pcs[i].cls;
+        if (k >= 0 && k < nc && !seen[k]) {
+          seen[k] = 1;
+          if (ver_active_class_ok(c, k, nm, pcs[i].mi, oc, vis_gated, body_word, guarded))
+            ver_active_add(m, k, 0);
+        }
+      }
+    }
+    free(seen);
+    ix = m->names.n;
+    m->key = sp_xrealloc(m->key, sizeof *m->key * (size_t)(ix + 1));
+    m->lo = sp_xrealloc(m->lo, sizeof(int) * (size_t)(ix + 1));
+    m->n = sp_xrealloc(m->n, sizeof(int) * (size_t)(ix + 1));
+    m->key[ix] = sp_xstrdup(nm);
+    anh_add(&m->names, m->key[ix]);
+    m->lo[ix] = lo;
+    m->n[ix] = m->npool - lo;
+  }
+  *n_out = m->n[ix];
+  return m->pool + m->lo[ix];
+}
+/* Build once per stamp the list of active-name indices (into VerActive) for
+   every elab_version_name that has at least one active instance-side class. */
+static struct VerActive *ver_reader_active_all(Compiler *c) {
+  struct VerActive *m = ver_active_sync(c);
+  if (m->act_built) return m;
+  for (int i = 0; elab_version_name(c, i); i++) {
+    const char *nm = elab_version_name(c, i);
+    if (!ct_version_named(c, nm)) continue;
+    int na = 0;
+    (void)ver_reader_active(c, nm, &na);
+    if (c->ver_active != m) { m = c->ver_active; i = -1; }
+  }
+  m = c->ver_active;
+  int cap = 0;
+  free(m->act_ix); m->act_ix = NULL; m->nact_ix = 0;
+  for (int i = 0; i < m->names.n; i++) {
+    if (m->n[i] <= 0) continue;
+    SP_VEC_ENSURE(m->act_ix, cap, m->nact_ix + 1, 32);
+    m->act_ix[m->nact_ix++] = i;
+  }
+  m->act_built = 1;
+  return m;
+}
 /* (a class whose chain holds no version of the name has no cell of it to read, and one that removes it has none the
    cells answer from: presence_cells_of leaves it to the table, so the name is not asked of either) */
 static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   const ChainFilter *f = arg;
-  ElabVersion vs[VER_MAX_ARMS];
-  int n = k >= 0 ? elab_chain_versions(c, k, 0, nm, vs, VER_MAX_ARMS) : 0, removed = 0;
-  for (int i = 0; i < n; i++) removed |= vs[i].v->kind == LR_REMOVE;
-  if (n > 0 && !removed) f->fn(c, id, nm, k, flags, f->arg);
+  if (k < 0) return;
+  const struct VerChainSlot *s = ver_chain_slot(c, k, 0, nm);
+  if (s->n > 0 && !s->removed) f->fn(c, id, nm, k, flags, f->arg);
 }
 /* The classes reader id, which names no one method (a chain's list, list_chain_shape, or a respond_to? of a name
    only the run knows), may ask name qm of, each handed to fn as a literal respond_to?'s are: a list of an
@@ -6180,12 +6330,27 @@ static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsig
 static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
+  const char *ln = nt_str(nt, id, "name");
   ChainFilter f = { fn, arg };
-  PresAsk a = { id, 0, reader_name_filter, &f, is_respond_to_name(nt_str(nt, id, "name")) };
-  if (!is_instance_method_list(nt_str(nt, id, "name"))) ct_version_instance_classes(c, id, qm, pres_ask_one, &a);
+  int rtm = is_respond_to_name(ln);
+  PresAsk a = { id, 0, reader_name_filter, &f, rtm };
+  if (!is_instance_method_list(ln)) {
+    NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+    if (r >= 0 && rk != NK_SelfNode && !nt_is_const_ref_kind(rk) && !ty_is_object(comp_ntype(c, r))) {
+      int na = 0;
+      const struct VerActiveCls *ac = ver_reader_active(c, qm, &na);
+      for (int i = 0; i < na; i++) {
+        int k = ac[i].cls;
+        if (!ac[i].always && cls_fact_excludes(c, r, k)) continue;
+        if (rtm && respond_to_missing_answers(c, id, k)) continue;
+        fn(c, id, qm, k, 0, arg);
+      }
+      return;
+    }
+    ct_version_instance_classes(c, id, qm, pres_ask_one, &a);
+  }
   else if (!class_receiver_instances(c, id, r, qm, reader_name_filter, &f) && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) {
     const Scope *cm;
-    const char *ln = nt_str(nt, id, "name");
     int ci = cplan_self_list_class(c, id, r, ln, &cm);
     if (ci >= 0 && !(cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE))) reader_name_filter(c, id, qm, ci, 0, &f);   /* (the one class: no walk of the program's) */
     else if (ci >= 0) {
@@ -6280,6 +6445,26 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
      as a literal respond_to? of it would */
   if (list_chain_shape(nt, id) || list_own_object_shape(nt, id) || respond_to_runtime_name(c, id)) {
     if (self_list_reader(c, id, fn, arg)) return;
+    int r = nt_ref(nt, id, "receiver");
+    NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+    if (!is_instance_method_list(rn) && r >= 0 && rk != NK_SelfNode && !nt_is_const_ref_kind(rk) &&
+        !ty_is_object(comp_ntype(c, r))) {
+      int rtm = is_respond_to_name(rn);
+      struct VerActive *m = ver_reader_active_all(c);
+      for (int ai = 0; ai < m->nact_ix; ai++) {
+        int ix = m->act_ix[ai];
+        const char *nm = m->key[ix];
+        const struct VerActiveCls *ac = m->pool + m->lo[ix];
+        int na = m->n[ix];
+        for (int j = 0; j < na; j++) {
+          int k = ac[j].cls;
+          if (!ac[j].always && cls_fact_excludes(c, r, k)) continue;
+          if (rtm && respond_to_missing_answers(c, id, k)) continue;
+          fn(c, id, nm, k, 0, arg);
+        }
+      }
+      return;
+    }
     for (int i = 0; elab_version_name(c, i); i++) {
       const char *nm = elab_version_name(c, i);
       if (ct_version_named(c, nm)) reader_name_classes(c, id, nm, fn, arg);

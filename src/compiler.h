@@ -3488,6 +3488,10 @@ static inline int comp_ty_value_obj(const Compiler *c, TyKind t) {
 int container_elem_read_p(const NodeTable *nt, int id);
 const char *poly_enum_op_for(const char *name);
 int poly_blk_prearm_name(const char *name);
+/* 1 for an Array method that takes a block and no argument and that a poly
+   dispatch's default arm serves by re-entering the builtin call: map!,
+   collect!, sort! and sort (see compiler.c) */
+int poly_ary_blk_default_name(const char *name);
 int poly_container_read_p(const char *name);
 /* 1 for a numeric read a builtin receiver answers differently (see compiler.c). */
 int poly_numeric_read_p(const char *name);

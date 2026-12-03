@@ -9490,7 +9490,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                    blockless call, as bi_default_probe emits it) */
                 (nt_kind(nt, fb0) == NK_BlockArgumentNode && builtin_read_ignores_block(name))); }
   /* a block call without arguments takes the builtin's arm only for the
-     in-place mutators, which answer the receiver (or nil), into a call
+     in-place mutators, which answer the receiver (or nil), and sort, which
+     answers a new Array (poly_ary_blk_default_name), into a call
      answering a box, or run for its effect alone (a statement's, whose
      type the analysis may record as the builtin's own): the others' answer
      (a count, a truth value) is not of the type the analysis recorded for
@@ -9500,7 +9501,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   const BuiltinOp *row = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 0, NULL);
   int gathered = row && (row->flags & BOPF_ARGV);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
-      !(poly_block_mutator_name(name) && (ret == TY_POLY || comp_value_dropped(c, id))) &&
+      !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name)) &&
+        (ret == TY_POLY || comp_value_dropped(c, id))) &&
       !(is_step_call(name) && ret == TY_POLY)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;

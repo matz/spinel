@@ -10674,6 +10674,17 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (ymi >= 0 && c->scopes[ymi].yields) return TY_POLY;
     }
   }
+  /* ...and for the Array block methods the dispatch's default arm serves
+     (poly_ary_blk_default_name), any candidate makes the call a dispatch:
+     typed from the builtin alone (an Array), the slot took a class's
+     answer of another type (a Symbol into an Array pointer) */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") >= 0 && !an_builtin_only &&
+      poly_ary_blk_default_name(name)) {
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!c->classes[k].ctor_reachable) continue;
+      if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;
+    }
+  }
   /* promote: a reducer whose total can leave the word (above) */
   { TyKind pr; if (infer_promote_reducer(c, id, rt, &pr)) return pr; }
   /* Range receivers (analyze_infer_recv.c). */

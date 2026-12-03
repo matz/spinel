@@ -1,0 +1,4 @@
+[0, [:x], true]
+[1, [:custom], :custom_kw]
+[2, "from_obj", :from_obj_kw]
+[3, [:y], :from_obj_kw]

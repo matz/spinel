@@ -1,0 +1,4 @@
+[0, [:x], true]
+[1, [:from_obj], :from_obj_kw]
+[2, [:y], :from_obj_kw]
+[:plain_ie, [[:from_obj], [:from_obj], :from_obj_kw, :from_obj_kw]]

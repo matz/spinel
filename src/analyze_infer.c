@@ -7042,6 +7042,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         if (oc_mi >= 0 && (ie_self || oc_vis == SP_VIS_PUBLIC) &&
             !c->scopes[oc_mi].yields && (!c->scopes[oc_mi].blk_param || !c->scopes[oc_mi].blk_param[0]) &&
             (c->scopes[oc_mi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[oc_mi])) &&
+            !(c->scopes[oc_mi].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
             cplan_cls_arm_takes(c, id, oc_mi, argc, splat)) {
           TyKind or = (TyKind)c->scopes[oc_mi].ret;
           if (or != uret) uret = TY_POLY;
@@ -7058,7 +7059,34 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       if ((recv_is_var || ie_rec_ok) &&
           !has_blk && argc == 0 && nc <= 0 && nwrong == 0 && nblk == 0 &&
           is_record_block_self_cmethod(name)) {
-        *out = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
+        TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
+        int static_struct = ie_rci >= 0 && c->classes[ie_rci].is_struct && (!c->classes[ie_rci].is_data || name[0] == 'm');
+        if (!static_struct) {
+          int oc_ci = comp_core_class(c, CORE_OBJECT);
+          int oc_mi = oc_ci >= 0 ? call_target(c, id, oc_ci, name, CT_NOFACE, NULL) : -1;
+          int oc_vis = oc_mi >= 0 ? cplan_method_vis(c, id, oc_ci, name, 0, NULL) : SP_VIS_PUBLIC;
+          if (oc_mi < 0) {
+            int tm = call_target(c, id, -1, name, CT_TOP, NULL);
+            if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
+              int tv = cplan_top_def_vis(c, id, name);
+              oc_mi = tm;
+              oc_vis = tv >= 0 ? tv : SP_VIS_PRIVATE;
+            }
+          }
+          if (oc_mi >= 0) {
+            int ie_self = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
+            int o_ok = (ie_self || oc_vis == SP_VIS_PUBLIC) &&
+                       !c->scopes[oc_mi].yields && (!c->scopes[oc_mi].blk_param || !c->scopes[oc_mi].blk_param[0]) &&
+                       (c->scopes[oc_mi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[oc_mi])) &&
+                       !(c->scopes[oc_mi].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
+                       cplan_cls_arm_takes(c, id, oc_mi, argc, splat);
+            if (ie_rci >= 0)
+              rty = o_ok && (TyKind)c->scopes[oc_mi].ret != TY_UNKNOWN ? (TyKind)c->scopes[oc_mi].ret : TY_POLY;
+            else if (o_ok && (TyKind)c->scopes[oc_mi].ret != rty)
+              rty = TY_POLY;
+          }
+        }
+        *out = rty;
         return 1;
       }
     }

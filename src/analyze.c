@@ -4784,6 +4784,16 @@ static int *ie_forward_memo_slot(int mi, int key) {
   return &ie_forward_memo[h].val;
 }
 
+/* Joins class-target encodings from sibling forwards. The same class stays
+   static; different classes give the dynamic Class target (-1). */
+static int ie_join_class_fwd(int acc, int f) {
+  if (acc == -1) return f;
+  int ea = IE_FWD_CLASS - acc, eb = IE_FWD_CLASS - f;
+  int tca = (ea >> 1) - 1, tcb = (eb >> 1) - 1;
+  int tc = tca == tcb ? tca : -1;
+  return IE_FWD_CLASS - (2 * (tc + 1) + ((ea | eb) & 1));
+}
+
 /* (*rb set when a hop hands the block to a receiver other than its own self) */
 static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, int depth, int *rb) {
   const NodeTable *nt = c->nt;
@@ -4841,7 +4851,7 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
     if (f == IE_FWD_AMBIG) return IE_FWD_AMBIG;
     if (f >= 0) { if (cls_t != -1) return IE_FWD_AMBIG; if (obj < 0) obj = f; }
     else if (f <= IE_FWD_POLY) { if (poly == -1) poly = f; }
-    else if (f <= IE_FWD_CLASS) { if (obj >= 0) return IE_FWD_AMBIG; if (cls_t == -1) cls_t = f; }
+    else if (f <= IE_FWD_CLASS) { if (obj >= 0) return IE_FWD_AMBIG; cls_t = ie_join_class_fwd(cls_t, f); }
   }
   int na = nt_num_arrs(nt, node);
   for (int i = 0; i < na; i++) {
@@ -4851,7 +4861,7 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
       if (f == IE_FWD_AMBIG) return IE_FWD_AMBIG;
       if (f >= 0) { if (cls_t != -1) return IE_FWD_AMBIG; if (obj < 0) obj = f; }
       else if (f <= IE_FWD_POLY) { if (poly == -1) poly = f; }
-      else if (f <= IE_FWD_CLASS) { if (obj >= 0) return IE_FWD_AMBIG; if (cls_t == -1) cls_t = f; }
+      else if (f <= IE_FWD_CLASS) { if (obj >= 0) return IE_FWD_AMBIG; cls_t = ie_join_class_fwd(cls_t, f); }
     }
   }
   return obj >= 0 ? obj : cls_t != -1 ? cls_t : poly;
@@ -6134,30 +6144,43 @@ static int ie_program_has_eval(Compiler *c) {
   return 0;
 }
 
-static void ie_mark_ccls_tree(Compiler *c, int node, int enc, int depth) {
+static int ie_rb_stops_ccls(const unsigned char *rb_arr, int rb_n, int node) {
+  return rb_arr && node >= 0 && node < rb_n && (rb_arr[node] & (IE_RB_ROOT | IE_RB_FWD));
+}
+static void ie_mark_ccls_tree(Compiler *c, int node, int enc, const unsigned char *rb_arr, int rb_n, int touch, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || node >= c->ie_map.cap || !c->ie_map.ccls || depth > 200) return;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return;
   int cur = c->ie_map.ccls[node];
   int next = (cur == 0 || cur == enc) ? enc : 1;
-  if (cur != next) { c->ie_map.ccls[node] = next; comp_touch_node(c, node); }
+  if (cur != next) { c->ie_map.ccls[node] = next; if (touch) comp_touch_node(c, node); }
   int skip = (k == NK_CallNode && is_instance_eval_family(nt_str(nt, node, "name"))) ? nt_ref(nt, node, "block") : -1;
   for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
     int ch = nt_ref_at(nt, node, i);
-    if (ch != skip) ie_mark_ccls_tree(c, ch, enc, depth + 1);
+    if (ch != skip && !ie_rb_stops_ccls(rb_arr, rb_n, ch))
+      ie_mark_ccls_tree(c, ch, enc, rb_arr, rb_n, touch, depth + 1);
   }
   for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
-    for (int j = 0; j < n; j++) ie_mark_ccls_tree(c, ids[j], enc, depth + 1);
+    for (int j = 0; j < n; j++)
+      if (!ie_rb_stops_ccls(rb_arr, rb_n, ids[j]))
+        ie_mark_ccls_tree(c, ids[j], enc, rb_arr, rb_n, touch, depth + 1);
   }
 }
-static void ie_mark_ccls(Compiler *c, int body, int tc) {
+static void ie_mark_ccls(Compiler *c, int body, int tc, const unsigned char *rb_arr, int rb_n, int touch) {
   if (body < 0 || body >= c->ie_map.cap || !c->ie_map.ccls) return;
   int enc = tc >= 0 ? tc + 2 : 1;
-  ie_mark_ccls_tree(c, body, enc, 0);
+  ie_mark_ccls_tree(c, body, enc, rb_arr, rb_n, touch, 0);
   int prm = ie_body_params(c, body);
-  if (prm >= 0) ie_mark_ccls_tree(c, prm, enc, 0);
+  if (prm >= 0) ie_mark_ccls_tree(c, prm, enc, rb_arr, rb_n, touch, 0);
+}
+static void ie_pend_ccls(int *ccls_pend, int pend_n, int body, int tc, int *has_out) {
+  if (body < 0 || body >= pend_n) return;
+  int enc = tc >= 0 ? tc + 2 : 1;
+  int cur = ccls_pend[body];
+  ccls_pend[body] = (cur == 0 || cur == enc) ? enc : 1;
+  *has_out = 1;
 }
 /* (Re)build the instance_eval/exec node→class map from current receiver types. */
 void build_ie_map(Compiler *c) {
@@ -6195,13 +6218,17 @@ void build_ie_map(Compiler *c) {
     if (c->ie_map.pending[i]) { c->ie_map.pending[i] = 0; comp_touch_node(c, i); }
   }
   int *pend = malloc(sizeof(int) * (size_t)nt->count);
-  if (!pend) return;
+  if (!pend) { free(rb_new); return; }
   int pend_n = nt->count;
+  int *ccls_old = sp_xmalloc(sizeof(int) * (size_t)pend_n);
+  int *ccls_pend = sp_xcalloc((size_t)pend_n, sizeof(int));
+  int has_ccls_pend = 0;
   ie_forward_memo_reset();
   g_ief_ready = 0;
   for (int i = 0; i < nt->count; i++) {
     pend[i] = -1;
     c->ie_map.own[i] = -1;
+    ccls_old[i] = c->ie_map.ccls[i];
     c->ie_map.ccls[i] = 0;
     if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; comp_touch_node(c, i); }
   }
@@ -6302,7 +6329,11 @@ void build_ie_map(Compiler *c) {
         if (tb < 0) continue;
         pend[tb] = pend[tb] == -1 || pend[tb] == cls ? cls : -2 - id;
         mark_ie_own(c, tb, pend[tb]);
-        if (cls_ie >= -1) { ie_mark_ccls(c, tb, cls_ie); mark_ie_flag(c, c->ie_map.nonobj, tb); }
+        if (cls_ie >= -1) {
+          ie_pend_ccls(ccls_pend, pend_n, tb, cls_ie, &has_ccls_pend);
+          ie_mark_ccls(c, tb, cls_ie, rb_new, rb_n, 1);
+          mark_ie_flag(c, c->ie_map.nonobj, tb);
+        }
         if (rb) {
           ie_rb_mark(nt, rb_new, rb_n, tb, IE_RB_IN);
           ie_rb_mark(nt, rb_new, rb_n, ie_body_params(c, tb), IE_RB_IN);
@@ -6314,9 +6345,19 @@ void build_ie_map(Compiler *c) {
       dfr[4 * dfr_n] = id; dfr[4 * dfr_n + 1] = cls; dfr[4 * dfr_n + 2] = rb; dfr[4 * dfr_n + 3] = cls_ie; dfr_n++;
     }
     if (body < 0) continue;
-    if (cls_ie >= -1 && pass) ie_mark_ccls(c, body, cls_ie);
+    if (cls_ie >= -1 && pass) {
+      ie_pend_ccls(ccls_pend, pend_n, body, cls_ie, &has_ccls_pend);
+      ie_mark_ccls(c, body, cls_ie, rb_new, rb_n, 1);
+    }
     if (rb) ie_rb_mark(nt, rb_new, rb_n, nt_kind(nt, blk) == NK_BlockNode ? blk : body, IE_RB_IN);
-    if (rb && !is_instance_eval_family(nm) && nt_kind(nt, blk) == NK_BlockNode && blk < rb_n) rb_new[blk] |= IE_RB_FWD;
+    if (rb && !is_instance_eval_family(nm)) {
+      if (nt_kind(nt, blk) == NK_BlockNode && blk < rb_n) rb_new[blk] |= IE_RB_FWD;
+      else if (body >= 0 && body < rb_n) {
+        rb_new[body] |= IE_RB_FWD;
+        int prm = ie_body_params(c, body);
+        if (prm >= 0 && prm < rb_n) rb_new[prm] |= IE_RB_FWD;
+      }
+    }
     if (pass) pend[body] = pend[body] == -1 || pend[body] == cls ? cls : -2 - id;
     mark_ie_own(c, body, pass ? pend[body] : cls);
   }
@@ -6333,10 +6374,17 @@ void build_ie_map(Compiler *c) {
         if (tb < 0) continue;
         was = pend[tb];
         pend[tb] = pend[tb] == -1 || pend[tb] == cls ? cls : -2 - id;
-        if (cls_ie >= -1) { ie_mark_ccls(c, tb, cls_ie); mark_ie_flag(c, c->ie_map.nonobj, tb); }
+        if (cls_ie >= -1) {
+          ie_pend_ccls(ccls_pend, pend_n, tb, cls_ie, &has_ccls_pend);
+          ie_mark_ccls(c, tb, cls_ie, rb_new, rb_n, 1);
+          mark_ie_flag(c, c->ie_map.nonobj, tb);
+        }
         if (rb) {
           ie_rb_mark(nt, rb_new, rb_n, tb, IE_RB_IN);
           ie_rb_mark(nt, rb_new, rb_n, ie_body_params(c, tb), IE_RB_IN);
+          if (tb < rb_n) rb_new[tb] |= IE_RB_FWD;
+          int prm = ie_body_params(c, tb);
+          if (prm >= 0 && prm < rb_n) rb_new[prm] |= IE_RB_FWD;
         }
         if (pend[tb] == was) continue;
         more = 1;
@@ -6347,15 +6395,32 @@ void build_ie_map(Compiler *c) {
   free(cands);
   free(ncl);
   free(dfr);
-  for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);
-  for (int i = 0; i < ie_param_n; i++) mark_ie_own(c, ie_param_marks[i][0], ie_param_marks[i][1]);
-  ie_param_n = 0;
-  free(pend);
   if (memcmp(rb_new, c->ie_map.rb, (size_t)rb_n)) {
     memcpy(c->ie_map.rb, rb_new, (size_t)rb_n);
     c->ie_map.rb_ver++;
   }
   free(rb_new);
+  if (has_ccls_pend) {
+    int *ccls_mid = sp_xmalloc(sizeof(int) * (size_t)pend_n);
+    memcpy(ccls_mid, c->ie_map.ccls, sizeof(int) * (size_t)pend_n);
+    memset(c->ie_map.ccls, 0, sizeof(int) * (size_t)pend_n);
+    for (int i = 0; i < pend_n; i++)
+      if (ccls_pend[i]) ie_mark_ccls(c, i, ccls_pend[i] - 2, c->ie_map.rb, rb_n, 0);
+    for (int i = 0; i < pend_n; i++)
+      if (c->ie_map.ccls[i] != ccls_old[i] || c->ie_map.ccls[i] != ccls_mid[i])
+        comp_touch_node(c, i);
+    free(ccls_mid);
+  }
+  else {
+    for (int i = 0; i < pend_n; i++)
+      if (c->ie_map.ccls[i] != ccls_old[i]) comp_touch_node(c, i);
+  }
+  free(ccls_old);
+  free(ccls_pend);
+  for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);
+  for (int i = 0; i < ie_param_n; i++) mark_ie_own(c, ie_param_marks[i][0], ie_param_marks[i][1]);
+  ie_param_n = 0;
+  free(pend);
 }
 
 /* The receiver class for a node inside an instance_eval/exec block, or -1. */

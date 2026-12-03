@@ -20093,7 +20093,14 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       /* (the raise's arm repeats the call's text for its C type; the raise
          does not return) */
       const char *rxt = rx.p ? rx.p : "sp_box_nil()";
+      /* (Encoding#names too, ahead of the Regexp: an Encoding is boxed, and
+         its names are the encoding's, sp_encoding_names_of) */
+      int enc = sp_streq(name, "names");
+      if (enc && repr_of(c, id).kind == RK_BOXED)
+        buf_printf(b, "(_t%d.tag == SP_TAG_ENCODING ? sp_box_nullable_obj((void *)sp_encoding_names_of(_t%d), SP_BUILTIN_STR_ARRAY) : ", tbx, tbx);
+      else if (enc) buf_printf(b, "(_t%d.tag == SP_TAG_ENCODING ? sp_encoding_names_of(_t%d) : ", tbx, tbx);
       buf_printf(b, "(_t%d ? %s : (sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), %s))", trx, rxt, name, tbx, rxt);
+      if (enc) buf_puts(b, ")");
       free(rx.p);
       return 1;
     }

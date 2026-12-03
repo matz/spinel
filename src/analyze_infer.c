@@ -5422,6 +5422,13 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     /* Encoding.list: an Array of them */
     if (bcore == CORE_ENCODING && sp_streq(name, "list") && argc == 0)
       { *out = TY_POLY_ARRAY; return 1; }
+    /* Encoding.name_list: the names and aliases; Encoding.aliases: each
+       alias with its encoding's name (sp_encoding_name_list, sp_encoding_aliases) */
+    if (rk == NK_ConstantReadNode &&
+        key_name(c, recv) && sp_streq(key_name(c, recv), "Encoding") && argc == 0) {
+      if (sp_streq(name, "name_list")) { *out = TY_STR_ARRAY; return 1; }
+      if (sp_streq(name, "aliases")) { *out = TY_STR_STR_HASH; return 1; }
+    }
     /* Warning[] / Warning[]= / Warning.warn / Warning.categories (codegen_call_module.c's arm) */
     if (bcore == CORE_WARNING) {
       if (sp_streq(name, "[]")) { *out = TY_BOOL; return 1; }

@@ -1457,6 +1457,12 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     buf_puts(b, "sp_encoding_list()");
     return 1;
   }
+  if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && argc == 0 &&
+      (sp_streq(name, "name_list") || sp_streq(name, "aliases")) &&
+      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Encoding")) {
+    buf_puts(b, sp_streq(name, "aliases") ? "sp_encoding_aliases()" : "sp_encoding_name_list()");
+    return 1;
+  }
 
   /* GC module methods */
   if (rcore == CORE_GC) {

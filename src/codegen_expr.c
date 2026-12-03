@@ -4386,7 +4386,31 @@ static int emit_defined_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, N
   else buf_erase(b, mark, b->len - mark);
   return result;
 }
+static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k);
+/* The answer, nil when an operand the call or the literal asks of is not
+   defined ("operand_guards", desugar_defined_operands): each guard is its
+   own defined?, asked in order, and one known nil at compile time makes the
+   whole answer nil */
 static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  if (ty_k != NK_DefinedNode) return 0;
+  int ng = 0; const int *gs = nt_arr(nt, id, "operand_guards", &ng);
+  if (ng == 0) return emit_defined_value_core(c, id, b, nt, ty_k);
+  Buf g; memset(&g, 0, sizeof g);
+  for (int gi = 0; gi < ng; gi++) {
+    Buf gb; memset(&gb, 0, sizeof gb);
+    emit_expr(c, gs[gi], &gb);
+    if (sp_streq(gb.p, "NULL")) { free(gb.p); free(g.p); buf_puts(b, "NULL"); return 1; }
+    buf_printf(&g, "(%s) && ", gb.p);
+    free(gb.p);
+  }
+  Buf in; memset(&in, 0, sizeof in);
+  int r = emit_defined_value_core(c, id, &in, nt, ty_k);
+  if (!g.p) buf_puts(b, in.p ? in.p : "NULL");
+  else buf_printf(b, "(%s1 ? %s : NULL)", g.p, in.p ? in.p : "NULL");
+  free(g.p); free(in.p);
+  return r;
+}
+static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k != NK_DefinedNode) return 0;
   /* defined? examines its argument recursively without evaluating: any
      unresolvable constant anywhere in the subtree makes the whole answer
@@ -4618,9 +4642,12 @@ static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         static const char *const kfns[] = {
           "puts", "print", "p", "pp", "require", "require_relative", "raise",
           "loop", "lambda", "proc", "rand", "srand", "gets", "sleep", "exit",
-          "format", "sprintf", "printf", "at_exit", "catch", "throw", NULL };
+          "format", "sprintf", "printf", "at_exit", "catch", "throw",
+          "warn", "putc", "open", "readline", "readlines", "trap", "iterator?", "global_variables", NULL };
         for (int bi = 0; kfns[bi]; bi++)
           if (sp_streq(cn, kfns[bi])) { res = "method"; break; }
+        /* Kernel's other module functions (Integer(), caller, __method__, ...) */
+        if (!res && (is_kernel_module_function(cn) || is_frame_reading_function(cn))) res = "method";
       }
     }
     /* An assignment of any kind (local/ivar/gvar/cvar/constant/index/attr,

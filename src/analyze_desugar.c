@@ -12312,6 +12312,75 @@ static int defined_method_call(const NodeTable *nt, int v) {
          nt_kind(nt, nt_ref(nt, v, "block")) != NK_BlockNode;
 }
 
+/* Is operand e one whose own defined? a call's or a literal's defined?
+   asks, as CRuby's does: a variable, a constant, a call, a container
+   literal, one statement in parentheses, yield, a back reference. Any
+   other operand is an expression, defined whatever it holds. */
+static int defined_operand_asked(const NodeTable *nt, int e) {
+  switch (nt_kind(nt, e)) {
+  case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode:
+  case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_CallNode:
+  case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode:
+  case NK_YieldNode: case NK_BackReferenceReadNode: case NK_NumberedReferenceReadNode:
+    return 1;
+  case NK_ParenthesesNode: {
+    int body = nt_ref(nt, e, "body"), bn = 0;
+    if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) (void)nt_arr(nt, body, "body", &bn);
+    return bn == 1;
+  }
+  default:
+    return 0;
+  }
+}
+
+/* The operands defined?(v) asks of besides v itself, into ops: a
+   receiverless call's arguments (a splat's value; not a `&` argument), an
+   Array literal's elements, a Hash literal's keys and values. */
+static int defined_operands(const NodeTable *nt, int v, int *ops, int cap) {
+  int n = 0, m = 0;
+  const int *xs = NULL;
+  NodeKind vk = nt_kind(nt, v);
+  if (vk == NK_CallNode && nt_ref(nt, v, "receiver") < 0 && nt_kind(nt, nt_ref(nt, v, "block")) != NK_BlockNode &&
+      !nt_int(nt, v, "xstr_call", 0) && !nt_int(nt, v, "stp_arity", 0)) {
+    int args = nt_ref(nt, v, "arguments");
+    xs = args >= 0 ? nt_arr(nt, args, "arguments", &m) : NULL;
+  }
+  else if (vk == NK_ArrayNode) xs = nt_arr(nt, v, "elements", &m);
+  else if (vk == NK_HashNode || vk == NK_KeywordHashNode) xs = nt_arr(nt, v, "elements", &m);
+  for (int i = 0; i < m && n < cap; i++) {
+    int e = xs[i];
+    NodeKind ek = nt_kind(nt, e);
+    if (ek == NK_SplatNode || ek == NK_AssocSplatNode) e = nt_ref(nt, e, "value") >= 0 ? nt_ref(nt, e, "value") : nt_ref(nt, e, "expression");
+    if (ek == NK_AssocNode) {
+      int kv[2] = { nt_ref(nt, e, "key"), nt_ref(nt, e, "value") };
+      for (int j = 0; j < 2 && n < cap; j++) if (kv[j] >= 0 && defined_operand_asked(nt, kv[j])) ops[n++] = kv[j];
+      continue;
+    }
+    if (e >= 0 && defined_operand_asked(nt, e)) ops[n++] = e;
+  }
+  return n;
+}
+
+/* `defined?(m(a))`, `defined?([a])`, `defined?({k => a})`: nil when an
+   operand is not defined, as CRuby asks each one. Each operand's own
+   defined? goes on node id as "operand_guards"; codegen asks them ahead of
+   the answer (emit_defined_value). Answers 1 when it made any. */
+static int defined_operand_guards(Compiler *c, int id, int v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_int(nt, id, "operands_done", 0)) return 0;
+  nt_node_set_int(nt, id, "operands_done", 1);
+  int ops[64], n = v >= 0 ? defined_operands(nt, v, ops, 64) : 0;
+  if (n == 0) return 0;
+  int base = nt->count, guards[64];
+  for (int i = 0; i < n; i++) {
+    guards[i] = nt_new_node(nt, "DefinedNode");
+    nt_node_set_ref(nt, guards[i], "value", ops[i]);
+  }
+  nt_node_set_arr(nt, id, "operand_guards", guards, n);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
 /* `defined?(r.m(a))`: CRuby checks that r and a are defined, evaluates r,
    and answers "method" when its value has a public m. Each level of a chain
    `r.m1.m2` asks `respond_to?` of the value the level below produced, which a
@@ -12320,8 +12389,10 @@ static int defined_method_call(const NodeTable *nt, int v) {
    respond_to? conjunction as "method_cond"; codegen joins them. */
 int desugar_defined_method_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
+  int changed = 0;
+  /* (a guard made here is itself a defined?, asked of in this same run: the
+     pass is a tree-only one, run again only when the tree changes) */
+  for (int id = 0; id < nt->count; id++) {
     if (nt_kind(nt, id) != NK_DefinedNode || nt_ref(nt, id, "method_cond") >= 0) continue;
     int v = nt_ref(nt, id, "value");
     /* defined?((e)) asks of e: parentheses around one statement are looked
@@ -12336,6 +12407,7 @@ int desugar_defined_method_call(Compiler *c) {
       nt_node_set_ref(nt, id, "value", v);
       changed = 1;
     }
+    changed |= defined_operand_guards(c, id, v);
     if (!defined_method_call(nt, v)) continue;
     int lv[64], k = 0;
     for (int cur = v; defined_method_call(nt, cur) && k < 64; cur = nt_ref(nt, cur, "receiver")) lv[k++] = cur;

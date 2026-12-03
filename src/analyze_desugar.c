@@ -22069,12 +22069,25 @@ static int stored_enum_write(Compiler *c, int id, int n0) {
     if (rk != NK_ArrayNode && rk != NK_HashNode && rk != NK_RangeNode) return -1;
   }
   if (tm) { m = tm; an = 0; }
-  if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || !m || an > (sp_streq(m, "find") || sp_streq(m, "gsub") || sp_streq(m, "gsub!")) ||
+  /* ...and its with_index (`x = a.map.with_index(1)`):
+     the each is that call's block form, which answers the inner method's
+     values (a stored with_index pairs the items and keeps no block values) */
+  int wi = 0;
+  if (!tm && m && nt_kind(nt, v) == NK_CallNode && sp_streq(m, "with_index")) {
+    int ir = nt_ref(nt, v, "receiver");
+    const char *im = ir >= 0 && nt_kind(nt, ir) == NK_CallNode && nt_ref(nt, ir, "block") < 0 &&
+                     nt_ref(nt, ir, "arguments") < 0 && nt_ref(nt, ir, "receiver") >= 0 && !nt_safe_nav(nt, ir)
+                     ? nt_str(nt, ir, "name") : NULL;
+    for (int j = 0; im && meths[j] && !wi; j++) wi = sp_streq(im, meths[j]) && !program_defines_name(nt, n0, im);
+    if (!wi || an > 1) return -1;
+  }
+  if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || !m ||
+      an > (wi || sp_streq(m, "find") || sp_streq(m, "gsub") || sp_streq(m, "gsub!")) ||
       (an && (nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_KeywordHashNode)) ||
       nt_ref(nt, v, "receiver") < 0 ||
       nt_safe_nav(nt, v)) return -1;
-  while (meths[k] && !sp_streq(m, meths[k])) k++;
-  if (!meths[k] || program_defines_name(nt, n0, m)) return -1;
+  while (!wi && meths[k] && !sp_streq(m, meths[k])) k++;
+  if ((!wi && !meths[k]) || program_defines_name(nt, n0, m)) return -1;
   if (sew_param_named(nt, n0, vn)) return -1;
   return w;
 }

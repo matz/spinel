@@ -16962,7 +16962,11 @@ static sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e) {
     return r;
   }
   SP_GC_ROOT(e);
-  return sp_enum_inherit_size(sp_Enumerator_new_ewi(sp_box_poly_array(sp_Enumerator_to_a(e)), 0), e);
+  sp_Enumerator *r = sp_enum_inherit_size(sp_Enumerator_new_ewi(sp_box_poly_array(sp_Enumerator_to_a(e)), 0), e);
+  /* its each answers what the Enumerator's own each answers, the source
+     it walks (`(1..3).each.each_with_index`'s Range), as with_index's does */
+  if (e && (e->has_src || e->source.tag != SP_TAG_NIL)) { sp_gc_wb((void *)r); r->source = e->source; }
+  return r;
 }
 /* The blockless walks of a String Range (the rows of builtin_ops.c). The Range
    arrives boxed and held, its operands already evaluated. A bounded range's

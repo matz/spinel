@@ -4547,6 +4547,23 @@ int srange_member_hop(Compiler *c, int n) {
   return r >= 0 && comp_ntype(c, r) == TY_STR_RANGE ? r : -1;
 }
 
+/* ...and the Integer Range a blockless Enumerator maker's `to_a` hop stands
+   in front of (`(1..3).each_with_index`, `(1..3).map`): the maker takes the
+   Range itself, whose members its runtime reads, so the Enumerator keeps
+   it as its source, which its inspect names and its each answers. */
+static int irange_member_hop(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0 || !nt_int(nt, n, "range_hop", 0) ||
+      !nt_int(nt, n, "made_to_a", 0)) return -1;
+  int r = nt_ref(nt, n, "receiver");
+  return r >= 0 && comp_ntype(c, r) == TY_RANGE ? r : -1;
+}
+/* The receiver a blockless Enumerator maker boxes as its source */
+static void emit_enum_maker_source(Compiler *c, int recv, Buf *b) {
+  int r = irange_member_hop(c, recv);
+  emit_boxed(c, r >= 0 ? r : recv, b);
+}
+
 /* The String Range row `name` for call id over the Range node r, which a hop
    (srange_member_hop) stood in front of. (The find_index row answers its
    Integer that may be nil in the call's form, as the Array's does.) */
@@ -25100,7 +25117,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       if (argc) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
       /* rindex walks from the back, and its Enumerator yields that way */
       buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from%s(", te, sp_streq(name, "rindex") ? "_rev" : "");
-      emit_boxed(c, recv, b);
+      emit_enum_maker_source(c, recv, b);
       const char *lab = nt_str(nt, id, "enum_label");
       buf_printf(b, "); _t%d->meth = SPL(\"%s\"); _t%d; })", te, lab ? lab : name, te);
       return 1;
@@ -25133,7 +25150,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     }
     else if (sp_streq(name, "each_with_index")) {
       buf_puts(b, "sp_Enumerator_new_ewi(");
-      emit_boxed(c, recv, b);
+      emit_enum_maker_source(c, recv, b);
       buf_puts(b, ", 0)");
     }
     else {

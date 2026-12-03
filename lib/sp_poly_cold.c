@@ -5979,6 +5979,55 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
   return sp_box_poly_array(out);
 }
 
+/* Struct#values_at, as CRuby's rb_get_values_at reads each key: a Range
+   selects the run it covers (nil past the last member, RangeError for a
+   start before the first), anything else is an offset as NUM2LONG reads it
+   (a Float truncated, TypeError for a non-number) and IndexError past
+   either end. */
+sp_PolyArray *sp_struct_values_at(sp_PolyArray *all, sp_PolyArray *keys) {
+  SP_GC_ROOT(all); SP_GC_ROOT(keys);
+  sp_int olen = all->len;
+  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+  for (sp_int i = 0; i < keys->len; i++) {
+    sp_RbVal k = keys->data[i];
+    int is_rng = k.tag == SP_TAG_OBJ && k.v.p &&
+                 (k.cls_id == SP_BUILTIN_RANGE || k.cls_id == SP_BUILTIN_FLOAT_RANGE);
+    if (is_rng) {
+      sp_int beg, end; int excl, nobeg, noend;
+      if (k.cls_id == SP_BUILTIN_RANGE) {
+        sp_Range r = *(sp_Range *)k.v.p;
+        beg = r.first; end = r.last; excl = r.excl != 0; nobeg = r.nobeg; noend = r.noend;
+      }
+      else {
+        sp_FloatRange r = *(sp_FloatRange *)k.v.p;
+        nobeg = (r.omitted & SP_FRANGE_NO_BEGIN) != 0; noend = (r.omitted & SP_FRANGE_NO_END) != 0;
+        beg = nobeg ? 0 : sp_float_arg_i(r.first);
+        end = noend ? 0 : sp_float_arg_i(r.last);
+        excl = r.excl != 0;
+      }
+      if (nobeg) beg = 0;
+      if (noend) { end = -1; excl = 0; }
+      if (beg < 0) {
+        beg += olen;
+        if (beg < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(k)));
+      }
+      if (end < 0) end += olen;
+      if (!excl) end++;
+      sp_int len = end - beg;
+      if (len < 0) len = 0;
+      for (sp_int j = beg; j < beg + len; j++)
+        sp_PolyArray_push(out, j < olen ? all->data[j] : sp_box_nil());
+      continue;
+    }
+    sp_int ix = sp_poly_arg_int_chk(k), at = ix < 0 ? ix + olen : ix;
+    if (at < 0 || at >= olen)
+      sp_raise_cls("IndexError", sp_sprintf("offset %lld too %s for struct(size:%lld)",
+                                            (long long)ix, ix < 0 ? "small" : "large", (long long)olen));
+    sp_PolyArray_push(out, all->data[at]);
+  }
+  return out;
+}
+
 const char *sp_exc_attrs_super(sp_Exception *self, sp_int argc, const sp_RbVal *av, sp_RbVal kw) {
   SP_GC_ROOT(self); SP_GC_ROOT_RBVAL(kw);
   const char *cls = self->cls_name;

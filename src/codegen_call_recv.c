@@ -280,22 +280,12 @@ void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *
 }
 
 static void emit_struct_member_by_key(Compiler *c, ClassInfo *sc, const char *rtxt,
-                                      int key, int int_only, int nil_on_miss, Buf *b) {
+                                      int key, int nil_on_miss, Buf *b) {
   int tk = ++g_tmp, tk0 = ++g_tmp, tr = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", tk);
   emit_boxed(c, key, b);
   buf_printf(b, "; sp_RbVal _t%d = _t%d;", tk0, tk);
-  /* Struct#values_at takes offsets only, unlike #[] / #dig; a Float inside the
-     Integer range is truncated to one (the error paths below then name the
-     offset it became) */
-  if (int_only)
-    buf_printf(b, " if (_t%d.tag == SP_TAG_FLT && _t%d.v.f >= (sp_float)INTPTR_MIN && _t%d.v.f < -(sp_float)INTPTR_MIN)"
-                  " _t%d = _t%d = sp_box_int((sp_int)_t%d.v.f);"
-                  " if (_t%d.tag != SP_TAG_INT) sp_raise_cls(\"TypeError\","
-                  " sp_sprintf(\"no implicit conversion of %%s into Integer\","
-                  " sp_poly_class_name(_t%d)));", tk, tk, tk, tk, tk0, tk, tk, tk);
-  else
-    emit_struct_float_offset(b, tk, tk0);
+  emit_struct_float_offset(b, tk, tk0);
   buf_printf(b, " if (_t%d.tag == SP_TAG_INT && _t%d.v.i < 0) _t%d = sp_box_int(_t%d.v.i + %d);",
              tk, tk, tk, tk, sc->nmembers);
   buf_printf(b, " sp_RbVal _t%d = sp_box_nil();", tr);
@@ -12086,13 +12076,20 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else if (aty4_k == NK_RangeNode) {
         int rl4 = nt_ref(nt, argv[a4], "left"), rr4 = nt_ref(nt, argv[a4], "right");
+        /* an end read at run time, or a start before the first member
+           (CRuby's RangeError), is the runtime form's */
+        if ((rl4 >= 0 && nt_kind(nt, rl4) != NK_IntegerNode) ||
+            (rr4 >= 0 && nt_kind(nt, rr4) != NK_IntegerNode) ||
+            (rl4 >= 0 && nt_int(nt, rl4, "value", 0) + sc->nmembers < 0)) { ok4 = 0; break; }
         long long lo4 = rl4 >= 0 && nt_kind(nt, rl4) == NK_IntegerNode
                           ? nt_int(nt, rl4, "value", 0) : 0;
         long long hi4 = rr4 >= 0 && nt_kind(nt, rr4) == NK_IntegerNode
                           ? nt_int(nt, rr4, "value", 0) : sc->nmembers - 1;
-        if (nt_range_excl(nt, argv[a4])) hi4--;
+        /* a negative end counts from the last member before `...` drops
+           it, and an endless Range runs to the last either way */
         if (lo4 < 0) lo4 += sc->nmembers;
         if (hi4 < 0) hi4 += sc->nmembers;
+        if (rr4 >= 0 && nt_range_excl(nt, argv[a4])) hi4--;
         /* a Range that runs past the last member pads with nil, the way
            Array#values_at does; the walk used to stop at the last member */
         for (long long ix = lo4; ix <= hi4; ix++) {
@@ -12118,19 +12115,33 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
        the whole file down (#3849). The partial output above is discarded by
        re-emitting from scratch. */
     if (!ok4) {
-      int tv5 = ++g_tmp, to5 = ++g_tmp;
-      Buf rb5; memset(&rb5, 0, sizeof rb5); buf_puts(&rb5, rb4.p ? rb4.p : "");
-      free(rb4.p);
-      char rtxt[32]; snprintf(rtxt, sizeof rtxt, "_t%d", tv5);
+      /* the keys first, as CRuby evaluates the arguments (a splat's
+         elements each a key, a Range a run), then the members they pick */
+      int tv5 = ++g_tmp, tk5 = ++g_tmp, ta5 = ++g_tmp;
       buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);",
-                 sc->c_name, tv5, rb5.p ? rb5.p : "", tv5, to5, to5);
-      free(rb5.p);
+                 sc->c_name, tv5, rb4.p ? rb4.p : "", tv5, tk5, tk5);
+      free(rb4.p);
       for (int a5 = 0; a5 < argc; a5++) {
-        buf_printf(b, " sp_PolyArray_push(_t%d, ", to5);
-        emit_struct_member_by_key(c, sc, rtxt, argv[a5], 1, 0, b);
+        if (nt_kind(nt, argv[a5]) == NK_SplatNode) {
+          int ts5 = ++g_tmp;
+          buf_printf(b, " { sp_PolyArray *_t%d = sp_poly_to_a_arr(", ts5);
+          emit_boxed(c, nt_ref(nt, argv[a5], "expression"), b);
+          buf_printf(b, "); SP_GC_ROOT(_t%d); for (sp_int _i = 0; _i < _t%d->len; _i++) sp_PolyArray_push(_t%d, _t%d->data[_i]); }",
+                     ts5, ts5, tk5, ts5);
+          continue;
+        }
+        buf_printf(b, " sp_PolyArray_push(_t%d, ", tk5);
+        emit_boxed(c, argv[a5], b);
         buf_puts(b, ");");
       }
-      buf_printf(b, " _t%d; })", to5);
+      buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta5, ta5);
+      for (int i = 0; i < sc->nmembers; i++) {
+        char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i] + 1));
+        buf_printf(b, " sp_PolyArray_push(_t%d, ", ta5);
+        emit_member_box(c, sc, i, fb5, b);
+        buf_puts(b, ");");
+      }
+      buf_printf(b, " sp_struct_values_at(_t%d, _t%d); })", ta5, tk5);
       { *out = 1; return 1; }
     }
   }
@@ -12555,9 +12566,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       /* the receiver is rooted across the keys, which may allocate */
       buf_printf(b, "({ sp_%s *_t%d = ", sc->c_name, td);
       emit_recv_rooted(c, recv, td, "SP_GC_ROOT", b);
-      if (argc == 1) emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, 1, b);
+      if (argc == 1) emit_struct_member_by_key(c, sc, rtxt, argv[0], 1, b);
       else {
-        Buf vb = {0}; emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, 1, &vb);
+        Buf vb = {0}; emit_struct_member_by_key(c, sc, rtxt, argv[0], 1, &vb);
         emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
       }
       buf_puts(b, "; })");
@@ -12691,7 +12702,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       Buf rb = expr_buf(c, recv);
       buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t, rb.p ? rb.p : "");
       free(rb.p);
-      emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, 0, b);
+      emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, b);
       buf_puts(b, "; })");
       { *out = 1; return 1; }
     }

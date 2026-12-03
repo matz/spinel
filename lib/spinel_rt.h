@@ -12872,6 +12872,9 @@ static sp_RbVal sp_poly_struct_values(sp_RbVal v) {
 }
 /* Array#values_at indexes; Hash#values_at looks the keys up. */
 sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx);
+/* Struct#values_at with keys read at run time: all is the members boxed in
+   order, keys the offsets and Ranges as given. */
+sp_PolyArray *sp_struct_values_at(sp_PolyArray *all, sp_PolyArray *keys);
 sp_RbVal sp_poly_min(sp_RbVal v);
 sp_RbVal sp_poly_max(sp_RbVal v);
 /* Hash#first / #last answer a [key, value] pair; sp_poly_arr_get indexes the

@@ -8,7 +8,6 @@
 #include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "share.h"
 #include "codegen_call_arms.h"
 
 static void emit_exc_own_render_raw(Compiler *c, int id, int recv, int xcm, const CallPlan *plan, Buf *b) {

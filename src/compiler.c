@@ -2,7 +2,6 @@
 #include <assert.h>
 #include "compiler.h"
 #include "sp_strtab.h"
-#include "share.h"
 #include "repr.h"
 #include "order_plan.h"
 #include "analyze.h"
@@ -139,7 +138,6 @@ AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
   X(strbuf_box,           unsigned char) \
   X(strbuf_handle_demand, unsigned char) \
   X(strbuf_read_raw,      unsigned char) \
-  X(poly_strbuf_lift,     unsigned char) \
   X(nil_tested,           unsigned char) \
   X(head_held,            unsigned char) \
   X(value_discarded,      unsigned char) \
@@ -607,7 +605,6 @@ static void free_lv_vec(LocalVar *v, int n) {
 #define CLASS_IVAR_ARRAYS(X) \
   X(ivar_types,               TyKind) \
   X(ivar_str_shared,          unsigned char) \
-  X(ivar_elems_shared,        unsigned char) \
   X(ivar_int_table,           unsigned char) \
   X(ivar_oa_type,             TyKind) \
   X(ivar_oa_seed,             int) \

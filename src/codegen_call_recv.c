@@ -11,7 +11,6 @@
 #include "repr.h"
 #include "holder.h"
 #include "builtin_ops.h"
-#include "share.h"
 #include "codegen_call_arms.h"
 static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt);
 
@@ -12585,11 +12584,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, " "); emit_ctype(c, vt, b);
       buf_printf(b, " _t%d = ", tvraw); emit_expr_face(c, argv[1], vt, b); buf_puts(b, ";");
       char rawtxt[32]; snprintf(rawtxt, sizeof rawtxt, "_t%d", tvraw);
-      /* a String a shared boxed member takes is its handle (emit_boxed's lift) */
-      int lift = comp_poly_strbuf_lift_stored(c, argv[1]) && vt == TY_STRING;
-      buf_printf(b, " sp_RbVal _t%d = %s", tv, lift ? "sp_poly_strbuf_lift(" : "");
+      buf_printf(b, " sp_RbVal _t%d = ", tv);
       emit_boxed_text(c, vt, rawtxt, b);
-      buf_puts(b, lift ? ");" : ";");
+      buf_puts(b, ";");
     }
     else {
       buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b); buf_puts(b, ";");
@@ -16643,22 +16640,6 @@ int face_str_bang_sn_call(Compiler *c, int id) {
   return f;
 }
 
-/* A POLY local's or instance variable's read `recv` lifted to its handle in
-   the prelude (sp_poly_strbuf_lift), taken into a temp first as
-   emit_poly_lift_ref does, so what the call reads from the variable, writes
-   back to it and answers is the box of the String's handle. A read already
-   lifted (poly_strbuf_lift) lifts itself. */
-static void emit_poly_recv_lift_pre(Compiler *c, int recv) {
-  NodeKind k = nt_kind(c->nt, recv);
-  if ((!nt_is_lvar_or_ivar_read_kind(k)) ||
-      comp_poly_strbuf_lift_stored(c, recv)) return;
-  Buf lv; memset(&lv, 0, sizeof lv);
-  emit_expr(c, recv, &lv);
-  int t = ++g_tmp;
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_strbuf_lift(%s); %s = _t%d;\n", t, lv.p, lv.p, t);
-  free(lv.p);
-}
 /* A String value-form mutator on a boxed receiver: compute the non-bang
    transform against the unboxed contents, then write the result back
    through the box. The contents come from sp_poly_recv_s, as every other
@@ -16682,14 +16663,6 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
      itself, as in CRuby, where the bytes boxed again were a new String.
      The plain form re-entered below answers its String. */
   int boxed = comp_ntype(c, id) == TY_POLY;
-  /* The receiver's own box is its String only where the box holds the
-     handle: a plain String box has none, become() answers a new box of the
-     new bytes, and a name the answer reaches (`t = s.upcase!`, an argument,
-     a yield, a caller of the method it ends) took a handle of its own, so
-     an append through it never reached s. A variable receiver whose answer
-     is kept is lifted to its handle first, as a second name for it is
-     (lift_poly_read). */
-  if (boxed && !an_node_dropped(c, id)) emit_poly_recv_lift_pre(c, recv);
   int tvb = ++g_tmp, tob = ++g_tmp, tnb = ++g_tmp;
   Buf rbb; memset(&rbb, 0, sizeof rbb); emit_expr(c, recv, &rbb);
   emit_indent(g_pre, g_indent);
@@ -17750,14 +17723,6 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (!repr_var_read_kind(vk))
           buf_printf(b, " SP_GC_ROOT(_t%d);", tval);
       }
-      /* --share-strings: a boxed value the rule shares (`r.a += "x"`, whose
-         value is a new String a variable keeps too) is lifted to its handle
-         once, so each writer stores and the call answers that one String */
-      else if (at == TY_POLY) {
-        buf_printf(b, "sp_RbVal _t%d = sp_poly_strbuf_lift(", tval);
-        emit_one_arg(c, argv[0], 0, b);
-        buf_puts(b, ");");
-      }
       else if (hs) {
         buf_printf(b, "sp_String *_t%d = ", tval);
         emit_strbuf_handle_of(c, argv[0], b);
@@ -18031,7 +17996,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       if (at == TY_STRING) {
         buf_puts(b, "sp_poly_get_str("); emit_expr(c, recv, b);
-        buf_puts(b, ", "); emit_expr(c, argv[0], b); buf_puts(b, ")");
+        buf_puts(b, ", SP_STR_B("); emit_expr(c, argv[0], b); buf_puts(b, "))");
         { *out = 1; return 1; }
       }
       if (at == TY_INT && poly_int_key_boxed(c, argv[0])) {

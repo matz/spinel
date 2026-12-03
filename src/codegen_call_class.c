@@ -10,7 +10,6 @@
 #include "call_plan.h"
 #include "method_table_check.h"
 #include "codegen_call_arms.h"
-#include "share.h"
 #include "value_pos.h"
 
 /* The class value of builtin class `name`, as the compiler writes it: the

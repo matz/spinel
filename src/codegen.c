@@ -650,7 +650,6 @@ static void poll_pure_proto(Compiler *c, int si, Buf *b) {
 }
 #include "call_plan.h"
 #include "repr.h"
-#include "share.h"
 #include "value_pos.h"
 
 /* classes whose pool a proc or fiber body has declared, per program */
@@ -2762,8 +2761,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
 
 /* An arm st of a conditional emit_boxed_cond_arms boxes: its statements,
    then its value boxed into _t<dst> (nil for an empty arm). */
-typedef struct { int dst, lift; } BoxedCondArm;
-static int emit_boxed_self_chain(Compiler *c, int node, Buf *b);
+typedef struct { int dst; } BoxedCondArm;
 static void emit_boxed_cond_body(Compiler *c, int st, Buf *b, void *ctx) {
   BoxedCondArm *a = ctx;
   const NodeTable *nt = c->nt;
@@ -2779,17 +2777,10 @@ static void emit_boxed_cond_body(Compiler *c, int st, Buf *b, void *ctx) {
     st = n > 0 ? bb[n - 1] : -1;
   }
   buf_printf(b, "_t%d = ", a->dst);
-  /* (a variable's handle arm is boxed as that handle: nothing to lift) */
-  int lift = a->lift && st >= 0 && nt_kind(c->nt, st) != NK_StringNode &&
-             !strbuf_var_handle(c, st, NULL);
-  if (lift) buf_puts(b, "sp_poly_strbuf_lift(");
   if (st < 0) buf_puts(b, "sp_box_nil()");
-  /* (a chain of calls answering their receiver over a slot, where the
-     conditional is lifted, is the slot's handle's box) */
-  else if (!(a->lift && emit_boxed_self_chain(c, st, b)))
+  else
     /* An arm can hand on a route's handle as well as a variable's. */
     emit_boxed_next_value(c, st, b);
-  if (lift) buf_puts(b, ")");
   buf_puts(b, ";");
 }
 
@@ -2845,9 +2836,7 @@ static int emit_boxed_cond_arms(Compiler *c, int node, Buf *b) {
     return 1;
   }
   int dst = ++g_tmp;
-  /* A lift on the whole conditional also applies to a plain String arm;
-     a handle arm passes through the lift unchanged. */
-  BoxedCondArm a = { dst, t == TY_STRING && repr_of(c, node).poly_lift };
+  BoxedCondArm a = { dst };
   Buf cnd; memset(&cnd, 0, sizeof cnd);
   emit_cond(c, nt_ref(nt, node, "predicate"), &cnd);
   buf_printf(b, "({ sp_RbVal _t%d; if (%s%s%s) ", dst, k == NK_UnlessNode ? "!(" : "", cnd.p ? cnd.p : "0",
@@ -2880,7 +2869,7 @@ static int emit_boxed_sequence(Compiler *c, int node, Buf *b) {
   if (n < 2) return 0;
   if (plain_begin) node = body;
   int dst = ++g_tmp;
-  BoxedCondArm a = { dst, t == TY_STRING && repr_of(c, node).poly_lift };
+  BoxedCondArm a = { dst };
   buf_printf(b, "({ sp_RbVal _t%d; ", dst);
   emit_cond_arm(c, node, b, emit_boxed_cond_body, &a);
   buf_printf(b, " _t%d; })", dst);
@@ -3515,92 +3504,6 @@ void emit_boxed(Compiler *c, int node, Buf *b) {
   if (!emit_boxed_routes(c, node, b)) emit_boxed_by_repr(c, node, b);
 }
 
-/* The lift a String stored into a boxed slot the rule shares takes
-   (poly_strbuf_lift): its box is lifted into its handle. */
-static int emit_boxed_lift(Compiler *c, int node) {
-  return node >= 0 && comp_poly_strbuf_lift_stored(c, node) && comp_ntype(c, node) == TY_STRING;
-}
-
-/* An argument that ran ahead as the handle it hands on (a lifted call
-   result): that handle's box; 0 with nothing emitted for any other. */
-static int emit_boxed_lift_ran_first(Compiler *c, int node, Buf *b) {
-  if (!emit_boxed_lift(c, node) || ran_first_handle(node) < 0) return 0;
-  str_box_handle_tmp(b, ran_first_handle(node));
-  return 1;
-}
-
-/* --share-strings: a lifted chain of calls answering their receiver over a
-   slot that holds the handle (strbuf_self_chain_base, `@s.upcase!.itself`):
-   the box of that slot's handle where the chain answers a String, nil where
-   a bang in it answered nil. The chain runs as its bytes, for its effects. */
-static int emit_boxed_self_chain(Compiler *c, int node, Buf *b) {
-  int base = strbuf_self_chain_base(c, node);
-  if (base < 0) return 0;
-  Buf sb;
-  memset(&sb, 0, sizeof sb);
-  strbuf_slot_text(c, base, &sb);
-  /* A block on a link runs in the statement's prelude, ahead of the chain,
-     and may assign the variable the chain is over (`s.tap { s = +"zz" }`):
-     the slot's handle is read into a temp ahead of it, and the chain, the
-     box and the freeze take that temp, never the variable read after the
-     block ran. */
-  int th = -1, mark = g_n_argov, sv_h = -1, bound = 0;
-  if (g_pre && strbuf_chain_has_block(c, node)) {
-    th = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, sb.p ? sb.p : "NULL", th);
-    /* (the base's read held ahead of the statement is its handle, as
-       emit_bang_held_open declares the receiver reads it holds there) */
-    /* (the chain runs over the held handle, whatever its blocks assign, a
-       method they call included; a tap takes it as the handle, an each_char
-       as its String) */
-    {
-      int first = nt_paren_single(c->nt, node), next = -1;
-      while (first >= 0 && nt_paren_single(c->nt, nt_ref(c->nt, first, "receiver")) != base) {
-        next = first;
-        first = nt_paren_single(c->nt, nt_ref(c->nt, first, "receiver"));
-      }
-      const char *fn = first >= 0 ? nt_str(c->nt, first, "name") : NULL;
-      const char *xn = next >= 0 ? nt_str(c->nt, next, "name") : NULL;
-      bound = 1;
-      /* (a tap whose answer a bang takes as its receiver is the handle; any
-         other tap, a String read) */
-      if (fn && is_tap_name(fn) && xn && (bop_name_mutates(xn, 0) || bop_share_self_answer(xn, nt_ref(c->nt, next, "block") >= 0))) {
-        sv_h = view_push_repr(c, base, VR_STRBUF_BOX, 1);
-        ran_first_bind(base, th, th);
-      }
-      else ran_first_bind_read(base, th);
-    }
-  }
-  char held[24];
-  snprintf(held, sizeof held, "_t%d", th);
-  const char *slot = th >= 0 ? held : sb.p ? sb.p : "";
-  int tb = ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = ", tb);
-  int sv_b = view_push_repr(c, node, VR_STRBUF_BOX, 0);
-  emit_expr(c, node, b);
-  view_pop(c, sv_b);
-  if (bound) { view_unbind(mark); if (sv_h >= 0) view_pop(c, sv_h); }
-  /* (a freeze over a call freezes the bytes it was given, not the handle:
-     the slot's is frozen once the chain has run, as a freeze straight on
-     the slot does) */
-  int frz = 0;
-  for (int n = nt_paren_single(c->nt, node); n >= 0 && nt_kind(c->nt, n) == NK_CallNode;
-       n = nt_paren_single(c->nt, nt_ref(c->nt, n, "receiver"))) {
-    const char *nm = nt_str(c->nt, n, "name");
-    if (nm && is_freeze_name(nm)) frz = 1;
-  }
-  if (frz) buf_printf(b, "; if (_t%d) sp_String_freeze(%s)", tb, slot);
-  buf_printf(b, "; _t%d ? ", tb);
-  str_box_handle(b, slot);
-  buf_puts(b, " : sp_box_nil(); })");
-  /* (the chain runs over the handle held ahead of its blocks: the reads
-     its links make of that handle, in the prelude and here, are no copy) */
-  free(sb.p);
-  RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
-  return 1;
-}
-
 /* emit_boxed's arms for a value that hands on a String's handle by a route
    of its own: 1, the box written, or 0 with nothing emitted. */
 static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
@@ -3611,9 +3514,7 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
     str_box_handle_tmp(b, ran_first_handle(node));
     return 1;
   }
-  int lift = emit_boxed_lift(c, node);
   if (emit_boxed_cond_arms(c, node, b) || emit_boxed_sequence(c, node, b)) return 1;
-  if (lift && emit_boxed_self_chain(c, node, b)) return 1;
   /* --share-strings: a held chain's value (`id(x[0]).upcase!.itself`,
      strbuf_held_chain) is boxed as the handle it holds */
   if (node >= 0 && strbuf_held_chain(c, node) && emit_boxed_bang_self(c, nt_paren_single(c->nt, node), b))
@@ -3637,23 +3538,20 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
     view_pop(c, sv);
     return 1;
   }
-  /* A shared field's boxed value carries its handle even without a
-     container-store lift, including defaults, throw and break values. */
-  if (emit_boxed_lift_ran_first(c, node, b)) return 1;
   /* a boxed receiver's reader whose arms each box the field's handle
      (repr_boxed_reader_handle): the box the dispatch answers, where the
      route took the handle out of it and the box here put it in a new one
      (`env[node.name]` with boxed keys, #10302) */
   { int u = node >= 0 ? nt_paren_single(c->nt, node) : -1;
-    if (!lift && u == node && !arg_ran_first(node, 0) && repr_boxed_reader_handle(c, u)) {
+    if (u == node && !arg_ran_first(node, 0) && repr_boxed_reader_handle(c, u)) {
       int sv = view_push(c, u, TY_POLY);
       emit_expr(c, u, b);
       view_pop(c, sv);
       return 1;
     } }
-  if (lift || (!arg_ran_first(node, 0) &&
-               (strbuf_route_reader(c, node) || strbuf_route_ivar_get(c, node) ||
-                strbuf_route_boxed_exc_message(c, node)))) {
+  if (!arg_ran_first(node, 0) &&
+      (strbuf_route_reader(c, node) || strbuf_route_ivar_get(c, node) ||
+       strbuf_route_boxed_exc_message(c, node))) {
     Buf hb; memset(&hb, 0, sizeof hb);
     if (emit_strbuf_route(c, node, &hb)) {
       str_box_handle(b, hb.p);
@@ -3664,21 +3562,11 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
   return 0;
 }
 
-/* ...and the value's box by its representation (emit_boxed_impl), lifted
-   into its handle where a store lifts it. */
+/* ...and the value's box by its representation (emit_boxed_impl). */
 static void emit_boxed_by_repr(Compiler *c, int node, Buf *b) {
-  int lift = emit_boxed_lift(c, node);
-  /* --share-strings: a boxed call's answer a container store lifts into a
-     handle (strbuf_demand_store_leaf), so a mutation through the element
-     changes the String the container keeps */
-  if (!lift && node >= 0 && comp_poly_strbuf_lift_stored(c, node) == STRBUF_LIFT_FRESH_CALL &&
-      repr_of(c, node).kind == RK_BOXED)
-    lift = 1;
-  if (lift) buf_puts(b, "sp_poly_strbuf_lift(");
   rc_depth++;
   emit_boxed_impl(c, node, b);
   rc_depth--;
-  if (lift) buf_puts(b, ")");
 }
 
 /* `vol` makes the local volatile (required for locals live across a setjmp
@@ -17755,12 +17643,6 @@ static void emit_zsuper_arg(Compiler *c, Scope *s, LocalVar *dst, TyKind dt, con
   emit_scope_local_ref(c, s, pname, &_bx);
   /* (an Integer or Float slot that holds a nil boxes with it) */
   if (dt == TY_POLY && !ty_is_untyped(st)) emit_zsuper_boxed(c, src, st, _bx.p, b);
-  /* a POLY parameter handed to a parent parameter appended to in place: a
-     plain String it holds becomes the shared handle first, as a marked read
-     does at a call (poly_strbuf_lift, #6179) */
-  else if (st == TY_POLY && dt == TY_POLY && (src->poly_lift & POLY_LIFT_ZSUPER) && dst &&
-           (dst->poly_lift & POLY_LIFT_APPENDED))
-    emit_poly_lift_ref(_bx.p, b);
   /* a boxed argument into an Integer or Float parameter: with its nil when
      the parameter's slot holds one, else the checked conversion */
   else if (st == TY_POLY && oint_kind(dt) && dst && slot_is_oint(dst)) buf_printf(b, "%s(%s)", oint_unbox(dt), _bx.p);

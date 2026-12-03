@@ -4,7 +4,6 @@
 #include "holder.h"
 #include "codegen_internal.h"
 #include "analyze_internal.h"
-#include "share.h"
 
 HolderKind holder_kind_of(NodeKind k) {
   switch (k) {

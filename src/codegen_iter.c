@@ -4,7 +4,6 @@
 #include "codegen_internal.h"
 #include "codegen_call_arms.h"
 #include "codegen_poly.h"
-#include "share.h"
 #include "repr.h"
 #include "call_plan.h"
 #include "implied_calls.h"

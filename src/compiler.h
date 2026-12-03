@@ -46,10 +46,10 @@ enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
    under SP_TY_GUARD (`make ty-setter-check`), so a direct write does not
    compile there. The tables infer_type reads have setters that count each
    change in comp_ty_edits, so that its memo can tell whether an earlier
-   query's answer still holds (#8852). The nine per-node fact arrays
-   (ntype, nilnarrow, strbuf_box, strbuf_handle_demand, poly_strbuf_lift,
+   query's answer still holds (#8852). The eight per-node fact arrays
+   (ntype, nilnarrow, strbuf_box, strbuf_handle_demand,
    nil_tested, head_held, value_discarded, str_shadow) are written through
-   the setters and the lift mark's store, by the storage (compiler.c) and
+   the setters, by the storage (compiler.c) and
    by the views (codegen_view.c). Not every one has a counting setter: the
    stores that count nothing are listed at comp_ask_without_box_mark. */
 #ifdef SP_TY_GUARD
@@ -419,14 +419,6 @@ typedef struct {
                        caller passes has nobody else holding it, so it goes over
                        as a handle with its bytes inside the object
                        (sp_String_new_fresh), not a separate malloc'd block. */
-  int poly_lift;    /* (params, TY_POLY) POLY_LIFT_APPENDED: appended to in
-                       place, by the method itself or by a method it hands
-                       the parameter to (its read lifted into the handle,
-                       poly_strbuf_lift), so its callers hand over the handle
-                       (pull_args_into_handle_params). POLY_LIFT_ZSUPER: a
-                       bare `super` hands it to such a parameter and it can
-                       hold a String, so the super lifts it as a marked read
-                       is (emit_zsuper_arg). (#6179) */
   int poly_hash_pin; /* an empty-`{}` local handed to a TY_POLY parameter: the
                        callee writes through the reference with the boxed
                        accessors, which only persist to a PolyPoly hash, so the
@@ -515,11 +507,6 @@ static inline int lv_set_proc_ret(LocalVar *lv, int t) {
   }
   return t;
 }
-#define POLY_LIFT_APPENDED 1
-#define POLY_LIFT_ZSUPER   2
-/* Compiler.poly_strbuf_lift's mark for a boxed call's new String a
-   container store lifts (any other mark is 1) */
-#define STRBUF_LIFT_FRESH_CALL 2
 
 enum { RBS_CONT_HASH = 1, RBS_CONT_ARRAY = 2 };   /* Scope.ret_rbs_cont: the class a container return seed checks */
 enum { SHADOW_NONE = 0, SHADOW_INC, SHADOW_PREP };   /* Scope.shadow: the kind of hidden copy */
@@ -787,11 +774,6 @@ typedef struct {
   int ret_rbs_box_held; /* a box reached that container seed while the
                           fixpoint ran and the seed held: the settled types
                           decide (ret_seed_holds, an_settle_seed_boxes) */
-  int ret_elems_shared; /* that seed was Array[String], and the
-                          Strings the method answers are shared, so the return
-                          settled in its poly form, the boxes holding the
-                          handles (share_default_apply); the same Ruby type in its
-                          shared C form, not a contradiction of the seed (#9626) */
   unsigned char ret_rbs_cont; /* a container return seed (RBS_CONT_HASH, a
                           Hash; RBS_CONT_ARRAY, an Array) gave way to the box
                           the body answers (ret_seed_holds): the slot stays
@@ -921,8 +903,6 @@ typedef struct {
   unsigned char *ivar_str_shared; /* (#3227) the slot is a shared-mutable
                                      string handle (sp_String *): survives
                                      re-clears; post-fixpoint reasserts it */
-  unsigned char *ivar_elems_shared; /* the TY_POLY_ARRAY slot
-                                       holds its Strings as handles */
   unsigned char *ivar_nullable_int; /* the slot holds a nilable scalar: some
                                      write to it can leave nil (its nil byte),
                                      so a read of it (or of its attr_reader)
@@ -1258,10 +1238,6 @@ typedef struct {
   short core_slot; /* cached builtin_core_class_slot(name), -1 if none */
 } ClassInfo;
 
-/* The bits of ClassInfo.ivar_elems_shared */
-enum {
-  ELEMS_POLY = 1      /* the TY_POLY_ARRAY slot holds its Strings as handles */
-};
 static inline TyKind ivar_set_type(ClassInfo *ci, int k, TyKind t) {
   if (ci->ivar_types[k] != t) { ((TyKind *)ci->ivar_types)[k] = t; comp_touch_class(ci->idx); }
   return t;
@@ -1396,7 +1372,6 @@ typedef struct { int mi; short owner_ci; unsigned char via; } UCallInf;
 #define nilnarrow sp_guarded_nilnarrow
 #define strbuf_box sp_guarded_strbuf_box
 #define strbuf_handle_demand sp_guarded_strbuf_handle_demand
-#define poly_strbuf_lift sp_guarded_poly_strbuf_lift
 #define nil_tested sp_guarded_nil_tested
 #define head_held sp_guarded_head_held
 #define value_discarded sp_guarded_value_discarded
@@ -1433,16 +1408,6 @@ typedef struct {
                                       no pointer past the call: emit
                                       sp_String_cstr, not a whole-string copy.
                                       The node's TYPE is unchanged (#5745). */
-  SP_TY_FIELD unsigned char *poly_strbuf_lift; /* [node_cap] a read of a POLY variable
-                          handed to a parameter the callee appends to in
-                          place: a plain String the variable holds becomes
-                          the shared handle (an SP_BUILTIN_STRBUF box) and is
-                          stored back before it is passed, so the callee's
-                          append and the caller's variable are one String
-                          (sp_poly_strbuf_lift). The node's TYPE is
-                          unchanged. STRBUF_LIFT_FRESH_CALL: a boxed call's
-                          new String that a container store lifts into a
-                          handle (strbuf_demand_store_leaf). */
   SP_TY_FIELD unsigned char *nil_tested; /* [node_cap] a builtin call's receiver whose nil
                           its nil arm has already tested (cplan_nil, #7444),
                           or an object's under its kind query's nil arm
@@ -2022,7 +1987,6 @@ typedef struct {
     int n, depth;
     unsigned cur;
   } bsl;
-  struct SbArgIndex *sb_args; /* settled parameter sources, built once for storage */
   /* the names the program's global writes assign, as of the node table it
      was made for (analyze_infer.c, gvar_has_write; NULL before the first ask) */
   struct GvarWrites *gvar_writes;
@@ -3359,7 +3323,6 @@ static inline TyKind comp_ntype_settled(const Compiler *c, int id) { return comp
 static inline TyKind comp_nilnarrow_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nilnarrow[id] : TY_UNKNOWN; }
 static inline unsigned char comp_strbuf_box_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->strbuf_box[id] : 0; }
 static inline unsigned char comp_strbuf_handle_demand_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->strbuf_handle_demand[id] : 0; }
-static inline unsigned char comp_poly_strbuf_lift_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->poly_strbuf_lift[id] : 0; }
 static inline unsigned char comp_nil_tested_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nil_tested[id] : 0; }
 static inline unsigned char comp_head_held_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->head_held[id] : 0; }
 static inline unsigned char comp_value_discarded_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->value_discarded[id] : 0; }
@@ -3388,7 +3351,6 @@ static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int
   if (c->strbuf_box) h = mix(h, c->strbuf_box, (size_t)n * sizeof *c->strbuf_box);
   if (c->strbuf_handle_demand) h = mix(h, c->strbuf_handle_demand, (size_t)n * sizeof *c->strbuf_handle_demand);
   if (c->strbuf_read_raw) h = mix(h, c->strbuf_read_raw, (size_t)n * sizeof *c->strbuf_read_raw);
-  if (c->poly_strbuf_lift) h = mix(h, c->poly_strbuf_lift, (size_t)n * sizeof *c->poly_strbuf_lift);
   if (c->nil_tested) h = mix(h, c->nil_tested, (size_t)n * sizeof *c->nil_tested);
   if (c->head_held) h = mix(h, c->head_held, (size_t)n * sizeof *c->head_held);
   if (c->value_discarded) h = mix(h, c->value_discarded, (size_t)n * sizeof *c->value_discarded);
@@ -3453,22 +3415,13 @@ static inline unsigned char comp_set_strbuf_handle_demand(Compiler *c, int id, u
   if (c->strbuf_handle_demand[id] != v) { ((unsigned char *)c->strbuf_handle_demand)[id] = v; comp_touch_node(c, id); }
   return v;
 }
-/* The analysis's store of the poly lift mark. It counts no edit: the mark
-   says how a read is handed on, and the share walks that set it, Repr and
-   the emitters read it; no inference does, so no kept answer of infer_type
-   rests on it. sl_writers_lifted (analyze.c) stamps its walk of an ivar
-   name's writer calls with comp_ty_edits: a mark that counted would move
-   the stamp at each class's own store, and those calls would be walked
-   once per class. */
-static inline void comp_mark_poly_strbuf_lift(Compiler *c, int id, unsigned char v) { ((unsigned char *)c->poly_strbuf_lift)[id] = v; }
 /* The answer of ask(c, id) for a strbuf_box-marked node with the mark lent
    for that one call: it is back when the call returns, so the table is as
    it was and nothing is counted. An inference nested in the call reads the
    node unmarked and may memoise what it saw, as it did when the two stores
-   were written out. The other stores of a fact that count nothing are the
-   lift mark's (comp_mark_poly_strbuf_lift, above) and codegen_view.c's: a
-   view's push and pop of strbuf_handle_demand (which comp_ntype reads),
-   poly_strbuf_lift, nil_tested, head_held, value_discarded and str_shadow,
+   were written out. The other stores of a fact that count nothing are
+   codegen_view.c's: a view's push and pop of strbuf_handle_demand (which
+   comp_ntype reads), nil_tested, head_held, value_discarded and str_shadow,
    and the nil-test signal on an open view (view_nil_test_written). */
 TyKind comp_ask_without_box_mark(Compiler *c, int id, TyKind (*ask)(Compiler *, int));
 static inline TyKind comp_set_nilnarrow(Compiler *c, int id, TyKind t) {
@@ -3570,7 +3523,6 @@ int scope_is_initialize(const Scope *s);
 #undef nilnarrow
 #undef strbuf_box
 #undef strbuf_handle_demand
-#undef poly_strbuf_lift
 #undef nil_tested
 #undef head_held
 #undef value_discarded

@@ -673,8 +673,10 @@ sp_FloatArray*sp_FloatArray_from_step(sp_float beg,sp_float end,sp_float step,sp
   for(sp_int i=0;i<n;i++)sp_FloatArray_push(a,sp_float_step_at(beg,end,step,i));
   return a;
 }
-sp_ofloat sp_FloatArray_min_o(sp_FloatArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv("min"); if (a->len==0)return sp_ofloat_nil();  /* CRuby: nil on empty (#4288) */ sp_int i=0;while(i<a->len&&sp_FloatArray_elem_nil(a,i))i++;if(i>=a->len)return sp_ofloat_nil();sp_float m=a->data[i];for(;i<a->len;i++)if(a->data[i]<m)m=a->data[i];return sp_ofloat_of(m);}
-sp_ofloat sp_FloatArray_max_o(sp_FloatArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv("max"); if (a->len==0)return sp_ofloat_nil();  /* CRuby: nil on empty (#4288) */ sp_int i=0;while(i<a->len&&sp_FloatArray_elem_nil(a,i))i++;if(i>=a->len)return sp_ofloat_nil();sp_float m=a->data[i];for(;i<a->len;i++)if(a->data[i]>m)m=a->data[i];return sp_ofloat_of(m);}
+/* (a NaN compares with no Float: CRuby's min and max raise from the
+   comparison of the extreme so far with the element, naming the element) */
+sp_ofloat sp_FloatArray_min_o(sp_FloatArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv("min"); if (a->len==0)return sp_ofloat_nil();  /* CRuby: nil on empty (#4288) */ sp_int i=0;while(i<a->len&&sp_FloatArray_elem_nil(a,i))i++;if(i>=a->len)return sp_ofloat_nil();sp_float m=a->data[i];for(i++;i<a->len;i++){sp_float v=a->data[i];if(SP_UNLIKELY(isunordered(m,v))&&!sp_FloatArray_elem_nil(a,i))sp_raise_float_cmp(v);if(v<m)m=v;}return sp_ofloat_of(m);}
+sp_ofloat sp_FloatArray_max_o(sp_FloatArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv("max"); if (a->len==0)return sp_ofloat_nil();  /* CRuby: nil on empty (#4288) */ sp_int i=0;while(i<a->len&&sp_FloatArray_elem_nil(a,i))i++;if(i>=a->len)return sp_ofloat_nil();sp_float m=a->data[i];for(i++;i<a->len;i++){sp_float v=a->data[i];if(SP_UNLIKELY(isunordered(m,v))&&!sp_FloatArray_elem_nil(a,i))sp_raise_float_cmp(v);if(v>m)m=v;}return sp_ofloat_of(m);}
 /* Array#sum for floats: Kahan-Babuska-Neumaier compensated summation,
    matching CRuby (float addition isn't associative, so a naive fold of
    [0.1,0.2,0.3] yields 0.6000000000000001 instead of 0.6). The step, with
@@ -714,7 +716,11 @@ void sp_FloatArray_rotate_bang(sp_FloatArray*a,sp_int n){SP_GC_ROOT(a);
 }
 static int _sp_float_cmp(const void*a,const void*b){sp_float va=*(const sp_float*)a,vb=*(const sp_float*)b;return(va>vb)-(va<vb);}
 static int fa_sort_nils(sp_FloatArray*a){if(!a->nilbits)return 0;sp_FloatArray_nil_cmp_ck(a);return sp_FloatArray_has_nil(a);}
-void sp_FloatArray_sort_bang(sp_FloatArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("sort!");if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);return;}if(fa_sort_nils(a))return;sp_fsort(a->data,a->len);}
+int sp_FloatArray_has_nan(sp_FloatArray*a){if(!a)return 0;for(sp_int i=0;i<a->len;i++)if(a->data[i]!=a->data[i]&&!sp_FloatArray_elem_nil(a,i))return 1;return 0;}
+/* (a NaN compares with no Float, and CRuby's sort raises from the
+   comparison: the general Array's sort raises it, naming the pair it
+   met, as for a boxed Array of the same Floats) */
+void sp_FloatArray_sort_bang(sp_FloatArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("sort!");if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);return;}if(fa_sort_nils(a))return;if(SP_UNLIKELY(a->len>1&&sp_FloatArray_has_nan(a)))sp_PolyArray_sort_bang(sp_FloatArray_to_poly(a));sp_fsort(a->data,a->len);}
 void sp_FloatArray_shuffle_bang(sp_FloatArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("shuffle!");if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);return;}if(SP_UNLIKELY(a->nilbits)){sp_ofloat*p=fa_pack(a);for(sp_int i=a->len-1;i>0;i--){sp_int j=sp_krand_below(i+1);sp_ofloat t=p[i];p[i]=p[j];p[j]=t;}fa_unpack(a,p,a->len);return;}for(sp_int i=a->len-1;i>0;i--){sp_int j=sp_krand_below(i+1);sp_float t=a->data[i];a->data[i]=a->data[j];a->data[j]=t;}}
 sp_FloatArray*sp_FloatArray_dup(sp_FloatArray*a){if(!a)return NULL;SP_GC_ROOT(a);sp_FloatArray*b=sp_FloatArray_new();sp_FloatArray_replace(b,a);return b;}
 sp_FloatArray*sp_FloatArray_sort(sp_FloatArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("sort");sp_FloatArray*b=sp_FloatArray_dup(a);sp_FloatArray_sort_bang(b);return b;}

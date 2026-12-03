@@ -836,6 +836,9 @@ sp_FloatArray *sp_FloatArray_concat(sp_FloatArray *a, sp_FloatArray *b);
 sp_PolyArray *sp_IntArray_to_poly(sp_IntArray *a);
 sp_PolyArray *sp_StrArray_to_poly_fmt(sp_StrArray *a);
 sp_PolyArray *sp_FloatArray_to_poly(sp_FloatArray *a);
+/* Does a hold a NaN, which no Float compares with (sort, max(n))? */
+int sp_FloatArray_has_nan(sp_FloatArray *a);
+void sp_PolyArray_sort_bang(sp_PolyArray *a);
 sp_IntArray *sp_IntArray_slice_bang(sp_IntArray *a, sp_int from, sp_int n);
 sp_FloatArray *sp_FloatArray_slice_bang(sp_FloatArray *a, sp_int from, sp_int n);
 sp_StrArray *sp_StrArray_slice_bang(sp_StrArray *a, sp_int from, sp_int n);

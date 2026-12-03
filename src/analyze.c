@@ -5644,7 +5644,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     /* Dynamic TY_CLASS receiver calling a forwarding class method (`k.configure { ... }`). */
     int ncc = 0; const PolyCand *cc = comp_cmethod_candidates(c, nm, &ncc);
     int saw_cls = 0;
-    for (int i = 0; i < ncc && cls >= -1; i++) {
+    for (int i = 0; i < ncc; i++) {
       int t = ie_forward_target(c, id, cc[i].cls, 1, nm, 0, rb);
       if (t <= IE_FWD_CLASS && t > IE_FWD_POLY) { saw_cls = 1; *rb |= (IE_FWD_CLASS - t) & 1; }
       else if (t >= 0) cls = cls == -1 || cls == t ? t : -2 - id;
@@ -5781,7 +5781,7 @@ static int ie_untraced_site(Compiler *c, int id) {
     }
     return 1;
   }
-  return k == NK_InstanceVariableReadNode || k == NK_CallNode;
+  return k == NK_InstanceVariableReadNode || k == NK_CallNode || nt_is_const_ref_kind(k);
 }
 
 static int ie_rself_name_selfish(Compiler *c, const char *nm) {

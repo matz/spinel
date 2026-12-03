@@ -237,3 +237,13 @@ puts "15c: #{CustomStructMembers.instance_eval { members }.inspect}"
 puts "15d: #{CustomStructMembers.instance_eval { self.members }.inspect}"
 members_proc = proc { members }
 puts "15e: #{CustomMembers.instance_eval(&members_proc).inspect} / #{SubStructMembers.instance_eval(&members_proc).inspect} / #{CustomStructMembers.instance_eval(&members_proc).inspect}"
+
+# 16. Bare instance_eval(&FACTORY) in a subclass body with an inherited factory proc
+class FactoryBase
+  FACTORY = proc { build }
+  def self.build = new
+end
+class FactorySub < FactoryBase
+  RESULT = instance_eval(&FACTORY)
+end
+puts "16: #{FactorySub::RESULT.class}"

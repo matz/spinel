@@ -1,0 +1,15 @@
+[2]
+[2, 4, 6]
+6
+8
+Proc
+[101, 102]
+[201, 202]
+[20, 40]
+[9, 19]
+[11, 21]
+[15, 25]
+nil
+[14]
+"can't convert Bad to Proc (Bad#to_proc gives Integer)"
+"no implicit conversion of Object into Proc"

@@ -14029,7 +14029,7 @@ static int tp_enclosing_stmt(Compiler *c, int id, int *out_st, int *out_idx) {
    hoisted local, so the value-callable desugar below forwards the once-computed
    proc (mirroring Ruby's `&obj` => `obj.to_proc` model, evaluated once). Declines
    -- leaving a loud reject -- when the enclosing statement can't be located. */
-static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix, int val_node, int base) {
+static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix, int val_node, int base, TyKind lty) {
   NodeTable *nt = (NodeTable *)c->nt;
   int st = -1, idx = -1;
   if (!tp_enclosing_stmt(c, id, &st, &idx)) return 0;
@@ -14052,7 +14052,7 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
   free(nb);
   comp_stamp_new_scope(c, base, encl);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, id), name);
-  lv_set_type(lv, TY_PROC);
+  lv_set_type(lv, lty);
   return 1;
 }
 
@@ -14071,8 +14071,29 @@ int desugar_to_proc_block_arg(Compiler *c) {
     const char *exty = nt_type(nt, ex);
     NodeKind exk = nt_kind(nt, ex);
     if (!exty || exk == NK_SymbolNode) continue;  /* &:sym lowers separately */
-    /* Only a user object defining #to_proc (not a Proc/Method value or symbol). */
     TyKind ct = infer_type(c, ex);
+    /* A value of more than one type that may be a program object defining
+       #to_proc: converted once, at run time, as CRuby converts `&x`
+       (__blk_conv: a Proc, a Method, a Symbol or nil as it is, an object
+       through its #to_proc). The held conversion is not converted again. */
+    if (ct == TY_POLY && an_user_defines_method(c, "to_proc") &&
+        !(exk == NK_LocalVariableReadNode && nt_str(nt, ex, "name") &&
+          strncmp(nt_str(nt, ex, "name"), "__tpconv_", 9) == 0)) {
+      int base = nt->count;
+      int exclone = nt_clone_subtree(nt, ex);
+      if (exclone < 0) continue;
+      int conv = ast_call_args(nt, -1, "__blk_conv", &exclone, 1);
+      if (conv < 0) continue;
+      nt_node_set_ref(nt, conv, "block", -1);
+      nt_mark_builtin_call(nt, conv);
+      nt_pass_flag_set(nt, conv, NT_PF_DESUGAR_BUILTIN);
+      if (hoist_block_arg_temp(c, id, blk, "__tpconv", conv, base, TY_POLY)) {
+        c->uses_blk_conv = 1;
+        changed = 1;
+      }
+      continue;
+    }
+    /* Only a user object defining #to_proc (not a Proc/Method value or symbol). */
     if (!ty_is_object(ct)) continue;
     int cid = ty_object_class(ct);
     if (cid < 0 || call_target(c, id, cid, "to_proc", CT_METHODS, NULL) < 0) continue;
@@ -14086,7 +14107,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
     nt_node_set_str(nt, tpcall, "name", "to_proc");
     nt_node_set_ref(nt, tpcall, "arguments", -1);
     nt_node_set_ref(nt, tpcall, "block", -1);
-    if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base)) changed = 1;
+    if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base, TY_PROC)) changed = 1;
   }
   free(calls);
   return changed;
@@ -14116,7 +14137,7 @@ int desugar_proc_expr_block_arg(Compiler *c) {
     const char *exn = nt_str(nt, ex, "name");
     if (!exn || (!sp_streq(exn, ">>") && !sp_streq(exn, "<<"))) continue;
     if (infer_type(c, ex) != TY_PROC) continue;
-    if (hoist_block_arg_temp(c, id, blk, "__blkexpr", ex, nt->count)) changed = 1;
+    if (hoist_block_arg_temp(c, id, blk, "__blkexpr", ex, nt->count, TY_PROC)) changed = 1;
   }
   free(calls);
   return changed;

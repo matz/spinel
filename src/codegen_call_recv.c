@@ -14566,14 +14566,13 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
           break;
         }
         case TY_POLY: {
-          /* a poly key dispatches at runtime like #[]: a Symbol/String resolves
-             by name, anything else is an index. Passing the raw sp_RbVal to
-             sp_MatchData_aref (sp_int) would be a C type error. */
-          buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_nullable_str_new(sp_MatchData_aref_poly(_t%d, ",
-                     at, mt);
+          /* a poly key dispatches at runtime: a Range selects the run of
+             groups it covers, a Symbol/String a group by name, anything
+             else a group by index */
+          buf_printf(b, " sp_MatchData_values_at_push(_t%d, _t%d, ", at, mt);
           if (hold) buf_printf(b, "_t%d", held[i]);
           else emit_expr(c, argv[i], b);
-          buf_puts(b, ")));");
+          buf_puts(b, ");");
           break;
         }
         default:

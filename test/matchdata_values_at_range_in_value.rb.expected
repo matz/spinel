@@ -1,0 +1,9 @@
+["foo", "bar"]
+["foo", "bar"]
+["foobar", "foo", "bar", "foobar", "foo", "foo"]
+["bar", nil, nil, nil]
+["foo", "bar", "foobar", "bar"]
+[RangeError, "-11..1 out of range"]
+["x", "x", nil]
+TypeError
+["foo", "bar", "foobar"]

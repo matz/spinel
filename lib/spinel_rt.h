@@ -4822,6 +4822,9 @@ sp_IntArray *sp_MatchData_byteoffset_poly(sp_MatchData *m, sp_RbVal k);
 const char *sp_MatchData_match_poly(sp_MatchData *m, sp_RbVal k);
 sp_RbVal sp_poly_tilde(sp_RbVal v, sp_RbVal lastline);
 sp_PolyArray *sp_poly_deconstruct_call(sp_RbVal v);
+/* MatchData#values_at's one boxed argument, a Range or a group, pushed onto
+   out (sp_poly_cold.c) */
+void sp_MatchData_values_at_push(sp_PolyArray *out, sp_MatchData *m, sp_RbVal k);
 /* A boxed MatchData's group, by index or by name, boxed: a group that did
    not take part in the match is nil. */
 static sp_RbVal sp_poly_md_group(sp_MatchData *m, sp_RbVal k) {

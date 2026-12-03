@@ -16190,6 +16190,19 @@ static const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, i
   return once ? sp_re_sub_v(re, s, r) : sp_re_gsub_v(re, s, r);
 }
 static inline const char *sp_poly_pat_gsub_v_own(sp_RbVal pat, const char *s, sp_RbVal r, int once) { sp_re_sub_matched = 0; return sp_poly_pat_gsub_v(pat, s, r, once); }
+/* Time.at(sec, num, unit) with the unit known only at run time: the
+   nanoseconds one unit of num is; any value but CRuby's unit Symbols is its
+   ArgumentError */
+static SP_UNUSED int64_t sp_time_unit_nsec(sp_RbVal u) {
+  if (u.tag == SP_TAG_SYM && sp_sym_name_fn) {
+    const char *n = sp_sym_name_fn((sp_sym)u.v.i);
+    if (n && !strcmp(n, "millisecond")) return 1000000;
+    if (n && (!strcmp(n, "usec") || !strcmp(n, "microsecond"))) return 1000;
+    if (n && (!strcmp(n, "nsec") || !strcmp(n, "nanosecond"))) return 1;
+  }
+  sp_raise_cls("ArgumentError", sp_sprintf("unexpected unit: %s", sp_poly_to_s(u)));
+  return 0;
+}
 /* sub! / gsub! answer nil when the call made no substitution, which they
    read from sp_re_sub_matched. They enter the runtime through these: the
    flag is cleared here, after the call's arguments have run, so that an

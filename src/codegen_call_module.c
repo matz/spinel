@@ -1261,6 +1261,31 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         return 1;
       }
     }
+    /* ...and a unit known only at run time (a Symbol read out of a value
+       of more than one type): its scale is the run time's, which raises
+       CRuby's ArgumentError for any other value. The three arguments run
+       in order before it. */
+    if (sp_streq(name, "at") && argc == 3 && nt_kind(nt, argv[2]) != NK_SymbolNode &&
+        !nt_is_hash_kind(nt_kind(nt, argv[2])) && nt_argv_kwh(nt, argv, argc) < 0 &&
+        !nt_argv_has_splat(nt, argv, argc)) {
+      Repr sr = repr_of(c, argv[0]), ur = repr_of(c, argv[1]);
+      int ts = ++g_tmp, tn = ++g_tmp, tm = ++g_tmp;
+      int num_f = ur.as_ty == TY_FLOAT || ur.as_ty == TY_RATIONAL || ur.kind == RK_BOXED || ur.as_ty == TY_UNKNOWN;
+      buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
+      if (sr.as_ty == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      else if (sr.kind == RK_BOXED || sr.as_ty == TY_UNKNOWN) { buf_puts(b, "sp_time_at_float(sp_poly_to_f("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
+      else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
+      buf_printf(b, "; %s _t%d = ", num_f ? "double" : "int64_t", tn);
+      if (ur.as_ty == TY_FLOAT && ur.kind != RK_BOXED) emit_expr(c, argv[1], b);
+      else if (ur.as_ty == TY_RATIONAL && ur.kind != RK_BOXED) { buf_puts(b, "sp_rational_to_f("); emit_expr(c, argv[1], b); buf_puts(b, ")"); }
+      else if (num_f) { buf_puts(b, "sp_poly_to_f("); emit_boxed(c, argv[1], b); buf_puts(b, ")"); }
+      else { buf_puts(b, "(int64_t)("); emit_int_expr(c, argv[1], b); buf_puts(b, ")"); }
+      buf_printf(b, "; int64_t _t%d = sp_time_unit_nsec(", tm);
+      emit_boxed(c, argv[2], b);
+      buf_printf(b, "); _t%d = sp_time_add_nsec(_t%d, (int64_t)(_t%d * %s_t%d)); _t%d; })",
+                 ts, ts, tn, num_f ? "(double)" : "", tm, ts);
+      return 1;
+    }
     /* Time.at(sec, usec): the second positional argument is microseconds
        (no unit keyword). tv_nsec = usec * 1000. (#2646) */
     if (sp_streq(name, "at") && argc == 2 &&

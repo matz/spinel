@@ -1032,7 +1032,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        mode): tag-dispatch via sp_poly_cmp, not the object-receiver path, which
        would misread a boxed int as a user-class pointer and recurse here. */
     if (lrt == TY_POLY && emit_cmp_reopen_arm(c, id, recv, argv, b)) return 1;
-    if (lrt == TY_POLY || latr.kind == RK_BOXED) {
+    /* A real number against a Complex: the number's <=> coerces the Complex
+       and compares the real parts (sp_poly_complex_cmp), where the concrete
+       incomparable arm below answered nil. */
+    int real_vs_cx = lat == TY_COMPLEX && !latr.untyped &&
+                     (ty_is_numeric(lrt) || lrt == TY_RATIONAL);
+    if (lrt == TY_POLY || latr.kind == RK_BOXED || real_vs_cx) {
       /* sp_poly_spaceship answers nil for incomparable runtime operands (an
          oint with its nil flag set) but 0 for identical singletons --
          `nil <=> nil` is 0 even though the two are not "comparable" in the

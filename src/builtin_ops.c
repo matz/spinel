@@ -788,11 +788,11 @@ static const BuiltinOp bop_rows[] = {
   { TY_COMPLEX, "to_f",        0, 127, BF_ANY, TY_FLOAT,      BOPE_NONE },
   { TY_COMPLEX, "to_r",        0,   0, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE, "sp_complex_to_r($r)" },
   { TY_COMPLEX, "to_r",        0, 127, BF_ANY, TY_RATIONAL,   BOPE_NONE },
+  /* the real parts when neither side has an imaginary part; nil for a NaN
+     or an operand that is no number, and a Rational or a Bignum compares by
+     its value (sp_complex_cmp_poly) */
   { TY_COMPLEX, "<=>",         1,   1, BF_ANY, TY_INT,        BOPE_TEMPLATE,
-    "({ sp_Complex _t$t = $r; sp_Complex _t$u = $c0; (_t$t.im == 0.0 && _t$u.im == 0.0)"
-    " ? sp_oint_of(_t$t.re < _t$u.re ? (sp_int)-1 : _t$t.re > _t$u.re ? (sp_int)1 : (sp_int)0)"
-    " : sp_oint_nil(); })", BOP_K(TY_COMPLEX) | BOP_K(TY_INT) | BOP_K(TY_FLOAT) },
-  { TY_COMPLEX, "<=>",         1,   1, BF_ANY, TY_INT,        BOPE_NONE },
+    "({ sp_Complex _t$t = $r; sp_RbVal _t$u = $b0; sp_complex_cmp_poly(_t$t, _t$u); })" },
   { TY_COMPLEX, "zero?",       0,   0, BF_ANY, TY_BOOL,       BOPE_TEMPLATE, "({ sp_Complex _t$t = $r; (_t$t.re == 0.0 && _t$t.im == 0.0); })" },
   { TY_COMPLEX, "zero?",       0, 127, BF_ANY, TY_BOOL,       BOPE_NONE },
   { TY_COMPLEX, "nonzero?",    0,   0, BF_ANY, TY_POLY,       BOPE_TEMPLATE,

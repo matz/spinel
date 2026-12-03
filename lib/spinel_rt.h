@@ -6248,9 +6248,23 @@ static SP_INLINE sp_oint sp_poly_spaceship_body(sp_RbVal a, sp_RbVal b) {
       return sp_spaceship_answer(_u); }
   return sp_poly_spaceship_rest(a, b);
 }
+/* Complex#<=> (sp_poly_cold.c): the real parts compared when neither side
+   has an imaginary part, nil otherwise or against an operand that is no
+   number. sp_poly_cmp has no Complex arm, since `<` and the other ordered
+   operators are not Complex methods, so a boxed Complex compared as nil. */
+sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b);
+sp_oint sp_poly_complex_cmp(sp_RbVal a, sp_RbVal b);
+static SP_INLINE int sp_poly_complex_cmp_p(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) return 1;
+  /* a real number's <=> takes a Complex through its #coerce */
+  return b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX &&
+         (a.tag == SP_TAG_INT || a.tag == SP_TAG_FLT || a.tag == SP_TAG_BIGINT ||
+          (a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_RATIONAL || a.cls_id == SP_BUILTIN_BIG_RATIONAL)));
+}
 /* what follows the program's own <=> and #coerce: asked once each, so a
    caller that tried them itself goes on here */
 static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
+  if (SP_UNLIKELY(sp_poly_complex_cmp_p(a, b))) return sp_poly_complex_cmp(a, b);
   sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
   if (comparable) return sp_oint_of(cmp);
   if (a.tag == b.tag &&
@@ -9241,6 +9255,11 @@ static sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
   /* (not when a Time or Array subclass's own <=> gave nil) */
   if (!*ok && !sp_poly_bsub_ran) r = sp_poly_cmp_int_arrays(a, b, ok);
   if (!*ok && a.tag == SP_TAG_NIL && b.tag == SP_TAG_NIL) { *ok = TRUE; r = 0; }
+  /* a Complex orders by its <=>, which sp_poly_cmp leaves to the operator */
+  if (!*ok && sp_poly_complex_cmp_p(a, b)) {
+    sp_oint o = sp_poly_complex_cmp(a, b);
+    if (!o.nil) { *ok = TRUE; r = o.v; }
+  }
   return r;
 }
 /* One sort's state: whether it met a pair it cannot order, and which. Held

@@ -9406,6 +9406,43 @@ sp_RbVal sp_poly_class_try_convert(sp_RbVal k, sp_RbVal x) {
   return ok ? x : sp_box_nil();
 }
 
+/* (an object of the program's own is no number here: its #coerce was
+   asked before, by sp_poly_spaceship_body or by sp_complex_cmp_poly) */
+static sp_oint sp_complex_cmp_real(sp_Complex a, sp_RbVal b) {
+  if (a.im != 0.0) return sp_oint_nil();
+  sp_float bf;
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p) {
+    sp_Complex z = *(sp_Complex *)b.v.p;
+    if (z.im != 0.0) return sp_oint_nil();
+    bf = z.re;
+  }
+  else if (sp_poly_numeric_p(b) || sp_poly_is_rat_kind(b)) bf = sp_poly_to_f(b);
+  else return sp_oint_nil();
+  sp_bool ok = FALSE;
+  sp_int r = sp_cmp_float3(a.re, bf, &ok);   /* NaN on either side: nil */
+  return ok ? sp_oint_of(r) : sp_oint_nil();
+}
+
+/* the typed Complex receiver's <=>: an object of the program's own answers
+   through its #coerce, as on the boxed path */
+sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b) {
+  if (sp_poly_is_user_obj(b)) {
+    SP_GC_ROOT_RBVAL(b);
+    sp_RbVal ab = sp_box_complex(a);
+    return sp_poly_spaceship(ab, b);
+  }
+  return sp_complex_cmp_real(a, b);
+}
+
+sp_oint sp_poly_complex_cmp(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p)
+    return sp_complex_cmp_real(*(sp_Complex *)a.v.p, b);
+  /* a real number against a Complex: the Complex's answer, turned around */
+  if (!(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)) return sp_oint_nil();
+  sp_oint r = sp_complex_cmp_real(*(sp_Complex *)b.v.p, a);
+  return r.nil ? r : sp_oint_of(-r.v);
+}
+
 sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o) {
   SP_GC_ROOT_RBVAL(o);
   sp_RbVal a = sp_box_str_new(s);

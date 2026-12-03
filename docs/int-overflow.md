@@ -126,11 +126,16 @@ the default mode's growth-pattern promotion produced stays out of wrap.
 ## No Bignum at all: `--no-bigint`
 
 Even under `raise`, a few places produce a Bignum by design: a `while` loop's
-growth pattern (fibonacci-shaped `c = a + b`, self-referential `x *= y`)
-widens its locals, an integer literal past `sp_int` is a Bignum constant, and
-a constant power that overflows folds to one. Each of these links the bigint
-runtime, and on a 32-bit microcontroller that is tens of KB of flash (the
-bigint arithmetic plus the float formatting and libm it reaches).
+growth pattern (fibonacci-shaped `c = a + b`, self-referential `x *= y`, a
+byte-radix step `n = n * 256 + b` or `n = (n << 8) | b` in a loop bounded
+by a value such as `s.bytesize`, or by a literal whose steps pass the
+target's Integer width less two bits: `while i < 4` keeps a 4-byte reader
+an Integer on a 64-bit target, and on a 32-bit target only a reader of 3
+bytes or fewer stays one) widens its locals,
+an integer literal past `sp_int` is a Bignum constant, and a constant power
+that overflows folds to one. Each of these links the bigint runtime, and on
+a 32-bit microcontroller that is tens of KB of flash (the bigint arithmetic
+plus the float formatting and libm it reaches).
 
 ```sh
 spinel app.rb --no-bigint

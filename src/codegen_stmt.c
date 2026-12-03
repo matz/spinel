@@ -6575,7 +6575,7 @@ int static_isa_cond(Compiler *c, int pred) {
   if (recv < 0) return -1;
   TyKind rt = comp_ntype(c, recv);
   int ac; const int *av = nt_call_args(nt, pred, &ac);
-  if (ac != 1 || !av || !nt_is_const_ref_kind(nt_kind(nt, av[0]))) return -1;
+  if (ac != 1 || !av || nt_kind(nt, av[0]) != NK_ConstantReadNode) return -1;
   { ConstReadEffect ce = an_const_read_effect(c, av[0]);
     int par_eff = nt_kind(nt, av[0]) == NK_ConstantPathNode && nt_ref(nt, av[0], "parent") >= 0 &&
                   const_read_has_effect(c, nt_ref(nt, av[0], "parent"));

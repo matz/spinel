@@ -2956,16 +2956,18 @@ int class_def_opens_cref(const NodeTable *nt, int def_node) {
 }
 
 static int rsl_own_method(const NodeTable *nt, const char *cls, const char *name);
-/* The Symbol expression `node` answers when the compiler can run it ahead
-   of time (ct_eval: an element of a literal Array, a conditional over
-   literals, a `to_sym` of a literal String, ...), or NULL. A core method
-   the run took that the program reopens may answer something else. */
-static const char *member_symbol_fold(Compiler *c, int node) {
+/* The Symbol or String expression `node` answers when the compiler can run
+   it ahead of time (ct_eval: an element of a literal Array, a conditional
+   over literals, a `to_sym` of a literal String, ...), or NULL; *str is set
+   when the answer is a String. A core method the run took that the program
+   reopens may answer something else. */
+static const char *member_symbol_fold(Compiler *c, int node, int *str) {
   const NodeTable *nt = c->nt;
   CtEnv e; memset(&e, 0, sizeof e);
   CtVal v;
   const char *r = NULL;
-  if (ct_eval(nt, &e, node, &v) && v.k == CT_VALUE && v.mv.k == MV_SYM && v.mv.s) {
+  if (ct_eval(nt, &e, node, &v) && v.k == CT_VALUE &&
+      (v.mv.k == MV_SYM || v.mv.k == MV_STR) && v.mv.s && strlen(v.mv.s) == v.mv.slen) {
     int own = 0;
     for (int i = 0; i < e.nran && !own; i++) {
       const char *rc = e.ran[i].cls, *rm = e.ran[i].meth;
@@ -2975,6 +2977,7 @@ static const char *member_symbol_fold(Compiler *c, int node) {
     if (!own) {
       int id = comp_sym_intern_n(c, v.mv.s, strlen(v.mv.s));   /* (may move c->symbols) */
       r = c->symbols[id];
+      if (v.mv.k == MV_STR) *str = 1;
     }
   }
   ct_env_free(&e);
@@ -2984,16 +2987,17 @@ static const char *member_symbol_fold(Compiler *c, int node) {
 /* Register the symbol members of a Struct.new(...) call onto `cls`. */
 /* Resolve a Struct.new / Data.define member argument to its symbol name: a
    SymbolNode directly, an expression the compiler runs ahead of time
-   (member_symbol_fold: `[:a, 1][0]`), or a local variable whose writes in
-   the same scope all resolve to the SAME name (compile-time const
-   propagation, so a `name = :port; Struct.new(name)` still names the
-   member) (#3112). A local with any other or conflicting write is
-   unresolvable -> NULL. */
-static const char *resolve_member_symbol_d(Compiler *c, int node, int depth) {
+   (member_symbol_fold: `[:a, 1][0]`, or a String, which names the member
+   too), or a local variable whose writes in the same scope all resolve to
+   the SAME name (compile-time const propagation, so a
+   `name = :port; Struct.new(name)` still names the member) (#3112). A
+   local with any other or conflicting write is unresolvable -> NULL. *str
+   is set when some answer is a String. */
+static const char *resolve_member_symbol_d(Compiler *c, int node, int depth, int *str) {
   const NodeTable *nt = c->nt;
   if (node < 0 || nt_kind(nt, node) == NK_NONE || depth > 8) return NULL;
   if (nt_kind(nt, node) == NK_SymbolNode) return nt_str(nt, node, "value");
-  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return member_symbol_fold(c, node);
+  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return member_symbol_fold(c, node, str);
   const char *vn = nt_str(nt, node, "name");
   if (!vn) return NULL;
   Scope *scp = comp_scope_of(c, node);
@@ -3001,15 +3005,16 @@ static const char *resolve_member_symbol_d(Compiler *c, int node, int depth) {
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != scp) continue;
-    const char *sm = resolve_member_symbol_d(c, nt_ref(nt, w, "value"), depth + 1);
+    const char *sm = resolve_member_symbol_d(c, nt_ref(nt, w, "value"), depth + 1, str);
     if (!sm) return NULL;   /* a write of another value: not resolvable */
     if (found && !sp_streq(found, sm)) return NULL;  /* conflicting writes */
     found = sm;
   }
   return found;
 }
-static const char *resolve_member_symbol(Compiler *c, int node) {
-  return resolve_member_symbol_d(c, node, 0);
+static const char *resolve_member_symbol(Compiler *c, int node, int *str) {
+  *str = 0;
+  return resolve_member_symbol_d(c, node, 0, str);
 }
 
 /* Resolve a node to a compile-time list of symbol member names (`out`, up to
@@ -3477,23 +3482,28 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
   return -1;
 }
 
+/* The string-named form `Struct.new("Foo", ...)` registers a `Struct::Foo`
+   constant -- a legacy pattern spinel deliberately drops (see limitations.md).
+   Reject it with a pointer to the modern `Foo = Struct.new(...)` form rather
+   than leaving `Struct::Foo` untyped and failing with a raw C error (#3080). */
+static void refuse_struct_string_name(Compiler *c, int val) {
+  const NodeTable *nt = c->nt;
+  int ln = (int)nt_int(nt, val, "node_line", 0);
+  const char *file = nt->source_file ? nt->source_file : "source.rb";
+  fprintf(stderr, "spinel: %s:%d: Struct.new with a string name (the Struct::Name "
+                  "form) is not supported; use `Name = Struct.new(...)`\n", file, ln);
+  exit(1);
+}
+
 void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
   const NodeTable *nt = c->nt;
   cls->is_struct = 1;
   c->has_record = 1;
   if (class_def_record_is_data(nt, val)) cls->is_data = 1;
   int an; const int *argv = nt_call_args(nt, val, &an);
-  /* The string-named form `Struct.new("Foo", ...)` registers a `Struct::Foo`
-     constant -- a legacy pattern spinel deliberately drops (see limitations.md).
-     Reject it with a pointer to the modern `Foo = Struct.new(...)` form rather
-     than leaving `Struct::Foo` untyped and failing with a raw C error (#3080). */
-  if (an >= 1 && argv && nt_kind(nt, argv[0]) == NK_StringNode) {
-    int ln = (int)nt_int(nt, val, "node_line", 0);
-    const char *file = nt->source_file ? nt->source_file : "source.rb";
-    fprintf(stderr, "spinel: %s:%d: Struct.new with a string name (the Struct::Name "
-                    "form) is not supported; use `Name = Struct.new(...)`\n", file, ln);
-    exit(1);
-  }
+  /* (a String names a member of Data.define) */
+  if (an >= 1 && argv && nt_kind(nt, argv[0]) == NK_StringNode && !cls->is_data)
+    refuse_struct_string_name(c, val);
   for (int a = 0; a < an; a++) {
     /* trailing `keyword_init: true` -> the members are keyword-initialized;
        Struct#keyword_init? reports it (a KeywordHashNode holds the pairs). */
@@ -3535,9 +3545,18 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
       }
       continue;
     }
-    /* a SymbolNode directly, or a local that const-propagates to one (#3112) */
-    const char *m = resolve_member_symbol(c, argv[a]);
-    if (!m) continue;
+    /* a SymbolNode directly, an expression the compiler runs, or a local
+       that const-propagates to one (#3112). A name only the run time knows
+       would leave the class a member short, so it is refused like the
+       splat above. A String names a member, but Struct.new's first one
+       names the class. */
+    int str = 0;
+    const char *m = resolve_member_symbol(c, argv[a], &str);
+    if (m && str && a == 0 && !cls->is_data) refuse_struct_string_name(c, val);
+    if (!m)
+      unsupported_feature(c, val, cls->is_data
+        ? "Data.define with a member name known only at run time (an argument the compiler cannot compute): write the names, or a constant of literal symbols"
+        : "Struct.new with a member name known only at run time (an argument the compiler cannot compute): write the names, or a constant of literal symbols");
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", m);
     comp_member_intern(cls, ivn);
     comp_add_reader(cls, m);

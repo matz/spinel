@@ -14,3 +14,8 @@ p r
 D = Data.define([:u, :v][1], :t)
 p D.new(1, 2)
 p Struct.new(:k, [nil, :j].compact.first).new(1, 2).j
+# a String names a member too (Struct.new's first argument names the class)
+T = Struct.new(:a, "b")
+p T.new(1, 2).b
+E = Data.define("x", ["y"][0])
+p E.new(x: 1, y: 2), E.members

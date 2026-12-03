@@ -1899,6 +1899,27 @@ assignment form, which is equivalent and idiomatic:
 Foo = Struct.new(:a, :b)   # not Struct.new("Foo", :a, :b)
 ```
 
+#### `Struct` and `Data` member names known only at run time
+
+The members of a class `Struct.new` or `Data.define` makes are fixed at
+compile time, so each member name has to be one the compiler can compute: a
+Symbol or String literal, an expression over literals the compiler runs
+ahead of time (`[:x, 1][0]`, `"ab".to_sym`, a conditional over literals), a
+local whose every write in the scope is the same such name, or a splat of a
+list it can read (an Array literal of Symbols, `%w[a b].map(&:to_sym)`,
+directly or through a constant or a local). A member argument it cannot
+compute, a single name (`m = :x; m = nil if ARGV.size > 99; Struct.new(m,
+:y)`) or a splat of a list built at run time (`Struct.new(*ARGV.map(&:to_sym))`),
+is refused at compile time, for the positional and `keyword_init: true` forms
+of `Struct.new` and for `Data.define` alike, rather than compiling to a class
+with fewer members than the program asks for. Write the names, or a constant
+of literal symbols:
+
+```ruby
+MEMBERS = %i[x y]
+Point = Struct.new(*MEMBERS)
+```
+
 #### `Rational` precision and `Complex` components
 
 `Rational` is stored as a pair of fixed `sp_int` numerator/denominator. The

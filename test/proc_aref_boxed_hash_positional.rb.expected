@@ -1,0 +1,16 @@
+#<ArgumentError: wrong number of arguments (given 1, expected 0)>
+{a: 1}
+#<ArgumentError: wrong number of arguments (given 1, expected 0)>
+{a: 1}
+#<ArgumentError: wrong number of arguments (given 1, expected 0)>
+#<ArgumentError: wrong number of arguments (given 1, expected 0)>
+{a: 2}
+[{a: 1}, {}]
+[1, {a: 1}]
+{}
+{a: 1}
+{a: 1}
+{a: 3}
+5
+5
+5

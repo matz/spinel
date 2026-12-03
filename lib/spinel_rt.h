@@ -10221,10 +10221,17 @@ static int sp_poly_is_call_aref(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.v.p &&
          (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_METHOD);
 }
-static sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg) {
+/* The argument of `[]` is positional (kwpos 1): a Hash there is no
+   keywords, so `g[{a: 1}]` on a `->(**x)` lambda is CRuby's ArgumentError.
+   A call written with keywords, `g[a: 1]`, says so (sp_poly_index_kw). */
+static sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *args, int kwpos);
+static sp_RbVal sp_poly_call_aref_kw(sp_RbVal v, sp_RbVal arg, int kwpos) {
   _sp_proc_poly_args[0] = arg;
   sp_int slot = sp_poly_slot_i(arg);
-  return sp_poly_callable_call(v, 1, &slot);
+  return sp_poly_callable_call_kw(v, 1, &slot, kwpos);
+}
+static sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg) {
+  return sp_poly_call_aref_kw(v, arg, 1);
 }
 /* sp_poly_call_aref for an argument its caller may have boxed for this call
    alone (a Range, a Time: a by-value struct): the box is held while the
@@ -10232,6 +10239,16 @@ static sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg) {
 static sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg) {
   SP_GC_ROOT_RBVAL(arg);
   return sp_poly_call_aref(v, arg);
+}
+/* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
+   as its keywords; anything else indexes by it as `recv[h]` does. */
+sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+static SP_UNUSED sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx) {
+  if (recv.tag == SP_TAG_OBJ && recv.v.p && recv.cls_id == SP_BUILTIN_PROC) {
+    SP_GC_ROOT_RBVAL(idx);
+    return sp_poly_call_aref_kw(recv, idx, 2);
+  }
+  return sp_poly_index_poly(recv, idx);
 }
 static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
 static sp_bool sp_hash_default_is_proc(void *env) {

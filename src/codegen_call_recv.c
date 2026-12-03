@@ -18072,6 +18072,13 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     for (int k = 0; k < c->nclasses && !has_user_aref; k++)
       if (comp_poly_arm_defines_n(c, k, "[]", argc)) has_user_aref = 1;
     if (!has_user_aref) {
+      /* `g[a: 1]`, `g[**h]`: written as keywords, which a Proc takes as its
+         keywords where a positional Hash (`g[{a: 1}]`) is no keywords */
+      if (nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
+        buf_puts(b, "sp_poly_index_kw("); emit_expr(c, recv, b);
+        buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+        { *out = 1; return 1; }
+      }
       if (at == TY_SYMBOL) {
         buf_puts(b, "sp_poly_get_sym("); emit_expr(c, recv, b);
         buf_puts(b, ", "); emit_expr(c, argv[0], b); buf_puts(b, ")");

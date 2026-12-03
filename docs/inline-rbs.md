@@ -163,7 +163,10 @@ body, and the other parameter and return types apply.
   class's method, and its signature applies as a `def self.m`'s. The other
   declarations of `class << self` (attributes, `@x` declarations, constants)
   belong to the singleton class and receive no pins.
-- Top-level methods, `class << obj` for another `obj`, non-self singleton
+- A def at the top level is a method of `Object`, and its signature applies
+  as `class Object` with the same method in a `--rbs` file does. A def in a
+  block or lambda at the top level and a top-level `def self.m` receive no pins.
+- `class << obj` for another `obj`, non-self singleton
   receivers, and dynamic `Class.new`, `Struct.new`, or `Data.define` bodies receive no pins.
   Explicit-receiver `C.class_eval` blocks receive no pins. Receiverless
   `class_eval` inside a static declaration retains that declaration's context.

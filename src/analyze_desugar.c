@@ -22590,6 +22590,14 @@ static int spl_arm_on(NodeTable *nt, int id, int recv, const int *args, int argc
 static int spl_arm(NodeTable *nt, int id, int recv, const int *args, int argc, int blk) {
   return spl_arm_on(nt, id, nt_clone_subtree(nt, recv), args, argc, blk);
 }
+/* An arm of a runtime-name send keeps the send's visibility rule, which
+   spl_arm_on (copying the site's integer marks) leaves behind: a
+   `public_send(m, *a, &b)` arm stamped neither reached a private method. */
+static void spl_keep_send_rule(NodeTable *nt, int id, int call) {
+  static const char *const keep[] = { "vis_enforce", "send_blind", NULL };
+  for (int k = 0; keep[k] && call >= 0; k++)
+    if (nt_str(nt, id, keep[k])) nt_node_set_str(nt, call, keep[k], nt_str(nt, id, keep[k]));
+}
 /* Is `kh` a keyword hash of Time.new's own keywords, `in:` and `precision:`,
    each written once as a Symbol key? */
 static int spl_time_keywords(NodeTable *nt, int kh) {
@@ -22742,11 +22750,13 @@ int desugar_builtin_splat_forward(Compiler *c) {
       int kc = k;
       if (tkw >= 0) ka[kc++] = nt_clone_subtree(nt, tkw);
       int with = spl_arm(nt, id, recv, ka, kc, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+      spl_keep_send_rule(nt, id, with);
       int arm = with;
       if (own) {
         int kb[SPL_MAX_ARITY];
         for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); kb[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
         int without = spl_arm(nt, id, recv, kb, k, -1);
+        spl_keep_send_rule(nt, id, without);
         arm = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
       }
       int kn = hwi_new_int(nt, k);

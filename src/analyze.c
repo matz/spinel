@@ -9660,7 +9660,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     /* (a splat, `max(*a, &b)` -- the arms `__send__(m, *a, &b)` makes --
        holds n or nothing: max takes from the reversed sort with first, which
        answers the element or the n as the splat says; read as n, a bare max
-       answered the reverse of an Integer) */
+       answered the reverse of an Integer. The sort runs over the elements
+       reversed, so with nothing a bare max's answer is the first of those
+       that compare equal, as CRuby's is: `[1, 2].max(*[]) { 0 }` is 1. (to_a
+       first: a Range or a Hash has no reverse. CRuby's order among equal
+       elements in max(n)'s answer is its selection's, and not followed.) */
     int msplat = man == 1 && nt_kind(nt, nt_arr(nt, margs, "arguments", &man)[0]) == NK_SplatNode;
     if (man == 1 && mbty && (mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
                              mek == NK_ConstantReadNode || mek == NK_SymbolNode) &&
@@ -9676,6 +9680,8 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, id, "block", -1);
       }
       else if (msplat) {
+        int rv = an_interpose_recv_call(c, sortc, "reverse", -1);
+        if (rv < 0 || an_interpose_recv_call(c, rv, "to_a", -1) < 0) return;
         if (an_interpose_recv_call(c, id, "reverse", -1) < 0) return;
         nt_node_set_str(nt, id, "name", "first");
         nt_node_set_ref(nt, id, "block", -1);

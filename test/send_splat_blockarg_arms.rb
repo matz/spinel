@@ -17,3 +17,12 @@ p g(2) { |x, y| y <=> x }
 def n(*a, &b) = [3, 1, 2].min(*a, &b)
 p n
 p n(2) { |x, y| y <=> x }
+
+# of the elements that compare equal, a bare max answers the first (a sort
+# read from its far end answered the last)
+def ties(*a, &b) = [[1, :a], [1, :b], [0, :c]].max(*a, &b)
+p ties { |x, y| x[0] <=> y[0] }
+p [1, 2].max(*[]) { 0 }
+def rmax(*a, &b) = (1..4).max(*a, &b)
+p rmax { |x, y| (x % 2) <=> (y % 2) }
+p rmax(1) { |x, y| x <=> y }

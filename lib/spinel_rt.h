@@ -446,13 +446,23 @@ static inline sp_RbVal sp_system_answer(int r) { return r < 0 ? sp_box_nil() : s
    (the codegen maps a `rescue Math::DomainError` path to that form, as it
    does StringScanner::Error). Only the
    domain-restricted methods get wrappers; cos/sin/tan/atan/sinh/cosh/tanh/
-   asinh/exp/cbrt/erf/erfc/atan2/hypot accept all reals and call libc
+   asinh/exp/erf/erfc/atan2/hypot accept all reals and call libc
    directly from codegen. log(0) is -Infinity in CRuby (no raise); only a
    negative argument raises. atanh's endpoints (|x| == 1) yield ±Infinity and
    do NOT raise in CRuby -- only |x| > 1 is out of domain. CRuby's Math.*
    message names the function WITHOUT quotes (e.g. `... out of domain - sqrt`),
    unlike Integer.sqrt which quotes "isqrt". */
 static inline sp_float sp_math_sqrt(sp_float x){if(x<0.0)sp_raise_cls("Math::DomainError","Numerical argument is out of domain - sqrt");return x==0.0?0.0:sqrt(x);}  /* normalize sqrt(-0.0) to +0.0 like CRuby */
+/* cbrt accepts all reals, but glibc's is off by an ulp on an exact cube
+   (cbrt(27.0) is 3.0000000000000004 there); CRuby's math_cbrt refines the
+   answer with one Newton step on glibc, which this does too */
+static inline sp_float sp_math_cbrt(sp_float x){
+  sp_float r=cbrt(x);
+#if defined __GLIBC__
+  if(isfinite(r)&&!(x==0.0&&r==0.0))r=(2.0*r+(x/r/r))/3.0;
+#endif
+  return r;
+}
 static inline sp_float sp_math_log(sp_float x){if(x<0.0)sp_raise_cls("Math::DomainError","Numerical argument is out of domain - log");return log(x);}
 /* rb_math_log: pole checks, then log2(x)/log2(base) plus its 0/log2(base) term */
 static inline sp_float sp_math_log_base(sp_float x, sp_float b){

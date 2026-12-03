@@ -4149,7 +4149,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
          took `next "s"` beside an Integer tail as an sp_int, and the C did
          not build. */
       IterStep st; emit_iter_step_open(c, fblk, sp_streq(fk, "Poly") && (vr.kind == RK_BOXED || vr.untyped ||
-        ((vr.strbuf_src != RS_NONE || strbuf_value_carries(c, fbb[fbn - 1]))) ||
+        vr.strbuf_src != RS_NONE || ty_is_string(vr.as_ty) ||
         block_next_value_ty(c, fbody) != TY_UNKNOWN), g_indent + 1, &st);
       Buf vb; memset(&vb, 0, sizeof vb); vt = emit_iter_step_tail(c, &st, &vb);
       emit_indent(g_pre, g_indent + 1);

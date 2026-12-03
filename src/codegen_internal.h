@@ -194,10 +194,7 @@ void emit_strbuf_value(Compiler *c, int v, Buf *b);
 /* The handle such a slot takes from value v: its own, or a new one */
 void emit_strbuf_handle_of(Compiler *c, int v, Buf *b);
 void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b);
-/* --share-strings: the handle a value route that answers the String it is
-   handed (`+s`, `String(s)`, `s.then { |x| x }`) hands on: 1, or 0 with
-   nothing emitted */
-int emit_strbuf_route(Compiler *c, int v, Buf *b);
+int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b);
 /* the leaf targets of multiple write (or nested target) node, in Ruby's order, a nested (a, b) where it stands: fills out (when given) and answers the count */
 int masgn_flat_targets(const NodeTable *nt, int node, int *out, int n);
 /* does the right side of multiple write mw rebind what `part` (a target's receiver or key) reads (read_rebound_by): a write of a local, a call of a proc that assigns it, user code beside an ivar, gvar or cvar read? */
@@ -223,7 +220,6 @@ int strbuf_poly_ivar_get(Compiler *c, int n);
 #define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
 int strbuf_poly_ivar_mutated(Compiler *c, int n);
 int strbuf_call_reads_handle(Compiler *c, int recv);
-int strbuf_route_carries(Compiler *c, int v, int depth);
 /* --share-strings: is v a proc's answer read as a String, which the proc
    hands back boxed (`pr.call`)? (codegen_stmt.c) */
 const NativeMethod *strbuf_native_answer(Compiler *c, int n);
@@ -276,9 +272,6 @@ int strbuf_var_handle(Compiler *c, int n, Buf *b);
 /* The selected native String result, as a handle or a box. */
 /* --share-strings: `@s + x` as a new String for an ivar held as the shared handle (codegen_stmt.c) */
 void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b);
-/* --share-strings: does value v hand over a shared String as its handle
-   (a variable, a route, a conditional with such an arm)? (codegen_stmt.c) */
-int strbuf_value_carries(Compiler *c, int v);
 /* one representation: does and/or v (through parentheses) answer its String
    as the handle its left is, which a reader of the bytes takes through
    SP_STR_B? (codegen_expr.c) */
@@ -295,7 +288,6 @@ void exc_msg_release(Buf *b, int mark);
 void emit_slot_expr(Compiler *c, int id, Buf *b);
 /* A `next` value a block's boxed answer slot takes: a shared String as its
    handle's box under --share-strings (codegen_stmt.c) */
-void emit_boxed_next_value(Compiler *c, int v, Buf *b);
 /* The value a Struct constructor or an attribute writer stores into a String
    ivar slot (codegen_stmt.c) */
 void emit_strbuf_ivar_store(Compiler *c, int v, Buf *b);
@@ -2949,7 +2941,6 @@ void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi, const
 int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name, const char *selfptr, const char *reader, TyKind reader_ty, int reader_oint, Buf *b);
 int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty);
 int reader_override_handle_arms(Compiler *c, int id, int cid, const char *name, int boxed);
-void emit_boxed_operand(Compiler *c, const int *argv, int argc, int k, Buf *b);
 int operand_may_change_string(Compiler *c, int n);
 /* Does the program give a Hash a default block anywhere? Only such a Hash runs code on a missing key. */
 int prog_has_hash_default_block(Compiler *c);

@@ -924,7 +924,7 @@ static int repr_env_string_handle(Compiler *c, int v) {
   if (bop_share_named(BOP_ENV, name) != BSH_FETCH) return 0;
   if (nt_ref(nt, v, "block") >= 0) {
     int tail = env_delete_block_value(c, v);
-    return tail >= 0 && (repr_of(c, tail).kind == RK_STRBUF || strbuf_value_carries(c, tail));
+    return tail >= 0 && ty_is_string(repr_of(c, tail).as_ty);
   }
   int argc = 0; const int *argv = call_args(nt, v, &argc);
   return argc == 2 && repr_of(c, argv[1]).kind == RK_STRBUF;
@@ -1143,7 +1143,8 @@ int repr_env_store_operand(Compiler *c, int v) {
 static int repr_conversion_hands_handle(Compiler *c, int node) {
   int x = repr_string_conversion_operand(c, node), more;
   while ((more = x >= 0 ? repr_string_conversion_operand(c, x) : -1) >= 0) x = more;
-  return x >= 0 && (repr_of(c, x).kind == RK_BOXED || strbuf_route_carries(c, x, 0));
+  return x >= 0 && (repr_of(c, x).kind == RK_BOXED || repr_of(c, x).kind == RK_STRBUF ||
+                    repr_call_returns_handle(c, x) || strbuf_slot_has(c, x));
 }
 /* Where the boxed form of a shared-mutable String comes from, as emit_boxed
    decides it for a node stored as (or holding) the handle. */

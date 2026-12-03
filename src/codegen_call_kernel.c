@@ -1078,7 +1078,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", t, t);
     for (int k = 0; k < argc; k++) {
       buf_printf(b, "sp_PolyArray_push(_t%d, ", t);
-      emit_boxed_operand(c, argv, argc, k, b);
+      emit_boxed(c, argv[k], b);
       buf_puts(b, "); ");
     }
     /* (in a program that freezes an IO: the inspect, then the check, then

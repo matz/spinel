@@ -1,9 +1,12 @@
+# spinel: gc-stress
 # A method inlined at a block call declares its locals in the caller, and a
 # local its closure captures is a heap cell there. The cell is made where the
 # closure takes it, as the caller's own are: the block form of
 # each_with_index (whose blockless arm's Enumerator captures `recv`) and a
 # user method with the same shape make no cell per call. Where the closure
-# does run, it gets its cell and keeps it after the call returns.
+# does run, it gets its cell and keeps it after the call returns: made where
+# the closure takes it (Reg#reg called as a statement), or on entry where the
+# inlined body is a value.
 
 class Bag
   def initialize(a) = (@a = a)
@@ -33,6 +36,20 @@ class Bag
       base
     end
   end
+end
+
+class Reg
+  def reg
+    n = 10
+    if block_given?
+      yield n
+    else
+      @cb = -> { n += 1 }
+    end
+    nil
+  end
+
+  def fire = @cb.call
 end
 
 class Caps
@@ -89,6 +106,12 @@ end
 
 def caps_of(w) = w.each_cap(3)
 
+def register(r)
+  r.reg
+  r.reg { |v| v }
+  nil
+end
+
 b = Bag.new([1.0, 2.0, 3.0])
 p ewi_sum([1.0, 2.0, 3.0, 4.0])
 p pair_sum(b)
@@ -97,6 +120,8 @@ e = enum_of([3, 4, 5])
 pe = pairs_of(b)
 cs = counters(b)
 ls = caps_of(Caps.new)
+reg = Reg.new
+register(reg)
 junk = []
 3000.times { |i| junk << "s#{i}" * 3 }
 GC.start
@@ -108,3 +133,4 @@ p cs.map(&:call)
 p guarded(Caps.new)
 p ls[0].call, ls[0].call, ls[1].call, ls[1].call, ls[2].call
 p Caps.new.each_cap(4).map(&:call)
+p reg.fire, reg.fire

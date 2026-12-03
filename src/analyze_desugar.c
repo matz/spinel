@@ -6103,6 +6103,30 @@ static int hwi_lwrite(NodeTable *nt, const char *nm, int val, int model) {
   }
   return n;
 }
+/* Is call id `recv.m.each_with_index { }`, with a block and no argument, on
+   the blockless walk `recv.m` of a builtin collection or Enumerator whose
+   block's values are its answer (map, select, sort_by, ...), where the
+   program defines none of those names? */
+static int hwi_value_walk_recv(Compiler *c, int id, int n0) {
+  static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject",
+    "sort_by", "filter_map", "flat_map", "collect_concat", "min_by", "max_by", "group_by",
+    "partition", "find_index", NULL };
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block"), an = 0;
+  nt_call_args(nt, id, &an);
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || an > 0 || nt_safe_nav(nt, id)) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0 || nt_ref(nt, r, "arguments") >= 0 ||
+      nt_safe_nav(nt, r)) return 0;
+  const char *m = nt_str(nt, r, "name");
+  int src = nt_ref(nt, r, "receiver"), k = 0;
+  while (m && walks[k] && !sp_streq(m, walks[k])) k++;
+  if (!m || !walks[k] || src < 0) return 0;
+  TyKind st = infer_type(c, src);
+  if (!ty_is_array(st) && !ty_is_hash(st) && st != TY_RANGE && st != TY_ENUMERATOR) return 0;
+  return !program_defines_name(nt, n0, m) && !program_defines_name(nt, n0, "each_with_index") &&
+         !program_defines_name(nt, n0, "with_index");
+}
 int desugar_hash_iter_with_index(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -6114,6 +6138,14 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !(sp_streq(nm, "with_index") || sp_streq(nm, "each_with_index") || sp_streq(nm, "each"))) continue;
+    /* An Enumerator's each_with_index is its with_index(0): over a blockless
+       walk that answers by its block's values (`a.map.each_with_index { }`),
+       the walk takes the pair, and the with_index arms make it */
+    if (sp_streq(nm, "each_with_index") && hwi_value_walk_recv(c, id, n0)) {
+      nt_node_set_str(nt, id, "name", "with_index");
+      changed = 1;
+      continue;
+    }
     int wn; const int *wv = nt_call_args(nt, id, &wn);
     if (wn > (sp_streq(nm, "with_index") ? 1 : 0)) continue;
     int blk = nt_ref(nt, id, "block");
@@ -16862,14 +16894,16 @@ int desugar_root_scoped_constants(Compiler *c) {
   return changed;
 }
 
-/* A `src.sort_by.with_index { }` call at id: src, the with_index block and
-   its offset argument (-1: none); -1 when the call is not that shape. */
+/* A `src.sort_by.with_index { }` call at id (or `.each_with_index { }`,
+   the Enumerator's with_index(0)): src, the with_index block and its offset
+   argument (-1: none); -1 when the call is not that shape. */
 static int sbwi_site(const NodeTable *nt, int id, int *blk, int *wi_off) {
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || !sp_streq(nm, "with_index")) return -1;
+  if (!nm || (!sp_streq(nm, "with_index") && !sp_streq(nm, "each_with_index"))) return -1;
   /* with_index(offset) shifts every index; the pair map below applies it */
   *wi_off = -1;
   int wa = nt_ref(nt, id, "arguments");
+  if (wa >= 0 && nm[0] == 'e') return -1;
   if (wa >= 0) {
     int wn = 0; const int *wv = nt_arr(nt, wa, "arguments", &wn);
     if (wn != 1 || !wv) return -1;
@@ -16891,6 +16925,13 @@ int desugar_sort_by_with_index_left(Compiler *c, LowerCtx *lc, int id) {
 int desugar_sort_by_with_index_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blk, wi_off;
+  /* (any other value walk's each_with_index { } is its with_index(0), named
+     so before the walks' own lowerings read it: desugar_hash_iter_with_index) */
+  const char *wnm = nt_str(nt, id, "name");
+  if (wnm && sp_streq(wnm, "each_with_index") && hwi_value_walk_recv(c, id, lc->n0)) {
+    nt_node_set_str(nt, id, "name", "with_index");
+    return 1;
+  }
   int src = sbwi_site(nt, id, &blk, &wi_off);
   if (src < 0) return 0;
   int base = nt->count;
@@ -22069,17 +22110,17 @@ static int stored_enum_write(Compiler *c, int id, int n0) {
     if (rk != NK_ArrayNode && rk != NK_HashNode && rk != NK_RangeNode) return -1;
   }
   if (tm) { m = tm; an = 0; }
-  /* ...and its with_index (`x = a.map.with_index(1)`):
+  /* ...and its with_index or each_with_index (`x = a.map.with_index(1)`):
      the each is that call's block form, which answers the inner method's
      values (a stored with_index pairs the items and keeps no block values) */
   int wi = 0;
-  if (!tm && m && nt_kind(nt, v) == NK_CallNode && sp_streq(m, "with_index")) {
+  if (!tm && m && nt_kind(nt, v) == NK_CallNode && (sp_streq(m, "with_index") || sp_streq(m, "each_with_index"))) {
     int ir = nt_ref(nt, v, "receiver");
     const char *im = ir >= 0 && nt_kind(nt, ir) == NK_CallNode && nt_ref(nt, ir, "block") < 0 &&
                      nt_ref(nt, ir, "arguments") < 0 && nt_ref(nt, ir, "receiver") >= 0 && !nt_safe_nav(nt, ir)
                      ? nt_str(nt, ir, "name") : NULL;
     for (int j = 0; im && meths[j] && !wi; j++) wi = sp_streq(im, meths[j]) && !program_defines_name(nt, n0, im);
-    if (!wi || an > 1) return -1;
+    if (!wi || an > (m[0] == 'w')) return -1;
   }
   if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || !m ||
       an > (wi || sp_streq(m, "find") || sp_streq(m, "gsub") || sp_streq(m, "gsub!")) ||
@@ -22129,7 +22170,9 @@ int desugar_stored_enum_each_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_str(nt, sr, "name", hs);
   nt_node_set_int(nt, sr, "depth", nt_int(nt, nt_ref(nt, id, "receiver"), "depth", 0));
   nt_node_set_ref(nt, id, "receiver", sr);
-  nt_node_set_str(nt, id, "name", nt_str(nt, v, "name"));
+  /* (a stored each_with_index is with_index(0) of the Enumerator it is called on) */
+  { const char *vm = nt_str(nt, v, "name");
+    nt_node_set_str(nt, id, "name", vm && sp_streq(vm, "each_with_index") ? "with_index" : vm); }
   nt_node_set_int(nt, id, "enum_copy", nt_int(nt, v, "enum_copy", -1));
   if (an) {
     int ar = nt_new_node(nt, "ArgumentsNode"), pr = nt_new_node(nt, "LocalVariableReadNode");

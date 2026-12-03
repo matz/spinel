@@ -43788,10 +43788,30 @@ int desugar_forwardable_delegators_left(Compiler *c, LowerCtx *lc, int id) {
 
 /* ---- `&:name` block argument -> `{ |_spx| _spx.name }` (load phase) ---- */
 
+/* A made node spans the `&:name` it stands for, its end too, as the
+   parser's made nodes did: --emit-types places the block there. */
+static void spb_copy_span(NodeTable *nt, int id, int at) {
+  nt_copy_loc(nt, id, at);
+  long long eln = nt_int(nt, at, "node_end_line", 0);
+  if (eln > 0) {
+    nt_node_set_int(nt, id, "node_end_line", eln);
+    nt_node_set_int(nt, id, "node_end_col", nt_int(nt, at, "node_end_col", 0));
+  }
+}
+
+typedef struct { int *ids; int n, cap; } SpbNodes;
+static NtWalkAction spb_collect_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)nt; (void)depth;
+  SpbNodes *v = (SpbNodes *)ud;
+  SP_VEC_ENSURE(v->ids, v->cap, v->n + 1, 8);
+  v->ids[v->n++] = id;
+  return NT_WALK_CONTINUE;
+}
+
 static int spb_new_at(NodeTable *nt, const char *type, int at, long long bi, long long sfile) {
   int id = nt_new_node(nt, type);
   if (id >= 0) {
-    if (at >= 0) nt_copy_loc(nt, id, at);
+    if (at >= 0) spb_copy_span(nt, id, at);
     if (bi) nt_node_set_int(nt, id, "node_bi", bi);
     if (sfile) nt_node_set_int(nt, id, "node_src_file", sfile);
   }
@@ -43812,7 +43832,12 @@ int desugar_sym_proc_block_at(Compiler *c, LowerCtx *lc, int id) {
   int old_expr = nt_ref(nt, id, "expression");
   long long bi = nt_int(nt, id, "node_bi", 0);
   long long sfile = nt_int(nt, id, "node_src_file", 0);
+  long long end_line = nt_int(nt, id, "node_end_line", 0), end_col = nt_int(nt, id, "node_end_col", 0);
   nt_node_reset_keep_loc(nt, id, "BlockNode");
+  if (end_line > 0) {
+    nt_node_set_int(nt, id, "node_end_line", end_line);
+    nt_node_set_int(nt, id, "node_end_col", end_col);
+  }
   if (bi) nt_node_set_int(nt, id, "node_bi", bi);
   if (sfile) nt_node_set_int(nt, id, "node_src_file", sfile);
   nt_node_set_int(nt, id, "sym_proc_block", 1);
@@ -43839,7 +43864,15 @@ int desugar_sym_proc_block_at(Compiler *c, LowerCtx *lc, int id) {
   int stmts = spb_new_at(nt, "StatementsNode", id, bi, sfile);
   nt_node_set_arr(nt, stmts, "body", &call, 1);
   nt_node_set_ref(nt, id, "body", stmts);
-  if (old_expr >= 0) nt_subtree_blank(nt, old_expr);
+  if (old_expr >= 0) {
+    /* the Symbol the block stands for is no expression of the program any
+       more: left placed, --emit-types reported a nil at it */
+    SpbNodes gone = {0};
+    nt_walk_preorder(nt, old_expr, spb_collect_cb, &gone);
+    nt_subtree_blank(nt, old_expr);
+    for (int i = 0; i < gone.n; i++) nt_node_set_int(nt, gone.ids[i], "node_line", 0);
+    free(gone.ids);
+  }
   free(slot);
   free(sym);
   return 1;

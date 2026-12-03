@@ -4842,6 +4842,12 @@ static int cls_value_object_default(Compiler *c, int id, int recv, const char *n
   }
   Scope *os = &c->scopes[omi];
   if (os->yields || (os->blk_param && os->blk_param[0]) || (os->rest_idx >= 0 && !rest_packable_arm(c, os))) return 0;
+  if (os->class_id < 0 && cplan_top_name_reads_class_self(c, name)) {
+    buf_puts(b, " default: sp_raise_cls(\"NotImplementedError\", \"");
+    emit_c_escaped(b, name);
+    buf_puts(b, ": a top-level def that reads self, called with another self than main, is not supported\"); break;");
+    return 1;
+  }
   buf_puts(b, " default: ");
   if (!cplan_cls_arm_takes(c, id, omi, argc, splat)) {
     char am[600];
@@ -4887,6 +4893,30 @@ static int cls_value_object_default(Compiler *c, int id, int recv, const char *n
   free(cb.p);
   buf_puts(b, "; break;");
   return 1;
+}
+
+/* Emit `case <ci>:` arms inside a class-value switch for every Struct class
+   that has no user class-method override of `name` (`members`/`keyword_init?`),
+   skipping any class already emitted in `skip_k[0..nskip-1]`. */
+static int emit_cls_value_struct_record_cases(Compiler *c, int id, const char *name,
+                                              const int *skip_k, int nskip,
+                                              int tk, int tr, TyKind slot, Buf *b) {
+  int emitted = 0;
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    if (!ci->is_struct || (ci->is_data && name[0] != 'm') ||
+        call_target(c, id, i, name, CT_CMETHOD | CT_SHARED, NULL) >= 0) continue;
+    int dup = 0;
+    for (int s = 0; s < nskip && !dup; s++) if (skip_k[s] == i) dup = 1;
+    if (dup) continue;
+    if (name[0] == 'm')
+      buf_printf(b, " case %d: _t%d = %ssp_cls_members(sp_box_class(_t%d))%s; break;", i, tr,
+                 slot == TY_POLY ? "sp_box_poly_array(" : "", tk, slot == TY_POLY ? ")" : "");
+    else
+      buf_printf(b, " case %d: _t%d = sp_cls_keyword_init_p(sp_box_class(_t%d)); break;", i, tr, tk);
+    emitted++;
+  }
+  return emitted;
 }
 
 /* The default arm of a class-value dispatch over a method of Class's own
@@ -6013,6 +6043,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (omi9 >= 0 && (ies9 || ovis9 == SP_VIS_PUBLIC) &&
             !c->scopes[omi9].yields && (!c->scopes[omi9].blk_param || !c->scopes[omi9].blk_param[0]) &&
             (c->scopes[omi9].rest_idx < 0 || rest_packable_arm(c, &c->scopes[omi9])) &&
+            !(c->scopes[omi9].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
             cplan_cls_arm_takes(c, id, omi9, argc, splat9)) {
           TyKind or9 = (TyKind)c->scopes[omi9].ret;
           if (!uret_set9) { uret9 = or9; uret_set9 = 1; }
@@ -6197,7 +6228,13 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           else if (!rdef9 && argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
                    is_record_block_self_cmethod(name) &&
                    (slot9 == TY_POLY || (name[0] == 'm' && slot9 == TY_POLY_ARRAY))) {
-            if (name[0] == 'm')
+            int ovis_rec9 = SP_VIS_PUBLIC;
+            if (cls_value_obj_fallback(c, id, name, &ovis_rec9) >= 0) {
+              emit_cls_value_struct_record_cases(c, id, name, arm_k9, narm9, tk9, tr9, slot9, b);
+              if (!cls_value_object_default(c, id, recv, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, onil9, b))
+                buf_printf(b, " default: %s; break;", rraise9);
+            }
+            else if (name[0] == 'm')
               buf_printf(b, " default: _t%d = %ssp_cls_members(sp_box_class(_t%d))%s; break;", tr9,
                          slot9 == TY_POLY ? "sp_box_poly_array(" : "", tk9, slot9 == TY_POLY ? ")" : "");
             else
@@ -6225,6 +6262,51 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if ((recv_is_var9 || ie_rec_ok9) &&
           ncand9 == 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
           is_record_block_self_cmethod(name)) {
+        int ovis_r9 = SP_VIS_PUBLIC;
+        int omi_r9 = cls_value_obj_fallback(c, id, name, &ovis_r9);
+        int static_struct9 = ie_rci9 >= 0 && c->classes[ie_rci9].is_struct && (!c->classes[ie_rci9].is_data || name[0] == 'm');
+        if (omi_r9 >= 0 && !static_struct9) {
+          TyKind rty_r9 = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
+          int ies_r9 = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
+          int o_ok_r9 = (ies_r9 || ovis_r9 == SP_VIS_PUBLIC) &&
+                        !c->scopes[omi_r9].yields && (!c->scopes[omi_r9].blk_param || !c->scopes[omi_r9].blk_param[0]) &&
+                        (c->scopes[omi_r9].rest_idx < 0 || rest_packable_arm(c, &c->scopes[omi_r9])) &&
+                        !(c->scopes[omi_r9].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
+                        cplan_cls_arm_takes(c, id, omi_r9, argc, 0);
+          TyKind uret_r9 = rty_r9;
+          if (ie_rci9 >= 0)
+            uret_r9 = o_ok_r9 && (TyKind)c->scopes[omi_r9].ret != TY_UNKNOWN ? (TyKind)c->scopes[omi_r9].ret : TY_POLY;
+          else if (o_ok_r9 && (TyKind)c->scopes[omi_r9].ret != uret_r9)
+            uret_r9 = TY_POLY;
+          TyKind slot_r9 = is_scalar_ret(uret_r9) && !ty_is_unknown_or_void(uret_r9)
+                           ? uret_r9 : (ty_is_object(uret_r9) ? uret_r9 : TY_POLY);
+          slot_r9 = repr_call_result_storage(slot_r9);
+          if (repr_of(c, id).kind == RK_BOXED) slot_r9 = TY_POLY;
+          int tk_r9 = ++g_tmp, tr_r9 = ++g_tmp;
+          buf_puts(b, "({ ");
+          Buf hp_r9 = {0}, rb_r9 = {0};
+          Buf *sv_pre_r9 = g_pre; g_pre = &hp_r9;
+          emit_expr(c, recv, &rb_r9);
+          buf_printf(g_pre, "sp_Class _t%d = %s; ", tk_r9, rb_r9.p ? rb_r9.p : "");
+          free(rb_r9.p);
+          g_pre = sv_pre_r9;
+          buf_drain_to(&hp_r9, b);
+          int onil_r9 = oint_kind(slot_r9) && node_is_oint(c, id);
+          char kv_r9[24]; snprintf(kv_r9, sizeof kv_r9, "_t%d", tk_r9);
+          if (onil_r9) buf_printf(b, "%s _t%d = %s; switch (", oint_ctype(slot_r9), tr_r9, oint_nil(slot_r9));
+          else {
+            emit_ctype(c, slot_r9, b);
+            buf_printf(b, " _t%d = %s; switch (", tr_r9, slot_r9 == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, slot_r9));
+          }
+          emit_class_value_key(c, recv, kv_r9, b); buf_puts(b, ") {");
+          if (ie_rci9 < 0) emit_cls_value_struct_record_cases(c, id, name, NULL, 0, tk_r9, tr_r9, slot_r9, b);
+          if (!cls_value_object_default(c, id, recv, name, argc, argv, 0, nt_ref(nt, id, "arguments"), tk_r9, tr_r9, slot_r9, onil_r9, b))
+            buf_printf(b, " default: sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_class_to_s(_t%d))); break;", name, tk_r9);
+          if (slot_r9 == TY_STRBUF && repr_of(c, id).as_ty == TY_STRING && !repr_native_call_handle(c, id))
+            buf_printf(b, " } sp_strbuf_read(_t%d); })", tr_r9);
+          else buf_printf(b, " } _t%d; })", tr_r9);
+          return 1;
+        }
         buf_puts(b, name[0] == 'm' ? "sp_cls_members(sp_box_class(" : "sp_cls_keyword_init_p(sp_box_class(");
         emit_expr(c, recv, b); buf_puts(b, "))");
         return 1;

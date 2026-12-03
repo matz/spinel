@@ -2667,7 +2667,7 @@ int desugar_kernel_reopen(Compiler *c) {
    top-level defs are in statement position and unaliased. */
 typedef struct {
   const char *name;
-  unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked;
+  unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called;
 } TpoEntry;
 
 static int tpo_find_or_add(TpoEntry **arr, int *n, int *cap, const char *name) {
@@ -3026,7 +3026,41 @@ static int tpo_wrap_in_object(NodeTable *nt, int st, int bare_def, int sect) {
 static int tpo_should_promote(const TpoEntry *e) {
   if (!e || !e->has_def || e->blocked) return 0;
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
-  return (e->is_public && (e->reads_self || e->late_public)) || e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
+  return (e->is_public && (e->reads_self || e->late_public)) || (e->reads_self && e->ie_called) || e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
+}
+
+static void tpo_mark_ie_block_calls(const NodeTable *nt, int id, TpoEntry *ents, int nent) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
+  if (k == NK_CallNode) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
+      if (ei >= 0) ents[ei].ie_called = 1;
+    }
+  }
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
+    tpo_mark_ie_block_calls(nt, nt_ref_at(nt, id, i), ents, nent);
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) tpo_mark_ie_block_calls(nt, a[j], ents, nent);
+  }
+}
+
+static int tpo_stmts_has_main_sclass(const NodeTable *nt, int stmts) {
+  if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return 0;
+  int bn = 0; const int *bb = nt_arr(nt, stmts, "body", &bn);
+  for (int i = 0; i < bn; i++) {
+    int st = bb[i];
+    NodeKind k = nt_kind(nt, st);
+    if (k == NK_SingletonClassNode) return 1;
+    if (k == NK_DefNode) {
+      int r = nt_ref(nt, st, "receiver");
+      if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) return 1;
+    }
+  }
+  return 0;
 }
 
 static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_body,
@@ -3133,6 +3167,26 @@ int desugar_top_public_object(Compiler *c) {
     tpo_mark_self_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), 1, ents, nent, visited);
   }
   free(visited);
+  int need_ie_scan = 0;
+  for (int i = 0; i < nent && !need_ie_scan; i++)
+    if (ents[i].has_def && !ents[i].blocked && ents[i].reads_self && !tpo_should_promote(&ents[i]))
+      need_ie_scan = 1;
+  if (need_ie_scan) {
+    int has_ie = 0, has_main_sg = 0;
+    for (int r = 0; r < nt_nroots(nt) && !has_main_sg; r++)
+      if (tpo_stmts_has_main_sclass(nt, nt_ref(nt, nt_root(nt, r), "statements"))) has_main_sg = 1;
+    if (!has_main_sg) {
+      NT_FOREACH_KIND(nt, NK_CallNode, cid) {
+        if (is_instance_eval_family(nt_str(nt, cid, "name"))) { has_ie = 1; break; }
+      }
+    }
+    if (has_ie) {
+      NT_FOREACH_KIND(nt, NK_BlockNode, bl)
+        tpo_mark_ie_block_calls(nt, nt_ref(nt, bl, "body"), ents, nent);
+      NT_FOREACH_KIND(nt, NK_LambdaNode, bl)
+        tpo_mark_ie_block_calls(nt, nt_ref(nt, bl, "body"), ents, nent);
+    }
+  }
   int any = 0;
   for (int i = 0; i < nent && !any; i++) any = tpo_should_promote(&ents[i]);
   if (!any) { free(ents); return 0; }

@@ -11585,12 +11585,20 @@ static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const ch
   emit_unbox_text(c, mt, vtxt, &u);
   if (mt == TY_STRBUF) buf_puts(&u, ")");
   int obj = ty_is_object(mt) && !c->classes[ty_object_class(mt)].is_value_type;
+  int arr = ty_is_array(mt), hsh = ty_is_hash(mt);
+  const char *rcls = mt == TY_RANGE ? "SP_BUILTIN_RANGE" : mt == TY_FLOAT_RANGE ? "SP_BUILTIN_FLOAT_RANGE"
+                   : mt == TY_STR_RANGE ? "SP_BUILTIN_STR_RANGE" : mt == TY_TIME_RANGE ? "SP_BUILTIN_TIME_RANGE"
+                   : mt == TY_OBJ_RANGE ? "SP_BUILTIN_OBJ_RANGE" : NULL;
+  int rval = mt == TY_RANGE || mt == TY_FLOAT_RANGE || mt == TY_STR_RANGE;
+  int poly_hsh = mt == TY_SYM_POLY_HASH || mt == TY_STR_POLY_HASH || mt == TY_POLY_POLY_HASH;
   const char *kind = mt == TY_INT ? "Integer" : mt == TY_FLOAT ? "Float" : str ? "String"
                    : mt == TY_SYMBOL ? "Symbol" : mt == TY_BOOL ? "true or false"
-                   : obj ? c->classes[ty_object_class(mt)].name : NULL;
-  int fits = vt == mt || (vt == TY_NIL && (ty_is_int_or_float(mt) || str || obj)) ||
+                   : obj ? c->classes[ty_object_class(mt)].name
+                   : arr ? "Array" : hsh ? "Hash" : rcls ? "Range" : NULL;
+  int fits = vt == mt || (vt == TY_NIL && (ty_is_int_or_float(mt) || str || obj || arr || hsh || (rcls && !rval))) ||
              (vt == TY_INT && mt == TY_FLOAT) || (str && (ty_is_string(vt))) ||
-             (obj && ty_is_object(vt) && is_descendant(c, ty_object_class(vt), ty_object_class(mt)));
+             (obj && ty_is_object(vt) && is_descendant(c, ty_object_class(vt), ty_object_class(mt))) ||
+             (arr && ty_is_array(vt)) || (hsh && ty_is_hash(vt) && poly_hsh);
   if (fits || !kind) {
     buf_puts(b, u.p ? u.p : "");
     free(u.p);
@@ -11603,6 +11611,15 @@ static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const ch
     else if (str) buf_printf(b, "sp_rbval_is_string(%s) || %s.tag == SP_TAG_NIL || sp_poly_is_strbuf(%s)", vtxt, vtxt, vtxt);
     else if (mt == TY_SYMBOL) buf_printf(b, "%s.tag == SP_TAG_SYM", vtxt);
     else if (mt == TY_BOOL) buf_printf(b, "%s.tag == SP_TAG_BOOL", vtxt);
+    else if (arr) buf_printf(b, "%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id))", vtxt, vtxt, vtxt);
+    else if (hsh) {
+      if (poly_hsh) buf_printf(b, "%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(%s.cls_id))", vtxt, vtxt, vtxt);
+      else buf_printf(b, "%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && %s.cls_id == %s)", vtxt, vtxt, vtxt, hash_box_cls(mt));
+    }
+    else if (rcls) {
+      if (!rval) buf_printf(b, "%s.tag == SP_TAG_NIL || ", vtxt);
+      buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == %s && %s.v.p)", vtxt, vtxt, rcls, vtxt);
+    }
     else {
       buf_printf(b, "%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && (0", vtxt, vtxt);
       for (int k = 0; k < c->nclasses; k++)
@@ -11613,7 +11630,8 @@ static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const ch
   }
   else buf_puts(b, "(");
   buf_printf(b, "(sp_raise_cls(\"TypeError\", sp_sprintf(\"cannot store %%s into a Struct member Spinel typed as %s"
-                " (the member was not widened for this store)\", sp_poly_class_name(%s))), %s))", kind, vtxt, u.p);
+                " (the member was not widened for this store)\", sp_poly_class_name(%s))), %s))",
+             kind, vtxt, rval ? default_value_from_compiler(c, mt) : u.p);
   free(u.p);
 }
 

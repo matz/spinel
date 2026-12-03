@@ -12764,9 +12764,7 @@ typedef struct PivsFacts {
   size_t *dirty_slots;
   int ndirty_slots, cdirty_slots;
   int query, sweep, active;  /* active: the memo entry the query fills, -1 for none */
-  int hash_mode;            /* the query's: 0 classes, 1 Hash origins, 2 callables, 3 the classes through
-                               the calls and attr readers the value reaches (poly_recv_classes_followed):
-                               1's arms, 0's strictness (no initialize argument, no walk past a failure) */
+  int hash_mode;            /* the query's: 0 classes, 1 Hash origins, 2 callables */
   int init_args;            /* the query follows an initialize parameter through the arguments
                                of the `K.new` calls that reach it (presence and Hash origin queries) */
   int init_walk;            /* a Hash origins query is inside such a walk (pivs_unfollowed) */
@@ -13689,94 +13687,7 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
       int ms[CPT_MAX], vals[64], nm = cplan_targets(c, v, ms, CPT_MAX);
       c->pivs->memo[c->pivs->active].typed = 1;
       if (nm < 0) return 0;
-      /* The followed walk (mode 3): the attr readers of the name answer the
-         call too, beside the methods cplan_targets lists, each the stores
-         of its ivar in the class declaring it and the values of each call of
-         its writer; so a Hash an attr of one class holds bounds the receiver
-         of a store through it, where a Struct of the program would otherwise
-         be taken as reachable. A name a builtin class, every object or a
-         native class answers may answer the call (`.first` of an Array): the
-         readers bound nothing then, nor do the methods. */
-      int attrs = 0;
-      if (c->pivs->hash_mode == 3) {
-        const char *rn = nt_str(nt, v, "name");
-        int ra = nt_ref(nt, v, "arguments"), rac = 0;
-        if (ra >= 0) nt_arr(nt, ra, "arguments", &rac);
-        if (!rn || rac != 0 || nt_ref(nt, v, "block") >= 0 || nt_ref(nt, v, "receiver") < 0 || elems) return -1;
-        if (builtin_object_method_known(rn)) return -1;
-        { int bi = 0; if (builtin_next_class_answering(&bi, rn)) return -1; }
-        char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", rn);
-        if (pivs_ix_first(c, PX_SYMBOL, ivn) >= 0) return -1;
-        /* `K.name` on a constant that names a class or module of the
-           program: a `class << self` attr reader of K answers from K's
-           class-level ivar, so the stores of that ivar in K and the values
-           of each `K.name = v` bound the call, as an instance reader's do
-           below; a class method of the name is followed with the targets
-           as before. An accessor with storage of its own bounds nothing,
-           and the instance readers do not answer a call on the class. A
-           constant holding an instance (`REG = Registry.new`) is no class:
-           its readers are the instance readers below. One holding a class
-           known only at run time (`K = cond ? A : B`, class_recv_is_dynamic)
-           names no class whose readers could bound the call, and the
-           instance readers do not answer it either: unbounded. */
-        int rr = nt_ref(nt, v, "receiver");
-        NodeKind rrk = nt_kind(nt, rr);
-        int kc = nt_is_const_ref_kind(rrk) ? const_node_class_index(c, rr) : -1;
-        if (kc < 0 && (nt_is_const_ref_kind(rrk)) && class_recv_is_dynamic(c, rr)) return -1;
-        if (kc >= 0 && kc < c->nclasses) {
-          ClassInfo *ck = &c->classes[kc];
-          if (ck->is_native_class) return -1;
-          if (comp_is_sg_reader(ck, rn)) {
-            if (!comp_is_sg_civ(ck, rn) || comp_ivar_index(ck, ivn) < 0) return -1;
-            if (!pivs_var_stores(c, NK_InstanceVariableReadNode, ivn, kc, set, depth + 1)) return 0;
-            if (comp_is_sg_writer(ck, rn)) {
-              char wn[262]; snprintf(wn, sizeof wn, "%s=", rn);
-              NT_FOREACH_KIND(nt, NK_CallNode, w) {
-                const char *cn = nt_str(nt, w, "name");
-                if (!cn || !sp_streq(cn, wn) || nt_ref(nt, w, "receiver") < 0) continue;
-                int wa = nt_ref(nt, w, "arguments"), wac = 0;
-                const int *wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wac) : NULL;
-                if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
-              }
-            }
-            attrs++;
-          }
-        }
-        else for (int k = 0; k < c->nclasses; k++) {
-          ClassInfo *ck = &c->classes[k];
-          if (ck->is_native_class) { if (comp_native_method_find(c, k, rn, 0, 0) >= 0) return -1; continue; }
-          if (!comp_is_reader(ck, rn)) continue;
-          if (comp_ivar_index(ck, ivn) < 0) return -1;
-          if (!pivs_var_stores(c, NK_InstanceVariableReadNode, ivn, k, set, depth + 1)) return 0;
-          if (comp_is_writer(ck, rn) || comp_is_sg_writer(ck, rn)) {
-            char wn[262]; snprintf(wn, sizeof wn, "%s=", rn);
-            NT_FOREACH_KIND(nt, NK_CallNode, w) {
-              const char *cn = nt_str(nt, w, "name");
-              if (!cn || !sp_streq(cn, wn) || nt_ref(nt, w, "receiver") < 0) continue;
-              int wac; const int *wav = nt_call_args(nt, w, &wac);
-              if (wac != 1 || !pivs_value(c, nt_paren_single(nt, wav[0]), set, depth + 1)) return 0;
-            }
-          }
-          if (ck->is_struct && !ck->is_data) {
-            int rm = comp_ivar_index(ck, ivn);
-            if (rm >= 0 && rm < ck->nmembers) {
-              NT_FOREACH_KIND(nt, NK_CallNode, w) {
-                const char *cn = nt_str(nt, w, "name");
-                int wr = nt_ref(nt, w, "receiver");
-                if (!cn || !is_index_assign(cn) || wr < 0) continue;
-                int wac; const int *wav = nt_call_args(nt, w, &wac);
-                if (wac != 2 || nt_ref(nt, w, "block") >= 0) continue;
-                if (cls_fact_excludes(c, wr, k)) continue;
-                int lo, hi;
-                if (!struct_aset_members(c, w, k, &lo, &hi) || rm < lo || rm >= hi) continue;
-                if (!pivs_value(c, nt_paren_single(nt, wav[1]), set, depth + 1)) return 0;
-              }
-            }
-          }
-          attrs++;
-        }
-      }
-      if (nm == 0) return attrs ? 1 : -1;
+      if (nm == 0) return -1;
       for (int i = 0; i < nm; i++) {
         /* a method whose return an --rbs signature pins to a concrete Hash
            keeps the Hash it declares: its literal is not widened (the C
@@ -14278,13 +14189,6 @@ const int *poly_recv_classes(Compiler *c, int call, int *n) {
   const int *cls;
   return pivs_call_set(c, call, &cls, n, 0) ? cls : NULL;
 }
-/* See analyze.h: the walk that follows the methods and attr readers a call reaches (mode 3): the arms
-   of the Hash-origin walk, with none of its leniency (an initialize argument is not followed, and a
-   failure is a failure), so a bound it answers holds. */
-const int *poly_recv_classes_followed(Compiler *c, int call, int *n) {
-  const int *cls;
-  return pivs_call_set(c, call, &cls, n, 3) ? cls : NULL;
-}
 /* See analyze.h. */
 int poly_recv_may_be(Compiler *c, int call, int k) {
   if (is_builtin_reopen(c->classes[k].name)) return 1;   /* (a reopened builtin: its values are no tracked instances) */
@@ -14743,8 +14647,6 @@ static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, Struct
     if (ms && ms->def_node >= 0 && ms->name && !ms->reachable) return 0; }
   int v = nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", NULL)[1];
   TyKind vt = infer_type(c, v);
-  int handle = an_arg_is_shared_handle(c, nt_paren_single(nt, v));
-  if (handle) vt = TY_POLY;
   if (vt == TY_UNKNOWN) return 0;
   const int *ks = &one;
   int nk = 1, unknown = 0;

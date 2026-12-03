@@ -22,9 +22,6 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k);
    of them, or NULL when the analysis cannot bound them (analyze_scope.c) */
 /* Kernel#String uses its argument as the conversion's implicit receiver. */
 const int *poly_recv_classes(Compiler *c, int call, int *n);
-/* the same through the methods and attr readers the receiver call reaches (the Hash-origin walk's arms, strict
-   about what it cannot bound), for a rule that runs after the inference settled */
-const int *poly_recv_classes_followed(Compiler *c, int call, int *n);
 /* Does an instantiated class of the program that the boxed receiver of `call`
    can be (any, when the walk does not bound it) define a method `name`? */
 int poly_recv_defines(Compiler *c, int call, const char *name);

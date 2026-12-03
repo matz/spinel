@@ -4879,6 +4879,10 @@ static const char *sp_MatchData_aref_poly(sp_MatchData *m, sp_RbVal k) {
    Array (sp_poly_cold.c) */
 sp_RbVal sp_MatchData_aref_poly_v(sp_MatchData *m, sp_RbVal k);
 sp_oint sp_MatchData_bytebegin_poly(sp_MatchData *m, sp_RbVal k);
+sp_oint sp_MatchData_begin_poly(sp_MatchData *m, sp_RbVal k);
+sp_oint sp_MatchData_end_poly(sp_MatchData *m, sp_RbVal k);
+sp_IntArray *sp_MatchData_offset_poly(sp_MatchData *m, sp_RbVal k);
+sp_RbVal sp_MatchData_match_length_poly(sp_MatchData *m, sp_RbVal k);
 sp_oint sp_MatchData_byteend_poly(sp_MatchData *m, sp_RbVal k);
 sp_IntArray *sp_MatchData_byteoffset_poly(sp_MatchData *m, sp_RbVal k);
 const char *sp_MatchData_match_poly(sp_MatchData *m, sp_RbVal k);

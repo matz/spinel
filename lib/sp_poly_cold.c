@@ -2339,6 +2339,49 @@ sp_oint sp_MatchData_bytebegin_poly(sp_MatchData *m, sp_RbVal k) {
   return sp_MatchData_bytebegin(m, sp_poly_arg_int_chk(k));
 }
 
+/* ...and the character-offset readers the same way: a Symbol or a String
+   read out of a container or a widened local named a group, where it was
+   converted as an index and raised TypeError */
+sp_oint sp_MatchData_begin_poly(sp_MatchData *m, sp_RbVal k) {
+  SP_GC_ROOT(m); SP_GC_ROOT_RBVAL(k);
+  if (k.tag == SP_TAG_SYM) return sp_MatchData_begin_name(m, sp_sym_to_s((sp_sym)k.v.i));
+  if (sp_rbval_is_string(k)) {
+    const char *nm = sp_rbval_string_bytes(k);
+    return sp_MatchData_begin_name(m, nm ? nm : sp_str_empty);
+  }
+  return sp_MatchData_begin(m, sp_poly_arg_int_chk(k));
+}
+
+sp_oint sp_MatchData_end_poly(sp_MatchData *m, sp_RbVal k) {
+  SP_GC_ROOT(m); SP_GC_ROOT_RBVAL(k);
+  if (k.tag == SP_TAG_SYM) return sp_MatchData_end_name(m, sp_sym_to_s((sp_sym)k.v.i));
+  if (sp_rbval_is_string(k)) {
+    const char *nm = sp_rbval_string_bytes(k);
+    return sp_MatchData_end_name(m, nm ? nm : sp_str_empty);
+  }
+  return sp_MatchData_end(m, sp_poly_arg_int_chk(k));
+}
+
+sp_IntArray *sp_MatchData_offset_poly(sp_MatchData *m, sp_RbVal k) {
+  SP_GC_ROOT(m); SP_GC_ROOT_RBVAL(k);
+  if (k.tag == SP_TAG_SYM) return sp_MatchData_offset_name(m, sp_sym_to_s((sp_sym)k.v.i));
+  if (sp_rbval_is_string(k)) {
+    const char *nm = sp_rbval_string_bytes(k);
+    return sp_MatchData_offset_name(m, nm ? nm : sp_str_empty);
+  }
+  return sp_MatchData_offset(m, sp_poly_arg_int_chk(k));
+}
+
+sp_RbVal sp_MatchData_match_length_poly(sp_MatchData *m, sp_RbVal k) {
+  SP_GC_ROOT(m); SP_GC_ROOT_RBVAL(k);
+  if (k.tag == SP_TAG_SYM) return sp_MatchData_match_length_name(m, sp_sym_to_s((sp_sym)k.v.i));
+  if (sp_rbval_is_string(k)) {
+    const char *nm = sp_rbval_string_bytes(k);
+    return sp_MatchData_match_length_name(m, nm ? nm : sp_str_empty);
+  }
+  return sp_MatchData_match_length(m, sp_poly_arg_int_chk(k));
+}
+
 sp_oint sp_MatchData_byteend_poly(sp_MatchData *m, sp_RbVal k) {
   SP_GC_ROOT(m); SP_GC_ROOT_RBVAL(k);
   if (k.tag == SP_TAG_SYM) return sp_MatchData_byteend_name(m, sp_sym_to_s((sp_sym)k.v.i));

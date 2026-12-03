@@ -7242,6 +7242,40 @@ static int refl_md_kernel_rows(Compiler *c, int k, const ReflNames *asked, Buf *
   buf_puts(rows, "      if (inherit && (mask & 4) && sp_nomethod_kernel_private(name)) return 1;\n");
   return 1;
 }
+/* The rows of the Kernel module itself (kci its class, -1 where the program
+   gives it none): a reopened Kernel's defs, which desugar_kernel_reopen
+   hoists to main and copies into Object, so that no table of Kernel's holds
+   them, at the visibility the program gives them; and Kernel's private
+   functions. Both are Kernel's own methods, with inherit or without. Only
+   the names the callers ask (asked; NULL where one asks by a value). The
+   count of rows. */
+static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn, const ReflNames *asked, Buf *rows) {
+  int oc = comp_core_class(c, CORE_OBJECT), n = 0;
+  for (int i = 0; i < nn && oc >= 0; i++) {
+    const char *qm = names[i];
+    if (!cplan_kernel_def(c, qm) || call_target(c, -1, oc, qm, CT_OWN, NULL) < 0) continue;
+    int vis = core_bit_of_vis(cplan_program_method_vis(c, -1, oc, qm, 0));
+    if (vis < 0) continue;
+    buf_puts(rows, "      if (!strcmp(name, \"");
+    emit_c_escaped(rows, qm);
+    buf_printf(rows, "\")) return (%d & mask) != 0;\n", vis);
+    n++;
+  }
+  /* (a function an undef takes away answers false; asked by a value, the run time's list answers the others) */
+  for (int i = 0; kernel_private_method_at(i); i++) {
+    const char *kn = kernel_private_method_at(i);
+    if ((asked && !refl_names_has(asked, kn)) || cplan_kernel_def(c, kn)) continue;
+    int undef = kci >= 0 && cplan_undefined(c, kci, 0, kn);
+    if (!undef && !asked) continue;
+    buf_printf(rows, "      if (!strcmp(name, \"%s\")) return %s;\n", kn, undef ? "0" : "(mask & 4) != 0");
+    n++;
+  }
+  if (!asked) {
+    buf_puts(rows, "      if ((mask & 4) && sp_nomethod_kernel_private(name)) return 1;\n");
+    n++;
+  }
+  return n;
+}
 void emit_refl_method_defined(Compiler *c, Buf *b) {
   /* every name a method or attr accessor of any class carries; where every
      caller names its method by a literal, those names alone: a row of
@@ -7256,6 +7290,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   buf_puts(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
   buf_puts(b, "  if (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
               "      !strcmp(name, \"initialize_clone\") || !strcmp(name, \"initialize_dup\")) return (mask & 4) != 0;\n");
+  int kci = comp_core_class(c, CORE_KERNEL);
   buf_puts(b, "  switch ("); emit_class_value_key(c, -1, "k", b); buf_puts(b, ") {\n");
   for (int k = 0; k < c->nclasses; k++) {
     Buf rows; memset(&rows, 0, sizeof rows);
@@ -7295,11 +7330,19 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       nrows++;
     }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
+    if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
       buf_puts(b, rows.p);
       buf_puts(b, "      break;\n");
     }
+    free(rows.p);
+  }
+  /* (the Kernel module where the program gives it no class: the builtin's value) */
+  if (kci < 0 && builtin_class_id("Kernel")) {
+    Buf rows; memset(&rows, 0, sizeof rows);
+    if (refl_md_kernel_module_rows(c, -1, names, nn, only ? &asked : NULL, &rows))
+      buf_printf(b, "    case %d:\n%s      break;\n", builtin_class_id("Kernel"), rows.p);
     free(rows.p);
   }
   buf_puts(b, "  }\n");

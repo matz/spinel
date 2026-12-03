@@ -1492,18 +1492,71 @@ static void prog_note_rescues(Compiler *c) {
   free(scc);
 }
 
+/* Is missing require node `id` lexically guarded by an enclosing rescue
+   clause that catches LoadError (LoadError, ScriptError, Exception, bare or
+   root-scoped, without the program writing that constant where the clause
+   looks it up)? Unlike prog_rescue_runs (which drives dead-branch and
+   sure-execution analysis), this does not bail out on unrelated computed
+   send/const_set calls elsewhere in the program, and also recognises a
+   require after earlier statements in the begin, a subsequent rescue
+   clause, or a clause with retry. */
+static int prog_has_computed_const_set(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    int u = 0, an = 0;
+    const char *m = call_sent_name(nt, v[i], &u);
+    if (!m || !is_const_set_name(m)) continue;
+    const int *av = call_args(nt, v[i], &an);
+    if (an <= u) return 1;
+    NodeKind ak = nt_kind(nt, av[u]);
+    const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[u], "value")
+                    : ak == NK_StringNode ? nt_str(nt, av[u], "content") : NULL;
+    if (!lit || !lit[0]) return 1;
+  }
+  return 0;
+}
+
+static int prog_missing_require_rescued(Compiler *c, const int *parent, int id) {
+  const NodeTable *nt = c->nt;
+  if (prog_has_computed_const_set(c)) return 0;
+  for (int cur = id, p = parent[id]; p >= 0; cur = p, p = parent[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_BeginNode && nt_ref(nt, p, "statements") == cur) {
+      for (int rc = nt_ref(nt, p, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent")) {
+        int n = 0;
+        const int *v = nt_arr(nt, rc, "exceptions", &n);
+        for (int i = 0; i < n; i++) {
+          NodeKind k = nt_kind(nt, v[i]);
+          const char *nm = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, v[i], "parent") < 0)
+                           ? nt_str(nt, v[i], "name") : NULL;
+          if (!nm || prog_rescue_name_written(c, parent, rc, nm)) return 0;
+          if (is_load_error_catch_name(nm)) return 1;
+          /* Ruby evaluates rescue class expressions in order before matching;
+             only known defined builtin exception/class/module constants are
+             guaranteed not to raise ahead of a later LoadError clause. */
+          if (!is_builtin_exception_name(nm) && !is_builtin_class_name(nm) && !is_builtin_module_name(nm))
+            return 0;
+        }
+      }
+    }
+    if (nt_is_callable_kind(pk) || nt_is_class_or_mod_kind(pk) || pk == NK_SingletonClassNode)
+      break;
+  }
+  return 0;
+}
+
 /* The warning a require of no file gets where the program runs it (seen,
-   prog_reach), unless the clause its begin's body runs for it catches the
-   LoadError it raises (prog_rescue_runs: the fat-binary fallback,
+   prog_reach), unless an enclosing rescue clause catches the LoadError it
+   raises (prog_missing_require_rescued: the fat-binary fallback,
    `require "x/#{v}/x_native" rescue LoadError require "x/x_native"`). */
 static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
   const NodeTable *nt = c->nt;
   const int *parent = comp_parent_map(c);
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     if (seen[id] != 1 || !is_load_how_missing(nt_str(nt, id, "how"))) continue;
-    int list = parent[id], b = list >= 0 ? parent[list] : -1;
-    if (b >= 0 && nt_kind(nt, b) == NK_BeginNode && nt_ref(nt, b, "statements") == list &&
-        prog_rescue_runs(nt, nt_ref(nt, b, "rescue_clause")) == 1) continue;
+    if (prog_missing_require_rescued(c, parent, id)) continue;
     int r = prog_root_of(c, parent, id);
     const char *file = r >= 0 ? nt_str(nt, r, "file_path") : nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
     /* --strict-require (spin build): a require no file answers is a

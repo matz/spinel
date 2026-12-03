@@ -268,6 +268,7 @@ struct LoadRecord {
   unsigned char unseen;      /* elab_runs_unseen's memo: 1 no, 2 yes */
   unsigned char consts;      /* lr_const_seen's memo: 1 the program makes constants only as it writes them, 2 not */
   struct { int node; char *name; } *srcw; int nsrcw;   /* the constant writes the source has, before any pass (elab_note_const_writes) */
+  int *cs_calls; int ncs_calls, ccs_calls; unsigned cs_ver; unsigned long cs_edits; unsigned char cs_built; /* unlowered literal const_set CallNodes */
   /* the value constants' entities elab_const_keys keyed: each one's key,
      and by node, the entity + 1 a write is of or a read names (0: none, a
      class's, or a node made since) */
@@ -15286,8 +15287,73 @@ static int lr_may_name_object(const LoadRecord *r, const NodeTable *nt, int cp) 
   return !leaf || is_object_class_name(leaf) || lr_srcw_next(r, nt, leaf, -1, 1) >= 0;
 }
 
+/* Literal constant name written by a const_set (or autoload with `unheld`)
+   CallNode, including through a literal send chain; NULL for any other call
+   or a computed constant name. */
+static const char *lr_call_const_name(const NodeTable *nt, int id, int unheld) {
+  if (nt_kind(nt, id) != NK_CallNode) return NULL;
+  int u = 0, an = 0;
+  const char *m = call_sent_name(nt, id, &u);
+  if (!m || (!is_const_set_name(m) && !(unheld && is_autoload_name(m)))) return NULL;
+  const int *av = call_args(nt, id, &an);
+  for (int j = 0; j < u; j++) {
+    NodeKind k = nt_kind(nt, av[j]);
+    if (k == NK_SplatNode || k == NK_ForwardingArgumentsNode) return NULL;
+  }
+  return u < an ? vis_arg_name(nt, av[u]) : NULL;
+}
+
+static void lr_cs_calls_ensure(LoadRecord *r, const NodeTable *nt) {
+  if (r->cs_built && r->cs_ver == nt->version && r->cs_edits == nt->edits) return;
+  r->ncs_calls = 0;
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    if (!lr_call_const_name(nt, v[i], 0)) continue;
+    SP_VEC_ENSURE(r->cs_calls, r->ccs_calls, r->ncs_calls + 1, 8);
+    r->cs_calls[r->ncs_calls++] = v[i];
+  }
+  r->cs_ver = nt->version;
+  r->cs_edits = nt->edits;
+  r->cs_built = 1;
+}
+
+/* Does any unlowered literal const_set CallNode in the tree write `name`?
+   With `top`, only where the receiver may be Object: an explicit receiver
+   lr_may_name_object accepts (including any non-constant expression such as a
+   hook parameter `base`), or an implicit/self receiver outside a non-Object
+   class/module body (including inside a method or block, where `self` may be
+   Object via a mixin). */
+static int lr_call_writes_const_in_tree(LoadRecord *r, const NodeTable *nt, const int *par,
+                                        const char *name, int top) {
+  lr_cs_calls_ensure(r, nt);
+  for (int i = 0; i < r->ncs_calls; i++) {
+    int id = r->cs_calls[i];
+    const char *cn = lr_call_const_name(nt, id, 0);
+    if (!cn || !sp_streq(cn, name)) continue;
+    if (!top) return 1;
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
+      if (lr_may_name_object(r, nt, rv)) return 1;
+      continue;
+    }
+    int in_call = 0, body_hdr = -1;
+    for (int a = par[id], from = id; a >= 0; from = a, a = par[a]) {
+      NodeKind ak = nt_kind(nt, a);
+      if (nt_is_callable_kind(ak)) { in_call = 1; break; }
+      if (nt_is_module_body_kind(ak) && nt_ref(nt, a, "body") == from) { body_hdr = a; break; }
+    }
+    if (in_call || body_hdr < 0 ||
+        (nt_kind(nt, body_hdr) != NK_SingletonClassNode &&
+         lr_may_name_object(r, nt, nt_ref(nt, body_hdr, "constant_path"))))
+      return 1;
+  }
+  return 0;
+}
+
 /* Does the program's source write constant `name` (a write of any form, a
-   class or module header; elab_note_const_writes)? With `top`, only where
+   class or module header, or an unlowered literal const_set;
+   elab_note_const_writes)? With `top`, only where
    a lookup from the top level finds it: in Object, or a class the source
    does not tell apart from it. A write in the body of a header that names
    another class (lr_may_name_object), in a singleton class's body, or by a
@@ -15308,15 +15374,16 @@ int elab_source_writes_const(Compiler *c, const char *name, int top) {
     }
     if (in_top) return 1;
   }
-  return 0;
+  return lr_call_writes_const_in_tree(r, nt, par, name, top);
 }
 
 /* Does the source give `name` a value that no constant spells: a write other than a header whose value is not a
    constant (`E = PKeyError`: that constant's own writes asked in turn, to a bound), nor `Class.new` or
    `Class.new(C)` of one? A class made of constants alone is below the classes the program names, so below
    LoadError only where the program spells it. */
-static int lr_src_opaque(const LoadRecord *r, const NodeTable *nt, const char *name, int depth) {
+static int lr_src_opaque(LoadRecord *r, const NodeTable *nt, const char *name, int depth) {
   if (depth <= 0) return 1;
+  if (lr_call_writes_const_in_tree(r, nt, NULL, name, 0)) return 1;
   for (int i = lr_srcw_next(r, nt, name, -1, 1); i >= 0; i = lr_srcw_next(r, nt, name, i, 1)) {
     int w = r->srcw[i].node;
     NodeKind wk = nt_kind(nt, w);
@@ -15345,24 +15412,48 @@ int elab_source_const_opaque(Compiler *c, const char *name) {
 
 /* See analyze.h. */
 int elab_source_values_const(Compiler *c, const char *name) {
-  return lr_srcw_next(lr_get(c), c->nt, name, -1, 1) >= 0;
+  LoadRecord *r = lr_get(c);
+  return lr_srcw_next(r, c->nt, name, -1, 1) >= 0 || lr_call_writes_const_in_tree(r, c->nt, NULL, name, 0);
 }
 
 /* May the program write a constant, one already held included, under a
-   name its source does not spell: by const_set or an eval of a String
-   (also through a send), or by a send of a name it computes? With `unheld`,
-   also where it defines one only while the name holds nothing: by an
-   autoload (one of a held name does nothing), or in a const_missing it
-   defines. Read from the tree as it stands (the caller keeps the answer). */
+   name its source does not spell: by a non-literal const_set or an eval of
+   a String (also through a send), or by a send of a computed name carrying
+   enough arguments (or a splat/`...`) to reach const_set/autoload? Literal
+   const_set/autoload names are accounted for per name instead (in
+   elab_source_writes_const and lr_final_index). With `unheld`, also where it
+   defines one only while the name holds nothing: by a non-literal autoload,
+   or in a const_missing it defines. Read from the tree as it stands (the
+   caller keeps the answer). */
 int elab_consts_by_value(Compiler *c, int unheld) {
   const NodeTable *nt = c->nt;
   int hit = 0, n = 0;
   const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; !hit && i < n; i++) {
-    const char *m = call_sent_name(nt, v[i], NULL);
-    int an = 0;
-    call_args(nt, v[i], &an);
-    hit = !m || is_const_set_name(m) || (unheld && is_autoload_name(m)) || (is_code_eval_name(m) && an > 0);
+    int u = 0, an = 0;
+    const char *m = call_sent_name(nt, v[i], &u);
+    const int *av = call_args(nt, v[i], &an);
+    if (!m) {
+      /* A computed send with fewer than 2 forwarded arguments (and no splat
+         or `...`) cannot call const_set(name, val) or autoload(name, path);
+         nor does Spinel's dynamic send dispatch to code-eval forms (same
+         bound as lr_marshal_load and lr_send_names_nothing). */
+      int splat = 0;
+      for (int j = 0; !splat && j < an; j++) {
+        NodeKind k = nt_kind(nt, av[j]);
+        splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
+      }
+      hit = splat || an - u >= 2;
+    } else if (is_const_set_name(m) || (unheld && is_autoload_name(m))) {
+      hit = lr_call_const_name(nt, v[i], unheld) == NULL;
+    } else if (is_code_eval_name(m)) {
+      int splat = 0;
+      for (int j = 0; !splat && j < u; j++) {
+        NodeKind k = nt_kind(nt, av[j]);
+        splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
+      }
+      hit = splat || an > u;
+    }
   }
   v = unheld ? nt_nodes_of_kind(nt, NK_DefNode, &n) : NULL;
   for (int i = 0; !hit && v && i < n; i++) hit = is_const_missing_name(nt_str(nt, v[i], "name"));
@@ -15426,12 +15517,22 @@ static void lr_final_index(Compiler *c) {
       if (e < 0 || r->st[e].region != 0) f->unseen = 1;
     }
   }
-  /* a remove_const, and a send of a name the record cannot read */
+  /* a remove_const, a literal const_set/autoload (not ordered by the record),
+     and a send of a name the record cannot read */
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     int ac = 0, a = 0;
     const int *av = call_args(nt, n, &ac);
     const char *m = call_sent_name(nt, n, &a);
     if (!m) { r->fin_calls = 1; continue; }
+    if (is_const_set_name(m) || is_autoload_name(m)) {
+      const char *k = lr_call_const_name(nt, n, 1);
+      if (k) {
+        struct LrFinal *f = lr_final(r, k, 1);
+        f->unseen = 1;
+        if (is_const_set_name(m)) f->writes++;
+      }
+      continue;
+    }
     if (!is_remove_const_name(m)) continue;
     const char *k = a < ac ? vis_arg_name(nt, av[a]) : NULL;
     if (k) lr_final(r, k, 1)->removed = 1;
@@ -16716,6 +16817,7 @@ void elab_free(Compiler *c) {
   free(r->names); free(r->defs); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr); free(r->auto_owner); free(r->auto_forms);
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);
   free(r->srcw);
+  free(r->cs_calls);
   free(r->slot); free(r->slot_head); free(r->slotp);
   free(r->fin); free(r->fin_head);
   free(r->brings); free(r->mixwalk); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.walked); free(r->anc.depth); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);

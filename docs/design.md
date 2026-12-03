@@ -1964,14 +1964,6 @@ from step 1. A change of `apply.rb`, `spin_flags.rb`, `console.rb`,
 rh and Bundler use the Ruby of `.ruby-version` of Fluxpinel. Rails must be
 installed for that Ruby.
 
-The spinel of `SPINEL_COMMIT` refuses the kernel of the blog in step 5.
-With `--ext-class ::ActiveRecord::Base`, spinel reads the call
-`to_f.truncate(ndigits)` of its own `Numeric#truncate` as a call of
-`ActionView::ViewHelpers.truncate`. The RBS seed of that method declares
-a String, and spinel stops with `--rbs seed contradicted`. `make
-roundhouse` and `make test-roundhouse` fail until spinel reads the call
-correctly.
-
 ### 5.4.4 Run
 
 Seed the database and run the server with the console:
@@ -2085,14 +2077,6 @@ empty. Campfire has `require` calls in class bodies, and files that
 require each other. The load graph of spinel places such files since
 spinel 4cc507c2b (matz/spinel#12524); with an older spinel the start
 raises `NameError`.
-
-The spinel of `SPINEL_COMMIT` compiles the kernel of Campfire, and the
-host has one limit: each page answers 500. A controller calls
-`importmap.to_json(resolver: helpers)`. The json package of spinel passes
-the keyword as a positional argument to the `to_json` of the importmap,
-which raises `ArgumentError` (matz/spinel#13400). The console and the IRB
-of `--irb-port` work. `make test-campfire` fails on the items of the
-pages.
 
 Run the server with the console:
 

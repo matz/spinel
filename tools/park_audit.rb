@@ -44,6 +44,7 @@ STOP = {
   /\Asp_Thread_(new|start|spawn|main|current|kill|raise|wakeup)\z/ => "a thread call that does not wait",
   /\Asp_exit\z|\Asp_at_exit|\Asp_main_end/ => "the end of the program",
   /\Asp_ivtbl_tables_lock\z/ => "the holder of the lock of the ivar tables runs no code of the program and waits for no lock",
+  /\Asp_addrinfo_to_sockaddr\z/ => "the address of an Addrinfo is numeric: the resolver parses it on an offload thread, a short wait that no walker ends",
 }
 
 # Calls that keep the lock on purpose: "function" for every call of the

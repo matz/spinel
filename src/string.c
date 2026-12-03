@@ -68,7 +68,7 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
 static sp_RbVal fx_str_joined(int argc, sp_RbVal *argv) {
   sp_RbVal t = fx_new_string(NULL, 0);
   SP_GC_ROOT_RBVAL(t);
-  for (int i = 0; i < argc; i++) sp_poly_shl(t, argv[i]);
+  for (int i = 0; i < argc; i++) sp_poly_str_shl_builtin(t, argv[i]);
   return t;
 }
 
@@ -401,11 +401,13 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       return 1;
     }
     /* the frozen flag of the handle, without a read of its bytes, which
-       would make a run of appends quadratic */
+       would make a run of appends quadratic. The append is the builtin
+       one: sp_poly_shl looks for a << of the program first, which a super
+       from that method would call again. */
     if (FX_IS("<<")) {
       if (!sp_poly_is_strbuf(r)) fx_str_mut(r, name);
       if (sp_String_is_frozen((sp_String *)r.v.p)) sp_raise_frozen_str(sp_String_cstr((sp_String *)r.v.p));
-      *out = sp_poly_shl(r, a);
+      *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
     if (FX_IS("replace")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }

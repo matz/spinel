@@ -7569,8 +7569,8 @@ static const char *qc_c_leaf(const char *cn) {
    (elab_class_named: a read in a method body, in defined?, in a builder's
    block) -- is keyed by that class's name, when the class is nested (its
    name is not the one written) and the name written is its leaf; an alias
-   (`Bill = Billing::Invoice`) keeps its own name. qc_value_reads first
-   reads `::X` of a colliding X as Object's X. */
+   (`Bill = Billing::Invoice`) keeps its own name. A `::X` of a colliding
+   X is first read as Object's X. */
 void qualify_colliding_reads(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nl = 0;

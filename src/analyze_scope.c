@@ -940,9 +940,9 @@ static const char *resolve_alias_value(Compiler *c, int v) {
    readers below asked every write of the program at each question, a
    rescan per constant read that made a program of many constants quadratic
    (scale-test's splices, a constant per block: #11387). A write's key is
-   its string fields' (ckey, ckey_at, name: const_key_at), so the index
-   stands while the table's count and version do, which count every node
-   added and every string rewritten. */
+   its ConstId's (elab_const_keys) or its name (const_key_at), so the index
+   stands while the table's count and version and the keys' generation do,
+   which count every node added, every string rewritten, and every keying. */
 static struct { const NodeTable *nt; int cnt; unsigned ver; int gen; int cap; const char **key; int *id; } g_cwk;
 static unsigned cwk_slot(const char *k, int cap) { return sp_strhash(k) & (unsigned)(cap - 1); }
 static int cw_first(Compiler *c, const char *cname) {

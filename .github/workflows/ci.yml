@@ -517,3 +517,92 @@ jobs:
       - name: sccache stats
         if: always()
         run: sccache --show-stats
+
+  # wasm32-emscripten. #13590 adds `--target=wasm32-emscripten`, the same
+  # program as wasm32-wasi built with emcc for a browser page or Node, and
+  # nothing else builds it: the gate and the lanes have no emcc, and the
+  # wasm32-wasi job above links against the wasi-sdk, whose libc is not
+  # Emscripten's. A runtime change that needs a function Emscripten does not
+  # carry (or one #ifdef __wasi__ that should also name __EMSCRIPTEN__) would
+  # pass every other job and surface as a link error, or a wrong answer, the
+  # first time someone builds for the web: the wasm32-wasi job exists because
+  # that took days to notice. `make emscripten-test` builds the same
+  # `# spinel: wasm` programs as `make wasm-test` for this target and runs
+  # them under Node against their expected output.
+  #
+  # The emsdk (emcc, its LLVM and its Node) is installed at a pinned release
+  # and cached by version. EM_ENGINE_REQUIRED makes a missing emcc or node
+  # fail rather than skip, so this job cannot report success by doing nothing.
+  emscripten:
+    name: wasm32-emscripten
+    # master pushes only, as the wasm32-wasi job
+    if: github.event_name == 'push'
+    # pinned: ubuntu-latest moving to 26.04 broke the -m32 lane's toolchain
+    runs-on: ubuntu-24.04
+    env:
+      # a released emsdk, not "latest": the version the job last passed with
+      EMSDK_VERSION: "7.0.1"
+      CC: sccache cc
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_STARTUP_TIMEOUT: "30"
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.10
+
+      - name: Restore the sccache store
+        uses: actions/cache@v6
+        with:
+          path: .sccache
+          key: sccache-emscripten-${{ github.run_id }}
+          restore-keys: sccache-emscripten-
+
+      - name: Pre-start sccache server
+        run: sccache --start-server
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      - name: Restore the emsdk
+        id: emsdk-cache
+        uses: actions/cache@v6
+        with:
+          path: .emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}-x86_64-linux
+
+      - name: Install the emsdk
+        if: steps.emsdk-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "${EMSDK_VERSION}" https://github.com/emscripten-core/emsdk.git .emsdk
+          .emsdk/emsdk install "${EMSDK_VERSION}"
+          .emsdk/emsdk activate "${EMSDK_VERSION}"
+
+      - name: Put emcc and node on PATH
+        run: |
+          source .emsdk/emsdk_env.sh >/dev/null
+          echo "EMSDK=$EMSDK" >> "$GITHUB_ENV"
+          echo "EMSDK_NODE=$EMSDK_NODE" >> "$GITHUB_ENV"
+          echo "$EMSDK/upstream/emscripten" >> "$GITHUB_PATH"
+          dirname "$EMSDK_NODE" >> "$GITHUB_PATH"
+          emcc --version
+          "$EMSDK_NODE" --version
+
+      - name: Fetch libprism sources
+        run: make deps
+
+      - name: Build (parse + regexp + spinelc)
+        run: make -j$(getconf _NPROCESSORS_ONLN) all
+
+      - name: Build the wasm32-emscripten runtime
+        run: make -j$(getconf _NPROCESSORS_ONLN) emscripten-rt
+
+      - name: Run the wasm programs under Node
+        run: make emscripten-test EM_ENGINE_REQUIRED=1
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats

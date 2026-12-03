@@ -4067,10 +4067,22 @@ int poly_binop_recv_temp(Compiler *c, int recv, int arg, Buf *b, int *stmt_expr)
    the frame and read it back on every pass. */
 static int arg_runs_nothing(Compiler *c, int n);
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b) {
-  if ((node_may_run_ruby(c->nt, arg) && !arg_runs_nothing(c, arg)) ||
-      (operand_may_allocate(c, recv) && operand_may_allocate(c, arg))) {
+  /* (an argument whose box copies a Rational, Complex or Range into a new
+     cell allocates too, beside a receiver whose box holds heap: a call's
+     poly answer, or a typed receiver's new box) */
+  Repr ar = repr_of(c, arg);
+  /* (a receiver a variable holds as it is -- a poly local, an Object --
+     needs no hold: only one whose box is a new cell or a fresh value) */
+  Repr rr = repr_of(c, recv);
+  int sbox = repr_box_form(c, ar) == RF_STRUCT && repr_box_allocates(c, ar) && repr_box_holds_heap(c, recv) &&
+             (repr_box_allocates(c, rr) || arg_wants_root(c, TY_POLY, recv));
+  int order = (node_may_run_ruby(c->nt, arg) && !arg_runs_nothing(c, arg)) ||
+              (operand_may_allocate(c, recv) && operand_may_allocate(c, arg));
+  if (order || sbox) {
     int se = 0;
-    int t = poly_binop_recv_temp(c, recv, arg, b, &se);
+    /* (held boxed and rooted ahead of the call: the receiver may be typed,
+       an Array for `a.eql?(r)`) */
+    int t = order ? poly_binop_recv_temp(c, recv, arg, b, &se) : hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
     buf_printf(b, "%s(%s_t%d, ", fn, lead, t);
     emit_boxed(c, arg, b);
     buf_puts(b, se ? "); })" : ")");

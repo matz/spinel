@@ -326,7 +326,7 @@ int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv =
    so the call answers as it would without one. */
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
-    "pack", "at", "dig", NULL };
+    "pack", "at", "dig", "include?", "join", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
@@ -2210,24 +2210,34 @@ static int infer_const_int_node(const NodeTable *nt, int id, long long *out) {
   return 1;
 }
 
-/* Call id in Queue's timed form: pop / shift / deq with at most non_block,
-   or push / enq / << with the object and at most non_block, then `timeout:`
-   as the only keyword. No Array or Hash method takes that keyword, so on a
-   boxed receiver the call is the Queue's (emit_poly_queue_timeout). The
-   timeout's node, or -1. */
-int an_queue_timeout_arg(const NodeTable *nt, int id) {
+/* The keyword Hash of call id in one of Queue's keyword forms: pop / shift
+   / deq with at most non_block, or push / enq / << with the object and at
+   most non_block, then keywords of any shape (`timeout: x`, `**h`, another
+   key). No Array or Hash method takes keywords there, so on a boxed
+   receiver the call is the Queue's, and an Array's or a Hash's answer to
+   it is the run time's (emit_poly_queue_timeout). The KeywordHashNode, or
+   -1. */
+int an_queue_kw_hash(const NodeTable *nt, int id) {
   const char *name = nt_str(nt, id, "name");
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (!name || nt_argv_has_splat(nt, argv, argc)) return -1;
-  int kwh = nt_argv_kwh(nt, argv, argc), n = 0;
-  const int *el = kwh >= 0 ? nt_arr(nt, kwh, "elements", &n) : NULL;
-  if (n != 1 || nt_kind(nt, el[0]) != NK_AssocNode) return -1;
-  int key = nt_ref(nt, el[0], "key");
-  if (key < 0 || nt_kind(nt, key) != NK_SymbolNode || !nt_str_is(nt, key, "value", "timeout")) return -1;
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (kwh < 0) return -1;
   int pos = argc - 1;
   int pop = is_pop_shift(name) || sp_streq(name, "deq");
   int push = sp_streq(name, "push") || sp_streq(name, "enq") || sp_streq(name, "<<");
   if (!((pop && pos <= 1) || (push && pos >= 1 && pos <= 2))) return -1;
+  return kwh;
+}
+
+/* Call id in Queue's timed form: a keyword form (an_queue_kw_hash) with
+   `timeout:` as the only keyword. The timeout's node, or -1. */
+int an_queue_timeout_arg(const NodeTable *nt, int id) {
+  int kwh = an_queue_kw_hash(nt, id), n = 0;
+  const int *el = kwh >= 0 ? nt_arr(nt, kwh, "elements", &n) : NULL;
+  if (n != 1 || nt_kind(nt, el[0]) != NK_AssocNode) return -1;
+  int key = nt_ref(nt, el[0], "key");
+  if (key < 0 || nt_kind(nt, key) != NK_SymbolNode || !nt_str_is(nt, key, "value", "timeout")) return -1;
   return nt_ref(nt, el[0], "value");
 }
 
@@ -2403,8 +2413,9 @@ static int range_each_is_external(Compiler *c, int id) {
                  would answer the elements instead (#3857). each_entry is
                  renamed to each, so the recorded self-result marks it. */
               sp_streq(m, "each_entry") ||
-              ((is_each_window(m)) &&
-               nt_ref(nt, n, "block") >= 0))) return 1;
+              /* (a blockless window too: its Enumerator's each answers
+                 the each it regroups, as an Array's or n.times's does) */
+              is_each_window(m))) return 1;
     if (nt_int(nt, n, "enum_self_result", -1) == id) return 1;
     /* the drain or window a self-result rewrite interposed: the each stays an
        Enumerator (the call answers it) and the hop reads its elements (#3857) */
@@ -8691,9 +8702,10 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
     { *out = TY_POLY; return 1; }
 
   /* Queue's timed pop on a boxed receiver answers a value, or nil when the
-     wait times out; its timed push the queue, or nil (an_queue_timeout_arg).
-     Read as Array#pop's count, the keyword typed the call an Array. */
-  if (recv >= 0 && rt == TY_POLY && an_queue_timeout_arg(nt, id) >= 0)
+     wait times out; its timed push the queue, or nil (an_queue_timeout_arg),
+     and so do its keyword forms of another shape (an_queue_kw_hash). Read
+     as Array#pop's count, the keyword typed the call an Array. */
+  if (recv >= 0 && rt == TY_POLY && an_queue_kw_hash(nt, id) >= 0)
     { *out = TY_POLY; return 1; }
 
   /* Array#pop(n) / #shift(n) on a boxed array answer an Array of the removed
@@ -13835,19 +13847,25 @@ static int an_rat_operand(Compiler *c, int n, int infer) {
    s = s + 0.5`, a parameter called with 1 and with 0.5) walks boxed too:
    the walk turns into CRuby's Float walk when one is a Float, where the
    Integer loop cut 1.5 to 1 and 0.5 to 0. Under --int-overflow=promote
-   every Integer local is boxed, so there only a Rational one does. */
+   too: an Integer local boxed there is still typed an Integer, so only a
+   value of no known kind walks boxed. A nil limit (no end) with such a
+   step and a block walks boxed as well, endlessly: the endless Integer
+   loop cut the step as the bounded one did. */
 int an_step_rat_bound(Compiler *c, int id, int infer) {
   const NodeTable *nt = c->nt;
   int sc; const int *sv = nt_call_args(nt, id, &sc);
-  if (sc < 1 || sc > 2 || nt_kind(nt, sv[0]) == NK_NilNode) return 0;
+  if (sc < 1 || sc > 2) return 0;
   int bn = nt_ref(nt, id, "block");
   int blk = bn >= 0 && nt_kind(nt, bn) == NK_BlockNode;
+  if (nt_kind(nt, sv[0]) == NK_NilNode &&
+      !(blk && sc == 2 && (infer ? infer_type(c, sv[1]) : comp_ntype(c, sv[1])) == TY_POLY)) return 0;
   int rat = 0, flt = 0, poly = 0;
   for (int k = 0; k < sc; k++) {
+    if (nt_kind(nt, sv[k]) == NK_NilNode) continue;
     TyKind t = infer ? infer_type(c, sv[k]) : comp_ntype(c, sv[k]);
     if (t == TY_FLOAT) flt = 1;
     else if (an_rat_operand(c, sv[k], infer)) rat = 1;
-    else if (t == TY_POLY && !g_promote_mode) poly = 1;
+    else if (t == TY_POLY) poly = 1;
   }
   /* (without a block, a boxed limit stays with emit_step_boxed_limit: a
      nil one there is an endless Enumerator, and it takes a boxed step) */

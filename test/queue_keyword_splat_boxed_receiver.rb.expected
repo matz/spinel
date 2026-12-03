@@ -1,0 +1,29 @@
+nil
+nil
+nil
+nil
+[ArgumentError, "can't set a timeout if non_block is enabled"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+0
+5
+nil
+Thread::SizedQueue
+nil
+[ThreadError, "queue full"]
+1
+1
+nil
+[TypeError, "no implicit conversion of Hash into Integer"]
+[TypeError, "no implicit conversion of Hash into Integer"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[1, 2, 3, {timeout: 0}]
+[1, 2, 3, {timeout: 0}, 4, {foo: 1}]
+[NoMethodError, "undefined method 'deq' for an instance of Array"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 0)"]
+[NoMethodError, "undefined method 'pop' for an instance of Hash"]

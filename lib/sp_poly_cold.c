@@ -6883,6 +6883,23 @@ sp_RbVal sp_poly_remainder(sp_RbVal a, sp_RbVal b) {
     if (rb.num == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
     return sp_box_rational(sp_rational_rem(ra, rb));
   }
+  /* an Integer by an infinite Float of the other sign is the Integer
+     itself, as CRuby's num_remainder answers and the typed Integer#remainder
+     does; fmod would answer it as a Float */
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT && isinf(b.v.f) &&
+      a.v.i != 0 && (a.v.i < 0) != (b.v.f < 0))
+    return a;
+  /* a Rational by a Float is num_remainder over Numeric#%: z = x % y
+     (sp_rat_fmod_f: NaN by an infinite y, the floor's FloatDomainError by a
+     NaN one), and where z is not 0 and the signs differ, x itself by an
+     infinite y and z - y by a finite one */
+  if (b.tag == SP_TAG_FLT && (sp_poly_is_rational(a) || (sp_poly_is_brat(a) && a.v.p))) {
+    int sa = sp_poly_is_rational(a) ? (sp_poly_as_rational(a).num > 0) - (sp_poly_as_rational(a).num < 0)
+                                    : sp_bigint_sign(((sp_BigRational *)a.v.p)->num);
+    double y = b.v.f, z = sp_rat_fmod_f(sp_poly_to_f_with_rational(a), y);
+    if (z != 0.0 && sa != 0 && (sa < 0) != (y < 0)) return isinf(y) ? a : sp_box_float(z - y);
+    return sp_box_float(z);
+  }
   if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT ||
       sp_poly_is_rational(a) || sp_poly_is_rational(b)) {
     sp_float fa = sp_poly_to_f_with_rational(a), fb = sp_poly_to_f_with_rational(b);
@@ -9931,7 +9948,10 @@ sp_RbVal sp_poly_condvar_wait(sp_RbVal v, sp_RbVal mv, sp_bool has_t, sp_RbVal t
   return timed ? sp_CondVar_wait_timeout(cv, m, s) : sp_CondVar_wait(cv, m);
 }
 
-sp_RbVal sp_poly_queue_pop_timeout(sp_RbVal v, const char *name, int has_nb, sp_RbVal nb, sp_RbVal timeout) {
+/* The Queue a boxed receiver of pop / shift / deq given keywords is: an
+   Array takes the keyword Hash as its count, and a Hash's shift takes no
+   argument, each raising as CRuby does */
+static sp_queue *sp_poly_queue_pop_recv(sp_RbVal v, const char *name, int has_nb) {
   if (v.tag == SP_TAG_OBJ && name[0] != 'd' && sp_poly_is_array_kind(v.cls_id)) {
     if (has_nb) sp_raise_cls("ArgumentError", "wrong number of arguments (given 2, expected 0..1)");
     sp_raise_cls("TypeError", "no implicit conversion of Hash into Integer");
@@ -9939,7 +9959,27 @@ sp_RbVal sp_poly_queue_pop_timeout(sp_RbVal v, const char *name, int has_nb, sp_
   if (v.tag == SP_TAG_OBJ && name[0] == 's' && sp_poly_is_hash_kind(v.cls_id))
     sp_raise_cls("ArgumentError", has_nb ? "wrong number of arguments (given 2, expected 0)"
                                          : "wrong number of arguments (given 1, expected 0)");
-  sp_queue *q = sp_poly_as_queue(v, name);
+  return sp_poly_as_queue(v, name);
+}
+
+/* ...and with a keyword Hash of any shape (`**h`, another key), which the
+   Queue reads whole (sp_queue_pop_kw) */
+sp_RbVal sp_poly_queue_pop_kw(sp_RbVal v, const char *name, int has_nb, sp_RbVal nb, sp_RbVal kw) {
+  return sp_queue_pop_kw(sp_poly_queue_pop_recv(v, name, has_nb), has_nb, nb, kw);
+}
+
+/* push / enq / << on a boxed receiver given a keyword Hash of any shape:
+   the Queue's (sp_queue_push_kw), answering the receiver or nil; an
+   Array's << takes one argument */
+sp_RbVal sp_poly_queue_push_kw(sp_RbVal v, const char *name, sp_RbVal x, int has_nb, sp_RbVal nb, sp_RbVal kw) {
+  if (name[0] == '<' && !(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE) && sp_poly_responds_builtin(v, name))
+    sp_raise_cls("ArgumentError", has_nb ? "wrong number of arguments (given 3, expected 1)"
+                                         : "wrong number of arguments (given 2, expected 1)");
+  return sp_queue_push_kw(sp_poly_as_queue(v, name), x, has_nb, nb, kw) ? v : sp_box_nil();
+}
+
+sp_RbVal sp_poly_queue_pop_timeout(sp_RbVal v, const char *name, int has_nb, sp_RbVal nb, sp_RbVal timeout) {
+  sp_queue *q = sp_poly_queue_pop_recv(v, name, has_nb);
   int nbt = has_nb && sp_poly_truthy(nb);
   if (nbt && sp_poly_truthy(timeout)) sp_raise_cls("ArgumentError", "can't set a timeout if non_block is enabled");
   if (timeout.tag == SP_TAG_NIL) return nbt ? sp_Queue_pop_nb(q) : sp_Queue_pop(q);
@@ -10517,6 +10557,60 @@ sp_Enumerator *sp_poly_str_each_enum(sp_RbVal v, const char *meth) {
                    : sp_Enumerator_new_from(sp_box_int_array(kind == SP_ENUM_STR_BYTE ? sp_str_bytes(s) : sp_str_codepoints(s)));
   SP_GC_ROOT(e);
   return sp_enum_with_src(e, sp_box_str_new(s), meth);
+}
+
+/* What a materialized Enumerator of a walk that answers by its block's
+   values (a blockless map, select, group_by, ...) answers once #next has
+   run past its end: the walk over its items with each block value nil, as
+   CRuby's each answers it then (StopIteration#result). *ok is 0 for any
+   other Enumerator, whose result is its receiver's. */
+sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
+  *ok = 0;
+  if (!e || !e->meth || !e->items || e->gen || e->live) return sp_box_nil();
+  const char *m = e->meth;
+  sp_PolyArray *it = e->items;
+  SP_GC_ROOT(e); SP_GC_ROOT(it);
+  sp_int n = it->len;
+  *ok = 1;
+  if (!strcmp(m, "map") || !strcmp(m, "collect") || !strcmp(m, "flat_map") || !strcmp(m, "collect_concat")) {
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_box_nil());
+    return sp_box_poly_array(r);
+  }
+  if (!strcmp(m, "select") || !strcmp(m, "filter") || !strcmp(m, "find_all") || !strcmp(m, "filter_map"))
+    return sp_box_poly_array(sp_PolyArray_new());
+  if (!strcmp(m, "reject") || !strcmp(m, "sort_by")) {
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, it->data[i]);
+    return sp_box_poly_array(r);
+  }
+  if (!strcmp(m, "partition")) {
+    sp_PolyArray *no = sp_PolyArray_new(); SP_GC_ROOT(no);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(no, it->data[i]);
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    sp_PolyArray_push(r, sp_box_poly_array(sp_PolyArray_new()));
+    sp_PolyArray_push(r, sp_box_poly_array(no));
+    return sp_box_poly_array(r);
+  }
+  if (!strcmp(m, "group_by")) {
+    sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
+    if (n > 0) {
+      sp_PolyArray *all = sp_PolyArray_new(); SP_GC_ROOT(all);
+      for (sp_int i = 0; i < n; i++) sp_PolyArray_push(all, it->data[i]);
+      sp_PolyPolyHash_set(h, sp_box_nil(), sp_box_poly_array(all));
+    }
+    return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+  }
+  if (!strcmp(m, "find") || !strcmp(m, "detect") || !strcmp(m, "find_index")) return sp_box_nil();
+  if (!strcmp(m, "min_by") || !strcmp(m, "max_by")) return n > 0 ? it->data[0] : sp_box_nil();
+  if (!strcmp(m, "minmax_by")) {
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    sp_RbVal f = n > 0 ? it->data[0] : sp_box_nil();
+    sp_PolyArray_push(r, f); sp_PolyArray_push(r, f);
+    return sp_box_poly_array(r);
+  }
+  *ok = 0;
+  return sp_box_nil();
 }
 
 const char *sp_enum_inspect(sp_Enumerator *e) {

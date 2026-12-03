@@ -1041,8 +1041,13 @@ int emit_op_array_nmin(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, " sp_PolyArray_nmin(_t%d, _t%d, %d); })", t, tn, want_max);
       return 1;
     }
-    if ((ty_is_num_array(rt)) && elem_nil_sentinel(c, recv, rt)) {
-      buf_printf(b, " if (_t%d && SP_MAY_NIL(_t%d))", t, t);
+    /* (and so does a Float one that holds a NaN, which compares with no
+       Float: the boxed cut raises it where CRuby's comparisons meet it) */
+    int nil_sent = ty_is_num_array(rt) && elem_nil_sentinel(c, recv, rt);
+    if (nil_sent || rt == TY_FLOAT_ARRAY) {
+      if (rt != TY_FLOAT_ARRAY) buf_printf(b, " if (_t%d && SP_MAY_NIL(_t%d))", t, t);
+      else if (!nil_sent) buf_printf(b, " if (sp_FloatArray_has_nan(_t%d))", t);
+      else buf_printf(b, " if (_t%d && (SP_MAY_NIL(_t%d) || sp_FloatArray_has_nan(_t%d)))", t, t, t);
       buf_printf(b, " (void)sp_PolyArray_nmin(%s(_t%d), _t%d, %d);",
                  rt == TY_INT_ARRAY ? "sp_IntArray_to_poly" : "sp_FloatArray_to_poly", t, tn, want_max);
     }
@@ -2165,7 +2170,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
   }
   int tcy = ++g_tmp;
   buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_cycle_endless(", tcy);
-  emit_boxed(c, x->recv, b);
+  emit_enum_maker_source(c, x->recv, b);   /* (an Integer Range's own, its inspect's) */
   buf_printf(b, "); _t%d->meth = SPL(\"cycle\"); _t%d; })", tcy, tcy);
   return 1;
 }

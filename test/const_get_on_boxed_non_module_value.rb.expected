@@ -1,0 +1,35 @@
+4
+true
+"uninitialized constant Sub::LIMIT"
+false
+"undefined method 'const_get' for an instance of Integer"
+"undefined method 'const_defined?' for an instance of Integer"
+"undefined method 'const_get' for an instance of Integer"
+"undefined method 'const_defined?' for an instance of Integer"
+"undefined method 'const_get' for nil"
+"undefined method 'const_defined?' for nil"
+"undefined method 'const_get' for nil"
+"undefined method 'const_defined?' for nil"
+"undefined method 'const_get' for an instance of String"
+"undefined method 'const_defined?' for an instance of String"
+"undefined method 'const_get' for an instance of String"
+"undefined method 'const_defined?' for an instance of String"
+"uninitialized constant Own::SUBC"
+false
+7
+true
+"undefined method 'const_get' for an instance of Symbol"
+"undefined method 'const_defined?' for an instance of Symbol"
+"undefined method 'const_get' for an instance of Symbol"
+"undefined method 'const_defined?' for an instance of Symbol"
+7
+true
+"undefined method 'const_get' for an instance of Integer"
+4
+0
+true
+"undefined method 'const_get' for an instance of Integer"
+"undefined method 'const_defined?' for an instance of Integer"
+"uninitialized constant Own::LIMIT"
+"uninitialized constant Sub::LIMIT"
+"undefined method 'const_get' for an instance of Float"

@@ -2604,6 +2604,7 @@ int emit_sum_of_map_expr(Compiler *c, int id, Buf *b);
 int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b);
 int emit_product_inspect_expr(Compiler *c, int id, Buf *b);
 int emit_step_array_expr(Compiler *c, int id, Buf *b);
+int emit_num_step_poly(Compiler *c, int node, TyKind want, int nil_raises, Buf *b);
 void emit_boxed_step_head(Buf *b, int tc, int tl, int ts, const char *excl, const char *open, const char *guard);
 int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Buf *b);
 int emit_inject_expr(Compiler *c, int id, Buf *b);
@@ -3685,6 +3686,8 @@ void emit_srange_marks(Compiler *c, const char *ref, Buf *b);
 void emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t elemcap, Buf *b, int indent);
 void emit_srange_member_param(Compiler *c, int block, const char *p0_orig, const char *p0, const char *elem, Buf *b, int indent);
 int srange_member_hop(Compiler *c, int n);
+/* The receiver a blockless Enumerator maker boxes as its source: the Integer Range behind its to_a hop, else the receiver (codegen_call.c) */
+void emit_enum_maker_source(Compiler *c, int recv, Buf *b);
 int emit_srange_hop_row(Compiler *c, int id, int r, const char *name, Buf *b);
 /* `_t<tmp>` when the node was already evaluated into that temp, else the node */
 void emit_node_or_tmp(Compiler *c, int node, int tmp, Buf *b);

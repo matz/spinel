@@ -1771,7 +1771,7 @@ else {
     else if (sp_streq(name, "atanh")) cfn = "sp_math_atanh";
     else if (sp_streq(name, "exp"))   cfn = "exp";
     else if (sp_streq(name, "sqrt"))  cfn = "sp_math_sqrt";
-    else if (sp_streq(name, "cbrt"))  cfn = "cbrt";
+    else if (sp_streq(name, "cbrt"))  cfn = "sp_math_cbrt";
     /* expm1/log1p keep their precision near zero, where exp(x)-1 and log(1+x)
        cancel away most of the significant digits */
     else if (sp_streq(name, "expm1")) cfn = "expm1";

@@ -12667,36 +12667,17 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       else buf_printf(b, "_t%d->iv_%s; })", t, iv_c(sc->ivars[mi] + 1));
       { *out = 1; return 1; }
     }
-    /* general: generate chain of comparisons. Each arm has to ASSIGN into a
-       result temp -- written as bare statements the chain is a void
-       expression, which is not a value the caller can read (#3572). */
+    /* general: the key resolves at run time against each member's offset
+       and name, a Symbol or a String, as #[]= and #dig resolve it; a miss
+       raises (IndexError for an offset, NameError for a name) */
     if (sc->nmembers > 0) {
-      int t = ++g_tmp, tk = ++g_tmp, tr = ++g_tmp, tk0 = ++g_tmp;
+      int t = ++g_tmp;
+      char rtxt[32]; snprintf(rtxt, sizeof rtxt, "_t%d", t);
       Buf rb = expr_buf(c, recv);
-      buf_printf(b, "({ sp_%s *_t%d = %s; sp_RbVal _t%d = ", sc->c_name, t, rb.p ? rb.p : "", tk);
+      buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t, rb.p ? rb.p : "");
       free(rb.p);
-      emit_boxed(c, argv[0], b);
-      /* a negative offset counts from the end; keep the original for the
-         error message */
-      buf_printf(b, "; sp_RbVal _t%d = _t%d;", tk0, tk);
-      emit_struct_float_offset(b, tk, tk0);
-      buf_printf(b, " if (_t%d.tag == SP_TAG_INT && _t%d.v.i < 0) _t%d = sp_box_int(_t%d.v.i + %d);",
-                 tk, tk, tk, tk, sc->nmembers);
-      buf_printf(b, " sp_RbVal _t%d = sp_box_nil();", tr);
-      for (int i = 0; i < sc->nmembers; i++) {
-        buf_printf(b, " if(sp_rbval_eql_key(_t%d,sp_box_sym((sp_sym)%d))||sp_rbval_eql_key(_t%d,sp_box_int(%lldLL))){ _t%d = ",
-                   tk, comp_sym_intern(c, sc->ivars[i]+1), tk, (long long)i, tr);
-        char fld2[300]; snprintf(fld2, sizeof fld2, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
-        emit_member_box(c, sc, i, fld2, b);
-        buf_printf(b, ";}\nelse");
-      }
-      /* a miss is an error: IndexError for an offset, NameError for a name */
-      buf_printf(b, " { if (_t%d.tag == SP_TAG_INT)"
-                    " sp_raise_cls(\"IndexError\", sp_sprintf(\"offset %%lld too %%s for struct(size:%d)\","
-                    " (long long)_t%d.v.i, _t%d.v.i < 0 ? \"small\" : \"large\"));"
-                    " sp_raise_cls(\"NameError\", sp_sprintf(\"no member '%%s' in struct\", sp_poly_to_s(_t%d)));"
-                    " } _t%d; })",
-                 tk0, sc->nmembers, tk0, tk0, tk0, tr);
+      emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, 0, b);
+      buf_puts(b, "; })");
       { *out = 1; return 1; }
     }
   }
@@ -15551,6 +15532,31 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     if (fa) nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
     view_pop(c, v);
     view_unbind(g_n_argov - 1);
+    return 1;
+  }
+  /* (a blockless cycle(n) is an Enumerator over the Range itself, which its
+     members repeat and its inspect names: `#<Enumerator: 1..3:cycle(2)>`) */
+  if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id) && sp_streq(nt_str(c->nt, id, "name"), "cycle") &&
+      nt_ref(c->nt, id, "block") < 0) {
+    int cac = 0; const int *cav = call_args(c->nt, id, &cac);
+    if (cac == 1) {
+      int tr = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr);
+      emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator_new_cycle(_t%d, ", tr, tr);
+      emit_int_expr(c, cav[0], b);
+      buf_puts(b, "); })");
+      return 1;
+    }
+    (void)cav;
+  }
+  /* (...and so is a blockless each_entry: `#<Enumerator: 1..3:each_entry>`) */
+  if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id) && sp_streq(nt_str(c->nt, id, "name"), "each_entry") &&
+      nt_ref(c->nt, id, "block") < 0 && nt_ref(c->nt, id, "arguments") < 0) {
+    int te = ++g_tmp;
+    buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_from(", te);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
     return 1;
   }
   if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id) &&

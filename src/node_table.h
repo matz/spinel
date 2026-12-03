@@ -228,6 +228,11 @@ typedef struct {
      kept out of SpNode.i string-keyed int bags and carried across clone/swap/import */
   unsigned *pass_flags;
   int pass_flags_cap;
+  /* lazy dense per-node value-constant entity id (ConstId + 1, 0 = none),
+     seeded by elab_const_keys, carried across clone/swap/import, cleared on
+     node reset or name edit */
+  int *const_id;
+  int const_id_cap;
   /* Each node's parent, as an_parent_map answers it, kept up by the edits
      that move a child (nt_parents): par[ch] is the highest id that holds ch,
      and nref[ch] how many ref and array slots hold it. par_old holds the
@@ -1011,6 +1016,12 @@ void nt_pass_flags_copy(NodeTable *nt, int dst, int src);
 static inline int nt_pass_flag(const NodeTable *nt, int id, unsigned flag) {
   if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
   return (nt->pass_flags[id] & flag) != 0;
+}
+void nt_const_id_set(NodeTable *nt, int id, int cid);
+void nt_const_id_clear(NodeTable *nt);
+static inline int nt_const_id(const NodeTable *nt, int id) {
+  if (!nt || id < 0 || id >= nt->const_id_cap || !nt->const_id) return -1;
+  return nt->const_id[id] - 1;
 }
 
 /* The call binds the builtin's own method of its name, whatever the program

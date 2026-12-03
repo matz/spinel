@@ -3838,6 +3838,11 @@ void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b) {
 /* Kernel#Rational's argument: as emit_rat_coerce, but a boxed nil is the
    TypeError Rational(nil) raises rather than the integer 0. */
 static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
+  /* a String parses as Rational(String) does, not as its address */
+  if (comp_ntype(c, node) == TY_STRING || comp_ntype(c, node) == TY_STRBUF) {
+    buf_puts(b, "sp_str_to_r_strict("); emit_str_expr(c, node, b); buf_puts(b, ")");
+    return;
+  }
   if (repr_of(c, node).kind == RK_BOXED) {
     buf_puts(b, "sp_poly_kernel_rational_arg("); emit_expr(c, node, b); buf_puts(b, ")");
     return;
@@ -4542,6 +4547,23 @@ int srange_member_hop(Compiler *c, int n) {
   return r >= 0 && comp_ntype(c, r) == TY_STR_RANGE ? r : -1;
 }
 
+/* ...and the Integer Range a blockless Enumerator maker's `to_a` hop stands
+   in front of (`(1..3).each_with_index`, `(1..3).map`): the maker takes the
+   Range itself, whose members its runtime reads, so the Enumerator keeps
+   it as its source, which its inspect names and its each answers. */
+static int irange_member_hop(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0 || !nt_int(nt, n, "range_hop", 0) ||
+      !nt_int(nt, n, "made_to_a", 0)) return -1;
+  int r = nt_ref(nt, n, "receiver");
+  return r >= 0 && comp_ntype(c, r) == TY_RANGE ? r : -1;
+}
+/* The receiver a blockless Enumerator maker boxes as its source */
+void emit_enum_maker_source(Compiler *c, int recv, Buf *b) {
+  int r = irange_member_hop(c, recv);
+  emit_boxed(c, r >= 0 ? r : recv, b);
+}
+
 /* The String Range row `name` for call id over the Range node r, which a hop
    (srange_member_hop) stood in front of. (The find_index row answers its
    Integer that may be nil in the call's form, as the Array's does.) */
@@ -4596,6 +4618,16 @@ static void emit_lazy_each_step(Compiler *c, int block, const char *value, const
   emit_lazy_item_binds(c, block, value, pair, indent + 1);
   emit_iter_step_body(c, block, g_pre, indent + 1);
   emit_indent(g_pre, indent); buf_puts(g_pre, "}\n");
+}
+/* A count a lazy stage takes (each_slice's, first's, take's, with_index's
+   offset) as the sp_int its temp holds: an Integer is its value, and any
+   other value (a local that may hold another kind) converts as CRuby's
+   NUM2LONG does, a TypeError for one that is no number. */
+static Buf lazy_count_buf(Compiler *c, int node) {
+  if (comp_ntype(c, node) == TY_INT) return expr_buf(c, node);
+  Buf b; memset(&b, 0, sizeof b);
+  emit_int_expr(c, node, &b);
+  return b;
 }
 static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b);
 /* (a source the chain's local keeps is bound to its read for the
@@ -4819,13 +4851,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     if (ops[oi].kind == OP_WITHINDEX) {
       ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
       Buf ob; memset(&ob, 0, sizeof ob);
-      if (ops[oi].arg >= 0) { Buf t = expr_buf(c, ops[oi].arg); buf_puts(&ob, t.p ? t.p : "0"); free(t.p); }
+      if (ops[oi].arg >= 0) { Buf t = lazy_count_buf(c, ops[oi].arg); buf_puts(&ob, t.p ? t.p : "0"); free(t.p); }
       buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].cnt, ob.p ? ob.p : "0");
       free(ob.p);
       continue;
     }
     if (ops[oi].kind == OP_EACHSLICE || ops[oi].kind == OP_EACHCONS) {
-      Buf ab = expr_buf(c, ops[oi].arg);
+      Buf ab = lazy_count_buf(c, ops[oi].arg);
       ops[oi].lim = ++g_tmp; emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].lim, ab.p ? ab.p : "0"); free(ab.p);
       ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
@@ -4834,7 +4866,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       continue;
     }
     if (ops[oi].kind != OP_TAKE && ops[oi].kind != OP_DROP) continue;
-    Buf ab = expr_buf(c, ops[oi].arg);
+    Buf ab = lazy_count_buf(c, ops[oi].arg);
     ops[oi].lim = ++g_tmp; emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].lim, ab.p ? ab.p : "0"); free(ab.p);
     ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
@@ -4845,7 +4877,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     tn = ++g_tmp; emit_indent(g_pre, g_indent);
     if (count_node >= 0) {
       if (ie_cnt) { g_cg.self = ie_in; ie_frame_scope(c, ie_sw, 0, &ie_mv); }
-      Buf nb = expr_buf(c, count_node);
+      Buf nb = lazy_count_buf(c, count_node);
       if (ie_cnt) { g_cg.self = ie_out; ie_frame_scope(c, ie_sw, 1, &ie_mv); }
       buf_printf(g_pre, "sp_int _t%d = %s;\n", tn, nb.p ? nb.p : "0"); free(nb.p);
     }
@@ -6437,10 +6469,35 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       free(sb.p);
       return 1;
     }
-    /* two String arguments are the quotient of the two parsed values (#3720) */
-    if (argc == 2 && comp_ntype(c, argv[0]) == TY_STRING && comp_ntype(c, argv[1]) == TY_STRING) {
-      buf_puts(b, "sp_rational_div(sp_str_to_r_strict("); emit_expr(c, argv[0], b);
-      buf_puts(b, "), sp_str_to_r_strict("); emit_expr(c, argv[1], b); buf_puts(b, "))");
+    /* A String argument beside another is its parsed value, and the answer
+       the quotient of the two (#3720), whatever the other one is. Beside a
+       Bignum the quotient is the boxed one. */
+    int str_arg = argc == 2 &&
+      (comp_ntype(c, argv[0]) == TY_STRING || comp_ntype(c, argv[0]) == TY_STRBUF ||
+       comp_ntype(c, argv[1]) == TY_STRING || comp_ntype(c, argv[1]) == TY_STRBUF);
+    if (str_arg && (repr_of(c, argv[0]).big || repr_of(c, argv[1]).big)) {
+      buf_puts(b, "sp_poly_quo(");
+      for (int k = 0; k < 2; k++) {
+        if (k) buf_puts(b, ", ");
+        TyKind tk = comp_ntype(c, argv[k]);
+        if (tk == TY_STRING || tk == TY_STRBUF) {
+          /* (a big Rational's reader is promote's) */
+          buf_puts(b, g_promote_mode ? "sp_str_to_r_strict_v(" : "sp_box_rational(sp_str_to_r_strict(");
+          emit_str_expr(c, argv[k], b);
+          buf_puts(b, g_promote_mode ? ")" : "))");
+        }
+        else emit_boxed(c, argv[k], b);
+      }
+      buf_puts(b, ")");
+      return 1;
+    }
+    if (str_arg && comp_ntype(c, argv[0]) != TY_NIL && comp_ntype(c, argv[1]) != TY_NIL &&
+        comp_ntype(c, argv[0]) != TY_COMPLEX && comp_ntype(c, argv[1]) != TY_COMPLEX) {
+      buf_puts(b, "sp_rational_div(");
+      emit_rat_kernel_arg(c, argv[0], b);
+      buf_puts(b, ", ");
+      emit_rat_kernel_arg(c, argv[1], b);
+      buf_puts(b, ")");
       return 1;
     }
     /* Neither component has a rational reading when it is statically nil
@@ -6860,8 +6917,9 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       const char *cop = (sp_streq(name, "quo") || sp_streq(name, "fdiv")) ? "/" : name;
       int lft_rat = (crt == TY_RATIONAL);
       if (sp_streq(name, "%")) {
-        /* C's % is integer-only: modulo via fmod, floor-adjusted like Ruby */
-        buf_puts(b, "sp_fmod(");
+        /* C's % is integer-only: modulo via fmod, floor-adjusted like Ruby;
+           a Rational's is Numeric#%, x - y * x.div(y) (sp_rat_fmod_f) */
+        buf_puts(b, lft_rat ? "sp_rat_fmod_f(" : "sp_fmod(");
         if (lft_rat) { buf_puts(b, "sp_rational_to_f("); emit_expr(c, recv, b); buf_puts(b, ")"); }
         else emit_float_expr(c, recv, b);
         buf_puts(b, ", ");
@@ -11701,8 +11759,17 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           /* the SplatNode's own lowering: nil to [], a scalar to [v], any
              array kind rebuilt as a PolyArray */
           atmp_ty[a] = TY_POLY_ARRAY;
-          buf_printf(b, "sp_PolyArray *_t%d = ", atmp[a]); emit_expr(c, argv[a], b);
-          buf_printf(b, "; SP_GC_ROOT(_t%d); ", atmp[a]);
+          /* (its statements run in their place, after the arguments ahead
+             of it that ran, as emit_poly_arg_temp holds theirs) */
+          Buf spre = {0}, sval = {0};
+          Buf *sv_pre = g_pre;
+          if (ran && subtree_has_side_effect(c, argv[a])) g_pre = &spre;
+          emit_expr(c, argv[a], &sval);
+          g_pre = sv_pre;
+          buf_drain_to(&spre, b);
+          buf_printf(b, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", atmp[a], sval.p ? sval.p : "NULL", atmp[a]);
+          free(sval.p);
+          ran |= subtree_has_side_effect(c, argv[a]);
           continue;
         }
         Repr ar = repr_of(c, argv[a]);
@@ -22506,6 +22573,80 @@ static int emit_range_step_bad_stride(Compiler *c, int id, int recv, int arg,
   buf_printf(b, "%s; })", dv ? dv : "0");
   return 1;
 }
+/* Numeric#step with a step that is not a number. CRuby asks the step
+   `step > 0` (num_step_negative_p) before it compares the limit, so a
+   String, a Symbol or a Time is the failed comparison's ArgumentError ("comparison of String
+   with 0 failed"), a value with no `>` the coercion's TypeError ("0 can't
+   be coerced into Array"), and a Hash its to_hash TypeError, whatever the
+   limit. It raises here, or, for a blockless step held as an Enumerator,
+   when the Enumerator runs (a blockless step held as an Array is made
+   here, so it raises here too). 0 when the step's kind is not known to be one of
+   these (a number, nil, a boxed value, an object of the program). */
+static int emit_num_step_bad_step(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || !ty_is_numeric(comp_ntype(c, recv)) || repr_of(c, recv).kind == RK_BOXED) return 0;
+  if (user_defines_or_reads(c, "step") || user_defines_or_reads(c, ">")) return 0;
+  int nc = 0; const int *nv = nt_call_args(nt, id, &nc);
+  if (!nv) return 0;
+  int npos = 0, st = -1, by = -1;
+  for (int a = 0; a < nc; a++) {
+    if (nv[a] < 0) return 0;
+    NodeKind ak = nt_kind(nt, nv[a]);
+    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode) return 0;
+    if (ak == NK_KeywordHashNode) {
+      int kn = 0; const int *els = nt_arr(nt, nv[a], "elements", &kn);
+      for (int e = 0; e < kn; e++) {
+        int key = els ? nt_ref(nt, els[e], "key") : -1;
+        if (nt_kind(nt, key) != NK_SymbolNode) return 0;
+        const char *knm = nt_str(nt, key, "value");
+        if (knm && sp_streq(knm, "by")) by = nt_ref(nt, els[e], "value");
+      }
+      continue;
+    }
+    if (npos++ == 1) st = nv[a];
+  }
+  if (by >= 0) { if (st >= 0) return 0; st = by; }
+  if (st < 0 || repr_of(c, st).kind == RK_BOXED || node_may_be_nil(c, st)) return 0;
+  TyKind at = comp_ntype(c, st);
+  const char *ecn = empty_container_class(c, st);
+  const char *cls = "TypeError", *msg = NULL;
+  if (ecn && sp_streq(ecn, "Hash")) msg = "no implicit conversion of Integer into Hash";
+  else if (ecn) msg = "0 can't be coerced into Array";
+  else if (ty_is_string(at)) { cls = "ArgumentError"; msg = "comparison of String with 0 failed"; }
+  else if (at == TY_SYMBOL) { cls = "ArgumentError"; msg = "comparison of Symbol with 0 failed"; }
+  else if (at == TY_TIME) { cls = "ArgumentError"; msg = "comparison of Time with 0 failed"; }
+  else if (ty_is_array(at) || ty_is_obj_array(at)) msg = "0 can't be coerced into Array";
+  else if (ty_is_hash(at)) msg = "no implicit conversion of Integer into Hash";
+  else if (at == TY_RANGE || at == TY_FLOAT_RANGE || at == TY_STR_RANGE || at == TY_TIME_RANGE || at == TY_OBJ_RANGE)
+    msg = "0 can't be coerced into Range";
+  else if (at != TY_BOOL) return 0;
+  TyKind rty = repr_of(c, id).as_ty;
+  int lazy = nt_ref(nt, id, "block") < 0 && rty == TY_ENUMERATOR;
+  /* the receiver and the arguments, in order, before the raise */
+  int tb = at == TY_BOOL ? ++g_tmp : 0;
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+  for (int a = 0; a < nc; a++) {
+    if (nt_kind(nt, nv[a]) == NK_KeywordHashNode) {
+      int kn = 0; const int *els = nt_arr(nt, nv[a], "elements", &kn);
+      for (int e = 0; e < kn; e++) {
+        int v = els ? nt_ref(nt, els[e], "value") : -1;
+        if (v < 0) continue;
+        if (v == st && tb) { buf_printf(b, "int _t%d = (", tb); emit_expr(c, v, b); buf_puts(b, ") ? 1 : 0; "); }
+        else { buf_puts(b, "(void)("); emit_expr_for_effect(c, v, b); buf_puts(b, "); "); }
+      }
+    }
+    else if (nv[a] == st && tb) { buf_printf(b, "int _t%d = (", tb); emit_expr(c, nv[a], b); buf_puts(b, ") ? 1 : 0; "); }
+    else { buf_puts(b, "(void)("); emit_expr_for_effect(c, nv[a], b); buf_puts(b, "); "); }
+  }
+  char mb[96];
+  if (tb) snprintf(mb, sizeof mb, "(_t%d ? \"0 can't be coerced into TrueClass\" : \"0 can't be coerced into FalseClass\")", tb);
+  else snprintf(mb, sizeof mb, "\"%s\"", msg);
+  if (lazy) { buf_printf(b, "sp_enum_raise_lazy(\"%s\", %s); })", cls, mb); return 1; }
+  const char *dv = default_value_from_compiler(c, rty);
+  buf_printf(b, "sp_raise_cls(\"%s\", %s); %s; })", cls, mb, dv ? dv : "0");
+  return 1;
+}
 /* Accepted positional counts projected from builtin_arity.inc. */
 typedef struct { const char *cls; const char *m; int min; int max;
                  const char *lo_exp; const char *hi_exp;
@@ -24606,6 +24747,9 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
       }
     }
   }
+  if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "step") &&
+      emit_num_step_bad_step(c, id, b))
+    return 1;
   /* A literal `nil` where a number is wanted: CRuby raises rather than
      treating it as zero, which is what every one of these answered (#3883). */
   {
@@ -24974,7 +25118,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       if (argc) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
       /* rindex walks from the back, and its Enumerator yields that way */
       buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from%s(", te, sp_streq(name, "rindex") ? "_rev" : "");
-      emit_boxed(c, recv, b);
+      emit_enum_maker_source(c, recv, b);
       const char *lab = nt_str(nt, id, "enum_label");
       buf_printf(b, "); _t%d->meth = SPL(\"%s\"); _t%d; })", te, lab ? lab : name, te);
       return 1;
@@ -25007,8 +25151,14 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     }
     else if (sp_streq(name, "each_with_index")) {
       buf_puts(b, "sp_Enumerator_new_ewi(");
-      emit_boxed(c, recv, b);
+      emit_enum_maker_source(c, recv, b);
       buf_puts(b, ", 0)");
+    }
+    /* an Enumerator has no each_index (an Array's): CRuby's NoMethodError */
+    else if (is_enum && sp_streq(name, "each_index")) {
+      buf_puts(b, "({ sp_raise_nomethod(sp_nomethod_msg(\"each_index\", ");
+      emit_boxed(c, recv, b);
+      buf_puts(b, ")); (sp_Enumerator *)NULL; })");
     }
     else {
       buf_puts(b, "sp_Enumerator_new_indices(");
@@ -25127,7 +25277,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       ty_is_array(comp_ntype(c, recv)) && sp_streq(name, "cycle")) {
     /* held across the count, as each_slice(n) holds its receiver */
     Buf rcn;
-    int ccn = hold_recv_open(c, recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", b, &rcn);
+    int crr = irange_member_hop(c, recv);   /* (an Integer Range's own, its inspect's) */
+    int ccn = hold_recv_open(c, crr >= 0 ? crr : recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", b, &rcn);
     buf_printf(b, "sp_Enumerator_new_cycle(%s, ", rcn.p);
     emit_int_expr(c, argv[0], b); buf_puts(b, ")");
     free(rcn.p);
@@ -25939,7 +26090,10 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
   if (recv < 0 || !name || comp_ntype(c, recv) != TY_CLASS ||
       !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
   const char *rcn = const_recv_builtin_name(c, recv);
-  if (!rcn) rcn = nt_str(nt, recv, "name");
+  NodeKind rk = nt_kind(nt, recv);
+  if (!rcn && const_node_class_ref(c, recv) == CLASS_REF_NONE &&
+      (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)))
+    rcn = nt_str(nt, recv, "name");
   if (!rcn || builtin_class_id(rcn) == 0) return 0;
   int rci = const_node_class_index(c, recv);
   return rci < 0 || call_target(c, id, rci, name, CT_CMETHOD, NULL) < 0;
@@ -27240,7 +27394,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         grt == TY_STRING || grt == TY_FLOAT || grt == TY_BOOL ||
         grt == TY_COMPLEX || grt == TY_RATIONAL || grt_builtin_cls ||
         grt == TY_SYMBOL || grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE ||
-        ty_is_array(grt) || ty_is_hash(grt) || ty_is_object(grt)) {
+        ty_is_array(grt) || ty_is_hash(grt) || ty_is_object(grt) ||
+        /* (an Enumerator, for a name neither it nor Object has: `e.each_index { }`.
+           One CRuby's Enumerator answers is a gap of the compiler's, left to the refusal) */
+        (grt == TY_ENUMERATOR && nt_str(nt, id, "name") && !builtin_method_known("Enumerator", nt_str(nt, id, "name")) &&
+         !builtin_object_method_known(nt_str(nt, id, "name")) && !user_defines_or_reads(c, nt_str(nt, id, "name")))) {
       Repr rr = repr_of(c, id);
       TyKind ret = rr.as_ty;
       /* An unresolved call raises NoMethodError by default, matching CRuby
@@ -27727,6 +27885,7 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
         else if (grt == TY_SYMBOL) snprintf(rdesc, sizeof rdesc, "an instance of Symbol");
         else if (grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE)
           snprintf(rdesc, sizeof rdesc, "an instance of Range");
+        else if (grt == TY_ENUMERATOR) snprintf(rdesc, sizeof rdesc, "an instance of Enumerator");
         else snprintf(rdesc, sizeof rdesc, "%s", ty_name(grt));
         /* a class constant receiver names the class, as CRuby does ("undefined
            method 'x' for class Dir"); the static type of a bare builtin
@@ -28557,8 +28716,10 @@ int prog_has_hash_default_block(Compiler *c) {
     if (sp_streq(nm, "default_proc=")) { memo = 1; break; }
     if (!sp_streq(nm, "new") || nt_ref(nt, id, "block") < 0) continue;
     int r = nt_ref(nt, id, "receiver");
-    const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
-    if (!rn || sp_streq(rn, "Hash")) memo = 1;   /* a computed class may be Hash */
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) ||
+        const_recv_core_class(c, r) == CORE_HASH ||
+        const_node_class_ref(c, r) == CLASS_REF_NONE)
+      memo = 1;   /* a computed class or Hash alias may be Hash */
   }
   return memo;
 }
@@ -29339,8 +29500,13 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
      variable too, which a later argument can reassign (`a.push(x + 1,
      (x = 5; a.size))`): left in place,
      `k.push(k[-2], k[-2])` read its second argument from the Array the first
-     push had grown, and `a.push(5, last(a))` ran last on it. */
-  int push_reads = push_args_read_before_pushes(c, id);
+     push had grown, and `a.push(5, last(a))` ran last on it. Not on a boxed
+     receiver: its dispatch holds every argument, in order, before any arm
+     pushes (string_group_at leaves them to it too), and one bound ahead
+     here ran before the dispatch read a variable beside it that it rebinds:
+     `b.push(s, (s = +"new"; "w"))` pushed the new String. */
+  int push_reads = push_args_read_before_pushes(c, id) &&
+                   !(recv >= 0 && repr_of(c, recv).as_ty == TY_POLY);
   if (push_reads)
     for (int i = nrecv; i < nop; i++) {
       /* (but a value with no C value of its own -- a literal nil -- which

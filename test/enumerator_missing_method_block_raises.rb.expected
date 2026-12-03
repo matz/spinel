@@ -1,0 +1,7 @@
+"undefined method 'each_index' for an instance of Enumerator"
+"undefined method 'each_index' for an instance of Enumerator"
+Enumerator
+:each_index
+"undefined method 'each_index' for an instance of Enumerator"
+1..3
+[2, 4]

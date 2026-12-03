@@ -330,11 +330,15 @@ int emit_op_queue_pop(Compiler *c, const BopCtx *x, Buf *b) {
    (sp_poly_queue_pop_timeout, sp_poly_queue_push_timeout). The boxed
    dispatch's other arms read the keyword Hash as Array#pop's count or as
    non_block. An Array's push takes the keywords as one more element, a
-   Hash, as CRuby's does; its << takes one argument. */
+   Hash, as CRuby's does; its << takes one argument. A keyword Hash of
+   another shape (`**h`, another key: an_queue_kw_hash) is read whole by
+   the Queue (sp_poly_queue_pop_kw, sp_poly_queue_push_kw), and is the
+   Hash an Array's push takes. */
 int emit_poly_queue_timeout(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (recv < 0 || rt != TY_POLY) return 0;
   int to_arg = an_queue_timeout_arg(nt, id);
-  if (to_arg < 0 || cplan_boxed_own_arm(c, name, argc)) return 0;
+  int kwh = to_arg < 0 ? an_queue_kw_hash(nt, id) : -1;
+  if ((to_arg < 0 && kwh < 0) || cplan_boxed_own_arm(c, name, argc)) return 0;
   int push = !is_pop_shift(name) && !sp_streq(name, "deq");
   int pos = argc - 1, has_nb = pos == (push ? 2 : 1);
   int tr = ++g_tmp, tx = push ? ++g_tmp : -1, tn = has_nb ? ++g_tmp : -1, tt = ++g_tmp;
@@ -348,15 +352,26 @@ int emit_poly_queue_timeout(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, argv[pos - 1], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tn);
   }
-  buf_printf(b, "sp_RbVal _t%d = ", tt); emit_boxed(c, to_arg, b);
+  buf_printf(b, "sp_RbVal _t%d = ", tt); emit_boxed(c, kwh >= 0 ? kwh : to_arg, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tt);
   char nbv[32];
   if (has_nb) snprintf(nbv, sizeof nbv, "_t%d", tn); else snprintf(nbv, sizeof nbv, "sp_box_nil()");
   Buf qv; memset(&qv, 0, sizeof qv);
+  const char *kfx = kwh >= 0 ? "kw" : "timeout";
   if (!push)
-    buf_printf(&qv, "sp_poly_queue_pop_timeout(_t%d, \"%s\", %d, %s, _t%d)", tr, name, has_nb, nbv, tt);
+    buf_printf(&qv, "sp_poly_queue_pop_%s(_t%d, \"%s\", %d, %s, _t%d)", kfx, tr, name, has_nb, nbv, tt);
   else if (!sp_streq(name, "push"))
-    buf_printf(&qv, "sp_poly_queue_push_timeout(_t%d, \"%s\", _t%d, %d, %s, _t%d)", tr, name, tx, has_nb, nbv, tt);
+    buf_printf(&qv, "sp_poly_queue_push_%s(_t%d, \"%s\", _t%d, %d, %s, _t%d)", kfx, tr, name, tx, has_nb, nbv, tt);
+  else if (kwh >= 0) {
+    /* (an Array's push takes the keyword Hash as one more element) */
+    int tv = ++g_tmp;
+    buf_printf(&qv, "({ sp_RbVal _t%d; if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) {"
+                    " sp_poly_shl(_t%d, _t%d);", tv, tr, tr, tr, tx);
+    if (has_nb) buf_printf(&qv, " sp_poly_shl(_t%d, _t%d);", tr, tn);
+    buf_printf(&qv, " sp_poly_shl(_t%d, _t%d); _t%d = _t%d; }"
+                    " else _t%d = sp_poly_queue_push_kw(_t%d, \"push\", _t%d, %d, %s, _t%d); _t%d; })",
+               tr, tt, tv, tr, tv, tr, tx, has_nb, nbv, tt, tv);
+  }
   else {
     int tv = ++g_tmp, th = ++g_tmp;
     buf_printf(&qv, "({ sp_RbVal _t%d; if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) {"

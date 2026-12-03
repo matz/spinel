@@ -1,0 +1,7 @@
+"undefined method 'each_index' for an instance of Range"
+"undefined method 'each_index' for an instance of Range"
+"undefined method 'each_index' for an instance of Range"
+"undefined method 'each_index' for an instance of Range"
+"undefined method 'each_index' for an instance of Enumerator"
+[0, 1]
+[[4, 0], [5, 1]]

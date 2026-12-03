@@ -1,0 +1,25 @@
+[Base, true, true, true, true, true, true, false]
+[Base, 7, 7, 7, 7, 7]
+[Base, Base::Inner, Base::Inner, "uninitialized constant Base::TOPC"]
+[Own, true, false, false, true, false, true, false]
+[Own, 7, "uninitialized constant Own::LIMIT", "uninitialized constant Own::LIMIT", 7, "uninitialized constant Own::LIMIT"]
+[Own, "uninitialized constant Own::Inner", Base::Inner, "uninitialized constant Own::TOPC"]
+[Top, false, false, false, false, false, false, true]
+[Top, "uninitialized constant Top::LIMIT", "uninitialized constant Top::LIMIT", "uninitialized constant Top::LIMIT", "uninitialized constant Top::LIMIT", "uninitialized constant Top::LIMIT"]
+[Top, "uninitialized constant Top::Inner", "uninitialized constant Top::Inner", 3]
+[Sub, false, false, false, false, false, false, false]
+[Sub, "uninitialized constant Sub::LIMIT", "uninitialized constant Sub::LIMIT", "uninitialized constant Sub::LIMIT", "uninitialized constant Sub::LIMIT", "uninitialized constant Sub::LIMIT"]
+[Sub, "uninitialized constant Sub::Inner", "uninitialized constant Sub::Inner", "uninitialized constant Sub::TOPC"]
+[Object, true, true, true]
+[Comparable, false, false, true]
+[Own, false, false, true]
+[Sub, false, false, true]
+false
+NameError
+false
+4
+NoMethodError
+NoMethodError
+true
+false
+"uninitialized constant Own::LIMIT"

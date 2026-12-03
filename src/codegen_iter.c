@@ -4483,6 +4483,13 @@ int iter_value_answers_recv(Compiler *c, int id) {
           /* a Range receiver is materialized in place rather than through a
              marked hop, and answered the int array it walked (#3920) */
           comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_RANGE)) ||
+        /* combination, permutation, their repeated forms, each_slice and
+           each_cons with a block over an Array answer that Array: as a
+           method's or a block's value the loop left nil or a void
+           expression */
+        ((is_combination_family(name) || is_each_window(name)) &&
+         nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
+         ty_is_array(comp_ntype(c, nt_ref(nt, id, "receiver")))) ||
         /* `str.split(sep) { |piece| }` answers the receiver too; in value
            position the block was dropped and the split array returned */
         sp_streq(name, "split") ||
@@ -6152,7 +6159,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
      the whole tuple and n to nil, so it is refused rather than answered
      differently. */
   if (is_combination_family(name) &&
-      (rt == TY_INT_ARRAY || rt == TY_POLY_ARRAY || rt == TY_FLOAT_ARRAY) && block >= 0 &&
+      ty_is_array(rt) && block >= 0 &&
       (block_lead_only(c, block) || block_rest_marker(c, block) ||
        block_opt_name(c, block, 0) || block_post_name(c, block, 0)))
     unsupported_feature(c, id, "a block taking more than one parameter on combination, permutation or their repeated forms");
@@ -6223,9 +6230,10 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
   /* the same over a Float array: the boxed implementation builds the
      sub-arrays, and a parameter typed Float array takes each one unboxed
      (the block was not emitted at all, and the call fell to the unresolved
-     NoMethodError) */
+     NoMethodError); and over any other typed Array (a String or Symbol
+     Array's), whose block binds each sub-array as the poly arm's does */
   if (is_combination_family(name) &&
-      rt == TY_FLOAT_ARRAY) {
+      ty_is_array(rt) && rt != TY_INT_ARRAY && rt != TY_POLY_ARRAY) {
     int is_perm = sp_streq(name, "permutation");
     const char *genfn = sp_streq(name, "permutation") ? "sp_PolyArray_permutation"
                       : sp_streq(name, "combination") ? "sp_PolyArray_combination"
@@ -6243,7 +6251,8 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
     if (ac == 1) emit_int_expr(c, av[0], b); else buf_printf(b, "_t%d ? _t%d->len : 0", ta, ta);
     buf_puts(b, "); SP_GC_ROOT(_t"); buf_printf(b, "%d);\n", tc);
     emit_indent(b, indent + 1); buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, tc, ti);
-    if (p0) {
+    if (p0 && rt != TY_FLOAT_ARRAY) emit_poly_combination_param(c, block, p0, tc, ti, indent + 2, b);
+    else if (p0) {
       Scope *cbsc = comp_scope_of(c, block);
       LocalVar *clv = cbsc ? scope_local(cbsc, block_param_name(c, block, 0)) : NULL;
       TyKind cpt = clv ? clv->type : TY_UNKNOWN;
@@ -8534,16 +8543,35 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = ", tl); emit_boxed(c, sargv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", tl);
     emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = ", ts);
-    if (sargc >= 2) emit_boxed(c, sargv[1], b); else buf_puts(b, "sp_box_int(1)");
+    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_POLY, !nt_int(nt, id, "step_by", 0), b)) emit_boxed(c, sargv[1], b); } else buf_puts(b, "sp_box_int(1)");
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", ts);
     emit_indent(b, indent);
-    /* a boxed limit that holds nil is no end: the walk goes on until the
-       block breaks */
-    char open[48]; snprintf(open, sizeof open, "_t%d.tag == SP_TAG_NIL", tl);
-    emit_boxed_step_head(b, tc, tl, ts, "0", open, NULL);
+    char cs[192]; snprintf(cs, sizeof cs, "_t%d", tc);
+    if (rt == TY_INT && sargc >= 2 && nt_kind(nt, sargv[0]) == NK_NilNode) {
+      /* No limit with a step of no known kind (an_step_rat_bound): CRuby's
+         endless walk is the Integer one for an Integer step and the Float
+         one for any other (the missing limit is an infinite Float), each
+         value beg + i * unit as ruby_float_step makes it; an infinite
+         unit yields the receiver once. */
+      int tf = ++g_tmp, tb = ++g_tmp, tu = ++g_tmp, ti = ++g_tmp;
+      buf_printf(b, "if (sp_poly_cmp_ck(_t%d, sp_box_int(0)) == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
+      emit_indent(b, indent);
+      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : 0.0;\n",
+                 tf, ts, tb, tc, tu, tf, ts);
+      emit_indent(b, indent);
+      buf_printf(b, "for (sp_int _t%d = 0; !(_t%d && isinf(_t%d) && _t%d > 0); _t%d++, _t%d = _t%d ? _t%d : sp_poly_add(_t%d, _t%d))",
+                 ti, tf, tu, ti, ti, tc, tf, tc, tc, ts);
+      snprintf(cs, sizeof cs, "(_t%d ? sp_box_float(_t%d ? (sp_float)_t%d * _t%d + _t%d : _t%d) : _t%d)", tf, ti, ti, tu, tb, tb, tc);
+    }
+    else {
+      /* a boxed limit that holds nil is no end: the walk goes on until the
+         block breaks */
+      char open[48]; snprintf(open, sizeof open, "_t%d.tag == SP_TAG_NIL", tl);
+      emit_boxed_step_head(b, tc, tl, ts, "0", open, NULL);
+    }
     buf_puts(b, " {\n");
-    if (p0) { char cs[32]; snprintf(cs, sizeof cs, "_t%d", tc); emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, cs, b, indent + 1); }
-    { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", tc);
+    if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, cs, b, indent + 1);
+    { char rs_es[192]; snprintf(rs_es, sizeof rs_es, "%s", cs);
       int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
       emit_iter_bind_rest(c, block, rs_np, TY_POLY, rs_es, b, indent + 1); }
     emit_loop_body(c, body, b, indent + 1);
@@ -8565,7 +8593,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       int tr = step_recv_hoists(c, id, sargc, sargv) ? step_bind_recv(c, id, recv, "sp_int", emit_step_recv_int, sargc, sargv, b, indent) : 0;
       int t = ++g_tmp, ts = ++g_tmp;
       emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
-      if (sargc >= 2) emit_int_expr(c, sargv[1], b); else buf_puts(b, "1");
+      if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_INT, !nt_int(nt, id, "step_by", 0), b)) emit_int_expr(c, sargv[1], b); } else buf_puts(b, "1");
       buf_puts(b, ";\n");
       emit_indent(b, indent);
       buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
@@ -8603,7 +8631,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       }
       emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
       if (sargc >= 2) {
-        Buf sbf; memset(&sbf, 0, sizeof sbf); emit_int_expr(c, sargv[1], &sbf);
+        Buf sbf; memset(&sbf, 0, sizeof sbf);
+        if (!emit_num_step_poly(c, sargv[1], TY_INT, !nt_int(nt, id, "step_by", 0), &sbf)) emit_int_expr(c, sargv[1], &sbf);
         lit_s_ok = c_int_literal_text(sbf.p, &lit_s);
         buf_puts(b, sbf.p ? sbf.p : "0");
         free(sbf.p);
@@ -8646,7 +8675,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        boxed receiver's Float arm) unboxes, a typed Integer widens, and a
        non-Numeric is CRuby's TypeError rather than a C build error (#4774) */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", ts);
-    if (sargc >= 2) emit_float_expr(c, sargv[1], b); else buf_puts(b, "1.0");
+    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "1.0");
     buf_puts(b, ";\n");
     /* a nil limit is ruby_float_step's infinite end in the step's direction */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl);

@@ -1,0 +1,12 @@
+2
+2
+5
+5
+1
+1
+5
+1
+5
+"no member 'nope' in struct"
+NameError
+"offset 5 too large for struct(size:2)"

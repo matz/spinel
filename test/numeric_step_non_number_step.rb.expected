@@ -1,0 +1,35 @@
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of Symbol with 0 failed"]
+[ArgumentError, "comparison of Symbol with 0 failed"]
+[ArgumentError, "comparison of Symbol with 0 failed"]
+[ArgumentError, "comparison of Time with 0 failed"]
+[TypeError, "0 can't be coerced into Array"]
+[TypeError, "0 can't be coerced into Array"]
+[TypeError, "0 can't be coerced into Array"]
+[TypeError, "no implicit conversion of Integer into Hash"]
+[TypeError, "no implicit conversion of Integer into Hash"]
+[TypeError, "0 can't be coerced into Range"]
+[TypeError, "0 can't be coerced into FalseClass"]
+[TypeError, "0 can't be coerced into TrueClass"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[ArgumentError, "comparison of String with 0 failed"]
+[:recv, :lim, :step]
+1
+2
+:none
+1.0
+1.5
+2.0
+:none

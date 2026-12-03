@@ -3468,6 +3468,20 @@ int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* Numeric#step's step when its kind is not known at all (a boxed value of
+   any kind, not a boxed Integer or Float): sp_num_step_chk raises CRuby's
+   error for one that is not a number, then the value is read as `want`
+   (TY_POLY keeps the box). A nil one raises with `nil_raises` (a positional
+   step with a block) and is the step 1 otherwise. 0, emitting nothing, for
+   any other step. */
+int emit_num_step_poly(Compiler *c, int node, TyKind want, int nil_raises, Buf *b) {
+  if (node < 0 || comp_ntype(c, node) != TY_POLY || repr_of(c, node).kind != RK_BOXED) return 0;
+  buf_puts(b, want == TY_FLOAT ? "sp_poly_to_f(" : want == TY_INT ? "sp_poly_arg_int_chk(" : "");
+  buf_puts(b, "sp_num_step_chk("); emit_boxed(c, node, b); buf_printf(b, ", %d)", nil_raises ? 1 : 0);
+  if (want == TY_FLOAT || want == TY_INT) buf_puts(b, ")");
+  return 1;
+}
+
 /* An Integer's step(limit[, step]) without a block, with a boxed limit: a
    nil one is the endless walk. A Float one, or a boxed step that holds a
    Float, is CRuby's Float walk (every value a Float, where
@@ -3478,7 +3492,7 @@ static int emit_step_boxed_limit(Compiler *c, int recv, const int *sv, int sc, B
   buf_printf(b, "({ sp_int _er%d = ", t); emit_int_expr(c, recv, b);
   buf_printf(b, "; sp_RbVal _el%d = ", t); emit_boxed(c, sv[0], b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_el%d); sp_RbVal _es%d = ", t, t);
-  if (sc >= 2) emit_boxed(c, sv[1], b); else buf_puts(b, "sp_box_int(1)");
+  if (sc >= 2) { if (!emit_num_step_poly(c, sv[1], TY_POLY, 0, b)) emit_boxed(c, sv[1], b); } else buf_puts(b, "sp_box_int(1)");
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_es%d);"
                 " if (sp_poly_cmp_ck(_es%d, sp_box_int(0)) == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");"
                 " _el%d.tag == SP_TAG_NIL ? sp_range_endless_step(sp_box_int(_er%d), _es%d)"
@@ -3569,7 +3583,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _er%d = ", t); emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_er%d); sp_RbVal _es%d = ", t, t);
-    if (sc >= 2) emit_boxed(c, sv[1], b); else buf_puts(b, "sp_box_int(1)");
+    if (sc >= 2) { if (!emit_num_step_poly(c, sv[1], TY_POLY, 0, b)) emit_boxed(c, sv[1], b); } else buf_puts(b, "sp_box_int(1)");
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_es%d); sp_range_endless_step(_er%d, _es%d); })", t, t, t);
     return 1;
   }
@@ -3593,7 +3607,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
     buf_printf(b, " sp_RbVal _t%d = ", tll); emit_boxed(c, sv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tll);
     buf_printf(b, " sp_RbVal _t%d = ", tss);
-    if (sc >= 2) emit_boxed(c, sv[1], b); else buf_puts(b, "sp_box_int(1)");
+    if (sc >= 2) { if (!emit_num_step_poly(c, sv[1], TY_POLY, 0, b)) emit_boxed(c, sv[1], b); } else buf_puts(b, "sp_box_int(1)");
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tss);
     /* a span past 2**30 steps raises as the sp_int form below does, rather
        than pushing until memory runs out */
@@ -3615,7 +3629,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
   if (!is_float) {
     buf_printf(b, "({ sp_int _t%d = ", tl);
     emit_int_expr(c, sv[0], b); buf_printf(b, "; sp_int _t%d = ", ts);
-    if (sc >= 2) emit_int_expr(c, sv[1], b); else buf_puts(b, "1");
+    if (sc >= 2) { if (!emit_num_step_poly(c, sv[1], TY_INT, 0, b)) emit_int_expr(c, sv[1], b); } else buf_puts(b, "1");
     /* a zero step never advances, so CRuby rejects it outright (#3648) */
     buf_printf(b, "; if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");", ts);
     /* built as Range#step builds its array: the limit is the last value,
@@ -3633,7 +3647,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
      box (#4779) */
   emit_float_expr(c, recv, b); buf_printf(b, "; sp_float _t%d = ", tl); emit_float_expr(c, sv[0], b);
   buf_printf(b, "; sp_float _t%d = ", ts);
-  if (sc >= 2) emit_float_expr(c, sv[1], b); else buf_puts(b, "1.0");
+  if (sc >= 2) { if (!emit_num_step_poly(c, sv[1], TY_FLOAT, 0, b)) emit_float_expr(c, sv[1], b); } else buf_puts(b, "1.0");
   buf_printf(b, "; if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");", ts);
   /* an infinite or huge count cannot be materialised (CRuby's blockless
      form is lazy): raise as sp_FloatArray_from_step does rather than push
@@ -9853,6 +9867,30 @@ static void emit_arg_temp(Compiler *c, int v) {
       free(handle.p);
       if (at == TY_STRBUF) ran_first_bind_o(v, t, t, 0);
       else ran_first_bind_read(v, t);
+      return;
+    }
+    /* a sequence in parentheses that ends in a read of a variable holding
+       the shared handle, `(f; @s)`, is that variable's String, as the read
+       alone is: the statements before it run, and the handle is held. Its
+       value read in place was a copy where the call holds its operands
+       across a block (`instance_exec((f; @s)) { |t| t << "x" }` appended
+       to the copy). */
+    int ptail = -1;
+    if (!fresh && at == TY_STRING && nt_kind(c->nt, v) == NK_ParenthesesNode &&
+        vp_one(c->nt, v, VPS_NONE | VP_PARENS_ONLY, &ptail) == VP1_NODE && ptail != v &&
+        repr_var_read_kind(nt_kind(c->nt, ptail)) && !arg_ran_first(ptail, 0) &&
+        repr_of(c, ptail).strbuf_src == RS_HANDLE && strbuf_slot_has(c, ptail)) {
+      emit_paren_lead(c, v, ptail, g_pre, g_indent);
+      Buf hh; memset(&hh, 0, sizeof hh);
+      strbuf_slot_text(c, ptail, &hh);
+      int t = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", t, hh.p ? hh.p : "NULL", t);
+      free(hh.p);
+      /* (read where it is used as its bytes, SP_STR_B, as a value held as
+         its handle is below: the node's own face is the bytes) */
+      ran_first_bind_o(v, t, t, 0);
+      snprintf(g_argov_text[g_n_argov - 1], ARGOV_TEXT_LEN, "SP_STR_B(_t%d)", t);
       return;
     }
   }

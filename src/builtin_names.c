@@ -3074,6 +3074,14 @@ const char *builtin_enumerator_flag_field(const char *cls) {
   return NULL;
 }
 
+int is_forwardable_mod_name(const char *n) {
+  return n && (strcmp(n, "Forwardable") == 0 || strcmp(n, "SingleForwardable") == 0);
+}
+
+int is_forwardable_reserved_name(const char *n) {
+  return n && (strcmp(n, "__id__") == 0 || strcmp(n, "__send__") == 0);
+}
+
 /* The builtins whose keyword hash is one more positional, from CRuby's own
    facts (builtin_arity.inc): BAK the instance methods, BALK a library's,
    with the library (io/console's IO#winsize), which hold where

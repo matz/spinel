@@ -871,8 +871,11 @@ const char *const_recv_builtin_name(Compiler *c, int recv) {
     return bn;
   }
   if (const_node_class_ref(c, recv) != CLASS_REF_NONE) return NULL;
-  if (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0))
+  if (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) {
+    const char *k = const_key_at(c, recv);
+    if (k && comp_const(c, k)) return NULL;
     return key_name(c, recv);
+  }
   return NULL;
 }
 

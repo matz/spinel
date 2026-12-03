@@ -35517,6 +35517,22 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b) {
     buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", tr); emit_expr(c, recv, b);
     buf_printf(b, "); SP_GC_ROOT(_t%d); ", tr);
   }
+  /* A boxed argument may be the receiver itself (an exception read out of
+     a mixed Array, or answered by a method that may answer another
+     class): that answers the receiver, as the typed arm above does, and
+     anything else is the message of a copy. */
+  if (comp_ntype(c, arg) != TY_STRING) {
+    int rv = tr, mt = ++g_tmp;
+    if (!rv) {
+      rv = ++g_tmp;
+      buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", rv); emit_expr(c, recv, b); buf_puts(b, "); ");
+    }
+    buf_printf(b, "sp_RbVal _t%d = ", mt); emit_boxed(c, arg, b);
+    buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.v.p == (void *)_t%d) ? _t%d : "
+                  "sp_exc_exception(_t%d, _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1]) : sp_exc_msg_given(sp_poly_to_s(_t%d))); })",
+               mt, mt, rv, rv, rv, mt, mt);
+    return;
+  }
   /* --share-strings: a message read from a variable holding the shared
      handle is held as that handle (exc_msg_handle), as `C.new(s)` holds it */
   Buf mh; memset(&mh, 0, sizeof mh);
@@ -35527,13 +35543,8 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b) {
   buf_puts(b, "), ");
   /* an explicitly given message, as `C.new(msg)` takes it: an empty one
      stays empty and a literal's stays frozen (sp_exc_msg_given); nil is
-     no message, and the class name answers */
-  if (comp_ntype(c, arg) == TY_STRING) { buf_puts(b, "sp_exc_msg_given("); emit_expr(c, arg, b); buf_puts(b, ")"); }
-  else {
-    int mt = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", mt); emit_boxed(c, arg, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1]) : sp_exc_msg_given(sp_poly_to_s(_t%d)); })", mt, mt);
-  }
+     no message, and the class name answers (above) */
+  buf_puts(b, "sp_exc_msg_given("); emit_expr(c, arg, b); buf_puts(b, ")");
   buf_puts(b, ")");
   if (hm) buf_printf(b, ", %s))", mh.p);
   if (hm) exc_msg_release(b, mk);

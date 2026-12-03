@@ -9885,26 +9885,11 @@ static int arg_native_string_tail(Compiler *c, int v) {
 /* Does the argument hand on a String's handle when it runs ahead of binding? */
 static int arg_temp_conversion(Compiler *c, int v, TyKind at) {
   if (at != TY_STRING) return 0;
-  if (arg_native_string_tail(c, v) >= 0 || strbuf_poly_to_s(c, v)) return 1;
-  /* --share-strings: so does a boxed receiver's call whose arms answer a
-     String (or a sequence ending in one): the handle its box holds is
-     taken where the call runs */
-  if (strbuf_poly_user_base(c, v) >= 0) return 1;
-  /* --share-strings: and so does a bang on a handle or a box, or a
-     conditional with one on an arm, which a parameter that is the handle
-     takes as its receiver's String or nil (strbuf_arg_carries) */
-  return strbuf_arg_bang_value(c, v);
+  return arg_native_string_tail(c, v) >= 0 || strbuf_poly_to_s(c, v);
 }
 
 /* The value `v` evaluated into a rooted temp in g_pre, pushed onto the
    g_argov overrides so its uses read the temp. */
-/* --share-strings: is v a bang (`s.upcase!`) on a handle, which answers that
-   handle or nil? */
-static int arg_bang_on_handle(Compiler *c, int v) {
-  int u = nt_paren_single(c->nt, v);
-  const char *nm = u >= 0 && nt_kind(c->nt, u) == NK_CallNode ? nt_str(c->nt, u, "name") : NULL;
-  return nm && nm[0] && nm[strlen(nm) - 1] == '!' && strbuf_bang_self_local(c, u);
-}
 /* See codegen_internal.h. */
 static void emit_paren_lead(Compiler *c, int v, int tail, Buf *b, int indent) {
   for (int w = v; w != tail && nt_kind(c->nt, w) == NK_ParenthesesNode;) {
@@ -10008,14 +9993,6 @@ static void emit_arg_temp(Compiler *c, int v) {
      in the temp (view_bind_o below): `a[i] = xs.max` stores the nil */
   int to = !wshare && oint_kind(at) && node_is_oint(c, v);
   if (wshare && at == TY_STRBUF) buf_printf(&hb, "_t%d", th);
-  /* a bang (or a conditional with one on an arm) ran for its handle, which is
-     the String's or nil: its bytes are the handle's read, where the node's
-     Repr says handle */
-  else if (conversion && at == TY_STRING &&
-           (arg_bang_on_handle(c, v) || face_str_bang_call(c, nt_paren_single(c->nt, v)) ||
-            (strbuf_arg_bang_value(c, v) && !strbuf_arg_bang(c, v)))) {
-    buf_printf(&hb, "sp_strbuf_read(_t%d)", th);
-  }
   else if (wshare) {
     char thr[24]; snprintf(thr, sizeof thr, "_t%d", th);
     emit_strbuf_node_read(c, v, thr, &hb);
@@ -10457,53 +10434,6 @@ static int default_rebound_by(Compiler *c, int d, int after) {
   }
 }
 
-static void emit_args_before_with_handles(Compiler *c, const int *argv, int argc, const int *after, int nafter,
-                                          const char *hand, Buf *b);
-
-void arg_layout_param_map(Compiler *c, Scope *m, const int *argv, int argc, int *out);
-/* which of a call's values `vals` (source_values) bind a parameter of m that
-   is the shared handle (arg_layout_param_map); NULL when none does. The caller
-   frees it. */
-static char *arg_handle_params(Compiler *c, Scope *m, const int *argv, int argc, const int *vals, int nv) {
-  if (!m || m->nparams <= 0 || nv <= 0) return NULL;
-  int *out = sp_xmalloc(sizeof *out * (size_t)m->nparams);
-  char *hand = sp_xcalloc((size_t)nv, 1);
-  arg_layout_param_map(c, m, argv, argc, out);
-  int any = 0;
-  for (int j = 0; j < m->nparams; j++) {
-    if (out[j] < 0 || !m->pnames[j] || !repr_of_slot(c, scope_local(m, m->pnames[j])).handle) continue;
-    for (int i = 0; i < nv; i++)
-      if (vals[i] == out[j]) hand[i] = 1, any = 1;
-  }
-  free(out);
-  if (!any) { free(hand); return NULL; }
-  return hand;
-}
-
-/* value v, which runs ahead of the binding (emit_arg_first) into a parameter
-   that is the handle (arg_handle_params), and which the binding takes as that
-   handle where it runs at its slot (strbuf_arg_carries, emit_arg_or_default_fill):
-   it runs as the handle, which the binding takes (ran_first_handle), as
-   emit_args_filled runs such a value into such a parameter. A value
-   emit_arg_temp takes the handle of already, or a variable's or a write's,
-   is left to it. 0 when v is not such a value. */
-static int emit_arg_handle_first(Compiler *c, int v, int rebound) {
-  NodeKind k = nt_kind(c->nt, v);
-  Repr r = repr_of(c, v);
-  TyKind at = repr_handle_apart(r) ? TY_STRING : r.as_ty;
-  if (at != TY_STRING || k == NK_SplatNode || repr_var_read_kind(k) || arg_ran_first(v, 0) || (!rebound && !subtree_has_side_effect(c, v)) ||
-      repr_write_share(c, nt_paren_single(c->nt, v)) || arg_temp_conversion(c, v, at) || !strbuf_arg_carries(c, v))
-    return 0;
-  Buf hb; memset(&hb, 0, sizeof hb);
-  emit_strbuf_handle_of(c, v, &hb);
-  int ht = ++g_tmp;
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", ht, hb.p ? hb.p : "NULL", ht);
-  free(hb.p);
-  ran_first_bind(v, ht, ht);
-  return 1;
-}
-
 /* See codegen_internal.h. */
 int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -10518,31 +10448,22 @@ int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, B
   }
   for (int i = 0; i < nd; i++) ed += subtree_has_side_effect(c, dfl[i]);
   if ((ev && ed) || (kwh >= 0 && ev > 1) || kwh_out_of_order(c, m, kwh)) run = 1;
-  char *hand = run ? arg_handle_params(c, m, argv, argc, vals, nv) : NULL;
-  if (run) emit_args_before_with_handles(c, argv, argc, dfl, nd, hand, b);
-  free(vals); free(ds); free(dfl); free(hand);
+  if (run) emit_args_before(c, argv, argc, dfl, nd, b);
+  free(vals); free(ds); free(dfl);
   return run;
 }
 
-/* emit_args_before, with each value `hand` marks (arg_handle_params) run as
-   the handle its parameter takes, where it is one (emit_arg_handle_first). */
-static void emit_args_before_with_handles(Compiler *c, const int *argv, int argc, const int *after, int nafter,
-                                          const char *hand, Buf *b) {
+/* See codegen_internal.h. */
+void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   Buf *sv_pre = g_pre; g_pre = b;
   for (int i = 0; i < nv; i++) {
     int rb = value_rebound(c, vals, nv, i, after, nafter);
-    if (hand && hand[i] && emit_arg_handle_first(c, vals[i], rb)) continue;
     emit_arg_first(c, vals[i], rb, b);
   }
   g_pre = sv_pre;
   free(vals); free(ds);
-}
-
-/* See codegen_internal.h. */
-void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b) {
-  emit_args_before_with_handles(c, argv, argc, after, nafter, NULL, b);
 }
 
 /* See codegen_internal.h. */
@@ -12384,12 +12305,6 @@ int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread) {
    arguments, the keyword hash included): out[j] is arg_layout_param_node's
    answer for parameter j, the layout worked out once for the list instead of
    once per parameter. `out` holds m->nparams entries. */
-void arg_layout_param_map(Compiler *c, Scope *m, const int *argv, int argc, int *out) {
-  ArgBind B;
-  arg_bind_begin(c, m, argv, argc, &B);
-  for (int j = 0; m && j < m->nparams; j++) out[j] = arg_bind_param(c, m, &B, j, NULL);
-  arg_bind_end(&B);
-}
 /* How far from the end of the positionals parameter j of m takes its value,
    whatever their count: a post (behind a rest or an optional) the one as far
    from the last, and any positional of a method that takes a fixed count.
@@ -13193,32 +13108,6 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
          with its handle taken, which a box or a handle slot binds
          (emit_arg_temp, ran_first_handle) */
       if (repr_write_share(c, nt_paren_single(c->nt, argv[k]))) { emit_arg_temp(c, argv[k]); if (ty_is_string(at)) hoisted_str = 1; continue; }
-      /* --share-strings: a value that hands on a shared String's handle (a
-         route, `s << x`) into a parameter that is the handle runs as that
-         handle, which the binding takes (ran_first_handle) */
-      if (repr_of_slot(c, hp).kind == RK_STRBUF &&
-          at == TY_STRING && strbuf_arg_carries(c, argv[k])) {
-        emit_strbuf_handle_of(c, argv[k], &hb);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", ht, hb.p, ht);
-        free(hb.p);
-        ran_first_bind(argv[k], ht, ht);
-        continue;
-      }
-      /* --share-strings: a conditional with a bang on an arm, collected by
-         the rest parameter, runs as the handle it hands on, which the rest's
-         box takes (ran_first_handle): bound as its bytes, the box rendered
-         the arms again, a second bang. A bang alone stays bound as its
-         bytes, which the rest's box takes as its receiver's own box */
-      if (at == TY_STRING && m->rest_idx >= 0 && k >= m->rest_idx &&
-          strbuf_arg_bang_value(c, argv[k]) && !strbuf_bang_self_local(c, argv[k])) {
-        emit_strbuf_handle_of(c, argv[k], &hb);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", ht, hb.p, ht);
-        free(hb.p);
-        ran_first_bind(argv[k], ht, ht);
-        continue;
-      }
       if ((ty_is_string(at)) && arg_native_string_tail(c, argv[k]) >= 0) {
         emit_arg_temp(c, argv[k]);
         hoisted_str = 1;

@@ -1608,17 +1608,10 @@ static int strbuf_route_operand(Compiler *c, int v) {
   if (repr_boxed_to_s_operand(c, v) >= 0) return recv;
   return -1;
 }
-static int strbuf_cond_arm_any(Compiler *c, int v, int (*leaf)(Compiler *, int), int deep);
-static int strbuf_cond_arm_any_in(Compiler *c, int v, unsigned extra, int (*leaf)(Compiler *, int), int deep);
 /* Does value v hand over a String the rule shares as the handle itself: a
    slot holding it, or a route over one? */
 int strbuf_route_carries(Compiler *c, int v, int depth) {
   if (repr_call_returns_handle(c, v)) return 1;
-  /* a receiver-answering method on a value route over a handle:
-     the route's handle (emit_bang_self_handle) */
-  if (depth < 8 && nt_kind(c->nt, nt_paren_single(c->nt, v)) == NK_CallNode &&
-      strbuf_route_operand(c, nt_ref(c->nt, nt_paren_single(c->nt, v), "receiver")) >= 0 &&
-      strbuf_bang_self_local(c, nt_paren_single(c->nt, v))) return 1;
   int x = strbuf_route_operand(c, v);
   if (x == nt_paren_single(c->nt, v)) return 1;
   if (x >= 0 && repr_of(c, x).kind == RK_BOXED) return 1;
@@ -1779,49 +1772,6 @@ int strbuf_value_carries(Compiler *c, int v) {
      parenthesized one does (strbuf_cond_has_handle_leaf) */
   return strbuf_route_carries(c, v, 0) ||
          (k != NK_CallNode && repr_write_share(c, v));
-}
-/* --share-strings: does argument v hand a parameter that is the handle its
-   String as that handle (emit_strbuf_handle_of answers it): a value route
-   (strbuf_value_carries), or a bang method or an iterator given a block on
-   a handle, which answers that handle or nil (strbuf_bang_self_local), or a
-   String bang on a boxed receiver (`arr[0].upcase!`), which answers the
-   box's handle or nil (face_str_bang_call)? */
-int strbuf_arg_bang(Compiler *c, int v) {
-  return (strbuf_bang_self_local(c, v) || face_str_bang_call(c, v));
-}
-/* (a boxed receiver's call of methods answering a String, a handle or a
-   new one, is bound as its box's handle: strbuf_poly_user_base) */
-int strbuf_arg_carries(Compiler *c, int v) {
-  return strbuf_value_carries(c, v) || strbuf_arg_bang(c, v) ||
-         (strbuf_poly_user_base(c, v) >= 0);
-}
-/* Does a value conditional v hands on, taken arm by arm, answer leaf: a
-   conditional's arms, a sequence's last statement? Read through the
-   iterator with the if, unless, case, case/in and `||` and `&&` shapes (a
-   begin and a rescue modifier are leaves, which a leaf may take apart); the
-   walk has no depth, and answers deep if it is cut short. */
-typedef struct { Compiler *c; int (*leaf)(Compiler *, int); int deep; } StrbufArmAny;
-static int strbuf_cond_arm_leaf(const VpLeaf *lf, void *ud) {
-  const StrbufArmAny *a = ud;
-  if (lf->kind == VPK_GAVE_UP) return a->deep;
-  return lf->kind != VPK_NIL && a->leaf(a->c, lf->node);
-}
-/* (`extra` adds shapes the leaf test does not take apart itself: strbuf_srange_leaf_d reads
-   a begin and a rescue modifier through it) */
-static int strbuf_cond_arm_any_in(Compiler *c, int v, unsigned extra, int (*leaf)(Compiler *, int), int deep) {
-  StrbufArmAny a = { c, leaf, deep };
-  return for_each_value_position(c->nt, v, extra | VPS_IF | VPS_UNLESS | VPS_CASE | VPS_CASE_IN | VPS_LOGIC,
-                                 strbuf_cond_arm_leaf, &a);
-}
-static int strbuf_cond_arm_any(Compiler *c, int v, int (*leaf)(Compiler *, int), int deep) {
-  return strbuf_cond_arm_any_in(c, v, 0, leaf, deep);
-}
-/* ...is v such a bang, or a conditional that takes its arms one by one as
-   handles (strbuf_cond_has_handle_leaf) with such a bang among the values
-   it hands on? An argument that runs ahead of the binding takes its handle
-   there (emit_arg_temp), which the binding then takes (ran_first_handle). */
-int strbuf_arg_bang_value(Compiler *c, int v) {
-  return strbuf_arg_bang(c, v) || strbuf_cond_arm_any(c, v, strbuf_arg_bang, 0);
 }
 /* A mutator's receiver handle _t<t>, which strbuf_recv_handle answered
    (hr): a route's (2) can be a String of its own (`(+f)` of a frozen f),
@@ -2049,65 +1999,6 @@ int strbuf_poly_to_s(Compiler *c, int v) {
          ((repr_of(c, r).kind == RK_BOXED && !program_has_blank_slate(c)) || strbuf_var_handle(c, r, NULL));
 }
 
-/* The value a write hands a mutable-String slot `lv` (TY_STRBUF), as an
-   sp_String *. */
-/* --share-strings: the handle of a boxed receiver's call whose arms answer
-   a String, or of a sequence ending in one (strbuf_poly_user_base): the
-   sequence's statements first, then the dispatch read as a box and that
-   box's handle. */
-static void emit_poly_arms_handle(Compiler *c, int base, Buf *b) {
-  const NodeTable *nt = c->nt;
-  /* a call that ran ahead into a temp (emit_arg_temp) is that temp, not a
-     second dispatch: its handle where one was taken (ran_first_handle), or
-     a new one around the String it holds (`f(x.to_html, k: v)` on a boxed
-     receiver, whose arms take the argument by name) */
-  if (arg_ran_first(base, 0)) {
-    int th = ran_first_handle(base);
-    if (th >= 0) { buf_printf(b, "_t%d", th); return; }
-    buf_puts(b, "SP_STR_HDL(");
-    emit_str_expr(c, base, b);
-    str_new_handle_close(b);
-    return;
-  }
-  if (nt_kind(nt, base) == NK_ParenthesesNode) {
-    int body = nt_ref(nt, base, "body");
-    int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n >= 1) {
-      Buf pre; memset(&pre, 0, sizeof pre);
-      for (int i = 0; i < n - 1; i++) emit_stmt(c, st[i], &pre, 0);
-      buf_printf(b, "({ %s", pre.p ? pre.p : "");
-      free(pre.p);
-      emit_poly_user_handle(c, st[n - 1], b);
-      buf_puts(b, "; })");
-      return;
-    }
-  }
-  buf_puts(b, "sp_poly_as_strbuf(");
-  emit_boxed(c, base, b);
-  buf_puts(b, ")");
-}
-/* --share-strings: the handle of v, a boxed receiver's call whose arms
-   answer a String or a conversion over one (strbuf_poly_user_base): the
-   arms' handle, NULL for nil. A conversion answers a String with itself,
-   but an arm's String may be nil, which to_s turns into "" and to_str
-   raises for; the innermost plain one decides, as each later one answers
-   the String it is given (a `&.` link and itself hand a nil on). */
-void emit_poly_user_handle(Compiler *c, int v, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int base = strbuf_poly_user_base(c, v);
-  const char *conv = NULL;
-  for (int u = nt_paren_single(c->nt, v); u >= 0 && u != base && nt_kind(nt, u) == NK_CallNode;
-       u = nt_paren_single(c->nt, nt_ref(nt, u, "receiver"))) {
-    const char *nm = nt_str(nt, u, "name");
-    if (nm && !nt_safe_nav(nt, u) && !is_self_copy(nm)) conv = nm;
-  }
-  if (!conv) { emit_poly_arms_handle(c, base, b); return; }
-  int t = ++g_tmp;
-  buf_printf(b, "({ sp_String *_t%d = ", t);
-  emit_poly_arms_handle(c, base, b);
-  if (is_to_s_name(conv)) buf_printf(b, "; _t%d ? _t%d : sp_String_new_shared(sp_str_frozen_empty); })", t, t);
-  else buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); _t%d; })", t, conv, t);
-}
 /* `s.dup` (1) or `s.clone` (2) on a String, the builtin's: no argument, no
    block, and no method of the program's reached; 0 for any other value. */
 static int strbuf_dup_call(Compiler *c, int v) {
@@ -2151,21 +2042,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
         nt_ref(c->nt, w, "block") < 0 && nt_ref(c->nt, w, "receiver") >= 0 && !user_defines_or_reads(c, "itself")) {
       emit_strbuf_value(c, nt_ref(c->nt, w, "receiver"), b);
       return;
-    }
-    /* ...and a bang's to_s or to_str on a boxed receiver is the box's
-       String, or for nil a frozen "" (to_s) or
-       nil's NoMethodError (to_str) */
-    const char *wn = w >= 0 && nt_kind(c->nt, w) == NK_CallNode ? nt_str(c->nt, w, "name") : NULL;
-    int wr = wn ? nt_paren_single(c->nt, nt_ref(c->nt, w, "receiver")) : -1;
-    if (wr >= 0 && (sp_streq(wn, "to_s") || sp_streq(wn, "to_str")) &&
-        !nt_safe_nav(c->nt, w) && call_plain_argc(c, w) == 0 && nt_ref(c->nt, w, "block") < 0 &&
-        !user_defines_or_reads(c, wn) && face_str_bang_call(c, wr)) {
-      int t = ++g_tmp;
-      buf_printf(b, "({ sp_String *_t%d = ", t);
-      emit_strbuf_value(c, wr, b);
-      if (sp_streq(wn, "to_s")) buf_printf(b, "; _t%d ? _t%d : sp_String_new_shared(sp_str_frozen_empty); })", t, t);
-      else buf_printf(b, "; if (!_t%d) sp_nil_recv(\"to_str\"); _t%d; })", t, t);
-      return;
     } }
   /* A shared-mutable alias (`s2 = s1`, both str_shared) copies the sp_String
      HANDLE, not the buffer, so the two names denote one object: a later
@@ -2184,32 +2060,13 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
     emit_strbuf_handle_of(c, nt_ref(c->nt, v, "receiver"), b);
     buf_printf(b, ", %d)", dupk == 2);
   }
-  /* (a bang on a boxed receiver is no reader of a slot, whatever demand marks
-     it: its handle is its receiver's box's, below) */
-  else if (!face_str_bang_call(c, v) && strbuf_slot_text(c, v, &srefV))
+  else if (strbuf_slot_text(c, v, &srefV))
     buf_puts(b, srefV.p);
   /* an element a String Array of handles reads or
      removes is the String itself (#8328 step 5) */
   else if (one_str_elem_call(c, v, TY_UNKNOWN))
     strh_elem_handle_text(c, v, b);
   else if (emit_strbuf_ivar_write_handle(c, v, b)) { }
-  /* a String bang on a boxed receiver answers that
-     receiver's own box, or nil (emit_boxed_bang_self); the box of a String
-     the rule shares holds its handle, which the slot takes */
-  else if (face_str_bang_call(c, v)) {
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    emit_boxed(c, v, b);
-    buf_printf(b, "; sp_poly_nil_p(_t%d) ? (sp_String *)NULL : sp_poly_as_strbuf(_t%d); })", t, t);
-  }
-  /* a boxed receiver's call whose every arm answers a
-     String, a handle it publishes or a new one (strbuf_poly_user_boxes):
-     the dispatch read as a box, each arm boxing its own answer, and the
-     slot takes that box's handle (a new one around a fresh String; NULL
-     for nil). A conversion over it (`call.to_s`) answers the same String
-     (strbuf_poly_user_base). */
-  else if (strbuf_poly_user_base(c, v) >= 0)
-    emit_poly_user_handle(c, v, b);
   /* A chained assignment (`u = t = s`) whose inner target is the handle too:
      run the inner write, then alias ITS handle. Wrapping the write's value
      as a fresh String forked u off the object t and s share. */
@@ -2329,16 +2186,6 @@ static int strbuf_chain_user_target(Compiler *c, int v, int base, int splat) {
   return 0;
 }
 
-/* The last statement of a parenthesized sequence (through nested ones), or
-   v itself; -1 for an empty one. */
-static int paren_tail(const NodeTable *nt, int v) {
-  while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
-    int body = nt_ref(nt, v, "body");
-    int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    v = n >= 1 ? st[n - 1] : -1;
-  }
-  return v;
-}
 /* Is v a parenthesized sequence whose value is nil (`(puts "side"; nil)`,
    `()`)? A String slot takes NULL for it, after the statements before the
    nil. */
@@ -25768,86 +25615,4 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
 
 /* Does every builtin row of name answer a String that is new (BSH_PURE),
    none its receiver or an element of it? */
-static int bop_share_all_pure(const char *nm) {
-  int ks[8], n = bop_share_kinds(nm, ks, 8);
-  /* (a String method of the name, tr or squeeze, has an arm of its own
-     that boxes its bytes; inspect has none, every builtin answers it
-     through the poly face) */
-  if (n <= 0 || bop_share_named(TY_STRING, nm)) return 0;
-  for (int i = 0; i < n; i++) if (ks[i] != BSH_PURE) return 0;
-  return 1;
-}
-/* A boxed user dispatch can pass the selected arm's String object on.
-   Builtins retain their own result contracts. */
-int strbuf_poly_user_boxes(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 0;
-  int recv = nt_ref(nt, v, "receiver");
-  const char *nm = nt_str(nt, v, "name");
-  if (recv < 0 || repr_of(c, recv).kind != RK_BOXED || !nm) return 0;
-  /* a name a builtin answers too only where every builtin row answers a
-     new String (BSH_PURE: inspect), which the builtin arm boxes as its own
-     handle; to_s answers a String receiver itself (BSH_RECV), and the
-     dispatch's plain value boxes it as the String it is (#9258) */
-  if ((builtin_object_method_known(nm) || builtin_instance_name_known(nm) ||
-       ty_poly_face_owners(nm, call_plain_argc(c, v), 0, 1, 1)) && !bop_share_all_pure(nm)) return 0;
-  /* the dispatch's own arms (an alias's target among them), one for each
-     class the receiver can hold: a class with none answers through
-     method_missing or raises */
-  const PolyPlan p = cplan_poly_arms(c, v);
-  int nk = 0;
-  const int *ks = poly_recv_classes(c, v, &nk);
-  if (p.n <= 0) return 0;
-  int string_arm = 0;
-  for (int i = 0; i < p.n; i++) {
-    /* (an arm of a class the receiver never holds is never taken; with the
-       classes unknown, every arm may be) */
-    int held = !ks || nk <= 0;
-    for (int j = 0; j < nk && !held; j++) held = p.arm[i].key == ks[j];
-    if (!held) continue;
-    int ami = p.arm[i].mi;
-    if (p.arm[i].kind != PA_USER || ami < 0) return 0;
-    if (repr_method_ret_storage(&c->scopes[ami]) != TY_STRBUF) return 0;
-    string_arm = 1;
-  }
-  if (!string_arm) return 0;
-  /* (a class with no arm and no method_missing raises NoMethodError, which
-     answers no String: a local the walk follows into a later Array of other
-     classes) */
-  for (int j = 0; j < nk; j++) {
-    int hit = 0;
-    for (int i = 0; i < p.n && !hit; i++) hit = p.arm[i].key == ks[j];
-    if (!hit && (ks[j] < 0 || ks[j] >= c->nclasses || name_is_plain_setter(nm) ||
-                 call_target(c, v, ks[j], METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 ||
-                 call_answers(c, -1, ks[j], nm, 0, NULL)))
-      return 0;
-  }
-  return 1;
-}
-/* The call strbuf_poly_user_boxes takes under v: v itself, or the receiver
-   of a conversion a String answers with itself (`call.to_s`, no arguments
-   and no block, String's own); -1 for none. */
-int strbuf_poly_user_base(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  /* a sequence ending in such a call (`(1; px.pick(s))`) is read as a box
-     whole, its statements first (emit_boxed_sequence): it is that base */
-  if (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
-    int tail = paren_tail(nt, v);
-    if (tail >= 0 && tail != v && strbuf_poly_user_base(c, tail) >= 0 &&
-        nt_kind(nt, nt_ref(nt, v, "body")) == NK_StatementsNode)
-      return v;
-  }
-  v = nt_paren_single(c->nt, v);
-  for (int d = 0; v >= 0 && d < 8; d++) {
-    /* (an attribute assignment answers its right-hand side: its own route) */
-    if (strbuf_poly_user_boxes(c, v)) return call_is_setter_assign(nt, v) ? -1 : v;
-    const char *nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-    int r = nm ? nt_ref(nt, v, "receiver") : -1;
-    if (r < 0 || !is_receiver_conversion(nm) || call_plain_argc(c, v) != 0 || nt_ref(nt, v, "block") >= 0 ||
-        comp_ntype(c, r) != TY_STRING || cplan_builtin_overridden(c, "String", nm))
-      return -1;
-    v = nt_paren_single(c->nt, r);
-  }
-  return -1;
-}
+

@@ -3337,25 +3337,6 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
     return 1;
   }
   if (emit_boxed_cond_arms(c, node, b)) return 1;
-  /* Not the dispatch again: an argument the call ran first renders as its held temp, unboxed. */
-  if (strbuf_poly_user_boxes(c, node) && ran_first_temp_of(node) >= 0) {
-    str_box_handle_tmp(b, ran_first_temp_of(node));
-    return 1;
-  }
-  /* --share-strings: a boxed receiver's call whose every target answers a
-     String, a handle it publishes or a new one (strbuf_poly_user_boxes):
-     the dispatch read as a box, each arm boxing its own answer
-     (emit_poly_user_box), also where the call carries a handle demand (an
-     `equal?` operand): with the demand the dispatch typed its temp a handle,
-     which the box took bare */
-  if (strbuf_poly_user_boxes(c, node)) {
-    int sv = view_push(c, nt_paren_single(c->nt, node), TY_POLY);
-    int sd = view_push_repr(c, nt_paren_single(c->nt, node), VR_HANDLE_DEMAND, 0);
-    emit_expr(c, node, b);
-    view_pop(c, sd);
-    view_pop(c, sv);
-    return 1;
-  }
   /* a boxed receiver's reader whose arms each box the field's handle
      (repr_boxed_reader_handle): the box the dispatch answers, where the
      route took the handle out of it and the box here put it in a new one

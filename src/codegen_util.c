@@ -3892,103 +3892,6 @@ int strbuf_marked_yields_handle(Compiler *c, int v) {
                  (bop_answers_self(TY_STRING, nm, call_plain_argc(c, v), 0) == BOPF_SELF ||
                   bop_share_self_answer(nm, 0))));
 }
-/* A String method answering its receiver or nil (bop_share_self_answer:
-   a bang method, an iterator given a block) called on a local that holds
-   the shared handle (--share-strings: or an ivar, a global, a class
-   variable or a constant that holds the handle the rule assigned, or a
-   reader call read as the handle on a variable or self): its value is that
-   String, or nil. */
-static int strbuf_bang_self_local_at(const Compiler *c, int v);
-/* The predicate asks itself of v's receiver, directly and through
-   strbuf_value_carries, strbuf_plain_self_call and strbuf_held_chain, so a
-   chain of bangs over a held receiver (`id(s).upcase!.downcase!...`) was
-   asked each link once per path to it: exponential in the chain's length.
-   It emits nothing and changes nothing it reads, so within one outermost
-   query each node's answer is fixed, whatever view, arm or splice is open:
-   the answers are kept for that query only (Compiler.bsl_*), each node's
-   stamped with the query, and a new query starts afresh. No answer outlives
-   its query, so nothing repr_of answers is kept across a change of view.
-   The invariant: a query is open only while its outermost call runs. A
-   refusal leaves by longjmp to a probe's recovery point (unsup_leave), past
-   any frame of a query, so unsupported and unsupported_feature close an open
-   query before they leave (strbuf_bang_query_close): an answer kept in it
-   would otherwise be reused by the next query, under another view. */
-static void strbuf_bang_query_close(Compiler *c) {
-  if (!c || c->bsl.depth == 0) return;
-  c->bsl.depth = 0;
-  /* (its answers are stale: the next query gets a stamp of its own) */
-  if (++c->bsl.cur == 0) {
-    memset(c->bsl.gen, 0, sizeof *c->bsl.gen * (size_t)c->bsl.n);
-    c->bsl.cur = 1;
-  }
-}
-int strbuf_bang_self_local(const Compiler *c, int v) {
-  if (v < 0) return 0;
-  Compiler *m = (Compiler *)c;
-  int n = c->nt->count;
-  if (v >= m->bsl.n) {
-    int nn = n > v ? n : v + 1;
-    unsigned *g = sp_xrealloc(m->bsl.gen, sizeof *g * (size_t)nn);
-    unsigned char *a = sp_xrealloc(m->bsl.val, (size_t)nn);
-    memset(g + m->bsl.n, 0, sizeof *g * (size_t)(nn - m->bsl.n));
-    m->bsl.gen = g;
-    m->bsl.val = a;
-    m->bsl.n = nn;
-  }
-  if (m->bsl.depth == 0 && ++m->bsl.cur == 0) {
-    /* (the stamp wrapped: every kept answer is stale) */
-    memset(m->bsl.gen, 0, sizeof *m->bsl.gen * (size_t)m->bsl.n);
-    m->bsl.cur = 1;
-  }
-  if (m->bsl.gen[v] == m->bsl.cur) return m->bsl.val[v];
-  m->bsl.depth++;
-  int ans = strbuf_bang_self_local_at(c, v);
-  m->bsl.depth--;
-  m->bsl.gen[v] = m->bsl.cur;
-  m->bsl.val[v] = (unsigned char)ans;
-  return ans;
-}
-static int strbuf_bang_self_local_at(const Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  int self_ans = bop_share_self_answer(nt_str(nt, v, "name"), nt_ref(nt, v, "block") >= 0);
-  int r = nt_ref(nt, v, "receiver");
-  if (r < 0) return 0;
-  if (!self_ans && !(nt_str(nt, v, "name") && (comp_ntype((Compiler *)c, r) == TY_STRING || comp_ntype((Compiler *)c, r) == TY_STRBUF) &&
-                     bop_share_named(TY_STRING, nt_str(nt, v, "name")) == BSH_RECV))
-    return 0;
-  /* The builtin's receiver answer does not describe a user override. */
-  int targets[CPT_MAX];
-  if (cplan_targets((Compiler *)c, v, targets, CPT_MAX) != 0) return 0;
-  if (self_ans && nt_kind(nt, r) == NK_LocalVariableReadNode && repr_of(c, r).kind == RK_STRBUF) return 1;
-  /* (--share-strings: a String method that answers its receiver always,
-     `insert`, too) */
-  NodeKind rk = nt_kind(nt, r);
-  if (!self_ans) {
-    int argc;
-    call_args(nt, v, &argc);
-    /* A sharing row can also describe a conditional copy (`+@` on a
-       frozen String). Only an exact receiver answer keeps this handle. */
-    if (bop_answers_self(TY_STRING, nt_str(nt, v, "name"), argc, nt_ref(nt, v, "block") >= 0) != BOPF_SELF) return 0;
-  }
-  /* The receiver can itself be a route over a handle, including an
-     append chain followed by a prepend with several arguments. */
-  if (strbuf_value_carries((Compiler *)c, r)) return 1;
-  /* a call over a bang over a handle (`id(t).upcase!.freeze`,
-     `id(t).upcase!&.concat(x)`): the bang answers that handle or nil, which
-     the call raises on (a `&.` skips, nil.freeze is nil) */
-  if (nt_kind(nt, r) == NK_CallNode && bop_share_self_answer(nt_str(nt, r, "name"), nt_ref(nt, r, "block") >= 0) &&
-      strbuf_bang_self_local(c, r)) return 1;
-  if (repr_slot_read_kind(rk))
-    return strbuf_var_handle((Compiler *)c, r, NULL);
-  /* a reader call read as the handle on a variable or self (`o.s.strip!`),
-     which emit_bang_self_handle reads once */
-  int rr = rk == NK_CallNode ? nt_ref(nt, r, "receiver") : -1;
-  NodeKind rrk = rr >= 0 ? nt_kind(nt, rr) : NK_NONE;
-  return rk == NK_CallNode && nt_ref(nt, r, "arguments") < 0 && nt_ref(nt, r, "block") < 0 &&
-         (rr < 0 || rrk == NK_SelfNode || rrk == NK_LocalVariableReadNode || rrk == NK_InstanceVariableReadNode) &&
-         strbuf_call_reads_handle((Compiler *)c, r);
-}
 /* --share-strings: is call n `instance_variable_get(:@x)` (a literal name)
    on a boxed receiver, which an Object or Kernel method's `@x` reads as
    (its self is any class)? Its read is a box holding the handle where the
@@ -4328,7 +4231,6 @@ const char *rename_local(const char *nm) {
    compiler can be debugged, this names the feature and stops: the internals are
    noise when the answer is "this is a documented limit". #2652 / #2667 / #2668 */
 __attribute__((noreturn)) void unsupported_feature(Compiler *c, int id, const char *msg) {
-  strbuf_bang_query_close(c);
   if (g_unsup_probe) longjmp(g_unsup_recover, 1);
   refuse_at(c, id);
   int ln; const char *file = unsup_pos(c, id, &ln);
@@ -4554,8 +4456,6 @@ void refuse_prepass_at_emit(Compiler *c, int id) {
 }
 
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what) {
-  /* (no query of strbuf_bang_self_local's stays open past the unwind) */
-  strbuf_bang_query_close(c);
   /* Silent emittability probe (dynamic-send arm selection): unwind without a
      diagnostic, the caller just drops this arm. */
   if (g_unsup_probe) longjmp(g_unsup_recover, 1);

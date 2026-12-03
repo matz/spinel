@@ -685,8 +685,6 @@ void comp_free(Compiler *c) {
   ic_free(c);
   cplan_to_ary_entries_free(c);
   yvt_free(c);
-  free(c->bsl.gen);
-  free(c->bsl.val);
   free(c->shadow.tab);
   pivs_facts_free(c);
   free(c->vs.head); free(c->vs.tail); free(c->vs.site); free(c->vs.var); free(c->vs.next); free(c->vs.kind);

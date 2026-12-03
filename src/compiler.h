@@ -1970,17 +1970,6 @@ typedef struct {
      (comp_class_may_be_value), built for the node and class counts kept */
   unsigned char *cls_value;
   int cls_value_n, cls_value_nodes;
-  /* strbuf_bang_self_local's answers within one outermost query
-     (codegen_util.c): per node, the query it was answered in and the
-     answer. Its recursion over a receiver chain reaches each link by
-     several paths; within a query nothing it reads changes. A refusal
-     closes an open query before it unwinds (strbuf_bang_query_close). */
-  struct {
-    unsigned *gen;
-    unsigned char *val;
-    int n, depth;
-    unsigned cur;
-  } bsl;
   /* the names the program's global writes assign, as of the node table it
      was made for (analyze_infer.c, gvar_has_write; NULL before the first ask) */
   struct GvarWrites *gvar_writes;

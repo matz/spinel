@@ -1,0 +1,34 @@
+test/warn_uplevel.rb:6: warning: old is deprecated
+test/warn_uplevel.rb:7: warning: old is deprecated
+test/warn_uplevel.rb:13: warning: old_value is deprecated
+use new_value
+test/warn_uplevel.rb:14: warning: old_value is deprecated
+use new_value
+test/warn_uplevel.rb:14: warning: old_value is deprecated
+use new_value
+test/warn_uplevel.rb:16: warning: old is deprecated
+test/warn_uplevel.rb:16: warning: old is deprecated
+test/warn_uplevel.rb:20: warning: old is deprecated
+test/warn_uplevel.rb:21: warning: old_value is deprecated
+use new_value
+test/warn_uplevel.rb:29: warning: deep is deprecated
+warning: far
+warning: top
+test/warn_uplevel.rb:42: warning: Legacy.make is deprecated
+test/warn_uplevel.rb:43: warning: Legacy#run is deprecated
+test/warn_uplevel.rb:47: warning: count_down 0
+test/warn_uplevel.rb:50: warning: old_value is deprecated
+use new_value
+test/warn_uplevel.rb:50: warning: old_value is deprecated
+use new_value
+test/warn_uplevel.rb:74: warning: Status code :gone_away is deprecated
+test/warn_uplevel.rb:80: warning: b1
+test/warn_uplevel.rb:80: warning: b2
+test/warn_uplevel.rb:83: warning: b3
+test/warn_uplevel.rb:81: warning: n0
+test/warn_uplevel.rb:81: warning: n1
+warning: top block
+test/warn_uplevel.rb:92: warning: old is deprecated
+test/warn_uplevel.rb:96: warning: for body
+warning: very far
+test/warn_uplevel.rb:106: warning: test/warn_uplevel.rb:107: warning: after

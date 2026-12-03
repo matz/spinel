@@ -1203,13 +1203,17 @@ else {
            literal category raises CRuby's ArgumentError;
          - `uplevel: 0` prefixes the first line with the location of the warn
            call itself ("file:line: warning: "), known where it is written; a
-           higher level is a caller's location, which needs a runtime
-           line-granularity call stack spinel does not have. Emitting any
-           prefix would be a wrong location, so that loud-rejects. */
+           higher level is the line of a builtin iterator's call around it
+           (warn_upl 3), a caller's location, which the frames
+           mark_warn_uplevel marks record at run time (warn_upl 1,
+           sp_upl_prefix), or CRuby's "warning: " alone past the main
+           program's top level (warn_upl 2). Elsewhere, any prefix could be
+           a wrong location, so that loud-rejects. */
     int kw_idx = -1;
     const char *cat_guard = NULL;   /* literal known category: runtime-gated */
     int cat_dyn = 0;                /* tmp holding a dynamic category name */
     int up0 = 0;                    /* uplevel: 0 -- the call's own location */
+    long long upn = 0;              /* uplevel: n >= 1, where warn_upl is set */
     char bad_cat[64]; bad_cat[0] = 0;   /* literal unknown category: ArgumentError */
     if (argc > 0) {
       int last = argv[argc - 1];
@@ -1231,8 +1235,10 @@ else {
           if (kname && sp_streq(kname, "uplevel")) {
             if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, val, "value", -1) == 0)
               up0 = 1;
+            else if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, id, "warn_upl", 0) > 0)
+              up0 = 1, upn = nt_int(c->nt, val, "value", 0);
             else
-              unsupported(c, elems[e], "warn(uplevel:) caller-location prefix (no runtime source-line stack)");
+              unsupported(c, elems[e], "warn(uplevel:) in a lambda, a class body, a block given to another method or a yielding method, or with a level other than an Integer literal");
           }
           else if (kname && sp_streq(kname, "category")) {
             /* the category gates printing through the runtime Warning flags
@@ -1290,9 +1296,9 @@ else {
       size_t gl = strlen(guard);
       snprintf(guard + gl, sizeof guard - gl, "%s!sp_poly_nil_p(gv_VERBOSE)", gl ? " && " : "");
     }
-    /* uplevel: 0 -- "file:line: warning: " ahead of the first message, where
+    /* uplevel: -- "file:line: warning: " ahead of the first message, where
        the message goes and under the same category gate */
-    char up_pre[1200]; up_pre[0] = 0;
+    Buf up_pre; memset(&up_pre, 0, sizeof up_pre);   /* the prefix's C expression */
     if (up0 && !bad_cat[0]) {
       /* a call the parser did not stamp has no location to print, and a
          splatted first message may be empty, where CRuby prints nothing at
@@ -1300,9 +1306,9 @@ else {
       int first = -1;
       for (int k = 0; k < argc && first < 0; k++) if (k != kw_idx) first = argv[k];
       if (nt_int(c->nt, id, "warn_line", 0) <= 0)
-        unsupported(c, id, "warn(uplevel: 0) on a call with no recorded location");
+        unsupported(c, id, "warn(uplevel:) on a call with no recorded location");
       else if (first >= 0 && nt_kind(c->nt, first) == NK_SplatNode)
-        unsupported(c, first, "warn(*msgs, uplevel: 0) (an empty splat prints no prefix)");
+        unsupported(c, first, "warn(*msgs, uplevel:) (an empty splat prints no prefix)");
     }
     /* CRuby evaluates the messages before warn prints anything: the first
        one is held in a rooted temp ahead of the prefix, so a message that
@@ -1310,8 +1316,14 @@ else {
     int up_held = 0;
     if (up0 && !bad_cat[0]) {
       const char *fp = nt_str(c->nt, id, "warn_path");
-      snprintf(up_pre, sizeof up_pre, "%s:%lld: warning: ", fp ? fp : "-",
+      char lit[1200];
+      snprintf(lit, sizeof lit, "%s:%lld: warning: ", fp ? fp : "-",
                (long long)nt_int(c->nt, id, "warn_line", 0));
+      long long wu = nt_int(c->nt, id, "warn_upl", 0);
+      if (upn == 0) emit_str_literal(&up_pre, lit);
+      else if (wu == 2) emit_str_literal(&up_pre, "warning: ");
+      else if (wu == 3) emit_str_literal(&up_pre, nt_str(c->nt, id, "warn_upl_text"));
+      else buf_printf(&up_pre, "sp_upl_prefix(%lld)", nt_int(c->nt, id, "warn_upl_level", upn));
       int first = -1;
       for (int k = 0; k < argc && first < 0; k++) if (k != kw_idx) first = argv[k];
       Repr fr = repr_of(c, first);
@@ -1332,23 +1344,39 @@ else {
         up_held = 1;
       }
     }
+    /* with a prefix: the messages, evaluated in order, go into one Array,
+       and the prefix and their lines are one write, which another thread's
+       write cannot split */
+    if (up_pre.p) {
+      int wa = ++g_tmp;
+      emit_indent(b, indent); buf_printf(b, "{ sp_PolyArray *_t%d = sp_PolyArray_new(); ", wa);
+      emit_gc_root_tmp(c, TY_POLY_ARRAY, wa, b); buf_puts(b, "\n");
+      for (int k = 0; k < argc; k++) {
+        if (k == kw_idx) continue;
+        /* (each message's own prelude ahead of its push, so the messages run
+           in order: a later one's went ahead of the whole statement) */
+        Buf vb = {0, 0, 0}, pb = {0, 0, 0};
+        Buf *sv_pre = g_pre; g_pre = &pb;
+        emit_boxed(c, argv[k], &vb);
+        g_pre = sv_pre;
+        if (pb.p && pb.len) buf_puts(b, pb.p);
+        emit_indent(b, indent + 1); buf_printf(b, "sp_PolyArray_push(_t%d, %s);\n", wa, vb.p ? vb.p : "sp_box_nil()");
+        free(vb.p); free(pb.p);
+      }
+      emit_indent(b, indent + 1);
+      if (guard[0]) buf_printf(b, "if (%s) ", guard);
+      buf_printf(b, "{ const char *_wt = sp_upl_warn_text(%s, sp_box_poly_array(_t%d)); if (_wt) ", up_pre.p, wa);
+      if (redirect_boxed >= 0)
+        buf_printf(b, "{ sp_RbVal _ge = gv_stderr; if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d)"
+                      " sp_StringIO_write((sp_StringIO *)_ge.v.p, _wt); else sp_upl_warn_write(_wt, sp_poly_warn_fp(_ge)); }", redirect_boxed);
+      else buf_printf(b, "sp_upl_warn_write(_wt, %s);", wfp);
+      buf_puts(b, " }\n");
+      emit_indent(b, indent); buf_puts(b, "}\n");
+      argc = 0;
+    }
     for (int k = 0; k < argc; k++) {
       if (k == kw_idx) continue;
       if (bad_cat[0]) { emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, ");\n"); continue; }
-      if (up_pre[0]) {
-        emit_indent(b, indent);
-        if (guard[0]) buf_printf(b, "if (%s) ", guard);
-        if (redirect_boxed >= 0) {
-          buf_printf(b, "{ sp_RbVal _ge = gv_stderr; if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d)"
-                        " sp_StringIO_write((sp_StringIO *)_ge.v.p, ", redirect_boxed);
-          emit_str_literal(b, up_pre);
-          buf_puts(b, "); else sp_poly_warn_str(");
-          emit_str_literal(b, up_pre);
-          buf_puts(b, ", sp_poly_warn_fp(_ge)); }\n");
-        }
-        else { buf_puts(b, "sp_poly_warn_str("); emit_str_literal(b, up_pre); buf_printf(b, ", %s);\n", wfp); }
-        up_pre[0] = 0;
-      }
       TyKind at = comp_ntype(c, argv[k]);
       if (redirect_boxed >= 0) {
         /* rendered as warn renders it, into the StringIO the slot holds, else
@@ -1387,6 +1415,7 @@ else {
       buf_puts(b, "));\n");
     }
     if (up_held) view_unbind(g_n_argov - 1);
+    free(up_pre.p);
     return 1;
   }
   return 0;
@@ -17469,6 +17498,56 @@ static void emit_const_visibility_missing(Compiler *c, int id, int ci, Buf *b, i
   }
 }
 
+int g_upl_wrapped = -1;
+int upl_call_site(Compiler *c, int id) {
+  if (id == g_upl_wrapped || (nt_kind(c->nt, id) != NK_CallNode && !nt_is_super_kind(nt_kind(c->nt, id)))) return 0;
+  int mode = (int)nt_int(c->nt, id, "upl_site", 0);
+  if (mode == 0) return 0;
+  /* a call of the name that runs one method, which records no frame, or a
+     builtin's (a typed receiver of a builtin class), records no site, and
+     needs none where a frame cannot be counted (an unrelated method of a
+     warning one's name) */
+  const CallPlan p = cplan_user(c, id);
+  int recv = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
+  int none = 0;
+  if (p.mi >= 0 && p.dispatch == CP_DIRECT) none = c->scopes[p.mi].upl_id == 0;
+  else if (p.mi < 0 && recv >= 0) {
+    TyKind t = comp_ntype(c, recv);
+    none = t != TY_POLY && t != TY_UNKNOWN && t != TY_CLASS && !ty_is_object(t);
+  }
+  if (none) return 0;
+  /* a call whose one target reads no level past its caller is not counted
+     through, whichever frames are around it */
+  if (mode < 0 && p.mi >= 0 && p.dispatch == CP_DIRECT && c->scopes[p.mi].def_node >= 0 &&
+      nt_int(c->nt, c->scopes[p.mi].def_node, "upl_need", 0) <= 0) return 0;
+  if (mode < 0) {
+    int at = (int)nt_int(c->nt, id, "upl_refuse_at", 0) - 1;
+    unsupported(c, at >= 0 ? at : id, "warn(uplevel:) counting frames past a call in a lambda, a class body, a block given to another method or a required file");
+  }
+  return 1;
+}
+/* The declaration that records call id's site, sp_upl_call(&site, id) with
+   the site a static record of its frames' texts, and drops the record when
+   its scope ends, after the call (sp_upl_drop) */
+void emit_upl_call(Compiler *c, int id, Buf *b) {
+  const char *text = nt_str(c->nt, id, "upl_text");
+  int t = ++g_tmp;
+  buf_printf(b, "int SP_CLEANUP(sp_upl_drop) _uM%d = sp_upl_call(({ static const char *const _uL%d[] = { ", t, t);
+  for (const char *p = text; ; ) {
+    const char *e = strchr(p, '\x01');
+    size_t n = e ? (size_t)(e - p) : strlen(p);
+    char *one = malloc(n + 1);
+    memcpy(one, p, n); one[n] = 0;
+    emit_str_literal(b, one);
+    free(one);
+    if (!e) break;
+    buf_puts(b, ", ");
+    p = e + 1;
+  }
+  buf_printf(b, " }; static const sp_upl_site _uS%d = { %d, %d, _uL%d }; &_uS%d; }), %d); (void)_uM%d;", t,
+             (int)nt_int(c->nt, id, "upl_n", 1), (int)nt_int(c->nt, id, "upl_tail", 0), t, t,
+             (int)nt_int(c->nt, id, "upl_id", 0), t);
+}
 void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 's');
@@ -17478,6 +17557,15 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   if (cplan_cell_write_dropped(c, id)) return;
   /* (a site class's `inherited` call and its block's statements run at each evaluation instead) */
   if (cplan_stmt_at_evaluation(c, id)) return;
+  if (upl_call_site(c, id)) {
+    emit_indent(b, indent); buf_puts(b, "{ "); emit_upl_call(c, id, b); buf_puts(b, "\n");
+    int sv = g_upl_wrapped;
+    g_upl_wrapped = id;
+    emit_stmt(c, id, b, indent);
+    g_upl_wrapped = sv;
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    return;
+  }
   emit_line_directive(c, id, b);
   /* a define_method of a name it cannot read, left as its raise (dm_name):
      the plan's refusal where the method it is in can run */

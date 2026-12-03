@@ -518,6 +518,9 @@ typedef struct {
   int body;         /* StatementsNode id (-1 if empty) */
   int class_id;     /* owning class index, or -1 for free functions */
   int yields;       /* body contains a YieldNode (inlined at call sites) */
+  int upl_id;       /* mark_warn_uplevel: a method whose frame a warn(uplevel: n) counts records it
+                       from entry to return (sp_upl_enter); 2 + the index of its name among the
+                       needing names, which a call's site carries, 1 for another name, 0 for none */
   int reachable;    /* method name is referenced somewhere (else dead code) */
   /* a method's versions (#9898), from the load record once it is made:
      versioned, the record holds more than one version of the name (in any

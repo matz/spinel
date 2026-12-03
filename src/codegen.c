@@ -8604,6 +8604,9 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
      receiver's #each, whose `return` otherwise came out as a C return from
      the proc function (#flat_find in ruby-vips). */
   int pr_frame = scope_creates_returning_proc(c, si);
+  /* a frame a warn(uplevel:) counts is recorded until the method returns
+     (mark_warn_uplevel) */
+  if (s->upl_id) buf_printf(b, "    int SP_CLEANUP(sp_upl_leave) _upl_m = sp_upl_enter(%d); (void)_upl_m;\n", s->upl_id);
   /* The setjmp catch returns directly (no goto) so it never jumps over a later
      GC-root cleanup local; the body runs inside a `{ }` block so a funnel
      `goto _pr_done` only ever exits that block (running its cleanups). On the

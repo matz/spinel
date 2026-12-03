@@ -2212,6 +2212,14 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
 
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
+/* A call of a method whose frames a warn(uplevel:) counts (upl_site,
+   mark_warn_uplevel): 1 when it records its site, written by emit_upl_call
+   as a declaration whose scope's end drops it, around the call; a call it refuses
+   raises here. g_upl_wrapped is the call being emitted after its record
+   (codegen_stmt.c). */
+int upl_call_site(Compiler *c, int id);
+void emit_upl_call(Compiler *c, int id, Buf *b);
+extern int g_upl_wrapped;
 int fwd_yield_proc_form_block(Compiler *c);
 int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg, size_t cap);
 void refuse_from_plan(Compiler *c, int id, int from, const char *site);

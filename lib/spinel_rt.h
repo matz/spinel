@@ -10913,6 +10913,18 @@ void sp_poly_warn_line(sp_RbVal v, sp_File *f);
 static void sp_poly_warn_str(const char *s, sp_File *f) {
   sp_File_write_bytes(f ? f : sp_io_stderr(), s, strlen(s));
 }
+/* warn(uplevel: n)'s frames (lib/sp_poly_cold.c): a call's site is its
+   frames' "file:line: warning: " texts, innermost first, and where the
+   count goes past them (1 the frame of the def the call is in, 2 the end
+   of the program, 0 unknown) */
+typedef struct { int n, tail; const char *const *locs; } sp_upl_site;
+int sp_upl_call(const sp_upl_site *s, int id);
+void sp_upl_drop(int *mark);
+int sp_upl_enter(int id);
+void sp_upl_leave(int *mark);
+const char *sp_upl_prefix(sp_int up);
+const char *sp_upl_warn_text(const char *prefix, sp_RbVal msgs);
+void sp_upl_warn_write(const char *t, sp_File *f);
 /* The same lines as one String, for a $stderr that holds a StringIO. */
 const char *sp_poly_warn_text(sp_RbVal v);
 /* The handle a boxed $stderr writes to: the IO it holds, else (never

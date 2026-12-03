@@ -1,0 +1,2 @@
+test/warn_uplevel_threads.rb:15: warning: m main
+test/warn_uplevel_threads.rb:13: warning: m thread

@@ -122,6 +122,10 @@ static inline void sp_poly_recur_drop_kind(int kind) {
 #define SP_POLY_RECUR_SET_EQ      8
 #define SP_POLY_RECUR_SET_FLATTEN 9
 #define SP_POLY_RECUR_SET_HASH    10
+/* warn(uplevel:)'s frames (sp_upl_call, lib/sp_poly_cold.c): never looked
+   up, only walked */
+#define SP_POLY_RECUR_UPL_CALL    11
+#define SP_POLY_RECUR_UPL_FRAME   12
 sp_int sp_poly_recur_enter_inspect(sp_RbVal set);
 sp_int sp_poly_recur_enter_eq(sp_RbVal set, sp_RbVal other);
 sp_int sp_poly_recur_enter_flatten(sp_RbVal set);

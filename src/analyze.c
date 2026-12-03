@@ -24940,10 +24940,6 @@ static int strbuf_container_store_values(Compiler *c, int w, const char *contn, 
   }
   return sv->n;
 }
-/* What a walk over the values stored into a container asks about each one:
-   whether it is a string, or provably not a string. The bits above
-   SB_KIND_MASK count how many container levels lie between the walked
-   expression and the strings. */
 /* The nodes that can store into a local named `name`, ascending: its
    writes, and the calls on a read of it (strbuf_container_store_values
    answers 0 for every other node). Rebuilt when the node table changes. */

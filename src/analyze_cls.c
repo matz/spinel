@@ -113,6 +113,7 @@ typedef struct CF {
   SpStrIntMap okey;           /* (the closed walk) the objects by allocation kind (cf_obj_by_kind) */
   int every;                  /* (directed, closed world) a value from anywhere: every class, Class object and builtin kind (-1: TOP is CF_ALL) */
   int dynarg;                 /* (directed) what a Method's or Proc's call, or a send of a computed name, hands on */
+  int throw_el;               /* (directed) the values every receiverless throw hands its catch */
   /* the scalar helpers desugar_builtin_scalar_defs makes (`__int_gcd__1`),
      sorted by the name of the call desugar_builtin_scalar_calls rewrites
      into them (`gcd`), and per scope whether it is one */
@@ -4226,6 +4227,22 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
     "binding", "remove_instance_variable", NULL };
   static const char *const execs[] = { "instance_exec", "instance_eval", "class_eval", "class_exec",
     "module_eval", "module_exec", NULL };
+  /* a receiverless catch answers its block's value or what a throw of its
+     tag hands it, and throw never answers: not the opaque rule below, whose
+     every-class answer for `si = catch(:t) { ... }` in date's strptime
+     reached every keyword argument a dispatcher forwards */
+  if (r < 0 && f->throw_el >= 0 && (sp_streq(nm, "catch") || sp_streq(nm, "throw"))) {
+    if (sp_streq(nm, "throw")) {
+      if (argc >= 2 && nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[1]) != NK_BlockArgumentNode)
+        cf_flow(f, argv[1], f->throw_el);
+      else if (argc >= 2) cf_all(f, f->throw_el);
+      return;
+    }
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) { cf_all_block_params(f, blk); cf_flow(f, blk, v); }
+    else cf_all(f, v);
+    cf_flow(f, f->throw_el, v);
+    return;
+  }
   for (int i = 0; i < argc; i++) {
     NodeKind k = nt_kind(nt, argv[i]);
     if (k == NK_BlockArgumentNode) continue;
@@ -6121,7 +6138,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   CF f;
   mtab_enter(c);   /* (the class facts ask every class, as the candidates do) */
   memset(&f, 0, sizeof f);
-  f.rt_obj = f.rtc = f.rvis = f.dynarg = f.every = -1;   /* (made below, in directed mode: none until then) */
+  f.rt_obj = f.rtc = f.rvis = f.dynarg = f.throw_el = f.every = -1;   /* (made below, in directed mode: none until then) */
   f.all_data_hub = f.all_each_hub = f.all_user_each_hub = -1;
   f.directed = directed != 0;
   f.closed = directed == 1;
@@ -6350,6 +6367,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   f.rt_obj = f.rtc = f.rvis = -1;
   if (directed) {
     f.dynarg = cf_new_el(&f);
+    f.throw_el = cf_new_el(&f);
     cf_add_set(&f, f.dynarg, cf_bk_any(&f));   /* (the runtime may call a Proc or a Method with any builtin value) */
   }
   if (CF_CLOSED(&f)) f.rvis = cf_new_el(&f);   /* every value the runtime may see */

@@ -1,3 +1,3 @@
 class C
-  include M
+  include Comparable, M
 end

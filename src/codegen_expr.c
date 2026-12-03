@@ -7143,10 +7143,17 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
             if (_tl != id && block_given_tail_then_last(c, _last) != id) _ytail = 0;
           }
         }
+        /* a yield that can answer nil is its oint, as a forwarded
+           block's call is (emit_forwarded_block_value): the proc's box is
+           unboxed with its nil, which the consumer unwraps */
+        int yo = yr.kind != RK_BOXED && oint_kind(yt) && node_is_oint(c, id);
+        if (yo) buf_printf(b, "%s(", oint_unbox(yt));
         emit_yield_proc_call(c, id,
-                             ((yt != TY_UNKNOWN && yr.kind != RK_BOXED) || !_ytail)
+                             yo ? TY_POLY
+                                : ((yt != TY_UNKNOWN && yr.kind != RK_BOXED) || !_ytail)
                                ? yt : g_yield_slot_ty,
-                             b, 0, 1); }
+                             b, 0, 1);
+        if (yo) buf_puts(b, ")"); }
       return;
     }
     if (g_block_id < 0) {

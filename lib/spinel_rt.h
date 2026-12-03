@@ -3428,6 +3428,15 @@ static SP_INLINE const char *sp_poly_arg_str_chk_nil(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return NULL;
   return sp_poly_arg_str_chk(v);
 }
+/* The subject of String#match / Symbol#match on a boxed receiver: a
+   String's bytes, a Symbol's name (Symbol#match matches against it); any
+   other value has no match, CRuby's NoMethodError */
+static SP_INLINE const char *sp_poly_match_subject(sp_RbVal v) {
+  if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
+  if (v.tag == SP_TAG_SYM) return sp_sym_to_s((sp_sym)v.v.i);
+  sp_raise_nomethod(sp_nomethod_msg("match", v));
+  return NULL;
+}
 /* The value `$0 = v` stores: a frozen String of its own, as CRuby's $0 is,
    copied from an unfrozen one (a later change to that String shows in the
    copy no more). nil or another class raises TypeError before the store,

@@ -70,6 +70,17 @@ static void emit_re_subject_at(Compiler *c, const char *fn, const char *pat, int
   buf_printf(b, "; SP_GC_ROOT(_t%d); %s(%s, _t%d, ", t, fn, pat, t);
   emit_int_expr(c, pos, b); buf_puts(b, "); })");
 }
+/* The receiver of match(re) as the subject: a boxed one may be a Symbol,
+   whose match reads its name (sp_poly_match_subject); a typed one goes
+   into the String slot as it is */
+static void emit_match_recv_subject(Compiler *c, int recv, Buf *b) {
+  if (yield_site_type(c, recv) != TY_POLY) { emit_str_expr(c, recv, b); return; }
+  int tmp; Buf *hb = conv_hold_begin(b, &tmp);
+  Buf *ob = hb ? hb : b;
+  buf_puts(ob, "sp_poly_match_subject(");
+  emit_expr(c, recv, ob); buf_puts(ob, ")");
+  if (hb) conv_hold_end(tmp);
+}
 
 /* Hold the subject through evaluation and integer coercion of the position.
    Read its bytes only when the matcher is ready to consume them. */
@@ -464,7 +475,7 @@ no_gsub_enum:
       int mbn = 0; const int *mbb = mbody >= 0 ? nt_arr(nt, mbody, "body", &mbn) : NULL;
       int tm = ++g_tmp, tr2 = ++g_tmp;
       buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata(sp_re_pat_%d, ", tm, are);
-      emit_str_expr(c, recv, b);
+      emit_match_recv_subject(c, recv, b);
       buf_printf(b, "); sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (_t%d) { ",
                  tr2, tr2, tm);
       emit_match_param_bind(c, mblk, tm, b);
@@ -477,10 +488,10 @@ no_gsub_enum:
       if (argc == 1) {
         /* recv is the subject string; emit_str_expr coerces a poly/nilable
            receiver (`@message.subject.match(/re/)`) to the const char* slot */
-        buf_printf(&mb, "sp_re_matchdata(sp_re_pat_%d, ", are); emit_str_expr(c, recv, &mb); buf_puts(&mb, ")");
+        buf_printf(&mb, "sp_re_matchdata(sp_re_pat_%d, ", are); emit_match_recv_subject(c, recv, &mb); buf_puts(&mb, ")");
       }
       else {
-        buf_printf(&mb, "sp_re_matchdata_at(sp_re_pat_%d, ", are); emit_str_expr(c, recv, &mb);
+        buf_printf(&mb, "sp_re_matchdata_at(sp_re_pat_%d, ", are); emit_match_recv_subject(c, recv, &mb);
         buf_puts(&mb, ", "); emit_int_expr(c, argv[1], &mb); buf_puts(&mb, ")");
       }
       emit_matchdata_as_call(c, id, mb.p, b);
@@ -708,9 +719,9 @@ no_gsub_enum:
             /* emit_str_expr, not emit_expr: a poly receiver needs coercing into
                the const char* slot, as the precompiled-literal arms do (#3389) */
             Buf mb; memset(&mb, 0, sizeof mb);
-            if (argc == 1) { buf_printf(&mb, "sp_re_matchdata(%s, ", rp.p); emit_str_expr(c, recv, &mb); buf_puts(&mb, ")"); }
+            if (argc == 1) { buf_printf(&mb, "sp_re_matchdata(%s, ", rp.p); emit_match_recv_subject(c, recv, &mb); buf_puts(&mb, ")"); }
             else {
-              buf_printf(&mb, "sp_re_matchdata_at(%s, ", rp.p); emit_str_expr(c, recv, &mb);
+              buf_printf(&mb, "sp_re_matchdata_at(%s, ", rp.p); emit_match_recv_subject(c, recv, &mb);
               buf_puts(&mb, ", "); emit_int_expr(c, argv[1], &mb); buf_puts(&mb, ")");
             }
             emit_matchdata_as_call(c, id, mb.p, b);

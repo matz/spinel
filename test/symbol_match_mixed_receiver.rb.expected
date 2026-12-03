@@ -1,0 +1,13 @@
+#<MatchData "a">
+"a"
+"c"
+nil
+nil
+true
+2
+#<MatchData "ll">
+#<MatchData "c">
+#<MatchData "y">
+"x"
+"y"
+NoMethodError

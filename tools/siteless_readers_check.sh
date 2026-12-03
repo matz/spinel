@@ -112,7 +112,6 @@ src/analyze_pass.c:sg_override_ret
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
 src/analyze.c:oa_copy_name
-src/codegen_stmt.c:exc_message_boxed_call
 src/codegen.c:obj_to_json_method
 src/codegen.c:obj_to_json_guarded
 src/codegen.c:obj_to_json_root

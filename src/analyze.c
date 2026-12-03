@@ -22295,9 +22295,10 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
   /* The `tap` / `then` / `yield_self` block parameters, collected once in
      ascending id order via the call-name index. */
   const char *tap_names[4] = { "tap", "then", "yield_self", NULL };
-  const char *key_ops[16] = {
+  const char *key_ops[20] = {
     "fetch", "[]", "[]=", "store", "key?", "has_key?", "include?", "member?",
-    "dig", "slice", "except", "values_at", "fetch_values", "assoc", "delete", NULL
+    "dig", "slice", "except", "values_at", "fetch_values", "assoc", "delete",
+    "merge!", "update", "replace", NULL
   };
   int tp_n = 0, *tcalls = NULL;
   int ntcalls = an_calls_named_any(c, tap_names, nt->count, &tcalls);
@@ -22380,9 +22381,21 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an < 1) continue;
     TyKind kt = infer_type(c, av[0]);
+    /* merge! / update / replace of another Hash store its keys and values:
+       the key context is its keys' (a boxed Hash's, of any kind, the
+       poly-keyed variant's), and its values join the stores' below */
+    const char *kon = idk == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int merging = kon && (is_hash_merge_bang(kon) || sp_streq(kon, "replace"));
+    TyKind mval = TY_UNKNOWN;
+    if (merging) {
+      if (nt_ref(nt, id, "block") >= 0 || an != 1 || nt_kind(nt, av[0]) == NK_SplatNode) continue;
+      if (kt == TY_POLY) mval = TY_POLY;
+      else if (ty_is_hash(kt)) { mval = ty_hash_val(kt); kt = ty_hash_key(kt); }
+      else continue;
+    }
     /* (a walk's parameter locked poly by a transient receiver keys the
        element type it re-narrows to; while its receiver is open, wait) */
-    if (kt == TY_POLY) {
+    if (kt == TY_POLY && !merging) {
       TyKind ek = ekh_locked_iter_param_elem(c, av[0]);
       if (ek == TY_POLY) continue;
       if (ek != TY_UNKNOWN) kt = ek;
@@ -22401,6 +22414,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
       int nw = 0;
       TyKind wv = aset_value_type_ex(c, recv, &nw);
       if (nw > 0 && wv == TY_UNKNOWN && (g_infer_optimistic || g_eh_pre_infer)) continue;
+      if (merging) wv = nw > 0 ? ty_unify(wv, mval) : mval;
       /* The default is a value the hash answers, so it is part of the value
          type: `Hash.new("none")` written with Integers widens to a poly value
          that carries the default boxed, instead of casting the string into
@@ -22424,6 +22438,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
       int nw = 0;
       TyKind wv = aset_value_type_ex(c, recv, &nw);
       if (nw > 0 && wv == TY_UNKNOWN && (g_infer_optimistic || g_eh_pre_infer)) continue;
+      if (merging) wv = nw > 0 ? ty_unify(wv, mval) : mval;
       /* The default is a value the hash answers, so it is part of the value
          type: `Hash.new("none")` written with Integers widens to a poly value
          that carries the default boxed, instead of casting the string into

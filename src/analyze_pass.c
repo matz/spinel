@@ -5204,6 +5204,25 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
   int ak = comp_core_class(c, CORE_ARRAY);
   return ak >= 0 && call_target(c, id, ak, nm, CT_METHODS, NULL) >= 0;
 }
+/* The container a store's receiver names: a parenthesized sequence stores
+   into its value, the last statement's (`(log << :d; a).push(x)` fills a as
+   `a.push(x)` does); a single parenthesized expression keeps its own
+   reading, except a variable's read or write, which fills that variable:
+   `(a)[1] += 0.5` as `a[1] += 0.5`, and `(r = b)[1] += 0.5` as
+   `r[1] += 0.5`, through which b widens as it does for a local alias. */
+static int store_recv_target(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int recv1 = nt_paren_single(nt, recv);
+  if (nt_kind(nt, recv1) == NK_ParenthesesNode) {
+    int leaf = -1;
+    if (value_leaves(c, recv, &leaf, 0, 1) == 1) return leaf;
+  }
+  else if (recv1 != recv && (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv1)) ||
+                             nt_kind(nt, recv1) == NK_LocalVariableWriteNode ||
+                             nt_kind(nt, recv1) == NK_InstanceVariableWriteNode))
+    return recv1;
+  return recv;
+}
 static int push_chain_base(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   while (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
@@ -5889,6 +5908,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           if (ot == TY_UNKNOWN) continue;
         }
         if (recv < 0 || (!ty_is_hash(ot) && ot != TY_POLY)) continue;
+        /* `(f; h).replace(o)` replaces h's contents (store_recv_target) */
+        recv = store_recv_target(c, recv);
         /* a Hash subclass instance's Hash is its class's: another variant
            widens the class's Hash, as it does a local's (`H.new(7)` is
            `H.allocate.replace(Hash.new(7))`) */
@@ -6214,22 +6235,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
        kind of the container it goes into, which holds the handle) */
     if (vt == TY_STRBUF) vt = TY_STRING;
     if (kt == TY_STRBUF) kt = TY_STRING;
-    /* a parenthesized sequence stores into its value, the last statement's
-       (`(log << :d; a).push(x)` fills a as `a.push(x)` does); a single
-       parenthesized expression keeps the readings below, except a
-       variable's read or write, which fills that variable: `(a)[1] += 0.5`
-       as `a[1] += 0.5`, and `(r = b)[1] += 0.5` as `r[1] += 0.5`, through
-       which b widens as it does for a local alias */
+    /* the container the receiver names (store_recv_target) */
     int recv0 = recv;  /* as written, for widen_nested_literals */
-    int recv1 = nt_paren_single(c->nt, recv);
-    if (nt_kind(nt, recv1) == NK_ParenthesesNode) {
-      int leaf = -1;
-      if (value_leaves(c, recv, &leaf, 0, 1) == 1) recv = leaf;
-    }
-    else if (recv1 != recv && (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv1)) ||
-                               nt_kind(nt, recv1) == NK_LocalVariableWriteNode ||
-                               nt_kind(nt, recv1) == NK_InstanceVariableWriteNode))
-      recv = recv1;
+    recv = store_recv_target(c, recv);
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_LocalVariableWriteNode) rk = NK_LocalVariableReadNode;
     else if (rk == NK_InstanceVariableWriteNode) rk = NK_InstanceVariableReadNode;

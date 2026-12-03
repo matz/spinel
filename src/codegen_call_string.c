@@ -2036,8 +2036,9 @@ static void str_mut_set(Buf *b, const char *splice) {
 /* The forms of `[]=`, which CRuby picks by the key's class: an Integer
    index, a Range, a Regexp, a String, and with three operands a Regexp's
    group or a start and a length. Any other key (a Float, nil, a boxed one)
-   picks its form at run time, by its class (sp_str_aset_box_key). */
-enum { SA_INDEX, SA_RANGE, SA_RE, SA_STR, SA_BOX, SA_RE_N, SA_SPAN };
+   picks its form at run time, by its class (sp_str_aset_box_key), and so
+   does a boxed first of three (sp_str_aset_box_key3). */
+enum { SA_INDEX, SA_RANGE, SA_RE, SA_STR, SA_BOX, SA_RE_N, SA_SPAN, SA_BOX_N };
 
 /* The pattern text of a Regexp key: a literal's compiled pattern, or the
    held value's */
@@ -2053,13 +2054,14 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
   Repr r0 = repr_of(c, argv[0]);
   TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : comp_ntype(c, argv[0]);
   int rx = re >= 0 || k0 == TY_REGEX;
-  int form = argc == 3 ? (rx ? SA_RE_N : SA_SPAN)
+  int form = argc == 3 ? (rx ? SA_RE_N : k0 == TY_POLY ? SA_BOX_N : SA_SPAN)
            : rx ? SA_RE : k0 == TY_RANGE ? SA_RANGE : k0 == TY_STRING ? SA_STR
            : k0 == TY_INT && !r0.nil_scalar && !r0.may_nil ? SA_INDEX : SA_BOX;
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
   StrMutOp k[2], v;
   for (int i = 0; i < argc - 1; i++)
-    str_mut_hold(c, argv, argc, i, i == 1 || form == SA_INDEX || form == SA_SPAN || form == SA_BOX, &k[i], b);
+    str_mut_hold(c, argv, argc, i, i == 1 || form == SA_INDEX || form == SA_SPAN || form == SA_BOX || form == SA_BOX_N,
+                 &k[i], b);
   str_mut_hold(c, argv, argc, argc - 1, 0, &v, b);
   str_mut_nil_check(x, t, chk, b);
   Buf sp = {0}, cs = {0};
@@ -2070,6 +2072,12 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
     /* the key's class picks the form, each checked in CRuby's order */
     buf_printf(b, " (void)sp_str_aset_box_key(_t%d, ", t);
     str_mut_boxed(c, &k[0], b); buf_puts(b, ", "); str_mut_boxed(c, &v, b);
+    buf_puts(b, ");");
+    break;
+  case SA_BOX_N:
+    buf_printf(b, " (void)sp_str_aset_box_key3(_t%d, ", t);
+    str_mut_boxed(c, &k[0], b); buf_puts(b, ", "); str_mut_boxed(c, &k[1], b);
+    buf_puts(b, ", "); str_mut_boxed(c, &v, b);
     buf_puts(b, ");");
     break;
   case SA_INDEX:

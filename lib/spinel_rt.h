@@ -8378,6 +8378,7 @@ static sp_int sp_poly_arr_misfit(sp_RbVal orig, const sp_PolyArray *work) {
    row, not a boxed copy of the whole array. 0 when one does not fit. */
 int sp_poly_splice_unboxed(sp_RbVal recv, sp_int start, sp_int len, sp_PolyArray *src);
 sp_RbVal sp_poly_splice(sp_RbVal recv, sp_int start, sp_int len, sp_RbVal src);
+sp_RbVal sp_poly_splice_key(sp_RbVal recv, sp_RbVal key, sp_RbVal n, sp_RbVal src);
 /* Resolve a String store's range before the replacement can change its length. */
 static void sp_str_aset_range_span(sp_Range original, sp_int len, sp_int *first, sp_int *count) {
   sp_Range r = sp_range_ix(original);
@@ -12049,6 +12050,7 @@ static sp_RbVal sp_poly_arr_widen_and_set(sp_RbVal v, sp_int idx, sp_RbVal val) 
   return v;
 }
 sp_RbVal sp_str_aset_box_key(sp_String *h, sp_RbVal key, sp_RbVal val);
+sp_RbVal sp_str_aset_box_key3(sp_String *h, sp_RbVal key, sp_RbVal n, sp_RbVal val);
 
 /* A boxed store returns the receiver that the caller keeps. */
 sp_RbVal sp_poly_str_aset_key(sp_RbVal v, sp_RbVal key, sp_RbVal val);
@@ -12150,6 +12152,14 @@ static sp_RbVal sp_poly_slot_splice(sp_RbVal outer, sp_int oidx, sp_int start, s
   /* a missing row is nil, which has no []= (CRuby's NoMethodError) */
   if (inner.tag == SP_TAG_NIL) { sp_raise_nomethod(sp_nomethod_msg("[]=", inner)); return inner; }
   sp_RbVal res = sp_poly_splice(inner, start, len, src);
+  sp_poly_slot_store_back(outer, oidx, inner, res);
+  return res;
+}
+static SP_UNUSED sp_RbVal sp_poly_slot_splice_key(sp_RbVal outer, sp_int oidx, sp_RbVal key, sp_RbVal n, sp_RbVal src) {
+  sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
+  /* a missing row is nil, which has no []= (CRuby's NoMethodError) */
+  if (inner.tag == SP_TAG_NIL) { sp_raise_nomethod(sp_nomethod_msg("[]=", inner)); return inner; }
+  sp_RbVal res = sp_poly_splice_key(inner, key, n, src);
   sp_poly_slot_store_back(outer, oidx, inner, res);
   return res;
 }

@@ -17761,17 +17761,23 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* Store the possibly-promoted array back into the receiver so a typed->poly
        promotion survives: assign to a local/ivar lvalue, or write to outer's slot
        for a computed `outer[idx]` receiver; otherwise splice in place. */
+    /* a key that may be a Regexp picks the form when it runs (a String's
+       s[re, n] = v), boxed with its group (sp_poly_splice_key) */
+    TyKind k0 = comp_ntype(c, argv[0]);
+    int keyed = k0 == TY_POLY || k0 == TY_REGEX;
+    const char *fsfx = keyed ? "_key" : "";
     if (recv_is_lvalue) {
-      emit_recv_slot(c, recv, b); buf_puts(b, " = sp_poly_splice("); emit_expr(c, recv, b);
-      buf_puts(b, ", "); emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b);
+      emit_recv_slot(c, recv, b); buf_printf(b, " = sp_poly_splice%s(", fsfx); emit_expr(c, recv, b);
     }
     else if (splice_recv_index_slot(c, recv, &outer, &oidx)) {
-      buf_puts(b, "sp_poly_slot_splice("); emit_boxed(c, outer, b); buf_puts(b, ", "); emit_int_expr(c, oidx, b);
-      buf_puts(b, ", "); emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b);
+      buf_printf(b, "sp_poly_slot_splice%s(", fsfx); emit_boxed(c, outer, b); buf_puts(b, ", "); emit_int_expr(c, oidx, b);
     }
     else {
-      buf_puts(b, "sp_poly_splice("); emit_expr(c, recv, b);
-      buf_puts(b, ", "); emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b);
+      buf_printf(b, "sp_poly_splice%s(", fsfx); emit_expr(c, recv, b);
+    }
+    for (int k = 0; k < 2; k++) {
+      buf_puts(b, ", ");
+      if (keyed) emit_boxed(c, argv[k], b); else emit_int_expr(c, argv[k], b);
     }
     if (tam >= 0)
       buf_printf(b, ", _t%d); sp_box_obj(_tq%d, %d); })", tv, tv, ty_object_class(rty2));

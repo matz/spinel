@@ -1,0 +1,15 @@
+"a d c"
+"a XY c"
+"a bZb c"
+"hEElo"
+"wlo"
+"a d c"
+"a bbQ c"
+[1, 9, 4]
+"L"
+"wLo"
+[IndexError, "index -2 out of regexp"]
+[IndexError, "regexp not matched"]
+[IndexError, "negative length -1"]
+[TypeError, "no implicit conversion from nil to integer"]
+FrozenError

@@ -4845,6 +4845,18 @@ SP_NORETURN SP_COLD void sp_raise_no_str_conversion(sp_RbVal v) {
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(v)));
 }
 
+/* recv[key, n] = src with a key whose class is known only at run time: a
+   String picks the form by the key's class (sp_str_aset_box_key3, a
+   Regexp's group among them); anything else takes a start and a length */
+sp_RbVal sp_poly_splice_key(sp_RbVal recv, sp_RbVal key, sp_RbVal n, sp_RbVal src) {
+  if (sp_rbval_is_string(recv)) {
+    SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(n); SP_GC_ROOT_RBVAL(src);
+    (void)sp_str_aset_box_key3((sp_String *)recv.v.p, key, n, src);
+    return recv;
+  }
+  sp_int start = sp_poly_arg_int_chk(key), len = sp_poly_arg_int_chk(n);
+  return sp_poly_splice(recv, start, len, src);
+}
 sp_RbVal sp_poly_splice(sp_RbVal recv, sp_int start, sp_int len, sp_RbVal src) {
   if (sp_rbval_is_string(recv)) {
     if (len < 0) sp_raise_cls("IndexError", sp_sprintf("negative length %lld", (long long)len));
@@ -7531,6 +7543,27 @@ sp_RbVal sp_str_aset_box_key(sp_String *h, sp_RbVal key, sp_RbVal val) {
   int single_byte = 0;
   const char *rep = sp_str_aset_rep_at(h, val, &single_byte);
   sp_String_splice_chars(h, a, n, rep, single_byte, 0);
+  return val;
+}
+
+/* s[key, n] = val with a key whose class is known only at run time: a
+   Regexp replaces its group n of the first match (sp_re_nth_span checks
+   the match and the group before val converts), anything else is
+   s[start, len] = val, its two operands converted and a negative length
+   refused before val is, as CRuby's rb_str_aset_m picks the form */
+sp_RbVal sp_str_aset_box_key3(sp_String *h, sp_RbVal key, sp_RbVal n, sp_RbVal val) {
+  if (key.tag == SP_TAG_OBJ && key.v.p && key.cls_id == SP_BUILTIN_REGEX) {
+    sp_int g = sp_poly_arg_int_chk(n), a, e;
+    sp_re_nth_span((mrb_regexp_pattern *)key.v.p, sp_String_cstr(h), g, &a, &e);
+    const char *rep = sp_str_aset_rep(val);
+    sp_String_splice_match(h, a, e - a, rep);
+    return val;
+  }
+  sp_int a = sp_poly_arg_int_chk(key), l = sp_poly_arg_int_chk(n);
+  if (l < 0) sp_raise_cls("IndexError", sp_sprintf("negative length %lld", (long long)l));
+  int single_byte = 0;
+  const char *rep = sp_str_aset_rep_at(h, val, &single_byte);
+  sp_String_splice_chars(h, a, l, rep, single_byte, 0);
   return val;
 }
 

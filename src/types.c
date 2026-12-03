@@ -351,6 +351,12 @@ int ty_never_callable(TyKind t) {
          t == TY_ENUMERATOR || ty_is_array(t) || ty_is_obj_array(t) ||
          ty_is_hash(t);
 }
+/* Kinds whose value never compares with an Integer (Integer#upto's limit):
+   the builtins above but the numbers, and a Proc. */
+int ty_never_compares_int(TyKind t) {
+  return (ty_never_callable(t) || t == TY_PROC) && !ty_is_numeric(t) &&
+         t != TY_RATIONAL && t != TY_COMPLEX;
+}
 const char *ty_slot_check_fn(TyKind t) {
   switch (t) {
   case TY_INT: return "sp_slot_oint_ck";

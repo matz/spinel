@@ -16189,6 +16189,23 @@ static sp_Enumerator *sp_enum_raise_lazy(const char *cls, const char *msg) {
   cap->cls = cls; cap->msg = msg;
   return sp_Enumerator_new_gen(sp_enum_raise_gen, cap, sp_box_nil());
 }
+/* A blockless Integer#upto / #downto whose limit never compares with an
+   Integer: the Enumerator raises CRuby's comparison ArgumentError, naming
+   the limit, once it is walked */
+typedef struct { sp_RbVal lim; } sp_enum_cmp_raise_cap;
+static void sp_enum_cmp_raise_scan(void *p) { sp_mark_rbval(((sp_enum_cmp_raise_cap *)p)->lim); }
+static void sp_enum_cmp_raise_gen(sp_Fiber *f) {
+  sp_enum_cmp_raise_cap *cap = (sp_enum_cmp_raise_cap *)f->user_data;
+  sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(cap->lim)));
+}
+static sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim) SP_UNUSED;
+static sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim) {
+  SP_GC_ROOT_RBVAL(lim);
+  sp_enum_cmp_raise_cap *cap = (sp_enum_cmp_raise_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_enum_cmp_raise_scan);
+  SP_GC_ROOT(cap);
+  cap->lim = lim;
+  return sp_Enumerator_new_gen(sp_enum_cmp_raise_gen, cap, sp_box_nil());
+}
 /* Lazy stepping for a blockless #each over an endless integer range: rather
    than materialize (impossible -- sp_enum_items_from raises RangeError), yield
    first, first+step, ... forever through the fiber-generator path, so #next /

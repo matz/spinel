@@ -6041,12 +6041,34 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     if (argc != 1) return 0;
     Buf lo; memset(&lo, 0, sizeof lo);
     if (!emit_scalar_recv_maybe_nil(c, recv, name, &lo)) emit_expr(c, recv, &lo);
+    /* a limit of a kind that never compares with an Integer (a String, a
+       Symbol, nil, true, a container, ...) is CRuby's comparison
+       ArgumentError, raised once the receiver and the limit are evaluated
+       and before the block runs; read as the counter's sp_int, it did not
+       compile */
+    {
+      if (ty_never_compares_int(comp_ntype(c, argv[0]))) {
+        int tl = ++g_tmp;
+        emit_indent(b, indent);
+        buf_printf(b, "{ (void)(%s); sp_RbVal _t%d = ", lo.p ? lo.p : "0", tl);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, "; sp_raise_cls(\"ArgumentError\", sp_sprintf(\"comparison of Integer with %%s failed\", sp_poly_cmp_err_repr(_t%d))); }\n", tl);
+        free(lo.p);
+        return 1;
+      }
+    }
     /* a boxed limit (the receiver reached this arm through the poly face,
        and its limit is boxed too) is unboxed to the counter's sp_int; it did
        not compile against it (#4665). A typed limit stays as it is: a Float
        one compares as a Float (`-5.upto(-1.3)` stops at -2). */
     Buf hi; memset(&hi, 0, sizeof hi);
-    if (repr_of(c, argv[0]).kind == RK_BOXED) emit_int_expr(c, argv[0], &hi);
+    if (repr_of(c, argv[0]).kind == RK_BOXED) {
+      /* (a boxed Float floors or ceils, and a limit that is no number is
+         the comparison's ArgumentError: sp_int_step_lim) */
+      buf_puts(&hi, "sp_int_step_lim(");
+      emit_boxed(c, argv[0], &hi);
+      buf_printf(&hi, ", %d)", up);
+    }
     else emit_expr(c, argv[0], &hi);
     int ti = ++g_tmp;
     /* the limit sits in the loop condition, so one with a side effect, or one

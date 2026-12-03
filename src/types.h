@@ -230,6 +230,7 @@ static inline int ty_is_nil_void_or_unknown(TyKind t){ return t == TY_NIL || t =
 static inline int ty_is_num_array(TyKind t)          { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY; }
 static inline int ty_is_prim_array(TyKind t)         { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY; }
 int ty_never_callable(TyKind t);       /* kind can never answer #call */
+int ty_never_compares_int(TyKind t);   /* kind never compares with an Integer */
 /* The runtime check (sp_slot_*_ck) through which a slot of kind t takes a
    boxed value: one of its kind or nil is stored, any other raises; NULL
    for a kind that has none. Read by the emitter's store and by the

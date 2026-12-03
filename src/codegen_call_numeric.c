@@ -669,6 +669,14 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       else buf_printf(b, "; sp_int_step_enum(sp_range_new_step(_t%d, sp_flt_range_bound(_t%d, 0), 0, -1LL)", tr, tl);
       buf_printf(b, ", _t%d, \"%s\", sp_box_float(_t%d)); })", tr, name, tl);
     }
+    else if (ty_never_compares_int(comp_ntype(c, argv[0]))) {
+      /* a limit that never compares with an Integer (a String in a local):
+         the Enumerator raises the comparison's ArgumentError when walked,
+         where the limit was read as an offset */
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; (void)_t%d; sp_enum_int_cmp_raise_lazy(_t%d); })", tr, tv);
+    }
     else if (boxed_or_big_operand(c, argv[0])) {
       /* a boxed or Bignum limit is labeled as it is, and bounds the walk by
          its kind */
@@ -697,9 +705,10 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       buf_puts(b, "(sp_Range){ .first = 0, .last = "); emit_int_recv_named(c, recv, name, b); buf_puts(b, ", .excl = 1 }");
       return 1;
     }
-    /* a boxed or Bignum limit is read by its kind (sp_int_step_range) */
+    /* a boxed or Bignum limit is read by its kind (sp_int_step_range), as
+       is one that never compares with an Integer */
     if ((sp_streq(name, "upto") || sp_streq(name, "downto")) && argc == 1 &&
-        boxed_or_big_operand(c, argv[0])) {
+        (boxed_or_big_operand(c, argv[0]) || ty_never_compares_int(comp_ntype(c, argv[0])))) {
       int up = sp_streq(name, "upto");
       buf_puts(b, "sp_int_step_range(");
       if (up) emit_upto_recv(c, recv, argv[0], b); else emit_int_recv_named(c, recv, name, b);

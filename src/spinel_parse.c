@@ -340,6 +340,7 @@ static int sp_pm_name_is(const pm_parser_t *parser, pm_constant_id_t id, const c
 static int sp_in_builtin(const uint8_t *at);
 #include "prism_eval.c"
 #include "sp_snippet.c"
+#include "parse_errors.c"   /* the parse errors as CRuby with Prism prints them */
 
 /* `s` as the body of a JSON string: the two escapes JSON requires and the
    control characters, for the parse-error diagnostics --emit-types writes
@@ -6072,17 +6073,30 @@ static void sp_graph_inherit(SpLoadGraph *g, int f) {
   }
   r->ndirs = n;
 }
-/* Each parse error at its position, `file:line:col: message` (the column
-   1-based on stderr, as an editor reads a compiler's message; 0-based in
-   the JSON, as Prism gives it and --emit-types carries it). The file is
-   `shown` when given (a file of the load graph, parsed as written), else
-   the multi-file map's for the line, so an error in a required file names
-   that file. Under --emit-types the JSON is written too, with no types and
-   the errors as its diagnostics: a buffer is unparseable most of the time
-   it is being typed into, and its marker belongs on the token, not on
-   line 1. */
+/* The parse errors of a file. On stderr, when the file is `shown` (a file
+   of the load graph, parsed as written), as CRuby with Prism prints them
+   (sp_errors_format_path): a `file:line: syntax errors found` line, then
+   each error under its source line, the same message at the same place
+   once. Else each error as `file:line:col: message` (the column 1-based,
+   as an editor reads a compiler's message), the file and line the
+   multi-file map's for the line, so an error in a required file names that
+   file. Under --emit-types the JSON is written too, with no types and the
+   errors as its diagnostics, Prism's list as it is, the column 0-based as
+   Prism gives it: a buffer is unparseable most of the time it is being
+   typed into, and its marker belongs on the token, not on line 1. */
 static void sp_report_parse_errors(pm_parser_t *parser, const char *source_file, const char *shown) {
-  fprintf(stderr, "Parse errors in '%s':\n", source_file);
+  int formatted = 0;
+  if (shown || sp_line_map_n <= 0) {
+    const char *file = shown ? shown : source_file;
+    pm_buffer_t buf;
+    if (pm_buffer_init(&buf)) {
+      sp_errors_format_path(parser, file, strlen(file), &buf, sp_stderr_errors_format_type());
+      fwrite(pm_buffer_value(&buf), 1, pm_buffer_length(&buf), stderr);
+      formatted = pm_buffer_length(&buf) > 0;
+      pm_buffer_free(&buf);
+    }
+  }
+  if (!formatted) fprintf(stderr, "Parse errors in '%s':\n", source_file);
   const char *types_out = g_opt_emit_types;
   FILE *jf = types_out ? fopen(types_out, "w") : NULL;
   if (types_out && !jf) fprintf(stderr, "spinel: cannot write '%s'\n", types_out);
@@ -6099,7 +6113,7 @@ static void sp_report_parse_errors(pm_parser_t *parser, const char *source_file,
       line = sp_line_orig[lc.line];
       end_line = (le.line >= 1 && le.line <= sp_line_map_n && sp_line_orig[le.line] > 0) ? sp_line_orig[le.line] : line;
     }
-    fprintf(stderr, "  %s:%d:%d: %s\n", file, line, lc.column + 1, diag->message);
+    if (!formatted) fprintf(stderr, "  %s:%d:%d: %s\n", file, line, lc.column + 1, diag->message);
     if (jf) {
       if (nd++) fputs(",\n", jf);
       fputs("    {\"file\":\"", jf);

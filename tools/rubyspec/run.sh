@@ -103,7 +103,7 @@ classify_one() {
     { printf '%s\t' "$bn"; cat "$bin.hit"; } > "$row"; return
   fi
   if [ ! -x "$bin" ]; then
-    local reason; reason=$(grep -oE "unsupported [^:]*|Parse errors|cannot [a-z ]*|error: [^(]*" <<<"$diag" | head -1)
+    local reason; reason=$(grep -oE "unsupported [^:]*|syntax errors? found|Parse errors|cannot [a-z ]*|error: [^(]*" <<<"$diag" | head -1)
     # a refusal in the compiler's present wording ("Refinements are not
     # supported by AOT compilation: ...", "undefined method 'x' for a Class:
     # ...") matches none of the forms above; take its message up to the

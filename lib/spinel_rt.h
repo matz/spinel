@@ -10708,6 +10708,7 @@ static SP_UNUSED sp_RbVal sp_poly_iter_subject_w(sp_RbVal v) {
   }
   return sp_poly_iter_subject(v);
 }
+sp_RbVal sp_srange_endless_walker(sp_RbVal box);
 static sp_RbVal sp_poly_iter_walk(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR && v.v.p)
     return sp_enum_walker_boxed(sp_dir_each_enumerator((sp_Dir *)v.v.p));
@@ -10718,6 +10719,10 @@ static sp_RbVal sp_poly_iter_walk(sp_RbVal v) {
   }
   if (sp_poly_range_walks(v)) return v;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_orange_walker((sp_ObjRange *)v.v.p);
+  /* an endless String Range is walked by succ until a block breaks out,
+     where its items were an Array it cannot become */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && !sp_srange_value(v.v.p).last)
+    return sp_srange_endless_walker(v);
   return sp_poly_iter_subject(v);
 }
 static void sp_poly_iter_check(sp_RbVal v, const char *m) {

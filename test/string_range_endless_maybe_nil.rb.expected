@@ -1,0 +1,15 @@
+["A", "B", "C"]
+["A", "B"]
+[]
+"A"
+"A"
+"B"
+"C"
+"EE"
+"C"
+["zy", "zz", "aaa", "aab"]
+5
+#<RangeError: cannot get the first element of beginless range>
+#<TypeError: can't iterate from NilClass>
+["a", "b"]
+["a", "b", "c"]

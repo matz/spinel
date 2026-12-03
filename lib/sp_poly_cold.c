@@ -7658,6 +7658,12 @@ sp_RbVal sp_poly_arr_take(sp_RbVal v, sp_int n) {
     for (sp_int x = r.first, k = 0; k < n && x < stop; x++, k++) sp_IntArray_push(out, x);
     return sp_box_poly_array(sp_IntArray_to_poly(out));
   }
+  /* an endless String Range's first(n) walks n members by succ, where the
+     span below converted it to an Array and raised (a beginless one reaches
+     here only from take: first raised in sp_poly_enum_chk) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p &&
+      !sp_srange_value(v.v.p).last && !sp_srange_value(v.v.p).sym)
+    return sp_box_str_array(sp_srange_first_n(v, n, 1));
   /* an Enumerator runs only as far as n: an endless one never ends */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
     return sp_box_poly_array(sp_enum_take_boxed(v, n));
@@ -7842,6 +7848,12 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) {
   return NULL;
 }
 
+/* The walker of the boxed endless String Range `box` (sp_poly_iter_walk):
+   its members by succ, read as far as a block runs. */
+sp_RbVal sp_srange_endless_walker(sp_RbVal box) {
+  return sp_enum_walker_boxed(sp_box_obj(sp_srange_endless_enum(box, 1), SP_BUILTIN_ENUMERATOR));
+}
+
 sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
   /* a blockless each, each_entry or reverse_each passes the IO itself to
      its lazy Enumerator (sp_Enumerator_new_from) */
@@ -7854,6 +7866,7 @@ sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
       ((v.cls_id == SP_BUILTIN_RANGE && ((sp_Range *)v.v.p)->nobeg) ||
        (v.cls_id == SP_BUILTIN_FLOAT_RANGE && (((sp_FloatRange *)v.v.p)->omitted & SP_FRANGE_NO_BEGIN)) ||
        (v.cls_id == SP_BUILTIN_TIME_RANGE && !((sp_TimeRange *)v.v.p)->first) ||
+       (v.cls_id == SP_BUILTIN_STR_RANGE && !sp_srange_value(v.v.p).first) ||
        (v.cls_id == SP_BUILTIN_OBJ_RANGE && ((sp_ObjRange *)v.v.p)->first.tag == SP_TAG_NIL)))
     sp_raise_cls("RangeError", "cannot get the first element of beginless range");
   /* a Range's first(n) / take(n) check the count before they iterate

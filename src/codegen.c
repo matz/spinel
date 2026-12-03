@@ -18033,7 +18033,7 @@ static void emit_super_include_p(Compiler *c, int id, Scope *s, Buf *b) {
   free(ab.p); free(gb.p);
 }
 void emit_super(Compiler *c, int id, Buf *b) {
-  int read = repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
+  int read = !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
   if (read) buf_puts(b, "SP_STR_B(");
   emit_super_value(c, id, b);
   if (read) buf_puts(b, ")");
@@ -18684,7 +18684,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         int dynamic = is_message_name(uname) && exc_message_super_to_s(c, id, tos, 16) != 0 &&
                       exc_has_user_msg_override(c);
         if (r.kind != RK_BOXED)
-          buf_puts(b, r.as_ty == TY_STRBUF || repr_native_call_handle(c, id) ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
+          buf_puts(b, native_handle_wanted(c, id) || repr_native_call_handle(c, id) ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
         buf_printf(b, "_xi%d < 0 ? %s((sp_Exception *)%s) : ", pk,
                    dynamic ? "sp_user_exc_to_s_v" : "sp_exc_message_idbox", g_self);
       }
@@ -18716,7 +18716,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       int dynamic = is_message_name(uname) && exc_message_super_to_s(c, id, tos, 16) != 0 &&
                     exc_has_user_msg_override(c);
       Repr r = repr_of(c, id);
-      if (r.kind != RK_BOXED) buf_puts(b, r.as_ty == TY_STRBUF ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
+      if (r.kind != RK_BOXED) buf_puts(b, native_handle_wanted(c, id) ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
       buf_printf(b, "%s((sp_Exception *)%s)", dynamic ? "sp_user_exc_to_s_v" : "sp_exc_message_idbox", g_self);
       if (r.kind != RK_BOXED) buf_puts(b, ")");
       return;

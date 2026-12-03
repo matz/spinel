@@ -1560,9 +1560,9 @@ void emit_strbuf_value(Compiler *c, int v, Buf *b);
 /* Read a call's native String result through its handle view. The
    call still performs its normal dispatch, evaluation and nil checks. */
 void emit_native_string_handle(Compiler *c, int v, Buf *b) {
-  int vt = view_push(c, v, TY_STRBUF);
+  int nh = view_push_native_handle(v);
   emit_expr(c, v, b);
-  view_pop(c, vt);
+  view_pop(c, nh);
 }
 
 void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {

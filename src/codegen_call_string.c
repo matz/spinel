@@ -1379,8 +1379,8 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     emit_iter_loop_stmts(c, body, b, 0);
     if (p0 && tsv_ech > 0) buf_printf(b, " lv_%s = _t%d;", p0, tsv_ech);
     Repr answer = repr_of(c, id);
-    if (is_line && answer.kind == RK_BOXED) buf_printf(b, " } _t%d; })", tr_line);
-    else if (is_line && answer.as_ty == TY_STRBUF) buf_printf(b, " } sp_poly_as_strbuf(_t%d); })", tr_line);
+    if (is_line && answer.kind == RK_BOXED && !native_handle_wanted(c, id)) buf_printf(b, " } _t%d; })", tr_line);
+    else if (is_line && native_handle_wanted(c, id)) buf_printf(b, " } sp_poly_as_strbuf(_t%d); })", tr_line);
     else if (is_line) buf_printf(b, " } sp_poly_recv_s(_t%d, \"%s\"); })", tr_line, name);
     else buf_printf(b, " } _t%d; })", ts);
     if (th_ech) buf_printf(b, "; sp_strbuf_read(_t%d); })", th_ech);
@@ -1524,7 +1524,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
       buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); if (sp_String_is_frozen(_t%d)) "
                     "sp_raise_frozen_str(sp_String_cstr(_t%d)); ", t, ref.p, t, t);
       free(ref.p);
-      if (repr_of(c, id).handle) buf_printf(b, "_t%d; })", t);
+      if (repr_of(c, id).handle || native_handle_wanted(c, id)) buf_printf(b, "_t%d; })", t);
       else buf_printf(b, "sp_strbuf_read(_t%d); })", t);
       return 1;
     }
@@ -1588,7 +1588,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
         }
         /* an append marked to hand out the handle (`r = obj.buf << x`)
            answers the receiver itself; otherwise its String read */
-        if (repr_of(c, id).handle) buf_printf(b, " _t%d; })", tb2);
+        if (repr_of(c, id).handle || native_handle_wanted(c, id)) buf_printf(b, " _t%d; })", tb2);
         else buf_printf(b, " sp_strbuf_read(_t%d); })", tb2);
         return 1;
       }
@@ -1887,7 +1887,7 @@ static void str_mut_bytes(Buf *b, int t) { buf_printf(b, "sp_String_cstr(_t%d)",
    value is kept as one, else its bytes, the payload view every face macro
    finds the handle of */
 static void str_mut_self_answer(Compiler *c, const BopCtx *x, int t, Buf *b) {
-  if (repr_of(c, x->id).handle) buf_printf(b, " _t%d; })", t);
+  if (repr_of(c, x->id).handle || native_handle_wanted(c, x->id)) buf_printf(b, " _t%d; })", t);
   else buf_printf(b, " sp_strbuf_read(_t%d); })", t);
 }
 

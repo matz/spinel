@@ -302,7 +302,7 @@ static const char *io_pread_entry(int argc) {
 
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b) {
   if (!io_read_nonblock_outbuf(c, id)) return 0;
-  emit_io_read_nonblock_buffer(c, id, repr_of(c, id).as_ty == TY_STRBUF, b);
+  emit_io_read_nonblock_buffer(c, id, native_handle_wanted(c, id), b);
   return 1;
 }
 
@@ -1834,7 +1834,7 @@ static int emit_boxed_positional_io(Compiler *c, int recv, const char *name, int
 int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (emit_io_read_nonblock_outbuf(c, id, b)) return 1;
   if (strbuf_io_outbuf(c, id) >= 0) {
-    int handle = repr_of(c, id).as_ty == TY_STRBUF;
+    int handle = native_handle_wanted(c, id);
     if (!handle) buf_puts(b, "sp_strbuf_read(");
     emit_strbuf_io_read(c, id, b);
     if (!handle) buf_puts(b, ")");

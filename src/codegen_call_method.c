@@ -3519,7 +3519,7 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int string = ++g_tmp;
     buf_printf(b, "; } else { sp_String *_t%d = sp_poly_as_strbuf(_t%d); SP_GC_ROOT(_t%d); ",
                string, boxed_receiver, string);
-    view_push(c, recv, TY_STRBUF);
+    view_push(c, recv, TY_STRING);
     int bind = view_bind_temp(recv, string);
     if (bind >= 0) view_hold_handle(bind);
   }

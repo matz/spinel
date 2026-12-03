@@ -121,7 +121,7 @@ static void emit_str_between_cmp(int tv, int tbnd, const char *op, Buf *b) {
 /* See codegen_call_arms.h. */
 int emit_main_text_call(Compiler *c, int id, Buf *b) {
   if (!cplan_main_text_call(c, id)) return 0;
-  emit_coerce_text(c, id, TY_STRING, repr_of(c, id).as_ty, CO_HOLD,
+  emit_coerce_text(c, id, TY_STRING, native_handle_wanted(c, id) ? TY_STRBUF : repr_of(c, id).as_ty, CO_HOLD,
                    "SPL(\"main\")", "main's display", b);
   return 1;
 }
@@ -1882,7 +1882,7 @@ static int emit_safe_nav_freeze_handle(Compiler *c, int id, const char *name, in
   if (repr_of(c, recv).as_ty == TY_STRBUF) emit_expr(c, recv, b);
   else emit_strbuf_handle_of(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_sn%d); ", t);
-  if (repr_of(c, id).as_ty == TY_STRBUF)
+  if (native_handle_wanted(c, id))
     buf_printf(b, "_sn%d ? sp_String_freeze(_sn%d) : (sp_String *)NULL; })", t, t);
   else
     buf_printf(b, "_sn%d ? sp_str_freeze_val(sp_strbuf_read(sp_String_freeze(_sn%d))) : (const char *)NULL; })", t, t);
@@ -2134,7 +2134,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            result, emit the natural form and default the nil arm to match. */
         int tsn = ++g_tmp;
         /* (an attribute assignment marked to hand out its handle answers it) */
-        TyKind ret2 = (repr_of(c, id).handle && repr_write_share(c, id))
+        TyKind ret2 = (native_handle_wanted(c, id) || (repr_of(c, id).handle && repr_write_share(c, id)))
                       ? TY_STRBUF : repr_of(c, id).as_ty;
         Buf rsn = expr_buf(c, recv);
         emit_indent(g_pre, g_indent);
@@ -2283,7 +2283,8 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            and so does a String Array's element read written as the handle
            the Array holds: the nil arm and the slot of a hoisted guard are
            that handle's) */
-        TyKind ret2 = ((repr_of(c, id).handle && repr_write_share(c, id)) ||
+        TyKind ret2 = (native_handle_wanted(c, id) ||
+                       (repr_of(c, id).handle && repr_write_share(c, id)) ||
                        typed_elem_read_raw(rrt, id))
                       ? TY_STRBUF : repr_of(c, id).as_ty;
         /* The temp lives in g_pre (statement scope), not an inline ({ }):
@@ -3691,7 +3692,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         else buf_puts(b, ")");
         free(lhs.p);
       }
-      else if ((mt == TY_STRBUF || mt == TY_STRING) && repr_of(c, id).handle) {
+      else if ((mt == TY_STRBUF || mt == TY_STRING) && (repr_of(c, id).handle || native_handle_wanted(c, id))) {
         /* the caller asked for the HANDLE (a demand, or the read marked as
            the handle itself), not a reading of it. The out-of-line reader
            answers the same way for the same demand;

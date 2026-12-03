@@ -3083,12 +3083,20 @@ typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; } ArmCtx;
+                 int blank_slate_id; int native_handle_node; } ArmCtx;
 extern ArmCtx g_arm;
 #define g_pd_skip (g_arm.pd_skip)
 #define g_prbd_skip (g_arm.prbd_skip)
 #define g_poly_builtin_arm (g_arm.builtin_arm)
+#define g_native_handle_node (g_arm.native_handle_node)
+static inline int native_handle_wanted(const Compiler *c, int id) {
+  if (id < 0) return 0;
+  Repr rp = repr_of(c, id);
+  return rp.as_ty == TY_STRBUF || (g_native_handle_node == id && rp.kind != RK_BOXED);
+}
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
+/* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
+int view_push_native_handle(int node);
 /* the arm context with call id's gap watched into *hit (ArmCtx.gap_watch), popped by view_pop */
 int view_push_gap_watch(int id, int *hit);
 /* the arm context with frame f the innermost dynamic send (ArmCtx.dsend), popped by view_pop */

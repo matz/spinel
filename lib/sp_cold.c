@@ -4894,8 +4894,15 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     sp_PolyArray_push(pair, sp_box_int(off + i));
     sp_PolyArray_push(out, sp_box_poly_array(pair));
   }
-  { sp_RbVal src_recv = e ? e->source : sp_box_nil();
-    sp_Enumerator *r = sp_Enumerator_new_from_items(out); r->source = src_recv; r->yields_pair = TRUE; return sp_enum_inherit_size(r, e); }
+  /* its receiver is the Enumerator it pairs, which its inspect nests
+     (`#<Enumerator: #<Enumerator: 1..3:map>:with_index>`) and whose each's
+     answer its each answers (sp_enum_walk_result) */
+  { const char *m = off ? sp_sprintf("with_index(%lld)", (long long)off) : SPL("with_index");
+    SP_GC_ROOT_STR(m);
+    sp_Enumerator *r = sp_Enumerator_new_from_items(out);
+    sp_gc_wb((void *)r);
+    r->source = e ? sp_box_obj(e, SP_BUILTIN_ENUMERATOR) : sp_box_nil(); r->meth = m;
+    r->yields_pair = TRUE; return sp_enum_inherit_size(r, e); }
 }
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size) {SP_GC_ROOT_RBVAL(size);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
@@ -5188,6 +5195,11 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
    its end: its source, or a blockless each_with_object's memo */
 static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
   if (e->meth && !strcmp(e->meth, "each_with_object")) return e->gen_result;
+  /* an Enumerator's each_with_index or with_index: what that Enumerator's
+     each answers */
+  if (e->meth && (!strcmp(e->meth, "each_with_index") || !strncmp(e->meth, "with_index", 10)) &&
+      e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p)
+    return sp_enum_each_value((sp_Enumerator *)e->source.v.p);
   return e->source;
 }
 sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);

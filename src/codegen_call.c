@@ -4559,7 +4559,7 @@ static int irange_member_hop(Compiler *c, int n) {
   return r >= 0 && comp_ntype(c, r) == TY_RANGE ? r : -1;
 }
 /* The receiver a blockless Enumerator maker boxes as its source */
-static void emit_enum_maker_source(Compiler *c, int recv, Buf *b) {
+void emit_enum_maker_source(Compiler *c, int recv, Buf *b) {
   int r = irange_member_hop(c, recv);
   emit_boxed(c, r >= 0 ? r : recv, b);
 }
@@ -25276,7 +25276,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       ty_is_array(comp_ntype(c, recv)) && sp_streq(name, "cycle")) {
     /* held across the count, as each_slice(n) holds its receiver */
     Buf rcn;
-    int ccn = hold_recv_open(c, recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", b, &rcn);
+    int crr = irange_member_hop(c, recv);   /* (an Integer Range's own, its inspect's) */
+    int ccn = hold_recv_open(c, crr >= 0 ? crr : recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", b, &rcn);
     buf_printf(b, "sp_Enumerator_new_cycle(%s, ", rcn.p);
     emit_int_expr(c, argv[0], b); buf_puts(b, ")");
     free(rcn.p);

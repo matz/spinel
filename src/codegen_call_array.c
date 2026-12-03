@@ -2170,7 +2170,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
   }
   int tcy = ++g_tmp;
   buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_cycle_endless(", tcy);
-  emit_boxed(c, x->recv, b);
+  emit_enum_maker_source(c, x->recv, b);   /* (an Integer Range's own, its inspect's) */
   buf_printf(b, "); _t%d->meth = SPL(\"cycle\"); _t%d; })", tcy, tcy);
   return 1;
 }

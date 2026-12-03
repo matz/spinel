@@ -15553,6 +15553,31 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     view_unbind(g_n_argov - 1);
     return 1;
   }
+  /* (a blockless cycle(n) is an Enumerator over the Range itself, which its
+     members repeat and its inspect names: `#<Enumerator: 1..3:cycle(2)>`) */
+  if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id) && sp_streq(nt_str(c->nt, id, "name"), "cycle") &&
+      nt_ref(c->nt, id, "block") < 0) {
+    int cac = 0; const int *cav = call_args(c->nt, id, &cac);
+    if (cac == 1) {
+      int tr = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr);
+      emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator_new_cycle(_t%d, ", tr, tr);
+      emit_int_expr(c, cav[0], b);
+      buf_puts(b, "); })");
+      return 1;
+    }
+    (void)cav;
+  }
+  /* (...and so is a blockless each_entry: `#<Enumerator: 1..3:each_entry>`) */
+  if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id) && sp_streq(nt_str(c->nt, id, "name"), "each_entry") &&
+      nt_ref(c->nt, id, "block") < 0 && nt_ref(c->nt, id, "arguments") < 0) {
+    int te = ++g_tmp;
+    buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_from(", te);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
+    return 1;
+  }
   if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id) &&
       g_n_argov < MAX_ARG_OVERRIDE) {
     int ta = ++g_tmp, tr = ++g_tmp;

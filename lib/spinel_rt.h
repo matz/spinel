@@ -16614,6 +16614,11 @@ static sp_RbVal sp_enum_walk_result(sp_Enumerator *e) {
   }
   /* a blockless each_with_object's each answers its memo (sp_enum_pairs_ewo) */
   if (e->meth && !strcmp(e->meth, "each_with_object")) return e->gen_result;
+  /* an Enumerator's each_with_index or with_index answers what that
+     Enumerator's each answers */
+  if (e->meth && (!strcmp(e->meth, "each_with_index") || !strncmp(e->meth, "with_index", 10)) &&
+      e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p)
+    return sp_enum_walk_result((sp_Enumerator *)e->source.v.p);
   if (e->has_src || e->source.tag != SP_TAG_NIL) return e->source;
   return sp_box_poly_array(sp_Enumerator_to_a(e));
 }
@@ -16963,9 +16968,10 @@ static sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e) {
   }
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_inherit_size(sp_Enumerator_new_ewi(sp_box_poly_array(sp_Enumerator_to_a(e)), 0), e);
-  /* its each answers what the Enumerator's own each answers, the source
-     it walks (`(1..3).each.each_with_index`'s Range), as with_index's does */
-  if (e && (e->has_src || e->source.tag != SP_TAG_NIL)) { sp_gc_wb((void *)r); r->source = e->source; }
+  /* its receiver is that Enumerator, which its inspect nests and whose
+     each's answer its each answers (`(1..3).each.each_with_index`'s Range,
+     sp_enum_walk_result), as with_index's is */
+  if (e) { sp_gc_wb((void *)r); r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); }
   return r;
 }
 /* The blockless walks of a String Range (the rows of builtin_ops.c). The Range

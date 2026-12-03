@@ -38956,8 +38956,8 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
       int defined = 0;
       for (int j = 0; j < nlibs && !defined; j++)
         defined = call_target(c, id, libs[j], name, 0, NULL) >= 0;
-      if (defined) continue;
-      /* In a library's own singleton context, use its function table. */
+      /* In a library's own singleton context, use its function table: self
+         is the module, whose instance methods a bare call there never reaches. */
       if (self_ci >= 0 && libs[0] == self_ci) {
         int arr = ffi_args_array(nt, id);
         int sym = ffi_symbol(nt, id, name);
@@ -38971,6 +38971,7 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
         changed = 1;
         continue;
       }
+      if (defined) continue;
       /* a bare word could be a local only the parser knew about; those are
          LocalVariableReadNodes already, so a CallNode here is a call */
       int owners = fwd_new_node_like(nt, id, "ArrayNode");

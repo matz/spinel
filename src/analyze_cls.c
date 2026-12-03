@@ -4227,21 +4227,31 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
     "binding", "remove_instance_variable", NULL };
   static const char *const execs[] = { "instance_exec", "instance_eval", "class_eval", "class_exec",
     "module_eval", "module_exec", NULL };
-  /* a receiverless catch answers its block's value or what a throw of its
-     tag hands it, and throw never answers: not the opaque rule below, whose
-     every-class answer for `si = catch(:t) { ... }` in date's strptime
-     reached every keyword argument a dispatcher forwards */
-  if (r < 0 && f->throw_el >= 0 && (sp_streq(nm, "catch") || sp_streq(nm, "throw"))) {
+  /* Kernel's catch answers its block's value or what a throw of its tag
+     hands it: not the opaque rule below, whose every-class answer for
+     `si = catch(:t) { ... }` in date's strptime reached every keyword
+     argument a dispatcher forwards. A program's own catch or throw keeps
+     the opaque rule (an_user_defines_method), and throw goes on to it as
+     well, its value escaping for an uncaught one's UncaughtThrowError#value */
+  int kernel_fn = r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Kernel"));
+  if (kernel_fn && f->throw_el >= 0 && (sp_streq(nm, "catch") || sp_streq(nm, "throw")) &&
+      !an_user_defines_method(f->c, nm)) {
     if (sp_streq(nm, "throw")) {
-      if (argc >= 2 && nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[1]) != NK_BlockArgumentNode)
-        cf_flow(f, argv[1], f->throw_el);
-      else if (argc >= 2) cf_all(f, f->throw_el);
+      /* (a splat or a forwarding moves the value off argv[1]) */
+      int spread = 0;
+      for (int i = 0; i < argc; i++) {
+        NodeKind ak = nt_kind(nt, argv[i]);
+        spread |= ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode;
+      }
+      if (spread) cf_all(f, f->throw_el);
+      else if (argc >= 2) cf_flow(f, argv[1], f->throw_el);
+    }
+    else {
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) { cf_all_block_params(f, blk); cf_flow(f, blk, v); }
+      else cf_all(f, v);
+      cf_flow(f, f->throw_el, v);
       return;
     }
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) { cf_all_block_params(f, blk); cf_flow(f, blk, v); }
-    else cf_all(f, v);
-    cf_flow(f, f->throw_el, v);
-    return;
   }
   for (int i = 0; i < argc; i++) {
     NodeKind k = nt_kind(nt, argv[i]);

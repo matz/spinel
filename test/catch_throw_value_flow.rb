@@ -32,3 +32,5 @@ begin
 rescue UncaughtThrowError => e
   p e.tag, e.value
 end
+k = catch(:kt) { Kernel.throw :kt, Pt.new(3) }
+p k.show

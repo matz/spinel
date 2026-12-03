@@ -15296,8 +15296,16 @@ int desugar_system_options_gate(Compiler *c, LowerCtx *lc) {
     if (nt_kind(nt, id) != NK_DefNode) continue;
     const char *dn = nt_str(nt, id, "name");
     if (!dn) continue;
-    if (sp_streq(dn, row->name)) return 0;
-    if (nt_ref(nt, id, "receiver") < 0 && sp_streq(dn, row->target)) helper = 1;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) {
+      if (sp_streq(dn, row->name)) return 0;
+      if (sp_streq(dn, row->target)) helper = 1;
+    } else if (sp_streq(dn, row->name)) {
+      NodeKind rk = nt_kind(nt, recv);
+      const char *rn = (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0))
+                       ? nt_str(nt, recv, "name") : NULL;
+      if (rn && sp_streq(rn, "Kernel")) return 0;
+    }
   }
   return helper;
 }

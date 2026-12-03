@@ -15656,10 +15656,13 @@ int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name) {
   int oc = comp_core_class(c, CORE_OBJECT), mi = -1, recv = nt_ref(c->nt, call, "receiver");
   if (oc < 0 || !cplan_root_answers(c, call, k, name, &mi)) return 1;
   /* (a top-level def, which no class's chain holds, binds to a call on another receiver only where that call keeps
-     no builtin's method of the name, cplan_root_keeps_builtin, as cplan_root_reopen binds it) */
-  if (mi >= 0 && c->scopes[mi].class_id < 0 && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode &&
-      cplan_root_keeps_builtin(c, call, k >= 0 ? cplan_builtin_name_of(c, k) : core_class_name(CORE_OBJECT), name))
-    return 1;
+     no builtin's method of the name, cplan_root_keeps_builtin, or where cplan_root_top_def binds a live public
+     top-level def ahead of a private Kernel function, matching cplan_root_reopen) */
+  if (mi >= 0 && c->scopes[mi].class_id < 0 && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) {
+    const char *bcls = k >= 0 ? cplan_builtin_name_of(c, k) : core_class_name(CORE_OBJECT);
+    if (cplan_root_keeps_builtin(c, call, bcls, name))
+      return cplan_root_top_def(c, call, name, bcls, NULL) < 0;
+  }
   return cplan_method_vis(c, call, oc, name, CPV_ROOT, NULL) != SP_VIS_PUBLIC;
 }
 

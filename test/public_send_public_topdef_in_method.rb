@@ -40,3 +40,14 @@ p [:lambda_ps, pr.call]
 def sleep(*a) = [:top_sleep, a]
 def go_priv = C.new.public_send(:sleep, 1)
 p [:priv, (go_priv rescue $!.message)]
+
+# With method_missing on the receiver class, a live public top-level def of a
+# Kernel name wins over method_missing inside a method body, while a private
+# Kernel function still routes to method_missing.
+class WithMM
+  def method_missing(m, *a) = [:mm, m, a]
+end
+def go_mm_pub(o) = o.format("hi")
+def go_mm_priv(o) = o.sleep(1)
+p [:mm_pub, go_mm_pub(WithMM.new)]
+p [:mm_priv, go_mm_priv(WithMM.new)]

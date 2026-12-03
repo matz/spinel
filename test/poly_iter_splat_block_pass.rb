@@ -55,3 +55,14 @@ end
 
 p Sender.new([7, 8]).walk
 p Sender.new(PrivateSteps.new).walk(5)
+
+# String#partition takes its separator: the splat that is not empty is its
+# call, and the empty one Array#partition's with the block.
+class Parts
+  def initialize(src) = @src = src
+  def split(*a, &b) = @src.partition(*a, &b)
+end
+
+p Parts.new([1, 2, 3]).split { |x| x > 1 }
+p Parts.new("hello").split("ll") { |x| x }
+p Parts.new("a-b").split("-")

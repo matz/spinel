@@ -25366,8 +25366,9 @@ int desugar_iter_splat_args(Compiler *c) {
        Array or a Struct) takes the same rewrite: the builtins' iterators
        of these names take no argument. Where the value may be an object
        whose method of the name takes arguments (IO#each, Enumerator#each,
-       a program's own method), the splat that is not empty keeps the call
-       as written, and the empty one makes the call with no argument:
+       String#partition, a program's own method), the splat that is not
+       empty keeps the call as written, and the empty one makes the call
+       with no argument:
          (r = recv; s = [*args]; s.length > 0 ? r.each(*s, &b) : r.each(&b)) */
     /* (not in a program with a method_missing: the calls made here come
        after its hook took the calls it splits, and a value whose class has
@@ -25375,7 +25376,8 @@ int desugar_iter_splat_args(Compiler *c) {
     int poly = 0;
     if (rt == TY_POLY && (an_user_defines_method(c, "method_missing") || nt_safe_nav(nt, id))) continue;
     if (rt == TY_POLY)
-      poly = an_user_defines_method(c, nm) || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ? 1 : -1;
+      poly = an_user_defines_method(c, nm) || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
+             sp_streq(nm, "partition") ? 1 : -1;
     if (!poly && !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
       continue;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
@@ -25387,14 +25389,19 @@ int desugar_iter_splat_args(Compiler *c) {
     /* the call moves to a new number, and the parenthesized form takes `id`'s */
     int call = bs_new(&b, "CallNode");
     if (!b.ok) continue;
-    elab_swap_nodes(c, id, call);
-    nt_node_reset(nt, id, "ParenthesesNode");
+    /* (the parenthesized form keeps the marks of a runtime-name send's arm,
+       or the send's switch lost the case) */
+    fwd_move_call(c, id, call, "ParenthesesNode");
     int ary = bs_new(&b, "ArrayNode");
     if (ary >= 0) nt_node_set_arr(nt, ary, "elements", av, argc);
     int wr = bs_write(&b, rn, recv), ws = bs_write(&b, sn, ary);
     if (poly > 0) {
       int blk = nt_ref(nt, call, "block");
-      int blk2 = blk >= 0 ? nt_clone_subtree(nt, blk) : -1;
+      /* (String#partition takes its separator and no block: the call drops
+         the block, and its splat is spread by length, which the boxed
+         receiver's arm of one argument takes) */
+      int bare = sp_streq(nm, "partition") && !an_user_defines_method(c, nm);
+      int blk2 = blk >= 0 && !bare ? nt_clone_subtree(nt, blk) : -1;
       int sp = bs_new(&b, "SplatNode");
       if (sp >= 0) nt_node_set_ref(nt, sp, "expression", bs_read(&b, sn));
       int full = bs_call(&b, bs_read(&b, rn), nm, &sp, 1);
@@ -25425,6 +25432,7 @@ int desugar_iter_splat_args(Compiler *c) {
       Scope *s = comp_scope_of(c, id);
       scope_local_intern(s, rn);
       scope_local_intern(s, sn);
+      if (bare && full >= 0) expand_static_splat_args(c, full, full + 1);
       changed = 1;
       continue;
     }

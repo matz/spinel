@@ -16175,6 +16175,21 @@ static const char *sp_poly_pat_gsub(sp_RbVal pat, const char *s, const char *rep
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", sp_poly_class_name(pat)));
   return s;
 }
+/* ...and with a Hash replacement r (boxed): each match looked up in it. A
+   String pattern matches its own text, as Regexp.escape quotes it. */
+static const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(r); SP_GC_ROOT_RBVAL(pat);
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) pat = sp_poly_pattern_conv(pat);
+  mrb_regexp_pattern *re = NULL;
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX && pat.v.p) re = (mrb_regexp_pattern *)pat.v.p;
+  else if (sp_rbval_is_string(pat)) {
+    const char *es = sp_re_escape(sp_poly_recv_s(pat, once ? "sub" : "gsub"));
+    re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
+  }
+  else sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", sp_poly_class_name(pat)));
+  return once ? sp_re_sub_v(re, s, r) : sp_re_gsub_v(re, s, r);
+}
+static inline const char *sp_poly_pat_gsub_v_own(sp_RbVal pat, const char *s, sp_RbVal r, int once) { sp_re_sub_matched = 0; return sp_poly_pat_gsub_v(pat, s, r, once); }
 /* sub! / gsub! answer nil when the call made no substitution, which they
    read from sp_re_sub_matched. They enter the runtime through these: the
    flag is cleared here, after the call's arguments have run, so that an

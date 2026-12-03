@@ -9463,6 +9463,15 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     emit_repl_arg(c, argv[1], b);
     buf_puts(b, ")");
   }
+  else if ((is_substitution(name)) && argc == 2 && comp_ntype(c, argv[0]) == TY_POLY &&
+           repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(repr_of(c, argv[1]))) {
+    /* ...and with a Hash replacement: the runtime matches by the pattern's
+       engine (a String's own text) and looks each match up in the Hash,
+       where the String-pattern overload took the boxed pattern as bytes */
+    buf_printf(b, "sp_poly_pat_gsub_v%s(", g_sub_bang_id == id ? "_own" : ""); emit_boxed(c, argv[0], b);
+    buf_printf(b, ", %s, ", r); emit_boxed(c, argv[1], b);
+    buf_printf(b, ", %d)", sp_streq(name, "sub") ? 1 : 0);
+  }
   else if ((is_substitution(name)) && argc == 2 &&
            comp_ntype(c, argv[0]) == TY_POLY && !repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING)) {
     /* a pattern that is a Regexp or a String only at runtime (an inflection
@@ -20729,7 +20738,8 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     TyKind pty = comp_ntype(c, argv[0]);
     NodeKind pnk = nt_kind(nt, argv[0]);
     if ((pnk == NK_InterpolatedRegularExpressionNode) || pty == TY_REGEX ||
-        (pty == TY_POLY && !repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING))) {
+        (pty == TY_POLY && (!repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING) ||
+                            repr_of(c, argv[1]).kind != RK_BOXED))) {
       Buf rb; memset(&rb, 0, sizeof rb);
       buf_puts(&rb, "sp_poly_recv_s(");
       emit_expr(c, recv, &rb);

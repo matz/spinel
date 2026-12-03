@@ -3945,6 +3945,21 @@ static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int po
                  comp_ntype(c, argv[0]) == TY_FLOAT ? 1 : 0);
     return 1;
   }
+  /* ...and Complex.rect(re, im) the same way: each part's class as its tag
+     says (a boxed Float imaginary part is a Float one) */
+  if (!any && boxed && !polar && argc == 2) {
+    int tp[2];
+    buf_puts(b, "({ ");
+    for (int k = 0; k < 2; k++) {
+      tp[k] = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = ", tp[k]); emit_boxed(c, argv[k], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tp[k]);
+    }
+    buf_printf(b, "(sp_Complex){sp_poly_complex_real_f(_t%d), sp_poly_complex_real_f(_t%d),"
+                  " (unsigned char)((sp_poly_real_is_f(_t%d) ? SP_CPLX_RE_F : 0) | (sp_poly_real_is_f(_t%d) ? SP_CPLX_IM_F : 0))}; })",
+               tp[0], tp[1], tp[0], tp[1]);
+    return 1;
+  }
   if (!any) return 0;
   int ta = ++g_tmp, tb = ++g_tmp;
   buf_printf(b, "({ sp_Complex _t%d = ", ta); emit_complex_real_coerce(c, argv[0], b);

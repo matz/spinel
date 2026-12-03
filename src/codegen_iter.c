@@ -6159,7 +6159,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
      the whole tuple and n to nil, so it is refused rather than answered
      differently. */
   if (is_combination_family(name) &&
-      (rt == TY_INT_ARRAY || rt == TY_POLY_ARRAY || rt == TY_FLOAT_ARRAY) && block >= 0 &&
+      ty_is_array(rt) && block >= 0 &&
       (block_lead_only(c, block) || block_rest_marker(c, block) ||
        block_opt_name(c, block, 0) || block_post_name(c, block, 0)))
     unsupported_feature(c, id, "a block taking more than one parameter on combination, permutation or their repeated forms");
@@ -6230,9 +6230,10 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
   /* the same over a Float array: the boxed implementation builds the
      sub-arrays, and a parameter typed Float array takes each one unboxed
      (the block was not emitted at all, and the call fell to the unresolved
-     NoMethodError) */
+     NoMethodError); and over any other typed Array (a String or Symbol
+     Array's), whose block binds each sub-array as the poly arm's does */
   if (is_combination_family(name) &&
-      rt == TY_FLOAT_ARRAY) {
+      ty_is_array(rt) && rt != TY_INT_ARRAY && rt != TY_POLY_ARRAY) {
     int is_perm = sp_streq(name, "permutation");
     const char *genfn = sp_streq(name, "permutation") ? "sp_PolyArray_permutation"
                       : sp_streq(name, "combination") ? "sp_PolyArray_combination"
@@ -6250,7 +6251,8 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
     if (ac == 1) emit_int_expr(c, av[0], b); else buf_printf(b, "_t%d ? _t%d->len : 0", ta, ta);
     buf_puts(b, "); SP_GC_ROOT(_t"); buf_printf(b, "%d);\n", tc);
     emit_indent(b, indent + 1); buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, tc, ti);
-    if (p0) {
+    if (p0 && rt != TY_FLOAT_ARRAY) emit_poly_combination_param(c, block, p0, tc, ti, indent + 2, b);
+    else if (p0) {
       Scope *cbsc = comp_scope_of(c, block);
       LocalVar *clv = cbsc ? scope_local(cbsc, block_param_name(c, block, 0)) : NULL;
       TyKind cpt = clv ? clv->type : TY_UNKNOWN;

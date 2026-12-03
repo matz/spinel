@@ -1952,8 +1952,10 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   free(native_objs.p);
   /* a wasm target's runtime archive and package objects are built on demand
      (`make wasm-rt`, `make emscripten-rt`): one that is not there is named
-     here, rather than left to a link error that does not say how to get it */
-  if (o->target_wasi && !o->print_build) {
+     here, rather than left to a link error that does not say how to get it.
+     `--incremental -c` writes the unit directory without linking, so it
+     needs neither */
+  if (o->target_wasi && !o->print_build && !(o->c_only && inc_flags.on)) {
     char rtp[4096];
     snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib);
     const char *missing = !file_exists(rtp) ? rtp : g_wasm_missing_obj[0] ? g_wasm_missing_obj : NULL;

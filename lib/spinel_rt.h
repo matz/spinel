@@ -8111,6 +8111,11 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
 /* Kernel#Array(x): nil -> []; an array -> its elements; anything else -> [x].
    Array-typed arguments are passed through directly in codegen, so this runs
    for nil/scalars and for a poly value that may hold an array at run time. */
+/* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
+static SP_NOINLINE SP_COLD void sp_kernel_array_bad(sp_RbVal x, sp_RbVal a, const char *m) {
+  const char *cn = sp_poly_class_name(x);
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#%s gives %s)", cn, cn, m, sp_poly_class_name(a)));
+}
 static sp_PolyArray *sp_kernel_array(sp_RbVal x) {
   if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
   if (x.tag == SP_TAG_OBJ) {
@@ -8139,11 +8144,16 @@ static sp_PolyArray *sp_kernel_array(sp_RbVal x) {
      one object answered two different arrays depending on the route (#4187).
      A poly-array answer is returned as itself (identity, as CRuby returns
      to_ary's array); a typed one materializes, as the array cases above do. */
-  if (x.tag == SP_TAG_OBJ && x.cls_id >= 0) {
+  if (x.tag == SP_TAG_OBJ && x.cls_id >= 0 && x.v.p) {
     sp_RbVal a = sp_box_nil();
     if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
-    if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) && sp_obj_to_a_fn)
+    /* an answer that is no Array and not nil is the conversion's TypeError,
+       as CRuby's rb_check_array_type raises it; nil is to_a's turn */
+    if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_ary");
+    if (a.tag == SP_TAG_NIL && sp_obj_to_a_fn) {
       a = sp_obj_to_a_fn(x);
+      if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_a");
+    }
     if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))
       return sp_poly_to_poly_array(a);
   }

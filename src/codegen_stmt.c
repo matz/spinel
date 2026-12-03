@@ -245,7 +245,7 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_printf(b, "{ sp_OpenStruct *_t%d = (", tv); emit_expr(c, arg, b);
     buf_printf(b, "); sp_puts_line(_t%d ? sp_OpenStruct_inspect(_t%d) : \"\"); }\n", tv, tv);
   }
-  else if (ty_is_object(t) && class_puts_to_ary(c, ty_object_class(t))) {
+  else if (ty_is_object(t) && class_puts_to_ary(c, ic_operand_host(c, arg), arg, ty_object_class(t))) {
     /* an object that may answer to_ary prints that Array's elements, as
        CRuby's puts does: the boxed path asks (sp_poly_puts_operand) */
     buf_puts(b, "sp_poly_puts("); emit_boxed(c, arg, b); buf_puts(b, ");\n");

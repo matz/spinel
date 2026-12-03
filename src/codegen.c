@@ -15158,14 +15158,17 @@ static int obj_to_ary_method(Compiler *c, int cid, int *defc) {
   if (mi >= 0 && c->scopes[mi].nparams == 0 && scope_has_callable_symbol(c, mi)) return mi;
   return -1;
 }
-/* Does an instance of class cls, or of a class below it, answer to_ary?
-   Then a typed puts of it prints through the boxed path, which asks
-   (sp_poly_puts_operand). */
-int class_puts_to_ary(Compiler *c, int cls) {
+/* Does an instance of class cls, or of a class below it, answer the to_ary
+   that puts asks of its operand op (a callback of the builtin, asked of the
+   plan at the puts node site)? Then a typed puts of it prints through the
+   boxed path, which asks (sp_poly_puts_operand). */
+int class_puts_to_ary(Compiler *c, int site, int op, int cls) {
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
-    if ((k == cls || is_descendant(c, k, cls)) && obj_to_ary_method(c, k, NULL) >= 0) return 1;
+    if (k != cls && !is_descendant(c, k, cls)) continue;
+    int mi = cplan_implied_target(c, site, op, k, "to_ary", 0, NULL);
+    if (mi >= 0 && c->scopes[mi].nparams == 0 && scope_has_callable_symbol(c, mi)) return 1;
   }
   return 0;
 }

@@ -2432,7 +2432,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         }
         /* an object that may answer to_ary prints that Array's elements
            (sp_File_puts_val asks, as CRuby's puts does) */
-        else if (is_puts_name(name) && ty_is_object(akt) && class_puts_to_ary(c, ty_object_class(akt))) {
+        else if (is_puts_name(name) && ty_is_object(akt) && class_puts_to_ary(c, id, argv[k], ty_object_class(akt))) {
           aarr[k] = 1;
           emit_boxed(c, argv[k], &abs[k]);
         }

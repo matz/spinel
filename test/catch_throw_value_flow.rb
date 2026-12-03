@@ -34,3 +34,17 @@ rescue UncaughtThrowError => e
 end
 k = catch(:kt) { Kernel.throw :kt, Pt.new(3) }
 p k.show
+class Runner2
+  def throw(*) = nil
+end
+Runner2.new.throw
+r3 = catch(:t) do
+  Kernel.throw(:t, Pt.new(6))
+  Other.new
+end
+p r3.show
+r4 = catch(:t) do
+  [0].each { ::Kernel.throw(:t, Pt.new(8)) }
+  Other.new
+end
+p r4.show

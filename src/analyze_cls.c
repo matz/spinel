@@ -4230,28 +4230,30 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
   /* Kernel's catch answers its block's value or what a throw of its tag
      hands it: not the opaque rule below, whose every-class answer for
      `si = catch(:t) { ... }` in date's strptime reached every keyword
-     argument a dispatcher forwards. A program's own catch or throw keeps
-     the opaque rule (an_user_defines_method), and throw goes on to it as
-     well, its value escaping for an uncaught one's UncaughtThrowError#value */
-  int kernel_fn = r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Kernel"));
-  if (kernel_fn && f->throw_el >= 0 && (sp_streq(nm, "catch") || sp_streq(nm, "throw")) &&
-      !an_user_defines_method(f->c, nm)) {
-    if (sp_streq(nm, "throw")) {
-      /* (a splat or a forwarding moves the value off argv[1]) */
-      int spread = 0;
-      for (int i = 0; i < argc; i++) {
-        NodeKind ak = nt_kind(nt, argv[i]);
-        spread |= ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode;
-      }
-      if (spread) cf_all(f, f->throw_el);
-      else if (argc >= 2) cf_flow(f, argv[1], f->throw_el);
+     argument a dispatcher forwards. Every call named throw, whatever its
+     receiver or target, hands its value to throw_el and then goes on to
+     the opaque rule (its value escapes for UncaughtThrowError#value); a
+     throw by a computed name hands it to dynarg, which catch reads too. A
+     program's own catch keeps the opaque rule (an_user_defines_method). */
+  if (f->throw_el >= 0 && sp_streq(nm, "throw")) {
+    /* (a splat or a forwarding moves the value off argv[1]) */
+    int spread = 0;
+    for (int i = 0; i < argc; i++) {
+      NodeKind ak = nt_kind(nt, argv[i]);
+      spread |= ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode;
     }
-    else {
-      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) { cf_all_block_params(f, blk); cf_flow(f, blk, v); }
-      else cf_all(f, v);
-      cf_flow(f, f->throw_el, v);
-      return;
-    }
+    if (spread) cf_all(f, f->throw_el);
+    else if (argc >= 2) cf_flow(f, argv[1], f->throw_el);
+  }
+  int kernel_fn = r < 0 || ((nt_kind(nt, r) == NK_ConstantReadNode ||
+                             (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0)) &&
+                            sp_streq(nt_str(nt, r, "name"), "Kernel"));
+  if (kernel_fn && f->throw_el >= 0 && sp_streq(nm, "catch") && !an_user_defines_method(f->c, nm)) {
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) { cf_all_block_params(f, blk); cf_flow(f, blk, v); }
+    else cf_all(f, v);
+    cf_flow(f, f->throw_el, v);
+    cf_flow(f, f->dynarg, v);
+    return;
   }
   for (int i = 0; i < argc; i++) {
     NodeKind k = nt_kind(nt, argv[i]);

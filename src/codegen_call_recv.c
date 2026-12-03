@@ -5421,14 +5421,13 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         }
       }
       int lvw = str_mut_var_recv(c, recv) || sb_shadowed_reader(c, recv);
-      int tn2 = ++g_tmp;
-      buf_printf(b, "({ sp_str_check_mutable(");   /* frozen -> FrozenError (#3003) */
+      int trc = ++g_tmp, ta2 = ++g_tmp, tn2 = ++g_tmp;
+      buf_printf(b, "({ const char *_t%d = ", trc);
       emit_expr(c, recv, b);
-      /* the receiver takes a copy of the argument's bytes: handed the
-         argument's own pointer it became that object (`t.replace(s)` then
-         `t.equal?(s)`, and `s.freeze` froze t) */
-      buf_printf(b, "); const char *_t%d = sp_str_dup(sp_str_arg_not_nil(", tn2); emit_str_expr(c, argv[0], b); buf_puts(b, ")); ");
-      emit_str_mut_writeback(c, recv, lvw, tn2, NULL, b);
+      buf_printf(b, "; SP_GC_ROOT_STR(_t%d); const char *_t%d = ", trc, ta2);
+      emit_str_expr(c, argv[0], b);
+      buf_printf(b, "; sp_str_check_mutable(_t%d); const char *_t%d = sp_str_dup(sp_str_arg_not_nil(_t%d)); ", trc, tn2, ta2);
+      { char rt2[24]; snprintf(rt2, sizeof rt2, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, rt2, b); }
       buf_printf(b, "_t%d; })", tn2);
       { *out = 1; return 1; }
     }

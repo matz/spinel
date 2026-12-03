@@ -2197,6 +2197,16 @@ static int cf_container_class(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
   return ci->ary_root || ci->ary_hash || ci->ary_str;
 }
+/* a subclass of Array or Hash: a container of objects the walk does not
+   follow. Not a String's or a Time's (ary_root marks those chains too): a
+   String holds bytes, a load out of it is a builtin value (cf_share), and a
+   ptop self of a String subclass made every variable one of its instances
+   flows into a container of every class */
+static int cf_object_container_class(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  ClassInfo *ci = &c->classes[k];
+  return ci->ary_root && !ci->ary_str && !ci->ary_time;
+}
 
 /* an iteration that drops its block's values */
 static int cf_drops_block_value(const char *nm) {
@@ -3015,7 +3025,7 @@ static void cf_construct(CF *f, int v, int x, const int *argv, int argc, int blk
   /* (directed) an instance of a subclass of Array, Hash or String is a
      container whose contents the walk does not follow (its own methods
      fill it through self) */
-  if (f->directed && cf_container_class(c, x)) { cf_ptop_set(f, v); }
+  if (f->directed && cf_object_container_class(c, x)) { cf_ptop_set(f, v); }
   ClassInfo *k = &c->classes[x];
   int cn = sp_streq(nm, "new") ? comp_cmethod_in_chain(c, x, "new", NULL) : -1;
   if (cn >= 0 && cf_user_target(f, v, cn, argv, argc, blk)) return;
@@ -4443,7 +4453,7 @@ static void cf_call(CF *f, int v) {
            or Data's members, which have none */
         for (int i = cls_set_next(&f->pool[dsi], -1); i >= 0; i = cls_set_next(&f->pool[dsi], i)) {
           cf_construct(f, -1, i, argv, argc, blk, nm);
-          if (f->directed && cf_container_class(c, i)) { cf_ptop_set(f, v); }
+          if (f->directed && cf_object_container_class(c, i)) { cf_ptop_set(f, v); }
         }
         return;
       }
@@ -6325,7 +6335,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
     if (directed) {
       const ClsSet *ds = &f.pool[f.desc[k]];
       int box = ds->all;
-      for (int i = cls_set_next(ds, -1); i >= 0 && !box; i = cls_set_next(ds, i)) box = cf_container_class(c, i);
+      for (int i = cls_set_next(ds, -1); i >= 0 && !box; i = cls_set_next(ds, i)) box = cf_object_container_class(c, i);
       if (box) { cf_ptop_set(&f, f.self_el[k]); }
     }
     /* a class or module the compiler supplies, or one of the runtime's the

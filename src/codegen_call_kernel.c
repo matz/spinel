@@ -1712,7 +1712,7 @@ static void emit_env_str(Compiler *c, int v, int value, Buf *b) {
   if (env_str_checked(c, v)) buf_printf(b, ", %d)", value);
 }
 /* The ordinary operand holders keep both Ruby objects through the write. */
-void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind face, Buf *b) {
+static void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind face, Buf *b) {
   buf_puts(b, "({ ");
   int key = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
   int value = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);

@@ -107,11 +107,15 @@ void str_new_handle_close(Buf *b) {
    Reserve the temp before emitting the operand. */
 void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   int temp = operand_may_allocate(c, v) ? ++g_tmp : 0;
+  /* Boxing into an sp_RbVal takes the String handle via SP_STR_BOX, not raw
+     bytes held across an enclosing block call (g_one_held). */
+  int sv_oh = g_one_held; g_one_held = 0;
   if (temp) buf_printf(b, "({ sp_RbVal _t%d = ", temp);
   buf_puts(b, "SP_STR_BOX(");
   emit_expr(c, v, b);
   buf_puts(b, ")");
   if (temp) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d; })", temp, temp);
+  g_one_held = sv_oh;
 }
 
 static void emit_str_form_handle_in(Compiler *c, int v, Buf *b) {

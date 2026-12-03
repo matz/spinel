@@ -4149,16 +4149,12 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     if (pl0) lv_set_storage_type(pl0, s0);
     if (pl1) lv_set_storage_type(pl1, s1);
   }
-  /* --share-strings: read as the handle (emit_strbuf_route,
-     strbuf_route_inject), the accumulator is the handle its seed hands on,
-     the block's first parameter binds it, and each turn takes the block's
-     value as a handle, so a block answering its accumulator answers the
-     seed itself */
   int hacc = 0, bacc = 0;
-  if (acc_ty == TY_STRING && init >= 0 && p0_orig && repr_of(c, id).demand) {
+  if (acc_ty == TY_STRING && init >= 0 && p0_orig) {
     Scope *hsc = comp_scope_of(c, block);
     hacc = repr_of_slot(c, hsc ? scope_local(hsc, p0_orig) : NULL).handle;
-    bacc = repr_of_slot(c, hsc ? scope_local(hsc, p0_orig) : NULL).kind == RK_BOXED;
+    bacc = repr_of_slot(c, hsc ? scope_local(hsc, p0_orig) : NULL).kind == RK_BOXED &&
+           repr_of(c, id).as_ty == TY_STRING;
     if (hacc) acc_ty = TY_STRBUF;
     else if (bacc) acc_ty = TY_POLY;
   }
@@ -4338,6 +4334,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   char nx_acc[24]; snprintf(nx_acc, sizeof nx_acc, "_t%d", tacc);
   CgLoopState sv_loop = cg_loop_enter();
   g_ie_next_var = nx_acc; g_ie_res_poly = (acc_ty == TY_POLY);
+  g_ie_next_ty = acc_ty;
   /* block locals are fresh for every step, and a redo re-runs the step
      after the parameters' setup; a long pass polls first (emit_step_polls) */
   emit_step_polls(c, nt_ref(nt, block, "body"), b, 0);
@@ -4400,7 +4397,13 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   /* the expression must carry the INFERRED type: a poly-typed reduce
      (e.g. a dyn-send body) boxes its scalar accumulator */
   int seedless_num = start == 1 && oint_kind(acc_ty);   /* an empty receiver answers nil */
-  if (bacc) buf_printf(b, "sp_poly_as_strbuf(_t%d); })", tacc);
+  if (bacc) {
+    if (repr_of(c, id).demand) buf_printf(b, "sp_poly_as_strbuf(_t%d); })", tacc);
+    else if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "_t%d; })", tacc);
+    else buf_printf(b, "sp_poly_unbox_s(_t%d); })", tacc);
+  }
+  else if (hacc && !repr_of(c, id).demand && repr_of(c, id).as_ty == TY_STRING)
+    buf_printf(b, "SP_STR_B(_t%d); })", tacc);
   else if (repr_of(c, id).kind == RK_BOXED && acc_ty != TY_POLY) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
     Buf bx; memset(&bx, 0, sizeof bx);
@@ -13157,18 +13160,8 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       /* one the call ran first (emit_args_before_binding) reads its temp, and
          so does one an outer emitter bound to a rooted temp */
       if (arg_ran_first(argv[k], argov_saved) || view_held(argv[k])) continue;
-      /* --share-strings: a conditional with a handle (or a String Range's
-         endpoint) on an arm, into a boxed parameter, is boxed arm by arm
-         where it is bound (emit_boxed_cond_arms), each arm's box its own
-         object; hoisted here as the selected arm's bytes, the box held
-         another one (a call in its predicate allocated, so it was). Its arms
-         are variables, which are rooted where they live. */
-      if (!seq && at == TY_STRING && m->pnames[k] &&
-          repr_of_slot(c, scope_local(m, m->pnames[k])).kind == RK_BOXED &&
-          arg_native_string_tail(c, argv[k]) < 0 &&
-          strbuf_srange_arm(c, argv[k])) root = 0;
       /* a bare read is already rooted where it lives */
-      else if ((ak == NK_LocalVariableReadNode ||
+      if ((ak == NK_LocalVariableReadNode ||
                        ak == NK_InstanceVariableReadNode ||
                        ak == NK_ConstantReadNode ||
                        ak == NK_SelfNode || ak == NK_NilNode ||

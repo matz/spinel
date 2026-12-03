@@ -2780,22 +2780,6 @@ static int emit_boxed_cond_arms(Compiler *c, int node, Buf *b) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   TyKind t = comp_ntype(c, node);
-  /* A String Range's endpoint on an arm of a `||`, `&&`, case, begin or
-     rescue modifier is boxed by the Range's own test, arm by arm
-     (strbuf_srange_arm), not handed on as the handle route's new String
-     around its bytes: a `||` or `&&` as emit_boxed_self_answer_cond boxes
-     it, a case, begin or rescue modifier read as a box with each arm boxed
-     into it */
-  if ((k == NK_OrNode || k == NK_AndNode || k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_BeginNode ||
-       k == NK_RescueModifierNode) &&
-      (ty_is_string(t)) && strbuf_srange_arm(c, node) && !arg_ran_first(node, 0)) {
-    if (k == NK_OrNode || k == NK_AndNode) return emit_boxed_self_answer_cond(c, node, b);
-    int sv = view_push(c, node, TY_POLY);
-    emit_expr(c, node, b);
-    view_pop(c, sv);
-    RC(RF_SPECIAL, RW_HANDLE_ROUTE);
-    return 1;
-  }
   /* The other String conditionals already have a handle-valued route:
      box its answer so ||, && and case keep the selected arm's String. */
   if ((k == NK_OrNode || k == NK_AndNode || k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_RescueModifierNode) &&
@@ -3203,17 +3187,6 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
       RC(RF_PASS, RW_HANDLE_ROUTE);
       return;
     }
-    /* --share-strings: so is an itself, a to_str, a unary + or a
-       Kernel#String of a variable that holds the handle, or a chain of
-       conversions over one (strbuf_var_conversion): boxed as the bytes,
-       `x.then { |q| q.itself }` answered a copy */
-    if (t == TY_STRING && strbuf_var_conversion(c, node)) {
-      str_box_open(b, 1);
-      emit_var_conversion_handle(c, node, b);
-      str_box_close(b);
-      RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
-      return;
-    }
     /* --share-strings: a String value that hands on a variable's handle (an
        append chain over it, `a << x`, or over a bang on it): that handle,
        boxed as it */
@@ -3490,9 +3463,7 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
       view_pop(c, sv);
       return 1;
     } }
-  if (!arg_ran_first(node, 0) &&
-      (strbuf_route_reader(c, node) || strbuf_route_ivar_get(c, node) ||
-       strbuf_route_boxed_exc_message(c, node))) {
+  if (!arg_ran_first(node, 0) && strbuf_route_boxed_exc_message(c, node)) {
     Buf hb; memset(&hb, 0, sizeof hb);
     if (emit_strbuf_route(c, node, &hb)) {
       str_box_handle(b, hb.p);
@@ -10093,19 +10064,6 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
       else if (lty == TY_NIL) {
         emit_stmt(c, last, pb, 1);
         buf_puts(pb, "    _fb->yielded_value = sp_box_nil();\n");
-      }
-      /* --share-strings: a String Range's endpoint, as the last statement or
-         as a `next`, boxes as the endpoint is boxed: the handle the Range
-         keeps, else the endpoint's own String (emit_boxed_next_value), where
-         a handle around its bytes was another object */
-      else if ((ty_is_string(lty)) && strbuf_srange_arm(c, last)) {
-        Buf pre2 = {0}, vb = {0};
-        CgPre sv2 = cg_pre_enter(&pre2, 1);
-        emit_boxed(c, last, &vb);
-        cg_pre_leave(sv2);
-        buf_drain_to(&pre2, pb);
-        buf_printf(pb, "    _fb->yielded_value = %s;\n", vb.p ? vb.p : "sp_box_nil()");
-        free(vb.p);
       }
       /* --share-strings: a String the rule shares is the thread's value
          itself (`Thread.new { s }.value << x` changes s): its handle, boxed */

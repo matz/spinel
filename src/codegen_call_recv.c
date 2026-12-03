@@ -8785,33 +8785,6 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         eq_sblv = 1;
       }
     }
-    /* `String(s)` or `+s` against a handle, either side: the String the
-       route answers is s's own, so the handles are compared (the route's
-       read face is a copy). The other side is a variable's slot, and the
-       route's operand is one: nothing runs but the reads. */
-    if (!eq_sblv) {
-      Buf hx = {0}, hy = {0};
-      int up = 0;
-      int fwd = strbuf_self_route_slot(c, recv, &up, &hx) && strbuf_slot_text(c, argv[0], &hy);
-      if (!fwd) {
-        hx.len = 0;
-        if (hx.p) hx.p[0] = 0;
-        fwd = -(strbuf_self_route_slot(c, argv[0], &up, &hx) && strbuf_slot_text(c, recv, &hy));
-      }
-      if (fwd) {
-        int th = ++g_tmp;
-        buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); ", th, hx.p);
-        /* +nil raises, String(nil) is "" (a new String) */
-        if (up) buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_nomethod(sp_nomethod_msg(\"+@\", sp_box_nil())); "
-                              "(sp_bool)(sp_String_uplus(_t%d) == %s); })", th, th, hy.p);
-        /* A route whose answer can be nil keeps nil's identity too. */
-        else if (repr_of(c, fwd > 0 ? recv : argv[0]).may_nil)
-          buf_printf(b, "(sp_bool)(_t%d == %s); })", th, hy.p);
-        else buf_printf(b, "(sp_bool)(_t%d && _t%d == %s); })", th, th, hy.p);
-        eq_sblv = 1;
-      }
-      free(hx.p); free(hy.p);
-    }
     if (!eq_sblv) {
       Buf arefE; memset(&arefE, 0, sizeof arefE);
       if (strbuf_slot_text(c, argv[0], &arefE)) {
@@ -9040,13 +9013,28 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
   else if (sp_streq(name, "clamp") && (argc == 2 ||
            (argc == 1 && nt_kind(c->nt, argv[0]) == NK_RangeNode) ||
            (argc == 1 && comp_ntype(c, argv[0]) == TY_STR_RANGE))) {
-    int ops[3];
-    if (strbuf_route_clamp(c, id, ops)) {
-      /* Publish the selected handle for a method's return pickup too. */
-      int demand = repr_of(c, id).demand;
-      if (!demand) buf_puts(b, "sp_strbuf_read(");
-      emit_strbuf_route(c, id, b);
-      if (!demand) buf_puts(b, ")");
+    int rn = argc == 1 && nt_kind(c->nt, argv[0]) == NK_RangeNode ? argv[0] : -1;
+    if (rn >= 0 &&
+        ((nt_ref(c->nt, rn, "left") >= 0 &&
+          !ty_is_string(comp_ntype(c, nt_ref(c->nt, rn, "left"))) &&
+          comp_ntype(c, nt_ref(c->nt, rn, "left")) != TY_NIL) ||
+         (nt_ref(c->nt, rn, "right") >= 0 &&
+          !ty_is_string(comp_ntype(c, nt_ref(c->nt, rn, "right"))) &&
+          comp_ntype(c, nt_ref(c->nt, rn, "right")) != TY_NIL))) {
+      int lo_n = nt_ref(c->nt, rn, "left"), hi_n = nt_ref(c->nt, rn, "right");
+      int tc = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp;
+      Buf cb = {0};
+      buf_printf(&cb, "({ sp_RbVal _t%d = sp_box_str_new(%s); SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tc, r, tc, tlo);
+      if (lo_n >= 0) emit_boxed(c, lo_n, &cb); else buf_puts(&cb, "sp_box_nil()");
+      buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tlo, thi);
+      if (hi_n >= 0) emit_boxed(c, hi_n, &cb); else buf_puts(&cb, "sp_box_nil()");
+      buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); ", thi);
+      if (nt_range_excl(c->nt, rn))
+        buf_printf(&cb, "if (_t%d.tag != SP_TAG_NIL) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\"); ", thi);
+      buf_printf(&cb, "sp_poly_recv_ck(_t%d, \"clamp\"); sp_obj_clamp(_t%d, _t%d, _t%d); })", tc, tc, tlo, thi);
+      if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
+      else emit_unbox_text(c, TY_STRING, cb.p, b);
+      free(cb.p);
       return 1;
     }
     /* a Range held in a variable (or any other String Range value) reads
@@ -9079,15 +9067,16 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
           nt_kind(c->nt, nt_paren_single(c->nt, recv)) != NK_StringNode)
         buf_printf(b, "SP_GC_ROOT_STR(_t%d); ", tc);
       buf_printf(b, "const char *_t%d = ", tlo);
-      if (lo_n >= 0) emit_expr(c, lo_n, b); else buf_puts(b, "NULL");
+      if (lo_n >= 0 && nt_kind(c->nt, lo_n) != NK_NilNode) emit_str_expr(c, lo_n, b); else buf_puts(b, "NULL");
       if (hi_alloc && lo_alloc && nt_kind(c->nt, nt_paren_single(c->nt, lo_n)) != NK_StringNode)
         buf_printf(b, "; SP_GC_ROOT_STR(_t%d)", tlo);
       buf_printf(b, "; const char *_t%d = ", thi);
-      if (hi_n >= 0) emit_expr(c, hi_n, b); else buf_puts(b, "NULL");
+      if (hi_n >= 0 && nt_kind(c->nt, hi_n) != NK_NilNode) emit_str_expr(c, hi_n, b); else buf_puts(b, "NULL");
       buf_puts(b, ";");
       if (excl_r)
         buf_printf(b, " if (_t%d) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");", thi);
     }
+    buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"clamp\");", tc);
     buf_printf(b, " if (_t%d && _t%d && sp_str_cmp_bytes(_t%d, _t%d) > 0)"
                   " sp_raise_cls(\"ArgumentError\", \"min argument must be less than or equal to max argument\");",
                tlo, thi, tlo, thi);
@@ -16216,7 +16205,6 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
            ? view_push_nil_tested(c, recv, 1) : -1;
   int av[4], an = face_view_index_ranges(c, id, av, 4);
   TyKind nat = cg_natural_type(c, id);
-  if (kind == PF_HASH && repr_of(c, id).demand && strbuf_hash_default_arg(c, id) >= 0) nat = TY_STRBUF;
   /* A numeric iterator with a block answers its receiver, and the arm's
      expression bridge renders exactly that, in the owner's own kind -- but
      a `break v` in the block makes the pinned inference say poly for the
@@ -16638,7 +16626,6 @@ static int emit_face_reentry(Compiler *c, int id, unsigned kind, unsigned flags,
   }
   buf_drain_to(&pre, g_pre);
   TyKind slot = repr_of(c, id).as_ty;
-  if (repr_of(c, id).demand && strbuf_hash_default_arg(c, id) >= 0) slot = TY_STRBUF;
   emit_face_value(c, slot, nat, val.p ? val.p : "0", b);
   free(val.p);
   return 1;

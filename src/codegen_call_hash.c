@@ -610,8 +610,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
      nil-typed value (a nil literal, or a call that returns nil as void)
      is evaluated for its effects and stored as nil. */
   TyKind at = comp_ntype(c, argv[0]);
-  int shared_default = strbuf_hash_default_arg(c, x->id) >= 0;
-  if (shared_default) at = TY_STRBUF;
+  int str_default = ty_is_string(at);
   int is_nil = ty_is_nil_or_void(at);
   int held = !is_nil && (ty_is_object(at) || c_type_name(at));
   /* an Integer or a Float that may be nil (sp_oint, sp_ofloat) is held with
@@ -624,7 +623,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
   snprintf(av, sizeof av, is_nil ? "0" : "_t%d", tv);
   buf_printf(b, "({ %s _t%d = ", c_type_name(rt), t); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
-  if (shared_default) {
+  if (str_default) {
     buf_printf(b, " sp_String *_t%d = ", tv); emit_strbuf_handle_of(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT(_t%d);", tv);
   }
@@ -633,14 +632,13 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     emit_oint_expr(c, argv[0], at, b);
     buf_puts(b, ";");
   }
-  else if (held) { buf_puts(b, " "); emit_ctype(c, at, b); buf_printf(b, " _t%d = ", tv); emit_expr(c, argv[0], b); buf_puts(b, ";"); }
+  else if (held) {
+    buf_puts(b, " "); emit_ctype(c, at, b); buf_printf(b, " _t%d = ", tv); emit_expr(c, argv[0], b); buf_puts(b, ";");
+    if (needs_root(at)) { buf_puts(b, " "); emit_gc_root_tmp(c, at, tv, b); }
+  }
   else if (is_nil) { buf_puts(b, " (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, ");"); }
   buf_printf(b, " if (_t%d && sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);",
              t, t, t, hash_box_cls(rt));
-  /* --share-strings: a String the rule shares is the default itself (`h.default
-     << x`, `h[:missing] << x` change it): its handle, boxed */
-  Buf dref; memset(&dref, 0, sizeof dref);
-  int dhandle = !shared_default && held && (ty_is_string(at)) && strbuf_var_handle(c, argv[0], &dref);
   /* A default that is an object is a reference the hash's scan marks, stored
      into a hash that can be old: the store takes the barrier, recorded after
      it, since the value's own expression can allocate and would clear a
@@ -651,7 +649,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, is_nil ? " if (_t%d) _t%d->default_v = " : " if (_t%d) { _t%d->default_v = ", t, t);
     if (is_nil) buf_puts(b, "sp_box_nil()");
     else if (ohold) buf_printf(b, "%s(%s)", at == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", av);
-    else if (dhandle) buf_printf(b, "sp_box_nullable_obj(%s, SP_BUILTIN_STRBUF)", dref.p);
+    else if (str_default) buf_printf(b, "sp_box_nullable_obj(%s, SP_BUILTIN_STRBUF)", av);
     else if (held) emit_boxed_text(c, at, av, b); else emit_boxed(c, argv[0], b);
     if (is_nil) buf_puts(b, ";");
     else buf_printf(b, "; sp_gc_wb((void *)_t%d); }", t);
@@ -680,6 +678,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     else {
       buf_printf(b, " if (_t%d) { _t%d->default_nil = 0; _t%d->default_v = ", t, t, t);
       if (held && at == TY_POLY) buf_printf(b, "sp_poly_hval_i(%s)", av);
+      else if (str_default) emit_coerce_text(c, argv[0], TY_STRBUF, TY_INT, CO_HOLD, av, "a Hash default", b);
       else if (held) emit_coerce_text(c, argv[0], at, TY_INT, CO_HOLD, av, "a Hash default", b);
       else emit_coerce(c, argv[0], TY_INT, CO_HOLD, "a Hash default", b);
       buf_puts(b, "; }");
@@ -691,6 +690,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     int one_h = !is_nil;
     if (one_h) buf_puts(b, "SP_STR_HDL(");
     if (is_nil) buf_puts(b, "NULL");
+    else if (str_default) buf_puts(b, av);
     else if (held && at == TY_POLY) buf_printf(b, "sp_poly_hval_s(%s)", av);
     else if (held) emit_coerce_text(c, argv[0], at, TY_STRING, CO_HOLD, av, "a Hash default", b);
     else emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a Hash default", b);
@@ -699,11 +699,10 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     else buf_printf(b, "; sp_gc_wb((void *)_t%d); }", t);
   }
   buf_puts(b, " ");
-  if (shared_default && !repr_of(c, x->id).demand) buf_printf(b, "sp_strbuf_read(%s)", av);
+  if (str_default && repr_of(c, x->id).as_ty == TY_STRING && !repr_of(c, x->id).demand) buf_printf(b, "sp_strbuf_read(%s)", av);
   /* (the setter's value: the argument as the call's own slot holds it) */
   else if (ohold && !node_is_oint(c, x->id)) buf_printf(b, "%s(%s)", at == TY_FLOAT ? "sp_ofloat_arg" : "sp_oint_arg", av);
   else if (held || is_nil) buf_puts(b, av); else emit_expr(c, argv[0], b);
-  free(dref.p);
   buf_puts(b, "; })"); return 1;
 }
 

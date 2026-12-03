@@ -1443,10 +1443,6 @@ void ani_free(ANameIndex *x);
    last segment of it, in class order. The header names are the index's own
    copies; the class names are the classes'. */
 struct ElabNames { ANameIndex hdr; int hdr_unknown, hdr_built; ANameIndex byname, byleaf; int cls_built; };
-/* the callers memo of the share-strings walks under a pass (analyze.c,
-   strbuf_scope_callers): the pass's `changed` and `any` */
-void sb_targets_share_begin(int *changed, int *any);
-void sb_targets_share_end(void);
 void cr_class_only_names(Compiler *c, ANameHash *out);   /* the names only plain classes' methods hold */
 /* The block-passing call sites, and the supers, of the node table, indexed
    for yield_value_type and its kin (yvt_build, analyze_util.c): built once

@@ -325,10 +325,6 @@ int strbuf_route_inline_call(Compiler *c, int v);
 /* --share-strings: a route that hands its String on as a box (a proc's
    answer, a spliced call's tails), as that box (codegen_stmt.c) */
 /* The selected native String result, as a handle or a box. */
-/* --share-strings: the slot a chain of calls answering their receiver ends
-   in, or -1 (codegen_stmt.c) */
-int strbuf_self_chain_base(Compiler *c, int v);
-int strbuf_chain_has_block(Compiler *c, int v);
 /* --share-strings: `@s + x` as a new String for an ivar held as the shared handle (codegen_stmt.c) */
 void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b);
 /* --share-strings: does value v hand over a shared String as its handle

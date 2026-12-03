@@ -4736,6 +4736,7 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
 /* ie_forward_target's answer for a forward to `X.instance_eval/exec(&blk)` on a boxed X at site: IE_FWD_POLY - 2 * site - rebound */
 #define IE_FWD_POLY  (-(1 << 29))
 #define IE_FWD_CLASS (-(1 << 28))
+#define IE_FWD_AMBIG (-2)
 static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_POLY - (v | (rb ? 1 : 0)); }
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
@@ -4831,23 +4832,29 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
       }
     }
   }
-  /* (a forward to a boxed receiver answers only where no later one names a class: that one answered before) */
-  int poly = -1, nr = nt_num_refs(nt, node);
+  /* (a forward to a boxed receiver answers only where no later one names a
+     class; a mixed forwarder with both an object target and a class target is
+     ambiguous so neither branch silently overrides the other) */
+  int obj = -1, cls_t = -1, poly = -1, nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) {
     int f = ie_forward_find(c, nt_ref_at(nt, node, i), s, self_cls, depth + 1, rb);
-    if (f >= 0) return f;
-    if (f <= IE_FWD_CLASS && poly == -1) poly = f;
+    if (f == IE_FWD_AMBIG) return IE_FWD_AMBIG;
+    if (f >= 0) { if (cls_t != -1) return IE_FWD_AMBIG; if (obj < 0) obj = f; }
+    else if (f <= IE_FWD_POLY) { if (poly == -1) poly = f; }
+    else if (f <= IE_FWD_CLASS) { if (obj >= 0) return IE_FWD_AMBIG; if (cls_t == -1) cls_t = f; }
   }
   int na = nt_num_arrs(nt, node);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
     for (int j = 0; j < n; j++) {
       int f = ie_forward_find(c, ids[j], s, self_cls, depth + 1, rb);
-      if (f >= 0) return f;
-      if (f <= IE_FWD_CLASS && poly == -1) poly = f;
+      if (f == IE_FWD_AMBIG) return IE_FWD_AMBIG;
+      if (f >= 0) { if (cls_t != -1) return IE_FWD_AMBIG; if (obj < 0) obj = f; }
+      else if (f <= IE_FWD_POLY) { if (poly == -1) poly = f; }
+      else if (f <= IE_FWD_CLASS) { if (obj >= 0) return IE_FWD_AMBIG; if (cls_t == -1) cls_t = f; }
     }
   }
-  return poly;
+  return obj >= 0 ? obj : cls_t != -1 ? cls_t : poly;
 }
 
 /* A method on `cls` that hands its own block to `X.instance_eval/exec(&blk)`
@@ -4873,6 +4880,7 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
   }
   int other = 0;
   int t = ie_forward_find(c, s->body, s, cls, 0, &other);
+  if (t == IE_FWD_AMBIG) t = -1;
   memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
   if (memo) *memo = t < 0 ? t : 2 * t + other;
   if (t >= 0) *rb |= other;

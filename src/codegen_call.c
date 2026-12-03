@@ -666,6 +666,71 @@ int emit_int_float_cmp(Compiler *c, int recv, int arg, const char *op, Buf *b) {
   buf_puts(b, "; })");
   return 1;
 }
+/* `op` (== != < <= > >=, or NULL for <=>'s -1/0/1) on a Bignum and a
+   Rational, either side: the Bignum times the Rational's denominator
+   (positive, sp_rational_new) against its numerator. The receiver runs
+   first; the Bignum is rooted while the Rational's expression runs. 0 when
+   the operands are not that pair. */
+int emit_bigint_rational_cmp(Compiler *c, int recv, int arg, const char *op, Buf *b) {
+  Repr rr = repr_of(c, recv), ar = repr_of(c, arg);
+  int rbig = rr.as_ty == TY_BIGINT || rr.big, abig = ar.as_ty == TY_BIGINT || ar.big;
+  int big_left;
+  if (rbig && ar.as_ty == TY_RATIONAL && ar.kind != RK_BOXED) big_left = 1;
+  else if (abig && rr.as_ty == TY_RATIONAL && rr.kind != RK_BOXED) big_left = 0;
+  else return 0;
+  int tb = ++g_tmp, tq = ++g_tmp;
+  buf_puts(b, "({ ");
+  for (int k = 0; k < 2; k++) {
+    int node = k == 0 ? recv : arg;
+    if ((k == 0) == big_left) {
+      buf_printf(b, "sp_Bigint *_t%d = ", tb); emit_bigint_operand(c, node, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); ", tb);
+    }
+    else { buf_printf(b, "sp_Rational _t%d = ", tq); emit_expr(c, node, b); buf_puts(b, "; "); }
+  }
+  char bt[24], qt[24];
+  snprintf(bt, sizeof bt, "_t%d", tb); snprintf(qt, sizeof qt, "_t%d", tq);
+  emit_bigint_rational_cmp_tail(bt, qt, big_left, op, (big_left ? rr : ar).may_nil, b);
+  buf_puts(b, " })");
+  return 1;
+}
+/* The comparison of Bignum text big and Rational text q (evaluated and held
+   already), as emit_bigint_rational_cmp answers it: a statement expression's
+   statements and its value, without the closing brace. A Bignum that can be
+   nil (may_nil: its NULL) is tested first: == is false and != true, < <= >
+   >= raise as CRuby does (NoMethodError on a nil receiver, ArgumentError on
+   a nil argument), and <=> is 2, which its caller turns into nil. */
+void emit_bigint_rational_cmp_tail(const char *big, const char *q, int big_left, const char *op, int may_nil, Buf *b) {
+  int tc = ++g_tmp;
+  if (!may_nil) {
+    buf_printf(b, "int _t%d = sp_bigint_cmp(sp_bigint_mul(%s, sp_bigint_new_int((%s).den)), sp_bigint_new_int((%s).num)); ",
+               tc, big, q, q);
+    if (!big_left) buf_printf(b, "_t%d = -_t%d; ", tc, tc);
+    if (op) buf_printf(b, "(_t%d %s 0);", tc, op);
+    else buf_printf(b, "(sp_int)((_t%d > 0) - (_t%d < 0));", tc, tc);
+    return;
+  }
+  int tn = ++g_tmp;
+  int eq = op && sp_streq(op, "=="), ne = op && sp_streq(op, "!=");
+  buf_printf(b, "int _t%d = (%s) == NULL; ", tn, big);
+  if (op && !eq && !ne) {
+    if (big_left) buf_printf(b, "if (_t%d) sp_nil_recv_raise(\"%s\"); ", tn, op);
+    else buf_printf(b, "if (_t%d) sp_raise_cls(\"ArgumentError\", \"comparison of Rational with nil failed\"); ", tn);
+  }
+  buf_printf(b, "int _t%d = _t%d ? 0 : sp_bigint_cmp(sp_bigint_mul(%s, sp_bigint_new_int((%s).den)), sp_bigint_new_int((%s).num)); ",
+             tc, tn, big, q, q);
+  if (!big_left) buf_printf(b, "_t%d = -_t%d; ", tc, tc);
+  if (eq) buf_printf(b, "(!_t%d && _t%d == 0);", tn, tc);
+  else if (ne) buf_printf(b, "(_t%d || _t%d != 0);", tn, tc);
+  else if (op) buf_printf(b, "(_t%d %s 0);", tc, op);
+  else buf_printf(b, "(sp_int)(_t%d ? 2 : (_t%d > 0) - (_t%d < 0));", tn, tc, tc);
+}
+/* Can the Bignum side of emit_bigint_rational_cmp be nil (a NULL)? */
+int bigint_rational_cmp_may_nil(Compiler *c, int recv, int arg) {
+  Repr rr = repr_of(c, recv), ar = repr_of(c, arg);
+  int rbig = rr.as_ty == TY_BIGINT || rr.big;
+  return rbig && ar.as_ty == TY_RATIONAL ? rr.may_nil : ar.may_nil;
+}
 void emit_bigint_operand(Compiler *c, int node, Buf *b) {
   Repr tr = repr_of(c, node);
   TyKind t = tr.as_ty;
@@ -18383,6 +18448,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     int fr = eq_family(rt), fa = eq_family(a0);
     /* Integer#=== a Bignum (either side) compares by value, not the pointer
        identity a plain `==` on the sp_Bigint* would give (#2584). */
+    /* Integer#=== / Rational#=== between a Bignum and a Rational is == */
+    if (emit_bigint_rational_cmp(c, recv, argv[0], "==", b)) return 1;
     if ((rt == TY_INT || rt == TY_BIGINT) && (a0 == TY_INT || a0 == TY_BIGINT) &&
         (rt == TY_BIGINT || a0 == TY_BIGINT)) {
       buf_puts(b, "(sp_bigint_cmp(");
@@ -18736,6 +18803,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       }
     }
     /* bigint == / != */
+    if (emit_bigint_rational_cmp(c, recv, argv[0], eq ? "==" : "!=", b)) return 1;
     if ((rt == TY_BIGINT || a0 == TY_BIGINT) &&
         emit_float_bigint_cmp(c, recv, argv[0], eq ? "==" : "!=", b)) return 1;
     /* ...a C int, so not where a boxed operand's comparison is itself
@@ -19155,6 +19223,13 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        equal. String#== asks only an operand with to_str, Symbol#== is
        identity, and a number hands the question to the Array's ==, which
        answers false for a number unless the program gives Array its own. */
+    /* ...and a String or a Symbol against a Rational or a Complex:
+       String#== asks only an operand with to_str, which neither has */
+    if (recv >= 0 && (rt == TY_STRING || rt == TY_STRBUF || rt == TY_SYMBOL) &&
+        (a0 == TY_RATIONAL || a0 == TY_COMPLEX) && a0r.kind != RK_BOXED) {
+      emit_voided_operands(c, recv, argv[0], eq ? 0 : 1, b);
+      return 1;
+    }
     if (recv >= 0 && (rt == TY_STRING || rt == TY_STRBUF || rt == TY_SYMBOL || rt == TY_INT || rt == TY_FLOAT) &&
         (ty_is_array(a0) || ty_is_obj_array(a0))) {
       int ac_ = comp_core_class(c, CORE_ARRAY);

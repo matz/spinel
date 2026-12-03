@@ -38722,6 +38722,10 @@ int nullable_int_value(Compiler *c, int v) {
         int str_lit = nn_str_literal(nt, cr) && nn_str_literal(nt, cav[0]);
         /* ... and a nil number on either side answers nil */
         if (num_l && num_r && (nullable_int_value(c, cr) || nullable_int_value(c, cav[0]))) return 1;
+        /* ... as does a Bignum against a Rational where the Bignum, not a
+           literal, can be the nil its NULL is (emit_bigint_rational_cmp) */
+        if ((lt == TY_BIGINT && at == TY_RATIONAL && nt_kind(nt, cr) != NK_IntegerNode) ||
+            (at == TY_BIGINT && lt == TY_RATIONAL && nt_kind(nt, cav[0]) != NK_IntegerNode)) return 1;
         if ((num_l && num_r && !flo) || (lt == TY_STRING && at == TY_STRING && str_lit) ||
             (lt == TY_SYMBOL && at == TY_SYMBOL) || (lt == TY_TIME && at == TY_TIME)) return 0;
       }

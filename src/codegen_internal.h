@@ -2377,6 +2377,9 @@ const char *raise_tail_value_c(Compiler *c, TyKind t);
 const char *raise_tail_value_node(Compiler *c, int id);
 const char *array_times_type_error(TyKind at);
 void emit_bigint_operand_ext(Compiler *c, int node, Buf *b);
+int emit_bigint_rational_cmp(Compiler *c, int recv, int arg, const char *op, Buf *b);   /* a Bignum against a Rational, either side */
+void emit_bigint_rational_cmp_tail(const char *big, const char *q, int big_left, const char *op, int may_nil, Buf *b);
+int bigint_rational_cmp_may_nil(Compiler *c, int recv, int arg);
 const char *nil_value(TyKind t);
 int cvar_defined_probed(Compiler *c, const char *nm);
 void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *b);

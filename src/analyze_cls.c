@@ -5644,15 +5644,27 @@ static int cf_exec_call(CF *f, const char *nm) {
   }
   return 0;
 }
-/* May `new` call id make a Proc of its block (Proc.new), which an instance_exec elsewhere may run? Not one on a
-   constant naming another class: a builtin's (Enumerator.new, Thread.new) keeps its block to itself, and a program
-   class's hands it to initialize, which cf_exec_call follows. */
-static int cf_new_may_be_proc(CF *f, int id) {
+/* May the block of `new` call id run under another self? On a constant naming a class of the program, where that
+   class's initialize hands its block on (cf_exec_call's exec_esc); on a builtin, where the new makes a Proc of it
+   that a block from elsewhere may be (procs: Proc.new, Hash.new's default_proc), except Enumerator, Thread and
+   Fiber, which keep the block to themselves; on any other receiver, as cf_exec_call answers by name. Asked by name
+   alone, any initialize that hands its block on made Enumerator.new's block (to_enum's helper) one too. */
+static int cf_new_exec(CF *f, int id, int procs) {
   const NodeTable *nt = f->nt;
+  Compiler *c = f->c;
   int r = nt_ref(nt, id, "receiver");
-  if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return 1;
+  if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return procs || cf_exec_call(f, "new");
   const char *rn = nt_str(nt, r, "name");
-  return !rn || sp_streq(rn, "Proc");
+  if (!rn) return procs || cf_exec_call(f, "new");
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].name || !sp_streq(c->classes[k].name, rn) || c->classes[k].def_node < 0) continue;
+    if (comp_cmethod_in_chain(c, k, "new", NULL) >= 0) return procs || cf_exec_call(f, "new");
+    int im = comp_method_in_chain(c, k, "initialize", NULL);
+    if (im >= 0) return f->exec_esc[im];
+    break;
+  }
+  if (sp_streq(rn, "Enumerator") || sp_streq(rn, "Thread") || sp_streq(rn, "Fiber")) return 0;
+  return procs;
 }
 /* Which blocks may run with a self that is not the scope's: one a call
    above hands to instance_exec and its kin, directly or through the
@@ -5702,8 +5714,8 @@ static void cf_collect_exec(CF *f) {
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (cf_exec_call(f, nm) ||
-        (procs && nm && (sp_streq(nm, "proc") || sp_streq(nm, "lambda") || (sp_streq(nm, "new") && cf_new_may_be_proc(f, id)))))
+    if (nm && sp_streq(nm, "new") ? cf_new_exec(f, id, procs)
+                                   : cf_exec_call(f, nm) || (procs && nm && (sp_streq(nm, "proc") || sp_streq(nm, "lambda"))))
       f->exec_blk[blk] = 1;
   }
   if (procs) NT_FOREACH_KIND(nt, NK_LambdaNode, id) f->exec_blk[id] = 1;

@@ -1088,6 +1088,27 @@ int comp_class_at_ruby_path(Compiler *c, const char *path) {
   }
   return fallback;
 }
+int comp_class_for_ext_entry(Compiler *c, const char *cls) {
+  int ci2 = comp_class_at_ruby_path(c, cls);
+  if (ci2 < 0 && cls && !strstr(cls, "::")) {
+    for (int k = 0; k < c->nclasses && ci2 < 0; k++)
+      if (c->classes[k].name && sp_streq(c->classes[k].name, cls)) ci2 = k;
+  }
+  if (ci2 < 0 && cls && !strstr(cls, "::")) {
+    int hit = -1, nhits = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      const char *rn = class_ruby_name(c, k);
+      const char *lf = rn ? strrchr(rn, ':') : NULL;
+      lf = lf ? lf + 1 : rn;
+      if (lf && sp_streq(lf, cls)) {
+        hit = k;
+        nhits++;
+      }
+    }
+    if (nhits == 1) ci2 = hit;
+  }
+  return ci2;
+}
 /* The constant class k owns under NM (comp_const_tail_cands above), or -1:
    the one keyed by k's whole path (A__M__NM) first. Otherwise the first, in
    table order, whose key is "<c_name>__NM" or ends in "__<c_name>__NM"

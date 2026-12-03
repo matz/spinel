@@ -7151,13 +7151,13 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   if (nk == NK_IntegerNode || nk == NK_FloatNode || nk == NK_StringNode) return 0;
   int yes = ty_matches_class(c, t, cn, mod, exact);
   if (yes < 0) return 0;
-  int nilcls = sp_streq(cn, "NilClass") && ty_matches_class(c, TY_NIL, cn, mod, exact) == 1;
+  int nilyes = ty_matches_class(c, TY_NIL, cn, mod, exact) == 1;
   int univ = !exact && is_object_root(cn);
-  if (!nilcls && (!yes || univ)) return 0;   /* the same answer for nil */
+  if (univ || yes == nilyes) return 0;   /* equal answers need no nil test */
   int tn = ++g_tmp;
   buf_puts(b, "({ "); emit_res_ctype(c, t, oint_kind(t), b); buf_printf(b, " _t%d = ", tn);
   if (oint_kind(t)) emit_oint_expr(c, node, t, b); else emit_expr(c, node, b);
-  buf_printf(b, "; %s(", nilcls ? "" : "!");
+  buf_printf(b, "; %s(", nilyes ? "" : "!");
   if (oint_kind(t)) buf_printf(b, "_t%d.nil", tn);
   else buf_printf(b, "_t%d == NULL", tn);
   buf_puts(b, "); })");
@@ -7207,7 +7207,7 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
       }
       /* a reopened builtin (`class Module` with a method added) is a class of
          the program too, but its values are the builtin's */
-      if (target >= 0 && !sp_streq(cn, "Hash") && !sp_streq(cn, "Array") &&
+      if (target >= 0 && !comp_class_in_namespace(c, target) && !sp_streq(cn, "Hash") && !sp_streq(cn, "Array") &&
           (is_builtin_reopen(c->classes[target].name) || builtin_class_id(c->classes[target].name))) {
         buf_printf(b, "sp_poly_kind_of_builtin(%s, \"%s\")", tvref, cn);
         return 1;
@@ -16430,7 +16430,28 @@ static TyKind hash_new_local_write_ty(Compiler *c, int id) {
 static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
-  if (argc != 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  if (blk < 0) return 0;
+  if (argc > 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) {
+    int an = 0; const int *av = call_args(nt, id, &an);
+    int pos = 0;
+    for (int ai = 0; ai < an; ai++)
+      if (nt_kind(nt, av[ai]) != NK_KeywordHashNode) pos++;
+    if (pos > 0) {
+      buf_puts(b, "({ ");
+      for (int ai = 0; ai < an; ai++) {
+        Buf ab, ap; memset(&ab, 0, sizeof ab); memset(&ap, 0, sizeof ap);
+        Buf *sp = g_pre; g_pre = &ap;
+        emit_expr_for_effect(c, av[ai], &ab);
+        g_pre = sp;
+        if (ap.len) buf_puts(b, ap.p);
+        if (ab.len) { buf_puts(b, "(void)("); buf_puts(b, ab.p); buf_puts(b, "); "); }
+        free(ap.p); free(ab.p);
+      }
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); (sp_PolyPolyHash *)NULL; })", pos);
+      return 1;
+    }
+  }
+  if (argc != 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   /* an inlined method's `&b` forwards its caller's block, a literal the arm
      below takes, or none */
   int fwd = resolve_forwarded_block(c, blk);
@@ -17252,21 +17273,20 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        value, so a symbol key round-trips as a symbol (inspect renders `a:`),
        a string as a string, etc. -- faithful for the dynamically-keyed hash a
        default block implies. */
-    if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") >= 0 &&
-        hash_new_block_is_proc(c, id)) {
-      /* A block that needs a frame of its own is a real proc, as analysis
-         decided (hash_new_block_is_proc), with its captures in cells; the
-         hash's default calls it through sp_dyn_hash_dproc, the trampoline a
-         Hash constructed through a Class value already uses, and marks it
-         through dproc_self. */
-      int tp = ++g_tmp;
-      buf_printf(b, "({ sp_Proc *_t%d = ", tp);
-      emit_proc_literal(c, id, b);
-      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
-      { *out = 1; return 1; }
-    }
     if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") >= 0) {
       if (emit_hash_new_block_arg(c, id, argc, b)) { *out = 1; return 1; }
+      if (hash_new_block_is_proc(c, id)) {
+        /* A block that needs a frame of its own is a real proc, as analysis
+           decided (hash_new_block_is_proc), with its captures in cells; the
+           hash's default calls it through sp_dyn_hash_dproc, the trampoline a
+           Hash constructed through a Class value already uses, and marks it
+           through dproc_self. */
+        int tp = ++g_tmp;
+        buf_printf(b, "({ sp_Proc *_t%d = ", tp);
+        emit_proc_literal(c, id, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
+        { *out = 1; return 1; }
+      }
       int hblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
       int hbody = nt_ref(nt, hblk, "body");
       const char *hp = block_param_name(c, hblk, 0);

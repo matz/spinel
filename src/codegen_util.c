@@ -7287,6 +7287,7 @@ static const char *mc_class_helper(int i) {
    *first -2 and *later that class, whose C name is to change. */
 static int mc_find_clash(Compiler *c, int *first, int *later) {
   int cap = 64, nh = MC_NHELPERS * c->nclasses;
+  c->class_cname_n = 0;
   while (cap < (c->nscopes + nh + c->nclasses) * 2) cap *= 2;
   char **key = sp_xcalloc((size_t)cap, sizeof *key);
   int *who = sp_xmalloc(sizeof(int) * (size_t)cap);
@@ -7866,6 +7867,10 @@ static int tmc_body_includes(const Compiler *c, int k, int mod) {
         int an; const int *av = nt_call_args(nt, bb[i], &an);
         for (int a = 0; a < an; a++) {
           NodeKind ak = nt_kind(nt, av[a]);
+          if (nt_is_const_ref_kind(ak)) {
+            int aci = const_node_class_index((Compiler *)c, av[a]);
+            if (aci >= 0) { if (aci == mod) return 1; continue; }
+          }
           const char *an2 = nt_kind_is_constant(ak) ? nt_str(nt, av[a], "name") : NULL;
           if (an2 && sp_streq(an2, mn)) return 1;
         }

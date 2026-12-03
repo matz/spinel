@@ -1420,24 +1420,7 @@ void ext_entries_each(void (*f)(const char *cls, const char *meth, void *ud), vo
 }
 static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
   Compiler *c = ud;
-  int ci2 = comp_class_at_ruby_path(c, cls);
-  if (ci2 < 0 && cls && !strstr(cls, "::")) {
-    for (int k = 0; k < c->nclasses && ci2 < 0; k++)
-      if (c->classes[k].name && sp_streq(c->classes[k].name, cls)) ci2 = k;
-  }
-  if (ci2 < 0 && cls && !strstr(cls, "::")) {
-    int hit = -1, nhits = 0;
-    for (int k = 0; k < c->nclasses; k++) {
-      const char *rn = class_ruby_name(c, k);
-      const char *lf = rn ? strrchr(rn, ':') : NULL;
-      lf = lf ? lf + 1 : rn;
-      if (lf && sp_streq(lf, cls)) {
-        hit = k;
-        nhits++;
-      }
-    }
-    if (nhits == 1) ci2 = hit;
-  }
+  int ci2 = comp_class_for_ext_entry(c, cls);
   int mi2 = ci2 >= 0 ? comp_cmethod_in_chain(c, ci2, meth, NULL) : -1;
   if (mi2 < 0) {
     fprintf(stderr, "spinel: --ext-entry `%s.%s` does not name a "
@@ -20549,8 +20532,12 @@ static TyKind isa_narrow_type(Compiler *c, int arg, const Scope *s) {
   /* A user class with no subclass: is_a?(K) proves the exact class, so the
      read unboxes to K and its calls bind statically. A subclass instance
      would also pass, and K's static dispatch would skip its overrides. */
-  int ci = is_builtin_class_name(cn) || is_builtin_module_name(cn) ? -1 :
-           nt_is_const_ref_kind(ak) ? const_node_class_index(c, arg) : -1;
+  int ci = nt_is_const_ref_kind(ak) ? const_node_class_index(c, arg) : -1;
+  if (ci >= 0 && !comp_class_in_namespace(c, ci) &&
+      (is_builtin_class_name(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name))) {
+    cn = c->classes[ci].name;
+    ci = -1;
+  }
   if (ci >= 0) {
     const ClassInfo *k = &c->classes[ci];
     if (!(class_def_is_class(c->nt, k->def_node) &&

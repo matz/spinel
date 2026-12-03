@@ -11052,7 +11052,7 @@ static void lr_rta_names(LrRta *t) {
 
 static void lr_rta_entry(const char *cls, const char *meth, void *ud) {
   LrRta *t = ud;
-  int k = comp_class_at_ruby_path(t->c, cls);
+  int k = comp_class_for_ext_entry(t->c, cls);
   if (k >= 0) lr_rta_chain(t, meth, k, 0);
 }
 

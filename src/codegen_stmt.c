@@ -24076,6 +24076,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
           emit_stmt_or_defer(c, stmts[k], b, indent);
           continue;
         }
+        if (nt_int(nt, stmts[k], "mixin_hook_unknown", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
         if (sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && !nt_str(nt, stmts[k], "alias_absent") &&
             !prog_sclass_call_executable(c, stmts[k])) continue;
         emit_stmt(c, stmts[k], b, indent);

@@ -2596,6 +2596,10 @@ static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *cl
   else {
     TyKind rt = infer_type(c, recv);
     if (ty_is_object(rt)) mi = call_target(c, id, *cls = ty_object_class(rt), name, 0, NULL);
+    /* an Array, a Hash or a Range whose class the program reopens with
+       the method: the reopen's def is the target */
+    else if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE)
+      mi = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : rt == TY_RANGE ? CORE_RANGE : CORE_ARRAY);
   }
   if (class_recv) *class_recv = ci >= 0;
   if (mi < 0 && roots) {

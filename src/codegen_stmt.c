@@ -1666,7 +1666,6 @@ static int call_takes_splat(const NodeTable *nt, int v);
 /* A shared Hash default setter stores and answers the same argument.
    Its boxed value slot can keep the argument's String handle. */
 int strbuf_hash_default_arg(Compiler *c, int v) {
-  if (!c->share_applied) return -1;
   v = nt_paren_single(c->nt, v);
   if (v < 0 || nt_kind(c->nt, v) != NK_CallNode ||
       !is_hash_default_setter(nt_str(c->nt, v, "name"))) return -1;
@@ -2574,7 +2573,6 @@ int strbuf_route_clamp(Compiler *c, int v, int *ops) {
   v = nt_paren_single(c->nt, v);
   if (v < 0 || nt_kind(nt, v) != NK_CallNode ||
       bop_share_named(TY_STRING, nt_str(nt, v, "name")) != BSH_CLAMP) return 0;
-  if (!c->share_applied) return 0;
   ops[0] = nt_ref(nt, v, "receiver");
   if (ops[0] < 0 || comp_recv_type(c, ops[0]) != TY_STRING ||
       cplan_user(c, v).dispatch != CP_NONE) return 0;
@@ -4681,7 +4679,6 @@ static int strbuf_dup_call(Compiler *c, int v) {
   if (cplan_user(c, v).dispatch != CP_NONE) return 0;
   return sp_streq(nm, "dup") ? 1 : 2;
 }
-static void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b);
 void emit_strbuf_value(Compiler *c, int v, Buf *b) {
   /* a parenthesized sequence whose value is nil is the slot's NULL, after
      its statements, as `nil` is: wrapped as a String, its nil was an
@@ -5033,7 +5030,7 @@ int strbuf_seq_nil_tail(Compiler *c, int v) {
 }
 /* The slot's nil for sequence v (strbuf_seq_nil_tail): the statements
    before the nil run first, in order, as an expression. */
-static void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b) {
+void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b) {
   const NodeTable *nt = c->nt;
   Buf pre; memset(&pre, 0, sizeof pre);
   for (int u = v; u >= 0 && nt_kind(nt, u) == NK_ParenthesesNode;) {
@@ -5049,14 +5046,12 @@ static void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b) {
 /* The value a generated Struct or Data constructor or an attribute writer
    stores into a String ivar slot (TY_STRBUF), which no `@iv = v` of the
    program writes: what a write into a slot of that kind hands it
-   (emit_strbuf_value). Into the shared handle (`shared`), a variable that
-   is no handle is stored as it is (promote_ivar_handle_stores pulls the
-   variables it can). */
-void emit_strbuf_ivar_store(Compiler *c, int shared, int v, Buf *b) {
+   (emit_strbuf_value). */
+void emit_strbuf_ivar_store(Compiler *c, int v, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* --share-strings: a value that ran ahead with its handle taken
-     (emit_arg_temp) is that handle: its statements ran there */
-  int held = shared ? ran_first_handle(v) : -1;
+  /* a value that ran ahead with its handle taken (emit_arg_temp) is that
+     handle: its statements ran there */
+  int held = ran_first_handle(v);
   if (held >= 0) { buf_printf(b, "_t%d", held); return; }
   if (strbuf_seq_nil_tail(c, v)) { emit_strbuf_seq_nil(c, v, b); return; }
   int u = v;
@@ -5070,11 +5065,10 @@ void emit_strbuf_ivar_store(Compiler *c, int shared, int v, Buf *b) {
   }
   NodeKind k = u >= 0 ? nt_kind(nt, u) : NK_NilNode;
   if (k == NK_NilNode) { buf_puts(b, "NULL"); return; }
-  /* --share-strings: a call without a bang that answers its receiver
-     (`@r = @s.concat(x, y)`) is that receiver's handle. A demand-marked
-     read of it would be taken as the handle, and the new String the demand
-     wraps is a copy. */
-  if (shared && strbuf_plain_self_call(c, v) && emit_bang_self_handle(c, v, b)) return;
+  /* a call without a bang that answers its receiver (`@r = @s.concat(x, y)`)
+     is that receiver's handle. A demand-marked read of it would be taken as
+     the handle, and the new String the demand wraps is a copy. */
+  if (strbuf_plain_self_call(c, v) && emit_bang_self_handle(c, v, b)) return;
   emit_strbuf_value(c, v, b);
 }
 void emit_assign(Compiler *c, int id, Buf *b, int indent) {
@@ -17738,28 +17732,23 @@ static int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val) {
 }
 
 /* Does String value v (read as a String, not already the handle), stored
-   through the boxed writer arms of `base`, go into a field that holds the
-   shared handle in some class's attr writer or Struct member? It is then
-   held as its handle, which those arms store and the call answers: the
-   field takes no String's bytes (no arm would be written for it), and a
-   fresh handle would be a copy. -1 when not, else the field's
-   ivar_str_shared, which emit_strbuf_ivar_store asks (1 for every such
-   field the analysis leaves). */
+   through the boxed writer arms of `base`, go into a field that holds a
+   String handle in some class's attr writer or Struct member? It is then
+   held as its handle, which those arms store and the call answers. */
 int boxed_writer_holds_handle(Compiler *c, const char *base, int v) {
   if (v < 0 || repr_of(c, v).kind == RK_BOXED || repr_of(c, v).as_ty != TY_STRING)
-    return -1;
+    return 0;
   char ivn[258];
   snprintf(ivn, sizeof ivn, "@%s", base);
-  int held = -1;
-  for (int k = 0; k < c->nclasses && held < 1; k++) {
+  for (int k = 0; k < c->nclasses; k++) {
     MethodLookup wml = { .def_class = -1 };
     int kmi = call_target(c, -1, k, base, CT_WRITER, &wml), wmdc = wml.def_class;
     int attr = wml.kind == ML_ATTR;
     if (kmi >= 0 && !scope_has_callable_symbol(c, kmi)) attr = comp_writer_in_chain(c, k, base, &wmdc);
     int iv = attr ? comp_ivar_index(&c->classes[k], ivn) : -1;
-    if (iv >= 0 && c->classes[k].ivar_types[iv] == TY_STRBUF) held = c->classes[k].ivar_str_shared[iv] ? 1 : 0;
+    if (iv >= 0 && c->classes[k].ivar_types[iv] == TY_STRBUF) return 1;
   }
-  return held;
+  return 0;
 }
 
 /* Root a writer arm's value `src` (a temp the caller holds unrooted) for an
@@ -21742,7 +21731,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               /* a String slot that is a handle: the handle the value is, or a
                  fresh one */
               else if (ivt == TY_STRBUF && repr_of(c, argv[0]).kind != RK_BOXED)
-                emit_strbuf_ivar_store(c, c->classes[defc < 0 ? rc : defc].ivar_str_shared[iv], argv[0], b);
+                emit_strbuf_ivar_store(c, argv[0], b);
               else if (!ty_is_untyped(ivt) && comp_ntype(c, argv[0]) == TY_UNKNOWN)
                 emit_unresolved_coerced(c, argv[0], ivt, b);
               /* a typed array into a general Array field, as an ivar write
@@ -21823,7 +21812,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             int hs = at == TY_STRING && repr_of(c, argv[0]).strbuf_src == RS_HANDLE;
             if (hs) at = TY_STRBUF;
             TyKind at_eff = (nil_rhs || unk_rhs) ? TY_POLY : at;
-            int tv = ++g_tmp, tval = ++g_tmp, hold;
+            int tv = ++g_tmp, tval = ++g_tmp;
             emit_indent(b, indent);
             buf_printf(b, "{ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
             buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);   /* across the value's evaluation */
@@ -21838,9 +21827,9 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             else if (unk_rhs) {
               buf_printf(b, "sp_RbVal _t%d = ", tval); emit_boxed(c, argv[0], b); buf_puts(b, ";");
             }
-            else if ((hold = boxed_writer_holds_handle(c, base, argv[0])) >= 0) {
+            else if (boxed_writer_holds_handle(c, base, argv[0])) {
               at_eff = TY_STRBUF;
-              buf_printf(b, "sp_String *_t%d = ", tval); emit_strbuf_ivar_store(c, hold, argv[0], b);
+              buf_printf(b, "sp_String *_t%d = ", tval); emit_strbuf_ivar_store(c, argv[0], b);
               buf_puts(b, ";");
               NodeKind vk = nt_kind(nt, argv[0]);
               if (!repr_var_read_kind(vk))
@@ -22092,11 +22081,11 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
          source's frozen state (#3227 P4) */
       if (vk == NK_NilNode) buf_puts(b, "NULL");
       /* a sequence that ends in nil: its statements, then the slot's nil */
-      else if (strbuf_seq_nil_tail(c, v)) emit_strbuf_ivar_store(c, 0, v, b);
+      else if (strbuf_seq_nil_tail(c, v)) emit_strbuf_seq_nil(c, v, b);
       else if (!strbuf_ivar_store_routes(c, v) && strbuf_slot_text(c, v, b)) { }
       /* A conditional into the shared slot takes each arm's handle. */
       else if (strbuf_ivar_store_aliases(c, v))
-        emit_strbuf_ivar_store(c, 1, v, b);
+        emit_strbuf_ivar_store(c, v, b);
       /* a write whose slot holds the rule's handle: that handle */
       else if (emit_strbuf_write_handle(c, v, b)) { }
       /* a route that hands on one (`@iv = s.then { |v| v }`) */

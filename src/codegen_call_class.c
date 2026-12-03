@@ -2429,7 +2429,6 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       char svn[32]; snprintf(svn, sizeof svn, "__sv%d", ++g_tmp);
       LocalVar *lv = scope_local_intern(esc, svn);
       lv_set_storage_type(lv, at);
-      { lv->str_shared = shr; comp_touch_scope(lv->owner); }
       /* the temporary holds the argument's value, nil included: an
          Integer one that can be nil (`r.x = h[k]&.to_i`) keeps the
          slot's nil, or the setter's -2^63 check reads it as -2^63 */
@@ -3184,13 +3183,12 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
              assignment's value is that handle where the caller takes one; a
              String read of it would be a copy of the one object */
           if (argc >= 1 && _aivt == TY_STRBUF && repr_of(c, argv[0]).kind != RK_BOXED) {
-            ClassInfo *_aci = &c->classes[_adefc < 0 ? _arc : _adefc];
             TyKind _avt = repr_of(c, id).as_ty;
             /* a tail emitted into a String result slot takes a String, the
                handle mark or not */
             int _ahv = _avt == TY_STRBUF && !(g_result_var && g_result_ty == TY_STRING && !g_result_poly);
             buf_printf(b, "_t%d->iv_%s = ", _atmp, iv_c(_abase));
-            emit_strbuf_ivar_store(c, _aci->ivar_str_shared[_aiv], argv[0], b);
+            emit_strbuf_ivar_store(c, argv[0], b);
             if (_ahv) buf_printf(b, "; %s_t%d->iv_%s; })", _amsp, _atmp, iv_c(_abase));
             else {
               char _asr[300]; snprintf(_asr, sizeof _asr, "_t%d->iv_%s", _atmp, iv_c(_abase));

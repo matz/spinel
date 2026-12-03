@@ -2265,7 +2265,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       TyKind msaved = mlv ? mlv->type : TY_UNKNOWN;
       /* (one representation: a String element is the handle, and so is the parameter's slot) */
       TyKind bt = one_elem_decl_type(k, et);
-      if (mlv) { one_elem_bind_slot(mlv, bt); lv_set_storage_type(mlv, bt); for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]); }
+      if (mlv) { lv_set_storage_type(mlv, bt); for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]); }
       int trecv = ++g_tmp, ti = ++g_tmp;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
@@ -17926,7 +17926,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (hs) at = TY_STRBUF;
       TyKind at_eff = (nil_rhs || unk_rhs) ? TY_POLY : at;
       int tv = ++g_tmp, tval = ++g_tmp;
-      int hold = nil_rhs ? -1 : boxed_writer_holds_handle(c, base, argv[0]);
+      int hold = !nil_rhs && boxed_writer_holds_handle(c, base, argv[0]);
       /* (a handle the dispatch around this builtin arm holds: its temp) */
       int rh = !nil_rhs ? ran_first_handle(argv[0]) : -1;
       buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, 0, tv, 1, " ", b);
@@ -17943,10 +17943,10 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
         at = at_eff = TY_STRBUF;
         buf_printf(b, "sp_String *_t%d = _t%d;", tval, rh);
       }
-      /* --share-strings: held as the handle the field takes */
-      else if (hold >= 0) {
+      /* held as the handle the field takes */
+      else if (hold) {
         at = at_eff = TY_STRBUF;
-        buf_printf(b, "sp_String *_t%d = ", tval); emit_strbuf_ivar_store(c, hold, argv[0], b);
+        buf_printf(b, "sp_String *_t%d = ", tval); emit_strbuf_ivar_store(c, argv[0], b);
         buf_puts(b, ";");
         /* (a variable's handle is rooted by its variable) */
         NodeKind vk = nt_kind(nt, argv[0]);

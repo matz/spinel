@@ -601,7 +601,6 @@ static void free_lv_vec(LocalVar *v, int n) {
    comp_class_free() so growth, swapping, and teardown cannot drift. */
 #define CLASS_IVAR_ARRAYS(X) \
   X(ivar_types,               TyKind) \
-  X(ivar_str_shared,          unsigned char) \
   X(ivar_int_table,           unsigned char) \
   X(ivar_oa_type,             TyKind) \
   X(ivar_oa_seed,             int) \
@@ -634,7 +633,6 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->cvars, ci->ncvars);
   free((TyKind *)ci->cvar_types);
   free(ci->cvar_nullable_int);
-  free(ci->cvar_str_shared);
   free_str_vec(ci->readers, ci->nreaders); free(ci->readers_ix.slot);
   free_str_vec(ci->own_readers, ci->nown_readers); free(ci->own_readers_ix.slot);
   free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
@@ -1998,14 +1996,12 @@ int comp_cvar_intern(ClassInfo *ci, const char *name) {
     ci->cvars = sp_xrealloc(ci->cvars, sizeof(char *) * (size_t)ci->ccvars);
     ci->cvar_types = sp_xrealloc((TyKind *)ci->cvar_types, sizeof(TyKind) * (size_t)ci->ccvars);
     ci->cvar_nullable_int = sp_xrealloc(ci->cvar_nullable_int, (size_t)ci->ccvars);
-    ci->cvar_str_shared = sp_xrealloc(ci->cvar_str_shared, (size_t)ci->ccvars);
   }
   comp_table_gen++;
   ci->cvars[ci->ncvars] = sp_xstrdup(name);
   ((TyKind *)ci->cvar_types)[ci->ncvars] = TY_UNKNOWN;
   comp_touch_class(ci->idx);    /* a new cvar is a change of the table */
   ci->cvar_nullable_int[ci->ncvars] = 0;
-  ci->cvar_str_shared[ci->ncvars] = 0;
   return ci->ncvars++;
 }
 
@@ -6799,7 +6795,6 @@ LocalVar *scope_local_intern(Scope *s, const char *name) {
   lv->poly_dispatch_widened = 0;
   lv->or_written = 0;
   lv->maybe_unset = 0;
-  { lv->str_shared = 0; comp_touch_scope(lv->owner); }
   lv->poly_hash_pin = 0;
   lv->poly_array_pin = 0;
   lv->nullable_int = 0;

@@ -24266,14 +24266,6 @@ static int an_unique_scope_by_name(Compiler *c, const char *nm) {
   return found;
 }
 
-/* Param index of `vn` in s->pnames, or -1. */
-static int an_param_idx(Scope *s, const char *vn) {
-  if (!vn) return -1;
-  for (int i = 0; i < s->nparams; i++)
-    if (s->pnames[i] && sp_streq(s->pnames[i], vn)) return i;
-  return -1;
-}
-
 /* A call whose receiver is a builtin value -- a Hash, an Array, a String,
    a number -- is the builtin's method, or a reopen's, which
    an_call_target_mi already answers: no method of a class of the program's
@@ -24760,7 +24752,7 @@ static int strbuf_promote_ivar(Compiler *c, int cid, const char *nm) {
   int iv = comp_ivar_index(ci, nm);
   if (iv < 0) return 0;
   if (!ty_is_string(ci->ivar_types[iv])) return 0;
-  if (ci->ivar_types[iv] == TY_STRBUF && ci->ivar_str_shared[iv]) return 0;
+  if (ci->ivar_types[iv] == TY_STRBUF) return 0;
   /* An inherited slot has one representation in the whole family: an
      ancestor's methods reach it through their own struct. So the
      promotion starts at the topmost ancestor holding the String slot, and
@@ -24777,9 +24769,7 @@ static int strbuf_promote_ivar(Compiler *c, int cid, const char *nm) {
   ClassInfo *tc = &c->classes[top];
   int ti = comp_ivar_index(tc, nm);
   ivar_set_type(tc, ti, TY_STRBUF);
-  { tc->ivar_str_shared[ti] = 1; comp_touch_class(tc->idx); }
   ivar_set_type(ci, iv, TY_STRBUF);
-  { ci->ivar_str_shared[iv] = 1; comp_touch_class(ci->idx); }
   /* The inherited field has this representation in every descendant,
      including one with no ivar node of its own (and so no share holder):
      the ancestor's methods reach it through their own struct, in either
@@ -24795,7 +24785,6 @@ static int strbuf_promote_ivar(Compiler *c, int cid, const char *nm) {
       int si = comp_ivar_index(sc, nm);
       if (si < 0 || (!ty_is_string(sc->ivar_types[si]))) continue;
       ivar_set_type(sc, si, TY_STRBUF);
-      { sc->ivar_str_shared[si] = 1; comp_touch_class(sc->idx); }
     }
   }
   return 1;
@@ -24812,12 +24801,11 @@ static int all_handle_slots(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     for (int i = 0; i < ci->nivars; i++)
-      if (ci->ivar_types[i] == TY_STRING || (ci->ivar_types[i] == TY_STRBUF && !ci->ivar_str_shared[i]))
+      if (ci->ivar_types[i] == TY_STRING)
         changed |= strbuf_promote_ivar(c, k, ci->ivars[i]);
     for (int i = 0; i < ci->ncvars; i++)
-      if (ci->cvar_types[i] == TY_STRING || (ci->cvar_types[i] == TY_STRBUF && !ci->cvar_str_shared[i])) {
+      if (ci->cvar_types[i] == TY_STRING) {
         cvar_set_type(ci, i, TY_STRBUF);
-        ci->cvar_str_shared[i] = 1;
         changed = 1;
       }
   }
@@ -24825,14 +24813,12 @@ static int all_handle_slots(Compiler *c) {
     LocalVar *gv = &c->gvars[g];
     if (gv->type != TY_STRING) continue;
     lv_set_type(gv, TY_STRBUF);
-    { gv->str_shared = 1; comp_touch_scope(gv->owner); }
     changed = 1;
   }
   for (int i = 0; i < c->nconsts; i++) {
     LocalVar *cv = &c->consts[i];
     if (cv->type != TY_STRING) continue;
     lv_set_type(cv, TY_STRBUF);
-    { cv->str_shared = 1; comp_touch_scope(cv->owner); }
     changed = 1;
   }
   return changed;
@@ -24994,28 +24980,9 @@ static int an_strbuf_alias_source(Compiler *c, int v) {
   }
   return -1;
 }
-/* The local reads a write's value may hand over as the written object: the
-   one an_strbuf_alias_source finds, or each arm's of a conditional (`h = c ?
-   x : g`, `if`/`unless`, `g || d`, the right of `a && g`, each `when` and
-   `else` of a `case`), an arm that is another value being a fresh String
-   the write wraps. Each such read is a second name for the target on the
-   path that takes it, so it joins the target's alias set, and the write emits
-   the handle per arm (emit_strbuf_cond_value). Answers the count written to `out` (at most
-   `cap`). */
-typedef struct { Compiler *c; int *out; int cap, n; } AliasLeaves;
-/* The aliasing writes (`b = a`, `b = a << x`) of every scope, collected in
-   one walk of the table. Asked once per call site of a lent parameter, a
-   walk each made the pass (sites x nodes): a method defined in a thousand
-   classes, each calling its own with a local, is a thousand sites. The
-   writes are syntax, so one collection serves a whole pass. */
-typedef struct { int *head, *next; const char **wn, **rn; int n; } ALocalAliases;
-
-
-
 static int an_param_mutated_in_place(Compiler *c, int mi, int pi);
 static int an_local_pure_alias_of(Compiler *c, int mi, const char *ln, const char *pn, int depth);
-/* Is this argument node a shared-handle slot read (a str_shared local or a
-   shared ivar)? */
+/* Is this argument node a shared-handle slot read? */
 static int strbuf_container_stores_string(Compiler *c, const char *contn, Scope *conts);
 static int strbuf_container_stores_nonstring(Compiler *c, const char *contn, Scope *conts);
 /* Is the last statement of statement list `st` a shared handle's slot
@@ -25039,18 +25006,14 @@ int an_arg_is_shared_handle(Compiler *c, int node) {
     const char *vn = nt_str(nt, node, "name");
     Scope *vs = vn ? comp_scope_of(c, node) : NULL;
     LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-    /* str_shared is the durable flag; the slot type may transiently read
-       TY_STRING until the post-fixpoint re-assert runs */
-    return lv && lv->str_shared &&
-           (ty_is_string(lv->type));
+    return lv && lv->type == TY_STRBUF;
   }
   if (nt_kind(nt, node) == NK_InstanceVariableReadNode) {
     const char *vn = nt_str(nt, node, "name");
     int cid = vn ? comp_ivar_owner(c, node) : -1;
     if (cid < 0) return 0;
     int iv = comp_ivar_index(&c->classes[cid], vn);
-    return iv >= 0 && c->classes[cid].ivar_types[iv] == TY_STRBUF &&
-           c->classes[cid].ivar_str_shared[iv];
+    return iv >= 0 && c->classes[cid].ivar_types[iv] == TY_STRBUF;
   }
   /* a global holding the handle (--share-strings): its read, or its write
      (`($g = s)`), whose value is the slot */
@@ -27106,7 +27069,7 @@ static int mark_reader_read_only_operands(Compiler *c) {
     const char *ivn5 = an_reader_ivar_of(c, rrecv2, &defc5, ivb5, sizeof ivb5);
     if (!ivn5 || defc5 < 0) continue;
     int iv5 = comp_ivar_index(&c->classes[defc5], ivn5);
-    if (iv5 < 0 || !c->classes[defc5].ivar_str_shared[iv5]) continue;
+    if (iv5 < 0 || c->classes[defc5].ivar_types[iv5] != TY_STRBUF) continue;
     c->strbuf_read_raw[rrecv2] = 1; changed = 1;
   }
   return changed;
@@ -27176,7 +27139,7 @@ static int mark_reader_identity_operands(Compiler *c) {
         const char *vn = nt_str(nt, opnd, "name");
         Scope *vs = vn ? comp_scope_of(c, opnd) : NULL;
         LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-        if (lv && lv->str_shared && lv->type == TY_STRBUF) {
+        if (lv && lv->type == TY_STRBUF) {
           comp_set_strbuf_box(c, opnd, 1);
           comp_sn_retype(c, opnd, TY_STRBUF);
           changed = 1;
@@ -27194,7 +27157,7 @@ static int mark_reader_identity_operands(Compiler *c) {
       const char *ivn = an_reader_ivar_of(c, opnd, &defc, ivb, sizeof ivb);
       if (!ivn || defc < 0) continue;
       int iv = comp_ivar_index(&c->classes[defc], ivn);
-      if (iv < 0 || !c->classes[defc].ivar_str_shared[iv]) continue;
+      if (iv < 0 || c->classes[defc].ivar_types[iv] != TY_STRBUF) continue;
       /* (not where the receiver's class answers the name with a def of a
          class other than the reader's, a subclass's over the reader) */
       { int orv = nt_ref(nt, opnd, "receiver");
@@ -27263,8 +27226,6 @@ static struct {
   ANameHash snames;   /* method names, and the scopes of each (snext chains) */
   int *shead, *snext, sbuilt;
   int fresh;          /* 0 once analysis has changed types since the memo filled */
-  unsigned *ctor;     /* per scope: an initialize's appended and kept parameters (ctor_append_bits) */
-  int ctor_any;       /* -1 not asked yet, else "some initialize parameter is the handle" */
   int kw_any;         /* -1 not asked yet, else "some target appends to a keyword parameter" */
   /* dyn_may_callable's memos: 0 not asked, 1 never a proc, 2 may be, 3 being asked */
   unsigned char *callable; /* per node */
@@ -27281,17 +27242,10 @@ static struct {
   ANameHash lnames;
   unsigned char *litpost; /* per node: 0 not asked, 1 no post appended, 2 a post appended (dyn_lit_post_app) */
   unsigned char *blkpost; /* per scope: the same for the blocks its call sites pass as `&blk` */
-  /* dyn_call_target_mi's memo: per call, its method and the edit count it
-     was asked at (+1, 0 for none), kept while the table and the scopes are
-     the ones it was filled for */
-  int *tgt;
-  unsigned long *tgt_at;
-  unsigned tgt_ver;
-  int tgt_count, tgt_nscopes;
 } g_dyn;
 
 static void dyn_memo_reset(Compiler *c) {
-  free(g_dyn.lit); free(g_dyn.meth); free(g_dyn.blk); free(g_dyn.ctor);
+  free(g_dyn.lit); free(g_dyn.meth); free(g_dyn.blk);
   free(g_dyn.callable); free(g_dyn.pcall); free(g_dyn.papp); free(g_dyn.rcall);
   anh_free(&g_dyn.cnames); anh_free(&g_dyn.lnames);
   free(g_dyn.chead); free(g_dyn.cnext); free(g_dyn.rhead); free(g_dyn.rnext);
@@ -27299,47 +27253,23 @@ static void dyn_memo_reset(Compiler *c) {
   anh_free(&g_dyn.bnames);
   free(g_dyn.bhead); free(g_dyn.bnext); free(g_dyn.bnode);
   anh_free(&g_dyn.snames); free(g_dyn.shead); free(g_dyn.snext);
-  free(g_dyn.tgt); free(g_dyn.tgt_at); g_dyn.tgt = NULL; g_dyn.tgt_at = NULL;
   memset(&g_dyn, 0, sizeof g_dyn);
   g_dyn.nlit = c->nt->count;
   g_dyn.nscope = c->nscopes;
   g_dyn.lit = (unsigned *)sp_xcalloc((size_t)g_dyn.nlit + 1, sizeof(unsigned));
   g_dyn.meth = (unsigned *)sp_xcalloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
   g_dyn.blk = (unsigned *)sp_xcalloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
-  g_dyn.ctor = (unsigned *)sp_xcalloc((size_t)g_dyn.nscope + 1, sizeof(unsigned));
   g_dyn.callable = (unsigned char *)sp_xcalloc((size_t)g_dyn.nlit + 1, 1);
   g_dyn.pcall = (unsigned char *)sp_xcalloc(((size_t)g_dyn.nscope + 1) * DYN_ARGS, 1);
   g_dyn.papp = (unsigned char *)sp_xcalloc(((size_t)g_dyn.nscope + 1) * DYN_ARGS, 1);
   g_dyn.rcall = (unsigned char *)sp_xcalloc((size_t)g_dyn.nscope + 1, 1);
   g_dyn.litpost = (unsigned char *)sp_xcalloc((size_t)g_dyn.nlit + 1, 1);
   g_dyn.blkpost = (unsigned char *)sp_xcalloc((size_t)g_dyn.nscope + 1, 1);
-  if (!g_dyn.lit || !g_dyn.meth || !g_dyn.blk || !g_dyn.ctor || !g_dyn.callable || !g_dyn.pcall || !g_dyn.papp || !g_dyn.rcall ||
+  if (!g_dyn.lit || !g_dyn.meth || !g_dyn.blk || !g_dyn.callable || !g_dyn.pcall || !g_dyn.papp || !g_dyn.rcall ||
       !g_dyn.litpost || !g_dyn.blkpost) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   g_dyn.any = -1;
-  g_dyn.ctor_any = -1;
   g_dyn.kw_any = -1;
   g_dyn.fresh = 1;
-}
-
-/* an_call_target_mi, kept per call: what it reads (the call's name and
-   receiver, the receiver's type, the methods and scopes) stays while no
-   type moved (comp_ty_edits), the table is the one it was asked of and no
-   scope was added. A yield of a spliced method asks it of every call of the
-   method's name, once per yield: at 400 classes each with its own yielding
-   method and calls, a quarter of a million asks of 800 answers. */
-static int dyn_call_target_mi(Compiler *c, int u) {
-  const NodeTable *nt = c->nt;
-  if (u < 0 || u >= nt->count) return an_call_target_mi(c, u);
-  if (!g_dyn.tgt || g_dyn.tgt_count != nt->count || g_dyn.tgt_ver != nt->version || g_dyn.tgt_nscopes != c->nscopes) {
-    free(g_dyn.tgt); free(g_dyn.tgt_at);
-    g_dyn.tgt = sp_xmalloc(sizeof(int) * (size_t)nt->count);
-    g_dyn.tgt_at = sp_xcalloc((size_t)nt->count, sizeof(unsigned long));
-    g_dyn.tgt_count = nt->count; g_dyn.tgt_ver = nt->version; g_dyn.tgt_nscopes = c->nscopes;
-  }
-  if (g_dyn.tgt_at[u] == comp_ty_edits + 1) return g_dyn.tgt[u];
-  int mi = an_call_target_mi(c, u);
-  g_dyn.tgt[u] = mi; g_dyn.tgt_at[u] = comp_ty_edits + 1;
-  return mi;
 }
 
 /* A proc-creating node: a lambda literal, or proc / lambda / Proc.new with
@@ -27428,7 +27358,7 @@ static int dyn_param_appended(Compiler *c, int mi, int j) {
   if (!q) return 0;
   if (an_param_mutated_in_place(c, mi, j))
     return 1;
-  if (q->type != TY_STRBUF || !q->str_shared) return 0;
+  if (q->type != TY_STRBUF) return 0;
   if (mi >= g_dyn.nscope || j >= DYN_ARGS || j >= dyn_method_nreq(c, m) || m->def_node < 0 || m->body < 0)
     return 1;
   unsigned char *p = &g_dyn.papp[(size_t)mi * DYN_ARGS + (size_t)j];
@@ -28522,127 +28452,6 @@ void dyn_value_reach(Compiler *c, int v, int k, DynReach *r) {
   else dyn_reach_value(c, v, k, 0, r);
   if (r->unknown && !r->app && dyn_any_appender(c)) r->app = 1;
 }
-
-
-/* ---- A String an `initialize` appends to: `new`, `raise C, s` (#6179) --
-
-   A constructor is reached through sp_C_new, which about two dozen emitters
-   call: a constant's `new`, a class value's, `self.new` in a class method,
-   `raise`, a Struct's and a Data's, the poly `new` dispatch. So its
-   parameters kept the value ABI, and an initialize that appended to its
-   String appended to a copy. A String parameter the initialize appends to, or hands on to
-   a method or a `super` that does, takes the shared handle instead: one C
-   type every binder can hand over (emit_arg_or_default's handle arm, and
-   the class-value arms through the box). The caller's String variable at
-   every `new` and `raise` that can reach it is pulled into the handle.
-
-   Only such an initialize changes. One that reads its String, stores it or
-   ignores it keeps `const char *`, and so does every caller of it, so a
-   program without one emits the C it did. */
-
-/* Which of initialize `mi`'s parameters are appended to: by the body, by a
-   method the body hands one to, or by the parent initialize a `super`
-   hands one to (whose parameter this pass made the handle already). Every
-   parameter, keywords and optionals too: a constructor binds them all
-   through the static layout. */
-static unsigned ctor_append_scan(Compiler *c, int mi, unsigned *kept_out) {
-  const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[mi];
-  const char *pn[DYN_ARGS];
-  int np = m->nparams < DYN_ARGS ? m->nparams : DYN_ARGS;
-  unsigned app = 0, kept = 0;
-  for (int k = 0; k < np; k++) {
-    pn[k] = m->pnames[k];
-    if (an_param_mutated_in_place(c, mi, k)) app |= 1u << k;
-  }
-  dyn_body_scan(c, m->body, pn, np, &app, &kept);
-  if (kept_out) *kept_out = kept;
-  /* a parameter the body yields, where a `new(..., &pr)` hands the
-     initialize a proc that appends at that position: the constructor runs
-     its clone, whose yield boxes what the parameter holds (#6179) */
-  if (m->yields) {
-    dyn_blk_index(c);
-    int h = anh_find(&g_dyn.bnames, "new");
-    for (int y = comp_kind_first(c, NK_YieldNode); h >= 0 && y >= 0; y = comp_kind_next(c, y)) {
-      if (nt_kind(nt, y) != NK_YieldNode || comp_scope_of(c, y) != m) continue;
-      int yc; const int *yv = nt_call_args(nt, y, &yc);
-      for (int k = 0; k < yc && k < DYN_ARGS; k++) {
-        NodeKind yk = nt_kind(nt, yv[k]);
-        if (yk == NK_SplatNode || yk == NK_KeywordHashNode) break;
-        int j = yk == NK_LocalVariableReadNode ? an_param_idx(m, nt_str(nt, yv[k], "name")) : -1;
-        if (j < 0 || j >= DYN_ARGS || (app & (1u << j))) continue;
-        for (int e = g_dyn.bhead[h]; e >= 0; e = g_dyn.bnext[e]) {
-          int u = g_dyn.bnode[e], ba = nt_ref(nt, u, "block");
-          if (nt_kind(nt, ba) != NK_BlockArgumentNode || dyn_call_target_mi(c, u) != mi) continue;
-          DynReach r; memset(&r, 0, sizeof r);
-          dyn_reach_value(c, nt_ref(nt, ba, "expression"), k, 0, &r);
-          if (!r.unlifted && (r.app || (r.unknown && dyn_any_appender(c)))) { app |= 1u << j; break; }
-        }
-      }
-    }
-  }
-  int pi = m->class_id >= 0 ? cplan_super_target(c, -1, m, NULL) : -1;
-  if (pi < 0 || !c->scopes[pi].name || !is_initialize_name(c->scopes[pi].name)) return app;
-  Scope *pm = &c->scopes[pi];
-  int ph = 0;
-  for (int pj = 0; pj < pm->nparams && !ph; pj++) {
-    LocalVar *d = pm->pnames[pj] ? scope_local(pm, pm->pnames[pj]) : NULL;
-    ph = d && d->dyn_handle;
-  }
-  for (int pass = 0; ph && pass < 2; pass++) {
-    NodeKind sk = pass ? NK_ForwardingSuperNode : NK_SuperNode;
-    for (int q = comp_kind_first(c, sk); q >= 0; q = comp_kind_next(c, q)) {
-      if (nt_kind(nt, q) != sk || comp_scope_of(c, q) != m) continue;
-      for (int pj = 0; pj < pm->nparams; pj++) {
-        LocalVar *d = pm->pnames[pj] ? scope_local(pm, pm->pnames[pj]) : NULL;
-        if (!d || !d->dyn_handle) continue;
-        int src = -1;
-        if (pass) src = zsuper_param_source(c, m, pm, pj);
-        else {
-          int an = arg_layout_param_node(c, pm, q, pj, NULL);
-          if (an >= 0 && nt_kind(nt, an) == NK_LocalVariableReadNode)
-            src = an_param_idx(m, nt_str(nt, an, "name"));
-        }
-        if (src >= 0 && src < DYN_ARGS) app |= 1u << src;
-      }
-    }
-  }
-  return app;
-}
-
-/* ...memoized for the readers that ask after the last pass. The pass itself
-   scans: converting a parent moves a child's answer within it. */
-static unsigned ctor_append_bits(Compiler *c, int mi) {
-  if (mi < 0 || mi >= g_dyn.nscope) return 0;
-  if (!(g_dyn.ctor[mi] & DYN_DONE)) {
-    unsigned kept = 0, app = ctor_append_scan(c, mi, &kept);
-    g_dyn.ctor[mi] = DYN_DONE | (app & 0xffffu) | ((kept & 0x3fffu) << 16);
-  }
-  return g_dyn.ctor[mi];
-}
-/* For the binders: does initialize `mi` only read its parameter j's bytes
-   (the receiver of a String method that answers a new value, printed,
-   interpolated), in a program where some initialize appends to one? A
-   String that is the shared handle can then go over as its live bytes: the
-   copy a handle's plain read takes is for a callee that may keep it. A
-   program with no appending initialize keeps its C. */
-int ctor_param_reads_only(Compiler *c, int mi, int j) {
-  if (!g_dyn.fresh) dyn_memo_reset(c);
-  if (mi < 0 || mi >= c->nscopes || j < 0 || j >= 14) return 0;
-  if (g_dyn.ctor_any < 0) {
-    g_dyn.ctor_any = 0;
-    for (int k = dyn_scopes_named(c, "initialize"); k >= 0 && !g_dyn.ctor_any; k = g_dyn.snext[k])
-      for (int q = 0; q < c->scopes[k].nparams && !g_dyn.ctor_any; q++) {
-        LocalVar *v = c->scopes[k].pnames[q] ? scope_local(&c->scopes[k], c->scopes[k].pnames[q]) : NULL;
-        g_dyn.ctor_any = v && v->dyn_handle;
-      }
-  }
-  if (!g_dyn.ctor_any) return 0;
-  unsigned bits = ctor_append_bits(c, mi);
-  return !((bits >> j) & 1u) && !((bits >> (16 + j)) & 1u);
-}
-
-
 
 /* The initialize methods `new` or `raise` call `u` can reach, into out[]
    (at most cap; a cap of c->nscopes holds any set, each target being a
@@ -42445,7 +42254,7 @@ static void share_struct_aset_handles(Compiler *c) {
       for (int m = lo; m < hi; m++) {
         ClassInfo *ci = &c->classes[k];
         /* a boxed member holds the handle, and so does a shared String one */
-        if (ci->ivar_types[m] == TY_POLY || (ci->ivar_types[m] == TY_STRBUF && ci->ivar_str_shared[m])) continue;
+        if (ci->ivar_types[m] == TY_POLY || ci->ivar_types[m] == TY_STRBUF) continue;
         TyKind mt = ci->ivar_types[m];
         if (unbounded && (mt == TY_INT || mt == TY_FLOAT || mt == TY_SYMBOL || mt == TY_BOOL ||
                           (ty_is_object(mt) && !c->classes[ty_object_class(mt)].is_value_type))) continue;
@@ -45123,7 +44932,6 @@ static uint64_t an_loop_state(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
 #define AN_LS_TAB(a, cnt) do { if (ci->a) h = an_ts_mix_bytes(h, ci->a, (size_t)ci->cnt * sizeof *ci->a); } while (0)
-    AN_LS_TAB(ivar_str_shared, nivars);
     AN_LS_TAB(ivar_nullable_int, nivars); AN_LS_TAB(ivar_arr_elem_arr_or_nil, nivars);
     AN_LS_TAB(ivar_nullable_int_elem, nivars); AN_LS_TAB(ivar_oa_type, nivars);
     AN_LS_TAB(ivar_oa_seed, nivars); AN_LS_TAB(ivar_oa_conflict, nivars);
@@ -45131,7 +44939,6 @@ static uint64_t an_loop_state(Compiler *c) {
     /* the two nil tables are sized when they are built, by the ivars then */
     AN_LS_TAB(ivar_obj_may_nil, n_ivar_obj_may_nil); AN_LS_TAB(ivar_elem_may_nil, n_ivar_obj_may_nil);
     AN_LS_TAB(cvar_types, ncvars); AN_LS_TAB(cvar_nullable_int, ncvars);
-    AN_LS_TAB(cvar_str_shared, ncvars);
 #undef AN_LS_TAB
     AN_LS_RANGE(ci, ClassInfo, enum_yield_arity, c_struct);
     AN_LS_RANGE(ci, ClassInfo, nsub_root, prep_from);
@@ -47019,7 +46826,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
         if (!p1 || !p2) continue;
         if (p1->type != p2->type && (p1->type == TY_POLY || p2->type == TY_POLY)) {
           LocalVar *ph = p1->type == TY_POLY ? p2 : p1;
-          if (ph->type == TY_STRBUF && ph->str_shared) {
+          if (ph->type == TY_STRBUF) {
             /* its reads marked to hand out the handle read the box now */
             Scope *sh = p1->type == TY_POLY ? sc2 : sc1;
             const char *hn = sh->pnames[k];
@@ -48865,7 +48672,6 @@ static void an_phase_storage(Compiler *c) {
   node_types_take(c, &before_rule);
   cplan_targets_drop();
   comp_touch_global();
-  c->share_applied = 1;
   int widened = one_reflect_widen(c);
   for (;;) {
     int ch = all_handle_slots(c);

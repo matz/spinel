@@ -5756,7 +5756,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
    here each round, the rule set it back the next and the storage fixpoint
    never settled. */
 static void an_bind_line_param(LocalVar *blv) {
-  if (!an_read_only_inference() && blv && !(blv->type == TY_STRBUF && blv->str_shared))
+  if (!an_read_only_inference() && blv && blv->type != TY_STRBUF)
     lv_set_type(blv, TY_STRING);
 }
 

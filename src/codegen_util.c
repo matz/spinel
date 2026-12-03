@@ -5526,7 +5526,7 @@ void emit_coerce(Compiler *c, int node, TyKind slot, int how, const char *what, 
        value is (a variable that is one) or a fresh handle around it; a
        variable that is no handle is refused rather than copied
        (emit_strbuf_ivar_store) */
-    emit_strbuf_ivar_store(c, 1, node, b);
+    emit_strbuf_ivar_store(c, node, b);
     RCC(CF_STRBUF_HANDLE);
     return;
   default:

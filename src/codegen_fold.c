@@ -26,9 +26,6 @@ static int bam_wrapper_is_operator(Compiler *c, const Scope *m) {
 TyKind one_elem_decl_type(const char *k, TyKind et) {
   return et == TY_STRING && k && !strcmp(k, "Str") ? TY_STRBUF : et;
 }
-void one_elem_bind_slot(LocalVar *lv, TyKind bt) {
-  if (lv && bt == TY_STRBUF) { lv->str_shared = 1; comp_touch_scope(lv->owner); }
-}
 
 /* An sp_oint / sp_ofloat expression where the dispatcher wants the node
    plain is unwrapped here (TypeError for nil); an oint consumer takes it
@@ -1789,7 +1786,6 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     int din = g_indent + 1;
     if (use_shadow) {
       TyKind bt = one_elem_decl_type(rk, et);
-      one_elem_bind_slot(clv0, bt);
       lv_set_storage_type(clv0, bt);
       for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
       emit_indent(g_pre, din); buf_puts(g_pre, "{\n"); din++;
@@ -4282,7 +4278,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      String Array keeps, declared so below; the body reads it as one) */
   TyKind et1 = !range && !nested && !p1_multi && !(rlv1 && oint_kind(et) && slot_is_oint(rlv1))
                ? one_elem_decl_type(k, et) : et;
-  if (rlv1) { one_elem_bind_slot(rlv1, et1); lv_set_storage_type(rlv1, et1); }
+  if (rlv1) lv_set_storage_type(rlv1, et1);
   for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* refresh ntype cache */
   /* The element a step binds is a shadow of its own, not the function's
      rooted local, and the block may take it out of the array (`a.clear`)
@@ -4876,7 +4872,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
     /* (one representation: the element's slot is the handle it is declared
        as below, and the body reads it as one) */
     TyKind ve = bp_slot_oint(c, block, vo, k) ? elem_t : one_elem_decl_type(k, elem_t);
-    if (lv) { one_elem_bind_slot(lv, ve); lv_set_storage_type(lv, ve); } if (li) lv_set_storage_type(li, TY_INT);
+    if (lv) lv_set_storage_type(lv, ve); if (li) lv_set_storage_type(li, TY_INT);
   }
   else {
     lp = rsc ? scope_local(rsc, pairo) : NULL; sp = lp ? lp->type : TY_UNKNOWN;
@@ -5098,7 +5094,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
     /* (one representation: the element's slot is the handle it is declared
        as below, and the body reads it as one) */
     TyKind ve = bp_slot_oint(c, block, vo, k) ? elem_t : one_elem_decl_type(k, elem_t);
-    lv = scope_local(bsc, vo); sv = lv ? lv->type : TY_UNKNOWN; if (lv) { one_elem_bind_slot(lv, ve); lv_set_storage_type(lv, ve); }
+    lv = scope_local(bsc, vo); sv = lv ? lv->type : TY_UNKNOWN; if (lv) lv_set_storage_type(lv, ve);
     li = scope_local(bsc, io); si = li ? li->type : TY_UNKNOWN; if (li) lv_set_storage_type(li, TY_INT);
     int body = nt_ref(nt, block, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -5632,8 +5628,8 @@ else {
   /* (one representation: a String element's parameter is its handle, so
      a change through it, `a << "!"`, reaches the element) */
   TyKind pet = one_elem_decl_type(k, et);
-  if (slv0) { one_elem_bind_slot(slv0, pet); lv_set_storage_type(slv0, pet); }
-  if (slv1) { one_elem_bind_slot(slv1, pet); lv_set_storage_type(slv1, pet); }
+  if (slv0) lv_set_storage_type(slv0, pet);
+  if (slv1) lv_set_storage_type(slv1, pet);
   for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* refresh ntype cache */
   int save = g_indent; g_indent += 3;
   /* Shadow the outer (possibly poly) block params with et-typed locals */
@@ -6797,7 +6793,6 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
                    ty_is_object(et_elem);
   int use_shadow = !boxed_cell && !as_handle && !args_view && clv0 && clv0->type != et_elem && et_elem != TY_UNKNOWN;
   if (use_shadow) {
-    one_elem_bind_slot(clv0, one_elem_decl_type(k, et_elem));   /* (one representation: a handle slot) */
     lv_set_storage_type(clv0, one_elem_decl_type(k, et_elem));
     for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
   }
@@ -8149,19 +8144,6 @@ static void emit_inlined_default(Compiler *c, Scope *m, int idx, Buf *out) {
   free(pre.p); free(val.p);
 }
 
-/* `+"lit"` bound to parameter `idx` of `m`, which is the shared handle
-   because a Method naming the method reaches it (LocalVar.dyn_handle): the
-   handle is made straight from the literal (sp_String_new_unfrozen). */
-static int dyn_handle_lit_arg(Compiler *c, Scope *m, int idx, int arg) {
-  const NodeTable *nt = c->nt;
-  if (!m || idx < 0 || idx >= m->nparams || !m->pnames[idx] || arg < 0) return 0;
-  LocalVar *p = scope_local(m, m->pnames[idx]);
-  if (!p || !p->dyn_handle || repr_of_slot(c, p).kind != RK_STRBUF || nt_kind(nt, arg) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, arg, "name");
-  int r = nt_ref(nt, arg, "receiver");
-  return nm && sp_streq(nm, "+@") && nt_ref(nt, arg, "arguments") < 0 && r >= 0 &&
-         nt_kind(nt, r) == NK_StringNode;
-}
 /* A default a dispatch arm omits runs on the receiver as the arm's class: the
    caller's self may be another class, or none at all at top level (#4873). */
 void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out) {
@@ -8332,31 +8314,10 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
      parameter: evaluated for its effects, it passes the pointer's nil. Raw,
      the void call or its sp_int 0 was a C type error (#4930). */
   if (provided >= 0 && needs_root(pt) && pt != TY_POLY && !comp_ty_value_obj(c, pt) &&
-      nt_kind(c->nt, provided) != NK_NilNode && !(p && p->str_shared)) {
+      nt_kind(c->nt, provided) != NK_NilNode && pt != TY_STRBUF) {
     TyKind at = repr_of(c, provided).as_ty;
     if (ty_is_nil_or_void(at)) {
       buf_puts(out, "({ (void)("); emit_expr_for_effect(c, provided, out); buf_puts(out, "); NULL; })");
-      return;
-    }
-  }
-  /* A String that is the shared handle, handed to an initialize that only
-     reads its parameter (#6179): the handle's live bytes, where its plain
-     read copies the whole String for a callee that may keep it. A String an
-     appending initialize made the handle is read by other constructors too,
-     and the copy per construction was most of their cost. */
-  if (provided >= 0 && pt == TY_STRING && p && m->name && is_initialize_name(m->name) &&
-      nt_kind(c->nt, provided) == NK_LocalVariableReadNode && !repr_of(c, provided).handle &&
-      !arg_ran_first(provided, 0)) {
-    const char *vn = nt_str(c->nt, provided, "name");
-    Scope *vs = vn ? comp_scope_of(c, provided) : NULL;
-    LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-    if (lv && !lv->is_cell && repr_of_slot(c, lv).handle &&
-        ctor_param_reads_only(c, (int)(m - c->scopes), idx)) {
-      Buf lr; memset(&lr, 0, sizeof lr);
-      emit_local_ref(c, provided, vn, &lr);
-      if (lv->dyn_handle) buf_printf(out, "(%s ? sp_String_cstr(%s) : NULL)", lr.p, lr.p);
-      else buf_printf(out, "sp_String_cstr(%s)", lr.p);
-      free(lr.p);
       return;
     }
   }
@@ -8394,7 +8355,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
      non-lvalue argument's mutation is invisible to the caller in CRuby
      too). */
   if (provided >= 0 && repr_of_slot(c, p).handle) {
-    emit_str_handle_form(c, provided, p->dyn_handle ? SFD_OWN : 0, out);
+    emit_str_form_handle(c, provided, out);
     return;
   }
   /* `show(buf = +"abc")`: the write runs, and the argument is the local's
@@ -10494,32 +10455,13 @@ static int default_rebound_by(Compiler *c, int d, int after) {
   }
 }
 
-/* Does argument argv[k] of a call into m read a shared String slot as a
-   fresh copy (strbuf_read_copies) that its parameter takes as a value, a
-   String's bytes? Asked of plain positional arguments into requireds and
-   optionals in order, which fill the k-th parameter; a parameter that is
-   the handle takes the slot, a boxed one the handle's box, and an
-   initialize that only reads it the live bytes. */
-static int arg_reads_copy(Compiler *c, Scope *m, const int *argv, int argc, int k) {
-  const NodeTable *nt = c->nt;
-  if (!m || m->rest_idx >= 0 || argc > m->nparams || !strbuf_read_copies(c, argv[k])) return 0;
-  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
-  for (int i = 0; i < m->nrequired; i++) if (m->pdefault && m->pdefault[i] >= 0) return 0;
-  if (callee_has_kwarg(c, m, m->pnames[k])) return 0;
-  LocalVar *p = scope_local(m, m->pnames[k]);
-  Repr pr = repr_of_slot(c, p);
-  if (!p || pr.kind != RK_PTR || pr.as_ty != TY_STRING || pr.handle) return 0;
-  return !(m->name && sp_streq(m->name, "initialize") &&
-           ctor_param_reads_only(c, (int)(m - c->scopes), k));
-}
-
-static void emit_args_before_forced(Compiler *c, const int *argv, int argc, const int *after, int nafter,
-                                    const char *force, const char *hand, Buf *b);
+static void emit_args_before_with_handles(Compiler *c, const int *argv, int argc, const int *after, int nafter,
+                                          const char *hand, Buf *b);
 
 void arg_layout_param_map(Compiler *c, Scope *m, const int *argv, int argc, int *out);
-/* --share-strings: which of a call's values `vals` (source_values) bind a
-   parameter of m that is the shared handle (arg_layout_param_map); NULL
-   when none does. The caller frees it. */
+/* which of a call's values `vals` (source_values) bind a parameter of m that
+   is the shared handle (arg_layout_param_map); NULL when none does. The caller
+   frees it. */
 static char *arg_handle_params(Compiler *c, Scope *m, const int *argv, int argc, const int *vals, int nv) {
   if (!m || m->nparams <= 0 || nv <= 0) return NULL;
   int *out = sp_xmalloc(sizeof *out * (size_t)m->nparams);
@@ -10536,11 +10478,10 @@ static char *arg_handle_params(Compiler *c, Scope *m, const int *argv, int argc,
   return hand;
 }
 
-/* --share-strings: value v, which runs ahead of the binding
-   (emit_arg_first) into a parameter that is the handle
-   (arg_handle_params), and which the binding takes as that handle where it
-   runs at its slot (strbuf_arg_carries, emit_arg_or_default_fill): it runs
-   as the handle, which the binding takes (ran_first_handle), as
+/* value v, which runs ahead of the binding (emit_arg_first) into a parameter
+   that is the handle (arg_handle_params), and which the binding takes as that
+   handle where it runs at its slot (strbuf_arg_carries, emit_arg_or_default_fill):
+   it runs as the handle, which the binding takes (ran_first_handle), as
    emit_args_filled runs such a value into such a parameter. A value
    emit_arg_temp takes the handle of already, or a variable's or a write's,
    is left to it. 0 when v is not such a value. */
@@ -10561,13 +10502,7 @@ static int emit_arg_handle_first(Compiler *c, int v, int rebound) {
   return 1;
 }
 
-/* See codegen_internal.h. A copy an argument reads (arg_reads_copy) beside
-   another argument that allocates in the call -- another such copy, or an
-   effect the call runs in place -- is at risk: nothing holds it until the
-   call takes it, and a collection the other one runs frees it. It runs
-   first, into its rooted temp, with the arguments. An effect that runs
-   first itself is bound ahead of the call, and a value with no effect (an
-   interpolation) is built ahead of it by its own emission. */
+/* See codegen_internal.h. */
 int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
   int kwh = nt_argv_kwh(nt, argv, argc);
@@ -10581,50 +10516,31 @@ int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, B
   }
   for (int i = 0; i < nd; i++) ed += subtree_has_side_effect(c, dfl[i]);
   if ((ev && ed) || (kwh >= 0 && ev > 1) || kwh_out_of_order(c, m, kwh)) run = 1;
-  /* plain positional arguments only (arg_reads_copy): vals[] is argv[] */
-  char *cp = argc > 0 ? sp_xcalloc((size_t)argc * 2, 1) : NULL, *force = cp ? cp + argc : NULL;
-  if (argc > 0 && !cp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  int ncopy = 0;
-  for (int k = 0; k < argc; k++) ncopy += cp[k] = (char)arg_reads_copy(c, m, argv, argc, k);
-  for (int k = 0; k < argc && ncopy; k++) {
-    for (int j = 0; j < argc && cp[k] && !force[k]; j++)
-      force[k] = j != k && !arg_ran_first(argv[j], 0) &&
-                 (cp[j] || (!run && subtree_has_side_effect(c, argv[j]) && operand_allocates_beside(c, argv[j])));
-    run |= force[k];
-  }
   char *hand = run ? arg_handle_params(c, m, argv, argc, vals, nv) : NULL;
-  if (run) emit_args_before_forced(c, argv, argc, dfl, nd, ncopy ? force : NULL, hand, b);
-  free(vals); free(ds); free(dfl); free(cp); free(hand);
+  if (run) emit_args_before_with_handles(c, argv, argc, dfl, nd, hand, b);
+  free(vals); free(ds); free(dfl); free(hand);
   return run;
 }
 
-/* emit_args_before, each value `force` marks run first too: after every
-   other argument, last before the call. CRuby hands the callee the String
-   object, so the bytes it sees are the String's at the call, after a
-   later argument has appended to it; a copy runs no code, so taking it
-   last moves nothing else. A value a later argument can rebind is read
-   in its place, as before. */
-/* ...and each value `hand` marks (arg_handle_params) as the handle its
-   parameter takes, where it is one (emit_arg_handle_first). */
-static void emit_args_before_forced(Compiler *c, const int *argv, int argc, const int *after, int nafter,
-                                    const char *force, const char *hand, Buf *b) {
+/* emit_args_before, with each value `hand` marks (arg_handle_params) run as
+   the handle its parameter takes, where it is one (emit_arg_handle_first). */
+static void emit_args_before_with_handles(Compiler *c, const int *argv, int argc, const int *after, int nafter,
+                                          const char *hand, Buf *b) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   Buf *sv_pre = g_pre; g_pre = b;
-  for (int pass = 0; pass < 2; pass++)
-    for (int i = 0; i < nv; i++) {
-      int rb = value_rebound(c, vals, nv, i, after, nafter);
-      int late = force && force[i] && !rb;
-      if (late != pass || (hand && hand[i] && emit_arg_handle_first(c, vals[i], rb))) continue;
-      emit_arg_first(c, vals[i], rb || late, b);
-    }
+  for (int i = 0; i < nv; i++) {
+    int rb = value_rebound(c, vals, nv, i, after, nafter);
+    if (hand && hand[i] && emit_arg_handle_first(c, vals[i], rb)) continue;
+    emit_arg_first(c, vals[i], rb, b);
+  }
   g_pre = sv_pre;
   free(vals); free(ds);
 }
 
 /* See codegen_internal.h. */
 void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b) {
-  emit_args_before_forced(c, argv, argc, after, nafter, NULL, NULL, b);
+  emit_args_before_with_handles(c, argv, argc, after, nafter, NULL, b);
 }
 
 /* See codegen_internal.h. */
@@ -13241,10 +13157,6 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       /* one the call ran first (emit_args_before_binding) reads its temp, and
          so does one an outer emitter bound to a rooted temp */
       if (arg_ran_first(argv[k], argov_saved) || view_held(argv[k])) continue;
-      /* `+"lit"` into a parameter that is the handle because a Method
-         reaches it: the binding builds the handle from the literal itself
-         (emit_arg_or_default), and a copy made here first went unused */
-      if (!seq && dyn_handle_lit_arg(c, m, k, argv[k])) continue;
       /* --share-strings: a conditional with a handle (or a String Range's
          endpoint) on an arm, into a boxed parameter, is boxed arm by arm
          where it is bound (emit_boxed_cond_arms), each arm's box its own

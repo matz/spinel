@@ -1456,9 +1456,6 @@ void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
    to the bottom */
 int an_subtree_may_lend_local(Compiler *c, int node, const char *vn);
 int refl_im_params_call(Compiler *c, int id);
-/* `new` and `raise C, s` into an initialize: whether the initialize reads
-   its String parameter only without mutating or keeping it. */
-int ctor_param_reads_only(Compiler *c, int mi, int j);
 int an_indexed_each_source(const NodeTable *nt, int recv);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
 const char *an_memo_reader_ivar(Compiler *c, int mi);

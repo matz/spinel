@@ -15008,7 +15008,7 @@ int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
     LocalVar *pv0 = (ks->pnames && ks->pnames[a]) ? scope_local(ks, ks->pnames[a]) : NULL;
     TyKind pt0 = pv0 ? pv0->type : TY_UNKNOWN;
     TyKind at0 = atmp_ty[L->arg[a]];
-    if (pt0 == TY_STRBUF && pv0->str_shared && (ty_is_string(at0))) continue;
+    if (repr_of_slot(c, pv0).handle && ty_is_string(at0)) continue;
     /* --share-strings: a handle into a String parameter passes its bytes
        (emit_poly_temp_as reads the held handle) */
     if (pt0 == TY_STRING && at0 == TY_STRBUF) continue;

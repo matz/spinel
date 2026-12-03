@@ -405,19 +405,6 @@ typedef struct {
                        modifier `if`, one branch, a loop body), so the read
                        answers nil, and the slot starts nil as an
                        or-written one does */
-  int str_shared;   /* (TY_STRBUF) a shared-mutable string: it is aliased
-                       (`s2 = s1`) AND mutated in place, so the whole alias set
-                       holds the one sp_String* handle -- reads hand out the live
-                       buffer (no copy), assignment copies the handle, and
-                       `equal?` is handle identity, matching CRuby's mutable
-                       String object semantics (#3227). Plain TY_STRBUF (this
-                       flag 0) stays the copy-on-read build-in-a-loop refinement. */
-  int dyn_handle;   /* (params, TY_STRBUF) the shared handle because a Method
-                       naming the method (`method(:m)`) can reach it and the
-                       method appends to it (#6179). A literal or a temporary a
-                       caller passes has nobody else holding it, so it goes over
-                       as a handle with its bytes inside the object
-                       (sp_String_new_fresh), not a separate malloc'd block. */
   int poly_hash_pin; /* an empty-`{}` local handed to a TY_POLY parameter: the
                        callee writes through the reference with the boxed
                        accessors, which only persist to a PolyPoly hash, so the
@@ -919,9 +906,6 @@ typedef struct {
                                are different variables; a name used on one
                                side lays out nothing on the other. */
   SP_TY_FIELD TyKind *ivar_types;
-  unsigned char *ivar_str_shared; /* (#3227) the slot is a shared-mutable
-                                     string handle (sp_String *): survives
-                                     re-clears; post-fixpoint reasserts it */
   unsigned char *ivar_nullable_int; /* the slot holds a nilable scalar: some
                                      write to it can leave nil (its nil byte),
                                      so a read of it (or of its attr_reader)
@@ -1003,8 +987,6 @@ typedef struct {
   unsigned char *cvar_nullable_int; /* the Integer or Float class variable can
                                        hold nil (an oint), as
                                        ivar_nullable_int for an ivar */
-  unsigned char *cvar_str_shared;   /* --share-strings: the TY_STRBUF slot is
-                                       the shared handle, as ivar_str_shared */
   int ncvars, ccvars;
   char **readers;      /* attr reader method names (no '@') */
   int nreaders, creaders;
@@ -1981,7 +1963,6 @@ typedef struct {
   /* the scope + 1 whose block a yield under emit_proc_yield hands its
      arguments to (a proc form, or a method with a `&blk` it calls), or 0 */
   int proc_arg_src;
-  int share_applied;   /* the share rule has run on this program's types (share_rule_begin) */
   /* the operand-order record (order_plan.c): per operand list, where each
      operand is evaluated; built by the analysis phase operand_order */
   struct OrderFacts *order;

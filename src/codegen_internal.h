@@ -1927,18 +1927,18 @@ void emit_unbox_nilable_text(Compiler *c, TyKind t, const char *expr, Buf *b);
    emits the reader/writer pair as an expression, or answers 0 to leave the
    caller's direct-ivar shapes alone. See codegen_expr.c. */
 void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs, int value_form, int indent, Buf *b);
-void emit_slot_orw_value(Compiler *c, TyKind t, int elems_handle, const char *ref, int v, int is_or,
+void emit_slot_orw_value(Compiler *c, TyKind t, const char *ref, int v, int is_or,
                          const char *mark, Buf *b);
 /* the same for an Integer / Float slot that holds its nil: `niltest` (its
    nil's C test, NULL = never nil), and a field's class / ivar / prefix so
    the store keeps the nil bit (codegen_expr.c) */
-void emit_slot_orw_value_o(Compiler *c, TyKind t, int elems_handle, const char *ref, int v, int is_or,
+void emit_slot_orw_value_o(Compiler *c, TyKind t, const char *ref, int v, int is_or,
                            const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
 /* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
    `mark` as emit_slot_orw_value's */
-void emit_ivar_orw_value(Compiler *c, int id, TyKind t, int elems_handle, const char *ref, int v, int is_or,
+void emit_ivar_orw_value(Compiler *c, int id, TyKind t, const char *ref, int v, int is_or,
                          const char *mark, Buf *b);
-void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const char *pfx, TyKind t, int elems_handle,
+void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const char *pfx, TyKind t,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
@@ -2074,7 +2074,6 @@ void nameset_add(NameSet *s, const char *nm);
    enclosing scope -> `(*_cell_x)`; otherwise the plain `lv_x`. Reads and
    writes share this (a cell deref is a valid lvalue). */
 void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b);
-void emit_poly_lift_ref(const char *ref, Buf *b);
 int strbuf_marked_yields_handle(Compiler *c, int v);
 void emit_scope_local_ref(Compiler *c, Scope *s, const char *name, Buf *b);
 void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b);
@@ -2293,14 +2292,19 @@ static inline const char *isa_match_name(const NodeTable *nt, int arg, char *buf
       (is_builtin_exception_name(q) || builtin_class_id(q) != 0)) return q;
   return l;
 }
-/* ...the same for a constant naming a class of the program: that class's
-   name, as the load record resolves the reference (const_node_class_index),
-   so an alias (`Money = Support::Money`) tests the class it holds */
+/* ...the same for a constant naming a class of the program or a builtin
+   (including constant aliases such as `Money = Support::Money`, `I = Integer`):
+   that class's name via const_node_class_ref / const_node_builtin_name */
 static inline const char *isa_match_class_name(Compiler *c, int arg, char *buf, size_t bufsz) {
   NodeKind k = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
   if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
-    int ci = const_node_class_index(c, arg);
-    if (ci >= 0 && c->classes[ci].name) return c->classes[ci].name;
+    int ref = const_node_class_ref(c, arg);
+    if (ref != CLASS_REF_NONE) {
+      const char *nm = comp_class_ref_name(c, ref);
+      if (nm) return nm;
+    }
+    const char *bn = const_node_builtin_name(c, arg);
+    if (bn) return bn;
   }
   return isa_match_name(c->nt, arg, buf, bufsz);
 }
@@ -2309,8 +2313,16 @@ static inline const char *isa_match_class_name(Compiler *c, int arg, char *buf, 
 static inline const char *isa_match_class(Compiler *c, int arg, char *buf, size_t bufsz, int *ci) {
   NodeKind k = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
   if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
-    int n = const_node_class_index(c, arg);
-    if (n >= 0 && c->classes[n].name) { *ci = n; return c->classes[n].name; }
+    int ref = const_node_class_ref(c, arg);
+    if (CLASS_REF_IS_PROG(ref) && c->classes[ref].name) { *ci = ref; return c->classes[ref].name; }
+    *ci = -1;
+    if (CLASS_REF_IS_CORE(ref)) {
+      const char *nm = core_class_name(CLASS_REF_TO_CORE(ref));
+      if (nm) return nm;
+    }
+    const char *bn = const_node_builtin_name(c, arg);
+    if (bn) return bn;
+    return isa_match_name(c->nt, arg, buf, bufsz);
   }
   *ci = -1;
   return isa_match_name(c->nt, arg, buf, bufsz);
@@ -2500,7 +2512,6 @@ int str_append_chain(Compiler *c, int recv, int *chain, int *base);
 int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv);
 int emit_str_append_chain_handle(Compiler *c, int id, Buf *b);
 int kwh_only_spreads(const NodeTable *nt, int kwh);
-void emit_str_array_handles(Compiler *c, int v, Buf *b);
 int elem_param_is_handle(const LocalVar *lv, TyKind et);
 const char *int_arith_fn(const char *op);
 const char *bigint_arith_fn(const char *op);
@@ -2657,7 +2668,7 @@ int each_split_applies(Compiler *c, int id);
 /* The condition the dispatch's enum-proc arm tests `_t<tv>` with: an Array,
    Hash, Range, String Range or Enumerator (codegen_poly_plan.c) */
 void emit_penum_kind_test(Buf *b, int tv);
-/* the `&& ...` that keeps an Array subclass instance whose class answers
+/* the `&& ...` that keeps an Array (or Hash) subclass instance whose class answers
    `name` itself out of a builtin arm's test of `_t<tv>` (codegen_poly_plan.c) */
 void emit_arysub_own_name_exclusions(Compiler *c, int id, const char *name, Buf *b, int tv);
 void emit_obj_alloc_expr(Compiler *c, int cid, const char *rtid, Buf *b);
@@ -3262,7 +3273,7 @@ int view_const_slot(Compiler *c, int id);
 int view_push_const_slot(Compiler *c, int id, int temp);
 /* One representation flag of node id seen as v for one nested emission,
    restored by view_pop (or view_unwind on a refusal) like a type view. */
-enum { VR_STRBUF_BOX, VR_HANDLE_DEMAND, VR_POLY_LIFT, VR_NILNARROW, VR_NIL_TESTED, VR_HEAD_HELD, VR_DISCARDED,
+enum { VR_STRBUF_BOX, VR_HANDLE_DEMAND, VR_NILNARROW, VR_NIL_TESTED, VR_HEAD_HELD, VR_DISCARDED,
        VR_STR_SHADOW };
 int view_push_repr(Compiler *c, int id, int flag, int v);
 void view_unwind(int mark);   /* back to a view_mark(): views, arm contexts and bindings */

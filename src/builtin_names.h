@@ -934,4 +934,5 @@ int is_method_list_call(const char *n);    /* attr attr_reader attr_writer attr_
    caller that emits one compare each. */
 int is_allocator_undefined_class(const char *n);
 const char *allocator_undefined_class_at(int i);
+const char *builtin_enumerator_flag_field(const char *cls);
 #endif

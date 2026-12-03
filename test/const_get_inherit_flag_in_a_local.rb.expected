@@ -1,0 +1,20 @@
+"uninitialized constant File::RDONLY"
+false
+"uninitialized constant Own::LIMIT"
+"own"
+false
+true
+"uninitialized constant Own::LIMIT"
+false
+0
+true
+7
+true
+false
+true
+false
+true
+NameError
+7
+7
+false

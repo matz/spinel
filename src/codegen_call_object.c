@@ -9,7 +9,6 @@
 #include "repr.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
-#include "share.h"
 #include <ctype.h>
 
 /* The instance_eval / instance_exec blocks being spliced, innermost last:
@@ -568,7 +567,8 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           deserves. */
        (nt_kind(nt, recv) == NK_ConstantPathNode && ({
           char _prq[192];
-          const char *_prn = isa_const_qualname(nt, recv, _prq, sizeof _prq);
+          const char *_prn = const_node_builtin_name(c, recv);
+          if (!_prn) _prn = isa_const_qualname(nt, recv, _prq, sizeof _prq);
           _prn && (builtin_class_id(_prn) != 0 || is_builtin_exception_name(_prn)); })))) {
     char rq[192];
     int rci = -1;

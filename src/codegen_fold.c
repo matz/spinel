@@ -3,7 +3,6 @@
 #include "repr.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
-#include "share.h"
 #include "value_pos.h"
 #include <ctype.h>
 
@@ -9814,9 +9813,6 @@ static int arg_temp_conversion(Compiler *c, int v, TyKind at) {
      String (or a sequence ending in one): the handle its box holds is
      taken where the call runs */
   if (strbuf_poly_user_base(c, v) >= 0) return 1;
-  /* So does a call result lifted into the handle for a boxed parameter: the
-     handle its method publishes is taken where the call runs. */
-  if (comp_poly_strbuf_lift_stored(c, v) && strbuf_value_carries(c, v)) return 1;
   /* --share-strings: and so does a bang on a handle or a box, or a
      conditional with one on an arm, which a parameter that is the handle
      takes as its receiver's String or nil (strbuf_arg_carries) */
@@ -13111,10 +13107,9 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
          where it is bound (emit_boxed_cond_arms), each arm's box its own
          object; hoisted here as the selected arm's bytes, the box held
          another one (a call in its predicate allocated, so it was). Its arms
-         are variables, which are rooted where they live. One the analysis
-         lifted (poly_strbuf_lift) is bound as its handle below. */
+         are variables, which are rooted where they live. */
       if (!seq && at == TY_STRING && m->pnames[k] &&
-          repr_of_slot(c, scope_local(m, m->pnames[k])).kind == RK_BOXED && !comp_poly_strbuf_lift_stored(c, argv[k]) &&
+          repr_of_slot(c, scope_local(m, m->pnames[k])).kind == RK_BOXED &&
           arg_native_string_tail(c, argv[k]) < 0 &&
           (strbuf_cond_has_handle_leaf(c, argv[k]) || strbuf_srange_arm(c, argv[k]))) root = 0;
       /* a bare read is already rooted where it lives */
@@ -13153,7 +13148,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       /* --share-strings: a value that hands on a shared String's handle (a
          route, `s << x`) into a parameter that is the handle runs as that
          handle, which the binding takes (ran_first_handle) */
-      if ((repr_of_slot(c, hp).kind == RK_STRBUF || (repr_of_slot(c, hp).kind == RK_BOXED && comp_poly_strbuf_lift_stored(c, argv[k]))) &&
+      if (repr_of_slot(c, hp).kind == RK_STRBUF &&
           at == TY_STRING && strbuf_arg_carries(c, argv[k])) {
         emit_strbuf_handle_of(c, argv[k], &hb);
         emit_indent(g_pre, g_indent);
@@ -14816,12 +14811,19 @@ else {
 
 
 
-/* True if `recv` names the constant `name` either as a bare ConstantReadNode
-   or as a root-anchored absolute path `::name` (ConstantPathNode, no parent). */
+/* True if `recv` names the constant `name` as a bare ConstantReadNode, a
+   root-anchored absolute path `::name`, or a constant alias resolving to that
+   builtin class/module. */
 int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name) {
   if (recv < 0) return 0;
   NodeKind rk = nt_kind(nt, recv);
   if (rk == NK_NONE) return 0;
+  if (nt_is_const_ref_kind(rk)) {
+    const char *bn = const_node_builtin_name((Compiler *)c, recv);
+    if (bn) return sp_streq(bn, name);
+    int rci = const_node_class_index((Compiler *)c, recv);
+    if (rci >= 0 && comp_class_in_namespace(c, rci)) return 0;
+  }
   if (rk == NK_ConstantReadNode ||
       (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) {
     const char *n = key_name(c, recv);

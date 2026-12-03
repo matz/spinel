@@ -25,7 +25,6 @@
 #include "codegen.h"
 #include "analyze.h"
 #include "repr.h"
-#include "share.h"
 #include "csplit.h"
 #include "unit_cache.h"
 #include "decide.h"

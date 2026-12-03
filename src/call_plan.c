@@ -13079,8 +13079,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
 
   /* The receiver's constant name, for the limits that are keyed on it. */
   NodeKind rty_k = nt_kind(nt, recv);
-  const char *rcn = (nt_is_const_ref_kind(rty_k))
-                    ? key_name(c, recv) : NULL;
+  const char *rcn = nt_is_const_ref_kind(rty_k) ? const_node_builtin_name(c, recv) : NULL;
+  if (!rcn && nt_is_const_ref_kind(rty_k)) rcn = key_name(c, recv);
   const char *why = hit >= 0 ? tbl[hit].why : NULL;
   if (why) *lx = LX_NAME;
 
@@ -19960,7 +19960,18 @@ void ver_cells_settle(Compiler *c) {
     if (!g || !g->ver_cell || !(ver_scope_written(in) || (makes && in->entry != ENTRY_NONE))) continue;
     if (k != NK_GlobalVariableWriteNode || !nt_int(nt, id, "ver_cell", 0) || !an_node_dropped(c, id)) ver_cell_keep(c, nm);
   }
-  /* (a guarded call's cell: kept where the call is in a scope the C writes) */
+  /* (a guarded call's cell: ask cplan_user for written calls naming a
+     visibility-guarded history so cells read only by codegen are recorded
+     before settlement, then keep every cell a written call reads) */
+  int nvr0 = any ? c->nver_vis_reads : 0;
+  for (int i = 0; i < nvr0; i++) {
+    if (c->ver_vis_reads[i].call >= 0 || c->ver_vis_reads[i].live) continue;
+    const char *vnm = c->ver_vis_reads[i].name;
+    for (int id = an_calls_named_first(c, vnm); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode || !ver_scope_written(comp_scope_of(c, id))) continue;
+      (void)cplan_user(c, id);
+    }
+  }
   for (int i = 0; any && i < c->nver_vis_reads; i++) {
     char cell[32];
     if (c->ver_vis_reads[i].live) ver_cell_name(c->ver_vis_reads[i].cell, cell);

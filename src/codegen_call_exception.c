@@ -8,7 +8,6 @@
 #include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "share.h"
 #include "codegen_call_arms.h"
 
 static void emit_exc_own_render_raw(Compiler *c, int id, int recv, int xcm, const CallPlan *plan, Buf *b) {
@@ -214,7 +213,7 @@ const char *isa_exc_class_name(Compiler *c, int arg, char *buf, size_t bufsz) {
   const char *qn = isa_const_qualname(c->nt, arg, buf, bufsz);
   if (!qn) return NULL;
   int qi = const_node_class_index(c, arg);
-  const char *rn = qi >= 0 ? class_ruby_name(c, qi) : NULL;
+  const char *rn = qi >= 0 ? class_ruby_name(c, qi) : const_node_builtin_name(c, arg);
   if (!rn) return qn;
   snprintf(buf, bufsz, "%s", rn);
   return buf;
@@ -1034,7 +1033,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
       int xc = cn ? const_node_match_class_or_named(c, av[0]) : -1;
       /* a reopened builtin exception is still the builtin: raised by name,
          through the reopening's own initialize when it has one */
-      if (cn && is_exc_name(cn) && (xc < 0 || is_builtin_reopen(cn))) {
+      if (cn && is_exc_name(cn) && (xc < 0 || class_is_builtin_reopen(c, xc))) {
         int rim = exc_builtin_reopen_initialize(c, id, cn, 0, NULL);
         if (rim >= 0) {
           buf_puts(b, raise_fn("sp_raise_exc"));
@@ -1105,7 +1104,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
       int xc = cn ? const_node_match_class_or_named(c, av[0]) : -1;
       /* a reopened builtin exception is still the builtin: raised by name,
          through the reopening's own initialize when it has one */
-      if (cn && is_exc_name(cn) && (xc < 0 || is_builtin_reopen(cn))) {
+      if (cn && is_exc_name(cn) && (xc < 0 || class_is_builtin_reopen(c, xc))) {
         int rim = exc_builtin_reopen_initialize(c, id, cn, 1, &av[1]);
         if (rim >= 0) {
           buf_puts(b, raise_fn("sp_raise_exc"));

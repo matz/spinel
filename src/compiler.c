@@ -2,7 +2,6 @@
 #include <assert.h>
 #include "compiler.h"
 #include "sp_strtab.h"
-#include "share.h"
 #include "repr.h"
 #include "order_plan.h"
 #include "analyze.h"
@@ -139,7 +138,6 @@ AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
   X(strbuf_box,           unsigned char) \
   X(strbuf_handle_demand, unsigned char) \
   X(strbuf_read_raw,      unsigned char) \
-  X(poly_strbuf_lift,     unsigned char) \
   X(nil_tested,           unsigned char) \
   X(head_held,            unsigned char) \
   X(value_discarded,      unsigned char) \
@@ -607,7 +605,6 @@ static void free_lv_vec(LocalVar *v, int n) {
 #define CLASS_IVAR_ARRAYS(X) \
   X(ivar_types,               TyKind) \
   X(ivar_str_shared,          unsigned char) \
-  X(ivar_elems_shared,        unsigned char) \
   X(ivar_int_table,           unsigned char) \
   X(ivar_oa_type,             TyKind) \
   X(ivar_oa_seed,             int) \
@@ -4758,6 +4755,7 @@ int comp_chain_includes_core(Compiler *c, int cid, const char *mod) {
 int comp_const_path_on_math(Compiler *c, int par_id) {
   NodeKind k = nt_kind(c->nt, par_id);
   if (!nt_is_const_ref_kind(k)) return 0;
+  if (const_recv_core_class(c, par_id) == CORE_MATH) return 1;
   const char *nm = nt_str(c->nt, par_id, "name");
   if (nm && sp_streq(nm, "Math")) return 1;
   int ci = const_node_class_index(c, par_id);

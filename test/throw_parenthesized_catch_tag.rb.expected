@@ -1,0 +1,17 @@
+:paren
+:nested
+f 1
+:seq
+f 2
+f 3
+:seq_nested
+nil
+:after
+f 4
+:inner2
+:string
+f 5
+:string_seq
+:symbol
+UncaughtThrowError
+:not_caught

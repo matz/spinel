@@ -1,0 +1,7 @@
+"v1 a"
+[E, "v1 b"]
+"v1 c"
+[ArgumentError, "d"]
+[RuntimeError, "e"]
+"1-2"
+NoMethodError

@@ -7,7 +7,6 @@
 #include "codegen_poly.h"
 #include "repr.h"
 #include "call_plan.h"
-#include "share.h"
 #include "codegen_call_arms.h"
 
 /* ---- --plan-check: the arms one emitted switch wrote ----
@@ -29,9 +28,10 @@ void emit_penum_kind_test(Buf *b, int tv) {
                 "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE)",
              tv, tv, tv, tv, tv, tv, tv);
 }
-/* (codegen_internal.h) an Array subclass instance is boxed as its Array:
-   one whose class answers `name` itself keys the dispatch to its own arm
-   (emit_poly_dispatch_key_top), so the builtin arm leaves it alone */
+/* (codegen_internal.h) an Array (or Hash) subclass instance is boxed as its
+   Array (or Hash): one whose class answers `name` itself keys the dispatch
+   to its own arm (emit_poly_dispatch_key_top), so the builtin arm, a block
+   walk over the container included, leaves it alone */
 void emit_arysub_own_name_exclusions(Compiler *c, int id, const char *name, Buf *b, int tv) {
   if (!name || !program_has_arysub(c)) return;
   for (int k = 0; k < c->nclasses; k++)

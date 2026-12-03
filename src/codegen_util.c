@@ -1,5 +1,4 @@
 #include "codegen_internal.h"
-#include "share.h"
 #include "call_plan.h"
 #include "repr.h"
 #include "holder.h"
@@ -2313,6 +2312,8 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
     if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
     if (repr_slot_read_kind(vk) && !arg_ran_first(node, 0) && !arg_ran_first(vn, 0) &&
         strbuf_var_handle(c, vn, b)) return 1;
+    if (!arg_ran_first(node, 0) && !arg_ran_first(vn, 0) && emit_strbuf_route(c, vn, b))
+      return 1;
     emit_expr(c, node, b);
     return 0;
   }
@@ -2349,16 +2350,6 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   if (k == NK_StringNode && repr_frozen_literal(c, node)) return 0;
   int var = repr_var_read_kind(k);
   return !(var && repr_of(c, node).handle);
-}
-/* A POLY variable's slot `ref` lifted into the shared handle as it is read
-   (sp_poly_strbuf_lift, #6179): the lifted value is taken into a temp first
-   and stored after, so the store into a captured local's cell follows its
-   write barrier with nothing allocating in between. Stored in one
-   expression, the barrier could run before the lift allocated, and a
-   collection there could age the cell past it. */
-void emit_poly_lift_ref(const char *ref, Buf *b) {
-  int t = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = sp_poly_strbuf_lift(%s); %s = _t%d; _t%d; })", t, ref, ref, t, t);
 }
 void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b) {
   emit_scope_local_ref(c, scope_node >= 0 ? comp_scope_of(c, scope_node) : NULL, name, b);
@@ -5311,13 +5302,7 @@ void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
     RCCT(CF_FIT);
     return;
   case CF_BOX:
-    /* (a String into a boxed slot the rule shares: emit_boxed's lift) */
-    if (node >= 0 && comp_poly_strbuf_lift_stored(c, node) && from == TY_STRING) {
-      buf_puts(b, "sp_poly_strbuf_lift(");
-      emit_boxed_text(c, from, text, b);
-      buf_puts(b, ")");
-    }
-    else emit_boxed_text(c, from, text, b);
+    emit_boxed_text(c, from, text, b);
     RCCT(CF_BOX); return;
   case CF_NIL_SENT:
     /* A value with no C type of its own -- a call that answers nothing, a
@@ -6613,6 +6598,24 @@ int emit_catch_tag(Compiler *c, int id, Buf *b) {
   if (k == NK_SymbolNode) { emit_str_literal(b, nt_str(c->nt, id, "value")); return 0; }
   Repr tr = repr_of(c, id);
   TyKind t = tr.as_ty;
+  /* a parenthesised tag, `(o)` or `(f; o)`, is the tag its last statement
+     is: a variable that holds the shared handle (an argumentless catch's
+     own tag) is matched by the handle, after the statements before it
+     ran. Read as a value the parentheses answer a copy, which matched
+     nothing. */
+  if (k == NK_ParenthesesNode && ty_is_string(t)) {
+    int tail = -1;
+    if (vp_one(c->nt, id, VPS_NONE | VP_PARENS_ONLY, &tail) == VP1_NODE && tail != id &&
+        repr_var_read_kind(nt_kind(c->nt, tail)) && strbuf_slot_has(c, tail)) {
+      if (nt_paren_single(c->nt, id) == tail) return emit_catch_tag(c, tail, b);
+      Buf tb; memset(&tb, 0, sizeof tb);
+      int tk = emit_catch_tag(c, tail, &tb);
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b);
+      buf_printf(b, "), %s)", tb.p ? tb.p : "NULL");
+      free(tb.p);
+      return tk;
+    }
+  }
   /* a variable holding the shared handle is that String, whichever face
      its read is typed as: a read of the handle hands out a copy */
   Buf href; memset(&href, 0, sizeof href);
@@ -6771,37 +6774,6 @@ int hash_opw_okey(Compiler *c, int key, TyKind rt) {
 /* that boxed key temp as the read's sp_oint key */
 void emit_opw_okey_read(const char *t, Buf *b) {
   buf_printf(b, "sp_poly_okey(%s)", t);
-}
-
-/* Box a String Array's elements with their existing handles. */
-void emit_str_array_handles(Compiler *c, int v, Buf *b) {
-  /* a String Range's minmax: its min and max as they answer them, the
-     endpoints themselves (sp_srange_extreme_h), not copies */
-  int u = nt_paren_single(c->nt, v);
-  if (u >= 0 && nt_kind(c->nt, u) == NK_CallNode && is_minmax_pair(nt_str(c->nt, u, "name")) &&
-      nt_ref(c->nt, u, "arguments") < 0 && nt_ref(c->nt, u, "block") < 0 && nt_ref(c->nt, u, "receiver") >= 0 &&
-      comp_ntype(c, nt_ref(c->nt, u, "receiver")) == TY_STR_RANGE && cplan_user(c, u).dispatch == CP_NONE &&
-      !cplan_builtin_overridden(c, "Range", "minmax")) {
-    int tr = ++g_tmp, tp = ++g_tmp;
-    buf_printf(b, "({ sp_StrRange _t%d = ", tr);
-    emit_expr(c, nt_ref(c->nt, u, "receiver"), b);
-    buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
-                  " sp_PolyArray_push(_t%d, sp_box_nullable_obj(sp_srange_extreme_h(_t%d, 0), SP_BUILTIN_STRBUF));"
-                  " sp_PolyArray_push(_t%d, sp_box_nullable_obj(sp_srange_extreme_h(_t%d, 1), SP_BUILTIN_STRBUF)); _t%d; })",
-               tr, tp, tp, tp, tr, tp, tr, tp);
-    return;
-  }
-  int ta = ++g_tmp, tp = ++g_tmp, ti = ++g_tmp;
-  buf_printf(b, "({ sp_StrArray *_t%d = ", ta);
-  emit_expr(c, v, b);
-  /* (one-String mode: a nil Array stays nil -- `s&.split(",")` -- where
-     the loop built an empty one). The copy stands for the same Ruby
-     object, so it keeps the frozen flag (`@b = ["x"].freeze`). */
-  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = _t%d ? sp_PolyArray_new() : NULL; SP_GC_ROOT(_t%d);"
-                " for (sp_int _t%d = 0; _t%d && _t%d < sp_StrArray_length(_t%d); _t%d++)"
-                " sp_PolyArray_push(_t%d, sp_box_nullable_obj(sp_StrArray_get_e(_t%d, _t%d),"
-                " SP_BUILTIN_STRBUF)); if (_t%d) _t%d->frozen = _t%d->frozen; _t%d; })",
-             ta, tp, ta, tp, ti, ta, ti, ta, ti, tp, ta, ti, tp, tp, ta, tp);
 }
 /* --share-strings: is block parameter lv, bound to an element of kind et, a
    slot the scope holds as the shared handle (TY_STRBUF) over a String
@@ -7995,6 +7967,7 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
   if (mod >= 0 && mod < c->nclasses &&
       !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod))
     return exact ? 0 : tmc_prog_module_in_builtin(c, self_cls, mod);
+  if (cn && !strncmp(cn, "Thread::", 8) && is_thread_class_name(cn + 8)) cn += 8;
   if (sp_streq(cn, self_cls)) return 1;
   if (exact) return 0;
   if (is_object_root(cn)) return 1;
@@ -8995,7 +8968,7 @@ const char *res_zero(Compiler *c, TyKind res, int res_o) {
 
 /* `@x ||= v` / `&&=` at write node `id` (ivar type t, slot text ref): the
    field's nil bit or the oint static decides the test and keeps the bit */
-void emit_ivar_orw_value(Compiler *c, int id, TyKind t, int elems_handle, const char *ref, int v, int is_or,
+void emit_ivar_orw_value(Compiler *c, int id, TyKind t, const char *ref, int v, int is_or,
                          const char *mark, Buf *b) {
   int cid, iv, k = oint_kind(t) ? ivar_node_slot(c, id, &cid, &iv) : 0;
   char pfx[128], nt[300];
@@ -9006,21 +8979,21 @@ void emit_ivar_orw_value(Compiler *c, int id, TyKind t, int elems_handle, const 
     snprintf(pfx, sizeof pfx, "%s%s", g_self, g_self_deref);
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
     if (want_o) buf_puts(b, "({ (void)(");
-    emit_slot_orw_value_o(c, t, 0, ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value_o(c, t, ref, v, is_or, nt, cid, iv, pfx, mark, b);
     if (want_o) buf_printf(b, "); ((%s){ %s, %s != 0 }); })", oint_ctype(t), ref, nt);
   }
   else if (k == 2 && civ_is_oint(c, cid, iv)) {
     snprintf(nt, sizeof nt, "%s.nil", ref);
     if (!want_o) buf_puts(b, "(");
-    emit_slot_orw_value_o(c, t, 0, ref, v, is_or, nt, -1, -1, NULL, mark, b);
+    emit_slot_orw_value_o(c, t, ref, v, is_or, nt, -1, -1, NULL, mark, b);
     if (!want_o) buf_puts(b, ").v");
   }
-  else emit_slot_orw_value(c, t, elems_handle, ref, v, is_or, mark, b);
+  else emit_slot_orw_value(c, t, ref, v, is_or, mark, b);
 }
 /* `obj.x ||= v` through the attribute's field (class cid, ivar iv, receiver
    temp recv such as "_t3", prefix pfx such as "_t3->"). The store is the
    writer's `@x = v`: a frozen receiver refuses it, where the store runs. */
-void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const char *pfx, TyKind t, int elems_handle,
+void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const char *pfx, TyKind t,
                          const char *ref, int v, int is_or, const char *mark, Buf *b) {
   char nt[300];
   Buf fz; memset(&fz, 0, sizeof fz);
@@ -9029,9 +9002,9 @@ void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const c
   g_orw_store_guard = fz.p;
   if (oint_kind(t) && iv >= 0 && ivar_has_nilbit(c, cid, iv)) {
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
-    emit_slot_orw_value_o(c, t, 0, ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value_o(c, t, ref, v, is_or, nt, cid, iv, pfx, mark, b);
   }
-  else emit_slot_orw_value(c, t, elems_handle, ref, v, is_or, mark, b);
+  else emit_slot_orw_value(c, t, ref, v, is_or, mark, b);
   g_orw_store_guard = sv_guard;
   free(fz.p);
 }

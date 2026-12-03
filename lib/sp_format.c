@@ -543,7 +543,7 @@ sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s
   }
   if (!any) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Rational(): \"%s\"", s));
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
   }
   if (*p == 'e' || *p == 'E') {
     const char *q = p + 1;
@@ -565,7 +565,7 @@ sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s
     }
     if (!anyd) {
       if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-      sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Rational(): \"%s\"", s));
+      sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
     }
     if (z) {
       if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
@@ -576,7 +576,7 @@ sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
   if (*p) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Rational(): \"%s\"", s));
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
   }
   if (ovf && ovf_out) { *ovf_out = 1; return sp_rational_new(0, 1); }
   if (ovf) return sp_str_to_r_strict_wide(s);

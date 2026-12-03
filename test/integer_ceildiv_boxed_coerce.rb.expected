@@ -1,0 +1,16 @@
+[TypeError, "nil can't be coerced into Integer"]
+[TypeError, ":s can't be coerced into Integer"]
+[TypeError, "Array can't be coerced into Integer"]
+[TypeError, "String can't be coerced into Integer"]
+[TypeError, "true can't be coerced into Integer"]
+[TypeError, "Hash can't be coerced into Integer"]
+4
+4
+5
+3
+4
+-3
+1
+[ZeroDivisionError, "divided by 0"]
+393530540239137101142
+[TypeError, "nil can't be coerced into Integer"]

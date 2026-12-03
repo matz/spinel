@@ -1117,6 +1117,9 @@ sp_RbVal sp_encoding_default_internal(void);
 sp_RbVal sp_encoding_set_default_external(sp_RbVal v);
 sp_RbVal sp_encoding_set_default_internal(sp_RbVal v);
 sp_PolyArray *sp_encoding_list(void);
+sp_StrArray *sp_encoding_names_of(sp_RbVal e);   /* Encoding#names */
+sp_StrArray *sp_encoding_name_list(void);
+sp_StrStrHash *sp_encoding_aliases(void);
 /* force_encoding's tag for an Encoding or a name known at run time */
 int sp_force_encoding_mode(sp_RbVal enc);
 sp_RbVal sp_box_nullable_str(const char *v);

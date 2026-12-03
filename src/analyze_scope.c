@@ -2,7 +2,6 @@
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "share.h"
 #include "value_pos.h"
 #include "holder.h"
 #include "method_table_check.h"
@@ -881,27 +880,44 @@ static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
     if (ci < 0) ci = elab_class_ref_one(c, v);
     if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
     char path[512] = "";
-    if (vk == NK_ConstantPathNode) const_path_written(nt, v, path, sizeof path);
+    if (vk == NK_ConstantPathNode) {
+      const char *en = const_node_errno_name(c, v);
+      if (en) return en;
+      const_path_written(nt, v, path, sizeof path);
+    }
     if (path[0]) {
       ci = comp_class_at_ruby_path(c, path);
       if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
     }
     const char *vn = nt_str(nt, v, "name");
     if (vn && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(nt, v, "parent") < 0))) {
-      ci = comp_class_at_ruby_path(c, vn);
-      if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
-      if (is_builtin_class_name(vn)) {
-        if (out_ci) *out_ci = comp_builtin_class_named(c, vn);
-        return vn;
+      int lex_ambig = 0;
+      if (vk == NK_ConstantReadNode) {
+        Scope *vsc = comp_scope_of(c, v);
+        for (int ec = vsc ? vsc->class_id : -1, d = 0;
+             ec >= 0 && ec != c->toplevel_class && ec != comp_core_class(c, CORE_OBJECT) && d < 16;
+             ec = c->classes[ec].enclosing_class, d++) {
+          const char *ern = class_ruby_name(c, ec);
+          if (!ern) continue;
+          char qn[512];
+          snprintf(qn, sizeof qn, "%s::%s", ern, vn);
+          if (comp_class_at_ruby_path(c, qn) >= 0) { lex_ambig = 1; break; }
+        }
+      }
+      if (!lex_ambig) {
+        ci = comp_class_at_ruby_path(c, vn);
+        if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
+        if (is_builtin_class_name(vn)) {
+          if (out_ci) *out_ci = comp_builtin_class_named(c, vn);
+          return vn;
+        }
       }
     }
+    int ec = comp_node_explicit_class(c, v);
+    if (ec >= 0) { if (out_ci) *out_ci = ec; return c->classes[ec].name; }
     const char *kn = key_name(c, v);
     if (kn && comp_class_c_name_exists(c, kn)) {
-      if (out_ci) {
-        long long qcls = nt_int(nt, v, "qc_cls", 0);
-        if (qcls > 0 && qcls <= c->nclasses) *out_ci = (int)qcls - 1;
-        else *out_ci = comp_class_at_ruby_path(c, kn);
-      }
+      if (out_ci) *out_ci = comp_class_at_ruby_path(c, kn);
       return kn;
     }
     return NULL;
@@ -924,15 +940,15 @@ static const char *resolve_alias_value(Compiler *c, int v) {
    readers below asked every write of the program at each question, a
    rescan per constant read that made a program of many constants quadratic
    (scale-test's splices, a constant per block: #11387). A write's key is
-   its string fields' (ckey, ckey_at, name: const_key_at), so the index
-   stands while the table's count and version do, which count every node
-   added and every string rewritten. */
-static struct { const NodeTable *nt; int cnt; unsigned ver; int cap; const char **key; int *id; } g_cwk;
+   its ConstId's (elab_const_keys) or its name (const_key_at), so the index
+   stands while the table's count and version and the keys' generation do,
+   which count every node added, every string rewritten, and every keying. */
+static struct { const NodeTable *nt; int cnt; unsigned ver; int gen; int cap; const char **key; int *id; } g_cwk;
 static unsigned cwk_slot(const char *k, int cap) { return sp_strhash(k) & (unsigned)(cap - 1); }
 static int cw_first(Compiler *c, const char *cname) {
   const NodeTable *nt = c->nt;
   if (!cname) return -1;
-  if (g_cwk.nt != nt || g_cwk.cnt != nt->count || g_cwk.ver != nt->version) {
+  if (g_cwk.nt != nt || g_cwk.cnt != nt->count || g_cwk.ver != nt->version || g_cwk.gen != elab_const_keys_gen(c)) {
     int nw = 0;
     NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) { (void)id; nw++; }
     int cap = 16;
@@ -949,7 +965,7 @@ static int cw_first(Compiler *c, const char *cname) {
       if (!g_cwk.key[h]) { g_cwk.key[h] = k; g_cwk.id[h] = id; }
       else g_cwk.id[h] = -2;   /* reassigned: not a single-write class alias */
     }
-    g_cwk.nt = nt; g_cwk.cnt = nt->count; g_cwk.ver = nt->version;
+    g_cwk.nt = nt; g_cwk.cnt = nt->count; g_cwk.ver = nt->version; g_cwk.gen = elab_const_keys_gen(c);
   }
   for (unsigned h = cwk_slot(cname, g_cwk.cap); g_cwk.key[h]; h = (h + 1) & (unsigned)(g_cwk.cap - 1))
     if (sp_streq(g_cwk.key[h], cname)) return g_cwk.id[h] >= 0 ? g_cwk.id[h] : -1;
@@ -3032,10 +3048,71 @@ static const char *member_symbol_fold(Compiler *c, int node, int *str) {
    `name = :port; Struct.new(name)` still names the member) (#3112). A
    local with any other or conflicting write is unresolvable -> NULL. *str
    is set when some answer is a String. */
+static const char *resolve_member_symbol_d(Compiler *c, int node, int depth, int *str);
+/* Is node n written at the file's top level, where self is main: under no
+   class, module or singleton class body, def, block or lambda? (par:
+   comp_parent_map) */
+static int member_at_main_top(const NodeTable *nt, const int *par, int n) {
+  for (int p = par[n]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return 1;
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode ||
+        k == NK_BlockNode || k == NK_LambdaNode) return 0;
+  }
+  return 1;
+}
+/* A receiverless call of main's method that answers a member name
+   (`def name = :n; Data.define(name)`): the call written at the top level,
+   the program's only def of the name a plain one of the file's top level
+   written ahead of it, with no parameters and one expression the compiler
+   resolves. A Symbol or String of the name anywhere (define_method,
+   alias_method, private :name, send) may make or change the method, so it
+   leaves the name to the run time, as another def of it does. */
+static const char *member_symbol_main_def(Compiler *c, int node, int depth, int *str) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, node, "receiver");
+  const char *nm = nt_str(nt, node, "name");
+  if (!nm || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_ref(nt, node, "arguments") >= 0 ||
+      nt_ref(nt, node, "block") >= 0)
+    return NULL;
+  const int *par = comp_parent_map(c);
+  if (!member_at_main_top(nt, par, node)) return NULL;
+  int def = -1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, nm)) continue;
+    if (def >= 0) return NULL;
+    def = d;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+    const char *yv = nt_str(nt, y, "value");
+    if (yv && sp_streq(yv, nm)) return NULL;
+  }
+  NT_FOREACH_KIND(nt, NK_StringNode, y) {
+    const char *yv = nt_str(nt, y, "unescaped");
+    if (!yv) yv = nt_str(nt, y, "content");
+    if (yv && sp_streq(yv, nm)) return NULL;
+  }
+  if (def < 0 || nt_ref(nt, def, "receiver") >= 0 || nt_ref(nt, def, "parameters") >= 0) return NULL;
+  /* a statement of the top level itself (not under an if), written first */
+  int st = par[def];
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || par[st] < 0 || nt_kind(nt, par[st]) != NK_ProgramNode) return NULL;
+  if (nt_int(nt, def, "node_file", 0) != nt_int(nt, node, "node_file", 0)) return NULL;
+  long long ld = nt_int(nt, def, "node_line", 0), ln = nt_int(nt, node, "node_line", 0);
+  if (!(ld < ln || (ld == ln && nt_int(nt, def, "node_col", 0) < nt_int(nt, node, "node_col", 0)))) return NULL;
+  int body = nt_ref(nt, def, "body"), bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn != 1) return NULL;
+  return resolve_member_symbol_d(c, bb[0], depth + 1, str);
+}
 static const char *resolve_member_symbol_d(Compiler *c, int node, int depth, int *str) {
   const NodeTable *nt = c->nt;
   if (node < 0 || nt_kind(nt, node) == NK_NONE || depth > 8) return NULL;
   if (nt_kind(nt, node) == NK_SymbolNode) return nt_str(nt, node, "value");
+  if (nt_kind(nt, node) == NK_CallNode) {
+    const char *sm = member_symbol_main_def(c, node, depth, str);
+    if (sm) return sm;
+  }
   if (nt_kind(nt, node) != NK_LocalVariableReadNode) return member_symbol_fold(c, node, str);
   const char *vn = nt_str(nt, node, "name");
   if (!vn) return NULL;
@@ -8116,13 +8193,25 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
   if (sc < 0) return NULL;
   NodeKind k = nt_kind(nt, sc);
   if (!nt_is_const_ref_kind(k)) return NULL;
+  int sci = const_node_class_index(c, sc);
+  if (sci >= 0) {
+    const char *srn = class_ruby_name(c, sci);
+    int is_thread_reopen = (!comp_class_in_namespace(c, sci) && c->classes[sci].name && is_thread_class_name(c->classes[sci].name)) ||
+                           (srn && !strncmp(srn, "Thread::", 8) && is_thread_class_name(srn + 8));
+    if (!is_thread_reopen && (comp_class_in_namespace(c, sci) || !is_builtin_reopen(c->classes[sci].name)))
+      return NULL;
+  }
   const char *nm = key_name(c, sc);
   if (!nm) return NULL;
   /* a constant that holds one (`Impl = ::Hash; class H < Impl`), written once, followed to it
      (const_single_write, as superclass_alias_target follows a class of the program) */
   if (!str_in(nm, refused)) {
+    if (sci >= 0 && c->classes[sci].name && str_in(c->classes[sci].name, refused)) {
+      const char *rn = c->classes[sci].name;
+      return (str_in(rn, sockets) && !io_family_name(rn)) ? NULL : rn;
+    }
     int top = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int w = top && depth < 8 && const_node_class_index(c, sc) < 0 ? const_single_write(c, nm) : -1;
+    int w = top && depth < 8 && sci < 0 ? const_single_write(c, nm) : -1;
     return w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
   }
   if (str_in(nm, sockets) && !io_family_name(nm)) return NULL;
@@ -12066,12 +12155,12 @@ void inherit_members(Compiler *c) {
        type but lost the pin, so the final narrowing no longer saw it as a
        slot, the locals in its component fell back to the poly array, and
        the C did not build (#4642, a controller under a superclass). */
-    unsigned char *old_ss = ci->ivar_str_shared, *old_es = ci->ivar_elems_shared, *old_it = ci->ivar_int_table,
+    unsigned char *old_ss = ci->ivar_str_shared, *old_it = ci->ivar_int_table,
                   *old_oc = ci->ivar_oa_conflict, *old_ni = ci->ivar_nullable_int,
                   *old_ne = ci->ivar_nullable_int_elem, *old_ae = ci->ivar_arr_elem_arr_or_nil,
                   *old_aw = ci->ivar_alias_wide, *old_sd = ci->ivar_side;
     TyKind *old_oa = ci->ivar_oa_type; int *old_os = ci->ivar_oa_seed;
-    ci->ivars = NULL; ci->ivar_types = NULL; { ci->ivar_str_shared = NULL; comp_touch_class(ci->idx); } { ci->ivar_elems_shared = NULL; comp_touch_class(ci->idx); }
+    ci->ivars = NULL; ci->ivar_types = NULL; { ci->ivar_str_shared = NULL; comp_touch_class(ci->idx); }
     { ci->ivar_int_table = NULL; comp_touch_class(ci->idx); }
     ci->ivar_oa_type = NULL; ci->ivar_oa_seed = NULL; ci->ivar_oa_conflict = NULL;
     { ci->ivar_nullable_int = NULL; comp_touch_class(ci->idx); } ci->ivar_nullable_int_elem = NULL; ci->ivar_arr_elem_arr_or_nil = NULL;
@@ -12079,7 +12168,6 @@ void inherit_members(Compiler *c) {
     ci->nivars = ci->civars = 0;
     #define IV_SIDE_COPY(dst, di, src, si) do { \
       (dst)->ivar_str_shared[di] = (src)->ivar_str_shared[si]; \
-      (dst)->ivar_elems_shared[di] = (src)->ivar_elems_shared[si]; \
       (dst)->ivar_int_table[di] = (src)->ivar_int_table[si]; \
       (dst)->ivar_oa_type[di] = (src)->ivar_oa_type[si]; \
       (dst)->ivar_oa_seed[di] = (src)->ivar_oa_seed[si]; \
@@ -12153,7 +12241,7 @@ void inherit_members(Compiler *c) {
       /* an own slot keeps its side fields; one the parent also carries took
          the parent's above */
       if (comp_ivar_index(pc, old[k]) < 0 && old_oa) {
-        { ci->ivar_str_shared[idx] = old_ss[k]; comp_touch_class(ci->idx); } { ci->ivar_elems_shared[idx] = old_es[k]; comp_touch_class(ci->idx); }
+        { ci->ivar_str_shared[idx] = old_ss[k]; comp_touch_class(ci->idx); }
         { ci->ivar_int_table[idx] = old_it[k]; comp_touch_class(ci->idx); }
         ci->ivar_oa_type[idx] = old_oa[k]; ci->ivar_oa_seed[idx] = old_os[k];
         ci->ivar_oa_conflict[idx] = old_oc[k]; { ci->ivar_nullable_int[idx] = old_ni[k]; comp_touch_class(ci->idx); }
@@ -12165,7 +12253,7 @@ void inherit_members(Compiler *c) {
     #undef IV_SIDE_COPY
     /* the parent's ivars lead the rebuilt layout, so its members lead them */
     if (pc->is_struct && ci->nmembers < pc->nmembers) ci->nmembers = pc->nmembers;
-    free(old); free(oldt); free(old_ss); free(old_es); free(old_it); free(old_oa); free(old_os);
+    free(old); free(oldt); free(old_ss); free(old_it); free(old_oa); free(old_os);
     free(old_oc); free(old_ni); free(old_ne); free(old_ae); free(old_aw); free(old_sd); free(own_pin);
 
     /* An inherited attribute the child overrides with a `def` or an alias

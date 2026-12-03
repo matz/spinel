@@ -133,6 +133,7 @@ int builtin_object_method_known(const char *m);   /* builtin_names.c */
 int core_method_name_any(const char *m);   /* builtin_names.c: an instance method of any core class */
 int builtin_method_arity(const char *cls, const char *m, int *out);
 int builtin_cmethod_known(const char *cls, const char *name);
+int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);   /* codegen_call.c */
 int builtin_cmethod_known_any(const char *name);
 int builtin_instance_method_known(const char *cls, const char *m);   /* builtin_names.c */
 int builtin_super_cmethod_known(const char *cls, const char *name);
@@ -852,6 +853,7 @@ int desugar_value_callable_forwards(Compiler *c);
 int desugar_root_scoped_constants(Compiler *c);
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
 int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby Errno constant */
+const char *const_node_errno_name(Compiler *c, int v);   /* analyze_util.c: Errno::N path to static name */
 void desugar_class_reopen(Compiler *c);
 int is_class_const(const NodeTable *nt, int id);   /* a `Class` constant read */
 int desugar_def_unless_method_defined(Compiler *c);
@@ -1181,6 +1183,7 @@ int desugar_enumerable_chain(Compiler *c);
 int desugar_implicit_send(Compiler *c);
 int desugar_public_send_recv(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c);
+int desugar_class_value_class_eval(Compiler *c);
 void an_rewrite_array_subclass_new(Compiler *c, int id);
 int type_block_rest_params(Compiler *c);
 void check_block_rest_support(Compiler *c);
@@ -1400,9 +1403,6 @@ void ani_free(ANameIndex *x);
    last segment of it, in class order. The header names are the index's own
    copies; the class names are the classes'. */
 struct ElabNames { ANameIndex hdr; int hdr_unknown, hdr_built; ANameIndex byname, byleaf; int cls_built; };
-/* The qualified names the class pass gave constants written under a module
-   path ("Mod__LIMIT"), and each tail after a "__": see qc_leaf_qualified. */
-struct QcConstNames { ANameHash quals, leaves; };
 /* the callers memo of the share-strings walks under a pass (analyze.c,
    strbuf_scope_callers): the pass's `changed` and `any` */
 void sb_targets_share_begin(int *changed, int *any);
@@ -1475,8 +1475,6 @@ int ie_own_class_of(Compiler *c, int node);
 int ie_pending_node(Compiler *c, int node);
 int blkp_binds_param(Compiler *c, int create, const char *name);
 int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anchor);
-void qc_const_qual_add(Compiler *c, const char *qn);
-void qc_value_reads(Compiler *c, const char *const *leaves, int wn);
 void qualify_colliding_reads(Compiler *c);
 int qualify_reads_pending(void);
 void scope_read_keys_from(Compiler *c);

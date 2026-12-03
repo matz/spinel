@@ -269,10 +269,12 @@ struct LoadRecord {
   unsigned char consts;      /* lr_const_seen's memo: 1 the program makes constants only as it writes them, 2 not */
   struct { int node; char *name; } *srcw; int nsrcw;   /* the constant writes the source has, before any pass (elab_note_const_writes) */
   int *cs_calls; int ncs_calls, ccs_calls; unsigned cs_ver; unsigned long cs_edits; unsigned char cs_built; /* unlowered literal const_set CallNodes */
-  /* the value constants' entities elab_const_keys keyed: each one's key,
-     and by node, the entity + 1 a write is of or a read names (0: none, a
-     class's, or a node made since) */
-  char **ckey; int nckey; int *cent; int ncent; int ckey_gen;
+  /* the value constants' entities elab_const_keys keyed: each one's canonical
+     key, whether it differs from the written leaf, colliding leaf set, and by
+     node, the entity + 1 a write is of or a read names (0: none, a class's, or
+     a node made since); mirrored onto NodeTable.const_id[] for O(1) lookup */
+  char **ckey; unsigned char *cdiffers; int nckey; int *cent; int ncent; int ckey_gen;
+  ANameHash ccollide;
   int *cwown;   /* by constant write (and its target): its class, as lr_const_owner numbers it */
   LrSlot *slot; int nslot, cslot, *slot_head, slot_builds;
   LrSlotPoint *slotp; int nslotp, cslotp; long slot_entries;
@@ -1873,19 +1875,39 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
   else {
     int par = k == NK_ConstantPathNode ? nt_ref(nt, node, "parent") : -1;
     LoadPoint p = elab_point_of(c, at);
-    if (par >= 0) pc = lr_class_ref_at(c, par, NULL);
+    int par_core = -1;
+    if (par >= 0) pc = lr_class_ref_at(c, par, &par_core);
     /* a native class a binding declared under a builtin the program does
-       not open (`native_struct "IO::Buffer"`): the class it declared */
+       not open (`native_struct "IO::Buffer"`), or a nested builtin class/
+       exception (`Errno::ENOENT`, `Math::DomainError`, `Enumerator::Chain`,
+       or through an alias `M = Math; M::DomainError`), provided the parent
+       name is not shadowed by an unrelated program constant */
     if (pc < LR_MAIN && par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode) {
-      int nc = lr_native_qualified(c, nt_str(nt, par, "name"), nm);
-      if (nc >= 0) return nc;
+      const char *pnm = lr_written_name(nt, par);
+      const BuiltinClass *pbc = par_core >= 0 ? builtin_class_at(par_core) : NULL;
+      const char *bpnm = pbc ? pbc->name
+                       : (pnm && lr_const_at(c, at, pnm, p, NULL, LR_KEY_CONST) == ELAB_NO ? pnm : NULL);
+      if (bpnm) {
+        int nc = lr_native_qualified(c, bpnm, nm);
+        if (nc >= 0) return nc;
+        if (nm) {
+          char qpath[256];
+          snprintf(qpath, sizeof qpath, "%s::%s", bpnm, nm);
+          int bslot = builtin_core_class_slot(qpath);
+          if (bslot >= 0) {
+            if (core) *core = bslot;
+            if ((ci = comp_core_class(c, bslot)) >= 0) return ci;
+            if (lr_reopened(c->lrec, qpath)) return LR_LATER;
+          }
+        }
+      }
     }
     if (pc < LR_MAIN) return LR_UNKNOWN_CLASS;
     o = lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
   }
   if (o == ELAB_YES) return lr_class_of(c, d, core);
-  /* a name Object does not hold from the program: a core class's or module's */
-  if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm))) {
+  /* a name Object does not hold from the program: a core class's, module's, or exception's */
+  if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {
     int slot = builtin_core_class_slot(nm);
     if (core) *core = slot;
     if ((ci = comp_core_class(c, slot)) >= 0) return ci;
@@ -2207,8 +2229,16 @@ static int lr_class_named(Compiler *c, ElabNames *nx, int node, int depth, int c
   }
   /* (`class Foo < Foo`'s superclass is read around the header, before
      the class it defines exists: only where the record settles it) */
-  if (k != NK_ConstantReadNode || nt_int(nt, node, "qc_outer_super", 0)) return LR_UNKNOWN_CLASS;
+  if (k != NK_ConstantReadNode) return LR_UNKNOWN_CLASS;
   const int *par = comp_parent_map(c);
+  {
+    int p = par[node];
+    if (p >= 0 && class_def_opens_cref(nt, p) && class_def_super(nt, p) == node) {
+      int hcp = nt_ref(nt, p, "constant_path");
+      const char *hn = hcp >= 0 ? nt_str(nt, hcp, "name") : NULL;
+      if (hn && sp_streq(hn, nm)) return LR_UNKNOWN_CLASS;
+    }
+  }
   for (int a = lr_root_read(nt, node) ? -1 : par[node]; a >= 0; a = par[a]) {   /* (`::X`, read as X: Object's alone) */
     NodeKind ak = nt_kind(nt, a);
     if (ak == NK_SingletonClassNode) return LR_UNKNOWN_CLASS;
@@ -13585,7 +13615,8 @@ int elab_written_before(Compiler *c, ElabVar kind, const char *name, LoadPoint p
 
 /* The flat slot written by a history entry, after qualified names have
    been lowered. Class headers do not assign a value slot. */
-static const char *lr_const_slot_name(const NodeTable *nt, int node) {
+static const char *lr_const_slot_name(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_class_or_mod_kind(k)) return NULL;
   if (k == NK_CallNode) {
@@ -13598,7 +13629,7 @@ static const char *lr_const_slot_name(const NodeTable *nt, int node) {
   }
   int target = nt_ref(nt, node, "target");
   int kn = target >= 0 ? target : node;
-  return nt_const_key_or_name(nt, kn);   /* (const_key_at) */
+  return const_key_at(c, kn);
 }
 
 /* A plain assignment is a statement directly in a file or class body,
@@ -13643,7 +13674,7 @@ static void lr_slot_index(Compiler *c) {
     if (h->a != -2 - (int)ELAB_CONST) continue;
     for (int j = 0; j < h->n; j++) {
       const LrDef *v = &h->v[j];
-      const char *name = lr_const_slot_name(c->nt, v->node);
+      const char *name = lr_const_slot_name(c, v->node);
       if (!name) continue;
       LrSlot *s = lr_slot(r, name, 1);
       LoadPoint p = elab_point_done(c, v->node), q = elab_point_from(c, v->node);
@@ -15254,6 +15285,15 @@ void elab_swap_nodes(Compiler *c, int a, int b) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (a < 0 || b < 0 || a >= nt->count || b >= nt->count || a == b) return;
   nt_swap_nodes(nt, a, b);
+  if (c->node_class && (a < c->node_cap || b < c->node_cap)) {
+    int hi = a > b ? a : b;
+    if (hi >= c->node_cap) comp_grow_node_arrays(c);
+    int ca = c->node_class[a], cb = c->node_class[b];
+    uint32_t ea = c->node_class_epoch[a], eb = c->node_class_epoch[b];
+    c->node_class[a] = cb; c->node_class[b] = ca;
+    c->node_class_epoch[a] = eb; c->node_class_epoch[b] = ea;
+    if (c->node_class_ready) comp_node_class_invalidate(c);
+  }
   LoadRecord *r = c->lrec;
   if (!r) return;
   LrHeader *ha = lr_header(r, a, 0), *hb = lr_header(r, b, 0);
@@ -15267,7 +15307,7 @@ void elab_swap_nodes(Compiler *c, int a, int b) {
 
 int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const LrDef **out) {
   if (out) *out = NULL;
-  const char *nm = node >= 0 ? nt_str(c->nt, node, "name") : NULL, *ky = node >= 0 ? nt_const_key(c->nt, node) : NULL;
+  const char *nm = node >= 0 ? nt_str(c->nt, node, "name") : NULL, *ky = node >= 0 ? elab_const_node_key(c, node) : NULL;
   /* (the name the node carries, or its key: the record has the name written) */
   if (name && ((nm && sp_streq(name, nm)) || (ky && sp_streq(name, ky)))) name = lr_written_name(c->nt, node);
   if (p.region < 0) p = elab_point_of(c, node);
@@ -16919,6 +16959,10 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);
   free(r->srcw);
   free(r->cs_calls);
+  for (int i = 0; i < r->nckey; i++) free(r->ckey[i]);
+  free(r->ckey); free(r->cdiffers); free(r->cent); free(r->cwown);
+  for (int i = 0; i < r->ccollide.n; i++) free((char *)r->ccollide.key[i]);
+  anh_free(&r->ccollide);
   free(r->slot); free(r->slot_head); free(r->slotp);
   free(r->fin); free(r->fin_head);
   free(r->brings); free(r->mixwalk); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.walked); free(r->anc.depth); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);
@@ -17552,13 +17596,6 @@ static int lr_key_ent_cmp(const void *a, const void *b) {
   return o ? o : strcmp(x->path, y->path);
 }
 
-/* A rename the keys make, applied after the last ask */
-typedef struct { int node; char *key; } LrKeyRename;
-static void lr_key_queue(LrKeyRename **q, int *n, int *cap, int node, const char *key) {
-  *q = lr_grow(*q, cap, *n, sizeof **q);
-  (*q)[(*n)++] = (LrKeyRename){ node, sp_xstrdup(key) };
-}
-
 /* Is history h a path write's onto a Struct or Data holder (`Rim::LIMIT =
    v`) that a subclass of the holder writes too (an entity of the same leaf
    whose owner descends from it)? */
@@ -17662,17 +17699,6 @@ static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const c
   return (h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n ? h : NULL;
 }
 
-/* A node's key (elab_const_node_key), and the name it carried then: a pass
-   that renames the node later (the class half's qualifying) leaves the key
-   behind */
-static void lr_set_ckey(NodeTable *nt, int node, const char *key) {
-  const char *n = nt_str(nt, node, "name");
-  if (!n) return;
-  char *was = sp_xstrdup(n);
-  nt_node_set_str(nt, node, "ckey", key);
-  nt_node_set_str(nt, node, "ckey_at", was);
-  free(was);
-}
 /* The record's constant entities, sorted by leaf and then owner path, each
    value entity with its key (a class's entity has none) */
 static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
@@ -17742,25 +17768,19 @@ char **elab_const_key_map(Compiler *c) {
 void elab_const_keys(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return;
-  LrKeyRename *q = NULL; int nq = 0, cq = 0;
   const NodeTable *nt = c->nt;
   ElabNames nx = {0};   /* (the classes by name, for the reads the record cannot bind: lr_const_cand) */
   int ne = 0;
   LrKeyEnt *es = lr_key_entities(c, &ne);
+  /* Populate colliding value-constant leaf set directly from entities (no "__" splitting). */
+  for (int i = 0; i < r->ccollide.n; i++) free((char *)r->ccollide.key[i]);
+  anh_free(&r->ccollide);
   for (int i = 0; i < ne; i++) {
     const LrHist *h = &r->hist[es[i].h];
-    const char *key = es[i].key;
-    if (!key) continue;
-    for (int v = 0; v < h->n; v++) {
-      int kn = h->v[v].node >= 0 ? lr_key_node(nt, h->v[v].node) : -1;
-      if (kn < 0) continue;
-      const char *qn = nt_str(nt, kn, "name");
-      if (!qn) continue;
-      if (sp_streq(qn, key)) continue;
-      lr_key_queue(&q, &nq, &cq, kn, key);
-    }
+    if (!es[i].cls_ent && es[i].key && !sp_streq(es[i].key, h->name) && !anh_has(&r->ccollide, h->name))
+      anh_add(&r->ccollide, sp_xstrdup(h->name));
   }
-  /* the reads: the write each resolves to, by the record, and that write's key */
+  /* the reads: the write each resolves to, by the record, and that write's ConstId */
   int *ent = sp_xcalloc((size_t)nt->count + 1, sizeof *ent);
   for (int i = 0; i < ne; i++) {
     const LrHist *h = &r->hist[es[i].h];
@@ -17768,6 +17788,7 @@ void elab_const_keys(Compiler *c) {
   }
   unsigned char *skip = sp_xcalloc((size_t)nt->count + 1, 1);
   int *rent = sp_xcalloc((size_t)nt->count + 1, sizeof *rent);   /* by read: the entity + 1 it names */
+  int *ra = NULL, nra = 0, cra = 0;   /* root-anchored ::X reads of colliding leaves to normalize */
   if (!ent || !skip || !rent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -17778,9 +17799,13 @@ void elab_const_keys(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if ((!nt_is_const_ref_kind(k)) || skip[id]) continue;
+    const char *nm = lr_written_name(nt, id);
+    if (k == NK_ConstantPathNode && nt_ref(nt, id, "parent") < 0 && nm && anh_has(&r->ccollide, nm)) {
+      SP_VEC_ENSURE(ra, cra, nra + 1, 16);
+      ra[nra++] = id;
+    }
     if (id >= r->n || r->at[id] < 0) continue;   /* (no point: the name as written) */
     const LrDef *d = NULL;
-    const char *nm = lr_written_name(nt, id);
     int o;
     if (k == NK_ConstantReadNode && !lr_root_read(nt, id)) o = lr_const_at(c, id, nm, elab_point_of(c, id), &d, LR_KEY_CONST);
     else {
@@ -17796,8 +17821,6 @@ void elab_const_keys(Compiler *c) {
       for (int i = 0; ch && i < ne; i++)
         if (&r->hist[es[i].h] == ch) {
           if (!es[i].cls_ent && es[i].key) rent[id] = i + 1;
-          if (!es[i].cls_ent && es[i].key && !sp_streq(es[i].key, nt_str(nt, id, "name") ? nt_str(nt, id, "name") : ""))
-            lr_key_queue(&q, &nq, &cq, id, es[i].key);
           break;
         }
       continue;
@@ -17805,15 +17828,13 @@ void elab_const_keys(Compiler *c) {
     int ei = d->node >= 0 && d->node < nt->count ? ent[d->node] - 1 : -1;
     if (ei < 0 || es[ei].cls_ent || !es[ei].key) continue;
     rent[id] = ei + 1;
-    const char *rn = nt_str(nt, id, "name");
-    if (rn && sp_streq(rn, es[ei].key)) continue;
-    lr_key_queue(&q, &nq, &cq, id, es[ei].key);
   }
-  /* the entities and the node map, kept for the slots and the readers
-     that ask by node (elab_const_node_key) */
+  /* the entities and the dense node_const map, kept for the slots and the
+     readers that ask by node (elab_const_node_id / elab_const_node_key) */
   for (int i = 0; i < r->nckey; i++) free(r->ckey[i]);
-  free(r->ckey); free(r->cent); free(r->cwown);
+  free(r->ckey); free(r->cdiffers); free(r->cent); free(r->cwown);
   r->ckey = sp_xcalloc((size_t)ne + 1, sizeof *r->ckey);
+  r->cdiffers = sp_xcalloc((size_t)ne + 1, 1);
   r->cent = sp_xcalloc((size_t)nt->count + 1, sizeof *r->cent);
   r->cwown = sp_xcalloc((size_t)nt->count + 1, sizeof *r->cwown);
   r->nckey = ne; r->ncent = nt->count; r->ckey_gen++;
@@ -17824,7 +17845,12 @@ void elab_const_keys(Compiler *c) {
     r->cwown[id] = own;
     if (kn >= 0 && kn < nt->count) r->cwown[kn] = own;
   }
-  for (int i = 0; i < ne; i++) r->ckey[i] = !es[i].cls_ent && es[i].key ? sp_xstrdup(es[i].key) : NULL;
+  for (int i = 0; i < ne; i++) {
+    if (!es[i].cls_ent && es[i].key) {
+      r->ckey[i] = sp_xstrdup(es[i].key);
+      r->cdiffers[i] = !sp_streq(es[i].key, r->hist[es[i].h].name);
+    }
+  }
   for (int id = 0; id < nt->count; id++) {
     int ei = ent[id] - 1;
     if (ei < 0) ei = rent[id] - 1;
@@ -17834,30 +17860,23 @@ void elab_const_keys(Compiler *c) {
     int kn = ent[id] ? lr_key_node(nt, id) : -1;
     if (kn >= 0 && kn < nt->count && kn != id && !r->cent[kn]) r->cent[kn] = ei + 1;
   }
-
   free(rent);
-  /* No node is renamed: each keeps the name the program wrote, and carries
-     its slot's key beside it ("ckey", const_key_at), which a copy a later
-     pass makes of the node (a method body copied into another class)
-     carries too. The entities' writes and resolved reads first, then the
-     ones the queue names (a candidate's read). */
+  /* Normalize root-anchored `::X` of colliding value-constant leaves to bare
+     root-anchored ConstantReadNode so builtin/top-level dispatch sees them. */
+  for (int i = 0; i < nra; i++) {
+    nt_node_set_type((NodeTable *)nt, ra[i], "ConstantReadNode");
+    nt_node_set_int((NodeTable *)nt, ra[i], "root_anchored", 1);
+  }
+  free(ra);
+  /* Store opaque ConstIds directly in dense NodeTable.const_id[] (carried
+     across clone/swap/import and cleared on reset/rename): no string bags. */
+  nt_const_id_clear((NodeTable *)nt);
   for (int id = 0; id < nt->count; id++)
-    if (r->cent[id]) lr_set_ckey((NodeTable *)nt, id, r->ckey[r->cent[id] - 1]);
-  for (int i = 0; i < nq; i++) { lr_set_ckey((NodeTable *)nt, q[i].node, q[i].key); free(q[i].key); }
-  free(q);
+    if (r->cent[id]) nt_const_id_set((NodeTable *)nt, id, r->cent[id] - 1);
+  r->slot_builds = -1;
+  ((NodeTable *)nt)->version++;
   free(ent); free(skip);
   elab_names_end(&nx);
-  const char **qleaves = NULL; int nql = 0, cql = 0;
-  for (int i = 0; i < ne; i++) {
-    const LrHist *h = &r->hist[es[i].h];
-    if (!es[i].cls_ent && es[i].key && !sp_streq(es[i].key, h->name)) {
-      qc_const_qual_add(c, sp_xstrdup(es[i].key));
-      SP_VEC_ENSURE(qleaves, cql, nql + 1, 16);
-      qleaves[nql++] = h->name;
-    }
-  }
-  if (nql > 0) qc_value_reads(c, qleaves, nql);
-  free(qleaves);
   for (int i = 0; i < ne; i++) { free(es[i].path); free(es[i].key); }
   free(es);
 }
@@ -17920,8 +17939,23 @@ int elab_const_write_on_singleton(Compiler *c, int node) {
    names, as elab_const_keys found it; NULL for none (a class's, one the
    record does not bind, a node made since) */
 int elab_const_keys_gen(Compiler *c) { return c->lrec ? c->lrec->ckey_gen : 0; }
+int elab_const_node_id(Compiler *c, int node) {
+  LoadRecord *r = c ? c->lrec : NULL;
+  if (!r || !r->ckey) return -1;
+  int cid = nt_const_id(c->nt, node);
+  return cid >= 0 && cid < r->nckey && r->ckey[cid] ? cid : -1;
+}
+int elab_const_id_differs(Compiler *c, int cid) {
+  LoadRecord *r = c ? c->lrec : NULL;
+  return r && r->cdiffers && cid >= 0 && cid < r->nckey && r->cdiffers[cid] != 0;
+}
+int elab_const_leaf_collides(Compiler *c, const char *leaf) {
+  LoadRecord *r = c ? c->lrec : NULL;
+  return r && leaf && anh_has(&r->ccollide, leaf);
+}
 const char *elab_const_node_key(Compiler *c, int node) {
-  return nt_const_key(c->nt, node);
+  int cid = elab_const_node_id(c, node);
+  return cid >= 0 ? c->lrec->ckey[cid] : NULL;
 }
 
 /* The statements of the i-th opening of class cls the record holds, in
@@ -18296,6 +18330,8 @@ int elab_class_super_owner(Compiler *c, int cls, int own, const char *name, int 
 /* See analyze.h. */
 const char *key_name(const Compiler *c, int n) {
   const NodeTable *nt = c->nt;
+  int ec = comp_node_explicit_class(c, n);
+  if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
   /* a class or module header the qualify pass named: the class the header
      opened, as the load record holds it (the name the class was given) */
   if (c->lrec && n >= 0 && nt_str(nt, n, "qc_name")) {

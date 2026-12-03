@@ -14,7 +14,7 @@
 
 #include <stddef.h>
 
-typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, MV_ARR } MvKind;
+typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, MV_ARR, MV_HASH } MvKind;
 
 /* A String is an object with an identity. frozen: the object is frozen.
    lit: a literal of the program made it -- frozen, it is the literal of its
@@ -22,7 +22,9 @@ typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, 
    the program holds (a table's element). A String an operation answers is a
    new object, unfrozen and not a literal's; one that answers an object it
    holds (String#to_s, Array#first) answers that object. An Array's identity
-   is its storage (a); each Array literal run makes a new one. */
+   is its storage (a); each Array literal run makes a new one. A Hash holds
+   its n pairs in a as 2n values, each key before its value, in insertion
+   order; its identity is its storage too. */
 typedef struct Mv { MvKind k; long long i; char *s; size_t slen; struct Mv *a; int n; int frozen, lit; } Mv;
 
 /* a growing NUL-terminated text */
@@ -36,6 +38,10 @@ Mv mv_undef(void);
 Mv mv_str(const char *s, size_t n, MvKind k);   /* a String or Symbol of those bytes */
 int mv_truthy(Mv v);
 int mv_eq(Mv a, Mv b);
+/* the value Hash h holds for key, 1 when it holds the key */
+int mv_hash_get(Mv h, Mv key, Mv *out);
+/* a Hash of n pairs with room for them (keys and values unset) */
+Mv mv_hash(int n);
 
 /* `s` spells a Symbol that needs no quotes (`:name`, `:name?`) */
 int mv_sym_plain(const char *s);

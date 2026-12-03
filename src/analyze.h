@@ -362,42 +362,36 @@ int elab_autoload_shadow(Compiler *c, int id);
 /* Whether a literal lambda block's constructor reaches builtin Kernel#lambda. */
 int elab_builtin_lambda(Compiler *c, int call, const int *parent);
 void elab_program(Compiler *c, struct HostStep *h);
-void elab_const_keys(Compiler *c);   /* each constant write and resolved read takes its entity's key (#10787)s */
-/* (the same from the node table alone: a key whose node a later pass
-   renamed is stale) */
-static inline const char *nt_const_key(const NodeTable *nt, int node) {
-  const char *k = node >= 0 ? nt_str(nt, node, "ckey") : NULL;
-  if (!k) return NULL;
-  const char *at = nt_str(nt, node, "ckey_at"), *n = nt_str(nt, node, "name");
-  return at && n && sp_streq(at, n) ? k : NULL;
-}
-static inline const char *nt_const_key_or_name(const NodeTable *nt, int node) {
-  const char *k = nt_const_key(nt, node);
-  return k ? k : nt_key_name(nt, node);
-}
+void elab_const_keys(Compiler *c);   /* assign opaque ConstIds to value-constant writes and resolved reads */
+int elab_const_node_id(Compiler *c, int node);   /* ConstId (0..nckey-1) of a value constant write/read, or -1 */
+int elab_const_id_differs(Compiler *c, int cid); /* 1 if ConstId's canonical key differs from its written leaf */
+int elab_const_leaf_collides(Compiler *c, const char *leaf); /* 1 if some value constant of this leaf collided */
 const char *elab_const_node_key(Compiler *c, int node);   /* the key of the value constant entity a write is of or a read names; NULL for none */
 const char *elab_const_owned_key(Compiler *c, int cls, const char *name);   /* the key of the value constant class cls (LR_MAIN: Object's own) holds under leaf name; NULL for none */
 int elab_const_descendant_writes(Compiler *c, int cls, const char *name);   /* does a descendant of cls write leaf name as its own */
 int elab_const_write_owner(Compiler *c, int node);   /* the class a constant write puts its constant on; -2 for none */
 int elab_const_write_on_singleton(Compiler *c, int node);   /* does a constant write put its constant on a singleton's table */
 int elab_const_keys_gen(Compiler *c);   /* bumped each time elab_const_keys keys the entities: a cache by key is of one */
-/* Did the keys give the node a slot other than the name it carries (what a
-   rename to the key did, which qc_orig_name then recorded)? */
+/* Did elab_const_keys bind the node to a value constant whose canonical key
+   differs from the leaf name it carries? */
 static inline int const_key_differs(Compiler *c, int node) {
-  const char *k = elab_const_node_key(c, node), *n = nt_str(c->nt, node, "name");
-  return k && n && !sp_streq(k, n);
+  int cid = elab_const_node_id(c, node);
+  return cid >= 0 && elab_const_id_differs(c, cid);
 }
 /* Was the leaf of a constant path bound to one member's slot (the record
    keyed it, const_key_differs, or the qualifying pass renamed it,
    qc_orig_name)? Such a read is that member's: no run-time question of
    which class the path's receiver holds (analyze_infer.c, codegen_expr.c). */
 static inline int const_leaf_bound(Compiler *c, int node) {
-  return nt_str(c->nt, node, "qc_orig_name") != 0 || const_key_differs(c, node);
+  return nt_str(c->nt, node, "qc_orig_name") != 0 || comp_node_explicit_class(c, node) >= 0 || const_key_differs(c, node);
 }
 /* the name a constant node's slot goes by: its entity's key, else the name it carries */
 static inline const char *const_key_at(Compiler *c, int node) {
   const char *k = elab_const_node_key(c, node);
-  return k ? k : nt_key_name(c->nt, node);
+  if (k) return k;
+  int ec = comp_node_explicit_class(c, node);
+  if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
+  return nt_key_name(c->nt, node);
 }
 /* The value constant slot the node names (its entity's key, const_key_at),
    or NULL for none registered: the analysis readers ask by node (#10787
@@ -1383,6 +1377,9 @@ int an_unit_int_literal(const NodeTable *nt, int id);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise
    (analyze_infer.c) */
 int an_queue_timeout_arg(const NodeTable *nt, int id);
+/* the keyword Hash of a call in one of Queue's keyword forms (any keywords),
+   -1 otherwise (analyze_infer.c) */
+int an_queue_kw_hash(const NodeTable *nt, int id);
 /* a push onto a typed Array a builtin call just built, given an element of
    another kind: it answers the general Array (analyze_infer.c) */
 int an_push_widens_fresh(Compiler *c, int id);

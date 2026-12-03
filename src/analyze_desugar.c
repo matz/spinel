@@ -25360,9 +25360,23 @@ int desugar_iter_splat_args(Compiler *c) {
       av[k] = av0[k];
       if (nt_kind(nt, av[k]) != NK_SplatNode || nt_ref(nt, av[k], "expression") < 0) only_splats = 0;
     }
-    if (!only_splats) continue;
+    if (!only_splats || nt_int(nt, id, "isp_kept", 0)) continue;
     TyKind rt = infer_type(c, recv);
-    if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
+    /* A boxed receiver (`@o.select(*a, &b)` where @o may be an Integer
+       Array or a Struct) takes the same rewrite: the builtins' iterators
+       of these names take no argument. Where the value may be an object
+       whose method of the name takes arguments (IO#each, Enumerator#each,
+       a program's own method), the splat that is not empty keeps the call
+       as written, and the empty one makes the call with no argument:
+         (r = recv; s = [*args]; s.length > 0 ? r.each(*s, &b) : r.each(&b)) */
+    /* (not in a program with a method_missing: the calls made here come
+       after its hook took the calls it splits, and a value whose class has
+       one reached no hook from them) */
+    int poly = 0;
+    if (rt == TY_POLY && (an_user_defines_method(c, "method_missing") || nt_safe_nav(nt, id))) continue;
+    if (rt == TY_POLY)
+      poly = an_user_defines_method(c, nm) || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ? 1 : -1;
+    if (!poly && !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
       continue;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     char rn[96], sn[96];
@@ -25378,6 +25392,42 @@ int desugar_iter_splat_args(Compiler *c) {
     int ary = bs_new(&b, "ArrayNode");
     if (ary >= 0) nt_node_set_arr(nt, ary, "elements", av, argc);
     int wr = bs_write(&b, rn, recv), ws = bs_write(&b, sn, ary);
+    if (poly > 0) {
+      int blk = nt_ref(nt, call, "block");
+      int blk2 = blk >= 0 ? nt_clone_subtree(nt, blk) : -1;
+      int sp = bs_new(&b, "SplatNode");
+      if (sp >= 0) nt_node_set_ref(nt, sp, "expression", bs_read(&b, sn));
+      int full = bs_call(&b, bs_read(&b, rn), nm, &sp, 1);
+      if (full >= 0) {
+        nt_node_set_ref(nt, full, "block", blk2);
+        nt_node_set_int(nt, full, "isp_kept", 1);
+        /* (a send's call reaches a private method: the flags go along) */
+        static const char *const vis[] = { "vis_enforce", "send_blind", NULL };
+        for (int k = 0; vis[k]; k++)
+          if (nt_str(nt, call, vis[k])) nt_node_set_str(nt, full, vis[k], nt_str(nt, call, vis[k]));
+        nt_set_ignore_visibility(nt, full, nt_ignore_visibility(nt, call));
+      }
+      nt_node_set_ref(nt, call, "receiver", bs_read(&b, rn));
+      nt_node_set_ref(nt, call, "arguments", -1);
+      int gt = bs_len_gt(&b, sn, 0);
+      int sel = bs_if(&b, gt, &full, 1, &call, 1);
+      int body[3] = { wr, ws, sel };
+      int st = bs_stmts(&b, body, 3);
+      if (!b.ok || st < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      nt_node_set_ref(nt, id, "body", st);
+      if (line > 0) {
+        nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file);
+        for (int j = base; j < nt->count; j++)
+          if (nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
+      }
+      comp_stamp_scope_from(c, base, id);
+      copy_nscope_along(c, blk, blk2);
+      Scope *s = comp_scope_of(c, id);
+      scope_local_intern(s, rn);
+      scope_local_intern(s, sn);
+      changed = 1;
+      continue;
+    }
     int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
     int tail = nt_new_frozen_str_like(nt, -1, ", expected 0)");
     if (head < 0 || tail < 0) b.ok = 0;

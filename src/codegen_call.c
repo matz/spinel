@@ -774,6 +774,72 @@ int emit_bigint_shift_lit(Compiler *c, int call, Buf *b) {
 /* Same, reachable from the other emitters (the ivar op-assign). */
 void emit_bigint_operand_ext(Compiler *c, int node, Buf *b) { emit_bigint_operand(c, node, b); }
 
+/* Does node allocate as a Bignum operand: its own run, or its promotion
+   (sp_bigint_new_int; with lit_ok, an interned literal, which the emitter
+   reads as itself, does not) */
+int bigint_operand_allocates(Compiler *c, int node, int lit_ok) {
+  if (node < 0) return 1;   /* (the caller's own promotion, sp_bigint_new_int(1)) */
+  if (subtree_may_allocate(c, node) || operand_may_allocate(c, node)) return 1;
+  if (repr_of(c, node).big) return 0;
+  if (!lit_ok) return 1;
+  Buf lb; memset(&lb, 0, sizeof lb);
+  int lit = emit_bigint_lit(c, node, &lb);
+  free(lb.p);
+  return !lit;
+}
+/* `open op1, op2, ... close` over Bignum operands, each emitted by f (a node
+   of -1: sp_bigint_new_int(1); lit_ok: f reads an interned literal as
+   itself). C runs the operands in no order of its own,
+   and a fresh Bignum one of them makes is no root while another allocates:
+   when two or more allocate, each is held in a rooted temp, in order. */
+void emit_bigint_call_held(Compiler *c, const char *open, const int *nodes, int n,
+                           void (*f)(Compiler *, int, Buf *), int lit_ok, const char *close, Buf *b) {
+  int nalloc = 0;
+  for (int i = 0; i < n; i++) nalloc += bigint_operand_allocates(c, nodes[i], lit_ok);
+  if (nalloc < 2) {
+    buf_puts(b, open);
+    for (int i = 0; i < n; i++) {
+      if (i) buf_puts(b, ", ");
+      if (nodes[i] < 0) buf_puts(b, "sp_bigint_new_int(1)"); else f(c, nodes[i], b);
+    }
+    buf_puts(b, close);
+    return;
+  }
+  int t[8];
+  buf_puts(b, "({ ");
+  for (int i = 0; i < n && i < 8; i++) {
+    t[i] = ++g_tmp;
+    buf_printf(b, "sp_Bigint *_t%d = ", t[i]);
+    if (nodes[i] < 0) buf_puts(b, "sp_bigint_new_int(1)"); else f(c, nodes[i], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); ", t[i]);
+  }
+  buf_puts(b, open);
+  for (int i = 0; i < n && i < 8; i++) buf_printf(b, "%s_t%d", i ? ", " : "", t[i]);
+  buf_puts(b, close);
+  buf_puts(b, "; })");
+}
+/* An operand of Rational(a, b) with a Bignum among them: a Bignum as it
+   is, an Integer promoted */
+static void emit_brat_operand(Compiler *c, int node, Buf *b) {
+  if (repr_of(c, node).big) { emit_expr(c, node, b); return; }
+  buf_puts(b, "sp_bigint_new_int("); emit_int_expr(c, node, b); buf_puts(b, ")");
+}
+/* `open sp_bigint_new_int(r), arg close`: an sp_int receiver text promoted
+   beside a Bignum operand. An operand that can allocate runs after the
+   receiver is read and before the promotion, rooted. */
+void emit_int_big_call_held(Compiler *c, const char *open, const char *r, int arg, const char *close, Buf *b) {
+  if (!subtree_may_allocate(c, arg) && !operand_may_allocate(c, arg)) {
+    buf_printf(b, "%ssp_bigint_new_int(%s), ", open, r);
+    emit_expr(c, arg, b);
+    buf_puts(b, close);
+    return;
+  }
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_printf(b, "({ sp_int _t%d = (%s); sp_Bigint *_t%d = ", tr, r, ta);
+  emit_expr(c, arg, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); %ssp_bigint_new_int(_t%d), _t%d%s; })", ta, open, tr, ta, close);
+}
+
 /* Emit re_compile's internal-flag argument from Regexp.new/compile's optional
    second argument: an Integer of public option bits (translated), a truthy
    value meaning IGNORECASE, or absent meaning no flags (#3055). */
@@ -6657,14 +6723,8 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     if ((argc == 1 || argc == 2) &&
         (repr_of(c, argv[0]).big ||
          (argc == 2 && repr_of(c, argv[1]).big))) {
-      buf_puts(b, "sp_box_brat(");
-      for (int k = 0; k < 2; k++) {
-        if (k) buf_puts(b, ", ");
-        if (k == 1 && argc == 1) { buf_puts(b, "sp_bigint_new_int(1)"); break; }
-        if (repr_of(c, argv[k]).big) emit_expr(c, argv[k], b);
-        else { buf_puts(b, "sp_bigint_new_int("); emit_int_expr(c, argv[k], b); buf_puts(b, ")"); }
-      }
-      buf_puts(b, ")");
+      emit_bigint_call_held(c, "sp_box_brat(", (int[]){ argv[0], argc == 2 ? argv[1] : -1 }, 2,
+                            emit_brat_operand, 0, ")", b);
       return 1;
     }
     if (argc == 2) {
@@ -20251,11 +20311,9 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       }
       const char *bfn = bigint_arith_fn(name);
       if (bfn) {
-        buf_printf(b, "%s(", bfn);
-        emit_bigint_operand(c, recv, b);
-        buf_puts(b, ", ");
-        emit_bigint_operand(c, argv[0], b);
-        buf_puts(b, ")");
+        char open[48];
+        snprintf(open, sizeof open, "%s(", bfn);
+        emit_bigint_call_held(c, open, (int[]){ recv, argv[0] }, 2, emit_bigint_operand, 1, ")", b);
         return 1;
       }
     }

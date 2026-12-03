@@ -9936,8 +9936,18 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* pow(exp, mod) with a Bignum modulus: the result is bounded by the
      modulus but the intermediates are not, so run it in bigint (#3006) */
   else if (sp_streq(name, "pow") && argc == 2 && repr_of(c, argv[1]).big) {
-    buf_printf(b, "sp_bigint_powmod_arg(sp_bigint_new_int(%s), ", r);
-    emit_boxed(c, argv[0], b); buf_puts(b, ", "); emit_expr(c, argv[1], b); buf_puts(b, ")");
+    /* (an operand that can allocate runs ahead of the promotion, rooted) */
+    if (subtree_may_allocate(c, argv[0]) || operand_may_allocate(c, argv[0]) ||
+        subtree_may_allocate(c, argv[1]) || operand_may_allocate(c, argv[1])) {
+      int tr = ++g_tmp, te = ++g_tmp, tm = ++g_tmp;
+      buf_printf(b, "({ sp_int _t%d = (%s); sp_RbVal _t%d = ", tr, r, te); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Bigint *_t%d = ", te, tm); emit_expr(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_powmod_arg(sp_bigint_new_int(_t%d), _t%d, _t%d); })", tm, tr, te, tm);
+    }
+    else {
+      buf_printf(b, "sp_bigint_powmod_arg(sp_bigint_new_int(%s), ", r);
+      emit_boxed(c, argv[0], b); buf_puts(b, ", "); emit_expr(c, argv[1], b); buf_puts(b, ")");
+    }
   }
   else if (sp_streq(name, "pow") && argc == 2 && (comp_ntype(c, argv[0]) != TY_INT || (comp_ntype(c, argv[1]) != TY_INT && repr_of(c, argv[1]).kind != RK_BOXED))) {
     buf_printf(b, "sp_powmod_box(%s, ", r); emit_boxed(c, argv[0], b); buf_puts(b, ", ");
@@ -9991,17 +10001,17 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     else if (a0 == TY_FLOAT) {
       int ta = ++g_tmp, o = ++g_tmp;
       buf_printf(b, "({ sp_float _t%d = ", ta); emit_expr(c, argv[0], b);
-      buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new();"
+      buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_FloatArray_push(_t%d, _t%d);"
-                    " sp_FloatArray_push(_t%d, (sp_float)(%s)); _t%d; })", o, o, ta, o, r, o);
+                    " sp_FloatArray_push(_t%d, (sp_float)(%s)); _t%d; })", o, o, o, ta, o, r, o);
     }
     /* coerce against a Rational computes in floats: [Float(other), Float(self)] (#2606) */
     else if (a0 == TY_RATIONAL) {
       int ta = ++g_tmp, o = ++g_tmp;
       buf_printf(b, "({ sp_float _t%d = sp_rational_to_f(", ta); emit_expr(c, argv[0], b);
-      buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new();"
+      buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_FloatArray_push(_t%d, _t%d);"
-                    " sp_FloatArray_push(_t%d, (sp_float)(%s)); _t%d; })", o, o, ta, o, r, o);
+                    " sp_FloatArray_push(_t%d, (sp_float)(%s)); _t%d; })", o, o, o, ta, o, r, o);
     }
     /* an Integer can't coerce with a Complex -> RangeError (#2606) */
     else if (a0 == TY_COMPLEX) {
@@ -10016,9 +10026,9 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     else if (a0 != TY_INT && a0 != TY_POLY && a0 != TY_UNKNOWN) {
       int o = ++g_tmp;
       buf_printf(b, "({ sp_float _tc%d = sp_poly_Float(", o); emit_boxed(c, argv[0], b);
-      buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new();"
+      buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_FloatArray_push(_t%d, _tc%d);"
-                    " sp_FloatArray_push(_t%d, (sp_float)(%s)); _t%d; })", o, o, o, o, r, o);
+                    " sp_FloatArray_push(_t%d, (sp_float)(%s)); _t%d; })", o, o, o, o, o, r, o);
     }
     else if (a0r.kind == RK_BOXED) {
       /* the tag decides at run time, through the same helper the boxed
@@ -10247,8 +10257,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
   /* modulo by a Bignum is `%`'s Bignum */
   else if (is_modulo_name(name) && argc == 1 && comp_ntype(c, argv[0]) == TY_BIGINT &&
            comp_ntype(c, id) == TY_BIGINT) {
-    buf_printf(b, "sp_bigint_mod(sp_bigint_new_int(%s), ", r);
-    emit_expr(c, argv[0], b); buf_puts(b, ")");
+    emit_int_big_call_held(c, "sp_bigint_mod(", r, argv[0], ")", b);
   }
   else if (sp_streq(name, "divmod") && argc == 1 &&
            comp_ntype(c, argv[0]) != TY_RATIONAL) {
@@ -10281,8 +10290,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
      quotient bounded by the receiver, so narrow the ANSWER instead,
      the same shape gcd/lcm's own TY_BIGINT arms below use. */
   else if (sp_streq(name, "div") && argc == 1 && repr_of(c, argv[0]).big) {
-    buf_printf(b, "sp_bigint_to_int(sp_bigint_div(sp_bigint_new_int(%s), ", r);
-    emit_expr(c, argv[0], b); buf_puts(b, "))");
+    emit_int_big_call_held(c, "sp_bigint_to_int(sp_bigint_div(", r, argv[0], "))", b);
   }
   /* a boxed divisor answers by its run-time kind: a Float floors the real
      quotient as the typed arm above does. It was converted to an Integer
@@ -10315,14 +10323,12 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
   else if (sp_streq(name, "gcd") && argc == 1 && repr_of(c, argv[0]).big) {
     /* gcd(int, bignum) divides the int receiver, so it always fits an
        sp_int; compute via the bigint gcd then narrow (#3006) */
-    buf_printf(b, "sp_bigint_to_int(sp_bigint_gcd(sp_bigint_new_int(%s), ", r);
-    emit_expr(c, argv[0], b); buf_puts(b, "))");
+    emit_int_big_call_held(c, "sp_bigint_to_int(sp_bigint_gcd(", r, argv[0], "))", b);
   }
   else if (sp_streq(name, "gcd") && argc == 1) { buf_printf(b, "sp_gcd(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   /* lcm(bignum) is at least as large as the argument, so it stays big */
   else if (sp_streq(name, "lcm") && argc == 1 && repr_of(c, argv[0]).big) {
-    buf_printf(b, "sp_bigint_lcm(sp_bigint_new_int(%s), ", r);
-    emit_expr(c, argv[0], b); buf_puts(b, ")");
+    emit_int_big_call_held(c, "sp_bigint_lcm(", r, argv[0], ")", b);
   }
   else if (sp_streq(name, "lcm") && argc == 1) { buf_printf(b, "sp_lcm(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   else if (sp_streq(name, "modulo") && argc == 1 && comp_ntype(c, argv[0]) == TY_FLOAT) {
@@ -11076,9 +11082,9 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int ta = ++g_tmp, o = ++g_tmp;
       if (a0 == TY_RATIONAL) {
         buf_printf(b, "({ sp_float _t%d = sp_rational_to_f(", ta); emit_expr(c, argv[0], b);
-        buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new();"
+        buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                       " sp_FloatArray_push(_t%d, _t%d);"
-                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, ta, o, r, o);
+                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, o, ta, o, r, o);
       }
       else if (a0 == TY_COMPLEX) {
         /* a real-valued Complex coerces to its real part; an imaginary
@@ -11086,23 +11092,23 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int tc9 = ++g_tmp;
         buf_printf(b, "({ sp_Complex _t%d = ", tc9); emit_expr(c, argv[0], b);
         buf_printf(b, "; if (_t%d.im != 0) sp_raise_cls(\"RangeError\", \"can't convert complex into Float\");"
-                      " sp_FloatArray *_t%d = sp_FloatArray_new();"
+                      " sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                       " sp_FloatArray_push(_t%d, _t%d.re);"
-                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", tc9, o, o, tc9, o, r, o);
+                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", tc9, o, o, o, tc9, o, r, o);
       }
       else if (a0 == TY_INT) {
         buf_printf(b, "({ sp_int _t%d = ", ta); emit_int_expr(c, argv[0], b);
-        buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new();"
+        buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                       " sp_FloatArray_push(_t%d, (sp_float)_t%d);"
-                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, ta, o, r, o);
+                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, o, ta, o, r, o);
       }
       /* Float#coerce is [Float(other), self], and Float() is where CRuby's
          errors come from: a nil answered a coerced 0.0 before (#4011). */
       else if (a0 != TY_FLOAT && a0 != TY_BIGINT && a0 != TY_UNKNOWN) {
         buf_printf(b, "({ sp_float _t%d = sp_poly_Float(", ta); emit_boxed(c, argv[0], b);
-        buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new();"
+        buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                       " sp_FloatArray_push(_t%d, _t%d);"
-                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, ta, o, r, o);
+                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, o, ta, o, r, o);
       }
       else {
         /* a nil goes as above, in Float()'s words, after the receiver's own */
@@ -11110,16 +11116,16 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           int tr = ++g_tmp;
           buf_puts(b, "({ ");
           emit_float_pair_in_order(c, rfo.p ? rfo.p : r, rfo.p != NULL, name, argv[0], NULL, tr, ta, b);
-          buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new();"
+          buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                         " sp_FloatArray_push(_t%d, _t%d);"
-                        " sp_FloatArray_push(_t%d, _t%d); _t%d; })", o, o, ta, o, tr, o);
+                        " sp_FloatArray_push(_t%d, _t%d); _t%d; })", o, o, o, ta, o, tr, o);
         }
         else {
           buf_printf(b, "({ sp_float _t%d = ", ta);
           emit_coerce(c, argv[0], TY_FLOAT, CO_CONVERT, "a Float operand", b);
-          buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new();"
+          buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
                         " sp_FloatArray_push(_t%d, _t%d);"
-                        " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, ta, o, r, o);
+                        " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, o, ta, o, r, o);
         }
       }
     }

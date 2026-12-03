@@ -6660,7 +6660,58 @@ static char *sp_pm_str_parts(const pm_node_list_t *ps, size_t from, size_t to) {
   *o = 0;
   return out;
 }
+/* `File.join(dir, "persistence", "#{type}_persistence")` (aasm's require_persistence): the arguments joined by '/',
+   each part no literal gives a gap. The tail is the literal after the last gap, the head the one before it; past
+   an earlier gap the head holds only from the '/' it starts with, which a relative head is read after. */
+static void sp_req_join_pattern(const pm_call_node_t *c, SpLoadEdge *e) {
+  const pm_node_list_t *as = &c->arguments->arguments;
+  char run[2][1024];   /* [0]: the literal since the last gap, [1]: the one before that gap */
+  size_t rl[2] = { 0, 0 };
+  int gaps = 0, head_past_gap = 0;
+  for (size_t i = 0; i < as->size; i++) {
+    const pm_node_t *a = as->nodes[i], *const *ps = &a;
+    size_t pn = 1;
+    if (PM_NODE_TYPE(a) == PM_INTERPOLATED_STRING_NODE) {
+      ps = (const pm_node_t *const *)((const pm_interpolated_string_node_t *)a)->parts.nodes;
+      pn = ((const pm_interpolated_string_node_t *)a)->parts.size;
+    }
+    for (size_t k = 0; k < pn + (i > 0); k++) {
+      const pm_node_t *q = k == 0 && i > 0 ? NULL : ps[k - (i > 0)];
+      if (q && PM_NODE_TYPE(q) != PM_STRING_NODE) {
+        head_past_gap = gaps++ > 0;
+        memcpy(run[1], run[0], rl[0]);
+        rl[1] = rl[0]; rl[0] = 0;
+        continue;
+      }
+      const pm_string_t *u = q ? &((const pm_string_node_t *)q)->unescaped : NULL;
+      const char *t = u ? (const char *)pm_string_source(u) : "/";
+      size_t tl = u ? pm_string_length(u) : 1;
+      /* (File.join keeps one '/' where two meet) */
+      if (rl[0] && run[0][rl[0] - 1] == '/' && tl && t[0] == '/') { t++; tl--; }
+      if (rl[0] + tl >= sizeof run[0]) return;
+      memcpy(run[0] + rl[0], t, tl);
+      rl[0] += tl;
+    }
+  }
+  if (!gaps) return;
+  run[0][rl[0]] = 0; run[1][rl[1]] = 0;
+  if (rl[0] >= 3 && strcmp(run[0] + rl[0] - 3, ".rb") == 0) run[0][rl[0] - 3] = 0;
+  const char *head = run[1];
+  if (head_past_gap) head = head[0] == '/' ? head + 1 : "";
+  else if (head[0] == '.' || head[0] == '~') head = "";
+  if (!head[0] && !run[0][0]) return;
+  e->pat_pre = strdup(head);
+  e->pat_suf = strdup(run[0]);
+  if (!e->pat_pre || !e->pat_suf) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+}
 static void sp_req_pattern(const pm_node_t *arg, const char *from, SpLoadEdge *e) {
+  if (!from && PM_NODE_TYPE(arg) == PM_CALL_NODE) {
+    const pm_call_node_t *c = (const pm_call_node_t *)arg;
+    if (c->receiver && sp_pm_const_is(g_parser, c->receiver, "File") && sp_pm_name_is(g_parser, c->name, "join") &&
+        c->arguments && !c->block)
+      sp_req_join_pattern(c, e);
+    return;
+  }
   if (PM_NODE_TYPE(arg) != PM_INTERPOLATED_STRING_NODE) return;
   const pm_node_list_t *ps = &((const pm_interpolated_string_node_t *)arg)->parts;
   size_t h = 0, t = ps->size;

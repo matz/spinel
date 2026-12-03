@@ -6552,6 +6552,7 @@ int static_isa_cond(Compiler *c, int pred) {
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
   const char *nm = nt_str(nt, pred, "name");
   if (!nm || !is_kind_query(nm)) return -1;
+  if (cplan_user(c, pred).dispatch != CP_NONE) return -1;
   int recv = nt_ref(nt, pred, "receiver");
   if (recv < 0) return -1;
   TyKind rt = comp_ntype(c, recv);
@@ -6620,6 +6621,11 @@ int static_isa_cond(Compiler *c, int pred) {
       return -1;
   }
   int rcls = ty_object_class(rt);
+  if (call_target(c, pred, rcls, nm, 0, NULL) >= 0) return -1;
+  for (int ci = 0; ci < c->nclasses; ci++)
+    if (ci != rcls && is_descendant(c, ci, rcls) &&
+        call_target(c, pred, ci, nm, 0, NULL) >= 0)
+      return -1;
   /* a heap object slot may hold nil (its NULL), which is none of these: a
      yes is answered at run time, where the call emitter tests the slot. A
      no holds for nil too, and self is never nil. */

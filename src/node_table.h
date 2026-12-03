@@ -187,6 +187,7 @@ typedef struct {
      version bumps. (version - str_swap_ver) is invariant across paired swaps. */
   NtStrSwap str_swaps[NT_STR_SWAPS_MAX];
   int nstr_swaps;
+  int str_swap_overflow;
   unsigned str_swap_ver;
   /* Bumped by every edit of a node, an int, ref or array field's included,
      which version leaves out. infer_type keeps an earlier query's answers
@@ -641,10 +642,10 @@ NodeTable *nt_new_table(void);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
-  return (sym && (int)sym <= nt->sym_count) ? nt->sym_cstr[sym] : NULL;
+  return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
 }
 static inline size_t nt_sym_len(const NodeTable *nt, SpSymId sym) {
-  return (sym && (int)sym <= nt->sym_count) ? nt->sym_len[sym] : 0;
+  return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_len[sym] : 0;
 }
 static inline SpSymId nt_name_sym(const NodeTable *nt, int id) {
   NT_WORK();

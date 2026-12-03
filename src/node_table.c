@@ -285,11 +285,19 @@ static void node_add_int(NodeTable *nt, SpNode *nd, const char *key, size_t klen
     return;
   }
   if (klen == 4 && memcmp(key, "decl", 4) == 0 && v >= INT_MIN && v <= INT_MAX) {
-    if (!(nd->himask & NT_HI_DECL)) { nd->decl = (int)v; nd->himask |= NT_HI_DECL; }
+    if (!(nd->himask & NT_HI_DECL)) {
+      for (int j = 0; j < nd->ni; j++)
+        if (sp_streq(nd->i[j].key, "decl")) return;
+      nd->decl = (int)v; nd->himask |= NT_HI_DECL;
+    }
     return;
   }
   if (klen == 5 && memcmp(key, "depth", 5) == 0 && v >= 0 && v <= 255) {
-    if (!(nd->himask & NT_HI_DEPTH)) { nd->depth = (unsigned char)v; nd->himask |= NT_HI_DEPTH; }
+    if (!(nd->himask & NT_HI_DEPTH)) {
+      for (int j = 0; j < nd->ni; j++)
+        if (sp_streq(nd->i[j].key, "depth")) return;
+      nd->depth = (unsigned char)v; nd->himask |= NT_HI_DEPTH;
+    }
     return;
   }
   if (klen == 5 && memcmp(key, "value", 5) == 0) {
@@ -1411,11 +1419,12 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
       skey = nd->s[nd->ns - 1].key; snew = nd->s[nd->ns - 1].val;
     }
   }
-  if (nt->nstr_swaps < NT_STR_SWAPS_MAX) {
+  if (nt->nstr_swaps < NT_STR_SWAPS_MAX && nt->str_swap_overflow == 0) {
     nt->str_swaps[nt->nstr_swaps++] = (NtStrSwap){ id, skey, held, snew, old_sym, old_pooled };
     nt->str_swap_ver++;
   }
   else {
+    nt->str_swap_overflow++;
     nt_low_touch(nt, id);
   }
   return held;
@@ -1437,15 +1446,20 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
   int matched = 0;
   SpSymId matched_sym = SP_SYM_NONE;
   unsigned char matched_pooled = 0;
-  for (int i = nt->nstr_swaps - 1; i >= 0; i--) {
-    if (nt->str_swaps[i].id == id && sp_streq(nt->str_swaps[i].key, key)) {
-      matched_sym = nt->str_swaps[i].old_sym;
-      matched_pooled = nt->str_swaps[i].old_pooled;
-      for (int k = i; k + 1 < nt->nstr_swaps; k++) nt->str_swaps[k] = nt->str_swaps[k + 1];
-      nt->nstr_swaps--;
-      nt->str_swap_ver++;
-      matched = 1;
-      break;
+  if (nt->str_swap_overflow > 0) {
+    nt->str_swap_overflow--;
+  } else {
+    for (int i = nt->nstr_swaps - 1; i >= 0; i--) {
+      if (nt->str_swaps[i].id == id && sp_streq(nt->str_swaps[i].key, key) &&
+          nt->str_swaps[i].old_val == held) {
+        matched_sym = nt->str_swaps[i].old_sym;
+        matched_pooled = nt->str_swaps[i].old_pooled;
+        for (int k = i; k + 1 < nt->nstr_swaps; k++) nt->str_swaps[k] = nt->str_swaps[k + 1];
+        nt->nstr_swaps--;
+        nt->str_swap_ver++;
+        matched = 1;
+        break;
+      }
     }
   }
   if (!matched) nt_low_touch(nt, id);

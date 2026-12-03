@@ -29673,8 +29673,7 @@ static int operand_binds_identity_box(Compiler *c, int id, int v) {
   if (recv < 0 || argc != 1 || !name || !is_equal_name(name)) return 0;
   if (v == argv[0])
     return repr_of(c, recv).kind == RK_BOXED && poly_identity_operand(c, name, argc, v, repr_of(c, v).as_ty);
-  /* (the operand's test is str_arms_convert's, which emits that arm) */
-  return v == recv && comp_ntype(c, argv[0]) == TY_POLY && strbuf_route_srange_kept(c, recv);
+  return 0;
 }
 
 /* --share-strings: is String operand v a call on a boxed receiver whose
@@ -29844,9 +29843,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   /* The buffer arm holds its operands, including the handle a keyword
      may replace, before it checks or converts any of them. */
   if (emit_io_read_nonblock_outbuf(c, id, b)) return 1;
-  /* The default setter holds its receiver and String handle in order. */
-  int harg = strbuf_hash_default_arg(c, id);
-  if (harg >= 0 && ty_is_hash(repr_of(c, nt_ref(c->nt, id, "receiver")).as_ty)) return 0;
+  int harg = -1;
   if (emit_or_take_back(c, id, b, emit_str_append_chain_handle)) return 1;
   const NodeTable *nt = c->nt;
   if (id == g_operand_order_node) return 0;
@@ -31272,7 +31269,6 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     rest_runs = !held_whole && subtree_has_side_effect(c, la_av[i]);
   }
   *held = -1;
-  int harg = strbuf_hash_default_arg(c, id);
   for (int i = 0; i < n; i++) {
     Buf ob, op;
     /* --share-strings: a receiver that is a route over a shared String
@@ -31285,9 +31281,6 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       if (t < 0 && strbuf_self_route(c, r)) t = emit_nil_target_route(c, id, r, 1, b, lead);
       if (t >= 0) { snprintf(rtext, sizeof rtext, "_t%d", t); continue; }
     }
-    /* A retained argument's handle is taken at this first evaluation,
-       before another operand can overwrite the return channel. */
-    if (node[i] == harg && emit_nil_target_route(c, id, node[i], 1, b, lead) >= 0) continue;
     /* An argument that is a shared String's handle (a slot's, a reader's)
        is held as the handle, and read from it: held as its value form, a
        copy of its bytes, the arm that boxes the handle for a boxed
@@ -31299,8 +31292,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       int got = strbuf_slot_text(c, node[i], &hb);
       /* (a reader whose box is the handle, repr_boxed_reader_handle, is read
          with the handle demanded) */
-      if (!got && nt_kind(nt, node[i]) == NK_CallNode && (repr_boxed_reader_handle(c, node[i]) || strbuf_route_reader(c, node[i]) ||
-                         strbuf_route_ivar_get(c, node[i]))) {
+      if (!got && nt_kind(nt, node[i]) == NK_CallNode && repr_boxed_reader_handle(c, node[i])) {
         int sd = view_push_repr(c, node[i], VR_HANDLE_DEMAND, 1);
         emit_expr(c, node[i], &hb);
         view_pop(c, sd);

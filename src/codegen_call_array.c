@@ -1807,7 +1807,7 @@ int emit_op_array_sum1(Compiler *c, const BopCtx *x, Buf *b) {
       return 1;
     }
     /* a String initial value folds by concatenation ([str].sum("")) */
-    if (init_t == TY_STRING) {
+    if (ty_is_string(init_t)) {
       emit_poly_sum_seed(c, recv, argv[0], b);
       return 1;
     }

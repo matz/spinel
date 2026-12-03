@@ -237,8 +237,6 @@ int strbuf_poly_ivar_get(Compiler *c, int n);
 #define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
 int strbuf_poly_ivar_mutated(Compiler *c, int n);
 int strbuf_call_reads_handle(Compiler *c, int recv);
-int strbuf_route_reader(Compiler *c, int v);
-int strbuf_route_ivar_get(Compiler *c, int v);
 int strbuf_route_carries(Compiler *c, int v, int depth);
 /* --share-strings: is v a proc's answer read as a String, which the proc
    hands back boxed (`pr.call`)? (codegen_stmt.c) */
@@ -290,9 +288,6 @@ int strbuf_narrowed_box_mutator(Compiler *c, int id);
 void emit_narrowed_box_mutator(Compiler *c, int id, Buf *b);
 int strbuf_opwrite_handle(Compiler *c, int v, Buf *b);
 int strbuf_poly_to_s(Compiler *c, int v);
-int strbuf_var_conversion(Compiler *c, int v);
-void emit_var_conversion_handle(Compiler *c, int v, Buf *b);
-int strbuf_boxed_local(Compiler *c, int v);
 /* String mutator id's receiver recv as the handle it changes: 1 a slot, 2
    a route (read once, nil raising NoMethodError for id), 0 neither
    (codegen_stmt.c) */
@@ -328,14 +323,6 @@ int strbuf_arg_carries(Compiler *c, int v);
 int logic_value_handle(Compiler *c, int v);
 int strbuf_arg_bang(Compiler *c, int v);
 int strbuf_arg_bang_value(Compiler *c, int v);
-int strbuf_srange_arm(Compiler *c, int v);
-int strbuf_hash_default_arg(Compiler *c, int v);
-/* A builtin String clamp's receiver and two bounds, or absent endpoints. */
-int strbuf_route_clamp(Compiler *c, int v, int *ops);
-/* `String(x)` or `+x` over a variable whose slot holds the handle: that
-   slot's text, *uplus for `+x` (codegen_stmt.c). Returns the operand node
-   plus one, or zero when there is no route. */
-int strbuf_self_route_slot(Compiler *c, int v, int *uplus, Buf *out);
 /* --share-strings: an exception's message argument that reads a variable
    holding the handle, which the exception then holds (exc_msg_handle), or
    is any other String value the plan hands over as a handle, held in a
@@ -352,11 +339,6 @@ void emit_exc_message_idbox(Compiler *c, int v, Buf *b);
    tests the box at run time (codegen_stmt.c) */
 int strbuf_route_exc_message(Compiler *c, int v);
 int strbuf_route_boxed_exc_message(Compiler *c, int v);
-/* Is v a bang on a runtime element of a container a builtin made, whose
-   answer is a new String the container never sees? */
-int strbuf_tail_plain(Compiler *c, int v);
-int strbuf_route_srange_kept(Compiler *c, int v);
-int strbuf_srange_tail(Compiler *c, int v);
 void emit_slot_expr(Compiler *c, int id, Buf *b);
 /* A `next` value a block's boxed answer slot takes: a shared String as its
    handle's box under --share-strings (codegen_stmt.c) */
@@ -3042,7 +3024,6 @@ int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *
 int sp_is_fiber_storage_recv(const NodeTable *nt, int recv);
 int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b);
 int emit_env_args_before(Compiler *c, int id);
-void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind face, Buf *b);
 /* The value ENV.delete(k)'s literal missing-key block answers (its last
    statement), -1 for any other call. */
 int env_delete_block_value(Compiler *c, int v);

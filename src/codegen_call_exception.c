@@ -1267,10 +1267,6 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
           emit_exc_reopen_construct_as(c, "RuntimeError", rim, -1, av[0], -1, b);
           buf_puts(b, ")");
         }
-        else if (strbuf_route_reader(c, av[0])) {
-          /* A reader's box keeps its shared field as the message. */
-          buf_puts(b, raise_fn("sp_raise_poly")); emit_boxed(c, av[0], b); buf_puts(b, ")");
-        }
         else if (exc_msg_holds(c, av[0])) {
           buf_printf(b, "%s\"RuntimeError\", ", raise_fn("sp_raise_cls_handle"));
           emit_str_form_handle(c, av[0], b);

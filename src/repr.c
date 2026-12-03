@@ -1209,10 +1209,6 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
   if (repr_write_share(c, node)) return RS_HANDLE;
   /* an element a boxed container hands out is a boxed handle already */
   if (strbuf_boxed_elem_read(mc, node)) return RS_ELEM;
-  /* a String Range's endpoint (begin, end, first, last, min, max), also
-     as the value of parentheses (strbuf_srange_tail), is the handle the
-     Range keeps for it, as a slot's read is the slot's handle */
-  if (strbuf_srange_tail(mc, node) >= 0) return RS_HANDLE;
   /* a reader call (or a call answering its receiver) that renders the
      handle itself */
   if (k == NK_CallNode) {
@@ -1230,8 +1226,6 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
        handle is demanded, as the operand alone would be. */
     if (repr_string_conversion_operand(mc, node) >= 0)
       return repr_conversion_hands_handle(mc, node) ? RS_HANDLE : RS_FRESH;
-    int ops[3];
-    if (strbuf_route_clamp(mc, node, ops)) return RS_HANDLE;
     if (repr_env_store_operand(mc, node) >= 0) return RS_HANDLE;
     /* A demanded call whose return route carries a handle is already that
        handle, including when operand ordering holds it in a temp. */

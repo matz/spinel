@@ -4039,4 +4039,7 @@ typedef struct { int recv, cls; } CgTimesubView;
 extern CgTimesubView g_timesub_view;
 #define g_timesub_view_recv (g_timesub_view.recv)
 #define g_timesub_view_cls  (g_timesub_view.cls)
+/* codegen_call.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
+   `sp_pd_`; on the first ask make fills its prototype and definition */
+const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud);
 #endif

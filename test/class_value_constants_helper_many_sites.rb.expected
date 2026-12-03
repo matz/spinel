@@ -1,0 +1,5 @@
+[[:X], [:X], 1]
+[[:X, :Y], [:Y], 2]
+[[:Z], [:Z], 1]
+[[], [], 0]
+NoMethodError undefined method 'co

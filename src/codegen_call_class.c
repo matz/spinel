@@ -4558,21 +4558,29 @@ static void emit_class_constants_push(Compiler *c, int ci, int inherit, int ta, 
    listing its own (its ancestors' too when INHERIT), as for a constant
    receiver. A builtin class lists constants the program does not see, so it
    raises rather than answer short. The answer is a PolyArray. */
-void emit_class_value_constants(Compiler *c, const char *cv, int inherit, Buf *b) {
+/* ...its body, the switch over the program's classes, made once (pd_helper) as a function of the class value _cv:
+   a computed send's arms take it on every receiver they may reach, and inline it was a switch over every class
+   at each such send. */
+static void cvc_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  int inherit = *(const int *)ud;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_PolyArray *sp_pd_%s(sp_Class _cv);\n", fname);
+  buf_printf(def, "/* Module#constants%s of a class value */\nstatic sp_PolyArray *sp_pd_%s(sp_Class _cv) {\n  SP_GC_SAVE();\n  return ", inherit ? "" : "(false)", fname);
   int ta = ++g_tmp;
-  Buf cvp; memset(&cvp, 0, sizeof cvp);
-  buf_printf(&cvp, "(%s)", cv);
-  buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); switch (", ta, ta);
-  emit_class_value_key(c, -1, cvp.p, b); buf_puts(b, ") {");
-  free(cvp.p);
+  buf_printf(def, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); switch (", ta, ta);
+  emit_class_value_key(c, -1, "(_cv)", def); buf_puts(def, ") {");
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].is_native_class) continue;
-    buf_printf(b, " case %d:", k);
-    emit_class_constants_push(c, k, inherit, ta, b);
-    buf_puts(b, " break;");
+    buf_printf(def, " case %d:", k);
+    emit_class_constants_push(c, k, inherit, ta, def);
+    buf_puts(def, " break;");
   }
-  buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"Module#constants of %%s: a builtin class's constants are not listed\", sp_class_val_name(sp_box_class(%s)))); }", cv);
-  buf_printf(b, " _t%d; })", ta);
+  buf_puts(def, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"Module#constants of %s: a builtin class's constants are not listed\", sp_class_val_name(sp_box_class(_cv)))); }");
+  buf_printf(def, " _t%d; });\n}\n", ta);
+}
+void emit_class_value_constants(Compiler *c, const char *cv, int inherit, Buf *b) {
+  int inh = inherit != 0;
+  const char *fn = pd_helper(c, inh ? "cvconst:1" : "cvconst:0", cvc_make, &inh);
+  buf_printf(b, "sp_pd_%s(%s)", fn, cv);
 }
 
 /* Module#class_variables of the class value CV (a C expression of

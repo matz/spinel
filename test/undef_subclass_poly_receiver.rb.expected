@@ -1,0 +1,12 @@
+base bye
+base hi
+undefined method 'bye' for an instance of Sub
+base hi
+base bye
+undefined method 'hi' for an instance of Sub2
+base bye
+undefined method 'bye' for an instance of Sub
+base bye
+base hi
+base hi
+undefined method 'hi' for an instance of Sub2

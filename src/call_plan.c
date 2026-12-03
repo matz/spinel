@@ -14395,6 +14395,9 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       int xd = exc_arm_definer(c, k, name);
       if (xd >= 0) { defcls = xd; mi = call_target(c, id, xd, name, 0, NULL); }
     }
+    /* an undef on k's chain below the method stops the lookup there: no arm,
+       and k's values reach the default's NoMethodError, as a call on k does */
+    if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
     /* A Struct's synthesized each or each_pair, called with no block on a
        boxed receiver: the typed receiver answers an Enumerator over the
        members (its blockless each is redirected through __enum_to_a, its
@@ -14843,6 +14846,9 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
       int xd = exc_arm_definer(c, k, name);
       if (xd >= 0) { defcls = xd; mi = call_target(c, id, xd, name, 0, NULL); }
     }
+    /* an undef on k's chain below the method stops the lookup there: no arm,
+       and k's values reach the default's NoMethodError, as a call on k does */
+    if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
     if (mi < 0) continue;
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);

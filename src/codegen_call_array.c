@@ -264,9 +264,12 @@ int emit_op_array_join(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc == 1) buf_puts(b, rjn.p); else emit_expr(c, recv, b);
   buf_puts(b, ", ");
   /* the separator must be a const char*; a poly separator (e.g. a reader
-     whose ivar widened to poly) is converted with sp_poly_to_s */
+     whose ivar widened to poly, an element read out of a mixed Array) takes
+     CRuby's implicit conversion: nil joins with nothing, a String with its
+     bytes, an object with its #to_str, and anything else is the TypeError.
+     Its #to_s joined with an object's inspect text. */
   if (argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED) {
-    buf_puts(b, "sp_poly_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    buf_puts(b, "sp_poly_arg_str_or_null("); emit_expr(c, argv[0], b); buf_puts(b, ")");
   }
   /* nil is a legal separator (it means ""); false is not. The raw
      emit_expr passed both straight into the const char* slot, and the

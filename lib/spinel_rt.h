@@ -8914,7 +8914,8 @@ static sp_PolyArray *sp_PolyArray_from_str_array(sp_StrArray *a) { SP_GC_ROOT(a)
 /* String#scan with a pattern that arrives boxed (read out of a table, a
    block parameter over mixed values): a Regexp's payload is the compiled
    pattern; a String is scanned for its bytes, setting $~ as a String pattern
-   does; anything else is CRuby's TypeError. The _poly form answers the rows
+   does; an object of the program is its #to_str (sp_poly_pattern_chk);
+   anything else is CRuby's TypeError. The _poly form answers the rows
    a pattern with captures gives (arrays), a String pattern's as Strings. */
 static SP_NORETURN void sp_scan_bad_pattern(sp_RbVal pat) {
   const char *n = pat.tag == SP_TAG_NIL ? "nil" : pat.tag == SP_TAG_BOOL ? (pat.v.b ? "true" : "false")
@@ -8934,6 +8935,14 @@ static sp_RbVal sp_poly_pattern_chk(sp_RbVal v, int nil_ok) {
     if (!r) sp_scan_bad_pattern(v);
     return sp_box_obj(r, SP_BUILTIN_STRBUF);
   }
+  return v;
+}
+/* A boxed sub / gsub / scan pattern: an object of the program is the
+   String its #to_str answers (CRuby's get_pat_quoted), or the TypeError
+   naming the Regexp it wanted; any other value is left for the caller to
+   take as a Regexp or a String or to refuse. */
+static SP_INLINE SP_UNUSED sp_RbVal sp_poly_pattern_conv(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_poly_pattern_chk(v, 0);
   return v;
 }
 /* match? / match on a boxed operand, ahead of the poly match helpers,
@@ -8984,6 +8993,7 @@ static sp_bool sp_str_start_with_boxed(const char *s, sp_RbVal pat) {
 }
 static sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) SP_UNUSED;
 static sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) {
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
     return sp_re_scan((mrb_regexp_pattern *)pat.v.p, s);
   if (sp_rbval_is_string(pat)) return sp_str_scan(s, sp_poly_to_s(pat));
@@ -8991,6 +9001,7 @@ static sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) {
 }
 static sp_PolyArray *sp_scan_boxed_poly(const char *s, sp_RbVal pat) SP_UNUSED;
 static sp_PolyArray *sp_scan_boxed_poly(const char *s, sp_RbVal pat) {
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
     return sp_re_scan_poly((mrb_regexp_pattern *)pat.v.p, s);
   if (sp_rbval_is_string(pat)) {
@@ -15983,8 +15994,13 @@ static sp_PolyArray *sp_poly_flatten(sp_RbVal v) { return sp_poly_flatten_d(v, 0
 /* String#gsub / #sub whose pattern is a poly value: a Regexp (the boxed
    compiled pattern) or a String, decided at runtime -- activesupport's
    inflection rules are [pattern, replacement] pairs of either kind, read
-   out of one array. Anything else is CRuby's TypeError. */
+   out of one array. An object of the program is its #to_str, as CRuby
+   converts it; anything else is CRuby's TypeError. */
 static const char *sp_poly_pat_gsub(sp_RbVal pat, const char *s, const char *rep, int once) {
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) {
+    SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(rep);
+    pat = sp_poly_pattern_conv(pat);
+  }
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX && pat.v.p)
     return once ? sp_re_sub((mrb_regexp_pattern *)pat.v.p, s, rep)
                 : sp_re_gsub((mrb_regexp_pattern *)pat.v.p, s, rep);

@@ -15748,9 +15748,12 @@ int desugar_value_callable_forwards(Compiler *c) {
        goes ahead of the receiver, so a local or an instance variable keeps
        the `&b` form where the receiver or an argument may change it (any
        other expression desugar_block_arg_order put in order already). A
-       constant is not read ahead: it keeps the form it had. */
+       constant is not read ahead: it keeps the form it had. The comparator
+       a sort, min, max or minmax takes may be nil the same way, where the
+       call is the blockless one (`sort(&pr)` with a nil pr sorts by <=>). */
     int fill_nilable = 0;
-    if (sp_streq(name, "fill")) {
+    if (sp_streq(name, "fill") || sp_streq(name, "sort") || sp_streq(name, "sort!") ||
+        sp_streq(name, "minmax") || is_minmax_query(name)) {
       int fn; const int *fv = nt_call_args(nt, id, &fn);
       int fsplat = 0;
       for (int k = 0; k < fn; k++) if (nt_kind(nt, fv[k]) == NK_SplatNode) fsplat = 1;

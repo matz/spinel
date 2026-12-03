@@ -1,12 +1,9 @@
 # Kernel#Rational() with an operand whose kind is only known at run time. An
-# sp_Rational is a pair of sp_ints, so a Bignum arriving in a box was read
+# sp_Rational is a pair of sp_ints, so a Bignum arriving in a box was once read
 # through it and truncated to its low word: `Rational([2**70, nil][0], 1)`
 # answered (0/1), silently, where the same call written with the literal is
-# exact. It says so now.
-#
-# Answering the value instead would mean typing the call poly, which the
-# return-type derivation refuses to widen to (g_ret_no_new_poly) -- the same
-# #2024 boundary the boxed Bignum conversions sit behind.
+# exact. Then it raised instead; now the call is typed boxed and answers the
+# exact big Rational, as CRuby does.
 def chk(tag)
   puts "#{tag}: #{yield.inspect}"
 rescue RangeError => e

@@ -1,9 +1,9 @@
-big/1: bignum too big to convert into 'long'
-big/3: bignum too big to convert into 'long'
-big/box: bignum too big to convert into 'long'
-negbig: bignum too big to convert into 'long'
-big1arg: bignum too big to convert into 'long'
-1/big: bignum too big to convert into 'long'
+big/1: (1180591620717411303424/1)
+big/3: (1180591620717411303424/3)
+big/box: (1180591620717411303424/3)
+negbig: (-1180591620717411303424/3)
+big1arg: (1180591620717411303424/1)
+1/big: (1/1180591620717411303424)
 (1180591620717411303424/1)
 (1180591620717411303424/3)
 (5/2)

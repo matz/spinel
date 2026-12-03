@@ -2286,6 +2286,22 @@ void emit_str_expr_sep(Compiler *c, int node, Buf *b) {
   if (hb) conv_hold_end(tmp);
 }
 
+/* A String slot CRuby takes nil in with a meaning of its own (chomp's
+   separator), strict otherwise: nil, typed or boxed, comes out as NULL, and
+   a boxed value of another class converts or raises as a String slot's. */
+void emit_str_expr_nil_ok(Compiler *c, int node, Buf *b) {
+  if (comp_ntype(c, node) == TY_NIL) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), (const char *)NULL)");
+    return;
+  }
+  if (yield_site_type(c, node) != TY_POLY) { emit_str_expr(c, node, b); return; }
+  int tmp; Buf *hb = conv_hold_begin(b, &tmp);
+  Buf *ob = hb ? hb : b;
+  buf_puts(ob, "sp_poly_arg_str_chk_nil(");
+  emit_expr(c, node, ob); buf_puts(ob, ")");
+  if (hb) conv_hold_end(tmp);
+}
+
 /* Is `node` a call bound to a user method whose C function is `void`
    (method_is_void)? Bound the way the direct-call emitters bind it: a
    receiverless call through the enclosing self, `Const.m` through the class

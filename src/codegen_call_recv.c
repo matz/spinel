@@ -9284,7 +9284,8 @@ static int str_arms_case_search(Compiler *c, Buf *b, const NodeTable *nt, const 
       buf_puts(b, r);
     }
     else {
-      buf_printf(b, "sp_str_chomp_sep(%s, ", r); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
+      /* (a nil the separator holds at run time strips nothing) */
+      buf_printf(b, "sp_str_chomp_sep(%s, ", r); emit_str_expr_nil_ok(c, argv[0], b); buf_puts(b, ")");
     }
   }
   else if (is_object_copy(name) &&
@@ -19367,6 +19368,8 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
   for (int i = 0; i < argc; i++)
     if (!(int_args & (1u << i)) && yield_site_type(c, argv[i]) == TY_POLY) alloc = 2;
   int tr = -1, ta[2] = { -1, -1 }, views[2] = { -1, -1 }, mark = g_n_argov;
+  /* chomp's separator takes nil, which strips nothing */
+  int nil_ok = sp_streq(fn, "chomp_sep");
   if (alloc > 1) {
     tr = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
     for (int i = 0; i < argc; i++) {
@@ -19386,6 +19389,7 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
       Buf sb; memset(&sb, 0, sizeof sb);
       int integer = (int_args & (1u << i)) != 0;
       if (integer) emit_int_expr(c, argv[i], &sb);
+      else if (nil_ok) emit_str_expr_nil_ok(c, argv[i], &sb);
       else emit_str_expr(c, argv[i], &sb);
       ts = ++g_tmp;
       emit_indent(g_pre, g_indent);
@@ -19403,6 +19407,7 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
     buf_puts(b, ", ");
     if (ta[i] >= 0) buf_printf(b, "_t%d", ta[i]);
     else if (int_args & (1u << i)) emit_int_expr(c, argv[i], b);
+    else if (nil_ok) emit_str_expr_nil_ok(c, argv[i], b);
     else emit_str_expr(c, argv[i], b);
   }
   buf_puts(b, ")");

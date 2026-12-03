@@ -340,14 +340,16 @@ const char*sp_str_strip(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("strip
 const char*sp_str_chomp(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chomp");size_t l=sp_str_byte_len(s);if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else if(l>0&&s[l-1]=='\n')l--;else if(l>0&&s[l-1]=='\r')l--;char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);return sp_str_bin_like(s,r);}
 /* Issue #881: `"hello!".chomp("!")` strips the explicit separator.
    Empty sep strips any trailing newlines (CRuby paragraph mode).
-   NULL sep is caller's responsibility (codegen routes nil to a
-   no-op before calling). */
+   A NULL sep is nil, which strips nothing: the answer is a copy. */
 const char *sp_str_chomp_sep(const char *s, const char *sep) {SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(sep);
   if (!s) sp_nil_recv("chomp");
   size_t l = sp_str_byte_len(s);   /* byte-exact (#4527) */
   /* "\n" is the record separator's own case: it also takes a trailing "\r\n" or "\r" */
   if (sep && sep[0] == '\n' && sp_str_byte_len(sep) == 1) return sp_str_chomp(s);
-  if (!sep || !sp_str_byte_len(sep)) {
+  if (!sep) {
+    /* nil: nothing is removed */
+  }
+  else if (!sp_str_byte_len(sep)) {
     /* Empty sep = paragraph mode: strip trailing \r\n pairs and
        standalone \n's, but NOT standalone \r's. A trailing \r that
        is not part of a \r\n pair stops the stripping. */

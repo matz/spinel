@@ -1,0 +1,16 @@
+"abc\n"
+nil
+"abc\n"
+"ab"
+"abc\n"
+nil
+"ab"
+"abc\n"
+"abc\n"
+nil
+"abc\n"
+"abc"
+"xyz!"
+"xyz"
+FrozenError
+[TypeError, "no implicit conversion of Integer into String"]

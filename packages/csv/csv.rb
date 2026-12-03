@@ -7,9 +7,10 @@
 # one as "", exactly as CRuby answers them.
 #
 # Covered: CSV.parse / parse_line / read / foreach / generate / generate_line /
-# open, the instance reader (#each / #shift / #read / #<<), headers (true or an
-# explicit array) with CSV::Row and CSV::Table, :numeric / :integer / :float
-# converters, skip_blanks and force_quotes.
+# open, the instance reader (#each / #shift / #read / #<<), headers (true,
+# :first_row, a header string, or an explicit array) with write_headers,
+# Hash rows, CSV::Row and CSV::Table, :numeric / :integer / :float converters,
+# skip_blanks, force_quotes and quote_empty.
 #
 # Not covered (they raise or are ignored rather than silently misbehave):
 # converters by name beyond the numeric family, header converters, :liberal_
@@ -341,24 +342,28 @@ class CSV
     fields.map { |f| convert_field(f, converters) }
   end
 
+  def self.parse_header_list(headers, col_sep, quote_char)
+    return headers if headers.is_a?(Array)
+    return parse_line(headers, col_sep: col_sep, quote_char: quote_char) if headers.is_a?(String)
+    nil
+  end
+
   # CSV.parse(str) -> rows; with headers: a CSV::Table. A block is handed each
   # row (or CSV::Row) and the call answers nil, as CRuby does.
   def self.parse(str, col_sep: ",", quote_char: "\"", headers: false,
                  skip_blanks: false, converters: nil)
     raw = split_rows(str, col_sep, quote_char, skip_blanks)
 
-    hdrs = nil
+    hdrs = parse_header_list(headers, col_sep, quote_char)
+    infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     body = []
-    if headers == true
+    if infer
       hdrs = raw.empty? ? [] : raw[0]
       i = 1
       while i < raw.size
         body << raw[i]
         i += 1
       end
-    elsif headers.is_a?(Array)
-      hdrs = headers
-      body = raw
     else
       body = raw
     end
@@ -383,15 +388,29 @@ class CSV
   # not parsed, as in CRuby.
   def self.parse_line(str, col_sep: ",", quote_char: "\"", headers: false,
                       skip_blanks: false, converters: nil)
+    explicit = parse_header_list(headers, col_sep, quote_char)
+    infer = headers == true || headers == :first_row || (headers.is_a?(String) && explicit.nil?)
+    if infer
+      hdrs = nil
+      data = nil
+      each_raw_row(str, col_sep, quote_char, skip_blanks) do |r|
+        if hdrs.nil?
+          hdrs = r
+        else
+          data = r
+          break
+        end
+      end
+      return nil if data.nil?
+      return Row.new(hdrs, convert_row(data, converters))
+    end
     row = nil
     each_raw_row(str, col_sep, quote_char, skip_blanks) do |r|
       row = r
       break
     end
     return nil if row.nil?
-    if headers.is_a?(Array)
-      return Row.new(headers, convert_row(row, converters))
-    end
+    return Row.new(explicit, convert_row(row, converters)) unless explicit.nil?
     convert_row(row, converters)
   end
 
@@ -414,8 +433,8 @@ class CSV
   # does both), so an odd count means a quoted field runs on into the next line.
   def self.foreach(path, col_sep: ",", quote_char: "\"", headers: false,
                    skip_blanks: false, converters: nil)
-    hdrs = headers.is_a?(Array) ? headers : nil
-    want_hdrs = headers == true
+    hdrs = parse_header_list(headers, col_sep, quote_char)
+    want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     each_file_record(path, col_sep, quote_char) do |rec|
       each_raw_row(rec, col_sep, quote_char, skip_blanks) do |r|
         if want_hdrs
@@ -490,9 +509,11 @@ class CSV
 
   # CSV.generate { |csv| csv << row } -- the accumulated string.
   def self.generate(str = "", col_sep: ",", quote_char: "\"", row_sep: "\n",
-                    force_quotes: false, quote_empty: true)
+                    force_quotes: false, quote_empty: true,
+                    headers: false, write_headers: nil)
     csv = new(String.new(str), col_sep: col_sep, quote_char: quote_char,
-              row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty)
+              row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
+              headers: headers, write_headers: write_headers)
     yield csv
     csv.string
   end
@@ -500,12 +521,13 @@ class CSV
   # CSV.open(path, "w") { |csv| csv << row } / CSV.open(path) { |csv| csv.each }
   def self.open(path, mode = "r", col_sep: ",", quote_char: "\"", row_sep: "\n",
                 force_quotes: false, quote_empty: true, headers: false,
-                skip_blanks: false, converters: nil)
+                write_headers: nil, skip_blanks: false, converters: nil)
     reading = mode.start_with?("r")
     data = reading ? File.read(path) : String.new
     csv = new(data, col_sep: col_sep, quote_char: quote_char,
               row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
-              headers: headers, skip_blanks: skip_blanks, converters: converters)
+              headers: headers, write_headers: reading ? nil : write_headers,
+              skip_blanks: skip_blanks, converters: converters)
     result = yield csv
     File.write(path, csv.string) unless reading
     result
@@ -516,18 +538,46 @@ class CSV
   # A reader over `data` (a String), and a writer accumulating into it.
   def initialize(data = "", col_sep: ",", quote_char: "\"", row_sep: "\n",
                  force_quotes: false, quote_empty: true, headers: false,
-                 skip_blanks: false, converters: nil)
+                 write_headers: nil, skip_blanks: false, converters: nil)
     @string = String.new(data)
     @col_sep = col_sep
     @quote_char = quote_char
     @row_sep = row_sep
     @force_quotes = force_quotes
     @quote_empty = quote_empty
-    @headers = headers
+    @write_headers = write_headers
+    @infer_headers = false
+    if headers.is_a?(String)
+      parsed = CSV.parse_line(headers, col_sep: col_sep, quote_char: quote_char)
+      if parsed.nil?
+        @headers = headers
+        @read_headers = nil
+        @write_header_list = nil
+        @infer_headers = true
+      else
+        @headers = parsed
+        @read_headers = parsed
+        @write_header_list = parsed
+      end
+    elsif headers.is_a?(Array)
+      @headers = headers
+      @read_headers = headers
+      @write_header_list = headers
+    else
+      @headers = headers
+      @read_headers = nil
+      @write_header_list = nil
+      @infer_headers = (headers == true || headers == :first_row)
+    end
     @skip_blanks = skip_blanks
     @converters = converters
     @rows = nil
     @pos = 0
+    if @write_headers && !@write_header_list.nil?
+      @string << CSV.generate_line(@write_header_list, col_sep: @col_sep, quote_char: @quote_char,
+                                   row_sep: @row_sep, force_quotes: @force_quotes,
+                                   quote_empty: @quote_empty)
+    end
   end
 
   def string
@@ -542,20 +592,34 @@ class CSV
     @quote_char
   end
 
+  def headers
+    return nil unless @headers
+    @write_header_list || @read_headers || @headers
+  end
+
+  def write_headers?
+    @write_headers
+  end
+
   def rows
     if @rows.nil?
       raw = CSV.split_rows(@string, @col_sep, @quote_char, @skip_blanks)
-      if @headers == true
-        hdrs = raw.empty? ? [] : raw[0]
-        out = []
-        i = 1
-        while i < raw.size
-          out << CSV::Row.new(hdrs, CSV.convert_row(raw[i], @converters))
-          i += 1
+      if @infer_headers
+        if raw.empty?
+          @rows = []
+        else
+          hdrs = raw[0]
+          @read_headers = hdrs
+          out = []
+          i = 1
+          while i < raw.size
+            out << CSV::Row.new(hdrs, CSV.convert_row(raw[i], @converters))
+            i += 1
+          end
+          @rows = out
         end
-        @rows = out
-      elsif @headers.is_a?(Array)
-        @rows = raw.map { |r| CSV::Row.new(@headers, CSV.convert_row(r, @converters)) }
+      elsif !@read_headers.nil?
+        @rows = raw.map { |r| CSV::Row.new(@read_headers, CSV.convert_row(r, @converters)) }
       else
         @rows = raw.map { |r| CSV.convert_row(r, @converters) }
       end
@@ -611,9 +675,23 @@ class CSV
   end
 
   def <<(row)
-    @string << CSV.generate_line(row, col_sep: @col_sep, quote_char: @quote_char,
-                                 row_sep: @row_sep, force_quotes: @force_quotes,
-                                 quote_empty: @quote_empty)
+    if row.is_a?(Hash)
+      if @write_header_list.nil?
+        raise NoMethodError.new("undefined method 'collect' for nil")
+      end
+      fields = @write_header_list.map { |h| row[h] }
+      @string << CSV.generate_line(fields, col_sep: @col_sep, quote_char: @quote_char,
+                                   row_sep: @row_sep, force_quotes: @force_quotes,
+                                   quote_empty: @quote_empty)
+    else
+      if @write_header_list.nil? && (@headers == true || @headers.is_a?(String))
+        fields = row.is_a?(Row) ? row.fields.dup : row
+        @write_header_list = fields if fields.is_a?(Array)
+      end
+      @string << CSV.generate_line(row, col_sep: @col_sep, quote_char: @quote_char,
+                                   row_sep: @row_sep, force_quotes: @force_quotes,
+                                   quote_empty: @quote_empty)
+    end
     @rows = nil
     self
   end

@@ -1,0 +1,52 @@
+"name,age\nAlice,30\nBob,25\n"
+"name,age\n"
+"Alice,30\n"
+"Alice,30\n"
+"k,v\n1,2\n"
+"1,2\n"
+"Alice,30\n"
+"Alice,30\n"
+"Alice,30\n"
+"Alice,30\n"
+"a,b\n1,2\n"
+"a;\"b;c\"\n1;2\n"
+"1,2\n"
+"\n1,2\n"
+"name,age\nAlice,30\n"
+"a,b,c\n1,,3\n"
+"a,b\n1,2\n"
+"1,2\n"
+"a,b\n1,2\n"
+"a,b\nx,y\n3,4\n2,1\n"
+"\"a;b\";\"c\"\"d\";\"\"\r\n\"1\";\"2\";\"3\"\r\n"
+"existing\na,b\n1,2\n"
+["a,b\n", ["a", "b"], true]
+"a,b\n1,2\n"
+[true, nil]
+["a", "b"]
+:first_row
+["a", "b"]
+nil
+["x", "y"]
+[["h1", "h2"], ["1", "2"], ["3", "4"]]
+{"h1" => "1", "h2" => "2"}
+["a", "b"]
+[{"a" => "1", "b" => "2"}]
+{"a" => "1", "b" => "2"}
+{"a" => "1", "b" => "2"}
+{"a" => "1", "b" => "2"}
+nil
+{"a" => 1, "b" => 2}
+{"a" => "1", "b" => "2"}
+["a", "b"]
+[nil, true]
+["a", "b"]
+"a,b\n1,2\n"
+"a,b\n1,2\n"
+"a,b\n1,2\n"
+"a,b\n1,2\n"
+"a,b\n1,2\n"
+:first_row_no_header_list
+:no_headers_no_header_list
+"name,qty\n\"apple, red\",3\npear,5\n"
+[["apple, red", "3"], ["pear", "5"]]

@@ -31,5 +31,18 @@ nil
 [["h1", "h2"], ["1", "2"], ["3", "4"]]
 {"h1" => "1", "h2" => "2"}
 ["a", "b"]
+[{"a" => "1", "b" => "2"}]
+{"a" => "1", "b" => "2"}
+{"a" => "1", "b" => "2"}
+{"a" => "1", "b" => "2"}
+nil
+{"a" => 1, "b" => 2}
+{"a" => "1", "b" => "2"}
+["a", "b"]
+"a,b\n1,2\n"
+"a,b\n1,2\n"
+"a,b\n1,2\n"
+:first_row_no_header_list
+:no_headers_no_header_list
 "name,qty\n\"apple, red\",3\npear,5\n"
 [["apple, red", "3"], ["pear", "5"]]

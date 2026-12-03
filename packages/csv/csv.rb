@@ -354,19 +354,16 @@ class CSV
                  skip_blanks: false, converters: nil)
     raw = split_rows(str, col_sep, quote_char, skip_blanks)
 
-    hdrs = nil
+    hdrs = parse_header_list(headers, col_sep, quote_char)
+    infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     body = []
-    if headers == true || headers == :first_row
+    if infer
       hdrs = raw.empty? ? [] : raw[0]
       i = 1
       while i < raw.size
         body << raw[i]
         i += 1
       end
-    elsif headers.is_a?(Array) || headers.is_a?(String)
-      parsed = parse_header_list(headers, col_sep, quote_char)
-      hdrs = parsed.nil? ? [] : parsed
-      body = raw
     else
       body = raw
     end
@@ -391,17 +388,29 @@ class CSV
   # not parsed, as in CRuby.
   def self.parse_line(str, col_sep: ",", quote_char: "\"", headers: false,
                       skip_blanks: false, converters: nil)
+    explicit = parse_header_list(headers, col_sep, quote_char)
+    infer = headers == true || headers == :first_row || (headers.is_a?(String) && explicit.nil?)
+    if infer
+      hdrs = nil
+      data = nil
+      each_raw_row(str, col_sep, quote_char, skip_blanks) do |r|
+        if hdrs.nil?
+          hdrs = r
+        else
+          data = r
+          break
+        end
+      end
+      return nil if data.nil?
+      return Row.new(hdrs, convert_row(data, converters))
+    end
     row = nil
     each_raw_row(str, col_sep, quote_char, skip_blanks) do |r|
       row = r
       break
     end
     return nil if row.nil?
-    if headers.is_a?(Array) || headers.is_a?(String)
-      hdrs = parse_header_list(headers, col_sep, quote_char)
-      return nil if hdrs.nil?
-      return Row.new(hdrs, convert_row(row, converters))
-    end
+    return Row.new(explicit, convert_row(row, converters)) unless explicit.nil?
     convert_row(row, converters)
   end
 
@@ -425,7 +434,7 @@ class CSV
   def self.foreach(path, col_sep: ",", quote_char: "\"", headers: false,
                    skip_blanks: false, converters: nil)
     hdrs = parse_header_list(headers, col_sep, quote_char)
-    want_hdrs = headers == true || headers == :first_row
+    want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     each_file_record(path, col_sep, quote_char) do |rec|
       each_raw_row(rec, col_sep, quote_char, skip_blanks) do |r|
         if want_hdrs
@@ -583,7 +592,7 @@ class CSV
   def rows
     if @rows.nil?
       raw = CSV.split_rows(@string, @col_sep, @quote_char, @skip_blanks)
-      if @headers == true || @headers == :first_row
+      if @headers == true || @headers == :first_row || (@headers.is_a?(String) && @header_list.nil?)
         hdrs = raw.empty? ? [] : raw[0]
         @header_list = hdrs
         out = []
@@ -659,6 +668,9 @@ class CSV
                                    row_sep: @row_sep, force_quotes: @force_quotes,
                                    quote_empty: @quote_empty)
     else
+      if @header_list.nil? && row.is_a?(Array) && (@headers == true || @headers.is_a?(String))
+        @header_list = row
+      end
       @string << CSV.generate_line(row, col_sep: @col_sep, quote_char: @quote_char,
                                    row_sep: @row_sep, force_quotes: @force_quotes,
                                    quote_empty: @quote_empty)

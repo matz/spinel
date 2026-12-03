@@ -86,10 +86,49 @@ p c3.headers
 p CSV.new("1,2\n", headers: false).headers
 p CSV.new("1,2\n", headers: "x,y").headers
 
-# String headers and :first_row on parse / parse_line
+# String headers and :first_row on parse / parse_line (including inferred headers)
 p CSV.parse("1,2\n3,4\n", headers: "h1,h2").to_a
 p CSV.parse_line("1,2\n", headers: "h1,h2").to_h
 p CSV.parse("a,b\n1,2\n", headers: :first_row).headers
+p CSV.parse("a,b\n1,2\n", headers: "").map(&:to_h)
+p CSV.parse_line("a,b\n1,2\n", headers: true).to_h
+p CSV.parse_line("a,b\n1,2\n", headers: :first_row).to_h
+p CSV.parse_line("a,b\n1,2\n", headers: "").to_h
+p CSV.parse_line("a,b\n", headers: true)
+p CSV.parse_line("a,b\n1,2\n", headers: true, converters: :integer).to_h
+
+c_empty = CSV.new("a,b\n1,2\n", headers: "")
+p c_empty.shift.to_h
+p c_empty.headers
+
+# First written Array sets headers for later Hash rows when headers: true or ""
+p CSV.generate(headers: true) { |csv|
+  csv << ["a", "b"]
+  csv << { "b" => 2, "a" => 1 }
+}
+p CSV.generate(headers: true, write_headers: true) { |csv|
+  csv << ["a", "b"]
+  csv << { "b" => 2, "a" => 1 }
+}
+p CSV.generate(headers: "") { |csv|
+  csv << ["a", "b"]
+  csv << { "b" => 2, "a" => 1 }
+}
+begin
+  CSV.generate(headers: :first_row) { |csv|
+    csv << ["a", "b"]
+    csv << { "b" => 2, "a" => 1 }
+  }
+  p :unexpected
+rescue NoMethodError
+  p :first_row_no_header_list
+end
+begin
+  CSV.generate { |csv| csv << { "a" => 1 } }
+  p :unexpected
+rescue NoMethodError
+  p :no_headers_no_header_list
+end
 
 # CSV.open write round-trip with headers + write_headers
 path = "csv_write_headers_roundtrip.csv"

@@ -5267,10 +5267,14 @@ TyKind yield_aware_elem_ty(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   /* the value parentheses answer: `(x; yield)` is the yield's */
   int n;
-  if (vp_one(nt, node, VPS_NONE | VP_PARENS_ONLY, &n) == VP1_NODE && nt_kind(nt, n) == NK_YieldNode) {
+  if (vp_one(nt, node, VPS_NONE | VP_PARENS_ONLY, &n) == VP1_NODE) {
     Scope *sc = comp_scope_of(c, n);
     int mi = sc ? (int)(sc - c->scopes) : -1;
-    if (mi >= 0 && yield_value_diverges(c, mi)) return TY_POLY;
+    /* (a call of the method's block parameter is the yield's explicit
+       form: `o.map { |v| b.call(v) }`, which a `__send__(m, &b)` with a
+       runtime name is lowered to) */
+    if (mi > 0 && (nt_kind(nt, n) == NK_YieldNode || is_blk_param_call(c, n, mi)) && yield_value_diverges(c, mi))
+      return TY_POLY;
   }
   return infer_type(c, node);
 }

@@ -14889,6 +14889,10 @@ static int obj_to_a_method(Compiler *c, int host, int op, int cid, int *defc) {
   if (defc) *defc = ml_mi.def_class;
   { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }   /* the emitted clone (#3399) */
   if (mi >= 0 && obj_to_a_qualifies(c, mi) && scope_has_callable_symbol(c, mi)) return mi;
+  /* A to_a of the class's own that needs an argument is the conversion's
+     ArgumentError (the dispatcher's arm, obj_to_a_needs), as CRuby's: not the
+     enumeration the synthesized helper below would answer instead. */
+  { char msg[512]; if (obj_to_a_needs(c, cid, msg, sizeof msg)) return -1; }
   /* Not for a Data class: CRuby's Data has no #to_a at all (Struct does), and
      answering its members here turned that NameError into an array. */
   if (cid >= 0 && cid < c->nclasses && c->classes[cid].is_data) return -1;

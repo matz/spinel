@@ -181,20 +181,12 @@ int ie_own_class_of(Compiler *c, int node);
    length, and whether recv has one at all (nothing emitted) */
 int strbuf_slot_text(Compiler *c, int recv, Buf *b);
 int strbuf_slot_has(Compiler *c, int recv);
-/* --share-strings: does bang v have a handle form (emit_bang_self_handle),
-   asked before anything is emitted? */
-int bang_self_handle_has(Compiler *c, int v);
 /* The C slot of a holder (holder.h) and of a read or write node of a global,
    a constant or a class variable that holds the shared handle, appended to
    b, whatever their length; with b NULL the answer alone */
 int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b);
 int holder_static_handle_buf(Compiler *c, int node, Buf *b);
 int strbuf_bang_self_local(const Compiler *c, int v);
-/* Does emit_bang_self_handle answer v's handle (it emits nothing for the
-   rest)? Every receiver strbuf_bang_self_local takes is a slot or a route
-   it reads, but for the two arms at the top of emit_bang_self_handle_1
-   (codegen_stmt.c). */
-int strbuf_bang_emits(Compiler *c, int v);
 void emit_strbuf_param_bind(Compiler *c, const LocalVar *pv, TyKind want, const char *src, Buf *b);
 /* `REF ||= v` / `REF &&= v` on a shared-handle String slot (codegen_expr.c) */
 void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const char *frozen, Buf *b);
@@ -243,26 +235,12 @@ int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
 int emit_strbuf_io_read(Compiler *c, int id, Buf *b);
 void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *argv, Buf *b, int indent);
-int emit_bang_self_handle(Compiler *c, int v, Buf *b);
 int face_str_bang_call(Compiler *c, int id);
-int face_str_bang_sn_call(Compiler *c, int id);
 int sb_block_hoists(Compiler *c, int id);
 int scan_block_hoists(Compiler *c, int id);
-int strbuf_held_chain(const Compiler *c, int r);
-int strbuf_held_self_answer(Compiler *c, int r);
-/* --share-strings: the handle held chain r answers (a bang's answer, its
-   receiver's String, or NULL for nil), written to b; 0 and nothing written
-   when r is no such chain or renders no handle. The in-place String rows
-   take it as their receiver (str_mut_open), with no shadow copy. */
-int emit_held_chain_handle(Compiler *c, int r, Buf *b);
 /* Is call id one an in-place String row of stage 7 owns (String#[]=,
    insert, clear, slice!), which takes its receiver's handle itself? */
 int str_in_place_row(Compiler *c, int id);
-int emit_call_on_held_self_answer(Compiler *c, int id, Buf *b);
-int emit_equal_self_answer(Compiler *c, int recv, int arg, Buf *b);
-int emit_boxed_self_answer_cond(Compiler *c, int node, Buf *b);
-int strbuf_face_bang_cond(Compiler *c, int v);
-int strbuf_mutator_on_held_self_answer(Compiler *c, int id);
 /* The handle a String mutator's receiver hands on, emitted once into b
    whatever its length (codegen_stmt.c) */
 int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b);
@@ -270,16 +248,10 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b);
    operands bound to temps the rewrite keeps only if the call reads them
    (codegen_call.c)? */
 int operand_order_trial(int id);
-/* Is recv a call answering its own receiver over a handle that no route or
-   chain arm reads (`id(s).concat(x)`, a bang on one)? */
-int strbuf_self_route(Compiler *c, int recv);
 /* The base an append chain (`s << x << y`, links answering their receiver)
    answers, id itself for no chain (codegen_stmt.c) */
 int str_alias_chain_base(Compiler *c, int id);
-int strbuf_ivar_store_aliases(Compiler *c, int v);
-int strbuf_ivar_store_routes(Compiler *c, int v);
 int strbuf_seq_nil_tail(Compiler *c, int v);
-int strbuf_plain_self_call(Compiler *c, int v);
 int strbuf_narrowed_box_mutator(Compiler *c, int id);
 void emit_narrowed_box_mutator(Compiler *c, int id, Buf *b);
 int strbuf_poly_to_s(Compiler *c, int v);
@@ -2765,7 +2737,6 @@ int read_rebound_by(Compiler *c, int x, int after);
    variable asks it (aset_recv_rebinds_only): a receiver read first into a
    temp still has its variable rebound by the key or value. */
 int read_code_rebound_by(Compiler *c, int x, int after);
-void strbuf_hold_slot(Compiler *c, int v, int r, Buf *sb);
 /* Whether the key or value of `x[key] = val` may give the local or instance
    variable `x` reads another value (read_code_rebound_by) and cannot mutate it,
    so a store reads the receiver first and leaves the new binding; 0 for

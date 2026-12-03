@@ -1889,72 +1889,6 @@ static int emit_safe_nav_freeze_handle(Compiler *c, int id, const char *name, in
   return 1;
 }
 
-/* --share-strings: `x&.m` where m answers its receiver (a bang, an append,
-   insert, freeze) and x is a call answering its receiver over a handle: the
-   guard is the bang form's own (emit_bang_self_handle holds x's handle once
-   and skips the call on nil), and the call answers that handle, its read,
-   or nil. A guard holding x's bytes made every later link take the handle
-   by running x again. */
-static int emit_safe_nav_self_handle(Compiler *c, int id, int recv, Buf *b) {
-  if (g_sn_skip == id || repr_string_iterator_handle(c, id) ||
-      !strbuf_self_route(c, recv) || !strbuf_bang_self_local(c, id))
-    return 0;
-  TyKind rt = repr_of(c, id).as_ty;
-  int hres = repr_of(c, id).demand || rt == TY_STRBUF;
-  if (!hres && rt != TY_STRING && repr_of(c, id).kind != RK_BOXED) return 0;
-  Buf hb; memset(&hb, 0, sizeof hb);
-  if (!emit_bang_self_handle(c, id, &hb)) { free(hb.p); return 0; }
-  int t = ++g_tmp;
-  if (hres) buf_puts(b, hb.p);
-  else if (repr_of(c, id).kind == RK_BOXED) {
-    buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); ", t, hb.p);
-    str_box_handle_tmp(b, t);
-    buf_puts(b, "; })");
-  }
-  else {
-    buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); _t%d ? ", t, hb.p, t);
-    str_read_handle_tmp(b, t);
-    buf_puts(b, " : (const char *)NULL; })");
-  }
-  free(hb.p);
-  return 1;
-}
-/* --share-strings: `x&.slice!(0)`, `x&.setbyte(i, b)` (a String position
-   mutator) where x is a call answering its receiver over a handle: the guard
-   holds x's handle, run once, and the call takes it from there
-   (ran_first_handle), where a guard holding x's bytes left the mutator a
-   copy to cut. */
-static int emit_safe_nav_route_hold(Compiler *c, int id, int recv, const char *name, Buf *b) {
-  TyKind ret = repr_of(c, id).as_ty;
-  if (g_sn_skip == id || !name || !is_string_position_mutator(name) ||
-      (ret != TY_STRING && !oint_kind(ret)) || repr_of(c, id).kind == RK_BOXED || repr_of(c, recv).as_ty != TY_STRING ||
-      !strbuf_self_route(c, recv) || g_n_argov >= MAX_ARG_OVERRIDE)
-    return 0;
-  int th = ++g_tmp, tv = ++g_tmp;
-  Buf vb; memset(&vb, 0, sizeof vb);
-  buf_printf(b, "({ sp_String *_t%d = ", th);
-  emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), b);
-  buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL; (void)_t%d; ",
-             th, tv, th, th, tv);
-  int mark = g_n_argov;
-  ran_first_bind(recv, tv, th);
-  int sv = g_sn_skip; g_sn_skip = id;
-  /* what the call puts ahead of its statement runs inside the non-nil arm,
-     after the guard (its arguments, a held value), never on a nil */
-  Buf *pre0 = g_pre;
-  Buf pre; memset(&pre, 0, sizeof pre);
-  g_pre = &pre;
-  /* (an Integer answer, setbyte's, is the `&.`'s nil-able form) */
-  if (oint_kind(ret)) emit_oint_expr(c, id, ret, &vb); else emit_expr(c, id, &vb);
-  g_pre = pre0;
-  g_sn_skip = sv;
-  view_unbind(mark);
-  buf_printf(b, "_t%d ? ({ %s%s; }) : %s; })", th, pre.p ? pre.p : "", vb.p ? vb.p : "NULL",
-             oint_kind(ret) ? oint_nil(ret) : "(const char *)NULL");
-  free(pre.p);
-  free(vb.p);
-  return 1;
-}
 /* Does subtree n provably run no code of the program's, and assign no
    variable named `nm` of the kind of read node `rk` (any local, instance,
    class or global variable)? A whitelist: literals, variable reads, the
@@ -2121,8 +2055,6 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_puts(b, dv ? dv : "0");
         return 1;
       }
-      if (emit_safe_nav_self_handle(c, id, recv, b)) return 1;
-      if (emit_safe_nav_route_hold(c, id, recv, name, b)) return 1;
       if (emit_safe_nav_freeze_handle(c, id, name, recv, b)) return 1;
       /* The poly builtins that answer an UNBOXED scalar: the safe-nav result is
          poly (it may be nil), so the value arm has to be boxed to agree with
@@ -2365,7 +2297,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         /* Keep the call's String result in the guard's own handle slot,
            including NULL when the call returns nil. */
         int sn_hold = rrt == TY_STRING && !sn_obj && !sn_scalar && !sn_cont &&
-                      (strbuf_self_route(c, recv) || repr_call_returns_handle(c, recv));
+                      repr_call_returns_handle(c, recv);
         /* Evaluate effectful arguments inside the guard before reading the
            selected String's current bytes, including for native results. */
         int sn_late = rrt == TY_STRING && !sn_obj && !sn_scalar && !sn_cont

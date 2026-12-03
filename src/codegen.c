@@ -2494,77 +2494,6 @@ static int emit_boxed_write_handle(Compiler *c, int node, Buf *b) {
   return 1;
 }
 
-/* --share-strings: a bang method on a variable's handle answers that
-   variable's String, or nil (strbuf_bang_self_local), and a call without a
-   bang that answers its receiver over a route's handle answers that
-   handle: box it. 0 for any other node, with nothing emitted. */
-static int emit_boxed_bang_self(Compiler *c, int node, Buf *b) {
-  /* a bang on a boxed receiver: the box the write-back answers, the
-     receiver's own, read as one (emit_face_str_bang) */
-  if (face_str_bang_call(c, node)) {
-    /* (an argument that ran ahead as the handle it hands on is that
-       handle's box, the bang not run again) */
-    if (ran_first_handle(node) >= 0) {
-      str_box_handle_tmp(b, ran_first_handle(node));
-      RC(RF_STRBUF_HANDLE, RW_RAN_FIRST);
-      return 1;
-    }
-    int v = view_push(c, node, TY_POLY);
-    emit_expr(c, node, b);
-    view_pop(c, v);
-    RC(RF_PASS, RW_HANDLE_ROUTE);
-    return 1;
-  }
-  if (!strbuf_bang_self_local(c, node)) return 0;
-  int r = nt_ref(c->nt, node, "receiver");
-  int slot = strbuf_slot_has(c, r);
-  /* (a bang over a route keeps its own arms below: a narrowed box's
-     mutator changes the box's String in place; a receiver that is such a
-     call itself, `id(s).upcase!.downcase!`, is held as its handle,
-     strbuf_held_self_answer; one over a value route, `(+s).upcase!`,
-     answers the route's handle, taken once) */
-  if (!slot && !strbuf_plain_self_call(c, node) && !strbuf_held_self_answer(c, r) &&
-      repr_boxed_to_s_operand(c, r) < 0)
-    return 0;
-  if (!slot || nt_kind(c->nt, r) == NK_CallNode) {
-    /* a reader call: read once (emit_bang_self_handle); so is a route
-       over a handle (`(s << x).freeze`), whose handle it takes once --
-       where the bang has a handle form, decided before anything is
-       emitted (bang_self_handle_has) */
-    int sv_b = view_push_repr(c, node, VR_STRBUF_BOX, 0);
-    if (!bang_self_handle_has(c, node)) {
-      view_pop(c, sv_b);
-      return 0;
-    }
-    Buf hb; memset(&hb, 0, sizeof hb);
-    emit_bang_self_handle(c, node, &hb);
-    view_pop(c, sv_b);
-    str_box_handle(b, hb.p ? hb.p : "NULL");
-    free(hb.p);
-    RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
-    return 1;
-  }
-  /* (a receiver whose slot is read twice here, once for the box and once by
-     the call, is held ahead of both: `pick::BUF.upcase!` runs `pick` once) */
-  ConstHold hold, *held = const_recv_hold_open(c, node, b, &hold, 1) >= 0 ? &hold : NULL;
-  Buf sb; memset(&sb, 0, sizeof sb);
-  strbuf_slot_text(c, r, &sb);
-  /* (read ahead of a block's prelude where it can rebind the slot) */
-  strbuf_hold_slot(c, node, nt_paren_single(c->nt, r), &sb);
-  int tb = ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = ", tb);
-  int sv_b = view_push_repr(c, node, VR_STRBUF_BOX, 0);
-  emit_expr(c, node, b);
-  view_pop(c, sv_b);
-  buf_printf(b, "; _t%d ? ", tb);
-  str_box_handle(b, sb.p ? sb.p : "");
-  buf_puts(b, " : sp_box_nil(); })");
-  if (held) const_recv_hold_close(c, held, b);
-  free(sb.p);
-  RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
-  return 1;
-}
-
 /* A shared-mutable String's box, by where its handle comes from
    (repr_of's strbuf_src). */
 static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, Buf *b) {
@@ -2711,7 +2640,6 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
     }
     free(sref_h.p);
   }
-  if (emit_boxed_bang_self(c, node, b)) return;
   /* --share-strings: a variable that holds a handle the rule shares (a
      `next s` an Array.new block answers), or a route that hands on one
      (emit_strbuf_route): that handle's box */
@@ -2790,12 +2718,6 @@ static int emit_boxed_cond_arms(Compiler *c, int node, Buf *b) {
     RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
     return 1;
   }
-  /* a `||` or `&&` of another type with a bang's held answer on an arm
-     boxes each arm as its own box (emit_boxed_self_answer_cond), and so
-     does a String one with a bang on a boxed receiver on an arm */
-  if ((k == NK_OrNode || k == NK_AndNode) && ((!ty_is_string(t)) || strbuf_face_bang_cond(c, node)) &&
-      emit_boxed_self_answer_cond(c, node, b))
-    return 1;
   return 0;
 }
 
@@ -3147,9 +3069,6 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     emit_boxed_strbuf(c, node, t, &tr, b);
     return;
   case RK_PTR:
-    /* --share-strings: a String a bang method answers off a variable's
-       handle is that handle, boxed as it (a copy forked the box off it) */
-    if (t == TY_STRING && emit_boxed_bang_self(c, node, b)) return;
     /* --share-strings: a mutator on a narrowed box (`a << x` where an
        is_a? guard narrows a boxed a) answers that box, read as one */
     if (t == TY_STRING && strbuf_narrowed_box_mutator(c, node)) {
@@ -3418,10 +3337,6 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
     return 1;
   }
   if (emit_boxed_cond_arms(c, node, b)) return 1;
-  /* --share-strings: a held chain's value (`id(x[0]).upcase!.itself`,
-     strbuf_held_chain) is boxed as the handle it holds */
-  if (node >= 0 && strbuf_held_chain(c, node) && emit_boxed_bang_self(c, nt_paren_single(c->nt, node), b))
-    return 1;
   /* Not the dispatch again: an argument the call ran first renders as its held temp, unboxed. */
   if (strbuf_poly_user_boxes(c, node) && ran_first_temp_of(node) >= 0) {
     str_box_handle_tmp(b, ran_first_temp_of(node));

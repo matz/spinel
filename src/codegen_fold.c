@@ -9992,8 +9992,7 @@ static void emit_arg_temp(Compiler *c, int v) {
     return;
   }
   Buf hw; memset(&hw, 0, sizeof hw);
-  if (conversion && arg_bang_on_handle(c, v)) emit_bang_self_handle(c, nt_paren_single(c->nt, v), &hw);
-  else if (conversion) emit_strbuf_handle_of(c, v, &hw);
+  if (conversion) emit_strbuf_handle_of(c, v, &hw);
   else if (wshare) emit_strbuf_write_handle(c, v, &hw);
   wshare |= conversion;
   if (wshare || (repr_var_read_kind(vk) &&

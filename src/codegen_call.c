@@ -29585,23 +29585,6 @@ static int operand_binds_exc_msg(Compiler *c, int id, int v) {
          v == argv[argc > 1 ? 1 : 0] && !arg_ran_first(v, 0) && exc_msg_holds(c, v);
 }
 
-/* --share-strings: is String operand v a call that answers its receiver's
-   handle (strbuf_bang_emits) over a receiver that is a call itself:
-   `(@s << x).bytesplice(0..0, y)`? Bound as its bytes, a reader that wants
-   the handle -- `p`'s box -- had nothing to take it from, and the handle
-   form ran the receiver again (emit_bang_self_handle): a second `<<`. Such
-   an operand is bound as that handle instead, run once, and read as the
-   handle's String (ran_first_bind_read). Over a variable the handle is
-   the variable's, which the handle form only reads again; an operand that
-   ran already (a held shim's receiver) is its temp. */
-static int operand_binds_self_handle(Compiler *c, int v) {
-  if (nt_kind(c->nt, v) != NK_CallNode || comp_ntype(c, v) != TY_STRING ||
-      arg_ran_first(v, 0))
-    return 0;
-  int r = nt_paren_single(c->nt, nt_ref(c->nt, v, "receiver"));
-  return r >= 0 && nt_kind(c->nt, r) == NK_CallNode && strbuf_bang_emits(c, v);
-}
-
 /* --share-strings: is operand v of call id a `to_s` of a boxed receiver
    beside program classes that define their own (repr_boxed_to_s_operand),
    whose route answers the receiver's own String when it is one (`k.to_s` of
@@ -29835,16 +29818,6 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
      and re-enters the call): run here, the arguments ran ahead of the nil
      test that skips them */
   if (sn_guard_pending(c, id)) return 0;
-  int hroute = 0;
-  if (harg < 0) {
-    int sr = nt_ref(nt, id, "receiver");
-    const char *snm = nt_str(nt, id, "name");
-    if (sr >= 0 && snm && !sn_guard_pending(c, id) && repr_of(c, sr).as_ty == TY_STRING && strbuf_self_route(c, sr) &&
-        (strbuf_bang_self_local(c, id) || is_string_position_mutator(snm) || is_encoding_mutator(snm))) {
-      harg = sr;
-      hroute = 1;
-    }
-  }
   int recv = nt_ref(nt, id, "receiver");
   int argc; const int *argv = nt_call_args(nt, id, &argc);
 
@@ -30081,7 +30054,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        A mutator can also take the handle from a boxed receiver's call or
        from an ivar it reads through boxed self. */
     int bsh = operand[i] != harg &&
-              (operand_binds_self_handle(c, operand[i]) || operand_binds_boxed_to_s(c, id, operand[i]) ||
+              (operand_binds_boxed_to_s(c, id, operand[i]) ||
                operand_binds_exc_msg(c, id, operand[i]) ||
                (operand[i] == recv && comp_ntype(c, operand[i]) == TY_STRING &&
                 !arg_ran_first(operand[i], 0) && strbuf_poly_user_base(c, operand[i]) >= 0) ||
@@ -30359,13 +30332,6 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     else if (needs_root(ty[i]) && !repr_frozen_literal(c, node[i])) buf_printf(b, "SP_GC_ROOT(_t%d); ", tmp[i]);
     free(opb[i].p);
   }
-  /* (a held route that answered nil, a bang's: its arguments ran, and the
-     call raises NoMethodError for nil, as CRuby does, before the mutator
-     reads the handle; a `&.` call's guard skips it instead) */
-  for (int i = 0; hroute && i < nb; i++)
-    if (node[i] == harg)
-      buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); ", tmp[i],
-                 nt_str(nt, id, "name"));
   buf_puts(b, ob.p ? ob.p : "");
   buf_puts(b, "; })");
   free(ob.p);
@@ -31247,9 +31213,6 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        mutator then changes (strbuf_recv_handle reads it) */
     if (node[i] == r && (ty_is_string(ty[i]))) {
       int t = emit_nil_target_route(c, id, r, 0, b, lead);
-      /* (and so is a call answering its receiver over one, `id(s).upcase!`:
-         its handle, run once here, never again by the mutator) */
-      if (t < 0 && strbuf_self_route(c, r)) t = emit_nil_target_route(c, id, r, 1, b, lead);
       if (t >= 0) { snprintf(rtext, sizeof rtext, "_t%d", t); continue; }
     }
     /* An argument that is a shared String's handle (a slot's, a reader's)
@@ -31922,7 +31885,6 @@ static int emit_onum_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
 
 /* Call id in value position, behind its nil arm. 1 when it emitted. */
 static int emit_nil_target_call(Compiler *c, int id, Buf *b) {
-  if (strbuf_mutator_on_held_self_answer(c, id)) return 0;   /* (as below) */
   if (emit_onum_nil_program_call(c, id, b, 0)) return 1;
   int cn = cplan_nil(c, id);
   if (cn == CN_ANSWER && emit_nil_answer_call(c, id, b)) return 1;
@@ -31974,10 +31936,6 @@ static int emit_nil_target_call(Compiler *c, int id, Buf *b) {
    statement's own prelude goes, ahead of what it hoists. 1 when it
    emitted. */
 int emit_nil_target_stmt(Compiler *c, int id, Buf *b, int indent) {
-  /* a String mutator on a held chain: its shim tests the chain's handle
-     for nil itself (emit_held_self_answer_shim); a head here would run
-     the chain once more for a test of its bytes */
-  if (strbuf_mutator_on_held_self_answer(c, id)) return 0;
   {
     Buf ob; memset(&ob, 0, sizeof ob);
     int done = emit_onum_nil_program_call(c, id, &ob, 1);
@@ -32862,7 +32820,6 @@ static int builtin_reopen_call_closed(Compiler *c, int id) {
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }
 static void emit_call_inner(Compiler *c, int id, Buf *b) {
-  if (emit_call_on_held_self_answer(c, id, b)) return;
   if (emit_main_text_call(c, id, b)) return;
   refuse_prepass_at_emit(c, id);
   /* a define_method of a name it cannot read, which the scope walk left as

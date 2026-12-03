@@ -13130,7 +13130,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
        unspecified (gcc walks it right to left). Once two arguments can observe
        each other's side effects, every one of them but the last has to be
        sequenced into a temp -- including scalars, which need no root. */
-    int last_se = -1, n_se = 0;
+    int last_se = -1, n_se = 0, hoisted_str = 0;
     for (int k = 0; k < pos_argc && k < m->nparams; k++)
       if (subtree_has_side_effect(c, argv[k])) { last_se = k; n_se++; }
     for (int k = 0; k < pos_argc && k < m->nparams; k++) {
@@ -13145,7 +13145,8 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
          not return, so no sibling can observe it. Leave it to the argument
          slot below, which coerces it to the parameter's type. */
       int has_storage = ty_is_object(at) || c_type_name(at) != NULL;
-      int seq = (has_storage && n_se >= 2 && k < last_se &&
+      int seq = (has_storage &&
+                 ((n_se >= 2 && k < last_se) || (hoisted_str && k <= last_se)) &&
                  subtree_has_side_effect(c, argv[k]));
       /* a String Range is two Strings by value, each rooted as a local's are */
       int root = (at == TY_POLY || needs_root(at) || at == TY_STR_RANGE);
@@ -13192,7 +13193,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       /* any other write whose slot holds the --share-strings handle runs
          with its handle taken, which a box or a handle slot binds
          (emit_arg_temp, ran_first_handle) */
-      if (repr_write_share(c, nt_paren_single(c->nt, argv[k]))) { emit_arg_temp(c, argv[k]); continue; }
+      if (repr_write_share(c, nt_paren_single(c->nt, argv[k]))) { emit_arg_temp(c, argv[k]); if (ty_is_string(at)) hoisted_str = 1; continue; }
       /* --share-strings: a value that hands on a shared String's handle (a
          route, `s << x`) into a parameter that is the handle runs as that
          handle, which the binding takes (ran_first_handle) */
@@ -13221,6 +13222,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       }
       if ((ty_is_string(at)) && arg_native_string_tail(c, argv[k]) >= 0) {
         emit_arg_temp(c, argv[k]);
+        hoisted_str = 1;
         continue;
       }
       /* an Integer / Float argument that can be nil is held with its nil
@@ -13240,7 +13242,14 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         emit_str_expr(c, argv[k], &hb);
         view_pop(c, mark);
       }
-      else emit_expr(c, argv[k], &hb);
+      else {
+        /* Capturing a String's handle (SP_STR_HDL below) needs its live
+           bytes face, not a block-held copy (SP_STR_BC). */
+        int sv_oh = g_one_held;
+        if (at == TY_STRING) g_one_held = 0;
+        emit_expr(c, argv[k], &hb);
+        g_one_held = sv_oh;
+      }
       emit_indent(g_pre, g_indent);
       if (at == TY_POLY) {
         buf_printf(g_pre, "sp_RbVal _t%d = %s;", ht, hb.p ? hb.p : "sp_box_nil()");
@@ -13254,6 +13263,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         free(hb.p);
         ran_first_bind_o(argv[k], ht, ht, 0);
         snprintf(g_argov_text[g_n_argov - 1], ARGOV_TEXT_LEN, "SP_STR_B(_t%d)", ht);
+        hoisted_str = 1;
         continue;
       }
       else {

@@ -1,0 +1,12 @@
+[5, 6]
+[1, [2, 3]]
+[#<struct S to_ary=nil>, nil]
+[7, 8]
+[0, 9, 10]
+[3, 4]
+[3, 4]
+[:to_ary]
+true
+[3, 4]
+#<struct S to_ary=[3, 4]>
+[:l, :r]

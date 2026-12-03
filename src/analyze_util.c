@@ -165,6 +165,35 @@ static const ANameHash *const_pairs_of(Compiler *c) {
   p->nt = nt; p->ver = nt->version; p->edits = nt->edits; p->count = nt->count;
   return &p->keys;
 }
+/* Does the program make a handle of class Socket? A call on the constant
+   Socket (or ::Socket) that answers one: new, pair, socketpair, for_fd,
+   tcp, unix and the server-socket makers. Asked once, of the program as
+   written: the analysis and the emission must agree on it, and the nodes
+   made later (a dispatch's speculative `K.new` arm per class, Socket among
+   them) are not calls the program makes. */
+int program_makes_socket_class(Compiler *c) {
+  if (c->sock_cls_ver) return c->sock_cls;
+  c->sock_cls_ver = 1;
+  c->sock_cls = 0;
+  static const char *const makers[] = { "new", "pair", "socketpair", "for_fd", "tcp", "unix",
+                                        "tcp_server_sockets", "udp_server_sockets",
+                                        "unix_server_socket", NULL };
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, i) {
+    const char *nm = nt_str(nt, i, "name");
+    int k = 0;
+    while (nm && makers[k] && strcmp(nm, makers[k]) != 0) k++;
+    if (!nm || !makers[k]) continue;
+    int r = nt_ref(nt, i, "receiver");
+    if (r < 0) continue;
+    NodeKind rk = nt_kind(nt, r);
+    if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0))
+      continue;
+    const char *cn = nt_str(nt, r, "name");
+    if (cn && strcmp(cn, "Socket") == 0) { c->sock_cls = 1; break; }
+  }
+  return c->sock_cls;
+}
 /* Does the program write the constant nm into the class or module named pn:
    in a body of it, or through the path `pn::nm = v`? */
 int program_writes_const_in(Compiler *c, const char *pn, const char *nm) {
@@ -416,6 +445,12 @@ int const_path_reaches_leaf_const(Compiler *c, int id) {
   /* a read the record bound to one member's slot is that member's, though
      its scope be one only the run makes (a C extension's module) */
   if (const_leaf_bound(c, id)) return 1;
+  /* (nor where the record settles that the scope the path names, a class
+     or module of the program, holds no such constant: Outer::TOPV read in
+     Item, whose own Outer lacks TOPV, does not reach the top-level
+     Outer's) */
+  int scope = -1;
+  if (elab_path_names_none(c, id, &scope) && scope >= 0) return 0;
   static int asking;
   if (asking) return 1;
   asking = 1;
@@ -578,6 +613,37 @@ int env_value_recv(Compiler *c, int recv, TyKind t) {
   return k == NK_ConstantReadNode || k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
          k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode;
 }
+/* Is class j scope or one of its ancestors: a superclass, or a module one
+   of them includes or prepends? */
+static int class_scope_reaches(Compiler *c, int scope, int j, int depth) {
+  for (int k = scope; k >= 0 && k < c->nclasses && depth < 64; k = c->classes[k].parent, depth++) {
+    if (k == j) return 1;
+    const ClassInfo *ki = &c->classes[k];
+    for (int i = 0; i < ki->nincluded_mods; i++)
+      if (class_scope_reaches(c, ki->included_mods[i], j, depth + 1)) return 1;
+    for (int i = 0; i < ki->nprepended_mods; i++)
+      if (class_scope_reaches(c, ki->prepended_mods[i], j, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Is class k, nested in a namespace, one constant path id finds by its
+   leaf only: the record settles that the scope the path names holds no
+   such constant, and k's namespace is not that scope or an ancestor of it?
+   Also when a segment before it is one (Outer::Deep::Leaf). */
+static int const_path_member_elsewhere(Compiler *c, int id, int k) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_ConstantPathNode) return 0;
+  int par = nt_ref(nt, id, "parent");
+  if (par < 0) return 0;
+  if (nt_kind(nt, par) == NK_ConstantPathNode) {
+    int kp = const_node_class_index_tree(c, par);
+    if (kp >= 0 && const_path_member_elsewhere(c, par, kp)) return 1;
+  }
+  int e = c->classes[k].enclosing_class, scope = -1;
+  if (e < 0) return 0;
+  if (!elab_path_names_none(c, id, &scope) || scope < 0) return 0;
+  return !class_scope_reaches(c, scope, e, 0);
+}
 int const_node_class_index(Compiler *c, int id) {
   /* a constant a pass made to name a builtin class (cvb_split's arms) */
   if (id >= 0 && id < c->nt->count && nt_int(c->nt, id, "builtin_ref", 0)) return comp_builtin_class_named(c, nt_str(c->nt, id, "name"));
@@ -612,6 +678,11 @@ int const_node_class_index(Compiler *c, int id) {
   }
   int k = const_node_class_index_tree(c, id);
   if (const_path_builtin_other(c, id, k)) return -1;
+  /* a path the leaf's name finds in another namespace (Outer::Inner read
+     in Item, whose own module Outer holds no Inner): the record settles
+     that the scope the path names lacks the member, and a scoped read
+     does not look past that scope's ancestors */
+  if (k >= 0 && const_path_member_elsewhere(c, id, k)) return -1;
   /* the record resolves the name to the builtin (Object holds no constant of
      the program's by it): only a top-level class of that name can be the
      program's reopening of it, not a nested one that shares its leaf
@@ -4048,6 +4119,23 @@ TyKind block_next_value_ty(Compiler *c, int node) {
   return block_next_value_type(c, node, c, NULL);
 }
 
+/* The value of a block whose body is `body` and whose last statement types
+   `tail`: the tail joined with every `next` value. An empty `[]` or `{}`
+   handed to `next` types UNKNOWN (its kind comes from its use), and the
+   join dropped it: `{ |v| next [] if v.zero?; v }` typed Integer and the
+   empty Array was stored into an Integer slot. It is a container all the
+   same, so beside a value of another kind the block answers a boxed one;
+   beside an Array (a Hash) it is built at that kind. */
+TyKind block_value_join_ty(Compiler *c, int body, TyKind tail) {
+  BlockNextCtx u = { c, c, NULL, TY_UNKNOWN, 0 };
+  nt_walk_preorder(c->nt, body, block_next_value_cb, &u);
+  TyKind r = u.r == TY_UNKNOWN ? tail : tail == TY_UNKNOWN ? u.r : ty_unify(tail, u.r);
+  if (u.empty == 3) return TY_POLY;
+  if (u.empty && (r == TY_NIL || r == TY_VOID || an_empty_container_disagrees(u.empty, r)))
+    return TY_POLY;
+  return r;
+}
+
 TyKind block_next_value_ntype(const Compiler *c, int node) {
   return block_next_value_type(c, node, NULL, NULL);
 }
@@ -6046,7 +6134,37 @@ static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth) {
     int v = local_sole_write(c, recv);
     return v >= 0 ? method_expr_kind_d(c, v, depth + 1) : MK_UNTOLD;
   }
-  return MK_UNTOLD;
+  /* (an expression of branches, `c ? a.unbind : b.unbind`: the kind every
+     branch's value has, untold where they differ; a branch left out is
+     nil, of no kind) */
+  NodeKind k = nt_kind(nt, recv);
+  int arms[66], na = 0;
+  if (k == NK_StatementsNode) {
+    int n = 0; const int *b = nt_arr(nt, recv, "body", &n);
+    return n > 0 ? method_expr_kind_d(c, b[n - 1], depth + 1) : MK_UNTOLD;
+  }
+  if (k == NK_ParenthesesNode) return method_expr_kind_d(c, nt_ref(nt, recv, "body"), depth + 1);
+  if (k == NK_LocalVariableWriteNode) return method_expr_kind_d(c, nt_ref(nt, recv, "value"), depth + 1);
+  if (k == NK_ElseNode) return method_expr_kind_d(c, nt_ref(nt, recv, "statements"), depth + 1);
+  if (nt_is_cond_kind(k)) {
+    arms[na++] = nt_ref(nt, recv, "statements");
+    arms[na++] = nt_ref(nt, recv, k == NK_UnlessNode ? "else_clause" : "subsequent");
+  }
+  else if (k == NK_CaseNode) {
+    int nw = 0; const int *whens = nt_arr(nt, recv, "conditions", &nw);
+    if (nw > 64) return MK_UNTOLD;
+    for (int w = 0; w < nw; w++) arms[na++] = nt_ref(nt, whens[w], "statements");
+    arms[na++] = nt_ref(nt, recv, "else_clause");
+  }
+  else return MK_UNTOLD;
+  MethodKind kind = MK_UNTOLD;
+  for (int i = 0; i < na; i++) {
+    if (arms[i] < 0) continue;
+    MethodKind ak = method_expr_kind_d(c, arms[i], depth + 1);
+    if (ak == MK_UNTOLD || (kind != MK_UNTOLD && ak != kind)) return MK_UNTOLD;
+    kind = ak;
+  }
+  return kind;
 }
 MethodKind method_expr_kind(Compiler *c, int recv) { return method_expr_kind_d(c, recv, 0); }
 

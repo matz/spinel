@@ -1000,9 +1000,12 @@ enum {
   NT_PF_SCLASS_PREPEND      = 1u << 11,
   NT_PF_SG_UNTRACED_REFUSED = 1u << 12,
   NT_PF_MASGN_EV            = 1u << 13,
+  NT_PF_DIR_AREF            = 1u << 14,  /* a Dir.glob call written as Dir[] */
 };
 void nt_pass_flag_set(NodeTable *nt, int id, unsigned flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag);
+/* Gives dst every pass flag src has, for a copy made field by field. */
+void nt_pass_flags_copy(NodeTable *nt, int dst, int src);
 static inline int nt_pass_flag(const NodeTable *nt, int id, unsigned flag) {
   if (id < 0 || id >= nt->pass_flags_cap || !nt->pass_flags) return 0;
   return (nt->pass_flags[id] & flag) != 0;

@@ -1424,11 +1424,16 @@ static void emit_poly_index_cases(TyKind ret, int tr, int tv, const char *idxref
 /* Whether a user class defines `name` as a class-level method. Only that one
    can answer a class-tagged value: an instance method's receiver carries
    SP_TAG_OBJ, so the class-tagged arm stays beside the user arms (a class
-   value must not reach them by its cls_id, which is the class's own id). */
+   value must not reach them by its cls_id, which is the class's own id).
+   A class whose Class object the receiver cannot hold (poly_cls_value_reaches)
+   does not count: the class-side switch (emit_poly_cls_value_prearm) has no
+   arm for it either, so declining would leave every class value with no
+   answer at all (a `def self.name` in one class made `k.name` raise for an
+   unrelated class held in k). */
 static int recv_user_cdefines(Compiler *c, int id, const char *name) {
   if (g_poly_builtin_arm) return 0;
   for (int uk = 0; uk < c->nclasses; uk++)
-    if (call_target(c, id, uk, name, CT_CMETHOD, NULL) >= 0) return 1;
+    if (call_target(c, id, uk, name, CT_CMETHOD, NULL) >= 0 && poly_cls_value_reaches(c, id, uk)) return 1;
   return 0;
 }
 
@@ -2828,10 +2833,9 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     obj_default_done = 1;
   }
   /* hash, the same shape: the dispatch exists because a class answers hash
-     with a reader (emit_call_identity_arms), and every other receiver --
-     a builtin, an object with a def of hash -- has the key the containers
-     use, which reaches a def through the runtime's hook */
-  if (!obj_default_done && argc == 0 && sp_streq(name, "hash") && nt_ref(nt, id, "block") < 0 &&
+     with its own method or reader (emit_call_identity_arms), and every other
+     receiver has the key the containers use */
+  if (!obj_default_done && argc == 0 && sp_streq(name, "hash") &&
       (ret == TY_INT || ret == TY_POLY)) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_D_HASH, -1, TY_UNKNOWN, PC_SAME);
     char hv[64];

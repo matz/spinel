@@ -183,6 +183,7 @@ int is_seq_index_call(const char *n); /* [] []= slice slice! byteslice: an Array
 int is_shift_op(const char *n); /* << >> */
 int is_hash_merge_bang(const char *n); /* merge! update */
 int is_membership_alias(const char *n); /* include? member? */
+int is_each_gen_reader(const char *n);  /* each_slice each_cons each_with_index find_index */
 int is_eql_or_equal(const char *n); /* eql? equal? */
 int is_equal_name(const char *n);   /* equal? */
 int is_eqeq_name(const char *n);    /* == */
@@ -483,6 +484,7 @@ int is_string_read_only_method(const char *name);
 int str_mutator_str_args(const char *n, int argc, int *int_ok); /* the arguments a String mutator takes as Strings */
 
 int builtin_answers_ahead_of(const char *cls, const char *m, const char *root); /* an ancestor of cls ahead of root (NULL: any) owns instance method m, or undefines it (CRuby's tables) */
+int builtin_some_class_answers_ahead_of(const char *m, const char *root); /* builtin_answers_ahead_of for some class of CRuby's tables the program has */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root); /* ...and no superclass with a class row does: the topmost row of a subtree that does */
 const char *builtin_super_owner(const char *root, const char *m, int after_root);   /* the table name of the ancestor of root that a super's method m reaches, NULL for none */
 /* What an owner is, for the readers that ask: Kernel (the default inspect and to_s of a plain class), Struct or Data (the default
@@ -561,7 +563,7 @@ int is_insert_name(const char *n); /* insert */
 int is_clear_name(const char *n); /* clear */
 int is_enumerator_with(const char *n); /* with_index with_object: an enumerator link */
 int is_lazy_chain_name(const char *n);   /* a Lazy's call that answers a Lazy: map, select, take, ... */
-int is_lazy_forcing_name(const char *n, int block); /* a Lazy's call that forces it: first, to_a, each { }, ... */
+int is_lazy_forcing_name(const char *n, int block, int argc); /* a Lazy's call that forces it: first, to_a, find_index(v), each { }, ... */
 int is_concat_name(const char *n);     /* concat */
 int is_array_constructor(const char *recv, const char *meth); /* Array.new */
 int is_pow_name(const char *n); /* pow: Integer power, with an optional modulus */
@@ -683,6 +685,10 @@ char *builtin_method_class_canon_map(const char *name, int (*skip)(void *, const
    where none holds it there, or an undefine ends the lookup first
    (Rational.allocate). */
 const char *builtin_singleton_owner(const char *cls, const char *name);
+/* Does builtin class cls (or a superclass) undefine class method `name`
+   ahead of Class's instance methods (Integer.new, Rational.allocate), so a
+   class object of it does not answer the Class method of the name? */
+int builtin_singleton_undefines(const char *cls, const char *name);
 /* Does a builtin answer `name` on a self of the kind: main (Kernel's,
    Object's and main's own methods), a module (also Module's) or a class
    (also Class's)? */

@@ -68,6 +68,8 @@ typedef struct sp_StringScanner_s {
   int64_t                   charpos_byte; /* lazy UTF-8 charpos checkpoint: byte offset */
   int64_t                   charpos_char; /* lazy UTF-8 charpos checkpoint: char offset */
   int                       matched_p;    /* int (not sp_bool) -- keep layout compact; 0/1 */
+  int                       fixed_anchor; /* StringScanner.new(str, fixed_anchor: true): `^`, `\A`
+                                             and lookbehind read the whole string, not the rest */
   int                       ncaps;
   int                       caps[SP_SS_MAXCAP];
 } sp_StringScanner;
@@ -111,17 +113,66 @@ sp_StringScanner *sp_StringScanner_new(sp_int cls_id, const char *str) {SP_GC_RO
   sc->match_start = 0;
   sc_reset_charpos(sc);
   sc->matched_p = 0;
+  sc->fixed_anchor = 0;
   sc->ncaps = 0;
   return sc;
 }
 
+/* StringScanner.new(str, fixed_anchor: false), and the obsolete
+   StringScanner.new(str, dup): CRuby's initialize takes one optional
+   argument after the String and reads it as the options where it is a Hash
+   (a call's keywords arrive as that Hash), ignoring it otherwise. The one
+   option is fixed_anchor, truthy or not; any other key is CRuby's
+   ArgumentError, every such key named. */
+static int sc_truthy(sp_RbVal v) {
+  return !(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.b));
+}
+sp_StringScanner *sp_StringScanner_new_opt(sp_int cls_id, const char *str, sp_RbVal opt) {SP_GC_ROOT_STR(str);
+  int fixed = 0;
+  if (sp_json_kind_fn && sp_json_len_fn && sp_json_hpair_fn && sp_json_kind_fn(opt) == 2) {
+    sp_int n = sp_json_len_fn(opt);
+    char list[256];
+    int len = 0, cnt = 0;
+    list[0] = 0;
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal k, v;
+      sp_json_hpair_fn(opt, i, &k, &v);
+      const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : NULL;
+      if (kn && strcmp(kn, "fixed_anchor") == 0) { fixed = sc_truthy(v); continue; }
+      const char *shown = kn ? NULL : sp_poly_inspect_fn ? sp_poly_inspect_fn(k) : "?";
+      if (len < (int)sizeof list - 1) {
+        int w = kn ? snprintf(list + len, sizeof list - (size_t)len, "%s:%s", cnt ? ", " : "", kn)
+                   : snprintf(list + len, sizeof list - (size_t)len, "%s%s", cnt ? ", " : "", shown);
+        len = w > 0 && len + w < (int)sizeof list ? len + w : (int)sizeof list - 1;
+      }
+      cnt++;
+    }
+    if (cnt) {
+      char *msg = sp_str_alloc(sizeof list + 32);
+      snprintf(msg, sizeof list + 32, "unknown keyword%s: %s", cnt > 1 ? "s" : "", list);
+      sp_raise_cls("ArgumentError", msg);
+    }
+  }
+  sp_StringScanner *sc = sp_StringScanner_new(cls_id, str);
+  sc->fixed_anchor = fixed;
+  return sc;
+}
+
+/* StringScanner#fixed_anchor? */
+sp_bool sp_StringScanner_fixed_anchor_p(sp_StringScanner *sc) {
+  return sc && sc->fixed_anchor;
+}
+
 /* StringScanner#dup / #clone: an independent scanner sharing the source
    string (CRuby shares the string too; scan state is copied, while
-   strscan_init_copy drops the matched regexp reference). */
+   strscan_init_copy drops the matched regexp reference). It copies no
+   fixed_anchor either: the copy's anchors are its position's, as CRuby's
+   are. */
 sp_StringScanner *sp_StringScanner_dup(sp_StringScanner *sc) {SP_GC_ROOT(sc);
   sp_StringScanner *d = (sp_StringScanner *)sp_gc_alloc(sizeof(sp_StringScanner), NULL, sp_StringScanner_scan_gc);
   *d = *sc;
   d->pat = NULL;
+  d->fixed_anchor = 0;
   return d;
 }
 
@@ -135,7 +186,10 @@ static int sc_clamp_ncaps(int n) {
 /* Both matchers run the pattern against the REST of the string (source + pos)
    so `^` and `\A` re-anchor at the scan pointer, as in CRuby's strscan (the
    scan pointer is the beginning of the subject). Stored capture offsets are
-   shifted back to absolute source offsets. */
+   shifted back to absolute source offsets. A fixed-anchor scanner (`fixed`)
+   runs it over the whole string from the pointer instead, so the anchors
+   and a lookbehind keep the string's own positions; its offsets are
+   absolute already. */
 static void sc_shift_caps(int *caps, int ncap, int64_t pos) {
   for (int i = 0; i < ncap; i++)
     if (caps[i] >= 0) caps[i] += (int)pos;
@@ -155,7 +209,7 @@ static int sc_lit_at(const char *lit, const char *str, int64_t slen, int64_t at,
    pointer. Returns the length from the pointer to the match's end, or -1.
    A \K starts the match itself (caps[0], what `matched` reads) past the
    pointer; the text scan answers and steps over still starts at it. */
-static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int *caps, int *ncap_out) {
+static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int *caps, int *ncap_out) {
   if (!pat) {
     if (!sc_lit_at(lit, str, slen, pos, caps)) return -1;
     if (*ncap_out < 2) *ncap_out = 2;
@@ -164,16 +218,17 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
   }
   sp_re_check_subject(str);
   int at;
-  int n = re_exec_attempt(pat, str + pos, slen - pos, 0, caps, SP_SS_MAXCAP, sp_str_is_binary(str), &at);
+  int64_t base = fixed ? 0 : pos;
+  int n = re_exec_attempt(pat, str + base, slen - base, pos - base, caps, SP_SS_MAXCAP, sp_str_is_binary(str), &at);
   *ncap_out = sc_clamp_ncaps(n);
-  if (n <= 0 || at != 0) { *ncap_out = 0; return -1; }
-  sc_shift_caps(caps, *ncap_out, pos);
+  if (n <= 0 || at != pos - base) { *ncap_out = 0; return -1; }
+  sc_shift_caps(caps, *ncap_out, base);
   return caps[1] - pos;
 }
 
 /* Forward-search match: returns the absolute offset of the first match at or
    after pos, and writes matched length to *mlen. -1 on miss. */
-static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int64_t *mlen, int *caps, int *ncap_out) {
+static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int64_t *mlen, int *caps, int *ncap_out) {
   if (!pat) {
     for (int64_t at = pos; at <= slen; at++) {
       if (sc_lit_at(lit, str, slen, at, caps)) {
@@ -186,10 +241,11 @@ static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, 
     return -1;
   }
   sp_re_check_subject(str);
-  int n = spinel_re_exec(pat, str + pos, slen - pos, 0, caps, SP_SS_MAXCAP, sp_str_is_binary(str));
+  int64_t base = fixed ? 0 : pos;
+  int n = spinel_re_exec(pat, str + base, slen - base, pos - base, caps, SP_SS_MAXCAP, sp_str_is_binary(str));
   *ncap_out = sc_clamp_ncaps(n);
   if (n <= 0 || caps[0] < 0) { *ncap_out = 0; return -1; }
-  sc_shift_caps(caps, *ncap_out, pos);
+  sc_shift_caps(caps, *ncap_out, base);
   *mlen = caps[1] - caps[0];
   return caps[0];
 }
@@ -263,7 +319,7 @@ static int64_t sc_char_len(const char *src, int64_t pos, int64_t len) {
 static const char *sc_scan(sp_StringScanner *sc, const mrb_regexp_pattern *pat, const char *lit) {SP_GC_ROOT(sc);
   if (!sc || (!pat && !lit)) return NULL;
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
-  int64_t mlen = sc_match_at_pos(pat, lit, sc->source, slen, sc->pos, sc->caps, &sc->ncaps);
+  int64_t mlen = sc_match_at_pos(pat, lit, sc->source, slen, sc->pos, sc->fixed_anchor, sc->caps, &sc->ncaps);
   if (mlen < 0) {
     sc_clear_match(sc);
     return NULL;
@@ -282,7 +338,7 @@ static const char *sc_scan(sp_StringScanner *sc, const mrb_regexp_pattern *pat, 
 static const char *sc_check(sp_StringScanner *sc, const mrb_regexp_pattern *pat, const char *lit) {SP_GC_ROOT(sc);
   if (!sc || (!pat && !lit)) return NULL;
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
-  int64_t mlen = sc_match_at_pos(pat, lit, sc->source, slen, sc->pos, sc->caps, &sc->ncaps);
+  int64_t mlen = sc_match_at_pos(pat, lit, sc->source, slen, sc->pos, sc->fixed_anchor, sc->caps, &sc->ncaps);
   if (mlen < 0) {
     sc_clear_match(sc);
     return NULL;
@@ -301,7 +357,7 @@ static const char *sc_scan_until(sp_StringScanner *sc, const mrb_regexp_pattern 
   if (!sc || (!pat && !lit)) return sp_str_empty;
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t mlen = 0;
-  int64_t mstart = sc_match_forward(pat, lit, sc->source, slen, sc->pos, &mlen, sc->caps, &sc->ncaps);
+  int64_t mstart = sc_match_forward(pat, lit, sc->source, slen, sc->pos, sc->fixed_anchor, &mlen, sc->caps, &sc->ncaps);
   if (mstart < 0) {
     sc_clear_match(sc);
     return NULL;
@@ -323,7 +379,7 @@ static const char *sc_check_until(sp_StringScanner *sc, const mrb_regexp_pattern
   if (!sc || (!pat && !lit)) return NULL;
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t mlen = 0;
-  int64_t mstart = sc_match_forward(pat, lit, sc->source, slen, sc->pos, &mlen, sc->caps, &sc->ncaps);
+  int64_t mstart = sc_match_forward(pat, lit, sc->source, slen, sc->pos, sc->fixed_anchor, &mlen, sc->caps, &sc->ncaps);
   if (mstart < 0) {
     sc_clear_match(sc);
     return NULL;
@@ -343,7 +399,7 @@ static const char *sc_check_until(sp_StringScanner *sc, const mrb_regexp_pattern
 static sp_RbVal sc_match_q(sp_StringScanner *sc, const mrb_regexp_pattern *pat, const char *lit) {SP_GC_ROOT(sc);
   if (!sc || (!pat && !lit)) return sp_box_nil();
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
-  int64_t mlen = sc_match_at_pos(pat, lit, sc->source, slen, sc->pos, sc->caps, &sc->ncaps);
+  int64_t mlen = sc_match_at_pos(pat, lit, sc->source, slen, sc->pos, sc->fixed_anchor, sc->caps, &sc->ncaps);
   if (mlen < 0) {
     sc_clear_match(sc);
     return sp_box_nil();
@@ -361,7 +417,7 @@ static sp_RbVal sc_match_q(sp_StringScanner *sc, const mrb_regexp_pattern *pat, 
 static sp_RbVal sc_skip(sp_StringScanner *sc, const mrb_regexp_pattern *pat, const char *lit) {SP_GC_ROOT(sc);
   if (!sc || (!pat && !lit)) return sp_box_nil();
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
-  int64_t mlen = sc_match_at_pos(pat, lit, sc->source, slen, sc->pos, sc->caps, &sc->ncaps);
+  int64_t mlen = sc_match_at_pos(pat, lit, sc->source, slen, sc->pos, sc->fixed_anchor, sc->caps, &sc->ncaps);
   if (mlen < 0) {
     sc_clear_match(sc);
     return sp_box_nil();
@@ -381,7 +437,7 @@ static sp_RbVal sc_exist_q(sp_StringScanner *sc, const mrb_regexp_pattern *pat, 
   if (!sc || (!pat && !lit)) return sp_box_nil();
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t mlen = 0;
-  int64_t mstart = sc_match_forward(pat, lit, sc->source, slen, sc->pos, &mlen, sc->caps, &sc->ncaps);
+  int64_t mstart = sc_match_forward(pat, lit, sc->source, slen, sc->pos, sc->fixed_anchor, &mlen, sc->caps, &sc->ncaps);
   if (mstart < 0) {
     sc_clear_match(sc);
     return sp_box_nil();
@@ -400,7 +456,7 @@ static sp_RbVal sc_skip_until(sp_StringScanner *sc, const mrb_regexp_pattern *pa
   if (!sc || (!pat && !lit)) return sp_box_nil();
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t mlen = 0;
-  int64_t mstart = sc_match_forward(pat, lit, sc->source, slen, sc->pos, &mlen, sc->caps, &sc->ncaps);
+  int64_t mstart = sc_match_forward(pat, lit, sc->source, slen, sc->pos, sc->fixed_anchor, &mlen, sc->caps, &sc->ncaps);
   if (mstart < 0) {
     sc_clear_match(sc);
     return sp_box_nil();

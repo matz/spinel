@@ -505,6 +505,13 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_puts(&conv, "sp_process_status_str(");
         EMIT_IV(); buf_puts(&conv, ", 0)");
       }
+      else if (t == TY_ADDRINFO) {
+        /* Addrinfo#to_s is its packed sockaddr, which CRuby's interpolation
+           shows; the handle arm below would show its inspect. NULL is nil,
+           which interpolates as the empty string. */
+        buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
+        EMIT_IV(); buf_puts(&conv, "), SP_BUILTIN_ADDRINFO))");
+      }
       else if (ty_nullable_builtin_id(t)) {
         /* a reference-backed builtin handle (Proc, Fiber, Thread, ...):
            renders as its #inspect form rather than refusing the interpolation.
@@ -1097,7 +1104,12 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        `((void)(<raise>), nil)` (`u.a && u.a.b`): both diverge the same way. */
     if (ab.p && text_diverges(ab.p) &&
         res != TY_POLY && res != TY_UNKNOWN && res != TY_VOID) {
-      buf_printf(b, "(%s, %s)", ab.p, default_value_from_compiler(c, res));
+      /* (a pointer's NULL takes the slot's type: a bare one is a void *,
+         which makes the ternary's type void * where the other arm's is a
+         struct pointer, and a member read on the value does not compile) */
+      const char *dv = default_value_from_compiler(c, res), *cn = c_type_name(res);
+      if (sp_streq(dv, "NULL") && cn && strchr(cn, '*')) buf_printf(b, "(%s, (%s)NULL)", ab.p, cn);
+      else buf_printf(b, "(%s, %s)", ab.p, dv);
     }
     else if (ab.p && repr_of(c, un).as_ty == TY_UNKNOWN && !ty_is_untyped(res) &&
              res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un))))
@@ -3464,6 +3476,23 @@ static const char *const_missing_name(Compiler *c, int id, const char *nm, char 
   return buf;
 }
 
+/* Does constant path seg name nothing because the scope its parent names, a
+   class or module of the program, holds no such constant (the record's
+   answer)? Then CRuby's NameError names that scope by its Ruby name
+   (Item::Outer::Inner for Outer::Inner read in Item), written to out. */
+static int const_path_scope_lacks(Compiler *c, int seg, char *out, size_t cap) {
+  int scope = -1;
+  const char *nm = nt_kind(c->nt, seg) == NK_ConstantPathNode ? nt_str(c->nt, seg, "name") : NULL;
+  if (!nm || !elab_path_names_none(c, seg, &scope) || scope < 0 || scope >= c->nclasses) return 0;
+  /* (the leaf as written, not the name a pass renamed it to) */
+  if (nt_str(c->nt, seg, "written_name")) nm = nt_str(c->nt, seg, "written_name");
+  else if (nt_str(c->nt, seg, "qc_orig_name")) nm = nt_str(c->nt, seg, "qc_orig_name");
+  const char *rn = class_ruby_name(c, scope);
+  if (!rn || is_object_root(rn)) return 0;
+  snprintf(out, cap, "%s::%s", rn, nm);
+  return 1;
+}
+
 /* The NameError raise of a read of a constant defined nowhere, valued as a
    Class placeholder: const_raise_open, the message operand, const_raise_close.
    Whatever the message evaluates first (a parent's presence checks, the Class
@@ -4050,16 +4079,20 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
              (nt_kind_is_constant(nt_kind(nt, s)));
              s = nt_kind(nt, s) == NK_ConstantPathNode ? nt_ref(nt, s, "parent") : -1)
           segs[ns++] = s;
-        for (int i = ns - 1; i >= 0; i--)
-          if (!const_seg_resolves(c, segs[i])) {
+        int named = 0;
+        for (int i = ns - 1; i >= 0 && !named; i--) {
+          if (const_path_scope_lacks(c, segs[i], fullname, sizeof fullname)) named = 1;
+          else if (!const_seg_resolves(c, segs[i])) {
             char miss[512];
             const_path_written(nt, segs[i], miss, sizeof miss);
             /* (the path's head is a bare read, under its lexical scope) */
             char mname[600];
             if (miss[0]) snprintf(fullname, sizeof fullname, "%s",
                                   nt_kind(nt, segs[i]) == NK_ConstantReadNode ? const_missing_name(c, segs[i], miss, mname, sizeof mname) : miss);
-            break;
-          } }
+            named = 1;
+          }
+        }
+        if (!named) (void)const_path_scope_lacks(c, id, fullname, sizeof fullname); }
       /* a class scope reaches Object's constants: a registration there runs
          its file before the NameError */
       if (an_const_read_effect(c, id).autoload) {
@@ -7292,6 +7325,14 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
           /* the tail answered its oint (emit_paren_tail): the temp holds it */
           if (oint_kind(pvt) && node_is_oint(c, id)) buf_puts(g_pre, oint_ctype(pvt)); else emit_ctype(c, pvt, g_pre);
           buf_printf(g_pre, " _t%d = %s;\n", tpv, vb.p ? vb.p : "0");
+          /* (a heap value in the temp is held by nothing else while the
+             operands beside the parentheses run, and one that allocates
+             collected it: `[(f; Q.new), Q.new]`) */
+          if (!(oint_kind(pvt) && node_is_oint(c, id)) && (pvt == TY_POLY || ty_gc_holds_refs(c, pvt))) {
+            emit_indent(g_pre, g_indent);
+            emit_gc_root_tmp_refs(c, pvt, tpv, g_pre);
+            buf_puts(g_pre, "\n");
+          }
           buf_printf(b, "_t%d", tpv);
         }
         else {

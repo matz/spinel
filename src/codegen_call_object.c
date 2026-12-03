@@ -68,7 +68,7 @@ void ie_frame_scope(Compiler *c, int frame, int outside, int *moved) {
    A default may read the first parameter, bound to arg0 (the original as
    that parameter takes it) around it. Writes ", <arg>" per parameter; 0
    when refused. */
-static int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself,
+int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself,
                                     const char *arg0, Buf *b) {
   LocalVar *p0 = m->nparams >= 1 ? scope_local(m, m->pnames[0]) : NULL;
   for (int k = 1; k < m->nparams; k++) {
@@ -254,9 +254,14 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        hands on (`s.to_sym.to_proc.call(1)`, whose dispatch has an arm for
        between?) are boxed values, and the plain compare below was written
        against the box. */
-    if ((ty_is_int_or_float(rt)) &&
-        (comp_ntype(c, argv[0]) == TY_RATIONAL || comp_ntype(c, argv[1]) == TY_RATIONAL ||
-         comp_ntype(c, argv[0]) == TY_POLY || comp_ntype(c, argv[1]) == TY_POLY)) {
+    /* A Symbol receiver whose bounds are not both Symbols (a boxed one read
+       out of a mixed Array): desugar_symbol_string_methods left the call on
+       the Symbol, and the boxed compare orders Symbols by name and raises
+       the incomparable ArgumentError for anything else, as CRuby does. */
+    if (((ty_is_int_or_float(rt)) &&
+         (comp_ntype(c, argv[0]) == TY_RATIONAL || comp_ntype(c, argv[1]) == TY_RATIONAL ||
+          comp_ntype(c, argv[0]) == TY_POLY || comp_ntype(c, argv[1]) == TY_POLY)) ||
+        (rt == TY_SYMBOL && (comp_ntype(c, argv[0]) != TY_SYMBOL || comp_ntype(c, argv[1]) != TY_SYMBOL))) {
       int ts = hoist_boxed_rooted(c, recv);
       int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);
       buf_printf(b, "(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)",
@@ -430,10 +435,9 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     return 1;
   }
   /* a boxed receiver that may be an object whose class answers hash with a
-     reader (`attr_reader :hash`) is left to the dispatch, which reads it: the
-     key below reaches a def of hash through the runtime's hook (with its
-     recursion guard) but hashes a reader's object by its identity */
-  if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && rt == TY_POLY && comp_has_hash_reader(c)) return 0;
+     method or reader is left to the dispatch, so non-Integer returns,
+     optional parameters, and visibility checks match CRuby */
+  if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && rt == TY_POLY && cplan_boxed_own_call(c, id)) return 0;
   if (sp_streq(name, "hash") && recv >= 0 && argc == 0 &&
       rt != TY_MATCHDATA &&   /* MatchData has a dedicated content hash (#3014) */
       (!ty_is_object(rt) ||
@@ -3090,10 +3094,7 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
 /* The dead value after that raise, in the C form call `id` already has:
    boxed, an oint that carries its nil, or the plain zero of its type. */
 const char *ivar_raise_tail(Compiler *c, int id) {
-  Repr rp = repr_of(c, id);
-  if (rp.kind == RK_BOXED) return "sp_box_nil()";
-  if (oint_kind(rp.as_ty) && node_is_oint(c, id)) return oint_nil(rp.as_ty);
-  return raise_tail_value_c(c, rp.as_ty);
+  return raise_tail_value_node(c, id);
 }
 void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
   size_t n = strlen(sym ? sym : "") + 64;

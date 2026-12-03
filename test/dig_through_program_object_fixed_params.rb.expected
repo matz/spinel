@@ -1,0 +1,14 @@
+1
+[:x, [:y, :z]]
+[1, :dflt]
+[1, "two"]
+"wrong number of arguments (given 3, expected 1..2)"
+105
+"wrong number of arguments (given 2, expected 1)"
+[:k, :dflt]
+101
+[3, :dflt]
+101
+2
+{first: :a, second: nil}
+{first: :a, second: :b}

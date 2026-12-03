@@ -1,0 +1,28 @@
+2
+:ne
+7
+"undefined local variable or method 'nothing_here' for an instance of B"
+B
+9
+1
+"undefined method 'missing_call' for an instance of D"
+2
+1
+"private method 'hid' called for an instance of E"
+2
+7
+7
+7
+7
+2
+2
+9
+9
+9
+[NameError, :nothing_a, 9, true, "undefined local variable or method 'nothing_a' for an instance of L"]
+[NameError, :nothing_b, 9, true, "undefined local variable or method 'nothing_b' for an instance of L"]
+[NameError, :nothing_c, 9, true, "undefined local variable or method 'nothing_c' for an instance of L"]
+[NameError, :nothing_d, 9, true, "undefined local variable or method 'nothing_d' for an instance of L"]
+4
+NameError
+4

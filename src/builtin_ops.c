@@ -552,10 +552,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_ADDRINFO, "ipv4?",        0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_INET\") == 0); })" },
   { TY_ADDRINFO, "ipv6?",        0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_INET6\") == 0); })" },
   { TY_ADDRINFO, "unix?",        0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_UNIX\") == 0); })" },
-  { TY_ADDRINFO, "ip?",          0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (!(_t$t->afname && strcmp(_t$t->afname, \"AF_UNIX\") == 0)); })" },
+  { TY_ADDRINFO, "ip?",          0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && (strcmp(_t$t->afname, \"AF_INET\") == 0 || strcmp(_t$t->afname, \"AF_INET6\") == 0)); })" },
   { TY_ADDRINFO, "to_sockaddr",  0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)" },
   { TY_ADDRINFO, "inspect",      0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect($r)" },
-  { TY_ADDRINFO, "to_s",         0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect($r)" },
+  { TY_ADDRINFO, "to_s",         0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)" },
   { TY_ADDRINFO, "class",        0, 0, BF_ANY, TY_CLASS,  BOPE_NONE },
 
   /* Time (sp_Time, a value): readers of the receiver, rendered once. Each
@@ -1238,6 +1238,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_OBJ_RANGE, "clone", 0, 0, BF_ANY, TY_OBJ_RANGE, BOPE_TEMPLATE, "sp_orange_copy($r, 1)", 0, 0, BOPF_KEYWORDS },
   { TY_OBJ_RANGE, "itself", 0, 0, BF_ANY, TY_OBJ_RANGE, BOPE_TEMPLATE, "$r", 0 },
   { TY_OBJ_RANGE, "each", 0, 0, BF_REQUIRED, TY_OBJ_RANGE, BOPE_NONE },  /* the receiver, as CRuby; codegen_iter walks it */
+  { TY_OBJ_RANGE, "step", 1, 1, BF_REQUIRED, TY_OBJ_RANGE, BOPE_NONE },  /* the receiver too; codegen_iter walks it by the begin's + */
+  /* without a block: the members by the same walk, as an Enumerator */
+  { TY_OBJ_RANGE, "step", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; sp_orange_send(_t$T, \"step\", 1, _a$T); })", 0 },
+  { TY_OBJ_RANGE, "%", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; sp_orange_send(_t$T, \"step\", 1, _a$T); })", 0 },
   { TY_OBJ_RANGE, "first", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_orange_first_n(_t$T, $i0); })", 0 },
   { TY_OBJ_RANGE, "take", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_orange_take(_t$T, $i0); })", 0 },
   { TY_OBJ_RANGE, "to_a", 0, 0, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_orange_to_a($r)", 0 },
@@ -2060,7 +2064,26 @@ static const BuiltinOp bop_rows[] = {
     " sp_str_cmp_bytes(sp_sym_to_s(_t$t), sp_sym_to_s(_t$u)) < 0 ? _t$u :"
     " (sp_str_cmp_bytes(sp_sym_to_s(_t$t), sp_sym_to_s(_t$v)) > 0 ? _t$v : _t$t); })",
     BOP_K(TY_SYMBOL), BOP_K(TY_SYMBOL) },
-  { TY_SYMBOL, "casecmp",         1,   1, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_casecmp(sp_sym_to_s($r), sp_sym_to_s($e0))", BOP_K(TY_SYMBOL) },
+  /* Comparable against an operand that is not a Symbol (a String, a number,
+     nil, or one known only at run time): the boxed compare, which orders
+     Symbols by name and raises "comparison of Symbol with ... failed" for
+     anything else. Symbol operands never reach these: the rewrite reads both
+     sides as names first (desugar_symbol_string_methods). The answer of
+     clamp is the receiver or a bound, a Symbol either way. */
+  { TY_SYMBOL, "clamp",           2,   2, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_RbVal _t$v = $b1;"
+    " SP_GC_ROOT_RBVAL(_t$v); (sp_sym)sp_obj_clamp(_t$t, _t$u, _t$v).v.i; })", 0 },
+  { TY_SYMBOL, "clamp",           1,   1, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); (sp_sym)sp_poly_clamp_range_box(_t$t, $b0).v.i; })", 0 },
+  { TY_SYMBOL, "<",               1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_lt(_t$t, $b0); })", 0 },
+  { TY_SYMBOL, "<=",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_le(_t$t, $b0); })", 0 },
+  { TY_SYMBOL, ">",               1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_gt(_t$t, $b0); })", 0 },
+  { TY_SYMBOL, ">=",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_ge(_t$t, $b0); })", 0 },
+  { TY_SYMBOL, "casecmp",       1,   1, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_casecmp(sp_sym_to_s($r), sp_sym_to_s($e0))", BOP_K(TY_SYMBOL) },
   { TY_SYMBOL, "casecmp",         1,   1, BF_ANY,      TY_NIL,        BOPE_TEMPLATE, "((void)($r), (void)($e0), 0)", 0 },
   { TY_SYMBOL, "casecmp?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_str_casecmp_p(sp_sym_to_s($r), sp_sym_to_s($e0))", BOP_K(TY_SYMBOL) },
   { TY_SYMBOL, "casecmp?",        1,   1, BF_ANY,      TY_NIL,        BOPE_TEMPLATE, "((void)($r), (void)($e0), 0)", 0 },
@@ -4512,6 +4535,7 @@ static const IterRow iter_rows[] = {
   { TY_FLOAT_RANGE, "step",       0, 1, 1, { YS_NUM }, IA_RECV, 0 },
   { TY_TIME_RANGE, "step",        1, 1, 1, { YS_NUM }, IA_RECV, 0 },
   { TY_OBJ_RANGE, "each",         0, 0, 1, { YS_ELEM }, IA_RECV, 0 },
+  { TY_OBJ_RANGE, "step",         1, 1, 1, { YS_ELEM }, IA_RECV, 0 },
 
   { TY_INT, "times",   0, 0, 1, { YS_NUM }, IA_RECV, 0, IR_COUNT_RECV },
   { TY_INT, "upto",    1, 1, 1, { YS_NUM }, IA_RECV, 0 },

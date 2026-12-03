@@ -1,0 +1,14 @@
+{a: 1, 1 => "ivar"}
+{a: 1, 1 => "ivar", 2 => "reader"}
+{z: 9, 3 => "writer"}
+{a: 1, 1 => "global"}
+{a: 1, 1 => "cvar"}
+{a: 1, 1 => "const"}
+{a: 1, 1 => "scoped"}
+[{a: 1, 1 => "masgn"}, {b: 2}]
+{a: 1, 1 => "then"}
+42
+{a: 1, 1 => "ovr"}
+{b: 2, 1 => "ovr"}
+{b: 2, 1 => "rec"}
+{b: 2, 1 => "rec"}

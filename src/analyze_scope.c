@@ -223,10 +223,8 @@ static int forwarding_target_scan(Compiler *c, Scope *s, int *sole) {
     int mi = -1;
     if (is_super) {
       const Scope *st = comp_super_site(c, s);
-      if (st->class_id >= 0 && !st->is_cmethod && st->name) {
-        int par = comp_super_parent(c, st->class_id, 0);
-        mi = par >= 0 ? call_target(c, id, par, st->name, CT_METHODS | CT_REACH, NULL) : -1;
-      }
+      if (st->class_id >= 0 && !st->is_cmethod && st->name)
+        mi = cplan_super_target(c, id, s, NULL);
     }
     else {
       const char *cn = nt_str(nt, id, "name");
@@ -8332,8 +8330,9 @@ void resolve_parents(Compiler *c) {
   /* A bare `super` in an instance method of such a class that reaches the
      native class: its arguments written out, the method's positional
      parameters, as the native constructor's and binding's emitters take
-     argument nodes. A method with a rest, keyword or block parameter keeps
-     its bare super. */
+     argument nodes; a rest passed on as a splat, which the binding's emitter
+     spreads by its run-time length. A method with a keyword or block
+     parameter keeps its bare super. */
   {
     NodeTable *ntw = (NodeTable *)c->nt;
     int n0 = ntw->count;
@@ -8345,16 +8344,23 @@ void resolve_parents(Compiler *c) {
       if (par >= 0 && call_target(c, id, par, s->name, CT_METHODS | CT_REACH, NULL) >= 0) continue;
       int pnd = s->def_node >= 0 ? nt_ref(ntw, s->def_node, "parameters") : -1, nkw = 0;
       if (pnd >= 0) (void)nt_arr(ntw, pnd, "keywords", &nkw);
-      if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || nkw > 0 || s->blk_param || s->nparams > 64) continue;
-      int ids[64];
+      if (s->kwrest_idx >= 0 || nkw > 0 || s->blk_param || s->nparams > 64) continue;
+      int ids[64], rd = -1;
       for (int i = 0; i < s->nparams; i++) {
-        ids[i] = nt_new_node(ntw, "LocalVariableReadNode");
-        nt_node_set_str(ntw, ids[i], "name", s->pnames[i]);
-        nt_node_set_int(ntw, ids[i], "depth", 0);
+        int rv = nt_new_node(ntw, "LocalVariableReadNode");
+        nt_node_set_str(ntw, rv, "name", s->pnames[i]);
+        nt_node_set_int(ntw, rv, "depth", 0);
+        ids[i] = rv;
+        if (i == s->rest_idx) {
+          ids[i] = nt_new_node(ntw, "SplatNode");
+          nt_node_set_ref(ntw, ids[i], "expression", rv);
+          rd = rv;
+        }
       }
       int an = nt_new_node(ntw, "ArgumentsNode");
       comp_grow_node_arrays(c);
       for (int i = 0; i < s->nparams; i++) c->nscope[ids[i]] = c->nscope[id];
+      if (rd >= 0) c->nscope[rd] = c->nscope[id];
       c->nscope[an] = c->nscope[id];
       nt_node_set_arr(ntw, an, "arguments", ids, s->nparams);
       nt_node_set_type(ntw, id, "SuperNode");
@@ -9337,6 +9343,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *
 }
 
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
+static int prepend_cell(Compiler *c, int *cell);
 static void cell_writes_defer(Compiler *c);
 static void cell_writes_flush(Compiler *c);
 static void prepend_cell_set(Compiler *c, int list, int after, int cell);
@@ -9807,6 +9814,41 @@ static void unbound_module_methods_away(Compiler *c) {
   free(bound);
 }
 
+/* An include or prepend of a class's or a module's body that may not run
+   where its statement does (under a run-time condition of the body,
+   LrMixin.cond; in a rescued `begin` or an iterator's block, may or not
+   applied) is among the ancestors only once it ran, as in CRuby:
+   `include?`, `ancestors`, `is_a?` and `===` read a cell of its own, set
+   where it runs (the call's node carries it, "mixin_anc_cell", for the
+   ancestors walk). Only for a module of the program in a class or module
+   of the program (not a builtin's reopening), the mixin in the list it runs
+   in (elab_conditional_mixin_list); any other stays as it was, one under a
+   condition left out. */
+static void mixin_ancestry_cells(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    const ClassInfo *k = &c->classes[ci];
+    /* (a builtin's reopening walks as the builtin, emit_builtin_reopen_mod_arms) */
+    if (!k->name || builtin_class_id(k->name) || is_builtin_reopen_name(k->name) ||
+        is_builtin_module_name(k->name) || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      const LrMixin *m = &mx[i];
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !(m->cond || m->may || !m->applied) || m->unplaced || m->node < 0 ||
+          nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
+      int mod = elab_mixin_module(c, m);
+      if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
+      int list = elab_conditional_mixin_list(c, m);
+      if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
+      int cell = 0;
+      prepend_cell(c, &cell);
+      prepend_cell_write(c, m->node, list, m->node, cell);
+      nt_node_set_int(nt, m->node, "mixin_anc_cell", cell);
+    }
+  }
+}
+
 void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -9849,6 +9891,7 @@ void register_includes(Compiler *c) {
     }
   }
   free(bo); free(remaining); free(done);
+  mixin_ancestry_cells(c);
   cell_writes_flush(c);
   /* What the program adds to Struct or Data by reopening it, every
      Struct.new / Data.define class answers, each with its own self: copied
@@ -10757,9 +10800,14 @@ static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, uns
        class: its @ivars are the calling class's as well */
     if ((nt_is_super_kind(k)) && c->scopes[mi].is_cmethod &&
         c->scopes[mi].name && def_cls >= 0) {
-      int par = comp_super_parent(c, def_cls, 1), pdef = -1;
-      int pm = par >= 0 ? comp_cmethod_in_chain(c, par, c->scopes[mi].name, &pdef) : -1;
-      if (pm >= 0 && pdef >= 0 && cmethod_reaches_class_ivar_walk(c, pm, pdef, seen)) return 1;
+      MethodLookup sml = { .def_class = -1 };
+      int pm = -1;
+      if (c->scopes[mi].class_id == def_cls) pm = cplan_super_target(c, id, &c->scopes[mi], &sml);
+      else {
+        int par = comp_super_parent(c, def_cls, 1);
+        if (par >= 0) pm = call_target(c, id, par, c->scopes[mi].name, CT_CMETHOD | CT_REACH, &sml);
+      }
+      if (pm >= 0 && sml.def_class >= 0 && cmethod_reaches_class_ivar_walk(c, pm, sml.def_class, seen)) return 1;
     }
   }
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
@@ -11012,17 +11060,47 @@ static const char *cls_call_name(Compiler *c, int id) {
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
    method's) literal name: `k.send(:m)` runs m on k's class too. */
+/* Does the program run a Proc on a class value: an instance_eval or
+   instance_exec handed `&x` on self or a constant
+   (desugar_self_eval_block_args gives the forms on a class those)? A block
+   it may be is run with whichever class reaches the call as self. */
+static int program_runs_procs_on_classes(const NodeTable *nt, int node_count) {
+  for (int id = 0; id < node_count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !is_instance_eval_family(nt_str(nt, id, "name"))) continue;
+    int b = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+    if (b < 0 || nt_kind(nt, b) != NK_BlockArgumentNode || r < 0) continue;
+    if (nt_kind(nt, r) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, r))) return 1;
+  }
+  return 0;
+}
+/* Is call id in a block or a lambda, outside any def or class body inside it? */
+static int call_in_block(Compiler *c, int id) {
+  const int *par = comp_parent_map(c);
+  const NodeTable *nt = c->nt;
+  for (int a = par ? par[id] : -1; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  }
+  return 0;
+}
 static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int nfrom, int node_count,
                                        const SgAliasNames *an) {
   const NodeTable *nt = c->nt;
   signed char *memo = cm_names_memo(an);
-  int found = 0;
+  int found = 0, procs_on_classes = -1;
   for (int id = 0; id < node_count && !found; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = cls_call_name(c, id);
     if (!nm || !cm_call_names(c, nm, mi, from, nfrom, an, memo)) continue;
     int r = nt_ref(nt, id, "receiver");
-    if (r < 0) continue;
+    /* (a receiverless call in a block that may be run with a class value as
+       its self: ie_untraced_site's literals) */
+    if (r < 0) {
+      if (procs_on_classes < 0) procs_on_classes = program_runs_procs_on_classes(nt, node_count);
+      if (procs_on_classes && call_in_block(c, id)) found = 1;
+      continue;
+    }
     NodeKind rk = nt_kind(nt, r);
     if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode || rk == NK_SelfNode) continue;
     found = 1;

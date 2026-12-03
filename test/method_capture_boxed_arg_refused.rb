@@ -1,17 +1,13 @@
-# spinel: not-cruby -- a captured method's String parameter refuses a boxed
-# argument that reaches it through `===` on a boxed receiver, through a
-# splat, or out of an Array subclass, where CRuby runs the body.
+# spinel: not-cruby -- `super_method` of a Method local that may hold more
+# than one method has no one parent to bind, and raises NotImplementedError
+# where CRuby answers.
 #
 # method_capture_boxed_arg.rb is the rule: a boxed argument of `call` or `[]`
-# on a boxed receiver reaches the parameters of the captured methods. These
-# forms are not yet such evidence, so the Method's gate still raises
-# TypeError: `===`, a splat of an Array, a keyword whose key is computed,
-# a keyword splat of a Hash or of a literal, and a Method
-# read out of an Array subclass, whose elements' class facts name no Method.
-# None converts the value.
-#
-# `super_method` of a Method local that may hold more than one method has no
-# one parent to bind, and raises NotImplementedError where CRuby answers.
+# on a boxed receiver reaches the parameters of the captured methods. The
+# forms here reach them too, so a captured method's String parameter takes
+# the Float as CRuby does: `===`, a splat of an Array, a keyword whose key
+# is computed, a keyword splat of a Hash or of a literal, and a Method read
+# out of an Array subclass.
 def refused(label)
   p yield
 rescue TypeError => e

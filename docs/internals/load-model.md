@@ -596,10 +596,13 @@ the poly arms, the presence readers, `respond_to?`, `method_defined?` and
 the list readers, the hooks: "Readers of a body's versions" below) ask the record's by-name index, which holds
 every history of the name in every class on both sides, and read them as
 versions only. The entries that bar it are, anywhere in the program,
-`initialize` and its kin, a def, an alias or an undef that lands
-on main (Object's private method, whatever word takes it, which the plan
-answers over main's own path, not as a version; a `module Kernel` def
-hoisted to the top level is Kernel's and does not count), a visibility
+`initialize` and its kin, a `def self.m`, an alias or an undef that lands
+on main (main's singleton's method, or Object's private method whatever
+word takes it, which the plan answers over main's own path, not as a
+version; a `module Kernel` def hoisted to the top level is Kernel's and
+does not count; a `def m` there is a version of main's history, a
+top-level one at its point and one in a method's body with that body's
+extent, as a class's def is of its class's), a visibility
 word naming the name that is no body's version (one at the top level or
 in a class body the load places, one with a name only the run spells,
 one whose frame the tree does not spell), an entry a literal send makes

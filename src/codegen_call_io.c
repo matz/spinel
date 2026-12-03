@@ -857,7 +857,9 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        /* File::Stat's predicates: a stat read out of a container is the
           same boxed handle. Not where a class method may own the name. */
        (argc == 0 && boxed_stat_pred(name) >= 0 && !comp_name_answered(c, name, 1)))) {
-    int iocand = !g_poly_builtin_arm && cplan_boxed_cmethod(c, id, name);
+    /* (nor a class method in the arm of a class-method dispatch for a value
+       that is not a Class, g_cls_tag_skip: no Class value reaches it) */
+    int iocand = !g_poly_builtin_arm && g_cls_tag_skip != id && cplan_boxed_cmethod(c, id, name);
     /* Inside the builtin default arm of a class-id switch (the call
        re-entered by emit_poly_builtin_default) the value is none of the
        classes that own the name, so none is a candidate: counting them
@@ -1330,6 +1332,11 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_printf(b, "sp_sock_addr(_t%d, %d); })", tio2, sp_streq(name, "peeraddr") ? 1 : 0);
       else if (sp_streq(name, "to_io")) buf_printf(b, "_t%d; })", tio2);
       else if (sp_streq(name, "reopen")) { emit_io_reopen_poly(c, tio, argv[0], b); buf_puts(b, "; })"); }
+      /* a Socket server's [Socket, Addrinfo] where one can meet another
+         server (program_makes_socket_class) */
+      else if (sp_streq(name, "accept") && program_makes_socket_class(c))
+        buf_printf(b, "SP_GC_ROOT(_t%d); sp_sock_accept_answer(_t%d, sp_sock_accept(_t%d)); })",
+                   tio2, tio2, tio2);
       else if (sp_streq(name, "accept")) buf_printf(b, "sp_sock_accept(_t%d); })", tio2);
       else if (sp_streq(name, "shutdown")) {
         buf_printf(b, "SP_GC_ROOT(_t%d); sp_sock_shutdown(_t%d, ", tio2, tio2);
@@ -1347,10 +1354,19 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         Buf x; memset(&x, 0, sizeof x);
         if (emit_nonblock_exc(c, nt, name, argv, argc, "", NULL, NULL, &x)) {
           int tw = ++g_tmp;
-          buf_printf(b, "sp_File *_t%d = sp_sock_accept_nb(_t%d, %s);"
-                        " _t%d ? sp_box_obj(_t%d, SP_BUILTIN_IO)"
-                        " : sp_box_sym(sp_sym_intern(\"wait_readable\")); })", tw, tio2, x.p, tw, tw);
+          if (program_makes_socket_class(c))
+            buf_printf(b, "SP_GC_ROOT(_t%d); sp_File *_t%d = sp_sock_accept_nb(_t%d, %s);"
+                          " _t%d ? sp_sock_accept_answer(_t%d, _t%d)"
+                          " : sp_box_sym(sp_sym_intern(\"wait_readable\")); })",
+                       tio2, tw, tio2, x.p, tw, tio2, tw);
+          else
+            buf_printf(b, "sp_File *_t%d = sp_sock_accept_nb(_t%d, %s);"
+                          " _t%d ? sp_box_obj(_t%d, SP_BUILTIN_IO)"
+                          " : sp_box_sym(sp_sym_intern(\"wait_readable\")); })", tw, tio2, x.p, tw, tw);
         }
+        else if (program_makes_socket_class(c))
+          buf_printf(b, "SP_GC_ROOT(_t%d); sp_sock_accept_answer(_t%d, sp_sock_accept_nb(_t%d, 1)); })",
+                     tio2, tio2, tio2);
         else buf_printf(b, "sp_sock_accept_nb(_t%d, 1); })", tio2);
         free(x.p);
       }
@@ -1814,7 +1830,14 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
        time whether the receiver actually owns them: a plain File answers
        NoMethodError, as CRuby does. */
     if (sp_feature_required("socket") && argc == 0 && sp_streq(name, "accept")) {
-      buf_printf(b, "sp_sock_accept(%s)", r);
+      /* a Socket server's [Socket, Addrinfo] where one can meet another
+         server (program_makes_socket_class), decided by the receiver */
+      if (program_makes_socket_class(c)) {
+        int ts = ++g_tmp;
+        buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); sp_sock_accept_answer(_t%d, sp_sock_accept(_t%d)); })",
+                   ts, r, ts, ts, ts);
+      }
+      else buf_printf(b, "sp_sock_accept(%s)", r);
       free(rb.p); return 1;
     }
     if (sp_feature_required("socket") && argc == 0 &&
@@ -1859,9 +1882,22 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         Buf x; memset(&x, 0, sizeof x);
         if (emit_nonblock_exc(c, nt, name, argv, argc, "", NULL, NULL, &x)) {
           int tw = ++g_tmp;
-          buf_printf(b, "({ sp_File *_t%d = sp_sock_accept_nb(%s, %s);"
-                        " _t%d ? sp_box_obj(_t%d, SP_BUILTIN_IO)"
-                        " : sp_box_sym(sp_sym_intern(\"wait_readable\")); })", tw, r, x.p, tw, tw);
+          if (program_makes_socket_class(c)) {
+            int ts = ++g_tmp;
+            buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); sp_File *_t%d = sp_sock_accept_nb(_t%d, %s);"
+                          " _t%d ? sp_sock_accept_answer(_t%d, _t%d)"
+                          " : sp_box_sym(sp_sym_intern(\"wait_readable\")); })",
+                       ts, r, ts, tw, ts, x.p, tw, ts, tw);
+          }
+          else
+            buf_printf(b, "({ sp_File *_t%d = sp_sock_accept_nb(%s, %s);"
+                          " _t%d ? sp_box_obj(_t%d, SP_BUILTIN_IO)"
+                          " : sp_box_sym(sp_sym_intern(\"wait_readable\")); })", tw, r, x.p, tw, tw);
+        }
+        else if (program_makes_socket_class(c)) {
+          int ts = ++g_tmp;
+          buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); sp_sock_accept_answer(_t%d, sp_sock_accept_nb(_t%d, 1)); })",
+                     ts, r, ts, ts, ts);
         }
         else buf_printf(b, "sp_sock_accept_nb(%s, 1)", r);
         free(x.p);
@@ -2113,7 +2149,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       free(ffb.p);
       emit_pre_format_args(c, argv, argc, tfa);
       /* the formatted value is a spinel String, so it sizes by its header */
-      buf_printf(b, "({ sp_File_write_bin(%s, sp_str_format_polyarr(_t%d, _t%d)); sp_box_nil(); })", r, tfp, tfa);
+      buf_printf(b, "({ sp_File_write_bin(%s, %s(_t%d, _t%d)); sp_box_nil(); })", r, str_format_fn(c, argv[0]), tfp, tfa);
       free(rb.p); return 1;
     }
     /* each_char, each_byte, each_codepoint, each_line and each without a

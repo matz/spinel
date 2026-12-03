@@ -1,0 +1,14 @@
+time_zone: "Asia/Tokyo"
+locale: "ja"
+made 1
+[Widget, "Widget", "base", "widget 2", "secret", 3]
+3
+made 11
+10
+Widget
+true
+inner 1
+made 4
+["made 1", :broke]
+NoMethodError
+HI

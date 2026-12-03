@@ -1,0 +1,12 @@
+"x"
+Addrinfo
+["127.0.0.1", true, true, true, true, true, false]
+"#<Addrinfo: 127.0.0.1:PORT UDP>"
+true
+["", Addrinfo]
+["hi", #<Addrinfo: empty-sockaddr SOCK_STREAM>]
+[0, true, "", false, false]
+nil
+["ud", false]
+["us", #<Addrinfo: empty-sockaddr SOCK_STREAM>]
+nil

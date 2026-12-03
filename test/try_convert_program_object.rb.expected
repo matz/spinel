@@ -1,0 +1,19 @@
+[1, 2]
+{x: 1}
+nil
+"can't convert BadAry to Array (BadAry#to_ary gives Integer)"
+[:priv]
+[:priv]
+nil
+nil
+"can't convert BadHash to Hash (BadHash#to_hash gives String)"
+nil
+/ab/
+"can't convert BadPat to Regexp (BadPat#to_regexp gives Integer)"
+nil
+[1, 2]
+[3, 4]
+nil
+nil
+[nil, nil, nil]
+[[1, 2], {x: 1}]

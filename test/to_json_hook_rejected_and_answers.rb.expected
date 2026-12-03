@@ -1,0 +1,7 @@
+TypeError: wrong argument type Array (expected String)
+TypeError: wrong argument type Hash (expected String)
+TypeError: wrong argument type nil (expected String)
+["1","x"]
+["sym","1..2","root"]
+"blank"
+["blank"]

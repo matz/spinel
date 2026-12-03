@@ -1,0 +1,12 @@
+[:x]
+[:x, :y]
+[:z]
+nil
+[1, 2]
+[:k]
+nil
+[7]
+"Plain does not have #dig method"
+{dug: [:foo, :bar]}
+[:q]
+[1, 2]

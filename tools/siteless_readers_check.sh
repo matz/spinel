@@ -24,7 +24,8 @@ cd "$ROOT" || exit 2
 # emit_exc_reinit_dispatch (the initializer for errors the runtime raises), and user_aset_absent (the `[]=` hook's
 # NoMethodError arm for a class with neither `[]=` nor method_missing). No call
 # stands behind an arm: the switch is the class's, so its question is the table's with no site, asked for every class
-# of the program, as the others of this list are. The readers of the compiler's own synthesized helper: obj_each_elems_text
+# of the program, as the others of this list are. The readers of the compiler's own synthesized helpers: obj_each_elems_text,
+# obj_each_gen_text (its `__to_enum_each`)
 # and an_phase_procs, for every class an `__enum_to_a` call may reach (its `each` and `__enum_to_a`), whose call is a
 # synthesized node that names no method of the program's. The singleton-override readers (sg_delegate_scope,
 # sg_override_ret and emit_method's early-call arm): the delegate they build answers a call that runs on an object
@@ -66,6 +67,7 @@ src/codegen.c:exc_text_method
 src/codegen.c:range_rat_walk_own_def
 src/codegen.c:user_aset_scope
 src/codegen.c:obj_to_ary_method
+src/codegen.c:obj_dig_method
 src/codegen.c:obj_to_a_method
 src/codegen.c:class_is_hashkey
 src/codegen.c:class_to_io_dispatched
@@ -97,10 +99,13 @@ src/codegen.c:sg_delegate_scope
 src/codegen.c:emit_method
 src/analyze_pass.c:sg_override_ret
 src/codegen.c:obj_each_elems_text
+src/codegen.c:obj_each_gen_text
 src/analyze.c:oa_copy_name
 src/codegen_stmt.c:exc_message_boxed_call
 src/codegen.c:obj_to_json_method
 src/codegen.c:obj_to_json_guarded
+src/codegen.c:obj_to_json_root
+src/codegen.c:obj_to_json_in_chain
 src/codegen.c:array_user_inspect_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target

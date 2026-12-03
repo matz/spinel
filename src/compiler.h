@@ -127,10 +127,12 @@ static inline void comp_touch_key(int key) {
    an OpenStruct; `pr` (with bv) a Proc, whose `[]` is its call. Read with cls_set_has and cls_set_next.
    `bk` is the builtin part by class: bit k (0 <= k < CORE_N) says the value may be an instance of exactly
    CORE_k, bit CLS_BK_OTHER one of a builtin class the core table does not list, and every bit set is any
-   builtin. nil is not tracked (the nil fact's). Read with cls_bk_has and cls_fact_may_hold_builtin. */
+   builtin. nil is not tracked (the nil fact's). Read with cls_bk_has and cls_fact_may_hold_builtin.
+   `ec` (with bc): the builtin Class object may be Enumerator's, whose `new`
+   takes a block that a yielder is handed to (cls_fact_may_be_enum_class). */
 #define CLS_BK_OTHER CORE_N
 #define CLS_BK_WORDS ((CORE_N + 64) / 64)
-typedef struct { unsigned char all, bv, os, pr, bc; unsigned long long bk[CLS_BK_WORDS]; int n, nw; unsigned long long *w; int *wi; } ClsSet;
+typedef struct { unsigned char all, bv, os, pr, bc, ec; unsigned long long bk[CLS_BK_WORDS]; int n, nw; unsigned long long *w; int *wi; } ClsSet;
 /* A hashed name set (keys borrowed, not copied); zero-initialize to start (anh_*, analyze_internal.h). */
 typedef struct { const char **key; int *next, *head, n, cap, nb; } ANameHash;
 static inline int cls_bk_has(const ClsSet *s, int k) { return (int)((s->bk[k >> 6] >> (k & 63)) & 1); }
@@ -229,6 +231,9 @@ typedef struct {
                        left unpinned -- but the element evidence
                        narrow_object_arrays starts its slot from, as an
                        ivar's ivar_oa_seed is a request (seed_method) */
+  int ext_abi;      /* (params) of an --ext-entry or an --ext-class method:
+                       its C type is the ABI a host calls, so a seed keeps
+                       it (param_seed_holds) */
   int rbs_box_held; /* (params) a box reached the container seed while the
                        fixpoint ran and the seed held: it may have been a
                        transient, so the settled types decide whether the
@@ -1640,6 +1645,7 @@ typedef struct {
   int *anon_struct_ids;
   int n_anon_struct_ids, anon_struct_ids_valid;
   int has_anonymous_classes; /* Class.new identities with execution-time names */
+  int has_value_enum_new;   /* a `new` with a block on a value that may be the Enumerator Class object (an_pin_value_enum_yielders): its block's first parameter is a boxed yielder */
   int has_rt_classes;  /* some class is a run-time class's site (cplan_rt_site) */
   int rt_identity_per_eval; /* the program answers class identity per evaluation: no
                           repeated Class.new with a block, Struct.new or
@@ -1766,6 +1772,8 @@ typedef struct {
   int has_record;      /* some class is a Struct or Data class (register_struct_members) */
   unsigned bo_ref_ver; /* nt->version when bo_ref was computed (+1; 0 = uncached) */
   signed char bo_ref;  /* cached program_has_basic_object answer */
+  unsigned sock_cls_ver; /* 1 once sock_cls is computed (asked once: program_makes_socket_class) */
+  signed char sock_cls;  /* cached program_makes_socket_class answer */
   /* the nodes infer_type answered as an Array subclass instance's Array
      (ary_operand, an_ary_viewed_mark), indexed by node; NULL until one is */
   unsigned char *ary_viewed;
@@ -1869,6 +1877,8 @@ typedef struct {
   int uses_kw_to_hash;
   /* the program converts a `&` operand ahead of its call (__blk_conv): the bridge carries the #to_proc row. */
   int uses_blk_conv;
+  /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
+  int uses_re_conv;
   /* the methods CRuby calls that the program does not name, as the last
      reachability run found them (implicit_calls.h); freed with the Compiler */
   struct IcState *ic;
@@ -2114,10 +2124,12 @@ typedef struct {
      value (call_plan.c, ver_cells_put; cplan_vis_cell_after) */
   struct VerVisAfter { int node, cell, v, elem; } *ver_vis_after;
   int nver_vis_after;
-  /* the visibility cells a call guard reads (CallPlan.vis_cell), one per call
-     and cell: the history's name, its cell, the call; written: its cell's
-     writes are placed (call_plan.c, ver_cells_put) */
-  struct VerVisRead { char *name; int cell, call, written; } *ver_vis_reads;
+  /* the visibility and liveness cells a call guard reads (CallPlan.vis_cell,
+     cplan_top_def_live_cell_var), one per call and cell: the history's name,
+     its cell, the call; written: its cell's writes are placed; live: reads
+     the version cell (`$__spinel_ver_N`) for liveness rather than visibility
+     (call_plan.c, ver_cells_put) */
+  struct VerVisRead { char *name; int cell, call, written, live; } *ver_vis_reads;
   int nver_vis_reads, ver_vis_read_new;
   /* ...each call's own cell + 1, by node (one cell per call), and each scope's state as a history a guard
      may read: 1 its cell is listed, 2 it has none to list (a version the record proves, or more than one) */
@@ -2509,6 +2521,12 @@ LocalVar *scope_local(Scope *s, const char *name);
    degrades. slot_set is the same with the merged type already decided. */
 int slot_take(Compiler *c, LocalVar *lv, TyKind t, int node);
 int value_may_be_range(Compiler *c, int node);
+/* ... or by its own sources, followed by form: a local written such a
+   value, and an element read out of an Array that holds one (a literal
+   with a Range beside other kinds, `[1..2, "s"][i]`, a local written one,
+   or a rest whose calls pass one, which a splat spreads into the call).
+   An index that may be a Range takes the slice. */
+int index_may_be_range(Compiler *c, int node);
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node);
 /* A rule sets the slot to `t` and says why in its own words, with `node`
    its subject (a default's expression, an argument) or -1. The why is
@@ -2664,6 +2682,11 @@ const char *comp_class_inspect_suffix(Compiler *c, int ci, const char *name);   
 const char *comp_class_base_display_fn(Compiler *c);
 int cls_user_display_mi(Compiler *c, int site, int k, const char *nm);
 int prog_has_cls_user_display(Compiler *c, const char *nm);
+/* Does the program make a handle of class Socket (Socket.new, .pair,
+   .for_fd ...)? Only then can an accept meet a Socket server, whose
+   accept answers [Socket, Addrinfo] where a TCPServer's answers the
+   connection alone. */
+int program_makes_socket_class(Compiler *c);
 int        class_var_static_ci(Compiler *c, int node);  /* local holding one class const */
 int        class_recv_static_ci(Compiler *c, int node); /* constant or local naming one class, or self in a class body */
 int        class_ivar_static_ci(Compiler *c, int node); /* ivar read in an instance method holding one class const (analyze_util.c) */
@@ -2878,8 +2901,6 @@ const int *comp_name_responders_nodep(Compiler *c, const char *name, int is_cm, 
    every scope of the program for each class read the class's own list while the scope index is frozen. */
 int *comp_class_scopes(Compiler *c, int cls, int *n);
 void name_owners_free(Compiler *c);
-/* Whether boxed #hash sends can select a user-defined reader. */
-int        comp_has_hash_reader(Compiler *c);
 /* Whether some class's chain answers `name` with a reader
    (comp_reader_in_chain), kept per name while the reader and alias tables
    and the class shape stand still. A retargeted send on a boxed receiver
@@ -3005,6 +3026,9 @@ int        comp_is_nested_int_array_literal(Compiler *c, int node); /* `[[ints],
    pass did not see, a value it cannot bound). A class the set leaves out
    is one no instance of which reaches the node (analyze_cls.c, #8530). */
 const ClsSet *cls_fact_node(Compiler *c, int node);
+/* May the value of node be the Enumerator Class object: a set that names
+   it (ec), one of any builtin class's Class object, or no bound at all */
+int cls_fact_may_be_enum_class(Compiler *c, int node);
 /* May the value at `node` be an instance of builtin class `core` (CORE_*; -1
    for a class the core table does not list) or of a builtin class below it?
    1 when the facts cannot say: no fact (a node made after the pass), every
@@ -3052,6 +3076,9 @@ void comp_poly_candidates_reset(void);
    each with the scope comp_cmethod_in_chain gives (`cls`, `mi`; the other
    fields unused). Memoized under the same stamps as comp_poly_candidates. */
 const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n);
+/* The same for the call `id`, less the classes/modules its receiver never
+   holds as a class value (cls_fact_excludes_class_value). */
+const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name, int *n);
 /* Can class `k`'s class object be a value: held by a variable, a box or a
    container, so that a call on a receiver of no fixed class may reach its
    class methods? Not when the program only ever names it to call it, define

@@ -4282,9 +4282,12 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
          intermediate raises TypeError instead of bit/char-indexing (#2983) */
       /* the key goes boxed: a Struct member can be named, and a String or
          Symbol reached the integer offset slot as a pointer (#3575) */
-      for (int di = argc - 1; di >= 1; di--) buf_printf(b, "sp_poly_dig_step_key(");
-      buf_printf(b, "sp_PolyArray_get(%s, ", rb.p); free(rb.p); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
-      for (int di = 1; di < argc; di++) { buf_puts(b, ", "); emit_boxed(c, argv[di], b); buf_puts(b, ")"); }
+      /* (the keys left walk at run time, sp_poly_dig_from: a program
+         object with its own #dig takes them all) */
+      Buf fb = {0};
+      buf_printf(&fb, "sp_PolyArray_get(%s, ", rb.p); free(rb.p); emit_int_expr(c, argv[0], &fb); buf_puts(&fb, ")");
+      emit_rooted_key_call(c, "sp_poly_dig_from", fb.p, argv + 1, argc - 1, b);
+      free(fb.p);
     }
     if (nil_t >= 0) nil_recv_close("dig", nil_t, 1, b);
     else if (ch) buf_puts(b, "; })");
@@ -7338,48 +7341,16 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
             emit_hash_key(c, argv[0], kt, b);
             buf_puts(b, ");");
           }
-          /* remaining keys via sp_poly_get_sym / sp_poly_get_str / sp_poly_arr_get */
-          for (int di = 1; di < argc; di++) {
-            int tk = ++g_tmp;
-            /* Ruby's dig stops at nil and raises on anything else that has no
-               #dig; only the first receiver is known to be a container, so
-               every later step has to check what it landed on (#3567). */
-            buf_printf(b, " sp_poly_dig_check(_t%d);", tr);
-            /* the reads below raise NoMethodError for a nil receiver now
-               (#4485); a nil met part way through a dig is the walk's end,
-               so the key is still evaluated (CRuby takes every argument
-               first) and the read is skipped */
-            /* Past the first key the receiver `_tr` is whatever the previous
-               step returned (a nested hash, an Array element, ...), whose key
-               type is not the top hash's key type. So `{a:[10,20]}.dig(:a,1)`
-               must index the Array with `1`, not look up symbol `1`. Infer the
-               sub-key type from the argument node itself; sp_poly_arr_get_hash
-               then dispatches on the runtime receiver (array/hash/etc.). */
-            Repr dktr = repr_of(c, argv[di]);
-            TyKind dkt = dktr.as_ty;
-            if (dkt == TY_SYMBOL) {
-              buf_printf(b, " sp_sym _t%d = ", tk);
-              emit_expr(c, argv[di], b);
-              buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) _t%d = sp_poly_get_sym(_t%d, _t%d);", tr, tr, tr, tk);
-            }
-            else if (dkt == TY_STRING) {
-              buf_printf(b, " const char *_t%d = ", tk);
-              emit_expr(c, argv[di], b);
-              buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) _t%d = sp_poly_get_str(_t%d, _t%d);", tr, tr, tr, tk);
-            }
-            else if (dktr.kind == RK_BOXED) {
-              /* A poly sub-key is stored as sp_RbVal, not sp_int; dispatch on
-                 both the runtime receiver and key kind. */
-              buf_printf(b, " sp_RbVal _t%d = ", tk);
-              emit_expr(c, argv[di], b);
-              buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) _t%d = sp_poly_index_poly(_t%d, _t%d);", tr, tr, tr, tk);
-            }
-            else {
-              buf_printf(b, " sp_int _t%d = ", tk);
-              emit_int_expr(c, argv[di], b);
-              buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) _t%d = sp_poly_arr_get_hash(_t%d, _t%d);", tr, tr, tr, tk);
-            }
-          }
+          /* the keys left walk at run time (sp_poly_dig_from): only the
+             first receiver is known to be a container, so every later step
+             checks what it landed on; nil ends the walk, anything that
+             cannot be dug is CRuby's TypeError (#3567), a program object
+             with its own #dig takes the keys left, and an Array step
+             converts its key as an index whatever the top hash's key type */
+          char cur[32]; snprintf(cur, sizeof cur, "_t%d", tr);
+          buf_printf(b, " _t%d = ", tr);
+          emit_rooted_key_call(c, "sp_poly_dig_from", cur, argv + 1, argc - 1, b);
+          buf_puts(b, ";");
           buf_printf(b, " _t%d; })", tr);
         }
         return 1;
@@ -12519,7 +12490,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
            kinds), and the NULL went straight into the C symbol (#3574) */
         const char *ak = (mt == TY_POLY_ARRAY) ? "Poly" : array_kind(mt);
         if (ak) {
-          buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_expr(c, argv[1], b); buf_puts(b, ")");
+          /* the index converts as Array#dig's does: a boxed key (one read
+             out of a mixed Array) is unboxed, a non-Integer raises */
+          buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
         }
         else {
           buf_puts(b, "sp_poly_dig_step_key(");
@@ -12532,7 +12505,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
            one step into a member, and the rest were silently dropped, which
            emitted the member itself where a dug value was wanted (#3881) */
         Buf vb = {0}; emit_boxed_text(c, mt, fld, &vb);
-        emit_rooted_key_call(c, "sp_poly_dig_n", vb.p, argv + 1, argc - 1, b); free(vb.p);
+        emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
       }
       else buf_puts(b, fld);
       buf_puts(b, "; })");
@@ -12549,7 +12522,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       if (argc == 1) emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, 1, b);
       else {
         Buf vb = {0}; emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, 1, &vb);
-        emit_rooted_key_call(c, "sp_poly_dig_n", vb.p, argv + 1, argc - 1, b); free(vb.p);
+        emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
       }
       buf_puts(b, "; })");
       { *out = 1; return 1; }
@@ -15978,6 +15951,9 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
     case PF_TRANGE:
       buf_printf(g_pre, "sp_TimeRange *_t%d = sp_poly_trange_recv(%s, \"%s\"); SP_GC_ROOT(_t%d);\n", t, rs, name, t);
       break;
+    case PF_ORANGE:
+      buf_printf(g_pre, "sp_ObjRange *_t%d = sp_poly_orange_recv(%s, \"%s\"); SP_GC_ROOT(_t%d);\n", t, rs, name, t);
+      break;
     case PF_SRANGE:
       buf_printf(g_pre, "sp_StrRange _t%d = sp_poly_srange_recv(%s, \"%s\"); SP_GC_ROOT_SRANGE(_t%d);\n", t, rs, name, t);
       break;
@@ -16019,8 +15995,11 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
   int fv = view_push_face(recv, as);
   /* a container face's receiver reader raised for any other value, nil
      too, so the value its row reads is never nil (VR_NIL_TESTED): the row
-     does not test it again */
-  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM ? view_push_repr(c, recv, VR_NIL_TESTED, 1) : -1;
+     does not test it again. So did a String face's (sp_poly_recv_s): its
+     row's own nil test wrapped the row's answer, an arity raise's boxed
+     token included, which then went on boxed as the owner's answer. */
+  int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING
+           ? view_push_repr(c, recv, VR_NIL_TESTED, 1) : -1;
   int av[4], an = face_view_index_ranges(c, id, av, 4);
   TyKind nat = cg_natural_type(c, id);
   if (kind == PF_HASH && repr_of(c, id).demand && strbuf_hash_default_arg(c, id) >= 0) nat = TY_STRBUF;
@@ -16030,7 +16009,8 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
      union, which emit_face_value reads as "already boxed" and hands the raw
      sp_int / sp_float to the poly slot (#4774). The value is the receiver. */
   if (nat == TY_POLY && has_blk &&
-      (kind == PF_INT || kind == PF_FLOAT || kind == PF_RANGE || kind == PF_FRANGE || kind == PF_SRANGE || kind == PF_TRANGE) &&
+      (kind == PF_INT || kind == PF_FLOAT || kind == PF_RANGE || kind == PF_FRANGE || kind == PF_SRANGE || kind == PF_TRANGE ||
+       kind == PF_ORANGE) &&
       (is_integer_iteration(name)))
     nat = as;
   /* ...and so does a written-back mutator its row says always answers the
@@ -16457,6 +16437,7 @@ static void emit_face_kind_test(unsigned kind, int t, Buf *b) {
     case PF_FRANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE)", t, t); break;
     case PF_SRANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STR_RANGE)", t, t); break;
     case PF_TRANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME_RANGE)", t, t); break;
+    case PF_ORANGE: buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE)", t, t); break;
     case PF_ARRAY:  buf_printf(b, "(sp_poly_face_array_ok(_t%d))", t); break;
     case PF_HASH:   buf_printf(b, "(sp_poly_face_hash_ok(_t%d))", t); break;
     case PF_ENUM:   buf_printf(b, "(sp_poly_face_enum_arm_ok(_t%d))", t); break;
@@ -17769,8 +17750,13 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
+      /* (an empty container each attr arm builds at its field's kind, and
+         the call answers the one stored) */
+      int sv_empty = g_writer_arms_empty_lit;
+      g_writer_arms_empty_lit = unk_rhs && !o_rhs && an_bare_empty_container(c, argv[0]) ? argv[0] + 1 : 0;
       emit_boxed_writer_arms(c, base, name, objp, src, at_eff, argv[0], tv, tval,
                              !call_is_setter_assign(nt, id), 0, -1, b);
+      g_writer_arms_empty_lit = sv_empty;
       buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
       /* the call answers the value it stored; a shared handle stored where
          the call is read as a String answers the String it holds */
@@ -19025,7 +19011,7 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
       is_round_family(name) &&
       nt_ref(nt, id, "block") < 0 &&
       nt_argv_kwh(nt, argv, argc) >= 0) {
-    int has_user_kw = cplan_boxed_own_arm(c, name, argc);
+    int has_user_kw = cplan_boxed_own_arm(c, name, argc) || poly_cls_value_may_arm(c, id, name);
     /* Which keywords were written is a compile-time fact for a literal key;
        a `**splat` is read at run time, and a key spelled some other way is
        not read at all -- nothing may be called an unknown keyword on the
@@ -19094,7 +19080,10 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
   if (recv >= 0 && rt == TY_POLY && argc == 1 &&
       is_round_family(name) &&
       nt_ref(nt, id, "block") < 0) {
-    if (!cplan_boxed_own_arm(c, name, argc)) {
+    /* (not where a Class value the receiver may hold has a class method of
+       the name, `adapter.truncate(table)`: the dispatch's class arm runs it,
+       its default arm the number's) */
+    if (!cplan_boxed_own_arm(c, name, argc) && !poly_cls_value_may_arm(c, id, name)) {
       /* ceil / floor / truncate with a precision had no arm at all and
          raised NoMethodError on a Float (#4532) */
       const char *mode = sp_streq(name, "round") ? NULL
@@ -19274,9 +19263,11 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
     for (int i = 0; i < argc; i++) {
       Repr r = repr_of(c, argv[i]);
       int boxed = r.kind == RK_STRBUF;
-      ta[i] = hold_operand_pre(c, argv[i], r.as_ty, boxed, ++g_tmp, 1);
+      ta[i] = boxed ? hold_operand_pre(c, argv[i], TY_POLY, 1, ++g_tmp, 1)
+                    : hold_operand_pre_repr(c, argv[i], r, ++g_tmp, 1);
       if (boxed) views[i] = view_push(c, argv[i], TY_POLY);
-      view_bind_temp(argv[i], ta[i]);
+      if (!boxed && r.kind == RK_OPT && oint_kind(r.as_ty)) view_bind_temp_o(argv[i], ta[i]);
+      else view_bind_temp(argv[i], ta[i]);
     }
     int ts = ++g_tmp;
     emit_indent(g_pre, g_indent);

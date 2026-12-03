@@ -1,0 +1,12 @@
+["ab", nil]
+nil
+["abc", nil]
+["ok", true, #<Encoding:BINARY (ASCII-8BIT)>]
+[nil, nil]
+true
+nil
+["un", ["AF_UNIX", ""]]
+nil
+["dg", "AF_INET", true, "127.0.0.1", "127.0.0.1"]
+["", "AF_INET", "127.0.0.1"]
+[["thr", nil], nil]

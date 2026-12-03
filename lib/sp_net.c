@@ -544,6 +544,53 @@ int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbu
     }
     return (int)n;
 }
+/* recvfrom(2) that tells the sender's family in *fam_out: AF_INET or
+   AF_INET6 with the numeric address in addrbuf and the port in *port_out,
+   AF_UNIX with the path in addrbuf and its length in *port_out (an
+   abstract name keeps its leading NUL, an unbound sender's is empty), or
+   AF_UNSPEC when the call reports no sender, as a connected stream does
+   (Linux answers a zero length; macOS leaves the length as it was).
+   Returns the byte count, or -1. */
+int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
+                          int *port_out, int *fam_out) {
+    *fam_out = AF_UNSPEC;
+    *port_out = 0;
+    if (addrcap > 0) addrbuf[0] = '\0';
+    if (fd < 0 || cap < 0) return -1;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof ss);
+    socklen_t sl = sizeof ss;
+    ssize_t n;
+    do { n = SP_SIG_BLOCKING(recvfrom(fd, buf, (size_t)cap, flags, (struct sockaddr *)&ss, &sl)); }
+    while (n < 0 && errno == EINTR);
+    if (n < 0) return -1;
+    if (sl == 0 || sl == sizeof ss || addrcap <= 0) return (int)n;
+    if (ss.ss_family == AF_INET) {
+        struct sockaddr_in *a = (struct sockaddr_in *)&ss;
+        inet_ntop(AF_INET, &a->sin_addr, addrbuf, (socklen_t)addrcap);
+        *port_out = ntohs(a->sin_port);
+        *fam_out = AF_INET;
+    }
+    else if (ss.ss_family == AF_INET6) {
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
+        inet_ntop(AF_INET6, &a->sin6_addr, addrbuf, (socklen_t)addrcap);
+        *port_out = ntohs(a->sin6_port);
+        *fam_out = AF_INET6;
+    }
+    else if (ss.ss_family == AF_UNIX) {
+        int off = (int)offsetof(struct sockaddr_un, sun_path);
+        int len = (int)sl > off ? (int)sl - off : 0;
+        const char *p = ((struct sockaddr_un *)&ss)->sun_path;
+        /* a pathname ends at its NUL; an abstract name runs the length */
+        if (len > 0 && p[0] != '\0') len = (int)strnlen(p, (size_t)len);
+        if (len >= addrcap) len = addrcap - 1;
+        memcpy(addrbuf, p, (size_t)len);
+        addrbuf[len] = '\0';
+        *port_out = len;
+        *fam_out = AF_UNIX;
+    }
+    return (int)n;
+}
 
 /* UNIX-domain stream sockets. `path` is a filesystem path; a server unlinks a
    stale socket file first, as CRuby's UNIXServer does not (it raises) -- so we
@@ -1425,18 +1472,23 @@ int sp_net_pack_sockaddr_in(const char *host, int port, void *out, int cap) {
     return len;
 }
 
-/* The AF_UNIX form: a path rather than a host and port. Separate because
- * getaddrinfo does not resolve one, and because the length CRuby packs is the
- * offset of sun_path plus the path and its NUL, not the whole struct. */
-int sp_net_pack_sockaddr_un(const char *path, void *out, int cap) {
+/* The AF_UNIX form: a path of n bytes rather than a host and port.
+ * Separate because getaddrinfo does not resolve one. The length is the
+ * one CRuby packs: the whole struct, and on Linux only the family for an
+ * empty path (autobind) and the family and the bytes for an abstract name
+ * (a leading NUL). -1 for a path longer than sun_path. */
+int sp_net_pack_sockaddr_un(const char *path, int n, void *out, int cap) {
     struct sockaddr_un su;
-    size_t n = path ? strlen(path) : 0;
-    if (!out || cap <= 0) return -1;
-    if (n >= sizeof su.sun_path) return -1;
+    if (!out || cap <= 0 || n < 0) return -1;
+    if ((size_t)n > sizeof su.sun_path) return -1;
     memset(&su, 0, sizeof su);
     su.sun_family = AF_UNIX;
-    memcpy(su.sun_path, path ? path : "", n);
-    int len = (int)(offsetof(struct sockaddr_un, sun_path) + n + 1);
+    if (n > 0) memcpy(su.sun_path, path, (size_t)n);
+    int len = (int)sizeof su;
+#ifdef __linux__
+    if (n == 0) len = (int)offsetof(struct sockaddr_un, sun_path);
+    else if (path[0] == '\0') len = (int)offsetof(struct sockaddr_un, sun_path) + n;
+#endif
     if (len > cap) return -1;
     memcpy(out, &su, (size_t)len);
     return len;

@@ -706,6 +706,13 @@ int is_find_or_take_while(const char *n) {
   return sp_streq(n, "find") || sp_streq(n, "detect") || sp_streq(n, "take_while");
 }
 
+/* each_slice each_cons each_with_index find_index: the Enumerable names
+   whose blockless Enumerator, or value search, a program Enumerable answers
+   by running its #each only as far as it is read (__to_enum_each) */
+int is_each_gen_reader(const char *n) {
+  return n && (is_each_window(n) || sp_streq(n, "each_with_index") || sp_streq(n, "find_index"));
+}
+
 int is_membership_alias(const char *n) {
   return sp_streq(n, "include?") || sp_streq(n, "member?");
 }
@@ -782,12 +789,17 @@ int is_stmt_output_name(const char *n) {
   return n && (sp_streq(n, "puts") || sp_streq(n, "print") || sp_streq(n, "p"));
 }
 
-/* the Kernel calls that act (output, an exception, exit) and so run where
-   they stand in a class body, as CRuby runs it top to bottom */
+/* the Kernel calls that act (output, an exception, exit, the random
+   state, input, a process) and so run where they stand in a class body,
+   as CRuby runs it top to bottom: a conversion function (`Integer("zz")`)
+   or a format raises there, and rand moves the generator */
 int is_class_body_acting_name(const char *n) {
   static const char *const names[] = { "puts", "print", "p", "pp", "printf",
     "putc", "warn", "raise", "fail", "exit", "exit!", "abort", "sleep", "at_exit",
-    "srand", "loop", "catch", NULL };
+    "srand", "loop", "catch",
+    "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex", "format", "sprintf",
+    "rand", "gets", "readline", "readlines", "system", "spawn", "exec", "fork", "`", "trap", "select", "open",
+    "test", "syscall", NULL };
   for (int i = 0; n && names[i]; i++) if (sp_streq(n, names[i])) return 1;
   return 0;
 }
@@ -2179,12 +2191,15 @@ int is_lazy_chain_name(const char *n) {
    nor are next and peek (they run it a step at a time). The calls code
    generation lowers a chain into as its terminal (is_lazy_force: to_a,
    force; `first`) are a subset of these. */
-int is_lazy_forcing_name(const char *n, int block) {
+int is_lazy_forcing_name(const char *n, int block, int argc) {
   static const char *const ALWAYS[] = { "all?", "any?", "count", "entries", "first", "force", "include?", "inject", "max",
     "member?", "min", "minmax", "none?", "one?", "reduce", "sort", "sum", "tally", "to_a", "to_h", "to_set", NULL };
   static const char *const BLOCK[] = { "cycle", "detect", "each", "each_with_index", "each_with_object", "find",
     "find_index", "group_by", "max_by", "min_by", "minmax_by", "partition", "sort_by", "with_object", "zip", NULL };
-  return n && (builtin_name_in(n, ALWAYS) || (block && builtin_name_in(n, BLOCK)));
+  if (!n) return 0;
+  if (builtin_name_in(n, ALWAYS)) return 1;
+  if (argc > 0 && sp_streq(n, "find_index")) return 1;
+  return block && builtin_name_in(n, BLOCK);
 }
 int is_concat_name(const char *n) { return sp_streq(n, "concat"); }
 
@@ -2828,6 +2843,13 @@ const char *builtin_singleton_owner(const char *cls, const char *name) {
   if (!t || !(t->flags & must)) return NULL;
   return bmt_singleton_chain(t, name, must, &who) > 0 ? who : NULL;
 }
+/* See builtin_names.h. */
+int builtin_singleton_undefines(const char *cls, const char *name) {
+  const BuiltinMethodTable *t = cls && name ? bmt_find(cls) : NULL;
+  unsigned must = bmt_loaded();
+  if (!t || t->module || !(t->flags & must)) return 0;
+  return bmt_singleton_chain(t, name, must, NULL) < 0;
+}
 
 /* Does an ancestor of builtin class cls ahead of root (NULL: any ancestor) own instance method m, of any
    visibility (a lookup finds a private builtin method first too), in a library the program has (none, or one
@@ -2840,6 +2862,14 @@ int builtin_answers_ahead_of(const char *cls, const char *m, const char *root) {
   int below = !root;
   for (int i = 0; !below && i < t->nanc; i++) below = !strcmp(t->ancestors[i], root);
   return below && bmt_ancestors_have(t, m, 0, must, 0, root, NULL) != 0;
+}
+/* See builtin_names.h. */
+int builtin_some_class_answers_ahead_of(const char *m, const char *root) {
+  if (!bmt_ht_built) bmt_tables_init();
+  size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
+  for (size_t i = 0; i < n; i++)
+    if (!BUILTIN_METHOD_TABLES[i].module && builtin_answers_ahead_of(BUILTIN_METHOD_TABLES[i].name, m, root)) return 1;
+  return 0;
 }
 /* See builtin_names.h. */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root) {
@@ -3522,8 +3552,9 @@ static const LowerRow lower_rows[] = {
   /* Array#index with a block and no argument is find_index */
   { LR_INDEX_BLOCK, "index", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK | LR_NO_ARGS, 0, 0, 0,
     "find_index", "builtins/enumerable" },
-  /* a stored Enumerator's with_object(memo) { } is each_with_object */
-  { LR_WITH_OBJECT, "with_object", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK, 0, 0, 0,
+  /* a stored Enumerator's with_object(memo), with a block or without one,
+     is each_with_object */
+  { LR_WITH_OBJECT, "with_object", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, 0, 0, 0, 0,
     "each_with_object", "builtins/enumerable" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },
@@ -3829,6 +3860,12 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   if (sp_streq(name, "__noarg to_s")) stands = i == 0 ? "to_s" : NULL;
   else if (sp_streq(name, "__noarg inspect")) stands = i == 0 ? "inspect" : NULL;
   else if (sp_streq(name, "__enum_to_a")) stands = i == 0 ? "each" : i == 1 ? "to_a" : i == 2 ? "deconstruct" : NULL;
+  /* the generator over #each (synth_to_enum_generators): the boxed
+     receiver's first, take, include?, lazy, blockless windows and
+     each_with_index, and find_index run it (sp_obj_each_gen) */
+  else if (sp_streq(name, "__to_enum_each"))
+    stands = i == 0 ? "first" : i == 1 ? "take" : i == 2 ? "include?" : i == 3 ? "member?" : i == 4 ? "lazy" :
+             i == 5 ? "each_slice" : i == 6 ? "each_cons" : i == 7 ? "each_with_index" : i == 8 ? "find_index" : NULL;
   if (stands && proto) *proto = stands;
   return stands != NULL;
 }

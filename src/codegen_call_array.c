@@ -2152,8 +2152,11 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
      it is then (sp_poly_cycle, sp_Enumerator_cycle_gen) */
   const NodeTable *nt = c->nt;
   int r = x->recv, rr = r >= 0 && nt_kind(nt, r) == NK_CallNode ? nt_ref(nt, r, "receiver") : -1;
-  if (rr >= 0 && nt_int(nt, r, "made_to_a", 0) && is_to_array_alias(nt_str(nt, r, "name")) &&
-      comp_ntype(c, rr) == TY_ENUMERATOR && str_enum_h_made(c)) {
+  if (rr >= 0 && ((nt_int(nt, r, "made_to_a", 0) && is_to_array_alias(nt_str(nt, r, "name")) &&
+                   comp_ntype(c, rr) == TY_ENUMERATOR && str_enum_h_made(c)) ||
+                  /* ...and so is any Enumerator's, through the hop the analysis routes it
+                     by: a generator runs only as far as the cycle is read */
+                  enum_hop_enumerator(c, r) >= 0)) {
     buf_puts(b, "sp_poly_cycle(sp_box_obj(");
     emit_expr(c, rr, b);
     buf_puts(b, ", SP_BUILTIN_ENUMERATOR))");
@@ -2251,9 +2254,14 @@ static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, cons
     buf_printf(&arms, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { %s; _t%d = _t%d; }\nelse ", t, t, k, cb.p, tr, t);
     free(cb.p);
   }
-  if (arms.p) buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d; %s_t%d = sp_poly_shl(_t%d, _t%d); _t%d; })",
-                         ta, arg, tr, arms.p, tr, t, ta, tr);
-  else buf_printf(b, "sp_poly_shl(_t%d, %s)", t, arg);
+  /* (a `<<` a subclass of String, Array or Hash defines: its method first,
+     sp_poly_bsub_op; a super into the builtin's runs the helper) */
+  char fn[64];
+  if (bsub_op_call(c, id, "<<")) snprintf(fn, sizeof fn, "sp_poly_bsub_op(\"<<\", sp_poly_shl, ");
+  else snprintf(fn, sizeof fn, "sp_poly_shl(");
+  if (arms.p) buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d; %s_t%d = %s_t%d, _t%d); _t%d; })",
+                         ta, arg, tr, arms.p, tr, fn, t, ta, tr);
+  else buf_printf(b, "%s_t%d, %s)", fn, t, arg);
   free(arms.p);
 }
 
@@ -2330,7 +2338,9 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
        sp_poly_bitop reaches) is held by nothing else while the argument runs */
     int se = 0;
     int t = poly_binop_recv_temp(c, recv, argv[0], b, &se);
-    buf_printf(b, "sp_poly_bitop(_t%d, ", t);
+    /* (an operator a subclass of String, Array or Hash defines: its method
+       first, sp_poly_bsub_bitop) */
+    buf_printf(b, "%s(_t%d, ", bsub_op_call(c, id, name) ? "sp_poly_bsub_bitop" : "sp_poly_bitop", t);
     emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d)%s", bop, se ? "; })" : "");
     c->args_in_call = recv;
@@ -2783,7 +2793,7 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
    take: a Range splices, anything else stores. Read as an Integer, a Range
    stored at index 0. */
 int aset_range_held(Compiler *c, TyKind rt, const int *argv) {
-  if (repr_of(c, argv[0]).kind != RK_BOXED || !value_may_be_range(c, argv[0])) return 0;
+  if (repr_of(c, argv[0]).kind != RK_BOXED || !index_may_be_range(c, argv[0])) return 0;
   if (rt == TY_POLY_ARRAY) return 1;
   const char *k = array_kind(rt);
   TyKind et = ty_array_elem(rt);
@@ -2863,7 +2873,7 @@ static int slice_bang_range_held(Compiler *c, int id, TyKind rt, int argc, const
   if (argc != 1 || repr_of(c, argv[0]).kind != RK_BOXED || repr_of(c, id).kind != RK_BOXED) return 0;
   TyKind et = ty_array_elem(rt);
   if (rt != TY_POLY_ARRAY && et != TY_INT && et != TY_FLOAT && et != TY_STRING) return 0;
-  return value_may_be_range(c, argv[0]);
+  return index_may_be_range(c, argv[0]);
 }
 static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt, const int *argv, Buf *b) {
   buf_puts(b, "({ ");
@@ -2929,12 +2939,12 @@ int frange_index_view(Compiler *c, int id) {
   for (int i = 0; i < n; i++) {
     if (comp_ntype(c, argv[i]) != TY_FLOAT_RANGE) continue;
     if (!subtree_is_pure_read(c, argv[i]) && g_pre) {
-      if (!held) view_bind_temp(recv, hold_operand_pre(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1));
+      if (!held) hold_and_bind_pre(c, recv, 1);
       held = 1;
       for (; done < i; done++)
         if (comp_ntype(c, argv[done]) != TY_FLOAT_RANGE &&
             (!subtree_is_pure_read(c, argv[done]) || read_rebound_by(c, argv[done], argv[i])))
-          view_bind_temp(argv[done], hold_operand_pre(c, argv[done], repr_of(c, argv[done]).as_ty, 0, ++g_tmp, 1));
+          hold_and_bind_pre(c, argv[done], 1);
       done = i + 1;
       /* (a literal in parentheses too: `(f(1.5)..f(2.5))` left its ends
          to the C argument order, which runs the last first under gcc) */
@@ -2943,7 +2953,7 @@ int frange_index_view(Compiler *c, int id) {
         for (int e = 0; e < 2; e++) {
           int x = nt_ref(nt, rn, e ? "right" : "left");
           if (x >= 0 && !subtree_is_pure_read(c, x))
-            view_bind_temp(x, hold_operand_pre(c, x, repr_of(c, x).as_ty, 0, ++g_tmp, 1));
+            hold_and_bind_pre(c, x, 1);
         }
     }
     Buf ab = expr_buf(c, argv[i]);

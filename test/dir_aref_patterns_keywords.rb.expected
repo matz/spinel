@@ -1,0 +1,11 @@
+["visible", "b.txt"]
+["visible", "b.txt"]
+["b.txt", "visible"]
+["visible", "a", "a-b"]
+["visible", "b.txt"]
+["visible", "b.txt"]
+"expected true or false as sort: 3"
+TypeError
+TypeError
+["visible", "b.txt"]
+["visible", "b.txt"]

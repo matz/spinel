@@ -1,0 +1,6 @@
+[[:req, :a], [:opt, :b]]
+[[:rest, :xs], [:key, :k], [:block, :blk]]
+[[:req, :a], [:opt, :b]]
+-2
+"d1"
+[[:rest]]

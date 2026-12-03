@@ -1,0 +1,16 @@
+#<Addrinfo: /tmp/x SOCK_STREAM>
+"/tmp/x"
+true
+true
+true
+false
+#<Addrinfo: /tmp/y SOCK_DGRAM>
+true
+#<Addrinfo: /tmp/z SOCK_SEQPACKET>
+#<Addrinfo: /tmp/w SOCK_STREAM>
+#<Addrinfo: /tmp/d SOCK_DGRAM>
+#<Addrinfo: /tmp/n SOCK_STREAM>
+"/tmp/y"
+#<Addrinfo: UNIX rel SOCK_STREAM>
+#<Addrinfo: empty-path-AF_UNIX-sockaddr SOCK_STREAM>
+[#<Addrinfo: /tmp/v SOCK_STREAM>]

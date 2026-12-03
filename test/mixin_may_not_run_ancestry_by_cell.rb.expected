@@ -1,0 +1,20 @@
+[K, Mod, N3, Deep, N1, Object]
+[Mod, N3, Deep, N1]
+[N3, Deep]
+true
+false
+true
+true
+nil
+[KP, PM, WithPre, Object]
+[PM, WithPre]
+true
+false
+[Res, R1, Object]
+true
+false
+[Iter, I1, Object]
+[Pre, Object]
+false
+true
+[Loop, N2]

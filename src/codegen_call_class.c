@@ -1352,7 +1352,20 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (recv >= 0 && rt == TY_CLASS) {
         int pyes = 0;
         if (rt_probe_answer(c, id, &pyes) && pyes) {
-          buf_puts(b, "!sp_class_nil_p("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1;
+          /* (a builtin class that undefines the name on its own side, as
+             Integer does new, answers false: its id is told apart here) */
+          int tk = ++g_tmp;
+          buf_printf(b, "({ sp_Class _cl%d = ", tk); emit_expr(c, recv, b);
+          buf_printf(b, "; !sp_class_nil_p(_cl%d)", tk);
+          const BuiltinClass *br;
+          for (int i = 0; (br = builtin_class_at(i)); i++)
+            if (br->id && (br->flags & BC_CLASS) && builtin_singleton_undefines(br->name, qm))
+              buf_printf(b, " && _cl%d.cls_id != %d", tk, br->id);
+          /* (a program's reopening of one, unless it defines the name) */
+          for (int k = 0; k < c->nclasses; k++)
+            if (builtin_class_lacks_cmethod(c, k, qm)) buf_printf(b, " && _cl%d.cls_id != %d", tk, k);
+          buf_puts(b, "; })");
+          return 1;
         }
       }
     }
@@ -2501,7 +2514,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           buf_puts(b, "({ ");
           for (int ai = 0; ai < argc; ai++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ai], b); buf_puts(b, "); "); }
           buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"); %s; })",
-                     argc, nf->nargs, raise_tail_value_c(c, comp_ntype(c, id)));
+                     argc, nf->nargs, raise_tail_value_node(c, id));
           return 1;
         }
         if (bytes) buf_puts(b, "sp_strbuf_read(");
@@ -3063,6 +3076,9 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         /* attr writer -> field write, UNLESS an explicit `def x=` overrides it
            at an equal-or-more-derived class; then fall through to dispatch. */
         int _awins = attr_writer_field(c, id, _arc, _abase, name, &_adefc);
+        /* (nor where a subclass answers the name and the receiver may be
+           its instance: the call dispatches on its class, as typed) */
+        if (_awins && cplan_subclass_dispatch(c, id, _arc, name)) _awins = 0;
         if (_awins) {
           if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;   /* `private :x=` on the writer */
           char _aivn[258]; snprintf(_aivn, sizeof _aivn, "@%s", _abase);
@@ -3135,6 +3151,10 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           buf_printf(b, "_t%d->iv_%s = ", _atmp, iv_c(_abase));
           if (argc >= 1) {
             if (_aivt == TY_POLY && repr_of(c, argv[0]).kind != RK_BOXED) emit_one_arg(c, argv[0], 1, b);
+            /* an empty `[]` / `{}` or a bare Array.new / Hash.new is built
+               at the slot's kind, as the statement form builds it: the
+               assignment's value is the slot's container */
+            else if ((ty_is_array(_aivt) || ty_is_hash(_aivt)) && emit_empty_literal_as(c, argv[0], _aivt, b)) { }
             /* the other way: a typed slot (an --rbs seed pins it) given a
                boxed value, which the statement form already unboxes; stored
                raw, an sp_RbVal went into an sp_int (#4856) */
@@ -4991,7 +5011,21 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     case TY_ARGF: cn = "ARGF.class"; break;  /* ARGF's singleton class name (CRuby) */
     case TY_NIL: cn = "NilClass"; break;
-    case TY_METHOD: cn = method_expr_kind(c, recv) == MK_UNBOUND ? "UnboundMethod" : "Method"; break;
+    case TY_METHOD: {
+      MethodKind mk = method_expr_kind(c, recv);
+      /* (a value no fact tells the kind of, `c ? m : m.unbind`: the kind its
+         maker stamped, sp_bm_set_unbound) */
+      if (mk == MK_UNTOLD && repr_of(c, recv).kind == RK_PTR) {
+        int tm = ++g_tmp;
+        buf_printf(b, "({ sp_BoundMethod *_t%d = ", tm); emit_expr(c, recv, b);
+        buf_printf(b, "; !_t%d ? ", tm); emit_builtin_class_value(c, "NilClass", b);
+        buf_printf(b, " : _t%d->unbound ? ", tm); emit_builtin_class_value(c, "UnboundMethod", b);
+        buf_puts(b, " : "); emit_builtin_class_value(c, "Method", b); buf_puts(b, "; })");
+        return 1;
+      }
+      cn = mk == MK_UNBOUND ? "UnboundMethod" : "Method";
+      break;
+    }
     case TY_MATCHDATA: cn = "MatchData"; break;
     case TY_REGEX: cn = "Regexp"; break;
     case TY_PROC: case TY_CURRY: cn = "Proc"; break;  /* a curried proc is a Proc (#2651) */
@@ -6786,7 +6820,7 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
   int held = subtree_has_side_effect(c, recv), mark = g_n_argov;
   if (held) {
     argov_reserve();
-    view_bind_temp(recv, hold_operand_pre(c, recv, repr_of(c, recv).as_ty, 0, ++g_tmp, 1));
+    hold_and_bind_pre(c, recv, 1);
   }
   int made = emit_vis_refusal_guard(c, id, &refuse) && emit_root_reopen_call_plain(c, id, &call, nt, recv, p->owner_ci, p->mi);
   if (held) view_unbind(mark);
@@ -6794,7 +6828,11 @@ static int emit_vis_cell_call(Compiler *c, int id, const CallPlan *p, Buf *b, co
     free(call.p); free(refuse.p);
     return 0;
   }
-  buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "(sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? %s : %s)" : "(gv_%s == %dLL ? %s : %s)",
+  /* (the refusal raises and never answers: it runs for its effect ahead of the call, whose value and C type the
+     expression keeps; as a conditional's arm its dead value, a NULL behind a comma, would give the expression the
+     type void * and the slot would read the call's handle as bytes) */
+  buf_printf(b, repr_slot_kind(c, g) == RK_BOXED ? "((sp_poly_eq(gv_%s, sp_box_int(%dLL)) ? (void)%s : (void)0), %s)"
+                                                 : "((gv_%s == %dLL ? (void)%s : (void)0), %s)",
              g->name, SP_VIS_PRIVATE, refuse.p, call.p);
   free(call.p); free(refuse.p);
   return 1;

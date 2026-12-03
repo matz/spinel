@@ -153,6 +153,9 @@ int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, con
 int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv);
+/* Is program class k a reopening of a builtin class that undefines class method qm on its own side (Integer.new)
+   and defines none of the name itself? */
+int builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm);
 int respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name);
 struct CplanCells;
 void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
@@ -356,10 +359,18 @@ void emit_top_recv_effect(Compiler *c, int recv);
    sp_str_format_polyarr(_tN`, with the nil check where `fck` names the
    temp, and answers the text that closes it after the arguments. NULL, with
    nothing written, for a format something else holds while the arguments
-   are built (a literal, a read that cannot allocate, a read out of a slot),
+   are built (a literal, a read that cannot allocate, a read out of a slot)
+   and whose building allocates nothing that could collect the arguments'
+   list made ahead of it (`(Object.new; "%d") % [42]` is held),
    and for a call's answer beside an argument `arg` that runs code: that
    code may append to the String the call answered, which a temp read
    ahead of it would miss. The caller then emits the call as before. */
+/* the String#% entry for a receiver: sp_str_format_polyarr_nf where it is a
+   string literal with no float conversion (no float parser or printer in the
+   link), else sp_str_format_polyarr */
+const char *str_format_fn(Compiler *c, int recv);
+/* the same for a format string the codegen holds (NULL: the full body) */
+const char *str_format_fn_lit(const char *fmt);
 const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b);
 /* That last case: the format is a call's answer and `arg` runs code, so the
    whole `recv % arg` is emitted as it was before the format was held. */

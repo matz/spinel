@@ -1,0 +1,17 @@
+"LO\n"
+"X,"
+"Y\nZZ"
+nil
+"LO"
+"\nX,Y\nZZ"
+2
+"AB\nx,y\nzz"
+1
+"\nba"
+"c"
+"\nd"
+"one\ntwo\n\n"
+""
+"r"
+"wrong number of arguments (given 4, expected 0..2)"
+"wrong number of arguments (given 3, expected 0..2)"

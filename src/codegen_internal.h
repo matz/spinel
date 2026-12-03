@@ -607,6 +607,7 @@ typedef struct {
   int           stmt_cur;
   int           stmt_prev;
   int           writer_arms_attr_only;
+  int           writer_arms_empty_lit;
   const unsigned char *poly_user_arm_skip;
   int           open_defaults;
   int           ivar_nil_guarded_id;
@@ -1555,7 +1556,16 @@ int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
 int visible_cls_id(Compiler *c, int k);
 int visible_as_target(Compiler *c, int k, int target);
+/* Does the class, an ancestor, or a module one of them includes include
+   module mod? class_mixin_set's modules: the load record's includes along the
+   parent chain, and the prepends; the user modules a class includes or
+   prepends are followed through the table, since a bare `include Enumerable`
+   inside a module is recorded on the module alone. */
 int class_mixes_in(Compiler *c, int cid, int mod, int depth);
+/* Those modules of class cid into *out (grown, cap), each once; their count. */
+int class_mixin_set(Compiler *c, int cid, int **out, int *cap);
+/* Is x one of v[0..n)? */
+int mixin_set_has(const int *v, int n, int x);
 int class_is_comparable(Compiler *c, int cid);
 void emit_visible_cls_id(Compiler *c, int ci, const char *obj, const char *id, int masq, Buf *b);
 int obj_default_name(Compiler *c, int ci, const char *obj, char *name, size_t nn, char *arg, size_t na);
@@ -1652,6 +1662,12 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    general Array takes lifted to one; such an arm sets the boxed temp
    _t<back_tv> (-1 for none) to what it stored. */
 #define g_writer_arms_attr_only (g_cg.fn.writer_arms_attr_only)
+/* While set (the node plus one), the value is that empty `[]` / `{}` or
+   bare Array.new / Hash.new (an_bare_empty_container): each attr arm whose
+   field is a typed container builds it at the field's kind, stores it, and
+   sets the boxed src temp _t<src_tv> to it, so the value is the container
+   that arm stored */
+#define g_writer_arms_empty_lit (g_cg.fn.writer_arms_empty_lit)
 /* Does class k's writer `base=` resolve to an attr writer, the field write
    emit_boxed_writer_arms gives it an arm for (codegen_stmt.c)? */
 int boxed_writer_attr_wins(Compiler *c, int k, const char *base);
@@ -1769,6 +1785,10 @@ void hold_string_handle_decl(Compiler *c, int node, int t, int root, Buf *b);
 int hold_string_handle(Compiler *c, int node, Buf *b);
 /* hold_operand as a statement of its own in g_pre, at the current indent. */
 int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int root);
+/* hold_operand_pre using the node's Repr directly (preserving RK_OPT / RK_BOXED). */
+int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
+/* hold_operand_pre_repr and bind the temp to `node` (view_bind_temp_o for RK_OPT). */
+int hold_and_bind_pre(Compiler *c, int node, int root);
 int emit_splat_gather(Compiler *c, Scope *m, const int *argv, const ArgLayout *L);
 /* Does parameter i take the argument written at index i ahead of the first
    splat, however long the splats run? */
@@ -2180,6 +2200,8 @@ int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want
    arms share. See codegen.c. */
 int str_cmp_conv_shape(Compiler *c, int node);
 int str_cmp_bound_foreign(Compiler *c, int n);
+/* the parameters of a copy hook after the original (codegen_call_object.c) */
+int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself, const char *arg0, Buf *b);
 /* a call on a boxed receiver dispatched by the receiver's class (codegen_call.c) */
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
 void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b);
@@ -2246,6 +2268,11 @@ int class_is_sysexit(Compiler *c, int ci);         /* codegen_call.c */
 int class_takes_exc_attrs(Compiler *c, int ci);    /* codegen_call.c */
 void emit_exc_args_super(Compiler *c, int id, const char *self_text, int attrs, int argc, const int *argv, Buf *b);
 int exc_init_takes_own_args(const char *name);
+const char *exc_init_own_args_name(int i);   /* those classes by index, NULL past the last */
+/* The positional counts initialize initm takes, required [*pmin] to all
+   [*pmax]; 1 when that window is the whole of what it takes (no rest, no
+   keywords), as the `.new` arity check enforces it */
+int class_new_arity_window(Compiler *c, int initm, int *pmin, int *pmax);
 int exc_reopen_super_takes_attrs(const char *name);
 void emit_exc_attrs_new(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
 int emit_exc_extra_args(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
@@ -2347,6 +2374,7 @@ int conv_to_ary_misfit(Compiler *c, TyKind t);
 const char *conv_builtin_class_name(TyKind t);
 void ty_traits_render(const char *cell, const char *expr, Buf *b);
 const char *raise_tail_value_c(Compiler *c, TyKind t);
+const char *raise_tail_value_node(Compiler *c, int id);
 const char *array_times_type_error(TyKind at);
 void emit_bigint_operand_ext(Compiler *c, int node, Buf *b);
 const char *nil_value(TyKind t);
@@ -2382,6 +2410,7 @@ void native_arg_check(Compiler *c, int id, const char *what, NativeMethod *m,
                       int argc, const int *argv);
 int emit_native_splat_call(Compiler *c, int id, int cid, const char *name, int recv,
                            int argc, const int *argv, Buf *b);
+int emit_native_super_splat_call(Compiler *c, int id, int cid, const char *name, int argc, const int *argv, Buf *b);
 int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, int kind,
                                int recv, int argc, const int *argv, Buf *b);
 void emit_ctype(Compiler *c, TyKind t, Buf *b);
@@ -2509,6 +2538,11 @@ int read_unbound_in_stmt(Compiler *c, int node);
 int  typed_array_src_held(Compiler *c, int node);   /* a typed Array held while it is boxed */
 int  proc_form_live(Compiler *c, int s);
 int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
+/* Does boxed operator call id (named name) go by sp_poly_bsub_op: a subclass
+   of String, Array or Hash of the program defines the operator, which the
+   builtin's helper would pass by? Not a call bound to the builtin's own (a
+   super, a builtin arm) (codegen_util.c) */
+int  bsub_op_call(Compiler *c, int id, const char *name);
 int  proc_form_source(Compiler *c, int s);
 int  ctor_site_on_cycle(Compiler *c, int id, int initm);
 int  ctor_init_proc_form(Compiler *c, int cid);
@@ -2606,6 +2640,7 @@ int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b);
 int lazy_endpoint_is_infinite(Compiler *c, int right); /* endless / Float::INFINITY literal end */
 int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b);
 int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b);
+int enum_hop_enumerator(Compiler *c, int recv);   /* the Enumerator under an enum_hop `to_a`, or -1 */
 int emit_predicate_expr(Compiler *c, int id, Buf *b);
 int emit_find_index_poly_expr(Compiler *c, int id, Buf *b);
 void bp_elem_read(Compiler *c, int block, const char *orig, const char *k, int ta, int ti, Buf *b);
@@ -2634,6 +2669,7 @@ int emit_nilfree_operand(Compiler *c, int v, const char *op, int left, const cha
 int emit_nilfree_cmp_operand(Compiler *c, int v, const char *op, int left, const char *lhs, Buf *b);
 void emit_rooted_operand(Compiler *c, TyKind pt, int provided, const char *expr, Buf *out);
 int arg_read_converts(Compiler *c, TyKind pt, int provided);
+int arg_read_boxes_cell(Compiler *c, TyKind pt, int provided);
 void emit_rooted_conversion(Compiler *c, TyKind pt, const char *expr, Buf *out);
 int prelude_is_held_decls(const char *p);
 int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc);
@@ -2821,6 +2857,7 @@ int is_cmp_op(const char *op);
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
 TyKind an_builtin_answer(Compiler *c, int id);
 int builtin_read_ignores_block(const char *nm);
+int call_ignored_block_drops(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id);
 int an_bi_generic_splat(Compiler *c, int id);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
@@ -2861,6 +2898,7 @@ int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 int an_empty_container_kind(Compiler *c, int b);
+int an_bare_empty_container(Compiler *c, int b);
 TyKind ffi_spec_to_ty(const char *spec);
 int local_sole_range_node(Compiler *c, int recv);
 int range_float_begin(Compiler *c, int recv);
@@ -2949,6 +2987,10 @@ int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b);
 void emit_zero_arg_boxed_call(Compiler *c, int mi, const char *self, Buf *b);
 int emit_arm_args_text(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
                        Buf *pre, Buf *out, int *builds, char *raise, size_t rn);
+/* emit_arm_args_text, the rest parameter taking the rooted sp_PolyArray *
+   rest_arr (the arguments past the others, which argv does not hold) */
+int emit_arm_args_text_rest(Compiler *c, int mi, const char *armself, const char *const *argv, int argc,
+                            const char *rest_arr, Buf *pre, Buf *out, int *builds, char *raise, size_t rn);
 /* The statements that run reopened initialize im on the exception C expression self
    with the C text msg_c (a const char *) as its one argument; 0: no arm for its
    first parameter's type. (codegen.c) */
@@ -3463,6 +3505,7 @@ int user_defines_or_reads(Compiler *c, const char *name);
 int user_defines_calls_super(Compiler *c, const char *name);
 int splat_mutator_block_ok(Compiler *c, int id);
 int poly_cls_value_owns(Compiler *c, int id, const char *name);
+int poly_cls_value_may_arm(Compiler *c, int id, const char *name);
 int base_arg_may_gc(Compiler *c, int arg);
 void emit_base_arg(Compiler *c, int arg, int t, char *bv, size_t n, Buf *b);
 int string_reopen_defines(Compiler *c, int id, const char *name);

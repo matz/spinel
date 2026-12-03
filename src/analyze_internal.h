@@ -163,16 +163,20 @@ int object_public_method_name(const char *n); /* analyze_desugar.c: one of Objec
 int object_instance_method_name(const char *n);        /* analyze_desugar.c: one of Object's instance methods, public or private */
 /* analyze_desugar.c, the method_missing facts the bare-call owner
    (cplan_bare_arm) reads: does class k answer nm at call id without
-   method_missing, for the call's form? */
-int mm_answers(Compiler *c, int id, int k, const char *nm);
-/* ...the part of it every object has: a top-level def, Object's or Kernel's method */
-int mm_object_answers(Compiler *c, int id, const char *nm, int reaches);
+   method_missing, for the call's form? roots_none: the caller found that the
+   roots answer nm for k with nothing (cplan_root_answers), so it is not asked again. */
+int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none);
+/* ...the part of it every object has: a method of the roots, a top-level def among them, as the bare-call owner
+   finds it for self (a class, a class value's side, or BARE_SELF_ANY), or Object's or Kernel's method */
+int mm_object_answers(Compiler *c, int id, const char *nm, int self, int roots_none);
 int basicobject_own_method(const char *n);
 /* ...the part of it a builtin class above k's chain answers (String#length for a String subclass); own: only by a
    method of the builtin's own, ahead of Object (not Kernel's Array, which every object has) */
 int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
 /* the program's method_missing class k falls to that the split can call, or -1 */
 int mm_user(Compiler *c, int id, int k);
+int builtin_read_ignores_block(const char *nm);
+int call_ignored_block_drops(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
 /* 1 if super node n, in instance method mi `inspect` / `to_s` of a plain
    class, reaches Kernel's, which builds a new String each call. */
@@ -197,6 +201,7 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t);
 int an_ty_holds_nil(TyKind t);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_empty_container_kind(Compiler *c, int b);
+int an_bare_empty_container(Compiler *c, int b);
 int an_literal_int_rows(Compiler *c, int arr);
 int an_empty_container_disagrees(int kind, TyKind other);
 int an_or_empty_hash_fallback(Compiler *c, int node);
@@ -576,6 +581,7 @@ void class_unpin_ivar(ClassInfo *ci, const char *name);
    the seed (see seed_form_gives_way in analyze.c) */
 int class_ivar_pin_holds(ClassInfo *ci, const char *name, TyKind vt);
 int param_seed_holds(LocalVar *lv, TyKind at);
+int param_seed_takes_bigint(LocalVar *lv, TyKind at);
 int ret_seed_holds(Scope *s, TyKind r);
 /* A version a later definition replaces, which a version entry may still run, whose
    body answers, at any value it can return, a type its return seed cannot hold: the seed is dropped there.
@@ -911,9 +917,11 @@ int desugar_bare_main_split(Compiler *c);
 int ie_receiverless_self_class_of(Compiler *c, int id);
 int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
+int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
 int block_body_breaks(const NodeTable *nt, int node);   /* a break that leaves this block */
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
+int desugar_builtin_class_eval(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
 int desugar_singleton_class_mixin(Compiler *c);
@@ -1142,6 +1150,7 @@ int desugar_masgn_class_setters(Compiler *c);
 /* Does multiple assignment (or nested target list) id destructure into a
    nested target list? */
 int widen_shared_cmp_params(Compiler *c);
+int widen_dig_walk_params(Compiler *c);
 int widen_default_cmp_eq_params(Compiler *c);
 int widen_block_key_cmp_params(Compiler *c);
 int desugar_reduce_proc_arg(Compiler *c);
@@ -1218,6 +1227,7 @@ int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
+int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
 int disp_forward_call(NodeTable *nt, const char *callee, int ar, int blk);
 int disp_self_call(NodeTable *nt, const char *callee, int ar, int blk);
 int disp_string_reader_def(NodeTable *nt, int like, const char *name, int arity, int *call);
@@ -1519,6 +1529,7 @@ int poly_ivar_set_class(Compiler *c, int k);
 int is_builtin_reopen(const char *name);
 char **dsend_candidates(Compiler *c, int *out_n);
 int exc_reopen_definers(Compiler *c, const char *mname, int *out, int max);
+int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);   /* codegen_call.c */
 
 int infer_cext_builtin_constant(Compiler *c, int node);
 /* What a `super` reaches, from the load record (analyze_elab.c): bits 1 << MX_*, *reach the program defs it reaches first

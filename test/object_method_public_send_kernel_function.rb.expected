@@ -1,0 +1,26 @@
+[:e_mm, :format, ["%d", 1]]
+"3"
+[NoMethodError, "private method 'putc' called for an instance of E", :putc, E]
+[:f_mm, :format, ["%d", 1]]
+"3"
+[:f_mm, :putc, [65]]
+[NoMethodError, "private method 'format' called for an instance of C", :format, C]
+"3"
+[NoMethodError, "private method 'putc' called for an instance of C", :putc, C]
+[NoMethodError, "private method 'format' called for an instance of Integer", :format, Integer]
+"3"
+[NoMethodError, "private method 'putc' called for an instance of Integer", :putc, Integer]
+[NoMethodError, "private method 'format' called for nil", :format, NilClass]
+"3"
+[NoMethodError, "private method 'putc' called for nil", :putc, NilClass]
+[NoMethodError, "private method 'format' called for an instance of String", :format, String]
+"3"
+[NoMethodError, "private method 'putc' called for an instance of String", :putc, String]
+[NoMethodError, "private method 'format' called for an instance of Symbol", :format, Symbol]
+"3"
+[NoMethodError, "private method 'putc' called for an instance of Symbol", :putc, Symbol]
+[:e_mm, :format, ["%d", 2]]
+[1, :a]
+[NoMethodError, "private method 'format' called for an instance of C", :format, C]
+[NoMethodError, "private method 'format' called for main", :format, Object]
+[:e_mm, :format, ["%d", 1]]

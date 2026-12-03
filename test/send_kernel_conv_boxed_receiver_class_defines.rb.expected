@@ -1,0 +1,13 @@
+"Foo#Integer(3)"
+3
+"Foo#Integer(4)"
+:baz
+6
+3
+2.5
+"Foo#Integer(7)"
+8
+"Foo#Integer(10)"
+10
+10
+10

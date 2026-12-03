@@ -1,0 +1,8 @@
+[A, :foo, [1], "undefined method 'foo' for an instance of A"]
+[B, :foo, [1], "undefined method 'foo' for an instance of B"]
+[C, :foo, [:changed], "undefined method 'foo' for an instance of C"]
+[D, :foo, [], "undefined method 'foo' for an instance of D"]
+[E, :foo, [], "undefined method 'foo' for an instance of E"]
+[F, :x, [2, 3], "undefined method 'x' for an instance of F"]
+[:baz, [:baz, 7], "undefined method 'baz' for an instance of E"]
+"method name must be a Symbol but String is given"

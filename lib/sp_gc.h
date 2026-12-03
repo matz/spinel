@@ -738,11 +738,19 @@ extern sp_RbVal (*sp_obj_to_a_fn)(sp_RbVal);
    answers: installed when any instantiated class with an #each reaches
    Enumerable */
 extern sp_RbVal (*sp_obj_each_a_fn)(sp_RbVal);
+/* the same #each as a boxed Enumerator that runs it one element at a time,
+   for the calls that stop early (first, take, include?, lazy); nil for a
+   class without the generator */
+extern sp_RbVal (*sp_obj_each_gen_fn)(sp_RbVal);
 extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose each yields several values a step */
 /* #to_ary, the CONVERSION protocol -- distinct from to_a, the enumeration
    one: Kernel#Array asks to_ary first, and only a class that defines it
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
+/* A program object's own #dig, which a dig walk that lands on it hands the
+   keys left, as CRuby's rb_obj_dig calls it: (object, key count, keys,
+   *found set where its class has one). */
+extern sp_RbVal (*sp_obj_dig_fn)(sp_RbVal, sp_int, const sp_RbVal *, int *);
 /* The array a `case/in` array pattern matches a user object against. Separate
    from #to_a: a Data answers #deconstruct but has no #to_a at all. */
 extern sp_RbVal (*sp_obj_deconstruct_fn)(sp_RbVal);

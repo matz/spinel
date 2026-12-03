@@ -984,6 +984,25 @@ int call_unused_block(Compiler *c, int id) {
   return nt_kind(nt, blk) == NK_BlockArgumentNode && !subtree_has_side_effect(c, blk) ? blk : -1;
 }
 
+/* Does a `case` test its subject against a Regexp (`when /x/`, `when PAT`
+ of a Regexp)? The test writes the match state ($~ and its kin), which a
+ later sibling reads (`def m(a = (case s when /x/ then 1 end), b = $~)`):
+ an effect with no call in the tree. */
+static int case_tests_regexp(Compiler *c, int id) {
+const NodeTable *nt = c->nt;
+int nw = 0; const int *whens = nt_arr(nt, id, "conditions", &nw);
+for (int w = 0; w < nw; w++) {
+  int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
+  for (int i = 0; i < wc; i++) {
+    NodeKind ck = nt_kind(nt, conds[i]);
+    if (ck == NK_RegularExpressionNode || ck == NK_InterpolatedRegularExpressionNode ||
+        comp_ntype(c, conds[i]) == TY_REGEX)
+      return 1;
+  }
+}
+return 0;
+}
+
 /* See codegen_internal.h. */
 static int node_has_side_effect(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -1001,6 +1020,7 @@ static int node_has_side_effect(Compiler *c, int id) {
      scalars is none where its operand's implicit call (to_int, coerce)
      reaches no method of the program's (scalar_op_runs_no_code) */
   if (k == NK_CallNode && !scalar_op_runs_no_code(c, id) && !node_is_empty_container(c, id)) return 1;
+  if (k == NK_CaseNode && case_tests_regexp(c, id)) return 1;
   return -1;
 }
 static NtWalkAction subtree_has_side_effect_cb(const NodeTable *nt, int id, int depth, void *ud) {
@@ -5609,6 +5629,13 @@ const char *raise_tail_value_c(Compiler *c, TyKind t) {
   return raise_tail_value(t);
 }
 
+const char *raise_tail_value_node(Compiler *c, int id) {
+  Repr rp = repr_of(c, id);
+  if (rp.kind == RK_BOXED) return "sp_box_nil()";
+  if (oint_kind(rp.as_ty) && (rp.kind == RK_OPT || node_is_oint(c, id))) return oint_nil(rp.as_ty);
+  return raise_tail_value_c(c, rp.as_ty);
+}
+
 /* The value a typed slot holds when Ruby's answer is nil: a declared but
    unassigned local, a `next` with no value, an if with no else, a case no
    arm matched, a bare return. For an Integer or a Float that is its oint's
@@ -7691,6 +7718,19 @@ int scope_unspliced_fn(Compiler *c, int mi) {
   if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].yields) return mi;
   int pf = scope_proc_form_of(c, mi);
   return pf >= 0 && proc_form_live(c, pf) ? pf : -1;
+}
+/* See codegen_internal.h. */
+int bsub_op_call(Compiler *c, int id, const char *name) {
+  if (!c->has_arysub || !name || g_poly_builtin_arm || cplan_builtin_call(c, id)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].ary_root <= 0 || !c->classes[k].instantiated) continue;
+    MethodLookup ml = { .def_class = -1 };
+    if (call_target(c, id, k, name, 0, &ml) < 0) continue;
+    /* (a method of the builtin's reopen is the builtin's, which the helper runs) */
+    int ro = comp_arysub_reopen(c, k);
+    if (ro < 0 || ml.def_class != ro) return 1;
+  }
+  return 0;
 }
 /* Is proc form `s` one some call can reach? The poly dispatch that names it
    is emitted after the reachability pass, so the clone's own flag cannot say;

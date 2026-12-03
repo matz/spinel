@@ -508,6 +508,11 @@ void nt_pass_flag_clear(NodeTable *nt, int id, unsigned flag) {
   }
 }
 
+void nt_pass_flags_copy(NodeTable *nt, int dst, int src) {
+  if (!nt->pass_flags || src < 0 || src >= nt->pass_flags_cap || !nt->pass_flags[src]) return;
+  nt_pass_flag_set(nt, dst, nt->pass_flags[src]);
+}
+
 void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->elab_mark) nt->elab_touched = 1;
   if (count < 0 || count >= nt->count) return;

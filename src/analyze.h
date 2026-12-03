@@ -130,6 +130,7 @@ void an_nil_facts(Compiler *c);
 void an_raise_facts(Compiler *c);
 int an_expr_may_raise(Compiler *c, int id);
 int an_begin_elides_setjmp(const Compiler *c, int id);
+int an_begin_else_dead(Compiler *c, int id);   /* analyze_infer.c: the body ends in a raise, so the else never runs */
 int an_rescue_mod_elides_setjmp(const Compiler *c, int id);
 int an_rescue_elided(const Compiler *c, int id);
 int an_subtree_has_local_jump(const NodeTable *nt, int id);
@@ -630,9 +631,10 @@ int elab_word_singleton(Compiler *c, int id, int *levels);
    load: does one of its histories hold a protected def, alias or visibility
    word of it? 1 where the load is not recorded. */
 int elab_method_may_be_protected(Compiler *c, const char *name);
-/* ... or private or protected: a version of name in the load record
-   that is not public (1 where nothing is recorded) */
-int elab_method_may_be_hidden(Compiler *c, const char *name);
+/* ... or hidden from a call: an undef or remove of name in the load record, or, unless the call is on self
+   (on_self: a bare or self. call that is no public_send), a version of it that is not public (1 where nothing is
+   recorded) */
+int elab_method_may_be_hidden(Compiler *c, const char *name, int on_self);
 /* does the load record hold a private or protected instance version recorded under a run-time condition (may) on class
    cls's line (cls, a superclass or a subclass)? 0 where nothing is recorded */
 int elab_hidden_may_not_run(Compiler *c, int cls);
@@ -1061,6 +1063,8 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body);   /* the frame of c
    module, in the order they run: `include A, B` as `include B` then
    `include A`, A nearest; *n their number */
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
+int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
+int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */
 int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singleton class */
 /* does a body of cls define name with a def of its own on its instance
@@ -1109,6 +1113,11 @@ int elab_const_own_at(Compiler *c, int owner, const char *name, LoadPoint p, con
    names when Object holds no program constant of that name (reopened,
    reopened later, or not), else -1. */
 int elab_class_ref_at(Compiler *c, int node, int *core);
+/* does the record settle that constant path node (A::B) names nothing
+   where it stands: A names a class or module of the program (its index in
+   *scope), and neither it nor its ancestors hold B there? A scoped read does
+   not fall back to Object's constants (CRuby's NameError). */
+int elab_path_names_none(Compiler *c, int node, int *scope);
 /* is node a value no module can be there: a builtin's own constructor
    (`Object.new`), or a constant holding one? */
 int elab_value_not_module(Compiler *c, int node);
@@ -1534,6 +1543,9 @@ TyKind hash_merge_block_value_ty(Compiler *c, int id);
 TyKind block_next_value_ty(Compiler *c, int node);
 /* The same walk reads settled types during emission. */
 TyKind block_next_value_ntype(const Compiler *c, int node);
+/* A block's value: its tail type joined with every `next` value, an empty
+   container handed to `next` included. */
+TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
 int fold_seed_slot_has_no_nil(TyKind t);
@@ -1549,7 +1561,7 @@ int hash_enum_redispatch(Compiler *c, int id);
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
-int reduce_tail_from_acc(Compiler *c, int tail, const char *accp);
+int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
 /* True if `node` (a block body / statements subtree) contains a top-level
    `break` that binds to the enclosing block -- i.e. not captured by a nested

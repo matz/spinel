@@ -1,0 +1,23 @@
+"<b>&lt;i>"
+"times 2"
+"plus x"
+"mod 1"
+"minus 1"
+:bag_minus
+[:bag_plus, [1, 2]]
+:bag_times
+:bag_mod
+:bag_push
+:bag_and
+:bag_or
+[1]
+:dict_push
+:dict_minus
+"aB"
+"aB"
+"str!"
+"str!?"
+"str!str!"
+[2]
+[1, 2, 3]
+[1, 2, 4]

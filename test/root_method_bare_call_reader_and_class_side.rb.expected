@@ -1,0 +1,37 @@
+9
+4
+4
+4
+9
+["private method 'format' called for an instance of L", :format, L]
+["private method 'format' called for class K", :format, K]
+["private method 'format' called for class L", :format, L]
+["private method 'format' called for an instance of Integer", :format, Integer]
+["private method 'format' called for nil", :format, NilClass]
+["private method 'format' called for class K", :format, K]
+["private method 'sprintf' called for an instance of L", :sprintf, L]
+["private method 'sprintf' called for an instance of L", :sprintf, L]
+["private method 'sprintf' called for an instance of L", :sprintf, L]
+["protected method 'sprintf' called for class M", :sprintf, M]
+["protected method 'sprintf' called for class M", :sprintf, M]
+["protected method 'sprintf' called for class M", :sprintf, M]
+["protected method 'sprintf' called for class M2", :sprintf, M2]
+["protected method 'sprintf' called for class M2", :sprintf, M2]
+["protected method 'sprintf' called for class M2", :sprintf, M2]
+["protected method 'sprintf' called for module N", :sprintf, N]
+["protected method 'sprintf' called for module N", :sprintf, N]
+["protected method 'sprintf' called for module N", :sprintf, N]
+["private method 'sprintf' called for an instance of Integer", :sprintf, Integer]
+["private method 'sprintf' called for an instance of Integer", :sprintf, Integer]
+["private method 'sprintf' called for an instance of Integer", :sprintf, Integer]
+["private method 'sprintf' called for nil", :sprintf, NilClass]
+["private method 'sprintf' called for nil", :sprintf, NilClass]
+["private method 'sprintf' called for nil", :sprintf, NilClass]
+["private method 'sprintf' called for class Object", :sprintf, Object]
+["private method 'sprintf' called for class Object", :sprintf, Object]
+["private method 'sprintf' called for class Object", :sprintf, Object]
+"8"
+"8"
+"8"
+["protected method 'sprintf' called for class M", :sprintf, M]
+["private method 'sprintf' called for an instance of L", :sprintf, L]

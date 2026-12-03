@@ -1,0 +1,9 @@
+["own flag", "Own::Process", 2, "o", "own pi", "own sig", 20]
+["own file", "own io", "own time", [1, "m"], 2]
+["base flag", "Base::Process", 1, "b", "base pi", "base sig", 10]
+["base file", "base io", "base time", [3], 4]
+"deep flag"
+[Base::Process, Own::Process, Deep::Inner::Process, Base::File, Own::Time, Base::Status, Own::Point]
+true
+2.0
+"b.rb"

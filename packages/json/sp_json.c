@@ -457,6 +457,31 @@ sp_RbVal sp_json_user_to_s(sp_RbVal v) {
    its handle is a JSON string of its bytes, as a String literal is (CRuby's
    json reads a String subclass instance's bytes, not its #to_s); any other
    object is its #to_s, as Object#to_json is. */
+/* (the runtime's class name of a boxed value, lib/sp_poly_cold.c: a builtin's
+   -- Array, Hash, String -- or a program class's; not in the package header) */
+extern const char *sp_poly_class_name(sp_RbVal v);
+/* The name of r's class, as CRuby's TypeError spells it */
+static const char *sp_json_type_name(sp_RbVal r) {
+  return r.tag == SP_TAG_NIL ? "nil" : r.tag == SP_TAG_BOOL ? (r.v.b ? "true" : "false")
+       : r.tag == SP_TAG_INT || r.tag == SP_TAG_BIGINT ? "Integer" : r.tag == SP_TAG_FLT ? "Float"
+       : r.tag == SP_TAG_SYM ? "Symbol"
+       : r.tag == SP_TAG_OBJ ? sp_poly_class_name(r) : "Object";   /* (a builtin's too: Array, Hash, String) */
+}
+/* The bytes of r, the answer of a program's #to_s or #to_json the generator
+   called, which must be a String: anything else is CRuby's TypeError (its
+   Check_Type). */
+static const char *sp_json_string_answer(sp_RbVal r) {
+  const char *s = sp_rbval_is_string(r) ? sp_rbval_string_bytes(r) : NULL;
+  if (!s) sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected String)", sp_json_type_name(r)));
+  return s;
+}
+/* The answer of a program's #to_json the generated hook (sp_obj_to_json)
+   dispatched whose type the analysis left boxed -- a Struct's member, an
+   attribute that may be nil, a poly slot: its String's bytes, or the
+   TypeError, as the walk takes a #to_s answer above. */
+const char *sp_json_user_answer(sp_RbVal r) {
+  return sp_json_string_answer(r);
+}
 static void sp_json_obj_text_b(jbuf *b, sp_RbVal v) {
   /* a class's own #to_s: its answer must be a String, as the generator
      takes it (`to_s.to_json`); anything else is CRuby's TypeError, where
@@ -466,14 +491,7 @@ static void sp_json_obj_text_b(jbuf *b, sp_RbVal v) {
     int found = 0;
     sp_RbVal r = sp_obj_to_s_fn(v.cls_id, v.v.p, &found);
     if (found) {
-      const char *us = sp_rbval_is_string(r) ? sp_rbval_string_bytes(r) : NULL;
-      if (!us) {
-        const char *tn = r.tag == SP_TAG_NIL ? "nil" : r.tag == SP_TAG_BOOL ? (r.v.b ? "true" : "false")
-                       : r.tag == SP_TAG_INT || r.tag == SP_TAG_BIGINT ? "Integer" : r.tag == SP_TAG_FLT ? "Float"
-                       : r.tag == SP_TAG_SYM ? "Symbol"
-                       : r.tag == SP_TAG_OBJ && r.cls_id >= 0 && sp_obj_cls_name_fn ? sp_obj_cls_name_fn(r.cls_id) : "Object";
-        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected String)", tn));
-      }
+      const char *us = sp_json_string_answer(r);
       SP_GC_ROOT_STR(us);
       jb_rstr(b, us);
       return;

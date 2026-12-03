@@ -1333,6 +1333,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
     }
     if (rt == TY_UNKNOWN) return emit_untyped_recv_cmp(c, name, recv, argv[0], b);
+    /* a Symbol against an operand that is no Symbol: its builtin-op row
+       (the boxed compare, which raises CRuby's comparison error) */
+    if (rt == TY_SYMBOL && emit_builtin_op(c, id, recv, TY_SYMBOL, name, b)) return 1;
     /* a nil receiver whose call the plan proves raises (nil has no `<`):
        the general call's missing-method gate, as for arithmetic
        (emit_array_arith_call) */
@@ -1591,6 +1594,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
    value of the reopened class calls the program's method, any other the
    runtime helper, which knows only the builtin operator. Answers 0 when no
    Integer / Float reopening defines the name. */
+/* The arithmetic operators whose boxed helper a subclass of String, Array
+   or Hash's own method goes ahead of (sp_poly_bsub_op) */
+static int is_bsub_arith_op(const char *name) {
+  return sp_streq(name, "+") || sp_streq(name, "-") || sp_streq(name, "*") ||
+         sp_streq(name, "/") || sp_streq(name, "%") || sp_streq(name, "**");
+}
 static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b) {
   const char *pfn = sp_streq(name, "+") ? "sp_poly_add" : sp_streq(name, "-") ? "sp_poly_sub" :
                     sp_streq(name, "*") ? "sp_poly_mul" : sp_streq(name, "/") ? "sp_poly_div" :
@@ -1887,7 +1896,9 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      (Integer#<< shift -> boxed int, Array#push append -> the array) and returns
      a poly either way, matching the statement-level path. */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "<<") && argc == 1) {
-    buf_puts(b, "sp_poly_shl("); emit_expr(c, recv, b); buf_puts(b, ", ");
+    /* (a `<<` a subclass of String, Array or Hash defines: its method first) */
+    buf_puts(b, bsub_op_call(c, id, name) ? "sp_poly_bsub_op(\"<<\", sp_poly_shl, " : "sp_poly_shl(");
+    emit_expr(c, recv, b); buf_puts(b, ", ");
     emit_boxed(c, argv[0], b); buf_puts(b, ")");
     c->args_in_call = recv;
     return 1;
@@ -2087,12 +2098,22 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           if (kmi >= 0 && ml.def_class == k) ucall_observe(c, id, kmi, k, 1);
         }
       Buf pcall; memset(&pcall, 0, sizeof pcall);
-      if (subtree_may_allocate(c, argv[0])) {
+      /* (an operator a subclass of String, Array or Hash defines: its
+         method first, sp_poly_bsub_op) */
+      char bfn[96];
+      if (is_bsub_arith_op(name) && bsub_op_call(c, id, name)) {
+        snprintf(bfn, sizeof bfn, "sp_poly_bsub_op(\"%s\", %s, ", name, pfn);
+        bfn[sizeof bfn - 1] = 0;
+      }
+      else snprintf(bfn, sizeof bfn, "%s(", pfn);
+      /* (and so does boxing a Rational, Complex or Range read into a new
+         cell: `half(3) * b`, with b a Rational, box_copies_struct) */
+      if (subtree_may_allocate(c, argv[0]) || box_copies_struct(c, argv[0])) {
         int th = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
-        buf_printf(&pcall, "%s(_t%d, ", pfn, th); emit_boxed(c, argv[0], &pcall); buf_puts(&pcall, ")");
+        buf_printf(&pcall, "%s_t%d, ", bfn, th); emit_boxed(c, argv[0], &pcall); buf_puts(&pcall, ")");
       }
       else {
-        buf_printf(&pcall, "%s(", pfn); emit_boxed(c, recv, &pcall);
+        buf_puts(&pcall, bfn); emit_boxed(c, recv, &pcall);
         buf_puts(&pcall, ", "); emit_boxed(c, argv[0], &pcall); buf_puts(&pcall, ")");
       }
       if (ty_is_object(pres)) emit_unbox_text(c, pres, pcall.p ? pcall.p : "sp_box_nil()", b);

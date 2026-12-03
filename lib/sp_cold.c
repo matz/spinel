@@ -734,13 +734,26 @@ static int sp_glob_comp_match(const char *comp, const char *name) {
                                   (sp_glob_fold ? SP_FNM_CASEFOLD : 0));
 }
 
-/* Whether a component is read from its directory by the matcher: a wildcard,
-   or a backslash, which escapes the character after it ("foo\\ bar" names
-   "foo bar") and so is not the name on the disk. */
+/* Whether a component is read from its directory by the matcher: one with
+   a wildcard an escape does not take, as CRuby's has_magic. Any other is a
+   name, its escapes removed (sp_glob_unescape): "foo\\ bar" names
+   "foo bar". FNM_NOESCAPE makes a backslash a character of the name. */
 static int sp_glob_has_meta(const char *comp) {
-  for (const char *p = comp; *p; p++)
-    if (*p == '*' || *p == '?' || *p == '[' || *p == '\\') return 1;
+  int escape = !(sp_glob_flags & SP_FNM_NOESCAPE);
+  for (const char *p = comp; *p; p++) {
+    if (escape && *p == '\\') { if (!*++p) break; continue; }
+    if (*p == '*' || *p == '?' || *p == '[') return 1;
+  }
   return 0;
+}
+static void sp_glob_unescape(const char *comp, char *out, size_t cap) {
+  int escape = !(sp_glob_flags & SP_FNM_NOESCAPE);
+  size_t n = 0;
+  for (const char *p = comp; *p && n + 1 < cap; p++) {
+    if (escape && *p == '\\' && p[1]) p++;
+    out[n++] = *p;
+  }
+  out[n] = 0;
 }
 
 /* Whether the directory's volume tells letter cases apart, which decides
@@ -801,13 +814,6 @@ static int sp_glob_exists(const char *path) {
   return lstat(path, &st) == 0;
 }
 
-/* Walk the components from index `ci`. `fsdir` is the directory to read (""
-   means the process's own), `outprefix` is what the answers are spelled with.
-   Every component is handled the same way -- literal, metacharacter, or ** --
-   which is what lets a wildcard sit anywhere rather than only last: the old
-   walk split the pattern at its LAST slash and opendir'd the part before it, so
-   a wildcard middle component opened a directory literally named with it,
-   and found nothing. */
 /* The separator between a directory the walk is in and a name under it, and
    the root an absolute pattern's walk starts from. On Windows a root is "/"
    or a drive's "C:/", and one that already ends in a separator takes none
@@ -825,107 +831,261 @@ static const char *sp_glob_sep(const char *fsdir) {
 #define SP_GLOB_ROOT "/"
 #endif
 
-/* `descended`: a ** has gone down at least one directory on the way here.
-   CRuby lists "." under FNM_DOTMATCH only above that: a recursive
-   star-star pattern answers "." but neither "sub/." nor "sub/x/.". */
-static void sp_glob_walk_at(const char *fsdir, const char *outprefix,
-                            char **comps, int ncomp, int ci, sp_StrArray *a, int descended) {
-  if (ci >= ncomp) return;
-  const char *comp = comps[ci];
-  int last = (ci == ncomp - 1);
-  char fspath[2048], outpath[2048];
+/* The walk follows CRuby's glob_helper (dir.c). A pattern is a row of
+   components, and a directory is visited once with the SET of the positions
+   in that row that apply there, as a bit mask: a recursive double star at
+   position i stays at i in every real subdirectory and also lets position
+   i + 1 apply here (zero levels), so the ways of dividing the levels between
+   stars meet in one visit and a path is answered once. A position equal to
+   the count of components is the end of the pattern: the path itself is an
+   answer, spelled with a separator when the pattern ended in one (then only
+   a directory is). Where any position here is a wildcard or a recursive
+   star the directory is read, its names sorted unless sort: false said not
+   to, and every position is matched against each name in turn; the answer
+   for a name comes before those beneath it, so the order is depth first, as
+   CRuby's. Where every position is a literal name the directory is not read
+   and the name is joined on. A component with a brace, reached other than
+   by a recursive star, expands the rest of the pattern from here, and each
+   alternative is walked from this directory in turn; after a recursive star
+   a brace component matches a name when one of its alternatives does.
+   "." is an entry only of a directory reached by literal names alone (and
+   only without a recursive star here unless under FNM_DOTMATCH); ".."
+   never is one. A recursive star descends only into a real directory, not
+   a symlink to one, and into a hidden one only under FNM_DOTMATCH. */
+typedef unsigned long long sp_glob_mask;
+#define SP_GLOB_MAXCOMP 63
+typedef struct {
+  char *comps[SP_GLOB_MAXCOMP];
+  int ncomp;
+  int dir_only;                          /* the pattern ended in a separator */
+  unsigned char rec[SP_GLOB_MAXCOMP];    /* the component is a recursive star */
+  unsigned char brace[SP_GLOB_MAXCOMP];  /* the component holds a brace */
+  sp_StrArray *a;
+} sp_glob_pat;
+static int sp_glob_sorted = 1;   /* sort: false turns the per-directory sort off */
+typedef int (*sp_brace_fn)(const char *pattern, void *ctx);
+static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, sp_brace_fn each, void *ctx);
 
-  /* A TRAILING double star is not recursive in CRuby: Dir.glob("a" + SEP +
-     "**") answers what a single star answers, and only the form with a
-     separator AFTER the stars descends. The recursion lives in that
-     separator, not in the stars. */
-  if (strcmp(comp, "**") == 0 && last) comp = "*";
-
-  if (strcmp(comp, "**") == 0) {
-    /* ** matches zero or more directories. Zero first: the rest of the pattern
-       applies right here. */
-    if (!last) sp_glob_walk_at(fsdir, outprefix, comps, ncomp, ci + 1, a, descended);
-    DIR *d = opendir(fsdir[0] ? fsdir : ".");
-    if (!d) return;
-    struct dirent *e;
-    while (!sp_glob_bad && (e = readdir(d)) != NULL) {
-      const char *name = e->d_name;
-      if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) continue;
-      if (name[0] == '.' && !sp_glob_dotmatch) continue;
-      snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
-      snprintf(outpath, sizeof outpath, "%s%s", outprefix, name);
-      /* A trailing ** answers every entry beneath it, directories included --
-         `Dir.glob("a/**")` is ["a/b", "a/top.rs"] in CRuby. */
-      if (last) sp_glob_push(a, outpath);
-      /* lstat, not stat: a recursive walk does not follow a symlinked
-         directory, which is CRuby's rule and what keeps a link back up the
-         tree from looping forever (#4258). */
-      { struct stat lst;
-        if (lstat(fspath, &lst) == 0 && S_ISDIR(lst.st_mode)) {
-          char sub[sizeof outpath + 1];   /* outpath and its trailing slash, whatever outpath holds */
-          snprintf(sub, sizeof sub, "%s%s/", outprefix, name);
-          /* stay on the same component: ** consumes any number of levels */
-          sp_glob_walk_at(fspath, sub, comps, ncomp, ci, a, 1);
-        } }
-    }
-    closedir(d);
-    return;
-  }
-
-  if (!sp_glob_has_meta(comp)) {
-    /* A literal component needs no readdir: ask the filesystem directly,
-       and spell the answer as the disk does (a folding volume finds the
-       name in another case). */
-    snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), comp);
-    char disk[NAME_MAX + 1];
-    const char *name = comp;
-    /* ("." and ".." name a directory by another path: the disk's name for
-       them is that directory's own, which is no name under this one) */
-    int dots = comp[0] == '.' && (comp[1] == 0 || (comp[1] == '.' && comp[2] == 0));
-    if (!dots && sp_glob_exists(fspath) && sp_glob_disk_name(fspath, disk, sizeof disk) && strcmp(disk, comp)) {
-      name = disk;
-      snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
-    }
-    snprintf(outpath, sizeof outpath, "%s%s", outprefix, name);
-    if (last) { if (sp_glob_exists(fspath)) sp_glob_push(a, outpath); return; }
-    if (sp_glob_is_dir(fspath)) {
-      char sub[sizeof outpath + 1];   /* outpath and its trailing slash, whatever outpath holds */
-      snprintf(sub, sizeof sub, "%s/", outpath);
-      sp_glob_walk_at(fspath, sub, comps, ncomp, ci + 1, a, descended);
-    }
-    return;
-  }
-
-  int fold = sp_glob_dir_folds(fsdir);
-  DIR *d = opendir(fsdir[0] ? fsdir : ".");
-  if (!d) return;
-  struct dirent *e;
-  while (!sp_glob_bad && (e = readdir(d)) != NULL) {
-    const char *name = e->d_name;
-    /* "." is an answer under FNM_DOTMATCH -- CRuby lists it for `*` there --
-       while ".." never is. Both stay hidden without the flag. */
-    if (name[0] == '.' && name[1] == '.' && name[2] == 0) continue;
-    if (name[0] == '.' && name[1] == 0 && (!sp_glob_dotmatch || descended)) continue;
-    /* the walk below sets the fold of its own directory: this one's again
-       for the next name here */
-    sp_glob_fold = fold;
-    if (!sp_glob_comp_match(comp, name)) continue;
-    if (sp_glob_bad) break;
-    snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
-    snprintf(outpath, sizeof outpath, "%s%s", outprefix, name);
-    if (last) { sp_glob_push(a, outpath); continue; }
-    if (sp_glob_is_dir(fspath)) {
-      char sub[sizeof outpath + 1];   /* outpath and its trailing slash, whatever outpath holds */
-      snprintf(sub, sizeof sub, "%s/", outpath);
-      sp_glob_walk_at(fspath, sub, comps, ncomp, ci + 1, a, descended);
-    }
-  }
-  closedir(d);
+static int sp_glob_name_cmp(const void *x, const void *y) {
+  return strcmp(*(char *const *)x, *(char *const *)y);
 }
 
-static void sp_glob_walk(const char *fsdir, const char *outprefix,
-                         char **comps, int ncomp, int ci, sp_StrArray *a) {
-  sp_glob_walk_at(fsdir, outprefix, comps, ncomp, ci, a, 0);
+/* Whether a component holds a brace an escape does not take */
+static int sp_glob_has_brace(const char *comp) {
+  for (const char *p = comp; *p; p++) {
+    if (*p == '\\' && p[1]) { p++; continue; }
+    if (*p == '{') return 1;
+  }
+  return 0;
+}
+
+/* Split `buf` (no root, written over) into `g`'s components at each
+   separator outside a [...] or {...}, as CRuby's find_dirsep does. A
+   trailing separator makes the pattern name directories; a double star a
+   separator follows is recursive, and recursive stars in a row are one.
+   Answers 0 when the pattern has more components than the walk holds. */
+static int sp_glob_parse(char *buf, sp_glob_pat *g) {
+  g->ncomp = 0;
+  g->dir_only = 0;
+  char *p = buf;
+  while (*p) {
+    char *q = p;
+    int open = 0;
+    for (; *q; q++) {
+      if (*q == '\\' && q[1]) { q++; continue; }
+      if (*q == '[' || *q == '{') open = 1;
+      else if (*q == ']' || *q == '}') open = 0;
+      else if (*q == '/' && !open) break;
+    }
+    int sep = *q == '/';
+    *q = 0;
+    if (*p) {                            /* a doubled separator contributes nothing */
+      int rec = sep && strcmp(p, "**") == 0;
+      if (!(rec && g->ncomp > 0 && g->rec[g->ncomp - 1])) {
+        if (g->ncomp == SP_GLOB_MAXCOMP) return 0;
+        g->comps[g->ncomp] = p;
+        g->rec[g->ncomp] = (unsigned char)rec;
+        g->brace[g->ncomp] = (unsigned char)(!rec && sp_glob_has_brace(p));
+        g->ncomp++;
+      }
+      g->dir_only = sep;
+    }
+    if (!sep) break;
+    p = q + 1;
+  }
+  return 1;
+}
+
+static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *outpath,
+                           sp_glob_mask set, int skipdot, int known);
+
+/* A brace component reached here: each alternative of the rest of the
+   pattern, walked from this directory */
+typedef struct { const sp_glob_pat *g; const char *fsdir, *outpath; int skipdot, known; } sp_glob_brace_ctx;
+static int sp_glob_brace_each(const char *pattern, void *ctx) {
+  sp_glob_brace_ctx *b = (sp_glob_brace_ctx *)ctx;
+  size_t n = strlen(pattern);
+  char *buf = (char *)malloc(n + 1);
+  if (!buf) sp_oom_die();
+  memcpy(buf, pattern, n + 1);
+  sp_glob_pat *sub = (sp_glob_pat *)malloc(sizeof(sp_glob_pat));
+  if (!sub) sp_oom_die();
+  sub->a = b->g->a;
+  if (sp_glob_parse(buf, sub)) sp_glob_helper(sub, b->fsdir, b->outpath, 1, b->skipdot, b->known);
+  free(sub);
+  free(buf);
+  return sp_glob_bad;
+}
+/* A brace component after a recursive star: one name against each
+   alternative */
+typedef struct { const char *name; } sp_glob_brace_name;
+static int sp_glob_brace_match(const char *pattern, void *ctx) {
+  return sp_glob_comp_match(pattern, ((sp_glob_brace_name *)ctx)->name) || sp_glob_bad;
+}
+
+/* `fsdir` is the path the visit is at ("" is the process's own directory),
+   `outpath` how an answer there is spelled; `known`: 1 when the readdir
+   that named the path saw it exist */
+static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *outpath,
+                           sp_glob_mask set, int skipdot, int known) {
+  int plain = 0, magical = 0, recursive = 0, brace = 0, match_all = 0, match_dir = 0, first = -1;
+  for (int i = 0; i <= g->ncomp; i++) {
+    if (!(set & (1ULL << i))) continue;
+    if (first < 0) first = i;
+    int q = i, after_rec = 0;
+    if (i < g->ncomp && g->rec[i]) { recursive = 1; q = i + 1; after_rec = 1; }
+    if (q == g->ncomp) { if (g->dir_only) match_dir = 1; else match_all = 1; }
+    else if (g->brace[q]) { if (!after_rec || strchr(g->comps[q], '/')) brace = 1; }
+    else if (sp_glob_has_meta(g->comps[q])) magical = 1;
+    else plain = 1;
+  }
+  size_t olen = strlen(outpath);
+  if (brace) {
+    /* the rest of the pattern from the first position here, spelled again */
+    size_t n = 2;
+    for (int i = first; i < g->ncomp; i++) n += strlen(g->comps[i]) + 1;
+    char *rest = (char *)malloc(n);
+    if (!rest) sp_oom_die();
+    rest[0] = 0;
+    for (int i = first; i < g->ncomp; i++) {
+      if (i > first) strcat(rest, "/");
+      strcat(rest, g->comps[i]);
+    }
+    if (g->dir_only) strcat(rest, "/");
+    sp_glob_brace_ctx b = { g, fsdir, outpath, skipdot, known };
+    (void)sp_brace_expand(rest, 1, 0, sp_glob_brace_each, &b);
+    free(rest);
+    return;
+  }
+  if (fsdir[0]) {
+    struct stat st;
+    if (match_all && (known || lstat(fsdir, &st) == 0)) sp_glob_push(g->a, outpath);
+    if (match_dir && stat(fsdir, &st) == 0 && S_ISDIR(st.st_mode)) {
+      char withslash[2048];
+      snprintf(withslash, sizeof withslash, "%s%s", outpath, olen && outpath[olen - 1] == '/' ? "" : "/");
+      sp_glob_push(g->a, withslash);
+    }
+  }
+  /* what a name under this directory is spelled after */
+  char prefix[2048];
+  snprintf(prefix, sizeof prefix, "%s%s", outpath, olen && outpath[olen - 1] != '/' ? "/" : "");
+  char fspath[2048], outp[2048];
+  if (magical || recursive) {
+    DIR *d = opendir(fsdir[0] ? fsdir : ".");
+    if (!d) return;
+    int fold = sp_glob_dir_folds(fsdir);
+    char **names = NULL;
+    size_t n = 0, cap = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+      const char *name = e->d_name;
+      if (name[0] == '.' && name[1] == '.' && name[2] == 0) continue;
+      if (n == cap) {
+        cap = cap ? cap * 2 : 16;
+        char **grown = (char **)realloc(names, cap * sizeof(char *));
+        if (!grown) sp_oom_die();
+        names = grown;
+      }
+      names[n] = strdup(name);
+      if (!names[n]) sp_oom_die();
+      n++;
+    }
+    closedir(d);
+    if (sp_glob_sorted && n > 1) qsort(names, n, sizeof(char *), sp_glob_name_cmp);
+    int lim = sp_glob_dotmatch ? 2 : 1;
+    for (size_t k = 0; k < n && !sp_glob_bad; k++) {
+      const char *name = names[k];
+      int dotfile = 0;
+      if (name[0] == '.') {
+        dotfile = 1;
+        if (name[1] == 0) {
+          if (recursive && !sp_glob_dotmatch) continue;
+          if (skipdot) continue;
+          dotfile = 2;
+        }
+      }
+      snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name);
+      /* a path longer than the walk spells is no answer, not a truncated one */
+      if ((size_t)snprintf(outp, sizeof outp, "%s%s", prefix, name) >= sizeof outp) continue;
+      int realdir = 0;
+      if (recursive && dotfile < lim) {
+        struct stat lst;
+        realdir = lstat(fspath, &lst) == 0 && S_ISDIR(lst.st_mode);
+      }
+      sp_glob_mask next = 0;
+      for (int i = 0; i < g->ncomp && !sp_glob_bad; i++) {
+        if (!(set & (1ULL << i))) continue;
+        int q = i;
+        if (g->rec[i]) {
+          if (realdir) next |= 1ULL << i;
+          q = i + 1;
+        }
+        if (q >= g->ncomp) continue;
+        /* the walk below sets the fold of its own directory */
+        sp_glob_fold = fold;
+        if (g->brace[q]) {
+          sp_glob_brace_name bn = { name };
+          if (sp_brace_expand(g->comps[q], 1, 0, sp_glob_brace_match, &bn) && !sp_glob_bad) next |= 1ULL << (q + 1);
+        }
+        else if (sp_glob_comp_match(g->comps[q], name)) next |= 1ULL << (q + 1);
+      }
+      if (sp_glob_bad) break;
+      if (next) sp_glob_helper(g, fspath, outp, next, 1, 1);
+    }
+    for (size_t k = 0; k < n; k++) free(names[k]);
+    free(names);
+  }
+  else if (plain) {
+    sp_glob_mask left = set;
+    for (int i = 0; i < g->ncomp && !sp_glob_bad; i++) {
+      if (!(left & (1ULL << i))) continue;
+      /* the name, its escapes removed; an escaped separator leaves one in
+         it ("a\\/x" names "a/x"), so it can be more than one level */
+      char comp[2048];
+      sp_glob_unescape(g->comps[i], comp, sizeof comp);
+      sp_glob_mask next = 1ULL << (i + 1);
+      for (int j = i + 1; j < g->ncomp; j++)
+        if ((left & (1ULL << j)) && strcmp(g->comps[j], g->comps[i]) == 0) { next |= 1ULL << (j + 1); left &= ~(1ULL << j); }
+      /* a literal name needs no readdir: join it, its last level spelled as
+         the disk does (a folding volume finds the name in another case), as
+         CRuby's replace_real_basename spells only the basename */
+      if ((size_t)snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), comp) >= sizeof fspath) continue;
+      char name[2048], disk[NAME_MAX + 1];
+      const char *slash = strrchr(comp, '/');
+      const char *last = slash ? slash + 1 : comp;
+      size_t dirlen = (size_t)(last - comp);
+      snprintf(name, sizeof name, "%s", comp);
+      /* ("." and ".." name a directory by another path: the disk's name for
+         them is that directory's own, which is no name under this one) */
+      int dots = last[0] == '.' && (last[1] == 0 || (last[1] == '.' && last[2] == 0));
+      if (!dots && last[0] && sp_glob_exists(fspath) && sp_glob_disk_name(fspath, disk, sizeof disk) && strcmp(disk, last)) {
+        snprintf(name + dirlen, sizeof name - dirlen, "%s", disk);
+        if ((size_t)snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, SP_GLOB_SEP(fsdir), name) >= sizeof fspath) continue;
+      }
+      if ((size_t)snprintf(outp, sizeof outp, "%s%s", prefix, name) >= sizeof outp) continue;
+      sp_glob_helper(g, fspath, outp, next, skipdot, 0);
+    }
+  }
 }
 
 static void sp_glob_start(void) { sp_glob_defer = 1; sp_glob_bad = 0; }
@@ -937,6 +1097,7 @@ static void sp_glob_finish(void) {
   sp_glob_bad = 0;
   sp_glob_dotmatch = 0;
   sp_glob_flags = 0;
+  sp_glob_sorted = 1;
   sp_raise_cls("ArgumentError", (&("\xff" "invalid byte sequence in UTF-8")[1]));
 }
 
@@ -944,13 +1105,13 @@ static void sp_glob_finish(void) {
    basename matches `tail`. */
 void sp_dir_glob_rec(const char *fsdir, const char *outprefix,
                      const char *tail, sp_StrArray *a) {
-  char *comps[2];
-  char sstar[3] = "**";
   char tbuf[1024];
-  snprintf(tbuf, sizeof tbuf, "%s", tail && tail[0] ? tail : "*");
-  comps[0] = sstar; comps[1] = tbuf;
+  snprintf(tbuf, sizeof tbuf, "**/%s", tail && tail[0] ? tail : "*");
+  sp_glob_pat g;
+  g.a = a;
+  if (!sp_glob_parse(tbuf, &g)) return;
   sp_glob_start();
-  sp_glob_walk(fsdir && fsdir[0] && strcmp(fsdir, ".") ? fsdir : "", outprefix, comps, 2, 0, a);
+  sp_glob_helper(&g, fsdir && fsdir[0] && strcmp(fsdir, ".") ? fsdir : "", outprefix ? outprefix : "", 1, 0, 0);
   sp_glob_finish();
 }
 
@@ -963,25 +1124,15 @@ sp_StrArray *sp_dir_glob_dot(const char *pattern) {SP_GC_ROOT_STR(pattern);
   return a;
 }
 
-/* One pattern, already brace-free, into `a`. A relative pattern is walked
-   from `base` (NULL or "" is the current directory), and its answers are
-   spelled relative to it, as Dir.glob(pattern, base:) answers. */
+/* One pattern into `a`. A relative pattern is walked from `base` (NULL or
+   "" is the current directory), and its answers are spelled relative to
+   it, as Dir.glob(pattern, base:) answers. */
 static void sp_dir_glob_one(const char *pattern, const char *base, sp_StrArray *a) {
   char buf[2048];
   /* a pattern that does not fit in buf matches nothing; snprintf would
      truncate it */
   if (strlen(pattern) >= sizeof buf) return;
   snprintf(buf, sizeof buf, "%s", pattern);
-  char *comps[64];
-  int ncomp = 0;
-  /* A pattern ending in a separator names DIRECTORIES, and CRuby keeps the
-     separator on the answer: "a/" is ["a/"] and "a/t.rs/" is [] because a
-     regular file is not one. Without this the trailing separator was dropped
-     as an empty component and a file answered as if it were a directory
-     (#4258). */
-  size_t blen = strlen(buf);
-  int dir_only = blen > 1 && buf[blen - 1] == '/';
-  if (dir_only) buf[blen - 1] = 0;
 #if defined(_WIN32)
   size_t rootn = sp_file_path_root_len(buf);
   int absolute = rootn > 0;
@@ -993,47 +1144,13 @@ static void sp_dir_glob_one(const char *pattern, const char *base, sp_StrArray *
   int absolute = (buf[0] == '/');
   char *p = buf + (absolute ? 1 : 0);
 #endif
-  for (char *tok = p; ncomp < 64; ) {
-    char *sl = strchr(tok, '/');
-    if (sl) *sl = 0;
-    if (*tok) comps[ncomp++] = tok;      /* a doubled slash contributes nothing */
-    if (!sl) break;
-    tok = sl + 1;
-  }
+  sp_glob_pat g;
+  g.a = a;
+  if (!sp_glob_parse(p, &g)) return;
   /* a pattern of only separators names the root, spelled as given */
-  if (ncomp == 0) { if (absolute && sp_glob_exists(SP_GLOB_ROOT)) sp_glob_push(a, pattern); return; }
-  /* Stripping the separator turned a trailing recursive component into the
-     one-level form; it is the SEPARATOR that makes it descend, so put the
-     level back by asking for everything under it. */
-  char dstar[3] = "*";
-  if (dir_only && ncomp > 0 && strcmp(comps[ncomp - 1], "**") == 0 && ncomp < 64) {
-    comps[ncomp++] = dstar;   /* ** + / + *  -- every entry at every depth */
-  }
+  if (g.ncomp == 0) { if (absolute && sp_glob_exists(SP_GLOB_ROOT)) sp_glob_push(a, pattern); return; }
   const char *start = absolute ? SP_GLOB_ROOT : (base ? base : "");
-  if (!dir_only) { sp_glob_walk(start, absolute ? SP_GLOB_ROOT : "", comps, ncomp, 0, a); return; }
-  /* A symlink to a directory IS one of the answers for a non-recursive form
-     ("*" + SEP lists it) and is not for the recursive one, which does not
-     follow links at all -- the same split the walk itself makes. */
-  { int recursive = 0;
-    for (int i = 0; i < ncomp; i++) if (strcmp(comps[i], "**") == 0) recursive = 1;
-    sp_StrArray *tmp = sp_StrArray_new();
-    SP_GC_ROOT(tmp);
-    sp_glob_walk(start, absolute ? SP_GLOB_ROOT : "", comps, ncomp, 0, tmp);
-    for (sp_int i = 0; i < tmp->len; i++) {
-      const char *e = SP_SEB(tmp->data[i]);
-      /* lstat, for the reason the recursive walk uses it: a symlink to a
-         directory is not one of the directories this form answers. */
-      struct stat lst;
-      if (!e) continue;
-      char fspath[4096];
-      if (start[0] && !absolute) snprintf(fspath, sizeof fspath, "%s%s%s", start, SP_GLOB_SEP(start), e);
-      else snprintf(fspath, sizeof fspath, "%s", e);
-      if (recursive) { if (lstat(fspath, &lst) != 0 || !S_ISDIR(lst.st_mode)) continue; }
-      else if (!sp_glob_is_dir(fspath)) continue;
-      char withslash[2048];
-      snprintf(withslash, sizeof withslash, "%s/", e);
-      sp_glob_push(a, withslash);
-    } }
+  sp_glob_helper(&g, start, absolute ? SP_GLOB_ROOT : "", 1, 0, 0);
 }
 
 /* CRuby expands `{a,b}` before matching, and the system matcher does not do it
@@ -1042,7 +1159,6 @@ static void sp_dir_glob_one(const char *pattern, const char *base, sp_StrArray *
    in turn; a nonzero answer from it stops the expansion and is the answer.
    Dir.glob collects from every alternative, File.fnmatch with FNM_EXTGLOB
    stops at the first that matches. */
-typedef int (*sp_brace_fn)(const char *pattern, void *ctx);
 /* `escape` is whether a backslash escapes (FNM_NOESCAPE turns it off for
    File.fnmatch). A "{" that never closes: Dir.glob matches the pattern as
    it is, File.fnmatch (`unclosed_fails`) answers no match, as CRuby's
@@ -1091,7 +1207,11 @@ static int sp_dir_glob_each(const char *pattern, void *ctx) {
   sp_dir_glob_one(pattern, g->base, g->a);
   return sp_glob_bad;
 }
+/* A pattern that starts with a brace is expanded whole first, each
+   alternative globbed in turn, as CRuby's ruby_glob0 does; a brace later in
+   a pattern is the walk's (sp_glob_helper). */
 static void sp_dir_glob_braces(const char *pattern, const char *base, sp_StrArray *a) {
+  if (pattern[0] != '{') { sp_dir_glob_one(pattern, base, a); return; }
   sp_glob_ctx g = { base, a };
   (void)sp_brace_expand(pattern, 1, 0, sp_dir_glob_each, &g);
 }
@@ -1111,18 +1231,6 @@ sp_StrArray *sp_dir_glob_base(const char *pattern, const char *base) {
   sp_glob_start();
   sp_dir_glob_braces(pattern, base, a);
   sp_glob_finish();
-  sp_StrArray_sort_bang(a);
-  /* Two or more recursive components can reach the same path by different
-     splits -- "a" + SEP + "**" + SEP + "**" + SEP + "*.rs" found each file
-     once per way of dividing the levels between them -- and CRuby answers a
-     path once. The list is sorted, so equal entries are adjacent (#4258). */
-  { sp_int w = 0;
-    for (sp_int r = 0; r < a->len; r++) {
-      if (w > 0 && a->data[r] && a->data[w - 1] &&
-          sp_str_cmp_bytes(SP_SEB(a->data[w - 1]), SP_SEB(a->data[r])) == 0) continue;
-      a->data[w++] = a->data[r];
-    }
-    a->len = w; }
   return a;
 }
 
@@ -1130,8 +1238,8 @@ const char *sp_poly_inspect(sp_RbVal v);   /* lib/sp_poly_cold.c */
 /* Dir.glob's flags and keyword options reuse the walk: FNM_DOTMATCH and
    FNM_NOESCAPE reach the matcher of each component; FNM_CASEFOLD and the
    others change nothing in a glob, as CRuby ignores them there (the case
-   rule is the directory's volume's, sp_glob_dir_folds); sort: false keeps
-   the walk's order, which the filesystem gives. */
+   rule is the directory's volume's, sp_glob_dir_folds); sort: false leaves
+   each directory's names in the order the filesystem gives. */
 sp_StrArray *sp_dir_glob_flags(const char *pattern, const char *base, sp_int flags, sp_RbVal sort) {
   SP_GC_ROOT_STR(pattern); SP_GC_ROOT_STR(base); SP_GC_ROOT_RBVAL(sort);
   if (sort.tag != SP_TAG_BOOL)
@@ -1139,29 +1247,9 @@ sp_StrArray *sp_dir_glob_flags(const char *pattern, const char *base, sp_int fla
   int old_dotmatch = sp_glob_dotmatch, old_flags = sp_glob_flags;
   sp_glob_dotmatch = (flags & SP_FNM_DOTMATCH) != 0;
   sp_glob_flags = (int)flags;
-  sp_StrArray *a;
-  if (sort.v.i) a = sp_dir_glob_base(pattern, base);
-  else {
-    a = sp_StrArray_new();
-    SP_GC_ROOT(a);
-    if (pattern) {
-      sp_glob_start();
-      sp_dir_glob_braces(pattern, base, a);
-      sp_glob_finish();
-    }
-    /* drop a repeated path as sp_dir_glob_base does, without sorting */
-    sp_StrIntHash *seen = sp_StrIntHash_new();
-    SP_GC_ROOT(seen);
-    sp_int w = 0;
-    for (sp_int i = 0; i < a->len; i++) {
-      sp_strelem e = a->data[i];
-      const char *k = SP_SEB(e);
-      if (k && sp_StrIntHash_has_key(seen, k)) continue;
-      if (k) sp_StrIntHash_set(seen, k, 1);
-      a->data[w++] = e;
-    }
-    a->len = w;
-  }
+  sp_glob_sorted = sort.v.i != 0;
+  sp_StrArray *a = sp_dir_glob_base(pattern, base);
+  sp_glob_sorted = 1;
   sp_glob_dotmatch = old_dotmatch;
   sp_glob_flags = old_flags;
   return a;
@@ -2897,6 +2985,7 @@ sp_bool sp_file_executable_real(const char *path);
 const char *sp_file_realdirpath(const char *path);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
+sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
 sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
 const char *sp_sockopt_inspect(sp_SockOpt *o);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
@@ -4457,6 +4546,7 @@ typedef struct {
   sp_Enumerator *source, *walk;
   sp_Fiber *fiber;
   sp_PolyArray *items;
+  sp_RbVal memo;   /* each_with_object's object */
   sp_int cursor, arg, index;
   sp_bool cons, exhausted;
 } sp_EnumDerivedRun;
@@ -4464,6 +4554,7 @@ typedef struct {
 static void sp_enum_derived_scan(void *p) {
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)p;
   sp_mark_rbval(run->direct.last);
+  sp_mark_rbval(run->memo);
   sp_gc_mark(run->source);
   if (run->walk) sp_gc_mark(run->walk);
   if (run->fiber) sp_gc_mark(run->fiber);
@@ -4482,6 +4573,7 @@ static sp_EnumDirect *sp_enum_derived_fresh(sp_EnumDirect *direct) {
   run->walk = source;
   run->arg = capture->arg;
   run->cons = capture->cons;
+  run->memo = capture->memo;
   return &run->direct;
 }
 
@@ -4608,6 +4700,7 @@ static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(s
   capture->source = e;
   capture->arg = arg;
   capture->cons = cons;
+  capture->memo = sp_box_nil();
   sp_Enumerator *r = sp_Enumerator_new_direct(&capture->direct, size);
   r->source = e->source;
   return sp_enum_inherit_size(r, e);
@@ -4617,6 +4710,72 @@ sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, 0, FALSE, sp_box_nil());
   r->yields_pair = e->yields_pair;
+  return r;
+}
+
+/* each_entry's step: the item the source yields, several values a step
+   packed into one Array, as CRuby's each_entry yields them */
+static sp_EnumRunStep sp_enum_entries_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  sp_RbVal value;
+  sp_EnumRunStep step = sp_enum_derived_pull(run, feed, &value);
+  if (step != SP_ENUM_RUN_YIELD) {
+    if (step == SP_ENUM_RUN_RETURN) *out = value;
+    return step;
+  }
+  *out = sp_enum_step_item(run->walk->yields_pair, value);
+  return SP_ENUM_RUN_YIELD;
+}
+
+/* Blockless each_entry on a generator or endless Enumerator: its items as
+   they are pulled, so e.each_entry.first runs the generator only to its
+   first yield */
+sp_Enumerator *sp_Enumerator_entries_gen(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_entries_pull, 0, FALSE, e ? e->size : sp_box_nil());
+  sp_gc_wb(r);
+  if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+  r->meth = SPL("each_entry");
+  return r;
+}
+
+/* each_with_object's step: the item the source yields (several values a
+   step packed into one Array) and the object, two values; its walk answers
+   the object */
+static sp_EnumRunStep sp_enum_with_object_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  sp_RbVal value;
+  sp_EnumRunStep step = sp_enum_derived_pull(run, feed, &value);
+  if (step != SP_ENUM_RUN_YIELD) {
+    if (step == SP_ENUM_RUN_RETURN) *out = run->memo;
+    return step;
+  }
+  SP_GC_ROOT_RBVAL(value);
+  sp_PolyArray *pair = sp_PolyArray_new();
+  SP_GC_ROOT(pair);
+  sp_PolyArray_push(pair, sp_enum_step_item(run->walk->yields_pair, value));
+  sp_PolyArray_push(pair, run->memo);
+  *out = sp_box_poly_array(pair);
+  return SP_ENUM_RUN_YIELD;
+}
+
+/* Blockless each_with_object(memo) on a generator or endless Enumerator:
+   the pairs as they are pulled, labeled as sp_enum_pairs_ewo labels the
+   materialized one */
+sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo) {
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(memo);
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_object_pull, 0, FALSE, e ? e->size : sp_box_nil());
+  SP_GC_ROOT(r);
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)r->gen_cap;
+  sp_gc_wb(capture);
+  capture->memo = memo;
+  sp_gc_wb(r);
+  r->yields_pair = SP_PAIR_EACH;
+  if (e) { r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); r->has_src = TRUE; }
+  r->meth = SPL("each_with_object");
+  r->gen_result = memo;
   return r;
 }
 
@@ -7731,9 +7890,35 @@ sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int i
   a->protocol = 0;
   return a;
 }
+/* The sender a recvfrom(2) reports none for (a connected stream, an
+   unbound UNIX peer): CRuby's Addrinfo of an empty sockaddr, whose family
+   is AF_UNSPEC and whose packed form is "" */
+sp_Addrinfo *sp_addrinfo_empty(sp_int stype) {
+  sp_Addrinfo *a = sp_addrinfo_new("", 0, stype, 0);
+  SP_GC_ROOT(a);
+  const char *s = sp_sprintf("%s", "AF_UNSPEC");
+  sp_gc_wb((void *)a); a->afname = sp_str_retained(s);
+  a->afamily = AF_UNSPEC;
+  return a;
+}
 const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
   if (!a) return sp_sprintf("nil");
-  if (strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s SOCK_STREAM>", a->ip);
+  const char *ust = a->socktype == SOCK_DGRAM ? " SOCK_DGRAM"
+                  : a->socktype == SOCK_STREAM ? " SOCK_STREAM"
+#ifdef SOCK_SEQPACKET
+                  : a->socktype == SOCK_SEQPACKET ? " SOCK_SEQPACKET"
+#endif
+#ifdef SOCK_RAW
+                  : a->socktype == SOCK_RAW ? " SOCK_RAW"
+#endif
+                  : "";
+  if (a->afamily == AF_UNSPEC) return sp_sprintf("#<Addrinfo: empty-sockaddr%s>", ust);
+  if (strcmp(a->afname, "AF_UNIX") == 0) {
+    /* as CRuby shows the path: an absolute one as it is, another after
+       "UNIX ", and an empty one as the sockaddr it packs */
+    if (!a->ip || !a->ip[0]) return sp_sprintf("#<Addrinfo: empty-path-AF_UNIX-sockaddr%s>", ust);
+    return sp_sprintf(a->ip[0] == '/' ? "#<Addrinfo: %s%s>" : "#<Addrinfo: UNIX %s%s>", a->ip, ust);
+  }
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
   if (strcmp(a->afname, "AF_INET6") == 0)

@@ -1262,10 +1262,47 @@ static int local_range_held(Compiler *c, int node) {
   return lv && lv->range_held;
 }
 
+/* Can the Array `recv` names hold a Range, by its own sources: a literal
+   with an element that may be one, a local written such a literal in its
+   scope, or a rest parameter a call passed one (range_held) -- a builtin's
+   Method wrapper's rest takes the Method's calls, which no site shows, so
+   any argument. The walk through the locals' writes is bounded: a local
+   written an Array of its own elements would loop. */
+static int g_range_src_depth = 0;
+static int array_src_holds_range(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || g_range_src_depth > 4) return 0;
+  int r = 0;
+  g_range_src_depth++;
+  if (nt_kind(nt, recv) == NK_ArrayNode) {
+    int ne = 0; const int *el = nt_arr(nt, recv, "elements", &ne);
+    for (int k = 0; k < ne && !r; k++)
+      r = nt_kind(nt, el[k]) != NK_SplatNode && value_may_be_range(c, el[k]);
+  }
+  else if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, recv, "name");
+    Scope *sc = comp_scope_of(c, recv);
+    if (vn && sc && comp_scope_rest_param_is(sc, vn)) {
+      LocalVar *lv = scope_local(sc, vn);
+      r = bam_is_wrapper(c, sc->idx) || (lv && lv->range_held);
+    }
+    for (int w = vn && sc ? an_local_writes_named_first(c, vn) : -1; w >= 0 && !r; w = an_local_writes_named_next(w)) {
+      const char *wn = nt_str(nt, w, "name");
+      int v = nt_ref(nt, w, "value");
+      r = comp_scope_of(c, w) == sc && wn && sp_streq(wn, vn) && v >= 0 &&
+          nt_kind(nt, v) == NK_ArrayNode && array_src_holds_range(c, v);
+    }
+  }
+  g_range_src_depth--;
+  return r;
+}
+
 /* One value position of a value that may be a Range: a Range-typed value, a
-   read of a slot one was written into, a Range literal, or a call of a method
-   whose value can be one (Scope.ret_range). A walk that gave up, which a tree
-   cannot cause, may be one. */
+   read of a slot one was written into, a Range literal, a call of a method
+   whose value can be one (Scope.ret_range), or an element read out of an
+   Array that may hold one (array_src_holds_range: `[1..2, "s"][i]`, and the
+   element a splat spreads into a call, read as `r[k]` out of the rest). A
+   walk that gave up, which a tree cannot cause, may be one. */
 static int range_value_arm(const VpLeaf *leaf, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -1279,6 +1316,8 @@ static int range_value_arm(const VpLeaf *leaf, void *ud) {
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver"), mi = -1;
+    static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
+    if (recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_range(c, recv)) return 1;
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, node, nm);
     else if (ty_is_object(comp_ntype(c, recv))) mi = call_target(c, node, ty_object_class(comp_ntype(c, recv)), nm, 0, NULL);
     return mi >= 0 && mi < c->nscopes && c->scopes[mi].ret_range;
@@ -1297,6 +1336,10 @@ int value_may_be_range(Compiler *c, int node) {
   if (node < 0) return 0;
   if (comp_ntype(c, node) == TY_RANGE) return 1;
   return for_each_value_position(c->nt, node, VP_AND_LEFT | VPS_ALL, range_value_arm, c);
+}
+
+int index_may_be_range(Compiler *c, int node) {
+  return value_may_be_range(c, node);
 }
 
 /* Runtime typedefs `sp_<X>` a user class name could redefine. A user class whose
@@ -2707,18 +2750,6 @@ int comp_poly_arm_reader_any(Compiler *c, const char *name, int argc) {
   for (int k = 0; k < c->nclasses; k++)
     if (comp_poly_arm_defines_n(c, k, name, argc) ||
         (!c->classes[k].is_native_class && call_attr_target(c, -1, k, name, CT_ATTR, NULL))) return 1;
-  return 0;
-}
-
-/* Is there a class whose hash is a reader rather than a def? */
-int comp_has_hash_reader(Compiler *c) {
-  int n;
-  const int *owners = comp_name_reader_owners(c, "hash", &n);
-  for (int i = 0; i < n; i++) {
-    int mi = comp_name_responder(c, owners[i], "hash", CT_OWN);
-    /* A reader over an inherited method has its own synthesized def. */
-    if (mi < 0 || nt_int(c->nt, c->scopes[mi].def_node, "reader_over_inherited_def", 0)) return 1;
-  }
   return 0;
 }
 
@@ -4554,11 +4585,11 @@ int comp_comparable_reaches(Compiler *c, int cid) {
    conditions that vary per call (ctor_reachable, an_builtin_only, native arity)
    stay with the consumer. A native class is always listed: its answer depends
    on the call's arity, which the consumer checks. */
-struct pc_entry { char *name; PolyCand *cands; unsigned char *overridden; int n; int fi; struct pc_entry *next; };
+struct pc_entry { char *name; PolyCand *cands; unsigned char *overridden; int n; int fi; unsigned char sg; struct pc_entry *next; };
 #define PC_BUCKETS 4096
 static struct pc_entry *pc_tab[PC_BUCKETS];
 static struct pc_entry *cc_tab[PC_BUCKETS];   /* class methods: comp_cmethod_candidates */
-static struct pc_entry *pf_tab[PC_BUCKETS];   /* per (name, receiver set): comp_poly_candidates_at */
+static struct pc_entry *pf_tab[PC_BUCKETS];   /* per (name, receiver set, sg): comp_*_candidates_at */
 static unsigned pc_gen_stamp; static int pc_nscopes_stamp, pc_nclasses_stamp; static unsigned pc_table_stamp;
 /* Invalidation never frees: a consumer may be iterating a list when a nested
    inference call invalidates the memo (bind_call_params -> infer_type -> this).
@@ -4766,7 +4797,7 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
     (void)pc_memo(c, name);   /* the stamps: a stale table is cleared with pc_tab's */
     unsigned b = (sp_strhash(name) * 31u + (unsigned)fi) % PC_BUCKETS;
     for (e = pf_tab[b]; e; e = e->next)
-      if (e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
+      if (!e->sg && e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
     e = sp_xcalloc(1, sizeof *e);
     e->name = sp_xstrdup(name);
     e->fi = fi;
@@ -5196,6 +5227,8 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
       for (int b = 0; b < PC_BUCKETS; b++) {
         for (struct pc_entry *o = cc_tab[b]; o; ) { struct pc_entry *nx = o->next; o->next = pc_retired; pc_retired = o; o = nx; }
         cc_tab[b] = NULL;
+        for (struct pc_entry *o = pf_tab[b]; o; ) { struct pc_entry *nx = o->next; o->next = pc_retired; pc_retired = o; o = nx; }
+        pf_tab[b] = NULL;
       }
       cc_gen_stamp = sm_gen; cc_nscopes_stamp = c->nscopes; cc_nclasses_stamp = c->nclasses; cc_table_stamp = comp_table_gen;
     }
@@ -5215,6 +5248,44 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
     }
   }
   mtab_leave(c);
+  *n = e->n; return e->cands;
+}
+
+/* The class-method candidates of `name` for the call `id`:
+   comp_cmethod_candidates less the classes/modules the call's receiver never
+   holds as a class value (cls_fact_excludes_class_value), in the same order.
+   Memoized per (name, receiver set) in pf_tab under sg = 1; a receiver with no
+   fact answers the full list itself. */
+const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name, int *n) {
+  int ncc = 0;
+  const PolyCand *p = comp_cmethod_candidates(c, name, &ncc);
+  int recv = id >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
+  int fi = cls_fact_idx(c, recv);
+  if (fi <= 0) { *n = ncc; return p; }
+  struct pc_entry *e = NULL;
+  int memo = sm_frozen && !mv_n;
+  if (memo) {
+    unsigned b = (sp_strhash(name) * 31u + (unsigned)fi + 1u) % PC_BUCKETS;
+    for (e = pf_tab[b]; e; e = e->next)
+      if (e->sg && e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
+    e = sp_xcalloc(1, sizeof *e);
+    e->name = sp_xstrdup(name);
+    e->fi = fi;
+    e->sg = 1;
+    e->next = pf_tab[b]; pf_tab[b] = e;
+  }
+  else {
+    e = sp_xcalloc(1, sizeof *e);
+    e->next = pc_retired; pc_retired = e;
+  }
+  e->cands = ncc ? sp_xmalloc(sizeof *e->cands * (size_t)ncc) : NULL;
+  e->n = 0;
+  int cr = comp_core_class(c, CORE_CLASS_REOPEN);
+  for (int i = 0; i < ncc; i++) {
+    int k = p[i].cls;
+    if (k == cr || !cls_fact_excludes_class_value(c, recv, k))
+      e->cands[e->n++] = p[i];
+  }
   *n = e->n; return e->cands;
 }
 
@@ -7146,17 +7217,17 @@ int allocate_super_reaches_class(Compiler *c, int id) {
   if (!sp_streq(comp_scope_user_name(s), "allocate") || comp_super_shadow(c, s)) return 0;
   /* the class that defines the method: a copy made for a subclass
      (is_cmethod_copy) shares its def with the original */
-  int cid = s->class_id;
+  const Scope *orig = s;
   for (int i = 1; s->is_cmethod_copy && i < c->nscopes; i++)
     if (c->scopes[i].def_node == s->def_node && c->scopes[i].is_cmethod && !c->scopes[i].is_cmethod_copy) {
-      cid = c->scopes[i].class_id;
+      orig = &c->scopes[i];
       break;
     }
+  int cid = orig->class_id;
   if (cid < 0) return 0;
   if (comp_class_is_module(c, &c->classes[cid]) || class_is_exc_subclass(c, cid) ||
       c->classes[cid].is_native_class || class_builtin_parent(c, cid) != -116) return 0;   /* (Object) */
-  int p = comp_super_parent(c, cid, 1);
-  if (p >= 0 && call_target(c, id, p, "allocate", CT_CMETHOD | CT_REACH, NULL) >= 0) return 0;
+  if (cplan_super_target(c, id, orig, NULL) >= 0) return 0;
   /* nor one a module the class extends defines (the super reaches it) */
   for (int i = 1; i < c->nscopes; i++)
     if (c->scopes[i].is_cmethod && c->scopes[i].class_id == cid && c->scopes[i].origin_module_ci > 0 &&

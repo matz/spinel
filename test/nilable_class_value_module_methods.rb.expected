@@ -1,0 +1,21 @@
+false
+5
+6
+4
+Shape
+false
+7
+"Paint"
+:area
+4
+4
+true
+true
+Shape
+"Shape"
+true
+undefined method 'class_eval' for nil
+undefined method 'singleton_class?' for nil
+undefined method 'instance_method' for nil
+[false, Shape, Shape]
+:none

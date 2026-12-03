@@ -180,6 +180,12 @@ static void cf_load_at(CF *f, int c, int v, int line);
 
 /* ---- the pool of sets ---- */
 
+/* Does set s hold any builtin class's Class object, not one named (the
+   set of a builtin's answer, cf_bv_set)? */
+static int cls_set_any_builtin_class(const ClsSet *s) {
+  return s->bc && cls_bk_has(s, CLS_BK_OTHER);
+}
+
 static unsigned cf_set_hash(const ClsSet *s) {
   unsigned h = ((((2166136261u ^ (unsigned)s->all) * 16777619u ^ (unsigned)s->bv) * 16777619u ^ (unsigned)s->os) * 16777619u ^ (unsigned)s->pr) * 16777619u ^ (unsigned)s->bc;
   for (int i = 0; i < s->nw; i++) {
@@ -192,10 +198,11 @@ static unsigned cf_set_hash(const ClsSet *s) {
     h = (h ^ (unsigned)s->bk[i]) * 16777619u;
     h = (h ^ (unsigned)(s->bk[i] >> 32)) * 16777619u;
   }
+  if (s->ec) h = (h ^ 0x9e3779b9u) * 16777619u;
   return h;
 }
 static int cf_set_eq(const ClsSet *a, const ClsSet *b) {
-  if (a->all != b->all || a->n != b->n || a->bv != b->bv || a->os != b->os || a->pr != b->pr || a->bc != b->bc || a->nw != b->nw) return 0;
+  if (a->all != b->all || a->n != b->n || a->bv != b->bv || a->os != b->os || a->pr != b->pr || a->bc != b->bc || a->ec != b->ec || a->nw != b->nw) return 0;
   if (memcmp(a->bk, b->bk, sizeof a->bk)) return 0;
   return !memcmp(a->wi, b->wi, sizeof *a->wi * (size_t)a->nw) && !memcmp(a->w, b->w, sizeof *a->w * (size_t)a->nw);
 }
@@ -323,8 +330,8 @@ static int cf_union_set(CF *f, int a, int b) {
   const ClsSet *x = &f->pool[a], *y = &f->pool[b];
   /* the merge, noting whether it is one of the two (as it is along most
      edges once a set has grown: no lookup then) */
-  int x_has_y = (x->bv | !y->bv) & (x->os | !y->os) & (x->pr | !y->pr) & (x->bc | !y->bc),
-      y_has_x = (y->bv | !x->bv) & (y->os | !x->os) & (y->pr | !x->pr) & (y->bc | !x->bc);
+  int x_has_y = (x->bv | !y->bv) & (x->os | !y->os) & (x->pr | !y->pr) & (x->bc | !y->bc) & (x->ec | !y->ec),
+      y_has_x = (y->bv | !x->bv) & (y->os | !x->os) & (y->pr | !x->pr) & (y->bc | !x->bc) & (y->ec | !x->ec);
   ClsSet s; memset(&s, 0, sizeof s);
   for (int q = 0; q < CLS_BK_WORDS; q++) {
     s.bk[q] = x->bk[q] | y->bk[q];
@@ -349,7 +356,7 @@ static int cf_union_set(CF *f, int a, int b) {
   if (x_has_y) return a;
   if (y_has_x) return b;
   s.bv = (unsigned char)(x->bv | y->bv); s.os = (unsigned char)(x->os | y->os); s.pr = (unsigned char)(x->pr | y->pr);
-  s.bc = (unsigned char)(x->bc | y->bc);
+  s.bc = (unsigned char)(x->bc | y->bc); s.ec = (unsigned char)(x->ec | y->ec);
   s.nw = n; s.w = f->sw; s.wi = f->swi;
   return cf_pool(f, &s);
 }
@@ -2341,13 +2348,33 @@ static int cf_plain_builtin_call(CF *f, const int *argv, int argc, int blk) {
    that only calls it (cf_collect_blk_local, which can't tell an Array's
    `map(&blk)` from a program's): the literal blocks its callers give bind to
    its yields (cf_bind_block), and no program method makes those, so what the
-   builtin yields is anything, as for a parameter that isn't only called */
-static void cf_blk_local_to_builtin(CF *f, int e) {
-  if (!f->blk_local || e < 0 || nt_kind(f->nt, e) != NK_LocalVariableReadNode) return;
+   builtin yields is anything, as for a parameter that isn't only called.
+   Of any other method, the builtin's yields are its own too: what a
+   builtin with a known receiver hands a literal block (an element, the
+   receiver, an argument, a builtin value) reaches its yield arguments,
+   which an Enumerable method on its class reads (cf_each_yields); with
+   recv_el -1 (a receiver that can be anything) they are anything. */
+static void cf_blk_local_to_builtin(CF *f, int e, int recv_el, const int *argv, int argc) {
+  if (e < 0 || nt_kind(f->nt, e) != NK_LocalVariableReadNode) return;
   int om = cf_owner_def(f, e, 1, NULL);
   const char *en = nt_str(f->nt, e, "name");
-  if (om < 0 || !f->blk_local[om] || !en || !sp_streq(en, f->c->scopes[om].blk_param)) return;
-  for (int y = 0; y < CF_YARGS; y++) cf_all(f, f->yarg_el[om][y]);
+  if (om < 0 || !en || !f->c->scopes[om].blk_param || !sp_streq(en, f->c->scopes[om].blk_param)) return;
+  if ((f->blk_local && f->blk_local[om]) || recv_el < 0) {
+    for (int y = 0; y < CF_YARGS; y++) cf_all(f, f->yarg_el[om][y]);
+    return;
+  }
+  for (int y = 0; y < CF_YARGS; y++) {
+    int ye = f->yarg_el[om][y];
+    cf_load(f, recv_el, ye);
+    cf_flow(f, recv_el, ye);
+    cf_each_yields(f, recv_el, ye);
+    cf_add_set(f, ye, cf_bk_any(f));
+    for (int q = 0; q < argc; q++) {
+      NodeKind ak = nt_kind(f->nt, argv[q]);
+      if (ak == NK_BlockArgumentNode || ak == NK_SymbolNode) continue;
+      cf_flow(f, ak == NK_SplatNode ? nt_ref(f->nt, argv[q], "expression") : argv[q], ye);
+    }
+  }
 }
 /* (directed) a proc handed to a builtin as its block (`a.map(&pr)`,
    `Hash.new(&pr)`): the builtin calls it with its receiver or the
@@ -2659,7 +2686,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       if (!sym || sp_streq(sym, "new") || sp_streq(sym, "allocate") || cf_opaque_name(sym)) cf_all(f, v);
       else { CFByName *b = cf_byname(f, sym); for (int q = 0; q < b->n; q++) { cf_flow(f, f->ret_el[b->mi[q]], v); cf_store(f, v, f->ret_el[b->mi[q]]); } }
     }
-    else { cf_proc_value_ready(f, e); cf_unite(f, v, e); cf_builtin_proc_args(f, recv_el, argv, argc); cf_blk_local_to_builtin(f, e); }
+    else { cf_proc_value_ready(f, e); cf_unite(f, v, e); cf_builtin_proc_args(f, recv_el, argv, argc); cf_blk_local_to_builtin(f, e, recv_el, argv, argc); }
   }
   (void)nm;
 }
@@ -3307,11 +3334,17 @@ static int cf_any_new(CF *f, int v, const int *argv, int argc, int blk) {
     cf_construct(f, v, k, argv, argc, blk, "new");
   }
   /* the builtins' `new` the run-time switch reaches (emit_builtin_new_arms,
-     sp_class_value_new_fallback): a String, an Array, a Hash, an Object or
-     an exception, and no Class object */
+     sp_class_value_new_fallback): a String, an Array, a Hash, an Object, an
+     exception, a BasicObject, a Random, a Range, a Time, a Proc, an
+     Enumerator or a Thread
+     primitive (a Queue, a SizedQueue, a Mutex, a ConditionVariable), and no
+     Class object */
   unsigned long long bk[CLS_BK_WORDS];
   memcpy(bk, cls_bk_subtree(c, CORE_EXCEPTION), sizeof bk);
   cf_bk_bit(bk, CORE_STRING); cf_bk_bit(bk, CORE_ARRAY); cf_bk_bit(bk, CORE_HASH); cf_bk_bit(bk, CORE_OBJECT);
+  cf_bk_bit(bk, CORE_BASIC_OBJECT); cf_bk_bit(bk, CORE_RANDOM); cf_bk_bit(bk, CORE_QUEUE);
+  cf_bk_bit(bk, CORE_SIZEDQUEUE); cf_bk_bit(bk, CORE_MUTEX); cf_bk_bit(bk, CORE_CONDITIONVARIABLE);
+  cf_bk_bit(bk, CORE_RANGE); cf_bk_bit(bk, CORE_TIME); cf_bk_bit(bk, CORE_PROC); cf_bk_bit(bk, CORE_ENUMERATOR);
   cf_add_set(f, v, cf_bset_mask(f, 1, 0, 0, bk));
   /* (directed) the builtin's contents are what its arguments were, which
      the walk does not follow here: an element read is anything */
@@ -3325,7 +3358,7 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   Compiler *c = f->c;
   if (!(sp_streq(nm, "new") && cf_any_new(f, v, argv, argc, blk))) cf_add_set_at(f, v, CF_ALL, line);
   /* (anything includes a builtin, which yields where no method of the name does) */
-  if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockArgumentNode) cf_blk_local_to_builtin(f, nt_ref(f->nt, blk, "expression"));
+  if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockArgumentNode) cf_blk_local_to_builtin(f, nt_ref(f->nt, blk, "expression"), -1, NULL, 0);
   /* a reader of the name answers its ivar's object: the call's value holds
      each such object, so what is stored into it (`x.items << y`) reaches the
      containers the readers answer, as on a known receiver. Without it the
@@ -4719,10 +4752,14 @@ static void cf_node(CF *f, int v) {
          class method on what holds it (#11154); ARGV, Float::INFINITY are
          nothing of a class */
       if (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_exc_name(nm)) {
-        /* (its builtin part: a Class object, or a Module's) */
+        /* (its builtin part: a Class object, or a Module's; Enumerator's is
+           told apart, ec) */
         unsigned long long bk[CLS_BK_WORDS] = { 0 };
         cf_bk_bit(bk, CORE_CLASS); cf_bk_bit(bk, CORE_MODULE);
-        cf_add_set(f, v, cf_bset_mask(f, 1, 1, 0, bk));
+        ClsSet s; memset(&s, 0, sizeof s);
+        s.bv = 1; s.bc = 1; memcpy(s.bk, bk, sizeof s.bk);
+        s.ec = (unsigned char)sp_streq(nm, "Enumerator");
+        cf_add_set(f, v, cf_pool(f, &s));
       }
       else cf_add_set(f, v, cf_bk_any(f));   /* (a constant the runtime holds: STDOUT, ENV, Float::INFINITY) */
       return;
@@ -6030,7 +6067,7 @@ static void cf_meet(Compiler *c, const int *df, const ClsSet *dp, int dn, int **
       const ClsSet *o = u == CF_ALL ? ds : us;
       m.nw = o->nw;
       memcpy(mw, o->w, sizeof *mw * (size_t)o->nw); memcpy(mwi, o->wi, sizeof *mwi * (size_t)o->nw);
-      m.bv = o->bv; m.os = o->os; m.pr = o->pr; m.bc = o->bc;
+      m.bv = o->bv; m.os = o->os; m.pr = o->pr; m.bc = o->bc; m.ec = o->ec;
       memcpy(m.bk, o->bk, sizeof m.bk);
     }
     else {
@@ -6043,6 +6080,8 @@ static void cf_meet(Compiler *c, const int *df, const ClsSet *dp, int dn, int **
       m.os = (unsigned char)(us->os && ds->os);
       m.pr = (unsigned char)(us->pr && ds->pr);
       m.bc = (unsigned char)(us->bc && ds->bc);
+      /* (a set of any builtin's Class object holds Enumerator's too) */
+      m.ec = (unsigned char)((us->ec || cls_set_any_builtin_class(us)) && (ds->ec || cls_set_any_builtin_class(ds)));
       for (int i = 0; i < CLS_BK_WORDS; i++) m.bk[i] = us->bk[i] & ds->bk[i];
     }
     for (int i = 0; i < m.nw; i++) m.n += __builtin_popcountll(mw[i]);
@@ -6126,6 +6165,11 @@ const ClsSet *cls_fact_node(Compiler *c, int node) {
   return &c->cls_pool[p];
 }
 
+/* See compiler.h. */
+int cls_fact_may_be_enum_class(Compiler *c, int node) {
+  const ClsSet *s = cls_fact_node(c, node);
+  return !s || s->all || s->ec || cls_set_any_builtin_class(s);
+}
 /* See compiler.h. */
 int cls_fact_may_hold_builtin(Compiler *c, int node, int core) {
   const ClsSet *s = cls_fact_node(c, node);

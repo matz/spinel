@@ -1,0 +1,14 @@
+[1, :d, :m]
+[1, 2, :m]
+[1, [], false, {}]
+[1, [2, 3], false, {}]
+[1, [{flag: true}], false, {}]
+[1, {mode: :z}, :m]
+[10, 20]
+[30]
+"missing keyword: :need"
+"wrong number of arguments (given 3, expected 1..2)"
+[5, :d, :direct]
+[6, [7], true, {extra: 1}]
+[8, :given]
+[6]

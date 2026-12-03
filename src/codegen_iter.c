@@ -1542,8 +1542,11 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
   /* `a.concat(b)` / `a.push(b)` / `a << b` on an Array as the tail: the
      statement form appends in a compound or through a void C call, while the
      call answers the receiver (`def two = yield([1], [2]); two(&:concat)`
-     did not build). */
-  if ((sp_streq(nm, "concat") || sp_streq(nm, "push") || sp_streq(nm, "append") || sp_streq(nm, "<<")) &&
+     did not build). `insert` / `unshift` / `prepend` are the same: with a
+     splat their statement form is a compound cast to void (`f { a.insert(0,
+     *xs) }` did not build). */
+  if ((sp_streq(nm, "concat") || sp_streq(nm, "push") || sp_streq(nm, "append") || sp_streq(nm, "<<") ||
+       sp_streq(nm, "insert") || sp_streq(nm, "unshift") || sp_streq(nm, "prepend")) &&
       nt_ref(nt, id, "receiver") >= 0 && nt_ref(nt, id, "block") < 0 &&
       nt_ref(nt, id, "arguments") >= 0 && ty_is_array(comp_ntype(c, nt_ref(nt, id, "receiver"))))
     return 1;
@@ -2677,7 +2680,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       emit_args_before(c, yargs, yc, NULL, 0, g_pre);
       int kw = nt_argv_kwh(nt, yargs, yc);
       if (kw >= 0 && nt_hash_has_splat(nt, kw)) {
-        int kt = hold_operand_pre(c, kw, repr_of(c, kw).as_ty, 0, ++g_tmp, 1);
+        int kt = hold_operand_pre_repr(c, kw, repr_of(c, kw), ++g_tmp, 1);
         view_hold(view_bind_temp(kw, kt));
       }
       t = hoist_block_proc(c, cb);
@@ -4491,7 +4494,8 @@ int iter_value_answers_recv(Compiler *c, int id) {
          (comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_RANGE ||
           comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_FLOAT_RANGE ||
           comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_STR_RANGE ||
-          comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_TIME_RANGE)) ||
+          comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_TIME_RANGE ||
+          comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_OBJ_RANGE)) ||
         /* a Range of objects' each answers the Range too */
         (sp_streq(name, "each") && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
          comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_OBJ_RANGE);
@@ -8234,6 +8238,33 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       }
       if (rs_np >= 1 && rn && *rn) { emit_indent(b, indent + 1); buf_printf(b, "lv_%s = sp_PolyArray_new();\n", rename_local(rn)); }
       else emit_iter_bind_rest(c, block, rs_np, TY_POLY, elem, b, indent + 1); }
+    emit_loop_body(c, body, b, indent + 1);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    return 1;
+  }
+  /* (a..b).step(n) { |x| ... } over a Range of objects: from the begin by
+     its own `+ n`, as CRuby's range_step reads a non-Numeric begin
+     (sp_orange_step_init), so an endless one runs until the block breaks */
+  if (sp_streq(name, "step") && rt == TY_OBJ_RANGE) {
+    int args = nt_ref(nt, id, "arguments"); int sargc = 0;
+    const int *sargv = args >= 0 ? nt_arr(nt, args, "arguments", &sargc) : NULL;
+    if (sargc != 1 || nt_kind(nt, sargv[0]) == NK_SplatNode) return 0;
+    int tr = ++g_tmp, tn = ++g_tmp, tv = ++g_tmp, ts = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "sp_ObjRange *_t%d = ", tr); emit_expr(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d);\n", tr);
+    emit_indent(b, indent);
+    buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, sargv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", tn);
+    emit_indent(b, indent);
+    buf_printf(b, "sp_RbVal _t%d = _t%d->first; SP_GC_ROOT_RBVAL(_t%d);\n", tv, tr, tv);
+    emit_indent(b, indent);
+    buf_printf(b, "for (int _t%d = sp_orange_step_init(_t%d, _t%d, 1); _t%d; _t%d = sp_orange_step_next(_t%d, &_t%d, _t%d, _t%d)) {\n",
+               ts, tr, tn, ts, ts, tr, tv, tn, ts);
+    char elem[32]; snprintf(elem, sizeof elem, "_t%d", tv);
+    if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, elem, b, indent + 1);
+    { int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
+      emit_iter_bind_rest(c, block, rs_np, TY_POLY, elem, b, indent + 1); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     return 1;

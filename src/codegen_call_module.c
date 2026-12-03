@@ -107,14 +107,17 @@ static void emit_file_join_args(Compiler *c, const int *argv, int argc, int boxe
   buf_printf(b, "}, %d); })", argc);
 }
 
-/* Dir.glob(pattern, base:, sort:, flags:): one pattern with sort: or flags:;
-   a lone base: keeps its own route. The pattern and the keyword values are
-   evaluated once, in source order, and handed boxed to
-   sp_dir_glob_keywords, which reads them. */
+/* Dir.glob(pattern, base:, sort:, flags:): a pattern or an Array of them,
+   with any of the keywords; one String pattern with a lone base: keeps its
+   own route. The pattern and the keyword values are evaluated once, in source
+   order, and handed boxed to sp_dir_glob_keywords, which reads them. */
 static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, Buf *b) {
   const NodeTable *nt = c->nt;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
-  if (en < 1 || en > 3 || ty_is_array(comp_ntype(c, pattern)) || nt_kind(nt, pattern) == NK_ArrayNode) return 0;
+  if (en < 1 || en > 3 || nt_kind(nt, pattern) == NK_SplatNode) return 0;
+  /* a boxed pattern may hold an Array of patterns, which the runtime reads */
+  int many = ty_is_array(comp_ntype(c, pattern)) || nt_kind(nt, pattern) == NK_ArrayNode ||
+             repr_of(c, pattern).kind == RK_BOXED;
   int nodes[5], n = 1, bi = -1, si = -1, fi = -1;
   nodes[0] = pattern;
   if (flags >= 0) { fi = n; nodes[n++] = flags; }
@@ -129,7 +132,7 @@ static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, B
     else return 0;
     nodes[n++] = val;
   }
-  if (si < 0 && fi < 0) return 0;
+  if (si < 0 && fi < 0 && !many) return 0;
   buf_puts(b, "({ ");
   int first = emit_rooted_arg_list(c, nodes, n, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
   buf_printf(b, "sp_dir_glob_keywords(_t%d", first);
@@ -948,7 +951,8 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     /* Dir.glob(pattern, base: dir): a lone base: keyword; nil is the current directory */
     if (sp_streq(name, "glob") && argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode &&
-        !ty_is_array(comp_ntype(c, argv[0]))) {
+        !ty_is_array(comp_ntype(c, argv[0])) && nt_kind(nt, argv[0]) != NK_ArrayNode &&
+        repr_of(c, argv[0]).kind != RK_BOXED) {
       int en = 0; (void)nt_arr(nt, argv[1], "elements", &en);
       int bv = kwh_lookup(nt, argv[1], "base");
       if (en == 1 && bv >= 0) {
@@ -965,31 +969,52 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* Dir.glob(pattern, flags, base:, sort:): the positional flags beside the keywords */
     if (sp_streq(name, "glob") && argc == 3 && nt_kind(nt, argv[2]) == NK_KeywordHashNode &&
         nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
+        !nt_pass_flag(nt, id, NT_PF_DIR_AREF) &&
         emit_dir_glob_options(c, argv[0], argv[2], argv[1], b)) return 1;
     /* Dir.glob(pattern, flags): a positional flag word with no keyword, which
-       sp_dir_glob_keywords reads as flags: does. The Dir[] surface alias
-       is marked builtin-only and keeps its multiple-pattern route. */
+       sp_dir_glob_keywords reads as flags: does, over a pattern or an Array
+       of them. Dir[] (NT_PF_DIR_AREF) keeps its multiple-pattern route. */
     if (sp_streq(name, "glob") && argc == 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode &&
         nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
-        nt_kind(nt, argv[0]) != NK_ArrayNode && !ty_is_array(comp_ntype(c, argv[0])) &&
-        !cplan_builtin_call(c, id)) {
+        !nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
       buf_puts(b, "({ ");
       int first = emit_rooted_arg_list(c, argv, 2, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
       buf_printf(b, "sp_dir_glob_keywords(_t%d, sp_box_nil(), _t%d, 1, sp_box_nil(), 0); })", first, first + 1);
       return 1;
     }
     /* Dir[*pats] / Dir.glob(*pats), and Dir[a, b]: every pattern a splat
-       holds or an argument names, gathered into one list for the union */
+       holds or an argument names, gathered into one list for the union.
+       Dir[a, b, base:, sort:] (NT_PF_DIR_AREF) hands the list and its
+       keywords to sp_dir_glob_keywords, the keyword values evaluated after
+       the patterns, in source order. */
     if (sp_streq(name, "glob") && argc >= 1 &&
         (argc > 1 || nt_kind(nt, argv[0]) == NK_SplatNode)) {
-      int pats = 1;
-      for (int ai = 0; ai < argc; ai++)
+      int pats = 1, kwh = -1, npat = argc;
+      if (argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
+        kwh = argv[argc - 1]; npat = argc - 1;
+      }
+      for (int ai = 0; ai < npat; ai++) {
         if (nt_kind(nt, argv[ai]) == NK_KeywordHashNode || comp_ntype(c, argv[ai]) == TY_INT ||
             nt_kind(nt, argv[ai]) == NK_ConstantPathNode) pats = 0;
+      }
+      int kvals[2], kn = 0, bi = -1, si = -1;
+      if (kwh >= 0) {
+        int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
+        if (en < 1 || en > 2) pats = 0;
+        for (int k = 0; pats && k < en; k++) {
+          int key = nt_kind(nt, els[k]) == NK_AssocNode ? nt_ref(nt, els[k], "key") : -1;
+          int val = key >= 0 ? nt_ref(nt, els[k], "value") : -1;
+          const char *kname = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+          if (!kname || val < 0) pats = 0;
+          else if (sp_streq(kname, "base") && bi < 0) { bi = kn; kvals[kn++] = val; }
+          else if (sp_streq(kname, "sort") && si < 0) { si = kn; kvals[kn++] = val; }
+          else pats = 0;
+        }
+      }
       if (pats) {
         int tl = ++g_tmp;
         buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tl, tl);
-        for (int ai = 0; ai < argc; ai++) {
+        for (int ai = 0; ai < npat; ai++) {
           if (nt_kind(nt, argv[ai]) == NK_SplatNode) {
             int ts = ++g_tmp, ti = ++g_tmp;
             buf_printf(b, " { sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(", ts);
@@ -1001,6 +1026,19 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           else {
             buf_printf(b, " sp_PolyArray_push(_t%d, ", tl); emit_boxed(c, argv[ai], b); buf_puts(b, ");");
           }
+        }
+        if (kwh >= 0) {
+          int kt[2];
+          for (int k = 0; k < kn; k++) {
+            kt[k] = ++g_tmp;
+            buf_printf(b, " sp_RbVal _t%d = ", kt[k]); emit_boxed(c, kvals[k], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", kt[k]);
+          }
+          buf_printf(b, " sp_dir_glob_keywords(sp_box_poly_array(_t%d), ", tl);
+          if (bi >= 0) buf_printf(b, "_t%d", kt[bi]); else buf_puts(b, "sp_box_nil()");
+          buf_puts(b, ", sp_box_nil(), 0, ");
+          if (si >= 0) buf_printf(b, "_t%d, 1); })", kt[si]); else buf_puts(b, "sp_box_nil(), 0); })");
+          return 1;
         }
         buf_printf(b, " sp_dir_glob_multi(sp_box_poly_array(_t%d)); })", tl);
         return 1;
@@ -2042,6 +2080,18 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
       if (is_unix && argc == 1) {
         buf_puts(b, "sp_addrinfo_new("); emit_str_expr(c, argv[0], b);
         buf_puts(b, ", 0, sp_sock_const(\"SOCK_STREAM\"), 1)");
+        return 1;
+      }
+      /* Addrinfo.unix(path, socktype): a Symbol, a String or an Integer
+         names the type, as Socket.new reads it; nil is SOCK_STREAM. The
+         path is evaluated first, as Ruby does. */
+      if (is_unix && argc == 2) {
+        int tp = ++g_tmp, tt = ++g_tmp;
+        buf_printf(b, "({ const char *_t%d = ", tp); emit_str_expr(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", tp, tt);
+        if (comp_ntype(c, argv[1]) == TY_NIL) buf_puts(b, "sp_sock_const(\"SOCK_STREAM\")");
+        else emit_sock_family_arg(c, argv[1], 0, b);
+        buf_printf(b, "; sp_addrinfo_new(_t%d, 0, _t%d, 1); })", tp, tt);
         return 1;
       }
     }

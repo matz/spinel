@@ -1651,43 +1651,66 @@ static const char *enclosing_def_name(Compiler *c, int id) {
   return s && s->name ? comp_scope_def_name(c, s) : NULL;
 }
 
+/* Is node id a way to call a method named m by another name: a Method of it (`method(:m)`, `instance_method(:m)`),
+   whose `call` takes a block, or an alias? A name only the run gives counts as the name. */
+static int calls_method_by_another_name(const NodeTable *nt, int id, const char *m) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_AliasMethodNode) return spelled_name(nt, nt_ref(nt, id, "old_name"), m) == 1;
+  if (k != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, id, "name");
+  if (sp_streq(cn, "method") || sp_streq(cn, "public_method") || sp_streq(cn, "instance_method") ||
+      sp_streq(cn, "public_instance_method") || sp_streq(cn, "singleton_method"))
+    return spelled_name(nt, call_arg(nt, id, 0), m) != 0;
+  return sp_streq(cn, "alias_method") && spelled_name(nt, call_arg(nt, id, 1), m) != 0;
+}
+
 #define MAY_GET_BLOCK_MAX_DEPTH 32
 
 /* Can a method named m be given a block? A block starts where one is written: a call of m (or a send of :m) with a
-   block or a `&` argument, or a super with one from a method named m, which reaches m in an ancestor. It travels
-   along `...`: a call of m (or a super from m) that passes `...` on hands m its own method's block only when that
-   method can be given one, so a forwarding chain with no block at its entry gives m none. seen holds the names on
-   the chain being followed (a cycle adds nothing); a chain longer than the bound counts as one, as master answers. */
-static int method_may_get_block_from(Compiler *c, const char *m, const char **seen, int depth) {
-  const NodeTable *nt = c->nt;
-  if (depth >= MAY_GET_BLOCK_MAX_DEPTH) return 1;
-  for (int i = 0; i < depth; i++)
-    if (sp_streq(seen[i], m)) return 0;
-  seen[depth] = m;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    int reaches = 0;
-    if (k == NK_CallNode) {
-      const char *cn = nt_str(nt, id, "name");
-      reaches = sp_streq(cn, m) || ((sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) &&
-                                    spelled_name(nt, call_arg(nt, id, 0), m) != 0);
-    } else if (nt_is_super_kind(k)) {
-      const char *e = enclosing_def_name(c, id);
-      reaches = e && sp_streq(e, m);
-    }
-    if (!reaches) continue;
-    int blk = nt_ref(nt, id, "block");
-    if (blk >= 0 && !synthesized_block(nt, blk)) return 1;
-    if (!call_forwards_args(c, id)) continue;
-    const char *from = enclosing_def_name(c, id);
-    if (!from || method_may_get_block_from(c, from, seen, depth + 1)) return 1;
-  }
-  return 0;
-}
-
+   block or a `&` argument, or a super with one from a method named m, which reaches m in an ancestor. A Method or an
+   alias of m counts as one, as program_calls_with_block has it. It travels along `...`: a call of m (or a super from
+   m) that passes `...` on hands m its own method's block only when that method can be given one, so a forwarding
+   chain with no block at its entry gives m none. The methods the chain reaches are searched once each, nearest
+   first (a cycle adds nothing); one more than the bound of forwarding calls away counts as given a block, as master
+   answers. */
 static int method_may_get_block(Compiler *c, const char *m) {
-  const char *seen[MAY_GET_BLOCK_MAX_DEPTH];
-  return method_may_get_block_from(c, m, seen, 0);
+  const NodeTable *nt = c->nt;
+  const char **names = NULL;
+  int *depth = NULL, nn = 0, cap_names = 0, cap_depth = 0, found = 0;
+  SP_VEC_ENSURE(names, cap_names, 1, 8);
+  SP_VEC_ENSURE(depth, cap_depth, 1, 8);
+  names[nn] = m; depth[nn++] = 0;
+  for (int q = 0; q < nn && !found; q++) {
+    const char *cur = names[q];
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (calls_method_by_another_name(nt, id, cur)) { found = 1; break; }
+      int reaches = 0;
+      if (k == NK_CallNode) {
+        const char *cn = nt_str(nt, id, "name");
+        reaches = sp_streq(cn, cur) || ((sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) &&
+                                        spelled_name(nt, call_arg(nt, id, 0), cur) != 0);
+      } else if (nt_is_super_kind(k)) {
+        const char *e = enclosing_def_name(c, id);
+        reaches = e && sp_streq(e, cur);
+      }
+      if (!reaches) continue;
+      int blk = nt_ref(nt, id, "block");
+      if (blk >= 0 && !synthesized_block(nt, blk)) { found = 1; break; }
+      if (!call_forwards_args(c, id)) continue;
+      const char *from = enclosing_def_name(c, id);
+      if (!from || depth[q] + 1 >= MAY_GET_BLOCK_MAX_DEPTH) { found = 1; break; }
+      int seen = 0;
+      for (int i = 0; i < nn && !seen; i++) seen = sp_streq(names[i], from);
+      if (seen) continue;
+      SP_VEC_ENSURE(names, cap_names, nn + 1, 8);
+      SP_VEC_ENSURE(depth, cap_depth, nn + 1, 8);
+      names[nn] = from; depth[nn++] = depth[q] + 1;
+    }
+  }
+  free(names);
+  free(depth);
+  return found;
 }
 
 /* Does call or super id hand a block on: a block literal written in the source, a `&` argument written there, or
@@ -1714,15 +1737,7 @@ static int program_calls_with_block(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (k == NK_AliasMethodNode && spelled_name(nt, nt_ref(nt, id, "old_name"), name) == 1) return 1;
-    if (k == NK_CallNode) {
-      const char *cn = nt_str(nt, id, "name");
-      if ((sp_streq(cn, "method") || sp_streq(cn, "public_method") || sp_streq(cn, "instance_method") ||
-           sp_streq(cn, "public_instance_method") || sp_streq(cn, "singleton_method")) &&
-          spelled_name(nt, call_arg(nt, id, 0), name) != 0)
-        return 1;
-      if (sp_streq(cn, "alias_method") && spelled_name(nt, call_arg(nt, id, 1), name) != 0) return 1;
-    }
+    if (calls_method_by_another_name(nt, id, name)) return 1;
     if ((k != NK_CallNode && !nt_is_super_kind(k)) || !passes_block(c, id)) continue;
     if (k == NK_CallNode) {
       const char *cn = nt_str(nt, id, "name");

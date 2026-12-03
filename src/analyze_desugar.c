@@ -7905,8 +7905,10 @@ int step_kw_own_method(Compiler *c, int id) {
 void step_kw_positional(Compiler *c, NodeTable *nt, int id, int args, int to_v, int by_v, int by_first) {
   int sc = c->nscope[id], base = nt->count;
   Scope *scp = comp_scope_of(c, id);
-  /* by: nil is the default step, where a positional nil step raises */
+  /* by: nil is the default step, where a positional nil step raises (and
+     so is a by: that holds nil at run time: step_by marks the call) */
   if (by_v >= 0 && nt_kind(nt, by_v) == NK_NilNode) { by_v = -1; by_first = 0; }
+  if (by_v >= 0) nt_node_set_int(nt, id, "step_by", 1);
   if (by_v < 0) { by_v = nt_new_node(nt, "IntegerNode"); nt_node_set_int(nt, by_v, "value", 1); }
   /* step(by: B) alone is endless: the positional form's nil limit */
   if (to_v < 0) { to_v = nt_new_node(nt, "NilNode"); by_first = 0; }

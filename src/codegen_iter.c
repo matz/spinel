@@ -8543,7 +8543,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = ", tl); emit_boxed(c, sargv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", tl);
     emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = ", ts);
-    if (sargc >= 2) emit_boxed(c, sargv[1], b); else buf_puts(b, "sp_box_int(1)");
+    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_POLY, !nt_int(nt, id, "step_by", 0), b)) emit_boxed(c, sargv[1], b); } else buf_puts(b, "sp_box_int(1)");
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", ts);
     emit_indent(b, indent);
     /* a boxed limit that holds nil is no end: the walk goes on until the
@@ -8574,7 +8574,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       int tr = step_recv_hoists(c, id, sargc, sargv) ? step_bind_recv(c, id, recv, "sp_int", emit_step_recv_int, sargc, sargv, b, indent) : 0;
       int t = ++g_tmp, ts = ++g_tmp;
       emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
-      if (sargc >= 2) emit_int_expr(c, sargv[1], b); else buf_puts(b, "1");
+      if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_INT, !nt_int(nt, id, "step_by", 0), b)) emit_int_expr(c, sargv[1], b); } else buf_puts(b, "1");
       buf_puts(b, ";\n");
       emit_indent(b, indent);
       buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
@@ -8612,7 +8612,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       }
       emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
       if (sargc >= 2) {
-        Buf sbf; memset(&sbf, 0, sizeof sbf); emit_int_expr(c, sargv[1], &sbf);
+        Buf sbf; memset(&sbf, 0, sizeof sbf);
+        if (!emit_num_step_poly(c, sargv[1], TY_INT, !nt_int(nt, id, "step_by", 0), &sbf)) emit_int_expr(c, sargv[1], &sbf);
         lit_s_ok = c_int_literal_text(sbf.p, &lit_s);
         buf_puts(b, sbf.p ? sbf.p : "0");
         free(sbf.p);
@@ -8655,7 +8656,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        boxed receiver's Float arm) unboxes, a typed Integer widens, and a
        non-Numeric is CRuby's TypeError rather than a C build error (#4774) */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", ts);
-    if (sargc >= 2) emit_float_expr(c, sargv[1], b); else buf_puts(b, "1.0");
+    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "1.0");
     buf_puts(b, ";\n");
     /* a nil limit is ruby_float_step's infinite end in the step's direction */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl);

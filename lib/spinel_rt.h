@@ -5538,6 +5538,31 @@ static sp_RbVal sp_poly_int_ceildiv(sp_RbVal v, sp_RbVal d) {
   sp_RbVal q = sp_poly_div_m(v, nd); SP_GC_ROOT_RBVAL(q);
   return sp_poly_neg(q);
 }
+/* Numeric#step's step held boxed: CRuby asks it `step > 0` before it
+   compares the limit (num_step_negative_p), so a String, a Symbol or a Time
+   is the failed comparison's ArgumentError, a Hash its to_hash TypeError,
+   and an Array, a Range, true or false (no `>`) the coercion's TypeError.
+   nil is the default step 1, or, as a positional step with a block,
+   `nil_raises`, CRuby's "step must be numeric". Any other value passes on
+   unchanged to the walk's own conversion. */
+static sp_RbVal sp_num_step_chk(sp_RbVal s, int nil_raises) SP_UNUSED;
+static sp_RbVal sp_num_step_chk(sp_RbVal s, int nil_raises) {
+  if (s.tag == SP_TAG_INT || s.tag == SP_TAG_FLT) return s;
+  if (s.tag == SP_TAG_NIL) {
+    if (nil_raises) sp_raise_cls("TypeError", "step must be numeric");
+    return sp_box_int(1);
+  }
+  if (sp_rbval_is_string(s) || s.tag == SP_TAG_SYM || (s.tag == SP_TAG_OBJ && s.cls_id == SP_BUILTIN_TIME))
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
+  if (s.tag == SP_TAG_BOOL)
+    sp_raise_cls("TypeError", s.v.b ? "0 can't be coerced into TrueClass" : "0 can't be coerced into FalseClass");
+  if (s.tag != SP_TAG_OBJ) return s;
+  if (sp_poly_is_hash_kind(s.cls_id)) sp_raise_cls("TypeError", "no implicit conversion of Integer into Hash");
+  if (sp_poly_is_array_kind(s.cls_id) || s.cls_id == SP_BUILTIN_RANGE || s.cls_id == SP_BUILTIN_FLOAT_RANGE ||
+      s.cls_id == SP_BUILTIN_STR_RANGE || s.cls_id == SP_BUILTIN_TIME_RANGE || s.cls_id == SP_BUILTIN_OBJ_RANGE)
+    sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
+  return s;
+}
 /* allbits? / anybits? / nobits? on a boxed receiver: an Integer pair tests
    in the word; a Bignum on either side tests in the Bignum, where a negative
    receiver is sign-extended past the mask exactly as CRuby's is (`-1` covers

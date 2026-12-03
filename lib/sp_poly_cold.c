@@ -8375,6 +8375,30 @@ static sp_Time *sp_time_new_list_in(sp_int argc, const sp_RbVal *av, sp_PolyPoly
   f[6] = zone;
   return sp_time_new_list(7, f);
 }
+/* Is cn of an exception family whose initialize takes arguments past the
+   message: KeyError's key:, NameError's name (and NoMethodError's args and
+   private flag), receiver: of all four? */
+static int sp_exc_attrs_family(const char *cn) {
+  return sp_exc_cls_matches(cn, "KeyError") || sp_exc_cls_matches(cn, "NameError") ||
+         sp_exc_cls_matches(cn, "FrozenError");
+}
+/* `k.new(...)` on such a class held in a value: built as the static
+   `NameError.new(...)` builds it (emit_exc_new_runtime_args), recording no
+   key or receiver the arguments do not give, so #receiver and #key answer
+   CRuby's ArgumentError. A class whose reopening defines initialize is
+   built by it. */
+static sp_RbVal sp_exc_attrs_value_new(const char *cn, sp_int argc, const sp_RbVal *av, sp_RbVal kw) {
+  SP_GC_ROOT_RBVAL(kw);
+  if (sp_user_exc_new_fn && kw.tag == SP_TAG_NIL) {
+    void *made = sp_user_exc_new_fn(cn, argc, av);
+    if (made) return sp_box_obj(made, SP_BUILTIN_EXCEPTION);
+  }
+  sp_Exception *e = sp_exc_new(cn, sp_str_empty); SP_GC_ROOT(e);
+  e->has_recv = 0;
+  if (sp_exc_cls_matches(cn, "KeyError")) e->has_key = 0;
+  (void)sp_exc_attrs_super(e, argc, av, kw);
+  return sp_box_obj(e, SP_BUILTIN_EXCEPTION);
+}
 sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
   SP_GC_ROOT(blk);
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(av[argc - 1]);
@@ -8382,6 +8406,9 @@ sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int arg
   /* keywords spread from empty Hashes are no argument */
   if (!kw || kw->len == 0) return sp_class_value_new_fallback_blk(cls, cn, argc - 1, av, blk);
   if (cn && !strcmp(cn, "Time")) return sp_box_obj(sp_time_new_list_in(argc - 1, av, kw), SP_BUILTIN_TIME);
+  /* receiver: and key: are keywords of these exceptions' initialize */
+  if (cn && !(cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i)) && sp_exc_attrs_family(cn))
+    return sp_exc_attrs_value_new(cn, argc - 1, av, av[argc - 1]);
   /* a `new` that takes no keywords takes them as one positional Hash */
   return sp_class_value_new_fallback_blk(cls, cn, argc, av, blk);
 }
@@ -8445,6 +8472,7 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
     sp_sysexit_super(e, argc, av);
     return sp_box_obj(e, SP_BUILTIN_EXCEPTION);
   }
+  if (cn && sp_exc_attrs_family(cn)) return sp_exc_attrs_value_new(cn, argc, av, sp_box_nil());
   if (cn && (!strcmp(cn, "Exception") || sp_exc_parent_of_name(cn))) {
     /* a program's reopening that defines initialize builds it, as K.new does */
     if (sp_user_exc_new_fn) {

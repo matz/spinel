@@ -1,0 +1,27 @@
+ArgumentError
+:foo
+"M"
+7
+ArgumentError
+5
+:bar
+[1, 2]
+true
+"M"
+"no receiver is available"
+ArgumentError
+"NameError"
+{a: 1}
+:a
+"K"
+"no key is available"
+"no receiver is available"
+"s"
+"no receiver is available"
+"S"
+"wrong number of arguments (given 2, expected 0..1)"
+MyNameError
+:nm
+"N"
+"no receiver is available"
+[NameError, :zz]

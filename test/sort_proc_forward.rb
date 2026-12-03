@@ -26,3 +26,9 @@ none = ARGV.empty? ? nil : proc { |x, y| y <=> x }
 p [3, 1, 2].sort(&none)
 p [3, 1, 2].max(&none)
 p [3, 1, 2].minmax(&none)
+
+# the forward's own block, through a send the method is inlined into
+def fwd(t, m, *a, &b) = t.__send__(m, *a, &b)
+p fwd([3, 1, 2], :max) { |x, y| y <=> x }
+p fwd([3, 1, 2], :min) { |x, y| y <=> x }
+p fwd([3, 1, 2], :sort) { |x, y| y <=> x }

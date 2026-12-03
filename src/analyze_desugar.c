@@ -15954,7 +15954,10 @@ int desugar_value_callable_forwards(Compiler *c) {
     Scope *fms = comp_scope_of(c, id);
     int own = anon || (nt_kind(nt, ex) == NK_LocalVariableReadNode && fms && fms->blk_param &&
                        nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), fms->blk_param));
-    int by_block_given = own && blockless_form && fwd_method_called_blockless(c, fms);
+    /* (the method's own block is tested by block_given? wherever it may be
+       nil: read as a value, it is none where the method is inlined) */
+    int by_block_given = own && blockless_form &&
+                         (fwd_method_called_blockless(c, fms) || blk_nilable || fill_nilable);
     if (by_block_given) fill_nilable = blk_nilable = 0;
     /* The hoist and the nil test below rewrite the `&` node in place, and
        the arms of a send share their send's (dyn_send_arms): this arm takes

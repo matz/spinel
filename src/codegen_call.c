@@ -33366,15 +33366,6 @@ int strbuf_self_reader_slot(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   return !cplan_overridden(c, cid, name, 0) || reader_override_handle_arms(c, id, cid, name, 0);
 }
-/* Does receiverless call id read an attr reader's slot that holds a String
-   handle and hand that handle out (emit_implicit_self_member's slot read,
-   a call marked to keep it), not a copy? (The seal asks it too:
-   strbuf_flow_carries.) */
-int strbuf_self_reader_handle(Compiler *c, int id) {
-  if (!strbuf_self_reader_slot(c, id)) return 0;
-  Repr rp = repr_of(c, id);
-  return rp.handle;
-}
 
 /* The type the dispatch for call `id` (mi its method on dispatch_cid)
    answers where the call is typed boxed and the dispatch narrower, which the

@@ -1676,7 +1676,6 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
 static int strbuf_call_result_may_nil(Compiler *c, int recv) {
   return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && repr_of(c, recv).as_ty == TY_STRBUF;
 }
-static int strbuf_route_recv(Compiler *c, int id, int recv, Buf *out);
 int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
   int held = ran_first_handle(recv);
   NodeKind k = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
@@ -1702,7 +1701,7 @@ int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
       return 2;
     }
   }
-  return strbuf_route_recv(c, id, recv, out) ? 2 : 0;
+  return emit_recv_route_handle(c, id, recv, out) ? 2 : 0;
 }
 /* See codegen_internal.h. */
 int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *out) {
@@ -1821,15 +1820,6 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
   free(hb.p);
   return 1;
 }
-/* See codegen_internal.h. */
-int strbuf_recv_handle_any(Compiler *c, int id, int recv, Buf *out, Buf *lb) {
-  int hr = strbuf_recv_handle(c, id, recv, out);
-  if (hr) return hr;
-  return emit_recv_route_handle(c, id, recv, lb) ? 2 : 0;
-}
-static int strbuf_route_recv(Compiler *c, int id, int recv, Buf *out) {
-  return emit_recv_route_handle(c, id, recv, out);
-}
 
 /* --share-strings: is v `x.to_s` on a box or a variable's handle (either may
    be nil), which a box takes as the receiver's own String, nil's ""
@@ -1901,7 +1891,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      HANDLE, not the buffer, so the two names denote one object: a later
      `s1 << x` shows through s2 and `s1.equal?(s2)` is true (#3227). */
   Buf srefV; memset(&srefV, 0, sizeof srefV);
-  LocalVar *vlv = NULL;
   Repr rpv = repr_of(c, v);
   /* a String's dup or clone where the program keeps instance variables on
      Strings (Compiler.bivar_table): the new String is made as a handle so
@@ -1920,22 +1909,8 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      removes is the String itself (#8328 step 5) */
   else if (one_str_elem_call(c, v, TY_UNKNOWN))
     strh_elem_handle_text(c, v, b);
-  else if (emit_strbuf_ivar_write_handle(c, v, b)) { }
-  /* A chained assignment (`u = t = s`) whose inner target is the handle too:
-     run the inner write, then alias ITS handle. Wrapping the write's value
-     as a fresh String forked u off the object t and s share. */
-  else if (nt_kind(c->nt, v) == NK_LocalVariableWriteNode &&
-           nt_str(c->nt, v, "name") &&
-           (vlv = scope_local(comp_scope_of(c, v), nt_str(c->nt, v, "name"))) &&
-           repr_of_slot(c, vlv).handle) {
-    buf_puts(b, "({ (void)(");
-    emit_expr_for_effect(c, v, b);
-    buf_puts(b, "); ");
-    emit_local_ref(c, v, nt_str(c->nt, v, "name"), b);
-    buf_puts(b, "; })");
-  }
-  /* any other write whose slot holds the rule's handle (a local's `||=`,
-     an ivar's `&&=`, a class variable's): that handle */
+  /* any write whose slot holds a handle (local, ivar, global, cvar, `||=`, `&&=`):
+     recover its handle via SP_STR_HDL */
   else if (emit_strbuf_write_handle(c, v, b)) { }
   else if (emit_strbuf_io_read(c, nt_paren_single(c->nt, v), b) || emit_boxed_to_s_handle(c, v, b)) { }
   /* a demand-marked read (a reader call, a container element) already
@@ -1984,13 +1959,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
     buf_puts(b, "sp_poly_as_strbuf(");
     emit_narrowed_box_mutator(c, v, b);
     buf_puts(b, ")");
-  }
-  else if (rpv.kind == RK_BOXED || strbuf_boxed_elem_read(c, v)) {
-    /* a container element read hands out the element's BOXED handle: take the
-       handle out of the box, so the local and the element are one object and
-       a mutation through either shows in the other (#3941) */
-    /* (one representation: the read can be of any face) */
-    buf_puts(b, "SP_STR_HDL("); emit_expr(c, v, b); buf_puts(b, ")");
   }
   else {
     /* otherwise a mutable-string local wraps the (const char*) RHS in a

@@ -113,7 +113,10 @@ typedef struct {
   unsigned char posmask, himask, kind, pm_flags, rmask, depth;
   unsigned char hpos[6];
 } SpNode;
-_Static_assert(sizeof(SpNode) == 128, "SpNode fits in 2 cache lines (128 bytes)");
+/* 128 bytes with 64-bit pointers; a 32-bit target's pointers make it smaller,
+   so there it only has to fit in the same two cache lines. */
+_Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 128,
+               "SpNode fits in 2 cache lines (128 bytes)");
 
 /* Parse inputs for each closed autoload registration. The Compiler's copy
    adds the load record's slot and declaration ownership. */

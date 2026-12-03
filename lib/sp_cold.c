@@ -1907,7 +1907,7 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
   }
   return sp_box_obj(h, SP_BUILTIN_STRBUF);
 }
-const char *sp_process_argv0(void) { return sp_title_argv0; }
+const char *sp_process_argv0(void) { return sp_env_str(sp_title_argv0); }
 
 sp_PolyArray *sp_process_getrlimit_at(sp_RbVal res, const char *name) {
   SP_GC_ROOT_RBVAL(res);

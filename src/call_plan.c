@@ -833,9 +833,10 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      so that call keeps the builtin's, as before the def. One in a block the
      record runs at once (`[1].map { |o| o.tap }`) has its statement's
      point, where the record answers below. */
-  if (cplan_root_keeps_builtin(c, call, cls, name)) return;
+  int in_clo = cplan_root_keeps_builtin(c, call, cls, name);
   int rci = comp_core_class(c, root);
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
+  if (mi >= 0 && in_clo) return;
   /* Where the builtin has the name, the program's def answers only if the
      load record has it live at the call: a def under any condition, one that
      runs or not, keeps the builtin's. */
@@ -845,7 +846,8 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      which a Numeric's or a NilClass's must not stand for) */
   if (mi >= 0 && (root == CORE_OBJECT || c->scopes[mi].class_id == rci)) cplan_set(p, mi, rci, UC_REOPEN, CP_DIRECT);
   /* no method of Object's table: the top level's def, which the lookup finds
-     open to the call, ends it */
+     open to the call, ends it (cplan_root_top_def checks load-order liveness
+     via cplan_root_method/cplan_root_def_ran and leaves public builtins alone) */
   else if (mi < 0 && root == CORE_OBJECT) {
     int cell, tm = cplan_root_top_def(c, call, name, cls, &cell);
     if (tm >= 0) {
@@ -15829,10 +15831,13 @@ int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name) {
   int oc = comp_core_class(c, CORE_OBJECT), mi = -1, recv = nt_ref(c->nt, call, "receiver");
   if (oc < 0 || !cplan_root_answers(c, call, k, name, &mi)) return 1;
   /* (a top-level def, which no class's chain holds, binds to a call on another receiver only where that call keeps
-     no builtin's method of the name, cplan_root_keeps_builtin, as cplan_root_reopen binds it) */
-  if (mi >= 0 && c->scopes[mi].class_id < 0 && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode &&
-      cplan_root_keeps_builtin(c, call, k >= 0 ? cplan_builtin_name_of(c, k) : core_class_name(CORE_OBJECT), name))
-    return 1;
+     no builtin's method of the name, cplan_root_keeps_builtin, or where cplan_root_top_def binds a live public
+     top-level def ahead of a private Kernel function, matching cplan_root_reopen) */
+  if (mi >= 0 && c->scopes[mi].class_id < 0 && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) {
+    const char *bcls = k >= 0 ? cplan_builtin_name_of(c, k) : core_class_name(CORE_OBJECT);
+    if (cplan_root_keeps_builtin(c, call, bcls, name))
+      return cplan_root_top_def(c, call, name, bcls, NULL) < 0;
+  }
   return cplan_method_vis(c, call, oc, name, CPV_ROOT, NULL) != SP_VIS_PUBLIC;
 }
 
@@ -20437,6 +20442,10 @@ void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out) {
           : plain ? method_vis_for_caller(c, id, vcid, vnm)
                   : cplan_method_vis(c, id, vcid, vnm, 0, NULL);
   if (vis == SP_VIS_PUBLIC) return;
+  if (!at_main && top_priv && top_vis < 0) {
+    CallPlan up = cplan_user(c, id);
+    if (up.via == UC_REOPEN && up.vis_cell) return;
+  }
   if (!at_main && cplan_guarded_call_visibility(c, id, vcid, vnm)) return;
   if (top_priv && !c->scopes[top_tm].is_cmethod && vis == SP_VIS_PRIVATE) {
     int lcell = -1;

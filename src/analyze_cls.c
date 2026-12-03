@@ -5502,13 +5502,21 @@ static int cf_ivars_reflected(CF *f, int cls) {
     if (f->ivr_cls[k] && (is_descendant(f->c, cls, k) || is_descendant(f->c, k, cls))) return 1;
   return 0;
 }
-/* ...for an ivar node v: the class of self where it stands (a class method's are the class's own ivars, which no
-   instance's reflection writes) */
+/* ...for an ivar node v: the class of self where it stands. A class method's (or a class body's) are the class
+   object's own, which a reflection reaches only from a method every class object runs: Object's, BasicObject's,
+   Module's or Class's. */
 static int cf_ivars_reflected_at(CF *f, int v) {
   if (f->all_ivars) return 1;
   if (!f->ivr_cls) return 0;
   const Scope *s = comp_scope_of(f->c, v);
-  if (s && s->is_cmethod) return 0;
+  if (s && (s->is_cmethod || (s->def_node < 0 && s->class_id >= 0))) {
+    for (int k = 0; k < f->c->nclasses; k++) {
+      const char *kn = f->c->classes[k].name;
+      if (f->ivr_cls[k] && kn && (sp_streq(kn, "Object") || sp_streq(kn, "BasicObject") || sp_streq(kn, "Module") || sp_streq(kn, "Class")))
+        return 1;
+    }
+    return 0;
+  }
   return cf_ivars_reflected(f, s ? s->class_id : -1);
 }
 static void cf_collect_dyn(CF *f) {

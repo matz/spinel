@@ -6889,6 +6889,15 @@ sp_RbVal sp_poly_remainder(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT && isinf(b.v.f) &&
       a.v.i != 0 && (a.v.i < 0) != (b.v.f < 0))
     return a;
+  /* a Rational by an infinite Float: CRuby's `%` is x - y * x.div(y), NaN
+     here (inf * 0), and num_remainder answers the Rational itself where the
+     signs differ, that NaN where they do not (or the Rational is 0) */
+  if (b.tag == SP_TAG_FLT && isinf(b.v.f) && (sp_poly_is_rational(a) || (sp_poly_is_brat(a) && a.v.p))) {
+    int sa = sp_poly_is_rational(a) ? (sp_poly_as_rational(a).num > 0) - (sp_poly_as_rational(a).num < 0)
+                                    : sp_bigint_sign(((sp_BigRational *)a.v.p)->num);
+    if (sa != 0 && (sa < 0) != (b.v.f < 0)) return a;
+    return sp_box_float(NAN);
+  }
   if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT ||
       sp_poly_is_rational(a) || sp_poly_is_rational(b)) {
     sp_float fa = sp_poly_to_f_with_rational(a), fb = sp_poly_to_f_with_rational(b);

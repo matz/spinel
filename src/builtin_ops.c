@@ -1002,7 +1002,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_RATIONAL, "modulo", 1, 1, BF_ANY, TY_RATIONAL, BOPE_NONE, NULL, RAT_NOT_POLY },
   { TY_RATIONAL, "remainder", 1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_rem($r, $e0)", BOP_K(TY_RATIONAL) },
   { TY_RATIONAL, "remainder", 1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_rem($r, sp_rational_new($e0, 1))", BOP_K(TY_INT) },
-  { TY_RATIONAL, "remainder", 1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "fmod(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
+  /* (a Float divisor answers the Rational itself where an infinite one has
+     the other sign, so the answer is boxed: sp_poly_remainder) */
+  { TY_RATIONAL, "remainder", 1, 1, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_poly_remainder(sp_box_rational($r), sp_box_float($f0))", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "remainder", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
   { TY_RATIONAL, "remainder", 1, 1, BF_ANY, TY_RATIONAL, BOPE_NONE, NULL, RAT_NOT_POLY },
   { TY_RATIONAL, "divmod",    1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,

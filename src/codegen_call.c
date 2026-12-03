@@ -27393,7 +27393,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         grt == TY_STRING || grt == TY_FLOAT || grt == TY_BOOL ||
         grt == TY_COMPLEX || grt == TY_RATIONAL || grt_builtin_cls ||
         grt == TY_SYMBOL || grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE ||
-        ty_is_array(grt) || ty_is_hash(grt) || ty_is_object(grt)) {
+        ty_is_array(grt) || ty_is_hash(grt) || ty_is_object(grt) ||
+        /* (an Enumerator, for a name neither it nor Object has: `e.each_index { }`.
+           One CRuby's Enumerator answers is a gap of the compiler's, left to the refusal) */
+        (grt == TY_ENUMERATOR && nt_str(nt, id, "name") && !builtin_method_known("Enumerator", nt_str(nt, id, "name")) &&
+         !builtin_object_method_known(nt_str(nt, id, "name")) && !user_defines_or_reads(c, nt_str(nt, id, "name")))) {
       Repr rr = repr_of(c, id);
       TyKind ret = rr.as_ty;
       /* An unresolved call raises NoMethodError by default, matching CRuby
@@ -27880,6 +27884,7 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
         else if (grt == TY_SYMBOL) snprintf(rdesc, sizeof rdesc, "an instance of Symbol");
         else if (grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE)
           snprintf(rdesc, sizeof rdesc, "an instance of Range");
+        else if (grt == TY_ENUMERATOR) snprintf(rdesc, sizeof rdesc, "an instance of Enumerator");
         else snprintf(rdesc, sizeof rdesc, "%s", ty_name(grt));
         /* a class constant receiver names the class, as CRuby does ("undefined
            method 'x' for class Dir"); the static type of a bare builtin

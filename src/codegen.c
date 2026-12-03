@@ -14449,8 +14449,8 @@ static void emit_obj_to_json_root_call(Compiler *c, int root, Buf *b) {
 }
 /* The State the hook passes: a JSON::State made at the first call in the
    walk w and kept in the walk (sp_json_walk_state, packages/json/sp_json.c,
-   which roots it), at the depth of the value, max_nesting 0 in a JSON.dump
-   walk, as json's dump options set it. */
+   which roots it), at the depth of the value, max_nesting 0 and allow_nan
+   true in a JSON.dump walk, as json's dump options set them. */
 static void emit_obj_to_json_state(Compiler *c, Buf *b) {
   int sc = obj_to_json_state_cls(c);
   if (sc < 0) return;
@@ -14469,6 +14469,11 @@ static void emit_obj_to_json_state(Compiler *c, Buf *b) {
   TyKind mt = mx >= 0 ? ci->ivar_types[mx] : TY_UNKNOWN, dt = dx >= 0 ? ci->ivar_types[dx] : TY_UNKNOWN;
   if (mt == TY_INT || mt == TY_POLY)
     buf_printf(b, "    if (sp_json_walk_dump(w)) st->iv_max_nesting = %s;\n", mt == TY_INT ? "0" : "sp_box_int(0)");
+  /* (and allow_nan true, as json's dump options set it) */
+  int ax = comp_ivar_index(ci, "@allow_nan");
+  TyKind at = ax >= 0 ? ci->ivar_types[ax] : TY_UNKNOWN;
+  if (at == TY_BOOL || at == TY_POLY)
+    buf_printf(b, "    if (sp_json_walk_dump(w)) st->iv_allow_nan = %s;\n", at == TY_BOOL ? "TRUE" : "sp_box_bool(TRUE)");
   buf_puts(b, "  }\n");
   if (dt == TY_INT || dt == TY_POLY)
     buf_printf(b, "  st->iv_depth = %s;\n", dt == TY_INT ? "sp_json_walk_depth(w)" : "sp_box_int(sp_json_walk_depth(w))");

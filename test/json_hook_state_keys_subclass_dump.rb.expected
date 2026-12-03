@@ -1,0 +1,22 @@
+key depth 1
+key depth 1
+{"k1":[[3]],"k2":2}
+key depth 2
+[{"k3":[4]}]
+ss depth 1 ascii false
+ss depth 2 ascii false
+sym depth 2 ascii false
+["a",["b","s:c"]]
+ss depth 1 ascii true
+sym depth 2 ascii true
+["a",["s:d"]]
+ss depth 1 ascii true
+sym depth 2 ascii true
+["e",["s:f"]]
+allow_nan true max 0 depth 1
+[1]
+allow_nan true max 0 depth 1
+{"a":1}
+allow_nan true max 0 depth 1
+[1]
+{"d1":[[1,2]],"d2":[3]}

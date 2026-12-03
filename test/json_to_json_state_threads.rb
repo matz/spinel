@@ -16,5 +16,6 @@ th = [
   Thread.new { 1000.times { r = JSON.generate([[[D.new]]]); bad << r unless r == "[[[[3,100]]]]" } },
   Thread.new { 1000.times { r = JSON.dump([D.new]); bad << r unless r == "[[1,0]]" } },
 ]
-th.each { |t| t.join(60) }
+# (a worker still running after the wait is a failure, not a pass)
+p th.map { |t| !t.join(60).nil? }
 p bad.size

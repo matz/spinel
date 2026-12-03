@@ -370,7 +370,7 @@ static size_t prism_kind_to_pascal(const char *raw, char *out, size_t out_size) 
 }
 
 /* ---- Forward ---- */
-static int flatten(pm_node_t *node);
+static int flatten(const pm_node_t *node);
 static void sp_lower_rows_note(const pm_node_t *node, int id);   /* SPINEL_LOWER_ROWS_CHECK */
 static int sp_load_call(const pm_call_node_t *n);
 static int sp_name_buf(const pm_parser_t *pp, pm_constant_id_t id, char *buf, size_t cap);
@@ -497,13 +497,13 @@ static void emit_float(int id, double val) {
   nt_put_content(out_nt, id, buf);
 }
 
-static void emit_ref(int id, const char *field, pm_node_t *child) {
+static void emit_ref(int id, const char *field, const pm_node_t *child) {
   int cid = child ? flatten(child) : -1;
   nt_put_ref(out_nt, id, field, cid);
 }
 
 /* Field `field` of scope node id, flattened inside the scope. */
-static void flat_scoped(int id, const char *field, pm_node_t *child) {
+static void flat_scoped(int id, const char *field, const pm_node_t *child) {
   decl_push(id);
   emit_ref(id, field, child);
   decl_pop();
@@ -513,85 +513,50 @@ static void flat_scoped(int id, const char *field, pm_node_t *child) {
    meaning, but every pass reads the superclass by its node kind, and a
    ParenthesesNode read as no superclass at all (Object). The superclass
    without them. */
-static pm_node_t *flat_superclass(pm_node_t *sup) {
+static const pm_node_t *flat_superclass(const pm_node_t *sup) {
   while (sup && PM_NODE_TYPE(sup) == PM_PARENTHESES_NODE) {
-    pm_node_t *pb = ((pm_parentheses_node_t *)sup)->body;
+    const pm_node_t *pb = ((const pm_parentheses_node_t *)sup)->body;
     if (!pb || PM_NODE_TYPE(pb) != PM_STATEMENTS_NODE ||
-        ((pm_statements_node_t *)pb)->body.size != 1) break;
-    sup = ((pm_statements_node_t *)pb)->body.nodes[0];
+        ((const pm_statements_node_t *)pb)->body.size != 1) break;
+    sup = ((const pm_statements_node_t *)pb)->body.nodes[0];
   }
   return sup;
 }
 
 /* `in [Integer => a, (Integer => b)]`: parentheses around a sub-pattern
    group it and mean nothing more, but each pass that reads a pattern (the
-   matcher, the bindings, their types) asks for its node kind. The pattern
-   is rewritten in place without them: each ParenthesesNode that holds one
-   pattern gives way to that pattern, at the root (also under an arm's
-   guard) and at every sub-pattern slot. A pinned expression `^(expr)`
-   keeps its own parentheses. */
-static pm_node_t *flat_pattern(pm_node_t *pat);
-static void flat_pattern_list(pm_node_list_t *list) {
-  for (size_t i = 0; i < list->size; i++) list->nodes[i] = flat_pattern(list->nodes[i]);
-}
-static pm_node_t *flat_pattern(pm_node_t *pat) {
+   matcher, the bindings, their types) asks for its node kind. Unwrap single-
+   pattern ParenthesesNode shells read-only on the fly without mutating Prism
+   nodes. A pinned expression `^(expr)` clears g_in_pattern and keeps its
+   parentheses. */
+static const pm_node_t *sp_unwrap_pattern(const pm_node_t *pat) {
   while (pat && PM_NODE_TYPE(pat) == PM_PARENTHESES_NODE) {
-    pm_parentheses_node_t *pn = (pm_parentheses_node_t *)pat;
-    pm_node_t *pb = pn->body;
+    const pm_node_t *pb = ((const pm_parentheses_node_t *)pat)->body;
     if (!pb) break;
     if (PM_NODE_TYPE(pb) == PM_STATEMENTS_NODE) {
-      pm_statements_node_t *st = (pm_statements_node_t *)pb;
+      const pm_statements_node_t *st = (const pm_statements_node_t *)pb;
       if (st->body.size != 1) break;
       pb = st->body.nodes[0];
-      st->body.size = 0;   /* the shell goes, the pattern stays */
     }
-    else pn->body = NULL;
-    pm_node_destroy((pm_parser_t *)g_parser, pat);
     pat = pb;
   }
-  if (!pat) return pat;
-  switch (PM_NODE_TYPE(pat)) {
-  case PM_ALTERNATION_PATTERN_NODE: {
-    pm_alternation_pattern_node_t *n = (pm_alternation_pattern_node_t *)pat;
-    n->left = flat_pattern(n->left);
-    n->right = flat_pattern(n->right);
-    break;
-  }
-  case PM_ARRAY_PATTERN_NODE: {
-    pm_array_pattern_node_t *n = (pm_array_pattern_node_t *)pat;
-    flat_pattern_list(&n->requireds);
-    flat_pattern_list(&n->posts);
-    break;
-  }
-  case PM_FIND_PATTERN_NODE:
-    flat_pattern_list(&((pm_find_pattern_node_t *)pat)->requireds);
-    break;
-  case PM_HASH_PATTERN_NODE: {
-    pm_hash_pattern_node_t *n = (pm_hash_pattern_node_t *)pat;
-    for (size_t i = 0; i < n->elements.size; i++) {
-      pm_node_t *e = n->elements.nodes[i];
-      if (e && PM_NODE_TYPE(e) == PM_ASSOC_NODE) {
-        pm_assoc_node_t *a = (pm_assoc_node_t *)e;
-        a->value = flat_pattern(a->value);
-      }
-    }
-    break;
-  }
-  case PM_CAPTURE_PATTERN_NODE: {
-    pm_capture_pattern_node_t *n = (pm_capture_pattern_node_t *)pat;
-    n->value = flat_pattern(n->value);
-    break;
-  }
-  case PM_IF_NODE: case PM_UNLESS_NODE: {
-    /* `in pat if guard`: the arm's pattern is the guard's one statement */
-    pm_statements_node_t *st = PM_NODE_TYPE(pat) == PM_IF_NODE ? ((pm_if_node_t *)pat)->statements
-                                                                : ((pm_unless_node_t *)pat)->statements;
-    if (st && st->body.size == 1) st->body.nodes[0] = flat_pattern(st->body.nodes[0]);
-    break;
-  }
-  default: break;
-  }
   return pat;
+}
+
+static void emit_pattern_ref(int id, const char *field, const pm_node_t *pat) {
+  emit_ref(id, field, sp_unwrap_pattern(pat));
+}
+
+static void emit_pattern_array(int id, const char *field, const pm_node_list_t *list) {
+  if (!list || list->size == 0) {
+    nt_put_arr(out_nt, id, field, NULL, 0);
+    return;
+  }
+  int *ids = malloc(sizeof(int) * list->size);
+  if (!ids) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  for (size_t i = 0; i < list->size; i++)
+    ids[i] = flatten(sp_unwrap_pattern(list->nodes[i]));
+  nt_put_arr(out_nt, id, field, ids, (int)list->size);
 }
 
 /* A scope's own locals, joined with commas. A block's or lambda's (params +
@@ -637,7 +602,7 @@ static void flat_def(int id, const pm_def_node_t *n) {
   out_scope_locals(id, &n->locals);
 }
 
-static void emit_node_array(int id, const char *field, pm_node_list_t *list) {
+static void emit_node_array(int id, const char *field, const pm_node_list_t *list) {
   if (!list || list->size == 0) {
     nt_put_arr(out_nt, id, field, NULL, 0);
     return;
@@ -756,99 +721,10 @@ static int sp_program_guard(pm_node_t *node) {
   return entry == eq ? 1 : 2;
 }
 
-/* ---- Sugar lowered on the tree ----
-   Two shapes are flattened as the plain Ruby they stand for, which is what
-   the analysis reads: an `&:name` block argument, and Forwardable's
-   def_delegator(s) over literal Symbols. The plain Ruby is Prism nodes built
-   here, each at the position of the source it stands for and owned by
-   nothing in the tree: flatten writes them as it writes the parsed ones, and
-   destroys them once written. They used to be text written over the source
-   before Prism read it, by a lexer of their own, which misread a `&:name` in
-   a regexp literal and the block argument of a command call nested in
-   parentheses, and moved the column of everything after it on the line. */
-static void *sp_made(pm_node_type_t type, size_t size, const pm_node_t *at) {
-  pm_node_t *n = calloc(1, size);
-  if (!n) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  n->type = type;
-  n->location = at->location;
-  return n;
-}
-static void sp_append(pm_node_list_t *list, pm_node_t *n) {
-  size_t was = list->size;
-  pm_node_list_append(list, n);
-  if (list->size == was) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-}
-/* The constant id of a name a made node carries. */
-static pm_constant_id_t sp_made_id(const char *s, size_t len) {
-  uint8_t *copy = malloc(len + 1);
-  if (!copy) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  memcpy(copy, s, len);
-  pm_constant_id_t id = pm_constant_pool_insert_owned(&((pm_parser_t *)g_parser)->constant_pool, copy, len);
-  if (!id) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  return id;
-}
-static pm_node_t *sp_made_lvar(const char *name, const pm_node_t *at) {
-  pm_local_variable_read_node_t *v = sp_made(PM_LOCAL_VARIABLE_READ_NODE, sizeof *v, at);
-  v->name = sp_made_id(name, strlen(name));
-  return &v->base;
-}
-/* `recv.name` (a vcall when recv is NULL and `vcall`), with `arg` its one
-   argument when there is one. */
-static pm_node_t *sp_made_call(pm_node_t *recv, pm_constant_id_t name, pm_node_t *arg, int vcall,
-                               const pm_node_t *at) {
-  pm_call_node_t *c = sp_made(PM_CALL_NODE, sizeof *c, at);
-  c->receiver = recv;
-  c->name = name;
-  if (vcall) c->base.flags |= PM_CALL_NODE_FLAGS_VARIABLE_CALL;
-  if (!recv || PM_NODE_TYPE(recv) == PM_SELF_NODE) c->base.flags |= PM_CALL_NODE_FLAGS_IGNORE_VISIBILITY;
-  if (arg) {
-    c->arguments = sp_made(PM_ARGUMENTS_NODE, sizeof *c->arguments, at);
-    if (PM_NODE_TYPE(arg) == PM_SPLAT_NODE) c->arguments->base.flags |= PM_ARGUMENTS_NODE_FLAGS_CONTAINS_SPLAT;
-    sp_append(&c->arguments->arguments, arg);
-  }
-  return &c->base;
-}
-static pm_statements_node_t *sp_made_stmts(pm_node_t *n, const pm_node_t *at) {
-  pm_statements_node_t *s = sp_made(PM_STATEMENTS_NODE, sizeof *s, at);
-  sp_append(&s->body, n);
-  return s;
-}
-/* The text of a plain Symbol literal (`:name`, `:@ivar`, `:<<`), a slice of
-   the source; 0 for any other node (`:"name"`, `%s(name)`, a variable). */
-static size_t sp_plain_sym(const pm_node_t *n, const char **s) {
-  if (!n || PM_NODE_TYPE(n) != PM_SYMBOL_NODE) return 0;
-  const pm_symbol_node_t *y = (const pm_symbol_node_t *)n;
-  if (!y->opening_loc.start || y->opening_loc.end - y->opening_loc.start != 1 ||
-      *y->opening_loc.start != ':' || !y->value_loc.start || y->closing_loc.start) return 0;
-  *s = (const char *)y->value_loc.start;
-  return (size_t)(y->value_loc.end - y->value_loc.start);
-}
-/* The text of a quoted Symbol with no interpolation or escape
-   (`:'Faraday::Utils'`, `:"Utils"`), as the receiver of def_delegators names
-   a constant path; 0 for any other node. */
-static size_t sp_quoted_recv_sym(const pm_node_t *n, const char **s) {
-  if (!n || PM_NODE_TYPE(n) != PM_SYMBOL_NODE) return 0;
-  const pm_symbol_node_t *y = (const pm_symbol_node_t *)n;
-  if (!y->opening_loc.start || y->opening_loc.end - y->opening_loc.start != 2 ||
-      y->opening_loc.start[0] != ':' || (y->opening_loc.start[1] != '"' && y->opening_loc.start[1] != '\'') ||
-      !y->closing_loc.start || !y->value_loc.start) return 0;
-  for (const uint8_t *p = y->value_loc.start; p < y->value_loc.end; p++) if (*p == '\\' || *p == '#') return 0;
-  *s = (const char *)y->value_loc.start;
-  return (size_t)(y->value_loc.end - y->value_loc.start);
-}
 static int sp_word_char(char ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
 }
 
-/* `&:name` as a block argument: the block `{ |_spx| _spx.name }` (marked
-   sym_proc_block, which a user's own `{ |_spx| _spx.m }` is not), for a
-   name of word characters (a byte past ASCII is one, `&:café`). Spinel
-   lowers the native shape only for a few methods (inject / reduce /
-   sort_by); every other block taker reads the block. A unary operator
-   (`&:-@`, `&:+@`, `&:~`) is the same call, `-_spx` (#4300). NULL for any
-   other block argument: a binary operator (`&:+`) is left to the
-   arithmetic reduce/inject lowering, the rest to the analysis. */
-static size_t sp_quoted_recv_sym(const pm_node_t *n, const char **s);
 /* The node a block argument's proc is read from: `:name.to_proc`'s Symbol,
    as the proc is the one `&:name` passes, and any other node itself. */
 static const pm_node_t *sp_sym_proc_source(const pm_node_t *e) {
@@ -859,13 +735,12 @@ static const pm_node_t *sp_sym_proc_source(const pm_node_t *e) {
       !sp_name_buf(g_parser, c->name, name, sizeof name) || !is_to_proc_name(name)) return e;
   return c->receiver;
 }
-/* The name of the Symbol block argument `node` flatten makes a block of
-   (its length, the bytes in *s); 0 for any other node */
+/* The name of the Symbol block argument `node` that LW_SYM_PROC_BLOCK lowers
+   to `{ |_spx| _spx.name }` (its length, the bytes in *s); 0 for any other
+   node. Used read-only by sp_pm_args_fit (SPINEL_LOWER_ROWS_CHECK) to match
+   nt_sym_proc_name in analyze_util.c. */
 static size_t sp_sym_proc_name(const pm_node_t *node, const char **s) {
   if (PM_NODE_TYPE(node) != PM_BLOCK_ARGUMENT_NODE) return 0;
-  /* the Symbol written in parentheses (`&(:to_s)`), quoted (`&:"to_s"`)
-     or as its proc (`&:to_s.to_proc`) is the same block: left a
-     BlockArgumentNode, a Symbol took no block */
   const pm_node_t *e = ((const pm_block_argument_node_t *)node)->expression;
   while (e && PM_NODE_TYPE(e) == PM_PARENTHESES_NODE) {
     const pm_node_t *pb = ((const pm_parentheses_node_t *)e)->body;
@@ -873,111 +748,45 @@ static size_t sp_sym_proc_name(const pm_node_t *node, const char **s) {
     e = ((const pm_statements_node_t *)pb)->body.nodes[0];
   }
   e = sp_sym_proc_source(e);
-  size_t n = sp_plain_sym(e, s);
-  if (!n) n = sp_quoted_recv_sym(e, s);
-  int word = n > 0;
+  if (!e || PM_NODE_TYPE(e) != PM_SYMBOL_NODE) return 0;
+  const pm_symbol_node_t *y = (const pm_symbol_node_t *)e;
+  const char *p = (const char *)pm_string_source(&y->unescaped);
+  size_t n = pm_string_length(&y->unescaped);
+  if (!p || n == 0) return 0;
+  for (size_t i = 0; i < n; i++) if (p[i] == '\0') return 0;
+  int word = 1;
   for (size_t i = 0; i < n; i++)
-    if (!sp_word_char((*s)[i]) && (*s)[i] != '?' && (*s)[i] != '!' && (unsigned char)(*s)[i] < 0x80) word = 0;
-  if (!word && !(n == 2 && ((*s)[0] == '-' || (*s)[0] == '+') && (*s)[1] == '@') && !(n == 1 && (*s)[0] == '~'))
+    if (!sp_word_char(p[i]) && p[i] != '?' && p[i] != '!' && (unsigned char)p[i] < 0x80) word = 0;
+  if (!word && !(n == 2 && (p[0] == '-' || p[0] == '+') && p[1] == '@') && !(n == 1 && p[0] == '~'))
     return 0;
+  *s = p;
   return n;
-}
-static pm_node_t *sp_sym_proc_block(pm_node_t *node) {
-  const char *s;
-  size_t n = sp_sym_proc_name(node, &s);
-  if (!n) return NULL;
-  pm_block_node_t *b = sp_made(PM_BLOCK_NODE, sizeof *b, node);
-  pm_block_parameters_node_t *bp = sp_made(PM_BLOCK_PARAMETERS_NODE, sizeof *bp, node);
-  pm_required_parameter_node_t *x = sp_made(PM_REQUIRED_PARAMETER_NODE, sizeof *x, node);
-  x->name = sp_made_id("_spx", 4);
-  if (!pm_constant_id_list_append(&b->locals, x->name)) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  bp->parameters = sp_made(PM_PARAMETERS_NODE, sizeof *bp->parameters, node);
-  sp_append(&bp->parameters->requireds, &x->base);
-  b->parameters = &bp->base;
-  pm_node_t *call = sp_made_call(sp_made_lvar("_spx", node), sp_made_id(s, n), NULL, 0, node);
-  b->body = &sp_made_stmts(call, node)->base;
-  return &b->base;
 }
 
 /* ---- Main flattening ---- */
 /* The builtin node the names invented from the node being flattened count
    from (`node_bi`, comp_node_tag): its enclosing def, or, outside every def,
    its top-level statement. -1 outside builtins/. */
-/* `def m(a, ...)` in a class that inherits Hash or Array, whose `...`
-   only a bare `super` uses (faraday's Headers#fetch): the method is
-   `def m(a, *__fwd_r, &__fwd_b)`, which the super into the builtin passes
-   on whole. The `...` model binds one slot per argument some caller of the
-   name passes, so `fetch(k)` beside a `fetch(k, default)` handed the
-   builtin a nil default. A builtin method of these takes no keywords, and
-   initialize (Hash.new's capacity:) keeps its own path. */
-static bool sp_fwd_uses(const pm_node_t *node, void *data) {
-  int *u = data;
-  if (PM_NODE_TYPE(node) == PM_FORWARDING_SUPER_NODE) u[0]++;
-  else if (PM_NODE_TYPE(node) == PM_FORWARDING_ARGUMENTS_NODE) u[1]++;
-  else if (PM_NODE_TYPE(node) == PM_DEF_NODE) u[2]++;
-  return true;
-}
-static int sp_builtin_coll_super(const pm_node_t *sup) {
-  if (!sup) return 0;
-  pm_constant_id_t nm;
-  if (PM_NODE_TYPE(sup) == PM_CONSTANT_READ_NODE) nm = ((const pm_constant_read_node_t *)sup)->name;
-  else if (PM_NODE_TYPE(sup) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)sup)->parent)
-    nm = ((const pm_constant_path_node_t *)sup)->name;
-  else return 0;
-  const pm_constant_t *k = pm_constant_pool_id_to_constant(&g_parser->constant_pool, nm);
-  return (k->length == 4 && !memcmp(k->start, "Hash", 4)) || (k->length == 5 && !memcmp(k->start, "Array", 5));
-}
-static void sp_fwd_super_to_rest(pm_class_node_t *cls, const pm_node_t *sup) {
-  if (!sp_builtin_coll_super(sup) || !cls->body || PM_NODE_TYPE(cls->body) != PM_STATEMENTS_NODE) return;
-  pm_node_list_t *body = &((pm_statements_node_t *)cls->body)->body;
-  for (size_t i = 0; i < body->size; i++) {
-    if (PM_NODE_TYPE(body->nodes[i]) != PM_DEF_NODE) continue;
-    pm_def_node_t *d = (pm_def_node_t *)body->nodes[i];
-    pm_parameters_node_t *ps = d->parameters;
-    if (d->receiver || !ps || !ps->keyword_rest || PM_NODE_TYPE(ps->keyword_rest) != PM_FORWARDING_PARAMETER_NODE) continue;
-    if (ps->rest || ps->block || ps->keywords.size || ps->posts.size) continue;
-    const pm_constant_t *k = pm_constant_pool_id_to_constant(&g_parser->constant_pool, d->name);
-    if (k->length == 10 && !memcmp(k->start, "initialize", 10)) continue;
-    int u[3] = { 0, 0, 0 };
-    if (d->body) pm_visit_node(d->body, sp_fwd_uses, u);
-    if (!u[0] || u[1] || u[2]) continue;
-    pm_node_destroy((pm_parser_t *)g_parser, ps->keyword_rest);
-    ps->keyword_rest = NULL;
-    pm_rest_parameter_node_t *r = sp_made(PM_REST_PARAMETER_NODE, sizeof *r, &d->base);
-    r->name = sp_made_id("__fwd_r", 7);
-    ps->rest = &r->base;
-    pm_block_parameter_node_t *b = sp_made(PM_BLOCK_PARAMETER_NODE, sizeof *b, &d->base);
-    b->name = sp_made_id("__fwd_b", 7);
-    ps->block = b;
-  }
-}
-
 static int g_bi_base = -1;
-static int flatten_node(pm_node_t *node);
-static int flatten(pm_node_t *node) {
+static int flatten_node(const pm_node_t *node);
+static int flatten(const pm_node_t *node) {
   int saved = g_bi_base;
-  /* `&:name` is flattened as the block it stands for */
-  pm_node_t *made = node ? sp_sym_proc_block(node) : NULL;
-  if (made) node = made;
   /* the node's inline RBS facts, under the id flatten_node gives it next */
   if (node) sp_inline_rbs_emit(node, node_counter);
-  if (node && PM_NODE_TYPE(node) == PM_CLASS_NODE)
-    sp_fwd_super_to_rest((pm_class_node_t *)node, ((pm_class_node_t *)node)->superclass);
   int id = flatten_node(node);
   sp_lower_rows_note(node, id);
-  if (made) pm_node_destroy((pm_parser_t *)g_parser, made);
   g_bi_base = saved;
   return id;
 }
 
-static void flatten_statements(int id, pm_node_list_t *list) {
+static void flatten_statements(int id, const pm_node_list_t *list) {
   emit_node_array(id, "body", list);
 }
 
 /* The parameter node kinds: the name, an optional default, and Prism's flags,
    whose PM_PARAMETER_FLAGS_REPEATED_PARAMETER marks a name an earlier
    parameter of the list already bound (`def m(_, _)`; nt_param_repeated). */
-static void flatten_parameter(int id, pm_node_t *node) {
+static void flatten_parameter(int id, const pm_node_t *node) {
   NodeKind kind = NK_NONE;
   pm_constant_id_t name = 0;
   pm_node_t *value = NULL;
@@ -2038,12 +1847,12 @@ static int flat_case_fixed(int id, pm_case_node_t *n) {
   return 1;
 }
 
-static void flat_cond(int id, pm_node_t *node, int is_unless) {
-  pm_node_t *pred = is_unless ? ((pm_unless_node_t *)node)->predicate : ((pm_if_node_t *)node)->predicate;
-  pm_node_t *body = is_unless ? (pm_node_t *)((pm_unless_node_t *)node)->statements
-                              : (pm_node_t *)((pm_if_node_t *)node)->statements;
-  pm_node_t *other = is_unless ? (pm_node_t *)((pm_unless_node_t *)node)->else_clause
-                               : ((pm_if_node_t *)node)->subsequent;
+static void flat_cond(int id, const pm_node_t *node, int is_unless) {
+  const pm_node_t *pred = is_unless ? ((const pm_unless_node_t *)node)->predicate : ((const pm_if_node_t *)node)->predicate;
+  const pm_node_t *body = is_unless ? (const pm_node_t *)((const pm_unless_node_t *)node)->statements
+                                    : (const pm_node_t *)((const pm_if_node_t *)node)->statements;
+  const pm_node_t *other = is_unless ? (const pm_node_t *)((const pm_unless_node_t *)node)->else_clause
+                                     : ((const pm_if_node_t *)node)->subsequent;
   const char *other_k = is_unless ? "else_clause" : "subsequent";
   nt_put_kind(out_nt, id, is_unless ? NK_UnlessNode : NK_IfNode);
   if (!g_in_pattern && g_flat_pre) {
@@ -2070,22 +1879,34 @@ static void flat_cond(int id, pm_node_t *node, int is_unless) {
       return;
     }
   }
+  if (g_in_pattern) {
+    /* `in pat if guard`: guard predicate is a normal expression, while the
+       single-statement body holds the arm's pattern (unwrap parens read-only). */
+    int prev = g_in_pattern;
+    g_in_pattern = 0;
+    emit_ref(id, "predicate", pred);
+    g_in_pattern = prev;
+    emit_ref(id, "statements", body);
+    g_in_pattern = 0;
+    emit_ref(id, other_k, other);
+    g_in_pattern = prev;
+    return;
+  }
   emit_ref(id, "predicate", pred);
   emit_ref(id, "statements", body);
   emit_ref(id, other_k, other);
 }
 
-static void flat_in(int id, pm_in_node_t *n) {
+static void flat_in(int id, const pm_in_node_t *n) {
   nt_put_kind(out_nt, id, NK_InNode);
-  n->pattern = flat_pattern(n->pattern);
   int prev = g_in_pattern;
   g_in_pattern = 1;
-  emit_ref(id, "pattern", n->pattern);
+  emit_pattern_ref(id, "pattern", n->pattern);
   g_in_pattern = prev;
-  emit_ref(id, "statements", (pm_node_t *)n->statements);
+  emit_ref(id, "statements", (const pm_node_t *)n->statements);
 }
 
-static void flat_class(int id, pm_class_node_t *n) {
+static void flat_class(int id, const pm_class_node_t *n) {
   nt_put_kind(out_nt, id, NK_ClassNode);
   out_scope_locals(id, &n->locals);
   emit_ref(id, "constant_path", n->constant_path);
@@ -2096,7 +1917,7 @@ static void flat_class(int id, pm_class_node_t *n) {
   g_in_basic_object -= is_bo;
 }
 
-static int flatten_node(pm_node_t *node) {
+static int flatten_node(const pm_node_t *node) {
   if (!node) return -1;
 
   int id = node_counter++;
@@ -2174,7 +1995,10 @@ static int flatten_node(pm_node_t *node) {
   }
   case PM_STATEMENTS_NODE:
     N(StatementsNode);
-    flatten_statements(id, &((pm_statements_node_t *)node)->body);
+    if (g_in_pattern && ((pm_statements_node_t *)node)->body.size == 1)
+      emit_pattern_array(id, "body", &((pm_statements_node_t *)node)->body);
+    else
+      flatten_statements(id, &((pm_statements_node_t *)node)->body);
     break;
   case PM_CLASS_NODE:
     flat_class(id, (pm_class_node_t *)node);
@@ -2676,14 +2500,15 @@ static int flatten_node(pm_node_t *node) {
     break;
   }
   case PM_ASSOC_NODE: {
-    pm_assoc_node_t *n = (pm_assoc_node_t *)node;
+    const pm_assoc_node_t *n = (const pm_assoc_node_t *)node;
     N(AssocNode);
     R("key", n->key);
     /* Hash shorthand `{ x: }` lowers to an AssocNode whose value is a
        PM_IMPLICIT_NODE. The top-level PM_IMPLICIT_NODE case below
        handles the unwrap by recursing into n->value at the same id
        slot, so the codegen never sees the implicit wrapper here. */
-    R("value", n->value);
+    if (g_in_pattern) emit_pattern_ref(id, "value", n->value);
+    else R("value", n->value);
     break;
   }
   case PM_KEYWORD_HASH_NODE: {
@@ -2828,9 +2653,8 @@ static int flatten_node(pm_node_t *node) {
     break;
   }
   case PM_BLOCK_NODE: {
-    pm_block_node_t *n = (pm_block_node_t *)node;
+    const pm_block_node_t *n = (const pm_block_node_t *)node;
     N(BlockNode); decl_push(id);
-    if (!n->opening_loc.start) I("sym_proc_block", 1);  /* an &:name block (sp_sym_proc_block) has no `{` */
     /* Block-local variables (params + first-assigned-inside): Ruby scoping
        makes non-param locals FRESH on every block invocation; codegen needs
        the list to reset them per iteration in fused loops. */
@@ -3113,10 +2937,10 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
        the codegen reuses the regular assignment path. Full pattern
        matching (array / hash patterns, pinned vars) is out of scope
        and falls through to the unknown-node passthrough. */
-    pm_match_required_node_t *n = (pm_match_required_node_t *)node;
-    n->pattern = flat_pattern(n->pattern);
-    if (n->pattern && PM_NODE_TYPE_P(n->pattern, PM_LOCAL_VARIABLE_TARGET_NODE)) {
-      pm_local_variable_target_node_t *t = (pm_local_variable_target_node_t *)n->pattern;
+    const pm_match_required_node_t *n = (const pm_match_required_node_t *)node;
+    const pm_node_t *pat = sp_unwrap_pattern(n->pattern);
+    if (pat && PM_NODE_TYPE_P(pat, PM_LOCAL_VARIABLE_TARGET_NODE)) {
+      const pm_local_variable_target_node_t *t = (const pm_local_variable_target_node_t *)pat;
       N(LocalVariableWriteNode);
       emit_local(id, t->name, t->depth);
       R("value", n->value);
@@ -3124,24 +2948,29 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
 else {
       N(MatchRequiredNode);
       R("value", n->value);
-      R("pattern", n->pattern);
+      int prev = g_in_pattern;
+      g_in_pattern = 1;
+      emit_ref(id, "pattern", pat);
+      g_in_pattern = prev;
     }
     break;
   }
   case PM_MATCH_PREDICATE_NODE: {
     /* `expr in pattern`: a boolean one-line pattern test (Ruby 3.0+). */
-    pm_match_predicate_node_t *n = (pm_match_predicate_node_t *)node;
+    const pm_match_predicate_node_t *n = (const pm_match_predicate_node_t *)node;
     N(MatchPredicateNode);
     R("value", n->value);
-    n->pattern = flat_pattern(n->pattern);
-    R("pattern", n->pattern);
+    int prev = g_in_pattern;
+    g_in_pattern = 1;
+    emit_pattern_ref(id, "pattern", n->pattern);
+    g_in_pattern = prev;
     break;
   }
   case PM_ALTERNATION_PATTERN_NODE: {
-    pm_alternation_pattern_node_t *n = (pm_alternation_pattern_node_t *)node;
+    const pm_alternation_pattern_node_t *n = (const pm_alternation_pattern_node_t *)node;
     N(AlternationPatternNode);
-    R("left", n->left);
-    R("right", n->right);
+    emit_pattern_ref(id, "left", n->left);
+    emit_pattern_ref(id, "right", n->right);
     break;
   }
   case PM_ARRAY_PATTERN_NODE: {
@@ -3150,12 +2979,12 @@ else {
        `Foo[a, b]` (Foo() destructuring). Minimal initial support:
        emit requireds as a node-id array; rest / posts / constant
        handled later when the codegen path catches up. Issue #669. */
-    pm_array_pattern_node_t *n = (pm_array_pattern_node_t *)node;
+    const pm_array_pattern_node_t *n = (const pm_array_pattern_node_t *)node;
     N(ArrayPatternNode);
     R("constant", n->constant);
-    A("requireds", &n->requireds);
+    emit_pattern_array(id, "requireds", &n->requireds);
     R("rest", n->rest);
-    A("posts", &n->posts);
+    emit_pattern_array(id, "posts", &n->posts);
     break;
   }
   case PM_HASH_PATTERN_NODE: {
@@ -3164,7 +2993,7 @@ else {
        as a same-named LV. Constant covers `Foo[a:]` destructuring
        (not yet handled by codegen). Rest covers `**rest` (also not
        yet handled). Issue #805. */
-    pm_hash_pattern_node_t *n = (pm_hash_pattern_node_t *)node;
+    const pm_hash_pattern_node_t *n = (const pm_hash_pattern_node_t *)node;
     N(HashPatternNode);
     R("constant", n->constant);
     A("elements", &n->elements);
@@ -3178,29 +3007,32 @@ else {
        on length + extract requireds; the find-anywhere semantics
        (variable-position match) are not yet implemented but the
        shape no longer drops to UnsupportedNode. Issue #805. */
-    pm_find_pattern_node_t *n = (pm_find_pattern_node_t *)node;
+    const pm_find_pattern_node_t *n = (const pm_find_pattern_node_t *)node;
     N(FindPatternNode);
     R("constant", n->constant);
-    R("left", (pm_node_t *)n->left);
-    A("requireds", &n->requireds);
+    R("left", (const pm_node_t *)n->left);
+    emit_pattern_array(id, "requireds", &n->requireds);
     R("right", n->right);
     break;
   }
   case PM_CAPTURE_PATTERN_NODE: {
     /* `case x in pat => var` -- match `pat`, bind matched value to
        `var` (LocalVariableTargetNode). Issue #884. */
-    pm_capture_pattern_node_t *n = (pm_capture_pattern_node_t *)node;
+    const pm_capture_pattern_node_t *n = (const pm_capture_pattern_node_t *)node;
     N(CapturePatternNode);
-    R("value", (pm_node_t *)n->value);
-    R("target", (pm_node_t *)n->target);
+    emit_pattern_ref(id, "value", (const pm_node_t *)n->value);
+    R("target", n->target);
     break;
   }
   case PM_PINNED_EXPRESSION_NODE: {
     /* `case x in ^(expr)`. The pinned expression is evaluated at
        match time and compared by `==` against the scrutinee. */
-    pm_pinned_expression_node_t *n = (pm_pinned_expression_node_t *)node;
+    const pm_pinned_expression_node_t *n = (const pm_pinned_expression_node_t *)node;
     N(PinnedExpressionNode);
+    int prev = g_in_pattern;
+    g_in_pattern = 0;
     R("expression", n->expression);
+    g_in_pattern = prev;
     break;
   }
   case PM_PINNED_VARIABLE_NODE: {

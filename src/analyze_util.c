@@ -7629,6 +7629,40 @@ int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg) {
   return 2;
 }
 
+static int sp_sym_word_char(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+         (ch >= '0' && ch <= '9') || ch == '_';
+}
+
+/* The method name a `&:name` / `&(:name)` / `&:"name"` / `&:name.to_proc`
+   BlockArgumentNode lowers to `{ |_spx| _spx.name }` for; NULL for any
+   other node (such as `&:+` or `&blk`). Matches spinel_parse.c's
+   sp_sym_proc_name so load-graph row checks agree before and after lowering. */
+const char *nt_sym_proc_name(const NodeTable *nt, int id) {
+  if (id < 0 || nt_kind(nt, id) != NK_BlockArgumentNode) return NULL;
+  int e = nt_paren_single(nt, nt_ref(nt, id, "expression"));
+  if (e >= 0 && nt_kind(nt, e) == NK_CallNode) {
+    int recv = nt_ref(nt, e, "receiver");
+    const char *nm = nt_str(nt, e, "name");
+    if (recv >= 0 && nt_kind(nt, recv) == NK_SymbolNode &&
+        nt_ref(nt, e, "arguments") < 0 && nt_ref(nt, e, "block") < 0 &&
+        nm && is_to_proc_name(nm))
+      e = recv;
+  }
+  if (e < 0 || nt_kind(nt, e) != NK_SymbolNode) return NULL;
+  const char *s = nt_str(nt, e, "value");
+  if (!s) return NULL;
+  size_t n = nt_str_len(nt, e, "value");
+  if (n == 0 || strlen(s) != n) return NULL;
+  int word = 1;
+  for (size_t i = 0; i < n; i++)
+    if (!sp_sym_word_char(s[i]) && s[i] != '?' && s[i] != '!' && (unsigned char)s[i] < 0x80)
+      word = 0;
+  if (!word && !(n == 2 && (s[0] == '-' || s[0] == '+') && s[1] == '@') && !(n == 1 && s[0] == '~'))
+    return NULL;
+  return s;
+}
+
 /* ---- The lowerings onto a library's method (builtin_names.h, LowerRow) ----
    Whether call `call` passes lo..hi arguments (hi -1: no bound; no
    ArgumentsNode counts as none) of the kinds `flags` allows, and has the
@@ -7640,7 +7674,9 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
   int blk = nt_ref(nt, call, "block");
   if ((flags & LR_NO_BLOCK) && blk >= 0) return 0;
   if ((flags & LR_BLOCK) && blk < 0) return 0;
-  if ((flags & (LR_BLOCK_LITERAL | LR_BREAKS)) && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
+  int sym_blk = blk >= 0 && nt_sym_proc_name(nt, blk) != NULL;
+  if ((flags & LR_BLOCK_LITERAL) && !sym_blk && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
+  if ((flags & LR_BREAKS) && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
   if ((flags & LR_HAS_RECV) && nt_ref(nt, call, "receiver") < 0) return 0;
   if ((flags & LR_NO_ARGS) && a >= 0) return 0;
   if ((flags & LR_KWHASH) && nt_argv_kwh(nt, av, an) < 0) return 0;

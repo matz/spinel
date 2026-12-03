@@ -956,7 +956,7 @@ int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call);   /
 
 /* the rows, in the order the stage runs them */
 enum {
-  LW_FORWARDABLE_DELEGATORS, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_CONST_SET_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_IO_POPEN_BLOCK,
+  LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_CONST_SET_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_IO_POPEN_BLOCK,
   LW_USER_BACKTICK, LW_LITERAL_UNDEF_METHOD, LW_EXPLICIT_INITIALIZE_CALLS, LW_NOARG_DISPLAY_WRAPPERS, LW_BIND_ATTR_HELPERS,
   LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_SEND_CLASS_MAKERS, LW_BODY_SEND_DECL, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
   LW_REFUSE_SUPERCLASS_EXPRS, LW_RESCUE_BLOCK_BODIES, LW_BIND_MEMBER_HELPERS,
@@ -1022,6 +1022,11 @@ void lower_say(LowerCtx *lc, const char *row, const char *what);   /* SPINEL_LOW
 int lower_run(Compiler *c, LowerCtx *lc, int row);   /* the nodes it rewrote */
 int lower_row_once(Compiler *c, int row);   /* a row on a context of its own, for a pass the fixpoint repeats */
 int an_forwardable_delegator_kind(const char *nm, int *plural, int *single);
+const char *nt_sym_proc_name(const NodeTable *nt, int id);
+int desugar_sym_proc_block_at(Compiler *c, LowerCtx *lc, int id);
+int desugar_sym_proc_block_left(Compiler *c, LowerCtx *lc, int id);
+int desugar_fwd_super_to_rest_at(Compiler *c, LowerCtx *lc, int id);
+int desugar_fwd_super_to_rest_left(Compiler *c, LowerCtx *lc, int id);
 int desugar_forwardable_delegators_gate(Compiler *c, LowerCtx *lc);
 int desugar_forwardable_delegators_at(Compiler *c, LowerCtx *lc, int id);
 int desugar_forwardable_delegators_left(Compiler *c, LowerCtx *lc, int id);

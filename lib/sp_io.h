@@ -356,6 +356,7 @@ const char *sp_File_inspect(sp_File *f);
 const char *sp_io_kind_name(sp_File *f);
 sp_File *sp_sock_accept(sp_File *f);
 sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc);
+sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn);
 const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv, sp_bool *eof);
 /* the byte count, or nil when the call would block (exception: false) */
 sp_oint sp_sock_write_nb(sp_File *f, const char *data, sp_bool exc);
@@ -561,5 +562,14 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm);
    sp_json_*_fn hooks. NULL when the program defines no #to_io, which is when
    an element that is not an IO is the TypeError it always was. */
 extern sp_File *(*sp_user_to_io_hook)(sp_RbVal);
+/* The write of an object of the program's stored into $stdout or $stderr,
+   which Kernel#puts and Kernel#print reach through it (sp_poly_puts_to):
+   the generated sp_user_write_dispatch calls the class's write with argv
+   (a line and its newline, or print's one argument), one call per
+   argument to a write of one parameter, as CRuby's rb_io_writev hands
+   them to a write whose arity is 1, and one call of them all to any other.
+   FALSE when the object's class has no write the table can call. NULL
+   when the program stores no such object. */
+extern sp_bool (*sp_user_write_hook)(sp_RbVal recv, int argc, sp_RbVal *argv);
 
 #endif

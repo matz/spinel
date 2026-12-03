@@ -1,0 +1,11 @@
+5
+[1,"s",[2],{"a":1},1.5,null,true,1000000000000000000000000000000]
+["own"]
+["priv"]
+raised: pruned: Pt#to_json
+raised: pruned: Symbol#to_json
+raised: pruned: Range#to_json
+raised: pruned: Time#to_json
+"own"
+raised: pruned: Pt#to_json
+raised: pruned: Symbol#to_json

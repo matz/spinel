@@ -1,0 +1,25 @@
+20
+[20]
+20
+[10, 20, 30]
+[10, 7, 30]
+"abc"
+"1b2"
+"1b2b3"
+"azc"
+"azcz"
+["b", "b"]
+"aBcB"
+"aBcb"
+"aycb"
+"aycy"
+"aycy"
+"b"
+"b"
+["b", "b"]
+"ac"
+TypeError
+"wrong argument type Plain (expected Regexp)"
+"wrong argument type Plain (expected Regexp)"
+"wrong argument type Plain (expected Regexp)"
+"no implicit conversion of Integer into String"

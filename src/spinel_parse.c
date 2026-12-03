@@ -1632,7 +1632,9 @@ static int sp_pre_pm_match_hot(const SpPreFileCtx *ctx, const pm_parser_t *p, co
   for (int i = 0; i < ctx->nframes; i++) {
     const SpPreFrame *f = &ctx->frames[i];
     if (f->p != p || node->location.start < f->start || node->location.start >= f->end) continue;
-    if (!in || f->start >= in->start) in = f;
+    /* the innermost: the later start, or on one start the narrower (a file
+       that opens with a def starts with its method) */
+    if (!in || f->start > in->start || (f->start == in->start && f->end < in->end)) in = f;
   }
   return in ? in->hot : 1;
 }
@@ -2095,8 +2097,14 @@ static bool sp_pre_pm_match_read_visit(const pm_node_t *node, void *data) {
   switch (PM_NODE_TYPE(node)) {
   case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: return false;
   case PM_BACK_REFERENCE_READ_NODE: case PM_NUMBERED_REFERENCE_READ_NODE: m->hit = 1; return false;
-  case PM_GLOBAL_VARIABLE_READ_NODE: {
-    const pm_constant_t *nm = pm_constant_pool_id_to_constant(&m->p->constant_pool, ((const pm_global_variable_read_node_t *)node)->name);
+  /* `$~ ||= v`, `&&=`: a read of the state before the write */
+  case PM_GLOBAL_VARIABLE_READ_NODE: case PM_GLOBAL_VARIABLE_OR_WRITE_NODE:
+  case PM_GLOBAL_VARIABLE_AND_WRITE_NODE: case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {
+    pm_constant_id_t id = PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_READ_NODE ? ((const pm_global_variable_read_node_t *)node)->name
+                        : PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_OR_WRITE_NODE ? ((const pm_global_variable_or_write_node_t *)node)->name
+                        : PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_AND_WRITE_NODE ? ((const pm_global_variable_and_write_node_t *)node)->name
+                        : ((const pm_global_variable_operator_write_node_t *)node)->name;
+    const pm_constant_t *nm = pm_constant_pool_id_to_constant(&m->p->constant_pool, id);
     if (sp_pre_is_match_global((const char *)nm->start, nm->length)) { m->hit = 1; return false; }
     return true;
   }
@@ -2125,6 +2133,9 @@ static void sp_pre_note_frame(const pm_parser_t *p, SpPreFileCtx *ctx, const pm_
   default: return;
   }
   SpPreMatchScan m = { p, 0 };
+  /* a method's parameter defaults are its frame's (its receiver, `def obj.m`, the enclosing one's) */
+  if (PM_NODE_TYPE(node) == PM_DEF_NODE && ((const pm_def_node_t *)node)->parameters)
+    pm_visit_node((const pm_node_t *)((const pm_def_node_t *)node)->parameters, sp_pre_pm_match_read_visit, &m);
   if (body) pm_visit_node(body, sp_pre_pm_match_read_visit, &m);
   SpPreFrame f = { p, node->location.start, node->location.end, m.hit };
   sp_pre_frame_add(ctx, &f);
@@ -4365,12 +4376,10 @@ static int sp_call_receiver_is_kernel(const pm_parser_t *parser, const pm_node_t
    All of it is read from the trees, so the word in a comment or a string
    sets nothing. Declared extern in compiler.h. */
 int g_require_unread = 0;
-/* The features this program was compiled with, as each require and
-   require_relative names it: a require whose path is known only at run
-   time answers for these as already loaded, and raises LoadError for any
-   other (sp_require_computed). */
-const char **g_required_features = NULL;
-int g_nrequired_features = 0;
+/* The features this program was compiled with, tracked for
+   sp_requires_non_boot_feature(). */
+static const char **sp_required_features = NULL;
+static int sp_nrequired_features = 0;
 static const char **sp_boot_features = NULL;
 static int sp_nboot_features = 0;
 static void sp_note_boot_feature(const char *name) {
@@ -4380,22 +4389,22 @@ static void sp_note_boot_feature(const char *name) {
 }
 static void sp_note_required_feature(const char *name) {
   if (!name || !*name) return;
-  for (int i = 0; i < g_nrequired_features; i++)
-    if (strcmp(g_required_features[i], name) == 0) return;
-  const char **nf = realloc(g_required_features, sizeof(char *) * (size_t)(g_nrequired_features + 1));
+  for (int i = 0; i < sp_nrequired_features; i++)
+    if (strcmp(sp_required_features[i], name) == 0) return;
+  const char **nf = realloc(sp_required_features, sizeof(char *) * (size_t)(sp_nrequired_features + 1));
   if (!nf) return;
-  g_required_features = nf;
-  g_required_features[g_nrequired_features++] = sp_xstrdup(name);
+  sp_required_features = nf;
+  sp_required_features[sp_nrequired_features++] = sp_xstrdup(name);
 }
 static int sp_req_written = 0, sp_req_resolved = 0;
 /* Does the program require a feature that is not a core library its start
    loads? A core library is read like the program, so its defs are in the
    node table; another feature can be native and define methods none sees. */
 int sp_requires_non_boot_feature(void) {
-  for (int i = 0; i < g_nrequired_features; i++) {
+  for (int i = 0; i < sp_nrequired_features; i++) {
     /* (builtins/: the core methods written in Ruby, read like the program) */
-    int boot = strncmp(g_required_features[i], "builtins/", 9) == 0;
-    for (int k = 0; k < sp_nboot_features && !boot; k++) boot = strcmp(sp_boot_features[k], g_required_features[i]) == 0;
+    int boot = strncmp(sp_required_features[i], "builtins/", 9) == 0;
+    for (int k = 0; k < sp_nboot_features && !boot; k++) boot = strcmp(sp_boot_features[k], sp_required_features[i]) == 0;
     if (!boot) return 1;
   }
   return 0;
@@ -7302,9 +7311,7 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   r->root = root;
   emit_int(root, "load_file", f);
   emit_str(root, "file_path", g->file[f]);
-  int any_set = 0;   /* the bare features a computed require names it by (prog_load_cand) */
-  for (int e = 0; e < g->nedge; e++) any_set |= g->edge[e].how == SP_LOAD_SET;
-  if (any_set && f > 0) {
+  if (f > 0) {   /* the bare features a computed require may name it by (prog_load_cand / sp_require_search) */
     char *bare = sp_bare_features(g, f);
     if (bare) emit_str(root, "bare_features", bare);
     free(bare);

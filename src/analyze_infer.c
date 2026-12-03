@@ -5,7 +5,6 @@
 #include "method_table_check.h"
 #include "repr.h"
 #include "holder.h"
-#include "share.h"
 #include "builtin_names.h"
 #include <prism/pack.h>
 #include <stdint.h>
@@ -343,6 +342,28 @@ static int an_block_unused_by_builtin(Compiler *c, int id) {
                       sp_streq(nm, "line") || sp_streq(nm, "column") ||
                       (an_exc_um_reentry(id) && exc_gated_acc_fn(nm)));
 }
+/* `x.first(&b)` on a boxed receiver where no class of the program answers the name, nor takes it in a
+   method_missing: every receiver that answers is a builtin, and the readers builtin_read_ignores_block names
+   leave the block unused, so the call is the blockless one. The caller has the receiver boxed. A `&b` of
+   anything but a local or nil runs code, and keeps the call as it is. */
+int call_ignored_block_drops(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !builtin_read_ignores_block(name)) return 0;
+  int bx = nt_ref(nt, blk, "expression");
+  if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
+  if (comp_name_answered(c, name, 0)) return 0;
+  /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
+     the receiver's classes are not known, any class's) */
+  const ClsSet *set = cls_fact_node(c, nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (set && !set->all && !cls_set_has(set, k) && c->classes[k].core_slot < 0) continue;
+    if (cplan_has_method_missing(c, id, k, 0)) return 0;
+  }
+  return 1;
+}
 TyKind an_builtin_answer(Compiler *c, int id) {
   int was = an_builtin_only, was_recv = an_bo_recv;
   if (!was) bomemo_new_gen();
@@ -439,8 +460,12 @@ int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) 
      too (see that function). Other names over non-numeric kinds still take
      the old path: the emitter does not yet box every per-site answer into a
      poly slot, so widening them fails to compile. */
+  /* A boxed site (a block answering a String or an Array, or nil) is
+     answered per site too: its call is the boxed receiver's own, whose
+     answer the slot holds. Declined, the yield kept the other site's kind
+     and `yield.succ` stored the boxed site's value into an Integer. */
   if (nt_kind(nt, id) != NK_CallNode || cplan_builtin_call(c, id) ||
-      !(comp_yield_chain_reopened(c, id) || ty_is_numeric(kind) ||
+      !(comp_yield_chain_reopened(c, id) || ty_is_numeric(kind) || kind == TY_POLY ||
         yield_site_per_kind_name(nt_str(nt, id, "name")))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
@@ -450,6 +475,10 @@ int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) 
   an_face_push(recv, kind);
   TyKind ft = infer_call(c, id);
   an_face_pop();
+  /* a boxed site that the pinned inference leaves unanswered (slice!, sort!
+     on a value that may be an Array or nil) runs the boxed receiver's
+     dynamic dispatch, which answers boxed */
+  if (kind == TY_POLY && ft == TY_UNKNOWN) ft = TY_POLY;
   busy = 0;
   const BuiltinOp *srow = c->bop_inf[id];
   c->bop_inf[id] = srow ? srow : rkeep;
@@ -568,9 +597,8 @@ static int an_program_spawns_threads(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!sp_streq(nm, "new") && !sp_streq(nm, "start") && !sp_streq(nm, "fork"))) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
-    const char *cn = nt_str(nt, recv, "name");
-    if (cn && sp_streq(cn, "Thread")) { cached = 1; break; }
+    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    if (const_node_core_class(c, recv) == CORE_THREAD) { cached = 1; break; }
   }
   return cached;
 }
@@ -2541,8 +2569,10 @@ int hash_enum_redispatch(Compiler *c, int id) {
    `accp`: a bare read of it (`...; acc`) or a call whose receiver is it
    (`acc << x`, `acc.merge(...)`). Such a tail carries the accumulator's own
    (seed) type even when the param currently infers poly, so it must not trip
-   the poly-widening of the fold's result type (#3240). */
-int reduce_tail_from_acc(Compiler *c, int tail, const char *accp) {
+   the poly-widening of the fold's result type (#3240). A call of a method
+   of the seed's own class (`acc.step(x)`) answers what that method answers
+   instead: one known to answer another type is not the accumulator. */
+int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed) {
   const NodeTable *nt = c->nt;
   if (tail < 0 || !accp) return 0;
   NodeKind ty_k = nt_kind(nt, tail);
@@ -2555,8 +2585,13 @@ int reduce_tail_from_acc(Compiler *c, int tail, const char *accp) {
     const char *cn = nt_str(nt, tail, "name");
     if (cn && (sp_streq(cn, "[]") || sp_streq(cn, "dig") || sp_streq(cn, "fetch"))) return 0;
     int rcv = nt_ref(nt, tail, "receiver");
-    if (rcv >= 0 && nt_kind(nt, rcv) == NK_LocalVariableReadNode)
-      return nt_str(nt, rcv, "name") && sp_streq(nt_str(nt, rcv, "name"), accp);
+    if (rcv < 0 || nt_kind(nt, rcv) != NK_LocalVariableReadNode ||
+        !nt_str(nt, rcv, "name") || !sp_streq(nt_str(nt, rcv, "name"), accp)) return 0;
+    if (cn && ty_is_object(seed)) {
+      int mi = comp_name_responder(c, ty_object_class(seed), cn, 0);
+      if (mi >= 0 && c->scopes[mi].ret != TY_UNKNOWN && c->scopes[mi].ret != seed) return 0;
+    }
+    return 1;
   }
   return 0;
 }
@@ -3267,6 +3302,30 @@ static int poly_cls_value_answers(Compiler *c, int id) {
 TyKind infer_call(Compiler *c, int id) {
   int n; comp_autoloads(c, id, &n);
   if (n) return TY_NIL;
+  /* a boxed receiver's call of a method the program's Integer reopening
+     defines answers what its Bignum arm answers too
+     (desugar_builtin_scalar_calls' bx_big_call) */
+  { static int big_skip = -1;
+    int bc = (int)nt_int(c->nt, id, "bx_big_call", -1);
+    if (bc >= 0 && big_skip != id && !an_builtin_only) {
+      int sv = big_skip;
+      big_skip = id;
+      TyKind t = infer_call(c, id);
+      big_skip = sv;
+      TyKind bt = infer_type(c, bc);
+      /* (boxed where they differ: the arms assign one slot) */
+      return t == TY_UNKNOWN || bt == TY_UNKNOWN || t == bt ? t : TY_POLY;
+    } }
+  /* (a boxed receiver's reader that leaves its `&b` unused answers the blockless call, as it is emitted) */
+  { int r = nt_ref(c->nt, id, "receiver");
+    if (r >= 0 && nt_ref(c->nt, id, "block") >= 0 && comp_ntype(c, r) == TY_POLY && call_ignored_block_drops(c, id)) {
+      NodeTable *wnt = (NodeTable *)c->nt;
+      int blk = nt_ref(wnt, id, "block");
+      nt_node_set_ref(wnt, id, "block", -1);
+      TyKind t = infer_call(c, id);
+      nt_node_set_ref(wnt, id, "block", blk);
+      return t;
+    } }
   /* a receiver that folded to a constant after the early rewrite of a
      singleton alias of a builtin's class method (`k = Integer; k.root(25)`) */
   if (c->has_cm_builtin_alias && !an_pure_reads && nt_ref(c->nt, id, "receiver") >= 0) rewrite_builtin_cm_alias_call(c, id);
@@ -3330,6 +3389,11 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* a Class value the boxed receiver holds answers by its class method of
+     the name, which the dispatch arms ahead of the builtin's shortcut
+     (cplan_cls_value_arm): the slot holds that answer too */
+  if (!an_builtin_only && !ty_is_untyped(t) && cplan_cls_value_arm(c, id))
+    t = an_class_concrete(c, id, nt_str(c->nt, id, "name"), t);
   if (t == TY_UNKNOWN && boxed_struct_aref_may_construct(c, id)) return TY_POLY;
   int av = t == TY_UNKNOWN ? builtin_arity_violation(c, id, 0) : 0;
   if (av) return av == 2 ? TY_POLY : TY_NIL;
@@ -3533,7 +3597,7 @@ static int object_reopen_answers(Compiler *c, int call_id, TyKind *out) {
    ahead. */
 static int an_root_default_answers(Compiler *c, int call_id, TyKind *out) {
   const char *ahead[CPLAN_ROOT_AHEAD];
-  int nahead = 0, mi = an_builtin_only ? -1 : cplan_root_default(c, call_id, ahead, CPLAN_ROOT_AHEAD, &nahead);
+  int nahead = 0, mi = an_builtin_only ? -1 : cplan_root_default(c, call_id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   const CallPlan p = { .mi = mi, .owner_ci = (short)comp_core_class(c, CORE_OBJECT), .via = UC_REOPEN };
   TyKind t = an_root_reopen_call(c, call_id, &p);
@@ -4353,6 +4417,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         TyKind at = owned ? infer_type(c, argv[0]) : TY_UNKNOWN;
         if (at == TY_STRBUF) at = TY_STRING;
         if (at != TY_UNKNOWN) { *out = at; return 1; }
+        /* an empty `[]` / `{}` (or a bare Array.new / Hash.new) through an
+           attr writer is built at each arm's slot kind, and the value is
+           that arm's container, boxed (emit_boxed_writer_arms) */
+        if (owned && has_writer && an_bare_empty_container(c, argv[0])) { *out = TY_POLY; return 1; }
       }
       /* []= on a poly receiver yields the assigned value, emitted boxed */
       if (sp_streq(name, "[]=") && (argc == 2 || argc == 3)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
@@ -4501,7 +4569,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          slot (#4930). */
       if (found && !an_builtin_only) {
         int ncc = 0;
-        const PolyCand *ccs = comp_cmethod_candidates(c, name, &ncc);
+        const PolyCand *ccs = comp_cmethod_candidates_at(c, id, name, &ncc);
         for (int ki = 0; ki < ncc; ki++) {
           int cmi = cplan_cand_target(c, id, name, &ccs[ki], CT_CMETHOD);
           if (cmi >= 0 && cmi < c->nscopes && c->scopes[cmi].ret != TY_UNKNOWN)
@@ -4824,7 +4892,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          connection, or with `exception: false` the connection or the
          :wait_readable marker; to_io answers the handle itself */
       if (sp_feature_required("socket") && sp_streq(name, "accept") && argc == 0)
-        { *out = an_poly_concrete(c, id, name, TY_IO); return 1; }
+        { *out = an_poly_concrete(c, id, name, program_makes_socket_class(c) ? TY_POLY : TY_IO); return 1; }
       /* and its shutdown, as the TY_IO arm types it */
       if (sp_feature_required("socket") && sp_streq(name, "shutdown") && argc <= 1)
         { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
@@ -4852,7 +4920,8 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
           { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
       }
       if (sp_feature_required("socket") && sp_streq(name, "accept_nonblock"))
-        { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_IO); return 1; }
+        { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) || program_makes_socket_class(c)
+                                                ? TY_POLY : TY_IO); return 1; }
       /* (a program class with a to_io of its own among the receiver's
          kinds -- a package's StringIO reopened with one -- answers itself:
          the join is boxed, where the IO's type alone made the arm assign a
@@ -4972,8 +5041,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          is the int-or-nil count */
       if (argc == 0 && (sp_streq(name, "size?") || boxed_stat_pred(name) >= 0) && !an_any_class_cmethod(c, name))
         { *out = an_poly_concrete(c, id, name, sp_streq(name, "size?") ? TY_INT : TY_BOOL); return 1; }
-      if (sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "putc"))
+      if (sp_streq(name, "puts") || sp_streq(name, "print"))
         { *out = an_poly_concrete(c, id, name, TY_NIL); return 1; }
+      /* putc answers its argument, boxed (sp_File_putc) */
+      if (sp_streq(name, "putc")) { *out = TY_POLY; return 1; }
       /* printf answers the boxed nil the TY_IO arm answers */
       if (is_printf_name(name)) { *out = TY_POLY; return 1; }
       if (sp_streq(name, "synchronize")) {
@@ -5046,7 +5117,8 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
     NodeKind rk = nt_kind(nt, recv);
     /* a namespaced class (M::Sub) or root-qualified builtin (::Array etc) */
     if (rk == NK_ConstantPathNode) {
-      const char *cn = const_key_at(c, recv);
+      const char *cn = const_recv_builtin_name(c, recv);
+      if (!cn) cn = const_key_at(c, recv);
       int ci = cn ? const_node_class_index(c, recv) : -1;
       if (ci >= 0) {
         /* an exception-subclass instance keeps its concrete class (its custom
@@ -5063,7 +5135,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         }
         /* a reopened builtin (`class String; def ...`) keeps its builtin
            representation: `String.new` is a String, not a user object (#3109) */
-        if (!(cn && is_builtin_reopen(cn))) { *out = ty_object(ci); return 1; }
+        if (!class_is_builtin_or_standin(c, ci)) { *out = ty_object(ci); return 1; }
       }
       /* a builtin exception by its whole path (Errno::ENOENT.new) */
       if (cn && (is_builtin_exception_name(cn) || superclass_builtin_exc_name(c, nt, recv)))
@@ -5102,7 +5174,8 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
     }
     if (rk == NK_ConstantReadNode || rk == NK_LocalVariableReadNode ||
         (rk == NK_CallNode && class_def_is_record_call(nt, recv))) {  /* inline Data.define(...).new (#2682) */
-      const char *cn = rk == NK_ConstantReadNode ? const_key_at(c, recv) : NULL;
+      const char *cn = rk == NK_ConstantReadNode ? const_recv_builtin_name(c, recv) : NULL;
+      if (!cn && rk == NK_ConstantReadNode) cn = const_key_at(c, recv);
       int ci = cn ? const_node_class_index(c, recv) : class_var_static_ci(c, recv);
       if (ci >= 0) {
         /* an exception-subclass instance keeps its concrete class (its custom
@@ -5118,7 +5191,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
           *out = rr != TY_UNKNOWN ? rr : (TyKind)c->scopes[ucnew].ret; return 1;
         }
         /* a reopened builtin keeps its builtin representation (#3109) */
-        if (!(cn && is_builtin_reopen(cn))) { *out = ty_object(ci); return 1; }
+        if (!class_is_builtin_or_standin(c, ci)) { *out = ty_object(ci); return 1; }
       }
       if (cn && is_builtin_exception_name(cn)) { *out = TY_EXCEPTION; return 1; }
       int anblk = infer_new_block(c, id);
@@ -5314,8 +5387,9 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
   if (recv >= 0) {
     const char *rty = nt_type(nt, recv);
     NodeKind rk = nt_kind(nt, recv);
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Time") &&
+    int bcore = const_recv_core_class(c, recv);
+    const char *bcn = const_recv_builtin_name(c, recv);
+    if (bcore == CORE_TIME &&
         (sp_streq(name, "now") || sp_streq(name, "at") || sp_streq(name, "local") ||
          sp_streq(name, "mktime") || sp_streq(name, "utc") || sp_streq(name, "gm") ||
          sp_streq(name, "new")))
@@ -5323,53 +5397,48 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     /* Time.httpdate / rfc2822 / xmlschema (require "time"), unless the
        program's Time has its own class method of that name */
     if (time_strict_parser_call(c, id)) { *out = TY_TIME; return 1; }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "GC") &&
+    if (bcore == CORE_GC &&
         (sp_streq(name, "start") || sp_streq(name, "compact")))
       { *out = TY_NIL; return 1; }
     /* GC.total_time: the collector's accumulated time, in nanoseconds;
        GC.count: the collections so far */
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "GC") &&
+    if (bcore == CORE_GC &&
         (sp_streq(name, "total_time") || sp_streq(name, "count")) && argc == 0)
       { *out = TY_INT; return 1; }
     /* Encoding.find(name): a boxed Encoding (nil for "internal") */
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Encoding") &&
-        sp_streq(name, "find") && argc == 1)
+    if (bcore == CORE_ENCODING && sp_streq(name, "find") && argc == 1)
       { *out = TY_POLY; return 1; }
     /* Encoding.default_external / default_internal the program assigns, and
        the assignments: a boxed Encoding, nil or the assigned value */
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Encoding") &&
+    if (bcore == CORE_ENCODING &&
         (((sp_streq(name, "default_external") || sp_streq(name, "default_internal")) && argc == 0) ||
          ((sp_streq(name, "default_external=") || sp_streq(name, "default_internal=")) && argc == 1)))
       { *out = TY_POLY; return 1; }
     /* Encoding.compatible?(a, b): an Encoding or nil */
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Encoding") &&
+    if (bcore == CORE_ENCODING &&
         sp_streq(name, "compatible?") && argc == 2 && !nt_argv_has_splat(nt, argv, argc))
       { *out = TY_POLY; return 1; }
     /* Encoding.list: an Array of them */
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Encoding") &&
-        sp_streq(name, "list") && argc == 0)
+    if (bcore == CORE_ENCODING && sp_streq(name, "list") && argc == 0)
       { *out = TY_POLY_ARRAY; return 1; }
-    /* Warning[] / Warning[]= / Warning.warn / Warning.categories (codegen_call_module.c's arm) */
+    /* Encoding.name_list: the names and aliases; Encoding.aliases: each
+       alias with its encoding's name (sp_encoding_name_list, sp_encoding_aliases) */
     if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Warning")) {
+        key_name(c, recv) && sp_streq(key_name(c, recv), "Encoding") && argc == 0) {
+      if (sp_streq(name, "name_list")) { *out = TY_STR_ARRAY; return 1; }
+      if (sp_streq(name, "aliases")) { *out = TY_STR_STR_HASH; return 1; }
+    }
+    /* Warning[] / Warning[]= / Warning.warn / Warning.categories (codegen_call_module.c's arm) */
+    if (bcore == CORE_WARNING) {
       if (sp_streq(name, "[]")) { *out = TY_BOOL; return 1; }
       if (sp_streq(name, "[]=")) { *out = TY_POLY; return 1; }   /* the assignment's value: the RHS, boxed */
       if (sp_streq(name, "warn")) { *out = TY_NIL; return 1; }
       if (sp_streq(name, "categories") && argc == 0) { *out = TY_POLY_ARRAY; return 1; }
     }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "GC") &&
-        sp_streq(name, "stat"))
+    if (bcore == CORE_GC && sp_streq(name, "stat"))
       /* GC.stat(key) is the one statistic */
       { *out = argc == 1 && nt_kind(nt, argv[0]) != NK_KeywordHashNode ? TY_INT : TY_STR_INT_HASH; return 1; }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Process")) {
+    if (bcore == CORE_PROCESS) {
       if (sp_streq(name, "times") && argc == 0) { *out = TY_TMS; return 1; }
       if (sp_streq(name, "pid") || sp_streq(name, "ppid") ||
           sp_streq(name, "uid") || sp_streq(name, "gid") ||
@@ -5401,12 +5470,9 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { *out = TY_FLOAT; return 1; }
       }
     }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Integer") &&
-        sp_streq(name, "sqrt"))
-      { *out = TY_INT; return 1; }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Marshal")) {
+    if (bcore == CORE_INTEGER && sp_streq(name, "sqrt"))
+      { *out = (argc == 1 && infer_type(c, argv[0]) == TY_BIGINT) ? TY_BIGINT : TY_INT; return 1; }
+    if (bcore == CORE_MARSHAL) {
       if (sp_streq(name, "dump") && argc == 1) { *out = TY_STRING; return 1; }
       /* Marshal.dump(obj, io) writes the bytes to io and answers io (#4112) */
       if (sp_streq(name, "dump") && argc == 2) { *out = TY_IO; return 1; }
@@ -5422,14 +5488,12 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     }
     /* Math.sqrt of a Complex is a Complex (rb_math_sqrt); a boxed argument
        that may hold one, in a program that makes one, gives a boxed result */
-    if (rk == NK_ConstantReadNode && key_name(c, recv) && sp_streq(key_name(c, recv), "Math") &&
-        sp_streq(name, "sqrt") && argc == 1) {
+    if (bcore == CORE_MATH && sp_streq(name, "sqrt") && argc == 1) {
       TyKind at = infer_type(c, argv[0]);
       if (at == TY_COMPLEX) { *out = TY_COMPLEX; return 1; }
       if (at == TY_POLY && an_program_makes_complex(c, nt) && cls_fact_may_hold_builtin(c, argv[0], CORE_COMPLEX)) { *out = TY_POLY; return 1; }
     }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Math") &&
+    if (bcore == CORE_MATH &&
         (sp_streq(name, "sin") || sp_streq(name, "cos") || sp_streq(name, "tan") ||
          sp_streq(name, "asin") || sp_streq(name, "acos") || sp_streq(name, "atan") ||
          sp_streq(name, "atan2") || sp_streq(name, "sinh") || sp_streq(name, "cosh") ||
@@ -5441,19 +5505,15 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
          sp_streq(name, "ldexp") || sp_streq(name, "erf") || sp_streq(name, "erfc") ||
          sp_streq(name, "gamma")))
       { *out = TY_FLOAT; return 1; }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Math") &&
+    if (bcore == CORE_MATH &&
         (sp_streq(name, "lgamma") || sp_streq(name, "frexp")) && argc == 1)
       { *out = TY_POLY_ARRAY; return 1; }  /* [log(|gamma|), sign] / [fraction, exponent] */
     /* JSON.generate/dump return type comes from the native binding
        (packages/json, inferred in the FFI/native block above), not a hardcoded
        arm. */
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") &&
-        (is_exist_alias(name)))
+    if (bcore == CORE_DIR && (is_exist_alias(name)))
       { *out = TY_BOOL; return 1; }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) && sp_streq(key_name(c, recv), "Dir")) {
+    if (bcore == CORE_DIR) {
       if (is_dir_blockless_iter(name) && nt_ref(nt, id, "block") < 0 &&
           (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0))
         { *out = TY_ENUMERATOR; return 1; }
@@ -5462,10 +5522,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       if (sp_streq(name, "mkdir") || sp_streq(name, "rmdir") || sp_streq(name, "chdir"))
         { *out = TY_INT; return 1; }
     }
-    if (rk == NK_ConstantReadNode &&
-        key_name(c, recv) &&
-        (sp_streq(key_name(c, recv), "File") ||
-         sp_streq(key_name(c, recv), "FileTest"))) {
+    if (bcore == CORE_FILE || bcore == CORE_FILETEST) {
       if (sp_streq(name, "basename") || sp_streq(name, "dirname") || sp_streq(name, "extname") ||
           sp_streq(name, "read") || sp_streq(name, "binread") || sp_streq(name, "expand_path") ||
           sp_streq(name, "join") || sp_streq(name, "realpath") ||
@@ -5514,28 +5571,27 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     if (rk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Addrinfo") && sp_feature_required("socket")) {
       if (((sp_streq(name, "tcp") || sp_streq(name, "udp")) && argc == 2) ||
-          ((sp_streq(name, "ip") || sp_streq(name, "unix")) && argc == 1))
+          ((sp_streq(name, "ip") || sp_streq(name, "unix")) && argc == 1) ||
+          (sp_streq(name, "unix") && argc == 2))
         { *out = TY_ADDRINFO; return 1; }
     }
     /* BasicSocket.do_not_reverse_lookup, on any socket class; the writer
        answers its argument */
-    if (rk == NK_ConstantReadNode && sp_feature_required("socket") &&
-        io_family_name(key_name(c, recv)) && !is_io_class_name(key_name(c, recv))) {
+    if (bcn && sp_feature_required("socket") &&
+        io_family_name(bcn) && !is_io_class_name(bcn)) {
       int skc = const_node_class_index(c, recv);
       if (skc < 0 || call_target(c, id, skc, name, CT_CMETHOD, NULL) < 0) {
         if (sp_streq(name, "do_not_reverse_lookup") && argc == 0) { *out = TY_BOOL; return 1; }
         if (sp_streq(name, "do_not_reverse_lookup=") && argc == 1) { *out = infer_type(c, argv[0]); return 1; }
         if (sp_streq(name, "for_fd") && argc == 1) { *out = TY_IO; return 1; }
-        if (is_socket_pair_alias(name) && argc <= 2 && sp_streq(nt_str(nt, recv, "name"), "UNIXSocket"))
+        if (is_socket_pair_alias(name) && argc <= 2 && bcore == CORE_UNIXSOCKET)
           { *out = TY_POLY_ARRAY; return 1; }
         if (sp_streq(name, "getaddress") && argc == 1 &&
-            (sp_streq(nt_str(nt, recv, "name"), "IPSocket") || sp_streq(nt_str(nt, recv, "name"), "TCPSocket") ||
-             sp_streq(nt_str(nt, recv, "name"), "UDPSocket")))
+            (bcore == CORE_IPSOCKET || bcore == CORE_TCPSOCKET || bcore == CORE_UDPSOCKET))
           { *out = TY_STRING; return 1; }
       }
     }
-    if (rk == NK_ConstantReadNode && key_name(c, recv) &&
-        sp_streq(key_name(c, recv), "Socket") && sp_feature_required("socket")) {
+    if (bcore == CORE_SOCKET && sp_feature_required("socket")) {
       if (sp_streq(name, "gethostname") && argc == 0) { *out = TY_STRING; return 1; }
       /* Socket.unix / Socket.tcp: a connected Socket handle (#9934) */
       if ((sp_streq(name, "unix") && argc == 1) || (sp_streq(name, "tcp") && argc == 2)) { *out = TY_IO; return 1; }
@@ -5551,8 +5607,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       if (sp_streq(name, "unpack_sockaddr_un") && argc == 1) { *out = TY_STRING; return 1; }
     }
     /* a builtin class's own methods (IO.pipe, IO.select): its class-side rows */
-    if (rk == NK_ConstantReadNode) {
-      const BuiltinClassOp *cop = cplan_builtin_class_row(c, id, key_name(c, recv));
+    if (bcn) {
+      const BuiltinClassOp *cop = cplan_builtin_class_row(c, id, bcn);
       if (cop && cop->op.result != TY_UNKNOWN) {
         if (an_bop_records(c, id)) c->bop_inf[id] = &cop->op;
         *out = an_bop_result(c, &cop->op, TY_CLASS, id, argc, argv);
@@ -5569,9 +5625,9 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         rk == NK_LocalVariableReadNode)
       { *out = TY_POLY; return 1; }
     /* Fiber.new {} / Thread.new {} / Fiber.current etc.
-       Handles both bare Const and ::Const path forms. */
+       Handles both bare Const and ::Const path forms, plus aliases. */
     if (nt_is_const_ref_kind(rk)) {
-      const char *cn2 = key_name(c, recv);
+      const char *cn2 = bcn ? bcn : key_name(c, recv);
       if (cn2 && sp_streq(name, "new") && sp_streq(cn2, "Enumerator") &&
           nt_ref(nt, id, "block") >= 0) { *out = TY_ENUMERATOR; return 1; }
       if (cn2 && sp_streq(name, "new") && sp_streq(cn2, "Fiber")) { *out = TY_FIBER; return 1; }
@@ -5669,8 +5725,7 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
   }
 
   /* Dir.new / Dir.open and the Dir handle instance surface (#2821) */
-  if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-      key_name(c, recv) && sp_streq(key_name(c, recv), "Dir") &&
+  if (recv >= 0 && const_recv_core_class(c, recv) == CORE_DIR &&
       (is_open_constructor(name)) && argc >= 1) {
     int dblk = nt_ref(nt, id, "block");
     if (dblk < 0) { *out = TY_DIR; return 1; }
@@ -5722,7 +5777,10 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
     if (sp_streq(name, "sync=") && argc >= 1) { *out = infer_type(c, argv[0]); return 1; }
     /* socket methods on the IO handle (#2922) */
     if (sp_feature_required("socket")) {
-      if (sp_streq(name, "accept") && argc == 0) { *out = TY_IO; return 1; }
+      /* a Socket server's accept answers [Socket, Addrinfo]: boxed where one
+         can meet another server's */
+      if (sp_streq(name, "accept") && argc == 0)
+        { *out = program_makes_socket_class(c) ? TY_POLY : TY_IO; return 1; }
       if ((is_socket_address(name)) && argc <= 1)
         { *out = TY_POLY_ARRAY; return 1; }
       /* the reverse-lookup flag; its writer answers its argument */
@@ -5738,7 +5796,7 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
           sp_streq(name, "connect_nonblock"))
         { *out = an_nonblock_no_exception(c, id)
                ? TY_POLY                                  /* :wait_* or the value */
-               : sp_streq(name, "accept_nonblock") ? TY_IO
+               : sp_streq(name, "accept_nonblock") ? (program_makes_socket_class(c) ? TY_POLY : TY_IO)
                : sp_streq(name, "recv_nonblock") ? TY_STRING : TY_INT; return 1; }
       if (sp_streq(name, "recv") && (argc == 1 || argc == 2)) { *out = TY_STRING; return 1; }
       if (sp_streq(name, "recvfrom") && (argc == 1 || argc == 2)) { *out = TY_POLY_ARRAY; return 1; }
@@ -5935,6 +5993,10 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
      runtime value, so this is the one non-forcing call it can serve (#3358). */
   if (sp_streq(name, "class") && argc == 0 && recv >= 0 && chain_is_lazy_valued(c, recv))
     { *out = TY_CLASS; return 1; }
+  /* `<lazy chain>.each { }` runs the block on each item the stages pass and
+     answers nil (an_lazy_each_fuses); a `break` answers its value instead,
+     boxed with the nil */
+  if (an_lazy_each_fuses(c, id)) { *out = TY_POLY; return 1; }
 
   /* (range).lazy[.select/reject{blk}].first(n) / .first. The chain may be held
      in a variable (`p = src.lazy.select{}; p.first(n)`) -- resolve the alias to
@@ -7039,10 +7101,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         call_target(c, id, s->class_id, name, 0, NULL) < 0)
       { *out = TY_BOOL; return 1; }
   }
-  /* `require path` with a path known only at run time (sp_require_computed):
-     a feature the program was compiled with is loaded already, which CRuby
-     answers false, and any other raises LoadError -- a Boolean, so
-     `if require(backend)` (metrics' Config#require_backend) is a condition */
+  /* `require path` with a path known only at run time (sp_require_search):
+     loads a compiled feature or answers false when loaded already, and raises
+     LoadError for any other -- a Boolean, so `if require(backend)` is a condition */
   if (recv < 0 && argc == 1 && sp_streq(name, "require") && nt_kind(c->nt, argv[0]) != NK_StringNode &&
       nt_kind(c->nt, argv[0]) != NK_SplatNode && call_target(c, id, -1, name, CT_TOP, NULL) < 0 &&
       !cplan_kernel_owned_in_tree(c, id))
@@ -7226,7 +7287,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       /* (Exception subclasses have a dedicated storage layout in the common
          allocator) */
       if (ci >= 0) { *out = ty_object(ci); return 1; }
-      const char *bcn = const_key_at(c, recv);
+      const char *bcn = const_recv_builtin_name(c, recv);
+      if (!bcn) bcn = const_key_at(c, recv);
       if (bcn && sp_streq(bcn, "String")) { *out = TY_STRING; return 1; }
       if (bcn && sp_streq(bcn, "Array"))  { *out = TY_POLY_ARRAY; return 1; }
       if (bcn && sp_streq(bcn, "Hash"))   { *out = TY_POLY_POLY_HASH; return 1; }
@@ -7320,7 +7382,14 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     if (ty_is_object(at)) {
       int aci2 = ty_object_class(at), ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_ary", CIT_TABLE, NULL);
       if (ami2 < 0) ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_a", CIT_TABLE, NULL);
-      if (ami2 >= 0) { *out = (TyKind)c->scopes[ami2].ret; return 1; }
+      /* an answer that is no Array is the conversion's TypeError (or to_a's
+         turn, for nil): the call is an Array whatever the method's type says.
+         (a method with a parameter is called by the runtime's hook: a poly Array) */
+      if (ami2 >= 0) {
+        TyKind r = (TyKind)c->scopes[ami2].ret;
+        *out = c->scopes[ami2].nparams == 0 && ty_is_array(r) ? r : TY_POLY_ARRAY;
+        return 1;
+      }
     }
     if (at == TY_INT)    { *out = TY_INT_ARRAY; return 1; }    /* Array(int)   -> [int]   */
     if (at == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }  /* Array(float) -> [float] */
@@ -8084,7 +8153,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      Hash container uses, so a user `def hash = v.hash` composes consistently. A
      concrete user object is left to its own #hash method dispatch (which may
      return any type -- honored via the sp_obj_hash_hook for keys). */
-  if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt)) { *out = TY_INT; return 1; }
+  if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt) &&
+      !(rt == TY_POLY && cplan_boxed_own_arm(c, name, 0))) { *out = TY_INT; return 1; }
   if (sp_streq(name, "between?") && argc == 2 && (rt == TY_STRING || ty_is_numeric(rt))) { *out = TY_BOOL; return 1; }
   /* int & | ^ a Bignum operand promotes (#2422). `&` too: a negative receiver
      is sign-extended forever, so `-1 & 0xFFFFFFFFFFFFFFFF` IS that mask. */
@@ -8806,7 +8876,13 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
     int cargs = nt_ref(nt, recv, "arguments");
     int cac = 0; if (cargs >= 0) nt_arr(nt, cargs, "arguments", &cac);
     int pr = nt_ref(nt, recv, "receiver");
-    if (cac == 0 && pr >= 0 && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
+    /* (an Enumerator's cycle, through the to_a hop the analysis routes it
+       by, is an Enumerator cycled as it is pulled: Enumerator#first's row
+       answers, as codegen's emit_cycle_bounded_expr declines it) */
+    int hop = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "enum_hop") &&
+              nt_str(nt, pr, "name") && sp_streq(nt_str(nt, pr, "name"), "to_a") &&
+              nt_ref(nt, pr, "receiver") >= 0 && infer_type(c, nt_ref(nt, pr, "receiver")) == TY_ENUMERATOR;
+    if (cac == 0 && pr >= 0 && !hop && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
       TyKind rt2 = infer_type(c, pr); if (ty_is_array(rt2)) { *out = rt2; return 1; }
     }
   }
@@ -9343,19 +9419,14 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
 static int infer_regexp_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind *out) {
   /* Regexp.compile is an alias for Regexp.new */
   if (recv >= 0 && sp_streq(name, "compile")) {
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk == NK_ConstantReadNode) {
-      const char *cn = nt_str(nt, recv, "name");
-      if (cn && sp_streq(cn, "Regexp")) { *out = TY_REGEX; return 1; }
-    }
+    if (const_recv_core_class(c, recv) == CORE_REGEXP) { *out = TY_REGEX; return 1; }
   }
 
   /* StringScanner instance methods */
   /* StringScanner: a native-bound class (packages/strscan); no arms here. */
 
   /* Regexp class methods */
-  if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-      key_name(c, recv) && sp_streq(key_name(c, recv), "Regexp")) {
+  if (const_recv_core_class(c, recv) == CORE_REGEXP) {
     if ((sp_streq(name, "escape") || sp_streq(name, "quote")) && argc >= 1) { *out = TY_STRING; return 1; }
     if (sp_streq(name, "union")) { *out = TY_REGEX; return 1; }  /* argc 0 = the never-matching /(?!)/ */
     if (sp_streq(name, "last_match") && argc == 0) { *out = TY_MATCHDATA; return 1; }
@@ -10011,11 +10082,10 @@ static TyKind infer_env_store_result(Compiler *c, int argc, const int *argv) {
 static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "receiver") >= 0) return 0;
-  /* (a call the owner raises for, a public_send's privacy raise on the self the code runs with or a miss on every
-     self, stands for the raise's placeholder: nil boxed, emit_raise_placeholder's for a call with no type) */
+  /* (a call the owner raises for, cplan_bare_raises_at, stands for the raise's placeholder: nil boxed,
+     emit_raise_placeholder's for a call with no type) */
+  if (cplan_bare_raises_at(c, id, ie_class_of(c, id))) return *out = TY_POLY, 1;
   int vis = nt_str(nt, id, "vis_enforce") != NULL;
-  if (vis ? cplan_bare_vis_raise(c, id, ie_class_of(c, id)) != 0 : nt_ref(nt, id, "block") < 0 && cplan_bare_raises(c, id))
-    return *out = TY_POLY, 1;
   if (vis || nt_ref(nt, id, "block") >= 0) return 0;
   int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);
   int bvia = bmi >= 0 && c->scopes[bmi].class_id >= 0 && !c->scopes[bmi].is_cmethod ? UC_INCLUDED : UC_TOP;
@@ -10178,7 +10248,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      Fiber.yield, whose value is boxed -- never the array append it looks like */
   if (nt_int(c->nt, id, "yielder_push", 0)) return TY_POLY;
   /* the rewrite recorded that this call answers nil whatever it drives (#3589) */
-  if (nt_int(c->nt, id, "nil_result", 0)) return TY_NIL;
+  /* (and a lazy chain's each made eager, which still answers nil: unlike
+     nil_result, the each it is may become the method it walks) */
+  if (nt_int(c->nt, id, "nil_result", 0) || nt_int(c->nt, id, "lazy_nil_result", 0)) return TY_NIL;
   /* the redirect recorded that this call yields its original receiver (#2981) */
   {
     int sr = nt_int(c->nt, id, "enum_self_result", -1);
@@ -10579,6 +10651,17 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (ymi >= 0 && c->scopes[ymi].yields) return TY_POLY;
     }
   }
+  /* ...and for the Array block methods the dispatch's default arm serves
+     (poly_ary_blk_default_name), any candidate makes the call a dispatch:
+     typed from the builtin alone (an Array), the slot took a class's
+     answer of another type (a Symbol into an Array pointer) */
+  if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") >= 0 && !an_builtin_only &&
+      poly_ary_blk_default_name(name, argc)) {
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!c->classes[k].ctor_reachable) continue;
+      if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;
+    }
+  }
   /* promote: a reducer whose total can leave the word (above) */
   { TyKind pr; if (infer_promote_reducer(c, id, rt, &pr)) return pr; }
   /* Range receivers (analyze_infer_recv.c). */
@@ -10701,6 +10784,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
   /* the class value a desugared `exception` is sent to */
   if (recv < 0 && sp_streq(name, "__exc_class") && argc == 1) return TY_CLASS;
+  /* whether an instance_eval bound the runtime self of the proc it is in (ie_rself_give_self) */
+  if (recv < 0 && sp_streq(name, "__rself_bound") && argc == 0) return TY_BOOL;
   { TyKind r; if (infer_kernel_numeric(c, nt, name, recv, argc, argv, &r)) return r; }
   if (recv >= 0) {
     NodeKind rrk = nt_kind(nt, recv);
@@ -10740,6 +10825,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && (rt == TY_BOOL || rt == TY_SYMBOL || rt == TY_FLOAT) && argc == 1 &&
       (is_eql_or_equal(name))) return rt == TY_SYMBOL ? infer_symbol_identity(c, id, nt, name, argv) : TY_BOOL;
   if (recv >= 0 && rt == TY_FLOAT && argc == 1 && sp_streq(name, "===")) return TY_BOOL;  /* (#2400) */
+  /* chunk_while and slice_when with no block raise ArgumentError on a
+     builtin collection (codegen's emit_blockless_enumerator), and the call
+     is typed as the Enumerator its block form answers */
+  if (an_blockless_chunk_raises(c, id)) return TY_ENUMERATOR;
   { TyKind r; if (infer_nil_chain_call(c, id, nt, name, recv, rt, &r)) return r; }
 
   /* an empty array literal used directly as a receiver (`[].flatten`) has no
@@ -11114,12 +11203,24 @@ int an_call_diverges(Compiler *c, int id) {
   mtab_pop(c, mt_was);
   return diverges;
 }
-/* ...and a bare raise or fail that reaches Kernel's: what raises into a
-   rescue (a throw is caught by a caller that goes on, an exit is not
-   rescued by a plain rescue) */
+/* ...and a bare raise or fail that reaches Kernel's, or a bare call the
+   owner raises for (cplan_bare_raises_at): what raises into a rescue (a throw is
+   caught by a caller that goes on, an exit is not rescued by a plain
+   rescue) */
 int an_call_raises(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  return an_call_diverges(c, id) && is_raise_alias(nt_str(nt, nt_paren_single(nt, id), "name"));
+  int last = nt_paren_single(nt, id);
+  return (an_call_diverges(c, id) && is_raise_alias(nt_str(nt, last, "name"))) || cplan_bare_raises_at(c, last, ie_class_of(c, last));
+}
+/* Does begin id's body end in a call that raises (an_call_raises)? Its
+   else clause never runs then: the begin's value is its rescue clauses'
+   alone, and the else gives none. */
+int an_begin_else_dead(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, id, "statements");
+  if (body < 0 || nt_ref(nt, id, "rescue_clause") < 0) return 0;
+  int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  return bn > 0 && bs && an_call_raises(c, bs[bn - 1]);
 }
 /* Whether call `w`, named `wn`, can run a method the program defines: a
    receiverless call (or one on self) when some user method has the name; a
@@ -11362,6 +11463,18 @@ int an_empty_container_kind(Compiler *c, int b) {
   if (vp_one(c->nt, b, VPS_NONE, &b) != VP1_NODE) return 0;
   return an_empty_container_leaf(c, b);
 }
+/* Node b itself (through parentheses around it alone) is an empty `[]` /
+   `{}` or an Array.new / Hash.new with no argument and no block: a store
+   can build it at its slot's kind (emit_empty_literal_as). */
+int an_bare_empty_container(Compiler *c, int b) {
+  const NodeTable *nt = c->nt;
+  b = nt_paren_single(nt, b);
+  if (b < 0 || !an_empty_container_leaf(c, b)) return 0;
+  if (nt_kind(nt, b) != NK_CallNode) return 1;
+  int a = nt_ref(nt, b, "arguments");
+  int an = 0; if (a >= 0) nt_arr(nt, a, "arguments", &an);
+  return an == 0 && nt_ref(nt, b, "block") < 0;
+}
 /* `(a; b)` is its last statement. An empty `[]` / `{}` there reads UNKNOWN
    for want of an element type, and unlike `([])` a sequence is not looked
    through by the slot that takes it: nothing settled a type, the consumer
@@ -11499,6 +11612,8 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
    caller passes the builtin's name itself. */
 int builtin_io_par(Compiler *c, int par_id) {
   if (par_id < 0) return 1;
+  const char *bn = const_node_builtin_name(c, par_id);
+  if (bn) return is_io_class_name(bn);
   const char *rn = nt_is_const_ref_kind(nt_kind(c->nt, par_id)) ? nt_str(c->nt, par_id, "name") : NULL;
   if (!rn || !is_io_class_name(rn)) return 0;
   int k = const_node_class_index(c, par_id);
@@ -11508,7 +11623,9 @@ int builtin_io_par(Compiler *c, int par_id) {
 /* The receiver of a const_get or const_defined? call when it is the builtin
    IO or File, NULL for another */
 static const char *io_const_recv_name(Compiler *c, int recv) {
-  return recv >= 0 && builtin_io_par(c, recv) ? nt_str(c->nt, recv, "name") : NULL;
+  if (recv < 0 || !builtin_io_par(c, recv)) return NULL;
+  const char *bn = const_node_builtin_name(c, recv);
+  return bn ? bn : nt_str(c->nt, recv, "name");
 }
 /* Is builtin constant NM defined on the IO or File receiver RECV itself,
    not inherited from File::Constants or IO: File's three separators in
@@ -11532,6 +11649,11 @@ int const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const ch
   return (rk >= 0 && !c->classes[rk].is_builtin_const) || io_const_recv_name(c, recv) != NULL;
 }
 TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm) {
+  if (par_id >= 0) {
+    const char *bn = const_node_builtin_name(c, par_id);
+    if (bn) par_nm = bn;
+    else if (const_node_class_index(c, par_id) >= 0) par_nm = NULL;
+  }
   if (par_nm && sp_streq(par_nm, "Float")) {
     if (nm && (sp_streq(nm, "MAX") || sp_streq(nm, "MIN") || sp_streq(nm, "EPSILON") ||
                sp_streq(nm, "INFINITY") || sp_streq(nm, "NAN"))) return TY_FLOAT;
@@ -11704,21 +11826,35 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
     const char *qpnm = ((nt_is_const_ref_kind(qpk)))
                        ? nt_str(nt, qpar, "name") : NULL;
     if (qpnm && nm) {
+      const char *qbn = qpar >= 0 ? const_node_builtin_name(c, qpar) : NULL;
+      if (qbn) qpnm = qbn;
+      else if (qpar >= 0) {
+        int qci = const_node_class_index(c, qpar);
+        if (qci >= 0 && comp_class_in_namespace(c, qci)) qpnm = NULL;
+      }
+    }
+    /* Errno::ENOENT::Errno: the number of the class, read at run time
+       since the numbers differ by platform (#4560). Check before the
+       builtin exception class match below so Errno::ENOENT::Errno is
+       typed TY_INT rather than TY_CLASS. */
+    if (nm && sp_streq(nm, "Errno") && qpnm) {
+      if (strncmp(qpnm, "Errno::", 7) == 0 && is_builtin_exception_name(qpnm))
+        { *out = TY_INT; return 1; }
+      if (qpk == NK_ConstantPathNode) {
+        int gp = nt_ref(nt, qpar, "parent");
+        NodeKind gpk = nt_kind(nt, gp);
+        const char *gpnm = gpk == NK_ConstantReadNode ? nt_str(nt, gp, "name") : NULL;
+        char eq[160];
+        snprintf(eq, sizeof eq, "Errno::%s", qpnm);
+        if (gpnm && sp_streq(gpnm, "Errno") && is_builtin_exception_name(eq)) { *out = TY_INT; return 1; }
+      }
+    }
+    if (qpnm && nm) {
       char qbuf[160];
       snprintf(qbuf, sizeof qbuf, "%s::%s", qpnm, nm);
       /* id-backed (Math::DomainError) or name-backed: the Errno:: family
          is open, so any Errno::X is an exception Class value */
       if (builtin_class_id(qbuf) != 0 || is_builtin_exception_name(qbuf)) { *out = TY_CLASS; return 1; }
-    }
-    /* Errno::ENOENT::Errno: the number of the class, read at run time
-       since the numbers differ by platform (#4560) */
-    if (nm && sp_streq(nm, "Errno") && qpnm && qpk == NK_ConstantPathNode) {
-      int gp = nt_ref(nt, qpar, "parent");
-      NodeKind gpk = nt_kind(nt, gp);
-      const char *gpnm = gpk == NK_ConstantReadNode ? nt_str(nt, gp, "name") : NULL;
-      char eq[160];
-      snprintf(eq, sizeof eq, "Errno::%s", qpnm);
-      if (gpnm && sp_streq(gpnm, "Errno") && is_builtin_exception_name(eq)) { *out = TY_INT; return 1; }
     }
   }
   NodeKind par_k = nt_kind(nt, par_id);
@@ -12196,24 +12332,19 @@ int std_stream_value_classes(Compiler *c, char *set) {
   return 1;
 }
 
-/* Can $stdout / $stderr hold an object the emitted output cannot write to?
-   With `nm` (puts / print): an object whose class has its own write but not
-   that method -- stored into $stdout, Ruby's bare puts reaches Kernel#puts
-   on it, which writes each line through that write, and the receiver form
-   of the call has no such fallback. Without (warn): any program object but
-   a StringIO, whose own write warn would have to call. Only the classes the
+/* Can $stderr hold an object warn cannot write to: any program object but a
+   StringIO, whose own write warn would have to call? Only the classes the
    streams' stores can hold count (std_stream_value_classes); when those
-   cannot be bounded, every class of the program does. */
-int std_stream_foreign_writer(Compiler *c, const char *nm) {
+   cannot be bounded, every class of the program does. (A bare puts or print
+   writes through such an object's write: sp_poly_puts_to.) */
+int std_stream_foreign_writer(Compiler *c) {
   char *set = sp_xcalloc((size_t)c->nclasses + 1, 1);
   int bounded = set && std_stream_value_classes(c, set);
   int sio = comp_core_class(c, CORE_STRINGIO), hit = 0;
-  mtab_enter(c);   /* (the candidate owner of the classes that write without answering nm: every class is asked by design, no call's question) */
+  mtab_enter(c);   /* (every class is asked by design, no call's question) */
   for (int k = 0; k < c->nclasses && !hit; k++) {
     if (k == sio || (bounded && !set[k])) continue;
-    int writes = comp_method_in_chain(c, k, "write", NULL) >= 0;
-    if (nm) hit = writes && comp_method_in_chain(c, k, nm, NULL) < 0;
-    else hit = bounded || writes || (sio >= 0 && c->classes[k].parent == sio);
+    hit = bounded || comp_method_in_chain(c, k, "write", NULL) >= 0 || (sio >= 0 && c->classes[k].parent == sio);
   }
   mtab_leave(c);
   free(set);
@@ -12474,7 +12605,10 @@ static TyKind ctr_site_join(TyKind nat, TyKind want) {
 /* The type a super into a builtin answers, where no method of the program's does: the call plan's arm's
    (CallPlan.bsuper), the one the super emission renders */
 static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *uname) {
-  switch ((BsuperArm)cplan_user_fresh(c, id).bsuper) {
+  g_cplan_inferring = 1;
+  BsuperArm arm = (BsuperArm)cplan_user_fresh(c, id).bsuper;
+  g_cplan_inferring = 0;
+  switch (arm) {
   case BSUP_OBJ_TEXT: case BSUP_STRUCT_TEXT: case BSUP_BACKTICK: return TY_STRING;
   case BSUP_CLASS_NEW:
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant
@@ -12482,6 +12616,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     return comp_super_class_new_boxed(c, id) ? TY_POLY : ty_object(s->class_id);
   case BSUP_ALLOCATE: case BSUP_FREEZE: case BSUP_DATA_WITH: return ty_object(s->class_id);
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: return TY_POLY_ARRAY;
+  case BSUP_STRUCT_CONV: return sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_SUPERCLASS: return TY_CLASS;
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,
      which a caller's other value joins) */
@@ -12986,6 +13121,9 @@ TyKind infer_uncached(Compiler *c, int id) {
        below -- Pt = Struct.new(:x) reads as the class value, not unknown */
     /* a constant whose slot is an sp_String * handle reads as a String */
     if (lv && repr_slot_kind(c, lv) == RK_STRBUF) return TY_STRING;
+    /* a class alias read as the class it names (a receiver, a kind query's or a
+       `when`'s builtin): the class, as codegen reads it (emit_constant_value) */
+    if (lv && const_alias_reads_as_class(c, id)) return TY_CLASS;
     if (lv && lv->type != TY_UNKNOWN) return lv->type;
     /* `include Math` exposes bare PI/E as Float constants (#2600): a fact
        of the whole program, read for the memo as one */
@@ -13404,11 +13542,9 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     TyKind body_t = r;
     /* a body whose last statement is a bare raise diverges: the begin's value
-       comes from the rescue arms alone, so their type must not widen (#2739) */
-    if (body >= 0 && nt_ref(nt, id, "rescue_clause") >= 0) {
-      int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-      if (bn > 0 && bs && an_call_raises(c, bs[bn - 1])) r = TY_VOID;
-    }
+       comes from the rescue arms alone, so their type must not widen (#2739),
+       and an else never runs (an_begin_else_dead) */
+    if (an_begin_else_dead(c, id)) r = TY_VOID;
     /* An empty container body reads UNKNOWN for want of an element type, not
        because it diverges. Left as "no value" the begin took the handler's
        type alone, and the array pointer went into an sp_int slot (#3496).

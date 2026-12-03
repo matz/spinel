@@ -34,7 +34,7 @@ static void cext_exit_resume(CextExit e) {
     else sp_fiber_reraise(e.cls, e.msg, e.obj);
     abort();
 }
-extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal);
+extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
@@ -279,7 +279,7 @@ sp_RbVal sp_cext_duplicate(sp_RbVal value,int keep_frozen) {
     void *data=fresh->cext_data;const rb_data_type_t *type=fresh->cext_type;
     memcpy(ptr,src,size);fresh->cext_data=data;fresh->cext_type=type;
     sp_RbVal copy=value;copy.v.p=ptr;
-    if(sp_user_init_copy_hook_lib)sp_user_init_copy_hook_lib(copy,value);
+    if(sp_user_init_copy_hook_lib)sp_user_init_copy_hook_lib(copy,value,keep_frozen);
     if(keep_frozen && hdr->frozen)((sp_gc_hdr *)ptr-1)->frozen=1;
     return copy;
 }

@@ -23,7 +23,7 @@ x
 nil
 slice_arity: ArgumentError: wrong number of arguments (given 2, expected 3)
 index_arity: ArgumentError: wrong number of arguments (given 1, expected 2)
-ptr_mismatch: TypeError: wrong argument type Array (expected String)
+ptr_mismatch: no raise
 ptr_mismatch2: no raise
 unbound_call: NoMethodError
 unbound_aref: NoMethodError
@@ -37,8 +37,8 @@ adapter_arity: -1
 splat_over: ArgumentError: wrong number of arguments (given 20, expected 16)
 toproc_splat_over: ArgumentError: wrong number of arguments (given 20, expected 16)
 6
-ptr_arg: TypeError: wrong argument type String (expected Integer)
-ptr_splat: TypeError: wrong argument type String (expected Integer)
+ptr_arg: TypeError: no implicit conversion of Integer into String
+ptr_splat: TypeError: no implicit conversion of Integer into String
 rest_splat_static: no raise
 static_splat_short: ArgumentError
 static_splat_long: ArgumentError
@@ -55,8 +55,8 @@ rest_opt_short: no raise
 iarr_push_str: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
 iarr_push_float: TypeError: cannot store Float into an Array[Integer]: a typed array holds one kind of element
 iarr_set_str: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-iarr_poly_push: NoMethodError
-iarr_poly_set: NoMethodError
+iarr_poly_push: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
+iarr_poly_set: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
 iarr_set_splat_after_idx: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
 7
 [7, 2]
@@ -73,8 +73,8 @@ rest_kwrest_toproc: no raise
 iarr_get_over: ArgumentError
 iarr_get_slice: [2, 3]
 iarr_set_over: 9 [9, 2, 3]
-iarr_poly_push_multi: NoMethodError
-[1, 2]
+iarr_poly_push_multi: no raise
+[1, 2, 8, 9]
 default_body_local_call: 6
 default_body_local_toproc: 6
 [100]
@@ -87,8 +87,8 @@ kwrest_positional_name: ArgumentError
 kwrest_gap_call: ArgumentError
 kwrest_gap_opt_call: no raise
 kwrest_gap2_call: ArgumentError
-bool_arg_call: TypeError: wrong argument type FalseClass (expected Integer)
-bool_arg_proc: TypeError: wrong argument type FalseClass (expected Integer)
+bool_arg_call: no raise
+bool_arg_proc: no raise
 toproc_many_params: no raise
 toproc_many_params_fixed: no raise
 toproc_rest_over: no raise

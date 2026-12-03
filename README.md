@@ -176,69 +176,78 @@ String`); Spinel applies them on every compile, the same way. See
 
 ## Benchmarks
 
-3,651 tests pass. 62 benchmarks pass.
-Geometric mean: **~8.5x faster** than Ruby 4.0.4 with `--yjit` across
-the 28 benchmarks below (~15.2x against the interpreter). Measured
-2026-09-17 on spinel 74c8e0a4 (32-core Linux box, gcc 13.3). Baseline is CRuby 4.0.4 (stable,
-revision b89eb1bc), run with `--disable-gems` and with `--yjit` for
-the JIT column. Each timing is the mean of five wall-clock runs under
-`perf stat -r 5`, which held every cell inside a few percent. A compiled binary
-starts in about 0.8 ms, so a sub-10 ms Spinel cell is mostly process
-startup and its ratio should be read as a lower bound on the machine,
-not as a measurement of the loop.
+3,651 tests pass. 75 benchmarks pass.
+Geometric mean: **~9.6x faster** than Ruby 4.0.9 with `--yjit` across
+the 28 benchmarks below, not counting the `JSON.parse` row (~15.9x against
+the interpreter). Measured 2026-12-02 on spinel 13ec4862e (16-core AMD
+Ryzen 7 8845HS laptop, performance power profile, gcc 16.2). Baseline is
+CRuby 4.0.9, run with `--disable-gems` and with `--yjit` for the JIT
+column. Each timing is the mean of five wall-clock runs under
+`perf stat -r 5`. A compiled binary starts in about 0.8 ms (a `puts 1`
+program, measured the same way), which is part of every short Spinel cell
+and most of the ones near 1 ms (fib, fannkuch, the bigint rows,
+str_concat): read those ratios as a lower bound, not as a measurement of
+the loop.
+
+`json_parse` is a JSON parser written in Ruby (compiled code against
+compiled code); `JSON.parse (json library)` parses the same document
+100,000 times through `require "json"`, which in CRuby is its C
+extension, so that row compares the two libraries rather than the two
+compilers.
 
 ### Computation
 
-| Benchmark | Spinel | Ruby 4.0.4 | + YJIT | Speedup vs YJIT |
+| Benchmark | Spinel | Ruby 4.0.9 | + YJIT | Speedup vs YJIT |
 |---|---|---|---|---|
-| mandelbrot | 18 ms | 939 ms | 938 ms | 53.6x |
-| fib (recursive) | 1.1 ms | 387 ms | 49 ms | 44.6x |
-| matmul | 6.1 ms | 200 ms | 201 ms | 32.9x |
-| nqueens | 6.0 ms | 147 ms | 141 ms | 23.6x |
-| sieve | 14 ms | 274 ms | 274 ms | 19.2x |
-| partial_sums | 41 ms | 786 ms | 777 ms | 19.0x |
-| life (Conway's GoL) | 19 ms | 499 ms | 229 ms | 12.1x |
-| sudoku | 3.3 ms | 63 ms | 32 ms | 9.6x |
-| fannkuch | 1.3 ms | 9.2 ms | 8.9 ms | 6.8x |
-| fasta (DNA seq gen) | 1.5 ms | 8.4 ms | 8.8 ms | 5.9x |
-| tak | 7.8 ms | 320 ms | 46 ms | 5.9x |
-| ackermann | 6.7 ms | 290 ms | 39 ms | 5.8x |
-| tarai | 6.9 ms | 255 ms | 38 ms | 5.5x |
+| fib (recursive) | 0.9 ms | 412 ms | 65 ms | 70.9x |
+| mandelbrot | 22 ms | 1_386 ms | 1_355 ms | 62.2x |
+| matmul | 4.3 ms | 282 ms | 237 ms | 54.5x |
+| nqueens | 6.0 ms | 174 ms | 179 ms | 29.7x |
+| sieve | 10 ms | 280 ms | 279 ms | 27.2x |
+| sudoku | 2.9 ms | 88 ms | 40 ms | 13.6x |
+| partial_sums | 65 ms | 805 ms | 829 ms | 12.7x |
+| life (Conway's GoL) | 24 ms | 592 ms | 255 ms | 10.6x |
+| fannkuch | 1.2 ms | 11 ms | 11 ms | 9.2x |
+| fasta (DNA seq gen) | 1.3 ms | 9.8 ms | 11 ms | 8.0x |
+| ackermann | 5.7 ms | 247 ms | 42 ms | 7.4x |
+| tarai | 7.1 ms | 241 ms | 43 ms | 6.0x |
+| tak | 9.1 ms | 298 ms | 51 ms | 5.6x |
 
 ### Data Structures & GC
 
-| Benchmark | Spinel | Ruby 4.0.4 | + YJIT | Speedup vs YJIT |
+| Benchmark | Spinel | Ruby 4.0.9 | + YJIT | Speedup vs YJIT |
 |---|---|---|---|---|
-| so_lists | 12 ms | 259 ms | 159 ms | 13.1x |
-| huffman (encoding) | 5.4 ms | 38 ms | 39 ms | 7.2x |
-| linked_list | 23 ms | 189 ms | 153 ms | 6.7x |
-| gcbench | 196 ms | 2_114 ms | 952 ms | 4.9x |
-| binary_trees | 2.7 ms | 23 ms | 13 ms | 4.7x |
-| rbtree (red-black tree) | 15 ms | 355 ms | 67 ms | 4.5x |
-| splay tree | 8.7 ms | 116 ms | 39 ms | 4.5x |
+| so_lists | 20 ms | 276 ms | 185 ms | 9.2x |
+| huffman (encoding) | 5.0 ms | 42 ms | 45 ms | 9.0x |
+| binary_trees | 4.8 ms | 42 ms | 31 ms | 6.4x |
+| linked_list | 26 ms | 195 ms | 164 ms | 6.3x |
+| splay tree | 20 ms | 225 ms | 105 ms | 5.3x |
+| gcbench | 285 ms | 2_731 ms | 1_486 ms | 5.2x |
+| rbtree (red-black tree) | 29 ms | 474 ms | 127 ms | 4.4x |
 
 ### Real-World Programs
 
-| Benchmark | Spinel | Ruby 4.0.4 | + YJIT | Speedup vs YJIT |
+| Benchmark | Spinel | Ruby 4.0.9 | + YJIT | Speedup vs YJIT |
 |---|---|---|---|---|
-| ao_render (ray tracer) | 70 ms | 1_646 ms | 611 ms | 8.7x |
-| bigint_fib (1000 digits) | 0.9 ms | 5.7 ms | 6.1 ms | 6.8x |
-| pidigits (bigint) | 1.0 ms | 5.8 ms | 6.2 ms | 6.2x |
-| template engine | 56 ms | 460 ms | 328 ms | 5.9x |
-| json_parse | 28 ms | 212 ms | 133 ms | 4.7x |
-| str_concat | 1.3 ms | 6.4 ms | 6.0 ms | 4.6x |
-| csv_process | 95 ms | 491 ms | 396 ms | 4.2x |
-| io_wordcount | 14 ms | 49 ms | 44 ms | 3.1x |
+| pidigits (bigint) | 1.1 ms | 8.1 ms | 8.3 ms | 7.5x |
+| str_concat | 1.1 ms | 7.3 ms | 8.1 ms | 7.4x |
+| bigint_fib (1000 digits) | 1.2 ms | 7.8 ms | 8.5 ms | 7.1x |
+| ao_render (ray tracer) | 109 ms | 2_278 ms | 713 ms | 6.5x |
+| template engine | 57 ms | 520 ms | 371 ms | 6.5x |
+| json_parse | 24 ms | 219 ms | 153 ms | 6.2x |
+| csv_process | 122 ms | 552 ms | 499 ms | 4.1x |
+| io_wordcount | 18 ms | 56 ms | 53 ms | 2.9x |
+| JSON.parse (json library) | 30 ms | 57 ms | 55 ms | 1.9x |
 
 A few notes on what YJIT does and doesn't change. On some integer-loop
 workloads (mandelbrot, nqueens, matmul, partial_sums, sieve) YJIT's
 numbers are essentially identical to interpreted Ruby; the benchmark
 is bound by integer / float operations that the interpreter already
 runs at native speed. On call-heavy code (ackermann, tarai, tak, rbtree)
-YJIT gives a real 5-8x lift over the interpreter, which is why those
+YJIT gives a real 4-6x lift over the interpreter, which is why those
 rows carry Spinel's smaller multiples.
 
-One row deserves a caveat rather than a boast. `fib` is not 45x faster
+One row deserves a caveat rather than a boast. `fib` is not 70x faster
 per call: its whole call tree is a pure function of a literal, so the C
 compiler collapses most of it at build time -- `fib(42)` retires 231M
 instructions where the recursion itself would make 866M calls. Read it

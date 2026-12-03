@@ -1,0 +1,20 @@
+["a", "\n", "b", "\n", "c", "\n", "\n", "7", "\n", "d\n", "e", "\n", "\n", "x", 1, nil]
+[nil, nil, nil]
+[["a", "\n"], ["b", "\n"], ["c", "\n"], ["\n"], ["7", "\n"], ["d\n"], ["e", "\n"], ["\n"], ["x"], [1], [nil]]
+[nil, nil, nil]
+[[:puts, "a", ["b", ["c"]], nil, 7, "d\n", :e], [:puts], [:write, "x"], [:write, 1], [:write, nil]]
+[nil, nil, nil]
+a
+b
+c
+
+7
+d
+e
+
+x1[nil, nil, nil]
+["[...]", "\n", "a\u0000b", "\n", "first", "\n", "old", "\n"]
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+["a", "\n", "b"]
+ArgumentError: wrong number of arguments (given 1, expected 0; required keyword: k)
+["a", "\n"]

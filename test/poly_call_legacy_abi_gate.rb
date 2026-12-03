@@ -1,6 +1,5 @@
 # spinel: not-cruby -- a target the legacy cast cannot reach declines with
-# NoMethodError, and an argument of the wrong pointer kind raises TypeError,
-# where CRuby makes the call.
+# NoMethodError where CRuby makes the call.
 # Regression: a boxed bound Method read out of a poly slot may only be invoked
 # through the legacy `sp_int (*)(void *, sp_int...)` cast when the call-site
 # argument class matches the target's stamped per-position C ABI type. The bind
@@ -38,10 +37,10 @@
 #
 # The snapshot is hand-written. Since #4542 a target the stamped ABI cannot
 # take rides the per-target thunk its bind site stamped, so most of the
-# former declines answer as CRuby does; what still diverges is the thunk's
-# boundary check (an argument of another kind than the compiled parameter is
-# a TypeError here, where CRuby runs the body with it), a class method that
-# takes its class, a bound builtin's wrapper, and the 16-slot cap.
+# former declines answer as CRuby does, and an argument of another kind than
+# the method's visible calls pass reaches the body as in CRuby; what still
+# diverges is a class method that takes its class, a bound builtin's
+# wrapper, and the 16-slot cap.
 
 class Handler
   def call(x) = x
@@ -169,9 +168,8 @@ begin
   [method(:String)][0].call
   puts "kernel_zero: no raise"
 rescue => e
-  # CRuby raises ArgumentError here; the poly gate's documented mismatch
-  # answer is NoMethodError (the same class it uses for every other
-  # arity/type mismatch). No undefined register is read.
+  # The wrapper's thunk counts the arguments and raises CRuby's
+  # ArgumentError. No undefined register is read.
   puts "kernel_zero: #{e.class}"
 end
 

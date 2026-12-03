@@ -109,6 +109,7 @@ TEST_SKIP += test/io_sysopen_flags.rb test/ffi_bool_return_low_byte.rb test/file
 TEST_SKIP += test/gem_rbconfig_stub.rb test/gem_toplevel_path.rb
 # a case on the host OS, and a regexp against the platform, answer for a POSIX host
 TEST_SKIP += test/platform_case_host_os.rb test/platform_guard_match_state.rb
+TEST_SKIP += test/platform_guard_match_state_def_first.rb test/platform_guard_match_state_param_default.rb
 # winsock accepts a whole non-blocking send while its buffer has room
 TEST_SKIP += test/sp_net_write_partial.rb
 # tools/cident.sh, a POSIX shell tool: its forks run past the 10 s limit under MSYS2

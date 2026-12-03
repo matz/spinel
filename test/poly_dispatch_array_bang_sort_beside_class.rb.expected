@@ -1,0 +1,23 @@
+[30, 10, 20]
+[30, 10, 20]
+#<Box 40>
+[8, 9]
+:box_collect
+[9, 5, 1]
+["z", "y", "x"]
+[[:b, 1], [:a, 2]]
+[4, 3, 2, 1]
+"box sort -1"
+[8, 4, 2]
+[8, 4, 2]
+[:box_sort_bang]
+[2, 4]
+#<Box 5>
+FrozenError
+FrozenError
+undefined method 'map!' for an instance of Integer
+undefined method 'sort!' for an instance of Hash
+[3, 1, 2]
+[3, 2, 1]
+:foo
+:foo_sort

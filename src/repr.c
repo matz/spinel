@@ -8,7 +8,6 @@
 #include "value_pos.h"
 #include "analyze_internal.h"
 #include "codegen_internal.h"
-#include "share.h"
 #include "holder.h"
 #include "call_plan.h"
 #include "builtin_ops.h"
@@ -1355,7 +1354,6 @@ Repr repr_of(const Compiler *c, int node) {
   r.handle = comp_strbuf_box_stored(c, node) != 0;
   r.demand = comp_strbuf_handle_demand_stored(c, node) != 0;
   r.read_raw = c->strbuf_read_raw ? c->strbuf_read_raw[node] != 0 : 0;
-  r.poly_lift = comp_poly_strbuf_lift_stored(c, node) != 0;
   r.nil_tested = comp_nil_tested_stored(c, node) != 0;
   r.nil_cold = comp_nil_tested_stored(c, node) == 2;
   r.head_held = comp_head_held_stored(c, node) != 0;
@@ -1851,13 +1849,36 @@ int repr_static_share(const Compiler *c, int node) {
 }
 
 
+/* Can a slot of type `t` hold a String directly or inside a container/box? */
+static int repr_may_hold_string(const Compiler *c, TyKind t) {
+  if (ty_is_object(t)) {
+    int k = ty_object_class(t);
+    if (k < c->nclasses && c->classes[k].nsub_root > 0) k = c->classes[k].nsub_root - 1;
+    return k < c->nclasses && c->classes[k].native_share_keeps;
+  }
+  if (ty_is_obj_array(t)) return 0;
+  switch (t) {
+  case TY_VOID: case TY_NIL: case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_SYMBOL:
+  case TY_BOOL: case TY_RANGE: case TY_FLOAT_RANGE: case TY_TIME: case TY_COMPLEX:
+  case TY_RATIONAL: case TY_MATCHDATA: case TY_REGEX: case TY_EXCEPTION:
+  case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_INT_ARRAY_ARRAY: case TY_FLOAT_ARRAY_ARRAY:
+  case TY_STR_INT_HASH: case TY_INT_INT_HASH: case TY_PROC: case TY_CURRY: case TY_FIBER:
+  case TY_THREAD: case TY_QUEUE: case TY_MUTEX: case TY_CONDVAR: case TY_RANDOM: case TY_DIR:
+  case TY_ADDRINFO: case TY_SOCKOPT: case TY_TMS: case TY_PROCESS_STATUS:
+  case TY_METHOD: case TY_IO: case TY_ARGF: case TY_CLASS: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+    return 0;
+  default:
+    return 1;
+  }
+}
+
 /* Does local lv of scope s hold a String the rule shares: one whose type
    can hold a String, but the loop variable a define_method unroll
    substitutes (collect_dm_each_unroll), which is no slot? */
 int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv) {
   if (!s || !lv) return 0;
   if (s->dm_subst_name && lv->name && sp_streq(lv->name, s->dm_subst_name)) return 0;
-  return sh_may_hold(c, lv->type);
+  return repr_may_hold_string(c, lv->type);
 }
 
 /* ---- --dump-repr (#7501) ----
@@ -1899,7 +1920,6 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
   if (repr_may_nil(r.ty, nil_fact_ivar(c, cid, ci->ivars[iv]))) r.may_nil = 1;
   if (r.ty == TY_STRBUF && ci->ivar_str_shared[iv]) r.handle = 1;
   r.share = r.handle;
-  r.elems_handle = (ci->ivar_elems_shared[iv] & ELEMS_POLY) && r.ty == TY_POLY_ARRAY;
   /* the element marking sits on the family's topmost class that has the
      ivar, where every subclass reads it (nullable_elem_ivar_in) */
   int ec = cid, ek = iv;

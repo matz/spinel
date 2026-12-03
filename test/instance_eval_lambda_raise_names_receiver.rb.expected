@@ -1,0 +1,22 @@
+"undefined local variable or method 'missing_top' for an instance of O"
+6
+"undefined local variable or method 'missing_proc' for an instance of O"
+6
+"undefined local variable or method 'missing_h' for an instance of O"
+6
+"undefined local variable or method 'missing_l' for an instance of O"
+6
+"undefined local variable or method 'missing_m' for an instance of O"
+6
+"undefined local variable or method 'missing_n' for an instance of O"
+6
+2
+["undefined local variable or method 'missing_v' for an instance of O", O]
+["undefined local variable or method 'missing_w' for nil", "nil"]
+["undefined local variable or method 'missing_x' for nil", "nil"]
+"undefined local variable or method 'missing_d' for an instance of O"
+O
+"undefined local variable or method 'missing_g' for nil"
+"nil"
+"undefined local variable or method 'missing_k' for nil"
+"nil"

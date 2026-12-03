@@ -1,0 +1,13 @@
+"#<Method: Voice#speak(a, b=...) method_boxed_receiver_inspect.rb:9>"
+"#<Method: Voice(Greet)#hello(x, *r, k: ..., &b) method_boxed_receiver_inspect.rb:5>"
+"#<Method: Voice#tone() method_boxed_receiver_inspect.rb:10>"
+"#<UnboundMethod: Voice#speak(a, b=...) method_boxed_receiver_inspect.rb:9>"
+"#<Method: Loud(Voice)#speak(a, b=...) method_boxed_receiver_inspect.rb:9>"
+"#<Method: Loud(Greet)#hello(x, *r, k: ..., &b) method_boxed_receiver_inspect.rb:5>"
+"#<Method: Loud(Voice)#tone() method_boxed_receiver_inspect.rb:10>"
+"#<UnboundMethod: Voice#speak(a, b=...) method_boxed_receiver_inspect.rb:9>"
+"#<Method: Voice#speak(a, b=...) method_boxed_receiver_inspect.rb:9>"
+true
+#<Method: Voice#speak(a, b=...) method_boxed_receiver_inspect.rb:9>
+"#<Method: String#upcase(*)>"
+#<Method: String#center(*)>

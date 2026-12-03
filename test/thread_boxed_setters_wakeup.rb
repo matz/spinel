@@ -33,31 +33,53 @@ p x.priority
   end
 end
 p x.priority
-[[:boxed, x], [:typed, t]].each do |k, r|
-  s = +"wk"
-  r.name = s
-  s << "X"
-  p [k, r.name, r.name.frozen?]
-  begin
-    r.name = :sym
-  rescue TypeError => e
-    p [k, e.message, r.name]
-  end
-  begin
-    r.name = "a\0b"
-  rescue ArgumentError => e
-    p [k, e.message, r.name]
-  end
-  begin
-    r.priority = 2**31
-  rescue RangeError => e
-    p [k, e.message]
-  end
-  begin
-    r.priority = -2**31 - 1
-  rescue RangeError => e
-    p [k, e.message]
-  end
+s = +"wk"
+x.name = s
+s << "X"
+p [:boxed, x.name, x.name.frozen?]
+begin
+  x.name = :sym
+rescue TypeError => e
+  p [:boxed, e.message, x.name]
+end
+begin
+  x.name = "a\0b"
+rescue ArgumentError => e
+  p [:boxed, e.message, x.name]
+end
+begin
+  x.priority = 2**31
+rescue RangeError => e
+  p [:boxed, e.message]
+end
+begin
+  x.priority = -2**31 - 1
+rescue RangeError => e
+  p [:boxed, e.message]
+end
+s = +"wk"
+t.name = s
+s << "X"
+p [:typed, t.name, t.name.frozen?]
+begin
+  t.name = :sym
+rescue TypeError => e
+  p [:typed, e.message, t.name]
+end
+begin
+  t.name = "a\0b"
+rescue ArgumentError => e
+  p [:typed, e.message, t.name]
+end
+begin
+  t.priority = 2**31
+rescue RangeError => e
+  p [:typed, e.message]
+end
+begin
+  t.priority = -2**31 - 1
+rescue RangeError => e
+  p [:typed, e.message]
 end
 p x.stop?
 p x.wakeup.equal?(t)

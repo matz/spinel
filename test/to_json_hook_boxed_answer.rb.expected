@@ -1,0 +1,5 @@
+[[1, 2],{"k":[1, 2]},"c","one"]
+{"f":{}}
+TypeError: wrong argument type Integer (expected String)
+TypeError: wrong argument type Integer (expected String)
+TypeError: wrong argument type nil (expected String)

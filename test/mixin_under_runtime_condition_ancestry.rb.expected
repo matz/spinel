@@ -1,0 +1,24 @@
+true
+true
+true
+[Pre, Inc, Outer, Inner, Empty, Mo]
+[Pre, Outer, Inner, Empty]
+true
+true
+true
+[:pre, 1]
+:inner
+false
+false
+[Skip, Object, Kernel]
+false
+false
+[Twice, Mo, Object]
+true
+true
+[Sub, Pre, Inc, Outer, Inner]
+[Plain, Empty, Object]
+true
+false
+:um
+NameError

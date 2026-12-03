@@ -1,3 +1,5 @@
 true
 true
 true
+TMPDIR is not writable: <base>/ro
+TMPDIR is not writable: <base>/ro

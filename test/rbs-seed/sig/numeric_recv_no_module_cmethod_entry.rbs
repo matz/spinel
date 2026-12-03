@@ -1,0 +1,3 @@
+module TruncHelpers
+  def self.truncate: (String s) -> String
+end

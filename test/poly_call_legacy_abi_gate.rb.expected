@@ -10,8 +10,8 @@ cmethod: no raise
 9
 slice: no raise
 ptr_to_untyped: no raise
-ptr_mismatch: TypeError: wrong argument type Array (expected String)
-ptr_mismatch2: TypeError: wrong argument type String (expected Array)
+ptr_mismatch: no raise
+ptr_mismatch2: no raise
 unbound_call: NoMethodError
 unbound_aref: NoMethodError
 5
@@ -26,8 +26,8 @@ toproc_rest: no raise
 toproc_rest_anon: no raise
 false
 toproc_arity: ArgumentError: wrong number of arguments (given 1, expected 2)
-toproc_ptr: TypeError: wrong argument type Integer (expected String)
+toproc_ptr: NoMethodError
 5
 "123"
-kernel_zero: NoMethodError
+kernel_zero: ArgumentError
 3

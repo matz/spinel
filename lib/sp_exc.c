@@ -1225,6 +1225,7 @@ const char *sp_exc_inspect(void *p) {
 const char *(*sp_user_exc_to_s_fn)(sp_Exception *) = NULL;
 const char *(*sp_user_exc_message_fn)(sp_Exception *) = NULL;
 void *(*sp_user_exc_reinit_fn)(const char *cls, const char *msg, void *obj) = NULL;
+void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal *av) = NULL;
 SP_TLS int sp_exc_user_raise = 0;
 const char *sp_exc_to_s_fallback(sp_Exception *e) {
   SP_GC_ROOT(e);

@@ -1,0 +1,41 @@
+[ArgumentError, "comparison of Symbol with String failed"]
+[ArgumentError, "comparison of Symbol with String failed"]
+[ArgumentError, "comparison of Symbol with String failed"]
+[ArgumentError, "comparison of Symbol with String failed"]
+[ArgumentError, "comparison of Symbol with 1 failed"]
+[ArgumentError, "comparison of Symbol with 2.5 failed"]
+[ArgumentError, "comparison of Symbol with nil failed"]
+true
+false
+[ArgumentError, "comparison of Symbol with String failed"]
+[ArgumentError, "comparison of Symbol with String failed"]
+true
+false
+:abd
+:abe
+:abc
+[ArgumentError, "min argument must be less than or equal to max argument"]
+[ArgumentError, "comparison of Symbol with String failed"]
+[ArgumentError, "comparison of Symbol with 1 failed"]
+:abd
+:abe
+:abz
+:aaa
+[ArgumentError, "cannot clamp with an exclusive range"]
+[ArgumentError, "comparison of Symbol with String failed"]
+nil
+false
+true
+:mid
+[ArgumentError, "min argument must be less than or equal to max argument"]
+[ArgumentError, "comparison of Symbol with String failed"]
+true
+:c
+[:a, :b, :c]
+[:a, :c]
+:abd
+:abe
+[ArgumentError, "comparison of Symbol with String failed"]
+:abd
+:abe
+[TypeError, "wrong argument type nil (expected Range)"]

@@ -11,7 +11,6 @@
 #include "analyze_internal.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "share.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -453,6 +452,8 @@ TyKind infer_map_block_elem_ty(Compiler *c, int block) {
      collected value is boxed rather than assigned to a typed temp. */
   TyKind bnt = ie_block_break_next_ty(c, body);
   if (bnt != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? bnt : ty_unify(bt, bnt);
+  /* (an empty `[]` / `{}` given to `next` beside a value of another kind) */
+  if (bt != TY_POLY && block_value_join_ty(c, body, bt) == TY_POLY) bt = TY_POLY;
   return bt;
 }
 
@@ -597,9 +598,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (rt == TY_POLY_POLY_HASH) { *out = rt; return 1; }
       int body = nt_ref(nt, block, "body");
       int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-      TyKind nvt = bn > 0 ? infer_type(c, bb[bn - 1]) : TY_UNKNOWN;
-      TyKind nx = block_next_value_ty(c, body);
-      if (nx != TY_UNKNOWN) nvt = nvt == TY_UNKNOWN ? nx : ty_unify(nvt, nx);
+      TyKind nvt = block_value_join_ty(c, body, bn > 0 ? infer_type(c, bb[bn - 1]) : TY_UNKNOWN);
       TyKind kt = ty_hash_key(rt);
       TyKind r = ty_hash_of(kt, nvt);
       if (r != TY_UNKNOWN) { *out = r; return 1; }
@@ -1094,19 +1093,19 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
                  ty_array_elem(rt) != TY_POLY &&
                  !fold_seed_typed(it, ty_array_elem(rt)))
           it = TY_POLY;
-        /* A hash/array/object seed whose block body reassigns the
-           accumulator to a boxed poly value (e.g. a method that returns
-           poly because it is also used in a poly context elsewhere) widens
+        /* A seed of any other kind (a hash, an array, an object, a String,
+           a Symbol, ...) whose block body reassigns the accumulator to a
+           boxed poly value (e.g. a method that returns poly because it is
+           also used in a poly context elsewhere) widens
            the fold to poly: the concrete seed slot cannot hold the boxed
            block result each iteration (#3240). A body that simply returns
            the accumulator param (`h[x]=...; h`) is the seed's own type --
            it only infers poly because the block param is poly -- so it must
            not trip the widening. */
-        if (rbn > 0 && it != TY_POLY &&
-            (ty_is_hash(it) || ty_is_array(it) || ty_is_object(it))) {
+        if (rbn > 0 && it != TY_POLY) {
           int rblk2 = nt_ref(nt, id, "block");
           const char *accp = rblk2 >= 0 ? block_param_name(c, rblk2, 0) : NULL;
-          if (!reduce_tail_from_acc(c, rbb[rbn - 1], accp) &&
+          if (!reduce_tail_from_acc(c, rbb[rbn - 1], accp, it) &&
               infer_type(c, rbb[rbn - 1]) == TY_POLY)
             it = TY_POLY;
         }
@@ -1246,7 +1245,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (argc == 1 && nt_kind(nt, argv[0]) == NK_RangeNode)
         { *out = rt; return 1; }
       /* a boxed index that may be a Range: an element or a subarray, boxed */
-      if (argc == 1 && a0 == TY_POLY && value_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
+      if (argc == 1 && a0 == TY_POLY && index_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
       { *out = ty_array_elem(rt); return 1; }
     }
     if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) {
@@ -1407,7 +1406,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        builtin leaves unused. */
     if ((sp_streq(name, "slice") && argc == 1 && (nt_ref(nt, id, "block") < 0 || call_unused_block(c, id) >= 0)) ||
         (sp_streq(name, "slice!") && argc == 1)) {
-      if (a0 == TY_POLY && value_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
+      if (a0 == TY_POLY && index_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
       { *out = infer_type(c, argv[0]) == TY_RANGE ? rt : ty_array_elem(rt); return 1; }
     }
     /* a[i] = v -> v's type (== element type); a[range] = v / a[s,l] = v is a
@@ -1554,8 +1553,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        so the call dispatches at run time and its value is that union (#4023).
        The emitter routes the same shape through the poly dispatch. A builtin's own call (builtin_only) answers
        for every class below. */
-    if (!call_answers(c, id, cid, name, 0, NULL) && !cls->is_native_class && !cplan_builtin_call(c, id) &&
-        comp_subclass_answers(c, cid, name)) {
+    if (cplan_subclass_dispatch(c, id, cid, name)) {
       /* Runtime-name send arms on boxed self may include classes the descendant plan excludes. */
       if (g_plan_check && !nt_int(nt, id, "dyn_arm", 0)) {
         const CallPlan p = cplan_user_fresh(c, id);
@@ -1725,6 +1723,13 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         int wivx = comp_ivar_index(&c->classes[wcid], wivn);
         TyKind wivt = wivx >= 0 ? c->classes[wcid].ivar_types[wivx] : TY_UNKNOWN;
         if (wivt == TY_POLY && rhsk != TY_POLY) { *out = TY_POLY; return 1; }
+        /* an empty `[]` / `{}` / `Array.new` has no type of its own: the
+           store builds it as the slot's container, and the expression's
+           value is that container, as `@x = []` answers its slot */
+        if (rhsk == TY_UNKNOWN && wivx >= 0 && an_empty_container_kind(c, argv[0])) {
+          *out = ivar_value_ty(&c->classes[wcid], wivx);
+          return 1;
+        }
         { *out = rhsk; return 1; }
       }
       /* A hand-written `def x=(v)` is an assignment expression as well: its
@@ -1859,11 +1864,12 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     *out = TY_STRING;
     return 1;
   }
-  /* A direct send can select a hash reader whose value is not an Integer.
-     Keep that result boxed across the dispatch. Without a reader the
-     emitter uses the integer key hash, including in promote mode (#4728). */
+  /* A direct send can select a user-defined hash method or reader whose
+     value is not an Integer (or that is private). Keep that result boxed
+     across the dispatch. Without a user override the emitter uses the
+     integer key hash, including in promote mode (#4728). */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && sp_streq(name, "hash")) {
-    *out = comp_has_hash_reader(c) ? TY_POLY : TY_INT;
+    *out = cplan_boxed_own_arm(c, name, 0) ? TY_POLY : TY_INT;
     return 1;
   }
   if (recv >= 0 && rt == TY_POLY && argc == 0) {

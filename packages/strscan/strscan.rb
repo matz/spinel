@@ -15,6 +15,10 @@ module StringScannerPackage
 
   native_struct "StringScanner", "sp_StringScanner"
   native_new [:string], "sp_StringScanner_new"
+  # StringScanner.new(str, fixed_anchor: true): the keywords are the
+  # optional argument's Hash, as CRuby's initialize reads them (its
+  # obsolete `dup` argument, any other value, is ignored)
+  native_new [:string, :any], "sp_StringScanner_new_opt"
 
   native_method :scan,       [:regexp], :nstring, "sp_StringScanner_scan"
   native_method :scan,       [:string], :nstring, "sp_StringScanner_scan_str"
@@ -69,6 +73,7 @@ module StringScannerPackage
   native_method :bol?,       [], :bool,           "sp_StringScanner_bol_p"
   native_method :beginning_of_line?, [], :bool,   "sp_StringScanner_bol_p"
   native_method :size,       [], :any,            "sp_StringScanner_size"
+  native_method :fixed_anchor?, [], :bool,        "sp_StringScanner_fixed_anchor_p"
 end
 
 class StringScanner
@@ -89,12 +94,6 @@ class StringScanner
     else
       return_string_p ? check_until(pattern) : exist?(pattern)
     end
-  end
-
-  # StringScanner.new(str, fixed_anchor: true) is not modelled: a scanner's
-  # anchors are its position's, as by default
-  def fixed_anchor?
-    false
   end
 
   # scan_integer(base: 10 | 16): the Integer literal at the scan pointer

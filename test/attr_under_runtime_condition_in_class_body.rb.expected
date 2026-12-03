@@ -1,0 +1,33 @@
+5
+:a
+3
+4
+[1, 2]
+"3!"
+"t"
+9
+true
+false
+false
+NoMethodError
+NoMethodError
+NoMethodError
+[NameError, "undefined local variable or method 'q' for an instance of Skipped"]
+6
+true
+true
+[:code, :get, :y=]
+true
+true
+false
+false
+[:get]
+1
+false
+true
+NoMethodError
+3
+true
+:base
+7
+Again

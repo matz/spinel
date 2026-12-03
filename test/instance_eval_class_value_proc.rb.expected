@@ -1,0 +1,21 @@
+time_zone: "Asia/Tokyo"
+time_zone: "UTC"
+time_zone: "Europe/Paris"
+time_zone: "America/Lima"
+[Config, 1, "helper 1"]
+"helper 1"
+10
+{time_zone: "zone 5"}
+time_zone: "Asia/Tokyo"
+["Base: base"]
+["Sub: sub", "Sub: sub 2"]
+Base
+Sub
+Base
+["Base: base", "Base: stored", "Base: stored", "Base: both"]
+"obj both"
+"main y"
+["Base: base", "Base: stored", "Base: stored", "Base: both", "Base: y"]
+"main y"
+["Base: base", "Base: stored", "Base: stored", "Base: both", "Base: y", "Base: early 3"]
+["Base: base", "Base: stored", "Base: stored", "Base: both", "Base: y", "Base: early 3"]

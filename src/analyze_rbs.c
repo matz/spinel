@@ -243,8 +243,8 @@ static int seed_name_und_eq(const char *a, const char *b) {
 }
 
 static int seed_class_index(Compiler *c, const char *name) {
-  /* a Ruby path names its class exactly (a qualified class keeps its own) */
-  if (name && strstr(name, "::")) { int rp = comp_class_at_ruby_path(c, name); if (rp >= 0) return rp; }
+  /* a Ruby path (top-level or nested) names its class directly */
+  if (name) { int rp = comp_class_at_ruby_path(c, name); if (rp >= 0) return rp; }
   char buf[256];
   size_t j = 0;
   for (const char *p = name; *p && j < sizeof buf - 1; ) {
@@ -252,8 +252,6 @@ static int seed_class_index(Compiler *c, const char *name) {
     else buf[j++] = *p++;
   }
   buf[j] = '\0';
-  int direct = comp_class_index(c, buf);
-  if (direct >= 0) return direct;
   /* A native class declared under a qualified name (`native_struct
      "IO::Buffer"`) is keyed by its leaf with no enclosing link; its Ruby
      name keeps the path. Match that name in the `_` form. */
@@ -360,6 +358,18 @@ static int seed_symkey_box_gives_way(TyKind seed, TyKind val) {
   return seed == TY_SYM_POLY_HASH && val == TY_POLY;
 }
 
+/* A box reaching a parameter or a return the seed declares Integer: the
+   box may hold an Integer past the machine word (`[2**70, "s"].first`),
+   which is an Integer as the seed says but which the word slot cannot
+   hold, and unboxing it raised RangeError where CRuby goes on with it. The
+   slot takes the box. (An ivar's pin keeps its checked store, and so does
+   a method a host calls through its C signature, an --ext-entry or an
+   --ext-class method: the body boxes, and the value is converted at the
+   boundary, raising as CRuby's conversion does.) */
+static int seed_int_box_gives_way(TyKind seed, TyKind val) {
+  return seed == TY_INT && val == TY_POLY;
+}
+
 /* Does ivar `name`'s pin hold against a write of `vt`? One that gives way
    is dropped, and the slot re-derives from its writes. A box gives way only
    on the settled types, as for a parameter's seed (param_seed_holds). */
@@ -381,7 +391,7 @@ int param_seed_holds(LocalVar *lv, TyKind at) {
   /* (a box handed to a container seed is the caller's object: unboxed into
      the seed's form it would be a copy the method changes in vain) */
   int form = seed_form_gives_way(lv->rbs_type, at) || seed_symkey_box_gives_way(lv->rbs_type, at);
-  int box = seed_box_gives_way(lv->rbs_type, at);
+  int box = seed_box_gives_way(lv->rbs_type, at) || (!lv->ext_abi && seed_int_box_gives_way(lv->rbs_type, at));
   if (!form && !box) return 1;
   /* (only a box the settled types still hand it: one seen mid-fixpoint may be
      a transient, and a seed it dropped never came back -- the parameter
@@ -393,6 +403,20 @@ int param_seed_holds(LocalVar *lv, TyKind at) {
   return 0;
 }
 
+/* An `Integer` seed on a parameter handed a Bignum: in RBS a Bignum is an
+   Integer, so the declaration covers it. The parameter takes the Bignum slot
+   a parameter with no seed takes from the same call (an Integer from another
+   call converts at the boundary), and the seed stays, now on that slot.
+   Pinned to the 64-bit slot, the call raised a TypeError that read "wrong
+   argument type Integer (expected Integer)". 1 on a change. */
+int param_seed_takes_bigint(LocalVar *lv, TyKind at) {
+  if (!lv->rbs_seeded || lv->rbs_type != TY_INT || at != TY_BIGINT) return 0;
+  lv->rbs_type = TY_BIGINT;
+  lv->nullable_int = 0;   /* (a Bignum slot holds nil as its own NULL) */
+  lv_set_type(lv, TY_BIGINT);
+  return 1;
+}
+
 /* And a return's against the value its body answers; a box, again, only on
    the settled types. */
 int ret_seed_holds(Scope *s, TyKind r) {
@@ -400,7 +424,8 @@ int ret_seed_holds(Scope *s, TyKind r) {
   int symkey = seed_symkey_box_gives_way(s->ret, r);
   int boxed = seed_box_gives_way(s->ret, r) || symkey;
   int form = seed_form_gives_way(s->ret, r);
-  if (!form && !boxed) return 1;
+  int intbox = !s->is_ext_entry && !s->is_ext_method && seed_int_box_gives_way(s->ret, r);
+  if (!form && !boxed && !intbox) return 1;
   if (!form && !symkey && !g_seed_box_settled) { s->ret_rbs_box_held = 1; return 1; }
   /* The box the body answers keeps its form, which only the run time knows,
      but the seed still says what it is: a Hash, or an Array. A yielding
@@ -845,6 +870,36 @@ static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, c
   anh_add(index, (*tab)[*n].key); (*n)++;
 }
 
+/* An ivar the seed declares with untyped elements (`Array[untyped]`, or
+   `Hash[untyped, untyped]` and `untyped`, which seed the box) may come to
+   hold any element, and nothing follows a store through the pinned slot
+   back to the literal it holds: a literal written into it, its own and its
+   subclasses' writes, is built with boxed elements, as a literal is built
+   whose local is given an element of another kind. Typed by its elements,
+   `@list = [1.5]` was refused as an Array[Float] in an Array[untyped] slot,
+   and `@c = {"a" => 1}` boxed whole raised on a store of a Symbol key. */
+static void seed_ivar_literals_untyped(Compiler *c, int cur_ci, const char *ivn, TyKind t) {
+  if (t != TY_POLY_ARRAY && t != TY_POLY && t != TY_POLY_POLY_HASH) return;
+  if (!c->arr_want || !c->hash_want) return;
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < 2; k++) {
+    NT_FOREACH_KIND(nt, k ? NK_InstanceVariableOrWriteNode : NK_InstanceVariableWriteNode, wid) {
+      const char *wn = nt_str(nt, wid, "name");
+      if (!wn || !sp_streq(wn, ivn)) continue;
+      Scope *wsc = comp_scope_of(c, wid);
+      if (!wsc || wsc->is_cmethod || wsc->class_id < 0 ||
+          (wsc->class_id != cur_ci && !is_descendant(c, wsc->class_id, cur_ci))) continue;
+      int wv = nt_paren_single(nt, nt_ref(nt, wid, "value"));
+      if (wv < 0 || wv >= c->node_cap) continue;
+      NodeKind vk = nt_kind(nt, wv);
+      if (vk == NK_ArrayNode && t != TY_POLY_POLY_HASH && c->arr_want[wv] == TY_UNKNOWN)
+        comp_set_arr_want(c, wv, TY_POLY_ARRAY);
+      else if (vk == NK_HashNode && t != TY_POLY_ARRAY && c->hash_want[wv] == TY_UNKNOWN)
+        comp_set_hash_want(c, wv, TY_POLY_POLY_HASH);
+    }
+  }
+}
+
 /* Pin instance variable `a1` of class `cur_ci` to seed type `a2`, as an
    `ivar` seed line does (an Array[Foo] or nested table type is a request for
    narrow_object_arrays rather than a pin). */
@@ -889,6 +944,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
     ivar_set_type(ci, idx, t);
     class_pin_ivar(ci, ivn);
     class_record_rbs_ivar(ci, ivn, t);
+    seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }
 }
 
@@ -1852,13 +1908,12 @@ static int seed_chase_contradicts(Compiler *c, TyKind slot, int a, int depth, Se
 
 /* --strict-rbs: check whether a settled slot type `settled` still represents
    the declared RBS type `decl` (rather than having dropped/widened away). */
-static int strict_rbs_slot_equiv(TyKind decl, TyKind settled, int shared_elems) {
+static int strict_rbs_slot_equiv(TyKind decl, TyKind settled) {
   if (settled == decl) return 1;
   if ((ty_is_string(decl)) &&
       (ty_is_string(settled)))
     return 1;
   if (decl == TY_INT && settled == TY_BIGINT) return 1;
-  if (decl == TY_STR_ARRAY && settled == TY_POLY_ARRAY && shared_elems) return 1;
   return 0;
 }
 
@@ -2070,9 +2125,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
       }
       if (strict_rbs_is_empty_container(c, v, decl)) continue;
       TyKind val = infer_type(c, v);
-      int shared_e = ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY);
-      if (decl == TY_STR_ARRAY && shared_e && val == TY_STR_ARRAY) continue;
-      int dropped = !strict_rbs_slot_equiv(decl, ci->ivar_types[iv], shared_e);
+      int dropped = !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
       if (!strict_rbs_val_fits(c, v, decl, val, 0, dropped))
         strict_rbs_report_ivar_write(c, id, cid, decl_cid, nm, decl, val,
                                      &reported, &nreported, &marks, &nmarks);
@@ -2105,8 +2158,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
           if (!ty_is_untyped(decl) && !strict_rbs_is_empty_container(c, argv[0], decl)) {
             ClassInfo *ci = &c->classes[cid];
             int iv = comp_ivar_index(ci, ivn);
-            int shared_e = iv >= 0 && ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY);
-            int dropped = iv >= 0 && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv], shared_e);
+            int dropped = iv >= 0 && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
             TyKind val = infer_type(c, argv[0]);
             if (!strict_rbs_val_fits(c, argv[0], decl, val, 0, dropped))
               strict_rbs_report_ivar_write(c, argv[0], cid, decl_cid, ivn, decl, val,
@@ -2128,8 +2180,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
             int vnode = kwh >= 0 ? seed_kwarg_value(nt, kwh, ivn + 1) : (a < an ? argv[a] : -1);
             if (vnode < 0 || nt_kind(nt, vnode) == NK_SplatNode ||
                 strict_rbs_is_empty_container(c, vnode, decl)) continue;
-            int shared_e = cls->ivar_elems_shared && (cls->ivar_elems_shared[a] & ELEMS_POLY);
-            int dropped = !strict_rbs_slot_equiv(decl, cls->ivar_types[a], shared_e);
+            int dropped = !strict_rbs_slot_equiv(decl, cls->ivar_types[a]);
             TyKind val = infer_type(c, vnode);
             if (!strict_rbs_val_fits(c, vnode, decl, val, 0, dropped))
               strict_rbs_report_ivar_write(c, vnode, rc, decl_cid, ivn, decl, val,
@@ -2150,8 +2201,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
       if (strict_ivar_marked(marks, nmarks, cid, ivn)) continue;
       int iv = comp_ivar_index(ci, ivn);
       if (iv < 0) continue;
-      int shared_e = ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY);
-      if (strict_rbs_slot_equiv(decl, ci->ivar_types[iv], shared_e))
+      if (strict_rbs_slot_equiv(decl, ci->ivar_types[iv]))
         continue;
       const char *file = NULL; int ln = 0;
       seed_node_loc(nt, ci->def_node, &file, &ln);
@@ -2163,7 +2213,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
         int piv = comp_ivar_index(&c->classes[p], ivn);
         if (piv >= 0 && c->classes[p].ivar_types[piv] != TY_UNKNOWN &&
             c->classes[p].ivar_types[piv] != TY_NIL &&
-            !strict_rbs_slot_equiv(decl, c->classes[p].ivar_types[piv], 0)) {
+            !strict_rbs_slot_equiv(decl, c->classes[p].ivar_types[piv])) {
           anc_cid = p; anc_ty = c->classes[p].ivar_types[piv]; break;
         }
       }
@@ -2220,7 +2270,7 @@ static void strict_rbs_check_returns(Compiler *c) {
       if (eff >= 0 && eff != s) continue;
     }
     TyKind decl = sc->ret_rbs_type;
-    int dropped = !strict_rbs_slot_equiv(decl, sc->ret, sc->ret_elems_shared);
+    int dropped = !strict_rbs_slot_equiv(decl, sc->ret);
     int sites[64]; unsigned reach[64]; int nsites = 0;
     int narrow[64];
     seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
@@ -2267,9 +2317,6 @@ static void strict_rbs_check_returns(Compiler *c) {
       }
       nonempty_sites++;
       TyKind val = narrow[k] >= 0 ? ty_object(narrow[k]) : infer_type(c, sites[k]);
-      if (sc->ret_elems_shared && sc->ret == TY_POLY_ARRAY &&
-          (val == TY_STR_ARRAY || val == TY_POLY_ARRAY))
-        continue;
       if (strict_rbs_val_fits(c, sites[k], decl, val, 1, dropped)) continue;
       const char *file = NULL; int ln = 0;
       seed_node_loc(nt, sites[k], &file, &ln);
@@ -2321,6 +2368,10 @@ static void strict_rbs_check_calls(Compiler *c) {
     if (!name) continue;
     const Scope *in = comp_scope_of(c, id);
     if (in && in->name && !in->reachable) continue;
+    /* A version-entry wrapper whose parameters were bound by a polymorphic
+       dispatch call forwards that call's speculative argument into each
+       version; codegen raises TypeError at run time if the arm is ever taken. */
+    if (in && in->entry != ENTRY_NONE && in->cand_bound) continue;
     int mi = seed_call_target_strict(c, id, name);
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];
@@ -2339,7 +2390,7 @@ static void strict_rbs_check_calls(Compiler *c) {
       if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
       TyKind decl = lv->rbs_decl_type;
       if (strict_rbs_is_empty_container(c, a, decl)) continue;
-      int dropped = !strict_rbs_slot_equiv(decl, lv->type, 0);
+      int dropped = !strict_rbs_slot_equiv(decl, lv->type);
       TyKind val = infer_type(c, a);
       int via_mi = -1, via_pi = -1;
       if (val == TY_POLY && !dropped) {
@@ -2402,7 +2453,7 @@ static void strict_rbs_check_calls(Compiler *c) {
       LocalVar *lv = scope_local(m, m->pnames[i]);
       if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
       TyKind decl = lv->rbs_decl_type;
-      int dropped = !strict_rbs_slot_equiv(decl, lv->type, 0);
+      int dropped = !strict_rbs_slot_equiv(decl, lv->type);
       int dv = m->pdefault ? m->pdefault[i] : -1;
       if (dv >= 0 && !strict_rbs_is_empty_container(c, dv, decl)) {
         TyKind dval = infer_type(c, dv);
@@ -2472,15 +2523,6 @@ void check_seed_contradictions(Compiler *c) {
       v = inner;
     }
     TyKind val = infer_type(c, v);
-    /* A String Array the seed pins whose Strings are shared settles in its
-       poly form, the boxes holding the handles (share_default_apply), and a
-       String Array written into it is wrapped element by element: the same
-       Ruby type in its shared C form, as a local's is (reassert_rbs_param_seeds),
-       not a contradiction (#9626). So is a String Hash the seed pins, in
-       its String-keyed poly form. */
-    if (slot == TY_POLY_ARRAY && ci->ivar_elems_shared && (ci->ivar_elems_shared[iv] & ELEMS_POLY) &&
-        (val == TY_STR_ARRAY))
-      continue;
     if (slot == TY_STR_POLY_HASH && val == TY_STR_STR_HASH) continue;
     if (!seed_contradicts(c, slot, val, 0)) continue;
     int ln  = (int)nt_int(nt, id, "node_line", 0);
@@ -2618,12 +2660,6 @@ void check_seed_contradictions(Compiler *c) {
          String parameter is never a user class K, and the return does not
          run for it (#3259's narrowing, judged here as there) */
       TyKind val = narrow[k] >= 0 ? ty_object(narrow[k]) : infer_type(c, sites[k]);
-      /* the seeded String Array return settled in its poly form, the boxes
-         holding the shared handles (ret_elems_shared): a String Array the
-         body answers is wrapped into it, the same Ruby type (#9626) */
-      if (sc->ret_elems_shared && slot == TY_POLY_ARRAY &&
-          (val == TY_STR_ARRAY || val == TY_POLY_ARRAY))
-        continue;
       if (!seed_contradicts(c, slot, val, 1)) continue;
       int ln  = (int)nt_int(nt, sites[k], "node_line", 0);
       int fid = (int)nt_int(nt, sites[k], "node_file", 0);
@@ -2674,6 +2710,11 @@ void check_seed_contradictions(Compiler *c) {
     /* not every call: one in a method codegen drops as dead is never emitted, and its arguments carry only what no caller bound */
     const Scope *in = comp_scope_of(c, id);
     if (in && in->name && !in->reachable) continue;
+    /* A version-entry wrapper whose parameters were bound by a polymorphic
+       dispatch call forwards that call's speculative argument into each
+       version; codegen raises the signature's TypeError at run time if the
+       arm is ever taken rather than refusing the build at synthetic line 0. */
+    if (in && in->entry != ENTRY_NONE && in->cand_bound) continue;
     int mi = seed_call_target(c, id, name);
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];

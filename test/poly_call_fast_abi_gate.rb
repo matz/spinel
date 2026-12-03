@@ -31,10 +31,10 @@
 #
 # The snapshot is hand-written. Since #4542 a target the stamped ABI cannot
 # take rides the per-target thunk its bind site stamped, so most of the
-# former declines answer as CRuby does; what still diverges is the thunk's
-# boundary check (an argument of another kind than the compiled parameter is
-# a TypeError here, where CRuby runs the body with it), a class method that
-# takes its class, a bound builtin's wrapper, and the 16-slot cap.
+# former declines answer as CRuby does, and an argument of another kind than
+# the method's visible calls pass reaches the body as in CRuby; what still
+# diverges is a class method that takes its class, a bound builtin's
+# wrapper, and the 16-slot cap.
 
 def expect_nome(label)
   yield
@@ -255,11 +255,11 @@ expect_nome("rest_opt_short") { RestOpt.new.method(:m).call(1) }
 puts RestOpt.new.method(:m).call(1, 9).inspect
 
 # A typed-array adapter holds one element kind. CRuby's Array is
-# heterogeneous, so a value the typed array cannot hold declines with the same
-# NoMethodError the poly-slot route raises -- not an index-style TypeError and
-# not the pointer read as an Integer. An INDEX still converts (or raises
-# CRuby's TypeError), and a zero-argument `[]` call is CRuby's ArgumentError,
-# not a padded index 0.
+# heterogeneous, so a value the typed array cannot hold is the TypeError every
+# typed-array store raises, through the poly slot (the adapter's thunk) as on
+# the static route -- not the pointer read as an Integer. An INDEX still
+# converts (or raises CRuby's TypeError), and a zero-argument `[]` call is
+# CRuby's ArgumentError, not a padded index 0.
 ia6 = [1, 2]
 expect_nome("iarr_push_str")   { ia6.method(:push).call("z") }
 expect_nome("iarr_push_float") { ia6.method(:push).call(5.5) }
@@ -318,8 +318,8 @@ expect_raise("iarr_get_over") { ia7.method(:[]).call(0, 2, 3) }
 puts "iarr_get_slice: #{ia7.method(:[]).call(1, 2).inspect}"
 ia8 = [1, 2, 3]
 puts "iarr_set_over: #{ia8.method(:[]=).call(0, 9, 8).inspect} #{ia8.inspect}"
-# A multi-value `push` through a poly slot declines where the static route
-# pushes both values.
+# A multi-value `push` through a poly slot pushes both values, as the static
+# route does (the adapter's thunk takes any count).
 ia9 = [1, 2]
 expect_nome("iarr_poly_push_multi") { [ia9.method(:push)][0].call(8, 9) }
 puts ia9.inspect

@@ -3,10 +3,9 @@
 # a Float parameter or return, an omitted optional filled from its default
 # (evaluated with the Method's receiver as self), a rest packed from the
 # surplus, a top-level and a class-method target, a count the signature
-# cannot bind answering CRuby's ArgumentError. The thunk converts at the
-# boundary: an argument of another kind than the compiled parameter is a
-# TypeError there (the one line that differs from CRuby, which would fail
-# inside the body). (#4542, makenowjust)
+# cannot bind answering CRuby's ArgumentError. An argument of another kind
+# than the method's visible calls pass reaches the body, which fails inside
+# as in CRuby. (#4542, makenowjust)
 class K
   def initialize(s) = @s = s
   def addf(a, b) = a + b * 1.5

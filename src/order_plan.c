@@ -2,7 +2,6 @@
 #include "codegen_internal.h"
 #include "analyze.h"
 #include "order_plan.h"
-#include "share.h"
 #include "implicit_calls.h"
 #include "method_table_check.h"
 #include "codegen_call_arms.h"

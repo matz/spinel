@@ -63,7 +63,7 @@ static const PolyFace ty_poly_face_tbl[] = {
      An Array owns bsearch too: a row for the name decides every receiver
      kind, so leaving it out made a boxed Array's bsearch a NoMethodError.
      A String Range's bsearch is its TypeError, raised by its own row. */
-  {"step", PF_RANGE | PF_FRANGE | PF_SRANGE | PF_TRANGE, 0, 1, 1},
+  {"step", PF_RANGE | PF_FRANGE | PF_SRANGE | PF_TRANGE | PF_ORANGE, 0, 1, 1},
   {"bsearch", PF_ARRAY | PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, 1},
   /* bsearch_index with a block is Array's alone (a Range has none) */
   {"bsearch_index", PF_ARRAY, 0, 0, 1},
@@ -1141,6 +1141,9 @@ int ty_object_protocol_answers(TyKind rt, TyKind at, const char *name, int argc)
     if (ty_is_array(rt) && ty_is_array(at) && at != rt) return !is_equal;
     if (at == TY_POLY || at == TY_UNKNOWN || at == TY_VOID) return 0;
     if (ty_is_object(at) || ty_is_obj_array(at)) return 0;
+    /* Integer#eql? a Rational, a Complex or a Float: another class, never
+       eql (== compares their values) */
+    if (rt == TY_BIGINT && is_eql && (at == TY_RATIONAL || at == TY_COMPLEX || at == TY_FLOAT)) return 1;
     return ty_object_protocol_family(at) != ty_object_protocol_family(rt);
   }
   /* Proc#=== (a curried one too), Method#=== and Range#=== call, invoke or

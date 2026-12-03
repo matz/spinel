@@ -66,7 +66,8 @@ attempt("operand of a builtin arm") { cy.cycle(global_variables.size > 0 ? 2 : 1
 
 # What the refusals of such a call used to pin: a block that may be nil
 # handed on through a program `new`'s super, a bare instance_method in a
-# reopened builtin class, and a typed Hash's blockless transform_values.
+# reopened builtin class, and a typed Hash's blockless transform_values
+# (which answers its Enumerator now, as CRuby's does).
 def least(a, &b) = a.min(&b)
 class A
   attr_reader :r

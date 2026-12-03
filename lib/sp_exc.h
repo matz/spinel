@@ -218,6 +218,13 @@ extern const char *(*sp_user_exc_message_fn)(sp_Exception *);
    raise (or NULL); answers the object whose initialize ran, or NULL when no
    reopening applies to the class. NULL when the program has none. */
 extern void *(*sp_user_exc_reinit_fn)(const char *cls, const char *msg, void *obj);
+/* The same reopenings for `k.new(...)` on a Class value that holds a builtin
+   exception class (sp_class_value_new_fallback): the exception of the class
+   named cls, built through the initialize of the nearest reopening up its
+   ancestry that defines one, which takes the call's argc arguments av
+   (sp_user_exc_new). NULL when none runs for the class, and the runtime's own
+   construction stands. NULL when the program has none. */
+extern void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal *av);
 extern SP_TLS int sp_exc_user_raise;   /* set by the raise a program wrote (sp_raise_cls_u / sp_raise_u) */
 const char *sp_exc_to_s_fallback(sp_Exception *e);
 const char *sp_exc_to_s_text(sp_Exception *e);

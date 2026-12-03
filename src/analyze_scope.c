@@ -2,11 +2,11 @@
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "share.h"
 #include "value_pos.h"
 #include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
+#include "ct_eval.h"
 #include <stdint.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -223,10 +223,8 @@ static int forwarding_target_scan(Compiler *c, Scope *s, int *sole) {
     int mi = -1;
     if (is_super) {
       const Scope *st = comp_super_site(c, s);
-      if (st->class_id >= 0 && !st->is_cmethod && st->name) {
-        int par = comp_super_parent(c, st->class_id, 0);
-        mi = par >= 0 ? call_target(c, id, par, st->name, CT_METHODS | CT_REACH, NULL) : -1;
-      }
+      if (st->class_id >= 0 && !st->is_cmethod && st->name)
+        mi = cplan_super_target(c, id, s, NULL);
     }
     else {
       const char *cn = nt_str(nt, id, "name");
@@ -845,9 +843,10 @@ static int local_write_no_class(const NodeTable *nt, int wv) {
   default: return 0;
   }
 }
-static const char *local_holds_class(Compiler *c, int v) {
+static const char *local_holds_class_ci(Compiler *c, int v, int *out_ci) {
   const NodeTable *nt = c->nt;
   const char *ln = nt_str(nt, v, "name"), *held = NULL;
+  int held_ci = -1;
   if (!ln) return NULL;
   static const NodeKind WK[] = { NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
     NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
@@ -858,9 +857,11 @@ static const char *local_holds_class(Compiler *c, int v) {
       int wv = WK[k] == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
       if (WK[k] == NK_LocalVariableWriteNode && local_write_no_class(nt, wv)) continue;
       const char *vn = wv >= 0 && nt_kind(nt, wv) == NK_ConstantReadNode ? nt_str(nt, wv, "name") : NULL;
-      if (!vn || const_node_class_index(c, wv) < 0 || (held && !sp_streq(held, vn))) return NULL;
-      held = vn;
+      int wci = vn ? const_node_class_index(c, wv) : -1;
+      if (!vn || wci < 0 || (held && held_ci != wci)) return NULL;
+      held = vn; held_ci = wci;
     }
+  if (out_ci) *out_ci = held_ci;
   return held;
 }
 
@@ -869,20 +870,67 @@ static const char *local_holds_class(Compiler *c, int v) {
    local q only ever holds one class): a constant reference's class, as
    the load record resolves it at the write's point (elab_class_ref_at,
    which follows an alias chain), or where the record does not know, the
-   class or builtin class of its name; NULL for any other value. */
-static const char *resolve_alias_value(Compiler *c, int v) {
+   class or builtin class of its path; NULL for any other value. */
+static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
   const NodeTable *nt = c->nt;
+  if (out_ci) *out_ci = -1;
   NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
   if (nt_is_const_ref_kind(vk)) {
     int ci = elab_class_ref_at(c, v, NULL);
-    if (ci >= 0) return c->classes[ci].name;
+    if (ci < 0) ci = elab_class_ref_one(c, v);
+    if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
+    char path[512] = "";
+    if (vk == NK_ConstantPathNode) {
+      const char *en = const_node_errno_name(c, v);
+      if (en) return en;
+      const_path_written(nt, v, path, sizeof path);
+    }
+    if (path[0]) {
+      ci = comp_class_at_ruby_path(c, path);
+      if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
+    }
     const char *vn = nt_str(nt, v, "name");
-    return vn && (comp_class_index(c, vn) >= 0 || is_builtin_class_name(vn)) ? vn : NULL;
+    if (vn && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(nt, v, "parent") < 0))) {
+      int lex_ambig = 0;
+      if (vk == NK_ConstantReadNode) {
+        Scope *vsc = comp_scope_of(c, v);
+        for (int ec = vsc ? vsc->class_id : -1, d = 0;
+             ec >= 0 && ec != c->toplevel_class && ec != comp_core_class(c, CORE_OBJECT) && d < 16;
+             ec = c->classes[ec].enclosing_class, d++) {
+          const char *ern = class_ruby_name(c, ec);
+          if (!ern) continue;
+          char qn[512];
+          snprintf(qn, sizeof qn, "%s::%s", ern, vn);
+          if (comp_class_at_ruby_path(c, qn) >= 0) { lex_ambig = 1; break; }
+        }
+      }
+      if (!lex_ambig) {
+        ci = comp_class_at_ruby_path(c, vn);
+        if (ci >= 0) { if (out_ci) *out_ci = ci; return c->classes[ci].name; }
+        if (is_builtin_class_name(vn)) {
+          if (out_ci) *out_ci = comp_builtin_class_named(c, vn);
+          return vn;
+        }
+      }
+    }
+    int ec = comp_node_explicit_class(c, v);
+    if (ec >= 0) { if (out_ci) *out_ci = ec; return c->classes[ec].name; }
+    const char *kn = key_name(c, v);
+    if (kn && comp_class_c_name_exists(c, kn)) {
+      if (out_ci) *out_ci = comp_class_at_ruby_path(c, kn);
+      return kn;
+    }
+    return NULL;
   }
-  if (vk == NK_LocalVariableReadNode) return local_holds_class(c, v);
+  if (vk == NK_LocalVariableReadNode) return local_holds_class_ci(c, v, out_ci);
   const char *nm = vk == NK_CallNode ? nt_str(nt, v, "name") : NULL;
   int r = nm && is_class_query(nm) ? nt_ref(nt, v, "receiver") : -1;
-  return r >= 0 ? builtin_class_of_type(infer_type(c, r)) : NULL;
+  const char *bn = r >= 0 ? builtin_class_of_type(infer_type(c, r)) : NULL;
+  if (bn && out_ci) *out_ci = comp_builtin_class_named(c, bn);
+  return bn;
+}
+static const char *resolve_alias_value(Compiler *c, int v) {
+  return resolve_alias_value_ci(c, v, NULL);
 }
 
 /* If `cname` is a constant assigned a class value (resolve_alias_value),
@@ -914,17 +962,23 @@ static int cw_first(Compiler *c, const char *cname) {
       if (!k) continue;
       unsigned h = cwk_slot(k, cap);
       while (g_cwk.key[h] && !sp_streq(g_cwk.key[h], k)) h = (h + 1) & (unsigned)(cap - 1);
-      if (!g_cwk.key[h]) { g_cwk.key[h] = k; g_cwk.id[h] = id; }   /* (the first in node order) */
+      if (!g_cwk.key[h]) { g_cwk.key[h] = k; g_cwk.id[h] = id; }
+      else g_cwk.id[h] = -2;   /* reassigned: not a single-write class alias */
     }
     g_cwk.nt = nt; g_cwk.cnt = nt->count; g_cwk.ver = nt->version;
   }
   for (unsigned h = cwk_slot(cname, g_cwk.cap); g_cwk.key[h]; h = (h + 1) & (unsigned)(g_cwk.cap - 1))
-    if (sp_streq(g_cwk.key[h], cname)) return g_cwk.id[h];
+    if (sp_streq(g_cwk.key[h], cname)) return g_cwk.id[h] >= 0 ? g_cwk.id[h] : -1;
   return -1;
 }
 const char *resolve_class_alias(Compiler *c, const char *cname) {
   int id = cw_first(c, cname);
   return id >= 0 ? resolve_alias_value(c, nt_ref(c->nt, id, "value")) : NULL;
+}
+int resolve_class_alias_id(Compiler *c, const char *cname) {
+  int id = cw_first(c, cname), ci = -1;
+  if (id >= 0) resolve_alias_value_ci(c, nt_ref(c->nt, id, "value"), &ci);
+  return ci;
 }
 
 /* The constant `cname` is assigned from, when its write's value is a
@@ -1214,8 +1268,7 @@ void desugar_class_reopen(Compiler *c) {
     if (cn && sp_streq(cn, CLASS_REOPEN_NAME))
       unsupported_feature(c, id, "the constant name Class__reopen is reserved by the compiler");
   }
-  class_reopen_stmts(c, nt_ref(nt, nt->root_id, "statements"), 0);
-  for (int i = 1; i < nt_nroots(nt); i++) class_reopen_stmts(c, prog_root_stmts(c, i), 0);
+  for (int i = 0; i < nt_nroots(nt); i++) class_reopen_stmts(c, prog_root_stmts(c, i), 0);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!is_class_eval_name(nm) || !is_class_const(nt, nt_ref(nt, id, "receiver"))) continue;
@@ -1686,6 +1739,7 @@ void header_parent_encloses(Compiler *c, int par, int child, const char *leaf, i
   char rn[320];
   snprintf(rn, sizeof rn, "%s::%s", path, leaf);
   c->classes[child].ruby_name_cache = sp_xstrdup(rn);
+  comp_class_path_moved();
 }
 
 
@@ -2956,17 +3010,49 @@ int class_def_opens_cref(const NodeTable *nt, int def_node) {
   return nt_is_class_or_mod_kind(k);
 }
 
-/* Register the symbol members of a Struct.new(...) call onto `cls`. */
-/* Resolve a Struct.new / Data.define member argument to its literal symbol
-   name: a SymbolNode directly, or a local variable whose writes in the same
-   scope are all the SAME symbol literal (compile-time const propagation, so a
-   `name = :port; Struct.new(name)` still names the member) (#3112). A local
-   with any non-symbol / conflicting write is unresolvable -> NULL. */
-static const char *resolve_member_symbol(Compiler *c, int node) {
+static int rsl_own_method(const NodeTable *nt, const char *cls, const char *name);
+/* The Symbol or String expression `node` answers when the compiler can run
+   it ahead of time (ct_eval: an element of a literal Array, a conditional
+   over literals, a `to_sym` of a literal String, ...), or NULL; *str is set
+   when the answer is a String. A core method the run took that the program
+   reopens may answer something else. */
+static const char *member_symbol_fold(Compiler *c, int node, int *str) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || nt_kind(nt, node) == NK_NONE) return NULL;
+  CtEnv e; memset(&e, 0, sizeof e);
+  CtVal v;
+  const char *r = NULL;
+  if (ct_eval(nt, &e, node, &v) && v.k == CT_VALUE &&
+      (v.mv.k == MV_SYM || v.mv.k == MV_STR) && v.mv.s && strlen(v.mv.s) == v.mv.slen) {
+    int own = 0;
+    for (int i = 0; i < e.nran && !own; i++) {
+      const char *rc = e.ran[i].cls, *rm = e.ran[i].meth;
+      own = !rc || !rm || rsl_own_method(nt, rc, rm) ||
+            (sp_streq(rc, "Kernel") && rsl_own_method(nt, "Object", rm));
+    }
+    if (!own) {
+      int id = comp_sym_intern_n(c, v.mv.s, strlen(v.mv.s));   /* (may move c->symbols) */
+      r = c->symbols[id];
+      if (v.mv.k == MV_STR) *str = 1;
+    }
+  }
+  ct_env_free(&e);
+  return r;
+}
+
+/* Register the symbol members of a Struct.new(...) call onto `cls`. */
+/* Resolve a Struct.new / Data.define member argument to its symbol name: a
+   SymbolNode directly, an expression the compiler runs ahead of time
+   (member_symbol_fold: `[:a, 1][0]`, or a String, which names the member
+   too), or a local variable whose writes in the same scope all resolve to
+   the SAME name (compile-time const propagation, so a
+   `name = :port; Struct.new(name)` still names the member) (#3112). A
+   local with any other or conflicting write is unresolvable -> NULL. *str
+   is set when some answer is a String. */
+static const char *resolve_member_symbol_d(Compiler *c, int node, int depth, int *str) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) == NK_NONE || depth > 8) return NULL;
   if (nt_kind(nt, node) == NK_SymbolNode) return nt_str(nt, node, "value");
-  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return NULL;
+  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return member_symbol_fold(c, node, str);
   const char *vn = nt_str(nt, node, "name");
   if (!vn) return NULL;
   Scope *scp = comp_scope_of(c, node);
@@ -2974,15 +3060,16 @@ static const char *resolve_member_symbol(Compiler *c, int node) {
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != scp) continue;
-    int wv = nt_ref(nt, w, "value");
-    if (wv < 0 || nt_kind(nt, wv) != NK_SymbolNode)
-      return NULL;   /* a non-symbol write: not resolvable */
-    const char *sm = nt_str(nt, wv, "value");
-    if (!sm) return NULL;
+    const char *sm = resolve_member_symbol_d(c, nt_ref(nt, w, "value"), depth + 1, str);
+    if (!sm) return NULL;   /* a write of another value: not resolvable */
     if (found && !sp_streq(found, sm)) return NULL;  /* conflicting writes */
     found = sm;
   }
   return found;
+}
+static const char *resolve_member_symbol(Compiler *c, int node, int *str) {
+  *str = 0;
+  return resolve_member_symbol_d(c, node, 0, str);
 }
 
 /* Resolve a node to a compile-time list of symbol member names (`out`, up to
@@ -3450,23 +3537,28 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
   return -1;
 }
 
+/* The string-named form `Struct.new("Foo", ...)` registers a `Struct::Foo`
+   constant -- a legacy pattern spinel deliberately drops (see limitations.md).
+   Reject it with a pointer to the modern `Foo = Struct.new(...)` form rather
+   than leaving `Struct::Foo` untyped and failing with a raw C error (#3080). */
+static void refuse_struct_string_name(Compiler *c, int val) {
+  const NodeTable *nt = c->nt;
+  int ln = (int)nt_int(nt, val, "node_line", 0);
+  const char *file = nt->source_file ? nt->source_file : "source.rb";
+  fprintf(stderr, "spinel: %s:%d: Struct.new with a string name (the Struct::Name "
+                  "form) is not supported; use `Name = Struct.new(...)`\n", file, ln);
+  exit(1);
+}
+
 void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
   const NodeTable *nt = c->nt;
   cls->is_struct = 1;
   c->has_record = 1;
   if (class_def_record_is_data(nt, val)) cls->is_data = 1;
   int an; const int *argv = nt_call_args(nt, val, &an);
-  /* The string-named form `Struct.new("Foo", ...)` registers a `Struct::Foo`
-     constant -- a legacy pattern spinel deliberately drops (see limitations.md).
-     Reject it with a pointer to the modern `Foo = Struct.new(...)` form rather
-     than leaving `Struct::Foo` untyped and failing with a raw C error (#3080). */
-  if (an >= 1 && argv && nt_kind(nt, argv[0]) == NK_StringNode) {
-    int ln = (int)nt_int(nt, val, "node_line", 0);
-    const char *file = nt->source_file ? nt->source_file : "source.rb";
-    fprintf(stderr, "spinel: %s:%d: Struct.new with a string name (the Struct::Name "
-                    "form) is not supported; use `Name = Struct.new(...)`\n", file, ln);
-    exit(1);
-  }
+  /* (a String names a member of Data.define) */
+  if (an >= 1 && argv && nt_kind(nt, argv[0]) == NK_StringNode && !cls->is_data)
+    refuse_struct_string_name(c, val);
   for (int a = 0; a < an; a++) {
     /* trailing `keyword_init: true` -> the members are keyword-initialized;
        Struct#keyword_init? reports it (a KeywordHashNode holds the pairs). */
@@ -3508,9 +3600,20 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
       }
       continue;
     }
-    /* a SymbolNode directly, or a local that const-propagates to one (#3112) */
-    const char *m = resolve_member_symbol(c, argv[a]);
-    if (!m) continue;
+    /* a SymbolNode directly, an expression the compiler runs, or a local
+       that const-propagates to one (#3112). A name only the run time knows
+       would leave the class a member short, so it is refused like the
+       splat above. A String names a member, but Struct.new's first one
+       names the class, and a leading nil there leaves the class anonymous
+       (`Struct.new(nil, :foo)`). */
+    if (a == 0 && !cls->is_data && nt_kind(nt, argv[a]) == NK_NilNode) continue;
+    int str = 0;
+    const char *m = resolve_member_symbol(c, argv[a], &str);
+    if (m && str && a == 0 && !cls->is_data) refuse_struct_string_name(c, val);
+    if (!m)
+      unsupported_feature(c, val, cls->is_data
+        ? "Data.define with a member name known only at run time (an argument the compiler cannot compute): write the names, or a constant of literal symbols"
+        : "Struct.new with a member name known only at run time (an argument the compiler cannot compute): write the names, or a constant of literal symbols");
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", m);
     comp_member_intern(cls, ivn);
     comp_add_reader(cls, m);
@@ -3813,7 +3916,7 @@ static void sg_retarget(Compiler *c, int wnode, const char *snm, int ci) {
     nt_node_reset_keep_loc(nt, wrecv, "ConstantReadNode");
   }
   nt_node_set_str(nt, wrecv, "name", snm);
-  nt_node_set_int(nt, wrecv, "made_class", ci + 1);
+  comp_node_set_class(c, wrecv, ci);
 }
 
 /* wnode -> synthesized subclass index map, so every singleton def/extend on
@@ -5971,7 +6074,7 @@ void register_globals_consts(Compiler *c) {
          target (`Mod::A, ::B = ...`) interns its leaf name flat, as the
          path write does */
       const char *nm = const_key_at(c, id);
-      if (nm && is_c_ident(nm) && comp_class_index(c, nm) < 0)
+      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm))
         comp_const_intern(c, nm)->const_def_write = 1;
     }
     else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
@@ -5981,7 +6084,7 @@ void register_globals_consts(Compiler *c) {
          leaf name is interned flat like a top-level constant. */
       int tgt = nt_ref(nt, id, "target");
       const char *nm = tgt >= 0 ? const_key_at(c, tgt) : NULL;
-      if (nm && is_c_ident(nm) && comp_class_index(c, nm) < 0 && class_def_builder(nt, id) < 0) {
+      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm) && class_def_builder(nt, id) < 0) {
         LocalVar *cv = comp_const_intern(c, nm);
         if (k == NK_ConstantPathWriteNode) cv->const_def_write = 1;
       }
@@ -5990,7 +6093,7 @@ void register_globals_consts(Compiler *c) {
              k == NK_ConstantOperatorWriteNode) {
       /* `CONST ||= v` (and friends) may be the constant's only definition */
       const char *nm = const_key_at(c, id);
-      if (nm && is_c_ident(nm) && comp_class_index(c, nm) < 0)
+      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm))
         comp_const_intern(c, nm);
     }
     else if (k == NK_ConstantWriteNode) {
@@ -6326,6 +6429,40 @@ void *ffi_grow(void *p, int n, int *cap, int init, size_t sz) {
   return p;
 }
 
+/* 1 + the index of the ffi_struct `spec` names in module `mod`, 0 when it
+   names none: a type spec of the table, or a callback, is never a struct. */
+static int ffi_struct_spec(Compiler *c, const char *mod, const char *spec) {
+  if (!spec || ffi_spec_lookup(spec) || ffi_find_callback(c, mod, spec) >= 0) return 0;
+  for (int i = 0; i < c->n_ffi_structs; i++)
+    if (sp_streq(c->ffi_structs[i].mod, mod) && sp_streq(c->ffi_structs[i].name, spec)) return i + 1;
+  return 0;
+}
+
+/* An ffi_func arg or return spec naming an ffi_struct of its module passes
+   that struct by value (raylib's Color, Vector2, Rectangle). Resolved once
+   every declaration is in, since a struct may be declared after the function
+   using it. The spec becomes "ptr" -- the Ruby side holds the struct's
+   pointer, as Name_new answers it -- and arg_struct / ret_struct keep the
+   struct for the C side: the extern's prototype, the dereference of the
+   argument, the copy of the answer (codegen). */
+static void ffi_resolve_struct_specs(Compiler *c) {
+  for (int fi = 0; fi < c->n_ffi_funcs; fi++) {
+    FfiFunc *f = &c->ffi_funcs[fi];
+    if (f->via_fp) continue;   /* the ffi package's own attach: its types are its own */
+    int rs = ffi_struct_spec(c, f->mod, f->ret);
+    if (rs) { free(f->ret); f->ret = sp_xstrdup("ptr"); f->ret_struct = rs; }
+    for (int ai = 0; ai < f->nargs; ai++) {
+      int as = ffi_struct_spec(c, f->mod, f->args[ai]);
+      if (!as) continue;
+      if (!f->arg_struct) f->arg_struct = sp_xcalloc((size_t)f->nargs, sizeof(int));
+      free(f->args[ai]); f->args[ai] = sp_xstrdup("ptr");
+      f->arg_struct[ai] = as;
+    }
+    if ((f->arg_struct || f->ret_struct) && f->offload)
+      ffi_decl_error(c, f->offload - 1, "`offload: true` on an ffi_func passing an ffi_struct by value is not supported");
+  }
+}
+
 /* Register a ffi_func / ffi_const / ffi_buffer / ffi_read_* declared in
    module bodies. Called during analyze_program before fixpoint. */
 /* A native_func is a module function of its module: a bare call to it in one
@@ -6349,7 +6486,7 @@ static void bare_native_func_calls(Compiler *c) {
     int cr = nt_new_node(nt, "ConstantReadNode");
     if (cr < 0) continue;
     nt_node_set_str(nt, cr, "name", mod);
-    nt_node_set_int(nt, cr, "made_class", sc->class_id + 1);
+    comp_node_set_class(c, cr, sc->class_id);
     comp_grow_node_arrays(c);
     c->nscope[cr] = c->nscope[id];
     nt_node_set_ref(nt, id, "receiver", cr);
@@ -6400,6 +6537,7 @@ void register_ffi_decls(Compiler *c) {
         f->args = specs;
         f->nargs = en;
         f->via_fp = 1;
+        f->mod_cid = elab_header_class(c, id, NULL, NULL);
       }
       continue;
     }
@@ -6457,7 +6595,7 @@ void register_ffi_decls(Compiler *c) {
          `b.class` and sp_class_to_s render it as CRuby does. */
       const char *leaf = strrchr(clsname, ':');
       leaf = leaf ? leaf + 1 : clsname;
-      int ex = comp_class_index(c, leaf);
+      int ex = comp_class_at_ruby_path(c, clsname);
       /* Any class body spelled under the BARE leaf (`class Buffer`) shares
          the leaf key with a qualified declaration ("IO::Buffer"), and the
          leaf-keyed class table would silently merge the user's class into
@@ -6520,7 +6658,7 @@ void register_ffi_decls(Compiler *c) {
       ClassInfo *nc = &c->classes[cid];
       nc->is_native_class = 1;
       if (!nc->native_decl) nc->native_decl = s + 1;
-      if (leaf != clsname && !nc->ruby_name_cache) nc->ruby_name_cache = sp_xstrdup(clsname);
+      if (leaf != clsname && !nc->ruby_name_cache) { nc->ruby_name_cache = sp_xstrdup(clsname); comp_class_path_moved(); }
       free(nc->c_struct); nc->c_struct = sp_xstrdup(cstruct);
       if (freesym) { free(nc->native_free); nc->native_free = sp_xstrdup(freesym); }
     }
@@ -6640,9 +6778,7 @@ void register_ffi_decls(Compiler *c) {
          follow it belong to. */
       if (sp_streq(dname, "native_struct")) {
         const char *sname = an >= 1 ? ffi_arg_str(nt, args[0]) : NULL;
-        const char *sleaf = sname ? strrchr(sname, ':') : NULL;
-        sleaf = sleaf ? sleaf + 1 : sname;
-        int scid = sleaf ? comp_class_index(c, sleaf) : -1;
+        int scid = sname ? comp_class_at_ruby_path(c, sname) : -1;
         if (scid >= 0) native_cid = scid;
         continue;
       }
@@ -6853,6 +6989,9 @@ void register_ffi_decls(Compiler *c) {
         c->ffi_funcs[fi].blocking = blocking || offload;
         c->ffi_funcs[fi].offload = offload ? s + 1 : 0;   /* (its declaration, for the refusal below) */
         c->ffi_funcs[fi].via_fp = 0;
+        c->ffi_funcs[fi].arg_struct = NULL;
+        c->ffi_funcs[fi].ret_struct = 0;
+        c->ffi_funcs[fi].mod_cid = elab_header_class(c, id, NULL, NULL);
         continue;
       }
 
@@ -7000,6 +7139,7 @@ void register_ffi_decls(Compiler *c) {
     if (c->ffi_funcs[fi].offload)
       ffi_decl_error(c, c->ffi_funcs[fi].offload - 1, "`offload: true` in a program with an ffi_callback is not supported: "
                      "the C function runs on another OS thread, where a callback cannot run Ruby");
+  ffi_resolve_struct_specs(c);
   bare_native_func_calls(c);
 }
 
@@ -7992,13 +8132,19 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
   if (sc < 0) return NULL;
   NodeKind k = nt_kind(nt, sc);
   if (!nt_is_const_ref_kind(k)) return NULL;
+  int sci = const_node_class_index(c, sc);
+  if (sci >= 0 && (comp_class_in_namespace(c, sci) || !is_builtin_reopen(c->classes[sci].name))) return NULL;
   const char *nm = key_name(c, sc);
   if (!nm) return NULL;
   /* a constant that holds one (`Impl = ::Hash; class H < Impl`), written once, followed to it
      (const_single_write, as superclass_alias_target follows a class of the program) */
   if (!str_in(nm, refused)) {
+    if (sci >= 0 && c->classes[sci].name && str_in(c->classes[sci].name, refused)) {
+      const char *rn = c->classes[sci].name;
+      return (str_in(rn, sockets) && !io_family_name(rn)) ? NULL : rn;
+    }
     int top = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int w = top && depth < 8 && comp_class_index(c, nm) < 0 ? const_single_write(c, nm) : -1;
+    int w = top && depth < 8 && sci < 0 ? const_single_write(c, nm) : -1;
     return w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
   }
   if (str_in(nm, sockets) && !io_family_name(nm)) return NULL;
@@ -8255,8 +8401,8 @@ static int superclass_alias_target(Compiler *c, const char *name, int depth, int
    class lookups read the record. */
 int class_super_index(Compiler *c, int i, int *wr) {
   const NodeTable *nt = c->nt;
-  const char *spn = c->classes[i].def_node >= 0 ? nt_str(nt, c->classes[i].def_node, "struct_parent") : NULL;
-  if (spn) return comp_class_index(c, spn);
+  int spn = c->classes[i].def_node >= 0 ? (int)nt_int(nt, c->classes[i].def_node, "struct_parent_node", -1) : -1;
+  if (spn >= 0) return const_node_class_index(c, spn);
   int sc = class_def_super(nt, c->classes[i].def_node);
   if (sc < 0) return -1;
   NodeKind sk = nt_kind(nt, sc);
@@ -8332,8 +8478,9 @@ void resolve_parents(Compiler *c) {
   /* A bare `super` in an instance method of such a class that reaches the
      native class: its arguments written out, the method's positional
      parameters, as the native constructor's and binding's emitters take
-     argument nodes. A method with a rest, keyword or block parameter keeps
-     its bare super. */
+     argument nodes; a rest passed on as a splat, which the binding's emitter
+     spreads by its run-time length. A method with a keyword or block
+     parameter keeps its bare super. */
   {
     NodeTable *ntw = (NodeTable *)c->nt;
     int n0 = ntw->count;
@@ -8345,16 +8492,23 @@ void resolve_parents(Compiler *c) {
       if (par >= 0 && call_target(c, id, par, s->name, CT_METHODS | CT_REACH, NULL) >= 0) continue;
       int pnd = s->def_node >= 0 ? nt_ref(ntw, s->def_node, "parameters") : -1, nkw = 0;
       if (pnd >= 0) (void)nt_arr(ntw, pnd, "keywords", &nkw);
-      if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || nkw > 0 || s->blk_param || s->nparams > 64) continue;
-      int ids[64];
+      if (s->kwrest_idx >= 0 || nkw > 0 || s->blk_param || s->nparams > 64) continue;
+      int ids[64], rd = -1;
       for (int i = 0; i < s->nparams; i++) {
-        ids[i] = nt_new_node(ntw, "LocalVariableReadNode");
-        nt_node_set_str(ntw, ids[i], "name", s->pnames[i]);
-        nt_node_set_int(ntw, ids[i], "depth", 0);
+        int rv = nt_new_node(ntw, "LocalVariableReadNode");
+        nt_node_set_str(ntw, rv, "name", s->pnames[i]);
+        nt_node_set_int(ntw, rv, "depth", 0);
+        ids[i] = rv;
+        if (i == s->rest_idx) {
+          ids[i] = nt_new_node(ntw, "SplatNode");
+          nt_node_set_ref(ntw, ids[i], "expression", rv);
+          rd = rv;
+        }
       }
       int an = nt_new_node(ntw, "ArgumentsNode");
       comp_grow_node_arrays(c);
       for (int i = 0; i < s->nparams; i++) c->nscope[ids[i]] = c->nscope[id];
+      if (rd >= 0) c->nscope[rd] = c->nscope[id];
       c->nscope[an] = c->nscope[id];
       nt_node_set_arr(ntw, an, "arguments", ids, s->nparams);
       nt_node_set_type(ntw, id, "SuperNode");
@@ -9337,6 +9491,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *
 }
 
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
+static int prepend_cell(Compiler *c, int *cell);
 static void cell_writes_defer(Compiler *c);
 static void cell_writes_flush(Compiler *c);
 static void prepend_cell_set(Compiler *c, int list, int after, int cell);
@@ -9807,6 +9962,41 @@ static void unbound_module_methods_away(Compiler *c) {
   free(bound);
 }
 
+/* An include or prepend of a class's or a module's body that may not run
+   where its statement does (under a run-time condition of the body,
+   LrMixin.cond; in a rescued `begin` or an iterator's block, may or not
+   applied) is among the ancestors only once it ran, as in CRuby:
+   `include?`, `ancestors`, `is_a?` and `===` read a cell of its own, set
+   where it runs (the call's node carries it, "mixin_anc_cell", for the
+   ancestors walk). Only for a module of the program in a class or module
+   of the program (not a builtin's reopening), the mixin in the list it runs
+   in (elab_conditional_mixin_list); any other stays as it was, one under a
+   condition left out. */
+static void mixin_ancestry_cells(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    const ClassInfo *k = &c->classes[ci];
+    /* (a builtin's reopening walks as the builtin, emit_builtin_reopen_mod_arms) */
+    if (!k->name || builtin_class_id(k->name) || is_builtin_reopen_name(k->name) ||
+        is_builtin_module_name(k->name) || sp_streq(k->name, CLASS_REOPEN_NAME)) continue;
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      const LrMixin *m = &mx[i];
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !(m->cond || m->may || !m->applied) || m->unplaced || m->node < 0 ||
+          nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
+      int mod = elab_mixin_module(c, m);
+      if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
+      int list = elab_conditional_mixin_list(c, m);
+      if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
+      int cell = 0;
+      prepend_cell(c, &cell);
+      prepend_cell_write(c, m->node, list, m->node, cell);
+      nt_node_set_int(nt, m->node, "mixin_anc_cell", cell);
+    }
+  }
+}
+
 void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -9849,6 +10039,7 @@ void register_includes(Compiler *c) {
     }
   }
   free(bo); free(remaining); free(done);
+  mixin_ancestry_cells(c);
   cell_writes_flush(c);
   /* What the program adds to Struct or Data by reopening it, every
      Struct.new / Data.define class answers, each with its own self: copied
@@ -10757,9 +10948,14 @@ static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, uns
        class: its @ivars are the calling class's as well */
     if ((nt_is_super_kind(k)) && c->scopes[mi].is_cmethod &&
         c->scopes[mi].name && def_cls >= 0) {
-      int par = comp_super_parent(c, def_cls, 1), pdef = -1;
-      int pm = par >= 0 ? comp_cmethod_in_chain(c, par, c->scopes[mi].name, &pdef) : -1;
-      if (pm >= 0 && pdef >= 0 && cmethod_reaches_class_ivar_walk(c, pm, pdef, seen)) return 1;
+      MethodLookup sml = { .def_class = -1 };
+      int pm = -1;
+      if (c->scopes[mi].class_id == def_cls) pm = cplan_super_target(c, id, &c->scopes[mi], &sml);
+      else {
+        int par = comp_super_parent(c, def_cls, 1);
+        if (par >= 0) pm = call_target(c, id, par, c->scopes[mi].name, CT_CMETHOD | CT_REACH, &sml);
+      }
+      if (pm >= 0 && sml.def_class >= 0 && cmethod_reaches_class_ivar_walk(c, pm, sml.def_class, seen)) return 1;
     }
   }
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
@@ -11012,17 +11208,47 @@ static const char *cls_call_name(Compiler *c, int id) {
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
    method's) literal name: `k.send(:m)` runs m on k's class too. */
+/* Does the program run a Proc on a class value: an instance_eval or
+   instance_exec handed `&x` on self or a constant
+   (desugar_self_eval_block_args gives the forms on a class those)? A block
+   it may be is run with whichever class reaches the call as self. */
+static int program_runs_procs_on_classes(const NodeTable *nt, int node_count) {
+  for (int id = 0; id < node_count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !is_instance_eval_family(nt_str(nt, id, "name"))) continue;
+    int b = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+    if (b < 0 || nt_kind(nt, b) != NK_BlockArgumentNode || r < 0) continue;
+    if (nt_kind(nt, r) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, r))) return 1;
+  }
+  return 0;
+}
+/* Is call id in a block or a lambda, outside any def or class body inside it? */
+static int call_in_block(Compiler *c, int id) {
+  const int *par = comp_parent_map(c);
+  const NodeTable *nt = c->nt;
+  for (int a = par ? par[id] : -1; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  }
+  return 0;
+}
 static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int nfrom, int node_count,
                                        const SgAliasNames *an) {
   const NodeTable *nt = c->nt;
   signed char *memo = cm_names_memo(an);
-  int found = 0;
+  int found = 0, procs_on_classes = -1;
   for (int id = 0; id < node_count && !found; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = cls_call_name(c, id);
     if (!nm || !cm_call_names(c, nm, mi, from, nfrom, an, memo)) continue;
     int r = nt_ref(nt, id, "receiver");
-    if (r < 0) continue;
+    /* (a receiverless call in a block that may be run with a class value as
+       its self: ie_untraced_site's literals) */
+    if (r < 0) {
+      if (procs_on_classes < 0) procs_on_classes = program_runs_procs_on_classes(nt, node_count);
+      if (procs_on_classes && call_in_block(c, id)) found = 1;
+      continue;
+    }
     NodeKind rk = nt_kind(nt, r);
     if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode || rk == NK_SelfNode) continue;
     found = 1;
@@ -11862,12 +12088,12 @@ void inherit_members(Compiler *c) {
        type but lost the pin, so the final narrowing no longer saw it as a
        slot, the locals in its component fell back to the poly array, and
        the C did not build (#4642, a controller under a superclass). */
-    unsigned char *old_ss = ci->ivar_str_shared, *old_es = ci->ivar_elems_shared, *old_it = ci->ivar_int_table,
+    unsigned char *old_ss = ci->ivar_str_shared, *old_it = ci->ivar_int_table,
                   *old_oc = ci->ivar_oa_conflict, *old_ni = ci->ivar_nullable_int,
                   *old_ne = ci->ivar_nullable_int_elem, *old_ae = ci->ivar_arr_elem_arr_or_nil,
                   *old_aw = ci->ivar_alias_wide, *old_sd = ci->ivar_side;
     TyKind *old_oa = ci->ivar_oa_type; int *old_os = ci->ivar_oa_seed;
-    ci->ivars = NULL; ci->ivar_types = NULL; { ci->ivar_str_shared = NULL; comp_touch_class(ci->idx); } { ci->ivar_elems_shared = NULL; comp_touch_class(ci->idx); }
+    ci->ivars = NULL; ci->ivar_types = NULL; { ci->ivar_str_shared = NULL; comp_touch_class(ci->idx); }
     { ci->ivar_int_table = NULL; comp_touch_class(ci->idx); }
     ci->ivar_oa_type = NULL; ci->ivar_oa_seed = NULL; ci->ivar_oa_conflict = NULL;
     { ci->ivar_nullable_int = NULL; comp_touch_class(ci->idx); } ci->ivar_nullable_int_elem = NULL; ci->ivar_arr_elem_arr_or_nil = NULL;
@@ -11875,7 +12101,6 @@ void inherit_members(Compiler *c) {
     ci->nivars = ci->civars = 0;
     #define IV_SIDE_COPY(dst, di, src, si) do { \
       (dst)->ivar_str_shared[di] = (src)->ivar_str_shared[si]; \
-      (dst)->ivar_elems_shared[di] = (src)->ivar_elems_shared[si]; \
       (dst)->ivar_int_table[di] = (src)->ivar_int_table[si]; \
       (dst)->ivar_oa_type[di] = (src)->ivar_oa_type[si]; \
       (dst)->ivar_oa_seed[di] = (src)->ivar_oa_seed[si]; \
@@ -11949,7 +12174,7 @@ void inherit_members(Compiler *c) {
       /* an own slot keeps its side fields; one the parent also carries took
          the parent's above */
       if (comp_ivar_index(pc, old[k]) < 0 && old_oa) {
-        { ci->ivar_str_shared[idx] = old_ss[k]; comp_touch_class(ci->idx); } { ci->ivar_elems_shared[idx] = old_es[k]; comp_touch_class(ci->idx); }
+        { ci->ivar_str_shared[idx] = old_ss[k]; comp_touch_class(ci->idx); }
         { ci->ivar_int_table[idx] = old_it[k]; comp_touch_class(ci->idx); }
         ci->ivar_oa_type[idx] = old_oa[k]; ci->ivar_oa_seed[idx] = old_os[k];
         ci->ivar_oa_conflict[idx] = old_oc[k]; { ci->ivar_nullable_int[idx] = old_ni[k]; comp_touch_class(ci->idx); }
@@ -11961,7 +12186,7 @@ void inherit_members(Compiler *c) {
     #undef IV_SIDE_COPY
     /* the parent's ivars lead the rebuilt layout, so its members lead them */
     if (pc->is_struct && ci->nmembers < pc->nmembers) ci->nmembers = pc->nmembers;
-    free(old); free(oldt); free(old_ss); free(old_es); free(old_it); free(old_oa); free(old_os);
+    free(old); free(oldt); free(old_ss); free(old_it); free(old_oa); free(old_os);
     free(old_oc); free(old_ni); free(old_ne); free(old_ae); free(old_aw); free(old_sd); free(own_pin);
 
     /* An inherited attribute the child overrides with a `def` or an alias
@@ -15348,6 +15573,7 @@ static void bc_check(Bc *b, int id, int in_defined) {
   if (in_defined) {
     /* defined?(X) answers nil, as for a name defined nowhere */
     nt_set_str((NodeTable *)nt, id, "name", "SpinelNoSuchConstant__");
+    comp_node_set_class(b->c, id, CLASS_REF_NONE);
     return;
   }
   const char *top = b->cref[b->ncref - 1];
@@ -15441,7 +15667,10 @@ static void bc_check_scoped(Bc *b, int v) {
   }
   char *p = bc_resolve(b, par);
   if (p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, nm) == 0) {
-    if (!nt_autoload_named(nt, nm)) nt_set_str((NodeTable *)nt, v, "name", "SpinelNoSuchConstant__");
+    if (!nt_autoload_named(nt, nm)) {
+      nt_set_str((NodeTable *)nt, v, "name", "SpinelNoSuchConstant__");
+      comp_node_set_class(b->c, v, CLASS_REF_NONE);
+    }
     /* a registration of the leaf: refused where the leaf names a constant
        elsewhere, as bc_check refuses a bare read */
     else if (bc_has(&b->nested, nm) || bc_has(&b->defs, nm))

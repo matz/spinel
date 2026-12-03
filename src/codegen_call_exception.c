@@ -8,7 +8,6 @@
 #include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "share.h"
 #include "codegen_call_arms.h"
 
 static void emit_exc_own_render_raw(Compiler *c, int id, int recv, int xcm, const CallPlan *plan, Buf *b) {
@@ -214,7 +213,7 @@ const char *isa_exc_class_name(Compiler *c, int arg, char *buf, size_t bufsz) {
   const char *qn = isa_const_qualname(c->nt, arg, buf, bufsz);
   if (!qn) return NULL;
   int qi = const_node_class_index(c, arg);
-  const char *rn = qi >= 0 ? class_ruby_name(c, qi) : NULL;
+  const char *rn = qi >= 0 ? class_ruby_name(c, qi) : const_node_builtin_name(c, arg);
   if (!rn) return qn;
   snprintf(buf, bufsz, "%s", rn);
   return buf;
@@ -1034,7 +1033,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
       int xc = cn ? const_node_match_class_or_named(c, av[0]) : -1;
       /* a reopened builtin exception is still the builtin: raised by name,
          through the reopening's own initialize when it has one */
-      if (cn && is_exc_name(cn) && (xc < 0 || is_builtin_reopen(cn))) {
+      if (cn && is_exc_name(cn) && (xc < 0 || class_is_builtin_reopen(c, xc))) {
         int rim = exc_builtin_reopen_initialize(c, id, cn, 0, NULL);
         if (rim >= 0) {
           buf_puts(b, raise_fn("sp_raise_exc"));
@@ -1105,7 +1104,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
       int xc = cn ? const_node_match_class_or_named(c, av[0]) : -1;
       /* a reopened builtin exception is still the builtin: raised by name,
          through the reopening's own initialize when it has one */
-      if (cn && is_exc_name(cn) && (xc < 0 || is_builtin_reopen(cn))) {
+      if (cn && is_exc_name(cn) && (xc < 0 || class_is_builtin_reopen(c, xc))) {
         int rim = exc_builtin_reopen_initialize(c, id, cn, 1, &av[1]);
         if (rim >= 0) {
           buf_puts(b, raise_fn("sp_raise_exc"));
@@ -1380,6 +1379,7 @@ static int nomethod_out_of_line(Compiler *c, int call, int *self, const int **el
   if (call < 0 || !nt_int(nt, call, "disp_nomethod", 0)) return 0;
   int argc = 0;
   const int *argv = call_args(nt, call, &argc);
+  if (argc >= 1 && nt_int(nt, argv[0], "disp_recv_desc", 0)) return 0;
   int kn = 0;
   const int *ke = nt_arr(nt, argv[3], "elements", &kn);
   *self = nt_ref(nt, ke[0], "value");
@@ -1426,10 +1426,11 @@ int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *arg
   int args = argc >= 4 && is_no_method_error_class(cn) ? argv[2] : -1;
   /* the fourth positional, before the keywords: #private_call? */
   int priv = argc >= 5 && is_no_method_error_class(cn) ? argv[3] : -1;
+  int recv_desc = argc >= 2 && nt_int(c->nt, argv[0], "disp_recv_desc", 0);
   int te = ++g_tmp, tm = argc >= 2 ? ++g_tmp : -1, tn = argc >= 3 ? ++g_tmp : -1;
   int ta = args >= 0 ? ++g_tmp : -1, tp = priv >= 0 ? ++g_tmp : -1, tr = ++g_tmp;
   buf_puts(b, "({ ");
-  if (tm >= 0) {
+  if (tm >= 0 && !recv_desc) {
     buf_printf(b, "const char *_t%d = ", tm);
     emit_exc_msg_arg(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tm);
@@ -1453,7 +1454,13 @@ int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *arg
   buf_printf(b, "sp_RbVal _t%d = ", tr);
   emit_boxed(c, recv_v, b);
   buf_puts(b, "; ");
-  if (boxed_arg_wants_root(c, recv_v)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  if (boxed_arg_wants_root(c, recv_v) || recv_desc) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  if (tm >= 0 && recv_desc) {
+    int td = ++g_tmp;
+    buf_printf(b, "const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); const char *_t%d = sp_sprintf(\"%%s%%s\", ", td, tr, td, tm);
+    emit_exc_msg_arg(c, argv[0], b);
+    buf_printf(b, ", _t%d); SP_GC_ROOT_STR(_t%d); ", td, tm);
+  }
   buf_printf(b, "sp_Exception *_t%d = sp_exc_new(\"%s\", ", te, cn);
   if (tm >= 0) buf_printf(b, "_t%d", tm);
   else emit_exc_msg_arg(c, -1, b);

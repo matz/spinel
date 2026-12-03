@@ -1,0 +1,3 @@
+[{"m":"boom"}]
+{"err":{"m":"bad"}}
+TypeError: wrong argument type Integer (expected String)

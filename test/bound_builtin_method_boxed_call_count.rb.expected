@@ -1,0 +1,20 @@
+[1, 2, 8, 9]
+[1, 2, 8, 9]
+[1, 2, 8, 9, 3, 4, 5]
+["x", "y", "z"]
+[10, 20]
+20
+nil
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+["b", "c"]
+[7, 30]
+[7, 5]
+[4, 5]
+ArgumentError: wrong number of arguments (given 1, expected 2..3)
+ArgumentError: wrong number of arguments (given 4, expected 2..3)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+1
+2

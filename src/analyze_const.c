@@ -281,10 +281,18 @@ static void cw_top_stmt(void *w, int id) { cw_stmt(w, id, 0); }
 
 /* The constant a node reads by name: a bare or path constant, or the name
    const_get and its kin are given. */
-static const char *cw_read_name(const NodeTable *nt, int id) {
+static const char *cw_read_name(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
   switch (nt_kind(nt, id)) {
-    case NK_ConstantReadNode: case NK_ConstantPathNode:
-      return nt_const_key_or_name(nt, id);   /* (const_key_at) */
+    case NK_ConstantReadNode: case NK_ConstantPathNode: {
+      /* (const_key_at: a read the class pass stamped with its class, `Billing::Invoice` beside a
+         top-level Invoice, names that class's key, not the value slot of its leaf) */
+      const char *k = nt_const_key(nt, id);
+      if (k) return k;
+      int ec = comp_node_explicit_class(c, id);
+      if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
+      return nt_key_name(nt, id);
+    }
     case NK_CallNode: {
       const char *cn = nt_str(nt, id, "name");
       int an; const int *av = nt_call_args(nt, id, &an);
@@ -427,7 +435,7 @@ void an_const_presence(Compiler *c) {
   /* Every read and listing asks at its statement's point, including the
      defining statement of a body that may run later. */
   for (int id = 0; id < nt->count; id++) {
-    const char *rn = cw_read_name(nt, id), *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    const char *rn = cw_read_name(c, id), *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     LocalVar *lv = rn && !cw_path_target(&w, id) ? comp_const(c, rn) : NULL;
     /* (a send lists as the call it sends; one of a computed name onto self in a class body may send `constants`,
        and the dynamic send's arm, made after this pass, lists at the send's point) */
@@ -474,7 +482,7 @@ void an_const_presence(Compiler *c) {
      read tests it early. */
   for (int i = 0; i < c->nconsts; i++)
     if (c->consts[i].const_early &&
-        ((w.cmissing && !listed_only[i]) || comp_class_index(c, c->consts[i].name) >= 0))
+        ((w.cmissing && !listed_only[i]) || comp_class_c_name_exists(c, c->consts[i].name)))
       c->consts[i].const_early = 0;
   /* the name a flagged read shows ahead of the constant: "" at the top
      level. Each mark is a string (nt_node_set_str); every mark is found
@@ -666,9 +674,8 @@ static int const_read_written(const NodeTable *nt, int id) {
 static int const_class_presence(Compiler *c, int id, int program) {
   /* (a class test a split made: no instance of a class not yet defined exists) */
   if (nt_int(c->nt, id, "class_test", 0)) return 0;
-  const char *nm = key_name(c, id);
   NodeKind ik = nt_kind(c->nt, id);
-  int ci = !nm ? -1 : nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : comp_class_index(c, nm);
+  int ci = nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : -1;
   int plain = 0;
   if (!an_class_needs_presence(c, ci)) {
     /* (a plain header's class: the constant pass answers each read once and
@@ -740,6 +747,16 @@ int an_const_read_keeps_class(Compiler *c, int id) {
 int an_const_read_is_value(Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
   const char *nm = const_key_at(c, id);
-  return (nt_kind_is_constant(k)) && nm &&
-         comp_class_index(c, nm) < 0 && !is_builtin_class_name(nm) && comp_const(c, nm);
+  if (!nt_kind_is_constant(k) || !nm || is_builtin_class_name(nm) || !comp_const(c, nm)) return 0;
+  int ci = const_node_class_index(c, id);
+  if (ci < 0) return 1;
+  /* Reassigned constants (e.g. `K = A; K = B if cond`) have no single class
+     provable across all paths; keep them on the run-time value route. */
+  int core = -1;
+  if (elab_class_ref_at(c, id, &core) < 0 && elab_class_ref_one(c, id) < 0) return 1;
+  /* A constant alias holding another class (`BLOCK = Probe::Block`) stays on
+     the value route rather than becoming a static path lookup (#4259). */
+  const char *leaf = nt_str(c->nt, id, "name");
+  if (!leaf || !c->classes[ci].name || !sp_streq(c->classes[ci].name, leaf)) return 1;
+  return 0;
 }

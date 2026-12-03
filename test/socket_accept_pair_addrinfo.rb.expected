@@ -1,0 +1,15 @@
+Array
+2
+[Socket, Addrinfo]
+"#<Addrinfo: 127.0.0.1:PORT TCP>"
+["127.0.0.1", true, true]
+"hi"
+[Socket, Addrinfo]
+:wait_readable
+[Socket, Addrinfo]
+TCPSocket
+"tcp"
+TCPSocket
+[Socket, #<Addrinfo: empty-path-AF_UNIX-sockaddr SOCK_STREAM>]
+[Socket, Addrinfo]
+TCPSocket

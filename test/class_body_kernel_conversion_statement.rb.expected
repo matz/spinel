@@ -1,0 +1,10 @@
+N ran
+M: invalid value for Integer(): "zz"
+C: invalid value for Float(): "x"
+D: invalid value for Integer(): "q"
+E: divided by 0
+N
+M
+C
+D
+E

@@ -845,11 +845,11 @@ no_gsub_enum:
       const char *fend = (operand_may_allocate(c, argv[0]) && !subtree_is_pure_read(c, argv[0])) ? emit_str_format_held(c, recv, argv[0], fck, b) : NULL;
       if (fend) buf_puts(b, ", ");
       else if (fck >= 0) {
-        buf_printf(b, "sp_str_format_polyarr(({ const char *_t%d = ", fck);
+        buf_printf(b, "%s(({ const char *_t%d = ", str_format_fn(c, recv), fck);
         emit_expr(c, recv, b);
         buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\"); _t%d; }), ", fck, fck);
       }
-      else { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); buf_puts(b, ", "); }
+      else { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); buf_puts(b, ", "); }
       emit_expr(c, argv[0], b); buf_puts(b, fend ? fend : ")");
       return 1;
     }
@@ -860,11 +860,11 @@ no_gsub_enum:
       const char *fend = emit_str_format_held(c, recv, argv[0], fck, b);
       if (fend) {}
       else if (fck >= 0) {
-        buf_printf(b, "sp_str_format_polyarr(({ const char *_t%d = ", fck);
+        buf_printf(b, "%s(({ const char *_t%d = ", str_format_fn(c, recv), fck);
         emit_expr(c, recv, b);
         buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\"); _t%d; })", fck, fck);
       }
-      else { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); }
+      else { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       buf_puts(b, typed_array_src_held(c, argv[0]) ? ", sp_typed_to_poly((void *)(" : ", sp_typed_to_poly_unheld((void *)(");
       emit_expr(c, argv[0], b);
       buf_printf(b, "), %s)%s", kind, fend ? fend : ")");
@@ -895,7 +895,7 @@ no_gsub_enum:
           emit_str_literal(b, disp);
           buf_puts(b, ")); ");
         }
-        buf_puts(b, "sp_str_format_polyarr(");
+        buf_printf(b, "%s(", str_format_fn_lit(rew.p ? rew.p : ""));
         emit_str_literal(b, rew.p ? rew.p : "");
         buf_printf(b, ", _t%d); })", ta);
         free(rew.p);
@@ -911,7 +911,7 @@ no_gsub_enum:
                     cplan_implied_target(c, id, argv[0], ty_object_class(at), "to_ary", CIT_TABLE, NULL) < 0;
     if (at == TY_POLY || plain_obj) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
-      if (!fend) { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); }
+      if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       buf_puts(b, ", sp_format_args("); emit_boxed(c, argv[0], b); buf_printf(b, ")%s", fend ? fend : ")");
       return 1;
     }
@@ -924,7 +924,7 @@ no_gsub_enum:
         at == TY_NIL || at == TY_BOOL || at == TY_RATIONAL || at == TY_COMPLEX || at == TY_BIGINT ||
         at == TY_CLASS) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
-      if (!fend) { buf_puts(b, "sp_str_format_polyarr("); emit_expr(c, recv, b); }
+      if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       /* the one-element list is held by `_fa` alone while an argument that
          allocates is built (`"%5s|" % ("q" + i.to_s)`); one that already
          ran into a temp was built before the list, which the walk of the
@@ -962,17 +962,14 @@ no_gsub_enum:
 
 /* Regexp's class methods: last_match, try_convert, timeout, escape / quote, union, linear_time? and compile */
 int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  if (const_recv_core_class(c, recv) != CORE_REGEXP) return 0;
   /* Regexp.last_match -> the last MatchData ($~), or nil */
-  if (recv >= 0 && argc == 0 && sp_streq(name, "last_match") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Regexp")) {
+  if (argc == 0 && sp_streq(name, "last_match")) {
     buf_puts(b, "sp_re_last_matchdata()");
     return 1;
   }
   /* Regexp.try_convert(x) -> x if it is a Regexp, else nil */
-  if (recv >= 0 && argc == 1 && sp_streq(name, "try_convert") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Regexp")) {
+  if (argc == 1 && sp_streq(name, "try_convert")) {
     if (comp_ntype(c, argv[0]) == TY_REGEX) {
       buf_puts(b, "sp_box_regexp((void *)("); emit_expr(c, argv[0], b); buf_puts(b, "))");
     }
@@ -984,16 +981,12 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   /* Regexp.timeout / Regexp.timeout= -> spinel enforces no global match timeout;
      the getter is nil and the setter is a no-op returning its argument. */
-  if (recv >= 0 && (sp_streq(name, "timeout") || sp_streq(name, "timeout=")) &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Regexp")) {
+  if (sp_streq(name, "timeout") || sp_streq(name, "timeout=")) {
     if (argc == 0) { buf_puts(b, "sp_box_nil()"); return 1; }
     if (argc == 1) { buf_puts(b, "("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); return 1; }
   }
   /* Regexp.last_match(n) -> nth capture group string, or whole match for n=0 */
-  if (recv >= 0 && argc == 1 && sp_streq(name, "last_match") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Regexp")) {
+  if (argc == 1 && sp_streq(name, "last_match")) {
     NodeKind ak = nt_kind(nt, argv[0]);
     if (ak == NK_IntegerNode) {
       long long idx = nt_int(nt, argv[0], "value", 0);
@@ -1035,10 +1028,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     return 1;
   }
   /* Regexp.escape / Regexp.quote -> escape special regex characters */
-  if (recv >= 0 && argc == 1 &&
-      (sp_streq(name, "escape") || sp_streq(name, "quote")) &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Regexp")) {
+  if (argc == 1 && (sp_streq(name, "escape") || sp_streq(name, "quote"))) {
     Repr rar = repr_of(c, argv[0]);
     TyKind _re_at = rar.as_ty;
     if (rar.kind == RK_BOXED) { buf_puts(b, "sp_re_escape_operand("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
@@ -1057,9 +1047,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      group so its flags survive; a single Array argument is expanded into its
      elements. A Regexp built at run time (`Regexp.compile(s)`, a value held
      in a variable) keeps its source too, and joins by the same #to_s form. */
-  if (recv >= 0 && argc >= 0 && sp_streq(name, "union") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Regexp")) {
+  if (argc >= 0 && sp_streq(name, "union")) {
     /* `Regexp.union([a, b])`: a lone Array argument supplies the operands. */
     const int *ops = argv; int nops = argc;
     if (argc == 1 && nt_kind(nt, argv[0]) == NK_ArrayNode)
@@ -1167,9 +1155,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      is inspected for a backreference (the construct that defeats it); a
      non-literal regexp value defaults to true (the answer for backref-free
      patterns, which is the supported domain). */
-  if (recv >= 0 && argc == 1 && sp_streq(name, "linear_time?") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Regexp")) {
+  if (argc == 1 && sp_streq(name, "linear_time?")) {
     if (nt_kind(nt, argv[0]) == NK_RegularExpressionNode)
       buf_puts(b, re_src_has_backref(nt_str(nt, argv[0], "unescaped")) ? "FALSE" : "TRUE");
     /* a pattern reached through a variable, or given as a String source, is
@@ -1186,9 +1172,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   /* Regexp.compile is an alias for Regexp.new, and compiles as it does: a
      String source held boxed is read as a String, a Regexp is copied */
-  if (recv >= 0 && argc >= 1 && sp_streq(name, "compile") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Regexp")) {
+  if (argc >= 1 && sp_streq(name, "compile")) {
     emit_regexp_new(c, argc, argv, b);
     return 1;
   }

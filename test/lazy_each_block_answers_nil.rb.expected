@@ -1,0 +1,32 @@
+[1, 2, 3]
+1 3 5 nil
+1 4 9 nil
+nil
+nil
+nil
+20
+nil
+m1 e2 m2 e4 m3 e6 nil
+1 3 nil
+3 nil
+6 9 nil
+1 -1 2 -2 3 -3 nil
+1 2 nil
+2 3 nil
+1 2 nil
+2 6 12 nil
+0 2 6 nil
+101 102 103 nil
+6
+4 6 8 nil
+5 10 15 nil
+X Y nil
+700
+nil
+["w", 0]
+["v", 1]
+nil
+[0, "w"]
+[1, "v"]
+nil
+[3, 2]

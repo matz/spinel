@@ -37,15 +37,8 @@ sp_StrArray *sp_get_ARGV(void);
    globals, as ARGV's array is. */
 extern sp_StrArray *sp_loaded_features_cache;
 sp_StrArray *sp_get_loaded_features(void);
-/* `require path` with a path known only at run time: a feature the program
-   was compiled with (the table the compiler emits) is already loaded, and
-   anything else raises CRuby's LoadError. A path matches a feature as
-   written or as the end of a longer path (`File.join(__dir__, "x")`), with
-   or without its ".rb". */
-void sp_require_computed(const char *path, const char *const *features, int n);
-/* `require path` with a path known only at run time
-   names a file the program was compiled with, found as CRuby finds one
-   (the inline model's sp_require_computed above is deleted with that model).
+/* `require path` with a path known only at run time names a file the program
+   was compiled with, found as CRuby finds one.
    A path is
      - absolute: that file;
      - `./` or `../`: relative to the current directory, expanded then;

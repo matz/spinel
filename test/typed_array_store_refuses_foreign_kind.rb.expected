@@ -7,20 +7,14 @@
 ["a", nil]
 ["z", 0]
 [nil, 0]
-push: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-[]
+["z", "z"]
 [2, 2]
-unshift: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-[]
-insert: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-[]
-concat: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-[1]
-fill: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-[0, 0]
+["z"]
+["z"]
+[1, "z"]
+["z", "z"]
 [1, 2.5]
-push value: TypeError: cannot store Integer into an Array[String]: a typed array holds one kind of element
-["a"]
+["a", 1]
 [0.5, "z"]
 method push: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
 [1, 2]

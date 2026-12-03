@@ -11,7 +11,7 @@ the changes below.
   copied from the gem
 
 Changes from 0.4.3, each marked `# spinel:` in the source and giving CRuby's
-answer. Against ruby/spec `library/matrix`, 327 of its 340 examples pass.
+answer. Against ruby/spec `library/matrix`, 336 of its 340 examples pass.
 
 - **`#to_a` copies each row element by element** where 0.4.3 dups it. A row
   holding one kind of element (`Matrix[[1, 2], [3, 4]]`'s Integers) is a
@@ -23,6 +23,15 @@ answer. Against ruby/spec `library/matrix`, 327 of its 340 examples pass.
 - `#diagonal?`, `#lower_triangular?` and `#upper_triangular?` pass a block
   `{ |e| e.zero? }` where 0.4.3 passes `&:zero?`, which raised NoMethodError
   (`[]` for Integer) in this file.
+- `Matrix::EigenvalueDecomposition`'s working arrays are seeded
+  `Array.new(n).fill(0)` where 0.4.3 has `Array.new(n, 0)`. An Integer seed
+  makes an Integer-only Array here, and the decomposition stores Floats into
+  it; a store of a value whose kind is decided at run time doesn't widen a
+  typed Array. `LUPDecomposition#solve` copies its right-hand side element by
+  element for the same reason.
+- `Matrix#**` with a non-Integer exponent destructures `eigensystem.to_ary`
+  where 0.4.3 has `v, d, v_inv = eigensystem`, which left `d` nil in this
+  file.
 - `Matrix.build`, `Matrix.combine` and `#index` without a block return
   `Enumerator.new { ... }` where 0.4.3 has `to_enum` with arguments, which is
   refused.
@@ -33,16 +42,11 @@ answer. Against ruby/spec `library/matrix`, 327 of its 340 examples pass.
   the rest) are `warn` without `uplevel: 1`, so they carry no caller
   location.
 
-Known gaps (the 13 failing ruby/spec examples):
-
-- `Matrix::EigenvalueDecomposition` on most inputs raises TypeError ("cannot
-  store Float into an Array[Integer]"): some of its working arrays start out
-  as Integer arrays.
-- `Matrix::LUPDecomposition#solve` with a Rational result raises TypeError.
-- `Matrix#**` with a non-integer exponent (computed through the eigenvalue
-  decomposition) raises NoMethodError.
-- `Matrix.new` is not private, and `Matrix.I` / `Matrix.unit` are not the
-  same Method as `Matrix.identity` (see the change above).
+Known gaps (the 4 failing ruby/spec examples): `Matrix.new` is private when
+called, but `Matrix.private_methods(false)` does not list it;
+`Matrix.I` / `Matrix.unit` are not the same Method as `Matrix.identity`
+(see the change above); and `Matrix.build(2, 1).each { 1 }` (the blockless
+form's Enumerator walked with a block) does not answer the built Matrix yet.
 
 Tests: `test/*.rb`, with snapshots from CRuby 4.0.9 run with
 `--enable-frozen-string-literal`.

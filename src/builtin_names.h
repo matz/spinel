@@ -183,6 +183,7 @@ int is_seq_index_call(const char *n); /* [] []= slice slice! byteslice: an Array
 int is_shift_op(const char *n); /* << >> */
 int is_hash_merge_bang(const char *n); /* merge! update */
 int is_membership_alias(const char *n); /* include? member? */
+int is_each_gen_reader(const char *n);  /* each_slice each_cons each_with_index find_index */
 int is_eql_or_equal(const char *n); /* eql? equal? */
 int is_equal_name(const char *n);   /* equal? */
 int is_eqeq_name(const char *n);    /* == */
@@ -444,6 +445,9 @@ enum {
 int builtin_core_class_slot(const char *n);
 int core_of_type(TyKind t);
 int builtin_core_is_a(int k, int anc);   /* CORE_k is CORE_anc or has it among its ancestors in CRuby's tables; 1 for a class the tables lack */
+int builtin_core_parent(int core);       /* direct builtin superclass CORE_* slot, or -1 (modules, BasicObject) */
+int builtin_core_enclosing(int core);    /* enclosing builtin namespace CORE_* slot (e.g. Enumerator::Lazy -> Enumerator), or -1 */
+int builtin_core_is_module(int core);    /* 1 if CORE_* is a builtin module (Kernel, Enumerable, Comparable, ...), else 0 */
 int is_runtime_gvar_name(const char *n);   /* a global the runtime sets (stdout, PROGRAM_NAME, ...), by its name without the $ */
 int is_numbered_param_name(const char *n);   /* `_1`..`_9`, the names a block's numbered parameters are written with */
 int is_runtime_const_name(const char *n);   /* a constant the runtime defines that is no class (STDERR, ARGV, ENV, RUBY_VERSION) */
@@ -483,6 +487,8 @@ int is_string_read_only_method(const char *name);
 int str_mutator_str_args(const char *n, int argc, int *int_ok); /* the arguments a String mutator takes as Strings */
 
 int builtin_answers_ahead_of(const char *cls, const char *m, const char *root); /* an ancestor of cls ahead of root (NULL: any) owns instance method m, or undefines it (CRuby's tables) */
+int builtin_some_class_answers_ahead_of(const char *m, const char *root); /* builtin_answers_ahead_of for some class of CRuby's tables the program has */
+int builtin_answering_classes_under(const char *m, const char *root, const char *base); /* some class does, and every one that does is base or below it */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root); /* ...and no superclass with a class row does: the topmost row of a subtree that does */
 const char *builtin_super_owner(const char *root, const char *m, int after_root);   /* the table name of the ancestor of root that a super's method m reaches, NULL for none */
 /* What an owner is, for the readers that ask: Kernel (the default inspect and to_s of a plain class), Struct or Data (the default
@@ -561,7 +567,7 @@ int is_insert_name(const char *n); /* insert */
 int is_clear_name(const char *n); /* clear */
 int is_enumerator_with(const char *n); /* with_index with_object: an enumerator link */
 int is_lazy_chain_name(const char *n);   /* a Lazy's call that answers a Lazy: map, select, take, ... */
-int is_lazy_forcing_name(const char *n, int block); /* a Lazy's call that forces it: first, to_a, each { }, ... */
+int is_lazy_forcing_name(const char *n, int block, int argc); /* a Lazy's call that forces it: first, to_a, find_index(v), each { }, ... */
 int is_concat_name(const char *n);     /* concat */
 int is_array_constructor(const char *recv, const char *meth); /* Array.new */
 int is_pow_name(const char *n); /* pow: Integer power, with an optional modulus */
@@ -683,6 +689,10 @@ char *builtin_method_class_canon_map(const char *name, int (*skip)(void *, const
    where none holds it there, or an undefine ends the lookup first
    (Rational.allocate). */
 const char *builtin_singleton_owner(const char *cls, const char *name);
+/* Does builtin class cls (or a superclass) undefine class method `name`
+   ahead of Class's instance methods (Integer.new, Rational.allocate), so a
+   class object of it does not answer the Class method of the name? */
+int builtin_singleton_undefines(const char *cls, const char *name);
 /* Does a builtin answer `name` on a self of the kind: main (Kernel's,
    Object's and main's own methods), a module (also Module's) or a class
    (also Class's)? */
@@ -924,4 +934,5 @@ int is_method_list_call(const char *n);    /* attr attr_reader attr_writer attr_
    caller that emits one compare each. */
 int is_allocator_undefined_class(const char *n);
 const char *allocator_undefined_class_at(int i);
+const char *builtin_enumerator_flag_field(const char *cls);
 #endif

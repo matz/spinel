@@ -1,0 +1,26 @@
+[:zipped, 1]
+:product
+"2 at a time"
+{a: 1}
+255
+8
+"UserClass"
+"#<UserClass>"
+freezing User
+#<UserClass>
+[[1, 3], [2, 4]]
+[[1, 5], [2, 5]]
+[[1, 2]]
+{1 => 1, 2 => 1}
+255
+0
+"Plain"
+"Plain"
+Plain
+"ToolsModule"
+"Tools"
+"3"
+"3"
+"ff"
+"\"ff\""
+UserClass Plain ToolsModule

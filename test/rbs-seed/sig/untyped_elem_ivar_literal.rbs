@@ -1,0 +1,15 @@
+class UntypedElemHolder
+  @list: Array[untyped]
+end
+
+class UntypedElemIntList
+  @list: Array[untyped]
+end
+
+class UntypedElemCache
+  @c: Hash[untyped, untyped]
+end
+
+class UntypedElemBase
+  @c: Hash[untyped, untyped]
+end

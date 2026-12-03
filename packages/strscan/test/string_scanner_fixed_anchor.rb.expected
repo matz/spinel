@@ -1,0 +1,53 @@
+true
+false
+false
+true
+false
+false
+[ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+true
+false
+[ArgumentError, "unknown keywords: \"x\", :foo"]
+false
+true
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "unknown keywords: :foo, :bar"]
+[ArgumentError, "unknown keyword: :foo"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+[ArgumentError, "wrong number of arguments (given 4, expected 1..2)"]
+[ArgumentError, "unknown keyword: :baz"]
+true
+"a"
+nil
+nil
+"b"
+"\n"
+"c"
+4
+"ab"
+""
+"\ncd"
+"b"
+"b"
+"ab\na"
+5
+"xab\n"
+"a"
+nil
+5
+5
+6
+nil
+nil
+nil
+1
+1
+"b"
+nil
+false
+"b"
+true
+nil
+"d"
+false
+true

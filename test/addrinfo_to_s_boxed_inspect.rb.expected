@@ -1,0 +1,14 @@
+"\x005\x7F\x00\x00\x01"
+true
+16
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+[#<Addrinfo: 127.0.0.1:53 UDP>]
+true
+16
+["x", #<Addrinfo: 127.0.0.1:53 UDP>]
+#<Addrinfo: 127.0.0.1:53 UDP>
+16
+16

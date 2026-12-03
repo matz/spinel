@@ -39,3 +39,19 @@ cnt = [1]
 p [1, 2].max(*cnt) { |x, y| cnt.clear; x <=> y }
 cnt = [1]
 p [1, 2].min(*cnt) { |x, y| cnt.clear; x <=> y }
+
+# only a lone nil is no count: two arguments are refused as max's are
+begin
+  [1, 2].min(*[nil, 1]) { |x, y| x <=> y }
+rescue ArgumentError => e
+  p e.message
+end
+# under &., a nil receiver skips the splat, and a non-nil one is read once
+def sn_recv(v) = v
+cnt = [1]
+p sn_recv(nil)&.max(*(cnt.clear)) { |x, y| x <=> y }
+p cnt
+r = nil
+p r&.min(*(cnt.clear)) { |x, y| x <=> y }
+p cnt
+p sn_recv([3, 1, 2])&.max(*cnt) { |x, y| x <=> y }

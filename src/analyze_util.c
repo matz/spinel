@@ -879,6 +879,16 @@ const char *const_recv_builtin_name(Compiler *c, int recv) {
   return NULL;
 }
 
+/* Is class ci a builtin under the program's name for it: a reopened builtin (`class String; def
+   ...`, #3109), or a class the passes made that answers as the builtin wherever Ruby can see it (the
+   stand-ins of Object a singleton definition makes, whose Ruby name is Object, which a read of Object
+   finds by that name)? A class inside a namespace (`Store::Exception`) is the program's own. */
+int class_is_builtin_or_standin(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses || comp_class_in_namespace(c, ci)) return 0;
+  const char *rn = c->classes[ci].ruby_name_cache;
+  return is_builtin_reopen(c->classes[ci].name) || (rn && !strstr(rn, "::") && is_builtin_reopen(rn));
+}
+
 /* Whether a constant read that holds a class alias (`A = Foo`, `S = String`)
    is answered by the class it names rather than by the constant's slot: as
    a call's receiver (`A.equal?(Foo)`, `K.new`), and for an alias of a

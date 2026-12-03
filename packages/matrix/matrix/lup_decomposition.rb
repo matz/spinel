@@ -103,7 +103,10 @@ class Matrix
 
         # Copy right hand side with pivoting
         nx = b.column_count
-        m = @pivots.map{|row| b.row(row).to_a}
+        # spinel: each row copied element by element where 0.4.3 has
+        # `b.row(row).to_a`, which keeps an Integer row typed; the solve stores
+        # Rationals into it (see Matrix#to_a)
+        m = @pivots.map{|row| r = b.row(row); Array.new(nx){|j| r[j]}}
 
         # Solve L*Y = P*b
         @column_count.times do |k|
@@ -132,7 +135,10 @@ class Matrix
         end
 
         # Copy right hand side with pivoting
-        m = b.values_at(*@pivots)
+        # spinel: copied element by element where 0.4.3 has
+        # `b.values_at(*@pivots)`, which keeps an Integer array typed; the solve
+        # stores Rationals into it
+        m = @pivots.map{|row| b[row]}
 
         # Solve L*Y = P*b
         @column_count.times do |k|

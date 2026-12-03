@@ -2439,27 +2439,26 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
 /* Is local lv only another name for the slot `slot`: every write of it,
    in its scope and its blocks', reads that slot (`x = @a`, `x = o.items`
    of a reader of it: alias_side)? Any other write -- a literal, another
-   name, `||=`, a multiple assignment's target -- says no. */
+   name, `||=`, a multiple assignment's target -- says no. The writes come
+   from the name-keyed index (comp_lvw_first), not the scope-keyed one: a
+   write in one of the scope's blocks is filed under the block's scope. */
 static int local_only_names_slot(Compiler *c, const LocalVar *lv, TyRef slot) {
-  static const NodeKind wk[] = {
-    NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode,
-    NK_LocalVariableAndWriteNode, NK_LocalVariableTargetNode };
   const NodeTable *nt = c->nt;
   if (!lv || !lv->name) return 0;
   int saw = 0;
-  for (int k = 0; k < (int)(sizeof wk / sizeof wk[0]); k++)
-    NT_FOREACH_KIND(nt, wk[k], w) {
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, lv->name)) continue;
-      Scope *ws = comp_scope_of(c, w);
-      if (!ws || scope_local(ws, wn) != lv) continue;
-      if (wk[k] != NK_LocalVariableWriteNode) return 0;
-      int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
-      AliasSide s;
-      if (v < 0 || !(alias_read_kind(nt_kind(nt, v)) || nt_kind(nt, v) == NK_CallNode) ||
-          !alias_side(c, v, &s) || s.slot != slot) return 0;
-      saw = 1;
-    }
+  for (int w = comp_lvw_first(c, lv->name); w >= 0; w = comp_lvw_next(c, w)) {
+    NodeKind wk = nt_kind(nt, w);
+    const char *wn = nt_str(nt, w, "name");
+    if (!comp_is_local_write(wk) || !wn || !sp_streq(wn, lv->name)) continue;
+    Scope *ws = comp_scope_of(c, w);
+    if (!ws || scope_local(ws, wn) != lv) continue;
+    if (wk != NK_LocalVariableWriteNode) return 0;
+    int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+    AliasSide s;
+    if (v < 0 || !(alias_read_kind(nt_kind(nt, v)) || nt_kind(nt, v) == NK_CallNode) ||
+        !alias_side(c, v, &s) || s.slot != slot) return 0;
+    saw = 1;
+  }
   return saw;
 }
 /* Does a class that inherits from cid, or that cid inherits from, also have

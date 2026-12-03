@@ -1874,8 +1874,7 @@ static int emit_safe_nav_freeze_handle(Compiler *c, int id, const char *name, in
       nt_ref(c->nt, id, "block") >= 0 || cplan_user(c, id).dispatch != CP_NONE) return 0;
   /* a receiver a caller already holds as the handle (emit_bang_self_handle
      binds it) is taken as it is */
-  if (repr_of(c, recv).as_ty != TY_STRBUF &&
-      (repr_of(c, recv).as_ty != TY_STRING || !(strbuf_value_carries(c, recv) || strbuf_assign_route(c, recv))))
+  if (!ty_is_string(repr_of(c, recv).as_ty))
     return 0;
   /* (held inline: the receiver can name a temp of the expression around it) */
   int t = ++g_tmp;
@@ -2111,29 +2110,6 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* Safe navigation &. : nil receiver -> return nil/0; non-nil -> emit conditional */
   {
     if (recv >= 0 && nt_safe_nav(nt, id)) {
-      /* --share-strings: a safe-navigation route over an attribute
-         assignment's handle (emit_strbuf_assign_safe_nav) runs once, as
-         that handle or NULL; its value is the handle, or that handle's
-         String (none for a statement before the last of its sequence) */
-      TyKind art = repr_of(c, id).as_ty;
-      if (ty_is_string(art)) {
-        Buf hb; memset(&hb, 0, sizeof hb);
-        if (emit_strbuf_assign_safe_nav(c, id, &hb)) {
-          const int *par = art == TY_STRING ? codegen_node_parents(c, id) : NULL;
-          int pst = par ? par[id] : -1, pn = 0;
-          const int *pb = pst >= 0 && nt_kind(nt, pst) == NK_StatementsNode ? nt_arr(nt, pst, "body", &pn) : NULL;
-          if (art == TY_STRBUF || (pb && pn > 0 && pb[pn - 1] != id)) buf_puts(b, hb.p);
-          else {
-            char tn[32]; snprintf(tn, sizeof tn, "_t%d", ++g_tmp);
-            buf_printf(b, "({ sp_String *%s = %s; SP_GC_ROOT(%s); ", tn, hb.p, tn);
-            emit_strbuf_node_read(c, id, tn, b);
-            buf_puts(b, "; })");
-          }
-          free(hb.p);
-          return 1;
-        }
-        free(hb.p);
-      }
       int lzsrc = an_lazy_sn_guard_src(c, id);
       if (lzsrc >= 0) recv = lzsrc;
       Repr rrr = repr_of(c, recv);

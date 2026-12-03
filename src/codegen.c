@@ -2523,8 +2523,8 @@ static int emit_boxed_bang_self(Compiler *c, int node, Buf *b) {
      call itself, `id(s).upcase!.downcase!`, is held as its handle,
      strbuf_held_self_answer; one over a value route, `(+s).upcase!`,
      answers the route's handle, taken once) */
-  if (!slot && !strbuf_plain_self_call(c, node) && !strbuf_held_self_answer(c, r) && !strbuf_value_route(c, r) &&
-      !strbuf_chain_over_handle(c, r))
+  if (!slot && !strbuf_plain_self_call(c, node) && !strbuf_held_self_answer(c, r) &&
+      repr_boxed_to_s_operand(c, r) < 0)
     return 0;
   if (!slot || nt_kind(c->nt, r) == NK_CallNode) {
     /* a reader call: read once (emit_bang_self_handle); so is a route
@@ -3185,17 +3185,6 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
         buf_puts(b, ")");
       }
       RC(RF_PASS, RW_HANDLE_ROUTE);
-      return;
-    }
-    /* --share-strings: a String value that hands on a variable's handle (an
-       append chain over it, `a << x`, or over a bang on it): that handle,
-       boxed as it */
-    if (t == TY_STRING && nt_kind(c->nt, node) == NK_CallNode &&
-        (strbuf_chain_over_handle(c, node) || strbuf_bang_chain(c, node))) {
-      str_box_open(b, 1);
-      emit_strbuf_handle_of(c, node, b);
-      str_box_close(b);
-      RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
       return;
     }
     break;

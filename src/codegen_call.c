@@ -30046,9 +30046,6 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        shared handle written inside it (`h[:k] = (o = +"d")`) no longer is
        the value the call stores */
     TyKind pty = k == NK_ParenthesesNode ? repr_of(c, operand[i]).as_ty : TY_UNKNOWN;
-    /* (an attribute assignment on a handle, or a chain over one, keeps its
-       place too: the arms take its handle through the node) */
-    int route_op = strbuf_assign_route(c, operand[i]);
     /* (an interpolation is a call form too: it runs its parts and answers a
        new String. Left unbound, `"k#{f}" + g.call` declined the rewrite,
        and the hold converting g's boxed answer ran g ahead of f) */
@@ -30057,7 +30054,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     /* (a constant read with any effect is bound too: an autoload runs a
        file, which must not move ahead of an earlier argument) */
     ConstReadEffect effect = an_const_read_effect(c, operand[i]);
-    int bindable = !route_op && (!an_const_effect_runs_nothing(effect) ||
+    int bindable = !an_const_effect_runs_nothing(effect) ||
                     an_const_read_keeps_class(c, operand[i]) ||
                     k == NK_CallNode || k == NK_SuperNode || k == NK_IfNode || k == NK_UnlessNode ||
                     k == NK_ForwardingSuperNode || k == NK_YieldNode || k == NK_InterpolatedStringNode ||
@@ -30065,13 +30062,13 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
                     nk_is_var_op_write(k) ||
                     k == NK_GlobalVariableWriteNode || k == NK_ClassVariableWriteNode ||
                     (k == NK_ParenthesesNode && !ty_is_string(pty)) ||
-                    state_read || local_read || held[i] || at[i] == OPA_AHEAD);
+                    state_read || local_read || held[i] || at[i] == OPA_AHEAD;
     /* ...and any other value (a parenthesized statement, a write, a
        begin) when a String slot's read is held beside it, decided below:
        the read is bound in its place, so the operand is bound too */
     /* (one whose value is a shared handle keeps its place: the arms read
        the handle through the node) */
-    if (!bindable && (route_op || !operand_binds_as_value(k) || repr_of(c, nt_paren_single(c->nt, operand[i])).as_ty == TY_STRBUF ||
+    if (!bindable && (!operand_binds_as_value(k) || repr_of(c, nt_paren_single(c->nt, operand[i])).as_ty == TY_STRBUF ||
                       repr_of(c, nt_paren_single(c->nt, operand[i])).handle)) {
       if (unb < 0) unb = i;
       unb_lit = 1;

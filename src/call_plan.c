@@ -13226,9 +13226,9 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
     if (dn > 0 && (!an_send_name_is_computed(c, av[0]) || nt_int(nt, id, "dyn_send_complete", 0) > 0)) return NULL; }
   if (!cplan_reachable(c, id)) return NULL;
-  /* user-defined: leave to normal dispatch */
-  if (cplan_user_names(c, "send") || cplan_user_names(c, "__send__") || cplan_user_names(c, "public_send"))
-    return NULL;
+  /* user-defined: leave to normal dispatch. Only a method of the call's own name: a program's `send` (a WebSocket's)
+     does not answer the `__send__` arm desugar_user_send_others splits off for every other receiver */
+  if (cplan_user_names(c, nm)) return NULL;
   return "send with a runtime method name (AOT needs a compile-time-known name)";
 }
 

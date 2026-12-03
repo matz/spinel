@@ -23554,6 +23554,12 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            block typed from a user method's Symbol yields */
         if (rt0 == TY_POLY && !poly_enum_op_for(name) && poly_blk_prearm_name(name) && !sp_streq(name, "synchronize"))
           pre_ty = sp_streq(name, "each_line") || sp_streq(name, "each_char") ? TY_STRING : TY_INT;
+        /* ...and the Array block methods whose dispatch default re-enters
+           the builtin (poly_ary_blk_default_name): that arm hands the block
+           an Array's elements, which the adopted method's calls of its
+           `&blk` do not describe (a sort comparator typed from a class's
+           Integers read the nil `<=>` of two other values as an Integer) */
+        if (rt0 == TY_POLY && poly_ary_blk_default_name(name)) bdflt = 1;
         if (ndef > 0 && (poly_enum_op_for(name) || bdflt || (mi < 0 && rt0 == TY_POLY))) {
           Scope *bs2 = comp_scope_of(c, block);
           for (int k = 0; ; k++) {

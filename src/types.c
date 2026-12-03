@@ -30,9 +30,12 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"succ!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
   {"next!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
   /* The rest of the String surface. `partition` qualifies only in its
-     one-argument form: Enumerable#partition takes none. */
+     one-argument form: Enumerable#partition takes none. A block there is
+     String#partition's to ignore, as a `&b` a send or a forwarder hands on
+     (`o.__send__(m, *a, &b)`): without it the call took Enumerable's row,
+     which raised for the argument. */
   {"squeeze", PF_STRING, 0, 0, 0}, {"byteindex", PF_STRING, 1, 2, 0}, {"byterindex", PF_STRING, 1, 2, 0},
-  {"partition", PF_STRING, 1, 1, 0}, {"rpartition", PF_STRING, 1, 1, 0},
+  {"partition", PF_STRING, 1, 1, -1}, {"rpartition", PF_STRING, 1, 1, -1},
   {"hex", PF_STRING, 0, 0, 0}, {"oct", PF_STRING, 0, 0, 0}, {"tr_s", PF_STRING, 2, 2, 0},
   {"crypt", PF_STRING, 1, 1, 0}, {"casecmp", PF_STRING, 1, 1, 0}, {"casecmp?", PF_STRING, 1, 1, 0},
   /* The names Integer alone owns -- and step, which a Float receiver owns

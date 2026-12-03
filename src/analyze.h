@@ -1010,8 +1010,11 @@ int elab_stamp_same(ElabStamp a, ElabStamp b);
    it could not resolve (a computed path, a load the parse left)? */
 int elab_runs_unseen(Compiler *c);
 /* does the program define a method by a name the record cannot read (a
-   define_method of a computed name: LoadRecord.names_any)? */
-int elab_names_any(Compiler *c);
+   define_method, alias_method or attr_* of a computed name, an eval of a
+   String, a send of one of those)? *sends (when given) is set where a send
+   of a computed name with arguments or a block may also be one of them, as
+   its name may be a definer's; LoadRecord.names_any is the two together */
+int elab_defines_unreadable(Compiler *c, int *sends);
 int elab_autoload_read(Compiler *c, int id);
 int elab_autoload_scope_open(Compiler *c, int id);
 int elab_autoload_file_defines(Compiler *c, int slot, int file);

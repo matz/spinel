@@ -219,6 +219,11 @@ struct LoadRecord {
   int *auto_owner; int nauto_owner;               /* placed receiver class + 2, or an LR_AUTO_* state */
   unsigned char auto_pending, auto_unknown;
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
+  /* ...split by its cause: a definition's (a define_method, alias_method or
+     attr_* of a computed name, an eval of a String, a send of one of those),
+     and a send of a computed name with arguments or a block, which may be one
+     of them only where its name may be a definer's (elab_defines_unreadable) */
+  unsigned char names_def_any, names_send_any;
   /* ...the blocks of the define_methods whose name the record cannot read,
      each of which defines one method that runs that block: a call of any
      name may run one, and does what its body does (lr_anon_defines) */
@@ -2675,7 +2680,7 @@ static int lr_name_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 static void lr_name(LoadRecord *r, const char *name, const char *suffix) {
-  if (!name) { r->names_any = 1; return; }
+  if (!name) { r->names_any = 1; r->names_def_any = 1; return; }
   r->names = lr_grow(r->names, &r->cnames, r->nnames, sizeof *r->names);
   size_t len = strlen(name) + strlen(suffix) + 1;
   char *d = sp_xmalloc(len);
@@ -2777,8 +2782,8 @@ static void lr_names_take(Compiler *c) {
     if (is_send_family(nm) || (is_code_eval_name(nm) && nt_ref(nt, n, "block") < 0)) {
       int sent_args = 0;
       const char *fn = call_sent_name(nt, n, &sent_args);
-      if (is_code_eval_name(nm) || (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) || (fn && is_method_naming_call(fn)))
-        r->names_any = 1;
+      if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) r->names_any = r->names_def_any = 1;
+      else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = 1;
       if (c->nautoloads && fn) {
         if (is_code_eval_name(fn)) lr_auto_form(c, n, NULL);
         else if (visibility_of_name(fn) || class_method_vis_of_name(fn))
@@ -12729,8 +12734,10 @@ int elab_version_met(Compiler *c, int cls, int sg, const char *name, int def) {
    which the parse leaves). The files of a closed set a computed path may
    name are seen: each is a region of its own. Read from the tree, once. */
 /* See analyze.h. */
-int elab_names_any(Compiler *c) {
-  return lr_get(c)->names_any;
+int elab_defines_unreadable(Compiler *c, int *sends) {
+  LoadRecord *r = lr_get(c);
+  if (sends) *sends = r->names_send_any;
+  return r->names_def_any || r->nanon;
 }
 int elab_runs_unseen(Compiler *c) {
   LoadRecord *r = lr_get(c);

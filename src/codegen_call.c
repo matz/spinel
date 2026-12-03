@@ -5449,20 +5449,17 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
 
 /* The default case of a send the run-time method table serves
    (SPINEL_DSEND=table, codegen_dsend.c): the receiver rnode boxed, the
-   arguments every arm passes (the first named arm's, or the method_missing
-   arm's past its name) boxed into a rooted array, a splat or a `**` spread
+   send's own arguments past the name (an arm's may be lowered further:
+   a splat into the local a later pass reads) boxed into a rooted array, a splat or a `**` spread
    as a Method call spreads them (sp_bm_call_spread), the block as a proc,
    and the call of sp_dsend_dyn with the name's symbol _t<t>; then the
    switch and the expression are closed. Each piece is evaluated here, in
    order, after the name, as an arm evaluates its call. */
-static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, const int *arms, int narm, int t, Buf *b) {
+static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, Buf *b) {
   const NodeTable *nt = c->nt;
-  int src = -1, skip = 0;
-  for (int k = 0; k < narm && src < 0; k++) if (nt_str(nt, arms[k], "dyn_name")) src = arms[k];
-  for (int k = 0; k < narm && src < 0; k++) if (nt_int(nt, arms[k], "dsend_mm", 0)) { src = arms[k]; skip = 1; }
   int ac = 0;
-  const int *av = src >= 0 ? nt_call_args(nt, src, &ac) : NULL;
-  if (av && ac >= skip) { av += skip; ac -= skip; }
+  const int *av = nt_call_args(nt, id, &ac);
+  if (av && ac >= 1) { av += 1; ac -= 1; }
   else { av = NULL; ac = 0; }
   Buf *outer = g_pre;
   Buf pre = {0}, e = {0};
@@ -5508,7 +5505,7 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, const i
   }
   /* the block: a forwarded one or the literal's proc, as emit_bm_spread_call takes it */
   char blk[24] = "NULL";
-  int bn0 = src >= 0 ? nt_ref(nt, src, "block") : -1, bn = resolve_forwarded_block(c, bn0);
+  int bn0 = nt_ref(nt, id, "block"), bn = resolve_forwarded_block(c, bn0);
   const char *fwd = forwarded_real_proc(bn0, bn);
   if (bn >= 0 || fwd) {
     g_pre = &pre;
@@ -5659,7 +5656,13 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      meets is that method_missing's, called with the private call's status,
      which its super words as CRuby's dispatch does. */
   int dt = !mo && recv >= 0 && dsend_table_ready(c) &&
-           !(sp_streq(nt_str(nt, id, "name"), "public_send") && dsend_table_has_mm(c));
+           !(sp_streq(nt_str(nt, id, "name"), "public_send") && dsend_table_has_mm(c)) &&
+           /* nor a send whose name is a splat's first element (its other
+              elements are the arms' own `*args.drop(1)`), nor one with a
+              literal block, which its arms inline: as a proc it would
+              capture the locals no analysis made cells */
+           !nt_int(nt, id, "dsend_splat_name", 0) &&
+           !(nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode);
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
   for (int k = 0; k < narm; k++) {
     if (dt && nt_str(nt, arms[k], "dyn_name") && dsend_table_answers(c, nt_str(nt, arms[k], "dyn_name"))) continue;
@@ -5682,7 +5685,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   free(seen);
   buf_puts(b, "default: ");
   if (dt) {
-    emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), arms, narm, t, b);
+    emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, b);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
     return 1;

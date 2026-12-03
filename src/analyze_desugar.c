@@ -11440,6 +11440,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       int sargs = nt_new_node(nt, "ArgumentsNode"); if (sargs < 0) continue;
       nt_node_set_arr(nt, sargs, "arguments", &nmcall, 1);
       nt_node_set_ref(nt, id, "arguments", sargs);           /* the name: args[0] */
+      nt_node_set_int(nt, id, "dsend_splat_name", 1);
       int r1 = nt_clone_subtree(nt, splat_src); if (r1 < 0) continue;
       int i1 = nt_new_node(nt, "IntegerNode"); if (i1 < 0) continue;
       nt_node_set_int(nt, i1, "value", 1);

@@ -62,13 +62,19 @@ static int dt_env_table(void) {
   return m;
 }
 
+/* A reopening of a builtin class or module (Integer, Enumerable,
+   Comparable, Kernel): its methods are a builtin value's too. */
+static int dt_builtin_class(const ClassInfo *ci) {
+  return is_builtin_reopen(ci->name) || core_class_ancestors(ci->name) != NULL;
+}
+
 /* Is class k one whose instances (side 0) or whose class value (side 1) the
    table can hold: a value sp_dsend_dyn finds by its class id, the program's
    methods its only ones beside the builtin names (which need the site)? */
 static int dt_class_ok(Compiler *c, int k, int side) {
   for (int d = 0; k >= 0 && d < 4096; d++) {
     ClassInfo *ci = &c->classes[k];
-    if (is_builtin_reopen(ci->name) || ci->is_native_class || ci->rt_family) return 0;
+    if (dt_builtin_class(ci) || ci->is_native_class || ci->rt_family) return 0;
     if (side == 0) {
       if (comp_class_is_module(c, ci) || comp_ty_value_obj(c, ty_object(k)) ||
           class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k) || class_builtin_superclass_name(c, k)) return 0;
@@ -84,7 +90,7 @@ static int dt_class_ok(Compiler *c, int k, int side) {
 static int dt_def_ok(Compiler *c, int k, int side) {
   ClassInfo *ci = &c->classes[k];
   if (side == 0 && comp_class_is_module(c, ci))
-    return !is_builtin_reopen(ci->name) && !ci->is_native_class && !ci->rt_family;
+    return !dt_builtin_class(ci) && !ci->is_native_class && !ci->rt_family;
   return dt_class_ok(c, k, side);
 }
 
@@ -125,7 +131,15 @@ static int dt_program_ok(Compiler *c) {
   /* a define_method of a name the record cannot read defines a method the
      table has no row of; a refinement answers a name by where the send is
      written; a class made at run time carries an id of its own */
-  if (elab_names_any(c) || cplan_rt_site(c, -1)) return 0;
+  int sends = 0;
+  if (elab_defines_unreadable(c, &sends) || cplan_rt_site(c, -1)) return 0;
+  /* a send of a computed name defines nothing, unless the name it may take
+     is a definer's (define_method, alias_method, attr_*), an eval's, or a
+     send's that may be one of those */
+  for (int i = 0; sends && i < c->dt_names.n; i++) {
+    const char *n = c->dt_names.key[i];
+    if (is_method_naming_call(n) || is_code_eval_name(n) || is_send_family(n)) return 0;
+  }
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");

@@ -33306,8 +33306,8 @@ static int mm_super_renames(Compiler *c, int mi) {
   int d = mi >= 0 && mi < c->nscopes ? c->scopes[mi].body : -1;
   return d >= 0 && nt_int(c->nt, d, "mm_super_raise", 0) && !nt_int(c->nt, d, "mm_super_names", 0);
 }
-/* Does the split of call id decline it, leaving the call as written: an unbounded computed receiver, a literal
-   block, a call outside a statement, a held receiver outside a scope, or a missing class with no name? */
+/* Does the split of call id decline it, leaving the call as written: an unbounded computed receiver, a call
+   outside a statement, a held receiver outside a scope, or a missing class with no name? */
 static int mm_split_declines(Compiler *c, int id, int r, int blk, int reread, int str_arm, int guard,
                              int typed_builtin, int top_only_nil,
                              const int *parent, const int *miss, int nmiss) {
@@ -33318,9 +33318,10 @@ static int mm_split_declines(Compiler *c, int id, int r, int blk, int reread, in
      call is planned on that class, which misses nm) */
   if (!reread && !str_arm && !typed_builtin && !nt_int(nt, id, "attr_write", 0) && cls_fact_unbounded(c, r) &&
       !ty_is_object(infer_type(c, r))) return 1;
-  /* (a literal block would be the two calls' one block; when only nil can
-     reach the else arm, the block belongs solely to the method_missing arm) */
-  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !top_only_nil) return 1;
+  /* (a literal block goes to both calls, the method_missing arm's a copy;
+     when only nil can reach the else arm, the block belongs solely to the
+     method_missing arm) */
+  (void)blk; (void)top_only_nil;
   if (!parent || parent[id] < 0) return 1;
   if ((!reread || guard) && !comp_scope_of(c, id)) return 1;
   for (int i = 0; i < nmiss; i++) if (!c->classes[miss[i]].name) return 1;

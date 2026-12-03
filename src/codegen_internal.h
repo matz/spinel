@@ -215,14 +215,10 @@ TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
 /* Emit a program call in the destination view that takes its native String. */
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
 int strbuf_self_reader_slot(Compiler *c, int id);
-int strbuf_self_reader_handle(Compiler *c, int id);
 int strbuf_poly_ivar_get(Compiler *c, int n);
 #define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
 int strbuf_poly_ivar_mutated(Compiler *c, int n);
 int strbuf_call_reads_handle(Compiler *c, int recv);
-/* --share-strings: is v a proc's answer read as a String, which the proc
-   hands back boxed (`pr.call`)? (codegen_stmt.c) */
-const NativeMethod *strbuf_native_answer(Compiler *c, int n);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
@@ -255,10 +251,6 @@ int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out);
    raises NoMethodError. Returns 2 for a checked read, 1 for a direct read
    or 0 when this receiver has no handle slot. */
 int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *out);
-/* strbuf_recv_handle, and under --share-strings a route emitted whole into
-   lb instead (emit_recv_route_handle; 2): the handle's text is lb's where
-   it has one, else out's */
-int strbuf_recv_handle_any(Compiler *c, int id, int recv, Buf *out, Buf *lb);
 /* Root receiver handle _t<t> when strbuf_recv_handle answered a route (hr
    2) and something can allocate while it is live: the mutator (argv NULL)
    or one of its argc ty operands argv; a slot's needs none (codegen_stmt.c) */
@@ -294,7 +286,6 @@ void emit_strbuf_ivar_store(Compiler *c, int v, Buf *b);
 void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b);
 /* A read of a shared-mutable String slot `sref` at node `id` (codegen_expr.c) */
 void emit_strbuf_node_read(Compiler *c, int id, const char *sref, Buf *b);
-int emit_strbuf_ivar_write_handle(Compiler *c, int v, Buf *b);
 /* A write whose slot holds the --share-strings handle, where a handle is
    taken: the write, valued as that handle (codegen_expr.c) */
 int emit_strbuf_write_handle(Compiler *c, int v, Buf *b);

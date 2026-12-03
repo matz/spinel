@@ -1417,28 +1417,6 @@ void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const
   free(vval.p);
 }
 
-/* A local bound to an ivar write on a shared-handle String slot
-   (`b = (@buf ||= +"")`, `b = @buf = +""`): the write, then the slot's
-   HANDLE, so the local and the ivar are one object and an append through
-   the local shows in the ivar. Answers 0 when `v` is no such write. */
-int emit_strbuf_ivar_write_handle(Compiler *c, int v, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int w = strbuf_ivar_alias_value(nt, v);
-  if (w < 0 || nt_kind(nt, w) == NK_InstanceVariableReadNode) return 0;
-  HolderRef h;
-  if (!holder_of_node_slot(c, w, &h) || h.idx < 0 || c->classes[h.cid].ivar_types[h.idx] != TY_STRBUF) return 0;
-  /* the slot the write names (a class-level ivar is its class's C
-     global, as strbuf_slot_text names it) */
-  Buf rb; memset(&rb, 0, sizeof rb);
-  holder_slot_buf(c, &h, &rb);
-  const char *ref = rb.p;
-  buf_puts(b, "({ ");
-  emit_stmt_inner(c, w, b, 0);
-  buf_printf(b, " %s; })", ref);
-  free(rb.p);
-  return 1;
-}
-
 /* A write (through single-statement parentheses) whose slot holds the
    handle the --share-strings rule assigned (repr_write_share), where a
    handle is taken -- a box, a slot that holds a handle: the write under

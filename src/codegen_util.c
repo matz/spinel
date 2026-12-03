@@ -3925,15 +3925,6 @@ int strbuf_call_reads_handle(Compiler *c, int recv) {
   return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode &&
          repr_of(c, recv).as_ty == TY_STRBUF && strbuf_marked_yields_handle(c, recv);
 }
-/* --share-strings: is call n a native method answering the String its
-   object keeps (`native_share ... "answers"`), on an object whose String
-   the rule shares? Its binding, or NULL. (The seal asks it too:
-   strbuf_flow_carries.) */
-const NativeMethod *strbuf_native_answer(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return NULL;
-  return repr_native_string_reader(c, n);
-}
 /* The handle text of recv's slot, appended to b of any length, and with b
    NULL only the answer is given, nothing emitted. The one place the paths
    are decided: strbuf_slot_text and strbuf_slot_has are this. */
@@ -4112,7 +4103,8 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   }
   /* a native method answering the String its object keeps: its handle
      form's call */
-  if (strbuf_native_answer(c, recv) && repr_native_call_handle(c, recv)) {
+  if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && nt_ref(c->nt, recv, "block") < 0 &&
+      repr_native_string_reader(c, recv) && repr_native_call_handle(c, recv)) {
     if (!b) return 1;
     emit_native_string_handle(c, recv, b);
     return 1;

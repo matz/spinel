@@ -5124,8 +5124,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
          alias/container observes it: recompute via the non-bang transform of
          the current contents, then replace the buffer (#3227). */
       { Buf srefB; memset(&srefB, 0, sizeof srefB);
-        Buf lbB; memset(&lbB, 0, sizeof lbB);
-        int hrB = strbuf_recv_handle_any(c, id, recv, &srefB, &lbB);
+        int hrB = strbuf_recv_handle(c, id, recv, &srefB);
         if (hrB) {
           /* a reader call answering the handle (`obj.name.strip!`, `name.strip!`
              inside the class) emits as the sp_String *, which the plain form
@@ -5151,8 +5150,8 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           int tsm_l = sub_blk ? ++g_tmp : 0;
           buf_puts(b, "({ ");
           if (hb != b) emit_indent(hb, g_indent);
-          buf_printf(hb, "sp_String *_t%d = SP_STR_HDL(%s);", tsb, lbB.p ? lbB.p : srefB.p);
-          free(lbB.p); free(srefB.p);
+          buf_printf(hb, "sp_String *_t%d = SP_STR_HDL(%s);", tsb, srefB.p);
+          free(srefB.p);
           emit_route_recv_root(c, hrB, tsb, 0, NULL, TY_UNKNOWN, hb);
           if (hrB != 2 && sub_blk) buf_printf(hb, " SP_GC_ROOT(_t%d);", tsb);
           int arg_mark = -1;
@@ -5416,12 +5415,11 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
     if (sp_streq(name, "replace") && argc == 1) {
       /* shared-mutable local: swap the buffer contents in place (#3227) */
       { Buf srefR; memset(&srefR, 0, sizeof srefR);
-        Buf lbR; memset(&lbR, 0, sizeof lbR);
-        int hrR = strbuf_recv_handle_any(c, id, recv, &srefR, &lbR);
+        int hrR = strbuf_recv_handle(c, id, recv, &srefR);
         if (hrR) {
           int tbR = ++g_tmp;
-          buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s);", tbR, lbR.p ? lbR.p : srefR.p);
-          free(lbR.p); free(srefR.p);
+          buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s);", tbR, srefR.p);
+          free(srefR.p);
           emit_route_recv_root(c, hrR, tbR, argc, argv, TY_STRING, b);
           /* the argument, then the freeze, then a non-String argument's
              TypeError / #to_str, as CRuby checks them */
@@ -5621,11 +5619,11 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
         nt_kind(ntS, nt_paren_single(c->nt, recvS)) == NK_CallNode) {
       int acE = 0;
       const int *avE = call_args(ntS, id, &acE);
-      Buf feref = {0}, lbE = {0};
-      int hrE = acE <= encoding_mutator_max_argc(nmS) ? strbuf_recv_handle_any(c, id, recvS, &feref, &lbE) : 0;
+      Buf feref = {0};
+      int hrE = acE <= encoding_mutator_max_argc(nmS) ? strbuf_recv_handle(c, id, recvS, &feref) : 0;
       if (hrE) {
-        emit_strbuf_force_encoding(c, nmS, lbE.p ? lbE.p : feref.p, hrE, avE, acE, b);
-        free(lbE.p); free(feref.p);
+        emit_strbuf_force_encoding(c, nmS, feref.p, hrE, avE, acE, b);
+        free(feref.p);
         return 1;
       }
     }
@@ -11333,60 +11331,23 @@ static int emit_scalar_call_arms(Compiler *c, int id, Buf *b) {
          (comp_ntype(c, recvS) == TY_STRING && 1))) {
       int aS = nt_ref(ntS, id, "arguments"); int acS = 0;
       const int *avS = aS >= 0 ? nt_arr(ntS, aS, "arguments", &acS) : NULL;
-      Buf srefB = {0}, lbS = {0};
+      Buf srefB = {0};
       const char *sbnB = strbuf_local_name(c, recvS);
       /* a local's slot too: a captured local's is its cell */
       int haveB = !avS || acS != 2 ? 0
                 : sbnB ? strbuf_slot_text(c, recvS, &srefB)
-                : strbuf_recv_handle_any(c, id, recvS, &srefB, &lbS);
-      /* a route's receiver (strbuf_recv_handle's 2) runs here, ahead of the
-         arguments, which then run in their order -- the index, then the
-         value -- before the frozen check, as in the call */
-      if (haveB == 2) {
+                : strbuf_recv_handle(c, id, recvS, &srefB);
+      if (haveB) {
         int tH = ++g_tmp;
-        /* rooted: a route can answer a String of its own (`(+f)` of a frozen
-           f), which nothing else holds while the arguments allocate (when
-           they can: emit_route_recv_root) */
-        buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s);", tH, lbS.p ? lbS.p : srefB.p);
-        free(lbS.p); free(srefB.p);
+        buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s);", tH, srefB.p);
+        free(srefB.p);
         emit_route_recv_root(c, haveB, tH, acS, avS, TY_INT, b);
         buf_printf(b, " sp_int _i%d = ", tH);
         emit_int_expr(c, avS[0], b);
         buf_printf(b, "; sp_int _v%d = ", tH);
         emit_int_expr(c, avS[1], b);
-        /* (one representation: the handle's own payload is written in
-           place, sp_String_setbyte) */
         buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
                       " sp_String_setbyte(_t%d, _i%d, _v%d); })", tH, tH, tH, tH, tH);
-        return 1;
-      }
-      /* (one representation: the index, then the value, as the call runs
-         them, and the frozen check after them; the handle's own payload
-         is written in place, sp_String_setbyte) */
-      if (haveB) {
-        int tH = ++g_tmp;
-        buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); sp_int _i%d = ", tH, srefB.p, tH);
-        free(srefB.p);
-        emit_int_expr(c, avS[0], b);
-        buf_printf(b, "; sp_int _v%d = ", tH);
-        emit_int_expr(c, avS[1], b);
-        buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
-                      " sp_String_setbyte(_t%d, _i%d, _v%d); })", tH, tH, tH, tH, tH);
-        return 1;
-      }
-      if (haveB) {
-        int tH = ++g_tmp;
-        buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s);"
-                      " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
-                      " const char *_p%d = sp_String_cstr(_t%d); sp_int _v%d = ",
-                   tH, srefB.p, tH, tH, tH, tH, tH);
-        free(srefB.p);
-        emit_int_expr(c, avS[1], b);
-        buf_printf(b, "; const char *_q%d = sp_str_setbyte_cow(_p%d, ", tH, tH);
-        emit_int_expr(c, avS[0], b);
-        buf_printf(b, ", _v%d);"
-                      " if (_q%d != _p%d) sp_String_set_bin(_t%d, _q%d); _v%d; })",
-                   tH, tH, tH, tH, tH, tH);
         return 1;
       }
     }

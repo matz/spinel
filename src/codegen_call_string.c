@@ -1894,8 +1894,7 @@ int emit_op_string_dedup(Compiler *c, const BopCtx *x, Buf *b) {
    reading the held operands. */
 
 /* Opens `({ sp_String *_t<t> = <the receiver's handle>;` and answers t. A
-   bang on a held chain hands over the handle it answers (emit_held_chain_handle),
-   and a slot its own handle (strbuf_recv_handle_any: a variable's, a
+   slot hands over its own handle (strbuf_recv_handle: a variable's, a
    captured cell's, a route's over one); any other receiver is the handle
    of its value (SP_STR_HDL finds the String a payload view belongs to),
    rooted while the arguments allocate -- a slot's too when an argument can
@@ -1903,14 +1902,14 @@ int emit_op_string_dedup(Compiler *c, const BopCtx *x, Buf *b) {
    str_mut_nil_check once the arguments ran. */
 static int str_mut_open(Compiler *c, const BopCtx *x, int *nilchk, Buf *b) {
   int t = ++g_tmp;
-  Buf hb = {0}, lb = {0};
-  int hr = x->rtext ? 0 : strbuf_recv_handle_any(c, x->id, x->recv, &hb, &lb);
+  Buf hb = {0};
+  int hr = x->rtext ? 0 : strbuf_recv_handle(c, x->id, x->recv, &hb);
   buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(", t);
   if (x->rtext) buf_puts(b, x->rtext);
-  else if (hr) buf_puts(b, lb.p ? lb.p : hb.p ? hb.p : "NULL");
+  else if (hr) buf_puts(b, hb.p ? hb.p : "NULL");
   else emit_expr(c, x->recv, b);
   buf_puts(b, ");");
-  free(hb.p); free(lb.p);
+  free(hb.p);
   /* (an argument that runs code can rebind the slot, `@s.insert(m, v)`
      with m setting @s, and the row changes the String it took) */
   int argc, runs = 0;

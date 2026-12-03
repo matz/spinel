@@ -24531,11 +24531,10 @@ static void sb_mut_tab_note(SbMutTab *t, const char *name, int key, signed char 
   if (slot && (v < 0 || *slot == 0)) *slot = v;
 }
 
-static void sb_mut_tabs_build(Compiler *c, SbMutTab *lt, SbMutTab *at) {
+static void sb_mut_tabs_build(Compiler *c, SbMutTab *at) {
   const NodeTable *nt = c->nt;
   int ncalls = 0;
   nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
-  sb_mut_tab_init(lt, ncalls);
   sb_mut_tab_init(at, ncalls);
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
     int ur = nt_ref(nt, u, "receiver");
@@ -24543,18 +24542,13 @@ static void sb_mut_tabs_build(Compiler *c, SbMutTab *lt, SbMutTab *at) {
     const char *urn = nt_str(nt, ur, "name");
     const char *un = nt_str(nt, u, "name");
     if (!urn || !un) continue;
-    size_t ul = strlen(un);
     Scope *us = comp_scope_of(c, ur);
-    if (sp_str_mutator(un, SP_MUT_LOCAL)) {
-      sb_mut_tab_note(lt, urn, us ? (int)(us - c->scopes) : -1, 1);
+    if (sp_str_mutator(un, SP_MUT_LOCAL))
       sb_mut_tab_note(at, urn, us ? (int)(us - c->scopes) : -1, 1);
-    }
-    else if (ul > 0 && un[ul - 1] == '!')
-      sb_mut_tab_note(lt, urn, us ? (int)(us - c->scopes) : -1, -1);
   }
 }
 
-static SbMutTab sb_local_mut_tab, sb_local_anymut_tab;
+static SbMutTab sb_local_anymut_tab;
 static const NodeTable *sb_mut_nt = NULL;
 static int sb_mut_ntc = -1;
 static unsigned sb_mut_ntver = 0;
@@ -24569,71 +24563,20 @@ static void sb_mut_tabs_sync(Compiler *c) {
       sb_mut_ntc == c->nt->count && sb_mut_ntver == c->nt->version &&
       sb_mut_gen == gen)
     return;
-  if (sb_mut_nt) {
-    sb_mut_tab_free(&sb_local_mut_tab);
-    sb_mut_tab_free(&sb_local_anymut_tab);
-  }
-  sb_mut_tabs_build(c, &sb_local_mut_tab, &sb_local_anymut_tab);
+  if (sb_mut_nt) sb_mut_tab_free(&sb_local_anymut_tab);
+  sb_mut_tabs_build(c, &sb_local_anymut_tab);
   sb_mut_nt = c->nt; sb_mut_ntc = c->nt->count; sb_mut_ntver = c->nt->version;
   sb_mut_gen = gen;
 }
 
-/* In-place mutation status of string local `vn` in scope `vs`:
-   1 = mutated via a handle-capable mutator, -1 = disqualified (a mutator
-   codegen cannot yet run in place on the handle), 0 = not mutated. */
-static int strbuf_mut_kind(Compiler *c, const char *vn, Scope *vs) {
-  if (!vn) return 0;
-  sb_mut_tabs_sync(c);
-  signed char *v = sb_mut_tab_slot(&sb_local_mut_tab, vn,
-                                   vs ? (int)(vs - c->scopes) : -1, 0);
-  return v ? *v : 0;
-}
 /* Is local `vn` in scope `vs` the receiver of any String in-place mutator,
-   whatever other bang methods it also receives? A poly local answers an
-   Array's map! as readily as a String's upcase!, so the -1 that keeps a
-   typed string slot out of the handle set says nothing about it. */
+   whatever other bang methods it also receives? */
 static int strbuf_any_str_mut(Compiler *c, const char *vn, Scope *vs) {
   if (!vn) return 0;
   sb_mut_tabs_sync(c);
   signed char *v = sb_mut_tab_slot(&sb_local_anymut_tab, vn,
                                    vs ? (int)(vs - c->scopes) : -1, 0);
   return v && *v == 1;
-}
-/* The ivar node a local write's value hands over as the slot's own object:
-   a read, or a plain / or / and write of it (the value of the write is the
-   slot), through single-statement parentheses. A read is also reached
-   through the calls whose value is their receiver -- `+@s` (the slot's own
-   String unless it is frozen), an append chain `@s << x`, and the String
-   methods str_self_call names (`@s.to_s`, `@s.insert(i, x)`) -- since the
-   local then names the slot's object as `l = @s` does. -1 for anything else. */
-int strbuf_ivar_alias_value(const NodeTable *nt, int v) {
-  int stepped = 0;
-  for (;;) {
-    while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
-      int body = nt_ref(nt, v, "body");
-      int n = 0;
-      const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode
-                      ? nt_arr(nt, body, "body", &n) : NULL;
-      if (!st || n != 1) return -1;
-      v = st[0];
-    }
-    if (v < 0 || nt_kind(nt, v) != NK_CallNode) break;
-    const char *cn = nt_str(nt, v, "name");
-    int cr = nt_ref(nt, v, "receiver");
-    int ca = nt_ref(nt, v, "arguments"); int cac = 0;
-    if (ca >= 0) nt_arr(nt, ca, "arguments", &cac);
-    if (!cn || cr < 0 || nt_ref(nt, v, "block") >= 0) return -1;
-    if (!((cac == 1 && (is_append_concat(cn))) ||
-          (cac == 0 && sp_streq(cn, "+@")) || str_self_call(nt, v))) return -1;
-    v = cr; stepped = 1;
-  }
-  if (v < 0) return -1;
-  NodeKind k = nt_kind(nt, v);
-  /* a write under such a call runs inside the call's own value, which the
-     write-handle emitter would skip */
-  if (stepped) return k == NK_InstanceVariableReadNode ? v : -1;
-  return k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
-         k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ? v : -1;
 }
 /* Promote ivar slot (cid, iv) to the shared handle if eligible; returns 1
    on a state change. */
@@ -24825,7 +24768,6 @@ static const char *an_reader_ivar_of(Compiler *c, int node, int *defc,
   if (*defc < 0) *defc = c->scopes[rmi].class_id;
   return buf;
 }
-static int strbuf_mut_kind(Compiler *c, const char *vn, Scope *vs);
 /* True when some value STORED into container local `contn` is a string: the
    evidence that makes a mutator on an element read out of it a string
    mutation. Without it a name-keyed mutator table cannot tell `out << "x"`
@@ -25385,96 +25327,6 @@ static int one_reflect_widen(Compiler *c) {
   return changed;
 }
 
-/* A String builtin answering a new Array of new Strings nothing else holds
-   (`s.split(",")`, `s.scan(re)`, `s.lines`, `s.chars`), or Dir's listing
-   of a directory (`Dir.entries(d)`, `Dir.children(d)`, `Dir.glob(p)`), or
-   such an Array sorted (`Dir.children(d).sort`): a new Array of the same
-   Strings, whose first Array nothing reads again. */
-static int sb_fresh_string_array_call(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  n = nt_paren_single(nt, n);
-  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return 0;
-  const char *mn = nt_str(nt, n, "name");
-  int r = nt_ref(nt, n, "receiver");
-  if (!mn || r < 0) return 0;
-  if (sp_streq(mn, "sort") && nt_ref(nt, n, "arguments") < 0 && !an_user_defines_method(c, mn))
-    return infer_type(c, n) == TY_STR_ARRAY && sb_fresh_string_array_call(c, r);
-  if (nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Dir") &&
-      comp_core_class(c, CORE_DIR) < 0 &&
-      (sp_streq(mn, "entries") || sp_streq(mn, "children") || sp_streq(mn, "glob")))
-    return infer_type(c, n) == TY_STR_ARRAY;
-  if (!sp_streq(mn, "split") && !sp_streq(mn, "scan") && !sp_streq(mn, "lines") && !sp_streq(mn, "chars"))
-    return 0;
-  TyKind rt = infer_type(c, r);
-  return (ty_is_string(rt)) && infer_type(c, n) == TY_STR_ARRAY;
-}
-/* Does the subtree at n hold a node that leaves a block iteration early
-   (next, redo, retry) or writes local `pn`? */
-static int sb_block_body_blocks_rewrite(const NodeTable *nt, int n, const char *pn) {
-  if (n < 0) return 0;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode) return 1;
-  if ((nt_is_lvar_write_kind(k)) && sp_streq(nt_str(nt, n, "name"), pn)) return 1;
-  const SpNode *nd = &nt->nodes[n];
-  for (int i = 0, _nr = nt_num_refs(nt, n); i < _nr; i++)
-    if (sb_block_body_blocks_rewrite(nt, nt_ref_at(nt, n, i), pn)) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (sb_block_body_blocks_rewrite(nt, nd->a[i].ids[j], pn)) return 1;
-  return 0;
-}
-/* `s.scan(re).each { |x| x.gsub!(...) }.join`: each answers the fresh Array
-   it walked, and its answer is read, so the in-place mutation of each
-   element must be seen there -- but a String Array's element binds the
-   parameter as a copy. Nothing else holds that Array or its Strings, so
-   storing the parameter's final value back over its element is the same
-   program: the block becomes `{ |x| ...; x }` under map!, which answers the
-   Array too. Only a block that runs to its end every time (no next, redo or
-   retry) and never rebinds the parameter; a break answers the break value
-   either way and leaves the Array unread. */
-static int desugar_fresh_array_each_writeback(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
-  for (int w = comp_kind_first(c, NK_CallNode); w >= 0 && w < n0; w = comp_kind_next(c, w)) {
-    if (nt_kind(nt, w) != NK_CallNode || !sp_streq(nt_str(nt, w, "name"), "each")) continue;
-    int blk = nt_ref(nt, w, "block"), recv = nt_ref(nt, w, "receiver");
-    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, w, "arguments") >= 0) continue;
-    if (comp_value_dropped(c, w) || !sb_fresh_string_array_call(c, recv)) continue;
-    int bp = nt_ref(nt, blk, "parameters");
-    if (bp < 0 || nt_kind(nt, bp) != NK_BlockParametersNode) continue;
-    int pn = nt_ref(nt, bp, "parameters");
-    if (pn < 0) continue;
-    int nreq = 0, nopt = 0, npost = 0, nkw = 0;
-    const int *req = nt_arr(nt, pn, "requireds", &nreq);
-    nt_arr(nt, pn, "optionals", &nopt); nt_arr(nt, pn, "posts", &npost); nt_arr(nt, pn, "keywords", &nkw);
-    if (nreq != 1 || nopt || npost || nkw || nt_ref(nt, pn, "rest") >= 0 ||
-        nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0 ||
-        nt_kind(nt, req[0]) != NK_RequiredParameterNode) continue;
-    const char *pname = nt_str(nt, req[0], "name");
-    Scope *bs = comp_scope_of(c, blk);
-    int body = nt_ref(nt, blk, "body");
-    if (!pname || !bs || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
-    if (strbuf_mut_kind(c, pname, bs) != 1 || sb_block_body_blocks_rewrite(nt, body, pname)) continue;
-    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-    int base = nt->count;
-    int rd = nt_new_node(nt, "LocalVariableReadNode");
-    if (rd < 0) continue;
-    nt_node_set_str(nt, rd, "name", pname);
-    nt_node_set_int(nt, rd, "depth", 0);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    memcpy(nb, bb, sizeof(int) * (size_t)bn);
-    nb[bn] = rd;
-    int st = nt_new_node(nt, "StatementsNode");
-    if (st < 0) { free(nb); continue; }
-    nt_node_set_arr(nt, st, "body", nb, bn + 1);
-    free(nb);
-    nt_node_set_ref(nt, blk, "body", st);
-    nt_set_str(nt, w, "name", "map!");
-    comp_stamp_scope_from(c, base, blk);
-    changed = 1;
-  }
-  return changed;
-}
 /* Defined in analyze_pass.c. */
 /* map!/collect! over an Array nothing else holds (a literal, or the fresh
    result of split, scan, map, ...) whose block answers another kind than the
@@ -43287,7 +43139,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_iter_splat_args", desugar_iter_splat_args(c));     /* ary.each(*a) { } -> raise unless a.empty?; ary.each { } */
     ch |= AN_PASS("desugar_enum_pair_lone_param", desugar_enum_pair_lone_param(c));     /* a.each_with_index.map { |x| } -> { |x, i| } */
     ch |= AN_PASS("desugar_builtin_iter_block_shapes", desugar_builtin_iter_block_shapes(c));  /* [1].each { |c, a = 10| } -> { |v| c = v; a = 10 } */
-    ch |= AN_PASS("desugar_fresh_array_each_writeback", desugar_fresh_array_each_writeback(c)); /* s.scan(re).each { |x| x.gsub!(..) }.join -> map! { |x| ..; x } */
     ch |= AN_PASS("desugar_fresh_array_map_bang", desugar_fresh_array_map_bang(c));  /* "1 2".split.map! { |s| s.to_i } -> map */
     ch |= AN_PASS("desugar_multi_yield_map_param", desugar_multi_yield_map_param(c));    /* multi-yield each: map's |x| takes the 1st */
     ch |= AN_PASS("desugar_ewi_pack_values", desugar_ewi_pack_values(c));          /* multi-yield each: each_with_index packs */

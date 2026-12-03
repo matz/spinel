@@ -23,9 +23,9 @@ end
 cmd = RUBY_ENGINE == "spinel" ? [$0] : [ENV["RUBY"] || "ruby", $0]
 %w[puts print write flush sync dollar].each do |mode|
   r, w = IO.pipe
+  r.close   # the reader is gone before the child exists, not racing its first write
   pid = Process.spawn({ "SP_EPIPE_CHILD" => mode }, *cmd, out: w)
   w.close
-  r.close
   Process.wait(pid)
   p [mode, $?.exitstatus, $?.termsig]
 end

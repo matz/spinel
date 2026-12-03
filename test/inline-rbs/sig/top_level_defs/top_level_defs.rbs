@@ -1,0 +1,8 @@
+class Object
+  def twice: (String s) -> String
+  def thrice: (String) -> String
+  def rep: (String, ?Integer) -> String
+  def inc: (Integer) -> Integer
+  def total: (Array[Integer]) -> Integer
+  def area: (Integer w, Integer h) -> Integer
+end

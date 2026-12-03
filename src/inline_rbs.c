@@ -204,6 +204,7 @@ typedef struct {
     char *owner;           /* the class the declaration belongs to */
     char *lookup;          /* the namespace a bare type name is looked up in first */
     int is_cmethod;
+    int at_top;            /* a def at the top level, a method of Object */
     int in_def;            /* writes: 0 class body / top level, 1 instance method, 2 class method */
     const char *self_class;   /* a def or attribute of a class's instances: owner, which `self` names; else NULL */
     ir_ann **anns;
@@ -235,6 +236,7 @@ typedef struct {
     int in_def;            /* 0, 1 instance method, 2 class method */
     int in_class;          /* directly in a class body, not a module's or a block's */
     int in_sclass;         /* a def directly in owner's `class << self`: one of owner's class methods */
+    int in_block;          /* in a block or lambda body */
 } ir_ctx;
 
 static void ir_name_into(const ir_file *f, pm_constant_id_t id, sbuf_t *out) {
@@ -420,11 +422,12 @@ static bool ir_visit(const pm_node_t *n, void *data) {
             /* Generic receiverless calls and lambdas preserve the lexical
                class for declarations, but do not declare class-body ivars. */
             ir_container_add(w, n, 3, cx->owner, cx->lookup);
-            if (!cx->in_def && cx->in_class) {
+            if (!cx->in_def && (cx->in_class || !cx->in_block)) {
                 /* a def in `Struct.new do ... end` or `class_eval do` is not
                    necessarily one of the class's own instance methods */
                 ir_ctx sub = *cx;
                 sub.in_class = 0;
+                sub.in_block = 1;
                 pm_visit_child_nodes(n, ir_visit, &sub);
                 return false;
             }
@@ -449,10 +452,14 @@ static bool ir_visit(const pm_node_t *n, void *data) {
         case PM_DEF_NODE: {
             const pm_def_node_t *d = (const pm_def_node_t *) n;
             ir_container_add(w, n, 1, cx->owner, cx->lookup);
-            if (!cx->owner[0] || cx->in_def ||
+            /* a def at the top level is a method of Object; `def self.m` there
+               is the main object's own, which no signature describes, and a
+               def in a block or lambda there runs when the block does */
+            if (cx->in_def || (!cx->owner[0] && (d->receiver || cx->in_block)) ||
                 (d->receiver && !PM_NODE_TYPE_P(d->receiver, PM_SELF_NODE))) return false;
             ir_target *t = ir_target_new(w, IT_DEF, n, cx);
             t->is_cmethod = d->receiver != NULL || cx->in_sclass;
+            t->at_top = !cx->owner[0];
             if (cx->in_class && !t->is_cmethod) t->self_class = t->owner;
             /* the line a trailing return annotation is written on: after `)`,
                or after the name of a def with no parentheses */
@@ -1065,7 +1072,8 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
                 break;
             case RBS_AST_RUBY_ANNOTATIONS_INSTANCE_VARIABLE_ANNOTATION:
                 ir_warn(f, t->anns[i], "this instance variable declaration",
-                        "it belongs to the method's leading comment block; separate it from the declaration with a blank line");
+                        t->at_top ? "it is not inside a class body"
+                                  : "it belongs to the method's leading comment block; separate it from the declaration with a blank line");
                 break;
             default:
                 ir_warn(f, t->anns[i], "this annotation", "it does not describe a method");

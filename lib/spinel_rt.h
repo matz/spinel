@@ -2442,6 +2442,28 @@ static inline sp_Complex sp_poly_as_complex(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return *(sp_Complex *)v.v.p;
   return (sp_Complex){sp_poly_to_f(v), 0.0, v.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0};
 }
+/* A boxed argument of Complex.polar / .rectangular: a Complex as it is
+   (its real check is the caller's), a real number as re+0i; any other value
+   is CRuby's TypeError */
+static SP_UNUSED sp_Complex sp_poly_complex_real_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return *(sp_Complex *)v.v.p;
+  if (v.tag != SP_TAG_INT && v.tag != SP_TAG_FLT && v.tag != SP_TAG_BIGINT &&
+      !(v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)))
+    sp_raise_cls("TypeError", "not a real");
+  return sp_poly_as_complex(v);
+}
+/* ...and a boxed part of Complex.polar(m, a) as a Float: a Complex (the tag
+   says so) its real part, checked real; any other value as it reads as a
+   Float. Whether it is a Float, or a Complex whose real part is one. */
+static inline sp_float sp_poly_complex_real_f(sp_RbVal v) {
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p))
+    return sp_complex_real_chk(*(sp_Complex *)v.v.p).re;
+  return sp_poly_to_f(v);
+}
+static inline int sp_poly_real_is_f(sp_RbVal v) {
+  return v.tag == SP_TAG_FLT ||
+         (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p && (((sp_Complex *)v.v.p)->fl & SP_CPLX_RE_F));
+}
 /* A boxed argument of Kernel#Complex as a Complex, and whether it is one
    (*cplx): a Complex as it is, a String parsed whole (Complex("1+2i", 1) is
    (1+3i)), a real number as its real part, Float-classed when it is a Float

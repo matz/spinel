@@ -3908,18 +3908,48 @@ void emit_complex_coerce(Compiler *c, int node, Buf *b) {
    TypeError "not a real" otherwise, once both are evaluated. The float casts
    of the plain arms met the struct and the C did not build. Declines (0)
    when no argument is statically a Complex. */
+/* (an argument of those: a boxed one checked to be a number) */
+static void emit_complex_real_coerce(Compiler *c, int node, Buf *b) {
+  if (repr_of(c, node).kind == RK_BOXED && comp_ntype(c, node) != TY_COMPLEX) {
+    buf_puts(b, "sp_poly_complex_real_arg("); emit_boxed(c, node, b); buf_puts(b, ")");
+    return;
+  }
+  emit_complex_coerce(c, node, b);
+}
 static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int polar, Buf *b) {
-  int any = 0;
+  int any = 0, boxed = 0;
   for (int k = 0; k < argc && k < 2; k++) {
     TyKind t = comp_ntype(c, argv[k]);
+    /* (a boxed one may be a Complex: its kind is the run time's) */
     if (t == TY_COMPLEX) any = 1;
+    else if (repr_of(c, argv[k]).kind == RK_BOXED) boxed = 1;
     else if (t != TY_INT && t != TY_FLOAT && t != TY_RATIONAL) return 0;
+  }
+  if (argc == 1 && boxed) any = 1;
+  /* Complex.polar(m, a) with a boxed part and no Complex written: each part
+     is a real number read by its tag, a Complex one by its real part only
+     where the tag says Complex (sp_poly_complex_real_f), and the magnitude
+     keeps its class for an exact angle (sp_poly_real_is_f) */
+  if (!any && boxed && polar && argc == 2) {
+    int tm = ++g_tmp, tg = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tm); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_float _t%d = ", tm, tg);
+    if (repr_of(c, argv[1]).kind == RK_BOXED) {
+      buf_puts(b, "sp_poly_complex_real_f("); emit_boxed(c, argv[1], b); buf_puts(b, ")");
+    }
+    else emit_float_expr(c, argv[1], b);
+    if (repr_of(c, argv[0]).kind == RK_BOXED)
+      buf_printf(b, "; sp_complex_polar(sp_poly_complex_real_f(_t%d), _t%d, sp_poly_real_is_f(_t%d)); })", tm, tg, tm);
+    else
+      buf_printf(b, "; sp_complex_polar(sp_poly_to_f(_t%d), _t%d, %d); })", tm, tg,
+                 comp_ntype(c, argv[0]) == TY_FLOAT ? 1 : 0);
+    return 1;
   }
   if (!any) return 0;
   int ta = ++g_tmp, tb = ++g_tmp;
-  buf_printf(b, "({ sp_Complex _t%d = ", ta); emit_complex_coerce(c, argv[0], b);
+  buf_printf(b, "({ sp_Complex _t%d = ", ta); emit_complex_real_coerce(c, argv[0], b);
   buf_printf(b, "; sp_Complex _t%d = ", tb);
-  if (argc >= 2) emit_complex_coerce(c, argv[1], b); else buf_puts(b, "((sp_Complex){0, 0, 0})");
+  if (argc >= 2) emit_complex_real_coerce(c, argv[1], b); else buf_puts(b, "((sp_Complex){0, 0, 0})");
   buf_printf(b, "; sp_complex_real_chk(_t%d); sp_complex_real_chk(_t%d); ", ta, tb);
   if (polar) buf_printf(b, "sp_complex_polar(_t%d.re, _t%d.re, _t%d.fl & SP_CPLX_RE_F); })", ta, tb, ta);
   else buf_printf(b, "(sp_Complex){_t%d.re, _t%d.re,"

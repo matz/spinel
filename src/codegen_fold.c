@@ -13146,8 +13146,8 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
          slot below, which coerces it to the parameter's type. */
       int has_storage = ty_is_object(at) || c_type_name(at) != NULL;
       int seq = (has_storage &&
-                 ((n_se >= 2 && k < last_se) || (hoisted_str && k <= last_se)) &&
-                 subtree_has_side_effect(c, argv[k]));
+                 ((n_se >= 2 && k < last_se && subtree_has_side_effect(c, argv[k])) ||
+                  (hoisted_str && k <= last_se)));
       /* a String Range is two Strings by value, each rooted as a local's are */
       int root = (at == TY_POLY || needs_root(at) || at == TY_STR_RANGE);
       if (!root && !seq) continue;

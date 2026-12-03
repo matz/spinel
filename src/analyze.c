@@ -19248,10 +19248,16 @@ static LocalVar **oa_written_locals(Compiler *c, int *nout) {
     for (int ki = 0; ki < 5; ki++)
       NT_FOREACH_KIND(nt, wk[ki], id) {
         const char *nm = nt_str(nt, id, "name");
-        LocalVar *lv = oa_scope_local(c, id, nm);
-        if (!lv) continue;
-        SP_VEC_ENSURE(cache.out, cache.cap, cache.n + 1, 64);
-        cache.out[cache.n++] = lv;
+        if (!nm) continue;
+        /* (a write past the per-node arrays has no scope yet, and a stamp may give it one this cache does not see:
+           every local of its name counts as written) */
+        int known = id < c->node_cap && c->nscope && c->nscope[id] >= 0 && c->nscope[id] < c->nscopes;
+        for (int si = known ? c->nscope[id] : 0; si < (known ? c->nscope[id] + 1 : c->nscopes); si++) {
+          LocalVar *lv = scope_local(&c->scopes[si], nm);
+          if (!lv) continue;
+          SP_VEC_ENSURE(cache.out, cache.cap, cache.n + 1, 64);
+          cache.out[cache.n++] = lv;
+        }
       }
     if (cache.n) {
       qsort(cache.out, (size_t)cache.n, sizeof *cache.out, oa_lv_cmp);

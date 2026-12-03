@@ -5447,6 +5447,94 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   free(pre.p); free(body.p);
 }
 
+/* The cases of the names a send by a run-time name has no arm of because no
+   definition takes its count (desugar_dynamic_send's dyn_arity_miss): the
+   ArgumentError the receiver's method raises for that count, in CRuby's
+   words, chosen by the receiver's class (an object's, or a class value's for
+   its class methods); a receiver none of whose methods has the name falls
+   through to the default, which raises NoMethodError or calls its
+   method_missing, as it did for every such name. Not for a name the
+   run-time method table answers (dt), whose entry counts itself, nor one
+   that has a case already (seen, or the send family's). */
+static void emit_dynamic_send_arity_cases(Compiler *c, int id, int rnode, int t, const int *seen, int nseen, int dt, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *list = nt_str(nt, id, "dyn_arity_miss");
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (!list || !*list || rnode < 0 || argc < 1) return;
+  int given = argc - 1, pub = sp_streq(nt_str(nt, id, "name"), "public_send");
+  Buf cases = {0}, tests = {0};
+  /* (the questions below name no temp: what they number is put back, and the text is as it was where no case is written) */
+  int sv_tmp = g_tmp;
+  for (const char *p = list; *p; ) {
+    const char *e = strchr(p, '\n');
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    char name[256];
+    if (len >= sizeof name) len = sizeof name - 1;
+    memcpy(name, p, len); name[len] = 0;
+    p = e ? e + 1 : p + len;
+    if (!name[0] || (dt && dsend_table_answers(c, name))) continue;
+    int dup = 0;
+    for (int i = 0; send_family_names[i] && !dup; i++) dup = sp_streq(send_family_names[i], name);
+    if (dup) continue;
+    Buf arms = {0};
+    char base[256];
+    int w = setter_base_name(name, base, sizeof base);
+    for (int k = 0; k < c->nclasses; k++)
+      for (int side = 0; side < 2; side++) {
+        MethodLookup ml = { .def_class = -1 }, ma = { .def_class = -1 };
+        /* (the dispatcher's case for every class that may hold the name: no call's question) */
+        mtab_enter(c);
+        int mi = call_target(c, -1, k, name, side ? CT_CMETHOD | CT_CAPTURE : CT_CAPTURE | CT_NOFACE, &ml);
+        if (!side && mi < 0) (void)call_target(c, -1, k, w ? base : name, CT_ATTR | (w ? CT_WRITER : 0), &ma);
+        mtab_leave(c);
+        /* (public_send meets a private or protected method's visibility ahead of its count: the default's) */
+        if (pub && (mi >= 0 || ma.kind == ML_ATTR)) {
+          int at = -1;
+          if (cplan_method_vis(c, -1, k, name, side ? CPV_CMETHOD : 0, &at) != SP_VIS_PUBLIC) continue;
+        }
+        char msg[512];
+        if (mi >= 0) {
+          if (!arity_count_error(c, &c->scopes[mi], given, msg, sizeof msg)) continue;
+        }
+        else if (ma.kind == ML_ATTR) {
+          if (given == (w ? 1 : 0)) continue;
+          arity_message(msg, sizeof msg, given, w ? 1 : 0, w ? 1 : 0, "");
+        }
+        else continue;
+        buf_printf(&arms, "if (_ck%d == %d) sp_raise_cls(\"ArgumentError\", \"", side, k);
+        emit_c_escaped(&arms, msg);
+        buf_puts(&arms, "\"); ");
+      }
+    /* (interned only for a case written: a name's symbol is a number the table spells) */
+    int sid = arms.len ? comp_sym_intern(c, name) : -1;
+    for (int q = 0; q < nseen && sid >= 0; q++) if (seen[q] == sid) sid = -1;
+    if (sid >= 0) {
+      buf_printf(&cases, "case %d: ", sid);
+      buf_printf(&tests, "if (_t%d == %d) { %s} ", t, sid, arms.p);
+    }
+    free(arms.p);
+  }
+  g_tmp = sv_tmp;
+  if (cases.len) {
+    Buf *outer = g_pre;
+    Buf pre = {0}, rb = {0};
+    g_pre = &pre;
+    emit_boxed(c, rnode, &rb);
+    g_pre = outer;
+    buf_puts(b, cases.p);
+    buf_puts(b, "{ ");
+    buf_drain_to(&pre, b);
+    int tk = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = %s; int _ck0 = _t%d.tag == SP_TAG_OBJ ? (int)_t%d.cls_id : -1, "
+                  "_ck1 = _t%d.tag == SP_TAG_CLASS ? (int)_t%d.cls_id : -1; (void)_ck0; (void)_ck1; ",
+               tk, rb.p ? rb.p : "sp_box_nil()", tk, tk, tk, tk);
+    buf_puts(b, tests.p);
+    buf_puts(b, "}\n/* fall through */\n");
+    free(pre.p); free(rb.p);
+  }
+  free(cases.p); free(tests.p);
+}
+
 /* The default case of a send the run-time method table serves
    (SPINEL_DSEND=table, codegen_dsend.c): the receiver rnode boxed, the
    send's own arguments past the name (an arm's may be lowered further:
@@ -5682,6 +5770,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
                   "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
   }
+  if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nseen, dt, b);
   free(seen);
   buf_puts(b, "default: ");
   if (dt) {

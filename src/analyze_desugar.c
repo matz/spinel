@@ -10729,6 +10729,12 @@ static void dsend_param_literals(Compiler *c, int name, ANameHash *out) {
   }
 }
 
+/* Add name to the newline-separated list b (dyn_arity_miss). */
+static void dsend_note_arity_miss(Buf *b, const char *name) {
+  buf_puts(b, name);
+  buf_puts(b, "\n");
+}
+
 static int desugar_dynamic_send_inner(Compiler *c);
 int desugar_dynamic_send(Compiler *c) {
   dsn_memo_begin(c);
@@ -11465,6 +11471,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (rk == NK_SplatNode || rk == NK_KeywordHashNode) rest_variadic = 1;
     }
     int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(nuse + 1)); int narm = 0;   /* (and the method_missing arm) */
+    /* the program's names no definition of which takes this count: no arm,
+       but their case raises the ArgumentError of the receiver's method
+       (emit_dynamic_send), as a call of that count does */
+    Buf amiss = {0};
     for (int k = 0; k < nuse; k++) {
       /* (a boxed socket write's literal keeps them: its arm is the
          retargeted call, which reaches them as send does) */
@@ -11495,10 +11505,13 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         int lo = 0, hi = -1;
         int brow = builtin_recv_arity_span(use[k], &lo, &hi);
         int bfits = brow && nrest >= lo && (hi < 0 || nrest <= hi);
-        if (k >= nprog ? brow && !bfits : !bfits && dsend_defined_arity_excludes(c, use[k], nrest)) continue;
+        if (k >= nprog ? brow && !bfits : !bfits && dsend_defined_arity_excludes(c, use[k], nrest)) {
+          if (k < nprog) dsend_note_arity_miss(&amiss, use[k]);
+          continue;
+        }
       }
       else if (splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name &&
-          dsend_defined_arity_excludes(c, use[k], nrest)) continue;
+          dsend_defined_arity_excludes(c, use[k], nrest)) { dsend_note_arity_miss(&amiss, use[k]); continue; }
       /* (under --share-strings an arm with no argument has no arguments
          node, as the literal call it stands for has none: the String
          routes ask for the absence of one, and an empty node made a reader
@@ -11583,6 +11596,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, narm);
     if (sock) nt_node_set_int(nt, id, "sock_send", 1);
+    if (amiss.len) nt_node_set_str(nt, id, "dyn_arity_miss", amiss.p);
+    free(amiss.p);
     /* the names the run-time method table holds rows for (dt_names): this
        routed send's candidates */
     for (int k = 0; narm > 0 && !sock_name && k < nuse; k++)

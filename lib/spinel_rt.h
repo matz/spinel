@@ -11467,6 +11467,8 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) {
       case SP_BUILTIN_STR_ARRAY:  ((sp_StrArray *)v.v.p)->frozen = 1; break;
       case SP_BUILTIN_POLY_ARRAY: ((sp_PolyArray *)v.v.p)->frozen = 1; break;
       case SP_BUILTIN_PTR_ARRAY:  ((sp_PtrArray *)v.v.p)->frozen = 1; break;
+      /* a Proc keeps its own field, which the typed Proc#frozen? reads */
+      case SP_BUILTIN_PROC: ((sp_Proc *)v.v.p)->frozen = TRUE; break;
       default: break;
     }
   }
@@ -11483,6 +11485,9 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
+  /* a Proc frozen through its typed receiver sets its own field, not the
+     header bit */
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_PROC && ((sp_Proc *)v.v.p)->frozen) return TRUE;
   if (v.tag == SP_TAG_OBJ) return sp_gc_is_frozen(v.v.p) || (v.v.p && sp_poly_array_frozen(v));
   /* a Class or Module is frozen only once frozen, as the typed
      Class#frozen? reads it */

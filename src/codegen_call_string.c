@@ -1485,52 +1485,6 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
-/* An append chain over an existing handle must hand that handle to the
-   next link. Mark its receiver links before operand ordering can bind a
-   String read into a const char * temp, and restore their emission types
-   afterwards. No slot becomes shared here. */
-int emit_str_append_chain_handle(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  if (!name || !is_string_append_or_prepend(name)) return 0;
-  int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), argc = 0;
-  if (args >= 0) nt_arr(nt, args, "arguments", &argc);
-  if (recv < 0 || argc < 1 || nt_ref(nt, id, "block") >= 0) return 0;
-  TyKind rt = comp_ntype(c, recv);
-  if (!ty_is_string(rt)) return 0;
-  int first = nt_paren_single(c->nt, recv);
-  Repr rp = repr_of(c, first);
-  if (rp.handle && rp.kind == RK_STRBUF) return 0;
-  int links[64], nlinks = 0, cur = recv, calls = 0;
-  while (cur >= 0 && nlinks < 64) {
-    if (nt_kind(nt, cur) == NK_ParenthesesNode) {
-      int body = nt_ref(nt, cur, "body"), n = 0;
-      const int *bb = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-      if (n != 1) break;
-      links[nlinks++] = cur; cur = bb[0]; continue;
-    }
-    if (nt_kind(nt, cur) != NK_CallNode) break;
-    const char *nm = nt_str(nt, cur, "name");
-    int ca = nt_ref(nt, cur, "arguments"), ac = 0;
-    if (ca >= 0) nt_arr(nt, ca, "arguments", &ac);
-    if (!nm || !is_append_concat(nm) ||
-        ac < 1 || nt_ref(nt, cur, "block") >= 0) break;
-    links[nlinks++] = cur; calls++;
-    cur = nt_ref(nt, cur, "receiver");
-  }
-  if (!calls || cur < 0 ||
-      (nt_kind(nt, cur) != NK_LocalVariableReadNode &&
-       nt_kind(nt, cur) != NK_InstanceVariableReadNode) ||
-      !strbuf_slot_has(c, cur)) return 0;
-  int st[64];
-  for (int i = 0; i < nlinks; i++)
-    st[i] = view_push(c, links[i], TY_STRBUF);
-  emit_call(c, id, b);
-  for (int i = nlinks - 1; i >= 0; i--)
-    view_pop(c, st[i]);
-  return 1;
-}
-
 /* An unbound prepend operand can emit a prelude of its own. Capture each
    operand and its prelude together before concatenating their values. */
 static void emit_string_prepend_ordered(Compiler *c, int recv_tmp, int argc,

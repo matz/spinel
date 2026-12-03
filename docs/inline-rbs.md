@@ -144,8 +144,9 @@ body, and the other parameter and return types apply.
 - Leading comments must form a consecutive block at the same column,
   immediately above the declaration. A blank source line breaks attachment.
   Ordinary comments can share the block. Indented text continues an RBS line.
-- Methods must belong to a static `class` or `module` declaration.
-  This includes reopened declarations and `def self.m` inside them.
+- Methods must belong to a static `class` or `module` declaration, or be
+  a receiverless `def` at the top level (see below). This includes
+  reopened declarations and `def self.m` inside them.
 - A trailing `#:` return attaches to the line that ends a regular method's
   parameter list. An endless method needs a leading signature.
 - Attribute types attach only after the `attr_reader`, `attr_writer`, or

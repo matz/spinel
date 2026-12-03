@@ -7435,9 +7435,36 @@ static const char *cvb_const_arg(const NodeTable *nt, const char *m, int argc, c
    whose inherit flag is not `true`: the own-only search, or one the flag's
    value picks at run time. The dispatch of a class value searches with
    inheritance alone, so each program class the value can be takes an arm
-   too, where the call on its constant answers. */
-static int cvb_const_own(const NodeTable *nt, const char *m, int argc, const int *argv) {
-  return argc == 2 && nt_kind(nt, argv[1]) != NK_TrueNode && cvb_const_arg(nt, m, argc, argv) != NULL;
+   too, where the call on its constant answers. On a boxed value (BOXED)
+   any such call does: the dispatch reads the constant for a value that is
+   no module, where CRuby raises NoMethodError. */
+static int cvb_const_own(const NodeTable *nt, const char *m, int argc, const int *argv, int boxed) {
+  if (!cvb_const_arg(nt, m, argc, argv)) return 0;
+  return boxed || (argc == 2 && nt_kind(nt, argv[1]) != NK_TrueNode);
+}
+/* May an object of the program answer m (a constant search's name) by
+   its own method: a def of m or of method_missing, or a define_method or
+   alias_method of m? Then a boxed value that is no module keeps the
+   dispatch, which finds it. */
+static int cvb_name_written(const NodeTable *nt, const char *m) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && (sp_streq(dn, m) || sp_streq(dn, "method_missing"))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (!v || sp_streq(v, m)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    if (!cn || !(sp_streq(cn, "define_method") || sp_streq(cn, "alias_method"))) continue;
+    int an; const int *av = nt_call_args(nt, k, &an);
+    NodeKind ak = an >= 1 ? nt_kind(nt, av[0]) : NK_NONE;
+    const char *v = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (!v || sp_streq(v, m)) return 1;
+  }
+  return 0;
 }
 static int disp_raise_parts(Compiler *c, const char *name, int em, int recv, int args, int ar, int vcall);
 /* `r.m(args)` on a boxed receiver, where m is a class method of a builtin
@@ -7467,7 +7494,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      for a Time maker, which rewrite_time_maker_class_value gives its arms */
   int cls_typed = rty == TY_CLASS;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  int const_own = !nt_int(nt, id, "dyn_arm", 0) && cvb_const_own(nt, nm, argc, argv);
+  int const_own = !nt_int(nt, id, "dyn_arm", 0) && cvb_const_own(nt, nm, argc, argv, rty == TY_POLY);
   int reflect = cvb_reflect_name(nm, cls_typed) || const_own;
   /* (not an arm of a run-time name's const_get, whose candidates are the program's: desugar_dynamic_const_get_arms) */
   const char *carg = nt_int(nt, id, "dyn_arm", 0) ? NULL : cvb_const_arg(nt, nm, argc, argv);
@@ -7567,10 +7594,11 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* everything else: the call as written, left to the dispatch; on a
      Class value no class answers, CRuby's NoMethodError for it, after the
      arguments are evaluated. Past the arms of an own-only constant search,
-     which take every class the value can be, the value is no module:
-     NoMethodError too */
+     (and of any constant search on a boxed value), which take every class
+     the value can be, the value is no module: NoMethodError too, but for
+     an object whose own method of the name the dispatch finds */
   int keep;
-  if ((cls_typed && !carg) || const_own) {
+  if ((cls_typed && !carg) || (const_own && (cls_typed || !cvb_name_written(nt, nm)))) {
     char head[160];
     snprintf(head, sizeof head, "undefined method '%s' for ", nm);
     int em = ast_str(nt, head);
@@ -7692,7 +7720,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     if (nb < 0) nb = cvb_value_builtins(c, bval, 32);
     if (nb == 0 && !cvb_reflect_name(nm, 0)) {
       int argc; const int *argv = nt_call_args(nt, id, &argc);
-      if (!cvb_const_own(nt, nm, argc, argv)) continue;
+      if (!cvb_const_own(nt, nm, argc, argv, rty == TY_POLY)) continue;
     }
     if (cvb_split(c, id, nm, bval, nb)) changed = 1;
   }

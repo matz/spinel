@@ -72,10 +72,12 @@ emscripten-rt: $(SP_RT_EM_LIB) $(SP_RT_EM_NOEXC_LIB) $(SP_RT_EM_NOEXC_REPORT_LIB
 # the gate: it needs emcc and node. `make emscripten-test` where both are;
 # EM_ENGINE_REQUIRED=1 makes a missing one a failure rather than a skip.
 NODE ?= node
-emscripten-test: $(SPINEL) emscripten-rt
+# (the tools are asked for first: the archives are built only where emcc is)
+emscripten-test: $(SPINEL)
 	@if ! command -v $(EMCC) >/dev/null 2>&1 || ! command -v $(NODE) >/dev/null 2>&1; then \
 	  if [ -n "$(EM_ENGINE_REQUIRED)" ]; then echo "emscripten-test: FAIL (no $(EMCC) or $(NODE), and EM_ENGINE_REQUIRED is set)"; exit 1; fi; \
 	  echo "emscripten-test: skipped (no $(EMCC) or $(NODE))"; exit 0; fi; \
+	$(MAKE) --no-print-directory emscripten-rt || exit 1; \
 	tmp=$$(mktemp -d /tmp/spinel-em.XXXXXX); ok=1; \
 	for t in $(WASM_TESTS); do \
 	  bn=$$(basename $$t .rb); \

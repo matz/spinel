@@ -1488,6 +1488,11 @@ static int probe_newlib(const char *cc_cmd) {
 
 /* Assemble the cc command line and the parallel --print-build ingredient
    report, recording the [src_at, src_end) byte span of c_path inside *cmd. */
+/* A wasm target's package object (`<stem>_wasi.o`, `<stem>_em.o`) that
+   build_cc_command did not find: there is no host object to fall back to, so
+   the caller refuses the build naming it and the make target that builds it. */
+static char g_wasm_missing_obj[4096];
+
 static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *rt_lib,
                              const char *ov_define, const char *cc_width_flag, int target_i386, int cc_newlib,
                              const char *c_path, const char *bin_path,
@@ -1737,7 +1742,8 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
         if (tl > 2 && strcmp(t + tl - 2, ".o") == 0)
           snprintf(tmt, sizeof tmt, "%.*s%s.o", (int)(tl - 2), t, uses_threads ? "_mt" : wsfx);
       }
-      const char *cands[2] = { tmt[0] ? tmt : t, tmt[0] ? t : NULL };
+      /* (a wasm target takes its own object only: the plain one is the host's) */
+      const char *cands[2] = { tmt[0] ? tmt : t, tmt[0] && !(o->target_wasi && !uses_threads) ? t : NULL };
       int placed = 0;
       for (int ci = 0; ci < 2 && !placed; ci++) {
         if (!cands[ci]) break;
@@ -1746,6 +1752,8 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
           snprintf(op, sizeof op, "%.*s/../%s", blen, lib_dir, cands[ci]);
         if (access(op, F_OK) == 0) placed = 1;
       }
+      if (!placed && o->target_wasi && !uses_threads && tmt[0] && !g_wasm_missing_obj[0])
+        snprintf(g_wasm_missing_obj, sizeof g_wasm_missing_obj, "%s", tmt);
       s_add_arg(cmd, op);
       bi_put(bi, "link", op);
     }
@@ -1942,6 +1950,21 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   free(ffi_links.p);
   free(ffi_cflags.p);
   free(native_objs.p);
+  /* a wasm target's runtime archive and package objects are built on demand
+     (`make wasm-rt`, `make emscripten-rt`): one that is not there is named
+     here, rather than left to a link error that does not say how to get it */
+  if (o->target_wasi && !o->print_build) {
+    char rtp[4096];
+    snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib);
+    const char *missing = !file_exists(rtp) ? rtp : g_wasm_missing_obj[0] ? g_wasm_missing_obj : NULL;
+    if (missing) {
+      fprintf(stderr, "spinel: %s is not built: run `make %s` in the spinel tree\n",
+              missing, o->target_em ? "emscripten-rt" : "wasm-rt");
+      free(cmd.p); free(bi.p);
+      if (c_is_temp) remove(c_path);
+      return 1;
+    }
+  }
 
   /* `--print-build`: say what the program REQUIRES instead of building it. A
      build recipe generated elsewhere -- `spin pack`'s Makefile -- is derived

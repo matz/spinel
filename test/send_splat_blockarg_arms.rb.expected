@@ -20,3 +20,9 @@
 1
 [2]
 [1]
+"wrong number of arguments (given 2, expected 0..1)"
+nil
+[1]
+nil
+[1]
+[3]

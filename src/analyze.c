@@ -9454,6 +9454,18 @@ static int sym_proc_yield_block(Compiler *c, int lam, int lblk) {
    in Array's own reopening, a singleton's or one not in a class body
    answers for every Array. A receiver other than a variable, self or a
    constant is read once, into a local the tests and the calls read. */
+/* `pred ? then : other` (other -1: no else) for the lowerings below */
+static int minmax_if(NodeTable *nt, int pred, int then, int other) {
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &then, 1));
+  if (other >= 0) {
+    int els = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &other, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+  }
+  return ifn;
+}
 static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owners[16], no = 0, any = 0;
@@ -9622,18 +9634,27 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       if (msplat) {
         /* (the splat is read first, into a local, as CRuby reads a call's
            arguments before the block runs: a comparator that empties it
-           does not change the count. Its nils are dropped -- `max(nil)` is
-           a bare max -- and a count of 0 sorts nothing, so the comparator
-           is not called: `[1, 2].max(*[0]) { raise }` is []. The call
-           becomes
-             (__minmax_n = [*a].compact;
+           does not change the count. A lone nil is no count -- `max(nil)`
+           is a bare max; with more, first's arity check answers as max's
+           does -- and a count of 0 sorts nothing, so the comparator is not
+           called: `[1, 2].max(*[0]) { raise }` is []. The call becomes
+             (__minmax_n = [*a];
+              __minmax_n.clear if __minmax_n == [nil];
               (__minmax_n == [0] ? recv.to_a.first(0) : recv.to_a)
                 .reverse.sort { cmp }.reverse.first(*__minmax_n))
-           min's without the two reverses.) */
+           min's without the two reverses. Under `&.` the receiver is read
+           once, into a local, and a nil one answers nil before the splat
+           is read, as CRuby skips a skipped call's arguments.) */
         int sp = nt_arr(nt, margs, "arguments", &man)[0];
-        char kn[48];
+        char kn[48], rn[48];
         snprintf(kn, sizeof kn, "__minmax_n_%d", id);
-        int hold = ast_lvar_write(nt, kn, ast_call(nt, ast_array(nt, &sp, 1), "compact", -1));
+        snprintf(rn, sizeof rn, "__minmax_r_%d", id);
+        int hold = ast_lvar_write(nt, kn, ast_array(nt, &sp, 1));
+        int nil1 = nt_new_node(nt, "NilNode");
+        int nilary = ast_array(nt, &nil1, 1);
+        int lone = ast_call_args(nt, ast_lvar_read(nt, kn), "==", &nilary, 1);
+        int clr = ast_call(nt, ast_lvar_read(nt, kn), "clear", -1);
+        int unnil = minmax_if(nt, lone, clr, -1);
         int top = ismin ? sortc : an_interpose_recv_call(c, sortc, "reverse", -1);
         if (top < 0) return;
         int ta = an_interpose_recv_call(c, top, "to_a", -1);
@@ -9642,14 +9663,23 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         int none = ast_call_args(nt, nt_clone_subtree(nt, ta), "first", &z0, 1);
         int zary = ast_array(nt, &z1, 1);
         int pred = ast_call_args(nt, ast_lvar_read(nt, kn), "==", &zary, 1);
-        int then = ast_stmts(nt, &none, 1), other = ast_stmts(nt, &ta, 1);
-        int els = nt_new_node(nt, "ElseNode");
-        nt_node_set_ref(nt, els, "statements", other);
-        int ifn = nt_new_node(nt, "IfNode");
-        nt_node_set_ref(nt, ifn, "predicate", pred);
-        nt_node_set_ref(nt, ifn, "statements", then);
-        nt_node_set_ref(nt, ifn, "subsequent", els);
+        int ifn = minmax_if(nt, pred, none, ta);
         nt_node_set_ref(nt, top, "receiver", ast_paren(nt, ast_stmts(nt, &ifn, 1)));
+        /* (under &., the receiver both branches read, and its nil test) */
+        int rhold = -1, isnil = -1;
+        if (nt_safe_nav(nt, id)) {
+          int rr = nt_ref(nt, ta, "receiver");
+          NodeKind rrk = nt_kind(nt, rr);
+          if (nt_is_lvar_or_ivar_read_kind(rrk) || rrk == NK_SelfNode) {
+            isnil = ast_call(nt, nt_clone_subtree(nt, rr), "nil?", -1);
+          }
+          else {
+            rhold = ast_lvar_write(nt, rn, rr);
+            nt_node_set_ref(nt, ta, "receiver", ast_lvar_read(nt, rn));
+            nt_node_set_ref(nt, nt_ref(nt, none, "receiver"), "receiver", ast_lvar_read(nt, rn));
+            isnil = ast_call(nt, ast_lvar_read(nt, rn), "nil?", -1);
+          }
+        }
         if (!ismin && an_interpose_recv_call(c, id, "reverse", -1) < 0) return;
         int ks = nt_new_node(nt, "SplatNode");
         nt_node_set_ref(nt, ks, "expression", ast_lvar_read(nt, kn));
@@ -9660,9 +9690,15 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, fin, "block", -1);
         nt_set_ignore_visibility(nt, fin, nt_ignore_visibility(nt, id));
         if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fin, 1);
+        int body[3] = { hold, unnil, fin };
+        int run = ast_stmts(nt, body, 3);
         nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-        int body[2] = { hold, fin };
-        nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+        if (isnil < 0) nt_node_set_ref(nt, id, "body", run);
+        else {
+          int skip = minmax_if(nt, isnil, nt_new_node(nt, "NilNode"), ast_paren(nt, run));
+          int outer[2] = { rhold, skip };
+          nt_node_set_ref(nt, id, "body", rhold >= 0 ? ast_stmts(nt, outer, 2) : ast_stmts(nt, &skip, 1));
+        }
         comp_grow_node_arrays(c);
       }
       else if (ismin) {

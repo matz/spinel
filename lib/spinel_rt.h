@@ -15940,6 +15940,9 @@ static int sp_orange_empty_region(sp_RbVal b, sp_RbVal e, int excl) {
    (x).cls_id == SP_BUILTIN_TIME_RANGE || (x).cls_id == SP_BUILTIN_OBJ_RANGE))
 sp_bool sp_orange_overlap_v(sp_RbVal a, sp_RbVal o);
 sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
+/* a blockless each, each_entry or reverse_each on a boxed receiver, with
+   no size over a String Range or one of the program's objects (sp_poly_cold.c) */
+sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m);
 /* Range#step(n) over a Range of objects, as CRuby's range_step reads a
    non-Numeric begin: from the begin by its own `+ n`, in the direction the
    begin goes to the end, while <=> keeps the member on the begin's side of
@@ -16869,10 +16872,10 @@ static sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal mem
   sp_Enumerator *e = sp_enum_pairs_new(arr); SP_GC_ROOT(e);
   sp_gc_wb((void *)e);
   e->source = src; e->has_src = TRUE; e->meth = SPL("each_with_object"); e->gen_result = memo;
-  /* no size where the receiver has none: a String Range, or an Enumerator
-     over one */
+  /* no size where the receiver has none: a String Range or one of the
+     program's objects, or an Enumerator over one */
   if (src.tag == SP_TAG_OBJ && src.v.p &&
-      (src.cls_id == SP_BUILTIN_STR_RANGE ||
+      (src.cls_id == SP_BUILTIN_STR_RANGE || src.cls_id == SP_BUILTIN_OBJ_RANGE ||
        (src.cls_id == SP_BUILTIN_ENUMERATOR && ((sp_Enumerator *)src.v.p)->size_nil)))
     e->size_nil = TRUE;
   return e;

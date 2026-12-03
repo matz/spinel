@@ -24431,10 +24431,11 @@ static int emit_bivar_copy_wrap(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* A blockless call on a String Range that desugar_str_range_methods lowered to
-   the same call on the Range's member Array (srange_enum): when it answers an
-   Enumerator, that Enumerator has no size, as the Range's own is nil. The
-   Enumerators built on it inherit that (sp_enum_inherit_size). */
+/* A blockless call on a String Range, or on a Range of the program's
+   objects, that desugar_str_range_methods or desugar_obj_range_via_a lowered
+   to the same call on the Range's member Array (range_enum_nosize): when it
+   answers an Enumerator, that Enumerator has no size, as the Range's own is
+   nil. The Enumerators built on it inherit that (sp_enum_inherit_size). */
 /* `*obj` on a program object reads `obj.to_a` (desugar_splat_to_a), and
    Kernel#Array a Hash or String subclass's own to_ary / to_a
    (desugar_kernel_array_conv). An answer that may be no Array is typed a
@@ -24490,7 +24491,7 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
 }
 
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
-  if (!nt_int(c->nt, id, "srange_enum", 0) || comp_ntype(c, id) != TY_ENUMERATOR ||
+  if (!nt_int(c->nt, id, "range_enum_nosize", 0) || comp_ntype(c, id) != TY_ENUMERATOR ||
       repr_of(c, id).kind == RK_BOXED) return 0;
   Buf nb; memset(&nb, 0, sizeof nb);
   emit_call_unwrapped(c, id, &nb);
@@ -25237,8 +25238,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       is_each_walk(name)) {
     /* a value that is no collection is the call's NoMethodError, where the
        Enumerator walked nil or a String as empty (sp_poly_enum_chk) */
-    buf_printf(b, "sp_Enumerator_new_from%s(sp_poly_enum_chk(", sp_streq(name, "reverse_each") ? "_rev" : "");
-    emit_boxed(c, recv, b); buf_printf(b, ", \"%s\"))", name);
+    buf_puts(b, "sp_poly_each_enum(");
+    emit_boxed(c, recv, b); buf_printf(b, ", \"%s\")", name);
     return 1;
   }
   /* A blockless map or selecting call there is the same snapshot under its

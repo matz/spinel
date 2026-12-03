@@ -4484,10 +4484,11 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
   e->source = src;
   e->has_src = TRUE;
   e->meth = meth;
-  /* a String Range counts no members without walking them (Range#size is nil
-     for it), so the Enumerators it answers (step, %) have no size either,
-     though their members were materialized here */
-  if (src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_STR_RANGE) e->size_nil = TRUE;
+  /* a String Range, or a Range of the program's objects, counts no members
+     without walking them (Range#size is nil for it), so the Enumerators it
+     answers (step, %, each_slice) have no size either, though their members
+     were materialized here */
+  if (src.tag == SP_TAG_OBJ && (src.cls_id == SP_BUILTIN_STR_RANGE || src.cls_id == SP_BUILTIN_OBJ_RANGE)) e->size_nil = TRUE;
   /* nor does a String's each_line (CRuby counts no lines without walking
      them), with a separator or chomp: or not */
   if (meth && strncmp(meth, "each_line", 9) == 0) e->size_nil = TRUE;

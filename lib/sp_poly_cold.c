@@ -5200,6 +5200,12 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p)
     return sp_poly_range_count_ck(*(sp_Range *)v.v.p, "size");
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE) { *none = TRUE; return 0; }
+  /* ...and so is a Range of the program's objects' (a beginless one cannot
+     be iterated): its length read 0 */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) {
+    if (((sp_ObjRange *)v.v.p)->first.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    *none = TRUE; return 0;
+  }
   if (v.tag == SP_TAG_BIGINT) return sp_bigint_int_size((sp_Bigint *)v.v.p);
   /* an Enumerator's size is its own (#size), not a length: a boxed
      each_slice(2) enumerator answered 0. A nil size reads as nil; one this
@@ -6317,14 +6323,25 @@ sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op
   return sp_enum_with_src(e, src, sp_str_concat(sp_str_concat(sp_str_concat(op, SPL("(")), arg), SPL(")")));
 }
 
-/* A Range of Strings counts no members without walking them (Range#size
-   is nil for it), so an Enumerator over a boxed one has no size either,
-   though its members are materialized here (as sp_enum_with_src says for
-   the typed one) */
+/* A Range of Strings, or of the program's objects, counts no members
+   without walking them (Range#size is nil for it), so an Enumerator over a
+   boxed one has no size either, though its members are materialized here
+   (as sp_enum_with_src says for the typed String Range) */
 static sp_Enumerator *sp_enum_src_size(sp_Enumerator *e, sp_RbVal src) {
-  if (e && src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_STR_RANGE)
+  if (e && src.tag == SP_TAG_OBJ && (src.cls_id == SP_BUILTIN_STR_RANGE || src.cls_id == SP_BUILTIN_OBJ_RANGE))
     e->size_nil = TRUE;
   return e;
+}
+
+/* A blockless each, each_entry or reverse_each on a boxed receiver: the
+   Enumerator over the members sp_poly_enum_chk reads, which hands a Range
+   of the program's objects on as its member Array, so its missing size is
+   said here, from the receiver */
+sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal s = sp_poly_enum_chk(v, m);
+  sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
+  return sp_enum_src_size(e, v);
 }
 
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {

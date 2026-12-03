@@ -1,0 +1,38 @@
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+3
+[V1, V2, V3]
+[V3, V2]
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+3
+[V1, V2, V3]
+[V3, V2]
+[[V1, 0], [V2, 1], [V3, 2]]
+[[V1, V2], [V3]]
+nil
+3
+nil
+[[V1, V2], [V3]]
+"can't iterate from NilClass"
+"can't iterate from NilClass"
+nil
+nil

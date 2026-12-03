@@ -22051,6 +22051,9 @@ int fold_static_is_a(Compiler *c) {
        answers as the program says */
     int kci = const_node_class_index(c, knode);
     if (kci < 0 && !is_builtin_class_name(kn) && !is_builtin_module_name(kn)) continue;
+    /* (a read that runs something of its own -- a NameError where the constant or class is not there yet, an
+       autoload -- is CRuby's there: the test stays) */
+    if (!an_const_effect_runs_nothing(an_const_read_effect(c, knode))) continue;
     if (case_eq && kci >= 0 && call_target(c, pred, kci, "===", CT_CMETHOD, NULL) >= 0) continue;
     if (case_eq && class_case_eq_defined(c, pred)) continue;
     const char *vn = nt_str(nt, recv, "name");

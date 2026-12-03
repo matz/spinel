@@ -50398,6 +50398,7 @@ static void an_pin_value_enum_yielders(Compiler *c) {
 }
 
 void analyze_program(Compiler *c) {
+  c->parsed_nodes = c->nt->count;
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
      `super` in Hash/Array subclasses on the NodeTable before any analysis
      pass inspects the AST, so written-name/symbol tracking and pruning see

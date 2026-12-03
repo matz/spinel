@@ -16539,6 +16539,16 @@ static sp_RbVal sp_poly_each_walk_answer(sp_RbVal v, sp_RbVal walk) {
   }
   return sp_poly_each_answer(v);
 }
+/* The answer of an each block over walk `w` (sp_poly_iter_walk): a
+   generator's `y.yield` returns it when the walk resumes (#feed's slot). */
+static void sp_poly_walk_feed(sp_RbVal w, sp_RbVal v) SP_UNUSED;
+static void sp_poly_walk_feed(sp_RbVal w, sp_RbVal v) {
+  if (!sp_enum_is_walker(w)) return;
+  sp_Enumerator *e = (sp_Enumerator *)w.v.p;
+  if (!e->gen) return;
+  e->feed = v; e->has_feed = TRUE;
+  sp_gc_wb((void *)e);
+}
 /* A Ruby Yielder packs multi-argument steps, including through its Proc. */
 static sp_Enumerator *sp_enum_mark_pair(sp_Enumerator *e) SP_UNUSED;
 static sp_Enumerator *sp_enum_mark_pair(sp_Enumerator *e) {

@@ -7338,7 +7338,26 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       emit_indent(b, indent + 1);
       buf_printf(b, "if (sp_enum_is_walker(_t%d)) (void)sp_poly_each_elem(_t%d, _t%d);\n", ta, ta, ti);
     }
-    { int sv_es = g_cg.loop.enum_item_empty_tmp;
+    /* the walk's value is read (twres): a generator's `y.yield` answers the
+       block's value, as CRuby's each hands it back, so a step with no
+       break, next or redo of its own runs as a value and feeds the walker
+       its answer (the walk pulled the element; nil was fed before) */
+    int feed_walk = twres && block >= 0 && nt_kind(nt, block) == NK_BlockNode &&
+                    !iter_step_needs_frame(c, block) && !subtree_has_loop_break(c, body);
+    if (feed_walk) {
+      Buf *sv_pre = g_pre; Buf sp = {0}, vb = {0};
+      g_pre = &sp;
+      IterStep st; emit_iter_step_open(c, block, 1, indent + 1, &st);
+      int sv_ind = g_indent; g_indent = indent + 1;
+      emit_iter_step_tail(c, &st, &vb);
+      g_indent = sv_ind;
+      g_pre = sv_pre;
+      buf_puts(b, sp.p ? sp.p : "");
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_poly_walk_feed(_t%d, %s);\n", ta, vb.p ? vb.p : "sp_box_nil()");
+      free(sp.p); free(vb.p);
+    }
+    else { int sv_es = g_cg.loop.enum_item_empty_tmp;
       g_cg.loop.enum_item_empty_tmp = item_empty_tmp;
       emit_loop_body(c, body, b, indent + 1);
       g_cg.loop.enum_item_empty_tmp = sv_es; }

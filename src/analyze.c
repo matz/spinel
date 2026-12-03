@@ -42520,10 +42520,11 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   return 1;
 }
 /* A name whose call takes a value or a block (`find_index(v)`,
-   `find_index { |x| .. }`), never both: a value beside a block leaves the
-   block unused. */
+   `find_index { |x| .. }`, `count(v)`, `count { |x| .. }`), never both: a
+   value beside a block leaves the block unused. */
 static int splat_value_or_block_name(const char *name) {
-  return sp_streq(name, "index") || sp_streq(name, "rindex") || sp_streq(name, "find_index");
+  return sp_streq(name, "index") || sp_streq(name, "rindex") || sp_streq(name, "find_index") ||
+         sp_streq(name, "count");
 }
 /* An arm of a dynamic send (`public_send(*args)`) on a receiver whose class
    only the run time knows takes the rest of the list into whatever builtin

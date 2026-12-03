@@ -11731,8 +11731,17 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           /* the SplatNode's own lowering: nil to [], a scalar to [v], any
              array kind rebuilt as a PolyArray */
           atmp_ty[a] = TY_POLY_ARRAY;
-          buf_printf(b, "sp_PolyArray *_t%d = ", atmp[a]); emit_expr(c, argv[a], b);
-          buf_printf(b, "; SP_GC_ROOT(_t%d); ", atmp[a]);
+          /* (its statements run in their place, after the arguments ahead
+             of it that ran, as emit_poly_arg_temp holds theirs) */
+          Buf spre = {0}, sval = {0};
+          Buf *sv_pre = g_pre;
+          if (ran && subtree_has_side_effect(c, argv[a])) g_pre = &spre;
+          emit_expr(c, argv[a], &sval);
+          g_pre = sv_pre;
+          buf_drain_to(&spre, b);
+          buf_printf(b, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", atmp[a], sval.p ? sval.p : "NULL", atmp[a]);
+          free(sval.p);
+          ran |= subtree_has_side_effect(c, argv[a]);
           continue;
         }
         Repr ar = repr_of(c, argv[a]);
@@ -29451,8 +29460,13 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
      variable too, which a later argument can reassign (`a.push(x + 1,
      (x = 5; a.size))`): left in place,
      `k.push(k[-2], k[-2])` read its second argument from the Array the first
-     push had grown, and `a.push(5, last(a))` ran last on it. */
-  int push_reads = push_args_read_before_pushes(c, id);
+     push had grown, and `a.push(5, last(a))` ran last on it. Not on a boxed
+     receiver: its dispatch holds every argument, in order, before any arm
+     pushes (string_group_at leaves them to it too), and one bound ahead
+     here ran before the dispatch read a variable beside it that it rebinds:
+     `b.push(s, (s = +"new"; "w"))` pushed the new String. */
+  int push_reads = push_args_read_before_pushes(c, id) &&
+                   !(recv >= 0 && repr_of(c, recv).as_ty == TY_POLY);
   if (push_reads)
     for (int i = nrecv; i < nop; i++) {
       /* (but a value with no C value of its own -- a literal nil -- which

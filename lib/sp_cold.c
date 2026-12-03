@@ -6770,6 +6770,58 @@ sp_PolyArray *sp_encoding_list(void) {
     sp_PolyArray_push(a, sp_box_encoding((sp_Encoding){ sp_encoding_list_names[i] }));
   return a;
 }
+/* Encoding#names, Encoding.name_list and Encoding.aliases, as CRuby 4.0
+   lists them: the names and aliases in CRuby's order (sp_encoding_names),
+   then the special names, "locale" (UTF-8), "external" and "filesystem"
+   (the default external) and "internal" (the default internal, when one is
+   set) */
+static const char *const sp_enc_special_names[] = { "locale", "external", "filesystem", "internal" };
+static const char *sp_enc_special_target(int k) {
+  return k == 0 ? "UTF-8" : k < 3 ? sp_enc_default_ext : sp_enc_default_int;
+}
+static sp_strelem sp_enc_name_elem(const char *n) {
+  return sp_String_new_shared(sp_str_dup_external(n));
+}
+sp_StrArray *sp_encoding_names_of(sp_RbVal e) {
+  sp_StrArray *a = sp_StrArray_new();
+  SP_GC_ROOT(a);
+  const char *n = e.tag == SP_TAG_ENCODING ? e.v.s : NULL;
+  if (!n) return a;
+  sp_StrArray_push_e(a, sp_enc_name_elem(n));
+  for (int i = 0; sp_encoding_names[i][0]; i++)
+    if (!strcmp(sp_encoding_names[i][1], n) && strcmp(sp_encoding_names[i][0], n))
+      sp_StrArray_push_e(a, sp_enc_name_elem(sp_encoding_names[i][0]));
+  for (int k = 0; k < 4; k++) {
+    const char *t = sp_enc_special_target(k);
+    if (t && !strcmp(t, n)) sp_StrArray_push_e(a, sp_enc_name_elem(sp_enc_special_names[k]));
+  }
+  return a;
+}
+sp_StrArray *sp_encoding_name_list(void) {
+  sp_StrArray *a = sp_StrArray_new();
+  SP_GC_ROOT(a);
+  for (int i = 0; sp_encoding_names[i][0]; i++) sp_StrArray_push_e(a, sp_enc_name_elem(sp_encoding_names[i][0]));
+  for (int k = 0; k < 4; k++) sp_StrArray_push_e(a, sp_enc_name_elem(sp_enc_special_names[k]));
+  return a;
+}
+sp_StrStrHash *sp_encoding_aliases(void) {
+  sp_StrStrHash *h = sp_StrStrHash_new();
+  SP_GC_ROOT(h);
+  for (int i = 0; sp_encoding_names[i][0]; i++) {
+    if (!strcmp(sp_encoding_names[i][0], sp_encoding_names[i][1])) continue;
+    const char *k = sp_str_dup_external(sp_encoding_names[i][0]);
+    SP_GC_ROOT(k);
+    sp_StrStrHash_set_e(h, k, sp_enc_name_elem(sp_encoding_names[i][1]));
+  }
+  for (int k = 0; k < 4; k++) {
+    const char *t = sp_enc_special_target(k);
+    if (!t) continue;
+    const char *kn = sp_str_dup_external(sp_enc_special_names[k]);
+    SP_GC_ROOT(kn);
+    sp_StrStrHash_set_e(h, kn, sp_enc_name_elem(t));
+  }
+  return h;
+}
 /* force_encoding with an Encoding or a name known only at run time: 1 for
    ASCII-8BIT, 0 for UTF-8 or US-ASCII, -1 for an encoding spinel has no tag
    for. A bad argument raises as CRuby's does. */

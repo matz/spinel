@@ -7366,6 +7366,15 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   if (emit_array_hash_literal_expr(c, id, b, nt, ty_k)) return;
   if (emit_if_expr(c, id, b, nt, ty_k)) return;
   if (ty_k == NK_CallNode) { emit_call(c, id, b); return; }
+  if (nt_is_super_kind(ty_k) && upl_call_site(c, id)) {
+    int sv = g_upl_wrapped;
+    g_upl_wrapped = id;
+    buf_puts(b, "({ "); emit_upl_call(c, id, b); buf_puts(b, " ");
+    emit_expr(c, id, b);
+    buf_puts(b, "; })");
+    g_upl_wrapped = sv;
+    return;
+  }
   if (nt_is_super_kind(ty_k)) {
     if (!emit_super_inline(c, id, b, 0, 1)) emit_reading_no_value(c, id, emit_super, b);
     return;

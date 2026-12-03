@@ -50397,6 +50397,245 @@ static void an_pin_value_enum_yielders(Compiler *c) {
   }
 }
 
+/* warn(uplevel: n) prints the location of the frame n levels up, which a
+   compiled program has no stack of source lines to read. CRuby counts a
+   method's frame, and for a block given to a builtin iterator two frames,
+   the block's and the iterator's, both at the line of the iterator's call.
+   mark_warn_uplevel decides what each warn and each call records:
+     - the frames of a warn in blocks given to builtin iterators (upl_blocks)
+       are known where it is written: a level within them prints the
+       iterator's line (warn_upl 3, warn_upl_text), and a level past them
+       is the enclosing def's (warn_upl 1, warn_upl_level), or "warning: "
+       alone at the main program's top level (warn_upl 2);
+     - a def whose frame such a level reaches needs it; a def that calls a
+       method needing k levels from a call site that stands for s frames
+       (the call's own and its blocks') needs k - s;
+     - a def needing a level, and each def of a needing name, records its
+       frame at entry (Scope.upl_id, sp_upl_enter). Each call of a needing
+       name records its site (upl_text, upl_n, upl_tail: its frames' lines
+       and where the count goes past them, sp_upl_call): 1 to the frame of
+       the def it is in, which records one; 2 past the main program, which
+       prints no location; 0 nowhere the count can follow;
+     - a warn in another block, a lambda, a class body or a yielding def's
+       body stays refused, and so does a call whose count would have to go
+       on past such a frame (upl_site -1, upl_refuse_at), unless the call
+       runs a method that records no frame (upl_call_site). */
+static int upl_uplevel_of(const NodeTable *nt, int id) {
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc < 1 || nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) return 0;
+  int en = 0; const int *elems = nt_arr(nt, argv[argc - 1], "elements", &en);
+  for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, elems[e]) != NK_AssocNode) continue;
+    int key = nt_ref(nt, elems[e], "key"), val = nt_ref(nt, elems[e], "value");
+    if (nt_kind(nt, key) != NK_SymbolNode || !sp_streq(nt_str(nt, key, "value"), "uplevel")) continue;
+    if (val < 0 || nt_kind(nt, val) != NK_IntegerNode) return 0;
+    /* (a literal past any stack is one level past the main program) */
+    long long n = nt_int(nt, val, "value", 0);
+    return n < 1 ? 0 : n > 1000000 ? 1000000 : (int)n;
+  }
+  return 0;
+}
+/* A builtin iterator that runs its block before it returns, as one frame
+   of its own, by its receiver's class: Array#each, #map and #select,
+   Integer#times and #upto, Hash#each and #fetch, and Kernel#loop.
+   Enumerable's methods (each_slice, Hash#map, Range#map, sort_by)
+   call #each, a third frame, and are not counted; neither is a call the
+   plan binds to a method of the program (a reopening, or a class of its
+   own with a fetch, on its own receivers) */
+static int upl_builtin_iterator(Compiler *c, int call) {
+  const char *nm = nt_str(c->nt, call, "name");
+  if (!nm || cplan_user(c, call).dispatch != CP_NONE) return 0;
+  int recv = nt_ref(c->nt, call, "receiver");
+  if (recv < 0) return sp_streq(nm, "loop");
+  TyKind t = comp_ntype(c, recv);
+  if (ty_is_array(t)) return sp_streq(nm, "each") || sp_streq(nm, "map") || sp_streq(nm, "select");
+  if (ty_is_hash(t)) return sp_streq(nm, "each") || sp_streq(nm, "fetch");
+  if (t == TY_INT) return sp_streq(nm, "times") || sp_streq(nm, "upto");
+  return 0;
+}
+/* The frame node id runs in, past the blocks of builtin iterators (and the
+   bodies of `for` loops) around it, whose calls go into blk[] innermost
+   first (*nblk of them): 1 a def's
+   body, with *def its node; 2 the main program's top level; 3 a frame the
+   count cannot follow (another block, a lambda, a class body, BEGIN/END,
+   with *def its node; a required file's top level, *def -1) */
+static int upl_frame_of(Compiler *c, const int *par, int id, int *def, int *blk, int *nblk) {
+  const NodeTable *nt = c->nt;
+  *def = -1; *nblk = 0;
+  for (int p = par[id], ch = id; p >= 0; ch = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) { *def = p; return 1; }
+    /* a `for` body runs as a block given to each, at the `for`'s line */
+    if (k == NK_ForNode && ch == nt_ref(nt, p, "statements")) {
+      blk[(*nblk)++] = p;
+      continue;
+    }
+    if (k == NK_BlockNode) {
+      int call = par[p];
+      if (call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == p &&
+          upl_builtin_iterator(c, call)) {
+        blk[(*nblk)++] = call;
+        ch = p; p = call;
+        continue;
+      }
+      *def = p; return 3;
+    }
+    if (k == NK_LambdaNode || k == NK_PostExecutionNode || k == NK_PreExecutionNode ||
+        nt_is_module_body_kind(k)) { *def = p; return 3; }
+    (void)ch;
+  }
+  const char *fp = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+  return fp && nt->source_file && sp_streq(fp, nt->source_file) ? 2 : 3;
+}
+/* "file:line: warning: " of node id, after `sep`, onto the text in out
+   (cap bytes): its position, else the nearest enclosing node's (a call a
+   desugar made); 0 for none or no room */
+static int upl_line_text(Compiler *c, const int *par, int id, const char *sep, char *out, size_t cap) {
+  const NodeTable *nt = c->nt;
+  int at = id;
+  while (at >= 0 && nt_int(nt, at, "node_line", 0) <= 0) at = par[at];
+  if (at < 0) return 0;
+  const char *fp = nt_file_path(nt, (int)nt_int(nt, at, "node_file", 0));
+  if (!fp || !*fp) fp = nt->source_file ? nt->source_file : "-";
+  /* a required file's absolute path, as its __FILE__ (sp_required_file_path) */
+  char *abs = nt->source_file && !sp_streq(fp, nt->source_file) ? realpath(fp, NULL) : NULL;
+  size_t len = strlen(out);
+  int w = snprintf(out + len, cap - len, "%s%s:%lld: warning: ", sep, abs ? abs : fp, nt_int(nt, at, "node_line", 0));
+  free(abs);
+  return w > 0 && (size_t)w < cap - len;
+}
+/* Room for n frames' "file:line: warning: " texts: the longest path the
+   program has, absolute for a required file, and the line and the words */
+static size_t upl_text_cap(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  size_t longest = nt->source_file ? strlen(nt->source_file) : 0;
+  if (longest < PATH_MAX) longest = PATH_MAX;
+  (void)nt;
+  return (size_t)(n > 0 ? n : 1) * (longest + 64) + 1;
+}
+/* The method name call id runs: its own, or a super's def's */
+static const char *upl_call_name(const NodeTable *nt, const int *par, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_CallNode) return nt_str(nt, id, "name");
+  if (!nt_is_super_kind(k)) return NULL;
+  for (int p = par[id]; p >= 0; p = par[p])
+    if (nt_kind(nt, p) == NK_DefNode) return nt_str(nt, p, "name");
+  return NULL;
+}
+static int upl_name_index(const char **names, int nnames, const char *nm) {
+  for (int k = 0; nm && k < nnames; k++) if (sp_streq(names[k], nm)) return k;
+  return -1;
+}
+static void mark_warn_uplevel(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0;
+  for (int id = an_calls_named_first(c, "warn"); id >= 0 && !any; id = an_calls_named_next(id))
+    any = nt_kind(nt, id) == NK_CallNode && upl_uplevel_of(nt, id) > 0;
+  if (!any) return;
+  const int *par = nt_parents(nt);
+  /* (the frames of the blocks and `for` bodies around a node, innermost
+     first: no more than the nodes there are) */
+  int nn = nt->count, nblk, def;
+  int *blk = malloc(sizeof *blk * (size_t)(nn > 0 ? nn : 1));
+  int *need = calloc((size_t)nn, sizeof *need);   /* by def node; -1 a yielding def */
+  for (int i = 0; i < c->nscopes; i++) {
+    int dn = c->scopes[i].def_node;
+    if (dn >= 0 && dn < nn && c->scopes[i].yields) need[dn] = -1;
+  }
+  for (int id = an_calls_named_first(c, "warn"); id >= 0; id = an_calls_named_next(id)) {
+    int lv = nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "warn_line", 0) > 0 ? upl_uplevel_of(nt, id) : 0;
+    if (!lv) continue;
+    int fr = upl_frame_of(c, par, id, &def, blk, &nblk);
+    if (fr == 3 || (fr == 1 && (def >= nn || need[def] < 0))) continue;
+    if (lv <= 2 * nblk) {
+      size_t tcap = upl_text_cap(c, 1);
+      char *t = malloc(tcap); t[0] = 0;
+      if (upl_line_text(c, par, blk[(lv - 1) / 2], "", t, tcap)) {
+        nt_node_set_int(nt, id, "warn_upl", 3);
+        nt_node_set_str(nt, id, "warn_upl_text", t);
+      }
+      free(t);
+    }
+    else if (fr == 2) nt_node_set_int(nt, id, "warn_upl", 2);
+    else {
+      int r = lv - 2 * nblk;
+      if (r > need[def]) need[def] = r;
+      nt_node_set_int(nt, id, "warn_upl", 1);
+      nt_node_set_int(nt, id, "warn_upl_level", r);
+    }
+  }
+  /* the levels a name needs, the most of the defs it may run; the callers
+     of a name pass on what their call's frames do not cover */
+  const char **names = NULL; int *nneed = NULL, nnames = 0;
+  for (int changed = 1; changed; ) {
+    changed = 0;
+    nnames = 0;
+    for (int i = 0; i < c->nscopes; i++) {
+      Scope *s = &c->scopes[i];
+      int dn = s->def_node;
+      if (dn < 0 || dn >= nn || need[dn] <= 0 || !s->name) continue;
+      int k = upl_name_index(names, nnames, s->name);
+      if (k < 0) {
+        names = realloc(names, (size_t)(nnames + 1) * sizeof *names);
+        nneed = realloc(nneed, (size_t)(nnames + 1) * sizeof *nneed);
+        k = nnames++;
+        names[k] = s->name; nneed[k] = 0;
+      }
+      if (need[dn] > nneed[k]) nneed[k] = need[dn];
+    }
+    for (int id = 0; id < nn; id++) {
+      int k = upl_name_index(names, nnames, upl_call_name(nt, par, id));
+      if (k < 0) continue;
+      int fr = upl_frame_of(c, par, id, &def, blk, &nblk);
+      int more = nneed[k] - 1 - 2 * nblk;
+      if (fr == 1 && def < nn && need[def] >= 0 && more > need[def]) { need[def] = more; changed = 1; }
+    }
+  }
+  /* a def needing a level records its frame, and so does each def of a
+     needing name, so the one a call reaches takes the call's site whichever
+     class's it is (a subclass's that calls super, for one) */
+  unsigned char *marked = calloc((size_t)nn, 1);
+  for (int i = 0; i < c->nscopes; i++) {
+    Scope *s = &c->scopes[i];
+    int dn = s->def_node;
+    if (dn < 0 || dn >= nn || need[dn] < 0) continue;
+    if (need[dn] > 0 || upl_name_index(names, nnames, s->name) >= 0) marked[dn] = 1;
+  }
+  for (int i = 0; i < c->nscopes; i++) {
+    Scope *s = &c->scopes[i];
+    int dn = s->def_node;
+    if (dn >= 0 && dn < nn && marked[dn]) s->upl_id = upl_name_index(names, nnames, s->name) + 2;
+    /* (the levels it reads past its caller: none lets a call it is the one
+       target of go uncounted, upl_call_site) */
+    if (dn >= 0 && dn < nn && need[dn] > 0) nt_node_set_int(nt, dn, "upl_need", need[dn]);
+  }
+  for (int id = 0; id < nn; id++) {
+    int k = upl_name_index(names, nnames, upl_call_name(nt, par, id));
+    if (k < 0) continue;
+    int fr = upl_frame_of(c, par, id, &def, blk, &nblk);
+    int tail = fr == 2 ? 2 : fr == 1 && def < nn && marked[def] ? 1 : 0;
+    /* the frames' lines, each after a \x01: the call's, then each block's
+       iterator call twice (the block's frame and the iterator's) */
+    size_t tcap = upl_text_cap(c, 1 + 2 * nblk);
+    char *t = malloc(tcap); t[0] = 0;
+    int ok = upl_line_text(c, par, id, "", t, tcap);
+    for (int j = 0; ok && j < 2 * nblk; j++) ok = upl_line_text(c, par, blk[j / 2], "\x01", t, tcap);
+    if (!ok || (tail == 0 && nneed[k] > 1 + 2 * nblk)) {
+      nt_node_set_int(nt, id, "upl_site", -1);
+      if (fr == 3 && def >= 0) nt_node_set_int(nt, id, "upl_refuse_at", def + 1);
+    }
+    else {
+      nt_node_set_int(nt, id, "upl_site", 1);
+      nt_node_set_int(nt, id, "upl_n", 1 + 2 * nblk);
+      nt_node_set_int(nt, id, "upl_tail", tail);
+      nt_node_set_int(nt, id, "upl_id", k + 2);
+      nt_node_set_str(nt, id, "upl_text", t);
+    }
+    free(t);
+  }
+  free(marked); free(names); free(nneed); free(need); free(blk);
+}
+
 void analyze_program(Compiler *c) {
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
      `super` in Hash/Array subclasses on the NodeTable before any analysis
@@ -50453,6 +50692,7 @@ void analyze_program(Compiler *c) {
   /* once more on the settled types, which tell a builtin receiver's call
      from a program method's (cr_recv_builtin_value) */
   AN_STEP_V("compute_reachable", compute_reachable(c, 2));
+  mark_warn_uplevel(c);
   /* the cells the reached code reads, now that no entry is made or reached anew */
   AN_STEP_V("ver_cells_settle", ver_cells_settle(c));
   /* The census again, on what this pass reached: it opens the instances of

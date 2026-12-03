@@ -7338,6 +7338,74 @@ void sp_poly_warn_line(sp_RbVal v, sp_File *f) {
   sp_File_write_bytes(f, line, n + 1);
 }
 
+/* warn(uplevel: n)'s frames (mark_warn_uplevel, src/analyze.c), on the
+   container-walk path: it is per fiber and thread, and each longjmp gives
+   it back the depth its landing recorded, so a frame a raise leaves is
+   dropped there. A call pushes its site (UPL_CALL, b its method's name id)
+   just ahead of the call and drops it after the call (sp_upl_drop), so a
+   builtin of the name leaves nothing; the method takes it at entry when it
+   is on top and has its id, and is an UPL_FRAME with that site (a: NULL
+   for a frame entered another way) until it returns. Arguments evaluated
+   in between push and take their own sites above it. */
+int sp_upl_call(const sp_upl_site *s, int id) {
+  return sp_poly_recur_push(SP_POLY_RECUR_UPL_CALL, s, (const void *)(intptr_t)id);
+}
+
+void sp_upl_drop(int *mark) {
+  if (sp_poly_recur_top > *mark) sp_poly_recur_pop(*mark);
+}
+
+int sp_upl_enter(int id) {
+  int top = sp_poly_recur_top;
+  if (top > 0 && sp_poly_recur_stack[top - 1].kind == SP_POLY_RECUR_UPL_CALL &&
+      sp_poly_recur_stack[top - 1].b == (const void *)(intptr_t)id) {
+    sp_poly_recur_stack[top - 1].kind = SP_POLY_RECUR_UPL_FRAME;
+    sp_poly_recur_stack[top - 1].b = NULL;
+    return top - 1;
+  }
+  return sp_poly_recur_push(SP_POLY_RECUR_UPL_FRAME, NULL, NULL);
+}
+
+void sp_upl_leave(int *mark) {
+  if (sp_poly_recur_top > *mark) sp_poly_recur_pop(*mark);
+}
+
+static int sp_upl_frame_below(int i) {
+  while (--i >= 0 && sp_poly_recur_stack[i].kind != SP_POLY_RECUR_UPL_FRAME) {}
+  return i;
+}
+
+/* The prefix of warn(uplevel: up) where `up` counts from the innermost
+   recorded frame's call: each site's frames, then, past them, the frame of
+   the def the call is in (tail 1), the end of the program (tail 2), or a
+   frame nothing recorded */
+const char *sp_upl_prefix(sp_int up) {
+  int i = sp_upl_frame_below(sp_poly_recur_top);
+  for (;;) {
+    const sp_upl_site *s = i >= 0 ? (const sp_upl_site *)sp_poly_recur_stack[i].a : NULL;
+    if (!s) break;
+    if (up <= s->n) return s->locs[up - 1];
+    up -= s->n;
+    if (s->tail == 2) return "warning: ";
+    if (s->tail != 1) break;
+    i = sp_upl_frame_below(i);
+  }
+  sp_raise_cls("NotImplementedError", "warn(uplevel:) of a frame entered through a Method object or another call that records nothing");
+}
+
+void sp_upl_warn_write(const char *t, sp_File *f) {
+  sp_File_write_bytes(f ? f : sp_io_stderr(), t, sp_str_byte_len(t));
+}
+/* warn's prefix and messages, as one text; NULL for no messages, which
+   writes nothing (an empty Array message writes the prefix alone) */
+const char *sp_upl_warn_text(const char *prefix, sp_RbVal msgs) {
+  if (sp_poly_arr_len(msgs) == 0) return NULL;
+  const char *t = sp_poly_warn_text(msgs);
+  if (!t) t = sp_str_empty;
+  SP_GC_ROOT_STR(t);
+  return sp_str_concat(prefix, t);
+}
+
 sp_int sp_array_fill_range(sp_Range r0, sp_int *n) {
   sp_Range r = sp_range_ix(r0);
   sp_int len = *n, s = r.nobeg ? 0 : r.first, e;

@@ -32237,6 +32237,26 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   return 1;
 }
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (upl_call_site(c, id)) {
+    int sv = g_upl_wrapped;
+    g_upl_wrapped = id;
+    /* a call a valued break wraps runs in the prelude (emit_brk_wrapped_call):
+       its site is recorded there, ahead of it, until the statement's end */
+    if (id != g_brk_skip_id && call_breaks(c, id)) {
+      Buf ub = {0, 0, 0};
+      emit_upl_call(c, id, &ub);
+      emit_indent(g_pre, g_indent); buf_puts(g_pre, ub.p ? ub.p : ""); buf_puts(g_pre, "\n");
+      free(ub.p);
+      emit_call(c, id, b);
+      g_upl_wrapped = sv;
+      return;
+    }
+    buf_puts(b, "({ "); emit_upl_call(c, id, b); buf_puts(b, " ");
+    emit_call(c, id, b);
+    buf_puts(b, "; })");
+    g_upl_wrapped = sv;
+    return;
+  }
   if (emit_core_class_aref_test(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;

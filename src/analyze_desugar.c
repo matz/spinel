@@ -5743,6 +5743,37 @@ static int mrv_then_self(Compiler *c, int r) {
 static int mutator_local_name(const char *nm) {
   return sp_str_mutator(nm, SP_MUT_LOCAL);
 }
+/* Is call `id` what a `defined?` asks of: its value, through parentheses
+   around one statement, or a receiver of the chain of calls that value is?
+   `defined?((f; s) << x)` looks the method up on the receiver's value and
+   answers "method"; the call moved into the parentheses would leave the
+   expression `(f; s << x)`, which answers "expression". The answer is
+   kept on the call ("defined_asked"): desugar_defined_method_call later
+   takes the call out of the parentheses around it, which the parent map
+   then no longer leads through. */
+static int mrv_asked_by_defined(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_int(nt, id, "defined_asked", 0)) return 1;
+  const int *par = comp_parent_map(c);
+  for (int cur = id, p = par[id]; p >= 0; cur = p, p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefinedNode) {   /* its one child is the value */
+      nt_node_set_int(nt, id, "defined_asked", 1);
+      return 1;
+    }
+    if (pk == NK_StatementsNode) {
+      int bn = 0; nt_arr(nt, p, "body", &bn);
+      int pp = par[p];
+      if (bn != 1 || pp < 0 || nt_kind(nt, pp) != NK_ParenthesesNode) return 0;
+      continue;
+    }
+    if (pk == NK_ParenthesesNode) continue;
+    if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == cur &&
+        nt_kind(nt, nt_ref(nt, p, "block")) != NK_BlockNode) continue;
+    return 0;
+  }
+  return 0;
+}
 int desugar_mutator_receiver_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -5753,6 +5784,8 @@ int desugar_mutator_receiver_value(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
     if (!nm || r < 0 || !sp_str_mutator(nm, SP_MUT_LOCAL) || nt_ref(nt, id, "block") >= 0) continue;
+    /* defined? runs no call of the chain it asks of, this one included */
+    if (mrv_asked_by_defined(c, id)) continue;
     int args = nt_ref(nt, id, "arguments");
     /* an argument that writes a variable runs after the receiver: moved
        into an arm, or onto a re-read of the variable, it would replace the

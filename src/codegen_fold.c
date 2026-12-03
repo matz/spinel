@@ -13247,13 +13247,20 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         if (root) buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", ht);
         buf_puts(g_pre, "\n");
       }
-else {
+      else if (at == TY_STRING && hb.p) {
+        /* Hold as a rooted handle (matching emit_arg_temp) so later arguments
+           that grow or replace the String preserve its identity and content. */
+        buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", ht, hb.p, ht);
+        free(hb.p);
+        ran_first_bind_o(argv[k], ht, ht, 0);
+        snprintf(g_argov_text[g_n_argov - 1], ARGOV_TEXT_LEN, "SP_STR_B(_t%d)", ht);
+        continue;
+      }
+      else {
         emit_ctype(c, at, g_pre);
-        /* (one-String mode: the bytes face of a String of either face) */
-        if (at == TY_STRING && hb.p) buf_printf(g_pre, " _t%d = SP_STR_B(%s);", ht, hb.p);
         /* ...and the handle of one a handle temp takes (a splat's element
            spread into a String parameter, read as its bytes) */
-        else if (at == TY_STRBUF && hb.p) buf_printf(g_pre, " _t%d = SP_STR_HDL(%s);", ht, hb.p);
+        if (at == TY_STRBUF && hb.p) buf_printf(g_pre, " _t%d = SP_STR_HDL(%s);", ht, hb.p);
         else buf_printf(g_pre, " _t%d = %s;", ht, hb.p ? hb.p : "0");
         if (root && at == TY_STR_RANGE) { buf_puts(g_pre, " "); emit_gc_root_tmp_refs(c, at, ht, g_pre); }
         else if (root) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", ht);

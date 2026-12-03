@@ -12211,6 +12211,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (!c->classes[k].ctor_reachable) continue;
       if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;
     }
+    /* (a Hash or a Range the program reopens with the method has
+       instances with no `new` of the program's: a Hash literal beside
+       the Array) */
+    if (reopen_owner_of(c, id, CORE_HASH, name) >= 0 || reopen_owner_of(c, id, CORE_RANGE, name) >= 0) return TY_POLY;
   }
   /* promote: a reducer whose total can leave the word (above) */
   { TyKind pr; if (infer_promote_reducer(c, id, rt, &pr)) return pr; }

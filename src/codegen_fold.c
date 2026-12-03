@@ -3252,7 +3252,9 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     else {
       emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
       int save = g_indent; g_indent += 1;
+      int arm = step_arm_begin();
       emit_boxed(c, bb[bn - 1], &kb); g_indent = save;
+      step_arm_end(c, arm);
     }
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tk, kb.p ? kb.p : "sp_box_nil()", tk); free(kb.p);
@@ -3301,7 +3303,9 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     if (!emit_block_cond_next(c, block, g_indent + 1, &cb)) {
       emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
       int save = g_indent; g_indent += 1;
+      int arm = step_arm_begin();
       emit_cond(c, bb[bn - 1], &cb); g_indent = save;
+      step_arm_end(c, arm);
     }
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "int _t%d = (%s) ? 1 : 0;\n", tc, cb.p ? cb.p : "0"); free(cb.p);
@@ -3357,7 +3361,9 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     if (!emit_block_cond_next(c, block, g_indent + 2, &cb)) {
       emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 2);
       int save = g_indent; g_indent += 2;
+      int arm = step_arm_begin();
       emit_cond(c, bb[bn - 1], &cb); g_indent = save;
+      step_arm_end(c, arm);
     }
     emit_indent(g_pre, g_indent + 2);
     buf_printf(g_pre, is_sw ? "if (%s) {\n" : "if (!(%s)) {\n", cb.p ? cb.p : "0"); free(cb.p);
@@ -7613,7 +7619,10 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   }
   emit_iter_step_lead(c, body, bn - 1, g_pre, bi);
   int sv = g_indent; g_indent = bi;
+  /* (the tail as the leading statements: the block's own call, not the arm's, step_arm_begin) */
+  int arm = step_arm_begin();
   Buf cb; memset(&cb, 0, sizeof cb); emit_expr(c, bb[bn - 1], &cb);
+  step_arm_end(c, arm);
   g_indent = sv;
   /* Ruby truthiness: a poly condition consults the tag, a nil/void one is
      constant false, and every other type is truthy even at zero. */

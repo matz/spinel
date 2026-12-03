@@ -717,6 +717,14 @@ void sp_main_stack_run(void (*body)(void)) {
       if (p[0] != 0) { dup2(p[0], 0); close(p[0]); }
     }
   }
+#ifdef __EMSCRIPTEN__
+  /* Emscripten maps the stack (wasi-libc's mmap fails, so wasm32-wasi falls
+     through to the same) but has no context to switch to it with
+     (lib/emscripten/sp_em.c): the body runs on the stack the link gave main,
+     -sSTACK_SIZE's */
+  body();
+  return;
+#endif
   size_t guard = sp_fiber_guard();
   size_t want = sp_main_stack_bytes();
   char *base = MAP_FAILED;

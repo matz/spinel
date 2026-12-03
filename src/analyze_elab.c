@@ -5854,7 +5854,8 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
                   x->r->walk && x->r->walk->region > 0;
         const char *wn = unk ? lr_written_name(nt, av[i]) : NULL;
         if (wn && (is_builtin_class_name(wn) || is_builtin_module_const_name(wn)) && comp_class_index(x->c, wn) < 0) unk = 0;
-        if (unk || nt_int(nt, node, "mixin_hook_unknown", 0)) nt_node_set_int((NodeTable *)nt, node, "mixin_hook_unknown", unk);
+        /* (set, never cleared: a later argument, or a record rebuilt without the walk, fires no hook of this one) */
+        if (unk) nt_node_set_int((NodeTable *)nt, node, "mixin_hook_unknown", 1);
       }
       /* `include M unless include?(M)` (desugar_guarded_include): an ancestor
          already, M is included again by nothing, and its hook does not fire */

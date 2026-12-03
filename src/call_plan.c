@@ -10769,6 +10769,7 @@ typedef struct SelfOnlyFacts {
   const char **bnamed; int nbnamed;   /* a Method maker's names, when nothing reaches up from its Method */
   int bdynamic;
   signed char *settled;               /* override_settled per scope: 0 unknown, 1 no, 2 yes */
+  int rdynamic;   /* a computed name given to a Class receiver the analysis does not pin */
 } SelfOnlyFacts;
 static int sof_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -10840,8 +10841,10 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
       NodeKind ak = nt_kind(nt, av[j]);
       const char *v = ak == NK_SymbolNode ? nt_str(nt, av[j], "value")
                     : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
+      int rv = nt_ref(nt, ids[i], "receiver");
       if (v) sof_push(bound ? &fp->bnamed : &fp->named, bound ? &fp->nbnamed : &fp->nnamed, bound ? &cbnamed : &cnamed, v);
       else if (bound) fp->bdynamic = 1;
+      else if (is_method_relocating_call(cn) && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) fp->rdynamic = 1;
       else fp->dynamic = 1;
     }
   }
@@ -10863,6 +10866,12 @@ int cplan_scope_runs_only_inherited(Compiler *c, int e) {
     return 0;
   const SelfOnlyFacts *f = self_only_facts(c);
   if (f->dynamic || sof_count(f->named, f->nnamed, en)) return 0;
+  /* (an alias_method, remove_method or instance_method of a computed name reaches e only through its class or a
+     descendant, which a receiver the analysis does not pin can be only when that Class value escapes: aasm's
+     `klass.__send__(:alias_method, "#{name}_#{namespace}", name)` names no method of Date) */
+  if (f->rdynamic)
+    for (int k = 0; k < c->nclasses; k++)
+      if (is_descendant(c, k, es->class_id) && class_value_escapes(c, k)) return 0;
   /* another method of the name calling super: e's own super is not one */
   int sup = sof_count(f->sup, f->nsup, en);
   return sup - (sup && scope_calls_super(c, e)) == 0;

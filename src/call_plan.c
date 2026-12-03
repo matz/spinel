@@ -16994,13 +16994,43 @@ int cplan_block_arg(Compiler *c, int id, const char **cn) {
   if (id >= 0 && id < c->nt->count && nt_safe_nav(c->nt, id)) return CB_BINDS;
   return cplan_block_arg_value(c, id, cn);
 }
+/* Where a program defines a to_proc (and no respond_to? or
+   respond_to_missing?), does one reach a value of builtin type ft: its
+   class, or a core ancestor of it, reopened with one? A to_proc of a class
+   of the program's own (`class ToP; def to_proc`) does not, and `&[1]`
+   keeps its TypeError. */
+static int cplan_block_conv_user_reaches(Compiler *c, TyKind ft) {
+  if (!an_name_binder_free(c, "respond_to?") || !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 1;
+  if (ty_is_object(ft) || ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID) return 1;
+  const char *cls = ft == TY_BOOL ? NULL : conv_cls_name_of(c, ft);
+  if (!cls || !cls[0]) return 1;
+  int k = comp_builtin_class_named(c, cls);
+  /* (a top-level `def to_proc` is a private method of Object, which the
+     `&` conversion calls on a builtin value too) */
+  if (call_target(c, -1, -1, "to_proc", CT_TOP, NULL) >= 0) return 1;
+  if (k >= 0 && comp_method_in_chain(c, k, "to_proc", NULL) >= 0) return 1;
+  const char *anc = core_class_ancestors(cls);
+  if (!anc) return 1;
+  for (const char *p = anc; p; ) {
+    size_t len; const char *nx = core_ancestor_step(p, &len);
+    char nm[64];
+    if (len >= sizeof nm) return 1;
+    memcpy(nm, p, len); nm[len] = 0;
+    int ak = comp_builtin_class_named(c, nm);
+    if (ak >= 0 && comp_method_in_chain(c, ak, "to_proc", NULL) >= 0) return 1;
+    p = nx;
+  }
+  return 0;
+}
 int cplan_block_arg_value(Compiler *c, int id, const char **cn) {
   const NodeTable *nt = c->nt;
   *cn = NULL;
   int blk = id >= 0 && id < nt->count && nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1;
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !cplan_block_conv_builtin(c)) return CB_BINDS;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return CB_BINDS;
   int fe = nt_ref(nt, blk, "expression");
   if (fe < 0) return CB_BINDS;
+  if (!cplan_block_conv_builtin(c) && (repr_of(c, fe).kind == RK_BOXED || cplan_block_conv_user_reaches(c, repr_of(c, fe).as_ty)))
+    return CB_BINDS;
   *cn = cplan_block_no_proc_class(c, blk, fe);
   if (!*cn) {
     Repr fr = repr_of(c, fe);

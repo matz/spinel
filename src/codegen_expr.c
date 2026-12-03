@@ -2730,8 +2730,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         free(srefW2.p);
       }
       else if (emit_strbuf_write_handle(c, v, b)) { }
-      /* a route that hands on the handle (`@a = yield`, emit_strbuf_route) */
-      else if (emit_strbuf_route(c, v, b)) { }
       else {
         buf_puts(b, "SP_STR_HDL(");
         emit_str_expr(c, v, b);
@@ -3070,16 +3068,22 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     if (held && h.idx >= 0) {
       /* --share-strings: a class variable holding the shared handle */
       Buf sref; memset(&sref, 0, sizeof sref);
-      if (holder_static_handle_buf(c, id, &sref)) {
-        emit_strbuf_slot_read(c, id, repr_of(c, id), sref.p, b);
-        free(sref.p);
-        return 1;
-      }
-      holder_slot_buf(c, &h, &sref);
       /* a variable the program removes may be unset where it is read:
          CRuby's NameError then (remove_class_variable) */
       const char *rnm = nt_str(nt, id, "name");
       int chk = h.cid >= 0 && cvar_removed_somewhere(c, rnm);
+      if (holder_static_handle_buf(c, id, &sref)) {
+        if (chk) {
+          buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, rnm + 2);
+          emit_cvar_name_error(c, h.cid, rnm, b);
+          buf_puts(b, "), ");
+        }
+        emit_strbuf_slot_read(c, id, repr_of(c, id), sref.p, b);
+        if (chk) buf_puts(b, ")");
+        free(sref.p);
+        return 1;
+      }
+      holder_slot_buf(c, &h, &sref);
       if (chk) {
         buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, rnm + 2);
         emit_cvar_name_error(c, h.cid, rnm, b);
@@ -5035,9 +5039,7 @@ static int emit_array_hash_literal_body(Compiler *c, int id, Buf *b, const NodeT
         }
         else {
           Buf el; memset(&el, 0, sizeof el);
-          /* (a published String before an element that can change it is
-             boxed as its handle: emit_boxed_operand) */
-          emit_boxed_operand(c, els, n, j, &el);
+          emit_boxed(c, els[j], &el);
           emit_indent(g_pre, g_indent);
           buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", t);
           buf_puts(g_pre, el.p ? el.p : "");
@@ -5271,13 +5273,7 @@ else {
       }
       Buf vb; memset(&vb, 0, sizeof vb);
       if (sym_poly || poly_poly) {
-        /* (a published String before a pair that can change it is boxed as
-           its handle: emit_boxed_operand over the value and the pairs after) */
-        int *ops = sp_xmalloc(sizeof(int) * (size_t)(n - j));
-        ops[0] = val;
-        for (int j2 = j + 1; j2 < n; j2++) ops[j2 - j] = els[j2];
-        emit_boxed_operand(c, ops, n - j, 0, &vb);
-        free(ops);
+        emit_boxed(c, val, &vb);
       }
       /* a String value is held as its handle (elem_held), as an Array
          literal's element is */

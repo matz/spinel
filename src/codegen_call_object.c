@@ -2308,15 +2308,11 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           /* the handle the receiver publishes, run once here and read
              after the arguments */
           Buf hb; memset(&hb, 0, sizeof hb);
-          int routed = emit_strbuf_route(c, recv, &hb);
-          if (!routed) { emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb); routed = 1; }
-          if (routed) {
-            tsh = ++g_tmp;
-            emit_indent(g_pre, g_indent);
-            buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", tsh, hb.p, tsh);
-            buf_printf(&rsn, "_t%d ? sp_strbuf_read(_t%d) : (const char *)NULL", tsh, tsh);
-          }
-          else sn_late = 0;
+          emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
+          tsh = ++g_tmp;
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", tsh, hb.p, tsh);
+          buf_printf(&rsn, "_t%d ? sp_strbuf_read(_t%d) : (const char *)NULL", tsh, tsh);
           free(hb.p);
         }
         if (sn_hold) {

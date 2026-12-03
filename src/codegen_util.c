@@ -2312,8 +2312,6 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
     if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
     if (repr_slot_read_kind(vk) && !arg_ran_first(node, 0) && !arg_ran_first(vn, 0) &&
         strbuf_var_handle(c, vn, b)) return 1;
-    if (!arg_ran_first(node, 0) && !arg_ran_first(vn, 0) && emit_strbuf_route(c, vn, b))
-      return 1;
     /* Taking the element's handle (emit_typed_elem_hold -> SP_STR_HDL): not raw
        bytes held across an enclosing block call (g_one_held), so read live 0xfd bytes. */
     int sv_oh = g_one_held; g_one_held = 0;

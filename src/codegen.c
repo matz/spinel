@@ -2657,7 +2657,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
     }
     free(vref.p); }
   { Buf hb; memset(&hb, 0, sizeof hb);
-    if (emit_strbuf_route(c, node, &hb)) {
+    if (emit_boxed_to_s_handle(c, node, &hb) || emit_strbuf_io_read(c, nt_paren_single(c->nt, node), &hb)) {
       str_box_handle(b, hb.p);
       free(hb.p);
       RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
@@ -2684,9 +2684,11 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
     buf_puts(b, "sp_String_new_shared(");
   }
   { Buf eb0; memset(&eb0, 0, sizeof eb0);
+    int sv_oh = g_one_held; g_one_held = 0;
     int sv_mark = view_push_repr(c, node, VR_STRBUF_BOX, 0);   /* emit the plain string value */
     emit_str_expr(c, node, &eb0);
     view_pop(c, sv_mark);
+    g_one_held = sv_oh;
     buf_puts(b, eb0.p ? eb0.p : "(&(\"\\xff\")[1])");
     free(eb0.p); }
   if (tn) {
@@ -2701,24 +2703,6 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
     str_box_close(b);
   }
   RC(RF_STRBUF_FRESH, RW_NONE);
-}
-
-static int emit_boxed_cond_arms(Compiler *c, int node, Buf *b) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  TyKind t = comp_ntype(c, node);
-  /* The other String conditionals already have a handle-valued route:
-     box its answer so ||, && and case keep the selected arm's String. */
-  if ((k == NK_OrNode || k == NK_AndNode || k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_RescueModifierNode) &&
-      (ty_is_string(t)) && strbuf_value_carries(c, node)) {
-    str_box_open(b, 1);
-    emit_strbuf_handle_of(c, node, b);
-    str_box_close(b);
-    RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
-    return 1;
-  }
-  return 0;
 }
 
 /* The function that builds the general Array out of a typed one of
@@ -3257,30 +3241,6 @@ int operand_may_change_string(Compiler *c, int n) {
   return 0;
 }
 
-/* --share-strings: is v (parentheses aside) a call, not run yet, whose
-   every target publishes the handle of a String the rule shares? */
-static int call_publishes_shared_handle(Compiler *c, int v) {
-  int u = nt_paren_single(c->nt, v);
-  return u >= 0 && nt_kind(c->nt, u) == NK_CallNode && !arg_ran_first(v, 0) &&
-         !arg_ran_first(u, 0) && repr_of(c, u).strbuf_src == RS_NONE && repr_call_returns_handle(c, u);
-}
-
-void emit_boxed_operand(Compiler *c, const int *argv, int argc, int k, Buf *b) {
-  int later = 0;
-  if (call_publishes_shared_handle(c, argv[k]))
-    for (int j = k + 1; j < argc && !later; j++) later = operand_may_change_string(c, argv[j]);
-  if (later) {
-    Buf hb; memset(&hb, 0, sizeof hb);
-    if (emit_strbuf_route(c, argv[k], &hb)) {
-      str_box_handle(b, hb.p);
-      free(hb.p);
-      return;
-    }
-    free(hb.p);
-  }
-  emit_boxed(c, argv[k], b);
-}
-
 static int emit_boxed_routes(Compiler *c, int node, Buf *b);
 static void emit_boxed_by_repr(Compiler *c, int node, Buf *b);
 void emit_boxed(Compiler *c, int node, Buf *b) {
@@ -3318,8 +3278,8 @@ void emit_boxed(Compiler *c, int node, Buf *b) {
     int na = 0;
     const int *av = nt_call_args(c->nt, node, &na);
     TyKind at = na == 1 ? comp_ntype(c, av[0]) : TY_UNKNOWN;
-    if ((ty_is_string(at)) && strbuf_value_carries(c, av[0])) {
-      emit_boxed_next_value(c, av[0], b);
+    if (ty_is_string(at)) {
+      emit_boxed(c, av[0], b);
       return;
     }
   }
@@ -3336,7 +3296,6 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
     str_box_handle_tmp(b, ran_first_handle(node));
     return 1;
   }
-  if (emit_boxed_cond_arms(c, node, b)) return 1;
   /* a boxed receiver's reader whose arms each box the field's handle
      (repr_boxed_reader_handle): the box the dispatch answers, where the
      route took the handle out of it and the box here put it in a new one
@@ -18111,7 +18070,6 @@ void emit_super(Compiler *c, int id, Buf *b) {
 }
 static void emit_super_value(Compiler *c, int id, Buf *b) {
   refuse_from_plan(c, id, CRF_LIMIT, "super-refusal");
-  if (repr_of(c, id).demand && !repr_native_call_handle(c, id) && repr_call_returns_handle(c, id) && emit_strbuf_route(c, id, b)) return;
   if (g_plan_check) ucall_emitted(id);
   Scope *s = comp_scope_of(c, id);
   if (s->class_id < 0 || !s->name) { unsupported(c, id, "super (not in a method)"); return; }

@@ -4364,12 +4364,8 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     else if (rb_boxed && acc_ty == TY_POLY_ARRAY) {
       buf_puts(&tail, "sp_poly_to_poly_array("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, ")");
     }
-    /* --share-strings: a String the rule shares goes into a boxed
-       accumulator as its handle's box (emit_boxed_next_value), so the fold's
-       answer is that String */
-    else if (acc_ty == TY_POLY && !rb_boxed && (ty_is_string(rbt)) &&
-             strbuf_value_carries(c, bb[bn - 1]))
-      emit_boxed_next_value(c, bb[bn - 1], &tail);
+    else if (acc_ty == TY_POLY && !rb_boxed && ty_is_string(rbt))
+      emit_boxed(c, bb[bn - 1], &tail);
     /* an Integer or Float value that can be nil boxes its nil as nil */
     else if (acc_ty == TY_POLY && !rb_boxed && oint_kind(rbt) && node_is_oint(c, bb[bn - 1]))
       emit_boxed(c, bb[bn - 1], &tail);

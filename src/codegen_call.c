@@ -3606,8 +3606,9 @@ static TyKind proc_arg_ty(Compiler *c, int a) {
   Repr r = repr_of(c, a);
   /* A static slot's read face is a String, but its box carries the handle. */
   if (r.strbuf_src == RS_HANDLE) return TY_STRBUF;
-  /* A value route publishes the same handle its boxed emission carries. */
-  if (r.as_ty == TY_STRING && strbuf_value_carries(c, a)) return TY_STRBUF;
+  /* Hold every String proc argument as its handle so both the boxed
+     side-channel and the unboxed slot read the live String. */
+  if (r.as_ty == TY_STRING) return TY_STRBUF;
   TyKind t = r.as_ty;
   if (t == TY_UNKNOWN && nt_kind(c->nt, a) == NK_ArrayNode && node_is_empty_container(c, a))
     return TY_INT_ARRAY;
@@ -30961,41 +30962,33 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
     if (!nil_target_operand(c, av[i], a, boxed, o)) break;
 }
 
-/* Receiver r of a nil-tested call, when it is a route over a shared String
-   (emit_strbuf_route): its handle held in a rooted temp after `lead`, and
-   r bound to the handle's read (a copy, as r's own read is) with that
-   handle beside it (ran_first_bind), which a mutator changes
-   (strbuf_recv_handle). Answers the read's temp, or -1 with nothing
-   emitted. */
-static int emit_nil_target_route(Compiler *c, int id, int r, int handle, Buf *b, const char *lead) {
+/* Receiver r of a nil-tested call when it is a String: its handle held in a
+   rooted temp after `lead`, and r bound to the handle's read with that handle
+   beside it (ran_first_bind), which a mutator changes (strbuf_recv_handle). */
+static int emit_nil_target_route(Compiler *c, int id, int r, Buf *b, const char *lead) {
   Buf hb, op;
   memset(&hb, 0, sizeof hb);
   memset(&op, 0, sizeof op);
   Buf *sv = g_pre;
   g_pre = &op;
-  int ok = 1;
-  if (handle) emit_strbuf_handle_of(c, r, &hb);
-  else ok = emit_strbuf_route(c, r, &hb);
+  emit_strbuf_handle_of(c, r, &hb);
   g_pre = sv;
-  int t = -1;
-  if (ok) {
-    int th = ++g_tmp;
-    t = ++g_tmp;
-    if (op.p) buf_puts(b, op.p);
-    buf_puts(b, lead);
-    buf_printf(b, "sp_String * _t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);", th, hb.p, th);
-    buf_printf(b, " const char * _t%d = ", t);
-    /* the read is a snapshot only for a call with a block of its own (the
-       block can change the String); a mark left by an enclosing call's block
-       is not this call's */
-    int held = g_one_held;
-    g_one_held = nt_ref(c->nt, id, "block") >= 0;
-    str_read_handle_tmp(b, th);
-    g_one_held = held;
-    buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
-    buf_puts(b, *lead ? "\n" : " ");
-    ran_first_bind(r, t, th);
-  }
+  int th = ++g_tmp;
+  int t = ++g_tmp;
+  if (op.p) buf_puts(b, op.p);
+  buf_puts(b, lead);
+  buf_printf(b, "sp_String * _t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);", th, hb.p, th);
+  buf_printf(b, " const char * _t%d = ", t);
+  /* the read is a snapshot only for a call with a block of its own (the
+     block can change the String); a mark left by an enclosing call's block
+     is not this call's */
+  int held = g_one_held;
+  g_one_held = nt_ref(c->nt, id, "block") >= 0;
+  str_read_handle_tmp(b, th);
+  g_one_held = held;
+  buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
+  buf_puts(b, *lead ? "\n" : " ");
+  ran_first_bind(r, t, th);
   free(hb.p); free(op.p);
   return t;
 }
@@ -31113,7 +31106,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        (emit_strbuf_route) is held as the handle it hands on, which the
        mutator then changes (strbuf_recv_handle reads it) */
     if (node[i] == r && (ty_is_string(ty[i]))) {
-      int t = emit_nil_target_route(c, id, r, 0, b, lead);
+      int t = emit_nil_target_route(c, id, r, b, lead);
       if (t >= 0) { snprintf(rtext, sizeof rtext, "_t%d", t); continue; }
     }
     /* An argument that is a shared String's handle (a slot's, a reader's)
@@ -37570,8 +37563,16 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
     }
   }
-  if (repr_of(c, id).demand && repr_boxed_reader_handle(c, id) &&
-      repr_of(c, id).ty == TY_STRING && emit_strbuf_route(c, id, b)) return;
+  if (repr_of(c, id).demand && repr_boxed_reader_handle(c, id) && repr_of(c, id).ty == TY_STRING) {
+    int sd = view_push_repr(c, id, VR_HANDLE_DEMAND, 0);
+    int sv = view_push(c, id, TY_POLY);
+    buf_puts(b, "SP_STR_HDL(");
+    emit_expr(c, id, b);
+    buf_puts(b, ")");
+    view_pop(c, sv);
+    view_pop(c, sd);
+    return;
+  }
 
   /* A program's own reopen of a builtin primitive owns the name, as it does
      in CRuby: `class Integer; def abs; 999; end; end` makes `(-5).abs` answer

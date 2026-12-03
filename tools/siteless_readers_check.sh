@@ -31,6 +31,11 @@ cd "$ROOT" || exit 2
 # sg_override_ret and emit_method's early-call arm): the delegate they build answers a call that runs on an object
 # without the override (a dup, or the object before its def ran), after any later redefinition of the parent's method, so
 # no point of the load is that call's own; the table's method is the answer until the entries of step 4.
+# The stream writer's readers (user_write_scope and widen_stream_writer_params): the write of an object stored into
+# $stdout or $stderr is reached by every bare puts or print, through the stream, at run time (sp_poly_puts_to and its
+# sp_user_write_hook), so its dispatch is one switch for every class, as emit_user_to_io_dispatch's is, and no call
+# names `write`; the widening of its parameters takes the same no-site answer, so the arm the switch emits finds the
+# slots it hands its boxed arguments to.
 FUNCS="
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -72,6 +77,8 @@ src/codegen.c:obj_to_a_method
 src/codegen.c:class_is_hashkey
 src/codegen.c:class_to_io_dispatched
 src/codegen.c:emit_user_to_io_dispatch
+src/codegen.c:user_write_scope
+src/analyze_pass.c:widen_stream_writer_params
 src/codegen.c:class_is_hashonly_key
 src/codegen.c:class_is_valuekey
 src/codegen.c:emit_user_op_dispatch

@@ -13,9 +13,6 @@ Changes:
   Spinel resolves mixins at compile time.
 - `__raise__` is a private method of `Delegator`. 0.6.1 aliases it inside
   that Kernel copy.
-- `respond_to?` is defined on `Delegator`. It answers true for the
-  delegator's own public methods, and otherwise asks `respond_to_missing?`,
-  which asks the target. 0.6.1 gets `Kernel#respond_to?` from the copy.
 - `target_respond_to?` asks the target's own `respond_to?`. 0.6.1 binds
   `Kernel#respond_to?` to a `BasicObject` target (`UnboundMethod#bind_call`).
 - `method_missing` has no `Kernel.instance_method(m).bind_call(self, ...)`
@@ -27,8 +24,8 @@ Changes:
 - `hash` is the target's, as 0.6.1 forwards it (its Kernel copy has none).
 - `methods` and `public_methods` add the delegator's own public methods
   (written out as a list) where 0.6.1 adds `super`, Kernel's. `protected_methods`
-  is the target's. `private_methods`, `frozen?` and `respond_to?` are defined
-  on `Delegator`, and `freeze` sets the flag `frozen?` reads instead of
+  is the target's. `private_methods` and `frozen?` are defined on
+  `Delegator`, and `freeze` sets the flag `frozen?` reads instead of
   calling Kernel's.
 - `DelegateClass(superclass)` is left out. It builds its class by evaluating
   generated source (`class_eval` of a String) and singleton methods that call

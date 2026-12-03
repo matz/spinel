@@ -49,12 +49,6 @@ class Delegator < BasicObject
   include ::Kernel
   # spinel: __raise__ defined where 0.6.1 aliases it inside the Kernel copy
   private def __raise__(klass, message) = ::Kernel.raise(klass, message)
-  # spinel: respond_to? defined where 0.6.1 has Kernel#respond_to? from the Kernel copy:
-  # the delegator's own public methods, then respond_to_missing? (the target's)
-  def respond_to?(m, include_private = false)
-    return true if OWN_PUBLIC_METHODS.include?(m.to_sym)
-    respond_to_missing?(m, include_private)
-  end
   # spinel: the delegator's own public methods, written out where 0.6.1 reads
   # them from Kernel's (`super` in #methods and #public_methods)
   OWN_PUBLIC_METHODS = [:__getobj__, :__setobj__, :method_missing, :respond_to?,

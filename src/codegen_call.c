@@ -25939,7 +25939,10 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
   if (recv < 0 || !name || comp_ntype(c, recv) != TY_CLASS ||
       !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
   const char *rcn = const_recv_builtin_name(c, recv);
-  if (!rcn) rcn = nt_str(nt, recv, "name");
+  NodeKind rk = nt_kind(nt, recv);
+  if (!rcn && const_node_class_ref(c, recv) == CLASS_REF_NONE &&
+      (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)))
+    rcn = nt_str(nt, recv, "name");
   if (!rcn || builtin_class_id(rcn) == 0) return 0;
   int rci = const_node_class_index(c, recv);
   return rci < 0 || call_target(c, id, rci, name, CT_CMETHOD, NULL) < 0;

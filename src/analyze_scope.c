@@ -943,12 +943,12 @@ static const char *resolve_alias_value(Compiler *c, int v) {
    its string fields' (ckey, ckey_at, name: const_key_at), so the index
    stands while the table's count and version do, which count every node
    added and every string rewritten. */
-static struct { const NodeTable *nt; int cnt; unsigned ver; int cap; const char **key; int *id; } g_cwk;
+static struct { const NodeTable *nt; int cnt; unsigned ver; int gen; int cap; const char **key; int *id; } g_cwk;
 static unsigned cwk_slot(const char *k, int cap) { return sp_strhash(k) & (unsigned)(cap - 1); }
 static int cw_first(Compiler *c, const char *cname) {
   const NodeTable *nt = c->nt;
   if (!cname) return -1;
-  if (g_cwk.nt != nt || g_cwk.cnt != nt->count || g_cwk.ver != nt->version) {
+  if (g_cwk.nt != nt || g_cwk.cnt != nt->count || g_cwk.ver != nt->version || g_cwk.gen != elab_const_keys_gen(c)) {
     int nw = 0;
     NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) { (void)id; nw++; }
     int cap = 16;
@@ -965,7 +965,7 @@ static int cw_first(Compiler *c, const char *cname) {
       if (!g_cwk.key[h]) { g_cwk.key[h] = k; g_cwk.id[h] = id; }
       else g_cwk.id[h] = -2;   /* reassigned: not a single-write class alias */
     }
-    g_cwk.nt = nt; g_cwk.cnt = nt->count; g_cwk.ver = nt->version;
+    g_cwk.nt = nt; g_cwk.cnt = nt->count; g_cwk.ver = nt->version; g_cwk.gen = elab_const_keys_gen(c);
   }
   for (unsigned h = cwk_slot(cname, g_cwk.cap); g_cwk.key[h]; h = (h + 1) & (unsigned)(g_cwk.cap - 1))
     if (sp_streq(g_cwk.key[h], cname)) return g_cwk.id[h] >= 0 ? g_cwk.id[h] : -1;
@@ -8194,7 +8194,13 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
   NodeKind k = nt_kind(nt, sc);
   if (!nt_is_const_ref_kind(k)) return NULL;
   int sci = const_node_class_index(c, sc);
-  if (sci >= 0 && (comp_class_in_namespace(c, sci) || !is_builtin_reopen(c->classes[sci].name))) return NULL;
+  if (sci >= 0) {
+    const char *srn = class_ruby_name(c, sci);
+    int is_thread_reopen = (!comp_class_in_namespace(c, sci) && c->classes[sci].name && is_thread_class_name(c->classes[sci].name)) ||
+                           (srn && !strncmp(srn, "Thread::", 8) && is_thread_class_name(srn + 8));
+    if (!is_thread_reopen && (comp_class_in_namespace(c, sci) || !is_builtin_reopen(c->classes[sci].name)))
+      return NULL;
+  }
   const char *nm = key_name(c, sc);
   if (!nm) return NULL;
   /* a constant that holds one (`Impl = ::Hash; class H < Impl`), written once, followed to it

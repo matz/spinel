@@ -4042,12 +4042,21 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     if (acid < 0) {
       const char *bcn = const_recv_builtin_name(c, recv);
       if (!bcn) bcn = nt_str(nt, recv, "name");
-      if (bcn && sp_streq(bcn, "String")) { buf_puts(b, "sp_str_empty_binary()"); return 1; }
-      if (bcn && sp_streq(bcn, "Array"))  { buf_puts(b, "sp_PolyArray_new()"); return 1; }
-      if (bcn && sp_streq(bcn, "Hash"))   { buf_puts(b, "sp_PolyPolyHash_new()"); return 1; }
-      if (bcn && sp_streq(bcn, "Object")) { buf_puts(b, "sp_box_obj(sp_Object_new(), SP_BUILTIN_OBJECT)"); return 1; }
+      const char *alloc_expr = NULL;
+      if (bcn && sp_streq(bcn, "String")) alloc_expr = "sp_str_empty_binary()";
+      else if (bcn && sp_streq(bcn, "Array")) alloc_expr = "sp_PolyArray_new()";
+      else if (bcn && sp_streq(bcn, "Hash")) alloc_expr = "sp_PolyPolyHash_new()";
+      else if (bcn && sp_streq(bcn, "Object")) alloc_expr = "sp_box_obj(sp_Object_new(), SP_BUILTIN_OBJECT)";
+      if (alloc_expr) {
+        int pre = emit_const_read_prefix(c, recv, b);
+        buf_puts(b, alloc_expr);
+        if (pre) buf_puts(b, ")");
+        return 1;
+      }
       if (bcn && is_allocator_undefined_class(bcn)) {
+        int pre = emit_const_read_prefix(c, recv, b);
         buf_printf(b, "({ sp_raise_cls(\"TypeError\", SPL(\"allocator undefined for %s\")); sp_box_nil(); })", bcn);
+        if (pre) buf_puts(b, ")");
         return 1;
       }
     }
@@ -5766,8 +5775,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           char tv[24]; snprintf(tv, sizeof tv, "_t%d", o);
           Buf tb = {0, 0, 0};
           if (emit_poly_isa_test(c, rcn2, rci2, tv, 0, &tb) && tb.p) {
+            int pre = emit_const_read_prefix(c, recv, b);
             buf_printf(b, "({ sp_RbVal _t%d = ", o); emit_boxed(c, argv[0], b);
             buf_printf(b, "; (sp_bool)(%s); })", tb.p);
+            if (pre) buf_puts(b, ")");
             free(tb.p);
             return 1;
           }

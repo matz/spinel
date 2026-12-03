@@ -28664,8 +28664,10 @@ int prog_has_hash_default_block(Compiler *c) {
     if (sp_streq(nm, "default_proc=")) { memo = 1; break; }
     if (!sp_streq(nm, "new") || nt_ref(nt, id, "block") < 0) continue;
     int r = nt_ref(nt, id, "receiver");
-    const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
-    if (!rn || sp_streq(rn, "Hash")) memo = 1;   /* a computed class may be Hash */
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) ||
+        const_recv_core_class(c, r) == CORE_HASH ||
+        const_node_class_ref(c, r) == CLASS_REF_NONE)
+      memo = 1;   /* a computed class or Hash alias may be Hash */
   }
   return memo;
 }

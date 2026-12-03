@@ -15285,6 +15285,15 @@ void elab_swap_nodes(Compiler *c, int a, int b) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (a < 0 || b < 0 || a >= nt->count || b >= nt->count || a == b) return;
   nt_swap_nodes(nt, a, b);
+  if (c->node_class && (a < c->node_cap || b < c->node_cap)) {
+    int hi = a > b ? a : b;
+    if (hi >= c->node_cap) comp_grow_node_arrays(c);
+    int ca = c->node_class[a], cb = c->node_class[b];
+    uint32_t ea = c->node_class_epoch[a], eb = c->node_class_epoch[b];
+    c->node_class[a] = cb; c->node_class[b] = ca;
+    c->node_class_epoch[a] = eb; c->node_class_epoch[b] = ea;
+    if (c->node_class_ready) comp_node_class_invalidate(c);
+  }
   LoadRecord *r = c->lrec;
   if (!r) return;
   LrHeader *ha = lr_header(r, a, 0), *hb = lr_header(r, b, 0);

@@ -1999,6 +1999,13 @@ int main(int argc, char **argv) {
      asks for larger fiber stacks (#4496). -Os / -Og and anything else keep
      the -O2 assumption. */
   g_opt_level = (o.opt_level[0] == '0' || o.opt_level[0] == '1') ? o.opt_level[0] - '0' : 2;
+  {
+    struct stat st;
+    if (stat(o.source, &st) == 0 && S_ISDIR(st.st_mode)) {
+      fprintf(stderr, "spinel: %s: Is a directory\n", o.source);
+      return 1;
+    }
+  }
   if (!file_exists(o.source)) { fprintf(stderr, "spinel: %s: No such file\n", o.source); return 1; }
 
   /* Mode-conflict checks mirror the old driver. */

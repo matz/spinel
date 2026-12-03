@@ -9,7 +9,16 @@ LDFLAGS=${LDFLAGS:-}
 PRISM_INC=${PRISM_INC:-vendor/prism/include}
 PRISM_LIB=${PRISM_LIB:-build/libprism.a}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-srcerr.XXXXXX") || exit 2
-trap 'rm -rf "$tmp"' EXIT
+writer_pid=
+spinel_pid=
+watchdog_pid=
+cleanup() {
+  [ -n "$watchdog_pid" ] && kill "$watchdog_pid" 2>/dev/null
+  [ -n "$spinel_pid" ] && kill "$spinel_pid" 2>/dev/null
+  [ -n "$writer_pid" ] && kill "$writer_pid" 2>/dev/null
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 ok=1
 fail() { echo "source-errors-test: FAIL ($1)"; ok=0; }
 
@@ -17,6 +26,7 @@ fail() { echo "source-errors-test: FAIL ($1)"; ok=0; }
 #    checksum, rich errors in PLAIN/STYLE/COLOR, UTF-8 fallback) and
 #    NodeTable's nt_put_file_checksum / nt_file_checksum.
 cat > "$tmp/unit.c" <<'EOF'
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -284,11 +294,80 @@ int main(int argc, char **argv) {
   pm_parser_free(&lp);
   pm_options_free(&lopts);
 
+  /* Embedded control characters (CR, ESC) are escaped and caret width tracks them */
+  const char *ctrl = "# comment\rwith\x1b[31mctrl\nx = \"\r\" + )\n";
+  pm_options_t ctrl_opts = { 0 };
+  pm_options_line_set(&ctrl_opts, 1);
+  pm_options_filepath_set(&ctrl_opts, "ctrl.rb");
+  pm_parser_t ctrl_p;
+  pm_parser_init(&ctrl_p, (const uint8_t *)ctrl, strlen(ctrl), &ctrl_opts);
+  pm_node_t *ctrl_root = pm_parse(&ctrl_p);
+  assert(ctrl_p.error_list.size > 0);
+  pm_buffer_t bctrl;
+  assert(pm_buffer_init(&bctrl));
+  assert(sp_errors_format(&ctrl_p, &bctrl, SP_ERRORS_FORMAT_PLAIN) == PM_ERROR_LEVEL_SYNTAX);
+  pm_buffer_append_byte(&bctrl, '\0');
+  assert(strstr(pm_buffer_value(&bctrl), "# comment\\x0dwith\\x1b[31mctrl\n") != NULL);
+  assert(strstr(pm_buffer_value(&bctrl), "> 2 | x = \"\\x0d\" + )\n") != NULL);
+  assert(strstr(pm_buffer_value(&bctrl), "    |              ^") != NULL);
+  assert(strchr(pm_buffer_value(&bctrl), '\r') == NULL);
+  assert(strchr(pm_buffer_value(&bctrl), '\x1b') == NULL);
+  pm_buffer_free(&bctrl);
+  pm_node_destroy(&ctrl_p, ctrl_root);
+  pm_parser_free(&ctrl_p);
+  pm_options_free(&ctrl_opts);
+
+  /* Bridged non-UTF-8 context line between nearby errors (gap == 5) triggers plain fallback */
+  const uint8_t bridge_bin[] = "# encoding: binary\ndef f(1); end\na = 1\nb = 2\n# \xff\nc = 3\ndef g(2); end\n";
+  pm_options_t br_opts = { 0 };
+  pm_options_line_set(&br_opts, 1);
+  pm_options_filepath_set(&br_opts, "bridge.rb");
+  pm_parser_t br_p;
+  pm_parser_init(&br_p, bridge_bin, sizeof(bridge_bin) - 1, &br_opts);
+  pm_node_t *br_root = pm_parse(&br_p);
+  assert(br_p.error_list.size >= 2);
+  pm_buffer_t bbr;
+  assert(pm_buffer_init(&bbr));
+  assert(sp_errors_format(&br_p, &bbr, SP_ERRORS_FORMAT_PLAIN) == PM_ERROR_LEVEL_SYNTAX);
+  pm_buffer_append_byte(&bbr, '\0');
+  assert(strstr(pm_buffer_value(&bbr), "\xff") == NULL);
+  assert(strstr(pm_buffer_value(&bbr), "> ") == NULL);
+  pm_buffer_free(&bbr);
+  pm_node_destroy(&br_p, br_root);
+  pm_parser_free(&br_p);
+  pm_options_free(&br_opts);
+
+  /* Many errors on one long line validate the line once without quadratic slowdown */
+  size_t rep = 500;
+  size_t mlen = rep * 8 + 2;
+  char *many = (char *)malloc(mlen);
+  assert(many != NULL);
+  for (size_t i = 0; i < rep; i++) memcpy(many + i * 8, "a = 1\\; ", 8);
+  many[rep * 8] = '\n';
+  many[rep * 8 + 1] = '\0';
+  pm_options_t mopts = { 0 };
+  pm_options_line_set(&mopts, 1);
+  pm_options_filepath_set(&mopts, "many.rb");
+  pm_parser_t mp;
+  pm_parser_init(&mp, (const uint8_t *)many, rep * 8 + 1, &mopts);
+  pm_node_t *mroot = pm_parse(&mp);
+  assert(mp.error_list.size >= rep);
+  pm_buffer_t bmany;
+  assert(pm_buffer_init(&bmany));
+  assert(sp_errors_format(&mp, &bmany, SP_ERRORS_FORMAT_PLAIN) == PM_ERROR_LEVEL_SYNTAX);
+  pm_buffer_append_byte(&bmany, '\0');
+  assert(strstr(pm_buffer_value(&bmany), "many.rb:1: syntax errors found") != NULL);
+  pm_buffer_free(&bmany);
+  pm_node_destroy(&mp, mroot);
+  pm_parser_free(&mp);
+  pm_options_free(&mopts);
+  free(many);
+
   return 0;
 }
 EOF
 
-if $CC $CFLAGS -O2 -Wall -Wextra -Wno-unused-function -Isrc -I"$PRISM_INC" \
+if $CC $CFLAGS -UNDEBUG -O2 -Wall -Wextra -Wno-unused-function -Isrc -I"$PRISM_INC" \
      "$tmp/unit.c" build/csrc/node_table.o "$PRISM_LIB" $LDFLAGS -o "$tmp/unit" >"$tmp/cc.out" 2>&1; then
   "$tmp/unit" "$tmp" || fail "C unit tests failed"
 else
@@ -296,8 +375,17 @@ else
   cat "$tmp/cc.out"
 fi
 
-# 2. End-to-end CLI checks: rich snippet + file:line:col + page-boundary mmap
-#    + non-regular file (FIFO) + --emit-types JSON.
+# 2. End-to-end CLI checks: rich snippet + directory check + page-boundary mmap
+#    + non-regular file (FIFO).
+if "$SPINEL" -c "$tmp" -o "$tmp/dir.c" >/dev/null 2>"$tmp/dir.err"; then
+  fail "directory source unexpectedly compiled"
+fi
+grep -q "Is a directory" "$tmp/dir.err" || { fail "directory source did not report Is a directory"; cat "$tmp/dir.err"; }
+if "$SPINEL" -c "$tmp/no_such_file.rb" -o "$tmp/miss.c" >/dev/null 2>"$tmp/miss.err"; then
+  fail "missing source unexpectedly compiled"
+fi
+grep -q "No such file" "$tmp/miss.err" || { fail "missing source did not report No such file"; cat "$tmp/miss.err"; }
+
 cat > "$tmp/bad.rb" <<'EOF'
 def greet(name)
   x = [1, 2,
@@ -350,12 +438,51 @@ EOF
 
 # Non-regular file (single-open named FIFO): file_exists uses stat/access and
 # sp_source_open_file streams from the single open fd without reopening.
-mkfifo "$tmp/in.rb"
-(printf 'puts 123\n' > "$tmp/in.rb") &
-"$SPINEL" -c "$tmp/in.rb" -o "$tmp/fifo.c" >/dev/null 2>"$tmp/fifo.err" || {
-  fail "FIFO non-regular source fallback failed"
-  cat "$tmp/fifo.err"
-}
-wait
+if mkfifo "$tmp/in.rb"; then
+  (printf 'puts 123\n' > "$tmp/in.rb") &
+  writer_pid=$!
+  "$SPINEL" -c "$tmp/in.rb" -o "$tmp/fifo.c" >/dev/null 2>"$tmp/fifo.err" &
+  spinel_pid=$!
+  (
+    trap 'kill "$sp" 2>/dev/null; exit 0' TERM INT
+    sleep 15 &
+    sp=$!
+    wait "$sp"
+    kill "$spinel_pid" 2>/dev/null
+  ) &
+  watchdog_pid=$!
+  fifo_ok=1
+  if ! wait "$spinel_pid"; then
+    fifo_ok=0
+    fail "FIFO non-regular source fallback failed"
+    cat "$tmp/fifo.err"
+  fi
+  spinel_pid=
+  kill "$watchdog_pid" 2>/dev/null
+  wait "$watchdog_pid" 2>/dev/null
+  watchdog_pid=
+  if [ "$fifo_ok" -eq 0 ]; then
+    kill "$writer_pid" 2>/dev/null
+    wait "$writer_pid" 2>/dev/null
+  else
+    (
+      trap 'kill "$sp" 2>/dev/null; exit 0' TERM INT
+      sleep 5 &
+      sp=$!
+      wait "$sp"
+      kill "$writer_pid" 2>/dev/null
+    ) &
+    watchdog_pid=$!
+    if ! wait "$writer_pid" 2>/dev/null; then
+      fail "FIFO writer did not complete cleanly"
+    fi
+    kill "$watchdog_pid" 2>/dev/null
+    wait "$watchdog_pid" 2>/dev/null
+    watchdog_pid=
+  fi
+  writer_pid=
+else
+  fail "mkfifo failed for FIFO non-regular source test"
+fi
 
 [ $ok -eq 1 ] && echo "source-errors-test: pass" || exit 1

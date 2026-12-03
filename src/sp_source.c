@@ -57,7 +57,15 @@ typedef struct sp_source_t {
   sp_source_type_t type;
 } sp_source_t;
 
-static const uint8_t sp_empty_source[] = "";
+#if defined(__GNUC__) || defined(__clang__)
+#define SP_SOURCE_UNUSED __attribute__((unused))
+#else
+#define SP_SOURCE_UNUSED
+#endif
+
+static const uint8_t *sp_empty_source(void) {
+  return (const uint8_t *)"";
+}
 
 static sp_source_t *sp_source_alloc(const uint8_t *data, size_t length, sp_source_type_t type) {
   sp_source_t *s = (sp_source_t *)malloc(sizeof(sp_source_t));
@@ -68,11 +76,11 @@ static sp_source_t *sp_source_alloc(const uint8_t *data, size_t length, sp_sourc
   return s;
 }
 
-static sp_source_t *sp_source_constant_new(const uint8_t *data, size_t length) {
+static SP_SOURCE_UNUSED sp_source_t *sp_source_constant_new(const uint8_t *data, size_t length) {
   return sp_source_alloc(data, length, SP_SOURCE_CONSTANT);
 }
 
-static sp_source_t *sp_source_shared_new(const uint8_t *data, size_t length) {
+static SP_SOURCE_UNUSED sp_source_t *sp_source_shared_new(const uint8_t *data, size_t length) {
   return sp_source_alloc(data, length, SP_SOURCE_SHARED);
 }
 
@@ -150,7 +158,7 @@ static void sp_win_file_close(sp_win_file_t *h) {
 static sp_source_t *sp_win_read_handle(sp_win_file_t *h, size_t length, sp_source_init_result_t *result) {
   if (length == 0) {
     *result = SP_SOURCE_INIT_SUCCESS;
-    return sp_source_alloc(sp_empty_source, 0, SP_SOURCE_CONSTANT);
+    return sp_source_alloc(sp_empty_source(), 0, SP_SOURCE_CONSTANT);
   }
   uint8_t *buf = (uint8_t *)malloc(length);
   if (!buf) {
@@ -194,14 +202,14 @@ static sp_source_t *sp_source_read_fd_stream(int fd, sp_source_init_result_t *re
     len += (size_t)got;
   }
   *result = SP_SOURCE_INIT_SUCCESS;
-  if (len == 0) { free(buf); return sp_source_alloc(sp_empty_source, 0, SP_SOURCE_CONSTANT); }
+  if (len == 0) { free(buf); return sp_source_alloc(sp_empty_source(), 0, SP_SOURCE_CONSTANT); }
   return sp_source_alloc(buf, len, SP_SOURCE_OWNED);
 }
 
 static sp_source_t *sp_source_read_fd_regular(int fd, size_t length, sp_source_init_result_t *result) {
   if (length == 0) {
     *result = SP_SOURCE_INIT_SUCCESS;
-    return sp_source_alloc(sp_empty_source, 0, SP_SOURCE_CONSTANT);
+    return sp_source_alloc(sp_empty_source(), 0, SP_SOURCE_CONSTANT);
   }
   uint8_t *buf = (uint8_t *)malloc(length);
   if (!buf) { *result = SP_SOURCE_INIT_ERROR_GENERIC; return NULL; }
@@ -223,7 +231,7 @@ static sp_source_t *sp_source_read_fd_regular(int fd, size_t length, sp_source_i
 }
 #endif
 
-static sp_source_t *sp_source_file_new(const char *filepath, sp_source_init_result_t *result) {
+static SP_SOURCE_UNUSED sp_source_t *sp_source_file_new(const char *filepath, sp_source_init_result_t *result) {
 #if defined(_WIN32)
   sp_win_file_t h;
   *result = sp_win_file_open(&h, filepath);
@@ -262,7 +270,7 @@ static sp_source_t *sp_source_file_new(const char *filepath, sp_source_init_resu
 #endif
 }
 
-static sp_source_t *sp_source_mapped_new(const char *filepath, int open_flags, sp_source_init_result_t *result) {
+static SP_SOURCE_UNUSED sp_source_t *sp_source_mapped_new(const char *filepath, int open_flags, sp_source_init_result_t *result) {
 #if defined(_WIN32)
   (void)open_flags;
   sp_win_file_t h;
@@ -277,7 +285,7 @@ static sp_source_t *sp_source_mapped_new(const char *filepath, int open_flags, s
   if (li.QuadPart == 0) {
     sp_win_file_close(&h);
     *result = SP_SOURCE_INIT_SUCCESS;
-    return sp_source_alloc(sp_empty_source, 0, SP_SOURCE_CONSTANT);
+    return sp_source_alloc(sp_empty_source(), 0, SP_SOURCE_CONSTANT);
   }
   size_t length = (size_t)li.QuadPart;
   HANDLE mapping = CreateFileMapping(h.file, NULL, PAGE_READONLY, 0, 0, NULL);
@@ -321,7 +329,7 @@ static sp_source_t *sp_source_mapped_new(const char *filepath, int open_flags, s
   if (sb.st_size <= 0) {
     close(fd);
     *result = SP_SOURCE_INIT_SUCCESS;
-    return sp_source_alloc(sp_empty_source, 0, SP_SOURCE_CONSTANT);
+    return sp_source_alloc(sp_empty_source(), 0, SP_SOURCE_CONSTANT);
   }
   size_t size = (size_t)sb.st_size;
   void *mapped = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -359,7 +367,7 @@ static sp_source_t *sp_source_open_file(const char *filepath) {
   }
   if (sb.st_size <= 0) {
     close(fd);
-    return sp_source_alloc(sp_empty_source, 0, SP_SOURCE_CONSTANT);
+    return sp_source_alloc(sp_empty_source(), 0, SP_SOURCE_CONSTANT);
   }
   size_t size = (size_t)sb.st_size;
   void *mapped = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -558,6 +566,22 @@ static size_t sp_err_char_width(const pm_parser_t *parser, const uint8_t *cursor
   return pm_encoding_utf_8_char_width(cursor, rem);
 }
 
+static size_t sp_err_escaped_width(const uint8_t *cur, size_t cw) {
+  if (cw == 1 && (*cur < 0x20 || *cur == 0x7F) && *cur != '\t') return 4; /* \xHH */
+  if (cw == 2 && cur[0] == 0xC2 && cur[1] >= 0x80 && cur[1] <= 0x9F) return 6; /* \u00HH */
+  return 1;
+}
+
+static void sp_err_append_char(pm_buffer_t *buffer, const uint8_t *cur, size_t cw) {
+  if (cw == 1 && (*cur < 0x20 || *cur == 0x7F) && *cur != '\t') {
+    pm_buffer_append_format(buffer, "\\x%02x", (unsigned)*cur);
+  } else if (cw == 2 && cur[0] == 0xC2 && cur[1] >= 0x80 && cur[1] <= 0x9F) {
+    pm_buffer_append_format(buffer, "\\u00%02x", (unsigned)cur[1]);
+  } else {
+    pm_buffer_append_bytes(buffer, cur, cw);
+  }
+}
+
 static void sp_err_format_line(const pm_parser_t *parser, pm_buffer_t *buffer,
                                const char *number_prefix, int32_t line,
                                uint32_t column_start, uint32_t column_end,
@@ -606,8 +630,16 @@ static void sp_err_format_line(const pm_parser_t *parser, pm_buffer_t *buffer,
     pm_buffer_append_string(buffer, "...", 3);
   }
 
-  while (end > start && (end[-1] == '\n' || end[-1] == '\r')) end--;
-  if (end > start) pm_buffer_append_bytes(buffer, start, (size_t)(end - start));
+  if (!truncate_end) {
+    if (end > start && end[-1] == '\n') end--;
+    if (end > start && end[-1] == '\r') end--;
+  }
+  for (const uint8_t *cur = start; cur < end; ) {
+    size_t cw = sp_err_char_width(parser, cur, end - cur);
+    if (cw == 0) cw = 1;
+    sp_err_append_char(buffer, cur, cw);
+    cur += cw;
+  }
   if (truncate_end) pm_buffer_append_string(buffer, "...", 3);
   pm_buffer_append_byte(buffer, '\n');
 
@@ -676,20 +708,36 @@ static void sp_rich_errors_format(const pm_parser_t *parser, pm_buffer_t *buffer
     pm_buffer_append_string(buffer, fmt.blank_prefix, fmt.blank_prefix_length);
 
     int32_t delta = re->line - parser->start_line;
-    const uint8_t *line_start = (delta >= 0 && (size_t)delta < parser->newline_list.size)
-                                  ? (parser->start + parser->newline_list.offsets[delta])
-                                  : parser->start;
+    const uint8_t *line_start = parser->start;
+    const uint8_t *line_vis_end = parser->start;
+    if (delta >= 0 && (size_t)delta < parser->newline_list.size) {
+      size_t lidx = (size_t)delta;
+      line_start = parser->start + parser->newline_list.offsets[lidx];
+      if (lidx + 1 < parser->newline_list.size) {
+        line_vis_end = parser->start + parser->newline_list.offsets[lidx + 1];
+      } else {
+        const uint8_t *eol = (const uint8_t *)memchr(line_start, '\n', (size_t)(parser->end - line_start));
+        line_vis_end = eol ? eol + 1 : parser->end;
+      }
+      if (line_vis_end > line_start && line_vis_end[-1] == '\n') line_vis_end--;
+      if (line_vis_end > line_start && line_vis_end[-1] == '\r') line_vis_end--;
+    }
     size_t col = win_start;
     if (win_trunc_start) pm_buffer_append_string(buffer, "   ", 3);
     while (col < re->column_start) {
       const uint8_t *cur = line_start + col;
-      if (cur < parser->end && *cur == '\t') {
+      if (cur < line_vis_end && *cur == '\t') {
         pm_buffer_append_byte(buffer, '\t');
         col++;
+      } else if (cur < line_vis_end) {
+        size_t cw = sp_err_char_width(parser, cur, line_vis_end - cur);
+        if (cw == 0) cw = 1;
+        size_t dw = sp_err_escaped_width(cur, cw);
+        for (size_t k = 0; k < dw; k++) pm_buffer_append_byte(buffer, ' ');
+        col += cw;
       } else {
         pm_buffer_append_byte(buffer, ' ');
-        size_t cw = sp_err_char_width(parser, cur, parser->end - cur);
-        col += (cw == 0 ? 1 : cw);
+        col++;
       }
     }
 
@@ -705,12 +753,27 @@ static void sp_rich_errors_format(const pm_parser_t *parser, pm_buffer_t *buffer
         break;
     }
 
-    size_t cw = sp_err_char_width(parser, line_start + col, parser->end - (line_start + col));
-    col += (cw == 0 ? 1 : cw);
+    {
+      const uint8_t *cur = line_start + col;
+      size_t cw = 1, dw = 1;
+      if (cur < line_vis_end) {
+        cw = sp_err_char_width(parser, cur, line_vis_end - cur);
+        if (cw == 0) cw = 1;
+        dw = sp_err_escaped_width(cur, cw);
+      }
+      for (size_t k = 1; k < dw; k++) pm_buffer_append_byte(buffer, '~');
+      col += cw;
+    }
     while (col < re->column_end) {
-      pm_buffer_append_byte(buffer, '~');
-      cw = sp_err_char_width(parser, line_start + col, parser->end - (line_start + col));
-      col += (cw == 0 ? 1 : cw);
+      const uint8_t *cur = line_start + col;
+      size_t cw = 1, dw = 1;
+      if (cur < line_vis_end) {
+        cw = sp_err_char_width(parser, cur, line_vis_end - cur);
+        if (cw == 0) cw = 1;
+        dw = sp_err_escaped_width(cur, cw);
+      }
+      for (size_t k = 0; k < dw; k++) pm_buffer_append_byte(buffer, '~');
+      col += cw;
     }
     if (ftype != SP_ERRORS_FORMAT_PLAIN) {
       pm_buffer_append_string(buffer, SP_ERR_COLOR_RESET, sizeof(SP_ERR_COLOR_RESET) - 1);
@@ -776,7 +839,6 @@ static pm_error_level_t sp_errors_format_path(const pm_parser_t *parser,
   sp_rich_error_t *errs = (sp_rich_error_t *)malloc(nerrors * sizeof(sp_rich_error_t));
   if (!errs) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
 
-  bool is_utf8 = true;
   size_t nsyntax = 0;
 
   for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)parser->error_list.head;
@@ -784,8 +846,6 @@ static pm_error_level_t sp_errors_format_path(const pm_parser_t *parser,
     switch ((pm_error_level_t)d->level) {
       case PM_ERROR_LEVEL_SYNTAX:
         sp_rich_error_init(parser, &errs[nsyntax], d);
-        if (is_utf8 && !sp_err_lines_are_utf8(parser, errs[nsyntax].line - 2, errs[nsyntax].line + 2))
-          is_utf8 = false;
         errs[nsyntax].idx = nsyntax;
         nsyntax++;
         break;
@@ -810,20 +870,42 @@ static pm_error_level_t sp_errors_format_path(const pm_parser_t *parser,
     }
   }
 
+  if (nsyntax == 0) {
+    free(errs);
+    return PM_ERROR_LEVEL_SYNTAX;
+  }
+
   pm_buffer_append_format(buffer, "%.*s:%" PRIi32 ": syntax error%s found\n",
                           (int)filepath_length, filepath, errs[0].line,
-                          nerrors > 1 ? "s" : "");
+                          nsyntax > 1 ? "s" : "");
 
-  if (is_utf8) {
-    qsort(errs, nsyntax, sizeof(sp_rich_error_t), sp_rich_error_compare);
-    /* Also validate any lines bridged between nearby diagnostics (gap <= 3). */
-    for (size_t i = 1; i < nsyntax && is_utf8; i++) {
-      if (errs[i].line - errs[i - 1].line <= 5 &&
-          !sp_err_lines_are_utf8(parser, errs[i - 1].line, errs[i].line)) {
+  qsort(errs, nsyntax, sizeof(sp_rich_error_t), sp_rich_error_compare);
+
+  /* Merge displayed line ranges (including bridged context lines between nearby
+     diagnostics) so each displayed source line is UTF-8 validated at most once. */
+  bool is_utf8 = true;
+  int32_t min_line = parser->start_line;
+  int32_t max_line = sp_err_max_code_line(parser);
+  int32_t range_start = errs[0].line - 2;
+  int32_t range_end = errs[0].line + 2;
+  if (range_start < min_line) range_start = min_line;
+  if (range_end > max_line) range_end = max_line;
+  for (size_t i = 1; i < nsyntax && is_utf8; i++) {
+    int32_t s = errs[i].line - 2;
+    int32_t e = errs[i].line + 2;
+    if (s < min_line) s = min_line;
+    if (e > max_line) e = max_line;
+    if (s <= range_end + 1) {
+      if (e > range_end) range_end = e;
+    } else {
+      if (!sp_err_lines_are_utf8(parser, range_start, range_end))
         is_utf8 = false;
-      }
+      range_start = s;
+      range_end = e;
     }
   }
+  if (is_utf8 && !sp_err_lines_are_utf8(parser, range_start, range_end))
+    is_utf8 = false;
 
   if (is_utf8) {
     sp_rich_errors_format(parser, buffer, format_type, nsyntax, errs, true);
@@ -839,8 +921,8 @@ static pm_error_level_t sp_errors_format_path(const pm_parser_t *parser,
   return PM_ERROR_LEVEL_SYNTAX;
 }
 
-static pm_error_level_t sp_errors_format(const pm_parser_t *parser, pm_buffer_t *buffer,
-                                         sp_errors_format_type_t format_type) {
+static SP_SOURCE_UNUSED pm_error_level_t sp_errors_format(const pm_parser_t *parser, pm_buffer_t *buffer,
+                                                          sp_errors_format_type_t format_type) {
   const char *fp = (const char *)pm_string_source(&parser->filepath);
   size_t fl = pm_string_length(&parser->filepath);
   if (!fp) { fp = ""; fl = 0; }

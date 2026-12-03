@@ -19176,7 +19176,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     free(ref.p);
     /* --share-strings: a class variable holding the shared handle takes an
        alias's handle or a fresh one, as a handle local's write does */
-    if (h.r.share) {
+    if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
       else emit_strbuf_value(c, v, b);
     }
@@ -19250,7 +19250,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     emit_indent(b, indent);
     /* --share-strings: a class variable holding the shared handle, as a
        global's slot (#6765) */
-    if (h.r.share) {
+    if (h.r.handle) {
       emit_strbuf_orw_guard(c, ref.p, v, is_or, NULL, b);
       free(ref.p);
       buf_puts(b, " ");

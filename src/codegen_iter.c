@@ -267,7 +267,7 @@ int local_is_handle(Compiler *c, int a) {
 static int ivar_read_is_handle(Compiler *c, int a) {
   if (a < 0 || nt_kind(c->nt, a) != NK_InstanceVariableReadNode) return 0;
   HolderRef h;
-  return holder_of_node_slot(c, a, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).share;
+  return holder_of_node_slot(c, a, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
 }
 /* A local that is the shared handle, as a reference to the handle itself
    rather than the copy a plain read of it takes. 0 when it is none. */

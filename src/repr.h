@@ -64,17 +64,6 @@ typedef struct {
   unsigned nil_scalar:1;  /* an Integer or Float whose box reads its nil
                              (sp_box_oint / sp_box_ofloat) */
   unsigned big:1;         /* an Integer held as an sp_Bigint * */
-  unsigned share:1;       /* the shared String handle the --share-strings rule
-                             assigned (#6765): a slot that is the handle
-                             (repr_of_slot, repr_of_ivar, repr_of_cvar), or a
-                             read or write of a global, a constant or a class
-                             variable that is one (repr_of). repr_of answers
-                             it for those nodes only: a local's read answers
-                             0, whatever its slot holds (ask repr_of_slot).
-                             Never set without the rule: a slot that is
-                             master's own shared-mutable handle (#3227) is
-                             `handle`, and any sp_String * slot is kind
-                             RK_STRBUF */
   unsigned untyped:1;     /* meaningful only with RK_NONE: no type was
                              inferred (TY_UNKNOWN, or no node or slot at
                              all), as against a value-less void. A flag
@@ -106,7 +95,6 @@ typedef enum {
                     answering its receiver) under a handle mark or demand */
   RS_FRESH,      /* a String value wrapped in a fresh handle where one is
                     demanded */
-  RS_ELEM,       /* an element a boxed container hands out, already a box */
   RS_SLOT_POLY   /* a handle-marked read of a slot that settled poly */
 } ReprStrSrc;
 
@@ -213,7 +201,6 @@ typedef enum {
   RF_VOBJ,          /* a value-type object, boxed by copy */
   RF_STRBUF_HANDLE, /* the shared String's existing handle */
   RF_STRBUF_FRESH,  /* a fresh handle around a String value */
-  RF_STRBUF_ELEM,   /* an element read that is already a boxed handle */
   RF_PTR_ARRAY,     /* a nested table or object array, stamped */
   RF_YIELD,         /* a yield lowered to a proc call answering boxed */
   RF_SPECIAL,       /* a shape-specific box: a splat, an empty literal,

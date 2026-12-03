@@ -1670,7 +1670,7 @@ void intern_block_params(Compiler *c) {
    round, against share_default_apply setting it back, kept the fixpoint
    from settling. */
 static int lv_is_handle_of(const Compiler *c, const LocalVar *lv, TyKind t) {
-  return t == TY_STRING && repr_of_slot(c, lv).share;
+  return t == TY_STRING && repr_of_slot(c, lv).handle;
 }
 
 static int lv_widen(LocalVar *lv, TyKind t) {

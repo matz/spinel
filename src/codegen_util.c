@@ -873,7 +873,7 @@ int operand_may_allocate(Compiler *c, int id) {
   if (id < 0 || repr_of(c, id).handle) return 0;
   if (strbuf_local_name(c, id)) return 1;
   if (repr_self_shared(c, id)) return 1;
-  if (repr_static_read_kind(nt_kind(c->nt, id)) && repr_of(c, id).share) return 1;
+  if (repr_static_read_kind(nt_kind(c->nt, id)) && repr_static_share(c, id)) return 1;
   if (nt_kind(c->nt, id) != NK_InstanceVariableReadNode) return 0;
   HolderRef h;
   return holder_of_node_slot(c, id, &h) && h.idx >= 0 && c->classes[h.cid].ivar_types[h.idx] == TY_STRBUF;
@@ -3783,19 +3783,6 @@ int emit_strbuf_read_ref(Compiler *c, int recv, Buf *b) {
   buf_printf(b, "SP_STR_B(%s)", sref.p);
   free(sref.p);
   return 1;
-}
-/* `cont[k]` where the container hands its elements out BOXED (a poly array, a
-   hash): the read is an sp_RbVal, so a shared-handle destination has to unbox
-   it rather than wrap it (#3941). */
-int strbuf_boxed_elem_read(Compiler *c, int v) {
-  if (!container_elem_read_p(c->nt, v)) return 0;
-  int r = nt_ref(c->nt, v, "receiver");
-  if (r < 0) return 0;
-  Repr rr = repr_of(c, r);
-  /* a Hash hands its values out boxed only when it holds them boxed: a
-     String-to-String Hash's read is the plain String */
-  return rr.kind == RK_BOXED || rr.elem == TY_POLY ||
-         (rr.key != TY_UNKNOWN && (ty_is_untyped(rr.val)));
 }
 /* A String is a const char * value, so a String mutator (`<<`, the bang
    methods, replace/insert/...) is lowered to a reassignment of its receiver:

@@ -43961,7 +43961,11 @@ static NtWalkAction fsr_uses_cb(const NodeTable *nt, int id, int depth, void *ud
   return NT_WALK_CONTINUE;
 }
 
-static int fsr_builtin_coll_super(const NodeTable *nt, const int *par, int par_n, int owner, int sup) {
+/* The parent map is asked only for a Hash/Array superclass named bare, so a
+   class body's other statements (a class_eval splice's among them) do not
+   make the map of the whole program */
+static int fsr_builtin_coll_super(Compiler *c, LowerCtx *lc, int owner, int sup) {
+  const NodeTable *nt = c->nt;
   if (sup < 0) return 0;
   NodeKind k = nt_kind(nt, sup);
   if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, sup, "parent") < 0))
@@ -43969,6 +43973,8 @@ static int fsr_builtin_coll_super(const NodeTable *nt, const int *par, int par_n
   const char *nm = nt_str(nt, sup, "name");
   int slot = nm ? builtin_core_class_slot(nm) : -1;
   if (slot != CORE_HASH && slot != CORE_ARRAY) return 0;
+  const int *par = k == NK_ConstantReadNode && lc ? lower_parents(c, lc) : NULL;
+  int par_n = par ? lc->parent_n : 0;
   if (k == NK_ConstantReadNode && par && owner >= 0 && owner < par_n) {
     char scope[256] = "";
     if (!fw_enclosing_prefix(nt, par, par_n, owner, scope, sizeof scope)) return 0;
@@ -44009,10 +44015,8 @@ static int fsr_lower_stmt(Compiler *c, LowerCtx *lc, int id, int dry_run) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owner = lc ? lc->owner : -1;
   if (owner < 0 || nt_kind(nt, owner) != NK_ClassNode) return 0;
-  const int *par = lc ? lower_parents(c, lc) : NULL;
-  int par_n = lc ? lc->parent_n : 0;
-  if (!fsr_builtin_coll_super(nt, par, par_n, owner, nt_ref(nt, owner, "superclass"))) return 0;
   if (!fsr_def_matches(nt, id)) return 0;
+  if (!fsr_builtin_coll_super(c, lc, owner, nt_ref(nt, owner, "superclass"))) return 0;
   if (dry_run) return 1;
   int ps = nt_ref(nt, id, "parameters");
   int kwr = nt_ref(nt, ps, "keyword_rest");

@@ -8268,6 +8268,20 @@ sp_Exception *sp_signal_exc_new(sp_RbVal sig) {SP_GC_ROOT_RBVAL(sig);
    message carries, with or without SIG, or a number, for an object the
    program made another way. */
 int sp_exc_signal_of(const char *cls, const char *msg, void *ending) {
+  /* An Errno::EPIPE a write to STDOUT raised ends the program by SIGPIPE,
+     as CRuby's does: its rb_sys_fail_on_write marks the exception a write
+     to STDOUT raises with the signal, and rb_ec_cleanup re-raises it, so a
+     program whose reader is gone (`prog | head`) ends as the reader's end
+     ends any writer, with no report. The runtime's raise carries the class
+     and the message, so the mark is the STDOUT handle's path in the message
+     (sp_file_raise_errno): a re-raise keeps it, and a STDOUT reopened onto
+     another handle writes under that handle's path, as CRuby's reopen
+     drops the mark. */
+  if (!strcmp(cls, "Errno::EPIPE")) {
+    const char *t = msg && sp_cmsg_p(msg) ? msg + SP_CMSG_HDR : msg;
+    const char *at = t ? strstr(t, " @ ") : NULL;
+    return at && !strcmp(at + 3, "write - <STDOUT>") ? SIGPIPE : 0;
+  }
   if (strcmp(cls, "SignalException") && strcmp(cls, "Interrupt")) return 0;
   sp_Exception *e = (sp_Exception *)ending;
   if (e && e->xkey.tag == SP_TAG_INT && sp_signal_signame(e->xkey.v.i)) return (int)e->xkey.v.i;

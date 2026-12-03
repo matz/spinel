@@ -1230,7 +1230,9 @@ static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) {
       int e = errno;
       sp_io_unuse(f);
       errno = e;
-      sp_file_raise_errno("write", sock ? "socket" : "pipe");
+      /* (a handle with a path is named by it, as the stdio path names its:
+         a STDOUT written raw is "<STDOUT>", the mark sp_exc_signal_of reads) */
+      sp_file_raise_errno("write", f->path && f->path[0] ? f->path : (sock ? "socket" : "pipe"));
     }
     off += (size_t)put;
     if (put > 0 && off < n) deadline = sp_io_deadline(f);

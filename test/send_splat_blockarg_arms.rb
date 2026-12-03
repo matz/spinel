@@ -55,3 +55,10 @@ r = nil
 p r&.min(*(cnt.clear)) { |x, y| x <=> y }
 p cnt
 p sn_recv([3, 1, 2])&.max(*cnt) { |x, y| x <=> y }
+
+# a count written as itself is read the same way: 0 sorts nothing, nil is
+# no count, and of the pairs that compare equal max(2) answers them in order
+p [1, 2].max(0) { |x, y| raise "called" }
+p [1, 2].min(0) { |x, y| raise "called" }
+p [3, 1, 2].max(nil) { |x, y| x <=> y }
+p [[1, :a], [1, :b], [0, :c]].max(2) { |x, y| x[0] <=> y[0] }

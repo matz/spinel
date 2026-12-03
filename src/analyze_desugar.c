@@ -14508,6 +14508,12 @@ static int fwd_poly_recv_one_param_iter(const char *name) {
   return str_in(name, names);
 }
 
+/* Does call id take one positional argument, neither a splat nor keywords? */
+static int fwd_one_plain_arg(const NodeTable *nt, int id) {
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac == 1 && av && nt_kind(nt, av[0]) != NK_SplatNode && nt_kind(nt, av[0]) != NK_KeywordHashNode;
+}
+
 /* Is ex a read of the named `&blk` of the method holding call id? */
 static int fwd_own_named_block(Compiler *c, int id, int ex) {
   const NodeTable *nt = c->nt;
@@ -16370,6 +16376,16 @@ int desugar_value_callable_forwards(Compiler *c) {
          program may answer. */
       arity = 1;
       pty[0] = TY_POLY;
+    }
+    else if (rt == TY_POLY && (is_substitution(name) || is_substitution_bang(name)) &&
+             fwd_one_plain_arg(nt, id) && !recv_may_reach_program_method(c, id, rt, name)) {
+      /* sub, gsub, sub! and gsub! with a pattern and a `&b` on a boxed
+         receiver (a String in one call of the method, another kind in the
+         next): the block takes the matched String, as on a String
+         receiver. Left as `&b`, no arm of the boxed receiver took the Proc,
+         and the call raised NoMethodError for a String. */
+      arity = 1;
+      pty[0] = TY_STRING;
     }
     else if (rt == TY_IO && fwd_io_one_param_iter(c, id, name)) {
       /* A File or IO's line, character and byte loops yield one value each:

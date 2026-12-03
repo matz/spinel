@@ -2576,6 +2576,15 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
                                                        "instance_exec", "__send__", "__id__", NULL });
     return 1;
   }
+  /* a core class or module as a value: its own public methods of CRuby's
+     (Kernel.puts, Math.sqrt), by its name; a class of the program answers
+     by the arms its call site adds */
+  if (v.tag == SP_TAG_CLASS) {
+    const char *vn = sp_class_val_name(v);
+    for (int i = 0; vn && sp_gen_responds_class_side[i]; i += 2)
+      if (strcmp(sp_gen_responds_class_side[i], vn) == 0 && strcmp(sp_gen_responds_class_side[i + 1], m) == 0) return 1;
+    return 0;
+  }
   cn = sp_poly_class_name(v);
   if (!cn) return 0;
   /* an Array subclass instance boxed as its Array answers Array's names

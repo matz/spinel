@@ -7741,6 +7741,25 @@ static int cvb_name_may_split(const char *nm) {
   if (nmemo < CAP / 2) { memo[h].nm = sp_xstrdup(nm); memo[h].may = (signed char)may; nmemo++; }
   return may;
 }
+/* Is call id what a defined? asks of (its value, through parentheses
+   around one statement)? defined? does not run it: it asks respond_to? of
+   the receiver (desugar_defined_method_call), which a split into arms
+   would hide. */
+static int cvb_defined_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  for (int d = comp_kind_first(c, NK_DefinedNode); d >= 0; d = comp_kind_next(c, d)) {
+    if (nt_kind(nt, d) != NK_DefinedNode) continue;
+    int v = nt_ref(nt, d, "value");
+    while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+      int body = nt_ref(nt, v, "body"), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      if (bn != 1) break;
+      v = bb[0];
+    }
+    if (v == id) return 1;
+  }
+  return 0;
+}
 int desugar_class_value_builtin_cmethod(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int bval[32], nb = -1, changed = 0, n0 = nt->count;
@@ -7761,6 +7780,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
       int argc; const int *argv = nt_call_args(nt, id, &argc);
       if (!cvb_const_own(nt, nm, argc, argv, rty == TY_POLY)) continue;
     }
+    if (cvb_defined_value(c, id)) continue;
     if (cvb_split(c, id, nm, bval, nb)) changed = 1;
   }
   return changed;

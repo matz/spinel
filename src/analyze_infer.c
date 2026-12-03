@@ -13116,6 +13116,9 @@ TyKind infer_uncached(Compiler *c, int id) {
        below -- Pt = Struct.new(:x) reads as the class value, not unknown */
     /* a constant whose slot is an sp_String * handle reads as a String */
     if (lv && repr_slot_kind(c, lv) == RK_STRBUF) return TY_STRING;
+    /* a class alias read as the class it names (a receiver, a kind query's or a
+       `when`'s builtin): the class, as codegen reads it (emit_constant_value) */
+    if (lv && const_alias_reads_as_class(c, id)) return TY_CLASS;
     if (lv && lv->type != TY_UNKNOWN) return lv->type;
     /* `include Math` exposes bare PI/E as Float constants (#2600): a fact
        of the whole program, read for the memo as one */

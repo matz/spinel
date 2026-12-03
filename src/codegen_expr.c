@@ -3692,6 +3692,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
   if (ty_k == NK_ConstantReadNode) {
     const char *nm = const_key_at(c, id);
     LocalVar *cv = nm ? comp_const(c, nm) : NULL;
+    if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
     /* --share-strings: a constant holding the shared handle (#6765) */
     if (cv && !slot && repr_of_slot(c, cv).kind == RK_STRBUF && !cv->init_guarded) {
       Buf ref = {0};
@@ -3995,6 +3996,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     } }
     LocalVar *cpcv = nm ? comp_const(c, nm) : NULL;
     if (cpcv && !const_path_reaches_leaf_const(c, id)) cpcv = NULL;
+    if (cpcv && const_alias_reads_as_class(c, id)) cpcv = NULL;
     /* the slot of a flagged constant already read through its receiver (emit_const_recv_wrap) */
     if (cptr && (cpcv || const_path_on_class_value(c, id, par_idc >= 0 ? repr_of(c, par_idc).as_ty : TY_UNKNOWN))) {
       char sref[40]; snprintf(sref, sizeof sref, "(*_p%d)", cptr);

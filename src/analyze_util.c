@@ -880,6 +880,48 @@ const char *const_recv_builtin_name(Compiler *c, int recv) {
   return NULL;
 }
 
+/* Whether a constant read that holds a class alias (`A = Foo`, `S = String`)
+   is answered by the class it names rather than by the constant's slot: as
+   a call's receiver (`A.equal?(Foo)`, `K.new`), and for an alias of a
+   builtin also as the argument of a kind query or a `when` condition. The
+   load record names the class (const_node_class_ref); a read it does not
+   resolve keeps the slot. */
+int const_alias_reads_as_class(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
+  const char *key = const_key_at(c, id);
+  if (!key || comp_class_c_name_exists(c, key)) return 0;
+  const char *real = resolve_class_alias(c, key);
+  if (!real || sp_streq(real, key)) return 0;
+  const int *par = nt_parents(nt);
+  int p = par[id];
+  if (p < 0) return 0;
+  int any_class = 0;
+  NodeKind pk = nt_kind(nt, p);
+  /* (an argument's holder is the call's ArgumentsNode) */
+  if (pk == NK_ArgumentsNode) {
+    p = par[p];
+    if (p < 0) return 0;
+    pk = nt_kind(nt, p);
+    if (pk != NK_CallNode || nt_ref(nt, p, "receiver") == id) return 0;
+  }
+  if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == id && nt_kind(nt, par[id]) == NK_CallNode) any_class = 1;
+  else if (pk == NK_CallNode) {
+    const char *pn = nt_str(nt, p, "name");
+    int an; const int *av = nt_call_args(nt, p, &an);
+    if (!pn || !is_kind_query(pn) || an != 1 || !av || av[0] != id) return 0;
+  }
+  else if (pk == NK_WhenNode) {
+    int wn = 0; const int *wc = nt_arr(nt, p, "conditions", &wn);
+    int found = 0;
+    for (int i = 0; i < wn; i++) if (wc[i] == id) found = 1;
+    if (!found) return 0;
+  }
+  else return 0;
+  if (!any_class && comp_class_c_name_exists(c, real) && !is_builtin_class_name(real)) return 0;
+  return const_node_class_index(c, id) >= 0 || const_node_builtin_name(c, id) != NULL;
+}
+
 void comp_build_node_class_map(Compiler *c) {
   const NodeTable *nt = c->nt;
   comp_grow_node_arrays(c);

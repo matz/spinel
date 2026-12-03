@@ -844,6 +844,12 @@ const char *sp_exc_message(volatile sp_Exception *ve) {
   if (!e) return sp_str_empty;
   /* (one representation: the message String itself, its bytes face) */
   if (e->msg_h) return sp_String_cstr((sp_String *)e->msg_h);
+  if (e->msg && !sp_exc_msg_absent(e)) {
+    SP_GC_ROOT(e);
+    sp_String *h = sp_String_new_shared(e->msg);
+    sp_exc_attach_msg(e, h);
+    return sp_String_cstr(h);
+  }
   if (e->msg) return sp_exc_msg_resolve(e->msg, e);
   /* none given: the class name as it shows now, read when it is asked, so a
      class named after the exception was built answers its new name */

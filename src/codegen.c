@@ -3463,14 +3463,6 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
       view_pop(c, sv);
       return 1;
     } }
-  if (!arg_ran_first(node, 0) && strbuf_route_boxed_exc_message(c, node)) {
-    Buf hb; memset(&hb, 0, sizeof hb);
-    if (emit_strbuf_route(c, node, &hb)) {
-      str_box_handle(b, hb.p);
-      free(hb.p);
-      return 1;
-    }
-  }
   return 0;
 }
 

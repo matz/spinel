@@ -1985,6 +1985,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	awk '/^struct sp_Store_s \{/,/^\}/' "$$tmp/oas.c" | grep -Fq 'sp_PtrArray * iv_items;' || { echo "infer-test: FAIL (a sort_by or a sort with a comparator kept an Array of one class boxed)"; ok=0; }; \
 	$(SPINEL) test/bignum_bit_length_direct.rb -c --no-line-map -o "$$tmp/bbl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (bignum_bit_length_direct: -c)"; ok=0; }; \
 	grep -q 'sp_bigint_bit_length(' "$$tmp/bbl.c" && ! grep -q '__int_bit_length__[0-9]*(sp_Bigint \*' "$$tmp/bbl.c" || { echo "infer-test: FAIL (bit_length of a Bignum shifts the receiver in builtins/integer.rb's loop)"; ok=0; }; \
+	$(SPINEL) test/infer/ie_class_value_mixed_forward_order.rb --emit-types -o "$$tmp/iemf.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (ie_class_value_mixed_forward_order: --emit-types)"; ok=0; }; \
+	grep -q '"line":16,.*"kind":"SelfNode","type":"class","rbs":"Class"' "$$tmp/iemf.json" && grep -q '"line":31,.*"kind":"SelfNode","type":"class","rbs":"Class"' "$$tmp/iemf.json" || { echo "infer-test: FAIL (ie_class_value_target stopped before class-forward candidate after conflicting object targets)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 2)"; else exit 1; fi
 

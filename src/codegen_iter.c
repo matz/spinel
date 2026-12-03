@@ -2637,6 +2637,17 @@ static int block_tail_lacks_value(Compiler *c, int id, int poly) {
   return mi >= 0 && method_is_void(&c->scopes[mi]);
 }
 
+/* Whether the block a site passes (g_block_id) is empty, or its last
+   statement is nil or has no type: the block whose call a forwarder's arm
+   ends in. */
+static int block_site_tail_untyped(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (g_block_id < 0 || nt_kind(nt, g_block_id) != NK_BlockNode) return 0;
+  int body = nt_ref(nt, g_block_id, "body"), n = 0;
+  const int *bd = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  return !bd || n == 0 || ty_is_nil_void_or_unknown(comp_ntype(c, bd[n - 1]));
+}
+
 /* The splice of the literal block g_block_id where a yield (or a call of
    the block) runs it: its parameters bound to site's arguments and its
    body emitted in place, as statements at `indent`, or with as_expr as a
@@ -3034,7 +3045,10 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
             comp_ntype(c, bd3[bn3 - 1]) == TY_INT || comp_ntype(c, bd3[bn3 - 1]) == TY_FLOAT ||
             comp_ntype(c, bd3[bn3 - 1]) == TY_STRING || repr_of(c, bd3[bn3 - 1]).kind == RK_STRBUF ||
             comp_ntype(c, bd3[bn3 - 1]) == TY_BOOL ||
-            comp_ntype(c, bd3[bn3 - 1]) == TY_SYMBOL) &&
+            comp_ntype(c, bd3[bn3 - 1]) == TY_SYMBOL ||
+            /* an Array or a Hash tail likewise (`{ |x| [x, nil] }` beside a
+               site whose block answers an Integer) */
+            ty_is_array(comp_ntype(c, bd3[bn3 - 1])) || ty_is_hash(comp_ntype(c, bd3[bn3 - 1]))) &&
            nt_type(nt, bd3[bn3 - 1]) &&
            nt_kind(nt, bd3[bn3 - 1]) != NK_ReturnNode) {
     /* concrete-typed bare tail into a poly slot: box it (#3278) */
@@ -3180,6 +3194,14 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
       else if (bd4 && bn4 > 0 && (want_poly || (!ty_is_nil_void_or_unknown(want_ty))) &&
                block_tail_lacks_value(c, nt_paren_single(c->nt, bd4[bn4 - 1]), want_poly))
         buf_printf(b, "%s; ", want_poly ? "sp_box_nil()" : default_value_from_compiler(c, want_ty));
+      /* a call of the method's block as the tail (`{ |v| b.call(v) }`, a
+         forwarder's arm) where this site's block answers nil: the call is
+         spliced as that block's statements, which have no value for the
+         boxed slot. Only where that block's own last statement has no typed
+         value (block_site_tail_untyped): a typed one is never given nil. */
+      else if (bd4 && bn4 > 0 && want_poly && is_block_call(c, bd4[bn4 - 1]) &&
+               ty_is_nil_void_or_unknown(comp_ntype(c, bd4[bn4 - 1])) && block_site_tail_untyped(c))
+        buf_puts(b, "sp_box_nil(); ");
     }
   }
   if (rd_lbl) g_redo_depth--;

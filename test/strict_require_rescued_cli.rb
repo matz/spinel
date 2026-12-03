@@ -142,6 +142,14 @@ begin
         false
       end
     RUBY
+    ["computed_const_set_load_error", <<~'RUBY'],
+      Object.const_set(ARGV.fetch(0, "LoadError"), Class.new(StandardError))
+      begin
+        require "a_library_not_in_the_build"
+      rescue LoadError
+        false
+      end
+    RUBY
   ]
   negatives.each do |label, src|
     rb = File.join(dir, "neg_#{label}.rb")

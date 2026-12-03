@@ -17,3 +17,4 @@ reject=missing_in_rescue:true
 reject=earlier_undef_const:true
 reject=same_clause_undef_const:true
 reject=earlier_raising_expr:true
+reject=computed_const_set_load_error:true

@@ -1484,8 +1484,27 @@ static void prog_note_rescues(Compiler *c) {
    send/const_set calls elsewhere in the program, and also recognises a
    require after earlier statements in the begin, a subsequent rescue
    clause, or a clause with retry. */
+static int prog_has_computed_const_set(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    int u = 0, an = 0;
+    const char *m = call_sent_name(nt, v[i], &u);
+    if (!m || !is_const_set_name(m)) continue;
+    const int *av = call_args(nt, v[i], &an);
+    if (an <= u) return 1;
+    NodeKind ak = nt_kind(nt, av[u]);
+    const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[u], "value")
+                    : ak == NK_StringNode ? nt_str(nt, av[u], "content") : NULL;
+    if (!lit || !lit[0]) return 1;
+  }
+  return 0;
+}
+
 static int prog_missing_require_rescued(Compiler *c, const int *parent, int id) {
   const NodeTable *nt = c->nt;
+  if (prog_has_computed_const_set(c)) return 0;
   for (int cur = id, p = parent[id]; p >= 0; cur = p, p = parent[p]) {
     NodeKind pk = nt_kind(nt, p);
     if (pk == NK_BeginNode && nt_ref(nt, p, "statements") == cur) {

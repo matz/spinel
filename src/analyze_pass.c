@@ -6216,13 +6216,23 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     if (kt == TY_STRBUF) kt = TY_STRING;
     /* a parenthesized sequence stores into its value, the last statement's
        (`(log << :d; a).push(x)` fills a as `a.push(x)` does); a single
-       parenthesized expression keeps the readings below */
+       parenthesized expression keeps the readings below, except a
+       variable's read or write, which fills that variable: `(a)[1] += 0.5`
+       as `a[1] += 0.5`, and `(r = b)[1] += 0.5` as `r[1] += 0.5`, through
+       which b widens as it does for a local alias */
     int recv0 = recv;  /* as written, for widen_nested_literals */
-    if (nt_kind(nt, nt_paren_single(c->nt, recv)) == NK_ParenthesesNode) {
+    int recv1 = nt_paren_single(c->nt, recv);
+    if (nt_kind(nt, recv1) == NK_ParenthesesNode) {
       int leaf = -1;
       if (value_leaves(c, recv, &leaf, 0, 1) == 1) recv = leaf;
     }
+    else if (recv1 != recv && (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv1)) ||
+                               nt_kind(nt, recv1) == NK_LocalVariableWriteNode ||
+                               nt_kind(nt, recv1) == NK_InstanceVariableWriteNode))
+      recv = recv1;
     NodeKind rk = nt_kind(nt, recv);
+    if (rk == NK_LocalVariableWriteNode) rk = NK_LocalVariableReadNode;
+    else if (rk == NK_InstanceVariableWriteNode) rk = NK_InstanceVariableReadNode;
     if (elem_splat_index && rk != NK_LocalVariableReadNode) continue;
     /* --share-strings: an element read out of an Array whose Strings are
        shared is boxed, the Array being the general one that holds their
@@ -9767,10 +9777,12 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
   }
   ContainerLiterals lits = {0};
   int rows = 0;
-  if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode) {
+  if (r >= 0 && (nt_kind(nt, r) == NK_LocalVariableReadNode || nt_kind(nt, r) == NK_LocalVariableWriteNode)) {
     /* a local an element read or a copy of one wrote (`r = b[:attrs].dup;
        r["y"] = v`): the literals those calls reach, the nested one in a
-       caller's argument too. A local a literal wrote is its own slot's. */
+       caller's argument too. A local a literal wrote is its own slot's. An
+       assignment stored into (`(r = b[1])[1] -= x`) is a read of the local
+       it fills. */
     const char *rn = nt_str(nt, r, "name");
     Scope *rs = rn ? comp_scope_of(c, r) : NULL;
     int si = rs ? (int)(rs - c->scopes) : -1;

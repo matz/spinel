@@ -5955,6 +5955,7 @@ static SP_UNUSED sp_int sp_int_aref_poly(sp_int n, sp_RbVal v) {
   return sp_int_bit(n, sp_poly_bit_index_arg(v));
 }
 const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a);
+void sp_String_bytesplice_vals(sp_String *s, int argc, sp_RbVal *v);  /* lib/sp_poly_cold.c */
 /* `try_convert` on a class known only at run time: the argument when it
    already is one of that class, nil otherwise, which is what the typed
    emitters answer for a constant receiver; Integer takes a Float through

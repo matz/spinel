@@ -9212,6 +9212,48 @@ const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a) {
   return sp_str_byteslice1(sp_poly_recv_s(recv, "byteslice"), i);
 }
 
+/* String#bytesplice with an operand whose kind is known only at run time
+   (a Range read out of a mixed value): v holds the argc operands boxed, run
+   already. The form is chosen as CRuby's rb_str_bytesplice chooses it: two
+   operands, or three whose first is no Integer, are (range, str[,
+   str_range]), and anything else is (start, len, str[, str_start,
+   str_len]). A range is measured against its own String, the receiver's
+   before the new string converts; the bytes are spliced in place
+   (sp_String_splice_bytes). */
+static const char *sp_bytesplice_range_got(sp_RbVal v) {
+  return v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v);
+}
+static int sp_bytesplice_range_p(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id);
+}
+void sp_String_bytesplice_vals(sp_String *s, int argc, sp_RbVal *v) {
+  SP_GC_ROOT(s);
+  sp_int b, l, vb = 0, vl;
+  const char *val;
+  if (argc == 2 || (argc == 3 && v[0].tag != SP_TAG_INT && v[0].tag != SP_TAG_BIGINT)) {
+    if (!sp_bytesplice_range_p(v[0]))
+      sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_bytesplice_range_got(v[0])));
+    sp_Range r = sp_range_ix_poly(v[0]);
+    if (SP_UNLIKELY(!s)) sp_nil_recv("bytesplice");
+    sp_range_beg_len(r, (sp_int)s->len, &b, &l);
+    val = sp_poly_arg_str_chk(v[1]); SP_GC_ROOT_STR(val);
+    vl = val ? (sp_int)sp_str_byte_len(val) : 0;
+    if (argc == 3) {
+      if (!sp_bytesplice_range_p(v[2]))
+        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_bytesplice_range_got(v[2])));
+      sp_range_beg_len(sp_range_ix_poly(v[2]), vl, &vb, &vl);
+    }
+  }
+  else {
+    b = sp_poly_arg_int_chk(v[0]);
+    l = sp_poly_arg_int_chk(v[1]);
+    val = sp_poly_arg_str_chk(v[2]); SP_GC_ROOT_STR(val);
+    vl = val ? (sp_int)sp_str_byte_len(val) : 0;
+    if (argc == 5) { vb = sp_poly_arg_int_chk(v[3]); vl = sp_poly_arg_int_chk(v[4]); }
+  }
+  sp_String_splice_bytes(s, b, l, val, vb, vl, 0);
+}
+
 /* Array, Hash and Regexp.try_convert on a program object: its #to_ary,
    #to_hash or #to_regexp (public or not), reached through the generated
    bridges, as CRuby's rb_check_convert_type calls it. No such method, or

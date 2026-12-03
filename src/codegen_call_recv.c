@@ -4929,15 +4929,22 @@ static int sub_bang_reenters(Compiler *c, int id, int recv, int argc, const int 
    (sp_String_splice_bytes); the expression is NULL. An argument that must
    run before the others convert is held, and bound to its hold, by the
    caller (emit_op_string_bytesplice). */
-/* The call shapes emit_bytesplice_in_place takes: (range, str), three
-   arguments whose third is a Range or an Integer when the first is a Range,
-   and five. Anything else stays the NoMethodError it was. */
+/* The call shapes emit_bytesplice_in_place takes: two, three and five
+   arguments. Four stays the NoMethodError it was. */
+/* (range, str) and (range, str, str_range) with an operand whose kind is
+   known only at run time, a Range read out of a mixed value, or with one
+   that is no Range: the form is chosen and checked when it runs
+   (sp_String_bytesplice_vals) */
+static int bytesplice_form_dyn(Compiler *c, const int *argv, int argc) {
+  TyKind t0 = comp_ntype(c, argv[0]);
+  if (argc == 2) return t0 != TY_RANGE;
+  if (argc != 3) return 0;
+  TyKind t2 = comp_ntype(c, argv[2]);
+  return t0 == TY_POLY || (t0 == TY_RANGE && t2 != TY_RANGE && t2 != TY_INT);
+}
 int bytesplice_form_ok(Compiler *c, const int *argv, int argc) {
-  if (argc == 2) return comp_ntype(c, argv[0]) == TY_RANGE;
-  if (argc == 3)
-    return comp_ntype(c, argv[0]) != TY_RANGE || comp_ntype(c, argv[2]) == TY_RANGE ||
-           comp_ntype(c, argv[2]) == TY_INT;
-  return argc == 5;
+  (void)c; (void)argv;
+  return argc == 2 || argc == 3 || argc == 5;
 }
 
 /* the splice, the last step of emit_bytesplice_in_place */
@@ -4951,6 +4958,15 @@ void emit_bytesplice_in_place(Compiler *c, const int *argv, int argc, const char
   int rng = argc != 5 && comp_ntype(c, argv[0]) == TY_RANGE;
   int t = ++g_tmp;
   buf_puts(b, "({ ");
+  if (bytesplice_form_dyn(c, argv, argc)) {
+    buf_printf(b, "sp_RbVal _a%d[%d]; ", t, argc);
+    for (int j = 0; j < argc; j++) {
+      buf_printf(b, "_a%d[%d] = ", t, j); emit_boxed(c, argv[j], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_a%d[%d]); ", t, j);
+    }
+    buf_printf(b, "sp_String_bytesplice_vals(%s, %d, _a%d); (const char *)NULL; })", h, argc, t);
+    return;
+  }
   /* three arguments whose first is no Integer take the range form, where a
      first that is no Range either is CRuby's TypeError */
   TyKind t0 = comp_ntype(c, argv[0]);

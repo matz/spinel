@@ -1,0 +1,17 @@
+"xllo"
+"helxlo"
+"helxlo"
+"abllo"
+"bcllo"
+"hXYlo"
+"xllo"
+"hZZZlo"
+[TypeError, "wrong argument type nil (expected Range)"]
+[TypeError, "wrong argument type String (expected Range)"]
+[TypeError, "wrong argument type Float (expected Range)"]
+[TypeError, "wrong argument type nil (expected Range)"]
+[TypeError, "wrong argument type nil (expected Range)"]
+[TypeError, "wrong argument type Integer (expected Range)"]
+[RangeError, "9..10 out of range"]
+FrozenError
+"hello"

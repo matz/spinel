@@ -695,6 +695,26 @@ int lower_row_once(Compiler *c, int row) {
   return rewrote;
 }
 
+/* One row's visit at one node, after the stage: a pass that makes the row's
+   shape at a node it rewrites asks the row there, not over the program
+   (desugar_public_send_recv retargets `r.send(:max, n) { }` to the max(n)
+   desugar_enum_chain_shapes lowers). Answers whether the table changed. */
+int lower_row_visit_at(Compiler *c, int row, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const Lowering *w = &lowerings[row];
+  LowerCtx lc;
+  lower_begin(c, &lc);
+  lc.check = 0;
+  lc.n0 = nt->count;
+  unsigned long edits = nt->edits;
+  const char *was = nt_set_pass(nt, w->name);
+  w->visit(c, &lc, id);
+  comp_grow_node_arrays(c);
+  nt_set_pass(nt, was);
+  lower_release(&lc);
+  return nt->edits != edits;
+}
+
 /* The end of the stage: every row's shape, then the rows once more in the
    order of the table. */
 static void lower_check_end(Compiler *c, LowerCtx *lc) {

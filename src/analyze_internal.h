@@ -1021,6 +1021,7 @@ void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int roo
 void lower_say(LowerCtx *lc, const char *row, const char *what);   /* SPINEL_LOWER_CHECK: one finding of row's */
 int lower_run(Compiler *c, LowerCtx *lc, int row);   /* the nodes it rewrote */
 int lower_row_once(Compiler *c, int row);   /* a row on a context of its own, for a pass the fixpoint repeats */
+int lower_row_visit_at(Compiler *c, int row, int id);    /* a row's visit at one node a later pass rewrote */
 int an_forwardable_delegator_kind(const char *nm, int *plural, int *single);
 const char *nt_sym_proc_name(const NodeTable *nt, int id);
 int desugar_sym_proc_block_at(Compiler *c, LowerCtx *lc, int id);

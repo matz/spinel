@@ -9801,7 +9801,7 @@ static int dsend_every_object_name(Compiler *c, int oc, const char *nm) {
 }
 /* ...by a top-level def that may read self, where Object's chain has none of the name */
 static int dsend_top_def_reads_self(Compiler *c, int oc, const char *nm) {
-  return !(oc >= 0 && comp_name_responder(c, oc, nm, 0) >= 0) && cplan_top_name_reads_self(c, nm);
+  return !(oc >= 0 && comp_name_responder(c, oc, nm, 0) >= 0) && cplan_top_name_reads_class_self(c, nm);
 }
 static void dsend_add_every_object_names(Compiler *c, int cls, char **in, int nin,
                                          char ***names, int *n, int *cap, ANameHash *seen) {

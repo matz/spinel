@@ -11,6 +11,7 @@
 #include "repr.h"
 #include "codegen_call_arms.h"
 #include "implicit_calls.h"
+#include "sp_strtab.h"
 #include "implied_calls.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
@@ -622,6 +623,19 @@ static void cplan_top_edge_add(int **edges, int *n, int *cap, int from, int to) 
    of the callee's name; the marks are then carried to the callers over the
    reversed edges with one worklist, so the cost is linear in the nodes. They
    are asked again only for another tree. */
+/* Does a Class value answer `m` itself, through Class or Module: a bare call
+   of it in a top-level def reads the class it runs on */
+static int class_value_answers_builtin(const char *m) {
+  static SpStrSet names; static int ready = 0;
+  if (!ready) {
+    const char *bn[1024];
+    int nb = builtin_method_names("Class", bn, 512);
+    nb += builtin_method_names("Module", bn + nb, 512);
+    for (int k = 0; k < nb; k++) sp_strset_add_ref(&names, bn[k], 256);
+    ready = 1;
+  }
+  return m && sp_strset_has(&names, m);
+}
 static void cplan_top_self_marks(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned long stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
@@ -649,12 +663,19 @@ static void cplan_top_self_marks(Compiler *c) {
     case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode:
     case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
     case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode:
-      mk[sc] = 1; break;
+      mk[sc] = 3; break;
     case NK_CallNode: {
       const char *nm = nt_str(nt, id, "name");
-      if (!nm) { mk[sc] = 1; break; }
+      if (!nm) { mk[sc] = 3; break; }
       if (nt_ref(nt, id, "receiver") >= 0) break;
-      if (comp_name_answered_any_side(c, nm) || builtin_name_below_object(nm)) { mk[sc] = 1; break; }
+      if (comp_name_answered_any_side(c, nm)) { mk[sc] = 3; break; }
+      /* (a builtin below Object answering it, Thread#raise, reads self (bit 1); on a Class value (bit 2) the name is
+         Class's or Module's, or reaches the class's method_missing, unless it is a Kernel function that ignores self,
+         whose top-level def, if the program has one, is followed below as any other) */
+      if (builtin_name_below_object(nm)) {
+        if (class_value_answers_builtin(nm) || !kernel_function_ignores_self(nm)) { mk[sc] = 3; break; }
+        mk[sc] |= 1;
+      }
       int found = 0;
       for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t))
         if (cplan_is_top_def_scope(c, t)) { found = 1; if (canon[t] != sc) cplan_top_edge_add(&edges, &ne, &cap, sc, canon[t]); }
@@ -662,7 +683,7 @@ static void cplan_top_self_marks(Compiler *c) {
         int tm = call_target(c, -1, -1, nm, CT_TOP, NULL);   /* (an alias of a def) */
         if (tm >= 0 && cplan_is_top_def_scope(c, tm)) { found = 1; if (canon[tm] != sc) cplan_top_edge_add(&edges, &ne, &cap, sc, canon[tm]); }
       }
-      if (!found && !kernel_function_ignores_self(nm)) mk[sc] = 1;
+      if (!found && !kernel_function_ignores_self(nm)) mk[sc] = 3;
       break;
     }
     default: break;
@@ -676,16 +697,19 @@ static void cplan_top_self_marks(Compiler *c) {
   memcpy(fill, start, sizeof(int) * ((size_t)c->nscopes + 1));
   for (int e = 0; e < ne; e++) by[fill[edges[2 * e + 1]]++] = edges[2 * e];
   int nw = 0;
-  for (int s = 1; s < c->nscopes; s++) if (mk[s]) wl[nw++] = s;
-  while (nw > 0) {   /* (a caller of a def that may read self may read it) */
-    int s = wl[--nw];
-    for (int i = start[s]; i < start[s + 1]; i++) if (!mk[by[i]]) { mk[by[i]] = 1; wl[nw++] = by[i]; }
+  for (unsigned char bit = 1; bit <= 2; bit <<= 1) {   /* each reading carried on its own */
+    nw = 0;
+    for (int s = 1; s < c->nscopes; s++) if (mk[s] & bit) wl[nw++] = s;
+    while (nw > 0) {   /* (a caller of a def that may read self may read it) */
+      int s = wl[--nw];
+      for (int i = start[s]; i < start[s + 1]; i++) if (!(mk[by[i]] & bit)) { mk[by[i]] |= bit; wl[nw++] = by[i]; }
+    }
   }
   for (int s = 1; s < c->nscopes; s++) mk[s] = mk[canon[s]];
   free(canon); free(fill); free(wl); free(by); free(start); free(edges);
 }
 /* See call_plan.h. */
-int cplan_top_name_reads_self(Compiler *c, const char *name) {
+static int cplan_top_name_reads_self_as(Compiler *c, const char *name, unsigned char mask) {
   int any = 0;
   for (int t = an_scopes_named_first(c, name); t >= 0 && !any; t = an_scopes_named_next(c, name, t))
     any = cplan_is_top_def_scope(c, t);
@@ -696,9 +720,12 @@ int cplan_top_name_reads_self(Compiler *c, const char *name) {
   if (!any && !tm_top) return 0;
   cplan_top_self_marks(c);
   for (int t = an_scopes_named_first(c, name); t >= 0; t = an_scopes_named_next(c, name, t))
-    if (cplan_is_top_def_scope(c, t) && c->top_self_marks[t]) return 1;
-  return tm_top && c->top_self_marks[tm];
+    if (cplan_is_top_def_scope(c, t) && (c->top_self_marks[t] & mask)) return 1;
+  return tm_top && (c->top_self_marks[tm] & mask);
 }
+int cplan_top_name_reads_self(Compiler *c, const char *name) { return cplan_top_name_reads_self_as(c, name, 1); }
+/* See call_plan.h. */
+int cplan_top_name_reads_class_self(Compiler *c, const char *name) { return cplan_top_name_reads_self_as(c, name, 2); }
 
 static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell, int live);
 /* The visibility the record has for main's only version of `name` (the

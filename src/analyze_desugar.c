@@ -10869,9 +10869,8 @@ static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int ca
   return n;
 }
 
-/* The most arms a computed send dispatches over, and the most it keeps
-   with a boxed receiver's builtin names among them. */
-#define DSEND_ARM_CAP 4096
+/* The most arms a computed send keeps with a boxed receiver's builtin
+   names among them. */
 #define DSEND_BUILTIN_ARM_CAP 1024
 
 static int desugar_dynamic_send_inner(Compiler *c) {
@@ -11255,11 +11254,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          their cap they go, and the send dispatches over what it did before
          they were arms rather than not at all. */
       if (nown > DSEND_BUILTIN_ARM_CAP && nprog >= 0) { for (int k = nprog; k < nown; k++) free(own[k]); nown = nprog; }
-      /* The program's own names are refused only past a far larger cap: a
-         program with more than 1024 method names (an app's classes and its
-         tests built as one) is not one whose send can't be served. Each arm
-         costs code, so the cap still bounds what one send can grow to. */
-      if (nown == 0 || nown > DSEND_ARM_CAP) { for (int k = 0; k < nown; k++) free(own[k]); free(own); continue; }
+      /* The program's own names are all arms, however many there are: a
+         program with thousands of method names (an app's classes and its
+         tests built as one, a class past 4096 methods) is no reason to
+         refuse its send. Each arm costs C code at the send. */
+      if (nown == 0) { free(own); continue; }
       use = own; nuse = nown;
     }
     if (sock_name) { use = &sock_name; nuse = 1; }

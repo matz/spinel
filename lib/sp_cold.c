@@ -5193,8 +5193,11 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
 }
 /* What a materialized Enumerator's each returns, StopIteration#result at
    its end: its source, or a blockless each_with_object's memo */
+sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok);   /* sp_poly_cold.c */
 static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
   if (e->meth && !strcmp(e->meth, "each_with_object")) return e->gen_result;
+  /* a walk answering by its block's values: the walk with each value nil */
+  { int ok = 0; sp_RbVal r = sp_enum_value_walk_stop(e, &ok); if (ok) return r; }
   /* an Enumerator's each_with_index or with_index: what that Enumerator's
      each answers */
   if (e->meth && (!strcmp(e->meth, "each_with_index") || !strncmp(e->meth, "with_index", 10)) &&

@@ -10548,6 +10548,60 @@ sp_Enumerator *sp_poly_str_each_enum(sp_RbVal v, const char *meth) {
   return sp_enum_with_src(e, sp_box_str_new(s), meth);
 }
 
+/* What a materialized Enumerator of a walk that answers by its block's
+   values (a blockless map, select, group_by, ...) answers once #next has
+   run past its end: the walk over its items with each block value nil, as
+   CRuby's each answers it then (StopIteration#result). *ok is 0 for any
+   other Enumerator, whose result is its receiver's. */
+sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
+  *ok = 0;
+  if (!e || !e->meth || !e->items || e->gen || e->live) return sp_box_nil();
+  const char *m = e->meth;
+  sp_PolyArray *it = e->items;
+  SP_GC_ROOT(e); SP_GC_ROOT(it);
+  sp_int n = it->len;
+  *ok = 1;
+  if (!strcmp(m, "map") || !strcmp(m, "collect") || !strcmp(m, "flat_map") || !strcmp(m, "collect_concat")) {
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_box_nil());
+    return sp_box_poly_array(r);
+  }
+  if (!strcmp(m, "select") || !strcmp(m, "filter") || !strcmp(m, "find_all") || !strcmp(m, "filter_map"))
+    return sp_box_poly_array(sp_PolyArray_new());
+  if (!strcmp(m, "reject") || !strcmp(m, "sort_by")) {
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, it->data[i]);
+    return sp_box_poly_array(r);
+  }
+  if (!strcmp(m, "partition")) {
+    sp_PolyArray *no = sp_PolyArray_new(); SP_GC_ROOT(no);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(no, it->data[i]);
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    sp_PolyArray_push(r, sp_box_poly_array(sp_PolyArray_new()));
+    sp_PolyArray_push(r, sp_box_poly_array(no));
+    return sp_box_poly_array(r);
+  }
+  if (!strcmp(m, "group_by")) {
+    sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
+    if (n > 0) {
+      sp_PolyArray *all = sp_PolyArray_new(); SP_GC_ROOT(all);
+      for (sp_int i = 0; i < n; i++) sp_PolyArray_push(all, it->data[i]);
+      sp_PolyPolyHash_set(h, sp_box_nil(), sp_box_poly_array(all));
+    }
+    return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+  }
+  if (!strcmp(m, "find") || !strcmp(m, "detect") || !strcmp(m, "find_index")) return sp_box_nil();
+  if (!strcmp(m, "min_by") || !strcmp(m, "max_by")) return n > 0 ? it->data[0] : sp_box_nil();
+  if (!strcmp(m, "minmax_by")) {
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    sp_RbVal f = n > 0 ? it->data[0] : sp_box_nil();
+    sp_PolyArray_push(r, f); sp_PolyArray_push(r, f);
+    return sp_box_poly_array(r);
+  }
+  *ok = 0;
+  return sp_box_nil();
+}
+
 const char *sp_enum_inspect(sp_Enumerator *e) {
   if (!e) return SPL("nil");
   SP_GC_ROOT(e);   /* the source's inspect allocates; e->meth is read after it */

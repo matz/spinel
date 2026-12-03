@@ -12857,6 +12857,10 @@ static int desugar_kernel_recv(Compiler *c) {
     int kernel_fn = sp_streq(rn, "Kernel") && is_kernel_module_function(mn);
     int process_fork = sp_streq(rn, "Process") && sp_streq(mn, "fork");
     if ((!kernel_fn && !process_fork) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    /* not a respond_to? probe (desugar_respond_to_probe), whose receiver is
+       the asking call's own node: blanked here, `Kernel.respond_to?(:puts)`
+       asked it of nil */
+    if (nt_int(nt, id, "rt_probe", 0)) continue;
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_int(nt, id, "kernel_mod_call", 1);
     /* the constant leaves the program with it: orphaned but still a

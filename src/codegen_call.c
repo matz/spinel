@@ -36154,7 +36154,11 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
          excludes it. */
       /* (but not one the class undefines on its own side: Integer.new,
          Rational.allocate) */
-      if (!resolved && rcn && ci < 0 && builtin_class_id(rcn) != 0 &&
+      /* a core class's or module's own public method as a value
+         (Kernel.puts, Math.sqrt), which Object's private one of the name
+         does not hide */
+      if (!resolved && rcn && ci < 0 && core_class_value_answers(rcn, qm)) { resolved = 1; yes = 1; }
+      else if (!resolved && rcn && ci < 0 && builtin_class_id(rcn) != 0 &&
           class_object_universal_method(qm) &&
           !(class_only_method(qm) && is_builtin_module_name(rcn))) {
         resolved = 1; yes = !builtin_singleton_undefines(rcn, qm);
@@ -36187,6 +36191,14 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
         /* as do Class's and Module's private ones (private, inherited, ...) */
         if (!yes && foldable && include_all && class_object_private_method(qm, comp_class_is_module(c, &c->classes[ci])))
           yes = 1;
+        /* a core class's or module's own public method as a value, which
+           the program neither defines nor undefines on it: Kernel.puts,
+           where Object's puts is private */
+        if (!yes && core_class_value_answers(rcn, qm) && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn))) {
+          CplanPresence pr;
+          cplan_table_presence(c, ci, CT_CMETHOD, qm, &pr);
+          if (!pr.table && !cplan_undefined(c, ci, CT_CMETHOD, qm)) yes = 1;
+        }
       }
       /* A core class or module (String, Integer, Comparable, Thread) has no
          user class entry, and stopping here left the call unresolved -- it

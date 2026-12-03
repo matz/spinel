@@ -18174,6 +18174,15 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     free(eb.p);
     return;
   }
+  /* the same super in a Struct or Data class's own to_h, to_a, values,
+     deconstruct or members: the builtin's conversion of the members */
+  if (barm == BSUP_STRUCT_CONV) {
+    int cid = s->class_id;
+    char obj[96];
+    snprintf(obj, sizeof obj, "%s%s", comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_self);
+    emit_struct_conv(c, &c->classes[cid], comp_scope_def_name(c, s), obj, b);
+    return;
+  }
   NodeKind ty_k = nt_kind(c->nt, id);
   /* Prepend chain: super goes to the next shadow in the same class (a class
      method's chain is taken below, in the class-method form). */

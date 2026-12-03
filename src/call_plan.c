@@ -1594,6 +1594,146 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   return is_backtick_name(uname) && an_super_backtick_shape(c, id, s, &bt_arg) >= 0 ? BSUP_BACKTICK : BSUP_NONE;
 }
 
+/* Does name node n spell nm (1), another name (0), or a name only the run gives (-1)? */
+static int spelled_name(const NodeTable *nt, int n, const char *nm) {
+  if (n < 0) return -1;
+  NodeKind k = nt_kind(nt, n);
+  const char *s = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+  return s ? sp_streq(s, nm) : -1;
+}
+
+/* The name argument at index i of call id (-1 when there is none). */
+static int call_arg(const NodeTable *nt, int id, int i) {
+  int n;
+  const int *av = nt_call_args(nt, id, &n);
+  return i < n ? av[i] : -1;
+}
+
+/* Does call id pass its arguments on with `...`: as written, or as the analysis spells it out, `*__anon_rest`,
+   where the caller's block may not be spelled at all? (An anonymous `*` spells the same local; counting it too only
+   keeps a conversion out, as master answers.) */
+static int call_forwards_args(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int n;
+  const int *av = nt_call_args(nt, id, &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_ForwardingArgumentsNode) return 1;
+    int e = k == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+    if (e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, e, "name"), "__anon_rest")) return 1;
+  }
+  return 0;
+}
+
+/* Is block slot blk a block literal the analysis built (at no line of the source), which it may drop again? A `&`
+   argument it built (`...` spelled out) passes a caller's block on, so it is not one. */
+static int synthesized_block(const NodeTable *nt, int blk) {
+  return nt_kind(nt, blk) == NK_BlockNode && nt_int(nt, blk, "node_line", 0) <= 0;
+}
+
+/* Can a method named m be given a block: a call of it with a block or a `&` argument, or one that passes `...` on
+   into it (whose caller's block may come along)? */
+static int method_may_get_block(Compiler *c, const char *m) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), m)) continue;
+    int blk = nt_ref(nt, id, "block");
+    if ((blk >= 0 && !synthesized_block(nt, blk)) || call_forwards_args(c, id)) return 1;
+  }
+  return 0;
+}
+
+/* Does call or super id hand a block on: a block literal written in the source, a `&` argument written there, or
+   the block its method's caller gave, passed on through `...` (or a `&` the analysis spelled `...` out to), where
+   that method can be given one? */
+static int passes_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && synthesized_block(nt, blk)) return 0;
+  if (blk >= 0 && (nt_kind(nt, blk) == NK_BlockNode || nt_int(nt, blk, "node_line", 0) > 0)) return 1;
+  if (blk < 0 && !call_forwards_args(c, id)) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  const char *m = s && s->name ? comp_scope_def_name(c, s) : NULL;
+  return !m || method_may_get_block(c, m);
+}
+
+/* Can a block reach a program method named name? A call of it with a block (a literal one or a `&` argument); a
+   super with one from a method of that name, whose block a bare super above it hands on; a send of the name with a
+   block; or a way to call it by another name: a Method of it (`method(:to_h)`, `instance_method(:to_h)`), whose
+   `call` takes a block, or an alias. A name only the run gives counts as the name. A call on a receiver typed as a
+   builtin value (`pairs.to_h { ... }` on an Array or a Hash) runs the builtin's method, not the program's; any other
+   receiver, an untyped or boxed one included, counts. Only blocks written in the program count, and a block passed
+   on through `...` (passes_block). */
+static int program_calls_with_block(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_AliasMethodNode && spelled_name(nt, nt_ref(nt, id, "old_name"), name) == 1) return 1;
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if ((sp_streq(cn, "method") || sp_streq(cn, "public_method") || sp_streq(cn, "instance_method") ||
+           sp_streq(cn, "public_instance_method") || sp_streq(cn, "singleton_method")) &&
+          spelled_name(nt, call_arg(nt, id, 0), name) != 0)
+        return 1;
+      if (sp_streq(cn, "alias_method") && spelled_name(nt, call_arg(nt, id, 1), name) != 0) return 1;
+    }
+    if ((k != NK_CallNode && !nt_is_super_kind(k)) || !passes_block(c, id)) continue;
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if ((sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) &&
+          spelled_name(nt, call_arg(nt, id, 0), name) != 0)
+        return 1;
+    }
+    if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), name)) {
+      int recv = nt_ref(nt, id, "receiver");
+      TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
+      if (recv >= 0 && rt != TY_UNKNOWN && rt != TY_POLY && !ty_is_object(rt)) continue;
+      return 1;
+    }
+    if (nt_is_super_kind(k)) {
+      const Scope *s = comp_scope_of(c, id);
+      const char *m = s && s->name ? comp_scope_def_name(c, s) : NULL;
+      if (m && sp_streq(m, name)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* The block scan's answer for each to_h super as the type inference last asked it (1 taken, 2 not). The super's
+   inferred type follows that answer (the conversion's Hash, or no value for the NoMethodError), so its emission
+   takes the same answer: receiver types the analysis settles later, or nodes it adds and drops, could otherwise
+   answer differently after the method's type was fixed. */
+int g_cplan_inferring;
+static signed char *g_struct_conv_answer;
+static int g_struct_conv_cap;
+
+static int struct_conv_to_h_taken(Compiler *c, int id) {
+  if (!g_cplan_inferring && id < g_struct_conv_cap && g_struct_conv_answer[id])
+    return g_struct_conv_answer[id] == 1;
+  int taken = !program_calls_with_block(c, "to_h");
+  if (g_cplan_inferring) {
+    if (id >= g_struct_conv_cap) {
+      int cap = id + 1 > 2 * g_struct_conv_cap ? id + 1 : 2 * g_struct_conv_cap;
+      g_struct_conv_answer = sp_xrealloc(g_struct_conv_answer, (size_t)cap);
+      memset(g_struct_conv_answer + g_struct_conv_cap, 0, (size_t)(cap - g_struct_conv_cap));
+      g_struct_conv_cap = cap;
+    }
+    g_struct_conv_answer[id] = taken ? 1 : 2;
+  }
+  return taken;
+}
+
+/* Is super id in s, from the program's own uname in a Struct or Data class, one of the conversions the builtin
+   answers from the members (BSUP_STRUCT_CONV)? Not with arguments, nor a block of its own; a to_h's bare super hands
+   on its caller's block, which Struct#to_h would run, so it is taken only where no call of a to_h passes one. */
+static int cplan_struct_conv_super(Compiler *c, int id, const Scope *s, const char *uname, int is_data) {
+  int conv = sp_streq(uname, "to_h") || sp_streq(uname, "members") || sp_streq(uname, "deconstruct") ||
+             (!is_data && (sp_streq(uname, "to_a") || sp_streq(uname, "values")));
+  if (!conv || cplan_super_argc(c, id, s) != 0) return 0;
+  if (!super_forwards_caller_block(c, id)) return 0;
+  return !sp_streq(uname, "to_h") || struct_conv_to_h_taken(c, id);
+}
+
 /* An instance method's super that no program method answers: the builtin's arm (BsuperArm); *unread as
    cplan_super_arm_takes says */
 static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, const char *uname, const char *bowner,
@@ -1635,6 +1775,8 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   default: break;
   }
   if (is_with_name(uname) && ci->is_struct && ci->is_data) return BSUP_DATA_WITH;
+  if (ci->is_struct && builtin_owner_kind(bowner) == BOWN_STRUCT && cplan_struct_conv_super(c, id, s, uname, ci->is_data))
+    return BSUP_STRUCT_CONV;
   int bt_arg;
   if (is_backtick_name(uname) && an_super_backtick_shape(c, id, s, &bt_arg) >= 0) return BSUP_BACKTICK;
   switch (comp_super_object_builtin(c, s, uname, id)) {

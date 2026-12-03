@@ -108,6 +108,7 @@ typedef enum {
   BSUP_IS_A,          /* Object#is_a? / #kind_of? */
   BSUP_INSTANCE_OF,   /* Object#instance_of? */
   BSUP_DATA_WITH,     /* Data#with */
+  BSUP_STRUCT_CONV,   /* Struct's and Data's to_h, members, deconstruct; Struct's to_a and values: from the members */
   BSUP_SAME,          /* BasicObject#== / #equal?, Kernel#eql?: the same object */
   BSUP_FALSE,         /* BasicObject#!, Kernel#nil?: false */
   BSUP_FROZEN,        /* Kernel#frozen? */
@@ -827,6 +828,9 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
    the analysis, before the memo is codegen's to fill (the nil facts,
    analyze_nil.c): it answers from the types as they stand. */
 CallPlan cplan_user_fresh(Compiler *c, int id);
+/* Set while the type inference asks a super's plan (super_builtin_type), so answers whose type it fixes are kept
+   for the emission (struct_conv_to_h_taken) */
+extern int g_cplan_inferring;
 /* Does call id bind the builtin's own method of its name, whatever the program
    defines? A call a desugar wrote for the compiler's own use, or an alias that
    captured the builtin (nt_mark_builtin_call). It reads the node's record only,

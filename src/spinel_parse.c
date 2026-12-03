@@ -6660,17 +6660,28 @@ static char *sp_pm_str_parts(const pm_node_list_t *ps, size_t from, size_t to) {
   *o = 0;
   return out;
 }
-/* Does literal text t hold a "." or ".." segment, which the path a require resolves drops? */
-static const char *sp_after_dot_segment(const char *t) {
+/* Past the last "." or ".." segment of literal text t, which the path a require resolves drops (NULL: none);
+   *up is set when one is "..", which may drop what comes before t too. */
+static const char *sp_after_dot_segment(const char *t, int *up) {
   const char *after = NULL;
   for (const char *p = t; *p; ) {
     const char *q = strchr(p, '/');
     size_t n = q ? (size_t)(q - p) : strlen(p);
-    if ((n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) after = p + n;
+    if ((n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) {
+      after = p + n;
+      if (n == 2 && up) *up = 1;
+    }
     if (!q) break;
     p = q + 1;
   }
   return after;
+}
+/* "a//b" names a/b once the require resolves it */
+static void sp_squeeze_slashes(char *t) {
+  char *o = t;
+  for (const char *p = t; *p; p++)
+    if (!(*p == '/' && o > t && o[-1] == '/')) *o++ = *p;
+  *o = 0;
 }
 /* `File.join(dir, "persistence", "#{type}_persistence")` (aasm's require_persistence): the arguments joined by '/',
    each part no literal gives a gap. The tail is the literal after the last gap, the head the one before it; past
@@ -6711,10 +6722,14 @@ static void sp_req_join_pattern(const pm_call_node_t *c, SpLoadEdge *e) {
   if (!gaps) return;
   run[0][rl[0]] = 0; run[1][rl[1]] = 0;
   if (rl[0] >= 3 && strcmp(run[0] + rl[0] - 3, ".rb") == 0) run[0][rl[0] - 3] = 0;
-  /* (a "." or ".." segment is gone from the path the require resolves: the tail holds past it, the head not at all) */
-  const char *tail = sp_after_dot_segment(run[0]) ? sp_after_dot_segment(run[0]) : run[0];
+  sp_squeeze_slashes(run[0]);
+  sp_squeeze_slashes(run[1]);
+  /* (a "." or ".." segment is gone from the path the require resolves: the tail holds past it, the head not at
+     all, nor past a ".." of the tail, which may climb out of it) */
+  int up = 0;
+  const char *tail = sp_after_dot_segment(run[0], &up) ? sp_after_dot_segment(run[0], &up) : run[0];
   const char *head = run[1];
-  if (sp_after_dot_segment(head)) head = "";
+  if (up || sp_after_dot_segment(head, NULL)) head = "";
   else if (head_past_gap) head = head[0] == '/' ? head + 1 : "";
   else if (head[0] == '~') head = "";
   if (!head[0] && !tail[0]) return;

@@ -34446,7 +34446,18 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
            method and a top-level def have no self to read. */
         if (tm->class_id >= 0 && !tm->is_cmethod) {
           if (repr_self_boxed(c, (int)(tm - c->scopes))) snprintf(sb, sizeof sb, "%s", src->self_boxed);
-          else snprintf(sb, sizeof sb, "((sp_%s *)%s)", c->classes[tm->class_id].c_name, src->self_raw);
+          else {
+            /* (self as the method's signature types it: a reopened
+               builtin's is the builtin's own pointer, sp_Random for
+               Random, whose class's C name names no type) */
+            Buf st = {0};
+            emit_method_self_ctype(c, tm, &st);
+            size_t sl = st.p ? strlen(st.p) : 0;
+            while (sl > 0 && st.p[sl - 1] == ' ') sl--;
+            if (sl > 0 && st.p[sl - 1] == '*') snprintf(sb, sizeof sb, "((%.*s)%s)", (int)sl, st.p, src->self_raw);
+            else snprintf(sb, sizeof sb, "((sp_%s *)%s)", c->classes[tm->class_id].c_name, src->self_raw);
+            free(st.p);
+          }
           (void)cg_self_bind(sb, comp_ty_value_obj(c, ty_object(tm->class_id)) ? "." : "->", tm->class_id);
         }
         emit_arg_or_default(c, tm, k, -1, &dexpr);

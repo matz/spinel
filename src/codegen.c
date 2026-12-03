@@ -6298,6 +6298,38 @@ const char *method_ret_zero(Compiler *c, const Scope *s) {
   return default_value_from_compiler(c, repr_method_ret_storage(s));
 }
 
+/* The C type of instance method s's self parameter, as its signature spells
+   it ahead of the name `self` (the space or the star included): the class's
+   struct pointer, the value of a value type, or the builtin's own
+   representation where the class reopens one. */
+void emit_method_self_ctype(Compiler *c, const Scope *s, Buf *b) {
+  const char *cn = c->classes[s->class_id].c_name;
+  if (repr_self_handle(c, (int)(s - c->scopes))) { buf_puts(b, "sp_String *"); }
+  else if (is_string_class_name(cn)) { buf_puts(b, "const char *"); }
+  else if (sp_streq(cn, "Integer")) { buf_puts(b, "sp_int "); }
+  else if (sp_streq(cn, "Float"))   { buf_puts(b, "double "); }
+  else if (sp_streq(cn, "Symbol"))  { buf_puts(b, "sp_int "); }
+  else if (is_immediate_class_name(cn)) { buf_puts(b, "int "); }
+  else if (repr_self_boxed(c, (int)(s - c->scopes))) { buf_puts(b, "sp_RbVal "); }
+  else if (sp_streq(cn, "Range"))   { buf_puts(b, "sp_Range "); }
+  else if (sp_streq(cn, "Time"))    { buf_puts(b, "sp_Time *"); }
+  else if (sp_streq(cn, "Thread"))  { buf_puts(b, "sp_thread *"); }
+  else if (sp_streq(cn, "Fiber"))   { buf_puts(b, "sp_Fiber *"); }
+  /* the runtime's generator: a reopening's self is its handle (the class's
+     C name is u_Random, clear of the runtime's own sp_Random) */
+  else if (sp_streq(c->classes[s->class_id].name, "Random")) { emit_ctype(c, TY_RANDOM, b); }
+  else if (is_exc_name(c->classes[s->class_id].name)) { buf_puts(b, "sp_Exception *"); }
+  else if (io_family_class(c, s->class_id)) { buf_puts(b, "sp_File *"); }
+  else if (sp_streq(cn, "Class"))   { buf_puts(b, "sp_Class "); }
+  else {
+    /* value-type reader methods take self by value; initialize keeps a
+       pointer so it can populate the fields during construction. */
+    int vt = c->classes[s->class_id].is_value_type;
+    int is_init = s->name && sp_streq(s->name, "initialize");
+    buf_printf(b, "sp_%s %s", cn, (vt && !is_init) ? "" : "*");
+  }
+}
+
 typedef enum { METHOD_ENTRY, ROOT_CONTEXT_BODY, ROOT_CONTEXT_ENTRY } MethodSignature;
 static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form, Buf *args) {
   note_method_file(c, s);
@@ -6338,31 +6370,8 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
   if (s->class_id >= 0 && !s->is_cmethod) {
     if (wrote++) buf_puts(b, ", ");
     if (args) buf_puts(args, ", self");
-    const char *cn = c->classes[s->class_id].c_name;
-    if (repr_self_handle(c, (int)(s - c->scopes))) { buf_puts(b, "sp_String *self"); }
-    else if (is_string_class_name(cn)) { buf_puts(b, "const char *self"); }
-    else if (sp_streq(cn, "Integer")) { buf_puts(b, "sp_int self"); }
-    else if (sp_streq(cn, "Float"))   { buf_puts(b, "double self"); }
-    else if (sp_streq(cn, "Symbol"))  { buf_puts(b, "sp_int self"); }
-    else if (is_immediate_class_name(cn)) { buf_puts(b, "int self"); }
-    else if (repr_self_boxed(c, (int)(s - c->scopes))) { buf_puts(b, "sp_RbVal self"); }
-    else if (sp_streq(cn, "Range"))   { buf_puts(b, "sp_Range self"); }
-    else if (sp_streq(cn, "Time"))    { buf_puts(b, "sp_Time *self"); }
-    else if (sp_streq(cn, "Thread"))  { buf_puts(b, "sp_thread *self"); }
-    else if (sp_streq(cn, "Fiber"))   { buf_puts(b, "sp_Fiber *self"); }
-    /* the runtime's generator: a reopening's self is its handle (the class's
-       C name is u_Random, clear of the runtime's own sp_Random) */
-    else if (sp_streq(c->classes[s->class_id].name, "Random")) { emit_ctype(c, TY_RANDOM, b); buf_puts(b, "self"); }
-    else if (is_exc_name(c->classes[s->class_id].name)) { buf_puts(b, "sp_Exception *self"); }
-    else if (io_family_class(c, s->class_id)) { buf_puts(b, "sp_File *self"); }
-    else if (sp_streq(cn, "Class"))   { buf_puts(b, "sp_Class self"); }
-    else {
-      /* value-type reader methods take self by value; initialize keeps a
-         pointer so it can populate the fields during construction. */
-      int vt = c->classes[s->class_id].is_value_type;
-      int is_init = s->name && sp_streq(s->name, "initialize");
-      buf_printf(b, "sp_%s %sself", cn, (vt && !is_init) ? "" : "*");
-    }
+    emit_method_self_ctype(c, s, b);
+    buf_puts(b, "self");
   }
   /* a parameter the body reassigns inside a begin (and reads after the
      rescue or the retry's longjmp) is as indeterminate there as a local

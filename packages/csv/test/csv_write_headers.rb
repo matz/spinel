@@ -109,9 +109,11 @@ p c_empty_rw.headers
 c_empty_rw << { "b" => 2, "a" => 1 }
 p c_empty_rw.string
 
-# CSV::Row first under headers: true sets writer headers from its fields
+# CSV::Row first under headers: true sets writer headers from a copy of its fields
 p CSV.generate(headers: true) { |csv|
-  csv << CSV::Row.new(["x", "y"], ["a", "b"])
+  row = CSV::Row.new(["x", "y"], ["a", "b"])
+  csv << row
+  row[0] = "changed"
   csv << { "b" => 2, "a" => 1 }
 }
 

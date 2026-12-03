@@ -685,7 +685,7 @@ class CSV
                                    quote_empty: @quote_empty)
     else
       if @write_header_list.nil? && (@headers == true || @headers.is_a?(String))
-        fields = row.is_a?(Row) ? row.fields : row
+        fields = row.is_a?(Row) ? row.fields.dup : row
         @write_header_list = fields if fields.is_a?(Array)
       end
       @string << CSV.generate_line(row, col_sep: @col_sep, quote_char: @quote_char,

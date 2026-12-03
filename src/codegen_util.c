@@ -3892,49 +3892,6 @@ int strbuf_marked_yields_handle(Compiler *c, int v) {
                  (bop_answers_self(TY_STRING, nm, call_plain_argc(c, v), 0) == BOPF_SELF ||
                   bop_share_self_answer(nm, 0))));
 }
-/* --share-strings: is r a call held as its handle? That is a bang on a
-   handle (strbuf_bang_self_local) that renders as its bytes, not as the
-   handle (neither a route that hands it on, strbuf_value_carries, nor a
-   read typed as it, strbuf_call_reads_handle), a bang on a boxed receiver
-   that is no variable (face_str_bang_call), or, over such a call, a call
-   that always answers its receiver (`concat`, no splat, a conversion a
-   String answers with itself) or `+@`. Its value is the handle's String,
-   or nil; a mutator on it holds the handle (emit_held_self_answer_shim); a
-   link under safe navigation answers nil for a nil receiver, which the
-   next link raises on. A bang on a variable or self is left out: a
-   mutator on it writes its answer back to the variable
-   (emit_str_mut_writeback). */
-int strbuf_held_chain(const Compiler *c, int r) {
-  const NodeTable *nt = c->nt;
-  r = nt_paren_single(c->nt, r);
-  if (r < 0 || nt_kind(nt, r) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, r, "name");
-  int argc = 0, targets[CPT_MAX];
-  const int *argv = call_args(nt, r, &argc);
-  /* a link the program defines answers what its method answers */
-  if (!nm || cplan_targets((Compiler *)c, r, targets, CPT_MAX) != 0) return 0;
-  /* `+@` answers its receiver unless it is frozen (sp_String_uplus) */
-  if (is_unary_plus(nm) && argc == 0 && nt_ref(nt, r, "block") < 0)
-    return strbuf_held_chain(c, nt_ref(nt, r, "receiver"));
-  /* (not freeze: its String no mutator changes any more) */
-  if (!bop_share_self_answer(nm, nt_ref(nt, r, "block") >= 0))
-    return nt_ref(nt, r, "block") < 0 && !nt_argv_has_splat(nt, argv, argc) &&
-           bop_share_named(TY_STRING, nm) != BSH_FROZEN &&
-           (bop_answers_self(TY_STRING, nm, argc, 0) == BOPF_SELF || (is_receiver_conversion(nm) && argc == 0)) &&
-           strbuf_held_chain(c, nt_ref(nt, r, "receiver"));
-  int rr = nt_paren_single(c->nt, nt_ref(nt, r, "receiver"));
-  NodeKind rk = rr >= 0 ? nt_kind(nt, rr) : NK_NONE;
-  if (rr < 0 || repr_var_read_kind(rk) || rk == NK_SelfNode) return 0;
-  /* a bang on a boxed receiver that is no variable (a call's answer)
-     answers the receiver's box, or nil (emit_face_str_bang): the handle a
-     shared String's box holds */
-  if (face_str_bang_call((Compiler *)c, r)) return 1;
-  /* and so does one under safe navigation, nil for a nil receiver
-     (emit_held_handle holds its guard) */
-  if (face_str_bang_sn_call((Compiler *)c, r)) return 1;
-  return strbuf_bang_self_local(c, r) && !strbuf_call_reads_handle((Compiler *)c, r) &&
-         !strbuf_value_carries((Compiler *)c, r);
-}
 /* A String method answering its receiver or nil (bop_share_self_answer:
    a bang method, an iterator given a block) called on a local that holds
    the shared handle (--share-strings: or an ivar, a global, a class
@@ -3997,13 +3954,6 @@ static int strbuf_bang_self_local_at(const Compiler *c, int v) {
   int self_ans = bop_share_self_answer(nt_str(nt, v, "name"), nt_ref(nt, v, "block") >= 0);
   int r = nt_ref(nt, v, "receiver");
   if (r < 0) return 0;
-  /* --share-strings: itself, to_s or to_str of a held chain answers its
-     String (strbuf_held_chain; nil.to_s's "" aside, emit_held_handle) */
-  if (is_receiver_conversion(nt_str(nt, v, "name")) && call_plain_argc((Compiler *)c, v) == 0 &&
-      nt_ref(nt, v, "block") < 0 && !nt_safe_nav(nt, v) && nt_kind(nt, nt_paren_single(c->nt, r)) == NK_CallNode) {
-    int ct[CPT_MAX];
-    return cplan_targets((Compiler *)c, v, ct, CPT_MAX) == 0 && strbuf_held_chain(c, r);
-  }
   if (!self_ans && !(nt_str(nt, v, "name") && (comp_ntype((Compiler *)c, r) == TY_STRING || comp_ntype((Compiler *)c, r) == TY_STRBUF) &&
                      bop_share_named(TY_STRING, nt_str(nt, v, "name")) == BSH_RECV))
     return 0;
@@ -4029,10 +3979,6 @@ static int strbuf_bang_self_local_at(const Compiler *c, int v) {
      the call raises on (a `&.` skips, nil.freeze is nil) */
   if (nt_kind(nt, r) == NK_CallNode && bop_share_self_answer(nt_str(nt, r, "name"), nt_ref(nt, r, "block") >= 0) &&
       strbuf_bang_self_local(c, r)) return 1;
-  /* or such a call itself, held as its handle (`pick(s).upcase!.downcase!`,
-     strbuf_held_chain): it answers that String or nil, on which this call
-     raises, or under safe navigation answers nil */
-  if (rk == NK_CallNode && strbuf_held_chain(c, r)) return 1;
   if (repr_slot_read_kind(rk))
     return strbuf_var_handle((Compiler *)c, r, NULL);
   /* a reader call read as the handle on a variable or self (`o.s.strip!`),

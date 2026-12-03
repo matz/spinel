@@ -1908,11 +1908,10 @@ int emit_op_string_dedup(Compiler *c, const BopCtx *x, Buf *b) {
 static int str_mut_open(Compiler *c, const BopCtx *x, int *nilchk, Buf *b) {
   int t = ++g_tmp;
   Buf hb = {0}, lb = {0};
-  int held = !x->rtext && emit_held_chain_handle(c, x->recv, &hb);
-  int hr = x->rtext || held ? 0 : strbuf_recv_handle_any(c, x->id, x->recv, &hb, &lb);
+  int hr = x->rtext ? 0 : strbuf_recv_handle_any(c, x->id, x->recv, &hb, &lb);
   buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(", t);
   if (x->rtext) buf_puts(b, x->rtext);
-  else if (held || hr) buf_puts(b, lb.p ? lb.p : hb.p ? hb.p : "NULL");
+  else if (hr) buf_puts(b, lb.p ? lb.p : hb.p ? hb.p : "NULL");
   else emit_expr(c, x->recv, b);
   buf_puts(b, ");");
   free(hb.p); free(lb.p);
@@ -1922,7 +1921,7 @@ static int str_mut_open(Compiler *c, const BopCtx *x, int *nilchk, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   for (int i = 0; i < argc && !runs; i++) runs = subtree_has_side_effect(c, argv[i]);
   if (hr != 1 || runs) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
-  *nilchk = held || (!hr && repr_of(c, x->recv).may_nil);
+  *nilchk = !hr && repr_of(c, x->recv).may_nil;
   return t;
 }
 

@@ -2725,13 +2725,10 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
          it raised TypeError (`def initialize = (@a = nil)`) */
       if (v >= 0 && nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
       else if (strbuf_seq_nil_tail(c, v)) emit_strbuf_seq_nil(c, v, b);
-      else if (!strbuf_ivar_store_routes(c, v) && strbuf_slot_text(c, v, &srefW2)) {
+      else if (strbuf_slot_text(c, v, &srefW2)) {
         buf_puts(b, srefW2.p);
         free(srefW2.p);
       }
-      /* The statement form takes a conditional arm by arm too. */
-      else if (strbuf_ivar_store_aliases(c, v))
-        emit_strbuf_ivar_store(c, v, b);
       else if (emit_strbuf_write_handle(c, v, b)) { }
       /* a route that hands on the handle (`@a = yield`, emit_strbuf_route) */
       else if (emit_strbuf_route(c, v, b)) { }
@@ -5791,9 +5788,6 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     int is_and = ty_k == NK_AndNode;
     int left = nt_ref(nt, id, "left"), right = nt_ref(nt, id, "right");
     TyKind lt = repr_of(c, left).as_ty, res = repr_of(c, id).as_ty;
-    /* --share-strings: a bang's held answer on an arm is boxed as its handle
-       (emit_boxed_self_answer_cond), not wrapped in a new String below */
-    if (res == TY_POLY && emit_boxed_self_answer_cond(c, id, b)) return 1;
     /* `v = lookup or return`: the right operand diverges, so it has no value
        for an arm to assign. Run it as a statement inside the short-circuit and
        answer the left, which is the only value the chain can produce (#3777).

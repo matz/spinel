@@ -5144,14 +5144,18 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              plain form, which reads the receiver's bytes from the handle
              after them (the String group, string_group_at), and the bytes
              the change is told by are the receiver's once it ran */
+          int subm = sb_sub;
+          int sub_blk = subm && nt_ref(nt, id, "block") >= 0;
           int late = 0;
-          for (int a = 0; a < argc && hb == b && !late; a++) late = order_runs_code(c, argv[a]);
+          for (int a = 0; a < argc && hb == b && !late && !sub_blk; a++) late = order_runs_code(c, argv[a]);
           buf_puts(b, "({ ");
           if (hb != b) emit_indent(hb, g_indent);
           buf_printf(hb, "sp_String *_t%d = SP_STR_HDL(%s);", tsb, lbB.p ? lbB.p : srefB.p);
           free(lbB.p); free(srefB.p);
           emit_route_recv_root(c, hrB, tsb, 0, NULL, TY_UNKNOWN, hb);
-          if (late) buf_puts(hb, " ");
+          if (sub_blk)
+            buf_printf(hb, " const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); (void)_t%d;%s", tob, tsb, tob, tob, hb != b ? "\n" : " ");
+          else if (late) buf_puts(hb, " ");
           else buf_printf(hb, " const char *_t%d = sp_String_cstr(_t%d); (void)_t%d;%s", tob, tsb, tob, hb != b ? "\n" : " ");
           /* (the handle read held ahead is the receiver's, written back
              below, as the enclosing bang declares it in the statement) */
@@ -5160,7 +5164,6 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              bytes (`"cats".sub!(/s$/, "s")`): the runtime's matched flag says.
              Cleared in the prelude, ahead of a block form's loop, which the
              emitter hoists there. */
-          int subm = sb_sub;
           if (subm) buf_puts(g_pre ? g_pre : b, "sp_re_sub_matched = 0; ");
           char *sv_nmB = nt_node_swap_str((NodeTable *)nt, id, "name", sb_plain);
           Buf nbB; memset(&nbB, 0, sizeof nbB);
@@ -5205,7 +5208,9 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              itself and every successful mutation answered nil (#4014). */
           int tchg = ++g_tmp;
           buf_printf(b, "const char *_t%d = %s; ", tnb, nbB.p ? nbB.p : "");
-          if (late) buf_printf(b, "const char *_t%d = sp_String_cstr(_t%d); (void)_t%d; ", tob, tsb, tob);
+          if (sub_blk)
+            buf_printf(b, "if (!sp_str_eq(sp_String_cstr(_t%d), _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\"); ", tsb, tob);
+          else if (late) buf_printf(b, "const char *_t%d = sp_String_cstr(_t%d); (void)_t%d; ", tob, tsb, tob);
           if (sb_nil_nc || sb_same_ok)
             buf_printf(b, "int _t%d = !sp_str_eq(_t%d, _t%d)%s; ", tchg, tob, tnb, smB);
           if (sb_same_ok) buf_printf(b, "if (_t%d) ", tchg);
@@ -16828,16 +16833,6 @@ int face_str_bang_call(Compiler *c, int id) {
   call_args(nt, id, &argc);
   return !an_zero_arg_builtin_shadowed(c, name, argc) &&
          (ty_poly_face_owners(name, argc, nt_ref(nt, id, "block") >= 0, nt_call_args_plain(nt, id), 0) & PF_STR_BANG);
-}
-/* Is id such a bang under safe navigation (`bid(x)&.upcase!`), taken as
-   the plain one inside the nil guard its emitter holds (emit_held_handle)? */
-int face_str_bang_sn_call(Compiler *c, int id) {
-  if (id < 0 || nt_kind(c->nt, id) != NK_CallNode || !nt_safe_nav(c->nt, id) || g_sn_skip == id) return 0;
-  int sv = g_sn_skip, f;
-  g_sn_skip = id;
-  f = face_str_bang_call(c, id);
-  g_sn_skip = sv;
-  return f;
 }
 
 /* A String value-form mutator on a boxed receiver: compute the non-bang

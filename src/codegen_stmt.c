@@ -1589,9 +1589,6 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
   }
   if (repr_native_call_handle(c, v)) { emit_native_string_handle(c, v, b); return; }
   if (v >= 0 && nt_kind(c->nt, v) == NK_NilNode) { buf_puts(b, "(sp_String *)NULL"); return; }
-  /* --share-strings: a call without a bang that answers its receiver is
-     that receiver's handle; its demand-marked read would wrap a copy. */
-  if (strbuf_plain_self_call(c, v) && emit_bang_self_handle(c, v, b)) return;
   emit_strbuf_value(c, v, b);
 }
 /* The handle of text t, node v's bytes (SP_STR_HDL, which takes either
@@ -1757,20 +1754,10 @@ int strbuf_value_carries(Compiler *c, int v) {
   if (repr_var_read_kind(k) &&
       strbuf_slot_has(c, v))
     return 1;
-  /* a call without a bang that answers its receiver over a handle
-     (`id(s).freeze`, `(@a = s).freeze`) is that handle (emit_bang_self_handle);
-     asked first, so a chain of them is walked once, not once per link. An
-     append chain is the chain arm's below: asked link by link, each link
-     would walk the chain to its base again. */
   const char *nm = k == NK_CallNode ? nt_str(c->nt, v, "name") : NULL;
-  if (nm && !is_append_concat(nm) && strbuf_plain_self_call(c, v)) return 1;
-  /* (one append over a call that answers the handle, `id(s) << x`, is
-     asked the same way: its receiver is no append, so no chain is walked
-     link by link) */
   if (nm && is_append_concat(nm)) {
     int ar = nt_paren_single(c->nt, nt_ref(c->nt, v, "receiver"));
     const char *an = ar >= 0 && nt_kind(c->nt, ar) == NK_CallNode ? nt_str(c->nt, ar, "name") : NULL;
-    if (an && !is_append_concat(an) && strbuf_plain_self_call(c, v)) return 1;
     /* a chain of appends over such a call (`id(s) << x << y`): each link
        answers its receiver, so the chain is the base's handle; the links
        are walked once, down to the first receiver that is no append */
@@ -1836,7 +1823,6 @@ static int strbuf_cond_arm_any(Compiler *c, int v, int (*leaf)(Compiler *, int),
 int strbuf_arg_bang_value(Compiler *c, int v) {
   return strbuf_arg_bang(c, v) || strbuf_cond_arm_any(c, v, strbuf_arg_bang, 0);
 }
-static int self_call_answers_nil(Compiler *c, int v);
 /* A mutator's receiver handle _t<t>, which strbuf_recv_handle answered
    (hr): a route's (2) can be a String of its own (`(+f)` of a frozen f),
    which nothing else holds while the mutator's arguments allocate, so it
@@ -1928,12 +1914,6 @@ int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *o
 }
 /* strbuf_recv_handle's route half: 1 with the text in out, else 0 with
    nothing emitted */
-int strbuf_self_route(Compiler *c, int recv) {
-  int u = nt_paren_single(c->nt, recv);
-  /* (not a held chain's shadow, whose shim holds the handle) */
-  return u >= 0 && nt_kind(c->nt, u) == NK_CallNode && !sb_shadowed_reader(c, u) &&
-         strbuf_bang_self_local(c, u);
-}
 /* --share-strings: the handle a String mutator's receiver hands on, into b
    as one expression of any length: the handle a head took of it (a nil
    test's, a `&.` guard's: ran_first_handle), a route's (emit_strbuf_route),
@@ -2002,8 +1982,7 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
     else {
       int rp = nt_paren_single(c->nt, recv);
       NodeKind rpk = rp >= 0 ? nt_kind(c->nt, rp) : NK_NONE;
-      if (!strbuf_self_route(c, recv) &&
-          !(ty_is_string(r.as_ty) &&
+      if (!(ty_is_string(r.as_ty) &&
             (nt_is_cond_kind(rpk) || rpk == NK_CaseNode || rpk == NK_CaseMatchNode ||
              rpk == NK_OrNode || rpk == NK_AndNode || rpk == NK_ParenthesesNode ||
              rpk == NK_BeginNode || rpk == NK_RescueModifierNode || rpk == NK_YieldNode ||
@@ -2068,750 +2047,6 @@ int strbuf_poly_to_s(Compiler *c, int v) {
   /* The call plan also sees overrides when several classes define to_s. */
   return r >= 0 && cplan_implied_target(c, v, r, -1, "to_s", CT_TOP | CIT_TABLE, NULL) < 0 && cplan_targets(c, v, targets, CPT_MAX) == 0 &&
          ((repr_of(c, r).kind == RK_BOXED && !program_has_blank_slate(c)) || strbuf_var_handle(c, r, NULL));
-}
-
-/* The call's own emission as a String's bytes, which the answer above
-   wraps: a call without a bang that answers its receiver is emitted the
-   same whether or not the analysis marked it as the handle. */
-static void emit_self_call_char(Compiler *c, int v, Buf *b) {
-  if (!strbuf_plain_self_call(c, v)) { emit_expr(c, v, b); return; }
-  int sv = view_push_repr(c, v, VR_STRBUF_BOX, 0), sd = view_push_repr(c, v, VR_HANDLE_DEMAND, 0);
-  emit_expr(c, v, b);
-  view_pop(c, sd);
-  view_pop(c, sv);
-}
-static int emit_self_call_arm(Compiler *c, int v, Buf *b) { emit_self_call_char(c, v, b); return 1; }
-/* A String position mutator without a bang that answers its receiver
-   (`@s.insert(0, x.upcase)`) in its statement form, the handle having been
-   taken ahead of it: the form mutates the handle in place. The value form
-   re-runs the call over a copy of the bytes that the slot's own read feeds,
-   and the handle bound ahead is no such read. 0 with nothing emitted for
-   any other call. */
-static int emit_self_mutator_stmt(Compiler *c, int v, Buf *b) {
-  if (!strbuf_plain_self_call(c, v) || !is_string_position_mutator(nt_str(c->nt, v, "name"))) return 0;
-  Buf st; memset(&st, 0, sizeof st);
-  if (!emit_array_mutate_stmt(c, v, &st, g_indent)) { free(st.p); return 0; }
-  buf_puts(b, st.p ? st.p : "");
-  free(st.p);
-  return 1;
-}
-/* Is v a `tap` given a literal block, whose statements run in the statement's
-   prelude (emit_tap_then_expr) and read the receiver's handle? That handle
-   is held there too, ahead of them (emit_bang_held_open): declared inside
-   the value expression it was named by statements that run before it. A
-   safe-navigation call keeps its handle inside its nil guard
-   (emit_bang_on_held), which holds the block's statements as well. */
-static int tap_block_hoists(Compiler *c, int v) {
-  const char *nm = nt_str(c->nt, v, "name");
-  int blk = nt_ref(c->nt, v, "block");
-  return g_pre && nm && is_tap_name(nm) && blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !nt_safe_nav(c->nt, v);
-}
-/* Does bang v leave a nil receiver to the call itself: a safe-navigation
-   call (`g(s)&.upcase!`), which answers nil for it (emit_bang_on_held), or
-   a method nil has too (tap, itself), which nil answers? Any other bang
-   held on its receiver (emit_bang_held_open) raises NoMethodError for nil
-   at the hold, or cannot meet one. */
-static int bang_held_nil_passes(Compiler *c, int v) {
-  const char *vn = nt_str(c->nt, v, "name");
-  return nt_safe_nav(c->nt, v) || (vn && is_nil_method(vn));
-}
-/* The receiver handle of bang v held in _t<th> and rooted, opened as `({
-   sp_String *_t<th> = <handle>; ...` in b: ahead of the statement instead
-   (g_pre) when v is gsub!/sub!'s or scan's block form, whose loop runs
-   there and reads it (sb_block_hoists, scan_block_hoists). A receiver that can be nil raises
-   NoMethodError for v (checked ahead of the root when check_first),
-   unless v is a safe-navigation call (`g(s)&.upcase!`), which answers nil
-   there (emit_bang_on_held). */
-static void emit_bang_held_open(Compiler *c, int v, int th, const char *href, int nonnil, int check_first,
-                                Buf *b) {
-  Buf *hb = sb_block_hoists(c, v) || scan_block_hoists(c, v) || tap_block_hoists(c, v) ? g_pre : b;
-  /* (nil has a tap and an itself of its own: they answer nil) */
-  int check = !nonnil && !bang_held_nil_passes(c, v);
-  buf_puts(b, "({ ");
-  if (hb != b) emit_indent(hb, g_indent);
-  const char *raise = " if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\");";
-  buf_printf(hb, "sp_String *_t%d = SP_STR_HDL(%s);", th, href);   /* (one representation: the text of either face) */
-  if (check && check_first) buf_printf(hb, raise, th, nt_str(c->nt, v, "name"));
-  buf_printf(hb, " SP_GC_ROOT(_t%d);", th);
-  if (check && !check_first) buf_printf(hb, raise, th, nt_str(c->nt, v, "name"));
-  buf_puts(hb, hb != b ? "\n" : " ");
-  /* the receiver's reads held ahead of the statement are its handle, as
-     emit_bang_self_handle declares those it writes in the statement */
-}
-/* Bang v on its receiver held in _t<th>: a safe-navigation call answers
-   nil for a nil receiver, its guard this test, as the boxed route's is
-   (emit_strbuf_route): the guard's own hoist would read the held receiver
-   ahead of the statement that declares it. What the bang hoists (a block
-   form's loop) runs under the guard too. The call is emitted as
-   emit_self_call_char emits it. */
-static void emit_bang_on_held(Compiler *c, int v, int th, Buf *b) {
-  if (!nt_safe_nav(c->nt, v)) { emit_self_call_char(c, v, b); return; }
-  int sv = g_sn_skip;
-  Buf *sv_pre = g_pre;
-  Buf pre, val;
-  memset(&pre, 0, sizeof pre); memset(&val, 0, sizeof val);
-  g_sn_skip = v;
-  g_pre = &pre;
-  emit_self_call_char(c, v, &val);
-  g_pre = sv_pre;
-  g_sn_skip = sv;
-  if (pre.p && pre.p[0]) {
-    int tv = ++g_tmp;
-    buf_printf(b, "({ const char *_t%d = NULL; if (_t%d) {\n%s_t%d = %s;\n} _t%d; })",
-               tv, th, pre.p, tv, val.p ? val.p : "NULL", tv);
-  }
-  else buf_printf(b, "!_t%d ? (const char *)NULL : %s", th, val.p ? val.p : "NULL");
-  free(pre.p); free(val.p);
-}
-/* --share-strings: is r a call held as its handle (strbuf_held_chain), with
-   room to bind it? */
-int strbuf_held_self_answer(Compiler *c, int r) {
-  r = nt_paren_single(c->nt, r);
-  return r >= 0 && !arg_ran_first(r, 0) && g_n_argov < MAX_ARG_OVERRIDE && strbuf_held_chain(c, r);
-}
-/* The handle held chain r answers (strbuf_held_chain), or NULL for nil:
-   a conversion's or a `+@` link's is its receiver's (`+@` makes a new one
-   for a frozen receiver, sp_String_uplus); a bang on a boxed receiver's is
-   the one its box holds; any other link's is emit_bang_self_handle's. */
-static void emit_held_handle(Compiler *c, int r, Buf *b) {
-  r = nt_paren_single(c->nt, r);
-  const char *rn = nt_str(c->nt, r, "name");
-  if (is_receiver_conversion(rn)) {
-    /* a conversion answers its receiver's String; for nil, itself answers
-       nil, to_s a frozen "" and to_str raises */
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_String *_t%d = ", t);
-    emit_held_handle(c, nt_ref(c->nt, r, "receiver"), b);
-    if (is_self_copy(rn)) buf_printf(b, "; _t%d; })", t);
-    else if (is_to_s_name(rn))
-      buf_printf(b, "; _t%d ? _t%d : sp_String_new_shared(sp_str_frozen_empty); })", t, t);
-    else buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); _t%d; })",
-                    t, rn, t);
-    return;
-  }
-  if (face_str_bang_sn_call(c, r)) {
-    /* a safe-navigation bang on a boxed receiver: its receiver's box, nil
-       for nil, and the bang on it as the plain one (the guard is this) */
-    int rr = nt_ref(c->nt, r, "receiver"), tb = ++g_tmp, th = ++g_tmp, mark = g_n_argov, sv = g_sn_skip;
-    Buf rb, hb, pb;
-    memset(&rb, 0, sizeof rb); memset(&hb, 0, sizeof hb); memset(&pb, 0, sizeof pb);
-    emit_boxed(c, rr, &rb);
-    view_bind_temp(rr, tb);
-    /* what the bang puts ahead of its statement runs under the guard */
-    Buf *sv_pre = g_pre;
-    g_pre = &pb;
-    g_sn_skip = r;
-    emit_held_handle(c, r, &hb);
-    g_sn_skip = sv;
-    g_pre = sv_pre;
-    view_unbind(mark);
-    buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_String *_t%d = NULL; "
-                  "if (!sp_poly_nil_p(_t%d)) {\n%s_t%d = %s;\n} _t%d; })",
-               tb, rb.p ? rb.p : "sp_box_nil()", tb, th, tb, pb.p ? pb.p : "", th, hb.p ? hb.p : "NULL", th);
-    free(rb.p); free(hb.p); free(pb.p);
-    return;
-  }
-  if (face_str_bang_call(c, r)) {
-    /* a bang on a boxed receiver: the box it answers (emit_boxed_bang_self),
-       its handle, or NULL for nil */
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    emit_boxed(c, r, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_nil_p(_t%d) ? (sp_String *)NULL : sp_poly_as_strbuf(_t%d); })", t, t, t);
-    return;
-  }
-  if (!is_unary_plus(nt_str(c->nt, r, "name"))) { emit_bang_self_handle(c, r, b); return; }
-  int t = ++g_tmp;
-  buf_printf(b, "({ sp_String *_t%d = ", t);
-  emit_held_handle(c, nt_ref(c->nt, r, "receiver"), b);
-  buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_raise_nomethod(sp_nomethod_msg(\"+@\", sp_box_nil())); "
-                "SP_GC_ROOT(_t%d); sp_String_uplus(_t%d); })", t, t, t);
-}
-/* The shim over such a call r as the receiver of String mutator `id`: the
-   handle r answers (emit_bang_self_handle) is held, a nil raising
-   NoMethodError for id, as the copy's own check did; id's arguments run
-   (sb_shim_args_first); r then reads as a shadow copy of the handle's bytes
-   (`lv_ShT`, which the mutator arms write back to as to a variable), and
-   the shadow goes back into the handle once `emit` has emitted the arm into
-   its result `_resT`, typed `ty` (the answer the caller reads), so the
-   mutation reaches the String every other name holds. Read as its bytes
-   alone, r was the bang's answer, a copy the mutation changed instead.
-   Answers T, the handle temp, or 0 with nothing emitted when emit handles
-   nothing. */
-static int emit_held_self_answer_shim(Compiler *c, int id, int r, TyKind ty, Buf *b,
-                                      int (*emit)(Compiler *, int, Buf *)) {
-  int tH = ++g_tmp, sn = nt_safe_nav(c->nt, id);
-  /* (a nil receiver is answered nil, not raised on, by `&.` and by a method nil has: tap, itself) */
-  const char *shn = nt_str(c->nt, id, "name");
-  int nilok = sn || (shn && is_nil_method(shn));
-  Buf hb, pre, apre, armb;
-  memset(&hb, 0, sizeof hb); memset(&pre, 0, sizeof pre); memset(&apre, 0, sizeof apre);
-  memset(&armb, 0, sizeof armb);
-  emit_held_handle(c, r, &hb);
-  /* no handle to hold (a link that renders none): the call's own emission */
-  if (!hb.p || !hb.p[0]) { free(hb.p); return 0; }
-  int mark = sb_shim_args_first(c, id, &pre, g_indent);
-  view_bind(r, "%s", sb_held_shadow_cname(tH).s);
-  int shv = view_push_str_shadow(c, r, 2);
-  /* what the arm puts ahead of its statement reads the shadow: it goes
-     after the shadow's declaration; the shim tests the receiver for nil,
-     which the arm does not test again (cplan_nil) */
-  Buf *sv_pre = g_pre;
-  g_pre = &apre;
-  int sv_skip = g_sn_skip;
-  if (sn) g_sn_skip = id;   /* (and a `&.` call's nil guard is the shim's) */
-  int nil_view = view_push_call_nil_tested(c, id);
-  int handled = emit(c, id, &armb);
-  view_pop(c, nil_view);
-  g_sn_skip = sv_skip;
-  g_pre = sv_pre;
-  view_pop(c, shv);
-  view_unbind(mark);
-  if (handled) {
-    /* `&.` answers nil for a nil receiver, where any other call raises */
-    buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); ", tH, hb.p);
-    emit_ctype(c, ty, b);
-    if (nilok) buf_printf(b, " _res%d = 0; if (_t%d) {", tH, tH);
-    else buf_printf(b, " _res%d; if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\");",
-                    tH, tH, nt_str(c->nt, id, "name"));
-    buf_printf(b, " SP_GC_ROOT(_t%d);%s const char *%s = ", tH, pre.p ? pre.p : "", sb_held_shadow_cname(tH).s);
-    { int held = g_one_held;
-      /* (one representation: with a block, the shadow is a copy the block
-         cannot move, as every read was) */
-      if (nt_ref(c->nt, id, "block") >= 0) g_one_held = 1;
-      str_read_handle_tmp(b, tH);
-      g_one_held = held; }
-    buf_printf(b, "; SP_GC_ROOT(%s);", sb_held_shadow_cname(tH).s);
-    /* a block that changes the String through another name while gsub! or
-       sub! runs over it is CRuby's RuntimeError, where the shadow's write
-       back would drop the change */
-    int blk = nt_ref(c->nt, id, "block") >= 0;
-    if (blk) buf_printf(b, " const char *_o%d = %s; SP_GC_ROOT_STR(_o%d);", tH, sb_held_shadow_cname(tH).s, tH);
-    buf_printf(b, "\n%s _res%d = %s;", apre.p ? apre.p : "", tH, armb.p ? armb.p : "0");
-    if (blk) buf_printf(b, " if (!sp_str_eq(sp_String_cstr(_t%d), _o%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");",
-                        tH, tH);
-    buf_printf(b, " sp_String_set_bin(_t%d, %s);%s ", tH, sb_held_shadow_cname(tH).s, nilok ? " }" : "");
-  }
-  free(hb.p); free(pre.p); free(apre.p); free(armb.p);
-  return handled ? tH : 0;
-}
-/* --share-strings: is call id `freeze` on a String method answering its
-   receiver or nil on a handle (strbuf_bang_self_local) or on a held chain? */
-static int freeze_self_answer(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  id = nt_paren_single(c->nt, id);
-  int r = id >= 0 && nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "arguments") < 0 &&
-          nt_ref(nt, id, "block") < 0 && is_freeze_name(nt_str(nt, id, "name"))
-          ? nt_paren_single(c->nt, nt_ref(nt, id, "receiver")) : -1;
-  /* (not a freeze of a freeze, nor of what the statement already holds) */
-  return r >= 0 && nt_kind(nt, r) == NK_CallNode && !is_freeze_name(nt_str(nt, r, "name")) &&
-         !arg_ran_first(r, 0) && (strbuf_bang_self_local(c, r) || strbuf_held_chain(c, r));
-}
-/* Is n `+@` or a conversion over a bang on a handle (`+id(s).upcase!`),
-   which answers the String the bang changed (emit_held_handle)? */
-static int uplus_over_self_answer(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, n, "name");
-  int r = nt_paren_single(c->nt, nt_ref(nt, n, "receiver")), ct[CPT_MAX];
-  return nm && (is_unary_plus(nm) || is_receiver_conversion(nm)) && call_plain_argc(c, n) == 0 && r >= 0 &&
-         nt_kind(nt, r) == NK_CallNode && !arg_ran_first(r, 0) && cplan_targets(c, n, ct, CPT_MAX) == 0 &&
-         bop_share_self_answer(nt_str(nt, r, "name"), nt_ref(nt, r, "block") >= 0) && strbuf_bang_self_local(c, r);
-}
-/* A side of such an equal?: a freeze over a held answer (freeze_self_answer)
-   boxed as its frozen handle, a `+@` or conversion over one
-   (uplus_over_self_answer) as its handle, any other as emit_boxed boxes it. */
-static void emit_equal_side(Compiler *c, int n, Buf *b) {
-  Buf hb; memset(&hb, 0, sizeof hb);
-  int u = nt_paren_single(c->nt, n), fz = freeze_self_answer(c, n);
-  if (fz) emit_held_handle(c, nt_ref(c->nt, u, "receiver"), &hb);
-  else if (u >= 0 && nt_kind(c->nt, u) == NK_CallNode && uplus_over_self_answer(c, u)) emit_held_handle(c, u, &hb);
-  if (hb.p && hb.p[0]) {
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); _t%d ? ", t, hb.p, t);
-    str_box_open(b, 0);
-    buf_printf(b, "%s_t%d%s", fz ? "sp_String_freeze(" : "", t, fz ? ")" : "");
-    str_box_close(b);
-    buf_puts(b, " : sp_box_nil(); })");
-  }
-  else emit_boxed(c, n, b);
-  free(hb.p);
-}
-/* Is n such a side (emit_equal_self_answer)? */
-static int equal_self_answer_side(Compiler *c, int n) {
-  n = nt_paren_single(c->nt, n);
-  if (n < 0) return 0;
-  /* a `||` or `&&` with such a side is boxed arm by arm
-     (emit_boxed_cond_arms) */
-  if (nt_kind(c->nt, n) == NK_OrNode || nt_kind(c->nt, n) == NK_AndNode)
-    return equal_self_answer_side(c, nt_ref(c->nt, n, "left")) || equal_self_answer_side(c, nt_ref(c->nt, n, "right"));
-  if (nt_kind(c->nt, n) != NK_CallNode) return 0;
-  /* (not a `&.` link, which the identity arms box: emit_boxed renders it
-     as bytes) */
-  return (bop_share_self_answer(nt_str(c->nt, n, "name"), nt_ref(c->nt, n, "block") >= 0) && !nt_safe_nav(c->nt, n) &&
-          (strbuf_bang_self_local(c, n) || face_str_bang_call(c, n))) || strbuf_held_chain(c, n) ||
-         freeze_self_answer(c, n) || uplus_over_self_answer(c, n);
-}
-/* --share-strings: equal? with such a value (a bang on a handle, a held
-   chain, or a freeze of one) on a side compares the boxes, whose identity
-   is the handle (emit_boxed_bang_self); the receiver is held first. 0 with
-   nothing emitted for any other pair. */
-int emit_equal_self_answer(Compiler *c, int recv, int arg, Buf *b) {
-  /* (a receiver the operand order already holds as its bytes is not
-     boxed again) */
-  if (arg_ran_first(recv, 0) || arg_ran_first(nt_paren_single(c->nt, recv), 0) ||
-      !(equal_self_answer_side(c, recv) || equal_self_answer_side(c, arg))) return 0;
-  int t = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", t);
-  emit_equal_side(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_equal(_t%d, ", t, t);
-  emit_equal_side(c, arg, b);
-  buf_puts(b, "); })");
-  return 1;
-}
-/* Is arm n of a `||` or `&&` a held chain typed String (strbuf_held_chain),
-   which the conditional's own boxing would copy into a new String? (An arm
-   typed poly is boxed already, and so is a bang on a variable.) */
-static int self_answer_cond_arm(Compiler *c, int n) {
-  TyKind t = comp_ntype(c, n);
-  return (ty_is_string(t)) && strbuf_held_chain(c, nt_paren_single(c->nt, n));
-}
-/* --share-strings: is v a `||` or `&&` typed String with an arm that is a
-   String bang on a boxed receiver (face_str_bang_call), which emit_boxed
-   boxes as that receiver's own box (emit_boxed_bang_self), where boxing the
-   conditional whole would box a new String over the bang's answer? */
-int strbuf_face_bang_cond(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NONE;
-  TyKind t = k == NK_OrNode || k == NK_AndNode ? comp_ntype(c, v) : TY_UNKNOWN;
-  return (ty_is_string(t)) &&
-         (face_str_bang_call(c, nt_paren_single(c->nt, nt_ref(nt, v, "left"))) ||
-          face_str_bang_call(c, nt_paren_single(c->nt, nt_ref(nt, v, "right"))));
-}
-/* --share-strings: a `||` or `&&` of another type than String with such a
-   value (equal_self_answer_side) on an arm typed String, or a String one
-   with a bang on a boxed receiver on an arm (strbuf_face_bang_cond), boxed
-   arm by arm, each as emit_equal_side boxes it, so a String arm is its
-   handle's box rather than a new String over its bytes. The right arm and
-   what it puts ahead of its statement run only when the left does not
-   decide. 0 with nothing emitted for any other node. */
-int emit_boxed_self_answer_cond(Compiler *c, int node, Buf *b) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
-  /* (a conditional the operand order already ran, as an argument, is not
-     run again) */
-  if ((!nt_is_logical_op_kind(k)) || arg_ran_first(node, 0)) return 0;
-  int l = nt_ref(nt, node, "left"), r = nt_ref(nt, node, "right");
-  if (!self_answer_cond_arm(c, l) && !self_answer_cond_arm(c, r) && !strbuf_face_bang_cond(c, node)) return 0;
-  int t = ++g_tmp;
-  Buf rb, rpre;
-  memset(&rb, 0, sizeof rb); memset(&rpre, 0, sizeof rpre);
-  buf_printf(b, "({ sp_RbVal _t%d = ", t);
-  emit_equal_side(c, l, b);
-  Buf *sv_pre = g_pre;
-  g_pre = &rpre;
-  emit_equal_side(c, r, &rb);
-  g_pre = sv_pre;
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (%ssp_poly_truthy(_t%d)) {\n%s_t%d = %s;\n} _t%d; })",
-             t, k == NK_OrNode ? "!" : "", t, rpre.p ? rpre.p : "", t, rb.p ? rb.p : "sp_box_nil()", t);
-  free(rb.p); free(rpre.p);
-  return 1;
-}
-static int emit_call_arm(Compiler *c, int id, Buf *b) { emit_call(c, id, b); return 1; }
-/* --share-strings: is id a String mutator call on such a call
-   (strbuf_held_self_answer), which takes the shim over it
-   (emit_held_self_answer_shim)? A block goes only with a typed bang
-   (gsub!, sub!), and `&.` only where the answer is a String pointer. Its
-   statement form takes the value form (emit_array_mutate_stmt), which has
-   the shim. */
-int strbuf_mutator_on_held_self_answer(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int r = nt_ref(nt, id, "receiver");
-  int targets[CPT_MAX];
-  /* gsub!/sub!'s block form puts its loop ahead of the statement, which
-     the shim keeps after its hold; any other block is no mutator's */
-  if (!name || r < 0 || (nt_ref(nt, id, "block") >= 0 && !ty_str_typed_bang_flags(name)) ||
-      !(an_str_mutator_name(name) || is_encoding_mutator(name)) || is_freeze_name(name) ||
-      /* (an in-place row takes the handle the chain answers itself) */
-      str_in_place_row(c, id) ||
-      sb_shadowed_reader(c, nt_paren_single(c->nt, r)) ||
-      !strbuf_held_self_answer(c, r) ||
-      cplan_targets(c, id, targets, CPT_MAX) != 0)
-    return 0;
-  /* a mutator over a receiver that hands on its handle takes that handle
-     from emit_recv_route_handle itself, with no shadow; but for a sub! or
-     gsub! block, which the shim checks for a change through another name
-     ("string modified") */
-  int sub_block = is_substitution_bang(name) && nt_ref(nt, id, "block") >= 0;
-  if (!sub_block && strbuf_self_route(c, r)) return 0;
-  TyKind rt = comp_ntype(c, r), t = repr_of(c, id).as_ty;
-  /* `&.` answers nil in a slot that holds a pointer */
-  return (ty_is_string(rt)) && (!nt_safe_nav(nt, id) || t == TY_STRING);
-}
-/* Such a call in value position, through the shim. 0 with nothing emitted
-   for any other call. */
-int emit_call_on_held_self_answer(Compiler *c, int id, Buf *b) {
-  /* equal? with such a value on a side, ahead of any arm that renders its
-     receiver (emit_equal_self_answer) */
-  const NodeTable *nt = c->nt;
-  int er = nt_ref(nt, id, "receiver"), ea = 0, et[CPT_MAX];
-  const int *eav = call_args(nt, id, &ea);
-  if (er >= 0 && ea == 1 && nt_ref(nt, id, "block") < 0 && !nt_safe_nav(nt, id) &&
-      nt_str(nt, id, "name") && is_equal_name(nt_str(nt, id, "name")) && cplan_targets(c, id, et, CPT_MAX) == 0 &&
-      emit_equal_self_answer(c, er, eav[0], b)) return 1;
-  if (!strbuf_mutator_on_held_self_answer(c, id)) return 0;
-  int r = nt_ref(c->nt, id, "receiver");
-  TyKind ty = repr_of(c, id).as_ty;
-  if (ty_is_unknown_or_void(ty)) ty = TY_STRING;
-  int tH = emit_held_self_answer_shim(c, id, nt_paren_single(c->nt, r), ty, b, emit_call_arm);
-  if (!tH) return 0;
-  buf_printf(b, "_res%d; })", tH);
-  return 1;
-}
-/* See codegen_internal.h. */
-int strbuf_bang_emits(Compiler *c, int v) {
-  return strbuf_bang_self_local(c, v);
-}
-/* Does call v answer nil for a nil receiver instead of raising: freeze,
-   which NilClass defines too? */
-static int self_call_answers_nil(Compiler *c, int v) {
-  const char *nm = nt_str(c->nt, v, "name");
-  return nm && is_freeze_name(nm) && call_plain_argc(c, v) == 0;
-}
-/* --share-strings: a bang method (or an iterator given a block) on a
-   variable's handle, or on a reader call read as one (strbuf_bang_self_local),
-   as an sp_String *: the receiver's handle where the call answered it, NULL
-   for nil. A reader call is read once, ahead of the bang, which takes that
-   handle (ran_first_bind). 0 with nothing emitted for any other node. */
-/* Does a block on the call `v` or on its receiver route assign the local the
-   route starts from (`f.tap { f = +"z" }`)? The block runs in the
-   statement's prelude, ahead of the read the slot forms take, so the slot
-   then names another String than the one the route answers. */
-static int route_block_rebinds_base(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  int base = nt_paren_single(c->nt, nt_ref(nt, v, "receiver"));
-  while (base >= 0 && nt_kind(nt, base) == NK_CallNode) base = nt_paren_single(c->nt, nt_ref(nt, base, "receiver"));
-  if (base < 0 || nt_kind(nt, base) != NK_LocalVariableReadNode) return 0;
-  /* (a chain run over the handle held ahead of its blocks reads that temp, whatever its blocks assign) */
-  if (ran_first_handle(base) >= 0) return 0;
-  const char *nm = nt_str(nt, base, "name");
-  if (!nm) return 0;
-  for (int n = v; n >= 0 && nt_kind(nt, n) == NK_CallNode; n = nt_paren_single(c->nt, nt_ref(nt, n, "receiver"))) {
-    int blk = nt_ref(nt, n, "block");
-    /* (an argument that rebinds it is no reason, nor a literal block of v
-       on the variable itself, where the statement has a prelude: the slot
-       forms read the handle strbuf_hold_slot held ahead of them, the
-       receiver's own String, where the value form answered a copy of it) */
-    if (n == v && g_pre && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
-        nt_paren_single(c->nt, nt_ref(nt, v, "receiver")) == base)
-      continue;
-    if (blk >= 0 && subtree_writes_var(c, blk, nm, VW_LOCAL)) return 1;
-  }
-  return 0;
-}
-/* A bang answers nil or its receiver's handle. */
-static void emit_bang_answer_end(Buf *b, int tr, const char *h) {
-  buf_printf(b, "; _t%d ? %s : (sp_String *)NULL; })", tr, h);
-}
-/* The forms of a bang's handle (emit_bang_self_handle_1), decided before
-   anything is emitted (bang_self_form):
-     BSF_FREEZE       a freeze over a handle: the handle frozen;
-     BSF_HELD_CONV    a conversion over a held chain: the handle it holds;
-     BSF_HELD_FREEZE  a freeze over a held chain: that handle frozen;
-     BSF_HELD_ROW     an in-place row's call over a held chain (insert,
-                      clear): the handle the row took and changed;
-     BSF_HELD_SHIM    any other bang over a held chain, through its shim;
-     BSF_ROUTE        a bang over a route that hands on a handle, taken once;
-     BSF_SLOT_REBOUND a bang on a slot an argument rebinds, the old handle
-                      held;
-     BSF_SLOT_VAR     a bang on a variable's slot;
-     BSF_SLOT_CALL    a bang on a reader call read as its handle. */
-enum { BSF_NONE, BSF_FREEZE, BSF_HELD_CONV, BSF_HELD_FREEZE, BSF_HELD_ROW, BSF_HELD_SHIM, BSF_ROUTE, BSF_SLOT_REBOUND,
-       BSF_SLOT_VAR, BSF_SLOT_CALL };
-static int bang_self_form(Compiler *c, int v);
-/* Does emit_held_handle render a handle for held chain r? Every form of it
-   does but a bang's, which does where that bang has a form of its own. */
-static int held_handle_has(Compiler *c, int r) {
-  r = nt_paren_single(c->nt, r);
-  const char *rn = nt_str(c->nt, r, "name");
-  if (is_receiver_conversion(rn) || face_str_bang_sn_call(c, r) || face_str_bang_call(c, r) || is_unary_plus(rn))
-    return 1;
-  return bang_self_handle_has(c, r);
-}
-/* See codegen_internal.h. */
-int emit_held_chain_handle(Compiler *c, int r, Buf *b) {
-  r = nt_paren_single(c->nt, r);
-  if (r < 0 || sb_shadowed_reader(c, r) || !strbuf_held_self_answer(c, r) || !held_handle_has(c, r)) return 0;
-  emit_held_handle(c, r, b);
-  return 1;
-}
-int bang_self_handle_has(Compiler *c, int v) {
-  return (strbuf_bang_self_local(c, v) && ran_first_handle(v) >= 0) ||
-         bang_self_form(c, v) != BSF_NONE;
-}
-/* Which form bang v's handle takes (BSF_*), or BSF_NONE where it has none;
-   nothing is emitted. */
-static int bang_self_form(Compiler *c, int v) {
-  if (!strbuf_bang_self_local(c, v)) return BSF_NONE;
-  int r = nt_ref(c->nt, v, "receiver");
-  int slot = strbuf_slot_has(c, r);
-  /* the slot forms read the slot after the route's block ran: declined when
-     that block rebinds it, and the value form takes the route's own answer */
-  if (slot && route_block_rebinds_base(c, v)) return BSF_NONE;
-  /* freeze answers its receiver, nil for nil: the handle is frozen and
-     answered, with no read of its bytes to test (a consumer that wants them
-     reads them once) */
-  if (self_call_answers_nil(c, v) && (slot || strbuf_value_carries(c, r) || strbuf_self_route(c, r)))
-    return BSF_FREEZE;
-  /* A receiver that is such a call itself (`pick(s).upcase!.downcase!`)
-     is held with its handle (emit_held_self_answer_shim). */
-  /* (a v the statement already holds, as its bytes, is not run again) */
-  /* (a mutator over a receiver that hands on its handle takes the
-     receiver-returning form below, as strbuf_mutator_on_held_self_answer
-     leaves it to emit_recv_route_handle) */
-  int ru = nt_paren_single(c->nt, r);
-  const char *vn = nt_str(c->nt, v, "name");
-  int route_form = vn && !is_receiver_conversion(vn) && !is_freeze_name(vn) &&
-                   !(is_substitution_bang(vn) && nt_ref(c->nt, v, "block") >= 0) && strbuf_self_route(c, r);
-  if (!slot && !route_form && !arg_ran_first(v, 0) && !sb_shadowed_reader(c, ru) && strbuf_held_self_answer(c, r)) {
-    /* a freeze freezes the held handle and answers it (nil for nil); a
-       conversion answers it (emit_held_handle) */
-    if (is_receiver_conversion(vn)) return BSF_HELD_CONV;
-    if (held_handle_has(c, r))
-      return is_freeze_name(vn) ? BSF_HELD_FREEZE : str_in_place_row(c, v) ? BSF_HELD_ROW : BSF_HELD_SHIM;
-  }
-  /* A receiver-returning call takes its receiver route's handle once,
-     before its own arguments can change the base slot. */
-  /* (a block or a block argument runs in the statement's prelude, ahead of
-     the temp this form holds the receiver's handle in) */
-  if (!slot &&
-      (strbuf_value_carries(c, r) ||
-       (nt_kind(c->nt, nt_paren_single(c->nt, r)) == NK_CallNode &&
-        bop_share_self_answer(nt_str(c->nt, nt_paren_single(c->nt, r), "name"), nt_ref(c->nt, nt_paren_single(c->nt, r), "block") >= 0) &&
-        strbuf_bang_self_local(c, nt_paren_single(c->nt, r)))))
-    return BSF_ROUTE;
-  if (!slot) return BSF_NONE;
-  /* The result keeps the old handle too when an argument rebinds its
-     slot; taking the slot after the call would return the new String. */
-  int args = nt_ref(c->nt, v, "arguments");
-  if (args >= 0 && read_rebound_by(c, r, args)) return BSF_SLOT_REBOUND;
-  return nt_kind(c->nt, r) != NK_CallNode ? BSF_SLOT_VAR : BSF_SLOT_CALL;
-}
-/* --share-strings: call v with a literal block runs in the statement's
-   prelude, with its arguments: where those (`t.scan((t = +"xy"; /./)) { }`),
-   or a method the block or an argument calls, can assign the variable r is
-   a read of, the read of r's slot after the prelude names another String.
-   Then r's handle is read into a rooted temp in the prelude first, and *sb,
-   r's slot text, becomes the temp. An instance variable, a global, a class
-   variable or a constant can
-   be assigned by any method called, so a block is enough; a local only by
-   what the arguments or the block run (read_rebound_by: a write, or a call
-   of a proc that assigns it). */
-void strbuf_hold_slot(Compiler *c, int v, int r, Buf *sb) {
-  const NodeTable *nt = c->nt;
-  NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-  int blk = nt_ref(nt, v, "block");
-  if (!g_pre || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_paren_single(c->nt, nt_ref(nt, v, "receiver")) != r ||
-      !repr_var_read_kind(rk))
-    return;
-  /* (a read already held ahead, a chain's base, is that temp) */
-  if (ran_first_handle(r) >= 0) return;
-  if (rk == NK_LocalVariableReadNode && !read_rebound_by(c, r, nt_ref(nt, v, "arguments")) && !read_rebound_by(c, r, blk))
-    return;
-  int th = ++g_tmp;
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, sb->p ? sb->p : "NULL", th);
-  sb->len = 0;
-  buf_printf(sb, "_t%d", th);
-}
-/* Bang v's handle in the form bang_self_form decides; 0 with nothing
-   emitted where it has none. */
-static void emit_bang_self_form(Compiler *c, int v, int form, Buf *b);
-static int emit_bang_self_handle_1(Compiler *c, int v, Buf *b) {
-  int form = bang_self_form(c, v);
-  if (form == BSF_NONE) return 0;
-  /* a receiver whose slot the form names more than once (`pick::BUF.upcase!`)
-     is held ahead of all of them: the receiver runs once */
-  ConstHold hold, *held = const_recv_hold_open(c, v, b, &hold, 1) >= 0 ? &hold : NULL;
-  emit_bang_self_form(c, v, form, b);
-  if (held) const_recv_hold_close(c, held, b);
-  return 1;
-}
-static void emit_bang_self_form(Compiler *c, int v, int form, Buf *b) {
-  int r = nt_ref(c->nt, v, "receiver");
-  /* the receiver's slot, where the form reads it, is read first */
-  Buf sb;
-  memset(&sb, 0, sizeof sb);
-  int slot = form >= BSF_SLOT_REBOUND || (form == BSF_FREEZE && strbuf_slot_has(c, r));
-  if (slot) strbuf_slot_text(c, r, &sb);
-  /* (the slot's handle held ahead of a block's prelude: strbuf_hold_slot;
-     the form for an argument that rebinds the slot holds it there itself
-     for gsub!'s, scan's and tap's block forms, emit_bang_held_open) */
-  int held_open = form == BSF_SLOT_REBOUND &&
-                  (sb_block_hoists(c, v) || scan_block_hoists(c, v) || tap_block_hoists(c, v));
-  if (slot && !held_open) strbuf_hold_slot(c, v, nt_paren_single(c->nt, r), &sb);
-  const char *sref = sb.p ? sb.p : "";
-  switch (form) {
-  case BSF_FREEZE: {
-    int th = ++g_tmp;
-    buf_printf(b, "({ sp_String *_t%d = ", th);
-    if (slot) buf_puts(b, sref);
-    else emit_strbuf_handle_of(c, nt_paren_single(c->nt, r), b);
-    buf_printf(b, "; sp_String_freeze(_t%d); _t%d; })", th, th);
-    break;
-  }
-  case BSF_HELD_CONV: {
-    Buf hb; memset(&hb, 0, sizeof hb);
-    emit_held_handle(c, v, &hb);
-    buf_puts(b, hb.p ? hb.p : "");
-    free(hb.p);
-    break;
-  }
-  case BSF_HELD_FREEZE: {
-    Buf hb; memset(&hb, 0, sizeof hb);
-    emit_held_handle(c, r, &hb);
-    buf_printf(b, "sp_String_freeze(%s)", hb.p ? hb.p : "");
-    free(hb.p);
-    break;
-  }
-  case BSF_HELD_ROW:
-    /* the row answers its receiver, the chain's handle (str_mut_open) */
-    buf_puts(b, "SP_STR_HDL(");
-    emit_expr(c, v, b);
-    buf_puts(b, ")");
-    break;
-  case BSF_HELD_SHIM: {
-    int tH = emit_held_self_answer_shim(c, v, nt_paren_single(c->nt, r), TY_STRING, b, emit_self_call_arm);
-    buf_printf(b, "_res%d ? _t%d : (sp_String *)NULL; })", tH, tH);
-    break;
-  }
-  case BSF_ROUTE: {
-    int th = ++g_tmp, tr = ++g_tmp;
-    /* Taking the handle directly keeps the receiver route's nil check
-       (nil.freeze is nil: the frozen face of a NULL handle is NULL). */
-    Buf rb; memset(&rb, 0, sizeof rb);
-    emit_strbuf_handle_of(c, r, &rb);
-    int nonnil = strbuf_route_nonnil(c, r) || self_call_answers_nil(c, v);
-    /* a nil receiver raises NoMethodError after the arguments ran, as
-       CRuby dispatches: arguments that run code go ahead of the test, into
-       temps the call reads (sb_shim_args_first) */
-    int late = 0, amark = g_n_argov;
-    Buf apre; memset(&apre, 0, sizeof apre);
-    if (!nonnil && !nt_safe_nav(c->nt, v) && !sb_block_hoists(c, v) && !scan_block_hoists(c, v)) {
-      int ac = 0;
-      const int *av = call_args(c->nt, v, &ac);
-      for (int i = 0; i < ac && !late; i++) {
-        NodeKind ak = nt_kind(c->nt, av[i]);
-        if (ak != NK_StringNode && ak != NK_IntegerNode && ak != NK_FloatNode && ak != NK_SymbolNode &&
-            !subtree_is_pure_read(c, av[i]))
-          late = 1;
-      }
-    }
-    emit_bang_held_open(c, v, th, rb.p ? rb.p : "NULL", nonnil || late, 1, b);
-    free(rb.p);
-    if (late) {
-      amark = sb_shim_args_first(c, v, &apre, g_indent);
-      buf_puts(b, apre.p ? apre.p : "");
-      buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); ", th,
-                 nt_str(c->nt, v, "name"));
-      free(apre.p);
-    }
-    buf_printf(b, "const char *_t%d = ", tr);
-    r = nt_paren_single(c->nt, r);
-    int mark = g_n_argov;
-    /* a String receiver reads as that handle's slot (strbuf_slot_text) and
-       String, or the handle where it is viewed as one, as a variable
-       holding the handle does, so each method takes it as it takes such a
-       variable; any other (a box's `+n`) is typed as the handle itself */
-    int as_h = comp_ntype(c, r) != TY_STRING;
-    int sv = as_h ? view_push_repr(c, r, VR_STRBUF_BOX, 1) : -1;
-    int st = as_h ? view_push(c, r, TY_STRBUF) : -1;
-    if (as_h) ran_first_bind(r, th, th);
-    else ran_first_bind_read(r, th);
-    /* the route tests the held receiver for nil itself (emit_bang_held_open,
-       or after the arguments when they run first): a guard of the call's
-       own would go ahead of the hold and read its temp undeclared (#10017),
-       and the plan's nil target (cplan_nil) would hold the receiver a second
-       time, as its bytes, under which a method that changes its receiver
-       finds no handle (strbuf_recv_handle) and changes nothing. The call is
-       marked as tested for both. */
-    int sv_ng = g_ivar_nil_guarded_id; g_ivar_nil_guarded_id = v;
-    int nil_view = !bang_held_nil_passes(c, v) ? view_push_call_nil_tested(c, v) : -1;
-    emit_bang_on_held(c, v, th, b);
-    if (nil_view >= 0) view_pop(c, nil_view);
-    g_ivar_nil_guarded_id = sv_ng;
-    view_unbind(mark);
-    if (as_h) { view_pop(c, st); view_pop(c, sv); }
-    if (late) view_unbind(amark);
-    { char hn[24]; snprintf(hn, sizeof hn, "_t%d", th); emit_bang_answer_end(b, tr, hn); }
-    break;
-  }
-  case BSF_SLOT_REBOUND: {
-    int tr = ++g_tmp;
-    int th = ++g_tmp, mark = g_n_argov;
-    emit_bang_held_open(c, v, th, sref, 1, 0, b);
-    /* the receiver's nil test reads the hold, inside the expression */
-    int ng = emit_held_nil_guard(c, v, th, b);
-    int sv_ng = g_ivar_nil_guarded_id;
-    if (ng) g_ivar_nil_guarded_id = v;
-    if (emit_self_mutator_stmt(c, v, b)) {
-      g_ivar_nil_guarded_id = sv_ng;
-      buf_printf(b, "_t%d", th);
-      buf_puts(b, "; })");
-      break;
-    }
-    buf_printf(b, "const char *_t%d = ", tr);
-    /* (an iterator given a block reads its receiver as the String: its reads
-       are the held handle's, sp_strbuf_read; bound as the handle itself,
-       `t.each_line((t = +"q"; "\n")) { }` read an sp_String * as its bytes,
-       a C error) */
-    int iter = nt_ref(c->nt, v, "block") >= 0 && nt_kind(c->nt, nt_ref(c->nt, v, "block")) == NK_BlockNode;
-    if (iter) ran_first_bind_read(r, th);
-    else ran_first_bind(r, th, th);
-    emit_bang_on_held(c, v, th, b);
-    g_ivar_nil_guarded_id = sv_ng;
-    view_unbind(mark);
-    { char hn[24]; snprintf(hn, sizeof hn, "_t%d", th); emit_bang_answer_end(b, tr, hn); }
-    break;
-  }
-  case BSF_SLOT_VAR: {
-    int tr = ++g_tmp;
-    buf_printf(b, "({ const char *_t%d = ", tr);
-    emit_self_call_char(c, v, b);
-    emit_bang_answer_end(b, tr, sref);
-    break;
-  }
-  case BSF_SLOT_CALL: {
-    int tr = ++g_tmp;
-    int th = ++g_tmp;
-    emit_bang_held_open(c, v, th, sref, strbuf_route_nonnil(c, r) || self_call_answers_nil(c, v), 0, b);
-    /* (the receiver's nil test reads the hold, as in BSF_SLOT_REBOUND) */
-    int ng = emit_held_nil_guard(c, v, th, b);
-    int sv_ng = g_ivar_nil_guarded_id;
-    if (ng) g_ivar_nil_guarded_id = v;
-    buf_printf(b, "const char *_t%d = ", tr);
-    int mark = g_n_argov;
-    ran_first_bind(r, th, th);
-    emit_bang_on_held(c, v, th, b);
-    g_ivar_nil_guarded_id = sv_ng;
-    view_unbind(mark);
-    { char hn[24]; snprintf(hn, sizeof hn, "_t%d", th); emit_bang_answer_end(b, tr, hn); }
-    break;
-  }
-  }
-  free(sb.p);
-}
-
-int emit_bang_self_handle(Compiler *c, int v, Buf *b) {
-  /* a call a guard ran already holds its handle (a `&.` guard's,
-     ran_first_handle): it is that handle, never run again */
-  int held = strbuf_bang_self_local(c, v) ? ran_first_handle(v) : -1;
-  if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
-  int done = emit_bang_self_handle_1(c, v, b);
-  /* the answer is the receiver's handle (the bang's own bytes only say
-     whether it answered nil): what the receiver's reads fed is written back
-     into it, and they are no copy */
-  return done;
 }
 
 /* The value a write hands a mutable-String slot `lv` (TY_STRBUF), as an
@@ -2966,10 +2201,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
   else if (one_str_elem_call(c, v, TY_UNKNOWN))
     strh_elem_handle_text(c, v, b);
   else if (emit_strbuf_ivar_write_handle(c, v, b)) { }
-  /* a held chain's value (strbuf_held_chain) is the handle
-     it holds */
-  else if (strbuf_held_chain(c, v) && strbuf_bang_self_local(c, nt_paren_single(c->nt, v)) &&
-           emit_bang_self_handle(c, nt_paren_single(c->nt, v), b)) { }
   /* a String bang on a boxed receiver answers that
      receiver's own box, or nil (emit_boxed_bang_self); the box of a String
      the rule shares holds its handle, which the slot takes */
@@ -3046,10 +2277,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
     free(e.p);
     view_pop(c, sv);
   }
-  /* `r = s.strip!` names s's String when the bang
-     changed it, and nil when not; the call changes s's handle in place, so
-     r takes that handle. Wrapped fresh, r forked off s. */
-  else if (emit_bang_self_handle(c, v, b)) { }
   /* a mutator on a narrowed box answers that box: its
      handle (strbuf_narrowed_box_mutator) */
   else if (strbuf_narrowed_box_mutator(c, v)) {
@@ -3105,15 +2332,6 @@ static int call_takes_splat(const NodeTable *nt, int v) {
   const int *argv = call_args(nt, v, &argc);
   return nt_argv_has_splat(nt, argv, argc);
 }
-/* --share-strings: is v a String call without a bang that answers its
-   receiver (`s.concat(x, y)`, `s.insert(i, x)`), called on a variable that
-   holds the handle, with no splat argument? A bang method can answer nil, which
-   strbuf_bang_self_local takes under its own arm. */
-int strbuf_plain_self_call(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  return v >= 0 && nt_kind(nt, v) == NK_CallNode && strbuf_bang_self_local(c, v) &&
-         !call_takes_splat(nt, v) && !bop_share_self_answer(nt_str(nt, v, "name"), nt_ref(nt, v, "block") >= 0);
-}
 /* Does a link of the chain from call v down to (not including) its base
    reach a method of the program's own (`class String; def concat`), which
    answers what it answers, not its receiver, or (with splat) take a splat
@@ -3126,20 +2344,6 @@ static int strbuf_chain_user_target(Compiler *c, int v, int base, int splat) {
     if (nt_kind(nt, cur) != NK_CallNode || (splat && call_takes_splat(nt, cur)) || cplan_targets(c, cur, tg, CPT_MAX) != 0)
       return 1;
   return 0;
-}
-/* --share-strings: does an instance variable's write take value v as a
-   handle emit_strbuf_value hands over: a call without a bang that answers
-   its receiver (`@r = @s.concat(x, y)`)? */
-int strbuf_ivar_store_aliases(Compiler *c, int v) {
-  return !call_takes_splat(c->nt, v) && strbuf_plain_self_call(c, v);
-}
-/* --share-strings: does an instance variable's write take value v by a
-   route of its own, though a demand-marked read of v (strbuf_slot_text's call
-   arm) is taken as the handle first: a call without a bang that answers its
-   receiver or a receiver conversion (`@r = @s.itself`)? Their plain emission
-   is the String's bytes. */
-int strbuf_ivar_store_routes(Compiler *c, int v) {
-  return (strbuf_plain_self_call(c, v) || repr_string_conversion_operand(c, v) >= 0);
 }
 
 /* The last statement of a parenthesized sequence (through nested ones), or
@@ -3203,10 +2407,6 @@ void emit_strbuf_ivar_store(Compiler *c, int v, Buf *b) {
   }
   NodeKind k = u >= 0 ? nt_kind(nt, u) : NK_NilNode;
   if (k == NK_NilNode) { buf_puts(b, "NULL"); return; }
-  /* a call without a bang that answers its receiver (`@r = @s.concat(x, y)`)
-     is that receiver's handle. A demand-marked read of it would be taken as
-     the handle, and the new String the demand wraps is a copy. */
-  if (strbuf_plain_self_call(c, v) && emit_bang_self_handle(c, v, b)) return;
   emit_strbuf_value(c, v, b);
 }
 void emit_assign(Compiler *c, int id, Buf *b, int indent) {
@@ -6777,7 +5977,7 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
       }
     }
   }
-  if (lt == TY_NIL || lt == TY_UNKNOWN) {
+  if (lt == TY_NIL || lt == TY_UNKNOWN || lt == TY_VOID) {
     /* a valueless last expr (e.g. a bare assignment / void call): run it for
        its side effect, then default the result, nil boxed as above */
     emit_stmt(c, last, b, indent);
@@ -20200,10 +19400,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       if (vk == NK_NilNode) buf_puts(b, "NULL");
       /* a sequence that ends in nil: its statements, then the slot's nil */
       else if (strbuf_seq_nil_tail(c, v)) emit_strbuf_seq_nil(c, v, b);
-      else if (!strbuf_ivar_store_routes(c, v) && strbuf_slot_text(c, v, b)) { }
-      /* A conditional into the shared slot takes each arm's handle. */
-      else if (strbuf_ivar_store_aliases(c, v))
-        emit_strbuf_ivar_store(c, v, b);
+      else if (strbuf_slot_text(c, v, b)) { }
       /* a write whose slot holds the rule's handle: that handle */
       else if (emit_strbuf_write_handle(c, v, b)) { }
       /* a route that hands on one (`@iv = s.then { |v| v }`) */
@@ -24361,7 +23558,7 @@ static int emit_array_mutate_stmt_dispatch(Compiler *c, int id, Buf *b, int inde
 int emit_array_mutate_stmt(Compiler *c, int id, Buf *b, int indent) {
   /* a String mutator on a String method answering its receiver or nil on a
      handle takes the value form, which holds that handle */
-  if (push_stmt_takes_value_form(c, id) || strbuf_mutator_on_held_self_answer(c, id)) return 0;
+  if (push_stmt_takes_value_form(c, id)) return 0;
   /* a `&` argument that raises TypeError is the statement (or, read as a
      value, the value form's); one checked where it runs has its check
      ahead of the statement, which the value form's retake drops */
@@ -25151,21 +24348,6 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!name || recv < 0) return 0;
-  /* --share-strings: a `&.` mutator over a call answering its receiver over
-     a handle (`id(s).upcase!&.clear`) is its value form, whose guard holds
-     that handle and skips a nil (emit_call_safe_nav_arms); the statement
-     arms below take no guard */
-  if (sn_guard_pending(c, id) && strbuf_self_route(c, recv)) {
-    TyKind st = repr_of(c, id).as_ty;
-    emit_indent(b, indent);
-    buf_puts(b, "(void)(");
-    /* (an Integer answer, setbyte's, is read as the `&.`'s nil-able form) */
-    int ve = effect_view_open(c, id);
-    if (oint_kind(st) && repr_of(c, id).kind != RK_BOXED) emit_oint_expr(c, id, st, b); else emit_expr(c, id, b);
-    effect_view_close(c, ve);
-    buf_puts(b, ");\n");
-    return 1;
-  }
   TyKind rt = comp_ntype(c, recv);
   /* A contextual user target (or refusal) owns this Array call. Decline
      before output, including the fresh route; the ordinary path emits

@@ -1,0 +1,33 @@
+[FloatDomainError, "NaN"]
+[FloatDomainError, "NaN"]
+[FloatDomainError, "NaN"]
+[ZeroDivisionError, "divided by 0"]
+2.3333333333333335
+-2.3333333333333335
+0.5
+NaN
+(-1/2)
+NaN
+NaN
+(1/2)
+NaN
+NaN
+(7/3)
+[FloatDomainError, "NaN"]
+[FloatDomainError, "NaN"]
+[FloatDomainError, "NaN"]
+[FloatDomainError, "NaN"]
+0.5
+-0.5
+0.0
+2.3333333333333335
+0.5
+-0.5
+0.0
+2.3333333333333335
+[ZeroDivisionError, "divided by 0"]
+[ZeroDivisionError, "divided by 0"]
+[ZeroDivisionError, "divided by 0"]
+[ZeroDivisionError, "divided by 0"]
+[FloatDomainError, "NaN"]
+0.5

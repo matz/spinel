@@ -1242,6 +1242,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(awk '/^static [^(]* sp_(rb_)?(fmap|imap|wmap|wmap1)\(.*\{$$/,/^\}/' "$$tmp/ewm.c" | grep -c 'Array_new_fresh')" = 4 ] || \
 	  { echo "infer-test: FAIL (each_with_index_map_typed: each_with_index.map no longer fills its result at the receiver length: map_fills_fresh)"; ok=0; }; \
 	$(SPINEL) test/inlined_cell_made_at_capture.rb -c --no-line-map -o "$$tmp/icc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (inlined_cell_made_at_capture: -c)"; ok=0; }; \
+	[ "$$(grep -cE '^static [^(]* sp_(rb_)?(ewi_sum|pair_sum|register)\(.*\{$$' "$$tmp/icc.c")" = 3 ] || \
+	  { echo "infer-test: FAIL (inlined_cell_made_at_capture: ewi_sum, pair_sum or register is no longer one function under its name, so the checks below read nothing)"; ok=0; }; \
 	[ "$$(awk '/^static [^(]* sp_(rb_)?ewi_sum\(.*\{$$/,/^\}/' "$$tmp/icc.c" | grep -c 'sp_gc_alloc')" = 0 ] || \
 	  { echo "infer-test: FAIL (a block each_with_index makes the cell its blockless arm's Enumerator captures at every call: emit_inlined_local_decl, cdefer_finish)"; ok=0; }; \
 	[ "$$(awk '/^static [^(]* sp_(rb_)?pair_sum\(.*\{$$/,/^\}/' "$$tmp/icc.c" | grep -c 'sp_gc_alloc')" = 0 ] || \

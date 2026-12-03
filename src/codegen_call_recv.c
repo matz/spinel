@@ -5134,32 +5134,40 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              route over a handle (`(+s).upcase!`, --share-strings) */
           int rd_call = (nt_kind(nt, recv) == NK_CallNode || hrB == 2) && g_n_argov < MAX_ARG_OVERRIDE;
           int tsb = ++g_tmp, tob = ++g_tmp, tnb = ++g_tmp;
-          /* --share-strings: gsub!/sub!'s block form runs its loop ahead of
-             the statement (g_pre), where it reads the contents bound below:
-             they are held there too, ahead of it, as the plain receiver's
-             are (held below) */
-          Buf *hb = rd_call && sb_block_hoists(c, id) ? g_pre : b;
+          /* gsub!/sub!'s block form runs its loop ahead of the statement
+             (g_pre), where it reads the handle and its pre-loop snapshot:
+             keep them in g_pre too so they precede the loop. */
+          int subm = sb_sub;
+          int sub_blk = subm && nt_ref(nt, id, "block") >= 0;
+          Buf *hb = sb_block_hoists(c, id) ? g_pre : b;
           /* an argument that runs code may change the receiver in place
              (and move its payload): the arguments are bound ahead of the
              plain form, which reads the receiver's bytes from the handle
              after them (the String group, string_group_at), and the bytes
              the change is told by are the receiver's once it ran */
-          int subm = sb_sub;
-          int sub_blk = subm && nt_ref(nt, id, "block") >= 0;
           int late = 0, sub_arg_code = 0;
           for (int a = 0; a < argc && hb == b && !late && !sub_blk; a++) late = order_runs_code(c, argv[a]);
           for (int a = 0; a < argc && sub_blk && !sub_arg_code; a++) sub_arg_code = order_runs_code(c, argv[a]);
-          int tsm_p = sub_blk && !sub_arg_code ? ++g_tmp : 0;
-          int tsm_l = tsm_p ? ++g_tmp : 0;
+          int tsm_l = sub_blk ? ++g_tmp : 0;
           buf_puts(b, "({ ");
           if (hb != b) emit_indent(hb, g_indent);
           buf_printf(hb, "sp_String *_t%d = SP_STR_HDL(%s);", tsb, lbB.p ? lbB.p : srefB.p);
           free(lbB.p); free(srefB.p);
           emit_route_recv_root(c, hrB, tsb, 0, NULL, TY_UNKNOWN, hb);
+          if (hrB != 2 && sub_blk) buf_printf(hb, " SP_GC_ROOT(_t%d);", tsb);
+          int arg_mark = -1;
+          if (sub_blk && sub_arg_code) {
+            buf_puts(hb, hb != b ? "\n" : " ");
+            arg_mark = sb_shim_args_first(c, id, hb, hb != b ? g_indent : 0);
+            if (hb != b) emit_indent(hb, g_indent);
+          }
           if (sub_blk) {
-            if (tsm_p)
-              buf_printf(hb, " const char *_t%d = sp_String_cstr(_t%d); size_t _t%d = sp_str_byte_len(_t%d);", tsm_p, tsb, tsm_l, tsm_p);
-            buf_printf(hb, " const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); (void)_t%d;%s", tob, tsb, tob, tob, hb != b ? "\n" : " ");
+            /* Live bytes pointer (sp_String_cstr) rooted across the block:
+               same-length in-place edits (e.g. setbyte) stay visible in the
+               scan, while reallocation (sp_fd_retire keeps _tob alive while
+               rooted) or length change raises RuntimeError("string modified"). */
+            buf_printf(hb, "%sconst char *_t%d = sp_String_cstr(_t%d); SP_GC_ROOT_STR(_t%d); size_t _t%d = sp_str_byte_len(_t%d); (void)_t%d;%s",
+                       (hb != b && sub_arg_code) ? "" : " ", tob, tsb, tob, tsm_l, tob, tob, hb != b ? "\n" : " ");
           }
           else if (late) buf_puts(hb, " ");
           else buf_printf(hb, " const char *_t%d = sp_String_cstr(_t%d); (void)_t%d;%s", tob, tsb, tob, hb != b ? "\n" : " ");
@@ -5174,7 +5182,8 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           char *sv_nmB = nt_node_swap_str((NodeTable *)nt, id, "name", sb_plain);
           Buf nbB; memset(&nbB, 0, sizeof nbB);
           int vC = -1, nC = 0;
-          if (rd_call) {
+          int bind_recv = (rd_call || sub_blk) && g_n_argov < MAX_ARG_OVERRIDE;
+          if (bind_recv) {
             /* the call reads as a plain String, its marks lifted and its
                handle type dropped as views */
             int was_sb = repr_of(c, recv).ty == TY_STRBUF;
@@ -5203,10 +5212,11 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           char smB[40] = "";
           if (tsmB) snprintf(smB, sizeof smB, " || _t%d", tsmB);
           else if (subm) snprintf(smB, sizeof smB, " || sp_re_sub_matched");
-          if (rd_call) {
+          if (bind_recv) {
             view_unbind(g_n_argov - 1);
             for (int k = nC - 1; k >= 0; k--) view_pop(c, vC + k);
           }
+          if (arg_mark >= 0) view_unbind(arg_mark);
           nt_node_restore_str((NodeTable *)nt, id, "name", sv_nmB);
           /* The "did it change?" test has to run BEFORE the write: _tob is
              sp_String_cstr, a pointer INTO the buffer rather than a snapshot
@@ -5214,8 +5224,8 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              itself and every successful mutation answered nil (#4014). */
           int tchg = ++g_tmp;
           buf_printf(b, "const char *_t%d = %s; ", tnb, nbB.p ? nbB.p : "");
-          if (tsm_p)
-            buf_printf(b, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\"); ", tsb, tsm_p, tsb, tsm_l);
+          if (sub_blk)
+            buf_printf(b, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\"); ", tsb, tob, tsb, tsm_l);
           else if (late) buf_printf(b, "const char *_t%d = sp_String_cstr(_t%d); (void)_t%d; ", tob, tsb, tob);
           if (sb_nil_nc || sb_same_ok)
             buf_printf(b, "int _t%d = !sp_str_eq(_t%d, _t%d)%s; ", tchg, tob, tnb, smB);

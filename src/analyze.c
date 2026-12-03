@@ -24552,20 +24552,22 @@ static SbMutTab sb_local_anymut_tab;
 static const NodeTable *sb_mut_nt = NULL;
 static int sb_mut_ntc = -1;
 static unsigned sb_mut_ntver = 0;
+static unsigned long sb_mut_ntedits = 0;
 static unsigned sb_mut_gen = 0;
 static void sb_mut_tabs_sync(Compiler *c) {
   unsigned gen = comp_scope_index_gen();
-  /* nt->version as well as count: a rename pass rewrites a call's `name` in
-     place (nt_set_str) without growing the table, and this index is keyed by
-     name. Worst case the version churns and we rebuild per query -- one
-     kind-list walk, still less than the whole-table scan this replaces. */
+  /* nt->version and nt->edits as well as count: a rename pass rewrites a
+     call's `name` in place (nt_set_str -> version) and ref rewrites update
+     receiver refs (nt_node_set_ref -> edits) without growing the table. */
   if (comp_scope_index_is_frozen() && sb_mut_nt == c->nt &&
       sb_mut_ntc == c->nt->count && sb_mut_ntver == c->nt->version &&
+      sb_mut_ntedits == c->nt->edits &&
       sb_mut_gen == gen)
     return;
   if (sb_mut_nt) sb_mut_tab_free(&sb_local_anymut_tab);
   sb_mut_tabs_build(c, &sb_local_anymut_tab);
   sb_mut_nt = c->nt; sb_mut_ntc = c->nt->count; sb_mut_ntver = c->nt->version;
+  sb_mut_ntedits = c->nt->edits;
   sb_mut_gen = gen;
 }
 

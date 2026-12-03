@@ -15293,11 +15293,11 @@ int desugar_system_options_gate(Compiler *c, LowerCtx *lc) {
   const LowerRow *row = lower_row_of(LR_SYSTEM_OPTIONS);
   int helper = 0;
   for (int id = 0; id < lc->n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    if (nt_kind(nt, id) != NK_DefNode) continue;
     const char *dn = nt_str(nt, id, "name");
     if (!dn) continue;
     if (sp_streq(dn, row->name)) return 0;
-    if (sp_streq(dn, row->target)) helper = 1;
+    if (nt_ref(nt, id, "receiver") < 0 && sp_streq(dn, row->target)) helper = 1;
   }
   return helper;
 }
@@ -15308,6 +15308,7 @@ int desugar_system_options_at(Compiler *c, LowerCtx *lc, int id) {
   const LowerRow *r = lower_row_nt(c->nt, id, LR_SYSTEM_OPTIONS);
   if (!r) return 0;
   nt_node_set_str((NodeTable *)c->nt, id, "name", r->target);
+  if (r->recv == LR_RECV_CONST) nt_node_set_ref((NodeTable *)c->nt, id, "receiver", -1);
   return 1;
 }
 

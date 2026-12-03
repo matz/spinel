@@ -4891,7 +4891,7 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
   if ((flags & LR_BREAKS) && (!blk || PM_NODE_TYPE(blk) != PM_BLOCK_NODE)) return 0;
   if ((flags & LR_HAS_RECV) && !c->receiver) return 0;
   if ((flags & LR_NO_ARGS) && an > 0) return 0;
-  int kwh = 0;
+  int kwh = an >= 2 && PM_NODE_TYPE(args->nodes[an - 1]) == PM_HASH_NODE;
   for (int i = 0; i < an; i++) {
     pm_node_type_t k = PM_NODE_TYPE(args->nodes[i]);
     if (k == PM_KEYWORD_HASH_NODE) kwh = 1;
@@ -4903,10 +4903,16 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
   return 1;
 }
 
-/* Is `n` the constant read `name`? */
+/* Is `n` the constant read `name` (bare or top-level rooted `::name`)? */
 static int sp_pm_const_is(const pm_parser_t *p, const pm_node_t *n, const char *name) {
-  return n && PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE &&
-         sp_pm_name_is(p, ((const pm_constant_read_node_t *)n)->name, name);
+  if (!n) return 0;
+  if (PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE)
+    return sp_pm_name_is(p, ((const pm_constant_read_node_t *)n)->name, name);
+  if (PM_NODE_TYPE(n) == PM_CONSTANT_PATH_NODE) {
+    const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)n;
+    return !cp->parent && sp_pm_name_is(p, cp->name, name);
+  }
+  return 0;
 }
 
 /* Does call `c` (named `name`, parsed by `p`) have the shape of lowering row

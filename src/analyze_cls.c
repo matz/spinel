@@ -4472,7 +4472,8 @@ static void cf_call(CF *f, int v) {
           int mi = call_target(c, v, s->class_id, nm, 0, NULL);
           if (mi >= 0 && cf_user_target(f, v, mi, argv, argc, blk)) found = 1;
         }
-        if (!found && f->has_mm) {
+        /* (a Kernel function, `raise` in a delegator's abstract method, is answered before method_missing) */
+        if (!found && f->has_mm && !ie_kernel_global(nm)) {
           for (int i = cls_set_next(&f->pool[dsi], -1); i >= 0 && !found; i = cls_set_next(&f->pool[dsi], i))
             if (comp_method_in_chain(c, i, "method_missing", NULL) >= 0) { cf_call_any(f, v, nm, argv, argc, blk); return; }
         }

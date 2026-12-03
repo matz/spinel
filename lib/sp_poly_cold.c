@@ -9931,7 +9931,10 @@ sp_RbVal sp_poly_condvar_wait(sp_RbVal v, sp_RbVal mv, sp_bool has_t, sp_RbVal t
   return timed ? sp_CondVar_wait_timeout(cv, m, s) : sp_CondVar_wait(cv, m);
 }
 
-sp_RbVal sp_poly_queue_pop_timeout(sp_RbVal v, const char *name, int has_nb, sp_RbVal nb, sp_RbVal timeout) {
+/* The Queue a boxed receiver of pop / shift / deq given keywords is: an
+   Array takes the keyword Hash as its count, and a Hash's shift takes no
+   argument, each raising as CRuby does */
+static sp_queue *sp_poly_queue_pop_recv(sp_RbVal v, const char *name, int has_nb) {
   if (v.tag == SP_TAG_OBJ && name[0] != 'd' && sp_poly_is_array_kind(v.cls_id)) {
     if (has_nb) sp_raise_cls("ArgumentError", "wrong number of arguments (given 2, expected 0..1)");
     sp_raise_cls("TypeError", "no implicit conversion of Hash into Integer");
@@ -9939,7 +9942,27 @@ sp_RbVal sp_poly_queue_pop_timeout(sp_RbVal v, const char *name, int has_nb, sp_
   if (v.tag == SP_TAG_OBJ && name[0] == 's' && sp_poly_is_hash_kind(v.cls_id))
     sp_raise_cls("ArgumentError", has_nb ? "wrong number of arguments (given 2, expected 0)"
                                          : "wrong number of arguments (given 1, expected 0)");
-  sp_queue *q = sp_poly_as_queue(v, name);
+  return sp_poly_as_queue(v, name);
+}
+
+/* ...and with a keyword Hash of any shape (`**h`, another key), which the
+   Queue reads whole (sp_queue_pop_kw) */
+sp_RbVal sp_poly_queue_pop_kw(sp_RbVal v, const char *name, int has_nb, sp_RbVal nb, sp_RbVal kw) {
+  return sp_queue_pop_kw(sp_poly_queue_pop_recv(v, name, has_nb), has_nb, nb, kw);
+}
+
+/* push / enq / << on a boxed receiver given a keyword Hash of any shape:
+   the Queue's (sp_queue_push_kw), answering the receiver or nil; an
+   Array's << takes one argument */
+sp_RbVal sp_poly_queue_push_kw(sp_RbVal v, const char *name, sp_RbVal x, int has_nb, sp_RbVal nb, sp_RbVal kw) {
+  if (name[0] == '<' && !(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE) && sp_poly_responds_builtin(v, name))
+    sp_raise_cls("ArgumentError", has_nb ? "wrong number of arguments (given 3, expected 1)"
+                                         : "wrong number of arguments (given 2, expected 1)");
+  return sp_queue_push_kw(sp_poly_as_queue(v, name), x, has_nb, nb, kw) ? v : sp_box_nil();
+}
+
+sp_RbVal sp_poly_queue_pop_timeout(sp_RbVal v, const char *name, int has_nb, sp_RbVal nb, sp_RbVal timeout) {
+  sp_queue *q = sp_poly_queue_pop_recv(v, name, has_nb);
   int nbt = has_nb && sp_poly_truthy(nb);
   if (nbt && sp_poly_truthy(timeout)) sp_raise_cls("ArgumentError", "can't set a timeout if non_block is enabled");
   if (timeout.tag == SP_TAG_NIL) return nbt ? sp_Queue_pop_nb(q) : sp_Queue_pop(q);

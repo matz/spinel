@@ -1386,6 +1386,9 @@ int an_unit_int_literal(const NodeTable *nt, int id);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise
    (analyze_infer.c) */
 int an_queue_timeout_arg(const NodeTable *nt, int id);
+/* the keyword Hash of a call in one of Queue's keyword forms (any keywords),
+   -1 otherwise (analyze_infer.c) */
+int an_queue_kw_hash(const NodeTable *nt, int id);
 /* a push onto a typed Array a builtin call just built, given an element of
    another kind: it answers the general Array (analyze_infer.c) */
 int an_push_widens_fresh(Compiler *c, int id);

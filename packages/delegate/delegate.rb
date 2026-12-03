@@ -234,12 +234,8 @@ class Delegator < BasicObject
   #
   def freeze
     __getobj__.freeze
-    # spinel: a flag frozen? reads, where 0.6.1 freezes self through Kernel#freeze
-    @delegator_frozen = true
-    self
+    super()
   end
-
-  def frozen? = @delegator_frozen == true # spinel: defined (0.6.1 has Kernel's)
 
   # spinel: no Delegator.public_api (0.6.1 records public_instance_methods for DelegateClass, which this package leaves out)
 end

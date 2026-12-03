@@ -24,9 +24,8 @@ Changes:
 - `hash` is the target's, as 0.6.1 forwards it (its Kernel copy has none).
 - `methods` and `public_methods` add the delegator's own public methods
   (written out as a list) where 0.6.1 adds `super`, Kernel's. `protected_methods`
-  is the target's. `private_methods` and `frozen?` are defined on
-  `Delegator`, and `freeze` sets the flag `frozen?` reads instead of
-  calling Kernel's.
+  is the target's. `private_methods` is defined on `Delegator`, as a list of
+  its own private methods.
 - `DelegateClass(superclass)` is left out. It builds its class by evaluating
   generated source (`class_eval` of a String) and singleton methods that call
   `super`, and `class Foo < DelegateClass(Bar)` needs a method call in
@@ -43,6 +42,9 @@ Known gaps:
 - `method(:name)` is not defined on a delegator, and `methods`,
   `public_methods` and `protected_methods` ask the boxed target, which
   raises `NoMethodError` (the gap above).
+- The delegator's own part of `methods`, `public_methods` and
+  `private_methods` is the written-out list above, so it leaves out the
+  methods a `Delegator` subclass defines, which 0.6.1 gets from Kernel's.
 
 Tests: `test/*.rb`, with snapshots from CRuby 4.0.9 run with
 `--enable-frozen-string-literal`.

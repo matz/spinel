@@ -7437,7 +7437,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   int cls_typed = rty == TY_CLASS;
   int reflect = cvb_reflect_name(nm, cls_typed);
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  const char *carg = cvb_const_arg(nt, nm, argc, argv);
+  /* (not an arm of a run-time name's const_get, whose candidates are the program's: desugar_dynamic_const_get_arms) */
+  const char *carg = nt_int(nt, id, "dyn_arm", 0) ? NULL : cvb_const_arg(nt, nm, argc, argv);
   if (rty != TY_POLY && !(cls_typed && (carg || reflect || (cvb_class_unanswered(c, nm) && !is_time_ctor_name(nm))))) return 0;
   /* not a keyword hash: its `**h` the boxed dispatch already counts as the run time's arguments */
   if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0 || bop_class_answers(nm, argc, 0)) return 0;

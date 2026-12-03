@@ -2076,12 +2076,6 @@ spinel: test/reject/require_relative_adjacent_literals.rb:5: warning: uninitiali
 spinel: test/reject/require_relative_adjacent_literals.rb:5: warning: uninitialized constant B_VALUE: defined nowhere in the program (raises NameError when reached)
 == test/reject/require_relative_literal_expression.rb [default] rc=0
 == test/reject/require_relative_literal_expression.rb [promote] rc=0
-== test/reject/rescue_modifiers_nested_too_deep.rb [default] rc=1
-spinel: test/reject/rescue_modifiers_nested_too_deep.rb:6: this expression nests more levels of conditionals, rescue modifiers or blocks than the compiler's emission stack holds; bind an inner part to a local or a method
-spinel: 1 refusal, nothing written
-== test/reject/rescue_modifiers_nested_too_deep.rb [promote] rc=1
-spinel: test/reject/rescue_modifiers_nested_too_deep.rb:6: this expression nests more levels of conditionals, rescue modifiers or blocks than the compiler's emission stack holds; bind an inner part to a local or a method
-spinel: 1 refusal, nothing written
 == test/reject/respond_to_missing_blank_slate_kernel_below.rb [default] rc=1
 spinel: test/reject/respond_to_missing_blank_slate_kernel_below.rb:13: a def under a condition only the run time decides, in a class without Kernel, called on a subclass that includes Kernel, is not supported: Kernel's method answers in front of the def whether the branch ran or not, and the def's entry stands for the def; see docs/limitations.md
 spinel: 1 refusal, nothing written

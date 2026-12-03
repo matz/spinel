@@ -1365,8 +1365,8 @@ static int sp_io_write_parks(sp_File *f) {
    first: the formatting of the message can touch it. */
 static void sp_io_write_stopped(sp_File *f) {SP_GC_ROOT(f);
   int e = errno;
+  clearerr(f->fp);   /* whatever stopped it, the flag goes before any retry */
   if (!e || e == EAGAIN || e == EWOULDBLOCK || e == EINTR) return;
-  clearerr(f->fp);
   errno = e;
   sp_file_raise_errno("write", f->path && f->path[0] ? f->path : "pipe");
 }

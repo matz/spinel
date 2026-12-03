@@ -4191,6 +4191,19 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   if (recv >= 0 && repr_static_read_kind(nt_kind(c->nt, recv))) {
     /* inside the shim over it, the read is its plain shadow */
     if (sb_shadowed_reader(c, recv)) return 0;
+    if (nt_kind(c->nt, recv) == NK_ClassVariableReadNode &&
+        cvar_removed_somewhere(c, nt_str(c->nt, recv, "name"))) {
+      HolderRef ch;
+      if (!holder_of_node(c, recv, &ch) || !ch.r.handle || ch.cid < 0) return 0;
+      if (!b) return 1;
+      const char *rnm = nt_str(c->nt, recv, "name");
+      buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[ch.cid].name, rnm + 2);
+      emit_cvar_name_error(c, ch.cid, rnm, b);
+      buf_puts(b, "), ");
+      holder_slot_buf(c, &ch, b);
+      buf_puts(b, ")");
+      return 1;
+    }
     return holder_static_handle_buf(c, recv, b);
   }
   if (recv < 0 || nt_kind(c->nt, recv) != NK_InstanceVariableReadNode || !holder_of_node(c, recv, &h) ||

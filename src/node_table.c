@@ -1741,6 +1741,7 @@ void nt_free(NodeTable *nt) {
   free(nt->files);
   free(nt->file_defers);
   free(nt->file_tier);
+  free(nt->file_checksums);
   free(nt->file_roots);
   for (int i = 0; i < nt->nautoloads; i++) { free(nt->autoloads[i].name); free(nt->autoloads[i].path); }
   free(nt->autoloads);
@@ -1791,6 +1792,19 @@ void nt_put_file_tier(NodeTable *nt, int fid, int tier) {
 }
 int nt_file_tier(const NodeTable *nt, int fid) {
   return nt && nt->file_tier && fid >= 0 && fid < nt->nfile_tier ? nt->file_tier[fid] : SP_LIB_NONE;
+}
+void nt_put_file_checksum(NodeTable *nt, int fid, uint64_t checksum) {
+  if (fid < 0) return;
+  if (fid >= nt->nfile_checksums) {
+    uint64_t *grown = sp_xrealloc(nt->file_checksums, sizeof(uint64_t) * (size_t)(fid + 1));
+    for (int k = nt->nfile_checksums; k <= fid; k++) grown[k] = 0;
+    nt->file_checksums = grown;
+    nt->nfile_checksums = fid + 1;
+  }
+  nt->file_checksums[fid] = checksum;
+}
+uint64_t nt_file_checksum(const NodeTable *nt, int fid) {
+  return nt && nt->file_checksums && fid >= 0 && fid < nt->nfile_checksums ? nt->file_checksums[fid] : 0;
 }
 const char *nt_file_path(const NodeTable *nt, int fid) {
   if (!nt || fid < 0 || fid >= nt->nfiles) return NULL;

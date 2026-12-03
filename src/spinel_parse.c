@@ -26,6 +26,7 @@
 #include "node_table.h"
 #include "builtin_names.h"   /* the name layer: lowering rows, native classes, package facts */
 #include "pre_const.h"       /* compile-time target platform, -D defines, constant-branch evaluator */
+#include "sp_source.c"       /* Prism 2.x-compatible mmap source, checksum, rich error formatter */
 
 /* node_table.h names the node flags the passes read without including Prism;
    each must be the value Prism's own constant has. */
@@ -120,6 +121,8 @@ typedef struct {
   const char *path;
   const char *shown;   /* the path a message names, when not path (sp_shown_path) */
   const char *text;
+  size_t text_len;
+  uint64_t checksum;
   pm_parser_t parser;
   pm_node_t *root;
 } SpSrcFile;
@@ -135,12 +138,14 @@ static const char *sp_shown_path(const char *path, const char *entry) {
   return cl && strncmp(path, cwd, cl) == 0 && path[cl] == '/' ? path + cl + 1 : path;
 }
 
-static void sp_src_file_parse(SpSrcFile *f, const char *text, const char *path) {
+static void sp_src_file_parse(SpSrcFile *f, const char *text, size_t len, const char *path) {
   f->path = path;
   f->shown = NULL;
   f->text = text;
-  sp_pm_parser_init(&f->parser, text, strlen(text), path);
+  f->text_len = len;
+  sp_pm_parser_init(&f->parser, text, len, path);
   f->root = pm_parse(&f->parser);
+  f->checksum = sp_parser_checksum(&f->parser);
 }
 
 static void sp_src_file_free(SpSrcFile *f) {
@@ -3275,31 +3280,9 @@ static int sp_flatten_call_as(int id, pm_call_node_t *n) {
 }
 
 /* ---- require_relative resolution ---- */
-/* read_file, with the byte length in *lenp (a NUL byte in the text, as in
-   a data section, is part of it) */
-static char *read_file_len(const char *path, size_t *lenp);
-static char *read_file(const char *path) { return read_file_len(path, NULL); }
-static char *read_file_len(const char *path, size_t *lenp) {
-  FILE *f = fopen(path, "rb");
-  if (!f) return NULL;
-  if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
-  long len = ftell(f);
-  /* Issue #768: ftell returning -1 (stream error) used to wrap len + 1
-     to 0, malloc(0) returns NULL, then fread(NULL, 1, SIZE_MAX, f)
-     tried to read 16 exabytes. Bail cleanly. */
-  if (len < 0) { fclose(f); return NULL; }
-  if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
-  char *buf = malloc((size_t)len + 1);
-  if (!buf) { fclose(f); return NULL; }
-  size_t nread = fread(buf, 1, (size_t)len, f);
-  /* Issue #763: detect short read and bail rather than processing
-     a truncated source file silently. */
-  if (nread != (size_t)len) { free(buf); fclose(f); return NULL; }
-  buf[nread] = '\0';
-  fclose(f);
-  if (lenp) *lenp = nread;
-  return buf;
-}
+/* Source file loading uses sp_source_open_file() (sp_source.c), which mirrors
+   Prism 2.1's pm_source_mapped_new() and falls back to heap reading for
+   non-regular files (pipes / process substitution). */
 
 /* ---- strict-require: features enabled by a `require "name"` ----
    SPINEL_STRICT_REQUIRE: when set, a require-only stdlib feature (stringio,
@@ -3503,54 +3486,75 @@ static void sp_file_tiers_mark(NodeTable *nt) {
     if (sp_file_tier[src] != SP_LIB_NONE) nt_put_file_tier(nt, i, sp_file_tier[src]);
   }
 }
+static int sp_has_source_marker(const pm_parser_t *parser) {
+  size_t plen = strlen(SP_SOURCE_PREFIX);
+  for (const pm_comment_t *c = (const pm_comment_t *)parser->comment_list.head;
+       c; c = (const pm_comment_t *)c->node.next) {
+    if (c->type != PM_COMMENT_INLINE) continue;
+    size_t len = (size_t)(c->location.end - c->location.start);
+    if (len >= plen && memcmp(c->location.start, SP_SOURCE_PREFIX, plen) == 0)
+      return 1;
+  }
+  return 0;
+}
+
 /* The line map of one file's text: each line's file and line, and the
-   position a `#<SPINEL_SOURCE>file:line` marker pins for the lines after it.
-   file is the text's own path. */
-static void sp_build_line_map(const char *src, const char *file) {
-  size_t nlines = 1;
-  for (const char *p = src; *p; p++) if (*p == '\n') nlines++;
+   position a `#<SPINEL_SOURCE>file:line` marker comment pins for the lines
+   after it, built from Prism's comment_list and newline_list. */
+static void sp_build_line_map(const pm_parser_t *parser, const char *file) {
+  size_t nlines = parser->newline_list.size ? parser->newline_list.size : 1;
   sp_line_map_n = (int)nlines;
   sp_line_file = (int *)calloc(nlines + 2, sizeof(int));
   sp_line_orig = (int *)calloc(nlines + 2, sizeof(int));
   sp_disp_file = (int *)calloc(nlines + 2, sizeof(int));
   sp_disp_line = (int *)calloc(nlines + 2, sizeof(int));
-  if (!sp_line_file || !sp_line_orig || !sp_disp_file || !sp_disp_line) {
+  int *mark_file = (int *)calloc(nlines + 2, sizeof(int));
+  int *mark_line = (int *)calloc(nlines + 2, sizeof(int));
+  if (!sp_line_file || !sp_line_orig || !sp_disp_file || !sp_disp_line || !mark_file || !mark_line) {
     fprintf(stderr, "spinel_parse: out of memory\n"); exit(1);
   }
-  int fid = sp_intern_file(file, SP_LIB_NONE), dfile = 0, dline = 0;   /* dfile: the pinned file id, 0 = none */
-  int bl = 1;
-  const char *line = src;
-  while (1) {
-    const char *eol = strchr(line, '\n');
-    size_t len = eol ? (size_t)(eol - line) : strlen(line);
+  int fid = sp_intern_file(file, SP_LIB_NONE);
+  for (int bl = 1; bl <= sp_line_map_n; bl++) {
     sp_line_file[bl] = fid;
     sp_line_orig[bl] = bl;
-    if (strncmp(line, SP_SOURCE_PREFIX, strlen(SP_SOURCE_PREFIX)) == 0) {
-      /* file:line, split at the last colon; anything else is a comment */
-      char pathbuf[1024];
-      size_t plen = len - strlen(SP_SOURCE_PREFIX);
-      if (plen >= sizeof(pathbuf)) plen = sizeof(pathbuf) - 1;
-      memcpy(pathbuf, line + strlen(SP_SOURCE_PREFIX), plen);
-      pathbuf[plen] = '\0';
-      while (plen > 0 && (pathbuf[plen - 1] == '\r' || pathbuf[plen - 1] == ' ')) pathbuf[--plen] = '\0';
-      char *colon = strrchr(pathbuf, ':');
-      char *end = NULL;
-      long ln = colon ? strtol(colon + 1, &end, 10) : 0;
-      if (colon && colon > pathbuf && end && end != colon + 1 && *end == '\0' && ln > 0 && ln < 1000000000) {
-        *colon = '\0';
-        dfile = sp_intern_display_file(pathbuf, fid);
-        dline = (int)ln;
-      }
+  }
+  size_t prefix_len = strlen(SP_SOURCE_PREFIX);
+  for (const pm_comment_t *c = (const pm_comment_t *)parser->comment_list.head;
+       c; c = (const pm_comment_t *)c->node.next) {
+    if (c->type != PM_COMMENT_INLINE) continue;
+    size_t len = (size_t)(c->location.end - c->location.start);
+    if (len < prefix_len || memcmp(c->location.start, SP_SOURCE_PREFIX, prefix_len) != 0) continue;
+    pm_line_column_t lc = pm_newline_list_line_column(&parser->newline_list, c->location.start, parser->start_line);
+    if (lc.column != 0 || lc.line < 1 || lc.line > sp_line_map_n) continue;
+    /* file:line, split at the last colon; anything else is an ordinary comment */
+    char pathbuf[1024];
+    size_t plen = len - prefix_len;
+    if (plen >= sizeof(pathbuf)) plen = sizeof(pathbuf) - 1;
+    memcpy(pathbuf, c->location.start + prefix_len, plen);
+    pathbuf[plen] = '\0';
+    while (plen > 0 && (pathbuf[plen - 1] == '\n' || pathbuf[plen - 1] == '\r' || pathbuf[plen - 1] == ' '))
+      pathbuf[--plen] = '\0';
+    char *colon = strrchr(pathbuf, ':');
+    char *end = NULL;
+    long ln = colon ? strtol(colon + 1, &end, 10) : 0;
+    if (colon && colon > pathbuf && end && end != colon + 1 && *end == '\0' && ln > 0 && ln < 1000000000) {
+      *colon = '\0';
+      mark_file[lc.line] = sp_intern_display_file(pathbuf, fid);
+      mark_line[lc.line] = (int)ln;
     }
-    else if (dfile) {
+  }
+  int dfile = 0, dline = 0;
+  for (int bl = 1; bl <= sp_line_map_n; bl++) {
+    if (mark_line[bl] > 0) {
+      dfile = mark_file[bl];
+      dline = mark_line[bl];
+    } else if (dfile) {
       sp_disp_file[bl] = dfile;
       sp_disp_line[bl] = dline;
     }
-    bl++;
-    if (!eol) break;
-    line = eol + 1;
-    if (*line == '\0') break;
   }
+  free(mark_file);
+  free(mark_line);
 }
 
 /* Lexically collapse "." and ".." path segments, like File.expand_path,
@@ -3944,8 +3948,6 @@ static int sp_req_always_runs(const pm_node_t *const *stack, int depth, const pm
   return 1;
 }
 
-static int sp_path_exists(const char *p) { FILE *f = fopen(p, "r"); if (f) { fclose(f); return 1; } return 0; }
-
 typedef struct {
   const pm_parser_t *parser;
   const char *var, *val;     /* a loop's block parameter and the word it stands for */
@@ -4058,9 +4060,11 @@ typedef struct { int edge; const pm_node_t *call; int taken; int deferred; unsig
 /* one file of the graph, read and parsed before any file
    is flattened, and its sites, in the order its tree has them. */
 typedef struct {
-  char *text;
+  sp_source_t *source;
+  const char *text;
+  size_t text_len;
   SpSrcFile src;
-  int read;               /* text and src are set */
+  int read;               /* source, text, and src are set */
   char *data_text;        /* synthetic BEGIN prelude when entry file reads DATA */
   SpSrcFile data_src;
   int has_data_src;
@@ -4148,7 +4152,7 @@ static const char *sp_package_feature(const char *lib_name);
    and the lookup goes on past it, as it did when it read each candidate. */
 static int sp_lib_file(const char *path) {
   struct stat st;
-  return stat(path, &st) == 0 && S_ISREG(st.st_mode) && sp_path_exists(path);
+  return stat(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, R_OK) == 0;
 }
 
 /* Where `require "<lib_name>"` (".rb" taken off) finds its file, in the
@@ -4235,27 +4239,37 @@ static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, s
    answers differently for it, lib/win32/overlay/<the same path>
    (sp_win32_driver.c). Then a package's share declarations
    (`native_share`), in <name>.share.rb beside the file. */
-static char *sp_lib_text_appended(char *content, const char *path, int tier) {
-  if (!content || tier < SP_LIB_BUILTIN) return content;
+static sp_source_t *sp_lib_text_appended(sp_source_t *src, const char *path, int tier) {
+  if (!src || tier < SP_LIB_BUILTIN) return src;
 #if defined(_WIN32)
-  content = sp_w32_overlay(content, path);
+  {
+    size_t cl = sp_source_length(src);
+    char *copy = malloc(cl + 1);
+    if (!copy) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (cl) memcpy(copy, sp_source_source(src), cl);
+    copy[cl] = '\0';
+    sp_source_free(src);
+    copy = sp_w32_overlay(copy, path);
+    src = sp_source_owned_new((uint8_t *)copy, strlen(copy));
+  }
 #endif
   if (strlen(path) > 3) {
     char sp[1100];
     snprintf(sp, sizeof sp, "%.*s.share.rb", (int)(strlen(path) - 3), path);
-    char *side = read_file(sp);
+    sp_source_t *side = sp_source_open_file(sp);
     if (side) {
-      size_t cl = strlen(content), sl = strlen(side);
-      char *both = malloc(cl + sl + 2);
+      size_t cl = sp_source_length(src), sl = sp_source_length(side);
+      uint8_t *both = malloc(cl + sl + 1);
       if (!both) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      memcpy(both, content, cl);
+      if (cl) memcpy(both, sp_source_source(src), cl);
       both[cl] = '\n';
-      memcpy(both + cl + 1, side, sl + 1);
-      free(content); free(side);
-      content = both;
+      if (sl) memcpy(both + cl + 1, sp_source_source(side), sl);
+      sp_source_free(src);
+      sp_source_free(side);
+      src = sp_source_owned_new(both, cl + sl + 1);
     }
   }
-  return content;
+  return src;
 }
 
 /* Is `arg` of a kind that names no path (a number, a Symbol, nil, true,
@@ -4330,7 +4344,7 @@ static void sp_load_graph_free(SpLoadGraph *g) {
   for (int i = 0; i < g->gfcap; i++) {
     SpGraphFile *r = g->gf[i];
     if (!r) continue;
-    if (r->read) { sp_src_file_free(&r->src); free(r->text); }
+    if (r->read) { sp_src_file_free(&r->src); sp_source_free(r->source); }
     if (r->has_data_src) { sp_src_file_free(&r->data_src); free(r->data_text); }
     if (r->has_pre) sp_pre_ctx_free(&r->pre);
     free(r->site);
@@ -4450,9 +4464,9 @@ static bool sp_builtin_def_visit(const pm_node_t *n, void *data) {
   }
   return true;
 }
-static void sp_builtin_names_from_into(const char *content, char ***names_out, int *names_n_out) {
+static void sp_builtin_names_from_into(const char *content, size_t len, char ***names_out, int *names_n_out) {
   pm_parser_t parser;
-  sp_pm_parser_init(&parser, content, strlen(content), NULL);
+  sp_pm_parser_init(&parser, content, len, NULL);
   pm_node_t *root = pm_parse(&parser);
   if (root) {
     SpBuiltinDefScan scan = { &parser, names_out, names_n_out, 0 };
@@ -4462,8 +4476,8 @@ static void sp_builtin_names_from_into(const char *content, char ***names_out, i
   pm_parser_free(&parser);
 }
 
-static void sp_builtin_names_from(const char *content) {
-  sp_builtin_names_from_into(content, &sp_builtin_enum_names, &sp_builtin_enum_names_n);
+static void sp_builtin_names_from(const char *content, size_t len) {
+  sp_builtin_names_from_into(content, len, &sp_builtin_enum_names, &sp_builtin_enum_names_n);
 }
 
 /* ---- builtins/: the other containers (Integer, Float, Comparable, Monitor) ----
@@ -5335,10 +5349,10 @@ static int sp_boot_lib_find(SpLoadGraph *g, const char *lib, SpBootLib *out) {
 /* Library `b`'s entry names, read from its file's tree: 0 when it cannot
    be read or does not parse */
 static int sp_boot_lib_read(SpBootLib *b) {
-  char *text = read_file(b->path);
-  if (!text) return 0;
+  sp_source_t *src = sp_source_open_file(b->path);
+  if (!src) return 0;
   pm_parser_t bp;
-  sp_pm_parser_init(&bp, text, strlen(text), NULL);
+  sp_pm_parser_init(&bp, (const char *)sp_source_source(src), sp_source_length(src), NULL);
   pm_node_t *br = pm_parse(&bp);
   SpEntryWalk w;
   memset(&w, 0, sizeof w);
@@ -5347,7 +5361,7 @@ static int sp_boot_lib_read(SpBootLib *b) {
   if (ok) pm_visit_node(br, sp_entry_visit, &w);
   pm_node_destroy(&bp, br);
   pm_parser_free(&bp);
-  free(text);
+  sp_source_free(src);
   return ok;
 }
 
@@ -5778,13 +5792,13 @@ typedef struct { SpLoadGraph *g; int f, stmt; const pm_node_t *top; const pm_nod
 static int sp_load_parses(SpLoadGraph *g, int from, const char *path) {
   char found[1024];
   int tier;
-  char *text = sp_load_find(g, from, path[0] == '/', path, found, sizeof found, &tier) ? read_file(found) : NULL;
-  if (!text) return 1;
+  sp_source_t *src = sp_load_find(g, from, path[0] == '/', path, found, sizeof found, &tier) ? sp_source_open_file(found) : NULL;
+  if (!src) return 1;
   SpSrcFile s;
-  sp_src_file_parse(&s, text, found);
+  sp_src_file_parse(&s, (const char *)sp_source_source(src), sp_source_length(src), found);
   int ok = s.parser.error_list.size == 0;
   sp_src_file_free(&s);
-  free(text);
+  sp_source_free(src);
   return ok;
 }
 
@@ -6083,9 +6097,23 @@ static void sp_graph_inherit(SpLoadGraph *g, int f) {
    line 1. */
 static void sp_report_parse_errors(pm_parser_t *parser, const char *source_file, const char *shown) {
   fprintf(stderr, "Parse errors in '%s':\n", source_file);
+  const char *display_file = shown ? shown : source_file;
+  int used_rich = 0;
+  if (shown || sp_line_map_n <= 0) {
+    pm_buffer_t buf;
+    if (pm_buffer_init(&buf)) {
+      sp_errors_format_path(parser, display_file, strlen(display_file), &buf, sp_stderr_errors_format_type());
+      if (pm_buffer_length(&buf) > 0) {
+        fwrite(pm_buffer_value(&buf), 1, pm_buffer_length(&buf), stderr);
+        used_rich = 1;
+      }
+      pm_buffer_free(&buf);
+    }
+  }
   const char *types_out = g_opt_emit_types;
   FILE *jf = types_out ? fopen(types_out, "w") : NULL;
   if (types_out && !jf) fprintf(stderr, "spinel: cannot write '%s'\n", types_out);
+  if (!jf && used_rich) return;
   if (jf) fputs("{\n  \"types\": [\n\n  ],\n  \"diagnostics\": [\n", jf);
   int nd = 0;
   pm_diagnostic_t *diag;
@@ -6099,7 +6127,7 @@ static void sp_report_parse_errors(pm_parser_t *parser, const char *source_file,
       line = sp_line_orig[lc.line];
       end_line = (le.line >= 1 && le.line <= sp_line_map_n && sp_line_orig[le.line] > 0) ? sp_line_orig[le.line] : line;
     }
-    fprintf(stderr, "  %s:%d:%d: %s\n", file, line, lc.column + 1, diag->message);
+    if (!used_rich) fprintf(stderr, "  %s:%d:%d: %s\n", file, line, lc.column + 1, diag->message);
     if (jf) {
       if (nd++) fputs(",\n", jf);
       fputs("    {\"file\":\"", jf);
@@ -6262,8 +6290,10 @@ static void sp_entry_data_attach(SpGraphFile *r, size_t n, const char *path) {
   r->data_src.path = path;
   r->data_src.shown = NULL;
   r->data_src.text = prelude;
+  r->data_src.text_len = (size_t)plen;
   sp_pm_parser_init_at(&r->data_src.parser, prelude, (size_t)plen, path, line);
   r->data_src.root = pm_parse(&r->data_src.parser);
+  r->data_src.checksum = sp_parser_checksum(&r->data_src.parser);
   SpDataPayload pl = { r->text, n, 0 };
   if (r->data_src.root) pm_visit_node(r->data_src.root, sp_data_payload_visit, &pl);
   r->has_data_src = 1;
@@ -6279,12 +6309,15 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
      tier the require that found the file gave it, and beside the path the
      require found it at: a package file that is a symlink has its
      declarations beside the link) */
-  size_t tlen = 0;
-  char *text = sp_lib_text_appended(read_file_len(path, &tlen), f ? g->found[f] : source_file, sp_load_tier(g, f));
-  if (!text) { fprintf(stderr, "spinel_parse: cannot open '%s'\n", path); return 0; }
+  sp_source_t *source = sp_lib_text_appended(sp_source_open_file(path), f ? g->found[f] : source_file, sp_load_tier(g, f));
+  if (!source) { fprintf(stderr, "spinel_parse: cannot open '%s'\n", path); return 0; }
+  const char *text = (const char *)sp_source_source(source);
+  size_t tlen = sp_source_length(source);
   SpGraphFile *r = sp_graph_rec(g, f);
+  r->source = source;
   r->text = text;
-  sp_src_file_parse(&r->src, text, path);
+  r->text_len = tlen;
+  sp_src_file_parse(&r->src, text, tlen, path);
   if (f && sp_load_tier(g, f) == SP_LIB_NONE) r->src.shown = sp_shown_path(path, source_file);   /* (the entry is named as given) */
   r->read = 1;
   sp_src_file_note_defers(&r->src);
@@ -6394,6 +6427,7 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
      builtin ones; a file is named as a message names it (sp_shown_path),
      its #line directives too */
   g_flat_file = sp_intern_file(f ? (r->src.shown ? r->src.shown : g->file[f]) : source_file, f ? sp_load_tier(g, f) : SP_LIB_NONE);
+  nt_put_file_checksum(out_nt, g_flat_file, r->src.checksum);
   g_flat_builtin = (*sp_load_flags(g, f) & SP_FILE_BUILTIN) != 0;
   g_bi_base = -1;
   g_parser = &r->src.parser;
@@ -6401,7 +6435,7 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   g_owner = NULL;
   /* inline RBS over the file's own comment list, its facts stamped on the
      file's own nodes as flatten makes them */
-  if (sp_inline_rbs_run(&r->src.parser, r->src.root, r->text, strlen(r->text), sp_file_table[g_flat_file], g_flat_file) > 0) {
+  if (sp_inline_rbs_run(&r->src.parser, r->src.root, r->text, r->text_len, sp_file_table[g_flat_file], g_flat_file) > 0) {
     sp_inline_rbs_failed = 1;
     sp_inline_rbs_free();
     return 0;
@@ -6412,8 +6446,8 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   int saved_map_n = sp_line_map_n;
   int *saved_lf = sp_line_file, *saved_lo = sp_line_orig;
   int *saved_df = sp_disp_file, *saved_dl = sp_disp_line;
-  int own_map = r->text && strstr(r->text, SP_SOURCE_PREFIX) != NULL;
-  if (own_map) sp_build_line_map(r->text, sp_file_table[g_flat_file]);
+  int own_map = sp_has_source_marker(&r->src.parser);
+  if (own_map) sp_build_line_map(&r->src.parser, sp_file_table[g_flat_file]);
   g_flat_sites = (SpGraphFlat){ g, r, 0 };
   g_flat_pre = g->has_pre_inherit ? &g->pre_inherit : (r->has_pre ? &r->pre : NULL);
   g_in_pattern = 0;
@@ -6838,16 +6872,16 @@ static void sp_graph_builtin_names(const char *lib_dir) {
   char found[1024];
   if (sp_builtin_enum_names_n == 0 &&
       sp_lib_lookup(lib_dir, "builtins/enumerable", found, sizeof found) == SP_LIB_BUILTIN) {
-    char *text = read_file(found);
-    if (text) { sp_builtin_names_from(text); free(text); }
+    sp_source_t *src = sp_source_open_file(found);
+    if (src) { sp_builtin_names_from((const char *)sp_source_source(src), sp_source_length(src)); sp_source_free(src); }
   }
   for (int i = 0; i < SP_BUILTIN_EXTRA_N; i++) {
     SpBuiltinExtra *bf = &sp_builtin_extras[i];
     if (bf->scanned) continue;
     bf->scanned = 1;
     if (sp_lib_lookup(lib_dir, bf->req, found, sizeof found) != SP_LIB_BUILTIN) continue;
-    char *text = read_file(found);
-    if (text) { sp_builtin_names_from_into(text, &bf->names, &bf->names_n); free(text); }
+    sp_source_t *src = sp_source_open_file(found);
+    if (src) { sp_builtin_names_from_into((const char *)sp_source_source(src), sp_source_length(src), &bf->names, &bf->names_n); sp_source_free(src); }
   }
 }
 
@@ -6920,7 +6954,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   for (int f = 0; f < g.nfile && ok && !rbs; f++)
     rbs = !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN) && sp_inline_rbs_any(&g.gf[f]->src.parser);
   for (int f = 0; f < g.nfile && ok && rbs; f++)
-    sp_inline_rbs_declare(&g.gf[f]->src.parser, g.gf[f]->src.root, g.gf[f]->text, strlen(g.gf[f]->text));
+    sp_inline_rbs_declare(&g.gf[f]->src.parser, g.gf[f]->src.root, g.gf[f]->text, g.gf[f]->text_len);
   sp_gvar_alias_reset();
   for (int f = 0; f < g.nfile && ok; f++) {
     SpGraphFile *r = sp_graph_rec(&g, f);

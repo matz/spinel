@@ -140,6 +140,9 @@ typedef struct {
                           library file (nt_put_file_tier); 0 (SP_LIB_NONE) for
                           the program's own; nfile_tier its length */
   int nfile_tier;
+  uint64_t *file_checksums;   /* FILE id -> 64-bit content checksum of the
+                          parsed source (nt_put_file_checksum); 0 if unset */
+  int nfile_checksums;
   /* Each file the program loads is a root (#9898): its ProgramNode, by
      graph id (0 is the entry, the table's root). None on a table no parse
      of a program made, whose one root is root_id (nt_root). */
@@ -830,6 +833,10 @@ enum { SP_LIB_NONE, SP_LIB_LIB, SP_LIB_ROOT, SP_LIB_BUILTIN, SP_LIB_PACKAGE };
 /* The file's tier: set, and asked */
 void nt_put_file_tier(NodeTable *nt, int fid, int tier);
 int nt_file_tier(const NodeTable *nt, int fid);
+/* The file's 64-bit parsed-source content checksum (mirrors Prism 2.x
+   pm_parser_checksum): set, and asked (0 if unset). */
+void nt_put_file_checksum(NodeTable *nt, int fid, uint64_t checksum);
+uint64_t nt_file_checksum(const NodeTable *nt, int fid);
 
 /* Node type string ("CallNode"), or NULL if unset (NK_NONE). */
 static inline const char *nt_type(const NodeTable *nt, int id) {

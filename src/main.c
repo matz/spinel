@@ -171,9 +171,8 @@ static void set_env(const char *k, const char *v) {
 }
 
 static int file_exists(const char *p) {
-  FILE *f = fopen(p, "rb");
-  if (f) { fclose(f); return 1; }
-  return 0;
+  struct stat st;
+  return stat(p, &st) == 0 && !S_ISDIR(st.st_mode) && access(p, R_OK) == 0;
 }
 
 static int proc_id(void) {

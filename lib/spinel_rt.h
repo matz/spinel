@@ -2925,7 +2925,7 @@ extern sp_user_binop_fn sp_user_binop_hook_lib;
    the hooks; the builtin it captured (`compare_without_coercion`, an alias of
    the builtin `<=>`) runs inside that method and must not come back through
    them, or the method calls itself for good. Depth of such a call. */
-extern SP_THREAD_LOCAL int sp_builtin_hook_depth;
+extern SP_TLS int sp_builtin_hook_depth;
 /* The same for a user `[]=` on a BOXED receiver (sp_user_aset_dispatch):
    `r[k] ||= v` and `r[k] += v` on a boxed r store through sp_poly_set_poly,
    which knows only the builtin containers. `[]` goes through the binop hook

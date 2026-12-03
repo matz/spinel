@@ -1454,10 +1454,33 @@ static int write_ext_artifacts(const char *c_path) {
   return 0;
 }
 
+enum { CC_NEWLIB = 1, CC_NEWLIB_DIRENT = 2 };
+static int probe_newlib(const char *cc_cmd) {
+#ifdef _WIN32
+  const char *nul = "NUL";
+#else
+  const char *nul = "/dev/null";
+#endif
+  char q[1024], line[512];
+  snprintf(q, sizeof q, "%s -E -dM -include unistd.h -x c %s 2>%s", cc_cmd, nul, nul);
+  FILE *fp = popen(q, "r");
+  if (!fp) return 0;
+  int newlib = 0, os = 0;
+  while (fgets(line, sizeof line, fp)) {
+    if (!strncmp(line, "#define __NEWLIB__ ", 19)) newlib = 1;
+    else if (!strncmp(line, "#define __unix__ ", 17) || !strncmp(line, "#define __APPLE__ ", 18) ||
+             !strncmp(line, "#define _WIN32 ", 15) || !strncmp(line, "#define __wasi__ ", 17)) os = 1;
+  }
+  pclose(fp);
+  if (!newlib || os) return 0;
+  snprintf(q, sizeof q, "%s -fsyntax-only -include dirent.h -x c %s >%s 2>&1", cc_cmd, nul, nul);
+  return CC_NEWLIB | (system(q) == 0 ? CC_NEWLIB_DIRENT : 0);
+}
+
 /* Assemble the cc command line and the parallel --print-build ingredient
    report, recording the [src_at, src_end) byte span of c_path inside *cmd. */
 static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *rt_lib,
-                             const char *ov_define, const char *cc_width_flag, int target_i386,
+                             const char *ov_define, const char *cc_width_flag, int target_i386, int cc_newlib,
                              const char *c_path, const char *bin_path,
                              int uses_threads, int uses_cext, int gc_none, int uses_crypt,
                              int fiber_frame_guard, const Str *ffi_cflags, const Str *ffi_links,
@@ -1484,7 +1507,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      is 0.8% faster on the geometric mean, campfire's req/s is unchanged,
      and the binary is 2% larger. Both gcc and clang take the spelling; a
      wasm module has no cache line to aim at. */
-  if (!o->target_wasi) {
+  if (!o->target_wasi && !cc_newlib) {
     s_add(cmd, "-falign-functions=64 -falign-loops=64 ");
     bi_put(bi, "cflag", "-falign-functions=64"); bi_put(bi, "cflag", "-falign-loops=64");
   }
@@ -1576,6 +1599,15 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     if (o->exc_abort) { s_add(cmd, "-DSP_EXC_ABORT "); bi_put(bi, "define", "-DSP_EXC_ABORT"); }
     if (o->exc_abort && o->want_g && !gc_none) { s_add(cmd, "-DSP_EXC_ABORT_REPORT "); bi_put(bi, "define", "-DSP_EXC_ABORT_REPORT"); }
   }
+  if (cc_newlib) {
+    char ni[4096];
+    snprintf(ni, sizeof ni, "%s%cnewlib", lib_dir, PATH_SEP);
+    snprintf(tmp, sizeof tmp, "-I\"%s\" ", ni); s_add(cmd, tmp);
+    bi_put(bi, "include", ni);
+    if (!(cc_newlib & CC_NEWLIB_DIRENT)) { s_add(cmd, "-DSP_NO_DIRENT "); bi_put(bi, "define", "-DSP_NO_DIRENT"); }
+    snprintf(tmp, sizeof tmp, "-include \"%s%csp_newlib_config.h\" ", ni, PATH_SEP); s_add(cmd, tmp);
+    snprintf(tmp, sizeof tmp, "-include %s%csp_newlib_config.h", ni, PATH_SEP); bi_put(bi, "cflag", tmp);
+  }
   /* --exceptions=abort on the host: the program takes the runtime's abort
      form, and a --debug or -g build its full-report form (runtime_archive) */
   if (o->exc_abort && !o->target_wasi) {
@@ -1583,7 +1615,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     if (o->want_g) { s_add(cmd, "-DSP_EXC_ABORT_REPORT "); bi_put(bi, "define", "-DSP_EXC_ABORT_REPORT"); }
   }
 #if defined(_WIN32)
-  if (!o->target_wasi) add_platform_flags(cmd, bi, SPINEL_PLATFORM_CFLAGS, lib_dir);
+  if (!o->target_wasi && !cc_newlib) add_platform_flags(cmd, bi, SPINEL_PLATFORM_CFLAGS, lib_dir);
 #endif
   /* Compile the generated TU with the same threading define as the mt runtime
      archive it links, so the per-worker SP_TLS globals (sp_gc_roots, ...) it
@@ -1726,7 +1758,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     /* --exceptions=abort leaves out the first, -lsetjmp */
     for (size_t wi = o->exc_abort ? 1 : 0; wi < sizeof wlibs / sizeof wlibs[0]; wi++) { s_add(cmd, wlibs[wi]); s_add(cmd, " "); bi_put(bi, "lib", wlibs[wi]); }
   }
-  else add_host_libs(cmd, bi, uses_crypt);
+  else if (!cc_newlib) add_host_libs(cmd, bi, uses_crypt);
   for (int li = 0; li < o->n_link_extra; li++)
     if (strncmp(o->link_extra[li], "-l", 2) == 0) {
       s_add(cmd, o->link_extra[li]); s_add(cmd, " ");
@@ -1734,7 +1766,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     }
   if (uses_threads) { s_add(cmd, "-lpthread "); bi_put(bi, "lib", "-lpthread"); }
 #if defined(_WIN32)
-  if (!o->target_wasi) add_platform_flags(cmd, bi, SPINEL_PLATFORM_LIBS, lib_dir);
+  if (!o->target_wasi && !cc_newlib) add_platform_flags(cmd, bi, SPINEL_PLATFORM_LIBS, lib_dir);
 #endif
   bi_put(bi, "define", ov_define);
 #if !defined(__APPLE__)
@@ -1842,6 +1874,12 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
       return 1;
     }
   }
+  int cc_newlib = (!o->target_wasi && !sp_streq(o->cc_cmd, "cc")) ? probe_newlib(o->cc_cmd) : 0;
+  if (cc_newlib && uses_threads) {
+    fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on newlib\n");
+    if (c_is_temp) remove(c_path);
+    return 1;
+  }
 
   /* Output binary path: -E uses a temp so the cwd stays clean. */
   char bin_path[4096];
@@ -1862,7 +1900,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
      puts the flag on the command line. */
   Str bi = {0};
   size_t cc_src_at = 0, cc_src_end = 0;
-  build_cc_command(o, lib_dir, rt_lib, ov_define, cc_width_flag, target_i386,
+  build_cc_command(o, lib_dir, rt_lib, ov_define, cc_width_flag, target_i386, cc_newlib,
                    c_path, bin_path, uses_threads, uses_cext, gc_none, uses_crypt,
                    fiber_frame_guard, &ffi_cflags, &ffi_links, &native_objs,
                    &cmd, &bi, &cc_src_at, &cc_src_end);

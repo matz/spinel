@@ -61,8 +61,11 @@ SP_TLS int sp_ffi_bin_len = 0;   /* see sp_alloc.h: byte count for :binstr / :cb
 
 /* Object-heap collection threshold (was per-TU static in spinel_rt.h; now
    shared so sp_gc_alloc can live in sp_alloc.h and lib TUs allocate too). */
-size_t sp_gc_threshold = 256 * 1024;
-size_t sp_gc_threshold_init = 256 * 1024;
+#ifndef SP_GC_THRESHOLD_INIT
+#define SP_GC_THRESHOLD_INIT (256 * 1024)
+#endif
+size_t sp_gc_threshold = SP_GC_THRESHOLD_INIT;
+size_t sp_gc_threshold_init = SP_GC_THRESHOLD_INIT;
 int sp_gc_stress_checked = 0;
 /* Stress pins the threshold instead of merely seeding it: the retunes float
    the trigger to live*4 with the base as a FLOOR, so on any program whose

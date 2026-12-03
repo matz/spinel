@@ -5508,6 +5508,17 @@ static void lr_mix_event(ElabRec *x, int cls, int node, int arg, int mod, int ki
 
 static int lr_runs(Compiler *c, int cls, const char *name, LoadPoint p);
 
+/* Is arg, a mixin's argument the record cannot answer, a constant whose
+   module's hook the statement fires where it runs: one in a file the load
+   order does not place (the walk's region is above 0), not a builtin class
+   or module the program leaves alone (which has no hook of the program's) */
+static int lr_mix_hook_unknown(ElabRec *x, int arg) {
+  const NodeTable *nt = x->c->nt;
+  if (!x->r->walk || x->r->walk->region <= 0 || !nt_is_const_ref_kind(nt_kind(nt, arg))) return 0;
+  const char *wn = lr_written_name(nt, arg);
+  return !wn || !(is_builtin_class_name(wn) || is_builtin_module_const_name(wn)) || comp_class_at_ruby_path(x->c, wn) >= 0;
+}
+
 /* Does a method of the program's answer the call nm (`remove_method`) at
    node, on class cls (its singleton when sg)? Then the call runs that,
    removes nothing and fires no hook. On a class the method is found on its
@@ -5874,6 +5885,13 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
          hook fires after it (elab_fire_after) */
       if (mod >= 0 && !nested && fs == LR_FS_NONE && !sg &&
           ((cls == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) || nt_int(nt, node, "mixin_by_record", 0)))
+        lr_mix_event(x, cls, node, av[i], mod, lr_mix_kind(nt, node, nm, sg));
+      /* ...and of a module the record cannot name there, in a file the load
+         order does not place (a require of a computed path may run any file
+         first): the statement calls the hook of the module its constant
+         holds when it runs, a no-op for one without (lr_fire_mixin) */
+      else if (mod == LR_UNKNOWN_CLASS && !nested && fs == LR_FS_NONE && !sg && cls == fc && recv < 0 &&
+               lr_mix_hook_unknown(x, av[i]))
         lr_mix_event(x, cls, node, av[i], mod, lr_mix_kind(nt, node, nm, sg));
     }
     else if (is_undef_method_name(nm) || is_remove_method_name(nm)) {
@@ -14663,7 +14681,21 @@ static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls
 static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   const LrDef *d = NULL;
-  if (v->cls < 0 || v->cls >= c->nclasses || v->mod < 0 || v->mod >= c->nclasses) return;
+  if (v->cls < 0 || v->cls >= c->nclasses || v->mod >= c->nclasses) return;
+  /* a module the record cannot name (lr_mix_hook_unknown): `M.__send__(:included, K)`, which binds to the hook of
+     the module M holds when the statement runs, or to Module's no-op */
+  if (v->mod == LR_UNKNOWN_CLASS) {
+    int base = lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
+    if (base < 0) return;
+    int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
+    nt_node_set_int(nt, call, "class_recv", 1);
+    nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
+    int *ids = sp_xmalloc(sizeof(int));
+    ids[0] = call;
+    lr_span_add(out, ids, 1, NULL, NULL);
+    return;
+  }
+  if (v->mod < 0) return;
   if (!lr_hook_live(c, v->mod, v->name, p, &d)) return;
   int dn = d ? d->node : -1;
   /* the includer: the frame's class, or the receiver a record-taken

@@ -24311,6 +24311,12 @@ int infer_block_params(Compiler *c) {
       }
       pt = isf ? TY_FLOAT : TY_INT;
     }
+    /* a Float Range's step by a Float yields Floats (sp_frange_step_at):
+       typed here, so a method the member is passed to takes a Float beside
+       its other callers' kinds */
+    else if (sp_streq(name, "step") && rt == TY_FLOAT_RANGE &&
+             ({ int fsc; const int *fsv = nt_call_args(nt, id, &fsc); fsc == 1 && infer_type(c, fsv[0]) == TY_FLOAT; }))
+      pt = TY_FLOAT;
     /* a String Range's each and step bind each member as a String, whatever
        its begin was when the walk was first typed (a parameter, a call) */
     else if (rt == TY_STR_RANGE && is_range_member_walk(name))

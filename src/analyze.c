@@ -9978,6 +9978,22 @@ static void bam_tab_build(Compiler *c) {
     for (int j = 0; j < nmn; j++) if (mns[j] >= 0 && mns[j] < nn) ((char *)bam_tab.passed)[mns[j]] = 1;
     free(mns);
   }
+  /* A Method made a Proc (to_proc, curry, a composition) is called through
+     the Proc, whose calls no site below counts (2: the wrapper of a method
+     the program adds to the builtin is sized as a passed one's, a lambda
+     of its own arity; a builtin's own keeps its count). Counted as a call
+     of none, its wrapper took no argument and dropped what
+     `m.to_proc.call(5)` passed. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "to_proc") || sp_streq(nm, "curry") || sp_streq(nm, ">>") || sp_streq(nm, "<<"))) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) continue;
+    int *mns, nmn = method_recv_nodes(c, recv, &mns);
+    for (int j = 0; j < nmn; j++)
+      if (mns[j] >= 0 && mns[j] < nn && !((char *)bam_tab.passed)[mns[j]]) ((char *)bam_tab.passed)[mns[j]] = 2;
+    free(mns);
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !(sp_streq(nm, "call") || sp_streq(nm, "[]") || sp_streq(nm, "==="))) continue;
@@ -10009,7 +10025,7 @@ static int bam_call_argc(Compiler *c, int mnode, int *passed) {
   const NodeTable *nt = c->nt;
   int n = -1, vary = 0;
   if (bam_tab.nodes < 0) bam_tab_build(c);
-  *passed = mnode >= 0 && mnode < bam_tab.nodes && ((char *)bam_tab.passed)[mnode];
+  *passed = mnode >= 0 && mnode < bam_tab.nodes ? ((char *)bam_tab.passed)[mnode] : 0;
   /* the sites whose receiver can hold this Method, and those whose receiver
      is the runtime-name call it is an arm of (a site under both is counted
      twice, which agrees with itself) */
@@ -10762,6 +10778,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     int sym_arity = 0, have_arity = 0;   /* the builtin's Method#arity */
     const char *owner_name = NULL;   /* the builtin's class or module, its Method's #owner */
     const char *bclasses = NULL;   /* the builtin classes the receiver may be of */
+    int reopen_def = 0;   /* the method is a def the program adds to the builtin (cplan_builtin_reopen_def) */
     /* an undefined name must reach codegen's immediate NameError, not become
        a wrapper whose body call aborts the build (#2752). A name the builtin
        tables lack is defined all the same where the program's reopening of
@@ -10795,6 +10812,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
         int rd = rt == TY_BOOL ? -1 : cplan_builtin_reopen_def(c, id, bcls, sym, NULL);
         if (rd >= 0 && nt_int(nt, id, "public_capture", 0) && !cplan_reopen_def_public(c, id, rd, sym)) rd = -1;
         if (rd < 0) continue;
+        reopen_def = 1;
       }
       cmp_only = bcls && !builtin_method_known(bcls, sym) && builtin_comparable_owns(bcls, sym);
       num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
@@ -10814,6 +10832,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
        or when they disagree def __bam_<id>(__bam_r, *__bam_a) = __bam_r.<sym>(*__bam_a) */
     int passed = 0;
     int sites = bam_call_argc(c, id, &passed);
+    if (passed == 2 && !reopen_def) passed = 0;
     /* an Array or a String, or an instance of a subclass of either, whose [] takes a start and a length too */
     int slice_recv = ty_is_array(rt) || rt == TY_STRING || (sub_bcls && (sp_streq(sub_bcls, "Array") || sp_streq(sub_bcls, "String")));
     int nfwd = sites;

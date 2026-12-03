@@ -13166,7 +13166,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       if (!seq && at == TY_STRING && m->pnames[k] &&
           repr_of_slot(c, scope_local(m, m->pnames[k])).kind == RK_BOXED &&
           arg_native_string_tail(c, argv[k]) < 0 &&
-          (strbuf_cond_has_handle_leaf(c, argv[k]) || strbuf_srange_arm(c, argv[k]))) root = 0;
+          strbuf_srange_arm(c, argv[k])) root = 0;
       /* a bare read is already rooted where it lives */
       else if ((ak == NK_LocalVariableReadNode ||
                        ak == NK_InstanceVariableReadNode ||

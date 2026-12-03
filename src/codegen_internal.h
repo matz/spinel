@@ -296,9 +296,6 @@ int strbuf_poly_to_s(Compiler *c, int v);
 int strbuf_var_conversion(Compiler *c, int v);
 void emit_var_conversion_handle(Compiler *c, int v, Buf *b);
 int strbuf_boxed_local(Compiler *c, int v);
-/* Is a variable holding the shared handle (or, --share-strings, a route or
-   a box) one of the values conditional v can hand over (codegen_stmt.c)? */
-int strbuf_cond_has_handle_leaf(Compiler *c, int v);
 /* String mutator id's receiver recv as the handle it changes: 1 a slot, 2
    a route (read once, nil raising NoMethodError for id), 0 neither
    (codegen_stmt.c) */
@@ -3831,8 +3828,6 @@ void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *),
    no_class_values, without Module's and Class's, which answer class
    values. The number of classes it tests, 0 for none. */
 int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int no_class_values, Buf *b);
-/* A braced conditional arm whose hoisted setup stays inside that arm. */
-void emit_cond_arm(Compiler *c, int node, Buf *b, void (*emit)(Compiler *, int, Buf *, void *), void *ctx);
 void declare_local(Compiler *c, Buf *b, LocalVar *lv, int vol);
 void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, int vol);
 void emit_cell_shadow_store(Compiler *c, Scope *encl, const char *name, Buf *b, int indent);

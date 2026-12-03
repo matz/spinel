@@ -1554,7 +1554,6 @@ static void emit_poly_array_from(Compiler *c, int v, Buf *b) {
 }
 
 static int str_append_chain_base(Compiler *c, int id);
-int strbuf_cond_has_handle_leaf(Compiler *c, int v);
 static int strbuf_gvar_write_handle(Compiler *c, int v, Buf *out);
 static int emit_strbuf_chain_in_place(Compiler *c, int v, int base, const char *bref, Buf *b);
 static int emit_strbuf_route_chain(Compiler *c, int v, int base, Buf *b);
@@ -1893,7 +1892,7 @@ int strbuf_tail_plain(Compiler *c, int v) {
   if (strbuf_tail_self_mutator(c, v)) return 1;
   /* an exception's #message hands on the handle it holds too
      (strbuf_route_exc_message): `begin; raise s; rescue => e; e.message; end` */
-  return k == NK_NilNode || repr_var_read_kind(k) || strbuf_cond_has_handle_leaf(c, v) ||
+  return k == NK_NilNode || repr_var_read_kind(k) ||
          repr_call_returns_handle(c, v) || strbuf_route_exc_message(c, v) ||
          strbuf_assign_leaf(c, v) ||
          /* a write whose slot holds the rule's handle (an ivar's, a global's,
@@ -2626,7 +2625,7 @@ int strbuf_route_carries(Compiler *c, int v, int depth) {
      handle arm hands on what it ends in, as emit_strbuf_handle_of takes
      it: `(t = 5; s).itself`, the splice of a builtin receiver's
      instance_exec) */
-  if (x >= 0) return depth < 8 && (strbuf_route_carries(c, x, depth + 1) || strbuf_cond_has_handle_leaf(c, x));
+  if (x >= 0) return depth < 8 && strbuf_route_carries(c, x, depth + 1);
   /* Ask the slot's call facts without rendering its receiver in analysis. */
   if (v >= 0 && nt_kind(c->nt, v) == NK_CallNode)
     return strbuf_native_answer(c, v) || strbuf_call_reads_handle(c, v);
@@ -3113,7 +3112,7 @@ int strbuf_value_carries(Compiler *c, int v) {
   if (cb != v && cb >= 0 && strbuf_var_handle(c, cb, NULL)) return 1;
   /* a variable's write whose slot holds the handle hands it on, as a
      parenthesized one does (strbuf_cond_has_handle_leaf) */
-  return strbuf_route_carries(c, v, 0) || strbuf_cond_has_handle_leaf(c, v) || strbuf_opwrite_handle(c, v, NULL) ||
+  return strbuf_route_carries(c, v, 0) || strbuf_opwrite_handle(c, v, NULL) ||
          (k != NK_CallNode && repr_write_share(c, v));
 }
 /* --share-strings: does argument v hand a parameter that is the handle its
@@ -3157,7 +3156,7 @@ static int strbuf_cond_arm_any(Compiler *c, int v, int (*leaf)(Compiler *, int),
    it hands on? An argument that runs ahead of the binding takes its handle
    there (emit_arg_temp), which the binding then takes (ran_first_handle). */
 int strbuf_arg_bang_value(Compiler *c, int v) {
-  return strbuf_arg_bang(c, v) || (strbuf_cond_has_handle_leaf(c, v) && strbuf_cond_arm_any(c, v, strbuf_arg_bang, 0));
+  return strbuf_arg_bang(c, v) || strbuf_cond_arm_any(c, v, strbuf_arg_bang, 0);
 }
 static int self_call_answers_nil(Compiler *c, int v);
 /* --share-strings: an operator write (`$g += x`) whose slot holds the
@@ -3312,8 +3311,14 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
       nonnil = 1;
     }
     else {
-      if (!strbuf_self_route(c, recv)) return 0;
-      emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
+      int rp = nt_paren_single(c->nt, recv);
+      NodeKind rpk = rp >= 0 ? nt_kind(c->nt, rp) : NK_NONE;
+      if (!strbuf_self_route(c, recv) &&
+          !(ty_is_string(r.as_ty) &&
+            (nt_is_cond_kind(rpk) || rpk == NK_CaseNode || rpk == NK_CaseMatchNode ||
+             rpk == NK_OrNode || rpk == NK_AndNode || rpk == NK_ParenthesesNode)))
+        return 0;
+      emit_strbuf_handle_of(c, rp, &hb);
     }
   }
   /* a `&.` call skips a nil receiver, which the raise below would not:
@@ -3350,235 +3355,6 @@ int strbuf_recv_handle_any(Compiler *c, int id, int recv, Buf *out, Buf *lb) {
 }
 static int strbuf_route_recv(Compiler *c, int id, int recv, Buf *out) {
   return emit_recv_route_handle(c, id, recv, out);
-}
-/* --share-strings: is v a bang (`s.upcase!`) on a handle, which answers that
-   handle or nil? */
-static int strbuf_real_bang_on_handle(Compiler *c, int v) {
-  int u = nt_paren_single(c->nt, v);
-  const char *nm = u >= 0 && nt_kind(c->nt, u) == NK_CallNode ? nt_str(c->nt, u, "name") : NULL;
-  return nm && nm[0] && nm[strlen(nm) - 1] == '!' && strbuf_bang_self_local(c, u);
-}
-static void emit_strbuf_cond_value(Compiler *c, int v, const char *dst, Buf *b, int depth);
-/* The `case` emitted as a conditional value into a shared String slot
-   (emit_strbuf_cond_value): its result is the handle. */
-static int g_strbuf_case_node = -1;
-/* Is a String local that is the shared handle one of the values conditional
-   `v` can hand over (an_strbuf_alias_leaves' arms)? */
-/* Is a handle among the values conditional (or begin) v hands on? The arms
-   are read through the iterator with the if, unless, case, case/in, begin
-   and `||` and `&&` shapes (`&&` by its right operand: the left is a value
-   only when falsy). A begin's value is its body's (no else follows it),
-   each rescue's and its else's, an ensure's being dropped (the values
-   mark_value_nexts walks). The walk has no depth; what each leaf is, is
-   told by whether a conditional or a wrapper lies between it and the value
-   itself, which the read arms leave to the caller: `(1; s)` hands over s's
-   handle. `under` is that, for a walk that starts below the value (the
-   operand of `+g`, the value of a `next`). A begin on its own is a route
-   (strbuf_route_begin), which emit_strbuf_value takes after this test. */
-typedef struct { Compiler *c; int root; int under; } StrbufHandleWalk;
-static int strbuf_handle_arm(const VpLeaf *lf, void *ud);
-static int strbuf_handle_walk(Compiler *c, int v, int under) {
-  if (v < 0 || (!under && nt_kind(c->nt, v) == NK_BeginNode)) return 0;
-  StrbufHandleWalk w = { c, v, under };
-  return for_each_value_position(c->nt, v, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_CASE_IN | VPS_BEGIN | VPS_LOGIC,
-                                 strbuf_handle_arm, &w);
-}
-int strbuf_cond_has_handle_leaf(Compiler *c, int v) { return strbuf_handle_walk(c, v, 0); }
-static int strbuf_handle_arm(const VpLeaf *lf, void *ud) {
-  const StrbufHandleWalk *w = ud;
-  Compiler *c = w->c;
-  const NodeTable *nt = c->nt;
-  int v = lf->node;
-  if (lf->kind == VPK_GAVE_UP) return 1;
-  if (lf->kind == VPK_NIL) return 0;
-  int deep = w->under || v != w->root;
-  switch (nt_kind(nt, v)) {
-    /* a `next v` written where the block's value is (next_is_block_value)
-       hands on what v does, as an arm of its own; a String Range's endpoint
-       is boxed by the Range's own test for the handle it keeps
-       (emit_boxed_next_value), not demanded as a handle that wraps a new
-       String where the Range keeps none */
-    case NK_NextNode: {
-      int na = 0; const int *av = call_args(nt, v, &na);
-      return na == 1 && next_is_block_value(c, v) &&
-             strbuf_handle_walk(c, av[0], 1);
-    }
-    /* `+g` is g itself unless g is frozen (sp_String_uplus) */
-    /* (--share-strings: any route over a handle, emit_strbuf_route) */
-    case NK_CallNode:
-      if (deep && (strbuf_bang_self_local(c, v) || face_str_bang_call(c, v))) return 1;
-      return (strbuf_uplus_operand(c, v) >= 0 && strbuf_handle_walk(c, strbuf_uplus_operand(c, v), 1)) ||
-             (deep && (strbuf_route_carries(c, v, 0) || repr_of(c, v).kind == RK_BOXED ||
-                                              strbuf_chain_over_handle(c, v) || strbuf_narrowed_box_mutator(c, v) ||
-                                              strbuf_assign_leaf(c, v)));
-    /* a read, or an arm's chained write (`c ? (t = g) : x`), whose value is
-       its target's */
-    case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode: {
-      if (!deep) return 0;
-      const char *vn = nt_str(nt, v, "name");
-      LocalVar *vl = vn ? scope_local(comp_scope_of(c, v), vn) : NULL;
-      /* (--share-strings: or a boxed local, lifted to its handle's box) */
-      return repr_of_slot(c, vl).handle || (strbuf_boxed_local(c, v));
-    }
-    /* a global holding the handle (--share-strings), read or written */
-    case NK_GlobalVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
-      return deep && strbuf_slot_has(c, v);
-    case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
-    case NK_ConstantWriteNode:
-      return deep && strbuf_gvar_write_handle(c, v, NULL);
-    /* any other write whose slot holds the rule's handle (an ivar's, a
-       class variable's, an `||=`): emit_strbuf_value hands it over; and a
-       box (--share-strings), whose handle emit_strbuf_value takes out */
-    default:
-      return deep && (repr_write_share(c, v) || (strbuf_route_carries(c, v, 0)) ||
-                      (repr_of(c, v).kind == RK_BOXED));
-  }
-}
-/* Assign conditional `v`'s value to the handle temp `dst` as statements,
-   arm by arm (strbuf_cond_has_handle_leaf): the condition is tested where
-   the value form tests it, and each arm's own setup runs only on its path.
-   Boxed conditional arms use the same scoped emission. */
-void emit_cond_arm(Compiler *c, int node, Buf *b, void (*emit)(Compiler *, int, Buf *, void *), void *ctx) {
-  Buf pre; memset(&pre, 0, sizeof pre);
-  Buf *sv = g_pre; g_pre = &pre;
-  Buf body; memset(&body, 0, sizeof body);
-  emit(c, node, &body, ctx);
-  g_pre = sv;
-  buf_puts(b, "{ ");
-  buf_puts(b, pre.p ? pre.p : "");
-  buf_puts(b, body.p ? body.p : "");
-  buf_puts(b, " }");
-  free(pre.p); free(body.p);
-}
-typedef struct { const char *dst; int depth; } StrbufCondArm;
-static void emit_strbuf_cond_body(Compiler *c, int v, Buf *b, void *ctx) {
-  StrbufCondArm *a = ctx;
-  emit_strbuf_cond_value(c, v, a->dst, b, a->depth);
-}
-static void emit_strbuf_cond_arm(Compiler *c, int v, const char *dst, Buf *b, int depth) {
-  StrbufCondArm a = { dst, depth };
-  emit_cond_arm(c, v, b, emit_strbuf_cond_body, &a);
-}
-static void emit_strbuf_cond_value(Compiler *c, int v, const char *dst, Buf *b, int depth) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
-  /* depth counts the conditionals the walk is inside (a wrapper adds none).
-     A conditional past its limit is a value like any other, whose walk
-     starts again from it (emit_strbuf_value): read as nil, a deep arm's
-     String was lost and its effects skipped */
-  if (depth > 8 && (k == NK_IfNode || k == NK_UnlessNode || k == NK_OrNode || k == NK_AndNode ||
-                    k == NK_CaseNode || k == NK_CaseMatchNode)) {
-    buf_printf(b, "%s = ", dst);
-    emit_strbuf_value(c, v, b);
-    buf_puts(b, ";");
-    return;
-  }
-  /* a `next v` where the block's value is: the arm is v's */
-  if (k == NK_NextNode && next_is_block_value(c, v)) {
-    int na = 0; const int *av = call_args(nt, v, &na);
-    if (na == 1) { emit_strbuf_cond_value(c, av[0], dst, b, depth); return; }
-  }
-  switch (k) {
-    case NK_ParenthesesNode:
-      emit_strbuf_cond_value(c, nt_ref(nt, v, "body"), dst, b, depth);
-      return;
-    case NK_StatementsNode: {
-      int n = 0; const int *bb = nt_arr(nt, v, "body", &n);
-      if (stmts_diverge(c, v)) { emit_stmts(c, v, b, 0); return; }
-      /* The tail's setup must follow the arm's earlier statements. */
-      for (int i = 0; i < n - 1; i++) emit_stmt(c, bb[i], g_pre, 0);
-      if (n > 0) emit_strbuf_cond_value(c, bb[n - 1], dst, b, depth);
-      else buf_printf(b, "%s = NULL;\n", dst);
-      return;
-    }
-    case NK_ElseNode:
-      emit_strbuf_cond_value(c, nt_ref(nt, v, "statements"), dst, b, depth);
-      return;
-    case NK_IfNode: case NK_UnlessNode: {
-      int is_unless = k == NK_UnlessNode;
-      int sub = nt_ref(nt, v, is_unless ? "else_clause" : "subsequent");
-      /* a `respond_to?` answered at compile time takes its arm alone, as
-         the value form does: the other may call what the class lacks */
-      int known = static_respond_to_cond(c, nt_ref(nt, v, "predicate"));
-      if (known >= 0) {
-        emit_strbuf_cond_arm(c, known != is_unless ? nt_ref(nt, v, "statements") : sub, dst, b, depth + 1);
-        buf_puts(b, "\n");
-        return;
-      }
-      Buf cnd; memset(&cnd, 0, sizeof cnd);
-      emit_cond(c, nt_ref(nt, v, "predicate"), &cnd);
-      buf_printf(b, "if (%s%s%s) ", is_unless ? "!(" : "", cnd.p ? cnd.p : "0", is_unless ? ")" : "");
-      free(cnd.p);
-      emit_strbuf_cond_arm(c, nt_ref(nt, v, "statements"), dst, b, depth + 1);
-      buf_puts(b, "\nelse ");
-      emit_strbuf_cond_arm(c, sub, dst, b, depth + 1);
-      buf_puts(b, "\n");
-      return;
-    }
-    /* `l || r`: l's object when it is not nil, else r's (a String value is
-       falsy only as nil, the NULL handle); `l && r`: r's when l is truthy,
-       else nil, the one falsy value a String slot holds */
-    case NK_OrNode: case NK_AndNode: {
-      int l = nt_ref(nt, v, "left");
-      TyKind ltk = comp_ntype(c, l);
-      if (k == NK_AndNode && !ty_is_string(ltk)) {
-        Buf cnd; memset(&cnd, 0, sizeof cnd);
-        emit_cond(c, l, &cnd);
-        buf_printf(b, "if (%s) ", cnd.p ? cnd.p : "0");
-        free(cnd.p);
-        emit_strbuf_cond_arm(c, nt_ref(nt, v, "right"), dst, b, depth + 1);
-        buf_printf(b, "\nelse %s = NULL;\n", dst);
-        return;
-      }
-      emit_strbuf_cond_value(c, l, dst, b, depth + 1);
-      buf_printf(b, " if (%s%s) ", k == NK_OrNode ? "!" : "", dst);
-      emit_strbuf_cond_arm(c, nt_ref(nt, v, "right"), dst, b, depth + 1);
-      buf_puts(b, "\n");
-      return;
-    }
-    /* a `case` keeps its own dispatch: its arms assign the handle through
-       emit_case_branch_value, typed by the case's result */
-    case NK_CaseNode: {
-      int svn = g_strbuf_case_node;
-      g_strbuf_case_node = v;
-      buf_printf(b, "%s = ", dst);
-      emit_case_expr(c, v, b);
-      buf_puts(b, ";");
-      g_strbuf_case_node = svn;
-      return;
-    }
-    /* a `case`/`in` keeps its own matcher: each arm assigns the handle it
-       hands over into a temp (emit_pm_body_value), typed by the match's
-       result as a `case`'s is */
-    case NK_CaseMatchNode: {
-      int svn = g_strbuf_case_node;
-      g_strbuf_case_node = v;
-      int cr = ++g_tmp;
-      buf_printf(b, "{ sp_String *_t%d = NULL; ", cr);
-      emit_gc_root_tmp(c, TY_STRBUF, cr, b);
-      buf_puts(b, "\n");
-      emit_case_match(c, v, b, 0, 0, cr);
-      buf_printf(b, "%s = _t%d; }", dst, cr);
-      g_strbuf_case_node = svn;
-      return;
-    }
-    case NK_NilNode:
-      buf_printf(b, "%s = NULL;", dst);
-      return;
-    default:
-      buf_printf(b, "%s = ", dst);
-      /* --share-strings: a call without a bang that answers its receiver
-         is the receiver's handle; emit_strbuf_value would wrap the demand
-         marked read of it as a new String, a copy. */
-      if ((strbuf_plain_self_call(c, v) || strbuf_real_bang_on_handle(c, v)) &&
-          emit_bang_self_handle(c, nt_paren_single(c->nt, v), b)) {
-        buf_puts(b, ";");
-        return;
-      }
-      emit_strbuf_value(c, v, b);
-      buf_puts(b, ";");
-      return;
-  }
 }
 /* An aliasing write's chain over a handle base (`r = s.to_s << x << y`),
    under --share-strings: the base's handle is taken first, so an argument
@@ -3641,7 +3417,7 @@ static int emit_strbuf_chain_in_place_m(Compiler *c, int v, int base, const char
   int na = strbuf_chain_links_m(c, v, base, args, multi);
   if (na < 0) return 0;
   int th = ++g_tmp;
-  buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); ", th, bref);
+  buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", th, bref, th);
   /* not the base's handle as is: a nil base (an element past the end) meets to_s as "" and to_str as a raise */
   int convs[32], nc = 0;
   for (int cur = nt_paren_single(c->nt, v); cur >= 0 && cur != base && nc < 32;
@@ -4795,23 +4571,6 @@ void emit_strbuf_value(Compiler *c, int v, Buf *b) {
     emit_expr_for_effect(c, v, b);
     buf_printf(b, "); %s; })", srefV.p);
   }
-  /* A conditional whose arms include a local that is the handle (`h = c ? x
-     : g`, paired by an_strbuf_alias_leaves): each arm hands over its own
-     object, the handle for such a local and a fresh String for any other
-     value. Wrapped whole, the value forked h off the String g names. */
-  else if (strbuf_cond_has_handle_leaf(c, v)) {
-    char dst[32];
-    snprintf(dst, sizeof dst, "_t%d", ++g_tmp);
-    buf_printf(b, "({ sp_String *%s = NULL; ", dst);
-    /* The leaf walk follows unary + too: consume it before descending,
-       or the call's leaf returns here with the same node forever. */
-    emit_strbuf_cond_value(c, vplus >= 0 ? vplus : v, dst, b, 0);
-    if (vplus >= 0) {
-      buf_printf(b, " if (SP_UNLIKELY(!%s)) sp_raise_nomethod(sp_nomethod_msg(\"+@\", sp_box_nil()));", dst);
-      buf_printf(b, " %s = sp_String_uplus(%s);", dst, dst);
-    }
-    buf_printf(b, " %s; })", dst);
-  }
   /* any other write whose slot holds the rule's handle (a local's `||=`,
      an ivar's `&&=`, a class variable's): that handle */
   else if (emit_strbuf_write_handle(c, v, b)) { }
@@ -4992,8 +4751,7 @@ static int strbuf_tail_self_mutator(Compiler *c, int v) {
    a bang that answers its receiver (`@r = @s.concat(x, y)`)? A call with a
    splat argument is none of the last two. */
 int strbuf_ivar_store_aliases(Compiler *c, int v) {
-  return strbuf_cond_has_handle_leaf(c, v) ||
-         (!call_takes_splat(c->nt, v) && (strbuf_chain_over_handle(c, v) || strbuf_plain_self_call(c, v)));
+  return !call_takes_splat(c->nt, v) && (strbuf_chain_over_handle(c, v) || strbuf_plain_self_call(c, v));
 }
 /* --share-strings: does an instance variable's write take value v by a
    route of its own, though a demand-marked read of v (strbuf_slot_text's call
@@ -8590,16 +8348,6 @@ static int g_pm_res_oint = 0;
 static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
                                Buf *b, int indent) {
   const NodeTable *nt = c->nt;
-  /* an arm of a case/in into a shared String slot: the handle it hands over
-     (emit_strbuf_cond_value) */
-  if (rt == TY_STRBUF && g_strbuf_case_node >= 0) {
-    char dst[32];
-    snprintf(dst, sizeof dst, "_t%d", cr);
-    emit_indent(b, indent);
-    emit_strbuf_cond_arm(c, stmts, dst, b, 1);
-    buf_puts(b, "\n");
-    return;
-  }
   int res_o = g_pm_res_oint && oint_kind(rt);
   int n = 0;
   const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
@@ -8666,6 +8414,11 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
     emit_boxed(c, last, &boxed);
     emit_unbox_text(c, rt, boxed.p, &le);
     free(boxed.p);
+  }
+  else if (rt == TY_STRBUF) {
+    buf_puts(&le, "SP_STR_HDL(");
+    emit_expr(c, last, &le);
+    buf_puts(&le, ")");
   }
   else emit_expr(c, last, &le);
   g_indent = saved_gi;
@@ -9437,7 +9190,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
   int cn = 0;
   const int *conds = nt_arr(nt, id, "conditions", &cn);
   int else_clause = nt_ref(nt, id, "else_clause");
-  TyKind rt = value_cr < 0 ? TY_UNKNOWN : id == g_strbuf_case_node ? TY_STRBUF : repr_of(c, id).as_ty;
+  TyKind rt = value_cr < 0 ? TY_UNKNOWN : repr_of(c, id).as_ty;
 
   int t = ++g_tmp;
   int lbl = ++g_tmp;
@@ -11626,15 +11379,6 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
   int res_o = g_case_res_oint && oint_kind(rt);
   int n = 0;
   const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
-  /* an arm of a conditional value into a shared String slot: the handle
-     the arm hands over (emit_strbuf_cond_value) */
-  if (rt == TY_STRBUF && g_strbuf_case_node >= 0) {
-    char dst[32];
-    snprintf(dst, sizeof dst, "_cr%d", cr);
-    emit_strbuf_cond_arm(c, stmts, dst, b, 1);
-    buf_puts(b, " ");
-    return;
-  }
   for (int k = 0; k < n - 1; k++) emit_stmt(c, bb[k], b, 0);
   TyKind lt = n > 0 ? repr_of(c, bb[n - 1]).as_ty : TY_NIL;
   /* An empty `[]`/`{}` tail caches TY_UNKNOWN on its own -- an empty literal
@@ -11738,7 +11482,7 @@ void emit_case_expr(Compiler *c, int id, Buf *b) {
 }
 static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  TyKind rt = id == g_strbuf_case_node ? TY_STRBUF : repr_of(c, id).as_ty;
+  TyKind rt = repr_of(c, id).as_ty;
   /* a void/nil-typed case (arms are writer calls or nil) has no C storage
      type -- emit_ctype would declare `void _crN` -- so hold it boxed.
      TY_UNKNOWN falls through emit_ctype to `void` too; widen it as well,
@@ -15109,6 +14853,10 @@ static void emit_unbox_node(Compiler *c, TyKind t, int node, Buf *b) {
 /* Narrowing a boxed body into a declared String result is an RBS
    check site. An effect-only or nil body completes before returning NULL. */
 static void emit_string_return_value(Compiler *c, int node, Buf *b) {
+  if (node >= 0 && nt_kind(c->nt, node) == NK_NextNode && next_is_block_value(c, node)) {
+    int na = 0; const int *av = call_args(c->nt, node, &na);
+    if (na == 1) node = av[0];
+  }
   Repr source = repr_of(c, node);
   /* Splice a literal block into the receiving String slot. A yield and
      a block-parameter call both carry next and fallthrough through it. */

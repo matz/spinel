@@ -2775,35 +2775,6 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   RC(RF_STRBUF_FRESH, RW_NONE);
 }
 
-/* An arm st of a conditional emit_boxed_cond_arms boxes: its statements,
-   then its value boxed into _t<dst> (nil for an empty arm). */
-typedef struct { int dst; } BoxedCondArm;
-static void emit_boxed_cond_body(Compiler *c, int st, Buf *b, void *ctx) {
-  BoxedCondArm *a = ctx;
-  const NodeTable *nt = c->nt;
-  /* Unwrap sequences so their final value keeps its own handle demand.
-     Earlier statements precede even the last value's hoisted setup. */
-  while (st >= 0) {
-    NodeKind k = nt_kind(nt, st);
-    if (k == NK_ElseNode) { st = nt_ref(nt, st, "statements"); continue; }
-    if (k == NK_ParenthesesNode) { st = nt_ref(nt, st, "body"); continue; }
-    if (k != NK_StatementsNode) break;
-    int n = 0; const int *bb = nt_arr(nt, st, "body", &n);
-    for (int i = 0; i < n - 1; i++) emit_stmt(c, bb[i], g_pre, 0);
-    st = n > 0 ? bb[n - 1] : -1;
-  }
-  buf_printf(b, "_t%d = ", a->dst);
-  if (st < 0) buf_puts(b, "sp_box_nil()");
-  else
-    /* An arm can hand on a route's handle as well as a variable's. */
-    emit_boxed_next_value(c, st, b);
-  buf_puts(b, ";");
-}
-
-/* --share-strings: a String `if` or `unless` with an arm that is the shared
-   handle or a box (strbuf_cond_has_handle_leaf), boxed arm by arm, so each
-   arm's box keeps its own String; boxed whole, the value's box held a copy
-   of whichever arm ran. 0 with nothing emitted for any other node. */
 static int emit_boxed_cond_arms(Compiler *c, int node, Buf *b) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
@@ -2841,56 +2812,7 @@ static int emit_boxed_cond_arms(Compiler *c, int node, Buf *b) {
   if ((k == NK_OrNode || k == NK_AndNode) && ((!ty_is_string(t)) || strbuf_face_bang_cond(c, node)) &&
       emit_boxed_self_answer_cond(c, node, b))
     return 1;
-  if ((!nt_is_cond_kind(k)) || (!ty_is_string(t)) ||
-      !strbuf_cond_has_handle_leaf(c, node))
-    return 0;
-  /* an argument that ran ahead as the handle it hands on (emit_arg_temp):
-     that handle's box, not the arms run again */
-  if (ran_first_handle(node) >= 0) {
-    str_box_handle_tmp(b, ran_first_handle(node));
-    RC(RF_STRBUF_HANDLE, RW_RAN_FIRST);
-    return 1;
-  }
-  int dst = ++g_tmp;
-  BoxedCondArm a = { dst };
-  Buf cnd; memset(&cnd, 0, sizeof cnd);
-  emit_cond(c, nt_ref(nt, node, "predicate"), &cnd);
-  buf_printf(b, "({ sp_RbVal _t%d; if (%s%s%s) ", dst, k == NK_UnlessNode ? "!(" : "", cnd.p ? cnd.p : "0",
-             k == NK_UnlessNode ? ")" : "");
-  free(cnd.p);
-  emit_cond_arm(c, nt_ref(nt, node, "statements"), b, emit_boxed_cond_body, &a);
-  buf_puts(b, "\nelse ");
-  emit_cond_arm(c, nt_ref(nt, node, k == NK_IfNode ? "subsequent" : "else_clause"), b, emit_boxed_cond_body, &a);
-  buf_printf(b, "\n_t%d; })", dst);
-  RC(RF_SPECIAL, RW_HANDLE_ROUTE);
-  return 1;
-}
-
-/* A parenthesized sequence keeps the final value's box, as a conditional
-   arm does. Receiver snapshots introduce these sequences too. */
-static int emit_boxed_sequence(Compiler *c, int node, Buf *b) {
-  if (node < 0 || arg_ran_first(node, 0)) return 0;
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, node);
-  /* a plain `begin ... end` (no rescue, else or ensure) is the same
-     sequence: boxed whole, it held a copy of its last value (#9258) */
-  int plain_begin = k == NK_BeginNode && nt_ref(nt, node, "rescue_clause") < 0 &&
-                    nt_ref(nt, node, "else_clause") < 0 && nt_ref(nt, node, "ensure_clause") < 0;
-  if (k != NK_ParenthesesNode && !plain_begin) return 0;
-  TyKind t = repr_of(c, node).as_ty;
-  int body = nt_ref(nt, node, plain_begin ? "statements" : "body"), n = 0;
-  if ((!ty_is_string(t)) || body < 0 ||
-      !strbuf_cond_has_handle_leaf(c, plain_begin ? body : node)) return 0;
-  nt_arr(nt, body, "body", &n);
-  if (n < 2) return 0;
-  if (plain_begin) node = body;
-  int dst = ++g_tmp;
-  BoxedCondArm a = { dst };
-  buf_printf(b, "({ sp_RbVal _t%d; ", dst);
-  emit_cond_arm(c, node, b, emit_boxed_cond_body, &a);
-  buf_printf(b, " _t%d; })", dst);
-  RC(RF_SPECIAL, RW_HANDLE_ROUTE);
-  return 1;
+  return 0;
 }
 
 /* The function that builds the general Array out of a typed one of
@@ -3533,7 +3455,7 @@ static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
     str_box_handle_tmp(b, ran_first_handle(node));
     return 1;
   }
-  if (emit_boxed_cond_arms(c, node, b) || emit_boxed_sequence(c, node, b)) return 1;
+  if (emit_boxed_cond_arms(c, node, b)) return 1;
   /* --share-strings: a held chain's value (`id(x[0]).upcase!.itself`,
      strbuf_held_chain) is boxed as the handle it holds */
   if (node >= 0 && strbuf_held_chain(c, node) && emit_boxed_bang_self(c, nt_paren_single(c->nt, node), b))

@@ -240,9 +240,6 @@ int strbuf_call_reads_handle(Compiler *c, int recv);
 int strbuf_route_reader(Compiler *c, int v);
 int strbuf_route_ivar_get(Compiler *c, int v);
 int strbuf_route_carries(Compiler *c, int v, int depth);
-/* Kernel#loop with a literal block (its value a break's); the method a
-   spliced yielding call v runs (codegen_stmt.c) */
-int strbuf_route_loop(Compiler *c, int v);
 /* --share-strings: is v a proc's answer read as a String, which the proc
    hands back boxed (`pr.call`)? (codegen_stmt.c) */
 const NativeMethod *strbuf_native_answer(Compiler *c, int n);
@@ -316,9 +313,6 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
 /* --share-strings: the handle slot a variable's read names, 0 for any
    other node (codegen_stmt.c) */
 int strbuf_var_handle(Compiler *c, int n, Buf *b);
-/* --share-strings: an inline-spliced call whose result is the handle
-   itself (codegen_stmt.c) */
-int strbuf_route_inline_call(Compiler *c, int v);
 /* --share-strings: a route that hands its String on as a box (a proc's
    answer, a spliced call's tails), as that box (codegen_stmt.c) */
 /* The selected native String result, as a handle or a box. */
@@ -335,7 +329,6 @@ int logic_value_handle(Compiler *c, int v);
 int strbuf_arg_bang(Compiler *c, int v);
 int strbuf_arg_bang_value(Compiler *c, int v);
 int strbuf_srange_arm(Compiler *c, int v);
-int strbuf_value_handleish(Compiler *c, int v);
 int strbuf_hash_default_arg(Compiler *c, int v);
 /* A builtin String clamp's receiver and two bounds, or absent endpoints. */
 int strbuf_route_clamp(Compiler *c, int v, int *ops);
@@ -359,12 +352,8 @@ void emit_exc_message_idbox(Compiler *c, int v, Buf *b);
    tests the box at run time (codegen_stmt.c) */
 int strbuf_route_exc_message(Compiler *c, int v);
 int strbuf_route_boxed_exc_message(Compiler *c, int v);
-int strbuf_route_ie(Compiler *c, int v);
-int strbuf_yield_tail_held(Compiler *c);
-/* ...is a block's tail one the handle face renders as the handle (a route
-   it takes, strbuf_tail_plain), and is v a bang on a runtime element of a
-   container a builtin made, whose answer is a new String the container
-   never sees? */
+/* Is v a bang on a runtime element of a container a builtin made, whose
+   answer is a new String the container never sees? */
 int strbuf_tail_plain(Compiler *c, int v);
 int strbuf_route_srange_kept(Compiler *c, int v);
 int strbuf_srange_tail(Compiler *c, int v);

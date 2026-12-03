@@ -12268,6 +12268,9 @@ static sp_RbVal sp_poly_to_a_m(sp_RbVal v) {
    seconds (a Time, Integer, Float or Rational), then a subsecond part in
    microseconds, or in the unit a third argument names. */
 sp_Time sp_timev_at_args(sp_RbVal args);
+/* Time.at(v) with v boxed: an Integer or a Rational read exactly (sp_poly_cold.c) */
+sp_Time sp_timev_at_sec(sp_RbVal sec);
+static SP_UNUSED sp_Time *sp_time_at_poly(sp_RbVal sec) { return sp_time_ref(sp_timev_at_sec(sec)); }
 static sp_Time *sp_time_at_args(sp_RbVal args) SP_UNUSED;
 static sp_Time *sp_time_at_args(sp_RbVal args) { return sp_time_ref(sp_timev_at_args(args)); }
 sp_RbVal sp_poly_to_h_m(sp_RbVal v);

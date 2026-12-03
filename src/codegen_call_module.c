@@ -1163,12 +1163,12 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         return 1;
       }
       /* a poly argument (`Time.at(x)` where x is a heterogeneous/nullable
-         numeric) reaches sp_time_at_int's sp_int slot: coerce it. A boxed
-         float is understood by sp_poly_to_f, so route poly through the float
-         ctor (which also accepts an integral value). */
+         numeric) is read by what it holds: an Integer and a Rational
+         exactly, which a Float would not keep past 2**53 or to the
+         nanosecond */
       if (ar.kind == RK_BOXED) {
-        buf_puts(b, "sp_time_at_float(sp_poly_to_f("); emit_expr(c, argv[0], b);
-        buf_puts(b, "))");
+        buf_puts(b, "sp_time_at_poly("); emit_expr(c, argv[0], b);
+        buf_puts(b, ")");
         return 1;
       }
       if (at != TY_INT && at != TY_FLOAT && at != TY_BIGINT && at != TY_UNKNOWN) {
@@ -1215,7 +1215,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "; sp_time_at_div(_t%d.num, _t%d.den); })", trq, trq);
       }
       else if (sr.kind == RK_BOXED || st == TY_UNKNOWN) {
-        buf_puts(b, "sp_time_at_float(sp_poly_to_f("); emit_boxed(c, argv[0], b); buf_puts(b, "))");
+        buf_puts(b, "sp_time_at_poly("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       }
       else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_puts(b, ";");
@@ -1270,7 +1270,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int ts = ++g_tmp;
       buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
       if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-      else if (st_repr.kind == RK_BOXED || st == TY_UNKNOWN) { buf_puts(b, "sp_time_at_float(sp_poly_to_f("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
+      else if (st_repr.kind == RK_BOXED || st == TY_UNKNOWN) { buf_puts(b, "sp_time_at_poly("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
       else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_printf(b, "; _t%d = sp_time_add_nsec(_t%d, (int64_t)(", ts, ts);
       TyKind ut = repr_of(c, argv[1]).as_ty;

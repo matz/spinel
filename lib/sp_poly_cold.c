@@ -7496,6 +7496,22 @@ sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
   return sp_box_nil();
 }
 
+/* Time.at's seconds as a boxed value: an Integer and a Rational exactly (a
+   Float would drop the low bits past 2**53 and a Rational's nanoseconds),
+   a Float as one, a Time as itself; anything else is CRuby's TypeError. */
+sp_Time sp_timev_at_sec(sp_RbVal sec) {
+  if (sec.tag == SP_TAG_OBJ && sec.cls_id == SP_BUILTIN_TIME && sec.v.p) return *(sp_Time *)sec.v.p;
+  if (sec.tag == SP_TAG_INT) return sp_timev_at_int(sec.v.i);
+  /* a Bignum past the word is the RangeError the typed Bignum form raises */
+  if (sec.tag == SP_TAG_BIGINT) return sp_timev_at_int(sp_poly_arg_int_chk(sec));
+  if (sec.tag == SP_TAG_FLT) return sp_timev_at_float(sec.v.f);
+  if (sp_poly_is_rational(sec)) { sp_Rational r = sp_poly_as_rational(sec); return sp_timev_at_div(r.num, r.den); }
+  if (sp_poly_is_brat(sec) && sec.v.p) return sp_timev_at_float(sp_brat_to_f((sp_BigRational *)sec.v.p));
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sec)));
+  sp_Time t = {0};
+  return t;
+}
+
 sp_Time sp_timev_at_args(sp_RbVal args) {
   sp_int n = 0;
   if (args.tag == SP_TAG_OBJ && sp_poly_is_array_kind(args.cls_id)) n = sp_poly_length(args);
@@ -7503,12 +7519,7 @@ sp_Time sp_timev_at_args(sp_RbVal args) {
   if (n < 1 || n > 3)
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 1..3)", (long long)n));
   sp_RbVal sec = args.tag == SP_TAG_OBJ && sp_poly_is_array_kind(args.cls_id) ? sp_poly_arr_get(args, 0) : args;
-  sp_Time t = {0};
-  if (sec.tag == SP_TAG_OBJ && sec.cls_id == SP_BUILTIN_TIME && sec.v.p) t = *(sp_Time *)sec.v.p;
-  else if (sec.tag == SP_TAG_INT) t = sp_timev_at_int(sec.v.i);
-  else if (sec.tag == SP_TAG_FLT) t = sp_timev_at_float(sec.v.f);
-  else if (sp_poly_is_rational(sec)) { sp_Rational r = sp_poly_as_rational(sec); t = sp_timev_at_div(r.num, r.den); }
-  else sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sec)));
+  sp_Time t = sp_timev_at_sec(sec);
   if (n == 1) return t;
   long mult = 1000;
   if (n == 3) {

@@ -39634,7 +39634,7 @@ static void sce_declare_stmt(Compiler *c, const NodeTable *t, int stmts_in, int 
    among them, which run in the text's frame (parsed as the text was, for
    their names) */
 static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int *ss, int sn, int stmt, int body_id,
-                        const SnipFrame *sf, int allow_fw) {
+                        const SnipFrame *sf, int allow_fw, int outer_blocked) {
   for (int i = 0; i < sn; i++) {
     sce_declare_stmt(c, t, stmts_in, ss[i], stmt, body_id, allow_fw);
     int str = sce_eval_string(t, ss[i]);
@@ -39643,12 +39643,14 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
     if (in) {
       int prog = in->root_id, stmts = prog >= 0 ? nt_ref(in, prog, "statements") : -1, n = 0;
       const int *sv = stmts >= 0 ? nt_arr(in, stmts, "body", &n) : NULL;
-      int in_allow = allow_fw && !fw_program_defines_delegator(in);
-      if (!in_allow && stmts >= 0 && nt_kind(in, stmts) == NK_StatementsNode &&
-          !fw_body_has_user_delegator_def(in, stmts, 0) &&
+      int in_blocked = outer_blocked ||
+                       (stmts >= 0 && nt_kind(in, stmts) == NK_StatementsNode &&
+                        fw_body_has_user_delegator_def(in, stmts, 0));
+      int in_allow = allow_fw && !in_blocked && !fw_program_defines_delegator(in);
+      if (!in_allow && !in_blocked && stmts >= 0 && nt_kind(in, stmts) == NK_StatementsNode &&
           fw_body_extends_forwardable(in, stmts))
         in_allow = 1;
-      sce_declare(c, in, stmts, sv, n, stmt, body_id, sf, in_allow);
+      sce_declare(c, in, stmts, sv, n, stmt, body_id, sf, in_allow, in_blocked);
       nt_free(in);
     }
     free(text);
@@ -39700,18 +39702,20 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
     const int *pm = comp_parent_map(c);
     int body_id = (pm && sce_step_stmt >= 0 && sce_step_stmt < c->nt->count) ? pm[sce_step_stmt] : -1;
     int allow_fw = 1;
-    if (fw_program_defines_delegator(c->nt) || fw_program_defines_delegator(tmp)) {
-      int body_user_def = (body_id >= 0 && nt_kind(c->nt, body_id) == NK_StatementsNode &&
-                           fw_body_has_user_delegator_def(c->nt, body_id, 0)) ||
-                          (stmts >= 0 && nt_kind(tmp, stmts) == NK_StatementsNode &&
-                           fw_body_has_user_delegator_def(tmp, stmts, 0));
+    int body_user_def = (body_id >= 0 && nt_kind(c->nt, body_id) == NK_StatementsNode &&
+                         fw_body_has_user_delegator_def(c->nt, body_id, 0)) ||
+                        (stmts >= 0 && nt_kind(tmp, stmts) == NK_StatementsNode &&
+                         fw_body_has_user_delegator_def(tmp, stmts, 0));
+    if (body_user_def) {
+      allow_fw = 0;
+    } else if (fw_program_defines_delegator(c->nt) || fw_program_defines_delegator(tmp)) {
       int uses_fw = (body_id >= 0 && nt_kind(c->nt, body_id) == NK_StatementsNode &&
                      fw_class_uses_forwardable(c->nt, pm, c->nt->count, body_id)) ||
                     (stmts >= 0 && nt_kind(tmp, stmts) == NK_StatementsNode &&
                      fw_body_extends_forwardable(tmp, stmts));
-      allow_fw = !body_user_def && uses_fw;
+      allow_fw = uses_fw;
     }
-    sce_declare(c, tmp, stmts, ss, sn, sce_step_stmt, body_id, &nf, allow_fw);
+    sce_declare(c, tmp, stmts, ss, sn, sce_step_stmt, body_id, &nf, allow_fw, body_user_def);
     nt_free(tmp);
     return -2;
   }
@@ -42556,13 +42560,20 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
 }
 
 static size_t fw_const_accessor(const NodeTable *nt, int id, char *buf, size_t cap) {
-  if (id < 0) return 0;
+  if (id < 0 || cap == 0) return 0;
   int p = id;
   while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
-  if (p < 0 || nt_kind(nt, p) != NK_ConstantReadNode) return 0;
+  if (p >= 0 && nt_kind(nt, p) != NK_ConstantReadNode) return 0;
+  if (p < 0 && nt_kind(nt, id) != NK_ConstantPathNode) return 0;
   buf[0] = '\0';
-  const_path_written(nt, id, buf, cap);
-  return strlen(buf);
+  size_t off = 0;
+  if (p < 0) {
+    if (cap < 3) return 0;
+    buf[0] = ':'; buf[1] = ':'; buf[2] = '\0';
+    off = 2;
+  }
+  const_path_written(nt, id, buf + off, cap - off);
+  return buf[off] ? strlen(buf) : 0;
 }
 
 static size_t fw_owner_path(const NodeTable *nt, const int *par, int par_n, int stmts_id, char *buf, size_t cap) {
@@ -42721,10 +42732,10 @@ static int fw_extract_array_names(const NodeTable *nt, int arr, int splat_check,
   char **names = sp_xmalloc(sizeof *names * (size_t)ne);
   for (int i = 0; i < ne; i++) {
     NodeKind ek = nt_kind(nt, els[i]);
-    const char *s = ek == NK_SymbolNode ? nt_str(nt, els[i], "value")
-                  : ek == NK_StringNode ? nt_str(nt, els[i], "content") : NULL;
-    size_t sl = s ? strlen(s) : 0;
-    if (!s || sl == 0 || (splat_check && !fw_splat_elem_name(s, sl))) {
+    const char *key = ek == NK_SymbolNode ? "value" : ek == NK_StringNode ? "content" : NULL;
+    const char *s = key ? nt_str(nt, els[i], key) : NULL;
+    size_t sl = key ? nt_str_len(nt, els[i], key) : 0;
+    if (!s || sl == 0 || strlen(s) != sl || (splat_check && !fw_splat_elem_name(s, sl))) {
       for (int k = 0; k < i; k++) free(names[k]);
       free(names);
       return -1;
@@ -42925,7 +42936,7 @@ static int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, i
     if (cp < 0) continue;
     if (ns >= 16) return 0;
     segbuf[ns][0] = '\0';
-    const_path_written(nt, cp, segbuf[ns], sizeof segbuf[ns]);
+    fw_const_accessor(nt, cp, segbuf[ns], sizeof segbuf[ns]);
     const char *s = segbuf[ns];
     int anchored = (s[0] == ':' && s[1] == ':');
     if (anchored) s += 2;
@@ -42952,13 +42963,13 @@ static void fw_decl_qual_path(const NodeTable *nt, const int *par, int par_n, in
   char local[256] = "";
   if (k == NK_ClassNode || k == NK_ModuleNode) {
     int cp = nt_ref(nt, node, "constant_path");
-    if (cp >= 0) const_path_written(nt, cp, local, sizeof local);
+    if (cp >= 0) fw_const_accessor(nt, cp, local, sizeof local);
   } else if (k == NK_ConstantWriteNode) {
     const char *wn = nt_str(nt, node, "name");
     if (wn) snprintf(local, sizeof local, "%s", wn);
   } else if (k == NK_ConstantPathWriteNode) {
     int tgt = nt_ref(nt, node, "target");
-    if (tgt >= 0) const_path_written(nt, tgt, local, sizeof local);
+    if (tgt >= 0) fw_const_accessor(nt, tgt, local, sizeof local);
   }
   if (!local[0]) return;
   if (local[0] == ':' && local[1] == ':') {
@@ -43336,6 +43347,68 @@ static int fw_body_extends_forwardable(const NodeTable *nt, int id) {
   return 0;
 }
 
+/* Resolve superclass reference `ref` written at `ctx_node` to its exact
+   qualified class path in `out` (following single-write constant aliases).
+   Returns 1 when a matching ClassNode exists in `nt`, 0 otherwise. */
+static int fw_resolve_super_qual(const NodeTable *nt, const int *par, int par_n,
+                                 int ctx_node, int ref, char *out, size_t cap) {
+  for (int ah = 0; ah < 8 && ref >= 0; ah++) {
+    char raw[256];
+    if (!fw_const_accessor(nt, ref, raw, sizeof raw)) return 0;
+    char scope[256] = "";
+    int anchored = (raw[0] == ':' && raw[1] == ':');
+    const char *tail = anchored ? raw + 2 : raw;
+    if (!anchored && !fw_enclosing_prefix(nt, par, par_n, ctx_node, scope, sizeof scope)) return 0;
+    size_t sl = strlen(scope);
+    int matched_alias_w = -1, matched_alias_v = -1, matched_cls = 0;
+    for (;;) {
+      char cand[512];
+      if (sl > 0) snprintf(cand, sizeof cand, "%.*s::%s", (int)sl, scope, tail);
+      else snprintf(cand, sizeof cand, "%s", tail);
+      int has_cls = 0;
+      NT_FOREACH_KIND(nt, NK_ClassNode, cid) {
+        char qn[256];
+        fw_decl_qual_path(nt, par, par_n, cid, qn, sizeof qn);
+        if (sp_streq(qn, cand)) { has_cls = 1; break; }
+      }
+      if (has_cls) {
+        if (strlen(cand) >= cap) return 0;
+        snprintf(out, cap, "%s", cand);
+        matched_cls = 1;
+        break;
+      }
+      int nw = 0, aw = -1, av = -1;
+      NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+        char qn[256];
+        fw_decl_qual_path(nt, par, par_n, w, qn, sizeof qn);
+        if (!sp_streq(qn, cand)) continue;
+        nw++; aw = w; av = nt_ref(nt, w, "value");
+      }
+      NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+        char qn[256];
+        fw_decl_qual_path(nt, par, par_n, w, qn, sizeof qn);
+        if (!sp_streq(qn, cand)) continue;
+        nw++; aw = w; av = nt_ref(nt, w, "value");
+      }
+      if (nw > 0) {
+        if (nw != 1 || av < 0 || !nt_is_const_ref_kind(nt_kind(nt, av))) return 0;
+        matched_alias_w = aw;
+        matched_alias_v = av;
+        break;
+      }
+      if (sl == 0) return 0;
+      const char *sep = NULL;
+      for (size_t i = sl; i >= 2; i--)
+        if (scope[i - 2] == ':' && scope[i - 1] == ':') { sep = scope + i - 2; break; }
+      sl = sep ? (size_t)(sep - scope) : 0;
+    }
+    if (matched_cls) return 1;
+    ctx_node = matched_alias_w;
+    ref = matched_alias_v;
+  }
+  return 0;
+}
+
 static int fw_class_uses_forwardable(const NodeTable *nt, const int *par, int par_n, int body_id) {
   int ext = fw_body_extends_forwardable(nt, body_id);
   int cls = (body_id >= 0 && body_id < par_n) ? par[body_id] : -1;
@@ -43366,34 +43439,21 @@ static int fw_class_uses_forwardable(const NodeTable *nt, const int *par, int pa
   for (int hop = 0; hop < 16 && cls >= 0 && nt_kind(nt, cls) == NK_ClassNode; hop++) {
     int sup = nt_ref(nt, cls, "superclass");
     if (sup < 0 || !nt_is_const_ref_kind(nt_kind(nt, sup))) break;
-    const char *sname = nt_str(nt, sup, "name");
-    if (!sname) break;
-    /* follow single-write constant aliases (`AliasParent = Parent; class Child < AliasParent`) */
-    for (int ah = 0; ah < 8 && sname; ah++) {
-      const char *next = NULL;
-      int nw = 0;
-      NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
-        const char *wn = nt_str(nt, w, "name");
-        if (!wn || !sp_streq(wn, sname)) continue;
-        nw++;
-        int v = nt_ref(nt, w, "value");
-        next = (v >= 0 && nt_is_const_ref_kind(nt_kind(nt, v))) ? nt_str(nt, v, "name") : NULL;
-      }
-      if (nw != 1 || !next || sp_streq(next, sname)) break;
-      sname = next;
-    }
-    int next_cls = -1;
+    char sqn[256];
+    if (!fw_resolve_super_qual(nt, par, par_n, cls, sup, sqn, sizeof sqn)) break;
+    int next_cls = -1, sup_ext = 0;
     NT_FOREACH_KIND(nt, NK_ClassNode, cid) {
-      int cp = nt_ref(nt, cid, "constant_path");
-      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-      if (!cn || !sp_streq(cn, sname)) continue;
+      char oqn[256];
+      fw_decl_qual_path(nt, par, par_n, cid, oqn, sizeof oqn);
+      if (!sp_streq(oqn, sqn)) continue;
       int cb = nt_ref(nt, cid, "body");
       if (cb >= 0 && nt_kind(nt, cb) == NK_StatementsNode) {
         if (fw_body_has_user_delegator_def(nt, cb, 0)) return 0;
-        if (fw_body_extends_forwardable(nt, cb)) return 1;
+        if (fw_body_extends_forwardable(nt, cb)) sup_ext = 1;
       }
       if (next_cls < 0 && nt_ref(nt, cid, "superclass") >= 0) next_cls = cid;
     }
+    if (sup_ext) return 1;
     cls = next_cls;
   }
   return 0;

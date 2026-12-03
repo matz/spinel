@@ -2725,13 +2725,14 @@ else
 INLINE_RBS_PARITY := methods attrs association identity_reopen identity_collide check_honest hash_return_box builtin_classes relative_const_class multiline_signature optional_params forwarding_params
 INLINE_RBS_CHECKS := false_positives ignored_symlink ignored_errors warnings syntax_error syntax_error_multiline syntax_error_rbs two_annotations precedence_agree precedence_disagree precedence_module_function reader_pin_precedence reader_pin_conflicts stray_rb override_family check_false off_switch \
                      placements duplicate_reopen_agree duplicate_reopen_disagree duplicate_nilable precedence_objarray duplicate_rbs_decl \
-                     redefine_unannotated redefine_unannotated_req redefine_define_method redefine_class_eval redefine_ignored redefine_refused mixin_not_applied analyzer_warnings dump_ast_malformed \
+                     redefine_unannotated redefine_unannotated_req redefine_define_method redefine_class_eval redefine_ignored redefine_refused mixin_contradicted analyzer_warnings dump_ast_malformed \
                      contradiction_inline objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method
 INLINE_RBS_PARITY += flag_types self_types optional_on_rest
 INLINE_RBS_PARITY += type_variables
 INLINE_RBS_PARITY += singleton_class_defs
 INLINE_RBS_PARITY += block_types proc_types
 INLINE_RBS_PARITY += top_level_defs
+INLINE_RBS_PARITY += mixin_applied
 INLINE_RBS_RESULTS := $(patsubst %,build/inline-rbs-results/%.par,$(INLINE_RBS_PARITY)) \
                       $(patsubst %,build/inline-rbs-results/%.res,$(INLINE_RBS_CHECKS))
 inline-rbs-test: $(INLINE_RBS_RESULTS)
@@ -3027,25 +3028,75 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	$(call IRB_IGNORED,redefine_refused.rb); \
 	for fl in "" --int-overflow=promote; do tools/inline_rbs_ignored.sh $(SPINEL) $(IRB)/redefine_refused.rb --rbs sig/redefine_refused $$fl || ok=0; done; \
 	;; \
-	mixin_not_applied) \
-	for tp in mixin_include=6:3:include mixin_extend=4:3:extend mixin_prepend=4:3:prepend mixin_truthful=4:3:include mixin_req=mixin_req_part.rb:2:3:include; do \
-	  t=$${tp%%=*}; pos=$${tp#*=}; how=$${pos##*:}; pos=$${pos%:*}; case $$pos in *.rb:*) ;; *) pos=$$t.rb:$$pos ;; esac; \
-	  $(SPINEL) $(IRB)/$$t.rb -c --no-line-map -o "$$tmp/i.c" 2>"$$tmp/i.err" || { echo "inline-rbs-test: FAIL ($$t: an annotation on a mixed-in module's method stopped the compile)"; sed -n 1,5p "$$tmp/i.err"; ok=0; continue; }; \
-	  grep -q "$$pos: warning: inline RBS: the signature of .* is not applied: it is a method of a module mixed in with $$how," "$$tmp/i.err" || { echo "inline-rbs-test: FAIL ($$t: no warning at $$pos for a module mixed in with $$how)"; sed -n 1,5p "$$tmp/i.err"; ok=0; }; \
-	  [ "$$(grep -c 'warning: inline RBS' "$$tmp/i.err")" = 1 ] || { echo "inline-rbs-test: FAIL ($$t: expected one inline RBS warning)"; cat "$$tmp/i.err"; ok=0; }; \
-	  $(SPINEL) $(IRB)/$$t.rb --no-inline-rbs -c --no-line-map -o "$$tmp/n.c" >/dev/null 2>&1; \
-	  cmp -s "$$tmp/i.c" "$$tmp/n.c" || { echo "inline-rbs-test: FAIL ($$t: an annotation that was reported was applied, in part or whole)"; diff "$$tmp/n.c" "$$tmp/i.c" | head -10; ok=0; }; \
-	  $(call IRB_IGNORED,$$t.rb); \
-	  if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/i.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/x" 2>/dev/null; then \
-	    "$$tmp/x" > "$$tmp/x.out" 2>"$$tmp/x.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL ($$t exited $$rc; CRuby exits 0)"; ok=0; }; \
-	    cmp -s "$$tmp/x.out" $(IRB)/$$t.expected || { echo "inline-rbs-test: FAIL ($$t output differs from CRuby)"; ok=0; }; \
-	  else echo "inline-rbs-test: FAIL ($$t: C did not compile)"; ok=0; fi; \
+	mixin_contradicted) \
+	$(SPINEL) $(IRB)/mixin_truthful.rb -c --no-line-map -o "$$tmp/t.c" 2>"$$tmp/t.err" || { echo "inline-rbs-test: FAIL (mixin_truthful: a true annotation on a mixed-in module's method stopped the compile)"; sed -n 1,5p "$$tmp/t.err"; ok=0; }; \
+	if grep -vq '^Wrote ' "$$tmp/t.err"; then echo "inline-rbs-test: FAIL (mixin_truthful: the compile printed a diagnostic)"; sed -n 1,5p "$$tmp/t.err"; ok=0; fi; \
+	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/t.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/x" 2>/dev/null; then \
+	  "$$tmp/x" > "$$tmp/x.out" 2>"$$tmp/x.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (mixin_truthful exited $$rc; CRuby exits 0)"; ok=0; }; \
+	  cmp -s "$$tmp/x.out" $(IRB)/mixin_truthful.expected || { echo "inline-rbs-test: FAIL (mixin_truthful output differs from CRuby)"; ok=0; }; \
+	else echo "inline-rbs-test: FAIL (mixin_truthful: C did not compile)"; ok=0; fi; \
+	for g in mixin_class_first mixin_module_first; do \
+	  $(SPINEL) $(IRB)/mixin_per_class.rb --rbs $(IRB)/sig/$$g -c --no-line-map -o "$$tmp/o.c" 2>"$$tmp/o.err" || { echo "inline-rbs-test: FAIL ($$g: a class's --rbs signature beside the module's stopped the compile)"; sed -n 1,5p "$$tmp/o.err"; ok=0; }; \
+	  grep -q 'float sp_Left_id(sp_Left \*self, sp_o*float lv_x)' "$$tmp/o.c" && grep -q 'sp_String \* sp_Right_id(sp_Right \*self, sp_String \* lv_x)' "$$tmp/o.c" || { echo "inline-rbs-test: FAIL ($$g: the class's own signature did not stay on its copy beside the module's)"; ok=0; }; \
 	done; \
-	$(SPINEL) $(IRB)/mixin_include.rb -c --no-line-map -o "$$tmp/i.c" 2>/dev/null; \
-	$(SPINEL) $(IRB)/mixin_include.rb --no-inline-rbs --rbs $(IRB)/sig/mixin_include -c --no-line-map -o "$$tmp/r.c" 2>"$$tmp/r.err" || { echo "inline-rbs-test: FAIL (mixin_include: the --rbs compile failed)"; sed -n 1,5p "$$tmp/r.err"; ok=0; }; \
-	cmp -s "$$tmp/i.c" "$$tmp/r.c" || { echo "inline-rbs-test: FAIL (mixin_include: the reported annotation and the equivalent --rbs signature produce different C)"; diff "$$tmp/r.c" "$$tmp/i.c" | head -10; ok=0; }; \
-	$(SPINEL) $(IRB)/mixin_include.rb --rbs $(IRB)/sig/mixin_include -c --no-line-map -o "$$tmp/b.c" 2>/dev/null || { echo "inline-rbs-test: FAIL (mixin_include: the annotation and the --rbs signature together stopped the compile)"; ok=0; }; \
-	cmp -s "$$tmp/i.c" "$$tmp/b.c" || { echo "inline-rbs-test: FAIL (mixin_include: the annotation and the --rbs signature together changed the C)"; ok=0; }; \
+	for g in mixin_reader_module_first mixin_reader_class_first; do \
+	  if $(SPINEL) $(IRB)/mixin_reader_ivar.rb --rbs $(IRB)/sig/$$g -c --no-line-map -o "$$tmp/v.c" >"$$tmp/v.err" 2>&1; then echo "inline-rbs-test: FAIL ($$g: a module reader's --rbs return that disagrees with the class's ivar declaration compiled)"; ok=0; fi; \
+	  grep -q "contradicted: the return declaration of C#items disagrees with the declared type of C @items" "$$tmp/v.err" || { echo "inline-rbs-test: FAIL ($$g: the reader's return was not checked against the class's ivar declaration)"; sed -n 1,5p "$$tmp/v.err"; ok=0; }; \
+	done; \
+	for g in "mixin_reader_extend.rb --rbs $(IRB)/sig/mixin_reader_extend" "mixin_reader_extend_inline.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" "mixin_reader_extend_inline_late.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" mixin_reader_extend_inline_reader.rb reader_sides_class_first.rb reader_sides_instance_first.rb; do \
+	  if $(SPINEL) $(IRB)/$$g -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL ($$g: a class object's and an instance's variable of one name, declared with two types, compiled)"; ok=0; fi; \
+	  grep -Eq "the type of C @items disagrees with (another annotation|the .rbs signature) at |contradicted: the return declaration of C.items disagrees with the declared type of C @items" "$$tmp/w.err" || { echo "inline-rbs-test: FAIL ($$g: the two declarations of @items were not compared)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	done; \
+	$(SPINEL) $(IRB)/mixin_reader_extend_and_include.rb -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include: readers mixed in on the two sides with two return types were refused)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	[ "$$(grep -c "warning: inline RBS: the signature of .items. is not applied to its copy in C" "$$tmp/w.err")" = 2 ] || { echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include: expected a warning for each of the two signatures)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/w.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wy" 2>/dev/null; then \
+	  "$$tmp/wy" > "$$tmp/wy.out" 2>"$$tmp/wy.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include exited $$rc; CRuby exits 0)"; ok=0; }; \
+	  cmp -s "$$tmp/wy.out" $(IRB)/mixin_reader_extend_and_include.expected || { echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include output differs from CRuby)"; ok=0; }; \
+	else echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include: C did not compile)"; ok=0; fi; \
+	$(SPINEL) $(IRB)/mixin_reader_sides_mixed.rb --rbs $(IRB)/sig/mixin_reader_sides_mixed -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (mixin_reader_sides_mixed: an inline reader signature beside a --rbs one on the other side was refused)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	[ "$$(grep -c "warning: .*the signature of .items. is not applied to its copy in C" "$$tmp/w.err")" = 2 ] || { echo "inline-rbs-test: FAIL (mixin_reader_sides_mixed: expected a warning for each of the two signatures)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/w.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wm" 2>/dev/null; then \
+	  "$$tmp/wm" > "$$tmp/wm.out" 2>"$$tmp/wm.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (mixin_reader_sides_mixed exited $$rc; CRuby exits 0)"; ok=0; }; \
+	  cmp -s "$$tmp/wm.out" $(IRB)/mixin_reader_sides_mixed.expected || { echo "inline-rbs-test: FAIL (mixin_reader_sides_mixed output differs from CRuby)"; ok=0; }; \
+	else echo "inline-rbs-test: FAIL (mixin_reader_sides_mixed: C did not compile)"; ok=0; fi; \
+	$(SPINEL) $(IRB)/mixin_reader_sides_unapplied.rb -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (mixin_reader_sides_unapplied did not compile)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	if grep -q "is not applied to its copy in C" "$$tmp/w.err"; then echo "inline-rbs-test: FAIL (mixin_reader_sides_unapplied: an inline signature that is not applied was held against the other side)"; sed -n 1,5p "$$tmp/w.err"; ok=0; fi; \
+	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/w.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wu" 2>/dev/null; then \
+	  "$$tmp/wu" > "$$tmp/wu.out" 2>"$$tmp/wu.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (mixin_reader_sides_unapplied exited $$rc; CRuby exits 0)"; ok=0; }; \
+	  cmp -s "$$tmp/wu.out" $(IRB)/mixin_reader_sides_unapplied.expected || { echo "inline-rbs-test: FAIL (mixin_reader_sides_unapplied output differs from CRuby)"; ok=0; }; \
+	else echo "inline-rbs-test: FAIL (mixin_reader_sides_unapplied: C did not compile)"; ok=0; fi; \
+	$(SPINEL) $(IRB)/reader_sides_agree.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (reader_sides_agree: a class-method reader and an instance reader of one type were refused)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/w.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wx" 2>/dev/null; then \
+	  "$$tmp/wx" > "$$tmp/wx.out" 2>"$$tmp/wx.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (reader_sides_agree exited $$rc; CRuby exits 0)"; ok=0; }; \
+	  cmp -s "$$tmp/wx.out" $(IRB)/reader_sides_agree.expected || { echo "inline-rbs-test: FAIL (reader_sides_agree output differs from CRuby)"; ok=0; }; \
+	else echo "inline-rbs-test: FAIL (reader_sides_agree: C did not compile)"; ok=0; fi; \
+	if $(SPINEL) $(IRB)/strict_setter_instance_side.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL (strict_setter_instance_side compiled)"; ok=0; fi; \
+	if grep -q -e '--strict-rbs:.*@items is declared' "$$tmp/w.err"; then echo "inline-rbs-test: FAIL (strict_setter_instance_side: an instance's writer was checked against the class object's declaration)"; sed -n 1,5p "$$tmp/w.err"; ok=0; fi; \
+	grep -q 'strict_setter_instance_side.rb:13: an attribute writer given a Array' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_setter_instance_side: the write was not refused for its slot)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	if $(SPINEL) $(IRB)/strict_setter_class_side.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL (strict_setter_class_side compiled)"; ok=0; fi; \
+	grep -q -e 'strict_setter_class_side.rb:9: --strict-rbs:.*@items is declared Array\[String\] at .*strict_setter_class_side.rb:5 but this assigns Array\[Integer\]' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_setter_class_side: the class object's writer was not checked against its declaration)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	for g in mixin_hint_module_first mixin_hint_class_first; do \
+	  $(SPINEL) $(IRB)/mixin_class_hint.rb --rbs $(IRB)/sig/$$g -c --no-line-map -o "$$tmp/h.c" 2>"$$tmp/h.err" || { echo "inline-rbs-test: FAIL ($$g: a class's --rbs signature beside the module's stopped the compile)"; sed -n 1,5p "$$tmp/h.err"; ok=0; }; \
+	  if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/h.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/hx" 2>/dev/null; then \
+	    "$$tmp/hx" > "$$tmp/hx.out" 2>"$$tmp/hx.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL ($$g: mixin_class_hint exited $$rc; CRuby exits 0)"; ok=0; }; \
+	    cmp -s "$$tmp/hx.out" $(IRB)/mixin_class_hint.expected || { echo "inline-rbs-test: FAIL ($$g: mixin_class_hint output differs from CRuby)"; ok=0; }; \
+	  else echo "inline-rbs-test: FAIL ($$g: mixin_class_hint: C did not compile)"; ok=0; fi; \
+	done; \
+	$(SPINEL) $(IRB)/mixin_per_class.rb --rbs $(IRB)/sig/mixin_per_class -c --no-line-map -o "$$tmp/p.c" 2>"$$tmp/p.err" || { echo "inline-rbs-test: FAIL (mixin_per_class: a --rbs signature for each including class stopped the compile)"; sed -n 1,5p "$$tmp/p.err"; ok=0; }; \
+	if grep -vq '^Wrote ' "$$tmp/p.err"; then echo "inline-rbs-test: FAIL (mixin_per_class: the compile printed a diagnostic)"; sed -n 1,5p "$$tmp/p.err"; ok=0; fi; \
+	grep -q 'float sp_Left_id(sp_Left \*self, sp_o*float lv_x)' "$$tmp/p.c" && grep -q 'sp_String \* sp_Right_id(sp_Right \*self, sp_String \* lv_x)' "$$tmp/p.c" || { echo "inline-rbs-test: FAIL (mixin_per_class: a class's signature did not stay on its own copy)"; grep '_id(.*;' "$$tmp/p.c" | head -4; ok=0; }; \
+	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/p.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/px" 2>/dev/null; then \
+	  "$$tmp/px" > "$$tmp/px.out" 2>"$$tmp/px.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (mixin_per_class exited $$rc; CRuby exits 0)"; ok=0; }; \
+	  cmp -s "$$tmp/px.out" $(IRB)/mixin_per_class.expected || { echo "inline-rbs-test: FAIL (mixin_per_class output differs from CRuby)"; ok=0; }; \
+	else echo "inline-rbs-test: FAIL (mixin_per_class: C did not compile)"; ok=0; fi; \
+	for tp in mixin_include=14:twice mixin_extend=13:twice mixin_prepend=14:t mixin_req=10:twice; do \
+	  t=$${tp%%=*}; pos=$${tp#*=}; \
+	  if $(SPINEL) $(IRB)/$$t.rb -c --no-line-map -o "$$tmp/i.c" >"$$tmp/i.err" 2>&1; then echo "inline-rbs-test: FAIL ($$t: a false annotation on a mixed-in module's method compiled)"; ok=0; fi; \
+	  grep -q "$$t.rb:$${pos%%:*}: .*contradicted: parameter n of $${pos##*:} " "$$tmp/i.err" || { echo "inline-rbs-test: FAIL ($$t: the annotation on $${pos##*:} was not applied and refused at line $${pos%%:*})"; sed -n 1,5p "$$tmp/i.err"; ok=0; }; \
+	  if grep -q 'warning: inline RBS' "$$tmp/i.err"; then echo "inline-rbs-test: FAIL ($$t: an annotation that applies was reported as not applied)"; grep 'warning: inline RBS' "$$tmp/i.err"; ok=0; fi; \
+	done; \
+	if $(SPINEL) $(IRB)/mixin_include.rb --no-inline-rbs --rbs $(IRB)/sig/mixin_include -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.err" 2>&1; then echo "inline-rbs-test: FAIL (mixin_include: a false --rbs signature on a mixed-in module's method compiled)"; ok=0; fi; \
+	grep -q "mixin_include.rb:14: .*contradicted: parameter n of twice " "$$tmp/r.err" || { echo "inline-rbs-test: FAIL (mixin_include: the --rbs signature on twice was not applied and refused at line 14)"; sed -n 1,5p "$$tmp/r.err"; ok=0; }; \
 	if $(SPINEL) $(IRB)/mixin_controls.rb -c --no-line-map -o "$$tmp/c.c" >"$$tmp/c.err" 2>&1; then echo "inline-rbs-test: FAIL (mixin_controls: false annotations on methods no mixin copies compiled)"; ok=0; fi; \
 	for ln in 35:wide 45:sup 46:cls 47:copy 48:own 49:peek 51:mine 52:solo; do \
 	  grep -q "mixin_controls.rb:$${ln%%:*}: .*contradicted: parameter n of $${ln##*:} " "$$tmp/c.err" || { echo "inline-rbs-test: FAIL (mixin_controls: the annotation on $${ln##*:} was not applied and refused at line $${ln%%:*})"; ok=0; }; done; \

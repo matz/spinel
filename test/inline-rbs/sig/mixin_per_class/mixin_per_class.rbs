@@ -1,0 +1,7 @@
+class Left
+  def id: (Float) -> Float
+end
+
+class Right
+  def id: (String) -> String
+end

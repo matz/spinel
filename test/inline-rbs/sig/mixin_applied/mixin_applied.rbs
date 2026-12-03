@@ -1,0 +1,14 @@
+module Named
+  def label: () -> String
+  def greet: (String) -> String
+  def wrap: () { (String) -> String } -> String
+  def count_in: (Array[String] xs) -> Integer
+end
+
+module Deep
+  def twice_label: () -> String
+end
+
+module Loud
+  def say: (String) -> String
+end

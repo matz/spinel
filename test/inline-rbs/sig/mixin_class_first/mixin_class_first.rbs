@@ -1,0 +1,6 @@
+class Left
+  def id: (Float) -> Float
+end
+module Echo
+  def id: (String) -> String
+end

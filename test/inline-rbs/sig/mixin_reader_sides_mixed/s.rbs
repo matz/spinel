@@ -1,0 +1,3 @@
+module Counts
+  def items: () -> Array[Integer]
+end

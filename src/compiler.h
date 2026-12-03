@@ -766,6 +766,8 @@ typedef struct {
   int is_ext_method;   /* an instance method of an --ext-class class: a DCE
                           root, called by name through the method table the
                           library exports (ext_emit_method_tables) */
+  int rbs_own_sig;     /* a mixed-in copy that an --rbs signature written for its
+                          own class seeded: the module's signature leaves it */
   int ret_rbs_seeded;  /* ret pinned from an --rbs advisory seed: the fixpoint
                           must not recompute it from the body */
   TyKind ret_rbs_type; /* original return type declared by an --rbs / inline RBS
@@ -974,6 +976,7 @@ typedef struct {
   int n_rbs_pin_ivars, c_rbs_pin_ivars;
   char **rbs_orig_ivars;       /* ivars explicitly declared on this class by RBS */
   TyKind *rbs_orig_ivar_types; /* declared TyKinds, kept if a pin drops (--strict-rbs) */
+  unsigned char *rbs_orig_ivar_cls; /* 1: the class object's variable; 0: an instance's */
   int n_rbs_orig_ivars, c_rbs_orig_ivars;
   int ivar_box_held;    /* a box reached one of those container pins while the
                            fixpoint ran and the pin held: the settled types

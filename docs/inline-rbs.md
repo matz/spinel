@@ -205,7 +205,7 @@ overridden return can remain inferred while supported parameter types apply.
 | Constants, cyclic or unmappable type aliases, and class/module declarations (generic classes, module self types) that have no analyzer pin | Warning; ignore the annotation |
 | Unattached annotations and unsupported placements | Warning with the reason; no pin |
 | Return of a method overridden by a related class | Apply when every definition in the class override family declares the same mapped return type and nilability; otherwise warn, leave the return inferred, and apply supported parameter types, as with `--rbs` |
-| Module methods copied through `include`, `extend`, or `prepend` | Warning; no pin reaches those per-class copies, as with `--rbs` |
+| Module methods copied through `include`, `extend`, or `prepend` | Applied to each per-class copy, as with `--rbs` |
 | Annotated method replaced by a later unannotated or unsupported definition | Warning naming the replacement; ignore the original annotation |
 
 Container return pins on overriding readers must agree with existing ivar

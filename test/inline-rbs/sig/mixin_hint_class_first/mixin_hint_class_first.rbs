@@ -1,0 +1,6 @@
+class Left
+  def id: (Array[Point]) -> Array[Point]
+end
+module Echo
+  def id: (String) -> String
+end

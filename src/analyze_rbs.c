@@ -444,11 +444,13 @@ void class_pin_ivar(ClassInfo *ci, const char *name) {
 }
 
 /* Record an ivar's original RBS-declared type on `ci` so --strict-rbs can
-   still judge assignments and layout drops after a pin gives way. */
-static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t) {
+   still judge assignments and layout drops after a pin gives way. cls says
+   whose variable it is: the class object's (a class-method reader's
+   return) or an instance's, two variables that share the name. */
+static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, int cls) {
   if (!ci || !name || t == TY_UNKNOWN) return;
   for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
-    if (sp_streq(ci->rbs_orig_ivars[i], name)) {
+    if (sp_streq(ci->rbs_orig_ivars[i], name) && !ci->rbs_orig_ivar_cls[i] == !cls) {
       ci->rbs_orig_ivar_types[i] = t;
       return;
     }
@@ -457,17 +459,22 @@ static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t) {
     int nc = ci->c_rbs_orig_ivars ? ci->c_rbs_orig_ivars * 2 : 4;
     ci->rbs_orig_ivars = sp_xrealloc(ci->rbs_orig_ivars, sizeof(char *) * (size_t)nc);
     ci->rbs_orig_ivar_types = sp_xrealloc(ci->rbs_orig_ivar_types, sizeof(TyKind) * (size_t)nc);
+    ci->rbs_orig_ivar_cls = sp_xrealloc(ci->rbs_orig_ivar_cls, (size_t)nc);
     ci->c_rbs_orig_ivars = nc;
   }
   ci->rbs_orig_ivars[ci->n_rbs_orig_ivars] = sp_xstrdup(name);
+  ci->rbs_orig_ivar_cls[ci->n_rbs_orig_ivars] = cls ? 1 : 0;
   ci->rbs_orig_ivar_types[ci->n_rbs_orig_ivars++] = t;
 }
 
-static TyKind class_rbs_orig_ivar_type(const Compiler *c, int cid, const char *name, int *decl_cid) {
+/* The declared type of `name` on class cid or an ancestor. cls picks the
+   class object's variable (1) or an instance's (0); a negative cls takes
+   either, for a reader that has no side to give. */
+static TyKind class_rbs_orig_ivar_type(const Compiler *c, int cid, const char *name, int cls, int *decl_cid) {
   for (int k = cid; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
     const ClassInfo *ci = &c->classes[k];
     for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
-      if (sp_streq(ci->rbs_orig_ivars[i], name)) {
+      if (sp_streq(ci->rbs_orig_ivars[i], name) && (cls < 0 || !ci->rbs_orig_ivar_cls[i] == !cls)) {
         if (decl_cid) *decl_cid = k;
         return ci->rbs_orig_ivar_types[i];
       }
@@ -686,14 +693,21 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
             /* The return also declares this ivar's representation: check it
                before replacing a pin and retain an inline origin for later
                ivar declarations, other readers and contradiction checks. */
+            /* (a class-method reader's ivar is the class object's, and an
+               instance's of the name is another variable, but the class
+               has one type entry for the name and lays both out from it:
+               the two sides are compared, and a pair of different types is
+               refused, in either source order) */
             if (!inline_pin_agrees(c, NULL, s->class_id, ivn, ret_tok, NULL, where, from_rbs)) return;
             if (replay && !seed_reader_ivar_agrees(c, s, ivn, rt)) return;
             ClassInfo *ci = &c->classes[s->class_id];
             int idx = comp_ivar_intern(ci, ivn, s->is_cmethod ? IVS_CLASS : IVS_INST);
             ivar_set_type(ci, idx, rt);
             class_pin_ivar(ci, ivn);
-            class_record_rbs_ivar(ci, ivn, rt);
-            if (!from_rbs) inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
+            class_record_rbs_ivar(ci, ivn, rt, s->is_cmethod);
+            if (!from_rbs) {
+              inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
+            }
           }
         }
       }
@@ -943,7 +957,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
     int idx = comp_ivar_intern(ci, ivn, IVS_INST);
     ivar_set_type(ci, idx, t);
     class_pin_ivar(ci, ivn);
-    class_record_rbs_ivar(ci, ivn, t);
+    class_record_rbs_ivar(ci, ivn, t, 0);
     seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }
 }
@@ -965,6 +979,82 @@ static void seed_module_function_copies(Compiler *c, const Scope *ms, const char
     free(pcopy);
     /* an annotation on the def is one on each copy: a later --rbs
        signature for the includer's method meets it (inline_pin_agrees) */
+    if (!from_rbs) inline_pin_record(c, s, -1, NULL, ret, params, where, head);
+  }
+}
+
+/* The instance variable a reader's body is (`def items = @items`, or the
+   memoized `@items ||= ...`), or NULL. */
+static const char *scope_reader_ivar(const Compiler *c, const Scope *s) {
+  const NodeTable *nt = c->nt;
+  if (s->body < 0) return NULL;
+  int bn = 0; const int *bb = nt_arr(nt, s->body, "body", &bn);
+  if (!bb || bn <= 0) return NULL;
+  NodeKind lk = nt_kind(nt, bb[bn - 1]);
+  if (lk != NK_InstanceVariableOrWriteNode && lk != NK_InstanceVariableReadNode) return NULL;
+  const char *ivn = nt_str(nt, bb[bn - 1], "name");
+  return ivn && ivn[0] == '@' ? ivn : NULL;
+}
+
+static const char *mixin_sig_ret(Compiler *c, int def_node);
+static int inline_tok_same(const char *a, const char *b);
+/* Does the copy s of a module's reader, with return `ret`, stand beside a
+   copy of another module's reader of the same variable name on the class's
+   other side (one from `extend`, one from `include`) whose signature has
+   another return type? The class object's variable and an instance's are
+   two variables that the class lays out from one type, so neither copy
+   takes its signature: the pair runs as it does with no signature. */
+static int mixin_reader_sides_clash(Compiler *c, const Scope *s, const char *ret) {
+  int nilable = 0;
+  TyKind rt = ret ? parse_seed_type(c, ret, &nilable, NULL) : TY_UNKNOWN;
+  if (!(ty_is_hash(rt) || ty_is_array(rt)) || nilable || s->class_id < 0) return 0;
+  const char *iv = scope_reader_ivar(c, s);
+  if (!iv) return 0;
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *o = &c->scopes[si];
+    if (o == s || o->class_id != s->class_id || !o->is_cmethod == !s->is_cmethod || o->def_node == s->def_node) continue;
+    if (!o->is_include_copy && !o->is_extend_copy && !o->is_prepend_copy && !o->origin_module_ci) continue;
+    const char *oiv = scope_reader_ivar(c, o);
+    if (!oiv || !sp_streq(oiv, iv)) continue;
+    const char *oret = mixin_sig_ret(c, o->def_node);
+    int on = 0;
+    TyKind ot = oret ? parse_seed_type(c, oret, &on, NULL) : TY_UNKNOWN;
+    if ((ty_is_hash(ot) || ty_is_array(ot)) && !on && !inline_tok_same(ret, oret)) return 1;
+  }
+  return 0;
+}
+
+/* The signature of a mixed-in module's method ms goes with the copies made
+   of it for each class the module is mixed into (include, extend, prepend):
+   a call on an includer runs its copy, a Scope of its own that shares the
+   def node. A copy in a class whose override family shares the return takes
+   the parameter types only. */
+static void seed_mixin_copies(Compiler *c, const Scope *ms, const char *ret, const char *params,
+                              const char *where, const char *head, int from_rbs) {
+  if (!ms || ms->is_module_function || ms->def_node < 0) return;
+  /* a signature for one class's copy (`class A` with `def id: ...` in a
+     --rbs file, A including the module) is that copy's alone */
+  if (ms->is_include_copy || ms->is_extend_copy || ms->is_prepend_copy || ms->origin_module_ci) return;
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *s = &c->scopes[si];
+    if (s == ms || s->def_node != ms->def_node || s->class_id == ms->class_id) continue;
+    if (!s->is_include_copy && !s->is_extend_copy && !s->is_prepend_copy && !s->origin_module_ci) continue;
+    /* (the class's own --rbs signature stays, read ahead of the module's or after it) */
+    if (from_rbs && s->rbs_own_sig) continue;
+    if (mixin_reader_sides_clash(c, s, ret)) {
+      fprintf(stderr, "spinel: %s: warning: %sthe signature of `%s` is not applied to its copy in %s: a reader of %s "
+                      "mixed in on the class's other side has another return type, and a class has one type for "
+                      "the class object's variable and an instance's\n",
+              head && head[0] ? head : where && where[0] ? where : "(a .rbs file)", from_rbs ? "" : "inline RBS: ",
+              comp_scope_user_name(s), c->classes[s->class_id].name, scope_reader_ivar(c, s));
+      continue;
+    }
+    /* (a reader's return is checked against the copy's class's own ivar
+       declaration before it pins the ivar: seed_method's replay) */
+    char *pcopy = params ? sp_xstrdup(params) : NULL;
+    seed_method(c, s, method_in_override_family(c, s->class_id, comp_scope_user_name(s), s->is_cmethod) ? NULL : ret,
+                pcopy, where, head, from_rbs, 1);
+    free(pcopy);
     if (!from_rbs) inline_pin_record(c, s, -1, NULL, ret, params, where, head);
   }
 }
@@ -1060,7 +1150,11 @@ static const char *inline_pin_at_ivar(const Compiler *c, int ci, const char *iva
    pin can replace either its representation or its contradiction-check record. */
 static int seed_reader_ivar_agrees(Compiler *c, Scope *s, const char *ivar, TyKind rt) {
   int decl_ci;
-  TyKind declared = class_rbs_orig_ivar_type(c, s->class_id, ivar, &decl_ci);
+  TyKind declared = class_rbs_orig_ivar_type(c, s->class_id, ivar, s->is_cmethod, &decl_ci);
+  /* (then the other side's: the class object's variable and an instance's
+     of one name are laid out from one type entry of the class) */
+  if (declared == TY_UNKNOWN || declared == rt)
+    declared = class_rbs_orig_ivar_type(c, s->class_id, ivar, !s->is_cmethod, &decl_ci);
   if (declared == TY_UNKNOWN || declared == rt) return 1;
   const char *file; int line;
   seed_node_loc(c->nt, s->def_node, &file, &line);
@@ -1182,49 +1276,20 @@ static int inline_replacing_def(Compiler *c, Scope *ms) {
   return dn >= 0 && dn != ms->def_node ? dn : -1;
 }
 
-/* How the module method `ms` (def node `id`) is mixed in, when it is: the
-   word for the mixin a copy made for an includer records ("include",
-   "extend", "prepend"; a module mixed in more than one way, or copied away
-   with no copy left, is all three), or NULL when it is not. Calls to such a
-   method run the copies, each a Scope of its own that shares the def node,
-   and no signature reaches them: --rbs seeds the module's own Scope, which
-   is copied away. A module_function is not mixed in: its one function
-   serves the includer's calls too (is_transplanted_source stays clear). */
-static const char *inline_def_mixed_in(Compiler *c, int id, const Scope *ms) {
-  if (ms->is_module_function) return NULL;
-  const char *how = NULL;
-  int own_copy = 0;
-  for (int si = 1; si < c->nscopes; si++) {
-    const Scope *s = &c->scopes[si];
-    if (s == ms || s->def_node != id) continue;
-    /* the copy `extend self` makes on the module itself is the module's
-       own class method: the signature reaches it (apply_inline_rbs seeds it) */
-    if (s->class_id == ms->class_id) { own_copy = 1; continue; }
-    const char *w = s->is_prepend_copy ? "prepend" : s->is_extend_copy ? "extend"
-                  : s->is_include_copy ? "include" : s->origin_module_ci ? "extend" : NULL;
-    if (w) how = how && !sp_streq(how, w) ? "include, extend or prepend" : w;
-  }
-  if (!how && !own_copy && ms->is_transplanted_source && ms->class_id >= 0 &&
-      comp_class_is_module(c, &c->classes[ms->class_id])) how = "include, extend or prepend";
-  return how;
-}
-
 /* Does the annotation on def node `id` apply: the parser kept a signature
-   for it, its method was found and is not a mixed-in module's, and every
+   for it, its method was found, and every
    type it names pins something in this program? The one test of "applied"
    for a method annotation, asked of the annotated def itself and of a later
    definition that replaces it, so the two answers cannot differ. `ms` gets
    the def's Scope (NULL when not found); `bad`, when not applicable for a
-   type, gets that type's tag, and for a mixed-in method the mixin's word. */
-enum { INLINE_DEF_NOT_FOUND, INLINE_DEF_MIXED_IN, INLINE_DEF_BAD_TYPE, INLINE_DEF_APPLIES };
+   type, gets that type's tag. */
+enum { INLINE_DEF_NOT_FOUND, INLINE_DEF_BAD_TYPE, INLINE_DEF_APPLIES };
 static int inline_def_applicable(Compiler *c, const NodeTable *nt, int id, Scope **ms, char *bad, size_t n) {
   *ms = NULL;
   bad[0] = '\0';
   if (nt_kind(nt, id) != NK_DefNode || !nt_int(nt, id, "rbs_line", 0)) return INLINE_DEF_NOT_FOUND;
   for (int si = 1; si < c->nscopes && !*ms; si++) if (c->scopes[si].def_node == id) *ms = &c->scopes[si];
   if (!*ms) return INLINE_DEF_NOT_FOUND;
-  const char *how = inline_def_mixed_in(c, id, *ms);
-  if (how) { snprintf(bad, n, "%s", how); return INLINE_DEF_MIXED_IN; }
   const char *ret = nt_str(nt, id, "rbs_ret"), *params = nt_str(nt, id, "rbs_params");
   if (!inline_seed_tok_ok(c, ret)) { snprintf(bad, n, "%s", ret); return INLINE_DEF_BAD_TYPE; }
   for (int f = 0; f < seed_nfields(params); f++)
@@ -1301,10 +1366,6 @@ void apply_inline_rbs(Compiler *c) {
         inline_warn(head, "the signature of `%s` is not applied: its body runs as the %s, whose signature is the one that applies", name, into);
       }
       else if (app == INLINE_DEF_NOT_FOUND) inline_warn(head, "the signature of `%s` is not applied: its method was not found after the parse%s", name, "");
-      else if (app == INLINE_DEF_MIXED_IN)
-        inline_warn(head, "the signature of `%s` is not applied: it is a method of a module mixed in with %s, whose calls "
-                          "run a copy made for each class it is mixed into, which no signature reaches; the same signature "
-                          "through --rbs is not applied either", name, bad);
       else if (app == INLINE_DEF_BAD_TYPE) inline_warn(head, "the signature of `%s` is not applied: %s names no type Spinel can pin", name,
                                                       inline_spelling(nt, id, bad, spell, sizeof spell));
       else if (rep >= 0 && inline_def_applicable(c, nt, rep, &rs, rbad, sizeof rbad) != INLINE_DEF_APPLIES) {
@@ -1328,6 +1389,7 @@ void apply_inline_rbs(Compiler *c) {
           seed_declared_method(c, ms, ret, pcopy, where, head, 0);
           free(pcopy);
           seed_module_function_copies(c, ms, ret, params, where, head, 0);
+          seed_mixin_copies(c, ms, ret, params, where, head, 0);
           /* and the module's own class-side copy, from `extend self` */
           for (int si = 1; si < c->nscopes; si++) {
             Scope *s = &c->scopes[si];
@@ -1432,9 +1494,90 @@ static void seed_warn_unknown_classes(Compiler *c, int ci, const char *sep,
   }
 }
 
+/* A module method's --rbs signature, applied to the copies of the method
+   once the whole seed input is read (seed_mixin_copies): a copy that its
+   own class's signature seeds, on a line ahead of the module's or after
+   it, then has that signature alone. Applied as it was read, the module's
+   pins stayed on a copy whose class's signature came later and gave no pin
+   of its own for a slot (an Array of objects is a hint). */
+typedef struct { int si; char *ret, *params, *src; } SeedMixinDeferred;
+static void seed_mixin_defer(SeedMixinDeferred **v, int *n, int *cap, Compiler *c, const Scope *ms,
+                             const char *ret, const char *params, const char *src) {
+  if (!ms || ms->is_module_function || ms->def_node < 0) return;
+  if (ms->is_include_copy || ms->is_extend_copy || ms->is_prepend_copy || ms->origin_module_ci) return;
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 8);
+  SeedMixinDeferred *d = &(*v)[(*n)++];
+  d->si = (int)(ms - c->scopes);
+  d->ret = ret ? sp_xstrdup(ret) : NULL;
+  d->params = params ? sp_xstrdup(params) : NULL;
+  d->src = sp_xstrdup(src ? src : "");
+}
+
+/* The return a signature has for the module method of def node def_node:
+   an inline annotation's, or a --rbs signature's among the deferred ones
+   (g_mixd, while apply_rbs_seeds applies them). */
+static const SeedMixinDeferred *g_mixd = NULL;
+static int g_nmixd = 0;
+/* The returns the --rbs seed file has for the methods of the program, by def
+   node, read ahead of the inline pass (seed_file_rets): an inline signature
+   is applied before the file is, and a module reader's inline return is
+   held against a --rbs return on the class's other side all the same. */
+typedef struct { int def_node; char *ret; } SeedFileRet;
+static SeedFileRet *g_seed_rets = NULL;
+static int g_n_seed_rets = 0, g_seed_rets_read = 0;
+static void seed_file_rets(Compiler *c) {
+  if (g_seed_rets_read) return;
+  g_seed_rets_read = 1;
+  const char *path = g_opt_rbs_seed;
+  FILE *f = path && *path ? fopen(path, "rb") : NULL;
+  if (!f) return;
+  int cur_ci = -1, cap = 0;
+  char line[2048];
+  while (fgets(line, sizeof line, f)) {
+    size_t L = strlen(line);
+    while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = '\0';
+    char *a1 = strchr(line, ' ');
+    if (!a1) continue;
+    *a1++ = '\0';
+    char *a2 = strchr(a1, ' ');
+    if (a2) { *a2++ = '\0'; char *a3 = strchr(a2, ' '); if (a3) *a3 = '\0'; }
+    if (sp_streq(line, "class")) { cur_ci = sp_streq(a1, "Object") ? -1 : seed_class_index(c, a1); continue; }
+    int cm = sp_streq(line, "cmeth");
+    if ((!cm && !sp_streq(line, "meth")) || !a2 || cur_ci < 0) continue;
+    Scope *ms = find_method_scope(c, cur_ci, a1, cm);
+    if (!ms || ms->def_node < 0) continue;
+    SP_VEC_ENSURE(g_seed_rets, cap, g_n_seed_rets + 1, 8);
+    g_seed_rets[g_n_seed_rets].def_node = ms->def_node;
+    g_seed_rets[g_n_seed_rets++].ret = sp_xstrdup(a2);
+  }
+  fclose(f);
+}
+static void seed_file_rets_free(void) {
+  for (int i = 0; i < g_n_seed_rets; i++) free(g_seed_rets[i].ret);
+  free(g_seed_rets);
+  g_seed_rets = NULL; g_n_seed_rets = 0; g_seed_rets_read = 0;
+}
+static const char *mixin_sig_ret(Compiler *c, int def_node) {
+  if (def_node < 0) return NULL;
+  /* (an inline signature that is not applied, one with a type no class of
+     the program has, is no signature of the method) */
+  const char *r = nt_str(c->nt, def_node, "rbs_ret");
+  if (r) {
+    Scope *ms = NULL; char bad[128];
+    if (inline_def_applicable(c, c->nt, def_node, &ms, bad, sizeof bad) == INLINE_DEF_APPLIES) return r;
+  }
+  for (int i = 0; i < g_nmixd; i++)
+    if (c->scopes[g_mixd[i].si].def_node == def_node && g_mixd[i].ret) return g_mixd[i].ret;
+  seed_file_rets(c);
+  for (int i = 0; i < g_n_seed_rets; i++)
+    if (g_seed_rets[i].def_node == def_node) return g_seed_rets[i].ret;
+  return NULL;
+}
+
 void apply_rbs_seeds(Compiler *c, const char *path) {
   FILE *f = fopen(path, "rb");
   if (!f) return;
+  SeedMixinDeferred *mixd = NULL; int nmixd = 0, capmixd = 0;
   ANameHash decl_index = {0};
   SeedDecl *decls = NULL; int ndecls = 0, capdecls = 0;
   const char *cur_cname = NULL; char cur_cname_buf[300]; cur_cname_buf[0] = 0;
@@ -1475,8 +1618,9 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
         Scope *ms = find_method_scope(c, class_id, a1, 0);
         if (ms && !inline_pin_agrees(c, ms, -1, NULL, a2, a3, src, 1)) continue;
         if (ms) seed_warn_unknown_classes(c, class_id, "#", a1, a2, a3);
+        if (ms && (ms->is_include_copy || ms->is_extend_copy || ms->is_prepend_copy || ms->origin_module_ci)) ms->rbs_own_sig = 1;
         seed_declared_method(c, ms, a2, a3, src, NULL, 1);
-        seed_module_function_copies(c, ms, a2, a3, src, NULL, 1);
+        seed_module_function_copies(c, ms, a2, a3, src, NULL, 1); seed_mixin_defer(&mixd, &nmixd, &capmixd, c, ms, a2, a3, src);
       }
     }
     else if (sp_streq(kw, "cmeth") && a1 && a2 && cur_ci >= 0) {
@@ -1484,14 +1628,22 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
       Scope *ms = find_method_scope(c, cur_ci, a1, 1);
       if (ms && !inline_pin_agrees(c, ms, -1, NULL, a2, a3, src, 1)) continue;
       if (ms) seed_warn_unknown_classes(c, cur_ci, ".", a1, a2, a3);
+      if (ms && (ms->is_include_copy || ms->is_extend_copy || ms->is_prepend_copy || ms->origin_module_ci)) ms->rbs_own_sig = 1;
       seed_declared_method(c, ms, a2, a3, src, NULL, 1);
-      seed_module_function_copies(c, ms, a2, a3, src, NULL, 1);
+      seed_module_function_copies(c, ms, a2, a3, src, NULL, 1); seed_mixin_defer(&mixd, &nmixd, &capmixd, c, ms, a2, a3, src);
     }
     else if (sp_streq(kw, "src") && a1) {
       snprintf(src, sizeof src, "%s", a1);   /* --positions: the .rbs line the next seed is from */
     }
   }
   fclose(f);
+  g_mixd = mixd; g_nmixd = nmixd;
+  for (int i = 0; i < nmixd; i++)
+    seed_mixin_copies(c, &c->scopes[mixd[i].si], mixd[i].ret, mixd[i].params, mixd[i].src, NULL, 1);
+  g_mixd = NULL; g_nmixd = 0;
+  seed_file_rets_free();
+  for (int i = 0; i < nmixd; i++) { free(mixd[i].ret); free(mixd[i].params); free(mixd[i].src); }
+  free(mixd);
   for (int i = 0; i < ndecls; i++) { free(decls[i].key); free(decls[i].sig); }
   anh_free(&decl_index);
   free(decls);
@@ -2110,7 +2262,9 @@ static void strict_rbs_check_ivars(Compiler *c) {
       int cid = sc ? sc->class_id : -1;
       if (cid < 0) continue;
       int decl_cid = -1;
-      TyKind decl = class_rbs_orig_ivar_type(c, cid, nm, &decl_cid);
+      /* (a write in a class method or in the class body is to the class
+         object's variable) */
+      TyKind decl = class_rbs_orig_ivar_type(c, cid, nm, sc->name ? sc->is_cmethod : 1, &decl_cid);
       if (ty_is_untyped(decl)) continue;
       ClassInfo *ci = &c->classes[cid];
       int iv = comp_ivar_index(ci, nm);
@@ -2142,7 +2296,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
       if (an == 1 && argv && setter_base_name(nm, base, sizeof base)) {
         char ivn[sizeof base + 1];
         snprintf(ivn, sizeof ivn, "@%s", base);
-        int cid = -1;
+        int cid = -1, wside = 0;   /* (wside: the writer's variable is an instance's, or the class object's) */
         TyKind rt = infer_type(c, recv);
         if (ty_is_object(rt)) {
           int tc = ty_object_class(rt);
@@ -2150,11 +2304,11 @@ static void strict_rbs_check_ivars(Compiler *c) {
         }
         else if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
           int rc = const_node_class_index(c, recv);
-          if (rc >= 0 && comp_is_sg_writer(&c->classes[rc], base)) cid = rc;
+          if (rc >= 0 && comp_is_sg_writer(&c->classes[rc], base)) { cid = rc; wside = 1; }
         }
         if (cid >= 0) {
           int decl_cid = -1;
-          TyKind decl = class_rbs_orig_ivar_type(c, cid, ivn, &decl_cid);
+          TyKind decl = class_rbs_orig_ivar_type(c, cid, ivn, wside, &decl_cid);
           if (!ty_is_untyped(decl) && !strict_rbs_is_empty_container(c, argv[0], decl)) {
             ClassInfo *ci = &c->classes[cid];
             int iv = comp_ivar_index(ci, ivn);
@@ -2175,7 +2329,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
           for (int a = 0; a < cls->nmembers; a++) {
             const char *ivn = cls->ivars[a];
             int decl_cid = -1;
-            TyKind decl = class_rbs_orig_ivar_type(c, rc, ivn, &decl_cid);
+            TyKind decl = class_rbs_orig_ivar_type(c, rc, ivn, 0, &decl_cid);
             if (ty_is_untyped(decl)) continue;
             int vnode = kwh >= 0 ? seed_kwarg_value(nt, kwh, ivn + 1) : (a < an ? argv[a] : -1);
             if (vnode < 0 || nt_kind(nt, vnode) == NK_SplatNode ||

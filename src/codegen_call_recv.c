@@ -10140,17 +10140,11 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   else if (sp_streq(name, "[]") && argc == 1 && comp_ntype(c, argv[0]) == TY_RANGE) {
     /* bit-slice: n[lo..hi] extracts hi-lo+1 bits starting at lo; an
-       endless range keeps everything above lo; a beginless range raises
-       like CRuby (the field below bit 0 is infinite) */
+       endless range keeps everything above lo; a beginless range is 0 or
+       raises like CRuby (sp_int_bit_range_of) */
     int trb = ++g_tmp;
-    buf_printf(b, "({ sp_Range _t%d = sp_range_ix(", trb); emit_expr(c, argv[0], b); buf_puts(b, ")");
-    buf_printf(b, "; sp_int _lo%d = _t%d.nobeg"
-                  " ? (sp_raise_cls(\"ArgumentError\","
-                  " \"The beginless range for Integer#[] results in infinity\"), 0)"
-                  " : _t%d.first;"
-                  " sp_int_bit_range((%s), _lo%d, sp_range_bit_width(_t%d, _lo%d)); })",
-               trb, trb, trb,
-               r, trb, trb, trb);
+    buf_printf(b, "({ sp_Range _t%d = sp_range_ix(", trb); emit_expr(c, argv[0], b);
+    buf_printf(b, "); sp_int_bit_range_of((%s), _t%d); })", r, trb);
   }
   else if (sp_streq(name, "[]") && argc == 1) {
     /* clamped: a literal-folded out-of-range index was an undefined C
@@ -10162,13 +10156,19 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, "); (sp_int)((%s) < 0 ? 1 : 0); })", r);
     }
     else {
-      buf_printf(b, "sp_int_bit((%s), ", r);
       Repr ar = repr_of(c, argv[0]);
-      if (ar.as_ty == TY_FLOAT || ar.kind == RK_BOXED) {
-        buf_puts(b, "sp_poly_bit_index_arg("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      /* a boxed argument may hold a Range: the bit field (sp_int_aref_poly) */
+      if (ar.kind == RK_BOXED && ar.as_ty != TY_FLOAT) {
+        buf_printf(b, "sp_int_aref_poly((%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       }
-      else emit_to_int_expr(c, argv[0], b);
-      buf_puts(b, ")");
+      else {
+        buf_printf(b, "sp_int_bit((%s), ", r);
+        if (ar.as_ty == TY_FLOAT || ar.kind == RK_BOXED) {
+          buf_puts(b, "sp_poly_bit_index_arg("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+        }
+        else emit_to_int_expr(c, argv[0], b);
+        buf_puts(b, ")");
+      }
     }
   }
   else if (sp_streq(name, "[]") && argc == 2) {

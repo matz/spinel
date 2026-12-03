@@ -1,0 +1,21 @@
+19
+83
+3
+5
+52
+-3
+1
+19
+19
+#<ArgumentError: The beginless range for Integer#[] results in infinity>
+0
+0
+0
+#<ArgumentError: The beginless range for Integer#[] results in infinity>
+0
+0
+0
+#<ArgumentError: The beginless range for Integer#[] results in infinity>
+19
+1
+1

@@ -5932,6 +5932,28 @@ static SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
   sp_oint l = hi.tag == SP_TAG_NIL ? sp_oint_nil() : sp_oint_of(sp_poly_arg_int_chk(hi));
   return sp_range_new_o(f, l, sp_poly_range_exclude_end_p(a) != 0);
 }
+/* Integer#[] with an Integer Range: the bits from its begin up to its end
+   (sp_range_bit_width). A beginless one has no lowest bit: it answers 0 when
+   its end is negative or every bit up to its end is 0, and raises CRuby's
+   ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
+static SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
+  if (r.nobeg) {
+    if (r.noend) sp_raise_cls("ArgumentError", "comparison of NilClass with 0 failed");
+    if (r.last < 0) return 0;
+    sp_int w = r.last + (r.excl ? 0 : 1);
+    uint64_t mask = w >= 64 ? ~(uint64_t)0 : (((uint64_t)1 << w) - 1);
+    if (((uint64_t)n & mask) == 0) return 0;
+    sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
+  }
+  return sp_int_bit_range(n, r.first, sp_range_bit_width(r, r.first));
+}
+/* Integer#[] with its one argument boxed: a Range is the bit field above,
+   anything else the single bit index (sp_poly_bit_index_arg). The bit index
+   took every boxed argument before, and a Range raised its TypeError. */
+static SP_UNUSED sp_int sp_int_aref_poly(sp_int n, sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  return sp_int_bit(n, sp_poly_bit_index_arg(v));
+}
 const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a);
 /* `try_convert` on a class known only at run time: the argument when it
    already is one of that class, nil otherwise, which is what the typed

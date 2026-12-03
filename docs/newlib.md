@@ -43,6 +43,52 @@ sources together into its firmware with the board's own cross compiler.
 - `libspinel_newlib.a` on the link after the C library and every library of
   the board or its SDK (see below), and `-Wl,--gc-sections`.
 
+## Into a firmware
+
+A program is the firmware: without `--ext-init`, the C has a `main`, which
+the board's startup or its app calls.
+
+A library is called from the board's C or C++: the board's code calls the
+init function `--ext-init` names once, then each entry as the C function
+the generated header declares.
+
+```ruby
+module Calc
+  #: (Integer) -> Integer
+  def self.twice(n) = n * 2
+
+  #: (String) -> String
+  def self.shout(s) = s.upcase + "!"
+end
+```
+
+```c
+Init_calc();
+printf("%d\n", (int)sp_Calc_s_twice(21));
+sp_String *s = sp_Calc_s_shout(SP_STR_HDL(sp_str_from_bytes("hi", 2)));
+printf("%s\n", sp_String_cstr(s));
+```
+
+A library is called from Ruby through an mrbgem of mruby or PicoRuby: the
+gem compiles the generated C, and a binding that defines its methods with
+mruby's C API, with the lines of `--print-build`.
+
+```ruby
+lines = `spinel --cc=#{spec.cc.command} #{dir}/calc.rb --print-build`
+spec.cc.include_paths.concat(lines.scan(/^include (.+)$/).flatten)
+spec.cc.flags.concat(lines.scan(/^cflag (.+)$/).flatten)
+spec.cc.defines.concat(lines.scan(/^define -D(.+)$/).flatten)
+```
+
+`lib/regexp/*.c` reads `lib/regexp/shim`'s `mruby.h` and `mruby/*.h` in
+place of mruby's own, so the runtime is compiled apart from the gem, by the
+lines at the top, and its objects go into an archive. The firmware links
+that archive and `libspinel_newlib.a` last; in an ESP-IDF project:
+
+```cmake
+set(CMAKE_CXX_STANDARD_LIBRARIES "${CMAKE_CXX_STANDARD_LIBRARIES} /path/to/libspinel_rt_board.a /path/to/libspinel_newlib.a")
+```
+
 ## Several libraries
 
 One `spinel` run compiles every Spinel library in a firmware: a Ruby file

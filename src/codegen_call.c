@@ -3,7 +3,6 @@
 #include "order_plan.h"
 #include "method_table_check.h"
 #include "implicit_calls.h"
-#include "share.h"
 #include "repr.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
@@ -666,6 +665,71 @@ int emit_int_float_cmp(Compiler *c, int recv, int arg, const char *op, Buf *b) {
   buf_puts(b, "; })");
   return 1;
 }
+/* `op` (== != < <= > >=, or NULL for <=>'s -1/0/1) on a Bignum and a
+   Rational, either side: the Bignum times the Rational's denominator
+   (positive, sp_rational_new) against its numerator. The receiver runs
+   first; the Bignum is rooted while the Rational's expression runs. 0 when
+   the operands are not that pair. */
+int emit_bigint_rational_cmp(Compiler *c, int recv, int arg, const char *op, Buf *b) {
+  Repr rr = repr_of(c, recv), ar = repr_of(c, arg);
+  int rbig = rr.as_ty == TY_BIGINT || rr.big, abig = ar.as_ty == TY_BIGINT || ar.big;
+  int big_left;
+  if (rbig && ar.as_ty == TY_RATIONAL && ar.kind != RK_BOXED) big_left = 1;
+  else if (abig && rr.as_ty == TY_RATIONAL && rr.kind != RK_BOXED) big_left = 0;
+  else return 0;
+  int tb = ++g_tmp, tq = ++g_tmp;
+  buf_puts(b, "({ ");
+  for (int k = 0; k < 2; k++) {
+    int node = k == 0 ? recv : arg;
+    if ((k == 0) == big_left) {
+      buf_printf(b, "sp_Bigint *_t%d = ", tb); emit_bigint_operand(c, node, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); ", tb);
+    }
+    else { buf_printf(b, "sp_Rational _t%d = ", tq); emit_expr(c, node, b); buf_puts(b, "; "); }
+  }
+  char bt[24], qt[24];
+  snprintf(bt, sizeof bt, "_t%d", tb); snprintf(qt, sizeof qt, "_t%d", tq);
+  emit_bigint_rational_cmp_tail(bt, qt, big_left, op, (big_left ? rr : ar).may_nil, b);
+  buf_puts(b, " })");
+  return 1;
+}
+/* The comparison of Bignum text big and Rational text q (evaluated and held
+   already), as emit_bigint_rational_cmp answers it: a statement expression's
+   statements and its value, without the closing brace. A Bignum that can be
+   nil (may_nil: its NULL) is tested first: == is false and != true, < <= >
+   >= raise as CRuby does (NoMethodError on a nil receiver, ArgumentError on
+   a nil argument), and <=> is 2, which its caller turns into nil. */
+void emit_bigint_rational_cmp_tail(const char *big, const char *q, int big_left, const char *op, int may_nil, Buf *b) {
+  int tc = ++g_tmp;
+  if (!may_nil) {
+    buf_printf(b, "int _t%d = sp_bigint_cmp(sp_bigint_mul(%s, sp_bigint_new_int((%s).den)), sp_bigint_new_int((%s).num)); ",
+               tc, big, q, q);
+    if (!big_left) buf_printf(b, "_t%d = -_t%d; ", tc, tc);
+    if (op) buf_printf(b, "(_t%d %s 0);", tc, op);
+    else buf_printf(b, "(sp_int)((_t%d > 0) - (_t%d < 0));", tc, tc);
+    return;
+  }
+  int tn = ++g_tmp;
+  int eq = op && sp_streq(op, "=="), ne = op && sp_streq(op, "!=");
+  buf_printf(b, "int _t%d = (%s) == NULL; ", tn, big);
+  if (op && !eq && !ne) {
+    if (big_left) buf_printf(b, "if (_t%d) sp_nil_recv_raise(\"%s\"); ", tn, op);
+    else buf_printf(b, "if (_t%d) sp_raise_cls(\"ArgumentError\", \"comparison of Rational with nil failed\"); ", tn);
+  }
+  buf_printf(b, "int _t%d = _t%d ? 0 : sp_bigint_cmp(sp_bigint_mul(%s, sp_bigint_new_int((%s).den)), sp_bigint_new_int((%s).num)); ",
+             tc, tn, big, q, q);
+  if (!big_left) buf_printf(b, "_t%d = -_t%d; ", tc, tc);
+  if (eq) buf_printf(b, "(!_t%d && _t%d == 0);", tn, tc);
+  else if (ne) buf_printf(b, "(_t%d || _t%d != 0);", tn, tc);
+  else if (op) buf_printf(b, "(_t%d %s 0);", tc, op);
+  else buf_printf(b, "(sp_int)(_t%d ? 2 : (_t%d > 0) - (_t%d < 0));", tn, tc, tc);
+}
+/* Can the Bignum side of emit_bigint_rational_cmp be nil (a NULL)? */
+int bigint_rational_cmp_may_nil(Compiler *c, int recv, int arg) {
+  Repr rr = repr_of(c, recv), ar = repr_of(c, arg);
+  int rbig = rr.as_ty == TY_BIGINT || rr.big;
+  return rbig && ar.as_ty == TY_RATIONAL ? rr.may_nil : ar.may_nil;
+}
 void emit_bigint_operand(Compiler *c, int node, Buf *b) {
   Repr tr = repr_of(c, node);
   TyKind t = tr.as_ty;
@@ -1259,7 +1323,13 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
      call routed here has them celled. */
   if (recv < 0 || repr_of(c, recv).kind != RK_BOXED) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!poly_enum_op_for(name)) return 0;
+  /* (and the Array iterators the dispatch's default arm re-enters:
+     poly_ary_blk_default_name; that arm's own emission is the builtin's) */
+  if (!poly_enum_op_for(name)) {
+    int args = nt_ref(nt, id, "arguments"), an = 0;
+    if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
+    if (!poly_ary_blk_default_name(name, an) || (g_poly_builtin_arm && g_pd_skip == id)) return 0;
+  }
   /* A block whose body yields can only be SPLICED: routing it to the dispatch
      lifts it to a standalone proc, where the enclosing method's block is not
      in scope and the yield lowers to a LocalJumpError. That is the shape of a
@@ -1323,7 +1393,7 @@ int sn_guard_pending(Compiler *c, int id) {
       /* an Integer / Float receiver only when it can be nil (its oint form):
          `3&.fdiv(2)` has no guard and no nil to answer */
       ((ty_is_int_or_float(rt)) && node_has_oint_form(c, recv)) ||
-      ty_is_array(rt) || ty_is_hash(rt))
+      ty_is_array(rt) || ty_is_hash(rt) || rt == TY_BIGINT)
     return 1;
   /* a link after a pending one (`v&.each_with_index&.to_a`): a chain
      emitter fusing from this terminal would read past the inner guard */
@@ -1848,6 +1918,12 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
         !(pick_name && builtin_method_known(P[i].cls == CORE_INTEGER ? "Integer" : "Float", pick_name)) &&
         (idx < 0 || (pick_name && call_target(c, -1, idx, pick_name, CT_METHODS, NULL) < 0))) idx = nmi;
     if (idx >= 0) buf_printf(b, " : _t%d.tag == %s ? %d", tv, P[i].tag, idx);
+    /* a Bignum is an Integer too: the Numeric reopening's arm, which takes
+       self boxed, serves it as it serves a machine Integer (the Integer
+       reopening's arm takes the machine Integer alone; a Bignum has its
+       own arm ahead of the switch, emit_poly_bigint_prearm) */
+    if (idx >= 0 && idx == nmi && P[i].cls == CORE_INTEGER)
+      buf_printf(b, " : _t%d.tag == SP_TAG_BIGINT ? %d", tv, idx);
   }
   { int ti = comp_core_class(c, CORE_TRUECLASS), fi = comp_core_class(c, CORE_FALSECLASS);
     if (ti >= 0 || fi >= 0)
@@ -3469,8 +3545,6 @@ static TyKind proc_arg_ty(Compiler *c, int a) {
   /* and so does a bang on a handle or a box, which answers that handle or
      nil (strbuf_arg_bang), as it hands it to a method's parameter */
   if (r.as_ty == TY_STRING && strbuf_arg_bang(c, nt_paren_single(c->nt, a))) return TY_STRBUF;
-  /* a fresh String lifted into the handle for a boxed parameter it reaches */
-  if (r.as_ty == TY_STRING && comp_poly_strbuf_lift_stored(c, a)) return TY_STRBUF;
   TyKind t = r.as_ty;
   if (t == TY_UNKNOWN && nt_kind(c->nt, a) == NK_ArrayNode && node_is_empty_container(c, a))
     return TY_INT_ARRAY;
@@ -3996,10 +4070,22 @@ int poly_binop_recv_temp(Compiler *c, int recv, int arg, Buf *b, int *stmt_expr)
    the frame and read it back on every pass. */
 static int arg_runs_nothing(Compiler *c, int n);
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b) {
-  if ((node_may_run_ruby(c->nt, arg) && !arg_runs_nothing(c, arg)) ||
-      (operand_may_allocate(c, recv) && operand_may_allocate(c, arg))) {
+  /* (an argument whose box copies a Rational, Complex or Range into a new
+     cell allocates too, beside a receiver whose box holds heap: a call's
+     poly answer, or a typed receiver's new box) */
+  Repr ar = repr_of(c, arg);
+  /* (a receiver a variable holds as it is -- a poly local, an Object --
+     needs no hold: only one whose box is a new cell or a fresh value) */
+  Repr rr = repr_of(c, recv);
+  int sbox = repr_box_form(c, ar) == RF_STRUCT && repr_box_allocates(c, ar) && repr_box_holds_heap(c, recv) &&
+             (repr_box_allocates(c, rr) || arg_wants_root(c, TY_POLY, recv));
+  int order = (node_may_run_ruby(c->nt, arg) && !arg_runs_nothing(c, arg)) ||
+              (operand_may_allocate(c, recv) && operand_may_allocate(c, arg));
+  if (order || sbox) {
     int se = 0;
-    int t = poly_binop_recv_temp(c, recv, arg, b, &se);
+    /* (held boxed and rooted ahead of the call: the receiver may be typed,
+       an Array for `a.eql?(r)`) */
+    int t = order ? poly_binop_recv_temp(c, recv, arg, b, &se) : hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
     buf_printf(b, "%s(%s_t%d, ", fn, lead, t);
     emit_boxed(c, arg, b);
     buf_puts(b, se ? "); })" : ")");
@@ -4139,7 +4225,7 @@ static int lazy_alias_write_suppressible_d(Compiler *c, int write, int depth) {
       int ac = 0; int ar = nt_ref(nt, call, "arguments");
       if (ar >= 0) nt_arr(nt, ar, "arguments", &ac);
       /* bare `first` forces too (it is first(1) unwrapped, #3357) */
-      if ((sp_streq(cn, "first") && ac <= 1) || is_lazy_force(cn)) {
+      if ((sp_streq(cn, "first") && ac <= 1) || is_lazy_force(cn) || an_lazy_each_fuses(c, call)) {
         forced = 1; break;
       }
       if (!lazy_stage_name(cn)) break;
@@ -4502,6 +4588,15 @@ static void emit_lazy_item_binds(Compiler *c, int block, const char *value, cons
   buf_puts(g_pre, ";\n");
 }
 
+/* One item of a fused chain handed to its terminal `each { }`'s block: the
+   parameters bound from it as a stage's are, then the body as statements
+   in the pipeline's loop (a `next` is its `continue`). */
+static void emit_lazy_each_step(Compiler *c, int block, const char *value, const char *pair, int indent) {
+  emit_indent(g_pre, indent); buf_puts(g_pre, "{\n");
+  emit_lazy_item_binds(c, block, value, pair, indent + 1);
+  emit_iter_step_body(c, block, g_pre, indent + 1);
+  emit_indent(g_pre, indent); buf_puts(g_pre, "}\n");
+}
 static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b);
 /* (a source the chain's local keeps is bound to its read for the
    emission, and unbound after it) */
@@ -4519,7 +4614,10 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   /* `first(n)` / `to_a` / `force` force the lazy chain; `take(n)` stays lazy in
      CRuby (returns another Lazy) so it is not a forcing terminal here. */
-  if (!an_lazy_terminal_fuses(nt, id)) return 0;
+  /* ...and `each { }` runs its block on each item the stages pass */
+  int is_each = an_lazy_each_fuses(c, id);
+  if (!an_lazy_terminal_fuses(nt, id) && !is_each) return 0;
+  int each_blk = is_each ? nt_ref(nt, id, "block") : -1;
   const char *tname = nt_str(nt, id, "name");
   int is_first = is_lazy_first(tname);
   int is_toa = is_lazy_force(tname);
@@ -4628,6 +4726,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       lazy_src = rr;
   }
   if (lazy_src < 0) return 0;
+  /* An each_slice or each_cons on a Lazy is Enumerable's, whose
+     Enumerator's each answers the Lazy: no fused each answers that */
+  if (is_each) {
+    if (nops == 0) return 0;
+    for (int oi = 0; oi < nops; oi++)
+      if (ops[oi].kind == OP_EACHSLICE || ops[oi].kind == OP_EACHCONS) return 0;
+  }
   /* a source evaluated where the chain's local is written: read off the local */
   int hw = lazy_src_hoist_write(c, lazy_src);
   if (hw >= 0) {
@@ -4698,8 +4803,10 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   /* prelude temps. The pipeline is poly-typed: lazy block params infer poly, so
      each stage carries a boxed value and collects into a PolyArray. */
   int tres = ++g_tmp;
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
+  if (!is_each) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
+  }
   /* Per-stage state for the blockless counter stages: evaluate the count once
      into a limit temp and start a zeroed counter, both before the loop. */
   for (int oi = 0; oi < nops; oi++) {
@@ -5009,13 +5116,24 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) {\n", tfm, tfm);
       emit_indent(g_pre, g_indent + 2);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_length(_t%d)%s; _t%d++)\n", tfj, tfj, tfm, cbuf, tfj);
-      emit_indent(g_pre, g_indent + 3);
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_poly_arr_get(_t%d, _t%d));\n", tres, tfm, tfj);
+      if (is_each) {
+        char item[64]; snprintf(item, sizeof item, "sp_poly_arr_get(_t%d, _t%d)", tfm, tfj);
+        emit_lazy_each_step(c, each_blk, item, "0", g_indent + 3);
+      }
+      else {
+        emit_indent(g_pre, g_indent + 3);
+        buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_poly_arr_get(_t%d, _t%d));\n", tres, tfm, tfj);
+      }
       emit_indent(g_pre, g_indent + 1);
       buf_puts(g_pre, "}\n");
       emit_indent(g_pre, g_indent + 1);
       buf_puts(g_pre, "else ");
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d);\n", tres, tfm);
+      if (is_each) {
+        char item[24]; snprintf(item, sizeof item, "_t%d", tfm);
+        buf_puts(g_pre, "\n");
+        emit_lazy_each_step(c, each_blk, item, "0", g_indent + 2);
+      }
+      else buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d);\n", tres, tfm);
       emit_indent(g_pre, g_indent + 1);
       buf_puts(g_pre, "continue;\n");
     }
@@ -5032,8 +5150,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       free(cb.p);
     }
   }
-  emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tres, vbuf);
+  /* (each's block takes the item as the Lazy hands it, a with_index pair
+     packed in one value) */
+  if (is_each) emit_lazy_each_step(c, each_blk, vbuf, "0", g_indent + 1);
+  else {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tres, vbuf);
+  }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tenum) {
     emit_indent(g_pre, g_indent);
@@ -5045,8 +5168,10 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) > 0%s) sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n",
                ops[oi].cnt, cbuf, tres, ops[oi].cnt);
   }
+  /* each answers nil */
+  if (is_each) buf_puts(b, "sp_box_nil()");
   /* bare `first` yields the element itself, nil when the chain ran dry */
-  if (is_first && count_node < 0)
+  else if (is_first && count_node < 0)
     buf_printf(b, "(sp_PolyArray_length(_t%d) ? sp_PolyArray_get(_t%d, 0) : sp_box_nil())", tres, tres);
   else buf_printf(b, "_t%d", tres);
   return 1;
@@ -7143,7 +7268,7 @@ int poly_pred_kind(const char *name, int argc) {
    the way `nil?` does: nil is a NilClass and not an Integer, and only the
    universal classes hold for both. A literal is never nil and keeps the
    constant. Answers 0 (nothing emitted) for any other operand or class. */
-int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int exact, Buf *b) {
+int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int mod, int exact, Buf *b) {
   const NodeTable *nt = c->nt;
   /* (a typed Array or Hash holds nil as NULL where the nil fact says it can
      be nil: a seeded nilable return, an ivar set later) */
@@ -7151,15 +7276,15 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING && !ptr) || !cn) return 0;
   NodeKind nk = nt_kind(nt, node);
   if (nk == NK_IntegerNode || nk == NK_FloatNode || nk == NK_StringNode) return 0;
-  int yes = ty_matches_class(c, t, cn, exact);
+  int yes = ty_matches_class(c, t, cn, mod, exact);
   if (yes < 0) return 0;
-  int nilcls = sp_streq(cn, "NilClass");
+  int nilyes = ty_matches_class(c, TY_NIL, cn, mod, exact) == 1;
   int univ = !exact && is_object_root(cn);
-  if (!nilcls && (!yes || univ)) return 0;   /* the same answer for nil */
+  if (univ || yes == nilyes) return 0;   /* equal answers need no nil test */
   int tn = ++g_tmp;
   buf_puts(b, "({ "); emit_res_ctype(c, t, oint_kind(t), b); buf_printf(b, " _t%d = ", tn);
   if (oint_kind(t)) emit_oint_expr(c, node, t, b); else emit_expr(c, node, b);
-  buf_printf(b, "; %s(", nilcls ? "" : "!");
+  buf_printf(b, "; %s(", nilyes ? "" : "!");
   if (oint_kind(t)) buf_printf(b, "_t%d.nil", tn);
   else buf_printf(b, "_t%d == NULL", tn);
   buf_puts(b, "); })");
@@ -7209,7 +7334,7 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
       }
       /* a reopened builtin (`class Module` with a method added) is a class of
          the program too, but its values are the builtin's */
-      if (target >= 0 && !sp_streq(cn, "Hash") && !sp_streq(cn, "Array") &&
+      if (target >= 0 && class_is_builtin_class_reopen(c, target) && !sp_streq(cn, "Hash") && !sp_streq(cn, "Array") &&
           (is_builtin_reopen(c->classes[target].name) || builtin_class_id(c->classes[target].name))) {
         buf_printf(b, "sp_poly_kind_of_builtin(%s, \"%s\")", tvref, cn);
         return 1;
@@ -7220,7 +7345,7 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref,
          sp_bsub_cls_of, and Hash and Array test the builtin's ids, where
          a chain check on cls_id and sp_poly_kind_of_builtin both answered
          false for it beside a class's own is_a? */
-      return emit_poly_isa_test(c, cn, tvref, 0, b);
+      return emit_poly_isa_test(c, cn, target, tvref, 0, b);
     }
     /* Runtime class value (a method param, a non-literal): resolve by the
        class's name at runtime. `argref` is the boxed class; when absent (the
@@ -8689,9 +8814,10 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
      method_legacy_int_abi at bind time; the call site cannot see it. A Method
      that fails either test falls through to the dispatch's NoMethodError
      default rather than being called with an ABI it cannot read. */
-  /* a yielder a Class value's Enumerator.new hands its block
-     (an_pin_value_enum_yielders): `y.yield(...)` is the generator's step */
-  if (c->has_value_enum_new && sp_streq(name, "yield") && tblk < 0) {
+  /* a yielder read as a value (a Class value's Enumerator.new hands its
+     block one, an_pin_value_enum_yielders; a static generator's is read back
+     out of an Array or `(x; y)`): `y.yield(...)` is the generator's step */
+  if (sp_streq(name, "yield") && tblk < 0) {
     Buf yb = {0}, yh = {0};
     buf_printf(&yb, "sp_yielder_yield_v(%d, ", argc);
     if (argc == 0) buf_puts(&yb, "NULL");
@@ -8947,6 +9073,47 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   buf_printf(b, ") { %s _t%d = %s; }\nelse ", arm_pre ? arm_pre : "", tr, ib.p);
   free(ib.p); free(arm_pre);
   if (g_plan_check) pa_observe_at(id, PA_TRIAL, PA_KEY_TRIAL + PT_STR, -1, TY_UNKNOWN, 1);
+  return 1;
+}
+
+/* A Bignum reaching a dispatch of a method the program's Integer reopening
+   defines. The switch's Integer arm is the class's method over a machine
+   Integer, and a Bignum's tag keyed to no arm, so the builtin of the name
+   answered (`bit_length`) or NoMethodError was raised. The call carries a
+   call of its copy typed for a Bignum self (bx_big_call,
+   desugar_builtin_scalar_calls): emitted with the box's Bignum in the
+   receiver's place and the arguments' temps, it is the Bignum's arm. */
+static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
+                                   const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int bc = (int)nt_int(nt, id, "bx_big_call", -1);
+  if (bc < 0 || g_pd_skip == id) return 0;
+  int ban = 0; const int *bav = nt_call_args(nt, bc, &ban);
+  if (!bav || ban != argc + 1 || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
+  if (argc > 0 && (!atmp || !atmp_ty)) return 0;
+  /* (the arguments are read from the temps the dispatch evaluated them
+     into, as the String pre-arm reads them) */
+  for (int a = 0; a < argc; a++)
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) && repr_of(c, argv[a]).as_ty != atmp_ty[a] &&
+        !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
+      return 0;
+  TyKind bt = repr_of(c, bc).as_ty;
+  int slot_o = oint_kind(ret) && node_is_oint(c, id);
+  if (bt == TY_UNKNOWN || (ret != TY_POLY && (bt != ret || slot_o))) return 0;
+  int slot = g_n_argov;
+  view_bind(bav[0], "((sp_Bigint *)_t%d.v.p)", tv);
+  for (int a = 0; a < argc; a++)
+    if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+  size_t sv_pre = g_pre ? g_pre->len : 0;
+  Buf nb; memset(&nb, 0, sizeof nb);
+  emit_expr(c, bc, &nb);
+  view_unbind(slot);
+  char *arm_pre = poly_arm_take_pre(sv_pre);
+  Buf ib; memset(&ib, 0, sizeof ib);
+  if (ret == TY_POLY && bt != TY_POLY) emit_boxed_text(c, bt, nb.p ? nb.p : "0", &ib);
+  else buf_puts(&ib, nb.p ? nb.p : "0");
+  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s _t%d = %s; }\nelse ", tv, arm_pre ? arm_pre : "", tr, ib.p);
+  free(nb.p); free(ib.p); free(arm_pre);
   return 1;
 }
 
@@ -9334,11 +9501,17 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 (exc_um_reentered(id) && exc_gated_acc_fn(name)) ||
                 (nt_kind(nt, fb0) == NK_BlockArgumentNode &&
                  resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1)) ||
-                /* (a reader that leaves any `&b` unused, `x.first(&b)` with a block given: its arm is the
-                   blockless call, as bi_default_probe emits it) */
-                (nt_kind(nt, fb0) == NK_BlockArgumentNode && builtin_read_ignores_block(name))); }
+                /* (a reader that leaves any block unused, `x.first(&b)` with a block given or
+                   `x.take(2) { }`: its arm is the blockless call, as bi_default_probe emits it) */
+                builtin_read_ignores_block(name) ||
+                /* (and the searches given the value to find, which CRuby
+                   reads in place of the block: `x.count(3) { }`) */
+                (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||
+                              sp_streq(name, "find_index") || sp_streq(name, "rindex")))); }
   /* a block call without arguments takes the builtin's arm only for the
-     in-place mutators, which answer the receiver (or nil), into a call
+     in-place mutators, which answer the receiver (or nil), and the Array
+     iterators the analysis types boxed beside a class's method of the name
+     (poly_ary_blk_default_name: sort, rindex, zip, ...), into a call
      answering a box, or run for its effect alone (a statement's, whose
      type the analysis may record as the builtin's own): the others' answer
      (a count, a truth value) is not of the type the analysis recorded for
@@ -9348,7 +9521,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   const BuiltinOp *row = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 0, NULL);
   int gathered = row && (row->flags & BOPF_ARGV);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
-      !(poly_block_mutator_name(name) && (ret == TY_POLY || comp_value_dropped(c, id))) &&
+      !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0)) &&
+        (ret == TY_POLY || comp_value_dropped(c, id))) &&
       !(is_step_call(name) && ret == TY_POLY)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
@@ -9556,7 +9730,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
 int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                            const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b) {
   const char *ahead[CPLAN_ROOT_AHEAD];
-  int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, CPLAN_ROOT_AHEAD, &nahead);
+  int ahead_ci[CPLAN_ROOT_AHEAD];
+  int nahead = 0, mi = tr < 0 ? -1 : cplan_root_default(c, id, ahead, ahead_ci, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
@@ -9571,7 +9746,7 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
   buf_puts(b, " ");
   for (int i = 0; i < nahead; i++) {
     buf_puts(b, i ? " || " : "if (!(");
-    emit_poly_isa_test(c, ahead[i], v, 0, b);
+    emit_poly_isa_test(c, ahead[i], ahead_ci[i], v, 0, b);
   }
   if (nahead) buf_printf(b, ")) { %s _t%d = %s; break; }", arm_pre ? arm_pre : "", tr, nb->p);
   else if (arm_pre) buf_printf(b, "{ %s _t%d = %s; } break;", arm_pre, tr, nb->p);
@@ -10647,9 +10822,6 @@ static int poly_name_takes_handle(Compiler *c, const char *name) {
     for (int j = 0; j < s->nparams; j++) {
       LocalVar *q = s->pnames[j] ? scope_local(s, s->pnames[j]) : NULL;
       if (q && q->is_param && repr_of_slot(c, q).handle) return 1;
-      /* a POLY parameter appended to in place takes a handle argument boxed
-         as the handle (emit_poly_boxed_shared_arg) */
-      if (q && q->is_param && q->type == TY_POLY && (q->poly_lift & POLY_LIFT_APPENDED)) return 1;
     }
   }
   return 0;
@@ -10688,11 +10860,9 @@ static int emit_poly_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa) 
   return 1;
 }
 
-/* Positional `k` into an arm whose parameter is POLY and appended to in
-   place (POLY_LIFT_APPENDED): a String variable that is the shared handle
-   goes over as the handle, boxed, so the arm's `sp_poly_shl` & co. append to
-   the caller's String; the temp's String value, boxed, was a copy, and the
-   appends stayed in it (#6179). 0 for anything else, which boxes the temp. */
+/* Positional `k` into a boxed rest gather: a String variable that is the
+   shared handle goes over as the handle, boxed, so appends through the rest
+   reach the caller's String. 0 for anything else, which boxes the temp. */
 static int emit_poly_boxed_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa) {
   TyKind at = A->atmp_ty[k];
   if (!ty_is_string(at)) return 0;
@@ -10735,8 +10905,6 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
        as a rest's last post (rest_bind_argc) */
     if (L->arg[a] < A->pos_argc) {
       if (repr_of_slot(c, pv).handle && emit_poly_shared_arg(c, A, L->arg[a], pa)) return;
-      if (pt == TY_POLY && pv && (pv->poly_lift & POLY_LIFT_APPENDED) &&
-          emit_poly_boxed_shared_arg(c, A, L->arg[a], pa)) return;
       /* an argument held as its bytes beside the handle it ran as (htmp: a
          sequence in parentheses ending in a shared String variable) goes
          over as that handle, boxed, nil as nil: the bytes boxed were a
@@ -11388,6 +11556,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       emit_poly_prearms0_blk(c, id, name, &ps, ret, tv, tr, blk_tmp0, b);
       /* a genuine String in a slot whose name a user class owns (#4816) */
       emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, ret, tv, tr, b);
+      /* a Bignum, where the program's Integer reopening has the method */
+      emit_poly_bigint_prearm(c, id, 0, NULL, NULL, NULL, ret, tv, tr, b);
       buf_puts(b, "switch (");
       emit_poly_plan_key(c, id, form, tv, name, b);
       buf_puts(b, ") {");
@@ -11610,11 +11780,6 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           }
           else {
             atmp[a] = emit_poly_arg_temp(c, argv[a], at, ar.narrowed == TY_STRBUF, atmp[a], ran, b);
-            /* --share-strings: a setter's boxed value the rule shares is
-               lifted to its handle once, so each arm stores and the call
-               answers that one String (emit_poly_index_call's rule) */
-            if (is_setter_val && a == 0 && at == TY_POLY)
-              buf_printf(b, "_t%d = sp_poly_strbuf_lift(_t%d); ", atmp[a], atmp[a]);
           }
         }
         ran |= subtree_has_side_effect(c, argv[a]);
@@ -11856,6 +12021,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         if (!cplan_poly_has_family(&prearms, PB_STR_SETOP))
           emit_poly_str_prearm(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, tv, tr, b);
       }
+      /* a Bignum, where the program's Integer reopening has the method */
+      if (!has_splat_arg) emit_poly_bigint_prearm(c, id, argc, argv, atmp, atmp_ty, ret, tv, tr, b);
       buf_puts(b, "switch (");
       /* where this switch starts, so its end can tell whether any arm below
          wrote the `default:` label (see the builtin default at the close) */
@@ -15903,7 +16070,10 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
       if (lit_tmp && lit_tmp[a] >= 0) continue;
       if (spread_tail && a == argc - 1) made += !arg_wants_root(c, mt, -1);
       else if (vnode < 0) made += splat_tmp >= 0;
-      else if (!arg_ran_first(vnode, argov_saved) && !arg_wants_root(c, mt, vnode))
+      /* (a value that ran first is a temp; its box for a poly member copies a
+         Rational, Complex or Range into a new cell all the same) */
+      else if (arg_ran_first(vnode, argov_saved)) made += arg_read_boxes_cell(c, mt, vnode);
+      else if (!arg_wants_root(c, mt, vnode))
         made += arg_read_converts(c, mt, vnode) || arg_read_boxes_cell(c, mt, vnode) ||
                 (operand_may_allocate(c, vnode) && !subtree_is_plain_value(c, vnode));
     }
@@ -15951,8 +16121,9 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
         else if (!first && made >= 2 && mv.p && cls->ivar_types[a] == TY_STRBUF &&
                  arg_read_converts(c, TY_STRBUF, vnode))
           emit_rooted_conversion(c, TY_STRBUF, mv.p, b);
-        /* (and so is a read a poly member boxes into a new cell) */
-        else if (!first && made >= 2 && mv.p && arg_read_boxes_cell(c, cls->ivar_types[a], vnode))
+        /* (and so is a read a poly member boxes into a new cell, or a value
+           that ran first, whose box is a new cell too) */
+        else if (made >= 2 && mv.p && arg_read_boxes_cell(c, cls->ivar_types[a], vnode))
           emit_rooted_conversion(c, TY_POLY, mv.p, b);
         else buf_puts(b, mv.p ? mv.p : "");
         free(mv.p);
@@ -16445,7 +16616,31 @@ static TyKind hash_new_local_write_ty(Compiler *c, int id) {
 static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
-  if (argc != 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  if (blk < 0) return 0;
+  if (argc > 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) {
+    int an = 0; const int *av = call_args(nt, id, &an);
+    int pos = 0;
+    for (int ai = 0; ai < an; ai++) {
+      NodeKind ak = nt_kind(nt, av[ai]);
+      if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) return 0;
+      if (ak != NK_KeywordHashNode) pos++;
+    }
+    if (pos > 0) {
+      buf_puts(b, "({ ");
+      for (int ai = 0; ai < an; ai++) {
+        Buf ab, ap; memset(&ab, 0, sizeof ab); memset(&ap, 0, sizeof ap);
+        Buf *sp = g_pre; g_pre = &ap;
+        emit_expr_for_effect(c, av[ai], &ab);
+        g_pre = sp;
+        if (ap.len) buf_puts(b, ap.p);
+        if (ab.len) { buf_puts(b, "(void)("); buf_puts(b, ab.p); buf_puts(b, "); "); }
+        free(ap.p); free(ab.p);
+      }
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); (sp_PolyPolyHash *)NULL; })", pos);
+      return 1;
+    }
+  }
+  if (argc != 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   /* an inlined method's `&b` forwards its caller's block, a literal the arm
      below takes, or none */
   int fwd = resolve_forwarded_block(c, blk);
@@ -16770,10 +16965,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* (the error a dispatcher's no-method arm builds, builtin_new, names
        the class as ::NoMethodError / ::NameError where a nested definition
        shadows the name: that path is the builtin's too) */
-    int reopen_builtin_new = ci >= 0 &&
-                             (rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0)) &&
-                             is_builtin_reopen(key_name(c, recv)) &&
-                             cplan_user_new(c, id, ci) < 0;
+    const char *bcn_new = const_recv_builtin_name(c, recv);
+    int reopen_builtin_new = ci >= 0 && (rk == NK_ConstantReadNode || nt_int(nt, id, "builtin_new", 0) || bcn_new) &&
+                             class_is_builtin_or_standin(c, ci) && cplan_user_new(c, id, ci) < 0;
     /* native (C-backed) class: the declared constructor (see emit_native_ctor) */
     if (!reopen_builtin_new && emit_native_ctor(c, id, ci, argc, argv, b)) { *out = 1; return 1; }
     if (ci >= 0 && c->classes[ci].is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
@@ -16873,9 +17067,9 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_puts(b, ")");
       { *out = 1; return 1; }
     }
-    /* a builtin exception by its whole path: Errno::ENOENT, not "ENOENT" */
+    /* a builtin exception by its whole path (Errno::ENOENT) or builtin alias */
     const char *cn = superclass_builtin_exc_name(c, nt, recv);
-    if (!cn) cn = nt_str(nt, recv, "name");
+    if (!cn) cn = const_recv_builtin_name(c, recv); if (!cn) cn = nt_str(nt, recv, "name");
     if (cn && is_exc_name(cn)) {
       /* a reopening's own initialize runs on the runtime's exception, but
          not for the error a dispatcher's no-method arm builds (builtin_new) */
@@ -17267,21 +17461,20 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        value, so a symbol key round-trips as a symbol (inspect renders `a:`),
        a string as a string, etc. -- faithful for the dynamically-keyed hash a
        default block implies. */
-    if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") >= 0 &&
-        hash_new_block_is_proc(c, id)) {
-      /* A block that needs a frame of its own is a real proc, as analysis
-         decided (hash_new_block_is_proc), with its captures in cells; the
-         hash's default calls it through sp_dyn_hash_dproc, the trampoline a
-         Hash constructed through a Class value already uses, and marks it
-         through dproc_self. */
-      int tp = ++g_tmp;
-      buf_printf(b, "({ sp_Proc *_t%d = ", tp);
-      emit_proc_literal(c, id, b);
-      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
-      { *out = 1; return 1; }
-    }
     if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") >= 0) {
       if (emit_hash_new_block_arg(c, id, argc, b)) { *out = 1; return 1; }
+      if (hash_new_block_is_proc(c, id)) {
+        /* A block that needs a frame of its own is a real proc, as analysis
+           decided (hash_new_block_is_proc), with its captures in cells; the
+           hash's default calls it through sp_dyn_hash_dproc, the trampoline a
+           Hash constructed through a Class value already uses, and marks it
+           through dproc_self. */
+        int tp = ++g_tmp;
+        buf_printf(b, "({ sp_Proc *_t%d = ", tp);
+        emit_proc_literal(c, id, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d); })", tp, tp);
+        { *out = 1; return 1; }
+      }
       int hblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
       int hbody = nt_ref(nt, hblk, "body");
       const char *hp = block_param_name(c, hblk, 0);
@@ -17767,7 +17960,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            (Holder::Target, though a top-level Target exists, #10577; and
            Other::Top2, though M holds a Top2) */
         char wn[512] = "";
-        if ((comp_class_index(c, cn) >= 0 || comp_const(c, cn)) && const_node_class_index(c, recv) < 0)
+        if ((comp_class_c_name_exists(c, cn) || comp_const(c, cn)) && const_node_class_index(c, recv) < 0)
           const_path_written(nt, recv, wn, sizeof wn);
         buf_printf(b, "(sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
                    wn[0] ? wn : cn, ndflt);
@@ -18343,6 +18536,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     int fr = eq_family(rt), fa = eq_family(a0);
     /* Integer#=== a Bignum (either side) compares by value, not the pointer
        identity a plain `==` on the sp_Bigint* would give (#2584). */
+    /* Integer#=== / Rational#=== between a Bignum and a Rational is == */
+    if (emit_bigint_rational_cmp(c, recv, argv[0], "==", b)) return 1;
     if ((rt == TY_INT || rt == TY_BIGINT) && (a0 == TY_INT || a0 == TY_BIGINT) &&
         (rt == TY_BIGINT || a0 == TY_BIGINT)) {
       buf_puts(b, "(sp_bigint_cmp(");
@@ -18696,6 +18891,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       }
     }
     /* bigint == / != */
+    if (emit_bigint_rational_cmp(c, recv, argv[0], eq ? "==" : "!=", b)) return 1;
     if ((rt == TY_BIGINT || a0 == TY_BIGINT) &&
         emit_float_bigint_cmp(c, recv, argv[0], eq ? "==" : "!=", b)) return 1;
     /* ...a C int, so not where a boxed operand's comparison is itself
@@ -19115,6 +19311,13 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        equal. String#== asks only an operand with to_str, Symbol#== is
        identity, and a number hands the question to the Array's ==, which
        answers false for a number unless the program gives Array its own. */
+    /* ...and a String or a Symbol against a Rational or a Complex:
+       String#== asks only an operand with to_str, which neither has */
+    if (recv >= 0 && (rt == TY_STRING || rt == TY_STRBUF || rt == TY_SYMBOL) &&
+        (a0 == TY_RATIONAL || a0 == TY_COMPLEX) && a0r.kind != RK_BOXED) {
+      emit_voided_operands(c, recv, argv[0], eq ? 0 : 1, b);
+      return 1;
+    }
     if (recv >= 0 && (rt == TY_STRING || rt == TY_STRBUF || rt == TY_SYMBOL || rt == TY_INT || rt == TY_FLOAT) &&
         (ty_is_array(a0) || ty_is_obj_array(a0))) {
       int ac_ = comp_core_class(c, CORE_ARRAY);
@@ -20392,7 +20595,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      user `each`, and for an Object or Kernel `each` the plan binds on a
      builtin value: `5.each { }`). */
   CallPlan wp = cplan_user(c, id);
-  int self_ret = wrecv >= 0 && !(wp.mi >= 0 && wp.dispatch == CP_DIRECT) &&
+  /* (a lazy chain's fused each answers nil, and its receiver has no value) */
+  int self_ret = wrecv >= 0 && !(wp.mi >= 0 && wp.dispatch == CP_DIRECT) && !an_lazy_each_fuses(c, id) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
                   (wname && sp_streq(wname, "step") && (comp_ntype(c, wrecv) == TY_FLOAT_RANGE ||
@@ -22583,6 +22787,14 @@ int builtin_cmethod_known(const char *cls, const char *name) {
           (builtin_method_known(cls, name) || is_kernel_module_function(name)));
 }
 
+/* Does builtin cls's class method name take argc positional arguments (a
+   method the arity table lacks, a Kernel function, is taken as taking
+   them)? */
+int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc) {
+  const SpAritySpec *r = cls && name ? arity_spec_find(sp_builtin_cmeth_arity_spec_tbl, cls, name, 0) : NULL;
+  if (!r) return 1;
+  return !(r->min >= 0 && argc < r->min) && !(r->max >= 0 && argc > r->max);
+}
 /* Does any builtin class or module have a class method of this name? */
 static int cmeth_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* (the names sorted at the first ask and searched, not the rows read in turn: it is asked of every call on a class value) */
@@ -23028,7 +23240,7 @@ static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char
   const char *a = cls;
   for (int i = 0; a; a = builtin_ancestor_at(cls, ++i)) {
     if (i > 0 && is_builtin_module_name(a)) continue;
-    int ci = i > 0 ? comp_class_index(c, a) : -1;
+    int ci = i > 0 ? comp_builtin_class_named(c, a) : -1;
     if (ci >= 0 && cplan_cmethod_target(c, id, ci, name, 0) >= 0) return 0;
     if (arity_spec_find(sp_builtin_cmeth_arity_spec_tbl, a, name, 0)) {
       if (kwh && !hash_counted(c, id, a, name, 1, argc)) return 0;
@@ -24681,6 +24893,30 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       return 1;
     }
   }
+  /* chunk_while and slice_when make their block a Proc first: without one
+     they are CRuby's ArgumentError (an_blockless_chunk_raises, which types
+     the call as the Enumerator its block form answers). A boxed value that
+     is no collection is the call's NoMethodError (sp_poly_enum_chk). */
+  if (an_blockless_chunk_raises(c, id)) {
+    int boxed = comp_ntype(c, recv) == TY_POLY;
+    buf_puts(b, "({ ");
+    if (boxed) { buf_puts(b, "(void)sp_poly_enum_chk("); emit_boxed(c, recv, b); buf_printf(b, ", \"%s\")", name); }
+    else emit_expr_for_effect(c, recv, b);
+    buf_puts(b, "; sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"tried to create Proc object without a block\")[1])); (sp_Enumerator *)NULL; })");
+    return 1;
+  }
+  /* A blockless in-place call of an Array or a Hash (map!, select!,
+     keep_if, sort_by!, ...) or a Hash's transform_values / transform_keys:
+     an Enumerator over the items, holding the receiver itself, which its
+     each with a block changes (sp_enum_bang_new) */
+  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && an_blockless_bang_enum_name(name) &&
+      comp_ntype(c, id) == TY_ENUMERATOR &&
+      (ty_is_array(comp_ntype(c, recv)) || ty_is_hash(comp_ntype(c, recv)))) {
+    buf_puts(b, "sp_enum_bang_new(");
+    emit_boxed(c, recv, b);
+    buf_printf(b, ", SPL(\"%s\"))", name);
+    return 1;
+  }
   /* arr.each / arr.reverse_each with no block -> an external Enumerator over a
      snapshot of the array's (boxed) elements. Block-form and chained
      (each.with_index, each.map) uses are matched earlier and never reach here. */
@@ -25172,7 +25408,9 @@ static int emit_object_reopen_vis_refusal(Compiler *c, int id, int vrecv, TyKind
        answers the name as a value (File.join), the builtin tables or its
        class chain have it, or a class value of the program answers it */
     NodeKind vk = nt_kind(c->nt, vrecv);
-    const char *bn = ci < 0 && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(c->nt, vrecv, "parent") < 0)) ? nt_str(c->nt, vrecv, "name") : NULL;
+    const char *bn = ci < 0 ? const_recv_builtin_name(c, vrecv) : NULL;
+    if (!bn && ci < 0 && (vk == NK_ConstantReadNode || (vk == NK_ConstantPathNode && nt_ref(c->nt, vrecv, "parent") < 0)))
+      bn = nt_str(c->nt, vrecv, "name");
     int bid = bn ? builtin_class_id(bn) : 0;
     if (bid && comp_builtin_class_named(c, bn) < 0) {
       int mod = is_builtin_module_name(bn);
@@ -25699,8 +25937,9 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   const char *name = nt_str(nt, id, "name");
   if (recv < 0 || !name || comp_ntype(c, recv) != TY_CLASS ||
-      nt_kind(nt, recv) != NK_ConstantReadNode) return 0;
-  const char *rcn = nt_str(nt, recv, "name");
+      !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  const char *rcn = const_recv_builtin_name(c, recv);
+  if (!rcn) rcn = nt_str(nt, recv, "name");
   if (!rcn || builtin_class_id(rcn) == 0) return 0;
   int rci = const_node_class_index(c, recv);
   return rci < 0 || call_target(c, id, rci, name, CT_CMETHOD, NULL) < 0;
@@ -27676,8 +27915,14 @@ void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *
    answered a constant false for every class it did not list -- `Rational === v`
    was simply never true (#3959). Emits nothing and answers 0 when the name is
    not a class at all. */
-int emit_poly_isa_test(Compiler *c, const char *cn, const char *v, int exact, Buf *b) {
+int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int exact, Buf *b) {
   if (!cn) return 0;
+  /* A non-builtin program class (including one nested in a namespace that
+     shadows a builtin leaf name, such as `Box::String`, or a reassigned
+     constant like `BasicObject = Class.new`) must NOT take the builtin tag
+     fast paths below. Only an unresolved builtin (cid < 0) or a true
+     reopening (`class String; def m`) takes them. */
+  int builtin_fast = cid < 0 || class_is_builtin_class_reopen(c, cid);
   /* CRuby has unified Fixnum into Integer since 2.4, and spinel's own
      Bignum tag is that same visible class (SP_TAG_BIGINT's class name is
      "Integer": lib/spinel_rt.h's poly to_s/class-name switches), so a
@@ -27688,36 +27933,38 @@ int emit_poly_isa_test(Compiler *c, const char *cn, const char *v, int exact, Bu
      is_a? test; found via a poly Integer/Bignum split in a builtins/
      migration, reproduces with zero migration mechanism involved:
      `def wrap(v)=v; wrap(2**80).is_a?(Integer)` answered false). */
-  if (is_integer_class_name(cn)) buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_BIGINT)", v, v);
-  else if (sp_streq(cn, "String")) {
+  if (builtin_fast && is_integer_class_name(cn)) buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_BIGINT)", v, v);
+  else if (builtin_fast && sp_streq(cn, "String")) {
     buf_printf(b, "(sp_rbval_is_string(%s)", v);
     if (exact && program_has_strsub(c)) buf_printf(b, " && !sp_poly_is_str_subclass(%s)", v);
     buf_puts(b, ")");
   }
-  else if (sp_streq(cn, "Float"))    buf_printf(b, "%s.tag == SP_TAG_FLT", v);
-  else if (sp_streq(cn, "Symbol"))   buf_printf(b, "%s.tag == SP_TAG_SYM", v);
-  else if (sp_streq(cn, "NilClass")) buf_printf(b, "%s.tag == SP_TAG_NIL", v);
-  else if (sp_streq(cn, "TrueClass"))  buf_printf(b, "(%s.tag == SP_TAG_BOOL && %s.v.b)", v, v);
-  else if (sp_streq(cn, "FalseClass")) buf_printf(b, "(%s.tag == SP_TAG_BOOL && !%s.v.b)", v, v);
-  else if (sp_streq(cn, "Numeric"))
+  else if (builtin_fast && sp_streq(cn, "Float"))    buf_printf(b, "%s.tag == SP_TAG_FLT", v);
+  else if (builtin_fast && sp_streq(cn, "Symbol"))   buf_printf(b, "%s.tag == SP_TAG_SYM", v);
+  else if (builtin_fast && sp_streq(cn, "NilClass")) buf_printf(b, "%s.tag == SP_TAG_NIL", v);
+  else if (builtin_fast && sp_streq(cn, "TrueClass"))  buf_printf(b, "(%s.tag == SP_TAG_BOOL && %s.v.b)", v, v);
+  else if (builtin_fast && sp_streq(cn, "FalseClass")) buf_printf(b, "(%s.tag == SP_TAG_BOOL && !%s.v.b)", v, v);
+  else if (builtin_fast && sp_streq(cn, "Numeric"))
     buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_FLT || %s.tag == SP_TAG_BIGINT || "
                   "(%s.tag == SP_TAG_OBJ && (%s.cls_id == SP_BUILTIN_RATIONAL || "
                   "%s.cls_id == SP_BUILTIN_BIG_RATIONAL || %s.cls_id == SP_BUILTIN_COMPLEX)))",
                v, v, v, v, v, v, v);
-  else if (sp_streq(cn, "Array")) {
+  else if (builtin_fast && sp_streq(cn, "Array")) {
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id)", v, v);
     /* an Array subclass instance is no instance of Array itself (#7449) */
     if (exact && program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
     buf_puts(b, ")");
   }
-  else if (sp_streq(cn, "Hash"))     buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34))", v, v, v, v);
-  else if (sp_streq(cn, "Encoding")) buf_printf(b, "%s.tag == SP_TAG_ENCODING", v);
+  else if (builtin_fast && sp_streq(cn, "Hash"))     buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34))", v, v, v, v);
+  else if (builtin_fast && sp_streq(cn, "Encoding")) buf_printf(b, "%s.tag == SP_TAG_ENCODING", v);
   else {
-    int cid = comp_class_index(c, cn);
     /* a reopened builtin's entry (`class Time; def m`) is not the class a
        boxed Time carries (SP_BUILTIN_TIME): the runtime ancestry answers
-       for it, as for a builtin with no entry */
-    if (cid >= 0 && is_builtin_reopen(cn) && builtin_class_id(cn) != 0) cid = -1;
+       for it, as for a builtin with no entry. Non-reopen entries (`Box::Time`,
+       `Data = Struct.new`, `BasicObject = Class.new`) and reopened classes
+       that can have program subclasses (`Module`, `Data`, `Comparable`) keep
+       their cid so the program-class and reopen checks below both run. */
+    if (cid >= 0 && class_is_builtin_class_reopen(c, cid) && is_builtin_reopen(cn) && builtin_class_id(cn) != 0) cid = -1;
     if (cid >= 0) {
       /* a class value is an instance of the modules it, or a superclass,
          extends: `[K, N].map { |k| k.is_a?(M) }` */
@@ -32090,34 +32337,14 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   if (env_args >= 0) view_unbind(env_args);
 }
 
-/* `require path` with one argument that is no String literal: its path is
-   known only at run time (sp_require_computed) */
-int require_is_computed(const NodeTable *nt, int id) {
-  const char *cn = nt_str(nt, id, "name");
-  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || !cn || !sp_streq(cn, "require")) return 0;
-  int ac = 0; const int *av = call_args(nt, id, &ac);
-  return ac == 1 && nt_kind(nt, av[0]) != NK_StringNode && nt_kind(nt, av[0]) != NK_SplatNode;
-}
-/* ...and does the program have one, in a reachable scope? */
-static int require_is_computed_any(Compiler *c) {
+/* Does the program have a computed `require` CallNode in a reachable scope? */
+int require_is_computed_any(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id)
     if (require_is_computed(c->nt, id) && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id)) {
       Scope *s = comp_scope_of(c, id);
       if (!s || s->reachable) return 1;
     }
   return 0;
-}
-/* the features the program was compiled with, which a require whose path
-   is known only at run time answers for (sp_require_computed), where the
-   program has one */
-void emit_required_features(Compiler *c, Buf *b) {
-  if (!require_is_computed_any(c)) return;
-  buf_puts(b, "static const char *const sp_required_features[] = {");
-  for (int i = 0; i < g_nrequired_features; i++) {
-    emit_str_literal(b, g_required_features[i]);
-    buf_puts(b, ", ");
-  }
-  buf_printf(b, "NULL };\nstatic const int sp_nrequired_features = %d;\n", g_nrequired_features);
 }
 /* emit_call past its wraps: the copy wrap emits its own call through here */
 static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
@@ -35587,7 +35814,7 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
         snprintf(name, sizeof name, "%.*s", (int)len, a);
         if (is_object_class_name(name)) break;
         a = next;
-        int k = comp_class_index(c, name);
+        int k = comp_builtin_class_named(c, name);
         if (k < 0) continue;
         if (cplan_undefined(c, k, 0, qm) || builtin_ancestor_accessor(c, k, qm)) break;
         if (call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
@@ -36382,22 +36609,13 @@ int strbuf_narrowed_box_mutator(Compiler *c, int id) {
   LocalVar *rl = rs ? scope_local(rs, rn) : NULL;
   return rl && rl->type == TY_POLY;
 }
-/* The narrowed local strbuf_narrowed_box_mutator found under call id, its
-   box lifted to a handle first (sp_poly_strbuf_lift: a plain String's box
-   becomes its handle's), then the call read as a box: the mutation goes to
-   that handle in place, which the value names too. */
+/* The narrowed local strbuf_narrowed_box_mutator found under call id, read
+   as a box: the mutation goes to its handle in place, which the value names
+   too. */
 void emit_narrowed_box_mutator(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int r = nt_ref(nt, id, "receiver");
-  while (r >= 0 && nt_kind(nt, r) == NK_CallNode) r = nt_ref(nt, r, "receiver");
-  Buf lv; memset(&lv, 0, sizeof lv);
-  emit_local_ref(c, r, nt_str(nt, r, "name"), &lv);
-  buf_printf(b, "(%s = sp_poly_strbuf_lift(%s), ", lv.p, lv.p);
   int vc = view_push(c, id, TY_POLY);
   emit_expr(c, id, b);
   view_pop(c, vc);
-  buf_puts(b, ")");
-  free(lv.p);
 }
 
 /* Emit a selected user call on a constant receiver. */
@@ -37158,8 +37376,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      class-method arms, which took a reopened Regexp for a class of the
      program's and refused `Regexp.union` as a class method none defines;
      a class method the program gives Regexp itself still goes there */
-  if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && key_name(c, recv) &&
-      sp_streq(key_name(c, recv), "Regexp")) {
+  if (const_recv_core_class(c, recv) == CORE_REGEXP) {
     int rci = comp_core_class(c, CORE_REGEXP);
     if ((rci < 0 || call_target(c, id, rci, name, CT_CMETHOD, NULL) < 0) &&
         emit_call_regexp_class_arms(c, id, b, nt, name, recv, argc, argv)) return;

@@ -7,7 +7,6 @@
 #include "codegen_poly.h"
 #include "repr.h"
 #include "call_plan.h"
-#include "share.h"
 #include "codegen_call_arms.h"
 
 /* ---- --plan-check: the arms one emitted switch wrote ----
@@ -28,6 +27,16 @@ void emit_penum_kind_test(Buf *b, int tv) {
                 "_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || _t%d.cls_id == SP_BUILTIN_ENUMERATOR || "
                 "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE)",
              tv, tv, tv, tv, tv, tv, tv);
+}
+/* (codegen_internal.h) an Array (or Hash) subclass instance is boxed as its
+   Array (or Hash): one whose class answers `name` itself keys the dispatch
+   to its own arm (emit_poly_dispatch_key_top), so the builtin arm, a block
+   walk over the container included, leaves it alone */
+void emit_arysub_own_name_exclusions(Compiler *c, int id, const char *name, Buf *b, int tv) {
+  if (!name || !program_has_arysub(c)) return;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_ary_root(c, k) >= 0 && !comp_arysub_name_is_array(c, id, k, name))
+      buf_printf(b, " && sp_bsub_cls_of(_t%d) != %d", tv, k);
 }
 
 int pa_begin(int id) {
@@ -2057,8 +2066,10 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
                   " || sp_poly_is_array_kind(_t%d.cls_id)"
                   " || _t%d.cls_id == SP_BUILTIN_RANGE"
-                  " || _t%d.cls_id == SP_BUILTIN_STR_RANGE)) { _t%d = ",
-               tv, tv, tv, tv, tv, tr);
+                  " || _t%d.cls_id == SP_BUILTIN_STR_RANGE)",
+               tv, tv, tv, tv, tv);
+    emit_arysub_own_name_exclusions(c, id, name, b, tv);
+    buf_printf(b, ") { _t%d = ", tr);
     if (ret == TY_POLY) buf_printf(b, "sp_box_poly_array(sp_poly_to_a_arr(_t%d))", tv);
     else buf_printf(b, "sp_poly_to_a_arr(_t%d)", tv);
     buf_puts(b, "; }\nelse ");
@@ -2372,6 +2383,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
          (a Range of Symbols too), over its members. */
       buf_puts(b, "if (");
       emit_penum_kind_test(b, tv);
+      emit_arysub_own_name_exclusions(c, id, name, b, tv);
       buf_printf(b, ") { _t%d = ", tr);
       if (ret == TY_POLY) buf_puts(b, pcall);
       else emit_unbox_text(c, ret, pcall, b);
@@ -2402,7 +2414,9 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     snprintf(icall, sizeof icall, "({ for (sp_int _t%d = 0; _t%d < sp_poly_length(_t%d); _t%d++)"
                                   " sp_penum_call1(_t%d, sp_box_int(_t%d)); _t%d; })",
              ti, ti, tv, ti, blk_tmp0, ti, tv);
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) { _t%d = ", tv, tv, tr);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)", tv, tv);
+    emit_arysub_own_name_exclusions(c, id, name, b, tv);
+    buf_printf(b, ") { _t%d = ", tr);
     if (ret == TY_POLY) buf_puts(b, icall);
     else emit_unbox_text(c, ret, icall, b);
     buf_puts(b, "; }\nelse ");
@@ -3785,9 +3799,9 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
         emit_str_kind_test(c, name, STROWN_PUBLIC, b, "_t%d", tv);
         buf_puts(b, " || ");
       }
-      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)))) "
-                    "{ _t%d = sp_poly_index_poly(_t%d, _t%d); }\nelse ",
-                 tv, tv, tr, tv, atmp[0]);
+      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)", tv, tv);
+      emit_arysub_own_name_exclusions(c, T->id, name, b, tv);
+      buf_printf(b, "))) { _t%d = sp_poly_index_poly(_t%d, _t%d); }\nelse ", tr, tv, atmp[0]);
     }
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INT_BITREF, -1, TY_UNKNOWN, PC_SAME);
     if (ret == TY_POLY)

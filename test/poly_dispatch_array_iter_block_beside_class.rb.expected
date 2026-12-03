@@ -1,0 +1,36 @@
+2
+[:box_rindex, true]
+[1, 2]
+[1, 2]
+[1]
+[:box_uniq!, 1]
+nil
+[:box_zip, 1, 1]
+2
+[:box_bsearch, true]
+1
+:box_bsearch_index
+[[1, 2], [4, 5], [7]]
+[:box_chunk_while, false]
+[[1, 2], [1, 3]]
+[:box_slice_when, false]
+[[true, [1, 3]], [false, [2]], [true, [5]]]
+[:box_chunk, false]
+[0, 10, 20]
+[:box_fill, [], 20]
+[1, 2]
+:box_product
+[1, 2, 3]
+[:box_combination, 2]
+[2, 4]
+[:box_ewo, []]
+[4, 5]
+[:box_first, [2]]
+[4]
+[:box_take, 1]
+2
+[:box_count, [3]]
+[1, 2]
+#<Box 9>
+nil
+FrozenError

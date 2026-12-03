@@ -1141,6 +1141,9 @@ int ty_object_protocol_answers(TyKind rt, TyKind at, const char *name, int argc)
     if (ty_is_array(rt) && ty_is_array(at) && at != rt) return !is_equal;
     if (at == TY_POLY || at == TY_UNKNOWN || at == TY_VOID) return 0;
     if (ty_is_object(at) || ty_is_obj_array(at)) return 0;
+    /* Integer#eql? a Rational, a Complex or a Float: another class, never
+       eql (== compares their values) */
+    if (rt == TY_BIGINT && is_eql && (at == TY_RATIONAL || at == TY_COMPLEX || at == TY_FLOAT)) return 1;
     return ty_object_protocol_family(at) != ty_object_protocol_family(rt);
   }
   /* Proc#=== (a curried one too), Method#=== and Range#=== call, invoke or

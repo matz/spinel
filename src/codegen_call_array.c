@@ -110,8 +110,6 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
   if (handle)
     buf_printf(b, "sp_RbVal _t%d = sp_box_nullable_obj(%s, SP_BUILTIN_STRBUF); SP_GC_ROOT_RBVAL(_t%d); ", tb, ref.p, tb);
   else if (kh < 0) tb = hold_operand(c, ob, TY_POLY, 1, tb, 1, " ", b);
-  if (slot && h.r.kind == RK_BOXED)
-    buf_printf(b, "_t%d = sp_poly_strbuf_lift(_t%d); %s = _t%d; ", tb, tb, ref.p, tb);
   buf_printf(b, "sp_RbVal _t%d = sp_poly_pack_buffer(_t%d, ", tr, ta);
   char fmt[32]; snprintf(fmt, sizeof fmt, "_t%d", tf);
   emit_boxed_text(c, ft, fmt, b);
@@ -264,9 +262,12 @@ int emit_op_array_join(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc == 1) buf_puts(b, rjn.p); else emit_expr(c, recv, b);
   buf_puts(b, ", ");
   /* the separator must be a const char*; a poly separator (e.g. a reader
-     whose ivar widened to poly) is converted with sp_poly_to_s */
+     whose ivar widened to poly, an element read out of a mixed Array) takes
+     CRuby's implicit conversion: nil joins with nothing, a String with its
+     bytes, an object with its #to_str, and anything else is the TypeError.
+     Its #to_s joined with an object's inspect text. */
   if (argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED) {
-    buf_puts(b, "sp_poly_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    buf_puts(b, "sp_poly_arg_str_or_null("); emit_expr(c, argv[0], b); buf_puts(b, ")");
   }
   /* nil is a legal separator (it means ""); false is not. The raw
      emit_expr passed both straight into the const char* slot, and the
@@ -2255,9 +2256,10 @@ static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, cons
     free(cb.p);
   }
   /* (a `<<` a subclass of String, Array or Hash defines: its method first,
-     sp_poly_bsub_op; a super into the builtin's runs the helper) */
+     sp_poly_bsub_op; a super into the builtin's runs the builtin helper) */
   char fn[64];
-  if (bsub_op_call(c, id, "<<")) snprintf(fn, sizeof fn, "sp_poly_bsub_op(\"<<\", sp_poly_shl, ");
+  if (cplan_builtin_call(c, id)) snprintf(fn, sizeof fn, "sp_poly_shl_builtin(");
+  else if (bsub_op_call(c, id, "<<")) snprintf(fn, sizeof fn, "sp_poly_bsub_op(\"<<\", sp_poly_shl, ");
   else snprintf(fn, sizeof fn, "sp_poly_shl(");
   if (arms.p) buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d; %s_t%d = %s_t%d, _t%d); _t%d; })",
                          ta, arg, tr, arms.p, tr, fn, t, ta, tr);
@@ -2282,49 +2284,17 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       repr_of(c, recv).kind == RK_BOXED) {
     /* the hoisted receiver is rooted across its argument and the dispatch:
        sp_poly_shl can reach a user-defined <<, which can reassign the slot
-       the receiver was read from, so the slot-keeping rule of the array
-       arms (push_recv_in_slot) does not hold here */
-    /* A capture wrapper's parameter the append is made to takes the result
-       back, as the statement form does for any local (#3325): a plain String
-       there appends by concat, and sp_poly_shl answers the new box. In value
-       position -- `-> { a << x }` over the block parameter the wrapper
-       (desugar_block_capture_wrap) renamed `__cap_N_a` -- the cell kept the
-       old String and the append was lost. Only a plain String takes the
-       result back: any other receiver answers itself, or, through a user
-       class's own #<<, something that is not the receiver at all. */
-    /* The same holds for any boxed local or ivar a chain starts at: a
-       block's last line (its value goes nowhere, but it is a value), or
-       `r = (x << y)`, left the variable without the append. It takes the
-       result only while it still holds the receiver: an argument that
-       stored a new String there (`@buf << take`) keeps it, as in CRuby.
-       Each step of a chain comes through here, so each stores back before
-       the next argument runs. */
-    const char *rvn = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
-    int slot = rvn && strncmp(rvn, "__cap_", 6) == 0 ? recv : poly_shl_root_slot(c, recv);
-    HolderRef holder;
-    if (slot >= 0 && (!holder_of_node(c, slot, &holder) || holder.r.kind != RK_BOXED)) slot = -1;
+       the receiver was read from. Boxed Strings are mutable sp_String* handles
+       (SP_BUILTIN_STRBUF), so builtin String#<< mutates in place and returns
+       the receiver, and a reopened String#<< must not overwrite the receiver
+       slot with its return value. */
     int se = 0;
     int t = poly_binop_recv_temp(c, recv, argv[0], b, &se);
     Buf ab; memset(&ab, 0, sizeof ab);
-    if (slot < 0) {
-      emit_boxed(c, argv[0], &ab);
-      emit_poly_shl_call(c, id, argv, t, ab.p, b);
-      free(ab.p);
-      buf_puts(b, se ? "; })" : "");
-      c->args_in_call = recv;
-      return 1;
-    }
-    int got = ++g_tmp, cur = ++g_tmp;
-    if (!se) buf_puts(b, "({ ");
-    buf_printf(b, "sp_RbVal _t%d = ", got);
     emit_boxed(c, argv[0], &ab);
     emit_poly_shl_call(c, id, argv, t, ab.p, b);
     free(ab.p);
-    buf_printf(b, "; if (sp_rbval_is_string(_t%d)) { sp_RbVal _t%d = ", t, cur);
-    holder_slot_buf(c, &holder, b);
-    buf_printf(b, "; if (sp_rbval_is_string(_t%d) && sp_rbval_string_bytes(_t%d) == sp_rbval_string_bytes(_t%d)) ", cur, cur, t);
-    holder_slot_buf(c, &holder, b);
-    buf_printf(b, " = _t%d; } _t%d; })", got, got);
+    buf_puts(b, se ? "; })" : "");
     c->args_in_call = recv;
     return 1;
   }

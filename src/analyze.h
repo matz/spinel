@@ -190,6 +190,7 @@ int prog_rescue_runs(const NodeTable *nt, int rescue);
 enum { PROG_RS_MAY, PROG_RS_STARTS, PROG_RS_SURE };
 int prog_rescue_sure(const NodeTable *nt, int st);
 int prog_stmt_quiet(const NodeTable *nt, int st);
+int require_is_computed(const NodeTable *nt, int id);
 int prog_load_path_seeded(const NodeTable *nt);
 void prog_top_stmts(const Compiler *c, void (*fn)(void *ud, int stmt), void *ud);
 int *prog_top_seq(const Compiler *c, int *n, int **file);
@@ -391,12 +392,15 @@ static inline int const_key_differs(Compiler *c, int node) {
    qc_orig_name)? Such a read is that member's: no run-time question of
    which class the path's receiver holds (analyze_infer.c, codegen_expr.c). */
 static inline int const_leaf_bound(Compiler *c, int node) {
-  return nt_str(c->nt, node, "qc_orig_name") != 0 || const_key_differs(c, node);
+  return nt_str(c->nt, node, "qc_orig_name") != 0 || comp_node_explicit_class(c, node) >= 0 || const_key_differs(c, node);
 }
 /* the name a constant node's slot goes by: its entity's key, else the name it carries */
 static inline const char *const_key_at(Compiler *c, int node) {
   const char *k = elab_const_node_key(c, node);
-  return k ? k : nt_key_name(c->nt, node);
+  if (k) return k;
+  int ec = comp_node_explicit_class(c, node);
+  if (ec >= 0 && c->classes[ec].name) return c->classes[ec].name;
+  return nt_key_name(c->nt, node);
 }
 /* The value constant slot the node names (its entity's key, const_key_at),
    or NULL for none registered: the analysis readers ask by node (#10787
@@ -745,6 +749,9 @@ int elab_version_held_row(const LrDef *v, const char *name, int cside);   /* a v
    cplan_class_kernel). */
 enum { KERN_HAS, KERN_LACKS, KERN_CELL };
 int elab_class_kernel(Compiler *c, int cls);
+/* Does class cls's chain, as the record resolves it, surely bring Kernel in: an include of it (through a module too)
+   that surely runs, where elab_class_kernel's KERN_HAS may also be a chain the record cannot tell? */
+int elab_class_includes_kernel(Compiler *c, int cls);
 int elab_is_recorded(const Compiler *c);
 /* Fill out[0..c->nclasses-1] with 1 (superclass chain ends at BasicObject,
    resolving constant aliases and qualified paths), 0 (known non-BasicObject
@@ -1681,6 +1688,8 @@ int an_program_makes_dir(Compiler *c);   /* the program names Dir anywhere */
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
 int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
+int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while / slice_when: ArgumentError */
+int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
@@ -1865,7 +1874,7 @@ int std_stream_boxed(Compiler *c, const char *nm);   /* $stdout/$stderr may hold
 int gvar_has_write(Compiler *c, const char *name);   /* is global name (no `$`) assigned anywhere */
 int std_stream_assigned(Compiler *c, const char *nm);   /* ... or is assigned at all */
 int std_stream_value_classes(Compiler *c, char *set);   /* classes the streams' stores hold; 0: unbounded */
-int std_stream_foreign_writer(Compiler *c, const char *nm);   /* an object output cannot write to */
+int std_stream_foreign_writer(Compiler *c);   /* an object warn cannot write to */
 int std_stream_bare_call_own(Compiler *c, int id, const char *nm);   /* bare nm reaches the program's own */
 int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
 /* The operation (StrhOp, builtin_names.h) call node `call` is on a String

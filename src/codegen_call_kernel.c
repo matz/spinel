@@ -9,7 +9,6 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "implicit_calls.h"
-#include "share.h"
 #include "codegen_call_arms.h"
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
@@ -94,13 +93,19 @@ static const char *kconv_blk_arg(const Compiler *c, int mi) {
   const Scope *s = &c->scopes[mi];
   return s->blk_param && s->blk_param[0] && !s->yields ? ", NULL" : "";
 }
-static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, const char *m2, Buf *b) {
+static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, const char *m2, int want_array, Buf *b) {
   int host = ic_operand_host(c, arg);
   MethodLookup ml;
   int mi = cplan_implied_target(c, host, arg, ci, m1, 0, &ml), d = ml.def_class;
   if (mi < 0 && m2) { m1 = m2; mi = cplan_implied_target(c, host, arg, ci, m2, 0, &ml); d = ml.def_class; }
   if (mi < 0 || !repr_of(c, arg).may_nil) return 0;
+  /* a method with a parameter is called by the runtime's hook, which fills its
+     defaults or raises; the shortcut would call it with none */
+  if (c->scopes[mi].nparams != 0) return 0;
   TyKind rt = (TyKind)c->scopes[mi].ret;
+  /* Kernel#Array takes the method's answer only when it is typed an Array: any
+     other goes through sp_kernel_array, which raises for an answer that is none */
+  if (want_array && !ty_is_array(rt)) return 0;
   char nil_c[64];
   if (!kconv_empty_c(rt, nil_c, sizeof nil_c)) return 0;
   const char *cn = c->classes[d].c_name;
@@ -481,7 +486,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       }
       buf_printf(b, "; _t%d; })", t);
     }
-    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_ary", "to_a", b)) {}
+    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_ary", "to_a", 1, b)) {}
     /* Kernel#Array asks the object for #to_ary, then #to_a (#3721) */
     else if (ty_is_object(at) &&
              (cplan_implied_target(c, id, av[0], ty_object_class(at), "to_ary", CIT_TABLE, NULL) >= 0 ||
@@ -490,6 +495,15 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       const char *anm = cplan_implied_target(c, id, av[0], acid, "to_ary", CIT_TABLE, NULL) >= 0 ? "to_ary" : "to_a";
       MethodLookup aml = { .def_class = -1 };
       int ami = cplan_implied_target(c, id, av[0], acid, anm, CIT_TABLE, &aml), adef = aml.def_class;
+      /* a method typed to answer no Array (a String, a poly value, nil among
+         its answers) is asked by the runtime, which raises CRuby's TypeError
+         for an answer that is no Array and tries to_a for nil; and a method
+         with a parameter is called by the runtime's hook, which fills its
+         defaults or raises CRuby's ArgumentError for one it cannot fill */
+      if (!ty_is_array((TyKind)c->scopes[ami].ret) || c->scopes[ami].nparams != 0) {
+        buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")");
+        return 1;
+      }
       if (expr_is_held_ref(c, av[0])) {
         buf_printf(b, "%s((sp_%s *)(", mc_method(c, &c->scopes[ami]), c->classes[adef].c_name);
         emit_expr(c, av[0], b); buf_printf(b, ")%s)", kconv_blk_arg(c, ami));
@@ -533,7 +547,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, av[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH) : _t%d; })", th, th, th);
     }
-    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_hash", NULL, b)) {}
+    else if (ty_is_object(at) && emit_kconv_obj_nil(c, av[0], ty_object_class(at), "to_hash", NULL, 0, b)) {}
     /* an object answers through its own #to_hash (#3721) */
     else if (ty_is_object(at) &&
              cplan_implied_target(c, id, av[0], ty_object_class(at), "to_hash", CIT_TABLE, NULL) >= 0) {
@@ -1527,25 +1541,22 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-/* Kernel#require and #require_relative that reach codegen (BOPE_KERNEL_REQUIRE, stage 4): compile-time directives.
-   Top-level ones are textually spliced away before codegen, and native libs are provided by
-   the runtime. One that still reaches codegen -- indented inside an `if`,
-   module, or method body -- is a runtime no-op (it would otherwise be an
-   unsupported CallNode). Returns nil in value position via emit_boxed. */
+/* Kernel#require and #require_relative that reach codegen as a CallNode
+   (BOPE_KERNEL_REQUIRE, stage 4): normal requires are lowered to LoadNodes
+   by spinel_parse.c; a CallNode that still reaches here (for example a
+   rewritten send or a non-path argument) searches sp_load_candidates through
+   sp_require_search when computed, or returns false (0). */
 int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int id = x->id;
   if (x->recv >= 0) return 0;
-  /* a path known only at run time: a file the program was compiled
-     with is already loaded, any other is CRuby's LoadError (the
-     features each require named, g_required_features) */
   if (require_is_computed(nt, id)) {
     int ac = 0; const int *av = call_args(nt, id, &ac);
-    TyKind pt = comp_ntype(c, av[0]);
-    buf_puts(b, "(sp_require_computed(");
-    if (pt == TY_STRING) emit_expr(c, av[0], b);
+    Repr ar = repr_of(c, av[0]);
+    buf_puts(b, "sp_require_search(sp_str_or_empty(SP_STR_B(");
+    if (ar.as_ty == TY_STRING) emit_expr(c, av[0], b);
     else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-    buf_puts(b, ", sp_required_features, sp_nrequired_features), 0)");
+    buf_puts(b, ")), sp_load_candidates, sp_nload_candidates, NULL, 0, sp_Kernel_require)");
     return 1;
   }
   buf_puts(b, "0");

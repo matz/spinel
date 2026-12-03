@@ -11,7 +11,6 @@
 #include "analyze_internal.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "share.h"
 #include <stdio.h>
 #include <string.h>
 

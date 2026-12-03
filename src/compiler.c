@@ -2,7 +2,6 @@
 #include <assert.h>
 #include "compiler.h"
 #include "sp_strtab.h"
-#include "share.h"
 #include "repr.h"
 #include "order_plan.h"
 #include "analyze.h"
@@ -139,7 +138,6 @@ AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
   X(strbuf_box,           unsigned char) \
   X(strbuf_handle_demand, unsigned char) \
   X(strbuf_read_raw,      unsigned char) \
-  X(poly_strbuf_lift,     unsigned char) \
   X(nil_tested,           unsigned char) \
   X(head_held,            unsigned char) \
   X(value_discarded,      unsigned char) \
@@ -172,7 +170,14 @@ static void comp_resize_node_arrays(Compiler *c, int n) {
 #undef GROW_ZERO
   c->norigin = sp_xrealloc(c->norigin, sizeof(int) * (size_t)n);
   c->node_cbody = sp_xrealloc(c->node_cbody, sizeof(int) * (size_t)n);
-  for (int i = old; i < n; i++) { c->norigin[i] = -1; c->node_cbody[i] = -1; }
+  c->node_class = sp_xrealloc(c->node_class, sizeof(int) * (size_t)n);
+  c->node_class_epoch = sp_xrealloc(c->node_class_epoch, sizeof(uint32_t) * (size_t)n);
+  for (int i = old; i < n; i++) {
+    c->norigin[i] = -1;
+    c->node_cbody[i] = -1;
+    c->node_class[i] = CLASS_REF_NONE;
+    c->node_class_epoch[i] = 0;
+  }
   c->node_cap = n;
 }
 
@@ -182,6 +187,8 @@ static void comp_free_node_arrays(Compiler *c) {
 #undef FREE_ARR
   free(c->norigin);
   free(c->node_cbody);
+  free(c->node_class);
+  free(c->node_class_epoch);
 }
 
 Compiler *comp_new(const NodeTable *nt) {
@@ -190,6 +197,7 @@ Compiler *comp_new(const NodeTable *nt) {
   c->nt = nt;
   if (g_method_table_check) c->mtab = mtab_new();
   c->toplevel_class = -1;
+  c->node_class_gen = 1;
   c->an.nn_builtin_call = -1;
   c->an.yvt_mi_init = -1;
   c->an.yvt_mi_init_mi = -1;
@@ -597,7 +605,6 @@ static void free_lv_vec(LocalVar *v, int n) {
 #define CLASS_IVAR_ARRAYS(X) \
   X(ivar_types,               TyKind) \
   X(ivar_str_shared,          unsigned char) \
-  X(ivar_elems_shared,        unsigned char) \
   X(ivar_int_table,           unsigned char) \
   X(ivar_oa_type,             TyKind) \
   X(ivar_oa_seed,             int) \
@@ -726,6 +733,7 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->nver_late; i++) free(c->ver_late[i].name);
   free(c->ver_late); c->ver_late = NULL; c->nver_late = 0;
   ver_hold_free(c);
+  ver_active_free(c);
   name_owners_free(c);
   main_chain_free(c);
   ver_chain_free(c);
@@ -797,6 +805,7 @@ void comp_free(Compiler *c) {
   free(c->class_next);
   free(c->class_def_head);
   free(c->class_def_next);
+  free(c->class_cname_slots);
   free(c->cls_value);
   free_lv_vec(c->gvars, c->ngvars);
   free_str_vec(c->gvar_alias_from, c->ngvar_aliases);
@@ -1004,22 +1013,56 @@ static int class_path_key(Compiler *c, int k, char *out, size_t cap) {
 static struct { const ClassInfo *base; int n, cap; unsigned epoch; int *slot; } cpk_tab = { NULL, -1, 0, 0, NULL };
 static unsigned cpk_epoch;
 void comp_class_path_moved(void) { cpk_epoch++; }
-static int class_with_path_key(Compiler *c, const char *p) {
-  if (cpk_tab.base != c->classes || cpk_tab.n != c->nclasses || cpk_tab.epoch != cpk_epoch) {
-    int cap = 64;
-    while (cap < c->nclasses * 2) cap *= 2;
-    free(cpk_tab.slot);
-    cpk_tab.slot = sp_xmalloc(sizeof(int) * (size_t)cap);
-    for (int i = 0; i < cap; i++) cpk_tab.slot[i] = -1;
-    for (int k = 0; k < c->nclasses; k++) {
-      char kp[512];
-      if (!class_path_key(c, k, kp, sizeof kp)) continue;
-      unsigned j = sp_strhash(kp) & (unsigned)(cap - 1);
-      while (cpk_tab.slot[j] >= 0) j = (j + 1) & (unsigned)(cap - 1);
-      cpk_tab.slot[j] = k;
-    }
-    cpk_tab.base = c->classes; cpk_tab.n = c->nclasses; cpk_tab.cap = cap; cpk_tab.epoch = cpk_epoch;
+void comp_class_path_moved_at(int ci) { if (ci < cpk_tab.n) cpk_epoch++; }
+static void ruby_path_to_key(const char *path, char *out, size_t cap) {
+  if (path[0] == ':' && path[1] == ':') path += 2;
+  size_t j = 0;
+  for (const char *p = path; *p && j + 2 < cap; ) {
+    if (p[0] == ':' && p[1] == ':') { out[j++] = '_'; out[j++] = '_'; p += 2; }
+    else out[j++] = *p++;
   }
+  out[j] = 0;
+}
+static void cpk_insert_one(int *slot, int cap, const char *key, int k) {
+  unsigned j = sp_strhash(key) & (unsigned)(cap - 1);
+  while (slot[j] >= 0) {
+    if (slot[j] == k) return;
+    j = (j + 1) & (unsigned)(cap - 1);
+  }
+  slot[j] = k;
+}
+static void cpk_insert_class(Compiler *c, int k) {
+  if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) return;
+  char kp[512];
+  int have_kp = class_path_key(c, k, kp, sizeof kp);
+  if (have_kp) cpk_insert_one(cpk_tab.slot, cpk_tab.cap, kp, k);
+  const char *rnc = c->classes[k].ruby_name_cache;
+  if (rnc && *rnc) {
+    char rk[512];
+    ruby_path_to_key(rnc, rk, sizeof rk);
+    if (rk[0] && (!have_kp || !sp_streq(rk, kp)))
+      cpk_insert_one(cpk_tab.slot, cpk_tab.cap, rk, k);
+  }
+}
+static void cpk_ensure(Compiler *c) {
+  if (cpk_tab.base == c->classes && cpk_tab.epoch == cpk_epoch &&
+      cpk_tab.n >= 0 && cpk_tab.n <= c->nclasses && c->nclasses * 4 <= cpk_tab.cap) {
+    if (cpk_tab.n < c->nclasses) {
+      for (int k = cpk_tab.n; k < c->nclasses; k++) cpk_insert_class(c, k);
+      cpk_tab.n = c->nclasses;
+    }
+    return;
+  }
+  int cap = 64;
+  while (cap < c->nclasses * 4) cap *= 2;
+  free(cpk_tab.slot);
+  cpk_tab.slot = sp_xmalloc(sizeof(int) * (size_t)cap);
+  for (int i = 0; i < cap; i++) cpk_tab.slot[i] = -1;
+  cpk_tab.base = c->classes; cpk_tab.n = c->nclasses; cpk_tab.cap = cap; cpk_tab.epoch = cpk_epoch;
+  for (int k = 0; k < c->nclasses; k++) cpk_insert_class(c, k);
+}
+static int class_with_path_key(Compiler *c, const char *p) {
+  cpk_ensure(c);
   for (unsigned j = sp_strhash(p) & (unsigned)(cpk_tab.cap - 1); cpk_tab.slot[j] >= 0; j = (j + 1) & (unsigned)(cpk_tab.cap - 1)) {
     char kp[512];
     int k = cpk_tab.slot[j];
@@ -1036,17 +1079,43 @@ int comp_class_at_ruby_path(Compiler *c, const char *path) {
      class declared as "IO::Buffer", a class under a builtin) by the Ruby
      name it carries */
   char key[512];
-  size_t j = 0;
-  for (const char *p = path; *p && j + 2 < sizeof key; ) {
-    if (p[0] == ':' && p[1] == ':') { key[j++] = '_'; key[j++] = '_'; p += 2; }
-    else key[j++] = *p++;
+  ruby_path_to_key(path, key, sizeof key);
+  cpk_ensure(c);
+  int fallback = -1;
+  for (unsigned j = sp_strhash(key) & (unsigned)(cpk_tab.cap - 1); cpk_tab.slot[j] >= 0; j = (j + 1) & (unsigned)(cpk_tab.cap - 1)) {
+    int k = cpk_tab.slot[j];
+    if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) continue;
+    char kp[512];
+    if (class_path_key(c, k, kp, sizeof kp) && sp_streq(kp, key)) {
+      const char *rn = class_ruby_name(c, k);
+      if (rn && sp_streq(rn, path)) return k;
+    }
+    if ((fallback < 0 || k < fallback) && c->classes[k].ruby_name_cache &&
+        sp_streq(c->classes[k].ruby_name_cache, path))
+      fallback = k;
   }
-  key[j] = 0;
-  int k = class_with_path_key(c, key);
-  if (k >= 0 && !(c->classes[k].ruby_name_cache && !sp_streq(c->classes[k].ruby_name_cache, path))) return k;
-  for (int i = 0; i < c->nclasses; i++)
-    if (c->classes[i].ruby_name_cache && sp_streq(c->classes[i].ruby_name_cache, path)) return i;
-  return -1;
+  return fallback;
+}
+int comp_class_for_ext_entry(Compiler *c, const char *cls) {
+  int ci2 = comp_class_at_ruby_path(c, cls);
+  if (ci2 < 0 && cls && !strstr(cls, "::")) {
+    for (int k = 0; k < c->nclasses && ci2 < 0; k++)
+      if (c->classes[k].name && sp_streq(c->classes[k].name, cls)) ci2 = k;
+  }
+  if (ci2 < 0 && cls && !strstr(cls, "::")) {
+    int hit = -1, nhits = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      const char *rn = class_ruby_name(c, k);
+      const char *lf = rn ? strrchr(rn, ':') : NULL;
+      lf = lf ? lf + 1 : rn;
+      if (lf && sp_streq(lf, cls)) {
+        hit = k;
+        nhits++;
+      }
+    }
+    if (nhits == 1) ci2 = hit;
+  }
+  return ci2;
 }
 /* The constant class k owns under NM (comp_const_tail_cands above), or -1:
    the one keyed by k's whole path (A__M__NM) first. Otherwise the first, in
@@ -1122,7 +1191,12 @@ LocalVar *comp_const(Compiler *c, const char *name) {
   int i = const_index_raw(c, name);
   return i >= 0 ? &c->consts[i] : NULL;
 }
-LocalVar *comp_const_intern(Compiler *c, const char *name) { return lv_intern(&c->consts, &c->nconsts, &c->cconsts, name); }
+LocalVar *comp_const_intern(Compiler *c, const char *name) {
+  int prev = c->nconsts;
+  LocalVar *lv = lv_intern(&c->consts, &c->nconsts, &c->cconsts, name);
+  if (c->nconsts != prev) comp_node_class_invalidate(c);
+  return lv;
+}
 
 /* Intern a symbol name of a known BYTE length. A symbol's name may hold a NUL
    -- `:"a\0b"` -- and the node table carries it, so the compiler has to as
@@ -1472,14 +1546,113 @@ static void class_hash_add(Compiler *c, int i) {
 }
 
 /* Class k lies inside class encl (a header under another's body, or
-   `class A::B`). comp_class_new gave it the core slot its leaf names when
-   it was the first of that name, but a nested `Foo::Process` is not
-   Process: the slot is released, left to the top-level class (made later
-   or never: Process, GC and Random have none of the program's). */
+   `class A::B`). comp_class_new gave it the builtin flag and core slot its
+   leaf names when it was registered, but a nested `Foo::Process` is not
+   Process: both are cleared and the slot is left to the top-level class
+   (made later or never: Process, GC and Random have none of the program's). */
+void comp_node_class_invalidate(Compiler *c) {
+  if (!c) return;
+  if (++c->node_class_gen >= UINT32_MAX - 1u) {
+    for (int i = 0; i < c->node_cap; i++)
+      if (c->node_class_epoch[i] != UINT32_MAX) c->node_class_epoch[i] = 0;
+    c->node_class_gen = 1;
+  }
+}
+
+void comp_node_set_class(Compiler *c, int id, int ref) {
+  if (!c || id < 0) return;
+  if (id >= c->node_cap) comp_resize_node_arrays(c, c->nt && c->nt->count > id ? c->nt->count : id + 1);
+  int changed = c->node_class_epoch[id] != UINT32_MAX || c->node_class[id] != ref;
+  c->node_class[id] = ref;
+  c->node_class_epoch[id] = UINT32_MAX;
+  if (changed && c->node_class_ready) comp_node_class_invalidate(c);
+}
+
+int comp_class_ref_from_core(const Compiler *c, int core) {
+  if (core < 0 || core >= CORE_N) return CLASS_REF_NONE;
+  int ci = c->core_cls[core];
+  return ci >= 0 ? ci : CLASS_REF_CORE(core);
+}
+
+int comp_class_ref_core(const Compiler *c, int ref) {
+  if (CLASS_REF_IS_CORE(ref)) {
+    int core = CLASS_REF_TO_CORE(ref);
+    return core >= 0 && core < CORE_N ? core : -1;
+  }
+  if (ref >= 0 && ref < c->nclasses) return c->classes[ref].core_slot;
+  return -1;
+}
+
+const char *comp_class_ref_name(const Compiler *c, int ref) {
+  if (ref >= 0 && ref < c->nclasses) return c->classes[ref].name;
+  if (CLASS_REF_IS_CORE(ref)) return core_class_name(CLASS_REF_TO_CORE(ref));
+  return NULL;
+}
+
+int comp_class_ref_is_module(Compiler *c, int ref) {
+  if (ref >= 0 && ref < c->nclasses) return comp_class_is_module(c, &c->classes[ref]);
+  if (CLASS_REF_IS_CORE(ref)) return builtin_core_is_module(CLASS_REF_TO_CORE(ref));
+  return 0;
+}
+
+int comp_class_ref_enclosing(const Compiler *c, int ref) {
+  if (ref >= 0 && ref < c->nclasses) {
+    int e = c->classes[ref].enclosing_class;
+    if (e >= 0) return e;
+    int core = c->classes[ref].core_slot;
+    return core >= 0 ? comp_class_ref_from_core(c, builtin_core_enclosing(core)) : CLASS_REF_NONE;
+  }
+  if (CLASS_REF_IS_CORE(ref)) {
+    int enc = builtin_core_enclosing(CLASS_REF_TO_CORE(ref));
+    return enc >= 0 ? comp_class_ref_from_core(c, enc) : CLASS_REF_NONE;
+  }
+  return CLASS_REF_NONE;
+}
+
+int comp_class_ref_parent(Compiler *c, int ref) {
+  if (ref >= 0 && ref < c->nclasses) {
+    if (c->classes[ref].parent >= 0) return c->classes[ref].parent;
+    if (c->classes[ref].core_slot >= 0) {
+      int pc = builtin_core_parent(c->classes[ref].core_slot);
+      return pc >= 0 ? comp_class_ref_from_core(c, pc) : CLASS_REF_NONE;
+    }
+    if (comp_class_is_module(c, &c->classes[ref])) return CLASS_REF_NONE;
+    return comp_class_ref_from_core(c, CORE_OBJECT);
+  }
+  if (CLASS_REF_IS_CORE(ref)) {
+    int pc = builtin_core_parent(CLASS_REF_TO_CORE(ref));
+    return pc >= 0 ? comp_class_ref_from_core(c, pc) : CLASS_REF_NONE;
+  }
+  return CLASS_REF_NONE;
+}
+
+int comp_class_ref_is_a(Compiler *c, int sub, int anc) {
+  if (sub == CLASS_REF_NONE || anc == CLASS_REF_NONE) return 0;
+  if (sub == anc) return 1;
+  int sc = comp_class_ref_core(c, sub), ac = comp_class_ref_core(c, anc);
+  if (sc >= 0 && ac >= 0) return builtin_core_is_a(sc, ac);
+  if (sub >= 0 && anc >= 0 && is_descendant(c, sub, anc)) return 1;
+  if (sub >= 0 && ac >= 0 && !comp_class_is_module(c, &c->classes[sub])) {
+    int top = sub;
+    for (int d = 0; d <= c->nclasses && c->classes[top].parent >= 0; d++) top = c->classes[top].parent;
+    int tc = c->classes[top].core_slot >= 0 ? c->classes[top].core_slot : CORE_OBJECT;
+    return builtin_core_is_a(tc, ac);
+  }
+  return 0;
+}
+
 void comp_class_nested(Compiler *c, int k, int encl) {
   c->classes[k].enclosing_class = encl;
-  int core = c->classes[k].core_slot;
-  if (comp_class_in_namespace(c, k) && core >= 0 && c->core_cls[core] == k) c->core_cls[core] = -1;
+  comp_class_path_moved_at(k);
+  if (comp_class_in_namespace(c, k)) {
+    int core = c->classes[k].core_slot;
+    if (core >= 0 && c->core_cls[core] == k) c->core_cls[core] = -1;
+    if (!c->classes[k].name || !strstr(c->classes[k].name, "::")) {
+      c->classes[k].is_builtin_const = 0;
+      c->classes[k].core_slot = -1;
+    }
+  }
+  comp_node_class_invalidate(c);
 }
 
 /* See compiler.h. Object's body is the top level's: CRuby's Object holds
@@ -1515,6 +1688,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
   if (nt_int(c->nt, def_node, "class_new_anonymous", 0) || class_def_builder(c->nt, def_node) >= 0) c->has_anonymous_classes = 1;
   ci->parent = -1;
   ci->enclosing_class = -1;
+  comp_node_class_invalidate(c);
   return ci;
 }
 
@@ -1522,6 +1696,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
 void comp_class_relink(Compiler *c) {
   for (int b = 0; b < c->class_buckets; b++) c->class_head[b] = -1;
   for (int k = 0; k < c->nclasses; k++) class_hash_link(c, k);
+  comp_node_class_invalidate(c);
 }
 /* Class i takes the name `name` in place of the one comp_class_new gave it,
    and the C name made of it. A lookup by name finds it under the new
@@ -1533,9 +1708,13 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   free(ci->c_name);
   ci->c_name = NULL;
   ci->c_name = sp_class_c_name(c, name);
-  ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name);
-  ci->core_slot = (short)builtin_core_class_slot(name);
+  c->class_cname_n = 0;
+  int nested_leaf = comp_class_in_namespace(c, i) && (!name || !strstr(name, "::"));
+  ci->is_builtin_const = !nested_leaf && (is_builtin_class_name(name) || is_builtin_module_const_name(name));
+  ci->core_slot = nested_leaf ? -1 : (short)builtin_core_class_slot(name);
+  comp_class_path_moved_at(i);
   comp_touch_class(i);
+  comp_node_class_invalidate(c);
 }
 
 /* The compiler's top-level pseudo-class is made only when first needed. */
@@ -1552,19 +1731,43 @@ int comp_any_computed_ivar_set(Compiler *c) {
   return 0;
 }
 
-/* The class named `name`, its lowest index (the first definition) when
-   two have it; -1 for none. SPINEL_ELAB_CHECK=1 also scans the classes
-   and reports where the hash answers otherwise. */
-int comp_class_index(Compiler *c, const char *name) {
-  if (!name) return -1;
-  int i = class_hash_find(c, name);
-  if (c->class_hash_check) {
-    int k = 0;
-    while (k < c->nclasses && !(c->classes[k].name && sp_streq(c->classes[k].name, name))) k++;
-    if (k == c->nclasses) k = -1;
-    if (k != i) fprintf(stderr, "spinel: class index check: %s is class %d, the scan finds %d\n", name, i, k);
+int comp_class_c_name_exists(Compiler *c, const char *name) {
+  return c && name && class_hash_find(c, name) >= 0;
+}
+
+int comp_class_mangled_name_exists(Compiler *c, const char *mangled) {
+  if (!c || !mangled || c->nclasses <= 0) return 0;
+  if (c->class_cname_n != c->nclasses) {
+    int start = 0;
+    if (c->class_cname_n > 0 && c->class_cname_n < c->nclasses && c->nclasses * 2 <= c->class_cname_cap) {
+      start = c->class_cname_n;
+    } else {
+      int need = 16;
+      while (need < c->nclasses * 2) need *= 2;
+      if (need > c->class_cname_cap) {
+        free(c->class_cname_slots);
+        c->class_cname_slots = sp_xmalloc(sizeof(int) * (size_t)need);
+        c->class_cname_cap = need;
+      }
+      memset(c->class_cname_slots, 0, sizeof(int) * (size_t)c->class_cname_cap);
+    }
+    unsigned mask = (unsigned)(c->class_cname_cap - 1);
+    for (int i = start; i < c->nclasses; i++) {
+      const char *cn = c->classes[i].c_name;
+      if (!cn) continue;
+      unsigned h = sp_strhash(cn) & mask;
+      while (c->class_cname_slots[h]) {
+        if (sp_streq(c->classes[c->class_cname_slots[h] - 1].c_name, cn)) break;
+        h = (h + 1) & mask;
+      }
+      if (!c->class_cname_slots[h]) c->class_cname_slots[h] = i + 1;
+    }
+    c->class_cname_n = c->nclasses;
   }
-  return i;
+  unsigned mask = (unsigned)(c->class_cname_cap - 1);
+  for (unsigned h = sp_strhash(mangled) & mask; c->class_cname_slots[h]; h = (h + 1) & mask)
+    if (sp_streq(c->classes[c->class_cname_slots[h] - 1].c_name, mangled)) return 1;
+  return 0;
 }
 
 /* The lowest-index class whose def_node is node, -1 for none, and the next
@@ -1608,7 +1811,7 @@ int comp_core_class(const Compiler *c, int k) {
    has is looked up by name as before (#10793) */
 int comp_builtin_class_named(Compiler *c, const char *name) {
   int k = builtin_core_class_slot(name);
-  return k >= 0 ? comp_core_class(c, k) : comp_class_index(c, name);
+  return k >= 0 ? comp_core_class(c, k) : comp_class_at_ruby_path(c, name);
 }
 
 static unsigned name_idx_hash(const char *s) { return sp_strhash(s); }
@@ -2275,13 +2478,13 @@ int comp_cmethod_in_class(Compiler *c, int class_id, const char *name) {
 static unsigned cmc_shape = 0;
 void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (a parent link or an alias: every answer may read a chain) */
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
-typedef struct { char *name; unsigned hash; unsigned char def_mask; int sid[5]; } CmcSlot;
+typedef struct { char *name; unsigned hash; unsigned char def_mask; int sid[6]; } CmcSlot;
 typedef struct { int *resp; int n; } CmcResp;
 static CmcSlot *cmc_slots;
 static CmcResp *cmc_resp;
 static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
-static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at;
+static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at, cmc_vis_at;
 static int cmc_nscopes = -1, cmc_nclasses = -1;
 enum { CMC_PCACHE_N = 1024 };
 static struct { const char *name; int j; unsigned epoch; char miss[24]; } cmc_pcache[CMC_PCACHE_N];
@@ -2362,7 +2565,7 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
   cmc_slots[j].name = sp_xstrdup(name);
   cmc_slots[j].hash = h0;
   cmc_slots[j].def_mask = mask_bits;
-  for (int s = 0; s < 5; s++) cmc_slots[j].sid[s] = -1;
+  for (int s = 0; s < 6; s++) cmc_slots[j].sid[s] = -1;
   cmc_nnames++;
   return (int)j;
 }
@@ -2390,26 +2593,30 @@ static void cmc_def_populate(Compiler *c) {
     for (int i = 0; i < ci->naliases; i++) {
       const char *an = ci->alias_new[i];
       if (!an) continue;
-      unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3));
+      unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
       cmc_slot_add(an, bits);
     }
     for (int i = 0; i < ci->nreaders; i++)
       if (ci->readers[i]) cmc_slot_add(ci->readers[i], 1u << 3);
     for (int i = 0; i < ci->nwriters; i++)
       if (ci->writers[i]) cmc_slot_add(ci->writers[i], 1u << 4);
+    for (int i = 0; i < ci->nvis; i++)
+      if (ci->vis_names[i]) cmc_slot_add(ci->vis_names[i], 1u << 5);
   }
 }
-/* (is_cm is 0 the instance side, 1 the class side, 2 a capture's, and 3 and 4
-   the reader and writer chains of accessor_chain; a reader or a writer added
-   (comp_table_gen) drops the answers too.) */
+/* (is_cm is 0 the instance side, 1 the class side, 2 a capture's, 3 and 4
+   the reader and writer chains of accessor_chain, and 5 comp_method_vis_declared;
+   a reader, writer or visibility added drops the answers too.) */
 /* The slot of name in the pre-populated table, -1 when the memo cannot be
    trusted now, or -2 when no class defines/aliases `name` at all. */
 static int cmc_slot_idx(Compiler *c, const char *name) {
   if (!sm_frozen || mv_n || !name || c->nclasses <= 0) return -1;
   if (cmc_c != c || cmc_gen != sm_gen || cmc_shape_at != cmc_shape ||
-      cmc_nscopes != c->nscopes || cmc_nclasses != c->nclasses || cmc_table_at != comp_table_gen) {
+      cmc_nscopes != c->nscopes || cmc_nclasses != c->nclasses || cmc_table_at != comp_table_gen ||
+      cmc_vis_at != comp_vis_gen) {
     cmc_clear();
     cmc_c = c; cmc_gen = sm_gen; cmc_shape_at = cmc_shape; cmc_table_at = comp_table_gen;
+    cmc_vis_at = comp_vis_gen;
     cmc_nscopes = c->nscopes; cmc_nclasses = c->nclasses;
     cmc_def_populate(c);
   }
@@ -3201,6 +3408,7 @@ void comp_cmethod_vis_set(ClassInfo *ci, const char *name, int kind) {
 }
 
 void comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind) {
+  comp_vis_gen++;
   vis_table_set(&ci->xcm_vis_names, &ci->xcm_vis_kinds, &ci->nxcm_vis, &ci->cxcm_vis, name, kind);
 }
 
@@ -3249,43 +3457,59 @@ static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, in
    (register_method_visibility records it), so the alias's own name is looked
    up before the name it resolves to. */
 int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *at) {
+  int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, 5) : -1;
+  if (sid == -2) return SP_VIS_PUBLIC;
+  if (sid >= 0) {
+    int kdc = -1, kv = cmc_get(sid, class_id, &kdc);
+    if (kv != -2) {
+      if (kdc >= 0 && at) *at = kdc;
+      return kv;
+    }
+  }
   const char *alias = name;
-  int v = vis_declared_in_chain(c, class_id, alias, at);
-  if (v >= 0) return v;
-  name = comp_resolve_alias(c, class_id, name);
-  if (name != alias && (v = vis_declared_in_chain(c, class_id, name, at)) >= 0) return v;
-  int mi = comp_method_in_chain(c, class_id, name, NULL);
-  /* an attribute a module declares (`attr_reader :x; private :x` in it) is
-     no method scope with an origin module: the visibility is the included
-     module's own table's (#8201) */
-  if (mi < 0) {
-    for (int cid = class_id, g = 0; cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++) {
-      ClassInfo *ci = &c->classes[cid];
-      for (int m = 0; m < ci->nincluded_mods; m++) {
-        int mci = ci->included_mods[m];
-        if (mci < 0 || mci >= c->nclasses) continue;
-        ClassInfo *mc_ = &c->classes[mci];
-        /* (an attribute's: a module's method the class holds no copy of, an include that added nothing for it, is
-           no answer of the module's) */
-        char base[256];
-        if (!comp_is_reader(mc_, name) && !(setter_base_name(name, base, sizeof base) && comp_is_writer(mc_, base))) continue;
-        for (int i = 0; i < mc_->nvis; i++)
-          if (sp_streq(mc_->vis_names[i], name)) { if (at) *at = mci; return mc_->vis_kinds[i]; }
+  int dc = -1;
+  int v = vis_declared_in_chain(c, class_id, alias, &dc);
+  if (v < 0) {
+    name = comp_resolve_alias(c, class_id, name);
+    if (name != alias) v = vis_declared_in_chain(c, class_id, name, &dc);
+  }
+  if (v < 0) {
+    int mi = comp_method_in_chain(c, class_id, name, NULL);
+    /* an attribute a module declares (`attr_reader :x; private :x` in it) is
+       no method scope with an origin module: the visibility is the included
+       module's own table's (#8201) */
+    if (mi < 0) {
+      for (int cid = class_id, g = 0; v < 0 && cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++) {
+        ClassInfo *ci = &c->classes[cid];
+        for (int m = 0; v < 0 && m < ci->nincluded_mods; m++) {
+          int mci = ci->included_mods[m];
+          if (mci < 0 || mci >= c->nclasses) continue;
+          ClassInfo *mc_ = &c->classes[mci];
+          /* (an attribute's: a module's method the class holds no copy of, an include that added nothing for it, is
+             no answer of the module's) */
+          char base[256];
+          if (!comp_is_reader(mc_, name) && !(setter_base_name(name, base, sizeof base) && comp_is_writer(mc_, base))) continue;
+          for (int i = 0; i < mc_->nvis; i++)
+            if (sp_streq(mc_->vis_names[i], name)) { dc = mci; v = mc_->vis_kinds[i]; break; }
+        }
+      }
+    }
+    if (v < 0 && mi >= 0 && mi < c->nscopes && c->scopes[mi].origin_module_ci > 0) {
+      int mci = c->scopes[mi].origin_module_ci - 1;
+      if (mci >= 0 && mci < c->nclasses) {
+        ClassInfo *mi_ci = &c->classes[mci];
+        for (int pass = 0; v < 0 && pass < 2; pass++) {
+          const char *nm = pass ? name : alias;
+          for (int i = 0; i < mi_ci->nvis; i++)
+            if (sp_streq(mi_ci->vis_names[i], nm)) { dc = mci; v = mi_ci->vis_kinds[i]; break; }
+        }
       }
     }
   }
-  if (mi >= 0 && mi < c->nscopes && c->scopes[mi].origin_module_ci > 0) {
-    int mci = c->scopes[mi].origin_module_ci - 1;
-    if (mci >= 0 && mci < c->nclasses) {
-      ClassInfo *mi_ci = &c->classes[mci];
-      for (int pass = 0; pass < 2; pass++) {
-        const char *nm = pass ? name : alias;
-        for (int i = 0; i < mi_ci->nvis; i++)
-          if (sp_streq(mi_ci->vis_names[i], nm)) { if (at) *at = mci; return mi_ci->vis_kinds[i]; }
-      }
-    }
-  }
-  return SP_VIS_PUBLIC;
+  if (v < 0) v = SP_VIS_PUBLIC;
+  if (sid >= 0) cmc_put(sid, class_id, v, dc);
+  if (dc >= 0 && at) *at = dc;
+  return v;
 }
 
 /* Detect an instance_eval/exec trampoline method: a method whose body is a
@@ -3502,17 +3726,13 @@ int const_name_resolves_top_level(Compiler *c, const char *cn) {
   if (comp_is_wellknown_const(cn)) return 1;
   return anh_has(const_top_level_names(c->nt), cn);
 }
-static int const_name_resolves(Compiler *c, const char *cn) {
-  if (!cn) return 0;
-  if (comp_const(c, cn) || comp_class_index(c, cn) >= 0) return 1;
-  if (comp_is_wellknown_const(cn)) return 1;
-  return 0;
-}
-/* A constant (path) segment that resolves: by its name, as a builtin
-   class, module or builtin class's constant (Encoding::UTF_8), or as a
-   program class the path names (A::B, renamed apart from an X::B) */
+/* A constant (path) segment that resolves: by its constant slot or well-known
+   name, as a class node, as a builtin class/module/constant (Encoding::UTF_8),
+   or as a program class the path names (A::B, renamed apart from an X::B) */
 int const_seg_resolves(Compiler *c, int seg) {
-  return const_name_resolves(c, const_key_at(c, seg)) || const_seg_builtin(c, seg) ||
+  const char *cn = const_key_at(c, seg);
+  if (cn && (comp_const(c, cn) || comp_is_wellknown_const(cn))) return 1;
+  return const_node_class_index(c, seg) >= 0 || const_seg_builtin(c, seg) ||
          const_path_class(c, seg) >= 0;
 }
 
@@ -4535,6 +4755,7 @@ int comp_chain_includes_core(Compiler *c, int cid, const char *mod) {
 int comp_const_path_on_math(Compiler *c, int par_id) {
   NodeKind k = nt_kind(c->nt, par_id);
   if (!nt_is_const_ref_kind(k)) return 0;
+  if (const_recv_core_class(c, par_id) == CORE_MATH) return 1;
   const char *nm = nt_str(c->nt, par_id, "name");
   if (nm && sp_streq(nm, "Math")) return 1;
   int ci = const_node_class_index(c, par_id);
@@ -5929,7 +6150,11 @@ static void vsite_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (c->vs.built && comp_scope_index_is_frozen() &&
       c->vs.gen == comp_scope_index_gen() && c->vs.toplevel == toplevel) {
-    if (c->vs.nodes == nt->count && c->vs.version == nt->version) return;
+    if (c->an.vsite_hold && c->an.vsite_hold_ready) return;
+    if (c->vs.nodes == nt->count && c->vs.version == nt->version) {
+      if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
+      return;
+    }
     if (c->vs.built_clean && nt->count >= c->vs.nodes &&
         (nt->version - nt->read_version - nt->str_swap_ver) == c->vs.base_ver &&
         vsite_swaps_harmless(nt)) {
@@ -5950,10 +6175,12 @@ static void vsite_sync(Compiler *c) {
         c->vs.nodes = n;
       }
       c->vs.version = nt->version;
+      if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
       return;
     }
   }
   vsite_build(c, toplevel);
+  if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
 }
 /* the entry e or the first after it of e's own kind */
 static int vsite_same_kind(const Compiler *c, int e, int k) {
@@ -7132,6 +7359,18 @@ int poly_blk_prearm_name(const char *name) {
                  sp_streq(name, "synchronize")));
 }
 
+/* The Array iterators (iter_row) that the poly surface (poly_enum_op_for)
+   does not drive as a proc: a dispatch that exists because a class of the
+   program defines one serves a builtin Array from its default arm, which
+   re-enters the builtin call with the block (map! and sort! change the
+   receiver and answer it, sort and zip answer another value, rindex an
+   index). The call answers what that arm or a class's method answers, so
+   its type is the union of the two: a boxed value. argc is the call's
+   argument count; a negative one asks for any form of the name. */
+int poly_ary_blk_default_name(const char *name, int argc) {
+  return name && !poly_enum_op_for(name) && iter_row(BOP_ANY_ARRAY, name, argc, 0);
+}
+
 
 /* Reads whose answer a builtin Array or Hash gives differently from any user
    method of the same name, and which the poly builtin surface can actually
@@ -7299,6 +7538,13 @@ int class_recv_may_be_dynamic(Compiler *c, int recv) {
       rk == NK_IfNode || rk == NK_UnlessNode || rk == NK_CaseNode ||
       nt_is_logical_op_kind(rk))
     return 1;
+  /* ...as does a parenthesized sequence (`(Object.new; klass)`), whose
+     value is its last statement's; one wrapped expression is that
+     expression's */
+  if (rk == NK_ParenthesesNode) {
+    int in = nt_paren_single(nt, recv);
+    return in != recv ? class_recv_may_be_dynamic(c, in) : nt_ref(nt, recv, "body") >= 0;
+  }
   /* A constant assigned a class value (`K = make`) names no class it knows */
   if (nt_is_const_ref_kind(rk)) return const_writes_may_hold_class(c, recv);
   if (rk != NK_CallNode) return 0;

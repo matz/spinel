@@ -1,5 +1,4 @@
 #include "codegen_internal.h"
-#include "share.h"
 #include "call_plan.h"
 #include "repr.h"
 #include "holder.h"
@@ -2313,6 +2312,8 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
     if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
     if (repr_slot_read_kind(vk) && !arg_ran_first(node, 0) && !arg_ran_first(vn, 0) &&
         strbuf_var_handle(c, vn, b)) return 1;
+    if (!arg_ran_first(node, 0) && !arg_ran_first(vn, 0) && emit_strbuf_route(c, vn, b))
+      return 1;
     emit_expr(c, node, b);
     return 0;
   }
@@ -2349,16 +2350,6 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   if (k == NK_StringNode && repr_frozen_literal(c, node)) return 0;
   int var = repr_var_read_kind(k);
   return !(var && repr_of(c, node).handle);
-}
-/* A POLY variable's slot `ref` lifted into the shared handle as it is read
-   (sp_poly_strbuf_lift, #6179): the lifted value is taken into a temp first
-   and stored after, so the store into a captured local's cell follows its
-   write barrier with nothing allocating in between. Stored in one
-   expression, the barrier could run before the lift allocated, and a
-   collection there could age the cell past it. */
-void emit_poly_lift_ref(const char *ref, Buf *b) {
-  int t = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = sp_poly_strbuf_lift(%s); %s = _t%d; _t%d; })", t, ref, ref, t, t);
 }
 void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b) {
   emit_scope_local_ref(c, scope_node >= 0 ? comp_scope_of(c, scope_node) : NULL, name, b);
@@ -5076,7 +5067,7 @@ void ffi_extern_name(Compiler *c, int fi, Buf *out) {
   if (!f->via_fp) { buf_printf(out, "sp_ffi_f%d_%s", fi, sym); return; }
   /* through the pointer the package's attach resolved (#11362), cast to the
      function type the specs declare */
-  int ci = comp_class_index(c, f->mod);
+  int ci = f->mod_cid;
   const char *rn = ci >= 0 ? class_ruby_name(c, ci) : NULL;
   buf_printf(out, "((%s (*)(", ffi_c_type(f->ret));
   for (int ai = 0; ai < f->nargs; ai++) buf_printf(out, "%s%s", ai ? ", " : "", ffi_c_type(f->args[ai]));
@@ -5311,13 +5302,7 @@ void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
     RCCT(CF_FIT);
     return;
   case CF_BOX:
-    /* (a String into a boxed slot the rule shares: emit_boxed's lift) */
-    if (node >= 0 && comp_poly_strbuf_lift_stored(c, node) && from == TY_STRING) {
-      buf_puts(b, "sp_poly_strbuf_lift(");
-      emit_boxed_text(c, from, text, b);
-      buf_puts(b, ")");
-    }
-    else emit_boxed_text(c, from, text, b);
+    emit_boxed_text(c, from, text, b);
     RCCT(CF_BOX); return;
   case CF_NIL_SENT:
     /* A value with no C type of its own -- a call that answers nothing, a
@@ -6772,37 +6757,6 @@ int hash_opw_okey(Compiler *c, int key, TyKind rt) {
 void emit_opw_okey_read(const char *t, Buf *b) {
   buf_printf(b, "sp_poly_okey(%s)", t);
 }
-
-/* Box a String Array's elements with their existing handles. */
-void emit_str_array_handles(Compiler *c, int v, Buf *b) {
-  /* a String Range's minmax: its min and max as they answer them, the
-     endpoints themselves (sp_srange_extreme_h), not copies */
-  int u = nt_paren_single(c->nt, v);
-  if (u >= 0 && nt_kind(c->nt, u) == NK_CallNode && is_minmax_pair(nt_str(c->nt, u, "name")) &&
-      nt_ref(c->nt, u, "arguments") < 0 && nt_ref(c->nt, u, "block") < 0 && nt_ref(c->nt, u, "receiver") >= 0 &&
-      comp_ntype(c, nt_ref(c->nt, u, "receiver")) == TY_STR_RANGE && cplan_user(c, u).dispatch == CP_NONE &&
-      !cplan_builtin_overridden(c, "Range", "minmax")) {
-    int tr = ++g_tmp, tp = ++g_tmp;
-    buf_printf(b, "({ sp_StrRange _t%d = ", tr);
-    emit_expr(c, nt_ref(c->nt, u, "receiver"), b);
-    buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
-                  " sp_PolyArray_push(_t%d, sp_box_nullable_obj(sp_srange_extreme_h(_t%d, 0), SP_BUILTIN_STRBUF));"
-                  " sp_PolyArray_push(_t%d, sp_box_nullable_obj(sp_srange_extreme_h(_t%d, 1), SP_BUILTIN_STRBUF)); _t%d; })",
-               tr, tp, tp, tp, tr, tp, tr, tp);
-    return;
-  }
-  int ta = ++g_tmp, tp = ++g_tmp, ti = ++g_tmp;
-  buf_printf(b, "({ sp_StrArray *_t%d = ", ta);
-  emit_expr(c, v, b);
-  /* (one-String mode: a nil Array stays nil -- `s&.split(",")` -- where
-     the loop built an empty one). The copy stands for the same Ruby
-     object, so it keeps the frozen flag (`@b = ["x"].freeze`). */
-  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = _t%d ? sp_PolyArray_new() : NULL; SP_GC_ROOT(_t%d);"
-                " for (sp_int _t%d = 0; _t%d && _t%d < sp_StrArray_length(_t%d); _t%d++)"
-                " sp_PolyArray_push(_t%d, sp_box_nullable_obj(sp_StrArray_get_e(_t%d, _t%d),"
-                " SP_BUILTIN_STRBUF)); if (_t%d) _t%d->frozen = _t%d->frozen; _t%d; })",
-             ta, tp, ta, tp, ti, ta, ti, ta, ti, tp, ta, ti, tp, tp, ta, tp);
-}
 /* --share-strings: is block parameter lv, bound to an element of kind et, a
    slot the scope holds as the shared handle (TY_STRBUF) over a String
    element? Then each element is a fresh String the handle wraps, bound
@@ -7235,19 +7189,22 @@ static void mc_number_entry(Compiler *c, McDefNames *dn, int s) {
 void mc_number_versions(Compiler *c) {
   const NodeTable *nt = c->nt;
   mtab_enter(c);   /* (construction: it reads the program's own defs to number or judge them, no call asks) */
-  int body = nt_ref(nt, nt->root_id, "statements"), n = 0, top = 0, cls = 0, main = 0;
-  const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  int top = 0, cls = 0, main = 0;
   McDefNames dn = { 0 };
   for (int s = 1; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     int om = sc->class_id < 0 && sc->is_cmethod && !sc->entry && sc->name ? comp_method_index(c, sc->name) : -1;
     if (om >= 0 && !c->scopes[om].is_cmethod) sc->main_n = mc_number_top(c, &dn, sc, "%s__main%d", &main);
   }
-  for (int i = 0; i < n; i++) {
-    if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) continue;
-    int s = comp_method_version(c, -1, nt_str(nt, st[i], "name"), 0, st[i], NULL);
-    if (s >= 0 && c->scopes[s].replaced && !c->scopes[s].version_n && !c->scopes[s].main_n)
-      c->scopes[s].version_n = mc_number_top(c, &dn, &c->scopes[s], "%s__redef%d", &top);
+  for (int f = 0; f < nt_nroots(nt); f++) {
+    int body = nt_ref(nt, nt_root(nt, f), "statements"), n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) continue;
+      int s = comp_method_version(c, -1, nt_str(nt, st[i], "name"), 0, st[i], NULL);
+      if (s >= 0 && c->scopes[s].replaced && !c->scopes[s].version_n && !c->scopes[s].main_n)
+        c->scopes[s].version_n = mc_number_top(c, &dn, &c->scopes[s], "%s__redef%d", &top);
+    }
   }
   for (int s = 1; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
@@ -7287,6 +7244,7 @@ static const char *mc_class_helper(int i) {
    *first -2 and *later that class, whose C name is to change. */
 static int mc_find_clash(Compiler *c, int *first, int *later) {
   int cap = 64, nh = MC_NHELPERS * c->nclasses;
+  c->class_cname_n = 0;
   while (cap < (c->nscopes + nh + c->nclasses) * 2) cap *= 2;
   char **key = sp_xcalloc((size_t)cap, sizeof *key);
   int *who = sp_xmalloc(sizeof(int) * (size_t)cap);
@@ -7347,6 +7305,7 @@ void mc_resolve_clashes(Compiler *c) {
       snprintf(cn, sizeof cn, "%s__%d", c->classes[b].c_name, n);
       free(c->classes[b].c_name);
       c->classes[b].c_name = sp_xstrdup(cn);
+      c->class_cname_n = 0;
       continue;
     }
     /* the name each is spelled from, a replaced version's with its number
@@ -7370,6 +7329,7 @@ void mc_resolve_clashes(Compiler *c) {
           snprintf(cn, sizeof cn, "%s__%d", c->classes[ci].c_name, n);
           free(c->classes[ci].c_name);
           c->classes[ci].c_name = sp_xstrdup(cn);
+          c->class_cname_n = 0;
         }
       }
     }
@@ -7402,7 +7362,8 @@ const char *mc_top(Compiler *c, const char *name) {
      Array() are all a method sharing a name with a type. Without this the two
      collide and the program fails to build on a C diagnostic that never
      mentions either. Same remedy as the runtime clash below. */
-  if (c && comp_class_index(c, name) >= 0) {
+  int cls_clash = c && (comp_class_c_name_exists(c, name) || comp_class_mangled_name_exists(c, m));
+  if (cls_clash) {
     snprintf(buf, sizeof buf, "rb_%s", m);
     return buf;
   }
@@ -7863,6 +7824,10 @@ static int tmc_body_includes(const Compiler *c, int k, int mod) {
         int an; const int *av = nt_call_args(nt, bb[i], &an);
         for (int a = 0; a < an; a++) {
           NodeKind ak = nt_kind(nt, av[a]);
+          if (nt_is_const_ref_kind(ak)) {
+            int aci = const_node_class_index((Compiler *)c, av[a]);
+            if (aci >= 0) { if (aci == mod) return 1; continue; }
+          }
           const char *an2 = nt_kind_is_constant(ak) ? nt_str(nt, av[a], "name") : NULL;
           if (an2 && sp_streq(an2, mn)) return 1;
         }
@@ -7888,10 +7853,8 @@ static int tmc_includes(const Compiler *c, int k, int mod, int depth) {
    by way of a program reopening of it or of a builtin ancestor (`class Hash;
    include DeepMergeable; end`, `class Numeric; include M; end`, `module
    Enumerable; include M; end`)? */
-static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, const char *cn) {
-  if (!cn) return 0;
-  int mod = comp_class_index(c, cn);
-  if (mod < 0 || !comp_class_is_module(c, &c->classes[mod])) return 0;
+static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod) {
+  if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
   const char *chain[8]; int n = 0;
   chain[n++] = self_cls;
   if (sp_streq(self_cls, "Integer") || sp_streq(self_cls, "Float") ||
@@ -7942,11 +7905,13 @@ int class_is_builtin_module_reopen(Compiler *c, int cid) {
 int class_is_builtin_class_reopen(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return 0;
   int def = c->classes[cid].def_node;
-  if (def < 0 || nt_kind(c->nt, def) != NK_ClassNode) return 0;
+  if (def >= 0 && nt_kind(c->nt, def) != NK_ClassNode) return 0;
+  if (def < 0 && (comp_class_in_namespace(c, cid) || c->classes[cid].is_singleton_of ||
+                  comp_class_is_module(c, &c->classes[cid]))) return 0;
   const char *qn = class_ruby_name(c, cid);
   return qn && is_builtin_class_name(qn);
 }
-int ty_matches_class(Compiler *c, TyKind t, const char *cn, int exact) {
+int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) {
   const char *self_cls = NULL;
   switch (t) {
   case TY_STRING: case TY_STRBUF: self_cls = "String"; break;
@@ -7977,6 +7942,14 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int exact) {
   if (ty_is_array(t)) self_cls = "Array";
   else if (ty_is_hash(t)) self_cls = "Hash";
   if (!self_cls) return -1;
+  /* A program class/module that is not a top-level reopened builtin (e.g.
+     `Box::String`, `N::Integer`, `BasicObject = Class.new`) must not match
+     builtin scalar types by leaf name; only a program module actually mixed
+     into `self_cls` can match. */
+  if (mod >= 0 && mod < c->nclasses &&
+      !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod))
+    return exact ? 0 : tmc_prog_module_in_builtin(c, self_cls, mod);
+  if (cn && !strncmp(cn, "Thread::", 8) && is_thread_class_name(cn + 8)) cn += 8;
   if (sp_streq(cn, self_cls)) return 1;
   if (exact) return 0;
   if (is_object_root(cn)) return 1;
@@ -7989,7 +7962,7 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int exact) {
                                      t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
                                      t == TY_ENUMERATOR)) return 1;
   /* a program module the program mixed into this builtin by reopening it */
-  if (tmc_prog_module_in_builtin(c, self_cls, cn)) return 1;
+  if (tmc_prog_module_in_builtin(c, self_cls, mod)) return 1;
   return 0;
 }
 
@@ -8977,7 +8950,7 @@ const char *res_zero(Compiler *c, TyKind res, int res_o) {
 
 /* `@x ||= v` / `&&=` at write node `id` (ivar type t, slot text ref): the
    field's nil bit or the oint static decides the test and keeps the bit */
-void emit_ivar_orw_value(Compiler *c, int id, TyKind t, int elems_handle, const char *ref, int v, int is_or,
+void emit_ivar_orw_value(Compiler *c, int id, TyKind t, const char *ref, int v, int is_or,
                          const char *mark, Buf *b) {
   int cid, iv, k = oint_kind(t) ? ivar_node_slot(c, id, &cid, &iv) : 0;
   char pfx[128], nt[300];
@@ -8988,21 +8961,21 @@ void emit_ivar_orw_value(Compiler *c, int id, TyKind t, int elems_handle, const 
     snprintf(pfx, sizeof pfx, "%s%s", g_self, g_self_deref);
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
     if (want_o) buf_puts(b, "({ (void)(");
-    emit_slot_orw_value_o(c, t, 0, ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value_o(c, t, ref, v, is_or, nt, cid, iv, pfx, mark, b);
     if (want_o) buf_printf(b, "); ((%s){ %s, %s != 0 }); })", oint_ctype(t), ref, nt);
   }
   else if (k == 2 && civ_is_oint(c, cid, iv)) {
     snprintf(nt, sizeof nt, "%s.nil", ref);
     if (!want_o) buf_puts(b, "(");
-    emit_slot_orw_value_o(c, t, 0, ref, v, is_or, nt, -1, -1, NULL, mark, b);
+    emit_slot_orw_value_o(c, t, ref, v, is_or, nt, -1, -1, NULL, mark, b);
     if (!want_o) buf_puts(b, ").v");
   }
-  else emit_slot_orw_value(c, t, elems_handle, ref, v, is_or, mark, b);
+  else emit_slot_orw_value(c, t, ref, v, is_or, mark, b);
 }
 /* `obj.x ||= v` through the attribute's field (class cid, ivar iv, receiver
    temp recv such as "_t3", prefix pfx such as "_t3->"). The store is the
    writer's `@x = v`: a frozen receiver refuses it, where the store runs. */
-void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const char *pfx, TyKind t, int elems_handle,
+void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const char *pfx, TyKind t,
                          const char *ref, int v, int is_or, const char *mark, Buf *b) {
   char nt[300];
   Buf fz; memset(&fz, 0, sizeof fz);
@@ -9011,9 +8984,9 @@ void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const c
   g_orw_store_guard = fz.p;
   if (oint_kind(t) && iv >= 0 && ivar_has_nilbit(c, cid, iv)) {
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
-    emit_slot_orw_value_o(c, t, 0, ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value_o(c, t, ref, v, is_or, nt, cid, iv, pfx, mark, b);
   }
-  else emit_slot_orw_value(c, t, elems_handle, ref, v, is_or, mark, b);
+  else emit_slot_orw_value(c, t, ref, v, is_or, mark, b);
   g_orw_store_guard = sv_guard;
   free(fz.p);
 }

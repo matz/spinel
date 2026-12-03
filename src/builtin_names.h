@@ -445,6 +445,9 @@ enum {
 int builtin_core_class_slot(const char *n);
 int core_of_type(TyKind t);
 int builtin_core_is_a(int k, int anc);   /* CORE_k is CORE_anc or has it among its ancestors in CRuby's tables; 1 for a class the tables lack */
+int builtin_core_parent(int core);       /* direct builtin superclass CORE_* slot, or -1 (modules, BasicObject) */
+int builtin_core_enclosing(int core);    /* enclosing builtin namespace CORE_* slot (e.g. Enumerator::Lazy -> Enumerator), or -1 */
+int builtin_core_is_module(int core);    /* 1 if CORE_* is a builtin module (Kernel, Enumerable, Comparable, ...), else 0 */
 int is_runtime_gvar_name(const char *n);   /* a global the runtime sets (stdout, PROGRAM_NAME, ...), by its name without the $ */
 int is_numbered_param_name(const char *n);   /* `_1`..`_9`, the names a block's numbered parameters are written with */
 int is_runtime_const_name(const char *n);   /* a constant the runtime defines that is no class (STDERR, ARGV, ENV, RUBY_VERSION) */
@@ -485,6 +488,7 @@ int str_mutator_str_args(const char *n, int argc, int *int_ok); /* the arguments
 
 int builtin_answers_ahead_of(const char *cls, const char *m, const char *root); /* an ancestor of cls ahead of root (NULL: any) owns instance method m, or undefines it (CRuby's tables) */
 int builtin_some_class_answers_ahead_of(const char *m, const char *root); /* builtin_answers_ahead_of for some class of CRuby's tables the program has */
+int builtin_answering_classes_under(const char *m, const char *root, const char *base); /* some class does, and every one that does is base or below it */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root); /* ...and no superclass with a class row does: the topmost row of a subtree that does */
 const char *builtin_super_owner(const char *root, const char *m, int after_root);   /* the table name of the ancestor of root that a super's method m reaches, NULL for none */
 /* What an owner is, for the readers that ask: Kernel (the default inspect and to_s of a plain class), Struct or Data (the default
@@ -930,4 +934,5 @@ int is_method_list_call(const char *n);    /* attr attr_reader attr_writer attr_
    caller that emits one compare each. */
 int is_allocator_undefined_class(const char *n);
 const char *allocator_undefined_class_at(int i);
+const char *builtin_enumerator_flag_field(const char *cls);
 #endif

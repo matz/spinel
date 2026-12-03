@@ -1,0 +1,45 @@
+1
+nil
+ab
+nil
+00042
+z"z"
+
+recv Integer
+arg 1
+arg [2, [3]]
+1
+2
+3
+nil
+recv IO
+arg 4
+4
+nil
+recv IO
+A65
+
+recv IO
+arg :p
+arg :q
+p-q
+recv Float
+arg "x"
+arg "y"
+xy
+line Integer
+print Integer
+line File
+print File
+A65
+B66
+C67
+D"D"
+7
+8
+[7, 8]
+local
+arg 1
+arg 2
+wrong number of arguments (given 2, expected 1)
+wrong number of arguments (given 0, expected 1)

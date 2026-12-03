@@ -1,0 +1,10 @@
+A included C
+E extended C
+P prepended C
+A included C
+NS::Inner included C
+A included D
+:a
+:b
+[D, A, B]
+:done

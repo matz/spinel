@@ -712,6 +712,10 @@ extern const char *(*sp_poly_inspect_fn)(sp_RbVal);
 const char *sp_poly_to_s(sp_RbVal v);
 /* The display result and its byte length for native writers. */
 const char *sp_poly_to_s_bytes(sp_RbVal v, size_t *length);
+/* puts asks an object of the program's for to_ary first, as CRuby's does
+   (rb_check_array_type): the Array it answers, the object itself for nil,
+   and the TypeError of the conversion for anything else (sp_poly_cold.c) */
+sp_RbVal sp_poly_puts_operand(sp_RbVal v);
 const char *sp_poly_to_s_bytes_owner(sp_RbVal v, size_t *length, struct sp_String_s **owner);
 extern const char *(*sp_poly_to_s_fn)(sp_RbVal);
 /* Convert a plain object (a Struct) to a boxed StrPoly hash of its members,
@@ -719,7 +723,7 @@ extern const char *(*sp_poly_to_s_fn)(sp_RbVal);
    cls_id) when it has Structs and a package consumes it; a consumer such as
    the json package reads it to serialize an object as a hash. NULL otherwise. */
 extern sp_RbVal (*sp_obj_to_hash_fn)(sp_RbVal);
-extern const char *(*sp_obj_to_json_fn)(sp_RbVal);
+extern const char *(*sp_obj_to_json_fn)(sp_RbVal, void *);   /* (the value, the walk: packages/json/sp_json.c) */
 /* Symbol-keyed Struct/Data #to_h, for a poly receiver (#2906). */
 extern sp_RbVal (*sp_obj_to_h_fn)(sp_RbVal);
 extern sp_RbVal (*sp_obj_struct_values_fn)(sp_RbVal);

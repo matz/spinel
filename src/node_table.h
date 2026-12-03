@@ -207,6 +207,8 @@ typedef struct {
   /* the class builder each constant write holds (class_def_builder), asked
      node by node; NULL until the first */
   struct NtBuilders *builders;
+  /* the names of the FFI library modules (ffi_library_module); NULL until the first ask */
+  struct NtFfiLibs *ffi_libs;
   /* the names of each scope's `locals`, split once (nt_scope_locals); NULL
      until the first ask */
   struct NtScopeSplit *splits;

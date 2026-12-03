@@ -1263,7 +1263,9 @@ class Matrix
         power_int(exp)
       end
     when Numeric
-      v, d, v_inv = eigensystem
+      # spinel: `.to_ary` written out where 0.4.3 destructures the decomposition
+      # (in this file the multiple assignment left d nil; reduced, it works)
+      v, d, v_inv = eigensystem.to_ary
       v * self.class.diagonal(*d.each(:diagonal).map{|e| e ** exp}) * v_inv
     else
       raise ErrOperationNotDefined, ["**", self.class, exp.class]

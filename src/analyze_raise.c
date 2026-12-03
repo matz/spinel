@@ -628,7 +628,7 @@ static int rf_node(RF *f, int from_scope, int id, int in_block, int depth) {
       const char *nm = nt_str(nt, id, "name");
       if (!nm) return 1;
       if (comp_const_at(c, id) != NULL) return 0;
-      if (comp_class_index(c, nm) >= 0 || is_builtin_class_name(nm) || is_builtin_module_name(nm))
+      if (const_node_class_index(c, id) >= 0 || is_builtin_class_name(nm) || is_builtin_module_name(nm))
         return 0;
       return 1;
     }

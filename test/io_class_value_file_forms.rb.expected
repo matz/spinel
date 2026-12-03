@@ -1,0 +1,4 @@
+TypeError
+"ab\ncd\n"
+["ab\n", "cd\n"]
+TypeError

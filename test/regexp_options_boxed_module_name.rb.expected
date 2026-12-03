@@ -1,0 +1,11 @@
+true
+1
+1
+4
+[1, NoMethodError, NoMethodError, NoMethodError]
+true
+["x"]
+"c"
+["a", NoMethodError, NoMethodError]
+NoMethodError
+NoMethodError

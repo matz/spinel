@@ -9,7 +9,6 @@
 #include "repr.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
-#include "share.h"
 #include <ctype.h>
 
 /* The instance_eval / instance_exec blocks being spliced, innermost last:
@@ -542,8 +541,11 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       return 1;
     }
     if (argc == 1 && is_kind_query(name)) {
-      const char *cn = isa_const_name(nt, argv[0]);
-      buf_puts(b, cn && sp_streq(cn, "Hash") ? "1" : "0");
+      char hq[192];
+      int hci = -1;
+      const char *cn = isa_match_class(c, argv[0], hq, sizeof hq, &hci);
+      int is_h = cn && sp_streq(cn, "Hash") && (hci < 0 || class_is_builtin_class_reopen(c, hci));
+      buf_puts(b, is_h ? "1" : "0");
       return 1;
     }
   }
@@ -565,10 +567,12 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           deserves. */
        (nt_kind(nt, recv) == NK_ConstantPathNode && ({
           char _prq[192];
-          const char *_prn = isa_const_qualname(nt, recv, _prq, sizeof _prq);
+          const char *_prn = const_node_builtin_name(c, recv);
+          if (!_prn) _prn = isa_const_qualname(nt, recv, _prq, sizeof _prq);
           _prn && (builtin_class_id(_prn) != 0 || is_builtin_exception_name(_prn)); })))) {
     char rq[192];
-    const char *cn = isa_match_name(nt, recv, rq, sizeof rq);
+    int rci = -1;
+    const char *cn = isa_match_class(c, recv, rq, sizeof rq, &rci);
     if (cn) {
       Repr at2r = repr_of(c, argv[0]);
       TyKind at2 = at2r.as_ty;
@@ -576,11 +580,11 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          set (a String's NULL), which the scalar type cannot say:
          `Integer === x` answered
          true and `NilClass === x` false for a nil x (emit_scalar_class_test). */
-      if (emit_scalar_class_test(c, argv[0], at2, cn, 0, b)) return 1;
+      if (emit_scalar_class_test(c, argv[0], at2, cn, rci, 0, b)) return 1;
       /* TrueClass/FalseClass/NilClass === <literal/typed value>: decide
          statically from the arg's node kind or scalar type. */
       NodeKind ak = nt_kind(nt, argv[0]);
-      if (is_immediate_class_name(cn)) {
+      if (is_immediate_class_name(cn) && (rci < 0 || class_is_builtin_class_reopen(c, rci))) {
         int yn = -1;
         /* an object slot holds nil as NULL: asked at run time below */
         if (sp_streq(cn, "NilClass"))
@@ -594,11 +598,12 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       }
       /* an exception instance matches by name up its class chain (#2759) */
       if (at2 == TY_EXCEPTION && (is_exc_name(cn) || is_builtin_class_name(cn))) {
+        const char *en = (rci >= 0 && !class_is_builtin_reopen(c, rci)) ? class_ruby_name(c, rci) : cn;
         buf_puts(b, "sp_exc_is_a("); emit_expr(c, argv[0], b);
-        buf_printf(b, ", \"%s\")", cn);
+        buf_printf(b, ", \"%s\")", en ? en : cn);
         return 1;
       }
-      int yes = ty_matches_class(c, at2, cn, 0);
+      int yes = ty_matches_class(c, at2, cn, rci, 0);
       if (yes >= 0) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", yes);
         return 1;
@@ -615,7 +620,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, argv[0], b); buf_printf(b, "; ");
         char v[32]; snprintf(v, sizeof v, "_t%d", tv);
-        emit_poly_isa_test(c, cn, v, 0, b);
+        emit_poly_isa_test(c, cn, rci, v, 0, b);
         buf_puts(b, "; })");
         return 1;
       }
@@ -2787,6 +2792,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     const char *bsnm = nt_str(nt, id, "name");
     if (bsnm && ty_is_object(bsrt) && !cplan_builtin_call(c, id)) {
       int bsci = ty_object_class(bsrt);
+      /* (an include of Kernel on the chain that surely runs brings Kernel's methods back: the Object arms serve
+         them, as for any class) */
+      if (bsci >= 0 && class_is_blank_slate(c, bsci) && elab_class_includes_kernel(c, bsci)) bsci = -1;
       if (bsci >= 0 && class_is_blank_slate(c, bsci) && nt_int(nt, id, "defined_ask", 0) &&
           call_target(c, id, bsci, bsnm, 0, NULL) < 0)
         return emit_blank_slate_defined_ask(c, id, bsrecv, bsci, b);

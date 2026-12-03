@@ -1,0 +1,11 @@
+[3, 4]
+[:x, :y]
+{x: nil, y: 5}
+2
+{a: 1, w: 2}
+#<struct R ab=7, cd=9>
+#<data D v=1, t=2>
+2
+2
+#<data E x=1, y=2>
+[:x, :y]

@@ -10,7 +10,6 @@
 #include "call_plan.h"
 #include "method_table_check.h"
 #include "codegen_call_arms.h"
-#include "share.h"
 #include "value_pos.h"
 
 /* The class value of builtin class `name`, as the compiler writes it: the
@@ -698,7 +697,7 @@ static int builtin_ancestor_holders(Compiler *c, int k, const char *qm, const ch
     if (core_method_vis(rows[r].cls, qm, 1, NULL) > 0 || core_method_undefined(rows[r].cls, qm)) continue;
     for (int i = 0; i < 3; i++) {
       if (!chain[i]) continue;
-      int a = comp_class_index(c, chain[i]);
+      int a = comp_builtin_class_named(c, chain[i]);
       if (a < 0) continue;
       /* (a `private :m` in a nearer class decides there too) */
       if (cplan_undefined(c, a, 0, qm) || call_target(c, -1, a, qm, CT_OWN, NULL) >= 0 ||
@@ -2602,6 +2601,8 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         for (int ai = 0; ai < fixed_argc && ai < argc; ai++) {
           const FfiSpecInfo *psi = ffi_spec_lookup(c->ffi_funcs[fi].args[ai]);
           if (!psi || !sp_streq(psi->c_type, "void *")) continue;
+          /* (an ffi_struct passed by value is no buffer: its pointer is read through) */
+          if (c->ffi_funcs[fi].arg_struct && c->ffi_funcs[fi].arg_struct[ai]) continue;
           Repr par = repr_of(c, argv[ai]);
           TyKind pat = par.as_ty;
           /* a boxed argument that may be a buffer takes the same ordered,
@@ -2670,7 +2671,15 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           if (cbidx >= 0) { emit_ffi_callback_arg(c, cbidx, argv[ai], &call_buf); continue; }
           size_t arg_at = call_buf.len;   /* the converted argument, for the temp form */
           const FfiSpecInfo *asi = ffi_spec_lookup(spec);
-          int ptr_slot = asi && sp_streq(asi->c_type, "void *");
+          /* an ffi_struct passed by value: C takes the struct the pointer
+             points at -- read through where the argument is converted, so a
+             nil raises ahead of a blocking call's sp_native_enter, its temp
+             (the temp form) holding the struct; no IO::Buffer slot */
+          int as = c->ffi_funcs[fi].arg_struct ? c->ffi_funcs[fi].arg_struct[ai] : 0;
+          char as_ctype[192] = "";
+          if (as) snprintf(as_ctype, sizeof as_ctype, "sp_ffi_struct_%s_%s",
+                           c->ffi_structs[as - 1].mod, c->ffi_structs[as - 1].name);
+          int ptr_slot = !as && asi && sp_streq(asi->c_type, "void *");
           int iob_writing = !sp_streq(spec, "buffer_in");
           if (ptr_slot && iob_cls >= 0 && (at == ty_object(iob_cls) || (ar.kind == RK_BOXED && use_temps))) {
             buf_printf(&base_buf, "void * _bs%d_%d = NULL; SP_GC_ROOT(_bs%d_%d); ", tb, ai, tb, ai);
@@ -2781,10 +2790,16 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
               emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, "))");
             }
           }
+          if (as) {
+            char head[256];
+            snprintf(head, sizeof head, "(*(%s *)sp_ffi_struct_arg(", as_ctype);
+            buf_insert_at(&call_buf, arg_at, head);
+            buf_puts(&call_buf, "))");
+          }
           int hold = hold_strs && ffi_str_arg_fresh(c, fi, ai, argv, fixed_argc, is_vararg);
           if (use_temps) {
             /* move the converted argument out to a temp ahead of the call */
-            ffi_arg_to_temp(&call_buf, arg_at, &pre_buf, ffi_c_type(spec), tb, ai,
+            ffi_arg_to_temp(&call_buf, arg_at, &pre_buf, as ? as_ctype : ffi_c_type(spec), tb, ai,
                             hold || (root_strs && ffi_spec_is_str(spec) && ffi_str_arg_collectable(c, argv[ai])));
           }
           else if (hold) ffi_arg_hold(&call_buf, arg_at, &pre_buf, tb, ai);
@@ -2830,6 +2845,13 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           }
         }
         buf_puts(&call_buf, ")");
+        /* an ffi_struct returned by value: the call's value is the struct
+           itself (its temp in the forms below has the struct's type) */
+        int rs = c->ffi_funcs[fi].ret_struct;
+        char ret_ctype[192];
+        if (rs) snprintf(ret_ctype, sizeof ret_ctype, "sp_ffi_struct_%s_%s",
+                         c->ffi_structs[rs - 1].mod, c->ffi_structs[rs - 1].name);
+        else snprintf(ret_ctype, sizeof ret_ctype, "%s", ffi_c_type(ret_spec));
         if (blocking && c->ffi_funcs[fi].offload) {
           /* `offload: true`: the call runs on another OS thread, the
              arguments and the answer in a struct the thunk reads and
@@ -2850,7 +2872,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           else
             buf_printf(&w, "({ %s%s%s%s _b%d_r; sp_native_enter(); _b%d_r = %s; sp_native_leave(); %s_b%d_r; })",
                        pre_buf.p ? pre_buf.p : "", base_buf.p ? base_buf.p : "", hold_buf.p ? hold_buf.p : "",
-                       ffi_c_type(ret_spec), tb, tb, call_buf.p, rel_buf.p ? rel_buf.p : "", tb);
+                       ret_ctype, tb, tb, call_buf.p, rel_buf.p ? rel_buf.p : "", tb);
           free(call_buf.p); call_buf = w;
         }
         else if (use_temps || hold_strs) {
@@ -2859,8 +2881,17 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             buf_printf(&w, "({ %s%s%s; })", pre_buf.p ? pre_buf.p : "", base_buf.p ? base_buf.p : "", call_buf.p);
           else
             buf_printf(&w, "({ %s%s%s _b%d_r = %s; _b%d_r; })", pre_buf.p ? pre_buf.p : "",
-                       base_buf.p ? base_buf.p : "", ffi_c_type(ret_spec), tb, call_buf.p, tb);
+                       base_buf.p ? base_buf.p : "", ret_ctype, tb, call_buf.p, tb);
           free(call_buf.p); call_buf = w;
+        }
+        /* ...copied out to a fresh one, its pointer the answer, as the "ptr"
+           spec it was resolved to says: after a blocking call's
+           sp_native_leave, so the allocation (and its raise) is in the world */
+        if (rs) {
+          char head[256];
+          snprintf(head, sizeof head, "%s_copy(", ret_ctype);
+          buf_insert_at(&call_buf, 0, head);
+          buf_puts(&call_buf, ")");
         }
         free(pre_buf.p);
         free(base_buf.p);
@@ -3975,7 +4006,8 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
        un-allocatable builtins (Integer, Symbol, ...) keep their TypeError
        path by falling through. */
     if (acid < 0) {
-      const char *bcn = nt_str(nt, recv, "name");
+      const char *bcn = const_recv_builtin_name(c, recv);
+      if (!bcn) bcn = nt_str(nt, recv, "name");
       if (bcn && sp_streq(bcn, "String")) { buf_puts(b, "sp_str_empty_binary()"); return 1; }
       if (bcn && sp_streq(bcn, "Array"))  { buf_puts(b, "sp_PolyArray_new()"); return 1; }
       if (bcn && sp_streq(bcn, "Hash"))   { buf_puts(b, "sp_PolyPolyHash_new()"); return 1; }
@@ -5671,6 +5703,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        the class it names: ask the node which class it is */
     int rci2 = rcn2 ? const_node_class_index(c, recv) : -1;
     if (rci2 >= 0) rcn2 = c->classes[rci2].name;
+    else if (rcn2) {
+      const char *bn2 = const_node_builtin_name(c, recv);
+      if (bn2) rcn2 = bn2;
+    }
     int eqmi = -1;
     if (rcn2 && sp_streq(name, "===") && argc == 1) {
       const CallPlan eqp = cplan_user(c, id);
@@ -5695,7 +5731,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (is_builtin_reopen(rcn2)) {
           char tv[24]; snprintf(tv, sizeof tv, "_t%d", o);
           Buf tb = {0, 0, 0};
-          if (emit_poly_isa_test(c, rcn2, tv, 0, &tb) && tb.p) {
+          if (emit_poly_isa_test(c, rcn2, rci2, tv, 0, &tb) && tb.p) {
             buf_printf(b, "({ sp_RbVal _t%d = ", o); emit_boxed(c, argv[0], b);
             buf_printf(b, "; (sp_bool)(%s); })", tb.p);
             free(tb.p);
@@ -7210,6 +7246,40 @@ static int refl_md_kernel_rows(Compiler *c, int k, const ReflNames *asked, Buf *
   buf_puts(rows, "      if (inherit && (mask & 4) && sp_nomethod_kernel_private(name)) return 1;\n");
   return 1;
 }
+/* The rows of the Kernel module itself (kci its class, -1 where the program
+   gives it none): a reopened Kernel's defs, which desugar_kernel_reopen
+   hoists to main and copies into Object, so that no table of Kernel's holds
+   them, at the visibility the program gives them; and Kernel's private
+   functions. Both are Kernel's own methods, with inherit or without. Only
+   the names the callers ask (asked; NULL where one asks by a value). The
+   count of rows. */
+static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn, const ReflNames *asked, Buf *rows) {
+  int oc = comp_core_class(c, CORE_OBJECT), n = 0;
+  for (int i = 0; i < nn && oc >= 0; i++) {
+    const char *qm = names[i];
+    if (!cplan_kernel_def(c, qm) || call_target(c, -1, oc, qm, CT_OWN, NULL) < 0) continue;
+    int vis = core_bit_of_vis(cplan_program_method_vis(c, -1, oc, qm, 0));
+    if (vis < 0) continue;
+    buf_puts(rows, "      if (!strcmp(name, \"");
+    emit_c_escaped(rows, qm);
+    buf_printf(rows, "\")) return (%d & mask) != 0;\n", vis);
+    n++;
+  }
+  /* (a function an undef takes away answers false; asked by a value, the run time's list answers the others) */
+  for (int i = 0; kernel_private_method_at(i); i++) {
+    const char *kn = kernel_private_method_at(i);
+    if ((asked && !refl_names_has(asked, kn)) || cplan_kernel_def(c, kn)) continue;
+    int undef = kci >= 0 && cplan_undefined(c, kci, 0, kn);
+    if (!undef && !asked) continue;
+    buf_printf(rows, "      if (!strcmp(name, \"%s\")) return %s;\n", kn, undef ? "0" : "(mask & 4) != 0");
+    n++;
+  }
+  if (!asked) {
+    buf_puts(rows, "      if ((mask & 4) && sp_nomethod_kernel_private(name)) return 1;\n");
+    n++;
+  }
+  return n;
+}
 void emit_refl_method_defined(Compiler *c, Buf *b) {
   /* every name a method or attr accessor of any class carries; where every
      caller names its method by a literal, those names alone: a row of
@@ -7224,6 +7294,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   buf_puts(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
   buf_puts(b, "  if (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
               "      !strcmp(name, \"initialize_clone\") || !strcmp(name, \"initialize_dup\")) return (mask & 4) != 0;\n");
+  int kci = comp_core_class(c, CORE_KERNEL);
   buf_puts(b, "  switch ("); emit_class_value_key(c, -1, "k", b); buf_puts(b, ") {\n");
   for (int k = 0; k < c->nclasses; k++) {
     Buf rows; memset(&rows, 0, sizeof rows);
@@ -7263,11 +7334,19 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       nrows++;
     }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
+    if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
       buf_puts(b, rows.p);
       buf_puts(b, "      break;\n");
     }
+    free(rows.p);
+  }
+  /* (the Kernel module where the program gives it no class: the builtin's value) */
+  if (kci < 0 && builtin_class_id("Kernel")) {
+    Buf rows; memset(&rows, 0, sizeof rows);
+    if (refl_md_kernel_module_rows(c, -1, names, nn, only ? &asked : NULL, &rows))
+      buf_printf(b, "    case %d:\n%s      break;\n", builtin_class_id("Kernel"), rows.p);
     free(rows.p);
   }
   buf_puts(b, "  }\n");

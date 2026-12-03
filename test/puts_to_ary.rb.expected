@@ -1,0 +1,14 @@
+a
+b
+a
+b
+c
+a
+b
+keep
+"a\nb\nkeep\n"
+a
+b
+a
+b
+TypeError

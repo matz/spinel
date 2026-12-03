@@ -108,6 +108,7 @@ typedef enum {
   BSUP_IS_A,          /* Object#is_a? / #kind_of? */
   BSUP_INSTANCE_OF,   /* Object#instance_of? */
   BSUP_DATA_WITH,     /* Data#with */
+  BSUP_STRUCT_CONV,   /* Struct's and Data's to_h, members, deconstruct; Struct's to_a and values: from the members */
   BSUP_SAME,          /* BasicObject#== / #equal?, Kernel#eql?: the same object */
   BSUP_FALSE,         /* BasicObject#!, Kernel#nil?: false */
   BSUP_FROZEN,        /* Kernel#frozen? */
@@ -201,7 +202,7 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls);
    cannot tell: a blank slate the default would reach, a splatted argument
    or a block, a top-level def (no class's table holds it), a visibility that refuses the call or that only the run
    tells, or a def the record does not place before the call. */
-int cplan_root_default(Compiler *c, int id, const char **ahead, int cap, int *nahead);
+int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead);
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);
@@ -690,6 +691,7 @@ int cplan_recv_class(Compiler *c, int id, int recv);
 int ct_version_named(Compiler *c, const char *nm);
 int ct_version_marked(Compiler *c, const char *nm);
 void ver_hold_free(Compiler *c);
+void ver_active_free(Compiler *c);
 void main_chain_free(Compiler *c);   /* the main-chain fact's memo (ct_main_chain) */
 void ver_chain_free(Compiler *c);
 void new_inits_free(Compiler *c);
@@ -827,6 +829,9 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
    the analysis, before the memo is codegen's to fill (the nil facts,
    analyze_nil.c): it answers from the types as they stand. */
 CallPlan cplan_user_fresh(Compiler *c, int id);
+/* Set while the type inference asks a super's plan (super_builtin_type), so answers whose type it fixes are kept
+   for the emission (struct_conv_to_h_taken) */
+extern int g_cplan_inferring;
 /* Does call id bind the builtin's own method of its name, whatever the program
    defines? A call a desugar wrote for the compiler's own use, or an alias that
    captured the builtin (nt_mark_builtin_call). It reads the node's record only,
@@ -1038,6 +1043,7 @@ typedef struct CplanToAry { int mi; CtaHow how; } CplanToAry;
 /* The classes whose to_ary that call reaches on a boxed operand, where
    the record proves it: into out[0..cap), with the method each runs
    there and how into ans[0..cap) (may be NULL); the count */
+int cplan_conv_zero_enters(Compiler *c, int mi);   /* a to_ary or to_a the conversion's zero-argument call can enter */
 int cplan_boxed_to_ary_classes(Compiler *c, int id, int op, int *out, CplanToAry *ans, int cap);
 /* The class a value of type t converts as: a program object's class, the
    program's String (CORE_STRING) for a String of either face, -1 for any
@@ -1759,6 +1765,12 @@ int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name);
    (not one that reads the calling frame): inference types it as the bare call, and Kernel's emitters render it so
    (emit_kernel_fn), the receiver run first for its effect. */
 int cplan_send_kernel_fn(Compiler *c, int id);
+/* Is send call id of a Kernel function that IO has a method of too (`v.send(:puts, x)`), on a boxed receiver that
+   no class of the program answers? Then an IO takes IO's method and every other value Kernel's function: the IO arms
+   of a boxed receiver split it by the value's class, and emit the Kernel arm with g_kernel_send_arm naming the call,
+   which cplan_send_kernel_fn answers there. */
+int cplan_send_kernel_io_split(Compiler *c, int id);
+extern int g_kernel_send_arm;
 /* Does a nil receiver of send call id reach Kernel's function: the call's target is Kernel's, or the call re-enters
    the dispatch over its receiver's subclasses, whose default arm, which a box of nil takes, is; and NilClass, by
    CRuby's tables and the program, has no method of the name? Then the call needs no nil test (cplan_nil). */
@@ -1794,6 +1806,9 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
    before the lookup, so a def that stays private to a receiver costs nothing more. A top-level def's lowering takes
    main's self, so a call that runs it with another self holds or refuses where it does. */
 int cplan_top_name_reads_self(Compiler *c, const char *name);
+/* ...run on a Class value: as cplan_top_name_reads_self, but a bare call of a Kernel function that ignores self
+   (`raise`), which a builtin below Object also answers (Thread#raise), is none */
+int cplan_top_name_reads_class_self(Compiler *c, const char *name);
 /* nil's method for the call when it is closed to it (private, or
    protected to this caller): cplan_root_method's from NilClass; -1
    otherwise, or where a method_missing answers */

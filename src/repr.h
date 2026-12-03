@@ -54,7 +54,6 @@ typedef struct {
   unsigned handle:1;      /* a read that yields the shared String handle */
   unsigned demand:1;      /* stored as the handle without moving the type */
   unsigned read_raw:1;    /* a handle read whose consumer only reads bytes */
-  unsigned poly_lift:1;   /* a poly read lifted to the shared handle */
   unsigned dyn_cls:1;     /* an object of a class with subclasses: its box
                              reads the class id from the object */
   unsigned exc:1;         /* held as an sp_Exception, or as a user exception
@@ -82,8 +81,6 @@ typedef struct {
   unsigned discarded:1;   /* emitted where its value is thrown away
                              (VR_DISCARDED, a view around the emission) */
   unsigned big:1;         /* an Integer held as an sp_Bigint * */
-  unsigned elems_handle:1; /* an ivar's container slot whose String elements are
-                              boxed shared handles (set only by repr_of_ivar) */
   unsigned share:1;       /* the shared String handle the --share-strings rule
                              assigned (#6765): a slot that is the handle
                              (repr_of_slot, repr_of_ivar, repr_of_cvar), or a

@@ -698,6 +698,8 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
     case SP_TAG_BOOL: t = v.v.b ? "true" : "false"; n = strlen(t); break;
     case SP_TAG_NIL: break;  /* puts nil -> bare newline; print nil -> nothing */
     default:
+      /* puts asks an object of the program's for to_ary first, as CRuby's does */
+      if (is_puts) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val(s, a, 1); }
       if (is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1) {
         int64_t w = 0;
         sp_int len = sp_json_len_fn(v);

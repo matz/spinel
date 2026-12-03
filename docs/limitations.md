@@ -263,10 +263,11 @@ expression of the program has that type (the classes `builtin_class_of_type`
 names; a Proc, Rational, Complex, Exception, Queue, true or false in a boxed slot
 gets no arms of its own, so a builtin method of those raises `NoMethodError`
 there). The builtin arms come after the program's, so a send that
-would exceed 1024 arms with them keeps the program's arms alone. A computed send
-whose candidates number more than 4096 (the arm cap) is refused at compile time:
-each arm costs code, and one send over 4000 names takes about 700 MB and 14
-seconds to compile. A computed send
+would exceed 1024 arms with them keeps the program's arms alone. The program's
+own names are all arms however many there are, but each arm costs C code at the
+send: on a boxed receiver one send over 4000 names takes about 500 MB and 20
+seconds of C compile (much less on a receiver of a known class, whose arms are
+direct calls). A computed send
 that carries a block, splats its arguments or passes keywords takes the program's
 names alone on a boxed receiver, so a builtin's method raises `NoMethodError`
 there. A method's parameter is a computed name when a caller hands it one
@@ -1897,6 +1898,27 @@ assignment form, which is equivalent and idiomatic:
 
 ```ruby
 Foo = Struct.new(:a, :b)   # not Struct.new("Foo", :a, :b)
+```
+
+#### `Struct` and `Data` member names known only at run time
+
+The members of a class `Struct.new` or `Data.define` makes are fixed at
+compile time, so each member name has to be one the compiler can compute: a
+Symbol or String literal, an expression over literals the compiler runs
+ahead of time (`[:x, 1][0]`, `"ab".to_sym`, a conditional over literals), a
+local whose every write in the scope is the same such name, or a splat of a
+list it can read (an Array literal of Symbols, `%w[a b].map(&:to_sym)`,
+directly or through a constant or a local). A member argument it cannot
+compute, a single name (`m = :x; m = nil if ARGV.size > 99; Struct.new(m,
+:y)`) or a splat of a list built at run time (`Struct.new(*ARGV.map(&:to_sym))`),
+is refused at compile time, for the positional and `keyword_init: true` forms
+of `Struct.new` and for `Data.define` alike, rather than compiling to a class
+with fewer members than the program asks for. Write the names, or a constant
+of literal symbols:
+
+```ruby
+MEMBERS = %i[x y]
+Point = Struct.new(*MEMBERS)
 ```
 
 #### `Rational` precision and `Complex` components

@@ -21,6 +21,7 @@ module JSON
   native_func :__pretty_generate, [:any], :string, "sp_json_pretty"
   native_func :__user_json, [:any], :any, "sp_json_user_text"
   native_func :__user_to_s, [:any], :any, "sp_json_user_to_s"
+  native_func :__user_call, [:any, :any, :int], :any, "sp_json_user_call"
 
   # JSON.dump(obj[, io][, limit]), as CRuby's: an Integer second argument is
   # the nesting limit (past it, ArgumentError "exceed depth limit"), an IO
@@ -727,7 +728,17 @@ module JSON
         __emit(v, out)
       elsif obj.respond_to?(:to_json)
         depth = @depth
-        out << obj.to_json(self)
+        # (a program's #to_json through the generated hook, with this State,
+        # which raises Check_Type's TypeError for an answer that is not a
+        # String, as json's generator does)
+        r = JSON.__user_call(obj, self, depth)
+        if r.nil?
+          r = obj.to_json(self)
+          unless r.is_a?(String)
+            raise TypeError, "wrong argument type #{r.nil? || r == true || r == false ? r.inspect : r.class} (expected String)"
+          end
+        end
+        out << r
         @depth = depth
       else
         out << JSON.__escape(obj.to_s, __esc)

@@ -8,7 +8,6 @@ int ivar_slot_below(Compiler *c, int k, const char *nm) {
   return 0;
 }
 #include "repr.h"
-#include "share.h"
 #include "holder.h"
 #include "call_plan.h"
 #include "method_table_check.h"
@@ -1489,16 +1488,16 @@ static void emit_strbuf_orw_share_value(Compiler *c, int id, const char *ref, in
    receiver, which had its own partial copy and lost the write (#5428).
    `mark` (or NULL) is the ivar's assigned mark (ivar_set_mark), set after
    an `||=`'s guard: the ivar is assigned whichever way it went. */
-void emit_slot_orw_value(Compiler *c, TyKind t, int elems_handle, const char *ref, int v, int is_or,
+void emit_slot_orw_value(Compiler *c, TyKind t, const char *ref, int v, int is_or,
                          const char *mark, Buf *b) {
-  emit_slot_orw_value_o(c, t, elems_handle, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
+  emit_slot_orw_value_o(c, t, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
 }
 /* The same for an Integer or Float slot that holds its nil: `niltest` is
    the C test that it is nil (`ref.nil` for an oint slot, the nil bit's test
    for an object field, NULL for a plain slot that is never nil); a field
    with a bit also names its class, ivar and receiver prefix, so the store
    keeps the bit in step (emit_ivar_value_nilbit). */
-void emit_slot_orw_value_o(Compiler *c, TyKind t, int elems_handle, const char *ref, int v, int is_or,
+void emit_slot_orw_value_o(Compiler *c, TyKind t, const char *ref, int v, int is_or,
                            const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b) {
   if (!is_or) mark = NULL;
   /* The RHS is rendered with its setup captured: the statements a composite
@@ -1543,9 +1542,6 @@ void emit_slot_orw_value_o(Compiler *c, TyKind t, int elems_handle, const char *
     else if (emit_empty_literal_as(c, v, t, &vval)) { }
     /* a typed array into a general Array slot is rebuilt as one, as a plain
        write does */
-    /* --share-strings: a slot whose elements the rule shares, each String
-       as a handle, as its plain write */
-    else if (elems_handle && comp_ntype(c, v) == TY_STR_ARRAY) emit_str_array_handles(c, v, &vval);
     else if (emit_array_into_poly_slot(c, t, v, &vval)) { }
     else if (seeded_array_kind_mismatch(t, comp_ntype(c, v)))
       emit_array_store_value(c, t, v, &vval);   /* a seed-pinned kind converts */
@@ -2469,16 +2465,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       buf_puts(b, ")");
       return 1;
     }
-    /* A POLY variable handed to a parameter the callee appends to in place:
-       a plain String it holds becomes the shared handle and is stored back
-       first, so the callee appends to the variable's own String (#6179). */
-    if (slv && slv->type == TY_POLY && rp.poly_lift) {
-      Buf rl; memset(&rl, 0, sizeof rl);
-      emit_local_ref(c, id, lrn, &rl);
-      emit_poly_lift_ref(rl.p ? rl.p : "", b);
-      free(rl.p);
-      return 1;
-    }
     emit_local_read_face(c, id, lrn, slv, b); return 1;
   }
   if (ty_k == NK_LocalVariableWriteNode) {
@@ -2651,13 +2637,9 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
        a later write had made a poly array */
     if (ivcls2 < 0) ivcls2 = c->toplevel_class;
     TyKind ivt2 = TY_UNKNOWN;
-    int iveh2 = 0;
     if (ivcls2 >= 0) {
       int iv2 = comp_ivar_index(&c->classes[ivcls2], nm);
-      if (iv2 >= 0) {
-        ivt2 = c->classes[ivcls2].ivar_types[iv2];
-        iveh2 = repr_of_ivar(c, ivcls2, iv2).elems_handle;
-      }
+      if (iv2 >= 0) ivt2 = c->classes[ivcls2].ivar_types[iv2];
     }
     const char *vty2 = nt_type(nt, v);
     NodeKind vty2_k = nt_kind(nt, v);
@@ -2776,9 +2758,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     /* a typed array into the general Array slot the ivar widened to (an
        `o.a << nil` through its reader), rebuilt as the statement form does:
        an endless `def initialize(z) = (@a = [z])` assigned the typed array
-       itself and the C did not build; --share-strings: one whose elements
-       the rule shares wraps each String as a handle */
-    else if (iveh2 && comp_ntype(c, v) == TY_STR_ARRAY) emit_str_array_handles(c, v, b);
+       itself and the C did not build */
     else if (emit_array_into_poly_slot(c, ivt2, v, b)) { }
     else if (seeded_array_kind_mismatch(ivt2, comp_ntype(c, v))) {
       /* an array of another kind into a seed-pinned array ivar: converted,
@@ -2817,7 +2797,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     int tl3 = cid3 < 0 && g_ie_class_id < 0 && cws3 && !cws3->is_cmethod;
     if (tl3) cid3 = c->toplevel_class;
     TyKind ivt3 = TY_UNKNOWN;
-    int eh3 = 0;
     /* inside an instance_eval/exec block the slot is the receiver's, as the
        plain write above reads it: the enclosing method's class has no such
        ivar, or one of another type */
@@ -2825,7 +2804,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
                 cws3 && cws3->class_id < 0 && !cws3->is_cmethod && g_ie_class_id >= 0 ? g_ie_class_id : cid3;
     if (tcid3 >= 0) {
       int iv3 = comp_ivar_index(&c->classes[tcid3], nm);
-      if (iv3 >= 0) { ivt3 = c->classes[tcid3].ivar_types[iv3]; eh3 = repr_of_ivar(c, tcid3, iv3).elems_handle; }
+      if (iv3 >= 0) ivt3 = c->classes[tcid3].ivar_types[iv3];
       /* an ivar only nil is written to has no slot, here or in a subclass
          the method can run on: it is nil, so `||=` answers the value it runs
          (the nil it writes, a frozen receiver refusing the write) and `&&=`
@@ -2867,7 +2846,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     g_orw_store_guard = fz.p;
     if (repr_of(c, id).handle && repr_write_share(c, id))
       emit_strbuf_orw_share_value(c, id, ref3, v, is_or, -1, NULL, m3, fz.p, b);
-    else emit_ivar_orw_value(c, id, ivt3, eh3, ref3, v, is_or, m3, b);
+    else emit_ivar_orw_value(c, id, ivt3, ref3, v, is_or, m3, b);
     g_orw_store_guard = sv_guard;
     free(fz.p);
     return 1;
@@ -3003,19 +2982,6 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
   if (ty_k == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");  /* "@x" */
     Repr rp = repr_of(c, id);
-    /* A POLY ivar handed to a parameter the callee appends to in place: a
-       plain String it holds becomes the shared handle and is stored back
-       first, as a POLY local's marked read is (poly_strbuf_lift); an
-       instance's field store takes its write barrier from gc_wb_insert. */
-    if (rp.poly_lift && !ie_nil_ivar_read(c, id) && rp.kind == RK_BOXED) {
-      int vl = view_push_repr(c, id, VR_POLY_LIFT, 0);
-      Buf rl; memset(&rl, 0, sizeof rl);
-      emit_expr_node(c, id, &rl);
-      view_pop(c, vl);
-      emit_poly_lift_ref(rl.p ? rl.p : "", b);
-      free(rl.p);
-      return 1;
-    }
     if (ie_nil_ivar_read(c, id)) {
       TyKind it = repr_of(c, id).as_ty;
       /* the read's form: its oint where the dispatcher takes one */
@@ -3290,10 +3256,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       emit_strbuf_orw_share_value(c, id, gref, nt_ref(nt, id, "value"), is_or, -1, NULL, NULL, NULL, b);
     else if (gvar_is_oint(c, lv)) {
       char gnt[300]; snprintf(gnt, sizeof gnt, "%s.nil", gref);
-      emit_slot_orw_value_o(c, lv->type, 0, gref, nt_ref(nt, id, "value"), is_or, gnt, -1, -1, NULL,
+      emit_slot_orw_value_o(c, lv->type, gref, nt_ref(nt, id, "value"), is_or, gnt, -1, -1, NULL,
                             NULL, b);
     }
-    else emit_slot_orw_value(c, lv->type, 0, gref, nt_ref(nt, id, "value"), is_or,
+    else emit_slot_orw_value(c, lv->type, gref, nt_ref(nt, id, "value"), is_or,
                              NULL, b);
     return 1;
   }
@@ -3518,6 +3484,11 @@ static void emit_const_undefined_raise(Buf *b, const char *checks, const char *n
    PAR_ID the parent node (builtin_scoped_const_type gives its type); 0 for
    a name the compiler does not read there. */
 int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b) {
+  if (par_id >= 0) {
+    const char *bn = const_node_builtin_name(c, par_id);
+    if (bn) par_nm = bn;
+    else if (const_node_class_index(c, par_id) >= 0) par_nm = NULL;
+  }
   if (par_nm && sp_streq(par_nm, "Float") && nm) {
     if (sp_streq(nm, "MAX"))      { buf_puts(b, "DBL_MAX"); return 1; }
     if (sp_streq(nm, "MIN"))      { buf_puts(b, "DBL_MIN"); return 1; }
@@ -3687,6 +3658,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
   if (ty_k == NK_ConstantReadNode) {
     const char *nm = const_key_at(c, id);
     LocalVar *cv = nm ? comp_const(c, nm) : NULL;
+    if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
     /* --share-strings: a constant holding the shared handle (#6765) */
     if (cv && !slot && repr_of_slot(c, cv).kind == RK_STRBUF && !cv->init_guarded) {
       Buf ref = {0};
@@ -3747,17 +3719,19 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         buf_printf(b, "((sp_Class){%d})", _cidx);  /* user class as value: TY_CLASS unboxed */
       }
       else {
-        int _bcid = builtin_class_id(nm);
+        const char *bn = const_node_builtin_name(c, id);
+        const char *cnm = bn ? bn : nm;
+        int _bcid = builtin_class_id(cnm);
         if (_bcid != 0)
           buf_printf(b, "((sp_Class){%d})", _bcid);  /* builtin class as value */
-        else if (is_builtin_exception_name(nm) || is_builtin_class_name(nm) ||
-                 is_builtin_module_name(nm)) {
+        else if (is_builtin_exception_name(cnm) || is_builtin_class_name(cnm) ||
+                 is_builtin_module_name(cnm)) {
           /* a builtin class, module or exception class with no cls_id of its
              own (SystemCallError, LoadError, Process, GC, Method, Random,
              OpenStruct): a name-backed Class value -- sp_class_eq and the
              boxed form both compare by name, and an instance's #class
              answers the same (`Random.new.class`) */
-          emit_builtin_class_value(c, nm, b);
+          emit_builtin_class_value(c, cnm, b);
         }
         else {
           /* A constant defined NOWHERE in the program: spinel is closed-world
@@ -3819,35 +3793,45 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         }
       }
     }
-    /* a ::-scoped BUILTIN class is a first-class Class value (#2840) */
-    if (par_nmc && nm) {
-      char qbuf[160];
-      snprintf(qbuf, sizeof qbuf, "%s::%s", par_nmc, nm);
-      int qid = builtin_class_id(qbuf);
-      /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
-         class (const_path_program_member) */
-      int prog = (qid != 0 || is_builtin_exception_name(qbuf)) &&
-                 (const_path_program_member(c, id, par_idc, par_nmc, nm) ||
-                  const_path_program_const(c, par_idc, nm));
-      if (qid != 0 && !prog) {
-        emit_builtin_class_value(c, qbuf, b);
-        return 1;
-      }
-      /* the Errno:: family (and its id-less siblings) is a name-backed
-         Class value; raised exceptions carry this same qualified name */
-      if (is_builtin_exception_name(qbuf) && !prog) {
-        emit_builtin_class_value(c, qbuf, b);
-        return 1;
-      }
-    }
     /* Errno::ENOENT::Errno: the class's number, from the runtime table
-       (the numbers differ by platform) (#4560) */
+       (the numbers differ by platform) (#4560). Checked before the ::-scoped
+       builtin class path below, which would otherwise match `Errno::*::*` as
+       an Errno exception class value. */
     if (nm && sp_streq(nm, "Errno") && par_idc >= 0) {
       char pq[160];
-      const char *pqn = isa_const_qualname(nt, par_idc, pq, sizeof pq);
+      const char *pqn = const_node_builtin_name(c, par_idc);
+      if (!pqn) pqn = isa_const_qualname(nt, par_idc, pq, sizeof pq);
       if (pqn && !strncmp(pqn, "Errno::", 7) && is_builtin_exception_name(pqn)) {
         buf_printf(b, "sp_errno_num(\"%s\")", pqn);
         return 1;
+      }
+    }
+    /* a ::-scoped BUILTIN class is a first-class Class value (#2840) */
+    {
+      const char *pbn = par_idc >= 0 ? const_node_builtin_name(c, par_idc) : NULL;
+      const char *qpar = pbn ? pbn : par_nmc;
+      if (qpar && nm) {
+        char qbuf[160];
+        snprintf(qbuf, sizeof qbuf, "%s::%s", qpar, nm);
+        int qid = builtin_class_id(qbuf);
+        /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
+           class (const_path_program_member) */
+        int pcore = const_node_core_class(c, par_idc);
+        int pslot = builtin_core_class_slot(qpar);
+        int prog = (qid != 0 || is_builtin_exception_name(qbuf)) &&
+                   (const_path_program_member(c, id, par_idc, qpar, nm) ||
+                    const_path_program_const(c, par_idc, nm) ||
+                    (pcore >= 0 && pslot >= 0 && pcore != pslot));
+        if (qid != 0 && !prog) {
+          emit_builtin_class_value(c, qbuf, b);
+          return 1;
+        }
+        /* the Errno:: family (and its id-less siblings) is a name-backed
+           Class value; raised exceptions carry this same qualified name */
+        if (is_builtin_exception_name(qbuf) && !prog) {
+          emit_builtin_class_value(c, qbuf, b);
+          return 1;
+        }
       }
     }
     int cptr = view_const_slot(c, id);
@@ -3978,6 +3962,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     } }
     LocalVar *cpcv = nm ? comp_const(c, nm) : NULL;
     if (cpcv && !const_path_reaches_leaf_const(c, id)) cpcv = NULL;
+    if (cpcv && const_alias_reads_as_class(c, id)) cpcv = NULL;
     /* the slot of a flagged constant already read through its receiver (emit_const_recv_wrap) */
     if (cptr && (cpcv || const_path_on_class_value(c, id, par_idc >= 0 ? repr_of(c, par_idc).as_ty : TY_UNKNOWN))) {
       char sref[40]; snprintf(sref, sizeof sref, "(*_p%d)", cptr);
@@ -4049,6 +4034,17 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       if (is_builtin_class_name(fullname) || is_builtin_module_name(fullname)) {
         emit_builtin_class_value(c, fullname, b);
         return 1;
+      }
+      if (par_idc >= 0 && nm) {
+        const char *pbn = const_node_builtin_name(c, par_idc);
+        if (pbn) {
+          char cbuf[160];
+          snprintf(cbuf, sizeof cbuf, "%s::%s", pbn, nm);
+          if (is_builtin_class_name(cbuf) || is_builtin_module_name(cbuf)) {
+            emit_builtin_class_value(c, cbuf, b);
+            return 1;
+          }
+        }
       }
       if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
         warn_undefined_constant(c, id, fullname);
@@ -4343,7 +4339,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
   }
   free(cands);
   /* (Object: a top-level constant or class) */
-  int tck = comp_class_index(c, nm), topcls = tck >= 0 && c->classes[tck].enclosing_class < 0;
+  int tck = comp_class_at_ruby_path(c, nm), topcls = tck >= 0 && c->classes[tck].enclosing_class < 0;
   if (topc || topcls || comp_is_wellknown_const(nm)) {
     int ob = builtin_class_id("Object");
     buf_printf(b, " case %d:", ob);
@@ -7487,7 +7483,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         g_orw_store_guard = sv_guard;
         free(fz.p);
       }
-      else emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, iidx >= 0 && repr_of_ivar(c, class_id, iidx).elems_handle, lhs, v, is_or, m, b);
+      else emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, lhs, v, is_or, m, b);
       if (ao) {
         char ant[300]; ivar_nilbit_test(c, class_id, iidx, apfx, ant, sizeof ant);
         buf_printf(b, "; %s ? %s : %s(%s)", ant, oint_nil(ivt), oint_of(ivt), lhs);

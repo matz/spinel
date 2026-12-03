@@ -211,7 +211,7 @@ module Enumerable
       end
       [min, max]
     else
-      each
+      __enum_named(each)
     end
   end
 

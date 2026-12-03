@@ -6341,6 +6341,7 @@ int sp_sched_fork(void) {
   if (sp_gc_conc_wait_hook) sp_gc_conc_wait_hook();   /* the sweepers out of the heap's lists */
   g_collector_active = 0;
   pid_t pid = fork();
+  int fork_errno = errno;
   if (pid == 0) {
     sp_sig_fork_child();
     sp_sched_fork_child();
@@ -6358,6 +6359,7 @@ int sp_sched_fork(void) {
 #ifdef SP_CEXT
   sp_cext_unlock();
 #endif
+  errno = fork_errno;
   return (int)pid;
 #else
   return sp_fork_plain();

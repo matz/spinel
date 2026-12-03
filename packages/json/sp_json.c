@@ -61,6 +61,13 @@ typedef struct {
      the 100 levels */
   int esc, allow_nan, limit_set;
   long limit;
+  /* the JSON::State the generated hook passes a program's #to_json, made at
+     its first call in the walk (sp_json_hook_state in the generated C), and
+     the depth of the value being written, the State's depth. The jbuf is on
+     the walk's own stack, so a nested walk and another Thread's walk have
+     their own State. */
+  void *hook_state;
+  int hook_depth;
 } jbuf;
 #define JB_ESC_ASCII  1   /* ascii_only: every character past ASCII as \uXXXX */
 #define JB_ESC_SCRIPT 2   /* script_safe: "/", U+2028 and U+2029 escaped too */
@@ -372,7 +379,7 @@ static const char *sp_json_bsub_json(jbuf *b, sp_RbVal v) {
   if (k < 0) return NULL;
   jb_to_heap(b);   /* the user's method may raise, throw, or return past us */
   v.cls_id = k;
-  return sp_obj_to_json_fn(v);
+  return sp_obj_to_json_fn(v, b);
 }
 
 /* The name of a value's class, for the TypeError below */
@@ -407,12 +414,36 @@ static int sp_json_key_user_b(jbuf *b, sp_RbVal k) {
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s to String (%s#to_s gives %s)", cn, cn, sp_json_cls_name(r)));
   }
   const char *uj = sp_json_is_strbuf(r) && sp_obj_to_json_fn && sp_bsub_cls_fn && sp_bsub_cls_fn(r) >= 0
-                   ? sp_obj_to_json_fn(sp_json_user_view(r)) : NULL;
+                   ? sp_obj_to_json_fn(sp_json_user_view(r), b) : NULL;
   if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return 1; }
   const char *us = sp_rbval_string_bytes(r);
   SP_GC_ROOT_STR(us);
   jb_rstr(b, us);
   return 1;
+}
+
+/* The generated hook's view of the walk w (a jbuf *): its State, the
+   value's depth, and whether it is a JSON.dump walk, whose State has
+   max_nesting 0. */
+void *sp_json_walk_state(void *w) { return ((jbuf *)w)->hook_state; }
+void sp_json_walk_keep(void *w, void *st) { ((jbuf *)w)->hook_state = st; }
+int sp_json_walk_depth(void *w) { return ((jbuf *)w)->hook_depth; }
+int sp_json_walk_dump(void *w) { return ((jbuf *)w)->dump; }
+
+/* JSON.__user_call: a program object's own #to_json called through the
+   generated hook with the State walk's State st, at its depth, as json's
+   generator calls obj.to_json(state): its String, CRuby's TypeError for an
+   answer of another class, or nil where the hook has no arm for the class
+   (the State walk calls the method itself) */
+sp_RbVal sp_json_user_call(sp_RbVal v, sp_RbVal st, sp_int depth) {
+  if (!sp_obj_to_json_fn || v.tag != SP_TAG_OBJ || !v.v.p) return sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(st);
+  jbuf w; memset(&w, 0, sizeof w);
+  w.hook_state = st.tag == SP_TAG_OBJ ? st.v.p : NULL;
+  w.hook_depth = (int)depth;
+  const char *t = sp_obj_to_json_fn(sp_json_user_view(v), &w);
+  return t ? sp_box_str_new(t) : sp_box_nil();
 }
 
 /* JSON.__user_json: what an object's or a Symbol's own #to_json answers --
@@ -421,7 +452,9 @@ static int sp_json_key_user_b(jbuf *b, sp_RbVal k) {
    gives it none, for the Ruby layer's State walk */
 sp_RbVal sp_json_user_text(sp_RbVal v) {
   if (!sp_obj_to_json_fn || !((v.tag == SP_TAG_OBJ && v.v.p) || v.tag == SP_TAG_SYM)) return sp_box_nil();
-  const char *t = sp_obj_to_json_fn(sp_json_user_view(v));
+  jbuf w; memset(&w, 0, sizeof w);
+  SP_GC_ROOT(w.hook_state);
+  const char *t = sp_obj_to_json_fn(sp_json_user_view(v), &w);
   return t ? sp_box_str_new(t) : sp_box_nil();
 }
 
@@ -806,6 +839,7 @@ const char *sp_json_val(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);   /* see sp_json_pretty below */
   char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
   SP_GC_ROOT_STR(b.heap);
+  SP_GC_ROOT(b.hook_state);
   sp_json_val_b(&b, v, 0);
   return jb_finish(&b);
 }
@@ -819,6 +853,7 @@ const char *sp_json_dump(sp_RbVal v, sp_int limit) {
   b.dump = 1;
   b.dump_limit = limit > 0 ? (int)(limit > SP_JSON_DUMP_GUARD ? SP_JSON_DUMP_GUARD : limit) : 0;
   SP_GC_ROOT_STR(b.heap);
+  SP_GC_ROOT(b.hook_state);
   sp_json_val_b(&b, v, 0);
   return jb_finish(&b);
 }
@@ -842,7 +877,7 @@ static void sp_json_leaf_b(jbuf *b, sp_RbVal v) {
          the hook answers NULL where the program has none */
       if (sp_obj_to_json_fn) {
         jb_to_heap(b);   /* the user's method may raise, throw, or return past us */
-        const char *uj = sp_obj_to_json_fn(v);
+        const char *uj = sp_obj_to_json_fn(v, b);
         if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return; }
       }
       jb_sym(b, (sp_sym)v.v.i); return;
@@ -856,6 +891,7 @@ static void sp_json_leaf_b(jbuf *b, sp_RbVal v) {
 /* `depth` counts the containers already entered, so a container reached at
    depth 100 would be the 101st level. */
 static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
+  b->hook_depth = depth;
   if (v.tag != SP_TAG_OBJ) { sp_json_leaf_b(b, v); return; }
   int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
   if (kind == 1 || kind == 2) {
@@ -916,7 +952,7 @@ static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
      is the user's to keep */
   if (sp_obj_to_json_fn) {
     jb_to_heap(b);   /* the user's method may raise, throw, or return past us */
-    const char *uj = sp_obj_to_json_fn(sp_json_user_view(v));
+    const char *uj = sp_obj_to_json_fn(sp_json_user_view(v), b);
     if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return; }
   }
   { jb_to_heap(b);   /* the class's own #to_s can raise or allocate */
@@ -950,6 +986,7 @@ static void sp_json_pretty_user(jbuf *b, const char *uj, int depth) {
 }
 
 static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
+  b->hook_depth = depth;
   if (b->raw && sp_rbval_is_string(v)) {
     /* A String of a re-read document goes straight into the buffer. */
     jb_rstr(b, sp_rbval_string_bytes(v));
@@ -1003,7 +1040,7 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
     /* the user's own #to_json, laid out by sp_json_pretty_user */
     if (sp_obj_to_json_fn) {
       jb_to_heap(b);   /* the user's method may raise, throw, or return past us */
-      const char *uj = sp_obj_to_json_fn(sp_json_user_view(v));
+      const char *uj = sp_obj_to_json_fn(sp_json_user_view(v), b);
       if (uj) { sp_json_pretty_user(b, uj, depth); return; }
     }
     /* Same fallback as the flat walk: Object#to_json is to_s.to_json, and a
@@ -1029,6 +1066,7 @@ const char *sp_json_pretty(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
   SP_GC_ROOT_STR(b.heap);
+  SP_GC_ROOT(b.hook_state);
   sp_json_pretty_val(&b, v, 0);
   return jb_finish(&b);
 }
@@ -1045,6 +1083,7 @@ const char *sp_json_generate_with(sp_RbVal v, int esc, int allow_nan, int limit_
   b.limit_set = limit_set;
   b.limit = (long)max_nesting;
   SP_GC_ROOT_STR(b.heap);
+  SP_GC_ROOT(b.hook_state);
   if (pretty) sp_json_pretty_val(&b, v, 0);
   else sp_json_val_b(&b, v, 0);
   return jb_finish(&b);

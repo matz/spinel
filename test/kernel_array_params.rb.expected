@@ -1,0 +1,10 @@
+[1]
+[1]
+[2, 0]
+[2, 0]
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+[1, nil]
+[1, []]
+[1, nil]
+[1, nil]

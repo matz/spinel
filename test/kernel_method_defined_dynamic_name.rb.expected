@@ -1,0 +1,20 @@
+true
+true
+false
+false
+true
+true
+false
+true
+true
+true
+true
+true
+["kpub", true, false, false, false]
+["krv", false, true, false, true]
+["kp", false, false, true, false]
+["puts", false, true, false, true]
+["format", false, true, false, true]
+["zzz", false, false, false, false]
+[Kernel, true, true, false, true]
+[Comparable, false, false, false, false]

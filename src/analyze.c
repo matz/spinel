@@ -430,7 +430,7 @@ static void an_note_written_names(Compiler *c) {
         break;
       }
       case NK_BlockNode: {
-        /* the parser spells `m(&:sym)` as `m { |_spx| _spx.sym }` and marks the block */
+        /* LW_SYM_PROC_BLOCK spells `m(&:sym)` as `m { |_spx| _spx.sym }` and marks the block */
         if (!nt_int(nt, id, "sym_proc_block", 0)) break;
         int n = 0;
         const int *v = nt_arr(nt, nt_ref(nt, id, "body"), "body", &n);
@@ -44264,8 +44264,12 @@ static void an_phase_desugar_register(Compiler *c) {
   if (g_exc_abort) reject_exc_abort_constructs(c);
   LowerCtx lc;
   lower_begin(c, &lc);
-  /* Forwardable / SingleForwardable `def_delegator(s)` -> forwarding defs,
-     ahead of class_eval grafting so both initial and spliced bodies lower it */
+  /* `&:name` -> `{ |_spx| _spx.name }`, `def m(...)` with bare `super` in a
+     Hash/Array subclass -> `def m(*__fwd_r, &__fwd_b)`, and Forwardable
+     `def_delegator(s)` -> forwarding defs, all ahead of class_eval grafting
+     so both initial and spliced bodies lower uniformly */
+  lower_run(c, &lc, LW_SYM_PROC_BLOCK);
+  lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
   HostStep hs;
   /* class_eval "<text known now>" -> that code, grafted into the body. First,
@@ -50394,6 +50398,14 @@ static void an_pin_value_enum_yielders(Compiler *c) {
 }
 
 void analyze_program(Compiler *c) {
+  /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
+     `super` in Hash/Array subclasses on the NodeTable before any analysis
+     pass inspects the AST, so written-name/symbol tracking and pruning see
+     the lowered block/call shapes directly while keeping spinel_parse.c
+     strictly read-only on Prism. The same rows also stay registered at the
+     top of an_phase_desugar_register so class_eval splices lower too. */
+  lower_row_once(c, LW_SYM_PROC_BLOCK);
+  lower_row_once(c, LW_FWD_SUPER_TO_REST);
   note_program_attribute_methods(c);   /* (before any pass reads a class body's declarations) */
   refuse_end_beside_own_at_exit(c);
   double tm_an = sp_timing_now();

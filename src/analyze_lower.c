@@ -75,6 +75,12 @@ typedef struct {
    one row. Where a row must come before another, the order is in the
    stage's list (an_phase_desugar_register). */
 static const Lowering lowerings[LW__COUNT] = {
+  [LW_SYM_PROC_BLOCK] = { "desugar_sym_proc_block", 0, { NK_BlockArgumentNode },
+    desugar_sym_proc_block_at, desugar_sym_proc_block_left,
+    "`&:name` block argument -> `{ |_spx| _spx.name }`" },
+  [LW_FWD_SUPER_TO_REST] = { "desugar_fwd_super_to_rest", LF_STMT, { NK_ClassNode },
+    desugar_fwd_super_to_rest_at, desugar_fwd_super_to_rest_left,
+    "`def m(...)` with bare `super` in a Hash/Array subclass" },
   [LW_FORWARDABLE_DELEGATORS] = { "desugar_forwardable_delegators", 0, { NK_StatementsNode },
     desugar_forwardable_delegators_at, desugar_forwardable_delegators_left,
     "`def_delegator(s)` in a body", desugar_forwardable_delegators_gate },

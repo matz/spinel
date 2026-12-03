@@ -43786,6 +43786,155 @@ int desugar_forwardable_delegators_left(Compiler *c, LowerCtx *lc, int id) {
   return fw_lower_stmts(c, lc, id, 1);
 }
 
+/* ---- `&:name` block argument -> `{ |_spx| _spx.name }` (load phase) ---- */
+
+static int spb_new_at(NodeTable *nt, const char *type, int at, long long bi, long long sfile) {
+  int id = nt_new_node(nt, type);
+  if (id >= 0) {
+    if (at >= 0) nt_copy_loc(nt, id, at);
+    if (bi) nt_node_set_int(nt, id, "node_bi", bi);
+    if (sfile) nt_node_set_int(nt, id, "node_src_file", sfile);
+  }
+  return id;
+}
+
+int desugar_sym_proc_block_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  return nt_sym_proc_name(c->nt, id) != NULL;
+}
+
+int desugar_sym_proc_block_at(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *sym_orig = nt_sym_proc_name(nt, id);
+  if (!sym_orig) return 0;
+  char *sym = sp_xstrdup(sym_orig);
+  int old_expr = nt_ref(nt, id, "expression");
+  long long bi = nt_int(nt, id, "node_bi", 0);
+  long long sfile = nt_int(nt, id, "node_src_file", 0);
+  nt_node_reset_keep_loc(nt, id, "BlockNode");
+  if (bi) nt_node_set_int(nt, id, "node_bi", bi);
+  if (sfile) nt_node_set_int(nt, id, "node_src_file", sfile);
+  nt_node_set_int(nt, id, "sym_proc_block", 1);
+  char *slot = sp_xstrdup(nt_slot_name(nt, "_spx", comp_node_tag(c, id)));
+  nt_node_set_str(nt, id, "locals", slot);
+  int x = spb_new_at(nt, "RequiredParameterNode", id, bi, sfile);
+  nt_node_set_str(nt, x, "wname", "_spx");
+  nt_node_set_str(nt, x, "name", slot);
+  nt_node_set_int(nt, x, "decl", id);
+  int ps = spb_new_at(nt, "ParametersNode", id, bi, sfile);
+  nt_node_set_arr(nt, ps, "requireds", &x, 1);
+  int bp = spb_new_at(nt, "BlockParametersNode", id, bi, sfile);
+  nt_node_set_ref(nt, bp, "parameters", ps);
+  nt_node_set_arr(nt, bp, "locals", NULL, 0);
+  nt_node_set_ref(nt, id, "parameters", bp);
+  int lv = spb_new_at(nt, "LocalVariableReadNode", id, bi, sfile);
+  nt_node_set_str(nt, lv, "wname", "_spx");
+  nt_node_set_str(nt, lv, "name", slot);
+  nt_node_set_int(nt, lv, "decl", id);
+  nt_node_set_int(nt, lv, "depth", 0);
+  int call = spb_new_at(nt, "CallNode", id, bi, sfile);
+  nt_node_set_ref(nt, call, "receiver", lv);
+  nt_node_set_str(nt, call, "name", sym);
+  int stmts = spb_new_at(nt, "StatementsNode", id, bi, sfile);
+  nt_node_set_arr(nt, stmts, "body", &call, 1);
+  nt_node_set_ref(nt, id, "body", stmts);
+  if (old_expr >= 0) nt_subtree_blank(nt, old_expr);
+  free(slot);
+  free(sym);
+  return 1;
+}
+
+/* ---- `def m(a, ...)` with bare `super` in Hash/Array subclasses ---- */
+
+static NtWalkAction fsr_uses_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  int *u = (int *)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ForwardingSuperNode) u[0]++;
+  else if (k == NK_ForwardingArgumentsNode) u[1]++;
+  else if (k == NK_DefNode) u[2]++;
+  return NT_WALK_CONTINUE;
+}
+
+static int fsr_builtin_coll_super(const NodeTable *nt, const int *par, int par_n, int owner, int sup) {
+  if (sup < 0) return 0;
+  NodeKind k = nt_kind(nt, sup);
+  if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, sup, "parent") < 0))
+    return 0;
+  const char *nm = nt_str(nt, sup, "name");
+  int slot = nm ? builtin_core_class_slot(nm) : -1;
+  if (slot != CORE_HASH && slot != CORE_ARRAY) return 0;
+  if (k == NK_ConstantReadNode && par && owner >= 0 && owner < par_n) {
+    char scope[256] = "";
+    if (!fw_enclosing_prefix(nt, par, par_n, owner, scope, sizeof scope)) return 0;
+    size_t sl = strlen(scope);
+    while (sl > 0) {
+      char cand[512];
+      snprintf(cand, sizeof cand, "%.*s::%s", (int)sl, scope, nm);
+      if (fw_classify_exact_const(nt, par, par_n, cand, 0) >= 0) return 0;
+      const char *sep = NULL;
+      for (size_t i = sl; i >= 2; i--)
+        if (scope[i - 2] == ':' && scope[i - 1] == ':') { sep = scope + i - 2; break; }
+      sl = sep ? (size_t)(sep - scope) : 0;
+    }
+  }
+  return 1;
+}
+
+static int fsr_def_matches(const NodeTable *nt, int d) {
+  if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return 0;
+  int ps = nt_ref(nt, d, "parameters");
+  if (ps < 0) return 0;
+  int kwr = nt_ref(nt, ps, "keyword_rest");
+  if (kwr < 0 || nt_kind(nt, kwr) != NK_ForwardingParameterNode) return 0;
+  if (nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "block") >= 0) return 0;
+  int kn = 0, pn = 0;
+  nt_arr(nt, ps, "keywords", &kn);
+  nt_arr(nt, ps, "posts", &pn);
+  if (kn > 0 || pn > 0) return 0;
+  const char *dn = nt_str(nt, d, "name");
+  if (!dn || is_initialize_name(dn)) return 0;
+  int body = nt_ref(nt, d, "body");
+  int u[3] = { 0, 0, 0 };
+  if (body >= 0) nt_walk_preorder(nt, body, fsr_uses_cb, u);
+  return u[0] > 0 && !u[1] && !u[2];
+}
+
+static int fsr_lower_stmt(Compiler *c, LowerCtx *lc, int id, int dry_run) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int owner = lc ? lc->owner : -1;
+  if (owner < 0 || nt_kind(nt, owner) != NK_ClassNode) return 0;
+  const int *par = lc ? lower_parents(c, lc) : NULL;
+  int par_n = lc ? lc->parent_n : 0;
+  if (!fsr_builtin_coll_super(nt, par, par_n, owner, nt_ref(nt, owner, "superclass"))) return 0;
+  if (!fsr_def_matches(nt, id)) return 0;
+  if (dry_run) return 1;
+  int ps = nt_ref(nt, id, "parameters");
+  int kwr = nt_ref(nt, ps, "keyword_rest");
+  long long bi = nt_int(nt, id, "node_bi", 0);
+  long long sfile = nt_int(nt, id, "node_src_file", 0);
+  nt_subtree_blank(nt, kwr);
+  nt_node_set_ref(nt, ps, "keyword_rest", -1);
+  int r = spb_new_at(nt, "RestParameterNode", id, bi, sfile);
+  nt_node_set_str(nt, r, "name", "__fwd_r");
+  nt_node_set_int(nt, r, "decl", id);
+  nt_node_set_ref(nt, ps, "rest", r);
+  int b = spb_new_at(nt, "BlockParameterNode", id, bi, sfile);
+  nt_node_set_str(nt, b, "name", "__fwd_b");
+  nt_node_set_int(nt, b, "decl", id);
+  nt_node_set_ref(nt, ps, "block", b);
+  return 1;
+}
+
+int desugar_fwd_super_to_rest_at(Compiler *c, LowerCtx *lc, int id) {
+  return fsr_lower_stmt(c, lc, id, 0);
+}
+
+int desugar_fwd_super_to_rest_left(Compiler *c, LowerCtx *lc, int id) {
+  return fsr_lower_stmt(c, lc, id, 1);
+}
+
 void analyze_desugar_caches_free(const Compiler *c) {
   if (!c) return;
   g_ew_nt = NULL; g_ew_count = -1; g_ew_n = 0;

@@ -43,8 +43,13 @@ try_shl("frozen".freeze, 2**65)
 try_shl("frozen".freeze, Object.new)
 try_shl("frozen".freeze, StrLike.new)
 
+class TextArray < Array
+  def to_str = "ary_tag"
+end
+
 # Mutable String converts operand via #to_str, or raises TypeError
 try_shl(String.new("seed"), StrLike.new)
+try_shl(String.new("seed"), TextArray.new)
 try_shl(String.new("seed"), BadToStr.new)
 try_shl(String.new("seed"), Object.new)
 try_shl(String.new("seed"), Object)

@@ -173,7 +173,8 @@ sp_RbVal sp_poly_str_shl_builtin(sp_RbVal a, sp_RbVal b) {
     return a;
   }
   if (b.tag == SP_TAG_CLASS || b.tag == SP_TAG_ENCODING) sp_raise_no_str_conversion(b);
-  const char *text = sp_poly_arg_str_chk(b);
+  sp_RbVal bsub = sp_poly_bsub_obj(b);
+  const char *text = sp_poly_arg_str_chk(sp_poly_is_user_obj(bsub) ? bsub : b);
   SP_GC_ROOT_STR(text);
   sp_String_append_bin(s, text);
   return a;

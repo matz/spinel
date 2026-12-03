@@ -6,6 +6,7 @@
 ["FrozenError", "frozen"]
 converted
 "seedtag"
+"seedary_tag"
 bad_converted
 ["TypeError", "seed"]
 ["TypeError", "seed"]

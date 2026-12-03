@@ -30915,6 +30915,17 @@ static int cvce_param_defaults(const NodeTable *nt, int blk) {
   nt_arr(nt, pn, "keywords", &nk);
   return no > 0 || nk > 0;
 }
+/* Does the program have a class a Class.new (or another class builder)
+   makes? Such a class may stand for every evaluation of its site, and a
+   block run on it is the site's own (class_eval_site_local), so a
+   class_eval on a value that may hold it keeps the path it has: the
+   classes the fact pass numbered grow after it, so which classes a value
+   holds is not read here, and any such class keeps every call. */
+static int cvce_program_makes_classes(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_class_anonymous(c, k)) return 1;
+  return 0;
+}
 /* `k.class_eval { }` (and module_eval, class_exec, module_exec) with a
    literal block on a Class value known only at run time (a parameter, an
    element, a call's answer; a constant's call is the class's own): the
@@ -30925,7 +30936,9 @@ static int cvce_param_defaults(const NodeTable *nt, int blk) {
    raises CRuby's NoMethodError first, by a test the block begins with
    (and a block with a parameter's default, which would run before it, is
    left as it was). A program with a method of its own of either name keeps
-   its calls. Runs in the fixpoint, once the receiver's type has settled. */
+   its calls, and so does a program with a class a Class.new makes
+   (cvce_program_makes_classes). Runs in the fixpoint, once the receiver's
+   type has settled. */
 int desugar_class_value_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -30948,6 +30961,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, to)) continue;
     TyKind rt = infer_type(c, r);
     if (rt != TY_CLASS && rt != TY_POLY) continue;
+    if (cvce_program_makes_classes(c)) continue;
     if (rt == TY_POLY) {
       if (cvce_param_defaults(nt, blk)) continue;
       int bn = 0;

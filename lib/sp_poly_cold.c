@@ -6317,6 +6317,16 @@ sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op
   return sp_enum_with_src(e, src, sp_str_concat(sp_str_concat(sp_str_concat(op, SPL("(")), arg), SPL(")")));
 }
 
+/* A Range of Strings counts no members without walking them (Range#size
+   is nil for it), so an Enumerator over a boxed one has no size either,
+   though its members are materialized here (as sp_enum_with_src says for
+   the typed one) */
+static sp_Enumerator *sp_enum_src_size(sp_Enumerator *e, sp_RbVal src) {
+  if (e && src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_STR_RANGE)
+    e->size_nil = TRUE;
+  return e;
+}
+
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   /* a boxed generator, endless Enumerator or endless Range pairs as it is
      pulled */
@@ -6364,7 +6374,7 @@ sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
     sp_PolyArray_push(pair, sp_box_int(i + off));
     sp_PolyArray_push(pairs, sp_box_poly_array(pair));
   }
-  { sp_Enumerator *e = sp_Enumerator_new_from_items(pairs); e->source = arr; e->meth = SPL("each_with_index"); e->yields_pair = TRUE; return e; }
+  { sp_Enumerator *e = sp_Enumerator_new_from_items(pairs); e->source = arr; e->meth = SPL("each_with_index"); e->yields_pair = TRUE; return sp_enum_src_size(e, arr); }
 }
 
 sp_RbVal sp_obj_Integer_val(sp_RbVal v, sp_int base, int raise) {
@@ -8303,7 +8313,7 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
   SP_GC_ROOT(items);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
   e->items = items; e->cursor = 0; e->gen = NULL; e->gen_cap = NULL; e->fib = NULL; e->peeked = FALSE; e->size = sp_box_nil(); e->feed = sp_box_nil(); e->has_feed = FALSE; e->gen_result = sp_box_nil(); e->source = arr; e->meth = SPL("each");
-  return e;
+  return sp_enum_src_size(e, arr);
 }
 
 sp_Enumerator *sp_enum_chain_of(sp_RbVal sources) {
@@ -10847,7 +10857,7 @@ sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   }
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
   e->items = items; e->cursor = 0; e->gen = NULL; e->gen_cap = NULL; e->fib = NULL; e->peeked = FALSE; e->size = sp_box_nil(); e->feed = sp_box_nil(); e->has_feed = FALSE; e->gen_result = sp_box_nil(); e->source = arr; e->meth = SPL("reverse_each");
-  return e;
+  return sp_enum_src_size(e, arr);
 }
 
 sp_RbVal sp_yield_array_item(sp_RbVal v) {

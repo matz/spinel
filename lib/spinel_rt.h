@@ -16869,6 +16869,12 @@ static sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal mem
   sp_Enumerator *e = sp_enum_pairs_new(arr); SP_GC_ROOT(e);
   sp_gc_wb((void *)e);
   e->source = src; e->has_src = TRUE; e->meth = SPL("each_with_object"); e->gen_result = memo;
+  /* no size where the receiver has none: a String Range, or an Enumerator
+     over one */
+  if (src.tag == SP_TAG_OBJ && src.v.p &&
+      (src.cls_id == SP_BUILTIN_STR_RANGE ||
+       (src.cls_id == SP_BUILTIN_ENUMERATOR && ((sp_Enumerator *)src.v.p)->size_nil)))
+    e->size_nil = TRUE;
   return e;
 }
 /* A blockless each_with_object(memo) on an Enumerator (__enum_pairs over

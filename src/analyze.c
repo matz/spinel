@@ -44288,6 +44288,11 @@ static void refuse_mixin_after_calls(Compiler *c) {
       int mm = comp_method_in_chain(c, mod, name, NULL), hit = 0;
       for (int k = 0; mm >= 0 && k < c->nclasses && !hit; k++) {
         if (k != cid && !is_descendant(c, k, cid)) continue;
+        /* (a module has no object of its own: the receiver is one of a class that includes it, asked in its turn;
+           asked of the module itself, whose chain has no Object, the method a class reached through Object's
+           earlier include of the same module read as unreached, and a reopened Enumerable with a body refused
+           every `x.to_json` ahead of its include) */
+        if (comp_class_is_module(c, &c->classes[k])) continue;
         if (ty_is_object(rt) ? ty_object_class(rt) != k : rt != TY_POLY) continue;
         int d = -1, mi = comp_method_in_chain(c, k, name, &d);
         /* an include changes the call where the chain finds the module's

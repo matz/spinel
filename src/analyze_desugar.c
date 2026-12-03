@@ -7886,6 +7886,11 @@ int desugar_public_send_recv(Compiler *c) {
     if (is_snd) nt_node_set_str(nt, id, "send_blind", "1");
     comp_stamp_scope_from(c, base, id);
     expand_static_splat_args(c, id, id + 1);
+    /* `r.send(:max, n) { cmp }` is max(n) with a block now, which the load
+       stage's lowering serves (by sort) and the call's emitter does not:
+       the lowering is asked at the call, as at a written one */
+    if ((sp_streq(namebuf, "max") || sp_streq(namebuf, "min")) && nt_ref(nt, id, "block") >= 0)
+      lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, id);
     changed = 1;
   }
   free(calls);

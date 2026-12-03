@@ -6660,9 +6660,22 @@ static char *sp_pm_str_parts(const pm_node_list_t *ps, size_t from, size_t to) {
   *o = 0;
   return out;
 }
+/* Does literal text t hold a "." or ".." segment, which the path a require resolves drops? */
+static const char *sp_after_dot_segment(const char *t) {
+  const char *after = NULL;
+  for (const char *p = t; *p; ) {
+    const char *q = strchr(p, '/');
+    size_t n = q ? (size_t)(q - p) : strlen(p);
+    if ((n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) after = p + n;
+    if (!q) break;
+    p = q + 1;
+  }
+  return after;
+}
 /* `File.join(dir, "persistence", "#{type}_persistence")` (aasm's require_persistence): the arguments joined by '/',
    each part no literal gives a gap. The tail is the literal after the last gap, the head the one before it; past
-   an earlier gap the head holds only from the '/' it starts with, which a relative head is read after. */
+   an earlier gap the head holds only from the '/' it starts with, which a relative head is read after. A whole
+   argument may join no part at all (an empty Array, a splat), so the '/' put before it is no part of the head. */
 static void sp_req_join_pattern(const pm_call_node_t *c, SpLoadEdge *e) {
   const pm_node_list_t *as = &c->arguments->arguments;
   char run[2][1024];   /* [0]: the literal since the last gap, [1]: the one before that gap */
@@ -6671,6 +6684,7 @@ static void sp_req_join_pattern(const pm_call_node_t *c, SpLoadEdge *e) {
   for (size_t i = 0; i < as->size; i++) {
     const pm_node_t *a = as->nodes[i], *const *ps = &a;
     size_t pn = 1;
+    int whole = PM_NODE_TYPE(a) != PM_STRING_NODE && PM_NODE_TYPE(a) != PM_INTERPOLATED_STRING_NODE;
     if (PM_NODE_TYPE(a) == PM_INTERPOLATED_STRING_NODE) {
       ps = (const pm_node_t *const *)((const pm_interpolated_string_node_t *)a)->parts.nodes;
       pn = ((const pm_interpolated_string_node_t *)a)->parts.size;
@@ -6678,6 +6692,7 @@ static void sp_req_join_pattern(const pm_call_node_t *c, SpLoadEdge *e) {
     for (size_t k = 0; k < pn + (i > 0); k++) {
       const pm_node_t *q = k == 0 && i > 0 ? NULL : ps[k - (i > 0)];
       if (q && PM_NODE_TYPE(q) != PM_STRING_NODE) {
+        if (whole && rl[0] && run[0][rl[0] - 1] == '/') rl[0]--;
         head_past_gap = gaps++ > 0;
         memcpy(run[1], run[0], rl[0]);
         rl[1] = rl[0]; rl[0] = 0;
@@ -6696,12 +6711,15 @@ static void sp_req_join_pattern(const pm_call_node_t *c, SpLoadEdge *e) {
   if (!gaps) return;
   run[0][rl[0]] = 0; run[1][rl[1]] = 0;
   if (rl[0] >= 3 && strcmp(run[0] + rl[0] - 3, ".rb") == 0) run[0][rl[0] - 3] = 0;
+  /* (a "." or ".." segment is gone from the path the require resolves: the tail holds past it, the head not at all) */
+  const char *tail = sp_after_dot_segment(run[0]) ? sp_after_dot_segment(run[0]) : run[0];
   const char *head = run[1];
-  if (head_past_gap) head = head[0] == '/' ? head + 1 : "";
-  else if (head[0] == '.' || head[0] == '~') head = "";
-  if (!head[0] && !run[0][0]) return;
+  if (sp_after_dot_segment(head)) head = "";
+  else if (head_past_gap) head = head[0] == '/' ? head + 1 : "";
+  else if (head[0] == '~') head = "";
+  if (!head[0] && !tail[0]) return;
   e->pat_pre = strdup(head);
-  e->pat_suf = strdup(run[0]);
+  e->pat_suf = strdup(tail);
   if (!e->pat_pre || !e->pat_suf) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
 }
 static void sp_req_pattern(const pm_node_t *arg, const char *from, SpLoadEdge *e) {

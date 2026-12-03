@@ -23531,8 +23531,11 @@ int desugar_builtin_enum_calls(Compiler *c) {
        back to its variable landed on that read and the C did not compile.
        This arm takes a copy of its own, read where the arm runs as before. */
     if (nt_int(nt, id, "dyn_arm", 0) && recv >= 0) {
+      int rbase = nt->count;
       int rc = nt_clone_subtree(nt, recv);
       if (rc < 0) continue;
+      /* not left to the site's closing stamp: a site that leaves the call as written skips it */
+      comp_stamp_new_nodes(c, rbase, c->nscope[id], c->node_cbody[id]);
       nt_node_set_ref(nt, id, "receiver", rc);
       recv = rc;
     }

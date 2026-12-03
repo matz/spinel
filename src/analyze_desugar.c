@@ -39191,7 +39191,14 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
       int libs[32];
       int nlibs = ffi_bare_reach(c, lib, reach_s, libs, 32);
       if (nlibs == 0) continue;
-      /* In a library's own singleton context, use its function table. */
+      /* a library module's own instance method of the name is a method the
+         program defines: an include brings it (raylib-bindings' plain defs
+         beside its attaches), the attached-function table never holds it */
+      int defined = 0;
+      for (int j = 0; j < nlibs && !defined; j++)
+        defined = call_target(c, id, libs[j], name, 0, NULL) >= 0;
+      /* In a library's own singleton context, use its function table: self
+         is the module, whose instance methods a bare call there never reaches. */
       if (self_ci >= 0 && libs[0] == self_ci) {
         int arr = ffi_args_array(nt, id);
         int sym = ffi_symbol(nt, id, name);
@@ -39205,6 +39212,7 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
         changed = 1;
         continue;
       }
+      if (defined) continue;
       /* a bare word could be a local only the parser knew about; those are
          LocalVariableReadNodes already, so a CallNode here is a call */
       int owners = fwd_new_node_like(nt, id, "ArrayNode");

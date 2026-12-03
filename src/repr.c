@@ -1247,8 +1247,7 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
       return RS_DEMANDED;
     /* A boxed return pickup keeps its published handle too. A demanded
        reader above already emits the handle, including from a held temp. */
-    if (comp_strbuf_box_stored(c, node) &&
-        (repr_call_returns_handle(mc, node) || strbuf_route_inline_call(mc, node))) return RS_HANDLE;
+    if (comp_strbuf_box_stored(c, node) && repr_call_returns_handle(mc, node)) return RS_HANDLE;
   }
   /* a String value stored where a handle is demanded: a fresh one */
   return RS_FRESH;

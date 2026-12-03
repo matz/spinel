@@ -1560,7 +1560,6 @@ static int emit_strbuf_route_chain(Compiler *c, int v, int base, Buf *b);
 static int strbuf_chain_links(Compiler *c, int v, int base, int *args);
 static int strbuf_chain_links_m(Compiler *c, int v, int base, int *args, int multi);
 static int strbuf_append_base(Compiler *c, int v);
-static int strbuf_tail_self_mutator(Compiler *c, int v);
 static int strbuf_chain_user_target(Compiler *c, int v, int base, int splat);
 void emit_strbuf_value(Compiler *c, int v, Buf *b);
 /* The operand of a `+s` value (`+@` with no argument), -1 for any other. */
@@ -1857,125 +1856,6 @@ static int strbuf_freeze_leaf_d(Compiler *c, int v, int depth) {
 }
 int strbuf_freeze_leaf(Compiler *c, int v) { return strbuf_freeze_leaf_d(c, v, 0); }
 int strbuf_assign_route(Compiler *c, int v) { return strbuf_assign_route_d(c, v, 0); }
-static int strbuf_route_proc_call(Compiler *c, int v);
-int strbuf_route_ie(Compiler *c, int v);
-int strbuf_route_loop(Compiler *c, int v);
-int strbuf_route_inline_call(Compiler *c, int v);
-/* Is value v a String, a holder's read, nil, a conditional with a handle
-   arm, a route the handle face renders (a proc's answer, a `then`, a
-   `loop`, a bang on a boxed receiver), or a `raise` (which leaves no
-   value)? */
-int strbuf_tail_plain(Compiler *c, int v) {
-  if (v < 0) return 0;
-  /* A String-typed tail needs no incoming handle: the demanded tail wraps
-     its own String (SP_STR_HDL adopts a just-made one, answers a view's
-     owner and a literal's static object), beside borrowed arms that keep
-     their existing handle. */
-  TyKind t = repr_of(c, v).ty;
-  if (ty_is_string(t)) return 1;
-  if (strbuf_native_answer(c, v)) return 1;
-  /* A shared reader's demanded value is its slot's handle too, a reflective
-     read's as well. */
-  if (strbuf_route_reader(c, v) || strbuf_route_ivar_get(c, v)) return 1;
-  if (strbuf_hash_default_arg(c, v) >= 0) return 1;
-  /* So is a call answering its receiver over a handle (`s.freeze`). */
-  if (strbuf_bang_self_local(c, v)) return 1;
-  /* A receiver conversion's demanded value keeps its operand's handle. */
-  if (repr_string_conversion_operand(c, v) >= 0 || repr_boxed_to_s_operand(c, v) >= 0) return 1;
-  NodeKind k = nt_kind(c->nt, v);
-  const char *nm = k == NK_CallNode ? nt_str(c->nt, v, "name") : NULL;
-  if (nm && is_raise_alias(nm) && nt_ref(c->nt, v, "receiver") < 0 &&
-      !cplan_kernel_shadowed(c, v, nm, g_ie_class_id, g_emitting_class_id))
-    return 1;
-  /* a String mutator that answers its receiver hands on that receiver's
-     handle (strbuf_tail_self_mutator) */
-  if (strbuf_tail_self_mutator(c, v)) return 1;
-  /* an exception's #message hands on the handle it holds too
-     (strbuf_route_exc_message): `begin; raise s; rescue => e; e.message; end` */
-  return k == NK_NilNode || repr_var_read_kind(k) ||
-         repr_call_returns_handle(c, v) || strbuf_route_exc_message(c, v) ||
-         strbuf_assign_leaf(c, v) ||
-         /* a write whose slot holds the rule's handle (an ivar's, a global's,
-            a class variable's, an `||=`): the handle it stored, as
-            strbuf_value_carries takes it */
-         (k != NK_CallNode && repr_write_share(c, v)) || strbuf_gvar_write_handle(c, v, NULL) ||
-         strbuf_opwrite_handle(c, v, NULL) ||
-         /* any route the handle face renders (a proc's answer, a `then`, a
-            `loop`, an inlined call, a begin, a chain over a handle ...), but
-            a yield: whose tail is asked by strbuf_route_yield, looping */
-         (k != NK_YieldNode && strbuf_route_carries(c, v, 1)) ||
-         face_str_bang_call(c, v) ||
-         (strbuf_poly_user_base(c, v) >= 0);
-}
-/* ...and is the last statement of statement list st? */
-static int strbuf_stmts_tail_plain(Compiler *c, int st) {
-  int n = 0;
-  const int *b = st >= 0 && nt_kind(c->nt, st) == NK_StatementsNode ? nt_arr(c->nt, st, "body", &n) : NULL;
-  return n > 0 && strbuf_tail_plain(c, b[n - 1]);
-}
-/* A begin whose value is a variable's String or nil in
-   each of its arms (its body's, each rescue's, its else's; an ensure's is
-   dropped): the arms keep the handle in its result slot
-   (emit_stmt_tail_inner). A rescue modifier takes its expression and
-   fallback as handles into that same destination, including new Strings. */
-static int strbuf_route_begin(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v >= 0 && nt_kind(nt, v) == NK_RescueModifierNode)
-    return strbuf_tail_plain(c, nt_ref(nt, v, "expression")) &&
-           strbuf_tail_plain(c, nt_ref(nt, v, "rescue_expression"));
-  if (v < 0 || nt_kind(nt, v) != NK_BeginNode) return 0;
-  /* the body's value is the begin's only when no else follows it */
-  int el = nt_ref(nt, v, "else_clause");
-  int ok = el >= 0 || strbuf_stmts_tail_plain(c, nt_ref(nt, v, "statements"));
-  for (int rc = nt_ref(nt, v, "rescue_clause"); ok && rc >= 0; rc = nt_ref(nt, rc, "subsequent"))
-    ok = strbuf_stmts_tail_plain(c, nt_ref(nt, rc, "statements"));
-  return ok && (el < 0 || strbuf_stmts_tail_plain(c, nt_ref(nt, el, "statements")));
-}
-int strbuf_yield_tail_held(Compiler *c);
-/* --share-strings: a `yield` to a literal block spliced in here whose
-   value is a variable's String (`yield` under `o.set { s }`): the splice
-   answers its handle (emit_block_invoke). A call of the method's own block
-   parameter (`blk.call(x)`) is spliced the same way. */
-static int strbuf_route_yield(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || (nt_kind(nt, v) != NK_YieldNode && !is_block_call(c, v)) || g_block_id < 0 ||
-      g_current_scope_is_lowered || g_yield_proc_ref) return 0;
-  int body = nt_ref(nt, g_block_id, "body");
-  int n = 0;
-  const int *bb = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-  /* (a `next` of a String: one of another kind, `next 2`, is no route, and
-     the call's `to_s` converts it) */
-  int nxs = 0;
-  if (n > 0 && nt_kind(nt, bb[n - 1]) == NK_NextNode) {
-    int nac; const int *nav = nt_call_args(nt, bb[n - 1], &nac);
-    TyKind nt0 = nac == 1 ? comp_ntype(c, nav[0]) : TY_NIL;
-    nxs = ty_is_string(nt0);
-  }
-  /* (nor is a block a `next` leaves with another kind, whatever its tail:
-     `{ next 2 if c; raise "x" }` answers the 2, which a `raise` tail, plain
-     for leaving no value, does not make a String) */
-  { TyKind nxv = block_next_value_ntype(c, body);
-    if (!ty_is_unknown_or_void(nxv) && !ty_is_string(nxv) && nxv != TY_NIL) return 0; }
-  return strbuf_stmts_tail_plain(c, body) || nxs ||
-         /* (a tail that is itself a yield, whose block out answers a held
-            String: the splice hands that block's handle on) */
-         (n > 0 && nt_kind(nt, nt_paren_single(c->nt, bb[n - 1])) == NK_YieldNode && strbuf_yield_tail_held(c));
-}
-/* --share-strings: a yield that calls the block's proc here (a method
-   inlined with a forwarded proc, or emitted as a function), typed as a
-   String and not its method's last statement: the proc hands its answer
-   back boxed, and the route takes that box's handle. */
-static int strbuf_yield_proc_box(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_YieldNode || !g_yield_proc_ref) return 0;
-  TyKind vt = comp_ntype(c, v);
-  Scope *sc = comp_scope_of(c, v);
-  int mi = sc ? (int)(sc - c->scopes) : -1, last = mi > 0 ? scope_body_last(c, mi) : -1;
-  return (ty_is_string(vt)) && mi > 0 && last != v && block_given_tail_then_last(c, last) != v;
-}
 static int strbuf_cond_arm_any(Compiler *c, int v, int (*leaf)(Compiler *, int), int deep);
 static int strbuf_cond_arm_any_in(Compiler *c, int v, unsigned extra, int (*leaf)(Compiler *, int), int deep);
 /* A leaf of the arm walk: a String Range's endpoint (strbuf_srange_tail), a
@@ -1993,11 +1873,6 @@ static int strbuf_srange_leaf(Compiler *c, int v) {
     int na = 0; const int *av = call_args(nt, v, &na);
     return na == 1 && strbuf_cond_arm_any(c, av[0], leaf, 0);
   }
-  /* a call of a yielding method with a literal block answers what the
-     block's last statement does */
-  if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "block") >= 0 &&
-      nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode && strbuf_route_inline_call(c, v))
-    return strbuf_cond_arm_any(c, nt_ref(nt, nt_ref(nt, v, "block"), "body"), leaf, 0);
   return strbuf_srange_tail(c, v) >= 0;
 }
 /* ...is value v a String Range's endpoint, or a conditional (`?:`, if,
@@ -2008,125 +1883,6 @@ static int strbuf_srange_leaf(Compiler *c, int v) {
 int strbuf_srange_arm(Compiler *c, int v) {
   return v >= 0 && strbuf_cond_arm_any(c, v, strbuf_srange_leaf, 0);
 }
-/* The tail of the literal block spliced here, past each tail that is
-   itself a yield, or -1. */
-static int strbuf_site_tail(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int tail = -1;
-  /* a block whose tail is itself a yield (`inner { yield }`) answers what
-     the block one level out answers (yield_block_out), as
-     sp_yield_site_type reads it */
-  for (int k = 0; k < 8; k++) {
-    int blk = yield_block_out(k);
-    int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1, n = 0;
-    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n <= 0) return -1;
-    tail = nt_paren_single(nt, bb[n - 1]);
-    if (nt_kind(nt, tail) != NK_YieldNode) return tail;
-  }
-  return -1;
-}
-/* Does a `next v` that leaves block body n (not a nested block's, loop's
-   or method's) hand on a held String? */
-static int strbuf_next_held(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  if (n < 0) return 0;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_WhileNode ||
-      k == NK_UntilNode || k == NK_ForNode) return 0;
-  if (k == NK_NextNode) {
-    int argc = 0; const int *argv = call_args(nt, n, &argc);
-    if (argc == 1 && nt_paren_single(nt, argv[0]) >= 0) return 1;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (strbuf_next_held(c, _ch)) return 1; }
-  return 0;
-}
-/* --share-strings: is a value of the literal block spliced here (its
-   tail, or a next's) held: any value but a String literal or nil is, a
-   String Range's endpoint included, and the yield's handle (strbuf_route_yield)
-   is what identity and a box see. The tail's facts are this site's; the
-   yield's own are the union of every site. A literal String or nil takes
-   either, and beside one of those alone the others keep the handle they were
-   given; a `next` and a call of a yielding method with a literal block
-   answer what their value, or the block's last statement, does. */
-enum { SLK_HELD, SLK_LITERAL };
-int strbuf_route_ivar_get(Compiler *c, int v);
-static int strbuf_leaf_is(Compiler *c, int v, int want);
-static int strbuf_leaf_held(Compiler *c, int v) { return strbuf_leaf_is(c, v, SLK_HELD); }
-static int strbuf_leaf_literal(Compiler *c, int v) { return strbuf_leaf_is(c, v, SLK_LITERAL); }
-static int strbuf_leaf_is(Compiler *c, int v, int want) {
-  const NodeTable *nt = c->nt;
-  int (*walk)(Compiler *, int) = want == SLK_HELD ? strbuf_leaf_held : strbuf_leaf_literal;
-  v = nt_paren_single(nt, v);
-  if (v < 0) return 0;
-  NodeKind k = nt_kind(nt, v);
-  if (k == NK_NilNode) return want == SLK_LITERAL;
-  if (k == NK_NextNode) {
-    int na = 0; const int *av = call_args(nt, v, &na);
-    return na != 1 ? want == SLK_HELD : strbuf_cond_arm_any(c, av[0], walk, 0);
-  }
-  int blk = k == NK_CallNode ? nt_ref(nt, v, "block") : -1;
-  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && strbuf_route_inline_call(c, v))
-    return strbuf_cond_arm_any(c, nt_ref(nt, blk, "body"), walk, 0);
-  /* a String literal, and nil above, take either; every other value is held
-     (a String Range's endpoint too, a literal one included) */
-  int kind = strbuf_srange_tail(c, v) < 0 && (k == NK_StringNode || k == NK_InterpolatedStringNode)
-             ? SLK_LITERAL : SLK_HELD;
-  return kind == want;
-}
-/* ...is the value v of a block's tail one the demand has a handle for? */
-int strbuf_value_handleish(Compiler *c, int v) {
-  return strbuf_cond_arm_any(c, v, strbuf_leaf_held, 1) || strbuf_cond_arm_any(c, v, strbuf_leaf_literal, 0);
-}
-int strbuf_yield_tail_held(Compiler *c) {
-  /* (a block's tail is held whatever it is: no value is proved a new String
-     no name holds, and the handle face adopts a just-made one) */
-  if (strbuf_site_tail(c) >= 0) return 1;
-  /* or a `next v` of the block spliced here hands one on */
-  return g_block_id >= 0 && strbuf_next_held(c, nt_ref(c->nt, g_block_id, "body"));
-}
-/* --share-strings: Kernel#loop with a literal block, whose value is what a
-   `break` leaves it with. */
-int strbuf_route_loop(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int blk = nt_ref(nt, v, "block");
-  return nm && nt_ref(nt, v, "arguments") < 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && cplan_kernel_loop(c, v) &&
-         !cplan_top_self_held(c, v);
-}
-/* Does the subtree at n (not a nested method's) hold a `return`? */
-static int strbuf_has_return(const NodeTable *nt, int n) {
-  if (n < 0) return 0;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_ReturnNode) return 1;
-  if (k == NK_DefNode) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (strbuf_has_return(nt, _ch)) return 1; }
-  return 0;
-}
-static int strbuf_inline_mi(Compiler *c, int v) {
-  const CallPlan p = cplan_user(c, v);
-  if (p.via == UC_REOPEN && repr_self_handle(c, p.mi) && c->scopes[p.mi].yields) return p.mi;
-  return call_user_yield_mi(c, v);
-}
-/* Does the last statement `last` of spliced method mi answer the value of
-   the block its call is given: a `yield`, a call of the method's own block
-   parameter (`blk.call(x)`, `blk&.call(x)`, which the splice binds as a
-   yield), or a call that forwards that block (`&blk`, `...`) to another
-   spliced method whose tail does? The callee is spliced with the same
-   literal block, so its value is the block's. */
-static int strbuf_tail_answers_block(Compiler *c, int mi, int last, int depth) {
-  const NodeTable *nt = c->nt;
-  if (last < 0) return 0;
-  if (nt_kind(nt, last) == NK_YieldNode || is_blk_param_call(c, last, mi)) return 1;
-  if (depth >= 4 || nt_kind(nt, last) != NK_CallNode || !call_forwards_own_block(c, last) ||
-      cplan_user(c, last).dispatch == CP_SWITCH || cplan_user(c, last).dispatch == CP_PER_ARM) return 0;
-  int m2 = call_user_yield_mi(c, last), l2 = m2 > 0 ? scope_body_last(c, m2) : -1;
-  int bl = block_given_tail_then_last(c, l2);
-  return l2 >= 0 && !strbuf_has_return(nt, c->scopes[m2].body) &&
-         strbuf_tail_answers_block(c, m2, bl >= 0 ? bl : l2, depth + 1);
-}
 /* --share-strings: the boxed local whose read conversion v converts, where
    an is_a? guard narrows that read to a String (`v.to_s` under `v.is_a?(String)`),
    or -1. Its box holds the String's handle (strbuf_boxed_local). */
@@ -2136,157 +1892,6 @@ static int strbuf_narrowed_box_conversion(Compiler *c, int v) {
   x = nt_paren_single(c->nt, x);
   return nt_kind(c->nt, x) == NK_LocalVariableReadNode && strbuf_boxed_local(c, x) &&
          (repr_of(c, x).narrowed == TY_STRING || repr_of(c, x).narrowed == TY_STRBUF) ? x : -1;
-}
-/* Does tail t of spliced method mi hand its call's result slot what it
-   holds: what the block answers, a variable's String, or under a
-   conditional each arm's (a missing arm's nil, a String the slot takes
-   as its handle)? */
-static int strbuf_inline_tail_ok(Compiler *c, int mi, int t, int depth) {
-  const NodeTable *nt = c->nt;
-  t = nt_paren_single(nt, t);
-  if (t < 0 || depth > 8) return 0;
-  NodeKind k = nt_kind(nt, t);
-  if (strbuf_tail_answers_block(c, mi, t, 0) || repr_var_read_kind(k))
-    return 1;
-  /* The selected call already returns its handle. */
-  if (k == NK_CallNode && repr_call_returns_handle(c, t)) return 1;
-  if (depth == 0) return 0;
-  /* (a String tail, whatever made it: the slot adopts its handle as
-     SP_STR_HDL does, a just-made String's, a view's owner and a literal's
-     static object) */
-  if (k == NK_NilNode || repr_of(c, t).ty == TY_STRING || repr_of(c, t).ty == TY_STRBUF) return 1;
-  /* (a frozen literal is its own handle; a String's conversion answers
-     the String, whose handle the slot takes as emit_strbuf_value takes the
-     route's: `v.is_a?(String) ? v.to_s : ""`, over a String v or a boxed
-     local the guard narrows, whose box the slot lifts) */
-  if (repr_frozen_literal(c, t)) return 1;
-  if (strbuf_narrowed_box_conversion(c, t) >= 0) return 1;
-  int x = repr_string_conversion_operand(c, t);
-  return x >= 0 && repr_of(c, x).kind != RK_BOXED && comp_ntype(c, x) != TY_POLY && !strbuf_boxed_local(c, x) &&
-         strbuf_inline_tail_ok(c, mi, x, depth + 1);
-}
-/* ...and every arm of an `if`, `unless` or `case` tail t, an elsif's and
-   each `when`'s included, which the iterator reads; `depth` is the flag
-   strbuf_inline_tail_ok takes (0 for a tail beside no `return`), and an
-   arm is one level deeper. A missing arm answers nil, which the slot
-   takes. */
-typedef struct { Compiler *c; int mi; int depth; } StrbufInlineArms;
-static int strbuf_inline_arm_bad(const VpLeaf *lf, void *ud) {
-  const StrbufInlineArms *a = ud;
-  if (lf->kind == VPK_GAVE_UP) return 1;
-  if (lf->kind == VPK_NIL) return lf->parent < 0;
-  return !strbuf_inline_tail_ok(a->c, a->mi, lf->node, a->depth + (lf->cond_depth > 0));
-}
-static int strbuf_inline_arms_ok(Compiler *c, int mi, int t, int depth) {
-  StrbufInlineArms a = { c, mi, depth };
-  return !for_each_value_position(c->nt, t, VPS_IF | VPS_UNLESS | VPS_CASE, strbuf_inline_arm_bad, &a);
-}
-/* Does each `return` in subtree n of spliced method mi hand the result
-   slot what strbuf_inline_tail_ok takes (a bare one nil)? The splice
-   funnels it into the slot as its handle (emit_return's TY_STRBUF arm). A
-   `return` in a block or a nested method leaves something else. */
-static int strbuf_inline_returns_ok(Compiler *c, int mi, int n) {
-  const NodeTable *nt = c->nt;
-  if (n < 0) return 1;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_DefNode) return 1;
-  if (nt_is_block_kind(k)) return !strbuf_has_return(nt, n);
-  if (k == NK_ReturnNode) {
-    int an; const int *av = nt_call_args(nt, n, &an);
-    return an == 0 || (an == 1 && strbuf_inline_tail_ok(c, mi, av[0], 1));
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!strbuf_inline_returns_ok(c, mi, _ch)) return 0; }
-  return 1;
-}
-/* --share-strings: a call of a yielding method spliced in here with its
-   literal block, whose value is what it yields or a variable's String
-   (`def f = yield`, `r = f { s }`), and that leaves by no `return` or
-   `break`: its result slot is the handle under the demand, and each value
-   that reaches it one (emit_stmt_tail_inner, emit_block_invoke). */
-int strbuf_route_inline_call(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  /* (a call typed a value that is no String -- `m { |x| x + 1 }`, an
-     Integer -- hands no handle on: a to_s or an append over it renders the
-     value's own kind, where the route read the Integer as a handle) */
-  TyKind vt = comp_ntype(c, v);
-  if (vt != TY_STRING && vt != TY_STRBUF && vt != TY_POLY && vt != TY_UNKNOWN && vt != TY_NIL) return 0;
-  int blk = nt_ref(nt, v, "block"), fwd_proc = 0;
-  /* (a call that hands on the block its spliced method was given, `&blk`
-     or `...`, runs the callee with that literal block: the outer call's
-     block, whose values the outer call checks. One that hands on the proc
-     a method keeps as `&blk` splices the callee with that proc, whose
-     yields answer its box (strbuf_yield_proc_box)) */
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) {
-    Scope *encl = comp_scope_of(c, v);
-    if (!encl || encl->is_lowered_yield || encl->is_proc_form || !call_forwards_own_block(c, v)) return 0;
-    if (!encl->yields) {
-      if (!encl->blk_param) return 0;
-      fwd_proc = 1;
-    }
-  }
-  /* (a call the C dispatches on the receiver's class runs the clone of
-     whichever method answers, which strbuf_inline_mi cannot name) */
-  if (call_breaks(c, v) || cplan_user(c, v).dispatch == CP_SWITCH || cplan_user(c, v).dispatch == CP_PER_ARM)
-    return 0;
-  int mi = strbuf_inline_mi(c, v);
-  int last = mi > 0 ? scope_body_last(c, mi) : -1;
-  if (last < 0) return 0;
-  /* A literal block selects this existing call-specific tail. */
-  int bl = block_given_tail_then_last(c, last);
-  if (bl >= 0) last = bl;
-  /* (a tail that is what the proc answers is unboxed to the slot's type
-     there: no handle) */
-  if (fwd_proc && strbuf_tail_answers_block(c, mi, last, 0)) return 0;
-  if (repr_self_shared(c, last)) return !strbuf_has_return(nt, c->scopes[mi].body);
-  /* (beside a `return`, a tail that is a new String or nil is one more
-     value the slot takes, as an arm's) */
-  int body = c->scopes[mi].body;
-  return strbuf_inline_arms_ok(c, mi, last, strbuf_has_return(nt, body)) && strbuf_inline_returns_ok(c, mi, body);
-}
-/* --share-strings: `o.instance_exec(a) { |v| ... }` (or instance_eval)
-   with a literal block on a receiver of its own, which the call splices
-   with the receiver as self (emit_call_instance_eval_arms) and no `break`
-   or `next` leaves: its value is the block's tail, which the splice reads
-   as the handle under the demand. Read as the call's String it was a copy
-   of the tail's bytes. */
-int strbuf_route_ie(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  int blk = nt_ref(nt, v, "block"), tg[CPT_MAX];
-  TyKind vt = comp_ntype(c, v);
-  if (!is_instance_eval_family(nt_str(nt, v, "name")) || nt_ref(nt, v, "receiver") < 0 || blk < 0 ||
-      nt_kind(nt, blk) != NK_BlockNode || (!ty_is_string(vt)) ||
-      cplan_targets(c, v, tg, CPT_MAX) != 0) return 0;
-  int body = nt_ref(nt, blk, "body"), n = 0;
-  return body >= 0 && nt_kind(nt, body) == NK_StatementsNode && nt_arr(nt, body, "body", &n) && n > 0 &&
-         !ie_body_has_break_next(c, body);
-}
-/* --share-strings: a proc's answer read as a String (`pr.call`, the
-   BSH_CALL row's names). The proc hands it back boxed, a String the rule
-   shares as its handle's box. */
-static int strbuf_proc_call_box(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  int recv = nt_ref(nt, v, "receiver");
-  TyKind vt = comp_ntype(c, v);
-  return (vt == TY_STRING || vt == TY_STRBUF) && recv >= 0 && comp_ntype(c, recv) == TY_PROC &&
-         bop_share_named(BOP_CALLABLE, nt_str(nt, v, "name")) == BSH_CALL;
-}
-/* ...or, as a catch keeps the thrown box and boxes its normal tail, a
-   catch's answer, preserving either path's shared handle. */
-static int strbuf_route_proc_call(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (strbuf_proc_call_box(c, v)) return 1;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  TyKind vt = comp_ntype(c, v);
-  return (ty_is_string(vt)) && nt_ref(nt, v, "receiver") < 0 &&
-         is_catch_name(nt_str(nt, v, "name")) && call_plain_argc(c, v) <= 1 && nt_ref(nt, v, "block") >= 0 &&
-         !cplan_kernel_owned(c, v, g_ie_class_id, g_emitting_class_id) && cplan_user_fresh(c, v).mi < 0;
 }
 /* A reflective ivar read is a value route too. Its emitter knows the
    backing slot's representation and answers a handle under the demand. */
@@ -2602,8 +2207,7 @@ int strbuf_route_carries(Compiler *c, int v, int depth) {
   int ops[3];
   if (strbuf_route_clamp(c, v, ops)) return 1;
   if (strbuf_hash_default_arg(c, v) >= 0) return 1;
-  if (strbuf_route_proc_call(c, v) || strbuf_route_ivar_get(c, v) || strbuf_route_begin(c, v) || strbuf_route_yield(c, v) ||
-      strbuf_route_inline_call(c, v) || strbuf_route_ie(c, v) || strbuf_route_loop(c, v) || repr_call_returns_handle(c, v) ||
+  if (strbuf_route_ivar_get(c, v) || repr_call_returns_handle(c, v) ||
       strbuf_route_exc_message(c, v) || strbuf_route_boxed_exc_message(c, v) || strbuf_route_reader(c, v) ||
       strbuf_route_srange_kept(c, v)) return 1;
   if (strbuf_assign_leaf(c, v) || strbuf_bang_leaf(c, v)) return 1;
@@ -2651,37 +2255,6 @@ static void emit_string_call_handle(Compiler *c, int v, int box, Buf *b) {
   if (box) str_box_open(b, 0);
   emit_native_string_handle(c, v, b);
   if (box) str_box_close(b);
-}
-/* --share-strings: `x.then { |v| ... }` (yield_self) or `x.tap { |v| ... }`
-   with a literal block and no `&.` (whose guard is the bang's,
-   emit_bang_self_handle), the route strbuf_route_operand takes: its
-   block's value, or its receiver. */
-static int strbuf_route_then(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-  int blk = nm ? nt_ref(nt, v, "block") : -1;
-  return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && (is_then_alias(nm) || is_tap_name(nm)) &&
-         !nt_safe_nav(nt, v) && strbuf_route_operand(c, v) == v;
-}
-/* --share-strings: route v that hands its String on as a box -- a proc's
-   answer (strbuf_route_proc_call), or the value of a call spliced in with its
-   literal block (strbuf_route_inline_call) or of a `then` or `tap`
-   (strbuf_route_then), each tail boxed as what it is -- as that box: its handle's, a plain String's, or nil. 0, with
-   nothing emitted, for any other value. An identity compares the box as
-   it is; emit_strbuf_route makes a plain String's box a new handle. */
-static int emit_strbuf_route_box(Compiler *c, int v, Buf *b) {
-  int pc = strbuf_route_proc_call(c, v);
-  if (!pc && !strbuf_route_inline_call(c, v) && !strbuf_route_then(c, v)) return 0;
-  v = nt_paren_single(c->nt, v);
-  int sv = view_push(c, v, TY_POLY);
-  /* a block literal the call splices answers its tail boxed: asked as
-     the call's own type, a tail that is a shared String came out as its
-     bytes (#8399) */
-  if (pc && is_block_call(c, v)) emit_block_invoke(c, v, b, 0, 1, TY_POLY);
-  else emit_expr(c, v, b);
-  view_pop(c, sv);
-  return 1;
 }
 /* The handle a route (strbuf_route_operand) hands on, as an sp_String *:
    1, or 0 with nothing emitted when v is no route over a handle. Wrapped
@@ -2850,24 +2423,6 @@ int emit_strbuf_route(Compiler *c, int v, Buf *b) {
     free(ab.p); free(pb.p);
     return 1;
   }
-  /* ...and a yield that calls the block's proc: the box the proc answered */
-  if (strbuf_yield_proc_box(c, v)) {
-    int t = ++g_tmp, u = nt_paren_single(c->nt, v), sv = view_push(c, u, TY_POLY);
-    buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    emit_expr(c, u, b);
-    view_pop(c, sv);
-    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_String *)NULL : sp_poly_as_strbuf(_t%d); })", t, t);
-    return 1;
-  }
-  /* the box as the proc handed it back: its
-     handle, a plain String's new one, or nil */
-  if (strbuf_route_proc_call(c, v) && !strbuf_route_yield(c, v)) {
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    emit_strbuf_route_box(c, v, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_String *)NULL : sp_poly_as_strbuf(_t%d); })", t, t);
-    return 1;
-  }
   int x = strbuf_route_operand(c, v);
   if (repr_boxed_to_s_operand(c, v) >= 0 && cplan_user(c, v).dispatch != CP_NONE) {
     /* The ordinary dispatch keeps each selected arm's own answer. */
@@ -2883,41 +2438,7 @@ int emit_strbuf_route(Compiler *c, int v, Buf *b) {
     emit_string_call_handle(c, v, 0, b);
     return 1;
   }
-  if (strbuf_route_inline_call(c, v)) {
-    v = nt_paren_single(c->nt, v);
-    int sv = view_push_repr(c, v, VR_HANDLE_DEMAND, 1);
-    int ok = emit_or_take_back(c, v, b, emit_inline_expr);
-    view_pop(c, sv);
-    return ok;
-  }
-  if (strbuf_route_yield(c, v)) {
-    /* the block's value, or a `next`'s, as the handle */
-    v = nt_paren_single(c->nt, v);
-    int tok[64];
-    int ntok = strbuf_jump_views(c, nt_ref(nt, g_block_id, "body"), NK_NextNode, tok, 0, 64);
-    if (ntok < 0) return 0;
-    emit_block_invoke(c, v, b, 0, 1, TY_STRBUF);
-    strbuf_jump_views_pop(c, tok, ntok);
-    return 1;
-  }
-  if (strbuf_route_loop(c, v)) {
-    /* Kernel#loop answers a `break`'s value: its result slot and each
-       break that leaves it hand on the handle */
-    v = nt_paren_single(c->nt, v);
-    int tok[64];
-    int ntok = strbuf_jump_views(c, nt_ref(nt, nt_ref(nt, v, "block"), "body"), NK_BreakNode, tok, 0, 64);
-    if (ntok < 0) return 0;
-    int sv = view_push_repr(c, v, VR_HANDLE_DEMAND, 1);
-    /* A loop already typed as STRBUF also needs its handle read face. */
-    int sb = view_push_repr(c, v, VR_STRBUF_BOX, 1);
-    emit_expr(c, v, b);
-    view_pop(c, sb);
-    view_pop(c, sv);
-    strbuf_jump_views_pop(c, tok, ntok);
-    return 1;
-  }
-  if (strbuf_route_begin(c, v) || strbuf_route_ivar_get(c, v) || strbuf_hash_default_arg(c, v) >= 0 ||
-      strbuf_route_ie(c, v)) {
+  if (strbuf_route_ivar_get(c, v) || strbuf_hash_default_arg(c, v) >= 0) {
     /* its result slot is the handle under the demand */
     v = nt_paren_single(c->nt, v);
     int sv = view_push_repr(c, v, VR_HANDLE_DEMAND, 1);
@@ -3316,7 +2837,9 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
       if (!strbuf_self_route(c, recv) &&
           !(ty_is_string(r.as_ty) &&
             (nt_is_cond_kind(rpk) || rpk == NK_CaseNode || rpk == NK_CaseMatchNode ||
-             rpk == NK_OrNode || rpk == NK_AndNode || rpk == NK_ParenthesesNode)))
+             rpk == NK_OrNode || rpk == NK_AndNode || rpk == NK_ParenthesesNode ||
+             rpk == NK_BeginNode || rpk == NK_RescueModifierNode || rpk == NK_YieldNode ||
+             rpk == NK_CallNode)))
         return 0;
       emit_strbuf_handle_of(c, rp, &hb);
     }
@@ -4728,22 +4251,6 @@ static int strbuf_chain_user_target(Compiler *c, int v, int base, int splat) {
     if (nt_kind(nt, cur) != NK_CallNode || (splat && call_takes_splat(nt, cur)) || cplan_targets(c, cur, tg, CPT_MAX) != 0)
       return 1;
   return 0;
-}
-/* --share-strings: is tail v a String method that always answers its
-   receiver, over a variable holding the handle: an append chain (`buf <<
-   x`, strbuf_chain_over_handle) or a call without a bang (`buf.concat(x)`,
-   `buf.replace(x)`, strbuf_plain_self_call), with no splat argument and no
-   method of the program's own on any link (`class String; def concat`,
-   which answers what it answers)? A demanded tail (emit_strbuf_handle_of)
-   answers that variable's handle, as a tail kept in a result variable
-   takes the receiver after the statement (#8400). A bang method, which can
-   answer nil, is not one. */
-static int strbuf_tail_self_mutator(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || call_takes_splat(nt, v) ||
-      (!strbuf_chain_over_handle(c, v) && !strbuf_plain_self_call(c, v)))
-    return 0;
-  return !strbuf_chain_user_target(c, v, str_alias_chain_base(c, v), 1);
 }
 /* --share-strings: does an instance variable's write take value v as a
    handle emit_strbuf_value hands over: a conditional with a handle arm, an

@@ -10115,19 +10115,6 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
         buf_puts(pb, ";\n");
         free(sref_fb.p);
       }
-      /* a route over one, or a conditional with such an arm (`c ? s : nil`) */
-      else if ((ty_is_string(lty)) && strbuf_value_carries(c, last) &&
-               strbuf_value_handleish(c, last)) {
-        Buf pre2 = {0}, vb = {0};
-        CgPre sv2 = cg_pre_enter(&pre2, 1);
-        emit_strbuf_handle_of(c, last, &vb);
-        cg_pre_leave(sv2);
-        buf_drain_to(&pre2, pb);
-        buf_puts(pb, "    _fb->yielded_value = ");
-        str_box_handle(pb, vb.p);
-        buf_puts(pb, ";\n");
-        free(vb.p);
-      }
       else {
         Buf pre2 = {0}, vb = {0};
         CgPre sv2 = cg_pre_enter(&pre2, 1);

@@ -1451,6 +1451,11 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
           int sv_ind = g_indent; g_indent = g_indent + 1;
           if (bt == TY_POLY && lr.kind != RK_BOXED) emit_boxed(c, last, &cvb);
           else if (c_oint) emit_oint_expr(c, last, bt, &cvb);
+          else if (bt != TY_POLY && lr.kind == RK_BOXED) {
+            Buf ub = {0}; emit_expr(c, last, &ub);
+            emit_unbox_text(c, bt, ub.p ? ub.p : "sp_box_nil()", &cvb);
+            free(ub.p);
+          }
           else emit_expr(c, last, &cvb);
           g_indent = sv_ind;
           emit_indent(g_pre, g_indent + 1);

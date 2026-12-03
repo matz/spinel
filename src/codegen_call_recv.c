@@ -10706,17 +10706,12 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
      its handle, read as SP_STR_B where the arms read it; see the hold) */
   int g_hdl = 0;
   for (int ai = 0; rt == TY_STRING && ai < argc; ai++) g_hdl |= order_runs_code(c, argv[ai]);
-  /* (--share-strings: `yield.equal?(x)` at a site whose block answers a
-     String a holder keeps reads the yield's handle once, in equal?'s own
-     arm (str_arms_convert): held here as its bytes, the handle was lost) */
-  int y_ident = name && is_equal_name(name) && recv >= 0 &&
-                nt_kind(nt, nt_paren_single(c->nt, recv)) == NK_YieldNode && strbuf_yield_tail_held(c);
   /* (encode and encode! hold and root their receiver themselves, after
      the arguments where CRuby reads it there, or take a shared String's
      handle: encode_hold) */
   int enc_holds = rt == TY_STRING && name && (sp_streq(name, "encode") || sp_streq(name, "encode!")) && argc <= 3;
   if (rt == TY_STRING && name && recv >= 0 && subtree_may_allocate(c, recv) && !arg_ran_first(recv, 0) &&
-      !y_ident && !enc_holds &&
+      !enc_holds &&
       repr_of(c, recv).as_ty != TY_STRBUF &&   /* a handle is no fresh copy, and no const char * */
       !((!nil_answers_name(name)) && recv_may_be_sentinel(c, recv))) {
     for (int ai = 0; ai < argc && !g_noguard; ai++) g_noguard = operand_allocates_beside(c, argv[ai]);
@@ -10729,7 +10724,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     }
   }
   if (!g_noguard && (rt == TY_INT || rt == TY_STRING) && name && recv >= 0 && !nil_answers_name(name) &&
-      recv_may_be_sentinel(c, recv) && !y_ident) {
+      recv_may_be_sentinel(c, recv)) {
     if (!nt_safe_nav(nt, id)) {
       /* Bind the receiver once and let every arm below read the temp: some
          of them fold the call to a constant (`size` is sizeof(sp_int)) or to

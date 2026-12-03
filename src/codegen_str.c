@@ -114,7 +114,7 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   if (temp) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d; })", temp, temp);
 }
 
-void emit_str_form_handle(Compiler *c, int v, Buf *b) {
+static void emit_str_form_handle_in(Compiler *c, int v, Buf *b) {
   if (!arg_ran_first(v, 0) && repr_native_call_handle(c, v)) {
     emit_native_string_handle(c, v, b);
     return;
@@ -123,6 +123,14 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b) {
   if (repr_of(c, v).kind != RK_BOXED &&
       (str_handle_route(c, v, b) || str_handle_slot(c, v, b))) return;
   str_handle_value(c, v, b);
+}
+
+void emit_str_form_handle(Compiler *c, int v, Buf *b) {
+  /* Taking a String handle (not raw bytes held across an enclosing block call)
+     reads live 0xfd bytes so SP_STR_HDL recovers the existing handle. */
+  int sv_oh = g_one_held; g_one_held = 0;
+  emit_str_form_handle_in(c, v, b);
+  g_one_held = sv_oh;
 }
 
 /* Is v an operand whose identity is a String's: typed a String, or an

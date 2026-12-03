@@ -1,7 +1,6 @@
 #include "analyze_internal.h"
 #include "sp_strtab.h"
 #include "builtin_names.h"
-#include "share.h"
 #include "call_plan.h"
 #include "implicit_calls.h"
 #include "method_table_check.h"

@@ -5,7 +5,6 @@
 #include "method_table_check.h"
 #include "repr.h"
 #include "holder.h"
-#include "share.h"
 #include "builtin_names.h"
 #include <prism/pack.h>
 #include <stdint.h>

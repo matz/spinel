@@ -3,7 +3,6 @@
 #include "order_plan.h"
 #include "method_table_check.h"
 #include "implicit_calls.h"
-#include "share.h"
 #include "repr.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
@@ -3540,8 +3539,6 @@ static TyKind proc_arg_ty(Compiler *c, int a) {
   /* and so does a bang on a handle or a box, which answers that handle or
      nil (strbuf_arg_bang), as it hands it to a method's parameter */
   if (r.as_ty == TY_STRING && strbuf_arg_bang(c, nt_paren_single(c->nt, a))) return TY_STRBUF;
-  /* a fresh String lifted into the handle for a boxed parameter it reaches */
-  if (r.as_ty == TY_STRING && comp_poly_strbuf_lift_stored(c, a)) return TY_STRBUF;
   TyKind t = r.as_ty;
   if (t == TY_UNKNOWN && nt_kind(c->nt, a) == NK_ArrayNode && node_is_empty_container(c, a))
     return TY_INT_ARRAY;
@@ -10799,9 +10796,6 @@ static int poly_name_takes_handle(Compiler *c, const char *name) {
     for (int j = 0; j < s->nparams; j++) {
       LocalVar *q = s->pnames[j] ? scope_local(s, s->pnames[j]) : NULL;
       if (q && q->is_param && repr_of_slot(c, q).handle) return 1;
-      /* a POLY parameter appended to in place takes a handle argument boxed
-         as the handle (emit_poly_boxed_shared_arg) */
-      if (q && q->is_param && q->type == TY_POLY && (q->poly_lift & POLY_LIFT_APPENDED)) return 1;
     }
   }
   return 0;
@@ -10840,11 +10834,9 @@ static int emit_poly_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa) 
   return 1;
 }
 
-/* Positional `k` into an arm whose parameter is POLY and appended to in
-   place (POLY_LIFT_APPENDED): a String variable that is the shared handle
-   goes over as the handle, boxed, so the arm's `sp_poly_shl` & co. append to
-   the caller's String; the temp's String value, boxed, was a copy, and the
-   appends stayed in it (#6179). 0 for anything else, which boxes the temp. */
+/* Positional `k` into a boxed rest gather: a String variable that is the
+   shared handle goes over as the handle, boxed, so appends through the rest
+   reach the caller's String. 0 for anything else, which boxes the temp. */
 static int emit_poly_boxed_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa) {
   TyKind at = A->atmp_ty[k];
   if (!ty_is_string(at)) return 0;
@@ -10887,8 +10879,6 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
        as a rest's last post (rest_bind_argc) */
     if (L->arg[a] < A->pos_argc) {
       if (repr_of_slot(c, pv).handle && emit_poly_shared_arg(c, A, L->arg[a], pa)) return;
-      if (pt == TY_POLY && pv && (pv->poly_lift & POLY_LIFT_APPENDED) &&
-          emit_poly_boxed_shared_arg(c, A, L->arg[a], pa)) return;
       /* an argument held as its bytes beside the handle it ran as (htmp: a
          sequence in parentheses ending in a shared String variable) goes
          over as that handle, boxed, nil as nil: the bytes boxed were a
@@ -11764,11 +11754,6 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           }
           else {
             atmp[a] = emit_poly_arg_temp(c, argv[a], at, ar.narrowed == TY_STRBUF, atmp[a], ran, b);
-            /* --share-strings: a setter's boxed value the rule shares is
-               lifted to its handle once, so each arm stores and the call
-               answers that one String (emit_poly_index_call's rule) */
-            if (is_setter_val && a == 0 && at == TY_POLY)
-              buf_printf(b, "_t%d = sp_poly_strbuf_lift(_t%d); ", atmp[a], atmp[a]);
           }
         }
         ran |= subtree_has_side_effect(c, argv[a]);
@@ -36553,22 +36538,13 @@ int strbuf_narrowed_box_mutator(Compiler *c, int id) {
   LocalVar *rl = rs ? scope_local(rs, rn) : NULL;
   return rl && rl->type == TY_POLY;
 }
-/* The narrowed local strbuf_narrowed_box_mutator found under call id, its
-   box lifted to a handle first (sp_poly_strbuf_lift: a plain String's box
-   becomes its handle's), then the call read as a box: the mutation goes to
-   that handle in place, which the value names too. */
+/* The narrowed local strbuf_narrowed_box_mutator found under call id, read
+   as a box: the mutation goes to its handle in place, which the value names
+   too. */
 void emit_narrowed_box_mutator(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int r = nt_ref(nt, id, "receiver");
-  while (r >= 0 && nt_kind(nt, r) == NK_CallNode) r = nt_ref(nt, r, "receiver");
-  Buf lv; memset(&lv, 0, sizeof lv);
-  emit_local_ref(c, r, nt_str(nt, r, "name"), &lv);
-  buf_printf(b, "(%s = sp_poly_strbuf_lift(%s), ", lv.p, lv.p);
   int vc = view_push(c, id, TY_POLY);
   emit_expr(c, id, b);
   view_pop(c, vc);
-  buf_puts(b, ")");
-  free(lv.p);
 }
 
 /* Emit a selected user call on a constant receiver. */

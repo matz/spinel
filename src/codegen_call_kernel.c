@@ -9,7 +9,6 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "implicit_calls.h"
-#include "share.h"
 #include "codegen_call_arms.h"
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat

@@ -67,7 +67,6 @@
 
 #define SP_NODE_FACT_OWNER 1
 #include "codegen_internal.h"
-#include "share.h"
 #include <stdarg.h>
 
 #define VIEW_MAX 256
@@ -221,7 +220,6 @@ static int view_read(Compiler *c, int kind, int id) {
   case VK_TYPE:          return (int)c->ntype[id];
   case VR_STRBUF_BOX:    return c->strbuf_box[id];
   case VR_HANDLE_DEMAND: return c->strbuf_handle_demand[id];
-  case VR_POLY_LIFT:     return c->poly_strbuf_lift[id];
   case VR_NIL_TESTED:    return c->nil_tested[id];
   case VR_HEAD_HELD:     return c->head_held[id];
   case VR_DISCARDED:     return c->value_discarded[id];
@@ -234,7 +232,6 @@ static void view_write(Compiler *c, int kind, int id, int v) {
   case VK_TYPE:          comp_set_ntype(c, id, (TyKind)v); break;
   case VR_STRBUF_BOX:    comp_set_strbuf_box(c, id, (unsigned char)v); break;
   case VR_HANDLE_DEMAND: ((unsigned char *)c->strbuf_handle_demand)[id] = (unsigned char)v; break;
-  case VR_POLY_LIFT:     ((unsigned char *)c->poly_strbuf_lift)[id] = (unsigned char)v; break;
   case VR_NIL_TESTED:    ((unsigned char *)c->nil_tested)[id] = (unsigned char)v; break;
   case VR_HEAD_HELD:     ((unsigned char *)c->head_held)[id] = (unsigned char)v; break;
   case VR_DISCARDED:     ((unsigned char *)c->value_discarded)[id] = (unsigned char)v; break;

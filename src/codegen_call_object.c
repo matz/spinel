@@ -9,7 +9,6 @@
 #include "repr.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
-#include "share.h"
 #include <ctype.h>
 
 /* The instance_eval / instance_exec blocks being spliced, innermost last:

@@ -7,7 +7,6 @@
 #include "value_pos.h"
 #include "repr.h"
 #include "holder.h"
-#include "share.h"
 #include "method_table_check.h"
 int is_fresh_array(Compiler *c, int v);
 typedef struct BoxedSt BoxedSt;

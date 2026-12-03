@@ -7499,10 +7499,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   int base = nt->count;
   /* a receiver other than a local's read is read once, into a local the
      tests and the last arm read */
-  int hoist = -1;
+  int hoist = -1, held_recv = recv;
+  char tname[48];
+  snprintf(tname, sizeof tname, "__cvb_%d", id);
   if (nt_kind(nt, recv) != NK_LocalVariableReadNode) {
-    char tname[48];
-    snprintf(tname, sizeof tname, "__cvb_%d", id);
     hoist = nt_new_node(nt, "LocalVariableWriteNode");
     int rd = nt_new_node(nt, "LocalVariableReadNode");
     if (hoist < 0 || rd < 0) return 0;
@@ -7573,6 +7573,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   nt_node_set_int(nt, id, "node_line", line);
   nt_node_set_int(nt, id, "node_file", file);
   comp_grow_node_arrays(c);
+  /* (no call stands at id now: a binding the inference made of it while
+     the receiver settled, a later round than a local's, is the arms') */
+  if (c->ucall_inf && id < c->node_cap) c->ucall_inf[id] = (UCallInf){ -1, -1, UC_NONE };
   for (int j = base; j < nt->count; j++) {
     c->nscope[j] = c->nscope[id];
     if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
@@ -7581,6 +7584,12 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        node_in_place says so to the load record (lr_unplaced), which places them there */
     nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
   }
+  /* each read of the local the receiver is held in holds what the receiver
+     held: the call left to the dispatch is resolved by its class set, as
+     the call as written was (ascending, as cls_fact_same extends the facts) */
+  for (int j = base; hoist >= 0 && j < nt->count; j++)
+    if (nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), tname))
+      cls_fact_same(c, j, held_recv);
   return 1;
 }
 /* Is nm a class method of some builtin class its instances do not answer

@@ -1,0 +1,11 @@
+{year: 2022}
+{year: 2022}
+{}
+{sec: 0, month: 10}
+[:year, :month, :day, :yday, :wday, :hour, :min, :sec, :subsec, :dst, :zone]
+{hour: 13, min: 30}
+{yday: 278, wday: 3}
+"wrong argument type Integer (expected Array or nil)"
+{zone: nil, dst: false}
+2022
+1

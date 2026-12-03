@@ -14327,6 +14327,23 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       /* which keys: a literal array selects them; nil (or non-literal) is all */
       int arr = argv[0];
       int is_arr = nt_kind(nt, arr) == NK_ArrayNode;
+      /* keys known only at run time (an Array in a local, an element that
+         is not a Symbol written out, nil read from a local): the runtime
+         picks them, as for a boxed Time */
+      int lit = nt_kind(nt, arr) == NK_NilNode;
+      if (is_arr) {
+        int en = 0; const int *els = nt_arr(nt, arr, "elements", &en);
+        lit = 1;
+        for (int e = 0; e < en; e++) if (nt_kind(nt, els[e]) != NK_SymbolNode) lit = 0;
+      }
+      if (!lit && nt_kind(nt, arr) != NK_SplatNode) {
+        int tt = ++g_tmp;
+        buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; sp_box_obj(sp_poly_deconstruct_keys(sp_box_time(_t%d), ", tt, r, tt);
+        emit_boxed(c, arr, b);
+        buf_puts(b, "), SP_BUILTIN_POLY_POLY_HASH); })");
+        free(rs.p);
+        return 1;
+      }
       int tt = ++g_tmp, th = ++g_tmp;
       buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); SP_GC_ROOT(_t%d);", tt, r, th, th);
       /* runtime sp_sym_intern for the key: these symbols are synthesized during

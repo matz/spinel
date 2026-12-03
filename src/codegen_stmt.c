@@ -7782,7 +7782,10 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
     const char *ra = resolve_class_alias(c, cn);
     if (ra) cn = ra;
   }
-  int is_builtin_pat = pk < 0 || class_is_builtin_reopen(c, pk);
+  /* (a top-level reopening of any builtin, BasicObject and Kernel among
+     them, is that builtin; a nested class sharing its leaf is not) */
+  int is_builtin_pat = pk < 0 || class_is_builtin_reopen(c, pk) ||
+                       (c->classes[pk].is_builtin_const && !comp_class_in_namespace(c, pk));
   if (is_builtin_pat && obj_is_root_class(c, cid, cn)) { buf_puts(b, "1"); return 1; }
   /* NilClass; Object and Kernel over a blank slate (`< BasicObject`), which
      the object is not but its nil is */

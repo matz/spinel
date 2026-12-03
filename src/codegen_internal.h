@@ -307,7 +307,6 @@ int strbuf_read_copies(Compiler *c, int v);
 int sb_shadowed_reader(const Compiler *c, int node);
 int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent);
 int str_mut_var_recv(Compiler *c, int recv);
-int strbuf_boxed_elem_read(Compiler *c, int v);
 int emit_strbuf_read_ref(Compiler *c, int recv, Buf *b);
 /* Why a box's form can differ from the one repr_of predicts for its node
    (--repr-check, codegen.c): what at the site explains it */

@@ -777,12 +777,12 @@ int repr_write_share(const Compiler *c, int node) {
       k == NK_LocalVariableOperatorWriteNode) {
     const char *ln = nt_str(nt, node, "name");
     Scope *s = ln ? comp_scope_of(mc, node) : NULL;
-    return s && repr_of_slot(c, scope_local(s, ln)).share;
+    return s && repr_of_slot(c, scope_local(s, ln)).handle;
   }
   if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
       k == NK_InstanceVariableAndWriteNode) {
     HolderRef h;
-    return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).share;
+    return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
   }
   if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
       k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode)
@@ -792,7 +792,7 @@ int repr_write_share(const Compiler *c, int node) {
      native binding keeps */
   if (k == NK_CallNode) {
     int cid, iv;
-    return attr_assign_slot(mc, node, &cid, &iv) ? repr_of_ivar(c, cid, iv).share
+    return attr_assign_slot(mc, node, &cid, &iv) ? repr_of_ivar(c, cid, iv).handle
                                                  : user_assign_handle(mc, node) || native_assign_keeps(mc, node) != NULL;
   }
   /* an attribute's `obj.x ||= v` or `obj.x &&= v` through its field: the
@@ -800,7 +800,7 @@ int repr_write_share(const Compiler *c, int node) {
      slot's */
   if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) {
     int cid, iv;
-    return attr_orw_slot(mc, node, &cid, &iv) && repr_of_ivar(c, cid, iv).share;
+    return attr_orw_slot(mc, node, &cid, &iv) && repr_of_ivar(c, cid, iv).handle;
   }
   return 0;
 }
@@ -1167,7 +1167,7 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
        String here. Its box carries the shared slot's handle too. */
     if (k == NK_InstanceVariableReadNode) {
       HolderRef h;
-      return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).share ? RS_HANDLE : RS_NONE;
+      return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle ? RS_HANDLE : RS_NONE;
     }
     /* a write in value position whose slot holds the handle the rule
        assigned: its value is that slot, as the slot's read is */
@@ -1206,8 +1206,6 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
   }
   /* so is any write's whose slot holds the rule's handle */
   if (repr_write_share(c, node)) return RS_HANDLE;
-  /* an element a boxed container hands out is a boxed handle already */
-  if (strbuf_boxed_elem_read(mc, node)) return RS_ELEM;
   /* a reader call (or a call answering its receiver) that renders the
      handle itself */
   if (k == NK_CallNode) {
@@ -1334,7 +1332,6 @@ Repr repr_of(const Compiler *c, int node) {
   }
   r.opt_producer = (unsigned)opt_producer;
   r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, kt);
-  r.share = (unsigned)repr_static_share(c, node);
   if (r.strbuf_src == RS_SLOT_POLY && !(r.narrowed == TY_STRBUF)) r.kind = RK_BOXED;
   else if (r.strbuf_src != RS_NONE) r.kind = RK_STRBUF;
   /* a pointer that can be nil (repr_may_nil); a by-value user object the
@@ -1373,8 +1370,7 @@ ReprForm repr_box_form(const Compiler *c, Repr r) {
   case RK_STRUCT:   return RF_STRUCT;
   case RK_VOBJ:     return RF_VOBJ;
   case RK_STRBUF:
-    return r.strbuf_src == RS_ELEM ? RF_STRBUF_ELEM
-         : r.strbuf_src == RS_FRESH ? RF_STRBUF_FRESH : RF_STRBUF_HANDLE;
+    return r.strbuf_src == RS_FRESH ? RF_STRBUF_FRESH : RF_STRBUF_HANDLE;
   case RK_SCALAR:
     switch (t) {
     case TY_INT:    return RF_INT;
@@ -1474,7 +1470,7 @@ int repr_box_allocates(const Compiler *c, Repr r) {
   case RF_PASS: case RF_NIL_EFFECT: case RF_INT: case RF_INT_NIL: case RF_FLT:
   case RF_FLT_NIL: case RF_BIGINT: case RF_BOOL: case RF_SYM:
   case RF_NULLABLE: case RF_NULLABLE_DYN: case RF_STRBUF_HANDLE:
-  case RF_STRBUF_ELEM: case RF_PTR_ARRAY:
+  case RF_PTR_ARRAY:
     return 0;
   case RF_STRUCT:
     /* a struct held by value (a Range, Complex, Rational, Tms) is copied into a
@@ -1490,7 +1486,7 @@ const char *repr_form_name(int form) {
   static const char *const names[RF__COUNT] = {
     "PASS", "NIL_EFFECT", "INT", "INT_NIL", "FLT", "FLT_NIL", "BIGINT", "STR",
     "BOOL", "SYM", "STRUCT", "NULLABLE", "NULLABLE_DYN", "VOBJ",
-    "STRBUF_HANDLE", "STRBUF_FRESH", "STRBUF_ELEM", "PTR_ARRAY", "YIELD", "SPECIAL",
+    "STRBUF_HANDLE", "STRBUF_FRESH", "PTR_ARRAY", "YIELD", "SPECIAL",
   };
   return form >= 0 && form < RF__COUNT ? names[form] : "?";
 }
@@ -1715,7 +1711,6 @@ Repr repr_of_slot(const Compiler *c, const LocalVar *lv) {
   /* a pointer slot that can hold nil (repr_may_nil) */
   if (repr_may_nil(lv->type, lv->obj_may_nil)) r.may_nil = 1;
   r.handle = k == RK_STRBUF;
-  r.share = r.handle;
   r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, lv->nullable_int_elem & NIE_MARKED, lv->obj_elem_may_nil);
   repr_slot_storage(&r, lv);
   r.kind = (unsigned char)k;
@@ -1768,20 +1763,18 @@ static int const_class_value_share(const Compiler *c, int id) {
   const char *nm = const_key_at(mc, id);
   int *cands, n = comp_const_tail_cands(mc, nm, &cands), all = 1, seen = 0;
   for (int i = 0; i < n && all; i++, seen++) {
-    Repr r = repr_of_slot(c, &c->consts[cands[i]]);
-    all = r.share || (c->n_cext_extensions && r.handle);
+    all = repr_of_slot(c, &c->consts[cands[i]]).handle;
   }
   free(cands);
   LocalVar *top = comp_const(mc, nm);
   if (top && all) {
-    Repr r = repr_of_slot(c, top);
-    all = r.share || (c->n_cext_extensions && r.handle);
+    all = repr_of_slot(c, top).handle;
     seen++;
   }
   return all && seen > 0;
 }
-/* repr_of's `share` for a read or write node of a global, a constant or a
-   class variable: its slot's (only the rule makes one the handle) */
+/* Whether a read or write node of a global, a constant or a class variable
+   holds a String handle slot. */
 int repr_static_share(const Compiler *c, int node) {
   HolderRef h;
   if (node < 0 || !holder_static_node(nt_kind(c->nt, node))) return 0;
@@ -1790,7 +1783,7 @@ int repr_static_share(const Compiler *c, int node) {
   if (nt_kind(c->nt, node) == NK_ConstantPathNode &&
       const_path_on_class_value(c, node, repr_of(c, nt_ref(c->nt, node, "parent")).as_ty))
     return const_class_value_share(c, node);
-  return holder_of_node(c, node, &h) && (h.r.share || (c->n_cext_extensions && h.r.handle));
+  return holder_of_node(c, node, &h) && h.r.handle;
 }
 
 
@@ -1864,7 +1857,6 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
   }
   if (repr_may_nil(r.ty, nil_fact_ivar(c, cid, ci->ivars[iv]))) r.may_nil = 1;
   if (r.ty == TY_STRBUF) r.handle = 1;
-  r.share = r.handle;
   /* the element marking sits on the family's topmost class that has the
      ivar, where every subclass reads it (nullable_elem_ivar_in) */
   int ec = cid, ek = iv;
@@ -1902,7 +1894,6 @@ Repr repr_of_cvar(const Compiler *c, int cid, int idx) {
   if (r.kind == RK_OPT) r.may_nil = r.nil_scalar = 1;
   if (repr_may_nil(r.ty, 1)) r.may_nil = 1;
   if (r.ty == TY_STRBUF) r.handle = 1;
-  r.share = r.handle;
   repr_set_class_facts(c, &r, r.ty);
   return r;
 }

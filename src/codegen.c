@@ -2593,20 +2593,6 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   /* any other write whose slot holds the rule's handle, typed as the
      handle (a value a handle is demanded of), as the String-typed one */
   if (rp->strbuf_src == RS_HANDLE && emit_boxed_write_handle(c, node, b)) return;
-  /* an element read is ALREADY a boxed handle when the container holds
-     one: pass it through (as a handle box either way) so the alias keeps
-     the container's own string rather than a fresh copy of it (#3941) */
-  if (rp->strbuf_src == RS_ELEM) {
-    str_box_open(b, 1);
-    buf_puts(b, "SP_STR_HDL(");   /* (one representation: the read's face) */
-    int sv_m2 = view_push(c, node, TY_STRING);
-    emit_expr(c, node, b);
-    view_pop(c, sv_m2);
-    buf_puts(b, ")");
-    str_box_close(b);
-    RC(RF_STRBUF_ELEM, RW_NONE);
-    return;
-  }
   /* A reader call whose ivar is now the shared handle already emits the
      sp_String * itself, so box THAT handle. Wrapping a fresh one around
      it fed sp_String_new_shared (a const char * value) a handle, and the
@@ -18474,7 +18460,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
            too, as the explicit super(m) store above does (exc_msg_handle).
            `share`, not `handle`: the default build keeps its handle for a
            parameter changed in place, and shares no message. */
-        else if (repr_of_slot(c, p0).share) {
+        else if (repr_of_slot(c, p0).handle) {
           buf_printf(b, "(%s->msg = ", g_self);
           str_read_handle(b, rn.p);
           buf_printf(b, ", sp_gc_wb((void *)%s), "

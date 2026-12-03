@@ -5644,6 +5644,16 @@ static int cf_exec_call(CF *f, const char *nm) {
   }
   return 0;
 }
+/* May `new` call id make a Proc of its block (Proc.new), which an instance_exec elsewhere may run? Not one on a
+   constant naming another class: a builtin's (Enumerator.new, Thread.new) keeps its block to itself, and a program
+   class's hands it to initialize, which cf_exec_call follows. */
+static int cf_new_may_be_proc(CF *f, int id) {
+  const NodeTable *nt = f->nt;
+  int r = nt_ref(nt, id, "receiver");
+  if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return 1;
+  const char *rn = nt_str(nt, r, "name");
+  return !rn || sp_streq(rn, "Proc");
+}
 /* Which blocks may run with a self that is not the scope's: one a call
    above hands to instance_exec and its kin, directly or through the
    block parameters of the program's methods (a fixpoint: `def check(&b) =
@@ -5693,7 +5703,7 @@ static void cf_collect_exec(CF *f) {
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (cf_exec_call(f, nm) ||
-        (procs && nm && (sp_streq(nm, "proc") || sp_streq(nm, "lambda") || sp_streq(nm, "new"))))
+        (procs && nm && (sp_streq(nm, "proc") || sp_streq(nm, "lambda") || (sp_streq(nm, "new") && cf_new_may_be_proc(f, id)))))
       f->exec_blk[blk] = 1;
   }
   if (procs) NT_FOREACH_KIND(nt, NK_LambdaNode, id) f->exec_blk[id] = 1;

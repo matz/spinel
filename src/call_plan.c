@@ -7078,13 +7078,17 @@ static int class_value_vis_counts(Compiler *c, int id, int k, const char *qm, co
 }
 /* See call_plan.h. */
 int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresList *out) {
+  /* (a core class or module's value answers Class's and Module's surface by
+     the run time's table, sp_poly_responds_builtin: other is the
+     reopening's answer) */
   int uni = class_object_universal_method(qm), any = class_reopen_cmethod(c, -1, -1, qm) >= 0;
-  *out = (CplanPresList){ PRL_CLASS_VALUE, -1, 0, NULL, uni || any };
+  *out = (CplanPresList){ PRL_CLASS_VALUE, -1, 0, NULL, any };
   CplanCells cs;
   CplanPresence pr;
   int mask = respond_to_vis_mask(c->nt, id);
   for (int k = 0; k < c->nclasses; k++) {
     PresenceKind pk;
+    int nb = out->n;
     /* (its version cells, where they answer; their els the builtin's answer where none is live) */
     if (cplan_cmethod_presence(c, id, k, qm, mask ? mask : 1, 0, &cs) && cplan_cells_testable(c, &cs)) {
       cs.els = cs.els || cplan_class_builtin_responds(c, k, qm);
@@ -7096,6 +7100,20 @@ int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresLis
       presence_arm(c, out, k, NULL, !mask || pk == PR_ABSENT || !pr.table || class_value_vis_counts(c, id, k, qm, &pr, mask) ? PRA_YES : PRA_NO);
     else continue;
     any |= !uni;   /* (a class's no is an answer too: its method is closed to the reader there) */
+    /* (and a class of the program that answers Class's surface, new or name,
+       says so: the run time answers only a core one's) */
+    if (uni && out->n > nb && out->arm[out->n - 1].ans == PRA_YES && !(mask & ~1) &&
+        cplan_method_vis(c, id, k, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
+      out->arm[out->n - 1].ans = PRA_NO;   /* (private_class_method :new) */
+    /* (nor a reopened core class's that its singleton undefines, Integer.new,
+       where the program defines none of the name on it) */
+    if (uni && out->n > nb && out->arm[out->n - 1].ans == PRA_YES && c->classes[k].name &&
+        is_builtin_class_name(c->classes[k].name) && !comp_class_is_module(c, &c->classes[k]) &&
+        builtin_singleton_undefines(c->classes[k].name, qm)) {
+      CplanPresence upr;
+      if (cplan_presence(c, id, k, CT_CMETHOD, qm, &upr) == PR_ABSENT) out->arm[out->n - 1].ans = PRA_NO;
+    }
+    if (uni && out->n > nb && out->arm[out->n - 1].ans != PRA_NO) any = 1;
   }
   if (!any) cplan_presence_list_free(out);
   return any;

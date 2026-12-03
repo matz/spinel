@@ -158,10 +158,34 @@ module GenRespondToTables
   # or Module's (src/core_singleton_methods.inc, the "Class#" and "Module#"
   # rows left out): pairs of the class's name and the method's
   def render_class_side(csm_text)
-    rows = csm_text.scan(/CSM\("([^"]+)",\s*"((?:[^"\\]|\\.)*)"\)/).reject { |cls, _| cls.end_with?("#") }
+    all = csm_text.scan(/CSM\("([^"]+)",\s*"((?:[^"\\]|\\.)*)"\)/)
+    rows = all.reject { |cls, _| cls.end_with?("#") }
     out = +"/* the core classes' and modules' own methods as values: name, method pairs */\n"
     out << "static const char *const sp_gen_responds_class_side[] = {\n"
     rows.sort.uniq.each { |cls, m| out << "  #{cls.inspect}, \"#{m}\",\n" }
+    out << "  NULL\n};\n"
+    # every class's and every module's public methods as a value
+    { "Class#" => "class_univ", "Module#" => "module_univ" }.each do |key, const|
+      out << "static const char *const sp_gen_responds_#{const}[] = {\n"
+      all.select { |cls, _| cls == key }.map(&:last).sort.uniq.each { |m| out << "  \"#{m}\",\n" }
+      out << "  NULL\n};\n"
+    end
+    out << render_class_undef(File.read(File.join(ROOT, "src/builtin_method_tables.inc")))
+  end
+
+  # The methods a core class's singleton undefines (Integer.new, Rational.allocate),
+  # from src/builtin_method_tables.inc's _su arrays: name, method pairs
+  def render_class_undef(bmt_text)
+    names = {}
+    bmt_text.scan(/^  \{ "([^"]+)", .*?\b(bmt_\w+_su)\b/) { |cls, arr| names[arr] = cls }
+    pairs = []
+    bmt_text.scan(/static const char \*const (bmt_\w+_su)\[\] = \{([^}]*)\}/) do |arr, body|
+      cls = names[arr] or raise GenError, "#{arr} has no row in src/builtin_method_tables.inc"
+      body.scan(/"([^"]*)"/).flatten.each { |m| pairs << [cls, m] }
+    end
+    out = +"/* the methods a core class's singleton undefines: name, method pairs */\n"
+    out << "static const char *const sp_gen_responds_class_undef[] = {\n"
+    pairs.sort.uniq.each { |cls, m| out << "  #{cls.inspect}, #{m.inspect},\n" }
     out << "  NULL\n};\n"
   end
 

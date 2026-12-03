@@ -2583,7 +2583,13 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
     const char *vn = sp_class_val_name(v);
     for (int i = 0; vn && sp_gen_responds_class_side[i]; i += 2)
       if (strcmp(sp_gen_responds_class_side[i], vn) == 0 && strcmp(sp_gen_responds_class_side[i + 1], m) == 0) return 1;
-    return 0;
+    /* ...and a core one Class's or Module's surface (new, name), but what
+       its singleton undefines (Integer.new, Rational.allocate) */
+    if (v.cls_id >= 0 && v.cls_id != SP_CLASS_BY_NAME) return 0;
+    for (int i = 0; vn && sp_gen_responds_class_undef[i]; i += 2)
+      if (strcmp(sp_gen_responds_class_undef[i], vn) == 0 && strcmp(sp_gen_responds_class_undef[i + 1], m) == 0) return 0;
+    const char *kn = sp_poly_class_name(v);
+    return sp_str_in_list(m, kn && strcmp(kn, "Module") == 0 ? sp_gen_responds_module_univ : sp_gen_responds_class_univ);
   }
   cn = sp_poly_class_name(v);
   if (!cn) return 0;

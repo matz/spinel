@@ -9776,14 +9776,54 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       int sortc = an_interpose_recv_call(c, id, "sort", -1);
       if (sortc < 0) return;
       nt_node_set_ref(nt, sortc, "block", mblk);
-      if (sp_streq(nm, "min")) {
-        nt_node_set_str(nt, id, "name", "first");
-        nt_node_set_ref(nt, id, "block", -1);
+      int ismin = sp_streq(nm, "min");
+      if (msplat) {
+        /* (the splat is read first, into a local, as CRuby reads a call's
+           arguments before the block runs: a comparator that empties it
+           does not change the count. Its nils are dropped -- `max(nil)` is
+           a bare max -- and a count of 0 sorts nothing, so the comparator
+           is not called: `[1, 2].max(*[0]) { raise }` is []. The call
+           becomes
+             (__minmax_n = [*a].compact;
+              (__minmax_n == [0] ? recv.to_a.first(0) : recv.to_a)
+                .reverse.sort { cmp }.reverse.first(*__minmax_n))
+           min's without the two reverses.) */
+        int sp = nt_arr(nt, margs, "arguments", &man)[0];
+        char kn[48];
+        snprintf(kn, sizeof kn, "__minmax_n_%d", id);
+        int hold = ast_lvar_write(nt, kn, ast_call(nt, ast_array(nt, &sp, 1), "compact", -1));
+        int top = ismin ? sortc : an_interpose_recv_call(c, sortc, "reverse", -1);
+        if (top < 0) return;
+        int ta = an_interpose_recv_call(c, top, "to_a", -1);
+        if (ta < 0) return;
+        int z0 = ast_int(nt, "0"), z1 = ast_int(nt, "0");
+        int none = ast_call_args(nt, nt_clone_subtree(nt, ta), "first", &z0, 1);
+        int zary = ast_array(nt, &z1, 1);
+        int pred = ast_call_args(nt, ast_lvar_read(nt, kn), "==", &zary, 1);
+        int then = ast_stmts(nt, &none, 1), other = ast_stmts(nt, &ta, 1);
+        int els = nt_new_node(nt, "ElseNode");
+        nt_node_set_ref(nt, els, "statements", other);
+        int ifn = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, ifn, "predicate", pred);
+        nt_node_set_ref(nt, ifn, "statements", then);
+        nt_node_set_ref(nt, ifn, "subsequent", els);
+        nt_node_set_ref(nt, top, "receiver", ast_paren(nt, ast_stmts(nt, &ifn, 1)));
+        if (!ismin && an_interpose_recv_call(c, id, "reverse", -1) < 0) return;
+        int ks = nt_new_node(nt, "SplatNode");
+        nt_node_set_ref(nt, ks, "expression", ast_lvar_read(nt, kn));
+        int fin = nt_new_node(nt, "CallNode");
+        nt_node_set_str(nt, fin, "name", "first");
+        nt_node_set_ref(nt, fin, "receiver", nt_ref(nt, id, "receiver"));
+        nt_node_set_ref(nt, fin, "arguments", ast_args(nt, &ks, 1));
+        nt_node_set_ref(nt, fin, "block", -1);
+        nt_set_ignore_visibility(nt, fin, nt_ignore_visibility(nt, id));
+        if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fin, 1);
+        nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+        int body[2] = { hold, fin };
+        nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+        comp_grow_node_arrays(c);
       }
-      else if (msplat) {
-        int rv = an_interpose_recv_call(c, sortc, "reverse", -1);
-        if (rv < 0 || an_interpose_recv_call(c, rv, "to_a", -1) < 0) return;
-        if (an_interpose_recv_call(c, id, "reverse", -1) < 0) return;
+      else if (ismin) {
         nt_node_set_str(nt, id, "name", "first");
         nt_node_set_ref(nt, id, "block", -1);
       }

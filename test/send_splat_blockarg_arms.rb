@@ -26,3 +26,16 @@ p [1, 2].max(*[]) { 0 }
 def rmax(*a, &b) = (1..4).max(*a, &b)
 p rmax { |x, y| (x % 2) <=> (y % 2) }
 p rmax(1) { |x, y| x <=> y }
+
+# the splat is read before the comparator runs, as CRuby reads a call's
+# arguments: a count of 0 does not call it, a nil count is a bare max, and
+# a comparator that empties the splat does not change the count
+p [1, 2].max(*[0]) { |x, y| raise "called" }
+p [1, 2].min(*[0]) { |x, y| raise "called" }
+p g(0) { |x, y| raise "called" }
+p [1, 2].max(*[nil]) { |x, y| x <=> y }
+p [1, 2].min(*[nil]) { |x, y| x <=> y }
+cnt = [1]
+p [1, 2].max(*cnt) { |x, y| cnt.clear; x <=> y }
+cnt = [1]
+p [1, 2].min(*cnt) { |x, y| cnt.clear; x <=> y }

@@ -56,7 +56,7 @@ export PATH="$T/mock:$PATH" CIDENT_JOBS=1
 cd "$T/tree"
 git init -q
 git add .
-git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Fixture'
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.name=Test -c user.email=test@example.invalid commit -qm 'Fixture'
 run() { bash tools/cident.sh HEAD > "$T/out" 2>&1; }
 # Reap a background run within 30 s; a run still alive then is killed and
 # reported, so a locking regression fails the test instead of hanging it.

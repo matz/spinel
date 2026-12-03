@@ -3,6 +3,10 @@
 # offline -> test, all hermetic (file:// git remote, scratch HOME cache).
 # Usage: tools/spin_e2e.sh <spin-binary>   (run from the repo root)
 set -e
+# The fixture repositories are scratch: the user's own git settings (a signing key whose
+# agent may be locked) must not reach their commits and tags, nor spin's own git calls.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
+       GIT_CONFIG_KEY_1=tag.gpgsign GIT_CONFIG_VALUE_1=false
 
 SPIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 WORK=$(mktemp -d /tmp/spin-e2e.XXXXXX)
@@ -133,7 +137,7 @@ git init -q
 printf '[package]\nname = "greet"\n' > spin.toml
 printf 'module Greet\n  def self.hi(n) = "hi " + n\nend\n' > greet.rb
 git add spin.toml greet.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm init
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm init
 cd "$WORK/app"
 
 printf '[package]\nname = "app"\n\n[dependencies]\nansi = { path = "../spinel-ansi" }\ngreet = { git = "file://%s/gitgem" }\n' "$WORK" > spin.toml
@@ -360,12 +364,12 @@ git init -q
 printf '[package]\nname = "hello"\nversion = "1.0.0"\n' > spin.toml
 printf 'module Hello\n  def self.greet = "hello v1"\nend\n' > hello.rb
 git add spin.toml hello.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
 SHA1=$(git rev-parse HEAD)
 printf '[package]\nname = "hello"\nversion = "1.1.0"\n' > spin.toml
 printf 'module Hello\n  def self.greet = "hello v11"\nend\n' > hello.rb
 git add spin.toml hello.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v11
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v11
 SHA2=$(git rev-parse HEAD)
 cd "$WORK"
 mkdir -p index/packages
@@ -373,7 +377,7 @@ cd index
 git init -q
 printf 'name = "hello"\nrepo = "file://%s/hello"\n\n[[release]]\nversion = "1.0.0"\nref = "%s"\n\n[[release]]\nversion = "1.1.0"\nref = "%s"\n' "$WORK" "$SHA1" "$SHA2" > packages/hello.toml
 git add packages
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm seed
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm seed
 cd "$WORK"
 export SPIN_INDEX="file://$WORK/index"
 "$SPIN" new idxapp >/dev/null
@@ -405,7 +409,7 @@ unset SPIN_INDEX
 cd "$WORK"
 git clone -q index index2
 printf 'name = "hello"\nrepo = "file://%s/hello"\n\n[[release]]\nversion = "1.0.0"\nref = "%s"\n' "$WORK" "$SHA1" > index2/packages/hello.toml
-git -C index2 -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "1.0.0 only"
+git -C index2 -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "1.0.0 only"
 export SPIN_INDEX="file://$WORK/index"
 "$SPIN" search hell | grep -q "^hello 1.1.0 " || fail "first index not read"
 export SPIN_INDEX="file://$WORK/index2"
@@ -440,7 +444,7 @@ printf '[package]\nname = "publib"\nversion = "0.1.0"\n' > spin.toml
 printf 'module Publib\n  def self.hi = "hi"\nend\n' > publib.rb
 git init -q
 git add spin.toml publib.rb .gitignore
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
 git init -q --bare "$WORK/publib-remote.git"
 git remote add origin "$WORK/publib-remote.git"
 git push -q origin HEAD
@@ -450,7 +454,7 @@ OUT=$("$SPIN" publish --direct --repo https://example.com/you/spinel-publib 2>&1
 echo "$OUT" | grep -q "publish requires tests" || fail "missing-tests message"
 printf 'require "publib"\nputs Publib.hi\n' > test/hi_test.rb
 git add test/hi_test.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm tests
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm tests
 git push -q origin HEAD
 git fetch -q origin
 expect "publish --direct" "published publib 0.1.0 (direct)" "$("$SPIN" publish --direct --repo https://example.com/you/spinel-publib 2>&1 | tail -1)"
@@ -464,14 +468,14 @@ echo "$OUT" | grep -q "already in the index" || fail "duplicate message"
 # native object cache -- whose directory is the version AS WRITTEN -- then
 # split in two. Same shape as "2026.9.8" against "2026.09.08".
 sed 's/^version = "0.1.0"$/version = "0.1"/' spin.toml > spin.toml.t && mv spin.toml.t spin.toml
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "respell the version"
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "respell the version"
 git push -q origin HEAD
 git fetch -q origin
 OUT=$("$SPIN" publish --direct --repo https://example.com/you/spinel-publib 2>&1) \
   && fail "a respelled version must be refused as the duplicate it is"
 echo "$OUT" | grep -q "which is the same version" || fail "respelled-duplicate message"
 sed 's/^version = "0.1"$/version = "0.1.0"/' spin.toml > spin.toml.t && mv spin.toml.t spin.toml
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "restore the version"
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "restore the version"
 git push -q origin HEAD
 git fetch -q origin
 OUT=$("$SPIN" publish --direct --repo https://example.com/other/spinel-publib 2>&1) \
@@ -485,7 +489,7 @@ grep -q '^result = "pass"$' "$WORK/index/packages/publib.toml" || fail "probe re
 REV=$(cd "$WORK" && "$(dirname "$SPIN")/spinel" --version | awk '{print $3}' | tr -d '()')
 printf '\n[[probe]]\nversion = "0.1.0"\nspinel = "%s"\nresult = "fail"\ndetail = "e2e-injected"\ndate = "2026-01-01"\n' "$REV" >> "$WORK/index/packages/publib.toml"
 git -C "$WORK/index" add packages/publib.toml
-git -C "$WORK/index" -c user.email=spin@e2e -c user.name=spin-e2e commit -qm failprobe
+git -C "$WORK/index" -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm failprobe
 cd "$WORK"
 "$SPIN" new probeapp >/dev/null
 cd probeapp
@@ -1305,12 +1309,12 @@ git init -q
 printf '[package]\nname = "refgem"\nversion = "1.0.0"\n' > spin.toml
 printf 'module Refgem\n  def self.which = "one"\nend\n' > refgem.rb
 git add spin.toml refgem.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm one
-git tag v1
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm one
+git -c tag.gpgsign=false tag v1
 printf '[package]\nname = "refgem"\nversion = "2.0.0"\n' > spin.toml
 printf 'module Refgem\n  def self.which = "two"\nend\n' > refgem.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qam two
-git tag v2
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qam two
+git -c tag.gpgsign=false tag v2
 REF_V1=$(git rev-parse v1)
 REF_V2=$(git rev-parse v2)
 cd "$WORK"
@@ -1334,7 +1338,7 @@ echo "$OUT" | grep -q "ref changed since spin.lock" || fail "refapp: offline ref
 grep -q "^ref = \"$REF_V2\"$" spin.lock || fail "refapp: the refused offline lock rewrote spin.lock"
 printf '[dependencies]\nrefgem = { git = "file://%s/refgem", ref = "v2" }\n' "$WORK" > spin.toml
 # the same ref with the tag moved behind it: the pin stays
-( cd "$WORK/refgem" && git tag -f v2 "$REF_V1" >/dev/null 2>&1 )
+( cd "$WORK/refgem" && git -c tag.gpgsign=false tag -f v2 "$REF_V1" >/dev/null 2>&1 )
 "$SPIN" lock >/dev/null 2>&1 || fail "refapp: relock at a moved v2"
 grep -q "^ref = \"$REF_V2\"$" spin.lock || fail "refapp: an unchanged ref lost its pin"
 

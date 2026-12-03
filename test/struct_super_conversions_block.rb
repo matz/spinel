@@ -79,3 +79,29 @@ forwarded.each do |call|
 rescue NoMethodError => e
   puts "NoMethodError: #{e.message}"
 end
+
+# A super with a block hands it to the parent's method of that name, which
+# forwards it on to to_h with `...`.
+H = Struct.new(:x) do
+  def to_h
+    super
+  end
+end
+
+class Converter
+  def convert(obj, ...)
+    obj.to_h(...)
+  end
+end
+
+class BlockConverter < Converter
+  def convert(obj)
+    super(obj) { |k, v| [k, v + 1] }
+  end
+end
+
+begin
+  p BlockConverter.new.convert(H.new(1))
+rescue NoMethodError => e
+  puts "NoMethodError: #{e.message}"
+end

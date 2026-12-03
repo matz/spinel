@@ -32,3 +32,14 @@ end
 
 def plain_fwd(obj, ...) = obj.to_h(...)
 p plain_fwd(G.new(1))
+
+# Nor does a chain of `...` forwarding that no call gives a block at its entry.
+K = Struct.new(:x) do
+  def to_h
+    super
+  end
+end
+
+def chained_fwd(obj, ...) = obj.to_h(...)
+def chain_entry(...) = chained_fwd(...)
+p chain_entry(K.new(1))

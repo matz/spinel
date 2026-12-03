@@ -1645,16 +1645,49 @@ static int synthesized_block(const NodeTable *nt, int blk) {
   return nt_kind(nt, blk) == NK_BlockNode && nt_int(nt, blk, "node_line", 0) <= 0;
 }
 
-/* Can a method named m be given a block: a call of it with a block or a `&` argument, or one that passes `...` on
-   into it (whose caller's block may come along)? */
-static int method_may_get_block(Compiler *c, const char *m) {
+/* The name of the method whose body holds node id (NULL at the top level or in a block-only scope). */
+static const char *enclosing_def_name(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  return s && s->name ? comp_scope_def_name(c, s) : NULL;
+}
+
+#define MAY_GET_BLOCK_MAX_DEPTH 32
+
+/* Can a method named m be given a block? A block starts where one is written: a call of m (or a send of :m) with a
+   block or a `&` argument, or a super with one from a method named m, which reaches m in an ancestor. It travels
+   along `...`: a call of m (or a super from m) that passes `...` on hands m its own method's block only when that
+   method can be given one, so a forwarding chain with no block at its entry gives m none. seen holds the names on
+   the chain being followed (a cycle adds nothing); a chain longer than the bound counts as one, as master answers. */
+static int method_may_get_block_from(Compiler *c, const char *m, const char **seen, int depth) {
   const NodeTable *nt = c->nt;
+  if (depth >= MAY_GET_BLOCK_MAX_DEPTH) return 1;
+  for (int i = 0; i < depth; i++)
+    if (sp_streq(seen[i], m)) return 0;
+  seen[depth] = m;
   for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), m)) continue;
+    NodeKind k = nt_kind(nt, id);
+    int reaches = 0;
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      reaches = sp_streq(cn, m) || ((sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) &&
+                                    spelled_name(nt, call_arg(nt, id, 0), m) != 0);
+    } else if (nt_is_super_kind(k)) {
+      const char *e = enclosing_def_name(c, id);
+      reaches = e && sp_streq(e, m);
+    }
+    if (!reaches) continue;
     int blk = nt_ref(nt, id, "block");
-    if ((blk >= 0 && !synthesized_block(nt, blk)) || call_forwards_args(c, id)) return 1;
+    if (blk >= 0 && !synthesized_block(nt, blk)) return 1;
+    if (!call_forwards_args(c, id)) continue;
+    const char *from = enclosing_def_name(c, id);
+    if (!from || method_may_get_block_from(c, from, seen, depth + 1)) return 1;
   }
   return 0;
+}
+
+static int method_may_get_block(Compiler *c, const char *m) {
+  const char *seen[MAY_GET_BLOCK_MAX_DEPTH];
+  return method_may_get_block_from(c, m, seen, 0);
 }
 
 /* Does call or super id hand a block on: a block literal written in the source, a `&` argument written there, or
@@ -1666,8 +1699,7 @@ static int passes_block(Compiler *c, int id) {
   if (blk >= 0 && synthesized_block(nt, blk)) return 0;
   if (blk >= 0 && (nt_kind(nt, blk) == NK_BlockNode || nt_int(nt, blk, "node_line", 0) > 0)) return 1;
   if (blk < 0 && !call_forwards_args(c, id)) return 0;
-  const Scope *s = comp_scope_of(c, id);
-  const char *m = s && s->name ? comp_scope_def_name(c, s) : NULL;
+  const char *m = enclosing_def_name(c, id);
   return !m || method_may_get_block(c, m);
 }
 

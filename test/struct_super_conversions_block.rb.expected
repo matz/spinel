@@ -7,3 +7,4 @@ NoMethodError: super: no superclass method 'to_h' for an instance of V
 NoMethodError: super: no superclass method 'to_h' for an instance of F
 NoMethodError: super: no superclass method 'to_h' for an instance of F
 NoMethodError: super: no superclass method 'to_h' for an instance of F
+NoMethodError: super: no superclass method 'to_h' for an instance of H

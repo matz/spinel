@@ -23594,7 +23594,7 @@ static int poly_recv_cmethod_answers(Compiler *c, int id, const char *qn) {
   }
   return 0;
 }
-int desugar_builtin_enum_calls(Compiler *c) {
+static int desugar_builtin_enum_calls_held(Compiler *c) {
   if (sp_builtin_enum_names_n == 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -24265,6 +24265,19 @@ int desugar_builtin_enum_calls(Compiler *c) {
   mtab_pop(c, mt_pass);
   free(calls);
   free(chained); free(in_default); free(defcls);
+  return changed;
+}
+int desugar_builtin_enum_calls(Compiler *c) {
+  /* the variable-site index held for the pass, as in the method_missing
+     pass: each rewrite moved the node table's version, and the next
+     recv_lacks_enumerable (an_rat_value's write sites) rebuilt the whole
+     index, once per call site, every round */
+  int hold = c->an.vsite_hold;
+  c->an.vsite_hold = 1;
+  c->an.vsite_hold_ready = 0;
+  int changed = desugar_builtin_enum_calls_held(c);
+  c->an.vsite_hold = hold;
+  c->an.vsite_hold_ready = 0;
   return changed;
 }
 

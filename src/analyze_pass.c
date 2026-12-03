@@ -20070,6 +20070,10 @@ int desugar_dir_surface(Compiler *c) {
         (sp_streq(nm, "read") || sp_streq(nm, "write") || sp_streq(nm, "binread") ||
          sp_streq(nm, "binwrite") || sp_streq(nm, "readlines") || sp_streq(nm, "foreach"))) {
       nt_node_set_str(nt, recv, "name", "File");
+      /* (a receiver stamped with IO's class, a class value's arm, names File now too: the File
+         forms are dispatched by the class the node names) */
+      if (recv < c->node_cap && c->node_class_epoch[recv] == UINT32_MAX)
+        comp_node_set_class(c, recv, comp_class_ref_from_core(c, CORE_FILE));
       nt_mark_builtin_call(nt, id);
       rn = "File";
       changed = 1;

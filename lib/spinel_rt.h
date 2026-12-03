@@ -5826,6 +5826,31 @@ static sp_RbVal sp_poly_getbyte(sp_RbVal v, sp_int i) {
   return sp_box_int((sp_int)(unsigned char)s[i]);
 }
 static sp_RbVal sp_poly_ceil(sp_RbVal v) { if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p)) return sp_box_timev(sp_timev_round_to(*(sp_Time *)v.v.p, 0, 1)); if (v.tag == SP_TAG_FLT) { sp_poly_flo_domain_ck(v.v.f); return sp_box_f_to_int(ceil(v.v.f)); } if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return v; if (sp_poly_is_rational(v)) return sp_box_int(sp_rational_ceil_i(sp_poly_as_rational(v))); if (sp_poly_is_brat(v) && v.v.p) return sp_box_bigint(sp_brat_ceil_b((sp_BigRational *)v.v.p)); sp_raise_poly_nomethod("ceil", v); }
+/* The last counter value of Integer#upto / #downto whose limit is boxed: a
+   Float or Rational limit is its floor walking up and its ceiling walking
+   down (`5.downto(2.5)` stops at 3), where reading it as an Integer cut it
+   toward zero. NaN never ends the walk, as no comparison with it is true,
+   and a Bignum one past the word is the counter's end. Anything else
+   converts as an Integer argument. */
+static SP_UNUSED sp_int sp_poly_walk_limit(sp_RbVal v, int up) {
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  if (v.tag == SP_TAG_FLT) {
+    sp_float f = v.v.f;
+    if (isnan(f)) return up ? INTPTR_MAX : INTPTR_MIN;
+    f = up ? floor(f) : ceil(f);
+    if (f >= 9223372036854775807.0) return INTPTR_MAX;
+    if (f <= -9223372036854775808.0) return INTPTR_MIN;
+    return (sp_int)f;
+  }
+  if (sp_poly_is_rational(v) && v.v.p) return up ? sp_rational_floor_i(sp_poly_as_rational(v)) : sp_rational_ceil_i(sp_poly_as_rational(v));
+  if (v.tag == SP_TAG_BIGINT && v.v.p && !sp_bigint_fits_int((sp_Bigint *)v.v.p))
+    return sp_bigint_sign((sp_Bigint *)v.v.p) > 0 ? INTPTR_MAX : INTPTR_MIN;
+  /* no number (nil, a String, a Symbol, a container): the walk's first
+     comparison fails, as CRuby's does */
+  if (v.tag != SP_TAG_BIGINT && !(v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || sp_poly_is_brat(v))))
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_cmperr_desc(v)));
+  return sp_poly_arg_int_chk(v);
+}
 static sp_RbVal sp_poly_round(sp_RbVal v) { if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p)) return sp_box_timev(sp_timev_round_to(*(sp_Time *)v.v.p, 0, 2)); if (v.tag == SP_TAG_FLT) { sp_poly_flo_domain_ck(v.v.f); return sp_box_f_to_int(round(v.v.f)); } if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return v; if (sp_poly_is_rational(v)) return sp_box_int(sp_rational_round_i(sp_poly_as_rational(v))); if (sp_poly_is_brat(v) && v.v.p) return sp_box_bigint(sp_brat_round_b((sp_BigRational *)v.v.p)); sp_raise_poly_nomethod("round", v); }
 /* A Float digit count for sp_poly_round_n and sp_poly_prec_n: range-checked
    as sp_float_arg_i checks one where the receiver is a number. Any other

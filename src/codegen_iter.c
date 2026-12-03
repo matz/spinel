@@ -6063,11 +6063,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        one compares as a Float (`-5.upto(-1.3)` stops at -2). */
     Buf hi; memset(&hi, 0, sizeof hi);
     if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      /* (a boxed Float floors or ceils, and a limit that is no number is
-         the comparison's ArgumentError: sp_int_step_lim) */
-      buf_puts(&hi, "sp_int_step_lim(");
-      emit_boxed(c, argv[0], &hi);
-      buf_printf(&hi, ", %d)", up);
+      /* a boxed limit: a Float or a Rational stops at its floor (upto) or
+         ceiling (downto), and one that is no number is the comparison's
+         ArgumentError (sp_poly_walk_limit) */
+      buf_puts(&hi, "sp_poly_walk_limit("); emit_boxed(c, argv[0], &hi); buf_printf(&hi, ", %d)", up);
     }
     else emit_expr(c, argv[0], &hi);
     int ti = ++g_tmp;

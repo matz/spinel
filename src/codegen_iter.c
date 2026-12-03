@@ -1240,29 +1240,15 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
      literal block binds the plain String (#6179) */
   int vt[32], nv = 0;
   int nm = yargc < 16 ? yargc : 16;
-  /* the handle's live bytes may ride the plain slot where every target
-     reads the box or only reads the String: the blocks a lowered method's
-     call sites pass, or the proc forwarded into this splice */
-  Scope *ys = nm > 0 ? comp_scope_of(c, yargv[0]) : NULL;
-  int lmi = ys && ys->is_lowered_yield ? (int)(ys - c->scopes) : -1;
-  unsigned live = 0;
   for (int k = 0; k < nm; k++) {
     if (!comp_strbuf_box_stored(c, yargv[k]) && (local_is_handle(c, yargv[k]) || ivar_read_is_handle(c, yargv[k]))) {
       vt[nv++] = view_push_repr(c, yargv[k], VR_STRBUF_BOX, 1);
       vt[nv++] = view_push(c, yargv[k], TY_STRBUF);
     }
-    if (lmi >= 0) { if (dyn_yield_live(c, lmi, k)) live |= 1u << k; }
-    else if (g_yield_proc_expr >= 0 && ref && ref == g_yield_proc_ref && g_yield_proc_expr_ref == g_yield_proc_ref) {
-      DynReach r;
-      dyn_value_reach(c, g_yield_proc_expr, k, &r);
-      if (!r.unknown && !r.keeps && !r.unlifted) live |= 1u << k;
-    }
   }
-  unsigned sv_live = g_yield_live_mask; g_yield_live_mask = live;
   c->proc_arg_src = pf_src;
   emit_proc_call_args(c, -1, yargc, yargv, b, 1);
   if (empty_tmp) buf_puts(b, ")");
-  g_yield_live_mask = sv_live;
   while (nv > 0) view_pop(c, vt[--nv]);
 }
 

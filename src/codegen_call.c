@@ -3647,24 +3647,10 @@ static void emit_poly_slot_text(Compiler *c, int src, int k, int arg, const char
       free(ib.p);
     }
   }
-  /* the default build hands a plain String parameter a copy, so an append
-     to it does not reach the String the boxed argument came from; it is not
-     refused, as no String sharing route is in the default build (#7721):
-     --share-strings carries the handle */
   if (dp.unknown || (!strs && !nid)) { buf_printf(b, "sp_poly_slot_arg(%s)", tn); return; }
-  /* a handle box's live bytes move on its next growing append, so a block that
-     may keep what it reads (returns it, stores it, captures it) gets a copy,
-     rooted across the call */
-  int tc = -1;
-  if (strs == 1 && dp.keeps) {
-    tc = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "const char *_t%d = sp_poly_strbuf_copy(%s); SP_GC_ROOT(_t%d);\n", tc, tn, tc);
-    buf_printf(b, "(_t%d ? (sp_int)(uintptr_t)_t%d : ", tc, tc);
-  }
   buf_printf(b, "sp_poly_slot_kinds(%s, %d", tn, strs);
   for (int t = 0; t < 4; t++) buf_printf(b, ", %s", t < nid ? ids[t] : "(-99999)");
-  buf_puts(b, tc >= 0 ? "))" : ")");
+  buf_puts(b, ")");
 }
 
 /* Is txt `sp_box_nil()` alone, in any parentheses? */
@@ -3730,14 +3716,13 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
        published both unboxed (the sp_int[] slot, for a concrete parameter)
        and boxed (the side-channel, for a poly parameter). A nil/unknown arg
        has no storable C type; it rides an sp_int temp and boxes to nil. */
-    int nt4 = nargs > 0 ? nargs : 1;
-    int *atmp = sp_xcalloc((size_t)nt4 * 4, sizeof(int));
-    int *slot = atmp + nt4, *aoint = slot + nt4, *hold = aoint + nt4;
+    int nt3 = nargs > 0 ? nargs : 1;
+    int *atmp = sp_xcalloc((size_t)nt3 * 3, sizeof(int));
+    int *aoint = atmp + nt3, *hold = aoint + nt3;
     for (int k = 0; k < nargs; k++) {
       TyKind at = proc_arg_ty(c, argv[k]);
       int storable = ty_is_object(at) || c_type_name(at) != NULL;
       atmp[k] = ++g_tmp;
-      slot[k] = -1;
       /* an Integer or Float argument that can be nil rides an oint temp:
          boxed with its nil, its value in the sp_int slot */
       aoint[k] = oint_kind(at) && node_has_oint_form(c, argv[k]);
@@ -3781,33 +3766,6 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
         free(vb.p);
       }
       hold[k] = proc_arg_box_hold(c, at, g_pre, g_indent);
-      /* A shared String handle (#6179) rides the box, which a boxed or handle
-         parameter reads and appends through. A plain String parameter reads
-         the sp_int slot instead, and the handle's live bytes are malloc'd
-         and move on its next growing append: a target that keeps what it
-         reads (stores it, answers it, hands it on) would hold freed memory.
-         So the slot carries the live bytes only when every target the call
-         can reach reads the box or only reads the bytes, and otherwise a
-         copy taken here, in argument order, rooted for the call. */
-      if (at == TY_STRBUF) {
-        DynReach r;
-        int live = 0;
-        if (call >= 0 && dyn_call_site(c, call)) {
-          dyn_call_reach(c, call, k, &r);
-          live = !r.unknown && !r.keeps && !r.unlifted;
-        }
-        /* a yield into a proc: emit_proc_yield judged its targets */
-        else if (call < 0) live = k < 32 && ((g_yield_live_mask >> k) & 1u);
-        if (!live) {
-          slot[k] = ++g_tmp;
-          emit_indent(g_pre, g_indent);
-          /* a parameter that took the handle is NULL for a nil argument,
-             whether a yield or a proc call hands it on (`def ri(x, &b) =
-             b[x]` called with nil) */
-          buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d); SP_GC_ROOT(_t%d);\n",
-                     slot[k], atmp[k], slot[k]);
-        }
-      }
     }
     /* The boxed side channel is ONE global array, so its writes belong to the
        call, not to the statement above it. As prelude lines, two calls in one
@@ -3853,7 +3811,6 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
          object type, a value-type one included, and a struct cast to
          (sp_int)(uintptr_t) does not compile */
       else if (at == TY_FLOAT || proc_slot_via_poly(c, at)) buf_puts(b, "0");  /* rides the boxed side-channel; the sp_int slot is dead */
-      else if (at == TY_STRBUF && slot[k] >= 0) buf_printf(b, "(sp_int)(uintptr_t)_t%d", slot[k]);
       else if (at == TY_STRBUF) buf_printf(b, "(sp_int)(uintptr_t)(_t%d ? sp_String_cstr(_t%d) : NULL)", atmp[k], atmp[k]);
       else if (proc_slot_is_ptr(at) || at == TY_PROC) buf_printf(b, "(sp_int)(uintptr_t)_t%d", atmp[k]);
       else buf_printf(b, "_t%d", atmp[k]);

@@ -529,7 +529,6 @@ typedef struct {
   TyKind      slot_ty_fallback;
   const char *proc_ref_fallback2;
   TyKind      slot_ty_fallback2;
-  unsigned    live_mask;
 } CgYieldState;
 
 typedef struct {
@@ -1793,7 +1792,6 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out);
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);
 int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *idx, size_t cap,
                          int *npost_out);
-#define g_yield_live_mask (g_cg.yield.live_mask)   /* emit_proc_yield: positions whose targets take live bytes */
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
 void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, int argc,
                              const ArgLayout *L, int tag, int saved_nren,

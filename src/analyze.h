@@ -1430,23 +1430,7 @@ int an_send_name_is_computed(Compiler *c, int arg);
 /* Is scope si an iterator synth_struct_each generated, not a def? */
 int scope_is_struct_synth(Compiler *c, int si);
 int an_str_mutator_name(const char *nm);
-/* A String handed to a proc, a lambda or a Method (#6179): what the targets
-   a `.call` / `.()` / `[]` / `.yield` / `===` on a Proc or Method value can
-   reach do with its argument at one position. Filled by dyn_call_reach, for
-   a node dyn_call_site accepts. */
-typedef struct {
-  int app;               /* a target appends to the parameter (or hands it on to one that does) */
-  int unknown;           /* a target is not known */
-  int keeps;             /* a known target reads the plain value and may keep it */
-  const char *unlifted;  /* a target reached through a path not shared yet ("bind", "curry") */
-  int argc1;             /* the call's count of plain positional arguments, plus one; 0 if not known */
-} DynReach;
-/* A keyword-hash element's Symbol key, and its value node in *val. */
-int dyn_call_site(Compiler *c, int n);
-void dyn_call_reach(Compiler *c, int n, int k, DynReach *r);
-void dyn_value_reach(Compiler *c, int v, int k, DynReach *r);
-int dyn_yield_live(Compiler *c, int mi, int k);
-typedef struct { int unknown, app, keeps, n; TyKind ty[4]; } DynParams;
+typedef struct { int unknown, n; TyKind ty[4]; } DynParams;
 void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
 /* The code under node may append to local vn in place, or hand it to a
    parameter that appends to it: 1 also for a subtree too deep to be walked

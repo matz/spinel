@@ -3301,14 +3301,6 @@ static sp_int sp_poly_slot_kinds(sp_RbVal v, int strs, int c0, int c1, int c2, i
   return sp_poly_slot_arg(v);
 }
 
-/* The bytes of a handle box copied for a block that may keep what it reads:
-   the live bytes move on the handle's next growing append. NULL for any
-   other box. The caller roots the copy across the block. */
-static const char *sp_poly_strbuf_copy(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF && v.v.p) return sp_strbuf_read((sp_String *)v.v.p);
-  return NULL;
-}
-
 /* CRuby's implicit conversion protocol on a BOXED user object: it converts
    through the class's compiled #to_int / #to_str (the generated bridge), and a
    class defining neither is CRuby's TypeError -- where the object read as 0 or

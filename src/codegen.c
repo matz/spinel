@@ -15210,10 +15210,13 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
     int defc = -1;
     int mi = obj_to_ary_method(c, i, &defc);
     if (mi < 0) {
-      /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's */
+      /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's;
+         the runtime's question whether the class answers to_ary at all (a
+         value with no payload, which Array#== asks before it compares, as
+         CRuby's respond_to? does) is still yes, as the arm above answers it */
       char msg[512];
       if (obj_to_ary_needs(c, i, msg, sizeof msg))
-        buf_printf(b, "    case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
+        buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
       continue;
     }
     buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); return ", i);

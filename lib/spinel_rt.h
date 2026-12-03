@@ -6421,6 +6421,16 @@ static inline sp_int sp_poly_bit_operand(sp_RbVal v, int shift) {
   if (shift && v.tag == SP_TAG_BIGINT && v.v.p) return sp_bigint_shift_count((sp_Bigint *)v.v.p);
   return sp_poly_to_i(v);
 }
+/* An Integer Range's boxed step: a value that is no number (nil, true, a
+   Symbol, a String, a container, a Range) is CRuby's coerce TypeError ("nil
+   can't be coerced into Integer"), raised before the zero step's check. A
+   program's object is left to the walk's own operators. */
+static inline void sp_range_step_num_chk(sp_RbVal s) SP_UNUSED;
+static inline void sp_range_step_num_chk(sp_RbVal s) {
+  if (SP_LIKELY(s.tag == SP_TAG_INT || s.tag == SP_TAG_FLT || s.tag == SP_TAG_BIGINT)) return;
+  if (s.tag == SP_TAG_OBJ && (s.cls_id >= 0 || s.cls_id == SP_BUILTIN_RATIONAL || s.cls_id == SP_BUILTIN_BIG_RATIONAL)) return;
+  sp_int_operand_fail(s, 0);
+}
 /* rb_cmpint-checked comparison: an incomparable pair (nil `<=>`) raises the
    Comparable ArgumentError. Backs the object <,<=,>,>=,between? emitters when
    the user `<=>` can return nil (a TY_INT `<=>` keeps the inline fast path). */

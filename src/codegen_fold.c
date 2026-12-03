@@ -3556,6 +3556,9 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
                 " \"#step for non-numeric beginless ranges is meaningless\");", tr);
   buf_printf(b, " sp_RbVal _t%d = ", ts); emit_boxed(c, step, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ts);
+  /* a step of no known kind may hold no number at all */
+  if (comp_ntype(c, step) == TY_POLY && !an_rat_value(c, step))
+    buf_printf(b, " sp_range_step_num_chk(_t%d);", ts);
   buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.last);", tl, tr);
   buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.first); SP_GC_ROOT_RBVAL(_t%d); ", tc, tr, tc);
   char excl[32], open[32], guard[320];

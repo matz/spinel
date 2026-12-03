@@ -13891,11 +13891,16 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
 /* An Integer Range's step(r) with a Rational r (a literal's bounds both
    Integers, as written): it walks the boxed sequence from the begin,
    (1..2).step(1r/2) yielding 1, (3/2), (2/1). An endless Range is left to
-   its Enumerator. */
+   its Enumerator.
+   A boxed step whose kind is known only at run time walks boxed too: the
+   walk turns into CRuby's Float walk when it holds a Float, where the
+   Integer walk read 0.5 as the step 0. */
 int an_range_step_rat(Compiler *c, int id, int infer) {
   const NodeTable *nt = c->nt;
   int sc; const int *sv = nt_call_args(nt, id, &sc);
-  if (sc != 1 || !an_rat_operand(c, sv[0], infer)) return 0;
+  if (sc != 1) return 0;
+  if (!an_rat_operand(c, sv[0], infer) &&
+      (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) != TY_POLY) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || range_lit_endless(c, recv)) return 0;
   /* a program's own Range#step is not this walk */

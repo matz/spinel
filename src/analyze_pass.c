@@ -23559,7 +23559,11 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            an Array's elements, which the adopted method's calls of its
            `&blk` do not describe (a sort comparator typed from a class's
            Integers read the nil `<=>` of two other values as an Integer) */
-        if (rt0 == TY_POLY && poly_ary_blk_default_name(name)) bdflt = 1;
+        if (rt0 == TY_POLY && !bdflt) {
+          int bargs = nt_ref(nt, id, "arguments"), bac = 0;
+          if (bargs >= 0) (void)nt_arr(nt, bargs, "arguments", &bac);
+          if (poly_ary_blk_default_name(name, bac)) bdflt = 1;
+        }
         if (ndef > 0 && (poly_enum_op_for(name) || bdflt || (mi < 0 && rt0 == TY_POLY))) {
           Scope *bs2 = comp_scope_of(c, block);
           for (int k = 0; ; k++) {

@@ -10678,8 +10678,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      (poly_ary_blk_default_name), any candidate makes the call a dispatch:
      typed from the builtin alone (an Array), the slot took a class's
      answer of another type (a Symbol into an Array pointer) */
-  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") >= 0 && !an_builtin_only &&
-      poly_ary_blk_default_name(name)) {
+  if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") >= 0 && !an_builtin_only &&
+      poly_ary_blk_default_name(name, argc)) {
     for (int k = 0; k < c->nclasses; k++) {
       if (!c->classes[k].ctor_reachable) continue;
       if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;

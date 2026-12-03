@@ -7167,16 +7167,16 @@ int poly_blk_prearm_name(const char *name) {
                  sp_streq(name, "synchronize")));
 }
 
-/* The Array methods with a block and no argument that the poly surface
-   (poly_enum_op_for) does not drive as a proc: a dispatch that exists
-   because a class of the program defines one serves a builtin Array from
-   its default arm, which re-enters the builtin call (map! and collect!
-   change the receiver and answer it, sort! too; sort answers a new
-   Array). The call answers what that arm or a class's method answers, so
-   its type is the union of the two: a boxed value. */
-int poly_ary_blk_default_name(const char *name) {
-  return name && (sp_streq(name, "map!") || sp_streq(name, "collect!") ||
-                  sp_streq(name, "sort!") || sp_streq(name, "sort"));
+/* The Array iterators (iter_row) that the poly surface (poly_enum_op_for)
+   does not drive as a proc: a dispatch that exists because a class of the
+   program defines one serves a builtin Array from its default arm, which
+   re-enters the builtin call with the block (map! and sort! change the
+   receiver and answer it, sort and zip answer another value, rindex an
+   index). The call answers what that arm or a class's method answers, so
+   its type is the union of the two: a boxed value. argc is the call's
+   argument count; a negative one asks for any form of the name. */
+int poly_ary_blk_default_name(const char *name, int argc) {
+  return name && !poly_enum_op_for(name) && iter_row(BOP_ANY_ARRAY, name, argc, 0);
 }
 
 

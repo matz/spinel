@@ -1324,7 +1324,13 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
      call routed here has them celled. */
   if (recv < 0 || repr_of(c, recv).kind != RK_BOXED) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!poly_enum_op_for(name)) return 0;
+  /* (and the Array iterators the dispatch's default arm re-enters:
+     poly_ary_blk_default_name; that arm's own emission is the builtin's) */
+  if (!poly_enum_op_for(name)) {
+    int args = nt_ref(nt, id, "arguments"), an = 0;
+    if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
+    if (!poly_ary_blk_default_name(name, an) || (g_poly_builtin_arm && g_pd_skip == id)) return 0;
+  }
   /* A block whose body yields can only be SPLICED: routing it to the dispatch
      lifts it to a standalone proc, where the enclosing method's block is not
      in scope and the yield lowers to a LocalJumpError. That is the shape of a
@@ -9498,12 +9504,17 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 (exc_um_reentered(id) && exc_gated_acc_fn(name)) ||
                 (nt_kind(nt, fb0) == NK_BlockArgumentNode &&
                  resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1)) ||
-                /* (a reader that leaves any `&b` unused, `x.first(&b)` with a block given: its arm is the
-                   blockless call, as bi_default_probe emits it) */
-                (nt_kind(nt, fb0) == NK_BlockArgumentNode && builtin_read_ignores_block(name))); }
+                /* (a reader that leaves any block unused, `x.first(&b)` with a block given or
+                   `x.take(2) { }`: its arm is the blockless call, as bi_default_probe emits it) */
+                builtin_read_ignores_block(name) ||
+                /* (and the searches given the value to find, which CRuby
+                   reads in place of the block: `x.count(3) { }`) */
+                (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||
+                              sp_streq(name, "find_index") || sp_streq(name, "rindex")))); }
   /* a block call without arguments takes the builtin's arm only for the
-     in-place mutators, which answer the receiver (or nil), and sort, which
-     answers a new Array (poly_ary_blk_default_name), into a call
+     in-place mutators, which answer the receiver (or nil), and the Array
+     iterators the analysis types boxed beside a class's method of the name
+     (poly_ary_blk_default_name: sort, rindex, zip, ...), into a call
      answering a box, or run for its effect alone (a statement's, whose
      type the analysis may record as the builtin's own): the others' answer
      (a count, a truth value) is not of the type the analysis recorded for
@@ -9513,7 +9524,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   const BuiltinOp *row = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 0, NULL);
   int gathered = row && (row->flags & BOPF_ARGV);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
-      !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name)) &&
+      !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0)) &&
         (ret == TY_POLY || comp_value_dropped(c, id))) &&
       !(is_step_call(name) && ret == TY_POLY)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;

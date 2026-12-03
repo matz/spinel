@@ -6598,6 +6598,24 @@ int emit_catch_tag(Compiler *c, int id, Buf *b) {
   if (k == NK_SymbolNode) { emit_str_literal(b, nt_str(c->nt, id, "value")); return 0; }
   Repr tr = repr_of(c, id);
   TyKind t = tr.as_ty;
+  /* a parenthesised tag, `(o)` or `(f; o)`, is the tag its last statement
+     is: a variable that holds the shared handle (an argumentless catch's
+     own tag) is matched by the handle, after the statements before it
+     ran. Read as a value the parentheses answer a copy, which matched
+     nothing. */
+  if (k == NK_ParenthesesNode && ty_is_string(t)) {
+    int tail = -1;
+    if (vp_one(c->nt, id, VPS_NONE | VP_PARENS_ONLY, &tail) == VP1_NODE && tail != id &&
+        repr_var_read_kind(nt_kind(c->nt, tail)) && strbuf_slot_has(c, tail)) {
+      if (nt_paren_single(c->nt, id) == tail) return emit_catch_tag(c, tail, b);
+      Buf tb; memset(&tb, 0, sizeof tb);
+      int tk = emit_catch_tag(c, tail, &tb);
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b);
+      buf_printf(b, "), %s)", tb.p ? tb.p : "NULL");
+      free(tb.p);
+      return tk;
+    }
+  }
   /* a variable holding the shared handle is that String, whichever face
      its read is typed as: a read of the handle hands out a copy */
   Buf href; memset(&href, 0, sizeof href);

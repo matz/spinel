@@ -11301,9 +11301,30 @@ static int srange_endless_guard(Compiler *c, int id, int recv) {
   comp_stamp_scope_from(c, base0, id);
   return 1;
 }
+/* `range % n { }` on an Integer or Float Range is `range.step(n) { }`:
+   Range#% is step's other name, and the block form had no row under it
+   (the String Range's is named below). Not where the call finds a
+   program's own Range#%. */
+static int desugar_range_mod_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const calls_of[] = { "%", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls), changed = 0;
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    int recv = nt_ref(nt, id, "receiver");
+    if (nt_kind(nt, id) != NK_CallNode || recv < 0 || nt_ref(nt, id, "block") < 0) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_RANGE && rt != TY_FLOAT_RANGE) continue;
+    /* (the call plan, asked at the call: a program's method the call finds) */
+    if (cplan_user(c, id).mi >= 0) continue;
+    nt_node_set_str(nt, id, "name", "step");
+    changed = 1;
+  }
+  return changed;
+}
 static int desugar_str_range_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = desugar_range_mod_block(c);
   int n0 = nt->count;
   /* TY_STR_RANGE is only produced by RangeNode inference: skip the full CallNode
      scan when no RangeNode currently infers as a String range. */
@@ -11311,7 +11332,7 @@ static int desugar_str_range_methods(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_RangeNode, rid) {
     if (infer_type(c, rid) == TY_STR_RANGE) { has_str_range = 1; break; }
   }
-  if (!has_str_range) return 0;
+  if (!has_str_range) return changed;
   static const char *const range_native[] = {
     "begin", "end", "min", "max", "include?", "member?", "cover?", "===",
     "exclude_end?", "==", "!=", "eql?", "inspect", "to_s", "class",

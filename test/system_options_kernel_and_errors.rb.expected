@@ -1,0 +1,12 @@
+:probe
+true
+true
+true
+Command failed with exit 1: false
+true
+false
+true
+Command failed with exit 1: false
+Command failed with exit 7: sh
+Command failed with exit 5: sh
+Command failed with SIGKILL (signal 9): sh

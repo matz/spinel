@@ -8,6 +8,9 @@
 # raises the spawn's Errno instead of nil and a RuntimeError for a failed
 # status.
 def __sp_system_spawn(*args, **opts)
+  if opts.empty? && args.size >= 2 && args.last.is_a?(Hash)
+    opts = args.pop.dup
+  end
   raise_on = opts.delete(:exception)
   pid = begin
     Process.spawn(*args, **opts)
@@ -19,7 +22,17 @@ def __sp_system_spawn(*args, **opts)
   st = $?
   if raise_on && !st.success?
     cmd = args.first.is_a?(Hash) ? args[1] : args.first
-    raise RuntimeError, "Command failed with #{st.exitstatus ? "exit #{st.exitstatus}" : st.to_s}: #{cmd}"
+    cmd = cmd[0] if cmd.is_a?(Array)
+    reason = if st.exitstatus
+      "exit #{st.exitstatus}"
+    elsif st.termsig
+      sig = Signal.signame(st.termsig)
+      core = st.coredump? ? " (core dumped)" : ""
+      sig ? "SIG#{sig} (signal #{st.termsig})#{core}" : "signal #{st.termsig}#{core}"
+    else
+      st.to_s
+    end
+    raise RuntimeError, "Command failed with #{reason}: #{cmd}"
   end
   st.success?
 end

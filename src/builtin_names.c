@@ -3592,6 +3592,8 @@ static const LowerRow lower_rows[] = {
   /* system(cmd, ..., out: File::NULL): CRuby's spawn-and-wait, with options */
   { LR_SYSTEM_OPTIONS, "system", LR_RECV_NONE, NULL, NULL, NULL, 2, -1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
     "__sp_system_spawn", "builtins/system_spawn" },
+  { LR_SYSTEM_OPTIONS, "system", LR_RECV_CONST, "Kernel", NULL, NULL, 2, -1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+    "__sp_system_spawn", "builtins/system_spawn" },
   /* IO.popen(cmd) { |io| ... }: read through a pipe, the child reaped */
   { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_popen", "builtins/io_popen" },

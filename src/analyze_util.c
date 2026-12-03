@@ -7683,7 +7683,8 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
   if ((flags & LR_BREAKS) && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
   if ((flags & LR_HAS_RECV) && nt_ref(nt, call, "receiver") < 0) return 0;
   if ((flags & LR_NO_ARGS) && a >= 0) return 0;
-  if ((flags & LR_KWHASH) && nt_argv_kwh(nt, av, an) < 0) return 0;
+  if ((flags & LR_KWHASH) && nt_argv_kwh(nt, av, an) < 0 &&
+      !(an >= 2 && nt_kind(nt, av[an - 1]) == NK_HashNode)) return 0;
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;
@@ -7692,10 +7693,14 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
   if ((flags & LR_BREAKS) && !block_body_breaks(nt, nt_ref(nt, blk, "body"))) return 0;
   return 1;
 }
-/* Is `n` the constant read `name`? */
+/* Is `n` the constant read `name` (bare or top-level rooted `::name`)? */
 static int lower_const_is(const NodeTable *nt, int n, const char *name) {
-  return n >= 0 && nt_kind(nt, n) == NK_ConstantReadNode && nt_str(nt, n, "name") &&
-         sp_streq(nt_str(nt, n, "name"), name);
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, n, "parent") < 0))
+    return 0;
+  const char *cn = nt_str(nt, n, "name");
+  return cn && sp_streq(cn, name);
 }
 /* The row of `family` whose shape call `id` has, or NULL: the desugar that
    lowers the family asks it before its own value, type and program tests. */

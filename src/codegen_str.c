@@ -15,11 +15,6 @@ static int str_handle_ran_first(Compiler *c, int v, Buf *b) {
   buf_printf(b, "_t%d", ran_first_handle(v));
   return 1;
 }
-static int str_handle_route(Compiler *c, int v, Buf *b) {
-  if (arg_ran_first(v, 0) || repr_var_read_kind(nt_kind(c->nt, v)) || repr_of(c, v).as_ty != TY_STRING || !strbuf_arg_carries(c, v)) return 0;
-  emit_strbuf_handle_of(c, v, b);
-  return 1;
-}
 static int str_handle_slot(Compiler *c, int v, Buf *b) {
   /* (one-String mode: a variable read that ran first holds the handle, or
      a view of it, in its temp: the String the variable had) */
@@ -135,8 +130,7 @@ static void emit_str_form_handle_in(Compiler *c, int v, Buf *b) {
     return;
   }
   if (emit_strbuf_local_write_handle(c, v, b) || str_handle_ran_first(c, v, b)) return;
-  if (repr_of(c, v).kind != RK_BOXED &&
-      (str_handle_route(c, v, b) || str_handle_slot(c, v, b))) return;
+  if (repr_of(c, v).kind != RK_BOXED && str_handle_slot(c, v, b)) return;
   str_handle_value(c, v, b);
 }
 

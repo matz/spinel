@@ -186,7 +186,6 @@ int strbuf_slot_has(Compiler *c, int recv);
    b, whatever their length; with b NULL the answer alone */
 int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b);
 int holder_static_handle_buf(Compiler *c, int node, Buf *b);
-int strbuf_bang_self_local(const Compiler *c, int v);
 void emit_strbuf_param_bind(Compiler *c, const LocalVar *pv, TyKind want, const char *src, Buf *b);
 /* `REF ||= v` / `REF &&= v` on a shared-handle String slot (codegen_expr.c) */
 void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const char *frozen, Buf *b);
@@ -216,8 +215,6 @@ TyKind masgn_el_lift_from(Compiler *c, int mw, int i);
    an assignment read for it then answers the element from a boxed temp
    (ArmCtx.masgn_back). TY_UNKNOWN for any other element. */
 TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
-/* ...the handle of a boxed receiver's call whose arms answer a String, or of a sequence ending in one */
-void emit_poly_user_handle(Compiler *c, int v, Buf *b);
 /* Emit a program call in the destination view that takes its native String. */
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
 int strbuf_self_reader_slot(Compiler *c, int id);
@@ -235,7 +232,6 @@ int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
 int emit_strbuf_io_read(Compiler *c, int id, Buf *b);
 void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *argv, Buf *b, int indent);
-int face_str_bang_call(Compiler *c, int id);
 int sb_block_hoists(Compiler *c, int id);
 int scan_block_hoists(Compiler *c, int id);
 /* Is call id one an in-place String row of stage 7 owns (String#[]=,
@@ -283,13 +279,10 @@ void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b);
 /* --share-strings: does value v hand over a shared String as its handle
    (a variable, a route, a conditional with such an arm)? (codegen_stmt.c) */
 int strbuf_value_carries(Compiler *c, int v);
-int strbuf_arg_carries(Compiler *c, int v);
 /* one representation: does and/or v (through parentheses) answer its String
    as the handle its left is, which a reader of the bytes takes through
    SP_STR_B? (codegen_expr.c) */
 int logic_value_handle(Compiler *c, int v);
-int strbuf_arg_bang(Compiler *c, int v);
-int strbuf_arg_bang_value(Compiler *c, int v);
 /* --share-strings: an exception's message argument that reads a variable
    holding the handle, which the exception then holds (exc_msg_handle), or
    is any other String value the plan hands over as a handle, held in a
@@ -1598,7 +1591,7 @@ int boxed_writer_attr_wins(Compiler *c, int k, const char *base);
    switch's user arms (and the plan's) leave out the classes where
    boxed_writer_attr_wins. ret is the call's result type, val_ty the
    value's: the result is the value, boxed or of the value's scalar kind. */
-TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v, int *ident);
+TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v);
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
                           int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, char *wbase, size_t cap);
 /* The classes (by id, 1 = skip) emit_poly_user_arms_n emits no user arm
@@ -2956,8 +2949,6 @@ void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi, const
 int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name, const char *selfptr, const char *reader, TyKind reader_ty, int reader_oint, Buf *b);
 int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty);
 int reader_override_handle_arms(Compiler *c, int id, int cid, const char *name, int boxed);
-int strbuf_poly_user_boxes(Compiler *c, int v);
-int strbuf_poly_user_base(Compiler *c, int v);
 void emit_boxed_operand(Compiler *c, const int *argv, int argc, int k, Buf *b);
 int operand_may_change_string(Compiler *c, int n);
 /* Does the program give a Hash a default block anywhere? Only such a Hash runs code on a missing key. */

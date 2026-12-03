@@ -3608,9 +3608,6 @@ static TyKind proc_arg_ty(Compiler *c, int a) {
   if (r.strbuf_src == RS_HANDLE) return TY_STRBUF;
   /* A value route publishes the same handle its boxed emission carries. */
   if (r.as_ty == TY_STRING && strbuf_value_carries(c, a)) return TY_STRBUF;
-  /* and so does a bang on a handle or a box, which answers that handle or
-     nil (strbuf_arg_bang), as it hands it to a method's parameter */
-  if (r.as_ty == TY_STRING && strbuf_arg_bang(c, nt_paren_single(c->nt, a))) return TY_STRBUF;
   TyKind t = r.as_ty;
   if (t == TY_UNKNOWN && nt_kind(c->nt, a) == NK_ArrayNode && node_is_empty_container(c, a))
     return TY_INT_ARRAY;
@@ -10719,12 +10716,6 @@ static void emit_poly_route_arg(Compiler *c, int node, TyKind ty, int th, int tn
   buf_printf(b, " _t%d = sp_strbuf_read(_t%d); ", tn, th);
   free(val.p);
 }
-/* The box an `equal?` operand of a boxed receiver is held in
-   (poly_identity_operand, operand_binds_identity_box): the box that keeps
-   its handle (emit_boxed). */
-static void emit_identity_operand_box(Compiler *c, int v, Buf *b) {
-  emit_boxed(c, v, b);
-}
 static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int boxed, int tn, int ran, Buf *b) {
   Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
@@ -10743,7 +10734,6 @@ static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int boxed, int t
   Repr nr = repr_of(c, node);
   if (!boxed && ty == TY_STRBUF && nr.strbuf_src == RS_HANDLE)
     emit_strbuf_handle_of(c, node, &val);
-  else if (boxed == 2) emit_identity_operand_box(c, node, &val);
   else if (boxed) emit_boxed(c, node, &val);
   /* (an and/or answering a handle, `o.m(s && s.upcase)`: its bytes) */
   else if (ty == TY_STRING && logic_value_handle(c, node)) {
@@ -10764,22 +10754,9 @@ static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int boxed, int t
   return held >= 0 ? held : tn;
 }
 
-/* --share-strings: is String argument v of a poly dispatch, read as its
-   bytes (`at`), the operand of `equal?` while it hands on a handle
-   (strbuf_arg_carries: the one a String Range keeps for its endpoint, a
-   reader's)? It is held as its box (emit_boxed), which keeps that handle,
-   as the container the receiver came out of boxed it: the bytes boxed
-   anew are another String, which the receiver's box of the handle never
-   equals. An operand that is bytes only keeps its read. */
-static int poly_identity_operand(Compiler *c, const char *name, int pos_argc, int v, TyKind at) {
-  return pos_argc == 1 && at == TY_STRING && is_equal_name(name) &&
-         strbuf_arg_carries(c, v);
-}
-
 /* The kind the dispatch's temp holds positional argument v of a call of
    `name` in: boxed where the value has no concrete C storage (nil, void,
-   unresolved), keeps a handle's identity only boxed (poly_identity_operand;
-   *ident), or is an Integer or a Float that can be nil, which the arm
+   unresolved), or is an Integer or a Float that can be nil, which the arm
    converts; its storage kind otherwise. The argument loop of
    emit_poly_method_dispatch and the writer gate on both sides
    (poly_writer_attr_arms: the plan's cpoly_user_arms_n, the emitter) read
@@ -10787,11 +10764,10 @@ static int poly_identity_operand(Compiler *c, const char *name, int pos_argc, in
    the other, the gate took the attr-writer arms for the plan alone, and a
    subclass whose attr_accessor overrides an inherited writer was left with
    no arm for an Integer that can be nil. */
-TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v, int *ident) {
+TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v) {
+  (void)name; (void)pos_argc;
   TyKind at = cplan_poly_arg_storage(c, v);
-  int id_op = poly_identity_operand(c, name, pos_argc, v, at);
-  if (ident) *ident = id_op;
-  if (ty_is_nil_void_or_unknown(at) || id_op || (oint_kind(at) && node_has_oint_form(c, v)))
+  if (ty_is_nil_void_or_unknown(at) || (oint_kind(at) && node_has_oint_form(c, v)))
     return TY_POLY;
   return at;
 }
@@ -12090,11 +12066,10 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
            identity only boxed (poly_identity_operand), and an Integer or a
            Float that can be nil: the arm converts it, a TypeError for nil,
            once the dispatch has found the receiver takes the method. */
-        int ident;
-        TyKind tt = poly_arg_temp_ty(c, name, pos_argc, argv[a], &ident);
-        if (tt == TY_POLY && (at != TY_POLY || ident)) {
+        TyKind tt = poly_arg_temp_ty(c, name, pos_argc, argv[a]);
+        if (tt == TY_POLY && at != TY_POLY) {
           atmp_ty[a] = TY_POLY;
-          atmp[a] = emit_poly_arg_temp(c, argv[a], TY_POLY, ident ? 2 : 1, atmp[a], ran, b);
+          atmp[a] = emit_poly_arg_temp(c, argv[a], TY_POLY, 1, atmp[a], ran, b);
         }
         else {
           atmp_ty[a] = at;
@@ -12128,9 +12103,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
              were a view of the payload that argument can move by growing
              the String, and are read again once every argument has run. A
              literal's are frozen and never move. */
-          else if (at == TY_STRING && (setter_late || (ak != NK_LocalVariableReadNode &&
-                   ak != NK_InstanceVariableReadNode && strbuf_arg_carries(c, argv[a]) &&
-                   (takes_handle >= 0 ? takes_handle : (takes_handle = poly_name_takes_handle(c, name)))) ||
+          else if (at == TY_STRING && (setter_late ||
                    (ak != NK_StringNode && !arg_ran_first(argv[a], 0) &&
                     later_operand_runs(c, argv, pos_argc, kwh, a)))) {
             htmp[a] = ++g_tmp;
@@ -12342,7 +12315,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       int wr_empty = is_setter_val && pos_argc == 1 && splat_a < 0 && atmp_ty[0] == TY_POLY &&
                      an_bare_empty_container(c, argv[0]);
       int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, ret,
-                                          pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0], NULL) : TY_POLY,
+                                          pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
                                           is_setter_val && !wr_empty, wbase, sizeof wbase);
       int wr_src = attr_wr ? (wr_kw ? ++g_tmp : atmp[0]) : -1;
       TyKind wr_ty = wr_kw ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;
@@ -29429,28 +29402,6 @@ static void render_operand(Compiler *c, int node, int fresh, int handle, int oin
   else emit_expr(c, node, out);
   g_pre = sv;
 }
-/* render_operand for an operand emit_operands_in_order binds as a box
-   (`box`): 1 for a String bang on a boxed receiver, rendered as its box
-   while the call is emitted (operand_binds_face_box), 2 for an argument of
-   a dispatch that boxes each arm's answer (emit_boxed,
-   operand_binds_user_box), 3 for an `equal?` operand, rendered as the box
-   its identity is held in (operand_binds_identity_box,
-   emit_identity_operand_box). */
-static void render_bound_operand(Compiler *c, int node, int fresh, int handle, int oint, int box,
-                                 Buf *out, Buf *pre) {
-  if (box >= 2) {
-    memset(out, 0, sizeof *out);
-    memset(pre, 0, sizeof *pre);
-    Buf *sv = g_pre;
-    g_pre = pre;
-    if (box == 3) emit_identity_operand_box(c, node, out); else emit_boxed(c, node, out);
-    g_pre = sv;
-    return;
-  }
-  int fv = box ? view_push(c, node, TY_POLY) : -1;
-  render_operand(c, node, fresh, handle, oint, out, pre);
-  if (fv >= 0) view_pop(c, fv);
-}
 /* Does what operand `node` hoists run code of its own -- a call in its
    receiver or arguments, below the operand's own call? Only then can its
    place against the operands to its left be seen; a hoisted read of
@@ -29603,45 +29554,6 @@ static int operand_binds_boxed_to_s(Compiler *c, int id, int v) {
          !arg_ran_first(v, 0) && v != recv && recv >= 0 && repr_of(c, recv).kind == RK_BOXED &&
          repr_boxed_to_s_operand(c, v) >= 0 && cplan_user(c, v).dispatch != CP_NONE &&
          poly_name_takes_handle(c, name);
-}
-
-/* --share-strings: is operand v a String bang on a boxed receiver
-   (face_str_bang_call: `($a[0] << x).upcase!`), whose answer as a box is
-   the receiver's own box, or nil? Bound as its bytes, a reader that wants
-   that box -- `p`'s -- took the bytes for one. Such an operand is bound as
-   that box, read as a box while the call is emitted. */
-static int operand_binds_face_box(Compiler *c, int v) {
-  return nt_kind(c->nt, v) == NK_CallNode && comp_ntype(c, v) == TY_STRING &&
-         !arg_ran_first(v, 0) && face_str_bang_call(c, v);
-}
-
-/* --share-strings: is String operand v of call id a side of `equal?`
-   whose other side is boxed: the operand of a boxed receiver
-   (poly_identity_operand), or a String Range's endpoint receiver
-   (strbuf_route_srange_kept) beside a boxed operand? It is bound as its
-   box, the one that keeps the handle the value has, and read as that box
-   while the call is emitted: bound as its bytes, the call boxed them anew,
-   another String. */
-static int operand_binds_identity_box(Compiler *c, int id, int v) {
-  int recv = nt_ref(c->nt, id, "receiver");
-  int argc = 0;
-  const int *argv = call_args(c->nt, id, &argc);
-  const char *name = nt_str(c->nt, id, "name");
-  if (recv < 0 || argc != 1 || !name || !is_equal_name(name)) return 0;
-  if (v == argv[0])
-    return repr_of(c, recv).kind == RK_BOXED && poly_identity_operand(c, name, argc, v, repr_of(c, v).as_ty);
-  return 0;
-}
-
-/* --share-strings: is String operand v a call on a boxed receiver whose
-   dispatch boxes each arm's answer (strbuf_poly_user_boxes) that a handle
-   demand typed a handle? Bound as its handle, the dispatch assigned each
-   arm's `const char *` answer to a handle temp, and the C did not build
-   (the later pushes of `o << x.m(a) << x.m(b)`). It is bound as the box
-   emit_boxed makes of it, which the store reads as the element. */
-static int operand_binds_user_box(Compiler *c, int v) {
-  return !arg_ran_first(v, 0) && repr_of(c, v).as_ty == TY_STRBUF &&
-         strbuf_poly_user_boxes(c, v);
 }
 
 /* Does operand v raise where it runs (cvar_read_raises)? It is bound for
@@ -29863,7 +29775,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (nt_kind(nt, argv[i]) == NK_KeywordHashNode) { int nk = 0; nt_arr(nt, argv[i], "elements", &nk); nmax += nk; }
     else if (range_lit_ends_ordered(c, argv[i], i == argc - 1)) nmax++;
   }
-  int node[nmax], fresh[nmax], oo[nmax], copy[nmax], sh[nmax], fb[nmax], nb = 0;
+  int node[nmax], fresh[nmax], oo[nmax], copy[nmax], sh[nmax], nb = 0;
   TyKind ty[nmax];
   int operand[nmax], nop = 0;
   if (recv_outer >= 0) {
@@ -30056,24 +29968,18 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     int bsh = operand[i] != harg &&
               (operand_binds_boxed_to_s(c, id, operand[i]) ||
                operand_binds_exc_msg(c, id, operand[i]) ||
-               (operand[i] == recv && comp_ntype(c, operand[i]) == TY_STRING &&
-                !arg_ran_first(operand[i], 0) && strbuf_poly_user_base(c, operand[i]) >= 0) ||
                /* (...and an Object method's `@x` through its boxed self that
                   the mutator changes: its box's handle, strbuf_poly_ivar_get) */
                (operand[i] == recv && !arg_ran_first(operand[i], 0) &&
                 strbuf_poly_ivar_get(c, operand[i]) && strbuf_poly_ivar_mutated(c, operand[i])) ||
                (repr_of(c, operand[i]).as_ty == TY_STRING &&
                 !arg_ran_first(operand[i], 0) && repr_native_call_handle(c, operand[i])));
-    int bfb = bsh || operand[i] == harg ? 0
-            : operand_binds_face_box(c, operand[i]) ? 1
-            : operand_binds_identity_box(c, id, operand[i]) ? 3
-            : operand_binds_user_box(c, operand[i]) ? 2 : 0;
     /* (a splat's temp holds the Array it gathers, emit_splat_operand_array's
        sp_PolyArray *, whatever the node's own type says of its elements) */
     /* (a read that raises runs for that alone, operand_raises: it holds
        no value) */
     int rz = operand_raises(c, operand[i]);
-    TyKind t = rz ? TY_POLY : operand[i] == harg || bsh ? TY_STRBUF : bfb ? TY_POLY : fr ? TY_STRING :
+    TyKind t = rz ? TY_POLY : operand[i] == harg || bsh ? TY_STRBUF : fr ? TY_STRING :
                k == NK_SplatNode ? TY_POLY_ARRAY : repr_of(c, operand[i]).as_ty;
     if (ty_is_nil_void_or_unknown(t)) {
       if (unb < 0) return 0;
@@ -30081,7 +29987,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       obs[i] = 2;
       continue;
     }
-    node[nb] = operand[i]; ty[nb] = t; fresh[nb] = fr; copy[nb] = 0; sh[nb] = bsh; fb[nb] = bfb;
+    node[nb] = operand[i]; ty[nb] = t; fresh[nb] = fr; copy[nb] = 0; sh[nb] = bsh;
     /* an Integer / Float producer whose nil rides beside the value */
     oo[nb] = !fr && operand[i] != harg && oint_kind(t) &&
              (repr_of(c, operand[i]).kind == RK_OPT || poly_index_key_oint(c, id, operand[i]));
@@ -30100,17 +30006,17 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
      other way (the handle, the slot) leaves the binding unread, and its
      line is left out; the other operands keep theirs. */
   if (ncand) {
-    int n2[nmax], f2[nmax], o2[nmax], s2[nmax], b2[nmax], k = 0, m = 0;
+    int n2[nmax], f2[nmax], o2[nmax], s2[nmax], k = 0, m = 0;
     TyKind t2[nmax];
     for (int i = 0; i < nop; i++) {
-      if (obs[i] == 1) { n2[m] = node[k]; t2[m] = ty[k]; f2[m] = fresh[k]; o2[m] = oo[k]; s2[m] = sh[k]; b2[m] = fb[k]; copy[m] = 0; k++; m++; }
+      if (obs[i] == 1) { n2[m] = node[k]; t2[m] = ty[k]; f2[m] = fresh[k]; o2[m] = oo[k]; s2[m] = sh[k]; copy[m] = 0; k++; m++; }
       else if (cand[i]) {
-        n2[m] = operand[i]; t2[m] = TY_STRING; f2[m] = 0; o2[m] = 0; s2[m] = 0; b2[m] = 0; copy[m] = 1;
+        n2[m] = operand[i]; t2[m] = TY_STRING; f2[m] = 0; o2[m] = 0; s2[m] = 0; copy[m] = 1;
         m++;
         observable++;
       }
     }
-    for (int i = 0; i < m; i++) { node[i] = n2[i]; ty[i] = t2[i]; fresh[i] = f2[i]; oo[i] = o2[i]; sh[i] = s2[i]; fb[i] = b2[i]; }
+    for (int i = 0; i < m; i++) { node[i] = n2[i]; ty[i] = t2[i]; fresh[i] = f2[i]; oo[i] = o2[i]; sh[i] = s2[i]; }
     nb = m;
   }
   else if (sro && observable < 2) { observable = 2; held_for_group = 1; }
@@ -30183,9 +30089,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (copy[i] || i == elem_at) { memset(&opb[i], 0, sizeof opb[i]); memset(&opp[i], 0, sizeof opp[i]); }
   for (; !operands_last && rendered < nb && ok; rendered++) {
     if (copy[rendered] || rendered == elem_at) continue;
-    render_bound_operand(c, node[rendered], fresh[rendered],
-                         operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
-                         oo[rendered], fb[rendered], &opb[rendered], &opp[rendered]);
+    render_operand(c, node[rendered], fresh[rendered],
+                   operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
+                   oo[rendered], &opb[rendered], &opp[rendered]);
     if (text_is_raise_token(opb[rendered].p) && !operand_raises(c, node[rendered])) ok = 0;
   }
   Buf ob; memset(&ob, 0, sizeof ob);
@@ -30202,8 +30108,8 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
         continue;
       }
       if (i == elem_at) {
-        render_bound_operand(c, node[i], fresh[i], operand_binds_handle(c, node[i], harg) || hdl[i] || sh[i],
-                             oo[i], fb[i], &opb[i], &opp[i]);
+        render_operand(c, node[i], fresh[i], operand_binds_handle(c, node[i], harg) || hdl[i] || sh[i],
+                       oo[i], &opb[i], &opp[i]);
         if (text_is_raise_token(opb[i].p) && !operand_raises(c, node[i])) ok = 0;
       }
       tmp[i] = ++g_tmp;
@@ -30212,11 +30118,6 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       if (operand_raises(c, node[i])) { nraise++; continue; }
       if (sh[i]) {
         ran_first_bind_read(node[i], tmp[i]);
-        continue;
-      }
-      if (fb[i]) {
-        view_bind_temp(node[i], tmp[i]);
-        held[nh++] = view_push(c, node[i], TY_POLY);
         continue;
       }
       if (hdl[i] || operand_binds_handle(c, node[i], harg)) {
@@ -30269,9 +30170,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (observable < 2 && !nheld && g_conv_emitted == conv_mark) ok = 0;
     for (; operands_last && rendered < nb && ok; rendered++) {
       if (copy[rendered] || rendered == elem_at) continue;
-      render_bound_operand(c, node[rendered], fresh[rendered],
-                           operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
-                           oo[rendered], fb[rendered], &opb[rendered], &opp[rendered]);
+      render_operand(c, node[rendered], fresh[rendered],
+                     operand_binds_handle(c, node[rendered], harg) || hdl[rendered] || sh[rendered],
+                     oo[rendered], &opb[rendered], &opp[rendered]);
       if (text_is_raise_token(opb[rendered].p) && !operand_raises(c, node[rendered])) ok = 0;
     }
   }

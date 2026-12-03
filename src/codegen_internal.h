@@ -2670,7 +2670,7 @@ int each_split_applies(Compiler *c, int id);
 /* The condition the dispatch's enum-proc arm tests `_t<tv>` with: an Array,
    Hash, Range, String Range or Enumerator (codegen_poly_plan.c) */
 void emit_penum_kind_test(Buf *b, int tv);
-/* the `&& ...` that keeps an Array subclass instance whose class answers
+/* the `&& ...` that keeps an Array (or Hash) subclass instance whose class answers
    `name` itself out of a builtin arm's test of `_t<tv>` (codegen_poly_plan.c) */
 void emit_arysub_own_name_exclusions(Compiler *c, int id, const char *name, Buf *b, int tv);
 void emit_obj_alloc_expr(Compiler *c, int cid, const char *rtid, Buf *b);

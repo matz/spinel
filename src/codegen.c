@@ -4068,10 +4068,27 @@ static void emit_cell_decl(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
    a fill -- its address handed to a callee, an alias of it, a declaration
    of another `_cell_x` -- or a setjmp in the method whose landing goes on
    to run the body (a rescue's: the longjmp would land with `_cell_x` as
-   setjmp saw it) makes the cell on entry instead, as before. */
-typedef struct { char *name; char *alloc; } CDeferCell;
+   setjmp saw it) makes the cell on entry instead, as before.
+
+   A method inlined into the def (a yielding builtin's copy spliced at a
+   block call, a user method that yields) declares its locals in the def's
+   body, and a captured one is a cell there too: the blockless arm's
+   `Enumerator.new { recv.each ... }` in each_with_index made `recv`'s cell
+   at every block call, whose arm never runs. Its declaration is written in
+   the entry form, which is right wherever it lands, and cdefer_finish turns
+   it into the lazy form when it finds it in the def's own C (an inlined
+   copy can also land in a lifted block's function, which the def's finish
+   does not see). */
+typedef struct {
+  char *name; char *alloc;
+  /* an inlined method's cell (emit_inlined_local_decl): its declaration as
+     written, and the lazy form that replaces it; NULL for the def's own */
+  char *eager, *lazy;
+} CDeferCell;
 #define CDEFER_TAG " /* made at capture */"
 static Scope *g_cdefer_scope = NULL;
+/* the def whose C cdefer_finish will read, while its body is emitted */
+static Scope *g_cdefer_owner = NULL;
 static CDeferCell *g_cdefer_v = NULL;
 static int g_cdefer_n = 0, g_cdefer_cap = 0;
 
@@ -4088,7 +4105,7 @@ static int cdefer_method_ok(Compiler *c, Scope *s) {
    through an int) and a by-value struct keep the entry allocation. */
 static int cdefer_local_ok(Compiler *c, Scope *s, LocalVar *lv) {
   if (lv->cell_shadow || lv->type == TY_PROC || cell_value_struct(lv->type)) return 0;
-  if (s->blk_param && lv->name && sp_streq(lv->name, s->blk_param)) return 0;
+  if (s && s->blk_param && lv->name && sp_streq(lv->name, s->blk_param)) return 0;
   if (slot_is_oint(lv) || lv->type == TY_FLOAT || lv->type == TY_POLY) return 1;
   if (cell_is_typed_ptr(c, lv)) return ty_gc_rootable(c, lv->type);
   return lv->type == TY_INT || lv->type == TY_BOOL || lv->type == TY_SYMBOL;
@@ -4096,10 +4113,11 @@ static int cdefer_local_ok(Compiler *c, Scope *s, LocalVar *lv) {
 
 /* The lazy form of emit_cell_decl: the stack slot, the NULL heap cell and
    the pointer at the slot here, the allocation into g_cdefer_v for
-   cdefer_finish to place. */
-static void emit_cell_decl_deferred(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
-  (void)s;
-  const char *nm = lv->name;
+   cdefer_finish to place. `nm` is the C name, `param` whether the slot
+   starts as the parameter's incoming value (an inlined method's parameter
+   is bound after its declaration, through the cell). `inl`: an inlined
+   method's, whose slot starts as its entry cell does (emit_cell_alloc). */
+static void cdefer_decl_named(Compiler *c, LocalVar *lv, const char *nm, int param, int inl, Buf *b) {
   Buf et; memset(&et, 0, sizeof et);
   emit_cell_elem_type(c, lv, &et);
   const char *ty = et.p ? et.p : "sp_int";
@@ -4107,15 +4125,15 @@ static void emit_cell_decl_deferred(Compiler *c, Scope *s, LocalVar *lv, Buf *b)
   if (lv->type == TY_POLY) scan = "sp_cell_scan_rbval";
   else if (!slot_is_oint(lv) && lv->type != TY_FLOAT && cell_is_typed_ptr(c, lv)) scan = cell_scan_fn(lv->type);
   /* (a String parameter's own root, as the entry allocation keeps it) */
-  if (lv->is_param && repr_of_slot(c, lv).as_ty == TY_STRING) {
+  if (param && repr_of_slot(c, lv).as_ty == TY_STRING) {
     char name[512]; snprintf(name, sizeof name, "lv_%s", nm);
     buf_puts(b, "    ");
     emit_gc_root_var(c, repr_of_slot(c, lv).as_ty, name, b);
     buf_puts(b, "\n");
   }
   buf_printf(b, "    %s _cellv_%s = ", ty, nm);
-  if (lv->is_param) buf_printf(b, "lv_%s", nm);
-  else if (slot_is_oint(lv)) buf_puts(b, local_init_value(c, lv));
+  if (param) buf_printf(b, "lv_%s", nm);
+  else if (slot_is_oint(lv)) buf_puts(b, inl && oint_kind(lv->type) ? oint_nil(lv->type) : local_init_value(c, lv));
   else if (lv->type == TY_FLOAT) buf_puts(b, "0.0");
   else if (lv->type == TY_POLY) buf_puts(b, "sp_box_nil()");
   else if (cell_is_typed_ptr(c, lv)) buf_puts(b, "NULL");
@@ -4145,8 +4163,13 @@ static void emit_cell_decl_deferred(Compiler *c, Scope *s, LocalVar *lv, Buf *b)
   SP_VEC_ENSURE(g_cdefer_v, g_cdefer_cap, g_cdefer_n + 1, 8);
   g_cdefer_v[g_cdefer_n].name = sp_xstrdup(nm);
   g_cdefer_v[g_cdefer_n].alloc = al.p;
+  g_cdefer_v[g_cdefer_n].eager = g_cdefer_v[g_cdefer_n].lazy = NULL;
   g_cdefer_n++;
   free(et.p);
+}
+static void emit_cell_decl_deferred(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
+  (void)s;
+  cdefer_decl_named(c, lv, lv->name, lv->is_param, 0, b);
 }
 
 static int cdefer_ident(char ch) { return isalnum((unsigned char)ch) || ch == '_'; }
@@ -4180,6 +4203,17 @@ static void cdefer_finish(Buf *b, size_t from) {
     if (b->p[i] == 's' && !strncmp(b->p + i, "setjmp(", 7) && strncmp(b->p + i + 7, "_h.jb)", 6)) { sj = 1; break; }
   for (int k = 0; k < g_cdefer_n; k++) {
     const char *nm = g_cdefer_v[k].name;
+    /* an inlined method's cell: its entry-form declaration becomes the lazy
+       one when it is in this C exactly once; otherwise it stays as written
+       and the rest of this entry finds no lazy declaration to place */
+    if (g_cdefer_v[k].eager) {
+      const char *e = g_cdefer_v[k].eager;
+      char *at = strstr(b->p + from, e);
+      if (!at || strstr(at + 1, e)) continue;
+      size_t off = (size_t)(at - b->p);
+      buf_erase(b, off, strlen(e));
+      buf_insert_at(b, off, g_cdefer_v[k].lazy);
+    }
     char tok[512], decl[1100];
     snprintf(tok, sizeof tok, "_cell_%s", nm);
     snprintf(decl, sizeof decl, "*_cell_%s = &_cellv_%s;", nm, nm);
@@ -4303,7 +4337,10 @@ static void cdefer_finish(Buf *b, size_t from) {
 }
 
 static void cdefer_clear(void) {
-  for (int k = 0; k < g_cdefer_n; k++) { free(g_cdefer_v[k].name); free(g_cdefer_v[k].alloc); }
+  for (int k = 0; k < g_cdefer_n; k++) {
+    free(g_cdefer_v[k].name); free(g_cdefer_v[k].alloc);
+    free(g_cdefer_v[k].eager); free(g_cdefer_v[k].lazy);
+  }
   free(g_cdefer_v);
   g_cdefer_v = NULL; g_cdefer_n = g_cdefer_cap = 0;
 }
@@ -8490,10 +8527,11 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     g_cap_struct = env_st; g_cap_names = &env_names;
   }
   /* a def's closure cells are made where its closures take them */
-  Scope *sv_cdscope = g_cdefer_scope;
+  Scope *sv_cdscope = g_cdefer_scope, *sv_cdowner = g_cdefer_owner;
   CDeferCell *sv_cdv = g_cdefer_v; int sv_cdn = g_cdefer_n, sv_cdcap = g_cdefer_cap;
   g_cdefer_v = NULL; g_cdefer_n = g_cdefer_cap = 0;
   g_cdefer_scope = cdefer_method_ok(c, s) ? s : NULL;
+  g_cdefer_owner = g_cdefer_scope;
   emit_scope_decls(c, s, b);
   g_cdefer_scope = NULL;
   /* a method's entry is a safe point for pending finalizers (sp_gc.h) */
@@ -8622,6 +8660,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   cdefer_finish(b, gc_save_off);
   cdefer_clear();
   g_cdefer_v = sv_cdv; g_cdefer_n = sv_cdn; g_cdefer_cap = sv_cdcap; g_cdefer_scope = sv_cdscope;
+  g_cdefer_owner = sv_cdowner;
   if (!g_no_root_elision) gc_roots_take_back(c, s, b, gc_save_off);
   const char *site = decide_method_site(c, s);
   int context = loop_callee && !rh_wrap && !s->is_ext_entry && !poll_pure_wrapped(c, s->idx) && !method_inline_force(c, s) &&
@@ -10529,6 +10568,19 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
      (LocalVar.cell_shadow), here as in the callee's own frame */
   if (lv->cell_shadow && !lv->is_param)
     declare_local_named(c, b, lv, rn, inlined_local_needs_volatile(c, lv));
+  /* in a def that makes its cells where its closures take them, the
+     inlined method's cell may wait for its closure too (cdefer_finish) */
+  if (g_cdefer_owner && cdefer_local_ok(c, NULL, lv)) {
+    Buf e; memset(&e, 0, sizeof e);
+    emit_indent(&e, din);
+    emit_cell_alloc(c, lv, rn, &e);
+    Buf l; memset(&l, 0, sizeof l);
+    cdefer_decl_named(c, lv, rn, 0, 1, &l);
+    g_cdefer_v[g_cdefer_n - 1].eager = e.p;
+    g_cdefer_v[g_cdefer_n - 1].lazy = l.p;
+    buf_puts(b, e.p);
+    return;
+  }
   emit_indent(b, din);
   emit_cell_alloc(c, lv, rn, b);
 }

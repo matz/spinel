@@ -1242,6 +1242,17 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	  { echo "infer-test: FAIL (each_with_index_map_typed: each_with_index.map / each.with_index.map no longer answers a typed Array: infer_indexed_each_terminal)"; ok=0; }; \
 	[ "$$(awk '/^static [^(]* sp_(rb_)?(fmap|imap|wmap|wmap1)\(.*\{$$/,/^\}/' "$$tmp/ewm.c" | grep -c 'Array_new_fresh')" = 4 ] || \
 	  { echo "infer-test: FAIL (each_with_index_map_typed: each_with_index.map no longer fills its result at the receiver length: map_fills_fresh)"; ok=0; }; \
+	$(SPINEL) test/inlined_cell_made_at_capture.rb -c --no-line-map -o "$$tmp/icc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (inlined_cell_made_at_capture: -c)"; ok=0; }; \
+	for f in ewi_sum pair_sum register; do \
+	  [ "$$(grep -cE "^static [^(]* sp_(rb_)?$$f\\(.*\\{\$$" "$$tmp/icc.c")" = 1 ] || \
+	    { echo "infer-test: FAIL (inlined_cell_made_at_capture: $$f is no longer one function under its name, so the checks below read nothing)"; ok=0; }; \
+	done; \
+	[ "$$(awk '/^static [^(]* sp_(rb_)?ewi_sum\(.*\{$$/,/^\}/' "$$tmp/icc.c" | grep -c 'sp_gc_alloc')" = 0 ] || \
+	  { echo "infer-test: FAIL (a block each_with_index makes the cell its blockless arm's Enumerator captures at every call: emit_inlined_local_decl, cdefer_finish)"; ok=0; }; \
+	[ "$$(awk '/^static [^(]* sp_(rb_)?pair_sum\(.*\{$$/,/^\}/' "$$tmp/icc.c" | grep -c 'sp_gc_alloc')" = 0 ] || \
+	  { echo "infer-test: FAIL (an inlined user method makes the cell its other arm's closure captures at every call: emit_inlined_local_decl, cdefer_finish)"; ok=0; }; \
+	[ "$$(awk '/^static [^(]* sp_(rb_)?register\(.*\{$$/,/^\}/' "$$tmp/icc.c" | grep -c 'if (!_cellh__y')" -ge 1 ] || \
+	  { echo "infer-test: FAIL (an inlined method's cell whose closure runs is no longer made where the closure takes it: emit_inlined_local_decl, cdefer_finish)"; ok=0; }; \
 	$(SPINEL) test/loop_block_value_while_reads.rb -c --no-line-map -o "$$tmp/lbv.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (loop_block_value_while_reads: -c)"; ok=0; }; \
 	[ "$$(awk '/^static inline [^(]* sp_(rb_)?(dots|dots_int|dots_from_one)\(.*\{$$/,/^\}/' "$$tmp/lbv.c" | grep -c '_hcvr[0-9]*_[0-9]* >= ')" -ge 3 ] || \
 	  { echo "infer-test: FAIL (a while in a map block's value no longer sees the start ahead of it and reads the second row in place: hc_prev_stmt)"; ok=0; }; \

@@ -7459,6 +7459,14 @@ static sp_StrArray *sp_StrArray_from_elems(sp_RbVal v) {
   return r;
 }
 static inline sp_RbVal sp_yield_one(sp_RbVal v);
+sp_RbVal sp_poly_str_shl(sp_RbVal a, sp_RbVal b);
+sp_RbVal sp_poly_str_shl_builtin(sp_RbVal a, sp_RbVal b);
+static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b);
+static SP_UNUSED sp_RbVal sp_poly_shl_builtin(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && a.v.p)
+    return sp_poly_str_shl_builtin(a, b);
+  return sp_poly_shl(a, b);
+}
 static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) {
   /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&
@@ -7500,22 +7508,8 @@ static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) {
       sp_StrArray_push_e((sp_StrArray *)a.v.p, _es);
       return a;
     }
-    if (a.cls_id == SP_BUILTIN_STRBUF && a.v.p) {
-      /* String#<< on a shared-mutable handle appends IN PLACE: the mutation
-         must stay visible to every alias of the handle (#3227 phase 3) */
-      if (sp_rbval_is_string(b)) {
-        sp_String_append_bin((sp_String *)a.v.p, sp_rbval_string_bytes(b));
-        return a;
-      }
-      /* an Integer operand appends its CODEPOINT, and one outside the range is
-         a RangeError -- the fallthrough read the receiver as a number and
-         answered an integer shift instead (#4015) */
-      if (b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT) {
-        sp_String_append_bin((sp_String *)a.v.p, sp_int_codepoint_to_str_in(sp_String_cstr((sp_String *)a.v.p), sp_poly_to_i(b)));
-        return a;
-      }
-      return sp_poly_binop_bad("<<", a, b);
-    }
+    if (a.cls_id == SP_BUILTIN_STRBUF && a.v.p)
+      return sp_poly_str_shl(a, b);
     if (a.cls_id == SP_BUILTIN_IO && a.v.p) {
       /* IO#<< through a boxed handle writes and chains (#2802) */
       /* A String operand writes its own byte count; only a stringified value

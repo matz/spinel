@@ -1,0 +1,7 @@
+[:reopen, 66]
+[:ret, "seed", "seed", true]
+[:reopen, "x"]
+[:ret, "override"]
+"override"
+[:sub, 99]
+[:sub_ret, "hi", "hi", true]

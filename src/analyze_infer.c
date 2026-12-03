@@ -4833,7 +4833,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         if (sp_streq(name, "signal") || sp_streq(name, "broadcast")) { *out = TY_POLY; return 1; }
         if (sp_streq(name, "try_lock") || sp_streq(name, "locked?")) { *out = TY_BOOL; return 1; }
         /* a boxed Thread's flag */
-        if (sp_streq(name, "report_on_exception")) { *out = TY_BOOL; return 1; }
+        if (sp_streq(name, "report_on_exception") || sp_streq(name, "abort_on_exception")) { *out = TY_BOOL; return 1; }
       }
       /* a boxed Mutex's sleep and a boxed ConditionVariable's wait: the runtime's answer */
       if (((sp_streq(name, "sleep") && argc <= 1) || (sp_streq(name, "wait") && (argc == 1 || argc == 2))) &&
@@ -5648,7 +5648,10 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       if (cn2 && sp_streq(cn2, "Thread") && sp_streq(name, "list")) { *out = TY_POLY_ARRAY; return 1; }
       if (cn2 && sp_streq(cn2, "Thread") && (sp_streq(name, "pass") || sp_streq(name, "stop"))) { *out = TY_NIL; return 1; }
       if (cn2 && sp_streq(cn2, "Thread") &&
-          (sp_streq(name, "report_on_exception") || sp_streq(name, "report_on_exception="))) { *out = TY_BOOL; return 1; }
+          (sp_streq(name, "report_on_exception") || sp_streq(name, "abort_on_exception"))) { *out = TY_BOOL; return 1; }
+      /* (the setters' value is the argument as given: `Thread.abort_on_exception = 1` is 1) */
+      if (cn2 && sp_streq(cn2, "Thread") &&
+          (sp_streq(name, "report_on_exception=") || sp_streq(name, "abort_on_exception="))) { *out = TY_POLY; return 1; }
       if (cn2 && sp_streq(cn2, "Fiber") && sp_streq(name, "current")) { *out = TY_FIBER; return 1; }
       if (cn2 && sp_streq(cn2, "Fiber") && sp_streq(name, "yield")) { *out = TY_POLY; return 1; }
       /* Fiber.blocking? (1 or false), Fiber.blocking { } (the block's value),

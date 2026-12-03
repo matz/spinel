@@ -1043,6 +1043,21 @@ static void sp_fiber_inject_publish(sp_Fiber*f,int kind,const char*cls,const cha
   sp_fiber_inject_unlock(f,kind);
 }
 
+/* The slot's payload is taken, its lock held: the raise waiting first behind it
+   moves into the slot (kind 3, a thread raise) and fires at the fiber's next
+   check: a wait, a Thread.pass or a join, as CRuby raises a second pending
+   interrupt at the thread's next blocking call and not in a loop that only
+   computes, so no safe point is asked for here. With none waiting the slot
+   is empty (kind 0). *out is the node to free once the lock is released. */
+static int sp_fiber_inject_next(sp_Fiber*f,struct sp_fiber_inj**out){
+  struct sp_fiber_inj*n=f->inj_qh;
+  *out=n;
+  if(!n){f->inj_cls=NULL;f->inj_msg=NULL;f->inj_obj=NULL;return 0;}
+  f->inj_qh=n->next;if(!f->inj_qh)f->inj_qt=NULL;
+  f->inj_cls=n->cls;f->inj_msg=n->msg;f->inj_obj=n->obj;
+  return 3;
+}
+
 /* Raise the exception queued by sp_Fiber_raise / sp_Fiber_kill in the fiber's
    own context. Runs at the fiber's suspension point (sp_Fiber_yield) or, for an
    unstarted fiber, at body entry (the trampoline). inject==2 is a kill signal;
@@ -1050,7 +1065,7 @@ static void sp_fiber_inject_publish(sp_Fiber*f,int kind,const char*cls,const cha
    first so a rescue/retry does not re-fire it. */
 /* (an exception raised into a wait ends it: sp_sched_wait_span's mark) */
 void sp_sched_wait_span(int on);
-static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;f->inj_cls=NULL;f->inj_msg=NULL;f->inj_obj=NULL;sp_fiber_inject_unlock(f,0);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
+static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);struct sp_fiber_inj*nx=NULL;int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;sp_fiber_inject_unlock(f,sp_fiber_inject_next(f,&nx));free(nx);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
 
 /* Thread #kill / #raise support: the scheduler sets a pending inject on a target
    thread's fiber, then fires it (sp_fiber_fire_inject_if_pending) when that
@@ -1064,13 +1079,28 @@ static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span
    the thread's next suspension point (sp_sched_block / sleep / Thread.pass /
    yield) delivers it inside the body, where its rescue/ensure can see it. */
 void sp_fiber_set_raise_inject(sp_Fiber*f,const char*cls,const char*msg,void*obj){SP_GC_ROOT(f);SP_GC_ROOT_STR(msg);sp_fiber_inject_publish(f,3,cls,msg,obj);}
-/* A raise, unless an exit waits in f's slot. Read under the slot's lock, which
-   the consumer takes too, so an exit it has just taken leaves room for this. */
-void sp_fiber_set_raise_inject_behind_exit(sp_Fiber*f,const char*cls,const char*msg,void*obj){SP_GC_ROOT(f);SP_GC_ROOT_STR(msg);
+/* A raise into f from another thread's end (abort_on_exception, an exit, a
+   #raise on main). With a raise or an exit in the slot it waits behind that
+   one, first in first out, and each is raised at a check of f's after the one
+   before it (sp_fiber_inject_next), as CRuby queues a thread's pending
+   interrupts: an exit is never replaced by a raise that could be rescued, and
+   a raise ahead of an exit is raised first. Read under the slot's lock, which
+   the consumer takes too, so one it has just taken leaves room for this.
+   Returns 0, with the slot and the queue as they were, where no node could be
+   made for a raise that has to wait: the caller ends the program. */
+int sp_fiber_set_raise_inject_behind_exit(sp_Fiber*f,const char*cls,const char*msg,void*obj){SP_GC_ROOT(f);SP_GC_ROOT_STR(msg);
+  struct sp_fiber_inj*n=(struct sp_fiber_inj*)malloc(sizeof *n);   /* (made ahead of the lock) */
   int kind=sp_fiber_inject_lock(f);
-  if(f->inj_cls&&sp_exc_cls_matches(f->inj_cls,"SystemExit")){sp_fiber_inject_unlock(f,kind);return;}
-  f->inj_cls=cls;f->inj_msg=msg;f->inj_obj=obj;
-  sp_fiber_inject_unlock(f,3);
+  if(!kind||!f->inj_cls){
+    f->inj_cls=cls;f->inj_msg=msg;f->inj_obj=obj;
+    sp_fiber_inject_unlock(f,3);free(n);return 1;
+  }
+  if(!n){sp_fiber_inject_unlock(f,kind);return 0;}
+  n->next=NULL;n->cls=cls;n->msg=msg;n->obj=obj;
+  if(f->inj_qt)f->inj_qt->next=n;else f->inj_qh=n;
+  f->inj_qt=n;
+  sp_fiber_inject_unlock(f,kind);
+  return 1;
 }
 /* (#8702) The slot held across a step of the scheduler's own. A thread that
    parks under a lock other than the scheduler's checks for a pending inject
@@ -1091,7 +1121,7 @@ void sp_fiber_fire_inject_if_pending(void){sp_Fiber*f=sp_fiber_current;if(!f||f-
      delivered in that fiber, and a kill goes on up to the thread's own. */
   if(f->thread_main||f==&sp_fiber_root)return;
   sp_Fiber*m=sp_thread_inject_home();if(!m||!SP_INJECT_PEEK(m))return;
-  SP_GC_ROOT(m);int kind=sp_fiber_inject_lock(m);const char*cl=m->inj_cls;const char*ms=m->inj_msg;void*ob=m->inj_obj;m->inj_cls=NULL;m->inj_msg=NULL;m->inj_obj=NULL;sp_fiber_inject_unlock(m,0);
+  SP_GC_ROOT(m);int kind=sp_fiber_inject_lock(m);const char*cl=m->inj_cls;const char*ms=m->inj_msg;void*ob=m->inj_obj;struct sp_fiber_inj*nx=NULL;sp_fiber_inject_unlock(m,sp_fiber_inject_next(m,&nx));free(nx);
   if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff" SP_FIBER_KILL_MAIN)[1]));else sp_fiber_reraise(cl,ms,ob);}
 /* Lock-free peek for the scheduler's pre-park checks (sp_sched_block etc.). */
 int sp_fiber_inject_pending(sp_Fiber*f){return SP_INJECT_PEEK(f)!=0;}

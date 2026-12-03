@@ -1,0 +1,33 @@
+false
+true
+1
+false
+false
+main rescued ArgumentError: from thread
+nil
+false
+true
+false
+main rescued IOError: from default
+false
+false
+join raised KeyError: kept
+true
+true
+2
+false
+true
+true
+1
+true
+nil
+false
+"x"
+true
+false
+:s
+2
+true
+nil
+false
+false

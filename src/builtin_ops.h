@@ -107,7 +107,6 @@ typedef enum {
   BOPE_CLASS_VALUE,       /* #class of a builtin receiver: the class value of the builtin `arg` names (NilClass's for a nil slot) */
   BOPE_PSTATUS_EQ,        /* Process::Status#== / #eql? with no operand */
   /* the concurrency handles (codegen_call_concurrency.c) */
-  BOPE_THREAD_SET_REPORT, /* Thread#report_on_exception= */
   BOPE_THREAD_RAISE,      /* Thread#raise */
   BOPE_THREAD_TLS,        /* Thread#[] / []= / key? / thread_variable_*, any key */
   BOPE_MUTEX_SLEEP,       /* Mutex#sleep */

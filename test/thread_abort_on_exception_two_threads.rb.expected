@@ -1,0 +1,6 @@
+[[IOError, "from a"], [ArgumentError, "from b"]]
+[[KeyError, "one"], [IndexError, "two"], [TypeError, "three"]]
+[false, false, false, false, false]
+[[:exit, 3], [IOError, "after exit"]]
+[:first, :second]
+[[IOError, "before exit"], [:exit, 4]]

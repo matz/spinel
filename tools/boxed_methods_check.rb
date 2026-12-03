@@ -42,7 +42,8 @@ module BoxedMethodsCheck
     # Thread, Mutex and ConditionVariable have no boxed respond_to? list
     # yet (boxcar items 50, 67 and 29)
     "Thread" => %w[value join kill exit terminate raise wakeup run alive? stop?
-                   report_on_exception report_on_exception= status name name= priority
+                   report_on_exception report_on_exception= abort_on_exception abort_on_exception=
+                   status name name= priority
                    priority= [] []= key? fetch thread_variable_get thread_variable_set
                    thread_variable? keys],
     "Mutex" => %w[lock unlock try_lock locked? owned? mon_owned? synchronize sleep

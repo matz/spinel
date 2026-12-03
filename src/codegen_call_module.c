@@ -2543,12 +2543,22 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
       buf_puts(b, "(sp_Thread_stop(), sp_box_nil())"); return 1;
     }
     if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "report_on_exception=") && argc == 1) {
-      buf_puts(b, "sp_Thread_set_report_default(");
-      emit_coerce(c, argv[0], TY_BOOL, CO_CONVERT, "Thread.report_on_exception=", b);
-      buf_puts(b, ")"); return 1;
+      /* the flag from the argument's truth, and the argument as the value */
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Thread_set_report_default(sp_poly_truthy(_t%d)); _t%d; })", tv, tv, tv); return 1;
     }
     if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "report_on_exception") && argc == 0) {
       buf_puts(b, "sp_Thread_get_report_default()"); return 1;
+    }
+    if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "abort_on_exception=") && argc == 1) {
+      /* the flag from the argument's truth, and the argument as the value */
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Thread_set_abort_default(sp_poly_truthy(_t%d)); _t%d; })", tv, tv, tv); return 1;
+    }
+    if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "abort_on_exception") && argc == 0) {
+      buf_puts(b, "sp_Thread_get_abort_default()"); return 1;
     }
   }
   return 0;

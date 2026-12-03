@@ -9,18 +9,6 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 
-int emit_op_thread_set_report(Compiler *c, const BopCtx *x, Buf *b) {
-  int recv = x->recv;
-  int argc;
-  const int *argv = call_args(c->nt, x->id, &argc);
-  int t = ++g_tmp;
-  buf_printf(b, "({ sp_thread *_t%d = ", t); emit_expr(c, recv, b);
-  buf_printf(b, "; sp_Thread_set_report(_t%d, ", t);
-  emit_coerce(c, argv[0], TY_BOOL, CO_CONVERT, "Thread#report_on_exception=", b);
-  buf_puts(b, "); })");
-  return 1;
-}
-
 int emit_op_thread_raise(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   int argc;

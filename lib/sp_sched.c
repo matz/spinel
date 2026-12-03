@@ -1871,6 +1871,7 @@ void sp_sched_ev_forget(int fd) { (void)fd; }
 static unsigned   g_next_id = 1;
 static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *obj);
 static unsigned char g_report_default = 1;  /* Thread.report_on_exception default */
+static unsigned char g_abort_default = 0;   /* Thread.abort_on_exception */
 
 #ifdef SP_THREADS
 static void sp_sched_maybe_grow(void);   /* grow the helper pool toward demand */
@@ -2414,6 +2415,11 @@ static void sp_sched_globals_mark(void) {
     /* and a #raise queued on it from another thread, until main takes it */
     if (g_main_root->inj_obj) sp_gc_mark(g_main_root->inj_obj);
     if (g_main_root->inj_msg) sp_mark_string(g_main_root->inj_msg);
+    /* and the raises waiting behind it */
+    for (struct sp_fiber_inj *n = g_main_root->inj_qh; n; n = n->next) {
+      if (n->obj) sp_gc_mark(n->obj);
+      if (n->msg) sp_mark_string(n->msg);
+    }
   }
 #ifdef SP_THREADS
   /* Mark each parked worker's published roots. Reaches the per-worker root fibers
@@ -3134,11 +3140,18 @@ static void run_thread_once(sp_thread *t) { sp_gc_wb((void*)t);   /* PRE/POST: s
          with its status. Reporting it printed a scary line for an ordinary
          `exit` inside a thread. */
       int is_exit = ec && sp_exc_cls_matches(ec, "SystemExit");
-      do_report = t->report_on_exception && !is_exit;
+      do_report = SP_ATOMIC_LOAD(&t->report_on_exception, __ATOMIC_RELAXED) && !is_exit;
       /* ... and it ends the program from any wait main is in, ensures and
          at_exit hooks included, as CRuby raises it in the main thread. Ahead
          of the joiners' wake, so a main joining t raises it once. */
       if (is_exit) {
+        if (!locked) SCHED_LOCK();
+        sp_thread_raise_main_locked(ec, em, eo);
+        if (!locked) SCHED_UNLOCK();
+      }
+      /* abort_on_exception, the thread's or the program's: the exception is
+         raised in the main thread too, as CRuby's */
+      else if (SP_ATOMIC_LOAD(&t->abort_on_exception, __ATOMIC_RELAXED) || SP_ATOMIC_LOAD(&g_abort_default, __ATOMIC_RELAXED)) {
         if (!locked) SCHED_LOCK();
         sp_thread_raise_main_locked(ec, em, eo);
         if (!locked) SCHED_UNLOCK();
@@ -3276,8 +3289,11 @@ static void sp_sched_pump(sp_thread *target, int may_wait) {
 #endif
     if (target && SP_TH_STATE(target) == SP_TH_DEAD) return;
     /* main joining a thread: a #raise aimed at main ends the join (main is on
-       no wait list here, so nothing marks it RUNNABLE for it) */
-    if (target && sp_thread_inject_pending(&g_main_thread)) return;
+       no wait list here, so nothing marks it RUNNABLE for it). The exit drain
+       returns for one too, which its caller raises (sp_sched_drain_runnable,
+       sp_sched_drain): a thread that yields forever kept the drain running,
+       and an exception another thread sent main never fired. */
+    if ((target || may_wait == 2) && sp_thread_inject_pending(&g_main_thread)) return;
 #ifdef SP_EV_BACKEND
     /* A look at the set before each thread was a syscall that, when nothing
        is ready, leaves the CPU on Darwin (about 12 us). With threads queued
@@ -3500,7 +3516,7 @@ static sp_thread *thread_spawn(sp_Fiber *f, sp_RbVal arg, int internal) {
   t->name = sp_box_nil();
   /* CRuby: a new thread starts at its creator's priority */
   t->priority = g_current ? g_current->priority : 0;
-  t->report_on_exception = g_report_default;
+  t->report_on_exception = SP_ATOMIC_LOAD(&g_report_default, __ATOMIC_RELAXED);
   SCHED_LOCK();
   t->id = g_next_id++;
   reg_add(t);
@@ -3696,11 +3712,18 @@ sp_bool sp_Thread_alive(sp_thread *t) { return SP_TH_STATE(t) != SP_TH_DEAD; }
 
 /* Thread.report_on_exception=(v): set the default for threads spawned after.
    Thread.report_on_exception: read the default. Per-thread #report_on_exception
-   reads/sets the thread's own flag. */
-sp_bool sp_Thread_set_report_default(sp_bool v) { g_report_default = v ? 1 : 0; return v; }
-sp_bool sp_Thread_get_report_default(void) { return g_report_default; }
-sp_bool sp_Thread_set_report(sp_thread *t, sp_bool v) { t->report_on_exception = v ? 1 : 0; return v; }
-sp_bool sp_Thread_get_report(sp_thread *t) { return t->report_on_exception; }
+   reads/sets the thread's own flag. A flag is one byte a thread writes while
+   another thread's end reads it: relaxed loads and stores. */
+sp_bool sp_Thread_set_report_default(sp_bool v) { SP_ATOMIC_STORE(&g_report_default, (unsigned char)(v ? 1 : 0), __ATOMIC_RELAXED); return v; }
+sp_bool sp_Thread_get_report_default(void) { return SP_ATOMIC_LOAD(&g_report_default, __ATOMIC_RELAXED); }
+sp_bool sp_Thread_set_report(sp_thread *t, sp_bool v) { SP_ATOMIC_STORE(&t->report_on_exception, (unsigned char)(v ? 1 : 0), __ATOMIC_RELAXED); return v; }
+sp_bool sp_Thread_get_report(sp_thread *t) { return SP_ATOMIC_LOAD(&t->report_on_exception, __ATOMIC_RELAXED); }
+/* Thread.abort_on_exception(=) is one flag for the program, read when a thread
+   dies; #abort_on_exception(=) is the thread's own, false at spawn. */
+sp_bool sp_Thread_set_abort_default(sp_bool v) { SP_ATOMIC_STORE(&g_abort_default, (unsigned char)(v ? 1 : 0), __ATOMIC_RELAXED); return v; }
+sp_bool sp_Thread_get_abort_default(void) { return SP_ATOMIC_LOAD(&g_abort_default, __ATOMIC_RELAXED); }
+sp_bool sp_Thread_set_abort(sp_thread *t, sp_bool v) { SP_ATOMIC_STORE(&t->abort_on_exception, (unsigned char)(v ? 1 : 0), __ATOMIC_RELAXED); return v; }
+sp_bool sp_Thread_get_abort(sp_thread *t) { return SP_ATOMIC_LOAD(&t->abort_on_exception, __ATOMIC_RELAXED); }
 
 sp_thread *sp_Thread_main(void) { return &g_main_thread; }
 
@@ -5001,6 +5024,11 @@ void sp_sched_drain_runnable(void) {
   SCHED_LOCK();
   sp_sched_pump(NULL, 2);
   SCHED_UNLOCK();
+  /* a thread the drain ran that raised into main (abort_on_exception, an
+     exit) raises here, before the hooks, as it would have had it ended before
+     main did: main's status is the exception's, not the 0 it was about to
+     return */
+  sp_fiber_fire_inject_if_pending();
 }
 
 void sp_sched_drain(void) {
@@ -5012,6 +5040,13 @@ void sp_sched_drain(void) {
   if (g_current != &g_main_thread) return;
   SCHED_LOCK();
   sp_sched_pump(NULL, 2);   /* exit drain: runnable work only, not sleepers */
+  /* (a raise a drained thread sent main fires first, with the helpers still
+     up: sp_sched_drain_runnable) */
+  if (g_main_root && sp_fiber_inject_pending(g_main_root)) {
+    SCHED_UNLOCK();
+    sp_fiber_fire_inject_if_pending();
+    SCHED_LOCK();
+  }
 #ifdef SP_THREADS
   /* stored atomically: the sweeper and the trim thread read it without the
      sched lock (the workers and the monitor read it under it) */
@@ -5392,13 +5427,18 @@ static void sp_sched_timer_expire(const sp_tm_ent *timer, double now) {
 #endif
 
 /* Queue a raise on the root fiber main runs on and wake a main parked in a
-   wait; the scheduler lock is held. The slot holds one, and an exit keeps it:
-   a raise taking its place could be rescued, and main would go on as if nothing
-   had ended it. */
+   wait; the scheduler lock is held. A raise or an exit behind another waits
+   its turn (sp_fiber_set_raise_inject_behind_exit). */
 static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *obj) {
   sp_thread *t = &g_main_thread;
   if (!g_main_root) return;
-  sp_fiber_set_raise_inject_behind_exit(g_main_root, cls, msg, obj);
+  if (!sp_fiber_set_raise_inject_behind_exit(g_main_root, cls, msg, obj)) {
+    /* no memory to queue it behind the one waiting: the program ends here,
+       as on any allocation that fails. _exit, not exit: the scheduler lock
+       is held, and an exit handler (the finalizers) may take it. */
+    fputs("unhandled exception: out of memory\n", stderr);
+    _exit(1);
+  }
   if (SP_TH_STATE(t) == SP_TH_BLOCKED) {
     sp_sched_unpark(t);
     SP_TH_SET_STATE(t, SP_TH_RUNNABLE);

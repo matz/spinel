@@ -54108,6 +54108,9 @@ static void an_phase_storage(Compiler *c) {
         if (c->sb_args->changed && infer_block_params(c)) ch = 1;
       }
       if (ch) {
+        /* a holder the rule widened (a constant read by a literal const_get,
+           one_reflect_widen) has readers typed before it: they take its type */
+        if (g_share_widened_holder) late_widened = 1;
         c->an.ret_no_new_poly = 3;
         if (infer_return_types(c)) ch = late_widened = 1;
         c->an.ret_no_new_poly = 0;

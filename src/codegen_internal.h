@@ -332,13 +332,6 @@ int exc_msg_handle(Compiler *c, int arg, Buf *b);
 int exc_msg_holds(Compiler *c, int arg);
 int exc_msg_hold(Compiler *c, int arg, Buf *b, Buf *mh, int *mark);
 void exc_msg_release(Buf *b, int mark);
-/* --share-strings: `e.message` over a variable's exception (codegen_stmt.c) */
-int exc_message_identity_operand(Compiler *c, int v);
-void emit_exc_message_idbox(Compiler *c, int v, Buf *b);
-/* --share-strings: `x.message` / `x.to_s` on a box, whose identity box
-   tests the box at run time (codegen_stmt.c) */
-int strbuf_route_exc_message(Compiler *c, int v);
-int strbuf_route_boxed_exc_message(Compiler *c, int v);
 void emit_slot_expr(Compiler *c, int id, Buf *b);
 /* A `next` value a block's boxed answer slot takes: a shared String as its
    handle's box under --share-strings (codegen_stmt.c) */
@@ -3006,8 +2999,6 @@ int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind 
 int reader_override_handle_arms(Compiler *c, int id, int cid, const char *name, int boxed);
 int strbuf_poly_user_boxes(Compiler *c, int v);
 int strbuf_poly_user_base(Compiler *c, int v);
-int exc_message_boxed_call(Compiler *c, int v);
-void emit_exc_text_handle(Compiler *c, int v, const char *e, Buf *b);
 void emit_boxed_operand(Compiler *c, const int *argv, int argc, int k, Buf *b);
 int operand_may_change_string(Compiler *c, int n);
 /* Does the program give a Hash a default block anywhere? Only such a Hash runs code on a missing key. */

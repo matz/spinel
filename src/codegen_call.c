@@ -9991,30 +9991,9 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     /* a raise token is no value to box: the test below reads it bare */
     int is_raise = strncmp(nb->p, "sp_raise_", 9) == 0;
     if (box_o && !is_raise) buf_printf(&ib, "%s(%s)", bt == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", nb->p);
-    /* --share-strings: a boxed #message of a String the rule shares boxes
-       an exception's handle (the override's published one, else the kept
-       message's), as a reader's arm beside it boxes its field's */
-    else if (ret == TY_POLY && bt == TY_STRING && !is_raise && argc == 0 && is_message_name(name) &&
-             !exc_has_nonstring_msg_override(c)) {
-      char e[48];
-      snprintf(e, sizeof e, "_t%d.v.p", tv);
-      buf_printf(&ib, "((_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || "
-                      "sp_is_exc_subclass_cls(_t%d.cls_id))) ? sp_box_nullable_obj(", tv, tv, tv, tv);
-      emit_exc_text_handle(c, id, e, &ib);
-      /* (any other builtin value has no #message: the accessor raises) */
-      buf_printf(&ib, ", SP_BUILTIN_STRBUF) : sp_poly_exc_acc(_t%d, \"message\"))", tv);
-    }
     else if (ret == TY_POLY && bt != TY_POLY && !is_raise) emit_builtin_arm_boxed(c, id, bt, nb->p, &ib);
     else if (to_pa && !is_raise)
       buf_printf(&ib, "%s(%s)", bt == TY_STR_ARRAY ? "sp_StrArray_to_poly_handles" : to_pa, nb->p);
-    else if (wrap_h && !is_raise && argc == 0 && is_message_name(name) && !exc_has_nonstring_msg_override(c)) {
-      char e[48];
-      snprintf(e, sizeof e, "_t%d.v.p", tv);
-      buf_printf(&ib, "((_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || "
-                      "sp_is_exc_subclass_cls(_t%d.cls_id))) ? ", tv, tv, tv, tv);
-      emit_exc_text_handle(c, id, e, &ib);
-      buf_printf(&ib, " : sp_String_new_shared(%s))", nb->p);
-    }
     else if (wrap_h && !is_raise) buf_printf(&ib, "SP_STR_HDL(%s)", nb->p);
     /* an arm typed boxed (a generic entry's, or the builtin arm of a send
        split, whose call joins the top-level def's answer) is boxed by the C
@@ -10741,15 +10720,10 @@ static void emit_poly_route_arg(Compiler *c, int node, TyKind ty, int th, int tn
   free(val.p);
 }
 /* The box an `equal?` operand of a boxed receiver is held in
-   (poly_identity_operand, operand_binds_identity_box): an exception's
-   message asked its identity (exc_message_identity_operand) is the box its
-   identity is (emit_exc_message_idbox), as the identity face renders it
-   where no class defines equal? (emit_str_equal), where its bytes boxed
-   were a copy the receiver's box of the message's String never equals;
-   any other is the box that keeps its handle (emit_boxed). */
+   (poly_identity_operand, operand_binds_identity_box): the box that keeps
+   its handle (emit_boxed). */
 static void emit_identity_operand_box(Compiler *c, int v, Buf *b) {
-  if (exc_message_identity_operand(c, v)) emit_exc_message_idbox(c, v, b);
-  else emit_boxed(c, v, b);
+  emit_boxed(c, v, b);
 }
 static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int boxed, int tn, int ran, Buf *b) {
   Buf pre = {0}, val = {0};

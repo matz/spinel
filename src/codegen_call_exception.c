@@ -227,11 +227,6 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   if (recv >= 0 && is_exception_message(name) && (argc || nt_ref(nt, id, "block") >= 0) &&
       repr_of(c, recv).exc && exc_has_user_msg_override(c) && emit_exc_bound_send(c, id, recv, b)) return 1;
   if (sp_streq(name, "detailed_message") && emit_exc_detailed_options(c, id, recv, argc, argv, b)) return 1;
-  /* A marked message read takes the existing exception handle route,
-     including a rescued variable specialized to an exception subclass. */
-  if (is_exception_message(name) &&
-      (repr_of(c, id).handle || repr_of(c, id).demand) && strbuf_route_exc_message(c, id))
-    return emit_strbuf_route(c, id, b);
   /* A specialized rescue var (`rescue MyError => e`, MyError carrying ivars)
      is typed as the subclass object so `e.<ivar>` reads work. Its
      exception-shaped queries still route through the base sp_Exception helpers
@@ -530,14 +525,17 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         buf_printf(b, " : sp_poly_to_s(sp_poly_exc_acc_m(_t%d, \"%s\")); })", t, name);
         return 1;
       }
-      /* message and the two renderings infer TY_STRING: unwrap the boxed
-         accessor result */
-      int unwrap = repr_of(c, id).as_ty == TY_STRING;
-      if (unwrap) buf_puts(b, "sp_poly_to_s(");
+      /* message and the two renderings infer TY_STRING (or TY_STRBUF): unwrap
+         the boxed accessor result */
+      Repr er = repr_of(c, id);
+      int unwrap_s = er.as_ty == TY_STRING;
+      int unwrap_h = er.as_ty == TY_STRBUF;
+      if (unwrap_s) buf_puts(b, "sp_poly_to_s(");
+      else if (unwrap_h) buf_puts(b, "sp_poly_as_strbuf(");
       buf_printf(b, "sp_poly_exc_acc_m(");
       emit_expr(c, recv, b);
       buf_printf(b, ", \"%s\")", name);
-      if (unwrap) buf_puts(b, ")");
+      if (unwrap_s || unwrap_h) buf_puts(b, ")");
       return 1;
     }
   }

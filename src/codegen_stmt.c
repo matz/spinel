@@ -1691,235 +1691,6 @@ int strbuf_freeze_leaf(Compiler *c, int v) { return strbuf_freeze_leaf_d(c, v, 0
 int strbuf_assign_route(Compiler *c, int v) { return strbuf_assign_route_d(c, v, 0); }
 static int strbuf_cond_arm_any(Compiler *c, int v, int (*leaf)(Compiler *, int), int deep);
 static int strbuf_cond_arm_any_in(Compiler *c, int v, unsigned extra, int (*leaf)(Compiler *, int), int deep);
-/* --share-strings: v is an exception's #message or #to_s, read off a receiver
-   typed as an exception, answering a String */
-static int exc_text_call_on(Compiler *c, int v, int boxed) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int recv = nt_ref(nt, v, "receiver");
-  if (!nm || recv < 0 || !is_exception_message(nm) ||
-      nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0) return 0;
-  TyKind rt = comp_ntype(c, recv);
-  if (comp_ntype(c, v) != TY_STRING && comp_ntype(c, v) != TY_STRBUF) return 0;
-  if (!boxed) return repr_of(c, recv).exc;
-  if (rt != TY_POLY) return 0;
-  /* (a program with no exception class of its own: no walk below finds one) */
-  { int nxs = 0; (void)comp_exc_subclasses(c, &nxs); if (nxs == 0) return 0; }
-  /* a boxed receiver is claimed only where the classes it can hold (the
-     boxed-receiver walk) include an exception class */
-  int nk = 0;
-  const int *ks = poly_recv_classes(c, v, &nk);
-  for (int i = 0; ks && i < nk; i++)
-    if (class_is_exc_subclass(c, ks[i])) return 1;
-  /* (the walk lists no builtin value, and an exception of a class of the
-     program's own is boxed as the builtin's: an exception class's arm of
-     the dispatch plan says one can reach the call) */
-  const PolyPlan pp = cplan_poly_arms(c, v);
-  for (int i = 0; ks && i < pp.n; i++)
-    if (pp.arm[i].key >= 0 && pp.arm[i].key < c->nclasses && class_is_exc_subclass(c, pp.arm[i].key)) return 1;
-  /* (a box the walk cannot follow, an Array's element an exception was
-     pushed into, can hold an exception of any of the program's classes:
-     the route tests the box at run time) */
-  if (!ks) { int nxs = 0; (void)comp_exc_subclasses(c, &nxs); return nxs > 0; }
-  return 0;
-}
-static int exc_text_call(Compiler *c, int v) { return exc_text_call_on(c, v, 0); }
-/* --share-strings: an exception's #message read off a boxed receiver every
-   class of which (the boxed-receiver walk) is an exception class or answers
-   #message through a reader, where no class of the program's own that is
-   not one defines a #message method: the exception in the box answers as a
-   typed receiver does
-   (emit_exc_message_boxed). #to_s is left out: a boxed String's is the
-   String itself. */
-/* Can every class the boxed receiver of call v holds (the boxed-receiver
-   walk) be an exception class? */
-static int exc_boxed_all_exceptions(Compiler *c, int v) {
-  int nk = 0;
-  const int *ks = poly_recv_classes(c, nt_paren_single(c->nt, v), &nk);
-  if (!ks || nk <= 0) return 0;
-  for (int i = 0; i < nk; i++)
-    if (!class_is_exc_subclass(c, ks[i])) return 0;
-  return 1;
-}
-int exc_message_boxed_call(Compiler *c, int v) {
-  v = nt_paren_single(c->nt, v);
-  if (!exc_text_call_on(c, v, 1) || is_to_s_name(nt_str(c->nt, v, "name"))) return 0;
-  int nk = 0;
-  const int *ks = poly_recv_classes(c, v, &nk);
-  if (ks && nk <= 0) return 0;
-  /* (a class that answers #message through a reader, a Struct member
-     included, takes the call's boxed read, which keeps the field's handle;
-     where the walk cannot tell the classes, any of the program's can be in
-     the box, which the loop below judges) */
-  for (int i = 0; ks && i < nk; i++)
-    if (!class_is_exc_subclass(c, ks[i]) && !call_attr_target(c, v, ks[i], "message", CT_ATTR, NULL)) return 0;
-  /* (a survey of the program's classes, no call's question) */
-  mtab_enter(c);
-  for (int k = 0; k < c->nclasses; k++)
-    if (!class_is_exc_subclass(c, k) && call_target(c, -1, k, "message", CT_OWN | CT_SHARED, NULL) >= 0) {
-      mtab_leave(c);
-      return 0;
-    }
-  mtab_leave(c);
-  return 1;
-}
-/* --share-strings: an exception's #message or #to_s with no override of
-   the program's own: the String the exception was raised with, which it
-   holds as a handle when the String is shared (sp_exc_kept_message_handle,
-   which keeps a message that was given and builds the class name of one
-   that was not afresh each time).
-   The override dispatcher returns its Ruby value directly.
-   The read is that handle only where the share facts say the message is
-   shared or changed in place (share_node_shares); anywhere else it is the
-   plain read, which every other read of the same message agrees with. */
-int strbuf_route_exc_message(Compiler *c, int v) {
-  /* A dispatch exclusively to Ruby exception methods already carries
-     their result. Other receivers may need the accessor fallback. */
-  return exc_text_call(c, v) ||
-          (exc_message_boxed_call(c, v) &&
-           (!repr_call_returns_handle(c, nt_paren_single(c->nt, v)) || !exc_boxed_all_exceptions(c, v)));
-}
-/* A typed String consumer takes the result of the same dispatch as a
-   boxed Ruby consumer. A builtin read retains the exception's message. */
-void emit_exc_text_handle(Compiler *c, int v, const char *e, Buf *b) {
-  if (exc_has_user_msg_override(c)) {
-    int message = !is_to_s_name(nt_str(c->nt, v, "name"));
-    buf_printf(b, "sp_poly_as_strbuf(sp_user_exc_%s_v((sp_Exception *)(%s)))", message ? "message" : "to_s", e);
-  }
-  else buf_printf(b, "sp_exc_stored_message_handle((sp_Exception *)(%s))", e);
-}
-/* exc_message_boxed_call's read: the exception in the box answers its
-   handle; any other value the call's own boxed read, which raises
-   NoMethodError for a builtin one. */
-static void emit_exc_message_boxed(Compiler *c, int v, Buf *b) {
-  int t = ++g_tmp, recv = nt_ref(c->nt, v, "receiver");
-  char e[48];
-  snprintf(e, sizeof e, "_b%d.v.p", t);
-  buf_printf(b, "({ sp_RbVal _b%d = ", t);
-  emit_expr(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_b%d); (_b%d.tag == SP_TAG_OBJ && _b%d.v.p && "
-                "(_b%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_b%d.cls_id))) ? ", t, t, t, t, t);
-  emit_exc_text_handle(c, v, e, b);
-  /* a box of no exception: where every class the box can hold is an
-     exception class, only a builtin value reaches here, which has no
-     #message */
-  if (exc_boxed_all_exceptions(c, v)) {
-    buf_printf(b, " : (sp_raise_nomethod(sp_nomethod_msg(\"message\", _b%d)), (sp_String *)NULL); })", t);
-    return;
-  }
-  buf_puts(b, " : sp_poly_as_strbuf(");
-  /* (the call read as a box, its handle marks lifted: read as the String
-     it is typed, or under the demand, it is this route again) */
-  int mark = view_bind(recv, "_b%d", t);
-  int sb = view_push_repr(c, v, VR_STRBUF_BOX, 0), sd = view_push_repr(c, v, VR_HANDLE_DEMAND, 0);
-  int sv = view_push(c, v, TY_POLY);
-  emit_expr(c, v, b);
-  view_pop(c, sv);
-  view_pop(c, sd);
-  view_pop(c, sb);
-  view_unbind(mark);
-  buf_puts(b, "); })");
-}
-/* --share-strings: `x.message` on a box, with no `message` of the program's
-   own and no override of an exception's text: an exception in the box
-   answers the message it keeps as its handle, as a typed receiver's does
-   (strbuf_route_exc_message), and any other value raises NoMethodError
-   (sp_poly_exc_acc). Taken only where the share facts say the message is
-   shared or changed in place, as the typed receiver's route is. */
-int strbuf_route_boxed_exc_message(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int recv = nt_ref(nt, v, "receiver"), tg[CPT_MAX];
-  TyKind vt = comp_ntype(c, v);
-  return nm && is_exception_message(nm) && !is_to_s_name(nm) && recv >= 0 && nt_ref(nt, v, "arguments") < 0 &&
-         nt_ref(nt, v, "block") < 0 && (ty_is_string(vt)) && repr_of(c, recv).kind == RK_BOXED &&
-         call_target(c, v, -1, nm, CT_TOP, NULL) < 0 && cplan_targets(c, v, tg, CPT_MAX) == 0 && !exc_has_user_msg_override(c);
-}
-/* --share-strings: `e.message` / `e.to_s` as an operand compared by identity
-   (equal?, object_id). Its identity is the box sp_poly_equal and
-   sp_poly_identity_ptr read: asked of the dispatcher's _id form when the
-   program overrides the text, else of the stored message
-   (sp_exc_message_idbox). Neither attaches a handle: a handle attached by
-   the read would turn every later plain read of the same message into a copy
-   of it. */
-int exc_message_identity_operand(Compiler *c, int v) {
-  return exc_text_call(c, v) || exc_text_call_on(c, v, 1);
-}
-/* --share-strings: `x.message` / `x.to_s` on a box (exc_text_call_on's
-   call shape, the receiver boxed), whatever the box can hold: its
-   identity box (emit_exc_message_idbox) tests the box at run time, and an
-   exception in it answers the message it keeps, any other value the read
-   the call makes. */
-static int exc_message_box_operand(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int recv = nt_ref(nt, v, "receiver");
-  return nm && recv >= 0 && is_exception_message(nm) && nt_ref(nt, v, "arguments") < 0 &&
-         nt_ref(nt, v, "block") < 0 && (comp_ntype(c, v) == TY_STRING || comp_ntype(c, v) == TY_STRBUF) &&
-         repr_of(c, recv).kind == RK_BOXED;
-}
-/* The identity box of exception message operand v (exc_message_identity_operand);
-   the receiver and the text are each evaluated once. */
-void emit_exc_message_idbox(Compiler *c, int v, Buf *b) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  int t = ++g_tmp, recv = nt_ref(nt, v, "receiver");
-  int message = !is_to_s_name(nt_str(nt, v, "name"));
-  int overridden = exc_has_user_msg_override(c);
-  char ask[96];
-  if (overridden) snprintf(ask, sizeof ask, "sp_user_exc_%s_v", message ? "message" : "to_s");
-  else snprintf(ask, sizeof ask, "sp_exc_message_idbox");
-  if (exc_message_box_operand(c, v)) {
-    /* a boxed receiver: an exception in the box is asked its identity, as a
-       typed receiver is; a String's to_s is the String itself, and any other
-       value keeps the read the call makes */
-    buf_printf(b, "({ sp_RbVal _b%d = ", t);
-    emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_b%d); (_b%d.tag == SP_TAG_OBJ && _b%d.v.p && "
-                  "(_b%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_b%d.cls_id))) ? "
-                  "%s((sp_Exception *)_b%d.v.p) : ", t, t, t, t, t, ask, t);
-    if (!message) buf_printf(b, "(sp_poly_is_strbuf(_b%d) || sp_rbval_is_string(_b%d)) ? _b%d : ", t, t, t);
-    int mark = view_bind(recv, "_b%d", t);
-    /* the read is this arm's alone: a conversion in it is not hoisted ahead
-       of the call, where it would run beside the identity ask */
-    ConvHold *hold = g_conv_hold;
-    g_conv_hold = NULL;
-    /* (#message's other classes answer through their readers, whose boxes
-       keep the fields' handles: the call read as a box, as
-       emit_exc_message_boxed's fallback reads it) */
-    if (message && exc_message_boxed_call(c, v)) {
-      int sb = view_push_repr(c, v, VR_STRBUF_BOX, 0), sd = view_push_repr(c, v, VR_HANDLE_DEMAND, 0);
-      int sv = view_push(c, v, TY_POLY);
-      emit_expr(c, v, b);
-      view_pop(c, sv);
-      view_pop(c, sd);
-      view_pop(c, sb);
-    }
-    else {
-      /* (this arm runs for what is no exception: its to_s is a String of
-         its own, no copy of one the rule shares, and its #message the read
-         the call makes) */
-      emit_boxed(c, v, b);
-    }
-    g_conv_hold = hold;
-    view_unbind(mark);
-    buf_puts(b, "; })");
-    return;
-  }
-  buf_printf(b, "({ sp_Exception *_e%d = (sp_Exception *)(", t);
-  emit_expr(c, recv, b);
-  buf_printf(b, "); SP_GC_ROOT(_e%d); ", t);
-  int mark = view_bind(recv, "_e%d", t);
-  if (cplan_nil(c, v) == CN_RAISE) emit_nil_cold_test(c, v, recv, b);
-  view_unbind(mark);
-  buf_printf(b, "%s(_e%d); })", ask, t);
-}
 static int strbuf_chain_over_route(Compiler *c, int v, int cb, int depth) {
   int args[32];
   return cb != nt_paren_single(c->nt, v) && strbuf_route_operand(c, cb) >= 0 &&
@@ -1929,8 +1700,7 @@ static int strbuf_chain_over_route(Compiler *c, int v, int cb, int depth) {
 /* Does value v hand over a String the rule shares as the handle itself: a
    slot holding it, or a route over one? */
 int strbuf_route_carries(Compiler *c, int v, int depth) {
-  if (repr_call_returns_handle(c, v) ||
-      strbuf_route_exc_message(c, v) || strbuf_route_boxed_exc_message(c, v)) return 1;
+  if (repr_call_returns_handle(c, v)) return 1;
   if (strbuf_assign_leaf(c, v) || strbuf_bang_leaf(c, v)) return 1;
   /* a receiver-answering method on a value route over a handle:
      the route's handle (emit_bang_self_handle) */
@@ -2017,83 +1787,6 @@ int emit_strbuf_route(Compiler *c, int v, Buf *b) {
     view_pop(c, sd);
     return 1;
   }
-  if (strbuf_route_exc_message(c, v)) {
-    v = nt_paren_single(c->nt, v);
-    if (!exc_text_call(c, v)) {
-      emit_exc_message_boxed(c, v, b);
-      return 1;
-    }
-    /* `cause&.message`: nil for a nil exception */
-    int safe = nt_safe_nav(nt, v);
-    if (exc_has_user_msg_override(c)) {
-      int t = ++g_tmp, recv = nt_ref(nt, v, "receiver");
-      buf_printf(b, "({ sp_Exception *_e%d = (sp_Exception *)(", t);
-      emit_expr(c, recv, b);
-      buf_printf(b, "); SP_GC_ROOT(_e%d); ", t);
-      int mark = view_bind(recv, "_e%d", t);
-      if (!safe && cplan_nil(c, v) == CN_RAISE) emit_nil_cold_test(c, v, recv, b);
-      view_unbind(mark);
-      char e[32];
-      snprintf(e, sizeof e, "_e%d", t);
-      if (safe) buf_printf(b, "!_e%d ? NULL : ", t);
-      emit_exc_text_handle(c, v, e, b);
-      buf_puts(b, "; })");
-      return 1;
-    }
-    if (safe) {
-      int t = ++g_tmp;
-      buf_printf(b, "({ sp_Exception *_e%d = (sp_Exception *)(", t);
-      emit_expr(c, nt_ref(nt, v, "receiver"), b);
-      buf_printf(b, "); _e%d ? sp_exc_kept_message_handle(_e%d) : NULL; })", t, t);
-      return 1;
-    }
-    buf_puts(b, "sp_exc_kept_message_handle((sp_Exception *)(");
-    emit_expr(c, nt_ref(nt, v, "receiver"), b);
-    buf_puts(b, "))");
-    return 1;
-  }
-  if (strbuf_route_boxed_exc_message(c, v)) {
-    /* an exception in the box: the message it keeps as its handle; any
-       other value: the read the call makes, which raises */
-    v = nt_paren_single(c->nt, v);
-    int t = ++g_tmp, recv = nt_ref(nt, v, "receiver");
-    buf_printf(b, "({ sp_RbVal _b%d = ", t);
-    emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_b%d); ", t);
-    /* the other arm reads the receiver as _b, declared here: what it puts
-       ahead of its value (a safe-navigation call's held receiver) is kept
-       in this expression, on that arm's path, not hoisted out of _b's
-       scope */
-    Buf ab, pb; memset(&ab, 0, sizeof ab); memset(&pb, 0, sizeof pb);
-    Buf *sv_pre = g_pre; g_pre = &pb;
-    int mark = view_bind(recv, "_b%d", t);
-    int sv = view_push_repr(c, v, VR_STRBUF_BOX, 0), sd = view_push_repr(c, v, VR_HANDLE_DEMAND, 0);
-    int st = view_push(c, v, TY_STRING);
-    emit_expr(c, v, &ab);
-    view_pop(c, st); view_pop(c, sd); view_pop(c, sv);
-    view_unbind(mark);
-    g_pre = sv_pre;
-    if (pb.len > 0) {
-      buf_printf(b, "sp_String *_h%d; if (_b%d.tag == SP_TAG_OBJ && _b%d.v.p && (_b%d.cls_id == SP_BUILTIN_EXCEPTION || "
-                    "sp_is_exc_subclass_cls(_b%d.cls_id))) _h%d = sp_exc_kept_message_handle((sp_Exception *)_b%d.v.p);\n"
-                    "else {\n%s_h%d = ", t, t, t, t, t, t, t, pb.p, t);
-      str_new_handle_open(b);
-      buf_puts(b, ab.p ? ab.p : "NULL");
-      str_new_handle_close(b);
-      buf_printf(b, ";\n} _h%d; })", t);
-    }
-    else {
-      buf_printf(b, "(_b%d.tag == SP_TAG_OBJ && _b%d.v.p && (_b%d.cls_id == SP_BUILTIN_EXCEPTION || "
-                    "sp_is_exc_subclass_cls(_b%d.cls_id))) ? sp_exc_kept_message_handle((sp_Exception *)_b%d.v.p) : ",
-                 t, t, t, t, t);
-      str_new_handle_open(b);
-      buf_puts(b, ab.p ? ab.p : "");
-      str_new_handle_close(b);
-      buf_puts(b, "; })");
-    }
-    free(ab.p); free(pb.p);
-    return 1;
-  }
   int x = strbuf_route_operand(c, v);
   if (repr_boxed_to_s_operand(c, v) >= 0 && cplan_user(c, v).dispatch != CP_NONE) {
     /* The ordinary dispatch keeps each selected arm's own answer. */
@@ -2124,10 +1817,6 @@ int emit_strbuf_route(Compiler *c, int v, Buf *b) {
        hoisted ahead of the held box. */
     int sn = nt_safe_nav(nt, v), sn_skip = g_sn_skip;
     if (sn) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_String *)NULL : ", t);
-    if (repr_boxed_to_s_operand(c, v) >= 0)
-      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || "
-                    "sp_is_exc_subclass_cls(_t%d.cls_id))) ? sp_exc_kept_message_handle((sp_Exception *)_t%d.v.p) : ",
-                 t, t, t, t);
     if (!native) str_new_handle_open(b);
     int mark = view_bind_temp(x, t);
     int sv = view_push_repr(c, v, VR_STRBUF_BOX, 0);
@@ -2294,8 +1983,6 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
    raises for a nil s), `String(s)` and an exception's text? Every other one
    can answer nil. */
 static int strbuf_route_nonnil(Compiler *c, int v) {
-  /* `e&.message` answers nil for a nil e, as the route does (`cause&.message`) */
-  if (strbuf_route_exc_message(c, v)) return !nt_safe_nav(c->nt, nt_paren_single(c->nt, v));
   /* A fresh user return may be nil, unlike the builtin conversion. */
   if (repr_boxed_to_s_operand(c, nt_paren_single(c->nt, v)) >= 0) return 0;
   /* `s&.to_s` answers nil for a nil s, where `s.to_s` answers "". */
@@ -2393,7 +2080,17 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
      conditional's arms keeps an arm's own parentheses as its receiver) */
   int th = ran_first_handle(recv);
   if (th < 0) th = ran_first_handle(nt_paren_single(c->nt, recv));
-  if (th >= 0) { buf_printf(b, "_t%d", th); return 1; }
+  if (th >= 0) {
+    const char *rn = nt_str(c->nt, id, "name");
+    int safe_skip = nt_safe_nav(c->nt, id) && g_sn_skip == id;
+    if (!recv_never_nil(c, recv) && nt_safe_nav(c->nt, id) && !safe_skip) return 0;
+    if (recv_never_nil(c, recv) || safe_skip || (rn && is_nil_method(rn)))
+      buf_printf(b, "_t%d", th);
+    else
+      buf_printf(b, "(SP_UNLIKELY(!_t%d) ? (sp_nil_recv_raise(\"%s\"), (sp_String *)NULL) : _t%d)",
+                 th, rn ? rn : "", th);
+    return 1;
+  }
   /* a receiver a head ran into its bytes alone has no handle to give (the
      operand-order rewrite's trial binding has run nothing: the route runs
      the receiver here, and the rewrite, its temp unread, steps aside) */

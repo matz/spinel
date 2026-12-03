@@ -137,11 +137,10 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b) {
   g_one_held = sv_oh;
 }
 
-/* Is v an operand whose identity is a String's: typed a String, or an
-   exception's message asked its identity? */
+/* Is v an operand whose identity is a String's? */
 static int str_identity_operand(Compiler *c, int v) {
   TyKind t = comp_recv_type(c, v);
-  return ty_is_string(t) || exc_message_identity_operand(c, v);
+  return ty_is_string(t);
 }
 
 /* The call plan has selected the builtin identity comparison. */

@@ -7995,6 +7995,7 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
   if (mod >= 0 && mod < c->nclasses &&
       !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod))
     return exact ? 0 : tmc_prog_module_in_builtin(c, self_cls, mod);
+  if (cn && !strncmp(cn, "Thread::", 8) && is_thread_class_name(cn + 8)) cn += 8;
   if (sp_streq(cn, self_cls)) return 1;
   if (exact) return 0;
   if (is_object_root(cn)) return 1;

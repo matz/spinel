@@ -374,6 +374,9 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
   { char qbuf[192]; int qci = -1;
     const char *qcn = isa_match_class(c, argv[0], qbuf, sizeof qbuf, &qci);
     if (!qcn) qcn = key_name(c, argv[0]);
+    if (qcn && (qci < 0 || class_is_builtin_class_reopen(c, qci)) &&
+        !strncmp(qcn, "Thread::", 8) && is_thread_class_name(qcn + 8))
+      qcn += 8;
     if (eff_rt == TY_QUEUE && qcn && (qci < 0 || class_is_builtin_class_reopen(c, qci)) &&
         (is_queue_class_name(qcn))) {
       int tq3 = ++g_tmp;

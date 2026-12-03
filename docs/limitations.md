@@ -1906,7 +1906,9 @@ The members of a class `Struct.new` or `Data.define` makes are fixed at
 compile time, so each member name has to be one the compiler can compute: a
 Symbol or String literal, an expression over literals the compiler runs
 ahead of time (`[:x, 1][0]`, `"ab".to_sym`, a conditional over literals), a
-local whose every write in the scope is the same such name, or a splat of a
+local whose every write in the scope is the same such name, a call at the top
+level of a method of main that answers such a name (`def name = :n`, written
+ahead of the call and the program's only method of the name), or a splat of a
 list it can read (an Array literal of Symbols, `%w[a b].map(&:to_sym)`,
 directly or through a constant or a local). A member argument it cannot
 compute, a single name (`m = :x; m = nil if ARGV.size > 99; Struct.new(m,

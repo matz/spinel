@@ -8,3 +8,4 @@
 [:f3_main, main]
 [:f3_expl, :own]
 [:f3_expl_priv]
+[:f4_top_ivar, [0, 10], 70]

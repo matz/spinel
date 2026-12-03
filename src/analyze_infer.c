@@ -7106,10 +7106,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         call_target(c, id, s->class_id, name, 0, NULL) < 0)
       { *out = TY_BOOL; return 1; }
   }
-  /* `require path` with a path known only at run time (sp_require_computed):
-     a feature the program was compiled with is loaded already, which CRuby
-     answers false, and any other raises LoadError -- a Boolean, so
-     `if require(backend)` (metrics' Config#require_backend) is a condition */
+  /* `require path` with a path known only at run time (sp_require_search):
+     loads a compiled feature or answers false when loaded already, and raises
+     LoadError for any other -- a Boolean, so `if require(backend)` is a condition */
   if (recv < 0 && argc == 1 && sp_streq(name, "require") && nt_kind(c->nt, argv[0]) != NK_StringNode &&
       nt_kind(c->nt, argv[0]) != NK_SplatNode && call_target(c, id, -1, name, CT_TOP, NULL) < 0 &&
       !cplan_kernel_owned_in_tree(c, id))

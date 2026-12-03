@@ -101,7 +101,7 @@ static long long prog_node_src_file(const NodeTable *nt, int node) {
   long long s = nt_int(nt, node, "node_src_file", -1);
   return s >= 0 ? s : nt_int(nt, node, "node_file", -1);
 }
-static int prog_graph_file_of(const NodeTable *nt, int node) {
+static int prog_file_of(const NodeTable *nt, int node) {
   long long fid = prog_node_src_file(nt, node);
   for (int f = 0; fid >= 0 && f < nt_nroots(nt); f++)
     if (prog_node_src_file(nt, nt_root(nt, f)) == fid) return f;
@@ -115,7 +115,7 @@ static int prog_stamp_deferred(Compiler *c, int f, unsigned char *state) {
   if (state[f]) return state[f] == 3;
   state[f] = 1;
   int by = prog_load_by(c, f), d = 1;
-  if (by >= 0) d = nt_int(nt, by, "req_deferred", 0) || prog_stamp_deferred(c, prog_graph_file_of(nt, by), state);
+  if (by >= 0) d = nt_int(nt, by, "req_deferred", 0) || prog_stamp_deferred(c, prog_file_of(nt, by), state);
   state[f] = d ? 3 : 2;
   if (d) nt_node_set_int(nt, nt_root(nt, f), "load_deferred", 1);
   return d;
@@ -183,6 +183,15 @@ int prog_rescue_sure(const NodeTable *nt, int st) {
   int r = st >= 0 ? (int)nt_int(nt, st, "rescue_sure", 0) : 0;
   return r ? r - 1 : PROG_RS_MAY;
 }
+/* `require path` CallNode with one argument that is no String literal: its path
+   is known only at run time (sp_require_search). */
+int require_is_computed(const NodeTable *nt, int id) {
+  const char *cn = nt_str(nt, id, "name");
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 ||
+      !cn || !is_require_name(cn) || is_require_relative_name(cn)) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac == 1 && nt_kind(nt, av[0]) != NK_StringNode && nt_kind(nt, av[0]) != NK_SplatNode;
+}
 /* Does the program need the run-time $LOAD_PATH to start as CRuby's does
    (sp_load_path_seed)? It does (the entry's root carries the
    directories) where it has a require of a set of files, which searches the
@@ -191,6 +200,8 @@ int prog_load_path_seeded(const NodeTable *nt) {
   if (!nt_str(nt, nt_root(nt, 0), "load_root")) return 0;
   NT_FOREACH_KIND(nt, NK_LoadNode, id)
     if (is_load_how_set(nt_str(nt, id, "how"))) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    if (require_is_computed(nt, id)) return 1;
   NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, id)
     if (is_load_path_global(nt_str(nt, id, "name"))) return 1;
   return 0;
@@ -512,6 +523,9 @@ static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char 
     if (f > 0 && f < n) has[f] = 1;
     else if (is_load_how_native(nt_str(nt, id, "how"))) native(ud, id);
   }
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    if (seen[id] && require_is_computed(nt, id))
+      for (int t = 1; t < n; t++) has[t] |= live[t];
 }
 
 /* Which required files run a function of their own when loaded
@@ -578,6 +592,8 @@ int prog_load_sets_flag(Compiler *c, int id) {
       SP_VEC_ENSURE(feat, capfeat, nfeat + 1, 8);
       feat[nfeat++] = path;
     }
+    NT_FOREACH_KIND(nt, NK_CallNode, v)
+      if (seen[v] && require_is_computed(nt, v)) open = 1;
     NT_FOREACH_KIND(nt, NK_LoadNode, v) {
       int f = (int)nt_int(nt, v, "target_file", -1);
       const char *path = nt_str(nt, v, "path");
@@ -1534,7 +1550,7 @@ static int prog_file_earliest(Compiler *c, const int *parent, const int *pos, co
     int may = (int)nt_int(nt, id, "target_file", -1) == f || prog_load_open(nt, id);
     for (int k = 0, nc = prog_load_ncand(nt, id); k < nc && !may; k++) may = prog_load_cand(nt, id, k) == f;
     if (!may) continue;
-    int from = prog_graph_file_of(nt, id);
+    int from = prog_file_of(nt, id);
     int cyc = 0;
     for (int k = 0; k <= depth && !cyc; k++) cyc = asking[k] == from;
     if (cyc) continue;
@@ -1781,7 +1797,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
       int ts = prog_top_stmt_of(c, parent, id), sp = ts >= 0 ? pos[ts] : -1;
       if (sp < 0) {
         int asking[32];
-        sp = prog_file_earliest(c, parent, pos, seen, prog_graph_file_of(nt, id), asking, 0);
+        sp = prog_file_earliest(c, parent, pos, seen, prog_file_of(nt, id), asking, 0);
       }
       for (int k = 0; k < (open ? n - 1 : nc); k++) {
         int f = open ? k + 1 : prog_load_cand(nt, id, k), l = f > 0 && f < n && (open ? live[f] : 1) ? prog_load_by(c, f) : -1;

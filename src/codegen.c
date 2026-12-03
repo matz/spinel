@@ -26315,6 +26315,7 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
   int n = nt_nroots(nt), open = 0;
   NT_FOREACH_KIND(nt, NK_LoadNode, id)
     if (prog_load_open(nt, id)) { Scope *s = comp_scope_of(c, id); open |= !s || s->reachable; }
+  open |= require_is_computed_any(c);
   if (!open) return;
   Buf t; memset(&t, 0, sizeof t);
   int count = 0;
@@ -26872,7 +26873,6 @@ char *codegen_program(const NodeTable *nt) {
   if (c->ngvars || c->nconsts) buf_puts(&b, "\n");
 
   emit_exc_subclass_table(c, &b);
-  emit_required_features(c, &b);
 
   /* GC marking for the file-scope statics above: heap objects reachable
      only through a global/constant/class-ivar slot would otherwise be

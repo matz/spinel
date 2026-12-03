@@ -6113,19 +6113,6 @@ sp_StrArray *sp_get_ARGV(void) {
   return sp_argv_array_cache;
 }
 sp_StrArray *sp_loaded_features_cache = NULL;
-void sp_require_computed(const char *path, const char *const *features, int n) {
-  if (!path) path = "";
-  size_t pl = strlen(path);
-  if (pl > 3 && strcmp(path + pl - 3, ".rb") == 0) pl -= 3;
-  for (int i = 0; i < n; i++) {
-    const char *f = features[i];
-    size_t fl = strlen(f);
-    if (fl > pl) continue;
-    if (memcmp(path + pl - fl, f, fl) != 0) continue;
-    if (fl == pl || path[pl - fl - 1] == '/') return;
-  }
-  sp_raise_load_error(path);
-}
 /* Is `bare` one of the newline-separated features in `list`? */
 static int sp_require_has(const char *list, const char *bare) {
   size_t bl = strlen(bare);

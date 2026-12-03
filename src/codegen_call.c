@@ -4602,6 +4602,16 @@ static void emit_lazy_each_step(Compiler *c, int block, const char *value, const
   emit_iter_step_body(c, block, g_pre, indent + 1);
   emit_indent(g_pre, indent); buf_puts(g_pre, "}\n");
 }
+/* A count a lazy stage takes (each_slice's, first's, take's, with_index's
+   offset) as the sp_int its temp holds: an Integer is its value, and any
+   other value (a local that may hold another kind) converts as CRuby's
+   NUM2LONG does, a TypeError for one that is no number. */
+static Buf lazy_count_buf(Compiler *c, int node) {
+  if (comp_ntype(c, node) == TY_INT) return expr_buf(c, node);
+  Buf b; memset(&b, 0, sizeof b);
+  emit_int_expr(c, node, &b);
+  return b;
+}
 static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b);
 /* (a source the chain's local keeps is bound to its read for the
    emission, and unbound after it) */
@@ -4824,13 +4834,13 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     if (ops[oi].kind == OP_WITHINDEX) {
       ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
       Buf ob; memset(&ob, 0, sizeof ob);
-      if (ops[oi].arg >= 0) { Buf t = expr_buf(c, ops[oi].arg); buf_puts(&ob, t.p ? t.p : "0"); free(t.p); }
+      if (ops[oi].arg >= 0) { Buf t = lazy_count_buf(c, ops[oi].arg); buf_puts(&ob, t.p ? t.p : "0"); free(t.p); }
       buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].cnt, ob.p ? ob.p : "0");
       free(ob.p);
       continue;
     }
     if (ops[oi].kind == OP_EACHSLICE || ops[oi].kind == OP_EACHCONS) {
-      Buf ab = expr_buf(c, ops[oi].arg);
+      Buf ab = lazy_count_buf(c, ops[oi].arg);
       ops[oi].lim = ++g_tmp; emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].lim, ab.p ? ab.p : "0"); free(ab.p);
       ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
@@ -4839,7 +4849,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       continue;
     }
     if (ops[oi].kind != OP_TAKE && ops[oi].kind != OP_DROP) continue;
-    Buf ab = expr_buf(c, ops[oi].arg);
+    Buf ab = lazy_count_buf(c, ops[oi].arg);
     ops[oi].lim = ++g_tmp; emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].lim, ab.p ? ab.p : "0"); free(ab.p);
     ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
@@ -4850,7 +4860,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     tn = ++g_tmp; emit_indent(g_pre, g_indent);
     if (count_node >= 0) {
       if (ie_cnt) { g_cg.self = ie_in; ie_frame_scope(c, ie_sw, 0, &ie_mv); }
-      Buf nb = expr_buf(c, count_node);
+      Buf nb = lazy_count_buf(c, count_node);
       if (ie_cnt) { g_cg.self = ie_out; ie_frame_scope(c, ie_sw, 1, &ie_mv); }
       buf_printf(g_pre, "sp_int _t%d = %s;\n", tn, nb.p ? nb.p : "0"); free(nb.p);
     }

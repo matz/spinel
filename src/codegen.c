@@ -14358,9 +14358,9 @@ static int scope_ret_is_void(Compiler *c, int mi) {
    A method that answers no value is dispatched too, for its effect. Refusing
    it here is what kept a `to_json` that only raises from ever running: the
    object fell through to the reflection arm below and serialized as if the
-   method were not there, and CRuby's ArgumentError never came. The call
-   answers NULL, so the document is what it always was for a method that
-   returns -- and for one that does not, the raise is the answer. */
+   method were not there, and CRuby's ArgumentError never came. A method
+   that returns is answering nil, CRuby's TypeError; for one that does not,
+   the raise is the answer. */
 /* The reopened builtin whose own #to_json the hook dispatches: CRuby's json
    writes an Integer, a Float, a String, nil, true, false, an Array and a
    Hash itself and calls no #to_json for them, but calls it for any other
@@ -14459,13 +14459,36 @@ static int obj_to_json_method(Compiler *c, int cid, int *defc) {
 static int obj_to_json_in_chain(Compiler *c, int cid) {
   return call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, NULL) >= 0;
 }
-/* The argument the dispatch below passes a one-parameter #to_json: an empty
-   rest array, or nil of the parameter's type. */
+/* JSON::State, which the hook passes a program's #to_json as json's
+   generate passes its State: the class id, or -1 where the program makes
+   no State (its constructor is not emitted) or its initialize is another
+   shape than json.rb's `initialize(opts = nil)`. */
+static int obj_to_json_state_cls(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    if (!ci->instantiated || comp_class_is_module(c, ci) || !sp_streq(class_ruby_name(c, i), "JSON::State")) continue;
+    int im = cplan_hook_target(c, -1, i, "initialize", NULL);
+    if (cplan_rt_site(c, i) || im < 0 || c->scopes[im].nparams != 1 || c->scopes[im].blk_param ||
+        c->scopes[im].rest_idx >= 0) return -1;
+    return i;
+  }
+  return -1;
+}
+/* The argument the dispatch below passes a one-parameter #to_json, as
+   json's generate passes its State: a rest array of the walk's State
+   (sp_json_hook_args), the State for a State or poly parameter, or nil of
+   the parameter's type. */
 static const char *obj_to_json_arg(Compiler *c, int mi) {
   Scope *m = &c->scopes[mi];
-  if (m->rest_idx == 0) return ", sp_PolyArray_new()";
+  int sc = obj_to_json_state_cls(c);
+  if (m->rest_idx == 0) return sc >= 0 ? ", sp_json_hook_args(w)" : ", sp_PolyArray_new()";
   LocalVar *lv = scope_local(m, m->pnames[0]);
   static char buf[128];
+  if (sc >= 0 && lv && lv->type == TY_POLY) {
+    snprintf(buf, sizeof buf, ", sp_box_nullable_obj((void *)sp_json_hook_state(w), %d)", sc);
+    return buf;
+  }
+  if (sc >= 0 && lv && ty_is_object(lv->type) && ty_object_class(lv->type) == sc) return ", sp_json_hook_state(w)";
   snprintf(buf, sizeof buf, ", %s", default_value_from_compiler(c, lv ? lv->type : TY_POLY));
   return buf;
 }
@@ -14512,7 +14535,8 @@ static int obj_to_json_any(Compiler *c) {
 }
 
 /* The hook's call of #to_json method mi on `self`, as a statement: a
-   String answer returned as its bytes; NULL after a no-value method; any
+   String answer returned as its bytes; CRuby's TypeError for nil, the
+   answer of a no-value method; any
    other answer -- a Struct's member, an attribute that may be nil, a poly
    slot, which the analysis types boxed -- boxed and checked at run time
    (sp_json_user_answer: CRuby's TypeError for anything but a String). */
@@ -14520,7 +14544,8 @@ static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b)
   Scope *m = &c->scopes[mi];
   Buf call = {0};
   buf_printf(&call, "%s(%s%s)", mc_method(c, m), self, m->nparams == 1 ? obj_to_json_arg(c, mi) : "");
-  if (scope_ret_is_void(c, mi)) buf_printf(b, "%s; return NULL;", call.p);
+  if (scope_ret_is_void(c, mi))   /* (a nil answer: CRuby's TypeError; a raise never returns here) */
+    buf_printf(b, "%s; return sp_json_user_answer(sp_box_nil());", call.p);
   else if (m->ret == TY_STRING)   /* (a nil a String slot holds is CRuby's TypeError, not a missing answer) */
     buf_printf(b, "{ sp_String *_s = %s; return _s ? sp_strbuf_read(_s) : sp_json_user_answer(sp_box_nil()); }", call.p);
   else {
@@ -14534,10 +14559,41 @@ static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b)
 static void emit_obj_to_json_root_call(Compiler *c, int root, Buf *b) {
   emit_obj_to_json_call(c, root, "v", b);
 }
+/* The State the hook passes: a JSON::State made at the first call in the
+   walk w and kept in the walk (sp_json_walk_state, packages/json/sp_json.c,
+   which roots it), at the depth of the value, max_nesting 0 in a JSON.dump
+   walk, as json's dump options set it. */
+static void emit_obj_to_json_state(Compiler *c, Buf *b) {
+  int sc = obj_to_json_state_cls(c);
+  if (sc < 0) return;
+  ClassInfo *ci = &c->classes[sc];
+  int im = cplan_hook_target(c, -1, sc, "initialize", NULL);
+  LocalVar *lv = scope_local(&c->scopes[im], c->scopes[im].pnames[0]);
+  buf_puts(b, "extern void *sp_json_walk_state(void *);\nextern void sp_json_walk_keep(void *, void *);\n"
+              "extern int sp_json_walk_depth(void *);\nextern int sp_json_walk_dump(void *);\n");
+  buf_printf(b, "SP_UNUSED static sp_%s *sp_json_hook_state(void *w) {\n", ci->c_name);
+  buf_printf(b, "  sp_%s *st = (sp_%s *)sp_json_walk_state(w);\n", ci->c_name, ci->c_name);
+  buf_puts(b, "  if (!st) {\n");
+  buf_printf(b, "    st = sp_%s_new(%s);\n", ci->c_name, default_value_from_compiler(c, lv ? lv->type : TY_POLY));
+  buf_puts(b, "    sp_json_walk_keep(w, st);\n");
+  /* (an Integer slot is boxed under --int-overflow=promote) */
+  int mx = comp_ivar_index(ci, "@max_nesting"), dx = comp_ivar_index(ci, "@depth");
+  TyKind mt = mx >= 0 ? ci->ivar_types[mx] : TY_UNKNOWN, dt = dx >= 0 ? ci->ivar_types[dx] : TY_UNKNOWN;
+  if (mt == TY_INT || mt == TY_POLY)
+    buf_printf(b, "    if (sp_json_walk_dump(w)) st->iv_max_nesting = %s;\n", mt == TY_INT ? "0" : "sp_box_int(0)");
+  buf_puts(b, "  }\n");
+  if (dt == TY_INT || dt == TY_POLY)
+    buf_printf(b, "  st->iv_depth = %s;\n", dt == TY_INT ? "sp_json_walk_depth(w)" : "sp_box_int(sp_json_walk_depth(w))");
+  buf_puts(b, "  return st;\n}\n");
+  buf_puts(b, "SP_UNUSED static sp_PolyArray *sp_json_hook_args(void *w) {\n"
+              "  sp_PolyArray *a = sp_PolyArray_new();\n  SP_GC_ROOT(a);\n");
+  buf_printf(b, "  sp_PolyArray_push(a, sp_box_nullable_obj((void *)sp_json_hook_state(w), %d));\n  return a;\n}\n", sc);
+}
 static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   if (!g_gen_obj_to_json) return;
   int root = obj_to_json_root(c), sym_arm = 0;
-  buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v) {\n");
+  emit_obj_to_json_state(c, b);
+  buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v, void *w) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
   /* A reopened builtin's arm takes self as the reopen's method does: a
      Symbol by its tag, ahead of the switch; a Time or a Range by its
@@ -14558,7 +14614,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
         int gm = obj_to_json_guarded(c, obj_to_json_guard_cls[g][0]);
         if (gm >= 0)
           buf_printf(b, "  if (v.cls_id == %s) return sp_strbuf_read(%s(v%s));\n", obj_to_json_guard_cls[g][1],
-                     mc_method(c, &c->scopes[gm]), c->scopes[gm].nparams == 1 ? ", sp_PolyArray_new()" : "");
+                     mc_method(c, &c->scopes[gm]), c->scopes[gm].nparams == 1 ? (obj_to_json_state_cls(c) >= 0 ? ", sp_json_hook_args(w)" : ", sp_PolyArray_new()") : "");
       }
       /* (a reopened Exception, json/add/exception: every exception class's
          values, by their builtin or subclass id, ahead of the switch) */
@@ -20376,7 +20432,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (g_gen_obj_hash)
     buf_puts(b, "static sp_RbVal sp_obj_to_hash(sp_RbVal v);\n");
   if (g_gen_obj_to_json)
-    buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v);\nextern const char *sp_json_user_answer(sp_RbVal);\n");
+    buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v, void *w);\nextern const char *sp_json_user_answer(sp_RbVal);\n");
   if (g_gen_obj_to_h)
     buf_puts(b, "static sp_RbVal sp_obj_to_h(sp_RbVal v);\n");
   if (g_gen_obj_struct_values)

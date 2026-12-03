@@ -2691,6 +2691,28 @@ static int tpo_find(const TpoEntry *arr, int n, const char *name) {
   return -1;
 }
 
+/* Object's instance methods receive boxed `sp_RbVal self` rather than a
+   class struct or Toplevel's `civ_Toplevel_*` globals, so a top-level def
+   that directly accesses an ivar cannot be promoted into Object. */
+static int tpo_subtree_uses_ivar(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
+      k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableTargetNode)
+    return 1;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode)
+    return 0;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
+    if (tpo_subtree_uses_ivar(nt, nt_ref_at(nt, id, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++)
+      if (tpo_subtree_uses_ivar(nt, a[j])) return 1;
+  }
+  return 0;
+}
+
 static int tpo_subtree_reads_self(const NodeTable *nt, int id, const TpoEntry *ents, int nent) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
@@ -2942,8 +2964,11 @@ static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body,
     if (d >= 0 && !nt_int(nt, d, "kernel_def", 0)) {
       int ei = tpo_find(ents, nent, nt_str(nt, d, "name"));
       if (ei >= 0 && !ents[ei].blocked) {
-        if (tpo_subtree_reads_self(nt, nt_ref(nt, d, "body"), ents, nent) ||
-            tpo_subtree_reads_self(nt, nt_ref(nt, d, "parameters"), ents, nent))
+        if (tpo_subtree_uses_ivar(nt, nt_ref(nt, d, "body")) ||
+            tpo_subtree_uses_ivar(nt, nt_ref(nt, d, "parameters")))
+          ents[ei].blocked = 1;
+        else if (tpo_subtree_reads_self(nt, nt_ref(nt, d, "body"), ents, nent) ||
+                 tpo_subtree_reads_self(nt, nt_ref(nt, d, "parameters"), ents, nent))
           ents[ei].reads_self = 1;
         if (in_top_body) ents[ei].seen_def = 1;
         else if (ents[ei].def_public) ents[ei].late_public = 1;

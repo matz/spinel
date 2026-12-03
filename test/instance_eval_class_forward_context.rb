@@ -78,3 +78,14 @@ p [:f3_main, ie_identity]
     p [:f3_expl_priv]
   end
 end
+
+# 4. Top-level def writing a top-level ivar called inside a block alongside
+#    instance_eval must stay a Toplevel method (not promoted into Object).
+def save_top_ivar(v, &b)
+  @saved_top = b
+  yield v
+end
+
+out = []
+2.times { |i| out << save_top_ivar(i) { |n| n * 10 } }
+p [:f4_top_ivar, out, @saved_top.call(7)]

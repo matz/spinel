@@ -106,7 +106,17 @@ void str_new_handle_close(Buf *b) {
    can go to a runtime call that allocates (an Array push, a Hash lookup).
    Reserve the temp before emitting the operand. */
 void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
-  int temp = operand_may_allocate(c, v) ? ++g_tmp : 0;
+  /* A reader whose read is a field holding the String's handle
+     (call_is_field_read, which says its plain read is the bytes): boxed, it
+     is that handle. Read as the bytes, SP_STR_BOX found their owner again,
+     and the read counted as one that allocates, held in a rooted temp
+     (`env[node.name]`). */
+  int fv = nt_paren_single(c->nt, v), falloc = 0, fd = -1;
+  if (fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc)
+    fd = view_push_repr(c, fv, VR_HANDLE_DEMAND, 1);
+  /* (the field's handle off a receiver that is a pure read allocates
+     nothing: no temp) */
+  int temp = (fd >= 0 && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;
   /* Boxing into an sp_RbVal takes the String handle via SP_STR_BOX, not raw
      bytes held across an enclosing block call (g_one_held). */
   int sv_oh = g_one_held; g_one_held = 0;
@@ -116,6 +126,7 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   buf_puts(b, ")");
   if (temp) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d; })", temp, temp);
   g_one_held = sv_oh;
+  if (fd >= 0) view_pop(c, fd);
 }
 
 static void emit_str_form_handle_in(Compiler *c, int v, Buf *b) {

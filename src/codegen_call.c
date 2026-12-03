@@ -23591,10 +23591,15 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
       else if (c->classes[uc].is_data) cn = "DataClass";
       else surface = mod ? "Module" : "Class";
     }
-    /* a builtin class the program reopens keeps the counts of its own class
-       methods (IO.for_fd) for a name the program does not define; the rest
-       is the surface's */
-    int own = !surface || class_is_builtin_reopen(c, uc) ? class_arity_spec_row(c, id, cn, name, with_block, &argc, kwh, exp, n) : 0;
+    /* a builtin class or module the program reopens keeps the counts of its
+       own class methods (IO.for_fd, Process.kill) for a name the program does
+       not define; the rest is the surface's. Not class_is_builtin_reopen
+       alone: it lists the classes whose runtime type a struct would collide
+       with, no module, and a reopened `module Process` (Process.detach's
+       splice too) left Process.kill with no count, refused at compile time */
+    int breopen = uc >= 0 && (class_is_builtin_reopen(c, uc) ||
+                              (!comp_class_in_namespace(c, uc) && is_builtin_module_name(c->classes[uc].name)));
+    int own = !surface || breopen ? class_arity_spec_row(c, id, cn, name, with_block, &argc, kwh, exp, n) : 0;
     if (surface && !own) {
       if (kwh) return 0;   /* (Class's and Module's rows do not say which take keywords) */
       if (reopened_owns(c, id, surface, name) ||

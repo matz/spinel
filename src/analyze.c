@@ -24317,29 +24317,6 @@ int an_class_can_be_reached(Compiler *c, int ci) {
 static int scope_calls_itself(Compiler *c, int mi);
 static int scope_yields_inside_lifted_body(Compiler *c, int mi);
 
-/* The method a plain call `id` names, by its receiver: self or none (the
-   enclosing class's, else a top-level method's), a constant's `new` (its
-   initialize), an object's class. */
-static int an_call_target_mi(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm) return -1;
-  int recv = nt_ref(nt, id, "receiver");
-  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
-  if (sp_streq(nm, "new") && (nt_is_const_ref_kind(rk))) {
-    TyKind ct = comp_ntype(c, id);
-    return ty_is_object(ct) ? cplan_hook_target(c, id, ty_object_class(ct), "initialize", NULL) : -1;
-  }
-  if (rk == NK_SelfNode) {
-    /* by name alone, `run(u) { ... }` at the top level found K#run, a
-       different method that keeps its block, and its block parameter was
-       taken for that method's handle */
-    int mi = comp_self_call_mi(c, id, nm);
-    return mi >= 0 ? mi : an_any_scope_by_name(c, nm);
-  }
-  TyKind rt = comp_ntype(c, recv);
-  return ty_is_object(rt) ? call_target(c, id, ty_object_class(rt), nm, 0, NULL) : -1;
-}
 /* What a walk of an_subtree_lends_local_x is asked, and what it reports back:
    plan: the call plan's targets are asked too, which are the methods the
    emitter passes the local's slot to (a class method on a constant, on
@@ -24982,87 +24959,6 @@ static int an_strbuf_alias_source(Compiler *c, int v) {
 }
 static int an_param_mutated_in_place(Compiler *c, int mi, int pi);
 static int an_local_pure_alias_of(Compiler *c, int mi, const char *ln, const char *pn, int depth);
-/* Is this argument node a shared-handle slot read? */
-static int strbuf_container_stores_string(Compiler *c, const char *contn, Scope *conts);
-static int strbuf_container_stores_nonstring(Compiler *c, const char *contn, Scope *conts);
-/* Is the last statement of statement list `st` a shared handle's slot
-   (an_arg_is_shared_handle)? */
-static int an_stmts_last_shared(Compiler *c, int st) {
-  int n = 0; const int *b = st >= 0 && nt_kind(c->nt, st) == NK_StatementsNode ? nt_arr(c->nt, st, "body", &n) : NULL;
-  if (n == 0) return 0;
-  /* an arm that raises leaves no value (a method's body ahead of its
-     rescue, `def r(x); raise "e"; rescue; x; end`) */
-  int l = b[n - 1];
-  if (an_call_raises(c, l)) return 1;
-  return an_arg_is_shared_handle(c, l);
-}
-int an_arg_is_shared_handle(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
-  if (repr_self_shared(c, node)) return 1;
-  int ops[3];
-  if (strbuf_route_clamp(c, node, ops)) return 1;
-  if (nt_kind(nt, node) == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, node, "name");
-    Scope *vs = vn ? comp_scope_of(c, node) : NULL;
-    LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-    return lv && lv->type == TY_STRBUF;
-  }
-  if (nt_kind(nt, node) == NK_InstanceVariableReadNode) {
-    const char *vn = nt_str(nt, node, "name");
-    int cid = vn ? comp_ivar_owner(c, node) : -1;
-    if (cid < 0) return 0;
-    int iv = comp_ivar_index(&c->classes[cid], vn);
-    return iv >= 0 && c->classes[cid].ivar_types[iv] == TY_STRBUF;
-  }
-  /* a global holding the handle (--share-strings): its read, or its write
-     (`($g = s)`), whose value is the slot */
-  { int g = node;
-    while (g >= 0 && nt_kind(nt, g) == NK_ParenthesesNode) {
-      int body = nt_ref(nt, g, "body");
-      int k = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &k) : NULL;
-      g = k > 0 ? st[k - 1] : -1;
-    }
-    if (g >= 0 && repr_static_share(c, g)) return 1;
-    /* any write whose slot holds the rule's handle (an ivar's `=`, `||=`,
-       `&&=`): its value is that slot, and the write publishes it */
-    if (g >= 0 && repr_write_share(c, g)) return 1;
-    /* a begin's value is its body's last value, or a rescue's or its
-       else's: each must be one (an ensure's is dropped, and so is the
-       body's when an else follows it) */
-    if (g >= 0 && nt_kind(nt, g) == NK_BeginNode) {
-      int el = nt_ref(nt, g, "else_clause");
-      int ok = el >= 0 || an_stmts_last_shared(c, nt_ref(nt, g, "statements"));
-      for (int rc = nt_ref(nt, g, "rescue_clause"); ok && rc >= 0; rc = nt_ref(nt, rc, "subsequent"))
-        ok = an_stmts_last_shared(c, nt_ref(nt, rc, "statements"));
-      if (ok && el >= 0) ok = an_stmts_last_shared(c, nt_ref(nt, el, "statements"));
-      return ok;
-    }
-    /* `x.then { |v| v }`: a block that is one read of a handle answers it,
-       and that read publishes it */
-    if (g >= 0 && nt_kind(nt, g) == NK_CallNode && nt_str(nt, g, "name") && is_then_alias(nt_str(nt, g, "name")) &&
-        nt_ref(nt, g, "receiver") >= 0 && nt_ref(nt, g, "arguments") < 0) {
-      int blk = nt_ref(nt, g, "block");
-      int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
-      int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-      return bn == 1 && nt_kind(nt, bb[0]) == NK_LocalVariableReadNode && an_arg_is_shared_handle(c, bb[0]);
-    } }
-  /* `h[:k]` / `a[0]` -- an element of a container that holds strings. The
-     container-store rules make those elements shared handles as soon as one
-     is mutated through, so the element read hands a handle over the same way
-     a promoted local does; counting it as a plain value left the OTHER call
-     sites' plain locals unpromoted, and their appends died in a copy. */
-  if (container_elem_read_p(nt, node)) {
-    int cr = nt_ref(nt, node, "receiver");
-    if (cr < 0 || nt_kind(nt, cr) != NK_LocalVariableReadNode) return 0;
-    const char *cn = nt_str(nt, cr, "name");
-    Scope *cs = comp_scope_of(c, cr);
-    return cn && cs && strbuf_container_stores_string(c, cn, cs) &&
-           !strbuf_container_stores_nonstring(c, cn, cs);
-  }
-  return 0;
-}
-
 static int strbuf_mut_kind(Compiler *c, const char *vn, Scope *vs);
 /* True when some value STORED into container local `contn` is a string: the
    evidence that makes a mutator on an element read out of it a string
@@ -25182,66 +25078,9 @@ static int strbuf_container_store_values(Compiler *c, int w, const char *contn, 
    whether it is a string, or provably not a string. The bits above
    SB_KIND_MASK count how many container levels lie between the walked
    expression and the strings. */
-enum { SB_HAS_STRING = 1, SB_HAS_NONSTRING = 2, SB_KIND_MASK = 3, SB_NEST1 = 4 };
-#define SB_KIND(m) ((m) & SB_KIND_MASK)
-/* What one outermost store walk has already walked: an expression, a
-   method's return, or an ivar's stores, each by mode, with the shallowest
-   depth it was walked at and its answer. The memo is dropped when the
-   outermost walk returns. */
-enum { SBM_EXPR, SBM_RET, SBM_IVAR };
-typedef struct { unsigned long long key; int depth, res, gen, walk; } SbMemo;
-static SbMemo *sb_memo;
-static int sb_memo_cap, sb_memo_n, sb_memo_gen = 1, sb_walk_nest, sb_walk_id;
-static unsigned long long sb_memo_key(int kind, int a, int b, int mode) {
-  return ((unsigned long long)(unsigned)kind << 60) ^ ((unsigned long long)(unsigned)mode << 52) ^
-         ((unsigned long long)(unsigned)a << 24) ^ (unsigned long long)(unsigned)(b + 1);
-}
-static SbMemo *sb_memo_slot(unsigned long long key) {
-  if (sb_memo_n * 2 >= sb_memo_cap) {
-    int oc = sb_memo_cap; SbMemo *old = sb_memo;
-    sb_memo_cap = oc ? oc * 2 : 1024;
-    sb_memo = sp_xcalloc((size_t)sb_memo_cap, sizeof *sb_memo);
-    sb_memo_n = 0;
-    for (int i = 0; i < oc; i++)
-      if (old[i].gen == sb_memo_gen) { *sb_memo_slot(old[i].key) = old[i]; sb_memo_n++; }
-    free(old);
-  }
-  unsigned long long h = key * 0x9E3779B97F4A7C15ull;
-  for (int i = (int)(h >> 40) & (sb_memo_cap - 1);; i = (i + 1) & (sb_memo_cap - 1))
-    if (sb_memo[i].gen != sb_memo_gen || sb_memo[i].key == key) return &sb_memo[i];
-}
-/* Enter a walk of (kind, a, b, mode) at depth: 1 with *res set when it has
-   been walked already, else 0 (the caller walks it and sb_memo_leave's). */
-static int sb_memo_enter(int kind, int a, int b, int mode, int depth, int *res) {
-  if (sb_walk_nest++ == 0) {
-    sb_walk_id++;
-    sb_memo_gen++; sb_memo_n = 0;
-  }
-  unsigned long long key = sb_memo_key(kind, a, b, mode);
-  SbMemo *m = sb_memo_slot(key);
-  if (m->gen == sb_memo_gen && m->depth <= depth) {
-    *res = m->res; sb_walk_nest--; return 1;
-  }
-  if (m->gen != sb_memo_gen) sb_memo_n++;
-  m->key = key; m->gen = sb_memo_gen; m->depth = depth; m->res = 0; m->walk = sb_walk_id;
-  return 0;
-}
-static int sb_memo_leave(int kind, int a, int b, int mode, int res) {
-  SbMemo *m = sb_memo_slot(sb_memo_key(kind, a, b, mode));
-  if (m->gen == sb_memo_gen && m->key == sb_memo_key(kind, a, b, mode)) m->res |= res;
-  sb_walk_nest--;
-  return res;
-}
-static int strbuf_container_source_walk(Compiler *c, int node, int depth, int mode);
-static int strbuf_store_leaf(Compiler *c, int sn, int depth, int mode);
-/* Some value stored into this container is a string (mode SB_HAS_STRING), or
-   provably NOT one (SB_HAS_NONSTRING): a local bound from a method result or
-   another variable answers for what that expression built. */
 /* The nodes that can store into a local named `name`, ascending: its
    writes, and the calls on a read of it (strbuf_container_store_values
-   answers 0 for every other node). Rebuilt when the node table changes;
-   each query walked every node of the program, once per container element
-   a call argument reads. */
+   answers 0 for every other node). Rebuilt when the node table changes. */
 static ANameHash g_cst_names;
 static int *g_cst_first, *g_cst_next, g_cst_cap = 0, g_cst_cnt = -1;
 static const NodeTable *g_cst_nt;
@@ -25404,47 +25243,6 @@ int *cext_ivar_container_stores(Compiler *c, const char *name, int cls, int *cou
   free(values.v); *count = all.n; return all.v;
 }
 
-static int strbuf_container_stores_kind(Compiler *c, const char *contn, Scope *conts,
-                                        int depth, int mode) {
-  const NodeTable *nt = c->nt;
-  if (depth > 8) return 0;
-  StoreVals stores = {0};
-  int found = 0;
-  /* the indexed nodes in ascending order, then any the walk itself added */
-  int n0 = nt->count;
-  int *cand = NULL, ncand = 0;
-  for (int w = cst_first_sc(c, conts, contn); w >= 0; w = cst_next_sc(conts, w)) {
-    if (!(ncand & (ncand - 1))) cand = realloc(cand, sizeof(int) * (size_t)(ncand ? ncand * 2 : 1));
-    cand[ncand++] = w;
-  }
-  for (int i = 0; !found && i < ncand + (nt->count - n0); i++) {
-    int w = i < ncand ? cand[i] : n0 + (i - ncand);
-    int nst = strbuf_container_store_values(c, w, contn, conts, SB_KIND(mode) == SB_HAS_STRING, &stores);
-    for (int e = 0; e < nst && !found; e++)
-      found = strbuf_store_leaf(c, stores.v[e], depth, mode);
-    if (!found && nst == 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode) {
-      const char *wn = nt_str(nt, w, "name");
-      if (wn && sp_streq(wn, contn) && comp_scope_of(c, w) == conts &&
-          strbuf_container_source_walk(c, nt_ref(nt, w, "value"), depth + 1, mode))
-        found = 1;
-    }
-  }
-  free(cand);
-  free(stores.v);
-  return found;
-}
-static int strbuf_container_stores_string(Compiler *c, const char *contn, Scope *conts) {
-  return strbuf_container_stores_kind(c, contn, conts, 0, SB_HAS_STRING);
-}
-/* The complement of the test above: some value stored into this container is
-   provably NOT a string. Such a container is heterogeneous, so a local bound
-   from one of its elements is not an alias for a string, whatever the
-   mutator-name table says about the calls made on it (#4240). Only a store
-   whose type the analysis actually knows counts -- an UNKNOWN one says
-   nothing, and answering yes on it would give up the promotion everywhere. */
-static int strbuf_container_stores_nonstring(Compiler *c, const char *contn, Scope *conts) {
-  return strbuf_container_stores_kind(c, contn, conts, 0, SB_HAS_NONSTRING);
-}
 /* Is every write of local `rn` (read at `recv`) an array literal? Then the
    local BUILT its array and a widened slot keeps naming it; bound from an
    element or an ivar read it is another name for storage something else
@@ -25527,12 +25325,6 @@ int an_str_conversion_local(Compiler *c, int v) {
   TyKind rt = comp_ntype(c, r);
   int ms[CPT_MAX];
   return (ty_is_string(rt)) && cplan_targets(c, v, ms, CPT_MAX) == 0 ? r : -1;
-}
-static int strbuf_store_leaf(Compiler *c, int sn, int depth, int mode) {
-  if (mode >= SB_NEST1) return strbuf_container_source_walk(c, sn, depth + 1, mode - SB_NEST1);
-  TyKind st = sn >= 0 ? infer_type(c, sn) : TY_UNKNOWN;
-  if (mode == SB_HAS_STRING) return ty_is_string(st);
-  return st != TY_UNKNOWN && st != TY_POLY && st != TY_STRING && st != TY_STRBUF;
 }
 
 static int an_call_targets_scope(Compiler *c, int u, int mi2, Scope *m2);
@@ -25623,306 +25415,6 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
   free(run);
   *n = cnt;
   return v;
-}
-/* The values stored into container ivar (cid, ivn): what is written to it,
-   and what is pushed or []='d into it. */
-static int strbuf_ivar_source_walk_body(Compiler *c, int cid, const char *ivn, int depth, int mode);
-static int strbuf_ivar_source_walk(Compiler *c, int cid, const char *ivn, int depth, int mode) {
-  int iv = comp_ivar_index(&c->classes[cid], ivn), res;
-  if (iv < 0) return strbuf_ivar_source_walk_body(c, cid, ivn, depth, mode);
-  if (sb_memo_enter(SBM_IVAR, cid, iv, mode, depth, &res)) return res;
-  return sb_memo_leave(SBM_IVAR, cid, iv, mode, strbuf_ivar_source_walk_body(c, cid, ivn, depth, mode));
-}
-static int strbuf_ivar_source_walk_body(Compiler *c, int cid, const char *ivn, int depth, int mode) {
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-  /* its `=`, `||=` and `&&=` (VS_STORE) */
-  for (int e = comp_vsite_first(c, VS_STORE, NK_InstanceVariableReadNode, ivn, cid); e >= 0;
-       e = comp_vsite_next(c, e)) {
-    int w = comp_vsite_node(c, e);
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, ivn) || comp_ivar_owner(c, w) != cid) continue;
-    changed |= strbuf_container_source_walk(c, nt_ref(nt, w, "value"), depth + 1, mode);
-  }
-  /* the calls on it (VS_RECV): asking every call of the program, for each
-     ivar the walk reaches, was a large program's costliest line */
-  StoreVals stores = {0};
-  for (int e = comp_vsite_first(c, VS_RECV, NK_InstanceVariableReadNode, ivn, cid); e >= 0;
-       e = comp_vsite_next(c, e)) {
-    int w = comp_vsite_node(c, e);
-    if (nt_kind(nt, w) != NK_CallNode) continue;
-    int r = nt_ref(nt, w, "receiver");
-    if (r < 0 || nt_kind(nt, r) != NK_InstanceVariableReadNode) continue;
-    const char *rn = nt_str(nt, r, "name");
-    if (!rn || !sp_streq(rn, ivn) || comp_ivar_owner(c, r) != cid) continue;
-    int nst = array_call_store_values(c, w, &stores);
-    for (int e = 0; e < nst; e++) changed |= strbuf_store_leaf(c, stores.v[e], depth, mode);
-  }
-  free(stores.v);
-  /* `@h[k] ||= v` and `@h[k] &&= v` store v, as a local container's do
-     (strbuf_demand_container_stores_here): the write is no call */
-  for (int q = 0; q < 2; q++)
-    NT_FOREACH_KIND(nt, q ? NK_IndexAndWriteNode : NK_IndexOrWriteNode, w) {
-      int r = nt_paren_single(nt, nt_ref(nt, w, "receiver"));
-      const char *rn = r >= 0 && nt_kind(nt, r) == NK_InstanceVariableReadNode ? nt_str(nt, r, "name") : NULL;
-      if (!rn || !sp_streq(rn, ivn) || comp_ivar_owner(c, r) != cid) continue;
-      int v = nt_ref(nt, w, "value");
-      if (v >= 0) changed |= strbuf_store_leaf(c, v, depth, mode);
-    }
-  return changed;
-}
-/* A builtin call whose result holds the receiver's own element objects,
-   as CRuby's shallow copies and element reads do: `a + b`, `a.dup`, `a[0,
-   2]`, `a.select { }` are new arrays over the same strings, and `a[0]`,
-   `a.first`, `h.fetch(k)` are one of them -- one container level further in.
-   Answers 1 (with *changed filled) when `node` is such a call. */
-static int strbuf_elem_sharing_call(Compiler *c, int node, int depth, int mode, int *changed) {
-  static const char *const same[] = {
-    "dup", "clone", "to_a", "to_ary", "entries", "values", "itself", "freeze",
-    "take", "drop", "select", "filter", "reject", "find_all", "sort", "sort_by",
-    "reverse", "rotate", "uniq", "compact", "shuffle", "take_while",
-    "drop_while", "values_at", "+", "-", "&", "|", "*",
-    "concat", "merge", "union", "difference", "intersection", NULL };
-  static const char *const elem[] = {
-    "fetch", "find", "detect", "min", "max", "min_by", "max_by", "pop", "shift",
-    "at", NULL };
-  const NodeTable *nt = c->nt;
-  const char *mn = nt_str(nt, node, "name");
-  int recv = nt_ref(nt, node, "receiver");
-  if (!mn || recv < 0) return 0;
-  TyKind rt = infer_type(c, recv);
-  int a = nt_ref(nt, node, "arguments");
-  int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  if ((rt == TY_STRING || rt == TY_POLY) && an == 1 &&
-      is_partition_family(mn) && infer_type(c, av[0]) == TY_STRING && an_call_target_mi(c, node) < 0) {
-    *changed |= strbuf_store_leaf(c, av[0], depth, mode);
-    return 1;
-  }
-  if (!ty_is_array(rt) && !ty_is_hash(rt)) return 0;
-  int nest = -1;
-  if (is_slice_alias(mn))
-    nest = (an == 1 && nt_kind(nt, av[0]) != NK_RangeNode) || ty_is_hash(rt) ? 1 : 0;
-  else if (is_element_pick(mn))
-    nest = an == 0 ? 1 : 0;
-  else if (sp_streq(mn, "dig")) nest = an;
-  else if (sp_streq(mn, "flatten")) {
-    /* one level flattened: the result holds elements of both depths */
-    *changed |= strbuf_container_source_walk(c, recv, depth + 1, mode + SB_NEST1);
-    nest = 0;
-  }
-  else if (is_push_unshift(mn)) {
-    for (int e = 0; e < an; e++) *changed |= strbuf_store_leaf(c, av[e], depth, mode);
-    nest = 0;
-  }
-  else {
-    for (int k = 0; same[k] && nest < 0; k++) if (sp_streq(mn, same[k])) nest = 0;
-    for (int k = 0; elem[k] && nest < 0; k++) if (sp_streq(mn, elem[k])) nest = 1;
-  }
-  if (nest < 0) return 0;
-  *changed |= strbuf_container_source_walk(c, recv, depth + 1, mode + nest * SB_NEST1);
-  /* the operands of a combining call contribute their elements as well */
-  if (nest == 0 && (sp_streq(mn, "+") || sp_streq(mn, "|") || sp_streq(mn, "concat") ||
-                    sp_streq(mn, "merge") || sp_streq(mn, "union")))
-    for (int e = 0; e < an; e++) *changed |= strbuf_container_source_walk(c, av[e], depth + 1, mode);
-  return 1;
-}
-/* The values stored into the container that expression `node` evaluates to
-   -- a literal's elements, a collecting block's tail, the stores into a
-   local, ivar or global, the return tails of the user methods a call can
-   reach -- each demanded into a shared handle or tested, per `mode`. Without
-   following those, a mutation through an element of a method's result (`x =
-   mk; x[1] << "q"`) landed in a copy. */
-/* May a method defined in class k answer a call on a receiver of class
-   rcid: k is rcid or a subclass of it, a module, or no class? */
-static int strbuf_class_may_answer(Compiler *c, int k, int rcid) {
-  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k])) return 1;
-  for (int d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++)
-    if (k == rcid) return 1;
-  return 0;
-}
-/* The containers method mi answers: its body's last value and each
-   `return v`; for `def mk = yield`, the block blk of the call. */
-static int strbuf_method_ret_source_walk(Compiler *c, int mi, int blk, int depth, int mode);
-/* --share-strings: a value of method mi that is a `super` (`def parts =
-   super`): the containers the method it calls answers, handed the
-   super's own block or, with none, mi's (blk) */
-static int strbuf_super_ret_walk(Compiler *c, int mi, int v, int blk, int depth, int mode) {
-  const NodeTable *nt = c->nt;
-  v = nt_paren_single(nt, v);
-  if (v < 0 || (!nt_is_super_kind(nt_kind(nt, v))))
-    return -1;
-  Scope *m = &c->scopes[mi];
-  int t = m->class_id >= 0 ? cplan_super_target(c, v, m, NULL) : -1;
-  if (t < 0 || t == mi) return 0;
-  int sb = nt_ref(nt, v, "block");
-  return strbuf_method_ret_source_walk(c, t, sb >= 0 && nt_kind(nt, sb) == NK_BlockNode ? sb : blk, depth + 1, mode);
-}
-static int strbuf_method_ret_source_walk_body(Compiler *c, int mi, int blk, int depth, int mode);
-static int strbuf_method_ret_source_walk(Compiler *c, int mi, int blk, int depth, int mode) {
-  int res;
-  if (depth > 8) return 0;
-  if (sb_memo_enter(SBM_RET, mi, blk, mode, depth, &res)) return res;
-  return sb_memo_leave(SBM_RET, mi, blk, mode, strbuf_method_ret_source_walk_body(c, mi, blk, depth, mode));
-}
-static int strbuf_method_ret_source_walk_body(Compiler *c, int mi, int blk, int depth, int mode) {
-  const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[mi];
-  int changed = 0, sw;
-  if (depth > 8) return 0;
-  int last = scope_body_last(c, mi);
-  if (last >= 0 && nt_kind(nt, last) == NK_YieldNode) {
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
-      changed |= strbuf_container_source_walk(c, nt_ref(nt, blk, "body"), depth + 1, mode);
-  }
-  else if ((sw = strbuf_super_ret_walk(c, mi, last, blk, depth, mode)) >= 0) changed |= sw;
-  else changed |= strbuf_container_source_walk(c, last, depth + 1, mode);
-  for (int u = comp_ret_first(c, mi); u >= 0; u = comp_ret_next(c, u)) {
-    if (nt_kind(nt, u) != NK_ReturnNode || comp_scope_of(c, u) != m) continue;
-    int rn2; const int *rv2 = nt_call_args(nt, u, &rn2);
-    if (rn2 != 1) continue;
-    if ((sw = strbuf_super_ret_walk(c, mi, rv2[0], blk, depth, mode)) >= 0) changed |= sw;
-    else changed |= strbuf_container_source_walk(c, rv2[0], depth + 1, mode);
-  }
-  return changed;
-}
-static int strbuf_container_source_walk_body(Compiler *c, int node, int depth, int mode);
-static int strbuf_container_source_walk(Compiler *c, int node, int depth, int mode) {
-  int res;
-  if (node < 0 || depth > 8) return 0;
-  if (sb_memo_enter(SBM_EXPR, node, 0, mode, depth, &res)) return res;
-  return sb_memo_leave(SBM_EXPR, node, 0, mode, strbuf_container_source_walk_body(c, node, depth, mode));
-}
-static int strbuf_container_source_walk_body(Compiler *c, int node, int depth, int mode) {
-  const NodeTable *nt = c->nt;
-  if (c->n_cext_extensions && node >= 0) {
-    int producer = nt_int(nt, node, "cext_producer", -1);
-    if (producer >= 0) return strbuf_container_source_walk(c, producer, depth, mode);
-  }
-
-  if (node < 0 || depth > 8) return 0;
-  int changed = 0;
-  switch (nt_kind(nt, node)) {
-    case NK_ArrayNode: {
-      int en = 0; const int *el = nt_arr(nt, node, "elements", &en);
-      for (int e = 0; e < en; e++) changed |= strbuf_store_leaf(c, el[e], depth, mode);
-      return changed;
-    }
-    case NK_HashNode: case NK_KeywordHashNode: {
-      int en = 0; const int *el = nt_arr(nt, node, "elements", &en);
-      for (int e = 0; e < en; e++)
-        if (nt_kind(nt, el[e]) == NK_AssocNode)
-          changed |= strbuf_store_leaf(c, nt_ref(nt, el[e], "value"), depth, mode);
-      return changed;
-    }
-    case NK_ParenthesesNode:
-      return strbuf_container_source_walk(c, nt_ref(nt, node, "body"), depth + 1, mode);
-    case NK_StatementsNode: {
-      int n = 0; const int *b = nt_arr(nt, node, "body", &n);
-      return n > 0 ? strbuf_container_source_walk(c, b[n - 1], depth + 1, mode) : 0;
-    }
-    case NK_ElseNode:
-      return strbuf_container_source_walk(c, nt_ref(nt, node, "statements"), depth + 1, mode);
-    case NK_IfNode:
-      return strbuf_container_source_walk(c, nt_ref(nt, node, "statements"), depth + 1, mode) |
-             strbuf_container_source_walk(c, nt_ref(nt, node, "subsequent"), depth + 1, mode);
-    case NK_UnlessNode:
-      return strbuf_container_source_walk(c, nt_ref(nt, node, "statements"), depth + 1, mode) |
-             strbuf_container_source_walk(c, nt_ref(nt, node, "else_clause"), depth + 1, mode);
-    case NK_OrNode: case NK_AndNode:
-      return strbuf_container_source_walk(c, nt_ref(nt, node, "left"), depth + 1, mode) |
-             strbuf_container_source_walk(c, nt_ref(nt, node, "right"), depth + 1, mode);
-    case NK_LocalVariableReadNode: {
-      const char *vn = nt_str(nt, node, "name");
-      Scope *vs = vn ? comp_scope_of(c, node) : NULL;
-      LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
-      if (!lv) return 0;
-      return lv->is_param ? 0 : strbuf_container_stores_kind(c, vn, vs, depth + 1, mode);
-    }
-    case NK_InstanceVariableReadNode: {
-      const char *ivn = nt_str(nt, node, "name");
-      int cid = ivn ? comp_ivar_owner(c, node) : -1;
-      return cid < 0 ? 0 : strbuf_ivar_source_walk(c, cid, ivn, depth + 1, mode);
-    }
-    case NK_GlobalVariableReadNode: {
-      const char *gn = nt_str(nt, node, "name");
-      const char *grn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
-      if (!grn) return 0;
-      for (int w = comp_kind_first(c, NK_GlobalVariableWriteNode); w >= 0; w = comp_kind_next(c, w)) {
-        if (nt_kind(nt, w) != NK_GlobalVariableWriteNode) continue;
-        const char *wn = nt_str(nt, w, "name");
-        const char *wrn = wn ? comp_resolve_gvar(c, wn + 1) : NULL;
-        if (!wrn || !sp_streq(wrn, grn)) continue;
-        changed |= strbuf_container_source_walk(c, nt_ref(nt, w, "value"), depth + 1, mode);
-      }
-      return changed;
-    }
-    case NK_CallNode: {
-      int tail = strbuf_map_block_tail(c, node);
-      if (tail >= 0) return SB_KIND(mode) == SB_HAS_NONSTRING ? 0 : strbuf_store_leaf(c, tail, depth, mode);
-      const char *mn = nt_str(nt, node, "name");
-      if (!mn) return 0;
-      int recv = nt_ref(nt, node, "receiver");
-      int blk = nt_ref(nt, node, "block");
-      int nsh = strbuf_elem_sharing_call(c, node, depth, mode, &changed);
-      if (nsh) return changed;
-      /* an attr_reader has no body to walk: its ivar is the container */
-      { char ivb[300]; int defc = -1;
-        const char *riv = an_reader_ivar_of(c, node, &defc, ivb, sizeof ivb);
-        if (riv && defc >= 0) return strbuf_ivar_source_walk(c, defc, riv, depth + 1, mode); }
-      /* `Hash.new { |hh, k| hh[k] = v }`: the default block's first
-         parameter is the Hash itself, and what it stores there is the
-         Hash's */
-      int hnew = sp_streq(mn, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-                 nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash");
-      /* `Hash.new(v)`: a read of a missing key answers v itself (not
-         counted as a value the Hash holds when asking for a non-String) */
-      if (hnew && blk < 0 && SB_KIND(mode) != SB_HAS_NONSTRING) {
-        int hn; const int *hv = nt_call_args(nt, node, &hn);
-        if (hn >= 1 && nt_kind(nt, hv[0]) != NK_KeywordHashNode)
-          return strbuf_store_leaf(c, hv[0], depth, mode);
-      }
-      if (hnew && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-        const char *hp = block_param_name(c, blk, 0);
-        Scope *hs = hp ? comp_scope_of(c, blk) : NULL;
-        return hs ? strbuf_container_stores_kind(c, hp, hs, depth + 1, mode) : 0;
-      }
-      /* `Array.new(n) { ... }` fills the array with its block's tail */
-      if (sp_streq(mn, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-          nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Array")) {
-        /* --share-strings: `Array.new(n, s)` fills every slot with s
-           itself, so s is what it stores (and a poly form holds its
-           handle, infer_call's Array.new arm) */
-        int fn; const int *fv = nt_call_args(nt, node, &fn);
-        /* A shallow copy stores the source's elements, including fresh
-           Strings that have no holder of their own. */
-        if (fn == 1 && blk < 0 && ty_is_array(infer_type(c, fv[0])))
-          return strbuf_container_source_walk(c, fv[0], depth + 1, mode);
-        if (fn == 2 && blk < 0) return strbuf_store_leaf(c, fv[1], depth, mode);
-        if (SB_KIND(mode) == SB_HAS_NONSTRING || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
-        int body = nt_ref(nt, blk, "body");
-        if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
-        int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-        return bn > 0 ? strbuf_store_leaf(c, bb[bn - 1], depth, mode) : 0;
-      }
-      if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
-          !ty_is_object(infer_type(c, recv))) return 0;
-      /* every user method of the name a call resolves to: by name, but on
-         a receiver of a known class only that class's own (resolved
-         through its chain), its subclasses' and a module's. Walking every
-         class's method of a common name (each class's to_a) from each call
-         was quadratic in the classes. */
-      int rcid = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode ? ty_object_class(infer_type(c, recv)) : -1;
-      int rdef = rcid >= 0 ? call_target(c, node, rcid, mn, CT_METHODS, NULL) : -1;
-      for (int mi = an_scopes_named_first(c, mn); mi >= 1; mi = an_scopes_named_next(c, mn, mi)) {
-        Scope *m = &c->scopes[mi];
-        if (rcid >= 0 && mi != rdef && !strbuf_class_may_answer(c, m->class_id, rcid)) continue;
-        changed |= strbuf_method_ret_source_walk(c, mi, blk, depth, mode);
-      }
-      return changed;
-    }
-    default:
-      return 0;
-  }
 }
 
 /* Is local `ln` of scope `mi` only ever another name for local `pn` (every
@@ -42193,83 +41685,6 @@ static void mark_struct_aset_targets(Compiler *c) {
   }
 }
 
-/* --share-strings: a String the rule holds as a handle, stored into a
-   Struct member by `[]=` through a boxed receiver or by a key no literal
-   names, is stored as the handle: the read hands it over (strbuf_box and
-   strbuf_handle_demand), and the member, which infer_struct_aset_call boxed
-   for it, holds it, so a change through the variable or the member reaches
-   the other, as CRuby's one object does. The poly dispatch passes the
-   handle to the Struct's arm. A member that is neither boxed nor a shared
-   String (one an RBS signature pins, a String member nothing shares) would
-   hold a copy and lose the change: refused (#6765). */
-static void share_struct_aset_handles(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, u) {
-    /* a member's writer through a box (emit_boxed_writer_arms): a shared
-       String is handed over as its handle, as `[]=` hands it below */
-    const char *un = nt_str(nt, u, "name");
-    int uan; const int *uav = nt_call_args(nt, u, &uan);
-    char ub[256] = "", uiv[258] = "";
-    int boxed_member = uan == 1 && call_is_setter_assign(nt, u) && setter_base_name(un, ub, sizeof ub) &&
-                       comp_ntype(c, nt_ref(nt, u, "receiver")) == TY_POLY && an_arg_is_shared_handle(c, nt_paren_single(nt, uav[0]));
-    /* only where every attribute the name writes is a boxed Struct member,
-       whose arm boxes the handle (a String slot's arm takes the bytes) */
-    if (boxed_member) snprintf(uiv, sizeof uiv, "@%s", ub);
-    for (int k = 0; k < c->nclasses && boxed_member; k++) {
-      if (!call_attr_target(c, -1, k, ub, CT_WRITER, NULL)) continue;
-      int m = c->classes[k].is_struct ? comp_member_index(&c->classes[k], uiv) : -1;
-      boxed_member = m >= 0 && c->classes[k].ivar_types[m] == TY_POLY;
-    }
-    if (boxed_member) {
-      int v = nt_paren_single(nt, uav[0]);
-      comp_set_strbuf_box(c, v, 1);
-      comp_set_strbuf_handle_demand(c, v, 1);
-      continue;
-    }
-    int one, how = struct_aset_receiver(c, u, &one);
-    if (!how) continue;
-    int v = nt_paren_single(nt, nt_arr(nt, nt_ref(nt, u, "arguments"), "arguments", NULL)[1]);
-    if (!an_arg_is_shared_handle(c, v)) continue;
-    int nk = 1;
-    const int *ks = how == 1 ? &one : poly_recv_classes(c, u, &nk);
-    /* a boxed receiver the plain facts do not bound: the walk through the
-       methods and attr readers it reaches (a Hash an attr holds is no Struct) */
-    if (how == 2 && !ks) ks = poly_recv_classes_followed(c, u, &nk);
-    /* a box neither walk bounds may be no Struct's at all (an Array's, a
-       Hash's), so the store typed only a member of an immediate kind, which
-       it boxed, or a String one (infer_struct_aset_call); a member of
-       another fixed type kept it, and a String stored into it, were the box
-       to hold the Struct, meets the TypeError every value that does not fit
-       a member meets where the store runs (emit_struct_member_value), as
-       any other value stored through such a box does: no copy is made, so
-       nothing is lost, and the store is not refused for it. Only a member
-       whose kind that store tests by its tag (a number, a Symbol, true or
-       false, an object of a class): a container or a Range member is
-       unboxed untested there, so the refusal stays for it. */
-    int unbounded = how == 2 && !ks;
-    for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
-      int k = ks ? ks[i] : i, lo, hi;
-      if (how == 2 && cls_fact_excludes(c, nt_ref(nt, u, "receiver"), k)) continue;
-      if (!struct_aset_members(c, u, k, &lo, &hi)) continue;
-      for (int m = lo; m < hi; m++) {
-        ClassInfo *ci = &c->classes[k];
-        /* a boxed member holds the handle, and so does a shared String one */
-        if (ci->ivar_types[m] == TY_POLY || ci->ivar_types[m] == TY_STRBUF) continue;
-        TyKind mt = ci->ivar_types[m];
-        if (unbounded && (mt == TY_INT || mt == TY_FLOAT || mt == TY_SYMBOL || mt == TY_BOOL ||
-                          (ty_is_object(mt) && !c->classes[ty_object_class(mt)].is_value_type))) continue;
-        unsupported_feature(c, u, "a String stored into a Struct member by `[]=` through a boxed receiver, "
-                            "or by a key that is no literal, is mutated in place, and the member holds a copy "
-                            "(a String is not yet shared by reference through a Struct's `[]=` into a member "
-                            "of another fixed type, or a String member nothing shares). Store it with the "
-                            "member's writer on a receiver typed as the Struct.");
-      }
-    }
-    comp_set_strbuf_box(c, v, 1);
-    comp_set_strbuf_handle_demand(c, v, 1);
-  }
-}
-
 /* Only an implicit block or the method's own block parameter forwards its
    caller's block. A literal block or an unrelated proc belongs to super. */
 int super_forwards_caller_block(Compiler *c, int id) {
@@ -49833,7 +49248,6 @@ static void an_phase_reconcile_check(Compiler *c) {
   }
   mark_scan_rtchecks(c);
   AN_STEP_V("mark_struct_aset_targets", mark_struct_aset_targets(c));
-  AN_STEP_V("share_struct_aset_handles", share_struct_aset_handles(c));
 
   /* Refuse lent ivar copies through calls and super only after sharing
      analysis settles (#6998). */
@@ -50558,7 +49972,6 @@ void analyze_caches_free(Compiler *c) {
   free(ekh_ix); ekh_ix = NULL; ekh_ix_n = -1; ekh_ix_count = 0; ekh_ix_nt = NULL;
   free(cw_off); free(cw_names); cw_off = NULL; cw_names = NULL;
   cw_nt = NULL; cw_ver = 0; cw_count = cw_ns = 0;
-  free(sb_memo); sb_memo = NULL; sb_memo_cap = sb_memo_n = 0; sb_memo_gen = 1;
   anh_free(&g_cst_names); memset(&g_cst_names, 0, sizeof g_cst_names);
   free(g_cst_first); free(g_cst_next); free(g_cst_sc_head); free(g_cst_sc_next);
   g_cst_first = g_cst_next = g_cst_sc_head = g_cst_sc_next = NULL;

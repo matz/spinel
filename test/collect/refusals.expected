@@ -1746,6 +1746,10 @@ spinel: 1 refusal, nothing written
 == test/reject/method_defined_unlisted_builtin_superclass.rb [promote] rc=1
 spinel: test/reject/method_defined_unlisted_builtin_superclass.rb:6: unsupported method_defined? (needs a compile-time-known class and literal method name): node N (CallNode `method_defined?`) recv=ConstantReadNode/ty49 argc=1 arg0ty8
 spinel: 1 refusal, nothing written
+== test/reject/method_made_before_late_override.rb [default] rc=1
+spinel: test/reject/method_made_before_late_override.rb:11: nil written into a non-nullable Integer slot: parameter b of __spinel_reinit
+spinel: 1 refusal, nothing written
+== test/reject/method_made_before_late_override.rb [promote] rc=0
 == test/reject/method_of_builtin_module.rb [default] rc=1
 spinel: test/reject/method_of_builtin_module.rb:6: ENV.method(:each) is not supported: a Method object of a builtin module or class function has no compiled function to bind. Call ENV.each directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written

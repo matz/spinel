@@ -10061,6 +10061,9 @@ typedef struct SelfOnlyFacts {
   const char **sup; int nsup;     /* a name per super-calling method */
   const char **named; int nnamed;
   int dynamic;
+  const char **bnamed; int nbnamed;   /* a Method maker's names, when nothing reaches up from its Method */
+  int bdynamic;
+  signed char *settled;               /* override_settled per scope: 0 unknown, 1 no, 2 yes */
 } SelfOnlyFacts;
 static int sof_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -10085,10 +10088,11 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   SelfOnlyFacts *fp = c->self_only;
   const NodeTable *nt = c->nt;
   if (fp->nt == nt && fp->nscopes == c->nscopes) return fp;
-  free(fp->sup); free(fp->named);
+  free(fp->sup); free(fp->named); free(fp->bnamed); free(fp->settled);
   memset(fp, 0, sizeof *fp);
   fp->nt = nt; fp->nscopes = c->nscopes;
-  int csup = 0, cnamed = 0;
+  fp->settled = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  int csup = 0, cnamed = 0, cbnamed = 0;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && scope_calls_super(c, s)) sof_push(&fp->sup, &fp->nsup, &csup, c->scopes[s].name);
   int n = 0;
@@ -10124,19 +10128,21 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   for (int i = 0; i < n; i++) {
     const char *cn = nt_str(nt, ids[i], "name");
     if (!is_method_relocating_call(cn) && !is_method_object_maker(cn)) continue;
-    if ((is_bound_method_maker(cn) || sp_streq(cn, "singleton_method")) && !reach_up) continue;
+    int bound = (is_bound_method_maker(cn) || sp_streq(cn, "singleton_method")) && !reach_up;
     int ac = 0;
     const int *av = nt_call_args(nt, ids[i], &ac);
     for (int j = 0; j < ac; j++) {
       NodeKind ak = nt_kind(nt, av[j]);
       const char *v = ak == NK_SymbolNode ? nt_str(nt, av[j], "value")
                     : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
-      if (v) sof_push(&fp->named, &fp->nnamed, &cnamed, v);
+      if (v) sof_push(bound ? &fp->bnamed : &fp->named, bound ? &fp->nbnamed : &fp->nnamed, bound ? &cbnamed : &cnamed, v);
+      else if (bound) fp->bdynamic = 1;
       else fp->dynamic = 1;
     }
   }
   if (fp->nsup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
   if (fp->nnamed) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
+  if (fp->nbnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sof_cmp);
   return fp;
 }
 
@@ -10156,6 +10162,75 @@ int cplan_scope_runs_only_inherited(Compiler *c, int e) {
   int sup = sof_count(f->sup, f->nsup, en);
   return sup - (sup && scope_calls_super(c, e)) == 0;
 }
+static int scope_named(Compiler *c, const char *nm, int cmethod) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && sp_streq(c->scopes[s].name, nm) && (cmethod < 0 || !!c->scopes[s].is_cmethod == cmethod)) return 1;
+  return 0;
+}
+typedef struct { Compiler *c; int cls, ok; } SettleWalk;
+/* Can call id, run in a class body ahead of the override, make an instance of cls or a descendant? Only the class-body
+   declarations below and `K.new` of a class outside cls, neither one the program's own, say no. */
+static int settle_call_safe(Compiler *c, int id, int cls) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int rv = nt_ref(nt, id, "receiver");
+  static const char *const decl[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "private", "public", "protected",
+                                      "private_constant", "public_constant", "module_function", "alias_method",
+                                      "private_class_method", "public_class_method" };
+  if (!nm) return 0;
+  if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+    for (size_t i = 0; i < sizeof decl / sizeof decl[0]; i++)
+      if (sp_streq(nm, decl[i])) return !scope_named(c, nm, -1);
+    return 0;
+  }
+  if (!sp_streq(nm, "new") || nt_kind(nt, rv) != NK_ConstantReadNode || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *kn = nt_str(nt, rv, "name");
+  int kc = kn ? comp_class_index(c, kn) : -1;
+  if (kc < 0) return kn && is_builtin_class_name(kn) && !scope_named(c, "new", 1);
+  if (is_descendant(c, kc, cls) || scope_named(c, "new", 1)) return 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && !c->scopes[s].is_cmethod && c->scopes[s].class_id >= 0 && sp_streq(c->scopes[s].name, "initialize") &&
+        is_descendant(c, kc, c->scopes[s].class_id))
+      return 0;
+  return 1;
+}
+static NtWalkAction settle_walk(const NodeTable *nt, int id, int depth, void *ud) {
+  SettleWalk *w = ud;
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return NT_WALK_SKIP;
+  if (nt_is_multi_src_kind(k) && !settle_call_safe(w->c, id, w->cls)) { w->ok = 0; return NT_WALK_STOP; }
+  return NT_WALK_CONTINUE;
+}
+/* Is override g in place before any instance of its class can hold a Method of its name? So g is a def standing
+   directly in the first body of its class (`class DateTime < Date ... def marshal_load`), whatever runs ahead of it
+   there makes no instance of the class, and no hook (inherited, method_added, const_added) runs program code
+   meanwhile. A Method made of a later reopening's override could run the inherited body on a subclass's self. */
+static int override_settled(Compiler *c, const SelfOnlyFacts *f, int g) {
+  if (g < 0 || g >= c->nscopes) return 0;
+  if (f->settled[g]) return f->settled[g] == 2;
+  NodeTable *nt = (NodeTable *)c->nt;
+  const Scope *gs = &c->scopes[g];
+  int ok = 0, d = gs->def_node, cls = gs->class_id;
+  if (d >= 0 && nt_kind(nt, d) == NK_DefNode && cls >= 0 && !gs->is_cmethod && !comp_class_is_module(c, &c->classes[cls]) &&
+      !scope_named(c, "inherited", -1) && !scope_named(c, "method_added", -1) && !scope_named(c, "const_added", -1)) {
+    int hdr = -1;
+    elab_class_opening_body(c, cls, 0, &hdr);
+    const int *par = nt_parents(nt);
+    int list = par[d], owner = list >= 0 ? par[list] : -1;
+    if (hdr >= 0 && owner == hdr && nt_kind(nt, list) == NK_StatementsNode) {
+      int n = 0;
+      const int *body = nt_arr(nt, list, "body", &n);
+      SettleWalk w = { c, cls, 1 };
+      int j = 0;
+      for (; j < n && body[j] != d && w.ok; j++) nt_walk_preorder(nt, body[j], settle_walk, &w);
+      ok = w.ok && j < n;
+    }
+  }
+  f->settled[g] = ok ? 2 : 1;
+  return ok;
+}
 /* See call_plan.h. */
 int cplan_scope_runs_on(Compiler *c, int e, int k) {
   if (!cplan_scope_runs_only_inherited(c, e)) return 1;
@@ -10163,7 +10238,9 @@ int cplan_scope_runs_on(Compiler *c, int e, int k) {
   int got = call_target(c, s->def_node, k, s->name, 0, NULL);
   /* (an entry, which its class's table answer reaches by the pins of its arms and else arms, is the self of every class
      that table answers for) */
-  return got == e || (s->entry == ENTRY_DISPATCH && got == call_target(c, s->def_node, s->class_id, s->name, 0, NULL));
+  if (got == e || (s->entry == ENTRY_DISPATCH && got == call_target(c, s->def_node, s->class_id, s->name, 0, NULL))) return 1;
+  const SelfOnlyFacts *f = self_only_facts(c);
+  return (f->bdynamic || sof_count(f->bnamed, f->nbnamed, s->name)) && !override_settled(c, f, got);
 }
 /* See call_plan.h. */
 int cplan_bare_self_at(Compiler *c, int id, int iec, int emc) {

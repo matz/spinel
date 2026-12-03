@@ -44111,6 +44111,22 @@ static int mixin_reached_before(Compiler *c, int k, const char *name, LoadPoint 
   const LrDef *d = NULL;
   return elab_method_at(c, k, name, 0, p, &d) == ELAB_YES && d && d->node == def;
 }
+/* Does class k's chain (k and its superclasses) mix module mod in: an include or prepend the record holds, of mod
+   or of a module that mixes it in, or a builtin module's native place (a reopened Array's Enumerable)? */
+static int mixin_chain_has(Compiler *c, int k, int mod) {
+  if (mod < 0 || mod >= c->nclasses) return 0;
+  const char *mn = c->classes[mod].name;
+  if (mn && is_builtin_reopen(mn) && comp_chain_includes_core(c, k, mn)) return 1;
+  for (int cur = k, n = 0; cur >= 0 && cur < c->nclasses && n < c->nclasses; cur = c->classes[cur].parent, n++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &nmx);
+    for (int i = 0; i < nmx; i++)
+      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond &&
+          comp_mixes_in(c, elab_mixin_module(c, &mx[i]), mod, 1)) return 1;
+    if (c->classes[cur].parent == cur) break;
+  }
+  return 0;
+}
 
 /* Does every method call `name` reaches on a receiver of type rt, among
    class cid and its subclasses, guard itself as a later prepend's copy
@@ -44243,6 +44259,14 @@ static void refuse_mixin_after_calls(Compiler *c) {
     elab_top_place(c, ob[0].node, &of, &orank);
     if (orank < 0 || orank >= jrank) continue;
     LoadPoint pm = elab_point_of(c, ev[e].node);
+    /* the classes an object below cid is of: cid or a subclass, or one whose chain mixes the module cid in. A module
+       has no object of its own: a class that includes it answers for it, by its own chain, which may have reached
+       the method already through another mixin of the module (Object's include, ahead of Enumerable's) */
+    unsigned char *below = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    int cmod = comp_class_is_module(c, &c->classes[cid]);
+    for (int k = 0; k < c->nclasses; k++)
+      below[k] = (unsigned char)(!comp_class_is_module(c, &c->classes[k]) &&
+                                 (k == cid || is_descendant(c, k, cid) || (cmod && mixin_chain_has(c, k, cid))));
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       /* a call in a top-level statement that ran ahead of the mixin's, in a
          method body too (the statement defining it); one in a file of
@@ -44286,14 +44310,13 @@ static void refuse_mixin_after_calls(Compiler *c) {
       else if (in_def && !ms->is_cmethod && ms->class_id >= 0) rt = ty_object(ms->class_id);
       else continue;
       int mm = comp_method_in_chain(c, mod, name, NULL), hit = 0;
+      /* (a receiver typed as a module, self in the module's own method, is an object of a class whose chain mixes
+         the module in) */
+      int rk = ty_is_object(rt) ? ty_object_class(rt) : -1;
+      int rmod = rk >= 0 && rk < c->nclasses && comp_class_is_module(c, &c->classes[rk]);
       for (int k = 0; mm >= 0 && k < c->nclasses && !hit; k++) {
-        if (k != cid && !is_descendant(c, k, cid)) continue;
-        /* (a module has no object of its own: the receiver is one of a class that includes it, asked in its turn;
-           asked of the module itself, whose chain has no Object, the method a class reached through Object's
-           earlier include of the same module read as unreached, and a reopened Enumerable with a body refused
-           every `x.to_json` ahead of its include) */
-        if (comp_class_is_module(c, &c->classes[k])) continue;
-        if (ty_is_object(rt) ? ty_object_class(rt) != k : rt != TY_POLY) continue;
+        if (!below[k]) continue;
+        if (ty_is_object(rt) ? rk != k && !(rmod && mixin_chain_has(c, k, rk)) : rt != TY_POLY) continue;
         int d = -1, mi = comp_method_in_chain(c, k, name, &d);
         /* an include changes the call where the chain finds the module's
            method (the class's copy of it), unless the class reached it
@@ -44315,9 +44338,10 @@ static void refuse_mixin_after_calls(Compiler *c) {
                "the call would reach the module's method before the module is there. Include or prepend "
                "the module where the class is defined, ahead of the call.",
                c->classes[mod].name, c->classes[cid].name);
-      free(ev); free(run); free(ff);
+      free(below); free(ev); free(run); free(ff);
       unsupported_feature(c, id, msg);
     }
+    free(below);
   }
   free(ev); free(run); free(ff);
   mtab_leave(c);

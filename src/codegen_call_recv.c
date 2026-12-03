@@ -4027,6 +4027,11 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
     int fblk = nt_ref(nt, id, "block");
     int fbody = nt_ref(nt, fblk, "body");
     int fbn = 0; const int *fbb = fbody >= 0 ? nt_arr(nt, fbody, "body", &fbn) : NULL;
+    /* over a boxed Array (emit_face_arm) each value goes into the box
+       itself as the block answers it, as CRuby's fill stores it: a block
+       that raises part way leaves the elements before it filled, where the
+       poly copy written back at the end lost them all */
+    int flive = g_face_live_box && g_face_live_recv == recv && rt == TY_POLY_ARRAY && !fill_conflict;
     if (fk && fbn > 0) {
       int trecv = ++g_tmp, tn = ++g_tmp, ts = ++g_tmp, te = ++g_tmp, ti = ++g_tmp;
       /* (the scope knows the parameter by its own name, not the name an
@@ -4115,7 +4120,8 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         free(bx.p);
       }
       else if (sp_streq(fk, "Poly")) {
-        buf_printf(g_pre, "sp_PolyArray_set(_t%d, _t%d, ", trecv, ti);
+        if (flive) { buf_printf(g_pre, "sp_poly_arr_live_set(_t%d, _t%d, ", g_face_live_box, ti); g_face_live_used = 1; }
+        else buf_printf(g_pre, "sp_PolyArray_set(_t%d, _t%d, ", trecv, ti);
         if (!ty_is_untyped(vt)) emit_boxed_text(c, vt, vb.p ? vb.p : "sp_box_nil()", g_pre);
         else buf_puts(g_pre, vb.p ? vb.p : "sp_box_nil()");
         buf_puts(g_pre, ");\n");

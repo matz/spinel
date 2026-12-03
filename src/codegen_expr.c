@@ -4855,7 +4855,21 @@ static int lit_table(Compiler *c, int id, int is_hash) {
 }
 
 /* An Array or Hash literal ([...], {...}, a keyword hash) (emit_expr_node's arms, in their order) */
+static int emit_array_hash_literal_body(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k);
 static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
+  /* (one representation: the elements of an Array or a Hash written out
+     are the container's, not operands the call around it holds across the
+     block, g_one_held; held, a String element was read as a copy, and
+     `instance_exec(*[(f; @s)]) { |t| t << "x" }` appended to the copy) */
+  if (!g_one_held || (ty_k != NK_ArrayNode && ty_k != NK_HashNode))
+    return emit_array_hash_literal_body(c, id, b, nt, ty_k);
+  int held = g_one_held;
+  g_one_held = 0;
+  int r = emit_array_hash_literal_body(c, id, b, nt, ty_k);
+  g_one_held = held;
+  return r;
+}
+static int emit_array_hash_literal_body(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_ArrayNode) {
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);

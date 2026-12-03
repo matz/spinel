@@ -9869,6 +9869,30 @@ static void emit_arg_temp(Compiler *c, int v) {
       else ran_first_bind_read(v, t);
       return;
     }
+    /* a sequence in parentheses that ends in a read of a variable holding
+       the shared handle, `(f; @s)`, is that variable's String, as the read
+       alone is: the statements before it run, and the handle is held. Its
+       value read in place was a copy where the call holds its operands
+       across a block (`instance_exec((f; @s)) { |t| t << "x" }` appended
+       to the copy). */
+    int ptail = -1;
+    if (!fresh && at == TY_STRING && nt_kind(c->nt, v) == NK_ParenthesesNode &&
+        vp_one(c->nt, v, VPS_NONE | VP_PARENS_ONLY, &ptail) == VP1_NODE && ptail != v &&
+        repr_var_read_kind(nt_kind(c->nt, ptail)) && !arg_ran_first(ptail, 0) &&
+        repr_of(c, ptail).strbuf_src == RS_HANDLE && strbuf_slot_has(c, ptail)) {
+      emit_paren_lead(c, v, ptail, g_pre, g_indent);
+      Buf hh; memset(&hh, 0, sizeof hh);
+      strbuf_slot_text(c, ptail, &hh);
+      int t = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", t, hh.p ? hh.p : "NULL", t);
+      free(hh.p);
+      /* (read where it is used as its bytes, SP_STR_B, as a value held as
+         its handle is below: the node's own face is the bytes) */
+      ran_first_bind_o(v, t, t, 0);
+      snprintf(g_argov_text[g_n_argov - 1], ARGOV_TEXT_LEN, "SP_STR_B(_t%d)", t);
+      return;
+    }
   }
   /* A shared String slot's read is the value form, a copy; a shared-handle
      parameter wants the OBJECT read here, not a fresh one of its bytes. So

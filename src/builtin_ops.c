@@ -2084,8 +2084,11 @@ static const BuiltinOp bop_rows[] = {
   { TY_SYMBOL, ">=",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE,
     "({ sp_RbVal _t$t = sp_box_sym($r); sp_poly_ge(_t$t, $b0); })", 0 },
   { TY_SYMBOL, "casecmp",       1,   1, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_casecmp(sp_sym_to_s($r), sp_sym_to_s($e0))", BOP_K(TY_SYMBOL) },
+  /* (a boxed operand is a Symbol, which compares, or another kind, nil, only at run time) */
+  { TY_SYMBOL, "casecmp",         1,   1, BF_ANY,      TY_POLY,       BOPE_TEMPLATE, "sp_poly_casecmp(sp_box_sym($r), $b0, 0)", BOP_K(TY_POLY) },
   { TY_SYMBOL, "casecmp",         1,   1, BF_ANY,      TY_NIL,        BOPE_TEMPLATE, "((void)($r), (void)($e0), 0)", 0 },
   { TY_SYMBOL, "casecmp?",        1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_str_casecmp_p(sp_sym_to_s($r), sp_sym_to_s($e0))", BOP_K(TY_SYMBOL) },
+  { TY_SYMBOL, "casecmp?",        1,   1, BF_ANY,      TY_POLY,       BOPE_TEMPLATE, "sp_poly_casecmp(sp_box_sym($r), $b0, 1)", BOP_K(TY_POLY) },
   { TY_SYMBOL, "casecmp?",        1,   1, BF_ANY,      TY_NIL,        BOPE_TEMPLATE, "((void)($r), (void)($e0), 0)", 0 },
 
   /* Method and Proc: the result kinds read off the name and arity.

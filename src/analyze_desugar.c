@@ -11582,6 +11582,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, narm);
     if (sock) nt_node_set_int(nt, id, "sock_send", 1);
+    /* the names the run-time method table holds rows for (dt_names): this
+       routed send's candidates */
+    for (int k = 0; narm > 0 && !sock_name && k < nuse; k++)
+      if (!anh_has(&c->dt_names, use[k])) anh_add(&c->dt_names, sp_xstrdup(use[k]));
     /* --share-strings: a receiver that runs code (a call, a conditional, a
        sequence) is evaluated once into a local the arms read, as `x = recv;
        x.send(name)` has it: every arm then sees a variable's read, and the

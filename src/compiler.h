@@ -1597,6 +1597,12 @@ typedef struct {
                    char **bi; int nbi, bi_built; ANameHash bi_seen;
                    const char *bi_held[16]; int nbi_held;
                    ANameHash lits; } dsn;
+  /* The names a send by a run-time name may reach: the union of the
+     candidate names of every send desugar_dynamic_send routes (the literal
+     set, or a computed name's list after its prefix and suffix filter),
+     each key its own copy. The run-time method table (codegen_dsend.c)
+     holds rows for these names only. */
+  ANameHash dt_names;
   /* the top-level scope of each file root (nt_root), by graph id: 0 for the
      entry (analyze_program.c) */
   int *file_scope;

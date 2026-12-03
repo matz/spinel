@@ -10485,6 +10485,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
   static const char *const mnames[] = { "method", NULL };
   int *mcalls, nmcalls = an_calls_named_any(c, mnames, n0, &mcalls);
   if (nmcalls == 0) { free(mcalls); return 0; }
+  elab_hold(c, 1);
   /* (the main-chain fact of every receiverless capture, asked before the rewrites below add nodes: an ask after one
      would re-walk the program's points per capture) */
   int *kst_of = sp_xmalloc((size_t)nmcalls * sizeof *kst_of);
@@ -10952,6 +10953,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     }
     changed = 1;
   }
+  elab_hold(c, 0);
   free(kst_of);
   free(mcalls);
   bam_tab_free();

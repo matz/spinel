@@ -4060,6 +4060,16 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
                    te, tn, ts, fill_rng, rgb2.p ? rgb2.p : "(sp_Range){0}", te);
         free(rgb2.p);
       }
+      else if (argc == 1 && comp_ntype(c, argv[0]) == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED) {
+        /* a boxed one may hold a Range, the span, as the value form reads
+           it (sp_array_fill_span); anything else is the start */
+        Buf sb2; memset(&sb2, 0, sizeof sb2); emit_expr(c, argv[0], &sb2);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_int _t%d = _t%d; sp_int _t%d = sp_array_fill_span(%s, &_t%d);"
+                          " if (_t%d < 0) _t%d += _t%d; if (_t%d < 0) _t%d = 0;\n",
+                   te, tn, ts, sb2.p ? sb2.p : "sp_box_nil()", te, ts, ts, tn, ts, ts);
+        free(sb2.p);
+      }
       else {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_int _t%d = 0;", ts);

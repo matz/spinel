@@ -29715,7 +29715,6 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
      may replace, before it checks or converts any of them. */
   if (emit_io_read_nonblock_outbuf(c, id, b)) return 1;
   int harg = -1;
-  if (emit_or_take_back(c, id, b, emit_str_append_chain_handle)) return 1;
   const NodeTable *nt = c->nt;
   if (id == g_operand_order_node) return 0;
   if (ooo_declined_before(c, id)) return 0;
@@ -31931,13 +31930,13 @@ static int emit_recv_snapshot(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, ref.p, th);
     free(ref.p);
-    int st = view_push(c, recv, TY_STRBUF);
     ran_first_bind(recv, th, th);
+    snprintf(g_argov_text[g_n_argov - 1], ARGOV_TEXT_LEN, "SP_STR_B(_t%d)", th);
     int saved = g_recv_snapshot_node;
     g_recv_snapshot_node = id;
     emit_call(c, id, b);
     g_recv_snapshot_node = saved;
-    view_unbind(mark); view_pop(c, st);
+    view_unbind(mark);
     return 1;
   }
   free(ref.p);

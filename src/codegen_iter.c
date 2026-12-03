@@ -263,12 +263,6 @@ int local_is_handle(Compiler *c, int a) {
   LocalVar *lv = vs ? scope_local(vs, vn) : NULL;
   return repr_of_slot(c, lv).handle;
 }
-/* --share-strings: a read of an ivar whose slot is the rule's handle */
-static int ivar_read_is_handle(Compiler *c, int a) {
-  if (a < 0 || nt_kind(c->nt, a) != NK_InstanceVariableReadNode) return 0;
-  HolderRef h;
-  return holder_of_node_slot(c, a, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
-}
 /* A local that is the shared handle, as a reference to the handle itself
    rather than the copy a plain read of it takes. 0 when it is none. */
 /* An iterator's element text `src` (of type `want`) bound to block
@@ -1234,19 +1228,9 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
   int empty_tmp = g_cg.loop.enum_item_empty_tmp > 0 && yargc == 1 ? g_cg.loop.enum_item_empty_tmp : 0;
   if (empty_tmp) buf_printf(b, "(_t%d ? sp_proc_yield(%s, 0, NULL) : ", empty_tmp, ref);
   buf_printf(b, "sp_proc_yield(%s, ", ref);
-  /* a String variable that is the shared handle goes over as the handle,
-     its read marked for the call alone: the same yield spliced into a
-     literal block binds the plain String (#6179) */
-  int vt[32], nv = 0;
-  int nm = yargc < 16 ? yargc : 16;
-  for (int k = 0; k < nm; k++) {
-    if (repr_of(c, yargv[k]).as_ty != TY_STRBUF && (local_is_handle(c, yargv[k]) || ivar_read_is_handle(c, yargv[k])))
-      vt[nv++] = view_push(c, yargv[k], TY_STRBUF);
-  }
   c->proc_arg_src = pf_src;
   emit_proc_call_args(c, -1, yargc, yargv, b, 1);
   if (empty_tmp) buf_puts(b, ")");
-  while (nv > 0) view_pop(c, vt[--nv]);
 }
 
 static const char *used_block_param(Compiler *c, int block) {

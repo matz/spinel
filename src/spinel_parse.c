@@ -6971,7 +6971,7 @@ NodeTable *sp_parse_snippet(const char *src) {
   return sp_parse_snippet_in(src, NULL);
 }
 NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
-  if (!src || (f && f->line < 1)) return NULL;
+  if (!src || (f && (f->line < 1 || f->line > INT32_MAX))) return NULL;
   /* the entry buffer's state the flattener reads: its source map, per-line
      frozen_string_literal table, the statement cursor and owner, the file
      `__FILE__` answers, and whether the file flattened last is a builtins/
@@ -7029,10 +7029,10 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
       SpSymId *ssym_map = sp_pm_sym_push(g_parser, &ssym_cap);
       out_nt->root_id = flatten(root);
       sp_pm_sym_pop(ssym_map, ssym_cap);
-      /* Display each snippet node at f->site_line + (line - f->line) in
-         f->site_file while keeping __LINE__ and warn at Prism's f->line. */
+      /* Display each snippet node at f->site_line + (line - parser.start_line)
+         in f->site_file while keeping __LINE__ and warn at Prism's start_line. */
       if (f && f->site_line > 0 && g_emit_line) {
-        long long delta = f->site_line - f->line;
+        long long delta = f->site_line - (long long)parser.start_line;
         for (int id = 0; id < out_nt->count; id++) {
           long long ln = nt_int(out_nt, id, "node_line", 0);
           if (ln > 0) nt_node_set_int(out_nt, id, "node_line", ln + delta);

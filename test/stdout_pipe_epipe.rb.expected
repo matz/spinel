@@ -1,0 +1,6 @@
+["puts", 3, nil]
+["print", 3, nil]
+["write", 3, nil]
+["flush", 3, nil]
+["sync", 3, nil]
+["dollar", 3, nil]

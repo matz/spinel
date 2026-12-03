@@ -1358,11 +1358,25 @@ static int sp_io_write_parks(sp_File *f) {
   if (f->is_sock || f->own_buf == SP_OWN_SOCK) return 1;
   return (f->sync_on || f->fp == stderr || f->wown || f->wnonblock == 1) && sp_io_parkable(f);
 }
+/* A stdio write or flush of handle f that stopped: for a reason other than
+   a full O_NONBLOCK pipe (EPIPE, the reader of the pipe is gone; ENOSPC) it
+   raises that Errno, as CRuby's write does, with the stream's error flag
+   cleared so a later write tries again, as CRuby's does. errno is read
+   first: the formatting of the message can touch it. */
+static void sp_io_write_stopped(sp_File *f) {SP_GC_ROOT(f);
+  int e = errno;
+  clearerr(f->fp);   /* whatever stopped it, the flag goes before any retry */
+  if (!e || e == EAGAIN || e == EWOULDBLOCK || e == EINTR) return;
+  errno = e;
+  sp_file_raise_errno("write", f->path && f->path[0] ? f->path : "pipe");
+}
 static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   /* the raw loop is what fwrite would do on an unbuffered stream, and it can
      park between attempts. Every other handle keeps stdio. */
   if (sp_io_write_parks(f)) return sp_sock_write(f, s, n);
-  return (sp_int)fwrite(s, 1, n, f->fp);
+  size_t put = fwrite(s, 1, n, f->fp);
+  if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
+  return (sp_int)put;
 }
 /* Kernel#warn's line on $stderr's handle: the same write as IO#write */
 void sp_File_write_bytes(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
@@ -1687,9 +1701,10 @@ static int sp_io_stdout_drain(sp_File *f) {
    call, and later calls leave stdio out. This one call is inexact: glibc
    has dropped the bytes its buffer had at the failed flush, and BSD stdio
    leaves out of put the bytes it copied before that flush, which are
-   written twice. Another error stays on the stream. */
+   written twice. Another error (EPIPE: the pipe's reader is gone) raises
+   its Errno, as CRuby's does (sp_io_write_stopped). */
 void sp_io_stdout_rest(const char *s, size_t n, int nl, size_t put, int err) {SP_GC_ROOT_STR(s);
-  if (err != EAGAIN && err != EWOULDBLOCK) return;
+  if (err != EAGAIN && err != EWOULDBLOCK) { errno = err; sp_io_write_stopped(sp_io_stdout()); return; }
   sp_File *f = sp_io_stdout();
   size_t off = put < n ? put : n;
   size_t k = n - off + (nl && put <= n ? 1 : 0);
@@ -3662,7 +3677,10 @@ void sp_File_print(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
 
 sp_int sp_File_flush(sp_File *f) {
   SP_IO_OPEN(f);
-  fflush(f->fp);
+  /* a flush that fails raises as the write would (EPIPE: the pipe's reader
+     is gone), as CRuby's IO#flush does; a handle open for reading alone
+     has nothing to flush and answers EBADF on some libcs */
+  if (fflush(f->fp) != 0 && errno != EBADF) sp_io_write_stopped(f);
   return 0;
 }
 

@@ -158,9 +158,6 @@ int user_assign_handle(Compiler *c, int id);
 const NativeMethod *native_assign_keeps(Compiler *c, int id);
 void emit_native_assign_read(Compiler *c, int id, const char *href, Buf *b);
 int writers_change_param(Compiler *c, int id);
-int strbuf_assign_leaf(Compiler *c, int v);
-int strbuf_freeze_leaf(Compiler *c, int v);
-int strbuf_assign_route(Compiler *c, int v);
 /* Is an object's ivar set: 0 always, 1 when not nil, 2 cannot tell, 3 explicit flag (codegen_util.c) */
 int ivar_set_kind(Compiler *c, int cid, const char *ivn);
 /* ... and whether the family keeps the rank of each ivar's first assignment in place of the flag (codegen_util.c) */
@@ -266,7 +263,6 @@ int emit_equal_self_answer(Compiler *c, int recv, int arg, Buf *b);
 int emit_boxed_self_answer_cond(Compiler *c, int node, Buf *b);
 int strbuf_face_bang_cond(Compiler *c, int v);
 int strbuf_mutator_on_held_self_answer(Compiler *c, int id);
-int strbuf_chain_over_handle(Compiler *c, int v);
 /* The handle a String mutator's receiver hands on, emitted once into b
    whatever its length (codegen_stmt.c) */
 int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b);
@@ -286,7 +282,6 @@ int strbuf_seq_nil_tail(Compiler *c, int v);
 int strbuf_plain_self_call(Compiler *c, int v);
 int strbuf_narrowed_box_mutator(Compiler *c, int id);
 void emit_narrowed_box_mutator(Compiler *c, int id, Buf *b);
-int strbuf_opwrite_handle(Compiler *c, int v, Buf *b);
 int strbuf_poly_to_s(Compiler *c, int v);
 /* String mutator id's receiver recv as the handle it changes: 1 a slot, 2
    a route (read once, nil raising NoMethodError for id), 0 neither
@@ -1643,12 +1638,6 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
 /* --share-strings: is String value v held as its handle for those arms
    (a field of theirs holds it), -1 when not, else the field's sharing. */
 int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);
-/* --share-strings: a safe-navigation route over an attribute assignment's
-   handle, emitted as that handle or NULL; 0 for any other call. */
-int  emit_strbuf_assign_safe_nav(Compiler *c, int id, Buf *b);
-/* --share-strings: an append chain over a bang that answers its receiver's
-   handle or nil, which hands on that handle (codegen_stmt.c). */
-int  strbuf_bang_chain(Compiler *c, int v);
 int  method_is_void(Scope *s);
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
@@ -1696,7 +1685,6 @@ void ran_first_unbind(int n);
 void ran_first_bind(int v, int t, int th);
 void ran_first_bind_read(int v, int th);
 int ran_first_read_handle(int node);
-int strbuf_value_route(Compiler *c, int v);
 int reopen_override_block_ok(Compiler *c, int id);
 /* The temp the nil arm's head (emit_nil_target_head) ran operand `node`
    into, while the call it heads is emitted (Repr.head_held); -1 for any

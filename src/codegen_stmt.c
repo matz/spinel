@@ -1554,13 +1554,6 @@ static void emit_poly_array_from(Compiler *c, int v, Buf *b) {
 }
 
 static int str_append_chain_base(Compiler *c, int id);
-static int strbuf_gvar_write_handle(Compiler *c, int v, Buf *out);
-static int emit_strbuf_chain_in_place(Compiler *c, int v, int base, const char *bref, Buf *b);
-static int emit_strbuf_route_chain(Compiler *c, int v, int base, Buf *b);
-static int strbuf_chain_links(Compiler *c, int v, int base, int *args);
-static int strbuf_chain_links_m(Compiler *c, int v, int base, int *args, int multi);
-static int strbuf_append_base(Compiler *c, int v);
-static int strbuf_chain_user_target(Compiler *c, int v, int base, int splat);
 void emit_strbuf_value(Compiler *c, int v, Buf *b);
 /* The handle a slot the rule shares takes from value v (emit_strbuf_value
    into such a slot): a handle's own, a fresh String's a new one. */
@@ -1610,109 +1603,25 @@ void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b) {
   else buf_printf(b, "SP_STR_HDL(%s)", t ? t : "");
 }
 static int call_takes_splat(const NodeTable *nt, int v);
-int strbuf_freeze_leaf(Compiler *c, int v);
 static int strbuf_route_operand(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   v = nt_paren_single(c->nt, v);
   if (v < 0 || nt_kind(nt, v) != NK_CallNode) return -1;
   int recv = nt_ref(nt, v, "receiver");
-  if (strbuf_freeze_leaf(c, v)) return recv;
   if (repr_boxed_to_s_operand(c, v) >= 0) return recv;
   return -1;
 }
-int strbuf_value_route(Compiler *c, int v) {
-  return strbuf_route_operand(c, v) >= 0;
-}
-/* --share-strings: is base of append chain v (str_alias_chain_base) a bang
-   that answers its receiver's handle or nil (emit_bang_self_handle,
-   `s.sub!(x, y)&.<<(z)`)? emit_strbuf_route_chain appends to that handle,
-   and a safe link skips its nil where a plain one raises on it. */
-static int strbuf_chain_bang_base(Compiler *c, int v, int base) {
-  base = nt_paren_single(c->nt, base);
-  /* (a bang whose answer renders as its bytes, the handle held around the
-     links: emit_held_self_answer_shim's) */
-  return base >= 0 && base != nt_paren_single(c->nt, v) && !strbuf_assign_leaf(c, base) && strbuf_bang_emits(c, base) &&
-         !strbuf_held_chain(c, base);
-}
-/* ...and is v such a chain, of at least one link? */
-int strbuf_bang_chain(Compiler *c, int v) {
-  int args[32], base = str_alias_chain_base(c, v);
-  return strbuf_chain_bang_base(c, v, base) && strbuf_chain_links_m(c, v, base, args, 1) > 0;
-}
-/* --share-strings: v (through parentheses) is an attribute's write on a
-   handle (`o.x = s`, whose value is the one String it was handed, or
-   `o.x ||= s` and `o.x &&= s`, whose value is the String the field holds
-   after it: repr_write_share): a leaf a handle route reads as that handle
-   (emit_strbuf_write_handle). */
-int strbuf_assign_leaf(Compiler *c, int v) {
-  v = nt_paren_single(c->nt, v);
-  NodeKind k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
-  return (k == NK_CallNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) && repr_write_share(c, v);
-}
-/* --share-strings: v (through parentheses) is `freeze` over a leaf, a chain
-   over one or another such freeze, which answers that handle, frozen (as it
-   does over a variable). */
-static int strbuf_freeze_leaf_d(Compiler *c, int v, int depth);
-static int strbuf_bang_leaf_d(Compiler *c, int v, int depth);
-/* ...and v is a leaf, such a freeze, a bang on one of these (or a call
-   that answers its receiver, emit_bang_self_handle), or an append chain
-   over a leaf or such a bang (free of mixed safe-navigation links): an
-   expression emit_strbuf_route answers the handle of. */
-static int strbuf_assign_route_d(Compiler *c, int v, int depth) {
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || depth > 8) return 0;
-  if (strbuf_assign_leaf(c, v) || strbuf_freeze_leaf_d(c, v, depth + 1) || strbuf_bang_leaf_d(c, v, depth + 1)) return 1;
-  int cb = nt_paren_single(c->nt, str_alias_chain_base(c, v)), args[32];
-  if (cb != v && (strbuf_assign_leaf(c, cb) || strbuf_bang_leaf_d(c, cb, depth + 1)) &&
-      strbuf_chain_links(c, v, cb, args) >= 0)
-    return 1;
-  int ab = strbuf_append_base(c, v);
-  return ab != v && strbuf_freeze_leaf_d(c, ab, depth + 1);
-}
-static int strbuf_bang_leaf_d(Compiler *c, int v, int depth) {
-  v = nt_paren_single(c->nt, v);
-  /* (an append link is the chain arm's, which appends in place) */
-  return v >= 0 && nt_kind(c->nt, v) == NK_CallNode && !strbuf_assign_leaf(c, v) &&
-         nt_paren_single(c->nt, str_alias_chain_base(c, v)) == v &&
-         strbuf_assign_route_d(c, nt_ref(c->nt, v, "receiver"), depth) && strbuf_bang_emits(c, v);
-}
-/* Is v such a bang? */
-static int strbuf_bang_leaf(Compiler *c, int v) { return strbuf_bang_leaf_d(c, v, 0); }
-static int strbuf_freeze_leaf_d(Compiler *c, int v, int depth) {
-  v = nt_paren_single(c->nt, v);
-  const NodeTable *nt = c->nt;
-  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-  int recv = nm ? nt_ref(nt, v, "receiver") : -1;
-  return recv >= 0 && is_freeze_family(nm) &&
-         (bop_answers_self(TY_STRING, nm, 0, 0) & BOPF_SELF) && call_plain_argc(c, v) == 0 &&
-         nt_ref(nt, v, "block") < 0 && cplan_user(c, v).dispatch == CP_NONE && strbuf_assign_route_d(c, recv, depth);
-}
-int strbuf_freeze_leaf(Compiler *c, int v) { return strbuf_freeze_leaf_d(c, v, 0); }
-int strbuf_assign_route(Compiler *c, int v) { return strbuf_assign_route_d(c, v, 0); }
 static int strbuf_cond_arm_any(Compiler *c, int v, int (*leaf)(Compiler *, int), int deep);
 static int strbuf_cond_arm_any_in(Compiler *c, int v, unsigned extra, int (*leaf)(Compiler *, int), int deep);
-static int strbuf_chain_over_route(Compiler *c, int v, int cb, int depth) {
-  int args[32];
-  return cb != nt_paren_single(c->nt, v) && strbuf_route_operand(c, cb) >= 0 &&
-         strbuf_chain_links(c, v, cb, args) > 0 && !strbuf_chain_user_target(c, v, cb, 1) && depth < 8 &&
-         strbuf_route_carries(c, cb, depth + 1);
-}
 /* Does value v hand over a String the rule shares as the handle itself: a
    slot holding it, or a route over one? */
 int strbuf_route_carries(Compiler *c, int v, int depth) {
   if (repr_call_returns_handle(c, v)) return 1;
-  if (strbuf_assign_leaf(c, v) || strbuf_bang_leaf(c, v)) return 1;
   /* a receiver-answering method on a value route over a handle:
      the route's handle (emit_bang_self_handle) */
   if (depth < 8 && nt_kind(c->nt, nt_paren_single(c->nt, v)) == NK_CallNode &&
       strbuf_route_operand(c, nt_ref(c->nt, nt_paren_single(c->nt, v), "receiver")) >= 0 &&
       strbuf_bang_self_local(c, nt_paren_single(c->nt, v))) return 1;
-  { int cb = nt_paren_single(c->nt, str_alias_chain_base(c, v)), args[32];
-    if (cb != nt_paren_single(c->nt, v) && (strbuf_assign_leaf(c, cb) || strbuf_bang_chain(c, v)) &&
-        strbuf_chain_links(c, v, cb, args) > 0) return 1;
-    if (strbuf_chain_over_route(c, v, cb, depth)) return 1;
-    int ab = strbuf_append_base(c, v);
-    if (ab != nt_paren_single(c->nt, v) && strbuf_freeze_leaf(c, ab)) return 1; }
   int x = strbuf_route_operand(c, v);
   if (x == nt_paren_single(c->nt, v)) return 1;
   if (x >= 0 && repr_of(c, x).kind == RK_BOXED) return 1;
@@ -1754,27 +1663,6 @@ int emit_strbuf_route(Compiler *c, int v, Buf *b) {
     int held = head_held_temp(c, v);
     if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
   }
-  /* an attribute assignment on a handle answers the handle it stores,
-     and so does freeze over one, frozen */
-  if (strbuf_assign_leaf(c, v)) return emit_strbuf_write_handle(c, v, b);
-  if (strbuf_bang_leaf(c, v)) return emit_bang_self_handle(c, nt_paren_single(c->nt, v), b);
-  if (strbuf_freeze_leaf(c, v)) {
-    int th = ++g_tmp;
-    buf_printf(b, "({ sp_String *_t%d = ", th);
-    emit_strbuf_route(c, nt_ref(nt, nt_paren_single(c->nt, v), "receiver"), b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_String_freeze(_t%d); _t%d; })", th, th, th);
-    return 1;
-  }
-  /* an append chain over one, or over a bang that answers its receiver's
-     handle or nil, appends in place to that handle, which is the chain's
-     value */
-  { int cb = nt_paren_single(c->nt, str_alias_chain_base(c, v));
-    if (cb != nt_paren_single(c->nt, v) && (strbuf_assign_leaf(c, cb) || strbuf_bang_chain(c, v)) &&
-        emit_strbuf_route_chain(c, v, cb, b)) return 1;
-    if (strbuf_chain_over_route(c, v, cb, 0) && emit_strbuf_route_chain(c, v, cb, b)) return 1;
-    /* ...or over freeze on one, whose appends raise FrozenError */
-    int ab = strbuf_append_base(c, v);
-    if (ab != nt_paren_single(c->nt, v) && strbuf_freeze_leaf(c, ab) && emit_strbuf_route_chain(c, v, ab, b)) return 1; }
   if (emit_strbuf_io_read(c, nt_paren_single(c->nt, v), b)) return 1;
   if (repr_boxed_reader_handle(c, nt_paren_single(c->nt, v)) && repr_of(c, nt_paren_single(c->nt, v)).ty == TY_STRING) {
     v = nt_paren_single(c->nt, v);
@@ -1902,7 +1790,7 @@ int strbuf_value_carries(Compiler *c, int v) {
   if (cb != v && cb >= 0 && strbuf_var_handle(c, cb, NULL)) return 1;
   /* a variable's write whose slot holds the handle hands it on, as a
      parenthesized one does (strbuf_cond_has_handle_leaf) */
-  return strbuf_route_carries(c, v, 0) || strbuf_opwrite_handle(c, v, NULL) ||
+  return strbuf_route_carries(c, v, 0) ||
          (k != NK_CallNode && repr_write_share(c, v));
 }
 /* --share-strings: does argument v hand a parameter that is the handle its
@@ -1949,17 +1837,6 @@ int strbuf_arg_bang_value(Compiler *c, int v) {
   return strbuf_arg_bang(c, v) || strbuf_cond_arm_any(c, v, strbuf_arg_bang, 0);
 }
 static int self_call_answers_nil(Compiler *c, int v);
-/* --share-strings: an operator write (`$g += x`) whose slot holds the
-   rule's handle: that slot's text to out. The write stores a new handle
-   in the slot, which is the write's value (emit_strbuf_value). */
-int strbuf_opwrite_handle(Compiler *c, int v, Buf *b) {
-  NodeKind k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
-  HolderRef h;
-  if ((k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode &&
-                              k != NK_GlobalVariableOperatorWriteNode && k != NK_ClassVariableOperatorWriteNode))
-    return 0;
-  return holder_of_node(c, v, &h) && h.r.share && holder_slot_buf(c, &h, b);
-}
 /* A mutator's receiver handle _t<t>, which strbuf_recv_handle answered
    (hr): a route's (2) can be a String of its own (`(+f)` of a frozen f),
    which nothing else holds while the mutator's arguments allocate, so it
@@ -2006,9 +1883,6 @@ static int strbuf_call_result_may_nil(Compiler *c, int recv) {
 }
 static int strbuf_route_recv(Compiler *c, int id, int recv, Buf *out);
 int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
-  /* a safe-navigation mutator skips a nil receiver, which a handle read's own nil check would raise on
-     (unless the handle was taken and tested already: emit_bang_self_handle) */
-  if (recv >= 0 && nt_safe_nav(c->nt, id) && strbuf_assign_leaf(c, recv) && ran_first_handle(recv) < 0) return 0;
   int held = ran_first_handle(recv);
   NodeKind k = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
   if (held >= 0 && repr_var_read_kind(k)) {
@@ -2058,7 +1932,6 @@ int strbuf_self_route(Compiler *c, int recv) {
   int u = nt_paren_single(c->nt, recv);
   /* (not a held chain's shadow, whose shim holds the handle) */
   return u >= 0 && nt_kind(c->nt, u) == NK_CallNode && !sb_shadowed_reader(c, u) &&
-         !strbuf_chain_over_handle(c, u) &&
          strbuf_bang_self_local(c, u);
 }
 /* --share-strings: the handle a String mutator's receiver hands on, into b
@@ -2091,10 +1964,28 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
                  th, rn ? rn : "", th);
     return 1;
   }
-  /* a receiver a head ran into its bytes alone has no handle to give (the
-     operand-order rewrite's trial binding has run nothing: the route runs
-     the receiver here, and the rewrite, its temp unread, steps aside) */
-  if (!operand_order_trial(id) && (arg_ran_first(recv, 0) || arg_ran_first(nt_paren_single(c->nt, recv), 0))) return 0;
+  /* Under one representation, a String receiver already bound to a temp by a
+     head (e.g. safe navigation _sn or operand ordering) carries its handle in
+     its 0xfd payload; recover it via SP_STR_HDL without re-running recv. */
+  if (!operand_order_trial(id) && ty_is_string(repr_of(c, recv).as_ty)) {
+    int rp0 = nt_paren_single(c->nt, recv);
+    for (int i = g_n_argov - 1; i >= 0; i--) {
+      if (g_argov_node[i] == recv || g_argov_node[i] == rp0) {
+        const char *rn = nt_str(c->nt, id, "name");
+        int safe_skip = nt_safe_nav(c->nt, id) && g_sn_skip == id;
+        if (!recv_never_nil(c, recv) && nt_safe_nav(c->nt, id) && !safe_skip) return 0;
+        if (recv_never_nil(c, recv) || safe_skip || (rn && is_nil_method(rn)))
+          buf_printf(b, "SP_STR_HDL(%s)", g_argov_text[i]);
+        else {
+          int t = ++g_tmp;
+          buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); if (SP_UNLIKELY(!_t%d)) "
+                     "sp_nil_recv_raise(\"%s\"); _t%d; })",
+                     t, g_argov_text[i], t, rn ? rn : "", t);
+        }
+        return 1;
+      }
+    }
+  }
   Buf *pre = g_pre;
   size_t pre_mark = pre ? pre->len : 0;
   Buf hb; memset(&hb, 0, sizeof hb);
@@ -2116,7 +2007,8 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
             (nt_is_cond_kind(rpk) || rpk == NK_CaseNode || rpk == NK_CaseMatchNode ||
              rpk == NK_OrNode || rpk == NK_AndNode || rpk == NK_ParenthesesNode ||
              rpk == NK_BeginNode || rpk == NK_RescueModifierNode || rpk == NK_YieldNode ||
-             rpk == NK_CallNode)))
+             rpk == NK_CallNode || rpk == NK_CallOrWriteNode || rpk == NK_CallAndWriteNode ||
+             nt_is_write_kind(rpk))))
         return 0;
       emit_strbuf_handle_of(c, rp, &hb);
     }
@@ -2150,118 +2042,10 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
 int strbuf_recv_handle_any(Compiler *c, int id, int recv, Buf *out, Buf *lb) {
   int hr = strbuf_recv_handle(c, id, recv, out);
   if (hr) return hr;
-  if (recv >= 0 && nt_safe_nav(c->nt, id) && strbuf_assign_leaf(c, recv) && ran_first_handle(recv) < 0) return 0;
   return emit_recv_route_handle(c, id, recv, lb) ? 2 : 0;
 }
 static int strbuf_route_recv(Compiler *c, int id, int recv, Buf *out) {
   return emit_recv_route_handle(c, id, recv, out);
-}
-/* An aliasing write's chain over a handle base (`r = s.to_s << x << y`),
-   under --share-strings: the base's handle is taken first, so an argument
-   that rebinds the variable cannot move it, and each link appends to it in
-   place, innermost first; the value is that handle. Only `to_s`, `to_str`,
-   `itself` and one-argument `<<` / `concat` of a String; 0 for anything
-   else, which keeps the value form. */
-/* The links of chain v over base that emit_strbuf_chain_in_place takes,
-   outermost first, into args (at most 32): their count, or -1 for a chain
-   it does not take. */
-static int strbuf_chain_links(Compiler *c, int v, int base, int *args) {
-  return strbuf_chain_links_m(c, v, base, args, 0);
-}
-/* ...and with multi, a `concat` of several Strings too (a chain over a
-   bang, strbuf_bang_chain), recorded as -2 - its node: emit_str_concat_handle
-   takes every argument before it appends any */
-static int strbuf_chain_links_m(Compiler *c, int v, int base, int *args, int multi) {
-  const NodeTable *nt = c->nt;
-  int na = 0;
-  for (int cur = nt_paren_single(c->nt, v); cur != base; cur = nt_paren_single(c->nt, nt_ref(nt, cur, "receiver"))) {
-    if (cur < 0 || nt_kind(nt, cur) != NK_CallNode || na >= 32) return -1;
-    const char *nm = nt_str(nt, cur, "name");
-    /* a self-call that changes nothing; any other (clear, replace, freeze)
-       keeps the value form */
-    if (str_self_call(nt, cur)) {
-      if (nm && is_receiver_conversion(nm) && !nt_safe_nav(nt, cur)) continue;
-      return -1;
-    }
-    int ac; const int *av = nt_call_args(nt, cur, &ac);
-    if (multi && nm && is_concat_name(nm) && ac >= 2 && !call_takes_splat(nt, cur)) {
-      for (int i = 0; i < ac; i++)
-        if (comp_ntype(c, av[i]) != TY_STRING && comp_ntype(c, av[i]) != TY_STRBUF) return -1;
-      args[na++] = -2 - cur;
-      continue;
-    }
-    if (!nm || !is_append_concat(nm) || ac != 1) return -1;
-    TyKind at = comp_ntype(c, av[0]);
-    if (!ty_is_string(at)) return -1;
-    args[na++] = av[0];
-  }
-  return na;
-}
-/* The base of the append links of chain v: below its last link that
-   strbuf_chain_links takes (a freeze over an attribute assignment, which
-   str_alias_chain_base walks through) */
-static int strbuf_append_base(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  int cur = nt_paren_single(c->nt, v), args[32];
-  while (cur >= 0 && nt_kind(nt, cur) == NK_CallNode && nt_ref(nt, cur, "receiver") >= 0 &&
-         strbuf_chain_links(c, cur, nt_paren_single(c->nt, nt_ref(nt, cur, "receiver")), args) == 1)
-    cur = nt_paren_single(c->nt, nt_ref(nt, cur, "receiver"));
-  return cur;
-}
-static int emit_strbuf_chain_in_place_m(Compiler *c, int v, int base, const char *bref, Buf *b, int multi);
-static int emit_strbuf_chain_in_place(Compiler *c, int v, int base, const char *bref, Buf *b) {
-  return emit_strbuf_chain_in_place_m(c, v, base, bref, b, 0);
-}
-static int emit_strbuf_chain_in_place_m(Compiler *c, int v, int base, const char *bref, Buf *b, int multi) {
-  int args[32];
-  int na = strbuf_chain_links_m(c, v, base, args, multi);
-  if (na < 0) return 0;
-  int th = ++g_tmp;
-  buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", th, bref, th);
-  /* not the base's handle as is: a nil base (an element past the end) meets to_s as "" and to_str as a raise */
-  int convs[32], nc = 0;
-  for (int cur = nt_paren_single(c->nt, v); cur >= 0 && cur != base && nc < 32;
-       cur = nt_paren_single(c->nt, nt_ref(c->nt, cur, "receiver"))) {
-    const char *nm = nt_str(c->nt, cur, "name");
-    if (nm && is_receiver_conversion(nm) && str_self_call(c->nt, cur)) convs[nc++] = cur;
-    else nc = 0;
-  }
-  for (int i = nc - 1; i >= 0; i--) {
-    const char *nm = nt_str(c->nt, convs[i], "name");
-    if (is_to_s_name(nm)) buf_printf(b, "if (!_t%d) _t%d = sp_String_new_shared(sp_str_frozen_empty); ", th, th);
-    else if (!is_self_copy(nm))
-      buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); ", th, nm);
-  }
-  for (int i = na - 1; i >= 0; i--) {
-    if (args[i] <= -2) {
-      int link = -2 - args[i], ac = 0;
-      const int *av = call_args(c->nt, link, &ac);
-      char tn[32]; snprintf(tn, sizeof tn, "_t%d", th);
-      emit_str_concat_handle(c, tn, ac, av, b, 0);
-      continue;
-    }
-    buf_printf(b, "sp_String_append_bin(_t%d, ", th);
-    emit_str_expr(c, args[i], b);
-    buf_puts(b, "); ");
-  }
-  buf_printf(b, "_t%d; })", th);
-  return 1;
-}
-
-/* --share-strings: is v an append chain over a variable that holds the
-   shared handle (`a << x`, at least one append: a nil's to_s is ""), which
-   emit_strbuf_value runs in place on that handle
-   (emit_strbuf_chain_in_place)? */
-int strbuf_chain_over_handle(Compiler *c, int v) {
-  int args[32];
-  /* the chain's first link has to be an append or a conversion
-     (strbuf_chain_links), which is asked before the walk to its base */
-  int u = nt_paren_single(c->nt, v);
-  const char *nm = u >= 0 && nt_kind(c->nt, u) == NK_CallNode ? nt_str(c->nt, u, "name") : NULL;
-  if (!nm || !(is_append_concat(nm) || (str_self_call(c->nt, u) && is_receiver_conversion(nm)))) return 0;
-  int base = str_alias_chain_base(c, v);
-  return base != v && strbuf_var_handle(c, nt_paren_single(c->nt, base), NULL) &&
-         strbuf_chain_links(c, v, base, args) > 0;
 }
 
 /* --share-strings: is v `x.to_s` on a box or a variable's handle (either may
@@ -2284,90 +2068,6 @@ int strbuf_poly_to_s(Compiler *c, int v) {
   /* The call plan also sees overrides when several classes define to_s. */
   return r >= 0 && cplan_implied_target(c, v, r, -1, "to_s", CT_TOP | CIT_TABLE, NULL) < 0 && cplan_targets(c, v, targets, CPT_MAX) == 0 &&
          ((repr_of(c, r).kind == RK_BOXED && !program_has_blank_slate(c)) || strbuf_var_handle(c, r, NULL));
-}
-
-/* --share-strings: chain v's links over route base (`s.then { |z| z } <<
-   x`), appended in place to the handle the route hands on
-   (emit_strbuf_route), which is the value; 0 with nothing emitted when a
-   link is no plain append or base is no route. */
-static int strbuf_route_nonnil(Compiler *c, int v);
-static int emit_strbuf_route_chain(Compiler *c, int v, int base, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int args[32];
-  /* safe-navigation links over an attribute assignment or a bang skip a
-     nil, which a route's raise on it would not: an append never answers
-     nil, so a nil base is nil for the whole chain when every link is safe,
-     and raises NoMethodError at the plain link nearest the base otherwise
-     (CRuby's `nil&.<<(x).<<(y)`) */
-  int bang = strbuf_chain_bang_base(c, v, base);
-  int nilable = strbuf_assign_leaf(c, base) || strbuf_freeze_leaf(c, base) || bang;
-  int plain = -1;
-  if (nilable)
-    for (int cur = nt_paren_single(c->nt, v); cur >= 0 && cur != nt_paren_single(c->nt, base) && nt_kind(nt, cur) == NK_CallNode;
-         cur = nt_paren_single(c->nt, nt_ref(nt, cur, "receiver")))
-      if (!nt_safe_nav(nt, cur)) plain = cur;
-  int safe = nilable && plain < 0;
-  if (strbuf_chain_links_m(c, v, base, args, bang) < 0) return 0;
-  Buf hb; memset(&hb, 0, sizeof hb);
-  if (!(bang ? emit_bang_self_handle(c, base, &hb) : emit_strbuf_route(c, base, &hb))) { free(hb.p); return 0; }
-  if (safe) {
-    int th = ++g_tmp;
-    char tn[32]; snprintf(tn, sizeof tn, "_t%d", th);
-    buf_printf(b, "({ sp_String *%s = %s; SP_GC_ROOT(%s); %s ? ", tn, hb.p, tn, tn);
-    int ok = emit_strbuf_chain_in_place_m(c, v, base, tn, b, bang);
-    buf_puts(b, " : (sp_String *)NULL; })");
-    free(hb.p);
-    return ok;
-  }
-  /* a route that can answer nil raises NoMethodError for the first link,
-     as the value form's nil check did; the handle is rooted while the
-     links' arguments run */
-  int first = nt_paren_single(c->nt, v);
-  while (first >= 0 && nt_paren_single(c->nt, nt_ref(nt, first, "receiver")) != nt_paren_single(c->nt, base))
-    first = nt_paren_single(c->nt, nt_ref(nt, first, "receiver"));
-  if (plain >= 0) first = plain;
-  int t = ++g_tmp;
-  Buf rb; memset(&rb, 0, sizeof rb);
-  /* (one representation: the text may be a view of the handle; sp_String_new_fresh finds it) */
-  buf_printf(&rb, "({ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", t, hb.p, t);
-  /* (the first link answers a nil receiver nil where nil defines it: tap, itself) */
-  const char *fln = first >= 0 ? nt_str(nt, first, "name") : NULL;
-  if (!strbuf_route_nonnil(c, base) && !(fln && is_nil_method(fln)))
-    buf_printf(&rb, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); ", t,
-               first >= 0 && nt_str(nt, first, "name") ? nt_str(nt, first, "name") : "<<");
-  buf_printf(&rb, "_t%d; })", t);
-  int ok = emit_strbuf_chain_in_place_m(c, v, base, rb.p, b, bang);
-  free(hb.p); free(rb.p);
-  return ok;
-}
-
-/* --share-strings: safe-navigation call id over an attribute assignment's
-   handle, as that handle or NULL: appends and freeze over it
-   (strbuf_assign_route; not the assignment itself, which the
-   safe-navigation lowering takes), a bang on it (emit_bang_self_handle),
-   or appends over such a bang. The route runs the assignment once and
-   guards each link, where the lowering emitted the assignment again for
-   each link and its bang changed a copy. 0 with nothing emitted for any
-   other call. */
-int emit_strbuf_assign_safe_nav(Compiler *c, int id, Buf *b) {
-  if (g_sn_skip == id || strbuf_assign_leaf(c, id)) return 0;
-  return (strbuf_assign_route(c, id) || strbuf_bang_chain(c, nt_paren_single(c->nt, id))) && emit_strbuf_route(c, id, b);
-}
-
-/* Is v (through single-statement parentheses) a write (`=`, `||=`, `&&=`)
-   of a global (or `=` of a constant) holding the shared handle? Its slot's
-   text to out. */
-static int strbuf_gvar_write_handle(Compiler *c, int v, Buf *out) {
-  const NodeTable *nt = c->nt;
-  while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
-    int body = nt_ref(nt, v, "body");
-    int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    v = n == 1 ? st[0] : -1;
-  }
-  NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
-  if (k != NK_GlobalVariableWriteNode && k != NK_GlobalVariableOrWriteNode && k != NK_GlobalVariableAndWriteNode &&
-      k != NK_ConstantWriteNode && k != NK_ClassVariableWriteNode) return 0;
-  return holder_static_handle_buf(c, v, out);
 }
 
 /* The call's own emission as a String's bytes, which the answer above
@@ -2770,11 +2470,7 @@ int emit_call_on_held_self_answer(Compiler *c, int id, Buf *b) {
 }
 /* See codegen_internal.h. */
 int strbuf_bang_emits(Compiler *c, int v) {
-  if (!strbuf_bang_self_local(c, v)) return 0;
-  int r = nt_ref(c->nt, v, "receiver");
-  return !(nt_safe_nav(c->nt, v) && strbuf_assign_leaf(c, r) &&
-           !bop_share_self_answer(nt_str(c->nt, v, "name"), nt_ref(c->nt, v, "block") >= 0)) &&
-         !(nt_ref(c->nt, v, "block") >= 0 && strbuf_assign_route(c, r));
+  return strbuf_bang_self_local(c, v);
 }
 /* Does call v answer nil for a nil receiver instead of raising: freeze,
    which NilClass defines too? */
@@ -2858,10 +2554,6 @@ int bang_self_handle_has(Compiler *c, int v) {
 static int bang_self_form(Compiler *c, int v) {
   if (!strbuf_bang_self_local(c, v)) return BSF_NONE;
   int r = nt_ref(c->nt, v, "receiver");
-  /* a safe-navigation call over an attribute assignment's handle skips a nil the route raises on (emit_strbuf_route_chain) */
-  if (nt_safe_nav(c->nt, v) && strbuf_assign_leaf(c, r) &&
-      !bop_share_self_answer(nt_str(c->nt, v, "name"), nt_ref(c->nt, v, "block") >= 0))
-    return BSF_NONE;
   int slot = strbuf_slot_has(c, r);
   /* the slot forms read the slot after the route's block ran: declined when
      that block rebinds it, and the value form takes the route's own answer */
@@ -2892,8 +2584,7 @@ static int bang_self_form(Compiler *c, int v) {
      before its own arguments can change the base slot. */
   /* (a block or a block argument runs in the statement's prelude, ahead of
      the temp this form holds the receiver's handle in) */
-  int blk = nt_ref(c->nt, v, "block") >= 0;
-  if (!slot && !(blk && strbuf_assign_route(c, r)) &&
+  if (!slot &&
       (strbuf_value_carries(c, r) ||
        (nt_kind(c->nt, nt_paren_single(c->nt, r)) == NK_CallNode &&
         bop_share_self_answer(nt_str(c->nt, nt_paren_single(c->nt, r), "name"), nt_ref(c->nt, nt_paren_single(c->nt, r), "block") >= 0) &&
@@ -3301,13 +2992,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
     emit_local_ref(c, v, nt_str(c->nt, v, "name"), b);
     buf_puts(b, "; })");
   }
-  /* The same for a global holding the handle: `r = ($g =
-     s)` names $g's String */
-  else if (strbuf_gvar_write_handle(c, v, &srefV)) {
-    buf_puts(b, "({ (void)(");
-    emit_expr_for_effect(c, v, b);
-    buf_printf(b, "); %s; })", srefV.p);
-  }
   /* any other write whose slot holds the rule's handle (a local's `||=`,
      an ivar's `&&=`, a class variable's): that handle */
   else if (emit_strbuf_write_handle(c, v, b)) { }
@@ -3358,13 +3042,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      changed it, and nil when not; the call changes s's handle in place, so
      r takes that handle. Wrapped fresh, r forked off s. */
   else if (emit_bang_self_handle(c, v, b)) { }
-  /* an operator write into a handle slot: run it, then
-     that slot's (new) handle */
-  else if (strbuf_opwrite_handle(c, v, &srefV)) {
-    buf_puts(b, "({ (void)(");
-    emit_expr_for_effect(c, v, b);
-    buf_printf(b, "); %s; })", srefV.p);
-  }
   /* a mutator on a narrowed box answers that box: its
      handle (strbuf_narrowed_box_mutator) */
   else if (strbuf_narrowed_box_mutator(c, v)) {
@@ -3380,38 +3057,19 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
     buf_puts(b, "SP_STR_HDL("); emit_expr(c, v, b); buf_puts(b, ")");
   }
   else {
-    /* a value-position append chain over a shared base: run the chain (it
-       appends in place), then alias the BASE handle -- wrapping the cstr
-       would fork a second buffer and break the alias (#3307 family) */
-    int cb9 = str_alias_chain_base(c, v);
-    Buf srefC9 = {0}, srefC9b = {0};
-    if (cb9 != v && strbuf_slot_text(c, cb9, &srefC9) && emit_strbuf_chain_in_place(c, v, cb9, srefC9.p, b)) {
-      /* the chain ran on the base's own handle */
-    }
-    /* an append chain over a route's handle (`r = s.then {
-       |z| z } << x`): the route's handle, appended in place */
-    else if (cb9 != v && emit_strbuf_route_chain(c, v, cb9, b)) { }
-    else if (cb9 != v && strbuf_slot_text(c, cb9, &srefC9b)) {
-      buf_puts(b, "({ (void)(");
-      emit_expr_for_effect(c, v, b);
-      buf_printf(b, "); %s; })", srefC9b.p);
-    }
-    else {
-      /* otherwise a mutable-string local wraps the (const char*) RHS in a
-         fresh sp_String so later `<<` appends are amortized O(1). An RHS
-         that diverges (the unresolved-call gate's sp_raise_nomethod(...),
-         an sp_RbVal; the node stays TY_UNKNOWN) has no String to wrap:
-         keep the raise and answer a NULL handle, as emit_str_expr does for
-         its const char* slot. Wrapped, the C did not build. */
-      Buf rv; memset(&rv, 0, sizeof rv);
-      emit_expr(c, v, &rv);
-      const char *rtxt = rv.p ? rv.p : "";
-      if (strncmp(past_open_parens(rtxt), "sp_raise_", 9) == 0)
-        buf_printf(b, "((void)(%s), (sp_String *)NULL)", rtxt);
-      else strbuf_new_of_text(c, v, rtxt, b);
-      free(rv.p);
-    }
-    free(srefC9.p); free(srefC9b.p);
+    /* otherwise a mutable-string local wraps the (const char*) RHS in a
+       fresh sp_String so later `<<` appends are amortized O(1). An RHS
+       that diverges (the unresolved-call gate's sp_raise_nomethod(...),
+       an sp_RbVal; the node stays TY_UNKNOWN) has no String to wrap:
+       keep the raise and answer a NULL handle, as emit_str_expr does for
+       its const char* slot. Wrapped, the C did not build. */
+    Buf rv; memset(&rv, 0, sizeof rv);
+    emit_expr(c, v, &rv);
+    const char *rtxt = rv.p ? rv.p : "";
+    if (strncmp(past_open_parens(rtxt), "sp_raise_", 9) == 0)
+      buf_printf(b, "((void)(%s), (sp_String *)NULL)", rtxt);
+    else strbuf_new_of_text(c, v, rtxt, b);
+    free(rv.p);
   }
   free(srefV.p);
 }
@@ -3432,14 +3090,12 @@ static int call_takes_splat(const NodeTable *nt, int v) {
 }
 /* --share-strings: is v a String call without a bang that answers its
    receiver (`s.concat(x, y)`, `s.insert(i, x)`), called on a variable that
-   holds the handle, with no splat argument and no append chain over it
-   (strbuf_chain_over_handle)? A bang method can answer nil, which
+   holds the handle, with no splat argument? A bang method can answer nil, which
    strbuf_bang_self_local takes under its own arm. */
 int strbuf_plain_self_call(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   return v >= 0 && nt_kind(nt, v) == NK_CallNode && strbuf_bang_self_local(c, v) &&
-         !call_takes_splat(nt, v) && !bop_share_self_answer(nt_str(nt, v, "name"), nt_ref(nt, v, "block") >= 0) &&
-         !strbuf_chain_over_handle(c, v);
+         !call_takes_splat(nt, v) && !bop_share_self_answer(nt_str(nt, v, "name"), nt_ref(nt, v, "block") >= 0);
 }
 /* Does a link of the chain from call v down to (not including) its base
    reach a method of the program's own (`class String; def concat`), which
@@ -3455,12 +3111,10 @@ static int strbuf_chain_user_target(Compiler *c, int v, int base, int splat) {
   return 0;
 }
 /* --share-strings: does an instance variable's write take value v as a
-   handle emit_strbuf_value hands over: a conditional with a handle arm, an
-   append chain over a variable's handle (`@r = @s << x`), or a call without
-   a bang that answers its receiver (`@r = @s.concat(x, y)`)? A call with a
-   splat argument is none of the last two. */
+   handle emit_strbuf_value hands over: a call without a bang that answers
+   its receiver (`@r = @s.concat(x, y)`)? */
 int strbuf_ivar_store_aliases(Compiler *c, int v) {
-  return !call_takes_splat(c->nt, v) && (strbuf_chain_over_handle(c, v) || strbuf_plain_self_call(c, v));
+  return !call_takes_splat(c->nt, v) && strbuf_plain_self_call(c, v);
 }
 /* --share-strings: does an instance variable's write take value v by a
    route of its own, though a demand-marked read of v (strbuf_slot_text's call
@@ -19914,20 +19568,6 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
      no method and raises NameError where it runs */
   if (emit_alias_absent(c, id, b, indent)) return 1;
   if (emit_arysub_call_stmt(c, id, b, indent)) return 1;   /* #7449 */
-  /* --share-strings: a safe-navigation bang on an attribute assignment's
-     handle changes that handle: its route, run for its effect (the bang's
-     statement form took the assignment's value as a copy; a plain bang's
-     takes the route as its receiver) */
-  if (nt_safe_nav(nt, id) && strbuf_bang_leaf(c, id)) {
-    Buf rb; memset(&rb, 0, sizeof rb);
-    if (emit_strbuf_route(c, id, &rb)) {
-      emit_indent(b, indent);
-      buf_printf(b, "(void)(%s);\n", rb.p ? rb.p : "0");
-      free(rb.p);
-      return 1;
-    }
-    free(rb.p);
-  }
   /* Reflection-mutation calls (remove_method/undef_method/remove_class_variable)
      in a class body are otherwise dropped silently; report the documented
      limit instead of pretending they took effect (#2954, #2955). */

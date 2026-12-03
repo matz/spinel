@@ -1,3 +1,4 @@
+# spinel: not-cruby -- CRuby runs it only with the ffi gem, which the gate has not; the .expected is CRuby 4.0 + ffi 1.17.4's answer
 # A module that extends FFI::Library keeps its plain instance methods: a
 # top-level include brings them to main as any include does, and a bare call
 # reaches them rather than the attached-function table. raylib-bindings

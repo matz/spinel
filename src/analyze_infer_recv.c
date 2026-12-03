@@ -2135,6 +2135,10 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     if (has_blk && argc == 1 &&
         (sp_streq(name, "repeated_combination") || sp_streq(name, "repeated_permutation")))
       { *out = TY_POLY; return 1; }
+    /* ...as does product's and the others' of the family: the box itself,
+       not the general copy of the elements the walk takes */
+    if (has_blk && ((sp_streq(name, "product") && argc >= 1) || is_combination_family(name)))
+      { *out = TY_POLY; return 1; }
     /* the runs only when a `.to_a` terminal materializes them; on its own the
        call answers an Enumerator, exactly as it does for a typed receiver.
        Answering the array either way declared the slot sp_PolyArray * and put

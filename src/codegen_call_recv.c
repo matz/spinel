@@ -15944,6 +15944,28 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
     else emit_expr(c, recv, &rb);
   }
   const char *rs = box ? bx : rb.p ? rb.p : "sp_box_nil()";
+  /* A collection's block form that answers its receiver (product,
+     combination, permutation with a block) answers the box itself, not the
+     general copy the typed emitter walked: `b.product(x) { }.equal?(b)`.
+     The receiver is held for it. */
+  char hb[32];
+  int self_val = 0;
+  if ((kind == PF_ENUM || kind == PF_ARRAY) && !(flags & PF_MUT) && has_blk &&
+      repr_of(c, id).kind == RK_BOXED) {
+    int sargc = 0;
+    call_args(nt, id, &sargc);
+    if (bop_answers_self(ty_poly_face_kind(kind), name, sargc, 1) & BOPF_SELF) {
+      if (box) snprintf(hb, sizeof hb, "%s", bx);
+      else {
+        int th = ++g_tmp;
+        snprintf(hb, sizeof hb, "_t%d", th);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_RbVal %s = %s; SP_GC_ROOT_RBVAL(%s);\n", hb, rs, hb);
+        rs = hb;
+      }
+      self_val = 1;
+    }
+  }
   /* concat converts operands at their turn on the original Array, rather
      than a normalized copy whose writeback could lose callback changes. */
   if (kind == PF_ARRAY && sp_streq(name, "concat")) {
@@ -16282,6 +16304,10 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
                     (ty_is_string(nat)) ? "__auto_type" : c_type_name(nat),
                     tr, call, wb.p, tr);
     free(wb.p);
+  }
+  else if (self_val) {
+    buf_printf(val, "({ (void)(%s); %s; })", call, hb);
+    nat = TY_POLY;
   }
   else if (!(kind == PF_SRANGE && face_srange_sym_value(c, id, t, call, &nat, val))) buf_puts(val, call);
   free(cb.p);

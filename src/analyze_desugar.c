@@ -21813,6 +21813,14 @@ static int scope_writes_local(Compiler *c, Scope *s, const char *vn) {
   return 0;
 }
 
+static void forget_local_types(Scope *s) {
+  for (int i = 0; i < s->nlocals; i++) {
+    LocalVar *l = &s->locals[i];
+    if (l->is_param || l->is_block_param || l->rbs_seeded) continue;
+    lv_set_type(l, TY_UNKNOWN); l->gc_root = (int)TY_UNKNOWN;
+  }
+}
+
 /* Keep the arm `ans` of the IfNode/UnlessNode `id` whose predicate is
    `pred`, blank the other, and forget the scope's local types (see below).
    Answers 0 when a node could not be made. */
@@ -21855,11 +21863,7 @@ static int fold_if_arm(Compiler *c, int id, int pred, int ans, Scope *s, unsigne
      `out = []` beside `out << v` stayed a boxed array after `out.concat(v)`
      became its only fill. Forget them; the next round re-derives each from
      the evidence that is left. */
-  for (int i = 0; i < s->nlocals; i++) {
-    LocalVar *l = &s->locals[i];
-    if (l->is_param || l->is_block_param || l->rbs_seeded) continue;
-    lv_set_type(l, TY_UNKNOWN); l->gc_root = (int)TY_UNKNOWN;
-  }
+  forget_local_types(s);
   return 1;
 }
 
@@ -21913,6 +21917,65 @@ static int settled_local_is_a(Compiler *c, TyKind t, const char *kn, int exact, 
   return ans == ty_matches_class(c, TY_NIL, kn, exact) ? ans : -1;
 }
 
+/* `case v` on a local of settled type t: a `when` whose every test is a
+   bare class constant v can never be an instance of (settled_local_is_a,
+   the `K === v` form) leaves the case, as an if's arm not taken does, so
+   its body is not typed against a v it never holds (`when Date then
+   jd == other.jd` with v an Array). With no `when` left, the case is its
+   else. Answers 1 when the case changed. */
+static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int subj = nt_ref(nt, id, "predicate");
+  if (subj < 0 || nt_kind(nt, subj) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, subj, "name");
+  Scope *s = vn ? comp_scope_of(c, subj) : NULL;
+  LocalVar *lv = s ? scope_local(s, vn) : NULL;
+  if (!lv) return 0;
+  TyKind t = lv->type;
+  /* (a boxed array, which may be nil (#4567), is decided too: the `===` form asks nil's answer as well) */
+  if (t == TY_UNKNOWN || t == TY_POLY || t == TY_NIL || t == TY_VOID) return 0;
+  int nw = 0; const int *wv = nt_arr(nt, id, "conditions", &nw);
+  if (!wv || nw <= 0) return 0;
+  int *keep = sp_xmalloc(sizeof(int) * (size_t)nw), nk = 0, ndrop = 0;
+  for (int w = 0; w < nw; w++) {
+    int wn = wv[w], dead = nt_kind(nt, wn) == NK_WhenNode;
+    int nc = 0; const int *cv = dead ? nt_arr(nt, wn, "conditions", &nc) : NULL;
+    if (!cv || nc <= 0) dead = 0;
+    for (int j = 0; dead && j < nc; j++) {
+      const char *kn = nt_kind(nt, cv[j]) == NK_ConstantReadNode ? key_name(c, cv[j]) : NULL;
+      int kci = kn ? const_node_class_index(c, cv[j]) : -1;
+      /* (a read that runs something of its own -- a NameError where the constant or class is not there yet, an
+         autoload -- keeps its arm, as the read is CRuby's there) */
+      if (!kn || !an_const_effect_runs_nothing(an_const_read_effect(c, cv[j])) || (kci < 0 && !is_builtin_class_name(kn) && !is_builtin_module_name(kn)) ||
+          (kci >= 0 && call_target(c, wn, kci, "===", CT_CMETHOD, NULL) >= 0) ||
+          settled_local_is_a(c, t, kci >= 0 && c->classes[kci].name ? c->classes[kci].name : kn, 0, 1) != 0) dead = 0;
+    }
+    if (dead) ndrop++;
+    else keep[nk++] = wn;
+  }
+  if (ndrop && *blocks < 0) *blocks = merge_block_recorded(c);
+  if (!ndrop || *blocks || class_case_eq_defined(c, id)) { free(keep); return 0; }
+  for (int w = 0; w < nw; w++) {
+    int live = 0;
+    for (int q = 0; q < nk; q++) live |= keep[q] == wv[w];
+    if (!live) nt_subtree_blank(nt, wv[w]);
+  }
+  if (nk > 0) nt_node_set_arr(nt, id, "conditions", keep, nk);
+  else {
+    int els = nt_ref(nt, id, "else_clause");
+    int st = els >= 0 && nt_kind(nt, els) == NK_ElseNode ? nt_ref(nt, els, "statements") : -1;
+    nt_subtree_blank(nt, subj);
+    nt_node_set_ref(nt, id, "predicate", -1);
+    nt_node_set_ref(nt, id, "else_clause", -1);
+    nt_node_set_arr(nt, id, "conditions", NULL, 0);
+    if (st >= 0) { nt_node_set_type(nt, id, "BeginNode"); nt_node_set_ref(nt, id, "statements", st); }
+    else nt_node_set_type(nt, id, "NilNode");
+  }
+  free(keep);
+  forget_local_types(s);
+  return 1;
+}
+
 /* `if v.is_a?(Array)` / `kind_of?` on a local whose type has settled is
    decided here: a typed array is one, a scalar, a hash, an object or a
    range is not, and the arm not taken leaves the program (blanked, so the
@@ -21950,6 +22013,10 @@ int fold_static_is_a(Compiler *c) {
   int blocks = -1;   /* merge_block_recorded, asked once a test would be decided */
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
+    if (k == NK_CaseNode) {
+      if (fold_case_when_classes(c, id, &blocks)) changed = 1;
+      continue;
+    }
     if (!nt_is_cond_kind(k)) continue;
     int pred = nt_ref(nt, id, "predicate");
     /* `if n` on an optional parameter of a builtin clone whose one call site

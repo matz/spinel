@@ -6883,6 +6883,12 @@ sp_RbVal sp_poly_remainder(sp_RbVal a, sp_RbVal b) {
     if (rb.num == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
     return sp_box_rational(sp_rational_rem(ra, rb));
   }
+  /* an Integer by an infinite Float of the other sign is the Integer
+     itself, as CRuby's num_remainder answers and the typed Integer#remainder
+     does; fmod would answer it as a Float */
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT && isinf(b.v.f) &&
+      a.v.i != 0 && (a.v.i < 0) != (b.v.f < 0))
+    return a;
   if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT ||
       sp_poly_is_rational(a) || sp_poly_is_rational(b)) {
     sp_float fa = sp_poly_to_f_with_rational(a), fb = sp_poly_to_f_with_rational(b);

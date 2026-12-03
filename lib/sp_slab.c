@@ -272,7 +272,7 @@ static inline void bm_store(uint64_t *p, uint64_t v) { *p = v; }
    middle; the pages are untouched until a chunk is carved, so the size costs
    nothing but address space. */
 static void sp_slab_reserve(void) {
-#ifdef __wasi__
+#if defined(__wasi__) || defined(__EMSCRIPTEN__)
   /* wasm has one linear memory that only grows: nothing to reserve, trim or
      give back. 64 MB is taken as one aligned block (an engine commits its
      pages as they are touched); past it every block is a malloc.
@@ -472,12 +472,18 @@ static void sp_slab_take_back(sp_slab_chunk *ch) { ch->reusable = 0; }
 #endif
 
 /* The next arena of the reservation: its header table and bitmaps are zero
-   already (an untouched page reads as zero), so only the empty list needs
-   writing. */
+   already (an untouched page of the mapping reads as zero), so only the empty
+   list needs writing. On wasm the reservation is malloc'd memory
+   (sp_slab_reserve), which may be memory the program freed: the metadata
+   chunks are cleared there, and only they -- the rest is zeroed block by
+   block as it is handed out, and clearing it would touch every page. */
 static int sp_slab_next_arena(void) {
   if (sp_slab_brk + SP_SLAB_ARENA > sp_slab_base + sp_slab_cap) return 0;
   sp_slab_arena *ar = (sp_slab_arena *)sp_slab_brk;
   sp_slab_brk += SP_SLAB_ARENA;
+#if defined(__wasi__) || defined(__EMSCRIPTEN__)
+  memset((void *)ar, 0, (size_t)SP_SLAB_FIRST * SP_SLAB_CHUNK);
+#endif
 #ifdef MADV_DODUMP
   madvise((void *)ar, SP_SLAB_ARENA, MADV_DODUMP);   /* this arena holds objects: dump it */
 #endif

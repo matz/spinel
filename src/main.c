@@ -571,6 +571,10 @@ static void usage(void) {
     "  --target=wasm32-wasi  Build a WebAssembly module for a WASI host with the\n"
     "              wasi-sdk at $WASI_SDK (default /opt/wasi-sdk); Integer is 32-bit,\n"
     "              and Fiber, Thread, processes and sockets are not available there\n"
+    "  --target=wasm32-emscripten  Build for a browser or Node with emcc ($EMCC,\n"
+    "              default the one on PATH): -o app.js, or -o app.html for a page;\n"
+    "              the same language as wasm32-wasi, with Emscripten's libraries\n"
+    "              (WebGL, input, audio) to link against\n"
     "  --exceptions=abort  No exception handling, for a wasm host without it or a\n"
     "              small target: a raise prints `Class: message` and traps\n"
     "              (with --debug or -g, the full uncaught report first), and\n"
@@ -1094,6 +1098,10 @@ typedef struct {
      host (wasmtime, Node's WASI, a browser shim), built by the wasi-sdk's
      clang against the runtime archive in lib/wasm32-wasi/. */
   int target_wasi;
+  /* --target=wasm32-emscripten: the same WebAssembly program (target_wasi
+     is set too, for all the two share), built by emcc against the runtime
+     archive in lib/wasm32-emscripten/, for a browser page or Node */
+  int target_em;
   /* --exceptions=abort: a runtime without setjmp/longjmp, for a host that has
      no exception-handling proposal or no room for the handler stacks (any
      target, -S's C for a bare-metal toolchain too). A raise prints `Class:
@@ -1156,9 +1164,10 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (!strncmp(a, "--split-parts=", 14)) { g_split_parts = atoi(a + 14); i++; }
     else if (incremental_opt(a))           { i++; }
     else if (!strncmp(a, "--target=", 9)) {
-      if (sp_streq(a + 9, "wasm32-wasi")) o->target_wasi = 1;
-      else if (sp_streq(a + 9, "native")) o->target_wasi = 0;
-      else { fprintf(stderr, "spinel: unknown --target %s (wasm32-wasi or native)\n", a + 9); *exit_code = 1; return 1; }
+      if (sp_streq(a + 9, "wasm32-wasi")) { o->target_wasi = 1; o->target_em = 0; }
+      else if (sp_streq(a + 9, "wasm32-emscripten")) { o->target_wasi = 1; o->target_em = 1; }
+      else if (sp_streq(a + 9, "native")) { o->target_wasi = 0; o->target_em = 0; }
+      else { fprintf(stderr, "spinel: unknown --target %s (wasm32-wasi, wasm32-emscripten or native)\n", a + 9); *exit_code = 1; return 1; }
       i++;
     }
     else if (!strncmp(a, "--gc=", 5) || sp_streq(a, "--no-gc")) {
@@ -1479,6 +1488,11 @@ static int probe_newlib(const char *cc_cmd) {
 
 /* Assemble the cc command line and the parallel --print-build ingredient
    report, recording the [src_at, src_end) byte span of c_path inside *cmd. */
+/* A wasm target's package object (`<stem>_wasi.o`, `<stem>_em.o`) that
+   build_cc_command did not find: there is no host object to fall back to, so
+   the caller refuses the build naming it and the make target that builds it. */
+static char g_wasm_missing_obj[4096];
+
 static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *rt_lib,
                              const char *ov_define, const char *cc_width_flag, int target_i386, int cc_newlib,
                              const char *c_path, const char *bin_path,
@@ -1586,7 +1600,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      and setjmp/longjmp through the standard exception-handling instructions
      (the C compiler's default is the legacy encoding, which the engines
      refuse). */
-  if (o->target_wasi) {
+  if (o->target_wasi && !o->target_em) {
     snprintf(tmp, sizeof tmp, "-I\"%s%cwasi\" ", lib_dir, PATH_SEP); s_add(cmd, tmp);
     { char wi[4096]; snprintf(wi, sizeof wi, "%s%cwasi", lib_dir, PATH_SEP); bi_put(bi, "include", wi); }
     static const char *const wdefs[] = { "-D_WASI_EMULATED_SIGNAL", "-D_WASI_EMULATED_PROCESS_CLOCKS", "-D_WASI_EMULATED_GETPID", "-D_WASI_EMULATED_MMAN" };
@@ -1607,6 +1621,14 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     if (!(cc_newlib & CC_NEWLIB_DIRENT)) { s_add(cmd, "-DSP_NO_DIRENT "); bi_put(bi, "define", "-DSP_NO_DIRENT"); }
     snprintf(tmp, sizeof tmp, "-include \"%s%csp_newlib_config.h\" ", ni, PATH_SEP); s_add(cmd, tmp);
     snprintf(tmp, sizeof tmp, "-include %s%csp_newlib_config.h", ni, PATH_SEP); bi_put(bi, "cflag", tmp);
+  }
+  /* wasm32-emscripten: Emscripten has the POSIX headers lib/wasi stands in
+     for; setjmp/longjmp are its JS-based ones, as the runtime archive's
+     (mk/emscripten.mk), so the module needs no engine flag to run */
+  if (o->target_em) {
+    if (!o->exc_abort) { s_add(cmd, "-sSUPPORT_LONGJMP=emscripten "); bi_put(bi, "cflag", "-sSUPPORT_LONGJMP=emscripten"); }
+    if (o->exc_abort) { s_add(cmd, "-DSP_EXC_ABORT "); bi_put(bi, "define", "-DSP_EXC_ABORT"); }
+    if (o->exc_abort && o->want_g && !gc_none) { s_add(cmd, "-DSP_EXC_ABORT_REPORT "); bi_put(bi, "define", "-DSP_EXC_ABORT_REPORT"); }
   }
   /* --exceptions=abort on the host: the program takes the runtime's abort
      form, and a --debug or -g build its full-report form (runtime_archive) */
@@ -1713,12 +1735,15 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
       char tmt[4096]; tmt[0] = 0;
       if (uses_threads || o->target_wasi) {
         /* a wasm32-wasi program links the package's wasm object, `<stem>_wasi.o`
-           (the Makefile's wasm-rt target builds the bundled ones) */
+           (the Makefile's wasm-rt target builds the bundled ones), a
+           wasm32-emscripten one `<stem>_em.o` (emscripten-rt's) */
         size_t tl = strlen(t);
+        const char *wsfx = o->target_em ? (o->exc_abort ? "_em_noexc" : "_em") : (o->exc_abort ? "_wasi_noexc" : "_wasi");
         if (tl > 2 && strcmp(t + tl - 2, ".o") == 0)
-          snprintf(tmt, sizeof tmt, "%.*s%s.o", (int)(tl - 2), t, uses_threads ? "_mt" : o->exc_abort ? "_wasi_noexc" : "_wasi");
+          snprintf(tmt, sizeof tmt, "%.*s%s.o", (int)(tl - 2), t, uses_threads ? "_mt" : wsfx);
       }
-      const char *cands[2] = { tmt[0] ? tmt : t, tmt[0] ? t : NULL };
+      /* (a wasm target takes its own object only: the plain one is the host's) */
+      const char *cands[2] = { tmt[0] ? tmt : t, tmt[0] && !(o->target_wasi && !uses_threads) ? t : NULL };
       int placed = 0;
       for (int ci = 0; ci < 2 && !placed; ci++) {
         if (!cands[ci]) break;
@@ -1727,6 +1752,8 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
           snprintf(op, sizeof op, "%.*s/../%s", blen, lib_dir, cands[ci]);
         if (access(op, F_OK) == 0) placed = 1;
       }
+      if (!placed && o->target_wasi && !uses_threads && tmt[0] && !g_wasm_missing_obj[0])
+        snprintf(g_wasm_missing_obj, sizeof g_wasm_missing_obj, "%s", tmt);
       s_add_arg(cmd, op);
       bi_put(bi, "link", op);
     }
@@ -1747,7 +1774,16 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      sp_format.o pulls in sqrt/sin/cos, so libm must follow libspinel_rt.a. */
   s_add(cmd, "-lm ");
   bi_put(bi, "lib", "-lm");
-  if (o->target_wasi) {
+  if (o->target_em) {
+    /* wasm32-emscripten: the main stack is 8 MB as on wasm32-wasi (the body
+       runs on it, sp_main_stack_run), the memory grows as the program
+       allocates (the runtime's 64 MB slab comes first, sp_slab_reserve), and
+       stdout is flushed when main returns */
+    static const char *const elibs[] = { "-sSUPPORT_LONGJMP=emscripten", "-sSTACK_SIZE=8MB", "-sALLOW_MEMORY_GROWTH", "-sEXIT_RUNTIME=1" };
+    /* --exceptions=abort leaves out the first */
+    for (size_t ei = o->exc_abort ? 1 : 0; ei < sizeof elibs / sizeof elibs[0]; ei++) { s_add(cmd, elibs[ei]); s_add(cmd, " "); bi_put(bi, "lib", elibs[ei]); }
+  }
+  else if (o->target_wasi) {
     /* The main thread's stack is linear memory too; 8 MB is the native
        default. A linker flag, so it follows the source: a split build
        compiles each part with the flags before it, where clang warns that
@@ -1798,13 +1834,16 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     for (char *t = strtok(ltoks, " "); t; t = strtok(NULL, " ")) {
       int covered = 0;
       if (strncmp(t, "-l", 2) == 0) {
-        char want_a[512], want_so[512];
+        char want_a[512], want_so[512], want_web[512];
         snprintf(want_a, sizeof want_a, "lib%s.a", t + 2);
         snprintf(want_so, sizeof want_so, "lib%s.so", t + 2);
+        /* (wasm32-emscripten: a library's web build is often lib<name>.web.a,
+           raylib's PLATFORM_WEB archive among them) */
+        snprintf(want_web, sizeof want_web, "lib%s.web.a", t + 2);
         for (int li = 0; li < o->n_link_extra && !covered; li++) {
           const char *lb = strrchr(o->link_extra[li], '/');
           lb = lb ? lb + 1 : o->link_extra[li];
-          if (strcmp(lb, want_a) == 0 || strcmp(lb, want_so) == 0) covered = 1;
+          if (strcmp(lb, want_a) == 0 || strcmp(lb, want_so) == 0 || (o->target_em && strcmp(lb, want_web) == 0)) covered = 1;
         }
       }
       if (!covered) { s_add(cmd, t); s_add(cmd, " "); bi_put(bi, "lib", t); }
@@ -1859,17 +1898,21 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
      and a program that reaches for Thread is refused here, where the reason
      can be said, rather than at the link. */
   if (o->target_wasi) {
+    const char *tname = o->target_em ? "wasm32-emscripten" : "wasm32-wasi";
     if (uses_threads) {
-      fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on wasm32-wasi\n");
+      fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on %s\n", tname);
       if (c_is_temp) remove(c_path);
       return 1;
     }
     /* (a --debug or -g build's abort runtime gives the full uncaught report) */
-    rt_lib = o->exc_abort ? (gc_none ? "wasm32-wasi/libspinel_rt_noexc_nogc.a"
-                             : o->want_g ? "wasm32-wasi/libspinel_rt_noexc_report.a" : "wasm32-wasi/libspinel_rt_noexc.a")
-                          : (gc_none ? "wasm32-wasi/libspinel_rt_nogc.a" : "wasm32-wasi/libspinel_rt.a");
+    static char wrt[128];
+    snprintf(wrt, sizeof wrt, "%s/%s", tname,
+             o->exc_abort ? (gc_none ? "libspinel_rt_noexc_nogc.a" : o->want_g ? "libspinel_rt_noexc_report.a" : "libspinel_rt_noexc.a")
+                          : (gc_none ? "libspinel_rt_nogc.a" : "libspinel_rt.a"));
+    rt_lib = wrt;
     if (o->run_mode) {
-      fprintf(stderr, "spinel: -E cannot run a wasm32-wasi module; build it and run it with wasmtime\n");
+      if (o->target_em) fprintf(stderr, "spinel: -E cannot run a wasm32-emscripten build; build it and run it with node or a browser\n");
+      else fprintf(stderr, "spinel: -E cannot run a wasm32-wasi module; build it and run it with wasmtime\n");
       if (c_is_temp) remove(c_path);
       return 1;
     }
@@ -1891,7 +1934,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
     bin_is_temp = 1;
   }
   else {
-    snprintf(bin_path, sizeof bin_path, "%s%s", o->output ? o->output : basename, o->output ? "" : o->target_wasi ? ".wasm" : EXE_SUFFIX);
+    snprintf(bin_path, sizeof bin_path, "%s%s", o->output ? o->output : basename, o->output ? "" : o->target_em ? ".js" : o->target_wasi ? ".wasm" : EXE_SUFFIX);
   }
 
   Str cmd = {0};
@@ -1907,6 +1950,23 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   free(ffi_links.p);
   free(ffi_cflags.p);
   free(native_objs.p);
+  /* a wasm target's runtime archive and package objects are built on demand
+     (`make wasm-rt`, `make emscripten-rt`): one that is not there is named
+     here, rather than left to a link error that does not say how to get it.
+     `--incremental -c` writes the unit directory without linking, so it
+     needs neither */
+  if (o->target_wasi && !o->print_build && !(o->c_only && inc_flags.on)) {
+    char rtp[4096];
+    snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib);
+    const char *missing = !file_exists(rtp) ? rtp : g_wasm_missing_obj[0] ? g_wasm_missing_obj : NULL;
+    if (missing) {
+      fprintf(stderr, "spinel: %s is not built: run `make %s` in the spinel tree\n",
+              missing, o->target_em ? "emscripten-rt" : "wasm-rt");
+      free(cmd.p); free(bi.p);
+      if (c_is_temp) remove(c_path);
+      return 1;
+    }
+  }
 
   /* `--print-build`: say what the program REQUIRES instead of building it. A
      build recipe generated elsewhere -- `spin pack`'s Makefile -- is derived
@@ -2056,7 +2116,12 @@ int main(int argc, char **argv) {
      one, found through $WASI_SDK (or WASI_SDK_PATH, the sdk's own name for
      it), else /opt/wasi-sdk, where its installer puts it. */
   char wasi_cc[4096];
-  if (o.target_wasi && sp_streq(o.cc_cmd, "cc")) {
+  /* wasm32-emscripten: emcc, as $EMCC names it, else the one on PATH */
+  if (o.target_em && sp_streq(o.cc_cmd, "cc")) {
+    const char *em = getenv("EMCC");
+    o.cc_cmd = em && *em ? em : "emcc";
+  }
+  else if (o.target_wasi && sp_streq(o.cc_cmd, "cc")) {
     const char *sdk = getenv("WASI_SDK");
     if (!sdk || !*sdk) sdk = getenv("WASI_SDK_PATH");
     if (!sdk || !*sdk) sdk = "/opt/wasi-sdk";

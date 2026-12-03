@@ -141,3 +141,54 @@ program and the runtime are compiled without the sjlj lowering and without
   with the same list (`WASI_CFLAGS`).
 - `spinel -c --target=wasm32-wasi` (or `--cc=<wasi clang>`) classifies
   integer literals for a 32-bit target even when it only emits C.
+
+## In a browser (`--target=wasm32-emscripten`)
+
+```sh
+spinel --target=wasm32-emscripten app.rb              # -> app.js + app.wasm
+node app.js
+spinel --target=wasm32-emscripten app.rb -o app.html  # a page that runs it
+```
+
+`--target=wasm32-emscripten` builds the same program, the same language as
+wasm32-wasi (32-bit Integer, no Fiber, Thread, processes or sockets), with
+[Emscripten](https://emscripten.org/)'s `emcc` instead of the wasi-sdk.
+What it adds is Emscripten's libraries: WebGL, keyboard and mouse input,
+audio and the browser's main loop, which a game library built for the web
+links against. raylib's `PLATFORM_WEB` and SDL are the usual ones, called
+through `ffi_func` as on any target.
+
+What you need:
+
+- emcc on `PATH`, or `EMCC` naming it; `--cc` overrides it as on any target.
+- The runtime archives, `lib/wasm32-emscripten/libspinel_rt*.a`, and the
+  bundled packages' `packages/*/sp_*_em.o`: `make emscripten-rt` builds them
+  with that emcc. They are not built by default.
+
+What is different from wasm32-wasi:
+
+- **No engine flag.** `raise`/`rescue` use Emscripten's JS-based
+  setjmp/longjmp (`-sSUPPORT_LONGJMP=emscripten`, which the driver passes),
+  so any browser or Node runs the module. `--exceptions=abort` builds without
+  them, as on wasm32-wasi.
+- **The link is emcc's.** The driver passes an 8 MB main stack
+  (`-sSTACK_SIZE`), a growing memory (`-sALLOW_MEMORY_GROWTH`) and
+  `-sEXIT_RUNTIME=1`; anything a library needs, such as `-sUSE_GLFW=3` and
+  `-sASYNCIFY` for raylib, goes in through `--link`. A library built for the
+  web (raylib's `libraylib.web.a` from `make PLATFORM=PLATFORM_WEB`) is linked
+  as an archive: `--link path/to/libraylib.web.a` (or `libraylib.a`) covers the
+  `ffi_lib "raylib"` the program declares.
+- **FFI binds only what is linked in**, as on wasm32-wasi: a browser has no
+  `dlopen`.
+- **A game's loop.** A browser does not let a page block, so a program that
+  loops until its window closes (`until WindowShouldClose()`) is linked with
+  `-sASYNCIFY`, which lets the library hand control back to the browser each
+  frame.
+
+```sh
+spinel --target=wasm32-emscripten game.rb -o game.html \
+  --link ~/src/raylib/src/libraylib.web.a --link -sUSE_GLFW=3 --link -sASYNCIFY
+```
+
+`make emscripten-test` builds the `# spinel: wasm` programs for this target
+and runs them under Node (skipped where emcc or node is missing).

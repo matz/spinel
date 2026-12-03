@@ -30974,23 +30974,32 @@ static int emit_nil_target_route(Compiler *c, int id, int r, Buf *b, const char 
   emit_strbuf_handle_of(c, r, &hb);
   g_pre = sv;
   int th = ++g_tmp;
-  int t = ++g_tmp;
+  int has_blk = nt_ref(c->nt, id, "block") >= 0;
   if (op.p) buf_puts(b, op.p);
   buf_puts(b, lead);
   buf_printf(b, "sp_String * _t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);", th, hb.p, th);
-  buf_printf(b, " const char * _t%d = ", t);
-  /* the read is a snapshot only for a call with a block of its own (the
-     block can change the String); a mark left by an enclosing call's block
-     is not this call's */
-  int held = g_one_held;
-  g_one_held = nt_ref(c->nt, id, "block") >= 0;
-  str_read_handle_tmp(b, th);
-  g_one_held = held;
-  buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
+  if (has_blk) {
+    /* snapshot the bytes only for a call with a block of its own (the block
+       can change the String); a mark left by an enclosing call's block is
+       not this call's */
+    int t = ++g_tmp;
+    buf_printf(b, " const char * _t%d = ", t);
+    int held = g_one_held;
+    g_one_held = 1;
+    str_read_handle_tmp(b, th);
+    g_one_held = held;
+    buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
+    buf_puts(b, *lead ? "\n" : " ");
+    ran_first_bind(r, t, th);
+    free(hb.p); free(op.p);
+    return t;
+  }
+  /* Without a block, defer reading the handle's bytes until the point of use
+     so later arguments that grow the String cannot leave a stale pointer. */
   buf_puts(b, *lead ? "\n" : " ");
-  ran_first_bind(r, t, th);
+  ran_first_bind_read(r, th);
   free(hb.p); free(op.p);
-  return t;
+  return th;
 }
 
 /* The parts of argument v that nil_target_operands left to the call --

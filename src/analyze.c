@@ -9619,8 +9619,9 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
        reversed, so with nothing a bare max's answer is the first of those
        that compare equal, as CRuby's is: `[1, 2].max(*[]) { 0 }` is 1. (to_a
        first: a Range or a Hash has no reverse. CRuby's order among equal
-       elements in max(n)'s answer is its selection's, and not followed.) */
-    int msplat = man == 1 && nt_kind(nt, nt_arr(nt, margs, "arguments", &man)[0]) == NK_SplatNode;
+       elements in max(n)'s answer is its selection's, and not followed.)
+       A count written as itself, `max(n)`, is read the same way, as `[n]`:
+       `[1, 2].max(0) { raise }` is [] and max(nil) is a bare max too. */
     if (man == 1 && mbty && (mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
                              mek == NK_ConstantReadNode || mek == NK_SymbolNode) &&
         !nt_int(nt, id, "minmax_kept", 0)) {
@@ -9631,7 +9632,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       if (sortc < 0) return;
       nt_node_set_ref(nt, sortc, "block", mblk);
       int ismin = sp_streq(nm, "min");
-      if (msplat) {
+      {
         /* (the splat is read first, into a local, as CRuby reads a call's
            arguments before the block runs: a comparator that empties it
            does not change the count. A lone nil is no count -- `max(nil)`
@@ -9700,16 +9701,6 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
           nt_node_set_ref(nt, id, "body", rhold >= 0 ? ast_stmts(nt, outer, 2) : ast_stmts(nt, &skip, 1));
         }
         comp_grow_node_arrays(c);
-      }
-      else if (ismin) {
-        nt_node_set_str(nt, id, "name", "first");
-        nt_node_set_ref(nt, id, "block", -1);
-      }
-      else {
-        if (an_interpose_recv_call(c, id, "last", margs) < 0) return;
-        nt_node_set_str(nt, id, "name", "reverse");
-        nt_node_set_ref(nt, id, "arguments", -1);
-        nt_node_set_ref(nt, id, "block", -1);
       }
       return;
     }

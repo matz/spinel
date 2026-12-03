@@ -2362,7 +2362,7 @@ int writers_change_param(Compiler *c, int id) {
 /* The native setter returns the argument handle. A text consumer reads that
    handle after the store, when the assignment has finished. */
 void emit_native_assign_read(Compiler *c, int id, const char *href, Buf *b) {
-  if (repr_of(c, id).as_ty == TY_STRBUF) buf_puts(b, href);
+  if (native_handle_wanted(c, id)) buf_puts(b, href);
   else buf_printf(b, "sp_strbuf_read(%s)", href);
 }
 
@@ -2536,7 +2536,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
            provider's next call. Binary bindings publish the byte count. */
         int nv_cstr_ret = sp_streq(nf->ret, "cstring");
         int nv_bin_ret = sp_streq(nf->ret, "cbinstr");
-        int bytes = (nv_cstr_ret || nv_bin_ret) && repr_of(c, id).as_ty != TY_STRBUF;
+        int bytes = (nv_cstr_ret || nv_bin_ret) && !native_handle_wanted(c, id);
         int nv_bin_tmp = nv_bin_ret ? ++g_tmp : 0;
         /* a call with another count of arguments than the binding takes is
            CRuby's ArgumentError where it runs, the arguments evaluated
@@ -2935,7 +2935,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           buf_printf(b, "sp_box_foreign_ptr((void *)(%s))", call_buf.p);
         }
         else if (is_str_ret || is_binstr_ret) {
-          int bytes = repr_of(c, id).as_ty != TY_STRBUF;
+          int bytes = !native_handle_wanted(c, id);
           if (bytes) buf_puts(b, "sp_strbuf_read(");
           if (is_str_ret) buf_printf(b, "sp_String_from_cstr(%s)", call_buf.p);
           else {
@@ -5359,7 +5359,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
 /* A class value's name reader renders its C name; where the call is read as
    a handle (a `.to_s` on it under --share-strings), the handle of that name */
 static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b) {
-  if (repr_of(c, id).as_ty != TY_STRBUF) return 0;
+  if (!native_handle_wanted(c, id)) return 0;
   buf_puts(b, is_class_name_name(name) ? "SP_STR_HDL(sp_str_frozen_name(" : "SP_STR_HDL((");
   return 1;
 }
@@ -6404,7 +6404,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           else if (!rdef9 && argc <= 4 && cls_value_row_default(c, id, recv, name, argc, argv, argt9, tk9, tr9, slot9, b)) {}
           else if (!rdef9 && cls_value_object_default(c, id, recv, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, onil9, b)) {}
           else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
-          if (slot9 == TY_STRBUF && repr_of(c, id).as_ty == TY_STRING && !repr_native_call_handle(c, id))
+          if (slot9 == TY_STRBUF && !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING && !repr_native_call_handle(c, id))
             buf_printf(b, " } sp_strbuf_read(_t%d); })", tr9);
           else buf_printf(b, " } _t%d; })", tr9);
           unhoist_dispatch_args(c, hn9, hsv9, hty9);

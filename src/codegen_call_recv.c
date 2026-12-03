@@ -5438,7 +5438,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           }
           /* marked to hand out the handle (`r = obj.buf.replace(x)`): the
              receiver itself, as for the appends */
-          if (repr_of(c, id).handle) buf_printf(b, "); _t%d; })", tbR);
+          if (repr_of(c, id).handle || native_handle_wanted(c, id)) buf_printf(b, "); _t%d; })", tbR);
           else buf_printf(b, "); sp_strbuf_read(_t%d); })", tbR);
           { *out = 1; return 1; }
         }
@@ -6329,8 +6329,8 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       emit_str_elem_param(c, eblk, ebp, ebpn, element, b);
     }
     emit_iter_loop_stmts(c, ebody, b, 0);
-    if (result.kind == RK_BOXED) buf_printf(b, " } _t%d; })", tr);
-    else if (result.as_ty == TY_STRBUF) buf_printf(b, " } sp_poly_as_strbuf(_t%d); })", tr);
+    if (result.kind == RK_BOXED && !native_handle_wanted(c, id)) buf_printf(b, " } _t%d; })", tr);
+    else if (native_handle_wanted(c, id)) buf_printf(b, " } sp_poly_as_strbuf(_t%d); })", tr);
     else buf_printf(b, " } sp_poly_recv_s(_t%d, \"%s\"); })", tr, name);
     return 1;
   }
@@ -12937,7 +12937,7 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
   int cstr_ret = sp_streq(m->ret, "cstring");
   int bin_ret = sp_streq(m->ret, "cbinstr");
   int bin_tmp = bin_ret ? ++g_tmp : 0;
-  int bytes = (cstr_ret || bin_ret) && repr_of(c, id).as_ty != TY_STRBUF;
+  int bytes = (cstr_ret || bin_ret) && !native_handle_wanted(c, id);
   if (wrap) buf_puts(b, "sp_box_nullable_str_new(");
   if (bytes) buf_puts(b, "sp_strbuf_read(");
   if (cstr_ret) buf_puts(b, "sp_String_from_cstr(");
@@ -13002,7 +13002,7 @@ void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *ar
     Repr hr = repr_of(c, id);
     Buf hb; memset(&hb, 0, sizeof hb);
     emit_native_super_keeps_handle(c, id, &hb);
-    if (hr.handle) buf_puts(b, hb.p);
+    if (hr.handle || native_handle_wanted(c, id)) buf_puts(b, hb.p);
     else buf_printf(b, "sp_strbuf_read(%s)", hb.p);
     free(hb.p);
     return;
@@ -13790,8 +13790,9 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         int hk = rdc >= 0 ? rdc : cid;
         int hiv = comp_ivar_index(&c->classes[hk], hivn);
         Repr hrp = repr_of(c, id);
-        int hboxed = hrp.as_ty == TY_POLY;
-        if (hiv >= 0 && c->classes[hk].ivar_types[hiv] == TY_STRBUF && (hrp.handle || hboxed) &&
+        int want_handle = hrp.handle || native_handle_wanted(c, id);
+        int hboxed = !want_handle && hrp.as_ty == TY_POLY;
+        if (hiv >= 0 && c->classes[hk].ivar_types[hiv] == TY_STRBUF && (want_handle || hboxed) &&
             reader_override_handle_arms(c, id, cid, name, hboxed)) {
           NodeKind hrk = nt_kind(nt, recv);
           int hsimple = (hrk == NK_LocalVariableReadNode ||
@@ -13857,7 +13858,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "({ sp_String *_t%d = (", tvR);
         emit_expr(c, recv, b);
         buf_printf(b, ")%siv_%s; ", comp_ty_value_obj(c, rt) ? "." : "->", iv_c(rn2));
-        if (repr_of(c, id).handle)
+        if (repr_of(c, id).handle || native_handle_wanted(c, id))
           buf_printf(b, "_t%d; })", tvR);
         /* the only consumer READS the bytes and keeps no pointer past the
            call, so the live buffer serves it. The copy below is O(len) and
@@ -19510,7 +19511,7 @@ static void emit_poly_str_transform_answer(Compiler *c, int id, int recv, int ar
                                            const char *name, const char *fn, Buf *b) {
   Buf text = {0};
   emit_poly_str_transform(c, recv, argc, argv, name, fn, 0, &text);
-  emit_coerce_text(c, id, TY_STRING, repr_of(c, id).as_ty, CO_HOLD,
+  emit_coerce_text(c, id, TY_STRING, native_handle_wanted(c, id) ? TY_STRBUF : repr_of(c, id).as_ty, CO_HOLD,
                    text.p, "a boxed receiver's String transform", b);
   free(text.p);
 }

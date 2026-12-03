@@ -721,7 +721,7 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
   int explicit_kernel = op->recv == BOP_KERNEL && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode;
   if (explicit_kernel) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
   Repr r = repr_of(c, id);
-  int box = r.as_ty != TY_STRBUF && r.kind == RK_BOXED;
+  int box = !native_handle_wanted(c, id) && r.kind == RK_BOXED;
   if (box) buf_puts(b, "SP_STR_BOX(");
   TyKind rt = op->recv == BOP_BOXED_FALLBACK ? TY_POLY : op->recv;
   BopCtx x = { id, recv, argc, rt, op->name, op, NULL, 0 };

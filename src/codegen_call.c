@@ -1659,13 +1659,15 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   g_io_skip_reopen = 1; g_io_skip_node = id;
   TyKind bt = an_builtin_answer(c, id);
   Repr cr = repr_of(c, id);
-  TyKind ct = cr.as_ty;
+  int nh = native_handle_wanted(c, id);
+  TyKind ct = (cr.kind != RK_BOXED && nh) ? TY_STRBUF : cr.as_ty;
   if (bt == TY_UNKNOWN || (repr_call_result_storage(bt) != repr_call_result_storage(ct) && cr.kind != RK_BOXED)) {
     g_io_skip_reopen = sv_skip; g_io_skip_node = sv_skip_node;
     return NULL;
   }
   int slot = view_bind(recv, "_r%d", tv);
   int vw = view_push(c, id, bt);
+  int vnh = nh ? view_push_native_handle(-1) : -1;
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   Buf *pb = sp_xcalloc(1, sizeof *pb), *sv_gpre = g_pre;
   int sv_probe = g_unsup_probe;
@@ -1678,6 +1680,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   emit_state_release(c, sv_state, !ok);
   memcpy(g_unsup_recover, sv_jb, sizeof(jmp_buf));
   g_unsup_probe = sv_probe; g_pre = sv_gpre;
+  if (vnh >= 0) view_pop(c, vnh);
   view_pop(c, vw);
   view_unbind(slot);
   g_io_skip_reopen = sv_skip; g_io_skip_node = sv_skip_node;
@@ -11914,7 +11917,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         int hoisted0 = pd_hoist(c, id, name, b, pd_from, tr, is_scalar_ret(ret) ? ret : TY_INT, pid0, pty0, blk_tmp0 >= 0 ? 2 : 1);
         g_pd_ret_ctype = NULL;
         if (!hoisted0) buf_puts(b, " }");
-        if (string_result) buf_printf(b, " %s(_t%d); })", repr_of(c, id).as_ty == TY_STRBUF || repr_native_call_handle(c, id)
+        if (string_result) buf_printf(b, " %s(_t%d); })", native_handle_wanted(c, id) || repr_native_call_handle(c, id)
                                     ? "sp_poly_as_strbuf" : "sp_poly_unbox_s", tr);
         else buf_printf(b, " _t%d; })", tr); }
       return 1;
@@ -31607,7 +31610,7 @@ int cplan_nil_program_served(Compiler *c, int id) {
    the String arm. A void pointer would erase its handle before boxing. */
 static const char *nil_method_zero(Compiler *c, int id, Repr want) {
   if (want.kind == RK_BOXED) return "sp_box_nil()";
-  if (want.as_ty == TY_STRBUF || repr_native_call_handle(c, id)) return "(sp_String *)NULL";
+  if (want.as_ty == TY_STRBUF || native_handle_wanted(c, id) || repr_native_call_handle(c, id)) return "(sp_String *)NULL";
   return default_value_from_compiler(c, want.as_ty);
 }
 
@@ -31768,7 +31771,7 @@ static int emit_onum_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     buf_printf(&nv, "((void)(%s), %s)", nb.p,
                nil_method_zero(c, id, want));
   else if (want.kind == RK_BOXED) emit_boxed_ret_call(c, s, nb.p, &nv);
-  else emit_coerce_text(c, id, repr_method_ret_storage(s), want.as_ty,
+  else emit_coerce_text(c, id, repr_method_ret_storage(s), native_handle_wanted(c, id) ? TY_STRBUF : want.as_ty,
                         CO_HOLD, nb.p, "an Object method result", &nv);
   Buf rb; memset(&rb, 0, sizeof rb);
   if (boxed) emit_expr(c, r, &rb);
@@ -32628,16 +32631,17 @@ static void emit_call_lifted(Compiler *c, int id, Buf *b) {
   int held = g_one_held;
   if (nt_ref(c->nt, id, "block") >= 0) g_one_held = 1;
   int nk = call_ret_narrow_cls(c, id);
-  int reads_string = repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
+  int want_h = native_handle_wanted(c, id);
+  int reads_string = !want_h && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
   if (reads_string) buf_puts(b, "SP_STR_B(");
   if (nk >= 0) buf_printf(b, "((%s *)(", class_ctype(c, nk));
   /* A subclass's builtin view can re-enter the call. Pass the native
      result through that view and read its bytes at this boundary. */
-  int native = reads_string && (cplan_builtin_handle_row(c, id) || repr_native_string_reader(c, id) ||
-                                repr_string_iterator_handle(c, id))
-               ? view_push(c, id, TY_STRBUF) : -1;
+  int nh = (reads_string && (cplan_builtin_handle_row(c, id) || repr_native_string_reader(c, id) ||
+                             repr_string_iterator_handle(c, id)))
+               ? view_push_native_handle(id) : -1;
   emit_reading_no_value(c, id, emit_call_inner, b);
-  if (native >= 0) view_pop(c, native);
+  if (nh >= 0) view_pop(c, nh);
   if (nk >= 0) buf_puts(b, "))");
   if (reads_string) buf_puts(b, ")");
   g_one_held = held;
@@ -32856,7 +32860,7 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
     int r = nt_ref(c->nt, id, "receiver"), ca = nt_ref(c->nt, id, "arguments");
     Scope *es = comp_scope_of(c, id);
     if (!in_name && cn && is_class_name_name(cn) && ca < 0 && nt_ref(c->nt, id, "block") < 0 &&
-        comp_ntype(c, id) == TY_STRING &&
+        comp_ntype(c, id) == TY_STRING && !native_handle_wanted(c, id) &&
         ((r >= 0 && comp_ntype(c, r) == TY_CLASS && class_recv_user_cmethod(c, id, r, cn) < 0) ||
          (r < 0 && es && es->is_cmethod && es->class_id >= 0 &&
           call_target(c, id, es->class_id, cn, CT_CMETHOD, NULL) < 0))) {
@@ -33443,14 +33447,15 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
     TyKind rty = ivi >= 0 ? c->classes[dispatch_cid].ivar_types[ivi] : TY_UNKNOWN;
     Repr rp = repr_of(c, id);
     int rb_oint = 0;
+    int want_handle = rp.handle || native_handle_wanted(c, id);
     /* --share-strings: the read as a box, where a subclass overrides the
        reader: each arm boxes its own String (emit_reader_override_handle) */
-    if (rty == TY_STRBUF && rp.as_ty == TY_POLY && sp_streq(g_self_deref, "->")) {
+    if (rty == TY_STRBUF && !want_handle && rp.as_ty == TY_POLY && sp_streq(g_self_deref, "->")) {
       char hb[400];
       snprintf(hb, sizeof hb, "%s%siv_%s", g_self, g_self_deref, iv_c(rn));
       if (emit_reader_override_handle(c, id, dispatch_cid, name, g_self, hb, 1, b)) return 1;
     }
-    if (rty == TY_STRBUF && !rp.handle) {
+    if (rty == TY_STRBUF && !want_handle) {
       int tv = ++g_tmp;
       buf_printf(&rb, "({ sp_String *_t%d = %s%siv_%s; sp_strbuf_read(_t%d); })",
                  tv, g_self, g_self_deref, iv_c(rn), tv);
@@ -35324,7 +35329,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
     int ivx = comp_ivar_index(cls, ivn);
     int plain = ivx >= 0 && civ_is_oint(c, ci, ivx) && id >= 0 && !node_is_oint(c, id);
     /* (a slot that holds a String's handle, read where its bytes go) */
-    int bytes = ivx >= 0 && cls->ivar_types[ivx] == TY_STRBUF && id >= 0 && repr_of(c, id).as_ty == TY_STRING;
+    int bytes = ivx >= 0 && cls->ivar_types[ivx] == TY_STRBUF && id >= 0 && !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING;
     if (plain) buf_printf(b, "%s(", oint_arg(cls->ivar_types[ivx] == TY_FLOAT ? TY_FLOAT : TY_INT));
     else if (bytes) buf_puts(b, "SP_STR_B(");
     buf_printf(b, "civ_%s_%s", cn, iv_c(rn));
@@ -37102,15 +37107,16 @@ void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv
   }
   if (open) buf_puts(&oc, "; })");
   Repr wr = repr_of(c, id);
-  TyKind want = wr.as_ty, pr = (TyKind)c->scopes[pf].ret;
+  int nh = native_handle_wanted(c, id);
+  TyKind want = nh ? TY_STRBUF : wr.as_ty, pr = (TyKind)c->scopes[pf].ret;
   if (method_is_void(&c->scopes[pf]))
-    buf_printf(b, "(%s, %s)", oc.p, wr.kind == RK_BOXED ? "sp_box_nil()" : default_value_from_compiler(c, want));
+    buf_printf(b, "(%s, %s)", oc.p, !nh && wr.kind == RK_BOXED ? "sp_box_nil()" : default_value_from_compiler(c, want));
   /* (an Integer or Float that can be nil is an oint: boxed with its nil) */
-  else if (wr.kind == RK_BOXED && method_ret_is_oint(&c->scopes[pf])) emit_boxed_ret_call(c, &c->scopes[pf], oc.p, b);
-  else if (wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_text(c, pr, oc.p, b);
+  else if (!nh && wr.kind == RK_BOXED && method_ret_is_oint(&c->scopes[pf])) emit_boxed_ret_call(c, &c->scopes[pf], oc.p, b);
+  else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_text(c, pr, oc.p, b);
   /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
-  else if (wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), oc.p);
-  else if (wr.kind != RK_BOXED && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_text(c, want, oc.p, b);
+  else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), oc.p);
+  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_text(c, want, oc.p, b);
   else buf_puts(b, oc.p);
   free(oc.p);
 }
@@ -37352,7 +37358,8 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
   if (rt == TY_IO) { emit_io_reopen_call(c, id, recv, name, b); return 1; }
   if ((rt != TY_STRING && rt != TY_INT && rt != TY_FLOAT) || !sn_guard_pending(c, id)) return 0;
   Repr rr = repr_of(c, id);
-  TyKind ret = rr.as_ty, nat = rr.kind == RK_BOXED ? cg_natural_type(c, id) : ret;
+  int nh = native_handle_wanted(c, id);
+  TyKind ret = nh ? TY_STRBUF : rr.as_ty, nat = !nh && rr.kind == RK_BOXED ? cg_natural_type(c, id) : ret;
   if (repr_call_result_storage(nat) != repr_method_ret_storage(&c->scopes[mi]) ||
       repr_of(c, recv).kind == RK_BOXED || g_n_argov >= MAX_ARG_OVERRIDE) return 0;
   int an = nt_ref(c->nt, id, "arguments"), argc = 0;
@@ -37369,7 +37376,7 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
       if (!arg_runs_nothing(c, d)) return 0;
     }
   }
-  int t = ++g_tmp, box = rr.kind == RK_BOXED && nat != TY_POLY && nat != TY_UNKNOWN && nat != TY_VOID;
+  int t = ++g_tmp, box = !nh && rr.kind == RK_BOXED && nat != TY_POLY && nat != TY_UNKNOWN && nat != TY_VOID;
   int novalue = !ty_is_object(ret) && (!c_type_name(ret) || sp_streq(c_type_name(ret), "void"));
   Buf rpre, pre, vb, val;
   memset(&rpre, 0, sizeof rpre); memset(&pre, 0, sizeof pre); memset(&vb, 0, sizeof vb); memset(&val, 0, sizeof val);
@@ -37413,7 +37420,7 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
     if (ro) buf_printf(b, "%s _r%d = %s; ", oint_ctype(ret), t, oint_nil(ret));
     else {
       emit_ctype(c, ret, b);
-      buf_printf(b, " _r%d = %s; ", t, rr.kind == RK_BOXED ? "sp_box_nil()" : ret == TY_STRING ? "((const char *)NULL)"
+      buf_printf(b, " _r%d = %s; ", t, !nh && rr.kind == RK_BOXED ? "sp_box_nil()" : ret == TY_STRING ? "((const char *)NULL)"
                  : default_value_from_compiler(c, ret) ? default_value_from_compiler(c, ret) : "0");
     }
   }

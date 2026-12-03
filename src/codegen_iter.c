@@ -4182,7 +4182,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   /* --share-strings: `then` read as the handle (emit_strbuf_route), or
      stored as one (a call marked to hand out the handle), answers its
      block's value as one */
-  int hres = is_then && repr_of(c, id).as_ty == TY_STRBUF;
+  int hres = is_then && native_handle_wanted(c, id);
   /* (one representation: a String value of either face is collected as the handle) */
   if (is_then && repr_of(c, id).as_ty == TY_STRING) hres = 1;
   if (is_then) {
@@ -4313,15 +4313,14 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   /* The retained receiver supplies tap's result after the block. Its
      bytes view uses the live payload so a subsequent box keeps the
      same String object. */
-  TyKind result_view = TY_UNKNOWN;
   if (is_tap && et == TY_STRBUF && repr_of(c, id).as_ty == TY_STRING &&
-      !(view_type_top(id, &result_view) && result_view == TY_STRBUF))
+      !native_handle_wanted(c, id))
     buf_printf(b, "sp_strbuf_read(_t%d)", tr);
   /* tap's value is the receiver's oint, unwrapped for a plain reader */
   else if (is_tap && ro && !node_is_oint(c, id)) buf_printf(b, "%s(_t%d)", oint_arg(et), tr);
   /* (one representation: a then the mode collected as the handle answers
      its bytes face where the node is a String) */
-  else if (!is_tap && repr_of(c, id).as_ty == TY_STRING) buf_printf(b, "SP_STR_B(_t%d)", tres);
+  else if (!is_tap && !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING) buf_printf(b, "SP_STR_B(_t%d)", tres);
   else buf_printf(b, "_t%d", is_tap ? tr : tres);
   return 1;
 }

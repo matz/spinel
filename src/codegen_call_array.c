@@ -2678,7 +2678,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         }
         /* (one representation: a value held as the handle answers the
            String the expression is typed as) */
-        else if (decl_type == TY_STRBUF && repr_of(c, id).as_ty == TY_STRING) {
+        else if (decl_type == TY_STRBUF && !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING) {
           buf_printf(b, "); SP_STR_B(_t%d); })", tv);
         }
         else {

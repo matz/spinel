@@ -2933,7 +2933,9 @@ static void emit_strbuf_slot_read(Compiler *c, int id, Repr rp, const char *sref
 /* The same for a slot read at node `id` that is not a variable's (a Struct
    member's `s[:a]`), as the node's own Repr asks. */
 void emit_strbuf_node_read(Compiler *c, int id, const char *sref, Buf *b) {
-  emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
+  Repr rp = repr_of(c, id);
+  if (native_handle_wanted(c, id)) rp.handle = 1;
+  emit_strbuf_slot_read(c, id, rp, sref, b);
 }
 
 /* A read of a class variable that neither the class it is looked up from

@@ -117,6 +117,31 @@ begin
         require "also_missing"
       end
     RUBY
+    ["earlier_undef_const", <<~'RUBY'],
+      begin
+        require "a_library_not_in_the_build"
+      rescue UndefinedProbeError
+        nil
+      rescue LoadError
+        false
+      end
+    RUBY
+    ["same_clause_undef_const", <<~'RUBY'],
+      begin
+        require "a_library_not_in_the_build"
+      rescue UndefinedProbeError, LoadError
+        false
+      end
+    RUBY
+    ["earlier_raising_expr", <<~'RUBY'],
+      begin
+        require "a_library_not_in_the_build"
+      rescue raise("boom")
+        nil
+      rescue LoadError
+        false
+      end
+    RUBY
   ]
   negatives.each do |label, src|
     rb = File.join(dir, "neg_#{label}.rb")

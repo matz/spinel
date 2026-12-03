@@ -1496,7 +1496,13 @@ static int prog_missing_require_rescued(Compiler *c, const int *parent, int id) 
           NodeKind k = nt_kind(nt, v[i]);
           const char *nm = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, v[i], "parent") < 0)
                            ? nt_str(nt, v[i], "name") : NULL;
-          if (is_load_error_catch_name(nm) && !prog_rescue_name_written(c, parent, rc, nm)) return 1;
+          if (!nm || prog_rescue_name_written(c, parent, rc, nm)) return 0;
+          if (is_load_error_catch_name(nm)) return 1;
+          /* Ruby evaluates rescue class expressions in order before matching;
+             only known defined builtin exception/class/module constants are
+             guaranteed not to raise ahead of a later LoadError clause. */
+          if (!is_builtin_exception_name(nm) && !is_builtin_class_name(nm) && !is_builtin_module_name(nm))
+            return 0;
         }
       }
     }

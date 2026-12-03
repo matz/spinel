@@ -992,12 +992,13 @@ static const BuiltinOp bop_rows[] = {
      divmod, #2595) */
   { TY_RATIONAL, "%",         1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_mod($r, $e0)", BOP_K(TY_RATIONAL) },
   { TY_RATIONAL, "%",         1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_mod($r, sp_rational_new($e0, 1))", BOP_K(TY_INT) },
-  { TY_RATIONAL, "%",         1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "sp_fmod(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
+  /* (Numeric#% by a Float: x - y * x.div(y), sp_rat_fmod_f) */
+  { TY_RATIONAL, "%",         1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "sp_rat_fmod_f(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "%", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
   { TY_RATIONAL, "%", 1, 1, BF_ANY, TY_RATIONAL, BOPE_NONE, NULL, RAT_NOT_POLY },
   { TY_RATIONAL, "modulo",    1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_mod($r, $e0)", BOP_K(TY_RATIONAL) },
   { TY_RATIONAL, "modulo",    1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_mod($r, sp_rational_new($e0, 1))", BOP_K(TY_INT) },
-  { TY_RATIONAL, "modulo",    1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "sp_fmod(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
+  { TY_RATIONAL, "modulo",    1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "sp_rat_fmod_f(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "modulo", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
   { TY_RATIONAL, "modulo", 1, 1, BF_ANY, TY_RATIONAL, BOPE_NONE, NULL, RAT_NOT_POLY },
   { TY_RATIONAL, "remainder", 1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_rem($r, $e0)", BOP_K(TY_RATIONAL) },
@@ -1018,10 +1019,7 @@ static const BuiltinOp bop_rows[] = {
     " sp_PolyArray_push(_t$w, sp_box_int(_t$v));"
     " sp_PolyArray_push(_t$w, sp_box_rational(sp_rational_mod(_t$t, _t$u))); _t$w; })", BOP_K(TY_INT) },
   { TY_RATIONAL, "divmod",    1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
-    "({ sp_float _t$t = sp_rational_to_f($r); sp_float _t$u = $f0; sp_int _t$v = (sp_int)floor(_t$t / _t$u);"
-    " sp_PolyArray *_t$w = sp_PolyArray_new(); SP_GC_ROOT(_t$w);"
-    " sp_PolyArray_push(_t$w, sp_box_int(_t$v));"
-    " sp_PolyArray_push(_t$w, sp_box_float(_t$t - (sp_float)_t$v * _t$u)); _t$w; })", BOP_K(TY_FLOAT) },
+    "sp_rat_divmod_f(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "divmod", 1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_NONE },
   /* ** computes in floats except against an Integer (CRuby; a negative
      base with a fractional exponent is a Complex: the Float-exponent row

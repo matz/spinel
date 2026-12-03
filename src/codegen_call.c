@@ -6917,8 +6917,9 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       const char *cop = (sp_streq(name, "quo") || sp_streq(name, "fdiv")) ? "/" : name;
       int lft_rat = (crt == TY_RATIONAL);
       if (sp_streq(name, "%")) {
-        /* C's % is integer-only: modulo via fmod, floor-adjusted like Ruby */
-        buf_puts(b, "sp_fmod(");
+        /* C's % is integer-only: modulo via fmod, floor-adjusted like Ruby;
+           a Rational's is Numeric#%, x - y * x.div(y) (sp_rat_fmod_f) */
+        buf_puts(b, lft_rat ? "sp_rat_fmod_f(" : "sp_fmod(");
         if (lft_rat) { buf_puts(b, "sp_rational_to_f("); emit_expr(c, recv, b); buf_puts(b, ")"); }
         else emit_float_expr(c, recv, b);
         buf_puts(b, ", ");

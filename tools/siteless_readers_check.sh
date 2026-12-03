@@ -72,8 +72,10 @@ src/codegen.c:exc_text_method
 src/codegen.c:range_rat_walk_own_def
 src/codegen.c:user_aset_scope
 src/codegen.c:obj_to_ary_method
+src/codegen.c:obj_to_ary_needs
 src/codegen.c:obj_dig_method
 src/codegen.c:obj_to_a_method
+src/codegen.c:obj_to_a_needs
 src/codegen.c:class_is_hashkey
 src/codegen.c:class_to_io_dispatched
 src/codegen.c:emit_user_to_io_dispatch

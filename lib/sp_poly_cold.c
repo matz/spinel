@@ -6826,7 +6826,15 @@ sp_RbVal sp_poly_prec_n(sp_RbVal v, sp_int n, int op) {
     if (n >= 0) return v;
     return sp_box_int(op == SP_PREC_FLOOR ? sp_int_floor(v.v.i, n) : op == SP_PREC_CEIL ? sp_int_ceil(v.v.i, n) : sp_int_truncate(v.v.i, n));
   }
-  if (v.tag == SP_TAG_BIGINT) return v;
+  if (v.tag == SP_TAG_BIGINT) {
+    /* the typed Bignum path's helper: 1 floor, 2 ceil, and truncate is the
+       one of the two toward zero */
+    sp_int_round_check_ndigits(n);
+    if (n >= 0 || !v.v.p) return v;
+    sp_Bigint *b = (sp_Bigint *)v.v.p;
+    int md = op == SP_PREC_FLOOR ? 1 : op == SP_PREC_CEIL ? 2 : (sp_bigint_sign(b) < 0 ? 2 : 1);
+    return sp_box_bigint(sp_bigint_round_prec(b, n, md));
+  }
   if (sp_poly_is_rational(v)) {
     sp_Rational r = sp_poly_as_rational(v);
     sp_Rational q = op == SP_PREC_FLOOR ? sp_rational_floor_prec(r, n) : op == SP_PREC_CEIL ? sp_rational_ceil_prec(r, n) : sp_rational_truncate_prec(r, n);

@@ -5799,7 +5799,8 @@ static sp_RbVal sp_poly_round_n(sp_RbVal v, sp_int n) {
   }
   if (v.tag == SP_TAG_BIGINT) {
     sp_int_round_check_ndigits(n);
-    return v;  /* n < 0 on a bignum is out of scope */
+    if (n >= 0 || !v.v.p) return v;
+    return sp_box_bigint(sp_bigint_round_prec((sp_Bigint *)v.v.p, n, 0));
   }
   /* Rational#round(n): a positive precision keeps the Rational, n <= 0 lands
      on an Integer, matching the typed path. */

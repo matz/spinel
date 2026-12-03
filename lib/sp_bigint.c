@@ -5716,7 +5716,11 @@ sp_Bigint *sp_bigint_round_prec(sp_Bigint *b, int64_t ndigits, int mode) {
   sp_Bigint *q1b = sp_bigint_mul(sp_bigint_add(q, sp_bigint_new_int(1)), base);
   if (mode == 2) return rem_zero ? qb : q1b;       /* ceil */
   sp_Bigint *rem2 = sp_bigint_add(rem, rem);       /* round: 2*rem >= base? */
-  return (sp_bigint_cmp(rem2, base) >= 0) ? q1b : qb;
+  int c = sp_bigint_cmp(rem2, base);
+  /* a tie goes away from zero: up for a positive receiver, down (to the
+     floored multiple) for a negative one */
+  if (c == 0) return sp_bigint_sign(b) < 0 ? qb : q1b;
+  return c > 0 ? q1b : qb;
 }
 
 

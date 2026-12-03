@@ -1,0 +1,1 @@
+NoMethodError: super: no superclass method 'to_h' for an instance of K

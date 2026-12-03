@@ -2602,6 +2602,8 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         for (int ai = 0; ai < fixed_argc && ai < argc; ai++) {
           const FfiSpecInfo *psi = ffi_spec_lookup(c->ffi_funcs[fi].args[ai]);
           if (!psi || !sp_streq(psi->c_type, "void *")) continue;
+          /* (an ffi_struct passed by value is no buffer: its pointer is read through) */
+          if (c->ffi_funcs[fi].arg_struct && c->ffi_funcs[fi].arg_struct[ai]) continue;
           Repr par = repr_of(c, argv[ai]);
           TyKind pat = par.as_ty;
           /* a boxed argument that may be a buffer takes the same ordered,
@@ -2670,7 +2672,15 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           if (cbidx >= 0) { emit_ffi_callback_arg(c, cbidx, argv[ai], &call_buf); continue; }
           size_t arg_at = call_buf.len;   /* the converted argument, for the temp form */
           const FfiSpecInfo *asi = ffi_spec_lookup(spec);
-          int ptr_slot = asi && sp_streq(asi->c_type, "void *");
+          /* an ffi_struct passed by value: C takes the struct the pointer
+             points at -- read through where the argument is converted, so a
+             nil raises ahead of a blocking call's sp_native_enter, its temp
+             (the temp form) holding the struct; no IO::Buffer slot */
+          int as = c->ffi_funcs[fi].arg_struct ? c->ffi_funcs[fi].arg_struct[ai] : 0;
+          char as_ctype[192] = "";
+          if (as) snprintf(as_ctype, sizeof as_ctype, "sp_ffi_struct_%s_%s",
+                           c->ffi_structs[as - 1].mod, c->ffi_structs[as - 1].name);
+          int ptr_slot = !as && asi && sp_streq(asi->c_type, "void *");
           int iob_writing = !sp_streq(spec, "buffer_in");
           if (ptr_slot && iob_cls >= 0 && (at == ty_object(iob_cls) || (ar.kind == RK_BOXED && use_temps))) {
             buf_printf(&base_buf, "void * _bs%d_%d = NULL; SP_GC_ROOT(_bs%d_%d); ", tb, ai, tb, ai);
@@ -2781,10 +2791,16 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
               emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, "))");
             }
           }
+          if (as) {
+            char head[256];
+            snprintf(head, sizeof head, "(*(%s *)sp_ffi_struct_arg(", as_ctype);
+            buf_insert_at(&call_buf, arg_at, head);
+            buf_puts(&call_buf, "))");
+          }
           int hold = hold_strs && ffi_str_arg_fresh(c, fi, ai, argv, fixed_argc, is_vararg);
           if (use_temps) {
             /* move the converted argument out to a temp ahead of the call */
-            ffi_arg_to_temp(&call_buf, arg_at, &pre_buf, ffi_c_type(spec), tb, ai,
+            ffi_arg_to_temp(&call_buf, arg_at, &pre_buf, as ? as_ctype : ffi_c_type(spec), tb, ai,
                             hold || (root_strs && ffi_spec_is_str(spec) && ffi_str_arg_collectable(c, argv[ai])));
           }
           else if (hold) ffi_arg_hold(&call_buf, arg_at, &pre_buf, tb, ai);
@@ -2830,6 +2846,13 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           }
         }
         buf_puts(&call_buf, ")");
+        /* an ffi_struct returned by value: the call's value is the struct
+           itself (its temp in the forms below has the struct's type) */
+        int rs = c->ffi_funcs[fi].ret_struct;
+        char ret_ctype[192];
+        if (rs) snprintf(ret_ctype, sizeof ret_ctype, "sp_ffi_struct_%s_%s",
+                         c->ffi_structs[rs - 1].mod, c->ffi_structs[rs - 1].name);
+        else snprintf(ret_ctype, sizeof ret_ctype, "%s", ffi_c_type(ret_spec));
         if (blocking && c->ffi_funcs[fi].offload) {
           /* `offload: true`: the call runs on another OS thread, the
              arguments and the answer in a struct the thunk reads and
@@ -2850,7 +2873,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           else
             buf_printf(&w, "({ %s%s%s%s _b%d_r; sp_native_enter(); _b%d_r = %s; sp_native_leave(); %s_b%d_r; })",
                        pre_buf.p ? pre_buf.p : "", base_buf.p ? base_buf.p : "", hold_buf.p ? hold_buf.p : "",
-                       ffi_c_type(ret_spec), tb, tb, call_buf.p, rel_buf.p ? rel_buf.p : "", tb);
+                       ret_ctype, tb, tb, call_buf.p, rel_buf.p ? rel_buf.p : "", tb);
           free(call_buf.p); call_buf = w;
         }
         else if (use_temps || hold_strs) {
@@ -2859,8 +2882,17 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             buf_printf(&w, "({ %s%s%s; })", pre_buf.p ? pre_buf.p : "", base_buf.p ? base_buf.p : "", call_buf.p);
           else
             buf_printf(&w, "({ %s%s%s _b%d_r = %s; _b%d_r; })", pre_buf.p ? pre_buf.p : "",
-                       base_buf.p ? base_buf.p : "", ffi_c_type(ret_spec), tb, call_buf.p, tb);
+                       base_buf.p ? base_buf.p : "", ret_ctype, tb, call_buf.p, tb);
           free(call_buf.p); call_buf = w;
+        }
+        /* ...copied out to a fresh one, its pointer the answer, as the "ptr"
+           spec it was resolved to says: after a blocking call's
+           sp_native_leave, so the allocation (and its raise) is in the world */
+        if (rs) {
+          char head[256];
+          snprintf(head, sizeof head, "%s_copy(", ret_ctype);
+          buf_insert_at(&call_buf, 0, head);
+          buf_puts(&call_buf, ")");
         }
         free(pre_buf.p);
         free(base_buf.p);

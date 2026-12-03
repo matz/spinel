@@ -6373,6 +6373,40 @@ void *ffi_grow(void *p, int n, int *cap, int init, size_t sz) {
   return p;
 }
 
+/* 1 + the index of the ffi_struct `spec` names in module `mod`, 0 when it
+   names none: a type spec of the table, or a callback, is never a struct. */
+static int ffi_struct_spec(Compiler *c, const char *mod, const char *spec) {
+  if (!spec || ffi_spec_lookup(spec) || ffi_find_callback(c, mod, spec) >= 0) return 0;
+  for (int i = 0; i < c->n_ffi_structs; i++)
+    if (sp_streq(c->ffi_structs[i].mod, mod) && sp_streq(c->ffi_structs[i].name, spec)) return i + 1;
+  return 0;
+}
+
+/* An ffi_func arg or return spec naming an ffi_struct of its module passes
+   that struct by value (raylib's Color, Vector2, Rectangle). Resolved once
+   every declaration is in, since a struct may be declared after the function
+   using it. The spec becomes "ptr" -- the Ruby side holds the struct's
+   pointer, as Name_new answers it -- and arg_struct / ret_struct keep the
+   struct for the C side: the extern's prototype, the dereference of the
+   argument, the copy of the answer (codegen). */
+static void ffi_resolve_struct_specs(Compiler *c) {
+  for (int fi = 0; fi < c->n_ffi_funcs; fi++) {
+    FfiFunc *f = &c->ffi_funcs[fi];
+    if (f->via_fp) continue;   /* the ffi package's own attach: its types are its own */
+    int rs = ffi_struct_spec(c, f->mod, f->ret);
+    if (rs) { free(f->ret); f->ret = sp_xstrdup("ptr"); f->ret_struct = rs; }
+    for (int ai = 0; ai < f->nargs; ai++) {
+      int as = ffi_struct_spec(c, f->mod, f->args[ai]);
+      if (!as) continue;
+      if (!f->arg_struct) f->arg_struct = sp_xcalloc((size_t)f->nargs, sizeof(int));
+      free(f->args[ai]); f->args[ai] = sp_xstrdup("ptr");
+      f->arg_struct[ai] = as;
+    }
+    if ((f->arg_struct || f->ret_struct) && f->offload)
+      ffi_decl_error(c, f->offload - 1, "`offload: true` on an ffi_func passing an ffi_struct by value is not supported");
+  }
+}
+
 /* Register a ffi_func / ffi_const / ffi_buffer / ffi_read_* declared in
    module bodies. Called during analyze_program before fixpoint. */
 /* A native_func is a module function of its module: a bare call to it in one
@@ -6900,6 +6934,8 @@ void register_ffi_decls(Compiler *c) {
         c->ffi_funcs[fi].blocking = blocking || offload;
         c->ffi_funcs[fi].offload = offload ? s + 1 : 0;   /* (its declaration, for the refusal below) */
         c->ffi_funcs[fi].via_fp = 0;
+        c->ffi_funcs[fi].arg_struct = NULL;
+        c->ffi_funcs[fi].ret_struct = 0;
         continue;
       }
 
@@ -7047,6 +7083,7 @@ void register_ffi_decls(Compiler *c) {
     if (c->ffi_funcs[fi].offload)
       ffi_decl_error(c, c->ffi_funcs[fi].offload - 1, "`offload: true` in a program with an ffi_callback is not supported: "
                      "the C function runs on another OS thread, where a callback cannot run Ruby");
+  ffi_resolve_struct_specs(c);
   bare_native_func_calls(c);
 }
 

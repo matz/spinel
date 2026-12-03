@@ -408,6 +408,38 @@ puts M.Point_get_x(pt)     # => 3
 A struct pointer is a `:ptr`, so it can be handed to any `ffi_func`
 argument declared that way -- which is how a C function fills one in.
 
+#### Passing a struct by value
+
+An `ffi_func` argument or return spec that names an `ffi_struct` of the
+same module passes that struct **by value**, the way raylib takes its
+`Color`, `Vector2` and `Rectangle`. The struct may be declared before or
+after the function.
+
+```ruby
+module RL
+  ffi_lib "raylib"
+  ffi_struct :Color,   [[:r, :uint8], [:g, :uint8], [:b, :uint8], [:a, :uint8]]
+  ffi_struct :Vector2, [[:x, :float], [:y, :float]]
+  ffi_func :ClearBackground,  [:Color], :void
+  ffi_func :GetMousePosition, [],       :Vector2
+end
+
+bg = RL.Color_new
+RL.Color_set_a(bg, 255)
+RL.ClearBackground(bg)          # C gets the Color itself
+pos = RL.GetMousePosition       # a fresh Vector2, read with Vector2_get_x
+```
+
+The Ruby side still holds the struct's pointer: an argument is a pointer
+as `Name_new` answers it, and C is handed the struct it points at (`nil`
+raises `TypeError`). A returned struct is copied into a fresh `malloc`'d
+one and its pointer is the answer. Like `Name_new`'s, it is not
+GC-tracked; `free` it (an `ffi_func :free, [:ptr], :void`) when a loop
+calls such a function every frame. The C compiler lays the struct out and
+applies the target ABI (registers, or memory for a large struct), since
+the extern is declared with the struct type itself. `offload: true` is
+refused on such a function.
+
 ### `ffi_callback :name, [arg_types], ret_type`
 
 Declares a C function-pointer type usable as an `ffi_func` argument spec.
@@ -477,7 +509,8 @@ yourself.
 ## Limitations
 
 Scalars, strings, opaque pointers, integer constants, raw byte buffers,
-struct declarations and callbacks are covered. Not supported yet:
+struct declarations (by pointer or by value) and callbacks are covered.
+Not supported yet:
 
 - **No variadic C functions** (`printf(...)`). Use Spinel's built-in
   `printf` if you want formatted output.

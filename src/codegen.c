@@ -24894,6 +24894,38 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
         s = semi + 1;
       }
     }
+    /* ffi_struct typedefs: the C compiler owns the layout (offsets/padding),
+       so the generated accessors use plain member access, not manual offsets.
+       Ahead of the externs, whose prototypes name a struct passed by value. */
+    for (int si = 0; si < cf->n_ffi_structs; si++) {
+      buf_puts(b, "typedef struct { ");
+      for (int f = 0; f < cf->ffi_structs[si].nfields; f++)
+        buf_printf(b, "%s %s; ", ffi_c_type(cf->ffi_structs[si].fields[f].spec),
+                   cf->ffi_structs[si].fields[f].name);
+      buf_printf(b, "} sp_ffi_struct_%s_%s;\n",
+                 cf->ffi_structs[si].mod, cf->ffi_structs[si].name);
+    }
+    /* A struct passed by value: the argument is the struct's pointer, read
+       through (nil is no struct); the answer is copied out to a fresh one,
+       owned by the caller as Name_new's is. */
+    int any_byval_arg = 0;
+    for (int fi = 0; fi < cf->n_ffi_funcs; fi++)
+      if (cf->ffi_funcs[fi].arg_struct) any_byval_arg = 1;
+    for (int si = 0; si < cf->n_ffi_structs; si++) {
+      int returned = 0;
+      for (int fi = 0; fi < cf->n_ffi_funcs && !returned; fi++)
+        returned = cf->ffi_funcs[fi].ret_struct == si + 1;
+      if (!returned) continue;
+      const char *sm = cf->ffi_structs[si].mod, *sn = cf->ffi_structs[si].name;
+      buf_printf(b, "static void *sp_ffi_struct_%s_%s_copy(sp_ffi_struct_%s_%s v) { "
+                    "sp_ffi_struct_%s_%s *p = malloc(sizeof v); "
+                    "if (!p) sp_raise_cls(\"NoMemoryError\", \"failed to allocate memory\"); "
+                    "*p = v; return p; }\n",
+                 sm, sn, sm, sn, sm, sn);
+    }
+    if (any_byval_arg)
+      buf_puts(b, "static inline void *sp_ffi_struct_arg(void *p) { "
+                  "if (!p) sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into a C struct\"); return p; }\n");
     int any_binstr = 0, any_extern = 0;
     for (int i = 0; i < cf->n_ffi_callbacks; i++)
       if (sp_streq(cf->ffi_callbacks[i].ret_spec, "binstr")) any_binstr = 1;
@@ -24939,12 +24971,19 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
         any_extern = 1;
       }
       buf_puts(b, "extern ");
-      buf_puts(b, ffi_c_type(ret));
+      int rs = cf->ffi_funcs[fi].ret_struct;
+      if (rs) buf_printf(b, "sp_ffi_struct_%s_%s", cf->ffi_structs[rs - 1].mod, cf->ffi_structs[rs - 1].name);
+      else buf_puts(b, ffi_c_type(ret));
       buf_puts(b, " ");
       ffi_extern_name(cf, fi, b);
       buf_puts(b, "(");
       for (int ai = 0; ai < fixed; ai++) {
         if (ai) buf_puts(b, ", ");
+        int as = cf->ffi_funcs[fi].arg_struct ? cf->ffi_funcs[fi].arg_struct[ai] : 0;
+        if (as) {
+          buf_printf(b, "sp_ffi_struct_%s_%s", cf->ffi_structs[as - 1].mod, cf->ffi_structs[as - 1].name);
+          continue;
+        }
         int cbi = ffi_find_callback(cf, cf->ffi_funcs[fi].mod, cf->ffi_funcs[fi].args[ai]);
         if (cbi < 0) { buf_puts(b, ffi_c_type(cf->ffi_funcs[fi].args[ai])); continue; }
         FfiCallback *k = &cf->ffi_callbacks[cbi];
@@ -25103,16 +25142,6 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
     for (int bi = 0; bi < cf->n_ffi_bufs; bi++) {
       buf_printf(b, "static char sp_ffi_buf_%s_%s[%d];\n",
                  cf->ffi_bufs[bi].mod, cf->ffi_bufs[bi].name, cf->ffi_bufs[bi].size);
-    }
-    /* ffi_struct typedefs: the C compiler owns the layout (offsets/padding),
-       so the generated accessors use plain member access, not manual offsets. */
-    for (int si = 0; si < cf->n_ffi_structs; si++) {
-      buf_puts(b, "typedef struct { ");
-      for (int f = 0; f < cf->ffi_structs[si].nfields; f++)
-        buf_printf(b, "%s %s; ", ffi_c_type(cf->ffi_structs[si].fields[f].spec),
-                   cf->ffi_structs[si].fields[f].name);
-      buf_printf(b, "} sp_ffi_struct_%s_%s;\n",
-                 cf->ffi_structs[si].mod, cf->ffi_structs[si].name);
     }
     /* Inline C fragments are deliberately emitted after Spinel's generated FFI
        declarations and storage, but before any generated function bodies. This

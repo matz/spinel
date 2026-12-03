@@ -18535,6 +18535,14 @@ static int oa_elem_from_undo(Compiler *c, OAS *sl) {
   return undone;
 }
 
+/* The local nm of the scope node stands in, NULL for none. A node a pass made after the per-node arrays were last
+   sized (narrow_object_arrays runs inside the fixpoint) has no nscope entry yet: no local, not scope 0's, which
+   could hold an unrelated one of the name. */
+static LocalVar *oa_scope_local(Compiler *c, int node, const char *nm) {
+  if (!nm || node < 0 || node >= c->node_cap || !c->nscope) return NULL;
+  int si = c->nscope[node];
+  return si >= 0 && si < c->nscopes ? scope_local(&c->scopes[si], nm) : NULL;
+}
 /* Does parameter plv of the method def node `def` go nowhere but the
    method's value: never written, and every read of it the body's last value?
    Answers 0 on any other use, another parameter's default and a block's
@@ -18548,7 +18556,7 @@ static int oa_param_use_ok(Compiler *c, const int *par, int def, LocalVar *plv, 
   if (k == NK_ForwardingSuperNode) return 0;
   if (nt_is_lvar_kind(k)) {
     const char *nm = nt_str(nt, id, "name");
-    if (nm && scope_local(&c->scopes[c->nscope[id]], nm) == plv) {
+    if (nm && oa_scope_local(c, id, nm) == plv) {
       if (k != NK_LocalVariableReadNode) return 0;
       VpUp up;
       if (vp_climb(nt, par, id, VPS_NONE, &up) != VPU_ENDED || vp_up_def(nt, &up) != def) return 0;
@@ -18584,7 +18592,7 @@ static int oa_arg_dropped(Compiler *c, int id, int mi, LocalVar *plv) {
      name the original's local, and the walk below would see none of the
      copy's */
   int body = nt_ref(nt, def, "body");
-  if (body < 0 || scope_local(&c->scopes[c->nscope[body]], plv->name) != plv) return 0;
+  if (body < 0 || oa_scope_local(c, body, plv->name) != plv) return 0;
   /* the program gives no other method of the name (an override, a class
      method beside it, a define_method, an alias, a name it computes) */
   return oa_value_dropped(c, id) && an_prog_never_gives(mn, 1) &&
@@ -18793,10 +18801,16 @@ static LocalVar **oa_written_locals(Compiler *c, int *nout) {
     for (int ki = 0; ki < 5; ki++)
       NT_FOREACH_KIND(nt, wk[ki], id) {
         const char *nm = nt_str(nt, id, "name");
-        LocalVar *lv = nm ? scope_local(&c->scopes[c->nscope[id]], nm) : NULL;
-        if (!lv) continue;
-        SP_VEC_ENSURE(cache.out, cache.cap, cache.n + 1, 64);
-        cache.out[cache.n++] = lv;
+        if (!nm) continue;
+        /* (a write past the per-node arrays has no scope yet, and a stamp may give it one this cache does not see:
+           every local of its name counts as written) */
+        int known = id < c->node_cap && c->nscope && c->nscope[id] >= 0 && c->nscope[id] < c->nscopes;
+        for (int si = known ? c->nscope[id] : 0; si < (known ? c->nscope[id] + 1 : c->nscopes); si++) {
+          LocalVar *lv = scope_local(&c->scopes[si], nm);
+          if (!lv) continue;
+          SP_VEC_ENSURE(cache.out, cache.cap, cache.n + 1, 64);
+          cache.out[cache.n++] = lv;
+        }
       }
     if (cache.n) {
       qsort(cache.out, (size_t)cache.n, sizeof *cache.out, oa_lv_cmp);
@@ -18861,7 +18875,7 @@ static int oa_elem_recv_slot(Compiler *c, int recv, const int *read_slot, const 
   }
   if (k != NK_LocalVariableReadNode) return -1;
   const char *nm = nt_str(nt, recv, "name");
-  LocalVar *lv = nm ? scope_local(&c->scopes[c->nscope[recv]], nm) : NULL;
+  LocalVar *lv = oa_scope_local(c, recv, nm);
   if (!lv || !lv->is_block_param || (nwlv && bsearch(&lv, wlv, (size_t)nwlv, sizeof *wlv, oa_lv_cmp))) return -1;
   /* the block that binds the name: the nearest enclosing one declaring it */
   for (int b = par[recv]; b >= 0; b = par[b]) {
@@ -19223,7 +19237,7 @@ static int oa_target_slot(Compiler *c, OAS *sl, int n, int t) {
   }
   if (nt_kind(nt, t) != NK_LocalVariableTargetNode) return -1;
   const char *nm = nt_str(nt, t, "name");
-  LocalVar *lv = nm ? scope_local(&c->scopes[c->nscope[t]], nm) : NULL;
+  LocalVar *lv = oa_scope_local(c, t, nm);
   return lv ? oa_find(sl, n, c->nscope[t], lv) : -1;
 }
 /* Step 5f: `x, y = m(...)` where m answers a fixed tuple (`[a, b]` last, or

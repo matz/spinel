@@ -10179,6 +10179,10 @@ static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *na
     /* a bignum operand needs the big Rational, which is a boxed value */
     if (infer_type(c, argv[0]) == TY_BIGINT ||
         (argc == 2 && infer_type(c, argv[1]) == TY_BIGINT)) { *out = TY_POLY; return 1; }
+    /* ...and so does a boxed operand, which may hold a Bignum or a big
+       Rational (sp_poly_kernel_rational_v) */
+    if (infer_type(c, argv[0]) == TY_POLY ||
+        (argc == 2 && infer_type(c, argv[1]) == TY_POLY)) { *out = TY_POLY; return 1; }
     *out = bop_kernel_fn_named(name)->result;
     return 1;
   }

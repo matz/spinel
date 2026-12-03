@@ -6461,6 +6461,24 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
                     " sp_convert_failed ? sp_box_nil() : sp_box_rational(_t%d); })", tr9);
       return 1;
     }
+    /* A boxed argument, which may hold a Bignum or a big Rational, answers
+       the boxed Rational (infer types the call poly), big when it has to be:
+       an sp_Rational cannot hold a Bignum's value. */
+    if (!soft_convert_r && (argc == 1 || argc == 2) && repr_of(c, id).kind == RK_BOXED &&
+        (repr_of(c, argv[0]).kind == RK_BOXED || (argc == 2 && repr_of(c, argv[1]).kind == RK_BOXED))) {
+      buf_puts(b, "sp_poly_kernel_rational_v(");
+      for (int k = 0; k < 2; k++) {
+        if (k) buf_puts(b, ", ");
+        if (k >= argc) { buf_puts(b, "sp_box_nil()"); break; }
+        TyKind tk = comp_ntype(c, argv[k]);
+        if (repr_of(c, argv[k]).kind != RK_BOXED && (tk == TY_STRING || tk == TY_STRBUF)) {
+          buf_puts(b, "sp_box_rational(sp_str_to_r_strict("); emit_str_expr(c, argv[k], b); buf_puts(b, "))");
+        }
+        else emit_boxed(c, argv[k], b);
+      }
+      buf_printf(b, ", %d, %d)", argc, argc == 1 && !rational_conv_maybe(c));
+      return 1;
+    }
     /* Rational(String): parse "n", "n/d", or "n.d" like String#to_r rather than
        reading the string pointer as an integer. */
     if (argc == 1 && comp_ntype(c, argv[0]) == TY_STRING) {

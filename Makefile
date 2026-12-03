@@ -2872,6 +2872,30 @@ CMETHOD_CYCLES_LIMIT ?= 2.20
 # bodies per append), 2.00x with a name's answer kept for the run
 # of the pass (mrr_callee_assigns). Each compile runs under a CPU-time limit.
 MUTATOR_ARG_METHODS_LIMIT ?= 2.6
+# N classes, each with a class method making ten calls through other
+# classes' constants, in a program that requires the ffi package and has a
+# module extending FFI::Library (test/scale/ffi_library_calls.sh), compiled
+# to C at N=400 and N=800: the work of the desugar-register and class
+# structure phases less the work of the same classes without the package
+# and the module (`plain`). Each question whether a name is such a module,
+# asked for each class definition and each call on a constant, walked the
+# whole table (ffi_library_module): 2.90x at 2x the classes; 1.77x with the
+# names found once for each state of the table. The limit sits between
+# them. Both FFI legs run where the counting compiler's C links
+# packages/ffi/sp_ffi.o (its link marker), whatever the header probe above
+# found, and a line names the reason where they don't.
+FFI_LIBRARY_CALLS_LIMIT ?= 2.3
+# N bare calls of a function a module extending FFI::Library attaches under
+# a name it computes, from a method of a class that includes the module
+# (test/scale/ffi_dynamic_calls.sh "N bare"), compiled to C at N=512 and
+# N=1024: the class structure phase's work. Each call the pass rewrites adds
+# nodes, and a question whether a class is such a module asked after it
+# walked the grown table: 2.26x at 2x the calls, or 1.88x where each class on
+# the reach was asked with a walk of its own; 1.30x with each class's answer
+# found once for the pass (rewrite_ffi_dynamic_calls). The limit sits
+# between them. (Calls on the module itself, `Dyn.abs(-1)`, also walk the
+# table in ffi_sclass_defines, as both did, so their ratio tells neither.)
+FFI_DYNAMIC_CALLS_LIMIT ?= 1.6
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -2890,7 +2914,7 @@ MUTATOR_ARG_METHODS_LIMIT ?= 2.6
 # Each count is taken only from a compile that succeeded (sw): spinel-work
 # prints its count from an atexit handler, also when the compile fails, so
 # reading it alone would accept the ratio of a program that did not build.
-scale-test: $(SPINEL_WORK)
+scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS))
 	@sh test/scale/autoload_diamond.sh $(SPINEL_WORK)
 	@tmp=$$(mktemp -d /tmp/spinel-scale.XXXXXX); \
 	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \
@@ -3022,6 +3046,24 @@ scale-test: $(SPINEL_WORK)
 	gen cmethod_cycles 20 cy2.rb; gen cmethod_cycles 40 cy4.rb; \
 	cya=$$(ulimit -t 20; sw -c -o "$$tmp/cy2.c" "$$tmp/cy2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	cyb=$$(ulimit -t 20; sw -c -o "$$tmp/cy4.c" "$$tmp/cy4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
+	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
+	else \
+	  gen ffi_library_calls 400 lc4.rb; gen ffi_library_calls 800 lc8.rb; \
+	  gen ffi_library_calls "400 plain" lp4.rb; gen ffi_library_calls "800 plain" lp8.rb; \
+	  gen ffi_dynamic_calls "512 bare" ld5.rb; gen ffi_dynamic_calls "1024 bare" ld10.rb; \
+	  lcs="an_desugar_register an_class_structure"; \
+	  lca=$$(sws "$$lcs" -c -o "$$tmp/lc4.c" "$$tmp/lc4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	  if grep -q '^/\* SPINEL_LINK_OBJ: .*packages/ffi/sp_ffi\.o \*/$$' "$$tmp/lc4.c"; then ffi=1; \
+	  else echo "scale-test: the FFI legs skipped (the counting compiler's C has no FFI link marker: the builtin FFI DSL answered)"; fi; \
+	fi; \
+	if [ -n "$$ffi" ]; then \
+	  lcb=$$(sws "$$lcs" -c -o "$$tmp/lc8.c" "$$tmp/lc8.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	  lpa=$$(sws "$$lcs" -c -o "$$tmp/lp4.c" "$$tmp/lp4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	  lpb=$$(sws "$$lcs" -c -o "$$tmp/lp8.c" "$$tmp/lp8.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	  lda=$$(sws an_class_structure -c -o "$$tmp/ld5.c" "$$tmp/ld5.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	  ldb=$$(sws an_class_structure -c -o "$$tmp/ld10.c" "$$tmp/ld10.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	fi; \
 	rm -rf "$$tmp"; \
 	if [ -z "$$wa" ] || [ -z "$$wb" ] || [ -z "$$fa" ] || [ -z "$$fb" ] || [ -z "$$pa" ] || [ -z "$$pb" ] || \
 	   [ -z "$$ha" ] || [ -z "$$hb" ] || [ -z "$$ca" ] || [ -z "$$cb" ] || [ -z "$$sa" ] || [ -z "$$sb" ] || \
@@ -3139,7 +3181,17 @@ scale-test: $(SPINEL_WORK)
 	  { echo "scale-test: FAIL (desugar_mutator_recv_rebind asked every method of a name again at each call of the name: see mrr_callee_assigns)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }
+	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \
+	[ -z "$$ffi" ] || \
+	awk -v na="$$lca" -v nb="$$lcb" -v ta="$$lpa" -v tb="$$lpb" -v lim="$(FFI_LIBRARY_CALLS_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
+	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the FFI programs cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/ffi_library_calls.sh)\n", na, ta, nb, tb; exit 2 } \
+	  r = b / a; \
+	  printf "scale-test: FFI library module work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each question whether a name is an FFI library module walked the whole table: see ffi_library_module)"; exit 1; }; \
+	[ -z "$$ffi" ] || \
+	awk -v a="$$lda" -v b="$$ldb" -v lim="$(FFI_DYNAMIC_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: dynamic FFI call work at 2x the calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (a question whether a class is an FFI library module, asked after each rewrite, walked the table again: see rewrite_ffi_dynamic_calls)"; exit 1; }
 
 .PHONY: bisect-test
 # `spinel bisect`, end to end. The search has its own corpus test

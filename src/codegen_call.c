@@ -9957,6 +9957,26 @@ static int pd_lookup_or_add(const char *key, const char *nm_key, int *is_new) {
   return pd_tab[j].fn;
 }
 
+/* See codegen_internal.h. */
+const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud) {
+  int is_new = 0;
+  int fn = pd_lookup_or_add(key, key, &is_new);
+  if (fn >= pd_def_cap) {
+    int nc = pd_def_cap ? pd_def_cap * 2 : 1024;
+    while (nc <= fn) nc *= 2;
+    pd_proto = sp_xrealloc(pd_proto, sizeof(char *) * (size_t)nc);
+    pd_def = sp_xrealloc(pd_def, sizeof(char *) * (size_t)nc);
+    pd_def_cap = nc;
+  }
+  if (is_new) {
+    Buf pb; memset(&pb, 0, sizeof pb);
+    Buf db; memset(&db, 0, sizeof db);
+    make(c, ud, pd_fn_name(fn), &pb, &db);
+    pd_proto[fn] = pb.p; pd_def[fn] = db.p;
+  }
+  return pd_fn_name(fn);
+}
+
 /* The temps a region of emitted C names, in order of first appearance, each
    with whether the region declares it (a type word or `*` before it, `=` or
    `;` after it), into *tnum_out / *tdecl_out / *nt_out (the caller frees the

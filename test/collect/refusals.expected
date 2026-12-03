@@ -610,6 +610,18 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_of_a_defining_method.rb [promote] rc=1
 spinel: test/reject/class_macro_after_alias_of_a_defining_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_load_effect_name_of_a_builtin.rb [default] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_of_a_builtin.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_load_effect_name_of_a_builtin.rb [promote] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_of_a_builtin.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb [default] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb [promote] rc=1
+spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_attr_name_a_builtin_runs_a_stored_block.rb [default] rc=1
 spinel: test/reject/class_macro_after_attr_name_a_builtin_runs_a_stored_block.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_after_attr_name_a_builtin_runs_a_stored_block.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

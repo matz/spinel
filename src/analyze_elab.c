@@ -4952,10 +4952,11 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
      the new name may run a method of the old name's (a def's, an attr
      form's, another alias's), or one of the name the program makes
      otherwise, or a builtin of the name (below). One whose old name the
-     program does not make, or a core class's method has, may copy a
-     builtin method, which may run anything (`alias_method :s, :send`),
-     but where every alias that adds it copies the program's method of it
-     (lr_alias_copies_program: core[k] stays 0) */
+     program does not make, or a core class's method or a load effect has
+     (Kernel#load, Module#include), may copy a builtin method, which may
+     run anything (`alias_method :s, :send`), but where every alias that
+     adds it copies the program's method of it (lr_alias_copies_program:
+     core[k] stays 0; JSON::Coder's `def load` and `alias parse load`) */
   const char *ns[32];
   unsigned char core[32] = { 0 };
   int nns = 0;
@@ -4967,7 +4968,7 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
     const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, nm, &nd);
     const LrSite *al = lr_name_range(r->als, r->nals, sizeof *r->als, nm, &nl);
     lr_name_range(r->accs, r->naccs, sizeof *r->accs, nm, &na);
-    if (k > 0 && (!nn || (core[k] && core_method_name_any(nm)) || is_load_effect_call(nm))) return LR_OPAQUE_DEFINES;
+    if (k > 0 && (!nn || (core[k] && (core_method_name_any(nm) || is_load_effect_call(nm))))) return LR_OPAQUE_DEFINES;
     /* (a method made another way than by a def, an attr form or an alias
        of a name the source spells, a define_method's, may run anything) */
     if (nd + na + nl < nn) return LR_OPAQUE_DEFINES;
@@ -4987,7 +4988,7 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
     if (na && nm[strlen(nm) - 1] == '=') o = lr_most(o, LR_OPAQUE_WRITES);
     for (int i = 0; i < nl; i++) {
       const char *old = lr_alias_old(c->nt, al[i].node);
-      int seen = -1, mine = old && core_method_name_any(old) && !lr_alias_copies_program(c, al[i].node, nm, old);
+      int seen = -1, mine = old && (core_method_name_any(old) || is_load_effect_call(old)) && !lr_alias_copies_program(c, al[i].node, nm, old);
       for (int q = 0; q < nns && seen < 0; q++) if (sp_streq(ns[q], old)) seen = q;
       if (seen >= 0) {   /* (asked already, as copying no builtin: it may) */
         if (mine && seen > 0 && seen <= k) return LR_OPAQUE_DEFINES;

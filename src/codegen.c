@@ -10585,8 +10585,23 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
   emit_cell_alloc(c, lv, rn, b);
 }
 
+/* The scopes whose body emission spliced into a caller, by scope index: the
+   one record of the code of a method with no function of its own (a yielding
+   one) reaching the C. g_spliced_known says emission has run. */
+static unsigned char *g_spliced;
+static int g_spliced_n, g_spliced_known;
 /* Declare inlined method `m`'s locals under renamed names. */
 void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din) {
+  int si = (int)(m - c->scopes);
+  if (si >= 0 && si < c->nscopes) {
+    if (si >= g_spliced_n) {
+      int n = c->nscopes;
+      g_spliced = sp_xrealloc(g_spliced, (size_t)n);
+      memset(g_spliced + g_spliced_n, 0, (size_t)(n - g_spliced_n));
+      g_spliced_n = n;
+    }
+    g_spliced[si] = 1;
+  }
   for (int i = 0; i < m->nlocals; i++) {
     LocalVar *lv = &m->locals[i];
     if (m->blk_param && lv->name && sp_streq(lv->name, m->blk_param)) continue;  /* virtual &block slot */
@@ -20814,6 +20829,13 @@ static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   }
 }
 
+/* Did s's return widen where the C holds it? An initialize compiled to
+   return nothing (repr_method_ret_storage) holds no value: `new` answers the
+   object, whatever its last expression was. */
+static int ret_slot_widened(const Scope *s) {
+  return ty_degraded(s->ret) && repr_method_ret_storage(s) != TY_VOID;
+}
+
 /* Emit one `  <defprefix>: (params) -> ret` RBS line for scope `s`, with a
    degrade comment when any param/return widened to untyped. */
 /* A method's type as RBS, `(Integer, Integer) -> Array[Integer]`. Answers
@@ -20846,7 +20868,7 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
   else {
     if (two) buf_puts(b, "(");
     ty_to_rbs_into(c, s->ret, b);
-    if (ty_degraded(s->ret)) degraded = 1;
+    if (ret_slot_widened(s)) degraded = 1;
     if (two) {
       buf_puts(b, " | ");
       if (nb == TY_ENUMERATOR) buf_puts(b, "Enumerator[untyped, untyped]");
@@ -21023,9 +21045,29 @@ static const char *emit_file_path(Compiler *c, int fid) {
   return path;
 }
 
+/* The code of the compiler's own methods (rbs_internal_name) is not always in
+   the C: a builtin a call answers natively (`a.inject(0.0) { }`) or a helper
+   of a branch the arguments rule out has no function and no call site that
+   splices it, and its slots widened where nothing runs them. Naming them
+   pointed at code the program does not have. One with no function is in the
+   C only where a call site splices it, which emission decides (g_spliced);
+   before that, only a method that does not yield is known not to be. */
+static int scope_splices_decide(Compiler *c, int si) {
+  return rbs_internal_name(c->scopes[si].name) && !scope_is_emitted(c, si);
+}
+static int scope_code_left_out(Compiler *c, int si) {
+  if (!scope_splices_decide(c, si) || (si < g_spliced_n && g_spliced[si])) return 0;
+  return g_spliced_known || !c->scopes[si].yields;
+}
+/* Which scopes each_widened_slot walks: all of them, or for --warn-widen
+   those it can name before emission (which a refusal can leave) and, once
+   emission has run, those the splices decide */
+enum { WS_ALL, WS_EARLY, WS_LATE };
+static int g_ws_pass = WS_ALL;
+
 /* 1 when scope `s`'s signature widened to the boxed poly slow path. */
 static int scope_sig_degraded(Compiler *c, Scope *s) {
-  if (ty_degraded(s->ret)) return 1;
+  if (ret_slot_widened(s)) return 1;
   for (int i = 0; i < s->nparams; i++) {
     LocalVar *p = scope_local(s, s->pnames[i]);
     TyKind pt = (p && p->type != TY_UNKNOWN) ? p->type : TY_POLY;
@@ -21051,7 +21093,8 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (!s->name || !*s->name || s->def_node < 0) continue;
-    if (!scope_sig_degraded(c, s)) continue;
+    if (!scope_sig_degraded(c, s) || scope_code_left_out(c, si)) continue;
+    if (g_ws_pass != WS_ALL && (g_ws_pass == WS_LATE) != scope_splices_decide(c, si)) continue;
     int dln = (int)nt_int(nt, s->def_node, "node_line", 0);
     if (dln <= 0) continue;
     int dcol = (int)nt_int(nt, s->def_node, "node_col", 0);
@@ -21074,7 +21117,7 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
           if (pn && sp_streq(pn, w.param) && nt_int(nt, pid, "node_line", 0) > 0) { at = pid; break; }
         }
       }
-      else if (!ty_degraded(s->ret)) continue;
+      else if (!ret_slot_widened(s)) continue;
       w.line = (int)nt_int(nt, at, "node_line", 0); w.col = (int)nt_int(nt, at, "node_col", 0);
       if (w.line <= 0) { w.line = dln; w.col = dcol; }
       w.end_line = (int)nt_int(nt, at, "node_end_line", 0);
@@ -26719,6 +26762,8 @@ char *codegen_program(const NodeTable *nt) {
   char *order_text = g_dump_order ? order_dump(c) : NULL;
   if (g_check_traits) exit(ty_traits_check(c) ? 1 : 0);
   g_scopes_settled = 1;   /* scope_is_shadowed may answer from its table now */
+  g_spliced_known = 0;
+  if (g_spliced) memset(g_spliced, 0, (size_t)g_spliced_n);
   mc_number_versions(c);
   mc_resolve_clashes(c);   /* two methods spelling one C name get two */
   /* From here on a yield reads the type of the block spliced at THIS site,
@@ -26755,10 +26800,15 @@ char *codegen_program(const NodeTable *nt) {
     write_text_file(psym_out, json);
     free(json);
   }
-  /* --warn-widen, once, before the analysis-only modes return: the slots
-     are settled here (the RBS below reads them), and emission below changes
-     none of them (checked over the corpus). */
-  if (g_opt_warn_widen) each_widened_slot(c, warn_widened_slot, NULL);
+  /* --warn-widen, before the analysis-only modes return: the slots are
+     settled here (the RBS below reads them), and emission below changes
+     none of them (checked over the corpus). When emission follows, the
+     compiler's own methods with no function wait for it (WS_LATE). */
+  if (g_opt_warn_widen) {
+    g_ws_pass = g_opt_emit_symbol_map || g_opt_emit_rbs ? WS_ALL : WS_EARLY;
+    each_widened_slot(c, warn_widened_slot, NULL);
+    g_ws_pass = WS_ALL;
+  }
   const char *sym_out = g_opt_emit_symbol_map;
   if (sym_out) {
     char *json = build_symbol_map_json(c);
@@ -27651,6 +27701,12 @@ char *codegen_program(const NodeTable *nt) {
     g_ext_header_text = hb.p;
     if (g_ext_target && sp_streq(g_ext_target, "cruby"))
       ext_generate_cruby_shim(c);
+  }
+  g_spliced_known = 1;
+  if (g_opt_warn_widen) {
+    g_ws_pass = WS_LATE;
+    each_widened_slot(c, warn_widened_slot, NULL);
+    g_ws_pass = WS_ALL;
   }
   /* Every refusal was reported as its unit was abandoned; the run fails here,
      once, with nothing written (SP_COLLECT_ERRORS emits the rest regardless,

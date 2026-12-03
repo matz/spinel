@@ -1041,8 +1041,13 @@ int emit_op_array_nmin(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, " sp_PolyArray_nmin(_t%d, _t%d, %d); })", t, tn, want_max);
       return 1;
     }
-    if ((ty_is_num_array(rt)) && elem_nil_sentinel(c, recv, rt)) {
-      buf_printf(b, " if (_t%d && SP_MAY_NIL(_t%d))", t, t);
+    /* (and so does a Float one that holds a NaN, which compares with no
+       Float: the boxed cut raises it where CRuby's comparisons meet it) */
+    int nil_sent = ty_is_num_array(rt) && elem_nil_sentinel(c, recv, rt);
+    if (nil_sent || rt == TY_FLOAT_ARRAY) {
+      if (rt != TY_FLOAT_ARRAY) buf_printf(b, " if (_t%d && SP_MAY_NIL(_t%d))", t, t);
+      else if (!nil_sent) buf_printf(b, " if (sp_FloatArray_has_nan(_t%d))", t);
+      else buf_printf(b, " if (_t%d && (SP_MAY_NIL(_t%d) || sp_FloatArray_has_nan(_t%d)))", t, t, t);
       buf_printf(b, " (void)sp_PolyArray_nmin(%s(_t%d), _t%d, %d);",
                  rt == TY_INT_ARRAY ? "sp_IntArray_to_poly" : "sp_FloatArray_to_poly", t, tn, want_max);
     }

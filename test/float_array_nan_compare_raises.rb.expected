@@ -1,0 +1,37 @@
+"comparison of Float with NaN failed"
+"comparison of Float with NaN failed"
+"comparison of Float with NaN failed"
+"comparison of Float with 1.0 failed"
+"comparison of Float with 1.0 failed"
+"comparison of Float with NaN failed"
+"comparison of Float with NaN failed"
+"comparison of Float with 1.0 failed"
+"comparison of Float with 1.0 failed"
+"comparison of Float with 1.0 failed"
+"comparison of Float with 1.0 failed"
+"comparison of Float with 1.0 failed"
+"comparison of Float with 1.0 failed"
+[NaN, 1.0]
+:raised
+:raised
+:raised
+:raised
+:raised
+:raised
+:raised
+:raised
+[3.0, 2.0, NaN, 1.0]
+NaN
+NaN
+[NaN]
+[NaN]
+2.5
+-1.0
+[-1.0, 2.5]
+[2.5, 0.5]
+[-1.0, 0.5]
+[-1.0, 0.5, 2.5]
+1.5
+:raised
+:raised
+"comparison of Float with 2.0 failed"

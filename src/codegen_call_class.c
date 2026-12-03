@@ -953,6 +953,36 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
   snprintf(buf, size, "1");
   return buf;
 }
+/* Is a const_get / const_defined? inherit flag of kind K written as a
+   literal (true, false, nil), so the compiler knows its truth? */
+static int const_flag_literal(NodeKind k) {
+  return k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode;
+}
+/* `B.const_defined?(:N)` with N written out, B a constant resolved to class
+   CLS: the answer as C, searching B's own constants alone where OWN. */
+static void emit_const_defined_answer(Compiler *c, int recv, int cls, const char *qm, int own, Buf *b) {
+  int yes = const_defined_from(c, cls, qm) && !const_defined_basic_object_misses(c, recv, qm);
+  if (yes && own && cls != CG_NONE && !const_defined_own(c, cls, qm)) yes = 0;
+  /* a constant not assigned yet is not defined: asked at run time */
+  LocalVar *lv = const_defined_slot(c, cls, qm);
+  char bt[160];
+  const char *bcd = yes ? NULL : builtin_const_defined_text(c, recv, cls, qm, own, bt, sizeof bt);
+  if (yes && const_has_flag(lv)) buf_printf(b, "cst_%s__set", lv->name);
+  else if (bcd) buf_puts(b, bcd);
+  else buf_printf(b, "%d", yes);
+}
+/* `B.const_get(:N, false)` where N is not B's own: CRuby's NameError,
+   qualified by the receiver's name, with the receiver staged (#3762) */
+static void emit_const_get_own_miss(Compiler *c, int recv, const char *qm, Buf *b) {
+  buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
+  buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b);
+  buf_puts(b, "), sp_raise_cls(\"NameError\", ");
+  const char *rnm = nt_str(c->nt, recv, "name");
+  char qb[192];
+  snprintf(qb, sizeof qb, "uninitialized constant %s::%s", rnm ? rnm : "", qm);
+  emit_str_literal(b, qb);
+  buf_puts(b, "), sp_box_nil())");
+}
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (sp_streq(name, "respond_to?") && argc >= 1 && !respond_to_user_defined(c, id, recv)) {
     NodeKind ak = nt_kind(nt, argv[0]);
@@ -1625,8 +1655,20 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* const_get(name, false) searches only the receiver's own constants */
     int cg_own = 0;
     int cg_rk = cg_qm ? const_get_recv_class_for(c, id, recv, cg_qm) : CG_NONE;
+    int cg_own_miss = cg_qm && cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm) && !builtin_io_const_own(c, recv, cg_qm);
     if (cg_qm && const_get_own_arg(c, recv, argv, argc, cg_qm, cg_rk)) {
-      if (cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm) && !builtin_io_const_own(c, recv, cg_qm)) cg_own = 1;
+      if (cg_own_miss) cg_own = 1;
+    }
+    /* a flag only the run time knows (a local or a parameter holding
+       false): a falsy one is the own-only search, which misses here, and a
+       truthy one the inherited lookup, written as the one-argument call */
+    if (cg_own_miss && argc == 2 && !const_flag_literal(nt_kind(nt, argv[1]))) {
+      buf_puts(b, "({ if (!("); emit_cond(c, argv[1], b); buf_puts(b, ")) (void)");
+      emit_const_get_own_miss(c, recv, cg_qm, b);
+      buf_puts(b, "; ");
+      emit_call_reflection_arms(c, id, b, nt, name, recv, 1, argv, rt);
+      buf_puts(b, "; })");
+      return 1;
     }
     /* A receiver known only at run time (a local, a parameter) searches the
        module it holds, not Object: switch on its class id over every module
@@ -1813,16 +1855,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     if (cg_own) {
       /* the name exists, but not on the receiver itself, and the search was
          asked not to climb (#3762) */
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
-      buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b);
-      buf_puts(b, "), sp_raise_cls(\"NameError\", ");
-      {
-        const char *cg_rnm2 = nt_str(nt, recv, "name");
-        char qb[192];
-        snprintf(qb, sizeof qb, "uninitialized constant %s::%s", cg_rnm2 ? cg_rnm2 : "", cg_qm);
-        emit_str_literal(b, qb);
-      }
-      buf_puts(b, "), sp_box_nil())");
+      emit_const_get_own_miss(c, recv, cg_qm, b);
       return 1;
     }
     unsupported(c, id, "const_get (needs a compile-time-known constant name)");
@@ -1864,20 +1897,21 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         return 1;
       }
       int cd_rk = const_get_recv_class(c, id, recv);
-      int yes = const_defined_from(c, cd_rk, qm) && !const_defined_basic_object_misses(c, recv, qm);
       /* const_defined?(name, false) restricts the search to the receiver's own
-         constants, so an inherited one does not count (#3762) */
-      int cd_own = argc >= 2 && (nt_kind(nt, argv[1]) == NK_FalseNode || nt_kind(nt, argv[1]) == NK_NilNode);
-      if (yes && cd_own) {
-        if (cd_rk != CG_NONE && !const_defined_own(c, cd_rk, qm)) yes = 0;
+         constants, so an inherited one does not count (#3762). A flag only
+         the run time knows (a local or a parameter holding false) picks
+         between the two answers by its truth. */
+      NodeKind fk = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
+      int cd_own = fk == NK_FalseNode || fk == NK_NilNode;
+      if (!const_flag_literal(fk)) {
+        buf_puts(b, "(("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
+        emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);
+        buf_puts(b, " : ");
+        emit_const_defined_answer(c, recv, cd_rk, qm, 1, b);
+        buf_puts(b, ")");
+        return 1;
       }
-      /* a constant not assigned yet is not defined: asked at run time */
-      LocalVar *cd_lv = const_defined_slot(c, cd_rk, qm);
-      char bt[160];
-      const char *bcd = yes ? NULL : builtin_const_defined_text(c, recv, cd_rk, qm, cd_own, bt, sizeof bt);
-      if (yes && const_has_flag(cd_lv)) buf_printf(b, "cst_%s__set", cd_lv->name);
-      else if (bcd) buf_puts(b, bcd);
-      else buf_printf(b, "%d", yes);
+      emit_const_defined_answer(c, recv, cd_rk, qm, cd_own, b);
       return 1;
     }
   }
@@ -4008,12 +4042,21 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     if (acid < 0) {
       const char *bcn = const_recv_builtin_name(c, recv);
       if (!bcn) bcn = nt_str(nt, recv, "name");
-      if (bcn && sp_streq(bcn, "String")) { buf_puts(b, "sp_str_empty_binary()"); return 1; }
-      if (bcn && sp_streq(bcn, "Array"))  { buf_puts(b, "sp_PolyArray_new()"); return 1; }
-      if (bcn && sp_streq(bcn, "Hash"))   { buf_puts(b, "sp_PolyPolyHash_new()"); return 1; }
-      if (bcn && sp_streq(bcn, "Object")) { buf_puts(b, "sp_box_obj(sp_Object_new(), SP_BUILTIN_OBJECT)"); return 1; }
+      const char *alloc_expr = NULL;
+      if (bcn && sp_streq(bcn, "String")) alloc_expr = "sp_str_empty_binary()";
+      else if (bcn && sp_streq(bcn, "Array")) alloc_expr = "sp_PolyArray_new()";
+      else if (bcn && sp_streq(bcn, "Hash")) alloc_expr = "sp_PolyPolyHash_new()";
+      else if (bcn && sp_streq(bcn, "Object")) alloc_expr = "sp_box_obj(sp_Object_new(), SP_BUILTIN_OBJECT)";
+      if (alloc_expr) {
+        int pre = emit_const_read_prefix(c, recv, b);
+        buf_puts(b, alloc_expr);
+        if (pre) buf_puts(b, ")");
+        return 1;
+      }
       if (bcn && is_allocator_undefined_class(bcn)) {
+        int pre = emit_const_read_prefix(c, recv, b);
         buf_printf(b, "({ sp_raise_cls(\"TypeError\", SPL(\"allocator undefined for %s\")); sp_box_nil(); })", bcn);
+        if (pre) buf_puts(b, ")");
         return 1;
       }
     }
@@ -5732,8 +5775,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           char tv[24]; snprintf(tv, sizeof tv, "_t%d", o);
           Buf tb = {0, 0, 0};
           if (emit_poly_isa_test(c, rcn2, rci2, tv, 0, &tb) && tb.p) {
+            int pre = emit_const_read_prefix(c, recv, b);
             buf_printf(b, "({ sp_RbVal _t%d = ", o); emit_boxed(c, argv[0], b);
             buf_printf(b, "; (sp_bool)(%s); })", tb.p);
+            if (pre) buf_puts(b, ")");
             free(tb.p);
             return 1;
           }

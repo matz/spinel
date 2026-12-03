@@ -1403,9 +1403,6 @@ void ani_free(ANameIndex *x);
    last segment of it, in class order. The header names are the index's own
    copies; the class names are the classes'. */
 struct ElabNames { ANameIndex hdr; int hdr_unknown, hdr_built; ANameIndex byname, byleaf; int cls_built; };
-/* The qualified names the class pass gave constants written under a module
-   path ("Mod__LIMIT"), and each tail after a "__": see qc_leaf_qualified. */
-struct QcConstNames { ANameHash quals, leaves; };
 /* the callers memo of the share-strings walks under a pass (analyze.c,
    strbuf_scope_callers): the pass's `changed` and `any` */
 void sb_targets_share_begin(int *changed, int *any);
@@ -1478,8 +1475,6 @@ int ie_own_class_of(Compiler *c, int node);
 int ie_pending_node(Compiler *c, int node);
 int blkp_binds_param(Compiler *c, int create, const char *name);
 int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anchor);
-void qc_const_qual_add(Compiler *c, const char *qn);
-void qc_value_reads(Compiler *c, const char *const *leaves, int wn);
 void qualify_colliding_reads(Compiler *c);
 int qualify_reads_pending(void);
 void scope_read_keys_from(Compiler *c);

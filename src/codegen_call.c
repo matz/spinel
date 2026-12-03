@@ -3838,6 +3838,11 @@ void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b) {
 /* Kernel#Rational's argument: as emit_rat_coerce, but a boxed nil is the
    TypeError Rational(nil) raises rather than the integer 0. */
 static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
+  /* a String parses as Rational(String) does, not as its address */
+  if (comp_ntype(c, node) == TY_STRING || comp_ntype(c, node) == TY_STRBUF) {
+    buf_puts(b, "sp_str_to_r_strict("); emit_str_expr(c, node, b); buf_puts(b, ")");
+    return;
+  }
   if (repr_of(c, node).kind == RK_BOXED) {
     buf_puts(b, "sp_poly_kernel_rational_arg("); emit_expr(c, node, b); buf_puts(b, ")");
     return;
@@ -6437,10 +6442,35 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       free(sb.p);
       return 1;
     }
-    /* two String arguments are the quotient of the two parsed values (#3720) */
-    if (argc == 2 && comp_ntype(c, argv[0]) == TY_STRING && comp_ntype(c, argv[1]) == TY_STRING) {
-      buf_puts(b, "sp_rational_div(sp_str_to_r_strict("); emit_expr(c, argv[0], b);
-      buf_puts(b, "), sp_str_to_r_strict("); emit_expr(c, argv[1], b); buf_puts(b, "))");
+    /* A String argument beside another is its parsed value, and the answer
+       the quotient of the two (#3720), whatever the other one is. Beside a
+       Bignum the quotient is the boxed one. */
+    int str_arg = argc == 2 &&
+      (comp_ntype(c, argv[0]) == TY_STRING || comp_ntype(c, argv[0]) == TY_STRBUF ||
+       comp_ntype(c, argv[1]) == TY_STRING || comp_ntype(c, argv[1]) == TY_STRBUF);
+    if (str_arg && (repr_of(c, argv[0]).big || repr_of(c, argv[1]).big)) {
+      buf_puts(b, "sp_poly_quo(");
+      for (int k = 0; k < 2; k++) {
+        if (k) buf_puts(b, ", ");
+        TyKind tk = comp_ntype(c, argv[k]);
+        if (tk == TY_STRING || tk == TY_STRBUF) {
+          /* (a big Rational's reader is promote's) */
+          buf_puts(b, g_promote_mode ? "sp_str_to_r_strict_v(" : "sp_box_rational(sp_str_to_r_strict(");
+          emit_str_expr(c, argv[k], b);
+          buf_puts(b, g_promote_mode ? ")" : "))");
+        }
+        else emit_boxed(c, argv[k], b);
+      }
+      buf_puts(b, ")");
+      return 1;
+    }
+    if (str_arg && comp_ntype(c, argv[0]) != TY_NIL && comp_ntype(c, argv[1]) != TY_NIL &&
+        comp_ntype(c, argv[0]) != TY_COMPLEX && comp_ntype(c, argv[1]) != TY_COMPLEX) {
+      buf_puts(b, "sp_rational_div(");
+      emit_rat_kernel_arg(c, argv[0], b);
+      buf_puts(b, ", ");
+      emit_rat_kernel_arg(c, argv[1], b);
+      buf_puts(b, ")");
       return 1;
     }
     /* Neither component has a rational reading when it is statically nil
@@ -22506,6 +22536,80 @@ static int emit_range_step_bad_stride(Compiler *c, int id, int recv, int arg,
   buf_printf(b, "%s; })", dv ? dv : "0");
   return 1;
 }
+/* Numeric#step with a step that is not a number. CRuby asks the step
+   `step > 0` (num_step_negative_p) before it compares the limit, so a
+   String, a Symbol or a Time is the failed comparison's ArgumentError ("comparison of String
+   with 0 failed"), a value with no `>` the coercion's TypeError ("0 can't
+   be coerced into Array"), and a Hash its to_hash TypeError, whatever the
+   limit. It raises here, or, for a blockless step held as an Enumerator,
+   when the Enumerator runs (a blockless step held as an Array is made
+   here, so it raises here too). 0 when the step's kind is not known to be one of
+   these (a number, nil, a boxed value, an object of the program). */
+static int emit_num_step_bad_step(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || !ty_is_numeric(comp_ntype(c, recv)) || repr_of(c, recv).kind == RK_BOXED) return 0;
+  if (user_defines_or_reads(c, "step") || user_defines_or_reads(c, ">")) return 0;
+  int nc = 0; const int *nv = nt_call_args(nt, id, &nc);
+  if (!nv) return 0;
+  int npos = 0, st = -1, by = -1;
+  for (int a = 0; a < nc; a++) {
+    if (nv[a] < 0) return 0;
+    NodeKind ak = nt_kind(nt, nv[a]);
+    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode) return 0;
+    if (ak == NK_KeywordHashNode) {
+      int kn = 0; const int *els = nt_arr(nt, nv[a], "elements", &kn);
+      for (int e = 0; e < kn; e++) {
+        int key = els ? nt_ref(nt, els[e], "key") : -1;
+        if (nt_kind(nt, key) != NK_SymbolNode) return 0;
+        const char *knm = nt_str(nt, key, "value");
+        if (knm && sp_streq(knm, "by")) by = nt_ref(nt, els[e], "value");
+      }
+      continue;
+    }
+    if (npos++ == 1) st = nv[a];
+  }
+  if (by >= 0) { if (st >= 0) return 0; st = by; }
+  if (st < 0 || repr_of(c, st).kind == RK_BOXED || node_may_be_nil(c, st)) return 0;
+  TyKind at = comp_ntype(c, st);
+  const char *ecn = empty_container_class(c, st);
+  const char *cls = "TypeError", *msg = NULL;
+  if (ecn && sp_streq(ecn, "Hash")) msg = "no implicit conversion of Integer into Hash";
+  else if (ecn) msg = "0 can't be coerced into Array";
+  else if (ty_is_string(at)) { cls = "ArgumentError"; msg = "comparison of String with 0 failed"; }
+  else if (at == TY_SYMBOL) { cls = "ArgumentError"; msg = "comparison of Symbol with 0 failed"; }
+  else if (at == TY_TIME) { cls = "ArgumentError"; msg = "comparison of Time with 0 failed"; }
+  else if (ty_is_array(at) || ty_is_obj_array(at)) msg = "0 can't be coerced into Array";
+  else if (ty_is_hash(at)) msg = "no implicit conversion of Integer into Hash";
+  else if (at == TY_RANGE || at == TY_FLOAT_RANGE || at == TY_STR_RANGE || at == TY_TIME_RANGE || at == TY_OBJ_RANGE)
+    msg = "0 can't be coerced into Range";
+  else if (at != TY_BOOL) return 0;
+  TyKind rty = repr_of(c, id).as_ty;
+  int lazy = nt_ref(nt, id, "block") < 0 && rty == TY_ENUMERATOR;
+  /* the receiver and the arguments, in order, before the raise */
+  int tb = at == TY_BOOL ? ++g_tmp : 0;
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+  for (int a = 0; a < nc; a++) {
+    if (nt_kind(nt, nv[a]) == NK_KeywordHashNode) {
+      int kn = 0; const int *els = nt_arr(nt, nv[a], "elements", &kn);
+      for (int e = 0; e < kn; e++) {
+        int v = els ? nt_ref(nt, els[e], "value") : -1;
+        if (v < 0) continue;
+        if (v == st && tb) { buf_printf(b, "int _t%d = (", tb); emit_expr(c, v, b); buf_puts(b, ") ? 1 : 0; "); }
+        else { buf_puts(b, "(void)("); emit_expr_for_effect(c, v, b); buf_puts(b, "); "); }
+      }
+    }
+    else if (nv[a] == st && tb) { buf_printf(b, "int _t%d = (", tb); emit_expr(c, nv[a], b); buf_puts(b, ") ? 1 : 0; "); }
+    else { buf_puts(b, "(void)("); emit_expr_for_effect(c, nv[a], b); buf_puts(b, "); "); }
+  }
+  char mb[96];
+  if (tb) snprintf(mb, sizeof mb, "(_t%d ? \"0 can't be coerced into TrueClass\" : \"0 can't be coerced into FalseClass\")", tb);
+  else snprintf(mb, sizeof mb, "\"%s\"", msg);
+  if (lazy) { buf_printf(b, "sp_enum_raise_lazy(\"%s\", %s); })", cls, mb); return 1; }
+  const char *dv = default_value_from_compiler(c, rty);
+  buf_printf(b, "sp_raise_cls(\"%s\", %s); %s; })", cls, mb, dv ? dv : "0");
+  return 1;
+}
 /* Accepted positional counts projected from builtin_arity.inc. */
 typedef struct { const char *cls; const char *m; int min; int max;
                  const char *lo_exp; const char *hi_exp;
@@ -24606,6 +24710,9 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
       }
     }
   }
+  if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "step") &&
+      emit_num_step_bad_step(c, id, b))
+    return 1;
   /* A literal `nil` where a number is wanted: CRuby raises rather than
      treating it as zero, which is what every one of these answered (#3883). */
   {
@@ -28557,8 +28664,10 @@ int prog_has_hash_default_block(Compiler *c) {
     if (sp_streq(nm, "default_proc=")) { memo = 1; break; }
     if (!sp_streq(nm, "new") || nt_ref(nt, id, "block") < 0) continue;
     int r = nt_ref(nt, id, "receiver");
-    const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
-    if (!rn || sp_streq(rn, "Hash")) memo = 1;   /* a computed class may be Hash */
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) ||
+        const_recv_core_class(c, r) == CORE_HASH ||
+        const_node_class_ref(c, r) == CLASS_REF_NONE)
+      memo = 1;   /* a computed class or Hash alias may be Hash */
   }
   return memo;
 }

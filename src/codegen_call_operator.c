@@ -399,12 +399,18 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
     char eqbuf[192];
     int eci = -1;
     const char *eq = isa_match_class(c, argv[0], eqbuf, sizeof eqbuf, &eci);
-    const char *fld = (eq && (eci < 0 || class_is_builtin_class_reopen(c, eci))) ? builtin_enumerator_flag_field(eq) : NULL;
-    if (!fld && eci < 0 && nt_kind(nt, argv[0]) == NK_ConstantPathNode) {
+    const char *fld = NULL;
+    if (eq && (eci < 0 || class_is_builtin_class_reopen(c, eci)))
+      fld = builtin_enumerator_flag_field(eci >= 0 ? class_ruby_name(c, eci) : eq);
+    if (!fld && eci < 0 && nt_kind(nt, argv[0]) == NK_ConstantPathNode &&
+        const_node_class_ref(c, argv[0]) == CLASS_REF_NONE &&
+        !const_node_builtin_name(c, argv[0])) {
       int epar = nt_ref(nt, argv[0], "parent");
       const char *ecn = nt_str(nt, argv[0], "name");
       const char *epbn = epar >= 0 ? const_node_builtin_name(c, epar) : NULL;
-      if (!epbn && epar >= 0 && nt_kind(nt, epar) == NK_ConstantReadNode) epbn = nt_str(nt, epar, "name");
+      if (!epbn && epar >= 0 && nt_kind(nt, epar) == NK_ConstantReadNode &&
+          const_node_class_ref(c, epar) == CLASS_REF_NONE)
+        epbn = nt_str(nt, epar, "name");
       if (epbn && ecn) {
         char pbuf[192];
         snprintf(pbuf, sizeof pbuf, "%s::%s", epbn, ecn);

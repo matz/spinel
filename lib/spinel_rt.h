@@ -446,13 +446,24 @@ static inline sp_RbVal sp_system_answer(int r) { return r < 0 ? sp_box_nil() : s
    (the codegen maps a `rescue Math::DomainError` path to that form, as it
    does StringScanner::Error). Only the
    domain-restricted methods get wrappers; cos/sin/tan/atan/sinh/cosh/tanh/
-   asinh/exp/cbrt/erf/erfc/atan2/hypot accept all reals and call libc
+   asinh/exp/erf/erfc/atan2/hypot accept all reals and call libc
    directly from codegen. log(0) is -Infinity in CRuby (no raise); only a
    negative argument raises. atanh's endpoints (|x| == 1) yield ±Infinity and
    do NOT raise in CRuby -- only |x| > 1 is out of domain. CRuby's Math.*
    message names the function WITHOUT quotes (e.g. `... out of domain - sqrt`),
    unlike Integer.sqrt which quotes "isqrt". */
 static inline sp_float sp_math_sqrt(sp_float x){if(x<0.0)sp_raise_cls("Math::DomainError","Numerical argument is out of domain - sqrt");return x==0.0?0.0:sqrt(x);}  /* normalize sqrt(-0.0) to +0.0 like CRuby */
+/* Math.cbrt: glibc's cbrt is not correctly rounded (cbrt(27.0) is
+   3.0000000000000004), so CRuby's math_cbrt takes one Newton step on its
+   answer there; a C compiler that folds a constant argument answers 3.0,
+   which made the result depend on the optimization level */
+static inline sp_float sp_math_cbrt(sp_float x){
+  sp_float r=cbrt(x);
+#if defined __GLIBC__
+  if(isfinite(r)&&!(x==0.0&&r==0.0))r=(2.0*r+(x/r/r))/3.0;
+#endif
+  return r;
+}
 static inline sp_float sp_math_log(sp_float x){if(x<0.0)sp_raise_cls("Math::DomainError","Numerical argument is out of domain - log");return log(x);}
 /* rb_math_log: pole checks, then log2(x)/log2(base) plus its 0/log2(base) term */
 static inline sp_float sp_math_log_base(sp_float x, sp_float b){
@@ -5517,11 +5528,13 @@ static SP_UNUSED sp_RbVal sp_poly_int_powmod_recv(sp_RbVal v, sp_RbVal e, sp_RbV
 static sp_RbVal sp_poly_int_ceildiv(sp_RbVal v, sp_RbVal d) {
   if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("ceildiv", v);
   if (v.tag == SP_TAG_INT && d.tag == SP_TAG_INT) return sp_box_int(sp_ceildiv(v.v.i, d.v.i));
-  /* CRuby: -div(-other). Integer#div, not `/`: over a Float divisor `/` is
-     the real quotient, so 7.ceildiv(2.5) answered 2.8 (CRuby: 3) and a NaN
-     divisor NaN (CRuby FloatDomainError) */
+  /* CRuby: -div(0 - other). Integer#div, not `/`: over a Float divisor `/`
+     is the real quotient, so 7.ceildiv(2.5) answered 2.8 (CRuby: 3) and a
+     NaN divisor NaN (CRuby FloatDomainError). `0 - other`, not `-other`:
+     the subtraction runs the coerce protocol, so nil, a Symbol or an Array
+     is its TypeError rather than a divisor read as 0. */
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(d);
-  sp_RbVal nd = sp_poly_neg(d); SP_GC_ROOT_RBVAL(nd);
+  sp_RbVal nd = sp_poly_sub(sp_box_int(0), d); SP_GC_ROOT_RBVAL(nd);
   sp_RbVal q = sp_poly_div_m(v, nd); SP_GC_ROOT_RBVAL(q);
   return sp_poly_neg(q);
 }
@@ -13121,6 +13134,10 @@ sp_RbVal sp_poly_queue_push_timeout(sp_RbVal v, const char *name, sp_RbVal x, in
    `**` source, a key other than timeout:): kw is the keyword Hash */
 sp_RbVal sp_queue_pop_kw(sp_queue *q, int has_nb, sp_RbVal nb, sp_RbVal kw);
 sp_queue *sp_queue_push_kw(sp_queue *q, sp_RbVal x, int has_nb, sp_RbVal nb, sp_RbVal kw);
+/* ...and on a boxed receiver, as sp_poly_queue_pop_timeout and
+   sp_poly_queue_push_timeout answer for the timed form */
+sp_RbVal sp_poly_queue_pop_kw(sp_RbVal v, const char *name, int has_nb, sp_RbVal nb, sp_RbVal kw);
+sp_RbVal sp_poly_queue_push_kw(sp_RbVal v, const char *name, sp_RbVal x, int has_nb, sp_RbVal nb, sp_RbVal kw);
 /* The Array arms of sp_poly_shl, for a caller that has no use for its other
    arms: 1 when v, an object, is an Array of one of these kinds and x was
    appended. sp_poly_shl keeps its own: taken out of it, they cost a loop of

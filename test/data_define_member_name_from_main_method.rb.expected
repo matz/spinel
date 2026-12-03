@@ -1,0 +1,8 @@
+[:n]
+#<data D n=4>
+5
+[:n, :w, :z]
+#<data E n=1, w=2, z=3>
+#<struct S a=1, s=9, q=3>
+[:a, :s, :q]
+7

@@ -1,0 +1,23 @@
+"t"
+24224
+24224
+false
+false
+true
+{tag: [:string, {}], port: [:integer, {default: 24224}], secret: [:string, {default: "x", skip_accessor: true}]}
+{port: 24224, secret: "x"}
+{host: [:string, {default: "localhost"}]}
+{host: "localhost"}
+"localhost"
+2
+1
+2
+[1, 2]
+[:a, :b]
+{required: true}
+{name: [:string, {}]}
+{}
+true
+[:foo, :bar]
+1
+nil

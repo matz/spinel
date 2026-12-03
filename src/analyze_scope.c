@@ -940,15 +940,15 @@ static const char *resolve_alias_value(Compiler *c, int v) {
    readers below asked every write of the program at each question, a
    rescan per constant read that made a program of many constants quadratic
    (scale-test's splices, a constant per block: #11387). A write's key is
-   its string fields' (ckey, ckey_at, name: const_key_at), so the index
-   stands while the table's count and version do, which count every node
-   added and every string rewritten. */
-static struct { const NodeTable *nt; int cnt; unsigned ver; int cap; const char **key; int *id; } g_cwk;
+   its ConstId's (elab_const_keys) or its name (const_key_at), so the index
+   stands while the table's count and version and the keys' generation do,
+   which count every node added, every string rewritten, and every keying. */
+static struct { const NodeTable *nt; int cnt; unsigned ver; int gen; int cap; const char **key; int *id; } g_cwk;
 static unsigned cwk_slot(const char *k, int cap) { return sp_strhash(k) & (unsigned)(cap - 1); }
 static int cw_first(Compiler *c, const char *cname) {
   const NodeTable *nt = c->nt;
   if (!cname) return -1;
-  if (g_cwk.nt != nt || g_cwk.cnt != nt->count || g_cwk.ver != nt->version) {
+  if (g_cwk.nt != nt || g_cwk.cnt != nt->count || g_cwk.ver != nt->version || g_cwk.gen != elab_const_keys_gen(c)) {
     int nw = 0;
     NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) { (void)id; nw++; }
     int cap = 16;
@@ -965,7 +965,7 @@ static int cw_first(Compiler *c, const char *cname) {
       if (!g_cwk.key[h]) { g_cwk.key[h] = k; g_cwk.id[h] = id; }
       else g_cwk.id[h] = -2;   /* reassigned: not a single-write class alias */
     }
-    g_cwk.nt = nt; g_cwk.cnt = nt->count; g_cwk.ver = nt->version;
+    g_cwk.nt = nt; g_cwk.cnt = nt->count; g_cwk.ver = nt->version; g_cwk.gen = elab_const_keys_gen(c);
   }
   for (unsigned h = cwk_slot(cname, g_cwk.cap); g_cwk.key[h]; h = (h + 1) & (unsigned)(g_cwk.cap - 1))
     if (sp_streq(g_cwk.key[h], cname)) return g_cwk.id[h] >= 0 ? g_cwk.id[h] : -1;
@@ -3048,10 +3048,71 @@ static const char *member_symbol_fold(Compiler *c, int node, int *str) {
    `name = :port; Struct.new(name)` still names the member) (#3112). A
    local with any other or conflicting write is unresolvable -> NULL. *str
    is set when some answer is a String. */
+static const char *resolve_member_symbol_d(Compiler *c, int node, int depth, int *str);
+/* Is node n written at the file's top level, where self is main: under no
+   class, module or singleton class body, def, block or lambda? (par:
+   comp_parent_map) */
+static int member_at_main_top(const NodeTable *nt, const int *par, int n) {
+  for (int p = par[n]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return 1;
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode ||
+        k == NK_BlockNode || k == NK_LambdaNode) return 0;
+  }
+  return 1;
+}
+/* A receiverless call of main's method that answers a member name
+   (`def name = :n; Data.define(name)`): the call written at the top level,
+   the program's only def of the name a plain one of the file's top level
+   written ahead of it, with no parameters and one expression the compiler
+   resolves. A Symbol or String of the name anywhere (define_method,
+   alias_method, private :name, send) may make or change the method, so it
+   leaves the name to the run time, as another def of it does. */
+static const char *member_symbol_main_def(Compiler *c, int node, int depth, int *str) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, node, "receiver");
+  const char *nm = nt_str(nt, node, "name");
+  if (!nm || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_ref(nt, node, "arguments") >= 0 ||
+      nt_ref(nt, node, "block") >= 0)
+    return NULL;
+  const int *par = comp_parent_map(c);
+  if (!member_at_main_top(nt, par, node)) return NULL;
+  int def = -1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, nm)) continue;
+    if (def >= 0) return NULL;
+    def = d;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+    const char *yv = nt_str(nt, y, "value");
+    if (yv && sp_streq(yv, nm)) return NULL;
+  }
+  NT_FOREACH_KIND(nt, NK_StringNode, y) {
+    const char *yv = nt_str(nt, y, "unescaped");
+    if (!yv) yv = nt_str(nt, y, "content");
+    if (yv && sp_streq(yv, nm)) return NULL;
+  }
+  if (def < 0 || nt_ref(nt, def, "receiver") >= 0 || nt_ref(nt, def, "parameters") >= 0) return NULL;
+  /* a statement of the top level itself (not under an if), written first */
+  int st = par[def];
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || par[st] < 0 || nt_kind(nt, par[st]) != NK_ProgramNode) return NULL;
+  if (nt_int(nt, def, "node_file", 0) != nt_int(nt, node, "node_file", 0)) return NULL;
+  long long ld = nt_int(nt, def, "node_line", 0), ln = nt_int(nt, node, "node_line", 0);
+  if (!(ld < ln || (ld == ln && nt_int(nt, def, "node_col", 0) < nt_int(nt, node, "node_col", 0)))) return NULL;
+  int body = nt_ref(nt, def, "body"), bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn != 1) return NULL;
+  return resolve_member_symbol_d(c, bb[0], depth + 1, str);
+}
 static const char *resolve_member_symbol_d(Compiler *c, int node, int depth, int *str) {
   const NodeTable *nt = c->nt;
   if (node < 0 || nt_kind(nt, node) == NK_NONE || depth > 8) return NULL;
   if (nt_kind(nt, node) == NK_SymbolNode) return nt_str(nt, node, "value");
+  if (nt_kind(nt, node) == NK_CallNode) {
+    const char *sm = member_symbol_main_def(c, node, depth, str);
+    if (sm) return sm;
+  }
   if (nt_kind(nt, node) != NK_LocalVariableReadNode) return member_symbol_fold(c, node, str);
   const char *vn = nt_str(nt, node, "name");
   if (!vn) return NULL;
@@ -8133,7 +8194,13 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
   NodeKind k = nt_kind(nt, sc);
   if (!nt_is_const_ref_kind(k)) return NULL;
   int sci = const_node_class_index(c, sc);
-  if (sci >= 0 && (comp_class_in_namespace(c, sci) || !is_builtin_reopen(c->classes[sci].name))) return NULL;
+  if (sci >= 0) {
+    const char *srn = class_ruby_name(c, sci);
+    int is_thread_reopen = (!comp_class_in_namespace(c, sci) && c->classes[sci].name && is_thread_class_name(c->classes[sci].name)) ||
+                           (srn && !strncmp(srn, "Thread::", 8) && is_thread_class_name(srn + 8));
+    if (!is_thread_reopen && (comp_class_in_namespace(c, sci) || !is_builtin_reopen(c->classes[sci].name)))
+      return NULL;
+  }
   const char *nm = key_name(c, sc);
   if (!nm) return NULL;
   /* a constant that holds one (`Impl = ::Hash; class H < Impl`), written once, followed to it

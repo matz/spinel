@@ -1700,15 +1700,16 @@ static int me_body_defines(Compiler *c, const char *leaf, const char *m, int ski
   }
   return 0;
 }
-static const char *me_const_leaf(const NodeTable *nt, int n) {
+static const char *me_const_leaf(Compiler *c, int n) {
   if (n < 0) return NULL;
-  NodeKind k = nt_kind(nt, n);
-  return nt_is_const_ref_kind(k) ? nt_const_key_or_name(nt, n) : NULL;
+  NodeKind k = nt_kind(c->nt, n);
+  return nt_is_const_ref_kind(k) ? const_key_at(c, n) : NULL;
 }
 /* every segment of a constant path names a class or module the program defines */
-static int me_path_defined(const NodeTable *nt, int n) {
+static int me_path_defined(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
   for (int seg = n; seg >= 0; ) {
-    const char *leaf = me_const_leaf(nt, seg);
+    const char *leaf = me_const_leaf(c, seg);
     if (!leaf || !me_leaf_defined(nt, leaf)) return 0;
     if (nt_kind(nt, seg) != NK_ConstantPathNode) return 1;
     seg = nt_ref(nt, seg, "parent");
@@ -1730,8 +1731,8 @@ static int me_static_pred(Compiler *c, int pred) {
   }
   if (k == NK_DefinedNode) {
     int v = nt_ref(nt, pred, "value");
-    if (v < 0 || !me_const_leaf(nt, v)) return -1;
-    return me_path_defined(nt, v) ? 1 : 0;
+    if (v < 0 || !me_const_leaf(c, v)) return -1;
+    return me_path_defined(c, v) ? 1 : 0;
   }
   if (k == NK_AndNode) {
     int l = me_static_pred(c, nt_ref(nt, pred, "left"));
@@ -1749,7 +1750,7 @@ static int me_static_pred(Compiler *c, int pred) {
     const char *nm = nt_str(nt, pred, "name");
     if (!nm || (!sp_streq(nm, "method_defined?") && !sp_streq(nm, "public_method_defined?")) ||
         nt_ref(nt, pred, "block") >= 0) return -1;
-    const char *leaf = me_const_leaf(nt, nt_ref(nt, pred, "receiver"));
+    const char *leaf = me_const_leaf(c, nt_ref(nt, pred, "receiver"));
     if (!leaf || !me_leaf_defined(nt, leaf)) return -1;
     int an; const int *av = nt_call_args(nt, pred, &an);
     if (an != 1 || !av) return -1;
@@ -1766,7 +1767,7 @@ static int me_is_own(Compiler *c, int e, const char *own, int depth) {
   if (e < 0 || depth > 8) return 0;
   NodeKind k = nt_kind(nt, e);
   if (k == NK_SelfNode) return 1;
-  const char *leaf = me_const_leaf(nt, e);
+  const char *leaf = me_const_leaf(c, e);
   if (leaf) return sp_streq(leaf, own);
   if (k == NK_ParenthesesNode) {
     int body = nt_ref(nt, e, "body");
@@ -1827,7 +1828,7 @@ int class_eval_on_body_self(Compiler *c, int call) {
   if (!mixed) return 0;
   int frame = -1, list = elab_stmt_list(c, call, &frame);
   if (list < 0 || frame < 0 || !class_def_opens_frame(nt, frame)) return 0;
-  const char *own = me_const_leaf(nt, nt_ref(nt, frame, "constant_path"));
+  const char *own = me_const_leaf(c, nt_ref(nt, frame, "constant_path"));
   int body = class_def_body(nt, frame);
   if (!own || body < 0 || body != list || nt_kind(nt, body) != NK_StatementsNode) return 0;
   if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return me_is_own(c, recv, own, 0);
@@ -13493,6 +13494,9 @@ int desugar_to_h_block(Compiler *c) {
        object with a block-taking to_h has its own member-pair path; rewriting it
        onto map would change the element protocol and mistype the result. */
     TyKind rt = infer_type(c, recv);
+    /* (an Array subclass instance whose to_h is Array's maps as its Array) */
+    { TyKind sk = TY_UNKNOWN;
+      if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && ty_is_array(sk)) rt = sk; }
     if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_ENUMERATOR) continue;
     int base = nt->count;
     /* A Hash's to_h yields the key and the value as two values, where its
@@ -15786,7 +15790,9 @@ static int recv_may_reach_program_method(Compiler *c, int call, TyKind rt, const
 /* The in-place Array iterators have no blockless form yet (CRuby's
    Enumerator). A method's own block forwarded to one, where the method is
    also called without a block, stays an `&` and is refused: split on
-   block_given?, the blockless arm raised NoMethodError at run time. */
+   block_given?, the blockless arm raised NoMethodError at run time. A
+   method every call of which hands it a block (a literal, or a callable
+   that is never nil: an_fwd_block_may_be_nil) forwards it. */
 static int fwd_own_block_to_inplace_iter(Compiler *c, int id, int anon, int ex, TyKind rt, const char *name) {
   static const char *const inplace[] = { "map!", "collect!", "select!", "filter!", "reject!",
     "keep_if", "delete_if", "sort_by!", NULL };
@@ -15797,7 +15803,55 @@ static int fwd_own_block_to_inplace_iter(Compiler *c, int id, int anon, int ex, 
   Scope *ms = comp_scope_of(c, id);
   int own = anon || (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && ms && ms->blk_param &&
                      nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), ms->blk_param));
-  return own && fwd_method_called_blockless(c, ms);
+  return own && fwd_method_called_blockless(c, ms) && an_fwd_block_may_be_nil(c, id);
+}
+
+/* The values the Array iterator row of `name` at call id's argument count
+   hands its block, into pty, typed off an Array receiver of kind rt, and
+   their count (0: no row). Every row is read, the ones ty_block_yield
+   leaves out (IRF_GAP_FWD: uniq, rindex, the comparators, the run
+   iterators, ...) too: a callable forwarded to any of them runs as a
+   literal block does, where no emitter takes it in its `&` form. A run, a
+   tuple and an accumulator are left untyped, as a literal block's
+   parameter is typed from them. The method's own block (anon: the forward
+   becomes a yield) is not forwarded to chunk_while or slice_when, whose
+   Enumerator runs it when forced, after the method has returned. */
+static int fwd_array_row_yield(Compiler *c, int id, TyKind rt, const char *name, int anon, TyKind *pty) {
+  int argc = 0;
+  const int *av = call_args(c->nt, id, &argc);
+  /* (a splat gives a count only the run knows: no row is read off it) */
+  for (int k = 0; k < argc; k++) if (nt_kind(c->nt, av[k]) == NK_SplatNode) return 0;
+  if (anon && (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when"))) return 0;
+  const IterRow *r = iter_row(BOP_ANY_ARRAY, name, argc, 0);
+  if (!r || r->nyield < 1 || r->nyield > 4) return 0;
+  for (int k = 0; k < r->nyield; k++)
+    pty[k] = r->yield[k] == YS_ELEM || r->yield[k] == YS_INDEX ? iter_yield_kind(r, k, rt) : TY_UNKNOWN;
+  return r->nyield;
+}
+
+/* A receiverless call `name(&pr)` in an instance method of an Array
+   subclass is its own instance's Array iterator where neither the class
+   nor any class below it answers the name itself (comp_arysub_name_is_array):
+   it takes an explicit self (nt_set_self_receiver), which the forward reads
+   as the Array's call, as it reads `self.name(&pr)`. That self, or -1. */
+static int fwd_arysub_self_recv(Compiler *c, int id, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *ms = comp_scope_of(c, id);
+  int cid = ms && ms->name && !ms->is_cmethod ? ms->class_id : -1;
+  if (cid < 0 || comp_ary_root(c, cid) < 0 || comp_ary_is_str(c, cid)) return -1;
+  int argc = 0;
+  call_args(nt, id, &argc);
+  if (!iter_row(BOP_ANY_ARRAY, name, argc, 0) || !comp_arysub_name_is_array(c, id, cid, name)) return -1;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int i = 0; i < nd; i++)
+    if (!comp_arysub_name_is_array(c, id, ds[i], name)) return -1;
+  int self = fwd_new_node_like(nt, id, "SelfNode");
+  comp_grow_node_arrays(c);
+  c->nscope[self] = c->nscope[id];
+  c->node_cbody[self] = c->node_cbody[id];
+  nt_set_self_receiver(nt, id, self);
+  return self;
 }
 
 /* The statements stm[0..n) run, in turn, ahead of call `id`, which stays the
@@ -15815,6 +15869,66 @@ static void fwd_wrap_call(Compiler *c, int id, int *stm, int n) {
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
   if (line > 0) { nt_node_set_int(nt, body, "node_line", line); nt_node_set_int(nt, body, "node_file", file); }
   comp_stamp_new_scope(c, base, encl);
+}
+
+/* A callable forwarded to an Array iterator no Hash has (map!, rindex,
+   uniq, ...) on a boxed receiver that may be an object whose class answers
+   the name itself (an Array subclass's own method, or a class that is no
+   Array): the program's methods take the callable as it is, and an Array
+   (or an Array subclass that leaves the name to Array) runs it as a literal
+   block's body, where no arm of the dispatch takes it in its `&` form. The
+   call `v.name(args, &pr)` becomes
+     v.is_a?(Array) && !v.is_a?(K1) && ... ? v.name(args, &pr) : v.name(args, &pr)
+   for the Array subclasses K1, ... that answer the name themselves; the
+   first is marked (fwd_ary_arm) for the forward below to take, the second
+   (fwd_ary_kept) is left as written. Only where the receiver is a variable
+   read, and Array's own reopening does not define the name. 1 when made. */
+static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_int(nt, id, "fwd_ary_arm", 0) || nt_int(nt, id, "fwd_ary_kept", 0)) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || iter_row(BOP_ANY_HASH, name, -1, 0)) return 0;
+  int argc = 0;
+  const int *av = call_args(nt, id, &argc);
+  for (int k = 0; k < argc; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
+  if (!iter_row(BOP_ANY_ARRAY, name, argc, 0)) return 0;
+  int aci = comp_core_class(c, CORE_ARRAY);
+  int ami = aci >= 0 ? call_target(c, id, aci, name, CT_METHODS, NULL) : -1;
+  if (ami >= 0 && c->scopes[ami].def_node >= 0 && !nt_int(nt, c->scopes[ami].def_node, "node_bi", 0)) return 0;
+  int own[32], no = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_ary_root(c, k) < 0 || comp_ary_is_hash(c, k) || comp_ary_is_str(c, k) ||
+        comp_arysub_name_is_array(c, id, k, name)) continue;
+    if (no == 32) return 0;
+    own[no++] = k;
+  }
+  int base = nt->count;
+  int call = nt_new_node(nt, "CallNode");
+  fwd_move_call(c, id, call, "IfNode");
+  int arm = nt_clone_subtree(nt, call);
+  nt_node_set_int(nt, arm, "fwd_ary_arm", 1);
+  nt_node_set_int(nt, call, "fwd_ary_kept", 1);
+  int ary = nt_new_node(nt, "ConstantReadNode");
+  nt_node_set_str(nt, ary, "name", "Array");
+  int cond = fwd_new_call(nt, nt_clone_subtree(nt, recv), "is_a?", ary);
+  nt_mark_builtin_call(nt, cond);
+  for (int q = 0; q < no; q++) {
+    int kc = sus_class_const(c, own[q]);
+    if (kc < 0) continue;
+    int isk = fwd_new_call(nt, nt_clone_subtree(nt, recv), "is_a?", kc);
+    nt_mark_builtin_call(nt, isk);
+    int both = nt_new_node(nt, "AndNode");
+    nt_node_set_ref(nt, both, "left", cond);
+    nt_node_set_ref(nt, both, "right", fwd_new_call(nt, isk, "!", -1));
+    cond = both;
+  }
+  int then = ast_stmts(nt, &arm, 1), other = ast_stmts(nt, &call, 1);
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", other);
+  nt_node_set_ref(nt, id, "predicate", cond);
+  nt_node_set_ref(nt, id, "statements", then);
+  nt_node_set_ref(nt, id, "subsequent", els);
+  comp_stamp_nodes_from(c, base, id);
+  return 1;
 }
 
 int desugar_value_callable_forwards(Compiler *c) {
@@ -15849,11 +15963,15 @@ int desugar_value_callable_forwards(Compiler *c) {
        block parameter of an inlined method is not a value), where a
        `yield x` there is connected the way every nested yield is. Only when
        the name is used for nothing else, so the parameter can be dropped
-       with the forward (fwd_drop_spent_anon_block_param). */
+       with the forward (fwd_drop_spent_anon_block_param). Not in a proc-form
+       clone (make_yield_proc_forms), which takes its block as a proc and is
+       called, not spliced: a yield there made it a yielding method again,
+       which has no function, and the dispatch that calls the clone named a
+       function never written. */
     if (!anon && nt_kind(nt, ex) == NK_LocalVariableReadNode) {
       Scope *ms = comp_scope_of(c, id);
       const char *xn = nt_str(nt, ex, "name");
-      if (ms && ms->name && ms->blk_param && ms->blk_param[0] && xn && sp_streq(xn, ms->blk_param) &&
+      if (ms && ms->name && !ms->is_proc_form && ms->blk_param && ms->blk_param[0] && xn && sp_streq(xn, ms->blk_param) &&
           !ms->blk_param_value_use && !fwd_blk_param_read_elsewhere(c, ms, xn, ex))
         anon = 1;
     }
@@ -15896,10 +16014,11 @@ int desugar_value_callable_forwards(Compiler *c) {
        as a value callable too (its `.call` dispatches at runtime) (#3167). */
     if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) continue;
     }
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) recv = fwd_arysub_self_recv(c, id, name);
+    if (recv < 0) continue;
     /* Array#fill keeps its `&b` form where the program defines a fill of
        its own that an Array reaches, or a splat gives the arguments
        (`super(*a, &b)` in an Array subclass's fill: the fill emitter reads
@@ -15934,7 +16053,12 @@ int desugar_value_callable_forwards(Compiler *c) {
              fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex)))
           continue;
         hoist = 0;
-        fill_nilable = 1;
+        /* (the method's own &block, read beside the forward (a super's
+           arms, each handing it on): an inlined body has no value of it to
+           test, and its absence is asked of block_given? below) */
+        Scope *fs = comp_scope_of(c, id);
+        fill_nilable = !(xk == NK_LocalVariableReadNode && fs && fs->name && fs->blk_param &&
+                         nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), fs->blk_param));
       }
     }
     int encl = c->nscope[id];
@@ -15943,6 +16067,11 @@ int desugar_value_callable_forwards(Compiler *c) {
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
       if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && sk != TY_UNKNOWN) rt = sk; }
+    if (rt == TY_POLY && !anon && recv_may_reach_program_method(c, id, rt, name) &&
+        fwd_poly_split_on_array(c, id, recv, name)) {
+      changed = 1;
+      continue;
+    }
     int blockless_form = rt == TY_STRING || rt == TY_IO ||
                          ((ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY) &&
                           builtin_enum_name_index(name) < 0) ||
@@ -16038,6 +16167,16 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 1;
       pty[0] = TY_INT;
     }
+    else if (rt == TY_POLY && !iter_row(BOP_ANY_HASH, name, -1, 0) &&
+             (nt_int(nt, id, "fwd_ary_arm", 0) || !recv_may_reach_program_method(c, id, rt, name)) &&
+             (arity = fwd_array_row_yield(c, id, rt, name, anon, pty)) > 0) {
+      /* An Array iterator no Hash has (rindex, uniq, bsearch, combination,
+         chunk_while, ...) on a boxed receiver (an Array and an Array
+         subclass instance handed to one method): the callable runs as a
+         literal block's body does, each value boxed, where no arm takes it
+         in its `&` form. Not where a method of the program's may answer
+         the call: it would see a block for the callable. */
+    }
     else if ((is_tap_alias(name)) &&
              rt != TY_UNKNOWN && !recv_may_reach_program_method(c, id, rt, name)) {
       /* Kernel#tap / #then hand the receiver itself to the block: any
@@ -16058,6 +16197,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     }
     else {
       arity = ty_block_yield(rt, name, pty, 4);
+      if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
       if (arity < 1) continue;  /* not a context-free iterator (or recv unresolved) */
       if (fwd_own_block_to_inplace_iter(c, id, anon, ex, rt, name)) continue;
     }

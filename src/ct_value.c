@@ -41,6 +41,18 @@ int mv_truthy(Mv v) { return v.k != MV_NIL && v.k != MV_FALSE && v.k != MV_UNDEF
 
 Mv mv_undef(void) { Mv v; memset(&v, 0, sizeof v); v.k = MV_UNDEF; return v; }
 
+Mv mv_hash(int n) {
+  Mv v = mv_nil(); v.k = MV_HASH; v.n = n;
+  v.a = mv_calloc((size_t)n * 2 + 1, sizeof(Mv));
+  return v;
+}
+
+int mv_hash_get(Mv h, Mv key, Mv *out) {
+  for (int i = 0; h.k == MV_HASH && i < h.n; i++)
+    if (mv_eq(h.a[2 * i], key)) { *out = h.a[2 * i + 1]; return 1; }
+  return 0;
+}
+
 void mv_to_s(Mv v, MvBuf *b) {
   char tmp[32];
   switch (v.k) {
@@ -92,6 +104,16 @@ void mv_inspect(Mv v, MvBuf *b) {
     for (int i = 0; i < v.n; i++) { if (i) mvb_puts(b, ", "); mv_inspect(v.a[i], b); }
     mvb_puts(b, "]");
     break;
+  case MV_HASH:   /* CRuby 3.4's: `{a: 1, "b" => 2}` */
+    mvb_puts(b, "{");
+    for (int i = 0; i < v.n; i++) {
+      if (i) mvb_puts(b, ", ");
+      if (v.a[2 * i].k == MV_SYM && mv_sym_plain(v.a[2 * i].s)) { mvb_puts(b, v.a[2 * i].s); mvb_puts(b, ": "); }
+      else { mv_inspect(v.a[2 * i], b); mvb_puts(b, " => "); }
+      mv_inspect(v.a[2 * i + 1], b);
+    }
+    mvb_puts(b, "}");
+    break;
   default: mv_to_s(v, b); break;
   }
 }
@@ -115,6 +137,9 @@ int mv_inspect_exact(Mv v) {
   case MV_ARR:
     for (int i = 0; i < v.n; i++) if (!mv_inspect_exact(v.a[i])) return 0;
     return 1;
+  case MV_HASH:   /* (a Symbol key that needs quotes is printed `"a b": 1`: not followed) */
+    for (int i = 0; i < 2 * v.n; i++) if (!mv_inspect_exact(v.a[i]) || (i % 2 == 0 && v.a[i].k == MV_SYM && !mv_sym_plain(v.a[i].s))) return 0;
+    return 1;
   default: return 0;
   }
 }
@@ -128,6 +153,14 @@ int mv_eq(Mv a, Mv b) {
     if (a.n != b.n) return 0;
     for (int i = 0; i < a.n; i++) if (!mv_eq(a.a[i], b.a[i])) return 0;
     return 1;
+  case MV_HASH: {   /* the same pairs, in any order */
+    if (a.n != b.n) return 0;
+    for (int i = 0; i < a.n; i++) {
+      Mv bv;
+      if (!mv_hash_get(b, a.a[2 * i], &bv) || !mv_eq(a.a[2 * i + 1], bv)) return 0;
+    }
+    return 1;
+  }
   default: return 1;
   }
 }
@@ -220,7 +253,8 @@ int mv_sub(Mv r, const MvPat *pt, const char *rep, int all, Mv *out) {
 
 typedef enum {
   MVOP_NIL_P, MVOP_NOT, MVOP_TO_S, MVOP_TO_SYM, MVOP_INSPECT, MVOP_CASE, MVOP_COMPACT, MVOP_REVERSE,
-  MVOP_SIZE, MVOP_FIRST, MVOP_LAST, MVOP_JOIN, MVOP_CMP, MVOP_EQ, MVOP_ADD, MVOP_MUL, MVOP_POW, MVOP_SUB, MVOP_AREF
+  MVOP_SIZE, MVOP_FIRST, MVOP_LAST, MVOP_JOIN, MVOP_CMP, MVOP_EQ, MVOP_ADD, MVOP_MUL, MVOP_POW, MVOP_SUB, MVOP_AREF,
+  MVOP_INCLUDE, MVOP_FETCH, MVOP_EMPTY, MVOP_KEYS, MVOP_VALUES, MVOP_TO_H, MVOP_ANY
 } MvOp;
 static const struct { const char *name; int argc; MvOp op; } mv_ops[] = {
   { "nil?", 0, MVOP_NIL_P }, { "!", 0, MVOP_NOT }, { "to_s", 0, MVOP_TO_S }, { "to_sym", 0, MVOP_TO_SYM },
@@ -231,6 +265,9 @@ static const struct { const char *name; int argc; MvOp op; } mv_ops[] = {
   { "<", 1, MVOP_CMP }, { ">", 1, MVOP_CMP }, { "<=", 1, MVOP_CMP }, { ">=", 1, MVOP_CMP },
   { "==", 1, MVOP_EQ }, { "!=", 1, MVOP_EQ }, { "+", 1, MVOP_ADD }, { "*", 1, MVOP_MUL }, { "**", 1, MVOP_POW },
   { "-", 1, MVOP_SUB }, { "[]", 1, MVOP_AREF },
+  { "include?", 1, MVOP_INCLUDE }, { "member?", 1, MVOP_INCLUDE }, { "key?", 1, MVOP_INCLUDE }, { "has_key?", 1, MVOP_INCLUDE },
+  { "fetch", 1, MVOP_FETCH }, { "empty?", 0, MVOP_EMPTY }, { "keys", 0, MVOP_KEYS }, { "values", 0, MVOP_VALUES },
+  { "to_h", 0, MVOP_TO_H }, { "any?", 0, MVOP_ANY },
 };
 
 /* r's elements joined, with sep between them (NULL: none); 0 for a nested
@@ -254,7 +291,7 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
   case MVOP_NIL_P: *out = mv_nil(); out->k = r.k == MV_NIL ? MV_TRUE : MV_FALSE; return 1;
   case MVOP_NOT: *out = mv_nil(); out->k = mv_truthy(r) ? MV_FALSE : MV_TRUE; return 1;
   case MVOP_TO_S: {
-    if (r.k == MV_ARR) return 0;
+    if (r.k == MV_ARR || r.k == MV_HASH) return 0;
     if (r.k == MV_STR) { *out = r; return 1; }   /* String#to_s answers the String itself */
     MvBuf b = {0}; mv_to_s(r, &b); *out = mv_str(b.p ? b.p : "", b.len, MV_STR); free(b.p);
     return 1;
@@ -296,8 +333,8 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
   case MVOP_SIZE:
     if (r.k == MV_NIL) return 0;
     *out = mv_nil(); out->k = MV_INT;
-    out->i = r.k == MV_ARR ? r.n : (r.k == MV_STR || r.k == MV_SYM) ? (long long)strlen(r.s) : 0;
-    return r.k == MV_ARR || ((r.k == MV_STR || r.k == MV_SYM) && mv_ascii(r.s));
+    out->i = (r.k == MV_ARR || r.k == MV_HASH) ? r.n : (r.k == MV_STR || r.k == MV_SYM) ? (long long)strlen(r.s) : 0;
+    return r.k == MV_ARR || r.k == MV_HASH || ((r.k == MV_STR || r.k == MV_SYM) && mv_ascii(r.s));
   case MVOP_FIRST: case MVOP_LAST:
     if (r.k != MV_ARR) return 0;
     *out = r.n == 0 ? mv_nil() : r.a[op == MVOP_FIRST ? 0 : r.n - 1];
@@ -348,11 +385,51 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
     *out = r;
     return !__builtin_sub_overflow(r.i, a0.i, &out->i);
   case MVOP_AREF: {
+    if (r.k == MV_HASH) {   /* (the value of a key the Hash holds; nil for one it does not: no default) */
+      if (a0.k == MV_UNDEF) return 0;
+      if (!mv_hash_get(r, a0, out)) *out = mv_nil();
+      return 1;
+    }
     if (r.k != MV_ARR || a0.k != MV_INT) return 0;
     long long ix = a0.i < 0 ? r.n + a0.i : a0.i;
     *out = (ix >= 0 && ix < r.n) ? r.a[ix] : mv_nil();
     return 1;
   }
+  /* Hash#key? (has_key?, member?, include?) and Array#include? (member?);
+     String#include? of a String */
+  case MVOP_INCLUDE: {
+    int hit = 0;
+    if (a0.k == MV_UNDEF) return 0;
+    if (r.k == MV_HASH) { Mv v; if (name[0] != 'i' && name[0] != 'm' && name[0] != 'k' && name[0] != 'h') return 0; hit = mv_hash_get(r, a0, &v); }
+    else if (r.k == MV_ARR) { if (name[0] == 'k' || name[0] == 'h') return 0; for (int i = 0; i < r.n && !hit; i++) hit = mv_eq(r.a[i], a0); }
+    else if (r.k == MV_STR && a0.k == MV_STR && name[0] == 'i') hit = strstr(r.s, a0.s) != NULL;
+    else return 0;
+    *out = mv_nil(); out->k = hit ? MV_TRUE : MV_FALSE;
+    return 1;
+  }
+  case MVOP_FETCH:   /* Hash#fetch of a key it holds (a missing one raises KeyError: not followed) */
+    return r.k == MV_HASH && a0.k != MV_UNDEF && mv_hash_get(r, a0, out);
+  case MVOP_EMPTY:
+    if (r.k != MV_ARR && r.k != MV_HASH && r.k != MV_STR) return 0;
+    *out = mv_nil(); out->k = (r.k == MV_STR ? r.s[0] == 0 : r.n == 0) ? MV_TRUE : MV_FALSE;
+    return 1;
+  case MVOP_KEYS: case MVOP_VALUES: {
+    if (r.k != MV_HASH) return 0;
+    Mv v = mv_nil(); v.k = MV_ARR; v.n = r.n; v.a = mv_calloc((size_t)r.n + 1, sizeof(Mv));
+    for (int i = 0; i < r.n; i++) v.a[i] = r.a[2 * i + (op == MVOP_VALUES)];
+    *out = v;
+    return 1;
+  }
+  case MVOP_TO_H:   /* Hash#to_h without a block answers the Hash itself */
+    if (r.k != MV_HASH) return 0;
+    *out = r;
+    return 1;
+  case MVOP_ANY:   /* Array#any? without a block: an element is truthy; Hash#any?: a pair */
+    if (r.k != MV_ARR && r.k != MV_HASH) return 0;
+    *out = mv_nil(); out->k = MV_FALSE;
+    if (r.k == MV_HASH) out->k = r.n ? MV_TRUE : MV_FALSE;
+    else for (int i = 0; i < r.n; i++) if (mv_truthy(r.a[i])) out->k = MV_TRUE;
+    return 1;
   default: return 0;
   }
 }

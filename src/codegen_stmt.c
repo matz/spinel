@@ -27196,8 +27196,9 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
        appends each, and anything else has no push (sp_poly_shl would
        concatenate onto a String) */
     int splat = nt_argv_has_splat(nt, argv, argc);
-    /* (Queue's timed push is the value form's: emit_poly_queue_timeout) */
-    if (!has_user && sp_streq(name, "push") && argc != 1 && !splat && an_queue_timeout_arg(nt, id) < 0) {
+    /* (Queue's timed push, and its push given keywords of another shape,
+       are the value form's: emit_poly_queue_timeout) */
+    if (!has_user && sp_streq(name, "push") && argc != 1 && !splat && an_queue_kw_hash(nt, id) < 0) {
       int tr = ++g_tmp, ta = ++g_tmp;
       emit_indent(b, indent);
       buf_puts(b, "{ ");

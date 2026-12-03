@@ -2210,24 +2210,34 @@ static int infer_const_int_node(const NodeTable *nt, int id, long long *out) {
   return 1;
 }
 
-/* Call id in Queue's timed form: pop / shift / deq with at most non_block,
-   or push / enq / << with the object and at most non_block, then `timeout:`
-   as the only keyword. No Array or Hash method takes that keyword, so on a
-   boxed receiver the call is the Queue's (emit_poly_queue_timeout). The
-   timeout's node, or -1. */
-int an_queue_timeout_arg(const NodeTable *nt, int id) {
+/* The keyword Hash of call id in one of Queue's keyword forms: pop / shift
+   / deq with at most non_block, or push / enq / << with the object and at
+   most non_block, then keywords of any shape (`timeout: x`, `**h`, another
+   key). No Array or Hash method takes keywords there, so on a boxed
+   receiver the call is the Queue's, and an Array's or a Hash's answer to
+   it is the run time's (emit_poly_queue_timeout). The KeywordHashNode, or
+   -1. */
+int an_queue_kw_hash(const NodeTable *nt, int id) {
   const char *name = nt_str(nt, id, "name");
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (!name || nt_argv_has_splat(nt, argv, argc)) return -1;
-  int kwh = nt_argv_kwh(nt, argv, argc), n = 0;
-  const int *el = kwh >= 0 ? nt_arr(nt, kwh, "elements", &n) : NULL;
-  if (n != 1 || nt_kind(nt, el[0]) != NK_AssocNode) return -1;
-  int key = nt_ref(nt, el[0], "key");
-  if (key < 0 || nt_kind(nt, key) != NK_SymbolNode || !nt_str_is(nt, key, "value", "timeout")) return -1;
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (kwh < 0) return -1;
   int pos = argc - 1;
   int pop = is_pop_shift(name) || sp_streq(name, "deq");
   int push = sp_streq(name, "push") || sp_streq(name, "enq") || sp_streq(name, "<<");
   if (!((pop && pos <= 1) || (push && pos >= 1 && pos <= 2))) return -1;
+  return kwh;
+}
+
+/* Call id in Queue's timed form: a keyword form (an_queue_kw_hash) with
+   `timeout:` as the only keyword. The timeout's node, or -1. */
+int an_queue_timeout_arg(const NodeTable *nt, int id) {
+  int kwh = an_queue_kw_hash(nt, id), n = 0;
+  const int *el = kwh >= 0 ? nt_arr(nt, kwh, "elements", &n) : NULL;
+  if (n != 1 || nt_kind(nt, el[0]) != NK_AssocNode) return -1;
+  int key = nt_ref(nt, el[0], "key");
+  if (key < 0 || nt_kind(nt, key) != NK_SymbolNode || !nt_str_is(nt, key, "value", "timeout")) return -1;
   return nt_ref(nt, el[0], "value");
 }
 
@@ -8691,9 +8701,10 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
     { *out = TY_POLY; return 1; }
 
   /* Queue's timed pop on a boxed receiver answers a value, or nil when the
-     wait times out; its timed push the queue, or nil (an_queue_timeout_arg).
-     Read as Array#pop's count, the keyword typed the call an Array. */
-  if (recv >= 0 && rt == TY_POLY && an_queue_timeout_arg(nt, id) >= 0)
+     wait times out; its timed push the queue, or nil (an_queue_timeout_arg),
+     and so do its keyword forms of another shape (an_queue_kw_hash). Read
+     as Array#pop's count, the keyword typed the call an Array. */
+  if (recv >= 0 && rt == TY_POLY && an_queue_kw_hash(nt, id) >= 0)
     { *out = TY_POLY; return 1; }
 
   /* Array#pop(n) / #shift(n) on a boxed array answer an Array of the removed

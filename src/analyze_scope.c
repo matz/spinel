@@ -3549,7 +3549,9 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
        that const-propagates to one (#3112). A name only the run time knows
        would leave the class a member short, so it is refused like the
        splat above. A String names a member, but Struct.new's first one
-       names the class. */
+       names the class, and a leading nil there leaves the class anonymous
+       (`Struct.new(nil, :foo)`). */
+    if (a == 0 && !cls->is_data && nt_kind(nt, argv[a]) == NK_NilNode) continue;
     int str = 0;
     const char *m = resolve_member_symbol(c, argv[a], &str);
     if (m && str && a == 0 && !cls->is_data) refuse_struct_string_name(c, val);

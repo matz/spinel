@@ -19494,7 +19494,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
          CRuby's TypeError where the statement runs, not a declaration;
          one naming a constant the program defines only further down:
          NameError there */
-      if (nt_int(nt, stmts[k], "mixin_class_arg", 0) || nt_int(nt, stmts[k], "mixin_const_later", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
+      if (nt_int(nt, stmts[k], "mixin_class_arg", 0) || nt_int(nt, stmts[k], "mixin_const_later", 0) || nt_int(nt, stmts[k], "mixin_hook_unknown", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* an alias_method of a method nothing answers: NameError where it runs */
       if (nt_str(nt, stmts[k], "alias_absent")) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* a const_set on self the load stage left as written (the lowering
@@ -21370,6 +21370,14 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
          define raises NameError when the body executes, per CRuby, and a
          mixin of a class (`include K`) raises TypeError there (the load
          record marks it, and mixes nothing in). */
+      if (nt_int(nt, id, "mixin_hook_unknown", 0)) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "`%s` in a file whose load order is not known (one a require of a computed path may run "
+                 "first): the module it names cannot be told here, so its `self.%s` hook would not run", nm,
+                 sp_streq(nm, "include") ? "included" : sp_streq(nm, "extend") ? "extended" : "prepended");
+        unsupported(c, id, msg);
+        return 1;
+      }
       /* a mixin of a constant the program defines nowhere raises its
          NameError here, as CRuby's lookup does (the load record marks it) */
       if (nt_int(nt, id, "mixin_undefined_const", 0)) {

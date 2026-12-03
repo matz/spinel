@@ -1480,6 +1480,12 @@ spinel: 1 refusal, nothing written
 == test/reject/hash_values_obj_array_arg_runs_code.rb [promote] rc=1
 spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
 spinel: 1 refusal, nothing written
+== test/reject/include_hook_in_unplaced_file.rb [default] rc=1
+spinel: test/reject/include_hook_in_unplaced_file/c.rb:2: unsupported `include` in a file whose load order is not known (one a require of a computed path may run first): the module it names cannot be told here, so its `self.included` hook would not run: node N (CallNode `include`) recv=-/ty-1 argc=1 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/include_hook_in_unplaced_file.rb [promote] rc=1
+spinel: test/reject/include_hook_in_unplaced_file/c.rb:2: unsupported `include` in a file whose load order is not known (one a require of a computed path may run first): the module it names cannot be told here, so its `self.included` hook would not run: node N (CallNode `include`) recv=-/ty-1 argc=1 arg0ty49
+spinel: 1 refusal, nothing written
 == test/reject/include_module_from_expression.rb [default] rc=1
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/include_module_from_expression.rb [promote] rc=1

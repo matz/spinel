@@ -5846,6 +5846,16 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         continue;
       }
       if (mod < 0 && mod != LR_LATER) opaque = LR_OPAQUE_DEFINES;
+      /* (a constant the record cannot answer where the statement runs, in a file it does not place: the walk fires
+         a hook only of a module it names, so a program's `self.included` would not run; codegen refuses the mixin) */
+      {
+        const char *hook = lr_mix_hook(lr_mix_kind(nt, node, nm, sg));
+        int unk = mod == LR_UNKNOWN_CLASS && nt_is_const_ref_kind(nt_kind(nt, av[i])) && hook && lr_named(x->c, hook) &&
+                  x->r->walk && x->r->walk->region > 0;
+        const char *wn = unk ? lr_written_name(nt, av[i]) : NULL;
+        if (wn && (is_builtin_class_name(wn) || is_builtin_module_const_name(wn)) && comp_class_index(x->c, wn) < 0) unk = 0;
+        if (unk || nt_int(nt, node, "mixin_hook_unknown", 0)) nt_node_set_int((NodeTable *)nt, node, "mixin_hook_unknown", unk);
+      }
       /* `include M unless include?(M)` (desugar_guarded_include): an ancestor
          already, M is included again by nothing, and its hook does not fire */
       if (mod >= 0 && !sg && lr_mix_kind(nt, node, nm, sg) == LR_INCLUDE && nt_int(nt, node, "guarded_include", 0) &&

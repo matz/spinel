@@ -70,11 +70,15 @@ usage: spin <command> [args]
   search [term]        find packages in the index (name, latest, repo)
   remove <name>        drop a dependency + relock
   lock | fetch | vendor  resolve deps / warm the cache / copy into vendor/
-  build [target..]     build bin/ executables into build/bin/
+  build [target..] [-- flags]
+                       build bin/ executables into build/bin/
                        (--debug / -g: debuggable -O0 build for lldb/gdb;
                         also SPIN_DEBUG=1; applies to build/run/test)
   run [target] [-- a]  build, then run one executable
-  test [file..]        build and run test/*.rb against expectations
+  test [file..] [-- flags]
+                       build and run test/*.rb against expectations
+                       (build and test pass the flags after `--` to the
+                        compiler, such as --int-overflow=wrap)
   trust <name>         always allow <name>'s declared native build steps
                        (one run: --allow-native-build on build/run/test/flags,
                         or SPIN_ALLOW_NATIVE_BUILD=1)
@@ -1220,12 +1224,46 @@ end
 
 # --- manifest ----------------------------------------------------------------
 
+# True for "build.<i>", the table of a [[build]] entry
+def build_entry_table?(table)
+  table.start_with?("build.") && table[6..-1].to_i.to_s == table[6..-1]
+end
+
+# The keys spin and its tools (tools/cext-build.rb, tools/gen_package_facts.rb)
+# read in a spin.toml table, newline-packed: "*" for [dependencies], whose
+# keys are package names, and "" for a table read for none
+def manifest_keys_read(table)
+  return "*" if table == "dependencies"
+  return "name\nversion\nsources\nexclude\nallocator\nboot\nrides" if table == "package"
+  return "default" if table == "features"
+  return "libs\npkg_config" if table == "native"
+  return "module\nentries" if table == "ext"
+  return "init\nsources\ncflags\nlibs\ninit_imports\nrequire" if table.start_with?("cext.")
+  return "workdir\ncommand\nartifacts\nfeatures\nexclude\npatches" if build_entry_table?(table)
+  ""
+end
+
+# A line on stderr for each key of the manifest that is read in none of
+# these tables, such as `[build] spinel-flags`
+def warn_unread_manifest_keys(toml)
+  toml.table_names.each do |table|
+    known = manifest_keys_read(table)
+    next if known == "*"
+    names = known.split("\n")
+    shown = build_entry_table?(table) ? "[[build]] " : (table == "" ? "" : "[#{table}] ")
+    toml.table_keys(table).each do |key|
+      $stderr.puts "spin: spin.toml: #{shown}#{key} is ignored (spin reads no such setting)" unless names.include?(key)
+    end
+  end
+end
+
 class Project
   attr_reader :root, :name, :dep_paths, :allocator
 
   def initialize(root)
     @root = root
     toml = TomlDoc.parse(File.read(File.join(root, "spin.toml")))
+    warn_unread_manifest_keys(toml)
     nm = toml.get("package", "name")
     if nm == ""
       base = File.basename(root)
@@ -1667,6 +1705,24 @@ end
 EMIT_ONLY_FLAGS = ["-c", "-S", "--emit-rbs", "--emit-types",
                    "--emit-symbol-map", "--dump-ast"]
 
+# The words after `--` of `spin build` and `spin test`, each one shell word
+# (sh_word), for the compile command's /bin/sh: `-- -I 'inc dir'` is one
+# directory
+def compiler_words(args)
+  args.map { |a| sh_word(a) }.join(" ")
+end
+
+# Dies on an emit-only flag among the words after `--` of `spin <cmd>`,
+# which writes its executables under dest.
+def refuse_emit_only(words, cmd, dest)
+  words.each do |a|
+    if EMIT_ONLY_FLAGS.include?(a)
+      spin_die("`#{a}` produces no executable, and `spin #{cmd}` writes one to " \
+               "#{dest} -- run the compiler directly for that")
+    end
+  end
+end
+
 def pack_copy(src, dst)
   File.write(dst, File.read(src))
 end
@@ -1931,12 +1987,6 @@ def cmd_pack(prj, targets, outdir)
 end
 
 def cmd_build(prj, targets, extra)
-  extra.split(" ").each do |a|
-    if EMIT_ONLY_FLAGS.include?(a)
-      spin_die("`#{a}` produces no executable, and `spin build` writes one to " \
-               "build/bin/ -- run the compiler directly for that")
-    end
-  end
   bins = prj.bins
   spin_die("no bin/*.rb executables to build (a library is exercised via `spin test`)") if bins.empty?
   targets = bins if targets.empty?
@@ -2001,11 +2051,14 @@ end
 
 # --- test --------------------------------------------------------------------
 
-def cmd_test(prj, files, regen)
+def cmd_test(prj, files, regen, extra)
   tests = prj.tests
   spin_die("no test/*.rb files") if tests.empty?
   tests = files.map { |f| File.basename(f) } unless files.empty?
-  tdir = File.join(prj.root, "build/test")
+  # A run with compiler flags after `--` builds into build/test-flags/ and
+  # compiles each test on each run, as `spin build` does with them: the
+  # binaries build/test/ reuses stay the default build's.
+  tdir = File.join(prj.root, extra == "" ? "build/test" : "build/test-flags")
   Dir.mkdir(File.join(prj.root, "build")) unless Dir.exist?(File.join(prj.root, "build"))
   Dir.mkdir(tdir) unless Dir.exist?(tdir)
   inc = ""
@@ -2035,7 +2088,7 @@ def cmd_test(prj, files, regen)
   bins = tests.map { |t| File.join(tdir, t[0..-4]) }
   # A binary newer than the freshness bound is still valid -- reuse it (marked
   # "(cached)") and skip the dominant recompile cost.
-  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); File.exist?(b) && File.mtime(b).to_i > need }
+  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); extra == "" && File.exist?(b) && File.mtime(b).to_i > need }
   # Phase 1: compile every stale test in PARALLEL. cc is the whole cost (the
   # spinel frontend is ~1ms) and the files are independent, so hand the compile
   # commands to `xargs -P` and let it saturate the cores -- ~ncores faster than
@@ -2053,20 +2106,22 @@ def cmd_test(prj, files, regen)
     # answered ok with exit 0 (#4085). What exists after this phase is now
     # what this phase produced.
     File.delete(bins[i]) if File.exist?(bins[i])
-    cmds.push(compile_cmd(prj, File.join(prj.root, "test", tests[i]), bins[i], "-O 1"))
+    cmds.push(compile_cmd(prj, File.join(prj.root, "test", tests[i]), bins[i], extra == "" ? "-O 1" : "-O 1 " + extra))
   end
   unless cmds.empty?
     # `nproc` is GNU coreutils; BSD/macOS answers via sysctl.
     nproc = `nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null`.to_i
     nproc = 1 if nproc < 1
     cf = File.join(tdir, ".compile-cmds")
-    File.write(cf, cmds.join("\n") + "\n")
-    # One compile command per input line. GNU xargs takes the delimiter
-    # explicitly (-d); BSD xargs has no -d, but -I already reads one
-    # line per command -- it just caps the substituted command at 255
-    # bytes unless -S raises the limit (65522 is the documented max),
-    # and GNU rejects -S. Pick the flag set by flavor.
-    flavor = `xargs --version 2>/dev/null`.include?("GNU") ? "-d '\\n'" : "-S 65522"
+    File.write(cf, cmds.join("\0") + "\0")
+    # One compile command per NUL-terminated item: under -0 both GNU and
+    # BSD xargs take quotes and backslashes as plain characters, so a
+    # quoted word (`-- -I 'inc dir'`) reaches `sh -c` as written. BSD
+    # xargs read a newline-separated line with its quotes removed. BSD -I
+    # caps the substituted command at 255 bytes unless -S raises the
+    # limit (65522 is the documented max), and GNU rejects -S. Pick the
+    # flag set by flavor.
+    flavor = `xargs --version 2>/dev/null`.include?("GNU") ? "-0" : "-0 -S 65522"
     system("xargs -P #{nproc} #{flavor} -I CMD sh -c CMD < #{cf}")
     File.delete(cf) if File.exist?(cf)
   end
@@ -2371,7 +2426,7 @@ def cmd_publish(root, repo_override, ref_override, direct)
   # hard test gate (R8): a package publishes with passing tests or not at all
   prj = Project.new(root)
   spin_die("publish requires tests: add test/*.rb (spin test)") if prj.tests.empty?
-  cmd_test(prj, [], false)   # exits non-zero on any failure
+  cmd_test(prj, [], false, "")   # exits non-zero on any failure
 
   # write the index entry
   index_refresh(false)
@@ -2888,7 +2943,8 @@ when "build", "run", "test", "clean"
     extra = ""
     if rest.include?("--")
       di = rest.index("--").to_i
-      extra = rest[(di + 1)..-1].join(" ")
+      refuse_emit_only(rest[(di + 1)..-1], "build", "build/bin/")
+      extra = compiler_words(rest[(di + 1)..-1])
       # `rest[0, di]`, not `rest[0..(di - 1)]`: with `--` first (`spin build --
       # --profile`, no target named) di is 0 and `rest[0..-1]` is the WHOLE
       # array, so `--` survives as a build target and the run dies with
@@ -2900,9 +2956,17 @@ when "build", "run", "test", "clean"
   when "run"
     cmd_run(prj, rest)
   when "test"
+    # as for build: the words after `--` are compiler flags
+    extra = ""
+    if rest.include?("--")
+      di = rest.index("--").to_i
+      refuse_emit_only(rest[(di + 1)..-1], "test", "build/test-flags/")
+      extra = compiler_words(rest[(di + 1)..-1])
+      rest = rest[0, di]
+    end
     regen = rest.include?("--regen")
     files = rest.reject { |a| a.start_with?("--") }
-    cmd_test(prj, files, regen)
+    cmd_test(prj, files, regen, extra)
   when "clean"
     run_command("rm -rf #{File.join(prj.root, 'build')}")
     puts "cleaned"

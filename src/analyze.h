@@ -1738,6 +1738,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
    array). Excludes range-native methods (each/map/select/sum/min/count-no-arg). */
 int range_enum_redispatch(Compiler *c, int id);
 int hash_enum_redispatch(Compiler *c, int id);
+int prog_may_own_name(const NodeTable *nt, const char *nm, int an);   /* may the program give an object its own nm? */
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
 int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */

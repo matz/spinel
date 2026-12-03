@@ -20520,6 +20520,13 @@ static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
     int r = nt_ref(nt, ref, "receiver");
     return r >= 0 ? fwd_callable_def(c, r, out_body, out_pn) : 0;
   }
+  /* `(f; pr)` is the callable its last statement is */
+  if (k == NK_ParenthesesNode) {
+    int pb = nt_ref(nt, ref, "body");
+    int pbn = 0; const int *pbb = pb >= 0 ? nt_arr(nt, pb, "body", &pbn) : NULL;
+    if (pb >= 0 && nt_kind(nt, pb) != NK_StatementsNode) return fwd_callable_def(c, pb, out_body, out_pn);
+    return pbb && pbn > 0 ? fwd_callable_def(c, pbb[pbn - 1], out_body, out_pn) : 0;
+  }
   int create = -1;
   if (k == NK_LambdaNode || is_proc_create(c, ref)) create = ref;
   /* A conditional whose arms decide whether there is a callable at all --

@@ -1,0 +1,14 @@
+:hash_shout
+"undefined method 'shout!' for an instance of Ind"
+:back_shout
+"undefined method 'shout!' for an instance of Ind"
+:array_yell
+"undefined method 'yell' for an instance of Quiet"
+[true, false, true, false, false]
+[false, false, false, true, false]
+false
+true
+false
+nil
+"method"
+[[:a, 1]]

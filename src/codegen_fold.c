@@ -443,8 +443,12 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   TyKind p1_actual = vt;
   LocalVar *p0_lv = p0_orig ? scope_local(pscope, p0_orig) : NULL;
   LocalVar *p1_lv = p1_orig ? scope_local(pscope, p1_orig) : NULL;
-  TyKind p0_decl = p0_lv ? p0_lv->type : TY_UNKNOWN;
-  TyKind p1_decl = p1_lv ? p1_lv->type : TY_UNKNOWN;
+  TyKind p0_sv = p0_lv ? p0_lv->type : TY_UNKNOWN;
+  TyKind p1_sv = p1_lv ? p1_lv->type : TY_UNKNOWN;
+  TyKind p0_decl = p0_lv ? repr_slot_ty(c, p0_lv) : TY_UNKNOWN;
+  TyKind p1_decl = p1_lv ? repr_slot_ty(c, p1_lv) : TY_UNKNOWN;
+  unsigned char sv_bs0 = p0_lv ? p0_lv->bytes_shadow : 0;
+  unsigned char sv_bs1 = p1_lv ? p1_lv->bytes_shadow : 0;
   /* --share-strings: a parameter whose slot is a String handle binds a
      fresh handle over the key or value it is handed (each key is the
      Hash's own frozen copy), not a String shadow the handle's reads cannot
@@ -533,8 +537,8 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
         buf_printf(g_pre, "lv_%s = sp_%sHash_get(_t%d, _t%d->order[_t%d]);\n", p1, hn, trecv, trecv, ti);
     }
   }
-  if (ns0 && p0_lv) lv_set_storage_type(p0_lv, p0_actual);
-  if (ns1 && p1_lv) lv_set_storage_type(p1_lv, p1_actual);
+  if (ns0 && p0_lv) { lv_set_storage_type(p0_lv, p0_actual); p0_lv->bytes_shadow = (p0_actual == TY_STRING); }
+  if (ns1 && p1_lv) { lv_set_storage_type(p1_lv, p1_actual); p1_lv->bytes_shadow = (p1_actual == TY_STRING); }
   TyKind bret = (bb && bn > 0) ? repr_of(c, bb[bn - 1]).as_ty : TY_UNKNOWN;
   /* A value-carrying next widens the block value past the tail, so the temp is
      boxed when a next yields a different type than the tail expression. */
@@ -567,8 +571,8 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   if (!want_poly && !vo && bret == TY_STRING) g_oint.bv_dest_ty = TY_STRING;
   emit_block_value_into(c, block, tvvb, want_poly, g_indent + 1);
   g_oint.bv_dest_oint = sv_bvo;
-  if (ns0 && p0_lv) lv_set_storage_type(p0_lv, p0_decl);
-  if (ns1 && p1_lv) lv_set_storage_type(p1_lv, p1_decl);
+  if (ns0 && p0_lv) { lv_set_storage_type(p0_lv, p0_sv); p0_lv->bytes_shadow = sv_bs0; }
+  if (ns1 && p1_lv) { lv_set_storage_type(p1_lv, p1_sv); p1_lv->bytes_shadow = sv_bs1; }
   if (sri1 >= 0) { if (srn1) g_nren = sri1; else buf_setf(&g_ren_to[sri1], "%s", sro1); }
   free(sro1);
   if (sri0 >= 0) { if (srn0) g_nren = sri0; else buf_setf(&g_ren_to[sri0], "%s", sro0); }
@@ -1550,7 +1554,7 @@ static void flatmap_coerce_from_poly(TyKind dst, int oint, const char *src, Buf 
    An unused parameter has no C declaration, and the element read is pure,
    so it is skipped (#2734). A negative indent writes the bindings on one
    line, each led by a space. */
-typedef void (*SplatElemFn)(const LocalVar *lvp, int j, const void *src, Buf *out);
+typedef void (*SplatElemFn)(Compiler *c, const LocalVar *lvp, int j, const void *src, Buf *out);
 static void emit_splat_params(Compiler *c, int block, int np, SplatElemFn elem, const void *src,
                               Buf *out, int indent) {
   Scope *asc = comp_scope_of(c, block);
@@ -1561,16 +1565,16 @@ static void emit_splat_params(Compiler *c, int block, int np, SplatElemFn elem, 
     if (!lvp || lvp->type == TY_UNKNOWN) continue;
     if (indent >= 0) emit_indent(out, indent);
     buf_printf(out, "%slv_%s = ", indent >= 0 ? "" : " ", rename_local(pn));
-    elem(lvp, pj, src, out);
+    elem(c, lvp, pj, src, out);
     buf_puts(out, indent >= 0 ? ";\n" : ";");
   }
 }
 
 /* Element j of the boxed Array `src` (C text), coerced to the parameter's
    pinned type. */
-static void splat_poly_elem(const LocalVar *lvp, int j, const void *src, Buf *out) {
+static void splat_poly_elem(Compiler *c, const LocalVar *lvp, int j, const void *src, Buf *out) {
   char rd[200]; snprintf(rd, sizeof rd, "sp_poly_massign_get(%s, %d)", (const char *)src, j);
-  Buf cv; memset(&cv, 0, sizeof cv); flatmap_coerce_from_poly(lvp->type, slot_is_oint(lvp), rd, &cv);
+  Buf cv; memset(&cv, 0, sizeof cv); flatmap_coerce_from_poly(repr_slot_ty(c, lvp), slot_is_oint(lvp), rd, &cv);
   buf_puts(out, cv.p ? cv.p : rd); free(cv.p);
 }
 
@@ -1589,7 +1593,7 @@ void emit_autosplat_params(Compiler *c, int block, int np, int elem_temp, int in
 typedef struct { TyKind et; int tr; } TableRow;
 /* Element j of that row, nil past the row's end or for a nil row. A parameter
    of another kind takes the element boxed, as the poly auto-splat hands it. */
-static void splat_table_elem(const LocalVar *lvp, int j, const void *src, Buf *out) {
+static void splat_table_elem(Compiler *c, const LocalVar *lvp, int j, const void *src, Buf *out) {
   const TableRow *row = src;
   const char *k = row->et == TY_INT ? "Int" : "Float";
   int oint = slot_is_oint(lvp);
@@ -1597,7 +1601,7 @@ static void splat_table_elem(const LocalVar *lvp, int j, const void *src, Buf *o
   snprintf(rd, sizeof rd, "sp_%sArray_%s(_t%d, %d)", k, lvp->type == row->et && !oint ? "get" : "oget", row->tr, j);
   if (lvp->type == row->et) { buf_puts(out, rd); return; }
   char boxed[128]; snprintf(boxed, sizeof boxed, "%s(%s)", oint_box(row->et), rd);
-  Buf cv; memset(&cv, 0, sizeof cv); flatmap_coerce_from_poly(lvp->type, oint, boxed, &cv);
+  Buf cv; memset(&cv, 0, sizeof cv); flatmap_coerce_from_poly(repr_slot_ty(c, lvp), oint, boxed, &cv);
   buf_puts(out, cv.p ? cv.p : boxed); free(cv.p);
 }
 
@@ -1706,7 +1710,7 @@ void bp_elem_read(Compiler *c, int block, const char *orig, const char *k, int t
   LocalVar *lv = sc ? scope_local(sc, orig) : NULL;
   /* a parameter the scope holds as the shared handle takes the element
      itself, as each and each_char bind it */
-  if (str && elem_param_is_handle(lv, TY_STRING))
+  if (str && elem_param_is_handle(c, lv, TY_STRING))
     buf_printf(b, "sp_StrArray_get%s(_t%d, _t%d)", typed_elem_store_sfx(TY_STR_ARRAY), ta, ti);
   else if (!str && lv && lv->type == TY_POLY)
     buf_printf(b, "%s(sp_%sArray_oget(_t%d, _t%d))", oint_box(sp_streq(k, "Int") ? TY_INT : TY_FLOAT), k, ta, ti);
@@ -2214,7 +2218,7 @@ static void emit_sum_elem_bind(Compiler *c, int block, const char *p0, const cha
   if (plv && !ty_is_untyped(plv->type)) {
     char src[64];
     snprintf(src, sizeof src, "sp_PolyArray_get(_t%d, _t%d)", ta, ti);
-    emit_unbox_text(c, plv->type, src, b);
+    emit_unbox_text(c, repr_slot_ty(c, plv), src, b);
   }
   else bp_elem_read(c, block, BP0(c, block), k, ta, ti, b);
   buf_puts(b, "; ");
@@ -2427,7 +2431,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
           char src[64];
           snprintf(src, sizeof src, "sp_poly_massign_get(_t%d, %d)", te, pj);
           buf_printf(b, "lv_%s = ", rename_local(pn));
-          if (!ty_is_untyped(plv->type)) emit_unbox_text(c, plv->type, src, b);
+          if (!ty_is_untyped(plv->type)) emit_unbox_text(c, repr_slot_ty(c, plv), src, b);
           else buf_puts(b, src);
           buf_puts(b, "; ");
         }
@@ -2536,7 +2540,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
         snprintf(src, sizeof src, "sp_poly_massign_get(_t%d, %d)", te, pj);
         buf_printf(b, "lv_%s = ", rename_local(pn));
         if (ty_is_untyped(plv->type)) buf_puts(b, src);
-        else emit_unbox_text(c, plv->type, src, b);
+        else emit_unbox_text(c, repr_slot_ty(c, plv), src, b);
         buf_puts(b, "; ");
       }
     }
@@ -2847,14 +2851,14 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
   buf_printf(g_pre, "lv_%s = ", p0);
   if (box0) emit_boxed_text(c, kt, ksrc, g_pre);
   /* (one representation: a String key or value into the parameter's face) */
-  else if (lv0 && one_str_to_open(g_pre, lv0->type, "lv_%s", p0)) { buf_puts(g_pre, ksrc); buf_puts(g_pre, ")"); }
+  else if (lv0 && one_str_to_open(g_pre, repr_slot_ty(c, lv0), "lv_%s", p0)) { buf_puts(g_pre, ksrc); buf_puts(g_pre, ")"); }
   else buf_puts(g_pre, ksrc);
   buf_puts(g_pre, ";\n");
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "lv_%s = ", p1);
   if (box1) emit_held_boxed_text(c, typed_elem_held(hr.as_ty), vsrc, g_pre);
   else if (vh) emit_strbuf_param_bind(c, lv1, TY_STRBUF, vsrc, g_pre);
-  else if (lv1 && one_str_to_open(g_pre, lv1->type, "lv_%s", p1)) { buf_puts(g_pre, vsrc); buf_puts(g_pre, ")"); }
+  else if (lv1 && one_str_to_open(g_pre, repr_slot_ty(c, lv1), "lv_%s", p1)) { buf_puts(g_pre, vsrc); buf_puts(g_pre, ")"); }
   else buf_puts(g_pre, vsrc);
   buf_puts(g_pre, ";\n");
 
@@ -3179,8 +3183,8 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
   int pin_b = pin_poly && lvb && (ty_is_untyped(lvb->type));
   if (pin_a) lv_set_storage_type(lva, TY_POLY);
   if (pin_b) lv_set_storage_type(lvb, TY_POLY);
-  TyKind at0 = (lva && lva->type != TY_UNKNOWN) ? lva->type : TY_POLY;
-  TyKind at1 = (lvb && lvb->type != TY_UNKNOWN) ? lvb->type : TY_POLY;
+  TyKind at0 = (lva && lva->type != TY_UNKNOWN) ? repr_slot_ty(c, lva) : TY_POLY;
+  TyKind at1 = (lvb && lvb->type != TY_UNKNOWN) ? repr_slot_ty(c, lvb) : TY_POLY;
 
   int ta = ++g_tmp, tout = ++g_tmp, tcur = ++g_tmp, ti = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
@@ -4868,15 +4872,20 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
      re-infer (same pattern as emit_reduce_block_expr). */
   Scope *rsc = comp_scope_of(c, block);
   LocalVar *lacc = rsc ? scope_local(rsc, p0o) : NULL;
-  TyKind sacc = lacc ? lacc->type : TY_UNKNOWN; if (lacc) lv_set_storage_type(lacc, acc_ty);
+  TyKind sacc = lacc ? lacc->type : TY_UNKNOWN;
+  unsigned char sv_acc_bs = lacc ? lacc->bytes_shadow : 0;
+  if (lacc) { lv_set_storage_type(lacc, acc_ty); lacc->bytes_shadow = (acc_ty == TY_STRING); }
   LocalVar *lv = NULL, *li = NULL, *lp = NULL; TyKind sv = TY_UNKNOWN, si = TY_UNKNOWN, sp = TY_UNKNOWN;
+  unsigned char sv_v_bs = 0;
   if (multi) {
     lv = rsc ? scope_local(rsc, vo) : NULL; li = rsc ? scope_local(rsc, io) : NULL;
     sv = lv ? lv->type : TY_UNKNOWN; si = li ? li->type : TY_UNKNOWN;
+    sv_v_bs = lv ? lv->bytes_shadow : 0;
     /* (one representation: the element's slot is the handle it is declared
        as below, and the body reads it as one) */
     TyKind ve = bp_slot_oint(c, block, vo, k) ? elem_t : one_elem_decl_type(k, elem_t);
-    if (lv) lv_set_storage_type(lv, ve); if (li) lv_set_storage_type(li, TY_INT);
+    if (lv) { lv_set_storage_type(lv, ve); lv->bytes_shadow = (ve == TY_STRING); }
+    if (li) lv_set_storage_type(li, TY_INT);
   }
   else {
     lp = rsc ? scope_local(rsc, pairo) : NULL; sp = lp ? lp->type : TY_UNKNOWN;
@@ -4930,8 +4939,9 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
     free(tb.p); }
   buf_printf(b, "_t%d; })", tacc);
 
-  if (lacc) lv_set_storage_type(lacc, sacc);
-  if (lv) lv_set_storage_type(lv, sv); if (li) lv_set_storage_type(li, si); if (lp) lv_set_storage_type(lp, sp);
+  if (lacc) { lv_set_storage_type(lacc, sacc); lacc->bytes_shadow = sv_acc_bs; }
+  if (lv) { lv_set_storage_type(lv, sv); lv->bytes_shadow = sv_v_bs; }
+  if (li) lv_set_storage_type(li, si); if (lp) lv_set_storage_type(lp, sp);
   return 1;
 }
 
@@ -5838,8 +5848,10 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
      - emit C shadow declarations inside { } to give lv_p0/lv_p1 the right C type */
   TyKind saved_p0 = lv_p0 ? lv_p0->type : TY_UNKNOWN;
   TyKind saved_p1 = lv_p1 ? lv_p1->type : TY_UNKNOWN;
-  if (lv_p0) lv_set_storage_type(lv_p0, et);
-  if (lv_p1) lv_set_storage_type(lv_p1, et);
+  unsigned char sv_bs0 = lv_p0 ? lv_p0->bytes_shadow : 0;
+  unsigned char sv_bs1 = lv_p1 ? lv_p1->bytes_shadow : 0;
+  if (lv_p0) { lv_set_storage_type(lv_p0, et); lv_p0->bytes_shadow = (et == TY_STRING); }
+  if (lv_p1) { lv_set_storage_type(lv_p1, et); lv_p1->bytes_shadow = (et == TY_STRING); }
   for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* refresh cache */
   int save = g_indent; g_indent++;
   int tacc = is_min ? tmin : tmax;
@@ -5877,8 +5889,8 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   free(sg.p);
   free(cm.p);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-  if (lv_p0) lv_set_storage_type(lv_p0, saved_p0);
-  if (lv_p1) lv_set_storage_type(lv_p1, saved_p1);
+  if (lv_p0) { lv_set_storage_type(lv_p0, saved_p0); lv_p0->bytes_shadow = sv_bs0; }
+  if (lv_p1) { lv_set_storage_type(lv_p1, saved_p1); lv_p1->bytes_shadow = sv_bs1; }
   for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* (as sort's, above) */
   g_indent = save;
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
@@ -6006,7 +6018,7 @@ static void row_elem_for_param(Compiler *c, int block, const char *pn, const cha
     flatmap_coerce_from_poly(lv->type, slot_is_oint(lv), acc, out);
   else if (oget && lv->type == TY_POLY) buf_printf(out, "%s(%s)", oint_box(sp_streq(k, "Int") ? TY_INT : TY_FLOAT), acc);
   /* (one representation: a String element into the parameter's face) */
-  else if (lv && sp_streq(k, "Str") && one_str_to_open(out, lv->type, "lv_%s", pn)) { buf_puts(out, acc); buf_puts(out, ")"); }
+  else if (lv && sp_streq(k, "Str") && one_str_to_open(out, repr_slot_ty(c, lv), "lv_%s", pn)) { buf_puts(out, acc); buf_puts(out, ")"); }
   else buf_puts(out, acc);
 }
 
@@ -6222,7 +6234,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
               for (int pj = 0; pj < np_ec; pj++) {
                 const char *pn = block_param_name(c, block, pj); if (!pn) break;
                 LocalVar *plv = bsc_ec ? scope_local(bsc_ec, pn) : NULL;
-                TyKind ppt = plv ? plv->type : TY_POLY;
+                TyKind ppt = plv ? repr_slot_ty(c, plv) : TY_POLY;
                 emit_indent(g_pre, g_indent + 1);
                 buf_printf(g_pre, "lv_%s = ", rename_local(pn));
                 char acc[80]; typed_elem_getf(acc, sizeof acc, arr_ec, kec, "_t%d, _t%d + %d", ta_ec, ti_ec, pj);
@@ -6781,7 +6793,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
   /* a parameter the scope holds as the shared handle binds each String
      element through it (elem_param_is_handle) rather than shadowing it */
-  int as_handle = elem_param_is_handle(clv0, et_elem);
+  int as_handle = elem_param_is_handle(c, clv0, et_elem);
   /* a lone parameter over an Enumerator that yields several values holds the
      packed arguments (desugar's enum_hop_yield_view "args"): each element of
      the hop's array is that Array, and the parameter keeps the Array type
@@ -7378,7 +7390,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
      or for take_while the first of the values a step yielded */
   LocalVar *lv0f = p0_orig && bsc ? scope_local(bsc, p0_orig) : NULL;
   if (p0 && lv0f) {   /* a discard param (`_`) has no declared local: skip */
-    TyKind pt0 = lv0f->type;
+    TyKind pt0 = repr_slot_ty(c, lv0f);
     emit_indent(g_pre, din);
     buf_printf(g_pre, "lv_%s = ", p0);
     { char vx[96];
@@ -7391,7 +7403,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   }
   LocalVar *lv1f = p1_orig && bsc ? scope_local(bsc, p1_orig) : NULL;
   if (p1 && lv1f) {
-    TyKind pt1 = lv1f->type;
+    TyKind pt1 = repr_slot_ty(c, lv1f);
     emit_indent(g_pre, din);
     buf_printf(g_pre, "lv_%s = ", p1);
     { char vx[48]; snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, 1)", tv);
@@ -7505,7 +7517,7 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   Scope *bs = comp_scope_of(c, block);
   if (p0) {
     LocalVar *b0 = p0_orig ? scope_local(bs, p0_orig) : NULL;
-    TyKind p0t = (b0 && b0->type != TY_UNKNOWN) ? b0->type : TY_POLY;
+    TyKind p0t = (b0 && b0->type != TY_UNKNOWN) ? repr_slot_ty(c, b0) : TY_POLY;
     char vb0[48];
     snprintf(vb0, sizeof vb0, "sp_PolyArray_get(_t%d, _t%d)", ta, ti);
     emit_indent(g_pre, g_indent + 1);
@@ -8282,7 +8294,7 @@ static void dflt_self_enter(Scope *m, int dv, char *selfb, size_t cap) {
 }
 static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out) {
   LocalVar *p = scope_local(m, m->pnames[idx]);
-  TyKind pt = p ? p->type : TY_INT;
+  TyKind pt = p ? repr_slot_ty(c, p) : TY_INT;
   /* The boxed receiver of a builtin written in Ruby (`v.digits` is
      `__int_digits(v, 10)`; promote boxes it): a nil one raises CRuby's
      NoMethodError naming the method ahead of the body, whose first
@@ -9444,7 +9456,7 @@ int prelude_is_held_decls(const char *p) {
    call (`Node.new(make_tree(d), make_tree(d))` held each subtree in two). */
 static void emit_arg_rooted(Compiler *c, Scope *m, int idx, int provided, int held, Buf *out) {
   LocalVar *p = scope_local(m, m->pnames[idx]);
-  TyKind pt = p ? p->type : TY_UNKNOWN;
+  TyKind pt = p ? repr_slot_ty(c, p) : TY_UNKNOWN;
   /* a default is judged by its own node, as a passed argument is: a nil or a
      plain read builds nothing and is held where it lives, and a String read
      or literal a handle parameter takes is converted into a rooted temp
@@ -10904,7 +10916,7 @@ void emit_ds_param_extract(Compiler *c, Scope *m, int i, int ds_hash_tmp,
                                   TyKind ds_hash_type, Buf *out) {
   const char *hn = ty_hash_cname(ds_hash_type);
   LocalVar *plv = scope_local(m, m->pnames[i]);
-  TyKind pt = plv ? plv->type : TY_INT;
+  TyKind pt = plv ? repr_slot_ty(c, plv) : TY_INT;
   if (ds_hash_type == TY_POLY) {
     /* Bare-poly `**` source (a Hash only known at run time): pull each keyword
        by a runtime key lookup, unboxing to the param type. (#2885) */
@@ -11201,7 +11213,7 @@ static int pd_subtree_rescues(const NodeTable *nt, int n, int depth) {
 }
 void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, char *name, size_t cap) {
   LocalVar *plv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-  TyKind pt = plv ? plv->type : TY_POLY;
+  TyKind pt = plv ? repr_slot_ty(c, plv) : TY_POLY;
   char uniq[48];
   snprintf(uniq, sizeof uniq, "_pd%d_%d", uid, i);
   emit_indent(g_pre, g_indent);
@@ -12473,7 +12485,7 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out) {
     return;
   }
   LocalVar *sp = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-  TyKind pt = sp ? sp->type : TY_POLY;
+  TyKind pt = sp ? repr_slot_ty(c, sp) : TY_POLY;
   Buf eb; memset(&eb, 0, sizeof eb);
   char raw[128];
   snprintf(raw, sizeof raw, "sp_PolyArray_get(_t%d, %s)", ct, idx);
@@ -12606,7 +12618,7 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
        that holds its nil, the oint */
     if (oint_kind(sp->type) && !slot_is_oint(sp))
       buf_printf(&ub, "%s(%s)", sp->type == TY_INT ? "sp_poly_to_i" : "sp_poly_to_f", ck.p);
-    else emit_unbox_nilable_text(c, sp->type, ck.p, &ub);
+    else emit_unbox_nilable_text(c, repr_slot_ty(c, sp), ck.p, &ub);
     free(ck.p); free(eb.p); eb = ub;
   }
   /* An optional param may fall past the end of a (runtime-sized) splat
@@ -13347,7 +13359,7 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
   int pto = 0;
   if (arm && arm->pnames && a < arm->nparams && arm->pnames[a]) {
     LocalVar *pl = scope_local(arm, arm->pnames[a]);
-    pt = (pl && pl->type != TY_UNKNOWN) ? pl->type : TY_POLY;
+    pt = (pl && pl->type != TY_UNKNOWN) ? repr_slot_ty(c, pl) : TY_POLY;
     pto = pl && oint_kind(pt) && slot_is_oint(pl);
   }
   buf_puts(b, ", ");
@@ -13858,11 +13870,12 @@ TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
   ClassInfo *owner = &c->classes[rdc >= 0 ? rdc : cid];
   int iv = comp_ivar_index(owner, ivn);
   if (iv < 0 || owner->ivar_types[iv] == TY_UNKNOWN) return TY_UNKNOWN;
+  TyKind ivt = repr_ivar_ty(owner->ivar_types[iv]);
   /* --share-strings: a shared String slot too, read as its copy or, where
      the call answers a box, as its handle's box; a read under the handle
      demand keeps the slot's route */
-  if (owner->ivar_types[iv] == TY_STRBUF && native_handle_wanted(c, id)) return TY_UNKNOWN;
-  return reader_override_arms(c, id, cid, name, owner->ivar_types[iv]) ? owner->ivar_types[iv] : TY_UNKNOWN;
+  if (ivt == TY_STRBUF && native_handle_wanted(c, id)) return TY_UNKNOWN;
+  return reader_override_arms(c, id, cid, name, ivt) ? ivt : TY_UNKNOWN;
 }
 
 /* A call of `name` that cid's chain answers with an attr reader, in a class
@@ -14432,11 +14445,11 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
     }
     else if (fwd_encl && fwd_base_d + k < fwd_encl->nparams) {
       LocalVar *ep = scope_local(fwd_encl, fwd_encl->pnames[fwd_base_d + k]);
-      TyKind et = ep ? ep->type : TY_POLY;
+      TyKind et = ep ? repr_slot_ty(c, ep) : TY_POLY;
       char txt[80]; snprintf(txt, sizeof txt, "lv_%s", fwd_encl->pnames[fwd_base_d + k]);
       if (p && (ty_is_untyped(p->type)) && et != TY_POLY) emit_boxed_text(c, et, txt, &ab);
       else buf_puts(&ab, txt);
-      TyKind att = p ? (p->type == TY_UNKNOWN ? TY_POLY : p->type) : et;
+      TyKind att = p ? (p->type == TY_UNKNOWN ? TY_POLY : repr_slot_ty(c, p)) : et;
       emit_indent(g_pre, g_indent);
       emit_ctype(c, att, g_pre);
       buf_printf(g_pre, " _t%d = ", atmp[k]);
@@ -14523,7 +14536,7 @@ else {
         if (provided >= 0) ren_unhide(&pd_h);
         cg_self_unbind(sv_sb);
       }
-      TyKind att = p ? p->type : repr_of(c, k < argc ? argv[k] : -1).as_ty;
+      TyKind att = p ? repr_slot_ty(c, p) : repr_of(c, k < argc ? argv[k] : -1).as_ty;
       if (p && att == TY_UNKNOWN) att = TY_POLY;  /* poly in the callee signature */
       atmp_ty[k] = att;
       /* an argument the call ran first (emit_args_before_binding), or an

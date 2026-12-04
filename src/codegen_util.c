@@ -876,7 +876,7 @@ int operand_may_allocate(Compiler *c, int id) {
   if (repr_static_read_kind(nt_kind(c->nt, id)) && repr_static_share(c, id)) return 1;
   if (nt_kind(c->nt, id) != NK_InstanceVariableReadNode) return 0;
   HolderRef h;
-  return holder_of_node_slot(c, id, &h) && h.idx >= 0 && c->classes[h.cid].ivar_types[h.idx] == TY_STRBUF;
+  return holder_of_node_slot(c, id, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
 }
 /* True if evaluating the subtree at `id` can be observed by, or can observe,
    a sibling argument's evaluation: any call (a user method, a mutating builtin,
@@ -2563,10 +2563,11 @@ static void emit_fresh_cell(Compiler *c, LocalVar *lv, const char *cellv, Buf *b
   }
   else if (lv->type != TY_PROC && lv->type != TY_INT && lv->type != TY_BOOL &&
            lv->type != TY_SYMBOL && lv->type != TY_UNKNOWN && cell_is_typed_ptr(c, lv)) {
-    const char *cell_scan = cell_scan_fn(lv->type);
-    buf_printf(b, "%s = (", cellv); emit_ctype(c, lv->type, b);
+    TyKind st = repr_slot_ty(c, lv);
+    const char *cell_scan = cell_scan_fn(st);
+    buf_printf(b, "%s = (", cellv); emit_ctype(c, st, b);
     buf_puts(b, " *)sp_gc_alloc(sizeof(");
-    emit_ctype(c, lv->type, b);
+    emit_ctype(c, st, b);
     buf_printf(b, "), NULL, %s); *%s = NULL;\n", cell_scan, cellv);
   }
   else if (lv->type == TY_PROC) {
@@ -3586,7 +3587,7 @@ const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t
 void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype, TyKind t,
                         const char *init, Buf *b) {
   buf_puts(b, "static ");
-  if (ctype) buf_puts(b, ctype); else emit_ctype(c, t, b);
+  if (ctype) buf_puts(b, ctype); else emit_ctype(c, repr_ivar_ty(t), b);
   buf_printf(b, " civ_%s_%s = %s;\n", c->classes[cid].name, iv_c(nm + 1), init);
   if (civ_defined_probed(c, nm))
     buf_printf(b, "static int civ_%s_%s__set = 0;\n", c->classes[cid].name, iv_c(nm + 1));
@@ -4183,7 +4184,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     return holder_static_handle_buf(c, recv, b);
   }
   if (recv < 0 || nt_kind(c->nt, recv) != NK_InstanceVariableReadNode || !holder_of_node(c, recv, &h) ||
-      h.idx < 0 || c->classes[h.cid].ivar_types[h.idx] != TY_STRBUF) return 0;
+      h.idx < 0 || !repr_of_ivar(c, h.cid, h.idx).handle) return 0;
   return holder_slot_buf(c, &h, b);
 }
 int strbuf_slot_text(Compiler *c, int recv, Buf *b) { return strbuf_slot_into(c, recv, b); }
@@ -4686,7 +4687,7 @@ static int const_recv_hold(Compiler *c, int id, Buf *b, int *holds_slot, int stm
   cg_pre_leave(sv_pre);
   if (own.p) buf_puts(b, own.p);
   if (on_class) buf_puts(b, "sp_String");
-  else emit_ctype(c, lv->type, b);
+  else emit_ctype(c, repr_slot_ty(c, lv), b);
   buf_printf(b, " *%s_p%d = %s; ", on_class ? "*" : "", t, slot.p ? slot.p : "NULL");
   free(slot.p); free(own.p);
   if (holds_slot) *holds_slot = 1;
@@ -6614,8 +6615,8 @@ void emit_opw_okey_read(const char *t, Buf *b) {
    element? Then each element is a fresh String the handle wraps, bound
    into the slot, and no et-typed shadow declaration replaces it: the body's
    reads were settled against the handle. */
-int elem_param_is_handle(const LocalVar *lv, TyKind et) {
-  return lv && lv->type == TY_STRBUF && et == TY_STRING;
+int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et) {
+  return repr_slot_is_handle(c, lv) && et == TY_STRING;
 }
 /* A variable name an ENV snapshot read takes (desugar_env_enum marks it,
    or its splat) raises CRuby's ArgumentError for an embedded NUL, as ENV[]
@@ -8345,7 +8346,7 @@ int slot_is_oint(const LocalVar *lv) {
 
 void emit_slot_ctype(Compiler *c, const LocalVar *lv, Buf *b) {
   if (slot_is_oint(lv)) buf_puts(b, oint_ctype(lv->type));
-  else emit_ctype(c, lv->type, b);
+  else emit_ctype(c, repr_slot_ty(c, lv), b);
 }
 
 /* An instance ivar carries its nil as a byte of the object's iv__nilb (1:

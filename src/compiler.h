@@ -459,6 +459,8 @@ typedef struct {
                        values a block answers, left untyped by widen_block_key_cmp_params:
                        the runtime hands it any class, so the body-usage inferences leave
                        it alone and the method backstop boxes it after the fixpoint */
+  unsigned char bytes_shadow; /* (codegen) temporary const char * shadow variable is active for
+                       this local, suppressing handle-slot storage while emitting its body */
   int owner;        /* the scope that holds the slot (Scope.idx), -1 for a global
                        or a constant: the owner its writes move (comp_touch_scope) */
   int *ctr_sites, nctr_sites;  /* (#10930) the allocation sites (indices
@@ -471,13 +473,9 @@ typedef struct {
                        to the same kind again is no change */
 } LocalVar;
 
-/* Scoped locals store the String object. Byte views have no slot. */
-static inline TyKind lv_storage_type(const LocalVar *lv, TyKind t) {
-  return t == TY_STRING && lv->owner >= 0 ? TY_STRBUF : t;
-}
-
-/* Record a binding's already selected physical type. */
+/* Record a binding's type. */
 static inline TyKind lv_set_storage_type(LocalVar *lv, TyKind t) {
+  if (t == TY_STRBUF) t = TY_STRING;
   if (lv->type != t) {
     *(TyKind *)&lv->type = t;
     if (comp_lv_touch_count && lv->owner >= 0 && lv->owner < comp_scope_ver_cap) comp_lv_touch_count[lv->owner]++;
@@ -487,7 +485,7 @@ static inline TyKind lv_set_storage_type(LocalVar *lv, TyKind t) {
   return t;
 }
 static inline TyKind lv_set_type(LocalVar *lv, TyKind t) {
-  return lv_set_storage_type(lv, lv_storage_type(lv, t));
+  return lv_set_storage_type(lv, t);
 }
 static inline int lv_set_proc_ret(LocalVar *lv, int t) {
   if (lv->proc_ret != t) {

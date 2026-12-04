@@ -88,7 +88,7 @@ int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself
     buf_puts(b, ", ({ ");
     if (p0 && m->pnames[0]) {
       const char *ln = rename_local(m->pnames[0]);
-      emit_ctype(c, p0->type, b);
+      emit_ctype(c, repr_slot_ty(c, p0), b);
       buf_printf(b, " lv_%s = %s; (void)lv_%s; ", ln, arg0, ln);
     }
     buf_drain_to(&pre, b);
@@ -1135,9 +1135,9 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             else if (pdecl) emit_ie_param_default(c, plv->type, &eb);
             else buf_puts(&eb, "0");
             if (an >= 0 && pscalar && repr_of(c, an).kind == RK_BOXED)
-              emit_unbox_text(c, plv->type, eb.p ? eb.p : "", g_pre);
+              emit_unbox_text(c, repr_slot_ty(c, plv), eb.p ? eb.p : "", g_pre);
             /* (one representation: the argument of either face into the parameter's, SP_STR_TO) */
-            else if (pdecl && eb.p && one_str_to_open(g_pre, plv->type, "lv_%s", rename_local(pn))) { buf_puts(g_pre, eb.p); buf_puts(g_pre, ")"); }
+            else if (pdecl && eb.p && one_str_to_open(g_pre, repr_slot_ty(c, plv), "lv_%s", rename_local(pn))) { buf_puts(g_pre, eb.p); buf_puts(g_pre, ")"); }
             else buf_puts(g_pre, eb.p ? eb.p : "0");
             free(eb.p);
           }
@@ -1824,10 +1824,12 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         Scope *tsc = bp0 ? comp_scope_of(c, blk) : NULL;
         LocalVar *tlv0 = (tsc && bp0) ? scope_local(tsc, bp0) : NULL;
         TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
-        int use_shadow_th = tlv0 && tlv0->type != rtype && rtype != TY_UNKNOWN;
+        unsigned char sv_bs = tlv0 ? tlv0->bytes_shadow : 0;
+        int use_shadow_th = tlv0 && repr_slot_ty(c, tlv0) != rtype && rtype != TY_UNKNOWN;
         /* Pin block param type early so body_ty is computed with correct cache */
         if (use_shadow_th && tlv0) {
           lv_set_storage_type(tlv0, rtype);
+          tlv0->bytes_shadow = (rtype == TY_STRING);
           arm_body_infer(c, ARM_SITE_THEN, blk, rtype, then_bb, then_bn);
         }
         /* the tail's type as the arm typed it (the fact just applied), or
@@ -1856,7 +1858,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         g_indent = save_ind;
         emit_indent(g_pre, bodyIndent); buf_printf(g_pre, "_t%d = %s;\n", tres, vb.p ? vb.p : "0"); free(vb.p);
         if (use_shadow_th) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-        if (use_shadow_th && tlv0) lv_set_storage_type(tlv0, tsaved0);
+        if (use_shadow_th && tlv0) {
+          lv_set_storage_type(tlv0, tsaved0);
+          tlv0->bytes_shadow = sv_bs;
+        }
         buf_printf(b, "_t%d", tres);
         return 1;
       }
@@ -3400,7 +3405,7 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, TyKind rt, int cid, 
   int val = comp_ty_value_obj(c, rt);
   int kind = val ? 2 : ivar_set_kind(c, cid, sym);
   int iv = comp_ivar_index(&c->classes[cid], sym);
-  TyKind t = c->classes[cid].ivar_types[iv];
+  TyKind t = repr_ivar_ty(c->classes[cid].ivar_types[iv]);
   int nb = !val && oint_kind(t) && ivar_has_nilbit(c, cid, iv);
   if (kind != 1 && kind != 3) {
     if (nb) {
@@ -3602,7 +3607,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         unsupported(c, id, "instance_variable_set on a by-value object requires an lvalue receiver");
         return 1;
       }
-      TyKind mt = c->classes[cid].ivar_types[mi];
+      TyKind mt = repr_ivar_ty(c->classes[cid].ivar_types[mi]);
       const char *acc = is_val && !ptr_self ? "." : "->";
       if (is_set) {
         if (mt == TY_STRBUF || ivar_set_kind(c, cid, sym) == 3) {

@@ -111,6 +111,26 @@ int repr_handle_apart(Repr r);
 static inline int repr_is_strbuf(Repr r) {
   return r.kind == RK_PTR && (r.handle || r.strbuf_src != RS_NONE);
 }
+/* Whether a LocalVar slot (local, param, gvar, const) is stored in C as an
+   sp_String * handle: every String slot except unrolled define_method
+   substitutions, RBS-mismatched seeds, and temporary const char * shadows. */
+static inline int repr_slot_is_handle(const Compiler *c, const LocalVar *lv) {
+  if (!lv || lv->bytes_shadow) return 0;
+  if (lv->type == TY_STRBUF) return 1;
+  if (lv->type != TY_STRING) return 0;
+  if (lv->rbs_seeded && lv->rbs_type != TY_UNKNOWN && lv->rbs_type != TY_STRING) return 0;
+  if (lv->owner >= 0 && lv->owner < c->nscopes) {
+    const Scope *sc = &c->scopes[lv->owner];
+    if (sc->dm_subst_name && lv->name && sp_streq(lv->name, sc->dm_subst_name)) return 0;
+  }
+  return 1;
+}
+/* Storage TyKind of a slot/ivar/cvar (TY_STRBUF for sp_String * handle slots). */
+static inline TyKind repr_slot_ty(const Compiler *c, const LocalVar *lv) {
+  return repr_slot_is_handle(c, lv) ? TY_STRBUF : (lv ? lv->type : TY_UNKNOWN);
+}
+static inline TyKind repr_ivar_ty(TyKind t) { return t == TY_STRING ? TY_STRBUF : t; }
+static inline TyKind repr_cvar_ty(TyKind t) { return t == TY_STRING ? TY_STRBUF : t; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);

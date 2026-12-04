@@ -246,7 +246,7 @@ static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb
     later -= allocates;
     const char *pnm = ds->pnames ? ds->pnames[ai] : NULL;
     LocalVar *pv = pnm ? scope_local(ds, pnm) : NULL;
-    TyKind pt = pv && pv->type != TY_UNKNOWN ? pv->type : TY_POLY;
+    TyKind pt = pv && pv->type != TY_UNKNOWN ? repr_slot_ty(c, pv) : TY_POLY;
     if (has_self || ai > 0) buf_puts(cb, ", ");
     if (!allocates || !later || !needs_root(pt)) {
       emit_arg_or_default(c, ds, ai, -1, cb);
@@ -637,7 +637,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
   snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[rdcls].c_name, tv, iv_c(rn3));
   char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn3);
   int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+  TyKind ivt = ivx >= 0 ? repr_ivar_ty(c->classes[rdcls].ivar_types[ivx]) : TY_INT;
   buf_printf(b, " case %d: _t%d = ", k, tr);
   int pconv = PC_SAME;
   /* an Integer / Float ivar with a nil bit boxes as nil where its bit is

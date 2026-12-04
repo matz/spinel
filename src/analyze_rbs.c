@@ -1657,7 +1657,6 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
    slot), bigint (int converts at the boundary), a by-value object or a
    shared-string handle (neither is a plain pointer). */
 static int seed_repr_family(Compiler *c, TyKind t) {
-  if (t == TY_STRBUF) t = TY_STRING;   /* (one-String mode: a String slot is the handle) */
   switch (t) {
     case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_SYMBOL: return 1;
     case TY_STRING: case TY_PROC: return 2;
@@ -1673,7 +1672,6 @@ static int seed_repr_family(Compiler *c, TyKind t) {
    layouts. Anything else that is a pointer (a Proc, an object -- which may
    carry to_s / to_ary conversions the emitter knows) is left unjudged. */
 static int seed_ptr_kind(TyKind t) {
-  if (t == TY_STRBUF) t = TY_STRING;
   if (ty_is_array(t)) return 1;
   if (ty_is_hash(t))  return 2;
   if (t == TY_STRING) return 3;
@@ -3003,7 +3001,7 @@ int reassert_rbs_param_seeds(Compiler *c) {
       if (lv->rbs_type == TY_UNKNOWN || lv->type == lv->rbs_type) continue;
       /* a String the share rule made the handle (share_default_apply): the
          same Ruby type in its shared C form */
-      if (lv->rbs_type == TY_STRING && lv->type == TY_STRBUF) continue;
+      if (lv->rbs_type == TY_STRING && lv->type == TY_STRING) continue;
       /* and a String Hash whose Strings it shares, boxed as their handles */
       if (lv->rbs_type == TY_STR_STR_HASH && lv->type == TY_STR_POLY_HASH) continue;
       lv_set_type(lv, lv->rbs_type);

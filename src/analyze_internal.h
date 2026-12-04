@@ -88,7 +88,6 @@ void du_memo_free(void);
 enum { AN_DROP_CLIMB = VPS_ALL };
 int an_value_dropped(Compiler *c, const int *parent, int node);
 /* The String rule for a local or parameter slot: it holds the handle (analyze_pass.c) */
-int slot_take_string_handle(Compiler *c, LocalVar *lv);
 /* A runtime protocol name: the emitted program can call the method with
    no CallNode of its own (`puts obj` calls to_s). analyze.c */
 int method_name_implicitly_invoked(const char *nm);

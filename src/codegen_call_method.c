@@ -2148,7 +2148,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         /* an expanded splat element, coerced to the wrapper's param type */
         LocalVar *pp = (k + shift < tm->nparams && tm->pnames)
                          ? scope_local(tm, tm->pnames[k + shift]) : NULL;
-        TyKind pt3 = pp ? pp->type : TY_INT;
+        TyKind pt3 = pp ? repr_slot_ty(c, pp) : TY_INT;
         int o3 = oint_kind(pt3) && slot_is_oint(pp);
         char el[64];
         snprintf(el, sizeof el, "sp_PolyArray_get(_t%d, %d)", tsplat, k - splat_at2);
@@ -2165,11 +2165,11 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         LocalVar *pp = scope_local(tm, tm->pnames[k + shift]);
         /* the parameter's own slot type: emit_arg_or_default fills an oint
            parameter with an oint */
-        if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, b); else emit_ctype(c, pp ? pp->type : TY_INT, b);
+        if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, b); else emit_ctype(c, pp ? repr_slot_ty(c, pp) : TY_INT, b);
         buf_printf(b, " _t%d = ", atmp[k]);
         emit_arg_or_default(c, tm, k + shift, argv[k], b);
         buf_puts(b, "; ");
-        emit_named_root(c, pp ? pp->type : TY_INT, "_t", atmp[k], b);
+        emit_named_root(c, pp ? repr_slot_ty(c, pp) : TY_INT, "_t", atmp[k], b);
         buf_puts(b, " ");
       }
       else if (poly_abi) { buf_printf(b, "sp_RbVal _t%d = ", atmp[k]); emit_boxed(c, argv[k], b); buf_puts(b, "; "); emit_named_root(c, TY_POLY, "_t", atmp[k], b); }

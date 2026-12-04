@@ -1612,12 +1612,13 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       const_set_slot(c, id, cs_qm, &cs_key);
       LocalVar *cv = cs_key ? comp_const(c, cs_key) : NULL;
       TyKind cs_vt = repr_of(c, argv[1]).as_ty;
+      TyKind cv_st = cv ? repr_slot_ty(c, cv) : TY_UNKNOWN;
       /* (one-String mode: a String of the other face, through SP_STR_HDL /
          SP_STR_B) */
       const char *cs_face = !cv ? NULL
-                          : cv->type == TY_STRBUF && cs_vt == TY_STRING ? "SP_STR_HDL("
-                          : cv->type == TY_STRING && cs_vt == TY_STRBUF ? "SP_STR_B(" : NULL;
-      if (cv && cv->type != TY_UNKNOWN && (cs_vt == cv->type || cs_face)) {
+                          : cv_st == TY_STRBUF && cs_vt == TY_STRING ? "SP_STR_HDL("
+                          : cv_st == TY_STRING && cs_vt == TY_STRBUF ? "SP_STR_B(" : NULL;
+      if (cv && cv->type != TY_UNKNOWN && (cs_vt == cv_st || cs_face)) {
         buf_printf(b, "(cst_%s = %s", cs_key, cs_face ? cs_face : "");
         emit_expr(c, argv[1], b);
         if (cs_face) buf_puts(b, ")");
@@ -2429,6 +2430,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       char svn[32]; snprintf(svn, sizeof svn, "__sv%d", ++g_tmp);
       LocalVar *lv = scope_local_intern(esc, svn);
       lv_set_storage_type(lv, at);
+      lv->bytes_shadow = (at == TY_STRING);
       /* the temporary holds the argument's value, nil included: an
          Integer one that can be nil (`r.x = h[k]&.to_i`) keeps the
          slot's nil, or the setter's -2^63 check reads it as -2^63 */
@@ -3144,7 +3146,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;   /* `private :x=` on the writer */
           char _aivn[258]; snprintf(_aivn, sizeof _aivn, "@%s", _abase);
           int _aiv = comp_ivar_index(&c->classes[_adefc < 0 ? _arc : _adefc], _aivn);
-          TyKind _aivt = _aiv >= 0 ? c->classes[_adefc < 0 ? _arc : _adefc].ivar_types[_aiv] : TY_UNKNOWN;
+          TyKind _aivt = _aiv >= 0 ? repr_ivar_ty(c->classes[_adefc < 0 ? _arc : _adefc].ivar_types[_aiv]) : TY_UNKNOWN;
           /* materialize the receiver so a frozen instance raises FrozenError
              before the store, even in value position (#3078) */
           int _atmp = ++g_tmp;
@@ -3520,7 +3522,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
       char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", c->classes[ci].readers[j]);
       mvi = comp_ivar_index(&c->classes[ci], mvn);
       if (mvi >= 0 && c->classes[ci].ivar_types[mvi] != TY_UNKNOWN)
-        pt = c->classes[ci].ivar_types[mvi];
+        pt = repr_ivar_ty(c->classes[ci].ivar_types[mvi]);
     }
     if (kw_ctor) {
       char probe[420];
@@ -4679,7 +4681,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
       return 1;
     }
     if (cvi >= 0) {
-      TyKind ct = c->classes[ccid].cvar_types[cvi];
+      TyKind ct = repr_cvar_ty(c->classes[ccid].cvar_types[cvi]);
       /* a variable not set yet raises, as an undeclared one does */
       if (is_cvar_get_name(name)) {
         buf_printf(b, "((%s__set ? (void)0 : ", ref);

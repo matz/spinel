@@ -3161,9 +3161,6 @@ int recv_hash_new_default_arg(Compiler *c, int recv) {
 TyKind hash_default_value_ty(Compiler *c, int dn) {
   if (dn < 0) return TY_UNKNOWN;
   TyKind t = infer_type(c, dn);
-  /* (one-String mode: a default held as its handle is a String to the
-     Hash's value kind, which holds the handle) */
-  if (t == TY_STRBUF) return TY_STRING;
   if (t != TY_UNKNOWN) return t;
   NodeKind k = nt_kind(c->nt, dn);
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) return TY_POLY;
@@ -4684,7 +4681,7 @@ int block_leaving_jump(Compiler *c, int blk) {
    row read out of a table), one that no typed Array of numbers or objects
    holds. */
 static int bsv_foreign(TyKind t, TyKind want) {
-  TyKind k = t == TY_STRBUF ? TY_STRING : t;
+  TyKind k = t;
   if (k == TY_UNKNOWN || k == TY_POLY || k == TY_VOID) return 0;
   if (want != TY_UNKNOWN) return k != want;
   return !ty_is_int_or_float(k) && !ty_is_object(k);
@@ -4755,7 +4752,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
   *num = 0;
   if (elem == TY_POLY) elem = TY_UNKNOWN;
   if (elem == TY_UNKNOWN ? joined != TY_POLY : joined != TY_POLY && joined != elem) return joined;
-  BsvArms a = { elem == TY_STRBUF ? TY_STRING : elem, TY_UNKNOWN, 0 };
+  BsvArms a = { elem, TY_UNKNOWN, 0 };
   bsv_arms(c, tail, &a, 0);
   block_next_value_type(c, body, c, &a);
   *num = a.num;
@@ -8035,7 +8032,7 @@ static int si_walk(Compiler *c, SiFacts *f, int from, int id, int depth) {
     int r = nt_ref(nt, id, "receiver");
     TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
     if (!nm || str_in(nm, si_dyn_names)) return 1;
-    if (str_in(nm, si_iter_names) && !(rt == TY_INT || rt == TY_FLOAT || rt == TY_STRING || rt == TY_STRBUF)) return 1;
+    if (str_in(nm, si_iter_names) && !(rt == TY_INT || rt == TY_FLOAT || rt == TY_STRING)) return 1;
     if (str_in(nm, si_queue_names) && (rt == TY_QUEUE || (f->queues && (ty_is_untyped(rt))))) return 1;
     if (r < 0 && is_raise_alias(nm) && si_raise_may_stop(c, id)) return 1;
     si_call_targets(c, f, from, id, nm, r, rt, &hit);
@@ -8320,7 +8317,7 @@ static int ext_ty_crosses(TyKind t) {
    a method with such a parameter stays out of the table. */
 static int ext_param_ty_checked(TyKind t) {
   switch (t) {
-  case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_STRING: case TY_STRBUF: case TY_POLY:
+  case TY_INT: case TY_FLOAT: case TY_BOOL: case TY_STRING: case TY_POLY:
   case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY:
   case TY_INT_ARRAY_ARRAY: case TY_FLOAT_ARRAY_ARRAY:
   case TY_SYM_POLY_HASH: case TY_STR_POLY_HASH: case TY_POLY_POLY_HASH:

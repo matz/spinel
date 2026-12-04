@@ -11878,7 +11878,7 @@ static int desugar_missing_method_obj(Compiler *c) {
     if (captured) {
       sym = captured;
       if (!is_string_boxed_reader(sym)) continue;
-      if (rt == TY_STRING || rt == TY_STRBUF || rt == TY_POLY) k = comp_core_class(c, CORE_STRING);
+      if (rt == TY_STRING || rt == TY_POLY) k = comp_core_class(c, CORE_STRING);
     } else if (ty_is_object(rt)) {
       int cls = ty_object_class(rt);
       if (cls >= 0 && !is_builtin_reopen(c->classes[cls].name)) k = cls;
@@ -23452,7 +23452,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
          and constant slots apply. */
       { int dn = recv_hash_new_default_arg(c, recv);
         if (dn >= 0) wv = ty_unify(wv, hash_default_value_ty(c, dn)); }
-      if (wv == TY_STRBUF) wv = TY_STRING;   /* (one-String mode: the typed Hash holds the handle) */
+      /* (one-String mode: the typed Hash holds the handle) */
       want = (wv == TY_INT || wv == TY_STRING) ? ty_hash_of(TY_STRING, wv)
                                                : TY_STR_POLY_HASH;
       break;
@@ -23476,7 +23476,6 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
          and constant slots apply. */
       { int dn = recv_hash_new_default_arg(c, recv);
         if (dn >= 0) wv = ty_unify(wv, hash_default_value_ty(c, dn)); }
-      if (wv == TY_STRBUF) wv = TY_STRING;
       want = (wv == TY_INT || wv == TY_STRING) ? ty_hash_of(TY_INT, wv)
                                                : TY_POLY_POLY_HASH;
       break;
@@ -24580,86 +24579,6 @@ static int strbuf_any_str_mut(Compiler *c, const char *vn, Scope *vs) {
                                    vs ? (int)(vs - c->scopes) : -1, 0);
   return v && *v == 1;
 }
-/* Promote ivar slot (cid, iv) to the shared handle if eligible; returns 1
-   on a state change. */
-static int strbuf_promote_ivar(Compiler *c, int cid, const char *nm) {
-  if (cid < 0) return 0;
-  ClassInfo *ci = &c->classes[cid];
-  int iv = comp_ivar_index(ci, nm);
-  if (iv < 0) return 0;
-  if (!ty_is_string(ci->ivar_types[iv])) return 0;
-  if (ci->ivar_types[iv] == TY_STRBUF) return 0;
-  /* An inherited slot has one representation in the whole family: an
-     ancestor's methods reach it through their own struct. So the
-     promotion starts at the topmost ancestor holding the String slot, and
-     a class pinned below one that is not (an --rbs seed on a subclass's
-     writer) no longer leaves the two apart (#8390). */
-  int top = cid;
-  for (int p = c->classes[cid].parent; p >= 0; p = c->classes[p].parent) {
-    int pi = comp_ivar_index(&c->classes[p], nm);
-    if (pi < 0) break;
-    TyKind pt = c->classes[p].ivar_types[pi];
-    if (!ty_is_string(pt)) break;
-    top = p;
-  }
-  ClassInfo *tc = &c->classes[top];
-  int ti = comp_ivar_index(tc, nm);
-  ivar_set_type(tc, ti, TY_STRBUF);
-  ivar_set_type(ci, iv, TY_STRBUF);
-  /* The inherited field has this representation in every descendant,
-     including one with no ivar node of its own (and so no share holder):
-     the ancestor's methods reach it through their own struct, in either
-     build. sh_ivar already joins a child's holder to its ancestor's; carry
-     the promotion to the passive copies of that slot. A subclass
-     constructed alone (`B.new(buf)` with A's methods appending to the
-     slot) was left a value slot and its layout refused. */
-  {
-    int nk = 0;
-    const int *ks = comp_descendants(c, top, &nk);
-    for (int k = 0; k < nk; k++) {
-      ClassInfo *sc = &c->classes[ks[k]];
-      int si = comp_ivar_index(sc, nm);
-      if (si < 0 || (!ty_is_string(sc->ivar_types[si]))) continue;
-      ivar_set_type(sc, si, TY_STRBUF);
-    }
-  }
-  return 1;
-}
-
-/* Every String local, parameter, instance variable, class variable and
-   global holds the handle (one-string). A local takes it where its type
-   settles (lv_keep_decisions); this catches the slots typed after that
-   write, and a seeded one. */
-static int all_handle_slots(Compiler *c) {
-  int changed = 0;
-  for (int s = 0; s < c->nscopes; s++)
-    for (int i = 0; i < c->scopes[s].nlocals; i++) changed |= slot_take_string_handle(c, &c->scopes[s].locals[i]);
-  for (int k = 0; k < c->nclasses; k++) {
-    ClassInfo *ci = &c->classes[k];
-    for (int i = 0; i < ci->nivars; i++)
-      if (ci->ivar_types[i] == TY_STRING)
-        changed |= strbuf_promote_ivar(c, k, ci->ivars[i]);
-    for (int i = 0; i < ci->ncvars; i++)
-      if (ci->cvar_types[i] == TY_STRING) {
-        cvar_set_type(ci, i, TY_STRBUF);
-        changed = 1;
-      }
-  }
-  for (int g = 0; g < c->ngvars; g++) {
-    LocalVar *gv = &c->gvars[g];
-    if (gv->type != TY_STRING) continue;
-    lv_set_type(gv, TY_STRBUF);
-    changed = 1;
-  }
-  for (int i = 0; i < c->nconsts; i++) {
-    LocalVar *cv = &c->consts[i];
-    if (cv->type != TY_STRING) continue;
-    lv_set_type(cv, TY_STRBUF);
-    changed = 1;
-  }
-  return changed;
-}
-
 /* The class whose C-global ivar slots `self` reads at `node`: Toplevel at
    top level or in a top-level method, the class in one of its class
    methods; -1 elsewhere. */
@@ -26155,7 +26074,7 @@ static int mark_reader_read_only_operands(Compiler *c) {
     const char *ivn5 = an_reader_ivar_of(c, rrecv2, &defc5, ivb5, sizeof ivb5);
     if (!ivn5 || defc5 < 0) continue;
     int iv5 = comp_ivar_index(&c->classes[defc5], ivn5);
-    if (iv5 < 0 || c->classes[defc5].ivar_types[iv5] != TY_STRBUF) continue;
+    if (iv5 < 0 || !repr_of_ivar(c, defc5, iv5).handle) continue;
     c->strbuf_read_raw[rrecv2] = 1; changed = 1;
   }
   return changed;
@@ -28069,7 +27988,7 @@ static int nullable_int_elem_expr(Compiler *c, int v, int depth) {
       return 1;
     /* `str.unpack("CC")`: a slot past the end of the String is nil */
     if (nm && sp_streq(nm, "unpack") && rc >= 0 && comp_ntype(c, v) == TY_INT_ARRAY &&
-        (infer_type(c, rc) == TY_STRING || infer_type(c, rc) == TY_STRBUF)) {
+        infer_type(c, rc) == TY_STRING) {
       int ca = nt_ref(nt, v, "arguments"); int an = 0;
       const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
       if (an == 1 && an_unpack_lit_may_pad(nt, av[0])) return 1;
@@ -39680,7 +39599,7 @@ static int scan_block_call(Compiler *c, int blk, int node, const char *subj, int
   if (r < 0) return !(is_text_print(nm) || is_inspect_print(nm) || is_raise_alias(nm));
   if (store) return 0;
   if (bop_name_mutates(nm, 0) && !own &&
-      (self || rt == TY_STRING || rt == TY_STRBUF || rt == TY_POLY || rt == TY_UNKNOWN)) {
+      (self || rt == TY_STRING || rt == TY_POLY || rt == TY_UNKNOWN)) {
     if (!self) return 1;
     int int_ok = 0, a0 = str_mutator_str_args(nm, argc, &int_ok), lit = argc > a0;
     for (int i = a0; i < argc; i++)
@@ -39805,12 +39724,12 @@ static void mark_scan_rtchecks(Compiler *c) {
     int blk = nt_ref(nt, u, "block"), r = nt_ref(nt, u, "receiver");
     if (!un) continue;
     if (is_scan_name(un) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 &&
-        (comp_ntype(c, r) == TY_STRING || comp_ntype(c, r) == TY_STRBUF ||
+        (comp_ntype(c, r) == TY_STRING ||
          (comp_ntype(c, r) == TY_POLY)))
       for (int k = 0; k < 4; k++) {
         const char *bp = block_param_name(c, blk, k);
         LocalVar *bv = bp ? scope_local(comp_scope_of(c, blk), bp) : NULL;
-        if (bv && (bv->type == TY_STRBUF || (bv->type == TY_POLY && strbuf_any_str_mut(c, bp, comp_scope_of(c, blk))))) {
+        if (bv && (repr_of_slot(c, bv).handle || (bv->type == TY_POLY && strbuf_any_str_mut(c, bp, comp_scope_of(c, blk))))) {
           /* The matches are new Strings, each held by the parameter alone.
              A block that grows or clears a String in place may grow or
              clear the subject under the scan, which CRuby notices at the
@@ -39885,7 +39804,7 @@ static void mark_struct_aset_targets(Compiler *c) {
           TyKind mt = c->classes[ty_object_class(rt)].ivar_types[m];
           str |= ty_is_string(mt);
         }
-      if (str && vt != TY_STRING && vt != TY_STRBUF && vt != TY_NIL) continue;
+      if (str && vt != TY_STRING && vt != TY_NIL) continue;
     }
     nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1);
   }
@@ -43283,7 +43202,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("infer_global_const_types", infer_global_const_types(c));
     ch |= AN_PASS("infer_multiwrite_const_types", infer_multiwrite_const_types(c));
     ch |= AN_PASS("infer_ivar_types", infer_ivar_types(c));
-    ch |= AN_PASS("all_handle_slots", all_handle_slots(c));
     ch |= AN_PASS("infer_cvar_types", infer_cvar_types(c, 0));
     ch |= AN_PASS("infer_inherited_ivars", infer_inherited_ivars(c));
     ch |= AN_PASS("infer_return_types", infer_return_types(c));
@@ -43628,7 +43546,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
         { int _w = AN_PASS_T("infer_global_const_types", infer_global_const_types(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("infer_multiwrite_const_types", infer_multiwrite_const_types(c)); ch |= _w; ch_other |= _w; }
         ch |= AN_PASS("infer_ivar_types", infer_ivar_types(c));
-        ch |= AN_PASS("all_handle_slots", all_handle_slots(c));
         { int _w = AN_PASS_T("widen_shared_cmp_params", widen_shared_cmp_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("widen_dig_walk_params", widen_dig_walk_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c)); ch |= _w; ch_other |= _w; }
@@ -46281,31 +46198,22 @@ static void an_phase_storage(Compiler *c) {
   cplan_targets_drop();
   comp_touch_global();
   int widened = one_reflect_widen(c);
-  for (;;) {
-    int ch = all_handle_slots(c);
-    if (ch || widened) {
+  if (widened) {
+    for (;;) {
+      int ch = 0;
       c->an.ret_no_new_poly = 3;
-      if (infer_return_types(c)) ch = widened = 1;
+      if (infer_return_types(c)) ch = 1;
       c->an.ret_no_new_poly = 0;
-      if (rejoin_local_writes(c)) ch = widened = 1;
-      if (widened && infer_changed_store_types(c, &before_rule)) {
+      if (rejoin_local_writes(c)) ch = 1;
+      if (infer_changed_store_types(c, &before_rule)) {
         ch = 1;
         for (int iter = 0; iter < 16; iter++) if (!(infer_inherited_ivars(c) | propagate_ivars_up(c))) break;
       }
+      if (!ch) break;
     }
-    if (!ch) break;
-  }
-  if (widened)
     for (int id = 0; id < c->nt->count; id++) infer_type(c, id);
-  free(before_rule.ty);
-  /* Narrowed POLY String reads keep the handle: ordinary String reads still
-     use the byte face, while identity and mutation take the handle itself. */
-  NT_FOREACH_KIND(c->nt, NK_LocalVariableReadNode, r) {
-    if (comp_nilnarrow_stored(c, r) != TY_STRING) continue;
-    Scope *s = comp_scope_of(c, r);
-    LocalVar *lv = s ? scope_local(s, nt_str(c->nt, r, "name")) : NULL;
-    if (lv && lv->type == TY_POLY) comp_set_nilnarrow(c, r, comp_set_ntype(c, r, TY_STRBUF));
   }
+  free(before_rule.ty);
   AN_STEP_V("mark_reader_read_only_operands", mark_reader_read_only_operands(c));
 
   /* A `<<` on a local that only ever holds frozen string literals raises
@@ -46323,7 +46231,7 @@ static void an_phase_storage(Compiler *c) {
     Scope *s = vn ? comp_scope_of(c, recv) : NULL;
     LocalVar *lv = s ? scope_local(s, vn) : NULL;
     /* (one-String mode: a String local is the handle) */
-    if (!lv || lv->is_param || (lv->type != TY_STRING && !(lv->type == TY_STRBUF))) continue;
+    if (!lv || lv->is_param || lv->type != TY_STRING) continue;
     /* Only a local every write of which is a bare string literal is known
        to hold nothing but literals; a `.freeze`/`.dup`/method-result write
        may carry runtime frozen state. A literal is frozen under
@@ -46449,7 +46357,7 @@ static int native_str_handle_read(Compiler *c, int a) {
   if (nt_kind(nt, a) == NK_LocalVariableReadNode) {
     const char *ln = nt_str(nt, a, "name");
     LocalVar *lv = ln ? scope_local(comp_scope_of(c, a), ln) : NULL;
-    return lv && lv->type == TY_STRBUF && repr_of_slot(c, lv).handle;
+    return lv && repr_of_slot(c, lv).handle;
   }
   if (nt_kind(nt, a) == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, a, "name");
@@ -46458,7 +46366,7 @@ static int native_str_handle_read(Compiler *c, int a) {
     if (!nm || !s || s->is_cmethod) return 0;
     int cid = s->class_id >= 0 ? s->class_id : c->toplevel_class;
     int iv = cid >= 0 ? comp_ivar_index(&c->classes[cid], nm) : -1;
-    return iv >= 0 && c->classes[cid].ivar_types[iv] == TY_STRBUF;
+    return iv >= 0 && repr_of_ivar(c, cid, iv).handle;
   }
   return 0;
 }
@@ -46763,9 +46671,7 @@ static void an_phase_value_types(Compiler *c) {
       /* (one String representation: a String ivar is its handle, a pointer
          as a String's bytes are; the pass below keeps it by value only when
          every write gives it a frozen literal) */
-      int one_str = t == TY_STRBUF;
-      if (t != TY_INT && t != TY_FLOAT && t != TY_BOOL && t != TY_STRING && !one_str) { scalar = 0; break; }
-      if (one_str) continue;
+      if (t != TY_INT && t != TY_FLOAT && t != TY_BOOL && t != TY_STRING) { scalar = 0; break; }
     }
     if (!scalar) continue;
     int has_sub = 0;
@@ -46840,7 +46746,7 @@ static void an_phase_value_types(Compiler *c) {
           (val < 0 || nt_kind(c->nt, val) != NK_StringNode)) {
         ClassInfo *qc = &c->classes[q];
         for (int j = 0; j < qc->nivars; j++)
-          if (sp_streq(qc->ivars[j], ivn) && qc->ivar_types[j] == TY_STRBUF) { qc->is_value_type = 0; break; }
+          if (sp_streq(qc->ivars[j], ivn) && repr_of_ivar(c, q, j).handle) { qc->is_value_type = 0; break; }
       }
     }
     /* immutable check: an instance's ivar write outside its own class's

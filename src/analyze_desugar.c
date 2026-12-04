@@ -6652,7 +6652,7 @@ int desugar_user_match_operand(Compiler *c) {
     if (recv < 0 || n != 1 || !match_operand_pure(nt, recv) || !match_operand_pure(nt, av[0])) continue;
     TyKind rt = infer_type(c, recv), at = infer_type(c, av[0]);
     if (!ty_is_string(rt)) continue;
-    if (at == TY_REGEX || at == TY_STRING || at == TY_STRBUF || at == TY_NIL || nt_kind(nt, av[0]) == NK_RegularExpressionNode) continue;
+    if (at == TY_REGEX || at == TY_STRING || at == TY_NIL || nt_kind(nt, av[0]) == NK_RegularExpressionNode) continue;
     int arg = av[0];
     nt_node_set_arr(nt, args, "arguments", &recv, 1);
     nt_node_set_ref(nt, id, "receiver", arg);
@@ -12003,7 +12003,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        name and the arguments. A receiver whose type is known not to be a
        String or boxed takes none (its arms take no handle from it); one
        not yet typed does. */
-    if (narm > 0 && (drt == TY_STRING || drt == TY_STRBUF || drt == TY_POLY || drt == TY_UNKNOWN)) {
+    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN)) {
       char tname[64]; snprintf(tname, sizeof tname, "__dsr_%s", comp_node_tag(c, id));
       int tw = nt_new_node(nt, "LocalVariableWriteNode"), tp = nt_new_node(nt, "LocalVariableReadNode");
       int ta = nt_new_node(nt, "LocalVariableReadNode");
@@ -24119,7 +24119,7 @@ int desugar_value_form_drop_block(Compiler *c) {
    object may extend it.) */
 static int ty_lacks_enumerable(TyKind t) {
   switch (t) {
-  case TY_NIL: case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_STRING: case TY_STRBUF:
+  case TY_NIL: case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_STRING:
   case TY_SYMBOL: case TY_BOOL: case TY_TIME: case TY_COMPLEX: case TY_RATIONAL:
   case TY_MATCHDATA: case TY_REGEX: case TY_EXCEPTION: case TY_PROC: case TY_CURRY:
   case TY_METHOD: case TY_FIBER: case TY_THREAD: case TY_QUEUE: case TY_MUTEX: case TY_CONDVAR:

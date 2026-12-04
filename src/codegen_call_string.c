@@ -159,8 +159,8 @@ void emit_gvar_lastline_boxed(Compiler *c, Buf *b) {
   LocalVar *ugv = urn ? comp_gvar(c, urn) : NULL;
   if (!ugv) { buf_puts(b, "sp_box_nil()"); return; }
   if (ugv->type == TY_POLY) buf_printf(b, "gv_%s", urn);
+  else if (repr_of_slot(c, ugv).handle) buf_printf(b, "sp_box_nullable_obj((void *)gv_%s, SP_BUILTIN_STRBUF)", urn);
   else if (ugv->type == TY_STRING) buf_printf(b, "sp_box_nullable_str_new(gv_%s)", urn);
-  else if (ugv->type == TY_STRBUF) buf_printf(b, "sp_box_nullable_obj((void *)gv_%s, SP_BUILTIN_STRBUF)", urn);
   else buf_puts(b, "sp_box_nil()");
 }
 
@@ -1294,7 +1294,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     /* a parameter the analysis made a shared handle (the line is stored
        where an append reaches it): each line is a fresh String, so it is a
        fresh handle */
-    int p0_handle_ech = clv_ech && clv_ech->type == TY_STRBUF;
+    int p0_handle_ech = clv_ech && repr_of_slot(c, clv_ech).handle;
     /* The loop below reads the receiver on every turn -- as its bound, and as
        the string it takes the next character or byte out of -- and the block
        between two turns may allocate. A temporary receiver (`array.join.

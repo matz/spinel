@@ -1,0 +1,12 @@
+#<data Pipe command="ls!", redirs=[]>
+#<data Sub command="cat!", redirs=[], extra=1>
+#<data Pipe command="str", redirs=[]>
+#<data Sub command="str", redirs=[], extra=1>
+#<data Pipe command="splat wins", redirs=[1]>
+#<data Sub command="splat wins", redirs=[1], extra=1>
+eval key
+eval value
+#<data Pipe command="ordered", redirs=[]>
+ArgumentError: unknown keyword: :zz
+TypeError: nil is not a symbol nor a string
+TypeError: 42 is not a symbol nor a string

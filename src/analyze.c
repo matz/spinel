@@ -11041,6 +11041,237 @@ static int desugar_builtin_super_method(Compiler *c) {
   return changed;
 }
 
+/* The wrapper a Kernel function's Method id (`method(:format)`, receiverless) binds:
+   `def __bam_N(*__bam_r) = format(*__bam_r)`, the capture's symbol retargeted at it. kcls >= 0: a class method's
+   `method(:const_get)`, whose call names that class; kern: the call is Kernel's own function, whatever the program
+   defines in front of it. 0 where an earlier pass made it already. */
+static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char kwname[48];
+  snprintf(kwname, sizeof kwname, "__bam_%s", comp_node_tag(c, id));
+  if (call_target(c, -1, -1, kwname, CT_TOP | CT_SHARED, NULL) >= 0) return 0;
+  /* the wrapper takes what the call sites pass (bam_call_argc above),
+     `def __bam_N(__bam_r, __bam_a, ...) = Integer(__bam_r, __bam_a, ...)`,
+     or `def __bam_N(*__bam_r) = puts(*__bam_r)` when they disagree; one
+     parameter when there are none */
+  int kpassed;
+  int knf = bam_call_argc(c, id, &kpassed);
+  if (knf > 8) knf = BAM_VARIADIC;
+  if (knf != BAM_VARIADIC && knf < 1) knf = 1;
+  /* puts, print, p and pp take any number of arguments of any kind, so
+     their wrapper does too: `def __bam_N(*__bam_r) = puts(*__bam_r)`,
+     which binds a thunk (emit_method_thunk) the Method is called through
+     whatever a site passes. Sized from the sites alone, a Method held
+     where no site is counted (an ivar) took one parameter typed from
+     every boxed call of the program: a splat anywhere made it an
+     Integer, and a String the program passed found no way in (the call
+     raised NoMethodError for the Method). */
+  /* (format and its kin take any count too, and a Method handed on to a call
+     no site counts reached a one-parameter wrapper; not printf, whose splat
+     call passes the Array as a value, nor sleep, which has no Kernel row
+     for the splat expansion to spread over) */
+  static const char *const KFN_VAR[] = { "format", "sprintf", "warn", "throw", "raise", "fail", "rand", "srand", NULL };
+  int kvar = 0;
+  for (int k = 0; KFN_VAR[k]; k++) if (sp_streq(ksym, KFN_VAR[k])) { kvar = 1; break; }
+  if (is_print_display_name(ksym) || kvar)
+    knf = BAM_VARIADIC;
+  int kparams, kargs;
+  bam_wrapper_params(nt, NULL, knf, &kparams, &kargs);
+  int kcall = ast_call(nt, -1, ksym, kargs);
+  /* (a class method's capture of Module's const_get is the builtin's, whatever the class defines afterwards; a Kernel
+     function's wrapper calls Kernel's own, not a singleton method of the program's on Kernel) */
+  if (kcls >= 0 || kern) {
+    nt_mark_builtin_call(nt, kcall);
+    int krecv = ast_const_read(nt, kcls >= 0 ? c->classes[kcls].name : "Kernel");
+    if (kcls >= 0) comp_node_set_class(c, krecv, kcls);
+    else comp_node_set_class(c, krecv, comp_class_ref_from_core(c, CORE_KERNEL));
+    nt_node_set_ref(nt, kcall, "receiver", krecv);
+  }
+  int kbody = ast_stmts(nt, &kcall, 1);
+  int kdef = nt_new_node(nt, "DefNode");
+  nt_node_set_str(nt, kdef, "name", kwname);
+  nt_node_set_ref(nt, kdef, "parameters", kparams);
+  nt_node_set_ref(nt, kdef, "body", kbody);
+  nt_node_set_str(nt, kdef, "bam_sym", ksym);   /* the Method's name */
+  nt_node_set_int(nt, kdef, "bam_kind", BAM_KIND_KERNEL);
+  /* its #owner, Kernel's (a class's const_get is Module's, which the
+     facts do not list) */
+  const char *kown = kcls < 0 ? builtin_function_owner(ksym) : NULL;
+  if (kown) nt_node_set_str(nt, kdef, "bam_owner", kown);
+  Scope *kws = comp_scope_new(c, kwname, kdef);
+  { kws->class_id = -1; comp_touch_scope_shape(c, kws->idx); }
+  { kws->body = kbody; comp_touch_scope(kws->idx); }
+  int kws_idx = c->nscopes - 1;
+  collect_def_params(c, kdef, kws);
+  comp_grow_node_arrays(c);
+  walk_scope(c, kbody, kws_idx, -1);
+  /* (the wrapper is made after the splat expansion ran: a variadic one's
+     `throw(*__bam_r)` would keep the splat its count-sized arms take) */
+  if (knf == BAM_VARIADIC) expand_static_splat_args(c, kcall, kcall + 1);
+  int kan; const int *kav = nt_call_args(nt, id, &kan);
+  if (kan == 1 && kav) {
+    nt_node_set_str(nt, kav[0], "bam_sym", ksym);   /* the name the program captured */
+    nt_node_set_str(nt, kav[0], "value", kwname);
+  }
+  return 1;
+}
+
+/* The Kernel functions whose Method a wrapper serves (bam_make_kernel_wrapper) */
+static int bam_kernel_fn_known(const char *m) {
+  static const char *const KFN0[] = { "Integer", "Float", "String", "Array",
+                                      "Rational", "Complex", "puts", "print",
+                                      "p", "pp", "format", "sprintf", "printf", "throw",
+                                      "raise", "fail", "rand", "srand", "sleep", "warn", NULL };
+  for (int k = 0; m && KFN0[k]; k++) if (sp_streq(m, KFN0[k])) return 1;
+  return 0;
+}
+
+/* The classes whose instances answer Kernel function sym with a method of their own, a builtin's (Random#rand,
+   Thread#raise, IO#puts) or the program's, the topmost of each subtree (is_a? takes the classes below it), into
+   guards[4]: their count, -1 where there are more or a class's answer is unsure, or where an object may lack
+   Kernel */
+static int bam_kfn_owners(Compiler *c, const char *sym, const char **guards) {
+  int nguard = 0;
+  if (cplan_self_may_lack_kernel(c, sym)) return -1;
+  for (int i = 0; builtin_class_at(i); i++) {
+    const char *bn = builtin_class_at(i)->name;
+    if (!bn || !builtin_answers_first_ahead_of(bn, sym, "Object")) continue;
+    if (nguard == 4 || strchr(bn, ':')) return -1;
+    guards[nguard++] = bn;
+  }
+  if (an_user_defines_method(c, sym))
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *ci = &c->classes[k];
+      if (!ci->name || comp_class_is_module(c, ci) || ci->core_slot >= 0 || ci->is_native_class) continue;
+      MethodLookup ml = { .def_class = -1 };
+      if (call_target(c, -1, k, sym, 0, &ml) < 0 && !ml.unsure) continue;
+      int par = ci->parent;
+      if (par >= 0 && par < c->nclasses && !comp_class_is_module(c, &c->classes[par]) && c->classes[par].core_slot < 0) {
+        MethodLookup pml = { .def_class = -1 };
+        if (call_target(c, -1, par, sym, 0, &pml) >= 0 && !pml.unsure) continue;
+      }
+      if (nguard == 4 || ml.unsure) return -1;
+      guards[nguard++] = ci->name;
+    }
+  return nguard;
+}
+
+static const char *bool_value_class(const NodeTable *nt, int n);
+/* recv.method(:format): a Kernel function's name, which the receiver's class neither defines nor has from its
+   builtin (Random#rand, Thread#raise), is Kernel's private method on it, and `method` finds private methods:
+   the Method calls the function, as a receiverless capture's does. id becomes `(recv; method(:format))` over
+   that capture's wrapper (the receiver kept where it may have an effect), or, for a public_method, which a
+   private method fails, `(recv; raise NameError, "method 'format' for class 'Object' is private")`. A boxed
+   receiver only where no class answers the name with a method of its own: else the wrapper's body chooses by
+   the receiver's class (desugar_builtin_method_obj). */
+static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (not a runtime name's arm, dyn_of, which its dispatch keys on the capture as it stands) */
+  if (!bam_kernel_fn_known(sym) || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "dyn_of", -1) >= 0) return 0;
+  int an = 0; nt_call_args(nt, id, &an);
+  if (an != 1) return 0;
+  /* (a top-level def of the name is Object's private method, the capture's) */
+  MethodLookup tml = { .def_class = -1 };
+  if (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &tml) >= 0 || tml.unsure) return 0;
+  TyKind rt = infer_type(c, recv);
+  const char *cname = NULL;
+  const char *guards[4];
+  int nguard = 0;
+  if (nt_int(nt, id, "bam_kfn_arm", 0)) return 0;
+  if (rt == TY_POLY) {
+    /* (a public_method's message names the receiver's class at run time, read off a receiver that reads again;
+       one on an instance of a class with a method of its own of the name is that class's capture:
+       `recv.is_a?(K) ? recv.public_method(:format) : raise(...)`) */
+    if ((nguard = bam_kfn_owners(c, sym, guards)) < 0) return 0;
+    if (nguard && !nt_int(nt, id, "public_capture", 0)) return 0;
+    if (nt_int(nt, id, "public_capture", 0) && subtree_has_side_effect(c, recv)) return 0;
+  }
+  else if (ty_is_object(rt)) {
+    int ocid = ty_object_class(rt);
+    if (ocid < 0 || ocid >= c->nclasses || !c->classes[ocid].name || comp_class_is_module(c, &c->classes[ocid])) return 0;
+    MethodLookup ml = { .def_class = -1 };
+    if (call_target(c, -1, ocid, sym, 0, &ml) >= 0 || ml.unsure) return 0;
+    int bp = class_builtin_parent(c, ocid);
+    for (int i = 0; bp != -116 && builtin_class_at(i); i++)
+      if (builtin_class_at(i)->id == bp && builtin_id_has_instance_method(bp, sym)) return 0;
+    cname = c->classes[ocid].name;
+  }
+  else {
+    cname = rt == TY_STRING ? "String" : rt == TY_INT ? "Integer" : rt == TY_FLOAT ? "Float"
+          : rt == TY_SYMBOL ? "Symbol" : ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
+          : rt == TY_RANGE ? "Range" : rt == TY_TIME ? "Time" : rt == TY_NIL ? "NilClass"
+          : rt == TY_BOOL ? bool_value_class(nt, recv) : NULL;
+    if (!cname || builtin_method_known(cname, sym) || cplan_builtin_reopen_def(c, id, cname, sym, NULL) >= 0) return 0;
+  }
+  int pub = (int)nt_int(nt, id, "public_capture", 0);
+  /* (a capture that keeps its receiver's effect is a Method its readers cannot see through: only where it is only
+     ever called, bam_value_only_called) */
+  if (!pub && subtree_has_side_effect(c, recv) && bam_value_only_called(c, id) != 1) return 0;
+  int base = nt->count;
+  int m;
+  if (pub) {
+    char msg[300];
+    int mn;
+    if (cname) {
+      snprintf(msg, sizeof msg, "method '%s' for class '%s' is private", sym, cname);
+      mn = nt_new_frozen_str_like(nt, id, msg);
+    }
+    else {
+      /* "method 'format' for class '" + recv.class.to_s + "' is private" */
+      snprintf(msg, sizeof msg, "method '%s' for class '", sym);
+      int cn = te_call(nt, te_call(nt, nt_clone_subtree(nt, recv), "class", -1, -1), "to_s", -1, -1);
+      int head = te_call(nt, nt_new_frozen_str_like(nt, id, msg), "+", te_args1(nt, cn), -1);
+      mn = te_call(nt, head, "+", te_args1(nt, nt_new_frozen_str_like(nt, id, "' is private")), -1);
+    }
+    int ra = nt_new_node(nt, "ArgumentsNode");
+    int rav[2] = { te_const(nt, "NameError"), mn };
+    nt_node_set_arr(nt, ra, "arguments", rav, 2);
+    m = te_call(nt, -1, "raise", ra, -1);
+  }
+  else if (!subtree_has_side_effect(c, recv)) {
+    /* (a receiver that reads: the capture itself drops it, which the Method's own readers find as they are) */
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_subtree_blank(nt, recv);
+    return bam_make_kernel_wrapper(c, id, sym, -1, 0);
+  }
+  else {
+    m = nt_clone_subtree(nt, id);
+    if (m < 0) return 0;
+    nt_node_set_ref(nt, m, "receiver", -1);
+  }
+  int stmts[2], ns = 0;
+  if (nguard) {
+    int arm = nt_clone_subtree(nt, id), guard = -1;
+    nt_node_set_int(nt, arm, "bam_kfn_arm", 1);
+    for (int g = 0; g < nguard; g++) {
+      int t = te_call(nt, nt_clone_subtree(nt, recv), "is_a?", te_args1(nt, te_const(nt, guards[g])), -1);
+      nt_mark_builtin_call(nt, t);
+      if (guard < 0) { guard = t; continue; }
+      int or = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, or, "left", guard);
+      nt_node_set_ref(nt, or, "right", t);
+      guard = or;
+    }
+    int el = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, el, "statements", te_stmts1(nt, m));
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", guard);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, arm));
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    m = ifn;
+  }
+  else if (subtree_has_side_effect(c, recv)) stmts[ns++] = recv;
+  stmts[ns++] = m;
+  int body = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, body, "body", stmts, ns);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_stamp_scope_from(c, base, id);
+  comp_grow_node_arrays(c);
+  if (!pub) bam_make_kernel_wrapper(c, m, sym, -1, 0);
+  return 1;
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -11072,14 +11303,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
          for the bound-method fn slot, so synthesize a forwarding top-level
          def and retarget the symbol at it (`def __bam_N(__bam_r) = Integer(__bam_r)`).
          The wrapper's param types from the Method's call sites like any def. */
-      static const char *const KFN0[] = { "Integer", "Float", "String", "Array",
-                                          "Rational", "Complex", "puts", "print",
-                                          "p", "pp", "format", "sprintf", "printf", "throw",
-                                          "raise", "fail", "rand", "srand", "sleep", "warn", NULL };
       const char *ksym = method_sym_arg(c, id);
       if (!ksym || !ksym[0] || ksym[0] == '_') continue;
-      int kknown = 0;
-      for (int k = 0; KFN0[k]; k++) if (sp_streq(ksym, KFN0[k])) { kknown = 1; break; }
+      int kknown = bam_kernel_fn_known(ksym);
       /* in a class method, self is the class: `method(:const_get)` binds
          Module#const_get to it, which regexp_parser hands on as a block
          (`constants.grep(re).flat_map(&method(:const_get))`). The wrapper
@@ -11107,73 +11333,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* (where the fact cannot say, the table's, and for a class method's const_get the call's own ask) */
       if (kst < 0 && (kcls >= 0 ? call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) >= 0 : tbl)) continue;
       int kern = kst == EMC_NONE && tbl;
-      char kwname[48];
-      snprintf(kwname, sizeof kwname, "__bam_%s", comp_node_tag(c, id));
-      if (call_target(c, -1, -1, kwname, CT_TOP | CT_SHARED, NULL) >= 0) continue;
-      /* the wrapper takes what the call sites pass (bam_call_argc above),
-         `def __bam_N(__bam_r, __bam_a, ...) = Integer(__bam_r, __bam_a, ...)`,
-         or `def __bam_N(*__bam_r) = puts(*__bam_r)` when they disagree; one
-         parameter when there are none */
-      int kpassed;
-      int knf = bam_call_argc(c, id, &kpassed);
-      if (knf > 8) knf = BAM_VARIADIC;
-      if (knf != BAM_VARIADIC && knf < 1) knf = 1;
-      /* puts, print, p and pp take any number of arguments of any kind, so
-         their wrapper does too: `def __bam_N(*__bam_r) = puts(*__bam_r)`,
-         which binds a thunk (emit_method_thunk) the Method is called through
-         whatever a site passes. Sized from the sites alone, a Method held
-         where no site is counted (an ivar) took one parameter typed from
-         every boxed call of the program: a splat anywhere made it an
-         Integer, and a String the program passed found no way in (the call
-         raised NoMethodError for the Method). */
-      /* (format and its kin take any count too, and a Method handed on to a call
-         no site counts reached a one-parameter wrapper; not printf, whose splat
-         call passes the Array as a value, nor sleep, which has no Kernel row
-         for the splat expansion to spread over) */
-      static const char *const KFN_VAR[] = { "format", "sprintf", "warn", "throw", "raise", "fail", "rand", "srand", NULL };
-      int kvar = 0;
-      for (int k = 0; KFN_VAR[k]; k++) if (sp_streq(ksym, KFN_VAR[k])) { kvar = 1; break; }
-      if (is_print_display_name(ksym) || kvar)
-        knf = BAM_VARIADIC;
-      int kparams, kargs;
-      bam_wrapper_params(nt, NULL, knf, &kparams, &kargs);
-      int kcall = ast_call(nt, -1, ksym, kargs);
-      /* (a class method's capture of Module's const_get is the builtin's, whatever the class defines afterwards; a Kernel
-         function's wrapper calls Kernel's own, not a singleton method of the program's on Kernel) */
-      if (kcls >= 0 || kern) {
-        nt_mark_builtin_call(nt, kcall);
-        int krecv = ast_const_read(nt, kcls >= 0 ? c->classes[kcls].name : "Kernel");
-        if (kcls >= 0) comp_node_set_class(c, krecv, kcls);
-        else comp_node_set_class(c, krecv, comp_class_ref_from_core(c, CORE_KERNEL));
-        nt_node_set_ref(nt, kcall, "receiver", krecv);
-      }
-      int kbody = ast_stmts(nt, &kcall, 1);
-      int kdef = nt_new_node(nt, "DefNode");
-      nt_node_set_str(nt, kdef, "name", kwname);
-      nt_node_set_ref(nt, kdef, "parameters", kparams);
-      nt_node_set_ref(nt, kdef, "body", kbody);
-      nt_node_set_str(nt, kdef, "bam_sym", ksym);   /* the Method's name */
-      nt_node_set_int(nt, kdef, "bam_kind", BAM_KIND_KERNEL);
-      /* its #owner, Kernel's (a class's const_get is Module's, which the
-         facts do not list) */
-      const char *kown = kcls < 0 ? builtin_function_owner(ksym) : NULL;
-      if (kown) nt_node_set_str(nt, kdef, "bam_owner", kown);
-      Scope *kws = comp_scope_new(c, kwname, kdef);
-      { kws->class_id = -1; comp_touch_scope_shape(c, kws->idx); }
-      { kws->body = kbody; comp_touch_scope(kws->idx); }
-      int kws_idx = c->nscopes - 1;
-      collect_def_params(c, kdef, kws);
-      comp_grow_node_arrays(c);
-      walk_scope(c, kbody, kws_idx, -1);
-      /* (the wrapper is made after the splat expansion ran: a variadic one's
-         `throw(*__bam_r)` would keep the splat its count-sized arms take) */
-      if (knf == BAM_VARIADIC) expand_static_splat_args(c, kcall, kcall + 1);
-      int kan; const int *kav = nt_call_args(nt, id, &kan);
-      if (kan == 1 && kav) {
-        nt_node_set_str(nt, kav[0], "bam_sym", ksym);   /* the name the program captured */
-        nt_node_set_str(nt, kav[0], "value", kwname);
-      }
-      changed = 1;
+      if (bam_make_kernel_wrapper(c, id, ksym, kcls, kern)) changed = 1;
       continue;
     }
     const char *sym = method_sym_arg(c, id);
@@ -11182,6 +11342,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *bsm = nt_str(nt, id, "bsm_owner");
     if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */
     if (!bsm && bam_split_user_method(c, id, recv, sym)) { changed = 1; continue; }
+    if (!bsm && bam_recv_kernel_fn(c, id, recv, sym)) { changed = 1; continue; }
     /* a binary operator method (5.method(:+)) gets a 2-param wrapper below,
        a unary one (5.method(:-@)) the 1-param wrapper of a method that takes
        no argument; other non-letter syms have no wrapper shape */
@@ -11464,7 +11625,50 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (main_sg || bsm) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's (or the class's) table holds */
     if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
     if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
-    int body = ast_stmts(nt, &call, 1);
+    int body = -1;
+    /* A Kernel function's name on a boxed receiver is Kernel's private method on every object whose class has none
+       of its own: the body chooses by the receiver's class, `__bam_r[0].is_a?(Random) ? __bam_r[0].rand(*__bam_a)
+       : rand(*__bam_a)` over the classes that answer it (bam_kfn_owners), Kernel's function alone where none does.
+       The call on the receiver alone raised NoMethodError for a private method on an Object. */
+    int kfn_else = -1, kfn_arm = 1;
+    {
+      const char *kg[4];
+      int nk = -1;
+      if (poly_self && rt == TY_POLY && !bsm && !main_sg && !nt_int(nt, id, "public_capture", 0) &&
+          nt_int(nt, id, "dyn_of", -1) < 0 && bam_kernel_fn_known(sym) &&
+          call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0 && (nk = bam_kfn_owners(c, sym, kg)) >= 0) {
+        kfn_else = ast_call(nt, -1, sym, cargs >= 0 ? nt_clone_subtree(nt, cargs) : -1);
+        nt_node_set_int(nt, kfn_else, "kernel_recv", 1);
+        nt_mark_builtin_call(nt, kfn_else);
+        int guard = -1;
+        for (int g = 0; g < nk; g++) {
+          int zero = nt_new_node(nt, "IntegerNode");
+          nt_node_set_int(nt, zero, "value", 0);
+          int self0 = ast_call(nt, ast_lvar_read(nt, "__bam_r"), "[]", ast_args(nt, &zero, 1));
+          int t = te_call(nt, self0, "is_a?", te_args1(nt, te_const(nt, kg[g])), -1);
+          nt_mark_builtin_call(nt, t);
+          if (guard < 0) { guard = t; continue; }
+          int or = nt_new_node(nt, "OrNode");
+          nt_node_set_ref(nt, or, "left", guard);
+          nt_node_set_ref(nt, or, "right", t);
+          guard = or;
+        }
+        if (guard < 0) {
+          kfn_arm = 0;
+          body = ast_stmts(nt, &kfn_else, 1);
+        }
+        else {
+          int el = nt_new_node(nt, "ElseNode");
+          nt_node_set_ref(nt, el, "statements", te_stmts1(nt, kfn_else));
+          int ifn = nt_new_node(nt, "IfNode");
+          nt_node_set_ref(nt, ifn, "predicate", guard);
+          nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, call));
+          nt_node_set_ref(nt, ifn, "subsequent", el);
+          body = ast_stmts(nt, &ifn, 1);
+        }
+      }
+    }
+    if (body < 0) body = ast_stmts(nt, &call, 1);
     int def = nt_new_node(nt, "DefNode");
     nt_node_set_str(nt, def, "name", wname);
     nt_node_set_ref(nt, def, "parameters", params);
@@ -11516,12 +11720,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* the builtin takes the rest by its run-time length, as any
        `recv.m(*a)` of a range of counts does (the splat expansion ran
        before this wrapper existed) */
-    if (nfwd == BAM_VARIADIC) {
+    if (nfwd == BAM_VARIADIC && kfn_arm) {
       int wn = 0;
       const int *wav = nt_arr(nt, cargs, "arguments", &wn);
       int wsp = wn == 1 ? wav[0] : -1;
       if (wsp >= 0) splat_dispatch_on_length(c, call, &wsp, 1, 0, nt_ref(nt, wsp, "expression"), NULL);
     }
+    /* (Kernel's arm, as a receiverless capture's wrapper call takes the rest) */
+    if (nfwd == BAM_VARIADIC && kfn_else >= 0) expand_static_splat_args(c, kfn_else, kfn_else + 1);
     /* retarget the Method at the wrapper */
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an == 1 && av) {

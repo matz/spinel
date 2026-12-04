@@ -9312,11 +9312,13 @@ int class_value_escapes(Compiler *c, int cid) {
 typedef struct {
   Compiler *c;
   char *set;
-  int ok;
+  int ok, depth;
 } ClassSetLeaves;
 
-/* One value position: a constant naming a class marks it, anything else (a
-   nil by absence too) fails the walk. */
+static int recv_class_set_at(Compiler *c, int recv, char *set, int depth);
+/* One value position: a constant naming a class marks it, a builtin class's
+   constant, nil and a local whose writes are such values mark what they
+   hold, and anything else (a nil by absence too) fails the walk. */
 static int class_set_leaf(const VpLeaf *leaf, void *ud) {
   ClassSetLeaves *k = ud;
   const NodeTable *nt = k->c->nt;
@@ -9327,12 +9329,33 @@ static int class_set_leaf(const VpLeaf *leaf, void *ud) {
       k->set[ci] = 1;
       return 0;
     }
+    /* (a builtin class or module the program neither reopens nor writes,
+       `k = Struct`: no class of the program's) */
+    const char *cn = nt_kind(nt, leaf->node) == NK_ConstantReadNode ? nt_str(nt, leaf->node, "name") : NULL;
+    if (cn && (is_builtin_class_name(cn) || is_builtin_module_name(cn))) {
+      int written = 0;
+      NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+        const char *wn = nt_str(nt, w, "name");
+        if (wn && sp_streq(wn, cn)) { written = 1; break; }
+      }
+      if (!written) return 0;
+    }
+  }
+  /* (nil, whose `new` raises, constructs none) */
+  if (leaf->kind == VPK_EXPR && nt_kind(nt, leaf->node) == NK_NilNode) return 0;
+  /* (a local's read: what its writes hold, recv_class_set) */
+  if (leaf->kind == VPK_EXPR && nt_kind(nt, leaf->node) == NK_LocalVariableReadNode && k->depth < 4) {
+    char *sub = sp_xcalloc((size_t)(k->c->nclasses > 0 ? k->c->nclasses : 1), 1);
+    int ok = recv_class_set_at(k->c, leaf->node, sub, k->depth + 1);
+    for (int i = 0; ok && i < k->c->nclasses; i++) if (sub[i]) k->set[i] = 1;
+    free(sub);
+    if (ok) return 0;
   }
   k->ok = 0;
   return 1;
 }
-static int value_class_set(Compiler *c, int v, char *set) {
-  ClassSetLeaves k = { c, set, 1 };
+static int value_class_set(Compiler *c, int v, char *set, int depth) {
+  ClassSetLeaves k = { c, set, 1, depth };
   if (v < 0) return 0;
   for_each_value_position(c->nt, v, VP_AND_LEFT | VPS_ALL, class_set_leaf, &k);
   return k.ok;
@@ -9341,11 +9364,20 @@ static int value_class_set(Compiler *c, int v, char *set) {
 /* The classes a `new` receiver can be when that is a known set of constants:
    the receiver itself, or a local of the method whose every write assigns
    one (`k = c ? A : B`). 0 when it is not. */
-static int recv_class_set(Compiler *c, int recv, char *set) {
+static int recv_class_set(Compiler *c, int recv, char *set) { return recv_class_set_at(c, recv, set, 0); }
+/* See compiler.h. */
+int new_recv_excludes_class(Compiler *c, int recv, int cid) {
+  if (recv < 0 || cid < 0 || cid >= c->nclasses) return 0;
+  char *set = sp_xcalloc((size_t)c->nclasses, 1);
+  int out = recv_class_set(c, recv, set) && !set[cid];
+  free(set);
+  return out;
+}
+static int recv_class_set_at(Compiler *c, int recv, char *set, int depth) {
   const NodeTable *nt = c->nt;
   memset(set, 0, (size_t)c->nclasses);
   if (recv < 0) return 0;
-  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return value_class_set(c, recv, set);
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return value_class_set(c, recv, set, depth);
   const char *vn = nt_str(nt, recv, "name");
   Scope *sc = comp_scope_of(c, recv);
   if (!vn || !sc) return 0;
@@ -9362,7 +9394,7 @@ static int recv_class_set(Compiler *c, int recv, char *set) {
     if (!un || !sp_streq(un, vn)) continue;
     if (comp_scope_of(c, u) != sc) continue;
     if (uk != NK_LocalVariableWriteNode) return 0;
-    if (!value_class_set(c, nt_ref(nt, u, "value"), set)) return 0;
+    if (!value_class_set(c, nt_ref(nt, u, "value"), set, depth)) return 0;
     nw++;
   }
   return nw > 0;
@@ -17785,15 +17817,17 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
          class with an initialize binds them as a call (bind_call_params);
          the members the call leaves out are nil, which the nullable pass
          marks without widening them. */
-      if (rty && lci < 0 && !nt_is_const_ref_kind(rty_k) &&
+      if (rty && lci < 0 && !(nt_is_const_ref_kind(rty_k) && const_node_class_index(c, recv) >= 0) &&
           rty_k != NK_SelfNode && cplan_as_new(c, id, -1)) {
         int ks[8], nk = new_recv_classes(c, recv, ks, 8);
         int every = nk == 0 && new_recv_every_class(c, recv);
         int nloop = every ? c->nclasses : nk;
         for (int q = 0; q < nloop; q++) {
           int k = every ? q : ks[q];
+          /* (one the receiver never holds builds none: `k = Struct; k = nil if c`,
+             cplan_new_arm_class, as the switch leaves its arm out) */
           if (k < 0 || k >= c->nclasses || !c->classes[k].is_struct ||
-              cplan_new_arm_initialize(c, id, k) >= 0) continue;
+              cplan_new_arm_initialize(c, id, k) >= 0 || (every && !cplan_new_arm_class(c, recv, k))) continue;
           changed |= struct_new_types_members_at(c, id, k, 1);
         }
       }

@@ -4857,6 +4857,23 @@ void register_structs(Compiler *c) {
            names it, so the class takes a name once written */
         if (!is_recv && p >= 0 && pk == NK_ConstantPathWriteNode && nt_ref(nt, p, "value") == id)
           nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
+        /* ...and so does a constant's write the call is a branch of the value
+           of (`S = k.new(:x)` with k a Class value that may be Struct, split
+           on it): the write names the class it holds when it runs */
+        else if (!is_recv) {
+          for (int a = p, d = 0; a >= 0 && d < 16; a = par[a], d++) {
+            NodeKind ak = nt_kind(nt, a);
+            if (ak == NK_ConstantWriteNode || ak == NK_ConstantPathWriteNode) {
+              nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
+              break;
+            }
+            /* (through the value positions alone: a branch, parentheses, a
+               statement list's last, `||` and `&&`) */
+            if (ak != NK_IfNode && ak != NK_UnlessNode && ak != NK_ElseNode && ak != NK_ParenthesesNode &&
+                ak != NK_StatementsNode && ak != NK_OrNode && ak != NK_AndNode && ak != NK_CaseNode &&
+                ak != NK_WhenNode && ak != NK_BeginNode) break;
+          }
+        }
         ClassInfo *cls = comp_class_new(c, an, id);
         cls->is_anon_struct = 1;
         c->anon_struct_ids_valid = 0;

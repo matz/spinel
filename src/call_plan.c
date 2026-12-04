@@ -4831,7 +4831,8 @@ int cplan_new_arm_initialize(Compiler *c, int id, int ci) {
 int cplan_new_arm_class(Compiler *c, int recv, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   const ClassInfo *k = &c->classes[ci];
-  return !is_builtin_reopen(k->name) && !k->is_native_class && !cls_fact_excludes_class_value(c, recv, ci);
+  return !is_builtin_reopen(k->name) && !k->is_native_class && !cls_fact_excludes_class_value(c, recv, ci) &&
+         !new_recv_excludes_class(c, recv, ci);
 }
 /* The window step of cplan_implied_target, for a call node id makes */
 /* ct_implied_at's answer where the record has none (n: its span): on a

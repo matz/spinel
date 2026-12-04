@@ -2679,6 +2679,9 @@ int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *
 int        class_name_reader_argc_raises(Compiler *c, int id, const char *nm, int argc, const int *argv);
 /* a Module/Class reopen or an Object class method answers name/to_s/inspect */
 int        dynamic_new_may_reach(Compiler *c, int call_id, int cid);  /* k.new can build cid */
+/* Is receiver recv of a `new` one of a known set of values (constants naming a class, a builtin class's, nil, or a
+   local every write of which is one) that leaves class cid out? (analyze_pass.c) */
+int        new_recv_excludes_class(Compiler *c, int recv, int cid);
 /* The initialize of class k whose parameters call_id, a `new` on a Class
    value, gives its arguments to (bind_dynamic_new_initializers): the one
    the call's arm for k runs, where the call can reach k and the initialize

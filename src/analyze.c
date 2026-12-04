@@ -27309,7 +27309,11 @@ int file_stat_nil_call(Compiler *c, int v) {
 int new_recv_every_class(Compiler *c, int recv) {
   if (recv < 0) return 0;
   NodeKind rk = nt_kind(c->nt, recv);
-  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode || rk == NK_SelfNode) return 0;
+  /* (a constant that names a class is that class; one of no fixed kind, `S =
+     k.new(:x)` with k a Class value, holds what its writes hold) */
+  if (((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && const_node_class_index(c, recv) >= 0) ||
+      rk == NK_SelfNode) return 0;
+  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && infer_type(c, recv) != TY_POLY) return 0;
   if (rk == NK_CallNode && class_def_is_record_call(c->nt, recv)) return 0;
   if (self_class_static_ci(c, recv) >= 0 || class_var_static_ci(c, recv) >= 0) return 0;
   TyKind rt = infer_type(c, recv);

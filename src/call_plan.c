@@ -19172,8 +19172,7 @@ static int ver_descendant_has_mm(Compiler *c, int cls, int sg) {
   int nd = 0;
   const int *ds = comp_descendants(c, cls, &nd);
   for (int i = 0; i < nd; i++) {
-    int own = comp_method_in_class(c, ds[i], METHOD_MISSING_NAME);
-    if (own >= 0) return 1;
+    if (call_target(c, -1, ds[i], METHOD_MISSING_NAME, CT_OWN, NULL) >= 0) return 1;
   }
   return 0;
 }

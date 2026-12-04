@@ -34897,10 +34897,12 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
   /* an Integer / Float result is held as its oint: an arm's value can be
      nil (its splice answers its form), and the call answers by its own */
   int tro = keep && oint_kind(ret);
+  int trh = keep && ret == TY_STRING && native_handle_wanted(c, id);
   if (keep) {
     emit_indent(g_pre, g_indent);
-    if (tro) buf_puts(g_pre, oint_ctype(ret)); else emit_ctype(c, ret, g_pre);
-    buf_printf(g_pre, " _t%d = %s;\n", tr, tro ? oint_nil(ret) : rr.kind == RK_BOXED ? "sp_box_nil()" : default_value_from_compiler(c, ret));
+    if (tro) buf_puts(g_pre, oint_ctype(ret)); else emit_ctype_h(c, ret, trh, g_pre);
+    buf_printf(g_pre, " _t%d = %s;\n", tr, tro ? oint_nil(ret) : rr.kind == RK_BOXED ? "sp_box_nil()" : trh ? "NULL" : default_value_from_compiler(c, ret));
+    if (trh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr); }
   }
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   int arms = 0;
@@ -34946,16 +34948,17 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
         buf_printf(g_pre, "%s(%s)", oint_unbox(ret), xb.p ? xb.p : "sp_box_nil()");
         free(xb.p);
       }
+      else if (vty == ret && ret == TY_STRING) buf_printf(g_pre, "%s(%s)", trh ? "SP_STR_HDL" : "SP_STR_B", vt);
       else if (vty == ret) buf_puts(g_pre, vt);
       else if (ret == TY_POLY_ARRAY && array_to_poly_fn(vty)) buf_printf(g_pre, "%s(%s)", array_to_poly_fn(vty), vt);
       /* (an arm that answered its oint is boxed with its nil) */
       else if (rr.kind == RK_BOXED && arm_o && oint_kind(vty)) buf_printf(g_pre, "%s(%s)", oint_box(vty), vt);
       else if (rr.kind == RK_BOXED) emit_boxed_text(c, vty, vt, g_pre);
-      else if (vty == TY_POLY) emit_unbox_text(c, ret, vt, g_pre);
+      else if (vty == TY_POLY) emit_unbox_text_h(c, ret, trh, vt, g_pre);
       else {
         Buf xb; memset(&xb, 0, sizeof xb);
         emit_boxed_text(c, vty, vt, &xb);
-        emit_unbox_text(c, ret, xb.p ? xb.p : "sp_box_nil()", g_pre);
+        emit_unbox_text_h(c, ret, trh, xb.p ? xb.p : "sp_box_nil()", g_pre);
         free(xb.p);
       }
       buf_puts(g_pre, ";\n");
@@ -35009,16 +35012,17 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "_t%d = %s(%s);\n", tr, oint_unbox(ret), xb.p ? xb.p : "sp_box_nil()");
       free(xb.p);
     }
+    else if (keep && vty == ret && ret == TY_STRING && vb.p) buf_printf(g_pre, "_t%d = %s(%s);\n", tr, trh ? "SP_STR_HDL" : "SP_STR_B", vb.p);
     else if (keep && vty == ret && vb.p) buf_printf(g_pre, "_t%d = %s;\n", tr, vb.p);
     else if (keep && ret == TY_POLY_ARRAY && array_to_poly_fn(vty) && vb.p)
       buf_printf(g_pre, "_t%d = %s(%s);\n", tr, array_to_poly_fn(vty), vb.p);
     else if (keep && is_scalar_ret(vty) && !ty_is_nil_void_or_unknown(vty) && vb.p) {
       buf_printf(g_pre, "_t%d = ", tr);
-      if (vty == TY_POLY) emit_unbox_text(c, ret, vb.p, g_pre);
+      if (vty == TY_POLY) emit_unbox_text_h(c, ret, trh, vb.p, g_pre);
       else {
         Buf xb; memset(&xb, 0, sizeof xb);
         emit_boxed_text(c, vty, vb.p, &xb);
-        emit_unbox_text(c, ret, xb.p ? xb.p : "sp_box_nil()", g_pre);
+        emit_unbox_text_h(c, ret, trh, xb.p ? xb.p : "sp_box_nil()", g_pre);
         free(xb.p);
       }
       buf_puts(g_pre, ";\n");

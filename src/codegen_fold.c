@@ -4101,7 +4101,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     /* ...and so over an Array of numbers or Strings: a block answering a value of another kind (`r << x`, an
        Array; `x.to_s` over Integers) has no place in the element's slot */
     else if (init < 0 && acc_ty != TY_POLY && bt != TY_UNKNOWN && bt != TY_NIL && !ty_is_numeric(bt) &&
-             bt != acc_ty && !((bt == TY_STRING || bt == TY_STRBUF) && (acc_ty == TY_STRING || acc_ty == TY_STRBUF)))
+             bt != acc_ty)
       acc_ty = TY_POLY;
     else if (ty_is_numeric(bt)) acc_ty = ty_promote_numeric(acc_ty, bt);
     /* Folding a POLY element array: the block's value is boxed, and the
@@ -7918,6 +7918,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     Scope *pbs = comp_scope_of(c, block);
     LocalVar *pblv = (pbs && p0raw) ? scope_local(pbs, p0raw) : NULL;
     TyKind pbt = pblv ? pblv->type : rr.elem;
+    int pbt_h = pblv ? repr_of_slot(c, pblv).handle : one_elem_is_handle(k, rr.elem);
     emit_indent(g_pre, bodyIndent);
     /* Declare the block param in the loop body (not a bare assignment) so
        this is self-contained: when the call is a parameter default hoisted
@@ -7932,9 +7933,9 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
       emit_boxed_text(c, rr.elem, es_pr, g_pre);
       buf_puts(g_pre, ";\n");
     }
-    else if (pbt == TY_STRING || pbt == TY_STRBUF) {
+    else if (pbt == TY_STRING) {
       /* (one representation: the element into the variable's face, a handle or the bytes) */
-      emit_ctype(c, pbt, g_pre);
+      emit_ctype_h(c, pbt, pbt_h, g_pre);
       buf_printf(g_pre, " lv_%s = SP_STR_TO(lv_%s, %s);\n", p0, p0, es_pr);
     }
     else {

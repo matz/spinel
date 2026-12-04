@@ -1,0 +1,43 @@
+M::K
+String
+Comparable
+Integer
+Array Array Class
+Hash Hash Class
+Float Float Class
+Symbol Symbol Class
+Range Range Class
+NilClass NilClass Class
+Kernel Kernel Module
+Enumerable Enumerable Module
+Math Math Module
+File File Class
+IO IO Class
+Object Object Class
+"ab"
+[0, 0]
+0
+true
+true
+"m"
+true
+ArgumentError
+"boom"
+Time
+Proc
+Errno
+true
+[:bar]
+true
+false
+true
+false
+true
+true
+false
+5
+3
+Array
+String
+[NameError, "uninitialized constant Nope"]
+[NameError, "wrong constant name lower"]

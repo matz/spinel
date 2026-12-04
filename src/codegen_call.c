@@ -5970,6 +5970,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     if (ty_is_unknown_or_void(at)) continue;
     int aac; const int *aav = nt_call_args(nt, arm, &aac);
     const char *nm = (aac >= 1 && aav) ? nt_str(nt, aav[0], "value") : NULL;
+    /* (the read of a builtin name: desugar_dynamic_const_get_arms) */
+    if (nt_kind(nt, arm) == NK_ConstantReadNode) nm = nt_str(nt, arm, "name");
     if (!nm) continue;
     /* an arm on a class below self's answers when self is it: with no
        class value of self to test, the arm is left out */
@@ -32561,7 +32563,63 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   unhoist_dispatch_args(c, hn, hsv, hvw);
   return 1;
 }
+/* The arm of a class value's split (cvb_split) on a builtin class or module,
+   `GC.singleton_methods` where the value may be GC: the arm runs only when
+   the value is that builtin, which a run-time Object.const_get of a name the
+   program writes can make it (cget_builtin_arm_name). The arm is tried first under a silent probe
+   whose text and state are dropped; an arm the probe finds emittable is then
+   emitted as before, and one the compiler refuses raises NotImplementedError
+   when it runs, so the other arms and the program are written. (Under
+   deferred refusals the refusal is deferred as before.) */
+static int g_cvb_probe_id = -1;
+/* Is builtin name rn one a run-time Object.const_get reads (the reads
+   desugar_dynamic_const_get_arms makes)? */
+static int cget_builtin_arm_name(Compiler *c, const char *rn) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, cid) {
+    int dn = 0; const int *da = nt_arr(nt, cid, "dyn_cget_arms", &dn);
+    for (int i = 0; i < dn; i++)
+      if (nt_kind(nt, da[i]) == NK_ConstantReadNode && sp_streq(nt_str(nt, da[i], "name"), rn)) return 1;
+  }
+  return 0;
+}
+static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (g_cvb_probe_id == id || g_unsup_probe || !nt_int(nt, id, "cvb_split", 0) || defer_refusals_at(c, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  if (!rn || !cget_builtin_arm_name(c, rn)) return 0;
+  int sv = g_cvb_probe_id, sv_tmp = g_tmp;
+  g_cvb_probe_id = id;
+  /* (the buffers live on the heap: the emission writes them after the
+     setjmp, and a longjmp back leaves an automatic object changed there
+     indeterminate, as poly_arm_probe's buffer) */
+  Buf *pre = sp_xcalloc(1, sizeof *pre), *body = sp_xcalloc(1, sizeof *body);
+  ArmProbe ap; arm_probe_begin(c, &ap, pre);
+  volatile int ok;
+  if (setjmp(g_unsup_recover) == 0) { emit_call(c, id, body); ok = 1; }
+  else ok = 0;
+  arm_probe_dropped(&ap);
+  arm_probe_end(c, &ap, 0);
+  g_tmp = sv_tmp;   /* (the dropped text's temps: the emission kept numbers its own) */
+  free(pre->p); free(pre);
+  free(body->p); free(body);
+  if (ok) emit_call(c, id, b);
+  else {
+    const char *nm = nt_str(nt, id, "name");
+    buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    emit_c_escaped(b, rn); buf_puts(b, "."); emit_c_escaped(b, nm ? nm : "");
+    buf_puts(b, " is not supported\"); ");
+    TyKind rt = comp_ntype(c, id);
+    if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
+    else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
+  }
+  g_cvb_probe_id = sv;
+  return 1;
+}
+
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (emit_call_builtin_split_arm(c, id, b)) return;
   if (upl_call_site(c, id)) {
     int sv = g_upl_wrapped;
     g_upl_wrapped = id;

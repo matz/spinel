@@ -1,0 +1,12 @@
+:own
+true
+"var:HOME:nil"
+"var:X:3"
+"opts:1:fancy"
+[10, 20]
+true
+[:a, [1, 2]]
+"mod:anything:3"
+builtins: undefined method 'nope' for class Builtins | :nope | [] | Builtins
+sub: undefined method 'nope' for class Sub | :nope | [1] | Sub
+own: undefined method 'b' for class Own | :b | [] | Own

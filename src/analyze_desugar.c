@@ -34257,6 +34257,67 @@ static int mm_set_intersects_bits(const ClsSet *s, const unsigned long long *bit
   }
   return 0;
 }
+/* `K.m(a)` on a class or module K of the program whose class-method chain
+   has no m but a method_missing of its own: `K.method_missing(:m, a)`, as
+   CRuby's dispatch has it (its super, in the hook, raises the NoMethodError
+   naming the class: desugar_method_missing_super). The call is rewritten in
+   place, as mm_call builds one: its name, the written name the message
+   reads, a Symbol in front of its arguments, visibility ignored (CRuby calls
+   a private method_missing too) and the reason mark. Only a receiver written
+   as a constant: a Class value an expression computes keeps its candidates
+   (comp_cmethod_candidates). A name Object or Module answers (`K.name`,
+   `K.send`) is theirs, as before. */
+int desugar_missing_cmethod_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, changed = 0, nhit = 0, *hit = NULL;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    int id = ids[i], r = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (r < 0 || !nm || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
+        nt_safe_nav(nt, id) || nt_str(nt, id, "send_blind")) continue;
+    /* (an assignment `K.x = v` answers v, not the hook: it keeps its refusal until it is held and reread as
+       the instance pass holds one) */
+    if (nt_int(nt, id, "attr_write", 0)) continue;
+    if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_module_method_known(nm)) continue;
+    int k = const_node_class_index(c, r);
+    if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) continue;
+    if (comp_cmethod_in_chain(c, k, nm, NULL) >= 0) continue;
+    if (comp_cmethod_in_chain(c, k, "method_missing", NULL) < 0) continue;
+    hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
+    hit[nhit++] = id;
+  }
+  /* (the rewrites once the walk is done: they add nodes) */
+  for (int i = 0; i < nhit; i++) {
+    int id = hit[i], mark = nt->count;
+    const char *nm = nt_str(nt, id, "name");
+    int args = nt_ref(nt, id, "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
+    for (int j = 0; j < an; j++) nv[j + 1] = av[j];
+    int sym = fwd_new_node_like(nt, id, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", nm);
+    comp_sym_intern(c, nm);
+    nv[0] = sym;
+    if (args < 0) nt_node_set_ref(nt, id, "arguments", args = fwd_new_node_like(nt, id, "ArgumentsNode"));
+    nt_node_set_arr(nt, args, "arguments", nv, an + 1);
+    free(nv);
+    nt_node_set_str(nt, id, "written_name", nm);
+    nt_node_set_str(nt, id, "name", "method_missing");
+    nt_set_ignore_visibility(nt, id, 1);
+    mm_why_mark(nt, id, MM_WHY_NONE);
+    nt_node_set_int(nt, id, "mm_split", 1);
+    comp_grow_node_arrays(c);
+    for (int j = mark; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[id];
+      if (c->node_cbody && j < c->node_cap && id < c->node_cap) c->node_cbody[j] = c->node_cbody[id];
+    }
+    changed = 1;
+  }
+  free(hit);
+  return changed;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;

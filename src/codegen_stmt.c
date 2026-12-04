@@ -3485,6 +3485,14 @@ void emit_poly_user_handle(Compiler *c, int v, Buf *b) {
   if (is_to_s_name(conv)) buf_printf(b, "; _t%d ? _t%d : sp_String_new_shared(sp_str_frozen_empty); })", t, t);
   else buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); _t%d; })", t, conv, t);
 }
+/* Is local read v one of a boxed local (its slot an sp_RbVal), whose box
+   holds the String's handle where v's value is a String? */
+static int strbuf_boxed_local_read(Compiler *c, int v) {
+  const char *vn = nt_str(c->nt, v, "name");
+  LocalVar *vl = vn ? scope_local(comp_scope_of(c, v), vn) : NULL;
+  return vl && vl->type == TY_POLY;
+}
+
 /* `s.dup` (1) or `s.clone` (2) on a String, the builtin's: no argument, no
    block, and no method of the program's reached; 0 for any other value. */
 static int strbuf_dup_call(Compiler *c, int v) {
@@ -3681,6 +3689,15 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
        a mutation through either shows in the other (#3941) */
     /* (one representation: the read can be of any face) */
     buf_puts(b, "SP_STR_HDL("); emit_expr(c, v, b); buf_puts(b, ")");
+  }
+  /* a boxed local's read (one an is_a? guard narrows, too): its box
+     already holds the String's handle. Read as the bytes, the box was
+     unboxed and SP_STR_HDL found their owner again. */
+  else if (nt_kind(c->nt, v) == NK_LocalVariableReadNode && strbuf_boxed_local_read(c, v)) {
+    Buf lvb; memset(&lvb, 0, sizeof lvb);
+    emit_local_ref(c, v, nt_str(c->nt, v, "name"), &lvb);
+    buf_printf(b, "sp_poly_as_strbuf(%s)", lvb.p ? lvb.p : "");
+    free(lvb.p);
   }
   else {
     /* a value-position append chain over a shared base: run the chain (it

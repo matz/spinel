@@ -465,7 +465,7 @@ static void order_tree_mark(const Compiler *c, OrderFacts *f) {
   f->par = sp_xmalloc(sizeof *f->par * (size_t)(n + 1));
   f->inblk = sp_xcalloc((size_t)n + 1, 1);
   for (int i = 0; i < n; i++) f->par[i] = -2;
-  int nroots = nt->nfile_roots ? nt->nfile_roots : 1;
+  int nroots = nt_nroots(nt);
   for (int r = 0; r < nroots + 2 * c->nscopes; r++) {
     int x = r < nroots ? nt_root(nt, r)
           : (r - nroots) % 2 ? c->scopes[(r - nroots) / 2].body : c->scopes[(r - nroots) / 2].def_node;

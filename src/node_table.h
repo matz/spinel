@@ -1551,7 +1551,7 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f);
    src/main.c sets them, spinel_parse.c defines them. A string is a path to
    write, or NULL. */
 typedef struct {
-  int debug, line_map, positions, warn_widen, check_stores,
+  int debug, line_map, warn_widen, check_stores,
       defer_refusals, emit_types_keep_c, strict_rbs, warn_verbose;
   const char *emit_types, *emit_rbs, *emit_symbol_map, *profile_symbol_map,
              *rbs_seed, *eval_path;
@@ -1559,7 +1559,6 @@ typedef struct {
 extern SpCliOpts g_opt;
 #define g_opt_debug              (g_opt.debug)
 #define g_opt_line_map           (g_opt.line_map)
-#define g_opt_positions          (g_opt.positions)
 #define g_opt_warn_widen         (g_opt.warn_widen)
 #define g_opt_check_stores       (g_opt.check_stores)
 #define g_opt_defer_refusals     (g_opt.defer_refusals)

@@ -4973,7 +4973,10 @@ static int vk_param_kind(Compiler *c, Scope *sc, const char *nm, int depth) {
     /* (a send or a method object reaches it by a name no call spells) */
     if (!un || !sp_streq(un, sc->name)) { k = VK_ANY; break; }
     vk_ty(c, nt_ref(nt, u, "receiver"));   /* (the target is read off it) */
-    if (backprop_call_target(c, u) != mi) continue;
+    /* (a call on a boxed receiver binds no one method, and its dispatch
+       may reach this one: `[K.new, 1][0].put("s")`) */
+    int tgt = backprop_call_target(c, u);
+    if (tgt != mi && (tgt >= 0 || nt_ref(nt, u, "receiver") < 0 || infer_type(c, nt_ref(nt, u, "receiver")) != TY_POLY)) continue;
     int an; const int *av = nt_call_args(nt, u, &an);
     if (nt_ref(nt, u, "block") >= 0 || an != sc->nparams) { k = VK_ANY; break; }
     for (int q = 0; q < an && k != VK_ANY; q++)
@@ -5559,6 +5562,46 @@ static void vk_keep_answer(Compiler *c, int n, int val) {
   VkKept *e = &vk_kept[n];
   e->round = vk_round; e->len = vk_log.n; e->val = val; e->stage = vk_stage();
   e->edits = c->nt->edits; e->count = c->nt->count;
+}
+static int value_kind(Compiler *c, int n);
+/* Is `v` a read of a method's required parameter every call of which
+   passes a value of one scalar kind or another (`put(3.0)`, `put("s")`),
+   no container? A splice stores such a value as one element. */
+static int boxed_param_scalars_only(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode || nt_int(nt, v, "depth", 0) != 0) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = nm ? comp_scope_of(c, v) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || !lv->is_param || lv->is_block_param || sc->def_node < 0 || !sc->name || sc->rest_idx >= 0 ||
+      sc->kwrest_idx >= 0 || sc->nrequired != sc->nparams || comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0)
+    return 0;
+  int mi = (int)(sc - c->scopes), pk = -1;
+  for (int q = 0; q < sc->nparams; q++) {
+    if (sc->pdefault && sc->pdefault[q] >= 0) return 0;
+    if (sc->pnames[q] && sp_streq(sc->pnames[q], nm)) pk = q;
+  }
+  if (pk < 0 || vk_spelled(c, mi)) return 0;
+  int ncand = 0, seen = 0;
+  const int *cand = vk_call_candidates(c, mi, &ncand);
+  for (int i = 0; i < ncand; i++) {
+    int u = cand[i];
+    if (nt_kind(nt, u) != NK_CallNode) continue;
+    const char *un = nt_str(nt, u, "name");
+    if (!un || !sp_streq(un, sc->name)) return 0;
+    int tgt = backprop_call_target(c, u), r = nt_ref(nt, u, "receiver");
+    if (tgt != mi && (tgt >= 0 || r < 0 || infer_type(c, r) != TY_POLY)) continue;
+    int an; const int *av = nt_call_args(nt, u, &an);
+    if (nt_ref(nt, u, "block") >= 0 || an != sc->nparams) return 0;
+    for (int q = 0; q < an; q++)
+      if (nt_kind(nt, av[q]) == NK_SplatNode || nt_kind(nt, av[q]) == NK_KeywordHashNode ||
+          nt_kind(nt, av[q]) == NK_BlockArgumentNode) return 0;
+    int k = value_kind(c, av[pk]);
+    if (k < 0 || vk_is_set(k) || vk_lvl(k) != 0 || (k & VK_BASE_MASK) == VK_EMPTY) return 0;
+    seen = 1;
+  }
+  return seen;
 }
 static int value_kind(Compiler *c, int n) {
   /* The answers kept from the last question hold for the round of the
@@ -6524,6 +6567,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         is_idx_write = 1; is_splice = 1; vt = splice_incoming_elem(c, id, argv[2]);
         vnode = argv[2];
         splice_arr = ty_is_array(infer_type(c, argv[2])) && vt != TY_POLY_ARRAY;
+        /* (a boxed value its sources say is no container goes in as one
+           element, as a store of it does; one that may be an Array is
+           spliced in by its elements at run time) */
+        if (vt == TY_POLY && infer_type(c, argv[2]) == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt)) {
+          bx = (BoxedSt){ BOXED_STORE_LAZY, 0, argv[2], 0 };
+          bx_resolve_for(c, &bx, recv);
+          if (bx.how == BOXED_STORE_KIND ? vk_is_set(bx.fit) || vk_lvl(bx.fit) != 0
+                                          : !boxed_param_scalars_only(c, argv[2])) bx.how = BOXED_STORE_NONE;
+        }
       }
       else if (name && sp_streq(name, "fill") && an >= 1 && an <= 3 &&
                nt_ref(nt, id, "block") < 0) {

@@ -2284,9 +2284,15 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int *atmp = NULL, *bxtmp = NULL;
     char (*bxref)[24] = NULL;
     if (bam_rest) {
-      atmp = (int *)sp_xcalloc(1, sizeof(int));
-      atmp[0] = emit_bm_flat_args(c, argv, argc, b);
+      /* (a target with a keyword rest after its rest, a wrapper that hands
+         keywords on: the site's keywords go to it as a Hash, the rest of the
+         arguments to the rest) */
+      int kwr = tm->kwrest_idx >= 0 && tm->kwrest_idx == tm->rest_idx + 1 && tm->nparams == tm->kwrest_idx + 1;
+      int kwh = kwr ? nt_argv_kwh(nt, argv, argc) : -1;
+      atmp = (int *)sp_xcalloc(2, sizeof(int));
+      atmp[0] = emit_bm_flat_args(c, argv, kwh >= 0 ? argc - 1 : argc, b);
       eargc = 1;
+      if (kwr) atmp[eargc++] = emit_kwrest_collect(c, tm, kwh, -1, TY_UNKNOWN, nt_ref(nt, id, "arguments"));
       goto bm_emit_call;
     }
     if (bop_flat) {

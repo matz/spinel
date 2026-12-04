@@ -25280,7 +25280,7 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
       /* the FIRST offending literal decides the message, as a real call
          validates arguments in order */
       int off = -1; NodeKind offk = (NodeKind)0;
-      int kwop = !sp_streq(nn, "round") && !sp_streq(nn, "step") && !sp_streq(nn, "clamp") && !sp_streq(nn, "between?");
+      int kwop = !sp_streq(nn, "round") && !sp_streq(nn, "step");
       for (int a = 0; a < nc && off < 0; a++) {
         if (nv[a] < 0) continue;
         NodeKind ak = nt_kind(nt, nv[a]);

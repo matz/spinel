@@ -1,0 +1,20 @@
+["a", "b"]
+2
+26
+66
+"abc"
+[1, 4, 7, 10]
+["a", "b"]
+["a", "b"]
+["a", "b"]
+["a\n", "b\n"]
+["a\nb\n"]
+["s", [1], {y: 2}]
+["s", [3], {}]
+["t", [4], {z: 5}]
+20
+30
+26
+2
+"comparison of Integer with Hash failed"
+"comparison of Integer with Hash failed"

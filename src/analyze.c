@@ -10532,6 +10532,7 @@ static int spl_recv_clone(Compiler *c, NodeTable *nt, int recv, int as) {
 }
 static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
                                     int sp_at, int ex, const int *range);
+static void split_kwsplat_calls(Compiler *c, int from);
 /* The sites bam_call_argc counts, resolved once per desugar_builtin_method_obj
    run: which Method nodes the receiver of each Method#call / #[] / #=== and
    each block argument can hold (method_recv_nodes) does not depend on the
@@ -10604,6 +10605,15 @@ static void bam_tab_build(Compiler *c) {
     bam_tab_add(recv, id);
     for (int j = 0; j < nmn; j++) if (mns[j] != recv) bam_tab_add(mns[j], id);
     free(mns);
+    /* (`m.to_proc.call(..)` is a call of m's too: its keywords reach the wrapper) */
+    const char *rn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+    int rr = rn && sp_streq(rn, "to_proc") && nt_ref(nt, recv, "arguments") < 0 ? nt_ref(nt, recv, "receiver") : -1;
+    if (rr >= 0) {
+      nmn = method_recv_nodes(c, rr, &mns);
+      bam_tab_add(rr, id);
+      for (int j = 0; j < nmn; j++) if (mns[j] != rr) bam_tab_add(mns[j], id);
+      free(mns);
+    }
   }
   /* `case x when m` calls m with x, a site of one argument: kept as
      -2 - x, the subject node */
@@ -10622,9 +10632,13 @@ static void bam_tab_build(Compiler *c) {
     }
   }
 }
+/* Set by bam_call_argc: some site passes keywords (a trailing `k: v` or
+   `**h`), which the wrapper takes as keywords and hands on as such */
+static int bam_sites_kw;
 static int bam_call_argc(Compiler *c, int mnode, int *passed) {
   const NodeTable *nt = c->nt;
   int n = -1, vary = 0;
+  bam_sites_kw = 0;
   if (bam_tab.nodes < 0) bam_tab_build(c);
   if (passed) *passed = mnode >= 0 && mnode < bam_tab.nodes ? ((char *)bam_tab.passed)[mnode] : 0;
   /* the sites whose receiver can hold this Method, and those whose receiver
@@ -10638,6 +10652,8 @@ static int bam_call_argc(Compiler *c, int mnode, int *passed) {
     int an = subj >= 0 ? 1 : 0;
     const int *av = subj >= 0 ? &subj : argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
     int np = 0;
+    /* (a trailing keyword hash is keywords, not a positional: bam_sites_kw) */
+    if (subj < 0 && an > 0 && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode) { bam_sites_kw = 1; an--; }
     for (int k = 0; k < an; k++) {
       const char *aty = av[k] >= 0 ? nt_type(nt, av[k]) : NULL;
       NodeKind ak = nt_kind(nt, av[k]);
@@ -10690,9 +10706,16 @@ static int bam_call_argc(Compiler *c, int mnode, int *passed) {
    required parameters forwarded as they are, or for BAM_VARIADIC one rest
    splatted into the call; `blk` adds a `&__bam_b` the call's block is bound
    to */
+static void bam_wrapper_params_kw(NodeTable *nt, const char *recv_param, int nfwd, int blk, int kw,
+                                  int *params_out, int *args_out);
 static void bam_wrapper_params(NodeTable *nt, const char *recv_param, int nfwd, int blk,
                                int *params_out, int *args_out) {
-  int preqs[9], areads[8], nreq = 0, nargs = 0;
+  bam_wrapper_params_kw(nt, recv_param, nfwd, blk, 0, params_out, args_out);
+}
+/* ...and with kw, a keyword rest `**__bam_k` handed on as keywords */
+static void bam_wrapper_params_kw(NodeTable *nt, const char *recv_param, int nfwd, int blk, int kw,
+                                  int *params_out, int *args_out) {
+  int preqs[9], areads[10], nreq = 0, nargs = 0;
   if (recv_param) {
     preqs[nreq] = nt_new_node(nt, "RequiredParameterNode");
     nt_node_set_str(nt, preqs[nreq++], "name", recv_param);
@@ -10722,6 +10745,16 @@ static void bam_wrapper_params(NodeTable *nt, const char *recv_param, int nfwd, 
     int bp = nt_new_node(nt, "BlockParameterNode");
     nt_node_set_str(nt, bp, "name", "__bam_b");
     nt_node_set_ref(nt, params, "block", bp);
+  }
+  if (kw) {
+    int kp = nt_new_node(nt, "KeywordRestParameterNode");
+    nt_node_set_str(nt, kp, "name", "__bam_k");
+    nt_node_set_ref(nt, params, "keyword_rest", kp);
+    int as = nt_new_node(nt, "AssocSplatNode");
+    nt_node_set_ref(nt, as, "value", ast_lvar_read(nt, "__bam_k"));
+    int kh = nt_new_node(nt, "KeywordHashNode");
+    nt_node_set_arr(nt, kh, "elements", &as, 1);
+    areads[nargs++] = kh;
   }
   *params_out = params;
   *args_out = -1;
@@ -11799,6 +11832,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
        or when they disagree def __bam_<id>(__bam_r, *__bam_a) = __bam_r.<sym>(*__bam_a) */
     int passed = 0;
     int sites = bam_call_argc(c, id, &passed);
+    /* (a site passing keywords: the wrapper takes any count and the keywords, and hands both on) */
+    int sites_kw = bam_sites_kw && !binop;
     if (passed == 2 && !reopen_def) passed = 0;
     /* an Array or a String, or an instance of a subclass of either, whose [] takes a start and a length too */
     int slice_recv = ty_is_array(rt) || rt == TY_STRING || (sub_bcls && (sp_streq(sub_bcls, "Array") || sp_streq(sub_bcls, "String")));
@@ -11858,15 +11893,17 @@ static int desugar_builtin_method_obj(Compiler *c) {
       if (rpn >= 0) nt_arr(nt, rpn, "keywords", &rkn);
       if (rkn == 0 && rs->kwrest_idx < 0)
         nfwd = rs->rest_idx < 0 && rs->nrequired == rs->nparams ? rs->nrequired : BAM_VARIADIC;
+      /* (one with keywords takes any count and the keywords, and hands both on) */
+      else { nfwd = BAM_VARIADIC; sites_kw = 1; }
     }
-    if (nfwd > 8) nfwd = BAM_VARIADIC;
+    if (nfwd > 8 || sites_kw) nfwd = BAM_VARIADIC;
     if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
-    int params, cargs;
+    int params, cargs, wbase = nt->count;
     /* the wrapper always takes `&__bam_b`: a Method that escapes the sites
        bam_call_argc can trace (kept in an Array, read back boxed) is called
        through the boxed lanes, which carry the call's block where a
        wrapper without the parameter dropped it */
-    bam_wrapper_params(nt, "__bam_r", nfwd, 1, &params, &cargs);
+    bam_wrapper_params_kw(nt, "__bam_r", nfwd, 1, sites_kw, &params, &cargs);
     int rread = ast_lvar_read(nt, "__bam_r");
     if (poly_self) {
       int zero = nt_new_node(nt, "IntegerNode");
@@ -12035,7 +12072,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* the builtin takes the rest by its run-time length, as any
        `recv.m(*a)` of a range of counts does (the splat expansion ran
        before this wrapper existed) */
-    if (nfwd == BAM_VARIADIC && kfn_arm) {
+    if (nfwd == BAM_VARIADIC && sites_kw) {
+      /* (with the keywords: the call without them where none were given and
+         with them where some were, as a written `r.m(*a, **k)` is split, each
+         taking the rest by its length; the block lane's clone among them) */
+      split_kwsplat_calls(c, wbase);
+      expand_static_splat_args(c, wbase, nt->count);
+    }
+    else if (nfwd == BAM_VARIADIC && kfn_arm) {
       /* the scope walk's own splat pass may already have dispatched the
          call (its arguments are -1 then): dispatching it a second time
          treats the first pass's dispatch expression as the receiver */
@@ -12054,8 +12098,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
         if (bsp >= 0) splat_dispatch_on_length(c, bcall, &bsp, 1, 0, nt_ref(nt, bsp, "expression"), NULL);
       }
     }
-    /* (Kernel's arm, as a receiverless capture's wrapper call takes the rest) */
-    if (nfwd == BAM_VARIADIC && kfn_else >= 0) expand_static_splat_args(c, kfn_else, kfn_else + 1);
+    /* (Kernel's arm, as a receiverless capture's wrapper call takes the rest;
+       with keywords, the split above took it in, made after wbase) */
+    if (nfwd == BAM_VARIADIC && !sites_kw && kfn_else >= 0) expand_static_splat_args(c, kfn_else, kfn_else + 1);
     /* the `&__bam_b` arm and the no-block arm may answer different value
        types (an Enumerator beside each's iterated answer): the body's
        if-expression already joins them, so the wrapper keeps the inferred

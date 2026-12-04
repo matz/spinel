@@ -4346,6 +4346,7 @@ int method_value_leaves(Compiler *c, int mi, int *out, int cap);
 static int value_leaves(Compiler *c, int n, int *out, int nout, int cap);
 static int ivar_class_line(Compiler *c, int k, int up);
 static int push_chain_base(Compiler *c, int recv);
+static int literal_proc_called(Compiler *c, int v, int *body);
 enum { VK_ANY = -1, VK_PENDING = -2, VK_UNSETTLED = -3 };
 #define VK_BASE_MASK ((1 << 26) - 1)
 static int vk_lvl(int v) { return (v >> 26) & 3; }
@@ -5666,6 +5667,19 @@ static int store_recv_target(Compiler *c, int recv) {
                              nt_kind(nt, recv1) == NK_InstanceVariableWriteNode))
     return recv1;
   return recv;
+}
+/* Is `recv`, a store's receiver, an expression that hands on an Array it
+   is given rather than one it builds: a tap or a then with a literal block
+   (the block's own value for then), or a conditional or a sequence? */
+static int store_recv_passes_value(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, recv);
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_ParenthesesNode) return 1;
+  if (k != NK_CallNode) return 0;
+  int blk = nt_ref(nt, recv, "block");
+  const char *nm = nt_str(nt, recv, "name");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm || nt_ref(nt, recv, "receiver") < 0) return 0;
+  return sp_streq(nm, "tap") || is_then_alias(nm);
 }
 static int push_chain_base(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
@@ -7055,6 +7069,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
       continue;
     }
+    else if ((is_push || (is_idx_write && !is_splice && kt == TY_INT)) && !concat_scalar &&
+             store_recv_passes_value(c, recv)) {
+      /* `a.tap { } << :k`, `a.then { |e| e }[1] = :k`, `(c ? b : [2.5]) << :k`:
+         the Arrays the receiver can answer take the store, as a store
+         through a local holding them does */
+      changed |= is_push ? push_escape_widen_each(c, id, recv, is_push, (TyKind)vt)
+                         : push_escape_widen(c, id, recv, 1, (TyKind)vt);
+      continue;
+    }
     else if ((is_push || is_idx_write) && rk == NK_CallNode &&
              nt_ref(nt, recv, "block") < 0) {
       /* `getter_method << x` / `getter_method[k] = v` where the getter
@@ -7063,7 +7086,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       int recv_args = nt_ref(nt, recv, "arguments");
       int recv_argc = 0;
       if (recv_args >= 0) nt_arr(nt, recv_args, "arguments", &recv_argc);
-      if (recv_argc != 0) { changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt) | dyn_cget_store_widen(c, id, recv, is_idx_write && !is_push, is_splice, (TyKind)kt, (TyKind)vt); continue; }
+      if (recv_argc != 0) {
+        changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt) | dyn_cget_store_widen(c, id, recv, is_idx_write && !is_push, is_splice, (TyKind)kt, (TyKind)vt);
+        /* (an element store at an Integer index widens them as a push does:
+           `lambda { |q| q }.(a)[1] = 2.5`) */
+        if (!is_push && is_idx_write && !is_splice && kt == TY_INT && literal_proc_called(c, recv, &(int){0}) >= 0)
+          changed |= push_escape_widen(c, id, recv, 1, (TyKind)vt);
+        continue;
+      }
       const char *mname = nt_str(nt, recv, "name");
       if (!mname) continue;
       /* The class the getter belongs to: the RECEIVER's when the push names one
@@ -11539,6 +11569,64 @@ static int src_walk_poly_call(Compiler *c, int v, const char *cn, int apply, Src
    none of these, and answers 0: the call site refuses it. The methods and
    the ivar slots being walked are on st (SrcWalk), and a call back into one
    of them, or a value of one, answers what it does. */
+/* Is `leaf`, a value of the block of `v.then { |e| ... }`, a read of the
+   block's first parameter, which the receiver binds? */
+const char *block_param_name(Compiler *c, int block, int idx);
+static int then_block_param_leaf(Compiler *c, int call, int leaf) {
+  const NodeTable *nt = c->nt;
+  leaf = nt_paren_single(nt, leaf);
+  if (leaf < 0 || nt_kind(nt, leaf) != NK_LocalVariableReadNode || nt_int(nt, leaf, "depth", 0) != 0) return 0;
+  const char *pn = block_param_name(c, nt_ref(nt, call, "block"), 0);
+  return pn && sp_streq(pn, nt_str(nt, leaf, "name"));
+}
+/* The block or lambda literal `v` calls, `proc { ... }.call(a)`,
+   `lambda { ... }.(a)`, `-> (e) { ... }[a]`, with its body in *body;
+   -1 for any other call. */
+static int literal_proc_called(Compiler *c, int v, int *body) {
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_str(nt, v, "name");
+  int r = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
+  if (!cn || r < 0 || nt_ref(nt, v, "block") >= 0 ||
+      !(sp_streq(cn, "call") || sp_streq(cn, "()") || sp_streq(cn, "[]") || sp_streq(cn, "yield") || sp_streq(cn, "===")))
+    return -1;
+  int fn = -1;
+  if (nt_kind(nt, r) == NK_LambdaNode) fn = r;
+  else if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "arguments") < 0) {
+    const char *pn = nt_str(nt, r, "name");
+    int pr = nt_ref(nt, r, "receiver"), pb = nt_ref(nt, r, "block");
+    if (pb < 0 || nt_kind(nt, pb) != NK_BlockNode || !pn) return -1;
+    if (pr < 0 ? !(sp_streq(pn, "proc") || sp_streq(pn, "lambda")) || an_user_defines_method(c, pn)
+               : !(sp_streq(pn, "new") && nt_kind(nt, pr) == NK_ConstantReadNode && sp_streq(nt_str(nt, pr, "name"), "Proc")))
+      return -1;
+    fn = pb;
+  }
+  if (fn < 0) return -1;
+  *body = nt_ref(nt, fn, "body");
+  return fn;
+}
+/* The index of the parameter of block or lambda `fn` that `leaf` reads
+   (its own scope's read), or -1. */
+static int proc_param_leaf(Compiler *c, int fn, int leaf) {
+  const NodeTable *nt = c->nt;
+  leaf = nt_paren_single(nt, leaf);
+  if (leaf < 0 || nt_kind(nt, leaf) != NK_LocalVariableReadNode || nt_int(nt, leaf, "depth", 0) != 0) return -1;
+  const char *ln = nt_str(nt, leaf, "name");
+  /* (a lambda's `-> (q) { }` holds its ParametersNode itself) */
+  int lp = nt_ref(nt, fn, "parameters");
+  if (lp >= 0 && nt_kind(nt, lp) == NK_ParametersNode) {
+    int n = 0;
+    const int *reqs = nt_arr(nt, lp, "requireds", &n);
+    for (int i = 0; i < n; i++)
+      if (ln && sp_streq(nt_str(nt, reqs[i], "name"), ln)) return i;
+    return -1;
+  }
+  for (int i = 0; i < 9; i++) {
+    const char *pn = block_param_name(c, fn, i);
+    if (!pn) return -1;
+    if (ln && sp_streq(pn, ln)) return i;
+  }
+  return -1;
+}
 static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st, int depth) {
   const NodeTable *nt = c->nt;
   v = nt_paren_single(c->nt, v);
@@ -11558,6 +11646,19 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
   }
   if (!ty_is_array(vt) || ty_is_ptr_array(vt)) return 0;
   if (is_fresh_array(c, v)) return pinned && !apply;
+  /* a conditional or a sequence: each array an arm can answer
+     (`(b.empty? ? [2.5] : b) << :k`) */
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_ParenthesesNode) {
+    int bl[16];
+    int n = value_leaves_ex(c, v, bl, 0, 16, VL_NIL), ch = 0;
+    if (n <= 0 || (n == 1 && bl[0] == v)) return 0;
+    for (int i = 0; i < n; i++) {
+      int got = array_src_walk(c, bl[i], pinned, apply, st, depth + 1);
+      if (!apply && !got) return 0;
+      ch |= got;
+    }
+    return apply ? ch : 1;
+  }
   /* an element read out of a local every write of which is a literal of
      array literals, and nothing stores into: those rows are the value */
   if (k == NK_CallNode) {
@@ -11658,12 +11759,34 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
     int n = value_leaves(c, nt_ref(nt, tblk, "body"), bl, 0, 16), ch = 0;
     if (n <= 0) return 0;
     for (int i = 0; i < n; i++) {
-      int got = array_src_walk(c, bl[i], pinned, apply, st, depth + 1);
+      /* (the block's own parameter, `then { |e| e }`, is the receiver) */
+      int leaf = then_block_param_leaf(c, v, bl[i]) ? nt_ref(nt, v, "receiver") : bl[i];
+      int got = array_src_walk(c, leaf, pinned, apply, st, depth + 1);
       if (!apply && !got) return 0;
       ch |= got;
     }
     return apply ? ch : 1;
   }
+  /* `proc { |e| e }.call(a)`: the literal's values, a parameter's read the
+     argument it binds */
+  { int body = -1, fn = mi < 0 ? literal_proc_called(c, v, &body) : -1;
+    if (fn >= 0) {
+      int bl[16], an = 0;
+      const int *av = nt_call_args(nt, v, &an);
+      int n = body >= 0 ? value_leaves(c, body, bl, 0, 16) : -1, ch = 0;
+      if (n <= 0) return 0;
+      for (int i = 0; i < n; i++) {
+        int leaf = bl[i], pi = proc_param_leaf(c, fn, leaf);
+        if (pi >= 0) {
+          if (pi >= an || nt_kind(nt, av[pi]) == NK_SplatNode) return 0;
+          leaf = av[pi];
+        }
+        int got = array_src_walk(c, leaf, pinned, apply, st, depth + 1);
+        if (!apply && !got) return 0;
+        ch |= got;
+      }
+      return apply ? ch : 1;
+    } }
   if (mi < 0) {
     int pg = src_walk_poly_call(c, v, cn, apply, st, depth);
     return pg >= 0 ? pg : 0;

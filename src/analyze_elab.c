@@ -4572,6 +4572,10 @@ static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrB
       (!kw && !ukw && an_user_method_reaches(c, nt_str(c->nt, node, "name"), 1)) ||
       (!ukw && (lr_body_self_unsure(c, x, lr_body_cmethod(c->nt, par, n, node), cls) || lr_body_dsm_unsure(c, x, node))) ||
       (call == LR_ALIAS ? lr_body_def_word(c, par, n, node) != 0 : !rm_or_un && lr_body_def_vis(c, par, n, node, sg) != BVIS_PUBLIC) ||
+      /* (a removal where the program defines method_missing: the entry's else arm and the presence readers answer
+         from the table there, as for a word (lr_body_word_barred), so a call after the removal would reach the
+         method, not method_missing; the removal keeps the form it has where the record holds no versions) */
+      (rm_or_un && x->mm) ||
       (!sg && x->osg))
     return 1;
   if (sg) return 0;   /* (before the memo, which is of a node's instance side) */

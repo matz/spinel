@@ -26446,6 +26446,12 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
                       : (ty_is_numeric(rt)) ? "Numeric" : NULL;
       int rci = rcn ? comp_builtin_class_named(c, rcn) : -1;
       if (rci >= 0 && comp_method_in_class(c, rci, name) >= 0) return 1;
+      /* ...and on an instance of the program's subclass of one, which
+         calls the reopening's method the same way (emit_arysub_call):
+         `class Inq < Array` with Array#extract! named a function that
+         was never emitted, with a block or without one */
+      int sro = ty_is_object(rt) ? comp_arysub_reopen(c, ty_object_class(rt)) : -1;
+      if (sro >= 0 && comp_method_in_class(c, sro, name) >= 0) return 1;
       /* a receiver not typed yet (an ivar an empty literal seeds, `@arr =
          []`) may settle as one of them: the clone is made, a static
          function the C compiler drops when nothing calls it (#10719) */

@@ -9576,7 +9576,10 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
                                             int argc, const int *argv, const int *atmp,
                                             TyKind ret, int tv, int tr, int label, Buf *b) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!universal_object_method(name) || argc < 1 || argc > 2) return 0;
+  /* (and the Enumerable predicates, whose one argument is a pattern: a program class's own `none?` beside an Array
+     or a Hash in the receiver left only the class's arm, and the builtin's raised NoMethodError) */
+  int pred = sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
+  if (!(universal_object_method(name) || pred) || argc < 1 || argc > 2) return 0;
   if (nt_kind(nt, argv[0]) != NK_SplatNode) return 0;
   if (argc == 2) {
     if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;

@@ -568,6 +568,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_deep_call_chain_that_defines.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_deep_call_chain_that_defines.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_file_load_in_a_method.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_file_load_in_a_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_file_load_in_a_method.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_file_load_in_a_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_name_a_builtin_runs_a_stored_block.rb [default] rc=1
 spinel: test/reject/class_macro_after_alias_name_a_builtin_runs_a_stored_block.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

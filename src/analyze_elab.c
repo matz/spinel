@@ -5277,7 +5277,8 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
     NK_DefNode, NK_AliasMethodNode, NK_AliasGlobalVariableNode, NK_UndefNode, NK_YieldNode,
     NK_SuperNode, NK_ForwardingSuperNode, NK_ForwardingArgumentsNode, NK_GlobalVariableWriteNode,
     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode, NK_GlobalVariableOperatorWriteNode,
-    NK_GlobalVariableTargetNode };
+    NK_GlobalVariableTargetNode,
+    NK_LoadNode };   /* (a require or require_relative the parse made a LoadNode: its file's top level may run when the body does) */
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);

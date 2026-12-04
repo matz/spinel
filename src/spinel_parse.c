@@ -4005,6 +4005,7 @@ struct SpGraphFile {
   char *text;
   size_t text_len;
   char *owned_path;       /* heap path for pre-parsed files (e.g. autoload), NULL otherwise */
+  int read_tier;          /* SP_LIB_* tier used when text was prepared */
   SpSrcFile src;
   int read;               /* text and src are set */
   char *data_text;        /* synthetic BEGIN prelude when entry file reads DATA */
@@ -5742,19 +5743,24 @@ static int sp_load_parses(SpLoadGraph *g, int from, const char *path, SpGraphFil
   int tier;
   if (!sp_load_find(g, from, path[0] == '/', path, found, sizeof found, &tier)) return 1;
   char *canon = sp_canonical_path(found);
+  int existing = -1;
   for (int i = 0; i < g->nfile; i++) {
-    if (strcmp(g->file[i], canon) == 0 && i < g->gfcap && g->gf[i] && g->gf[i]->read) {
-      free(canon);
-      return 1;
+    if (strcmp(g->file[i], canon) == 0) {
+      if (i < g->gfcap && g->gf[i] && g->gf[i]->read) { free(canon); return 1; }
+      existing = i;
+      break;
     }
   }
+  int eff_tier = existing >= 0 ? sp_tier_merge(sp_load_tier(g, existing), tier) : tier;
+  const char *decl_path = existing >= 0 ? g->found[existing] : found;
   size_t tlen = 0;
-  char *text = sp_lib_text_appended(read_file_len(found, &tlen), &tlen, found, tier);
+  char *text = sp_lib_text_appended(read_file_len(found, &tlen), &tlen, decl_path, eff_tier);
   if (!text) { free(canon); return 1; }
   SpGraphFile *pre = sp_xcalloc(1, sizeof *pre);
   pre->text = text;
   pre->text_len = tlen;
   pre->owned_path = canon;
+  pre->read_tier = eff_tier;
   sp_src_file_parse(&pre->src, text, tlen, canon);
   pre->read = 1;
   if (pre->src.parser.error_list.size != 0) {
@@ -6323,15 +6329,25 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
   const char *path = f ? g->file[f] : source_file;
   SpGraphFile *r = sp_graph_rec(g, f);
   size_t tlen = r->text_len;
-  if (!r->read) {
+  int tier = sp_load_tier(g, f);
+  if (!r->read || (r->read_tier < SP_LIB_BUILTIN && tier >= SP_LIB_BUILTIN)) {
+    if (r->read) {
+      sp_src_file_free(&r->src);
+      free(r->text);
+      free(r->owned_path);
+      r->owned_path = NULL;
+      r->read = 0;
+    }
     /* (a library of the compiler's has its declarations appended, by the
        tier the require that found the file gave it, and beside the path the
        require found it at: a package file that is a symlink has its
        declarations beside the link) */
-    char *text = sp_lib_text_appended(read_file_len(path, &tlen), &tlen, f ? g->found[f] : source_file, sp_load_tier(g, f));
+    tlen = 0;
+    char *text = sp_lib_text_appended(read_file_len(path, &tlen), &tlen, f ? g->found[f] : source_file, tier);
     if (!text) { fprintf(stderr, "spinel_parse: cannot open '%s'\n", path); return 0; }
     r->text = text;
     r->text_len = tlen;
+    r->read_tier = tier;
     sp_src_file_parse(&r->src, text, tlen, path);
     r->read = 1;
   }

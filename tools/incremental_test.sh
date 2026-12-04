@@ -100,9 +100,10 @@ if command -v sha256sum > /dev/null 2>&1; then sha() { sha256sum | cut -c1-64; }
 elif command -v shasum > /dev/null 2>&1; then sha() { shasum -a 256 | cut -c1-64; }
 elif sha256 -r < /dev/null > /dev/null 2>&1; then sha() { sha256 -r | cut -c1-64; }
 else sha() { cksum -n -a sha256 | cut -c1-64; }; fi
-# touch_days FILE N: set FILE's mtime N days back (GNU and BSD date)
+# touch_days FILE N: set FILE's mtime N days back (GNU, FreeBSD and OpenBSD date)
 touch_days() {
-  ts=$(date -d "$2 days ago" +%Y%m%d%H%M 2>/dev/null || date -v-"$2"d +%Y%m%d%H%M)
+  ts=$(date -d "$2 days ago" +%Y%m%d%H%M 2>/dev/null || date -v-"$2"d +%Y%m%d%H%M 2>/dev/null ||
+    date -r $(($(date +%s) - $2 * 86400)) +%Y%m%d%H%M)
   touch -t "$ts" "$1"
 }
 
@@ -385,12 +386,15 @@ w13=$w7
 pf=$(awk 'NR>2 && $4 == "program" {print $2; exit}' "$w13/units.txt" 2>/dev/null)
 o=0; detail="no program unit kept"
 if [ -n "$pf" ]; then
-  cl=$(cat "$T"/cc.log.* | grep -F "'$w13/$pf'" | grep -- '-frandom-seed=' | head -1)
+  # (on OpenBSD the unit is cc's stdin, and only its hash names it)
+  h=${pf#unit_}; h=${h%.c}
+  cl=$(cat "$T"/cc.log.* | grep -F -- "'-frandom-seed=$h" | head -1)
   mkdir -p "$T/r1" "$T/r2/deeper"
   cp -R "$w13" "$T/r1/w"; cp -R "$w13" "$T/r2/deeper/w"
   for d in "$T/r1/w" "$T/r2/deeper/w"; do
     rm -f "$d/${pf%.c}.o"
     l=$(printf '%s\n' "$cl" | sed "s|$w13|$d|g")
+    case "$l" in *"'-' "*) l="$l < '$d/$pf'" ;; esac
     eval "cc $l" > "$T/r.err" 2>&1
   done
   o1=$T/r1/w/${pf%.c}.o; o2=$T/r2/deeper/w/${pf%.c}.o

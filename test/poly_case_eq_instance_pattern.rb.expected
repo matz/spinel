@@ -9,3 +9,5 @@ true
 :three matched
 4.0 no
 5 matched
+[1, 99, 2]
+true

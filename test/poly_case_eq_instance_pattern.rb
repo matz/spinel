@@ -32,3 +32,11 @@ mixed.each do |x|
   else puts "#{x.inspect} no"
   end
 end
+
+# an Array subclass's own === (its box carries the builtin Array's id)
+class Pat < Array
+  def ===(x) = include?(x) || x == 99
+end
+pat = Pat.new([1, 2])
+p [1, 3, 99, 2].grep(pat)
+p [[3, 99], 5][ARGV.size].any?(pat)

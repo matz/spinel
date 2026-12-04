@@ -1,0 +1,6 @@
+class ScrhWidget
+  def run_job: (untyped args) -> Thread?
+  def fiber_job: () -> Fiber
+  def random_job: () -> Random
+  def io_job: () -> IO?
+end

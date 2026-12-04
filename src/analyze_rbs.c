@@ -1475,7 +1475,8 @@ static void seed_warn_unknown_class(Compiler *c, int ci, const char *sep,
   size_t n = strlen(nm);
   if (n && nm[n - 1] == '?') nm[--n] = '\0';
   if (n > 10 && sp_streq(nm + n - 10, "_ptr_array")) nm[n - 10] = '\0';
-  if (builtin_class_id(nm) || seed_class_index(c, nm) >= 0) return;
+  /* (a builtin class with a value kind of its own, a Random, pins that kind) */
+  if (builtin_class_id(nm) || builtin_value_kind(nm) != TY_UNKNOWN || seed_class_index(c, nm) >= 0) return;
   fprintf(stderr, "warning: --rbs: %s%s%s: %s names no class of the program; the seed is ignored\n",
           ci >= 0 ? class_ruby_name(c, ci) : "", ci >= 0 ? sep : "", slot, nm);
 }
@@ -1828,12 +1829,19 @@ static int seed_ret_family(Compiler *c, TyKind t) {
      family of its own. activesupport's Time.current, declared
      `-> TimeWithZone`, answers Time.now when no zone is set, and the sp_Time
      reached the C compiler in an sp_TimeWithZone * function. (A Rational or
-     a Complex is left out: a number converts into them.) */
+     a Complex is left out: a number converts into them.) A Thread, a Fiber,
+     a Random and an IO are each a runtime handle (sp_thread *, sp_Fiber *,
+     sp_Random *, sp_File *) that no conversion makes another value: an Array
+     returned from a `-> Thread?` function reached the C compiler. */
   switch (t) {
     case TY_TIME: return 4;
     case TY_RANGE: return 5;
     case TY_FLOAT_RANGE: return 6;
     case TY_STR_RANGE: return 7;
+    case TY_THREAD: return 8;
+    case TY_FIBER: return 9;
+    case TY_RANDOM: return 10;
+    case TY_IO: return 11;
     default: return 0;
   }
 }
@@ -1872,6 +1880,10 @@ static const char *seed_ty_name_into(Compiler *c, TyKind t, char *buf, size_t n)
     case TY_PROC:   return "Proc";
     case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE: return "Range";
     case TY_TIME:   return "Time";
+    case TY_THREAD: return "Thread";
+    case TY_FIBER:  return "Fiber";
+    case TY_RANDOM: return "Random";
+    case TY_IO:     return "IO";
     case TY_POLY: case TY_UNKNOWN: return "untyped";
     default: break;
   }

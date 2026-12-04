@@ -4661,6 +4661,13 @@ static const char *sp_names_target_tag(const char *name) {
   return name[0] == '_' && name[1] == '_' ? "l:" : "m:";
 }
 
+enum {
+  SP_NAME_SEEN_M = 1u << 0,          /* "m:<cid>" emitted */
+  SP_NAME_SEEN_C = 1u << 1,          /* "c:<cid>" emitted */
+  SP_NAME_SEEN_U = 1u << 2,          /* "u:<cid>" emitted */
+  SP_NAME_CALL_PLAIN = 1u << 3       /* call name has no lowering/reflection/eval hook */
+};
+
 typedef struct {
   SpNames *s;
   const pm_parser_t *p;
@@ -4671,11 +4678,28 @@ typedef struct {
   int in_bo;                  /* inside a BasicObject subclass */
   int *has_gvar_alias;        /* set to 1 if any live AliasGlobalVariableNode is seen */
   int *had_pre_fold;          /* set to 1 if any constant guard folded a branch */
+  unsigned char *seen_cid;    /* [1..seen_cap-1] per-file SP_NAME_* bitmask by constant id */
+  size_t seen_cap;
+  uint64_t seen_rows;         /* lower_row_at(i) targets already emitted (i < 64) */
+  int seen_dyn;               /* "dyn" already emitted */
 } SpNamesWalk;
 
 static void sp_names_const(SpNamesWalk *w, const char *tag, pm_constant_id_t id) {
+  unsigned char bit = tag[0] == 'm' ? SP_NAME_SEEN_M
+                    : tag[0] == 'c' ? SP_NAME_SEEN_C
+                    : tag[0] == 'u' ? SP_NAME_SEEN_U : 0;
+  if (bit && w->seen_cid && (size_t)id < w->seen_cap) {
+    if (w->seen_cid[id] & bit) return;
+    w->seen_cid[id] |= bit;
+  }
   const pm_constant_t *c = sp_pm_constant(w->p, id);
   sp_names_add(w->s, tag, (const char *)c->start, c->length);
+}
+
+static void sp_names_dyn(SpNamesWalk *w) {
+  if (w->seen_dyn) return;
+  w->seen_dyn = 1;
+  sp_names_add(w->s, "dyn", "", 0);
 }
 
 /* `A::B::C` written into buf (cap bytes) from its constants, 0 when a part
@@ -4817,13 +4841,22 @@ static int sp_pm_kwsplat_may_drop(const pm_call_node_t *c, const pm_node_t *defi
 }
 
 /* The lowerings call `c` has the shape of (builtin_names.c's rows): each
-   names the method or constant it lowers to */
-static void sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const char *name) {
+   names the method or constant it lowers to. Returns 1 if any row has
+   r->name == name (even if this call's shape does not fit), 0 otherwise. */
+static int sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const char *name) {
   const LowerRow *r;
-  int drop = sp_pm_kwsplat_may_drop(c, w->defined);
-  for (int i = 0; (r = lower_row_at(i)) != NULL; i++)
-    if (sp_pm_row_fits(w->p, c, name, r, 0) || (drop && sp_pm_row_fits(w->p, c, name, r, 1)))
+  int drop = -1, any = 0;
+  for (int i = 0; (r = lower_row_at(i)) != NULL; i++) {
+    if (strcmp(name, r->name) != 0) continue;
+    any = 1;
+    if (i < 64 && (w->seen_rows & (1ULL << i))) continue;
+    if (drop < 0) drop = sp_pm_kwsplat_may_drop(c, w->defined);
+    if (sp_pm_row_fits(w->p, c, name, r, 0) || (drop && sp_pm_row_fits(w->p, c, name, r, 1))) {
+      if (i < 64) w->seen_rows |= 1ULL << i;
       sp_names_add(w->s, sp_names_target_tag(r->target), r->target, strlen(r->target));
+    }
+  }
+  return any;
 }
 
 /* SPINEL_LOWER_ROWS_CHECK: each call flattened in graph mode notes the
@@ -4872,20 +4905,30 @@ static void sp_names_of(SpNames *s, const pm_parser_t *p, const pm_node_t *root,
                         int *has_gvar_alias, int *had_pre_fold);
 
 static void sp_names_call(SpNamesWalk *w, const pm_call_node_t *c) {
+  if (w->seen_cid && (size_t)c->name < w->seen_cap && (w->seen_cid[c->name] & SP_NAME_CALL_PLAIN))
+    return;
+  sp_names_const(w, "m:", c->name);
   const pm_constant_t *nm = sp_pm_constant(w->p, c->name);
-  sp_names_add(w->s, "m:", (const char *)nm->start, nm->length);
   /* (every name a row or a family below asks is shorter) */
-  if (nm->length >= 32) return;
+  if (nm->length >= 32) {
+    if (w->seen_cid && (size_t)c->name < w->seen_cap) w->seen_cid[c->name] |= SP_NAME_CALL_PLAIN;
+    return;
+  }
   char name[32];
   memcpy(name, nm->start, nm->length);
   name[nm->length] = '\0';
-  sp_names_lowerings(w, c, name);
+  int has_row = sp_names_lowerings(w, c, name);
+  int reflect = is_method_name_reflection(name), cget = is_const_query_name(name);
+  int symconv = is_symbol_conversion(name), eval_call = is_code_eval_name(name);
+  if (!has_row && !reflect && !cget && !symconv && !eval_call) {
+    if (w->seen_cid && (size_t)c->name < w->seen_cap) w->seen_cid[c->name] |= SP_NAME_CALL_PLAIN;
+    return;
+  }
   const pm_node_list_t *args = c->arguments ? &c->arguments->arguments : NULL;
   const pm_node_t *a0 = args && args->size ? args->nodes[0] : NULL;
   int t = a0 ? (int)PM_NODE_TYPE(a0) : 0;
   /* a name given by a value: a String names as a Symbol does, a computed
      one leaves the program's literals to bound it */
-  int reflect = is_method_name_reflection(name), cget = is_const_query_name(name);
   if (reflect || cget) {
     if (t == PM_STRING_NODE) {
       const pm_string_t *str = &((const pm_string_node_t *)a0)->unescaped;
@@ -4898,13 +4941,13 @@ static void sp_names_call(SpNamesWalk *w, const pm_call_node_t *c) {
       if (reflect) sp_names_method(w->s, pm_string_source(str), pm_string_length(str));
       else sp_names_add(w->s, "c:", (const char *)pm_string_source(str), pm_string_length(str));
     }
-    else if (a0) sp_names_add(w->s, "dyn", "", 0);   /* (`req.method` names none) */
+    else if (a0) sp_names_dyn(w);   /* (`req.method` names none) */
   }
   /* a Symbol made of a String names what the String says */
-  if (is_symbol_conversion(name)) sp_names_add(w->s, "dyn", "", 0);
-  if (!is_code_eval_name(name) || !a0) return;
+  if (symconv) sp_names_dyn(w);
+  if (!eval_call || !a0) return;
   if (t != PM_STRING_NODE && t != PM_INTERPOLATED_STRING_NODE) {
-    sp_names_add(w->s, "dyn", "", 0);   /* code built at run time */
+    sp_names_dyn(w);   /* code built at run time */
     return;
   }
   /* the code, an interpolation read as a name (`def watch_#{kind}` is a def) */
@@ -4948,6 +4991,10 @@ static int sp_names_word(const uint8_t *b, size_t n) {
 static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
   char path[256];
   if (!sup || (PM_NODE_TYPE(sup) != PM_CONSTANT_READ_NODE && PM_NODE_TYPE(sup) != PM_CONSTANT_PATH_NODE)) return;
+  if (PM_NODE_TYPE(sup) == PM_CONSTANT_READ_NODE) {
+    sp_names_const(w, "u:", ((const pm_constant_read_node_t *)sup)->name);
+    return;
+  }
   if (!sp_names_path(w->p, sup, path, sizeof path)) return;
   const char *nm = !strncmp(path, "::", 2) ? path + 2 : path;
   sp_names_add(w->s, "u:", nm, strlen(nm));
@@ -5079,8 +5126,13 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
 
 static void sp_names_of(SpNames *s, const pm_parser_t *p, const pm_node_t *root, const SpPreFileCtx *pre,
                         int *has_gvar_alias, int *had_pre_fold) {
-  SpNamesWalk w = { s, p, 0, 0, NULL, pre, 0, has_gvar_alias, had_pre_fold };
-  if (root) pm_visit_node(root, sp_names_visit, &w);
+  if (!root) return;
+  size_t seen_cap = p ? p->constant_pool.size + 1 : 0;
+  unsigned char *seen_cid = seen_cap > 1 ? calloc(seen_cap, 1) : NULL;
+  if (seen_cap > 1 && !seen_cid) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  SpNamesWalk w = { s, p, 0, 0, NULL, pre, 0, has_gvar_alias, had_pre_fold, seen_cid, seen_cap, 0, 0 };
+  pm_visit_node(root, sp_names_visit, &w);
+  free(seen_cid);
 }
 
 /* ---- What a library defines that a program can reach ----

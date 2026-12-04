@@ -11492,11 +11492,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
           k = c->nclasses - 1;
         }
       }
-      if (k < 0 || k >= c->nclasses || call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) continue;
       /* a user class keeps the capture's own resolution: an accessor of it
          binds at the bind site the way `Klass.instance_method(:m).bind_call`
-         lowers, where a __bam_ wrapper cannot reach */
-      if (!c->classes[k].is_builtin_const) continue;
+         lowers, where a __bam_ wrapper cannot reach. Asked first: the
+         capture's lookup below is the capture's own ask, which a name a
+         mixin's def gives only later has to make where the record places
+         it (its NameError), not here */
+      if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const) continue;
+      if (call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) continue;
       int bid = builtin_class_id(c->classes[k].name);
       if (!bid || !builtin_id_has_instance_method(bid, sym)) continue;
       rt = infer_builtin_self(c, k);

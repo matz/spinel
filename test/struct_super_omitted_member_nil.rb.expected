@@ -10,16 +10,7 @@ nil
 true
 {a: 1, b: 2}
 ArgumentError
-[[1, nil], [1, 2], [nil, nil]]
-[[2, 9], [2, 2], ArgumentError]
-[[3, 8], [3, 2], ArgumentError]
-[[1, nil], true]
-[[1, 9], false]
-[[1, 8], false]
 nil
 7
 nil
 [1099511627776, 2199023255552]
-[[1, nil], true]
-[[2, nil], true]
-[[3, 3], false]

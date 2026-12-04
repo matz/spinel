@@ -2845,6 +2845,12 @@ else {
     pm_lambda_node_t *n = (pm_lambda_node_t *)node;
     N(LambdaNode);
     decl_push(id); out_scope_locals(id, &n->locals);
+    /* (the lines from `->` to its `{` or `do`: #source_location takes the opening's line) */
+    {
+      int32_t l0 = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
+      int32_t l1 = pm_newline_list_line(&g_parser->newline_list, n->opening_loc.start, g_parser->start_line);
+      if (l1 > l0) I("open_line_delta", l1 - l0);
+    }
     /* a lambda holds no numbered-parameters node: how many `_1`.. it reads is on the lambda */
     if (n->parameters && PM_NODE_TYPE(n->parameters) == PM_NUMBERED_PARAMETERS_NODE)
       I("numbered_max", ((pm_numbered_parameters_node_t *)n->parameters)->maximum);

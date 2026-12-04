@@ -10893,6 +10893,10 @@ static int proc_uses_self(Compiler *c, int create, int body, int class_id) {
 static int proc_takes_ie_boxed_self(Compiler *c, int create, int body, int class_id) {
   return g_ie_nil_ivars && g_ie_class_id < 0 && g_self && proc_uses_self(c, create, body, class_id);
 }
+/* Does the program call source_location (of a Proc it may only know at run time)? */
+static int proc_source_location_asked(Compiler *c) {
+  return an_calls_named_first(c, "source_location") >= 0;
+}
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ck = nt_kind(nt, create);
@@ -12021,6 +12025,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (bs) { { bs->class_id = sv_bcls; comp_touch_scope_shape(c, bs->idx); } { bs->is_cmethod = sv_bcm; comp_touch_scope_shape(c, bs->idx); } }
   if (bs_moved) comp_scope_move_end();
 
+  /* the literal's #source_location, where the program asks one of a Proc
+     only the run time knows (sp_proc_source_location) */
+  /* (not a Symbol's to_proc, `&:name` or `:name.to_proc`: CRuby's has no location) */
+  int stamp = proc_source_location_asked(c) && !proc_literal_is_symbol(c->nt, create);
+  if (stamp) buf_puts(b, "sp_proc_at(");
   if (ie_mark >= 0 || rself) buf_puts(b, "({ sp_Proc *_pie = ");
   if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
@@ -12071,6 +12080,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
                pid, pid, pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
   }
   if (ie_mark >= 0 || rself) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", ie_mark >= 0 ? ie_mark + 1 : -rself);
+  if (stamp) {
+    buf_puts(b, ", ");
+    emit_node_file_as_source(c, create, b);   /* the string __FILE__ is in that file */
+    buf_printf(b, ", (sp_int)%d)", proc_literal_line(c->nt, create));
+  }
 
   free(params.v); free(used.v); free(locals.v); free(caps.v); free(rself_src.p);
 }

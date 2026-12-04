@@ -45,13 +45,69 @@ char *sp_w32_overlay(char *content, const char *path);   /* lib/win32/sp_win32_d
 int sp_w32_package_absent(const char *pkg);               /* lib/win32/sp_win32_driver.c */
 #endif
 
-/* ---- Output ----
-   The table the walk fills, and the id the next node it reaches gets. */
-static NodeTable *out_nt;
-static int node_counter;
+/* ---- Flattener context ----
+   All active per-flatten state lives in one struct so sp_parse_snippet_in can
+   save and restore it in a single assignment instead of ~14 loose globals. */
+typedef struct SpPreFileCtx SpPreFileCtx;
+typedef struct SpLoadGraph SpLoadGraph;
+typedef struct SpGraphFile SpGraphFile;
+typedef struct { SpLoadGraph *g; SpGraphFile *r; int next; } SpGraphFlat;
+typedef struct { int start_line; int file; int line; } SpDispSpan;
 
-/* ---- Name from constant pool ---- */
-static const pm_parser_t *g_parser;
+typedef struct {
+  NodeTable *nt;               /* output table being filled */
+  int next_id;                 /* next node id (node_counter) */
+  const pm_parser_t *parser;   /* active Prism parser */
+  const char *source_file;     /* entry script path (or snippet eval path) */
+  int emit_end;                /* stamp node_end_line / node_end_col (--emit-types / --warn-widen) */
+  int file;                    /* active file id in sp_file_table (0 = entry) */
+  int builtin;                 /* 1 while flattening a builtins/ file */
+  int bi_base;                 /* enclosing builtin def/top-stmt node id (-1 outside builtins/) */
+  const pm_node_t *top_stmts;  /* top-level StatementsNode of active ProgramNode */
+  int in_pattern;              /* inside a pattern-matching InNode */
+  int in_basic_object;         /* nesting depth inside `class X < BasicObject` */
+  const SpPreFileCtx *pre;     /* pre-analysis constant-branch context */
+  SpGraphFlat sites;           /* require sites for the file being flattened */
+  SpDispSpan *disp;            /* sorted `#<SPINEL_SOURCE>` display spans */
+  int ndisp;
+} SpFlatCtx;
+
+static SpFlatCtx g_flat = { .source_file = "", .bi_base = -1 };
+#define out_nt            (g_flat.nt)
+#define node_counter      (g_flat.next_id)
+#define g_parser          (g_flat.parser)
+#define g_source_file     (g_flat.source_file)
+#define g_emit_end        (g_flat.emit_end)
+#define g_flat_file       (g_flat.file)
+#define g_flat_builtin    (g_flat.builtin)
+#define g_bi_base         (g_flat.bi_base)
+#define g_in_pattern      (g_flat.in_pattern)
+#define g_in_basic_object (g_flat.in_basic_object)
+#define g_flat_pre        (g_flat.pre)
+#define g_flat_sites      (g_flat.sites)
+
+/* Lookup `#<SPINEL_SOURCE>` display override for physical 1-based line `bl`.
+   Spans are sorted by start_line; returns NULL when no override applies. */
+static const SpDispSpan *sp_disp_lookup(int bl) {
+  int n = g_flat.ndisp;
+  if (n <= 0) return NULL;
+  const SpDispSpan *s = g_flat.disp;
+  if (bl < s[0].start_line) return NULL;
+  int lo = 0, hi = n - 1;
+  while (lo < hi) {
+    int mid = lo + (hi - lo + 1) / 2;
+    if (s[mid].start_line <= bl) lo = mid;
+    else hi = mid - 1;
+  }
+  return s[lo].line > 0 ? &s[lo] : NULL;
+}
+
+/* Single seam for Prism constant-pool lookups (isolates Prism 2.0's opaque
+   pm_parser_constant() API change to one helper). */
+static inline const pm_constant_t *sp_pm_constant(const pm_parser_t *p, pm_constant_id_t id) {
+  return pm_constant_pool_id_to_constant(&p->constant_pool, id);
+}
+
 _Static_assert(NT_PMF_ARGS_FORWARDING  == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_FORWARDING, "pm_flags mismatch");
 _Static_assert(NT_PMF_ARGS_KEYWORDS    == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_KEYWORDS, "pm_flags mismatch");
 _Static_assert(NT_PMF_ARGS_KWSPLAT     == PM_ARGUMENTS_NODE_FLAGS_CONTAINS_KEYWORD_SPLAT, "pm_flags mismatch");
@@ -61,19 +117,6 @@ _Static_assert(NT_PMF_ARR_SPLAT        == PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT, "p
 _Static_assert(NT_PMF_KWH_SYMBOL_KEYS  == PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS, "pm_flags mismatch");
 _Static_assert(NT_PMF_ISTR_FROZEN      == PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN, "pm_flags mismatch");
 _Static_assert(NT_PMF_ISTR_MUTABLE     == PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE, "pm_flags mismatch");
-
-static const char *g_source_file = "";
-/* Under g_opt_debug, g_opt_line_map or g_opt_positions, flatten() emits a
-   per-node `node_line` field, which codegen places C `#line` directives by
-   and the analysis reads. The compiler driver sets g_opt_positions for
-   every compile; off otherwise, so the AST text format (and golden tests)
-   are unchanged. */
-static int g_emit_line = 0;
-/* --emit-types (g_opt_emit_types) also gets each node's END position, so a
-   consumer can pick the tightest span under a cursor: `pts`, `pts.map { }`
-   and `.inspect` all start at one column. Only then: two more attributes on
-   every node are node-table fields the ordinary compile has no use for (#4522). */
-static int g_emit_end = 0;
 /* ---- Prism, told Spinel's policy ----
    Every Prism parser the front end makes is created here (#9898), with the
    options a CRuby 4.0 run of the program has: string literals frozen
@@ -238,30 +281,7 @@ static void sp_src_file_warn_encoding(const SpSrcFile *f) {
           "but take UTF-8 as their encoding\n", f->shown ? f->shown : f->path, (int)line, f->parser.encoding->name);
 }
 
-/* Per-line `#<SPINEL_SOURCE>file:line` display overrides for the file being
-   flattened, populated by sp_build_line_map() only when the file contains a
-   marker (0 = none). Kept apart from Prism's physical file/line: `__FILE__`,
-   `__dir__`, `warn`, `__LINE__`, and `require_relative` still answer from
-   Prism's own parse, while `#line`, debug, and diagnostics follow the marker. */
-static int *sp_disp_file = NULL;
-static int *sp_disp_line = NULL;
-static int sp_disp_n = 0;
-static const uint8_t *g_owner;
-static char **sp_file_table;   /* id -> path; defined with the map builder below */
-
-/* The file being flattened, as the table's file list has it (0 is the
-   entry); set with g_parser for each file. A require is a LoadNode
-   (sp_flatten_call_as, below). */
-static int g_flat_file = 0;
-static int g_flat_builtin = 0;   /* ... and it is a builtins/ file */
-
-/* The file a node was written in when that is a required file, or NULL for
-   the entry script (file id 0). Each file is flattened from its own parse,
-   which says which file it is. */
-static const char *sp_node_required_file(const pm_node_t *node) {
-  (void)node;
-  return g_flat_file > 0 ? sp_file_table[g_flat_file] : NULL;
-}
+static char **sp_file_table;   /* id -> path; defined with the file table below */
 
 /* What `__FILE__` answers in a required file: its absolute path, as CRuby
    gives for require_relative and for a -I load path. Caller frees. */
@@ -270,13 +290,17 @@ static char *sp_required_file_path(const char *path) {
   return abs ? abs : sp_xstrdup(path);
 }
 
-static char *cstr(pm_constant_id_t id) {
-  if (id == 0) return strdup("");
-  const pm_constant_t *c = pm_constant_pool_id_to_constant(&g_parser->constant_pool, id);
+static char *sp_pool_str(const pm_parser_t *p, pm_constant_id_t id) {
+  if (id == 0) return sp_xstrdup("");
+  const pm_constant_t *c = sp_pm_constant(p, id);
   char *buf = sp_xmalloc(c->length + 1);
   memcpy(buf, c->start, c->length);
   buf[c->length] = '\0';
   return buf;
+}
+
+static char *cstr(pm_constant_id_t id) {
+  return sp_pool_str(g_parser, id);
 }
 
 /* ---- `alias $NEW $special` ----
@@ -299,14 +323,6 @@ static SpGvarAlias *g_gvar_alias = NULL;
 static int g_ngvar_alias = 0, g_capgvar_alias = 0;
 static int g_in_gvar_alias = 0;   /* flattening an alias's own operands: leave them */
 
-static char *sp_pool_str(const pm_parser_t *p, pm_constant_id_t id) {
-  const pm_constant_t *c = pm_constant_pool_id_to_constant(&p->constant_pool, id);
-  char *buf = malloc(c->length + 1);
-  if (!buf) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  memcpy(buf, c->start, c->length);
-  buf[c->length] = '\0';
-  return buf;
-}
 /* a global the program can't give a slot of its own: `$` and a name that
    is not an identifier ($!, $~, $;, $0 ...) */
 static int sp_gvar_special(const char *nm) {
@@ -332,7 +348,7 @@ static const SpGvarAlias *sp_gvar_alias_of(pm_constant_id_t name) {
 }
 
 static int sp_pm_name_is(const pm_parser_t *parser, pm_constant_id_t id, const char *word) {
-  const pm_constant_t *name = pm_constant_pool_id_to_constant(&parser->constant_pool, id);
+  const pm_constant_t *name = sp_pm_constant(parser, id);
   size_t n = strlen(word);
   return name->length == n && memcmp(name->start, word, n) == 0;
 }
@@ -453,7 +469,7 @@ static SpSymId sp_pm_sym(pm_constant_id_t cid) {
     SpSymId s = out_nt->pm_sym_map[cid];
     if (s) return s;
   }
-  const pm_constant_t *c = pm_constant_pool_id_to_constant(&g_parser->constant_pool, cid);
+  const pm_constant_t *c = sp_pm_constant(g_parser, cid);
   SpSymId s = nt_sym_intern(out_nt, (const char *)c->start, c->length);
   if (out_nt->pm_sym_map && (size_t)cid < out_nt->pm_sym_cap) out_nt->pm_sym_map[cid] = s;
   return s;
@@ -569,7 +585,7 @@ static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
   size_t total = 1;
   for (size_t li = 0; li < locals->size; li++) {
     pm_constant_id_t cid = locals->ids[li];
-    if (cid) total += pm_constant_pool_id_to_constant(&g_parser->constant_pool, cid)->length;
+    if (cid) total += sp_pm_constant(g_parser, cid)->length;
     total++;
   }
   char *joined = malloc(total);
@@ -579,7 +595,7 @@ static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
     if (li) *w++ = ',';
     pm_constant_id_t cid = locals->ids[li];
     if (cid) {
-      const pm_constant_t *c = pm_constant_pool_id_to_constant(&g_parser->constant_pool, cid);
+      const pm_constant_t *c = sp_pm_constant(g_parser, cid);
       memcpy(w, c->start, c->length);
       w += c->length;
     }
@@ -715,7 +731,7 @@ static int sp_program_guard(pm_node_t *node) {
   int rk = sp_guard_operand(c->receiver, 0), ak = sp_guard_operand(rhs, 0);
   if (rk + ak != 3) return 0;
   if ((PM_NODE_TYPE(c->receiver) == PM_CALL_NODE) != (PM_NODE_TYPE(rhs) == PM_CALL_NODE)) return 0;
-  int entry = sp_node_required_file(node) == NULL;
+  int entry = g_flat_file == 0;
   return entry == eq ? 1 : 2;
 }
 
@@ -762,10 +778,6 @@ static size_t sp_sym_proc_name(const pm_node_t *node, const char **s) {
 }
 
 /* ---- Main flattening ---- */
-/* The builtin node the names invented from the node being flattened count
-   from (`node_bi`, comp_node_tag): its enclosing def, or, outside every def,
-   its top-level statement. -1 outside builtins/. */
-static int g_bi_base = -1;
 static int flatten_node(const pm_node_t *node);
 static int flatten(const pm_node_t *node) {
   int saved = g_bi_base;
@@ -853,7 +865,7 @@ static void emit_index_write_fields(int id, const pm_node_t *node, pm_node_t *re
    in such a frame is run, not folded, since it sets `$~` for the frame. */
 typedef struct { const pm_parser_t *p; const uint8_t *start, *end; int hot; } SpPreFrame;
 
-typedef struct {
+struct SpPreFileCtx {
   int initialized;
   int allow_engine;
   int allow_platform;
@@ -868,11 +880,7 @@ typedef struct {
   SpPreFrame *frames;   /* the frames of the files scanned so far */
   int nframes, capframes;
   int match_aliased;    /* a global aliases a match global (English's `$MATCH`): every frame may read one */
-} SpPreFileCtx;
-
-static const SpPreFileCtx *g_flat_pre = NULL;
-static int g_in_pattern = 0;
-static int g_in_basic_object = 0;
+};
 
 static void sp_pre_ctx_free(SpPreFileCtx *c) {
   if (!c) return;
@@ -969,7 +977,7 @@ static int sp_pre_pm_const_name(const pm_parser_t *p, const pm_node_t *node,
     cid = cp->name;
   }
   else return 0;
-  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&p->constant_pool, cid);
+  const pm_constant_t *nm = sp_pm_constant(p, cid);
   *out = (const char *)nm->start;
   *len = nm->length;
   return 1;
@@ -995,7 +1003,7 @@ static bool sp_pre_pm_op_visit(const pm_node_t *node, void *data) {
   if (t == PM_DEF_NODE) {
     const pm_def_node_t *d = (const pm_def_node_t *)node;
     if (!d->receiver) {
-      const pm_constant_t *nm = pm_constant_pool_id_to_constant(&s->p->constant_pool, d->name);
+      const pm_constant_t *nm = sp_pm_constant(s->p, d->name);
       char buf[32];
       if (nm->length < sizeof buf) {
         memcpy(buf, nm->start, nm->length); buf[nm->length] = '\0';
@@ -1110,7 +1118,7 @@ static int sp_pre_pev_node(PevCtx *ev, pm_node_t *node, Mv *out) {
 static int sp_pre_pm_is_rbconfig_config(const pm_parser_t *p, const pm_node_t *node, int allow_bare) {
   if (!node || PM_NODE_TYPE(node) != PM_CONSTANT_PATH_NODE) return 0;
   const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)node;
-  const pm_constant_t *cn = pm_constant_pool_id_to_constant(&p->constant_pool, cp->name);
+  const pm_constant_t *cn = sp_pm_constant(p, cp->name);
   if (!cp->parent || cn->length != 6 || memcmp(cn->start, "CONFIG", 6) != 0) return 0;
   pm_constant_id_t pid;
   if (PM_NODE_TYPE(cp->parent) == PM_CONSTANT_READ_NODE) {
@@ -1120,7 +1128,7 @@ static int sp_pre_pm_is_rbconfig_config(const pm_parser_t *p, const pm_node_t *n
   else if (PM_NODE_TYPE(cp->parent) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)cp->parent)->parent)
     pid = ((const pm_constant_path_node_t *)cp->parent)->name;
   else return 0;
-  const pm_constant_t *pn = pm_constant_pool_id_to_constant(&p->constant_pool, pid);
+  const pm_constant_t *pn = sp_pm_constant(p, pid);
   return pn->length == 8 && memcmp(pn->start, "RbConfig", 8) == 0;
 }
 
@@ -1128,7 +1136,7 @@ static int sp_pre_pev_call(PevCtx *ev, pm_call_node_t *c, Mv *out) {
   SpPrePev *st = ev->user;
   if (c->block || !c->receiver || st->ctx->core_ops_reopened) return 0;
   int snav = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION);
-  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&st->p->constant_pool, c->name);
+  const pm_constant_t *nm = sp_pm_constant(st->p, c->name);
   char op[32];
   if (nm->length >= sizeof op) return 0;
   memcpy(op, nm->start, nm->length);
@@ -1367,13 +1375,13 @@ static bool sp_pre_pm_match_read_visit(const pm_node_t *node, void *data) {
                         : PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_OR_WRITE_NODE ? ((const pm_global_variable_or_write_node_t *)node)->name
                         : PM_NODE_TYPE(node) == PM_GLOBAL_VARIABLE_AND_WRITE_NODE ? ((const pm_global_variable_and_write_node_t *)node)->name
                         : ((const pm_global_variable_operator_write_node_t *)node)->name;
-    const pm_constant_t *nm = pm_constant_pool_id_to_constant(&m->p->constant_pool, id);
+    const pm_constant_t *nm = sp_pm_constant(m->p, id);
     if (sp_pre_is_match_global((const char *)nm->start, nm->length)) { m->hit = 1; return false; }
     return true;
   }
   case PM_CALL_NODE: {
     const pm_call_node_t *c = (const pm_call_node_t *)node;
-    const pm_constant_t *nm = pm_constant_pool_id_to_constant(&m->p->constant_pool, c->name);
+    const pm_constant_t *nm = sp_pm_constant(m->p, c->name);
     const char *rn = NULL; size_t rl = 0;
     if (nm->length == 10 && memcmp(nm->start, "last_match", 10) == 0 && c->receiver &&
         sp_pre_pm_const_name(m->p, c->receiver, &rn, &rl, 1) && rl == 6 && memcmp(rn, "Regexp", 6) == 0) { m->hit = 1; return false; }
@@ -1433,7 +1441,7 @@ static void sp_pre_scan_note_const(SpPreScan *s, const char *nm, size_t len, int
    first argument is a Symbol or String literal (`*via` = 1 if dispatched via send). */
 static int sp_pre_pm_sent_name(const pm_parser_t *p, const pm_call_node_t *c,
                                const char **out, size_t *len, int *via) {
-  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&p->constant_pool, c->name);
+  const pm_constant_t *nm = sp_pm_constant(p, c->name);
   *via = 0;
   if ((nm->length == 4 && memcmp(nm->start, "send", 4) == 0) ||
       (nm->length == 8 && memcmp(nm->start, "__send__", 8) == 0) ||
@@ -1500,7 +1508,7 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
                            : t == PM_CONSTANT_OR_WRITE_NODE ? ((const pm_constant_or_write_node_t *)node)->name
                            : t == PM_CONSTANT_AND_WRITE_NODE ? ((const pm_constant_and_write_node_t *)node)->name
                            : ((const pm_constant_target_node_t *)node)->name;
-      const pm_constant_t *nm = pm_constant_pool_id_to_constant(&s->p->constant_pool, cid);
+      const pm_constant_t *nm = sp_pm_constant(s->p, cid);
       sp_pre_scan_note_const(s, (const char *)nm->start, nm->length, 0);
       break;
     }
@@ -1516,14 +1524,14 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
                            : node;
       if (t == PM_CONSTANT_PATH_TARGET_NODE) {
         const pm_constant_path_target_node_t *cpt = (const pm_constant_path_target_node_t *)node;
-        const pm_constant_t *cn = pm_constant_pool_id_to_constant(&s->p->constant_pool, cpt->name);
+        const pm_constant_t *cn = sp_pm_constant(s->p, cpt->name);
         const char *pn = NULL; size_t pl = 0;
         int is_top = !cpt->parent || (sp_pre_pm_const_name(s->p, cpt->parent, &pn, &pl, 1) && pl == 6 && memcmp(pn, "Object", 6) == 0);
         sp_pre_scan_note_const(s, (const char *)cn->start, cn->length, !is_top);
       }
       else if (tgt && PM_NODE_TYPE(tgt) == PM_CONSTANT_PATH_NODE) {
         const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)tgt;
-        const pm_constant_t *cn = pm_constant_pool_id_to_constant(&s->p->constant_pool, cp->name);
+        const pm_constant_t *cn = sp_pm_constant(s->p, cp->name);
         const char *tn = NULL; size_t tl = 0;
         int is_top = sp_pre_pm_const_name(s->p, tgt, &tn, &tl, 1);
         sp_pre_scan_note_const(s, (const char *)cn->start, cn->length, !is_top);
@@ -1538,11 +1546,11 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
       const pm_node_t *body = is_cls ? ((const pm_class_node_t *)node)->body
                                      : ((const pm_module_node_t *)node)->body;
       if (cp && PM_NODE_TYPE(cp) == PM_CONSTANT_READ_NODE) {
-        const pm_constant_t *cn = pm_constant_pool_id_to_constant(&s->p->constant_pool, ((const pm_constant_read_node_t *)cp)->name);
+        const pm_constant_t *cn = sp_pm_constant(s->p, ((const pm_constant_read_node_t *)cp)->name);
         sp_pre_scan_note_const(s, (const char *)cn->start, cn->length, 1);
       }
       else if (cp && PM_NODE_TYPE(cp) == PM_CONSTANT_PATH_NODE) {
-        const pm_constant_t *cn = pm_constant_pool_id_to_constant(&s->p->constant_pool, ((const pm_constant_path_node_t *)cp)->name);
+        const pm_constant_t *cn = sp_pm_constant(s->p, ((const pm_constant_path_node_t *)cp)->name);
         sp_pre_scan_note_const(s, (const char *)cn->start, cn->length, 1);
       }
       const char *top_nm = NULL; size_t top_len = 0;
@@ -1587,7 +1595,7 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
       if (!old) break;
       if (PM_NODE_TYPE(old) == PM_BACK_REFERENCE_READ_NODE || PM_NODE_TYPE(old) == PM_NUMBERED_REFERENCE_READ_NODE) s->ctx->match_aliased = 1;
       else if (PM_NODE_TYPE(old) == PM_GLOBAL_VARIABLE_READ_NODE) {
-        const pm_constant_t *nm = pm_constant_pool_id_to_constant(&s->p->constant_pool, ((const pm_global_variable_read_node_t *)old)->name);
+        const pm_constant_t *nm = sp_pm_constant(s->p, ((const pm_global_variable_read_node_t *)old)->name);
         if (sp_pre_is_match_global((const char *)nm->start, nm->length)) s->ctx->match_aliased = 1;
       }
       break;
@@ -1673,7 +1681,7 @@ typedef struct {
 } SpDeadLocalWalk;
 
 static void sp_dead_local_add(SpDeadLocalWalk *w, pm_constant_id_t cid) {
-  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&w->p->constant_pool, cid);
+  const pm_constant_t *nm = sp_pm_constant(w->p, cid);
   if (!nm->length) return;
   size_t need = w->len + (w->len ? 1 : 0) + nm->length + 1;
   if (need > w->cap) {
@@ -1819,8 +1827,7 @@ static int flat_case_fixed(int id, pm_case_node_t *n) {
   int pid = node_counter++;
   nt_put_kind(out_nt, pid, is_else ? NK_FalseNode : NK_TrueNode);
   emit_int(pid, "engine_check", 1);
-  if (g_emit_line)
-    emit_int(pid, "node_line", (int)pm_newline_list_line(&g_parser->newline_list, n->predicate->location.start, g_parser->start_line));
+  emit_int(pid, "node_line", (int)pm_newline_list_line(&g_parser->newline_list, n->predicate->location.start, g_parser->start_line));
   nt_put_ref(out_nt, id, "predicate", pid);
   sp_pre_pm_dead_locals(g_parser, n->predicate, id);
   for (size_t i = 0; i < n->conditions.size; i++) {
@@ -1853,8 +1860,7 @@ static void flat_cond(int id, const pm_node_t *node, int is_unless) {
       int pid = node_counter++;
       nt_put_kind(out_nt, pid, truth ? NK_TrueNode : NK_FalseNode);
       nt_pass_flag_set(out_nt, pid, NT_PF_ENGINE_CHECK);
-      if (g_emit_line)
-        emit_int(pid, "node_line", (int)pm_newline_list_line(&g_parser->newline_list, pred->location.start, g_parser->start_line));
+      emit_int(pid, "node_line", (int)pm_newline_list_line(&g_parser->newline_list, pred->location.start, g_parser->start_line));
       nt_put_ref(out_nt, id, "predicate", pid);
       sp_pre_pm_dead_locals(g_parser, pred, id);
       int take_body = is_unless ? !truth : truth;
@@ -1914,47 +1920,42 @@ static int flatten_node(const pm_node_t *node) {
 
   int id = node_counter++;
   pm_node_type_t t = PM_NODE_TYPE(node);
-  const uint8_t *owner = g_owner;
-  /* a node spliced from builtins/ is stamped with the builtin node it counts
-     from (+1); the program node and its statements are the program's even
-     when the source begins with a splice */
-  int in_bi = t != PM_PROGRAM_NODE && !(t == PM_STATEMENTS_NODE && !owner) && g_flat_builtin;
+  /* Every node of a builtins/ file except its ProgramNode and top-level
+     StatementsNode is stamped with the builtin node it counts from (+1). */
+  int in_bi = g_flat_builtin && t != PM_PROGRAM_NODE && node != g_flat.top_stmts;
   if (in_bi) {
     if (g_bi_base < 0 || t == PM_DEF_NODE) g_bi_base = id;
     emit_int(id, "node_bi", g_bi_base + 1);
   }
-  if (t != PM_STATEMENTS_NODE) g_owner = t == PM_PROGRAM_NODE ? NULL : node->location.start;
 
   /* Stamp every node with its source file, line, and column (from Prism's
      per-file parse, adjusted only for `#<SPINEL_SOURCE>` display markers). */
-  if (g_emit_line) {
-    pm_line_column_t lc = pm_newline_list_line_column(&g_parser->newline_list,
-                                                      node->location.start,
+  pm_line_column_t lc = pm_newline_list_line_column(&g_parser->newline_list,
+                                                    node->location.start,
+                                                    g_parser->start_line);
+  int orig = (int)lc.line;
+  int fid = g_flat_file;
+  const SpDispSpan *disp = sp_disp_lookup(orig);
+  if (disp) {
+    /* The file the node is written in, kept apart from the marker's:
+       the load graph places a node by the file that holds it */
+    if (disp->file != fid) emit_int(id, "node_src_file", (long long)fid);
+    orig = disp->line; fid = disp->file;
+  }
+  emit_int(id, "node_line", (long long)orig);
+  emit_int(id, "node_file", (long long)fid);
+  emit_int(id, "node_col", (long long)lc.column);
+  if (g_emit_end) {
+    /* Prism's end is exclusive; the display map is line-based, so the end
+       line goes through it the way the start line does */
+    pm_line_column_t le = pm_newline_list_line_column(&g_parser->newline_list,
+                                                      node->location.end,
                                                       g_parser->start_line);
-    int32_t bl = lc.line;
-    int orig = bl;
-    int fid = g_flat_file;
-    if (sp_disp_n > 0 && bl >= 1 && bl <= sp_disp_n && sp_disp_line[bl] > 0) {
-      /* The file the node is written in, kept apart from the marker's:
-         the load graph places a node by the file that holds it */
-      if (sp_disp_file[bl] != fid) emit_int(id, "node_src_file", (long long)fid);
-      orig = sp_disp_line[bl]; fid = sp_disp_file[bl];
-    }
-    emit_int(id, "node_line", (long long)orig);
-    emit_int(id, "node_file", (long long)fid);
-    emit_int(id, "node_col", (long long)lc.column);
-    if (g_emit_end) {
-      /* Prism's end is exclusive; the display map is line-based, so the end
-         line goes through it the way the start line does */
-      pm_line_column_t le = pm_newline_list_line_column(&g_parser->newline_list,
-                                                        node->location.end,
-                                                        g_parser->start_line);
-      int32_t el = le.line;
-      int eorig = el;
-      if (sp_disp_n > 0 && el >= 1 && el <= sp_disp_n && sp_disp_line[el] > 0) eorig = sp_disp_line[el];
-      emit_int(id, "node_end_line", (long long)eorig);
-      emit_int(id, "node_end_col", (long long)le.column);
-    }
+    int eorig = (int)le.line;
+    const SpDispSpan *edisp = sp_disp_lookup(eorig);
+    if (edisp) eorig = edisp->line;
+    emit_int(id, "node_end_line", (long long)eorig);
+    emit_int(id, "node_end_col", (long long)le.column);
   }
 
 #define N(kind) nt_put_kind(out_nt, id, NK_##kind)
@@ -1968,7 +1969,10 @@ static int flatten_node(const pm_node_t *node) {
   case PM_PROGRAM_NODE: {
     pm_program_node_t *n = (pm_program_node_t *)node;
     N(ProgramNode);
+    const pm_node_t *prev_top = g_flat.top_stmts;
+    g_flat.top_stmts = (const pm_node_t *)n->statements;
     flat_scoped(id, "statements", (pm_node_t *)n->statements);
+    g_flat.top_stmts = prev_top;
     break;
   }
   case PM_STATEMENTS_NODE:
@@ -2020,7 +2024,7 @@ static int flatten_node(const pm_node_t *node) {
         sp_pm_name_is(g_parser, n->name, "warn")) {
       int32_t wl = pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line);
       I("warn_line", (long long)wl);
-      const char *rf = sp_node_required_file(node);
+      const char *rf = g_flat_file > 0 ? sp_file_table[g_flat_file] : NULL;
       if (rf) {
         char *ap = sp_required_file_path(rf);
         emit_str(id, "warn_path", ap);
@@ -2035,7 +2039,7 @@ static int flatten_node(const pm_node_t *node) {
     /* `__dir__` in a required file is that file's directory: carry the file
        for the compile-time folds, which otherwise see only the entry script */
     if (!n->receiver && !n->arguments && sp_pm_name_is(g_parser, n->name, "__dir__")) {
-      const char *rf = sp_node_required_file(node);
+      const char *rf = g_flat_file > 0 ? sp_file_table[g_flat_file] : NULL;
       if (rf) {
         char *ap = sp_required_file_path(rf);
         emit_str(id, "src_file", ap);
@@ -2737,7 +2741,7 @@ else {
        its own absolute path, which the source map attributes the node to
        (#4839). */
     N(SourceFileNode);
-    { const char *rf = sp_node_required_file(node);
+    { const char *rf = g_flat_file > 0 ? sp_file_table[g_flat_file] : NULL;
       if (rf) {
         char *ap = sp_required_file_path(rf);
         emit_str(id, "content", ap);
@@ -3210,7 +3214,6 @@ else {
 #undef A
 #undef NAME
 
-  g_owner = owner;
   return id;
 }
 
@@ -3470,49 +3473,47 @@ static void sp_file_tiers_mark(NodeTable *nt) {
     if (sp_file_tier[src] != SP_LIB_NONE) nt_put_file_tier(nt, i, sp_file_tier[src]);
   }
 }
-/* Per-line display positions pinned by `#<SPINEL_SOURCE>file:line` markers in
-   one file's text (only built when a marker is present). `fid` is the file's
-   own id in sp_file_table. */
-static void sp_build_line_map(const char *src, int fid) {
-  size_t nlines = 1;
-  for (const char *p = src; *p; p++) if (*p == '\n') nlines++;
-  sp_disp_n = (int)nlines;
-  sp_disp_file = (int *)calloc(nlines + 2, sizeof(int));
-  sp_disp_line = (int *)calloc(nlines + 2, sizeof(int));
-  if (!sp_disp_file || !sp_disp_line) {
-    fprintf(stderr, "spinel_parse: out of memory\n"); exit(1);
-  }
-  int dfile = 0, dline = 0;   /* dfile: the pinned file id, 0 = none */
-  int bl = 1;
-  const char *line = src;
-  while (1) {
-    const char *eol = strchr(line, '\n');
-    size_t len = eol ? (size_t)(eol - line) : strlen(line);
-    if (strncmp(line, SP_SOURCE_PREFIX, strlen(SP_SOURCE_PREFIX)) == 0) {
-      /* file:line, split at the last colon; anything else is a comment */
-      char pathbuf[1024];
-      size_t plen = len - strlen(SP_SOURCE_PREFIX);
-      if (plen >= sizeof(pathbuf)) plen = sizeof(pathbuf) - 1;
-      memcpy(pathbuf, line + strlen(SP_SOURCE_PREFIX), plen);
-      pathbuf[plen] = '\0';
-      while (plen > 0 && (pathbuf[plen - 1] == '\r' || pathbuf[plen - 1] == ' ')) pathbuf[--plen] = '\0';
-      char *colon = strrchr(pathbuf, ':');
-      char *end = NULL;
-      long ln = colon ? strtol(colon + 1, &end, 10) : 0;
-      if (colon && colon > pathbuf && end && end != colon + 1 && *end == '\0' && ln > 0 && ln < 1000000000) {
-        *colon = '\0';
-        dfile = sp_intern_display_file(pathbuf, fid);
-        dline = (int)ln;
-      }
+/* Build sorted display-override spans from `#<SPINEL_SOURCE>file:line`
+   comments in `parser->comment_list`. `fid` is the physical file's id in
+   sp_file_table. Allocates nothing when the file has no valid markers. */
+static void sp_build_disp_spans(const pm_parser_t *parser, int fid) {
+  const size_t pfx = sizeof(SP_SOURCE_PREFIX) - 1;
+  int cap = 0;
+  for (const pm_comment_t *c = (const pm_comment_t *)parser->comment_list.head; c;
+       c = (const pm_comment_t *)c->node.next) {
+    if (c->type != PM_COMMENT_INLINE) continue;
+    size_t len = (size_t)(c->location.end - c->location.start);
+    if (len < pfx || memcmp(c->location.start, SP_SOURCE_PREFIX, pfx) != 0) continue;
+    pm_line_column_t lc = pm_newline_list_line_column(&parser->newline_list,
+                                                      c->location.start,
+                                                      parser->start_line);
+    if (lc.column != 0) continue;
+    /* file:line, split at the last colon; anything else is a plain comment */
+    char pathbuf[1024];
+    size_t plen = len - pfx;
+    if (plen >= sizeof(pathbuf)) plen = sizeof(pathbuf) - 1;
+    memcpy(pathbuf, c->location.start + pfx, plen);
+    pathbuf[plen] = '\0';
+    while (plen > 0 && (pathbuf[plen - 1] == '\r' || pathbuf[plen - 1] == '\n' || pathbuf[plen - 1] == ' '))
+      pathbuf[--plen] = '\0';
+    char *colon = strrchr(pathbuf, ':');
+    char *end = NULL;
+    long ln = colon ? strtol(colon + 1, &end, 10) : 0;
+    if (!colon || colon == pathbuf || !end || end == colon + 1 || *end != '\0' || ln <= 0 || ln >= 1000000000)
+      continue;
+    *colon = '\0';
+    int dfile = sp_intern_display_file(pathbuf, fid);
+    int dline = dfile ? (int)ln : 0;
+    int start = (int)lc.line + 1;
+    if (g_flat.ndisp > 0 && g_flat.disp[g_flat.ndisp - 1].start_line == start) {
+      g_flat.disp[g_flat.ndisp - 1] = (SpDispSpan){ start, dfile, dline };
+      continue;
     }
-    else if (dfile) {
-      sp_disp_file[bl] = dfile;
-      sp_disp_line[bl] = dline;
+    if (g_flat.ndisp == cap) {
+      cap = cap ? cap * 2 : 8;
+      g_flat.disp = sp_xrealloc(g_flat.disp, (size_t)cap * sizeof *g_flat.disp);
     }
-    bl++;
-    if (!eol) break;
-    line = eol + 1;
-    if (*line == '\0') break;
+    g_flat.disp[g_flat.ndisp++] = (SpDispSpan){ start, dfile, dline };
   }
 }
 
@@ -3708,7 +3709,7 @@ static bool sp_load_sites_visit(const pm_node_t *node, void *data) {
     case PM_GLOBAL_VARIABLE_AND_WRITE_NODE: id = ((const pm_global_variable_and_write_node_t *)node)->name; break;
     default: return true;
   }
-  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&w->parser->constant_pool, id);
+  const pm_constant_t *nm = sp_pm_constant(w->parser, id);
   char name[32];   /* (every name asked below is shorter) */
   if (nm->length >= sizeof name) return true;
   memcpy(name, nm->start, nm->length);
@@ -3789,7 +3790,7 @@ static void sp_feature_root_put(const char *dir, int first) {
 /* Constant `id`'s name copied to `buf` (0 when it does not fit), for the
    name layer's predicates. */
 static int sp_name_buf(const pm_parser_t *pp, pm_constant_id_t id, char *buf, size_t cap) {
-  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&pp->constant_pool, id);
+  const pm_constant_t *nm = sp_pm_constant(pp, id);
   if (nm->length >= cap) return 0;
   memcpy(buf, nm->start, nm->length);
   buf[nm->length] = '\0';
@@ -4014,7 +4015,7 @@ typedef struct { int edge; const pm_node_t *call; int taken; int deferred; unsig
 
 /* one file of the graph, read and parsed before any file
    is flattened, and its sites, in the order its tree has them. */
-typedef struct {
+struct SpGraphFile {
   char *text;
   SpSrcFile src;
   int read;               /* text and src are set */
@@ -4026,16 +4027,15 @@ typedef struct {
   char **dirs; int ndirs; /* the directories the program had put on its load path when the file was first named */
   SpPreFileCtx pre;       /* pre-analysis constant-branch context for this file */
   int has_pre;
-} SpGraphFile;
+};
 
-typedef struct {
+struct SpLoadGraph {
   char lib_dir[1024];     /* where plain requires look first (sp_lib_dir) */
   char **file; int nfile, filecap;
   char **found; int foundcap;               /* [file] the path it was first found at, before
                                                symlinks are resolved (sp_graph_read) */
   unsigned char *flags; int flagcap;        /* [file] SP_FILE_* */
   SpLoadEdge *edge; int nedge, edgecap;     /* the tree's sites */
-  SpLoadEdge *spl; int nspl, splcap;        /* the plain pass's resolutions */
   /* the files */
   SpGraphFile **gf; int gfcap;              /* [file], each where it was made: a
                                                parser is not moved once it has parsed */
@@ -4046,7 +4046,7 @@ typedef struct {
   SpPreFileCtx pre_inherit;                 /* top-level shadowing propagated to subsequent files */
   int has_pre_inherit;
   int pre_tightened;                        /* set if a newly read file tightened pre_inherit */
-} SpLoadGraph;
+};
 
 /* The file `path`'s id, added the first time it is named: one file per
    canonical path, which keeps the path it was first named by too. */
@@ -4269,16 +4269,11 @@ static void sp_load_graph_dump(const SpLoadGraph *g) {
     }
   printf("load graph: %d files, %d sites\n", g->nfile, g->nedge);
   for (int i = 0; i < g->nfile; i++) printf("file %d %s\n", i, g->file[i]);
-  for (int k = 0; k < 2; k++) {
-    const SpLoadEdge *v = k ? g->spl : sorted;
-    int n = k ? g->nspl : g->nedge;
-    for (int i = 0; i < n; i++) {
-      if (k) printf("splice require \"%s\" -> ", v[i].name);
-      else printf("site %d:%d %s \"%s\" -> ", v[i].from, v[i].line, v[i].plain ? "require" : "require_relative",
-                  v[i].name);
-      if (v[i].how == SP_LOAD_FILE) printf("%d\n", v[i].to);
-      else printf("%s\n", how[v[i].how]);
-    }
+  for (int i = 0; i < g->nedge; i++) {
+    const SpLoadEdge *e = &sorted[i];
+    printf("site %d:%d %s \"%s\" -> ", e->from, e->line, e->plain ? "require" : "require_relative", e->name);
+    if (e->how == SP_LOAD_FILE) printf("%d\n", e->to);
+    else printf("%s\n", how[e->how]);
   }
   free(sorted);
 }
@@ -4307,8 +4302,7 @@ static void sp_load_graph_free(SpLoadGraph *g) {
     free(g->edge[i].cand);
     free(g->edge[i].pat_pre); free(g->edge[i].pat_suf);
   }
-  for (int i = 0; i < g->nspl; i++) free(g->spl[i].name);
-  free(g->file); free(g->found); free(g->flags); free(g->edge); free(g->spl);
+  free(g->file); free(g->found); free(g->flags); free(g->edge);
 }
 
 /* A `require "X"` whose X has no bundled lib/X.rb may still be provided
@@ -4396,7 +4390,7 @@ static bool sp_builtin_def_visit(const pm_node_t *n, void *data) {
   if (t == PM_DEF_NODE) {
     const pm_def_node_t *d = (const pm_def_node_t *)n;
     if (s->container_depth == 1 && !d->receiver && d->name) {
-      const pm_constant_t *c = pm_constant_pool_id_to_constant(&s->parser->constant_pool, d->name);
+      const pm_constant_t *c = sp_pm_constant(s->parser, d->name);
       char *nm = (char *)sp_xmalloc(c->length + 1);
       memcpy(nm, c->start, c->length);
       nm[c->length] = '\0';
@@ -4782,7 +4776,7 @@ typedef struct {
 } SpNamesWalk;
 
 static void sp_names_const(SpNamesWalk *w, const char *tag, pm_constant_id_t id) {
-  const pm_constant_t *c = pm_constant_pool_id_to_constant(&w->p->constant_pool, id);
+  const pm_constant_t *c = sp_pm_constant(w->p, id);
   sp_names_add(w->s, tag, (const char *)c->start, c->length);
 }
 
@@ -4804,7 +4798,7 @@ static int sp_names_path(const pm_parser_t *p, const pm_node_t *n, char *buf, si
     }
   }
   else return 0;
-  const pm_constant_t *c = pm_constant_pool_id_to_constant(&p->constant_pool, id);
+  const pm_constant_t *c = sp_pm_constant(p, id);
   if (at + c->length + 1 > cap) return 0;
   memcpy(buf + at, c->start, c->length);
   buf[at + c->length] = '\0';
@@ -4949,7 +4943,7 @@ static void sp_lower_rows_note(const pm_node_t *node, int id) {
   if (g_lower_rows_check < 0) g_lower_rows_check = getenv("SPINEL_LOWER_ROWS_CHECK") != NULL;
   if (!g_lower_rows_check || !node || PM_NODE_TYPE(node) != PM_CALL_NODE || id < 0) return;
   const pm_call_node_t *c = (const pm_call_node_t *)node;
-  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&g_parser->constant_pool, c->name);
+  const pm_constant_t *nm = sp_pm_constant(g_parser, c->name);
   char name[64];
   snprintf(name, sizeof name, "%.*s", (int)nm->length, (const char *)nm->start);
   long long mask = 0, dmask = 0;
@@ -4979,7 +4973,7 @@ static void sp_names_method(SpNames *s, const uint8_t *b, size_t n) {
 static void sp_names_of(SpNames *s, const pm_parser_t *p, const pm_node_t *root, const SpPreFileCtx *pre);
 
 static void sp_names_call(SpNamesWalk *w, const pm_call_node_t *c) {
-  const pm_constant_t *nm = pm_constant_pool_id_to_constant(&w->p->constant_pool, c->name);
+  const pm_constant_t *nm = sp_pm_constant(w->p, c->name);
   sp_names_add(w->s, "m:", (const char *)nm->start, nm->length);
   /* (every name a row or a family below asks is shorter) */
   if (nm->length >= 32) return;
@@ -5102,11 +5096,10 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
     case PM_CALL_NODE: {
       /* `Class.new(Numeric)` subclasses as `class X < Numeric` does */
       const pm_call_node_t *cn = (const pm_call_node_t *)n;
-      const pm_constant_t *nm = pm_constant_pool_id_to_constant(&w->p->constant_pool, cn->name);
+      const pm_constant_t *nm = sp_pm_constant(w->p, cn->name);
       if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
           cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
-        const pm_constant_t *rc = pm_constant_pool_id_to_constant(&w->p->constant_pool,
-                                    ((const pm_constant_read_node_t *)cn->receiver)->name);
+        const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
         if (rc->length == 5 && !memcmp(rc->start, "Class", 5)) sp_names_subclassed(w, cn->arguments->arguments.nodes[0]);
       }
       sp_names_call(w, cn);
@@ -5239,7 +5232,7 @@ static bool sp_entry_visit(const pm_node_t *n, void *data) {
       return false;
     }
     case PM_DEF_NODE: {
-      const pm_constant_t *c = pm_constant_pool_id_to_constant(&w->p->constant_pool, ((const pm_def_node_t *)n)->name);
+      const pm_constant_t *c = sp_pm_constant(w->p, ((const pm_def_node_t *)n)->name);
       sp_entry_def(w, c->start, c->length);
       return false;
     }
@@ -5252,7 +5245,7 @@ static bool sp_entry_visit(const pm_node_t *n, void *data) {
       return false;
     }
     case PM_CONSTANT_WRITE_NODE: {
-      const pm_constant_t *c = pm_constant_pool_id_to_constant(&w->p->constant_pool, ((const pm_constant_write_node_t *)n)->name);
+      const pm_constant_t *c = sp_pm_constant(w->p, ((const pm_constant_write_node_t *)n)->name);
       char full[256];
       snprintf(full, sizeof full, "%s%s%.*s", w->ns, w->ns[0] ? "::" : "", (int)c->length, (const char *)c->start);
       sp_names_add(w->s, "c:", full, strlen(full));
@@ -5453,7 +5446,7 @@ static bool sp_local_scan(const pm_node_t *n, void *data) {
       const pm_local_variable_read_node_t *r = c->receiver && PM_NODE_TYPE(c->receiver) == PM_LOCAL_VARIABLE_READ_NODE ?
                                                (const pm_local_variable_read_node_t *)c->receiver : NULL;
       if (r && r->name == s->name && (int)r->depth == s->lvl) {
-        const pm_constant_t *m = pm_constant_pool_id_to_constant(&g_parser->constant_pool, c->name);
+        const pm_constant_t *m = sp_pm_constant(g_parser, c->name);
         char name[32];
         if (m->length >= sizeof name) s->escapes = 1;
         else {
@@ -6039,8 +6032,7 @@ static void sp_graph_inherit(SpLoadGraph *g, int f) {
    the errors as its diagnostics, Prism's list as it is, the column 0-based as
    Prism gives it: a buffer is unparseable most of the time it is being typed
    into, and its marker belongs on the token, not on line 1. */
-static void sp_report_parse_errors(pm_parser_t *parser, const char *source_file, const char *shown) {
-  const char *file = shown ? shown : source_file;
+static void sp_report_parse_errors(pm_parser_t *parser, const char *file) {
   int formatted = 0;
   pm_buffer_t buf;
   if (pm_buffer_init(&buf)) {
@@ -6049,10 +6041,11 @@ static void sp_report_parse_errors(pm_parser_t *parser, const char *source_file,
     formatted = pm_buffer_length(&buf) > 0;
     pm_buffer_free(&buf);
   }
-  if (!formatted) fprintf(stderr, "Parse errors in '%s':\n", source_file);
+  if (!formatted) fprintf(stderr, "Parse errors in '%s':\n", file);
   const char *types_out = g_opt_emit_types;
   FILE *jf = types_out ? fopen(types_out, "w") : NULL;
   if (types_out && !jf) fprintf(stderr, "spinel: cannot write '%s'\n", types_out);
+  if (!jf && formatted) return;
   if (jf) fputs("{\n  \"types\": [\n\n  ],\n  \"diagnostics\": [\n", jf);
   int nd = 0;
   pm_diagnostic_t *diag;
@@ -6251,7 +6244,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
   sp_src_file_note_defers(&r->src);
   sp_src_file_warn_encoding(&r->src);
   if (r->src.parser.error_list.size) {
-    sp_report_parse_errors(&r->src.parser, source_file, r->src.shown ? r->src.shown : path);
+    sp_report_parse_errors(&r->src.parser, r->src.shown ? r->src.shown : path);
     return 0;
   }
   if (!f && r->src.parser.data_loc.start) sp_entry_data_attach(r, tlen, path);
@@ -6267,12 +6260,6 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
   sp_graph_scan_sites(g, f, path, facts, g->has_pre_inherit ? &g->pre_inherit : NULL);
   return 1;
 }
-
-/* the file sp_graph_flatten is flattening, whose sites
-   its LoadNodes look themselves up in, and the site after the last one
-   taken. */
-typedef struct { SpLoadGraph *g; SpGraphFile *r; int next; } SpGraphFlat;
-static SpGraphFlat g_flat_sites;
 
 /* LoadNode `id`, flattened from require `call` of the
    file being flattened, carries what the call's site resolved to. The site
@@ -6359,7 +6346,7 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   g_bi_base = -1;
   g_parser = &r->src.parser;
   g_source_file = source_file;
-  g_owner = NULL;
+  g_flat.top_stmts = NULL;
   /* inline RBS over the file's own comment list, its facts stamped on the
      file's own nodes as flatten makes them */
   if (!g_flat_builtin &&
@@ -6369,11 +6356,9 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
     return 0;
   }
   /* a `#<SPINEL_SOURCE>file:line` marker in the file pins the positions
-     after it: the file's own display map for its parse */
-  int saved_disp_n = sp_disp_n;
-  int *saved_df = sp_disp_file, *saved_dl = sp_disp_line;
-  int own_map = r->text && strstr(r->text, SP_SOURCE_PREFIX) != NULL;
-  if (own_map) sp_build_line_map(r->text, g_flat_file);
+     after it: compact sorted spans built from Prism's comment_list */
+  g_flat.disp = NULL; g_flat.ndisp = 0;
+  sp_build_disp_spans(&r->src.parser, g_flat_file);
   g_flat_sites = (SpGraphFlat){ g, r, 0 };
   g_flat_pre = g->has_pre_inherit ? &g->pre_inherit : (r->has_pre ? &r->pre : NULL);
   g_in_pattern = 0;
@@ -6410,12 +6395,10 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   g_flat_pre = NULL;
   g_in_pattern = 0;
   g_in_basic_object = 0;
+  g_flat.top_stmts = NULL;
   g_flat_sites = (SpGraphFlat){ NULL, NULL, 0 };
-  if (own_map) {
-    free(sp_disp_file); free(sp_disp_line);
-    sp_disp_n = saved_disp_n;
-    sp_disp_file = saved_df; sp_disp_line = saved_dl;
-  }
+  free(g_flat.disp);
+  g_flat.disp = NULL; g_flat.ndisp = 0;
   sp_inline_rbs_done();
   sp_inline_rbs_free();
   if (!f) out_nt->root_id = root;
@@ -6919,18 +6902,11 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
 
 SpCliOpts g_opt;
 
-/* Whether flatten stamps each node's position (node_line / node_file /
-   node_col, and its end where a report reads it), as the debug and report
-   modes ask; set before the requires are resolved, so the resolvers insert
-   the PUSH/POP markers the multi-file source map is rebuilt from. */
-static void sp_parse_positions_from_opts(void) {
-  int on = g_opt_debug || g_opt_line_map || g_opt_positions;
-  g_emit_line = on ? 1 : 0;
-  g_emit_end = (on && (g_opt_emit_types || g_opt_warn_widen)) ? 1 : 0;
-}
-
-static NodeTable *sp_parse_emit(const char *source_file, const char *argv0) {
-  sp_parse_positions_from_opts();
+/* In-process entry for the single-binary C compiler: parse `source_file`
+   into a node table (the caller frees it with nt_free), or NULL on error.
+   `argv0` locates the stdlib for plain requires. */
+NodeTable *sp_parse_file(const char *source_file, const char *argv0) {
+  g_emit_end = (g_opt_emit_types || g_opt_warn_widen) ? 1 : 0;
   /* `--strict-require` is the flag spelling of SPINEL_STRICT_REQUIRE. An env
      assignment cannot ride inside a flag string, and `spin flags` has to hand
      a caller's Makefile the same gate `spin build` compiles under. */
@@ -6938,57 +6914,34 @@ static NodeTable *sp_parse_emit(const char *source_file, const char *argv0) {
   return sp_parse_graph(source_file, argv0);
 }
 
-/* The library copy of the Prism front-end, linked into the C compiler
-   (build/spinel): only the in-process lib API, no standalone CLI main. */
-
-/* In-process entry for the single-binary C compiler: parse `source_file`
-   into a node table (the caller frees it with nt_free), or NULL on error.
-   `argv0` locates the stdlib for plain requires. */
-NodeTable *sp_parse_file(const char *source_file, const char *argv0) {
-  return sp_parse_emit(source_file, argv0);
-}
-
 /* Parse a Ruby snippet -- compiler-written text, or a class_eval string a
    desugar can read at compile time -- into a node table of its own, as the
-   entry program is. NULL when it does not parse. The flattener's globals
-   belong to the entry parse, which is over by the time this runs; they are
-   saved around the call and reset the way that parse resets them. The
-   entry's source map and per-line frozen_string_literal table describe the
-   entry buffer, not this text, so they are off for it.
+   entry program is. NULL when it does not parse. All flattener state is
+   saved and restored around the call via g_flat.
    With no frame the text is parsed as a file of its own: no locals around
-   it, a node's line its line in the text (when the entry has lines at all),
-   and NULL for text that does not read the same spliced into a body
-   (sp_snippet_graftable). With a frame it is parsed as CRuby parses an
-   eval's text: the frame's locals are Prism's scopes, so a name the frame
-   holds reads that local; `__LINE__` counts from the frame's line and
-   `__FILE__` answers its path, "(eval at FILE:LINE)" by default, FILE being
-   what `__FILE__` answers at the site; the text's own source map gives
-   each node the site's line and file, from its line in the text, as
-   positions handed to `#line` and the reports. The table's source_file is
-   the path. */
+   it, a node's line its line in the text, and NULL for text that does not
+   read the same spliced into a body (sp_snippet_graftable). With a frame
+   it is parsed as CRuby parses an eval's text: the frame's locals are
+   Prism's scopes, so a name the frame holds reads that local; `__LINE__`
+   counts from the frame's line and `__FILE__` answers its path,
+   "(eval at FILE:LINE)" by default, FILE being what `__FILE__` answers at
+   the site; each node's display line/file maps to the site's line and file.
+   The table's source_file is the path. */
 NodeTable *sp_parse_snippet(const char *src) {
   if (!src || !sp_snippet_graftable(src)) return NULL;
   return sp_parse_snippet_in(src, NULL);
 }
 NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
   if (!src || (f && (f->line < 1 || f->line > INT32_MAX))) return NULL;
-  /* the entry buffer's state the flattener reads: its source map, per-line
-     frozen_string_literal table, the statement cursor and owner, the file
-     `__FILE__` answers, and whether the file flattened last is a builtins/
-     one (g_flat_builtin), which the text is not */
-  const pm_parser_t *saved_parser = g_parser;
-  int saved_emit_line = g_emit_line, saved_emit_end = g_emit_end;
-  NodeTable *saved_nt = out_nt; int saved_counter = node_counter;
-  int saved_disp_n = sp_disp_n;
-  int *saved_df = sp_disp_file, *saved_dl = sp_disp_line;
-  const char *saved_src = g_source_file; int saved_flat = g_flat_file, saved_bi = g_flat_builtin;
-  const uint8_t *saved_owner = g_owner;
-  sp_disp_n = 0;
-  g_owner = NULL; g_emit_end = 0; g_flat_builtin = 0;
-  char *buf = sp_xstrdup(src), *path = NULL;
+  SpFlatCtx saved = g_flat;
+  g_flat = (SpFlatCtx){
+    .source_file = saved.source_file,
+    .bi_base = -1,
+  };
+  char *path = NULL;
   pm_options_t opts;
   sp_pm_options_init(&opts, NULL);
-  if (f && buf) {
+  if (f) {
     if (f->path) path = strdup(f->path);
     else {
       char *site = f->site_file > 0 && f->site_file < sp_file_count && sp_file_table[f->site_file]
@@ -7014,46 +6967,38 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
     g_flat_file = 0;
   }
   NodeTable *res = NULL;
-  if (buf) {
-    pm_parser_t parser;
-    pm_parser_init(&parser, (const uint8_t *)buf, strlen(buf), &opts);
-    pm_node_t *root = pm_parse(&parser);
-    if (parser.error_list.size == 0) {
-      g_parser = &parser;
-      out_nt = nt_new_table(); node_counter = 0;
-      for (int i = 0; f && i < f->nscopes; i++) decl_push(-1);   /* the host's scopes: no decl */
-      /* a snippet (a class_eval / eval String) sees the program's aliases,
-         collected when it was parsed, and adds its own */
-      sp_gvar_alias_collect(&parser, root, NULL);
-      size_t ssym_cap = 0;
-      SpSymId *ssym_map = sp_pm_sym_push(g_parser, &ssym_cap);
-      out_nt->root_id = flatten(root);
-      sp_pm_sym_pop(ssym_map, ssym_cap);
-      /* Display each snippet node at f->site_line + (line - parser.start_line)
-         in f->site_file while keeping __LINE__ and warn at Prism's start_line. */
-      if (f && f->site_line > 0 && g_emit_line) {
-        long long delta = f->site_line - (long long)parser.start_line;
-        for (int id = 0; id < out_nt->count; id++) {
-          long long ln = nt_int(out_nt, id, "node_line", 0);
-          if (ln > 0) nt_node_set_int(out_nt, id, "node_line", ln + delta);
-          if (f->site_file != 0) nt_node_set_int(out_nt, id, "node_src_file", 0);
-          nt_node_set_int(out_nt, id, "node_file", (long long)f->site_file);
-        }
+  pm_parser_t parser;
+  pm_parser_init(&parser, (const uint8_t *)src, strlen(src), &opts);
+  pm_node_t *root = pm_parse(&parser);
+  if (parser.error_list.size == 0) {
+    g_parser = &parser;
+    out_nt = nt_new_table(); node_counter = 0;
+    for (int i = 0; f && i < f->nscopes; i++) decl_push(-1);   /* the host's scopes: no decl */
+    /* a snippet (a class_eval / eval String) sees the program's aliases,
+       collected when it was parsed, and adds its own */
+    sp_gvar_alias_collect(&parser, root, NULL);
+    size_t ssym_cap = 0;
+    SpSymId *ssym_map = sp_pm_sym_push(g_parser, &ssym_cap);
+    out_nt->root_id = flatten(root);
+    sp_pm_sym_pop(ssym_map, ssym_cap);
+    /* Display each snippet node at f->site_line + (line - parser.start_line)
+       in f->site_file while keeping __LINE__ and warn at Prism's start_line. */
+    if (f && f->site_line > 0) {
+      long long delta = f->site_line - (long long)parser.start_line;
+      for (int id = 0; id < out_nt->count; id++) {
+        long long ln = nt_int(out_nt, id, "node_line", 0);
+        if (ln > 0) nt_node_set_int(out_nt, id, "node_line", ln + delta);
+        if (f->site_file != 0) nt_node_set_int(out_nt, id, "node_src_file", 0);
+        nt_node_set_int(out_nt, id, "node_file", (long long)f->site_file);
       }
-      if (path) nt_put_source_file(out_nt, path);
-      res = out_nt;
     }
-    pm_node_destroy(&parser, root);
-    pm_parser_free(&parser);
-    free(buf);
+    if (path) nt_put_source_file(out_nt, path);
+    res = out_nt;
   }
+  pm_node_destroy(&parser, root);
+  pm_parser_free(&parser);
   pm_options_free(&opts);
   free(path);
-  out_nt = saved_nt; node_counter = saved_counter;
-  g_parser = saved_parser; g_emit_line = saved_emit_line; g_emit_end = saved_emit_end;
-  sp_disp_n = saved_disp_n;
-  sp_disp_file = saved_df; sp_disp_line = saved_dl;
-  g_source_file = saved_src; g_flat_file = saved_flat; g_flat_builtin = saved_bi;
-  g_owner = saved_owner;
+  g_flat = saved;
   return res;
 }

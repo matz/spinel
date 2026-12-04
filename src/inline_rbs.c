@@ -214,7 +214,7 @@ typedef struct {
 } ir_ctx;
 
 static void ir_name_into(const ir_file *f, pm_constant_id_t id, sbuf_t *out) {
-    pm_constant_t *c = pm_constant_pool_id_to_constant(&f->pm->constant_pool, id);
+    const pm_constant_t *c = sp_pm_constant(f->pm, id);
     if (c != NULL) sbuf_append(out, (const char *) c->start, c->length);
 }
 
@@ -286,7 +286,7 @@ static void ir_container_add(ir_walk *w, const pm_node_t *n, int is_def,
 
 static bool ir_is_attr_call(const ir_file *f, const pm_call_node_t *call) {
     if (call->receiver != NULL) return false;
-    pm_constant_t *c = pm_constant_pool_id_to_constant(&f->pm->constant_pool, call->name);
+    const pm_constant_t *c = sp_pm_constant(f->pm, call->name);
     if (c == NULL) return false;
     return (c->length == 11 && memcmp(c->start, "attr_reader", 11) == 0)
         || (c->length == 11 && memcmp(c->start, "attr_writer", 11) == 0)
@@ -306,9 +306,9 @@ static bool ir_makes_class(const ir_file *f, const pm_node_t *v) {
     if (v == NULL || !PM_NODE_TYPE_P(v, PM_CALL_NODE)) return false;
     const pm_call_node_t *call = (const pm_call_node_t *) v;
     if (call->receiver == NULL || !PM_NODE_TYPE_P(call->receiver, PM_CONSTANT_READ_NODE)) return false;
-    pm_constant_t *r = pm_constant_pool_id_to_constant(
-        &f->pm->constant_pool, ((const pm_constant_read_node_t *) call->receiver)->name);
-    pm_constant_t *m = pm_constant_pool_id_to_constant(&f->pm->constant_pool, call->name);
+    const pm_constant_t *r = sp_pm_constant(
+        f->pm, ((const pm_constant_read_node_t *) call->receiver)->name);
+    const pm_constant_t *m = sp_pm_constant(f->pm, call->name);
     return (ir_tok_is(r, "Data") && ir_tok_is(m, "define")) || (ir_tok_is(r, "Struct") && ir_tok_is(m, "new")) ||
            (ir_tok_is(r, "Class") && ir_tok_is(m, "new")) || (ir_tok_is(r, "Module") && ir_tok_is(m, "new"));
 }
@@ -410,8 +410,8 @@ static bool ir_visit(const pm_node_t *n, void *data) {
             /* `CType = Data.define(...)` makes a class as `class CType` does:
                a relative type name finds it by its scope (#10370) */
             if (!cx->in_def && ir_makes_class(f, ((const pm_constant_write_node_t *) n)->value)) {
-                pm_constant_t *cn = pm_constant_pool_id_to_constant(
-                    &f->pm->constant_pool, ((const pm_constant_write_node_t *) n)->name);
+                const pm_constant_t *cn = sp_pm_constant(
+                    f->pm, ((const pm_constant_write_node_t *) n)->name);
                 if (cn) {
                     char *leaf = ir_strndup((const char *) cn->start, cn->length);
                     char *qn = ir_join(cx->owner, leaf);
@@ -456,7 +456,7 @@ static bool ir_visit(const pm_node_t *n, void *data) {
                 if (cx->in_class) t->self_class = t->owner;
                 return false;
             }
-            pm_constant_t *name = pm_constant_pool_id_to_constant(&f->pm->constant_pool, call->name);
+            const pm_constant_t *name = sp_pm_constant(f->pm, call->name);
             if (name && ((name->length == 7 && memcmp(name->start, "include", 7) == 0) ||
                          (name->length == 6 && memcmp(name->start, "extend", 6) == 0) ||
                          (name->length == 7 && memcmp(name->start, "prepend", 7) == 0))) return false;

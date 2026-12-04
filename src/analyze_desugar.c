@@ -8850,7 +8850,7 @@ static int me_stmts_vis(const NodeTable *nt, int body, const char *m) {
 }
 /* is node id a statement at the top of a file the program loads? */
 static int me_top_stmt(const NodeTable *nt, int id) {
-  int nr = nt->nfile_roots ? nt->nfile_roots : 1;
+  int nr = nt_nroots(nt);
   for (int r = 0; r < nr; r++) {
     int root = nt_root(nt, r), st = root >= 0 ? nt_ref(nt, root, "statements") : -1;
     int bn = 0; const int *bb = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
@@ -28559,7 +28559,7 @@ static int send_alias_leaf_followable(RodIndex *x, const NodeTable *nt, const ch
    another file is not taken. */
 static int send_alias_runs_before(const NodeTable *nt, int st, int alias) {
   if (st >= alias) return 0;
-  return nt->nfile_roots <= 0 || nt_int(nt, st, "node_file", 0) == nt_int(nt, alias, "node_file", 0);
+  return nt_int(nt, st, "node_file", 0) == nt_int(nt, alias, "node_file", 0);
 }
 /* Does statement `st` of a class or module body bind instance method
    `meth`: a def, an alias, an attr_reader / attr_accessor / attr, or a

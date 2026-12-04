@@ -1387,13 +1387,12 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
   /* Source mapping: codegen emits #line under --debug or --line-map.
      --debug/-g use the fuller debug path; otherwise line-map (on by
      default) just adds #line. The parser stamps node positions in every
-     compile (g_opt_positions): the analysis reads them, and a node a rewrite
-     made has none (cplan_nil's unset temp), so --no-line-map suppresses only
-     the #line directives and decides what the default compile decides. The
-     emit modes that need positions force the debug mode below. */
+     compile: the analysis reads them, and a node a rewrite made has none
+     (cplan_nil's unset temp), so --no-line-map suppresses only the #line
+     directives and decides what the default compile decides. The emit
+     modes that need positions force the line map below. */
   if (o->debug) g_opt_debug = 1;
   else if (o->line_map) g_opt_line_map = 1;
-  g_opt_positions = 1;
   /* --warn-widen places each warning at its slot, which needs the parser's
      positions: forced past --no-line-map, as --emit-types forces them. */
   if (o->warn_widen) { g_opt_line_map = 1; g_opt_warn_widen = 1; }

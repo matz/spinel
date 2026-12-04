@@ -3059,10 +3059,16 @@ static void emit_str_op_assign_concat(Compiler *c, const char *slot, int v, Buf 
    nothing (sp_strbuf_read), and each is rooted, as the other's read and the
    concatenation allocate. */
 void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b) {
-  int ta = ++g_tmp, tb = ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = sp_strbuf_read(%s); SP_GC_ROOT_STR(_t%d); const char *_t%d = ", ta, ref, ta, tb);
-  emit_op_assign_str_rhs(c, value, 1, b);   /* (strict: a non-String operand raises TypeError, as `+` does) */
-  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_String_new_fresh(sp_str_plus(_t%d, _t%d)); })", tb, ta, tb);
+  int th = ++g_tmp, tb = ++g_tmp;
+  Buf vpre = {0}, vval = {0};
+  Buf *sv_pre = g_pre; g_pre = &vpre;
+  emit_op_assign_str_rhs(c, value, 1, &vval);   /* (strict: a non-String operand raises TypeError, as `+` does) */
+  g_pre = sv_pre;
+  buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", th, ref, th);
+  buf_drain_to(&vpre, b);
+  buf_printf(b, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); sp_String_new_fresh(sp_str_plus(_t%d ? sp_String_cstr(_t%d) : NULL, _t%d)); })",
+             tb, vval.p ? vval.p : "NULL", tb, th, th, tb);
+  free(vval.p);
 }
 static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
                               const char *lval) {
@@ -17148,10 +17154,24 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           buf_puts(b, bx2.p ? bx2.p : "sp_box_nil()"); free(bx2.p);
           buf_puts(b, ")");
         }
-        else if ((sp_streq(k, "Int") || sp_streq(k, "Float")) && iv_rt2 >= 0 && ivar_read_slot_is_oint(c, rights[j])) {
+        else if (oint_kind(ivt2) && iv_rt2 >= 0 && ivar_read_slot_is_oint(c, rights[j])) {
           /* the element with its nil into the field's nil bit */
-          char og2[160]; snprintf(og2, sizeof og2, "sp_%sArray_oget(_t%d, _t%d)", k, tarr, tix);
+          char og2[192];
+          if (elem == TY_POLY) snprintf(og2, sizeof og2, "(_t%d >= _t%d->len ? %s : %s(%s))", tix, tarr, oint_nil(ivt2), oint_unbox(ivt2), get_expr2);
+          else snprintf(og2, sizeof og2, "sp_%sArray_oget(_t%d, _t%d)", k, tarr, tix);
           emit_ivar_lhs_otext(c, iv_h.cid, iv_rt2, ivnm2, iv_lhs, og2, b);
+        }
+        else if (elem == TY_POLY && !ty_is_untyped(ivt2)) {
+          int tev = ++g_tmp;
+          char evn[24]; snprintf(evn, sizeof evn, "_t%d", tev);
+          buf_printf(b, "({ sp_RbVal _t%d = (_t%d >= _t%d->len ? sp_box_nil() : %s); ", tev, tix, tarr, get_expr2);
+          const char *nilv = nil_value(ivt2);
+          if (nilv) {
+            buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tev, nilv);
+            emit_unbox_text(c, ivt2, evn, b);
+          }
+          else emit_unbox_text(c, ivt2, evn, b);
+          buf_puts(b, "; })");
         }
         else if (sp_streq(k, "Int") || sp_streq(k, "Float")) buf_puts(b, get_expr2);
         else if (sp_streq(k, "Str")) buf_printf(b, "SP_STR_TO(%s, (_t%d >= _t%d->len ? NULL : %s))", iv_lhs, tix, tarr, get_expr2);
@@ -20584,8 +20604,9 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
     /* a global holding the shared handle: `+=` makes a new String */
     if (repr_of_slot(c, lv).handle && op && is_plus_op(op)) {
-      buf_printf(b, "gv_%s = sp_String_new_shared(sp_str_concat(sp_String_cstr(gv_%s), ", rn, rn);
-      emit_str_expr(c, v, b); buf_puts(b, "));\n");
+      buf_printf(b, "gv_%s = ", rn);
+      emit_strbuf_ivar_plus(c, v, gref, b);
+      buf_puts(b, ";\n");
     }
     else if (emit_slot_op_assign(c, gref, lv->type, op, v, gvar_is_oint(c, lv), b)) { }
     else {
@@ -23869,6 +23890,9 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
     else if (sp_streq(name, "sub!"))    abase = "sub";
     else if (sp_streq(name, "tr!"))     abase = "tr";
     else if (sp_streq(name, "delete!")) abase = "delete";
+    /* Block-form gsub!/sub! stay on the expression path so it enforces the
+       string-modified check across the block. */
+    if (abase && (abase[0] == 'g' || abase[0] == 's') && nt_ref(nt, id, "block") >= 0) return 0;
     if (abase) {
       /* shared-mutable local: transform + replace the buffer in place (#3227) */
       Buf srefA; memset(&srefA, 0, sizeof srefA);

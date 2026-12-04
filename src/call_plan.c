@@ -17857,7 +17857,8 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
      or a reader's, is not told, and the last is kept) */
   if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) ||
-       (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name))))
+       (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
+       (!sg && is_method_missing_name(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
   /* (on a reopened builtin's instance side, a method the builtin itself
      has: with no version run, the builtin's own, #11819) */
@@ -19168,11 +19169,11 @@ static int ver_chain_has_open_mm(Compiler *c, int cls, int sg) {
   return 0;
 }
 static int ver_descendant_has_mm(Compiler *c, int cls, int sg) {
-  if (cls < 0 || sg) return 0;
+  if (cls < 0) return 0;
   int nd = 0;
   const int *ds = comp_descendants(c, cls, &nd);
   for (int i = 0; i < nd; i++) {
-    if (call_target(c, -1, ds[i], METHOD_MISSING_NAME, CT_OWN, NULL) >= 0) return 1;
+    if (call_target(c, -1, ds[i], METHOD_MISSING_NAME, CT_OWN | (sg ? CT_CMETHOD : 0), NULL) >= 0) return 1;
   }
   return 0;
 }

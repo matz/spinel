@@ -244,6 +244,8 @@ struct LoadRecord {
   struct LrDask { int def, low; const char *key; unsigned char g, mx; } dask[LR_DEFINES_DEPTH + 2]; int ndask;
   struct { int a, b; const char *name; } *anon_jr; int nanon_jr, canon_jr;
   const char *watch; char *watch_key[2];   /* ...the name a def-watching ask looks for (lr_between_redefines: lr_node_defines counts a def of it as one that defines) and its two memo keys (lr_body_defines: plain, direct), so the answers it keeps are its own */
+  unsigned char watch_sg;   /* ...and whether a def of it on a receiver (`def Base.sfx`) counts too (elab_stmt_may_redefine) */
+  char *watch_ahead_key[2];   /* ...and the memo keys of its asks of a def the walk has not reached (lr_def_ahead: plain, direct) */
   /* the method histories by name (lr_vers_index), as of nentries entries */
   long nentries, indexed;
   unsigned char *clsmod; int clsmod_all; struct { int nhist, ncls, recorded; unsigned ver; } clsmod_of;   /* lr_class_object_modules, and the record state it is of */
@@ -5033,8 +5035,9 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
          another method of the name, which the names hold too, so its body
          only adds to the answer. That answer is kept apart from the one
          asked once the walk has reached it) */
-      if (!tree && !r->recorded && !held && !r->watch && lr_def_ahead(c, d[i].node, p))
-        o = lr_most(o, lr_body_defines_as(c, d[i].node, direct, depth + 1, direct ? "ahead-direct" : "ahead"));
+      if (!tree && !r->recorded && !held && lr_def_ahead(c, d[i].node, p))   /* (a watching ask's under keys of its own) */
+        o = lr_most(o, lr_body_defines_as(c, d[i].node, direct, depth + 1,
+                                          r->watch ? r->watch_ahead_key[direct != 0] : direct ? "ahead-direct" : "ahead"));
       else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier))
         return LR_OPAQUE_DEFINES;
       else o = lr_most(o, lr_body_defines(c, d[i].node, direct, depth + 1));
@@ -5433,7 +5436,8 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   int nc = 0, o = lr_variable_write(k) ? LR_OPAQUE_WRITES : 0;
   const NodeKind *ck = elab_const_write_kinds(&nc);
   int tree = direct == LR_DEFINES_TREE;
-  if (k == NK_DefNode && !tree && c->lrec->watch && nt_ref(nt, n, "receiver") < 0 && sp_streq(nt_str(nt, n, "name"), c->lrec->watch))
+  if (k == NK_DefNode && !tree && c->lrec->watch && (nt_ref(nt, n, "receiver") < 0 || c->lrec->watch_sg) &&
+      sp_streq(nt_str(nt, n, "name"), c->lrec->watch))
     return LR_OPAQUE_DEFINES;   /* (the def the ask watches for) */
   if (k == NK_AliasMethodNode && !tree && c->lrec->watch) {   /* (an alias defines the name it makes only) */
     const char *an = nt_str(nt, nt_ref(nt, n, "new_name"), "value");
@@ -6991,21 +6995,41 @@ static void lr_copy_scopes(Compiler *c) {
    the watched name as defining): one a call there reaches, or a call it cannot follow? A def made at a point of the
    load cannot run again between a body's def and its word, so only these may. The ask keeps its answers under its own
    memo keys (lr_body_defines), which a plain ask neither reads nor writes */
-static int lr_between_redefines(Compiler *c, const char *name, const int *stmts, int from, int to) {
+static int lr_between_redefines_as(Compiler *c, const char *name, const int *stmts, int from, int to, int sg) {
   LoadRecord *r = c->lrec;
-  size_t n = strlen(name) + 3;
+  size_t n = strlen(name) + 4;
   int may = 0;
-  for (int k = 0; k < 2; k++) {
+  for (int k = 0; k < 2; k++) {   /* (the keys an ask that counts a def on a receiver keeps are its own) */
     r->watch_key[k] = sp_xmalloc(n);
-    snprintf(r->watch_key[k], n, "%s%s", k ? "d:" : "w:", name);
+    snprintf(r->watch_key[k], n, "%s%s", k ? (sg ? "D:" : "d:") : (sg ? "W:" : "w:"), name);
+    r->watch_ahead_key[k] = sp_xmalloc(n);
+    snprintf(r->watch_ahead_key[k], n, "a%s%s", k ? (sg ? "D:" : "d:") : (sg ? "W:" : "w:"), name);
   }
   r->watch = name;
+  r->watch_sg = (unsigned char)sg;
   for (int i = from; i < to && !may; i++)   /* (a def of another name runs nothing where it stands) */
     may = nt_kind(c->nt, stmts[i]) != NK_DefNode && lr_node_defines(c, stmts[i], 0, 0) == LR_OPAQUE_DEFINES;
   r->watch = NULL;
+  r->watch_sg = 0;
   free(r->watch_key[0]); free(r->watch_key[1]);
-  r->watch_key[0] = r->watch_key[1] = NULL;
+  free(r->watch_ahead_key[0]); free(r->watch_ahead_key[1]);
+  r->watch_key[0] = r->watch_key[1] = r->watch_ahead_key[0] = r->watch_ahead_key[1] = NULL;
   return may;
+}
+static int lr_between_redefines(Compiler *c, const char *name, const int *stmts, int from, int to) {
+  return lr_between_redefines_as(c, name, stmts, from, to, 0);
+}
+/* May statement stmt, run, make a def of name, on any receiver (a
+   singleton method's, `def Base.sfx`, among them), as lr_between_redefines
+   asks: a statement a class-body macro's run leaves as written, which runs
+   ahead of a call of that name the run took for known. The walk asks it as
+   it asks of the body's own statements (elab_opaque_before). A name the
+   source makes no method of (a core one only, define_method) is not asked:
+   only a computed define or an eval could make it, which the run takes
+   as it takes a class-body statement's */
+int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt) {
+  LoadRecord *r = c->lrec;
+  return !r || !(r->recorded || r->walk) || (lr_defines(r, name) && lr_between_redefines_as(c, name, &stmt, 0, 1, 1));
 }
 /* ...a body's copy's (LrDef.body): the def CRuby's module_function finds where the word runs, the last def of the
    name ahead of the word in the statement list that holds it, unless a statement between them may run another body's def

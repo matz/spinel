@@ -1783,10 +1783,12 @@ static int ct_name_is(void *arg, const char *name) {
 /* Did an effect that ran before a call of some name on self was taken to
    reach what the record says give self's singleton class a method of that
    name: a def of its text (tid[f], tn[f]), a define_singleton_method or an
-   attr_* of the singleton class? The record at the macro call's point does
-   not hold them (ct_text_stmts parses a text after the run), and the call
-   reaches them. */
-static int ct_relied_redefined(const NodeTable *nt, const CtEnv *e, int *const *tid, const int *tn) {
+   attr_* of the singleton class, or a statement left as written that may
+   make one when it runs (a `declare(name)` whose method redefines the
+   name on one branch: the run took the def the record holds at the call)?
+   The record at the macro call's point does not hold them (ct_text_stmts
+   parses a text after the run), and the call reaches them. */
+static int ct_relied_redefined(Compiler *c, const NodeTable *nt, const CtEnv *e, int *const *tid, const int *tn) {
   for (int a = 0; a < e->nrelied; a++) {
     const char *meth = e->relied[a].name;
     for (int f = 0; f < e->relied[a].after; f++) {
@@ -1794,6 +1796,7 @@ static int ct_relied_redefined(const NodeTable *nt, const CtEnv *e, int *const *
       for (int i = 0; x->k == CT_FX_EVAL && i < tn[f]; i++)
         if (nt_ref(nt, tid[f][i], "receiver") >= 0 && ct_eq(nt_str(nt, tid[f][i], "name"), meth)) return 1;
       if (x->sg && !ct_fx_each_name(x, ct_name_is, &meth)) return 1;
+      if (x->k == CT_FX_RESIDUAL && elab_stmt_may_redefine(c, meth, x->site)) return 1;
     }
   }
   return 0;
@@ -2492,7 +2495,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     }
-  if (ok) ok = (defs > 0 || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(nt, &e, tid, tn);
+  if (ok) ok = (defs > 0 || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn);
   /* the code each effect carries must run where the call stands; a local
      a promoted local's value reads may need promoting too */
   CtBind b = { nt, &e, 0, 0, 0, 0, 0, -1, NULL, NULL, 0, 0 };

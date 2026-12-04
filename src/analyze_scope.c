@@ -14238,6 +14238,7 @@ void inherit_members(Compiler *c) {
          check_class_layout_prefix then refused the program over an
          `attr_accessor x: String?` declared once, in the base class. */
       if (class_ivar_pinned(pc, pc->ivars[k])) class_pin_ivar(ci, pc->ivars[k]);
+      if (class_ivar_pin_nilable(pc, pc->ivars[k])) class_pin_ivar_nilable(ci, pc->ivars[k]);
     }
     for (int k = 0; k < oldn; k++) {
       int idx = comp_ivar_intern(ci, old[k], old_sd[k]);

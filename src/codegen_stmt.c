@@ -17672,7 +17672,8 @@ static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, i
      a cast would read a typed Array's elements as boxed values) */
   else if (valt == TY_POLY && !ty_is_untyped(ivt)) {
     Buf ck; memset(&ck, 0, sizeof ck);
-    if (class_ivar_pinned(&c->classes[cid], ivnm)) emit_rbs_checked_text(c, ivt, ivnm, ivex, &ck);
+    if (class_ivar_pinned(&c->classes[cid], ivnm))
+      emit_rbs_checked_text_nil(c, ivt, ivnm, ivex, class_ivar_pin_nilable(&c->classes[cid], ivnm), &ck);
     else buf_puts(&ck, ivex);
     if (ivt == TY_POLY_ARRAY) {
       int tv = ++g_tmp;
@@ -20177,7 +20178,8 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
          merely lossy, so that is where the assertion goes (#3412). */
       Buf _ck; memset(&_ck, 0, sizeof _ck);
       if (sc >= 0 && class_ivar_pinned(&c->classes[sc], nm))
-        emit_rbs_checked_text(c, ivt, nm, _rb.p ? _rb.p : "sp_box_nil()", &_ck);
+        emit_rbs_checked_text_nil(c, ivt, nm, _rb.p ? _rb.p : "sp_box_nil()",
+                                  class_ivar_pin_nilable(&c->classes[sc], nm), &_ck);
       else buf_puts(&_ck, _rb.p ? _rb.p : "sp_box_nil()");
       /* a general Array slot given a box that may hold a typed Array (an
          Array of Integers beside one of anything, met in a parameter)

@@ -8177,7 +8177,8 @@ void emit_ivar_value_nilbit(Compiler *c, int cid, int iv, const char *obj, int v
     if (r.kind == RK_BOXED && ivn && class_ivar_pinned(&c->classes[cid], ivn)) {
       Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, v, &rb);
       Buf ck; memset(&ck, 0, sizeof ck);
-      emit_rbs_checked_text(c, t, ivn, rb.p ? rb.p : "sp_box_nil()", &ck);
+      emit_rbs_checked_text_nil(c, t, ivn, rb.p ? rb.p : "sp_box_nil()",
+                                class_ivar_pin_nilable(&c->classes[cid], ivn), &ck);
       buf_printf(b, "%s(%s)", oint_unbox(t), ck.p ? ck.p : "sp_box_nil()");
       free(rb.p); free(ck.p);
     }

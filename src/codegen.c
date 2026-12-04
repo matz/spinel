@@ -1010,8 +1010,18 @@ void emit_array_store_value(Compiler *c, TyKind slot, int v, Buf *b) {
    and is only about WHERE a seed's truth is checkable at all: the moment a
    dynamic value becomes a static type. A builtin class's (SP_RBS_CHECK_CLS)
    checks the class in every build and raises TypeError (#10154). */
+/* nil_ok: 1 where the slot's seed is nilable, 0 where it is not, -1 where
+   the caller does not know (a Time, Queue, Mutex or ConditionVariable slot
+   takes no nil either way: its nilable seed is the boxed value). A builtin object's slot whose seed
+   is not nilable refuses nil too (SP_RBS_CHECK_CLS_NN): its methods would
+   read the NULL handle, or the by-value Time's nothing, as the struct. A
+   String's slot takes nil as a NULL its methods test. */
 void emit_rbs_checked_text(Compiler *c, TyKind slot, const char *slotname,
                            const char *expr, Buf *b) {
+  emit_rbs_checked_text_nil(c, slot, slotname, expr, -1, b);
+}
+void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
+                               const char *expr, int nil_ok, Buf *b) {
   const char *tag = NULL, *want = NULL, *cls = NULL;
   switch (slot) {
     case TY_INT:    tag = "SP_TAG_INT"; want = "Integer"; break;
@@ -1029,6 +1039,10 @@ void emit_rbs_checked_text(Compiler *c, TyKind slot, const char *slotname,
     case TY_TIME_RANGE: tag = "SP_TAG_OBJ"; cls = "SP_BUILTIN_TIME_RANGE"; want = "a Range"; break;
     case TY_OBJ_RANGE: tag = "SP_TAG_OBJ"; cls = "SP_BUILTIN_OBJ_RANGE"; want = "a Range"; break;
     case TY_IO:     tag = "SP_TAG_OBJ"; cls = "SP_BUILTIN_IO";     want = "an IO"; break;
+    /* (a SizedQueue is a Queue's struct and class id, a Monitor a Mutex's) */
+    case TY_QUEUE:  tag = "SP_TAG_OBJ"; cls = "SP_BUILTIN_QUEUE";  want = "a Queue"; break;
+    case TY_MUTEX:  tag = "SP_TAG_OBJ"; cls = "SP_BUILTIN_MUTEX";  want = "a Mutex"; break;
+    case TY_CONDVAR: tag = "SP_TAG_OBJ"; cls = "SP_BUILTIN_CONDVAR"; want = "a ConditionVariable"; break;
     case TY_CLASS:  tag = "SP_TAG_CLASS"; want = "a Class"; break;
     default:
       if (ty_is_object(slot) && !comp_ty_value_obj(c, slot)) {
@@ -1044,7 +1058,13 @@ void emit_rbs_checked_text(Compiler *c, TyKind slot, const char *slotname,
   if (!tag) { buf_puts(b, expr); return; }
   /* an Array is checked in every build (sp_rbs_need_ary, #10681) */
   if (ty_is_array(slot)) { buf_printf(b, "SP_RBS_CHECK_ARY(%s)", expr); return; }
-  if (cls) buf_printf(b, "SP_RBS_CHECK_CLS(%s, %s, \"", expr, cls);
+  /* (where the caller does not know, a Time, Queue, Mutex or
+     ConditionVariable slot's seed is not nilable: a nilable one of those is
+     the boxed value, parse_seed_type, and has no check) */
+  int nn = cls && !ty_is_string(slot) &&
+           (nil_ok == 0 || (nil_ok < 0 && (slot == TY_TIME || slot == TY_QUEUE || slot == TY_MUTEX || slot == TY_CONDVAR)));
+  if (nn) buf_printf(b, "SP_RBS_CHECK_CLS_NN(%s, %s, \"", expr, cls);
+  else if (cls) buf_printf(b, "SP_RBS_CHECK_CLS(%s, %s, \"", expr, cls);
   else buf_printf(b, "SP_RBS_CHECK_TAG(%s, %s, \"", expr, tag);
   for (const char *p2 = slotname ? slotname : "?"; *p2; p2++) {
     if (*p2 == '"' || *p2 == '\\') buf_puts(b, "\\");

@@ -1,0 +1,17 @@
+class ThreadSeedBox
+  @cv: Thread::ConditionVariable?
+  @q: Queue?
+  @lock: Mutex
+  def lock: (Thread::Mutex m) -> bool
+  def size: (Thread::Queue q) -> Integer
+  def cap: (SizedQueue q) -> Integer
+  def signal: (ConditionVariable cv) -> untyped
+  def maybe: (Mutex? m) -> untyped
+  def set_lock: (untyped x) -> untyped
+  def keep: (ConditionVariable? cv) -> void
+  def set_q: (untyped x) -> void
+  def cv_class: () -> Class
+  def q_size: () -> Integer
+  def get_m: (untyped x) -> Mutex
+  def get_cv: (untyped x) -> ConditionVariable?
+end

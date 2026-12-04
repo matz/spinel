@@ -8511,6 +8511,18 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
         free(ab.p); free(bx.p);
         return;
       }
+      /* A nil literal reaching a parameter a seed pins to a builtin object
+         that is no nilable (a Time, a Thread, an IO, a Mutex, ...) takes the
+         check a boxed nil takes, as the C handle would be read as NULL */
+      if (at == TY_NIL && p && p->rbs_seeded && p->rbs_decl_type != TY_UNKNOWN && !p->rbs_nilable &&
+          (pt == TY_TIME || pt == TY_THREAD || pt == TY_FIBER || pt == TY_RANDOM || pt == TY_IO ||
+           pt == TY_QUEUE || pt == TY_MUTEX || pt == TY_CONDVAR)) {
+        Buf bx = {0};
+        emit_rbs_checked_text_nil(c, pt, m->pnames[idx], "sp_box_nil()", 0, &bx);
+        emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", out);
+        free(bx.p);
+        return;
+      }
       /* Bare call inside a class/module body: analyze may not have resolved the
          type. Look it up now. */
       if (at == TY_UNKNOWN && emit_self_class_body(c, provided) >= 0) {
@@ -8745,7 +8757,8 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
           /* a seeded parameter is asserted where the dynamic value becomes a
              static type -- the same place an ivar seed is (#3412) */
           if (p && p->rbs_seeded)
-            emit_rbs_checked_text(c, pt, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()", &uck);
+            emit_rbs_checked_text_nil(c, pt, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()",
+                                      p->rbs_decl_type == TY_UNKNOWN ? -1 : p->rbs_nilable, &uck);
           else buf_puts(&uck, ub.p ? ub.p : "sp_box_nil()");
           /* a seeded Array[untyped] takes an Array of any kind (#8452) */
           if (p && p->rbs_seeded && pt == TY_POLY_ARRAY) buf_printf(out, "sp_poly_as_poly_array(%s)", uck.p ? uck.p : "");
@@ -12708,7 +12721,9 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
      the seed is asserted there, as for a boxed argument (#3412). */
   if ((gathered || set == TY_POLY) && sp && !ty_is_untyped(sp->type)) {
     Buf ck; memset(&ck, 0, sizeof ck);
-    if (sp->rbs_seeded) emit_rbs_checked_text(c, sp->type, m->pnames[i], eb.p ? eb.p : "sp_box_nil()", &ck);
+    if (sp->rbs_seeded)
+      emit_rbs_checked_text_nil(c, sp->type, m->pnames[i], eb.p ? eb.p : "sp_box_nil()",
+                                sp->rbs_decl_type == TY_UNKNOWN ? -1 : sp->rbs_nilable, &ck);
     else buf_puts(&ck, eb.p ? eb.p : "sp_box_nil()");
     Buf ub; memset(&ub, 0, sizeof ub);
     /* a plain Integer or Float parameter takes the checked conversion; one

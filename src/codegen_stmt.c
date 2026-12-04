@@ -1589,6 +1589,22 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
   }
   if (repr_native_call_handle(c, v)) { emit_native_string_handle(c, v, b); return; }
   if (v >= 0 && nt_kind(c->nt, v) == NK_NilNode) { buf_puts(b, "(sp_String *)NULL"); return; }
+  /* a reader of a boxed receiver whose every arm reads a String field
+     (repr_boxed_reader_handle): the box its dispatch answers holds the
+     field's handle, taken as it is. Read as the bytes, the dispatch
+     unboxed them and SP_STR_HDL found their owner again
+     (`@env[node.name]`). */
+  {
+    int vp = nt_paren_single(c->nt, v);
+    if (repr_boxed_reader_handle(c, vp) && repr_of(c, vp).ty == TY_STRING) {
+      int sv = view_push(c, vp, TY_POLY);
+      buf_puts(b, "SP_STR_HDL(");
+      emit_expr(c, vp, b);
+      buf_puts(b, ")");
+      view_pop(c, sv);
+      return;
+    }
+  }
   emit_strbuf_value(c, v, b);
 }
 /* The handle of text t, node v's bytes (SP_STR_HDL, which takes either

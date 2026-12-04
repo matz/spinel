@@ -1690,6 +1690,42 @@ spinel: 1 refusal, nothing written
 == test/reject/instance_exec_refusal_moved_scope.rb [promote] rc=1
 spinel: test/reject/instance_exec_refusal_moved_scope.rb:15: ObjectSpace is not supported by AOT compilation: there is no class-keyed allocation registry to walk -- the GC tracks bytes, not a live-object index (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_branch_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_branch_bignum.rb:15: unsupported call: node N (CallNode `bstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_branch_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_branch_bignum.rb:15: unsupported call: node N (CallNode `bstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_opaque_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_opaque_bignum.rb:15: unsupported call: node N (CallNode `ostamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_opaque_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_opaque_bignum.rb:15: unsupported call: node N (CallNode `ostamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_def_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_versions_def_bignum.rb:10: unsupported call: node N (CallNode `vstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_def_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_versions_def_bignum.rb:10: unsupported call: node N (CallNode `vstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_lambda_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_versions_lambda_bignum.rb:10: unsupported call: node N (CallNode `lstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_lambda_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_versions_lambda_bignum.rb:10: unsupported call: node N (CallNode `lstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_send_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_versions_send_bignum.rb:8: unsupported call: node N (CallNode `nstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_versions_send_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_versions_send_bignum.rb:8: unsupported call: node N (CallNode `nstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_visibility_names_bignum.rb [default] rc=1
+spinel: test/reject/integer_reopen_visibility_names_bignum.rb:12: unsupported call: node N (CallNode `dvstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/integer_reopen_visibility_names_bignum.rb [promote] rc=1
+spinel: test/reject/integer_reopen_visibility_names_bignum.rb:12: unsupported call: node N (CallNode `dvstamp`) recv=CallNode/ty4 argc=0
+spinel: 1 refusal, nothing written
 == test/reject/io_gets_last_line_mixed_receiver.rb [default] rc=1
 spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/io_gets_last_line_mixed_receiver.rb [promote] rc=1

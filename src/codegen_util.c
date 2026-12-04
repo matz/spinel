@@ -1328,7 +1328,7 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
   int arith = sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "*") ||
               sp_streq(op, "/") || sp_streq(op, "%");
   if (!arith) return 0;
-  if (rt == TY_STRING) {
+  if (ty_is_string(rt)) {
     if (sp_streq(op, "+") || sp_streq(op, "*") || sp_streq(op, "%")) {
       *out = TY_STRING; return 1;
     }
@@ -1354,7 +1354,7 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
      (Array has no #+/#-/#// on an Integer or Float argument to collide
      with), so only `*` needs its own Array case. */
   if (ty_is_array(rt) && sp_streq(op, "*")) {
-    if (at == TY_STRING) { *out = TY_STRING; return 1; }
+    if (ty_is_string(at)) { *out = TY_STRING; return 1; }
     if (ty_is_int_or_float(at)) { *out = rt; return 1; }
     return 0;
   }

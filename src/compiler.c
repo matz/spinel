@@ -139,7 +139,6 @@ AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
   X(strbuf_handle_demand, unsigned char) \
   X(strbuf_read_raw,      unsigned char) \
   X(nil_tested,           unsigned char) \
-  X(head_held,            unsigned char) \
   X(nscope,               int) \
   X(empty_arr_recv,       char) \
   X(empty_hash_recv,      char) \

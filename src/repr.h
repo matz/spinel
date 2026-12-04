@@ -69,9 +69,6 @@ typedef struct {
   unsigned nil_cold:1;    /* ... in the out-of-range branch of a cached
                              array read, which writes the test
                              (VR_NIL_TESTED 2) */
-  unsigned head_held:1;   /* a call's nil arm head ran this operand into a
-                             temp of its own ahead of the call (VR_HEAD_HELD,
-                             a view around the call): it reads as that temp */
   unsigned big:1;         /* an Integer held as an sp_Bigint * */
   unsigned share:1;       /* the shared String handle the --share-strings rule
                              assigned (#6765): a slot that is the handle

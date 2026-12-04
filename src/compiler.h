@@ -1390,7 +1390,6 @@ typedef struct { int mi; short owner_ci; unsigned char via; } UCallInf;
 #define strbuf_box sp_guarded_strbuf_box
 #define strbuf_handle_demand sp_guarded_strbuf_handle_demand
 #define nil_tested sp_guarded_nil_tested
-#define head_held sp_guarded_head_held
 #endif
 
 typedef struct {
@@ -1438,12 +1437,6 @@ typedef struct {
   int args_in_call_trial; /* nonzero while that trial emits: a call nested
                           in it takes its head without a trial of its own,
                           so nested operators are not emitted 2^depth times */
-  SP_TY_FIELD unsigned char *head_held; /* [node_cap] an operand the nil arm's head
-                          (emit_nil_target_head) ran into a temp of its own
-                          ahead of the call: set only as a view
-                          (VR_HEAD_HELD) around the call's own emission,
-                          where an arm that holds the operand reads that
-                          temp (hold_operand) */
   SP_TY_FIELD TyKind *nilnarrow; /* [node_cap] param-read narrowed by a `return .. if p.nil?`
                         guard: the read's non-nil type (codegen unboxes the poly
                         slot at the read site); TY_UNKNOWN = not narrowed */
@@ -3373,7 +3366,6 @@ static inline TyKind comp_nilnarrow_stored(const Compiler *c, int id) { return c
 static inline unsigned char comp_strbuf_box_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->strbuf_box[id] : 0; }
 static inline unsigned char comp_strbuf_handle_demand_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->strbuf_handle_demand[id] : 0; }
 static inline unsigned char comp_nil_tested_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nil_tested[id] : 0; }
-static inline unsigned char comp_head_held_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->head_held[id] : 0; }
 
 /* The settled types kept and compared as a whole, for the analysis's
    convergence check. A node past the arrays (n may run to the table's
@@ -3399,7 +3391,6 @@ static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int
   if (c->strbuf_handle_demand) h = mix(h, c->strbuf_handle_demand, (size_t)n * sizeof *c->strbuf_handle_demand);
   if (c->strbuf_read_raw) h = mix(h, c->strbuf_read_raw, (size_t)n * sizeof *c->strbuf_read_raw);
   if (c->nil_tested) h = mix(h, c->nil_tested, (size_t)n * sizeof *c->nil_tested);
-  if (c->head_held) h = mix(h, c->head_held, (size_t)n * sizeof *c->head_held);
   if (c->nilnarrow) h = mix(h, c->nilnarrow, (size_t)n * sizeof *c->nilnarrow);
   if (c->empty_arr_recv) h = mix(h, c->empty_arr_recv, (size_t)n * sizeof *c->empty_arr_recv);
   if (c->empty_hash_recv) h = mix(h, c->empty_hash_recv, (size_t)n * sizeof *c->empty_hash_recv);
@@ -3570,7 +3561,6 @@ int scope_is_initialize(const Scope *s);
 #undef strbuf_box
 #undef strbuf_handle_demand
 #undef nil_tested
-#undef head_held
 #endif
 
 #endif

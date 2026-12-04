@@ -29294,7 +29294,7 @@ int store_recv_needs_root(Compiler *c, int node, int recv, const int *ops, int n
   int runs = held_ok && ic_node_may_call_program(c, node);
   if (held_ok) {
     NodeKind rk = nt_kind(nt, recv);
-    if (repr_of(c, recv).head_held || view_held(recv) || view_ran_first(recv) || rk == NK_SelfNode) return 0;
+    if (view_head_held(c, recv) || view_held(recv) || view_ran_first(recv) || rk == NK_SelfNode) return 0;
     LocalVar *lv = rk == NK_LocalVariableReadNode ? scope_local(comp_scope_of(c, recv), nt_str(nt, recv, "name")) : NULL;
     /* (a constant the record holds bound once, elab_const_name_final, is held by its table) */
     const char *cn = nt_is_const_ref_kind(rk) ? nt_str(nt, recv, "name") : NULL;
@@ -29526,12 +29526,12 @@ static int string_slot_read(Compiler *c, int v) {
 }
 /* Is `v` a String slot's read (string_slot_read) that has not run yet? */
 static int operand_reads_string_slot(Compiler *c, int v) {
-  return !repr_of(c, v).head_held && !arg_ran_first(v, 0) && string_slot_read(c, v);
+  return !view_head_held(c, v) && !arg_ran_first(v, 0) && string_slot_read(c, v);
 }
 /* See codegen_internal.h. */
 int strbuf_read_copies(Compiler *c, int v) {
   Repr rp = repr_of(c, v);
-  return string_slot_read(c, v) && !rp.handle && !rp.head_held && operand_allocates_beside(c, v);
+  return string_slot_read(c, v) && !rp.handle && !view_head_held(c, v) && operand_allocates_beside(c, v);
 }
 /* Where the String group (#11506) puts call id's operands o0..on-1, in
    Ruby's order: when one of them is a String slot's read
@@ -29564,7 +29564,7 @@ static int string_group_at(Compiler *c, int id, const int *operand, int nop, uns
     int v = operand[i];
     Repr r = repr_of(c, v);
     at[i] = OPA_INLINE;
-    ran[i] = r.head_held || arg_ran_first(v, 0) || (boxed_recv && v != rv);
+    ran[i] = view_head_held(c, v) || arg_ran_first(v, 0) || (boxed_recv && v != rv);
     if (boxed_recv && v != rv) continue;
     if (ran[i] ? arg_ran_first(v, 0) && r.as_ty == TY_STRING : string_slot_read(c, v)) reads = 1;
   }
@@ -29715,7 +29715,7 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
   for (int i = nop - 1; i >= 0; i--) {
     int v = operand[i];
     Repr r = repr_of(c, v);
-    int ran = r.head_held || arg_ran_first(v, 0);
+    int ran = view_head_held(c, v) || arg_ran_first(v, 0);
     held[i] = 0;
     /* A class argument a fold discards still runs its read effect,
        even when no later operand allocates. */
@@ -30012,7 +30012,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   }
   int effects = 0;
   for (int i = 0; i < nop; i++)
-    if (!repr_of(c, operand[i]).head_held && subtree_may_reassign_state(c, operand[i])) effects++;
+    if (!view_head_held(c, operand[i]) && subtree_may_reassign_state(c, operand[i])) effects++;
   int observable = 0, converts = 0, ncand = 0, unb = -1, unb_lit = 0;
   int held_for_group = 0;   /* an operand bound only because the String group asks it */
   int cand[nmax], obs[nmax];
@@ -30045,7 +30045,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        it runs nothing here, and bound again it was copied into a second
        rooted slot; nor does one that ran first beside the code the
        String group binds (string_group_at): it is its temp */
-    if (repr_of(c, operand[i]).head_held || (sro && arg_ran_first(operand[i], 0))) continue;
+    if (view_head_held(c, operand[i]) || (sro && arg_ran_first(operand[i], 0))) continue;
     NodeKind k = nt_kind(nt, operand[i]);
     int state_read = (k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode ||
                       k == NK_GlobalVariableReadNode);
@@ -30292,7 +30292,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       else if (ty[i] == TY_STRING) view_bind_temp_read(node[i], "SP_STR_B", tmp[i]);
       else view_bind_temp(node[i], tmp[i]);
       if (ty[i] == TY_STRBUF) {
-        held[nh++] = view_push_repr(c, node[i], VR_HEAD_HELD, 1);
+        held[nh++] = view_push_head_held(c, node[i]);
       }
     }
     int saved_node = g_operand_order_node;
@@ -31317,7 +31317,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
         buf_puts(b, *lead ? "\n" : " ");
         free(hb.p);
         ran_first_bind_read(node[i], t);
-        int tok = view_push_repr(c, node[i], VR_HEAD_HELD, 1);
+        int tok = view_push_head_held(c, node[i]);
         if (*held < 0) *held = tok;
         continue;
       }
@@ -31341,7 +31341,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       buf_puts(b, *lead ? "\n" : " ");
       free(ob.p); free(op.p);
       view_bind(node[i], "0");
-      int tok = view_push_repr(c, node[i], VR_HEAD_HELD, 1);
+      int tok = view_push_head_held(c, node[i]);
       if (*held < 0) *held = tok;
       if (node[i] == r) snprintf(rtext, sizeof rtext, "0");
       continue;
@@ -31386,7 +31386,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     free(ob.p); free(op.p);
     if (hstr) ran_first_bind_read(node[i], t);
     else if (ko) view_bind_temp_o(node[i], t); else view_bind_temp(node[i], t);
-    int tok = view_push_repr(c, node[i], VR_HEAD_HELD, 1);
+    int tok = view_push_head_held(c, node[i]);
     if (*held < 0) *held = tok;
     if (node[i] == r) snprintf(rtext, sizeof rtext, "_t%d", t);
   }

@@ -5669,11 +5669,20 @@ sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);S
      (sp_trap_default_name), and EXIT nil (#2839) */
   const char *dflt = no == 0 ? NULL : sp_trap_default_name(no);
   sp_Proc *pp = (sp_Proc *)sp_trap_proc[no];
+  /* a signal the program has not trapped that the process started with
+     ignored (nohup, a job a shell runs in the background) reads "IGNORE",
+     as CRuby's does: the runtime left it ignored (sp_sig_install_defaults) */
+  const char *untouched = NULL;
+  if (no != 0 && !pp && !sp_trap_state[no]) {
+    struct sigaction o;
+    if (sigaction(no, NULL, &o) == 0 && o.sa_handler == SIG_IGN) untouched = (&("\xff" "IGNORE")[1]);
+  }
   sp_RbVal prev = sp_trap_state[no] == sp_trap_exit_state ? sp_box_str_fresh(sp_trap_exit_state)
                 : sp_trap_state[no] == sp_trap_nil_state ? sp_box_nil()
                 : pp && sp_trap_method_given[no] ? sp_box_obj(sp_proc_bound_method(pp), SP_BUILTIN_METHOD)
                 : pp ? sp_box_proc(pp)
                 : sp_trap_state[no] ? sp_box_str_fresh(sp_trap_state[no])
+                : untouched ? sp_box_str_fresh(untouched)
                 : dflt ? sp_box_str_fresh(dflt)
                 : sp_box_nil();
   SP_GC_ROOT_RBVAL(prev);

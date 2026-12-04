@@ -18197,7 +18197,11 @@ static SP_UNUSED void sp_sig_install_defaults(void) {
   for (int i = 0; i < 2; i++) {
     int no = sigs[i];
     if (sp_trap_proc[no] || sp_trap_state[no]) continue;
-    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    /* a signal the process started with ignored (nohup, a job a shell
+       runs in the background) stays ignored, as CRuby's does */
+    struct sigaction sa;
+    if (sigaction(no, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN) continue;
+    memset(&sa, 0, sizeof sa);
     sa.sa_handler = sp_sig_default_handler;
     sigemptyset(&sa.sa_mask);
     sigaction(no, &sa, NULL);

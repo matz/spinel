@@ -1,0 +1,22 @@
+-- IGNORED
+INT stays ignored
+write to a closed pipe raised EPIPE
+INT: "IGNORE"
+HUP: "IGNORE"
+TERM: "IGNORE"
+USR1: "IGNORE"
+PIPE: "IGNORE"
+QUIT: "IGNORE"
+INT raised Interrupt after DEFAULT
+true
+-- NONE
+INT raised Interrupt
+write to a closed pipe raised EPIPE
+INT: "DEFAULT"
+HUP: "DEFAULT"
+TERM: "DEFAULT"
+USR1: "DEFAULT"
+PIPE: nil
+QUIT: "DEFAULT"
+INT raised Interrupt after DEFAULT
+true

@@ -694,7 +694,14 @@ static void sp_main_stack_entry(void) {
    any size, down to the floor -- run it where we are: a program must not fail
    to start because it could not reserve a big stack. */
 void sp_main_stack_run(void (*body)(void)) {
+  /* (not over a SIGPIPE the process started with ignored, which stays
+     ignored, as CRuby's does) */
+#ifdef SIGPIPE
+  { struct sigaction o;
+    if (sigaction(SIGPIPE, NULL, &o) != 0 || o.sa_handler != SIG_IGN) sp_sigpipe_default(); }
+#else
   sp_sigpipe_default();
+#endif
   /* STDOUT on a terminal is written through, as CRuby's is (its FMODE_TTY):
      what a write call wrote is on the terminal when the call returns, though
      STDOUT.sync answers false. stdio's line buffering kept a partial line

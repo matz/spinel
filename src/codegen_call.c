@@ -28791,8 +28791,10 @@ int call_is_field_read(Compiler *c, int id, int *allocates) {
   ClassInfo *owner = &c->classes[rdc >= 0 ? rdc : cid];
   int iv = comp_ivar_index(owner, ivn);
   Repr rp = repr_of(c, id);
+  /* (a read whose handle is asked for, native_handle_wanted, answers the
+     field's handle, as one whose node takes the handle does) */
   if (allocates && iv >= 0 && repr_of_ivar(c, rdc >= 0 ? rdc : cid, iv).handle && !rp.handle &&
-      !(rp.read_raw && decide_node(c->nt, id, "strbuf-raw", NULL)))
+      !native_handle_wanted(c, id) && !(rp.read_raw && decide_node(c->nt, id, "strbuf-raw", NULL)))
     *allocates = 1;
   return 1;
 }

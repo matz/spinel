@@ -71,3 +71,11 @@ class NilEqualCount
 end
 p [3, 1, 2].max(NilEqualCount.new) { |x, y| x <=> y }
 p [3, 1, 2].min(*[NilEqualCount.new]) { |x, y| x <=> y }
+# nor is one whose nil? answers true: nil is told by identity
+class NilClaimingCount
+  def nil? = true
+  def to_int = 2
+end
+p [3, 1, 2].max(NilClaimingCount.new) { |x, y| x <=> y }
+p [3, 1, 2].min(*[NilClaimingCount.new]) { |x, y| x <=> y }
+p [3, 1, 2].max(nil) { |x, y| x <=> y }

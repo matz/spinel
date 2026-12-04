@@ -10035,7 +10035,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
            does -- and a count of 0 sorts nothing, so the comparator is not
            called: `[1, 2].max(*[0]) { raise }` is []. The call becomes
              (__minmax_n = [*a];
-              __minmax_n.clear if __minmax_n.size == 1 && __minmax_n.first.nil?;
+              __minmax_n.clear if __minmax_n.size == 1 && nil.equal?(__minmax_n.first);
               (__minmax_n == [0] ? recv.to_a.first(0) : recv.to_a)
                 .reverse.sort { cmp }.reverse.first(*__minmax_n))
            min's without the two reverses. Under `&.` the receiver is read
@@ -10046,11 +10046,12 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         snprintf(kn, sizeof kn, "__minmax_n_%d", id);
         snprintf(rn, sizeof rn, "__minmax_r_%d", id);
         int hold = ast_lvar_write(nt, kn, ast_array(nt, &sp, 1));
-        /* (nil itself, by nil?: a count object whose == answers true for nil
-           is a count) */
+        /* (nil itself, by identity, asked of nil: a count object whose == or
+           nil? answers true is a count) */
         int one = ast_int(nt, 1);
         int sole = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "size", -1), "==", &one, 1);
-        int n0nil = ast_call(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "nil?", -1);
+        int n0 = ast_call(nt, ast_lvar_read(nt, kn), "first", -1);
+        int n0nil = ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &n0, 1);
         int lone = nt_new_node(nt, "AndNode");
         nt_node_set_ref(nt, lone, "left", sole);
         nt_node_set_ref(nt, lone, "right", n0nil);

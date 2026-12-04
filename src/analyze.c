@@ -15110,14 +15110,39 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
   const char *hname = enum_stream_helper_names[kind];
   if (!enum_stream_serves(c, id, cid, hname)) return 0;
+  nt_node_set_str(nt, id, "enum_stream_from", nt_str(nt, id, "name"));
   nt_node_set_str(nt, id, "name", hname);
   nt_set_ignore_visibility(nt, id, 1);
   return 1;
 }
+/* A call renamed onto a streaming helper whose receiver a later round
+   widened past the class (`CSV.parse(text).map { }`, a Table or an Array):
+   the helper is the class's alone, so the call takes back the name it was
+   written with, and the routes of any other receiver. 1 if any did. */
+static int enum_stream_unrename(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int kind = 0; kind < ES_N; kind++) {
+    const char *hname = enum_stream_helper_names[kind];
+    for (int id = an_calls_named_first(c, hname); id >= 0; id = an_calls_named_next(id)) {
+      const char *from = nt_str(nt, id, "enum_stream_from");
+      int recv = nt_ref(nt, id, "receiver");
+      if (!from || recv < 0) continue;
+      TyKind rt = infer_type(c, recv);
+      if (ty_is_object(rt) && enum_stream_serves(c, id, ty_object_class(rt), hname)) continue;
+      char orig[32];
+      snprintf(orig, sizeof orig, "%s", from);
+      nt_node_set_str(nt, id, "name", orig);
+      nt_set_ignore_visibility(nt, id, 0);
+      changed = 1;
+    }
+  }
+  return changed;
+}
 
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = enum_stream_unrename(c);
   int n0 = nt->count;
   ANameHash *enum_user_names = NULL;
   int ncands = 0;

@@ -774,6 +774,8 @@ static size_t sp_sym_proc_name(const pm_node_t *node, const char **s) {
 
 /* ---- Main flattening ---- */
 static int flatten_node(const pm_node_t *node);
+extern int g_require_unread;
+static void sp_note_load_site(pm_node_type_t t, const pm_node_t *node);
 static int flatten(const pm_node_t *node) {
   int saved = g_bi_base;
   /* the node's inline RBS facts, under the id flatten_node gives it next */
@@ -1915,6 +1917,8 @@ static int flatten_node(const pm_node_t *node) {
 
   int id = node_counter++;
   pm_node_type_t t = PM_NODE_TYPE(node);
+  if (!g_flat_builtin && g_flat_sites.g && !g_require_unread)
+    sp_note_load_site(t, node);
   /* Every node of a builtins/ file except its ProgramNode and top-level
      StatementsNode is stamped with the builtin node it counts from (+1). */
   int in_bi = g_flat_builtin && t != PM_PROGRAM_NODE && node != g_flat.top_stmts;
@@ -3638,63 +3642,17 @@ int sp_requires_non_boot_feature(void) {
   return 0;
 }
 
-/* The names of one file's tree that bear on g_require_unread: a call named
-   load or autoload, a variable that is the load path or the loaded features
-   (either sets the flag), and a call named require or require_relative
-   (counted in sp_req_written when `count`). */
-typedef struct { const pm_parser_t *parser; int count; const SpPreFileCtx *pre; int in_bo; } SpLoadSites;
-
-static bool sp_load_sites_visit(const pm_node_t *node, void *data) {
-  SpLoadSites *w = data;
+/* Note a single live flattened node of a non-builtin graph file for
+   g_require_unread: a call named load or autoload, a global variable that is
+   the load path or the loaded features (either sets the flag), or a call
+   named require or require_relative (counted in sp_req_written). A name the
+   program computes is not found here: the analysis reads a `send(:load)` or
+   a `method(:load)` as a name given by value. Once the flag is set the count
+   is moot. */
+static void sp_note_load_site(pm_node_type_t t, const pm_node_t *node) {
   pm_constant_id_t id;
   int call = 0;
-  switch (PM_NODE_TYPE(node)) {
-    case PM_CLASS_NODE: {
-      const pm_class_node_t *n = (const pm_class_node_t *)node;
-      if (n->constant_path) pm_visit_node(n->constant_path, sp_load_sites_visit, w);
-      if (n->superclass) pm_visit_node(n->superclass, sp_load_sites_visit, w);
-      int is_bo = sp_pre_pm_is_basic_object(w->parser, n->superclass);
-      w->in_bo += is_bo;
-      if (n->body) pm_visit_node(n->body, sp_load_sites_visit, w);
-      w->in_bo -= is_bo;
-      return false;
-    }
-    case PM_IN_NODE: {
-      const pm_in_node_t *n = (const pm_in_node_t *)node;
-      const SpPreFileCtx *saved = w->pre;
-      w->pre = NULL;
-      if (n->pattern) pm_visit_node(n->pattern, sp_load_sites_visit, w);
-      w->pre = saved;
-      if (n->statements) pm_visit_node((const pm_node_t *)n->statements, sp_load_sites_visit, w);
-      return false;
-    }
-    case PM_CASE_NODE: {
-      if (w->pre) {
-        const pm_node_t *live = NULL; int is_else = 0;
-        if (sp_pre_pm_case_live(w->parser, (const pm_case_node_t *)node, w->pre, !w->in_bo, &live, &is_else)) {
-          if (live) pm_visit_node(live, sp_load_sites_visit, w);
-          return false;
-        }
-      }
-      return true;
-    }
-    case PM_IF_NODE: case PM_UNLESS_NODE: {
-      if (w->pre) {
-        int is_unless = PM_NODE_TYPE(node) == PM_UNLESS_NODE;
-        const pm_node_t *pred = is_unless ? ((const pm_unless_node_t *)node)->predicate : ((const pm_if_node_t *)node)->predicate;
-        const pm_node_t *body = is_unless ? (const pm_node_t *)((const pm_unless_node_t *)node)->statements
-                                          : (const pm_node_t *)((const pm_if_node_t *)node)->statements;
-        const pm_node_t *other = is_unless ? (const pm_node_t *)((const pm_unless_node_t *)node)->else_clause
-                                           : ((const pm_if_node_t *)node)->subsequent;
-        int tr = sp_pre_pm_truth(w->parser, pred, w->pre, !w->in_bo, 0);
-        if (tr >= 0) {
-          const pm_node_t *live = (is_unless ? !tr : tr) ? body : other;
-          if (live) pm_visit_node(live, sp_load_sites_visit, w);
-          return false;
-        }
-      }
-      return true;
-    }
+  switch (t) {
     case PM_CALL_NODE: id = ((const pm_call_node_t *)node)->name; call = 1; break;
     case PM_GLOBAL_VARIABLE_READ_NODE: id = ((const pm_global_variable_read_node_t *)node)->name; break;
     case PM_GLOBAL_VARIABLE_WRITE_NODE: id = ((const pm_global_variable_write_node_t *)node)->name; break;
@@ -3702,30 +3660,18 @@ static bool sp_load_sites_visit(const pm_node_t *node, void *data) {
     case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: id = ((const pm_global_variable_operator_write_node_t *)node)->name; break;
     case PM_GLOBAL_VARIABLE_OR_WRITE_NODE: id = ((const pm_global_variable_or_write_node_t *)node)->name; break;
     case PM_GLOBAL_VARIABLE_AND_WRITE_NODE: id = ((const pm_global_variable_and_write_node_t *)node)->name; break;
-    default: return true;
+    default: return;
   }
-  const pm_constant_t *nm = sp_pm_constant(w->parser, id);
+  const pm_constant_t *nm = sp_pm_constant(g_parser, id);
   char name[32];   /* (every name asked below is shorter) */
-  if (nm->length >= sizeof name) return true;
+  if (nm->length >= sizeof name) return;
   memcpy(name, nm->start, nm->length);
   name[nm->length] = '\0';
   if (!call) {
     if (is_load_path_global(name) || is_loaded_features_global(name)) g_require_unread = 1;
   }
   else if (is_load_name(name) || is_autoload_name(name)) g_require_unread = 1;
-  else if (w->count && is_require_name(name)) sp_req_written++;
-  return !g_require_unread;
-}
-
-/* Read the tree of a file (or of the text a macro wrote): set
-   g_require_unread when it calls load or autoload, or reads or writes the
-   load path or the loaded features, and with `count` add its require and
-   require_relative calls to sp_req_written. A name the program computes is
-   not found here: the analysis reads a `send(:load)` or a `method(:load)` as
-   a name given by value. Once the flag is set the count is moot. */
-static void sp_load_sites_note(const pm_parser_t *parser, const pm_node_t *root, int count, const SpPreFileCtx *pre) {
-  SpLoadSites w = { parser, count, pre, 0 };
-  if (!g_require_unread && root) pm_visit_node(root, sp_load_sites_visit, &w);
+  else if (is_require_name(name)) sp_req_written++;
 }
 
 /* ---- the directories a program puts on its load path ----
@@ -4013,6 +3959,8 @@ struct SpGraphFile {
   char **dirs; int ndirs; /* the directories the program had put on its load path when the file was first named */
   SpPreFileCtx pre;       /* pre-analysis constant-branch context for this file */
   int has_pre;
+  int had_pre_fold;       /* 1 if a constant guard folded a branch during scan */
+  int has_gvar_alias;     /* 1 if the file contains an `alias $new $old` node */
 };
 
 struct SpLoadGraph {
@@ -4758,6 +4706,8 @@ typedef struct {
   const pm_node_t *defined;   /* the operand of the defined? the walk is at: it does not run */
   const SpPreFileCtx *pre;    /* skip provably dead constant-guard branches */
   int in_bo;                  /* inside a BasicObject subclass */
+  int *has_gvar_alias;        /* set to 1 if any live AliasGlobalVariableNode is seen */
+  int *had_pre_fold;          /* set to 1 if any constant guard folded a branch */
 } SpNamesWalk;
 
 static void sp_names_const(SpNamesWalk *w, const char *tag, pm_constant_id_t id) {
@@ -4955,7 +4905,8 @@ static void sp_names_method(SpNames *s, const uint8_t *b, size_t n) {
       sp_names_add(s, sp_names_target_tag(r->target), r->target, strlen(r->target));
 }
 
-static void sp_names_of(SpNames *s, const pm_parser_t *p, const pm_node_t *root, const SpPreFileCtx *pre);
+static void sp_names_of(SpNames *s, const pm_parser_t *p, const pm_node_t *root, const SpPreFileCtx *pre,
+                        int *has_gvar_alias, int *had_pre_fold);
 
 static void sp_names_call(SpNamesWalk *w, const pm_call_node_t *c) {
   const pm_constant_t *nm = sp_pm_constant(w->p, c->name);
@@ -5014,7 +4965,7 @@ static void sp_names_call(SpNamesWalk *w, const pm_call_node_t *c) {
   pm_parser_t ep;
   sp_pm_parser_init(&ep, code, len, NULL);
   pm_node_t *er = pm_parse(&ep);
-  sp_names_of(w->s, &ep, er, NULL);
+  sp_names_of(w->s, &ep, er, NULL, NULL, NULL);
   pm_node_destroy(&ep, er);
   pm_parser_free(&ep);
   free(code);
@@ -5055,6 +5006,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       if (w->pre) {
         const pm_node_t *live = NULL; int is_else = 0;
         if (sp_pre_pm_case_live(w->p, (const pm_case_node_t *)n, w->pre, !w->in_bo, &live, &is_else)) {
+          if (w->had_pre_fold) *w->had_pre_fold = 1;
           if (live) pm_visit_node(live, sp_names_visit, w);
           return false;
         }
@@ -5071,6 +5023,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
                                            : ((const pm_if_node_t *)n)->subsequent;
         int tr = sp_pre_pm_truth(w->p, pred, w->pre, !w->in_bo, 0);
         if (tr >= 0) {
+          if (w->had_pre_fold) *w->had_pre_fold = 1;
           const pm_node_t *live = (is_unless ? !tr : tr) ? body : other;
           if (live) pm_visit_node(live, sp_names_visit, w);
           return false;
@@ -5112,6 +5065,9 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       }
       break;
     }
+    case PM_ALIAS_GLOBAL_VARIABLE_NODE:
+      if (w->has_gvar_alias) *w->has_gvar_alias = 1;
+      break;
     case PM_SUPER_NODE: case PM_FORWARDING_SUPER_NODE:
       if (w->def) sp_names_const(w, "m:", w->def);
       break;
@@ -5158,8 +5114,9 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
   return true;
 }
 
-static void sp_names_of(SpNames *s, const pm_parser_t *p, const pm_node_t *root, const SpPreFileCtx *pre) {
-  SpNamesWalk w = { s, p, 0, 0, NULL, pre, 0 };
+static void sp_names_of(SpNames *s, const pm_parser_t *p, const pm_node_t *root, const SpPreFileCtx *pre,
+                        int *has_gvar_alias, int *had_pre_fold) {
+  SpNamesWalk w = { s, p, 0, 0, NULL, pre, 0, has_gvar_alias, had_pre_fold };
   if (root) pm_visit_node(root, sp_names_visit, &w);
 }
 
@@ -5979,6 +5936,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   if (w->pre && PM_NODE_TYPE(node) == PM_CASE_NODE) {
     const pm_node_t *live = NULL; int is_else = 0;
     if (sp_pre_pm_case_live(g_parser, (const pm_case_node_t *)node, w->pre, !w->in_bo, &live, &is_else)) {
+      sp_graph_rec(w->g, w->f)->had_pre_fold = 1;
       if (w->depth == w->cap) {
         w->cap = w->cap ? w->cap * 2 : 32;
         w->stack = realloc(w->stack, sizeof *w->stack * (size_t)w->cap);
@@ -5999,6 +5957,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
                                        : ((const pm_if_node_t *)node)->subsequent;
     int tr = sp_pre_pm_truth(g_parser, pred, w->pre, !w->in_bo, 0);
     if (tr >= 0) {
+      sp_graph_rec(w->g, w->f)->had_pre_fold = 1;
       if (w->depth == w->cap) {
         w->cap = w->cap ? w->cap * 2 : 32;
         w->stack = realloc(w->stack, sizeof *w->stack * (size_t)w->cap);
@@ -6142,6 +6101,8 @@ static void sp_report_parse_warnings(const SpSrcFile *f) {
 
 static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames *facts, const SpPreFileCtx *pre) {
   SpGraphFile *r = sp_graph_rec(g, f);
+  r->had_pre_fold = 0;
+  r->has_gvar_alias = 0;
   sp_roots_set(g, r->dirs, r->ndirs);
   if (r->has_data_src) {
     g_parser = &r->data_src.parser;
@@ -6158,7 +6119,7 @@ static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames
       }
       free(dw.stack);
     }
-    sp_names_of(facts, &r->data_src.parser, droot, pre);
+    sp_names_of(facts, &r->data_src.parser, droot, pre, NULL, &r->had_pre_fold);
   }
   g_parser = &r->src.parser;
   const pm_node_t *root = r->src.root;
@@ -6180,7 +6141,7 @@ static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames
   }
   free(dir);
   free(w.stack);
-  sp_names_of(facts, &r->src.parser, r->src.root, pre);
+  sp_names_of(facts, &r->src.parser, r->src.root, pre, &r->has_gvar_alias, &r->had_pre_fold);
 }
 
 /* DATA, in an entry file with an `__END__` line whose code names it: the
@@ -6883,7 +6844,8 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     if (!ok || !g.pre_tightened) break;
     g.pre_tightened = 0;
     for (int f = 0; f < read_to; f++)
-      sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
+      if (g.gf[f]->had_pre_fold)
+        sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
   }
   sp_roots_set(&g, NULL, 0);   /* (the libraries CRuby has at boot are found as the program starts) */
   if (ok) ok = sp_graph_boot(&g, source_file, &facts);
@@ -6891,16 +6853,10 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     for (int read_to = g.nfile; ok; ) {
       g.pre_tightened = 0;
       for (int f = 0; f < read_to; f++)
-        sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
+        if (g.gf[f]->had_pre_fold)
+          sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
       while (read_to < g.nfile && ok) ok = sp_graph_read(&g, read_to++, source_file, &facts);
       if (!g.pre_tightened) break;
-    }
-  }
-  for (int f = 0; f < g.nfile && ok; f++) {
-    if (!(*sp_load_flags(&g, f) & SP_FILE_BUILTIN)) {
-      sp_load_sites_note(&g.gf[f]->src.parser, g.gf[f]->src.root, 1, &g.pre_inherit);
-      if (g.gf[f]->has_data_src)
-        sp_load_sites_note(&g.gf[f]->data_src.parser, g.gf[f]->data_src.root, 1, &g.pre_inherit);
     }
   }
   sp_names_free(&facts);
@@ -6919,7 +6875,8 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   sp_gvar_alias_reset();
   for (int f = 0; f < g.nfile && ok; f++) {
     SpGraphFile *r = sp_graph_rec(&g, f);
-    sp_gvar_alias_collect(&r->src.parser, r->src.root, g.has_pre_inherit ? &g.pre_inherit : (r->has_pre ? &r->pre : NULL));
+    if (r->has_gvar_alias)
+      sp_gvar_alias_collect(&r->src.parser, r->src.root, g.has_pre_inherit ? &g.pre_inherit : (r->has_pre ? &r->pre : NULL));
   }
   for (int f = 0; f < g.nfile && ok; f++) ok = sp_graph_flatten(&g, f, source_file);
   for (int b = 0; b < g.nboot && ok; b++) sp_graph_boot_node(&g, g.boot[b], b);

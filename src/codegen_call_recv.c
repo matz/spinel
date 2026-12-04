@@ -2425,9 +2425,18 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       if (cat == TY_NIL && elem_nil_sentinel(c, recv, rt))
         buf_printf(b, " if (sp_%sArray_may_nil(_t%d))", k, ta);
       buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)", ti, ti, k, ta, ti);
-      buf_puts(b, " if (sp_poly_rb_equal(");
-      emit_elem_boxed_text(c, recv, rt, arr, idx, b);
-      buf_printf(b, ", _t%d)) _t%d++;", tv, tc);
+      if (sp_streq(name, "count")) {
+        buf_puts(b, " if (sp_poly_rb_equal(");
+        emit_elem_boxed_text(c, recv, rt, arr, idx, b);
+        buf_printf(b, ", _t%d)) _t%d++;", tv, tc);
+      }
+      else {
+        /* the quantifiers ask `pattern === element`: a boxed Class, Range
+           or Regexp matches by kind, by cover, by match (count asks ==) */
+        buf_printf(b, " if (sp_poly_case_eq(_t%d, ", tv);
+        emit_elem_boxed_text(c, recv, rt, arr, idx, b);
+        buf_printf(b, ")) _t%d++;", tc);
+      }
     }
     else if (cscalar)
       buf_printf(b, " _t%d = sp_%sArray_count_o(_t%d, _t%d);", tc, k, ta, tv);

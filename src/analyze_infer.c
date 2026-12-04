@@ -2971,7 +2971,6 @@ static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
    true/false, and `0` -- truthy in Ruby -- arrived as false (#4072). */
 int an_user_ret_disagrees(Compiler *c, const char *name, TyKind want) {
   if (!name) return 0;
-  int live = an_poly_name_live(c, name);
   for (int k = 0; k < c->nclasses; k++) {
     /* a native class answers by its declared bindings, as the dispatch
        arms do (#4504) -- unless the program constructs it and a def the
@@ -2990,7 +2989,9 @@ int an_user_ret_disagrees(Compiler *c, const char *name, TyKind want) {
   for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
     if (rp) k = rp[2 * i];
     if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0) continue;
-    if (live && !an_poly_class_live(c, k)) continue;
+    /* a class nothing builds has no arm, even where no class answering
+       the name is built: the dispatch is then the builtin's alone */
+    if (!an_poly_class_live(c, k)) continue;
     int mi = rp ? rp[2 * i + 1] : comp_method_in_chain(c, k, name, NULL);
     if (mi < 0 || mi >= c->nscopes) continue;
     TyKind r = (TyKind)c->scopes[mi].ret;

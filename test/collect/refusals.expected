@@ -674,6 +674,24 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_inject_of_a_defining_name.rb [promote] rc=1
 spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb [default] rc=1
+spinel: test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb [promote] rc=1
+spinel: test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_load_on_a_constant_a_method_of_const_set_shadows.rb [default] rc=1
+spinel: test/reject/class_macro_after_load_on_a_constant_a_method_of_const_set_shadows.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_load_on_a_constant_a_method_of_const_set_shadows.rb [promote] rc=1
+spinel: test/reject/class_macro_after_load_on_a_constant_a_method_of_const_set_shadows.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_load_on_a_constant_a_scope_shadows.rb [default] rc=1
+spinel: test/reject/class_macro_after_load_on_a_constant_a_scope_shadows.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_load_on_a_constant_a_scope_shadows.rb [promote] rc=1
+spinel: test/reject/class_macro_after_load_on_a_constant_a_scope_shadows.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_marshal_load_calling_back_marshal_load.rb [default] rc=1
 spinel: test/reject/class_macro_after_marshal_load_calling_back_marshal_load.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -730,6 +748,30 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_program_send.rb [promote] rc=1
 spinel: test/reject/class_macro_after_program_send.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_public_require_relative.rb [default] rc=1
+spinel: test/reject/class_macro_after_public_require_relative.rb:17: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_public_require_relative.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_public_require_relative.rb [promote] rc=1
+spinel: test/reject/class_macro_after_public_require_relative.rb:17: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_public_require_relative.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb [default] rc=1
+spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:19: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb [promote] rc=1
+spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:19: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb [default] rc=1
+spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:16: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb [promote] rc=1
+spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:16: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_sent_inject_of_a_defining_name.rb [default] rc=1
 spinel: test/reject/class_macro_after_sent_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

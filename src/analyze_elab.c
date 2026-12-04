@@ -207,6 +207,7 @@ struct LoadRecord {
   unsigned char callbacks;              /* lr_callbacks_define's memo: 1 + what they may do (LR_OPAQUE_*) */
   unsigned char evhooks;                /* lr_event_hooks' memo: 1 no, 2 yes */
   unsigned char marshal_builtin;        /* lr_marshal_load's memo: 1 `Marshal` is the builtin module's, 2 it may not be */
+  unsigned char file_load_public;       /* lr_private_file_load's memo: 1 nothing may make Kernel's load / require public, nor give a constant a value by a name the source does not spell; 2 something may */
   char **reopens; int nreopens, creopens;   /* the builtin classes and modules a header of the program reopens, sorted (lr_reopens_take) */
   char **refl; int nrefl, crefl;        /* the names a reflection reader of the source names, sorted (lr_refl_take) */
   char **refl_table[2]; int nrefl_table[2], crefl_table[2];   /* ...those a reader that answers from the table names, by the side it reports (lr_refl_sides) */
@@ -4005,6 +4006,7 @@ static int lr_body_word_frame(Compiler *c, const int *par, int n, int node) {
    versions, whose arms read the module's visibility cell the word writes. */
 static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain);
 static int lr_marshal_load(Compiler *c, int n);
+static int lr_call_plain(Compiler *c, int n);
 /* ...is call n a class_eval, class_exec, module_eval or module_exec with a literal block and no argument (`C.class_eval { def zz; end }`),
    of the builtin (no method of the program's takes the name)? It runs its block with the class as self and does nothing else of its
    own: what it defines is what its block does, which the walk over its parts reads (a def in it is the record's body version where
@@ -4041,7 +4043,7 @@ static int lr_body_followed(Compiler *c, const int *par, int n, int node) {
     for (int v = id; own && v >= 0 && v < n && v != body; v = par[v])
       own = v == id || (nt_kind(nt, v) != NK_DefNode && !(nt_kind(nt, v) == NK_CallNode && lr_body_word(nt, v)));
     if (!own || (k == NK_CallNode && lr_body_word(nt, id))) continue;
-    ok = k == NK_CallNode && (lr_block_eval(c, id) || lr_call_defines(c, nt_str(nt, id, "name"), LR_DEFINES_TREE, 0, lr_marshal_load(c, id)) != LR_OPAQUE_DEFINES);
+    ok = k == NK_CallNode && (lr_block_eval(c, id) || lr_call_defines(c, nt_str(nt, id, "name"), LR_DEFINES_TREE, 0, lr_call_plain(c, id)) != LR_OPAQUE_DEFINES);
   }
   free(ids);
   lr_version(r, LR_KEY_DEFINES, body, "follows", (LrDef){ body, LR_OPAQUE, (unsigned char)ok, 0, 0, NULL });
@@ -5131,12 +5133,137 @@ static int lr_marshal_load(Compiler *c, int n) {
   return r->marshal_builtin == 1;
 }
 
+/* Is call n `X.load(f)`, `X.require(f)` or `X.require_relative(f)` with X
+   a constant that names a class or module of the program's (no builtin
+   one, nor a reopening or an alias of one: Kernel is not X)? Kernel's
+   load, require and require_relative are private, and a call with a
+   receiver other than self does not reach a private method, so the call
+   runs no file load: it runs a method of the name the program makes for
+   X (`def self.load` in JSON), or the method_missing that answers it
+   (lr_node_defines asks the callbacks of a dispatching call). lr_call_defines
+   asks the program's methods of the name in place of the load effect.
+   Only a call of its own name: a send runs a private method too. Only
+   where every write of X's name in the source is a class or module
+   header and no literal const_set writes it: a lookup from another scope
+   (a lexical one, an ancestor's) may find another constant of the name,
+   `Store = Kernel`, which the resolution here does not see. And only in
+   a program where nothing may make one of them public or give a constant
+   its value by a name the source does not spell:
+   - a visibility form that may expose a method (lr_vis_may_expose),
+     through a literal send too, naming one of them or a name the record
+     cannot read (`public_class_method :require`);
+   - such a form's name as a value anywhere else (`alias_method :pub,
+     :public`, `instance_method(:public)`), or as a String an alias or a
+     Method maker takes;
+   - a Method maker or an alias of a name the record cannot read;
+   - a const_set of a name the source does not spell, a send of a
+     computed name with an argument (a const_set, a public of a name), or
+     an eval of a String */
+/* ...may a visibility method of this name make a method reachable from
+   another object: public, protected, module_function, public_class_method
+   (private and private_class_method only hide one) */
+static int lr_vis_may_expose(const char *n) {
+  int v = visibility_of_name(n), cv = class_method_vis_of_name(n);
+  return (v && v != BVIS_PRIVATE) || cv == BVIS_PUBLIC;
+}
+static int lr_srcw_next(const LoadRecord *r, const NodeTable *nt, const char *name, int i, int values);
+static int lr_call_writes_const_in_tree(LoadRecord *r, const NodeTable *nt, const int *par, const char *name, int top);
+static int lr_private_file_load(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int used = 0;
+  const char *sent = call_sent_name(nt, n, &used), *nm = nt_str(nt, n, "name");
+  if (!sent || sent != nm || !(is_load_name(nm) || is_require_name(nm))) return 0;
+  int rv = nt_ref(nt, n, "receiver");
+  if (rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rv))) return 0;
+  int ref = const_node_class_ref(c, rv);
+  if (!CLASS_REF_IS_PROG(ref) || c->classes[ref].core_slot >= 0) return 0;
+  LoadRecord *r = c->lrec;
+  const char *xn = nt_str(nt, rv, "name");
+  if (!xn) return 0;
+  for (int i = lr_srcw_next(r, nt, xn, -1, 0); i >= 0; i = lr_srcw_next(r, nt, xn, i, 0))
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, r->srcw[i].node))) return 0;
+  if (lr_call_writes_const_in_tree(r, nt, NULL, xn, 0)) return 0;
+  /* (and as the tree has it now: a pass lowers a literal const_set to a
+     write, `Todo.const_set(:Store, Kernel)` to `Todo::Store = Kernel`,
+     which the source's writes, taken before any pass, do not hold) */
+  int nk = 0;
+  const NodeKind *wk = elab_const_write_kinds(&nk);
+  for (int k = 0; k < nk; k++) {
+    if (wk[k] == NK_ClassNode || wk[k] == NK_ModuleNode) continue;
+    int wn = 0;
+    const int *wv = nt_nodes_of_kind(nt, wk[k], &wn);
+    for (int i = 0; i < wn; i++) {
+      const char *w = lr_const_written(nt, wv[i]);
+      if (w && sp_streq(w, xn)) return 0;
+    }
+  }
+  if (!r->file_load_public) {
+    int ok = 1, cn = 0;
+    const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
+    for (int i = 0; ok && i < cn; i++) {
+      int u = 0, an = 0;
+      const char *m = call_sent_name(nt, cv[i], &u);
+      const int *xv = call_args(nt, cv[i], &an);
+      if (!m) {   /* (a send of a computed name may be a const_set, or a public of a name) */
+        const char *nm = nt_str(nt, cv[i], "name");
+        if (nm && is_send_family(nm) && an - u >= 1) ok = 0;
+        for (int j = u; ok && nm && is_send_family(nm) && j < an; j++)
+          ok = nt_kind(nt, xv[j]) != NK_SplatNode && nt_kind(nt, xv[j]) != NK_ForwardingArgumentsNode;
+        continue;
+      }
+      if (is_const_set_name(m)) { ok = an > u && vis_arg_name(nt, xv[u]) != NULL; continue; }
+      if (is_code_eval_name(m) && an > 0) { ok = 0; continue; }
+      if ((is_alias_method_name(m) || sp_streq(m, "method") || sp_streq(m, "instance_method") || sp_streq(m, "public_method") ||
+           sp_streq(m, "singleton_method") || sp_streq(m, "public_instance_method")))
+        for (int j = u; ok && j < an; j++) {   /* (a Method of const_set or an eval sets a constant unseen) */
+          const char *a = vis_arg_name(nt, xv[j]);
+          ok = a && !lr_vis_may_expose(a) && !is_const_set_name(a) && !is_code_eval_name(a);
+        }
+      if (!lr_vis_may_expose(m)) continue;
+      for (int j = u; ok && j < an; j++) {
+        NodeKind k = nt_kind(nt, xv[j]);
+        if (k == NK_DefNode) continue;   /* (`private def x`: the program's own method) */
+        int en = 1;
+        const int *ev = k == NK_ArrayNode ? nt_arr(nt, xv[j], "elements", &en) : &xv[j];
+        for (int q = 0; ok && q < en; q++) {
+          const char *a = vis_arg_name(nt, ev[q]);
+          ok = a && !is_load_name(a) && !is_require_name(a);
+        }
+      }
+    }
+    /* (a visibility method's name as a Symbol anywhere but the name a
+       send takes: an alias of it, a Method of it, ...) */
+    const int *par = ok ? comp_parent_map(c) : NULL;
+    int sn = 0;
+    const int *sv = ok ? nt_nodes_of_kind(nt, NK_SymbolNode, &sn) : NULL;
+    for (int i = 0; ok && i < sn; i++) {
+      const char *a = nt_str(nt, sv[i], "value");
+      if (!a || !lr_vis_may_expose(a)) continue;
+      int ar = par[sv[i]], cl = ar >= 0 && nt_kind(nt, ar) == NK_ArgumentsNode ? par[ar] : -1, u = 0, an = 0;
+      const int *xv = cl >= 0 && nt_kind(nt, cl) == NK_CallNode ? call_args(nt, cl, &an) : NULL;
+      const char *m = xv ? call_sent_name(nt, cl, &u) : NULL;
+      ok = m && sp_streq(m, a) && u > 0 && xv[u - 1] == sv[i];
+    }
+    r->file_load_public = (unsigned char)(ok ? 1 : 2);
+  }
+  return r->file_load_public == 1;
+}
+/* ...how lr_call_defines takes call n: 1 Marshal.load (lr_marshal_load),
+   2 a load or require that reaches no Kernel method (lr_private_file_load),
+   0 as its name says */
+static int lr_call_plain(Compiler *c, int n) {
+  return lr_marshal_load(c, n) ? 1 : lr_private_file_load(c, n) ? 2 : 0;
+}
+
 /* What may a call of `nm` do, as lr_node_defines asks for a CallNode's: what
    the program's methods of that name may do, a call of `new` its initialize
    too; a load effect, or a name the record cannot read, may define.
-   `plain`: the call is known to be no load effect (lr_marshal_load) */
+   `plain`: the call is known to be no load effect (lr_call_plain: 1
+   Marshal.load, 2 a file load's name that reaches only the program's
+   methods of it) */
 static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain) {
   if (!nm || (!plain && is_load_effect_call(nm))) return LR_OPAQUE_DEFINES;
+  if (plain == 2) return lr_named(c, nm) ? lr_callee_defines(c, nm, direct, depth) : 0;
   if (plain) {
     /* (Marshal.load: what CRuby calls back too, whatever Spinel's own
        loader does: a class's _load, an object's marshal_load, the
@@ -5341,7 +5468,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   if (k == NK_CallNode && !word && !lr_block_eval(c, n)) {
     int used = 0;
     const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
-    o = lr_most(o, lr_call_defines(c, sent, direct, depth, lr_marshal_load(c, n)));
+    o = lr_most(o, lr_call_defines(c, sent, direct, depth, lr_call_plain(c, n)));
     int an = 0, a = nt_ref(nt, n, "arguments");
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     for (int i = 0; sent != nm && nm && is_send_family(nm) && o != LR_OPAQUE_DEFINES; nm = i < an ? vis_arg_name(nt, av[i++]) : NULL)

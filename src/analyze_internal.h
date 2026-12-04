@@ -841,9 +841,14 @@ int desugar_to_hash_splat(Compiler *c);
 int desugar_kernel_array_conv(Compiler *c);
 int desugar_splat_to_a(Compiler *c);
 int desugar_builtin_splat_forward(Compiler *c);
+int an_call_blk_is_own_param(Compiler *c, int id);   /* recv.m(.., &block), block the method's own `&block` */
 int an_time_kwsplat_split(Compiler *c, int call);   /* Time.new(*a, **h) -> h.key?(:in) ? Time.new(*a, in: ..) : Time.new(*a) */
 int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
                              const char **lo_exp, const char **hi_exp);
+int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
+                                 const char **lo_exp, const char **hi_exp);
+#define SPL_MAX_ARITY 7   /* the most arguments desugar_builtin_splat_forward spreads a splat into */
+int builtin_splat_forward_bounded(const char *m, int cap);
 /* The row an Integer or a Float (k) answers `name` with argc arguments
    from (and a literal block, has_block, where the row's block form takes
    one), for a boxed value that may be either, or NULL: only where CRuby's

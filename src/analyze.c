@@ -38975,6 +38975,12 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      each arm takes a copy of it, as it takes the forwarded one) */
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && builtin_read_ignores_block(cnm)) fwd_blk = 1;
   if (blk >= 0 && !subst && !vob && !is_binary_operator(cnm) && !odyn && !fwd_blk && ctor < 0) return 0;
+  /* (the method's own `&block` handed to each arm: nil where the method's
+     caller gave none, and the arm is then the blockless call, as CRuby
+     makes it, `h.first(&nil)` being `h.first`; not a runtime-name send's
+     arm, `__send__(m, *a, &b)`, whose arms of either form did not agree
+     on one C type in its proc form) */
+  int own_blk = fwd_blk && !vob && !odyn && !nt_int(nt, id, "dyn_arm", 0) && an_call_blk_is_own_param(c, id);
   if (blk >= 0 && subst) lo = 1;
   /* insert(i, *objs) spreads at run time (emit_array_splat_mutator) */
   if (sp_streq(cnm, "insert") && sp_at > 0) return 0;
@@ -39393,6 +39399,11 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       }
       cl = sd_if(nt, test, cl, bare);
     }
+    else if (own_blk && nt_ref(nt, cl, "block") >= 0) {
+      int bare = nt_clone_subtree(nt, cl);
+      nt_node_set_ref(nt, bare, "block", -1);
+      cl = sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
+    }
     int ard = splat_operand_read(c, nt, anm, adepth, aview);
     int alen = ast_call(nt, ard, "length", -1);
     nt_node_set_ref(nt, alen, "block", -1);
@@ -39423,6 +39434,32 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   nt_node_set_ref(nt, id, "arguments", -1);
   comp_stamp_new_scope(c, base, encl);
   return 1;
+}
+/* Is the call `recv.m(*rest, &block)` (or with no block), rest the
+   enclosing method's own rest parameter and block its own `&block`? */
+static int splat_own_forward(Compiler *c, int id, int ex) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
+  Scope *ms = comp_scope_of(c, id);
+  const char *rest = nt_str(nt, ex, "name");
+  if (!ms || !rest || !comp_scope_rest_param_is(ms, rest)) return 0;
+  return nt_ref(nt, id, "block") < 0 || an_call_blk_is_own_param(c, id);
+}
+/* A forward expand_static_splat_args left to desugar_builtin_splat_forward
+   (spl_fwd_deferred) that the lowering did not take, its receiver no
+   program object whose method takes the splat as it is (a value of more
+   than one class, a builtin of counts the lowering does not spread): the
+   refusal it had before the receiver was typed. */
+static void refuse_deferred_splat_forwards(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_int(nt, id, "spl_fwd_deferred", 0)) continue;
+    int recv = nt_ref(nt, id, "receiver"), argc = 0;
+    const int *av = call_args(nt, id, &argc);
+    if (recv < 0 || argc != 1 || nt_kind(nt, av[0]) != NK_SplatNode) continue;
+    if (ty_is_object(infer_type(c, recv))) continue;
+    unsupported_feature(c, id, "splat whose length is not known at compile time, into a fixed-arity builtin");
+  }
 }
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -39553,6 +39590,13 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
          desugar_builtin_alias_calls) */
       if (n < 0 && (nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "alias_fwd", 0) ||
                     splat_user_method_rejects(c, cnm, n))) continue;
+      /* (a delegator's `t.m(*args, &block)`, the method's own rest and its
+         own block: once the receiver is typed, desugar_builtin_splat_forward
+         makes one call per args.size, the block on each by block_given?) */
+      if (n < 0 && argc == 1 && builtin_splat_forward_bounded(cnm, SPL_MAX_ARITY) && splat_own_forward(c, id, ex)) {
+        nt_node_set_int(nt, id, "spl_fwd_deferred", 1);
+        continue;
+      }
       if (n < 0) {
         /* No arity to expand to (a name we list for its literal-splat form
            only). Say so here rather than letting the C compiler report it
@@ -51033,6 +51077,7 @@ static int desugar_env_call_recv_hold(Compiler *c) {
 int g_enum_late;   /* desugar_builtin_enum_calls runs for an_phase_enum_late */
 static void an_phase_enum_late(Compiler *c) {
   g_enum_late = 1;
+  refuse_deferred_splat_forwards(c);
   int any = AN_PASS("desugar_poly_to_h_block_late", desugar_poly_to_h_block_late(c));
   any |= AN_PASS("desugar_builtin_enum_calls_late", desugar_builtin_enum_calls(c));
   any |= AN_PASS("desugar_env_call_recv_hold", desugar_env_call_recv_hold(c));   /* (ahead of the enumeration: the call it holds is then one on a variable) */

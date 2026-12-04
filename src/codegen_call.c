@@ -23099,6 +23099,34 @@ int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
   }
   return 0;
 }
+/* Does every one of Array, Hash, String and Range that has a method `m`
+   take at most cap arguments, with a block and without, and some one of
+   them have it? (desugar_builtin_splat_forward spreads a splat into those
+   counts once the receiver is typed.) */
+int builtin_splat_forward_bounded(const char *m, int cap) {
+  static const char *const cls[] = { "Array", "Hash", "String", "Range", NULL };
+  int found = 0;
+  for (const SpAritySpec *r = sp_builtin_arity_spec_tbl; r->cls; r++) {
+    if (!sp_streq(r->m, m)) continue;
+    int k = 0;
+    while (cls[k] && !sp_streq(cls[k], r->cls)) k++;
+    if (!cls[k]) continue;
+    if (r->min < 0 || r->max < 0 || r->max > cap || !r->hi_exp ||
+        r->blk_min < 0 || r->blk_max < 0 || r->blk_max > cap || !r->blk_hi_exp) return 0;
+    found = 1;
+  }
+  return found;
+}
+/* builtin_class_arity_spec's counts for the call with a block */
+int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
+                                 const char **lo_exp, const char **hi_exp) {
+  for (const SpAritySpec *r = sp_builtin_arity_spec_tbl; r->cls; r++) {
+    if (!sp_streq(r->cls, cls) || !sp_streq(r->m, m) || r->blk_min < 0) continue;
+    *min = r->blk_min; *max = r->blk_max; *lo_exp = r->blk_lo_exp; *hi_exp = r->blk_hi_exp;
+    return r->blk_max >= 0;
+  }
+  return 0;
+}
 /* Is `m` a method the builtin File (IO and its Enumerable included) has? */
 static int io_builtin_name(const char *m) {
   for (const SpAritySpec *r = sp_builtin_arity_spec_tbl; r->cls; r++)

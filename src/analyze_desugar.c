@@ -23265,7 +23265,6 @@ static int enum_is_a_chain(Compiler *c, const char *rn, const int *defcls, const
    or a constant reads as it stands, and any other (a reader,
    `def first(*args) = items.first(*args)`) is held in a temporary first, so
    it runs once. A builtin taking any number of arguments keeps its splat. */
-#define SPL_MAX_ARITY 7
 static int spl_pure_recv(const NodeTable *nt, int r) {
   NodeKind k = nt_kind(nt, r);
   return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_SelfNode ||
@@ -23375,6 +23374,75 @@ static int spl_time_zone_both(Compiler *c, int id, int recv, const int *fields, 
   nt_node_set_ref(nt, pn, "body", body);
   return pn;
 }
+/* The arms of desugar_builtin_splat_forward for the counts lo..hi, one call
+   per `rest.size` (blk on each, or by block_given? where own), and CRuby's
+   ArgumentError, worded by lo_exp / hi_exp, for any other size. */
+static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, int hi, const char *lo_exp,
+                     const char *hi_exp, int tkw, int blk, int own) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* the arms, innermost last: CRuby's ArgumentError for any other size */
+  int tail = -1;
+  for (int e = 0; e < 2; e++) {
+    const char *exp = e ? lo_exp : hi_exp;
+    if (!exp) continue;
+    char msg[96]; snprintf(msg, sizeof msg, ", expected %s)", exp);
+    int sz = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
+    int tos = spl_call(nt, sz, "to_s", NULL, 0, -1);
+    int pre = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");   /* (the operands of the message `+` builds) */
+    int cat1 = spl_call(nt, pre, "+", &tos, 1, -1);
+    int post = nt_new_frozen_str_like(nt, -1, msg);
+    int cat2 = spl_call(nt, cat1, "+", &post, 1, -1);
+    int ae = ast_const_read(nt, "ArgumentError");
+    int rargs[2] = { ae, cat2 };
+    int rz = spl_call(nt, -1, "raise", rargs, 2, -1);
+    if (tail < 0) tail = rz;
+    else {   /* too few below lo, too many above hi */
+      int lon = hwi_new_int(nt, lo);
+      int sz3 = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
+      int lt = spl_call(nt, sz3, "<", &lon, 1, -1);
+      tail = disp_choose(nt, lt, rz, tail);
+    }
+  }
+  for (int k = hi; k >= lo; k--) {
+    int ka[SPL_MAX_ARITY + 1];
+    for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); ka[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
+    if (tkw >= 0 && k == hi) {
+      int arm = spl_time_zone_both(c, id, recv, ka, k, tkw);
+      int kn = hwi_new_int(nt, k);
+      int eq = spl_call(nt, spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1), "==", &kn, 1, -1);
+      tail = disp_choose(nt, eq, arm, tail);
+      continue;
+    }
+    int kc = k;
+    if (tkw >= 0) ka[kc++] = nt_clone_subtree(nt, tkw);
+    int with = spl_arm(nt, id, recv, ka, kc, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+    spl_keep_send_rule(nt, id, with);
+    int arm = with;
+    if (own) {
+      int kb[SPL_MAX_ARITY];
+      for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); kb[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
+      int without = spl_arm(nt, id, recv, kb, k, -1);
+      spl_keep_send_rule(nt, id, without);
+      arm = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
+    }
+    int kn = hwi_new_int(nt, k);
+    int sz2 = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
+    int eq = spl_call(nt, sz2, "==", &kn, 1, -1);
+    tail = disp_choose(nt, eq, arm, tail);
+  }
+  return tail;
+}
+/* Is call id's block `&block`, the enclosing method's own block parameter
+   (nil where the method's caller gave none)? */
+int an_call_blk_is_own_param(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block");
+  Scope *ms = comp_scope_of(c, id);
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !ms || !ms->blk_param || !ms->blk_param[0]) return 0;
+  int bx = nt_ref(nt, blk, "expression");
+  return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && nt_str(nt, bx, "name") &&
+         sp_streq(nt_str(nt, bx, "name"), ms->blk_param);
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -23423,6 +23491,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
        included, is Time's) */
     const char *cls = tnew ? NULL : ty_is_array(rt) || ty_is_obj_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                     : rt == TY_STRING ? "String" : rt == TY_TIME ? "Time"
+                    : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ? "Range"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
                       cplan_builtin_call(c, id) ? "Time" : NULL;
     if (!cls && !tnew) continue;
@@ -23443,55 +23512,24 @@ int desugar_builtin_splat_forward(Compiler *c) {
       hold = hwi_lwrite(nt, tn, recv, -1);
       recv = hwi_lread(nt, tn);
     }
-    /* the arms, innermost last: CRuby's ArgumentError for any other size */
-    int tail = -1;
-    for (int e = 0; e < 2; e++) {
-      const char *exp = e ? lo_exp : hi_exp;
-      if (!exp) continue;
-      char msg[96]; snprintf(msg, sizeof msg, ", expected %s)", exp);
-      int sz = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
-      int tos = spl_call(nt, sz, "to_s", NULL, 0, -1);
-      int pre = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");   /* (the operands of the message `+` builds) */
-      int cat1 = spl_call(nt, pre, "+", &tos, 1, -1);
-      int post = nt_new_frozen_str_like(nt, -1, msg);
-      int cat2 = spl_call(nt, cat1, "+", &post, 1, -1);
-      int ae = ast_const_read(nt, "ArgumentError");
-      int rargs[2] = { ae, cat2 };
-      int rz = spl_call(nt, -1, "raise", rargs, 2, -1);
-      if (tail < 0) tail = rz;
-      else {   /* too few below lo, too many above hi */
-        int lon = hwi_new_int(nt, lo);
-        int sz3 = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
-        int lt = spl_call(nt, sz3, "<", &lon, 1, -1);
-        tail = disp_choose(nt, lt, rz, tail);
-      }
+    /* A block may move the counts (Array#fill takes 1..3 without one and
+       0..2 with one): the block's call takes its own, and the method's own
+       block, which its caller may not give, picks the chain by
+       block_given? */
+    int blo = lo, bhi = hi; const char *blo_exp = lo_exp, *bhi_exp = hi_exp;
+    if (blk >= 0 && !tnew && (!builtin_class_arity_spec_blk(cls, nm, &blo, &bhi, &blo_exp, &bhi_exp) ||
+                              bhi > SPL_MAX_ARITY || !bhi_exp)) {
+      blo = lo; bhi = hi; blo_exp = lo_exp; bhi_exp = hi_exp;
     }
-    for (int k = hi; k >= lo; k--) {
-      int ka[SPL_MAX_ARITY + 1];
-      for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); ka[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
-      if (tkw >= 0 && k == hi) {
-        int arm = spl_time_zone_both(c, id, recv, ka, k, tkw);
-        int kn = hwi_new_int(nt, k);
-        int eq = spl_call(nt, spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1), "==", &kn, 1, -1);
-        tail = disp_choose(nt, eq, arm, tail);
-        continue;
-      }
-      int kc = k;
-      if (tkw >= 0) ka[kc++] = nt_clone_subtree(nt, tkw);
-      int with = spl_arm(nt, id, recv, ka, kc, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
-      spl_keep_send_rule(nt, id, with);
-      int arm = with;
-      if (own) {
-        int kb[SPL_MAX_ARITY];
-        for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); kb[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
-        int without = spl_arm(nt, id, recv, kb, k, -1);
-        spl_keep_send_rule(nt, id, without);
-        arm = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
-      }
-      int kn = hwi_new_int(nt, k);
-      int sz2 = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
-      int eq = spl_call(nt, sz2, "==", &kn, 1, -1);
-      tail = disp_choose(nt, eq, arm, tail);
+    int bsame = blo == lo && bhi == hi && sp_streq(bhi_exp, hi_exp) &&
+                (lo_exp ? blo_exp && sp_streq(blo_exp, lo_exp) : !blo_exp);
+    int tail;
+    if (blk < 0 || bsame) tail = spl_chain(c, id, recv, rest, lo, hi, lo_exp, hi_exp, tkw, blk, own);
+    else if (!own) tail = spl_chain(c, id, recv, rest, blo, bhi, blo_exp, bhi_exp, tkw, blk, 0);
+    else {
+      int with = spl_chain(c, id, recv, rest, blo, bhi, blo_exp, bhi_exp, tkw, blk, 0);
+      int without = spl_chain(c, id, recv, rest, lo, hi, lo_exp, hi_exp, tkw, -1, 0);
+      tail = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
     }
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     int body = nt_new_node(nt, "StatementsNode");

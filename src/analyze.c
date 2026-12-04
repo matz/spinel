@@ -30729,8 +30729,21 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       /* and an Object reopening's, on a builtin receiver, with a block or
          without one: the Object fallback reaches it the same way */
       int obj = comp_core_class(c, CORE_OBJECT);
-      if (obj >= 0 && rt != TY_UNKNOWN && !ty_is_object(rt) && builtin_class_of_type(rt) &&
+      if (obj >= 0 && rt != TY_UNKNOWN && !ty_is_object(rt) && (builtin_class_of_type(rt) || rt == TY_BOOL) &&
           (comp_method_in_class(c, obj, name) >= 0 || (asker->shadow == SHADOW_INC && asker->class_id == obj))) return 1;
+    }
+    /* a builtin class's reopening's method (Object's, Array's) on an object
+       of a program class that inherits it: a call the site does not splice
+       (no block, a send's arm) reaches it through the clone */
+    if (recv >= 0) {
+      TyKind rt = infer_type(c, recv);
+      int rci = ty_is_object(rt) ? ty_object_class(rt) : -1;
+      int rmi = rci >= 0 ? comp_method_in_chain(c, rci, name, NULL) : -1;
+      int dk = rmi >= 0 ? c->scopes[rmi].class_id : -1;
+      if (rmi == (int)(asker - c->scopes) && dk >= 0 && dk != rci && c->classes[dk].name && is_builtin_reopen(c->classes[dk].name)) return 1;
+      /* (Object's, where the class's chain stops below Object) */
+      int obj = comp_core_class(c, CORE_OBJECT);
+      if (rci >= 0 && rmi < 0 && obj >= 0 && asker->class_id == obj && comp_method_in_class(c, obj, name) == (int)(asker - c->scopes)) return 1;
     }
     /* a method the program adds to Object, called with a block on an object
        whose class chain stops short of Object (#5779): the call reaches it

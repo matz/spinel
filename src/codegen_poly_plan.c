@@ -461,13 +461,9 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     else if (sp_streq(_dcn, "String")) snprintf(_dself, sizeof _dself, "sp_rbval_string_bytes(_t%d)", tv);
     else if (sp_streq(_dcn, "Symbol")) snprintf(_dself, sizeof _dself, "(sp_sym)_t%d.v.i", tv);
     else if (sp_streq(_dcn, "NilClass")) snprintf(_dself, sizeof _dself, "0");
-    /* Object's (and Array's) methods take self boxed */
-    else if (is_array_or_object_class(_dcn))
-      snprintf(_dself, sizeof _dself, "_t%d", tv);
     else if (is_boolean_class_name(_dcn))
       snprintf(_dself, sizeof _dself, "(int)_t%d.v.b", tv);
-    else if (sp_streq(_dcn, "NilClass")) snprintf(_dself, sizeof _dself, "0");
-    else if (is_boolean_class_name(_dcn)) snprintf(_dself, sizeof _dself, "(int)_t%d.v.i", tv);
+    /* Object's (and Array/Hash's) methods take self boxed */
     else if (is_array_hash_or_object_class(_dcn))
       snprintf(_dself, sizeof _dself, "_t%d", tv);
     /* a boxed Time / Range points at the value; the reopen takes it by value */
@@ -1355,20 +1351,35 @@ void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUser
   int j = 0, recv = nt_ref(c->nt, id, "receiver");
   ArmText *at = NULL;
   int nat = 0, cat = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (cls_fact_excludes(c, recv, k)) continue;   /* a class the receiver never holds has no arm (#8530) */
-    /* a class another arm of the switch takes (a computed send's attr writer
-       arm, emit_boxed_writer_arms): a user arm for it, the def an ancestor
-       gives it, was a second `case` of its id (the plan leaves it out too) */
-    if (g_poly_user_arm_skip && g_poly_user_arm_skip[k]) continue;
-    at = arm_text_next(at, &nat, &cat, k);
-    Buf *ab = &at[nat - 1].t;
-    if (!served) { poly_user_arm_n_replay(c, id, name, U, k, ab); continue; }
-    if (j < n && arms[j].key == k) { emit_poly_user_arm_n_plan(c, id, name, U, &arms[j], ab); j++; continue; }
-    Buf scratch; memset(&scratch, 0, sizeof scratch);
-    if (poly_user_arm_n_replay(c, id, name, U, k, &scratch) && g_plan_check)
-      fprintf(stderr, "plan-check: cplan-conflict: poly-user-n node %d %s: class %d: decided only\n", id, name, k);
-    free(scratch.p);
+  /* When the plan serves the call and neither --plan-check, --emit-types, nor
+     a splat refusal check needs the per-class scratch replay, walk only the
+     planned arms (as emit_poly_user_arms0 already does) instead of replaying
+     every non-matching class into a throwaway buffer. */
+  if (served && !g_plan_check && !g_opt_emit_types && U->splat_a < 0) {
+    for (int i = 0; i < n; i++) {
+      int k = arms[i].key;
+      if (cls_fact_excludes(c, recv, k)) continue;
+      if (g_poly_user_arm_skip && g_poly_user_arm_skip[k]) continue;
+      at = arm_text_next(at, &nat, &cat, k);
+      emit_poly_user_arm_n_plan(c, id, name, U, &arms[i], &at[nat - 1].t);
+    }
+  }
+  else {
+    for (int k = 0; k < c->nclasses; k++) {
+      if (cls_fact_excludes(c, recv, k)) continue;   /* a class the receiver never holds has no arm (#8530) */
+      /* a class another arm of the switch takes (a computed send's attr writer
+         arm, emit_boxed_writer_arms): a user arm for it, the def an ancestor
+         gives it, was a second `case` of its id (the plan leaves it out too) */
+      if (g_poly_user_arm_skip && g_poly_user_arm_skip[k]) continue;
+      at = arm_text_next(at, &nat, &cat, k);
+      Buf *ab = &at[nat - 1].t;
+      if (!served) { poly_user_arm_n_replay(c, id, name, U, k, ab); continue; }
+      if (j < n && arms[j].key == k) { emit_poly_user_arm_n_plan(c, id, name, U, &arms[j], ab); j++; continue; }
+      Buf scratch; memset(&scratch, 0, sizeof scratch);
+      if (poly_user_arm_n_replay(c, id, name, U, k, &scratch) && g_plan_check)
+        fprintf(stderr, "plan-check: cplan-conflict: poly-user-n node %d %s: class %d: decided only\n", id, name, k);
+      free(scratch.p);
+    }
   }
   arm_texts_flush(at, nat, b);
   free(at);

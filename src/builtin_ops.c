@@ -2727,10 +2727,10 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_HASH, "compact!",         0,   0, BF_ANY,      TY_POLY,        BOPE_HASH_COMPACT_BANG, NULL, 0, 0, BOPF_SELF_OR_NIL },  /* self or nil */
   { BOP_ANY_HASH, "chunk",            0, 127, BF_REQUIRED, TY_ENUMERATOR,  BOPE_NONE },  /* of [key, [[k, v], ...]] pairs */
   { BOP_ANY_HASH, "to_proc",          0, 127, BF_ANY,      TY_PROC,        BOPE_NONE },
-  { BOP_ANY_HASH, "first",            0,   0, BF_NONE,     TY_POLY,        BOPE_HASH_FIRST, NULL, 0, 0, BOPF_MAY_NIL },  /* Enumerable's, over the [key, value] pairs */
-  { BOP_ANY_HASH, "first",            1,   1, BF_NONE,     TY_POLY_ARRAY,  BOPE_HASH_TAKE },
-  { BOP_ANY_HASH, "take",             1,   1, BF_NONE,     TY_POLY_ARRAY,  BOPE_HASH_TAKE },
-  { BOP_ANY_HASH, "drop",             1,   1, BF_NONE,     TY_POLY_ARRAY,  BOPE_HASH_DROP },
+  { BOP_ANY_HASH, "first",            0,   0, BF_ANY,      TY_POLY,        BOPE_HASH_FIRST, NULL, 0, 0, BOPF_MAY_NIL },  /* Enumerable's, over the [key, value] pairs */
+  { BOP_ANY_HASH, "first",            1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_HASH_TAKE },
+  { BOP_ANY_HASH, "take",             1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_HASH_TAKE },
+  { BOP_ANY_HASH, "drop",             1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_HASH_DROP },
   { BOP_ANY_HASH, "slice",            0, 127, BF_ANY,      BOPR_SELF,      BOPE_NONE },  /* a copy, or a key subset */
   { BOP_ANY_HASH, "except",           0, 127, BF_ANY,      BOPR_SELF,      BOPE_NONE },
   { BOP_ANY_HASH, "dup",              0, 127, BF_ANY,      BOPR_SELF,      BOPE_NONE, NULL, 0, 0, BOPF_COPY_CLASS },

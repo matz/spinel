@@ -35182,10 +35182,25 @@ int desugar_missing_cvalue_calls(Compiler *c) {
     if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_method_answers("Class", nm, 0, 0) ||
         builtin_method_answers("Module", nm, 0, 0) || builtin_cmethod_name_any(nm) ||
         builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) || cplan_object_method_named(c, nm)) continue;
-    /* (only Class objects of the program's classes: a builtin's Class object, an instance or every class keeps the
-       call's own dispatch) */
+    /* (only Class objects of the program's classes, and nil or builtin values none of whose classes answers the
+       name or has a hook of the program's: those raise NoMethodError naming it, as BasicObject's method_missing
+       does. A builtin's Class object, an instance of the program's, a builtin that answers the name, or every
+       class keeps the call's own dispatch) */
     const ClsSet *rs = cls_fact_node(c, r);
-    if (!rs || rs->all || rs->bv || rs->os || rs->bc || rs->n == 0) continue;
+    if (!rs || rs->all || rs->os || rs->pr || rs->bc || rs->n == 0) continue;
+    if (rs->bv) {
+      int bok = !cls_bk_has(rs, CLS_BK_OTHER);
+      for (int q = 0; bok && q < CORE_N; q++) {
+        if (!cls_bk_has(rs, q)) continue;
+        /* (a builtin the program reopens is asked as its class: a def of the name or a hook keeps the dispatch) */
+        int ci = comp_core_class(c, q);
+        const char *cn = core_class_name(q);
+        if (!cn || builtin_method_known(cn, nm) ||
+            (ci >= 0 && ci < nc && (call_target(c, id, ci, nm, 0, NULL) >= 0 ||
+                                    call_target(c, id, ci, "method_missing", 0, NULL) >= 0))) bok = 0;
+      }
+      if (!bok) continue;
+    }
     int argc = 0; nt_call_args(nt, id, &argc);
     int ok = 1, hook = 0;
     for (int m = cls_set_next(rs, -1); ok && m >= 0; m = cls_set_next(rs, m)) {

@@ -27836,7 +27836,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
              it before the arguments, and the arguments hoisted below may
              allocate while it is held by nothing else. */
           int tv = hoist_boxed_rooted(c, recv), argsN = nt_ref(nt, id, "arguments");
-          char raise[256];
+          char raise[1024];
           snprintf(raise, sizeof raise,
                    "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 0, (sp_RbVal[]){sp_box_nil()}))",
                    cls_value_raise_name(nt, id, nm), tv);
@@ -27848,6 +27848,17 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           g_hoist_plain_args = nc >= 64;
           int hoisted_n = hoist_dispatch_args(c, argsN, &hoisted_sv, &hoisted_ty);
           g_hoist_plain_args = sv_plain;
+          /* (a call the desugar sent to method_missing raises with the arguments written after the name, read
+             from their hoisted temps, as BasicObject's hook's error has them) */
+          { const char *wn = cls_value_raise_name(nt, id, nm);
+            if (wn != nm && argc > 1 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
+              Buf wl = {0};
+              for (int i = 1; i < argc; i++) { if (i > 1) buf_puts(&wl, ", "); emit_boxed(c, argv[i], &wl); }
+              if (wl.p && wl.len < 700)
+                snprintf(raise, sizeof raise, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){%s}))",
+                         wn, tv, argc - 1, wl.p);
+              free(wl.p);
+            } }
           int targ1 = g_tmp;
           int wants_blk = 0, blk_tmp = -1;
           for (int k = 0; k < nc; k++) {
@@ -28299,6 +28310,10 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
              a splat/block/kwarg shape keeps the plain message */
           int gac = 0; const int *gav = call_args(nt, id, &gac);
           int gstage = !nt_argv_has(nt, gav, gac, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS);
+          /* (a call the desugar sent to method_missing raises for the name as written, with the arguments
+             written after it: BasicObject's hook's error) */
+          const char *gnm = cls_value_raise_name(nt, id, nm);
+          if (gnm != nm && gac > 0) { gav++; gac--; nm = gnm; }
           if (sp_streq(dflt, "sp_box_nil()") && !ret_scalar) {
             /* a boxed Integer or Float answers from its kind's row first,
                into a slot that holds a boxed value: the raise token below

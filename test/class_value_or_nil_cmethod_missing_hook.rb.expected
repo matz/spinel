@@ -1,0 +1,3 @@
+[:hooked, :zork, [0]]
+["undefined method 'zork' for class Bare", :zork, [1]]
+["undefined method 'zork' for nil", :zork, [2]]

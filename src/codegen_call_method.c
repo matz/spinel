@@ -3007,6 +3007,24 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
                "  _sp_proc_poly_ret = _r;\n"
                "  return 0;\n}\n");
 }
+/* Is class k one whose instances answer only the program's methods beside
+   Object's: no builtin class or module (a superclass, an included
+   Comparable or Enumerable, an exception's, a Struct's or Data's) on its chain, nor a native or
+   runtime-backed class? A method its chain does not define is one it
+   lacks. */
+static int bam_class_plain(Compiler *c, int k) {
+  for (int d = 0; k >= 0 && k < c->nclasses && d < 4096; d++, k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    if (ci->core_slot >= 0 || ci->is_native_class || ci->rt_family || ci->is_struct || ci->is_data ||
+        ci->is_anon_struct || ci->enum_inc_at || ci->cmp_inc_at || ci->cmp_prepended || ci->enum_prepended ||
+        ci->nprepended_mods || ci->nincluded_mods || class_builtin_superclass_name(c, k) ||
+        class_is_exc_subclass(c, k) || comp_class_is_module(c, ci))
+      return 0;
+    for (int m = 0; m < ci->nincluded_mod_names; m++)
+      if (ci->included_mod_names[m] && is_builtin_module_name(ci->included_mod_names[m])) return 0;
+  }
+  return 1;
+}
 static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int capture, const char *captured_name) {
   /* Klass.instance_method(:sym) -> the unbound object (emit_unbound_capture) */
   if (sp_streq(name, "instance_method") && method_sym_arg(c, id) != NULL) {
@@ -3213,7 +3231,20 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         else
           buf_printf(b, "if (sp_poly_lacks_builtin_method(_t%d, ", tbr);
         emit_str_literal(b, bsym);
-        buf_puts(b, ")) sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
+        buf_puts(b, ")");
+        /* ...and an object of a class of the program's that answers no
+           method of the name: the classes that do are the ones a def of it
+           names (an alias, an accessor, a method_missing or a def a
+           builtin value can have would have left bam_may_lack off) */
+        int own[32], nown = 0;
+        for (int k = 0; k < c->nclasses && nown <= 32; k++)
+          if (!bam_class_plain(c, k) || call_target(c, -1, k, bsym, CT_METHODS, NULL) >= 0) { if (nown < 32) own[nown] = k; nown++; }
+        if (nown <= 32 && !builtin_object_method_known(bsym)) {
+          buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0 && _t%d.cls_id < %d", tbr, tbr, tbr, c->nclasses);
+          for (int k = 0; k < nown; k++) buf_printf(b, " && _t%d.cls_id != %d", tbr, own[k]);
+          buf_puts(b, ")");
+        }
+        buf_puts(b, ") sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
         emit_str_literal(b, bsym);
         buf_printf(b, ", _t%d)); ", tbr);
       }

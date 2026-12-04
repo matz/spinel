@@ -10902,10 +10902,38 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym)
    builtins the runtime tables do not list (json's to_json). A Kernel
    private name (puts) is every object's. */
 const char *const *object_private_method_names(void);   /* codegen_call.c */
+/* Can a def of sym the program writes be a builtin value's method: one at
+   the top level or in Object, Kernel or BasicObject, in a module (which a
+   builtin may include), in a reopened builtin class or a subclass of one,
+   or a singleton def on a value? A def in a class of the program's own is
+   its instances' alone: `class Q; def upcase` gives an Integer none. */
+const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+static int bam_def_may_reach_builtin(Compiler *c, const char *sym) {
+  for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, sym)) continue;
+    int k = sc->class_id;
+    if (k < 0 || k >= c->nclasses) return 1;
+    if (sc->is_cmethod) {
+      int r = sc->def_node >= 0 ? nt_ref(c->nt, sc->def_node, "receiver") : -1;
+      if (r >= 0 && nt_kind(c->nt, r) != NK_SelfNode) return 1;
+      continue;
+    }
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->name || is_object_root(ci->name) || sp_streq(ci->name, "Kernel") || comp_class_is_module(c, ci) ||
+        is_builtin_reopen(ci->name) || core_class_ancestors(ci->name) || class_builtin_superclass_name(c, k) ||
+        ci->is_native_class || ci->rt_family)
+      return 1;
+  }
+  return 0;
+}
 static int bam_poly_may_lack(Compiler *c, const char *sym) {
   const char *const *priv = object_private_method_names();
   for (int u = 0; priv[u]; u++) if (sp_streq(priv[u], sym)) return 0;
-  if (!an_name_binder_free(c, sym) || !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 0;
+  /* (a def counts where a builtin value can have it, bam_def_may_reach_builtin; an alias, an
+     accessor or a binder call of the name, or a method_missing, wherever it is) */
+  if (!an_name_maker_free(c, sym, NB_MM | NB_NO_DEFS) || bam_def_may_reach_builtin(c, sym) ||
+      !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 0;
   /* (any feature a require loads, resolved or not read; a core library
      the program's start loads is read, and its defs are in the binder facts) */
   if (sp_requires_non_boot_feature() || g_require_unread) return 0;

@@ -1,0 +1,13 @@
+NameError
+NameError
+"undefined method 'succ' for class 'NilClass'"
+NameError
+NameError
+:q
+"STR"
+true
+NameError
+:q
+[1]
+false
+true

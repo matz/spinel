@@ -18558,6 +18558,14 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     if (cmi < 0 && barm == BSUP_INCLUDE_P) { emit_super_include_p(c, id, s, b); return; }
     /* `super` in a class-level ` override is Kernel#` too */
     if (cmi < 0 && barm == BSUP_BACKTICK) { emit_super_backtick(c, id, s, b); return; }
+    /* a class's own respond_to_missing? at the end of the chain: Kernel#respond_to_missing?, which a class object
+       reaches as an Object, answers false (its arguments run) */
+    if (cmi < 0 && sp_streq(uname, RESPOND_TO_MISSING_NAME)) {
+      buf_puts(b, "({ ");
+      if (emit_super_gathered_args(c, id, s, 0, b) == -1) emit_super_blockarg_effect(c, id, b);
+      buf_printf(b, " %s; })", repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(0)" : "0");
+      return;
+    }
     if (cmi < 0) {
       /* CRuby's NoMethodError for the receiving class: this one, or the one the run passes when the method takes it
          (a subclass's call; a spliced body's call site holds it), its message built when it is read

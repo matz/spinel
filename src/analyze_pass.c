@@ -26588,11 +26588,12 @@ static int cr_method_value_queried(const NodeTable *nt, int id) {
 
 /* The methods a capture m makes a method_missing Method of
    (cplan_capture_missing): its respond_to_missing? test, which runs where
-   the capture does, and with called the Method's target */
+   the capture does, and with called the Method's target (a class side's, missing_cmethod_obj, has no test of
+   its own: the capture asks respond_to_missing? itself) */
 static void cr_add_missing(Compiler *c, int m, char ***out, int *n, int *cap, int called) {
   int mw = cplan_capture_missing(c, m), mq = cplan_missing_guard(c, mw);
   if (mq >= 0) cr_add_name(out, n, cap, c->scopes[mq].name);
-  if (mq >= 0 && called) cr_add_name(out, n, cap, c->scopes[mw].name);
+  if (mw >= 0 && (mq >= 0 || c->scopes[mw].is_cmethod) && called) cr_add_name(out, n, cap, c->scopes[mw].name);
 }
 
 /* The methods capture m's Method may hold where its target is a version

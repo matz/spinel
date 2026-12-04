@@ -1,0 +1,15 @@
+[:mm, :zork, [1]]
+[:mm, :zork, [2]]
+[:mm, :zork, [2, 3]]
+"red"
+[:zork, :zork, :zork, :color=]
+[:mm, :zork, [2]]
+[:mm, :zork, [3]]
+[:mm, :zork, [4]]
+true
+false
+true
+[:mm, :zork, [1]]
+:zork
+-1
+"undefined method 'nope' for class '#<Class:CsmK>'"

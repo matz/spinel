@@ -11700,6 +11700,15 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     /* (asked ahead of the nodes this lowering makes, as the type is) */
     int mmk[16], mm_guard = 0;
     int nmmk = !sock && !sock_name && recv >= 0 && !sp_streq(nm, "method") ? dsend_recv_mm_classes(c, id, recv, mmk, 16, &mm_guard) : 0;
+    /* (a receiver written as a constant naming a class of the program whose class side has a method_missing of its
+       own: a name no class method answers reaches it, `K.method_missing(name.to_sym, *rest)`) */
+    int cmmk = -1;
+    if (nmmk == 0 && !sock && !sock_name && recv >= 0 && !sp_streq(nm, "method") && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      int k = const_node_class_index(c, recv);
+      if (k >= 0 && k < c->nclasses && !c->classes[k].is_native_class && c->classes[k].core_slot < 0 &&
+          call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0)
+        cmmk = k, mm_guard = 0;
+    }
     int base = nt->count;
     if (splat_src >= 0) {
       int r0 = nt_clone_subtree(nt, splat_src); if (r0 < 0) continue;
@@ -11842,7 +11851,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        (emit_dynamic_send), is `recv.method_missing(name.to_sym, *rest,
        &blk)`, its name read as the symbol the switch is over */
     int mm_tests[16], nmm_tests = 0;
-    if (nmmk > 0) {
+    if (nmmk > 0 || cmmk >= 0) {
       int ts = nt_new_node(nt, "CallNode"), mna = nt_new_node(nt, "ArgumentsNode"), mm = nt_new_node(nt, "CallNode");
       int sn; const int *sv = nt_call_args(nt, id, &sn);
       if (ts >= 0 && mna >= 0 && mm >= 0 && sn > 0) {
@@ -11855,7 +11864,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         nt_node_set_int(nt, ts, "dsend_mm_name", 1);
         { char cl[16 * 12]; int o = 0;
           for (int q = 0; q < nmmk && o < (int)sizeof cl - 12; q++) o += snprintf(cl + o, sizeof cl - (size_t)o, "%s%d", q ? "," : "", mmk[q]);
-          nt_node_set_str(nt, ts, "dsend_mm_classes", cl); }
+          if (cmmk >= 0) snprintf(cl, sizeof cl, "%d", cmmk);
+          nt_node_set_str(nt, ts, cmmk >= 0 ? "dsend_mm_cclasses" : "dsend_mm_classes", cl); }
         /* (the dispatch's own conversion of its name: a method_missing split
            of it relowered this send, which made a new one each round) */
         nt_node_set_int(nt, ts, "mm_split", 1);
@@ -12341,6 +12351,20 @@ static int rtm_live_at(Compiler *c, int id) {
   }
   return 1;
 }
+/* Is call id's receiver written as a constant naming a class of the program whose class side has a
+   respond_to_missing? of the program's own (`def self.respond_to_missing?`, one in a `class << self`, an extended
+   module's)? CRuby's respond_to? on the class asks it. */
+static int rtm_class_own(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;
+  int k = const_node_class_index(c, recv);
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+  /* (a def applied whenever its body runs: one under a run-time condition is left to the method table) */
+  int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
+  return d >= 0 && !nt_int(c->nt, d, "cond_lone", 0) && !nt_int(c->nt, d, "cond_dispatch", 0) && elab_def_applied(c, d);
+}
 int desugar_respond_to_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (a program's own respond_to?, by def, alias or define_method, answers
@@ -12362,7 +12386,7 @@ int desugar_respond_to_missing(Compiler *c) {
        `respond_to_missing?(name.to_sym, ...)`, the name held as the
        receiver is: CRuby asks it whatever spelled the name */
     int computed = !sym && !nt_is_nonpos_arg_kind(k0);
-    if ((sym ? !*sym : !computed) || !rtm_live_at(c, id)) continue;
+    if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id) || rtm_class_own(c, id))) continue;
     if (argc == 2 && (nt_kind(nt, argv[1]) == NK_SplatNode || nt_kind(nt, argv[1]) == NK_BlockArgumentNode)) continue;
     char sbuf[256];
     if (sym && strlen(sym) >= sizeof sbuf) continue;
@@ -34881,11 +34905,12 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (r < 0 || !nm || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
-        nt_safe_nav(nt, id) || nt_str(nt, id, "send_blind")) continue;
+        nt_safe_nav(nt, id)) continue;
     /* (an assignment `K.x = v` answers v, not the hook: its value is held where it is evaluated and read
        after the call, as the instance pass holds one (mm_hold_written_value); one with no statement
-       around it, no scope, or a splat as its value is left as it was) */
-    if (nt_int(nt, id, "attr_write", 0)) {
+       around it, no scope, or a splat as its value is left as it was. A send's writer answers what the
+       hook answers, and is not held) */
+    if (nt_int(nt, id, "attr_write", 0) && !nt_str(nt, id, "send_blind")) {
       if (!parent) parent = an_parent_map(nt);
       int a = nt_ref(nt, id, "arguments"), an = 0;
       const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
@@ -34914,7 +34939,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int args = nt_ref(nt, id, "arguments"), an = 0;
     /* (the assignment's value first: the hold wraps the call and replaces its last argument) */
-    if (nt_int(nt, id, "attr_write", 0)) mm_hold_written_value(c, nt, id, args, parent, n0);
+    if (nt_int(nt, id, "attr_write", 0) && !nt_str(nt, id, "send_blind")) mm_hold_written_value(c, nt, id, args, parent, n0);
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
     for (int j = 0; j < an; j++) nv[j + 1] = av[j];

@@ -11775,12 +11775,91 @@ int synth_def_scope(Compiler *c, int k, const char *name, int def, int run) {
    capture's test, its scope on the target (mm_test), not put in its
    Symbol's place: the call plan binds the capture to the first only where
    it finds no method of the name (cplan_capture_missing). */
+/* `K.method(:a)` on a class K of the program, written as a constant, whose class side has a method_missing and a
+   respond_to_missing? of its own and no class method `a`, nor one Class or Module answers: CRuby asks
+   K.respond_to_missing?(:a, true) and, when it is truthy, makes a Method whose call runs K.method_missing(:a, ...).
+   A class method of K stands for that method entry,
+     def self.`__mm a`(*__condr, **__condk, &__condb) = method_missing(:a, *__condr, **__condk, &__condb)
+   the capture's target (mm_target, as desugar_missing_method_obj's on the instance side), and the capture becomes
+     (K.respond_to_missing?(:a, true) ? K.method(:"__mm a") : raise(NameError, "undefined method 'a' for class '#<Class:K>'"))
+   1 where id was rewritten. */
+static int missing_cmethod_obj(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *sym = method_sym_arg(c, id);
+  if (recv < 0 || !sym || !sym[0] || sym[0] == '_' || strlen(sym) > 200 || !nt_is_const_ref_kind(nt_kind(nt, recv)) ||
+      nt_int(nt, id, "public_capture", 0) || nt_ref(nt, id, "block") >= 0) return 0;
+  int an = 0; call_args(nt, id, &an);
+  if (an != 1 || builtin_module_method_known(sym) || builtin_object_method_known(sym)) return 0;
+  int k = const_node_class_index(c, recv);
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0 ||
+      !c->classes[k].name || comp_class_is_module(c, &c->classes[k])) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  if (call_target(c, id, k, sym, CT_CMETHOD, &ml) >= 0 || ml.unsure) return 0;
+  int rq = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, NULL);
+  /* (a respond_to_missing? under a run-time condition is left to the method table) */
+  if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) < 0 || rq < 0 || c->scopes[rq].def_node < 0 ||
+      nt_int(nt, c->scopes[rq].def_node, "cond_dispatch", 0) || nt_int(nt, c->scopes[rq].def_node, "cond_lone", 0)) return 0;
+  /* (a receiver read again: the test and the capture each read it) */
+  if (subtree_has_side_effect(c, recv)) return 0;
+  char wname[256];
+  snprintf(wname, sizeof wname, "__mm %s", sym);
+  int sc = c->nscope[id], run = sc >= 0 && comp_scope_may_run(c, sc);
+  mtab_enter(c);   /* (construction: the wrapper this pass made for the name in an earlier round) */
+  int had = call_target(c, -1, k, wname, CT_CMETHOD | CT_OWN, NULL);
+  mtab_leave(c);
+  int ws_idx = had;
+  if (had < 0) {
+    int wdef = disp_def_build(nt, -1, wname, 1, -1, 1, NULL, 0, disp_method_missing_call(nt, sym, -1, 1, MM_WHY_NONE));
+    nt_node_set_str(nt, wdef, "bam_sym", sym);   /* its #name and #original_name */
+    Scope *ws = comp_scope_new(c, wname, wdef);
+    ws_idx = c->nscopes - 1;
+    { ws->class_id = k; comp_touch_scope_shape(c, ws->idx); }
+    { ws->is_cmethod = 1; comp_touch_scope_shape(c, ws->idx); }
+    { ws->body = nt_ref(nt, wdef, "body"); comp_touch_scope(ws->idx); }
+    collect_def_params(c, wdef, ws);
+    comp_grow_node_arrays(c);
+    walk_scope(c, nt_ref(nt, wdef, "body"), ws_idx, k);
+    if (run) mm_helper_reach(c, ws_idx);
+  }
+  int base = nt->count;
+  /* the capture of the wrapper */
+  int cap = nt_clone_subtree(nt, id);
+  nt_node_set_int(nt, cap, "mm_target", ws_idx + 1);
+  /* K.respond_to_missing?(:a, true) */
+  int qs = nt_new_node(nt, "SymbolNode");
+  nt_node_set_str(nt, qs, "value", sym);
+  comp_sym_intern(c, sym);
+  int qa = nt_new_node(nt, "ArgumentsNode");
+  int qv[2] = { qs, nt_new_node(nt, "TrueNode") };
+  nt_node_set_arr(nt, qa, "arguments", qv, 2);
+  int ask = te_call(nt, nt_clone_subtree(nt, recv), RESPOND_TO_MISSING_NAME, qa, -1);
+  nt_set_ignore_visibility(nt, ask, 1);
+  char msg[512];
+  snprintf(msg, sizeof msg, "undefined method '%s' for class '#<Class:%s>'", sym, c->classes[k].name);
+  int ra = nt_new_node(nt, "ArgumentsNode");
+  int rav[2] = { te_const(nt, "NameError"), nt_new_frozen_str_like(nt, id, msg) };
+  nt_node_set_arr(nt, ra, "arguments", rav, 2);
+  int rz = te_call(nt, -1, "raise", ra, -1);
+  int el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, rz));
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", ask);
+  nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
+  comp_stamp_scope_from(c, base, id);
+  comp_grow_node_arrays(c);
+  return 1;
+}
 static int desugar_missing_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || !is_bound_method_maker(nt_str(nt, id, "name")) ||
         nt_int(nt, id, "mm_target", 0) || cplan_builtin_call(c, id)) continue;
+    if (missing_cmethod_obj(c, id)) { changed = 1; continue; }
     const char *sym = method_sym_arg(c, id);
     int recv = nt_ref(nt, id, "receiver"), k = -1, sc = c->nscope[id];
     TyKind rt = TY_UNKNOWN;

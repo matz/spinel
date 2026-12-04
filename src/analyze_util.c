@@ -6519,7 +6519,8 @@ found:
   if (cls) *cls = k;
   if (sg) *sg = side;
   int mi = call_target(c, node, k, sym, CT_CAPTURE | (side ? CT_CMETHOD : 0), NULL);
-  return mi >= 0 || side ? mi : cplan_capture_missing(c, node);
+  /* (a class's own method_missing entry, on its class side too: missing_cmethod_obj) */
+  return mi >= 0 ? mi : cplan_capture_missing(c, node);
 }
 
 /* The class or module the alias a `method(:sym)` node names was made in, as
@@ -7356,6 +7357,10 @@ static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int 
         int k = atoi(p);
         if (k >= 0 && k < c->nclasses && call_target(c, id, k, cnames[ci], CT_METHODS, NULL) == si) reaches = 1;
       }
+      /* (a class's own method_missing, on its class side) */
+      { const char *p = nt_str(nt, ts, "dsend_mm_cclasses");
+        int k = p && *p ? atoi(p) : -1;
+        if (k >= 0 && k < c->nclasses && call_target(c, id, k, cnames[ci], CT_CMETHOD, NULL) == si) reaches = 1; }
       if (!reaches) continue;
       if (x == ts) { x = nt_ref(nt, ts, "receiver"); mm_hop = 1; }
     }

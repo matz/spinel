@@ -34973,11 +34973,116 @@ int desugar_method_missing_super(Compiler *c) {
   }
   return changed;
 }
+static int bmm_local_write(NodeTable *nt, const char *name, int value) {
+  int w = fwd_new_node_like(nt, -1, "LocalVariableWriteNode");
+  nt_node_set_str(nt, w, "name", name);
+  nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_ref(nt, w, "value", value);
+  return w;
+}
+int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  c->mm_why_read = 1;
+  int blank = 0, own_class = sg ? 0 : program_defines_name(nt, nt->count, "class");
+  for (int a = sg ? -1 : cls, hops = 0; a >= 0 && a < c->nclasses && hops < 64 && !blank; a = c->classes[a].parent, hops++) {
+    int cd = c->classes[a].def_node, sc = cd >= 0 && nt_kind(nt, cd) == NK_ClassNode ? nt_ref(nt, cd, "superclass") : -1;
+    const char *sn = sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc)) ? nt_str(nt, sc, "name") : NULL;
+    blank = sn && is_basic_object_name(sn);
+  }
+  int kc = blank || own_class;
+  int is_mod = cls >= 0 && cls < c->nclasses && comp_class_is_module(c, &c->classes[cls]);
+  const char *name_var = ar < 0 ? "__bmm_n" : "__cond0";
+  int list;
+  if (ar < 0) {
+    int drop = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "drop", nt_new_int(nt, 1));
+    nt_mark_builtin_call(nt, drop);
+    int aw = bmm_local_write(nt, "__bmm_a", drop);
+    int kempty = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1);
+    nt_mark_builtin_call(nt, kempty);
+    int apush = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__bmm_a"), "push",
+                             cdef_local(nt, "LocalVariableReadNode", "__condk"));
+    nt_mark_builtin_call(nt, apush);
+    list = disp_ahead(nt, &aw, 1, disp_choose(nt, kempty, cdef_local(nt, "LocalVariableReadNode", "__bmm_a"), apush));
+  } else {
+    int elems[64], ne = 0;
+    for (int j = 1; j < ar && ne < 64; j++) {
+      char pn[32];
+      snprintf(pn, sizeof pn, "__cond%d", j);
+      elems[ne++] = cdef_local(nt, "LocalVariableReadNode", pn);
+    }
+    list = fwd_new_node_like(nt, -1, "ArrayNode");
+    nt_node_set_arr(nt, list, "elements", elems, ne);
+  }
+  int enter = fwd_new_call(nt, -1, "__mm_why_enter", -1);
+  nt_mark_builtin_call(nt, enter);
+  int why_w = bmm_local_write(nt, "__bmm_w", mms_why_read(nt));
+  int why_rd = cdef_local(nt, "LocalVariableReadNode", "__bmm_w");
+  int head = mms_why_is(nt, -1, why_rd, MM_WHY_VCALL, nt_new_frozen_str_like(nt, -1, "undefined local variable or method '"),
+                        mms_why_is(nt, -1, why_rd, MM_WHY_SUPER, nt_new_frozen_str_like(nt, -1, "super: no superclass method '"),
+                                   nt_new_frozen_str_like(nt, -1, "undefined method '")));
+  const char *mid = sg ? (is_mod ? "' for module " : "' for class ") : "' for an instance of ";
+  int em = mms_message(nt, -1, head, cdef_local(nt, "LocalVariableReadNode", name_var), mid, kc, sg);
+  if (!sg && !elab_hidden_may_not_run(c, cls)) {
+    int plain = mms_message(nt, -1, nt_new_frozen_str_like(nt, -1, "undefined method '"),
+                            cdef_local(nt, "LocalVariableReadNode", name_var), mid, kc, 0);
+    const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
+    for (int v = 0; v < 2; v++) {
+      int k = fwd_new_call(nt, fwd_new_node_like(nt, -1, "SelfNode"), "class", -1);
+      if (kc) nt_mark_builtin_call(nt, k);
+      int q = fwd_new_call(nt, k, vis[v][0], cdef_local(nt, "LocalVariableReadNode", name_var));
+      nt_mark_builtin_call(nt, q);
+      nt_node_set_int(nt, q, "mm_vis_query", 1);
+      plain = disp_choose(nt, q, mms_message(nt, -1, nt_new_frozen_str_like(nt, -1, vis[v][1]),
+                                             cdef_local(nt, "LocalVariableReadNode", name_var), "' called for an instance of ", kc, 0),
+                          plain);
+    }
+    em = mms_why_is(nt, -1, why_rd, MM_WHY_NONE, plain, em);
+  }
+  int msg_w = bmm_local_write(nt, "__bmm_m", em);
+  int held[3] = { enter, why_w, msg_w };
+  int raise = disp_raise_parts_named(c, NULL, cdef_local(nt, "LocalVariableReadNode", name_var),
+                                     cdef_local(nt, "LocalVariableReadNode", "__bmm_m"), -1, list, 0, 0);
+  int var_raise = disp_raise_parts_named(c, NULL, cdef_local(nt, "LocalVariableReadNode", name_var),
+                                         cdef_local(nt, "LocalVariableReadNode", "__bmm_m"), -1, -1, 0, 1);
+  int body = disp_ahead(nt, held, 3, mms_why_is(nt, -1, why_rd, MM_WHY_VCALL, var_raise, raise));
+  body = mms_symbol_guard(c, nt, -1, body, cdef_local(nt, "LocalVariableReadNode", name_var), 0);
+  if (ar < 0) {
+    int r0 = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "[]", nt_new_int(nt, 0));
+    nt_mark_builtin_call(nt, r0);
+    int nw = bmm_local_write(nt, "__bmm_n", r0);
+    body = disp_ahead(nt, &nw, 1, body);
+    int rlen = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "length", -1);
+    nt_mark_builtin_call(nt, rlen);
+    int zq = fwd_new_call(nt, rlen, "==", nt_new_int(nt, 0));
+    nt_mark_builtin_call(nt, zq);
+    int ae = fwd_new_node_like(nt, -1, "ConstantPathNode");
+    nt_node_set_str(nt, ae, "name", "ArgumentError");
+    nt_node_set_ref(nt, ae, "parent", -1);
+    int ra = fwd_new_node_like(nt, -1, "ArgumentsNode");
+    int rargs[2] = { ae, nt_new_frozen_str_like(nt, -1, "no method name given") };
+    nt_node_set_arr(nt, ra, "arguments", rargs, 2);
+    int no_id = fwd_new_call(nt, -1, "raise", -1);
+    nt_node_set_ref(nt, no_id, "arguments", ra);
+    nt_node_set_int(nt, no_id, "kernel_recv", 1);
+    body = disp_choose(nt, zq, no_id, body);
+  }
+  return body;
+}
 /* See analyze_internal.h (mm_chain); hops: the supers followed so far */
 static int mm_chain_at(Compiler *c, int mi, int hops) {
   int d = c->scopes[mi].def_node;
   if (d < 0 || nt_int(c->nt, d, "node_bi", 0)) return 0;
-  int b = c->scopes[mi].body, own = b >= 0 && nt_int(c->nt, b, "mm_super_raise", 0) ? 2 : 1;
+  int b = c->scopes[mi].body, own = (b >= 0 && nt_int(c->nt, b, "mm_super_raise", 0)) || nt_int(c->nt, d, "vk_basic_mm", 0) ? 2 : 1;
+  if (c->scopes[mi].entry != ENTRY_NONE) {
+    if (hops >= 8) return 0;
+    int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, mi, to, NULL);
+    for (int i = 0; i < n; i++) {
+      if (to[i] < 0 || to[i] == mi) continue;
+      int r = mm_chain_at(c, to[i], hops + 1);
+      if (!r) return 0;
+      if (r > own) own = r;
+    }
+  }
   if (!mm_scope_has_super(c, mi)) return own;
   /* (supers desugar_method_missing_super rewrites, before it has) */
   if (mms_rewrite(c, &c->scopes[mi], 1)) return 2;

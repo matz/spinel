@@ -27672,7 +27672,7 @@ enum { IOW_KEY_HASH, IOW_KEY_INT, IOW_KEY_RAW, IOW_KEY_BOXED };
    be dropped by a callback while the write runs. The Hash statement's
    boxed fold already calls for this protection even beside pure operands. */
 static int iow_recv_needs_root(Compiler *c, int id, int recv, Repr rr, int fold) {
-  if (rr.head_held || view_held(recv)) return 0;
+  if (view_head_held(c, recv) || view_held(recv)) return 0;
   if (operand_may_allocate(c, recv)) return 1;
   const OpSlot *slot = op_slot_of(c, id, recv);
   if (!slot && (op_order_of(c, id) || !op_order_visited(c, id))) return 1;

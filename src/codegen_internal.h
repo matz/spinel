@@ -3291,9 +3291,12 @@ int view_discarded(const Compiler *c, int id);
    face receiver; 2: held chain shadow). */
 int view_push_str_shadow(Compiler *c, int id, int mode);
 int view_str_shadow(const Compiler *c, int id);
+/* An operand the nil arm's head already evaluated into a temp ahead of the call. */
+int view_push_head_held(Compiler *c, int id);
+int view_head_held(const Compiler *c, int id);
 /* One representation flag of node id seen as v for one nested emission,
    restored by view_pop (or view_unwind on a refusal) like a type view. */
-enum { VR_STRBUF_BOX, VR_HANDLE_DEMAND, VR_NILNARROW, VR_NIL_TESTED, VR_HEAD_HELD };
+enum { VR_STRBUF_BOX, VR_HANDLE_DEMAND, VR_NILNARROW, VR_NIL_TESTED };
 int view_push_repr(Compiler *c, int id, int flag, int v);
 void view_unwind(int mark);   /* back to a view_mark(): views, arm contexts and bindings */
 int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b);

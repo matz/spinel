@@ -10035,7 +10035,7 @@ static int ran_first_temp(int node, int from, const char *text, char *is_o) {
 
 /* See codegen_internal.h. */
 int head_held_temp(Compiler *c, int node) {
-  if (node < 0 || !repr_of(c, node).head_held) return -1;
+  if (node < 0 || !view_head_held(c, node)) return -1;
   /* the head roots a boxed temp and a heap pointer (needs_root), not the
      Strings a by-value kind carries: such a temp holds nothing for an arm */
   Repr tr = repr_of(c, node);

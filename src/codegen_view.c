@@ -75,7 +75,7 @@
    the arm context */
 enum { VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
-       VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15 };
+       VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16 };
 static struct { Compiler *c; int id; int kind; int saved; int val; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
@@ -221,7 +221,6 @@ static int view_read(Compiler *c, int kind, int id) {
   case VR_STRBUF_BOX:    return c->strbuf_box[id];
   case VR_HANDLE_DEMAND: return c->strbuf_handle_demand[id];
   case VR_NIL_TESTED:    return c->nil_tested[id];
-  case VR_HEAD_HELD:     return c->head_held[id];
   default:               return (int)c->nilnarrow[id];
   }
 }
@@ -231,7 +230,6 @@ static void view_write(Compiler *c, int kind, int id, int v) {
   case VR_STRBUF_BOX:    comp_set_strbuf_box(c, id, (unsigned char)v); break;
   case VR_HANDLE_DEMAND: ((unsigned char *)c->strbuf_handle_demand)[id] = (unsigned char)v; break;
   case VR_NIL_TESTED:    ((unsigned char *)c->nil_tested)[id] = (unsigned char)v; break;
-  case VR_HEAD_HELD:     ((unsigned char *)c->head_held)[id] = (unsigned char)v; break;
   default:               comp_set_nilnarrow(c, id, (TyKind)v); break;
   }
 }
@@ -496,6 +494,20 @@ int view_str_shadow(const Compiler *c, int id) {
   return 0;
 }
 
+/* An operand the nil arm's head already evaluated into a temp ahead of the call. */
+int view_push_head_held(Compiler *c, int id) {
+  int tok = view_open_mark(VK_HEAD_HELD, id, 1, NULL);
+  view_stack[tok].c = c;
+  view_nodes++;
+  return tok;
+}
+int view_head_held(const Compiler *c, int id) {
+  if (id < 0) return 0;
+  for (int i = view_sp - 1; i >= 0; i--)
+    if (view_stack[i].kind == VK_HEAD_HELD && view_stack[i].c == c && view_stack[i].id == id) return 1;
+  return 0;
+}
+
 /* A nil arm that leaves the receiver's test to the call's own guard opens
    VR_NIL_TESTED at 3 (emit_nil_target_own); the guard that writes the test
    says so here, and the arm reads the 4 before it pops. A signal on the
@@ -517,7 +529,7 @@ static void view_close(int tok) {
   if (view_stack[tok].kind != VK_TARGET && view_stack[tok].kind != VK_CONVERSION && view_stack[tok].kind != VK_CONST_READ &&
       view_stack[tok].kind != VK_CLASS_IS && view_stack[tok].kind != VK_CALL_NIL_TESTED &&
       view_stack[tok].kind != VK_RANGE_TESTED && view_stack[tok].kind != VK_DISCARDED &&
-      view_stack[tok].kind != VK_STR_SHADOW)
+      view_stack[tok].kind != VK_STR_SHADOW && view_stack[tok].kind != VK_HEAD_HELD)
     view_write(view_stack[tok].c, view_stack[tok].kind, view_stack[tok].id, view_stack[tok].saved);
   view_nodes--;
 }

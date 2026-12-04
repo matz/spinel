@@ -38124,6 +38124,15 @@ static int splat_local_len(Compiler *c, int ex, int callid) {
   }
   return writes == 1 && reads == seen ? len : -1;
 }
+/* Is the length of splat `sp`, an argument of call id, known here: a
+   literal's, or a local's that splat_local_len reads? */
+static int splat_static_len_known(Compiler *c, int id, int sp) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ex = nt_ref(nt, sp, "expression");
+  if (ex < 0) return 0;
+  if (nt_kind(nt, ex) == NK_ArrayNode) return splat_lit_len(c, ex) >= 0;
+  return nt_kind(nt, ex) == NK_LocalVariableReadNode && splat_local_len(c, ex, id) >= 0;
+}
 /* The value of local read x's one write: its scope, a method's body or the
    top level (a block shares its method's scope, so a block's write counts
    too), writes the variable once, as a plain `x = v` statement of the body
@@ -39913,10 +39922,15 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     const char *cnm = nt_str(nt, id, "name");
     if (!cnm) continue;
     int listed = splat_builtin_arity(cnm) >= 0 || sp_streq(cnm, "slice") || sp_streq(cnm, "fill");
+    /* (a splat of a length known here, `a = [x]; r.find(*a) { }`, is the
+       one call it spreads into, the block on it as written: only a length
+       the run time decides would need an arm per count, each with the
+       block) */
     if (!listed && splat_constructor_arity(c, nt, id, cnm, NULL) < 0 &&
         !splat_builtin_range(cnm, NULL, NULL, NULL) &&
         !splat_dyn_arm_range(c, id, cnm, nt_ref(nt, id, "block") >= 0, NULL, NULL, NULL) &&
-        ((nt_ref(nt, id, "block") >= 0 && !splat_value_or_block_name(cnm)) ||
+        ((nt_ref(nt, id, "block") >= 0 && !splat_value_or_block_name(cnm) &&
+          !splat_static_len_known(c, id, argv[sp_at])) ||
          !splat_builtin_spec_range(c, id, cnm, NULL, NULL))) continue;
     /* ...but the name has to BE the builtin. A receiverless call to a
        top-level `def count(*args)` is the user's own variadic method, and

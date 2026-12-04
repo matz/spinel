@@ -8957,8 +8957,12 @@ int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
 /* Is m's parameter list the compiler's plumbing, a parameter other than the rest and the `**` unnamed or named
    `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
    callers' arguments (arity_unjudged). */
-static int params_synthesized(const Scope *m) {
-  for (int i = 0; i < m->nparams && !m->super_behind; i++)
+static int arity_recv_slot(Compiler *c, const Scope *m);
+static int params_synthesized(Compiler *c, const Scope *m) {
+  /* (an Enumerable copy's receiver slot is the call's receiver, judged as a
+     required positional: arity_recv_slot) */
+  int rs = arity_recv_slot(c, m);
+  for (int i = rs; i < m->nparams && !m->super_behind; i++)
     if (i != m->rest_idx && i != m->kwrest_idx &&
         (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_'))) return 1;
   return 0;
@@ -8993,7 +8997,7 @@ int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc) {
     if (kwh_consumed_by_kwparam(c, m, kwh) ||
         !(spl || (m->rest_idx < 0 && kwh_arg_param(c, m, pos_argc) < 0))) return 0;
   }
-  if (params_synthesized(m)) return 0;
+  if (params_synthesized(c, m)) return 0;
   return 1;
 }
 
@@ -12049,7 +12053,7 @@ static int arg_layout_gathers(Compiler *c, Scope *m, const int *argv, int pos_ar
                               int inlined) {
   const NodeTable *nt = c->nt;
   if (!m || !argv || m->cs_synth) return 0;
-  if (params_synthesized(m)) return 0;
+  if (params_synthesized(c, m)) return 0;
   if (kwh_gathers(c, m, kwh, argv, pos_argc)) return 1;
   int rides = kwh_rides_gather(c, m, kwh, argv, pos_argc);
   int lead = m->rest_idx >= 0 ? m->rest_idx : m->nparams;

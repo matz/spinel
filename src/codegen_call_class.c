@@ -5447,6 +5447,43 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *n
    and no method_missing: what was refused at compile time ("no class in the program defines a class method")
    is CRuby's NoMethodError when the call runs, and a program that never reaches it runs to its end. Asked
    last, where the call would be refused. */
+/* May the program give a class or module a class method of `name` while it runs, by a way the compiler does
+   not compile: a definer that names it, or names a method it computes (`define_singleton_method(name, ...)`,
+   `module_function :nm`), anywhere, or a definer of the class side run from a method body (`module_function`,
+   `extend`, `class << self` in a def), whose effect depends on when the method runs? Then a call no class
+   method answers now is no proof of CRuby's NoMethodError, and stays refused. */
+static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name) {
+  static const char *const definers[] = {
+    "define_singleton_method", "define_method", "module_function", "extend", "alias_method", "alias",
+    "attr_accessor", "attr_reader", "attr_writer", "attr", "public_class_method", "private_class_method",
+    "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec",
+    "singleton_class", "send", "__send__", "public_send", "eval", "include", "prepend", NULL };
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *cn = nt_str(nt, ids[i], "name");
+    if (!cn || !str_in(cn, definers)) continue;
+    Scope *sc = comp_scope_of(c, ids[i]);
+    if (sc && sc->def_node >= 0) return 1;   /* (run from a method body: when is the run's) */
+    int ac = 0; const int *av = nt_call_args(nt, ids[i], &ac);
+    for (int a = 0; a < ac; a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (ak == NK_SymbolNode || ak == NK_StringNode) {
+        const char *v = nt_str(nt, av[a], ak == NK_SymbolNode ? "value" : "unescaped");
+        if (!v || sp_streq(v, name)) return 1;
+      }
+      else if (!nt_is_const_ref_kind(ak) && ak != NK_LambdaNode && ak != NK_BlockArgumentNode) return 1;
+      /* (a mixin of a module the program does not define, a library's or one it never loaded: its hooks may
+         give the class methods, as Singleton's `included` gives `instance`) */
+      else if (nt_is_const_ref_kind(ak) && const_node_class_index(c, av[a]) < 0) return 1;
+    }
+  }
+  /* (a singleton class opened or a singleton def made in a method body) */
+  const int *ss = nt_nodes_of_kind(nt, NK_SingletonClassNode, &n);
+  for (int i = 0; i < n; i++) { Scope *sc = comp_scope_of(c, ss[i]); if (sc && sc->def_node >= 0) return 1; }
+  return 0;
+}
 int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -5465,6 +5502,7 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
     const char *kn = c->classes[j].name;
     if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, j, name, 0, NULL) >= 0) return 0;
   }
+  if (const_cmethod_may_be_made_at_run(c, name)) return 0;
   emit_cls_value_nomethod(c, id, recv, name, argc, argv, b);
   return 1;
 }

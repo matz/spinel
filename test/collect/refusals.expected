@@ -820,12 +820,6 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_guard_after.rb [promote] rc=1
 spinel: test/reject/class_macro_guard_after.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/class_method_def_in_block_never_run_call.rb [default] rc=1
-spinel: test/reject/class_method_def_in_block_never_run_call.rb:11: undefined method 'cm' for a Class: no class in the program defines a class method 'cm' (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/class_method_def_in_block_never_run_call.rb [promote] rc=1
-spinel: test/reject/class_method_def_in_block_never_run_call.rb:11: undefined method 'cm' for a Class: no class in the program defines a class method 'cm' (NoMethodError)
-spinel: 1 refusal, nothing written
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
 spinel: 1 refusal, nothing written
@@ -1177,12 +1171,6 @@ spinel: unsupported call: node N (CallNode `m#__cond1`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/cond_def_module_function_split.rb [promote] rc=1
 spinel: unsupported call: node N (CallNode `m#__cond1`) recv=-/ty-1 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/cond_def_module_function_visibility.rb [default] rc=1
-spinel: test/reject/cond_def_module_function_visibility.rb:16: undefined method 'm' for a Class: no class in the program defines a class method 'm' (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/cond_def_module_function_visibility.rb [promote] rc=1
-spinel: test/reject/cond_def_module_function_visibility.rb:16: undefined method 'm' for a Class: no class in the program defines a class method 'm' (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/const_get_runtime_name.rb [default] rc=1
 spinel: test/reject/const_get_runtime_name.rb:7: unsupported const_get with a name known only at run time and no class or module receiver (an instance has no const_get; constants are resolved at compile time): node N (CallNode `const_get`) recv=-/ty-1 argc=1 arg0ty6

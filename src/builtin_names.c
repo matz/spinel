@@ -2401,7 +2401,7 @@ const char *builtin_bool_method_owner(const char *cls, const char *m) {
 /* The module that defines function m, which a receiverless method(:m)
    binds: Kernel, where the arity facts list m under it; NULL otherwise */
 const char *builtin_function_owner(const char *m) {
-  return m && builtin_method_known("Kernel", m) ? "Kernel" : NULL;
+  return m && (builtin_method_known("Kernel", m) || is_kernel_module_function(m)) ? "Kernel" : NULL;
 }
 
 /* respond_to?: whether the receiver itself answers a name, publicly or

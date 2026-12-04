@@ -10511,7 +10511,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
          The wrapper's param types from the Method's call sites like any def. */
       static const char *const KFN0[] = { "Integer", "Float", "String", "Array",
                                           "Rational", "Complex", "puts", "print",
-                                          "p", "pp", NULL };
+                                          "p", "pp", "format", "sprintf", "printf", "throw",
+                                          "raise", "fail", "rand", "srand", "sleep", "warn", NULL };
       const char *ksym = method_sym_arg(c, id);
       if (!ksym || !ksym[0] || ksym[0] == '_') continue;
       int kknown = 0;

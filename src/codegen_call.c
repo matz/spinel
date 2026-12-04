@@ -23965,21 +23965,15 @@ int builtin_count_refused_boxed(Compiler *c, int id) {
   return poly_arity_plan(c, id, 0, 1, tests, exps) > 0;
 }
 
-/* The raise for a count a method refuses: the receiver (when asked) and the
-   arguments evaluated in order, as CRuby evaluates them before it checks the
-   count, then `after` (the caller's effect past the arguments, such as a
-   super's block argument, or NULL), then the ArgumentError with `exp` as the
-   range, yielding the call's default value. Shared by the builtin guard, a
-   call through a Method object whose target is known and a super's count arm. */
-void emit_wrong_count(Compiler *c, int id, const char *exp, int eval_recv, int given, const char *after, Buf *b) {
+/* The operands of the raise for a count a method refuses, for their
+   effects: the receiver (when asked) and the arguments evaluated in order,
+   as CRuby evaluates them before it checks the count, then `after` (the
+   caller's effect past the arguments, such as a super's block argument, or
+   NULL); nothing for none. */
+static void wrong_count_operands(Compiler *c, int id, int eval_recv, const char *after, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  TyKind rty = repr_of(c, id).as_ty;
-  /* the dead value in the call's form (its oint where it answers one) */
-  const char *dv = oint_kind(rty) && node_is_oint(c, id) ? oint_nil(rty) : rty == TY_NIL ? "NULL" : default_value_from_compiler(c, rty);
-  if (given < 0) given = argc;
-  buf_puts(b, "({ ");
   if (eval_recv) { buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); "); }
   for (int i = 0; i < argc; i++) {
     if (nt_kind(nt, argv[i]) != NK_KeywordHashNode) {
@@ -23996,10 +23990,53 @@ void emit_wrong_count(Compiler *c, int id, const char *exp, int eval_recv, int g
     }
   }
   if (after) buf_puts(b, after);
-  buf_printf(b, "sp_raise_cls(\"ArgumentError\","
-                " \"wrong number of arguments (given %d, expected %s)\"); %s; })",
-             given, exp, dv ? dv : "0");
+}
+/* The count call id passes, as its arguments node holds them */
+static int wrong_count_argc(Compiler *c, int id) {
+  int anode = nt_ref(c->nt, id, "arguments"), argc = 0;
+  if (anode >= 0) nt_arr(c->nt, anode, "arguments", &argc);
+  return argc;
+}
+/* The dead value standing for call id after its raise, in the call's form
+   (its oint where it answers one) */
+static const char *wrong_count_dead_value(Compiler *c, int id) {
+  TyKind rty = repr_of(c, id).as_ty;
+  const char *dv = oint_kind(rty) && node_is_oint(c, id) ? oint_nil(rty) : rty == TY_NIL ? "NULL" : default_value_from_compiler(c, rty);
+  return dv ? dv : "0";
+}
+/* The raise for a count a method refuses: its operands
+   (wrong_count_operands), then the ArgumentError with `exp` as the range,
+   yielding the call's default value. Shared by the builtin guard and a call
+   through a Method object whose target is known; the face arms read this
+   statement form as the raise's token (emit_face_arm). */
+void emit_wrong_count(Compiler *c, int id, const char *exp, int eval_recv, int given, const char *after, Buf *b) {
+  const char *dv = wrong_count_dead_value(c, id);
+  if (given < 0) given = wrong_count_argc(c, id);
+  buf_puts(b, "({ ");
+  wrong_count_operands(c, id, eval_recv, after, b);
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); %s; })",
+             given, exp, dv);
   /* the call never answers, so its value is no copy of anything */
+}
+/* The same raise for a super's count arm, whose slot the inference leaves
+   untyped (an arm that never answers): it leads with the raise, its
+   operands in the message argument, as emit_missing_raise's does, so a
+   slot holding it (a rescue modifier's, a block's value) knows it diverges
+   (text_diverges) and spells its own value: in emit_wrong_count's form its
+   dead value lands in a boxed slot (an interpolation's, an `||`'s) as an
+   int. The two forms are one raise told two ways, each read by its own
+   reader (text_diverges here, emit_face_arm's token there), until both
+   read one fact that the arm raises. */
+void emit_wrong_count_value(Compiler *c, int id, const char *exp, int given, const char *after, Buf *b) {
+  const char *dv = wrong_count_dead_value(c, id);
+  if (given < 0) given = wrong_count_argc(c, id);
+  Buf ops; memset(&ops, 0, sizeof ops);
+  wrong_count_operands(c, id, 0, after, &ops);
+  int body = ops.len > 0;
+  buf_puts(b, "(sp_raise_cls(\"ArgumentError\", ");
+  if (body) { buf_puts(b, "({ "); buf_puts(b, ops.p); }
+  free(ops.p);
+  buf_printf(b, "\"wrong number of arguments (given %d, expected %s)\"%s), %s)", given, exp, body ? "; })" : "", dv);
 }
 
 /* One binding's call over the gathered arguments `_t<ta>`: each fixed slot

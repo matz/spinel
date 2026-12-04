@@ -1,0 +1,12 @@
+:err
+["wrong number of arguments (given 1, expected 0)"]
+nil
+:err
+3.5
+[ArgumentError, 1]
+6
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+:e
+"wrong number of arguments (given 2, expected 0..1)"

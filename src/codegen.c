@@ -18374,7 +18374,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     int given = cplan_super_wrong_count(c, id, &exp);
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_super_blockarg_effect(c, id, &eb);
-    emit_wrong_count(c, id, exp ? exp : "0", 0, given, eb.p, b);
+    emit_wrong_count_value(c, id, exp ? exp : "0", given, eb.p, b);
     free(eb.p);
     return;
   }
@@ -18955,9 +18955,17 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     /* `super()` from an initialize no ancestor defines reaches Object's, which
        takes no arguments and does nothing -- not a NoMethodError. The bare
        form forwards this method's params, so it is only that no-op when there
-       are none, or a rest the run counts (gathered as any bare super's). */
+       are none, or a rest the run counts (gathered as any bare super's); an
+       explicit list the run counts is gathered and checked first. */
     if (barm == BSUP_OBJ_INIT) {
-      if (ty_k == NK_ForwardingSuperNode && s->nparams > 0) (void)emit_zsuper_gather(c, s, NULL);
+      int rest = s->rest_idx >= 0 && s->pnames[s->rest_idx];
+      if (ty_k == NK_ForwardingSuperNode && rest) (void)emit_zsuper_gather(c, s, NULL);
+      else if (ty_k == NK_ForwardingSuperNode ? s->nparams > 0 : nt_ref(c->nt, id, "arguments") >= 0) {
+        buf_puts(b, "({ ");
+        (void)emit_super_gathered_args(c, id, s, 0, b);
+        buf_printf(b, "%s; })", default_value_from_compiler(c, repr_of(c, id).as_ty));
+        return;
+      }
       buf_puts(b, default_value_from_compiler(c, repr_of(c, id).as_ty));
       return;
     }

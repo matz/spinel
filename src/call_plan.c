@@ -1477,6 +1477,11 @@ static int cplan_super_argc(Compiler *c, int id, const Scope *s) {
    Object's), with CRuby's "expected" texts: 0 where the facts do not bound them */
 static int cplan_owner_arity(const char *uname, const char *bowner, int *lo, int *hi, const char **lo_exp, const char **hi_exp) {
   int slot = builtin_core_class_slot(bowner);
+  /* (BasicObject#initialize, private and so not in the facts, takes none) */
+  if (slot == CORE_BASIC_OBJECT && uname && is_initialize_name(uname)) {
+    *lo = *hi = 0; *lo_exp = NULL; *hi_exp = "0";
+    return 1;
+  }
   const char *cls = builtin_owner_kind(bowner) == BOWN_KERNEL || slot == CORE_BASIC_OBJECT || slot == CORE_OBJECT ? "Object" : bowner;
   return bowner && uname && builtin_class_arity_spec(cls, uname, lo, hi, lo_exp, hi_exp);
 }
@@ -1484,8 +1489,12 @@ static int cplan_owner_arity(const char *uname, const char *bowner, int *lo, int
    method, which the class arms answer; Module's where the method runs on a module (its own singleton method, `def
    self.` or `class << self`, or a copy an extend or a prepend made into it). A copy that runs on a class is Class's:
    one extended into a class, and one prepended into Class, which the `class Class` reopening holds (registered as
-   the module Class__reopen, whose copies run on every class). */
-static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *bowner) {
+   the module Class__reopen, whose copies run on every class). An instance method's super of initialize that no
+   builtin answers reaches BasicObject's where the class's chain holds no builtin class (cplan_init_reaches_basic). */
+static int cplan_init_reaches_basic(Compiler *c, int cid);
+static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *uname, const char *bowner) {
+  if (!bowner && !s->is_cmethod && uname && is_initialize_name(uname) && cplan_init_reaches_basic(c, s->class_id))
+    return "BasicObject";
   if (bowner || !s->is_cmethod || s->class_id < 0) return bowner;
   int copy = s->origin_module_ci || s->is_extend_copy || s->is_prepend_copy || s->is_include_copy || s->is_cmethod_copy;
   int on_classes = copy && s->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
@@ -1559,7 +1568,7 @@ int cplan_super_gathered(Compiler *c, int id, int *lo, int *hi) {
   if (!s || !cplan_super_gathers(c, id, s)) return 0;
   const Scope *st = comp_super_site(c, s);
   const char *uname = comp_super_name(c, cplan_super_start(c, st), st), *lo_exp, *hi_exp;
-  return cplan_owner_arity(uname, cplan_count_owner(c, s, cplan_user(c, id).bowner), lo, hi, &lo_exp, &hi_exp);
+  return cplan_owner_arity(uname, cplan_count_owner(c, s, uname, cplan_user(c, id).bowner), lo, hi, &lo_exp, &hi_exp);
 }
 /* The count super id in s passes where bowner's method uname cannot take it, from the owner's facts
    (cplan_owner_arity), and CRuby's "expected" text; -1 where it can, the count is the run's
@@ -1579,7 +1588,8 @@ int cplan_super_wrong_count(Compiler *c, int id, const char **exp) {
   const Scope *s = comp_scope_of(c, id);
   if (p.bsuper != BSUP_ARITY || !s) return -1;
   const Scope *st = comp_super_site(c, s);
-  return cplan_super_count_fails(c, id, s, comp_super_name(c, cplan_super_start(c, st), st), cplan_count_owner(c, s, p.bowner), exp);
+  const char *uname = comp_super_name(c, cplan_super_start(c, st), st);
+  return cplan_super_count_fails(c, id, s, uname, cplan_count_owner(c, s, uname, p.bowner), exp);
 }
 
 /* A class method's super that no program method answers: the builtin's arm (BsuperArm); *unread as
@@ -1593,7 +1603,7 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
      ArgumentError, one the run gives the arm gathers, cplan_super_arm_takes; a name Module lacks, superclass or
      subclasses, has no arm there) */
   ClassSuperArm csa = class_super_arm(uname);
-  const char *own = cplan_count_owner(c, s, NULL), *exp;
+  const char *own = cplan_count_owner(c, s, uname, NULL), *exp;
   if (csa == CSA_NONE || s->class_id < 0) csa = CSA_NONE;
   else if (cplan_super_count_fails(c, id, s, uname, own, &exp) >= 0) return BSUP_ARITY;
   else if (!cplan_super_arm_takes(c, id, s, uname, own, unread)) csa = CSA_NONE;
@@ -1795,6 +1805,18 @@ static int cplan_struct_conv_super(Compiler *c, int id, const Scope *s, const ch
   return !sp_streq(uname, "to_h") || struct_conv_to_h_taken(c, id);
 }
 
+/* Does class cid's chain reach BasicObject through the program's classes and modules alone, Object and
+   BasicObject aside? Above a builtin class's (a prepend's copy into Hash, a subclass of Array or of a native
+   class) is that builtin's initialize; a reopening's own, which replaces it, the builtin's `new` does not run
+   (cplan_builtin_initialize_gap), so it is not answered here either. */
+static int cplan_init_reaches_basic(Compiler *c, int cid) {
+  for (int a = cid; a >= 0; a = c->classes[a].parent) {
+    int slot = builtin_core_class_slot(c->classes[a].name);
+    if ((c->classes[a].is_builtin_const || c->classes[a].is_native_class) && slot != CORE_OBJECT && slot != CORE_BASIC_OBJECT)
+      return 0;
+  }
+  return cid >= 0;
+}
 /* An instance method's super that no program method answers: the builtin's arm (BsuperArm); *unread as
    cplan_super_arm_takes says */
 static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, const char *uname, const char *bowner,
@@ -1815,10 +1837,17 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   if (is_initialize_hook_name(uname) && !is_initialize_name(uname)) return BSUP_COPY_HOOK;
   if (builtin_owner_kind(bowner) == BOWN_STRUCT && is_initialize_name(uname)) return BSUP_STRUCT_INIT;
   /* BasicObject#initialize takes no arguments: a bare super's are the method's parameters, none, or a rest's
-     elements, whose count the run tells */
+     elements, whose count the run tells; a count it cannot take is CRuby's ArgumentError, and one the run gives
+     the arm gathers and checks (cplan_count_owner) */
   if (is_initialize_name(uname)) {
     const LocalVar *rv = s->rest_idx >= 0 && s->pnames[s->rest_idx] ? scope_local((Scope *)s, s->pnames[s->rest_idx]) : NULL;
+    const char *exp;
     if (fwd ? s->nparams == 0 || rv : cplan_super_argc(c, id, s) == 0) return BSUP_OBJ_INIT;
+    const char *own = cplan_count_owner(c, s, uname, bowner);
+    if (own && builtin_core_class_slot(own) == CORE_BASIC_OBJECT) {
+      if (cplan_super_count_fails(c, id, s, uname, own, &exp) >= 0) return BSUP_ARITY;
+      if (cplan_super_gathers(c, id, s)) return BSUP_OBJ_INIT;
+    }
   }
   if (any_exc_reopen(c) && exc) {
     int xr[8], xn = exc_reopen_definers(c, uname, xr, 8);

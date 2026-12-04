@@ -11843,6 +11843,13 @@ static const char *sp_kw_key_name(sp_RbVal k) {
       (k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_STRBUF)) return sp_poly_to_s(k);
   return NULL;
 }
+/* Does a keyword key's name `kn` (sp_kw_key_name's, with its byte length)
+   name the member `name`, byte for byte? A C-string compare would take
+   "x\0y" for the member x, which CRuby does not. */
+static int sp_kw_key_names(const char *kn, const char *name) {
+  size_t n = strlen(name);
+  return kn && sp_str_byte_len(kn) == n && memcmp(kn, name, n) == 0;
+}
 static const char *sp_poly_to_name(sp_RbVal k) {
   const char *n = sp_kw_key_name(k);
   if (!n) sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
@@ -11908,8 +11915,7 @@ static sp_RbVal sp_kw_member_val(sp_RbVal h, const char *name) {
   for (sp_int j = 0; j < nk; j++) {
     sp_RbVal k, v;
     sp_poly_hash_pair(h, j, &k, &v);
-    const char *kn = sp_kw_key_name(k);
-    if (kn && strcmp(kn, name) == 0) r = v;
+    if (sp_kw_key_names(sp_kw_key_name(k), name)) r = v;
   }
   return r;
 }

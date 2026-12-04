@@ -584,8 +584,6 @@ static int node_is_oint_asked(Compiler *c, int node) {
   }
 }
 
-static int repr_sealed_flag;
-
 /* the kind a value of type t is held in, before any flag refines it */
 static ReprKind repr_kind_of_type(const Compiler *c, TyKind t) {
   switch (t) {
@@ -1557,7 +1555,7 @@ int repr_store_class(const Compiler *c, TyKind t) {
    always have. Any other nil value -- a call that answers nil, kept for its
    effect -- and a nil into a variable whose nil is not a 0 (an Integer or
    a Float, its nil beside the value; a Symbol) takes the slot's nil. */
-int repr_store_nil_fits(Compiler *c, int node, TyKind slot, int how) {
+static int repr_store_nil_fits(Compiler *c, int node, TyKind slot, int how) {
   return node >= 0 && nt_kind(c->nt, node) == NK_NilNode &&
          (repr_store_class(c, slot) == SC_PTR || slot == TY_BOOL ||
           (how == CO_CONVERT && repr_store_class(c, slot) == SC_ARITH));
@@ -1796,7 +1794,6 @@ static void repr_check_string_slots(Compiler *c) {
 
 void repr_seal(Compiler *c) {
   if (g_repr_check) { repr_check_block_params(c); repr_check_string_slots(c); }
-  repr_sealed_flag = 1;
 }
 
 
@@ -1938,7 +1935,7 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
 
 /* a class variable's slot, as an ivar's: an Integer or Float one some
    write leaves nil in is an oint (cvar_is_oint) */
-ReprKind repr_cvar_kind(const Compiler *c, int cid, int idx) {
+static ReprKind repr_cvar_kind(const Compiler *c, int cid, int idx) {
   const ClassInfo *ci = &c->classes[cid];
   TyKind t = ci->cvar_types[idx];
   if (cvar_is_oint((Compiler *)c, cid, idx)) return RK_OPT;

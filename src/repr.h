@@ -1,4 +1,4 @@
-/* repr.h -- a value's C representation, read off the analysis (#7100 Phase E).
+/* repr.h -- a value's C representation, read off the analysis.
 
    The type of a node or a local says what Ruby value it holds; how that
    value is laid out in C is decided by a handful of flags the analysis sets
@@ -6,10 +6,7 @@
    Integer holding its nil beside the value, a value-type object held by
    value, a read narrowed past a nil guard. repr_of gathers those flags into
    one answer, so the boxers and the readers can ask one question instead of
-   each consulting the flags they know about.
-
-   R0: the answer is computed purely from the live flags and nothing reads
-   it yet. */
+   each consulting the flags they know about. */
 #ifndef SPINEL_REPR_H
 #define SPINEL_REPR_H
 
@@ -196,17 +193,15 @@ TyKind repr_call_result_storage(TyKind result);
 TyKind repr_poly_result_slot(TyKind result);
 TyKind repr_method_ret_storage(const Scope *sc);
 Repr repr_of_ret(const Compiler *c, const Scope *sc);
-/* repr_of_slot(c, lv).kind and repr_of_cvar(c, cid, idx).kind alone,
-   without the rest (dyn_cls scans the classes): what inference asks of a
-   global's, a constant's or a class variable's slot on every read. */
+/* repr_of_slot(c, lv).kind alone, without the rest (dyn_cls scans the
+   classes): what inference asks of a global's or constant's slot on every
+   read. */
 ReprKind repr_slot_kind(const Compiler *c, const LocalVar *lv);
-ReprKind repr_cvar_kind(const Compiler *c, int cid, int idx);
 /* Is r a Hash that holds its keys as `key` and its values as `val`? */
 int repr_hash_is(Repr r, TyKind key, TyKind val);
 /* Called once the analysis is final (the end of analyze_program): from here
    on the flags repr_of reads no longer change. */
 void repr_seal(Compiler *c);
-/* Whether the leaf slot holds an optional scalar. */
 /* The scalar kind of an sp_oint / sp_ofloat value, or TY_UNKNOWN when
    its representation has no nil beside a scalar. */
 TyKind repr_opt_kind(const Compiler *c, int node);
@@ -282,8 +277,6 @@ int repr_store_class(const Compiler *c, TyKind t);
 /* Does a value of kind `from`, written as it is, keep its value in a slot
    of kind `to` (store_fits)? */
 int repr_store_fits(Compiler *c, TyKind from, TyKind to);
-/* A nil literal written as it is into a slot of kind `slot` (store_nil_fits) */
-int repr_store_nil_fits(Compiler *c, int node, TyKind slot, int how);
 
 /* The form emit_coerce stores a value into a typed slot in. */
 typedef enum {

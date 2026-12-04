@@ -679,6 +679,10 @@ typedef struct {
   int lowered_lifted_yield; /* lowered because a yield sits in a Thread/Fiber
                                body: the method's value is its own tail, not
                                the block's, unlike the self-recursive form */
+  int lowered_ret_open; /* a lowered method whose return was not typed yet
+                           when it was lowered: it follows the body after
+                           (analyze_pass). 2 while it holds the TY_INT slot
+                           the lowering declared, which the body replaces */
   int lowered_carries_block_value; /* the self-recursive lowering, for a method
                                whose RETURN VALUE comes out of a `yield`
                                (`return yield if ...`). Then the call site is

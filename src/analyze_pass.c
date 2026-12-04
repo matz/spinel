@@ -25835,7 +25835,32 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   /* A lowered self-recursive yield method returns its block's value through
      a raw sp_int carrier pinned when the lowering rewrites the scope
      (post-fixpoint); re-deriving from the body would break that ABI. */
-  if (sc->is_lowered_yield) return ch;
+  if (sc->is_lowered_yield) {
+    /* ...except where it answers its own tail, with no carrier, and its
+       return was not typed yet when it was lowered (lowered_ret_open): a
+       value typed only afterwards, in the backstop rounds, joins it here.
+       Kept at the lowering's, the each_with_object a receiver of either an
+       Array or an Enumerable class reaches (its yield sits in a lifted
+       `each { }`) had its `[]` memo typed after the lowering, and the
+       function returned that Array through the Enumerator of its blockless
+       arm; a method lowered for its &block value returned it through the
+       TY_INT slot the lowering declares, or printed 0 for it. The slot is
+       replaced; a real value only widens, as callers have read it already,
+       and an Array kind a later pass narrowed it to is not joined with the
+       body's general Array (the two unify to the boxed scalar, as
+       ret_oa_pin says above). */
+    if (sc->lowered_ret_open && sc->body >= 0) {
+      TyKind br = infer_type(c, sc->body);
+      if (has_ret && has_ret[s] && !ty_is_unknown_or_void(ret_acc[s]))
+        br = ty_is_unknown_or_void(br) ? ret_acc[s] : ty_unify(br, ret_acc[s]);
+      if (!ty_is_unknown_or_void(br) && !(ty_is_array(sc->ret) && ty_is_array(br))) {
+        TyKind w = sc->lowered_ret_open == 2 || ty_is_unknown_or_void(sc->ret) ? br : ty_unify(sc->ret, br);
+        sc->lowered_ret_open = 1;
+        if (w != sc->ret) { scope_set_ret(sc, w); ch = 1; }
+      }
+    }
+    return ch;
+  }
   /* An empty method body returns nil; if its value is used at all it must
      be poly (a void C function yields nothing to read). */
   int empty_body = sc->body < 0;

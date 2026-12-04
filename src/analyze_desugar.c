@@ -23426,6 +23426,8 @@ static int spl_time_zone_both(Compiler *c, int id, int recv, const int *fields, 
 static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, int hi, const char *lo_exp,
                      const char *hi_exp, int tkw, int blk, int own) {
   NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int tkeys = nm && sp_streq(nm, "transform_keys");
   /* the arms, innermost last: CRuby's ArgumentError for any other size */
   int tail = -1;
   for (int e = 0; e < 2; e++) {
@@ -23463,12 +23465,16 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
     if (tkw >= 0) ka[kc++] = nt_clone_subtree(nt, tkw);
     int with = spl_arm(nt, id, recv, ka, kc, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
     spl_keep_send_rule(nt, id, with);
+    /* (transform_keys's mapping is a block, as the load lowered a call
+       written with one: the arm is made after that) */
+    if (tkeys) (void)lower_transform_keys_mapping(c, with, 1);
     int arm = with;
     if (own) {
       int kb[SPL_MAX_ARITY];
       for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); kb[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
       int without = spl_arm(nt, id, recv, kb, k, -1);
       spl_keep_send_rule(nt, id, without);
+      if (tkeys) (void)lower_transform_keys_mapping(c, without, 1);
       an_blockless_arm_name(nt, without, id);
       arm = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
     }

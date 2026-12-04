@@ -9919,6 +9919,68 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
   comp_grow_node_arrays(c);
   return lowered;
 }
+static int tk_maybe_nil_block(NodeTable *nt, int id, int ba);
+/* transform_keys(mapping) [no block]: key k maps to mapping[k] when
+   present, else stays -- exactly `{ |k| mapping.fetch(k, k) }`. The
+   mapping expression is re-evaluated per key, which is correct (and only
+   wasteful) for the literal-hash common case. The load's lowering
+   (enum_chain_node) and a call made after it (late: an arm of a rest's
+   splat, desugar_builtin_splat_forward) take it from here; a late one's
+   new nodes join the call's scope, which interns the block's parameter.
+   1 when the call took the mapping. */
+int lower_transform_keys_mapping(Compiler *c, int id, int late) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (nm && (sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) &&
+      recv >= 0) {
+    int an; const int *av0 = nt_call_args(nt, id, &an);
+    int origblk = nt_ref(nt, id, "block");
+    if (an == 1 && nt_kind(nt, av0[0]) != NK_SplatNode) {
+      int base = nt->count;
+      int mnode = av0[0];
+      char pname[64];
+      snprintf(pname, sizeof pname, "__tk_k_%s", comp_node_tag(c, id));
+      int kp = nt_new_node(nt, "RequiredParameterNode");
+      nt_node_set_str(nt, kp, "name", pname);
+      int params = nt_new_node(nt, "ParametersNode");
+      nt_node_set_arr(nt, params, "requireds", &kp, 1);
+      int bparams = nt_new_node(nt, "BlockParametersNode");
+      nt_node_set_ref(nt, bparams, "parameters", params);
+      int kr1 = ast_lvar_read(nt, pname);
+      int kr2 = ast_lvar_read(nt, pname);
+      int fargs = nt_new_node(nt, "ArgumentsNode");
+      if (origblk >= 0) {
+        /* a block alongside the mapping handles the unmapped keys:
+           mapping.fetch(k) { original_block } */
+        nt_node_set_arr(nt, fargs, "arguments", &kr1, 1);
+        (void)kr2;
+      }
+      else {
+        int fa[2] = { kr1, kr2 };
+        nt_node_set_arr(nt, fargs, "arguments", fa, 2);
+      }
+      int fetch = ast_call(nt, mnode, "fetch", fargs);
+      int vblk = !late && origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(nt, id, origblk) : -1;
+      if (vblk >= 0) origblk = vblk;
+      if (origblk >= 0) nt_node_set_ref(nt, fetch, "block", origblk);
+      int blkbody = ast_stmts(nt, &fetch, 1);
+      int blk = nt_new_node(nt, "BlockNode");
+      nt_node_set_ref(nt, blk, "parameters", bparams);
+      nt_node_set_ref(nt, blk, "body", blkbody);
+      nt_node_set_ref(nt, id, "block", blk);
+      nt_node_set_ref(nt, id, "arguments", -1);
+      comp_grow_node_arrays(c);
+      if (late) {
+        int encl = c->nscope[id];
+        comp_stamp_new_scope(c, base, encl);
+        if (encl >= 0 && encl < c->nscopes) scope_local_intern(&c->scopes[encl], pname);
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
 /* The shapes of an iterator chain at the call id, lowered to the forms the
    Enumerable and Enumerator routes read: each_char.with_index, the
    each.with_object family and the rest. A run sees shapes an earlier one
@@ -10146,51 +10208,8 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       return;
     }
   }
-  /* transform_keys(mapping) [no block]: key k maps to mapping[k] when
-     present, else stays -- exactly `{ |k| mapping.fetch(k, k) }`. The
-     mapping expression is re-evaluated per key, which is correct (and only
-     wasteful) for the literal-hash common case. */
-  if ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) &&
-      recv >= 0) {
-    int an; const int *av0 = nt_call_args(nt, id, &an);
-    int origblk = nt_ref(nt, id, "block");
-    if (an == 1) {
-      int mnode = av0[0];
-      char pname[64];
-      snprintf(pname, sizeof pname, "__tk_k_%s", comp_node_tag(c, id));
-      int kp = nt_new_node(nt, "RequiredParameterNode");
-      nt_node_set_str(nt, kp, "name", pname);
-      int params = nt_new_node(nt, "ParametersNode");
-      nt_node_set_arr(nt, params, "requireds", &kp, 1);
-      int bparams = nt_new_node(nt, "BlockParametersNode");
-      nt_node_set_ref(nt, bparams, "parameters", params);
-      int kr1 = ast_lvar_read(nt, pname);
-      int kr2 = ast_lvar_read(nt, pname);
-      int fargs = nt_new_node(nt, "ArgumentsNode");
-      if (origblk >= 0) {
-        /* a block alongside the mapping handles the unmapped keys:
-           mapping.fetch(k) { original_block } */
-        nt_node_set_arr(nt, fargs, "arguments", &kr1, 1);
-        (void)kr2;
-      }
-      else {
-        int fa[2] = { kr1, kr2 };
-        nt_node_set_arr(nt, fargs, "arguments", fa, 2);
-      }
-      int fetch = ast_call(nt, mnode, "fetch", fargs);
-      int vblk = origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(nt, id, origblk) : -1;
-      if (vblk >= 0) origblk = vblk;
-      if (origblk >= 0) nt_node_set_ref(nt, fetch, "block", origblk);
-      int blkbody = ast_stmts(nt, &fetch, 1);
-      int blk = nt_new_node(nt, "BlockNode");
-      nt_node_set_ref(nt, blk, "parameters", bparams);
-      nt_node_set_ref(nt, blk, "body", blkbody);
-      nt_node_set_ref(nt, id, "block", blk);
-      nt_node_set_ref(nt, id, "arguments", -1);
-      comp_grow_node_arrays(c);
-    }
-    /* fall through: the bang form wraps in replace below */
-  }
+  /* (the bang form, given a mapping, wraps in replace below as well) */
+  (void)lower_transform_keys_mapping(c, id, 0);
   /* transform_values! / transform_keys! { }: build the transformed hash,
      then splice it back into the receiver (aliases observe the mutation). */
   /* transform_keys!/transform_values! on a direct hash literal has no alias to
@@ -10214,6 +10233,8 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
                       sp_streq(nm, "transform_keys!") ? "transform_keys" : "transform_values");
       nt_node_set_ref(nt, inner, "receiver", recv);
       nt_node_set_ref(nt, inner, "block", blk);
+      /* (a mapping the lowering above left, a rest's splat, goes along) */
+      nt_node_set_ref(nt, inner, "arguments", nt_ref(nt, id, "arguments"));
       nt_node_set_arr(nt, rargs, "arguments", &inner, 1);
       nt_node_set_str(nt, id, "name", "replace");
       /* both calls name the receiver node: the poly replace arm reads this

@@ -23634,7 +23634,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
     /* (a Time subclass instance's builtin call, its `super` into Time
        included, is Time's) */
     const char *cls = tnew ? NULL : ty_is_array(rt) || ty_is_obj_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
-                    : rt == TY_STRING ? "String" : rt == TY_TIME ? "Time"
+                    : ty_is_string(rt) ? "String" : rt == TY_TIME ? "Time"
                     : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ? "Range"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
                       cplan_builtin_call(c, id) ? "Time" : NULL;
@@ -23643,13 +23643,19 @@ int desugar_builtin_splat_forward(Compiler *c) {
        which it does not list, as CRuby's message gives them */
     int lo = 0, hi = 0; const char *lo_exp = NULL, *hi_exp = NULL;
     if (tnew) { lo = 0; hi = 7; hi_exp = "0..7"; }
-    else if (!builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) &&
+    else if (!builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) && !(hi < 0 && lo_exp) &&
              /* (a count the probe could not prove without a block, where the
                 blockless call answers an Enumerator that checks it only once
                 run (rfind, permutation): the block's counts, which it did
                 prove, for both) */
              !(builtin_class_arity_unproved(cls, nm) && builtin_class_arity_spec_blk(cls, nm, &lo, &hi, &lo_exp, &hi_exp)))
       continue;
+    /* a method that counts its arguments in its body (bytesplice's
+       "2..5", match's "1..2") lists no maximum but names it */
+    int lm = 0, hm = 0;
+    if (!tnew && hi < 0 && !hi_exp && lo_exp && sscanf(lo_exp, "%d..%d", &lm, &hm) == 2 && lm == lo && hm >= lo) {
+      hi = hm; hi_exp = lo_exp;
+    }
     if (!tnew && (hi > SPL_MAX_ARITY || !hi_exp)) continue;
     int base = nt->count;
     /* the receiver held once, where reading it again could answer another */

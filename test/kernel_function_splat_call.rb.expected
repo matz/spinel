@@ -1,0 +1,12 @@
+"pt1"
+nil
+"bad"
+RuntimeError
+true
+0
+"wrong number of arguments (given 0, expected 1..2)"
+7
+"pt2"
+"deep"
+true
+"3"

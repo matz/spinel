@@ -10768,7 +10768,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
          The wrapper's param types from the Method's call sites like any def. */
       static const char *const KFN0[] = { "Integer", "Float", "String", "Array",
                                           "Rational", "Complex", "puts", "print",
-                                          "p", "pp", NULL };
+                                          "p", "pp", "format", "sprintf", "printf", "throw",
+                                          "raise", "fail", "rand", "srand", "sleep", "warn", NULL };
       const char *ksym = method_sym_arg(c, id);
       if (!ksym || !ksym[0] || ksym[0] == '_') continue;
       int kknown = 0;
@@ -10819,7 +10820,15 @@ static int desugar_builtin_method_obj(Compiler *c) {
          every boxed call of the program: a splat anywhere made it an
          Integer, and a String the program passed found no way in (the call
          raised NoMethodError for the Method). */
-      if (is_print_display_name(ksym))
+      /* (format and its kin take any count too, and a Method handed on to a call
+         no site counts reached a one-parameter wrapper; not printf, throw, raise,
+         fail, rand, srand or sleep, whose splat call in a wrapper does not compile
+         or run yet: printf(*r) passes the Array as a value, throw(*a) types its catch
+         nil, raise(*a) refuses a boxed class, rand(*a) takes the Array) */
+      static const char *const KFN_VAR[] = { "format", "sprintf", "warn", NULL };
+      int kvar = 0;
+      for (int k = 0; KFN_VAR[k]; k++) if (sp_streq(ksym, KFN_VAR[k])) { kvar = 1; break; }
+      if (is_print_display_name(ksym) || kvar)
         knf = BAM_VARIADIC;
       int kparams, kargs;
       bam_wrapper_params(nt, NULL, knf, &kparams, &kargs);

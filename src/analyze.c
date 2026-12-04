@@ -12064,6 +12064,10 @@ int desugar_sym_to_proc_call_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_str(nt, id, "name", sym_copy);
   nt_node_set_ref(nt, id, "receiver", newrecv);
   nt_node_set_ref(nt, id, "arguments", rest);
+  /* `:sym.to_proc` always produces a non-nil Proc, so safe navigation on
+     `.call` guarded the Proc rather than the first argument (e.g.
+     `:==.to_proc&.call(nil, nil)` must still call `nil.==(nil)`). */
+  nt_set_safe_nav(nt, id, 0);
   sym_proc_call_stamp(nt, id, sym_copy);   /* `a.tally`: the builtin's copy; public_send's visibility */
   /* the `:m.to_proc` call is left in the node table, unreached; cut its
      Symbol off so the to_proc -> lambda rewrite (desugar_enum_chain_shapes,
@@ -23691,6 +23695,10 @@ static void mark_empty_hash_const_writes(Compiler *c) {
    receiver already takes the bare-hash default; a local holding one is the
    same hash. Skipped when a key operation on the local exists, since that is
    what picks a variant and this mark would pre-empt it. */
+static unsigned eh_local_hash(const Scope *rs, const char *name) {
+  return sp_strhash(name) ^ (unsigned)((uintptr_t)rs >> 4) * 2654435761u;
+}
+
 static void mark_empty_hash_enum_locals(Compiler *c) {
   if (!c->empty_hash_recv) return;
   const NodeTable *nt = c->nt;
@@ -23705,49 +23713,72 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
     "member?", "merge", "merge!", "update", "transform_keys", "transform_values",
     "default=", NULL
   };
-  typedef struct { Scope *rs; const char *name; int lit; unsigned char bad, hit; } EhLocal;
+  typedef struct { Scope *rs; const char *name; int lit; unsigned char bad; } EhLocal;
   EhLocal *cands = NULL;
-  int nc = 0, cc = 0;
-  /* Pass 1: collect locals written an empty `{}` literal. When none exist,
-     skip scanning calls and index-writes completely. */
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
-    int v = nt_ref(nt, w, "value");
-    if (v < 0 || !nt_is_hash_kind(nt_kind(nt, v))) continue;
-    int en = 0; nt_arr(nt, v, "elements", &en);
-    if (en != 0) continue;
-    const char *wn = nt_str(nt, w, "name");
-    Scope *rs = wn ? comp_scope_of(c, w) : NULL;
+  int *tab = NULL;
+  int nc = 0, cc = 0, tcap = 0;
+  /* Pass 1: collect only (scope, local) pairs that actually receive an
+     enum_names call, indexed in an open-addressed table for O(1) lookup.
+     When no eligible Enumerable call exists, skip write/key scans entirely. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int hit = 0;
+    for (int k = 0; enum_names[k] && !hit; k++) if (sp_streq(nm, enum_names[k])) hit = 1;
+    if (!hit) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *lname = nt_str(nt, recv, "name");
+    Scope *rs = lname ? comp_scope_of(c, recv) : NULL;
     if (!rs) continue;
-    int idx = -1;
-    for (int i = 0; i < nc; i++) if (cands[i].rs == rs && sp_streq(cands[i].name, wn)) { idx = i; break; }
-    if (idx < 0) {
-      SP_VEC_ENSURE(cands, cc, nc + 1, 8);
-      idx = nc++;
-      cands[idx] = (EhLocal){ rs, wn, v, 0, 0 };
+    if ((nc + 1) * 2 > tcap) {
+      int ncap = tcap ? tcap * 2 : 16;
+      int *ntab = sp_xmalloc(sizeof(int) * (size_t)ncap);
+      for (int q = 0; q < ncap; q++) ntab[q] = -1;
+      for (int i = 0; i < nc; i++) {
+        unsigned p = eh_local_hash(cands[i].rs, cands[i].name) & (unsigned)(ncap - 1);
+        while (ntab[p] >= 0) p = (p + 1) & (unsigned)(ncap - 1);
+        ntab[p] = i;
+      }
+      free(tab); tab = ntab; tcap = ncap;
     }
-    else cands[idx].lit = v;
+    unsigned p = eh_local_hash(rs, lname) & (unsigned)(tcap - 1);
+    while (tab[p] >= 0) {
+      int i = tab[p];
+      if (cands[i].rs == rs && sp_streq(cands[i].name, lname)) { p = (unsigned)-1; break; }
+      p = (p + 1) & (unsigned)(tcap - 1);
+    }
+    if (p == (unsigned)-1) continue;
+    SP_VEC_ENSURE(cands, cc, nc + 1, 8);
+    tab[p] = nc;
+    cands[nc++] = (EhLocal){ rs, lname, -1, 0 };
   }
-  if (nc == 0) return;
-  /* Pass 2: disqualify any candidate that also receives a non-empty-hash write. */
-  int alive = nc;
+  if (nc == 0) { free(tab); free(cands); return; }
+  unsigned mask = (unsigned)(tcap - 1);
+  /* Pass 2: verify every write of a candidate local is an empty `{}` literal. */
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
-    int v = nt_ref(nt, w, "value");
-    if (v >= 0 && nt_is_hash_kind(nt_kind(nt, v))) {
-      int en = 0; nt_arr(nt, v, "elements", &en);
-      if (en == 0) continue;
-    }
     const char *wn = nt_str(nt, w, "name");
     if (!wn) continue;
     Scope *rs = comp_scope_of(c, w);
-    for (int i = 0; i < nc; i++) {
-      if (!cands[i].bad && cands[i].rs == rs && sp_streq(cands[i].name, wn)) {
-        cands[i].bad = 1;
-        alive--;
-      }
+    unsigned p = eh_local_hash(rs, wn) & mask;
+    int idx = -1;
+    while (tab[p] >= 0) {
+      int i = tab[p];
+      if (cands[i].rs == rs && sp_streq(cands[i].name, wn)) { idx = i; break; }
+      p = (p + 1) & mask;
     }
+    if (idx < 0 || cands[idx].bad) continue;
+    int v = nt_ref(nt, w, "value");
+    int en = 0;
+    if (v >= 0 && nt_is_hash_kind(nt_kind(nt, v))) nt_arr(nt, v, "elements", &en);
+    else { cands[idx].bad = 1; continue; }
+    if (en != 0) { cands[idx].bad = 1; continue; }
+    cands[idx].lit = v;
   }
-  if (alive == 0) { free(cands); return; }
-  /* Pass 3: mark enum hits and key-op disqualifiers in one scan of calls and index writes. */
+  int any = 0;
+  for (int i = 0; i < nc; i++) if (!cands[i].bad && cands[i].lit >= 0) { any = 1; break; }
+  if (!any) { free(tab); free(cands); return; }
+  /* Pass 3: disqualify candidates that have any key operation. */
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     int r2 = nt_ref(nt, w, "receiver");
     if (r2 < 0 || nt_kind(nt, r2) != NK_LocalVariableReadNode) continue;
@@ -23755,15 +23786,15 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
     const char *cn = rn ? nt_str(nt, w, "name") : NULL;
     if (!cn) continue;
     Scope *rs = comp_scope_of(c, r2);
+    unsigned p = eh_local_hash(rs, rn) & mask;
     int idx = -1;
-    for (int i = 0; i < nc; i++) if (!cands[i].bad && cands[i].rs == rs && sp_streq(cands[i].name, rn)) { idx = i; break; }
-    if (idx < 0) continue;
-    int is_key = 0;
-    for (int k = 0; key_names[k] && !is_key; k++) if (sp_streq(cn, key_names[k])) is_key = 1;
-    if (is_key) { cands[idx].bad = 1; continue; }
-    if (!cands[idx].hit) {
-      for (int k = 0; enum_names[k]; k++) if (sp_streq(cn, enum_names[k])) { cands[idx].hit = 1; break; }
+    while (tab[p] >= 0) {
+      int i = tab[p];
+      if (cands[i].rs == rs && sp_streq(cands[i].name, rn)) { idx = i; break; }
+      p = (p + 1) & mask;
     }
+    if (idx < 0 || cands[idx].bad) continue;
+    for (int k = 0; key_names[k]; k++) if (sp_streq(cn, key_names[k])) { cands[idx].bad = 1; break; }
   }
   static const NodeKind idx_kinds[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode };
   for (int ki = 0; ki < 3; ki++) {
@@ -23773,14 +23804,19 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
       const char *rn = nt_str(nt, r2, "name");
       if (!rn) continue;
       Scope *rs = comp_scope_of(c, r2);
-      for (int i = 0; i < nc; i++)
-        if (!cands[i].bad && cands[i].rs == rs && sp_streq(cands[i].name, rn)) cands[i].bad = 1;
+      unsigned p = eh_local_hash(rs, rn) & mask;
+      while (tab[p] >= 0) {
+        int i = tab[p];
+        if (cands[i].rs == rs && sp_streq(cands[i].name, rn)) { cands[i].bad = 1; break; }
+        p = (p + 1) & mask;
+      }
     }
   }
   for (int i = 0; i < nc; i++) {
-    if (!cands[i].bad && cands[i].hit && cands[i].lit >= 0 && cands[i].lit < c->node_cap)
+    if (!cands[i].bad && cands[i].lit >= 0 && cands[i].lit < c->node_cap)
       comp_set_empty_hash_recv(c, cands[i].lit, 1);
   }
+  free(tab);
   free(cands);
 }
 static int is_empty_hash_literal(const NodeTable *nt, int id, int cap) {

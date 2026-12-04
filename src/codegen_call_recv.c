@@ -18226,14 +18226,28 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
         { *out = 1; return 1; }
       }
+      /* a receiver the call makes (`(f; Hash.new(0))`) is held, rooted,
+         ahead of a key that allocates (an interpolated String): the two are
+         C arguments of one call, and the key's allocation could collect it */
+      int hold = (at == TY_SYMBOL || at == TY_STRING) &&
+                 subtree_may_allocate(c, recv) && subtree_may_allocate(c, argv[0]);
+      int th = hold ? ++g_tmp : 0;
+      if (hold) {
+        buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
+      }
       if (at == TY_SYMBOL) {
-        buf_puts(b, "sp_poly_get_sym("); emit_expr(c, recv, b);
+        buf_puts(b, "sp_poly_get_sym(");
+        if (hold) buf_printf(b, "_t%d", th); else emit_expr(c, recv, b);
         buf_puts(b, ", "); emit_expr(c, argv[0], b); buf_puts(b, ")");
+        if (hold) buf_puts(b, "; })");
         { *out = 1; return 1; }
       }
       if (at == TY_STRING) {
-        buf_puts(b, "sp_poly_get_str("); emit_expr(c, recv, b);
+        buf_puts(b, "sp_poly_get_str(");
+        if (hold) buf_printf(b, "_t%d", th); else emit_expr(c, recv, b);
         buf_puts(b, ", SP_STR_B("); emit_expr(c, argv[0], b); buf_puts(b, "))");
+        if (hold) buf_puts(b, "; })");
         { *out = 1; return 1; }
       }
       if (at == TY_INT && poly_int_key_boxed(c, argv[0])) {

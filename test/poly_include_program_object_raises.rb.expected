@@ -1,0 +1,10 @@
+"undefined method 'include?' for an instance of P"
+true
+true
+true
+false
+true
+NoMethodError
+NoMethodError
+true
+true

@@ -4003,6 +4003,9 @@ typedef struct { int edge; const pm_node_t *call; int taken; int deferred; unsig
    is flattened, and its sites, in the order its tree has them. */
 struct SpGraphFile {
   char *text;
+  size_t text_len;
+  char *owned_path;       /* heap path for pre-parsed files (e.g. autoload), NULL otherwise */
+  int read_tier;          /* SP_LIB_* tier used when text was prepared */
   SpSrcFile src;
   int read;               /* text and src are set */
   char *data_text;        /* synthetic BEGIN prelude when entry file reads DATA */
@@ -4272,6 +4275,7 @@ static void sp_load_graph_free(SpLoadGraph *g) {
     SpGraphFile *r = g->gf[i];
     if (!r) continue;
     if (r->read) { sp_src_file_free(&r->src); free(r->text); }
+    free(r->owned_path);
     if (r->has_data_src) { sp_src_file_free(&r->data_src); free(r->data_text); }
     if (r->has_pre) sp_pre_ctx_free(&r->pre);
     free(r->site);
@@ -5712,20 +5716,61 @@ typedef struct { SpLoadGraph *g; int f, stmt; const pm_node_t *top; const pm_nod
    names, as that literal does; the files a known set or the files beside
    this one name (SP_LOAD_SET); or open (SP_LOAD_SET too, `open`: any file
    of the program). */
+/* Attach a pre-parsed SpGraphFile to graph slot `f` without moving its
+   pm_parser_t in memory, or free it if slot `f` is already read or unused. */
+static void sp_graph_attach_parsed(SpLoadGraph *g, int f, SpGraphFile *pre) {
+  if (!pre) return;
+  if (f >= 0) {
+    SpGraphFile *r = sp_graph_rec(g, f);
+    if (!r->read) {
+      pre->dirs = r->dirs;
+      pre->ndirs = r->ndirs;
+      free(r);
+      g->gf[f] = pre;
+      return;
+    }
+  }
+  sp_src_file_free(&pre->src);
+  free(pre->text);
+  free(pre->owned_path);
+  free(pre);
+}
+
 /* Does the file an autoload of `path` from file `from` names parse? 1 when
-   it names none, which the require edge reports as a require would. */
-static int sp_load_parses(SpLoadGraph *g, int from, const char *path) {
+   it names none (which the require edge reports as a require would), or
+   when it parses cleanly — in which case `*pre_out` holds the parsed
+   SpGraphFile so sp_graph_read does not read or parse it a second time. */
+static int sp_load_parses(SpLoadGraph *g, int from, const char *path, SpGraphFile **pre_out) {
   char found[1024];
   int tier;
+  if (!sp_load_find(g, from, path[0] == '/', path, found, sizeof found, &tier)) return 1;
+  char *canon = sp_canonical_path(found);
+  int existing = -1;
+  for (int i = 0; i < g->nfile; i++) {
+    if (strcmp(g->file[i], canon) == 0) {
+      if (i < g->gfcap && g->gf[i] && g->gf[i]->read) { free(canon); return 1; }
+      existing = i;
+      break;
+    }
+  }
+  int eff_tier = existing >= 0 ? sp_tier_merge(sp_load_tier(g, existing), tier) : tier;
+  const char *decl_path = existing >= 0 ? g->found[existing] : found;
   size_t tlen = 0;
-  char *text = sp_load_find(g, from, path[0] == '/', path, found, sizeof found, &tier) ? read_file_len(found, &tlen) : NULL;
-  if (!text) return 1;
-  SpSrcFile s;
-  sp_src_file_parse(&s, text, tlen, found);
-  int ok = s.parser.error_list.size == 0;
-  sp_src_file_free(&s);
-  free(text);
-  return ok;
+  char *text = sp_lib_text_appended(read_file_len(found, &tlen), &tlen, decl_path, eff_tier);
+  if (!text) { free(canon); return 1; }
+  SpGraphFile *pre = sp_xcalloc(1, sizeof *pre);
+  pre->text = text;
+  pre->text_len = tlen;
+  pre->owned_path = canon;
+  pre->read_tier = eff_tier;
+  sp_src_file_parse(&pre->src, text, tlen, canon);
+  pre->read = 1;
+  if (pre->src.parser.error_list.size != 0) {
+    sp_graph_attach_parsed(g, -1, pre);
+    return 0;
+  }
+  *pre_out = pre;
+  return 1;
 }
 
 /* The literal head and tail of an interpolated path (`"x/#{v}/n"`: "x/"
@@ -5876,7 +5921,8 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
   /* an autoload's file runs only at its constant's first reference: one
      that does not parse is no file of the graph, and the call makes no
      registration (the program layer decides what it is) */
-  int nfile = 0, to[SP_REQ_MAX], rel = 0, bad = kv.open || (auto_load && !beside && kv.n == 1 && !sp_load_parses(g, w->f, kv.v[0]));
+  SpGraphFile *pre = NULL;
+  int nfile = 0, to[SP_REQ_MAX], rel = 0, bad = kv.open || (auto_load && !beside && kv.n == 1 && !sp_load_parses(g, w->f, kv.v[0], &pre));
   int every = 1;   /* (each path names a file of the program) */
   const char *one = NULL;
   for (int i = 0; i < kv.n && !bad; i++) {
@@ -5886,12 +5932,14 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     /* (a path beside the file is looked up only where the file is: the
        features a require names are noted as it resolves) */
     if (!rel || sp_beside_file(g, w->f, p)) how = sp_load_target(g, w->f, rel, p, &f);
+    if (pre) { sp_graph_attach_parsed(g, how == SP_LOAD_FILE ? f : -1, pre); pre = NULL; }
     one = p;
     if (how != SP_LOAD_FILE) { every = 0; continue; }
     int dup = 0;
     for (int k = 0; k < nfile; k++) dup |= to[k] == f;
     if (!dup) to[nfile++] = f;
   }
+  if (pre) { sp_graph_attach_parsed(g, -1, pre); pre = NULL; }
   if (!bad && !(beside && !nfile) && !beside && kv.n == 1) {   /* one path is known: that literal */
     e = sp_load_resolve(g, w->f, auto_load ? "require" : method, one, line, rel);
   }
@@ -6281,18 +6329,31 @@ static void sp_entry_data_attach(SpGraphFile *r, size_t n, const char *path) {
    could not be read or parsed (reported). */
 static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames *facts) {
   const char *path = f ? g->file[f] : source_file;
-  /* (a library of the compiler's has its declarations appended, by the
-     tier the require that found the file gave it, and beside the path the
-     require found it at: a package file that is a symlink has its
-     declarations beside the link) */
-  size_t tlen = 0;
-  char *text = sp_lib_text_appended(read_file_len(path, &tlen), &tlen, f ? g->found[f] : source_file, sp_load_tier(g, f));
-  if (!text) { fprintf(stderr, "spinel_parse: cannot open '%s'\n", path); return 0; }
   SpGraphFile *r = sp_graph_rec(g, f);
-  r->text = text;
-  sp_src_file_parse(&r->src, text, tlen, path);
+  size_t tlen = r->text_len;
+  int tier = sp_load_tier(g, f);
+  if (!r->read || (r->read_tier < SP_LIB_BUILTIN && tier >= SP_LIB_BUILTIN)) {
+    if (r->read) {
+      sp_src_file_free(&r->src);
+      free(r->text);
+      free(r->owned_path);
+      r->owned_path = NULL;
+      r->read = 0;
+    }
+    /* (a library of the compiler's has its declarations appended, by the
+       tier the require that found the file gave it, and beside the path the
+       require found it at: a package file that is a symlink has its
+       declarations beside the link) */
+    tlen = 0;
+    char *text = sp_lib_text_appended(read_file_len(path, &tlen), &tlen, f ? g->found[f] : source_file, tier);
+    if (!text) { fprintf(stderr, "spinel_parse: cannot open '%s'\n", path); return 0; }
+    r->text = text;
+    r->text_len = tlen;
+    r->read_tier = tier;
+    sp_src_file_parse(&r->src, text, tlen, path);
+    r->read = 1;
+  }
   if (f && sp_load_tier(g, f) == SP_LIB_NONE) r->src.shown = sp_shown_path(path, source_file);   /* (the entry is named as given) */
-  r->read = 1;
   sp_src_file_note_defers(&r->src);
   sp_src_file_warn_encoding(&r->src);
   if (r->src.parser.error_list.size) {

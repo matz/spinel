@@ -1315,7 +1315,48 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       if (ty_gc_holds_refs(c, bt) && !hoisted_value_is_stmt(c, id)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, bt, t, g_pre); buf_puts(g_pre, "\n"); }
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_check_depth();\n");
       int tag_kind = 0;
-      if (argc == 1) {
+      /* a tag the block takes that is neither a literal nor a variable read
+         (`catch(Pt.new) { |t| t }`): run it once into the parameter and make
+         the tag of that, as emit_catch_tag makes one of the value; the
+         parameter was left nil, and a method called on it segfaulted */
+      const char *ctp0 = argc == 1 ? block_param_name(c, blk, 0) : NULL;
+      NodeKind ctk = argc == 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+      Scope *ccbs = ctp0 ? comp_scope_of(c, blk) : NULL;
+      LocalVar *cclv = ccbs ? scope_local(ccbs, ctp0) : NULL;
+      TyKind cpt = cclv ? cclv->type : TY_UNKNOWN;
+      int expr_tag = ctp0 && cclv && ctk != NK_SymbolNode && ctk != NK_StringNode && ctk != NK_IntegerNode &&
+                     ctk != NK_LocalVariableReadNode &&
+                     (cpt == TY_POLY || ty_is_object(cpt) || cpt == TY_INT || cpt == TY_SYMBOL || cpt == TY_STRING);
+      if (expr_tag) {
+        const char *lv = rename_local(ctp0);
+        Buf vb; memset(&vb, 0, sizeof vb);
+        if (cpt == TY_POLY) emit_boxed(c, argv[0], &vb); else emit_expr(c, argv[0], &vb);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "lv_%s = %s;\n", lv, vb.p ? vb.p : "");
+        free(vb.p);
+        emit_indent(g_pre, g_indent);
+        if (cpt == TY_POLY) {
+          buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_catch_tag_of(lv_%s, &sp_catch_tag_kind[sp_catch_top]);\n", lv);
+          tag_kind = -1;
+        }
+        else if (ty_is_object(cpt)) {
+          buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = lv_%s ? (const char *)(void *)lv_%s : (const char *)&sp_catch_nil_tag;\n", lv, lv);
+          tag_kind = 1;
+        }
+        else if (cpt == TY_INT) {
+          buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = (const char *)(intptr_t)(lv_%s);\n", lv);
+          tag_kind = 1;
+        }
+        else if (cpt == TY_SYMBOL) {
+          buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_sym_to_s(lv_%s);\n", lv);
+          tag_kind = 0;
+        }
+        else {
+          buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = lv_%s;\n", lv);
+          tag_kind = 2;
+        }
+      }
+      else if (argc == 1) {
         Buf tgb; memset(&tgb, 0, sizeof tgb);
         tag_kind = emit_catch_tag(c, argv[0], &tgb);
         emit_indent(g_pre, g_indent);

@@ -47597,6 +47597,41 @@ static int an_lower_yielders(Compiler *c) {
   return lowered_recursive_yield;
 }
 
+/* A method spliced at its callers whose named block parameter a lifted
+   block captures (its cell) is written as a function, which has the Proc
+   to capture. 1 when a method changed. */
+static int an_unsplice_captured_block_params(Compiler *c) {
+  int any = 0;
+  for (int again = 1; again; ) {
+    again = 0;
+    for (int mi = 1; mi < c->nscopes; mi++) {
+      Scope *m = &c->scopes[mi];
+      LocalVar *bl = m->yields && m->blk_param && m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
+      if (!bl || !bl->is_cell || scope_has_yield_node(c, m)) continue;
+      m->yields = 0;
+      scope_set_ret(m, pinned_guard_unpin_ret(c, mi));
+      if (m->ret_noblock != TY_UNKNOWN) scope_set_ret_noblock(m, TY_UNKNOWN);
+      scope_set_ret_pin_guard(m, -1);
+      again = any = 1;
+    }
+    if (again) mark_proc_captures(c);
+  }
+  return any;
+}
+
+/* An arm of a send with a run-time name (dyn_arm) has a literal block, in
+   a method spliced at its callers that names its block parameter: the
+   forward of that parameter, made after an_phase_procs ran. */
+static int an_send_arm_block_in_spliced(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, p) {
+    if (!nt_int(nt, p, "dyn_arm", 0) || nt_kind(nt, nt_ref(nt, p, "block")) != NK_BlockNode) continue;
+    const Scope *m = comp_scope_of(c, p);
+    if (m && m->yields && m->blk_param && m->blk_param[0]) return 1;
+  }
+  return 0;
+}
+
 /* Procs: the forced #each lowering, the proc captures, the referenced module sources, the dropped case arms, the lifted block procs and their scopes (analyze_program's steps, in their order) */
 static void an_phase_procs(Compiler *c) {
   /* Force-lower `#each` for any class whose synthesized `__enum_to_a` helper is
@@ -47658,20 +47693,7 @@ static void an_phase_procs(Compiler *c) {
      blk_param pass above already kept it yields=0 when self-recursive);
      this loop covers bodies with literal `yield`s (an_lower_yielders). */
   AN_STEP_V("an_lower_yielders", an_lower_yielders(c));
-  for (int again = 1; again; ) {
-    again = 0;
-    for (int mi = 1; mi < c->nscopes; mi++) {
-      Scope *m = &c->scopes[mi];
-      LocalVar *bl = m->yields && m->blk_param && m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
-      if (!bl || !bl->is_cell || scope_has_yield_node(c, m)) continue;
-      m->yields = 0;
-      scope_set_ret(m, pinned_guard_unpin_ret(c, mi));
-      if (m->ret_noblock != TY_UNKNOWN) scope_set_ret_noblock(m, TY_UNKNOWN);
-      scope_set_ret_pin_guard(m, -1);
-      again = 1;
-    }
-    if (again) mark_proc_captures(c);
-  }
+  an_unsplice_captured_block_params(c);
 
   /* Post-fixpoint: propagate include-copy param types back to the source
      scope so the final infer_type scan (which uses comp_scope_of, mapping
@@ -51020,7 +51042,17 @@ void analyze_program(Compiler *c) {
   /* a receiver the backstops or the late widening turned poly now lifts a
      block whose `yield` the procs pass judged spliced; lower its method as
      that pass would */
+  /* (and a forward made since may have put the block parameter in a
+     lifted block, an arm of a send with a run-time name: a value use) */
+  int late_arm = an_send_arm_block_in_spliced(c);
+  if (late_arm) mark_proc_captures(c);
+  for (int mi = 1; late_arm && mi < c->nscopes; mi++) {
+    Scope *m = &c->scopes[mi];
+    LocalVar *bl = m->yields && m->blk_param && m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
+    if (bl && bl->is_cell) m->blk_param_value_use = 1;
+  }
   AN_PHASE("procs_settled", an_lower_yielders(c));
+  if (late_arm) an_unsplice_captured_block_params(c);
   AN_PHASE("proc_returns", an_phase_proc_returns(c));
   AN_PHASE("storage", an_phase_storage(c));
   AN_PHASE("value_types", an_phase_value_types(c));

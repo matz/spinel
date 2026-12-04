@@ -12143,7 +12143,14 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       for (int k = 0; k < ncand; k++) {
         /* (not a method of the program's, a top-level def among them, Object's private: its arms are the receiver's
            classes' above) */
-        if (anh_has(&bseen, cand[k]) && !kernel_private_method(cand[k]) && !is_kernel_module_function(cand[k]) &&
+        /* (a Kernel function's name only where no held class defines its own: Array#select is one) */
+        int own_def = 0;
+        for (int h = 0; h < nheld && !own_def; h++) {
+          const char *ow = builtin_method_owner(held[h], cand[k]);
+          own_def = ow && !sp_streq(ow, "Kernel") && !sp_streq(ow, "Object") && !sp_streq(ow, "BasicObject");
+        }
+        int kernel_only = (kernel_private_method(cand[k]) || is_kernel_module_function(cand[k])) && !own_def;
+        if (anh_has(&bseen, cand[k]) && !kernel_only &&
             !program_defines_method_named(c, cand[k]) && call_target(c, id, -1, cand[k], CT_TOP, NULL) < 0)
           dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
         free(cand[k]);

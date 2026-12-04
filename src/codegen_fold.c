@@ -9897,9 +9897,15 @@ static void emit_arg_temp(Compiler *c, int v) {
   if (ty_is_string(at)) {
     int tail = arg_native_string_tail(c, v);
     if (tail >= 0) {
-      emit_paren_lead(c, v, tail, g_pre, g_indent);
+      /* (an argument a dispatch around this call ran already, into a temp
+         of either face, `const char *` where its arms take the bytes: the
+         handle is that temp's, SP_STR_HDL; emitted again, the call's text
+         was the bytes temp, bound to an sp_String *) */
+      int ran = arg_ran_first(v, 0) ? v : arg_ran_first(tail, 0) ? tail : -1;
+      if (ran < 0) emit_paren_lead(c, v, tail, g_pre, g_indent);
       Buf handle; memset(&handle, 0, sizeof handle);
-      emit_native_string_handle(c, tail, &handle);
+      if (ran >= 0) emit_strbuf_handle_of(c, ran, &handle);
+      else emit_native_string_handle(c, tail, &handle);
       int t = ++g_tmp;
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n",

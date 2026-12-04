@@ -7711,9 +7711,9 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
     int plain = !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data &&
                 class_builtin_parent(c, h->a) == -116 &&
                 !(core_method_vis("Comparable", x->name, 0, NULL) > 0 || core_method_vis("Enumerable", x->name, 0, NULL) > 0);
-    if (plain) return !builtin_object_method_known(x->name);
+    if (plain) return !is_object_method_name(x->name);
   }
-  return !(builtin_object_method_known(x->name) || builtin_instance_name_known(x->name));
+  return !(is_object_method_name(x->name) || builtin_instance_name_known(x->name));
 }
 /* May class-side list call id list the class methods of class a: is a on the chain of the class the list names,
    or a module, whose methods an extend brings in (or a class the list names the record cannot place)? */
@@ -7776,6 +7776,38 @@ static int lr_body_word_of(const LrHist *h) {
   for (int j = 0; j < h->n; j++) if (h->v[j].kind == LR_VIS && h->v[j].body) return 1;
   return 0;
 }
+/* May a `super` in method scope `site` reach history `y`? A `super` in a
+   concrete class searches strictly above that class (or from it for a prepend
+   copy) along its own chain, never unrelated classes or an opposite side. */
+static int lr_super_may_reach(Compiler *c, const Scope *site, const LrHist *y) {
+  if (!site) return 1;
+  if (!site->is_cmethod) {
+    if (y->b) return 0;
+  }
+  else if (!y->b) {
+    return y->a <= LR_MAIN || y->a >= c->nclasses || comp_class_is_module(c, &c->classes[y->a]) ||
+           y->a == comp_core_class(c, CORE_OBJECT) || y->a == comp_core_class(c, CORE_MODULE) ||
+           y->a == comp_core_class(c, CORE_CLASS);
+  }
+  if (site->class_id < 0 || site->class_id >= c->nclasses || comp_class_is_module(c, &c->classes[site->class_id])) return 1;
+  if (y->a <= LR_MAIN || y->a >= c->nclasses || comp_class_is_module(c, &c->classes[y->a]) ||
+      y->a == comp_core_class(c, CORE_OBJECT) ||
+      (site->is_cmethod && (y->a == comp_core_class(c, CORE_MODULE) || y->a == comp_core_class(c, CORE_CLASS)))) return 1;
+  int start = site->is_prepend_copy ? site->class_id : lr_super(c, site->class_id);
+  if (!site->is_prepend_copy) {
+    LrClass *sc = lr_class(c->lrec, site->class_id);
+    if (sc && sc->has_sup && lr_later(c, &sc->sup, sc->sup_ref) < 0) return 1;
+  }
+  for (int d = 0, k = start; k >= LR_MAIN && d <= lr_chain_bound(c); d++) {
+    if (k == y->a) return 1;
+    if (k >= 0) {
+      LrClass *kc = lr_class(c->lrec, k);
+      if (kc && kc->has_sup && lr_later(c, &kc->sup, kc->sup_ref) < 0) return 1;
+    }
+    k = lr_super(c, k);
+  }
+  return 0;
+}
 static void lr_late_make(Compiler *c) {
   LoadRecord *r = c->lrec;
   lr_vers_index(r);
@@ -7829,14 +7861,15 @@ static void lr_late_make(Compiler *c) {
     NodeKind nk = sk ? NK_ForwardingSuperNode : NK_SuperNode;
     NT_FOREACH_KIND(c->nt, nk, id) {
       const Scope *sc = comp_scope_of(c, id);
-      const char *sn = sc && sc->name ? comp_scope_def_name(c, sc) : lr_super_name(c, id);
+      const Scope *site = sc && sc->name ? comp_super_site(c, sc) : NULL;
+      const char *sn = site && site->name ? comp_scope_def_name(c, site) : lr_super_name(c, id);
       LrVers *x = sn ? lr_vers(r, sn) : NULL;
       if (!x || !x->pend) continue;
       ElabWindow w;
       if (elab_call_window(c, id, &w) != ELAB_YES) continue;
       for (int h = x->first; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
-        if (y->late != 1) continue;
+        if (y->late != 1 || !lr_super_may_reach(c, site, y)) continue;
         LoadPoint q = elab_point_of(c, lr_first_version(y)->node);
         if (q.region >= 0 && w.from.region == q.region && w.from.seq < q.seq) { y->late = x->late = 2; x->pend--; }
       }

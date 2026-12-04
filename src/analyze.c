@@ -3066,6 +3066,21 @@ int an_program_makes_io(Compiler *c) {
   return memo;
 }
 
+/* Does call id's literal block also run as a proc beside its inline walk?
+   `e.each { }` on a boxed receiver, which may hold a blockless collector's
+   Enumerator, hands the block to the collector as a proc
+   (an_each_collector_arm), and so does an Enumerator's each, whose walk
+   reads one value at a time (is_enum_stream_walk). A `return` or a `yield`
+   in that proc leaves it for the method around the call. */
+int an_block_in_collector_arm(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!an_each_collector_arm(c, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (infer_type(c, recv) == TY_POLY) return 1;
+  return nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") &&
+         nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
+}
+
 /* The block of a call whose target hands the block on to a poly receiver, or
    to a method that keeps it. The target is yield-inlined, so the block is
    spliced into its body -- and lands on the dispatch or the keeper's call
@@ -3099,16 +3114,7 @@ static int a_block_forwarded_to_proc(Compiler *c, int id) {
       nt_str(nt, recv, "enum_each_wrap") && nt_ref(nt, recv, "receiver") >= 0 &&
       infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR && an_program_makes_bsearch_enum(c))
     return 1;
-  /* `e.each { }` on a boxed receiver, which may hold a blockless
-     collector's Enumerator: its walk takes the block as a proc
-     (an_each_collector_arm) */
-  if (an_each_collector_arm(c, id) && infer_type(c, recv) == TY_POLY)
-    return 1;
-  /* ...and on an Enumerator the walk reads one value at a time
-     (is_enum_stream_walk): its each tests the value the same way */
-  if (an_each_collector_arm(c, id) && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") &&
-      nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR)
-    return 1;
+  if (an_block_in_collector_arm(c, id)) return 1;
   int cls, mi = a_block_call_target(c, id, 1, &cls, NULL);
   if (mi < 0) return 0;
   /* a yielding method a subclass overrides is not spliced: the cls_id switch

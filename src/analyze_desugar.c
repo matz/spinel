@@ -10871,16 +10871,24 @@ static void dsend_note_arity_miss(Buf *b, const char *name) {
 /* Might self at send id answer name with a method of the program's: one
    its class's chain reaches, one a subclass of that class defines (self may
    be its instance), or a top-level def. Not a's of another class: one class
-   defining `format` leaves every other class's `send(:format)` Kernel's. */
+   defining `format` leaves every other class's `send(:format)` Kernel's.
+   Each is the send's own ask of the plan, at its point: a subclass's def
+   is one the send can reach only where the record lets it. An answer for
+   a body the fixpoint has not reached yet proves nothing absent, and the
+   arm is not remade, so it counts as a definition. */
+static int dsend_self_answers(Compiler *c, int id, int cls, const char *name, unsigned flags) {
+  MethodLookup ml; memset(&ml, 0, sizeof ml);
+  return call_target(c, id, cls, name, flags, &ml) >= 0 || ml.unsure;
+}
 static int dsend_self_may_define(Compiler *c, int id, const char *name) {
-  if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 1;
+  if (dsend_self_answers(c, id, -1, name, CT_TOP)) return 1;
   Scope *sc = comp_scope_of(c, id);
   int k = sc ? sc->class_id : -1;
   if (k < 0 || k >= c->nclasses) return 0;
-  if (call_target(c, id, k, name, sc->is_cmethod ? CT_CMETHOD : 0, NULL) >= 0) return 1;
+  unsigned side = sc->is_cmethod ? CT_CMETHOD : 0;
+  if (dsend_self_answers(c, id, k, name, side)) return 1;
   for (int d = 0; d < c->nclasses; d++)
-    if (d != k && is_descendant(c, d, k) &&
-        call_target(c, -1, d, name, (sc->is_cmethod ? CT_CMETHOD : 0) | CT_OWN | CT_SHARED, NULL) >= 0) return 1;
+    if (d != k && is_descendant(c, d, k) && dsend_self_answers(c, id, d, name, side | CT_OWN)) return 1;
   return 0;
 }
 static int desugar_dynamic_send_inner(Compiler *c);

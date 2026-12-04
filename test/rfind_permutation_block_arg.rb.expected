@@ -1,0 +1,12 @@
+Enumerator
+2
+nil
+Enumerator
+2
+6
+[[3], [1], [2]]
+[1, 2][2, 1][1, 2]
+[1][2][1, 2]
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+[[1, 2], [2, 1]]
+[1, 2][2, 1][1, 2]

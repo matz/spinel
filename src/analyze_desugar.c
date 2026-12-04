@@ -23628,7 +23628,14 @@ int desugar_builtin_splat_forward(Compiler *c) {
        which it does not list, as CRuby's message gives them */
     int lo = 0, hi = 0; const char *lo_exp = NULL, *hi_exp = NULL;
     if (tnew) { lo = 0; hi = 7; hi_exp = "0..7"; }
-    else if (!builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) || hi > SPL_MAX_ARITY || !hi_exp) continue;
+    else if (!builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) &&
+             /* (a count the probe could not prove without a block, where the
+                blockless call answers an Enumerator that checks it only once
+                run (rfind, permutation): the block's counts, which it did
+                prove, for both) */
+             !(builtin_class_arity_unproved(cls, nm) && builtin_class_arity_spec_blk(cls, nm, &lo, &hi, &lo_exp, &hi_exp)))
+      continue;
+    if (!tnew && (hi > SPL_MAX_ARITY || !hi_exp)) continue;
     int base = nt->count;
     /* the receiver held once, where reading it again could answer another */
     int hold = -1;

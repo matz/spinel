@@ -14885,6 +14885,11 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
        program defines its own rfind -- then a poly receiver could be that
        class and the call must stay a dispatch. */
     int rrc_yield = rrc >= 0 && nt_kind(nt, rrc) == NK_YieldNode;
+    /* (a block handed on as `&b` is made the literal it stands for first,
+       desugar_value_callable_forwards, and lowered then: as `&b` the find
+       it became had no arm for it) */
+    int rblk = nt_ref(nt, id, "block");
+    if (rblk >= 0 && nt_kind(nt, rblk) == NK_BlockArgumentNode) rrc = -1;
     if (rrc >= 0 && !rrc_yield && (ty_is_array(infer_type(c, rrc)) || rrc_empty_lit)) {
       /* a typed array's block form is walked backwards by the find loop
          itself (the "rfind" flag below); a poly receiver goes through the

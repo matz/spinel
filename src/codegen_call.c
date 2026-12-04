@@ -23117,6 +23117,12 @@ int builtin_splat_forward_bounded(const char *m, int cap) {
   }
   return found;
 }
+/* Has cls a row for m whose blockless counts the probe could not prove? */
+int builtin_class_arity_unproved(const char *cls, const char *m) {
+  for (const SpAritySpec *r = sp_builtin_arity_spec_tbl; r->cls; r++)
+    if (sp_streq(r->cls, cls) && sp_streq(r->m, m)) return r->min < 0;
+  return 0;
+}
 /* builtin_class_arity_spec's counts for the call with a block */
 int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
                                  const char **lo_exp, const char **hi_exp) {

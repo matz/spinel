@@ -851,6 +851,7 @@ int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *
                                  const char **lo_exp, const char **hi_exp);
 #define SPL_MAX_ARITY 7   /* the most arguments desugar_builtin_splat_forward spreads a splat into */
 int builtin_splat_forward_bounded(const char *m, int cap);
+int builtin_class_arity_unproved(const char *cls, const char *m);
 /* The row an Integer or a Float (k) answers `name` with argc arguments
    from (and a literal block, has_block, where the row's block form takes
    one), for a boxed value that may be either, or NULL: only where CRuby's

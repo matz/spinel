@@ -2652,6 +2652,11 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
   /* (directed) Thread#value is what the thread's block answered, which was
      handed to the runtime (cf_poison_class_call) */
   if (nm && sp_streq(nm, "value") && argc == 0 && CF_CLOSED(f) && f->rtc >= 0) cf_edge(f, f->rtc, v);
+  /* ...and in a walk with no runtime holder, any class: UncaughtThrowError#value
+     is what an uncaught throw handed on, which an open walk does not follow.
+     Read as a builtin call's value it had no class, and `e.value.show` on a
+     thrown object raised NoMethodError for a method its class has */
+  else if (nm && sp_streq(nm, "value") && argc == 0 && !CF_CLOSED(f)) cf_all(f, v);
   if (cf_plain_builtin_call(f, argv, argc, blk)) {
     if (cf_scalar_answer(nm)) {
       cf_add_set(f, v, cf_bv_set(f));

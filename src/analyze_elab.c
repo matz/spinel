@@ -7697,7 +7697,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
                          : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name);
   if (!extent && !beside &&
       (lr_refl_wide(r) || (!cside && r->refl_cell_list) || table_read || lr_refl_cell_table(c, x->name, cside) ||
-       (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)) || (nh > 1 && !cside && !str_reader))) return 0;
+       (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)))) return 0;
   /* (whatever a builtin's method of the name: the else arm's kind asks the
      chain's own, ver_named_kind) */
   if (str_reader || beside || lr_body_word_of(h)) return 1;
@@ -7706,6 +7706,13 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
            !(builtin_object_method_known(x->name) || core_class_value_answers("Module#", x->name) ||
              (!comp_class_is_module(c, &c->classes[h->a]) &&
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
+  if (h->a >= 0 && !comp_class_is_module(c, &c->classes[h->a])) {
+    const ClassInfo *ci = &c->classes[h->a];
+    int plain = !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data &&
+                class_builtin_parent(c, h->a) == -116 &&
+                !(core_method_vis("Comparable", x->name, 0, NULL) > 0 || core_method_vis("Enumerable", x->name, 0, NULL) > 0);
+    if (plain) return !builtin_object_method_known(x->name);
+  }
   return !(builtin_object_method_known(x->name) || builtin_instance_name_known(x->name));
 }
 /* May class-side list call id list the class methods of class a: is a on the chain of the class the list names,
@@ -7740,9 +7747,10 @@ static int lr_list_may_list(Compiler *c, int id, int a) {
    no-op (VK_NOOP). The ask is of
    the name's shape, not one call's; each entry asks again at its own
    arity and keeps the table's answer where the builtin does not take it.
-   Of a name of two or more histories, only the class-side ones are
-   asked, and one of defs beside an open one (lr_late_defs_beside_open): an
-   instance's chain keeps the table's. Nor, but for those defs',
+   Multi-history names are asked on both sides (including `super` sites
+   reaching a later superclass or module def), while defs beside an open
+   history (lr_late_defs_beside_open) remain exempt from reader suppression.
+   Nor, but for those defs',
    whose calls' entries every reader of the name reads the cells or takes
    the arms of (presence_cells, cplan_method_arms), one a reflection
    reader names (lr_refl_take): a call it guards would take the entry
@@ -7814,6 +7822,23 @@ static void lr_late_make(Compiler *c) {
         if (win < 0) win = elab_call_window(c, id, &w) == ELAB_YES;
         if (!win) break;
         if (w.from.region == q.region && w.from.seq < q.seq) { y->late = x->late = 2; x->pend--; }
+      }
+    }
+  }
+  for (int sk = 0; sk < 2; sk++) {
+    NodeKind nk = sk ? NK_ForwardingSuperNode : NK_SuperNode;
+    NT_FOREACH_KIND(c->nt, nk, id) {
+      const Scope *sc = comp_scope_of(c, id);
+      const char *sn = sc && sc->name ? comp_scope_def_name(c, sc) : lr_super_name(c, id);
+      LrVers *x = sn ? lr_vers(r, sn) : NULL;
+      if (!x || !x->pend) continue;
+      ElabWindow w;
+      if (elab_call_window(c, id, &w) != ELAB_YES) continue;
+      for (int h = x->first; h >= 0 && x->pend; h = r->hist[h].nlink) {
+        LrHist *y = &r->hist[h];
+        if (y->late != 1) continue;
+        LoadPoint q = elab_point_of(c, lr_first_version(y)->node);
+        if (q.region >= 0 && w.from.region == q.region && w.from.seq < q.seq) { y->late = x->late = 2; x->pend--; }
       }
     }
   }

@@ -69,9 +69,9 @@ static inline int ast_str(NodeTable *nt, const char *content) {
   return id;
 }
 
-static inline int ast_int(NodeTable *nt, const char *value) {
+static inline int ast_int(NodeTable *nt, long long value) {
   int id = nt_new_node(nt, "IntegerNode");
-  if (id >= 0 && value) nt_node_set_str(nt, id, "value", value);
+  if (id >= 0) nt_node_set_int(nt, id, "value", value);   /* the value is an int, as the parser sets it */
   return id;
 }
 

@@ -62,3 +62,20 @@ p [1, 2].max(0) { |x, y| raise "called" }
 p [1, 2].min(0) { |x, y| raise "called" }
 p [3, 1, 2].max(nil) { |x, y| x <=> y }
 p [[1, :a], [1, :b], [0, :c]].max(2) { |x, y| x[0] <=> y[0] }
+
+# only nil itself is no count: an object whose == answers true for nil is
+# a count, converted by to_int
+class NilEqualCount
+  def ==(o) = o.nil? || super
+  def to_int = 2
+end
+p [3, 1, 2].max(NilEqualCount.new) { |x, y| x <=> y }
+p [3, 1, 2].min(*[NilEqualCount.new]) { |x, y| x <=> y }
+# nor is one whose nil? answers true: nil is told by identity
+class NilClaimingCount
+  def nil? = true
+  def to_int = 2
+end
+p [3, 1, 2].max(NilClaimingCount.new) { |x, y| x <=> y }
+p [3, 1, 2].min(*[NilClaimingCount.new]) { |x, y| x <=> y }
+p [3, 1, 2].max(nil) { |x, y| x <=> y }

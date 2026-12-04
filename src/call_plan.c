@@ -3812,6 +3812,10 @@ static int guard_history_arms(Compiler *c, const struct VerEntry *e, ElabVersion
 }
 static int guard_needs_face(Compiler *c, const int *to, int n) {
   if (guard_vis_runs(c, to, n)) return 1;
+  /* (the method behind them all where a word a body runs sets its visibility, `private_class_method` in a parent's
+     class method: the else arm reads the word's cell for the call's face, guard_entry_make) */
+  const Scope *bh = n > 0 ? &c->scopes[to[n - 1]] : NULL;
+  if (bh && !bh->mixin_guarded && elab_method_body_word(c, comp_scope_user_name(bh), bh->is_cmethod)) return 1;
   if (!guard_is_conditional(c, to, n)) return 0;
   const struct VerEntry *history = guard_history_of(c, to[n - 1]);
   for (int k = 0; k < n - (history != NULL); k++) if (guard_visibility(c, to[k]) != SP_VIS_PUBLIC) return 1;
@@ -6103,6 +6107,9 @@ static int sg_accessor_shadowed(Compiler *c, int id, int ci, const char *name) {
     if (comp_sg_accessor_own(c, k, name)) return 0;
     int m = call_target(c, id, k, name, CT_CMETHOD | CT_OWN, NULL);
     if (m >= 0 && c->scopes[m].alias_of) return 1;
+    /* (so does the copy a method-body extend puts in front of the accessor, whose guard entry runs the copy once
+       the extend has run and the accessor until then: register_extends) */
+    if (conditional_guard_method_side(c, k, 1, name) >= 0) return 1;
     if (k == c->classes[k].parent) break;
   }
   return 0;
@@ -18696,8 +18703,28 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
   }
   const Scope *s = &c->scopes[last];
   if (guard_behind_finds_none(c, last, cls, sg, name)) return 1;
-  if (!own || (!s->super_behind && s->class_id == cls && !s->is_include_copy && !s->is_prepend_copy && !s->is_extend_copy))
+  if (!own || (!s->super_behind && s->class_id == cls && !s->is_include_copy && !s->is_prepend_copy && !s->is_extend_copy)) {
+    /* (where a word a body runs sets the visibility of the method behind them all, `private_class_method` in a
+       parent's class method: the visibility cell of its version, which the word writes, as the entry's else arm
+       reads it (guard_entry_make); an arm for each visibility the cell may hold) */
+    if (!s->mixin_guarded && s->def_node >= 0 && s->class_id >= 0 && elab_method_body_word(c, comp_scope_user_name(s), s->is_cmethod)) {
+      ElabVersion vs[VER_MAX_ARMS];
+      int nv = elab_history_versions(c, s->class_id, s->is_cmethod, comp_scope_user_name(s), vs, VER_MAX_ARMS);
+      for (int i = 0; i < nv; i++) {
+        if (vs[i].v->kind != LR_DEF || vs[i].v->node != s->def_node || elab_physical_version_vis(c, &vs[i]) >= 0) continue;
+        static const int viss[] = { SP_VIS_PUBLIC, SP_VIS_PRIVATE, SP_VIS_PROTECTED };
+        for (int j = 0; j < 3 && out->n < VER_MAX_ARMS; j++) {
+          int k = out->n++;
+          ver_vis_cell_name(vs[i].cell, out->cell[k]);
+          out->val[k] = viss[j];
+          out->ans[k] = (unsigned char)core_bit_of_vis(viss[j]);
+        }
+        out->els = core_bit_of_vis(guard_visibility_at(c, id, last));
+        return 1;
+      }
+    }
     out->els = core_bit_of_vis(guard_visibility_at(c, id, last));
+  }
   return 1;
 }
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
@@ -18858,6 +18885,17 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
   /* (the method behind them all a layer too: its entry, pos_entry) */
   int behind_e = pos_entry(c, NULL, to[n - 1], ar, af[n - 1]);
   if (behind_e != to[n - 1] && ver_face_closes(af[n - 1])) else_vis = 0;
+  /* (where a word a body runs sets the visibility of the method behind them all, `private_class_method` in a
+     parent's class method, the else arm runs the chain entry of that method's class for the face, which reads
+     the word's visibility cell: ver_entry_make) */
+  const Scope *bh = &c->scopes[to[n - 1]];
+  if (behind_e == to[n - 1] && ver_face_closes(af[n - 1]) && !bh->mixin_guarded &&
+      elab_method_body_word(c, comp_scope_user_name(bh), bh->is_cmethod)) {
+    const Scope *gm = &c->scopes[mi];
+    int fnd = VER_FINDS_NONE;
+    int ce = ver_entry_make(c, NULL, bh->class_id, bh->class_id, gm->is_cmethod, comp_scope_user_name(gm), to[n - 1], ar, 1, af[n - 1], NULL, &fnd, NULL);
+    if (ce >= 0) behind_e = ce, else_vis = 0;
+  }
   to[n - 1] = behind_e;
   for (int k = 0; k < n; k++) {
     blk |= c->scopes[to[k]].blk_param || c->scopes[to[k]].yields;

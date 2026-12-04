@@ -9147,6 +9147,34 @@ else {
   return 1;
 }
 
+/* A spliced yielding method's rest typed from its calls (spliced_rest_join):
+   argv[from..pos_argc) packed into the typed array `at` the rest is, each
+   argument as an Array literal's element is stored. The analysis typed it
+   only for calls that lay plain arguments, no splat and no keyword hash. */
+void emit_rest_pack_typed(Compiler *c, TyKind at, int from, int pos_argc, const int *argv, Buf *b) {
+  const char *k = at == TY_INT_ARRAY ? "Int" : at == TY_FLOAT_ARRAY ? "Float" : "Str";
+  int t = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_%sArray *_t%d = NULL;\n", k, t);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+  buf_printf(b, "({ _t%d = sp_%sArray_new();", t, k);
+  for (int i = from; argv && i < pos_argc; i++) {
+    Buf el; memset(&el, 0, sizeof el);
+    int held = 0;
+    const char *esfx = nil_store_sfx(c, k, argv[i]);
+    if (esfx[0] && at != TY_STR_ARRAY) emit_elem_store_value(c, k, argv[i], &el);
+    else if (repr_of(c, argv[i]).untyped) emit_unresolved_coerced(c, argv[i], ty_array_elem(at), &el);
+    else held = emit_typed_elem_coerce(c, argv[i], at, "a rest parameter's element", &el);
+    buf_printf(b, " sp_%sArray_push%s(_t%d, ", k, esfx[0] ? esfx : typed_elem_store_sfx(at), t);
+    if (esfx[0] || held) buf_puts(b, el.p ? el.p : "");
+    else emit_typed_elem_hold(c, argv[i], at, el.p ? el.p : "", b);
+    buf_puts(b, ");");
+    free(el.p);
+  }
+  buf_printf(b, " _t%d; })", t);
+}
+
 /* Emit the element at index `elem_idx` from a typed array temp `tmp`. */
 void emit_array_elem_at(TyKind at, int tmp, int elem_idx, Buf *b) {
   if (at == TY_INT_ARRAY)

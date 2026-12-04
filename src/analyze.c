@@ -16105,6 +16105,13 @@ static int desugar_string_upto(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int ac; const int *av = nt_call_args(nt, id, &ac);
     if (recv < 0 || (ac != 1 && ac != 2)) continue;
+    /* (a splat of the method's rest is laid out by its count at run time,
+       desugar_builtin_splat_forward) */
+    if (nt_kind(nt, av[0]) == NK_SplatNode) {
+      int sx = nt_ref(nt, av[0], "expression");
+      if (sx < 0 || (nt_kind(nt, sx) == NK_LocalVariableReadNode &&
+                     comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, sx, "name")))) continue;
+    }
     if (infer_type(c, recv) != TY_STRING || infer_type(c, av[0]) != TY_STRING) continue;
     /* the second argument is the exclusive flag, which is the range's own */
     int excl = 0;

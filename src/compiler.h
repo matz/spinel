@@ -731,6 +731,12 @@ typedef struct {
                        one, so `def f(x = 1, y)` reports 2. Kept as-is because
                        three dozen sites read it that way. */
   int rest_idx;     /* index in pnames[] of *rest param, -1 if none */
+  TyKind rest_splice_join;  /* a yielding method's *rest, which each call that
+                               splices the body packs at the site: the element
+                               type every one of those calls lays into it
+                               (spliced_rest_join), TY_POLY once one lays a
+                               boxed, mixed or uncounted value; TY_UNKNOWN for
+                               none yet */
   int npost_rest;   /* number of required params AFTER the rest param (Prism "posts") */
   int kwrest_idx;   /* index in pnames[] of **kwrest param, -1 if none */
   int fwd_target1;  /* a `def m(...)` the __fwd_N model binds (#1288): the

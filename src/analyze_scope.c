@@ -4174,7 +4174,11 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
          use of args as nothing and the method's return with it. */
       if (p == src->rest_idx || p == src->kwrest_idx) {
         LocalVar *sv = scope_local(src, dst->pnames[p]);
-        if (sv && lv->type == TY_UNKNOWN) lv_set_type(lv, sv->type);
+        /* (a rest typed from the calls that splice the source is the source's
+           own, spliced_rest_join: the copy's calls decide the copy's) */
+        int spliced = sv && p == src->rest_idx && !sv->rbs_seeded &&
+                      (sv->type == TY_INT_ARRAY || sv->type == TY_FLOAT_ARRAY || sv->type == TY_STR_ARRAY);
+        if (sv && lv->type == TY_UNKNOWN) lv_set_type(lv, spliced ? TY_POLY_ARRAY : sv->type);
       }
     }
   }

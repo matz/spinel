@@ -13204,6 +13204,93 @@ static int rest_arg_laid(Compiler *c, Scope *m, const int *argv, const ArgLayout
   for (int i = 0; i < L->n; i++) if (i != m->rest_idx && L->from[i] == ARG_NODE && L->arg[i] == s) return 0;
   return 1;
 }
+/* ---- a yielding method's *rest, typed from the calls that splice it -------
+   A yielding method has no function of its own: each call splices its body
+   and packs the rest at the site (emit_inline_bind_params). The rest was the
+   boxed array whatever the calls passed, so `def k(t, *a, &b) = t.upto(*a,
+   &b)` handed upto a boxed a[0] in each arm desugar_builtin_splat_forward
+   makes, and a builtin with no arm for a boxed argument raised. Where every
+   call lays one scalar type into it, the rest is that type's array, packed
+   so at each site; any call that lays a boxed or mixed value, a splat, a
+   keyword hash or a forward keeps it boxed. Only a rest the body reads as
+   the splat of a call, or for its size or an element at a literal index,
+   qualifies: those read the typed array as they read the boxed one. */
+static int spliced_rest_read_ok(const NodeTable *nt, int n, int parent, int gparent, const char *rn) {
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 1;
+  const char *nm = nt_str(nt, n, "name");
+  int named = nm && sp_streq(nm, rn);
+  if (named && (k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+                k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+                k == NK_LocalVariableAndWriteNode)) return 0;
+  if (named && k == NK_LocalVariableReadNode) {
+    if (nt_int(nt, n, "depth", 0) != 0 || parent < 0) return 0;
+    NodeKind pk = nt_kind(nt, parent);
+    if (pk == NK_SplatNode) return gparent >= 0 && nt_kind(nt, gparent) == NK_ArgumentsNode;
+    if (pk != NK_CallNode || nt_ref(nt, parent, "receiver") != n || nt_ref(nt, parent, "block") >= 0) return 0;
+    const char *cn = nt_str(nt, parent, "name");
+    int ac = 0; const int *av = nt_call_args(nt, parent, &ac);
+    if (cn && ac == 0 && (sp_streq(cn, "size") || sp_streq(cn, "length") || sp_streq(cn, "empty?"))) return 1;
+    return cn && sp_streq(cn, "[]") && ac == 1 && nt_kind(nt, av[0]) == NK_IntegerNode;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (!spliced_rest_read_ok(nt, ch, n, parent, rn)) return 0;
+  return 1;
+}
+/* Whether m is a spliced yielding method whose rest may take a typed array */
+static int spliced_rest_scope_ok(Compiler *c, int mi) {
+  Scope *m = &c->scopes[mi];
+  if (!m->yields || m->is_proc_form || m->is_lowered_yield || m->lowered_lifted_yield || m->ctor_cycle ||
+      m->rest_idx < 0 || m->npost_rest > 0 || m->def_node < 0 || !m->pnames[m->rest_idx] || cext_scope(c, mi) ||
+      (m->name && sp_streq(m->name, "initialize")))
+    return 0;
+  LocalVar *rp = scope_local(m, m->pnames[m->rest_idx]);
+  if (!rp || rp->rbs_seeded || rp->is_cell || rp->range_held) return 0;
+  return spliced_rest_read_ok(c->nt, m->body, -1, -1, m->pnames[m->rest_idx]);
+}
+/* The rest's type by the join so far */
+static int spliced_rest_apply(Compiler *c, Scope *m) {
+  LocalVar *rp = m->rest_idx >= 0 && m->pnames[m->rest_idx] ? scope_local(m, m->pnames[m->rest_idx]) : NULL;
+  if (!rp || rp->rbs_seeded) return 0;
+  TyKind j = m->rest_splice_join;
+  TyKind want = j == TY_INT || j == TY_FLOAT || j == TY_STRING ? ty_array_of(j) : TY_POLY_ARRAY;
+  /* (only this rule's own types go back: another rule's narrowing stays) */
+  if (rp->type == want || (want == TY_POLY_ARRAY && rp->type != TY_INT_ARRAY && rp->type != TY_FLOAT_ARRAY &&
+                           rp->type != TY_STR_ARRAY)) return 0;
+  slot_rule(c, rp, want, -1, "a spliced method's rest holds what its calls pass");
+  return 1;
+}
+/* A call that binds m without laying its arguments out one by one (a
+   forward, a zsuper): the rest stays boxed */
+static int spliced_rest_poison(Compiler *c, Scope *m) {
+  if (m->rest_idx < 0 || m->rest_splice_join == TY_POLY) return 0;
+  m->rest_splice_join = TY_POLY;
+  return spliced_rest_apply(c, m);
+}
+static int spliced_rest_join(Compiler *c, int call_id, int mi, const int *argv, const ArgLayout *L) {
+  const NodeTable *nt = c->nt;
+  Scope *m = &c->scopes[mi];
+  if (m->rest_splice_join == TY_POLY) return 0;
+  if (!spliced_rest_scope_ok(c, mi) || nt_kind(nt, call_id) != NK_CallNode || L->gather || L->rest_kwh >= 0)
+    return spliced_rest_poison(c, m);
+  TyKind j = m->rest_splice_join;
+  for (int s = 0; s < L->pos_argc && j != TY_POLY; s++) {
+    if (!rest_arg_laid(c, m, argv, L, s)) continue;
+    NodeKind ak = nt_kind(nt, argv[s]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_ForwardingArgumentsNode) { j = TY_POLY; break; }
+    TyKind t = infer_type(c, argv[s]);
+    if (t == TY_UNKNOWN) continue;
+    if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING) || value_may_be_range(c, argv[s])) { j = TY_POLY; break; }
+    j = j == TY_UNKNOWN || j == t ? t : TY_POLY;
+  }
+  if (j == m->rest_splice_join) return spliced_rest_apply(c, m);
+  m->rest_splice_join = j;
+  spliced_rest_apply(c, m);
+  return 1;
+}
+
 static int widen_rest_arg_arrays(Compiler *c, Scope *m, const int *argv, const ArgLayout *L) {
   const NodeTable *nt = c->nt;
   LocalVar *rp = m->pnames[m->rest_idx] ? scope_local(m, m->pnames[m->rest_idx]) : NULL;
@@ -13904,6 +13991,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
            (!encl->pnames[lead] || strncmp(encl->pnames[lead], "__fwd_", 6) != 0)) lead++;
     if (lead >= encl->nparams) lead = 0;  /* no __fwd_ slot: forward all */
     int n = m->nparams < encl->nparams - lead ? m->nparams : encl->nparams - lead;
+    changed |= spliced_rest_poison(c, m);
     for (int k = 0; k < n; k++) {
       /* a splat param gathers the rest, an Array by construction, which no
          one forwarded value types */
@@ -14189,6 +14277,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
   if (m->rest_idx >= 0 && !cext_scope(c, mi)) {
     wbas_share_step(&changed, &any_changed);
     changed |= widen_rest_arg_arrays(c, m, argv, &L);
+    changed |= spliced_rest_join(c, call_id, mi, argv, &L);
   }
   arg_layout_free(&L);
   /* Keyword arguments: match KeywordHashNode elements to named params. */
@@ -16008,7 +16097,7 @@ static int zsuper_param_take(LocalVar *dst, LocalVar *src) {
   return 1;
 }
 static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm) {
-  int changed = 0;
+  int changed = spliced_rest_poison(c, pm);
   if (zsuper_kw_positional(c, s, pm))
     for (int i = 0; i < pm->nparams; i++) {
       if (i == pm->rest_idx || !pm->pnames[i]) continue;

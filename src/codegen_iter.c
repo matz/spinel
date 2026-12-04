@@ -397,8 +397,14 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, i
        pointer of the wrong type, so the rest read back empty (or crashed).
        A keyword hash no parameter takes is its last element, as on the other
        call paths; it was dropped here, `rs(a: 1) { }` binding `[]`. */
-    else if (L->from[i] == ARG_REST)
-      emit_rest_pack_kwh(c, i, L->rest_argc - m->npost_rest, argv, L->rest_kwh, b);
+    else if (L->from[i] == ARG_REST) {
+      /* (typed from the calls that splice the method: spliced_rest_join) */
+      LocalVar *rp = scope_local(m, m->pnames[i]);
+      TyKind rt = rp ? rp->type : TY_POLY_ARRAY;
+      if ((rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || rt == TY_STR_ARRAY) && L->rest_kwh < 0 && !L->gather)
+        emit_rest_pack_typed(c, rt, i, L->rest_argc - m->npost_rest, argv, b);
+      else emit_rest_pack_kwh(c, i, L->rest_argc - m->npost_rest, argv, L->rest_kwh, b);
+    }
     /* a post, from the end of the call's arguments */
     else if (m->rest_idx >= 0 && i > m->rest_idx && i <= m->rest_idx + m->npost_rest)
       emit_arg_or_default(c, m, i, L->from[i] == ARG_NODE ? argv[L->arg[i]] : -1, b);

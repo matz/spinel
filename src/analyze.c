@@ -6040,9 +6040,8 @@ static unsigned char *ie_live_nodes(const NodeTable *nt) {
 }
 
 static void ie_rself_mark_literals(Compiler *c) {
-  static int done;
   const NodeTable *nt = c->nt;
-  if (done++) return;
+  if (c->an.ie_rself_done++) return;
   /* the live tree's literals only: through a detached container's
      `class_eval do ... end` (its statements now a class body's own) the
      body's ivar write became another self's reflective set */

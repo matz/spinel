@@ -829,10 +829,6 @@ void comp_free(Compiler *c) {
     free(c->ffi_sources[i].val);
   }
   free(c->ffi_sources);
-  free(c->scope_ret.has);
-  c->scope_ret.has = NULL;
-  c->scope_ret.nscopes = 0;
-  c->scope_ret.built = 0;
   if (c->stmt_wr.names)
     for (int i = 0; i < c->stmt_wr.cap; i++) free(c->stmt_wr.names[i]);
   free(c->stmt_wr.names); free(c->stmt_wr.state); free(c->stmt_wr.mark);
@@ -5909,8 +5905,7 @@ static void ret_build(Compiler *c) {
   const int *rets = nt_nodes_of_kind(nt, NK_ReturnNode, &nr);
   for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
     int u = rets[i];
-    Scope *sc = comp_scope_of(c, u);
-    int si = sc ? (int)(sc - c->scopes) : -1;
+    int si = scope_index_of_node(c, u);
     if (si < 0 || si >= ns) continue;
     c->ret_ix.next[u] = c->ret_ix.head[si];
     c->ret_ix.head[si] = u;

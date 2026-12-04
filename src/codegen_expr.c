@@ -4435,20 +4435,26 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
         if (comp_is_writer(wi, inm + 1) && !((wi->is_struct || wi->is_data) && mi >= 0 && mi < wi->nmembers))
           res = "instance-variable";
       }
-      for (int kk = 0; kk < nt->count && !res; kk++) {
-        NodeKind kt_k = nt_kind(nt, kk);
-        /* `@x ||= v` writes it on its first run, as a plain write does */
-        if ((kt_k == NK_InstanceVariableWriteNode || kt_k == NK_InstanceVariableOrWriteNode) &&
-            inm && nt_str(nt, kk, "name") && sp_streq(nt_str(nt, kk, "name"), inm))
-          res = "instance-variable";
-        /* a reflective `instance_variable_set(:@x, v)` writes it too */
-        if (kt_k == NK_CallNode && inm && nt_str(nt, kk, "name") &&
-            sp_streq(nt_str(nt, kk, "name"), "instance_variable_set")) {
+      /* `@x ||= v` writes it on its first run, as a plain write does */
+      if (inm && !res) {
+        static const NodeKind ivwk[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode };
+        for (int ki = 0; ki < 2 && !res; ki++) {
+          NT_FOREACH_KIND(nt, ivwk[ki], kk) {
+            const char *kn = nt_str(nt, kk, "name");
+            if (kn && sp_streq(kn, inm)) { res = "instance-variable"; break; }
+          }
+        }
+      }
+      /* a reflective `instance_variable_set(:@x, v)` writes it too */
+      if (inm && !res) {
+        NT_FOREACH_KIND(nt, NK_CallNode, kk) {
+          const char *kn = nt_str(nt, kk, "name");
+          if (!kn || !sp_streq(kn, "instance_variable_set")) continue;
           int san; const int *sav = nt_call_args(nt, kk, &san);
           const char *sn = NULL;
           if (san == 2 && nt_kind(nt, sav[0]) == NK_SymbolNode) sn = nt_str(nt, sav[0], "value");
           else if (san == 2 && nt_kind(nt, sav[0]) == NK_StringNode) sn = nt_str(nt, sav[0], "content");
-          if (sn && sp_streq(sn, inm)) res = "instance-variable";
+          if (sn && sp_streq(sn, inm)) { res = "instance-variable"; break; }
         }
       }
       /* a class-level ivar (a class method's, a class body's, the top
@@ -4511,11 +4517,14 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
         else if (gn[2]) res = "global-variable";
       }
       if (is_load_path_global(gn) || is_loaded_features_global(gn)) res = "global-variable";
-      for (int kk = 0; kk < nt->count && !res; kk++) {
-        NodeKind kt_k = nt_kind(nt, kk);
-        if ((kt_k == NK_GlobalVariableWriteNode || kt_k == NK_GlobalVariableOperatorWriteNode) &&
-            gn && nt_str(nt, kk, "name") && sp_streq(nt_str(nt, kk, "name"), gn))
-          res = "global-variable";
+      if (gn && !res) {
+        static const NodeKind gvwk[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOperatorWriteNode };
+        for (int ki = 0; ki < 2 && !res; ki++) {
+          NT_FOREACH_KIND(nt, gvwk[ki], kk) {
+            const char *kn = nt_str(nt, kk, "name");
+            if (kn && sp_streq(kn, gn)) { res = "global-variable"; break; }
+          }
+        }
       }
     }
     else if (nt_kind_is_constant(vk) &&

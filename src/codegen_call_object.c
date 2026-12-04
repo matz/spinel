@@ -2897,7 +2897,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       int bsci = ty_object_class(bsrt);
       /* (an include of Kernel on the chain that surely runs brings Kernel's methods back: the Object arms serve
          them, as for any class) */
-      if (bsci >= 0 && class_is_blank_slate(c, bsci) && elab_class_includes_kernel(c, bsci)) bsci = -1;
+      /* (an object's singleton class has the includes of the object's class) */
+      if (bsci >= 0 && class_is_blank_slate(c, bsci) &&
+          elab_class_includes_kernel(c, singleton_visible_ci(c, bsci))) bsci = -1;
       if (bsci >= 0 && class_is_blank_slate(c, bsci) && nt_int(nt, id, "defined_ask", 0) &&
           call_target(c, id, bsci, bsnm, 0, NULL) < 0)
         return emit_blank_slate_defined_ask(c, id, bsrecv, bsci, b);
@@ -2922,7 +2924,10 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           char head[200]; snprintf(head, sizeof head, "%s '%s' for an instance of ", bsv ? "undefined local variable or method" : "undefined method", bsnm);
           buf_printf(b, "sp_raise_cls(\"%s\", ", bsv ? "NameError" : "NoMethodError");
           if (!anon_class_text(c, bsci, NULL, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, bscn);
-          buf_printf(b, "); %s; })", default_value_from_compiler(c, repr_of(c, id).as_ty));
+          /* (the value of a call with no type of its own is read as a box: `r = yield` over this block) */
+          Repr bsr = repr_of(c, id);
+          buf_printf(b, "); %s; })", bsr.kind == RK_BOXED || ty_is_unknown_or_void(bsr.as_ty)
+                                       ? "sp_box_nil()" : default_value_from_compiler(c, bsr.as_ty));
         }
         return 1;
       }

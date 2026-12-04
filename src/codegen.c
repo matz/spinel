@@ -19724,7 +19724,9 @@ static void emit_user_binop_dispatch(Compiler *c, Buf *b) {
     "!=",
     /* and the element read, which a boxed `r[k] ||= v` / `r[k] += v` reads
        through sp_poly_index_poly */
-    "[]", NULL };
+    "[]",
+    /* and a pattern's own ===, which a boxed match asks (sp_poly_case_eq: any?(pat), grep, `when *arr`) */
+    "===", NULL };
   emit_user_op_dispatch(c, b, "sp_user_binop_dispatch", uops, 1);
 }
 /* Generate sp_user_eql_dispatch, the same table for eql? alone: uniq and the
@@ -26903,7 +26905,7 @@ static void emit_toplevel_fns(Compiler *c, Buf *body) {
    switch: no call stands behind it, so the table is asked with no site)? */
 static int class_has_user_binop(Compiler *c, int k) {
   static const char *const uops[] = {
-    "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^", "==", "[]", NULL };
+    "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^", "==", "[]", "===", NULL };
   /* A class that defines a #coerce needs the table for its COMPARISONS too:
      the protocol routes `5 < obj` to the boxed entry, which reaches the
      class through this hook. Only for such a class, though -- an ordinary

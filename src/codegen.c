@@ -9327,6 +9327,12 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
   { int lblk = nt_ref(c->nt, create, "block");
     NodeKind lbk = nt_kind(c->nt, lblk);
     if (lbk == NK_BlockNode && a_block_is_lifted(c, create))
+      return proc_body_has_return(c, nt_ref(c->nt, lblk, "body"));
+    /* So does a boxed receiver's `each { }` whose block also runs as a proc
+       beside its inline walk, for a collector's Enumerator the value may be
+       (an_block_in_collector_arm): a `return` in that proc leaves for the
+       method around the call, as the inline walk's does. */
+    if (lbk == NK_BlockNode && an_block_in_collector_arm(c, create))
       return proc_body_has_return(c, nt_ref(c->nt, lblk, "body")); }
   /* A Hash.new default block lowered to a proc runs when a key is missing,
      under whatever reads the hash: its `return` leaves the home frame too. */

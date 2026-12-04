@@ -944,7 +944,11 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
   }
   ElabPos at = { .e = -1, .file = f, .top = -1, .frame = -1, .rep = -1, .list = -1, .kind = EP_NEW }, rp = at;
   at.list = st;   /* the top-level statements are the elements of the root's list */
-  if (site) { at.may = rp.may = at.fmay = rp.fmay = site->may; at.partial = rp.partial = at.fpartial = rp.fpartial = site->partial; }
+  if (site) {
+    unsigned char smay = site->may || site->skip || site->unsure;
+    at.may = rp.may = at.fmay = rp.fmay = smay;
+    at.partial = rp.partial = at.fpartial = rp.fpartial = site->partial;
+  }
   int e = lr_add(w, root, &rp);
   w->r->st[e].last = e;
   w->r->st[e].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
@@ -7166,7 +7170,7 @@ void elab_program(Compiler *c, struct HostStep *h) {
   sp_timing_end(t0, "an_elab_record", "");
 }
 
-static int lr_applied(Compiler *c, const LrDef *v);
+static int lr_applied(Compiler *c, const LrHist *h, const LrDef *v);
 
 /* A define_method in a builder's block (`S = Struct.new(:a) do ... end`)
    that the load phase does not apply whenever the block runs
@@ -7665,6 +7669,48 @@ static int lr_late_defs_beside_open(Compiler *c, const LrVers *x, const LrHist *
   }
   return 0;
 }
+static int lr_may_dominates(const LoadRecord *r, const LrDef *v, LoadPoint p);
+/* Does placed region-0 may version v of history h belong to a class/side that
+   may already exist without v running (a conditional require, a conditional
+   reopening of an existing or builtin class, main, or a condition inside a
+   class body)? Excludes desugar_conditional_defs arms (cond_arm) and versions
+   unconditionally inside a class whose sole opening is that same frame. */
+static int lr_version_may_lack(Compiler *c, const LrHist *h, const LrDef *v) {
+  LoadRecord *r = c->lrec;
+  if (!v || !v->may || v->body || v->unplaced || v->absent) return 0;
+  if (v->arm1 || nt_int(c->nt, v->node, "cond_arm", 0) || nt_int(c->nt, v->node, "cond_dispatch", 0) ||
+      nt_int(c->nt, v->node, "cond_lone_disp", 0)) return 0;
+  const LrStmt *st = lr_stmt_of(r, v->node);
+  if (!st || st->region != 0) return 0;
+  if (v->may == LR_MAY_IN || st->fmay || st->fpartial) return 1;
+  if (!h || h->a < 0) return 1;
+  if (h->a >= c->nclasses || c->classes[h->a].core_slot >= 0 || c->classes[h->a].is_builtin_const) return 1;
+  const LrClass *kc = lr_class(r, h->a);
+  if (!kc || kc->nopen != 1 || kc->vconst) return 1;
+  int d = c->classes[h->a].def_node;
+  if (d < 0 || kc->open[0].node != d) return 1;
+  return st->frame < 0 || r->st[st->frame].node != d;
+}
+/* The first version of history h that is sure to have run from its point on
+   (not may, not partial, not an extent's, not an undef or removal), or NULL. */
+static const LrDef *lr_first_sure_version(Compiler *c, const LrHist *h) {
+  for (int j = 0; j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (!lr_is_version(v) || v->kind == LR_UNDEF || v->kind == LR_REMOVE) continue;
+    if (v->may || lr_version_extent(c, h, v) || elab_point_partial(c, v->node)) continue;
+    return v;
+  }
+  return NULL;
+}
+/* Does some placed defining may version of history h dominate point p? */
+static int lr_hist_may_dominates(const LoadRecord *r, const LrHist *h, LoadPoint p) {
+  for (int j = 0; j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (!lr_is_version(v) || v->kind == LR_UNDEF || v->kind == LR_REMOVE || !v->may || v->body || v->unplaced || v->absent) continue;
+    if (lr_may_dominates(r, v, p)) return 1;
+  }
+  return 0;
+}
 /* Is the late bit asked of history h of x's name, one of nh histories
    that hold a version (lr_late_make)? */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) {
@@ -7676,7 +7722,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
   /* (a class side's body word: a reader of the name reads its cells or bars the word, lr_cside_unfollowed, so a
      call takes the face entry, ct_face_for, whichever readers answer from the table) */
   if (cside && lr_body_word_of(h)) return 1;
-  int extent = lr_version_extent(c, h, fv) || lr_body_word_of(h);
+  int extent = lr_version_extent(c, h, fv) || lr_body_word_of(h) || lr_version_may_lack(c, h, fv);
   /* (a program that defines respond_to_missing? answers its presence readers, and on the class side its lists too,
      from the tables, which no cell tells: a body's version a reader there names is not late, so the guard and the
      call it guards answer alike; a reader of the cells there, with respond_to_missing? as its else, makes this go) */
@@ -7801,17 +7847,28 @@ static void lr_late_make(Compiler *c) {
     }
     ElabWindow w;
     int win = -1;   /* the node's window: not opened yet, none, or open */
-    int all = (r->refl_cell_list & 1) && list_cells_shape(c->nt, id) == 1;   /* (a class-side list asks every name it may list) */
+    int ls = r->refl_cell_list ? list_cells_shape(c->nt, id) : 0;
+    int ch = (r->refl_cell_list & 4) && list_chain_shape(c->nt, id);
+    int all = (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
     for (int k = 0; k < (all ? r->nvers : nn); k++) {
       LrVers *x = all ? &r->vers[k] : lr_vers(r, nm[k]);
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
-        if (y->late != 1 || (all && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a)))) continue;
-        LoadPoint q = elab_point_of(c, lr_first_version(y)->node);
-        if (q.region < 0) continue;
+        if (y->late != 1) continue;
+        if (all) {
+          if (ls == 1 && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a))) continue;
+          if ((ls == 2 || ch) && (y->b || !lr_version_may_lack(c, y, lr_first_version(y)))) continue;
+        }
+        const LrDef *fv = lr_first_version(y);
+        int may_lack = lr_version_may_lack(c, y, fv);
+        const LrDef *sv = may_lack ? lr_first_sure_version(c, y) : fv;
+        LoadPoint q = sv ? elab_point_of(c, sv->node) : (LoadPoint){ -1, -1, -1 };
+        if (!may_lack && q.region < 0) continue;
         if (win < 0) win = elab_call_window(c, id, &w) == ELAB_YES;
         if (!win) break;
-        if (w.from.region == q.region && w.from.seq < q.seq) { y->late = x->late = 2; x->pend--; }
+        int before = sv ? (q.region >= 0 && ((w.from.region == q.region && w.from.seq < q.seq) || (may_lack && w.from.region != q.region)))
+                        : 1;
+        if (before && (!may_lack || !lr_hist_may_dominates(r, y, w.from))) { y->late = x->late = 2; x->pend--; }
       }
     }
   }
@@ -16183,7 +16240,7 @@ static int lr_def_arg_runs(Compiler *c, const LrDef *v) {
 }
 /* Does the registration apply entry v as the load phase ends
    (lr_stmt_applied, at v's point now) */
-static int lr_applied(Compiler *c, const LrDef *v) {
+static int lr_applied(Compiler *c, const LrHist *h, const LrDef *v) {
   LoadRecord *r = elab_fresh(c);
   if (v->absent || v->unplaced == LR_UNPLACED_LATER) return 0;
   LrStmt f;
@@ -16194,6 +16251,10 @@ static int lr_applied(Compiler *c, const LrDef *v) {
     return lr_def_applied(c, v->node, &whole, v->unplaced, v->may);
   }
   if (v->kind == LR_DEF || v->kind == LR_DEFINE_METHOD) return lr_def_applied(c, v->node, s, v->unplaced, v->may);
+  if ((v->kind == LR_READER || v->kind == LR_WRITER) && lr_version_may_lack(c, h, v)) {
+    int a = lr_stmt_applied(s, v->unplaced, v->may);
+    return a == 1 ? 2 : a;
+  }
   if (lr_word_runs(c, v, s)) {   /* (the names it reaches, its statement's partial run aside: lr_word_reach) */
     LrStmt whole = *s;
     whole.fpartial = 0;
@@ -16214,7 +16275,7 @@ static int lr_surface_of(Compiler *c, const LrHist *h, ElabSurface *s) {
   for (int j = 0; j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if (v->body && v->kind <= LR_VIS && v->kind != LR_UNDEF && v->kind != LR_REMOVE) bvis = v->vis, body = body < 0 ? v->node : body;
-    int ap = v->kind > LR_VIS ? 0 : lr_applied(c, v);
+    int ap = v->kind > LR_VIS ? 0 : lr_applied(c, h, v);
     if (!ap) continue;
     s->node = v->node;
     if (v->kind != LR_UNDEF && v->kind != LR_REMOVE) {
@@ -16250,7 +16311,7 @@ static void lr_open_make(Compiler *c) {
     for (int j = h->n - 1; j >= 0 && !h->open; j--) {
       const LrDef *v = &h->v[j];
       if (v->kind > LR_REMOVE) continue;
-      int ap = lr_applied(c, v);
+      int ap = lr_applied(c, h, v);
       if (ap == 1) break;
       LrStmt f;
       const LrStmt *s = lr_form_stmt(c, v->node, &f);
@@ -16275,7 +16336,7 @@ int elab_history_absent(Compiler *c, int cls, int sg, const char *name) {
   if (!h) return 0;
   lr_open_make(c);
   for (int j = 0; h->open && j < h->n; j++)
-    if (lr_is_version(&h->v[j]) && lr_applied(c, &h->v[j]) == 1) return 0;
+    if (lr_is_version(&h->v[j]) && lr_applied(c, h, &h->v[j]) == 1) return 0;
   return h->open;
 }
 
@@ -16355,7 +16416,7 @@ ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
       if (!(mask >> d->kind & 1)) continue;
       /* (a body's module_function copy: the method it makes, whose version cell tells whether it is there yet; none
          where the body never runs) */
-      int ap = d->body && d->kind == LR_COPY ? (lr_run_points(c), lr_def_from(c->lrec, d->body) != LR_NEVER) : lr_applied(c, d);
+      int ap = d->body && d->kind == LR_COPY ? (lr_run_points(c), lr_def_from(c->lrec, d->body) != LR_NEVER) : lr_applied(c, h, d);
       if (ap != 1 && !(ap == 2 && (mask & ELAB_ENTRY_MAY))) continue;
       v = lr_grow(v, &cap, k, sizeof *v);
       v[k++] = (LrEntryKey){ { h->a, h->b, d->kind, d->node, h->name, d->target, d->scope, d->body != 0 }, elab_sort_key(c, d->node),
@@ -16420,7 +16481,7 @@ static int lr_attr_last_kind(Compiler *c, const LrHist *h, int *attr) {
   for (int j = 0; h && j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if (!lr_is_version(v)) continue;
-    if (c && (v->kind == LR_UNDEF || v->kind == LR_REMOVE || lr_applied(c, v) != 1)) continue;
+    if (c && (v->kind == LR_UNDEF || v->kind == LR_REMOVE || lr_applied(c, h, v) != 1)) continue;
     *attr |= v->kind == LR_READER || v->kind == LR_WRITER;
     last = v->kind;
   }
@@ -16448,13 +16509,13 @@ static int lr_attr_placed_may(Compiler *c, const LrDef *d) {
 }
 
 /* (an accessor's version under a run-time condition of a class body, lr_applied 2) */
-static int lr_cond_accessor(Compiler *c, const LrDef *d) {
-  return (d->kind == LR_READER || d->kind == LR_WRITER) && !d->body && lr_applied(c, d) == 2;
+static int lr_cond_accessor(Compiler *c, const LrHist *h, const LrDef *d) {
+  return (d->kind == LR_READER || d->kind == LR_WRITER) && !d->body && lr_applied(c, h, d) == 2;
 }
 /* (does history h hold one?) */
 static int lr_hist_cond_accessor(Compiler *c, const LrHist *h) {
   for (int j = 0; j < h->n; j++)
-    if (lr_is_version(&h->v[j]) && lr_cond_accessor(c, &h->v[j])) return 1;
+    if (lr_is_version(&h->v[j]) && lr_cond_accessor(c, h, &h->v[j])) return 1;
   return 0;
 }
 /* See analyze.h. */
@@ -16550,7 +16611,7 @@ static int lr_accessor_in(Compiler *c, int cls, const char *name, int depth) {
   for (int m = k->nprepended_mods - 1; node < 0 && depth < 16 && m >= 0; m--)
     node = lr_accessor_in(c, k->prepended_mods[m], name, depth + 1);
   for (int j = h ? h->n - 1 : -1; node < 0 && j >= 0; j--)
-    if ((h->v[j].kind == LR_READER || h->v[j].kind == LR_WRITER) && lr_applied(c, &h->v[j]) == 1) node = h->v[j].node;
+    if ((h->v[j].kind == LR_READER || h->v[j].kind == LR_WRITER) && lr_applied(c, h, &h->v[j]) == 1) node = h->v[j].node;
   for (int m = k->nincluded_mods - 1; node < 0 && depth < 16 && m >= 0; m--)
     node = lr_accessor_in(c, k->included_mods[m], name, depth + 1);
   return node;

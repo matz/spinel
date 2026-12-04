@@ -1,0 +1,10 @@
+[NoMethodError, :from_mod_if]
+[NoMethodError, :from_and]
+[NoMethodError, :from_case]
+[NoMethodError, :from_while]
+[NoMethodError, :from_val_while]
+[NoMethodError, :from_each]
+[NoMethodError, :from_zero_times]
+[NoMethodError, :from_rescue]
+[NoMethodError, :from_mid_while]
+:mid_while

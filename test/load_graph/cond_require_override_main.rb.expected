@@ -1,0 +1,6 @@
+:base
+:base
+:base
+:b
+[NoMethodError, :from_case]
+[NoMethodError, :from_while]

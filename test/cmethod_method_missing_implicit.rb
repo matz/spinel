@@ -1,0 +1,63 @@
+# A call of a class method no class defines reaches the class's own
+# method_missing, as CRuby's does: `def self.method_missing` and one in a
+# `class << self`, on the class itself, a subclass and a module, with
+# arguments, keywords and a block, and its super raises CRuby's NoMethodError.
+class Ctx
+  def restricted_mode? = true
+  def get_var(name, default = nil) = "var:#{name}:#{default.inspect}"
+  def with_opts(a, mode: :plain) = "opts:#{a}:#{mode}"
+  def each_two = [yield(1), yield(2)]
+end
+
+class Builtins
+  def self.context = (@context ||= Ctx.new)
+  def self.own = :own
+
+  def self.method_missing(name, *args, **kwargs, &block)
+    ctx = context
+    if ctx.respond_to?(name)
+      kwargs.empty? ? ctx.send(name, *args, &block) : ctx.send(name, *args, **kwargs, &block)
+    else
+      super
+    end
+  end
+end
+
+class Sub < Builtins
+end
+
+class Own
+  class << self
+    def method_missing(name, *args)
+      name == :a ? [:a, args] : super
+    end
+  end
+end
+
+module Mod
+  def self.method_missing(name, *args)
+    "mod:#{name}:#{args.size}"
+  end
+end
+
+p Builtins.own
+p Builtins.restricted_mode?
+p Builtins.get_var("HOME")
+p Builtins.get_var("X", 3)
+p Builtins.with_opts(1, mode: :fancy)
+p Builtins.each_two { |x| x * 10 }
+p Sub.restricted_mode?
+p Own.a(1, 2)
+p Mod.anything(1, 2, 3)
+
+[
+  [:builtins, -> { Builtins.nope }],
+  [:sub, -> { Sub.nope(1) }],
+  [:own, -> { Own.b }],
+].each do |tag, fn|
+  begin
+    fn.call
+  rescue NoMethodError => e
+    puts "#{tag}: #{e.message} | #{e.name.inspect} | #{e.args.inspect} | #{e.receiver.inspect}"
+  end
+end

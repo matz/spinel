@@ -46780,6 +46780,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_super_method_missing", desugar_super_method_missing(c));   /* super no method above answers -> method_missing(:name, args, &blk) */
     ch |= AN_PASS("desugar_self_kernel_call", desugar_self_kernel_call(c));         /* self.puts(a) Kernel answers on every self -> puts(a) */
     ch |= AN_PASS("desugar_bare_main_split", desugar_bare_main_split(c));           /* m(a) in Object's method -> (self.equal?(main) ? m(a) : m(a)) */
+    ch |= AN_PASS("desugar_missing_cmethod_calls", desugar_missing_cmethod_calls(c)); /* K.m(a) no class method answers, K's own method_missing -> K.method_missing(:m, a) */
     ch |= AN_PASS("desugar_missing_method_calls", desugar_missing_method_calls(c));   /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
     ch |= AN_PASS("desugar_dynamic_send", desugar_dynamic_send(c));             /* recv.send(var, a) -> static name dispatch */
     ch |= AN_PASS("desugar_dynamic_method", desugar_dynamic_method(c));

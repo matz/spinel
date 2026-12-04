@@ -382,7 +382,8 @@ static int def_drops_value(const NodeTable *nt, int d) {
    defined? or a respond_to? probe that asks about it without running it. A
    method's own last value is used, as its callers' (not followed to them),
    except an initialize's, which `new` drops. */
-int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
+static int node_value_used_in_body(Compiler *c, const int *par, int v) {
+  const NodeTable *nt = c->nt;
   VpUp up;
   VpUpKind ended = vp_climb(nt, par, v, SUPER_CLIMB, &up);
   if (super_modifier_in_expression(nt, par, v, up.node, ended)) return 1;
@@ -421,12 +422,13 @@ int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
   }
   case NK_BlockNode: {
     int call = vp_up_block_call(nt, par, &up);
-    const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
-    static const char *const it[] = { "each", "each_with_index", "each_index", "times", "upto",
-                                      "downto", "step", "loop", "each_slice", "each_cons",
-                                      "reverse_each", "tap", NULL };
-    for (int k = 0; cn && it[k]; k++)
-      if (sp_streq(cn, it[k])) return 0;
+    if (call < 0) return 1;
+    if (cplan_block_value_ignored(c, call)) return 0;
+    const char *cn = nt_str(nt, call, "name");
+    if (cn && sp_streq(cn, "tap")) {
+      int tg[CPT_MAX], n = cplan_entries(c, call, tg, CPT_MAX);
+      if (n == 0) return 0;
+    }
     return 1;
   }
   default:
@@ -514,7 +516,7 @@ void refuse_super_init_value(Compiler *c) {
       if (!s || s->is_cmethod || s->class_id < 0 || !s->name || !sp_streq(s->name, "initialize")) continue;
       if (cplan_super_target(c, v, s0, NULL) < 0) continue;
       if (!par) par = comp_parent_map(c);
-      if (!node_value_used_in_body(nt, par, v)) continue;
+      if (!node_value_used_in_body(c, par, v)) continue;
       comp_scope_batch_end();   /* (a refusal does not come back here) */
       unsupported_feature(c, v, "unsupported value of `super` in initialize: initialize is compiled to "
                                 "return nothing, so the parent's last value is not there to answer "
@@ -540,7 +542,7 @@ void refuse_initialize_call_value(Compiler *c) {
     if (in && !comp_scope_may_run(c, (int)(in - c->scopes))) continue;
     if (comp_ntype(c, id) == TY_NIL || !cplan_init_call_void(c, id)) continue;
     if (!par) par = comp_parent_map(c);
-    if (!node_value_used_in_body(nt, par, id)) continue;
+    if (!node_value_used_in_body(c, par, id)) continue;
     unsupported_feature(c, id, "unsupported value of a call of initialize: initialize is compiled to return "
                                "nothing, so its last value is not there to answer (see docs/limitations.md)");
   }

@@ -4849,8 +4849,19 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
     int ar = nw ? ver_call_arity(c, id, ci, 0, name, tm) : c->scopes[tm].nparams;
     int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
     if (ix >= 0 && c->ver_entries[ix].scope >= 0 && !ver_entry_spliced_only(c, id, c->ver_entries[ix].scope)) {
-      *m = (MethodLookup){ .kind = ML_METHOD, .def_class = ci };
-      return c->ver_entries[ix].scope;
+      /* (a span-only entry has no absent else arm: a site proved absent
+         falls through to the absent path, and one that may meet none notes
+         it so ver_late_make adds the else arm) */
+      int skip = 0;
+      if (nw && !c->ver_entries[ix].absent) {
+        int unplaced = elab_in_unplaced_block(c, id);
+        if (!unplaced && new_init_absent(c, id, ci, name)) skip = 1;
+        else if (new_init_meets_none(c, id, ci)) ver_absent_note(c, ci, 0, name, tm, ar, 0, 0, VF_NONE);
+      }
+      if (!skip) {
+        *m = (MethodLookup){ .kind = ML_METHOD, .def_class = ci };
+        return c->ver_entries[ix].scope;
+      }
     }
   }
   *m = (MethodLookup){ .kind = tm >= 0 ? ML_TABLE : ML_NONE, .why = MLW_UNASKED, .def_class = dc };
@@ -4943,8 +4954,12 @@ int cplan_init_call_void(Compiler *c, int id) {
   if (!is_initialize_name(nm)) return 0;
   int r = nt_ref(c->nt, id, "receiver"), cls = -1;
   if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) {
-    const Scope *s = comp_scope_of(c, id);
-    if (s && !s->is_cmethod) cls = s->class_id;
+    int iec = ie_class_of(c, id);
+    if (iec >= 0) cls = iec;
+    else {
+      const Scope *s = comp_scope_of(c, id);
+      if (s && !s->is_cmethod) cls = s->class_id;
+    }
   }
   else if (ty_is_object(comp_ntype(c, r))) cls = ty_object_class(comp_ntype(c, r));
   int stamped = nt_str(c->nt, id, "vis_enforce") != NULL;
@@ -19459,6 +19474,7 @@ static int ver_init_else_kind(Compiler *c, int cls, const int *to, int nv, int b
   MethodLookup ml = { .def_class = -1 };
   if (cplan_super_target(c, -1, &c->scopes[to[nv - 1]], &ml) >= 0) return VK_SUPER;
   if (behind) return VK_KEEP;
+  if (class_is_exc_reopen(c, cls)) return VK_KEEP;
   if (!ml.bowner || is_basic_object_name(ml.bowner)) return VK_INIT;
   return class_is_exc_subclass(c, cls) || builtin_owner_kind(ml.bowner) == BOWN_STRUCT ? VK_SUPER : VK_KEEP;
 }
@@ -20997,7 +21013,8 @@ void ver_entries_build(Compiler *c) {
        call may build (ver_ctor_classes) */
     int own = -1, ck = ct_version_named(c, "initialize") ? ver_ctor_classes(c, id, &own) : VCB_NONE;
     if (ck != VCB_NONE) {
-      for (int k = 0; k < c->nclasses; k++)
+      int k0 = ck == VCB_CLASS ? own : 0, k1 = ck == VCB_CLASS ? own + 1 : c->nclasses;
+      for (int k = k0 < 0 ? 0 : k0; k < k1 && k < c->nclasses; k++)
         if (ver_ctor_builds(c, id, ck, own, k)) {
           ver_need(c, id, "initialize", k, CT_NOFACE, &o);
           if (!(nni & (nni - 1))) ni = sp_xrealloc(ni, sizeof *ni * 2 * (size_t)(nni ? 2 * nni : 1));

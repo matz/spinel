@@ -1,0 +1,18 @@
+"m"
+true
+ArgumentError
+"boom"
+ZeroDivisionError
+Time
+1
+Proc
+Thread
+Exception
+Rational
+Complex
+Fiber
+StandardError
+KeyError
+1
+Foo
+[NameError, "uninitialized constant Nope"]

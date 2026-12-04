@@ -17407,6 +17407,39 @@ static int errno_body_path(const NodeTable *nt, const int *par, int b, char *buf
   size_t l = strlen(buf);
   return snprintf(buf + l, n - l, "::%s", own) < (int)(n - l);
 }
+/* Can the program define a method const_get, by a way the program writes
+   that a later pass may turn into one: a def of the name; define_method or
+   define_singleton_method with the literal const_get or a computed first
+   argument; alias_method or `alias` whose new name is const_get or
+   computed; or send, public_send or __send__ whose first argument is
+   :define_method, :define_singleton_method, :alias_method or computed. */
+static int rsc_may_define_const_get(const NodeTable *nt, int n0) {
+  for (int m = 0; m < n0; m++) {
+    NodeKind mk = nt_kind(nt, m);
+    if (mk == NK_DefNode && sp_streq(nt_str(nt, m, "name"), "const_get")) return 1;
+    if (mk == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, m, "new_name");
+      const char *nv = nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL;
+      if (!nv || sp_streq(nv, "const_get")) return 1;
+      continue;
+    }
+    if (mk != NK_CallNode) continue;
+    const char *dn = nt_str(nt, m, "name");
+    if (!dn) continue;
+    int def = sp_streq(dn, "define_method") || sp_streq(dn, "define_singleton_method") || sp_streq(dn, "alias_method");
+    int snd = sp_streq(dn, "send") || sp_streq(dn, "public_send") || sp_streq(dn, "__send__");
+    if (!def && !snd) continue;
+    int dan = 0; const int *dav = nt_call_args(nt, m, &dan);
+    const char *dl = dan >= 1 && dav ? sym_or_str_literal(nt, dav[0]) : NULL;
+    if (dan >= 1 && !dl) return 1;
+    if (!dl) continue;
+    if (def && sp_streq(dl, "const_get")) return 1;
+    if (snd && (sp_streq(dl, "define_method") || sp_streq(dl, "define_singleton_method") || sp_streq(dl, "alias_method")))
+      return 1;
+  }
+  return 0;
+}
+
 /* Resolves the path sp (rooted when r is 1) read inside body ctx (-1 at the
    top level) to the path of a class or module body in g_ew_bodies, as
    CRuby looks it up through the enclosing bodies first; 0 when none
@@ -17615,13 +17648,28 @@ int desugar_root_scoped_constants(Compiler *c) {
   }
   /* a program's own `def const_get` may answer the call: -1 until asked */
   int user_cg = -1;
+  /* (the builtin classes' rewrite below is left out where the program may
+     define const_get by any way it writes: rsc_may_define_const_get) */
+  int user_cg_any = -1;
   for (int id = 0; id < n0; id++) {
     const char *cm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     int args = cm && sp_streq(cm, "const_get") ? nt_ref(nt, id, "arguments") : -1;
+    if (args >= 0 && user_cg_any < 0) user_cg_any = rsc_may_define_const_get(nt, n0);
     if (args >= 0 && user_cg < 0) {
       user_cg = 0;
-      for (int m = 0; m < n0 && !user_cg; m++)
-        user_cg = nt_kind(nt, m) == NK_DefNode && sp_streq(nt_str(nt, m, "name"), "const_get");
+      /* (a def, or a define_method / define_singleton_method with the
+         literal name, which a later pass makes a method) */
+      for (int m = 0; m < n0 && !user_cg; m++) {
+        NodeKind mk = nt_kind(nt, m);
+        if (mk == NK_DefNode) user_cg = sp_streq(nt_str(nt, m, "name"), "const_get");
+        else if (mk == NK_CallNode) {
+          const char *dn = nt_str(nt, m, "name");
+          int dan = 0; const int *dav = nt_call_args(nt, m, &dan);
+          const char *dl = dan >= 1 && dav ? sym_or_str_literal(nt, dav[0]) : NULL;
+          user_cg = dn && dl && (sp_streq(dn, "define_method") || sp_streq(dn, "define_singleton_method")) &&
+                    sp_streq(dl, "const_get");
+        }
+      }
     }
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     const char *cn = an == 1 ? sym_or_str_literal(nt, av[0]) : NULL;
@@ -17638,8 +17686,16 @@ int desugar_root_scoped_constants(Compiler *c) {
       changed = 1;
       continue;
     }
-    /* (a builtin module CRuby defines at boot, Errno or Signal, reads the same way) */
-    if (!cn || !(comp_is_wellknown_const(cn) || (!user_cg && is_builtin_toplevel_const(cn) && is_builtin_module_name(cn))) ||
+    /* (a builtin module or class CRuby defines at boot, Errno, Signal or StandardError, reads the same way:
+       a module's name as the rooted path where a class or module body
+       defines it, `M::Signal = 42`, and a class's name at the top level
+       where no class or module body defines it or the receiver's name:
+       `String::Time = 42` makes String.const_get(:Time) 42, and a module's
+       own `class Object` makes Object.const_get(:Time) that class's NameError) */
+    if (!cn || !rn || !(comp_is_wellknown_const(cn) ||
+                 (!user_cg && is_builtin_toplevel_const(cn) &&
+                  (is_builtin_module_name(cn) ||
+                   (!user_cg_any && !rsc_shadowed(names, nn, cn) && !rsc_shadowed(names, nn, rn))))) ||
         !builtin_class_id(rn) || sp_streq(rn, "BasicObject")) continue;
     nt_node_set_type(nt, id, rsc_shadowed(names, nn, cn) ? "ConstantPathNode" : "ConstantReadNode");
     nt_node_set_str(nt, id, "name", cn);

@@ -9919,12 +9919,12 @@ int elab_main_history_marked(Compiler *c, const char *name, const char *mark) {
 }
 ElabStamp elab_stamp(Compiler *c) {
   const LoadRecord *r = c->lrec;
-  ElabStamp s = { c->nt->version, 0, 0, 0, 0 };
-  if (r) { s.rec = r->ver; s.nhist = r->nhist; s.ncls = r->ncls; s.recorded = r->recorded; }
+  ElabStamp s = { c->nt->version, 0, 0, 0, 0, 0 };
+  if (r) { s.rec = r->ver; s.nhist = r->nhist; s.ncls = r->ncls; s.recorded = r->recorded; s.building = r->ext_building; }
   return s;
 }
 int elab_stamp_same(ElabStamp a, ElabStamp b) {
-  return a.nt == b.nt && a.rec == b.rec && a.nhist == b.nhist && a.ncls == b.ncls && a.recorded == b.recorded;
+  return a.nt == b.nt && a.rec == b.rec && a.nhist == b.nhist && a.ncls == b.ncls && a.recorded == b.recorded && a.building == b.building;
 }
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LoadRecord *r = c->lrec;
@@ -11853,14 +11853,19 @@ static void lr_ext_time(Compiler *c, const int *par, int n, int i) {
    (lr_rta_bind; an in-place block's row, lr_ext_time); LR_NEVER otherwise.
    A block is sure at its call's statement, and the code nested in that
    statement may run before the require does: the file is sure only past
-   the statement's last point, with no one run. A require of a set of files
-   (set) is sure for each only where the set is one file per word of the
-   `each` or `each_with_index` block over a literal Array of Strings it
-   stands in directly (prog_load_per_word: not a
-   set a path pattern names), so it runs every one of them where that
-   block, sure and the outermost body (a block with a body around it is
-   never sure), runs for every word: one with no break, next, throw or
-   other early exit anywhere in it (lr_jumps) */
+   the statement's last point, with no one run. Sure is of a run that gets
+   past the require: one whose path names no file of the program raises
+   LoadError, and the code a rescue or ensure around it runs, or an exit
+   hook, is never sure. So a require that may name one file only (a pattern
+   one file fits, a set of words only one of which names a file) is sure as
+   a literal require is: past it, it loaded that file. A require of a set of
+   several files (set) is sure for each only where the set is one file per
+   word of the `each` or `each_with_index` block over a literal Array of
+   Strings it stands in directly (prog_load_per_word: not a set a path
+   pattern names, which loads one of them), so it runs every one of them
+   where that block, sure and the outermost body (a block with a body
+   around it is never sure), runs for every word: one with no break, next,
+   throw or other early exit anywhere in it (lr_jumps) */
 static int lr_load_sure(Compiler *c, const int *par, int n, int load, int o, int set, int *bind) {
   LoadRecord *r = c->lrec;
   const LrStmt *q = lr_stmt_of(r, load);
@@ -11906,7 +11911,7 @@ static void lr_region_time(Compiler *c, const int *par, int n) {
     int o = lr_ext_around(r, nt, par, n, l), ofrom = o >= 0 ? r->ext[o].from : 0, ocount = o >= 0 ? r->ext[o].count : LR_CNT_ONCE;
     int stmt = l < r->n && r->at[l] >= 0 ? lr_ext_stmt(r, r->at[l]) : 0, bind = -1, again = is_load_name(nt_str(nt, l, "method"));
     if (ocount == LR_CNT_ZERO || ofrom == LR_NEVER || stmt == LR_NEVER) continue;   /* (a load no run reaches) */
-    int from = stmt > ofrom ? stmt : ofrom, sure = open ? LR_NEVER : lr_load_sure(c, par, n, l, o, nc > 1, &bind);
+    int from = stmt > ofrom ? stmt : ofrom, sure = open ? LR_NEVER : lr_load_sure(c, par, n, l, o, nc > 1, &bind);   /* (nc 1: past the require its one file has run, lr_load_sure) */
     if (open) lr_region_load(any, from, LR_NEVER, -1, again);
     for (int k = 0; !open && k < (nc ? nc : 1); k++) {
       int f = nc ? prog_load_cand(nt, l, k) : tf;

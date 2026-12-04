@@ -1015,8 +1015,11 @@ int elab_main_history_marked(Compiler *c, const char *name, const char *mark);
 int elab_kernel_def_vis_at(Compiler *c, int node, const char *name);
 /* The state of the record and the node table an answer of elab_chain_versions
    was read from: a kept answer holds while the stamp does (the table's
-   version, and the record's made-ness, size and map). */
-typedef struct { unsigned nt, rec; int nhist, ncls, recorded; } ElabStamp;
+   version, and the record's made-ness, size and map). Made-ness counts the
+   extents' build: while it runs no version is ordered by an extent yet
+   (elab_version_extent answers a method body's alone), so an answer kept
+   then does not hold once the extents are made. */
+typedef struct { unsigned nt, rec; int nhist, ncls, recorded, building; } ElabStamp;
 ElabStamp elab_stamp(Compiler *c);
 int elab_stamp_same(ElabStamp a, ElabStamp b);
 /* can the program run code the record has not seen: a load whose target

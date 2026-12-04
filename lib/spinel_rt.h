@@ -17191,6 +17191,12 @@ static sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
     if (!sp_rbval_is_string(ed)) return 0;
     return sp_srange_cover(r, sp_rbval_string_bytes(ed) ? sp_rbval_string_bytes(ed) : sp_str_empty);
   }
+  /* a program object's own === answers (a `def ===(x)`), past which Object#=== calls == */
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0 && sp_user_binop_hook) {
+    sp_bool h = FALSE;
+    sp_RbVal r = sp_user_binop_hook("===", pat, e, &h);
+    if (h) return sp_poly_truthy(r);
+  }
   /* Equality reads String handles directly; a program's == keeps its
      original argument when Object#=== calls it. */
   return sp_poly_rb_equal(pat, e);

@@ -11445,12 +11445,6 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
             buf_printf(b, "({ sp_FloatArray *_t%d = ", ta); emit_expr(c, inner, b);
             buf_printf(b, "; _t%d && sp_FloatArray_include(_t%d, _t%d); })", ta, ta, t);
             break;
-          case TY_POLY_ARRAY:
-            buf_printf(b, "({ sp_PolyArray *_t%d = ", ta); emit_expr(c, inner, b);
-            buf_printf(b, "; _t%d && sp_PolyArray_include(_t%d, ", ta, ta);
-            emit_boxed(c, pred, b);
-            buf_puts(b, "); })");
-            break;
           default:
             /* any other value (a Range, a boxed one) spreads at run time
                as the case-as-value form does: a Range as its to_a, which

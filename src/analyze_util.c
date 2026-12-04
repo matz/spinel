@@ -1030,6 +1030,15 @@ int const_node_match_class_or_named(Compiler *c, int node) {
     k = comp_builtin_class_named(c, n);
     return const_path_builtin_other(c, node, k) ? -1 : k;
   }
+  /* A class alias of the program (`App::Busy = Lib::Busy`) whose read may run
+     before its assignment (LocalVar.const_early: a computed const_get, say)
+     is not resolved above; the read's own presence test raises the
+     NameError, and the arm matches the class the alias table gives it, not
+     the alias's name, which no class carries. */
+  { const char *key = const_key_at(c, node);
+    LocalVar *lv = key ? comp_const_at(c, node) : NULL;
+    k = lv && lv->const_early ? resolve_class_alias_id(c, key) : -1;
+    if (k >= 0) return const_path_builtin_other(c, node, k) ? -1 : k; }
   char path[512] = "";
   if (nt_kind(c->nt, node) == NK_ConstantPathNode) const_path_written(c->nt, node, path, sizeof path);
   k = path[0] ? comp_class_at_ruby_path(c, path) : -1;

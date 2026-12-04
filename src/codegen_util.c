@@ -8329,6 +8329,29 @@ void scope_arity_kw_suffix(Compiler *c, const Scope *m, char *out, size_t n) {
   if (!m || m->def_node < 0) return;
   arity_kw_suffix(c, nt_ref(c->nt, m->def_node, "parameters"), out, n);
 }
+/* "missing keyword: :b" / "missing keywords: :b, :d" for method scope `m`
+   called with no keyword: each required keyword of its definition. 0 when
+   it has none. */
+int scope_missing_kw_message(Compiler *c, const Scope *m, char *out, size_t n) {
+  out[0] = 0;
+  if (!m || m->def_node < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int pn = nt_ref(nt, m->def_node, "parameters");
+  if (pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode) pn = nt_ref(nt, pn, "parameters");
+  if (pn < 0) return 0;
+  int nk = 0; const int *kws = nt_arr(nt, pn, "keywords", &nk);
+  char names[400] = "";
+  int count = 0;
+  for (int i = 0; i < nk; i++) {
+    if (!param_is_required_kw(nt, kws[i]) || !nt_str(nt, kws[i], "name")) continue;
+    char ki[200];
+    kw_key_inspect(nt_wname(nt, kws[i]), 1, ki, sizeof ki);
+    kw_names_add(names, sizeof names, &count, ki);
+  }
+  if (!count) return 0;
+  kw_error_message(out, n, "missing", count, names);
+  return 1;
+}
 /* The raise of a count only the run time knows, the C expression `given`,
    as one statement. */
 void emit_arity_raise(Buf *b, const char *given, int min, int max, const char *kw) {

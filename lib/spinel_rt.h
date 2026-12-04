@@ -17613,6 +17613,15 @@ static sp_RbVal sp_enum_walk_step(sp_RbVal v, sp_int i) {
   sp_int j = i - w->walk_base;
   return (j >= 0 && j < w->walk_buf->len) ? w->walk_buf->data[j] : sp_box_nil();
 }
+/* A walk that returns before its generator's end: the generator's fiber is
+   killed, so its ensure blocks run before the call returns. */
+static void sp_enum_walk_close(sp_RbVal v) {
+  sp_Enumerator *w = (sp_Enumerator *)v.v.p;
+  if (w->walk_done) return;
+  sp_Fiber *f = w->fib;
+  w->fib = NULL; w->walk_done = TRUE;
+  sp_enum_run_close(w, f);
+}
 static sp_RbVal sp_enum_walk_at(sp_RbVal v, sp_int i) {
   return sp_enum_step_item(sp_poly_yields_pair(v), sp_enum_walk_step(v, i));
 }
@@ -18425,6 +18434,9 @@ static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w) {
 
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, sp_bool split_on_true);
 static sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v);
+/* any?, all? and none? test what the block answers, or, given no block
+   (a send handing on a method's `&b` that holds nil), the item itself */
+#define SP_PENUM_TEST(blk, v) ((blk) ? sp_penum_call1((blk), (v)) : (v))
 /* delete(key) { |k| } on a boxed Hash or Array: the block answers a key
    that was not there */
 static sp_RbVal sp_poly_delete_key_blk(sp_RbVal recv, sp_RbVal key, sp_Proc *blk) {
@@ -18767,9 +18779,9 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
           case SP_PENUM_EACH_WITH_INDEX: sp_penum_call2(blk, a, sp_box_int(i)); break;
           case SP_PENUM_FIND: if (sp_poly_truthy(sp_penum_call1(blk, a))) return a; break;
           case SP_PENUM_FIND_INDEX: if (sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_int(i); break;
-          case SP_PENUM_ANY: if (sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_bool(TRUE); break;
-          case SP_PENUM_ALL: if (!sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_bool(FALSE); break;
-          case SP_PENUM_NONE: if (sp_poly_truthy(sp_penum_call1(blk, a))) return sp_box_bool(FALSE); break;
+          case SP_PENUM_ANY: if (sp_poly_truthy(SP_PENUM_TEST(blk, a))) { sp_enum_walk_close(walk); return sp_box_bool(TRUE); } break;
+          case SP_PENUM_ALL: if (!sp_poly_truthy(SP_PENUM_TEST(blk, a))) { sp_enum_walk_close(walk); return sp_box_bool(FALSE); } break;
+          case SP_PENUM_NONE: if (sp_poly_truthy(SP_PENUM_TEST(blk, a))) { sp_enum_walk_close(walk); return sp_box_bool(FALSE); } break;
           case SP_PENUM_MAP: sp_PolyArray_push(mapped, sp_penum_call1(blk, a)); break;
           case SP_PENUM_COUNT: if (sp_poly_truthy(sp_penum_call1(blk, a))) k++; break;
         }
@@ -18906,7 +18918,7 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
       return sp_box_nil();
     case SP_PENUM_ANY: case SP_PENUM_ALL: case SP_PENUM_NONE: {
       for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
-        int t = sp_poly_truthy(sp_penum_call1(blk, SP_PENUM_AT(i)));
+        int t = sp_poly_truthy(SP_PENUM_TEST(blk, SP_PENUM_AT(i)));
         if (op == SP_PENUM_ANY && t) return sp_box_bool(TRUE);
         if (op == SP_PENUM_ALL && !t) return sp_box_bool(FALSE);
         if (op == SP_PENUM_NONE && t) return sp_box_bool(FALSE);

@@ -12637,6 +12637,31 @@ static int range_end_nonnum_value(Compiler *c, int n) {
   return r.hit;
 }
 static int range_end_reads_poly_elem(Compiler *c, int n);
+/* Is n an element read of an Array literal whose elements are all Integer
+   literals or nil (`[1, nil][i]`)? It is an Integer or nil, which the
+   Integer representation holds (and a Rational other end truncates in, where
+   the boxed Range refuses it). */
+static int range_elem_of_int_literal(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || vp_one(nt, n, VPS_NONE | VP_PARENS_ONLY, &n) != VP1_NODE || nt_kind(nt, n) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, n, "receiver");
+  if (recv < 0 || vp_one(nt, recv, VPS_NONE | VP_PARENS_ONLY, &recv) != VP1_NODE || nt_kind(nt, recv) != NK_ArrayNode)
+    return 0;
+  int ne = 0;
+  const int *els = nt_arr(nt, recv, "elements", &ne);
+  if (ne == 0) return 0;
+  for (int i = 0; i < ne; i++)
+    if (nt_kind(nt, els[i]) != NK_IntegerNode && nt_kind(nt, els[i]) != NK_NilNode) return 0;
+  return 1;
+}
+/* Is node n inside the subtree of node anc? */
+static int range_end_within(const NodeTable *nt, int n, int anc) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int d = 0; par && n >= 0 && d < 4096; n = par[n], d++)
+    if (n == anc) return 1;
+  return 0;
+}
+static int range_end_asking;
 static int range_end_no_number(Compiler *c, int node) {
   if (node < 0) return 0;
   const ClsSet *s = cls_fact_node(c, node);
@@ -12660,8 +12685,14 @@ static int range_end_no_number(Compiler *c, int node) {
     /* an element of a container of boxed values (`lo = a[i]`), or a value
        typed a Float or a String (`lo = 0.5; lo = 1 if c`): the Integer
        representation holds neither */
-    if (val >= 0 && range_end_reads_poly_elem(c, val)) return 1;
-    TyKind vt = val >= 0 ? infer_type(c, val) : TY_UNKNOWN;
+    if (val >= 0 && range_end_reads_poly_elem(c, val) && !range_elem_of_int_literal(c, val)) return 1;
+    /* (a write whose value holds this end, `w += io.syswrite(s.byteslice(w..))`,
+       or one met again while a write's type is asked, is not asked: its
+       type asks this Range's, which asks it again) */
+    if (val < 0 || range_end_within(nt, node, val) || range_end_asking) continue;
+    range_end_asking = 1;
+    TyKind vt = infer_type(c, val);
+    range_end_asking = 0;
     if (vt == TY_FLOAT || vt == TY_STRING) return 1;
   }
   return 0;

@@ -1,0 +1,11 @@
+1
+#<data x=1, y=2>
+3
+12
+[:w, :h]
+"n"
+3
+[1, 2]
+Class
+Array
+"undefined method 'define' for class String"

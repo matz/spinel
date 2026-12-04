@@ -7858,6 +7858,45 @@ static int cvb_defined_value(Compiler *c, int id) {
   }
   return 0;
 }
+/* The call a record builder on a value leaves to the dispatch past its
+   Data or Struct arm (desugar_class_value_record_builders), on a Class value
+   no class answers: CRuby's NoMethodError for the value, after the
+   arguments are evaluated, where the dispatch of a class value refuses the
+   call at compile time. 1 if it was replaced. */
+static int cvr_unanswered(Compiler *c, int id, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || infer_type(c, recv) != TY_CLASS ||
+      !cvb_class_unanswered(c, nm)) return 0;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  char head[160];
+  snprintf(head, sizeof head, "undefined method '%s' for ", nm);
+  int base = nt->count;
+  int em = ast_str(nt, head);
+  nt_node_set_int(nt, em, "disp_recv_desc", 1);
+  int ea = nt_new_node(nt, "ArrayNode");
+  int *ev = sp_xmalloc(sizeof(int) * (size_t)(argc > 0 ? argc : 1));
+  for (int a = 0; a < argc; a++) ev[a] = nt_clone_subtree(nt, argv[a]);
+  nt_node_set_arr(nt, ea, "elements", ev, argc);
+  free(ev);
+  int rs = disp_raise_parts(c, nm, em, nt_clone_subtree(nt, recv), ea, 0, 0);
+  int body = ast_stmts(nt, &rs, 1);
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_reset_keeping_arm(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  nt_node_set_int(nt, id, "node_line", line);
+  nt_node_set_int(nt, id, "node_file", file);
+  comp_grow_node_arrays(c);
+  /* (no call stands at id now: an inference binding of it is dropped) */
+  if (c->ucall_inf && id < c->node_cap) c->ucall_inf[id] = (UCallInf){ -1, -1, UC_NONE };
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+    nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);   /* runs where the call stood (lr_unplaced) */
+  }
+  return 1;
+}
 int desugar_class_value_builtin_cmethod(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int bval[32], nb = -1, changed = 0, n0 = nt->count;
@@ -7866,6 +7905,10 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
+    if (nt_int(nt, id, "cvr_split", 0)) {
+      if (cvr_unanswered(c, id, nm)) changed = 1;
+      continue;
+    }
     /* what cvb_split turns down by the tree and the name alone, ahead of
        the receiver's inference: asked of every call each round, that was
        most of this pass */

@@ -44256,6 +44256,125 @@ int desugar_send_class_makers_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(ntm, id, "arguments", nrest > 0 ? na : -1);
   return 1;
 }
+/* `v.define(:a)`, `v.new(:a, :b)` on a value that may hold Data or Struct
+   (an Array's element, a parameter, a call's answer): the record class the
+   builder makes is a class of the program, made where `Data.define` or
+   `Struct.new` is written on the constant, before any receiver's type is
+   known, so the value's call reached a dispatch that knows no such method.
+   Where the program reads the builtin as a value, the call becomes
+
+     (__cvr = v; __cvr.equal?(Data) ? Data.define(:a) : __cvr.define(:a))
+
+   the class made at the first arm, and anything else answering the call as
+   written. Only member names written as Symbols (or Strings, for define);
+   a block goes with both arms. */
+static int cvr_reads[2];   /* the program reads Data, Struct as a value (the gate's) */
+static const char *const cvr_builtin[2] = { "Data", "Struct" };
+static const char *const cvr_method[2] = { "define", "new" };
+int desugar_class_value_record_builders_gate(Compiler *c, LowerCtx *lc) {
+  const NodeTable *nt = c->nt;
+  cvr_reads[0] = cvr_reads[1] = 0;
+  unsigned char *not_held = sp_xcalloc((size_t)lc->n0 + 1, 1);   /* a receiver or a class test's operand: no value that holds the builtin */
+  int own[2] = { 0, 0 };
+  for (int id = 0; id < lc->n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_CallNode) {
+      int r = nt_ref(nt, id, "receiver");
+      if (r >= 0 && r < lc->n0) not_held[r] = 1;
+      /* nor the operand of a class test (`x.is_a?(Data)`), which hands
+         the builtin to no receiver */
+      const char *cn = nt_str(nt, id, "name");
+      if (cn && (sp_streq(cn, "is_a?") || sp_streq(cn, "kind_of?") || sp_streq(cn, "instance_of?") ||
+                 sp_streq(cn, "==") || sp_streq(cn, "!=") || sp_streq(cn, "===") || sp_streq(cn, "equal?") ||
+                 sp_streq(cn, "<") || sp_streq(cn, "<=") || sp_streq(cn, ">") || sp_streq(cn, ">="))) {
+        int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+        for (int i = 0; i < ac; i++) if (av[i] < lc->n0) not_held[av[i]] = 1;
+      }
+    }
+    /* `when Data`, `rescue Data` test the class too */
+    if (k == NK_WhenNode) {
+      int cn = 0; const int *cv = nt_arr(nt, id, "conditions", &cn);
+      for (int i = 0; i < cn; i++) if (cv[i] < lc->n0) not_held[cv[i]] = 1;
+    }
+    /* a constant of the program by the name is not the builtin */
+    const char *dn = nt_is_class_or_mod_kind(k) ? class_def_key(c, id)
+                   : k == NK_ConstantWriteNode ? nt_str(nt, id, "name") : NULL;
+    for (int b = 0; dn && b < 2; b++) own[b] |= sp_streq(dn, cvr_builtin[b]);
+  }
+  for (int id = 0; id < lc->n0; id++) {
+    const char *rn = not_held[id] ? NULL : top_level_const_name(nt, id);
+    for (int b = 0; rn && b < 2; b++) cvr_reads[b] |= sp_streq(rn, cvr_builtin[b]) && !own[b];
+  }
+  free(not_held);
+  return cvr_reads[0] || cvr_reads[1];
+}
+/* the builder (0 Data, 1 Struct) call id may be on a value, or -1 */
+static int cvr_builder_of(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  int b = nm && sp_streq(nm, "define") ? 0 : nm && sp_streq(nm, "new") ? 1 : -1;
+  if (b < 0 || !cvr_reads[b] || nt_int(nt, id, "cvr_split", 0) || nt_safe_nav(nt, id)) return -1;
+  int r = nt_ref(nt, id, "receiver");
+  NodeKind rk = nt_kind(nt, r);
+  if (r < 0 || !(rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_GlobalVariableReadNode ||
+                 rk == NK_ClassVariableReadNode || rk == NK_CallNode)) return -1;
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return -1;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (b == 1 && ac == 0) return -1;
+  for (int i = 0; i < ac; i++) {
+    NodeKind ak = nt_kind(nt, av[i]);
+    if (ak != NK_SymbolNode && !(b == 0 && ak == NK_StringNode)) return -1;
+  }
+  return b;
+}
+int desugar_class_value_record_builders_left(Compiler *c, LowerCtx *lc, int id) {
+  return cvr_builder_of(c->nt, id) >= 0;
+}
+int desugar_class_value_record_builders_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int b = cvr_builder_of(nt, id);
+  if (b < 0) return 0;
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  int base = nt->count;
+  char tname[64];
+  snprintf(tname, sizeof tname, "__cvr_%s", comp_node_tag(c, id));
+  int recv = nt_ref(nt, id, "receiver");
+  /* the arm on the constant: a copy of the call, its receiver the builtin */
+  int arm = nt_clone_subtree(nt, id);
+  if (arm < 0) return 0;
+  nt_node_set_ref(nt, arm, "receiver", ast_const_read(nt, cvr_builtin[b]));
+  /* the call as written, on the local, in place */
+  int keep = nt_new_node(nt, "CallNode");
+  if (keep < 0) return 0;
+  nt_node_set_str(nt, keep, "name", cvr_method[b]);
+  nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, tname));
+  nt_node_set_ref(nt, keep, "arguments", nt_ref(nt, id, "arguments"));
+  nt_node_set_ref(nt, keep, "block", nt_ref(nt, id, "block"));
+  nt_node_set_int(nt, keep, "cvr_split", 1);
+  int test = te_call(nt, ast_lvar_read(nt, tname), "equal?", te_args1(nt, ast_const_read(nt, cvr_builtin[b])), -1);
+  nt_mark_builtin_call(nt, test);   /* the compiler's identity test */
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", te_stmts1(nt, keep));
+  int iff = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, iff, "predicate", test);
+  nt_node_set_ref(nt, iff, "statements", te_stmts1(nt, arm));
+  nt_node_set_ref(nt, iff, "subsequent", els);
+  int w = ast_lvar_write(nt, tname, recv);
+  int body[2] = { w, iff };
+  int st = ast_stmts(nt, body, 2);
+  comp_grow_node_arrays(c);
+  for (int k = base; k < nt->count; k++) {
+    if (!nt_int(nt, k, "node_line", 0)) nt_node_set_int(nt, k, "node_line", line);
+    if (!nt_int(nt, k, "node_file", 0)) nt_node_set_int(nt, k, "node_file", file);
+    c->nscope[k] = c->nscope[id];
+  }
+  /* the call's node becomes the parentheses around the two, so what holds
+     it holds them */
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", st);
+  return 1;
+}
+
 /* `send(:attr_accessor, :v)`, `__send__(:define_method, :m) { }`,
    `public_send(:alias_method, :a, :b)` as a statement of a class or module
    body, on self (no receiver, `self.`, or the body's own class by its
@@ -44643,6 +44762,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_PAREN_BLOCK_ARG);
   lower_run(c, &lc, LW_PAREN_OPERANDS);
   lower_run(c, &lc, LW_SEND_CLASS_MAKERS);
+  lower_run(c, &lc, LW_CLASS_VALUE_RECORD_BUILDERS);   /* v.define(:a) -> v.equal?(Data) ? Data.define(:a) : v.define(:a) */
   lower_run(c, &lc, LW_BODY_SEND_DECL);            /* send(:attr_accessor, :v) in a class body -> attr_accessor :v */
   lower_run(c, &lc, LW_BODY_CLASS_EXEC_ARGS);      /* class_exec(7) { |n| .. } in a class body -> class_eval do n = 7; .. end */
   lower_run(c, &lc, LW_SELF_SUPERCLASS);

@@ -498,6 +498,28 @@ no_gsub_enum:
       free(mb.p);
       return 1;
     }
+    /* ...and with the position to start at (`s.match("c", 3)`): the
+       receiver, the pattern and the position run in order, a nil receiver
+       raises once they have, and the source is compiled then */
+    if (are < 0 && ty_is_string(rt) && argc == 2 && comp_ntype(c, argv[0]) == TY_STRING &&
+        comp_ntype(c, argv[1]) == TY_INT && nt_kind(nt, argv[1]) != NK_SplatNode &&
+        nt_ref(nt, id, "block") < 0 && (sp_streq(name, "match?") || sp_streq(name, "match"))) {
+      int mp = sp_streq(name, "match?");
+      int tr = ++g_tmp, ts = ++g_tmp, tp = ++g_tmp;
+      Buf mb; memset(&mb, 0, sizeof mb);
+      buf_printf(&mb, "({ const char *_t%d = ", tr); emit_str_expr(c, recv, &mb);
+      buf_printf(&mb, "; SP_GC_ROOT_STR(_t%d); const char *_t%d = ", tr, ts); emit_str_expr(c, argv[0], &mb);
+      buf_printf(&mb, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", ts, tp); emit_int_expr(c, argv[1], &mb);
+      buf_puts(&mb, "; ");
+      if (!recv_never_nil(c, recv)) { nil_recv_check(name, tr, &mb); buf_puts(&mb, " "); }
+      buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), 0), _t%d, _t%d); })",
+                 mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, ts, tr, tp);
+      if (mp && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, mb.p, b);
+      else if (mp) buf_puts(b, mb.p);
+      else emit_matchdata_as_call(c, id, mb.p, b);
+      free(mb.p);
+      return 1;
+    }
     /* String#match?/#match with a String pattern argument: CRuby treats the
        string as a regexp source (Regexp.new(str)). Compile it at run time.
        (=~ / !~ with a String argument raise TypeError, so are excluded.) */

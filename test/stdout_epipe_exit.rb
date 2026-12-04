@@ -7,6 +7,7 @@ if ENV["SP_EPIPE_EXIT"]
   case ENV["SP_EPIPE_EXIT"]
   when "uncaught" then 100.times { puts "x" * 1000 }
   when "reraise" then begin; 100.times { puts "x" * 1000 }; rescue Errno::EPIPE; raise; end
+  when "sync_syswrite" then STDOUT.sync = true; STDOUT.syswrite("x" * 10)
   when "syswrite" then STDOUT.syswrite("y" * 10)
   when "dollar" then 100.times { $stdout.print "z" * 1000 }
   when "flush" then STDOUT.write("w"); STDOUT.flush
@@ -21,7 +22,7 @@ if ENV["SP_EPIPE_EXIT"]
 end
 
 cmd = RUBY_ENGINE == "spinel" ? [$0] : [ENV["RUBY"] || "ruby", $0]
-%w[uncaught reraise syswrite dollar flush at_exit handmade pipe_end rescued reopened stderr].each do |mode|
+%w[uncaught reraise syswrite sync_syswrite dollar flush at_exit handmade pipe_end rescued reopened stderr].each do |mode|
   r, w = IO.pipe
   r.close   # the reader is gone before the child exists, not racing its first write
   er, ew = IO.pipe

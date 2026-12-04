@@ -1,6 +1,7 @@
 ["uncaught", nil, 13, :quiet]
 ["reraise", nil, 13, :quiet]
 ["syswrite", 1, nil, :reported]
+["sync_syswrite", 1, nil, :reported]
 ["dollar", nil, 13, :quiet]
 ["flush", nil, 13, :quiet]
 ["at_exit", nil, 13, "at_exit ran"]

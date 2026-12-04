@@ -1144,7 +1144,11 @@ static int sp_io_pipe_write_nb(sp_File *f, int fd) {
 /* The socket write path: straight to the descriptor, looping over short
    writes. The stdio stream is never written through, so there is nothing to
    flush and no read/write switching hazard on the shared FILE*. */
-static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) {
+/* op: the operation the error names, "write" for IO#write and the puts
+   family, CRuby's "rb_io_syswrite" for IO#syswrite, whose EPIPE on STDOUT is
+   reported, where IO#write's ends the program by SIGPIPE (sp_exc_signal_of
+   reads the "write - <STDOUT>" tail) */
+static sp_int sp_sock_write_op(sp_File *f, const char *s, size_t n, const char *op) {
   double deadline = n ? sp_io_deadline(f) : -1.0;
   /* the descriptor under a use (sp_io_use), let go only across the parks */
   int fd = fileno(sp_io_use(f));
@@ -1236,7 +1240,7 @@ static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) {
       SP_GC_ROOT_STR(name);
       sp_io_unuse(f);
       errno = e;
-      sp_file_raise_errno("write", name);
+      sp_file_raise_errno(op, name);
     }
     off += (size_t)put;
     if (put > 0 && off < n) deadline = sp_io_deadline(f);
@@ -1244,6 +1248,7 @@ static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) {
   sp_io_unuse(f);
   return (sp_int)n;
 }
+static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) { return sp_sock_write_op(f, s, n, "write"); }
 
 /* Direct write to a regular file's descriptor, bypassing the stdio
    buffer. IO#syswrite is unbuffered: the bytes must reach the file
@@ -1433,7 +1438,9 @@ sp_int sp_File_syswrite(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_G
   SP_IO_OPEN(f);
   sp_io_check_writable(f);
   if (!s) return 0;
-  if (sp_io_write_parks(f)) return sp_sock_write(f, s, n);
+  /* (its error is syswrite's, as CRuby names it: an EPIPE of STDOUT here is
+     reported, not the silent SIGPIPE exit of IO#write's) */
+  if (sp_io_write_parks(f)) return sp_sock_write_op(f, s, n, "rb_io_syswrite");
   return sp_io_write_raw(f, s, n);
 }
 

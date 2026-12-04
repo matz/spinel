@@ -145,12 +145,15 @@ int prog_site_places(const Compiler *c, int id) {
    set): candidate k's file when the parse knows them, or any file of the
    program (open). */
 int prog_load_ncand(const NodeTable *nt, int load) {
-  return is_load_how_set(nt_str(nt, load, "how")) ? (int)nt_int(nt, load, "ncand", 0) : 0;
+  if (!is_load_how_set(nt_str(nt, load, "how"))) return 0;
+  int n = 0;
+  nt_load_cands(nt, load, &n);
+  return n;
 }
 int prog_load_cand(const NodeTable *nt, int load, int k) {
-  char key[32];
-  snprintf(key, sizeof key, "cand_%d", k);
-  return (int)nt_int(nt, load, key, -1);
+  int n = 0;
+  const int *f = nt_load_cands(nt, load, &n);
+  return (k >= 0 && k < n) ? f[k] : -1;
 }
 int prog_load_open(const NodeTable *nt, int load) {
   return is_load_how_set(nt_str(nt, load, "how")) && nt_int(nt, load, "open", 0);

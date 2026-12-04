@@ -23,12 +23,12 @@ end
 cmd = RUBY_ENGINE == "spinel" ? [$0] : [ENV["RUBY"] || "ruby", $0]
 %w[uncaught reraise syswrite dollar flush at_exit handmade pipe_end rescued reopened stderr].each do |mode|
   r, w = IO.pipe
+  r.close   # the reader is gone before the child exists, not racing its first write
   er, ew = IO.pipe
   # the stderr mode's stderr is the unread pipe, its stdout the read one
   pid = mode == "stderr" ? Process.spawn({ "SP_EPIPE_EXIT" => mode }, *cmd, out: ew, err: w)
                          : Process.spawn({ "SP_EPIPE_EXIT" => mode }, *cmd, out: w, err: ew)
   w.close
-  r.close
   ew.close
   err = er.read
   er.close

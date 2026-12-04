@@ -6213,6 +6213,12 @@ int name_is_synth_method(Compiler *c, const char *m) {
     }
     return 0;
   }
+  /* `__bam_<id>`: synthesized wrapper for a builtin/accessor Method object
+     (desugar_builtin_method_obj), known by the bam_sym mark on its DefNode */
+  if (strncmp(m, "__bam_", 6) == 0) {
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (c->scopes[si].def_node >= 0 && nt_str(c->nt, c->scopes[si].def_node, "bam_sym")) return 1;
+  }
   /* a parameter default moved into a method of its own
      (desugar_recursive_param_defaults, #4900): known by the mark on its
      DefNode rather than its name, which the desugar picks so that no method

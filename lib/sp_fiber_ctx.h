@@ -79,8 +79,10 @@ static inline void sp_ctx_make(sp_fiber_ctx *ctx, void *base, size_t size,
      d8..d15 (8). On the first swap the ldp's load entry into x19 (slot 0) and
      sp_ctx_start into lr (x30, slot 11), and `ret` goes to sp_ctx_start, which
      enters entry with lr and fp zero: entry's frame then ends the stack for an
-     unwinder, as the zero above the entry's slot does on x86_64. */
-  void **s = (void **)(top - 160);
+     unwinder, as the zero above the entry's slot does on x86_64. The
+     frame sits 16 bytes below the top: OpenBSD faults a program whose sp
+     is outside a MAP_STACK mapping, and an sp at the top is one past it. */
+  void **s = (void **)(top - 16 - 160);
   for (int i = 0; i < 20; i++) s[i] = 0;
   s[0] = (void *)entry;                  /* x19 */
   s[11] = (void *)sp_ctx_start;          /* x30 (lr) */

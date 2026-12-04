@@ -116,6 +116,9 @@ __asm__(
   ".text\n"
   ".globl " SP_CTX_SYM "\n"
   SP_CTX_SYM ":\n"
+  /* bti c, a landing pad for a call through a PLT (a shared object's) where
+     BTI is enforced (OpenBSD), and a nop elsewhere */
+  "  hint #34\n"
   /* save x19..x30 (12*8) + d8..d15 (8*8) = 160 bytes onto the current stack */
   "  stp x19, x20, [sp, #-160]!\n"
   "  stp x21, x22, [sp, #16]\n"

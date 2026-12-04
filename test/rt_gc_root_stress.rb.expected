@@ -1,0 +1,8 @@
+["alpha", "bravo", "charlie", "delta"]
+["b", "c", "d"]
+["a", "e"]
+[2, 3]
+[1, 4]
+["test/rt_gc_root_stress.rb"]
+"first_elem"
+10

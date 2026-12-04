@@ -903,6 +903,7 @@ size_t sp_io_rbuf_read(sp_File *f, void *buf, size_t n) {
    to free what *buf held. Each turn moves what rbuf holds, up to a "\n",
    so a line longer than rbuf never grows it. */
 ssize_t sp_io_rbuf_getline(sp_File *f, char **buf, size_t *cap) {
+  SP_GC_ROOT(f);
   char *acc = NULL;   /* the line so far, across fills */
   SP_GC_ROOT_STR(acc);
   size_t len = 0, acap = 0;

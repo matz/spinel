@@ -3748,10 +3748,6 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
     slots[0] = i;
     return sp_poly_callable_call(a, 1, slots);
   }
-  /* MatchData#[n] is the nth group, and a match stored in a container reaches
-     the generic index path (#3641) */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_MATCHDATA)
-    return sp_box_nullable_str(sp_MatchData_aref((sp_MatchData *)a.v.p, i));
   /* Struct#[n] is the nth MEMBER in declaration order, not an array index --
      a Struct read out of a poly container reaches here (#3369). */
   if (a.tag == SP_TAG_OBJ && a.cls_id >= 0 && sp_obj_to_h_fn) {
@@ -5412,6 +5408,8 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) {
 }
 
 void sp_poly_arr_writeback(sp_RbVal orig, sp_PolyArray *work) {
+  SP_GC_ROOT_RBVAL(orig);
+  SP_GC_ROOT(work);
   if (orig.tag != SP_TAG_OBJ || !work) return;
   switch (orig.cls_id) {
     case SP_BUILTIN_INT_ARRAY: {
@@ -6723,6 +6721,7 @@ sp_RbVal sp_bm_call_spread(sp_BoundMethod *m, sp_Proc *blk, sp_RbVal arr, int kw
 #endif
 
 sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
+  SP_GC_ROOT(f);
   if (!f || !f->is_sock)
     sp_raise_cls("NoMethodError", sp_sprintf("undefined method '%s' for an instance of %s",
                                              peer ? "peeraddr" : "addr", sp_io_kind_name(f)));
@@ -7543,6 +7542,7 @@ sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
 }
 
 void sp_poly_warn_line(sp_RbVal v, sp_File *f) {
+  SP_GC_ROOT(f);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     /* rooted while its elements render, as sp_poly_warn_text roots it */
     SP_GC_ROOT_RBVAL(v);
@@ -10326,6 +10326,7 @@ sp_SymPolyHash *sp_timev_deconstruct_all(sp_Time t) {
 }
 
 sp_RbVal sp_poly_first(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
   SP_POLY_IO_AS_LINES(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_box_float(sp_frange_first_v((*(sp_FloatRange *)v.v.p)));
   sp_poly_enum_name_chk(v, "first");
@@ -10601,6 +10602,7 @@ sp_Exception *sp_syserr_new_v(sp_int argc, const sp_RbVal *av) {
 void sp_File_puts_val(sp_File *f, sp_RbVal v) {
   /* rooted while it renders: a fresh Array is held by this call alone, and
      an element's to_s allocates; an object answering to_ary is its Array */
+  SP_GC_ROOT(f);
   SP_GC_ROOT_RBVAL(v);
   v = sp_poly_puts_operand(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
@@ -10633,6 +10635,7 @@ sp_int sp_file_delete_splat(sp_RbVal args) {
 }
 
 sp_StrArray *sp_dir_glob_multi(sp_RbVal pats) {
+  SP_GC_ROOT_RBVAL(pats);
   sp_StrArray *out = sp_StrArray_new();
   SP_GC_ROOT(out);
   sp_PolyArray *ps = sp_enum_items_from(pats);
@@ -10716,6 +10719,7 @@ sp_bool sp_orange_include(const sp_ObjRange *r, sp_RbVal v) {
 }
 
 sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm) {
+  SP_GC_ROOT_RBVAL(v);
   if (v.tag != SP_TAG_OBJ) sp_raise_nomethod(sp_nomethod_msg(nm, v));
   if (!(sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
         v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE ||
@@ -10730,15 +10734,22 @@ sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm) {
 }
 
 sp_SymPolyHash *sp_seed_sym_hash_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_SYM_POLY_HASH)
+    return (sp_SymPolyHash *)v.v.p;
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) {
+    SP_GC_ROOT_RBVAL(v);
     sp_PolyArray *pairs = sp_enum_items_from(v);
     SP_GC_ROOT(pairs);
+    sp_SymPolyHash *h = sp_SymPolyHash_new();
+    SP_GC_ROOT(h);
     for (sp_int i = 0; pairs && i < pairs->len; i++) {
-      sp_RbVal k = sp_poly_arr_get(pairs->data[i], 0);
+      sp_RbVal pair = pairs->data[i], k = sp_poly_arr_get(pair, 0);
       if (k.tag != SP_TAG_SYM)
         sp_raise_cls("TypeError",
                      "a Hash[Symbol, ...] parameter was passed a hash with a non-Symbol key");
+      sp_SymPolyHash_set(h, (sp_sym)k.v.i, sp_poly_arr_get(pair, 1));
     }
+    return h;
   }
   return sp_poly_as_sym_hash(v);
 }

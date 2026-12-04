@@ -6842,7 +6842,8 @@ static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int 
   }
   return ntgt;
 }
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target, int *bvis);
+typedef struct { int id, body, cls, sg, vis, fixed; const char *nm, *target; } LrBodyAl;
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target, const LrBodyAl *al, int nal, int *bvis);
 static void lr_body_versions(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -6850,7 +6851,6 @@ static void lr_body_versions(Compiler *c) {
   int nh = 0, ch = 0, nal = 0, cal = 0;
   int *hooked = NULL;
   int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
-  typedef struct { int id, body, cls, sg, vis, fixed; const char *nm, *target; } LrBodyAl;
   LrBodyAl *al = NULL;
   for (int id = 0; id < r->n; id++) {
     int word = lr_body_word(nt, id), call = lr_body_call(c, id), body, cls, sg;
@@ -6923,12 +6923,8 @@ static void lr_body_versions(Compiler *c) {
   /* Second pass for method-body alias / alias_method, after all body def/define_method/attr/vis entries are in
      r->hist: check target fixedness against both r->hist and the other body aliases before recording any, so
      ordering between body aliases never hides a target that another body alias redefines. */
-  for (int i = 0; i < nal; i++) {
-    int clash = 0;
-    for (int j = 0; j < nal && !clash; j++)
-      clash = sp_streq(al[j].nm, al[i].target);
-    al[i].fixed = !clash && lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].target, &al[i].vis);
-  }
+  for (int i = 0; i < nal; i++)
+    al[i].fixed = lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].target, al, nal, &al[i].vis);
   int al_absent = 0;
   for (int i = 0; i < nal; i++) {
     ElabRec x = { c, r, .unplaced = 1, .body = al[i].body };
@@ -10027,11 +10023,11 @@ static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, Ela
 /* Whether a method-body `alias` / `alias_method` target on `(cls, sg)` resolves to a single fixed user method
    (no redefinition, body version, conditional def/mixin, undef, remove, or builtin ahead of it), setting its
    visibility in `*bvis`. */
-typedef struct { Compiler *c; LoadPoint bp; const char *target; int found, ambig, bvis; } LrBaf;
+typedef struct { Compiler *c; LoadPoint bp; const char *target; const LrBodyAl *al; int nal, found, ambig, bvis; } LrBaf;
 static int lr_baf_before(Compiler *c, LoadPoint bp, int node) {
   if (bp.region < 0 || node < 0) return 0;
   LoadPoint p = elab_point_of(c, node);
-  return p.region >= 0 && p.region == bp.region && p.seq < bp.seq && !elab_point_may(c, node);
+  return p.region >= 0 && p.region == bp.region && p.seq < bp.seq && !elab_point_may(c, node) && !elab_point_partial(c, node);
 }
 static int lr_baf_bvis(int vis) {
   return vis == SP_VIS_PRIVATE ? BVIS_PRIVATE : vis == SP_VIS_PROTECTED ? BVIS_PROTECTED : BVIS_PUBLIC;
@@ -10041,8 +10037,15 @@ static int lr_baf_own(void *ud, int cls, int sg) {
   if (b->ambig) return LR_W_STOP;
   LoadRecord *r = b->c->lrec;
   if (lr_opaque_defines(r, cls)) { b->ambig = 1; return LR_W_STOP; }
+  for (int j = 0; j < b->nal; j++)
+    if (b->al[j].cls == cls && b->al[j].sg == sg && sp_streq(b->al[j].nm, b->target)) { b->ambig = 1; return LR_W_STOP; }
   const LrHist *h = lr_hist(r, cls, sg, b->target, 0);
   if (!h || !h->n) return 0;
+  /* Object's reopening and main's top level share one method table: reject conflicting histories. */
+  if (!sg && cls >= 0 && cls == lr_core(r, CORE_OBJECT)) {
+    const LrHist *mh = lr_hist(r, LR_MAIN, 0, b->target, 0);
+    if (mh && mh->n) { b->ambig = 1; return LR_W_STOP; }
+  }
   int ndef = 0, vis = SP_VIS_PUBLIC;
   const LrDef *def = NULL;
   for (int j = 0; j < h->n; j++) {
@@ -10105,8 +10108,8 @@ static int lr_baf_core(void *ud, int core) {
   }
   return 0;
 }
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target, int *bvis) {
-  LrBaf b = { c, elab_point_of(c, body), target, 0, 0, BVIS_PUBLIC };
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target, const LrBodyAl *al, int nal, int *bvis) {
+  LrBaf b = { c, elab_point_of(c, body), target, al, nal, 0, 0, BVIS_PUBLIC };
   LrWalker w = { lr_baf_own, lr_baf_mixin, lr_baf_builtin, NULL, lr_baf_core, lr_baf_mixin, lr_sg_tail_end(target), NULL, lr_baf_skip };
   int rc = !sg && lr_object_table(c, cls) ? lr_walk_object(c, &w, &b, 1, 0) : lr_walk(c, &w, &b, cls, sg, 0);
   if (rc < 0 || b.ambig || !b.found) return 0;

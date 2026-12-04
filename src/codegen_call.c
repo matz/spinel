@@ -17846,8 +17846,14 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                      g_self_deref && sp_streq(g_self_deref, "->"));
       /* (the struct is named by the class's C name: a long name is hashed) */
       const char *dp_cls = dp_self ? c->classes[g_emitting_class_id].c_name : NULL;
+      /* A value-typed class's method holds self by value: the hash takes a
+         heap copy (its box's), which the function reads back by value, as
+         the method's own `self` */
+      const char *dp_val = !dp_self && g_emitting_class_id >= 0 && g_self && sp_streq(g_self, "self") &&
+                           comp_ty_value_obj(c, ty_object(g_emitting_class_id)) ? c->classes[g_emitting_class_id].c_name : NULL;
       buf_printf(pb, "static sp_RbVal _sp_hash_dproc_%s(sp_PolyPolyHash *_self_h, sp_RbVal _key, void *_dproc_self) {\n", dn);
       if (dp_self) buf_printf(pb, "  sp_%s *self = (sp_%s *)_dproc_self; (void)self;\n", dp_cls, dp_cls);
+      else if (dp_val) buf_printf(pb, "  sp_%s self = *(sp_%s *)_dproc_self; (void)self;\n", dp_val, dp_val);
       else buf_puts(pb, "  (void)_dproc_self;\n");
       if (hp) {
         /* a caller's block an inlined method forwards (`Hash.new(&b)`) had
@@ -17891,6 +17897,15 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       ahead_body_leave(c);
       cg_pre_leave(sv_pre); g_self = sv_self;
       buf_puts(pb, "}\n");
+      if (dp_val) {
+        buf_drain_to(&dproc_buf, &g_procs);
+        /* (the copy is rooted across the hash's own allocation, which runs
+           before the constructor stores it) */
+        int tv = ++g_tmp;
+        buf_printf(b, "({ void *_t%d = sp_box_vobj_%s(self).v.p; SP_GC_ROOT(_t%d); "
+                      "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, _t%d); })", tv, dp_val, tv, dn, tv);
+        *out = 1; return 1;
+      }
       buf_drain_to(&dproc_buf, &g_procs);
       if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
       else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);

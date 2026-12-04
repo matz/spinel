@@ -6351,7 +6351,6 @@ static int sp_graph_site_take(int id, const pm_node_t *call) {
       e->open = 0;
     }
     if (e->how == SP_LOAD_SET) {
-      emit_int(id, "ncand", e->ncand);
       if (e->open) emit_int(id, "open", 1);
       if (e->per_word) emit_int(id, "per_word", 1);
       char *dir = strdup(g_flat_sites.g->file[e->from]), *sl = dir ? strrchr(dir, '/') : NULL;   /* the requiring file's directory */
@@ -6359,11 +6358,7 @@ static int sp_graph_site_take(int id, const pm_node_t *call) {
       if (sl) *sl = 0;
       emit_str(id, "dir", dir);
       free(dir);
-      for (int c = 0; c < e->ncand; c++) {
-        char key[32];
-        snprintf(key, sizeof key, "cand_%d", c);
-        emit_int(id, key, e->cand[c]);
-      }
+      if (e->ncand > 0) nt_add_load_cands(out_nt, id, e->cand, e->ncand);
     }
     /* one that names no file: the feature its LoadError names, the path
        as written for a require, from the file's directory for a
@@ -6734,14 +6729,18 @@ static int sp_load_nested_after(const SpLoadGraph *g, const SpLoadEdge *x) {
    no way in: the files of the cycle run only once one of them is entered
    from outside it, and those requires are asked. No for the entry, or past
    a depth of files. */
-static int sp_load_file_after_in(const SpLoadGraph *g, int f, int by, int *asking, int depth) {
+/* CSR incoming-edge index per target file `to`, built once per
+   sp_load_order_build so sp_load_file_after_in scans only edges targeting `f`
+   instead of all `g->nedge` edges on every recursive call. */
+typedef struct { int *off, *edge; } SpLoadInAdj;
+
+static int sp_load_file_after_in(const SpLoadGraph *g, const SpLoadInAdj *adj, int f, int by, int *asking, int depth) {
   enum { DEPTH = 32 };
-  if (f <= 0 || depth >= DEPTH) return 0;
+  if (f <= 0 || f >= g->nfile || depth >= DEPTH) return 0;
   asking[depth] = f;
   int any = 0;
-  for (int e = 0; e < g->nedge; e++) {
-    const SpLoadEdge *y = &g->edge[e];
-    if (y->to != f) continue;
+  for (int i = adj->off[f]; i < adj->off[f + 1]; i++) {
+    const SpLoadEdge *y = &g->edge[adj->edge[i]];
     if (y->how != SP_LOAD_FILE) return 0;
     any = 1;
     if (g->entered[y->from] != -1) {
@@ -6750,14 +6749,13 @@ static int sp_load_file_after_in(const SpLoadGraph *g, int f, int by, int *askin
     }
     int cyc = 0;
     for (int k = 0; k <= depth && !cyc; k++) cyc = asking[k] == y->from;
-    if (!cyc && !sp_load_file_after_in(g, y->from, by, asking, depth + 1)) return 0;
+    if (!cyc && !sp_load_file_after_in(g, adj, y->from, by, asking, depth + 1)) return 0;
   }
   return any;
 }
-static int sp_load_file_after(const SpLoadGraph *g, int f, int by, int depth) {
+static int sp_load_file_after(const SpLoadGraph *g, const SpLoadInAdj *adj, int f, int by) {
   int asking[32];
-  (void)depth;
-  return sp_load_file_after_in(g, f, by, asking, 0);
+  return sp_load_file_after_in(g, adj, f, by, asking, 0);
 }
 static void sp_load_order_build(SpLoadGraph *g) {
   g->entered = malloc(sizeof(int) * (size_t)(g->nfile + 1));
@@ -6766,6 +6764,24 @@ static void sp_load_order_build(SpLoadGraph *g) {
   g->entered[0] = -2;
   for (int b = 0; b < g->nboot; b++) sp_load_enter(g, g->boot[b]);
   for (int i = 0; i < g->gf[0]->nsite; i++) sp_load_enter(g, g->gf[0]->site[i].edge);
+  SpLoadInAdj adj = { calloc((size_t)(g->nfile + 1), sizeof(int)), NULL };
+  if (!adj.off) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  for (int e = 0; e < g->nedge; e++) {
+    int to = g->edge[e].to;
+    if (to >= 0 && to < g->nfile) adj.off[to + 1]++;
+  }
+  for (int f = 0; f < g->nfile; f++) adj.off[f + 1] += adj.off[f];
+  if (adj.off[g->nfile] > 0) {
+    adj.edge = malloc(sizeof(int) * (size_t)adj.off[g->nfile]);
+    int *cur = malloc(sizeof(int) * (size_t)g->nfile);
+    if (!adj.edge || !cur) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+    memcpy(cur, adj.off, sizeof(int) * (size_t)g->nfile);
+    for (int e = 0; e < g->nedge; e++) {
+      int to = g->edge[e].to;
+      if (to >= 0 && to < g->nfile) adj.edge[cur[to]++] = e;
+    }
+    free(cur);
+  }
   /* a file another require may run first is not placed, nor is any file
      only such a file places (not a boot library's: nothing runs before it);
      a require in an unplaced file that runs only after the placing require
@@ -6776,7 +6792,7 @@ static void sp_load_order_build(SpLoadGraph *g) {
       const SpLoadEdge *x = &g->edge[e];
       if (x->how != SP_LOAD_FILE || x->to <= 0 || g->entered[x->to] == -1 || sp_load_by_boot(g, x->to)) continue;
       int by = g->entered[x->to];
-      int from_after = g->entered[x->from] == -1 && sp_load_file_after(g, x->from, by, 0);
+      int from_after = g->entered[x->from] == -1 && sp_load_file_after(g, &adj, x->from, by);
       if ((!from_after && ((!x->top && !sp_load_nested_after(g, x)) || g->entered[x->from] == -1)) ||
           (by >= 0 && g->entered[g->edge[by].from] == -1)) {
         g->entered[x->to] = -1;
@@ -6784,6 +6800,8 @@ static void sp_load_order_build(SpLoadGraph *g) {
       }
     }
   }
+  free(adj.edge);
+  free(adj.off);
 }
 
 /* The places of top-level statement `s` of file `f`, outermost first: each

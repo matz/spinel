@@ -939,6 +939,11 @@ unsigned long long nt_content_hash(const NodeTable *nt) {
       h = nt_hash_bytes(h, nd->a[j].ids, sizeof(int) * (size_t)nd->a[j].n);
     }
   }
+  for (int i = 0; i < nt->nload_cands; i++) {
+    h = nt_hash_bytes(h, &nt->load_cands[i].node, sizeof nt->load_cands[i].node);
+    h = nt_hash_bytes(h, &nt->load_cands[i].n, sizeof nt->load_cands[i].n);
+    h = nt_hash_bytes(h, nt->load_cands[i].files, sizeof(int) * (size_t)nt->load_cands[i].n);
+  }
   return h;
 }
 
@@ -1157,6 +1162,11 @@ int nt_clone_subtree(NodeTable *nt, int root) {
     NodeKind k = nt_kind(nt, base + i);
     if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode)
       nt_node_set_int(nt, base + i, "clone_of", nt_int(nt, list[i], "clone_of", list[i]));
+    if (k == NK_LoadNode && nt->nload_cands) {
+      int nc = 0;
+      const int *cf = nt_load_cands(nt, list[i], &nc);
+      if (nc > 0) nt_add_load_cands(nt, base + i, cf, nc);
+    }
     if (nt_is_lvw_kind(k)) nt->lvw_ver++;
     if (nt_is_const_write_or_hdr_kind(k)) nt->const_ver++;
   }
@@ -1716,6 +1726,51 @@ int nt_autoload_named(const NodeTable *nt, const char *name) {
   return 0;
 }
 
+void nt_add_load_cands(NodeTable *nt, int node, const int *files, int n) {
+  if (n <= 0 || !files) return;
+  int *copy = sp_xmalloc(sizeof(int) * (size_t)n);
+  memcpy(copy, files, sizeof(int) * (size_t)n);
+  int lo = 0, hi = nt->nload_cands;
+  if (hi > 0 && nt->load_cands[hi - 1].node < node) {
+    lo = hi;
+  } else {
+    while (lo < hi) {
+      int mid = lo + (hi - lo) / 2;
+      if (nt->load_cands[mid].node < node) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo < nt->nload_cands && nt->load_cands[lo].node == node) {
+      free(nt->load_cands[lo].files);
+      nt->load_cands[lo].files = copy;
+      nt->load_cands[lo].n = n;
+      return;
+    }
+  }
+  if (nt->nload_cands == nt->cload_cands) {
+    nt->cload_cands = nt->cload_cands ? 2 * nt->cload_cands : 8;
+    nt->load_cands = sp_xrealloc(nt->load_cands, sizeof *nt->load_cands * (size_t)nt->cload_cands);
+  }
+  if (lo < nt->nload_cands)
+    memmove(&nt->load_cands[lo + 1], &nt->load_cands[lo], sizeof *nt->load_cands * (size_t)(nt->nload_cands - lo));
+  nt->load_cands[lo] = (LoadCands){ node, copy, n };
+  nt->nload_cands++;
+}
+
+const int *nt_load_cands(const NodeTable *nt, int node, int *out_n) {
+  int lo = 0, hi = nt->nload_cands;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (nt->load_cands[mid].node < node) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo < nt->nload_cands && nt->load_cands[lo].node == node) {
+    if (out_n) *out_n = nt->load_cands[lo].n;
+    return nt->load_cands[lo].files;
+  }
+  if (out_n) *out_n = 0;
+  return NULL;
+}
+
 void nt_free(NodeTable *nt) {
   if (nt) free(nt->elab_out);
   if (!nt) return;
@@ -1744,6 +1799,8 @@ void nt_free(NodeTable *nt) {
   free(nt->file_roots);
   for (int i = 0; i < nt->nautoloads; i++) { free(nt->autoloads[i].name); free(nt->autoloads[i].path); }
   free(nt->autoloads);
+  for (int i = 0; i < nt->nload_cands; i++) free(nt->load_cands[i].files);
+  free(nt->load_cands);
   free(nt->aux);
   free(nt->counts);
   free(nt->par); free(nt->par_nref);

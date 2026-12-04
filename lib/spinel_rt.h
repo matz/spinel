@@ -4701,9 +4701,15 @@ static SP_INLINE int sp_poly_sizeless_builtin(sp_RbVal v) {
     default: return 0;
   }
 }
+static int sp_poly_root_defines(const char *m);   /* defined below */
 static SP_INLINE sp_RbVal sp_poly_coll_chk(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT ||
       v.tag == SP_TAG_BIGINT || v.tag == SP_TAG_BOOL)
+    sp_raise_poly_nomethod(m, v);
+  /* a Class value has none of these either (its class's own method is
+     dispatched before this), except Module#include? and a class's [] (Hash[],
+     Array[]), and a name a reopened Object or Kernel defines */
+  if (v.tag == SP_TAG_CLASS && strcmp(m, "include?") != 0 && strcmp(m, "[]") != 0 && !sp_poly_root_defines(m))
     sp_raise_poly_nomethod(m, v);
   return v;
 }
@@ -4808,6 +4814,7 @@ static sp_int sp_poly_length_m(sp_RbVal v) {
   { sp_int n = sp_poly_struct_size(v); if (n >= 0) return n; }
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT ||
       v.tag == SP_TAG_BIGINT || v.tag == SP_TAG_BOOL || sp_poly_is_user_obj(v) || sp_poly_sizeless_builtin(v) ||
+      (v.tag == SP_TAG_CLASS && !sp_poly_root_defines("length")) ||
       (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
                                v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
                                v.cls_id == SP_BUILTIN_OBJ_RANGE ||

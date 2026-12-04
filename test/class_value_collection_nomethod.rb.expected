@@ -1,0 +1,16 @@
+first: [:own_first, :no_method, :no_method, 1]
+last: [:no_method, :no_method, :no_method, 2]
+length: [:own_length, :no_method, :no_method, 2]
+size: [:no_method, :no_method, :no_method, 2]
+count: [:no_method, :no_method, :no_method, 2]
+join: [:no_method, :no_method, :no_method, "12"]
+sum: [:no_method, :no_method, :no_method, 3]
+:own_first
+"undefined method 'first' for class Plain"
+"undefined method 'first' for class String"
+1
+:own_length
+"undefined method 'length' for class Plain"
+"undefined method 'length' for class String"
+2
+{1 => 2}

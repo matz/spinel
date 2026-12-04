@@ -5186,7 +5186,8 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
     sp_raise_cls("TypeError", v.v.p && !((sp_TimeRange *)v.v.p)->first ? "can't iterate from NilClass" : "can't iterate from Time");
   { sp_int n = sp_poly_struct_size(v); if (n >= 0) return n; }
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL || v.tag == SP_TAG_FLT ||
-      sp_poly_is_user_obj(v) || sp_poly_sizeless_builtin(v))
+      sp_poly_is_user_obj(v) || sp_poly_sizeless_builtin(v) ||
+      (v.tag == SP_TAG_CLASS && !sp_poly_root_defines("size")))
     sp_raise_poly_nomethod("size", v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) {
     /* a File::Stat rides the handle: its size is the stat's */

@@ -16752,6 +16752,11 @@ int desugar_value_callable_forwards(Compiler *c) {
       pty[0] = ty_hash_key(rt);
       pty[1] = ty_hash_val(rt);
     }
+    else if (rt == TY_STRING && sp_streq(name, "match") && !recv_may_reach_program_method(c, id, rt, name)) {
+      /* String#match's block takes the MatchData (desugar_match_block) */
+      arity = 1;
+      pty[0] = TY_MATCHDATA;
+    }
     else if (rt == TY_STRING && (sp_streq(name, "scrub") || sp_streq(name, "scrub!")) &&
              !recv_may_reach_program_method(c, id, rt, name)) {
       /* String#scrub's block takes each invalid byte sequence and answers
@@ -23495,6 +23500,55 @@ int desugar_scrub_bang_block(Compiler *c) {
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     int body = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, body, "body", stmts, 2);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = encl;
+      nt_node_set_int(nt, j, "node_line", line);
+      nt_node_set_int(nt, j, "node_file", file);
+    }
+    changed = 1;
+  }
+  return changed;
+}
+/* `s.match(pat, pos) { |m| .. }` on a String: the block runs with the
+   MatchData where there is one, and answers in its place, nil where there
+   is none, as `(t = s.match(pat, pos); t && t.then { |m| .. })`. The match
+   emitter has no block form, and answered the MatchData beside a block of
+   another type (a C error). */
+int desugar_match_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (!nm || !sp_streq(nm, "match") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_STRING && rt != TY_STRBUF) continue;
+    int argc = 0; const int *av = call_args(nt, id, &argc);
+    if (argc < 1 || argc > 2) continue;
+    int bad = 0;
+    for (int k = 0; k < argc; k++) if (nt_is_nonpos_arg_kind(nt_kind(nt, av[k]))) bad = 1;
+    if (bad || recv_may_reach_program_method(c, id, rt, nm)) continue;
+    int encl = c->nscope[id];
+    if (encl < 0 || encl >= c->nscopes) continue;
+    int base = nt->count;
+    char tn[64];
+    snprintf(tn, sizeof tn, "_spmb%s", comp_node_tag(c, id));
+    scope_local_intern(&c->scopes[encl], tn);
+    int args[2] = { av[0], argc > 1 ? av[1] : -1 };
+    int md = spl_call(nt, recv, "match", args, argc, -1);
+    nt_pass_flags_copy(nt, md, id);
+    int hold = hwi_lwrite(nt, tn, md, -1);
+    int then = spl_call(nt, hwi_lread(nt, tn), "then", NULL, 0, blk);
+    int both = nt_new_node(nt, "AndNode");
+    nt_node_set_ref(nt, both, "left", hold);
+    nt_node_set_ref(nt, both, "right", then);
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    int body = nt_new_node(nt, "StatementsNode");
+    nt_node_set_arr(nt, body, "body", &both, 1);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
     comp_grow_node_arrays(c);

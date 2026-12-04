@@ -1585,6 +1585,16 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/rbs-seed/nested_array_literal_rows.rb --rbs test/rbs-seed/sig -c --no-line-map -o "$$tmp/nalr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (nested_array_literal_rows: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_Table_s \{/,/^\}/' "$$tmp/nalr.c" | grep -cE 'sp_PtrArray \* iv_(ints|floats);')" = 2 ] || { echo "infer-test: FAIL (a seeded table whose empty rows are pushed into stayed boxed)"; ok=0; }; \
 	else echo "infer-test: nested_array_literal_rows skipped (no rbs parser)"; fi; \
+	if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
+	$(SPINEL) test/renarrow_param_fed_return.rb --strict-rbs -c --no-line-map -o "$$tmp/rpf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (renarrow_param_fed_return: refused under --strict-rbs)"; ok=0; }; \
+	awk '/^struct sp_Node_s \{/,/^\}/' "$$tmp/rpf.c" | grep -q 'sp_float iv_value;' && grep -qE '^static inline .*sp_float sp_Rng_draw\(sp_Rng \*self, sp_float lv_mean, sp_float lv_sd\);$$' "$$tmp/rpf.c" || { echo "infer-test: FAIL (a return boxed through a parameter the re-narrow re-binds stayed boxed)"; ok=0; }; \
+	$(SPINEL) test/renarrow_store_fed_site_floor.rb --strict-rbs -c --no-line-map -o "$$tmp/rsf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (renarrow_store_fed_site_floor: refused under --strict-rbs)"; ok=0; }; \
+	[ "$$(awk '/^struct sp_(Ctx|Forest)_s \{/ { c = $$2 } c && /iv_(resid|pr_buf)/ { print c, $$1; c = "" }' "$$tmp/rsf.c" | tr '\n' ' ')" = "sp_Ctx_s sp_FloatArray sp_Forest_s sp_FloatArray " ] || { echo "infer-test: FAIL (an alias group's site floor set through a store of a value the re-narrow resets stayed general)"; ok=0; }; \
+	else echo "infer-test: renarrow_param_fed_return, renarrow_store_fed_site_floor skipped (no rbs parser)"; fi; \
+	for t in renarrow_site_floor_alias_holds renarrow_site_floor_store_holds; do \
+	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
+	[ "$$(awk '/^struct sp_(Ctx|Forest)_s \{/ { c = $$2 } c && /iv_(resid|buf);/ { print c, $$1; c = "" }' "$$tmp/$$t.c" | tr '\n' ' ')" = "sp_Ctx_s sp_PolyArray sp_Forest_s sp_PolyArray " ] || { echo "infer-test: FAIL ($$t: a site floor that holds for a reason of its own was reset, or what took the site's Array lost its kind)"; ok=0; }; \
+	done; \
 	$(SPINEL) test/table_row_to_mutating_param.rb -c --no-line-map -o "$$tmp/trm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_row_to_mutating_param: -c, a walked row handed to a method storing another kind was refused)"; ok=0; }; \
 	grep -qE '^ +sp_PolyArray \* lv_t1 = NULL;$$' "$$tmp/trm.c" && grep -qE '^ +sp_PtrArray \* lv_t10 = NULL;$$' "$$tmp/trm.c" || { echo "infer-test: FAIL (a table whose walked row a method stores another kind into narrowed, or one whose rows go to no such method stayed boxed)"; ok=0; }; \
 	$(SPINEL) test/table_printed_narrows.rb -c --no-line-map -o "$$tmp/tpn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_printed_narrows: -c)"; ok=0; }; \

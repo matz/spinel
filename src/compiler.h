@@ -1534,6 +1534,11 @@ typedef struct {
      kind of a site by node ([ctr_site_cap]) */
   int *ctr_site_node; TyKind *ctr_site_kind; int nctr_site;
   TyKind *ctr_site_kind_of; int ctr_site_cap;
+  /* (#13615) why a site's floor went general: the scope and the value of the
+     one group local whose own kind it is (LocalVar.why), -1 when no local
+     of the group held it before the join (two kinds that disagree), -2
+     when more than one did or a rule set it */
+  int *ctr_site_why_scope, *ctr_site_why_node;
   unsigned char *ctr_site_excl;   /* (#12009) a site an --rbs-pinned ivar may hold: it is copied there, so no group holds it */
   SP_TY_FIELD TyKind *arr_want;  /* [node_cap] array kind a node takes from its use context
                         rather than from its own contents: an empty `[]`
@@ -2516,6 +2521,9 @@ int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node);
    a string literal, kept by pointer. */
 void slot_rule(Compiler *c, LocalVar *lv, TyKind t, int node, const char *reason);
 void why_reset(SlotWhy *w);
+/* a value made the slot general: its node, the other value it met, the
+   kind before and the kind the value has */
+void why_value(SlotWhy *w, int node, int other, TyKind prev, TyKind then);
 int ty_degraded(TyKind t);   /* poly, or a container of poly */
 extern int g_infer_round;    /* the fixpoint round in progress, for SlotWhy.round */
 LocalVar *scope_local_intern(Scope *s, const char *name);

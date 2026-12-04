@@ -10519,6 +10519,11 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
    (`a.map(&4.method(:fdiv))`, or `&m` on a local holding it): the block's
    call is no site here. */
 enum { BAM_VARIADIC = -2 };
+/* Is blk a bound Method wrapper's own `&__bam_b` (bam_blk_fwd), which the
+   `if (__bam_b)` arm it rides in on proves given? */
+static int splat_bam_block(const NodeTable *nt, int blk) {
+  return blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_int(nt, blk, "fwd_non_nil", 0);
+}
 /* A copy of a split call's receiver, with the classes the call's own receiver can be */
 static int spl_recv_clone(Compiler *c, NodeTable *nt, int recv, int as) {
   int r = nt_clone_subtree(nt, recv);
@@ -35526,9 +35531,12 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   else if (!splat_builtin_range(cnm, &lo, &hi, &variadic)) {
     if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
     /* another builtin name the list above leaves out. A block-carrying
-       call asks the spec's counts too: whether its `&b` rides an arm is
-       the fwd_blk question below, not the range's */
-    else if (!splat_builtin_spec_range(c, id, cnm, &lo, &hi)) return 0;
+       call asks only where its block is a Method wrapper's `&__bam_b`
+       (splat_bam_block), which each arm takes (fwd_blk below); another
+       block keeps the call whole, for the forwards that split it by the
+       block (lower_transform_keys_mapping) */
+    else if ((blk >= 0 && !splat_value_or_block_name(cnm) && !splat_bam_block(nt, blk)) ||
+             !splat_builtin_spec_range(c, id, cnm, &lo, &hi)) return 0;
     else { variadic = 0; spec = 1; }
   }
   /* index, rindex and find_index take a value or a block: the empty splat
@@ -36136,8 +36144,11 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (!listed && splat_constructor_arity(c, nt, id, cnm, NULL) < 0 &&
         !splat_builtin_range(cnm, NULL, NULL, NULL) &&
         !splat_dyn_arm_range(c, id, cnm, nt_ref(nt, id, "block") >= 0, NULL, NULL, NULL) &&
+        /* (a Method wrapper's `&__bam_b` is no bar to the spec's counts
+           either: splat_bam_block) */
         ((nt_ref(nt, id, "block") >= 0 && !splat_value_or_block_name(cnm) &&
-          !splat_static_len_known(c, id, argv[sp_at])) ||
+          !splat_static_len_known(c, id, argv[sp_at]) &&
+          !splat_bam_block(nt, nt_ref(nt, id, "block"))) ||
          !splat_builtin_spec_range(c, id, cnm, NULL, NULL))) continue;
     /* ...but the name has to BE the builtin. A receiverless call to a
        top-level `def count(*args)` is the user's own variadic method, and

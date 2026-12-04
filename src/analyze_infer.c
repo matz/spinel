@@ -11955,7 +11955,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   /* (--share-strings: a constant whose slot is an sp_String * handle reads
      as a String, as the bare ConstantReadNode does: `A::X`'s storage form
      leaked into a yield's site type and a method's return) */
-  if (lv && repr_slot_kind(c, lv) == RK_STRBUF) { *out = TY_STRING; return 1; }
+  if (lv && repr_of_slot(c, lv).handle) { *out = TY_STRING; return 1; }
   if (lv && lv->type != TY_UNKNOWN) { *out = lv->type; return 1; }
   /* A top-level scoped constant `::Name` (no parent) names the same thing as
      the bare constant `Name`; resolve it as a class when it is one so is_a?,
@@ -13223,7 +13223,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     /* a global whose slot is an sp_String * handle (master's own, #3227,
        or the shared one --share-strings assigns) reads as a String, as a
        local's or an ivar's does */
-    return lv ? (repr_slot_kind(c, lv) == RK_STRBUF ? TY_STRING : lv->type) : TY_UNKNOWN;
+    return lv ? (repr_of_slot(c, lv).handle ? TY_STRING : lv->type) : TY_UNKNOWN;
   }
   if (nk == NK_GlobalVariableOperatorWriteNode) {
     /* `$g += v` evaluates to the updated value (the local/ivar op-write forms
@@ -13233,7 +13233,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
     TyKind ct = lv ? lv->type : TY_UNKNOWN;
     TyKind vt = infer_type(c, nt_ref(nt, id, "value"));
-    if (ct == TY_STRING || (lv && repr_slot_kind(c, lv) == RK_STRBUF)) return TY_STRING;   /* a handle slot */
+    if (ct == TY_STRING || (lv && repr_of_slot(c, lv).handle)) return TY_STRING;   /* a handle slot */
     if (ty_is_numeric(ct) && ty_is_numeric(vt))
       return (ct == TY_FLOAT || vt == TY_FLOAT) ? TY_FLOAT : TY_INT;
     return ct != TY_UNKNOWN ? ct : vt;
@@ -13246,7 +13246,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
     LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
     TyKind ct = lv ? lv->type : TY_UNKNOWN;
-    if (lv && repr_slot_kind(c, lv) == RK_STRBUF) return TY_STRING;   /* a handle slot reads as a String */
+    if (lv && repr_of_slot(c, lv).handle) return TY_STRING;   /* a handle slot reads as a String */
     return ct != TY_UNKNOWN ? ct : infer_type(c, nt_ref(nt, id, "value"));
   }
   if (nk == NK_ConstantWriteNode) {
@@ -13262,7 +13262,7 @@ TyKind infer_uncached(Compiler *c, int id) {
        Struct class assignment) must not shadow the class-table fallbacks
        below -- Pt = Struct.new(:x) reads as the class value, not unknown */
     /* a constant whose slot is an sp_String * handle reads as a String */
-    if (lv && repr_slot_kind(c, lv) == RK_STRBUF) return TY_STRING;
+    if (lv && repr_of_slot(c, lv).handle) return TY_STRING;
     /* a class alias read as the class it names (a receiver, a kind query's or a
        `when`'s builtin): the class, as codegen reads it (emit_constant_value) */
     if (lv && const_alias_reads_as_class(c, id)) return TY_CLASS;
@@ -13363,8 +13363,8 @@ TyKind infer_uncached(Compiler *c, int id) {
     HolderRef h;
     if (!holder_of_node(c, id, &h) || h.idx < 0) return TY_UNKNOWN;
     /* a class variable whose slot is an sp_String * handle reads as a
-       String (h.r.kind is repr_cvar_kind) */
-    if (h.r.kind == RK_STRBUF) return TY_STRING;
+       String */
+    if (h.r.handle) return TY_STRING;
     return c->classes[h.cid].cvar_types[h.idx];
   }
   if (nk == NK_ClassVariableOperatorWriteNode || nk == NK_ClassVariableWriteNode ||
@@ -13376,7 +13376,7 @@ TyKind infer_uncached(Compiler *c, int id) {
        unchanged.) */
     HolderRef h;
     if (holder_of_node(c, id, &h) && h.idx >= 0)
-      return h.r.kind == RK_STRBUF ? TY_STRING : c->classes[h.cid].cvar_types[h.idx];
+      return h.r.handle ? TY_STRING : c->classes[h.cid].cvar_types[h.idx];
     return infer_type(c, nt_ref(nt, id, "value"));
   }
   if (nk == NK_IndexOrWriteNode || nk == NK_IndexAndWriteNode ||

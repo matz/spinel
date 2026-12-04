@@ -407,7 +407,7 @@ static void emit_hash_p0_rhs(Compiler *c, Repr hr, const char *hn,
    `[]=` it feeds stores it). Either way the plain String is wrapped, not
    bound as it is. */
 static int hash_param_handle(Compiler *c, LocalVar *lv, TyKind actual) {
-  return lv && actual == TY_STRING && repr_of_slot(c, lv).kind == RK_STRBUF;
+  return lv && actual == TY_STRING && repr_of_slot(c, lv).handle;
 }
 /* Bind a hash-iteration block's parameters to C locals for entry `ti` of the
    materialized hash temp `_t<trecv>` (held as hr, runtime cname hn), emit the
@@ -1112,7 +1112,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, " _t%d = _t%d->order[_t%d];\n", tk, ts, ti);
   if (p0) {
     emit_indent(g_pre, g_indent + 1);
-    if (repr_of_slot(c, p0_lv_tv).kind == RK_STRBUF) {
+    if (repr_of_slot(c, p0_lv_tv).handle) {
       /* A shared parameter takes the key or value through its handle
          representation, as the other hash block walks bind it. */
       char src[128];
@@ -8074,7 +8074,7 @@ int emit_strbuf_local_write_handle(Compiler *c, int node, Buf *out) {
   int local = nt_kind(c->nt, node) == NK_LocalVariableWriteNode;
   const char *nm = local ? nt_str(c->nt, node, "name") : NULL;
   LocalVar *lv = nm ? scope_local(comp_scope_of(c, node), nm) : NULL;
-  if (local ? repr_of_slot(c, lv).kind != RK_STRBUF : !repr_write_share(c, nt_paren_single(c->nt, node))) return 0;
+  if (local ? !repr_of_slot(c, lv).handle : !repr_write_share(c, nt_paren_single(c->nt, node))) return 0;
   /* a write that ran first is its temp, or the handle emit_arg_temp took
      of a shared one */
   for (int i = g_n_argov - 1; i >= 0; i--)
@@ -8361,7 +8361,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
      handle -- the parameter and the local are one object. The analyzer
      types the parameter from the write, which is the local's sp_String *,
      while the write's value form is the const char * copy. */
-  if (repr_of_slot(c, p).kind == RK_STRBUF && emit_strbuf_local_write_handle(c, provided, out)) return;
+  if (repr_of_slot(c, p).handle && emit_strbuf_local_write_handle(c, provided, out)) return;
   if (repr_of_slot(c, p).handle) {
     int dvP = m->pdefault[idx];
     /* The default runs on the callee. As for a provided argument, bind
@@ -12482,7 +12482,7 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out) {
      own, #3227) is an object nothing else holds until the callee roots
      it, and the call's other arguments allocate first: it is made ahead
      of the call, in a temp rooted for the statement */
-  int hoist = repr_slot_kind(c, sp) == RK_STRBUF && g_pre;
+  int hoist = repr_of_slot(c, sp).handle && g_pre;
   Buf *vo = out, hb;
   memset(&hb, 0, sizeof hb);
   if (hoist) vo = &hb;
@@ -13091,7 +13091,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       /* a write to a shared-string local handed to a mutable-string parameter
          is sequenced as the local's handle, which is what the slot takes */
       LocalVar *hp = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
-      if (repr_of_slot(c, hp).kind == RK_STRBUF &&
+      if (repr_of_slot(c, hp).handle &&
           emit_strbuf_local_write_handle(c, argv[k], &hb)) {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", ht, hb.p, ht);

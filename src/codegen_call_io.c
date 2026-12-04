@@ -85,7 +85,7 @@ static void emit_line_param_decl(Compiler *c, int id, const char *pn, int lt, Bu
     lv = bs && raw ? scope_local(bs, raw) : NULL;
   }
   /* a buffer, or a parameter held as the shared handle (--share-strings) */
-  if (repr_of_slot(c, lv).kind == RK_STRBUF)
+  if (repr_of_slot(c, lv).handle)
     buf_printf(b, " sp_String *lv_%s = sp_String_new_shared(_t%d); SP_GC_ROOT(lv_%s);", pn, lt, pn);
   else buf_printf(b, " const char *lv_%s = _t%d; SP_GC_ROOT_STR(lv_%s);", pn, lt, pn);
 }
@@ -2259,7 +2259,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         buf_printf(b, " sp_RbVal lv_%s = %s(_t%d); SP_GC_ROOT_RBVAL(lv_%s);", bpn2,
                    (is_byte || is_cp) ? "sp_box_int" : "sp_box_str_new", lt2, bpn2);
       /* A character is a fresh String, bound just as a fresh line is. */
-      else if (bpn2 && !is_byte && !is_cp && repr_of_slot(c, scope_local(comp_scope_of(c, blk2), bp2)).kind == RK_STRBUF)
+      else if (bpn2 && !is_byte && !is_cp && repr_of_slot(c, scope_local(comp_scope_of(c, blk2), bp2)).handle)
         emit_line_param_decl(c, id, bpn2, lt2, b);
       else if (bpn2) {
         LocalVar *blv2 = (is_byte || is_cp) ? scope_local(comp_scope_of(c, blk2), bp2) : NULL;

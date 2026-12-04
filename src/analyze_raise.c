@@ -91,7 +91,7 @@ static int rf_plain_user_class(const Compiler *c, int k) {
    handles whose null_is_nil trait is 0). */
 static int rf_may_nil(const Compiler *c, int id, Repr r) {
   if (r.may_nil) return 1;
-  if (id >= 0 && (r.kind == RK_PTR || r.kind == RK_STRBUF || r.kind == RK_VOBJ) &&
+  if (id >= 0 && (r.kind == RK_PTR || r.kind == RK_VOBJ) &&
       nil_fact_node(c, id))
     return 1;
   return 0;
@@ -118,7 +118,7 @@ static int rf_store_may_raise(Compiler *c, Repr dst, Repr src, int src_node) {
     if (dst.as_ty == TY_FLOAT && src.as_ty == TY_INT) return 0;
     return 1;
   }
-  if (dst.kind == RK_PTR || dst.kind == RK_STRBUF) {
+  if (dst.kind == RK_PTR) {
     if (src.as_ty == TY_NIL) return 0;
     if ((ty_is_string(dst.as_ty)) &&
         (ty_is_string(src.as_ty)))

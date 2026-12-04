@@ -388,7 +388,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_KERNEL, "__mm_why_enter", 0, 0, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why = (sp_exc_mm_why & 4) ? (sp_exc_mm_why & 3) : 0, 0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__mm_why_keep", 0, 0, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why |= 4, 0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__mm_why",     0, 0, BF_NONE, TY_INT, BOPE_TEMPLATE, "((sp_int)(sp_exc_mm_why & 3))", 0, 0, BOPF_INTERNAL },
-  { BOP_KERNEL, "String", 1, 1, BF_ANY, TY_STRBUF, BOPE_KERNEL_STRING },
+  { BOP_KERNEL, "String", 1, 1, BF_ANY, TY_STRING, BOPE_KERNEL_STRING, NULL, 0, 0, BOPF_RET_HANDLE },
   /* Kernel#respond_to_missing?: false, its two operands, where they have an effect, run first (private: a program's own definition, and the explicit forms that reach it, are the plan's) */
   { BOP_KERNEL, "respond_to_missing?", 2, 2, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "($j0$j1(sp_bool)0)" },
 #include "builtin_zero_ops.inc"
@@ -396,7 +396,7 @@ static const BuiltinOp bop_rows[] = {
      id2name guarantees a String handle where it returns. */
   { BOP_BOXED_FALLBACK, "to_s", 0, 0, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_poly_to_s_box($r)", 0, 0, 0, 1 },
   { BOP_BOXED_FALLBACK, "inspect", 0, 0, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_poly_inspect_box($r)", 0, 0, 0, 1 },
-  { BOP_BOXED_FALLBACK, "id2name", 0, 0, BF_ANY, TY_STRBUF, BOPE_TEMPLATE, "sp_poly_sym_id2name($r)", 0, 0, 0, 1 },
+  { BOP_BOXED_FALLBACK, "id2name", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_poly_sym_id2name($r)", 0, 0, BOPF_RET_HANDLE, 1 },
   { BOP_BOXED_FALLBACK, "append_as_bytes", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_STRING_APPEND_AS_BYTES, NULL, 0, 0, BOPF_SELF | BOPF_ARGV },
   /* Boxed reads that answer a new Array. A zero-argument rotate uses one;
      shuffle has no count. Reached after the earlier routes: a call inference
@@ -427,8 +427,8 @@ static const BuiltinOp bop_rows[] = {
      (an_poly_concrete). */
   { TY_POLY, "dump", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
     "sp_str_dump(sp_poly_recv_s($r, \"dump\"))", 0, 0, 0, 1 },
-  { TY_POLY, "b", 0, 0, BF_ANY, TY_STRBUF, BOPE_TEMPLATE,
-    "sp_String_binary_copy(sp_poly_recv_s($r, \"b\"))", 0, 0, 0, 1 },   /* a binary copy (#4441) */
+  { TY_POLY, "b", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
+    "sp_String_binary_copy(sp_poly_recv_s($r, \"b\"))", 0, 0, BOPF_RET_HANDLE, 1 },   /* a binary copy (#4441) */
   { TY_POLY, "scrub", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,   /* a block is not called yet, as before */
     "sp_str_scrub(sp_poly_recv_s($r, \"scrub\"), 0)", 0, 0, 0, 1 },
   { TY_POLY, "encode", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
@@ -1300,17 +1300,17 @@ static const BuiltinOp bop_rows[] = {
      the materialized prefix); every traversal rides the element array
      (#3064). step(n) / %(n) is an Enumerator over every nth member (#3671).
      #size counts INTEGER elements, so it is nil here, as in CRuby. */
-  { TY_STR_RANGE, "begin",        0,   0, BF_ANY,      TY_STRBUF,      BOPE_TEMPLATE, "($r).first", 0, 0, BOPF_MAY_NIL },
-  { TY_STR_RANGE, "end",          0,   0, BF_ANY,      TY_STRBUF,      BOPE_TEMPLATE, "($r).last", 0, 0, BOPF_MAY_NIL },
+  { TY_STR_RANGE, "begin",        0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "($r).first", 0, 0, BOPF_MAY_NIL | BOPF_RET_HANDLE },
+  { TY_STR_RANGE, "end",          0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "($r).last", 0, 0, BOPF_MAY_NIL | BOPF_RET_HANDLE },
   /* nil for an empty range, a raise for an open side, the members walked for an excluded end */
-  { TY_STR_RANGE, "min",          0,   0, BF_NONE,     TY_STRBUF,      BOPE_TEMPLATE, "sp_srange_extreme_h($r, 0)", 0, 0, BOPF_MAY_NIL },
-  { TY_STR_RANGE, "max",          0,   0, BF_NONE,     TY_STRBUF,      BOPE_TEMPLATE, "sp_srange_extreme_h($r, 1)", 0, 0, BOPF_MAY_NIL },
+  { TY_STR_RANGE, "min",          0,   0, BF_NONE,     TY_STRING,      BOPE_TEMPLATE, "sp_srange_extreme_h($r, 0)", 0, 0, BOPF_MAY_NIL | BOPF_RET_HANDLE },
+  { TY_STR_RANGE, "max",          0,   0, BF_NONE,     TY_STRING,      BOPE_TEMPLATE, "sp_srange_extreme_h($r, 1)", 0, 0, BOPF_MAY_NIL | BOPF_RET_HANDLE },
   /* [min, max] off the endpoints, max first as CRuby's range_minmax evaluates them */
   { TY_STR_RANGE, "minmax",       0,   0, BF_NONE,     TY_STR_ARRAY,   BOPE_TEMPLATE, "({ sp_StrRange _t$T = $r; SP_GC_ROOT_SRANGE(_t$T); sp_String *_t$t = sp_srange_extreme_h(_t$T, 1); SP_GC_ROOT(_t$t); sp_String *_t$u = sp_srange_extreme_h(_t$T, 0); SP_GC_ROOT(_t$u); sp_StrArray *_r$T = sp_StrArray_new(); SP_GC_ROOT(_r$T); sp_StrArray_push_e(_r$T, _t$u); sp_StrArray_push_e(_r$T, _t$t); _r$T; })", 0, 0, BOPF_ELEM_NIL },
   { TY_STR_RANGE, "to_s",         0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "({ sp_StrRange _t$T = $r; sp_srange_to_s(_t$T); })" },
   { TY_STR_RANGE, "inspect",      0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "({ sp_StrRange _t$T = $r; sp_srange_inspect(_t$T); })" },
-  { TY_STR_RANGE, "first",        0,   0, BF_ANY,      TY_STRBUF,      BOPE_TEMPLATE, "sp_srange_need_end($r, 0).first" },
-  { TY_STR_RANGE, "last",         0,   0, BF_ANY,      TY_STRBUF,      BOPE_TEMPLATE, "sp_srange_need_end($r, 1).last" },
+  { TY_STR_RANGE, "first",        0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_srange_need_end($r, 0).first", 0, 0, BOPF_RET_HANDLE },
+  { TY_STR_RANGE, "last",         0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_srange_need_end($r, 1).last", 0, 0, BOPF_RET_HANDLE },
   { TY_STR_RANGE, "min",          1,   1, BF_NONE, TY_STR_ARRAY,   BOPE_TEMPLATE, "({ sp_StrRange _t$T = $r; sp_StrArray *_t$t = sp_srange_to_a(_t$T); SP_GC_ROOT(_t$t); sp_int _t$u = $i0; if (_t$u < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\"); sp_StrArray_slice(_t$t, 0, _t$u); })", 0 },  /* the n smallest or largest members (#3665) */
   { TY_STR_RANGE, "max",          1,   1, BF_NONE, TY_STR_ARRAY,   BOPE_TEMPLATE, "({ sp_StrRange _t$T = $r; sp_StrArray *_t$t = sp_srange_to_a(_t$T); SP_GC_ROOT(_t$t); sp_int _t$u = $i0; if (_t$u < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\"); sp_StrArray_reverse_bang(_t$t); sp_StrArray_slice(_t$t, 0, _t$u); })", 0 },
   { TY_STR_RANGE, "exclude_end?", 0,   0, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_StrRange _t$T = $r; (sp_bool)_t$T.excl; })", 0 },
@@ -2037,8 +2037,8 @@ static const BuiltinOp bop_rows[] = {
 
   /* Symbol: <=> and casecmp/casecmp? are typed by the operand (nil for a
      non-Symbol). */
-  { TY_SYMBOL, "to_s",            0,   0, BF_ANY,      TY_STRBUF,     BOPE_TEMPLATE, "sp_sym_to_s_new($r)", 0 },
-  { TY_SYMBOL, "id2name",         0,   0, BF_ANY,      TY_STRBUF,     BOPE_TEMPLATE, "sp_sym_to_s_new($r)", 0 },
+  { TY_SYMBOL, "to_s",            0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_sym_to_s_new($r)", 0, 0, BOPF_RET_HANDLE },
+  { TY_SYMBOL, "id2name",         0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_sym_to_s_new($r)", 0, 0, BOPF_RET_HANDLE },
   { TY_SYMBOL, "name",            0, 127, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_sym_name_str($r)", 0 },
   { TY_SYMBOL, "inspect",         0, 127, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_sym_inspect($r)", 0 },
   { TY_SYMBOL, "upcase",          0, 127, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE, "sp_sym_intern(sp_str_upcase$C(sp_sym_to_s($r)))", 0 },
@@ -2425,8 +2425,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "bytesplice",      0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_SELF },
   { TY_STRING, "append_as_bytes", 0, BOP_ARGC_ANY, BF_ANY, TY_STRING, BOPE_STRING_APPEND_AS_BYTES, NULL, 0, 0, BOPF_SELF | BOPF_ARGV, 7 },
   { TY_STRING, "force_encoding",  0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_SELF },
-  { TY_STRING, "+@",              0,   0, BF_NONE,     TY_STRBUF,     BOPE_TEMPLATE, "sp_String_uplus($S)", 0, 0, BOPF_SELF_CLASS },
-  { TY_STRING, "b",               0,   0, BF_ANY,      TY_STRBUF,     BOPE_TEMPLATE, "sp_String_binary_copy($r)", 0 },
+  { TY_STRING, "+@",              0,   0, BF_NONE,     TY_STRING,     BOPE_TEMPLATE, "sp_String_uplus($S)", 0, 0, BOPF_SELF_CLASS | BOPF_RET_HANDLE },
+  { TY_STRING, "b",               0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_String_binary_copy($r)", 0, 0, BOPF_RET_HANDLE },
   { TY_STRING, "b",               0, 127, BF_ANY,      TY_STRING,     BOPE_NONE },
   { TY_STRING, "encode",          0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_dup((const char *)sp_nil_recv_named($r, \"encode\"))", 0, 0, BOPF_KEYWORDS | BOPF_WALKS_RECV },  /* the receiver, so nil raises */
   { TY_STRING, "encode",          0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_KEYWORDS | BOPF_WALKS_RECV },
@@ -3784,11 +3784,11 @@ TyKind bop_native_result_args(const BuiltinOp *op, TyKind rt, int argc, BopArgKi
 }
 
 TyKind bop_result(const BuiltinOp *op, TyKind rt) {
-  return op->result == TY_STRBUF ? TY_STRING : bop_native_result(op, rt);
+  return bop_native_result(op, rt);
 }
 
 TyKind bop_result_args(const BuiltinOp *op, TyKind rt, int argc, BopArgKind arg_of, const void *ud, int facts) {
-  return op->result == TY_STRBUF ? TY_STRING : bop_native_result_args(op, rt, argc, arg_of, ud, facts);
+  return bop_native_result_args(op, rt, argc, arg_of, ud, facts);
 }
 
 int bop_covers(TyKind rt) {

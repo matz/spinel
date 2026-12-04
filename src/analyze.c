@@ -46449,7 +46449,7 @@ static int native_str_handle_read(Compiler *c, int a) {
   if (nt_kind(nt, a) == NK_LocalVariableReadNode) {
     const char *ln = nt_str(nt, a, "name");
     LocalVar *lv = ln ? scope_local(comp_scope_of(c, a), ln) : NULL;
-    return lv && lv->type == TY_STRBUF && repr_of_slot(c, lv).kind == RK_STRBUF;
+    return lv && lv->type == TY_STRBUF && repr_of_slot(c, lv).handle;
   }
   if (nt_kind(nt, a) == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, a, "name");

@@ -21,7 +21,6 @@ typedef enum {
                    Process::Tms, a Class */
   RK_VOBJ,      /* a user object of a value-type class, held by value */
   RK_PTR,       /* a heap pointer, NULL for nil */
-  RK_STRBUF,    /* a shared-mutable String: the sp_String * handle */
   RK_BOXED      /* an sp_RbVal */
 } ReprKind;
 
@@ -107,6 +106,11 @@ typedef enum {
 
 /* Does the storage of r take a fresh handle formed from its byte result? */
 int repr_handle_apart(Repr r);
+/* Whether r carries a shared String handle representation (slot handle or
+   non-boxed handle source). */
+static inline int repr_is_strbuf(Repr r) {
+  return r.kind == RK_PTR && (r.handle || r.strbuf_src != RS_NONE);
+}
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);

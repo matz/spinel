@@ -131,7 +131,7 @@ for f in "$T"/*.name; do
     function key(l) { return substr(l, 1, index(l, ": ") - 1) }
     function val(l) { return substr(l, index(l, ": ") + 2) }
     function kind(v) { split(v, w, " "); return w[1] }
-    function strbuf(v) { return mode == "repr" ? kind(v) == "strbuf" : v ~ /sp_String \*/ }
+    function strbuf(v) { return mode == "repr" ? (kind(v) == "strbuf" || (kind(v) == "ptr" && v ~ /(^| )handle( |$)/)) : v ~ /sp_String \*/ }
     function boxed(v) { return mode == "repr" ? kind(v) == "boxed" : v == "c=sp_RbVal" }
     function byval(v) { return mode == "repr" ? kind(v) ~ /^(scalar|sentinel|struct|vobj)$/ : (v !~ /\*/ && v != "c=sp_RbVal") }
     {

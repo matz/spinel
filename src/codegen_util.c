@@ -2727,7 +2727,7 @@ const char *strbuf_local_name(Compiler *c, int recv) {
   const char *rn = nt_str(c->nt, recv, "name");
   Scope *rs = rn ? comp_scope_of(c, recv) : NULL;
   LocalVar *rl = rs ? scope_local(rs, rn) : NULL;
-  return repr_of_slot(c, rl).kind == RK_STRBUF ? rn : NULL;
+  return repr_of_slot(c, rl).handle ? rn : NULL;
 }
 /* ---- Is an object's ivar set? ----
    An object lays out every ivar its class can hold, and a slot nothing has
@@ -4152,7 +4152,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
      switch), read through its address */
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_ConstantPathNode &&
       const_path_on_class_value(c, recv, repr_of(c, nt_ref(c->nt, recv, "parent")).as_ty) &&
-      repr_of(c, recv).kind == RK_STRBUF) {
+      repr_is_strbuf(repr_of(c, recv))) {
     /* inside the shim over it, the read is its plain shadow */
     if (sb_shadowed_reader(c, recv)) return 0;
     if (!b) return 1;
@@ -4652,7 +4652,7 @@ static int const_class_slot_held(Compiler *c, int id, int r) {
   const char *nm = nt_str(nt, id, "name");
   return nm && (str_changing_name(nm) || is_freeze_name(nm)) && const_recv_held(c, r) >= 0 &&
          const_path_on_class_value(c, r, repr_of(c, nt_ref(nt, r, "parent")).as_ty) &&
-         repr_of(c, r).kind == RK_STRBUF && !sb_shadowed_reader(c, r);
+         repr_is_strbuf(repr_of(c, r)) && !sb_shadowed_reader(c, r);
 }
 /* A call on a flagged constant read through a receiver that runs (`pick::BUF
    << "y"`): the receiver and the flag test run once, into a pointer to the

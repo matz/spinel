@@ -1017,11 +1017,11 @@ static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf 
 static int fetch_blk_param_routes_key(Compiler *c, int id, int blk, LocalVar *lv, const char *p0) {
   if (!lv) return 0;
   Repr r = repr_of_slot(c, lv);
-  if (r.ty != TY_STRING && r.kind != RK_STRBUF) return 0;
+  if (r.ty != TY_STRING && !repr_is_strbuf(r)) return 0;
   int ac = 0; const int *av = call_args(c->nt, id, &ac);
   if (ac < 1) return 0;
   Repr kr = repr_of(c, av[0]);
-  if (kr.ty != TY_STRING && kr.kind != RK_STRBUF) return 0;
+  if (kr.ty != TY_STRING && !repr_is_strbuf(kr)) return 0;
   (void)blk; (void)p0;
   return 1;
 }
@@ -1065,7 +1065,7 @@ static int fetch_blk_param_is_key(Compiler *c, int id, int blk, LocalVar *flv, c
   int routed = fetch_blk_param_routes_key(c, id, blk, flv, fp0);
   const NodeTable *nt = c->nt;
   int ac = 0; const int *av = call_args(nt, id, &ac);
-  if (!routed && (ac < 1 || flv->type != comp_ntype(c, av[0]) || repr_of_slot(c, flv).kind == RK_STRBUF ||
+  if (!routed && (ac < 1 || flv->type != comp_ntype(c, av[0]) || repr_of_slot(c, flv).handle ||
       !(flv->type == TY_SYMBOL || (flv->type == TY_STRING && nt_kind(nt, av[0]) == NK_StringNode)))) return 0;
   int pn = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters");
   int rn = 0, on = 0, sn = 0, kn = 0;
@@ -1122,7 +1122,7 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
   /* a parameter that is the shared handle (--share-strings) takes the key
      argument's handle, the String it was asked for, or a handle of its own
      around a key that is a String of its own */
-  else if (flv && repr_of_slot(c, flv).kind == RK_STRBUF && kt == TY_STRING) {
+  else if (flv && repr_of_slot(c, flv).handle && kt == TY_STRING) {
     if (fac >= 1 && strbuf_slot_text(c, fav[0], &kref))
       buf_printf(b, "lv_%s = %s; ", rename_local(fp0), kref.p);
     else buf_printf(b, "lv_%s = sp_String_new_shared(_t%d); ", rename_local(fp0), tk);
@@ -5342,7 +5342,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       /* a global or a constant holding the handle (--share-strings) too */
       Buf sref9; memset(&sref9, 0, sizeof sref9);
       int static9 = nchain > 0 && holder_static_handle_buf(c, cur, &sref9);
-      if (nchain > 0 && (static9 || (repr_of_slot(c, blv).kind == RK_STRBUF &&
+      if (nchain > 0 && (static9 || (repr_of_slot(c, blv).handle &&
           bk == NK_LocalVariableReadNode))) {
         int tb9 = ++g_tmp;
         /* through emit_local_ref: a block made a real proc reads the
@@ -5363,7 +5363,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, " sp_strbuf_read(_t%d); })", tb9);
         { *out = 1; return 1; }
       }
-      if (nchain > 0 && repr_of_slot(c, blv).kind != RK_STRBUF && str_mut_var_recv(c, cur)) {
+      if (nchain > 0 && !repr_of_slot(c, blv).handle && str_mut_var_recv(c, cur)) {
         buf_puts(b, "({ ");
         for (int j = nchain; j >= 0; j--) {  /* innermost link first, outer arg last */
           int arg = j > 0 ? chain[j - 1] : argv[0];
@@ -7173,7 +7173,7 @@ static void emit_hash_fetch_default_tail(Compiler *c, int id, int dflt, const ch
     /* (a shared String local's read can allocate, sp_strbuf_read, and
        the receiver is held unrooted when the key and the default are
        inert: evaluated ahead of the probe, it has to allocate nothing) */
-    if ((fetch_operand_is_inert(c, dflt) && repr_of(c, dflt).kind != RK_STRBUF) || fzl_text_id(dt_text) >= 0)
+    if ((fetch_operand_is_inert(c, dflt) && !repr_is_strbuf(repr_of(c, dflt))) || fzl_text_id(dt_text) >= 0)
       /* a default that costs nothing up front (a local, nil, a frozen
          literal's bytes): one probe */
       buf_printf(b, "; SP_STR_B(sp_%sHash_fetch_or%s(_t%d, _t%d, SP_STR_B(%s)))", hn, ks, th, tk, dt_text);
@@ -19466,7 +19466,7 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
     tr = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
     for (int i = 0; i < argc; i++) {
       Repr r = repr_of(c, argv[i]);
-      int boxed = r.kind == RK_STRBUF;
+      int boxed = repr_is_strbuf(r);
       ta[i] = boxed ? hold_operand_pre(c, argv[i], TY_POLY, 1, ++g_tmp, 1)
                     : hold_operand_pre_repr(c, argv[i], r, ++g_tmp, 1);
       if (boxed) views[i] = view_push(c, argv[i], TY_POLY);

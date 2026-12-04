@@ -1310,7 +1310,7 @@ int exc_msg_handle(Compiler *c, int arg, Buf *b) {
 int exc_msg_holds(Compiler *c, int arg) {
   if (arg < 0) return 0;
   Repr r = repr_of(c, arg);
-  return r.as_ty == TY_STRING || r.kind == RK_STRBUF;
+  return r.as_ty == TY_STRING || repr_is_strbuf(r);
 }
 int exc_msg_hold(Compiler *c, int arg, Buf *b, Buf *mh, int *mark) {
   *mark = -1;

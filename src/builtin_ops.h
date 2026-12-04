@@ -442,6 +442,13 @@ typedef struct BuiltinOp {
    keyword hash counted as an argument, the arm's own reading. A call of a count the row does not fit reaches
    the emitter of the row that has this flag. */
 #define BOPF_ARM_COUNT  16777216u
+/* The row's C emitter returns a native String handle (sp_String *) while its
+   Ruby result type (`result`) is TY_STRING. */
+#define BOPF_RET_HANDLE 33554432u
+
+static inline int bop_returns_handle(const BuiltinOp *op) {
+  return op && (op->flags & BOPF_RET_HANDLE) != 0;
+}
 
 /* A row's recv may name a family of kinds rather than one; a caller looks
    the family up with the family's value. Not a TyKind any value has. */
@@ -630,7 +637,7 @@ TyKind bop_family_of(TyKind rt);
 int bop_row_takes(TyKind rt, const char *name, int argc, int has_block);
 
 /* The native result on a receiver of kind rt, with a derived result
-   (BOPR_*) worked out from rt. TY_STRBUF declares an sp_String * result. */
+   (BOPR_*) worked out from rt. BOPF_RET_HANDLE marks an sp_String * result. */
 TyKind bop_native_result(const BuiltinOp *op, TyKind rt);
 /* bop_native_result for the rows whose answer also turns on the call's operands'
    kinds (BOPR_ARRAY_PLUS, BOPR_ARRAY_SETOP, BOPR_ARG0, BOPR_ARG1, BOPR_ARG_LAST,

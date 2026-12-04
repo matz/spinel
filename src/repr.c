@@ -594,8 +594,6 @@ static ReprKind repr_kind_of_type(const Compiler *c, TyKind t) {
   case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME:
   case TY_TMS: case TY_COMPLEX: case TY_RATIONAL: case TY_CLASS:
     return RK_STRUCT;
-  case TY_STRBUF:
-    return RK_STRBUF;
   case TY_POLY:
     return RK_BOXED;
   default:
@@ -927,7 +925,7 @@ static int repr_env_string_handle(Compiler *c, int v) {
     return tail >= 0 && ty_is_string(repr_of(c, tail).as_ty);
   }
   int argc = 0; const int *argv = call_args(nt, v, &argc);
-  return argc == 2 && repr_of(c, argv[1]).kind == RK_STRBUF;
+  return argc == 2 && repr_is_strbuf(repr_of(c, argv[1]));
 }
 
 /* A once-only iterator whose builtin answer is its String receiver has
@@ -1143,7 +1141,7 @@ int repr_env_store_operand(Compiler *c, int v) {
 static int repr_conversion_hands_handle(Compiler *c, int node) {
   int x = repr_string_conversion_operand(c, node), more;
   while ((more = x >= 0 ? repr_string_conversion_operand(c, x) : -1) >= 0) x = more;
-  return x >= 0 && (repr_of(c, x).kind == RK_BOXED || repr_of(c, x).kind == RK_STRBUF ||
+  return x >= 0 && (repr_of(c, x).kind == RK_BOXED || repr_is_strbuf(repr_of(c, x)) ||
                     repr_call_returns_handle(c, x) || strbuf_slot_has(c, x));
 }
 /* Where the boxed form of a shared-mutable String comes from, as emit_boxed
@@ -1333,10 +1331,10 @@ Repr repr_of(const Compiler *c, int node) {
   r.opt_producer = (unsigned)opt_producer;
   r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, kt);
   if (r.strbuf_src == RS_SLOT_POLY && !(r.narrowed == TY_STRBUF)) r.kind = RK_BOXED;
-  else if (r.strbuf_src != RS_NONE) r.kind = RK_STRBUF;
+  else if (r.strbuf_src != RS_NONE) r.kind = RK_PTR;
   /* a pointer that can be nil (repr_may_nil); a by-value user object the
      nil fact says may be nil too, whose layout has no nil to hold it in */
-  if ((r.kind == RK_PTR || r.kind == RK_VOBJ || r.kind == RK_STRBUF) &&
+  if ((r.kind == RK_PTR || r.kind == RK_VOBJ) &&
       repr_may_nil(kt, nil_fact_tracked(kt) && nil_fact_node(c, node)))
     r.may_nil = 1;
   /* a local read says what its slot does about where the value lives */
@@ -1369,8 +1367,6 @@ ReprForm repr_box_form(const Compiler *c, Repr r) {
   case RK_OPT: return t == TY_FLOAT ? RF_FLT_NIL : RF_INT_NIL;
   case RK_STRUCT:   return RF_STRUCT;
   case RK_VOBJ:     return RF_VOBJ;
-  case RK_STRBUF:
-    return r.strbuf_src == RS_FRESH ? RF_STRBUF_FRESH : RF_STRBUF_HANDLE;
   case RK_SCALAR:
     switch (t) {
     case TY_INT:    return RF_INT;
@@ -1380,6 +1376,9 @@ ReprForm repr_box_form(const Compiler *c, Repr r) {
     default:        return RF_NIL_EFFECT;   /* nil */
     }
   case RK_PTR:
+    if (repr_is_strbuf(r))
+      return r.strbuf_src == RS_FRESH ? RF_STRBUF_FRESH : RF_STRBUF_HANDLE;
+    break;
   default:
     break;
   }
@@ -1710,7 +1709,7 @@ Repr repr_of_slot(const Compiler *c, const LocalVar *lv) {
   if (lv->or_written) r.may_nil = 1;
   /* a pointer slot that can hold nil (repr_may_nil) */
   if (repr_may_nil(lv->type, lv->obj_may_nil)) r.may_nil = 1;
-  r.handle = k == RK_STRBUF;
+  r.handle = lv->type == TY_STRBUF;
   r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, lv->nullable_int_elem & NIE_MARKED, lv->obj_elem_may_nil);
   repr_slot_storage(&r, lv);
   r.kind = (unsigned char)k;
@@ -1834,7 +1833,7 @@ int g_dump_repr = 0;
 
 static const char *repr_kind_name(int k) {
   static const char *const names[] = {
-    "none", "scalar", "opt", "struct", "vobj", "ptr", "strbuf", "boxed",
+    "none", "scalar", "opt", "struct", "vobj", "ptr", "boxed",
   };
   return k >= 0 && k <= RK_BOXED ? names[k] : "?";
 }

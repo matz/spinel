@@ -6425,7 +6425,10 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
      node's position from this parse, and a builtins/ root's nodes as
      builtin ones; a file is named as a message names it (sp_shown_path),
      its #line directives too */
-  g_flat_file = sp_intern_file(f ? (r->src.shown ? r->src.shown : g->file[f]) : source_file, f ? sp_load_tier(g, f) : SP_LIB_NONE);
+  /* sp_file_table[0..g->nfile-1] is pre-seeded in lockstep with g->file[] so
+     every graph file f has table id f (display-only `#<SPINEL_SOURCE>` names
+     append at >= g->nfile). */
+  g_flat_file = f;
   g_flat_builtin = (*sp_load_flags(g, f) & SP_FILE_BUILTIN) != 0;
   g_bi_base = -1;
   g_parser = &r->src.parser;
@@ -6959,6 +6962,14 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     SpGraphFile *r = sp_graph_rec(&g, f);
     sp_gvar_alias_collect(&r->src.parser, r->src.root, g.has_pre_inherit ? &g.pre_inherit : (r->has_pre ? &r->pre : NULL));
   }
+  /* Pre-seed sp_file_table[0..g.nfile-1] in lockstep with g.file[] before
+     flattening so `#<SPINEL_SOURCE>` display-only entries always land at
+     ids >= g.nfile and node_src_file == graph file id f. */
+  for (int f = 0; f < g.nfile && ok; f++) {
+    SpGraphFile *r = g.gf[f];
+    sp_new_file(f ? (r->src.shown ? r->src.shown : g.file[f]) : source_file,
+                f ? sp_load_tier(&g, f) : SP_LIB_NONE);
+  }
   for (int f = 0; f < g.nfile && ok; f++) ok = sp_graph_flatten(&g, f, source_file);
   for (int b = 0; b < g.nboot && ok; b++) sp_graph_boot_node(&g, g.boot[b], b);
   if (ok) sp_pre_emit_cli_defines(out_nt->root_id, g.nboot);
@@ -6979,9 +6990,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     nt->file_roots = calloc((size_t)g.nfile, sizeof(int));
     if (!nt->file_roots) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
     nt->nfile_roots = g.nfile;
-    for (int id = 0; id < nt->count; id++)
-      if (nt_kind(nt, id) == NK_ProgramNode && nt_int(nt, id, "load_file", -1) >= 0)
-        nt->file_roots[nt_int(nt, id, "load_file", 0)] = id;
+    for (int f = 0; f < g.nfile; f++) nt->file_roots[f] = g.gf[f]->root;
     if (g_dump_load_graph) { sp_load_graph_dump(&g); sp_load_order_dump(&g); }
   }
   sp_load_graph_free(&g);

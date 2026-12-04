@@ -924,6 +924,107 @@ int desugar_ie_bare_object_calls(Compiler *c) {
   return changed;
 }
 
+/* instance_eval, instance_exec, class_eval or class_exec with a literal
+   block on a Class value that may be one of several classes (`[K, L].each {
+   |c| c.instance_eval { cm } }`): self in the block is that class, but the
+   block runs where the call stands, on no class the analysis can name, so
+   a receiverless call of a class method (`cm`) found no method and raised
+   NameError, and a read of the class's own instance variable (`@civ`) read
+   nil. The call is `self.cm`, which the dispatch of a class value answers,
+   and the read `self.instance_variable_get(:@civ)`. A receiver of the
+   value's kind is a Class-typed one, or a boxed one whose class facts hold
+   no instance of a class of the program's: an object's own instance_eval
+   keeps its path. A constant receiver's block is the class's own
+   (desugar_class_eval_value). Nested definitions and blocks that run with
+   their own self are left alone. */
+static int cve_recv_class_value(Compiler *c, int recv) {
+  NodeKind rk = nt_kind(c->nt, recv);
+  if (nt_is_const_ref_kind(rk) || rk == NK_SelfNode) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_CLASS) return 1;
+  if (rt != TY_POLY) return 0;
+  const ClsSet *s = cls_fact_node(c, recv);
+  if (!s || s->all || s->os || cls_set_next(s, -1) < 0) return 0;
+  /* (some Class object of the program's, and no instance of a class of it) */
+  int k = cls_set_next(s, -1);
+  return k >= c->cls_fact_ncls;
+}
+static int cve_rewrite(Compiler *c, int n, const int *par, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0 || n >= c->node_cap || depth > 256) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_class_mod_def_kind(k) || k == NK_LambdaNode) return 0;
+  int changed = 0;
+  if (k == NK_InstanceVariableReadNode && par[n] >= 0) {
+    const char *iv = nt_str(nt, n, "name");
+    if (!iv) return 0;
+    int base = nt->count;
+    int sn = nt_new_node(nt, "SelfNode");
+    nt_node_set_int(nt, sn, "ie_self", 1);
+    int sym = ast_sym(nt, iv);
+    int call = ast_call(nt, sn, "instance_variable_get", ast_args(nt, &sym, 1));
+    nt_replace_child(nt, par[n], n, call);
+    comp_stamp_nodes_from(c, base, n);
+    return 1;
+  }
+  int skip = -1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int blk = nt_ref(nt, n, "block");
+    /* (a block another eval runs with its own self) */
+    if (blk >= 0 && nm && is_eval_exec_family(nm)) skip = blk;
+    if (nt_ref(nt, n, "receiver") < 0 && nm && !nt_int(nt, n, "node_bi", 0)) {
+      int ncc = 0;
+      comp_cmethod_candidates(c, nm, &ncc);
+      if (ncc > 0 && call_target(c, n, -1, nm, CT_TOP, NULL) < 0 && !kernel_private_method(nm) &&
+          !is_kernel_module_function(nm) && !is_eval_exec_family(nm)) {
+        int sn = nt_new_node(nt, "SelfNode");
+        if (sn >= 0) {
+          nt_node_set_int(nt, sn, "ie_self", 1);
+          comp_grow_node_arrays(c);
+          c->nscope[sn] = c->nscope[n];
+          c->node_cbody[sn] = c->node_cbody[n];
+          nt_set_self_receiver(nt, n, sn);
+          nt_set_vcall(nt, n, 0);
+          changed = 1;
+        }
+      }
+    }
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
+    if (ch != skip) changed |= cve_rewrite(c, ch, par, depth + 1);
+  return changed;
+}
+int desugar_class_value_eval_blocks(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  int *calls, ncalls = an_calls_named_if(c, is_eval_exec_family, n0, &calls);
+  const int *par = NULL;
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cve_done", 0)) continue;
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !cve_recv_class_value(c, recv)) continue;
+    if (an_user_defines_method(c, nt_str(nt, id, "name"))) continue;
+    int body = nt_ref(nt, blk, "body");
+    if (body < 0) continue;
+    /* (a body that puts something on the singleton class, or writes an
+       instance variable, keeps its path) */
+    if (nt_subtree_has_kind(nt, body, NK_DefNode) || nt_subtree_has_kind(nt, body, NK_AliasMethodNode) ||
+        nt_subtree_has_kind(nt, body, NK_UndefNode) || nt_subtree_has_kind(nt, body, NK_InstanceVariableWriteNode) ||
+        nt_subtree_has_kind(nt, body, NK_InstanceVariableOperatorWriteNode) ||
+        nt_subtree_has_kind(nt, body, NK_InstanceVariableOrWriteNode) ||
+        nt_subtree_has_kind(nt, body, NK_InstanceVariableAndWriteNode) ||
+        nt_subtree_has_kind(nt, body, NK_InstanceVariableTargetNode)) continue;
+    if (!par) par = comp_parent_map(c);
+    nt_node_set_int(nt, id, "cve_done", 1);
+    changed |= cve_rewrite(c, body, par, 0);
+  }
+  free(calls);
+  return changed;
+}
+
 /* main's own singleton has `to_s` and `inspect` from the start (they
    answer "main"), ahead of Object's table, which `class Object; def to_s`,
    a Kernel reopening or a top-level `def to_s` adds to. A call on main the

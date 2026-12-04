@@ -2528,14 +2528,18 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
    (emit_reopen_block_call), not spliced. Its writes to enclosing locals
    need cells: without them `total` in `1.5.twice { |v| total += v }`
    stayed 0, and on an Array or a Hash the block read a nil of its own. */
+/* (a method with a named `&b` takes the block as a proc too) */
+static int a_scope_takes_block(const Scope *m) {
+  return m->yields || (m->blk_param && m->blk_param[0]);
+}
 static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const char *name) {
   int own = core_of_type(rt), oci = own >= 0 ? comp_core_class(c, own) : -1;
   int omi = oci >= 0 ? call_target(c, id, oci, name, 0, NULL) : -1;
-  if (omi >= 0 && core_reopen_calls_proc_form(own)) return c->scopes[omi].yields;
+  if (omi >= 0 && core_reopen_calls_proc_form(own)) return a_scope_takes_block(&c->scopes[omi]);
   /* true and false: either value's own class's method (cplan_bool_sides) */
   int tmi, fmi;
   if (rt == TY_BOOL && cplan_bool_sides(c, id, &tmi, &fmi))
-    return (tmi >= 0 && c->scopes[tmi].yields) || (fmi >= 0 && c->scopes[fmi].yields);
+    return (tmi >= 0 && a_scope_takes_block(&c->scopes[tmi])) || (fmi >= 0 && a_scope_takes_block(&c->scopes[fmi]));
   /* (an Enumerator's, IO's or Class's own reopening is called, or spliced,
      without one) */
   if (omi >= 0 && (rt == TY_ENUMERATOR || rt == TY_IO || rt == TY_CLASS))
@@ -2552,7 +2556,7 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
   for (int k = 0; k < n; k++) {
     int ci = comp_core_class(c, cores[k]);
     int mi = ci >= 0 ? call_target(c, id, ci, name, 0, NULL) : -1;
-    if (mi >= 0) return c->scopes[mi].yields;
+    if (mi >= 0) return a_scope_takes_block(&c->scopes[mi]);
   }
   return 0;
 }

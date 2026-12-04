@@ -1,0 +1,13 @@
+[:reopened_select]
+[:a, 1]
+[:b, 2]
+{a: 1}
+[:reopened_select]
+[:reopened_select]
+[:reopened_select]
+0
+[:array_select, true]
+[:array_select, 7]
+7
+[:reopened_select]
+7

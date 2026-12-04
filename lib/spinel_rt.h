@@ -1451,6 +1451,16 @@ static inline sp_StrArray *sp_File_readlines(sp_File *f) {
   while ((line = sp_File_gets(f)) != NULL) sp_StrArray_push_e(a, sp_String_new_shared(line));
   return a;
 }
+/* IO#path and #to_path: the path a File was opened with, or "<STDIN>" and
+   the like; a UNIX socket's is its own (UNIXSocket#path, sp_File_path); and
+   nil for a stream with none, a pipe, another socket or IO.new on a
+   descriptor, as CRuby answers. */
+static inline const char *sp_IO_path(sp_File *f) {
+  if (!f) return NULL;
+  if (f->path && f->path[0]) return f->path;
+  if (f->is_sock && strncmp(sp_io_kind_name(f), "UNIX", 4) == 0) return sp_File_path(f);
+  return NULL;
+}
 /* sp_file_readlines: moved to lib/sp_cold.c */
 sp_StrArray *sp_file_readlines(const char *path);
 /* sp_file_readlines_chomp: moved to lib/sp_cold.c */

@@ -9585,6 +9585,8 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   static const char *const counted_names[] = { "first", "last", "min", "max", "take", "drop", NULL };
   int counted = 0;
   for (int k = 0; counted_names[k] && !counted; k++) counted = sp_streq(name, counted_names[k]);
+  /* (min and max compare with a block they are given, which the arms below drop) */
+  if (counted && nt_ref(nt, id, "block") >= 0 && (sp_streq(name, "min") || sp_streq(name, "max"))) counted = 0;
   if (!(universal_object_method(name) || pred || counted) || argc < 1 || argc > 2) return 0;
   if (nt_kind(nt, argv[0]) != NK_SplatNode) return 0;
   if (argc == 2) {

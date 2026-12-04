@@ -8570,7 +8570,17 @@ sp_RbVal sp_builtin_class_aref(int kind, sp_int argc, const sp_RbVal *av)
   sp_PolyPolyHash *h;
   int one_hash = argc == 1 && av[0].tag == SP_TAG_OBJ && sp_poly_is_hash_kind(av[0].cls_id);
   int one_list = argc == 1 && av[0].tag == SP_TAG_OBJ && sp_poly_is_array_kind(av[0].cls_id);
-  if (one_hash) h = sp_PolyPolyHash_from_poly(av[0]);
+  if (one_hash) {
+    /* Hash[h] is a new Hash of h's pairs alone: no default, no default
+       proc, not frozen (the widening copy keeps those) */
+    sp_RbVal src = av[0]; SP_GC_ROOT_RBVAL(src);
+    h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
+    sp_int n = sp_poly_arr_len_ex(src);
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal e = sp_poly_each_elem(src, i);
+      sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
+    }
+  }
   else if (one_list) {
     /* Hash[[[k, v], [k]]]: each element is a pair, or a key alone */
     h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);

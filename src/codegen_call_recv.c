@@ -20302,7 +20302,15 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
      length or nil) is an arm of the poly dispatch, and the analyzer types
      the call by every arm: the bare bool went into that poly slot and the C
      did not compile. The dispatch below serves the builtin kinds too. */
-  if (recv >= 0 && (argc == 1 || match_at) && nt_ref(nt, id, "block") < 0 &&
+  /* (match? takes no block: one given, a literal or a forward of the
+     method's own, is not run, as in CRuby) */
+  int mblk = nt_ref(nt, id, "block");
+  int mblk_unrun = mblk >= 0 && is_match_p_name(name) &&
+                   (nt_kind(nt, mblk) == NK_BlockNode ||
+                    (nt_kind(nt, mblk) == NK_BlockArgumentNode &&
+                     (nt_ref(nt, mblk, "expression") < 0 ||
+                      nt_kind(nt, nt_ref(nt, mblk, "expression")) == NK_LocalVariableReadNode)));
+  if (recv >= 0 && (argc == 1 || match_at) && (mblk < 0 || mblk_unrun) &&
       !match_arm_user_claimed(c, id, name, rt, argc) &&
       (sp_streq(name, "match?") || sp_streq(name, "match") || sp_streq(name, "=~") || sp_streq(name, "!~")) &&
       (rt == TY_POLY || ((ty_is_string(rt)) &&

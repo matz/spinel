@@ -233,6 +233,13 @@ static int node_is_oint_asked(Compiler *c, int node) {
       if (bn > 0 && (node_has_oint_form(c, bs[bn - 1]) || nt_kind(nt, bs[bn - 1]) == NK_NilNode)) return 1;
       return bb >= 0 && block_next_may_be_nil(c, bb);
     }
+    /* Mutex#synchronize { ... } answers its block's value as well: its oint
+       where the block's tail can be nil (`3 if c`, `c ? 3 : nil`) */
+    if (sp_streq(nm, "synchronize") && r >= 0 && rt == TY_MUTEX && an2 == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+      int bb = nt_ref(nt, blk, "body");
+      int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
+      return bn > 0 && (node_has_oint_form(c, bs[bn - 1]) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);
+    }
     /* `a[i] = v` on an Integer / Float array answers v as it was stored:
        with its nil (a nil, a boxed value, an oint) -- emit_array_call's
        store; so does `h[k] = v` on an Integer-valued typed Hash, which

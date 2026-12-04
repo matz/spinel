@@ -34003,6 +34003,12 @@ int nullable_int_value(Compiler *c, int v) {
       int ft = call_block_tail(c, v);
       if (ft >= 0 && nullable_int_value(c, ft)) return 1;
     }
+    /* Mutex#synchronize { } answers its block's value too */
+    if (cn && sp_streq(cn, "synchronize") && rcv0 >= 0 && nt_ref(nt, v, "arguments") < 0 &&
+        infer_type(c, rcv0) == TY_MUTEX) {
+      int ft = call_block_tail(c, v);
+      if (ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
+    }
     /* so is then's, and instance_exec's and instance_eval's, which the
        block's ivar read or write of the receiver's nil-able slot answers */
     if (cn && (is_then_alias(cn) || is_instance_eval_family(cn))) {

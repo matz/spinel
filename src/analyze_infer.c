@@ -8742,6 +8742,26 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
      (builtin_ops.c), the universal queries (#3124) among them. Queue's,
      Mutex's and ConditionVariable's rules sat below the TY_POLY rules
      that follow, which no handle reaches. */
+  /* Mutex#synchronize (and Monitor's) with a literal block answers the
+     block's value: its last statement's type, nil for an empty body. A
+     `next` or `break` in the block hands another value out, and keeps the
+     boxed answer of the row. */
+  if (recv >= 0 && rt == TY_MUTEX && argc == 0 && sp_streq(name, "synchronize")) {
+    int sblk = nt_ref(nt, id, "block");
+    if (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode &&
+        !nt_subtree_has_kind(nt, sblk, NK_NextNode) && !nt_subtree_has_kind(nt, sblk, NK_BreakNode)) {
+      int sbd = nt_ref(nt, sblk, "body"), sbn = 0;
+      const int *sbb = sbd >= 0 ? nt_arr(nt, sbd, "body", &sbn) : NULL;
+      if (sbn == 0) { *out = TY_NIL; return 1; }
+      /* (an answer not settled yet stays unknown while the fixpoint is
+         optimistic, where the row's boxed answer would stick; one that never
+         settles -- a block whose value is the method's own return, through
+         a yield -- takes the row's boxed answer once it has converged) */
+      TyKind sv = infer_type(c, sbb[sbn - 1]);
+      if (!ty_is_unknown_or_void(sv)) { *out = sv; return 1; }
+      if (g_infer_optimistic && sv != TY_VOID) { *out = sv; return 1; }
+    }
+  }
   if (recv >= 0 && (rt == TY_THREAD || rt == TY_QUEUE || rt == TY_MUTEX ||
                     rt == TY_CONDVAR)) {
     const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
@@ -13797,6 +13817,14 @@ static int why_node_origin(Compiler *c, int id, TyKind t) {
        a class or module (a singleton method). */
     int recv = nt_ref(nt, id, "receiver");
     const char *name = nt_str(nt, id, "name");
+    /* Mutex#synchronize answers its block's value: the block's last
+       statement, where that is degraded */
+    if (name && sp_streq(name, "synchronize") && recv >= 0 && comp_ntype_settled(c, recv) == TY_MUTEX) {
+      int sblk = nt_ref(nt, id, "block");
+      int sbd = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode ? nt_ref(nt, sblk, "body") : -1, sbn = 0;
+      const int *sbb = sbd >= 0 ? nt_arr(nt, sbd, "body", &sbn) : NULL;
+      if (sbn > 0 && ty_degraded(comp_ntype_settled(c, sbb[sbn - 1]))) return sbb[sbn - 1];
+    }
     if (name && (recv < 0 || !ty_degraded(comp_ntype_settled(c, recv)))) {
       int cid = -1, want_cm = 0;
       if (ty_is_object(comp_ntype_settled(c, recv))) cid = ty_object_class(comp_ntype_settled(c, recv));

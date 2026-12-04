@@ -1241,6 +1241,12 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/^struct sp_Store_s \{/,/^\}/' "$$tmp/oau.c" | grep -Fq 'sp_PtrArray * iv_items;' || { echo "infer-test: FAIL (a select a method nothing names answers kept an Array of one class boxed)"; ok=0; }; \
 	$(SPINEL) test/infer/object_array_dead_dynamic_read.rb -c --no-line-map -o "$$tmp/oad.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_dead_dynamic_read)"; ok=0; }; \
 	awk '/^struct sp_Store_s \{/,/^\}/' "$$tmp/oad.c" | grep -Fq 'sp_PtrArray * iv_items;' || { echo "infer-test: FAIL (a reader a method nothing names calls on an untyped receiver kept an Array of one class boxed)"; ok=0; }; \
+	$(SPINEL) test/infer/object_array_return_value_dropped.rb -c --no-line-map -o "$$tmp/oav.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_return_value_dropped)"; ok=0; }; \
+	awk '/^struct sp_Pool_s \{/,/^\}/' "$$tmp/oav.c" | grep -Fq 'sp_PtrArray * iv_jobs;' || { echo "infer-test: FAIL (a call on a boxed receiver whose value is thrown away kept the Array of one class a method answers boxed)"; ok=0; }; \
+	$(SPINEL) test/infer/object_array_yield_value_dropped.rb -c --no-line-map -o "$$tmp/oay.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_yield_value_dropped)"; ok=0; }; \
+	awk '/^struct sp_Pool_s \{/,/^\}/' "$$tmp/oay.c" | grep -Fq 'sp_PtrArray * iv_jobs;' || { echo "infer-test: FAIL (a call ending a block whose yield's value is thrown away kept the Array of one class a method answers boxed)"; ok=0; }; \
+	$(SPINEL) test/infer/object_array_yield_class_side.rb -c --no-line-map -o "$$tmp/oac.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_yield_class_side)"; ok=0; }; \
+	awk '/^struct sp_Pool_s \{/,/^\}/' "$$tmp/oac.c" | grep -Fq 'sp_PolyArray * iv_jobs;' || { echo "infer-test: FAIL (a block value read by a yield of a class method was read as thrown away)"; ok=0; }; \
 	$(SPINEL) test/is_a_user_class_guard_narrows.rb -c --no-line-map -o "$$tmp/iug.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (is_a_user_class_guard_narrows: -c)"; ok=0; }; \
 	grep -q 'sp_Int_tag((sp_Int \*)(sp_Int \*)sp_poly_unbox_cls(lv_x' "$$tmp/iug.c" || { echo "infer-test: FAIL (is_a?(Int) left a guarded call on a user class in boxed dispatch)"; ok=0; }; \
 	$(SPINEL) test/obj_array_zip_narrows.rb -c --no-line-map -o "$$tmp/oaz.c" >/dev/null 2>"$$tmp/oaz.err" || { echo "infer-test: FAIL (compile obj_array_zip_narrows)"; exit 1; }; \

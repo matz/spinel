@@ -157,9 +157,18 @@ AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
   X(bop_inf,              const struct BuiltinOp *) \
   X(ucall_inf,            UCallInf)
 
-static void comp_resize_node_arrays(Compiler *c, int n) {
+static void comp_resize_node_arrays(Compiler *c, int min_n) {
   int old = c->node_cap;
-  if (n <= old) return;
+  if (min_n <= old) return;
+  /* Exact size on initial allocation from comp_new (old == 0); geometric 1.5x
+     growth on subsequent desugar appends so repeated comp_grow_node_arrays()
+     calls do not trigger O(N^2) realloc traffic across all per-node arrays. */
+  int n = min_n;
+  if (old > 0) {
+    n = old + (old >> 1);
+    if (n < 64) n = 64;
+    while (n < min_n) n += n >> 1;
+  }
   (void)sizeof(char[TY_UNKNOWN == 0 ? 1 : -1]);
 #define GROW_ZERO(f, T) do { \
     T *_p = sp_xrealloc((T *)c->f, sizeof(T) * (size_t)n); \
@@ -845,7 +854,6 @@ void comp_free(Compiler *c) {
   free(c->lvw.head); free(c->lvw.next);
   free(c->lvws.head); free(c->lvws.next);
   free(c->kind_ix.head); free(c->kind_ix.tail); free(c->kind_ix.next);
-  free(c->sret.head); free(c->sret.next);
   free(c->scall.head); free(c->scall.next);
   free(c->bcall.head); free(c->bcall.next);
   free(c->ret_ix.head); free(c->ret_ix.next);
@@ -5909,8 +5917,7 @@ static void ret_build(Compiler *c) {
   const int *rets = nt_nodes_of_kind(nt, NK_ReturnNode, &nr);
   for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
     int u = rets[i];
-    Scope *sc = comp_scope_of(c, u);
-    int si = sc ? (int)(sc - c->scopes) : -1;
+    int si = scope_index_of_node(c, u);
     if (si < 0 || si >= ns) continue;
     c->ret_ix.next[u] = c->ret_ix.head[si];
     c->ret_ix.head[si] = u;
@@ -6282,44 +6289,6 @@ int comp_kind_first(Compiler *c, int kind) {
 }
 int comp_kind_next(const Compiler *c, int id) {
   return (id >= 0 && id < c->kind_ix.count) ? c->kind_ix.next[id] : -1;
-}
-
-/* Every ReturnNode in a scope, chained in node order. A method's values are
-   its body's and its returns', and finding the returns walked every
-   ReturnNode of the program per question; the walks that follow a call into
-   its callee ask once per call they follow. The same shape as the CallNode
-   chain above, which a scope's own returns could share one day. */
-static void sret_build(Compiler *c) {
-  free(c->sret.head); free(c->sret.next);
-  int n = c->nt->count;
-  int ns = c->nscopes > 0 ? c->nscopes : 1;
-  if (!comp_chain_alloc(&c->sret.head, &c->sret.next, ns, n, &c->sret.built)) return;
-  c->sret.nscopes = ns;
-  c->sret.count = n;
-  memset(c->sret.head, -1, sizeof(int) * (size_t)ns);
-  memset(c->sret.next, -1, sizeof(int) * (size_t)(n > 0 ? n : 1));
-  int nr = 0;
-  const int *rets = nt_nodes_of_kind(c->nt, NK_ReturnNode, &nr);
-  for (int i = nr - 1; i >= 0; i--) {   /* reverse: chains run in node order */
-    int r = rets[i];
-    int si = c->nscope ? c->nscope[r] : 0;
-    if (si < 0 || si >= ns) si = 0;
-    c->sret.next[r] = c->sret.head[si];
-    c->sret.head[si] = r;
-  }
-  c->sret.version = nt_kind_gen(c->nt, NK_ReturnNode);
-  c->sret.rewrites = c->nscope_rewrites;
-  c->sret.built = 1;
-}
-int comp_sret_first(Compiler *c, int scope_idx) {
-  unsigned kg = nt_kind_gen(c->nt, NK_ReturnNode);
-  if (!c->sret.built || c->sret.version != kg || c->sret.rewrites != c->nscope_rewrites ||
-      c->sret.nscopes < c->nscopes) sret_build(c);
-  if (!c->sret.built || scope_idx < 0 || scope_idx >= c->sret.nscopes) return -1;
-  return c->sret.head[scope_idx];
-}
-int comp_sret_next(const Compiler *c, int r) {
-  return (r >= 0 && r < c->sret.count) ? c->sret.next[r] : -1;
 }
 
 /* Whether a bare `gets` may answer ARGF's next line, as `ARGF.gets` does.

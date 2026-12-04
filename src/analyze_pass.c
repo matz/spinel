@@ -1609,6 +1609,23 @@ int widen_arrays_from_map_bang(Compiler *c) {
     if (tt == ty_array_elem(lv->type)) continue;
     lv_set_type(lv, TY_POLY_ARRAY); changed = 1;
   }
+  /* A blockless transform_keys! or transform_values! of a Hash: its
+     Enumerator's each replaces the keys or the values with what a block
+     given later answers (sp_enum_bang_new), any kind of value, so a plain
+     local Hash it changes is the boxed one, as map!'s Array is above */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "transform_keys!") && !sp_streq(nm, "transform_values!")) ||
+        nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *rnm = nt_str(nt, recv, "name");
+    Scope *ls = rnm ? comp_scope_of(c, recv) : NULL;
+    LocalVar *lv = ls ? scope_local(ls, rnm) : NULL;
+    if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
+    if (!ty_is_hash(lv->type) || lv->type == TY_POLY_POLY_HASH) continue;
+    lv_set_type(lv, TY_POLY_POLY_HASH); changed = 1;
+  }
   return changed;
 }
 /* Every block parameter gets a slot, whether or not anything reads it. The loop

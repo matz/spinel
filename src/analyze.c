@@ -2993,7 +2993,8 @@ static int an_program_reads_yielder_yield(Compiler *c) {
    the receiver (sp_enum_bang_new), whose each with a block changes it */
 int an_blockless_bang_enum_name(const char *nm) {
   static const char *const names[] = { "map!", "collect!", "select!", "filter!", "reject!", "keep_if",
-                                       "delete_if", "sort_by!", "transform_values", "transform_keys", NULL };
+                                       "delete_if", "sort_by!", "transform_values", "transform_keys",
+                                       "transform_values!", "transform_keys!", NULL };
   for (int i = 0; nm && names[i]; i++)
     if (sp_streq(nm, names[i])) return 1;
   return 0;

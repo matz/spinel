@@ -37926,6 +37926,19 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     nd_stamp(id, ND_SWITCH);
     return;
   }
+  /* an operator given a block on a boxed receiver (`v.%(4) { }`): only a
+     method of the program's takes the block, by the dispatch over the
+     receiver's classes; the builtin arithmetic below would drop it, and
+     the method ran with no block. (Not `<<`: the dispatch's arm of it is
+     the containers' push, where the shift below answers an Integer.) */
+  { const char *on = nt_str(c->nt, id, "name");
+    int r = nt_ref(c->nt, id, "receiver");
+    if (on && r >= 0 && nt_ref(c->nt, id, "block") >= 0 && !isalpha((unsigned char)on[0]) && on[0] != '_' &&
+        !sp_streq(on, "<<") &&
+        repr_of(c, r).kind == RK_BOXED && emit_poly_method_dispatch(c, id, b)) {
+      nd_stamp(id, ND_SWITCH);
+      return;
+    } }
   /* a Class value the boxed receiver may hold answers by its class method
      of the name: the dispatch arms it ahead of the builtin shortcuts below,
      which its arm for any other value comes back to (g_cls_tag_skip) */

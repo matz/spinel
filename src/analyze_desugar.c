@@ -534,6 +534,10 @@ int desugar_json_state_to_json(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", cr);
     nt_node_set_ref(nt, id, "arguments", nargs);
     nt_node_set_str(nt, id, "name", "__to_json_call");
+    /* (the package's method now: not the builtin a Method wrapper's call
+       was marked to run, nor the def a pin named for to_json) */
+    nt_clear_builtin_call(nt, id);
+    cplan_ver_unpin(c, id);
     changed = 1;
   }
   free(calls);

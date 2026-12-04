@@ -13881,6 +13881,25 @@ static int pivs_callable_lit(Compiler *c, int v) {
   return s && s->class_id < 0 && call_target(c, v, -1, nt_str(nt, av[0], "value"), CT_CAPTURE | CT_TOP, NULL) >= 0;
 }
 static int pivs_value_walk(Compiler *c, int v, char *set, int depth);
+/* What value constant read `v` can hold: the values of its writes, each a
+   plain `NAME = v` reached by a run. 0 for a class's constant, a write of
+   another form, or none in sight. */
+static int pivs_const_stores(Compiler *c, int v, char *set, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *key = const_key_at(c, v);
+  if (!key || !comp_const_at(c, v)) return 0;
+  int saw = 0;
+  for (int w = const_writes_head(c, key); w >= 0; w = const_writes_next(c, w)) {
+    NodeKind wk = nt_kind(nt, w);
+    if (wk != NK_ConstantWriteNode && wk != NK_ConstantPathWriteNode) return 0;
+    Scope *ws = comp_scope_of(c, w);
+    if (ws && ws->def_node >= 0 && ws->name && !ws->reachable) continue;
+    int val = nt_ref(nt, w, "value");
+    if (val < 0 || !pivs_value(c, val, set, depth + 1)) return 0;
+    saw = 1;
+  }
+  return saw;
+}
 /* The walk of value v. It is a whole-program walk whose memo the first node that asks fills, so the check names v
    itself the frame of what it reads (a read of a class method of a class the value names is the value's own, not
    that of the node that happened to ask). */
@@ -13982,8 +14001,11 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
         return pivs_value(c, r, set, depth + 1);
       return 0;
     }
-    case NK_ConstantReadNode:
-      return pivs_note_class_value(c, v);
+    case NK_ConstantReadNode: case NK_ConstantPathNode:
+      /* a Hash store's origins: a value constant holds what its writes
+         are, each a plain `=`, as a global does (pivs_var_stores) */
+      if (c->pivs->hash_mode == 1) return pivs_const_stores(c, v, set, depth);
+      return nt_kind(nt, v) == NK_ConstantReadNode ? pivs_note_class_value(c, v) : 0;
     default:
       return 0;
   }

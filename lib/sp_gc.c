@@ -668,9 +668,7 @@ int sp_gc_pin_overflow = 0;
    all -- rather than silently dropping a holder. */
 void sp_gc_pin_remembered_slow(void *obj) {
   if (!obj) return;
-  { unsigned char pm = ((unsigned char *)obj)[-1];
-    if (pm == 0xfd || pm == 0xf9 || pm == 0xff || pm == 0xf1 || pm == 0xf0 ||
-        pm == 0xfe || pm == 0xfb || pm == 0xfa) return; }
+  if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
   sp_gc_hdr *h = (sp_gc_hdr *)obj - 1;
   if (h->pinned) return;
   /* The slot is claimed BEFORE the bit goes up, which is the opposite order to
@@ -701,9 +699,7 @@ void sp_gc_wb_slow(void *obj) {
      byte is 0xfd, so reaching past it for `old` walks off the end of a global
      (ASAN: global-buffer-overflow, and a wandering segfault without it), and a
      literal or a frozen string is not a GC allocation either. */
-  { unsigned char pm = ((unsigned char *)obj)[-1];
-    if (pm == 0xfd || pm == 0xf9 || pm == 0xff || pm == 0xf1 || pm == 0xf0 ||
-        pm == 0xfe || pm == 0xfb || pm == 0xfa) return; }
+  if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
   sp_gc_hdr *h = (sp_gc_hdr *)obj - 1;
   if (!h->old || h->dirty) return;
   /* The bit goes up before the entry goes in, so between here and the push an

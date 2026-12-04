@@ -301,6 +301,10 @@ static inline void sp_gc_pin_remembered(void *obj) {
 extern void *sp_gc_pinned[SP_GC_PINNED_MAX];
 extern int sp_gc_npinned;
 extern int sp_gc_pin_overflow;
+static inline int sp_gc_is_non_hdr_marker(unsigned char pm) {
+  return pm == 0xfd || pm == 0xf9 || pm == 0xff || pm == 0xf1 ||
+         pm == 0xfe || pm == 0xfb || pm == 0xfa;
+}
 static inline void sp_gc_wb(void *obj) {
 #ifdef SP_GC_NONE
   (void)obj;   /* no collection reads the remembered set (#10699) */
@@ -318,9 +322,7 @@ static inline void sp_gc_wb(void *obj) {
        records something. The tag byte says whether there is a header at all
        (the same protocol sp_gc_wb_slow and sp_gc_mark read). */
     if (!obj) return;
-    unsigned char pm = ((const unsigned char *)obj)[-1];
-    if (pm == 0xfd || pm == 0xf9 || pm == 0xff || pm == 0xf1 || pm == 0xf0 ||
-        pm == 0xfe || pm == 0xfb || pm == 0xfa) return;
+    if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
     const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
     if (!h->old || h->dirty) return;
     sp_gc_wb_slow(obj);

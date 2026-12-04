@@ -918,9 +918,8 @@ static const char *sp_poly_class_name_arm(sp_RbVal v, int *id)
         case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_SYM_ARRAY:
         case SP_BUILTIN_PTR_ARRAY: case SP_BUILTIN_POLY_ARRAY: return (*id = SP_BCLS_ARRAY, SPL("Array"));
         case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH:
-        case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_SYM_INT_HASH:
-         case SP_BUILTIN_INT_INT_HASH:
-        case SP_BUILTIN_SYM_STR_HASH: case SP_BUILTIN_STR_POLY_HASH:
+        case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_INT_INT_HASH:
+        case SP_BUILTIN_STR_POLY_HASH:
         case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH: return (*id = SP_BCLS_HASH, SPL("Hash"));
         case SP_BUILTIN_RANGE: return (*id = SP_BCLS_RANGE, SPL("Range"));
         case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE: return (*id = SP_BCLS_RANGE, SPL("Range"));

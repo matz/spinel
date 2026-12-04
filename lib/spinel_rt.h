@@ -121,7 +121,6 @@ static inline void sp_builtin_cls_ids_distinct(int id) {
     case SP_BUILTIN_RANGE: case SP_BUILTIN_TIME:
     case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_STR_INT_HASH:
     case SP_BUILTIN_STR_STR_HASH: case SP_BUILTIN_INT_STR_HASH:
-    case SP_BUILTIN_SYM_INT_HASH: case SP_BUILTIN_SYM_STR_HASH:
     case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:
     case SP_BUILTIN_POLY_POLY_HASH: case SP_BUILTIN_INT_INT_HASH:
     case SP_BUILTIN_OBJECT: case SP_BUILTIN_BASIC_OBJECT:
@@ -706,9 +705,6 @@ static inline sp_Encoding sp_encoding_windows_31j(void){return(sp_Encoding){&("\
 #ifndef SP_GC_MARK_STACK_MAX   /* the collector's initial mark stack (lib/sp_gc.c) */
 #define SP_GC_MARK_STACK_MAX (1024*64)
 #endif
-#define SP_GC_NBUCKETS 32
-static sp_gc_hdr*sp_gc_buckets[SP_GC_NBUCKETS];
-static inline int sp_gc_bucket(size_t sz){int b=(int)(sz/16);return b<SP_GC_NBUCKETS?b:SP_GC_NBUCKETS-1;}
 /* sp_gc_cycle / sp_gc_old_bytes are in lib/sp_gc.c (extern via sp_gc.h);
    sp_gc_old_heap is collector-private to lib/sp_gc.c. */
 
@@ -9316,7 +9312,7 @@ static void _sp_poly_msort(sp_PolyArray *a, int (*cmp)(const void *, const void 
    <accumulator's class> with <new element> failed" (CRuby's literal-array
    VM shortcut says it the other way round, but `a = [1, "a"]; a.min` and
    minmax do not). */
-static sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {sp_gc_wb((void*)a); 
+static sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("max"); if (a->len == 0) return sp_box_nil();
   SP_GC_ROOT(a);  /* sp_poly_cmp can allocate; keep a (and best, which is one of
                      its elements) reachable across the comparisons. */
@@ -9329,7 +9325,7 @@ static sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {sp_gc_wb((void*)a);
   }
   return best;
 }
-static sp_RbVal sp_PolyArray_min(sp_PolyArray *a) {sp_gc_wb((void*)a); 
+static sp_RbVal sp_PolyArray_min(sp_PolyArray *a) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("min"); if (a->len == 0) return sp_box_nil();
   SP_GC_ROOT(a);  /* sp_poly_cmp can allocate; keep a (and best, which is one of
                      its elements) reachable across the comparisons. */
@@ -9426,7 +9422,7 @@ static void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id) {sp_gc_wb((voi
 }
 /* min/max over an object array; empty -> NULL (the object-typed nil). */
 static void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max) SP_UNUSED;
-static void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max) {sp_gc_wb((void*)a); 
+static void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max) {
   if (SP_UNLIKELY(!a)) sp_nil_recv(want_max ? "max" : "min"); if (a->len == 0) return NULL;
   SP_GC_ROOT(a);
   void *best = a->data[0];

@@ -87,8 +87,8 @@ static const char *iob_val_name(sp_RbVal v) {
         case SP_BUILTIN_SYM_ARRAY: case SP_BUILTIN_POLY_ARRAY:
           return "Array";
         case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH:
-        case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_SYM_INT_HASH:
-        case SP_BUILTIN_SYM_STR_HASH: case SP_BUILTIN_STR_POLY_HASH:
+        case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_INT_INT_HASH:
+        case SP_BUILTIN_STR_POLY_HASH:
         case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH:
           return "Hash";
         case SP_BUILTIN_RANGE: return "Range";

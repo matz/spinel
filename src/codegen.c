@@ -3019,10 +3019,11 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     buf_puts(b, ")");
     RC(RF_VOBJ, RW_NONE);
     return;
-  case RK_STRBUF:
-    emit_boxed_strbuf(c, node, t, &tr, b);
-    return;
   case RK_PTR:
+    if (repr_is_strbuf(tr)) {
+      emit_boxed_strbuf(c, node, t, &tr, b);
+      return;
+    }
     /* --share-strings: a mutator on a narrowed box (`a << x` where an
        is_a? guard narrows a boxed a) answers that box, read as one */
     if (t == TY_STRING && strbuf_narrowed_box_mutator(c, node)) {
@@ -17814,7 +17815,7 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     if (!ok) { free(rb.p); return 0; }
     emit_super_blockarg_effect(c, id, &eb);
     vt = bop_native_result(row, BOP_KERNEL);
-    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", c_type_name(vt), rb.p, eb.p);
+    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", bop_returns_handle(row) ? "sp_String *" : c_type_name(vt), rb.p, eb.p);
     else buf_printf(&vb, "({ %s; })", rb.p);
     free(rb.p); free(eb.p);
   }
@@ -22812,7 +22813,7 @@ static void reject_time_parse(Compiler *c) {
    shim converts a Ruby String into one, as the entry's C signature takes. */
 static int ext_param_is_handle(Compiler *c, LocalVar *lv) {
   return lv && (ty_is_string(lv->type)) &&
-         repr_of_slot(c, lv).kind == RK_STRBUF;
+         repr_of_slot(c, lv).handle;
 }
 static const char *ext_rb_in(TyKind t) {
   switch (t) {

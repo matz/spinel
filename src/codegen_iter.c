@@ -274,7 +274,7 @@ int local_is_handle(Compiler *c, int a) {
    TY_STRBUF is the handle a typed container holds (elem_held): the
    handle itself into a handle slot, its bytes into any other. */
 void emit_strbuf_param_bind(Compiler *c, const LocalVar *pv, TyKind want, const char *src, Buf *b) {
-  int h = repr_of_slot(c, pv).kind == RK_STRBUF;
+  int h = repr_of_slot(c, pv).handle;
   if (want == TY_STRBUF) buf_printf(b, h ? "%s" : "SP_STR_B(%s)", src);
   /* (one representation: the source may be the element itself, SP_STR_HDL) */
   else if (h && want == TY_STRING) buf_printf(b, "SP_STR_HDL(%s)", src);
@@ -1541,7 +1541,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
       const char *rn = nt_str(nt, r, "name");
       Scope *rs = rn ? comp_scope_of(c, r) : NULL;
       LocalVar *rl = rs ? scope_local(rs, rn) : NULL;
-      if (repr_of_slot(c, rl).kind == RK_STRBUF) return 1;
+      if (repr_of_slot(c, rl).handle) return 1;
     } }
   /* a blockless call to a method that yields (one asking block_given?) is
      spliced too, and its statement form is the same void compound */
@@ -3009,7 +3009,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
                String): boxed, or the splice handed the raw sp_int to an
                sp_RbVal (`groups[yield(x)] ||= []` under two block kinds) */
             comp_ntype(c, bd3[bn3 - 1]) == TY_INT || comp_ntype(c, bd3[bn3 - 1]) == TY_FLOAT ||
-            comp_ntype(c, bd3[bn3 - 1]) == TY_STRING || repr_of(c, bd3[bn3 - 1]).kind == RK_STRBUF ||
+            comp_ntype(c, bd3[bn3 - 1]) == TY_STRING || repr_is_strbuf(repr_of(c, bd3[bn3 - 1])) ||
             comp_ntype(c, bd3[bn3 - 1]) == TY_BOOL ||
             comp_ntype(c, bd3[bn3 - 1]) == TY_SYMBOL ||
             /* an Array or a Hash tail likewise (`{ |x| [x, nil] }` beside a
@@ -4901,7 +4901,7 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   else if (vp) {
     /* a value of a Hash that holds the handle (elem_held) binds as that
        handle into a parameter whose slot is one, its bytes into any other */
-    int vh = typed_elem_held(rt) == TY_STRBUF && repr_of_slot(c, vlv).kind == RK_STRBUF;
+    int vh = typed_elem_held(rt) == TY_STRBUF && repr_of_slot(c, vlv).handle;
     emit_indent(b, indent + 1);
     if (vh) buf_puts(b, "sp_String *"); else emit_ctype(c, hvt, b);
     buf_printf(b, " lv_%s = ", vp);
@@ -4974,7 +4974,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   /* (one-String mode: a String Array's element is its handle, which a
      parameter the scope holds as the handle takes as it is, so a bang in
      the block changes the element; the loop reads and writes the handles) */
-  int one_h = et == TY_STRING && flv && repr_of_slot(c, flv).kind == RK_STRBUF &&
+  int one_h = et == TY_STRING && flv && repr_of_slot(c, flv).handle &&
               !block_binds_gathered(c, block) && !(g_face_live_box && g_face_live_recv == recv);
   /* a boxed parameter that a nested block captures lives in a cell, which
      the frame declares boxed. A shadow cannot retype that cell, so an
@@ -5809,7 +5809,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        match, a fresh String, as a handle of its own (a plain String under
        a String-typed shadow would hand the body a copy) */
     LocalVar *sclv = (csc && p0_orig) ? scope_local(csc, p0_orig) : NULL;
-    int sc_handle = sclv && repr_of_slot(c, sclv).kind == RK_STRBUF;
+    int sc_handle = sclv && repr_of_slot(c, sclv).handle;
     int use_shadow_sc = clv0 && clv0->type != et && et != TY_UNKNOWN && !sc_handle;
     int tm = ++g_tmp, ti = ++g_tmp;
     /* (one representation: the subject is one String the block can change:
@@ -6547,14 +6547,14 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
        array (a widened slot, #4188): the element binds boxed into it, the
        way the shadowed outer's would (the take_while of a Ruby definition
        whose block parameter widened assigned a const char * to it) */
-    int to_strbuf = repr_of_slot(c, outer).kind == RK_STRBUF && et == TY_STRING;
+    int to_strbuf = repr_of_slot(c, outer).handle && et == TY_STRING;
     if (!box_to_poly && p0 && et != TY_POLY) {
       Scope *bsc = comp_scope_of(c, block);
       LocalVar *blv = bsc ? scope_local(bsc, p0_orig ? p0_orig : p0) : NULL;
       if (blv && blv->type == TY_POLY) box_to_poly = 1;
       /* a slot a mutating callee made a String buffer takes a String
          element as one, as a plain assignment to it does (#6038) */
-      if (repr_of_slot(c, blv).kind == RK_STRBUF && et == TY_STRING) to_strbuf = 1;
+      if (repr_of_slot(c, blv).handle && et == TY_STRING) to_strbuf = 1;
     }
     int ts = 0;
     if (outer) {
@@ -6658,7 +6658,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
         buf_printf(b, "lv_%s = sp_StrArray_get%s(", p0, typed_elem_store_sfx(TY_STR_ARRAY));
         buf_puts(b, rb.p); buf_printf(b, ", _t%d);\n", t);
       }
-      else if (et == TY_POLY && repr_of_slot(c, bp0).kind == RK_STRBUF) {
+      else if (et == TY_POLY && repr_of_slot(c, bp0).handle) {
         /* Sharing can box the source array after the parameter has
            settled as a String handle. Bind the box through its slot. */
         Buf src = {0};

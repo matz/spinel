@@ -2198,7 +2198,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     else if (ty_is_int_or_float(lv->type)) buf_puts(b, nil_for_local(c, v, lv, lv->type, "a local variable write"));
     else buf_puts(b, default_value_from_compiler(c, lv->type));
   }
-  else if (repr_of_slot(c, lv).kind == RK_STRBUF) {
+  else if (repr_of_slot(c, lv).handle) {
     emit_strbuf_value(c, v, b);
   }
   else if (is_empty_array && lv && array_kind(lv->type)) {
@@ -6296,14 +6296,14 @@ static int pm_subject_boxable(Compiler *c, TyKind pt) {
 }
 
 /* --share-strings: a String subject the rule holds as its handle (repr_of
-   answers RK_STRBUF) in a variable's slot, which the arms test as the bytes
+   answers a handle representation) in a variable's slot, which the arms test as the bytes
    it reads: its handle, taken beside those bytes as a call's argument that
    runs first takes it (emit_arg_temp), into `sp_String *_tN`, for the
    no-match raise to box. Boxing the bytes put a copy in the error, and a
    slot read at the raise would see a guard's rebinding. Its temp, or -1
    for any other subject (the raise boxes the subject's temp). */
 static int pm_subject_handle(Compiler *c, int pred, TyKind pt, int indent, Buf *b) {
-  if (pred < 0 || pt != TY_STRING || repr_of(c, pred).kind != RK_STRBUF) return -1;
+  if (pred < 0 || pt != TY_STRING || !repr_is_strbuf(repr_of(c, pred))) return -1;
   NodeKind k = nt_kind(c->nt, pred);
   Buf sref; memset(&sref, 0, sizeof sref);
   if (!repr_var_read_kind(k) ||
@@ -8598,7 +8598,7 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, TyKind pt, int 
     /* a parameter that is the shared handle takes the subject's (the same
        String: the lambda is called with it), or a handle of its own around
        a subject that is a String of its own */
-    if (plv && repr_of_slot(c, plv).kind == RK_STRBUF && pt == TY_STRING) {
+    if (plv && repr_of_slot(c, plv).handle && pt == TY_STRING) {
       if (subj >= 0 && strbuf_slot_text(c, subj, &sref)) {
         buf_puts(b, sref.p);
         free(sref.p);
@@ -18876,7 +18876,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             const char *lnm = nt_str(nt, frcv, "name");
             Scope *lsc = comp_scope_of(c, frcv);
             LocalVar *llv = (lnm && lsc) ? scope_local(lsc, lnm) : NULL;
-            if (repr_of_slot(c, llv).kind == RK_STRBUF) {
+            if (repr_of_slot(c, llv).handle) {
               emit_indent(b, indent);
               /* (a local a block captures lives in its cell) */
               if (llv->is_cell) buf_printf(b, "sp_String_freeze(*_cell_%s);\n", rename_local(lnm));
@@ -20364,7 +20364,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     buf_printf(b, "%s_%s = ", pfx, key);
     /* --share-strings: a global or a constant holding the shared handle
        takes an alias's handle, or a fresh one (#6765) */
-    if (repr_of_slot(c, lv).kind == RK_STRBUF) {
+    if (repr_of_slot(c, lv).handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
       else emit_strbuf_value(c, v, b);
       buf_puts(b, ";\n");
@@ -20578,7 +20578,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     emit_indent(b, indent);
     char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
     /* a global holding the shared handle: `+=` makes a new String */
-    if (repr_of_slot(c, lv).kind == RK_STRBUF && op && is_plus_op(op)) {
+    if (repr_of_slot(c, lv).handle && op && is_plus_op(op)) {
       buf_printf(b, "gv_%s = sp_String_new_shared(sp_str_concat(sp_String_cstr(gv_%s), ", rn, rn);
       emit_str_expr(c, v, b); buf_puts(b, "));\n");
     }
@@ -20601,7 +20601,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
        as truthy and `$x ||= v` stopped firing once the slot started at nil
        (#4248). This is also closer to Ruby than the zero test it replaces --
        `$x = 0; $x ||= 5` leaves 0, where the C test fired. */
-    if (repr_of_slot(c, lv).kind == RK_STRBUF) {
+    if (repr_of_slot(c, lv).handle) {
       /* a global holding the shared handle, as an ivar's slot (#6765) */
       char gref[256];
       snprintf(gref, sizeof gref, "gv_%s", rn);

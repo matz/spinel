@@ -1883,7 +1883,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   }
   if (recv >= 0 && rt == TY_POLY && argc == 0) {
     const BuiltinOp *op = bop_find(BOP_BOXED_FALLBACK, name, argc, nt_ref(nt, id, "block") >= 0);
-    if (op && op->result == TY_STRBUF && !an_user_defines_or_reads(c, name)) {
+    if (op && bop_returns_handle(op) && !an_user_defines_or_reads(c, name)) {
       an_bop_find(c, id, BOP_BOXED_FALLBACK, name, argc, nt_ref(nt, id, "block") >= 0);
       *out = bop_result(op, rt);
       return 1;

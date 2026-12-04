@@ -137,7 +137,7 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
    reads retain String dispatch even when their storage is the handle. */
 int array_fill_boxes_handle(Compiler *c, int id, int fill) {
   if (repr_of(c, id).as_ty != TY_POLY_ARRAY) return 0;
-  return repr_of(c, fill).kind == RK_STRBUF;
+  return repr_is_strbuf(repr_of(c, fill));
 }
 
 /* The inspect label of a blockless combinator's Enumerator, CRuby's

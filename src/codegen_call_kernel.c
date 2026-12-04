@@ -831,7 +831,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     else if (st != TY_FLOAT && st != TY_BIGINT && conv_cls_name_of(c, st)) {
       /* rb_time_interval's wording, which names the class -- not the Float
          slot's ("can't convert String into time interval") */
-      if (sr.kind == RK_PTR || sr.kind == RK_STRBUF) {   /* a pointer slot holding nil sleeps until #wakeup */
+      if (sr.kind == RK_PTR) {   /* a pointer slot holding nil sleeps until #wakeup */
         int tn = ++g_tmp;
         buf_printf(b, "({ const void *_t%d = (const void *)(", tn); emit_expr(c, argv[0], b);
         buf_printf(b, "); _t%d ? (sp_raise_cls(\"TypeError\", \"can't convert %s into time interval\"), 0.0) : (sp_sleep_forever(), 0.0); })",

@@ -1538,7 +1538,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
       int sr = nt_paren_single(c->nt, recv);
       const char *sn = nt_kind(nt, sr) == NK_CallNode ? nt_str(nt, sr, "name") : NULL;
       Repr rp = repr_of(c, sr);
-      int chain_handle = sn && is_append_concat(sn) && rp.handle && rp.kind == RK_STRBUF;
+      int chain_handle = sn && is_append_concat(sn) && rp.handle && repr_is_strbuf(rp);
       /* or a route over a handle (`(+s) << x`, --share-strings), which
          appends to the String it hands on */
       int hr0 = chain_handle ? 0 : strbuf_recv_handle(c, id, sr, &sref0);

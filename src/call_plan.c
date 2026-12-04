@@ -9486,7 +9486,7 @@ const BuiltinOp *cplan_builtin_op_row(Compiler *c, int id, TyKind rt, const char
                                        stage >= 0 ? cplan_bop_arg : NULL, &args, stage);
   /* A class-preserving handle result needs the original String. A subclass
      call, including its re-entry on the embedded payload, has its own result. */
-  if (op && op->result == TY_STRBUF && (op->flags & BOPF_SELF_CLASS)) {
+  if (op && bop_returns_handle(op) && (op->flags & BOPF_SELF_CLASS)) {
     int recv = nt_ref(c->nt, id, "receiver");
     TyKind receiver_type = comp_ntype(c, recv);
     if ((!ty_is_string(receiver_type)) || face_of(recv) != TY_UNKNOWN) return NULL;
@@ -9497,9 +9497,9 @@ const BuiltinOp *cplan_builtin_op_row(Compiler *c, int id, TyKind rt, const char
 const BuiltinOp *cplan_boxed_fallback_row(Compiler *c, int id, const char *name, TyKind slot, int *argc) {
   if (slot != TY_POLY && slot != TY_STRING && slot != TY_STRBUF) return NULL;
   const BuiltinOp *op = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 1, argc);
-  if (op) return op->emit == BOPE_TEMPLATE && (op->result == TY_POLY || op->result == TY_STRBUF) ? op : NULL;
+  if (op) return op->emit == BOPE_TEMPLATE && (op->result == TY_POLY || bop_returns_handle(op)) ? op : NULL;
   op = cplan_builtin_op_row(c, id, TY_POLY, name, 1, argc);
-  return op && op->emit == BOPE_TEMPLATE && op->result == TY_STRBUF ? op : NULL;
+  return op && op->emit == BOPE_TEMPLATE && bop_returns_handle(op) ? op : NULL;
 }
 
 /* See call_plan.h. */
@@ -12348,7 +12348,7 @@ int cplan_kernel_row(Compiler *c, int id, const char *name) {
 /* The native result view requires a row that is guaranteed to emit.
    Only emitters that take this row's call unconditionally qualify. */
 static int cplan_handle_emitter(const BuiltinOp *op) {
-  return op && op->result == TY_STRBUF && (op->emit == BOPE_TEMPLATE || op->emit == BOPE_KERNEL_STRING);
+  return op && bop_returns_handle(op) && (op->emit == BOPE_TEMPLATE || op->emit == BOPE_KERNEL_STRING);
 }
 
 const BuiltinOp *cplan_builtin_handle_row(Compiler *c, int id) {
@@ -17040,7 +17040,7 @@ int cplan_nil(Compiler *c, int id) {
     (rt == TY_EXCEPTION || (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt))));
   if (!(cplan_nil_family(rt) || exc_text || (rt == TY_STRBUF)) || comp_ntype(c, r) != rt) return CN_NONE;
   Repr rr = repr_of(c, r);
-  if ((rr.kind != RK_PTR && rr.kind != RK_STRBUF) || !rr.may_nil || view_nil_tested(c, r)) return CN_NONE;
+  if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, r)) return CN_NONE;
   /* an ivar keeps the release build's policy (ivar_nil_recv_guard, #5960):
      a hot path reads one that a reset or a setup fills, and a test in front
      of every call through it is not paid for; a class variable's arms write
@@ -17069,13 +17069,13 @@ int cplan_nil(Compiler *c, int id) {
     }
     else if (sn && sn[0] == '$') lv = comp_gvar(c, comp_resolve_gvar(c, sn + 1));
     Repr sr = repr_of_slot(c, lv);
-    if (!lv || !(sr.kind == RK_STRBUF || (sr.kind == RK_PTR && sr.as_ty == rt))) return CN_NONE;
+    if (!lv || !(sr.kind == RK_PTR && (sr.handle || sr.as_ty == rt))) return CN_NONE;
   }
   /* a shared String's handle a call renders is not bound like a value
      (one-String mode: an ivar's is its slot's, held by the head as a
      local's is; every ivar String is the handle there, where the
      default mode tests one the plan leaves untested in its arms) */
-  else if (rr.kind == RK_STRBUF && !((ivar_tested || conv))) return CN_NONE;
+  else if (repr_is_strbuf(rr) && !((ivar_tested || conv))) return CN_NONE;
   /* a nil the program writes (an element of an Array it stores one into
      or leaves a gap in, too); not one the fact cannot bound (an element
      read, a global, an ivar, a caller not seen, a builtin's answer), which
@@ -17102,7 +17102,7 @@ int cplan_nil(Compiler *c, int id) {
   int pnil = 0;
   int nil_own = builtin_answers_ahead_of("NilClass", nm, "Object") && cplan_nil_program_method(c, id, nm, &pnil) < 0;
   if (!nil_own && cplan_root_method(c, id, core_class_name(CORE_NILCLASS), nm, NULL) >= 0)
-    return (rr.kind == RK_PTR || rr.kind == RK_STRBUF) && cplan_nil_runs_other(c, id, rt, nm) &&
+    return rr.kind == RK_PTR && cplan_nil_runs_other(c, id, rt, nm) &&
            cplan_nil_program_served(c, id)
            ? CN_PROGRAM : CN_NONE;
   /* an arm of a lowered `send` on a user object, for a name its class does

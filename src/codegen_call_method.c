@@ -1561,7 +1561,7 @@ static int method_keeps_receiver(Compiler *c, int mrecv) {
   TyKind t = r.as_ty;
   if (r.kind == RK_STRUCT) return t == TY_CLASS;
   if (r.kind == RK_SCALAR) return t == TY_INT || t == TY_BOOL || t == TY_SYMBOL;
-  if (r.kind == RK_STRBUF) return t == TY_STRING;
+  if (repr_is_strbuf(r)) return t == TY_STRING;
   if (r.kind == RK_BOXED) return 1;
   return r.kind == RK_PTR && (ty_is_object(t) || ty_is_array(t) || ty_is_hash(t));
 }
@@ -2975,7 +2975,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     else if (self_receiver &&
              (captured_name ||
               (method_call_param_shift(c, id, mi) &&
-               repr_of_slot(c, scope_local(&c->scopes[mi], c->scopes[mi].pnames[0])).kind == RK_STRBUF))) {
+               repr_of_slot(c, scope_local(&c->scopes[mi], c->scopes[mi].pnames[0])).handle))) {
       /* Capture the representation the wrapper receives, including the
          root kind the Method's collector follows after construction. */
       self_tmp = ++g_tmp;

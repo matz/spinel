@@ -744,10 +744,11 @@ int emit_builtin_boxed_fallback(Compiler *c, int id, int recv, const char *name,
   int argc;
   const BuiltinOp *op = cplan_boxed_fallback_row(c, id, name, slot, &argc);
   if (!op) return 0;
+  int ret_h = bop_returns_handle(op);
   TyKind result = bop_native_result(op, TY_POLY);
   BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
-  if (result == slot) return emit_selected_op(c, &x, 0, b);
-  if (result == TY_STRBUF) buf_puts(b, slot == TY_POLY ? "SP_STR_BOX(" : "SP_STR_B(");
+  if (ret_h ? slot == TY_STRBUF : result == slot) return emit_selected_op(c, &x, 0, b);
+  if (ret_h) buf_puts(b, slot == TY_POLY ? "SP_STR_BOX(" : "SP_STR_B(");
   else buf_puts(b, slot == TY_STRBUF ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
   emit_selected_op(c, &x, 0, b);
   buf_puts(b, ")");
@@ -799,7 +800,7 @@ int emit_builtin_kernel_dispatch_arm(Compiler *c, int id, const char *name, TyKi
   const BuiltinOp *op = cplan_builtin_op_row(c, id, BOP_KERNEL, name, 0, &argc);
   if (!op) return 0;
   BopCtx x = { id, -1, argc, BOP_KERNEL, name, op, NULL, 0 };
-  int read = slot == TY_STRING && bop_native_result(op, BOP_KERNEL) == TY_STRBUF;
+  int read = slot == TY_STRING && bop_returns_handle(op);
   if (read) {
     Buf arm = {0};
     int emitted = emit_selected_op(c, &x, 0, &arm);

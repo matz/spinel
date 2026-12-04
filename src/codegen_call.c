@@ -13615,14 +13615,14 @@ int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *arg
     /* A nil fits a parameter whose slot holds a nil of its own: an Integer
        or Float the nil marking made an oint (RK_OPT; emit_ctor_arm_param
        unboxes the box with its nil), a String, Array or Hash whose NULL is
-       its nil (RK_PTR, RK_STRBUF), or an object the marking made nilable
+       its nil (RK_PTR), or an object the marking made nilable
        (obj_nilable: the calls on it test for nil; an unmarked one's
        methods would run on NULL). `self.new(nil)` in a class method and
        `self.class.new(nil, ...)` with subclasses dispatch here, and the
        class lost its arm to the NoMethodError default. */
     if (atc == TY_NIL && cp) {
       ReprKind pk = repr_of_slot(c, cp).kind;
-      if (pk == RK_OPT || pk == RK_STRBUF || (pk == RK_PTR && (!ty_is_object(ptc) || cp->obj_nilable))) continue;
+      if (pk == RK_OPT || (pk == RK_PTR && (!ty_is_object(ptc) || cp->obj_nilable))) continue;
     }
     if (!ty_is_untyped(ptc) && !ty_is_untyped(atc) && ptc != atc)
       return 1;
@@ -31574,7 +31574,7 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
    String method can fill either a handle or a read of its bytes. */
 static int nil_method_result_fits(Scope *s, Repr want) {
   if (method_is_void(s) || s->ret == TY_NIL)
-    return want.kind == RK_PTR || want.kind == RK_STRBUF || want.as_ty == TY_NIL;
+    return want.kind == RK_PTR || want.as_ty == TY_NIL;
   return repr_method_ret_storage(s) == repr_call_result_storage(want.as_ty);
 }
 
@@ -31589,7 +31589,7 @@ int cplan_nil_program_served(Compiler *c, int id) {
     /* (a pointer's NULL, a scalar's 0 or a box's nil: not a by-value struct
        or an Integer that may be nil, whose placeholder is not written here) */
     Repr w = repr_of(c, id);
-    if (w.kind == RK_BOXED || w.kind == RK_PTR || w.kind == RK_STRBUF || w.as_ty == TY_UNKNOWN ||
+    if (w.kind == RK_BOXED || w.kind == RK_PTR || w.as_ty == TY_UNKNOWN ||
         (w.kind == RK_SCALAR && !(oint_kind(w.as_ty) && node_is_oint(c, id))))
       return 1;
   }

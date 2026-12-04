@@ -53,6 +53,37 @@ int mv_hash_get(Mv h, Mv key, Mv *out) {
   return 0;
 }
 
+/* the distinct Arrays and Hashes v is or holds, by their element storage,
+   each once: a child two elements share (`x1 = [x0, x0]`) is expanded once,
+   not once per path to it (the lookup in the set is a scan, so the work
+   grows with the containers and the references to them, which a frame's
+   64 locals and self's state bound) */
+typedef struct { const Mv **p; int n, cap; } MvSet;
+static void mv_containers(Mv v, MvSet *s) {
+  if (v.k != MV_ARR && v.k != MV_HASH) return;
+  for (int i = 0; i < s->n; i++) if (s->p[i] == v.a) return;
+  if (s->n == s->cap) { s->cap = s->cap ? s->cap * 2 : 16; s->p = sp_xrealloc(s->p, sizeof *s->p * (size_t)s->cap); }
+  s->p[s->n++] = v.a;
+  for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) mv_containers(v.a[i], s);
+}
+
+int mv_holds_container(Mv v) {
+  for (int i = 0; (v.k == MV_ARR || v.k == MV_HASH) && i < (v.k == MV_HASH ? 2 : 1) * v.n; i++)
+    if (v.a[i].k == MV_ARR || v.a[i].k == MV_HASH) return 1;
+  return 0;
+}
+
+int mv_shares(Mv a, Mv b) {
+  if ((a.k != MV_ARR && a.k != MV_HASH) || (b.k != MV_ARR && b.k != MV_HASH)) return 0;
+  MvSet sa = {0}, sb = {0};
+  mv_containers(a, &sa); mv_containers(b, &sb);
+  int hit = 0;
+  for (int i = 0; i < sa.n && !hit; i++)
+    for (int j = 0; j < sb.n && !hit; j++) hit = sa.p[i] == sb.p[j];
+  free(sa.p); free(sb.p);
+  return hit;
+}
+
 void mv_to_s(Mv v, MvBuf *b) {
   char tmp[32];
   switch (v.k) {
@@ -137,8 +168,11 @@ int mv_inspect_exact(Mv v) {
   case MV_ARR:
     for (int i = 0; i < v.n; i++) if (!mv_inspect_exact(v.a[i])) return 0;
     return 1;
-  case MV_HASH:   /* (a Symbol key that needs quotes is printed `"a b": 1`: not followed) */
-    for (int i = 0; i < 2 * v.n; i++) if (!mv_inspect_exact(v.a[i]) || (i % 2 == 0 && v.a[i].k == MV_SYM && !mv_sym_plain(v.a[i].s))) return 0;
+  case MV_HASH:   /* (a Symbol key that needs quotes is printed `"a b": 1`, as is one ending in `=`, `"a=": 1`: not followed) */
+    for (int i = 0; i < 2 * v.n; i++)
+      if (!mv_inspect_exact(v.a[i]) ||
+          (i % 2 == 0 && v.a[i].k == MV_SYM && (!mv_sym_plain(v.a[i].s) || v.a[i].s[strlen(v.a[i].s) - 1] == '=')))
+        return 0;
     return 1;
   default: return 0;
   }
@@ -271,9 +305,10 @@ static const struct { const char *name; int argc; MvOp op; } mv_ops[] = {
 };
 
 /* r's elements joined, with sep between them (NULL: none); 0 for a nested
-   Array, which CRuby flattens */
+   Array, which CRuby flattens, and for a Hash, which CRuby spells with
+   Hash#to_s (mv_to_s writes nothing for one) */
 static int mv_join(Mv r, const char *sep, Mv *out) {
-  for (int i = 0; i < r.n; i++) if (r.a[i].k == MV_ARR) return 0;
+  for (int i = 0; i < r.n; i++) if (r.a[i].k == MV_ARR || r.a[i].k == MV_HASH) return 0;
   MvBuf b = {0};
   for (int i = 0; i < r.n; i++) {
     if (i && sep) mvb_puts(&b, sep);

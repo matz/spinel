@@ -42,6 +42,11 @@ int mv_eq(Mv a, Mv b);
 int mv_hash_get(Mv h, Mv key, Mv *out);
 /* a Hash of n pairs with room for them (keys and values unset) */
 Mv mv_hash(int n);
+/* do a and b share an Array or Hash: one is the other, holds the other, or
+   both hold one (0 for a scalar) */
+int mv_shares(Mv a, Mv b);
+/* does Array or Hash v hold an Array or Hash (0 for a scalar) */
+int mv_holds_container(Mv v);
 
 /* `s` spells a Symbol that needs no quotes (`:name`, `:name?`) */
 int mv_sym_plain(const char *s);

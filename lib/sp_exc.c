@@ -2023,10 +2023,11 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   { int status = sp_exc_at_exit(1);
     msg = sp_exc_msg_resolve(msg, ending); SP_GC_ROOT_STR(msg);
     /* No message when exiting by a signal, as CRuby's error_handle prints
-       none for a SignalException itself; an Interrupt, a class of its own,
+       none for a SignalException itself, nor for the Errno::EPIPE a write
+       to STDOUT raised (sp_exc_signal_of); an Interrupt, a class of its own,
        and a SIGSEGV keep theirs. The process then ends by the signal. */
     int signo = sp_exc_signal_of(cls, msg, ending);
-    int quiet = signo && signo != SIGSEGV && !strcmp(cls, "SignalException");
+    int quiet = signo && signo != SIGSEGV && (!strcmp(cls, "SignalException") || signo == SIGPIPE);
 #if SP_BT_AVAILABLE
     if (_bt_keep_n > 0) { memcpy(sp_bt_buf, _bt_keep, sizeof(void *) * (size_t)_bt_keep_n); sp_bt_n = _bt_keep_n; }
     if (!quiet) sp_exc_write_uncaught(cls, msg, _bt_obj, report_failed);

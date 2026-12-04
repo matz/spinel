@@ -1,0 +1,9 @@
+:real
+arg 1
+arg 2
+"undefined method 'frob' for class Plain"
+:frob
+Plain
+"undefined method 'frob' for class PlainSub"
+"undefined method 'frob' for module PM"
+nil

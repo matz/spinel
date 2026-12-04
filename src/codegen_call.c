@@ -38243,6 +38243,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 
   /* The NoMethodError gate for a call nothing above resolved (defined above). */
   if (emit_or_take_back(c, id, b, emit_unresolved_call)) return;
+  /* a constant's class whose class side answers nothing: NoMethodError when it runs */
+  if (emit_call_const_cmethod_unanswered(c, id, b)) return;
   unsupported(c, id, "call");
 }
 

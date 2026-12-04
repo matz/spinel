@@ -35,6 +35,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 /* The name a class-value dispatch's NoMethodError names for call id of `name`: the written one where the
    desugar sent the call to method_missing (desugar_missing_cvalue_calls), whose BasicObject arm raises for it */
 const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name);
+/* A call on a constant naming a class of the program that nothing answers: CRuby's NoMethodError at run time,
+   once its receiver and arguments are evaluated; 0 (nothing emitted) for any other call */
+int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b);
 void emit_class_value_constants(Compiler *c, const char *cv, int inherit, Buf *b);
 void emit_class_value_cvars(Compiler *c, const char *cv, Buf *b);
 int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);

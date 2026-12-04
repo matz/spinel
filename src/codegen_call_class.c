@@ -5408,6 +5408,66 @@ const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) 
   const char *wn = name && nt_int(nt, id, "mm_split", 0) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
   return wn ? wn : name;
 }
+/* `({ <receiver into _tK>; <each argument for its effect>; raise; <the slot's default> })`: CRuby's NoMethodError
+   for the class value the receiver gives, once the receiver and the arguments are evaluated, in order */
+static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int tk = ++g_tmp;
+  buf_puts(b, "({ ");
+  { Buf pre, eb; memset(&pre, 0, sizeof pre); memset(&eb, 0, sizeof eb);
+    Buf *sv = g_pre; g_pre = &pre;
+    emit_expr(c, recv, &eb);
+    g_pre = sv;
+    buf_drain_to(&pre, b);
+    buf_printf(b, "sp_Class _t%d = %s; ", tk, eb.p ? eb.p : "SP_CLASS_NIL");
+    free(eb.p); }
+  for (int i = 0; i < argc; i++) {
+    int a = argv[i];
+    if (nt_kind(nt, a) == NK_SplatNode) a = nt_ref(nt, a, "expression");
+    else if (nt_kind(nt, a) == NK_BlockArgumentNode) a = nt_ref(nt, a, "expression");
+    if (a < 0) continue;
+    if (nt_kind(nt, a) == NK_KeywordHashNode) {
+      int ne = 0; const int *ev = nt_arr(nt, a, "elements", &ne);
+      for (int j = 0; j < ne; j++) {
+        int v = nt_ref(nt, ev[j], "value");
+        if (v >= 0) cls_value_eval_for_effect(c, v, b);
+      }
+      continue;
+    }
+    cls_value_eval_for_effect(c, a, b);
+  }
+  /* (sp_nomethod_msg stages the value for NoMethodError#receiver) */
+  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_class(_t%d))); ", name, tk);
+  TyKind rt = comp_ntype(c, id);
+  if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
+  else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
+}
+/* See codegen_call_arms.h. `Plain.frob(a)` where class Plain's class side has no frob (no class method or
+   class-side accessor of it on its chain, no method of Class, Module, Object or Kernel, builtin or reopened)
+   and no method_missing: what was refused at compile time ("no class in the program defines a class method")
+   is CRuby's NoMethodError when the call runs, and a program that never reaches it runs to its end. Asked
+   last, where the call would be refused. */
+int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  if (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  int k = const_node_class_index(c, recv);
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
+  if (builtin_object_method_known(name) || builtin_method_answers("Class", name, 0, 0) ||
+      builtin_method_answers("Module", name, 0, 0) || builtin_cmethod_name_any(name) ||
+      builtin_method_known("Kernel", name) || is_kernel_module_function(name) ||
+      cplan_object_method_named(c, name) || cplan_object_method_named(c, "method_missing")) return 0;
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  if (call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0 || cplan_cls_own_sg_answers(c, id, k, name, argc) ||
+      call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0) return 0;
+  for (int j = 0; j < c->nclasses; j++) {
+    const char *kn = c->classes[j].name;
+    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, j, name, 0, NULL) >= 0) return 0;
+  }
+  emit_cls_value_nomethod(c, id, recv, name, argc, argv, b);
+  return 1;
+}
 
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* SomeClass.superclass -> the parent class as sp_Class value */
@@ -6086,35 +6146,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (ncand9 == 0 && nwrong9 == 0 && cls_value_call_unanswered(c, id, name)) {
         /* no class value answers it: CRuby's NoMethodError for the value,
            once the receiver and the arguments are evaluated */
-        int tk = ++g_tmp;
-        buf_puts(b, "({ ");
-        { Buf pre, eb; memset(&pre, 0, sizeof pre); memset(&eb, 0, sizeof eb);
-          Buf *sv = g_pre; g_pre = &pre;
-          emit_expr(c, recv, &eb);
-          g_pre = sv;
-          buf_drain_to(&pre, b);
-          buf_printf(b, "sp_Class _t%d = %s; ", tk, eb.p ? eb.p : "SP_CLASS_NIL");
-          free(eb.p); }
-        for (int i = 0; i < argc; i++) {
-          int a = argv[i];
-          if (nt_kind(nt, a) == NK_SplatNode) a = nt_ref(nt, a, "expression");
-          else if (nt_kind(nt, a) == NK_BlockArgumentNode) a = nt_ref(nt, a, "expression");
-          if (a < 0) continue;
-          if (nt_kind(nt, a) == NK_KeywordHashNode) {
-            int ne = 0; const int *ev = nt_arr(nt, a, "elements", &ne);
-            for (int j = 0; j < ne; j++) {
-              int v = nt_ref(nt, ev[j], "value");
-              if (v >= 0) cls_value_eval_for_effect(c, v, b);
-            }
-            continue;
-          }
-          cls_value_eval_for_effect(c, a, b);
-        }
-        buf_printf(b, "sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d)))); ",
-                   name, tk);
-        TyKind rt = comp_ntype(c, id);
-        if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
-        else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
+        emit_cls_value_nomethod(c, id, recv, name, argc, argv, b);
         return 1;
       }
       if (ncand9 == 0 && nwrong9 > 0) { uret9 = wret9; uret_set9 = 1; }

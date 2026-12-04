@@ -770,7 +770,7 @@ int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " sp_PolyArray_push(_t%d, ", tp); emit_held_boxed_text(c, typed_elem_held(rt), gx, b); buf_puts(b, ");");
   }
   buf_printf(b, " _t%d = sp_box_poly_array(_t%d);", tr, tp);
-  buf_printf(b, " sp_%sHash_delete%s(_t%d, _t%d); }", hn, rt == TY_STR_POLY_HASH ? "_bytes" : "", th, tk);
+  buf_printf(b, " sp_%sHash_delete(_t%d, _t%d); }", hn, th, tk);
   buf_printf(b, " _t%d; })", tr);
   return 1;
 }
@@ -815,7 +815,7 @@ int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b) {
                c_type_name(ht), tv, hn, ks, th, tk, hn, ks, typed_elem_store_sfx(rt), th, tk,
                vt == TY_POLY ? "sp_box_nil()" : ht == TY_STRBUF ? "NULL" : default_value_from_compiler(c, vt));
   }
-  buf_printf(b, " sp_%sHash_delete%s(_t%d, _t%d); ", hn, rt == TY_STR_POLY_HASH ? "_bytes" : ks, th, tk);
+  buf_printf(b, " sp_%sHash_delete%s(_t%d, _t%d); ", hn, ks, th, tk);
   if (vt == TY_INT) { oint_open(c, x->id, TY_INT, b); buf_printf(b, "_t%d", tv); oint_close(c, x->id, b); buf_puts(b, "; })"); }
   else {
     int rd = typed_elem_read_open(rt, x->id, b);

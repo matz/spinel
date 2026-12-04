@@ -27280,6 +27280,48 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
   view_pop(c, vw);
   view_unbind(g_n_argov - 1);
 }
+/* merge!/update(h, ...) { } on a boxed receiver, recv (-1: self, boxed):
+   the receiver, then each Hash, in Ruby's order, merged in turn through the
+   block as a proc (a proc argument too), which resolves the keys both have.
+   Answers 0 when it writes nothing. */
+static int emit_merge_bang_blk_boxed(Compiler *c, int id, int recv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int argc; const int *argv = call_args(nt, id, &argc);
+  if (!name || !is_hash_merge_bang(name) || argc < 1 || nt_argv_has_splat(nt, argv, argc) ||
+      nt_ref(nt, id, "block") < 0) return 0;
+  int mblk = poly_call_blk_proc(c, id, -1);
+  if (mblk < 0) return 0;
+  int tm = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tm);
+  if (recv >= 0) emit_boxed(c, recv, b);
+  else emit_call_self_boxed(c, id, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tm);
+  /* each argument's own temp: an argument's emission may take temps of its
+     own (a nested call) */
+  int *tas = sp_xmalloc(sizeof(int) * (size_t)argc);
+  for (int a = 0; a < argc; a++) {
+    int ta = ++g_tmp;
+    tas[a] = ta;
+    buf_printf(b, " sp_RbVal _t%d = ", ta); emit_boxed(c, argv[a], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ta);
+  }
+  buf_puts(b, " ");
+  for (int a = 0; a < argc; a++) buf_puts(b, "sp_poly_hash_merge_blk(");
+  buf_printf(b, "_t%d", tm);
+  for (int a = 0; a < argc; a++) buf_printf(b, ", _t%d, _t%d, \"%s\")", tas[a], mblk, name);
+  free(tas);
+  buf_puts(b, "; })");
+  return 1;
+}
+/* Is call id's self the boxed self of a method of a reopened Hash (the
+   reopening's own method, or one a module it includes gives it)? */
+static int merge_bang_self_boxed_hash(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  int hc = comp_core_class(c, CORE_HASH);
+  return s && hc >= 0 && s->class_id == hc && !s->is_cmethod && repr_self_boxed(c, (int)(s - c->scopes));
+}
+
 /* Is node `id` under `root` (a method's def), with the self of the code
    around it: 1 when it is, 0 when a block that runs with another self
    (block_self_call names: instance_eval, class_exec, define_method, a class
@@ -27341,6 +27383,10 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   /* the raises below that need no receiver come first; an explicit receiver
      has arms that answer (a subclass's dispatch, a boxed hash's face), so its
      gap is read after them, where its NoMethodError would be made */
+  /* merge!/update(other) { } on self in a method of a reopened Hash, which
+     holds self boxed (a Hash of any layout), as on a boxed value below */
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && merge_bang_self_boxed_hash(c, id) &&
+      emit_merge_bang_blk_boxed(c, id, -1, b)) return 1;
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && emit_unrouted_gap(c, id, b)) return 1;
   /* NoMethodError gate: an unresolved call on a dynamically-typed receiver
      (poly/nil/int/unknown -- no user class defines the method and no builtin
@@ -27502,35 +27548,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        CRuby's NoMethodError -- accurate in both gate modes. */
     /* merge!/update(other) { } on a boxed value: the block (a proc argument
        too) resolves the keys both have, at run time */
-    int msplat = nt_argv_has_splat(nt, argv, argc);
-    if ((ty_is_untyped(grt)) && argc >= 1 && !msplat && nt_ref(nt, id, "block") >= 0 &&
-        nt_str(nt, id, "name") && (sp_streq(nt_str(nt, id, "name"), "merge!") ||
-                                   sp_streq(nt_str(nt, id, "name"), "update"))) {
-      int mblk = poly_call_blk_proc(c, id, -1);
-      if (mblk >= 0) {
-        /* the receiver, then each Hash, in Ruby's order; merged in turn */
-        int tm = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", tm); emit_boxed(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tm);
-        /* each argument's own temp: an argument's emission may take temps
-           of its own (a nested call) */
-        int *tas = sp_xmalloc(sizeof(int) * (size_t)argc);
-        for (int a = 0; a < argc; a++) {
-          int ta = ++g_tmp;
-          tas[a] = ta;
-          buf_printf(b, " sp_RbVal _t%d = ", ta); emit_boxed(c, argv[a], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ta);
-        }
-        buf_puts(b, " ");
-        for (int a = 0; a < argc; a++) buf_puts(b, "sp_poly_hash_merge_blk(");
-        buf_printf(b, "_t%d", tm);
-        for (int a = 0; a < argc; a++)
-          buf_printf(b, ", _t%d, _t%d, \"%s\")", tas[a], mblk, nt_str(nt, id, "name"));
-        free(tas);
-        buf_puts(b, "; })");
-        return 1;
-      }
-    }
+    if (ty_is_untyped(grt) && nt_kind(nt, recv) != NK_SelfNode && emit_merge_bang_blk_boxed(c, id, recv, b)) return 1;
     /* to_hash on a boxed value: a Hash answers itself, anything else has
        no such method */
     if ((ty_is_untyped(grt)) && argc == 0 && nt_ref(nt, id, "block") < 0 &&

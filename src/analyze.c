@@ -2659,6 +2659,10 @@ static int a_call_lifts_block(Compiler *c, int id) {
        values (sp_poly_callable_call_blk) */
     if (rt == TY_POLY && is_call_alias(name)) return 1;
   }
+  /* so is merge!'s and update's on a boxed receiver: the dispatch's
+     default arm hands the block to sp_poly_hash_merge_blk as a proc
+     (emit_poly_default_blk_arm), where merge's is spliced into its loop */
+  if (recv >= 0 && is_hash_merge_bang(name) && infer_type(c, recv) == TY_POLY) return 1;
   /* so is Fiber.blocking { }'s, which sp_Fiber_blocking_proc calls */
   if (sp_streq(name, "blocking") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Fiber")) return 1;

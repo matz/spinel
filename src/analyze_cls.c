@@ -6968,8 +6968,10 @@ static const Compiler *cfu_c; static unsigned long long *cfu_req; static int cfu
 int cls_fact_unbounded(Compiler *c, int node) {
   const ClsSet *s = cls_fact_node(c, node);
   if (!s || s->all) return 1;
-  if (!s->bv || s->n < c->nclasses) return 0;
-  int n = c->nclasses;
+  /* (counted from the class table the pass saw, as the Class objects' members are: a class made since, the top
+     level's ivar holder, is in no set, and against c->nclasses every such set read as bounded) */
+  int n = c->cls_fact_ncls;
+  if (!s->bv || s->n < n) return 0;
   if (cfu_c != c || cfu_n != n) {
     free(cfu_req);
     cfu_nw = (2 * n + 63) / 64;

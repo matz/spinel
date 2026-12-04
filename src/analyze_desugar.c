@@ -34193,11 +34193,11 @@ static int mm_site_reaches_object(Compiler *c, int id) {
   int r = nt_ref(c->nt, id, "receiver");
   if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) return cplan_bare_reaches_object(c, id);
   const ClsSet *set = cls_fact_node(c, r);
-  if (!set || set->all) {
-    for (int k = 0; k < c->nclasses; k++)
-      if (!cplan_self_reaches_object(c, k)) return 0;
-    return 1;
-  }
+  /* (a set with no bound, every class of the program by construction, is no evidence of a blank slate, as
+     mm_split_declines has it of a computed receiver with none: a blank slate that arrives there takes the
+     codegen's guard (emit_boxed_blank_slate_guard), or Object's arm where it has a method_missing, as every
+     value from anywhere did before #13335; a bounded set that holds one keeps the split below) */
+  if (!set || set->all || cls_fact_unbounded(c, r)) return 1;
   for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k))
     if (!cplan_self_reaches_object(c, k)) return 0;
   return 1;

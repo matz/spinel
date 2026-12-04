@@ -21000,7 +21000,7 @@ void ver_entries_build(Compiler *c) {
       for (int k = 0; k < c->nclasses; k++)
         if (ver_ctor_builds(c, id, ck, own, k)) {
           ver_need(c, id, "initialize", k, CT_NOFACE, &o);
-          if (!(nni & (nni - 1)) && !(ni = realloc(ni, sizeof *ni * 2 * (size_t)(nni ? 2 * nni : 1)))) cplan_oom();
+          if (!(nni & (nni - 1))) ni = sp_xrealloc(ni, sizeof *ni * 2 * (size_t)(nni ? 2 * nni : 1));
           ni[2 * nni] = id, ni[2 * nni + 1] = k, nni++;
         }
     }
@@ -21063,7 +21063,7 @@ void ver_entries_build(Compiler *c) {
   /* (once the entries it gives an else arm are made; im: each class's
      initialize, looked up at its first pair) */
   int *im = NULL;
-  if (nni && !(im = malloc(sizeof *im * (size_t)c->nclasses))) cplan_oom();
+  if (nni) im = sp_xmalloc(sizeof *im * (size_t)c->nclasses);
   for (int k = 0; k < c->nclasses && im; k++) im[k] = -2;
   for (int i = 0; i < nni; i++) {
     int k = ni[2 * i + 1];

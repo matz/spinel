@@ -36624,6 +36624,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       }
     }
     int cl = nt_new_node(nt, "CallNode");
+    nt_copy_loc(nt, cl, id);
     nt_node_set_str(nt, cl, "name", cnm);
     if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, cl, "send_blind", "1");
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");

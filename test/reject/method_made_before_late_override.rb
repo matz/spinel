@@ -8,7 +8,7 @@ class Base
     @v = "#{a}/#{b.inspect}"
   end
   attr_reader :v
-  def reload(x) = initialize(x, nil)
+  def reload(x); initialize(x, nil); nil; end
 end
 class Sub < Base
   def initialize(a = 0, b = 1)
@@ -18,7 +18,7 @@ end
 s = Sub.new(1, 2)
 m = s.method(ARGV[0] || "reload")
 class Sub
-  def reload(x) = initialize(x, 2)
+  def reload(x); initialize(x, 2); nil; end
 end
 m.call(5)
 p s.v

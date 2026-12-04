@@ -10,7 +10,7 @@ f = -> { [(T.new(1).to_a rescue $!.message), (T.new(1, 2).to_a rescue $!.message
 p f.()
 class T; def initialize(a, b = 9) = super(a * 2, b); end
 p f.()
-class T; def initialize(a) = super(a * 3); end
+class T; def initialize(a) = super(a * 3, nil); end
 p f.()
 K = Struct.new(:a, :b, keyword_init: true)
 class L < K; end
@@ -18,7 +18,7 @@ g = -> { L.new(a: 1).to_a }
 p g.()
 class L; def initialize(a:, b: 9) = super(a: a * 2, b: b); end
 p g.()
-class L; def initialize(a:) = super(a: a * 3); end
+class L; def initialize(a:) = super(a: a * 3, b: nil); end
 p g.()
 D = Data.define(:a, :b)
 class E < D; end

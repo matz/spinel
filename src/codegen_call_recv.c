@@ -17117,8 +17117,11 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* entries on a poly value the inference typed an Array: the elements,
      as a new Array, and nil's NoMethodError (sp_poly_entries). A user
      class with a method or a reader of the name wins the dispatch. */
+  /* (a program's method_missing may answer it on an object the call's
+     dispatch reaches first: the last-resort arm, emit_unresolved_call,
+     answers a builtin's entries there) */
   if (sp_streq(name, "entries") && nt_ref(nt, id, "block") < 0 &&
-      repr_of(c, id).elem == TY_POLY) {
+      repr_of(c, id).elem == TY_POLY && !user_defines_or_reads(c, "method_missing")) {
     if (!boxed_own_or_cmethod(c, id, name, argc)) {
       buf_puts(b, "sp_poly_entries("); emit_expr(c, recv, b); buf_puts(b, ")");
       { *out = 1; return 1; }

@@ -1,0 +1,13 @@
+[3]
+3
+:private_first
+3
+[3, 1]
+[:mm, :first, [2]]
+2
+[1, 2]
+[:own_last, [1, 2]]
+2
+[1, 2]
+[:own_last, [1]]
+"wrong number of arguments (given 2, expected 0..1)"

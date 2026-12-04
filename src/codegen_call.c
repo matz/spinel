@@ -9534,22 +9534,38 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
    read with them as its arguments; a `**` beside the splat (an anonymous
    forward, empty for a method that takes no keywords) and the `&` are left
    out of that reading. Any other length is CRuby's ArgumentError. */
+static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf *b);   /* below */
+/* the Enumerable predicates, whose one argument is a pattern: on the universal names' route */
+static int spread_pattern_pred(const char *name) {
+  return sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
+}
 static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const char *name,
                                             int argc, const int *argv, const int *atmp,
                                             TyKind ret, int tv, int tr, int label, Buf *b) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (and the Enumerable predicates, whose one argument is a pattern: a program class's own `none?` beside an Array
      or a Hash in the receiver left only the class's arm, and the builtin's raised NoMethodError) */
-  int pred = sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
-  if (!(universal_object_method(name) || pred) || argc < 1 || argc > 2) return 0;
+  int pred = spread_pattern_pred(name);
+  if (argc < 1 || argc > 2) return 0;
   if (nt_kind(nt, argv[0]) != NK_SplatNode) return 0;
+  /* (and any builtin name whose counts CRuby's tables give, up to two: a
+     dispatch beside a program class's own method of the name, `o.first(*a)`
+     through a send with a class that defines first, reached this default
+     with the splat, which no count's builtin reads, and raised NoMethodError
+     for an Array. Not the key-list readers, which read the list themselves) */
+  int uni = universal_object_method(name) || pred, lo = 0, hi = 2;
+  if (!uni && (ret != TY_POLY || poly_splat_keyed(name) || !builtin_name_arity_span(name, 0, &lo, &hi) || hi < 0 || hi > 2 || lo > hi))
+    return 0;
   if (argc == 2) {
     if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
     int ne = 0; const int *el = nt_arr(nt, argv[1], "elements", &ne);
     if (ne != 1 || nt_kind(nt, el[0]) != NK_AssocSplatNode || !anon_forward_ref(nt, nt_ref(nt, el[0], "value"))) return 0;
   }
   int blk = nt_ref(nt, id, "block");
-  if (blk >= 0 && (nt_kind(nt, blk) != NK_BlockArgumentNode || !anon_forward_ref(nt, nt_ref(nt, blk, "expression")))) return 0;
+  /* (a forwarded `&b` too, a local, to a reader that leaves it unused) */
+  int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  int blk_unused = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && builtin_read_ignores_block(name);
+  if (blk >= 0 && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
   int sargs = nt_ref(nt, id, "arguments");
   int el[2];
   for (int k = 0; k < 2; k++) {
@@ -9564,7 +9580,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   for (int n = 1; n < 3; n++) nt_node_set_arr(nt, an[n], "arguments", el, n);
   Buf arms; memset(&arms, 0, sizeof arms);
   int any = 0;
-  for (int n = 0; n < 3; n++) {
+  for (int n = lo; n <= hi; n++) {
     /* the text conversions with no argument: the runtime's own answer for
        the value (re-entered, the emission folds the empty forward) */
     if (n == 0 && (sp_streq(name, "inspect") || sp_streq(name, "to_s")) &&
@@ -9581,8 +9597,13 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int eatmp[2] = { atmp[0], atmp[0] };
     TyKind ety[2] = { TY_POLY, TY_POLY };
     Buf one; memset(&one, 0, sizeof one);
+    /* (beyond the universal names, the answer recorded for the call is the
+       splatted form's: each count asks its own, boxed where the slot is) */
+    int sv_ca = g_arm.count_arm;
+    if (!uni && ret == TY_POLY) g_arm.count_arm = 1;
     int ok = emit_poly_builtin_default_at(c, id, recv, name, n, n ? el : NULL, n ? eatmp : NULL,
                                           n ? ety : NULL, NULL, ret, tv, tr, 0, &one);
+    g_arm.count_arm = sv_ca;
     nt_node_set_ref(nt, id, "arguments", sargs);
     nt_node_set_ref(nt, id, "block", blk);
     view_unbind(slot);
@@ -9594,9 +9615,23 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   }
   if (!any) { free(arms.p); return 0; }
   if (label) buf_puts(b, " default:");
+  /* (a receiver of a class with no such builtin raises NoMethodError
+     before its arguments are counted, as the generic entry has it) */
+  if (!uni) {
+    const char *own[64];
+    int no = builtin_recv_owner_classes(name, own, 64);
+    if (no > 0) {
+      buf_puts(b, " if (!(");
+      for (int k = 0; k < no; k++) { if (k) buf_puts(b, " || "); bi_generic_owner_test(own[k], name, tv, b); }
+      buf_printf(b, ")) { sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break; }", name, tv);
+    }
+  }
   buf_puts(b, arms.p);
-  buf_printf(b, " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld) for %s\","
-                " (long long)_t%d->len)); break;", name, atmp[0]);
+  if (uni)
+    buf_printf(b, " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld) for %s\","
+                  " (long long)_t%d->len)); break;", name, atmp[0]);
+  /* (CRuby's message for a count outside the counts the builtins take) */
+  else buf_printf(b, " sp_raise_arity(_t%d->len, %d, %d, 0); break;", atmp[0], lo, hi);
   free(arms.p);
   return 1;
 }
@@ -9619,12 +9654,17 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   free(rb.p);
-  if (recv >= 0 && name && argc > 0 && atmp && nt_kind(c->nt, argv[0]) == NK_SplatNode &&
+  int spl = recv >= 0 && name && argc > 0 && atmp && nt_kind(c->nt, argv[0]) == NK_SplatNode;
+  if (spl && (universal_object_method(name) || spread_pattern_pred(name)) &&
       emit_poly_builtin_default_spread(c, id, recv, name, argc, argv, atmp, ret, tv, tr, label, b))
     return 1;
   if (emit_poly_builtin_default_at(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, label, b))
     return 1;
-  return emit_poly_builtin_default_generic(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, tv, tr, label, b);
+  if (emit_poly_builtin_default_generic(c, id, recv, name, argc, argv, atmp, atmp_ty, ret, tv, tr, label, b))
+    return 1;
+  /* (any other builtin name, where neither took the splat: by the list's length) */
+  return spl && !universal_object_method(name) && !spread_pattern_pred(name) &&
+         emit_poly_builtin_default_spread(c, id, recv, name, argc, argv, atmp, ret, tv, tr, label, b);
 }
 /* Emits call `id` through fn under the silent probe the dynamic-send arms
    use, so an emitter that refuses drops the arm and not the build, with the

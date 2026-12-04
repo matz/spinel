@@ -4052,6 +4052,26 @@ static void an_record_poly_builtin(Compiler *c, int id, const char *name) {
   comp_set_poly_builtin_ty(c, id, an_builtin_answer(c, id));
 }
 
+/* A lone splat into a builtin that takes no argument or one (`o.last(*a)`
+   beside a program class's own last): the builtin answer asked with the
+   splat is the one-argument form's, an Array, where the empty list answers
+   an element. The join of the two counts, so the call's slot holds both. */
+static TyKind an_splat_count_join(Compiler *c, int id, TyKind bt) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (ty_is_unknown_or_void(bt) || bt == TY_POLY) return bt;
+  int args = nt_ref(nt, id, "arguments"), argc = 0;
+  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  if (argc != 1 || nt_kind(nt, argv[0]) != NK_SplatNode) return bt;
+  const char *name = nt_str(nt, id, "name");
+  int lo = 0, hi = 0;
+  if (!name || poly_splat_keyed(name) ||
+      !builtin_name_arity_span(name, 0, &lo, &hi) || lo != 0 || hi < 1) return bt;
+  nt_node_set_ref(nt, id, "arguments", -1);
+  TyKind t0 = an_builtin_answer(c, id);
+  nt_node_set_ref(nt, id, "arguments", args);
+  return ty_is_unknown_or_void(t0) || t0 == bt ? bt : TY_POLY;
+}
+
 /* A boxed receiver or a boxed first operand (infer_call_inner's rules, in their order) */
 static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind *out) {
   /* poly receiver / poly operand: result type of operations on sp_RbVal */
@@ -4771,6 +4791,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         if (btrust) { bt = (TyKind)bcached; }
         else {
           bt = an_builtin_answer(c, id);
+          bt = an_splat_count_join(c, id, bt);
           narrow_memo_put(bk, (int)bt);
         }
         /* Record what the builtin surface alone answers, the way the

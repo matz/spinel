@@ -3709,7 +3709,9 @@ static int guard_visibility(Compiler *c, int scope) {
   if (s->super_behind && object_private_method_name(comp_scope_user_name(s))) return SP_VIS_PRIVATE;
   int owner = s->origin_module_ci - 1;
   if (owner >= 0) return comp_method_vis(&c->classes[owner], comp_scope_user_name(s));
-  return s->class_id >= 0 ? comp_method_vis(&c->classes[s->class_id], s->name) : SP_VIS_PUBLIC;
+  if (s->class_id < 0) return SP_VIS_PUBLIC;
+  return s->is_cmethod ? comp_cmethod_vis_declared(c, s->class_id, s->name, NULL)
+                       : comp_method_vis(&c->classes[s->class_id], s->name);
 }
 /* ...and that of a module's version a guarded copy runs (guard_body): -1 where only the run tells it (elab_version_vis:
    a word in a body), the cell of the version's history in *cell, whose visibility cell the word writes; else the
@@ -3812,10 +3814,13 @@ static int guard_arm_face(Compiler *c, int scope, int face) {
          ? VF_PRIVATE : VF_PUBLIC;
 }
 
-static int conditional_guard_method(Compiler *c, int cls, const char *name) {
+static int conditional_guard_method_side(Compiler *c, int cls, int sg, const char *name) {
   if (!c->n_prepend_cells || cls < 0 || !name) return -1;
-  int mi = call_target(c, -1, cls, name, CT_METHODS, NULL);
+  int mi = call_target(c, -1, cls, name, sg ? CT_CMETHOD : CT_METHODS, NULL);
   return mi >= 0 && c->scopes[mi].mixin_guarded ? mi : -1;
+}
+static int conditional_guard_method(Compiler *c, int cls, const char *name) {
+  return conditional_guard_method_side(c, cls, 0, name);
 }
 int cplan_bam_string_guard(Compiler *c, int cap, int scope) {
   if (!c->ver_built || scope < 0 || cap < 0) return -1;
@@ -6603,8 +6608,11 @@ static void presence_readers(Compiler *c, int written, CtClassFn fn, void *arg) 
    respond_to? asks only the methods (respond_to_missing_defined), where
    no reader answering from the table reports the class side's methods
    (elab_method_reflected: a capture it guards binds the table's method) */
+static int cplan_guarded_presence_side(Compiler *c, int cls, int sg, const char *name, int own, CplanCells *out);
 static int cplan_presence_asks(Compiler *c, int id, int cls, const char *name) {
-  return id >= 0 && cls >= 0 && ct_version_named(c, name) && !cplan_cmethod_later(c, id, cls, name) &&
+  return id >= 0 && cls >= 0 &&
+         (ct_version_named(c, name) || conditional_guard_method_side(c, cls, 1, name) >= 0) &&
+         !cplan_cmethod_later(c, id, cls, name) &&
          !respond_to_missing_defined(c) && !elab_method_reflected(c, name, 1);
 }
 static int ver_entry_vis(const Compiler *c, int scope) {
@@ -6644,9 +6652,9 @@ static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int
    (ver_presence_mark); a guard entry's (ct_guard), the prepends' cells its arms test, as cplan_guarded_presence
    gives them, each answer counted against mask */
 static int presence_cells(Compiler *c, int e, int cls, int sg, const char *name, int mask, int own, CplanCells *out) {
-  for (int i = 0; e >= 0 && !sg && i < c->nver_entries; i++)
+  for (int i = 0; e >= 0 && i < c->nver_entries; i++)
     if (c->ver_entries[i].scope == e && c->ver_entries[i].guard == VER_ENTRY_GUARD) {
-      if (!cplan_guarded_presence(c, cls, name, own, out)) return 0;
+      if (!cplan_guarded_presence_side(c, cls, sg, name, own, out)) return 0;
       for (int k = 0; k < out->n; k++)   /* (a visibility cell counts for a mask short of all three: presence_cells_of) */
         if (out->vis[k][0] && mask == 7) out->vis[k][0] = 0, out->ans[k] = 1;
         else out->ans[k] = (out->ans[k] & mask) != 0;
@@ -7873,6 +7881,14 @@ static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *f
    class's own class methods leave it out. */
 static int pr_cmethod_copy(Compiler *c, int si) {
   Scope *s = &c->scopes[si];
+  if (s->entry == ENTRY_TABLE && s->mixin_guarded) {
+    int to[VER_MAX_ARMS + 1], n = guard_chain(c, si, to, NULL, NULL);
+    for (int k = 0; k < n; k++) {
+      const Scope *t = &c->scopes[to[k]];
+      if (!t->super_behind && t->class_id == s->class_id && !pr_cmethod_copy(c, to[k])) return 0;
+    }
+    return 1;
+  }
   if (s->origin_module_ci > 0) return 1;
   if (s->alias_of) return 0;
   if (s->def_node < 0) return 0;
@@ -10498,8 +10514,14 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
     int sc = c->scopes[s].class_id;
     if (sc < 0) return 0;
     int smod = comp_class_is_module(c, &c->classes[sc]);
-    if (sg && !c->scopes[s].is_cmethod && (smod ? elab_module_on_singleton_chain(c, sc) : c->classes[sc].is_builtin_const))
+    if (sg && !c->scopes[s].is_cmethod && (smod ? elab_module_on_singleton_chain(c, sc) : c->classes[sc].is_builtin_const)) {
+      int gcells[VER_MAX_ARMS];
+      if (entry && smod && comp_class_singleton_has_module(c, cls, sc) &&
+          cplan_extend_guard_cells(c, cls, sc, gcells, VER_MAX_ARMS) > 0 &&
+          !cplan_other_answers(c, cls, 1, name, 1))
+        continue;
       return 0;
+    }
   }
   if (!mod) return sg ? CP_ABSENT_SG : nd && entry ? CP_ABSENT_RECV : CP_ABSENT_INST;
   int made = elab_singleton_made(c, cls, id, name);
@@ -13453,6 +13475,7 @@ static int ver_list_held(Compiler *c, int id) {
 /* what a call is refused with where it reaches a def under a run-time condition that no cell tells ran (cond_def_override,
    cplan_bycount_gap); front: the class the call binds mixes Kernel in below the def's class (BYCOUNT_FRONT) */
 enum { BYCOUNT_GAP = 1, BYCOUNT_FRONT };
+static int cplan_definer_value_used(Compiler *c, int id);
 static const char *cond_def_override_why(int front) {
   if (front)
     return "a def under a condition only the run time decides, in a class without Kernel, called on a subclass that "
@@ -13645,6 +13668,9 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     int rc = -1, rsg = 0;
     if (elab_body_call_version(c, id, &rc, &rsg) >= 0) hit = -1;
   }
+  /* a method-body `extend` / `self.extend` lowered via class-side link cells
+     when its return value is unused */
+  if (hit >= 0 && sp_streq(name, "extend") && elab_body_extend_guarded(c, id) && !cplan_definer_value_used(c, id)) hit = -1;
 
   /* The receiver's constant name, for the limits that are keyed on it. */
   NodeKind rty_k = nt_kind(nt, recv);
@@ -18265,12 +18291,12 @@ static int guard_miss_face(Compiler *c, int id, int mi, const int *to, int n) {
 }
 /* Reflection uses the call's selectors, but a method_missing arm does
    not supply a physical method. */
-int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
-  int mi = conditional_guard_method(c, cls, name);
+static int cplan_guarded_presence_side(Compiler *c, int cls, int sg, const char *name, int own, CplanCells *out) {
+  int mi = conditional_guard_method_side(c, cls, sg, name);
   if (mi < 0) return 0;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
   if (!guard_is_conditional(c, to, n) && !guard_vis_runs(c, to, n) &&
-      !guard_behind_finds_none(c, to[n - 1], cls, 0, name)) return 0;
+      !guard_behind_finds_none(c, to[n - 1], cls, sg, name)) return 0;
   if (!out) return 1;
   DispArm arms[VER_MAX_ARMS];
   memset(out, 0, sizeof *out);
@@ -18278,7 +18304,7 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
   n = guard_chain(c, mi, to, arms, sel);
   for (int i = 0; i < n - 1; i++) {
     const Scope *s = &c->scopes[to[i]];
-    if (own && (s->is_include_copy || s->is_prepend_copy || s->class_id != cls)) continue;
+    if (own && (s->is_include_copy || s->is_prepend_copy || s->is_extend_copy || s->class_id != cls)) continue;
     int k = out->n++;
     memcpy(out->cell[k], sel[i], sizeof out->cell[k]);
     out->val[k] = arms[i].val;
@@ -18306,10 +18332,34 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
     return 1;
   }
   const Scope *s = &c->scopes[last];
-  if (guard_behind_finds_none(c, last, cls, 0, name)) return 1;
-  if (!own || (!s->super_behind && s->class_id == cls && !s->is_include_copy && !s->is_prepend_copy))
+  if (guard_behind_finds_none(c, last, cls, sg, name)) return 1;
+  if (!own || (!s->super_behind && s->class_id == cls && !s->is_include_copy && !s->is_prepend_copy && !s->is_extend_copy))
     out->els = core_bit_of_vis(guard_visibility(c, last));
   return 1;
+}
+int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
+  return cplan_guarded_presence_side(c, cls, 0, name, own, out);
+}
+/* See call_plan.h. */
+int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
+  if (!c->n_prepend_cells || ci < 0 || ci >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
+  int n = 0;
+  for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_EXTEND) continue;
+      int em = elab_mixin_module(c, &mx[i]);
+      if (em < 0 || !comp_mixes_in(c, em, mod, 0)) continue;
+      if (!mx[i].body) return 0;
+      int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
+      if (!cell) return 0;
+      int dup = 0;
+      for (int q = 0; q < n && !dup; q++) dup = out[q] == cell;
+      if (!dup && n < cap) out[n++] = cell;
+    }
+  }
+  return n;
 }
 /* The guard entry of mi, a copy a later prepend puts in front of a method
    (Scope.mixin_guarded), with ar parameters: the same if-chain over the
@@ -20685,10 +20735,12 @@ static void guard_presence_cells_keep(Compiler *c) {
         CplanCells cs;
         if (k < 0 || seen[k] == stamp) continue;
         seen[k] = stamp;
-        if (!cplan_guarded_presence(c, k, g[i].name, 0, &cs)) continue;
-        for (int x = 0; x < cs.n; x++) {
-          ver_cell_keep(c, cs.cell[x]);
-          if (cs.vis[x][0]) ver_cell_keep(c, cs.vis[x]);
+        for (int sg = 0; sg <= 1; sg++) {
+          if (!cplan_guarded_presence_side(c, k, sg, g[i].name, 0, &cs)) continue;
+          for (int x = 0; x < cs.n; x++) {
+            ver_cell_keep(c, cs.cell[x]);
+            if (cs.vis[x][0]) ver_cell_keep(c, cs.vis[x]);
+          }
         }
       }
     }

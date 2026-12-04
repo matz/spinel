@@ -28650,7 +28650,9 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
         class_value_key(c, -1, uv, key, sizeof key);
         for (int k = 0; k < c->nclasses; k++)
           if (comp_class_singleton_has_module(c, k, cid)) {
-            buf_printf(b, "%s%s == %d", any ? " || " : "", key, k);
+            buf_printf(b, "%s(%s == %d", any ? " || " : "", key, k);
+            emit_extend_guard_cond(c, k, cid, b);
+            buf_puts(b, ")");
             any = 1;
           }
         buf_puts(b, ")))");

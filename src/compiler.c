@@ -6447,12 +6447,12 @@ int class_is_blank_slate(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   int rec = elab_is_recorded(c);
   unsigned shape = (cmc_shape << 1) | (unsigned)(rec != 0);
-  if (bs_c != c || bs_shape != shape || bs_ver != c->nt->version || bs_nclasses != c->nclasses) {
+  if (bs_c != c || bs_shape != shape || bs_ver != c->nt->const_ver || bs_nclasses != c->nclasses) {
     if (c->nclasses > bs_cap) {
       bs_cap = c->nclasses;
       bs_val = sp_xrealloc(bs_val, (size_t)(bs_cap > 0 ? bs_cap : 1));
     }
-    bs_c = c; bs_shape = shape; bs_ver = c->nt->version; bs_nclasses = c->nclasses;
+    bs_c = c; bs_shape = shape; bs_ver = c->nt->const_ver; bs_nclasses = c->nclasses;
     bs_any = 0;
     /* Pre-check BasicObject roots once per shape/version epoch (O(N) via load record). */
     if (rec && c->nclasses > 0) elab_fill_basic_roots(c, bs_val);

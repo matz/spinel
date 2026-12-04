@@ -14281,14 +14281,26 @@ static int an_rat_local_key(Compiler *c, const LocalVar *lv, int n) {
    `x ||= v`, `x, y = ...`? Such a slot may hold anything, so it is no
    Rational. A rewrite whose slot cannot be resolved counts for every slot
    of its name. */
-typedef struct { const char *name; int local, key; } AnRatRewrite;
+typedef struct { const char *name; int local, key, next; } AnRatRewrite;
+typedef struct AnRatRewriteCache {
+  NtStamp stamp;
+  int ready, nscopes;
+  AnRatRewrite *rw;
+  int nn, cap;
+  int *head;
+  int hcap;
+} AnRatRewriteCache;
 static int an_rat_slot_rewritten(Compiler *c, int local, const char *name, int key) {
-  static Compiler *for_c; static int for_count = -1; static unsigned for_ver;
-  static AnRatRewrite *rw; static int nn, cap;
+  if (!c->an_rat_rw) {
+    c->an_rat_rw = sp_xcalloc(1, sizeof *c->an_rat_rw);
+    c->an_rat_rw->nscopes = -1;
+  }
+  AnRatRewriteCache *rc = c->an_rat_rw;
   const NodeTable *nt = c->nt;
-  /* version as well as count: a rename pass rewrites a name in place */
-  if (for_c != c || for_count != nt->count || for_ver != nt->version) {
-    for_c = c; for_count = nt->count; for_ver = nt->version; nn = 0;
+  /* NtStamp with renames: codegen's nt_new_local_read and CallNode name swaps
+     leave variable-write nodes unchanged, avoiding per-call rebuilds. */
+  if (!rc->ready || rc->nscopes != c->nscopes || !nt_stamp_holds(nt, rc->stamp, 1)) {
+    rc->stamp = nt_stamp(nt); rc->ready = 1; rc->nscopes = c->nscopes; rc->nn = 0;
     static const NodeKind ks[] = {
       NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
       NK_LocalVariableTargetNode, NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableOrWriteNode,
@@ -14301,12 +14313,27 @@ static int an_rat_slot_rewritten(Compiler *c, int local, const char *name, int k
         HolderRef hw;
         if (holder_of_node(c, w, &hw))
           wk = wl ? (hw.lv ? an_rat_local_key(c, hw.lv, w) : -1) : hw.cid;
-        SP_VEC_ENSURE(rw, cap, nn + 1, 16);
-        rw[nn++] = (AnRatRewrite){ wn, wl, wk };
+        SP_VEC_ENSURE(rc->rw, rc->cap, rc->nn + 1, 16);
+        rc->rw[rc->nn++] = (AnRatRewrite){ wn, wl, wk, -1 };
       }
+    int need = 64;
+    while (need < rc->nn * 2) need *= 2;
+    if (need > rc->hcap) {
+      rc->head = (int *)sp_xrealloc(rc->head, sizeof(int) * (size_t)need);
+      rc->hcap = need;
+    }
+    if (rc->hcap > 0) memset(rc->head, -1, sizeof(int) * (size_t)rc->hcap);
+    unsigned mask = (unsigned)(rc->hcap - 1);
+    for (int i = 0; i < rc->nn; i++) {
+      unsigned b = (sp_strhash(rc->rw[i].name) ^ (unsigned)rc->rw[i].local) & mask;
+      rc->rw[i].next = rc->head[b];
+      rc->head[b] = i;
+    }
   }
-  for (int i = 0; i < nn; i++)
-    if (rw[i].local == local && (rw[i].key < 0 || rw[i].key == key) && sp_streq(rw[i].name, name)) return 1;
+  if (rc->nn == 0) return 0;
+  unsigned b = (sp_strhash(name) ^ (unsigned)local) & (unsigned)(rc->hcap - 1);
+  for (int i = rc->head[b]; i >= 0; i = rc->rw[i].next)
+    if (rc->rw[i].local == local && (rc->rw[i].key < 0 || rc->rw[i].key == key) && sp_streq(rc->rw[i].name, name)) return 1;
   return 0;
 }
 /* A program's own Rational (or Integer) operator answers what it likes. (A

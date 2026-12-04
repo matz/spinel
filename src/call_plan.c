@@ -11030,9 +11030,9 @@ static int bare_pub_vis(Compiler *c, int id, int ci, int cmethod, const char *nm
 /* See call_plan.h. */
 int cplan_bare_settled(Compiler *c, int id, int self) {
   const char *names[2] = { nt_str(c->nt, id, "name"), METHOD_MISSING_NAME };
-  /* (the call's window, taken once for every def of the names) */
+  /* (the call's window, taken once in the record's plan frame for every def of the names) */
   ElabWindow w;
-  int win = -1, r = 1;
+  int win = -1, framed = 0, r = 1;
   int cs = bare_self_class_side(self);
   /* (the modules self's chain mixes in, gathered once for every def of the names) */
   int *mix = NULL, nmix = -1, mcap = 0;
@@ -11055,11 +11055,15 @@ int cplan_bare_settled(Compiler *c, int id, int self) {
         continue;
       if (late && elab_scope_late(c, names[k], s)) r = 0;
       else if (d >= 0 && nt_kind(c->nt, d) == NK_DefNode) {
-        if (win < 0) win = elab_call_window(c, id, &w) == ELAB_YES;
+        if (win < 0) {
+          framed = elab_plan_enter(c, id);
+          win = elab_call_window(c, id, &w) == ELAB_YES;
+        }
         if (!win || !elab_def_before_window(c, &w, d)) r = 0;
       }
     }
   }
+  if (framed) elab_plan_leave(c);
   free(mix);
   return r;
 }
@@ -11266,11 +11270,11 @@ BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
    gives, and
    whether one of those names a method at run time. Sorted for bsearch. */
 typedef struct SelfOnlyFacts {
-  const NodeTable *nt; int nscopes;
-  const char **sup; int nsup;     /* a name per super-calling method */
-  const char **named; int nnamed;
-  int dynamic;
-  const char **bnamed; int nbnamed;   /* a Method maker's names, when nothing reaches up from its Method */
+  const NodeTable *nt; int nscopes, nt_count;
+  const char **sup; int nsup, csup;     /* a name per super-calling method */
+  const char **named; int nnamed, cnamed;
+  int dynamic, reach_up;
+  const char **bnamed; int nbnamed, cbnamed;   /* a Method maker's names, when nothing reaches up from its Method */
   int bdynamic;
   signed char *settled;               /* override_settled per scope: 0 unknown, 1 no, 2 yes */
   int rdynamic;   /* a computed name given to a Class receiver the analysis does not pin */
@@ -11293,24 +11297,88 @@ static void sof_push(const char ***v, int *n, int *cap, const char *nm) {
   }
   (*v)[(*n)++] = nm;
 }
+static void sof_scan_call(const NodeTable *nt, int id, SelfOnlyFacts *fp) {
+  const char *cn = nt_str(nt, id, "name");
+  if (!is_method_relocating_call(cn) && !is_method_object_maker(cn)) return;
+  int bound = (is_bound_method_maker(cn) || sp_streq(cn, "singleton_method")) && !fp->reach_up;
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  int rv = nt_ref(nt, id, "receiver");
+  for (int j = 0; j < ac; j++) {
+    NodeKind ak = nt_kind(nt, av[j]);
+    const char *v = ak == NK_SymbolNode ? nt_str(nt, av[j], "value")
+                  : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
+    if (v) sof_push(bound ? &fp->bnamed : &fp->named, bound ? &fp->nbnamed : &fp->nnamed, bound ? &fp->cbnamed : &fp->cnamed, v);
+    else if (bound) fp->bdynamic = 1;
+    else if (is_method_relocating_call(cn) && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) fp->rdynamic = 1;
+    else fp->dynamic = 1;
+  }
+}
+static int sof_reach_up_name(const char *s) {
+  return is_super_method_name(s) || is_unbind_name(s);
+}
 static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   if (!c->self_only) c->self_only = sp_xcalloc(1, sizeof *c->self_only);
   SelfOnlyFacts *fp = c->self_only;
   const NodeTable *nt = c->nt;
   if (fp->nt == nt && fp->nscopes == c->nscopes) return fp;
+  /* Incremental update when scopes/nodes were only appended (e.g. lambda
+     wrappers in desugar_builtin_method_obj): avoid re-walking every scope's
+     AST with scope_calls_super and rescanning all CallNodes per wrapper. */
+  if (fp->nt == nt && c->nscopes > fp->nscopes && nt->count >= fp->nt_count) {
+    int flip_reach = 0;
+    if (!fp->reach_up) {
+      for (int id = fp->nt_count; id < nt->count && !flip_reach; id++) {
+        NodeKind k = nt_kind(nt, id);
+        const char *s = k == NK_CallNode ? nt_str(nt, id, "name")
+                      : k == NK_SymbolNode ? nt_str(nt, id, "value")
+                      : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+        if (sof_reach_up_name(s)) flip_reach = 1;
+      }
+    }
+    if (!flip_reach) {
+      int old_sup = fp->nsup, old_named = fp->nnamed, old_bnamed = fp->nbnamed;
+      int any_named_scope = 0;
+      for (int s = fp->nscopes; s < c->nscopes; s++) {
+        if (c->scopes[s].name) {
+          any_named_scope = 1;
+          if (scope_calls_super(c, s)) sof_push(&fp->sup, &fp->nsup, &fp->csup, c->scopes[s].name);
+        }
+      }
+      fp->settled = sp_xrealloc(fp->settled, (size_t)c->nscopes + 1);
+      if (any_named_scope) memset(fp->settled, 0, (size_t)c->nscopes + 1);
+      else memset(fp->settled + fp->nscopes, 0, (size_t)(c->nscopes - fp->nscopes + 1));
+      for (int id = fp->nt_count; id < nt->count; id++) {
+        NodeKind k = nt_kind(nt, id);
+        if (k == NK_AliasMethodNode) {
+          int on = nt_ref(nt, id, "old_name");
+          const char *an = on >= 0 ? nt_str(nt, on, "value") : NULL;
+          if (an) sof_push(&fp->named, &fp->nnamed, &fp->cnamed, an);
+          else fp->dynamic = 1;
+        } else if (k == NK_CallNode) {
+          sof_scan_call(nt, id, fp);
+        }
+      }
+      if (fp->nsup != old_sup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
+      if (fp->nnamed != old_named) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
+      if (fp->nbnamed != old_bnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sof_cmp);
+      fp->nscopes = c->nscopes;
+      fp->nt_count = nt->count;
+      return fp;
+    }
+  }
   free(fp->sup); free(fp->named); free(fp->bnamed); free(fp->settled);
   memset(fp, 0, sizeof *fp);
-  fp->nt = nt; fp->nscopes = c->nscopes;
+  fp->nt = nt; fp->nscopes = c->nscopes; fp->nt_count = nt->count;
   fp->settled = sp_xcalloc((size_t)c->nscopes + 1, 1);
-  int csup = 0, cnamed = 0, cbnamed = 0;
   for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].name && scope_calls_super(c, s)) sof_push(&fp->sup, &fp->nsup, &csup, c->scopes[s].name);
+    if (c->scopes[s].name && scope_calls_super(c, s)) sof_push(&fp->sup, &fp->nsup, &fp->csup, c->scopes[s].name);
   int n = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_AliasMethodNode, &n);
   for (int i = 0; i < n; i++) {
     int on = nt_ref(nt, ids[i], "old_name");
     const char *an = on >= 0 ? nt_str(nt, on, "value") : NULL;
-    if (an) sof_push(&fp->named, &fp->nnamed, &cnamed, an);
+    if (an) sof_push(&fp->named, &fp->nnamed, &fp->cnamed, an);
     else fp->dynamic = 1;
   }
   ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
@@ -11324,7 +11392,7 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   int reach_up = 0;
   for (int i = 0; i < n && !reach_up; i++) {
     const char *cn = nt_str(nt, ids[i], "name");
-    reach_up = cn && (sp_streq(cn, "super_method") || sp_streq(cn, "unbind"));
+    reach_up = sof_reach_up_name(cn);
   }
   static const NodeKind lit_kinds[] = { NK_SymbolNode, NK_StringNode };
   for (size_t q = 0; q < sizeof lit_kinds / sizeof lit_kinds[0] && !reach_up; q++) {
@@ -11332,26 +11400,11 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
     const int *lids = nt_nodes_of_kind(nt, lit_kinds[q], &ln);
     for (int i = 0; i < ln && !reach_up; i++) {
       const char *v = nt_str(nt, lids[i], lit_kinds[q] == NK_SymbolNode ? "value" : "content");
-      reach_up = v && (sp_streq(v, "super_method") || sp_streq(v, "unbind"));
+      reach_up = sof_reach_up_name(v);
     }
   }
-  for (int i = 0; i < n; i++) {
-    const char *cn = nt_str(nt, ids[i], "name");
-    if (!is_method_relocating_call(cn) && !is_method_object_maker(cn)) continue;
-    int bound = (is_bound_method_maker(cn) || sp_streq(cn, "singleton_method")) && !reach_up;
-    int ac = 0;
-    const int *av = nt_call_args(nt, ids[i], &ac);
-    for (int j = 0; j < ac; j++) {
-      NodeKind ak = nt_kind(nt, av[j]);
-      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[j], "value")
-                    : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
-      int rv = nt_ref(nt, ids[i], "receiver");
-      if (v) sof_push(bound ? &fp->bnamed : &fp->named, bound ? &fp->nbnamed : &fp->nnamed, bound ? &cbnamed : &cnamed, v);
-      else if (bound) fp->bdynamic = 1;
-      else if (is_method_relocating_call(cn) && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) fp->rdynamic = 1;
-      else fp->dynamic = 1;
-    }
-  }
+  fp->reach_up = reach_up;
+  for (int i = 0; i < n; i++) sof_scan_call(nt, ids[i], fp);
   if (fp->nsup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
   if (fp->nnamed) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
   if (fp->nbnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sof_cmp);
@@ -14321,15 +14374,20 @@ static int ct_prepend_in_force(Compiler *c, int id, int ci, const Scope *sc) {
   int nm = 0, after = 0, n = 0;
   const LrMixin *mx = elab_class_mixins(c, ci, &nm);
   ElabWindow w;
+  int framed = elab_plan_enter(c, id);
   int placed = elab_call_window(c, id, &w) == ELAB_YES && w.closed;
+  int res = ELAB_UNKNOWN;
   for (int j = 0; j < nm; j++) {
     if (mx[j].kind != LR_PREPEND || elab_mixin_module(c, &mx[j]) != sc->origin_module_ci - 1) continue;
     n++;
-    if (elab_def_before_call(c, id, mx[j].node)) return ELAB_YES;
+    if (elab_def_before_call(c, id, mx[j].node)) { res = ELAB_YES; goto done; }
     int o = placed ? elab_cmp(elab_point_of(c, mx[j].node), w.to) : PROG_UNKNOWN;
     after += o == PROG_SAME || o == PROG_AFTER;
   }
-  return n && after == n ? ELAB_NO : ELAB_UNKNOWN;
+  if (n && after == n) res = ELAB_NO;
+done:
+  if (framed) elab_plan_leave(c);
+  return res;
 }
 /* What the chain of program initializes of builtin class ci reduces to from
    start (cplan_builtin_new_form's rule): each takes what the call passes
@@ -16251,12 +16309,14 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
   mtab_enter(c);   /* (the question's own reads: the tables', the record's and the binding's) */
   int vis = sg ? comp_cmethod_vis_declared(c, ci, name, at) : comp_method_vis_declared(c, ci, name, at);
   if (ci >= 0 && name && (root || (ct_version_named(c, name) && elab_method_vis_varies(c, name)))) {
+    int framed = elab_plan_enter(c, id);
     LoadPoint p = elab_point_of(c, id);
     asked = 1;
     here = elab_method_vis_at(c, ci, name, sg, p);
     if (here == vis) asked = 0;   /* (the record answered, and agrees) */
     /* (the binding is asked only where the answers differ) */
     else if (here >= 0 && !root && !cplan_bound_at_point(c, id, ci, name, sg, p)) here = -1;
+    if (framed) elab_plan_leave(c);
   }
   mtab_leave(c);
   if (here >= 0) return here;

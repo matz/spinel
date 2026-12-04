@@ -12400,6 +12400,13 @@ static void pcs_push(int v) {
   SP_VEC_ENSURE(pcs_pool, pcs_pcap, pcs_pn + 1, 1024);
   pcs_pool[pcs_pn++] = v;
 }
+static void pcs_emit_rec(int lit, int u, int u2, int slot) {
+  if (pcs_nrec + PCS_REC > pcs_rcap) {
+    pcs_rcap = pcs_rcap ? pcs_rcap * 2 : 4096;
+    pcs_rec = sp_xrealloc(pcs_rec, sizeof(int) * (size_t)pcs_rcap);
+  }
+  pcs_rec[pcs_nrec++] = lit; pcs_rec[pcs_nrec++] = u; pcs_rec[pcs_nrec++] = u2; pcs_rec[pcs_nrec++] = slot;
+}
 /* the record (lit, u, u2, slot), unless `lit` is no literal, or the list
    `g` or the receiver's own list `dg` of this call has it: proc_lit_carrier
    answers once however many writes hold the literal, and a call whose
@@ -12410,11 +12417,7 @@ static void pcs_note(Compiler *c, int lit, int u, int u2, int slot, unsigned dg,
   if (pcs_isp[lit] < 0) pcs_isp[lit] = (signed char)(is_proc_create(c, lit) != 0);
   if (!pcs_isp[lit]) return;
   pcs_mark[lit] = g;
-  if (pcs_nrec + PCS_REC > pcs_rcap) {
-    pcs_rcap = pcs_rcap ? pcs_rcap * 2 : 4096;
-    pcs_rec = sp_xrealloc(pcs_rec, sizeof(int) * (size_t)pcs_rcap);
-  }
-  pcs_rec[pcs_nrec++] = lit; pcs_rec[pcs_nrec++] = u; pcs_rec[pcs_nrec++] = u2; pcs_rec[pcs_nrec++] = slot;
+  pcs_emit_rec(lit, u, u2, slot);
 }
 /* the literals `v` carries, as proc_lit_carrier decides it for each */
 static void pcs_carriers(Compiler *c, int v, int u, int u2, int slot, unsigned dg, unsigned g) {
@@ -12431,6 +12434,35 @@ static void pcs_carriers(Compiler *c, int v, int u, int u2, int slot, unsigned d
       pcs_note(c, nt_paren_single(nt, nt_ref(nt, w, "value")), u, u2, slot, dg, g);
   }
 }
+/* Per-method cache of (u2, lit) pairs carried by any caller argument of ms:
+   a method with thousands of `arr[i]` / `===` calls (e.g. splat dispatch)
+   scans its candidate callers once instead of once per call. */
+static void pcs_collect_lit(Compiler *c, int lit, int u2, unsigned g, int **pairs, int *np, int *cp) {
+  if (lit < 0 || lit >= pcs_cnt || pcs_mark[lit] == g) return;
+  if (pcs_isp[lit] < 0) pcs_isp[lit] = (signed char)(is_proc_create(c, lit) != 0);
+  if (!pcs_isp[lit]) return;
+  pcs_mark[lit] = g;
+  if (*np + 2 > *cp) {
+    *cp = *cp ? *cp * 2 : 1024;
+    *pairs = sp_xrealloc(*pairs, sizeof(int) * (size_t)*cp);
+  }
+  (*pairs)[(*np)++] = u2;
+  (*pairs)[(*np)++] = lit;
+}
+static void pcs_collect_carriers(Compiler *c, int v, int u2, unsigned g, int **pairs, int *np, int *cp) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  pcs_collect_lit(c, v, u2, g, pairs, np, cp);
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) return;
+  const char *vn = nt_str(nt, v, "name");
+  Scope *vs = vn ? comp_scope_of(c, v) : NULL;
+  int si = vs ? (int)(vs - c->scopes) : -1;
+  for (int w = si >= 0 ? comp_lvw_first_sc(c, si, vn) : -1; w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (comp_scope_of(c, w) != vs || !sp_streq(nt_str(nt, w, "name"), vn)) continue;
+    if (nt_kind(nt, w) == NK_LocalVariableWriteNode)
+      pcs_collect_lit(c, nt_paren_single(nt, nt_ref(nt, w, "value")), u2, g, pairs, np, cp);
+  }
+}
 static void pcs_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
@@ -12445,41 +12477,57 @@ static void pcs_build(Compiler *c) {
   pcs_mgen = 0; pcs_nrec = 0; pcs_pn = 0; pcs_nslot = 0;
   pcs_nt = nt; pcs_ver = nt->version; pcs_cnt = n; pcs_nsc = c->nscopes;
   pcs_tgen = comp_table_gen; pcs_ncl = c->nclasses;
+  int *ms_start = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes > 0 ? c->nscopes : 1));
+  int *ms_end = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes > 0 ? c->nscopes : 1));
+  for (int i = 0; i < c->nscopes; i++) ms_start[i] = -1;
+  int *ms_pairs = NULL, ms_np = 0, ms_cp = 0;
   /* the records, call by call */
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
     int r = nt_ref(nt, u, "receiver");
     if (r < 0 || !proc_call_name(nt_str(nt, u, "name"))) continue;
+    /* a method's parameter its callers hand the literal in: populate the
+       per-method cache before stamping `dg` into pcs_mark for `u`'s receiver */
+    int msi = -1, pj = -1;
+    if (nt_kind(nt, r) == NK_LocalVariableReadNode) {
+      const char *rnm = nt_str(nt, r, "name");
+      Scope *ms = comp_scope_of(c, r);
+      for (int i = 0; ms && ms->name && i < ms->nparams && pj < 0; i++)
+        if (ms->pnames[i] && sp_streq(ms->pnames[i], rnm)) pj = i;
+      if (pj >= 0) {
+        msi = (int)(ms - c->scopes);
+        if (ms_start[msi] < 0) {
+          ms_start[msi] = ms_np;
+          int nc2 = 0;
+          int *c2 = an_scope_call_candidates(c, ms, &nc2);
+          for (int i = 0; i < nc2; i++) {
+            int u2 = c2[i];
+            if (nt_kind(nt, u2) != NK_CallNode) continue;
+            int ac2; const int *av2 = nt_call_args(nt, u2, &ac2);
+            unsigned g = ++pcs_mgen;
+            for (int q = 0; q < ac2; q++) pcs_collect_carriers(c, av2[q], u2, g, &ms_pairs, &ms_np, &ms_cp);
+          }
+          free(c2);
+          ms_end[msi] = ms_np;
+        }
+      }
+    }
     unsigned dg = ++pcs_mgen;
     pcs_carriers(c, r, u, -1, -1, dg, dg);
-    /* a method's parameter its callers hand the literal in */
-    if (nt_kind(nt, r) != NK_LocalVariableReadNode) continue;
-    const char *rnm = nt_str(nt, r, "name");
-    Scope *ms = comp_scope_of(c, r);
-    int pj = -1;
-    for (int i = 0; ms && ms->name && i < ms->nparams && pj < 0; i++)
-      if (ms->pnames[i] && sp_streq(ms->pnames[i], rnm)) pj = i;
-    if (pj < 0) continue;
+    if (msi < 0 || ms_start[msi] == ms_end[msi]) continue;
     if (pcs_nslot == pcs_scap) {
       pcs_scap = pcs_scap ? pcs_scap * 2 : 256;
       pcs_ms = sp_xrealloc(pcs_ms, sizeof(int) * (size_t)pcs_scap);
       pcs_pj = sp_xrealloc(pcs_pj, sizeof(int) * (size_t)pcs_scap);
     }
     int slot = pcs_nslot++;
-    pcs_ms[slot] = (int)(ms - c->scopes); pcs_pj[slot] = pj;
-    /* the method's callers, among the calls that can name it, that pass
-       the literal somewhere: resolving every call of the program for
-       each `.call` on a parameter was most of a fixpoint round */
-    int nc2 = 0;
-    int *c2 = an_scope_call_candidates(c, ms, &nc2);
-    for (int i = 0; i < nc2; i++) {
-      int u2 = c2[i];
-      if (nt_kind(nt, u2) != NK_CallNode) continue;
-      int ac2; const int *av2 = nt_call_args(nt, u2, &ac2);
-      unsigned g = ++pcs_mgen;
-      for (int q = 0; q < ac2; q++) pcs_carriers(c, av2[q], u, u2, slot, dg, g);
+    pcs_ms[slot] = msi; pcs_pj[slot] = pj;
+    for (int p = ms_start[msi]; p < ms_end[msi]; p += 2) {
+      int u2 = ms_pairs[p], lit = ms_pairs[p + 1];
+      if (pcs_mark[lit] == dg) continue;
+      pcs_emit_rec(lit, u, u2, slot);
     }
-    free(c2);
   }
+  free(ms_start); free(ms_end); free(ms_pairs);
   /* the records in literal order, stably: a count per literal, each
      literal's start, then the records dealt in their own order */
   int nr = pcs_nrec / PCS_REC;

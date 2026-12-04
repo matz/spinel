@@ -6477,6 +6477,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           /* (a boxed value widens it, as below) */
           int boxed_widens = boxed_st_widens(c, &bx, lv->type);
           if ((ty_is_untyped(vt) && !boxed_widens) || vt == ty_array_elem(lv->type)) continue;
+          /* A boxed value decides from the settled types, in the re-narrow
+             (pivs_hold_box_store), as a Hash store through a box does: in
+             the fixpoint it can be a value that only reads boxed until then
+             (`hz[j] += r`, `r` off an attr narrowed later), and the widening
+             has no way back. It widened the caller's Array with it at the
+             binding, which a mutated Array[Float] argument then could no
+             longer be passed to (#13615). */
+          if (ty_is_untyped(vt) && pivs_hold_box_store(c)) continue;
+          if (ty_is_untyped(vt)) pivs_box_store_widened(c);
           lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1; changed = 1;
           continue;
         }

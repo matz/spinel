@@ -1695,8 +1695,12 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
   /* a Ruby-defined builtin (builtins/enumerable.rb's `__enum_minmax`,
      `__enum_each_with_index`, ...) yields its receiver's elements, as a
      builtin iteration does: its own `min = nil` before the first element is
-     not what the block sees, while a nil stored in the receiver Array is. */
-  if (mi >= 0 && c->scopes[mi].name && !strncmp(c->scopes[mi].name, "__enum_", 7)) {
+     not what the block sees, while a nil stored in the receiver Array is.
+     (A class's streaming helper, `__enum_s_inject` and kin, synth_enum_stream,
+     is a method of the class's whose yields its block takes, an
+     accumulator's start among them.) */
+  if (mi >= 0 && c->scopes[mi].name && !strncmp(c->scopes[mi].name, "__enum_", 7) &&
+      strncmp(c->scopes[mi].name, "__enum_s_", 9) != 0) {
     nf_bind_elems(f, id, blk);
     char ebuf[64];
     int er = -1, ean = 0;
@@ -1730,6 +1734,14 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
   }
   if (mi >= 0) {
     if (!c->scopes[mi].yields) all = 1;
+    /* a class's streaming inject(seed) folds as reduce does: its
+       accumulator is the seed and the block's values, which a nil stored
+       through it reaches */
+    if (c->scopes[mi].name && sp_streq(c->scopes[mi].name, "__enum_s_inject")) {
+      int an = 0;
+      const int *av = call_args(nt, id, &an);
+      if (an == 1) nf_bind_reduce_elem(f, nf_block_param(f, blk, 0), av[0], blk);
+    }
   }
   else if (cn && iter_hands_recv(cn)) from_recv = 1;
   else if (cn && (is_reduce_alias(cn) || is_with_object_alias(cn))) {

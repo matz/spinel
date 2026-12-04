@@ -1,0 +1,438 @@
+-- map
+yield 3
+block 3
+yield 1
+block 1
+[6, 2]
+-- select
+yield 3
+block 3
+yield 1
+block 1
+[3]
+-- reject
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- each_slice
+yield 3
+block [3]
+yield 1
+block [1]
+self
+-- each_cons
+yield 3
+block [3]
+yield 1
+block [1]
+self
+-- inject
+yield 3
+block 3
+yield 1
+block 1
+4
+-- inject0
+yield 3
+yield 1
+block 1
+4
+-- sum
+yield 3
+block 3
+yield 1
+block 1
+4
+-- sort_by
+yield 3
+block 3
+yield 1
+block 1
+[1, 3]
+-- each_entry
+yield 3
+block 3
+yield 1
+block 1
+self
+-- to_h
+yield 3
+block 3
+yield 1
+block 1
+{3 => 3, 1 => 1}
+-- uniq
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- min_by
+yield 3
+block 3
+yield 1
+block 1
+1
+-- max_by
+yield 3
+block 3
+yield 1
+block 1
+3
+-- group_by
+yield 3
+block 3
+yield 1
+block 1
+{3 => [3], 1 => [1]}
+-- partition
+yield 3
+block 3
+yield 1
+block 1
+[[3], [1]]
+-- filter_map
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- flat_map
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- count
+yield 3
+block 3
+yield 1
+block 1
+2
+-- any?
+yield 3
+block 3
+yield 1
+block 1
+false
+-- all?
+yield 3
+block 3
+yield 1
+block 1
+true
+-- none?
+yield 3
+block 3
+yield 1
+block 1
+true
+-- one?
+yield 3
+block 3
+yield 1
+block 1
+false
+-- each_with_object
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- find
+yield 3
+block 3
+yield 1
+block 1
+nil
+-- find_index
+yield 3
+block 3
+yield 1
+block 1
+nil
+-- each_with_index
+yield 3
+block 3 0
+yield 1
+block 1 1
+self
+-- min
+yield 3
+yield 1
+block 1 3
+1
+-- max
+yield 3
+yield 1
+block 1 3
+3
+-- minmax_by
+yield 3
+block 3
+yield 1
+block 1
+[1, 3]
+-- take_while
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- drop_while
+yield 3
+block 3
+yield 1
+block 1
+[]
+-- filter
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- collect
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- collect_concat
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- reduce
+yield 3
+block 3
+yield 1
+block 1
+3
+-- zip
+yield 3
+block [3, 7]
+yield 1
+block [1, 8]
+nil
+-- cycle
+yield 3
+block 3
+yield 1
+block 1
+nil
+-- map
+yield 3
+block 3
+yield 1
+block 1
+[6, 2]
+-- select
+yield 3
+block 3
+yield 1
+block 1
+[3]
+-- reject
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- each_slice
+yield 3
+block [3]
+yield 1
+block [1]
+self
+-- each_cons
+yield 3
+block [3]
+yield 1
+block [1]
+self
+-- inject
+yield 3
+block 3
+yield 1
+block 1
+4
+-- inject0
+yield 3
+yield 1
+block 1
+4
+-- sum
+yield 3
+block 3
+yield 1
+block 1
+4
+-- sort_by
+yield 3
+block 3
+yield 1
+block 1
+[1, 3]
+-- each_entry
+yield 3
+block 3
+yield 1
+block 1
+self
+-- to_h
+yield 3
+block 3
+yield 1
+block 1
+{3 => 3, 1 => 1}
+-- uniq
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- min_by
+yield 3
+block 3
+yield 1
+block 1
+1
+-- max_by
+yield 3
+block 3
+yield 1
+block 1
+3
+-- group_by
+yield 3
+block 3
+yield 1
+block 1
+{3 => [3], 1 => [1]}
+-- partition
+yield 3
+block 3
+yield 1
+block 1
+[[3], [1]]
+-- filter_map
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- flat_map
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- count
+yield 3
+block 3
+yield 1
+block 1
+2
+-- any?
+yield 3
+block 3
+yield 1
+block 1
+false
+-- all?
+yield 3
+block 3
+yield 1
+block 1
+true
+-- none?
+yield 3
+block 3
+yield 1
+block 1
+true
+-- one?
+yield 3
+block 3
+yield 1
+block 1
+false
+-- each_with_object
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- find
+yield 3
+block 3
+yield 1
+block 1
+nil
+-- each_with_index
+yield 3
+block 3 0
+yield 1
+block 1 1
+self
+-- min
+yield 3
+yield 1
+block 1 3
+1
+-- max
+yield 3
+yield 1
+block 1 3
+3
+-- minmax_by
+yield 3
+block 3
+yield 1
+block 1
+[1, 3]
+-- take_while
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- drop_while
+yield 3
+block 3
+yield 1
+block 1
+[]
+-- filter
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- collect
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- collect_concat
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+-- reduce
+yield 3
+block 3
+yield 1
+block 1
+3
+-- cycle
+yield 3
+block 3
+yield 1
+block 1
+nil

@@ -1,0 +1,232 @@
+yield 3
+block 3
+yield 1
+block 1
+1
+yield 3
+block 3
+yield 1
+block 1
+{true => [3, 1]}
+yield 3
+block 3
+yield 1
+block 1
+[1, 3]
+yield 3
+block 3
+yield 1
+block 1
+4
+yield 3
+block 3
+yield 1
+block 1
+14
+yield 3
+block 3
+yield 1
+block 1
+1
+yield 3
+block 3
+yield 1
+block 1
+[3, 1]
+yield 3
+block 3
+yield 1
+block 1
+1
+yield 3
+block 3
+yield 1
+block 1
+6.0
+w 5
+w 2
+w 9
+[2, 5, 9]
+[10, 4, 18]
+[5, 2]
+{5 => "5", 2 => "2", 9 => "9"}
+9
+2
+visit 1
+add 1
+visit 2
+add 2
+visit 3
+add 3
+visit 4
+add 4
+10
+visit 1
+key 1
+visit 2
+key 2
+visit 3
+key 3
+visit 4
+key 4
+4
+visit 1
+entry 1
+visit 2
+entry 2
+visit 3
+entry 3
+visit 4
+entry 4
+Tree
+visit 1
+[1, :a]
+visit 2
+[2, :b]
+visit 3
+[3, nil]
+visit 4
+[4, nil]
+nil
+yield 3
+stop at 3
+yield 3
+300
+yield 3
+yield 1
+Pair
+yield 3
+yield 1
+4
+yield 3
+yield 1
+4
+yield 3
+yield 1
+[3, 1]
+yield 3
+yield 1
+1
+yield 3
+yield 1
+yield 3
+yield 1
+[[1, 3], [1, 3], [2, 5, 9]]
+yield 3
+yield 1
+yield 3
+yield 1
+[4, 4, 16]
+yield 3
+yield 1
+yield 3
+yield 1
+[[3], [3], [5, 9]]
+yield 3
+yield 1
+[3, 7]
+yield 3
+yield 1
+[[3, 1], [7, 1]]
+yield 3
+yield 1
+[1, 1]
+yield 3
+yield 1
+[{3 => 1, 1 => 1}, {a: 1}]
+yield 3 4
+inject [3, 4]
+yield 1 2
+inject [1, 2]
+4
+yield 3 4
+sum [3, 4]
+yield 1 2
+sum [1, 2]
+6
+yield 3 4
+sort_by [3, 4]
+yield 1 2
+sort_by [1, 2]
+[[1, 2], [3, 4]]
+yield 3 4
+entry [3, 4]
+yield 1 2
+entry [1, 2]
+Duo
+yield 3 4
+to_h 3 4
+yield 1 2
+to_h 1 2
+{3 => 4, 1 => 2}
+yield 3 4
+uniq 3
+yield 1 2
+uniq 1
+[[3, 4], [1, 2]]
+yield 3 4
+yield 1 2
+min [1, 2] [3, 4]
+[1, 2]
+yield 3 4
+yield 1 2
+max [1, 2] [3, 4]
+[3, 4]
+yield 3 4
+map 3 4
+yield 1 2
+map 1 2
+[7, 3]
+yield 3 4
+select [3, 4]
+yield 1 2
+select [1, 2]
+[[3, 4]]
+yield 3 4
+inject [3, 4]
+yield 1 2
+inject [1, 2]
+4
+yield 3 4
+sum [3, 4]
+yield 1 2
+sum [1, 2]
+6
+yield 3 4
+sort_by [3, 4]
+yield 1 2
+sort_by [1, 2]
+[[1, 2], [3, 4]]
+yield 3 4
+entry [3, 4]
+yield 1 2
+entry [1, 2]
+Duo
+yield 3 4
+to_h 3 4
+yield 1 2
+to_h 1 2
+{3 => 4, 1 => 2}
+yield 3 4
+uniq 3
+yield 1 2
+uniq 1
+[[3, 4], [1, 2]]
+yield 3 4
+yield 1 2
+min [1, 2] [3, 4]
+[1, 2]
+yield 3 4
+yield 1 2
+max [1, 2] [3, 4]
+[3, 4]
+yield 3 4
+map 3 4
+yield 1 2
+map 1 2
+[7, 3]
+yield 3 4
+select [3, 4]
+yield 1 2
+select [1, 2]
+[[3, 4]]

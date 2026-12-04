@@ -600,10 +600,13 @@ module Enumerable
   # do not cover.
   def inject
     if block_given?
-      acc = first
+      # one walk: the first element is the seed as it comes, so #each runs
+      # once (a `first` ahead of the walk ran it twice)
+      acc = nil
       skip = true
       each do |x|
         if skip
+          acc = x
           skip = false
         else
           acc = yield(acc, x)
@@ -621,10 +624,13 @@ module Enumerable
 
   def reduce
     if block_given?
-      acc = first
+      # one walk: the first element is the seed as it comes, so #each runs
+      # once (a `first` ahead of the walk ran it twice)
+      acc = nil
       skip = true
       each do |x|
         if skip
+          acc = x
           skip = false
         else
           acc = yield(acc, x)

@@ -24805,7 +24805,11 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       int ci = ty_object_class(rt);
       const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name;
       /* an Array subclass is Enumerable through Array (#7449) */
-      ok = (an_class_includes_enumerable(c, ci) || comp_ary_root(c, ci) >= 0) &&
+      /* so is a class with Enumerable behind a superclass or a module, for
+         a call the walk serves (desugar_enum_method_recv's
+         enum_stream_builtin_walk) and for the calls in a copy */
+      ok = (an_class_includes_enumerable(c, ci) || comp_ary_root(c, ci) >= 0 ||
+            ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0) && comp_enum_reaches(c, ci))) &&
            comp_enum_answers_first(c, id, ci, qn);
       /* a super lowered onto the builtin (lower_builtin_supers) is Enumerable's, past the class's own method */
       if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) && comp_enum_reaches(c, ci)) ok = 1;

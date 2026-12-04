@@ -10818,6 +10818,21 @@ static void dsend_note_arity_miss(Buf *b, const char *name) {
   buf_puts(b, "\n");
 }
 
+/* Might self at send id answer name with a method of the program's: one
+   its class's chain reaches, one a subclass of that class defines (self may
+   be its instance), or a top-level def. Not a's of another class: one class
+   defining `format` leaves every other class's `send(:format)` Kernel's. */
+static int dsend_self_may_define(Compiler *c, int id, const char *name) {
+  if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 1;
+  Scope *sc = comp_scope_of(c, id);
+  int k = sc ? sc->class_id : -1;
+  if (k < 0 || k >= c->nclasses) return 0;
+  if (call_target(c, id, k, name, sc->is_cmethod ? CT_CMETHOD : 0, NULL) >= 0) return 1;
+  for (int d = 0; d < c->nclasses; d++)
+    if (d != k && is_descendant(c, d, k) &&
+        call_target(c, -1, d, name, (sc->is_cmethod ? CT_CMETHOD : 0) | CT_OWN | CT_SHARED, NULL) >= 0) return 1;
+  return 0;
+}
 static int desugar_dynamic_send_inner(Compiler *c);
 int desugar_dynamic_send(Compiler *c) {
   dsn_memo_begin(c);
@@ -11605,7 +11620,15 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         nt_node_set_arr(nt, na, "arguments", rest, nrest);
       }
       int call = nt_new_node(nt, "CallNode"); if (call < 0) break;
-      nt_node_set_ref(nt, call, "receiver", recv);
+      /* a Kernel function on self (`m = :format; send(m, ...)`) is the bare
+         call: the arm is made after the pass that leaves `self.format` bare,
+         and on self it was typed by no rule, so codegen dropped it and the
+         send raised NoMethodError for a function CRuby's send runs */
+      int kbare = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
+                  (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) &&
+                  !dsend_self_may_define(c, id, use[k]);
+      nt_node_set_ref(nt, call, "receiver", kbare ? -1 : recv);
+      if (kbare) { nt_node_set_int(nt, call, "kernel_recv", 1); nt_mark_builtin_call(nt, call); }
       if (sblk >= 0) nt_node_set_ref(nt, call, "block", sblk);
       nt_node_set_str(nt, call, "name", use[k]);
       comp_sym_intern(c, use[k]);

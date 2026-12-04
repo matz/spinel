@@ -5387,7 +5387,9 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     /* did not resolve on this receiver/arity; a method of the program the
        arm reached is kept, whatever its body's value: one that always
        raises (an Array operator given a nil operand) has no type */
-    if (cplan_user(c, arm).mi < 0) return;
+    /* (nor is a Kernel function's bare arm that never answers, throw or
+       raise, unresolved: it is kept as the program's method is) */
+    if (cplan_user(c, arm).mi < 0 && !(nt_int(nt, arm, "kernel_recv", 0) && nt_ref(nt, arm, "receiver") < 0)) return;
     at = TY_NIL;
   }
   if (mo && method_obj_target_mi(c, arm) < 0) return;

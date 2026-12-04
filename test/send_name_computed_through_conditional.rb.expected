@@ -1,0 +1,12 @@
+click 1
+click 2
+click 3
+opt 4
+opt 5
+opt 6
+opt 7
+opt 8
+opt 9
+opt 10
+opt 11
+NoMethodError

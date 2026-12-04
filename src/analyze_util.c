@@ -7273,11 +7273,28 @@ static int container_read_holds_computed(Compiler *c, int arg) {
   }
   return 0;
 }
-/* Is value n a name no literal spells: computed itself, or an element of a
-   container holding such names? */
-static int value_is_computed_name(Compiler *c, int n) {
-  if (node_is_container_read(c->nt, n)) return container_read_holds_computed(c, n);
-  return node_is_computed_name(c->nt, n);
+/* Is value n a name no literal spells: computed itself, an element of a
+   container holding such names, or a variable holding one. A conditional,
+   a sequence, a begin or a write (`c ? "x" : "on_#{ev}"`, `(f; n)`,
+   `(n || "z")`, `(x = n)`) is the names of its value positions: each
+   position is asked, and one that may be computed makes the whole so. */
+typedef struct { Compiler *c; int depth; int hit; } NameVpWalk;
+static int name_vp_leaf(const VpLeaf *leaf, void *ud) {
+  NameVpWalk *w = ud;
+  const NodeTable *nt = w->c->nt;
+  if (leaf->kind == VPK_GAVE_UP) { w->hit = 1; return 1; }
+  if (leaf->kind != VPK_EXPR) return 0;
+  int n = leaf->node;
+  if (node_is_container_read(nt, n)) w->hit = container_read_holds_computed(w->c, n);
+  else if (node_is_computed_name(nt, n)) w->hit = 1;
+  else if (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, n)) && w->depth < 4)
+    w->hit = send_name_is_computed(w->c, n, w->depth + 1);
+  return w->hit;
+}
+static int value_is_computed_name(Compiler *c, int n, int depth) {
+  NameVpWalk w = { c, depth, 0 };
+  for_each_value_position(c->nt, n, VPS_ALL | VP_WRITES | VP_BEGIN_BOTH, name_vp_leaf, &w);
+  return w.hit;
 }
 
 /* Is the parameter `vn` of the method owning `arg` handed a computed name by
@@ -7350,7 +7367,7 @@ static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int 
     }
     NodeKind xk = nt_kind(nt, x);
     if (nt_is_nonpos_arg_kind(xk)) continue;
-    if (value_is_computed_name(c, x) || ((nt_is_lvar_or_ivar_read_kind(xk)) && send_name_is_computed(c, x, mm_hop ? depth : depth + 1))) res = 1;
+    if (send_name_is_computed(c, x, mm_hop ? depth : depth + 1)) res = 1;
   }
   /* the memo may have been rebuilt by a deeper call: write only into the live one */
   if (key >= 0 && c->send_param_memo && c->send_param_memo_nodes == nt->count && key < c->send_param_memo_n)
@@ -7360,9 +7377,8 @@ static int param_handed_computed_name(Compiler *c, int arg, const char *vn, int 
 
 static int send_name_is_computed(Compiler *c, int arg, int depth) {
   const NodeTable *nt = c->nt;
-  if (node_is_container_read(nt, arg)) return container_read_holds_computed(c, arg);
-  if (node_is_computed_name(nt, arg)) return 1;
   NodeKind ak = nt_kind(nt, arg);
+  if (!nt_is_lvar_or_ivar_read_kind(ak)) return value_is_computed_name(c, arg, depth);
   /* an instance variable holds what its writes store (`@name = name` in
      initialize, then `send(@name)`, #12025): one that stores a computed
      name, or a variable handed one, holds a name no literal spells */
@@ -7373,11 +7389,7 @@ static int send_name_is_computed(Compiler *c, int arg, int depth) {
     for (int i = 0; i < nw; i++) {
       const char *wn = nt_str(nt, ws[i], "name");
       if (!wn || !sp_streq(wn, iv)) continue;
-      int wv = nt_ref(nt, ws[i], "value");
-      NodeKind wk = nt_kind(nt, wv);
-      if (value_is_computed_name(c, wv) ||
-          ((nt_is_lvar_or_ivar_read_kind(wk)) && send_name_is_computed(c, wv, depth + 1)))
-        return 1;
+      if (value_is_computed_name(c, nt_ref(nt, ws[i], "value"), depth)) return 1;
     }
     return 0;
   }
@@ -7393,12 +7405,9 @@ static int send_name_is_computed(Compiler *c, int arg, int depth) {
     written = 1;
     /* a local bound to such an element (`step = PLAN[i]; send(step)`) is
        that element */
-    int wv = nt_ref(nt, id, "value");
-    if (value_is_computed_name(c, wv)) return 1;
     /* and one bound to another local (`t = s`, as `&s` binds the Symbol it
        is passed) is that local */
-    if (nt_kind(nt, wv) == NK_LocalVariableReadNode && depth < 4 &&
-        send_name_is_computed(c, wv, depth + 1)) return 1;
+    if (value_is_computed_name(c, nt_ref(nt, id, "value"), depth)) return 1;
   }
   /* a parameter no statement of the method rebinds: the names its callers hand it */
   if (!written) return param_handed_computed_name(c, arg, vn, depth);

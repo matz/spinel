@@ -16726,6 +16726,15 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 1;
       pty[0] = sp_streq(name, "bytes") || sp_streq(name, "codepoints") ? TY_INT : TY_STRING;
     }
+    else if (ty_is_hash(rt) && (sp_streq(name, "uniq") || sp_streq(name, "reverse_each")) &&
+             nt_ref(nt, id, "arguments") < 0 && !recv_may_reach_program_method(c, id, rt, name)) {
+      /* Hash#uniq and reverse_each run over the [key, value] pairs
+         (hash_enum_redispatch), a literal block's body taking each; left as
+         `&b`, the pair Array's call had no arm for it */
+      arity = 2;
+      pty[0] = ty_hash_key(rt);
+      pty[1] = ty_hash_val(rt);
+    }
     else if (rt == TY_STRING && (sp_streq(name, "scrub") || sp_streq(name, "scrub!")) &&
              !recv_may_reach_program_method(c, id, rt, name)) {
       /* String#scrub's block takes each invalid byte sequence and answers

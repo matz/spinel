@@ -19533,7 +19533,7 @@ static void ver_need_history_guard(Compiler *c, int cls, const char *name) {
   while (k < c->nver_guards && !(c->ver_guards[k].cls == cls && sp_streq(c->ver_guards[k].name, name))) k++;
   if (k < c->nver_guards) return;
   if (!(k & (k - 1))) c->ver_guards = sp_xrealloc(c->ver_guards, sizeof *c->ver_guards * (size_t)(k ? 2 * k : 1));
-  c->ver_guards[c->nver_guards++] = (struct VerGuard){ name, cls, 0, 0 };
+  c->ver_guards[c->nver_guards++] = (struct VerGuard){ name_dup(name), cls, 0, 0 };
 }
 /* ...and one whose versions' visibility cells a module's own presence reader reads too (VerGuard.vis) */
 static void ver_need_history_vis(Compiler *c, int cls, const char *name) {

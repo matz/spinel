@@ -12331,10 +12331,10 @@ int class_is_builtin_reopen(Compiler *c, int ci) {
     g_breopen = calloc((size_t)c->nclasses + 1, 1);
     g_breopen_n = c->nclasses; g_breopen_gen = comp_class_shape_gen(); g_breopen_c = c;
   }
+  if (g_breopen && g_breopen[ci]) return g_breopen[ci] == 2;
   int yes = !comp_class_in_namespace(c, ci) && is_builtin_reopen(c->classes[ci].name);
-  if (!g_breopen) return yes;
-  if (!g_breopen[ci]) g_breopen[ci] = (unsigned char)(yes ? 2 : 1);
-  return g_breopen[ci] == 2;
+  if (g_breopen) g_breopen[ci] = (unsigned char)(yes ? 2 : 1);
+  return yes;
 }
 
 /* Returns 1 if n is a known built-in exception class name. */

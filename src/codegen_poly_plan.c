@@ -3414,6 +3414,13 @@ void emit_poly_str_aset_recv(Compiler *c, int recv, const PolySpecialsN *ps, con
    switch: a Range's cover?, a class's try_convert, an Integer's gcdlcm and
    bit reference, a String's unpack1, include?, delete, partition, count
    and squeeze, encode, split and index, a Hash's store. */
+/* Does the program's reopening of builtin class core (CORE_ARRAY,
+   CORE_RANGE) define instance method nm? */
+static int core_reopen_answers(Compiler *c, int id, int core, const char *nm) {
+  int k = comp_core_class(c, core);
+  return k >= 0 && call_answers(c, id, k, nm, 0, NULL);
+}
+
 /* The methods sp_trange_send answers for a boxed Range of Times */
 static int trange_poly_name(const char *name, int argc) {
   static const char *const z[] = { "begin", "first", "end", "last", "min", "max", "exclude_end?", "to_s",
@@ -3600,9 +3607,31 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
      its argument must be a String: another class is CRuby's TypeError,
      and a boxed one is checked at run time. */
   if (is_include) if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INCLUDE, -1, TY_UNKNOWN, PC_SAME);
-  if (is_include && !sp_streq(name, "include?"))
-    { buf_puts(b, "if ("); emit_str_kind_test(c, name, STROWN_PUBLIC, b, "_t%d", tv);
-      buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv); }
+  if (is_include && !sp_streq(name, "include?")) {
+    buf_puts(b, "if ("); emit_str_kind_test(c, name, STROWN_PUBLIC, b, "_t%d", tv);
+    buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
+    /* key? and has_key? are Hash methods: an Array or a Range raises
+       NoMethodError, where the include? arms below returned its membership */
+    /* (each family's guard stands apart: a reopened Array's key? leaves a
+       Range's NoMethodError, and an Array subclass with its own key? takes
+       its own arm, emit_arysub_own_name_exclusions) */
+    int kq_ary = !is_membership_alias(name) && !core_reopen_answers(c, -1, CORE_ARRAY, name);
+    int kq_rng = !is_membership_alias(name) && !core_reopen_answers(c, -1, CORE_RANGE, name);
+    if (kq_ary || kq_rng) {
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (", tv);
+      if (kq_ary) {
+        Buf ex; memset(&ex, 0, sizeof ex);
+        emit_arysub_own_name_exclusions(c, T->id, name, &ex, tv);
+        buf_printf(b, ex.p ? "(sp_poly_is_array_kind(_t%d.cls_id)%s)" : "sp_poly_is_array_kind(_t%d.cls_id)%s", tv, ex.p ? ex.p : "");
+        free(ex.p);
+      }
+      if (kq_ary && kq_rng) buf_puts(b, " || ");
+      if (kq_rng)
+        buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE ||"
+                      " _t%d.cls_id == SP_BUILTIN_OBJ_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE", tv, tv, tv, tv);
+      buf_printf(b, ")) sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
+    }
+  }
   /* (a String narrowed out of a boxed slot is held as that box: the boxed
      arm below reads it) */
   else if (is_include && comp_ntype(c, argv[0]) == TY_STRING && atmp_ty[0] != TY_POLY)
@@ -4500,10 +4529,15 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       /* nil, a number and a boolean have no include?/key?/member? at
          all: they are not user Enumerables either, so the -1 read as
          false (#4485). A String took the tag arm ahead of the switch. */
-      buf_printf(b, " default: { sp_poly_enum_name_chk(_t%d, \"%s\");"
-                    " int _ui%d = sp_poly_user_include(_t%d, %s);"
-                    " _t%d = %s_ui%d > 0%s; break; }",
-                 tv, name, tv, tv, ab5.p ? ab5.p : "sp_box_nil()", tr, ibo, tv, ibc);
+      /* an object of a program class that is no Enumerable (-1), and one
+         that is for key?, which Enumerable lacks, raises NoMethodError: the
+         class's own include? or key? has an arm of its own */
+      int key_only = !is_membership_alias(name);
+      buf_printf(b, " default: { sp_poly_enum_name_chk(_t%d, \"%s\");", tv, name);
+      if (key_only) buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) sp_raise_poly_nomethod(\"%s\", _t%d);", tv, tv, name, tv);
+      buf_printf(b, " int _ui%d = sp_poly_user_include(_t%d, %s);", tv, tv, ab5.p ? ab5.p : "sp_box_nil()");
+      buf_printf(b, " if (_ui%d < 0 && _t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) sp_raise_poly_nomethod(\"%s\", _t%d);", tv, tv, tv, name, tv);
+      buf_printf(b, " _t%d = %s_ui%d > 0%s; break; }", tr, ibo, tv, ibc);
       free(ab5.p); }
     /* an Integer or a Float that can be nil is held boxed (the dispatch's
        argument temps): the arms take it as promote's boxed argument */

@@ -1604,6 +1604,14 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Ctx|Forest)_s \{/ { c = $$2 } c && /iv_(resid|buf);/ { print c, $$1; c = "" }' "$$tmp/$$t.c" | tr '\n' ' ')" = "sp_Ctx_s sp_PolyArray sp_Forest_s sp_PolyArray " ] || { echo "infer-test: FAIL ($$t: a site floor that holds for a reason of its own was reset, or what took the site's Array lost its kind)"; ok=0; }; \
 	done; \
+	for t in renarrow_param_elem_write renarrow_param_elem_write_ivar; do \
+	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: refused, an Array parameter a value boxed until the fixpoint settled made general)"; ok=0; }; \
+	grep -qE '^static inline sp_int sp_Tree_s_fill\(sp_Ctx \* lv_ctx, sp_FloatArray \* lv_hz, sp_int lv_n\);$$' "$$tmp/$$t.c" && \
+	awk '/^struct sp_Forest_s \{/,/^\}/' "$$tmp/$$t.c" | grep -q 'sp_FloatArray \* iv_hr;' || { echo "infer-test: FAIL ($$t: an element write of a value boxed until the fixpoint settled made the parameter or the caller's Array general)"; ok=0; }; \
+	done; \
+	$(SPINEL) test/renarrow_param_elem_write_boxed.rb -c --no-line-map -o "$$tmp/rpeb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (renarrow_param_elem_write_boxed: -c)"; ok=0; }; \
+	awk '/^struct sp_Holder_s \{/,/^\}/' "$$tmp/rpeb.c" | grep -q 'sp_PolyArray \* iv_a;' && grep -qE '^static inline SP_ALWAYS_INLINE sp_int sp_Tool_s_put\(sp_PolyArray \* lv_a, sp_RbVal lv_v\);$$' "$$tmp/rpeb.c" && \
+	grep -qE '^ +sp_PolyArray \* lv_buf = NULL;$$' "$$tmp/rpeb.c" || { echo "infer-test: FAIL (an element write of a value that stays boxed, held until the re-narrow, left the parameter or the caller's Array typed)"; ok=0; }; \
 	$(SPINEL) test/table_row_to_mutating_param.rb -c --no-line-map -o "$$tmp/trm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_row_to_mutating_param: -c, a walked row handed to a method storing another kind was refused)"; ok=0; }; \
 	grep -qE '^ +sp_PolyArray \* lv_t1 = NULL;$$' "$$tmp/trm.c" && grep -qE '^ +sp_PtrArray \* lv_t10 = NULL;$$' "$$tmp/trm.c" || { echo "infer-test: FAIL (a table whose walked row a method stores another kind into narrowed, or one whose rows go to no such method stayed boxed)"; ok=0; }; \
 	$(SPINEL) test/table_printed_narrows.rb -c --no-line-map -o "$$tmp/tpn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_printed_narrows: -c)"; ok=0; }; \

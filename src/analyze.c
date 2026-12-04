@@ -44580,21 +44580,24 @@ static void an_phase_infer_fixpoint(Compiler *c) {
      A Hash store through a box decides here, from the settled types, which
      original Hashes it widens (infer_hash_aset_call): during the fixpoint
      its key or value can still read poly (a parameter not yet re-narrowed),
-     and a widened Hash never narrows back. Its first decision forces the
-     re-run. A slot that joined the Hash's old type cannot follow its
-     widening, so a widening sends the re-narrow round once more. A round
-     can widen a further Hash (a store whose value read the one widened
-     before), so the rounds repeat until one widens none; widening is
-     monotone, so they end. Within a round a widening holds off the exits
-     below until what reads the Hash (a parameter bound from it, a return
-     reading that) has stopped moving, so a store that depends on it decides
-     in the same round. A round that stopped short of a fixpoint (on the
-     stability test) has the next one run even with no poly slot to reset. */
+     and a widened Hash never narrows back. So does an element write of a
+     boxed value through a typed Array parameter, which widens the parameter
+     and the caller's Array (infer_write_container_usage, #13615). Their
+     first decision forces the re-run. A slot that joined the old type
+     cannot follow a widening, so a widening sends the re-narrow round once
+     more. A round can widen a further Hash or parameter (a store whose
+     value read the one widened before), so the rounds repeat until one
+     widens none; widening is monotone, so they end. Within a round a
+     widening holds off the exits below until what reads the Hash (a
+     parameter bound from it, a return reading that) has stopped moving, so
+     a store that depends on it decides in the same round. A round that
+     stopped short of a fixpoint (on the stability test) has the next one
+     run even with no poly slot to reset. */
   int unsettled = 0;
   double tm_rn = sp_timing_now();
   for (int pass = 0;; pass++) {
     g_renarrow_rounds++;
-    int widened0 = pivs_hash_stores_widened(c), widened = widened0;
+    int widened0 = pivs_box_stores_widened(c), widened = widened0;
     int any = pass ? unsettled : pivs_settle_hash_stores(c);
     /* a pass that resets a site floor (below) keeps the types it starts
        from, to be taken back if the floor holds for a reason of its own */
@@ -44895,10 +44898,10 @@ static void an_phase_infer_fixpoint(Compiler *c) {
           for (int k = 0; k < nrrec && !ch; k++)
             if (c->scopes[recRs[k]].ret != rprevd[k]) ch = 1;
         }
-        /* a Hash store widened this iteration, or one widened this round and
-           its readers still moved */
-        int spreading = pivs_hash_stores_widened(c) != widened || (widened != widened0 && ch_other);
-        widened = pivs_hash_stores_widened(c);
+        /* a store through a box widened a Hash or an Array parameter this
+           iteration, or one widened this round and its readers still moved */
+        int spreading = pivs_box_stores_widened(c) != widened || (widened != widened0 && ch_other);
+        widened = pivs_box_stores_widened(c);
         /* Periodic exit. The whole state the passes read (an_loop_state:
            every node's type and the per-node notes, each scope's return and
            locals with the notes kept on them, the ivars, globals and
@@ -45045,7 +45048,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     if (have_fsnap) renarrow_snap_free(&fsnap);
     free(flx); free(flk); free(flws); free(flwn);
     if (fl_undone) { unsettled = 1; continue; }
-    if (AN_PASS("pivs_hash_stores_widened", pivs_hash_stores_widened(c)) == widened0) break;
+    if (AN_PASS("pivs_box_stores_widened", pivs_box_stores_widened(c)) == widened0) break;
   }
   if (sp_timing_on()) g_renarrow_ms += sp_timing_now() - tm_rn;
   /* A parameter the reverse binding widened for a callee's parameter that

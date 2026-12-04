@@ -2378,7 +2378,7 @@ static int sp_x509_time_epoch(const ASN1_TIME *t, int64_t *out) {
   struct tm tm;
   memset(&tm, 0, sizeof tm);
   if (!t || ASN1_STRING_length(t) == 0) return 0;
-#if defined(LIBRESSL_VERSION_NUMBER)
+#if defined(LIBRESSL_VERSION_NUMBER) && LIBRESSL_VERSION_NUMBER < 0x3060000fL
   if (ASN1_time_parse((const char *)ASN1_STRING_get0_data(t), (size_t)ASN1_STRING_length(t), &tm, 0) == -1)
     return 0;
 #elif OPENSSL_VERSION_NUMBER >= 0x10101000L

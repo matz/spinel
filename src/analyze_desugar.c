@@ -11,6 +11,7 @@
 #include "value_pos.h"
 #include "call_plan.h"
 #include "codegen_internal.h"
+#include "sp_strtab.h"
 #include "implied_calls.h"
 #include "method_table_check.h"
 #include "pre_const.h"
@@ -16277,10 +16278,20 @@ static int fwd_subtree_may_rebind(Compiler *c, int e, int cx) {
 }
 
 /* Does any class, module or the top level define an instance method `name`? */
+/* (the names, made once for the scopes as they are: asked of every boxed receiver's call, the walk over every
+   scope was most of desugar_value_callable_forwards on a program of many methods) */
 static int program_defines_method_named(Compiler *c, const char *name) {
-  for (int si = 1; si < c->nscopes; si++)
-    if (!c->scopes[si].is_cmethod && c->scopes[si].name && sp_streq(c->scopes[si].name, name)) return 1;
-  return 0;
+  static SpStrIntMap names;
+  static const Compiler *kc;
+  static int kn = -1;
+  static unsigned kidx, kedit;
+  if (kc != c || kn != c->nscopes || kidx != comp_scope_index_gen() || kedit != c->scope_edit_gen) {
+    sp_strint_free_refs(&names);
+    for (int si = 1; si < c->nscopes; si++)
+      if (!c->scopes[si].is_cmethod && c->scopes[si].name) sp_strint_put_ref(&names, c->scopes[si].name, 1, 1024);
+    kc = c; kn = c->nscopes; kidx = comp_scope_index_gen(); kedit = c->scope_edit_gen;
+  }
+  return name && sp_strint_get(&names, name, 0);
 }
 /* May call `call`, of `name` on a receiver of type rt, reach a method the
    program defines? A name the builtin class defines itself (Mutex#synchronize,
@@ -34827,6 +34838,18 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   free(hit);
   return changed;
 }
+/* the next member of s after k that is also in bits (nwords long), -1 past the last */
+static int mm_set_next_bit(const ClsSet *s, const unsigned long long *bits, int nwords, int k) {
+  int from = k + 1;
+  for (int p = cls_set_word_from(s, from >> 6); p < s->nw; p++) {
+    int wi = s->wi[p];
+    if (wi >= nwords) return -1;
+    unsigned long long w = s->w[p] & bits[wi];
+    if (from > wi * 64) w &= ~0ULL << (from - wi * 64);
+    if (w) return wi * 64 + __builtin_ctzll(w);
+  }
+  return -1;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -35051,7 +35074,19 @@ int desugar_missing_method_calls(Compiler *c) {
       else if (!object_answers && set && !set->all) {
         /* fast path: if no class in set (and no builtin class) has method_missing, nothing can land in miss[] */
         if (!str_arm && !mm_any_builtin && !mm_set_intersects_bits(set, mm_bits, mm_nwords)) continue;
-        for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
+        /* (a class of no method_missing, mu -1, lands in no arm: it only tells others and, under top_closed, own_vis.
+           Asked class by class, a receiver of every class made this loop most of the pass; others is read off the
+           set's words, and own_vis asked below only where the call is rewritten) */
+        int rest = 0;
+        for (int p = 0; p < set->nw && !rest; p++) {
+          int wi = set->wi[p];
+          unsigned long long w = set->w[p];
+          if (wi < mm_nwords) w &= ~mm_bits[wi];
+          if (str_arm && str_class >= 0 && (str_class >> 6) == wi) w &= ~(1ULL << (str_class & 63));
+          rest = w != 0;
+        }
+        if (rest) others = 1;
+        for (int k = mm_set_next_bit(set, mm_bits, mm_nwords, -1); k >= 0; k = mm_set_next_bit(set, mm_bits, mm_nwords, k)) {
           if (str_arm && k == str_class) continue;
           if (k >= c->nclasses) { others = 1; continue; }
           int mu = mm_user_cached(c, id, k, mm_cls_cache);
@@ -35105,6 +35140,13 @@ int desugar_missing_method_calls(Compiler *c) {
           }
         }
         else if (!others && cls_bk_any(set) && !bk_hook) others = bk_only = 1;   /* (a literal's seed: String in bk, bv 0) */
+        if (rest && top_closed && !own_vis && nmiss >= 0 && (nmiss > 0 || str_arm))
+          for (int k = cls_set_next(set, -1); k >= 0 && k < c->nclasses && !own_vis; k = cls_set_next(set, k)) {
+            if ((str_arm && k == str_class) || (mm_bits[k >> 6] >> (k & 63) & 1)) continue;
+            if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) continue;
+            int e = cplan_class_name_entry(c, id, k, nm);
+            if (e != -1 && e != SP_VIS_PUBLIC) own_vis = 1;
+          }
       } else if (!str_arm) continue;
       if (str_arm && nmiss >= 0 && nmiss < 16) {
         miss[nmiss++] = str_class;

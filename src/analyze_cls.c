@@ -1814,9 +1814,11 @@ static void cf_all_block_params_at(CF *f, int blk, int line) {
 #define cf_all_block_params(f, blk) cf_all_block_params_at((f), (blk), __LINE__)
 
 /* `proc { }` and `lambda { }`: the value is a Proc, and the block's
-   parameters take what the Proc's calls pass */
+   parameters take what the Proc's calls pass: anything, but for the one
+   call of a proc called where it is made (cf_lit_proc_call) */
+static int cf_lit_proc_called(CF *f, int v, int blk);
 static void cf_proc_constructor(CF *f, int v, int blk) {
-  if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockNode) cf_all_block_params(f, blk);
+  if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockNode && cf_lit_proc_called(f, v, blk) < 0) cf_all_block_params(f, blk);
   if (v >= 0) cf_add_set(f, v, cf_proc_set(f));
 }
 /* (directed) a lambda's or a proc's parameters, where the walk binds no
@@ -4363,6 +4365,7 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
 }
 static int cf_blk_call(CF *f, int v, int r, const char *nm, const int *argv, int argc);
 static int cf_blk_call_name(const char *cn);
+static int cf_lit_proc_call(CF *f, int v, int r, const int *argv, int argc);
 /* the name a send-family call (nm, with arguments argv) spells with a literal Symbol or String, else NULL */
 static const char *cf_send_literal(const NodeTable *nt, const char *nm, const int *argv, int argc) {
   if (argc < 1 || !nm || !is_send_family(nm)) return NULL;
@@ -4397,6 +4400,7 @@ static void cf_call(CF *f, int v) {
   { int site; if (cplan_class_new(f->c, v, &site) != CNEW_NONE) { cf_add_set(f, v, cf_classval(f, site)); return; } }
   cf_modfn_bind(f, v, nm, argv, argc, blk);
   if (cf_blk_call(f, v, r, nm, argv, argc)) return;
+  if (cf_lit_proc_call(f, v, r, argv, argc)) return;
   /* `k.superclass` (#8837): the Class objects of the parents of the
      classes the receiver's Class objects are, and the builtin ones (a
      runtime class, nil) */
@@ -5794,6 +5798,45 @@ static void cf_collect_exec(CF *f) {
    anything (#8837, stage 4). */
 static int cf_blk_call_name(const char *cn) {
   return cn && (sp_streq(cn, "call") || sp_streq(cn, "()") || sp_streq(cn, "yield") || sp_streq(cn, "===") || sp_streq(cn, "[]"));
+}
+/* `proc { |a, b| ... }.call(x, y)` (or `lambda`, and `.()`, `[]`,
+   `yield`): a literal proc of Kernel's called where it is made, with plain
+   positional arguments, as many as its plain parameters. Its one call is
+   known: its parameters take those arguments, and the call answers the
+   block's value (cf_lit_proc_call), so `x = proc { |e| e }.call(a)` holds
+   a's container itself. The call node for the proc made at v with block
+   blk, -1 for any other. */
+static int cf_lit_proc_called(CF *f, int v, int blk) {
+  const NodeTable *nt = f->nt;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !f->par || v < 0 || v >= f->nnodes) return -1;
+  const char *vn = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  if (!vn || !is_proc_constructor(vn) || nt_ref(nt, v, "receiver") >= 0 || nt_ref(nt, v, "block") != blk ||
+      cf_byname(f, vn)->n)
+    return -1;
+  int p = f->par[v];
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != v || nt_ref(nt, p, "block") >= 0 ||
+      !cf_blk_call_name(nt_str(nt, p, "name")) || sp_streq(nt_str(nt, p, "name"), "==="))
+    return -1;
+  const char *names[CF_YARGS], *rest = NULL;
+  int plain = 1, np = cf_block_params(f, blk, names, CF_YARGS, &plain, &rest);
+  if (!plain || rest) return -1;
+  for (int i = 0; i < np; i++) if (!names[i]) return -1;
+  int an = 0; const int *av = nt_call_args(nt, p, &an);
+  if (an != np) return -1;
+  for (int i = 0; i < an; i++) if (nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) return -1;
+  return p;
+}
+static int cf_lit_proc_call(CF *f, int v, int r, const int *argv, int argc) {
+  const NodeTable *nt = f->nt;
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode) return 0;
+  int blk = nt_ref(nt, r, "block");
+  if (cf_lit_proc_called(f, r, blk) != v) return 0;
+  const char *names[CF_YARGS], *rest = NULL;
+  int plain = 1, np = cf_block_params(f, blk, names, CF_YARGS, &plain, &rest);
+  int body = nt_ref(nt, blk, "body");
+  for (int i = 0; i < np && i < argc; i++) cf_flow(f, argv[i], cf_lv(f, body >= 0 ? body : blk, names[i]));
+  cf_flow(f, blk, v);
+  return 1;
 }
 static void cf_collect_blk_local(CF *f) {
   Compiler *c = f->c;

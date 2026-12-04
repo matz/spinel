@@ -34368,12 +34368,8 @@ static int bmm_local_write(NodeTable *nt, const char *name, int value) {
 int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
   NodeTable *nt = (NodeTable *)c->nt;
   c->mm_why_read = 1;
-  int blank = 0, own_class = sg ? 0 : program_defines_name(nt, nt->count, "class");
-  for (int a = sg ? -1 : cls, hops = 0; a >= 0 && a < c->nclasses && hops < 64 && !blank; a = c->classes[a].parent, hops++) {
-    int cd = c->classes[a].def_node, sc = cd >= 0 && nt_kind(nt, cd) == NK_ClassNode ? nt_ref(nt, cd, "superclass") : -1;
-    const char *sn = sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc)) ? nt_str(nt, sc, "name") : NULL;
-    blank = sn && is_basic_object_name(sn);
-  }
+  int blank = !sg && cls >= 0 && class_is_blank_slate(c, cls);
+  int own_class = sg ? 0 : program_defines_name(nt, nt->count, "class");
   int kc = blank || own_class;
   int is_mod = cls >= 0 && cls < c->nclasses && comp_class_is_module(c, &c->classes[cls]);
   const char *name_var = ar < 0 ? "__bmm_n" : "__cond0";
@@ -34389,14 +34385,16 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
     nt_mark_builtin_call(nt, apush);
     list = disp_ahead(nt, &aw, 1, disp_choose(nt, kempty, cdef_local(nt, "LocalVariableReadNode", "__bmm_a"), apush));
   } else {
-    int elems[64], ne = 0;
-    for (int j = 1; j < ar && ne < 64; j++) {
+    int n_el = ar > 1 ? ar - 1 : 0;
+    int *elems = n_el > 0 ? sp_xmalloc(sizeof(int) * (size_t)n_el) : NULL;
+    for (int j = 1; j < ar; j++) {
       char pn[32];
       snprintf(pn, sizeof pn, "__cond%d", j);
-      elems[ne++] = cdef_local(nt, "LocalVariableReadNode", pn);
+      elems[j - 1] = cdef_local(nt, "LocalVariableReadNode", pn);
     }
     list = fwd_new_node_like(nt, -1, "ArrayNode");
-    nt_node_set_arr(nt, list, "elements", elems, ne);
+    nt_node_set_arr(nt, list, "elements", elems, n_el);
+    free(elems);
   }
   int enter = fwd_new_call(nt, -1, "__mm_why_enter", -1);
   nt_mark_builtin_call(nt, enter);

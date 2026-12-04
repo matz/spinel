@@ -23313,6 +23313,13 @@ static int enum_is_a_chain(Compiler *c, const char *rn, const int *defcls, const
    it runs once. A builtin taking any number of arguments keeps its splat. */
 static int spl_pure_recv(const NodeTable *nt, int r) {
   NodeKind k = nt_kind(nt, r);
+  /* (the hop an iterator of a Hash or a user Enumerable walks through,
+     `h.to_a` marked enum_recv, is read again in each arm: held in a
+     temporary, the arm walked the Array and answered it, not the Hash) */
+  if (k == NK_CallNode && nt_ref(nt, r, "block") < 0 && nt_ref(nt, r, "arguments") < 0 &&
+      (nt_str(nt, r, "enum_recv") ||
+       (nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "__enum_to_a"))))
+    return nt_ref(nt, r, "receiver") >= 0 && spl_pure_recv(nt, nt_ref(nt, r, "receiver"));
   return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_SelfNode ||
          nt_is_const_ref_kind(k);
 }

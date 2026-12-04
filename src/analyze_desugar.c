@@ -10962,6 +10962,9 @@ static int dsend_self_may_define(Compiler *c, int id, const char *name) {
   if (k < 0 || k >= c->nclasses) return 0;
   unsigned side = sc->is_cmethod ? CT_CMETHOD : 0;
   if (dsend_self_answers(c, id, k, name, side)) return 1;
+  /* (a class method's subclass that defines the name runs a copy of the method of its own, specialize_cmethod_for:
+     here self's class reaches Kernel's function) */
+  if (sc->is_cmethod) return 0;
   for (int d = 0; d < c->nclasses; d++)
     if (d != k && is_descendant(c, d, k) && dsend_self_answers(c, id, d, name, side | CT_OWN)) return 1;
   return 0;
@@ -34685,6 +34688,20 @@ static int bare_kernel_guard(Compiler *c, NodeTable *nt, int id, int k, const ch
   }
   return guard;
 }
+/* Is a bare Kernel function's call id of nm in a class method of class k one whose class's chain and the top level do
+   not define nm while a subclass defines it as a class method of its own? */
+static int bare_kernel_cmethod_split(Compiler *c, int id, int k, const char *nm) {
+  MethodLookup ml; memset(&ml, 0, sizeof ml);
+  if (call_target(c, id, -1, nm, CT_TOP, &ml) >= 0 || ml.unsure) return 0;
+  memset(&ml, 0, sizeof ml);
+  if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure) return 0;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == k || !is_descendant(c, d, k)) continue;
+    memset(&ml, 0, sizeof ml);
+    if (call_target(c, id, d, nm, CT_CMETHOD | CT_OWN, &ml) >= 0 && !ml.unsure) return 1;
+  }
+  return 0;
+}
 /* f(a) -> (self.is_a?(D) ? self.f(a) : f(a)): a bare call of a Kernel function (`format`, `puts`) in an
    instance method of a program class whose chain does not define it, while a subclass does. CRuby's lookup of
    self's class finds the subclass's def on its instances and Kernel's function on the others; the plan bound
@@ -34694,7 +34711,7 @@ int desugar_bare_kernel_split(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, ns = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
-  int *split = NULL, *ks = NULL;
+  int *split = NULL, *ks = NULL, changed_cm = 0;
   for (int i = 0; i < n; i++) {
     int id = ids[i];
     const char *nm = nt_str(nt, id, "name");
@@ -34704,8 +34721,21 @@ int desugar_bare_kernel_split(Compiler *c) {
     if (!is_kernel_module_function(nm) && !kernel_private_method(nm)) continue;
     Scope *sc = comp_scope_of(c, id);
     int k = sc ? sc->class_id : -1;
-    if (!sc || !sc->name || sc->is_cmethod || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 ||
+    if (!sc || !sc->name || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 ||
         c->classes[k].is_native_class || ie_block_self_class_of(c, id) >= 0) continue;
+    /* In a class method the body is the class's own: a subclass that defines the name as a class method runs a
+       copy of the method of its own (specialize_cmethod_for), so here the call is Kernel's function, which the
+       typing took for the subclasses' class methods (the C of a `format` typed by a subclass's Symbol did not
+       build) */
+    if (sc->is_cmethod) {
+      if (!comp_class_is_module(c, &c->classes[k]) && bare_kernel_cmethod_split(c, id, k, nm)) {
+        nt_node_set_int(nt, id, "kernel_recv", 1);
+        nt_node_set_int(nt, id, "bare_kernel_split", 1);
+        nt_mark_builtin_call(nt, id);
+        changed_cm = 1;
+      }
+      continue;
+    }
     /* (a blank slate's Kernel is the cells', whose guarded row answers by the subclasses' methods already) */
     if (!cplan_self_reaches_object(c, k)) continue;
     { int nd = 0; comp_descendants(c, k, &nd); if (nd == 0) continue; }
@@ -34713,7 +34743,7 @@ int desugar_bare_kernel_split(Compiler *c) {
     ks = sp_xrealloc(ks, sizeof *ks * (size_t)(ns + 1));
     split[ns] = id; ks[ns++] = k;
   }
-  int changed = 0;
+  int changed = changed_cm;
   /* (once the walk is done: they add nodes) */
   for (int i = 0; i < ns; i++) {
     int id = split[i], base = nt->count;

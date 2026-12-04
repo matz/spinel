@@ -10990,6 +10990,21 @@ static int cmethod_reaches_override_walk(Compiler *c, int mi, int ci, int def_cl
     if (!cm_call_on_self(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || sp_streq(nm, "new")) continue;          /* direct `new` is the caller's has_new path */
+    /* a send on self calls the method its name names: a literal one's like a bare call of it, and a computed
+       one's may be any class method ci or a class between it and def_cls defines of its own */
+    if (is_send_family(nm)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
+      const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+      if (an > 0 && !lit) {
+        for (int k = ci, hops = 0; k >= 0 && k < c->nclasses && k != def_cls && hops < 64; k = c->classes[k].parent, hops++)
+          for (int s = 1; s < c->nscopes; s++)
+            if (c->scopes[s].is_cmethod && c->scopes[s].class_id == k && c->scopes[s].name && !c->scopes[s].is_cmethod_copy)
+              return 1;
+        continue;
+      }
+      if (lit) nm = lit;
+    }
     MethodLookup ml = { .def_class = -1 };
     int mci = call_target(c, id, ci, nm, CT_CMETHOD, NULL);
     int mdef = call_target(c, id, def_cls, nm, CT_CMETHOD, &ml);

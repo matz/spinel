@@ -1,0 +1,9 @@
+[KfcBase, 0, 3, "1", "5", [], 0, 0]
+[KfcSub, :sub, :sub, :sub, :sub, :sub, :sub, :sub]
+[KfcDeep, :sub, :sub, :sub, :sub, :sub, :sub, :sub]
+[KfcOther, 0, 3, "1", "5", [], 0, 0]
+[KfcOver, :over, :sub, :sub, :sub, :sub, :over, :over]
+"2"
+"sub"
+1
+:sub

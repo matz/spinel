@@ -1536,7 +1536,15 @@ static void flatmap_coerce_from_poly(TyKind dst, int oint, const char *src, Buf 
   /* (a String handle's, as ty_traits' unbox) */
   case TY_STRBUF: buf_printf(out, "sp_poly_as_strbuf(%s)", src); break;
   case TY_SYMBOL: buf_printf(out, "(sp_sym)(%s).v.i", src); break;
-  default: buf_puts(out, src); break;  /* poly (or other): pass through */
+  case TY_POLY: case TY_UNKNOWN: buf_puts(out, src); break;  /* poly: pass through */
+  default: {
+    /* a builtin kind's own unbox (an Array's, a Hash's: a block's second parameter typed by another arm's
+       use); another kind passes through */
+    const TyTraits *tr = ty_traits_of(dst);
+    if (tr) ty_traits_render(tr->unbox, src, out);
+    else buf_puts(out, src);
+    break;
+  }
   }
 }
 
@@ -4077,6 +4085,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
        element: a block answering anything else rides boxed, as the
        inference has it (infer_array_reduce), the first element boxed too. */
     if (objs && init < 0 && (br.kind == RK_BOXED || bt != et)) acc_ty = TY_POLY;
+    /* ...and so over an Array of numbers or Strings: a block answering a value of another kind (`r << x`, an
+       Array; `x.to_s` over Integers) has no place in the element's slot */
+    else if (init < 0 && acc_ty != TY_POLY && bt != TY_UNKNOWN && bt != TY_NIL && !ty_is_numeric(bt) &&
+             bt != acc_ty && !((bt == TY_STRING || bt == TY_STRBUF) && (acc_ty == TY_STRING || acc_ty == TY_STRBUF)))
+      acc_ty = TY_POLY;
     else if (ty_is_numeric(bt)) acc_ty = ty_promote_numeric(acc_ty, bt);
     /* Folding a POLY element array: the block's value is boxed, and the
        seed's slot cannot take it back -- a numeric seed would truncate
@@ -4410,6 +4423,12 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   /* a seeded Integer or Float fold never answers nil: lifted where the
      call's slot holds its nil (a block value that is a Proc call's) */
   else if (oint_kind(acc_ty) && node_is_oint(c, id)) buf_printf(b, "%s(_t%d); })", oint_of(acc_ty), tacc);
+  /* ...and a boxed accumulator (a seedless fold whose block answers another kind) into the call's own slot */
+  else if (acc_ty == TY_POLY && repr_of(c, id).kind != RK_BOXED && repr_of(c, id).as_ty != TY_UNKNOWN) {
+    char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
+    emit_unbox_text(c, repr_of(c, id).as_ty, accn, b);
+    buf_puts(b, "; })");
+  }
   else buf_printf(b, "_t%d; })", tacc);
   if (rlv0) lv_set_storage_type(rlv0, rpt0);
   if (rlv1) lv_set_storage_type(rlv1, rpt1);
@@ -4696,7 +4715,8 @@ void emit_iter_step_cond(Compiler *c, const IterStep *st, int raw, Buf *cb) {
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   if (bn == 0) { buf_puts(cb, "0"); return; }
   int arm = step_arm_begin();
-  if (raw) emit_expr(c, bb[bn - 1], cb);
+  /* (a boxed value is tested by Ruby's truth rules even where the caller would read it raw) */
+  if (raw && repr_of(c, bb[bn - 1]).kind != RK_BOXED) emit_expr(c, bb[bn - 1], cb);
   else emit_cond(c, bb[bn - 1], cb);
   step_arm_end(c, arm);
 }
@@ -7830,6 +7850,11 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, " lv_%s = ", p0);
       emit_boxed_text(c, rr.elem, es_pr, g_pre);
       buf_puts(g_pre, ";\n");
+    }
+    else if (pbt == TY_STRING || pbt == TY_STRBUF) {
+      /* (one representation: the element into the variable's face, a handle or the bytes) */
+      emit_ctype(c, pbt, g_pre);
+      buf_printf(g_pre, " lv_%s = SP_STR_TO(lv_%s, %s);\n", p0, p0, es_pr);
     }
     else {
       emit_ctype(c, pbt, g_pre);

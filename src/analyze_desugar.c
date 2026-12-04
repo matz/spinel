@@ -11291,6 +11291,81 @@ static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int ca
    names among them. */
 #define DSEND_BUILTIN_ARM_CAP 1024
 
+/* A copy of block blk for one arm of a computed send, its locals its own: each local a scope node of the copy
+   declares (its parameters, its body's locals, a nested block's) takes the slot of the copy's scope node
+   (nt_slot_name), so the arms' blocks are typed apart. A builtin receiver's arms hand the one block values of
+   several kinds (map an element, each_slice an Array, inject two), and shared, its parameter widened to a box that
+   the arms which inline the block still read as the element. */
+static void dsend_blk_pairs(const NodeTable *nt, int o, int n, int *from, int *to, int *np, int cap) {
+  if (o < 0 || n < 0 || nt_kind(nt, o) != nt_kind(nt, n)) return;
+  if ((nt_is_block_kind(nt_kind(nt, o)) || nt_kind(nt, o) == NK_LambdaNode) && *np < cap) { from[*np] = o; to[(*np)++] = n; }
+  NtChildIter io = nt_children(nt, o), in = nt_children(nt, n);
+  int co, cn;
+  while (nt_child_next(nt, &io, &co) && nt_child_next(nt, &in, &cn)) dsend_blk_pairs(nt, co, cn, from, to, np, cap);
+}
+static void dsend_blk_rekey(Compiler *c, NodeTable *nt, Scope *sc, int id, const int *from, const int *to, int np) {
+  if (id < 0) return;
+  int d = (int)nt_int(nt, id, "decl", -1);
+  const char *nm = d >= 0 ? nt_str(nt, id, "name") : NULL;
+  for (int i = 0; nm && i < np; i++) {
+    if (d != from[i] && d != to[i]) continue;   /* (the copy's decl may name the copy already) */
+    if (nt_slot_minted(nt, nm)) {
+      const char *now = nt_slot_name(nt, nt_wname(nt, id), comp_node_tag(c, to[i]));
+      nt_set_local_name(nt, id, now);
+      if (sc) scope_local_intern(sc, now);   /* (a body's local is declared by its frame) */
+    }
+    nt_node_set_int(nt, id, "decl", to[i]);
+    break;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) dsend_blk_rekey(c, nt, sc, ch, from, to, np);
+}
+static int dsend_arm_block(Compiler *c, NodeTable *nt, int blk, Scope *sc) {
+  int cp = nt_clone_subtree(nt, blk);
+  if (cp < 0) return blk;
+  comp_grow_node_arrays(c);
+  int from[64], to[64], np = 0;
+  dsend_blk_pairs(nt, blk, cp, from, to, &np, 64);
+  if (np >= 64) return blk;
+  for (int i = 0; i < np; i++) {
+    /* (a declaration of its own, not a copy of the source's that shares its slots: local_names_check) */
+    if (nt_int(nt, to[i], "clone_of", -1) >= 0) nt_node_set_int(nt, to[i], "clone_of", to[i]);
+    int n = 0;
+    const char *const *ls = nt_scope_locals(nt, to[i], &n);
+    if (n <= 0) continue;
+    const char **out = sp_xmalloc((size_t)n * sizeof *out);
+    for (int j = 0; j < n; j++) {
+      const char *w = nt_slot_minted(nt, ls[j]) ? nt_slot_written(nt, ls[j]) : NULL;
+      out[j] = w ? nt_slot_name(nt, w, comp_node_tag(c, to[i])) : ls[j];
+    }
+    nt_scope_locals_set(nt, to[i], out, n);
+    free(out);
+  }
+  dsend_blk_rekey(c, nt, sc, cp, from, to, np);
+  return cp;
+}
+
+/* The copy of send id's block blk for its arm of `name`: the one a lowering of the send made before (a relowering
+   keeps it, listed on the send as dsend_blk_copies, each marked with its name), else a new one */
+static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, const char *name) {
+  int n = 0;
+  const int *had = nt_arr(nt, id, "dsend_blk_copies", &n);
+  for (int i = 0; i < n; i++) {
+    const char *hn = nt_str(nt, had[i], "dsend_blk_name");
+    if (hn && sp_streq(hn, name)) return had[i];
+  }
+  int cp = dsend_arm_block(c, nt, blk, comp_scope_of(c, id));
+  if (cp == blk) return blk;
+  nt_node_set_str(nt, cp, "dsend_blk_name", name);
+  had = nt_arr(nt, id, "dsend_blk_copies", &n);
+  int *nv = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  for (int i = 0; i < n; i++) nv[i] = had[i];
+  nv[n] = cp;
+  nt_node_set_arr(nt, id, "dsend_blk_copies", nv, n + 1);
+  free(nv);
+  return cp;
+}
+
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -11685,8 +11760,15 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int rest[64]; for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];  /* copy before realloc */
     /* the send's block goes to whichever method the name selects: a
        forwarded `&blk` or the block written at the send (the arms are
-       emitted one per branch, so one node serves them all) */
+       emitted one per branch, so one node serves them all, but a builtin
+       receiver's: bi_blk) */
     int sblk = nt_ref(nt, id, "block");
+    /* (a receiver typed as a builtin class: its arms' methods hand the block values of several kinds) */
+    int bi_blk = 0;
+    if (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && recv >= 0) {
+      TyKind brt = infer_type(c, recv);
+      bi_blk = brt != TY_CLASS && !ty_is_untyped(brt) && builtin_class_of_type(brt) != NULL;
+    }
     /* (the type is asked ahead of the nodes this lowering makes) */
     int drun = 0;
     /* (an argument that splats code: the arm that answers the receiver is
@@ -11826,7 +11908,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           nt_node_set_ref(nt, call, "dsend_kernel_else", kc);
         }
       }
-      if (sblk >= 0) nt_node_set_ref(nt, call, "block", sblk);
+      /* (a builtin receiver's arms each take a copy of a literal block of their own: dsend_arm_block) */
+      if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       nt_node_set_str(nt, call, "name", use[k]);
       comp_sym_intern(c, use[k]);
       /* The dispatch keys each arm on the NAME it was built for, so a later
@@ -11836,7 +11919,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       nt_node_set_str(nt, call, "dyn_name", use[k]);
       enum_send_copy_take(nt, call);
       if (na >= 0) nt_node_set_ref(nt, call, "arguments", na);
-      if (computed && nt_ref(nt, id, "block") >= 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
+      if (computed && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, call, "block") < 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
       /* public_send arms enforce visibility at the dispatch site */
       if (sp_streq(nm, "public_send")) nt_node_set_str(nt, call, "vis_enforce", "1");
       else nt_node_set_str(nt, call, "send_blind", "1");

@@ -2,9 +2,8 @@
 # is an Integer or a Float range only at run time, and each answers as
 # CRuby's does -- the least member the block accepts, or nil. The Float
 # range bisects its run-time bounds, also in the shape
-# `(from...size).bsearch { ... } || size`.
-# (promote-skip.txt: under promote a Range of boxed ends keeps the Integer
-# representation, which a Float begin is refused in.)
+# `(from...size).bsearch { ... } || size`. Under --int-overflow=promote a
+# local end one of whose writes is an element of a mixed Array is boxed too.
 
 class Bag
   def size = 4.0

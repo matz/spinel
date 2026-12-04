@@ -7,10 +7,10 @@
 # A Range whose ends are boxed keeps the Integer representation under
 # promote, where every Integer slot is boxed and that representation keeps
 # a Range of them fast (infer_type's RangeNode arm). An end that reads an
-# element of a container of boxed values is boxed there too. A String or
-# Float end that arrives through a method's answer or a local is not: the
+# element of a container of boxed values is boxed there too, and so is a
+# local one of whose writes is such an element, a Float or a String. A
+# String or Float end that arrives through a method's answer is not: the
 # Range raises ArgumentError or NotImplementedError where CRuby walks it.
-test/poly_range_bsearch_float_arm.rb
 test/range_boxed_endpoints.rb
 
 # Date#to_s appends its month-and-day suffix to the year's to_s, which

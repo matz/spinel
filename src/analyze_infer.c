@@ -12628,6 +12628,7 @@ static int range_end_nonnum_value(Compiler *c, int n) {
   for_each_value_position(c->nt, n, VP_AND_LEFT | VPS_ALL, range_end_nonnum_leaf, &r);
   return r.hit;
 }
+static int range_end_reads_poly_elem(Compiler *c, int n);
 static int range_end_no_number(Compiler *c, int node) {
   if (node < 0) return 0;
   const ClsSet *s = cls_fact_node(c, node);
@@ -12648,6 +12649,12 @@ static int range_end_no_number(Compiler *c, int node) {
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
     int val = nt_ref(nt, w, "value");
     if (val >= 0 && range_end_nonnum_value(c, val)) return 1;
+    /* an element of a container of boxed values (`lo = a[i]`), or a value
+       typed a Float or a String (`lo = 0.5; lo = 1 if c`): the Integer
+       representation holds neither */
+    if (val >= 0 && range_end_reads_poly_elem(c, val)) return 1;
+    TyKind vt = val >= 0 ? infer_type(c, val) : TY_UNKNOWN;
+    if (vt == TY_FLOAT || vt == TY_STRING) return 1;
   }
   return 0;
 }

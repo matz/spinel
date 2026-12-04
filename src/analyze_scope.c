@@ -9483,7 +9483,7 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max);
 /* One module a mixin call in a class body brings: the call, the argument
    naming it (-1 for one a module it names prepends), the module's class
    (-1 for none of the program's) and the LrMixKind. */
-typedef struct { int stmt, ref, mod, kind, list, conditional; } BodyMix;
+typedef struct { int stmt, ref, mod, kind, list, conditional, body; } BodyMix;
 
 /* The builtin readers have an explicit fallback. Ordinary names use the
    same inherited lookup as a later prepend onto a program class. */
@@ -9567,18 +9567,20 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, unsigned kinds, int *
       cap = (k + 1 + np) * 2;
       v = sp_xrealloc(v, sizeof *v * (size_t)cap);
     }
-    v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied };
-    for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied };
+    v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied, mx[i].body };
+    for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied, mx[i].body };
   }
   *n = k;
   return v;
 }
 
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
+static void prepend_cell_write_at(Compiler *c, int late, int list, int stmt, int cell, int after);
 static int prepend_cell(Compiler *c, int *cell);
 static void cell_writes_defer(Compiler *c);
 static void cell_writes_flush(Compiler *c);
 static void prepend_cell_set(Compiler *c, int list, int after, int cell);
+static void prepend_cell_set_at(Compiler *c, int list, int stmt, int cell, int after);
 /* The class or module body `body` of ci, where its statement reopens it
    after its first body ran (`class Dog; end; d.speak; class Dog; include
    Loud; end`, at a file's top level or in a module's body): that
@@ -9678,6 +9680,19 @@ static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
     if (ob[k].body != body) continue;
     elab_top_place(c, ob[k].node, &f, &rank);
     return f >= 0 && comp_parent_map(c)[ob[k].node] == prog_root_stmts(c, f) ? ob[k].node : -1;
+  }
+  return -1;
+}
+/* Same for a method-body mixin (LrMixin.body > 0): ob[k].node works for
+   nested classes too since prepend_cell_seed only reads its file via
+   elab_top_place. */
+static int mixin_body_late_stmt(Compiler *c, int ci, int body) {
+  int nb = 0, f, rank;
+  const LrOpen *ob = elab_class_bodies(c, ci, &nb);
+  for (int k = 0; k < nb; k++) {
+    if (ob[k].body != body) continue;
+    elab_top_place(c, ob[k].node, &f, &rank);
+    return f >= 0 ? ob[k].node : -1;
   }
   return -1;
 }
@@ -9881,8 +9896,9 @@ void process_include_body(Compiler *c, int ci, int body_node) {
        their cells) */
     if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0 || comp_class_is_module(c, &c->classes[ci])))
       continue;
-    if (mx[j].conditional && late < 0 && cond_late == -2) cond_late = mixin_cond_late_stmt(c, ci, body_node);
-    int jlate = mx[j].conditional && late < 0 ? cond_late : late, list = mx[j].list;
+    if (mx[j].conditional && late < 0 && cond_late == -2)
+      cond_late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
+    int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;
@@ -9932,7 +9948,10 @@ void process_include_body(Compiler *c, int ci, int body_node) {
     brought |= cbrought;
     /* (one an earlier late include that may not have run brought: this
        include sets that include's cells too, where it runs) */
-    if (brought && (jlate >= 0 || cbrought) && list_has_stmt(nt, list, mx[j].stmt)) mixin_cells_set(c, ci, mod_id, 0, list, mx[j].stmt);
+    if (brought && (jlate >= 0 || cbrought) && list_has_stmt(nt, list, mx[j].stmt)) {
+      if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
+      mixin_cells_set(c, ci, mod_id, 0, list, mx[j].stmt);
+    }
     /* an include a reopening runs after the first body, also one that may
        not run (under a condition, in a block): the cell its copies' guard
        entries read is set where the include runs, if it does */
@@ -9940,11 +9959,17 @@ void process_include_body(Compiler *c, int ci, int body_node) {
     int layered = here && mixin_layers_call_super(c, ci, mod_id, jlate, mx[j].stmt);
     int guard = here && !mixin_rebrought_behind(c, ci, mod_id, jlate) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
     /* (a conditional include with no guard is left out, as one that may not run) */
-    if (mx[j].conditional && !guard && !brought) continue;
+    if (mx[j].conditional && !guard && !brought) {
+      if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_declined", 1);
+      continue;
+    }
     /* record membership for `rescue M` matching (dedup across reopenings;
        not a conditional one's, which may not have run) */
     if (!mx[j].conditional) class_note_included_mod(c, ci, mod_id);
-    if (brought) continue;
+    if (brought) {
+      if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
+      continue;
+    }
     int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
@@ -9957,7 +9982,8 @@ void process_include_body(Compiler *c, int ci, int body_node) {
        per module whose methods they are, so that a later include of one
        of them sets that one's alone */
     for (int k = 0; cells && k < c->nclasses; k++)
-      if (cells[k]) prepend_cell_write(c, jlate, list, mx[j].stmt, cells[k]);
+      if (cells[k]) prepend_cell_write_at(c, jlate, list, mx[j].stmt, cells[k], mx[j].body > 0 ? 0 : 1);
+    if (guard && mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
     free(cells);
   }
   free(mx);
@@ -10067,7 +10093,7 @@ static void mixin_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
-      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !(m->cond || m->may || !m->applied) || m->unplaced || m->node < 0 ||
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !(m->cond || m->may || !m->applied) || (m->unplaced && !m->body) || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
@@ -10075,7 +10101,7 @@ static void mixin_ancestry_cells(Compiler *c) {
       if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
       int cell = 0;
       prepend_cell(c, &cell);
-      prepend_cell_write(c, m->node, list, m->node, cell);
+      prepend_cell_write_at(c, m->body > 0 ? m->open : m->node, list, m->node, cell, m->body > 0 ? 0 : 1);
       nt_node_set_int(nt, m->node, "mixin_anc_cell", cell);
     }
   }
@@ -11850,10 +11876,13 @@ static void cell_writes_flush(Compiler *c) {
 /* ...the first of a later prepend's cell writes alone, 1 after
    statement `after` of list `list` (a later mixin setting an earlier
    one's cells, mixin_cells_set) */
-static void prepend_cell_set(Compiler *c, int list, int after, int cell) {
+static void prepend_cell_set_at(Compiler *c, int list, int stmt, int cell, int after) {
   char name[32];
   ver_prepend_cell_name(cell, name);
-  cell_write_note(c, ver_cell_put(c, name, list, after, 1, 1));
+  cell_write_note(c, ver_cell_put(c, name, list, stmt, after, 1));
+}
+static void prepend_cell_set(Compiler *c, int list, int after, int cell) {
+  prepend_cell_set_at(c, list, after, cell, 1);
 }
 static void prepend_cell_seed(Compiler *c, int late, int cell) {
   int f, rank, n = 0;
@@ -11871,9 +11900,12 @@ static void prepend_cell_seed(Compiler *c, int late, int cell) {
   cw->seed[cw->nseed++] = (struct CellSeed){ list, g };
   cell_write_note(c, g);
 }
-static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell) {
-  prepend_cell_set(c, list, after, cell);
+static void prepend_cell_write_at(Compiler *c, int late, int list, int stmt, int cell, int after) {
+  prepend_cell_set_at(c, list, stmt, cell, after);
   prepend_cell_seed(c, late, cell);
+}
+static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell) {
+  prepend_cell_write_at(c, late, list, after, cell, 1);
 }
 
 /* Has module mod been prepended into class ci already: ci holds a copy
@@ -11918,12 +11950,16 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
          copies' guard entries read is set right after it, where it runs */
       int string_chain = core_string && string_reader_prepend(c, ci, mod_id);
       int late = string_chain ? reader_late : ordinary_late;
-      if (late < 0 && mx[j].conditional && !core_string) late = mixin_cond_late_stmt(c, ci, body);
+      if (late < 0 && mx[j].conditional && !core_string)
+        late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body) : mixin_cond_late_stmt(c, ci, body);
       int list = mx[j].list, at = list == body ? late : mx[j].stmt;
       int stmt_here = late >= 0 && list_has_stmt(nt, list, mx[j].stmt);
       int layered = stmt_here && !string_chain && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);
       int here = stmt_here && !mixin_rebrought_behind(c, ci, mod_id, at) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
-      if (mx[j].conditional && !here) continue;
+      if (mx[j].conditional && !here) {
+        if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_declined", 1);
+        continue;
+      }
       int placement = mx[j].stmt + 2;
       int earlier = string_chain && here ? conditional_prepend_cell(c, ci, mod_id, placement) : 0;
       if (earlier < 0) continue;   /* the same module already occurs in this call */
@@ -11941,8 +11977,14 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
           if (mixin_prepended(c, ci, cls->prepended_mods[m])) done[nd++] = cls->prepended_mods[m];
         int brought = mixin_already_brought(c, ci, mod_id, LR_PREPEND, done, nd, NULL, -1);
         free(done);
-        if (brought && here) mixin_cells_set(c, ci, mod_id, 1, list, mx[j].stmt);
-        if (brought) continue;
+        if (brought && here) {
+          if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
+          mixin_cells_set(c, ci, mod_id, 1, list, mx[j].stmt);
+        }
+        if (brought) {
+          if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
+          continue;
+        }
       }
       /* its readers answer in front of the class's own, as its methods do */
       for (int r = 0; r < c->classes[mod_id].nreaders; r++) {
@@ -12071,7 +12113,8 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
         ver_prepend_cell_name(cell, name);
         cell_write_note(c, ver_cell_put_first(c, name, list, mx[j].stmt, placement ? placement : 1));
         if (!earlier) prepend_cell_seed(c, late, cell);
-      } else if (cell) prepend_cell_write(c, late, list, mx[j].stmt, cell);
+      } else if (cell) prepend_cell_write_at(c, late, list, mx[j].stmt, cell, mx[j].body > 0 ? 0 : 1);
+      if (here && mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
     }
     free(mx);
   }

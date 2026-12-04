@@ -13044,6 +13044,7 @@ int call_in_def_body(const NodeTable *nt, int id) {
   }
   return 0;
 }
+static int cplan_definer_value_used(Compiler *c, int id);
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -13274,8 +13275,10 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
             "of a class or module body, or at the top level on a class or module the program declares, "
             "or on Process, Kernel, Math, GC, Signal or Warning: "
             "move it into `class X ... end` (see docs/limitations.md)";
-    else if (!rcn && recv >= 0 && (comp_ntype(c, recv) == TY_CLASS ||
-                                   (comp_ntype(c, recv) == TY_POLY && cplan_module_args(c, id))))
+    else if (!rcn && recv >= 0 &&
+             !(rk == NK_SelfNode && elab_body_mixin_guarded(c, id) && !cplan_definer_value_used(c, id)) &&
+             (comp_ntype(c, recv) == TY_CLASS ||
+              (comp_ntype(c, recv) == TY_POLY && cplan_module_args(c, id))))
       why = "include / prepend on a Class held in a variable is not supported by AOT compilation: the ancestor "
             "chain is baked at compile time, so the class must be named by a constant. Write "
             "`K.include(M)` (or `include M` inside `class K ... end`) for each class "
@@ -13293,7 +13296,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
      version of the class's ancestry (link cells, #10866 step 7). (A block
      in a class body, `1.times { include M }`, is the body's: the load
      record places its mixin.) */
-  if (!why && mixin > 0 && recv < 0 && call_in_def_body(nt, id) && mixin_args_bring_methods(c, id) &&
+  if (!why && mixin > 0 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && call_in_def_body(nt, id) &&
+      mixin_args_bring_methods(c, id) && (!elab_body_mixin_guarded(c, id) || cplan_definer_value_used(c, id)) &&
       cplan_reachable(c, id)) {
     snprintf(buf, cap, "%s of a module that defines methods, in a method body, is not supported yet "
              "(until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the "

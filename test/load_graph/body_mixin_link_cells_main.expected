@@ -1,0 +1,19 @@
+[false, false, false, false, false, [Host, Object]]
+before_raised
+[true, true, true, true, true, [Host, Greet]]
+2
+[3, [Host, Greet]]
+["woof", false, false, [Dog, Object]]
+["WOOF", true, true, [Loud, Dog]]
+[:parent, false, false]
+[[:extra, :parent], true, true]
+before_super_raised
+"hello!"
+[false, false, 20]
+[true, true, :tagged, 25]
+[false, false]
+[:a, :bo, [MultiHost, ModA, ModB]]
+[false, false, false, false]
+[true, true, :deep, 42, true, true]
+[false, false, [Marked, Object]]
+[true, true, [Marked, Marker]]

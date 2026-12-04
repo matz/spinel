@@ -1,0 +1,8 @@
+[1]
+2
+"undefined method 'frob' for class Integer"
+"undefined method '[]' for class Integer"
+"undefined method 'frob' for module Mod"
+"undefined method '[]' for module Mod"
+[:a]
+3

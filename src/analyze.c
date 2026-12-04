@@ -46762,6 +46762,187 @@ static void an_pass_report(void) {
             g_an_pass[i].name, g_an_pass[i].ms, g_an_pass[i].calls, g_an_pass[i].changed);
 }
 
+/* Whether the value `node` of scope `s` reads a local the re-narrow resets:
+   a boxed parameter it re-binds (not a block's, not one widened for its
+   dispatch, not an external entry's), or, unless `params_only`, a boxed
+   plain local (#13615) */
+static int renarrow_resets_read(Compiler *c, int s, int node, int params_only) {
+  Scope *sc = &c->scopes[s];
+  if (node < 0 || node >= c->nt->count) return 0;
+  for (int i = 0; i < sc->nlocals; i++) {
+    LocalVar *lv = &sc->locals[i];
+    if (lv->type != TY_POLY || lv->is_block_param || !lv->name || (params_only && !lv->is_param)) continue;
+    if (lv->is_param) {
+      if (cext_scope(c, s) || lv->poly_dispatch_widened) continue;
+      int bound = 0;
+      for (int k = 0; k < sc->nparams && !bound; k++) bound = sc->pnames[k] && sp_streq(sc->pnames[k], lv->name);
+      if (!bound) continue;
+    }
+    if (subtree_reads_local(c->nt, node, lv->name)) return 1;
+  }
+  return 0;
+}
+
+/* Whether the value `node` of scope `s` reads a parameter still bound to a
+   boxed value (#13615) */
+static int renarrow_reads_param_unsettled(Compiler *c, int s, int node) {
+  Scope *sc = &c->scopes[s];
+  if (node < 0 || node >= c->nt->count) return 1;
+  for (int k = 0; k < sc->nparams; k++) {
+    LocalVar *p = sc->pnames[k] ? scope_local(sc, sc->pnames[k]) : NULL;
+    if (p && ty_degraded(p->type) && subtree_reads_local(c->nt, node, sc->pnames[k])) return 1;
+  }
+  return 0;
+}
+
+/* Whether the re-narrow resets site floor x: a general floor whose recorded
+   value reads a local it resets (#13615) */
+static int renarrow_resets_floor(Compiler *c, int x) {
+  int ws = c->ctr_site_why_scope[x];
+  return ty_degraded(c->ctr_site_kind[x]) && ws >= 0 && ws < c->nscopes &&
+         renarrow_resets_read(c, ws, c->ctr_site_why_node[x], 0);
+}
+
+/* The slot types a re-narrow pass starts from, kept when it resets a site
+   floor, so the pass can be taken back if the floor turns out to hold for a
+   reason of its own (#13615). The narrowed-array pins go with them: a write
+   the pass re-derives can drop a pin (lv_put_pin_back), and the type put
+   back without it re-derives as the general Array. */
+typedef struct {
+  int ncls, nsc, nsite;
+  TyKind **iv; unsigned char **ivw; int *niv;
+  TyKind *ret, *rpin; SlotWhy *rwhy;
+  int *nlv; TyKind **lt; SlotWhy **lw; TyKind **lj, **lpin;
+  TyKind *sk; int *sws, *swn;
+} RenarrowSnap;
+
+static void renarrow_snap_take(Compiler *c, RenarrowSnap *sn) {
+  sn->ncls = c->nclasses; sn->nsc = c->nscopes; sn->nsite = c->nctr_site;
+  sn->iv = (TyKind **)sp_xcalloc((size_t)sn->ncls + 1, sizeof(TyKind *));
+  sn->ivw = (unsigned char **)sp_xcalloc((size_t)sn->ncls + 1, sizeof(unsigned char *));
+  sn->niv = (int *)sp_xcalloc((size_t)sn->ncls + 1, sizeof(int));
+  for (int ci = 0; ci < sn->ncls; ci++) {
+    ClassInfo *k = &c->classes[ci];
+    int n = sn->niv[ci] = k->nivars;
+    sn->iv[ci] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
+    for (int i = 0; i < n; i++) sn->iv[ci][i] = k->ivar_types[i];
+    if (k->ivar_alias_wide) {
+      sn->ivw[ci] = (unsigned char *)sp_xmalloc((size_t)n + 1);
+      memcpy(sn->ivw[ci], k->ivar_alias_wide, (size_t)n);
+    }
+  }
+  sn->ret = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)sn->nsc + 1));
+  sn->rpin = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)sn->nsc + 1));
+  sn->rwhy = (SlotWhy *)sp_xmalloc(sizeof(SlotWhy) * ((size_t)sn->nsc + 1));
+  sn->nlv = (int *)sp_xcalloc((size_t)sn->nsc + 1, sizeof(int));
+  sn->lt = (TyKind **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(TyKind *));
+  sn->lw = (SlotWhy **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(SlotWhy *));
+  sn->lj = (TyKind **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(TyKind *));
+  sn->lpin = (TyKind **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(TyKind *));
+  for (int s = 0; s < sn->nsc; s++) {
+    Scope *sc = &c->scopes[s];
+    sn->ret[s] = sc->ret; sn->rwhy[s] = sc->ret_why; sn->rpin[s] = sc->ret_oa_pin;
+    int n = sn->nlv[s] = sc->nlocals;
+    sn->lt[s] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
+    sn->lw[s] = (SlotWhy *)sp_xmalloc(sizeof(SlotWhy) * ((size_t)n + 1));
+    sn->lj[s] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
+    sn->lpin[s] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
+    for (int i = 0; i < n; i++) {
+      sn->lt[s][i] = sc->locals[i].type; sn->lw[s][i] = sc->locals[i].why; sn->lj[s][i] = sc->locals[i].ctr_join;
+      sn->lpin[s][i] = sc->locals[i].oa_pin;
+    }
+  }
+  sn->sk = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)sn->nsite + 1));
+  sn->sws = (int *)sp_xmalloc(sizeof(int) * ((size_t)sn->nsite + 1));
+  sn->swn = (int *)sp_xmalloc(sizeof(int) * ((size_t)sn->nsite + 1));
+  for (int x = 0; x < sn->nsite; x++) {
+    sn->sk[x] = c->ctr_site_kind[x]; sn->sws[x] = c->ctr_site_why_scope[x]; sn->swn[x] = c->ctr_site_why_node[x];
+  }
+}
+
+static void renarrow_snap_restore(Compiler *c, const RenarrowSnap *sn) {
+  for (int ci = 0; ci < sn->ncls && ci < c->nclasses; ci++) {
+    ClassInfo *k = &c->classes[ci];
+    for (int i = 0; i < sn->niv[ci] && i < k->nivars; i++) {
+      ivar_set_type(k, i, sn->iv[ci][i]);
+      if (sn->ivw[ci] && k->ivar_alias_wide) k->ivar_alias_wide[i] = sn->ivw[ci][i];
+    }
+  }
+  for (int s = 0; s < sn->nsc && s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    scope_set_ret(sc, sn->ret[s]); sc->ret_why = sn->rwhy[s]; sc->ret_oa_pin = sn->rpin[s];
+    for (int i = 0; i < sn->nlv[s] && i < sc->nlocals; i++) {
+      LocalVar *lv = &sc->locals[i];
+      lv_set_storage_type(lv, sn->lt[s][i]); lv->why = sn->lw[s][i]; lv->ctr_join = sn->lj[s][i];
+      lv->oa_pin = sn->lpin[s][i];
+    }
+  }
+  for (int x = 0; x < sn->nsite && x < c->nctr_site; x++) {
+    c->ctr_site_kind[x] = sn->sk[x]; c->ctr_site_why_scope[x] = sn->sws[x]; c->ctr_site_why_node[x] = sn->swn[x];
+    int node = c->ctr_site_node[x];
+    if (node >= 0 && node < c->ctr_site_cap) c->ctr_site_kind_of[node] = sn->sk[x];
+    if (node >= 0 && node < c->node_cap) comp_touch_node(c, node);
+  }
+}
+
+/* Whether a local or an ivar assigned a plain read of ivar ivn of class cid
+   (`@other = @buf`) holds a general kind: the alias widening makes the two
+   one container once both read as Arrays, so ivn goes general with it
+   (#13615) */
+static int renarrow_ivar_alias_general(Compiler *c, int cid, const char *ivn) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind wks[] = { NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode };
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, wks[k], w) {
+      int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+      if (v < 0 || nt_kind(nt, v) != NK_InstanceVariableReadNode) continue;
+      const char *rn = nt_str(nt, v, "name");
+      if (!rn || !sp_streq(rn, ivn) || comp_ivar_owner(c, v) != cid) continue;
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn) continue;
+      TyKind t = TY_UNKNOWN;
+      if (wks[k] == NK_InstanceVariableWriteNode) {
+        int ocid = comp_ivar_owner(c, w);
+        int oiv = ocid >= 0 ? comp_ivar_index(&c->classes[ocid], wn) : -1;
+        if (oiv >= 0) t = c->classes[ocid].ivar_types[oiv];
+      } else {
+        Scope *ws = comp_scope_of(c, w);
+        LocalVar *lv = ws ? scope_local(ws, wn) : NULL;
+        if (lv) t = lv->type;
+      }
+      /* (a Hash is no alias of an Array: `pr[0] = v` on a `pr` read
+         unknown for a round takes it for one, which the next pass undoes) */
+      if (t == TY_POLY || (ty_is_array(t) && ty_degraded(t))) return 1;
+    }
+  return 0;
+}
+
+/* Whether an ivar, local or return that held a kind of its own when the
+   snapshot was taken is the scalar box now */
+static int renarrow_snap_boxed(Compiler *c, const RenarrowSnap *sn) {
+  for (int ci = 0; ci < sn->ncls && ci < c->nclasses; ci++)
+    for (int i = 0; i < sn->niv[ci] && i < c->classes[ci].nivars; i++) {
+      TyKind was = sn->iv[ci][i];
+      if (was != TY_UNKNOWN && was != TY_POLY && c->classes[ci].ivar_types[i] == TY_POLY) return 1;
+    }
+  for (int s = 0; s < sn->nsc && s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (sn->ret[s] != TY_UNKNOWN && sn->ret[s] != TY_POLY && sc->ret == TY_POLY) return 1;
+    for (int i = 0; i < sn->nlv[s] && i < sc->nlocals; i++) {
+      TyKind was = sn->lt[s][i];
+      if (was != TY_UNKNOWN && was != TY_POLY && sc->locals[i].type == TY_POLY) return 1;
+    }
+  }
+  return 0;
+}
+
+static void renarrow_snap_free(RenarrowSnap *sn) {
+  for (int ci = 0; ci < sn->ncls; ci++) { free(sn->iv[ci]); free(sn->ivw[ci]); }
+  for (int s = 0; s < sn->nsc; s++) { free(sn->lt[s]); free(sn->lw[s]); free(sn->lj[s]); free(sn->lpin[s]); }
+  free(sn->iv); free(sn->ivw); free(sn->niv); free(sn->ret); free(sn->rpin); free(sn->rwhy);
+  free(sn->nlv); free(sn->lt); free(sn->lw); free(sn->lj); free(sn->lpin); free(sn->sk); free(sn->sws); free(sn->swn);
+}
+
 static void an_phase_infer_fixpoint(Compiler *c) {
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
@@ -47065,6 +47246,11 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     g_renarrow_rounds++;
     int widened0 = pivs_hash_stores_widened(c), widened = widened0;
     int any = pass ? unsettled : pivs_settle_hash_stores(c);
+    /* a pass that resets a site floor (below) keeps the types it starts
+       from, to be taken back if the floor holds for a reason of its own */
+    RenarrowSnap fsnap; int have_fsnap = 0;
+    for (int x = 0; x < c->nctr_site && !have_fsnap; x++)
+      if (renarrow_resets_floor(c, x)) { renarrow_snap_take(c, &fsnap); have_fsnap = 1; }
     /* Record the reset poly ivars so the re-run can re-clear them FRESH each
        iteration (a narrowing recompute), not just once. infer_ivar_types is
        monotonic (ty_unify only widens), so a one-shot reset still re-locks an
@@ -47099,9 +47285,78 @@ static void an_phase_infer_fixpoint(Compiler *c) {
           if (nrec >= rcap) { rcap *= 2; recCi = sp_xrealloc(recCi, sizeof(int) * rcap); recIv = sp_xrealloc(recIv, sizeof(int) * rcap); }
           recCi[nrec] = ci; recIv[nrec] = iv; nrec++;
         }
+    /* A boxed return whose boxing came through one of the method's own
+       parameters (ret_why: the returned value reads one this round resets)
+       is marked here, before the parameters lose their type (#13615 shape
+       A). `def draw(mean, sd) = mean + sd * 0.5` is called with an element
+       read off an object Array that narrows only after the fixpoint. The
+       parameter re-binds below and the return could follow it, but nothing
+       re-derived the return, so it stayed boxed, and an ivar written from it
+       (`leaf.value = mu`) boxed the argument again the next round. The
+       return resets in the loop below, once no parameter its value reads
+       binds boxed again. A return boxed for any other reason, or through a
+       parameter that is boxed for good, keeps its kind: resetting one of
+       those let its callers read it unknown for a round, and a widening
+       they took then stayed. */
+    int nretfed = c->nscopes;
+    char *retfed = (char *)sp_xcalloc((size_t)nretfed + 1, 1);
+    /* An alias group's site floor that went general through a value the
+       re-narrow resets goes back too (#13615 shape B): `pr[0] = v` stored
+       a `v` that read a parameter boxed until the fixpoint settled, the
+       store made `pr` the general Array, and its group (`pr`, `res_p`,
+       holding the one `Array.new`) took that kind as the site's floor. The
+       floor kept the constructor answering the general Array however the
+       parameter re-narrowed. The floor and the group locals that joined it
+       re-derive; a floor two kinds that disagree set (no group local held
+       it first), or that a rule set, keeps its kind. Checked before the
+       parameters below lose their type. The pass is taken back after the
+       re-run when the floor turns out to hold for a reason of its own
+       (fsnap, below). */
+    int nfl = 0;
+    int *flx = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
+    TyKind *flk = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)c->nctr_site + 1));
+    int *flws = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
+    int *flwn = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
+    for (int x = 0; have_fsnap && x < c->nctr_site; x++) {
+      TyKind fk = c->ctr_site_kind[x];
+      if (!renarrow_resets_floor(c, x)) continue;
+      flk[nfl] = fk; flws[nfl] = c->ctr_site_why_scope[x]; flwn[nfl] = c->ctr_site_why_node[x]; flx[nfl++] = x;
+      c->ctr_site_kind[x] = TY_UNKNOWN;
+      c->ctr_site_why_scope[x] = c->ctr_site_why_node[x] = -1;
+      int node = c->ctr_site_node[x];
+      if (node >= 0 && node < c->ctr_site_cap) c->ctr_site_kind_of[node] = TY_UNKNOWN;
+      if (node >= 0 && node < c->node_cap) comp_touch_node(c, node);
+      for (int s = 0; s < c->nscopes; s++)
+        for (int i = 0; i < c->scopes[s].nlocals; i++) {
+          LocalVar *lv = &c->scopes[s].locals[i];
+          if (lv->type != fk || lv->rbs_seeded) continue;
+          int holds = 0;
+          for (int j = 0; j < lv->nctr_sites && !holds; j++) holds = lv->ctr_sites[j] == x;
+          if (!holds) continue;
+          lv_set_type(lv, TY_UNKNOWN); why_reset(&lv->why); lv->ctr_join = TY_UNKNOWN;
+        }
+      /* and an ivar the site is assigned to (`@pr_buf = Array.new(2, 0.0)`),
+         which took the general kind from its group through the alias
+         widening (ivar_alias_wide) and so was not reset above: re-cleared
+         with the others */
+      NT_FOREACH_KIND(c->nt, NK_InstanceVariableWriteNode, w) {
+        if (node < 0 || nt_paren_single(c->nt, nt_ref(c->nt, w, "value")) != node) continue;
+        const char *ivn = nt_str(c->nt, w, "name");
+        int icid = comp_ivar_owner(c, w);
+        int iv = ivn && icid >= 0 ? comp_ivar_index(&c->classes[icid], ivn) : -1;
+        if (iv < 0 || c->classes[icid].ivar_types[iv] != fk || class_ivar_pinned(&c->classes[icid], ivn)) continue;
+        ivar_set_type(&c->classes[icid], iv, TY_UNKNOWN);
+        c->classes[icid].ivar_alias_wide[iv] = 0;
+        if (nrec >= rcap) { rcap *= 2; recCi = sp_xrealloc(recCi, sizeof(int) * rcap); recIv = sp_xrealloc(recIv, sizeof(int) * rcap); }
+        recCi[nrec] = icid; recIv[nrec] = iv; nrec++;
+      }
+      any = 1;
+    }
     for (int s = 0; s < c->nscopes; s++) {
       Scope *sc = &c->scopes[s];
       if (cext_scope(c, s)) continue; /* the external ABI is permanently boxed */
+      if (sc->ret == TY_POLY && !sc->is_ext_entry && !sc->ret_rbs_seeded && !sc->ret_why.reason)
+        retfed[s] = (char)renarrow_resets_read(c, s, sc->ret_why.node, 1);
       for (int i = 0; i < sc->nparams; i++) {
         LocalVar *p = scope_local(sc, sc->pnames[i]);
         if (p && p->type == TY_POLY && !p->is_block_param && !p->poly_dispatch_widened) { lv_set_type(p, TY_UNKNOWN); why_reset(&p->why); any = 1; }
@@ -47174,6 +47429,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       }
     }
     free(rtg.v);
+    for (int q = 0; q < nrrec; q++) retfed[recRs[q]] = 0;   /* (re-cleared every iteration already) */
     if (AN_PASS("reset_locked_iter_block_params", reset_locked_iter_block_params(c))) any = 1;
     if (any) {
       TyKind *prev = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nrec > 0 ? nrec : 1));
@@ -47224,6 +47480,14 @@ static void an_phase_infer_fixpoint(Compiler *c) {
            loop's stability test already waits for the ivars to stop moving. */
         AN_PASS_V("seed_unsupplied_nil_defaults", seed_unsupplied_nil_defaults(c));   /* a re-cleared nil-default parameter is poly again before anything binds on it (#4583) */
         AN_PASS_V("infer_param_types", infer_param_types(c));
+        /* a return marked above resets once no parameter its value reads
+           binds boxed (one still unknown may wait on the return itself, as
+           `mean` waits on `draw` through Node#@value) */
+        for (int mi = 0; mi < nretfed && mi < c->nscopes; mi++) {
+          Scope *rs = &c->scopes[mi];
+          if (!retfed[mi] || rs->ret != TY_POLY || renarrow_reads_param_unsettled(c, mi, rs->ret_why.node)) continue;
+          scope_set_ret(rs, TY_UNKNOWN); why_reset(&rs->ret_why); retfed[mi] = 0;
+        }
         /* A default is a binding like any call site's argument, and reads the
            same settled state: after the re-clear below, a default reading a
            reset ivar (`romh: @rom`, @rom poly) saw UNKNOWN every iteration, so
@@ -47384,7 +47648,54 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       AN_PASS_V("infer_param_types", infer_param_types(c));
       free(prev); free(lprev); free(prevd); free(lprevd); free(ivoff); free(ivrec); free(ivsnap); free(rsrec); free(rssnap); free(rprevd);
     }
-    free(recCi); free(recIv); free(recLs); free(recLi); free(recRs); free(nsoff); free(nsbad);
+    free(recCi); free(recIv); free(recLs); free(recLi); free(recRs); free(nsoff); free(nsbad); free(retfed);
+    /* A site floor reset above whose ivars or group locals the re-run made
+       general again went general for a reason of its own as well. So did
+       one whose ivar has a plain alias that came out general (`@other =
+       @buf; @other << "str"`): the ivar itself is still the typed Array
+       here, and the alias widening makes it general only once both read as
+       Arrays, after the re-narrow, which left the site building the typed
+       Array for an ivar that holds the general one. The pass is taken back
+       to the types it started from, that floor keeps its kind with no cause
+       recorded, so it is not reset again, and the pass runs once more from
+       there. Taking back only the floor left what the re-run derived from
+       the typed Array meanwhile (an attr_accessor's ivar the site's value
+       was handed to) a scalar box rather than the general Array. */
+    int fl_undone = 0;
+    for (int k = 0; k < nfl; k++) {
+      int x = flx[k], node = c->ctr_site_node[x];
+      /* the value that set the floor still reads a boxed local: the box
+         was not transient (`v = flag ? 1.5 : "s"; pr[0] = v`) */
+      int back = renarrow_resets_read(c, flws[k], flwn[k], 0);
+      for (int s = 0; s < c->nscopes && !back; s++)
+        for (int i = 0; i < c->scopes[s].nlocals && !back; i++) {
+          const LocalVar *lv = &c->scopes[s].locals[i];
+          if (lv->type != flk[k]) continue;
+          for (int j = 0; j < lv->nctr_sites && !back; j++) back = lv->ctr_sites[j] == x;
+        }
+      NT_FOREACH_KIND(c->nt, NK_InstanceVariableWriteNode, w) {
+        if (back) break;
+        if (node < 0 || nt_paren_single(c->nt, nt_ref(c->nt, w, "value")) != node) continue;
+        const char *ivn = nt_str(c->nt, w, "name");
+        int icid = comp_ivar_owner(c, w);
+        int iv = ivn && icid >= 0 ? comp_ivar_index(&c->classes[icid], ivn) : -1;
+        if (iv >= 0 && ty_degraded(c->classes[icid].ivar_types[iv])) back = 1;
+        if (iv >= 0 && !back) back = renarrow_ivar_alias_general(c, icid, ivn);
+      }
+      if (back) flx[fl_undone++] = x;
+    }
+    /* A slot that held a kind of its own when the pass started and comes
+       out the scalar box joined two kinds the pass made disagree, which the
+       re-narrow exists to narrow, not to cause: the floors reset this pass
+       are all taken back, as which of them did it is not known. */
+    if (!fl_undone && nfl && renarrow_snap_boxed(c, &fsnap)) fl_undone = nfl;
+    if (fl_undone) {
+      renarrow_snap_restore(c, &fsnap);
+      for (int k = 0; k < fl_undone; k++) { c->ctr_site_why_scope[flx[k]] = -1; c->ctr_site_why_node[flx[k]] = -2; }
+    }
+    if (have_fsnap) renarrow_snap_free(&fsnap);
+    free(flx); free(flk); free(flws); free(flwn);
+    if (fl_undone) { unsettled = 1; continue; }
     if (AN_PASS("pivs_hash_stores_widened", pivs_hash_stores_widened(c)) == widened0) break;
   }
   if (sp_timing_on()) g_renarrow_ms += sp_timing_now() - tm_rn;

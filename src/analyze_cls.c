@@ -6125,12 +6125,16 @@ static void cf_alias_groups(CF *f) {
       }
     }
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
+  free(c->ctr_site_why_scope); free(c->ctr_site_why_node);
   c->nctr_site = 0;
   for (int o = 0; o < f->nobj; o++) if (nhold[o] > 1) oidx[o] = c->nctr_site++;
   c->ctr_site_node = sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
   c->ctr_site_kind = sp_xcalloc((size_t)c->nctr_site + 1, sizeof(TyKind));
   c->ctr_site_cap = f->nnodes;
   c->ctr_site_kind_of = sp_xcalloc((size_t)f->nnodes + 1, sizeof(TyKind));
+  c->ctr_site_why_scope = sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
+  c->ctr_site_why_node = sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
+  for (int x = 0; x <= c->nctr_site; x++) c->ctr_site_why_scope[x] = c->ctr_site_why_node[x] = -1;
   for (int o = 0; o < f->nobj; o++) if (oidx[o] >= 0) c->ctr_site_node[oidx[o]] = osite[o];
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {

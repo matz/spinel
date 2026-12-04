@@ -839,6 +839,7 @@ void comp_free(Compiler *c) {
   comp_free_node_arrays(c);
   free(c->autoloads); free(c->auto_at);
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
+  free(c->ctr_site_why_scope); free(c->ctr_site_why_node);
   free(c->oa_walked_node);
   free(c->oa_walked_kind);
   free(c->lvw.head); free(c->lvw.next);
@@ -1291,6 +1292,10 @@ void why_reset(SlotWhy *w) {
   w->node = -1; w->other = -1; w->prev = TY_UNKNOWN; w->then = TY_UNKNOWN; w->round = 0; w->reason = NULL;
 }
 
+void why_value(SlotWhy *w, int node, int other, TyKind prev, TyKind then) {
+  w->node = node; w->other = other; w->prev = prev; w->then = then; w->round = g_infer_round; w->reason = NULL;
+}
+
 void slot_rule(Compiler *c, LocalVar *lv, TyKind t, int node, const char *reason) {
   (void)c;
   if (ty_degraded(t) && !ty_degraded(lv->type) && lv->why.node < 0 && !lv->why.reason) {
@@ -1308,14 +1313,8 @@ int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node) {
     if (!ty_degraded(merged) && merged != TY_UNKNOWN && node >= 0) lv->last_src = node;
     return held;
   }
-  if (ty_degraded(merged) && !ty_degraded(lv->type)) {
-    lv->why.node = node;
-    lv->why.other = lv->last_src;
-    lv->why.prev = lv->type;
-    lv->why.then = t;
-    lv->why.round = g_infer_round;
-    lv->why.reason = NULL;   /* a value did this, whatever rule did before a reset */
-  }
+  if (ty_degraded(merged) && !ty_degraded(lv->type))
+    why_value(&lv->why, node, lv->last_src, lv->type, t);   /* a value did this, whatever rule did before a reset */
   else if (!ty_degraded(merged)) {
     /* re-derived concrete (the round's reset, or the re-narrow): the old
        why is stale */

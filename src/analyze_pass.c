@@ -2887,13 +2887,23 @@ static int join_container_alias_groups(Compiler *c) {
   int changed = 0;
   /* a group whose locals disagree (fam bit 4): only there does a site
      need the joined kind, which then stays its floor (a group of one
-     kind, a placeholder of an early round included, sets none) */
+     kind, a placeholder of an early round included, sets none). Where the
+     joined kind is a general one, the group local that already held it
+     says why (#13615): its scope and its value (gws, gwn) */
+  int *gws = sp_xmalloc(sizeof(int) * (size_t)n), *gwn = sp_xmalloc(sizeof(int) * (size_t)n);
+  for (int g = 0; g < n; g++) gws[g] = gwn[g] = -1;
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
       if (!lv->nctr_sites || !CTR_JOINS_LV(lv) || CTR_FIRST(lv) < 0) continue;
       int g = ctr_uf_find(par, CTR_FIRST(lv));
       if (wantg[g] != TY_UNKNOWN && wantg[g] != lv->type) fam[g] |= 4;
+      if (wantg[g] == lv->type && ty_degraded(lv->type) && gwn[g] != -2) {
+        int wn = lv->why.reason ? -2 : lv->why.node;
+        if (wn < 0) wn = -2;
+        if (gwn[g] == -1) { gws[g] = s; gwn[g] = wn; }
+        else if (gws[g] != s || gwn[g] != wn) gwn[g] = -2;
+      }
     }
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
@@ -2920,13 +2930,14 @@ static int join_container_alias_groups(Compiler *c) {
     }
     if (c->ctr_site_kind[x] == want) continue;
     c->ctr_site_kind[x] = want;
+    c->ctr_site_why_scope[x] = gws[g]; c->ctr_site_why_node[x] = gwn[g];
     if (node >= 0 && node < c->ctr_site_cap) c->ctr_site_kind_of[node] = want;
     if (node >= 0 && node < c->node_cap) comp_touch_node(c, node);
     changed = 1;
   }
 #undef CTR_JOINS_LV
 #undef CTR_FIRST
-  free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl);
+  free(par); free(fam); free(ea); free(ka); free(va); free(aa); free(excl); free(gws); free(gwn);
   return changed;
 }
 
@@ -6764,6 +6775,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
                             net change is the stash compare's job, not this site's */
     const char *watch_nm = NULL;  /* the ivar's name, NULL for a local */
     int watch_cls = -1;           /* the ivar's class, with watch_nm */
+    LocalVar *slot_lv = NULL;     /* the local, for a local's slot */
     if (rk == NK_LocalVariableReadNode) {
       const char *rnm = nt_str(nt, recv, "name");
       Scope *lsc = rnm ? comp_scope_of(c, recv) : NULL;
@@ -6994,6 +7006,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         if (table_row_alias(c, rnm, lsc, 0)) continue;
       }
       slot = &lv->type;
+      slot_lv = lv;
       slot_reset = !lv->is_param && !lv->is_block_param && !lv->rbs_seeded;
     }
     else if (rk == NK_InstanceVariableReadNode) {
@@ -7288,6 +7301,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     if (boxed_st_widens(c, &bx, *slot))
       vt = TY_POLY_ARRAY;
     int fits = fold_container_evidence(c, slot, is_push, is_splice, kt, vt);
+    /* (a local the store makes general says why, as an assignment does:
+       an alias group's site floor reads it, #13615) */
+    if (slot_lv && ty_degraded(*slot) && !ty_degraded(before)) why_value(&slot_lv->why, id, vnode, before, *slot);
     /* An ivar hash the write does not fit widens to the poly-keyed variant,
        with the literals the ivar is assigned, as a write through its getter
        does: other sites (a getter's `c[1] = 2`) settled the key, and the fold

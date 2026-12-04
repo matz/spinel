@@ -2025,10 +2025,9 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      Integer arm views the call as bool and comes back here) */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && repr_of(c, id).kind != RK_BOXED &&
       (sp_streq(name, "even?") || sp_streq(name, "odd?"))) {
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_int _t%d = sp_poly_recv_i(\"%s\", ", t, name); emit_expr(c, recv, b); buf_puts(b, "); ");
-    if (sp_streq(name, "even?")) buf_printf(b, "(_t%d %% 2 == 0); })", t);
-    else buf_printf(b, "(_t%d %% 2 != 0); })", t);
+    buf_printf(b, "sp_poly_parity_p(");
+    emit_expr(c, recv, b);
+    buf_printf(b, ", \"%s\", %d)", name, sp_streq(name, "odd?"));
     return 1;
   }
 

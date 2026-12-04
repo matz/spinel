@@ -8049,6 +8049,15 @@ static SP_UNUSED sp_StrRange sp_poly_srange_recv(sp_RbVal v, const char *m) {
   sp_raise_nomethod(sp_nomethod_msg(m, v));
   return r;
 }
+/* Integer#even? and #odd? on a boxed receiver: an Integer or a Bignum
+   returns its parity, and another value raises NoMethodError, as CRuby's
+   Float, Array and String do (sp_poly_recv_i converted them to an Integer). */
+static SP_UNUSED sp_bool sp_poly_parity_p(sp_RbVal v, const char *m, int odd) {
+  if (v.tag == SP_TAG_INT) return (v.v.i % 2 != 0) == odd;
+  if (v.tag == SP_TAG_BIGINT) return !sp_bigint_even_p((sp_Bigint *)v.v.p) == odd;
+  sp_raise_nomethod(sp_nomethod_msg(m, v));
+  return FALSE;
+}
 static sp_int sp_poly_int_recv(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_INT) return v.v.i;
   /* a Bignum has the method, but this loop counts in an sp_int: say what

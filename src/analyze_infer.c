@@ -5166,6 +5166,12 @@ static TyKind infer_array_new_fill(Compiler *c, int fill) {
   TyKind ft = infer_type(c, fill);
   return ty_array_of(ft);
 }
+/* ...unless a store of another kind into a row of a table it builds asked
+   for the general Array (widen_nested_literals) */
+static TyKind infer_array_new_fill_at(Compiler *c, int id, int fill) {
+  if (c->arr_want && id < c->node_cap && c->arr_want[id] == TY_POLY_ARRAY) return TY_POLY_ARRAY;
+  return infer_array_new_fill(c, fill);
+}
 /* Module.new / Class.new in a program that reopens Module or Class: the call
    makes a class (cplan_class_new), the class value emit_op_class_new writes,
    not an instance of the reopened class. Its row is the class's `new`, as
@@ -5209,7 +5215,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
         { *out = TY_EXCEPTION; return 1; }
       /* ::Array.new / ::String.new / ::StringIO.new etc. */
       if (is_array_class_name(cn) && argc == 2 && infer_new_block(c, id) < 0)
-        { *out = infer_array_new_fill(c, argv[1]); return 1; }
+        { *out = infer_array_new_fill_at(c, id, argv[1]); return 1; }
       if (cn && sp_streq(cn, "Array")) { *out = TY_POLY_ARRAY; return 1; }
       if (cn && (is_object_base_name(cn))) { *out = TY_POLY; return 1; }
       if (cn && sp_streq(cn, "String")) { *out = TY_STRING; return 1; }
@@ -5263,7 +5269,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
       if (cn && is_builtin_exception_name(cn)) { *out = TY_EXCEPTION; return 1; }
       int anblk = infer_new_block(c, id);
       if (is_array_class_name(cn) && argc == 2 && anblk < 0)
-        { *out = infer_array_new_fill(c, argv[1]); return 1; }
+        { *out = infer_array_new_fill_at(c, id, argv[1]); return 1; }
       if (cn && sp_streq(cn, "Array")) {
         int blk = anblk;
         if (blk >= 0) {

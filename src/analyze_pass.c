@@ -5782,6 +5782,7 @@ typedef struct {
   int nlocals, local_capacity;
   ContainerLocalVisit small_locals[8];
   int levels;   /* (the hand-ons the walk is in: container_hand_on) */
+  int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
 } ContainerLiterals;
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth);
 static void free_container_literals(ContainerLiterals *list) {
@@ -10082,6 +10083,57 @@ static int container_write_literals(Compiler *c, int w, void *ctx) {
   if (v >= 0) container_literals(c, v, x->out, x->depth + 1);
   return 0;
 }
+/* The container literals the elements of Array `r` can be where a call
+   builds it from a block or a value, through a local's writes:
+   `Array.new(n) { [0, 0] }` and `x.map { [0, 0] }` (each value the block
+   answers), `Array.new(n, [0, 0])` (the one row every element is). */
+/* Is `v` `Array.new(n, v)` with no block, a new Array a fill builds
+   (built as the general Array where arr_want says so)? */
+static int array_new_fill_call(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 0;
+  const char *cn = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver"), an = 0;
+  nt_call_args(nt, v, &an);
+  return cn && sp_streq(cn, "new") && an == 2 && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
+         sp_streq(nt_str(nt, r, "name"), "Array") && cplan_const_user(c, v, r, 1).mi < 0 &&
+         ty_is_array(infer_type(c, v));
+}
+static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  r = value_node_or_self(nt, r);
+  if (r < 0 || depth > 4) return;
+  NodeKind k = nt_kind(nt, r);
+  if (k == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, r, "name");
+    Scope *sc = nm ? comp_scope_of(c, r) : NULL;
+    if (!sc) return;
+    int si = (int)(sc - c->scopes);
+    for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm))
+      if (nt_kind(nt, w) == NK_LocalVariableWriteNode) container_block_rows(c, nt_ref(nt, w, "value"), out, depth + 1);
+    return;
+  }
+  if (k != NK_CallNode) return;
+  const char *cn = nt_str(nt, r, "name");
+  int rr = nt_ref(nt, r, "receiver"), blk = nt_ref(nt, r, "block");
+  if (!cn || rr < 0 || !ty_is_array(infer_type(c, r))) return;
+  int anew = sp_streq(cn, "new") && nt_kind(nt, rr) == NK_ConstantReadNode &&
+             sp_streq(nt_str(nt, rr, "name"), "Array") && cplan_const_user(c, r, rr, 1).mi < 0;
+  int amap = (sp_streq(cn, "map") || sp_streq(cn, "collect")) && cplan_user_fresh(c, r).mi < 0;
+  if (!anew && !amap) return;
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+    int lv[16];
+    int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+    for (int i = 0; i < nl; i++) {
+      int l = value_node_or_self(nt, lv[i]);
+      if (out->calls && array_new_fill_call(c, l)) add_container_literal(out, l, nt->count);
+      else container_literals(c, lv[i], out, depth + 1);
+    }
+    return;
+  }
+  int an; const int *av = nt_call_args(nt, r, &an);
+  if (anew && blk < 0 && an == 2) container_literals(c, av[1], out, depth + 1);
+}
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   n = value_node_or_self(nt, n);   /* `(a; [1])` is the literal */
@@ -10145,6 +10197,8 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
       }
     }
     free_container_literals(&outer);
+    /* (and the rows a block builds, `Array.new(2) { [0, 0] }`) */
+    container_block_rows(c, r, out, depth + 1);
     return;
   }
   Scope *sc = comp_scope_of(c, n);
@@ -10389,7 +10443,7 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     int leaf = -1;
     if (value_leaves(c, r, &leaf, 0, 1) == 1) { r = leaf; seq = 1; }
   }
-  ContainerLiterals lits = {0};
+  ContainerLiterals lits = { .calls = 1 };
   int rows = 0;
   if (r >= 0 && (nt_kind(nt, r) == NK_LocalVariableReadNode || nt_kind(nt, r) == NK_LocalVariableWriteNode)) {
     /* a local an element read or a copy of one wrote (`r = b[:attrs].dup;

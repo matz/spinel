@@ -1,3 +1,4 @@
+# spinel: int64
 # Time.at with an Integer or a Rational held in a value of more than one
 # type reads the seconds exactly, not through a Float.
 p Time.at([2**53 + 1, nil][0]).to_i

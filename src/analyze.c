@@ -37074,7 +37074,13 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
    rewrite; with no literal in sight it is only bound to __psym_N, which
    desugar_symbol_var_block_arg then sends as it sends any Symbol local. */
 #define PSB_MAX 64
-typedef struct { const char *v[PSB_MAX]; int n; int dyn; } PsbSyms;   /* dyn: a Symbol made at run time reaches it too */
+#define PSB_PARAMS 64
+/* dyn: a Symbol made at run time reaches it too, or one through a
+   parameter past the room of pv or the depth cap. pv: the parameters
+   psb_param_args followed in this query, each with the shallowest depth
+   it was followed at (see there). */
+typedef struct { int scope, pos, elems, depth; } PsbParam;
+typedef struct { const char *v[PSB_MAX]; int n; int dyn; PsbParam pv[PSB_PARAMS]; int npv; } PsbSyms;
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -37154,6 +37160,56 @@ static void psb_iter_params(Compiler *c) {
     g_pip_n++;
   }
 }
+/* A method's required parameter vn, read at node, holds what its calls
+   pass at that position: `def allow?(opt) = opt.to_proc`, called as
+   `allow?(:nil_ok?)`, and an element of what they pass where the read is
+   one (`opts[:allow_nil]` of `allow?({allow_nil: :nil_ok?})`). Every call
+   of the method's name counts, a call of another class's method of the
+   name too: the split this feeds tests the value with is_a?(Symbol) where
+   it runs. A parameter is followed again in the same query only from a
+   shallower depth, which can collect what the depth cap stopped before:
+   a recursive method's calls pass the parameter back to itself, and
+   following each of them again at every depth grew as the calls' count to
+   the depth cap's power (a method with ten self-calls took 99 s). With
+   the record full, or the calls' arguments past the depth cap, a parameter
+   is not followed, and the value is taken as a Symbol made at run time
+   (dyn), which the split tests for where it runs: one that parameter's
+   calls pass converts as any other. */
+static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  int si = c->nscope[node];
+  if (si < 0 || si >= c->nscopes) return;
+  const Scope *sc = &c->scopes[si];
+  if (!sc->name || sc->def_node < 0) return;
+  int pn = nt_ref(nt, sc->def_node, "parameters");
+  int rn = 0; const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  int pos = -1;
+  for (int k = 0; k < rn && pos < 0; k++)
+    if (nt_kind(nt, rq[k]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rq[k], "name"), vn)) pos = k;
+  if (pos < 0) return;
+  /* the calls' arguments would be read from past the depth cap: a Symbol
+     one of them passes is not seen, so the value is taken as a Symbol made
+     at run time, as with the record full */
+  if (depth >= 8) { s->dyn = 1; return; }
+  int seen = -1;
+  for (int k = 0; k < s->npv && seen < 0; k++)
+    if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems) seen = k;
+  if (seen >= 0 && s->pv[seen].depth <= depth) return;
+  if (seen < 0) {
+    if (s->npv == PSB_PARAMS) { s->dyn = 1; return; }
+    seen = s->npv++;
+    s->pv[seen] = (PsbParam){ si, pos, elems, depth };
+  }
+  s->pv[seen].depth = depth;
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    if (!sp_streq(nt_str(nt, call, "name"), sc->name)) continue;
+    int ac = 0; const int *av = call_args(nt, call, &ac);
+    if (pos >= ac) continue;
+    int plain = 1;
+    for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
+    if (plain) psb_collect(c, av[pos], elems, s, depth + 1);
+  }
+}
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 8) return;
@@ -37167,7 +37223,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       for (int e = 0; e < en; e++) psb_collect(c, els[e], 0, s, depth + 1);
     }
     return;
-  case NK_HashNode:   /* `{ k: :upcase }[:k]`: its values */
+  case NK_HashNode: case NK_KeywordHashNode:   /* `{ k: :upcase }[:k]`: its values */
     if (elems) {
       int en = 0; const int *els = nt_arr(nt, node, "elements", &en);
       for (int e = 0; e < en; e++)
@@ -37200,6 +37256,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     { int sc = c->nscope[node];
       for (int i = 0; i < g_pip_n; i++)
         if (g_pip[i].scope == sc && sp_streq(g_pip[i].name, vn)) psb_collect(c, g_pip[i].recv, 1, s, depth + 1); }
+    psb_param_args(c, node, vn, elems, s, depth);
     return;
   }
   case NK_ConstantReadNode: {
@@ -37225,7 +37282,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 /* A new local read or write of `name`. */
 /* Can `node` evaluate to a Symbol: a literal, or one made at run time? */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.n > 0 || syms.dyn;
 }
@@ -37313,7 +37370,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0;
+    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */

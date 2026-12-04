@@ -10618,7 +10618,7 @@ void enum_send_copy_take(NodeTable *nt, int call) {
    dispatches over: the symbol and string literals the program spells, and
    the methods it defines, ranked so the names that can be meant survive the
    cap. Answers the names (strdup'd, the caller frees) and their count. */
-char **dsend_candidates(Compiler *c, int *out_n) {
+static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   /* collect distinct symbol/string-literal names = candidate method names (send
@@ -10743,7 +10743,7 @@ char **dsend_candidates(Compiler *c, int *out_n) {
     int ac = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
     if (ac >= 1 && av && an_send_name_is_computed(c, av[0])) any_computed = 1;
   }
-  if (ncand == 0 && !any_computed) { free(cand); return 0; }
+  if (ncand == 0 && !any_computed) { free(cand); if (out_ndef) *out_ndef = 0; return 0; }
   /* The arms are one synthesized call per candidate per send, each typed by
      the fixpoint, so the set is capped. The cap used to be a hard 128 over
      EVERY literal in the program, and a program with 129 unrelated strings
@@ -10769,14 +10769,17 @@ char **dsend_candidates(Compiler *c, int *out_n) {
       const char *nm = nt_str(nt, id, "name");
       if (nm && !anh_has(&called, nm)) anh_add(&called, nm);
     }
+    int ndef = 0;
     for (int k = 0; k < ncand; k++) {
       if (anh_has(&defined, cand[k])) score[k] = 2;
       /* the writer table holds the attribute, so `x=` ranks through `x` */
       { char wbase[256];
         if (score[k] < 2 && setter_base_name(cand[k], wbase, sizeof wbase) && anh_has(&defined, wbase)) score[k] = 2; }
+      if (score[k] == 2) ndef++;
       if (score[k] < 2 && !((cand[k][0] >= 'a' && cand[k][0] <= 'z') || cand[k][0] == '_')) score[k] = 1;   /* an operator */
       if (score[k] < 1 && anh_has(&called, cand[k])) score[k] = 1;
     }
+    if (out_ndef) *out_ndef = ndef;
     anh_free(&defined); anh_free(&called);
     /* stable sort by score, descending */
     for (int i = 1; i < ncand; i++) {
@@ -10786,8 +10789,12 @@ char **dsend_candidates(Compiler *c, int *out_n) {
     }
     free(score);
   }
+  else if (out_ndef) *out_ndef = 0;
   *out_n = ncand;
   return cand;
+}
+char **dsend_candidates(Compiler *c, int *out_n) {
+  return dsend_candidates_ex(c, out_n, NULL);
 }
 
 static void dsend_param_literals(Compiler *c, int name, ANameHash *out) {
@@ -11131,8 +11138,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     }
     if (!any) return 0;
   }
-  int ncand = 0;
-  char **cand = dsend_candidates(c, &ncand);
+  int ncand = 0, ndef = 0;
+  char **cand = dsend_candidates_ex(c, &ncand, &ndef);
   char **picked = (char **)sp_xmalloc(sizeof(char *) * (size_t)(ncand > 0 ? ncand : 1));
   char **lits = (char **)sp_xmalloc(sizeof(char *) * (size_t)(ncand > 0 ? ncand : 1));
   const char *held[16]; int nheld = -1;   /* dsend_poly_builtin_classes, asked once */
@@ -11226,6 +11233,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int obj_recv = -1;       /* the class an object receiver is known to have */
     int builtin_recv = 0;   /* the arms are a builtin class's methods */
     int nprog = -1;         /* a boxed receiver's: how many of its arms the program names */
+    int no_lit_relower = 0; /* a computed send whose arms do not depend on newly-spelled literals */
     /* A name that is not computed -- a variable, a parameter, a table read
        (`send(type, ...)`, `send(*DISPATCH[op])`) -- holds one of the names
        the program spells, so its arms are the literals alone. The methods it
@@ -11289,6 +11297,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          `const_get` local), and lowered then its only arms were nil's, so
          `pick("A").public_send(name)` raised NoMethodError on A. */
       if ((rt == TY_UNKNOWN || rt == TY_NIL) && g_infer_optimistic) continue;
+      no_lit_relower = (!ty_is_untyped(rt) || ndef >= 256);
       if (ty_is_object(rt)) { obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own); }
       else if (ty_is_untyped(rt)) {
         int cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
@@ -11678,6 +11687,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, narm);
+    if (no_lit_relower) nt_node_set_int(nt, id, "dyn_send_no_lit_relower", 1);
     if (sock) nt_node_set_int(nt, id, "sock_send", 1);
     if (amiss.len) nt_node_set_str(nt, id, "dyn_arity_miss", amiss.p);
     free(amiss.p);
@@ -24077,20 +24087,6 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       } }
     int base = nt->count;
     int encl = c->nscope[id];
-    /* A dynamic send's arms share one receiver node; rewritten here it
-       becomes a value (a local's or the copy's first argument), and the
-       dispatch's other arms read it there: a String mutator arm's write
-       back to its variable landed on that read and the C did not compile.
-       This arm takes a copy of its own, read where the arm runs as before. */
-    if (nt_int(nt, id, "dyn_arm", 0) && recv >= 0) {
-      int rbase = nt->count;
-      int rc = nt_clone_subtree(nt, recv);
-      if (rc < 0) continue;
-      /* not left to the site's closing stamp: a site that leaves the call as written skips it */
-      comp_stamp_new_nodes(c, rbase, c->nscope[id], c->node_cbody[id]);
-      nt_node_set_ref(nt, id, "receiver", rc);
-      recv = rc;
-    }
     /* A receiver known only at run time may be an instance of a class that
        defines the name itself, which keeps its own method: the call becomes
          (__r = recv; __r.is_a?(K) ? __r.m(args) { } : __enum_m(__r, args) { })
@@ -24171,6 +24167,20 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     if (cls_arm && (ndef > 0 || safe_nav || range_arm || wo_arm || scal_arm || own_arm)) {
       if (enum_unrename(nt, id)) changed = 1;
       continue;
+    }
+    /* A dynamic send's arms share one receiver node; rewritten here it
+       becomes a value (a local's or the copy's first argument), and the
+       dispatch's other arms read it there: a String mutator arm's write
+       back to its variable landed on that read and the C did not compile.
+       This arm takes a copy of its own, read where the arm runs as before. */
+    if (nt_int(nt, id, "dyn_arm", 0) && recv >= 0) {
+      int rbase = nt->count;
+      int rc = nt_clone_subtree(nt, recv);
+      if (rc < 0) continue;
+      comp_stamp_new_nodes(c, rbase, c->nscope[id], c->node_cbody[id]);
+      nt_node_set_ref(nt, id, "receiver", rc);
+      recv = rc;
+      recv_read = rc;
     }
     int own_stmts = -1;   /* the statements the generic call sits in, for own_arm */
     if (ndef > 0 || safe_nav || range_arm || wo_arm || scal_arm || own_arm || os_arm || cls_arm) {
@@ -34007,9 +34017,14 @@ static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm)
     if (n >= c->node_cap) continue;
     /* (the kind first: the scale test counts each send this visits, which the scope's array read is not) */
     if (nt_kind(nt, n) != NK_CallNode || c->nscope[n] != mi || !is_send_family(nt_str(nt, n, "name"))) continue;
+    if (nt_int(nt, n, "dyn_send_no_lit_relower", 0)) continue;
     int dn = 0; const int *arms = nt_arr(nt, n, "dyn_send_arms", &dn);
     int has = 0;
-    for (int i = 0; i < dn && !has; i++) { const char *an = nt_str(nt, arms[i], "name"); has = an && sp_streq(an, nm); }
+    for (int i = 0; i < dn && !has; i++) {
+      const char *an = nt_str(nt, arms[i], "dyn_name");
+      if (!an) an = nt_str(nt, arms[i], "name");
+      has = an && sp_streq(an, nm);
+    }
     if (dn == 0 || has) continue;
     nt_node_set_arr(nt, n, "dyn_send_arms", NULL, 0);
     nt_node_set_int(nt, n, "dyn_send_complete", 0);

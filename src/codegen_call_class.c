@@ -4913,7 +4913,7 @@ static int emit_cls_value_struct_record_cases(Compiler *c, int id, const char *n
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (!ci->is_struct || (ci->is_data && name[0] != 'm') ||
-        call_target(c, id, i, name, CT_CMETHOD | CT_SHARED, NULL) >= 0) continue;
+        call_target(c, id, i, name, CT_CMETHOD, NULL) >= 0) continue;
     int dup = 0;
     for (int s = 0; s < nskip && !dup; s++) if (skip_k[s] == i) dup = 1;
     if (dup) continue;

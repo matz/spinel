@@ -654,6 +654,7 @@ void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->low_mark) nt->low_touched = 1;   /* (the ids from count on are made again) */
   nt->kind_retype_ver++;
   nt->lvw_ver++;
+  nt->yvt_ver++;
   nt->const_ver++;
   nki_drop(nt);
   nt->count = count;
@@ -1172,12 +1173,25 @@ int nt_clone_subtree(NodeTable *nt, int root) {
 static void nki_retyped(NodeTable *nt, int id, NodeKind was);
 static void nki_drop(NodeTable *nt);
 
+/* Is id a CallNode that YvtIndex indexes (carries a block or forwards
+   arguments)? Checked on in-place edits that leave nt->count unchanged. */
+static int nt_is_yvt_call(const NodeTable *nt, int id) {
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  if (nt_ref(nt, id, "block") >= 0) return 1;
+  int an = nt_ref(nt, id, "arguments"), ac = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  for (int i = 0; i < ac; i++)
+    if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) return 1;
+  return 0;
+}
+
 /* Retype an existing node in place. A desugar that rewrites one construct
    into another (a CallOperatorWriteNode into the writer CallNode Ruby means)
    has to keep the id: the parent's ref names it. */
 void nt_node_set_type(NodeTable *nt, int id, const char *type) {
   if (id < 0 || id >= nt->count || !type) return;
   NodeKind was = (NodeKind)nt->nodes[id].kind;
+  int was_yvt = nt_is_yvt_call(nt, id) || nt_is_super_kind(was);
   SpNode *nd = &nt->nodes[id];
   nt_low_touch(nt, id);
   NodeKind now = sp_kind_from_name(type);
@@ -1185,6 +1199,7 @@ void nt_node_set_type(NodeTable *nt, int id, const char *type) {
   nd->pm_flags = 0;
   pm_flags_on_retype(nt, id, was, now);
   nt->version++; nt->edits++;
+  if (was_yvt || nt_is_super_kind(now) || nt_is_yvt_call(nt, id)) nt->yvt_ver++;
   nki_retyped(nt, id, was);
 }
 static int nt_new_kind(NodeTable *nt, NodeKind kind) {
@@ -1282,6 +1297,7 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;
   NodeKind was = nt_kind(nt, id);
+  int was_yvt = nt_is_yvt_call(nt, id) || nt_is_super_kind(was);
   nt->version++; nt->edits++;
   nt_low_touch(nt, id);
   nt_retire(nt, nd->content); nd->content = NULL;
@@ -1315,6 +1331,7 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   if (nt->const_id && id < nt->const_id_cap) nt->const_id[id] = 0;
   NodeKind now = sp_kind_from_name(type);
   nd->kind = (unsigned char)now;
+  if (was_yvt || nt_is_super_kind(now)) nt->yvt_ver++;
   pm_flags_on_retype(nt, id, was, now);
   nki_retyped(nt, id, was);
 }
@@ -1342,6 +1359,7 @@ void nt_node_set_name_sym(NodeTable *nt, int id, SpSymId sym) {
     nt->has_cext_decls = 1;
   /* A constant's ConstId is of the name it had: renaming clears it. */
   if (nt->const_id && id < nt->const_id_cap) nt->const_id[id] = 0;
+  if (nd->name_sym != sym && nt_is_yvt_call(nt, id)) nt->yvt_ver++;
   nd->name_sym = sym;
 }
 
@@ -1388,6 +1406,7 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
     nt_rename_note(nt, nt_str(nt, id, "name"), val);
     nt->rename_version++;
+    if (nt_is_yvt_call(nt, id)) nt->yvt_ver++;
   }
   size_t vlen = strlen(val);
   char *held = NULL;
@@ -1442,6 +1461,7 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
     nt_rename_note(nt, nt_str(nt, id, "name"), held);
     nt->rename_version++;
+    if (nt_is_yvt_call(nt, id)) nt->yvt_ver++;
   }
   int matched = 0;
   SpSymId matched_sym = SP_SYM_NONE;
@@ -1569,6 +1589,10 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
   if (!nd) return;
   if (nd->kind == NK_AssocNode) pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_KWH);
   if (nt_is_const_ref_or_hdr_kind((NodeKind)nd->kind)) nt->const_ver++;
+  if (nd->kind == NK_CallNode && key[0] == 'b' && sp_streq(key, "block")) {
+    int old_blk = nt_ref(nt, id, "block");
+    if (old_blk != child && (old_blk >= 0 || child >= 0)) nt->yvt_ver++;
+  }
   int hs = nt_hot_ref_slot(key);
   if (hs >= 0) {
     if ((nd->rmask >> hs) & 1) {
@@ -1867,6 +1891,7 @@ void nt_kind_iter_close(NtKindIter *it) {
 static void nki_drop(NodeTable *nt) {
   nt->kind_retype_ver++;
   nt->lvw_ver++;
+  nt->yvt_ver++;
   nt->const_ver++;
   nt->nkind_moved = 0;
   if (nt->kind_gen)

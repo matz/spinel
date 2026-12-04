@@ -1440,10 +1440,12 @@ void cr_class_only_names(Compiler *c, ANameHash *out);   /* the names only plain
 /* The block-passing call sites, and the supers, of the node table, indexed
    for yield_value_type and its kin (yvt_build, analyze_util.c): built once
    per node table and held by the Compiler (Compiler.yvt), freed with it
-   (yvt_free). nt and ntc are the table and the node count it was built from. */
+   (yvt_free). nt, ntc and ver are the table, node count and yvt_ver it was
+   built from. */
 struct YvtIndex {
   const NodeTable *nt;
   int ntc, n, sup_n;
+  unsigned ver;
   int *ids, *sup_ids;
   /* per sup_ids entry: the key of the name its super asks for, 0 where a method of
      any name may be what it reaches (yield_value_type_via_super) */

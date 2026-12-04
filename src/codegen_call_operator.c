@@ -2051,7 +2051,10 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        per-type truthiness emit_cond uses -- a poly / nullable scalar / nullable
        pointer can be falsy, so the result is not unconditionally false. */
     if (rt == TY_BOOL) { buf_puts(b, "(!"); emit_expr(c, recv, b); buf_puts(b, ")"); }
-    else if (rt == TY_NIL) { buf_puts(b, "1"); }
+    else if (rt == TY_NIL) {
+      if (nt_kind(nt, recv) == NK_NilNode) buf_puts(b, "1");
+      else { buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 1)"); }
+    }
     else if (rt == TY_POLY) {
       if (!g_poly_builtin_arm && user_defines_or_reads(c, "!")) return 0;
       buf_puts(b, "(!sp_poly_truthy("); emit_expr(c, recv, b); buf_puts(b, "))");

@@ -4201,7 +4201,7 @@ static void yvt_build(Compiler *c) {
   y->ids = sp_xmalloc((size_t)(n > 0 ? n : 1) * sizeof(int));
   y->sup_ids = sp_xmalloc((size_t)(n > 0 ? n : 1) * sizeof(int));
   y->n = 0; y->sup_n = 0;
-  y->nt = nt; y->ntc = n;
+  y->nt = nt; y->ntc = n; y->ver = nt->yvt_ver;
   if (!y->ids || !y->sup_ids) return;
   for (int cid = 0; cid < n; cid++) {
     NodeKind ck = nt_kind(nt, cid);
@@ -4364,14 +4364,15 @@ static void yvt_tg_build(Compiler *c) {
    name, and the always-list, merged. A method with no name, or a prepend
    shadow, takes every entry (see yvt_may_reach). */
 /* The index, built (again) when the node table is not the one it was built
-   from, or has grown since */
+   from, has grown, or has been edited in place (e.g. a call renamed onto a
+   streaming Enumerable helper without growing the table) */
 static YvtIndex *yvt_get(Compiler *c) {
   if (!c->yvt) {
     c->yvt = sp_xcalloc(1, sizeof *c->yvt);
     c->yvt->ntc = -1;
   }
   const NodeTable *nt = c->nt;
-  if (c->yvt->nt != nt || c->yvt->ntc != nt->count) yvt_build(c);
+  if (c->yvt->nt != nt || c->yvt->ntc != nt->count || c->yvt->ver != nt->yvt_ver) yvt_build(c);
   return c->yvt;
 }
 void yvt_free(Compiler *c) {

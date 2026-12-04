@@ -1,0 +1,12 @@
+block 1
+block 2
+[1, 2]
+[1, 2]
+3
+b1 b2 [1, 2]
+[1, 2]
+30
+direct
+true
+true
+[:a]

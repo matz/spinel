@@ -161,6 +161,10 @@ typedef struct {
      appends of non-constant/non-class nodes (e.g. desugar splits) leave it
      unchanged. */
   unsigned const_ver;
+  /* Bumped when an existing block-passing/forwarding CallNode or SuperNode is
+     renamed, retyped, reset, truncated, or has its block ref attached/detached
+     without growing count (YvtIndex, analyze_util.c). */
+  unsigned yvt_ver;
   /* The parts of version that a local variable read appended by
      nt_new_local_read and a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */

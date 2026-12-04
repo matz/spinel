@@ -3626,7 +3626,7 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   else if (ivar_set_slot_read(c, id, mt)) emit_strbuf_node_read(c, id, val, b);
   else if (mt == TY_STRBUF && rp.as_ty == TY_STRING && rp.kind != RK_BOXED) buf_puts(b, val);
   /* (a statement's value nobody reads: no conversion into the call's type) */
-  else if (comp_value_discarded_stored(c, id)) buf_puts(b, "0");
+  else if (view_discarded(c, id)) buf_puts(b, "0");
   else emit_coerce_text(c, id, mt, rp.as_ty, CO_HOLD, val, "an instance variable write result", b);
   buf_puts(b, "; })");
 }

@@ -3285,10 +3285,16 @@ int view_push_const_read(Compiler *c, int id);
 /* A constant receiver's held slot is named by _p<temp> for the enclosing emission. */
 int view_const_slot(Compiler *c, int id);
 int view_push_const_slot(Compiler *c, int id, int temp);
+/* A node emitted where its value is thrown away (emit_expr_for_effect). */
+int view_push_discarded(Compiler *c, int id);
+int view_discarded(const Compiler *c, int id);
+/* A String receiver bound to a shadow copy of a handle's bytes (1: boxed
+   face receiver; 2: held chain shadow). */
+int view_push_str_shadow(Compiler *c, int id, int mode);
+int view_str_shadow(const Compiler *c, int id);
 /* One representation flag of node id seen as v for one nested emission,
    restored by view_pop (or view_unwind on a refusal) like a type view. */
-enum { VR_STRBUF_BOX, VR_HANDLE_DEMAND, VR_NILNARROW, VR_NIL_TESTED, VR_HEAD_HELD, VR_DISCARDED,
-       VR_STR_SHADOW };
+enum { VR_STRBUF_BOX, VR_HANDLE_DEMAND, VR_NILNARROW, VR_NIL_TESTED, VR_HEAD_HELD };
 int view_push_repr(Compiler *c, int id, int flag, int v);
 void view_unwind(int mark);   /* back to a view_mark(): views, arm contexts and bindings */
 int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b);

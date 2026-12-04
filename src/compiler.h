@@ -1391,8 +1391,6 @@ typedef struct { int mi; short owner_ci; unsigned char via; } UCallInf;
 #define strbuf_handle_demand sp_guarded_strbuf_handle_demand
 #define nil_tested sp_guarded_nil_tested
 #define head_held sp_guarded_head_held
-#define value_discarded sp_guarded_value_discarded
-#define str_shadow sp_guarded_str_shadow
 #endif
 
 typedef struct {
@@ -1446,16 +1444,6 @@ typedef struct {
                           (VR_HEAD_HELD) around the call's own emission,
                           where an arm that holds the operand reads that
                           temp (hold_operand) */
-  SP_TY_FIELD unsigned char *value_discarded; /* [node_cap] a node emitted where its value
-                          is thrown away (emit_expr_for_effect: `((void)(...))`,
-                          the left of a comma): set only as a view
-                          (VR_DISCARDED) around that emission */
-  SP_TY_FIELD unsigned char *str_shadow; /* [node_cap] a String receiver bound to a copy
-                          of a handle's bytes that its mutator writes back to
-                          as to a variable (1: a boxed face's receiver,
-                          emit_face_arm; 2: a held chain's shadow,
-                          emit_held_self_answer_shim): set only as a view
-                          (VR_STR_SHADOW) around the call's emission */
   SP_TY_FIELD TyKind *nilnarrow; /* [node_cap] param-read narrowed by a `return .. if p.nil?`
                         guard: the read's non-nil type (codegen unboxes the poly
                         slot at the read site); TY_UNKNOWN = not narrowed */
@@ -3386,8 +3374,6 @@ static inline unsigned char comp_strbuf_box_stored(const Compiler *c, int id) { 
 static inline unsigned char comp_strbuf_handle_demand_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->strbuf_handle_demand[id] : 0; }
 static inline unsigned char comp_nil_tested_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nil_tested[id] : 0; }
 static inline unsigned char comp_head_held_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->head_held[id] : 0; }
-static inline unsigned char comp_value_discarded_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->value_discarded[id] : 0; }
-static inline unsigned char comp_str_shadow_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->str_shadow[id] : 0; }
 
 /* The settled types kept and compared as a whole, for the analysis's
    convergence check. A node past the arrays (n may run to the table's
@@ -3414,8 +3400,6 @@ static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int
   if (c->strbuf_read_raw) h = mix(h, c->strbuf_read_raw, (size_t)n * sizeof *c->strbuf_read_raw);
   if (c->nil_tested) h = mix(h, c->nil_tested, (size_t)n * sizeof *c->nil_tested);
   if (c->head_held) h = mix(h, c->head_held, (size_t)n * sizeof *c->head_held);
-  if (c->value_discarded) h = mix(h, c->value_discarded, (size_t)n * sizeof *c->value_discarded);
-  if (c->str_shadow) h = mix(h, c->str_shadow, (size_t)n * sizeof *c->str_shadow);
   if (c->nilnarrow) h = mix(h, c->nilnarrow, (size_t)n * sizeof *c->nilnarrow);
   if (c->empty_arr_recv) h = mix(h, c->empty_arr_recv, (size_t)n * sizeof *c->empty_arr_recv);
   if (c->empty_hash_recv) h = mix(h, c->empty_hash_recv, (size_t)n * sizeof *c->empty_hash_recv);
@@ -3587,8 +3571,6 @@ int scope_is_initialize(const Scope *s);
 #undef strbuf_handle_demand
 #undef nil_tested
 #undef head_held
-#undef value_discarded
-#undef str_shadow
 #endif
 
 #endif

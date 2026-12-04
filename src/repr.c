@@ -1355,8 +1355,6 @@ Repr repr_of(const Compiler *c, int node) {
   r.nil_tested = comp_nil_tested_stored(c, node) != 0;
   r.nil_cold = comp_nil_tested_stored(c, node) == 2;
   r.head_held = comp_head_held_stored(c, node) != 0;
-  r.discarded = comp_value_discarded_stored(c, node) != 0;
-  r.str_shadow = comp_str_shadow_stored(c, node) & 3;
   /* a node is boxed as the type it is stored as; a nil-guard narrowing is
      read where the value is used, not where it is boxed */
   TyKind kt = r.as_ty;

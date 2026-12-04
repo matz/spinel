@@ -3839,10 +3839,10 @@ int str_mut_var_recv(Compiler *c, int recv) {
   }
 }
 /* A String receiver read as a copy of a handle's bytes that its mutator
-   writes back to (VR_STR_SHADOW, a view around the call): the value arms
+   writes back to (view_str_shadow, a view around the call): the value arms
    may rebind it as they would a local. */
 int sb_shadowed_reader(const Compiler *c, int node) {
-  return node >= 0 && repr_of(c, node).str_shadow != 0;
+  return view_str_shadow(c, node) != 0;
 }
 /* The arguments of the String mutator `id` that a shim re-runs on its
    shadow copy, run ahead of the copy into rooted temps the arm reads

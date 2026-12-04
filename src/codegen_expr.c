@@ -2190,7 +2190,7 @@ void emit_expr_for_effect(Compiler *c, int node, Buf *b) {
    another emitter renders (emit_str_expr, emit_oint_expr, emit_boxed):
    opened before the operand, closed after it. -1 for no node. */
 int effect_view_open(Compiler *c, int node) {
-  return node >= 0 ? view_push_repr(c, nt_paren_single(c->nt, node), VR_DISCARDED, 1) : -1;
+  return node >= 0 ? view_push_discarded(c, nt_paren_single(c->nt, node)) : -1;
 }
 void effect_view_close(Compiler *c, int v) {
   if (v >= 0) view_pop(c, v);

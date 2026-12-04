@@ -11173,10 +11173,11 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
      Integer, and a String the program passed found no way in (the call
      raised NoMethodError for the Method). */
   /* (format and its kin take any count too, and a Method handed on to a call
-     no site counts reached a one-parameter wrapper; not printf, whose splat
-     call passes the Array as a value, nor sleep, which has no Kernel row
-     for the splat expansion to spread over) */
-  static const char *const KFN_VAR[] = { "format", "sprintf", "warn", "throw", "raise", "fail", "rand", "srand", NULL };
+     no site counts reached a one-parameter wrapper; printf's splat call is
+     format's text (splat_printf_as_format), and exit, abort, putc and sleep
+     dispatch on the splat's length (kernel_fn_few_counts)) */
+  static const char *const KFN_VAR[] = { "format", "sprintf", "printf", "warn", "throw", "raise", "fail", "rand",
+                                         "srand", "sleep", "exit", "exit!", "abort", "putc", NULL };
   int kvar = 0;
   for (int k = 0; KFN_VAR[k]; k++) if (sp_streq(ksym, KFN_VAR[k])) { kvar = 1; break; }
   /* (none of these calls a block it is passed: kout) */
@@ -11251,7 +11252,8 @@ static int bam_kernel_fn_known(const char *m) {
   static const char *const KFN0[] = { "Integer", "Float", "String", "Array",
                                       "Rational", "Complex", "puts", "print",
                                       "p", "pp", "format", "sprintf", "printf", "throw",
-                                      "raise", "fail", "rand", "srand", "sleep", "warn", NULL };
+                                      "raise", "fail", "rand", "srand", "sleep", "warn",
+                                      "exit", "exit!", "abort", "putc", NULL };
   for (int k = 0; m && KFN0[k]; k++) if (sp_streq(m, KFN0[k])) return 1;
   return 0;
 }
@@ -34567,6 +34569,18 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
   }
   return 0;
 }
+/* The Kernel functions CRuby declares with a rest (`exit(*args)`, arity
+   -1) that take few arguments all the same, which the class methods'
+   table does not hold: a splat call of one dispatches on its length as a
+   row's does, where the C call took the Array for the status. */
+static int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
+  static const struct { const char *name; int lo, hi; } tab[] = {
+    { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { NULL, 0, 0 }
+  };
+  for (int i = 0; tab[i].name; i++)
+    if (sp_streq(name, tab[i].name)) { *lo = tab[i].lo; *hi = tab[i].hi; return 1; }
+  return 0;
+}
 /* The counts CRuby's tables give every class with a builtin instance
    method of this name, where they are few (find_index, assoc, casecmp,
    divmod), for a blockless call `id` the list above leaves out. 0 for a name no builtin has,
@@ -34594,7 +34608,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      instance tables below do not hold, so `throw(*a)` kept its splat and
      the C call took the Array for the tag */
   if ((r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Kernel"))) &&
-      builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) {
+      ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -35639,7 +35653,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      its arms are receiverless calls too */
   int kfn_lo, kfn_hi;
   if (recv < 0 && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm) ||
-                   !builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi))) return 0;
+                   (!builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) && !kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi)))) return 0;
   /* `Array[*a]` is Array.[], which takes any count (not the element read
      Array#[] whose 1..2 the table lists): the new Array of its arguments,
      the literal `[*a]` */
@@ -36105,6 +36119,46 @@ static void refuse_deferred_splat_forwards(Compiler *c) {
     unsupported_feature(c, id, "splat whose length is not known at compile time, into a fixed-arity builtin");
   }
 }
+/* Kernel#printf with a splat among its arguments (`printf(*args)`, a
+   Method's wrapper `printf(*__bam_r)`) takes any count, which its emitter
+   reads one by one: the Array went to the format slot as a value. It is
+   printf("%s", Kernel.format(*args)), the text Kernel#format makes of the
+   same list; a list that may be empty (the splat first) prints nothing,
+   where format would raise for the missing format. */
+static void splat_printf_as_format(Compiler *c, int id, const int *argv, int argc, int sp_at) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int r = nt_ref(nt, id, "receiver");
+  if (nt_ref(nt, id, "block") >= 0) return;
+  /* (the builtin's: not a top-level printf of the program's, nor another receiver's) */
+  if (r < 0 ? call_target(c, id, -1, "printf", CT_TOP, NULL) >= 0
+            : !(nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Kernel"))) return;
+  for (int k = 0; k < argc; k++)
+    if (nt_kind(nt, argv[k]) == NK_KeywordHashNode || nt_kind(nt, argv[k]) == NK_BlockArgumentNode) return;
+  int ex = nt_ref(nt, argv[sp_at], "expression");
+  if (sp_at == 0 && (ex < 0 || !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)))) return;
+  int base = nt->count;
+  int kr = ast_const_read(nt, "Kernel");
+  int fargs = ast_args(nt, argv, argc);
+  int fmt = ast_call(nt, kr, "format", fargs);
+  nt_mark_builtin_call(nt, fmt);
+  int text = fmt;
+  if (sp_at == 0) {
+    int empty = ast_call(nt, nt_clone_subtree(nt, ex), "empty?", -1);
+    int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+    int blank = ast_str(nt, "");
+    nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &fmt, 1));
+    nt_node_set_ref(nt, ifn, "predicate", empty);
+    nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &blank, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    text = ast_paren(nt, ast_stmts(nt, &ifn, 1));
+  }
+  int pargs[2] = { ast_str(nt, "%s"), text };
+  int na = ast_args(nt, pargs, 2);
+  nt_node_set_ref(nt, id, "arguments", na);
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, base, id);
+  comp_node_set_class(c, kr, comp_class_ref_from_core(c, CORE_KERNEL));
+}
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
@@ -36136,6 +36190,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
        expand only where the length is static. */
     const char *cnm = nt_str(nt, id, "name");
     if (!cnm) continue;
+    if (sp_streq(cnm, "printf")) { splat_printf_as_format(c, id, argv, argc, sp_at); continue; }
     int listed = splat_builtin_arity(cnm) >= 0 || sp_streq(cnm, "slice") || sp_streq(cnm, "fill");
     /* (a splat of a length known here, `a = [x]; r.find(*a) { }`, is the
        one call it spreads into, the block on it as written: only a length

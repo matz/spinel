@@ -2426,6 +2426,12 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           emit_named_root(c, pk, "_t", bxtmp[k], b); buf_puts(b, " ");
           buf_printf(b, "sp_int _t%d = ", atmp[k]);
           if (pkr.kind == RK_BOXED) buf_printf(b, "_t%d.v.i", bxtmp[k]);
+          /* (a value held in a C struct, a Class, has no cast to the raw
+             slot: the slot takes its box's payload, as a boxed one's) */
+          else if (pkr.kind == RK_STRUCT) {
+            char tv[24]; snprintf(tv, sizeof tv, "_t%d", bxtmp[k]);
+            buf_puts(b, "("); emit_boxed_text(c, pk, tv, b); buf_puts(b, ").v.i");
+          }
           else buf_printf(b, "(sp_int)(_t%d)", bxtmp[k]);
         }
         else {

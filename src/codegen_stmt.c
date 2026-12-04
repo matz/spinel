@@ -1027,15 +1027,21 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
       if (io_frozen) buf_printf(b, "; if (_t%d && sp_str_byte_len(_t%d)) { %sputchar((unsigned char)_t%d[0]); } }\n", ts, ts, chk, ts);
       else buf_printf(b, "; if (_t%d && *_t%d) putchar((unsigned char)_t%d[0]); }\n", ts, ts, ts);
     }
+    /* a boxed value may be a String (`putc(*a)`'s element), whose first
+       byte is written, or an Integer, whose low byte is */
+else if (ar.kind == RK_BOXED) {
+      int tv = ++g_tmp, ts = ++g_tmp;
+      buf_printf(b, "{ sp_RbVal _t%d = ", tv); emit_expr(c, argv[0], b);
+      buf_printf(b, "; if (sp_rbval_is_string(_t%d)) { const char *_t%d = sp_rbval_string_bytes(_t%d); "
+                    "if (_t%d && sp_str_byte_len(_t%d)) { %sputchar((unsigned char)_t%d[0]); } } "
+                    "else { int _c%d = (int)(sp_poly_arg_i(_t%d) & 0xff); %sputchar(_c%d); } }\n",
+                 tv, ts, tv, ts, ts, chk, ts, tv, tv, chk, tv);
+    }
 else if (io_frozen) {
       int ts = ++g_tmp;
       buf_printf(b, "{ int _t%d = (int)((", ts);
-      if (ar.kind == RK_BOXED) { buf_puts(b, "sp_poly_arg_i("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-      else emit_int_expr(c, argv[0], b);
+      emit_int_expr(c, argv[0], b);
       buf_printf(b, ") & 0xff); %sputchar(_t%d); }\n", chk, ts);
-    }
-else if (ar.kind == RK_BOXED) {
-      buf_puts(b, "putchar((int)(sp_poly_arg_i("); emit_expr(c, argv[0], b); buf_puts(b, ") & 0xff));\n");
     }
 else {
       buf_puts(b, "putchar((int)(("); emit_int_expr(c, argv[0], b); buf_puts(b, ") & 0xff));\n");

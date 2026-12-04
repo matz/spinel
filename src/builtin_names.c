@@ -2294,7 +2294,7 @@ int is_frame_reading_function(const char *n) {
    answer belong here. */
 int is_kernel_module_function(const char *m) {
   static const char *const K[] = {
-    "puts", "print", "p", "pp", "printf", "sprintf", "format",
+    "puts", "print", "p", "pp", "printf", "sprintf", "format", "putc",
     "raise", "fail", "exit", "exit!", "abort", "at_exit",
     "rand", "srand", "sleep", "gets", "loop", "lambda", "proc",
     "block_given?", "catch", "throw", "caller", "binding", "__method__",

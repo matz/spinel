@@ -17788,7 +17788,11 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
   else if (ivt == TY_POLY && !at_boxed) emit_boxed(c, v, b);
   else if (ivt != TY_POLY && at_boxed) {
     Buf ex; memset(&ex, 0, sizeof ex); emit_expr(c, v, &ex);
-    emit_unbox_nilable_text_h(c, ivt, ivt_h, ex.p ? ex.p : "", b); free(ex.p);
+    /* (an Integer or Float member with no nil bit, super_member_nilbit's
+       arm aside, is the plain number: the nilable unbox is its sp_oint) */
+    if (oint_kind(ivt)) emit_unbox_text(c, ivt, ex.p ? ex.p : "", b);
+    else emit_unbox_nilable_text_h(c, ivt, ivt_h, ex.p ? ex.p : "", b);
+    free(ex.p);
   }
   else if (ivt == TY_POLY_ARRAY && box_lift_marked(c, v, vr.as_ty)) emit_array_lifted(c, v, vr.as_ty, b);
   else emit_expr(c, v, b);

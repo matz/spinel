@@ -16059,9 +16059,11 @@ int bind_coerce_operator_params(Compiler *c) {
   if (has_coerce_def && ncoerce > 0) {
     int ccls_buf[64], *ccls = ccls_buf, nccls = 0;
     int coerce_ver = ct_version_named(c, coerce_nm);
+    int have_ccls = 0;
     if (!coerce_ver) {
       int ncr = -1;
       const int *cr = comp_name_responders_nodep(c, coerce_nm, 0, &ncr);
+      if (cr) have_ccls = 1;
       if (cr && ncr > 0) {
         if (ncr > 64) ccls = sp_xmalloc(sizeof(int) * (size_t)ncr);
         for (int ri = 0; ri < ncr; ri++) ccls[nccls++] = cr[2 * ri];
@@ -16069,7 +16071,7 @@ int bind_coerce_operator_params(Compiler *c) {
     }
     for (int oi = 0; oi < ncoerce; oi++) {
       const char *nm = coerce_ops[oi];
-      if (!coerce_ver && nccls == 0) break;
+      if (!coerce_ver && have_ccls && nccls == 0) break;
       for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
         if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
         int recv = nt_ref(nt, id, "receiver");
@@ -16091,7 +16093,7 @@ int bind_coerce_operator_params(Compiler *c) {
           LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
           if (lv && !ty_is_object(lv->type) && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
         }
-        if (!coerce_ver) {
+        if (!coerce_ver && have_ccls) {
           int any_c = 0;
           for (int i = 0; i < nccls; i++)
             if (!cls_fact_excludes(c, argv[0], ccls[i])) { any_c = 1; break; }

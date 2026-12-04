@@ -1,0 +1,14 @@
+[:made, :new, [1]]
+[:made, :new, [1]]
+[:made, :allocate, []]
+[:made, :superclass, []]
+[:made, :new, [1]]
+[:made, :new, [1]]
+[:made, :new, []]
+undefined method 'superclass' for module Plain
+undefined method 'new' for module Plain
+undefined method 'allocate' for module Plain
+undefined method 'superclass' for module Plain
+Object
+Object
+Klass

@@ -1995,7 +1995,10 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     else if (sp_streq(name, "keyword_init?"))
       buf_printf(b, "sp_cls_keyword_init_p(_t%d)", tv);
     else {
+      /* (a module, which is no Class, has no superclass: CRuby's NoMethodError) */
       buf_printf(b, "({ sp_Class _cs%d = sp_unbox_class(_t%d); ", tv, tv);
+      if (!ps->class_reflect_cls_only)
+        buf_printf(b, "if (sp_class_is_module_val(_cs%d)) sp_raise_nomethod(sp_nomethod_msg(\"superclass\", _t%d)); ", tv, tv);
       emit_cv_canon(c, b, "_cs%d.cls_id >= 0 ? sp_class_superclass(_cs%d) : sp_builtin_superclass(_cs%d)", tv, tv, tv);
       buf_puts(b, "; })");
     }

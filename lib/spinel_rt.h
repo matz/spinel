@@ -13210,8 +13210,17 @@ static sp_bool sp_poly_fiber_alive(sp_RbVal v) {
    spinel can trace (#4619). CRuby answers the receiver. */
 sp_thread *sp_Thread_kill(sp_thread *t);
 sp_Fiber  *sp_Fiber_kill(sp_Fiber *f);
+/* Thread#kill, #exit and #terminate, Thread.exit and Thread.kill: the main
+   thread ending itself ends the program as `exit` does, a SystemExit of
+   status 0 its ensure clauses and at_exit hooks run for, as in CRuby; any
+   other thread is ended by the scheduler */
+SP_NORETURN SP_COLD static void sp_exit_raise(int status);
+static SP_UNUSED sp_thread *sp_Thread_kill_m(sp_thread *t) {
+  if (t && t == sp_Thread_main() && sp_Thread_current() == t) sp_exit_raise(0);
+  return sp_Thread_kill(t);
+}
 static sp_RbVal sp_poly_thread_kill(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) { sp_Thread_kill((sp_thread *)v.v.p); return v; }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) { sp_Thread_kill_m((sp_thread *)v.v.p); return v; }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FIBER)  { sp_Fiber_kill((sp_Fiber *)v.v.p); return v; }
   sp_raise_nomethod(sp_nomethod_msg("kill", v));
   return sp_box_nil();
@@ -13221,7 +13230,7 @@ static sp_RbVal sp_poly_thread_kill(sp_RbVal v) {
    value is the NoMethodError naming the alias. */
 static sp_RbVal sp_poly_thread_terminate(sp_RbVal v, const char *name) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD && v.v.p) {
-    sp_Thread_kill((sp_thread *)v.v.p);
+    sp_Thread_kill_m((sp_thread *)v.v.p);
     return v;
   }
   sp_raise_nomethod(sp_nomethod_msg(name, v));

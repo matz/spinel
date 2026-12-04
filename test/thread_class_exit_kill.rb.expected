@@ -1,0 +1,18 @@
+nil
+nil
+true
+nil
+false
+nil
+nil
+nil
+ensure ran
+nil
+TypeError
+"wrong argument type nil (expected VM/thread)"
+"wrong argument type true (expected VM/thread)"
+"wrong argument type false (expected VM/thread)"
+"wrong argument type Integer (expected VM/thread)"
+[SystemExit, 0]
+main ensure
+at_exit ran

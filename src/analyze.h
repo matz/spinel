@@ -351,7 +351,7 @@ typedef enum { LR_INCLUDE, LR_EXTEND, LR_PREPEND, LR_SG_PREPEND } LrMixKind;   /
    statement does (a body in a value in a rescued begin, behind a part
    that may raise, lr_nested_body), as a may LrDef of LR_MAY_IN;
    elab_mixin_may reads it with the statement's. */
-typedef struct { int node, kind, mod, ref; unsigned char dup, cond, applied; int open; unsigned char early, unplaced, may; } LrMixin;
+typedef struct { int node, kind, mod, ref; unsigned char dup, cond, applied; int open; unsigned char early, unplaced, may; int body; } LrMixin;
 typedef enum { ELAB_GVAR, ELAB_MAIN_IVAR, ELAB_CONST } ElabVar;
 struct HostStep;
 /* ELAB_UNKNOWN for an unresolved receiver, ELAB_YES for possible shadowing on a resolved chain. */
@@ -699,6 +699,9 @@ int elab_body_def(Compiler *c, int node);
    class and side it defines on in *cls and *sg; -1 where the record holds it
    as no version */
 int elab_body_call_version(Compiler *c, int call, int *cls, int *sg);
+/* Did a method-body include/prepend call get compiled with link-cell guards
+   (lr_body_mixins + register_includes/register_prepends)? */
+int elab_body_mixin_guarded(Compiler *c, int call);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
 /* The define_method call whose block makes self an object where node
    stands, with no class body, eval block (or the spliced value of one),

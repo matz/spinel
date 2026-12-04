@@ -14,3 +14,5 @@ own: undefined method 'b' for class Own | :b | [] | Own
 [:made, :new, []]
 [:made, :new, [1]]
 "Maker"
+[:hook, :token, []]
+[true, true, true, true]

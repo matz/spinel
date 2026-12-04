@@ -1205,7 +1205,7 @@ static int sp_pre_pev_call(PevCtx *ev, pm_call_node_t *c, Mv *out) {
   return 0;
 }
 
-static const PevHooks sp_pre_pev_hooks = { NULL, sp_pre_pev_node, sp_pre_pev_call };
+static const PevHooks sp_pre_pev_hooks = { sp_pre_pev_node, sp_pre_pev_call };
 
 /* 1 if provably truthy, 0 if provably falsy, -1 otherwise.
  * When allow_pure_lit == 0, only predicates that depend on a provably fixed
@@ -1217,6 +1217,7 @@ static int sp_pre_pm_truth(const pm_parser_t *p, const pm_node_t *node, const Sp
   SpPrePev st = { p, ctx, allow_bare, 0 };
   PevCtx ev;
   memset(&ev, 0, sizeof ev);
+  ev.parser = p;
   ev.hooks = &sp_pre_pev_hooks;
   ev.user = &st;
   ev.borrow_str = 1;
@@ -1235,6 +1236,7 @@ static int sp_pre_pm_value(const pm_parser_t *p, const pm_node_t *node, const Sp
   SpPrePev st = { p, ctx, allow_bare, 0 };
   PevCtx ev;
   memset(&ev, 0, sizeof ev);
+  ev.parser = p;
   ev.hooks = &sp_pre_pev_hooks;
   ev.user = &st;
   ev.borrow_str = 1;
@@ -3743,12 +3745,10 @@ static void sp_load_sites_note(const pm_parser_t *parser, const pm_node_t *root,
 static int sp_load_dir_arg(const pm_parser_t *pp, const pm_node_t *arg, const char *dir, char **real) {
   PevCtx ev;
   memset(&ev, 0, sizeof ev);
+  ev.parser = pp;
   ev.dir = dir;
-  const pm_parser_t *saved = g_parser;   /* (the evaluator reads names from it) */
-  g_parser = pp;
   Mv v;
   int ok = pev_eval(&ev, (pm_node_t *)arg, &v) && v.k == MV_STR && v.s[0] == '/';
-  g_parser = saved;
   struct stat st;
   *real = ok ? realpath(v.s, NULL) : NULL;
   if (*real && !(stat(*real, &st) == 0 && S_ISDIR(st.st_mode))) { free(*real); *real = NULL; }
@@ -5539,9 +5539,10 @@ static int sp_req_bind(const SpReqCtx *x, PevCtx *ev, const pm_local_variable_re
   *unsure |= !sp_plain_stmt(body, sc.write);
   PevCtx sub;   /* (the expression's own locals are not looked into) */
   memset(&sub, 0, sizeof sub);
+  sub.parser = x->pp;
   sub.dir = x->dir;
   Mv v;
-  char *nm = cstr(rd->name);
+  char *nm = sp_pool_str(x->pp, rd->name);
   int ok = pev_eval(&sub, (pm_node_t *)sc.val, &v) && v.k == MV_STR;
   if (ok) pev_bind(ev, nm, v);
   free(nm);
@@ -5555,6 +5556,7 @@ static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) 
   PevVar loc_buf[64];
   PevCtx ev;
   memset(&ev, 0, sizeof ev);
+  ev.parser = x->pp;
   ev.loc = loc_buf;
   ev.loc_cap = 64;
   ev.dir = x->dir;
@@ -5569,7 +5571,7 @@ static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) 
     ok = sp_req_bind(x, &ev, rs.rd[i], &w, &id, &out->unsure);
     if (ok && w) { ok = !words; words = w; wid = id; inner = rs.rd[i]->depth == 0; }   /* (depth 0: the loop is the innermost scope) */
   }
-  char *wname = words ? cstr(wid) : NULL;
+  char *wname = words ? sp_pool_str(x->pp, wid) : NULL;
   for (size_t k = 0; ok && k < (words ? words->size : 1); k++) {
     Mv v;
     if (words) {

@@ -252,13 +252,16 @@ int mv_pat_regexp(const char *p, const char *e, MvPat *pt) {
   else if (*p == '\\' && p + 1 < e && !isalnum((unsigned char)p[1]) && (unsigned char)p[1] < 0x80) {
     pt->set[(unsigned char)p[1]] = 1; q = p + 2;
   }
+  else if (*p == '/' && p + 1 < e && p[1] == '+') {
+    pt->set['/'] = 1; q = p + 1;
+  }
   if (q) {
     if (q < e && *q == '+') { pt->plus = 1; q++; }
     return q == e;
   }
   /* a run of literal characters */
   for (const char *r = p; r < e; r++)
-    if (strchr(".^$|()?*+{}[]\\/#", *r) || (unsigned char)*r >= 0x80) return 0;
+    if (strchr(".^$|()?*+{}[]\\#", *r) || (unsigned char)*r >= 0x80) return 0;
   pt->lit = 1; pt->text = p; pt->tn = (size_t)(e - p);
   return 1;
 }

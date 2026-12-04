@@ -14043,17 +14043,50 @@ static int tp_enclosing_stmt(Compiler *c, int id, int *out_st, int *out_idx) {
   return tp_find_stmt(c, c->scopes[sc].body, id, sc, -1, -1, out_st, out_idx);
 }
 
+static void fwd_wrap_call(Compiler *c, int id, int *stm, int n);
 /* `recv.iter(&obj)` where obj is a user object defining `to_proc`: Ruby calls
-   obj.to_proc exactly ONCE to obtain the block. Hoist `__tproc_N = obj.to_proc`
-   to the statement enclosing the call and rewrite the block argument to the
-   hoisted local, so the value-callable desugar below forwards the once-computed
-   proc (mirroring Ruby's `&obj` => `obj.to_proc` model, evaluated once). Declines
-   -- leaving a loud reject -- when the enclosing statement can't be located. */
+   obj.to_proc exactly ONCE to obtain the block. `__tproc_N = obj.to_proc` runs
+   ahead of the call, in parentheses that take the call's place
+   (fwd_wrap_call), and the block argument reads the local, so the
+   value-callable desugar below forwards the once-computed proc (mirroring
+   Ruby's `&obj` => `obj.to_proc` model, evaluated once). Where the call does
+   not run, as the right side of a `&&` whose left side is false, neither does
+   the conversion. */
+static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix, int val_node, int base, TyKind lty) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int st = -1, idx = -1;
-  if (!tp_enclosing_stmt(c, id, &st, &idx)) return 0;
   int encl = c->nscope[id];
+  if (encl < 0 || encl >= c->nscopes) return 0;
+  /* A `&.` call converts nothing for a nil receiver, whose call does not
+     run: the conversion is `recv.nil? ? nil : conv`, the receiver read
+     once (a temp ahead of it where reading it runs code), so a non-nil
+     receiver converts once */
+  int stm[3] = { -1, -1, -1 }, ns = 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (nt_safe_nav(nt, id) && recv >= 0) {
+    int rr;
+    if (subtree_has_side_effect(c, recv)) {
+      char rn[48];
+      snprintf(rn, sizeof rn, "__tprecv_%s", comp_node_tag(c, id));
+      TyKind rty = infer_type(c, recv);
+      int rw = nt_new_node(nt, "LocalVariableWriteNode"), r1 = nt_new_node(nt, "LocalVariableReadNode");
+      rr = nt_new_node(nt, "LocalVariableReadNode");
+      if (rw < 0 || r1 < 0 || rr < 0) return 0;
+      nt_node_set_str(nt, rw, "name", rn);
+      nt_node_set_ref(nt, rw, "value", recv);
+      nt_node_set_str(nt, r1, "name", rn);
+      nt_node_set_str(nt, rr, "name", rn);
+      nt_node_set_ref(nt, id, "receiver", r1);
+      stm[ns++] = rw;
+      LocalVar *rlv = scope_local_intern(comp_scope_of(c, id), rn);
+      lv_set_type(rlv, rty);
+    }
+    else if ((rr = nt_clone_subtree(nt, recv)) < 0) return 0;
+    int pred = fwd_new_call(nt, rr, "nil?", -1), nilv = nt_new_node(nt, "NilNode");
+    if (pred < 0 || nilv < 0) return 0;
+    nt_mark_builtin_call(nt, pred);
+    val_node = mm_if_call(nt, id, pred, nilv, val_node, NULL);
+  }
   int wnode = nt_new_node(nt, "LocalVariableWriteNode");
   int rd = nt_new_node(nt, "LocalVariableReadNode");
   if (wnode < 0 || rd < 0) return 0;
@@ -14063,14 +14096,9 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
   nt_node_set_ref(nt, wnode, "value", val_node);
   nt_node_set_str(nt, rd, "name", name);
   nt_node_set_ref(nt, blk, "expression", rd);
-  int bn = 0; const int *body = nt_arr(nt, st, "body", &bn);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-  for (int k = 0; k < idx; k++) nb[k] = body[k];
-  nb[idx] = wnode;
-  for (int k = idx; k < bn; k++) nb[k + 1] = body[k];
-  nt_node_set_arr(nt, st, "body", nb, bn + 1);
-  free(nb);
   comp_stamp_new_scope(c, base, encl);
+  stm[ns++] = wnode;
+  fwd_wrap_call(c, id, stm, ns);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, id), name);
   lv_set_type(lv, lty);
   return 1;
@@ -14113,10 +14141,21 @@ int desugar_to_proc_block_arg(Compiler *c) {
       }
       continue;
     }
-    /* Only a user object defining #to_proc (not a Proc/Method value or symbol). */
-    if (!ty_is_object(ct)) continue;
-    int cid = ty_object_class(ct);
-    if (cid < 0 || call_target(c, id, cid, "to_proc", CT_METHODS, NULL) < 0) continue;
+    /* Only a value with a #to_proc of the program's: a user object's own, a reopened builtin's for its typed
+       value (`class Array; def to_proc`, `&[9]`), or a reopened Object's for either (not a Proc, a Method,
+       a Symbol, nil or a Hash, which the builtins convert, nor a boxed value, which is decided at run time) */
+    int objk = comp_core_class(c, CORE_OBJECT);
+    int obj_tp = objk >= 0 && call_target(c, id, objk, "to_proc", CT_METHODS, NULL) >= 0;
+    if (ty_is_object(ct)) {
+      int cid = ty_object_class(ct);
+      if (cid < 0) continue;
+      if (call_target(c, id, cid, "to_proc", CT_METHODS, NULL) < 0 && !(obj_tp && !class_is_blank_slate(c, cid))) continue;
+    }
+    else {
+      if (ty_is_unknown_or_void(ct) || ct == TY_POLY || ct == TY_PROC || ct == TY_SYMBOL || ct == TY_NIL ||
+          ct == TY_METHOD || ct == TY_CURRY || ty_is_hash(ct)) continue;
+      if (comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 && !obj_tp) continue;
+    }
     int st = -1, idx = -1;
     if (!tp_enclosing_stmt(c, id, &st, &idx)) continue;  /* can't hoist -> leave (reject) */
     int base = nt->count;

@@ -1,0 +1,28 @@
+false
+:skip
+nil
+false
+to_proc [6]
+[6, 1]
+false
+conv to_proc 4
+[4, 1]
+to_proc [9]
+[9, 1]
+to_proc [8]
+[8, 1]
+to_proc [7]
+[7, 1]
+int to_proc 3
+3
+true
+conv to_proc 5
+[5, 1]
+true
+nil
+to_proc [9]
+[[9, 1], [9, 2]]
+nil
+conv to_proc 2
+[[2, 3]]
+2

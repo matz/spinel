@@ -3955,8 +3955,14 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
      descriptor is O_NONBLOCK (wnonblock), where a flush of a full pipe
      fails with EAGAIN. */
   fflush(f->fp);
-  if (f->fp != sp_io_closed_sentinel())
+  if (f->fp != sp_io_closed_sentinel()) {
+    /* FreeBSD's setvbuf drops what a read had buffered without seeking
+       back, so a seekable stream holding such bytes is put back at its
+       logical offset */
+    off_t pos = !f->own_buf && sp_io_pending(f) > 0 ? ftello(f->fp) : -1;
     setvbuf(f->fp, NULL, (on || f->wown || f->wnonblock == 1 || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
+    if (pos >= 0) fseeko(f->fp, pos, SEEK_SET);
+  }
   sp_io_stdout_raw_note(f);
   return on;
 }
@@ -4058,12 +4064,14 @@ const char *sp_io_fd_mode(int fd) {
 sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
   if (f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) return f;
   SP_IO_OPEN(f);
-  off_t pos = ftello(f->fp);
   /* Buffered output that cannot be written is an error here, as in CRuby.
      Only a writable stream is checked: BSD stdio's fflush on a read-only
-     stream fails with EBADF, whatever the descriptor's own mode. */
+     stream fails with EBADF, whatever the descriptor's own mode. The flush
+     comes first: NetBSD's ftello flushes too, and the failed write it made
+     left the fflush after it nothing to fail on. */
   if (fflush(f->fp) != 0 && f->mode && strpbrk(f->mode, "wa+"))
     sp_file_raise_errno("rb_sys_fail_on_write", f->path ? f->path : "");
+  off_t pos = ftello(f->fp);
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
   /* BSD stdio's fflush leaves a read stream's read-ahead in place: give it
      back to the descriptor by hand */

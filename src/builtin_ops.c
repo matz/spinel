@@ -3817,7 +3817,6 @@ static const BopShareRow bop_share_rows[] = {
   { TY_STRING, "prepend",    BSH_RECV },
   { TY_STRING, "insert",     BSH_RECV },
   { TY_STRING, "replace",    BSH_RECV },
-  { TY_STRING, "[]=",        BSH_FETCH },
   { TY_STRING, "+@",         BSH_RECV },
   { TY_STRING, "freeze",     BSH_RECV },
   { TY_STRING, "itself",     BSH_RECV },
@@ -4005,9 +4004,6 @@ static const BopShareRow bop_share_rows[] = {
   { TY_IO, "sysread",      BSH_FILL1 },
   { TY_IO, "read_nonblock", BSH_FILL1 },
   { TY_IO, "pread",        BSH_FILL2 },
-  { TY_IO, "putc",         BSH_ARGS },
-  { TY_IO, "sync=",        BSH_ARGS },
-  { TY_IO, "autoclose=",   BSH_ARGS },
   { TY_IO, "<<",           BSH_RECV },
   { TY_IO, "flush",        BSH_RECV },
   { TY_IO, "binmode",      BSH_RECV },
@@ -5245,6 +5241,16 @@ int builtin_ops_share_check(void) {
 #undef BSS
   };
   int bad = 0, more = 0, unknown = 0;
+  for (int i = 0; i < BOP_NSHARE; i++) {
+    for (int j = i + 1; j < BOP_NSHARE; j++) {
+      if (bop_share_rows[i].fam == bop_share_rows[j].fam &&
+          sp_streq(bop_share_rows[i].name, bop_share_rows[j].name)) {
+        printf("DUP\t%d\t%s\t%s shadows %s\n", (int)bop_share_rows[i].fam, bop_share_rows[i].name,
+               bop_share_kind_name(bop_share_rows[i].share), bop_share_kind_name(bop_share_rows[j].share));
+        bad++;
+      }
+    }
+  }
   int count = (int)(sizeof specs / sizeof specs[0]);
   if (getenv("SPINEL_SHARE_CHECK_VERBOSE")) puts("comparison\tclass\tmethod\tshare-kind\targc/block/marker\tobserved R/S/Y/M\tallowed R/S/Y/M");
   for (int i = 0; i < count; i++)

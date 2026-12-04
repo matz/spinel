@@ -13152,6 +13152,10 @@ static sp_sym sp_thread_local_key(sp_RbVal k) {
   sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
   return (sp_sym)0;
 }
+/* A key of Data#with on a boxed receiver that the run computes
+   (`node.with(member => v)`): a Symbol, or a String naming the member its
+   Symbol does; any other key is CRuby's TypeError */
+static sp_sym sp_poly_with_key(sp_RbVal k) { return sp_thread_local_key(k); }
 /* A `**` operand of Data#with on a boxed receiver, bound into the override
    hash `h` over the keys before it, as a later key binds. A String key
    names the member its Symbol does; any other key is CRuby's TypeError. */

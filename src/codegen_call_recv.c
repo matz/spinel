@@ -20738,10 +20738,14 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
         const char *kn = kk == NK_SymbolNode ? nt_str(nt, key, "value") : kk == NK_StringNode ? nt_str(nt, key, "content") : NULL;
         int val = nt_ref(nt, els[e], "value");
         if (splat && val < 0) unsupported_feature(c, id, "Data#with with an anonymous `**`");
-        if (!splat && !kn) unsupported_feature(c, id, "Data#with with a computed key on a boxed receiver");
         if (val < 0) continue;
+        /* a key the run computes (`node.with(member => v)`) runs in its place,
+           before its value, and names the member its Symbol does, a String
+           as its Symbol (sp_poly_with_key: any other kind is CRuby's TypeError) */
+        int tk = !splat && !kn ? data_with_el_temp(c, key, b) : -1;
         int tv = data_with_el_temp(c, val, b);
         if (splat) buf_printf(b, " sp_poly_with_kw_merge(_t%d, _t%d);", th, tv);
+        else if (tk >= 0) buf_printf(b, " sp_SymPolyHash_set(_t%d, sp_poly_with_key(_t%d), _t%d);", th, tk, tv);
         else {
           buf_printf(b, " sp_SymPolyHash_set(_t%d, sp_sym_intern(", th);
           emit_str_literal(b, kn);

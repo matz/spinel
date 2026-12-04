@@ -40,6 +40,9 @@
 #  define TCPS_LISTEN 1
 #endif
 #endif
+#if defined(__FreeBSD__) || defined(__NetBSD__)
+#include <netinet/tcp_fsm.h>   /* TCPS_CLOSED / TCPS_LISTEN for the socket read probe */
+#endif
 #include <sys/un.h>
 #include <netdb.h>  /* gai_strerror for Socket::ResolutionError */
 #include <sys/time.h> /* utimes() for File.utime */
@@ -54,6 +57,11 @@
 #endif
 #include <poll.h>    /* POLLIN for the socket read park */
 #include <time.h>
+#if defined(__NetBSD__)
+/* NetBSD's fileno macro reads its argument twice: fileno(sp_io_use(f))
+   would take two uses */
+#undef fileno
+#endif
 
 /* Per-call "do not block" for send(2). Linux honours it; Darwin and the BSDs
    accept the flag and sleep anyway once the send buffer is full, which is why
@@ -77,6 +85,16 @@ static long sp_sock_room(int fd) {
 #if defined(SO_NWRITE)          /* Darwin: bytes not yet handed to the peer */
   len = sizeof queued;
   if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, &queued, &len) != 0) return -1;
+#elif (defined(__NetBSD__) || defined(__FreeBSD__)) && defined(FIONSPACE)   /* the free space itself */
+  int space = 0;
+  if (ioctl(fd, FIONSPACE, &space) != 0) return -1;
+  if (space <= 0) {
+    /* writable with no room: shut down for writing, or in error. The park
+       returns at once for such a socket, and send is what raises. */
+    struct pollfd wp; wp.fd = fd; wp.events = POLLOUT; wp.revents = 0;
+    if (poll(&wp, 1, 0) > 0) return -1;
+  }
+  queued = capacity - space;
 #elif defined(TIOCOUTQ)         /* Linux (SIOCOUTQ): same question, via ioctl */
   if (ioctl(fd, TIOCOUTQ, &queued) != 0) return -1;
 #else
@@ -1019,23 +1037,37 @@ void sp_io_wait_fd_readable(int fd) { sp_io_park_fd_readable(fd, NULL); }
 
 /* Does a read of this socket answer without waiting: bytes or the end of
    the stream, or ENOTCONN from a stream socket that was never connected or
-   is listening? Darwin's poll never reports such a socket readable, so the
-   park waited forever where the read raises at once (Linux's reports it
-   hung up). A TCP socket whose connect is in progress has no peer either
-   and waits. The probe asks the socket's state, which takes nothing from
-   it: a peek takes a pending error on Linux. */
+   is listening? Darwin's and the BSDs' poll never report such a socket
+   readable, so the park waited forever where the read raises at once
+   (Linux's reports it hung up). A TCP socket whose connect is in progress
+   has no peer either and waits. The probe asks the socket's state, which
+   takes nothing from it: a peek takes a pending error on Linux. */
 static int sp_sock_read_answers_now(int fd) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)
   struct pollfd rp; rp.fd = fd; rp.events = POLLIN; rp.revents = 0;
   if (SP_SIG_BLOCKING(poll(&rp, 1, 0)) > 0) return 1;
+#if defined(__APPLE__)
   struct tcp_connection_info ti; socklen_t til = sizeof ti;
   if (getsockopt(fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &ti, &til) == 0)
+#else
+  struct tcp_info ti; socklen_t til = sizeof ti;
+  if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &til) == 0)
+#endif
     return ti.tcpi_state == TCPS_CLOSED || ti.tcpi_state == TCPS_LISTEN;
   /* a Unix stream socket connects at once: no peer is no connection */
   int type = 0; socklen_t tl = sizeof type;
   if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &tl) != 0 || type != SOCK_STREAM) return 0;
   struct sockaddr_storage ss; socklen_t sl = sizeof ss;
   return getpeername(fd, (struct sockaddr *)&ss, &sl) != 0 && errno == ENOTCONN;
+#elif defined(__OpenBSD__)
+  /* OpenBSD has no TCP_INFO. Its peek answers ENOTCONN for a socket neither
+     connected nor connecting, and leaves a pending error where it is
+     (Linux's takes it) */
+  char c;
+  ssize_t pk = SP_SIG_BLOCKING(recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT));
+  if (pk == 0) return 1;   /* end of stream: the read returns at once */
+  if (pk > 0) return 0;    /* queued bytes: poll applies SO_RCVLOWAT */
+  return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
 #else
   (void)fd;
   return 0;

@@ -371,8 +371,15 @@ static int super_modifier_in_expression(const NodeTable *nt, const int *par, int
 
 /* Is def node d an instance method's initialize, whose last value `new`
    drops? */
-static int def_drops_value(const NodeTable *nt, int d) {
-  return nt_ref(nt, d, "receiver") < 0 && is_initialize_name(nt_str(nt, d, "name"));
+static int def_drops_value(Compiler *c, int d) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, d, "receiver") >= 0 || !is_initialize_name(nt_str(nt, d, "name"))) return 0;
+  int si = elab_def_scope_of(c, d);
+  if (si > 0 && si < c->nscopes) return !c->scopes[si].is_cmethod;
+  int body = nt_ref(nt, d, "body");
+  const Scope *sc = body >= 0 ? comp_scope_of(c, body) : NULL;
+  if (sc && sc->def_node == d) return !sc->is_cmethod;
+  return 1;
 }
 
 /* Is node v's value used? A statement list, a branch, a begin and a rescue
@@ -398,7 +405,7 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
        lambda's return and another method's hand the value on. */
     for (int q = par[up.parent]; q >= 0; q = par[q]) {
       if (nt_kind(nt, q) == NK_LambdaNode) return 1;
-      if (nt_kind(nt, q) == NK_DefNode) return !def_drops_value(nt, q);
+      if (nt_kind(nt, q) == NK_DefNode) return !def_drops_value(c, q);
     }
     return 0;
   case VPU_ENDED:
@@ -410,7 +417,7 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
   int p = up.parent;
   switch (nt_kind(nt, p)) {
   case NK_DefNode:
-    return !def_drops_value(nt, p);
+    return !def_drops_value(c, p);
   case NK_DefinedNode:   /* defined?(x) asks about x and never runs it */
     return 0;
   case NK_CallNode: {   /* ...nor does respond_to? run the probes it keeps (desugar_respond_to_probe) */

@@ -32859,6 +32859,9 @@ static void mark_nullable_int_locals(Compiler *c) {
      only thing the check is here to catch. */
   long rounds_max = c->nscopes + 2 + c->ngvars;
   for (int s = 0; s < c->nscopes; s++) rounds_max += c->scopes[s].nlocals;
+  /* a class variable's slot flips too: `@@a = @@b` and `class_variable_set`
+     chains written in reverse order advance one slot per round */
+  for (int k = 0; k < c->nclasses; k++) rounds_max += c->classes[k].ncvars;
   int converged = 0;
   block_sites_index(c);   /* the block arm reads each method's yields */
   int nimeth = 0;
@@ -33508,6 +33511,21 @@ static void mark_nullable_int_locals(Compiler *c) {
       if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
       if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
       if (nullable_int_value(c, v)) { ci->cvar_nullable_int[cv] = 1; changed = 1; }
+    }
+    /* ... and `K.class_variable_set(:@@x, v)` with the name written out
+       (the slot infer_cvar_types declares for it) */
+    for (int id = an_calls_named_first(c, "class_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+      int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+      int cci = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? const_node_class_index(c, recv) : -1;
+      int an; const int *av = nt_call_args(nt, id, &an);
+      NodeKind ak = cci >= 0 && an == 2 && av ? nt_kind(nt, av[0]) : NK_NilNode;
+      const char *cvn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                      : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (!cvn || !cvar_name_ok(cvn)) continue;
+      ClassInfo *ci = &c->classes[comp_cvar_owner(c, cci, cvn)];
+      int cv = comp_cvar_index(ci, cvn);
+      if (cv < 0 || ci->cvar_nullable_int[cv] || !ty_is_int_or_float(ci->cvar_types[cv])) continue;
+      if (nullable_int_value(c, av[1])) { ci->cvar_nullable_int[cv] = 1; changed = 1; }
     }
     /* `@@x ||= v` reads the slot before any write set it: that read is nil,
        so the slot holds a nil (the `||=` / `&&=` test is on it) */

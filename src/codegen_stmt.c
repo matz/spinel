@@ -18781,10 +18781,15 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
   emit_indent(b, indent);
   /* a value nobody reads is never unwrapped: `a[-100]` alone must not raise
      the TypeError sp_oint_arg carries for a plain read; a call whose value is
-     dropped (an_node_dropped) is emitted for its effect */
+     dropped (an_node_dropped) is emitted for its effect. An assignment to an
+     attribute here is thrown away too, a void method's last statement
+     included (`K.x = nil` in `def self.clear; K.x = nil; end`): it is
+     emitted under the discarded view, so the writer's nil is not unwrapped
+     into a TypeError. */
   { Repr r = repr_of(c, id);
     if (r.opt_producer) { buf_puts(b, "(void)("); emit_oint_expr(c, id, r.as_ty, b); buf_puts(b, ")"); }
     else if (an_node_dropped(c, id)) emit_expr_for_effect(c, id, b);
+    else if (nt_attr_write(nt, id)) { int ve = effect_view_open(c, id); emit_expr(c, id, b); effect_view_close(c, ve); }
     else emit_expr(c, id, b); }
   buf_puts(b, ";\n");
   return 1;

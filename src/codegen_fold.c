@@ -9874,7 +9874,7 @@ static void emit_arg_temp(Compiler *c, int v) {
       emit_native_string_handle(c, tail, &handle);
       int t = ++g_tmp;
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n",
+      buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n",
                  t, handle.p ? handle.p : "NULL", t);
       free(handle.p);
       if (at == TY_STRBUF) ran_first_bind_o(v, t, t, 0);

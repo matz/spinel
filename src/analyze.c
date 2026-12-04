@@ -44172,8 +44172,9 @@ static void an_phase_post_fixpoint(Compiler *c) {
       TyKind t = cl->ivar_types[iv];
       /* TY_INT is exempt: the generated constructor already seeds int ivars
          with their nil bit set (emit_ivar_nil_inits), so a pre-write read is nil
-         through the nullable-int machinery without widening to poly. */
-      if (t != TY_FLOAT && t != TY_STRING &&
+         through the nullable-int machinery without widening to poly. So is
+         TY_STRING: its field is the String's handle, NULL (nil) until written. */
+      if (t != TY_FLOAT &&
           t != TY_SYMBOL && t != TY_BOOL) continue;
       ivar_set_type(cl, iv, TY_POLY);
       ivar_backstop_changed = 1;

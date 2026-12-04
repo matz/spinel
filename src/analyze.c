@@ -15085,17 +15085,12 @@ static void an_enum_each_hop_unwrap_late(Compiler *c) {
   }
 }
 
-/* Does class cid's helper hname (synth_enum_stream) serve call id? An #each
-   that takes its block as a parameter may be a function of its own taking
-   the block as a proc (a walk that hands it to the children's #each), and a
-   yield in the helper's block given to it then has no block to reach: such
-   a class keeps the materialized array. */
-static int scope_calls_itself(Compiler *c, int mi);
+/* Does class cid's helper hname (synth_enum_stream) serve call id: the
+   class has it and an #each it drives? */
 static int enum_stream_serves(Compiler *c, int id, int cid, const char *hname) {
   if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_struct) return 0;
-  if (call_target(c, id, cid, hname, CT_METHODS, NULL) < 0) return 0;
-  int es = call_target(c, id, cid, "each", CT_METHODS, NULL);
-  return es >= 0 && !c->scopes[es].blk_param && !scope_calls_itself(c, es);
+  return call_target(c, id, cid, hname, CT_METHODS, NULL) >= 0 &&
+         call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0;
 }
 /* A block form of select, map and their kin (enum_stream_kind) called on an
    object of class cid takes the class's streaming helper (synth_enum_stream):

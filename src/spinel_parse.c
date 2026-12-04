@@ -4352,59 +4352,18 @@ static const char *sp_package_feature(const char *lib_name) {
 
 /* ---- Plain require resolution ---- */
 static void sp_lib_dir(const char *exe_path, char *lib_dir, size_t lib_dir_n);
+/* ---- builtins/: pre-generated boot entry names and container method names ----
+   Generated from builtins/ and src/package_facts.inc by tools/gen_boot_tables.rb
+   so compiling a program does not speculatively read and parse ~20 library files. */
+#include "boot_tables.inc"
+
 /* ---- builtins/: the core methods written in Ruby ----
-   The names builtins/enumerable.rb defines, read once: the analyzer rewrites
-   a call to one of them on an Enumerable receiver into a call of the
-   top-level function the definition becomes (desugar_builtins). */
+   The names builtins/enumerable.rb defines: the analyzer rewrites a call to
+   one of them on an Enumerable receiver into a call of the top-level
+   function the definition becomes (desugar_builtins). Stored as a heap copy
+   so analyze_desugar.c can append user-defined Enumerable methods. */
 char **sp_builtin_enum_names = NULL;
 int sp_builtin_enum_names_n = 0;
-
-/* Collect instance method names defined directly inside a top-level
-   class/module container in a builtins/ .rb file using Prism's AST. */
-typedef struct {
-  const pm_parser_t *parser;
-  char ***names_out;
-  int *names_n_out;
-  int container_depth;
-} SpBuiltinDefScan;
-static bool sp_builtin_def_visit(const pm_node_t *n, void *data) {
-  SpBuiltinDefScan *s = (SpBuiltinDefScan *)data;
-  pm_node_type_t t = PM_NODE_TYPE(n);
-  if (t == PM_CLASS_NODE || t == PM_MODULE_NODE) {
-    s->container_depth++;
-    pm_visit_child_nodes(n, sp_builtin_def_visit, s);
-    s->container_depth--;
-    return false;
-  }
-  if (t == PM_DEF_NODE) {
-    const pm_def_node_t *d = (const pm_def_node_t *)n;
-    if (s->container_depth == 1 && !d->receiver && d->name) {
-      const pm_constant_t *c = sp_pm_constant(s->parser, d->name);
-      char *nm = (char *)sp_xmalloc(c->length + 1);
-      memcpy(nm, c->start, c->length);
-      nm[c->length] = '\0';
-      *s->names_out = (char **)sp_xrealloc(*s->names_out, sizeof(char *) * (size_t)(*s->names_n_out + 1));
-      (*s->names_out)[(*s->names_n_out)++] = nm;
-    }
-    return false;   /* do not descend into nested defs */
-  }
-  return true;
-}
-static void sp_builtin_names_from_into(const char *content, char ***names_out, int *names_n_out) {
-  pm_parser_t parser;
-  sp_pm_parser_init(&parser, content, strlen(content), NULL);
-  pm_node_t *root = pm_parse(&parser);
-  if (root) {
-    SpBuiltinDefScan scan = { &parser, names_out, names_n_out, 0 };
-    pm_visit_node(root, sp_builtin_def_visit, &scan);
-    pm_node_destroy(&parser, root);
-  }
-  pm_parser_free(&parser);
-}
-
-static void sp_builtin_names_from(const char *content) {
-  sp_builtin_names_from_into(content, &sp_builtin_enum_names, &sp_builtin_enum_names_n);
-}
 
 /* ---- builtins/: the other containers (Integer, Float, Comparable, Monitor) ----
    Same load-if-mentioned idea as enumerable.rb above, generalized to a
@@ -4420,16 +4379,18 @@ static void sp_builtin_names_from(const char *content) {
 typedef struct {
   const char *file;   /* "builtins/integer.rb" */
   const char *req;    /* the require name: "builtins/integer" */
-  char **names;
+  const char *const *gen_names;
+  int gen_names_n;
+  const char *const *names;
   int names_n;
-  int scanned;         /* the file load was attempted (found or not) */
+  int scanned;         /* the file presence check was attempted */
 } SpBuiltinExtra;
 
 static SpBuiltinExtra sp_builtin_extras[] = {
-  { "builtins/integer.rb", "builtins/integer", NULL, 0, 0 },
-  { "builtins/float.rb", "builtins/float", NULL, 0, 0 },
-  { "builtins/comparable.rb", "builtins/comparable", NULL, 0, 0 },
-  { "builtins/monitor.rb", "builtins/monitor", NULL, 0, 0 },
+  { "builtins/integer.rb", "builtins/integer", sp_gen_builtin_defs_integer, SP_GEN_BUILTIN_DEFS_INTEGER_N, NULL, 0, 0 },
+  { "builtins/float.rb", "builtins/float", sp_gen_builtin_defs_float, SP_GEN_BUILTIN_DEFS_FLOAT_N, NULL, 0, 0 },
+  { "builtins/comparable.rb", "builtins/comparable", sp_gen_builtin_defs_comparable, SP_GEN_BUILTIN_DEFS_COMPARABLE_N, NULL, 0, 0 },
+  { "builtins/monitor.rb", "builtins/monitor", sp_gen_builtin_defs_monitor, SP_GEN_BUILTIN_DEFS_MONITOR_N, NULL, 0, 0 },
 };
 #define SP_BUILTIN_EXTRA_N ((int)(sizeof(sp_builtin_extras) / sizeof(sp_builtin_extras[0])))
 
@@ -5246,7 +5207,9 @@ typedef struct {
   char path[1024];     /* its file */
   int tier;            /* sp_lib_lookup's (SP_LIB_PACKAGE for an add-on) */
   const char *rides;   /* an add-on: the require that makes it available ("time") */
-  SpNames entry;       /* its entry names */
+  SpNames entry;       /* dynamically scanned entry names (fallback only) */
+  const char *const *static_entry;   /* pre-generated entry names from boot_tables.inc */
+  int static_entry_n;
   int loaded;
 } SpBootLib;
 
@@ -5269,9 +5232,17 @@ static int sp_boot_lib_find(SpLoadGraph *g, const char *lib, SpBootLib *out) {
   return out->tier != SP_LIB_NONE;
 }
 
-/* Library `b`'s entry names, read from its file's tree: 0 when it cannot
-   be read or does not parse */
+/* Library `b`'s entry names: served from the pre-generated boot_tables.inc
+   without reading or parsing the file, falling back to parsing on disk only
+   for a new local library not yet in the generated table. */
 static int sp_boot_lib_read(SpBootLib *b) {
+  for (int i = 0; i < SP_GEN_BOOT_TABLES_N; i++) {
+    if (strcmp(sp_gen_boot_tables[i].lib, b->lib) == 0) {
+      b->static_entry = sp_gen_boot_tables[i].entries;
+      b->static_entry_n = sp_gen_boot_tables[i].n;
+      return 1;
+    }
+  }
   char *text = read_file(b->path);
   if (!text) return 0;
   pm_parser_t bp;
@@ -6551,8 +6522,10 @@ static void sp_graph_addon_load(SpLoadGraph *g, const SpBootLib *b) {
 /* Does the program name what library `b` defines? `facts` are the names of
    every file read so far; `dyn` says its literals count as names too. */
 static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
-  for (int i = 0; i < b->entry.n; i++) {
-    const char *e = b->entry.v[i];
+  const char *const *ev = b->static_entry ? b->static_entry : (const char *const *)b->entry.v;
+  int en = b->static_entry ? b->static_entry_n : b->entry.n;
+  for (int i = 0; i < en; i++) {
+    const char *e = ev[i];
     if (sp_names_has(facts, e)) return 1;
     if (dyn && e[0] != 'l') {
       char k[300];
@@ -6830,16 +6803,18 @@ static void sp_graph_builtin_names(const char *lib_dir) {
   char found[1024];
   if (sp_builtin_enum_names_n == 0 &&
       sp_lib_lookup(lib_dir, "builtins/enumerable", found, sizeof found) == SP_LIB_BUILTIN) {
-    char *text = read_file(found);
-    if (text) { sp_builtin_names_from(text); free(text); }
+    sp_builtin_enum_names = (char **)sp_xmalloc(sizeof(char *) * (size_t)SP_GEN_BUILTIN_DEFS_ENUM_N);
+    for (int i = 0; i < SP_GEN_BUILTIN_DEFS_ENUM_N; i++)
+      sp_builtin_enum_names[i] = sp_xstrdup(sp_gen_builtin_defs_enum[i]);
+    sp_builtin_enum_names_n = SP_GEN_BUILTIN_DEFS_ENUM_N;
   }
   for (int i = 0; i < SP_BUILTIN_EXTRA_N; i++) {
     SpBuiltinExtra *bf = &sp_builtin_extras[i];
     if (bf->scanned) continue;
     bf->scanned = 1;
     if (sp_lib_lookup(lib_dir, bf->req, found, sizeof found) != SP_LIB_BUILTIN) continue;
-    char *text = read_file(found);
-    if (text) { sp_builtin_names_from_into(text, &bf->names, &bf->names_n); free(text); }
+    bf->names = bf->gen_names;
+    bf->names_n = bf->gen_names_n;
   }
 }
 

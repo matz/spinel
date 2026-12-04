@@ -1320,7 +1320,7 @@ static inline void cg_prog_flags_reset(void) {
    call here. Its plain form enters the runtime through the `_own` wrapper,
    and a block form (emit_gsub_block_expr) answers with the C local that
    says whether its loop found a match. */
-typedef struct { int id, tm; } CgSubBang;
+typedef struct { int id, tm, chk_id, tsb, tob, tsml; } CgSubBang;
 extern CgSubBang g_sub_bang;
 #define g_sub_bang_id (g_sub_bang.id)
 #define g_sub_bang_tm (g_sub_bang.tm)

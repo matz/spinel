@@ -30977,30 +30977,11 @@ static int emit_nil_target_route(Compiler *c, int id, int r, Buf *b, const char 
   emit_strbuf_handle_of(c, r, &hb);
   g_pre = sv;
   int th = ++g_tmp;
-  int has_blk = nt_ref(c->nt, id, "block") >= 0;
   if (op.p) buf_puts(b, op.p);
   buf_puts(b, lead);
   buf_printf(b, "sp_String * _t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);", th, hb.p, th);
-  if (has_blk) {
-    /* snapshot the bytes only for a call with a block of its own (the block
-       can change the String); a mark left by an enclosing call's block is
-       not this call's */
-    int t = ++g_tmp;
-    buf_printf(b, " const char * _t%d = ", t);
-    int held = g_one_held;
-    g_one_held = 1;
-    str_read_handle_tmp(b, th);
-    g_one_held = held;
-    buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
-    buf_puts(b, *lead ? "\n" : " ");
-    ran_first_bind(r, t, th);
-    free(hb.p); free(op.p);
-    return t;
-  }
-  /* Without a block, defer reading the handle's bytes until the point of use
-     so later arguments that grow the String cannot leave a stale pointer. */
   buf_puts(b, *lead ? "\n" : " ");
-  ran_first_bind_read(r, th);
+  if (nt_ref(c->nt, id, "block") < 0) ran_first_bind_read(r, th);
   free(hb.p); free(op.p);
   return th;
 }
@@ -31112,6 +31093,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     rest_runs = !held_whole && subtree_has_side_effect(c, la_av[i]);
   }
   *held = -1;
+  int recv_route_th = -1;
   for (int i = 0; i < n; i++) {
     Buf ob, op;
     /* --share-strings: a receiver that is a route over a shared String
@@ -31119,7 +31101,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        mutator then changes (strbuf_recv_handle reads it) */
     if (node[i] == r && (ty_is_string(ty[i]))) {
       int t = emit_nil_target_route(c, id, r, b, lead);
-      if (t >= 0) { snprintf(rtext, sizeof rtext, "_t%d", t); continue; }
+      if (t >= 0) { recv_route_th = t; snprintf(rtext, sizeof rtext, "_t%d", t); continue; }
     }
     /* An argument that is a shared String's handle (a slot's, a reader's)
        is held as the handle, and read from it: held as its value form, a
@@ -31218,6 +31200,21 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     int tok = view_push_head_held(c, node[i]);
     if (*held < 0) *held = tok;
     if (node[i] == r) snprintf(rtext, sizeof rtext, "_t%d", t);
+  }
+  /* For a call with a block of its own, snapshot the receiver's bytes AFTER
+     the call's arguments have run so argument side effects on the receiver
+     are visible, while the block cannot mutate the bytes read by the call. */
+  if (recv_route_th >= 0 && nt_ref(nt, id, "block") >= 0) {
+    int t = ++g_tmp;
+    buf_puts(b, lead);
+    buf_printf(b, "const char * _t%d = ", t);
+    int held0 = g_one_held;
+    g_one_held = 1;
+    str_read_handle_tmp(b, recv_route_th);
+    g_one_held = held0;
+    buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
+    buf_puts(b, *lead ? "\n" : " ");
+    ran_first_bind(r, t, recv_route_th);
   }
   if (rout) snprintf(rout, rcap, "%s", rtext);
   if (!test) { nil_operands_free(&ops); return; }

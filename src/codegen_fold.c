@@ -2171,6 +2171,11 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   else { buf_puts(&vb, "SP_STR_B("); emit_iter_step_tail(c, &st, &vb); buf_puts(&vb, ")"); }
   g_indent = save;
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_bin(_t%d, %s);\n", tout, vb.p ? vb.p : "\"\""); free(vb.p);
+  if (!once && g_sub_bang.chk_id == id) {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
+               g_sub_bang.tsb, g_sub_bang.tob, g_sub_bang.tsb, g_sub_bang.tsml);
+  }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_n(_t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, tpos, tme, tslen, tpos, tme);
@@ -13040,9 +13045,20 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
        unspecified (gcc walks it right to left). Once two arguments can observe
        each other's side effects, every one of them but the last has to be
        sequenced into a temp -- including scalars, which need no root. */
-    int last_se = -1, n_se = 0, hoisted_str = 0;
-    for (int k = 0; k < pos_argc && k < m->nparams; k++)
+    int last_se = -1, n_se = 0, last_root = -1, hoisted_str = 0;
+    for (int k = 0; k < pos_argc && k < m->nparams; k++) {
       if (subtree_has_side_effect(c, argv[k])) { last_se = k; n_se++; }
+      Repr rk = repr_of(c, argv[k]);
+      TyKind atk = repr_handle_apart(rk) ? TY_STRING : rk.as_ty;
+      NodeKind akk = nt_kind(nt, argv[k]);
+      if ((atk == TY_POLY || needs_root(atk) || atk == TY_STR_RANGE) &&
+          akk != NK_SplatNode && akk != NK_LocalVariableReadNode &&
+          akk != NK_InstanceVariableReadNode && akk != NK_ConstantReadNode &&
+          akk != NK_SelfNode && akk != NK_NilNode && akk != NK_StringNode &&
+          !arg_ran_first(argv[k], argov_saved) && !view_held(argv[k]) &&
+          subtree_allocates(c, argv[k]))
+        last_root = k;
+    }
     for (int k = 0; k < pos_argc && k < m->nparams; k++) {
       argov_reserve();   /* past MAX_ARG_OVERRIDE arguments too */
       Repr r = repr_of(c, argv[k]);
@@ -13056,7 +13072,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
          slot below, which coerces it to the parameter's type. */
       int has_storage = ty_is_object(at) || c_type_name(at) != NULL;
       int seq = (has_storage &&
-                 ((n_se >= 2 && k < last_se && subtree_has_side_effect(c, argv[k])) ||
+                 ((((n_se >= 2 && k < last_se) || k < last_root) && subtree_has_side_effect(c, argv[k])) ||
                   (hoisted_str && k <= last_se)));
       /* a String Range is two Strings by value, each rooted as a local's are */
       int root = (at == TY_POLY || needs_root(at) || at == TY_STR_RANGE);

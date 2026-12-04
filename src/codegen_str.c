@@ -108,7 +108,7 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
      (`env[node.name]`). */
   int fv = nt_paren_single(c->nt, v), falloc = 0, fd = -1;
   if (fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc)
-    fd = view_push_repr(c, fv, VR_HANDLE_DEMAND, 1);
+    fd = view_push(c, fv, TY_STRBUF);
   /* (the field's handle off a receiver that is a pure read allocates
      nothing: no temp) */
   int temp = (fd >= 0 && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;

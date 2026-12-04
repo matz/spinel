@@ -27711,6 +27711,7 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
   int pn = -1;
   int lone_req = 0;   /* |x| */
   int lone_rest = -1; /* |*r| */
+  int req0 = -1;      /* the |x| parameter's node */
   const char *xn = NULL;
   if (bp >= 0 && nt_kind(nt, bp) == NK_NumberedParametersNode)
     lone_req = nt_int(nt, bp, "maximum", 0) == 1;
@@ -27726,6 +27727,7 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
     if (P == 1 && rest < 0 && nt_kind(nt, pre[0]) == NK_RequiredParameterNode) {
       lone_req = 1;
       xn = nt_str(nt, pre[0], "name");
+      req0 = pre[0];
     }
     else if (P == 0 && rest >= 0 && nt_kind(nt, rest) == NK_RestParameterNode) {
       const char *rn = nt_str(nt, rest, "name");
@@ -27745,6 +27747,10 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
                    bs_if(&b, bs_len_gt(&b, an, 1), &two, 1, &one, 1) };
     int nbody = bs_stmts(&b, pro, 2);
     if (!b.ok || nbody < 0) return;
+    /* (the block as it was, for enum_hop_view_undo: ids, not refs, so no
+       walk takes them for the block's children) */
+    nt_node_set_int(nt, blk, "spa_req0", req0 + 1);
+    nt_node_set_int(nt, blk, "spa_body0", nt_ref(nt, blk, "body") + 1);
     nt_node_set_ref(nt, blk, "body", nbody);
   }
   else if (lone_rest >= 0) {
@@ -27753,6 +27759,7 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
     if (req < 0) return;
     nt_node_set_str(nt, req, "name", nt_str(nt, lone_rest, "name"));
     nt_local_facts_from(nt, req, lone_rest);   /* the rest parameter's variable, now a required one */
+    nt_node_set_int(nt, blk, "spa_rest0", lone_rest + 1);
     nt_node_set_ref(nt, pn, "rest", -1);
   }
   else if (lone_req) {
@@ -27767,6 +27774,35 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
   LocalVar *lv = scope_local_intern(bs, nt_str(nt, req, "name"));
   if (lv) lv->is_block_param = 1;
   if (mn && xn) scope_local_intern(bs, xn);
+}
+
+/* The block of call id as it was before enum_hop_yield_view shaped it for
+   its hop's "args" view: the hop is gone (enum_each_hop_unwrap), and the
+   boxed walk that takes the call hands the block one value per step, as
+   it did before the shaping. 1 when it restored one. */
+int enum_hop_view_undo(Compiler *c, int id, int hop) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *view = hop >= 0 ? nt_str(nt, hop, "enum_yield_view") : NULL;
+  int blk = nt_ref(nt, id, "block");
+  if (!view || !sp_streq(view, "args") || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int req0 = (int)nt_int(nt, blk, "spa_req0", 0) - 1, body0 = (int)nt_int(nt, blk, "spa_body0", 0) - 1;
+  int rest0 = (int)nt_int(nt, blk, "spa_rest0", 0) - 1;
+  if (pn < 0 || (rest0 < 0 && (req0 < 0 || body0 < 0))) return 0;
+  if (rest0 >= 0) {
+    nt_node_set_arr(nt, pn, "requireds", NULL, 0);
+    nt_node_set_ref(nt, pn, "rest", rest0);
+  }
+  else {
+    nt_node_set_arr(nt, pn, "requireds", &req0, 1);
+    nt_node_set_ref(nt, blk, "body", body0);
+  }
+  nt_node_set_int(nt, blk, "spa_req0", 0);
+  nt_node_set_int(nt, blk, "spa_body0", 0);
+  nt_node_set_int(nt, blk, "spa_rest0", 0);
+  nt_node_set_str(nt, hop, "enum_yield_view", "first");
+  return 1;
 }
 
 /* `case x when 0..0.05`, `(..2.5) === x`: a range literal that only matches

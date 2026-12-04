@@ -1,0 +1,6 @@
+class C
+  @items: Array[Integer]
+end
+module M
+  def items: () -> Array[String]
+end

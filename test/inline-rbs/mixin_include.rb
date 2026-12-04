@@ -1,7 +1,7 @@
+# spinel: not-cruby -- the false annotation is applied and refused
 # A method of a module that is mixed in runs as a copy made for each class
-# that includes the module, and no signature reaches the copies: --rbs seeds
-# the module's own method, which is copied away. The annotation is reported
-# and ignored whole, the same effect as the equivalent --rbs signature.
+# that includes the module, and the signature goes with each copy, as the
+# equivalent --rbs signature does. A false one is refused at the call.
 module Greeter
   #: (String) -> String
   def twice(n) = n * 2

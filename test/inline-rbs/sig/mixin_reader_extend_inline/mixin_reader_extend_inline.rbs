@@ -1,0 +1,3 @@
+module M
+  def items: () -> Array[String]
+end

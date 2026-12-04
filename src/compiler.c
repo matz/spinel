@@ -633,6 +633,7 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->rbs_pin_ivars, ci->n_rbs_pin_ivars);
   free_str_vec(ci->rbs_orig_ivars, ci->n_rbs_orig_ivars);
   free(ci->rbs_orig_ivar_types);
+  free(ci->rbs_orig_ivar_cls);
   free_str_vec(ci->cvars, ci->ncvars);
   free((TyKind *)ci->cvar_types);
   free(ci->cvar_nullable_int);

@@ -1,5 +1,5 @@
-# A true signature on a mixed-in module's method is reported too: the rule is
-# about where the method runs, not whether the annotation is right.
+# A true signature on a mixed-in module's method applies to the copy each
+# including class runs, with no diagnostic.
 module Greeter
   #: (String) -> String
   def twice(s) = s * 2

@@ -9,3 +9,14 @@ p k.new(4).v
 l.call
 p K.new(1).v
 p k.new(4).v
+
+S = Struct.new(:x)
+class << S
+  define_method(:new) { |x| x + 1 }
+end
+p S.new(2)
+
+class E; attr_reader :v; def initialize(x = 0) = @v = x; end
+END { p E.new(2).v }
+le = -> { class E; def self.new(x) = super(x * 5); end }
+le.call

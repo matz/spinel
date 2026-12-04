@@ -7151,15 +7151,16 @@ static int entry_end_finds(Compiler *c, int e) {
    answers it where the call runs). Not one no def makes (define_singleton_method), which the record does not see,
    nor a def at no point the record holds no version of. *unknown: the record proves neither made nor absent. */
 static int ct_cmethod_made_at(Compiler *c, int id, int ci, const char *nm, int t, int *unknown) {
-  int dn = c->scopes[t].def_node, ver = elab_history_holds_scope(c, c->scopes[t].class_id, 1, nm, t) == 1;
+  int dn = c->scopes[t].def_node, is_def = nt_kind(c->nt, dn) == NK_DefNode;
+  int ver = elab_history_holds_scope(c, c->scopes[t].class_id, 1, nm, t) == 1;
   if (unknown) *unknown = 1;
-  if (nt_kind(c->nt, dn) != NK_DefNode || (!ver && elab_point_of(c, dn).region < 0)) return t;
+  if ((!is_def && !c->classes[ci].is_struct) || (is_def && !ver && elab_point_of(c, dn).region < 0)) return t;
   int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, nm, 1, 1), absent = at == ELAB_NO;
   /* (the window, of a version only: where the record holds the def as no version, a state without it is not one
      where it is absent) */
   int made = at == ELAB_YES || (ver && cplan_window_version(c, id, ci, nm, 1, 0) == t);
   const LrDef *ds[2];
-  if (ver && !made && !absent) absent = elab_call_span(c, id, ci, nm, 1, 0, NULL, ds, 2) == 1 && !ds[0];
+  if (ver && !made && !absent) absent = elab_call_span(c, id, ci, nm, 1, ct_after_point(c, id), NULL, ds, 2) == 1 && !ds[0];
   if (framed) elab_plan_leave(c);
   if (unknown) *unknown = !made && !absent;
   return absent ? -1 : t;

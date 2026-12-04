@@ -820,6 +820,11 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
        because the exit code is the same regardless of exec failure
        reason. */
     close(err_pipe[0]);
+    /* the child starts with SIGPIPE at its default, though the parent
+       started with it ignored, as CRuby's spawn child does */
+#ifdef SIGPIPE
+    signal(SIGPIPE, SIG_DFL);
+#endif
     /* (IO.pipe's read end is O_NONBLOCK: on EAGAIN, poll and read again) */
     if (hold_fd >= 0) for (char c;;) {
       if (read(hold_fd, &c, 1) >= 0) break;

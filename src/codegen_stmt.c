@@ -18297,9 +18297,12 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
   if (emit_arysub_call_stmt(c, id, b, indent)) return 1;   /* #7449 */
   /* Reflection-mutation calls (remove_method/undef_method/remove_class_variable)
      in a class body are otherwise dropped silently; report the documented
-     limit instead of pretending they took effect (#2954, #2955). */
+     limit instead of pretending they took effect (#2954, #2955). A versioned
+     method-body remove_method / undef_method runs its cell check and update. */
   {
     const char *rnm = nt_str(nt, id, "name");
+    if (rnm && (sp_streq(rnm, "remove_method") || sp_streq(rnm, "undef_method")) &&
+        emit_body_remove_undef(c, id, b, indent, 0)) return 1;
     if (rnm && (sp_streq(rnm, "remove_method") || sp_streq(rnm, "undef_method") ||
                 sp_streq(rnm, "remove_class_variable")) &&
         diagnose_unsupported_call(c, id)) return 1;
@@ -21418,7 +21421,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     emit_sg_activate(c, id, nt_ref(c->nt, id, "receiver"), b, indent);
     return;
   }
-  if (ty_k == NK_UndefNode)  { return; } /* resolved at scan time */
+  if (ty_k == NK_UndefNode)  { emit_body_remove_undef(c, id, b, indent, 0); return; } /* body undef or scan-time */
   if (ty_k == NK_AliasGlobalVariableNode) { return; } /* resolved at scan time */
   if (ty_k == NK_PreExecutionNode || ty_k == NK_PostExecutionNode) { return; } /* hoisted separately */
 

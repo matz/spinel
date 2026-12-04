@@ -1694,6 +1694,9 @@ int emit_call_kernel_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     buf_printf(b, " _t%d; })", ta);
     return 1;
   }
+  if ((is_remove_method_name(name) || is_undef_method_name(name)) &&
+      emit_body_remove_undef(c, id, b, 0, 1))
+    return 1;
 
   return 0;
 }

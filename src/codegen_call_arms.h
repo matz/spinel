@@ -209,6 +209,10 @@ int emit_vis_cell_write(Compiler *c, int id, Buf *b);
    of a class's body (a bare statement), which tests only the names the call
    plan's cells decide */
 int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b);
+/* Emit runtime presence check (raising NameError when absent) and version-cell
+   write for a versioned method-body remove_method, undef_method, or `undef`.
+   Returns 1 if handled, 0 otherwise. */
+int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr);
 int respond_to_user_defined(Compiler *c, int id, int recv);
 extern const char *const respond_universal[];
 extern const char *const respond_universal_all[]; /* public and private */

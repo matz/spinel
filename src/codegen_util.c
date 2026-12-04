@@ -3528,10 +3528,11 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
   else snprintf(buf, cap, "%s%s_sp_set_%s = TRUE;", obj, acc, iv);
   return buf;
 }
-/* Does the program ask `defined?(@x)` of ivar `nm` ("@x") anywhere? Only
-   such a name's class-level slots (civ_<C>_<x>) carry a civ_<C>_<x>__set
-   flag: a class-level slot starts nil and can be stored nil, so set or not
-   is not in its value. The names are gathered once per node table. */
+/* Does the program ask `defined?(@x)` of ivar `nm` ("@x") anywhere, or
+   `instance_variable_defined?(:@x)`? Only such a name's class-level slots
+   (civ_<C>_<x>) carry a civ_<C>_<x>__set flag: a class-level slot starts
+   nil and can be stored nil, so set or not is not in its value. The names
+   are gathered once per node table. */
 int civ_defined_probed(Compiler *c, const char *nm) {
   static const NodeTable *seen_nt;
   static int seen_count = -1;
@@ -3544,9 +3545,18 @@ int civ_defined_probed(Compiler *c, const char *nm) {
     free(names);
     names = NULL; nnames = 0;
     int cap = 0;
-    NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
-      int v = nt_ref(nt, d, "value");
-      const char *vn = v >= 0 && nt_kind(nt, v) == NK_InstanceVariableReadNode ? nt_str(nt, v, "name") : NULL;
+    for (int d = 0; d < nt->count; d++) {
+      NodeKind dk = nt_kind(nt, d);
+      const char *vn = NULL;
+      if (dk == NK_DefinedNode) {
+        int v = nt_ref(nt, d, "value");
+        vn = v >= 0 && nt_kind(nt, v) == NK_InstanceVariableReadNode ? nt_str(nt, v, "name") : NULL;
+      }
+      else if (dk == NK_CallNode && nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "instance_variable_defined?")) {
+        int ac; const int *av = nt_call_args(nt, d, &ac);
+        NodeKind ak = av && ac == 1 ? nt_kind(nt, av[0]) : NK_NONE;
+        vn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      }
       if (!vn) continue;
       int dup = 0;
       for (int i = 0; i < nnames && !dup; i++) dup = sp_streq(names[i], vn);

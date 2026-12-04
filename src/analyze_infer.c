@@ -8066,6 +8066,15 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode))
     { *out = TY_SYMBOL; return 1; }
 
+  /* ...and on a class value, the value written, boxed: the class arm
+     stores it in whichever class's slot the receiver has, or the runtime's
+     map (emit_class_ivar_arm) */
+  if (recv >= 0 && rt == TY_CLASS && sp_streq(name, "instance_variable_set") && argc == 2 &&
+      nt_is_str_or_sym_kind(nt_kind(nt, argv[0]))) {
+    int ncm = 0;
+    comp_cmethod_candidates(c, name, &ncm);
+    if (!ncm) { *out = TY_POLY; return 1; }
+  }
   /* instance_variable_set(:@x, v) on a POLY receiver answers v, boxed (the
      codegen twin stores it per class) */
   if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&

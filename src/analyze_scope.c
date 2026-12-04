@@ -11034,6 +11034,17 @@ static int cmethod_reaches_override(Compiler *c, int mi, int ci, int def_cls, in
    still pointed at the base class's slot (#4051). A `class << self` accessor
    (`self.x = v`) reads and writes such an @ivar as well. The depth cap bounds the walk
    and doubles as a cycle guard for mutually-recursive cmethods. */
+/* Is call id instance_variable_get, _set or _defined? of a literal `@x`? */
+static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || (!sp_streq(nm, "instance_variable_get") && !sp_streq(nm, "instance_variable_set") &&
+              !sp_streq(nm, "instance_variable_defined?"))) return 0;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  if (!av || ac < 1) return 0;
+  const char *iv = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                   nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  return iv && iv[0] == '@' && iv[1] != '@';
+}
 static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, unsigned char *seen) {
   if (mi < 0 || mi >= c->nscopes || seen[mi]) return 0;
   seen[mi] = 1;
@@ -11043,6 +11054,10 @@ static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, uns
     if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
         k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
         k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableTargetNode) return 1;
+    /* a receiverless instance_variable_get, _set or _defined? of a literal
+       name, which desugar_ivar_reflection_self_recv makes that access once
+       this step has run */
+    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_literal_call(nt, id)) return 1;
     /* a super runs the parent's method of the name with self the same
        class: its @ivars are the calling class's as well */
     if ((nt_is_super_kind(k)) && c->scopes[mi].is_cmethod &&
@@ -14462,6 +14477,19 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
               }
             }
           }
+          /* a class value may be any class whose class object has the
+             slot: the value's type reaches each (emit_class_ivar_arm
+             writes it); one without the slot keeps it in the runtime's map */
+          else if (rt == TY_CLASS) {
+            TyKind cvt = infer_type(c, sav[1]);
+            for (int k = 0; k < c->nclasses; k++) {
+              ClassInfo *ck = &c->classes[k];
+              int civ = comp_class_ivar_index(ck, sym);
+              if (civ < 0 || class_ivar_pinned(ck, sym)) continue;
+              TyKind cm = ivar_merge_with_write(ck->ivar_types[civ], cvt);
+              if (cm != ck->ivar_types[civ]) { ivar_set_type(ck, civ, cm); changed = 1; }
+            }
+          }
           /* a poly receiver may be any class that has the slot: the
              value's type reaches each of them (the dispatch writes it) */
           else if (rt == TY_POLY) {
@@ -14540,6 +14568,27 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
           for (int iv = ck->is_struct ? ck->nmembers : 0; iv < ck->nivars; iv++) {
             const char *fn = ck->ivars[iv];
             if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, jside)) continue;
+            if (vt == TY_NIL) nil_write_note(writes, k, fn);
+            else if (!class_ivar_pinned(ck, fn)) {
+              TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
+              if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); changed = 1; }
+            }
+          }
+        }
+        /* a class value (a boxed receiver the walk bounds to some, or a
+           typed one): the class-level ivars of the classes it can hold take
+           the value's type, so a read of the slot, by name or computed, sees
+           a write of another type (emit_class_ivar_computed_set stores it
+           there). Where the walk bounds no class value, the receiver holds
+           none. */
+        const char *cvals = !self_recv && (rt == TY_POLY || rt == TY_CLASS) ? poly_recv_class_values(c, id) : NULL;
+        for (int k = 0; cvals && k < c->nclasses; k++) {
+          if (!cvals[k]) continue;
+          ClassInfo *ck = &c->classes[k];
+          any = 1;
+          for (int iv = 0; iv < ck->nivars; iv++) {
+            const char *fn = ck->ivars[iv];
+            if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
             if (vt == TY_NIL) nil_write_note(writes, k, fn);
             else if (!class_ivar_pinned(ck, fn)) {
               TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);

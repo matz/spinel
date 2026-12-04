@@ -19739,16 +19739,38 @@ static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth)
    `class` body it is a SyntaxError, so only those blocks bring one here. */
 static void refuse_class_body_next(Compiler *c) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    int body = -1;
-    if (class_def_opens_frame(nt, id)) body = class_def_body(nt, id);
-    else if (k == NK_CallNode && class_def_is_record_call(nt, id)) {
-      int blk = nt_ref(nt, id, "block");
-      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) body = nt_ref(nt, blk, "body");
+  const int *par = comp_parent_map(c);
+  if (!par) return;
+  NT_FOREACH_KIND(nt, NK_NextNode, nx) {
+    int cur = nx, hit = 0;
+    for (int depth = 0; depth <= 200; depth++) {
+      int p = (cur >= 0 && cur < nt->count) ? par[cur] : -1;
+      if (p < 0 || p >= nt->count) break;
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_WhileNode || pk == NK_UntilNode || pk == NK_ForNode ||
+          pk == NK_LambdaNode || pk == NK_DefNode) break;
+      if (pk == NK_BlockNode) {
+        int gp = par[p];
+        if (gp >= 0 && gp < nt->count) {
+          if (class_def_opens_frame(nt, gp) && class_def_body(nt, gp) == cur) hit = 1;
+          else if (nt_kind(nt, gp) == NK_CallNode && class_def_is_record_call(nt, gp) &&
+                   nt_ref(nt, gp, "block") == p && nt_ref(nt, p, "body") == cur) hit = 1;
+          else {
+            int gp2 = par[gp];
+            if (gp2 >= 0 && gp2 < nt->count && class_def_opens_frame(nt, gp2) &&
+                class_def_body(nt, gp2) == cur) hit = 1;
+          }
+        }
+        break;
+      }
+      if (class_def_opens_frame(nt, p)) {
+        if (class_def_body(nt, p) == cur) hit = 1;
+        break;
+      }
+      if (pk == NK_ClassNode || pk == NK_ModuleNode) break;
+      cur = p;
     }
-    int nx = once_block_jump(nt, body, NK_NextNode, 0);
-    if (nx >= 0)
+    if (hit)
       unsupported_feature(c, nx, "next in a block that is a class body (the block of Class.new, "
                                  "Module.new, Struct.new or Data.define): the definitions after it "
                                  "would be made or not at run time");
@@ -19838,7 +19860,13 @@ static int desugar_once_block_next(Compiler *c) {
   if (any_next) refuse_class_body_next(c);
   int user_then = program_defines(c, "then");
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = {
+    "to_h", "catch", "instance_eval", "instance_exec",
+    "class_eval", "module_eval", "class_exec", "module_exec", NULL
+  };
+  int *calls = NULL, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
@@ -20726,6 +20754,9 @@ int desugar_dir_surface(Compiler *c) {
       break;
     }
   }
+  int has_dir_reopen = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].name && sp_streq(c->classes[k].name, "Dir")) { has_dir_reopen = 1; break; }
   int ncalls = 0;
   const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
   int *calls = ncalls > 0 ? sp_xmalloc(sizeof(int) * (size_t)ncalls) : NULL;
@@ -20736,14 +20767,26 @@ int desugar_dir_surface(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (nm && recv >= 0 && dir_enumerable_name(nm) &&
-        infer_type(c, recv) == TY_DIR) {
-      int base = nt->count;
-      if (an_interpose_recv_call(c, id, "entries", -1) >= 0) {
-        int encl = c->nscope[id];
-        for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
-        changed = 1;
-        continue;
+    if (nm && recv >= 0 && dir_enumerable_name(nm)) {
+      NodeKind rk = nt_kind(nt, recv);
+      int maybe_dir = !(rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+                        rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+                        rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+                        rk == NK_RangeNode || rk == NK_LambdaNode || (rk == NK_SelfNode && !has_dir_reopen));
+      if (maybe_dir && rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
+        Scope *sc = comp_scope_of(c, recv);
+        const char *ln = nt_str(nt, recv, "name");
+        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+        if (lv && lv->type != TY_DIR && lv->type != TY_POLY && lv->type != TY_UNKNOWN) maybe_dir = 0;
+      }
+      if (maybe_dir && infer_type(c, recv) == TY_DIR) {
+        int base = nt->count;
+        if (an_interpose_recv_call(c, id, "entries", -1) >= 0) {
+          int encl = c->nscope[id];
+          for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+          changed = 1;
+          continue;
+        }
       }
     }
     /* a call chained onto an ENV mutator's result must land on ENV itself,
@@ -20843,7 +20886,7 @@ int desugar_dir_surface(Compiler *c) {
     }
     if (!nm || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
     const char *rn = key_name(c, recv);
-    if (!rn) continue;
+    if (!rn || (!sp_streq(rn, "IO") && !sp_streq(rn, "File") && !sp_streq(rn, "Dir"))) continue;
     /* A resolved user singleton is not a builtin rewrite. */
     if (cplan_const_user(c, id, recv, 1).mi >= 0) continue;
     /* IO.read/write/readlines/binread/foreach are the File forms (#2793) */

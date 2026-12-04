@@ -12033,36 +12033,49 @@ static int desugar_str_range_methods(Compiler *c) {
    operator), so any other shape raised ArgumentError. Rewriting the direct
    chain sidesteps the proc entirely, and needs no dynamic dispatch. (#3097) */
 int desugar_sym_to_proc_call_at(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !is_call_or_yield(nm)) return 0;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
   int tp = nt_ref(nt, id, "receiver");
   if (tp < 0 || nt_kind(nt, tp) != NK_CallNode) return 0;
   const char *tpn = nt_str(nt, tp, "name");
   if (!tpn || !sp_streq(tpn, "to_proc")) return 0;
+  if (nt_ref(nt, tp, "block") >= 0) return 0;
+  int tpan = 0;
+  nt_call_args(nt, tp, &tpan);
+  if (tpan != 0) return 0;
   int symn = nt_ref(nt, tp, "receiver");
   if (symn < 0) return 0;
   const char *sym = sym_static_value(c, symn);
   if (!sym || !*sym) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
   if (!av || an < 1) return 0;                /* needs at least the receiver */
-  if (nt_argv_has_splat(nt, av, an)) an = 0;  /* a splat keeps the proc path */
-  if (an < 1) return 0;
-  int rest = nt_new_node(nt, "ArgumentsNode");
-  if (rest < 0) return 0;
-  nt_node_set_arr(nt, rest, "arguments", av + 1, an - 1);
-  nt_node_set_str(nt, id, "name", sym);
-  nt_node_set_ref(nt, id, "receiver", av[0]);
-  nt_node_set_ref(nt, id, "arguments", an > 1 ? rest : -1);
-  sym_proc_call_stamp(nt, id, sym);   /* `a.tally`: the builtin's copy; public_send's visibility */
+  if (nt_argv_has_splat(nt, av, an)) return 0;  /* a splat keeps the proc path */
+  /* Copy before nt_new_node, which may grow the node table buffers. */
+  int newrecv = av[0];
+  int nrest = an - 1;
+  int *rest_copy = nrest > 0 ? sp_xmalloc(sizeof(int) * (size_t)nrest) : NULL;
+  if (nrest > 0) memcpy(rest_copy, av + 1, sizeof(int) * (size_t)nrest);
+  char *sym_copy = sp_xstrdup(sym);
+  int rest = nrest > 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
+  if (nrest > 0 && rest < 0) { free(rest_copy); free(sym_copy); return 0; }
+  if (nrest > 0) nt_node_set_arr(nt, rest, "arguments", rest_copy, nrest);
+  nt_node_set_str(nt, id, "name", sym_copy);
+  nt_node_set_ref(nt, id, "receiver", newrecv);
+  nt_node_set_ref(nt, id, "arguments", rest);
+  sym_proc_call_stamp(nt, id, sym_copy);   /* `a.tally`: the builtin's copy; public_send's visibility */
   /* the `:m.to_proc` call is left in the node table, unreached; cut its
      Symbol off so the to_proc -> lambda rewrite (desugar_enum_chain_shapes,
      which visits every node id) cannot turn it into a lambda whose
      parameters become locals and Symbols of the C */
   nt_node_set_ref(nt, tp, "receiver", -1);
-  comp_grow_node_arrays(c);
-  c->nscope[rest] = c->nscope[id];
+  if (rest >= 0) {
+    comp_grow_node_arrays(c);
+    c->nscope[rest] = c->nscope[id];
+  }
+  free(rest_copy);
+  free(sym_copy);
   return 1;
 }
 
@@ -23575,38 +23588,15 @@ static int widen_mixed_key_hash_slots(Compiler *c) {
 /* `TBL = {}` followed by `TBL[k] = v` elsewhere: an empty literal bound to a
    constant has no type of its own, so the constant got no runtime slot at all
    and every read raised "uninitialized constant". Derive the variant from the
-   constant's index-writes (#2879). */
-/* The key a read or write on `recv` names, when `recv` is the local `lname`
-   of scope `rs` (lname NULL: the constant `cn`): its type unified into *kt
-   (and a write's value into *vt). */
-static void hash_key_evidence(Compiler *c, int w, const char *cn, const char *lname, Scope *rs, TyKind *kt, TyKind *vt) {
-  const NodeTable *nt = c->nt;
-  const char *wn = nt_str(nt, w, "name");
-  if (!wn) return;
-  int write = is_store_alias(wn);
-  if (!write && !sp_streq(wn, "[]") && !sp_streq(wn, "fetch") && !sp_streq(wn, "dig") &&
-      !sp_streq(wn, "key?") && !sp_streq(wn, "has_key?") && !sp_streq(wn, "include?") && !sp_streq(wn, "member?"))
-    return;
-  int wr = nt_ref(nt, w, "receiver");
-  if (wr < 0) return;
-  if (lname) {
-    if (nt_kind(nt, wr) != NK_LocalVariableReadNode) return;
-    const char *rn = nt_str(nt, wr, "name");
-    if (!rn || !sp_streq(rn, lname) || comp_scope_of(c, wr) != rs) return;
-  }
-  else {
-    if (nt_kind(nt, wr) != NK_ConstantReadNode) return;
-    const char *rn = key_name(c, wr);
-    if (!rn || !sp_streq(rn, cn)) return;
-  }
-  int wan; const int *wav = nt_call_args(nt, w, &wan);
-  if (wan < 1) return;
-  *kt = ty_unify(*kt, infer_type(c, wav[0]));
-  if (write && wan >= 2) *vt = ty_unify(*vt, infer_type(c, wav[1]));
-}
+   constant's index-writes and optional-parameter defaults (#2879, #4510) in a
+   single pass over constants, optional parameters, and calls. */
 static void mark_empty_hash_const_writes(Compiler *c) {
   if (!c->hash_want) return;
   const NodeTable *nt = c->nt;
+  typedef struct { const char *cn; int v; TyKind kt, vt; } EhConst;
+  typedef struct { const char *pnm; Scope *rs; int ci; } EhOpt;
+  EhConst *cands = NULL;
+  int nc = 0, cc = 0;
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
     const char *cn = key_name(c, id);
     int v = nt_ref(nt, id, "value");
@@ -23624,35 +23614,76 @@ static void mark_empty_hash_const_writes(Compiler *c) {
     if (!nt_is_hash_kind(nt_kind(nt, v))) continue;
     int en = 0; nt_arr(nt, v, "elements", &en);
     if (en != 0 || ty_is_hash(c->hash_want[v])) continue;
-    TyKind kt = TY_UNKNOWN, vt = TY_UNKNOWN;
-    NT_FOREACH_KIND(nt, NK_CallNode, w) {
-      hash_key_evidence(c, w, cn, NULL, NULL, &kt, &vt);
+    SP_VEC_ENSURE(cands, cc, nc + 1, 8);
+    cands[nc++] = (EhConst){ cn, v, TY_UNKNOWN, TY_UNKNOWN };
+  }
+  if (nc == 0) return;
+  /* A parameter whose default is the constant reads it under its own name:
+     `def initialize(attrs = EMPTY)` followed by `attrs[:x]` says the
+     constant's keys are Symbols, and the frozen empty hash shared by every
+     constructor of an application has no other evidence at all (#4510). */
+  EhOpt *opts = NULL;
+  int nopt = 0, copt = 0;
+  NT_FOREACH_KIND(nt, NK_OptionalParameterNode, op) {
+    int dv = nt_ref(nt, op, "value");
+    const char *pnm = nt_str(nt, op, "name");
+    if (dv < 0 || !pnm || !nt_is_const_ref_kind(nt_kind(nt, dv))) continue;
+    const char *dn = nt_str(nt, dv, "name");
+    if (!dn) continue;
+    Scope *rs = NULL;
+    for (int i = 0; i < nc; i++) {
+      if (!sp_streq(dn, cands[i].cn)) continue;
+      if (!rs) rs = comp_scope_of(c, op);
+      SP_VEC_ENSURE(opts, copt, nopt + 1, 8);
+      opts[nopt++] = (EhOpt){ pnm, rs, i };
     }
-    /* A parameter whose default is the constant reads it under its own name:
-       `def initialize(attrs = EMPTY)` followed by `attrs[:x]` says the
-       constant's keys are Symbols, and the frozen empty hash shared by every
-       constructor of an application has no other evidence at all (#4510). */
-    NT_FOREACH_KIND(nt, NK_OptionalParameterNode, op) {
-      int dv = nt_ref(nt, op, "value");
-      const char *pnm = nt_str(nt, op, "name");
-      /* the constant by its bare name or by a path (`Base::EMPTY`, whose node
-         carries the leaf name, keyed by qualify_colliding_reads when it has
-         to be), as the write above spells it (#4511) */
-      if (dv < 0 || !pnm || (!nt_is_const_ref_kind(nt_kind(nt, dv)))) continue;
-      const char *dn = nt_str(nt, dv, "name");
-      if (!dn || !sp_streq(dn, cn)) continue;
-      Scope *rs = comp_scope_of(c, op);
-      NT_FOREACH_KIND(nt, NK_CallNode, w) {
-        hash_key_evidence(c, w, cn, pnm, rs, &kt, &vt);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn) continue;
+    int write = is_store_alias(wn);
+    if (!write && !sp_streq(wn, "[]") && !sp_streq(wn, "fetch") && !sp_streq(wn, "dig") &&
+        !sp_streq(wn, "key?") && !sp_streq(wn, "has_key?") && !sp_streq(wn, "include?") && !sp_streq(wn, "member?"))
+      continue;
+    int wr = nt_ref(nt, w, "receiver");
+    if (wr < 0) continue;
+    NodeKind rk = nt_kind(nt, wr);
+    if (rk == NK_ConstantReadNode) {
+      const char *rn = key_name(c, wr);
+      if (!rn) continue;
+      int wan = 0; const int *wav = NULL;
+      for (int i = 0; i < nc; i++) {
+        if (!sp_streq(rn, cands[i].cn)) continue;
+        if (!wav) { wav = nt_call_args(nt, w, &wan); if (wan < 1) break; }
+        cands[i].kt = ty_unify(cands[i].kt, infer_type(c, wav[0]));
+        if (write && wan >= 2) cands[i].vt = ty_unify(cands[i].vt, infer_type(c, wav[1]));
       }
     }
+    else if (rk == NK_LocalVariableReadNode && nopt > 0) {
+      const char *rn = nt_str(nt, wr, "name");
+      if (!rn) continue;
+      Scope *ws = comp_scope_of(c, wr);
+      int wan = 0; const int *wav = NULL;
+      for (int j = 0; j < nopt; j++) {
+        if (opts[j].rs != ws || !sp_streq(rn, opts[j].pnm)) continue;
+        if (!wav) { wav = nt_call_args(nt, w, &wan); if (wan < 1) break; }
+        int i = opts[j].ci;
+        cands[i].kt = ty_unify(cands[i].kt, infer_type(c, wav[0]));
+        if (write && wan >= 2) cands[i].vt = ty_unify(cands[i].vt, infer_type(c, wav[1]));
+      }
+    }
+  }
+  for (int i = 0; i < nc; i++) {
     /* No resolved index-write: the constant still needs a slot, so give it the
        widest variant rather than leaving it typeless (and unreachable). */
+    TyKind kt = cands[i].kt, vt = cands[i].vt;
     TyKind want = (kt == TY_SYMBOL) ? TY_SYM_POLY_HASH
                 : (kt == TY_UNKNOWN) ? TY_POLY_POLY_HASH : ty_hash_of(kt, vt);
     if (!ty_is_hash(want)) want = (kt == TY_STRING) ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH;
-    comp_set_hash_want(c, v, want);
+    comp_set_hash_want(c, cands[i].v, want);
   }
+  free(opts);
+  free(cands);
 }
 /* An Enumerable method called on a LOCAL that only ever holds a bare `{}`:
    the literal has no key context to pick a variant from, so the local stayed
@@ -23674,47 +23705,83 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
     "member?", "merge", "merge!", "update", "transform_keys", "transform_values",
     "default=", NULL
   };
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
-    int hit = 0;
-    for (int k = 0; enum_names[k] && !hit; k++) if (sp_streq(nm, enum_names[k])) hit = 1;
-    if (!hit) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
-    if (nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
-    const char *lname = nt_str(nt, recv, "name");
-    Scope *rs = comp_scope_of(c, recv);
-    if (!lname || !rs) continue;
-    /* every write of the local is an empty hash literal, and no key op on it */
-    int lit = -1, ok = 1;
-    for (int w = 0; w < nt->count && ok; w++) {
-      NodeKind wk = nt_kind(nt, w);
-      if (wk == NK_LocalVariableWriteNode) {
-        const char *wn = nt_str(nt, w, "name");
-        if (!wn || !sp_streq(wn, lname) || comp_scope_of(c, w) != rs) continue;
-        int v = nt_ref(nt, w, "value");
-        if (v < 0) { ok = 0; break; }
-        NodeKind vk = nt_kind(nt, v);
-        int en = 0;
-        if (nt_is_hash_kind(vk)) nt_arr(nt, v, "elements", &en);
-        else { ok = 0; break; }
-        if (en != 0) { ok = 0; break; }
-        lit = v;
-      }
-      else if (wk == NK_CallNode || wk == NK_IndexOrWriteNode ||
-               wk == NK_IndexAndWriteNode || wk == NK_IndexOperatorWriteNode) {
-        int r2 = nt_ref(nt, w, "receiver");
-        if (r2 < 0 || nt_kind(nt, r2) != NK_LocalVariableReadNode) continue;
-        const char *rn = nt_str(nt, r2, "name");
-        if (!rn || !sp_streq(rn, lname) || comp_scope_of(c, r2) != rs) continue;
-        const char *cn = wk == NK_CallNode ? nt_str(nt, w, "name") : "[]";
-        if (!cn) continue;
-        for (int k = 0; key_names[k]; k++) if (sp_streq(cn, key_names[k])) { ok = 0; break; }
+  typedef struct { Scope *rs; const char *name; int lit; unsigned char bad, hit; } EhLocal;
+  EhLocal *cands = NULL;
+  int nc = 0, cc = 0;
+  /* Pass 1: collect locals written an empty `{}` literal. When none exist,
+     skip scanning calls and index-writes completely. */
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    if (v < 0 || !nt_is_hash_kind(nt_kind(nt, v))) continue;
+    int en = 0; nt_arr(nt, v, "elements", &en);
+    if (en != 0) continue;
+    const char *wn = nt_str(nt, w, "name");
+    Scope *rs = wn ? comp_scope_of(c, w) : NULL;
+    if (!rs) continue;
+    int idx = -1;
+    for (int i = 0; i < nc; i++) if (cands[i].rs == rs && sp_streq(cands[i].name, wn)) { idx = i; break; }
+    if (idx < 0) {
+      SP_VEC_ENSURE(cands, cc, nc + 1, 8);
+      idx = nc++;
+      cands[idx] = (EhLocal){ rs, wn, v, 0, 0 };
+    }
+    else cands[idx].lit = v;
+  }
+  if (nc == 0) return;
+  /* Pass 2: disqualify any candidate that also receives a non-empty-hash write. */
+  int alive = nc;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    if (v >= 0 && nt_is_hash_kind(nt_kind(nt, v))) {
+      int en = 0; nt_arr(nt, v, "elements", &en);
+      if (en == 0) continue;
+    }
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn) continue;
+    Scope *rs = comp_scope_of(c, w);
+    for (int i = 0; i < nc; i++) {
+      if (!cands[i].bad && cands[i].rs == rs && sp_streq(cands[i].name, wn)) {
+        cands[i].bad = 1;
+        alive--;
       }
     }
-    if (ok && lit >= 0 && lit < c->node_cap) comp_set_empty_hash_recv(c, lit, 1);
   }
+  if (alive == 0) { free(cands); return; }
+  /* Pass 3: mark enum hits and key-op disqualifiers in one scan of calls and index writes. */
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    int r2 = nt_ref(nt, w, "receiver");
+    if (r2 < 0 || nt_kind(nt, r2) != NK_LocalVariableReadNode) continue;
+    const char *rn = nt_str(nt, r2, "name");
+    const char *cn = rn ? nt_str(nt, w, "name") : NULL;
+    if (!cn) continue;
+    Scope *rs = comp_scope_of(c, r2);
+    int idx = -1;
+    for (int i = 0; i < nc; i++) if (!cands[i].bad && cands[i].rs == rs && sp_streq(cands[i].name, rn)) { idx = i; break; }
+    if (idx < 0) continue;
+    int is_key = 0;
+    for (int k = 0; key_names[k] && !is_key; k++) if (sp_streq(cn, key_names[k])) is_key = 1;
+    if (is_key) { cands[idx].bad = 1; continue; }
+    if (!cands[idx].hit) {
+      for (int k = 0; enum_names[k]; k++) if (sp_streq(cn, enum_names[k])) { cands[idx].hit = 1; break; }
+    }
+  }
+  static const NodeKind idx_kinds[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode };
+  for (int ki = 0; ki < 3; ki++) {
+    NT_FOREACH_KIND(nt, idx_kinds[ki], w) {
+      int r2 = nt_ref(nt, w, "receiver");
+      if (r2 < 0 || nt_kind(nt, r2) != NK_LocalVariableReadNode) continue;
+      const char *rn = nt_str(nt, r2, "name");
+      if (!rn) continue;
+      Scope *rs = comp_scope_of(c, r2);
+      for (int i = 0; i < nc; i++)
+        if (!cands[i].bad && cands[i].rs == rs && sp_streq(cands[i].name, rn)) cands[i].bad = 1;
+    }
+  }
+  for (int i = 0; i < nc; i++) {
+    if (!cands[i].bad && cands[i].hit && cands[i].lit >= 0 && cands[i].lit < c->node_cap)
+      comp_set_empty_hash_recv(c, cands[i].lit, 1);
+  }
+  free(cands);
 }
 static int is_empty_hash_literal(const NodeTable *nt, int id, int cap) {
   if (id < 0 || id >= cap) return 0;
@@ -46639,7 +46706,6 @@ static const char *const an_tree_only_passes[] = {
   "desugar_reduce_method_symbol",
   "desugar_step_kwargs",
   "desugar_sym_to_proc_call",
-  "desugar_symbol_to_proc_call",
   "desugar_toplevel_instance_exec",
   NULL };
 static int an_shadow_on(void) {
@@ -46956,6 +47022,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
   g_infer_optimistic = 1; comp_touch_global();   /* (a mode inference reads) */
   c->an.infer_getter_write_pending = 0;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
+  int backstop_ran = 0;
   for (int iter = 0; iter < rc.cap; iter++) {
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
@@ -47125,7 +47192,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_respond_to_missing", desugar_respond_to_missing(c));   /* r.respond_to?(:m) -> t.respond_to?(:m) || t.respond_to_missing?(:m, false) */
     ch |= AN_PASS("desugar_respond_to_probe", desugar_respond_to_probe(c));         /* recv.respond_to?(:m) -> probe recv.m type */
     ch |= AN_PASS("desugar_handle_reopen_self_recv", desugar_handle_reopen_self_recv(c));  /* bare m(..) in a Thread/Fiber reopen -> self.m(..) */
-    ch |= AN_PASS("desugar_symbol_to_proc_call", desugar_symbol_to_proc_call(c));      /* :sym.to_proc.call(x) -> x.sym */
     ch |= AN_PASS("desugar_call_op_write", desugar_call_op_write(c));            /* r.x += 1 with a def writer -> r.x = r.x + 1 */
     ch |= AN_PASS("desugar_program_name_op_write", desugar_program_name_op_write(c)); /* $0 += s -> $0 = $0 + s */
     ch |= AN_PASS("desugar_gets_sets_lastline", desugar_gets_sets_lastline(c));     /* io.gets where $_ is read -> ($_ = io.gets) */
@@ -47194,7 +47260,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       /* Converged: one backstop bind pass lets an empty array-literal arg
          fill a still-UNKNOWN parameter as an (empty) poly array. If it fills
          anything, keep iterating so dependent return types resolve. */
-      static int backstop_ran;
       if (!backstop_ran) {
         backstop_ran = 1;
         c->an.final_bind_pass = 1;

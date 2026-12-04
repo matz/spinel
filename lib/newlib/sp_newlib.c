@@ -51,7 +51,6 @@ SP_NEWLIB_WEAK struct passwd *getpwnam(const char *n) { (void)n; errno = ENOSYS;
 SP_NEWLIB_WEAK char *crypt(const char *k, const char *s) { (void)k; (void)s; errno = ENOSYS; return NULL; }
 SP_NEWLIB_WEAK int gethostname(char *b, size_t n) { (void)b; (void)n; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK int socketpair(int d, int t, int p, int sv[2]) { (void)d; (void)t; (void)p; (void)sv; SP_NEWLIB_NOSYS }
-SP_NEWLIB_WEAK const char *gai_strerror(int e) { (void)e; return "name resolution failed"; }
 SP_NEWLIB_WEAK void cfmakeraw(struct termios *t) {
   t->c_iflag &= ~(tcflag_t)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
   t->c_oflag &= ~(tcflag_t)OPOST;
@@ -104,27 +103,3 @@ SP_NEWLIB_WEAK void rewinddir(DIR *d) { (void)d; }
 SP_NEWLIB_WEAK long telldir(DIR *d) { (void)d; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK void seekdir(DIR *d, long l) { (void)d; (void)l; }
 SP_NEWLIB_WEAK int dirfd(DIR *d) { (void)d; SP_NEWLIB_NOSYS }
-
-SP_NEWLIB_WEAK int clock_gettime(clockid_t id, struct timespec *ts) {
-  struct timeval tv;
-  (void)id;
-  if (gettimeofday(&tv, NULL) != 0) return -1;
-  ts->tv_sec = tv.tv_sec;
-  ts->tv_nsec = (long)tv.tv_usec * 1000;
-  return 0;
-}
-SP_NEWLIB_WEAK int clock_getres(clockid_t id, struct timespec *ts) {
-  (void)id;
-  if (ts) { ts->tv_sec = 0; ts->tv_nsec = 1000; }
-  return 0;
-}
-SP_NEWLIB_WEAK int nanosleep(const struct timespec *req, struct timespec *rem) {
-  struct timeval t0, t;
-  long long want = (long long)req->tv_sec * 1000000 + req->tv_nsec / 1000;
-  if (gettimeofday(&t0, NULL) != 0) return -1;
-  do {
-    if (gettimeofday(&t, NULL) != 0) return -1;
-  } while ((long long)(t.tv_sec - t0.tv_sec) * 1000000 + (t.tv_usec - t0.tv_usec) < want);
-  if (rem) { rem->tv_sec = 0; rem->tv_nsec = 0; }
-  return 0;
-}

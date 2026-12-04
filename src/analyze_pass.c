@@ -15611,8 +15611,19 @@ int struct_super_omits(Compiler *c, int su, const ClassInfo *cls, int a) {
   if (struct_super_spreads(c, args)) return 0;
   int an = 0;
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode)
-    return cls->kw_init != -1 && kwh_lookup(nt, av[0], cls->ivars[a] + 1) < 0;
+  if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) {
+    if (cls->kw_init == -1) return 0;
+    /* Only when every keyword key is a literal symbol does absence from the
+       hash prove the member is omitted; a computed key (`super(k => 1)`) may
+       name any member at run time. */
+    int kn = 0; const int *ke = nt_arr(nt, av[0], "elements", &kn);
+    for (int e = 0; e < kn; e++) {
+      if (nt_kind(nt, ke[e]) != NK_AssocNode) return 0;
+      int kk = nt_ref(nt, ke[e], "key");
+      if (kk < 0 || nt_kind(nt, kk) != NK_SymbolNode) return 0;
+    }
+    return kwh_lookup(nt, av[0], cls->ivars[a] + 1) < 0;
+  }
   return a >= an;
 }
 

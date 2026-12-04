@@ -24,3 +24,18 @@ w0 = W.new(4)
 p w0.b, (w0.b || 7)
 class W; def initialize(a, b = 2**41) = super(a, b); end
 p w0.b, W.new(2**40).to_a
+
+class R < Struct.new(:a, :b)
+  def initialize(a, mode)
+    if mode == 0
+      self.b = "seed"
+      super(a)
+    elsif mode == 1
+      super(a, "seed")
+      super(a + 1)
+    else
+      super(a, "kept")
+    end
+  end
+end
+p R.new(1, 0).to_a, R.new(1, 1).to_a, R.new(1, 2).to_a

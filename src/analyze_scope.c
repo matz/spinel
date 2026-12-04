@@ -10557,16 +10557,19 @@ static void extend_alias_refuse_own(Compiler *c, int mod_id, int ci, const char 
    layer of its own in front of the earlier one's renamed copy. */
 /* Class-side stand-in behind a guarded method-body `extend` copy when neither
    ci nor its parent chain defines the class method yet (mirrors inc_super_behind). */
-static int cmethod_super_behind(Compiler *c, int ci, const char *name, int like) {
+/* ...or, for an accessor a `class << self` of an ancestor declares (ivar: its @name), the accessor's read of ci's
+   own class-level @ivar, which a call of the name on ci runs until the body has run */
+static int cmethod_super_behind(Compiler *c, int ci, const char *name, int like, const char *ivar) {
   NodeTable *nt = (NodeTable *)c->nt;
   char shadow[256];
   comp_shadow_name(c, ci, name, shadow, sizeof shadow);
   int line = like >= 0 ? (int)nt_int(nt, like, "node_line", 0) : 0;
-  int call = nt_new_node(nt, "ForwardingSuperNode");
-  nt_node_set_int(nt, call, "stands_written", 1);
-  int lp = like >= 0 ? nt_ref(nt, like, "parameters") : -1;
+  int call = nt_new_node(nt, ivar ? "InstanceVariableReadNode" : "ForwardingSuperNode");
+  if (ivar) nt_node_set_str(nt, call, "name", ivar);
+  else nt_node_set_int(nt, call, "stands_written", 1);
+  int lp = like >= 0 && !ivar ? nt_ref(nt, like, "parameters") : -1;
   int def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, call);
-  nt_node_set_int(nt, def, "behind_super", call + 1);
+  if (!ivar) nt_node_set_int(nt, def, "behind_super", call + 1);
   nt_node_set_ref(nt, def, "parameters", lp >= 0 ? nt_clone_subtree(nt, lp) : -1);
   int recv = nt_new_node(nt, "SelfNode");
   nt_node_set_int(nt, recv, "node_line", line);
@@ -10586,9 +10589,10 @@ static int cmethod_super_behind(Compiler *c, int ci, const char *name, int like)
   comp_touch_scope_shape(c, c->scopes[e].idx);
   c->scopes[e].reachable = 1;
   comp_touch_scope(c->scopes[e].idx);
-  c->scopes[e].super_behind = 1;
+  c->scopes[e].super_behind = !ivar;
   return e;
 }
+static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth);
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cell, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int did_clone = 0;
@@ -10706,16 +10710,40 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       src = &c->scopes[ms];
     }
     else if (!ver && !gver && cell && c->classes[ci].parent >= 0 &&
-             (behind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, src->name, NULL)) >= 0)
+             (behind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, src->name, NULL)) >= 0 &&
+             !(body_ext && cmethod_reaches_class_ivar(c, behind_mi, c->scopes[behind_mi].class_id, 0)))
       /* no class method of the class's own, but one it inherits: until the
          reopening's statement has run, a call reaches that one, which the
          copy's super reaches */
       guard = prepend_cell(c, cell);
     else if (!ver && !gver && cell && body_ext) {
-      /* method-body extend with no class method behind it: a super stand-in
-         so the guard entry's else arm raises NoMethodError / calls
-         method_missing until the body runs */
-      behind_mi = cmethod_super_behind(c, ci, src->name, src->def_node);
+      /* method-body extend with no class method behind it, or an inherited one that reads class-level @ivars
+         (which are ci's when it runs with self ci): a super stand-in so the guard entry's else arm raises
+         NoMethodError / calls method_missing / runs the inherited method until the body runs */
+      char uname[256], ivar[260];
+      snprintf(uname, sizeof uname, "%s", src->name);
+      snprintf(ivar, sizeof ivar, "@%s", uname);
+      int reader = comp_is_sg_reader(&c->classes[ci], uname) && comp_is_sg_civ(&c->classes[ci], uname);
+      behind_mi = cmethod_super_behind(c, ci, uname, src->def_node, reader ? ivar : NULL);
+      /* (its super runs a parent's method with self ci, whose class-level @ivars are ci's: a copy of that method
+         in ci behind the stand-in, which the stand-in's super reaches, as specialize_super_cmethod makes for a
+         class's own super) */
+      int par = behind_mi >= 0 && !reader ? comp_super_parent(c, ci, 1) : -1;
+      MethodLookup pml = { .def_class = -1 };
+      int pm = par >= 0 ? call_target(c, -1, par, uname, CT_CMETHOD | CT_REACH, &pml) : -1;
+      if (pm >= 0 && pml.def_class >= 0 && !scope_body_has_super(c, pm) && cmethod_reaches_class_ivar(c, pm, pml.def_class, 0)) {
+        char inc[256];
+        snprintf(inc, sizeof inc, "__inc %d %s", c->classes[ci].prep_shadow_count++, uname);
+        specialize_cmethod_for(c, pm, NULL, pml.def_class, ci, 0, -1);
+        int cp = comp_cmethod_in_class(c, ci, uname);
+        if (cp >= 0 && cp != behind_mi) {
+          free(c->scopes[cp].name);
+          c->scopes[cp].name = sp_xstrdup(inc);
+          comp_touch_scope_shape(c, c->scopes[cp].idx);
+          comp_scope_set_shadow(c, cp, SHADOW_INC, uname);
+          comp_cprep_chain_add(&c->classes[ci], c->scopes[behind_mi].name, inc);
+        }
+      }
       src = &c->scopes[ms];
       if (behind_mi >= 0) guard = prepend_cell(c, cell);
     }

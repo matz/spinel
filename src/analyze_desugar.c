@@ -34368,6 +34368,98 @@ int desugar_bare_main_split(Compiler *c) {
   free(split);
   return ns > 0;
 }
+/* The guard of a bare Kernel function's call id of nm in an instance method of class k whose chain and the top
+   level do not define nm while subclasses do: `self.is_a?(D1) || ...` over those subclasses; -1 for none, or
+   where an answer is for a body the fixpoint has not reached yet (the split is not undone) */
+static int bare_kernel_guard(Compiler *c, NodeTable *nt, int id, int k, const char *nm) {
+  MethodLookup ml; memset(&ml, 0, sizeof ml);
+  if (call_target(c, id, -1, nm, CT_TOP, &ml) >= 0 || ml.unsure) return -1;
+  memset(&ml, 0, sizeof ml);
+  if (call_target(c, id, k, nm, 0, &ml) >= 0 || ml.unsure) return -1;
+  int guard = -1;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == k || !is_descendant(c, d, k)) continue;
+    memset(&ml, 0, sizeof ml);
+    int mi = call_target(c, id, d, nm, CT_OWN, &ml);
+    if (ml.unsure) return -1;
+    if (mi < 0) continue;
+    const char *dn = c->classes[d].name;
+    int kp = dn ? mm_path_node(nt, id, dn) : -1;
+    int test = kp >= 0 ? fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "is_a?", kp) : -1;
+    if (test < 0) return -1;
+    nt_mark_builtin_call(nt, test);
+    if (guard < 0) { guard = test; continue; }
+    int or = fwd_new_node_like(nt, id, "OrNode");
+    nt_node_set_ref(nt, or, "left", guard);
+    nt_node_set_ref(nt, or, "right", test);
+    guard = or;
+  }
+  return guard;
+}
+/* f(a) -> (self.is_a?(D) ? self.f(a) : f(a)): a bare call of a Kernel function (`format`, `puts`) in an
+   instance method of a program class whose chain does not define it, while a subclass does. CRuby's lookup of
+   self's class finds the subclass's def on its instances and Kernel's function on the others; the plan bound
+   the bare call to Kernel's row for every self. The first arm is the call on self, dispatched over the
+   subclasses' defs; the other is Kernel's function (kernel_recv). */
+int desugar_bare_kernel_split(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, ns = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  int *split = NULL, *ks = NULL;
+  for (int i = 0; i < n; i++) {
+    int id = ids[i];
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || nt_ref(nt, id, "receiver") >= 0 || nt_int(nt, id, "kernel_recv", 0) || nt_int(nt, id, "mm_split", 0) ||
+        nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "main_split", 0) ||
+        nt_int(nt, id, "bare_kernel_split", 0) || id >= c->parsed_nodes) continue;
+    if (!is_kernel_module_function(nm) && !kernel_private_method(nm)) continue;
+    Scope *sc = comp_scope_of(c, id);
+    int k = sc ? sc->class_id : -1;
+    if (!sc || !sc->name || sc->is_cmethod || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 ||
+        c->classes[k].is_native_class || ie_block_self_class_of(c, id) >= 0) continue;
+    /* (a blank slate's Kernel is the cells', whose guarded row answers by the subclasses' methods already) */
+    if (!cplan_self_reaches_object(c, k)) continue;
+    { int nd = 0; comp_descendants(c, k, &nd); if (nd == 0) continue; }
+    split = sp_xrealloc(split, sizeof *split * (size_t)(ns + 1));
+    ks = sp_xrealloc(ks, sizeof *ks * (size_t)(ns + 1));
+    split[ns] = id; ks[ns++] = k;
+  }
+  int changed = 0;
+  /* (once the walk is done: they add nodes) */
+  for (int i = 0; i < ns; i++) {
+    int id = split[i], base = nt->count;
+    const char *nm = nt_str(nt, id, "name");
+    int guard = bare_kernel_guard(c, nt, id, ks[i], nm);
+    if (guard < 0) continue;
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    int on = nt_clone_subtree(nt, id), off = nt_clone_subtree(nt, id);
+    nt_node_set_ref(nt, on, "receiver", fwd_new_node_like(nt, id, "SelfNode"));
+    nt_set_ignore_visibility(nt, on, 1);
+    nt_node_set_int(nt, on, "bare_kernel_split", 1);
+    nt_node_set_int(nt, off, "kernel_recv", 1);
+    nt_node_set_int(nt, off, "bare_kernel_split", 1);
+    nt_mark_builtin_call(nt, off);
+    int ys = fwd_new_node_like(nt, id, "StatementsNode"), no = fwd_new_node_like(nt, id, "StatementsNode");
+    int el = fwd_new_node_like(nt, id, "ElseNode"), ifn = fwd_new_node_like(nt, id, "IfNode");
+    int body = fwd_new_node_like(nt, id, "StatementsNode");
+    nt_node_set_arr(nt, ys, "body", &on, 1);
+    nt_node_set_arr(nt, no, "body", &off, 1);
+    nt_node_set_ref(nt, el, "statements", no);
+    nt_node_set_ref(nt, ifn, "predicate", guard);
+    nt_node_set_ref(nt, ifn, "statements", ys);
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    nt_node_set_arr(nt, body, "body", &ifn, 1);
+    nt_reset_keeping_arm(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    nt_node_set_int(nt, id, "node_line", line);
+    nt_node_set_int(nt, id, "node_file", file);
+    comp_stamp_nodes_from(c, base, id);
+    for (int j = base; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+    changed = 1;
+  }
+  free(split); free(ks);
+  return changed;
+}
 /* Does every object call id can run on reach Object (cplan_self_reaches_object): a bare call's selves
    (cplan_bare_reaches_object), else each class its receiver can be, where the facts bound them */
 static int mm_site_reaches_object(Compiler *c, int id) {

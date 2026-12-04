@@ -2631,6 +2631,10 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
 static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv, TyKind rt,
                                   const char *k) {
   int blk = fetch_fallback_block(c, id);
+  /* a forward of the inlined method's block where its caller gave none is
+     no block: an index outside the Array raises, as CRuby's does, where the
+     absent block's nil was answered */
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && resolve_forwarded_block(c, blk) < 0) blk = -1;
   TyKind et = ty_array_elem(rt);
   /* the whole expression's inferred type: poly when the default (or
      block value) type differs from the element type -- box both arms */

@@ -745,12 +745,53 @@ static int const_node_class_ref_compute(Compiler *c, int id) {
   return CLASS_REF_NONE;
 }
 
+/* const_node_class_ref's memo before the map is ready (node_class_ready
+   0), while the registration reads the load record, which asks a mixin's
+   module at each step of a method or constant search: the memo of the
+   state now (elab_ref_memo_state: the record made, outside the call plan's
+   frame or inside it, each of which reads a map of its own; or one lookup
+   the registration's walk asks), or NULL where no answer may be kept. An
+   entry is of the state it was made in: the record, the node table, the
+   classes, their paths and mixins, the constants, the scopes, the method
+   tables, and the map's own explicit stamps and drops (node_class_sets,
+   node_class_gen); a change of any of it drops every entry. Not inside an
+   inference that records what it reads (imemo_dep_on), which a kept answer
+   would not tell. */
+static struct NodeClassRecMemo *node_class_rec_memo(Compiler *c) {
+  enum { NREC = ELAB_REF_MEMO_N + 12 };
+  _Static_assert(NREC <= sizeof c->node_class_rec[0].of / sizeof c->node_class_rec[0].of[0], "NodeClassRecMemo.of");
+  unsigned long s[NREC];
+  int frame = elab_ref_memo_state(c, s);
+  if (imemo_dep_on || !frame) return NULL;
+  const NodeTable *nt = c->nt;
+  unsigned long *t = s + ELAB_REF_MEMO_N;
+  t[0] = nt->version; t[1] = nt->edits; t[2] = (unsigned long)nt->count;
+  t[3] = (unsigned long)c->nclasses; t[4] = (unsigned long)c->nconsts; t[5] = comp_class_shape_gen();
+  t[6] = (unsigned long)c->mixin_gen; t[7] = comp_class_path_gen(); t[8] = comp_scope_index_gen();
+  t[9] = comp_table_gen; t[10] = c->node_class_sets; t[11] = c->node_class_gen;
+  struct NodeClassRecMemo *m = &c->node_class_rec[frame - 1];
+  if (memcmp(s, m->of, sizeof s)) {
+    memcpy(m->of, s, sizeof s);
+    if (++m->gen == UINT32_MAX) { memset(m->ep, 0, sizeof(uint32_t) * (size_t)m->cap); m->gen = 1; }
+  }
+  if (m->cap < nt->count) {
+    int cap = nt->count + nt->count / 4 + 64;
+    m->v = sp_xrealloc(m->v, sizeof(int) * (size_t)cap);
+    m->ep = sp_xrealloc(m->ep, sizeof(uint32_t) * (size_t)cap);
+    memset(m->ep + m->cap, 0, sizeof(uint32_t) * (size_t)(cap - m->cap));
+    m->cap = cap;
+  }
+  return m;
+}
+
 int const_node_class_ref(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || id >= nt->count) return CLASS_REF_NONE;
   NodeKind ik = nt_kind(nt, id);
   if (!nt_is_const_ref_kind(ik) && ik != NK_ConstantWriteNode && ik != NK_ConstantPathWriteNode)
     return CLASS_REF_NONE;
+  struct NodeClassRecMemo *rec = c->node_class_ready ? NULL : node_class_rec_memo(c);
+  if (rec && rec->ep[id] == rec->gen) return rec->v[id];
   if (c->node_class_ready) {
     unsigned sh = comp_class_shape_gen();
     if (c->node_class_edits != nt->edits || c->node_class_ncls != c->nclasses ||
@@ -786,11 +827,20 @@ int const_node_class_ref(Compiler *c, int id) {
      self-referencing local/constant alias cycle `k = K; K = k` or an unplaced
      mixin whose lookup re-enters its own class). */
   for (int pi = 0; pi < c->node_class_n_prog; pi++)
-    if (c->node_class_in_prog[pi] == id) return CLASS_REF_NONE;
-  if (c->node_class_n_prog >= 64) return CLASS_REF_NONE;
+    if (c->node_class_in_prog[pi] == id) { c->node_class_cuts++; return CLASS_REF_NONE; }
+  if (c->node_class_n_prog >= 64) { c->node_class_cuts++; return CLASS_REF_NONE; }
   c->node_class_in_prog[c->node_class_n_prog++] = id;
+  unsigned long cuts = c->node_class_cuts;
+  uint32_t gen = rec ? rec->gen : 0;
   int res = const_node_class_ref_compute(c, id);
   c->node_class_n_prog--;
+  /* (kept before the map is ready only where the state held while it was
+     made, and no cycle guard below it answered in its stead: a guard's
+     answer stands for the ask in progress, not for the node) */
+  if (rec && cuts == c->node_class_cuts && node_class_rec_memo(c) == rec && rec->gen == gen) {
+    rec->v[id] = res;
+    rec->ep[id] = gen;
+  }
   if (c->node_class_ready) {
     if (id >= c->node_cap) comp_grow_node_arrays(c);
     c->node_class[id] = res;

@@ -178,6 +178,7 @@ struct LoadRecord {
   /* lr_call_point's last answer, under the state it was asked in */
   struct LrCallPt { int made, id, cls, plan, ok; unsigned long edits; unsigned shape; unsigned long hgen; ElabStamp st; LoadPoint p; } callpt;
   unsigned char hold;        /* elab_hold: 1 asked for, 2 the map is made and kept as it is */
+  unsigned long placed;      /* the nodes the registration's walk and its lookups have placed (elab_ref_memo_state) */
   /* the histories (elab_program) */
   int recorded;
   int frontier;              /* the statements recorded so far, in seq order: while the walk records, a query at p is complete for p.seq <= frontier (lr_ready) */
@@ -372,7 +373,7 @@ static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
   int k = r->nst++;
   r->st[k] = (LrStmt){ node, pos->file, w->region, pos->top < 0 ? k : pos->top, -1, pos->depth, pos->frame, w->reg ? INT_MAX : k, pos->rep, pos->may, pos->partial, pos->fmay, pos->fpartial, pos->kept, pos->list, pos->e };
   r->st[k].bmay = pos->bmay; r->st[k].blk = pos->blk; r->st[k].skip = pos->skip; r->st[k].unsure = pos->unsure;
-  r->at[node] = k;
+  r->at[node] = k; r->placed++;
   pos->e = k; pos->top = r->st[k].top; pos->kind = EP_SPINE;
   /* a class header: a bare Object or Module method in its body is a call on
      the class. Under the registration's walk alone: a record a step ahead
@@ -739,7 +740,7 @@ int elab_ref_last(const NodeTable *nt, int id, int ref) {
    walk runs; the climb places it again after the walk (elab_points_walk).
    0 for a node of a statement's own visited before, whose subtree is. */
 static int lr_place(LoadRecord *r, int id, const ElabPos *pos) {
-  if (r->at[id] == -2) { r->at[id] = pos->e; r->bits[id] = pos->bits; return 1; }
+  if (r->at[id] == -2) { r->at[id] = pos->e; r->bits[id] = pos->bits; r->placed++; return 1; }
   return pos->kind != EP_NODE;
 }
 
@@ -843,6 +844,7 @@ int elab_walk_replace(Compiler *c, int old, int with) {
   r->st[k].node = with;
   r->at[with] = k;
   r->at[old] = -2;
+  r->placed++;
   return 1;
 }
 
@@ -943,7 +945,7 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
   int e = lr_add(w, root, &rp);
   w->r->st[e].last = e;
   w->r->st[e].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
-  if (st >= 0) w->r->at[st] = e;
+  if (st >= 0) { w->r->at[st] = e; w->r->placed++; }
   /* the list is read again at each step: a form the walk runs splices
      into it, and what it puts after a statement is reached next */
   for (int k = 0;; k++) {
@@ -1867,7 +1869,19 @@ static int lr_anchor(Compiler *c, int node) {
   }
   return node;
 }
+/* The lookups lr_class_ref_at runs, from its outermost ask: while the
+   registration's walk waits on one, the walk takes no step, and what the
+   lookups themselves place counts in LoadRecord.placed (elab_ref_memo_state) */
+static int g_ref_depth;
+static unsigned long g_ref_asks;
+static int lr_class_ref_at_in(Compiler *c, int node, int *core);
 static int lr_class_ref_at(Compiler *c, int node, int *core) {
+  if (!g_ref_depth++) g_ref_asks++;
+  int ci = lr_class_ref_at_in(c, node, core);
+  g_ref_depth--;
+  return ci;
+}
+static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
   NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NilNode;
@@ -2330,7 +2344,7 @@ int elab_class_ref_one(Compiler *c, int node) {
 static void lr_place_ref(LoadRecord *r, const NodeTable *nt, int ref, int e, unsigned char bits) {
   for (int x = ref; e >= 0 && x >= 0 && x < r->n && (nt_is_const_ref_kind(nt_kind(nt, x)));
        x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
-    if (r->at[x] == -2) { r->at[x] = e; r->bits[x] = bits; }
+    if (r->at[x] == -2) { r->at[x] = e; r->bits[x] = bits; r->placed++; }
 }
 
 /* The class a call's receiver names: none or self, the frame's (its
@@ -2563,6 +2577,7 @@ static int lr_path_const_owner(Compiler *c, int node, int path) {
     for (int p = path; p >= 0 && p < r->n && r->at[p] == -2; p = nt_ref(c->nt, p, "parent")) {
       r->at[p] = r->at[node];
       r->bits[p] = r->bits[node];
+      r->placed++;
     }
   int core, cls = lr_class_ref_at(c, path, &core);
   return lr_const_owner(core == CORE_OBJECT ? LR_MAIN : cls);
@@ -8788,11 +8803,15 @@ static int lr_mixin_class(Compiler *c, LrMixin *m) {
    first). A prepend is a no-op only among the class's earlier prepends (CRuby
    prepends a module the class includes). main's top-level include is an include into Object: its ancestors
    are the program's reopening of Object's; main's extend is its singleton's, whose chain holds the extends. */
+enum { LR_DUP_ASKING = 0x80 };   /* LrMixin.dup while its search runs */
 static int lr_mixin_dup(Compiler *c, int cls, int sg, LrClass *k, int i) {
   LrMixin *m = &k->mix[i];
   if (lr_mixin_class(c, m) < 0) return ELAB_NO;
+  /* (an ask while its own search runs answers unknown for the ask in
+     progress: an answer that read it is not kept, const_node_class_ref) */
+  if (m->dup & LR_DUP_ASKING) { c->node_class_cuts++; return ELAB_UNKNOWN; }
   if (!m->dup) {
-    m->dup = 1 + ELAB_UNKNOWN;
+    m->dup = LR_DUP_ASKING | (1 + ELAB_UNKNOWN);
     LoadPoint p = elab_point_of(c, m->node);
     int o = ELAB_NO, pre = m->kind == LR_PREPEND || m->kind == LR_SG_PREPEND;
     for (int j = 0; j < i && o != ELAB_YES; j++) {
@@ -14936,6 +14955,7 @@ int elab_fire_after(Compiler *c, int list, int j) {
    each one's class, the node that carries its name, its header, and the
    name the walk would have given it; by that name in g_prov_names */
 static int *g_prov_cls, *g_prov_np, *g_prov_hdr, *g_prov_owner; static char **g_prov_name; static int g_nprov;
+static unsigned long g_prov_gen;   /* bumped by each change to the provisional classes */
 static ANameHash g_prov_names;
 static int *g_prov_of, g_prov_of_cap;   /* by class: its entry + 1, 0 for a class with its own name */
 static void elab_prov_note(Compiler *c, int ci, const char *name, int np, int hdr, int owner) {
@@ -14956,6 +14976,7 @@ static void elab_prov_note(Compiler *c, int ci, const char *name, int np, int hd
     g_prov_of_cap = nc;
   }
   g_prov_of[ci] = ++g_nprov;
+  g_prov_gen++;
 }
 static void elab_prov_drop_derived(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
@@ -15043,6 +15064,24 @@ void elab_prov_free_leaves(void) {
 /* Does the walk hold a class under a provisional name yet? (a read's key
    is then the class the record finds for it: read_key_name) */
 int elab_prov_any(void) { return g_nprov > 0; }
+/* See analyze.h. */
+int elab_ref_memo_state(Compiler *c, unsigned long out[ELAB_REF_MEMO_N]) {
+  const LoadRecord *r = c->lrec;
+  if (!r || r->check) return 0;
+  /* (under the registration's walk, only inside one lookup of a constant
+     reference it asks: the walk makes the record as it goes) */
+  if (r->walk ? !g_ref_depth : !r->recorded) return 0;
+  out[0] = r->hgen;
+  out[1] = (unsigned long)r->builds;
+  out[2] = (unsigned long)r->hold | (unsigned long)r->auto_pending << 2;
+  out[3] = g_prov_gen;
+  out[4] = r->walk ? g_ref_asks : 0;
+  out[5] = r->walk ? r->placed : 0;
+  out[6] = r->walk ? (unsigned long)r->nst : 0;
+  out[7] = r->walk ? (unsigned long)r->frontier : 0;
+  out[8] = (unsigned long)r->n;
+  return r->walk ? 3 : r->plan_depth ? 2 : 1;
+}
 static int elab_prov_of(int k) { return k >= 0 && k < g_prov_of_cap && g_prov_of[k] > 0; }
 /* A qualified name the program's own class already has takes a leading
    underscore (the salt), and the leaf is no key for it. When a top-level
@@ -15150,6 +15189,7 @@ void elab_prov_apply(Compiler *c) {
   anh_free(&g_prov_names); memset(&g_prov_names, 0, sizeof g_prov_names);
   for (int i = 0; i < g_nprov; i++) { free(g_prov_name[i]); if (g_prov_cls[i] < g_prov_of_cap) g_prov_of[g_prov_cls[i]] = 0; }
   g_nprov = 0;
+  g_prov_gen++;
 }
 /* The class the class or module header at node opens, as registration
    holds it under cname (the walk's spelling; rname, the Ruby path of a
@@ -16515,6 +16555,7 @@ int elab_mixin_module(Compiler *c, const LrMixin *m) {
   int reentered = (c->mix_mod_n >= 32);
   for (int i = 0; !reentered && i < c->mix_mod_n; i++)
     if (c->mix_mod_in[i] == m->ref) reentered = 1;
+  if (reentered) c->node_class_cuts++;   /* (an answer that read this one is not kept: const_node_class_ref) */
   int mod = -1;
   if (!reentered) {
     c->mix_mod_in[c->mix_mod_n++] = m->ref;

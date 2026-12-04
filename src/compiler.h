@@ -1515,6 +1515,13 @@ typedef struct {
   int mix_mod_in[32], mix_mod_n;
   unsigned node_class_edits, node_class_shape, node_class_mixin;
   int node_class_ncls, node_class_nconsts;
+  /* const_node_class_ref's answers before the map is ready, while the load
+     record is read: [0] once it is made, outside the call plan's frame, [1]
+     inside it, [2] under the registration's walk; each entry ep[id] == gen
+     is kept, of the state `of` */
+  struct NodeClassRecMemo { int *v; uint32_t *ep; int cap; uint32_t gen; unsigned long of[21]; } node_class_rec[3];
+  unsigned long node_class_cuts;   /* answers a cycle guard gave for an ask in progress: one made under such an answer is not kept */
+  unsigned long node_class_sets;   /* explicit stamps comp_node_set_class changed */
   SP_TY_FIELD char *empty_arr_recv; /* [node_cap] empty `[]` used as a direct receiver/interpolation -> TY_POLY_ARRAY */
   SP_TY_FIELD char *empty_hash_recv; /* [node_cap] empty `{}` used as a direct receiver/interpolation -> TY_STR_POLY_HASH */
   SP_TY_FIELD char *empty_hash_arg;  /* [node_cap] empty `{}` passed as a user-method arg -> TY_POLY_POLY_HASH */
@@ -2594,6 +2601,7 @@ const char *comp_class_ruby_leaf(const Compiler *c, int k);
 /* a class's enclosing class changed: the class path table is old */
 void comp_class_path_moved(void);
 void comp_class_path_moved_at(int ci);
+unsigned comp_class_path_gen(void);   /* bumped by every move a class's path makes, whether the path table holds the class yet or not */
 /* The program class whose Ruby path is PATH ("A::B", "::A::B", or a
    top-level "A"), whatever name the class table keys it by; -1 for none */
 int comp_class_at_ruby_path(Compiler *c, const char *path);

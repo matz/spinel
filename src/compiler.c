@@ -189,6 +189,7 @@ static void comp_free_node_arrays(Compiler *c) {
   free(c->node_cbody);
   free(c->node_class);
   free(c->node_class_epoch);
+  for (int i = 0; i < 3; i++) { free(c->node_class_rec[i].v); free(c->node_class_rec[i].ep); }
 }
 
 Compiler *comp_new(const NodeTable *nt) {
@@ -1012,9 +1013,10 @@ static int class_path_key(Compiler *c, int k, char *out, size_t cap) {
    enclosing class is set after it is added (header_parent_encloses)
    moves it: comp_class_path_moved marks the table old. */
 static struct { const ClassInfo *base; int n, cap; unsigned epoch; int *slot; } cpk_tab = { NULL, -1, 0, 0, NULL };
-static unsigned cpk_epoch;
-void comp_class_path_moved(void) { cpk_epoch++; }
-void comp_class_path_moved_at(int ci) { if (ci < cpk_tab.n) cpk_epoch++; }
+static unsigned cpk_epoch, cpk_moves;
+void comp_class_path_moved(void) { cpk_epoch++; cpk_moves++; }
+void comp_class_path_moved_at(int ci) { if (ci < cpk_tab.n) cpk_epoch++; cpk_moves++; }
+unsigned comp_class_path_gen(void) { return cpk_moves; }
 static void ruby_path_to_key(const char *path, char *out, size_t cap) {
   if (path[0] == ':' && path[1] == ':') path += 2;
   size_t j = 0;
@@ -1566,6 +1568,7 @@ void comp_node_set_class(Compiler *c, int id, int ref) {
   int changed = c->node_class_epoch[id] != UINT32_MAX || c->node_class[id] != ref;
   c->node_class[id] = ref;
   c->node_class_epoch[id] = UINT32_MAX;
+  if (changed) c->node_class_sets++;
   if (changed && c->node_class_ready) comp_node_class_invalidate(c);
 }
 

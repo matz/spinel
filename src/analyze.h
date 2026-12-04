@@ -785,6 +785,18 @@ unsigned long elab_mixin_gen(Compiler *c);
 int elab_plan_enter(Compiler *c, int id);
 int elab_accessor_first(Compiler *c, int node, const char *name, int cls);
 unsigned long elab_hgen(Compiler *c);   /* bumped by every change to the histories and the mixins */
+/* The state of the record an answer read through it is of, for a memo kept
+   before the node-class map is ready (const_node_class_ref): the histories'
+   generation, the map's builds, the hold, the provisional classes, the
+   map's size; under the registration's walk also the walk's statements
+   and the nodes placed. 1 once the record is made, outside the call
+   plan's frame; 2 inside it (whose map is the copy it made once,
+   elab_plan_enter); 3 under the walk, inside one lookup of a constant
+   reference it asks (lr_class_ref_at), and only there; 0 where no answer
+   may be kept: otherwise before the record is made, or under
+   SPINEL_ELAB_CHECK */
+#define ELAB_REF_MEMO_N 9
+int elab_ref_memo_state(Compiler *c, unsigned long out[ELAB_REF_MEMO_N]);
 void elab_plan_leave(Compiler *c);
 void elab_check_version(Compiler *c, int id, int vi, int dc, int now, int ndc);   /* SPINEL_ELAB_CHECK */
 void elab_check_surface(Compiler *c);   /* SPINEL_ELAB_CHECK: the record's surface against the class tables */

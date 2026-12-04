@@ -25086,6 +25086,7 @@ int disp_def_build(NodeTable *nt, int like, const char *name, int sg, int ar, in
                    const DispArm *arm, int narm, int els) {
   char pn[32];
   int def = fwd_new_node_like(nt, like, "DefNode");
+  nt_node_set_int(nt, def, "disp_made", 1);   /* (the compiler's def: no slot of it is the program's, each_widened_slot) */
   int chain = narm ? nt_new_node(nt, "ElseNode") : els;   /* (no arm: the else arm is the body) */
   if (narm) nt_node_set_ref(nt, chain, "statements", cdef_stmts(nt, els));
   for (int k = narm - 1; k >= 0; k--) {
@@ -25840,6 +25841,7 @@ int desugar_conditional_defs(Compiler *c) {
       cdef_method_name(nt, nt_ref(nt, g[k].def, "body"), base);
       int wk = fwd_new_node_like(nt, g[k].def, "GlobalVariableWriteNode");
       nt_node_set_str(nt, wk, "name", sel);
+      nt_node_set_int(nt, wk, "disp_made", 1);   /* (the compiler's write, at the def's position: no record of the program's) */
       nt_node_set_ref(nt, wk, "value", nt_new_int(nt, k + 1));
       cdef_insert_after(nt, g[k].st, g[k].def, wk);
       /* an alias of the name binds the arm it follows, where that arm is

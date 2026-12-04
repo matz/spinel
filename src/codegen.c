@@ -22822,6 +22822,27 @@ typedef struct {
   int fid, line, col, end_line, end_col;   /* end_line 0 when the parser stamped no end */
 } WidenedSlot;
 
+/* Is s a def the compiler made to call the versions of a method
+   (disp_def_build): a version entry of any kind, a conditional def's
+   dispatcher? */
+static int scope_is_made_entry(Compiler *c, const Scope *s) {
+  if (!s) return 0;
+  if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) return 1;
+  return s->def_node >= 0 && nt_int(c->nt, s->def_node, "disp_made", 0) != 0;
+}
+/* The method's name as the program wrote it: a conditional def's arm is
+   `m#__condN` (desugar_conditional_defs), and reads as `m`. */
+static const char *ws_method_name(const Scope *s, char *buf, size_t cap) {
+  const char *nm = s->name ? s->name : "";
+  const char *cut = strstr(nm, "#__cond");
+  if (!cut) return nm;
+  size_t len = (size_t)(cut - nm);
+  if (len >= cap) len = cap - 1;
+  memcpy(buf, nm, len); buf[len] = 0;
+  return buf;
+}
+#define WHY_ENTRY_NOTE "by construction: a method with more than one definition takes its arguments through one entry def, untyped"
+
 /* Walk every widened slot, in scope order then parameter order, calling
    `fn` on each. The two readers -- the --emit-types JSON and --warn-widen's
    stderr lines -- see the same slots at the same positions (#4522). */
@@ -22830,6 +22851,9 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (!s->name || !*s->name || s->def_node < 0 || s->unwritten) continue;
+    /* (an entry def is the compiler's, `*__condr, **__condk` its
+       parameters: the slots of the versions it calls are the program's) */
+    if (scope_is_made_entry(c, s)) continue;
     if (!scope_sig_degraded(c, s) || scope_code_left_out(c, si)) continue;
     if (g_ws_pass != WS_ALL && (g_ws_pass == WS_LATE) != scope_splices_decide(c, si)) continue;
     int dln = (int)nt_int(nt, s->def_node, "node_line", 0);
@@ -23120,9 +23144,11 @@ static void why_chain(WhyOut *o, const SlotWhy *w, const char *first) {
     const LocalVar *rl = why_read_slot(c, id);
     const SlotWhy *rs = rl ? &rl->why : NULL;
     if (rs && rs->reason) {
-      /* a slot a rule degraded: the rule's words end the chain */
+      /* a slot a rule degraded: the rule's words end the chain (an entry
+         def's own splat is the compiler's: the entry is what to say) */
       if (!silent) why_hop(o, id, role, NULL);
-      why_chain(o, rs, "by");
+      if (scope_is_made_entry(c, comp_scope_of(c, id))) why_plain(o, WHY_ENTRY_NOTE);
+      else why_chain(o, rs, "by");
       return;
     }
     if (rs && !ty_degraded(comp_ntype_settled(c, rs->node))) {
@@ -23187,9 +23213,11 @@ static void why_chain(WhyOut *o, const SlotWhy *w, const char *first) {
 static void warn_widened_slot(Compiler *c, const WidenedSlot *w, void *ud) {
   (void)ud;
   WhyOut o = { c, NULL, 0 };
+  char mn[256];
+  const char *mname = ws_method_name(w->s, mn, sizeof mn);
   if (w->param) {
     fprintf(stderr, "spinel: %s:%d:%d: warning: parameter `%s` of `%s` widened to untyped (boxed poly slow path)\n",
-            emit_file_path(c, w->fid), w->line, w->col + 1, w->param, w->s->name);
+            emit_file_path(c, w->fid), w->line, w->col + 1, w->param, mname);
     LocalVar *p = scope_local(w->s, w->param);
     int kwrest = w->s->kwrest_idx >= 0 && w->s->pnames[w->s->kwrest_idx] && sp_streq(w->s->pnames[w->s->kwrest_idx], w->param);
     if (kwrest) why_plain(&o, "by construction: a splat parameter holds the extra keywords of every call, untyped");
@@ -23198,7 +23226,7 @@ static void warn_widened_slot(Compiler *c, const WidenedSlot *w, void *ud) {
   }
   else {
     fprintf(stderr, "spinel: %s:%d:%d: warning: the return of `%s` widened to untyped (boxed poly slow path)\n",
-            emit_file_path(c, w->fid), w->line, w->col + 1, w->s->name);
+            emit_file_path(c, w->fid), w->line, w->col + 1, mname);
     why_chain(&o, &w->s->ret_why, "returned");
   }
 }
@@ -23213,14 +23241,16 @@ static void json_widened_slot(Compiler *c, const WidenedSlot *w, void *ud) {
   json_escape_into(b, emit_file_path(c, w->fid));
   buf_printf(b, "\",\"line\":%d,\"col\":%d", w->line, w->col);
   if (w->end_line > 0) buf_printf(b, ",\"end_line\":%d,\"end_col\":%d", w->end_line, w->end_col);
+  char mn[256];
+  const char *mname = ws_method_name(w->s, mn, sizeof mn);
   buf_puts(b, ",\"severity\":\"warning\",\"method\":\"");
-  json_escape_into(b, w->s->name);
+  json_escape_into(b, mname);
   if (w->param) { buf_puts(b, "\",\"slot\":\"param\",\"param\":\""); json_escape_into(b, w->param); buf_puts(b, "\""); }
   else buf_puts(b, "\",\"slot\":\"return\"");
   buf_puts(b, ",\"message\":\"");
   Buf msg; memset(&msg, 0, sizeof msg);
-  if (w->param) buf_printf(&msg, "Spinel: parameter `%s` of `%s` widened to untyped (boxed poly slow path)", w->param, w->s->name);
-  else buf_printf(&msg, "Spinel: the return of `%s` widened to untyped (boxed poly slow path)", w->s->name);
+  if (w->param) buf_printf(&msg, "Spinel: parameter `%s` of `%s` widened to untyped (boxed poly slow path)", w->param, mname);
+  else buf_printf(&msg, "Spinel: the return of `%s` widened to untyped (boxed poly slow path)", mname);
   json_escape_into(b, msg.p ? msg.p : "");
   free(msg.p);
   buf_puts(b, "\",\"why\":[");
@@ -23366,6 +23396,11 @@ static char *build_types_json(Compiler *c) {
     int ln = (int)nt_int(nt, id, "node_line", 0);
     int col = (int)nt_int(nt, id, "node_col", 0);
     int fid = (int)nt_int(nt, id, "node_file", 0);
+    /* (a conditional def's own nodes, at the def's place: the write of its
+       `$__cond_defN` cell, the nodes of its entry def) */
+    const char *rnm = nt_str(nt, id, "wname") ? nt_wname(nt, id) : key_name(c, id);   /* a local as the program wrote it */
+    if (c->nscope && c->nscope[id] >= 0 && c->nscope[id] < c->nscopes && scope_is_made_entry(c, &c->scopes[c->nscope[id]])) continue;
+    if (nt_int(nt, id, "disp_made", 0)) continue;
     if (tn > 0) buf_puts(&b, ",\n");
     buf_puts(&b, "    {\"file\":\"");
     json_escape_into(&b, emit_file_path(c, fid));
@@ -23379,7 +23414,10 @@ static char *build_types_json(Compiler *c) {
       if (eln > 0) buf_printf(&b, ",\"end_line\":%d,\"end_col\":%d", eln, (int)nt_int(nt, id, "node_end_col", 0)); }
     { const char *kind = nt_type(nt, id);
       if (kind) { buf_puts(&b, ",\"kind\":\""); json_escape_into(&b, kind); buf_puts(&b, "\""); }
-      const char *nm = nt_str(nt, id, "wname") ? nt_wname(nt, id) : key_name(c, id);   /* a local as the program wrote it */
+      /* (a conditional def's arm `m#__condN` is the program's `m`) */
+      char nb[256];
+      const char *nm = rnm, *cut = rnm ? strstr(rnm, "#__cond") : NULL;
+      if (cut && (size_t)(cut - rnm) < sizeof nb) { memcpy(nb, rnm, (size_t)(cut - rnm)); nb[cut - rnm] = 0; nm = nb; }
       if (nm && *nm) { buf_puts(&b, ",\"name\":\""); json_escape_into(&b, nm); buf_puts(&b, "\""); } }
     buf_puts(&b, ",\"type\":\"");
     Buf tag; memset(&tag, 0, sizeof tag);

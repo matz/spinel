@@ -14243,6 +14243,14 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   cplan_set(p, -1, -1, UC_NONE, CP_NONE);
   NodeKind k = nt_kind(c->nt, id);
   if (nt_is_super_kind(k)) {
+    Scope *ss = comp_scope_of(c, id);
+    if (ss && elab_scope_is_multi(c, (int)(ss - c->scopes))) {
+      cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE,
+                       "super in a method defined on self by an inherited class method is not supported: "
+                       "the method's scope belongs to the superclass and would skip it when installed on a subclass "
+                       "(see docs/limitations.md)", buf, cap);
+      return;
+    }
     int gap = cplan_bycount_gap(c, id);
     if (gap) {
       cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, cond_def_override_why(gap == BYCOUNT_FRONT), buf, cap);

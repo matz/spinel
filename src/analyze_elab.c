@@ -6634,6 +6634,11 @@ static void lr_body_hook(Compiler *c, const int *par, int def, int cls, int sg, 
   const int *bb = nt_arr(nt, list, "body", &bn);
   while (j < bn && bb[j] != def) j++;
   if (j == bn) return;
+  if (multi && done) {
+    for (int i = j + 1; i < bn; i++)
+      if (nt_int(nt, bb[i], "body_hook_def", 0) == def + 1 && nt_int(nt, bb[i], "ver_cell_cls", 0) == cls + 1)
+        return;
+  }
   int made = nt->count, tail = !done && j == bn - 1;
   int recv = multi ? lr_class_const_node(c, def, cls)
                    : nt_kind(nt, k) == NK_SelfNode ? lr_made(nt, def, "SelfNode") : nt_clone_subtree(nt, k);
@@ -6644,6 +6649,7 @@ static void lr_body_hook(Compiler *c, const int *par, int def, int cls, int sg, 
   nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
   nt_node_set_int(nt, call, "body_hook", 1);
   if (multi) {
+    nt_node_set_int(nt, call, "body_hook_def", def + 1);
     nt_node_set_int(nt, call, "ver_cell_cls", cls + 1);
     c->has_ver_cell_cls = 1;
   }
@@ -10829,6 +10835,17 @@ const char *elab_multi_own_name(Compiler *c, int cls, int sg, int *iter) {
     if (h->a == cls && h->b == s && h->name && lr_hist_has_multi_own(h)) return h->name;
   }
   return NULL;
+}
+/* See analyze.h. */
+int elab_scope_is_multi(Compiler *c, int scope) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || scope <= 0) return 0;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    for (int j = 0; j < h->n; j++)
+      if (h->v[j].multi && h->v[j].scope == scope) return 1;
+  }
+  return 0;
 }
 /* Does nothing of history h but v (a version a body makes) run after
    statement sure of region 0 and by point p (late as lr_version_order's):

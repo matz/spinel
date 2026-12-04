@@ -973,6 +973,9 @@ int elab_has_multi_own(Compiler *c, int cls, int sg, const char *name);
 /* Next name of a multi-target body version (LrDef.multi > 1) on class cls and
    side sg (start with *iter = 0); NULL when done. */
 const char *elab_multi_own_name(Compiler *c, int cls, int sg, int *iter);
+/* Is method scope `scope` defined by a multi-target self-receiver definer in
+   an inherited class method (LrDef.multi > 0)? */
+int elab_scope_is_multi(Compiler *c, int scope);
 /* the late bit of the histories of `name` that versions vs[0..n) are in
    (elab_chain_versions): 2 where a call may run ahead of the first version
    of one of them, 3 where none is but one was not asked (a name a

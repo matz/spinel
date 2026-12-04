@@ -2798,4 +2798,9 @@ int  cplan_vis_refusal_begin(Compiler *c, int id, CplanVisRefusal *out);
    out->vis, out->vcid, and out->at_main. */
 void cplan_vis_refusal_finish(Compiler *c, int id, CplanVisRefusal *out);
 
+/* Is call id in a def's body: the nearest definition around it a def,
+   not a class, module or `class << x` body (a block between them counts
+   as the def's or the body's)? */
+int call_in_def_body(const NodeTable *nt, int id);
+
 #endif

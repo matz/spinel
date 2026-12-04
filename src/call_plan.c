@@ -13010,6 +13010,40 @@ static const char *cond_def_override_why(int front) {
          "not run is not known at compile time; see docs/limitations.md";
 }
 /* the limit the call's shape names, and in *lx how a user method exempts it */
+/* Does module k of the program, or a module it includes or prepends,
+   define an instance method (a builtin's reopening aside, whose methods
+   answer through the builtin's own arms)? */
+static int module_brings_methods(Compiler *c, int k, int depth) {
+  if (k < 0 || k >= c->nclasses || depth > 32 || is_builtin_reopen(c->classes[k].name)) return 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == k && !c->scopes[s].is_cmethod && c->scopes[s].name) return 1;
+  const ClassInfo *ki = &c->classes[k];
+  for (int i = 0; i < ki->nincluded_mods; i++)
+    if (module_brings_methods(c, ki->included_mods[i], depth + 1)) return 1;
+  for (int i = 0; i < ki->nprepended_mods; i++)
+    if (module_brings_methods(c, ki->prepended_mods[i], depth + 1)) return 1;
+  return 0;
+}
+/* Does a constant argument of mixin call id name a module of the program
+   that brings an instance method (module_brings_methods)? */
+static int mixin_args_bring_methods(Compiler *c, int id) {
+  int an = 0;
+  const int *av = nt_call_args(c->nt, id, &an);
+  for (int i = 0; i < an; i++)
+    if (nt_is_const_ref_kind(nt_kind(c->nt, av[i])) && module_brings_methods(c, const_node_class_index(c, av[i]), 0))
+      return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int call_in_def_body(const NodeTable *nt, int id) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) return 1;
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  }
+  return 0;
+}
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -13247,6 +13281,26 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
             "`K.include(M)` (or `include M` inside `class K ... end`) for each class "
             "(see docs/limitations.md)";
     if (why) *lx = LX_NAME;
+  }
+  /* a receiverless one in a method's body (`def self.setup = include M`):
+     its self is whatever the method runs on, and the mixin happens only
+     when the method runs. The class table holds no such mixin: the
+     module's constants and a blank slate's Kernel answer through it (the
+     record's lookups, the class's Kernel cell), but none of the program's
+     methods the module brings is copied, so each call of one raised
+     NoMethodError where CRuby finds it. Refused where a module it names
+     brings such a method, until the load record holds such a mixin as a
+     version of the class's ancestry (link cells, #10866 step 7). (A block
+     in a class body, `1.times { include M }`, is the body's: the load
+     record places its mixin.) */
+  if (!why && mixin > 0 && recv < 0 && call_in_def_body(nt, id) && mixin_args_bring_methods(c, id) &&
+      cplan_reachable(c, id)) {
+    snprintf(buf, cap, "%s of a module that defines methods, in a method body, is not supported yet "
+             "(until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the "
+             "class's ancestry has no version for it yet. Write `%s M` inside `class K ... end` instead "
+             "(see docs/limitations.md)", name, name);
+    why = buf;
+    *lx = LX_NAME;
   }
 
   if (!why) { *stop = 0; return NULL; }

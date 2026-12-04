@@ -1488,6 +1488,12 @@ spinel: 1 refusal, nothing written
 == test/reject/hash_values_obj_array_arg_runs_code.rb [promote] rc=1
 spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
 spinel: 1 refusal, nothing written
+== test/reject/include_in_class_method.rb [default] rc=1
+spinel: test/reject/include_in_class_method.rb:10: include of a module that defines methods, in a method body, is not supported yet (until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the class's ancestry has no version for it yet. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/include_in_class_method.rb [promote] rc=1
+spinel: test/reject/include_in_class_method.rb:10: include of a module that defines methods, in a method body, is not supported yet (until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the class's ancestry has no version for it yet. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/include_module_from_expression.rb [default] rc=1
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/include_module_from_expression.rb [promote] rc=1

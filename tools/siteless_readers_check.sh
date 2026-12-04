@@ -49,6 +49,7 @@ src/codegen.c:user_deconstruct_scope
 src/compiler.c:prog_has_cls_user_display
 src/analyze.c:pdn_lookup
 src/analyze.c:synth_enum_to_a
+src/analyze.c:synth_enum_stream
 src/analyze.c:synth_struct_each
 src/analyze.c:synth_to_enum_generators
 src/analyze.c:bsu_own_method

@@ -1,0 +1,64 @@
+yield 1
+block 1
+yield 2
+block 2
+yield 1
+slice [1]
+yield 2
+slice [2]
+yield 1
+map 1
+yield 2
+map 2
+[2, 4]
+yield 1
+reject 1
+yield 2
+reject 2
+[2]
+yield 1
+yield 2
+cons [1, 2]
+Pair
+TypeError
+"3"
+200
+2
+[2]
+[1, 2]
+[3, 4]
+[5]
+Step
+["3", "1", "2"]
+[3, 2]
+[1, 2]
+[2, 4]
+"invalid slice size"
+"invalid size"
+5
+kv
+kv
+[2, 6]
+kv
+kv
+[5, 7]
+kv
+kv
+[[6, 7]]
+kv
+kv
+[[2, 5]]
+kv
+[[2, 5]]
+kv
+[[6, 7]]
+mixed
+[2, 6, nil]
+mixed
+[[2, 5], 6]
+mixed
+[[2, 5], 6]
+[nil]
+Mixed
+[:current, :each, :evens]
+true

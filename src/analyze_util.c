@@ -6197,6 +6197,11 @@ int name_is_synth_method(Compiler *c, const char *m) {
      (cn_rt_body), known by the mark on its DefNode */
   for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
     if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
+  /* the streaming Enumerable helpers (synth_enum_stream), known by the mark
+     on their DefNode */
+  if (strncmp(m, "__enum_s_", 9) == 0)
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "enum_stream", 0)) return 1;
   /* `m#pf`, the proc-form clone of a yielding method: `#` is never part of a
      Ruby method name */
   if (strchr(m, '#')) return 1;

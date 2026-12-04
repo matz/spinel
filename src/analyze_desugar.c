@@ -34161,6 +34161,22 @@ static int mms_class_text(NodeTable *nt, int obj, int kc) {
    slate, which has none, or past a program's own `class`; not for a subclass of
    a builtin such as Hash, whose builtin `class` would name Hash), the class's
    name by Module's own to_s (mms_class_text or builtin self.to_s). */
+/* The words between the name and the receiver in the message for an instance
+   of the class of method_missing scope s: nil, true and false are named
+   themselves, as CRuby's message does ("undefined method 'x' for nil"),
+   with no class after them (mms_message) */
+static const char *mms_mid(Compiler *c, const Scope *s, int called) {
+  const char *cn = s && !s->is_cmethod && s->class_id >= 0 && s->class_id < c->nclasses ? c->classes[s->class_id].name : NULL;
+  if (cn && sp_streq(cn, "NilClass")) return called ? "' called for nil" : "' for nil";
+  if (cn && sp_streq(cn, "TrueClass")) return called ? "' called for true" : "' for true";
+  if (cn && sp_streq(cn, "FalseClass")) return called ? "' called for false" : "' for false";
+  return called ? "' called for an instance of " : "' for an instance of ";
+}
+static int mms_mid_whole(const char *mid) {
+  size_t n = strlen(mid);
+  return (n >= 3 && sp_streq(mid + n - 3, "nil")) || (n >= 4 && sp_streq(mid + n - 4, "true")) ||
+         (n >= 5 && sp_streq(mid + n - 5, "false"));
+}
 static int mms_message(NodeTable *nt, int like, int head, int name, const char *mid, int kc, int cmethod) {
   int em = fwd_new_node_like(nt, like, "InterpolatedStringNode");
   int e0 = head;
@@ -34179,7 +34195,7 @@ static int mms_message(NodeTable *nt, int like, int head, int name, const char *
   nt_node_set_ref(nt, e1, "statements", cdef_stmts(nt, name));
   nt_node_set_ref(nt, e2, "statements", cdef_stmts(nt, self_txt));
   int parts[4] = { e0, e1, nt_new_frozen_str_like(nt, like, mid), e2 };
-  nt_node_set_arr(nt, em, "parts", parts, 4);
+  nt_node_set_arr(nt, em, "parts", parts, mms_mid_whole(mid) ? 3 : 4);
   return em;
 }
 /* `__mms_<tag><site> = <value>` and its read, a local of the super's scope */
@@ -34512,7 +34528,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, nt_new_frozen_str_like(nt, sp, "undefined local variable or method '"),
                           mms_why_is(nt, sp, why, MM_WHY_SUPER, nt_new_frozen_str_like(nt, sp, "super: no superclass method '"),
                                      nt_new_frozen_str_like(nt, sp, "undefined method '")));
-    const char *mid = s->is_cmethod ? (is_mod ? "' for module " : "' for class ") : "' for an instance of ";
+    const char *mid = s->is_cmethod ? (is_mod ? "' for module " : "' for class ") : mms_mid(c, s, 0);
     int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), mid, kc, s->is_cmethod);
     if (recv_nm) {
       /* (for another call only: a variable-like call or a super calls a private or protected method, so its
@@ -34528,7 +34544,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         nt_mark_builtin_call(nt, q);
         nt_node_set_int(nt, q, "mm_vis_query", 1);
         nt_node_set_ref(nt, ifn, "predicate", q);
-        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), "' called for an instance of ", kc, 0)));
+        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), mms_mid(c, s, 1), kc, 0)));
         nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, plain));
         nt_node_set_ref(nt, ifn, "subsequent", el);
         plain = ifn;
@@ -35313,6 +35329,60 @@ static int mm_set_next_bit(const ClsSet *s, const unsigned long long *bits, int 
   }
   return -1;
 }
+/* May the value of node n be nil, by what the code says ahead of the nil
+   facts (an_nil_facts, which run after the fixpoint): a nil written out, a
+   conditional or sequence with a nil position, an element read of an Array
+   or a Hash, a local some write of its scope gives such a value, or a call
+   of a method of the program's whose body answers one. */
+typedef struct { Compiler *c; int depth, hit, root; } MmNilWalk;
+static int mm_value_may_be_nil(Compiler *c, int n, int depth);
+static int mm_nil_leaf(const VpLeaf *leaf, void *ud) {
+  MmNilWalk *w = ud;
+  if (leaf->kind == VPK_NIL) w->hit = 1;
+  else if (leaf->kind == VPK_EXPR && leaf->node != w->root) w->hit = mm_value_may_be_nil(w->c, leaf->node, w->depth + 1);
+  else if (leaf->kind == VPK_EXPR && nt_kind(w->c->nt, leaf->node) == NK_NilNode) w->hit = 1;
+  return w->hit;
+}
+static int mm_body_may_be_nil(Compiler *c, int body, int depth) {
+  MmNilWalk w = { c, depth, 0, body };
+  for_each_value_position(c->nt, body, VPS_ALL | VP_WRITES | VP_FOLLOW_RETURN, mm_nil_leaf, &w);
+  return w.hit;
+}
+static int mm_value_may_be_nil(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 6) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_NilNode) return 1;
+  if (k == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, n, "name");
+    int scope = n < nt->count ? c->nscope[n] : -1;
+    for (int w = vn ? an_local_writes_named_first(c, vn) : -1; w >= 0; w = an_local_writes_named_next(w)) {
+      if (c->nscope[w] != scope || nt_kind(nt, w) != NK_LocalVariableWriteNode || !sp_streq(nt_str(nt, w, "name"), vn)) continue;
+      if (mm_value_may_be_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+    }
+    return 0;
+  }
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver");
+    if (!cn) return 0;
+    TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    if ((ty_is_array(rt) || ty_is_hash(rt)) &&
+        (sp_streq(cn, "[]") || sp_streq(cn, "first") || sp_streq(cn, "last") || sp_streq(cn, "dig") ||
+         sp_streq(cn, "min") || sp_streq(cn, "max") || sp_streq(cn, "find") || sp_streq(cn, "detect") ||
+         sp_streq(cn, "sample") || sp_streq(cn, "pop") || sp_streq(cn, "shift") || sp_streq(cn, "delete")))
+      return 1;
+    int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? -1 : ty_is_object(rt) ? ty_object_class(rt) : -2;
+    if (cls == -2) return 0;
+    int mi = cls < 0 ? call_target(c, n, -1, cn, CT_TOP, NULL) : call_target(c, n, cls, cn, 0, NULL);
+    if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return 0;
+    return mm_body_may_be_nil(c, nt_ref(nt, c->scopes[mi].def_node, "body"), depth + 1);
+  }
+  if (k == NK_ParenthesesNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_BeginNode ||
+      k == NK_OrNode || k == NK_AndNode || k == NK_StatementsNode)
+    return mm_body_may_be_nil(c, n, depth);
+  return 0;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -35409,7 +35479,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (a dynamic send's arm: a name no class defines is the switch's default arm, method_missing already) */
     int dyn = nt_int(nt, id, "dyn_arm", 0);
     int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;
-    int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0;
+    int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
     /* (`self.m` in a block the map runs on one class asks that class, as a bare `m` there does: its self is typed boxed) */
@@ -35618,8 +35688,27 @@ int desugar_missing_method_calls(Compiler *c) {
         bk_only = 0;
       }
       else str_arm = 0;
+      /* a receiver typed as one class that may also be nil (an Integer Array's element, a Hash's String value, a
+         local holding nil or an object): nil's own hook, a NilClass method_missing of the program's, takes the call
+         where nil answers no method of the name, an arm of its own on nil itself (nil_arm); the class's part keeps
+         its own dispatch */
+      int nk = comp_core_class(c, CORE_NILCLASS);
+      if (!object_answers && rt != TY_POLY && rt != TY_NIL && !non_nil_lit && nmiss >= 0 && nmiss < 16 &&
+          nk >= 0 && nk < c->nclasses && !str_arm &&
+          ((rt == TY_INT || rt == TY_FLOAT) ? nullable_int_value(c, r) : mm_value_may_be_nil(c, r, 0))) {
+        int dup = 0;
+        for (int i = 0; i < nmiss; i++) dup |= miss[i] == nk;
+        int mu = dup ? -1 : mm_user_cached(c, id, nk, mm_cls_cache);
+        if (mu >= 0 && !mm_answers(c, id, nk, nm, 0) && !(dyn && !mm_defines(c, id, nk, nm)) &&
+            !(top_closed && (cplan_class_name_entry(c, id, nk, nm) != -1 || cplan_mm_is_default(c, mu) ||
+                             mm_super_renames(c, mu)))) {
+          nil_arm = 1;
+          others = 1;
+          bk_only = 0;
+        }
+      }
     }
-    if (nmiss <= 0) continue;
+    if (nmiss < 0 || (nmiss == 0 && !nil_arm)) continue;
     /* (a builtin part in bk alone, on a call the split declines: rewritten whole, as a set of the program's classes is) */
     if (bk_only && mm_split_declines(c, id, r, blk, reread, 0, 0, typed_builtin, 0, parent, miss, nmiss)) others = bk_only = 0;
     if (own_vis) top_closed = 0;   /* (as the visibility rules split it) */
@@ -35747,7 +35836,7 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_ref(nt, hold, "value", r);
       if (r < n0) parent[r] = hold;
     }
-    int pred = -1, str_pred = -1, clones[sizeof miss / sizeof miss[0] + 5], ncl = 0;
+    int pred = -1, str_pred = -1, clones[sizeof miss / sizeof miss[0] + 6], ncl = 0;
     for (int i = 0; i < nmiss; i++) {
       const char *cn = c->classes[miss[i]].name;
       /* (`instance_of?`, not `===`: a subclass that answers the name is no miss) */
@@ -35811,6 +35900,13 @@ int desugar_missing_method_calls(Compiler *c) {
       }
       replacement = mm_if_call(nt, id, str_pred, dispatch, replacement, es < 0 ? &es : NULL);
       if (str_guard >= 0) nt_node_set_int(nt, id, "string_live_builtin", 1);
+    }
+    if (nil_arm) {
+      int tr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
+      clones[ncl++] = tr;
+      int mm = mm_call(c, nt, id, fwd_new_node_like(nt, id, "NilNode"), nm, a >= 0 ? nt_clone_subtree(nt, a) : -1,
+                       blk >= 0 ? nt_clone_subtree(nt, blk) : -1, why);
+      replacement = mm_if_call(nt, id, fwd_nil_test(nt, tr), mm, replacement, es < 0 ? &es : NULL);
     }
     nt_node_set_int(nt, id, "mm_split", 1);
     if (hold >= 0) {

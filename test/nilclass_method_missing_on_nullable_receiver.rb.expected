@@ -1,0 +1,14 @@
+[:nil_mm, :foo, []]
+2
+[:nil_mm, :bar, []]
+"S"
+[:nil_mm, :foo, [2]]
+[:nil_mm, :foo, [2]]
+"S"
+[:nil_mm, :y, []]
+[:nil_mm, :zork, []]
+[:nil_mm, :zork, [1]]
+"undefined method 'other' for nil"
+"undefined method 'other2' for nil"
+["undefined method 'other3' for nil", :other3]
+"undefined method 'zork' for an instance of Integer"

@@ -4069,7 +4069,46 @@ static int emit_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, 
   return 0;
 }
 
+/* The body of the caller's literal block, when a loop runs it in place of a
+   forwarded `&` (emit_iteration_stmt_body: `def each(&block) =
+   @items.each(&block)` with @items not typed when the forward desugar ran).
+   That body is the caller's code, as a yield's spliced block is: it runs
+   with the caller's renames, self and break target, and a yield in it goes
+   to the block one level out, as emit_block_invoke switches them. Run
+   under the callee's, a yield in the body came back to this same block
+   (map's `__enum_acc << yield(e)` pushed its own accumulator), and an ivar
+   in it was read off the callee's self. */
+static int g_fwd_splice_body = -1;
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
+  if (body >= 0 && body == g_fwd_splice_body) {
+    g_fwd_splice_body = -1;
+    CgYieldState svy = g_cg.yield; CgSelfBind svs = { g_self, g_self_deref, g_emitting_class_id };
+    BiRen bi = { .cs_nren = g_nren };
+    bi.bi_nren = g_block_nren < bi.cs_nren ? g_block_nren : bi.cs_nren;
+    bi.cnt = bi.cs_nren - bi.bi_nren;
+    bi_block_side(&bi);
+    g_block_id = g_yield_block_fallback; g_yield_block_fallback = -1;
+    g_block_nren = g_yield_block_fallback_nren;
+    g_block_param_name = g_block_owner_param_name;
+    g_block_owner_param_name = g_yield_block_fallback_param_name;
+    if (g_yield_self_fallback) { g_self = g_yield_self_fallback; g_self_deref = g_yield_self_deref_fallback; g_emitting_class_id = g_yield_emitting_class_fallback; }
+    g_yield_self_fallback = g_yield_self_fallback2;
+    g_yield_self_deref_fallback = g_yield_self_deref_fallback2;
+    g_yield_emitting_class_fallback = g_yield_emitting_class_fallback2;
+    CgLoopState svl = g_cg.loop;
+    g_brk_ser_var = g_block_brk_var;
+    g_brk_ensure_base = g_block_brk_ebase;
+    g_brk_exc_base = g_block_brk_exc_base;
+    g_brk_rescue_base = g_block_brk_rescue_base;
+    g_block_brk_var = g_yield_blk_brk_fallback;
+    g_block_brk_ebase = g_yield_blk_brk_efallback;
+    emit_loop_body(c, body, b, indent);
+    g_cg.loop = svl;
+    bi_method_side(&bi); ren_copy_free(&bi.k);
+    g_cg.yield = svy; g_self = svs.self; g_self_deref = svs.deref; g_emitting_class_id = svs.cls;
+    g_fwd_splice_body = body;
+    return;
+  }
   int poll_uncounted = g_loop_poll.uncounted; g_loop_poll.uncounted = 0;
   int poll_nest = ++g_loop_poll.poll_nest;
   /* break/next inside this body exit THIS C loop: record the live
@@ -5451,7 +5490,9 @@ int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent) {
   }
   /* an Integer block loop keeps its arrays' headers as a while does */
   void *hc = hc_iter_begin(c, id, &b);
+  int sv_fwd = g_fwd_splice_body;
   int r = emit_ivar_nil_guarded(c, id, b, indent, emit_iteration_stmt_body);
+  g_fwd_splice_body = sv_fwd;
   hc_iter_end(hc, &b, indent, r);
   return r;
 }
@@ -6558,6 +6599,13 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
           emit_block_param_from_boxed(c, p0, plv->type, src, b);
         }
       }
+    }
+    /* a splat-only block (`|*a|`, the generator step's `|*__ev|` reached
+       through a forwarding each) takes the element wrapped, as the typed
+       walks' emit_iter_bind_rest binds it: unbound, it read NULL */
+    if (!p0 && rt == TY_POLY_ARRAY) {
+      char src[64]; snprintf(src, sizeof src, "sp_PolyArray_get(_t%d, _t%d)", ta, t);
+      emit_iter_bind_rest(c, block, 0, TY_POLY, src, b, indent + 1);
     }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
@@ -8205,7 +8253,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        the latter every loop ran with an empty body, silently doing nothing
        (`def each(&) = @items.each(&)`, #4618). A named `&blk` never reached
        this because desugar_value_callable_forwards rewrote it first. */
-    if (rfb != block) block = rfb; }
+    if (rfb != block) { block = rfb; g_fwd_splice_body = nt_ref(nt, rfb, "body"); } }
 
 
   /* loop { ... } -- infinite loop, exited by break */

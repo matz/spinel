@@ -1290,6 +1290,10 @@ int disp_super_call(NodeTable *nt, int ar, int blk);
 enum { MM_WHY_NONE, MM_WHY_VCALL, MM_WHY_SUPER };
 /* `method_missing(:name, <the forward's arguments>, &blk)`, marked with why (desugar_method_missing_why) */
 int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, int why);
+/* BasicObject#method_missing's fallback raise for a version entry of method_missing (VK_BASIC_MM):
+   reads the entry's __cond0.. or *__condr, **__condk parameters and __mm_why, and raises CRuby's
+   NoMethodError / NameError / ArgumentError. */
+int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar);
 /* Can a call be split to method_missing scope mi: 0 when a super of its
    reaches BasicObject#method_missing as written (the NoMethodError naming
    the call, which a spliced super does not raise) or anything but another

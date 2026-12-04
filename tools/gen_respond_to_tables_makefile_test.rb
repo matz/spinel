@@ -13,7 +13,7 @@ require "tmpdir"
 require "open3"
 
 ROOT = File.expand_path("..", __dir__)
-makefile = File.read(File.join(ROOT, "Makefile"))
+makefile = File.read(File.join(ROOT, "Makefile"), encoding: "UTF-8")
 rule = makefile[/^lib\/spinel_rt_responds_generated\.h:.*\n(?:\t.*\n)+/] or
   abort "could not find the lib/spinel_rt_responds_generated.h rule in the Makefile"
 

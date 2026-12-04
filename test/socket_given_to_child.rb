@@ -11,7 +11,7 @@ server = TCPServer.new("127.0.0.1", 0)
 left = TCPSocket.new("127.0.0.1", server.addr[1])
 right = server.accept
 
-pid = spawn("head -c #{MB} /dev/zero", out: left)
+pid = spawn("dd if=/dev/zero bs=1000 count=#{MB / 1000} 2>/dev/null", out: left)
 sleep 0.3   # the socket fills while nobody reads
 got = right.read(MB).bytesize
 Process.wait(pid)

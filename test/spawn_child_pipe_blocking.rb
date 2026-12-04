@@ -13,7 +13,7 @@ end
 # stdout
 r, w = IO.pipe
 w.write("p")
-pid = spawn("head -c #{MB} /dev/zero", out: w)
+pid = spawn("dd if=/dev/zero bs=1000 count=#{MB / 1000} 2>/dev/null", out: w)
 w.close
 got = drain_later(r)
 Process.wait(pid)
@@ -22,7 +22,7 @@ puts "out: exit=#{$?.exitstatus} got=#{got}"
 # stderr
 r, w = IO.pipe
 w.write("p")
-pid = spawn("head -c #{MB} /dev/zero 1>&2", err: w)
+pid = spawn("(dd if=/dev/zero bs=1000 count=#{MB / 1000} 2>/dev/null) 1>&2", err: w)
 w.close
 got = drain_later(r)
 Process.wait(pid)
@@ -32,6 +32,6 @@ puts "err: exit=#{$?.exitstatus} got=#{got}"
 r, w = IO.pipe
 w.write("p")
 t = Thread.new { drain_later(r) }
-ok = system("head -c #{MB} /dev/zero", out: w)
+ok = system("dd if=/dev/zero bs=1000 count=#{MB / 1000} 2>/dev/null", out: w)
 w.close
 puts "system: ok=#{ok} got=#{t.value}"

@@ -10821,11 +10821,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
          Integer, and a String the program passed found no way in (the call
          raised NoMethodError for the Method). */
       /* (format and its kin take any count too, and a Method handed on to a call
-         no site counts reached a one-parameter wrapper; not printf, throw, raise,
-         fail, rand, srand or sleep, whose splat call in a wrapper does not compile
-         or run yet: printf(*r) passes the Array as a value, throw(*a) types its catch
-         nil, raise(*a) refuses a boxed class, rand(*a) takes the Array) */
-      static const char *const KFN_VAR[] = { "format", "sprintf", "warn", NULL };
+         no site counts reached a one-parameter wrapper; not printf, whose splat
+         call passes the Array as a value, nor sleep, which has no Kernel row
+         for the splat expansion to spread over) */
+      static const char *const KFN_VAR[] = { "format", "sprintf", "warn", "throw", "raise", "fail", "rand", "srand", NULL };
       int kvar = 0;
       for (int k = 0; KFN_VAR[k]; k++) if (sp_streq(ksym, KFN_VAR[k])) { kvar = 1; break; }
       if (is_print_display_name(ksym) || kvar)
@@ -10860,6 +10859,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
       collect_def_params(c, kdef, kws);
       comp_grow_node_arrays(c);
       walk_scope(c, kbody, kws_idx, -1);
+      /* (the wrapper is made after the splat expansion ran: a variadic one's
+         `throw(*__bam_r)` would keep the splat its count-sized arms take) */
+      if (knf == BAM_VARIADIC) expand_static_splat_args(c, kcall, kcall + 1);
       int kan; const int *kav = nt_call_args(nt, id, &kan);
       if (kan == 1 && kav) {
         nt_node_set_str(nt, kav[0], "bam_sym", ksym);   /* the name the program captured */
@@ -37667,6 +37669,16 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* ...but a builtin module's or class's own (Math.sqrt(*a), Integer.sqrt):
      its row in the class methods' table, where no class of the program
      takes the constant's name */
+  /* a Kernel function of a few counts (throw, raise, rand, sleep), bare or
+     on Kernel (a Method's wrapper calls Kernel.throw): its row is Kernel's in the class methods' table, which the
+     instance tables below do not hold, so `throw(*a)` kept its splat and
+     the C call took the Array for the tag */
+  if ((r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Kernel"))) &&
+      builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) {
+    if (lo) *lo = l;
+    if (hi) *hi = h;
+    return 1;
+  }
   if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
     const char *cn = const_recv_builtin_name(c, r);
     if (!cn || const_node_class_index(c, r) >= 0 || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
@@ -38680,8 +38692,12 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   if (ex_local && !anm) return 0;
   long long adepth = ex_local ? nt_int(nt, ex, "depth", 0) : 0;
   int recv = nt_ref(nt, id, "receiver");
-  /* a receiverless call is self's method, never one of these builtins */
-  if (recv < 0) return 0;
+  /* a receiverless call is self's method, never one of these builtins, but
+     for a Kernel function the program does not define (throw, raise, rand):
+     its arms are receiverless calls too */
+  int kfn_lo, kfn_hi;
+  if (recv < 0 && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm) ||
+                   !builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi))) return 0;
   /* `Array[*a]` is Array.[], which takes any count (not the element read
      Array#[] whose 1..2 the table lists): the new Array of its arguments,
      the literal `[*a]` */
@@ -38814,8 +38830,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   NodeKind rk = nt_kind(nt, recv);
   /* (each arm's receiver holds what the call's did: the classes it can be, cls_fact_same) */
   int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
-  if (!splat_leaf_node(nt, recv) ||
-      (last_run >= 0 && (nt_is_lvar_or_ivar_read_kind(rk)))) {
+  if (recv >= 0 && (!splat_leaf_node(nt, recv) ||
+                    (last_run >= 0 && (nt_is_lvar_or_ivar_read_kind(rk))))) {
     recv = sd_hold(c, nt, comp_scope_of(c, id), id, "splr", -1, recv, pre, &npre);
   }
   int fargs[24];

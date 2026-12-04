@@ -4527,7 +4527,11 @@ int iter_value_answers_recv(Compiler *c, int id) {
           comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_OBJ_RANGE)) ||
         /* a Range of objects' each answers the Range too */
         (sp_streq(name, "each") && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
-         comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_OBJ_RANGE);
+         comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_OBJ_RANGE) ||
+        /* a String's upto the Range lowering left (a boxed end or flag, the
+           arm of a rest's splat) answers the String */
+        (sp_streq(name, "upto") && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
+         comp_ntype(c, nt_ref(nt, id, "receiver")) == TY_STRING);
 }
 
 /* A receiver the value of an iteration answers is read twice, once under the
@@ -6154,12 +6158,23 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
      (sp_StrArray_from_string_range), the receiver evaluated first */
   if (sp_streq(name, "upto") && rt == TY_STRING && p0) {
     int argc; const int *argv = nt_call_args(nt, id, &argc);
-    if (argc != 1) return 0;
+    if (argc != 1 && argc != 2) return 0;
+    /* the end and the exclusive flag as they come: a boxed end is checked
+       for a String as CRuby's conversion does, a flag is its truth */
+    for (int k = 0; k < argc; k++) {
+      NodeKind ak = nt_kind(nt, argv[k]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+    }
+    TyKind ht = comp_ntype(c, argv[0]);
+    if (ht != TY_STRING && ht != TY_POLY) return 0;
     int tc = ++g_tmp, ta = ++g_tmp, ti = ++g_tmp;
     emit_indent(b, indent); buf_printf(b, "const char *_t%d = ", tc); emit_expr(c, recv, b); buf_puts(b, ";\n");
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT_STR(_t%d);\n", tc);
     emit_indent(b, indent); buf_printf(b, "sp_StrArray *_t%d = sp_StrArray_from_string_range(_t%d, ", ta, tc);
-    emit_expr(c, argv[0], b); buf_puts(b, ", 0);\n");
+    if (ht == TY_POLY) { buf_puts(b, "sp_poly_arg_str_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    else emit_expr(c, argv[0], b);
+    if (argc == 2) { buf_puts(b, ", ("); emit_cond(c, argv[1], b); buf_puts(b, ") ? 1 : 0);\n"); }
+    else buf_puts(b, ", 0);\n");
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", ta);
     emit_indent(b, indent); buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, ta, ti);
     emit_indent(b, indent + 1); buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, _t%d->data[_t%d]);\n", p0, p0, ta, ti);

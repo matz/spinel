@@ -10734,8 +10734,15 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
 
   if (rt == TY_STRING) {
     /* blockless "a".upto("c") materializes the succ-sequence as an array */
-    if (sp_streq(name, "upto") && argc == 1 && nt_ref(nt, id, "block") < 0) {
-      buf_printf(b, "sp_StrArray_from_string_range(%s, ", r); emit_str_expr(c, argv[0], b); buf_puts(b, ", 0)");
+    /* (a boxed end is checked for a String, as CRuby converts it; the
+       exclusive flag is its truth) */
+    if (sp_streq(name, "upto") && (argc == 1 || argc == 2) && nt_ref(nt, id, "block") < 0 &&
+        !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING)) {
+      buf_printf(b, "sp_StrArray_from_string_range(%s, ", r);
+      if (comp_ntype(c, argv[0]) == TY_POLY) { buf_puts(b, "sp_poly_arg_str_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      else emit_str_expr(c, argv[0], b);
+      if (argc == 2) { buf_puts(b, ", ("); emit_cond(c, argv[1], b); buf_puts(b, ") ? 1 : 0)"); }
+      else buf_puts(b, ", 0)");
     }
     else if (str_arms_poly_pattern(c, id, b, nt, name, recv, argc, argv, r)) ;
     else if (str_arms_pattern(c, id, b, nt, name, argc, argv, r)) ;

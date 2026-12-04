@@ -5255,9 +5255,86 @@ static int lr_private_file_load(Compiler *c, int n) {
 }
 /* ...how lr_call_defines takes call n: 1 Marshal.load (lr_marshal_load),
    2 a load or require that reaches no Kernel method (lr_private_file_load),
-   0 as its name says */
+   or a mixin given a literal (lr_mixin_of_literal), 0 as its name says */
+static int lr_mixin_of_literal(const NodeTable *nt, int n);
 static int lr_call_plain(Compiler *c, int n) {
-  return lr_marshal_load(c, n) ? 1 : lr_private_file_load(c, n) ? 2 : 0;
+  return lr_marshal_load(c, n) ? 1 : lr_private_file_load(c, n) || lr_mixin_of_literal(c->nt, n) ? 2 : 0;
+}
+/* Is call n include, prepend or extend given literals alone
+   (`@plurals.prepend([rule, replacement])`)? Module#include, #prepend and
+   Object#extend check each argument is a Module before they mix one in, so
+   the call raises TypeError there, or it is another class's method of the
+   name (Array#prepend, String#prepend): it runs a program's method of its
+   name, and mixes nothing in. A constant beside a literal is a module the
+   mixin record may take (lr_call), so that call stays a load effect */
+static int lr_ivar_holds_literals(const NodeTable *nt, const char *iv);
+static int lr_mixin_of_literal(const NodeTable *nt, int n) {
+  const char *nm = nt_str(nt, n, "name");
+  int ac; const int *av = nm && is_mixin_call(nm) ? nt_call_args(nt, n, &ac) : NULL;
+  if (!av || ac < 1) return 0;
+  /* ...or include or prepend called on an instance variable each write of
+     which stores a literal (`@plurals = []`; `@plurals.prepend(rule)`): the
+     receiver is an Array, a String or another builtin value, never a
+     Module. Object#extend mixes a module into any object's singleton class,
+     so an extend keeps the check of its arguments */
+  int recv = nt_ref(nt, n, "receiver");
+  if (!sp_streq(nm, "extend") && recv >= 0 && nt_kind(nt, recv) == NK_InstanceVariableReadNode &&
+      lr_ivar_holds_literals(nt, nt_str(nt, recv, "name")))
+    return 1;
+  for (int i = 0; i < ac; i++) if (!lr_literal_kind(nt_kind(nt, av[i]))) return 0;
+  return 1;
+}
+/* Does each write of instance variable `iv` ("@x") the program makes
+   store a literal (lr_literal_kind), as `@x = v`, `@x ||= v` or `@x &&= v`?
+   An operator write, a multiple assignment's target, a reflective set that
+   may name it (instance_variable_set of `iv` or of a computed name, sent
+   or called) and an attr writer that may name it store other values. */
+static int lr_ivar_holds_literals(const NodeTable *nt, const char *iv) {
+  if (!iv || iv[0] != '@') return 0;
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode) {
+      const char *w = nt_str(nt, i, "name");
+      int v = nt_ref(nt, i, "value");
+      if (w && sp_streq(w, iv) && (v < 0 || !lr_literal_kind(nt_kind(nt, v)))) return 0;
+    }
+    else if (k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableTargetNode) {
+      const char *w = nt_str(nt, i, "name");
+      if (w && sp_streq(w, iv)) return 0;
+    }
+    else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, i, "name");
+      int used = 0;
+      const char *sn = cn && is_send_family(cn) ? call_sent_name(nt, i, &used) : cn;
+      if (cn && is_send_family(cn) && !sn) return 0;   /* (a send of a name the source does not spell) */
+      /* a setter captured as a Method (`method(:instance_variable_set).call(:@x, v)`)
+         stores any value: the name of the Method is read as a send's is */
+      if (cn && (sp_streq(cn, "method") || sp_streq(cn, "public_method"))) {
+        int mc = 0; const int *mv = nt_call_args(nt, i, &mc);
+        NodeKind mk = mc >= 1 ? nt_kind(nt, mv[0]) : NK_NONE;
+        const char *mn = mk == NK_SymbolNode ? nt_str(nt, mv[0], "value") : mk == NK_StringNode ? nt_str(nt, mv[0], "content") : NULL;
+        if (!mn) { if (mc >= 1) return 0; }
+        else {
+          size_t ml = strlen(mn);
+          if (sp_streq(mn, "instance_variable_set")) return 0;
+          if (ml > 1 && mn[ml - 1] == '=' && ml - 1 == strlen(iv + 1) && strncmp(mn, iv + 1, ml - 1) == 0) return 0;
+        }
+      }
+      if (!sn) continue;
+      int ivs = sp_streq(sn, "instance_variable_set");
+      int attr = is_attr_decl_writer(sn) || sp_streq(sn, "attr");
+      if (!ivs && !attr) continue;
+      int ac = 0; const int *av = nt_call_args(nt, i, &ac);
+      for (int j = used; av && j < ac; j++) {
+        NodeKind ak = nt_kind(nt, av[j]);
+        const char *an = ak == NK_SymbolNode ? nt_str(nt, av[j], "value") : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
+        if (!an) return 0;
+        if (ivs ? sp_streq(an, iv) : sp_streq(an, iv + 1)) return 0;
+        if (ivs) break;   /* (the value, after the name) */
+      }
+    }
+  }
+  return 1;
 }
 
 /* What may a call of `nm` do, as lr_node_defines asks for a CallNode's: what

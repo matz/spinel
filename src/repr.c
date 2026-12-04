@@ -1379,15 +1379,6 @@ Repr repr_of(const Compiler *c, int node) {
   if ((r.kind == RK_PTR || r.kind == RK_VOBJ || r.kind == RK_STRBUF) &&
       repr_may_nil(kt, nil_fact_tracked(kt) && nil_fact_node(c, node)))
     r.may_nil = 1;
-  /* an Integer or Float Array the analysis marked (nullable_int_elem_array
-     asks the node's source, as a pure read) */
-  if (ty_is_int_or_float(r.elem)) {
-    an_pure_read_begin();
-    r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, nullable_int_elem_array((Compiler *)c, node), 0);
-    r.elem_nil_reach = (unsigned)(r.elem_nil_marked || elem_nil_reach_expr((Compiler *)c, node));
-    an_pure_read_end();
-  }
-  else r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, 0, nil_elem_fact_node(c, node));
   /* a local read says what its slot does about where the value lives */
   if (nt_kind(c->nt, node) == NK_LocalVariableReadNode) {
     const char *ln = nt_str(c->nt, node, "name");
@@ -1396,6 +1387,18 @@ Repr repr_of(const Compiler *c, int node) {
     if (lv) repr_slot_storage(&r, lv);
   }
   return r;
+}
+
+int repr_elem_nil_reach(const Compiler *c, int node) {
+  if (!comp_node_in(c, node)) return 0;
+  TyKind t = comp_ntype(c, node);
+  TyKind elem = ty_is_array(t) || ty_is_obj_array(t) ? ty_array_elem(t) : TY_UNKNOWN;
+  if (!ty_is_int_or_float(elem)) return 0;
+  an_pure_read_begin();
+  int reach = nullable_int_elem_array((Compiler *)c, node) != 0 ||
+              elem_nil_reach_expr((Compiler *)c, node) != 0;
+  an_pure_read_end();
+  return reach;
 }
 
 ReprForm repr_box_form(const Compiler *c, Repr r) {
@@ -1751,7 +1754,6 @@ Repr repr_of_slot(const Compiler *c, const LocalVar *lv) {
   r.handle = k == RK_STRBUF;
   r.share = r.handle;
   r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, lv->nullable_int_elem & NIE_MARKED, lv->obj_elem_may_nil);
-  r.elem_nil_reach = (unsigned)repr_elem_nil(r.elem, lv->nullable_int_elem & (NIE_MARKED | NIE_REACH), 0);
   repr_slot_storage(&r, lv);
   r.kind = (unsigned char)k;
   repr_set_class_facts(c, &r, lv->type);
@@ -1931,7 +1933,6 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
   r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, c->classes[ec].ivar_nullable_int_elem[ek] & NIE_MARKED,
                                                iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
                                                ci->ivar_elem_may_nil[iv]);
-  r.elem_nil_reach = (unsigned)repr_elem_nil(r.elem, c->classes[ec].ivar_nullable_int_elem[ek] & (NIE_MARKED | NIE_REACH), 0);
   repr_set_class_facts(c, &r, r.ty);
   return r;
 }

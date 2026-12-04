@@ -97,25 +97,12 @@ typedef struct {
                              all), as against a value-less void. A flag
                              beside the kind, not a kind of its own, so no
                              switch on the kind changes */
-  unsigned elem_nil_reach:1; /* an Integer or Float Array a nil can be in at
-                             run time through any name of it, its mark's or
-                             another's (NIE_REACH): the loop read
-                             hc_index_in_range proves in range reads the
-                             element untested only where this is clear */
-  unsigned elem_nil_marked:1; /* an Array the analysis saw a nil stored
-                             into. An Integer or Float one
-                             (nullable_int_elem): its elements can be nil
-                             (their nil bits), so a loop's cached read of
-                             it takes the element with its nil; an unmarked
-                             one can still hold one, which its nil bitmap
-                             answers for. A pointer one (an
-                             object's, a String's, an Array's: the nil
-                             fact's obj_elem_may_nil): a nil stored, or a
-                             gap a write past the end leaves; an element
-                             read out of it or a block parameter bound from
-                             it may be NULL (NFW_ELEM_NIL), and a call on
-                             one tests it. An unmarked one is taken to hold
-                             none */
+  unsigned elem_nil_marked:1; /* an Array slot the analysis saw a nil stored
+                             into (set on slots/ivars for --dump-repr). An
+                             Integer or Float one (nullable_int_elem): its
+                             elements can be nil (their nil bits); a pointer
+                             one (the nil fact's obj_elem_may_nil): a nil
+                             stored, or a gap a write past the end leaves */
   unsigned arr_or_nil:1;  /* a boxed local proven to hold only a PolyArray
                              or nil (arr_or_nil), and a read of it: an index
                              read takes the runtime's inline array arm,
@@ -170,6 +157,9 @@ int repr_boxed_to_s_operand(Compiler *c, int v);
 int repr_boxed_reader_handle(Compiler *c, int v);
 /* The representation of node `node`'s value. */
 Repr repr_of(const Compiler *c, int node);
+/* Whether an Integer or Float Array expression can hold a nil element at run
+   time through any alias of it (NIE_MARKED or NIE_REACH). */
+int repr_elem_nil_reach(const Compiler *c, int node);
 /* Is the node an Integer Range held by value (an sp_Range)? */
 int repr_range_value(const Compiler *c, int v);
 int repr_self_handle(const Compiler *c, int scope);

@@ -14447,18 +14447,19 @@ static int ver_dm_keywords(const NodeTable *nt, int dm);
    lr_body_call_barred.) */
 static const char *cplan_call_version_unread(Compiler *c, int id, int host, int cls, int sg, const char *nm) {
   const NodeTable *nt = c->nt;
+  const char *form = nt_kind(nt, id) == NK_AliasMethodNode ? "alias_method" : nt_str(nt, id, "name");
   if (cplan_has_method_missing(c, id, cls, sg)) return "the class's chain has a method_missing";
   if (elab_method_captured(c, nm)) return "a Method or UnboundMethod of it is made";
-  if (elab_definer_hook_live(c, cls, sg, nt_str(nt, id, "name"))) return "a method_added or singleton_method_added hook of the program may observe it";
+  if (elab_definer_hook_live(c, cls, sg, form)) return "a method_added or singleton_method_added hook of the program may observe it";
   if (method_name_implicitly_invoked(nm)) return "Ruby calls it by itself (to_s, <=>, coerce and their kin)";
   if (is_object_method_name(nm)) return "every object has a method of the name (tap, then, dup and their kin)";
-  if (ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
+  if (nt_kind(nt, id) == NK_CallNode && ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
   if (cplan_definer_value_used(c, id)) return "the call's value is read";
   const char *hc = nt_kind(nt, host) == NK_BlockNode ? nt_str(nt, comp_parent_map(c)[host], "name") : NULL;
   if (sg && (is_define_method_name(hc) || is_define_singleton_method_name(hc))) return "a define_method's or a define_singleton_method's block makes it";
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *m = &c->scopes[s];
-    if (!m->name || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(m->name, nm) || !scope_calls_super(c, s)) continue;
+    if (m->entry != ENTRY_NONE || !m->name || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(m->name, nm) || !scope_calls_super(c, s)) continue;
     for (int a = c->classes[m->class_id].parent; a >= 0; a = c->classes[a].parent)
       if (a == cls) return "a subclass's method of the name calls super";
   }
@@ -14554,14 +14555,17 @@ static int cplan_env_cells_ok(Compiler *c, const Scope *dm) {
    (an_object_definer_missing) raises CRuby's NoMethodError (cplan_missing). */
 static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  int kw_al = nt_kind(nt, id) == NK_AliasMethodNode;
+  const char *nm = kw_al ? "alias" : nt_str(nt, id, "name");
   const Scope *hs = comp_scope_of(c, id);
-  int dm = is_define_method_name(nm), dsm = is_define_singleton_method_name(nm), rv = nt_ref(nt, id, "receiver");
-  int blk = nt_ref(nt, id, "block"), an = nt_ref(nt, id, "arguments"), ac = 0, cls = -1, sg = 0;
+  int dm = !kw_al && is_define_method_name(nm), dsm = !kw_al && is_define_singleton_method_name(nm);
+  int al = kw_al || (nm && is_alias_method_name(nm));
+  int rv = kw_al ? -1 : nt_ref(nt, id, "receiver");
+  int blk = kw_al ? -1 : nt_ref(nt, id, "block"), an = kw_al ? -1 : nt_ref(nt, id, "arguments"), ac = 0, cls = -1, sg = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-  const char *mn = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
-  if ((!dm && !dsm && !is_attr_name(nm)) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || !mn || !hs ||
-      prog_node_in_dropped_file(c, id) || an_object_definer_missing(c, id, hs))
+  const char *mn = kw_al ? vis_arg_name(nt, nt_ref(nt, id, "new_name")) : ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+  if ((!dm && !dsm && !al && !is_attr_name(nm)) || (!kw_al && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) ||
+      (!kw_al && !mn) || !hs || prog_node_in_dropped_file(c, id) || (!kw_al && an_object_definer_missing(c, id, hs)))
     return NULL;
   int lit = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode, def = elab_body_def(c, id) >= 0, run = hs->reachable;
   /* (no `.new` traces that object, so its singleton method is not made) */
@@ -14624,8 +14628,19 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   for (int k = 0; run && host >= 0 && !why && (vn = elab_call_form_name(nt, id, k, b, sizeof b, NULL)); k++)
     why = cplan_call_version_unread(c, id, host, cls, sg, vn);
   if (why) {
-    snprintf(buf, cap, "Module#%s in a method body is not supported where %s: the method it defines would be "
-             "found before that body runs (see docs/limitations.md)", nm, why);
+    snprintf(buf, cap, "%s%s in a method body is not supported where %s: the method it defines would be "
+             "found before that body runs (see docs/limitations.md)", kw_al ? "`" : "Module#",
+             kw_al ? "alias`" : nm, why);
+    return buf;
+  }
+  if (run && host >= 0 && al && elab_body_alias_scope(c, id) <= 0) {
+    snprintf(buf, cap, "%s in a method body is supported only when its target resolves to a single fixed method of the "
+             "program (see docs/limitations.md)", kw_al ? "`alias`" : "Module#alias_method");
+    return buf;
+  }
+  if (run && host < 0 && kw_al && (def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_CallNode))) {
+    snprintf(buf, cap, "`alias` in a method body is not supported here: its target must resolve to a single fixed "
+             "method of the program on a fixed class (see docs/limitations.md)");
     return buf;
   }
   int nd = 0;
@@ -14668,6 +14683,12 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
                comp_scope_user_name(s), sp.msg);
       cplan_refuse_set(p, sp.rfrom, sp.rkind, msg, buf, cap);
     }
+    return;
+  }
+  if (k == NK_AliasMethodNode) {
+    char dwb[640];
+    const char *dw = cplan_body_definer_gap(c, id, dwb, sizeof dwb);
+    if (dw) cplan_refuse_set(p, CRF_DEFINER, CR_FEATURE, dw, buf, cap);
     return;
   }
   if (k != NK_CallNode) return;
@@ -18658,6 +18679,20 @@ static void ver_name_add(const char ***v, int *n, const char *name) {
   if (!(*n & (*n - 1))) *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n ? 2 * *n : 1));
   (*v)[(*n)++] = name;
 }
+/* The method of `name` behind `last` on `(cls, sg)`'s chain: `cplan_super_target`
+   for a non-alias scope; for an alias scope (`alias_of` or `super_of`), look up
+   `name` directly in the parent (since `cplan_super_target` follows `alias_of` /
+   `super_of` for `super` inside the aliased body, not the alias's own name). */
+static int ver_behind_target(Compiler *c, int cls, int sg, const char *name, int last) {
+  (void)cls;
+  const Scope *s = last >= 0 ? &c->scopes[last] : NULL;
+  if (!s) return -1;
+  if (s->alias_of || s->super_of) {
+    int par = comp_super_parent(c, s->class_id, s->is_cmethod);
+    return par >= 0 ? call_target(c, -1, par, name, sg ? CT_CMETHOD : CT_METHODS, NULL) : -1;
+  }
+  return cplan_super_target(c, -1, s, NULL);
+}
 static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm, int shared) {
   Compiler *c = q->c;
   ElabVersion cv[VER_MAX_ARMS];
@@ -18671,7 +18706,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
   for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
-  if (cls >= 0 && (st = cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL)) >= 0) {
+  if (cls >= 0 && (st = ver_behind_target(c, cls, sg, name, to[nv - 1])) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
     int sc = c->scopes[st].class_id, om = c->scopes[st].origin_module_ci - 1;
     mtab_enter(c);   /* (entry construction: the visibility the super's holder's table gives the name, which the entry keeps) */
@@ -18714,9 +18749,9 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a
    block it is given flowing in like a yield (2)? */
-static int ver_else_block(Compiler *c, int cls, int sg, int last, int els) {
+static int ver_else_block(Compiler *c, int cls, int sg, const char *name, int last, int els) {
   int t = -1;
-  if (els == VK_SUPER) t = cplan_super_target(c, -1, &c->scopes[last], NULL);
+  if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
   else if (els == VK_MM) t = cplan_mm_method(c, -1, cls, sg);
   return t < 0 || !(c->scopes[t].blk_param || c->scopes[t].yields) ? 0 : c->scopes[t].yields ? 2 : 1;
 }
@@ -18730,7 +18765,7 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els) {
    (ver_else_block). */
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced) {
   static const char *const at[] = { "node_line", "node_file", "node_col" };
-  int eb = ver_else_block(c, rcls, sg, to[na - 1], els), like = c->scopes[to[na - 1]].def_node;
+  int eb = ver_else_block(c, rcls, sg, name, to[na - 1], els), like = c->scopes[to[na - 1]].def_node;
   *blk |= eb != 0;
   *spliced &= eb != 1;
   VerNamed w = { .cls = rcls, .sg = sg, .ar = ar, .blk = *blk, .els = els, .vcall = vcall, .name = name };
@@ -18759,7 +18794,7 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
     }
     break;
   case VK_SUPER:
-    if (last < 0 || cplan_super_target(c, -1, &c->scopes[last], NULL) < 0) vis = SP_VIS_PRIVATE;
+    if (last < 0 || ver_behind_target(c, cls, sg, name, last) < 0) vis = SP_VIS_PRIVATE;
     break;
   default: break;
   }
@@ -18876,9 +18911,9 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   q->acc = 0;
   if (els == VK_KEEP && !held) return;
   if (els == VK_KEEP) refuse = "cond_def_override";
-  eb = refuse ? 0 : ver_else_block(c, cls, sg, last, els);
+  eb = refuse ? 0 : ver_else_block(c, cls, sg, name, last, els);
   if (undef && !refuse) {
-    int mb = ver_else_block(c, cls, sg, last, VK_MM);
+    int mb = ver_else_block(c, cls, sg, name, last, VK_MM);
     if (mb) blk = 1;
   }
   blk |= eb != 0;

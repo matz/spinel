@@ -6043,6 +6043,41 @@ void register_alias_methods(Compiler *c, int modules) {
     elab_attr_scope(c, &a[i], di);
     copied = 1;
   }
+  if (!modules) {
+    int nb = 0;
+    ElabEntry *b = elab_body_aliases(c, &nb);
+    for (int i = 0; i < nb; i++) {
+      int src_mi = call_target(c, -1, b[i].cls, b[i].target, b[i].sg ? CT_CMETHOD : 0, NULL);
+      if (src_mi < 0 || c->scopes[src_mi].mixin_guarded || c->scopes[src_mi].entry != ENTRY_NONE ||
+          c->scopes[src_mi].is_proc_form || c->scopes[src_mi].def_node < 0)
+        continue;
+      int hold = -1, calls_super = scope_calls_super(c, src_mi);
+      if (calls_super) {
+        int dn = c->scopes[src_mi].def_node;
+        hold = comp_shadowed_body(c, b[i].cls, b[i].sg, dn, NULL);
+        if (hold < 0) hold = comp_method_version(c, b[i].cls, c->scopes[src_mi].name, b[i].sg, dn, NULL);
+        if (hold < 0 && b[i].sg) hold = alias_extend_copy(c, b[i].cls, dn);
+      }
+      int di = scope_copy_to_class(c, src_mi, b[i].cls, b[i].name, b[i].sg);
+      const char *orig = c->scopes[src_mi].alias_of ? c->scopes[src_mi].alias_of : comp_scope_user_name(&c->scopes[src_mi]);
+      c->scopes[di].alias_of = sp_xstrdup(orig);
+      if (calls_super) {
+        if (hold >= 0 && b[i].sg && cplan_super_target(c, -1, &c->scopes[hold], NULL) < 0 &&
+            alias_super_in_extended(c, hold)) {
+          char msg[400];
+          snprintf(msg, sizeof msg, "%s.%s: alias of an inherited class method whose `super` reaches a module the class "
+                   "extends, behind a later definition of the name, is not supported; see docs/limitations.md",
+                   c->classes[b[i].cls].name, b[i].name);
+          unsupported_feature(c, b[i].node, msg);
+        }
+        c->scopes[di].super_of = (hold >= 0 ? hold : src_mi) + 1;
+        if (scope_is_initialize(&c->scopes[src_mi])) alias_init_super_values(c, di);
+      }
+      elab_attr_scope(c, &b[i], di);
+      copied = 1;
+    }
+    free(b);
+  }
   /* the copies' locals and ivars (register_locals ran before them) */
   if (copied) register_locals(c);
   free(src);

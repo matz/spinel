@@ -5240,14 +5240,14 @@ int builtin_ops_share_check(void) {
 #include "builtin_share_spec.inc"
 #undef BSS
   };
-  int bad = 0, more = 0, unknown = 0, count = 0;
+  int bad = 0, dups = 0, more = 0, unknown = 0, count = 0;
   for (int i = 0; i < BOP_NSHARE; i++) {
     for (int j = i + 1; j < BOP_NSHARE; j++) {
       if (bop_share_rows[i].fam == bop_share_rows[j].fam &&
           sp_streq(bop_share_rows[i].name, bop_share_rows[j].name)) {
         printf("DUP\t%d\t%s\t%s shadows %s\n", (int)bop_share_rows[i].fam, bop_share_rows[i].name,
                bop_share_kind_name(bop_share_rows[i].share), bop_share_kind_name(bop_share_rows[j].share));
-        bad++;
+        dups++;
       }
     }
   }
@@ -5264,9 +5264,9 @@ int builtin_ops_share_check(void) {
                                specs[i].ret, specs[i].store, specs[i].yield, specs[i].mut, &more, &unknown);
     }
   }
-  printf("bop-share-check: %d observed shapes, %d less conservative, %d potential opportunities, %d unknown contracts\n",
-         count, bad, more, unknown);
-  return bad;
+  printf("bop-share-check: %d observed shapes, %d less conservative, %d duplicate contracts, %d potential opportunities, %d unknown contracts\n",
+         count, bad, dups, more, unknown);
+  return bad + dups;
 }
 
 #endif

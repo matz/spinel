@@ -5714,6 +5714,12 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { *out = TY_ENUMERATOR; return 1; }   /* #2484; any number of factors */
       if (cn2 && sp_streq(cn2, "Thread") && sp_streq(name, "current")) { *out = TY_THREAD; return 1; }
       if (cn2 && sp_streq(cn2, "Thread") && sp_streq(name, "main")) { *out = TY_THREAD; return 1; }
+      /* Thread.exit ends the current thread, Thread.kill(t) the thread t,
+         as Thread#kill does; each answers the thread */
+      if (cn2 && sp_streq(cn2, "Thread") && (sp_streq(name, "exit") || sp_streq(name, "kill"))) {
+        int tac = 0; (void)nt_call_args(nt, id, &tac);
+        if (tac == (sp_streq(name, "kill") ? 1 : 0)) { *out = TY_THREAD; return 1; }
+      }
       if (cn2 && sp_streq(cn2, "Thread") && sp_streq(name, "list")) { *out = TY_POLY_ARRAY; return 1; }
       if (cn2 && sp_streq(cn2, "Thread") && (sp_streq(name, "pass") || sp_streq(name, "stop"))) { *out = TY_NIL; return 1; }
       if (cn2 && sp_streq(cn2, "Thread") &&

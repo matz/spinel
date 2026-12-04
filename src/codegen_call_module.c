@@ -2538,6 +2538,23 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "main") && argc == 0) {
       buf_puts(b, "sp_Thread_main()"); return 1;
     }
+    /* Thread.exit is Thread.current.exit, and Thread.kill(t) is t.kill
+       (Thread#kill): the thread ends, its ensure clauses run, and the call
+       answers the thread. Kernel#exit, which a bare Thread.exit fell to, is
+       private there. A non-thread is CRuby's TypeError, which names nil, true
+       and false by their inspect form and other values by their class. */
+    if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "exit") && argc == 0) {
+      buf_puts(b, "sp_Thread_kill_m(sp_Thread_current())"); return 1;
+    }
+    if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "kill") && argc == 1) {
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD && _t%d.v.p))"
+                    " sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected VM/thread)\","
+                    " _t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL ? sp_poly_inspect(_t%d) : sp_poly_class_name(_t%d)));"
+                    " sp_Thread_kill_m((sp_thread *)_t%d.v.p); })", tv, tv, tv, tv, tv, tv, tv, tv, tv, tv);
+      return 1;
+    }
     if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "list") && argc == 0) {
       /* build a poly array of the live threads (the TU owns sp_PolyArray) */
       int ta = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp;

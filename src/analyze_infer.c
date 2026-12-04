@@ -972,7 +972,13 @@ int hv_value_class(Compiler *c, int recv) {
   int kind, owner, outside; const char *name;
   if (!hv_slot_key(c, recv, &kind, &owner, &name, &outside)) return -1;
   HvSlot *h = hv_find(kind, owner, name, 0);
-  if (!h || h->bad || h->cls < 0 || h->writes == 0) return -1;
+  if (!h || h->writes == 0) return -1;
+  /* (a slot with writes is answered from its writes' value types over the
+     program, kept per round (hv_build): an inferred type that asked it is
+     kept only while nothing changes, as a store's value class may settle
+     later in any scope) */
+  IMEMO_DEP_GLOBAL();
+  if (h->bad || h->cls < 0) return -1;
   /* the slot must actually be a boxed-value hash */
   if (kind == 0) {
     Scope *sc = comp_scope_of(c, recv);

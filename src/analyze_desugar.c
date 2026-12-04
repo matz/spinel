@@ -24251,6 +24251,15 @@ static int value_block_lit_is(const NodeTable *nt, int n, const char *name) {
   const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
   return v ? sp_streq(v, name) : 1;  /* a name only the run time knows may be it */
 }
+/* ...or the writer `name` is, as attr_accessor, attr_writer and a Struct
+   member make one (`attr_accessor :v` makes v=) */
+static int value_block_lit_is_writer(const NodeTable *nt, int n, const char *name) {
+  size_t len = strlen(name);
+  if (len < 2 || name[len - 1] != '=') return 0;
+  NodeKind k = nt_kind(nt, n);
+  const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+  return v ? strlen(v) == len - 1 && strncmp(v, name, len - 1) == 0 : 1;
+}
 static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const binders[] = { "define_method", "define_singleton_method", "alias_method", "attr",
@@ -24280,6 +24289,7 @@ static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
       NodeKind ak = nt_kind(nt, av[i]);
       if (ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) continue;
       if (value_block_lit_is(nt, av[i], name)) return 0;
+      if ((w == 5 || w == 6 || w == 7) && value_block_lit_is_writer(nt, av[i], name)) return 0;
     }
   }
   return !comp_name_reader_any(c, name);

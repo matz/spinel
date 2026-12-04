@@ -7144,6 +7144,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            `lambda { |q| q }.(a)[1] = 2.5`) */
         if (!is_push && is_idx_write && !is_splice && kt == TY_INT && literal_proc_called(c, recv, &(int){0}) >= 0)
           changed |= push_escape_widen(c, id, recv, 1, (TyKind)vt);
+        /* (an element store into an element read out of a general
+           container, `[a, 1][0][0] = "s"`: the Arrays it can be widen where
+           they are built, as a push through it widens them; widened at run
+           time, the store went into a copy) */
+        else if (!is_push && is_idx_write && (is_splice || kt == TY_INT || kt == TY_POLY) && !concat_scalar &&
+                 (!is_splice || is_fill || splice_arr) && infer_type(c, recv) == TY_POLY &&
+                 push_widens_arrays(nt, id, splice_store_elem(is_splice, (TyKind)vt)))
+          changed |= widen_boxed_array_sources(c, recv, splice_store_elem(is_splice, (TyKind)vt), 0);
         continue;
       }
       const char *mname = nt_str(nt, recv, "name");

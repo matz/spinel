@@ -2473,9 +2473,10 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
   if (cls < LR_MAIN || !name || is_class_ivar_accessor_name(name)) return;
   /* an alias (or the forwarder of one) takes the visibility of the method the chain of its class finds as its
      original at the alias, a builtin's among them (`alias pp puts` is private, as Kernel#puts is), not its section's */
-  int vis = lr_vis(bvis), ov = target && !sg && cls >= LR_MAIN && (kind == LR_ALIAS || kind == LR_DEF) ? lr_original_vis(x->c, cls, target, node) : -1;
-  if (ov < 0 && target) ov = lr_vis_at(x->c, cls, target, sg, elab_point_of(x->c, node));
-  const LrHist *th = (x->unplaced || x->nbody) && target ? lr_hist(x->r, cls, sg, target, 0) : NULL;
+  int body_al = x->body && kind == LR_ALIAS;
+  int vis = lr_vis(bvis), ov = !body_al && target && !sg && cls >= LR_MAIN && (kind == LR_ALIAS || kind == LR_DEF) ? lr_original_vis(x->c, cls, target, node) : -1;
+  if (!body_al && ov < 0 && target) ov = lr_vis_at(x->c, cls, target, sg, elab_point_of(x->c, node));
+  const LrHist *th = !body_al && (x->unplaced || x->nbody) && target ? lr_hist(x->r, cls, sg, target, 0) : NULL;
   for (int i = th ? th->n - 1 : -1; i >= 0; i--)   /* a body's own original, which no query at a point sees: an unplaced body's, or one a body in a value made at its statement (its entries stand at one point) */
     if (th->v[i].kind <= LR_VIS && (th->v[i].unplaced || (x->nbody && th->v[i].node < x->r->n && x->r->at[th->v[i].node] == x->cur))) { ov = th->v[i].vis; break; }
   /* (main's alias of an original its own history does not hold: Object's
@@ -2491,7 +2492,7 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
      start) */
   const int *par = x->body ? lr_par(x->c, 0) : NULL;
   int vkey = node * 2 + sg + 1, body = 0;
-  if ((kind <= LR_WRITER || kind == LR_UNDEF || kind == LR_REMOVE || kind == LR_VIS) && x->body) {
+  if ((kind <= LR_ALIAS || kind == LR_UNDEF || kind == LR_REMOVE || kind == LR_VIS) && x->body) {
     if (x->vkey != vkey) x->vkey = vkey, x->vans = (unsigned char)lr_body_def_version(x->c, par, x->r->n, node, sg);
     body = x->vans ? x->body : 0;
   }
@@ -3799,6 +3800,10 @@ static int lr_body_call(Compiler *c, int node) {
     for (int i = 0; i < ac; i++) if (!vis_arg_name(nt, av[i])) return -1;
     return lr_in_method_body(c, node) ? LR_UNDEF : -1;
   }
+  if (k == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, node, "new_name"), on = nt_ref(nt, node, "old_name");
+    return nn >= 0 && on >= 0 && vis_arg_name(nt, nn) && vis_arg_name(nt, on) && lr_in_method_body(c, node) ? LR_ALIAS : -1;
+  }
   const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   int rv = nm ? nt_ref(nt, node, "receiver") : -1, an = nm ? nt_ref(nt, node, "arguments") : -1, ac = 0, bk = nm ? nt_ref(nt, node, "block") : -1;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
@@ -3806,6 +3811,8 @@ static int lr_body_call(Compiler *c, int node) {
   int kind = -1;
   if (is_define_method_name(nm) || is_define_singleton_method_name(nm))
     kind = ac == 1 && vis_arg_name(nt, av[0]) && bk >= 0 && nt_kind(nt, bk) == NK_BlockNode ? LR_DEFINE_METHOD : -1;
+  else if (is_alias_method_name(nm) && bk < 0)
+    kind = ac == 2 && vis_arg_name(nt, av[0]) && vis_arg_name(nt, av[1]) ? LR_ALIAS : -1;
   else if (is_attr_name(nm) && bk < 0) {
     kind = LR_READER;
     for (int i = 0; i < ac; i++)
@@ -3817,12 +3824,14 @@ static int lr_body_call(Compiler *c, int node) {
   }
   return kind >= 0 && lr_in_method_body(c, node) ? kind : -1;
 }
-/* ...the class and side it acts on, as lr_body_frame reads self (or the lexical frame for keyword `undef`, whose
-   target is the enclosing class/module or singleton class body regardless of self): the instance side of the class
-   self is, for a define_singleton_method that class's singleton (none in a `class << x` body, whose self is a
+/* ...the class and side it acts on, as lr_body_frame reads self (or the lexical frame for keyword `undef`/`alias`,
+   whose target is the enclosing class/module or singleton class body regardless of self): the instance side of the
+   class self is, for a define_singleton_method that class's singleton (none in a `class << x` body, whose self is a
    singleton class) */
 static void lr_call_side(Compiler *c, const int *par, int n, int node, int e, int *cls, int *sg) {
-  int fs, pend = lr_bform_pending(c->lrec), kw = nt_kind(c->nt, node) == NK_UndefNode;
+  int fs, pend = lr_bform_pending(c->lrec);
+  NodeKind nk = nt_kind(c->nt, node);
+  int kw = nk == NK_UndefNode || nk == NK_AliasMethodNode;
   *cls = lr_body_frame(c, par, n, node, e, !kw, &fs, NULL);
   if (kw) {
     if (fs == LR_FS_IEVAL_SCLASS) *cls = LR_UNKNOWN_CLASS, lr_bform_miss(c->lrec, pend);
@@ -3844,6 +3853,11 @@ const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf,
     if (writer) *writer = 0;
     return k >= 0 && k < ac ? vis_arg_name(nt, av[k]) : NULL;
   }
+  if (nt_kind(nt, node) == NK_AliasMethodNode) {
+    if (writer) *writer = 0;
+    int nn = k == 0 ? nt_ref(nt, node, "new_name") : -1;
+    return nn >= 0 ? vis_arg_name(nt, nn) : NULL;
+  }
   const char *nm = nt_str(nt, node, "name");
   int an = nt_ref(nt, node, "arguments"), ac = 0, rd = !is_attr_name(nm) || !is_attr_writer_family(nm) || is_attr_reader_family(nm);
   int wr = is_attr_name(nm) && is_attr_writer_family(nm), per = rd + wr;
@@ -3854,6 +3868,16 @@ const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf,
   if (writer) *writer = !rd || k % per == 1;
   if (rd && k % per == 0) return a;
   return a && snprintf(buf, nb, "%s=", a) < (int)nb ? buf : NULL;
+}
+/* ...the target (old) name of a method-body `alias` or `alias_method`, NULL if absent or non-literal */
+static const char *lr_body_alias_target(const NodeTable *nt, int node) {
+  if (nt_kind(nt, node) == NK_AliasMethodNode) {
+    int on = nt_ref(nt, node, "old_name");
+    return on >= 0 ? vis_arg_name(nt, on) : NULL;
+  }
+  int an = nt_ref(nt, node, "arguments"), ac = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  return ac >= 2 ? vis_arg_name(nt, av[1]) : NULL;
 }
 
 /* The history a definer at node (no point) writes: def node d's, by its
@@ -4545,8 +4569,9 @@ static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrB
    side where the program gives an object a singleton method or module (LrBodyNames.osg: the class the analysis
    makes of that object reads its class's methods from the start) */
 static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrBodyNames *x) {
-  int cls, sg, kind = lr_body_call(c, node), kw = nt_kind(c->nt, node) == NK_UndefNode;
-  int rm_or_un = kind == LR_REMOVE || kind == LR_UNDEF;
+  int cls, sg, kind = lr_body_call(c, node);
+  int kw_undef = nt_kind(c->nt, node) == NK_UndefNode, kw_alias = nt_kind(c->nt, node) == NK_AliasMethodNode;
+  int kw = kw_undef || kw_alias, rm_or_un = kind == LR_REMOVE || kind == LR_UNDEF;
   char b[ELAB_FORM_NAME_CAP];
   lr_call_side(c, par, n, node, -1, &cls, &sg);
   int cm = lr_body_cmethod(c->nt, par, n, node);
@@ -4554,8 +4579,9 @@ static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrB
   int self_cm = cm >= 0 && (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) && !x->anon;
   if (cls < 0 || lr_chain_open(c, cls) || comp_class_is_module(c, &c->classes[cls]) ||
       (!kw && an_user_method_reaches(c, nt_str(c->nt, node, "name"), 1)) ||
-      (!kw && ((!self_cm || rm_or_un) && lr_body_self_unsure(c, x, cm, cls))) || (!kw && lr_body_dsm_unsure(c, x, node)) ||
-      (!rm_or_un && lr_body_def_vis(c, par, n, node, sg) != BVIS_PUBLIC) ||
+      (!kw_undef && ((!self_cm || rm_or_un || kind == LR_ALIAS) && lr_body_self_unsure(c, x, cm, cls))) ||
+      (!kw_undef && lr_body_dsm_unsure(c, x, node)) ||
+      (kind == LR_ALIAS ? lr_body_def_word(c, par, n, node) != 0 : !rm_or_un && lr_body_def_vis(c, par, n, node, sg) != BVIS_PUBLIC) ||
       (!sg && x->osg))
     return 1;
   if (sg) return 0;   /* (before the memo, which is of a node's instance side) */
@@ -6816,18 +6842,32 @@ static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int 
   }
   return ntgt;
 }
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, const char *target, int *bvis);
 static void lr_body_versions(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   const int *par = lr_par(c, 0);
-  int nh = 0, ch = 0;
+  int nh = 0, ch = 0, nal = 0, cal = 0;
   int *hooked = NULL;
   int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  typedef struct { int id, body, cls, sg, vis, fixed; const char *nm, *target; } LrBodyAl;
+  LrBodyAl *al = NULL;
   for (int id = 0; id < r->n; id++) {
     int word = lr_body_word(nt, id), call = lr_body_call(c, id), body, cls, sg;
     char b[ELAB_FORM_NAME_CAP];
     if ((nt_kind(nt, id) != NK_DefNode && !word && call < 0) || !lr_body_version_of(c, par, id, &body, &cls, &sg)) continue;
     const char *nm = call >= 0 ? elab_call_form_name(nt, id, 0, b, sizeof b, NULL) : word ? lr_word_name(nt, id, 0, 1) : nt_str(nt, id, "name");
+    if (call == LR_ALIAS) {
+      const LrHist *h = lr_hist(r, cls, sg, nm, 0);
+      int have = 0;
+      for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
+      const char *tg = lr_body_alias_target(nt, id);
+      if (!have && nm && tg) {
+        if (nal == cal) al = sp_xrealloc(al, sizeof *al * (size_t)(cal = cal ? 2 * cal : 16));
+        al[nal++] = (LrBodyAl){ id, body, cls, sg, BVIS_PUBLIC, 0, nm, tg };
+      }
+      continue;
+    }
     int ntgt = (!word && call != LR_REMOVE && call != LR_UNDEF) ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1) : (tgts[0] = cls, 1);
     int multi = ntgt > 1;
     ElabRec x = { c, r, .unplaced = 1, .body = body };
@@ -6880,6 +6920,28 @@ static void lr_body_versions(Compiler *c) {
     }
   }
   free(tgts);
+  /* Second pass for method-body alias / alias_method, after all body def/define_method/attr/vis entries are in
+     r->hist: check target fixedness against both r->hist and the other body aliases before recording any, so
+     ordering between body aliases never hides a target that another body alias redefines. */
+  for (int i = 0; i < nal; i++) {
+    int clash = 0;
+    for (int j = 0; j < nal && !clash; j++)
+      clash = al[j].sg == al[i].sg && sp_streq(al[j].nm, al[i].target);
+    al[i].fixed = !clash && lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].target, &al[i].vis);
+  }
+  int al_absent = 0;
+  for (int i = 0; i < nal; i++) {
+    ElabRec x = { c, r, .unplaced = 1, .body = al[i].body };
+    lr_method(&x, al[i].cls, al[i].sg, al[i].nm, al[i].id, LR_ALIAS, al[i].vis,
+              !lr_runs_with_body(nt, par, r->n, al[i].id, al[i].body), al[i].fixed ? al[i].target : NULL);
+    if (!al[i].fixed) {
+      LrHist *mh = lr_hist(r, al[i].cls, al[i].sg, al[i].nm, 0);
+      for (int j = mh ? mh->n - 1 : -1; j >= 0; j--)
+        if (mh->v[j].node == al[i].id && mh->v[j].body) { mh->v[j].absent = 1; al_absent = 1; break; }
+    }
+  }
+  if (al_absent) lr_entries_changed(r);
+  free(al);
   for (int i = 0; i < nh; i += 3) lr_body_hook(c, par, hooked[i], hooked[i + 1], 1, hooked[i + 2]);   /* (after the walk over the defs: it adds nodes) */
   free(hooked);
 }
@@ -7707,7 +7769,7 @@ int elab_body_call_version(Compiler *c, int call, int *cls, int *sg) {
   char b[ELAB_FORM_NAME_CAP];
   const char *nm = par ? elab_call_form_name(c->nt, call, 0, b, sizeof b, NULL) : NULL;
   const LrHist *h = nm && lr_body_target(c, par, r->n, call, 0, cls, sg) ? lr_hist(r, *cls, *sg, nm, 0) : NULL;
-  for (int j = 0; h && j < h->n; j++) if (h->v[j].node == call && h->v[j].body) return h->v[j].body;
+  for (int j = 0; h && j < h->n; j++) if (h->v[j].node == call && h->v[j].body && !h->v[j].absent) return h->v[j].body;
   return -1;
 }
 /* See analyze.h */
@@ -7715,6 +7777,17 @@ int elab_body_mixin_guarded(Compiler *c, int call) {
   return call >= 0 && nt_int(c->nt, call, "body_mixin_recorded", 0) &&
          nt_int(c->nt, call, "body_mixin_guarded", 0) &&
          !nt_int(c->nt, call, "body_mixin_declined", 0);
+}
+/* See analyze.h */
+int elab_body_alias_scope(Compiler *c, int call) {
+  LoadRecord *r = elab_fresh(c);
+  const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) == LR_ALIAS ? lr_par(c, 0) : NULL;
+  char b[ELAB_FORM_NAME_CAP];
+  int cls, sg;
+  const char *nm = par ? elab_call_form_name(c->nt, call, 0, b, sizeof b, NULL) : NULL;
+  const LrHist *h = nm && lr_body_target(c, par, r->n, call, 0, &cls, &sg) ? lr_hist(r, cls, sg, nm, 0) : NULL;
+  for (int j = 0; h && j < h->n; j++) if (h->v[j].node == call && h->v[j].body && !h->v[j].absent) return h->v[j].scope;
+  return 0;
 }
 
 static int lr_refl_has(char *const *l, int n, const char *name);
@@ -9950,6 +10023,83 @@ static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, Ela
      includes of both behind it: Object's step, asked of either) */
   if (!sg && lr_object_table(c, cls)) return lr_walk_object(c, &w, &v, 1, 0) < 0 || v.n < 0 ? -1 : v.n;
   return lr_walk(c, &w, &v, cls, sg, 0) < 0 || v.n < 0 ? -1 : v.n;
+}
+/* Whether a method-body `alias` / `alias_method` target on `(cls, sg)` resolves to a single fixed user method
+   (no redefinition, body version, conditional def/mixin, undef, remove, or builtin ahead of it), setting its
+   visibility in `*bvis`. */
+typedef struct { Compiler *c; const char *target; int found, ambig, bvis; } LrBaf;
+static int lr_baf_bvis(int vis) {
+  return vis == SP_VIS_PRIVATE ? BVIS_PRIVATE : vis == SP_VIS_PROTECTED ? BVIS_PROTECTED : BVIS_PUBLIC;
+}
+static int lr_baf_own(void *ud, int cls, int sg) {
+  LrBaf *b = ud;
+  if (b->ambig) return LR_W_STOP;
+  LoadRecord *r = b->c->lrec;
+  if (lr_opaque_defines(r, cls)) { b->ambig = 1; return LR_W_STOP; }
+  const LrHist *h = lr_hist(r, cls, sg, b->target, 0);
+  if (!h || !h->n) return 0;
+  int ndef = 0, vis = SP_VIS_PUBLIC;
+  const LrDef *def = NULL;
+  for (int j = 0; j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->may || v->unplaced || v->body || v->absent) { b->ambig = 1; return LR_W_STOP; }
+    if (v->kind == LR_VIS) { vis = v->vis; continue; }
+    ndef++;
+    def = v;
+    vis = v->vis;
+  }
+  if (ndef != 1 || !def ||
+      (def->kind != LR_DEF && def->kind != LR_DEFINE_METHOD && def->kind != LR_ALIAS) ||
+      ((def->kind == LR_DEF || def->kind == LR_DEFINE_METHOD) && def->scope <= 0)) {
+    b->ambig = 1;
+    return LR_W_STOP;
+  }
+  b->found = 1;
+  b->bvis = lr_baf_bvis(vis);
+  return LR_W_STOP;
+}
+static int lr_baf_mixin(void *ud, int cls, int ref) {
+  (void)cls;
+  LrBaf *b = ud;
+  const char *bn = lr_unreopened_builtin_mixin_ref(b->c, ref);
+  if (bn && lr_builtin_mixin_lacks(bn, b->target)) return 0;
+  b->ambig = 1;
+  return LR_W_STOP;
+}
+static int lr_baf_skip(void *ud, int cls, const LrMixin *m) {
+  (void)cls;
+  LrBaf *b = ud;
+  /* (lr_body_versions runs before lr_early_settle stamps m->applied / m->early: read the walk's own flags) */
+  if (!m->may && !m->cond && !m->unplaced) return 0;
+  ElabVersion one;
+  if (m->mod < 0 || lr_chain_versions(b->c, m->mod, 0, b->target, &one, 1) != 0) b->ambig = 1;
+  return 1;
+}
+static int lr_baf_builtin(void *ud, int cls, int sg) {
+  LrBaf *b = ud;
+  if (b->ambig || cls < 0 || cls >= b->c->nclasses) return b->ambig ? LR_W_STOP : 0;
+  const char *cn = b->c->classes[cls].name;
+  if (!sg && cn && builtin_owns_instance_method(cn, b->target)) { b->ambig = 1; return LR_W_STOP; }
+  return 0;
+}
+static int lr_baf_core(void *ud, int core) {
+  LrBaf *b = ud;
+  const char *cn = core == CORE_OBJECT ? "Object" : core == CORE_KERNEL ? "Kernel" :
+                   core == CORE_BASIC_OBJECT ? "BasicObject" : core == CORE_MODULE ? "Module" :
+                   core == CORE_CLASS ? "Class" : NULL;
+  if (cn && (builtin_owns_instance_method(cn, b->target) || (core == CORE_KERNEL && bop_kernel_answers(b->target, -1, 0)))) {
+    b->ambig = 1;
+    return LR_W_STOP;
+  }
+  return 0;
+}
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, const char *target, int *bvis) {
+  LrBaf b = { c, target, 0, 0, BVIS_PUBLIC };
+  LrWalker w = { lr_baf_own, lr_baf_mixin, lr_baf_builtin, NULL, lr_baf_core, lr_baf_mixin, lr_sg_tail_end(target), NULL, lr_baf_skip };
+  int rc = !sg && lr_object_table(c, cls) ? lr_walk_object(c, &w, &b, 1, 0) : lr_walk(c, &w, &b, cls, sg, 0);
+  if (rc < 0 || b.ambig || !b.found) return 0;
+  if (bvis) *bvis = b.bvis;
+  return 1;
 }
 /* The program's reopening of builtin class or module name: its record
    class, LR_UNKNOWN_CLASS for one the record holds no class of */
@@ -17155,6 +17305,25 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
           !(mixed || word || cond || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d))) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
       out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, d->scope };
+    }
+  }
+  *n = k;
+  return out;
+}
+
+/* See analyze.h. */
+ElabEntry *elab_body_aliases(Compiler *c, int *n) {
+  LoadRecord *r = c->lrec;
+  int k = 0, cap = 0;
+  ElabEntry *out = NULL;
+  for (int i = 0; r && r->recorded && i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a < 0) continue;
+    for (int j = 0; j < h->n; j++) {
+      const LrDef *d = &h->v[j];
+      if (d->kind != LR_ALIAS || !d->body || !d->target || d->scope > 0 || d->absent || d->unplaced) continue;
+      out = lr_grow(out, &cap, k, sizeof *out);
+      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, d->target, d->scope, 1 };
     }
   }
   *n = k;

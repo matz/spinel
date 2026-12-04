@@ -12392,6 +12392,13 @@ static int rtm_class_side(Compiler *c, int id, int recv) {
   if (es->def_node >= 0) return es->is_cmethod;
   return c->node_cbody && id < c->node_cap && c->node_cbody[id] >= 0;
 }
+/* May an exception value (TY_EXCEPTION, a rescued one) be an instance of
+   class k, or of a class k is mixed into? An exception class of the
+   program's, a reopened builtin exception or core class, or a module. */
+static int rtm_exc_may_reach(Compiler *c, int k) {
+  const ClassInfo *ci = &c->classes[k];
+  return comp_class_is_module(c, ci) || ci->core_slot >= 0 || class_has_exc_name(c, k) || class_is_exc_subclass(c, k);
+}
 /* Does every respond_to_missing? the program defines that call id may
    reach stand where it runs: its def applied whenever its body runs (not
    under a run-time condition), and the version live at the call's point,
@@ -12410,10 +12417,11 @@ static int rtm_class_side(Compiler *c, int id, int recv) {
 static int rtm_live_at(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (rtm_class_side(c, id, recv)) return 0;
-  int cid = -1;
+  int cid = -1, exc = 0, exc_reach = 0;
   if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) {
     TyKind rt = infer_type(c, recv);
     if (ty_is_object(rt)) cid = ty_object_class(rt);
+    exc = rt == TY_EXCEPTION;
   }
   else {
     Scope *es = comp_scope_of(c, id);
@@ -12425,6 +12433,8 @@ static int rtm_live_at(Compiler *c, int id) {
     if (sc->def_node < 0 || sc->is_cmethod || sc->entry) continue;   /* (a class's own: asked of no instance; a version entry is no def of the program's) */
     int held = nt_int(c->nt, sc->def_node, "cond_lone", 0);   /* (a held def's entry tests its cell where the call runs, and its else arm is Kernel's false) */
     if (sc->class_id < 0 || (!held && !elab_def_applied(c, sc->def_node))) return 0;
+    if (exc && !rtm_exc_may_reach(c, sc->class_id)) continue;
+    exc_reach = 1;
     if (!rtm_may_reach(c, cid, sc->class_id)) continue;
     ElabMeet m; const LrDef *out[8];
     elab_call_meet(c, id, sc->class_id, RESPOND_TO_MISSING_NAME, 0, 0, &m, out, 8);
@@ -12435,7 +12445,9 @@ static int rtm_live_at(Compiler *c, int id) {
     if (m.n < 1 || m.n > 8) return 0;
     for (int i = 0; i < m.n; i++) if (!out[i]) return 0;
   }
-  return 1;
+  /* (Exception's own respond_to_missing? returns false: with no def an
+     exception may reach, respond_to? is the method table's answer) */
+  return !exc || exc_reach;
 }
 /* Is call id's receiver written as a constant naming a class of the program whose class side has a
    respond_to_missing? of the program's own (`def self.respond_to_missing?`, one in a `class << self`, an extended

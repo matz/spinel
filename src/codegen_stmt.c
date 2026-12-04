@@ -3382,7 +3382,7 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
     free(hb.p); memset(&hb, 0, sizeof hb);
     if (pre && g_pre == pre && pre->len > pre_mark) { pre->len = pre_mark; pre->p[pre_mark] = '\0'; }
     Repr r = repr_of(c, recv);
-    if ((!r.may_nil || r.nil_tested) && repr_call_returns_handle(c, recv)) {
+    if ((!r.may_nil || view_nil_tested(c, recv)) && repr_call_returns_handle(c, recv)) {
       emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
       nonnil = 1;
     }

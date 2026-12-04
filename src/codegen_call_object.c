@@ -1261,7 +1261,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
    run-time class's struct by its header and runs its initialize_copy) */
 static int emit_cext_copy(Compiler *c, int recv, int cid, int freeze_mode, const char *name, Repr repr,
                           const char *dup_fn, Buf *b) {
-  int nil_arm = repr.may_nil && !repr.nil_tested;
+  int nil_arm = repr.may_nil && !view_nil_tested(c, recv);
   const char *cls = c->classes[cid].c_name;
   int source = 0, copy = 0;
   if (nil_arm) {
@@ -1538,7 +1538,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            clone(freeze: false) is CRuby's ArgumentError for nil, which
            cannot be unfrozen. The copy and its hook run only for an
            object. */
-        int nil_arm = drr.may_nil && !drr.nil_tested;
+        int nil_arm = drr.may_nil && !view_nil_tested(c, recv);
         emit_pool_fwd(c, cid);
         buf_printf(b, "({ sp_%s *_t%d = ", cn, to);
         emit_expr(c, recv, b);

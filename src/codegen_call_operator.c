@@ -213,7 +213,7 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
     char hd[48], hl[48], hw[48];
     if (eav && ean == 1 && ert == rt &&
         (repr_of(c, eav[0]).as_ty == TY_INT || hc_promoted_int(c, eav[0])) && !node_has_oint_form(c, eav[0]) &&
-        !repr_of(c, er).nil_cold &&
+        !view_nil_cold(c, er) &&
         hc_array(c, er, rt == TY_FLOAT, hd, hl, hw, sizeof hd)) {
       char hr[48]; hc_read_len(hd, hr, sizeof hr);
       const char *eq = ne ? "!=" : "==";

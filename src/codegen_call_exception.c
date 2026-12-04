@@ -22,7 +22,7 @@ static void emit_exc_own_render_raw(Compiler *c, int id, int recv, int xcm, cons
     emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d ? ", t, t);
     int mark = view_bind_temp(recv, t);
-    int tested = view_push_repr(c, recv, VR_NIL_TESTED, 1);
+    int tested = view_push_nil_tested(c, recv, 1);
     emit_exc_own_render_raw(c, id, recv, xcm, plan, b);
     view_pop(c, tested); view_unbind(mark);
     buf_puts(b, " : SP_STR_BOX(sp_str_frozen_empty); })");

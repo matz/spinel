@@ -18801,7 +18801,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   const NodeTable *nt = c->nt;
   Repr rr = repr_of(c, recv), ar = repr_of(c, arg);
   TyKind rt = comp_ntype(c, recv), at = ar.as_ty;
-  if (rr.kind != RK_PTR || !rr.may_nil || rr.nil_tested) return 0;
+  if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, recv)) return 0;
   if (comp_ntype(c, id) != TY_BOOL || nt_ref(nt, id, "block") >= 0) return 0;
   /* A delegated condition reads any return kind through the target view. */
   /* the argument's nil: a literal's, a pointer's NULL, or the box's, which
@@ -18841,7 +18841,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   int mi = call_target(c, id, ecid, name, 0, NULL);
   int ret = view_push(c, id, dispatch_ret_over(c, ecid, name, 0, mi, mi >= 0 ? c->scopes[mi].ret : TY_BOOL, -1));
   int self = st >= 0 ? view_bind_temp(recv, st) : view_bind(recv, "%s", selfb.p);
-  int target = view_push_target(c, id, name), tested = view_push_repr(c, recv, VR_NIL_TESTED, 1);
+  int target = view_push_target(c, id, name), tested = view_push_nil_tested(c, recv, 1);
   emit_cond(c, id, b);
   view_pop(c, tested); view_pop(c, target); view_pop(c, ret); view_unbind(self);
   buf_puts(b, eq ? " : " : " : !");
@@ -30848,7 +30848,7 @@ int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out) {
   /* (one the plan tests, once its arguments have run: an Array no
      initialize sets first, or a String there a mutator changes,
      cplan_nil, which reads as tested inside) */
-  if (cplan_nil(c, id) == CN_RAISE || repr_of(c, recv).nil_tested) return 0;
+  if (cplan_nil(c, id) == CN_RAISE || view_nil_tested(c, recv)) return 0;
   const char *nm = nt_str(nt, id, "name");
   /* (a method nil answers itself, CRuby's nil.public_methods: `__id__`
      and `equal?` on a nil slot are nil's) */
@@ -30912,7 +30912,7 @@ int emit_fold_recv_tested(Compiler *c, int id, int recv) {
   const char *nm = nt_str(c->nt, id, "name");
   /* (nor one the plan's head has tested, cplan_nil_ivar_tested) */
   return nt_kind(c->nt, nt_paren_single(c->nt, recv)) == NK_InstanceVariableReadNode && ty_is_array(rt) &&
-         nm && !is_nil_method(nm) && !repr_of(c, recv).nil_tested;
+         nm && !is_nil_method(nm) && !view_nil_tested(c, recv);
 }
 int emit_fold_recv_hold(Compiler *c, int id, int recv, Buf *b) {
   TyKind rt = repr_of(c, recv).as_ty;
@@ -31486,7 +31486,7 @@ static int emit_nil_target_cold(Compiler *c, int id, Buf *b) {
     return 0;
   size_t pre0 = g_pre ? g_pre->len : 0;
   int sv_tmp = g_tmp;
-  int vt = view_push_repr(c, r, VR_NIL_TESTED, 2);
+  int vt = view_push_nil_tested(c, r, 2);
   Buf tb; memset(&tb, 0, sizeof tb);
   emit_nil_cold_test(c, id, r, &tb);
   Buf cb; memset(&cb, 0, sizeof cb);
@@ -31515,11 +31515,11 @@ static int emit_nil_target_own(Compiler *c, int id, Buf *b, int stmt, int indent
   if (comp_ntype(c, r) != TY_STRING || !recv_may_be_sentinel(c, r)) return 0;
   size_t pre0 = g_pre ? g_pre->len : 0;
   int sv_tmp = g_tmp;
-  int vt = view_push_repr(c, r, VR_NIL_TESTED, 3);
+  int vt = view_push_nil_tested(c, r, 3);
   Buf cb; memset(&cb, 0, sizeof cb);
   if (stmt) emit_stmt_inner(c, id, &cb, indent);
   else emit_call_held(c, id, &cb);
-  int ok = comp_nil_tested_stored(c, r) == 4;
+  int ok = view_nil_tested_mode(c, r) == 4;
   view_pop(c, vt);
   if (ok) buf_puts(b, cb.p ? cb.p : "");
   else {
@@ -31710,7 +31710,7 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   const char *ans = nil_answer_text(c, id, ab, sizeof ab);
   size_t pre0 = g_pre ? g_pre->len : 0;
   Buf cb; memset(&cb, 0, sizeof cb);
-  int vt = view_push_repr(c, r, VR_NIL_TESTED, 1);
+  int vt = view_push_nil_tested(c, r, 1);
   emit_call_held(c, id, &cb);
   view_pop(c, vt);
   nil_target_release(c, mark, held);
@@ -31810,7 +31810,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   emit_nil_target_head_r(c, id, &hb, "", 0, 0, &mark, &held, rtext, sizeof rtext);
   size_t pre0 = g_pre ? g_pre->len : 0;
   Buf cb = {0}, nb = {0};
-  int vt = view_push_repr(c, r, VR_NIL_TESTED, 1);
+  int vt = view_push_nil_tested(c, r, 1);
   /* the two are the arms of a choice on the receiver, as a dispatch
      switch's are: --plan-check stamps each as an arm (ucall_arm_push) */
   ucall_arm_push();
@@ -31977,7 +31977,7 @@ static int emit_nil_target_call(Compiler *c, int id, Buf *b) {
   emit_nil_target_head(c, id, &hb, "", test, &mark, &held);
   size_t pre0 = g_pre ? g_pre->len : 0;
   Buf cb; memset(&cb, 0, sizeof cb);
-  int vt = test ? view_push_repr(c, nt_ref(c->nt, id, "receiver"), VR_NIL_TESTED, 1) : -1;
+  int vt = test ? view_push_nil_tested(c, nt_ref(c->nt, id, "receiver"), 1) : -1;
   emit_call_held(c, id, &cb);
   if (test) view_pop(c, vt);
   nil_target_release(c, mark, held);
@@ -32057,7 +32057,7 @@ int emit_nil_target_stmt(Compiler *c, int id, Buf *b, int indent) {
   int mark, held;
   emit_nil_target_head(c, id, db, lb.p ? lb.p : " ", test, &mark, &held);
   free(lb.p);
-  int vt = test ? view_push_repr(c, nt_ref(c->nt, id, "receiver"), VR_NIL_TESTED, 1) : -1;
+  int vt = test ? view_push_nil_tested(c, nt_ref(c->nt, id, "receiver"), 1) : -1;
   emit_stmt_inner(c, id, b, indent);
   if (test) view_pop(c, vt);
   nil_target_release(c, mark, held);

@@ -46,9 +46,8 @@ enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
    under SP_TY_GUARD (`make ty-setter-check`), so a direct write does not
    compile there. The tables infer_type reads have setters that count each
    change in comp_ty_edits, so that its memo can tell whether an earlier
-   query's answer still holds (#8852). The eight per-node fact arrays
-   (ntype, nilnarrow, strbuf_box, strbuf_handle_demand,
-   nil_tested, head_held, value_discarded, str_shadow) are written through
+   query's answer still holds (#8852). The four per-node fact arrays
+   (ntype, nilnarrow, strbuf_box, strbuf_handle_demand) are written through
    the setters, by the storage (compiler.c) and
    by the views (codegen_view.c). Not every one has a counting setter: the
    stores that count nothing are listed at comp_ask_without_box_mark. */
@@ -1389,7 +1388,6 @@ typedef struct { int mi; short owner_ci; unsigned char via; } UCallInf;
 #define nilnarrow sp_guarded_nilnarrow
 #define strbuf_box sp_guarded_strbuf_box
 #define strbuf_handle_demand sp_guarded_strbuf_handle_demand
-#define nil_tested sp_guarded_nil_tested
 #endif
 
 typedef struct {
@@ -1422,14 +1420,6 @@ typedef struct {
                                       no pointer past the call: emit
                                       sp_String_cstr, not a whole-string copy.
                                       The node's TYPE is unchanged (#5745). */
-  SP_TY_FIELD unsigned char *nil_tested; /* [node_cap] a builtin call's receiver whose nil
-                          its nil arm has already tested (cplan_nil, #7444),
-                          or an object's under its kind query's nil arm
-                          (emit_object_kind_nil): set only as a view
-                          (VR_NIL_TESTED) around the call's own emission,
-                          so the call is armed once; 2 when a cached array
-                          read tests it in its out-of-range branch
-                          (emit_nil_target_cold) */
   int args_in_call;     /* the receiver of the call an arm last emitted with
                           every operand a C argument of the one runtime call
                           that raises (sp_poly_add, sp_poly_shl, ...), for
@@ -3365,7 +3355,6 @@ static inline TyKind comp_ntype_settled(const Compiler *c, int id) { return comp
 static inline TyKind comp_nilnarrow_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nilnarrow[id] : TY_UNKNOWN; }
 static inline unsigned char comp_strbuf_box_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->strbuf_box[id] : 0; }
 static inline unsigned char comp_strbuf_handle_demand_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->strbuf_handle_demand[id] : 0; }
-static inline unsigned char comp_nil_tested_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nil_tested[id] : 0; }
 
 /* The settled types kept and compared as a whole, for the analysis's
    convergence check. A node past the arrays (n may run to the table's
@@ -3390,7 +3379,6 @@ static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int
   if (c->strbuf_box) h = mix(h, c->strbuf_box, (size_t)n * sizeof *c->strbuf_box);
   if (c->strbuf_handle_demand) h = mix(h, c->strbuf_handle_demand, (size_t)n * sizeof *c->strbuf_handle_demand);
   if (c->strbuf_read_raw) h = mix(h, c->strbuf_read_raw, (size_t)n * sizeof *c->strbuf_read_raw);
-  if (c->nil_tested) h = mix(h, c->nil_tested, (size_t)n * sizeof *c->nil_tested);
   if (c->nilnarrow) h = mix(h, c->nilnarrow, (size_t)n * sizeof *c->nilnarrow);
   if (c->empty_arr_recv) h = mix(h, c->empty_arr_recv, (size_t)n * sizeof *c->empty_arr_recv);
   if (c->empty_hash_recv) h = mix(h, c->empty_hash_recv, (size_t)n * sizeof *c->empty_hash_recv);
@@ -3455,10 +3443,9 @@ static inline unsigned char comp_set_strbuf_handle_demand(Compiler *c, int id, u
    for that one call: it is back when the call returns, so the table is as
    it was and nothing is counted. An inference nested in the call reads the
    node unmarked and may memoise what it saw, as it did when the two stores
-   were written out. The other stores of a fact that count nothing are
-   codegen_view.c's: a view's push and pop of strbuf_handle_demand (which
-   comp_ntype reads), nil_tested, head_held, value_discarded and str_shadow,
-   and the nil-test signal on an open view (view_nil_test_written). */
+   were written out. The other store of a fact that counts nothing is
+   codegen_view.c's push and pop of strbuf_handle_demand (which
+   comp_ntype reads). */
 TyKind comp_ask_without_box_mark(Compiler *c, int id, TyKind (*ask)(Compiler *, int));
 static inline TyKind comp_set_nilnarrow(Compiler *c, int id, TyKind t) {
   if (c->nilnarrow[id] != t) { ((TyKind *)c->nilnarrow)[id] = t; comp_touch_node(c, id); }
@@ -3560,7 +3547,6 @@ int scope_is_initialize(const Scope *s);
 #undef nilnarrow
 #undef strbuf_box
 #undef strbuf_handle_demand
-#undef nil_tested
 #endif
 
 #endif

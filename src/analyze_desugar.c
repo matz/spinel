@@ -35615,18 +35615,20 @@ int desugar_missing_cvalue_calls(Compiler *c) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if (r < 0 || !nm || r >= c->cls_fact_n || nt_kind(nt, r) == NK_SelfNode) continue;
+    /* (only Class objects of the program's classes, and nil or builtin values none of whose classes answers the
+       name or has a hook of the program's: those raise NoMethodError naming it, as BasicObject's method_missing
+       does. A builtin's Class object, an instance of the program's, a builtin that answers the name, or every
+       class keeps the call's own dispatch. Asked first: it reads the receiver's fact alone, while the name's
+       asks below walk every scope (cplan_object_method_named), which per call grew with the program squared.
+       An instance of a class among them keeps the dispatch too, the members below nc coming first) */
+    const ClsSet *rs = cls_fact_node(c, r);
+    if (!rs || rs->all || rs->os || rs->pr || rs->bc || rs->n == 0 || cls_set_next(rs, -1) < nc) continue;
     if (nt_is_const_ref_kind(nt_kind(nt, r)) && const_node_class_index(c, r) >= 0) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id) || nt_str(nt, id, "send_blind")) continue;
     if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_method_answers("Class", nm, 0, 0) ||
         builtin_method_answers("Module", nm, 0, 0) || builtin_cmethod_name_any(nm) ||
         builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) || cplan_object_method_named(c, nm)) continue;
-    /* (only Class objects of the program's classes, and nil or builtin values none of whose classes answers the
-       name or has a hook of the program's: those raise NoMethodError naming it, as BasicObject's method_missing
-       does. A builtin's Class object, an instance of the program's, a builtin that answers the name, or every
-       class keeps the call's own dispatch) */
-    const ClsSet *rs = cls_fact_node(c, r);
-    if (!rs || rs->all || rs->os || rs->pr || rs->bc || rs->n == 0) continue;
     if (rs->bv) {
       int bok = !cls_bk_has(rs, CLS_BK_OTHER);
       for (int q = 0; bok && q < CORE_N; q++) {

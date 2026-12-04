@@ -2826,6 +2826,8 @@ int is_cmp_op(const char *op);
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
 TyKind an_builtin_answer(Compiler *c, int id);
 int builtin_read_ignores_block(const char *nm);
+int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
+int call_block_arg_callable(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */

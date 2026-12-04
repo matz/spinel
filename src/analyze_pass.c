@@ -6267,6 +6267,22 @@ static int value_is_hash_new(const NodeTable *nt, int id) {
   return name && sp_streq(name, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
          nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash");
 }
+/* A run-time-name send's arm (`o.__send__(m, *a)` lowered to `o.insert(*a)`
+   and its siblings) is a store's evidence only where its receiver is a local
+   already boxed: there it widens the arrays the local can hold, as the
+   direct call does, and an Array of Integers that may take a String through
+   the send is built as the general Array. Elsewhere an arm would type its
+   receiver from a name the run may never pick (dynamic_send_push_arm_receiver). */
+static int dyn_arm_boxed_local(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, recv, "name");
+  Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  return lv && lv->type == TY_POLY;
+}
+
 static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
   int changed = 0, any = 0;
   if (++vk_round == 0) vk_round = 1;
@@ -6291,7 +6307,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     iwcu_cache.n = 0;
     for (int id = 0; id < nt->count; id++) {
       NodeKind k = nt_kind(nt, id);
-      if (k == NK_NONE || nt_int(nt, id, "dyn_arm", 0)) continue;
+      if (k == NK_NONE) continue;
       int keep = (k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode);
       if (!keep && k == NK_CallNode) {
         const char *nm = nt_str(nt, id, "name");
@@ -6324,7 +6340,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     int id = iwcu_cache.ids[ci];
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty || nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id))) continue;
     int recv, kt = TY_UNKNOWN, vt = TY_UNKNOWN, is_push = 0, is_idx_write = 0, is_splice = 0;
     int is_fill = 0;  /* a fill's span: one value, the element evidence a store's is */
     int fill_alt = TY_UNKNOWN;  /* a second kind a block's values store, its own evidence */

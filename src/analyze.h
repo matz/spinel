@@ -1686,6 +1686,13 @@ int an_fwd_block_never_nil(Compiler *c, int id);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);
+/* Does call id's `&` operand hold nil at each call of its method: a block parameter no call of the method
+   fills, or a local only nil is written to? It then hands on no block, wherever the call goes. */
+int an_fwd_block_always_nil(Compiler *c, int id);
+/* Does scope s write local xn (its block parameter's name) anywhere? */
+int an_block_param_written(Compiler *c, const Scope *s, const char *xn);
+/* Does each call entering method s hand it no block, a literal block, or a Proc or nil? */
+int an_block_param_callers_callable(Compiler *c, const Scope *s);
 /* A `Hash.new { }` default block lowered to a real proc (analyze_util.c);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);

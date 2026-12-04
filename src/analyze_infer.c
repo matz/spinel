@@ -325,13 +325,47 @@ int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv =
 /* The Array / Hash / String reads that leave a block they are given unused,
    so the call answers as it would without one, and the named divisions of
    the numeric classes, none of which takes a block (a builtin's Method
-   hands its block on to them: desugar_builtin_method_obj). */
+   hands its block on to them: desugar_builtin_method_obj), and insert, Array's and
+   String's, which leaves it unused too (`__send__(n, *args, &b)` in a
+   method_missing hands one on). */
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
     "pack", "at", "dig", "include?", "join", "delete!", "squeeze", "squeeze!", "bytesplice", "match?",
-    "fdiv", "quo", "div", "divmod", "modulo", "remainder", NULL };
+    "fdiv", "quo", "div", "divmod", "modulo", "remainder",
+    "insert", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
+}
+
+/* Does call id's `&x` hand a Proc or nil: a Symbol, nil, a lambda, a local
+   of those types, or the method's own block parameter, written nowhere in
+   the method, that each call of the method hands no block, a literal block,
+   or a Proc or nil (an_block_param_callers_callable)? Another value calls
+   its to_proc, or raises TypeError, before the method runs. A literal
+   block, or none, is 1. */
+int call_block_arg_callable(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 1;
+  int bx = nt_ref(nt, blk, "expression");
+  if (bx < 0) return 0;
+  NodeKind bk = nt_kind(nt, bx);
+  if (bk == NK_NilNode || bk == NK_SymbolNode || bk == NK_LambdaNode) return 1;
+  if (bk != NK_LocalVariableReadNode) return 0;
+  /* (a block parameter is typed Proc whatever its callers hand) */
+  const Scope *bs = comp_scope_of(c, bx);
+  const char *bn = nt_str(nt, bx, "name");
+  if (bs && bs->blk_param && bn && sp_streq(bs->blk_param, bn))
+    return !an_block_param_written(c, bs, bn) && an_block_param_callers_callable(c, bs);
+  TyKind bt = infer_type(c, bx);
+  return bt == TY_PROC || bt == TY_NIL;
+}
+/* builtin_read_ignores_block at call id: insert, which stores its
+   arguments, drops a `&x` only where x is a Proc or nil
+   (call_block_arg_callable), so another value raises at the call before
+   anything is stored. */
+int builtin_ignores_block_at(Compiler *c, int id, const char *nm) {
+  return builtin_read_ignores_block(nm) && (!sp_streq(nm, "insert") || call_block_arg_callable(c, id));
 }
 
 /* `recv.take(n, &b)`: the call hands on a block the builtin leaves unused.
@@ -341,7 +375,7 @@ int builtin_read_ignores_block(const char *nm) {
 static int an_block_unused_by_builtin(Compiler *c, int id) {
   int blk = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "block") : -1;
   const char *nm = blk >= 0 ? nt_str(c->nt, id, "name") : NULL;
-  return blk >= 0 && ((nt_kind(c->nt, blk) == NK_BlockArgumentNode && builtin_read_ignores_block(nm)) ||
+  return blk >= 0 && ((nt_kind(c->nt, blk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, nm)) ||
                       sp_streq(nm, "line") || sp_streq(nm, "column") ||
                       (an_exc_um_reentry(id) && exc_gated_acc_fn(nm)));
 }
@@ -357,6 +391,17 @@ int call_ignored_block_drops(Compiler *c, int id) {
   if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !builtin_read_ignores_block(name)) return 0;
   int bx = nt_ref(nt, blk, "expression");
   if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
+  /* (a local of another type converts by its to_proc, or raises TypeError,
+     before the builtin runs; the method's own `&b` is a Proc or nil. insert
+     stores its arguments, so it needs that of each caller too) */
+  if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) {
+    TyKind bt = infer_type(c, bx);
+    const Scope *bs = comp_scope_of(c, bx);
+    const char *bn = nt_str(nt, bx, "name");
+    int own = bs && bs->blk_param && bn && sp_streq(bs->blk_param, bn) && !an_block_param_written(c, bs, bn);
+    if (bt != TY_PROC && bt != TY_NIL && !own) return 0;
+  }
+  if (sp_streq(name, "insert") && !call_block_arg_callable(c, id)) return 0;
   if (comp_name_answered(c, name, 0)) return 0;
   /* (the call the missing-method split leaves, mm_split, is no method_missing's: the split sent every class
      that misses the name to its own, with the block, and the classes left answer the name. It is the builtin
@@ -364,7 +409,9 @@ int call_ignored_block_drops(Compiler *c, int id) {
      call answered an always-raise beside the method_missing's value) */
   if (nt_int(nt, id, "mm_split", 0)) return 1;
   /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
-     the receiver's classes are not known, any class's) */
+     the receiver's classes are not known, any class's. Not a block that is nil at each call: none goes to a
+     method_missing either, as `def s(o, m, *a, &b) = o.__send__(m, *a, &b)` called without one hands on) */
+  if (an_fwd_block_always_nil(c, id)) return 1;
   const ClsSet *set = cls_fact_node(c, nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv);
   for (int k = 0; k < c->nclasses; k++) {
     if (set && !set->all && !cls_set_has(set, k) && c->classes[k].core_slot < 0) continue;

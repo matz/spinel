@@ -5392,6 +5392,7 @@ int block_given_tail_then_last(Compiler *c, int last) {
    the program does not name reaches it. */
 enum { BP_WITH = 1, BP_WITHOUT = 2, BP_ANY = 3 };
 static int bp_method(Compiler *c, int mi, int *cut);
+int an_block_param_written(Compiler *c, const Scope *s, const char *xn);
 /* Is local write w a statement of its method's or its file's body, run
    whenever the body runs past it: not under a branch, a loop, a rescue or a
    block? A read after it, which the parser only makes a local read past
@@ -5444,6 +5445,8 @@ static int bp_local(Compiler *c, Scope *s, const char *xn, int self, int *cut) {
   LocalVar *lv = xn ? scope_local(s, xn) : NULL;
   int si = (int)(s - c->scopes);
   if (!lv || lv->is_block_param) return BP_ANY;
+  /* (a block parameter the method writes holds the written value after it, not the caller's block) */
+  if (lv->is_param && s->blk_param && sp_streq(s->blk_param, xn) && an_block_param_written(c, s, xn)) return BP_ANY;
   if (lv->is_param) return s->blk_param && sp_streq(s->blk_param, xn) ? (bp_is_self(c, si, self) ? 0 : bp_method(c, si, cut)) : BP_ANY;
   const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
                           NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
@@ -5633,6 +5636,138 @@ static int fwd_block_guarded(Compiler *c, int id) {
   for (int i = 0; i < n && st[i] != top; i++)
     if (bp_nil_guard_stmt(nt, st[i], xn)) return 1;
   return 0;
+}
+static int bp_callers_callable(Compiler *c, int mi, int depth);
+/* Is the block call id hands (blk its block node) none, a literal block, or
+   a `&x` whose x is a Proc or nil (a Symbol, a lambda, a local of those
+   types, or a block parameter of a method whose own callers pass those)? */
+static int bp_block_callable(Compiler *c, int id, int blk, int depth) {
+  const NodeTable *nt = c->nt;
+  if (blk < 0) return !yvt_call_forwards_block(nt, id);
+  NodeKind bk = nt_kind(nt, blk);
+  if (bk == NK_BlockNode) return 1;
+  if (bk != NK_BlockArgumentNode) return 0;
+  int ex = nt_ref(nt, blk, "expression");
+  if (ex < 0) return 0;
+  NodeKind ek = nt_kind(nt, ex);
+  if (ek == NK_SymbolNode || ek == NK_NilNode || ek == NK_LambdaNode) return 1;
+  if (ek == NK_LocalVariableReadNode) {
+    const Scope *xs = comp_scope_of(c, ex);
+    const char *xn = nt_str(nt, ex, "name");
+    if (xs && xs->blk_param && xn && sp_streq(xs->blk_param, xn) && !an_block_param_written(c, xs, xn))
+      return bp_callers_callable(c, (int)(xs - c->scopes), depth + 1);
+  }
+  TyKind t = infer_type(c, ex);
+  if (t == TY_PROC || t == TY_NIL) return 1;
+  /* (asked before the local's type is known: its writes, each a plain
+     write in its method's or its file's body of a Proc or lambda literal,
+     a Symbol or nil, bp_value; a parameter of the name is read before) */
+  const Scope *ls = ek == NK_LocalVariableReadNode ? comp_scope_of(c, ex) : NULL;
+  const char *ln = nt_str(nt, ex, "name");
+  if (!ls || !ln) return 0;
+  for (int i = 0; i < ls->nparams; i++) if (ls->pnames[i] && sp_streq(ls->pnames[i], ln)) return 0;
+  const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
+                          NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  int saw = 0;
+  for (int i = 0; i < 5; i++)
+    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != ls) continue;
+      int bv = i == 0 && write_is_body_stmt(c, w) ? bp_value(c, nt_ref(nt, w, "value")) : BP_ANY;
+      if (bv != BP_WITH && bv != BP_WITHOUT) return 0;
+      saw = 1;
+    }
+  return saw;
+}
+/* Does every call that enters method mi hand it no block, a literal block
+   or a Proc or nil (bp_block_callable)? 0 where a call the program does not
+   name may enter it: a callback, a `super`, a Method or a send of a name
+   other than a literal, a call the plan cannot enumerate. */
+static int bp_callers_callable_walk(Compiler *c, int mi, int depth);
+/* (a method already on the walk's stack hands on what its other callers
+   hand it, which the walk below it reads) */
+static int bp_cc_stack[6], bp_cc_depth;
+static int bp_callers_callable(Compiler *c, int mi, int depth) {
+  for (int i = 0; i < bp_cc_depth; i++) if (bp_cc_stack[i] == mi) return 1;
+  if (bp_cc_depth >= 6) return 0;
+  bp_cc_stack[bp_cc_depth++] = mi;
+  int ok = bp_callers_callable_walk(c, mi, depth);
+  bp_cc_depth--;
+  return ok;
+}
+static int bp_callers_callable_walk(Compiler *c, int mi, int depth) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  if (depth > 4 || !m->name || m->is_proc_form) return 0;
+  /* a method_missing is entered by the call of a name nothing defines, so
+     its block is any call's: each `&x` given anywhere is a Proc or nil */
+  if (sp_streq(m->name, "method_missing") && !m->is_cmethod) {
+    for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+      int b = nt_ref(nt, id, "block");
+      if (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode && !bp_block_callable(c, id, b, depth)) return 0;
+    }
+    return 1;
+  }
+  if (ic_core_callback(m->name, m->is_cmethod)) return 0;
+  int n = 0, ok = 1, *ids = an_scope_call_candidates(c, (Scope *)m, &n);
+  for (int i = 0; i < n && ok; i++) {
+    if (nt_kind(nt, ids[i]) != NK_CallNode) continue;
+    int tg[CPT_MAX], nt_ = cplan_entries(c, ids[i], tg, CPT_MAX), hit = nt_ == CPT_UNKNOWN;
+    for (int j = 0; j < nt_ && !hit; j++) hit = tg[j] == mi;
+    if (hit) ok = bp_block_callable(c, ids[i], nt_ref(nt, ids[i], "block"), depth);
+  }
+  free(ids);
+  for (int k = 0; k < 2 && ok; k++)
+    for (int id = comp_kind_first(c, k ? NK_ForwardingSuperNode : NK_SuperNode); id >= 0 && ok; id = comp_kind_next(c, id)) {
+      const Scope *s = comp_scope_of(c, id);
+      if (s && s->name && sp_streq(s->name, m->name)) ok = 0;
+    }
+  ids = NULL;
+  n = ok ? an_calls_named_if(c, is_method_handoff_name, nt->count, &ids) : 0;
+  for (int i = 0; i < n && ok; i++) {
+    int a = nt_ref(nt, ids[i], "arguments"), an = 0, arms = 0, send = is_send_family(nt_str(nt, ids[i], "name"));
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    nt_arr(nt, ids[i], "dyn_send_arms", &arms);
+    if (arms > 0) continue;
+    for (int j = 0; j < (send && an ? 1 : an) && ok; j++) {
+      NodeKind ak = nt_kind(nt, av[j]);
+      const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[j], "value") : ak == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
+      const char *bn[2];
+      int nb = lit ? cplan_name_bound_names(lit, bn) : 0, hit = !lit;
+      for (int q = 0; q < nb && !hit; q++) hit = sp_streq(bn[q], m->name);
+      if (hit) ok = send && bp_block_callable(c, ids[i], nt_ref(nt, ids[i], "block"), depth);
+    }
+  }
+  free(ids);
+  return ok;
+}
+/* (analyze.h) */
+int an_block_param_callers_callable(Compiler *c, const Scope *s) {
+  return s && bp_callers_callable(c, (int)(s - c->scopes), 0);
+}
+/* (analyze.h) */
+int an_block_param_written(Compiler *c, const Scope *s, const char *xn) {
+  const NodeTable *nt = c->nt;
+  const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
+                          NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  if (!s || !xn) return 0;
+  for (int i = 0; i < 5; i++)
+    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (wn && sp_streq(wn, xn) && comp_scope_of(c, w) == s) return 1;
+    }
+  return 0;
+}
+/* (analyze.h) A `&b` of the method's own block parameter is the caller's
+   block only while the method writes no other value into it */
+int an_fwd_block_always_nil(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int bx = nt_ref(nt, blk, "expression");
+  if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && an_block_param_written(c, comp_scope_of(c, bx), nt_str(nt, bx, "name")))
+    return 0;
+  return bp_site(c, id, blk, 0, -1, NULL) == BP_WITHOUT;
 }
 /* (analyze.h) */
 int an_fwd_block_may_be_nil(Compiler *c, int id) {

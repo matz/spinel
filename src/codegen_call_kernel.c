@@ -1375,7 +1375,9 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
           LocalVar *clv = cbs ? scope_local(cbs, tp0) : NULL;
           if (clv && clv->type != TY_UNKNOWN) {
             Buf vb; memset(&vb, 0, sizeof vb);
-            if (clv->type == TY_POLY) emit_boxed(c, argv[0], &vb); else emit_expr(c, argv[0], &vb);
+            if (clv->type == TY_POLY) emit_boxed(c, argv[0], &vb);
+            else if (repr_of_slot(c, clv).handle) emit_strbuf_value(c, argv[0], &vb);
+            else emit_expr(c, argv[0], &vb);
             emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "lv_%s = %s;\n", rename_local(tp0), vb.p ? vb.p : "");
             free(vb.p);

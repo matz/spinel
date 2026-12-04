@@ -1707,7 +1707,7 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     buf_puts(&cb, mc_method(c, ks));
     buf_printf(&cb, "(_t%d.v.%s, ", ta, i == 0 ? "i" : "f");
     LocalVar *pv = ks->pnames && ks->pnames[0] ? scope_local(ks, ks->pnames[0]) : NULL;
-    TyKind pt = pv ? pv->type : TY_POLY;
+    TyKind pt = pv ? repr_slot_ty(c, pv) : TY_POLY;
     char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
     if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
     else if (oint_kind(pt) && slot_is_oint(pv)) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);

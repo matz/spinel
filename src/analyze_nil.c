@@ -60,7 +60,7 @@
    the shared String handle a String slot became (#6765), whose NULL is nil
    as the String's is */
 static int nf_tracked(const Compiler *c, TyKind t) {
-  return nil_fact_tracked(t) || (t == TY_STRBUF);
+  return nil_fact_tracked(t);
 }
 
 /* ---- (class, ivar) and per-name side tables ---- */

@@ -809,7 +809,7 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
 /* The class name a TyKind denotes (for `<x>.class` alias resolution). */
 const char *builtin_class_of_type(TyKind t) {
   switch (t) {
-  case TY_STRBUF: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_ENUMERATOR:
+  case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_ENUMERATOR:
   case TY_RATIONAL: case TY_COMPLEX: case TY_PROC: case TY_QUEUE: case TY_MUTEX: case TY_EXCEPTION: return NULL;
   default: return ty_is_obj_array(t) ? NULL : core_class_name(core_of_type(t));
   }
@@ -8417,7 +8417,7 @@ static void mark_array_subclasses(Compiler *c) {
       c->classes[i].ary_root = r + 1;
       c->classes[i].ary_hash = sp_streq(par, "Hash");
       c->classes[i].ary_str = sp_streq(par, "String");
-      if (c->classes[i].ary_str) { c->classes[r].ary_kind = TY_STRBUF; comp_touch_class(c->classes[r].idx); }
+      if (c->classes[i].ary_str) { c->classes[r].ary_kind = TY_STRING; comp_touch_class(c->classes[r].idx); }
       c->classes[i].ary_time = sp_streq(par, "Time");
       if (c->classes[i].ary_time) { c->classes[r].ary_kind = TY_TIME; comp_touch_class(c->classes[r].idx); }
       c->has_arysub = 1;
@@ -14701,7 +14701,7 @@ static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, Struct
          VarInfo.new` on a Hash), and the writes of a String the member
          really holds then found no arm for its class (#10346) */
       if (unk && vt != TY_INT && vt != TY_FLOAT && vt != TY_BOOL && vt != TY_SYMBOL && vt != TY_NIL &&
-          vt != TY_STRING && vt != TY_STRBUF && vt != TY_POLY) continue;
+          vt != TY_STRING && vt != TY_POLY) continue;
       if (vt == TY_NIL) { nil_write_note(writes, k, ci->ivars[m]); continue; }
       TyKind merged = ty_unify(ci->ivar_types[m], empty_container_write(c, v, vt, ci->ivar_types[m]));
       /* When poly_recv_classes did not bound the box (only class facts placed k

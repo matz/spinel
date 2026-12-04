@@ -692,7 +692,7 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
     if (an < 1) return 1;
     fv = infer_type(c, av[0]);
   }
-  if (fv == TY_STRBUF) fv = TY_STRING;   /* (one-String mode: the String Array holds the handle) */
+    /* (one-String mode: the String Array holds the handle) */
   return fe == TY_POLY || fv == TY_UNKNOWN || fv == TY_POLY || fv == TY_VOID || fv == fe;
 }
 
@@ -1382,9 +1382,6 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (rk == NK_ArrayNode) {
         for (int ai = 0; ai < argc; ai++) {
           TyKind at = infer_type(c, argv[ai]);
-          /* (one-String mode: a String Array holds a handle as it holds
-             the bytes) */
-          if (elem_t == TY_STRING && at == TY_STRBUF) continue;
           if (at != TY_UNKNOWN && at != elem_t) { *out = TY_POLY_ARRAY; return 1; }
         }
       }
@@ -1483,7 +1480,7 @@ static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     TyKind at = infer_type(c, av[i]);
     if (comp_ty_ary_root(c, at) < 0) continue;
     TyKind k = comp_ary_kind(c, ty_object_class(at));
-    if (k == TY_STRBUF) k = TY_STRING;   /* a String subclass's, read as a copy */
+    /* a String subclass's, read as a copy */
     if (k == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }
     an_face_push(av[i], k);
     *out = infer_call(c, id);
@@ -1724,7 +1721,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         wdefc = wml.def_class;
         TyKind rhsk = infer_type(c, argv[0]);
         /* (a handle local's value is its String face, as an ivar write's is) */
-        if (rhsk == TY_STRBUF) rhsk = TY_STRING;
+        /* (String handle slot stays TY_STRING) */
         /* codegen boxes a scalar rhs into a poly ivar slot, so the assignment
            expression's C value is that boxed poly -- report poly to match. */
         char wivn[258]; snprintf(wivn, sizeof wivn, "@%s", base);
@@ -1750,7 +1747,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
                 ? call_target(c, id, cid, name, 0, NULL) : -1;
       if (smi >= 0) {
         TyKind rhsk = infer_type(c, argv[0]);
-        if (rhsk == TY_STRBUF) rhsk = TY_STRING;
+        /* (String handle slot stays TY_STRING) */
         if (rhsk != TY_UNKNOWN) {
           an_user_call_record(c, id, smi, UC_INST, cid);
           *out = rhsk; return 1;

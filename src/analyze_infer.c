@@ -35,7 +35,7 @@ static int infer_ivar_slot_below(Compiler *c, int k, const char *nm) {
 
 TyKind ivar_value_ty(ClassInfo *ci, int iv) {
   if (iv < 0 || iv >= ci->nivars) return TY_UNKNOWN;
-  return ci->ivar_types[iv] == TY_STRBUF ? TY_STRING : ci->ivar_types[iv];
+  return ci->ivar_types[iv];
 }
 
 /* Codegen unboxes a poly receiver to one concrete kind before re-entering the
@@ -1382,7 +1382,7 @@ int an_poly_str_upto(Compiler *c, int id) {
   if (nt_call_has_block_arg(nt, id)) return 0;
   if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, name)) return 0;
   TyKind lt = infer_type(c, av[0]);
-  return an == 2 || lt == TY_STRING || lt == TY_STRBUF || lt == TY_POLY || lt == TY_BIGINT;
+  return an == 2 || lt == TY_STRING || lt == TY_POLY || lt == TY_BIGINT;
 }
 
 int call_breaks(Compiler *c, int id) {
@@ -3694,7 +3694,6 @@ static TyKind cmethod_setter_assign_ty(Compiler *c, int id, int mi) {
   int ac; const int *av = nt_call_args(c->nt, id, &ac);
   if (ac != 1 || nt_kind(c->nt, av[0]) == NK_SplatNode) return TY_UNKNOWN;
   TyKind rk = infer_type(c, av[0]);
-  if (rk == TY_STRBUF) rk = TY_STRING;
   return rk;
 }
 
@@ -4459,7 +4458,6 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         int owned = call_is_setter_assign(nt, id) ? (has_def || has_writer)
                                                   : (has_writer && !has_user_def);
         TyKind at = owned ? infer_type(c, argv[0]) : TY_UNKNOWN;
-        if (at == TY_STRBUF) at = TY_STRING;
         if (at != TY_UNKNOWN) { *out = at; return 1; }
         /* an empty `[]` / `{}` (or a bare Array.new / Hash.new) through an
            attr writer is built at each arm's slot kind, and the value is
@@ -5756,7 +5754,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
    here each round, the rule set it back the next and the storage fixpoint
    never settled. */
 static void an_bind_line_param(LocalVar *blv) {
-  if (!an_read_only_inference() && blv && blv->type != TY_STRBUF)
+  if (!an_read_only_inference() && blv)
     lv_set_type(blv, TY_STRING);
 }
 
@@ -7086,7 +7084,6 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
          yields the argument */
       if ((nc > 0 || nwrong > 0) && !has_blk && argc == 1 && call_is_setter_assign(nt, id)) {
         TyKind at = infer_type(c, argv[0]);
-        if (at == TY_STRBUF) at = TY_STRING;
         if (at != TY_UNKNOWN) { *out = at; return 1; }
       }
       int has_wrong_fallback = nc == 0 && nwrong > 0 && core_method_vis("Class", name, 1, NULL) != 1;
@@ -9107,7 +9104,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
     if (blk >= 0) {
       /* The missing-key block has the same tail/next union as a conflict block. */
       TyKind bt = hash_merge_block_value_ty(c, id);
-      *out = bt == TY_STRBUF ? TY_STRING : ty_unify(TY_STRING, bt);
+      *out = ty_unify(TY_STRING, bt);
       return 1;
     }
   }
@@ -10019,7 +10016,6 @@ int an_push_widens_fresh(Compiler *c, int id) {
   for (int k = 0; k < ac; k++) {
     if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
     TyKind at = infer_type(c, av[k]);
-    if (at == TY_STRBUF) at = TY_STRING;
     int scalar = at == TY_INT || at == TY_FLOAT || at == TY_STRING || at == TY_SYMBOL || at == TY_BOOL ||
                  at == TY_BIGINT;
     /* (an Integer beside Floats stays an Integer, as CRuby keeps it) */
@@ -10214,7 +10210,7 @@ static int infer_kernel_row(Compiler *c, int id, const char *name, int argc, con
 static TyKind infer_env_store_result(Compiler *c, int argc, const int *argv) {
   if (argc != 2) return TY_POLY;
   TyKind value = infer_type(c, argv[1]);
-  return value == TY_STRING || value == TY_STRBUF || value == TY_NIL ? TY_STRING : TY_POLY;
+  return value == TY_STRING || value == TY_NIL ? TY_STRING : TY_POLY;
 }
 
 /* A call with NO receiver resolves the way CRuby's ancestry does: the
@@ -10719,24 +10715,6 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      an sp_PolyArray slot, which neither site's array fits, and the tail was
      dropped for the slot's nil. */
   if (rt == TY_POLY && yield_recv_builtin_every_site(c, id)) return TY_POLY;
-  /* A read marked to hand out the shared handle (a reader call a mutation
-     reaches through, `c.name.setbyte(0, 90)`) is still a String receiver:
-     the handle is only its storage. Left as TY_STRBUF it matched none of the
-     String rows, and setbyte's Integer answer typed as the receiver. The
-     appenders that answer the receiver itself keep the handle: their value
-     is that same object, and the in-place append arms are chosen on it. */
-  if (rt == TY_STRBUF && !(name && (sp_streq(name, "<<") || sp_streq(name, "concat") ||
-                                    sp_streq(name, "prepend") || sp_streq(name, "replace") ||
-                                    sp_streq(name, "insert") || sp_streq(name, "clear"))))
-    rt = TY_STRING;
-  /* The appenders keep the handle as the RECEIVER type above, so the in-place
-     arms are chosen; the call's own value is still the ordinary String read
-     (`sp_String_cstr(...)`), which is what the value-form emitter writes. Left
-     out of the String rows by that exclusion, `obj.buf << x` in value position
-     inferred TY_UNKNOWN and was boxed as `(expr, sp_box_nil())` -- the append
-     ran and the method answered nil. */
-  if (rt == TY_STRBUF && recv >= 0 && name && strbuf_mutator_answers_self(name, argc))
-    return TY_STRING;
   /* A program's own method on Range / Time / File / Class, ahead of the
      builtin rules for those receivers: the Time block below answers Integer
      for a name it does not know, which typed `t.stamp` as an int slot around
@@ -12832,7 +12810,7 @@ static int ie_poly_ivar_ty(Compiler *c, int id, const char *nm, int read, TyKind
   for (int i = 0; i < npk; i++) {
     ClassInfo *pci = &c->classes[pk[i]];
     int piv = comp_ivar_index(pci, nm);
-    TyKind t = piv < 0 ? TY_NIL : pci->ivar_types[piv] == TY_STRBUF ? TY_STRING : pci->ivar_types[piv];
+    TyKind t = piv < 0 ? TY_NIL : pci->ivar_types[piv];
     pr = pr == TY_UNKNOWN ? t : ty_unify(pr, t);
   }
   *out = pr;
@@ -13063,7 +13041,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     const char *lwn = nt_str(nt, id, "name");
     Scope *lws = comp_scope_of(c, id);
     LocalVar *lwv = lwn ? scope_local(lws, lwn) : NULL;
-    if (lwv && lwv->type != TY_UNKNOWN) return lwv->type == TY_STRBUF ? TY_STRING : lwv->type;
+    if (lwv && lwv->type != TY_UNKNOWN) return lwv->type;
     return infer_type(c, nt_ref(nt, id, "value"));
   }
   if (nk == NK_InstanceVariableWriteNode ||
@@ -13141,7 +13119,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     Scope *s = comp_scope_of(c, id);
     LocalVar *lv = nm ? scope_local(s, nm) : NULL;
     /* (a handle slot is the String face, as for the plain write) */
-    TyKind ct = lv ? (lv->type == TY_STRBUF ? TY_STRING : lv->type) : TY_UNKNOWN;
+    TyKind ct = lv ? lv->type : TY_UNKNOWN;
     return ty_unify(ct, infer_type(c, nt_ref(nt, id, "value")));
   }
 
@@ -13159,7 +13137,7 @@ TyKind infer_uncached(Compiler *c, int id) {
        plain string type: ordinary consumers see the copy-read value exactly
        as before promotion (#3227) */
     if (lv) {
-      TyKind lt = lv->type == TY_STRBUF ? TY_STRING : lv->type;
+      TyKind lt = lv->type;
       /* Reset-and-re-derive leaves a local UNKNOWN until its own write is
          reached, so a read that precedes it in node order answered UNKNOWN and
          the enclosing unify dropped the arm: `v = if c then 9 else (t = s.upcase; t) end`
@@ -13354,7 +13332,6 @@ TyKind infer_uncached(Compiler *c, int id) {
         !class_ivar_pinned(ci, nm) && ivar_never_set_in(c, nm, cls_id)) return TY_NIL;
     /* an UNMARKED read of a shared-mutable string slot demotes to the plain
        string type (copy-read), mirroring the local-read demotion (#3227) */
-    if (ci->ivar_types[iv] == TY_STRBUF) return TY_STRING;
     return ci->ivar_types[iv];
   }
   if (nk == NK_ClassVariableReadNode) {
@@ -13565,7 +13542,6 @@ TyKind infer_uncached(Compiler *c, int id) {
     /* symbol keys -> SymPolyHash (boxed values), regardless of value type */
     if (kt == TY_SYMBOL) return TY_SYM_POLY_HASH;
     /* (one-String mode: a handle keys the String-keyed Hash, ty_hash_of) */
-    if (kt == TY_STRBUF) kt = TY_STRING;
     TyKind hv = ty_hash_of(kt, vt);
     /* No scalar (key,val) variant: the value is poly-stored (a nested hash/
        array/object, or a mix). The key type still selects the hash variant --
@@ -14357,9 +14333,6 @@ TyKind infer_type(Compiler *c, int id) {
     int sn_recv = nt_ref(c->nt, id, "receiver");
     if (nt_safe_nav(c->nt, id) && sn_recv >= 0) t = TY_POLY;
   }
-  /* TY_STRBUF is a slot-storage refinement; expression nodes carry TY_STRING
-     unless codegen opens an explicit TY_STRBUF view. */
-  if (t == TY_STRBUF) t = TY_STRING;
   /* Nor is a pure read's answer recorded (an_pure_reads): it is asked after
      the analysis, under whatever view codegen has open. */
   if (!an_builtin_only && !an_pure_reads && id != an_pinned_node) {

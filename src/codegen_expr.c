@@ -276,7 +276,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         emit_stmt(c, expr, &decls, 0);
         const char *vn = nt_str(nt, expr, "name");
         LocalVar *lvp = vn ? scope_local(comp_scope_of(c, expr), vn) : NULL;
-        if (lvp) t = lvp->type;
+        if (lvp) t = repr_slot_ty(c, lvp);
         int tv = ++g_tmp;
         emit_ctype(c, t, &decls);
         buf_printf(&decls, " _t%d = ", tv); emit_local_ref(c, expr, vn, &decls);
@@ -1819,7 +1819,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     buf_printf(b, "((sp_%s *)_t%d, ", wcn, tr);
     { Scope *ws = &c->scopes[wmi];
       LocalVar *pv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
-      TyKind pt = pv ? pv->type : vt;
+      TyKind pt = pv ? repr_slot_ty(c, pv) : vt;
       char sw[32]; snprintf(sw, sizeof sw, "_t%d", tw);
       /* a writer whose parameter can be nil takes the oint: the plain value
          lifted (`self.count ||= 0` on an Integer? writer) */
@@ -1835,7 +1835,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
        `attr_accessor`'s writer, `meth.name ||= "unknown"`) */
     char wivn[300]; snprintf(wivn, sizeof wivn, "@%s", attr);
     int wiv = comp_ivar_index(&c->classes[cid], wivn);
-    TyKind wivt = wiv >= 0 ? c->classes[cid].ivar_types[wiv] : TY_UNKNOWN;
+    TyKind wivt = wiv >= 0 ? repr_ivar_ty(c->classes[cid].ivar_types[wiv]) : TY_UNKNOWN;
     buf_printf(b, "((sp_%s *)_t%d)->iv_%s = ", c->classes[cid].c_name, tr, iv_c(attr));
     char sw[32]; snprintf(sw, sizeof sw, "_t%d", tw);
     if (wivt == TY_POLY && vt != TY_POLY)
@@ -2400,7 +2400,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       if (comp_nilnarrow_stored(c, id) == TY_POLY_ARRAY)
         buf_printf(b, "sp_poly_to_poly_array(%s)", rb2.p ? rb2.p : "");
       else
-        emit_unbox_text(c, comp_nilnarrow_stored(c, id) == TY_STRBUF ? repr_of(c, id).as_ty : comp_nilnarrow_stored(c, id),
+        emit_unbox_text(c, comp_nilnarrow_stored(c, id) == TY_STRING ? repr_of(c, id).as_ty : comp_nilnarrow_stored(c, id),
                         rb2.p ? rb2.p : "", b);
       free(rb2.p);
       return 1;
@@ -2566,8 +2566,8 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     /* poly RHS into a scalar/string slot: the same unbox the statement form
        applies (emit_poly_rhs_coerced) */
     else if (lv && slot_is_oint(lv)) emit_oint_expr(c, v, lv->type, b);
-    else if (lv && emit_poly_rhs_coerced(c, lv->type, v, b)) { }
-    else if (lv) emit_coerce(c, v, lv->type, CO_HOLD, "a local variable write", b);
+    else if (lv && emit_poly_rhs_coerced(c, repr_slot_ty(c, lv), v, b)) { }
+    else if (lv) emit_coerce(c, v, repr_slot_ty(c, lv), CO_HOLD, "a local variable write", b);
     else emit_expr(c, v, b);
     buf_puts(b, "; "); emit_local_ref(c, id, nm, b);
     /* the value: the slot's oint where the write answers one, its value
@@ -2619,7 +2619,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     TyKind ivt2 = TY_UNKNOWN;
     if (ivcls2 >= 0) {
       int iv2 = comp_ivar_index(&c->classes[ivcls2], nm);
-      if (iv2 >= 0) ivt2 = c->classes[ivcls2].ivar_types[iv2];
+      if (iv2 >= 0) ivt2 = repr_ivar_ty(c->classes[ivcls2].ivar_types[iv2]);
     }
     const char *vty2 = nt_type(nt, v);
     NodeKind vty2_k = nt_kind(nt, v);
@@ -2779,7 +2779,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
                 cws3 && cws3->class_id < 0 && !cws3->is_cmethod && g_ie_class_id >= 0 ? g_ie_class_id : cid3;
     if (tcid3 >= 0) {
       int iv3 = comp_ivar_index(&c->classes[tcid3], nm);
-      if (iv3 >= 0) ivt3 = c->classes[tcid3].ivar_types[iv3];
+      if (iv3 >= 0) ivt3 = repr_ivar_ty(c->classes[tcid3].ivar_types[iv3]);
       /* an ivar only nil is written to has no slot, here or in a subclass
          the method can run on: it is nil, so `||=` answers the value it runs
          (the nil it writes, a frozen receiver refusing the write) and `&&=`
@@ -2831,7 +2831,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     LocalVar *lv = scope_local(comp_scope_of(c, id), nm);
-    TyKind t = lv ? lv->type : TY_UNKNOWN;
+    TyKind t = lv ? repr_slot_ty(c, lv) : TY_UNKNOWN;
     /* the local as every other write names it: a captured one lives in its
        cell (`(*_cell_x)`), an inlined one under its renamed C name */
     /* a number local given a boxed value (`u = (v &&= z)`, z boxed) answers
@@ -3086,7 +3086,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     HolderRef h;
     if (!holder_of_node_in(c, id, g_class_body_id, &h)) { unsupported(c, id, "class variable write (no class scope)"); return 1; }
     int cid = h.cid, idx = h.idx;
-    TyKind ct = idx >= 0 ? c->classes[cid].cvar_types[idx] : TY_INT;
+    TyKind ct = idx >= 0 ? repr_cvar_ty(c->classes[cid].cvar_types[idx]) : TY_INT;
     Buf sref; memset(&sref, 0, sizeof sref);
     holder_slot_buf(c, &h, &sref);
     buf_printf(b, "(%s = ", sref.p);
@@ -3153,7 +3153,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     else if (emit_scalar_op_assign_value(c, gref, lv->type, op, v, gvar_is_oint(c, lv), id, b)) { }
     else {
       buf_printf(b, "(gv_%s %s= ", rn, op ? op : "+");
-      emit_coerce(c, v, lv->type, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ")");
+      emit_coerce(c, v, repr_slot_ty(c, lv), CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ")");
     }
     return 1;
   }
@@ -3240,7 +3240,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       emit_slot_orw_value_o(c, lv->type, gref, nt_ref(nt, id, "value"), is_or, gnt, -1, -1, NULL,
                             NULL, b);
     }
-    else emit_slot_orw_value(c, lv->type, gref, nt_ref(nt, id, "value"), is_or,
+    else emit_slot_orw_value(c, repr_slot_ty(c, lv), gref, nt_ref(nt, id, "value"), is_or,
                              NULL, b);
     return 1;
   }
@@ -3252,7 +3252,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     /* (the read an op-write starts with, of a variable no write declares) */
     if (cvar_holder_unset(c, &h)) { emit_cvar_undeclared_raise(c, id, &h, b); return 1; }
     int cid = h.cid, idx = h.idx;
-    TyKind ct = idx >= 0 ? c->classes[cid].cvar_types[idx] : TY_INT;
+    TyKind ct = idx >= 0 ? repr_cvar_ty(c->classes[cid].cvar_types[idx]) : TY_INT;
     Buf ref; memset(&ref, 0, sizeof ref);
     holder_slot_buf(c, &h, &ref);
     /* (one representation: a handle slot takes the new String in its face) */
@@ -7420,7 +7420,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     else
       snprintf(ref, sizeof ref, "%s%siv_%s", g_self, g_self_deref, iv_c(nm + 1));
     TyKind svt = TY_UNKNOWN;
-    if (sc >= 0) { int iv = comp_ivar_index(&c->classes[sc], nm); if (iv >= 0) svt = c->classes[sc].ivar_types[iv]; }
+    if (sc >= 0) { int iv = comp_ivar_index(&c->classes[sc], nm); if (iv >= 0) svt = repr_ivar_ty(c->classes[sc].ivar_types[iv]); }
     const char *sop = nt_str(nt, id, "binary_operator");
     /* a `+=` on an ivar the rule holds as the shared handle answers the
        String it built, read from the handle as the ivar's own read is */
@@ -7446,7 +7446,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     }
     else {
       TyKind vt = TY_UNKNOWN;
-      if (sc >= 0) { int iv = comp_ivar_index(&c->classes[sc], nm); if (iv >= 0) vt = c->classes[sc].ivar_types[iv]; }
+      if (sc >= 0) { int iv = comp_ivar_index(&c->classes[sc], nm); if (iv >= 0) vt = repr_ivar_ty(c->classes[sc].ivar_types[iv]); }
       int t = ++g_tmp;
       buf_printf(b, "({ ");
       emit_ctype(c, vt, b);
@@ -7500,7 +7500,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       int class_id = ty_object_class(rt);
       char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
       int iidx = comp_ivar_index(&c->classes[class_id], ivn);
-      TyKind ivt = iidx >= 0 ? c->classes[class_id].ivar_types[iidx] : TY_UNKNOWN;
+      TyKind ivt = iidx >= 0 ? repr_ivar_ty(c->classes[class_id].ivar_types[iidx]) : TY_UNKNOWN;
       int tr = ++g_tmp;
       buf_puts(b, "({ ");
       emit_ctype(c, rt, b); buf_printf(b, " _t%d = ", tr); emit_expr(c, recv, b); buf_puts(b, "; ");

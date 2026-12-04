@@ -1175,7 +1175,7 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
     const char *ln = nt_str(nt, node, "name");
     Scope *s = ln ? comp_scope_of(mc, node) : NULL;
     LocalVar *lv = s ? scope_local(s, ln) : NULL;
-    if (lv && lv->type == TY_POLY && comp_nilnarrow_stored(c, node) == TY_STRBUF) return RS_SLOT_POLY;
+    if (lv && lv->type == TY_POLY && comp_nilnarrow_stored(c, node) == TY_STRING) return RS_SLOT_POLY;
     return lv && repr_of_slot(c, lv).handle ? RS_HANDLE : RS_NONE;
   }
   if (t != TY_STRBUF) return RS_NONE;
@@ -1189,7 +1189,7 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
   }
   if (k == NK_InstanceVariableReadNode) {
     HolderRef h;
-    if (holder_of_node_slot(c, node, &h) && h.idx >= 0 && c->classes[h.cid].ivar_types[h.idx] == TY_STRBUF) return RS_HANDLE;
+    if (holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle) return RS_HANDLE;
   }
   /* a global holding the handle (--share-strings) */
   if ((repr_static_read_kind(k) || k == NK_GlobalVariableWriteNode) && repr_static_share(c, node))
@@ -1200,7 +1200,7 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
      not build) */
   if (k == NK_InstanceVariableWriteNode) {
     HolderRef h;
-    if (!holder_of_node_slot(c, node, &h) || h.idx < 0 || c->classes[h.cid].ivar_types[h.idx] == TY_STRBUF) return RS_HANDLE;
+    if (!holder_of_node_slot(c, node, &h) || h.idx < 0 || repr_of_ivar(c, h.cid, h.idx).handle) return RS_HANDLE;
   }
   /* so is any write's whose slot holds the rule's handle */
   if (repr_write_share(c, node)) return RS_HANDLE;
@@ -1246,9 +1246,7 @@ int repr_handle_apart(Repr r) {
    still dispatching as a String, which comp_recv_type answers for. That
    split is the whole point of the second array (#4363). */
 TyKind repr_stored_type(const Compiler *c, int id, TyKind t) {
-  /* A narrowed TY_POLY local read keeps its byte face while its narrowed
-     slot retains TY_STRBUF identity. */
-  if (t == TY_STRBUF && comp_nilnarrow_stored(c, id) == TY_STRBUF) return TY_STRING;
+  (void)c; (void)id;
   return t;
 }
 
@@ -1330,7 +1328,7 @@ Repr repr_of(const Compiler *c, int node) {
   }
   r.opt_producer = (unsigned)opt_producer;
   r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, kt);
-  if (r.strbuf_src == RS_SLOT_POLY && !(r.narrowed == TY_STRBUF)) r.kind = RK_BOXED;
+  if (r.strbuf_src == RS_SLOT_POLY && !(r.narrowed == TY_STRING)) r.kind = RK_BOXED;
   else if (r.strbuf_src != RS_NONE) r.kind = RK_PTR;
   /* a pointer that can be nil (repr_may_nil); a by-value user object the
      nil fact says may be nil too, whose layout has no nil to hold it in */
@@ -1701,15 +1699,16 @@ Repr repr_of_slot(const Compiler *c, const LocalVar *lv) {
   r.kind = RK_NONE;
   r.untyped = 1;
   if (!lv) return r;
-  r.ty = r.as_ty = lv->type;
+  r.ty = lv->type;
+  r.handle = repr_slot_is_handle(c, lv);
+  r.as_ty = r.handle ? TY_STRBUF : lv->type;
   repr_layout(&r, lv->type);
   ReprKind k = repr_slot_kind(c, lv);
   if (k == RK_OPT) r.may_nil = r.nil_scalar = 1;
   /* a `||=` can read the slot before any write: nil until then */
   if (lv->or_written) r.may_nil = 1;
   /* a pointer slot that can hold nil (repr_may_nil) */
-  if (repr_may_nil(lv->type, lv->obj_may_nil)) r.may_nil = 1;
-  r.handle = lv->type == TY_STRBUF;
+  if (repr_may_nil(r.as_ty, lv->obj_may_nil)) r.may_nil = 1;
   r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, lv->nullable_int_elem & NIE_MARKED, lv->obj_elem_may_nil);
   repr_slot_storage(&r, lv);
   r.kind = (unsigned char)k;
@@ -1846,7 +1845,9 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
   const ClassInfo *ci = &c->classes[cid];
   Repr r;
   memset(&r, 0, sizeof r);
-  r.ty = r.as_ty = ci->ivar_types[iv];
+  r.ty = ci->ivar_types[iv];
+  r.handle = ty_is_string(r.ty);
+  r.as_ty = r.handle ? TY_STRBUF : r.ty;
   r.narrowed = TY_UNKNOWN;
   repr_layout(&r, r.ty);
   r.kind = (unsigned char)repr_kind_of_type(c, r.ty);
@@ -1854,8 +1855,7 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
     r.kind = RK_OPT;
     r.may_nil = r.nil_scalar = 1;
   }
-  if (repr_may_nil(r.ty, nil_fact_ivar(c, cid, ci->ivars[iv]))) r.may_nil = 1;
-  if (r.ty == TY_STRBUF) r.handle = 1;
+  if (repr_may_nil(r.as_ty, nil_fact_ivar(c, cid, ci->ivars[iv]))) r.may_nil = 1;
   /* the element marking sits on the family's topmost class that has the
      ivar, where every subclass reads it (nullable_elem_ivar_in) */
   int ec = cid, ek = iv;
@@ -1886,13 +1886,14 @@ Repr repr_of_cvar(const Compiler *c, int cid, int idx) {
   const ClassInfo *ci = &c->classes[cid];
   Repr r;
   memset(&r, 0, sizeof r);
-  r.ty = r.as_ty = ci->cvar_types[idx];
+  r.ty = ci->cvar_types[idx];
+  r.handle = ty_is_string(r.ty);
+  r.as_ty = r.handle ? TY_STRBUF : r.ty;
   r.narrowed = r.elem = r.key = r.val = TY_UNKNOWN;
   repr_layout(&r, r.ty);
   r.kind = (unsigned char)repr_cvar_kind(c, cid, idx);
   if (r.kind == RK_OPT) r.may_nil = r.nil_scalar = 1;
-  if (repr_may_nil(r.ty, 1)) r.may_nil = 1;
-  if (r.ty == TY_STRBUF) r.handle = 1;
+  if (repr_may_nil(r.as_ty, 1)) r.may_nil = 1;
   repr_set_class_facts(c, &r, r.ty);
   return r;
 }

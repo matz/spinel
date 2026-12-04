@@ -361,11 +361,10 @@ const char *ty_slot_check_fn(TyKind t) {
   switch (t) {
   case TY_INT: return "sp_slot_oint_ck";
   case TY_FLOAT: return "sp_slot_ofloat_ck";
-  case TY_STRING: return "sp_slot_str_ck";
+  case TY_STRING:
+  case TY_STRBUF: return "sp_slot_strbuf_ck";
   case TY_BOOL: return "sp_slot_bool_ck";
   case TY_SYMBOL: return "sp_slot_sym_ck";
-  /* (one-String mode: a String slot holds the handle) */
-  case TY_STRBUF: return "sp_slot_strbuf_ck";
   default: return NULL;
   }
 }

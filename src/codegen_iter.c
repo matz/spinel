@@ -1363,7 +1363,7 @@ static void emit_block_arg_coerced(Compiler *c, int node, TyKind ot, Buf *b);
 /* the same into parameter slot `lv`: one that holds its nil takes the oint */
 static void emit_block_arg_coerced_lv(Compiler *c, int node, LocalVar *lv, TyKind ot, Buf *b) {
   if (lv && slot_is_oint(lv)) emit_oint_expr(c, node, lv->type, b);
-  else emit_block_arg_coerced(c, node, ot, b);
+  else emit_block_arg_coerced(c, node, (lv && ot == lv->type) ? repr_slot_ty(c, lv) : ot, b);
 }
 /* the yield being emitted in value position is wanted as an oint (set by
    the yield emitter, consumed by emit_block_invoke) */
@@ -1680,7 +1680,7 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
     const char *kpr = kprbuf.p;
     const char *kn = nt_wname(nt, block_keyword_node(c, blk, ki));
     LocalVar *kl = bsc ? scope_local(bsc, kp) : NULL;
-    TyKind kt = kl ? kl->type : TY_UNKNOWN;
+    TyKind kt = kl ? repr_slot_ty(c, kl) : TY_UNKNOWN;
     int vn = ykw >= 0 && !ykw_splat ? ie_kwhash_value(c, ykw, kn) : -1;
     int dv = block_keyword_default(c, blk, ki);
     /* a keyword that is the shared handle takes a handle yielded to it
@@ -1898,7 +1898,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
        than the param list the surplus params bind nil (CRuby auto-splat),
        using the same per-slot default the non-splat under-fill path does. */
     LocalVar *bl = bsc ? scope_local(bsc, bp) : NULL;
-    TyKind bt = bl ? bl->type : TY_UNKNOWN;
+    TyKind bt = bl ? repr_slot_ty(c, bl) : TY_UNKNOWN;
     /* a parameter that takes the handle (block_splat_pull_args), bound
        from a gathered Array of plain Strings: no value there was pulled
        into the handle (`yield(*[a[0]])`), so the block would append to
@@ -1952,7 +1952,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     buf_setf(&oprbuf, "%s", rename_local(op));
     bi_method_side(bi);
     LocalVar *ol = bsc ? scope_local(bsc, op) : NULL;
-    TyKind ot = ol ? ol->type : TY_UNKNOWN;
+    TyKind ot = ol ? repr_slot_ty(c, ol) : TY_UNKNOWN;
     int dv = block_opt_default(c, blk, oi);
     const char *odflt = slot_is_oint(ol) ? oint_nil(ot) : ot == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, ot);
     if (!as_expr) emit_indent(b, indent);
@@ -2014,7 +2014,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     buf_setf(&qprbuf, "%s", rename_local(qp));
     bi_method_side(bi);
     LocalVar *ql = bsc ? scope_local(bsc, qp) : NULL;
-    TyKind qt = ql ? ql->type : TY_UNKNOWN;
+    TyKind qt = ql ? repr_slot_ty(c, ql) : TY_UNKNOWN;
     const char *qdflt = qt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, qt);
     if (!as_expr) emit_indent(b, indent);
     buf_printf(b, "lv_%s = ", qprbuf.p);
@@ -2420,7 +2420,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     buf_printf(b, "lv_%s = ", bpr);
     if (poly_splat_tmp >= 0) {
       LocalVar *bl = bsc ? scope_local(bsc, bp) : NULL;
-      TyKind bt = bl ? bl->type : TY_UNKNOWN;
+      TyKind bt = bl ? repr_slot_ty(c, bl) : TY_UNKNOWN;
       char psrc[160];
       if (k == 0)
         snprintf(psrc, sizeof psrc, "(_fs%d ? sp_poly_index_poly(_t%d, sp_box_int(0)) : _t%d)",
@@ -2473,7 +2473,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     bi_method_side(bi);
     const char *opr = oprbuf.p;
     LocalVar *ol = bsc ? scope_local(bsc, op) : NULL;
-    TyKind ot = ol ? ol->type : TY_UNKNOWN;
+    TyKind ot = ol ? repr_slot_ty(c, ol) : TY_UNKNOWN;
     int dv = block_opt_default(c, blk, oi);
     int yi = P + oi;
     const char *odflt = ot == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, ot);
@@ -4211,7 +4211,8 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
      slot holds its nil was bound plain and the C did not build) */
   LocalVar *tlv0 = (tsc && p0) ? scope_local(tsc, block_param_name(c, block, 0)) : NULL;
   TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
-  int use_shadow = tlv0 && tlv0->type != et && et != TY_UNKNOWN;
+  unsigned char sv_bs = tlv0 ? tlv0->bytes_shadow : 0;
+  int use_shadow = tlv0 && repr_slot_ty(c, tlv0) != et && et != TY_UNKNOWN;
   /* A boxed receiver over a SCALAR block parameter keeps the parameter typed
      and unboxes the value into it, rather than shadowing the parameter as
      boxed: the body was inferred against the scalar and reads it as one
@@ -4238,6 +4239,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   int din = g_indent;
   if (use_shadow) {
     lv_set_storage_type(tlv0, et);
+    tlv0->bytes_shadow = (et == TY_STRING);
     for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
     din = g_indent + 1;
@@ -4308,7 +4310,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   step_arm_end(c, arm);
   g_indent = sv;
   if (use_shadow) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-  if (tlv0) lv_set_storage_type(tlv0, tsaved0);
+  if (tlv0) { lv_set_storage_type(tlv0, tsaved0); tlv0->bytes_shadow = sv_bs; }
 
   /* The retained receiver supplies tap's result after the block. Its
      bytes view uses the live payload so a subsequent box keeps the
@@ -4350,6 +4352,7 @@ static void emit_block_param_nil(Compiler *c, TyKind pt, Buf *b) {
    container, so emit_unbox_text is never asked for a struct-by-value slot. */
 void emit_block_param_from_boxed(Compiler *c, const char *pname, TyKind pt,
                                  const char *src, Buf *b) {
+  if (pt == TY_STRING) pt = TY_STRBUF;
   buf_printf(b, "lv_%s = ", pname);
   if (pt == TY_POLY) buf_puts(b, src);
   else emit_unbox_text(c, pt, src, b);
@@ -4810,8 +4813,11 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   LocalVar *vlv = (vp && hs) ? scope_local(hs, p1_raw) : NULL;
   TyKind ksaved = klv ? klv->type : TY_UNKNOWN;
   TyKind vsaved = vlv ? vlv->type : TY_UNKNOWN;
-  if (klv) lv_set_storage_type(klv, hkt);
-  if (vlv) lv_set_storage_type(vlv, hvt);
+  unsigned char kbs = klv ? klv->bytes_shadow : 0;
+  unsigned char vbs = vlv ? vlv->bytes_shadow : 0;
+  int v_is_hdl = typed_elem_held(rt) == TY_STRBUF && repr_of_slot(c, vlv).handle;
+  if (klv) { lv_set_storage_type(klv, hkt); klv->bytes_shadow = (hkt == TY_STRING); }
+  if (vlv) { lv_set_storage_type(vlv, v_is_hdl ? TY_STRBUF : hvt); vlv->bytes_shadow = (!v_is_hdl && hvt == TY_STRING); }
   for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
   int t = ++g_tmp, ti = ++g_tmp, to = ++g_tmp, tw = ++g_tmp;
   int tn = ++g_tmp, tk = ++g_tmp, tkey = ++g_tmp, tnv = ++g_tmp;
@@ -4917,8 +4923,8 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   emit_indent(b, indent); buf_puts(b, "}\n");
   emit_indent(b, indent);
   buf_printf(b, "sp_int _t%d = _t%d ? _t%d->len : 0;\n", tw, t, t);
-  if (klv) lv_set_storage_type(klv, ksaved);
-  if (vlv) lv_set_storage_type(vlv, vsaved);
+  if (klv) { lv_set_storage_type(klv, ksaved); klv->bytes_shadow = kbs; }
+  if (vlv) { lv_set_storage_type(vlv, vsaved); vlv->bytes_shadow = vbs; }
   *tr = t; *torig = to; *twp = tw;
   return 1;
 }
@@ -5242,6 +5248,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
    slot's own nil so a shorter operand still yields nil. */
 void emit_zip_block_param(Compiler *c, TyKind slot, TyKind src_ty,
                           const char *src, Buf *b) {
+  if (slot == TY_STRING) slot = TY_STRBUF;
   if (slot == TY_POLY && src_ty != TY_POLY) emit_boxed_elem_read(c, src_ty, src, b);
   /* a String element into a param held as a String handle (one the block
      stores or mutates), as the each walk binds it */
@@ -5551,7 +5558,8 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     Scope *tsc = p0_orig ? comp_scope_of(c, block) : NULL;
     LocalVar *tlv0 = (tsc && p0_orig) ? scope_local(tsc, p0_orig) : NULL;
     TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
-    int use_shadow_t = tlv0 && tlv0->type != et && et != TY_UNKNOWN;
+    unsigned char sv_bs_t = tlv0 ? tlv0->bytes_shadow : 0;
+    int use_shadow_t = tlv0 && repr_slot_ty(c, tlv0) != et && et != TY_UNKNOWN;
     int tr = ++g_tmp;
     /* a receiver that can be nil is held as its oint, the parameter's nil
        (emit_tap_then_expr) */
@@ -5573,7 +5581,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       memset(&rb, 0, sizeof rb);
       buf_puts(&rb, "sp_box_nil()");
     }
-    else if (hparam) { emit_strbuf_handle_of(c, recv, &rb); et = TY_STRBUF; use_shadow_t = tlv0 && tlv0->type != et; }
+    else if (hparam) { emit_strbuf_handle_of(c, recv, &rb); et = TY_STRBUF; use_shadow_t = tlv0 && repr_slot_ty(c, tlv0) != et; }
     else if (ro) emit_oint_expr(c, recv, et, &rb); else emit_expr(c, recv, &rb);
     emit_indent(b, indent);
     if (ro) buf_puts(b, oint_ctype(et)); else emit_ctype(c, et, b);
@@ -5606,6 +5614,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     if (use_shadow_t && !tap_escapes) {
       int tbody_bn = 0; const int *tbody_bb = body >= 0 ? nt_arr(nt, body, "body", &tbody_bn) : NULL;
       lv_set_storage_type(tlv0, et);
+      tlv0->bytes_shadow = (et == TY_STRING);
       arm_body_infer(c, ARM_SITE_TAP, block, et, tbody_bb, tbody_bn);
       emit_indent(b, indent); buf_puts(b, tap_next ? "do {\n" : "{\n");
       emit_indent(b, indent + 1); emit_ctype(c, et, b);
@@ -5614,6 +5623,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_loop_body(c, body, b, indent + 1);
       emit_indent(b, indent); buf_puts(b, tap_next ? "} while (0);\n" : "}\n");
       lv_set_storage_type(tlv0, tsaved0);
+      tlv0->bytes_shadow = sv_bs_t;
     }
     else {
       if (p0) {
@@ -6395,7 +6405,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       if (p0) {
         Scope *bs0 = comp_scope_of(c, block);
         LocalVar *b0 = p0_orig ? scope_local(bs0, p0_orig) : NULL;
-        TyKind p0t = (b0 && b0->type != TY_UNKNOWN) ? b0->type : TY_POLY;
+        TyKind p0t = (b0 && b0->type != TY_UNKNOWN) ? repr_slot_ty(c, b0) : TY_POLY;
         char vb0[48];
         snprintf(vb0, sizeof vb0, "sp_PolyArray_get(_t%d, _t%d)", ta, ti);
         emit_indent(b, indent + 1);
@@ -7522,7 +7532,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
          parameter holds one */
       else if (want0 == TY_POLY && pv0 && !ty_is_untyped(pv0->type)) {
         if (slot_is_oint(pv0) && oint_kind(pv0->type)) buf_printf(b, "%s(%s)", oint_unbox(pv0->type), src0);
-        else emit_unbox_text(c, pv0->type, src0, b);
+        else emit_unbox_text(c, repr_slot_ty(c, pv0), src0, b);
       }
       else emit_strbuf_param_bind(c, pv0, want0, src0, b);
       buf_puts(b, ";\n");
@@ -7553,7 +7563,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       }
       /* a boxed value into a typed parameter: unboxed to its type */
       else if (want1 == TY_POLY && pv1 && !ty_is_untyped(pv1->type) && !box1)
-        emit_unbox_text(c, pv1->type, src1, b);
+        emit_unbox_text(c, repr_slot_ty(c, pv1), src1, b);
       else if (box1) emit_held_boxed_text(c, want1, src1, b); else emit_strbuf_param_bind(c, pv1, want1, src1, b);
       buf_puts(b, ";\n");
     }
@@ -7626,7 +7636,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       buf_printf(b, "lv_%s = ", p0);
       if (is_val && hash_int_vals_nil(c, recv, rt)) iter_bind_hash_oval(c, pv, src, b);
       else if (box) emit_held_boxed_text(c, want, src, b);
-      else if (unbox) emit_unbox_text(c, pv->type, src, b);
+      else if (unbox) emit_unbox_text(c, repr_slot_ty(c, pv), src, b);
       else emit_strbuf_param_bind(c, pv, want, src, b);
       buf_puts(b, ";\n");
     }
@@ -7704,7 +7714,7 @@ void emit_srange_member_param(Compiler *c, int block, const char *p0_orig, const
      (sp_srange_box_end) */
   int fnode = -1; TyKind fkind = TY_UNKNOWN;
   int faced = view_face_top(&fnode, &fkind) && fnode == g_srange_walk_recv && fkind == TY_STR_RANGE;
-  if (lv && elem_param_is_handle(lv, TY_STRING)) {
+  if (lv && elem_param_is_handle(c, lv, TY_STRING)) {
     emit_indent(b, indent);
     buf_printf(b, "lv_%s = SP_STR_HDL(%s);\n", p0, elem);   /* (one representation: the element of either face) */
   }
@@ -8015,7 +8025,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, li + 1);
         buf_printf(b, "lv_%s = ", rename_local(qs[k]));
         if (ty_is_untyped(lvq->type)) buf_puts(b, vx);
-        else emit_unbox_text(c, lvq->type, vx, b);
+        else emit_unbox_text(c, repr_slot_ty(c, lvq), vx, b);
         buf_puts(b, ";\n");
       }
       if (body >= 0) {

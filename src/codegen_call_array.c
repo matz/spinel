@@ -3294,7 +3294,6 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
       TyKind at = repr_of(c, av[i]).as_ty;
       if (comp_ty_ary_root(c, at) < 0) continue;
       TyKind ak = comp_ary_kind(c, ty_object_class(at));
-      if (ak == TY_STRBUF) ak = TY_STRING;
       int slot = arysub_bind(c, av[i], ak, 0, NULL);
       if (v->bound < 0) v->bound = slot;
       v->views[v->nv++] = view_push(c, av[i], ak);

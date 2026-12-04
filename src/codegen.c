@@ -3314,7 +3314,7 @@ void declare_local(Compiler *c, Buf *b, LocalVar *lv, int vol) {
    method-scope locals under per-frame unique names so a same-named caller
    local in an argument expression is not captured by the declaration. */
 void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, int vol) {
-  TyKind t = lv->type;
+  TyKind t = repr_slot_ty(c, lv);
   Buf cty; memset(&cty, 0, sizeof cty);
   const char *init = "0";
   int ptr = 0, root = needs_root(t);
@@ -3748,10 +3748,11 @@ static void emit_cell_decl(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
         unsupported(c, at, "closure capturing a non-integer variable (later slice)");
       }
       if (ptr_cell) {
-        const char *cell_scan = cell_scan_fn(lv->type);
-        buf_puts(b, "    "); emit_ctype(c, lv->type, b);
-        buf_printf(b, " *_cell_%s = (", lv->name); emit_ctype(c, lv->type, b);
-        buf_puts(b, " *)sp_gc_alloc(sizeof("); emit_ctype(c, lv->type, b);
+        TyKind st = repr_slot_ty(c, lv);
+        const char *cell_scan = cell_scan_fn(st);
+        buf_puts(b, "    "); emit_ctype(c, st, b);
+        buf_printf(b, " *_cell_%s = (", lv->name); emit_ctype(c, st, b);
+        buf_puts(b, " *)sp_gc_alloc(sizeof("); emit_ctype(c, st, b);
         buf_printf(b, "), NULL, %s);\n", cell_scan);
         buf_printf(b, "    SP_GC_ROOT(_cell_%s);\n", lv->name);
         if (lv->is_param) buf_printf(b, "    *_cell_%s = lv_%s;\n", lv->name, lv->name);
@@ -3842,7 +3843,7 @@ static void cdefer_decl_named(Compiler *c, LocalVar *lv, const char *nm, int par
   const char *ty = et.p ? et.p : "sp_int";
   const char *scan = "NULL";
   if (lv->type == TY_POLY) scan = "sp_cell_scan_rbval";
-  else if (!slot_is_oint(lv) && lv->type != TY_FLOAT && cell_is_typed_ptr(c, lv)) scan = cell_scan_fn(lv->type);
+  else if (!slot_is_oint(lv) && lv->type != TY_FLOAT && cell_is_typed_ptr(c, lv)) scan = cell_scan_fn(repr_slot_ty(c, lv));
   /* (a String parameter's own root, as the entry allocation keeps it) */
   if (param && repr_of_slot(c, lv).as_ty == TY_STRING) {
     char name[512]; snprintf(name, sizeof name, "lv_%s", nm);
@@ -3862,7 +3863,7 @@ static void cdefer_decl_named(Compiler *c, LocalVar *lv, const char *nm, int par
   if (scanned) {
     char name[512]; snprintf(name, sizeof name, "_cellv_%s", nm);
     buf_puts(b, "    ");
-    emit_gc_root_var(c, lv->type, name, b);
+    emit_gc_root_var(c, repr_slot_ty(c, lv), name, b);
     buf_puts(b, "\n");
   }
   buf_printf(b, "    %s *_cellh_%s = NULL;\n", ty, nm);
@@ -4129,12 +4130,13 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
       /* A poly param is an sp_RbVal by value: root through the tagged
          RBVAL form so the collector reads the boxed pointer, not the
          struct's first word (the tag). */
-      switch (lv->type) {
+      TyKind st = repr_slot_ty(c, lv);
+      switch (st) {
       case TY_POLY: buf_printf(b, "    SP_GC_ROOT_RBVAL(lv_%s);\n", lv->name); break;
       case TY_STR_RANGE: buf_printf(b, "    SP_GC_ROOT_SRANGE(lv_%s);\n", lv->name); break;
       case TY_STRING: buf_printf(b, "    SP_GC_ROOT_STR(lv_%s);\n", lv->name); break;   /* see emit_local_decl */
       default:
-        if (needs_root(lv->type) && !comp_ty_value_obj(c, lv->type)) buf_printf(b, "    SP_GC_ROOT(lv_%s);\n", lv->name);
+        if (needs_root(st) && !comp_ty_value_obj(c, st)) buf_printf(b, "    SP_GC_ROOT(lv_%s);\n", lv->name);
         break;
       }
     }
@@ -8256,9 +8258,9 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
         LocalVar *bp = scope_local(ps, ps->pnames[i]);
         char an[160]; sg_param_cname(c, s, i, an, sizeof an);
         buf_puts(&cb, ", ");
-        if (!a || !bp || a->type == bp->type) buf_puts(&cb, an);
-        else if (bp->type == TY_POLY) emit_boxed_text(c, a->type, an, &cb);
-        else emit_unbox_text(c, bp->type, an, &cb);
+        if (!a || !bp || repr_slot_ty(c, a) == repr_slot_ty(c, bp)) buf_puts(&cb, an);
+        else if (bp->type == TY_POLY) emit_boxed_text(c, repr_slot_ty(c, a), an, &cb);
+        else emit_unbox_text(c, repr_slot_ty(c, bp), an, &cb);
       }
       if (s->blk_param && s->blk_param[0] && !s->yields) buf_printf(&cb, ", lv_%s", s->blk_param);
       buf_puts(&cb, ")");
@@ -8989,7 +8991,7 @@ void emit_cell_elem_type(Compiler *c, LocalVar *lv, Buf *b) {
   if (lv && lv->type == TY_POLY) { buf_puts(b, "sp_RbVal"); return; }
   { const char *vs = lv ? cell_value_struct(lv->type) : NULL;
     if (vs) { buf_puts(b, vs); return; } }
-  if (cell_is_typed_ptr(c, lv)) { emit_ctype(c, lv->type, b); return; }
+  if (cell_is_typed_ptr(c, lv)) { emit_ctype(c, repr_slot_ty(c, lv), b); return; }
   buf_puts(b, "sp_int");
 }
 
@@ -10216,7 +10218,7 @@ static void emit_cell_alloc(Compiler *c, LocalVar *lv, const char *nm, Buf *b) {
   if (lv->type == TY_PROC) buf_puts(b, "sp_cell_scan_procint");
   else if (lv->type == TY_POLY) buf_puts(b, "sp_cell_scan_rbval");
   else if (vs) buf_puts(b, cell_value_struct_scan(lv->type));
-  else if (lv->type != TY_FLOAT && cell_is_typed_ptr(c, lv)) buf_puts(b, cell_scan_fn(lv->type));
+  else if (lv->type != TY_FLOAT && cell_is_typed_ptr(c, lv)) buf_puts(b, cell_scan_fn(repr_slot_ty(c, lv)));
   else buf_puts(b, "NULL");
   buf_printf(b, "); SP_GC_ROOT(_cell_%s); *_cell_%s = ", nm, nm);
   if (oint_kind(lv->type) && slot_is_oint(lv)) buf_puts(b, oint_nil(lv->type));   /* a cell of the oint */
@@ -10302,21 +10304,25 @@ void emit_local_ctype(Compiler *c, TyKind ty, int vol, Buf *b) {
 /* emit_local_ctype for a local's own slot: an Integer or Float slot that
    holds its nil beside the value (slot_is_oint) is its oint type */
 static void emit_local_slot_ctype(Compiler *c, const LocalVar *lv, TyKind ty, int vol, Buf *b) {
-  if (!lv || !slot_is_oint(lv)) { emit_local_ctype(c, ty, vol, b); return; }
+  if (!lv || !slot_is_oint(lv)) {
+    emit_local_ctype(c, (lv && ty == lv->type) ? repr_slot_ty(c, lv) : ty, vol, b);
+    return;
+  }
   if (vol) buf_puts(b, "volatile ");
   emit_slot_ctype(c, lv, b);
 }
 
 void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, int din) {
   if (!lv->is_cell) {
+    TyKind st = repr_slot_ty(c, lv);
     emit_indent(b, din);
-    emit_local_slot_ctype(c, lv, lv->type, inlined_local_needs_volatile(c, lv), b);
+    emit_local_slot_ctype(c, lv, st, inlined_local_needs_volatile(c, lv), b);
     buf_printf(b, " lv_%s = %s;\n", rn, local_init_value(c, lv));
-    if (lv->type == TY_POLY) { emit_indent(b, din); buf_printf(b, "SP_GC_ROOT_RBVAL(lv_%s);\n", rn); }
-    else if (needs_root(lv->type) && !comp_ty_value_obj(c, lv->type)) {
+    if (st == TY_POLY) { emit_indent(b, din); buf_printf(b, "SP_GC_ROOT_RBVAL(lv_%s);\n", rn); }
+    else if (needs_root(st) && !comp_ty_value_obj(c, st)) {
       emit_indent(b, din); buf_printf(b, "SP_GC_ROOT(lv_%s);\n", rn);
     }
-    else if (lv->type == TY_STR_RANGE) {
+    else if (st == TY_STR_RANGE) {
       emit_indent(b, din); buf_printf(b, "SP_GC_ROOT_SRANGE(lv_%s);\n", rn);
     }
     return;
@@ -10411,12 +10417,13 @@ static void emit_proc_param_cell(Compiler *c, Scope *bs, const char *p, Buf *pb)
                    cell_value_struct_scan(lv->type), p, p, p, 10);
   }
   else if (proc_slot_is_ptr(lv->type) && !comp_ty_value_obj(c, lv->type)) {
+    TyKind st = repr_slot_ty(c, lv);
     buf_puts(pb, "    ");
-    emit_ctype(c, lv->type, pb);
+    emit_ctype(c, st, pb);
     buf_printf(pb, " *_cell_%s = (", p);
-    emit_ctype(c, lv->type, pb);
+    emit_ctype(c, st, pb);
     buf_printf(pb, " *)sp_gc_alloc(sizeof(void *), NULL, %s);",
-               cell_scan_fn(lv->type));
+               cell_scan_fn(st));
     buf_printf(pb, ""
                    " SP_GC_ROOT(_cell_%s); *_cell_%s = lv_%s;%c", p, p, p, 10);
   }
@@ -11580,7 +11587,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   for (int k = 0; k < arity; k++) {
     const char *p = proc_param_name(c, create, k);
     LocalVar *lv = scope_local(bs, p);
-    TyKind pt = lv ? lv->type : TY_INT;
+    TyKind pt = lv ? repr_slot_ty(c, lv) : TY_INT;
     /* a missing or nil argument binds nil: an Integer or Float parameter
        holds that nil beside its value (slot_is_oint; the analysis marks it,
        mark_nullable_int_locals) */
@@ -11711,7 +11718,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       else proc_arg_ref(arity + j, arg, sizeof arg);
       { LocalVar *olv = scope_local(bs, on);
         emit_proc_param_slot(c, bs, olv, pb, on, cond, arg, proc_opt_value(c, create, j), "sp_box_nil()",
-                             olv ? olv->type : TY_POLY, olv && olv->nullable_int); }
+                             olv ? repr_slot_ty(c, olv) : TY_POLY, olv && olv->nullable_int); }
       emit_proc_param_cell(c, bs, on, pb);
     }
     if (restn && restn[0]) {
@@ -11728,7 +11735,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       const char *pp = proc_post_name(c, create, j);
       if (!pp) continue;
       LocalVar *plv = scope_local(bs, pp);
-      TyKind lt = plv ? plv->type : TY_POLY;
+      TyKind lt = plv ? repr_slot_ty(c, plv) : TY_POLY;
       if (ty_is_untyped(lt)) {
         emit_proc_poly_post(c, bs, create, plv, pp, j, pb);
         emit_proc_param_cell(c, bs, pp, pb);
@@ -11826,7 +11833,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
          method-keyword arm); an optional one falls back to its default. */
       snprintf(missing, sizeof missing, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil())", key);
       LocalVar *klv = scope_local(bs, kn);
-      emit_proc_param_slot(c, bs, klv, pb, kn, cond, arg, dv, missing, klv ? klv->type : TY_POLY, 0);
+      emit_proc_param_slot(c, bs, klv, pb, kn, cond, arg, dv, missing, klv ? repr_slot_ty(c, klv) : TY_POLY, 0);
       emit_proc_param_cell(c, bs, kn, pb);
     }
   }
@@ -12529,7 +12536,7 @@ static void emit_ivar_field_ctype(Compiler *c, TyKind t, Buf *b) {
   /* belt and suspenders: analyze widens void/nil ivar slots to poly
      (they have no C storage type); never declare a `void` field. */
   if (ty_is_nil_or_void(t)) t = TY_POLY;
-  emit_ctype(c, t == TY_UNKNOWN ? TY_INT : t, b);
+  emit_ctype(c, t == TY_UNKNOWN ? TY_INT : repr_ivar_ty(t), b);
 }
 
 static char *ivar_field_ctype(Compiler *c, TyKind t) {
@@ -13003,7 +13010,7 @@ static void emit_class_scan(Compiler *c, ClassInfo *ci, Buf *b) {
   }
   for (int i = 0; i < ci->nivars; i++) {
     if (!comp_ivar_on(ci, i, IVS_INST)) continue;
-    TyKind t = ci->ivar_types[i];
+    TyKind t = repr_ivar_ty(ci->ivar_types[i]);
     const char *iv = iv_c(ci->ivars[i] + 1);
     switch (t) {
     case TY_STRING: buf_printf(b, "  sp_mark_string(o->iv_%s);\n", iv); break;
@@ -13099,9 +13106,9 @@ int ctor_init_proc_form(Compiler *c, int cid) {
   return pf >= 0 && proc_form_live(c, pf) ? pf : -1;
 }
 
-static TyKind scope_param_type(Scope *s, int i) {
+static TyKind scope_param_type(Compiler *c, Scope *s, int i) {
   LocalVar *p = scope_local(s, s->pnames[i]);
-  return (p && p->type != TY_UNKNOWN) ? p->type : TY_POLY;
+  return (p && p->type != TY_UNKNOWN) ? repr_slot_ty(c, p) : TY_POLY;
 }
 
 /* The C type of initialize's parameter i in each constructor's signature
@@ -13110,7 +13117,7 @@ static TyKind scope_param_type(Scope *s, int i) {
    nilable Integer or Float parameter is one type in all of them. */
 static void emit_ctor_param_ctype(Compiler *c, Scope *s, int i, Buf *b) {
   LocalVar *pl = scope_local(s, s->pnames[i]);
-  if (pl && pl->type != TY_UNKNOWN) emit_slot_ctype(c, pl, b); else emit_ctype(c, scope_param_type(s, i), b);
+  if (pl && pl->type != TY_UNKNOWN) emit_slot_ctype(c, pl, b); else emit_ctype(c, scope_param_type(c, s, i), b);
 }
 /* The parameters of class cid's constructor: a site class's leading class
    id (emit_ctor_rt_param), then its initialize's. */
@@ -13140,7 +13147,7 @@ static void emit_ctor_srange_roots(Compiler *c, int init, Buf *b) {
   if (init < 0) return;
   Scope *s = &c->scopes[init];
   for (int i = 0; i < s->nparams; i++) {
-    if (scope_param_type(s, i) != TY_STR_RANGE) continue;
+    if (scope_param_type(c, s, i) != TY_STR_RANGE) continue;
     char name[160]; snprintf(name, sizeof name, "lv_%s", s->pnames[i]);
     emit_srange_param_root(c, name, b);
   }
@@ -13154,7 +13161,7 @@ static void emit_ctor_param_roots(Compiler *c, int init, Buf *b) {
   if (init < 0) return;
   Scope *s = &c->scopes[init];
   for (int i = 0; i < s->nparams; i++) {
-    TyKind pt = scope_param_type(s, i);
+    TyKind pt = scope_param_type(c, s, i);
     if (pt == TY_POLY) buf_printf(b, "  SP_GC_ROOT_RBVAL(lv_%s);\n", s->pnames[i]);
     else if (needs_root(pt) && !comp_ty_value_obj(c, pt)) buf_printf(b, "  SP_GC_ROOT(lv_%s);\n", s->pnames[i]);
   }
@@ -13341,7 +13348,7 @@ static void emit_struct_members_ctor(Compiler *c, ClassInfo *ci, Buf *b) {
   buf_puts(b, "(");
   for (int i = 0; i < ci->nmembers; i++) {
     if (i) buf_puts(b, ", ");
-    emit_ctype(c, ci->ivar_types[i], b);
+    emit_ctype(c, repr_ivar_ty(ci->ivar_types[i]), b);
     buf_printf(b, " a%d", i);
   }
   if (ci->nmembers == 0) buf_puts(b, "void");
@@ -13352,7 +13359,7 @@ static void emit_struct_members_ctor(Compiler *c, ClassInfo *ci, Buf *b) {
      WAD lump name) would be swept before it is stored into the ivar,
      leaving a dangling pointer the collector later reads (use-after-free). */
   for (int i = 0; i < ci->nmembers; i++) {
-    TyKind mt = ci->ivar_types[i];
+    TyKind mt = repr_ivar_ty(ci->ivar_types[i]);
     /* Gate on needs_root() -- the codebase's authoritative "this type is a
        heap pointer the GC scans" predicate -- so EVERY heap-backed member
        (bigint, obj_array, proc/method/exception, io/fiber/etc.) is rooted,
@@ -13441,7 +13448,7 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
          cover this when it lives in a statement expression, whose cleanup pops
          when that expression ends rather than when the call it feeds runs. */
       for (int i = 0; i < si->nparams; i++) {
-        TyKind pt = scope_param_type(si, i);
+        TyKind pt = scope_param_type(c, si, i);
         if (comp_ty_value_obj(c, pt)) continue;
         if (pt == TY_STRING)     buf_printf(b, "  SP_GC_ROOT_STR(lv_%s);\n", si->pnames[i]);
         else if (pt == TY_POLY)  buf_printf(b, "  SP_GC_ROOT_RBVAL(lv_%s);\n", si->pnames[i]);
@@ -13708,8 +13715,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
   for (int i = 0; i < s->nparams; i++) {
     LocalVar *p = scope_local(s, s->pnames[i]);
     LocalVar *q = pf->pnames[i] ? scope_local(pf, pf->pnames[i]) : NULL;
-    TyKind pt = (p && p->type != TY_UNKNOWN) ? p->type : TY_POLY;
-    TyKind qt = (q && q->type != TY_UNKNOWN) ? q->type : TY_POLY;
+    TyKind pt = (p && p->type != TY_UNKNOWN) ? repr_slot_ty(c, p) : TY_POLY;
+    TyKind qt = (q && q->type != TY_UNKNOWN) ? repr_slot_ty(c, q) : TY_POLY;
     char ln[128]; snprintf(ln, sizeof ln, "lv_%s", s->pnames[i]);
     buf_puts(b, ", ");
     /* (an oint slot, emit_ctor_param_ctype's, boxes with its nil) */
@@ -13990,8 +13997,8 @@ static void emit_marshal_box_ivar_n(Compiler *c, TyKind t, const char *expr, con
       if (nilt) buf_printf(b, "(%s ? sp_box_nil() : sp_box_float(%s))", nilt, expr);
       else buf_printf(b, "sp_box_float(%s)", expr);
       break;
-    case TY_STRING: buf_printf(b, "sp_box_str_new(%s)", expr); break;
     /* Marshal uses the same handle on each visit to this object */
+    case TY_STRING:
     case TY_STRBUF: buf_printf(b, "SP_SEBOX(%s)", expr); break;
     case TY_BOOL:   buf_printf(b, "sp_box_bool(%s)", expr); break;
     case TY_SYMBOL: buf_printf(b, "sp_box_sym(%s)", expr); break;
@@ -14017,7 +14024,7 @@ static void emit_marshal_unbox_ivar(Compiler *c, TyKind t, Buf *b) {
     return;
   }
   switch (t) {
-    case TY_STRING: buf_puts(b, "sp_rbval_string_bytes(val)"); break;
+    case TY_STRING:
     case TY_STRBUF: buf_puts(b, "(sp_poly_is_strbuf(val) ? (sp_String *)val.v.p : sp_String_new_shared(sp_rbval_string_bytes(val)))"); break;
     case TY_BOOL:   buf_puts(b, "(val.tag == SP_TAG_BOOL ? val.v.b : 0)"); break;
     case TY_SYMBOL: buf_puts(b, "(val.tag == SP_TAG_SYM ? (sp_sym)val.v.i : 0)"); break;
@@ -14053,7 +14060,7 @@ static void emit_obj_to_hash_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "      sp_StrPolyHash_set(h, SPL(\"%s\"), ", iv);
       switch (mt) {
       case TY_INT: case TY_FLOAT: emit_member_boxed(c, i, j, b); break;
-      case TY_STRING: buf_printf(b, "sp_box_str_new(o->iv_%s)", ivf); break;
+      case TY_STRING: case TY_STRBUF: buf_printf(b, "SP_SEBOX(o->iv_%s)", ivf); break;
       case TY_BOOL: buf_printf(b, "sp_box_bool(o->iv_%s)", ivf); break;
       case TY_SYMBOL: buf_printf(b, "sp_box_sym(o->iv_%s)", ivf); break;
       case TY_POLY: buf_printf(b, "o->iv_%s", ivf); break;
@@ -14639,7 +14646,7 @@ void emit_member_cmp_text(Compiler *c, ClassInfo *ci, int i, const char *fn,
 }
 static void emit_member_boxed(Compiler *c, int cid, int j, Buf *b) {
   ClassInfo *ci = &c->classes[cid];
-  TyKind mt = ci->ivar_types[j];
+  TyKind mt = repr_ivar_ty(ci->ivar_types[j]);
   const char *ivf = iv_c(ci->ivars[j] + 1);
   switch (mt) {
   case TY_INT: case TY_FLOAT: {
@@ -14648,6 +14655,7 @@ static void emit_member_boxed(Compiler *c, int cid, int j, Buf *b) {
     break;
   }
   case TY_STRING: buf_printf(b, "sp_box_str_new(o->iv_%s)", ivf); break;
+  case TY_STRBUF: buf_printf(b, "SP_SEBOX(o->iv_%s)", ivf); break;
   case TY_BOOL: buf_printf(b, "sp_box_bool(o->iv_%s)", ivf); break;
   case TY_SYMBOL: buf_printf(b, "sp_box_sym(o->iv_%s)", ivf); break;
   case TY_POLY: buf_printf(b, "o->iv_%s", ivf); break;
@@ -15412,7 +15420,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
     }
     buf_printf(b, "      sp_%s *_r = sp_%s_new(", ci->c_name, ci->c_name);
     for (int j = 0; j < ci->nmembers; j++) {
-      TyKind mt = ci->ivar_types[j];
+      TyKind mt = repr_ivar_ty(ci->ivar_types[j]);
       const char *iv = ci->ivars[j] + 1;   /* sym key */
       const char *ivf = iv_c(iv);           /* C field id */
       if (j) buf_puts(b, ", ");
@@ -15824,8 +15832,7 @@ static void emit_inspect_ivar_value(Compiler *c, TyKind t, const char *expr, con
     if (nilt && t != TY_UNKNOWN) buf_printf(b, "(%s ? SPL(\"nil\") : %s(%s))", nilt, fn, expr);
     else buf_printf(b, "%s(%s)", fn, expr);
   }
-  else if (t == TY_STRING) buf_printf(b, "(%s ? sp_str_inspect(%s) : SPL(\"nil\"))", expr, expr);
-  else if (t == TY_STRBUF) buf_printf(b, "(%s ? sp_str_inspect(sp_String_cstr(%s)) : SPL(\"nil\"))", expr, expr);
+  else if (ty_is_string(t)) buf_printf(b, "(%s ? sp_str_inspect(sp_String_cstr(%s)) : SPL(\"nil\"))", expr, expr);
   else if (t == TY_BOOL) buf_printf(b, "(%s ? sp_str_frozen_true : sp_str_frozen_false)", expr);
   else if (t == TY_SYMBOL) buf_printf(b, "sp_sym_inspect(%s)", expr);
   else if (marshal_ivar_type_ok(t) && !marshal_container_type(t) && t != TY_UNKNOWN) {
@@ -16951,7 +16958,7 @@ static void emit_zsuper_param(Compiler *c, Scope *s, Scope *pm, const ZSuper *z,
                               int own_nren, int parent_nren, Buf *b) {
   int sv = g_nren;
   LocalVar *dst = scope_local(pm, pm->pnames[i]);
-  TyKind dt = dst ? dst->type : TY_UNKNOWN;
+  TyKind dt = dst ? repr_slot_ty(c, dst) : TY_UNKNOWN;
   int kw = i != pm->kwrest_idx && callee_param_is_declared_kwarg(c, pm, pm->pnames[i]);
   LocalVar *src = kw && callee_param_is_declared_kwarg(c, s, pm->pnames[i]) ? scope_local(s, pm->pnames[i]) : NULL;
   if (src) {
@@ -17519,8 +17526,9 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
    super reaching the parent's plain method passed an sp_RbVal into an sp_int
    parameter, which the C compiler refused. */
 static void emit_zsuper_arg(Compiler *c, Scope *s, LocalVar *dst, TyKind dt, const char *pname, Buf *b) {
+  if (dst && dt == dst->type) dt = repr_slot_ty(c, dst);
   LocalVar *src = scope_local(s, pname);
-  TyKind st = src ? src->type : TY_UNKNOWN;
+  TyKind st = src ? repr_slot_ty(c, src) : TY_UNKNOWN;
   Buf _bx; memset(&_bx, 0, sizeof _bx);
   emit_scope_local_ref(c, s, pname, &_bx);
   /* (an Integer or Float slot that holds a nil boxes with it) */
@@ -17651,7 +17659,7 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     buf_printf(&ev, " : (%d < _t%d ? sp_PolyArray_get(_t%d, %d) : sp_box_nil()))", a, tl, ta, a);
     buf_printf(b, " %s->iv_%s = ", g_self, iv_c(mname));
     if (cls->ivar_types[a] == TY_POLY) buf_puts(b, ev.p);
-    else emit_unbox_nilable_text(c, cls->ivar_types[a], ev.p, b);
+    else emit_unbox_nilable_text(c, repr_ivar_ty(cls->ivar_types[a]), ev.p, b);
     buf_puts(b, ";");
     free(ev.p);
   }
@@ -17733,7 +17741,7 @@ static int super_member_nilbit(Compiler *c, ClassInfo *cls, int a, int v, Buf *b
    struct_super_member_values: box_lift_arr, as emit_boxed_impl's lift
    reads it). */
 static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf *b) {
-  TyKind ivt = cls->ivar_types[a];
+  TyKind ivt = repr_ivar_ty(cls->ivar_types[a]);
   if (super_member_nilbit(c, cls, a, v, b)) return;
   Repr vr = repr_of(c, v);
   int at_boxed = vr.kind == RK_BOXED;
@@ -17751,7 +17759,7 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
 void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b) {
   LocalVar *lv = scope_local(s, s->pnames[pi]);
   Buf pn; memset(&pn, 0, sizeof pn); buf_printf(&pn, "lv_%s", rename_local(s->pnames[pi]));
-  emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY, pn.p, b);
+  emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? repr_slot_ty(c, lv) : TY_POLY, pn.p, b);
   free(pn.p);
 }
 /* A super's block argument (`super(o, &side)`), run for its effect where
@@ -18571,7 +18579,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       for (int a = 0; a < cls->nmembers; a++) {
         if (!is_fwd && struct_super_omits(c, id, cls, a)) { emit_struct_member_nil(c, cls, a, id, b); continue; }
         if (a >= cnt) continue;
-        TyKind ivt = cls->ivar_types[a];
+        TyKind ivt = repr_ivar_ty(cls->ivar_types[a]);
         int roff = -1;
         int pk = is_fwd ? struct_zsuper_param(c, s, a, cls->ivars[a] + 1, &roff) : -1;
         if (is_fwd && pk < 0) continue;
@@ -18590,7 +18598,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         }
         else if (is_fwd) {
           LocalVar *pv = scope_local(s, s->pnames[pk]);
-          TyKind at = pv && pv->type != TY_UNKNOWN ? pv->type : TY_POLY;
+          TyKind at = pv && pv->type != TY_UNKNOWN ? repr_slot_ty(c, pv) : TY_POLY;
           Buf src; memset(&src, 0, sizeof src); emit_scope_local_ref(c, s, s->pnames[pk], &src);
           int scid = (int)(cls - c->classes);
           /* a member with a nil bit takes the parameter's nil into it */
@@ -18969,7 +18977,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
        emit_arm_args_text packs into the rest. A method that cannot take one
        argument raises below. */
     int api = arm_arg_param(c, m);
-    TyKind pt = api >= 0 ? scope_param_type(m, api) : TY_POLY;
+    TyKind pt = api >= 0 ? scope_param_type(c, m, api) : TY_POLY;
     const char *dcn = c->classes[defcls].c_name;
     int self_vt = c->classes[defcls].is_value_type;
     int cid = k;
@@ -19137,7 +19145,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
    parameter's C type. 0 when the parameter's type has no such form. */
 static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
                              char *guard, size_t gsz, char *arg, size_t asz) {
-  TyKind pt = scope_param_type(m, pi);
+  TyKind pt = scope_param_type(c, m, pi);
   guard[0] = 0;
   if (ty_is_object(pt)) {
     int pcls = ty_object_class(pt);
@@ -19825,7 +19833,7 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
     int mi = call_target(c, -1, k, "coerce", CT_METHODS | CT_SHARED, &ml_mi), defcls = ml_mi.def_class;
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
-    TyKind pt = scope_param_type(m, 0);
+    TyKind pt = scope_param_type(c, m, 0);
     /* the parameter takes the boxed numeric receiver; a narrower slot would
        have to be unboxed, and only the poly and numeric shapes can be */
     const char *arg;
@@ -23300,11 +23308,12 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
       buf_puts(b, ");\n");
       continue;
     }
-    emit_ctype(c, lv->type, b);
+    TyKind st = repr_slot_ty(c, lv);
+    emit_ctype(c, st, b);
     buf_printf(b, " %s = ", nm);
-    if (ty_is_int_or_float(lv->type)) ext_thunk_scalar(lv->type, ex, b);
-    else if (lv->type == TY_BOOL) buf_printf(b, "sp_poly_truthy(%s)", ex);
-    else if (ty_is_string(lv->type)) {
+    if (ty_is_int_or_float(st)) ext_thunk_scalar(st, ex, b);
+    else if (st == TY_BOOL) buf_printf(b, "sp_poly_truthy(%s)", ex);
+    else if (ty_is_string(st)) {
       /* a String value or handle: nil stays nil where the slot can hold
          it, else it is the TypeError of a builtin; the bytes are what the
          strict conversion answers (sp_str_aset_rep: a String, a handle, or
@@ -23316,14 +23325,14 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
          stays the handle, so the method's appends reach the host's
          String. */
       if (may_nil) buf_printf(b, "%s.tag == SP_TAG_NIL ? NULL : ", ex);
-      if (lv->type == TY_STRBUF)
+      if (st == TY_STRBUF)
         buf_printf(b, "sp_poly_is_strbuf(%s) ? (sp_String *)%s.v.p : sp_String_new_fresh(sp_str_aset_rep(%s))",
                    ex, ex, ex);
       else buf_printf(b, "sp_str_aset_rep(%s)", ex);
     }
-    else emit_unbox_text(c, lv->type, ex, b);
+    else emit_unbox_text(c, st, ex, b);
     buf_puts(b, ";\n  ");
-    emit_gc_root_var(c, lv->type, nm, b);
+    emit_gc_root_var(c, st, nm, b);
     buf_puts(b, "\n");
     /* a container's or an object's conversion answers NULL for nil and for
        a value of another kind, which the method would read through:
@@ -23989,7 +23998,7 @@ static void emit_class_cmp_user_dispatch(Compiler *c, Buf *b) {
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
     if (!m->reachable || m->nparams != 1 || m->yields || arm_arg_param(c, m) != 0) continue;
-    TyKind pt = scope_param_type(m, 0);
+    TyKind pt = scope_param_type(c, m, 0);
     if (pt != TY_POLY && pt != TY_CLASS) continue;
     if (!any) { buf_puts(b, "  if (a.tag == SP_TAG_CLASS) switch ("); emit_class_value_key(c, -1, "sp_unbox_class(a)", b); buf_puts(b, ") {\n"); }
     any = 1;
@@ -24013,7 +24022,7 @@ static void emit_class_cmp_user_dispatch(Compiler *c, Buf *b) {
    static (its definition in codegen_program adds the initializer). */
 static void emit_gvar_decl_head(Compiler *c, LocalVar *lv, Buf *b) {
   buf_puts(b, "static ");
-  if (gvar_is_oint(c, lv)) buf_puts(b, oint_ctype(lv->type)); else emit_ctype(c, lv->type, b);
+  if (gvar_is_oint(c, lv)) buf_puts(b, oint_ctype(lv->type)); else emit_ctype(c, repr_slot_ty(c, lv), b);
   buf_printf(b, " gv_%s", lv->name);
 }
 /* Tentative declarations of the version and visibility cells, call_plan's
@@ -26815,7 +26824,7 @@ char *codegen_program(const NodeTable *nt) {
                        : oint ? (t == TY_FLOAT ? "SP_OFLOAT_NIL" : "SP_OINT_NIL")   /* a class variable some write leaves nil in */
                        : default_value(t);
       buf_puts(&b, "static ");
-      if (oint) buf_puts(&b, oint_ctype(t)); else emit_ctype(c, t, &b);
+      if (oint) buf_puts(&b, oint_ctype(t)); else emit_ctype(c, repr_cvar_ty(t), &b);
       buf_printf(&b, " cvar_%s_%s = %s;\n", ci->name, ci->cvars[j] + 2, init);
       if (cvar_defined_probed(c, ci->cvars[j]))
         buf_printf(&b, "static int cvar_%s_%s__set = 0;\n", ci->name, ci->cvars[j] + 2);
@@ -26908,7 +26917,7 @@ char *codegen_program(const NodeTable *nt) {
         else if (s->nparams == 0) buf_puts(&b, "void");
       }
       else {
-        for (int m = 0; m < ci->nmembers; m++) { if (m) buf_puts(&b, ", "); emit_ctype(c, ci->ivar_types[m], &b); }
+        for (int m = 0; m < ci->nmembers; m++) { if (m) buf_puts(&b, ", "); emit_ctype(c, repr_ivar_ty(ci->ivar_types[m]), &b); }
         if (ci->nmembers == 0) buf_puts(&b, "void");
       }
       buf_puts(&b, ");\n");
@@ -27011,7 +27020,7 @@ char *codegen_program(const NodeTable *nt) {
     }
     if (!is_scalar_ret(lv->type)) continue;
     buf_puts(&b, "static ");
-    emit_ctype(c, lv->type, &b);
+    emit_ctype(c, repr_slot_ty(c, lv), &b);
     buf_printf(&b, " cst_%s = %s;\n", lv->name,
                lv->type == TY_RANGE ? "{0}" :
                lv->type == TY_POLY  ? "{SP_TAG_NIL, 0, {0}}" :
@@ -27038,19 +27047,19 @@ char *codegen_program(const NodeTable *nt) {
       LocalVar *lv = &c->gvars[i];
       if (!is_scalar_ret(lv->type) || cplan_cell_dropped(c, lv)) continue;
       char name[512]; snprintf(name, sizeof name, "gv_%s", lv->name);
-      emit_global_mark_line(c, lv->type, name, &mk);
+      emit_global_mark_line(c, repr_slot_ty(c, lv), name, &mk);
     }
     for (int i = 0; i < c->nconsts; i++) {
       LocalVar *lv = &c->consts[i];
       if (!is_scalar_ret(lv->type)) continue;
       char name[512]; snprintf(name, sizeof name, "cst_%s", lv->name);
-      emit_global_mark_line(c, lv->type, name, &mk);
+      emit_global_mark_line(c, repr_slot_ty(c, lv), name, &mk);
     }
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
       for (int j = 0; j < ci->nivars; j++) {
         if (!comp_ivar_on(ci, j, IVS_CLASS)) continue;
-        TyKind t = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
+        TyKind t = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : repr_ivar_ty(ci->ivar_types[j]);
         const char *iv = iv_c(ci->ivars[j] + 1);
         char name[512]; snprintf(name, sizeof name, "civ_%s_%s", ci->name, iv);
         emit_global_mark_line(c, t, name, &mk);
@@ -27063,7 +27072,7 @@ char *codegen_program(const NodeTable *nt) {
       /* class variables are file-scope statics too; one that alone holds an
          object (`@@a |= [x]` rebinding it) was freed under it (#4864) */
       for (int j = 0; j < ci->ncvars; j++) {
-        TyKind t = ci->cvar_types[j] == TY_UNKNOWN ? TY_INT : ci->cvar_types[j];
+        TyKind t = ci->cvar_types[j] == TY_UNKNOWN ? TY_INT : repr_cvar_ty(ci->cvar_types[j]);
         const char *cv = ci->cvars[j] + 2;
         char name[512]; snprintf(name, sizeof name, "cvar_%s_%s", ci->name, cv);
         emit_global_mark_line(c, t, name, &mk);

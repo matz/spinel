@@ -14970,7 +14970,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       const char *rn = comp_resolve_alias(c, k, name);
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
       int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-      TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+      TyKind ivt = ivx >= 0 ? repr_ivar_ty(c->classes[rdcls].ivar_types[ivx]) : TY_INT;
       /* an Integer or Float ivar with a nil bit goes with its nil into a
          boxed result or a result slot that holds one (an sp_oint), as the
          arm emitter writes it; one without a nil bit holds no nil, and

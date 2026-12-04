@@ -2443,6 +2443,20 @@ int cplan_presence_class(Compiler *c, int id);
    in a program that defines respond_to_missing?
    (respond_to_missing_defined). */
 typedef struct CplanCells { int n; char cell[VER_MAX_ARMS][32]; char vis[VER_MAX_ARMS][32]; int val[VER_MAX_ARMS]; unsigned char ans[VER_MAX_ARMS]; int els, mask; } CplanCells;
+/* One name removed or undefined by a versioned method-body remove_method,
+   undef_method or `undef`: its cell presence test (before the action;
+   ans==1 means the method is currently defined, else raise NameError),
+   the target history's cell global to write (NULL if none), the value to
+   write (0 for remove_method, the undef version number for undef), and
+   whether this is remove_method (1) or undef / undef_method (0). */
+typedef struct {
+  const char *name;
+  int cls, sg, is_remove;
+  CplanCells present;
+  const LocalVar *write_gvar;
+  int write_val;
+} CplanBodyRemove;
+int cplan_body_remove_step(Compiler *c, int id, int k, CplanBodyRemove *out);
 /* Physical presence for a conditional prepend, for a later prepend
    whose module's version takes a visibility only the run tells (a word in
    a body: its visibility cell), or for a later include or prepend with no

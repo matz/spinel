@@ -22646,6 +22646,7 @@ static void reject_runtime_const_get(Compiler *c) {
    deferred refusal raises only when the method runs, after the earlier calls have already gone wrong. */
 static void reject_body_definers(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) refuse_from_plan(c, id, CRF_DEFINER, "refuse-body-definer");
+  NT_FOREACH_KIND(c->nt, NK_UndefNode, id) refuse_from_plan(c, id, CRF_DEFINER, "refuse-body-definer");
 }
 
 /* A `class << K` in a method's body on a Struct or Data class

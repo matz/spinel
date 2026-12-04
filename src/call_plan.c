@@ -5798,11 +5798,11 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     vi = ct_def_version(c, rcls, name, sg, d, &dc);
     if (vi < 0 && (flags & CT_CAPTURE) && d && d->kind == LR_DEF && rcls >= 0) vi = comp_shadowed_body(c, rcls, sg, d->node, &dc);
   }
-  /* (not an undef's, nor on a class no call can run on yet) */
-  else if (at == ELAB_NO) none = late && !d && elab_class_live_at(c, rcls, on_class, p);
+  /* (not an undef's, unless a body's remove/undef that ran before p; nor on a class no call can run on yet) */
+  else if (at == ELAB_NO) none = late && (!d || (d->body && (d->kind == LR_UNDEF || d->kind == LR_REMOVE))) && elab_class_live_at(c, rcls, on_class, p);
   else if (m.win == ELAB_YES) {
     n = m.n;
-    for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= late && !ds[k];
+    for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= late && (!ds[k] || ds[k]->kind == LR_UNDEF || ds[k]->kind == LR_REMOVE);
     /* (a method body's version may not be made yet; nor one the window opens
        on behind a part the record cannot place, elab_span_may_lack) */
     if (n == ELAB_SPAN_ANY) none |= body || (late && elab_span_may_lack(c, rcls, name, sg, &w));
@@ -6661,7 +6661,7 @@ static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int
   out->n = 0;
   out->mask = mask;
   for (int i = 0; i < nv; i++) {
-    if (vs[i].v->kind == LR_REMOVE) return 0;
+    if (vs[i].v->kind == LR_REMOVE) continue;
     int gone = vs[i].v->kind == LR_UNDEF;   /* (a live undef answers 0, a live def 1) */
     /* (the visibility its arm takes, a later `private :s` among it; one only the run knows, -1, is read from its
        visibility cell, which the entry writes for a respond_to? that reads it, ver_presence_mark) */
@@ -6692,7 +6692,7 @@ static int presence_cells(Compiler *c, int e, int cls, int sg, const char *name,
       out->els = (out->els & mask) != 0, out->mask = mask;
       return 1;
     }
-  int finds = entry_end_finds(c, e);
+  int finds = own && cls >= 0 && !c->classes[cls].is_builtin_const ? VER_FINDS_NONE : entry_end_finds(c, e);
   if (finds < 0) return 0;
   return presence_cells_of(c, cls, sg, name, mask, own, finds, ver_entry_vis(c, e), out);
 }
@@ -8475,9 +8475,14 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
   }
   if (ml.kind == ML_TABLE || ml.kind == ML_ENTRY) return PR_TABLE;
   if (ml.kind == ML_NONE && ml.why == MLW_RECORD) return PR_ABSENT;   /* (the record's none) */
-  /* (a visibility word a method body runs gives the table no visibility: the one the record has where id runs,
-     elab_method_body_word) */
-  LoadPoint p = out->table && id >= 0 && !(side & CT_TOP) && elab_method_body_word(c, name, (side & CT_CMETHOD) != 0) ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
+  /* (an own-only ask where a body remove_method left lookup falling through to an ancestor) */
+  if ((side & CT_OWN) && ml.kind == ML_METHOD && ml.def_class >= 0 && ml.def_class != cls) return PR_ABSENT;
+  /* (a visibility word a method body runs, or a remove_method exposing an ancestor's method of another
+     visibility, gives the table no visibility: ask the record where id runs) */
+  LoadPoint p = out->table && id >= 0 && !(side & CT_TOP) &&
+                (elab_method_body_word(c, name, (side & CT_CMETHOD) != 0) ||
+                 (ml.kind == ML_METHOD && e >= 0 && ver_chain_slot(c, cls, (side & CT_CMETHOD) != 0, name)->removed))
+                ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
   int vis = p.region >= 0 ? elab_method_vis_at(c, cls, name, (side & CT_CMETHOD) != 0, p) : -1;
   if (vis >= 0) out->vis = vis;
   return out->table ? PR_PRESENT : PR_ABSENT;
@@ -13713,6 +13718,12 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   /* a class's singleton class is a value of its own (sp_sclass_id); an
      object's is not modeled */
   if (hit >= 0 && sp_streq(name, "singleton_class") && sclass_value_call(c, id)) hit = -1;
+  /* remove_method / undef_method in a method body that the load record
+     versions (lr_body_versions): validated by cplan_body_definer_gap */
+  if (hit >= 0 && (is_remove_method_name(name) || is_undef_method_name(name))) {
+    int rc = -1, rsg = 0;
+    if (elab_body_call_version(c, id, &rc, &rsg) >= 0) hit = -1;
+  }
 
   /* The receiver's constant name, for the limits that are keyed on it. */
   NodeKind rty_k = nt_kind(nt, recv);
@@ -14599,26 +14610,55 @@ static int cplan_capture_unread(Compiler *c, int cls, int sg, const char *nm) {
 }
 static const char *cplan_call_version_unread(Compiler *c, int id, int host, int cls, int sg, const char *nm) {
   const NodeTable *nt = c->nt;
+  int kw_undef = nt_kind(nt, id) == NK_UndefNode;
+  const char *cn = kw_undef ? "undef_method" : nt_str(nt, id, "name");
+  int rm = !kw_undef && is_remove_method_name(cn), um = kw_undef || is_undef_method_name(cn);
   if (cplan_has_method_missing(c, id, cls, sg)) return "the class's chain has a method_missing";
   if (cplan_capture_unread(c, cls, sg, nm)) return "a Method or UnboundMethod of it is made";
-  if (elab_definer_hook_live(c, cls, sg, nt_str(nt, id, "name"))) return "a method_added or singleton_method_added hook of the program may observe it";
+  if (elab_definer_hook_live(c, cls, sg, cn))
+    return rm || um ? "a method_removed or method_undefined hook of the program may observe it"
+                    : "a method_added or singleton_method_added hook of the program may observe it";
   if (!elab_body_call_owner(c, id) && cls >= 0) {
     int nd = 0;
     const int *ds = comp_descendants(c, cls, &nd);
     for (int i = 0; i < nd; i++) {
       if (cplan_has_method_missing(c, id, ds[i], sg)) return "the class's chain has a method_missing";
-      if (elab_definer_hook_live(c, ds[i], sg, nt_str(nt, id, "name"))) return "a method_added or singleton_method_added hook of the program may observe it";
+      if (elab_definer_hook_live(c, ds[i], sg, cn))
+        return rm || um ? "a method_removed or method_undefined hook of the program may observe it"
+                        : "a method_added or singleton_method_added hook of the program may observe it";
     }
   }
   if (method_name_implicitly_invoked(nm)) return "Ruby calls it by itself (to_s, <=>, coerce and their kin)";
   if (is_object_method_name(nm)) return "every object has a method of the name (tap, then, dup and their kin)";
-  if (ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
-  if (cplan_definer_value_used(c, id)) return "the call's value is read";
+  if (!kw_undef && ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
+  if (!kw_undef && cplan_definer_value_used(c, id)) return "the call's value is read";
   const char *hc = nt_kind(nt, host) == NK_BlockNode ? nt_str(nt, comp_parent_map(c)[host], "name") : NULL;
   if (sg && (is_define_method_name(hc) || is_define_singleton_method_name(hc))) return "a define_method's or a define_singleton_method's block makes it";
+  if (rm || um) {
+    char base[256];
+    int wr = setter_base_name(nm, base, sizeof base);
+    if (sg) {
+      if ((wr ? comp_sg_writer_reached(c, cls, nm, base, sizeof base) : comp_is_sg_reader(&c->classes[cls], nm)) &&
+          !elab_attr_replaced(c, cls, 1, nm))
+        return "it names a class-side attr_* accessor without a method scope";
+      if (um && call_target(c, -1, cls, nm, CT_CMETHOD, NULL) < 0 && cm_builtin_answers(c, cls, nm))
+        return "a builtin class method of the name answers on the class's chain";
+    } else {
+      int has_attr = rm ? (wr ? comp_is_writer(&c->classes[cls], base) : comp_is_reader(&c->classes[cls], nm))
+                        : (wr ? comp_writer_in_chain(c, cls, base, NULL) : comp_reader_in_chain(c, cls, nm, NULL));
+      if (has_attr && call_target(c, -1, cls, nm, rm ? CT_OWN : 0, NULL) < 0)
+        return "it names an attr_* accessor without a method scope";
+      if (um && call_target(c, -1, cls, nm, 0, NULL) < 0 &&
+          (capture_builtin_answers(c, cls, nm) || ver_builtin_chain(c, cls, 0, nm, 0, 0) ||
+           (c->classes[cls].is_builtin_const && builtin_instance_method_known(c->classes[cls].name, nm))))
+        return "a builtin method of the name answers on the class's chain";
+    }
+  }
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *m = &c->scopes[s];
-    if (m->entry || !m->name || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(m->name, nm) || !scope_calls_super(c, s)) continue;
+    const char *un = !m->entry ? comp_scope_user_name(m) : NULL;
+    if (!un || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(un, nm) || !scope_calls_super(c, s)) continue;
+    if (m->is_prepend_copy && m->class_id == cls) return "a prepended module's method of the name calls super";
     for (int a = c->classes[m->class_id].parent; a >= 0; a = c->classes[a].parent)
       if (a == cls) return "a subclass's method of the name calls super";
   }
@@ -14714,16 +14754,25 @@ static int cplan_env_cells_ok(Compiler *c, const Scope *dm) {
    (an_object_definer_missing) raises CRuby's NoMethodError (cplan_missing). */
 static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  int kw_undef = nt_kind(nt, id) == NK_UndefNode;
+  const char *nm = kw_undef ? NULL : nt_str(nt, id, "name");
   const Scope *hs = comp_scope_of(c, id);
-  int dm = is_define_method_name(nm), dsm = is_define_singleton_method_name(nm), rv = nt_ref(nt, id, "receiver");
-  int blk = nt_ref(nt, id, "block"), an = nt_ref(nt, id, "arguments"), ac = 0, cls = -1, sg = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int dm = is_define_method_name(nm), dsm = is_define_singleton_method_name(nm);
+  int rm = is_remove_method_name(nm), um = is_undef_method_name(nm);
+  int rv = kw_undef ? -1 : nt_ref(nt, id, "receiver");
+  int blk = kw_undef ? -1 : nt_ref(nt, id, "block"), an = kw_undef ? -1 : nt_ref(nt, id, "arguments"), ac = 0, cls = -1, sg = 0;
+  const int *av = kw_undef ? nt_arr(nt, id, "names", &ac) : an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   const char *mn = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
-  if ((!dm && !dsm && !is_attr_name(nm)) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || !mn || !hs ||
-      prog_node_in_dropped_file(c, id) || an_object_definer_missing(c, id, hs))
+  if ((!kw_undef && !dm && !dsm && !rm && !um && !is_attr_name(nm)) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) ||
+      (!kw_undef && !mn) || !hs || prog_node_in_dropped_file(c, id) || (!kw_undef && an_object_definer_missing(c, id, hs)))
     return NULL;
   int lit = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode, def = elab_body_def(c, id) >= 0, run = hs->reachable;
+  int host = elab_body_call_version(c, id, &cls, &sg);
+  if (kw_undef && host < 0 && run && (def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_CallNode))) {
+    snprintf(buf, cap, "`undef` in a method body is not supported here: the load record does not order it against "
+             "the calls (see docs/limitations.md)");
+    return buf;
+  }
   /* (no `.new` traces that object, so its singleton method is not made) */
   int sdm = dsm && run && !an_user_method_reaches(c, nm, 0) ? elab_body_self_object(c, id) : -1;
   if (sdm >= 0 && elab_runs_with_body(c, id, nt_ref(nt, sdm, "block")) && cplan_instance_call_named(c, mn, hs->class_id)) {
@@ -14732,7 +14781,6 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
              "docs/limitations.md)");
     return buf;
   }
-  int host = elab_body_call_version(c, id, &cls, &sg);
   const char *envgap = !lit ? NULL : an_block_env_gap(nt, blk) ? an_block_env_gap(nt, blk) :
     /* (a definer in a define_method's block, a def around that block or not: the locals it closes over are that block's own, which have no cells yet, or reach the def's through that block's environment) */
     (!def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) != NK_DefNode)) && an_block_captures(nt, blk, 0) ? "reads or writes a local from outside it, where the definer is inside another definer's block" :
@@ -14785,8 +14833,13 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   for (int k = 0; run && host >= 0 && !why && (vn = elab_call_form_name(nt, id, k, b, sizeof b, NULL)); k++)
     why = cplan_call_version_unread(c, id, host, cls, sg, vn);
   if (why) {
-    snprintf(buf, cap, "Module#%s in a method body is not supported where %s: the method it defines would be "
-             "found before that body runs (see docs/limitations.md)", nm, why);
+    if (kw_undef)
+      snprintf(buf, cap, "`undef` in a method body is not supported where %s (see docs/limitations.md)", why);
+    else if (rm || um)
+      snprintf(buf, cap, "Module#%s in a method body is not supported where %s (see docs/limitations.md)", nm, why);
+    else
+      snprintf(buf, cap, "Module#%s in a method body is not supported where %s: the method it defines would be "
+               "found before that body runs (see docs/limitations.md)", nm, why);
     return buf;
   }
   int nd = 0;
@@ -14837,6 +14890,12 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
                comp_scope_user_name(s), sp.msg);
       cplan_refuse_set(p, sp.rfrom, sp.rkind, msg, buf, cap);
     }
+    return;
+  }
+  if (k == NK_UndefNode) {
+    char dwb[640];
+    const char *dw = cplan_body_definer_gap(c, id, dwb, sizeof dwb);
+    if (dw) cplan_refuse_set(p, CRF_DEFINER, CR_FEATURE, dw, buf, cap);
     return;
   }
   if (k != NK_CallNode) return;
@@ -20741,6 +20800,81 @@ static void guard_presence_cells_keep(Compiler *c) {
    the program runs, though entries a call bound before the last
    reachability, or a survey's, made it. Entries stay: a respond_to?
    reads the cells of one no call reaches. */
+static int ver_is_body_remove_node(Compiler *c, int id, int *cls, int *sg, int *is_remove) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  int rm = 0;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!is_remove_method_name(nm) && !is_undef_method_name(nm))) return 0;
+    rm = is_remove_method_name(nm);
+  } else if (k != NK_UndefNode) {
+    return 0;
+  }
+  if (elab_body_call_version(c, id, cls, sg) < 0) return 0;
+  if (is_remove) *is_remove = rm;
+  return 1;
+}
+static int ver_collect_body_removes(Compiler *c, int **out) {
+  const NodeTable *nt = c->nt;
+  int n = 0, cap = 0, *ids = NULL;
+  static const char *const RMN[] = { "remove_method", "undef_method", NULL };
+  for (int r = 0; RMN[r]; r++)
+    for (int id = an_calls_named_first(c, RMN[r]); id >= 0; id = an_calls_named_next(id)) {
+      int cls, sg;
+      if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
+      if (n == cap) ids = sp_xrealloc(ids, sizeof *ids * (size_t)(cap = cap ? 2 * cap : 8));
+      ids[n++] = id;
+    }
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int cls, sg;
+    if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
+    if (n == cap) ids = sp_xrealloc(ids, sizeof *ids * (size_t)(cap = cap ? 2 * cap : 8));
+    ids[n++] = id;
+  }
+  *out = ids;
+  return n;
+}
+/* See call_plan.h. */
+int cplan_body_remove_step(Compiler *c, int id, int k, CplanBodyRemove *out) {
+  int cls = -1, sg = 0, rm = 0;
+  if (!ver_is_body_remove_node(c, id, &cls, &sg, &rm)) return 0;
+  char b[ELAB_FORM_NAME_CAP];
+  const char *nm = elab_call_form_name(c->nt, id, k, b, sizeof b, NULL);
+  if (!nm) return 0;
+  memset(out, 0, sizeof *out);
+  out->name = nm;
+  out->cls = cls;
+  out->sg = sg;
+  out->is_remove = rm;
+  out->present.mask = 7;
+  out->present.els = 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = rm ? elab_history_versions(c, cls, sg, nm, vs, VER_MAX_ARMS)
+              : elab_chain_versions(c, cls, sg, nm, vs, VER_MAX_ARMS);
+  int wcell = -1, wval = 0;
+  for (int i = 0; i < nv; i++) {
+    if (vs[i].v->kind == LR_REMOVE) {
+      if (vs[i].v->node == id) wcell = vs[i].cell, wval = 0;
+      continue;
+    }
+    if (vs[i].v->kind == LR_UNDEF && vs[i].v->node == id) wcell = vs[i].cell, wval = vs[i].n;
+    if (out->present.n < VER_MAX_ARMS) {
+      int j = out->present.n++;
+      ver_cell_name(vs[i].cell, out->present.cell[j]);
+      out->present.vis[j][0] = 0;
+      out->present.val[j] = vs[i].n;
+      out->present.ans[j] = (unsigned char)(vs[i].v->kind != LR_UNDEF);
+    }
+  }
+  if (wcell >= 0) {
+    char cname[32];
+    ver_cell_name(wcell, cname);
+    const LocalVar *g = comp_gvar(c, cname + 1);
+    if (g && !cplan_cell_dropped(c, g)) out->write_gvar = g, out->write_val = wval;
+  }
+  return 1;
+}
 void ver_cells_settle(Compiler *c) {
   const NodeTable *nt = c->nt;
   free(c->ver_cell_dropped);
@@ -20824,6 +20958,27 @@ void ver_cells_settle(Compiler *c) {
   if (any) refl_md_table_cells(c, ver_cell_keep);
   /* (the run-time method table's guarded rows, emit_dsend_table) */
   if (any) dsend_table_cells(c, ver_cell_keep);
+  /* (cells read and written by versioned body remove_method / undef_method / undef) */
+  if (any) {
+    int *rms = NULL, nrm = ver_collect_body_removes(c, &rms);
+    for (int i = 0; i < nrm; i++) {
+      int id = rms[i], cls = -1, sg = 0, rm = 0;
+      if (!ver_scope_written(comp_scope_of(c, id)) || !ver_is_body_remove_node(c, id, &cls, &sg, &rm)) continue;
+      char b[ELAB_FORM_NAME_CAP];
+      const char *vn;
+      for (int k = 0; (vn = elab_call_form_name(nt, id, k, b, sizeof b, NULL)); k++) {
+        ElabVersion vs[VER_MAX_ARMS];
+        int nv = rm ? elab_history_versions(c, cls, sg, vn, vs, VER_MAX_ARMS)
+                    : elab_chain_versions(c, cls, sg, vn, vs, VER_MAX_ARMS);
+        for (int j = 0; j < nv; j++) {
+          char cname[32];
+          ver_cell_name(vs[j].cell, cname);
+          ver_cell_keep(c, cname);
+        }
+      }
+    }
+    free(rms);
+  }
 }
 /* See call_plan.h. */
 int cplan_cell_dropped(const Compiler *c, const LocalVar *g) {
@@ -20873,6 +21028,12 @@ int cplan_cell_write_dropped(Compiler *c, int id) {
    ahead of one that runs no code (ver_stmt_runs_no_code) or whose value is
    read, `r = def self.m = 1` ending a body, which the write would answer */
 static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCellsAt *cells, const ElabVersion *v, int rt, int pass, VerWrite **wp, int *nwp, int *nh) {
+  /* (a body remove_method / undef_method / undef checks presence and writes
+     its cell in order at emission time, emit_body_remove_undef) */
+  if (v->v->body && (v->v->kind == LR_REMOVE || v->v->kind == LR_UNDEF)) {
+    if (v->cell >= *nh) *nh = v->cell + 1;
+    return;
+  }
   int node = v->v->node, st = ver_write_stmt(c, nt, par, node);
   if (st < 0 || par[st] < 0) return;
   /* (each cell once: an entry without a face may have written the
@@ -21131,7 +21292,9 @@ static int ver_cells_put(Compiler *c) {
   /* (the parents the program's tree reaches: a class_eval block spliced
      into its class body still names its statements, and the statement a
      write goes beside is the class body's) */
-  int any = c->nver_entries || c->nver_guards || c->nver_vis_reads, *par = any ? du_parent_map(nt) : NULL;
+  int *rms = NULL, nrm = ver_collect_body_removes(c, &rms);
+  int *extra = NULL, nextra = 0, cextra = 0;
+  int any = c->nver_entries || c->nver_guards || c->nver_vis_reads || nrm > 0, *par = any ? du_parent_map(nt) : NULL;
   VerCellsAt cells = { any ? sp_xcalloc((size_t)nt->count + 1, sizeof(int)) : NULL, NULL, 0 };
   if (any) ver_presence_mark(c);
   if (any && !par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -21191,14 +21354,35 @@ static int ver_cells_put(Compiler *c) {
       ver_write_version(c, nt, par, &cells, &vs[j], g->vis, pass, &w, &nw, &nh);
   }
   if (c->nver_vis_reads) ver_guard_writes(c, par, &cells, &w, &nw, &nh, pass);   /* (and a guarded call's, CallPlan.vis_cell) */
+  for (int i = 0; i < nrm; i++) {
+    int id = rms[i], cls = -1, sg = 0, rm = 0;
+    if (nt_int(nt, id, "ver_rm_cells", 0) == pass) continue;
+    nt_node_set_int(nt, id, "ver_rm_cells", 1);
+    if (!ver_is_body_remove_node(c, id, &cls, &sg, &rm)) continue;
+    char b[ELAB_FORM_NAME_CAP];
+    const char *vn;
+    for (int k = 0; (vn = elab_call_form_name(nt, id, k, b, sizeof b, NULL)); k++) {
+      int nv = rm ? elab_history_versions(c, cls, sg, vn, vs, VER_MAX_ARMS)
+                  : elab_chain_versions(c, cls, sg, vn, vs, VER_MAX_ARMS);
+      for (int j = 0; j < nv; j++) {
+        ver_write_version(c, nt, par, &cells, &vs[j], 0, pass, &w, &nw, &nh);
+        if (pass && vs[j].v->node == id) {
+          if (nextra == cextra) extra = sp_xrealloc(extra, sizeof *extra * (size_t)(cextra = cextra ? 2 * cextra : 8));
+          extra[nextra++] = vs[j].cell;
+          if (vs[j].cell >= nh) nh = vs[j].cell + 1;
+        }
+      }
+    }
   }
+  }
+  free(rms);
   c->ver_vis_read_new = 0;
   ver_copy_writes(c, par, &cells, &w, &nw);
   free(cells.at); free(cells.e); free(par);
   /* the zero writes: one per cell, at its first write, none where the first statement writes it */
   unsigned char *hz = sp_xcalloc(2 * (size_t)nh + 2, 1);   /* (2 * cell, its visibility cell's one more) */
   int at0 = ntop ? first[0] : -1, nz = 0;
-  VerWrite *all = sp_xmalloc(sizeof *all * (size_t)(2 * nw + 1));
+  VerWrite *all = sp_xmalloc(sizeof *all * (size_t)(2 * nw + nextra + 1));
   for (int k = 0; k < nw; k++) if (w[k].stmt == at0) hz[2 * w[k].cell + w[k].vis] = 1;
   for (int k = 0; k < nw; k++) {   /* (made in the order one insertion at a time made them) */
     char cell[32];
@@ -21218,6 +21402,16 @@ static int ver_cells_put(Compiler *c) {
     }
     nz++;
   }
+  for (int k = 0; k < nextra; k++) {
+    char cell[32];
+    ver_cell_name(extra[k], cell);
+    if (at0 >= 0 && !hz[2 * extra[k]] && !comp_gvar(c, cell + 1)) {
+      hz[2 * extra[k]] = 1;
+      all[nz] = (VerWrite){ top, at0, -1, 0, extra[k], 0, nz, ver_cell_node(c, cell, at0, 0), 0, 0 };
+      nz++;
+    }
+  }
+  free(extra);
   int nm = 0;   /* (recorded once placed: the version writes, then the zero writes) */
   int *made = sp_xmalloc(sizeof(int) * (size_t)(nz + 1));
   for (int k = 0; k < nz; k++) if (all[k].node >= 0) made[nm++] = all[k].g;

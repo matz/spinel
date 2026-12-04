@@ -11718,6 +11718,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
         const char *acls = owner_name ? owner_name
                        : io_family_name(bcls) ? "File" : bcls;
         if (acls) builtin_class_arity_spec(acls, sym, &mn, &mx, &le, &he);
+        /* (Kernel's instance methods have their rows under Object: Kernel#to_s
+           takes none, where the name-level span reads Integer's to_s(base)) */
+        if (mn < 0 && acls && sp_streq(acls, "Kernel")) builtin_class_arity_spec("Object", sym, &mn, &mx, &le, &he);
         if (mn < 0) builtin_recv_arity_span(sym, &mn, &mx);
         if (mn >= 0) {
           sym_arity = mx >= 0 && mn == mx ? mn : -1;

@@ -16237,6 +16237,16 @@ static int fwd_inplace_filter(const char *name) {
          is_select_reject(name);
 }
 
+/* An arm of a filter split on a boxed receiver (fwd_poly_split_on_array):
+   each arm forwards the named `&b` as `b.call` with its own count of
+   values, and an arm a method of the program's may take keeps `&b`, so
+   the arms keep the parameter a value (fwd_blk_param_read_elsewhere no
+   longer counts the other forwards as reads) */
+static int fwd_filter_arm(const NodeTable *nt, int id) {
+  return (nt_int(nt, id, "fwd_hash_arm", 0) || nt_int(nt, id, "fwd_ary_arm", 0) || nt_int(nt, id, "fwd_ary_kept", 0)) &&
+         fwd_inplace_filter(nt_str(nt, id, "name"));
+}
+
 /* cond && !recv.is_a?(K) for each of the n classes K of ks */
 static int fwd_and_not_classes(Compiler *c, int cond, int recv, const int *ks, int n) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -16378,7 +16388,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       Scope *ms = comp_scope_of(c, id);
       const char *xn = nt_str(nt, ex, "name");
       if (ms && ms->name && !ms->is_proc_form && ms->blk_param && ms->blk_param[0] && xn && sp_streq(xn, ms->blk_param) &&
-          !ms->blk_param_value_use && !fwd_blk_param_read_elsewhere(c, ms, xn, ex))
+          !ms->blk_param_value_use && !fwd_blk_param_read_elsewhere(c, ms, xn, ex) && !fwd_filter_arm(nt, id))
         anon = 1;
     }
     if (anon) {

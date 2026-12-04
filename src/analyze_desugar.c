@@ -16603,6 +16603,18 @@ int desugar_value_callable_forwards(Compiler *c) {
          in its `&` form. Not where a method of the program's may answer
          the call: it would see a block for the callable. */
     }
+    else if ((ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(name, "delete") && fwd_one_plain_arg(nt, id) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
+      /* Array#delete(v, &b) and Hash#delete(k, &b): the block takes the
+         value (the key) no entry matched, and answers in its place. Their
+         emitters run a literal block's body; left as `&b`, the call was
+         typed as the block's answer and emitted as the blockless one, whose
+         C did not compile (an Integer Array) or which answered nil. */
+      int dn; const int *dv = nt_call_args(nt, id, &dn);
+      arity = 1;
+      (void)dv; (void)dn;
+      pty[0] = TY_POLY;   /* (the emitters bind the parameter boxed) */
+    }
     else if ((is_tap_alias(name)) &&
              rt != TY_UNKNOWN && !recv_may_reach_program_method(c, id, rt, name)) {
       /* Kernel#tap / #then hand the receiver itself to the block: any

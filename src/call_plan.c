@@ -4230,6 +4230,9 @@ static char *bam_names_split(const char *s, int *n) {
    none is live, -2 where the record cannot tell) */
 static int bam_reopen_walk(Compiler *c, int site, const char *cls, const char *sym, const char *own) {
   const char *anc = core_class_ancestors(cls);
+  /* (a module the method is captured from, `Kernel.instance_method(:class)`:
+     the module alone, which has no class ancestry, is the walk) */
+  if (!anc && own && sp_streq(cls, own)) anc = cls;
   if (!anc) return -2;
   int na = 0, nk = 0, r = -1, last = 0;
   char *names = bam_names_split(anc, &na);
@@ -4245,7 +4248,10 @@ static int bam_reopen_walk(Compiler *c, int site, const char *cls, const char *s
     int none, dc = -1;
     if (ks[i] < 0) continue;
     const LrDef *d = ct_met_version(c, site, ks[i], sym, 0, &none);
-    if (none) continue;
+    /* (a builtin's entry no reopen wrote, def_node < 0, holds only the
+       builtin's methods, which the record does not list: no def of the
+       program's, as cu_name_absent reads such an entry) */
+    if (none || (!d && c->classes[ks[i]].is_builtin_const && c->classes[ks[i]].def_node < 0)) continue;
     int k = d && d->kind == LR_DEF ? c->node_cbody[d->node] : -1, in = 0;
     for (int j = i; j < nk && k >= 0; j++) in |= ks[j] == k;
     /* (or a module the program prepends to it, which shadows the class's

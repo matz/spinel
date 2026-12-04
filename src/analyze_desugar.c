@@ -34399,8 +34399,12 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     { const char *own = NULL;
       if (comp_class_is_module(c, &c->classes[k]) ? core_method_vis("Module", nm, 1, &own) > 0
                                                   : builtin_module_method_known(nm)) continue; }
-    if (comp_cmethod_in_chain(c, k, nm, NULL) >= 0 || cmethod_chain_has_accessor(c, k, nm)) continue;
-    if (comp_cmethod_in_chain(c, k, "method_missing", NULL) < 0) continue;
+    /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
+       not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
+       name is missing, and the rewrite is not undone, so the call waits for a later round) */
+    MethodLookup ml; memset(&ml, 0, sizeof ml);
+    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm)) continue;
+    if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }

@@ -12384,8 +12384,9 @@ static int hc_call_ok(Compiler *c, int id, int stmt) {
    builtin (hc_builtin_call_ok, no element write), local writes, control
    flow, and calls of other quiet methods: no loop (whose polls run other
    code), no call cycle, no instance variable write, no parameter default,
-   no rescue, no builtin that walks a String (subtree_pass_grows: a loop
-   that polls once a run of passes asks that of each pass). Its call needs
+   no rescue, no constant read that autoloads, no builtin that walks a
+   String (subtree_pass_grows: a loop that polls once a run of passes asks
+   that of each pass). Its call needs
    no refresh after it, and leaves a loop's proofs (hc_bounded_index, the
    versioned and chunked walks) standing, as the builtins it runs would. */
 static int subtree_pass_grows(Compiler *c, int id);
@@ -12397,8 +12398,11 @@ static int hc_quiet_node(Compiler *c, int n) {
   NodeKind k = nt_kind(nt, n);
   switch (k) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_FloatNode: case NK_NilNode:
-    case NK_TrueNode: case NK_FalseNode: case NK_SelfNode: case NK_ConstantReadNode: case NK_SymbolNode:
+    case NK_TrueNode: case NK_FalseNode: case NK_SelfNode: case NK_SymbolNode:
       return 1;
+    /* a read that autoloads runs the loaded file's code, which can change
+       an array the caller's loop holds (spinel calls no const_missing) */
+    case NK_ConstantReadNode: return !an_const_read_effect(c, n).autoload;
     case NK_IntegerNode: return !nt_str(nt, n, "bigval");
     case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
     case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_ArgumentsNode: case NK_LocalVariableWriteNode:

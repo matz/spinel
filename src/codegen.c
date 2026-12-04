@@ -11255,14 +11255,23 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      enclosing method's block param (declared &block name or the synthetic
      __yblk__) down via capture.  The YieldNode is not a LocalVariableRead so
      proc_collect_used never picks it up -- force it. */
-  if (g_current_scope_is_lowered) {
+  /* The literal block of a yielding method spliced into a lowered method
+     (`each { |x| yield x }` where #each takes its block as a parameter and
+     hands it on, so the block becomes a proc): its body is the caller's,
+     and a yield in it reaches the caller's block, which the splice set
+     aside (g_yield_lowered_fallback). The proc body takes that context
+     back below. */
+  int caller_lowered = !g_current_scope_is_lowered && create == g_block_id && g_yield_lowered_fallback &&
+                       !g_yield_proc_ref_fallback;
+  const char *caller_lbn = caller_lowered ? g_yield_lowered_blk_fallback : NULL;
+  if (g_current_scope_is_lowered || caller_lowered) {
     int pb2 = proc_body_node(c, create);
     /* g_lowered_blk_name, not bs->blk_param: for an include-transplanted
        method comp_scope_of maps body nodes to the SOURCE scope, while the
        name in force is the emitting copy's -- the same one emit_yblk_ref
        will reference inside the proc body. */
-    const char *ybn =
-        (g_lowered_blk_name && g_lowered_blk_name[0]) ? g_lowered_blk_name : "__yblk__";
+    const char *lbn = caller_lowered ? caller_lbn : g_lowered_blk_name;
+    const char *ybn = (lbn && lbn[0]) ? lbn : "__yblk__";
     if (pb2 >= 0 && proc_body_has_yield(c, pb2) && !nameset_has(&caps, ybn)) {
       LocalVar *yblk_lv = scope_local(bs, ybn);
       if (yblk_lv && yblk_lv->is_cell) nameset_add(&caps, ybn);
@@ -11662,6 +11671,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      method's live entries: park them, not just the count (#3943) */
   RenPark ren_sv = ren_park(0);
   g_pre = NULL; g_indent = 0; g_block_id = -1; g_block_nren = 0; g_block_param_name = NULL;
+  /* (the caller's lowered context, for a block of the caller's that a
+     spliced method made a proc: its yields reach the caller's block) */
+  if (caller_lowered) { g_current_scope_is_lowered = 1; g_lowered_blk_name = caller_lbn; }
   /* the proc body is a function of its own: a conversion in it is held in
      front of its own statement, not in the call whose operands were being
      collected when the block met it (#8525) */

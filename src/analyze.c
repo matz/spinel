@@ -23767,6 +23767,11 @@ static int scope_calls_itself(Compiler *c, int mi) {
     int recv = nt_ref(c->nt, id, "receiver");
     NodeKind rk = nt_kind(c->nt, recv);
     if (recv < 0 || (rk == NK_SelfNode)) return 1;
+    /* so is the call on another object of the method's own class that hands
+       it a block (`Node.new(n - 1).each(&b)`): spliced, it splices itself
+       again without end */
+    if (!m->is_cmethod && m->class_id >= 0 && nt_ref(c->nt, id, "block") >= 0 &&
+        infer_type(c, recv) == ty_object(m->class_id)) return 1;
   }
   return 0;
 }

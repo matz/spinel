@@ -4278,7 +4278,8 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   LocalVar *rlv1 = (rsc && p1_orig) ? scope_local(rsc, p1_orig) : NULL;
   TyKind rpt0 = rlv0 ? rlv0->type : TY_UNKNOWN;
   TyKind rpt1 = rlv1 ? rlv1->type : TY_UNKNOWN;
-  if (rlv0) lv_set_storage_type(rlv0, acc_ty);
+  unsigned char rbs0 = rlv0 ? rlv0->bytes_shadow : 0;
+  if (rlv0) { lv_set_storage_type(rlv0, acc_ty); rlv0->bytes_shadow = (acc_ty == TY_STRING); }
   /* (one representation: the element parameter's slot is the handle the
      String Array keeps, declared so below; the body reads it as one) */
   TyKind et1 = !range && !nested && !p1_multi && !(rlv1 && oint_kind(et) && slot_is_oint(rlv1))
@@ -4434,7 +4435,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     buf_puts(b, "; })");
   }
   else buf_printf(b, "_t%d; })", tacc);
-  if (rlv0) lv_set_storage_type(rlv0, rpt0);
+  if (rlv0) { lv_set_storage_type(rlv0, rpt0); rlv0->bytes_shadow = rbs0; }
   if (rlv1) lv_set_storage_type(rlv1, rpt1);
   /* the body's nodes back to the parameters' own types: they were typed
      for this fold's accumulator, and the block emitted again elsewhere (a

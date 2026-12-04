@@ -18024,6 +18024,30 @@ void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b) {
 }
 
 
+/* Member a of Struct class cls, which super `id` leaves out
+   (struct_super_omits), set nil as Struct's initialize sets it: the store
+   and ", " into b. A number's nil is its nil byte, refused where the
+   analysis gave the member none; pointer-backed members are cleared to NULL
+   explicitly too, so a write before `super` or an earlier `super` does not
+   survive it. */
+static void emit_struct_member_nil(Compiler *c, ClassInfo *cls, int a, int id, Buf *b) {
+  int cid = (int)(cls - c->classes);
+  TyKind t = cls->ivar_types[a];
+  const char *f = iv_c(cls->ivars[a] + 1);
+  if (oint_kind(t)) {
+    if (!ivar_has_nilbit(c, cid, a)) refuse_nil_store(c, id, t, "a Struct member a super leaves out");
+    char pfx[160], bs[200];
+    snprintf(pfx, sizeof pfx, "%s->", g_self);
+    ivar_nilbit_set(c, cid, a, pfx, bs, sizeof bs);
+    buf_printf(b, "%s->iv_%s = 0, %s, ", g_self, f, bs);
+    return;
+  }
+  const char *nv = t == TY_POLY ? "sp_box_nil()" : ivar_scalar_nil_init(t);
+  if (!nv && (ty_null_is_nil(t) || ty_is_hash(t) || ty_is_builtin_ptr(t) ||
+              (ty_is_object(t) && !comp_ty_value_obj(c, t))))
+    nv = "NULL";
+  if (nv) buf_printf(b, "%s->iv_%s = %s, ", g_self, f, nv);
+}
 /* `super(...)` into a Struct / Data member with a nil bit: the value with
    its nil, into the field and its nil byte (the store's left side is written) */
 static int super_member_nilbit(Compiler *c, ClassInfo *cls, int a, int v, Buf *b) {
@@ -18886,7 +18910,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           free(ml.p); free(lb.p);
         }
       }
-      for (int a = 0; a < cls->nmembers && a < cnt; a++) {
+      for (int a = 0; a < cls->nmembers; a++) {
+        if (!is_fwd && struct_super_omits(c, id, cls, a)) { emit_struct_member_nil(c, cls, a, id, b); continue; }
+        if (a >= cnt) continue;
         TyKind ivt = cls->ivar_types[a];
         int roff = -1;
         int pk = is_fwd ? struct_zsuper_param(c, s, a, cls->ivars[a] + 1, &roff) : -1;

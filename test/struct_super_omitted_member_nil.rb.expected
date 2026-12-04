@@ -1,0 +1,19 @@
+[1, 2]
+[0, nil]
+true
+NoMethodError
+1.5
+nil
+2.5
+[1, 2]
+[1, nil]
+true
+{a: 1, b: 2}
+ArgumentError
+nil
+7
+nil
+[1099511627776, 2199023255552]
+[1, nil]
+[2, nil]
+[1, "kept"]

@@ -1093,6 +1093,15 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
                  ty_array_elem(rt) != TY_POLY &&
                  !fold_seed_typed(it, ty_array_elem(rt)))
           it = TY_POLY;
+        /* Over boxed elements the `reduce(seed, :sym)` form folds through
+           sp_poly_binop_sym whatever the seed (the fold emitter's
+           poly_sym_fold), so its accumulator is boxed: typed as the seed, a
+           Hash seed's fold was boxed again as a Hash pointer where a
+           dispatch arm (a class of the program defines its own reduce, so
+           the call is not rewritten to a block) answered it. */
+        if (rbn == 0 && it != TY_POLY && argc == 2 && nt_ref(nt, id, "block") < 0 &&
+            ty_array_elem(rt) == TY_POLY && sym_static_value(c, argv[1]))
+          it = TY_POLY;
         /* A seed of any other kind (a hash, an array, an object, a String,
            a Symbol, ...) whose block body reassigns the accumulator to a
            boxed poly value (e.g. a method that returns poly because it is

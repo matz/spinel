@@ -3001,6 +3001,7 @@ int        comp_name_responder(Compiler *c, int cls, const char *name, unsigned 
 /* Does any class's chain answer an attribute writer of base? */
 int        comp_name_writer_any(Compiler *c, const char *base);
 int        send_def_just_supers(Compiler *c, int mi);          /* analyze_desugar.c */
+int        reduce_sym_split_by_owner(Compiler *c, int id, const char *nm);   /* analyze_desugar.c */
 int        send_family_defined_anywhere(Compiler *c, const char *name);   /* analyze_desugar.c */
 /* Array subclasses (#7449, ClassInfo.ary_root): the root of class cid's
    Array chain or -1; the same for an object type (-1 for any other type);

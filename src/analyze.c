@@ -12106,7 +12106,8 @@ static int desugar_reduce_method_symbol(Compiler *c) {
      and no block, as CRuby passes it (#11117): where the program defines
      one, only a receiver known to take the builtin's is rewritten */
   int own_reduce = -1, own_inject = -1;
-  for (int id = 0; id < n0; id++) {
+  for (int id0 = 0; id0 < n0; id0++) {
+    int id = id0;
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -12123,7 +12124,18 @@ static int desugar_reduce_method_symbol(Compiler *c) {
       continue;
     int *own = sp_streq(nm, "reduce") ? &own_reduce : &own_inject;
     if (*own < 0) *own = rms_program_defines(c, nm);
-    if (*own && !rms_builtin_receiver(c, id, nm)) continue;
+    if (*own && !rms_builtin_receiver(c, id, nm)) {
+      /* a boxed receiver: the owners' values keep the call, every other
+         value's takes the block form (reduce_sym_split_by_owner) */
+      int fold = reduce_sym_split_by_owner(c, id, nm);
+      if (fold < 0) continue;
+      changed = 1;
+      id = fold;
+      argn = nt_ref(nt, id, "arguments");
+      av = nt_arr(nt, argn, "arguments", &an);
+      sym = sym_static_value(c, av[an - 1]);
+      if (!sym || !*sym) continue;
+    }
     char pa[64], pb[64];
     snprintf(pa, sizeof pa, "__rms_a_%s", comp_node_tag(c, id));
     snprintf(pb, sizeof pb, "__rms_b_%s", comp_node_tag(c, id));

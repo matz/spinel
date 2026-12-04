@@ -7339,6 +7339,81 @@ static int sus_class_const(Compiler *c, int ci) {
   if (k >= 0) comp_node_set_class(c, k, ci);   /* (the class it names, which no lookup need find again) */
   return k;
 }
+/* `r.reduce(seed, :m)` (or inject) on a boxed receiver no class set
+   describes, in a program where some class defines its own reduce: the
+   class's method takes the Symbol as an argument, as CRuby passes it, while
+   any other value's fold sends :m pairwise, which the block form serves
+   (desugar_reduce_method_symbol). The call becomes `(t = r; t.is_a?(K) ?
+   t.reduce(seed, :m) : t.reduce(seed, :m))`, the second marked for the
+   block rewrite and the first kept as written. Answers the second, or -1
+   where the call is left alone. */
+int reduce_sym_split_by_owner(Compiler *c, int id, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "rms_kept", 0)) return -1;
+  if (!ty_is_untyped(infer_type(c, recv))) return -1;
+  int nown = 0;
+  int *owners = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = class_ruby_name(c, k);
+    if (!kn || sp_streq(kn, "Enumerable")) continue;
+    int mi = call_target(c, -1, k, nm, CT_OWN | CT_SHARED, NULL);   /* (every class, no call's point: the survey of the owners) */
+    if (mi < 0 || (c->scopes[mi].name && !strncmp(c->scopes[mi].name, "__enum_", 7))) continue;
+    { int oc = c->scopes[mi].class_id;
+      const char *on = oc >= 0 ? c->classes[oc].name : NULL;
+      if (on && sp_streq(on, "Enumerable")) continue; }
+    owners[nown++] = k;
+  }
+  if (nown == 0) { free(owners); return -1; }
+  char tname[64];
+  snprintf(tname, sizeof tname, "__rms_r_%s", comp_node_tag(c, id));
+  int base = nt->count;
+  /* the owner's arm: the call as written, on the local */
+  int keep = nt_clone_subtree(nt, id);
+  int tr1 = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr1, "depth", 0);
+  nt_node_set_ref(nt, keep, "receiver", tr1);
+  nt_node_set_int(nt, keep, "rms_kept", 1);
+  /* everyone else's: the same call, which the caller turns into the block form */
+  int fold = nt_clone_subtree(nt, id);
+  int tr2 = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr2, "depth", 0);
+  nt_node_set_ref(nt, fold, "receiver", tr2);
+  if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fold, 1);
+  int cond = -1;
+  for (int i = 0; i < nown; i++) {
+    int tr = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr, "depth", 0);
+    int kc = sus_class_const(c, owners[i]);
+    if (kc < 0) { free(owners); return -1; }
+    int test = fwd_new_call(nt, tr, "is_a?", kc);
+    nt_mark_builtin_call(nt, test);   /* the compiler's test: a program's own is_a? is not asked */
+    if (cond < 0) cond = test;
+    else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
+  }
+  free(owners);
+  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_arr(nt, ys, "body", &keep, 1);
+  nt_node_set_arr(nt, ns, "body", &fold, 1);
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, ifn, "predicate", cond);
+  nt_node_set_ref(nt, ifn, "statements", ys);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  int tw = nt_new_node(nt, "LocalVariableWriteNode");
+  nt_node_set_str(nt, tw, "name", tname); nt_node_set_int(nt, tw, "depth", 0);
+  nt_node_set_ref(nt, tw, "value", recv);
+  int body = nt_new_node(nt, "StatementsNode");
+  { int two[2] = { tw, ifn }; nt_node_set_arr(nt, body, "body", two, 2); }
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+  scope_local_intern(comp_scope_of(c, id), tname);
+  return fold;
+}
 /* `r.send(:m, args)` on a boxed receiver no class set describes, in a program
    where some class defines its own send: the value is that class's only when
    it is one, so the call becomes `(t = r; t.is_a?(K) ? t.send(:m, args) :

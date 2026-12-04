@@ -6659,7 +6659,7 @@ static int lr_body_version_of(Compiler *c, const int *par, int id, int *body, in
   *body = r->at[id] >= 0 && (r->bits[id] & LR_LATE) ? lr_body_around(c->nt, par, r->n, id) : -1;
   return *body >= 0 && lr_body_target(c, par, r->n, id, 0, cls, sg) && lr_body_def_version(c, par, r->n, id, *sg);
 }
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, const char *target, int *bvis);
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target, int *bvis);
 static void lr_body_versions(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -6715,8 +6715,8 @@ static void lr_body_versions(Compiler *c) {
   for (int i = 0; i < nal; i++) {
     int clash = 0;
     for (int j = 0; j < nal && !clash; j++)
-      clash = al[j].sg == al[i].sg && sp_streq(al[j].nm, al[i].target);
-    al[i].fixed = !clash && lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].target, &al[i].vis);
+      clash = sp_streq(al[j].nm, al[i].target);
+    al[i].fixed = !clash && lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].target, &al[i].vis);
   }
   int al_absent = 0;
   for (int i = 0; i < nal; i++) {
@@ -9523,7 +9523,12 @@ static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, Ela
 /* Whether a method-body `alias` / `alias_method` target on `(cls, sg)` resolves to a single fixed user method
    (no redefinition, body version, conditional def/mixin, undef, remove, or builtin ahead of it), setting its
    visibility in `*bvis`. */
-typedef struct { Compiler *c; const char *target; int found, ambig, bvis; } LrBaf;
+typedef struct { Compiler *c; LoadPoint bp; const char *target; int found, ambig, bvis; } LrBaf;
+static int lr_baf_before(Compiler *c, LoadPoint bp, int node) {
+  if (bp.region < 0 || node < 0) return 0;
+  LoadPoint p = elab_point_of(c, node);
+  return p.region >= 0 && p.region == bp.region && p.seq < bp.seq && !elab_point_may(c, node);
+}
 static int lr_baf_bvis(int vis) {
   return vis == SP_VIS_PRIVATE ? BVIS_PRIVATE : vis == SP_VIS_PROTECTED ? BVIS_PROTECTED : BVIS_PUBLIC;
 }
@@ -9551,7 +9556,8 @@ static int lr_baf_own(void *ud, int cls, int sg) {
   }
   if (ndef != 1 || !def ||
       (def->kind != LR_DEF && def->kind != LR_DEFINE_METHOD && def->kind != LR_ALIAS) ||
-      ((def->kind == LR_DEF || def->kind == LR_DEFINE_METHOD) && def->scope <= 0)) {
+      ((def->kind == LR_DEF || def->kind == LR_DEFINE_METHOD) && def->scope <= 0) ||
+      !lr_baf_before(b->c, b->bp, def->node)) {
     b->ambig = 1;
     return LR_W_STOP;
   }
@@ -9570,10 +9576,11 @@ static int lr_baf_mixin(void *ud, int cls, int ref) {
 static int lr_baf_skip(void *ud, int cls, const LrMixin *m) {
   (void)cls;
   LrBaf *b = ud;
-  /* (lr_body_versions runs before lr_early_settle stamps m->applied / m->early: read the walk's own flags) */
-  if (!m->may && !m->cond && !m->unplaced) return 0;
+  /* (lr_body_versions runs before lr_early_settle stamps m->applied / m->early: read the walk's own flags;
+     a mixin not guaranteed to run before the enclosing method is defined can change the target after the alias runs) */
+  if (!m->may && !m->cond && !m->unplaced && lr_baf_before(b->c, b->bp, m->node)) return 0;
   ElabVersion one;
-  if (m->mod < 0 || lr_chain_versions(b->c, m->mod, 0, b->target, &one, 1) != 0) b->ambig = 1;
+  if (m->mod < 0 || lr_chain_open(b->c, m->mod) || lr_chain_versions(b->c, m->mod, 0, b->target, &one, 1) != 0) b->ambig = 1;
   return 1;
 }
 static int lr_baf_builtin(void *ud, int cls, int sg) {
@@ -9594,8 +9601,8 @@ static int lr_baf_core(void *ud, int core) {
   }
   return 0;
 }
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, const char *target, int *bvis) {
-  LrBaf b = { c, target, 0, 0, BVIS_PUBLIC };
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target, int *bvis) {
+  LrBaf b = { c, elab_point_of(c, body), target, 0, 0, BVIS_PUBLIC };
   LrWalker w = { lr_baf_own, lr_baf_mixin, lr_baf_builtin, NULL, lr_baf_core, lr_baf_mixin, lr_sg_tail_end(target), NULL, lr_baf_skip };
   int rc = !sg && lr_object_table(c, cls) ? lr_walk_object(c, &w, &b, 1, 0) : lr_walk(c, &w, &b, cls, sg, 0);
   if (rc < 0 || b.ambig || !b.found) return 0;

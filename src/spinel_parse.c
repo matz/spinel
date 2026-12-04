@@ -5813,7 +5813,72 @@ static char *sp_pm_str_parts(const pm_node_list_t *ps, size_t from, size_t to) {
   *o = 0;
   return out;
 }
+/* Past the last "." or ".." segment of literal text t, which the path a require resolves drops (NULL: none) */
+static const char *sp_after_dot_segment(const char *t) {
+  const char *after = NULL;
+  for (const char *p = t; *p; ) {
+    const char *q = strchr(p, '/');
+    size_t n = q ? (size_t)(q - p) : strlen(p);
+    if ((n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) after = p + n;
+    if (!q) break;
+    p = q + 1;
+  }
+  return after;
+}
+/* "a//b" names a/b once the require resolves it */
+static void sp_squeeze_slashes(char *t) {
+  char *o = t;
+  for (const char *p = t; *p; p++)
+    if (!(*p == '/' && o > t && o[-1] == '/')) *o++ = *p;
+  *o = 0;
+}
+/* `File.join(dir, "persistence", "#{type}_persistence")` (aasm's require_persistence): the arguments joined by '/',
+   each part no literal gives a gap. Only the literal after the last gap is kept, as the tail: a gap can hold "../"
+   (or name a symlink's target) and climb out of any literal before it, so no head holds. */
+static void sp_req_join_pattern(const pm_call_node_t *c, SpLoadEdge *e) {
+  const pm_node_list_t *as = &c->arguments->arguments;
+  char run[1024];
+  size_t rl = 0;
+  int gaps = 0;
+  for (size_t i = 0; i < as->size; i++) {
+    const pm_node_t *a = as->nodes[i], *const *ps = &a;
+    size_t pn = 1;
+    if (PM_NODE_TYPE(a) == PM_INTERPOLATED_STRING_NODE) {
+      ps = (const pm_node_t *const *)((const pm_interpolated_string_node_t *)a)->parts.nodes;
+      pn = ((const pm_interpolated_string_node_t *)a)->parts.size;
+    }
+    for (size_t k = 0; k < pn + (i > 0); k++) {
+      const pm_node_t *q = k == 0 && i > 0 ? NULL : ps[k - (i > 0)];
+      if (q && PM_NODE_TYPE(q) != PM_STRING_NODE) { gaps++; rl = 0; continue; }
+      const pm_string_t *u = q ? &((const pm_string_node_t *)q)->unescaped : NULL;
+      const char *t = u ? (const char *)pm_string_source(u) : "/";
+      size_t tl = u ? pm_string_length(u) : 1;
+      if (rl + tl >= sizeof run) return;
+      memcpy(run + rl, t, tl);
+      rl += tl;
+    }
+  }
+  if (!gaps) return;
+  run[rl] = 0;
+  /* ("a//b" and "a/./b" name a/b once the require resolves the path: the tail holds past a dot segment) */
+  sp_squeeze_slashes(run);
+  const char *tail = sp_after_dot_segment(run) ? sp_after_dot_segment(run) : run;
+  size_t tl = strlen(tail);
+  if (tl >= 3 && strcmp(tail + tl - 3, ".rb") == 0) tl -= 3;
+  /* (a tail of only '/' or nothing narrows nothing: the edge stays open) */
+  if (!tl || (tl == 1 && tail[0] == '/')) return;
+  e->pat_pre = strdup("");
+  e->pat_suf = strndup(tail, tl);
+  if (!e->pat_pre || !e->pat_suf) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+}
 static void sp_req_pattern(const pm_node_t *arg, const char *from, SpLoadEdge *e) {
+  if (!from && PM_NODE_TYPE(arg) == PM_CALL_NODE) {
+    const pm_call_node_t *c = (const pm_call_node_t *)arg;
+    if (c->receiver && sp_pm_const_is(g_parser, c->receiver, "File") && sp_pm_name_is(g_parser, c->name, "join") &&
+        c->arguments && !c->block)
+      sp_req_join_pattern(c, e);
+    return;
+  }
   if (PM_NODE_TYPE(arg) != PM_INTERPOLATED_STRING_NODE) return;
   const pm_node_list_t *ps = &((const pm_interpolated_string_node_t *)arg)->parts;
   size_t h = 0, t = ps->size;

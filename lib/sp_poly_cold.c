@@ -2702,7 +2702,7 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
     return sp_io_responds_core((sp_File *)v.v.p, m, 0, has_console);
   /* a boxed Thread: the names its boxed dispatch answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
-    static const char *const threadm[] = { "[]", "[]=", "alive?", "exit", "fetch", "join", "key?", "keys", "kill",
+    static const char *const threadm[] = { "[]", "[]=", "abort_on_exception", "abort_on_exception=", "alive?", "exit", "fetch", "join", "key?", "keys", "kill",
       "name", "name=", "priority", "priority=", "raise", "report_on_exception", "report_on_exception=", "run",
       "status", "stop?", "terminate", "thread_variable?", "thread_variable_get", "thread_variable_set", "value",
       "wakeup", NULL };

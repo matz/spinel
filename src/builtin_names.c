@@ -585,6 +585,7 @@ const char *boxed_thread_method_fn(const char *n, int argc) {
     { "priority", "sp_poly_thread_priority", "0" }, { "stop?", "sp_poly_thread_stop_p", "0" },
     { "wakeup", "sp_poly_thread_wakeup", "0" }, { "run", "sp_poly_thread_run", "0" },
     { "name=", "sp_poly_thread_set_name", "1" }, { "report_on_exception=", "sp_poly_thread_set_report", "1" },
+    { "abort_on_exception=", "sp_poly_thread_set_abort", "1" },
     { "priority=", "sp_poly_thread_set_priority", "1" } };
   for (size_t k = 0; n && k < sizeof names / sizeof names[0]; k++)
     if (sp_streq(n, names[k][0]) && argc == names[k][2][0] - '0') return names[k][1];

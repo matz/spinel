@@ -56,6 +56,7 @@ typedef struct sp_thread {
   const char       *exc_cls, *exc_msg;
   void             *exc_obj;
   unsigned char     report_on_exception;
+  unsigned char     abort_on_exception;
   unsigned char     off_cpu;     /* set by the worker once this thread has fully switched off its
                                     stack; a waker may only enqueue it once off_cpu, otherwise it
                                     could be run on a second worker mid-context-switch */
@@ -205,6 +206,10 @@ sp_bool   sp_Thread_set_report_default(sp_bool v);  /* Thread.report_on_exceptio
 sp_bool   sp_Thread_get_report_default(void);        /* Thread.report_on_exception */
 sp_bool   sp_Thread_set_report(sp_thread *t, sp_bool v); /* #report_on_exception= */
 sp_bool   sp_Thread_get_report(sp_thread *t);            /* #report_on_exception */
+sp_bool   sp_Thread_set_abort_default(sp_bool v);   /* Thread.abort_on_exception= */
+sp_bool   sp_Thread_get_abort_default(void);         /* Thread.abort_on_exception */
+sp_bool   sp_Thread_set_abort(sp_thread *t, sp_bool v);  /* #abort_on_exception= */
+sp_bool   sp_Thread_get_abort(sp_thread *t);             /* #abort_on_exception */
 sp_thread *sp_Thread_main(void);          /* Thread.main */
 sp_int    sp_Thread_list_count(void);     /* Thread.list (built by the TU) */
 sp_thread *sp_Thread_list_at(sp_int i);

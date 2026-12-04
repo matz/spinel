@@ -13503,6 +13503,12 @@ static sp_bool sp_poly_thread_report(sp_RbVal v) {
   sp_raise_nomethod(sp_nomethod_msg("report_on_exception", v));
   return 0;
 }
+/* A boxed Thread's #abort_on_exception, the same way. */
+static SP_UNUSED sp_bool sp_poly_thread_abort(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD && v.v.p) return sp_Thread_get_abort((sp_thread *)v.v.p);
+  sp_raise_nomethod(sp_nomethod_msg("abort_on_exception", v));
+  return 0;
+}
 /* The value Thread#name= stores: nil, or a frozen String of its own copied
    from an unfrozen one, as $0's (sp_program_name_of_poly); another class
    raises TypeError before the store, and a String with a NUL byte raises
@@ -13537,6 +13543,10 @@ static SP_UNUSED sp_RbVal sp_poly_thread_set_name(sp_RbVal v, sp_RbVal x) {
 }
 static SP_UNUSED sp_RbVal sp_poly_thread_set_report(sp_RbVal v, sp_RbVal x) {
   sp_Thread_set_report(sp_poly_as_thread(v, "report_on_exception=", 1, &x), sp_poly_truthy(x));
+  return x;
+}
+static SP_UNUSED sp_RbVal sp_poly_thread_set_abort(sp_RbVal v, sp_RbVal x) {
+  sp_Thread_set_abort(sp_poly_as_thread(v, "abort_on_exception=", 1, &x), sp_poly_truthy(x));
   return x;
 }
 static SP_UNUSED sp_RbVal sp_poly_thread_set_priority(sp_RbVal v, sp_RbVal x) {

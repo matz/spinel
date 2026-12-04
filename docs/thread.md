@@ -96,6 +96,7 @@ is a user guarantee.
 | `#name` / `#name=` | a string or nil |
 | `Thread#[]` / `#[]=` / `#key?` | fiber-local / thread-local storage by symbol |
 | `Thread.report_on_exception` / `=` and the per-thread accessors | unhandled-exception reporting |
+| `Thread.abort_on_exception` / `=` and the per-thread accessors | an unhandled exception is raised in the main thread too |
 
 `Kernel#sleep` and blocking I/O are **scheduler-aware**: a sleeping or
 I/O-blocked thread frees its OS worker for other green threads instead of

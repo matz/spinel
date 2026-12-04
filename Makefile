@@ -2368,6 +2368,27 @@ process-clock-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 process-fork-fail-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@CC="$(CC)" REF_RUBY="$(REF_RUBY)" ruby tools/process_fork_fail_test.rb $(SPINEL)
 
+# A thread with abort_on_exception whose first turn is the exit drain ends the
+# program with its exception, so with status 1, beside a thread that yields
+# forever too. The test rule compares those programs' stdout and stderr
+# (test/thread_abort_on_exception_exit_drain_no_hook.rb and
+# test/thread_abort_on_exception_exit_drain_yielding_no_hook.rb) and accepts
+# any status below 129; this checks the status, at the default worker count
+# and at SPINEL_WORKERS=1, where main's drain runs every thread itself.
+.PHONY: thread-exit-status-test
+thread-exit-status-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
+	@bin=$$(mktemp /tmp/spinel-thexit.XXXXXX); ok=1; \
+	for t in thread_abort_on_exception_exit_drain_no_hook thread_abort_on_exception_exit_drain_yielding_no_hook; do \
+	  $(SPINEL) "test/$$t.rb" -o "$$bin" >/dev/null 2>&1 || { echo "thread-exit-status-test: FAIL ($$t: compile)"; ok=0; continue; }; \
+	  for w in "" 1; do \
+	    SPINEL_WORKERS=$$w $(TIMEOUT10) "$$bin" >/dev/null 2>&1; rc=$$?; \
+	    [ $$rc -eq 1 ] || { echo "thread-exit-status-test: FAIL ($$t at SPINEL_WORKERS=$${w:-default} exited $$rc, expected 1)"; ok=0; }; \
+	  done; \
+	done; \
+	rm -f "$$bin"; \
+	if [ $$ok -eq 1 ]; then echo "thread-exit-status-test: pass"; else exit 1; fi
+gate-props: thread-exit-status-test
+
 # infer_type's answers kept across queries against fresh ones (#8852): a
 # write the setters do not count shows as a differing answer. The whole
 # corpus takes minutes (SPINEL_IMEMO=shadow on each program), so this runs a

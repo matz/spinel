@@ -45,7 +45,6 @@ typedef struct {
     const char *path;
     int fid;               /* its id in the node table's file list */
     const uint8_t *src;
-    size_t len;
     pm_parser_t *pm;
 } ir_file;
 
@@ -1681,12 +1680,11 @@ static bool ir_any_annotation(const pm_parser_t *parser) {
  * can attach to: the classes and modules it declares join the names a type
  * resolves against (known_names), whichever file's annotation names them. */
 static void ir_walk_open(ir_file *f, ir_walk *w, pm_parser_t *parser, pm_node_t *root,
-                         const char *source, size_t len, const char *path, int fid) {
+                         const char *path, int fid) {
     memset(f, 0, sizeof *f);
     f->path = path;
     f->fid = fid;
-    f->src = (const uint8_t *) source;
-    f->len = len;
+    f->src = parser->start;
     f->pm = parser;
     memset(w, 0, sizeof *w);
     w->f = f;
@@ -1714,25 +1712,25 @@ static void ir_walk_close(ir_file *f, ir_walk *w) {
 static int sp_inline_rbs_any(pm_parser_t *parser) {
     return sp_inline_rbs_enabled && ir_any_annotation(parser);
 }
-static void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root, const char *source, size_t len) {
+static void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root) {
     if (!sp_inline_rbs_enabled) return;
     g_ir_declared_all = true;
     ir_file f;
     ir_walk w;
-    ir_walk_open(&f, &w, parser, root, source, len, "", 0);
+    ir_walk_open(&f, &w, parser, root, "", 0);
     if (ir_any_annotation(parser)) ir_collect_type_aliases(&f, &w);
     ir_walk_close(&f, &w);
 }
 
 /* Between pm_parse and flatten: attach and parse the annotations of one
- * parse, `source` read from `path` (file `fid` of the node table's list),
+ * parse, read from `path` (file `fid` of the node table's list),
  * reporting as it goes. Answers the number of errors; any stops the compile. */
 static int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
-                             const char *source, size_t len, const char *path, int fid) {
+                             const char *path, int fid) {
     if (!sp_inline_rbs_enabled || !ir_any_annotation(parser)) return 0;
     ir_file f;
     ir_walk w;
-    ir_walk_open(&f, &w, parser, root, source, len, path, fid);
+    ir_walk_open(&f, &w, parser, root, path, fid);
     if (!g_ir_declared_all) ir_collect_type_aliases(&f, &w);
     ir_resolve_aliases();
     g_hold = 1;

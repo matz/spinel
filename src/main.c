@@ -64,8 +64,6 @@
 #define PATH_SEP '/'
 #define EXE_SUFFIX SPINEL_EXE_SUFFIX
 
-/* Defined in spinel_parse.c (compiled with -DSPINEL_PARSE_AS_LIB). */
-
 /* ---------- tiny growable string ---------- */
 typedef struct { char *p; size_t len, cap; } Str;
 static void s_reserve(Str *s, size_t extra) {

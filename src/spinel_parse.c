@@ -156,13 +156,11 @@ static void sp_pm_parser_init(pm_parser_t *parser, const char *src, size_t len,
   sp_pm_parser_init_at(parser, src, len, path, 1);
 }
 
-/* One file's text parsed by itself, before anything is spliced into it: the
-   facts of the file (its frozen_string_literal pragma, its source encoding,
-   the requires its dead branches hold) are read from this parse. */
+/* One file parsed by itself: its frozen_string_literal pragma, source
+   encoding, and requires are read from this parse. */
 typedef struct {
   const char *path;
   const char *shown;   /* the path a message names, when not path (sp_shown_path) */
-  const char *text;
   pm_parser_t parser;
   pm_node_t *root;
 } SpSrcFile;
@@ -178,11 +176,10 @@ static const char *sp_shown_path(const char *path, const char *entry) {
   return cl && strncmp(path, cwd, cl) == 0 && path[cl] == '/' ? path + cl + 1 : path;
 }
 
-static void sp_src_file_parse(SpSrcFile *f, const char *text, const char *path) {
+static void sp_src_file_parse(SpSrcFile *f, const char *text, size_t len, const char *path) {
   f->path = path;
   f->shown = NULL;
-  f->text = text;
-  sp_pm_parser_init(&f->parser, text, strlen(text), path);
+  sp_pm_parser_init(&f->parser, text, len, path);
   f->root = pm_parse(&f->parser);
 }
 
@@ -280,8 +277,6 @@ static void sp_src_file_warn_encoding(const SpSrcFile *f) {
           "UTF-8, so this file's literals keep the bytes they are written with "
           "but take UTF-8 as their encoding\n", f->shown ? f->shown : f->path, (int)line, f->parser.encoding->name);
 }
-
-static char **sp_file_table;   /* id -> path; defined with the file table below */
 
 /* What `__FILE__` answers in a required file: its absolute path, as CRuby
    gives for require_relative and for a -I load path. Caller frees. */
@@ -3849,14 +3844,6 @@ static int sp_load_path_stmt(const pm_parser_t *pp, const pm_node_t *stmt, const
 
 /* A file's first `return` of its own (sp_req_always_runs): where it starts, NULL for none, once known. */
 typedef struct { const uint8_t *at; int known; } SpFileReturn;
-/* Can the bytes of a path literal be written back into a spliced
-   `require_relative <path>` as they are? A backslash is an escape in either
-   quote; a `#` (which `#{`, `#@` and `#$` would open an interpolation in
-   double quotes, as in `aep/index#1`, #10724) or a `"` puts the path in
-   single quotes (sp_req_path_quote), where a `'` could not stand. */
-static int sp_req_path_ok(const char *p, size_t n) {
-  return !memchr(p, '\\', n) && !(memchr(p, '\'', n) && (memchr(p, '#', n) || memchr(p, '"', n)));
-}
 /* Where a file's first `return` of its own (not in a method, block or lambda) starts, once for the file's tree: every
    require of the file asks it (sp_req_always_runs). at is NULL for none; known once the tree was visited. */
 static bool sp_first_return_visit(const pm_node_t *node, void *data) {
@@ -3947,9 +3934,10 @@ static bool sp_join_visit(const pm_node_t *node, void *data) {
   }
   case PM_STRING_NODE: {
     const pm_string_node_t *sn = (const pm_string_node_t *)node;
-    if (!sn->opening_loc.start || (*sn->opening_loc.start != '"' && *sn->opening_loc.start != '\'')) return false;
-    piece = (const char *)sn->content_loc.start; plen = (size_t)(sn->content_loc.end - sn->content_loc.start);
-    if (!sp_req_path_ok(piece, plen)) j->bad = 1;
+    if (!sn->opening_loc.start) return false;
+    piece = (const char *)pm_string_source(&sn->unescaped);
+    plen = pm_string_length(&sn->unescaped);
+    if (memchr(piece, '\0', plen)) { j->bad = 1; return false; }
     break;
   }
   case PM_INTERPOLATED_STRING_NODE: case PM_SOURCE_FILE_NODE:
@@ -3973,16 +3961,14 @@ static bool sp_join_visit(const pm_node_t *node, void *data) {
 }
 
 
-/* ---- The load graph (#9898, the load model's part 1) ----
+/* ---- The load graph (#9898) ----
  *
  * The files the program loads, keyed by canonical path, and each require
  * site of each file read, resolved to its target: what a model that runs
  * each file's top level when it is first required (CRuby's) compiles
- * from. Today's splices still drive the program; the graph is built as
- * they read the files, from each file's tree, and --dump-load-graph prints
- * it with the plain pass's own resolutions beside it, so the two can be
- * compared. A literal with interpolation gets an edge to a path known only
- * at run time; a require of any other expression
+ * from. --dump-load-graph prints the graph and its sites. A literal with
+ * interpolation gets an edge to a path known only at run time; a require
+ * of any other expression
  * (`require File.join("lib", ARGV[0])`) is not a site yet. Files are the
  * ones named or read; a file only the graph names is not walked yet.
  * builtins/ and the libraries the parser prepends (Set, IO::Buffer) are
@@ -4192,17 +4178,19 @@ static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, s
    answers differently for it, lib/win32/overlay/<the same path>
    (sp_win32_driver.c). Then a package's share declarations
    (`native_share`), in <name>.share.rb beside the file. */
-static char *sp_lib_text_appended(char *content, const char *path, int tier) {
+static char *sp_lib_text_appended(char *content, size_t *lenp, const char *path, int tier) {
   if (!content || tier < SP_LIB_BUILTIN) return content;
 #if defined(_WIN32)
   content = sp_w32_overlay(content, path);
+  if (content) *lenp = strlen(content);
 #endif
   if (strlen(path) > 3) {
     char sp[1100];
     snprintf(sp, sizeof sp, "%.*s.share.rb", (int)(strlen(path) - 3), path);
-    char *side = read_file(sp);
+    size_t sl = 0;
+    char *side = read_file_len(sp, &sl);
     if (side) {
-      size_t cl = strlen(content), sl = strlen(side);
+      size_t cl = *lenp;
       char *both = malloc(cl + sl + 2);
       if (!both) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
       memcpy(both, content, cl);
@@ -4210,6 +4198,7 @@ static char *sp_lib_text_appended(char *content, const char *path, int tier) {
       memcpy(both + cl + 1, side, sl + 1);
       free(content); free(side);
       content = both;
+      *lenp = cl + 1 + sl;
     }
   }
   return content;
@@ -4331,8 +4320,8 @@ static int sp_require_tolerated(const char *name) {
      "rational" / "complex": both classes are built in, so the require has
      nothing to load and nothing to warn about -- CRuby satisfies them
      silently for the same reason (#3455).
-     "rbconfig" / "rubygems": the parser splices builtins/rbconfig.rb and
-     builtins/gem.rb into a program that names RbConfig or Gem, and CRuby has
+     "rbconfig" / "rubygems": the parser boot-loads builtins/rbconfig.rb and
+     builtins/gem.rb for a program that names RbConfig or Gem, and CRuby has
      both loaded before the program starts, so the require answers false.
      Refused under --strict-require, they broke every spin build using the
      bundled optparse, which requires rbconfig (#9441). ("gem" is no library
@@ -4418,19 +4407,16 @@ static void sp_builtin_names_from(const char *content) {
 }
 
 /* ---- builtins/: the other containers (Integer, Float, Comparable, Monitor) ----
-   Same splice-if-mentioned idea as enumerable.rb above, generalized to a
+   Same load-if-mentioned idea as enumerable.rb above, generalized to a
    small table so a new container is one more row here plus its own file
    under builtins/ and its own desugar container/prefix in
    analyze_desugar.c (desugar_builtin_scalar_defs / _calls). Two
    differences from enumerable.rb, both because these are optional and
    younger: (1) a missing file is not an error -- a container with no
-   builtins/<name>.rb yet (Float, Comparable, until their own methods
-   land) simply never splices, where enumerable.rb's absence is a broken
-   toolchain; (2) each file gets its own `require` line, spliced
-   independently, so a program using only Integer names never parses
-   float.rb or comparable.rb at all. SPINEL_NO_BUILTINS (checked at the
-   top of sp_splice_builtins above) already gates the call site below, so
-   both mechanisms share the one A/B switch. */
+   builtins/<name>.rb yet simply is not loaded, whereas enumerable.rb's
+   absence is a broken toolchain; (2) each file is loaded independently in
+   the load graph, so a program using only Integer names never parses
+   float.rb or comparable.rb at all. SPINEL_NO_BUILTINS gates all of them. */
 typedef struct {
   const char *file;   /* "builtins/integer.rb" */
   const char *req;    /* the require name: "builtins/integer" */
@@ -4449,11 +4435,10 @@ static SpBuiltinExtra sp_builtin_extras[] = {
 
 /* Accessors for analyze_desugar.c (desugar_builtin_scalar_defs/_calls):
    sp_builtin_extras is static to this file, and its `names` arrays are
-   only populated lazily (the file is read on first use, from
-   sp_splice_builtin_extra above), which by the time analysis runs has
-   already happened for every extra a program's source could have
-   mentioned. Container indices match SP_BUILTIN_EXTRA_N's table order:
-   0 = Integer, 1 = Float, 2 = Comparable, 3 = Monitor. */
+   populated lazily when boot libraries are scanned, which by the time
+   analysis runs has already happened for every extra a program's source
+   could have mentioned. Container indices match SP_BUILTIN_EXTRA_N's table
+   order: 0 = Integer, 1 = Float, 2 = Comparable, 3 = Monitor. */
 int sp_builtin_extra_names_n(int idx) {
   return (idx >= 0 && idx < SP_BUILTIN_EXTRA_N) ? sp_builtin_extras[idx].names_n : 0;
 }
@@ -4543,10 +4528,10 @@ static ir_cline ir_classify(const char *s, size_t n) {
    read, and is not applied -- which is said once, at the first one, rather
    than nothing at all. Graph mode runs the pass once per file, and the
    warning is still said once for the program. */
-static int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root, const char *source, size_t len,
+static int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root,
                              const char *path, int fid) {
   static int said = 0;
-  (void)root; (void)len; (void)fid;
+  (void)root; (void)fid;
   if (!sp_inline_rbs_enabled || said || g_flat_builtin) return 0;
   int previous_line = 0, previous_col = -1, block_leading = 1;
   for (const pm_comment_t *c = (const pm_comment_t *)parser->comment_list.head; c; c = (const pm_comment_t *)c->node.next) {
@@ -4578,8 +4563,8 @@ static int sp_inline_rbs_run(pm_parser_t *parser, pm_node_t *root, const char *s
 }
 static void sp_inline_rbs_emit(const pm_node_t *node, int id) { (void)node; (void)id; }
 static int sp_inline_rbs_any(pm_parser_t *parser) { (void)parser; return 0; }
-static void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root, const char *source, size_t len) {
-  (void)parser; (void)root; (void)source; (void)len;
+static void sp_inline_rbs_declare(pm_parser_t *parser, pm_node_t *root) {
+  (void)parser; (void)root;
 }
 static void sp_inline_rbs_done(void) {}
 static void sp_inline_rbs_free(void) {}
@@ -5730,10 +5715,11 @@ typedef struct { SpLoadGraph *g; int f, stmt; const pm_node_t *top; const pm_nod
 static int sp_load_parses(SpLoadGraph *g, int from, const char *path) {
   char found[1024];
   int tier;
-  char *text = sp_load_find(g, from, path[0] == '/', path, found, sizeof found, &tier) ? read_file(found) : NULL;
+  size_t tlen = 0;
+  char *text = sp_load_find(g, from, path[0] == '/', path, found, sizeof found, &tier) ? read_file_len(found, &tlen) : NULL;
   if (!text) return 1;
   SpSrcFile s;
-  sp_src_file_parse(&s, text, found);
+  sp_src_file_parse(&s, text, tlen, found);
   int ok = s.parser.error_list.size == 0;
   sp_src_file_free(&s);
   free(text);
@@ -6280,7 +6266,6 @@ static void sp_entry_data_attach(SpGraphFile *r, size_t n, const char *path) {
   r->data_text = prelude;
   r->data_src.path = path;
   r->data_src.shown = NULL;
-  r->data_src.text = prelude;
   sp_pm_parser_init_at(&r->data_src.parser, prelude, (size_t)plen, path, line);
   r->data_src.root = pm_parse(&r->data_src.parser);
   SpDataPayload pl = { r->text, n, 0 };
@@ -6299,11 +6284,11 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
      require found it at: a package file that is a symlink has its
      declarations beside the link) */
   size_t tlen = 0;
-  char *text = sp_lib_text_appended(read_file_len(path, &tlen), f ? g->found[f] : source_file, sp_load_tier(g, f));
+  char *text = sp_lib_text_appended(read_file_len(path, &tlen), &tlen, f ? g->found[f] : source_file, sp_load_tier(g, f));
   if (!text) { fprintf(stderr, "spinel_parse: cannot open '%s'\n", path); return 0; }
   SpGraphFile *r = sp_graph_rec(g, f);
   r->text = text;
-  sp_src_file_parse(&r->src, text, path);
+  sp_src_file_parse(&r->src, text, tlen, path);
   if (f && sp_load_tier(g, f) == SP_LIB_NONE) r->src.shown = sp_shown_path(path, source_file);   /* (the entry is named as given) */
   r->read = 1;
   sp_src_file_note_defers(&r->src);
@@ -6415,7 +6400,7 @@ static int sp_graph_flatten(SpLoadGraph *g, int f, const char *source_file) {
   /* inline RBS over the file's own comment list, its facts stamped on the
      file's own nodes as flatten makes them */
   if (!g_flat_builtin &&
-      sp_inline_rbs_run(&r->src.parser, r->src.root, r->text, strlen(r->text), sp_file_table[g_flat_file], g_flat_file) > 0) {
+      sp_inline_rbs_run(&r->src.parser, r->src.root, sp_file_table[g_flat_file], g_flat_file) > 0) {
     sp_inline_rbs_failed = 1;
     sp_inline_rbs_free();
     return 0;
@@ -6928,7 +6913,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     rbs = !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN) && sp_inline_rbs_any(&g.gf[f]->src.parser);
   for (int f = 0; f < g.nfile && ok && rbs; f++) {
     g_flat_builtin = (*sp_load_flags(&g, f) & SP_FILE_BUILTIN) != 0;
-    sp_inline_rbs_declare(&g.gf[f]->src.parser, g.gf[f]->src.root, g.gf[f]->text, strlen(g.gf[f]->text));
+    sp_inline_rbs_declare(&g.gf[f]->src.parser, g.gf[f]->src.root);
   }
   g_flat_builtin = 0;
   sp_gvar_alias_reset();

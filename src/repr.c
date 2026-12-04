@@ -1345,17 +1345,11 @@ Repr repr_of(const Compiler *c, int node) {
       vp_one(c->nt, node, VPS_NONE | VP_PARENS_ONLY, &value);
     if (nt_kind(c->nt, value) == NK_BeginNode) r.as_ty = TY_POLY;
   }
-  /* the layout first, from the type it is stored as, then the flags:
-     GCC 13's store merging at -O2 drops the nil_cold store when
-     repr_layout's bitfield stores come after it; setting the layout first
-     avoids it */
   repr_layout(&r, r.as_ty);
   r.narrowed = comp_nilnarrow_stored(c, node);
   r.handle = comp_strbuf_box_stored(c, node) != 0;
   r.demand = comp_strbuf_handle_demand_stored(c, node) != 0;
   r.read_raw = c->strbuf_read_raw ? c->strbuf_read_raw[node] != 0 : 0;
-  r.nil_tested = comp_nil_tested_stored(c, node) != 0;
-  r.nil_cold = comp_nil_tested_stored(c, node) == 2;
   /* a node is boxed as the type it is stored as; a nil-guard narrowing is
      read where the value is used, not where it is boxed */
   TyKind kt = r.as_ty;

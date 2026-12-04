@@ -2926,7 +2926,7 @@ static int emit_kind_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (oread) buf_puts(b, ")");
         { *out = 1; return 1; }
       }
-      if (repr_of(c, recv).nil_cold) {
+      if (view_nil_cold(c, recv)) {
         /* the receiver may be nil: tested where a nil one goes, ahead of
            the index's own nil test, which a nil index also reaches */
         int tk = ++g_tmp;
@@ -12799,7 +12799,7 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
      as tested (VR_NIL_TESTED), so the re-entry of this call is not armed
      twice; a kind query nested in its class argument has a receiver of its
      own and still gets its arm. */
-  if (recv >= 0 && !repr_of(c, recv).nil_tested && ty_is_object(rt) && argc == 1 &&
+  if (recv >= 0 && !view_nil_tested(c, recv) && ty_is_object(rt) && argc == 1 &&
       !comp_ty_value_obj(c, rt) && nt_kind(nt, recv) != NK_SelfNode &&
       is_kind_query(name) &&
       call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0 &&
@@ -12830,7 +12830,7 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       view_bind_temp(recv, tr);
       Buf ib; memset(&ib, 0, sizeof ib);
-      int vt = view_push_repr(c, recv, VR_NIL_TESTED, 1);
+      int vt = view_push_nil_tested(c, recv, 1);
       int ok = emit_object_call(c, id, &ib);
       view_pop(c, vt);
       if (ok) {
@@ -16177,7 +16177,7 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
      row's own nil test wrapped the row's answer, an arity raise's boxed
      token included, which then went on boxed as the owner's answer. */
   int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING
-           ? view_push_repr(c, recv, VR_NIL_TESTED, 1) : -1;
+           ? view_push_nil_tested(c, recv, 1) : -1;
   int av[4], an = face_view_index_ranges(c, id, av, 4);
   TyKind nat = cg_natural_type(c, id);
   if (kind == PF_HASH && repr_of(c, id).demand && strbuf_hash_default_arg(c, id) >= 0) nat = TY_STRBUF;

@@ -67,11 +67,6 @@ typedef struct {
                               its slot without returning that form */
   unsigned nil_scalar:1;  /* an Integer or Float whose box reads its nil
                              (sp_box_oint / sp_box_ofloat) */
-  unsigned nil_tested:1;  /* a call's nil arm has tested this receiver for
-                             nil (VR_NIL_TESTED, a view around the call) */
-  unsigned nil_cold:1;    /* ... in the out-of-range branch of a cached
-                             array read, which writes the test
-                             (VR_NIL_TESTED 2) */
   unsigned big:1;         /* an Integer held as an sp_Bigint * */
   unsigned share:1;       /* the shared String handle the --share-strings rule
                              assigned (#6765): a slot that is the handle

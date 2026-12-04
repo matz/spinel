@@ -6463,7 +6463,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       buf_printf(b, "sp_PolyArray *_t%d = sp_Enumerator_to_a(%s);\n", ta, rb.p ? rb.p : "");
     /* a receiver that can be nil raises on it, as the typed walks' do (an
        Array of Integers under promote is one of these) */
-    else if (!nt_safe_nav(c->nt, id) && repr_of(c, recv).may_nil && !repr_of(c, recv).nil_tested)
+    else if (!nt_safe_nav(c->nt, id) && repr_of(c, recv).may_nil && !view_nil_tested(c, recv))
       buf_printf(b, "sp_PolyArray *_t%d = %s; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"each\");\n", ta, rb.p ? rb.p : "", ta);
     else
       buf_printf(b, "sp_PolyArray *_t%d = %s;\n", ta, rb.p ? rb.p : "");
@@ -6553,7 +6553,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
     /* a receiver the nil fact says can be nil, which nothing tested ahead
        (a safe navigation guards it itself), raises CRuby's NoMethodError:
        the walk read the NULL Array as an empty one */
-    int rnn = !nt_safe_nav(c->nt, id) && repr_of(c, recv).may_nil && !repr_of(c, recv).nil_tested;
+    int rnn = !nt_safe_nav(c->nt, id) && repr_of(c, recv).may_nil && !view_nil_tested(c, recv);
     int trn = rnn ? ++g_tmp : 0;
     if (rnn) buf_printf(&rb, "({ __auto_type _t%d = ", trn);
     emit_expr(c, recv, &rb);

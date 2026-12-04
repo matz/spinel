@@ -623,7 +623,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
      the temps, so an operand of another element kind is boxed after the test
      and not turned into an empty Array from a NULL receiver */
   if (is_difference_spelling(name) && argc >= 1 && rt != TY_POLY_ARRAY && k &&
-      !recv_never_nil(c, recv) && !repr_of(c, recv).nil_tested) {
+      !recv_never_nil(c, recv) && !view_nil_tested(c, recv)) {
     int tr = ++g_tmp;
     Buf rx = expr_buf(c, recv);
     Buf pre; memset(&pre, 0, sizeof pre);
@@ -644,7 +644,7 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
       view_bind_temp(argv[j], ta);
     }
     nil_recv_check(name, tr, &pre);
-    int tok = view_push_repr(c, recv, VR_NIL_TESTED, 1);
+    int tok = view_push_nil_tested(c, recv, 1);
     Buf inner; memset(&inner, 0, sizeof inner);
     int ok = emit_op_array_setop(c, x, &inner);
     view_pop(c, tok);

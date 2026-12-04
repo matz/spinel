@@ -463,7 +463,7 @@ int emit_op_hash_to_s(Compiler *c, const BopCtx *x, Buf *b) {
    or where the call is a safe navigation. */
 static void emit_hash_recv_named(Compiler *c, const BopCtx *x, Buf *b) {
   int named = !recv_never_nil(c, x->recv) && !nt_safe_nav(c->nt, x->id) &&
-              !repr_of(c, x->recv).nil_tested;
+              !view_nil_tested(c, x->recv);
   if (named) buf_puts(b, "sp_nil_recv_named(");
   if (x->rtext) buf_puts(b, x->rtext);
   else emit_expr(c, x->recv, b);

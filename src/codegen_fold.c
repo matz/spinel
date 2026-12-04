@@ -7717,6 +7717,15 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", trecv, rb.p ? rb.p : "sp_box_nil()"); free(rb.p);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", trecv);
+    /* (the argument runs before the call does, so ahead of its receiver checks) */
+    int tpat = -1;
+    if (pattern >= 0) {
+      tpat = ++g_tmp;
+      Buf pb; memset(&pb, 0, sizeof pb); emit_boxed(c, pattern, &pb);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tpat, pb.p ? pb.p : "sp_box_nil()", tpat);
+      free(pb.p);
+    }
     emit_indent(g_pre, g_indent);
     emit_poly_iter_obj_reject_as(c, id, trecv, name, enum_walk_name(c, id, recv, name), g_pre);
     emit_indent(g_pre, g_indent);
@@ -7727,14 +7736,6 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     if (is_all) buf_printf(g_pre, "sp_bool _t%d = TRUE;\n", tacc);
     else buf_printf(g_pre, "sp_int _t%d = 0;\n", tacc);
-    int tpat = -1;
-    if (pattern >= 0) {
-      tpat = ++g_tmp;
-      Buf pb; memset(&pb, 0, sizeof pb); emit_boxed(c, pattern, &pb);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tpat, pb.p ? pb.p : "sp_box_nil()", tpat);
-      free(pb.p);
-    }
     emit_indent(g_pre, g_indent);
     /* A cached Array length visits removed elements or misses appended ones.
        Keep the existing traversal bound for other boxed receivers. */

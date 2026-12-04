@@ -17360,7 +17360,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       if (tmi >= 0) {
         int bargs = nt_ref(nt, id, "arguments");
         int ban = 0; const int *bav = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &ban) : NULL;
-        if (ban > 0) changed |= bind_args_params(c, id, tmi, bav + 1, ban - 1);
+        /* (a builtin's wrapper takes the receiver as its first parameter,
+           method_call_param_shift: obj binds to it too) */
+        int sh = method_call_param_shift(c, mn, tmi) ? 1 : 0;
+        if (ban > 0) changed |= bind_args_params(c, id, tmi, bav + 1 - sh, ban - 1 + sh);
         continue;
       }
     }

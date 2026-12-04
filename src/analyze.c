@@ -2667,6 +2667,8 @@ static int a_call_lifts_block(Compiler *c, int id) {
        values (sp_poly_callable_call_blk) */
     if (rt == TY_POLY && is_call_alias(name)) return 1;
   }
+  /* ...as does an UnboundMethod's bind_call, bind(obj).call with the block */
+  if (recv >= 0 && sp_streq(name, "bind_call") && infer_type(c, recv) == TY_METHOD) return 1;
   /* so is Fiber.blocking { }'s, which sp_Fiber_blocking_proc calls */
   if (sp_streq(name, "blocking") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Fiber")) return 1;

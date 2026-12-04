@@ -1,0 +1,43 @@
+Array
+:push
+-1
+[1, 2, 3]
+[1, 2, 3, 4]
+Array
+-1
+5
+[5, 6]
+String
+:upcase
+-1
+"ABC"
+"XYZ"
+-1
+"**ab**"
+Hash
+-1
+1
+9
+Hash
+1
+true
+Integer
+:+
+1
+7
+15
+Integer
+0
+[0, 1, 2]
+Kernel
+0
+true
+Kernel
+1
+true
+false
+[8, 9]
+[10]
+"bind argument must be an instance of String"
+"bind argument must be an instance of Array"
+NameError

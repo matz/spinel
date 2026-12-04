@@ -3061,21 +3061,25 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       sp_streq(name, "bind_call")) {
     CallPlan plan = cplan_method_call(c, id);
     int t2 = plan.mi;
-    if (plan.dispatch == CP_SWITCH) {
+    if (plan.dispatch != CP_SWITCH && emit_bind_call_target(c, id, recv, t2, argv, argc, b)) return 1;
+    /* ...and where no direct call fits (a boxed receiver's wrapper, whose
+       obj rides a holder; an obj the record cannot prove an instance of the
+       owner), bind(obj).call(args...) through the Method, which tests obj
+       at run time */
+    if (plan.dispatch == CP_SWITCH || t2 >= 0) {
       int tr = ++g_tmp;
       BopCtx x = {0}; x.id = id; x.recv = recv;
       size_t start = b->len;
       buf_printf(b, "({ sp_BoundMethod *_t%d = ", tr);
-      if (!emit_op_method_bind(c, &x, b)) {
-        buf_erase(b, start, b->len - start);
-        return 0;
+      if (emit_op_method_bind(c, &x, b)) {
+        buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
+        emit_bound_call_in_block(c, id, b, nt, recv, tr, argc - 1, argv + 1);
+        buf_puts(b, "; })");
+        return 1;
       }
-      buf_printf(b, "; SP_GC_ROOT(_t%d); ", tr);
-      emit_bound_call_in_block(c, id, b, nt, recv, tr, argc - 1, argv + 1);
-      buf_puts(b, "; })");
-      return 1;
+      buf_erase(b, start, b->len - start);
+      if (plan.dispatch == CP_SWITCH) return 0;
     }
-    if (emit_bind_call_target(c, id, recv, t2, argv, argc, b)) return 1;
   }
   /* ...and on a Class value known only at run time, a switch on its class */
   if (recv >= 0 && argc >= 1 && sp_streq(name, "bind_call") && nt_kind(nt, argv[0]) != NK_SplatNode) {

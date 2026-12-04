@@ -35649,7 +35649,15 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   if (boxed_self) { buf_printf(&args, "%s", selfp); lead = ", "; }
   else if (self_ful) { buf_printf(&args, "_t%d->self", tr); lead = ", "; }
   else lead = emit_cmethod_self_cls_arg(c, target, method_node_recv_class(c, recv, tm->class_id), NULL, &args);
-  emit_args_filled(c, target, nt_ref(c->nt, id, "arguments"), lead, &args);
+  {
+    /* (a bind_call's first argument is the receiver the Method was bound
+       to: the arguments after it are the call's) */
+    int an = 0, argsn = nt_ref(c->nt, id, "arguments");
+    const int *av = argsn >= 0 ? nt_arr(c->nt, argsn, "arguments", &an) : NULL;
+    const char *cn = nt_str(c->nt, id, "name");
+    int sh = cn && sp_streq(cn, "bind_call") && an > 0 ? 1 : 0;
+    emit_args_filled_argv(c, target, av ? av + sh : NULL, an - sh, argsn, lead, &args);
+  }
   arm_dflt_leave(sv_arm);
   emit_method_call_block(c, id, tm, tm->nparams > 0 || args.len > 0, &args);
   /* the fn cast: the target's own C signature */

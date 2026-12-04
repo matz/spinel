@@ -14539,6 +14539,7 @@ static int cplan_definer_value_used(Compiler *c, int id) {
   return 0;
 }
 static int ver_dm_keywords(const NodeTable *nt, int dm);
+static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader);
 /* Why the readers of name nm cannot read the version definer call id makes (host: the body whose runs make it, on
    cls's side sg), or NULL: a reader that answers from the method tables, which hold the method from the start
    (walk_scope registers its scope there), or one that does not read a definer call's versions yet. They are the
@@ -14641,16 +14642,16 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
       if ((wr ? comp_sg_writer_reached(c, cls, nm, base, sizeof base) : comp_is_sg_reader(&c->classes[cls], nm)) &&
           !elab_attr_replaced(c, cls, 1, nm))
         return "it names a class-side attr_* accessor without a method scope";
-      if (um && call_target(c, -1, cls, nm, CT_CMETHOD, NULL) < 0 && cm_builtin_answers(c, cls, nm))
+      if (cm_builtin_answers(c, cls, nm) || other_answers(c, cls, 1, nm, 0, 0))
         return "a builtin class method of the name answers on the class's chain";
     } else {
       int has_attr = rm ? (wr ? comp_is_writer(&c->classes[cls], base) : comp_is_reader(&c->classes[cls], nm))
                         : (wr ? comp_writer_in_chain(c, cls, base, NULL) : comp_reader_in_chain(c, cls, nm, NULL));
       if (has_attr && call_target(c, -1, cls, nm, rm ? CT_OWN : 0, NULL) < 0)
         return "it names an attr_* accessor without a method scope";
-      if (um && call_target(c, -1, cls, nm, 0, NULL) < 0 &&
-          (capture_builtin_answers(c, cls, nm) || ver_builtin_chain(c, cls, 0, nm, 0, 0) ||
-           (c->classes[cls].is_builtin_const && builtin_instance_method_known(c->classes[cls].name, nm))))
+      if (other_answers(c, cls, 0, nm, 0, 0) || capture_builtin_answers(c, cls, nm) ||
+          ver_builtin_chain(c, cls, 0, nm, 0, 0) ||
+          (c->classes[cls].is_builtin_const && builtin_instance_method_known(c->classes[cls].name, nm)))
         return "a builtin method of the name answers on the class's chain";
     }
   }

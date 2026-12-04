@@ -26915,9 +26915,27 @@ static int emit_pinned_vis_raise(Compiler *c, int id, Buf *b) {
   if (spread) {
     const char *rn = rename_local("__condr"), *kn = rename_local("__condk");
     buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); "
-                  "for (sp_int _i = 0; _i < sp_PolyArray_length(lv_%s); _i++) sp_PolyArray_push(_t%d, sp_PolyArray_get(lv_%s, _i)); "
-                  "if (lv_%s && sp_SymPolyHash_length(lv_%s)) sp_PolyArray_push(_t%d, sp_box_obj(lv_%s, SP_BUILTIN_SYM_POLY_HASH)); "
-                  "sp_exc_stage_key(sp_box_poly_array(_t%d)); ", ta, ta, rn, ta, rn, kn, kn, ta, kn, ta);
+                  "for (sp_int _i = 0; _i < sp_PolyArray_length(lv_%s); _i++) sp_PolyArray_push(_t%d, sp_PolyArray_get(lv_%s, _i)); ",
+               ta, ta, rn, ta, rn);
+    /* the keywords, when any: the Hash kind the entry's `**__condk` has,
+       Symbol-keyed or (a caller's `**opts` of other keys) the general one */
+    LocalVar *klv = entry ? scope_local(entry, "__condk") : NULL;
+    TyKind kty = klv ? klv->type : TY_SYM_POLY_HASH;
+    const char *kct = ty_is_hash(kty) ? c_type_name(kty) : NULL;
+    const char *kcls = ty_is_hash(kty) ? hash_box_cls(kty) : NULL;
+    if (kct && kcls && !strncmp(kct, "sp_", 3) && strchr(kct, ' '))
+      buf_printf(b, "if (lv_%s && sp_%.*s_length(lv_%s)) sp_PolyArray_push(_t%d, sp_box_obj(lv_%s, %s)); ",
+                 kn, (int)(strchr(kct, ' ') - kct - 3), kct + 3, kn, ta, kn, kcls);
+    else {
+      /* (held boxed: asked its size as the value it is) */
+      Buf kb = {0};
+      char kv[96]; snprintf(kv, sizeof kv, "lv_%s", kn);
+      emit_boxed_text(c, kty, kv, &kb);
+      buf_printf(b, "{ sp_RbVal _k = %s; sp_bool _kn = 0; if (_k.tag != SP_TAG_NIL && sp_poly_size_n(_k, &_kn)) sp_PolyArray_push(_t%d, _k); } ",
+                 kb.p ? kb.p : "sp_box_nil()", ta);
+      free(kb.p);
+    }
+    buf_printf(b, "sp_exc_stage_key(sp_box_poly_array(_t%d)); ", ta);
   }
   emit_vis_msg_boxed(vis, vnm, tv, args.p, b);
   buf_puts(b, "; }))");

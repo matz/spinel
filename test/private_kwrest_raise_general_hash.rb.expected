@@ -1,0 +1,6 @@
+1
+1
+["private method 'order' called for an instance of Widget", [{name: :asc}]]
+["private method 'order' called for an instance of Widget", [{"name" => :asc}]]
+["private method 'order' called for an instance of Widget", []]
+["protected method 'rank' called for an instance of Widget", [{1 => 2, k: 3}]]

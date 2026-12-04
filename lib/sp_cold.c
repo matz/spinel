@@ -8798,6 +8798,14 @@ void sp_raise_frozen_array_rv(sp_RbVal v) {
   sp_raise_cls("FrozenError", msg);
 }
 
+SP_NOINLINE SP_COLD void sp_raise_frozen_array_at(void *a, int cls_id) {
+  sp_raise_frozen_array_rv(sp_box_obj(a, cls_id));
+}
+
+SP_NOINLINE SP_COLD void sp_raise_frozen_array_v(sp_RbVal v) {
+  sp_raise_frozen_array_rv(v);
+}
+
 /* The roots the runtime itself holds, marked from the generated TU's
    sp_re_mark_globals at each collection: the regex registers, ARGV and
    ARGF, the top-level self, and the proc calling convention's side channel.

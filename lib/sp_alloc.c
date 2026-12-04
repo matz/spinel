@@ -1071,18 +1071,10 @@ SP_CONSTRUCTOR static void sp_alloc_report_boot(void) {
 }
 #endif /* !SP_NO_ALLOC_REPORT */
 
-/* Out-of-line frozen-array raise wrappers and PolyArray GC/growth helpers
-   (declared in sp_alloc.h). Keeping one extern definition avoids duplicating
-   these in every archive object and gives sp_PolyArray_scan a single canonical
-   address across TUs for --alloc-report. */
-SP_NOINLINE SP_COLD void sp_raise_frozen_array_at(void *a, int cls_id) {
-  sp_raise_frozen_array_rv(sp_box_obj(a, cls_id));
-}
-
-SP_NOINLINE SP_COLD void sp_raise_frozen_array_v(sp_RbVal v) {
-  sp_raise_frozen_array_rv(v);
-}
-
+/* Out-of-line PolyArray GC/growth helpers (declared in sp_alloc.h). Keeping
+   one extern definition avoids duplicating these in every archive object and
+   gives sp_PolyArray_scan a single canonical address across TUs for
+   --alloc-report. */
 void sp_PolyArray_scan(void *p) {
   sp_PolyArray *a = (sp_PolyArray *)p;
   for (sp_int i = 0; i < a->len; i++) sp_mark_rbval(a->data[i]);

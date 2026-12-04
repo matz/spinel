@@ -4676,6 +4676,24 @@ TyKind emit_iter_step_tail(Compiler *c, const IterStep *st, Buf *vb) {
   step_arm_end(c, arm);
   return t;
 }
+void emit_iter_step_tail_handle(Compiler *c, const IterStep *st, Buf *vb) {
+  int arm = step_arm_begin();
+  int held = g_one_held;
+  g_one_held = 0;
+  if (st->slot) {
+    buf_printf(vb, "SP_STR_HDL(_t%d)", st->slot);
+  }
+  else {
+    const NodeTable *nt = c->nt;
+    int body = nt_ref(nt, st->block, "body");
+    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (bn == 0) buf_puts(vb, "(sp_String *)NULL");
+    else if (repr_of(c, bb[bn - 1]).strbuf_src != RS_NONE) emit_strbuf_handle_of(c, bb[bn - 1], vb);
+    else { buf_puts(vb, "SP_STR_HDL("); emit_expr(c, bb[bn - 1], vb); buf_puts(vb, ")"); }
+  }
+  g_one_held = held;
+  step_arm_end(c, arm);
+}
 static TyKind emit_iter_step_tail_body(Compiler *c, const IterStep *st, Buf *vb) {
   const NodeTable *nt = c->nt;
   if (st->slot) {
@@ -5136,7 +5154,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
     int mbn = 0; const int *mbb = mbody >= 0 ? nt_arr(nt, mbody, "body", &mbn) : NULL;
     int mboxed = 0;
     ewi_block_value_ty(c, block, mbb, mbn, repr_of(c, id).elem, &mboxed);
-    fresh = !mboxed && mbn > 0 && array_kind_ty(rk) != TY_UNKNOWN &&
+    fresh = !mboxed && mbn > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
             map_fills_fresh(c, block, rk, repr_of(c, id).elem, mbb[mbn - 1]);
     emit_indent(g_pre, g_indent);
     if (fresh) {
@@ -5207,9 +5225,11 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
     int vpoly = 0;
     TyKind bt = ewi_block_value_ty(c, block, bb, bn, is_map ? repr_of(c, id).elem : TY_UNKNOWN, &vpoly);
     int tv = ++g_tmp; char tvb[24]; snprintf(tvb, sizeof tvb, "_t%d", tv);
+    int vh = !vpoly && is_map && bt == TY_STRING && array_kind_ty(rk) == TY_STR_ARRAY;
     emit_indent(g_pre, din);
     /* rooted where an `ensure` can run before the push (bv_root_tmp) */
     if (vpoly) { buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();", tv); bv_root_tmp(c, block, TY_POLY, tv, g_pre); }
+    else if (vh) { buf_printf(g_pre, "sp_String *_t%d = NULL;", tv); bv_root_tmp_h(c, block, TY_STRING, 1, tv, g_pre); g_oint.bv_dest_ty = TY_STRING; g_oint.bv_dest_handle = 1; }
     else { emit_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;", tv, default_value_from_compiler(c, bt)); bv_root_tmp(c, block, bt, tv, g_pre); }
     emit_block_value_into(c, block, tvb, vpoly, din);
     /* Ruby truthiness of the block value: only nil/false are falsy. C
@@ -5240,6 +5260,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
         Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, bt, tvb, &bx);
         buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tres, bx.p ? bx.p : ""); free(bx.p);
       }
+      else if (vh) buf_printf(g_pre, "sp_StrArray_push_e(_t%d, _t%d);\n", tres, tv);
       else if (fresh) buf_printf(g_pre, "sp_%sArray_put_fresh(_t%d, _t%d++, %s);\n", rk, tres, tfill, tvb);
       else { emit_kind_push(c, g_pre, rk, tres, tvb); buf_puts(g_pre, ";\n"); }
     }
@@ -7897,6 +7918,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     Scope *pbs = comp_scope_of(c, block);
     LocalVar *pblv = (pbs && p0raw) ? scope_local(pbs, p0raw) : NULL;
     TyKind pbt = pblv ? pblv->type : rr.elem;
+    int pbt_h = pblv ? repr_of_slot(c, pblv).handle : one_elem_is_handle(k, rr.elem);
     emit_indent(g_pre, bodyIndent);
     /* Declare the block param in the loop body (not a bare assignment) so
        this is self-contained: when the call is a parameter default hoisted
@@ -7913,7 +7935,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     }
     else if (pbt == TY_STRING) {
       /* (one representation: the element into the variable's face, a handle or the bytes) */
-      emit_ctype_h(c, pbt, pblv && repr_of_slot(c, pblv).handle, g_pre);
+      emit_ctype_h(c, pbt, pbt_h, g_pre);
       buf_printf(g_pre, " lv_%s = SP_STR_TO(lv_%s, %s);\n", p0, p0, es_pr);
     }
     else {

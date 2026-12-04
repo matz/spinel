@@ -2283,21 +2283,26 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
         buf_printf(g_pre, " lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
       }
       IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
+      const char *msfx = nil_store_sfx(c, k, bb[bn - 1]);
       int sv = g_indent; g_indent++;
-      Buf vb; memset(&vb, 0, sizeof vb); emit_iter_step_tail(c, &st, &vb); g_indent = sv;
-      { const char *msfx = nil_store_sfx(c, k, bb[bn - 1]);
-        /* the value first: what it hoists lands in g_pre ahead of the store */
+      { /* the value first: what it hoists lands in g_pre ahead of the store */
         Buf sv2; memset(&sv2, 0, sizeof sv2);
         /* the _nilable store takes the block value with its nil */
-        if (msfx[0]) emit_oint_expr(c, bb[bn - 1], et, &sv2);
+        if (msfx[0]) {
+          if (!emit_iter_step_tail_o(c, &st, et, &sv2)) emit_oint_expr(c, bb[bn - 1], et, &sv2);
+        }
         else if (bt_h) {
           /* (one representation: the element stored is the handle the block
              answers, its own parameter's for a bang, a new one over bytes) */
-          Repr lr = repr_of(c, bb[bn - 1]);
-          if (lr.strbuf_src != RS_NONE) emit_strbuf_handle_of(c, bb[bn - 1], &sv2);
-          else buf_printf(&sv2, "SP_STR_HDL(%s)", vb.p ? vb.p : "NULL");
+          emit_iter_step_tail_handle(c, &st, &sv2);
         }
-        else emit_typed_sink_text(c, bb[bn - 1], et, vb.p ? vb.p : "0", &sv2);
+        else {
+          Buf vb; memset(&vb, 0, sizeof vb);
+          emit_iter_step_tail(c, &st, &vb);
+          emit_typed_sink_text(c, bb[bn - 1], et, vb.p ? vb.p : "0", &sv2);
+          free(vb.p);
+        }
+        g_indent = sv;
         emit_indent(g_pre, g_indent + 1);
         /* (a handle is stored as the element itself, the _e form) */
         emit_elem_entry(g_pre, 0, rt, k, "set", msfx);
@@ -2307,7 +2312,6 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
            that answer reads and rebuilds of its parameter are written back (a
            read of the parameter elsewhere in the block is its own) */
  }
-      free(vb.p);
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
       if (mlv) { lv_set_storage_type(mlv, msaved); mlv->bytes_shadow = mbs; }
       buf_printf(b, "_t%d", trecv); { *out = 1; return 1; }
@@ -2673,6 +2677,7 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     buf_puts(b, " ");
     if (boxed && repr_of(c, argv[1]).kind != RK_BOXED) emit_boxed(c, argv[1], b);
     else if (fo) emit_oint_expr(c, argv[1], et, b);
+    else if (hraw) emit_strbuf_handle_of(c, argv[1], b);
     else emit_expr(c, argv[1], b);
     buf_puts(b, "; })");
   }
@@ -2685,7 +2690,7 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     /* (one-String mode: a String block value of either face, read as
        the element is) */
     int one_b = !boxed && !fo && et == TY_STRING;
-    if (one_b) buf_puts(b, "SP_STR_B(");
+    if (one_b) buf_puts(b, hraw ? "SP_STR_HDL(" : "SP_STR_B(");
     if (fo) emit_blk_value_as_o(c, blk, et, b);
     else emit_blk_value_as(c, blk, boxed ? TY_POLY : et, b);
     buf_puts(b, one_b ? "); }); })" : "; }); })");
@@ -17913,7 +17918,9 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* the call answers the value it stored; a shared handle stored where
          the call is read as a String answers the String it holds */
       Repr svr = repr_of(c, id);
-      if (at_h && !(svr.handle && repr_write_share(c, id)))
+      if (at_h && svr.as_ty == TY_POLY)
+        buf_printf(b, " } SP_STR_BOX(_t%d); })", tval);
+      else if (at_h && !(svr.handle && repr_write_share(c, id)))
         buf_printf(b, " } (_t%d ? sp_String_cstr(_t%d) : NULL); })", tval, tval);
       /* the boxed nilable number answers as the call is read */
       else if (o_rhs && node_is_oint(c, id))

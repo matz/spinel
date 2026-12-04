@@ -816,9 +816,14 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else if (nscalar) {
         int tr = ++g_tmp;
-        Buf vb = expr_buf(c, nbb[nbn - 1]);
-        emit_indent(g_pre, g_indent); emit_ctype(c, nbt, g_pre);
-        buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0"); free(vb.p);
+        int nres_h = nbt == TY_STRING && !nbox && native_handle_wanted(c, id);
+        Buf vb; memset(&vb, 0, sizeof vb);
+        if (nres_h) emit_strbuf_handle_of(c, nbb[nbn - 1], &vb);
+        else vb = expr_buf(c, nbb[nbn - 1]);
+        emit_indent(g_pre, g_indent); emit_ctype_h(c, nbt, nres_h, g_pre);
+        if (nres_h) buf_printf(g_pre, " _t%d = %s; SP_GC_ROOT(_t%d);\n", tr, vb.p ? vb.p : "NULL", tr);
+        else buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0");
+        free(vb.p);
         ie_body_restore(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
@@ -994,13 +999,15 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           fiber_body_uses_self(c, blk) && operand_may_allocate(c, blk)) {
         emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
       }
+      int res_h = scalar_res && body_ty == TY_STRING && native_handle_wanted(c, id);
       if (res_oint) {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(body_ty), tres, oint_nil(body_ty));
       }
       else if (scalar_res) {
-        emit_indent(g_pre, g_indent); emit_ctype(c, body_ty, g_pre);
-        buf_printf(g_pre, " _t%d;\n", tres);
+        emit_indent(g_pre, g_indent); emit_ctype_h(c, body_ty, res_h, g_pre);
+        if (res_h) buf_printf(g_pre, " _t%d = NULL; SP_GC_ROOT(_t%d);\n", tres, tres);
+        else buf_printf(g_pre, " _t%d;\n", tres);
       }
       /* The arguments are the caller's, so a value that reads self runs
          here, before self switches, into a temp the binds below read:
@@ -1164,7 +1171,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_ie_next_oint = res_oint;   /* a `next v` stores the slot's form */
         /* (`next nil` too, which it reads to spell its nil; a splice nested
            in one whose slot is an oint does not take that slot's type) */
-        g_ie_next_ty = res_oint ? body_ty : TY_UNKNOWN;
+        g_ie_next_ty = res_oint ? body_ty : res_h ? TY_STRING : TY_UNKNOWN;
+        g_ie_next_handle = res_h;
         char bvbuf[32];
         if (ie_bn_wrap) {
           emit_indent(g_pre, g_indent); buf_puts(g_pre, "do {\n"); g_indent++;
@@ -1188,6 +1196,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
              box it when the slot is poly but this expression is scalar. */
           if (scalar_res && body_ty == TY_POLY) emit_boxed(c, ie_bb[ie_bn - 1], &vb);
           else if (res_oint) emit_oint_expr(c, ie_bb[ie_bn - 1], body_ty, &vb);
+          else if (res_h) emit_strbuf_handle_of(c, ie_bb[ie_bn - 1], &vb);
           else emit_expr(c, ie_bb[ie_bn - 1], &vb);
           emit_indent(g_pre, g_indent);
           if (!scalar_res) {
@@ -1800,7 +1809,8 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
         unsigned char sv_bs = tlv0 ? tlv0->bytes_shadow : 0;
         Repr tlvr = tlv0 ? repr_of_slot(c, tlv0) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
-        int use_shadow_th = tlv0 && (tlvr.as_ty != rtype || tlvr.handle) && rtype != TY_UNKNOWN;
+        int recv_h = rtype == TY_STRING && tlv0 && tlvr.as_ty == TY_STRING && tlvr.handle;
+        int use_shadow_th = tlv0 && !recv_h && (tlvr.as_ty != rtype || tlvr.handle) && rtype != TY_UNKNOWN;
         /* Pin block param type early so body_ty is computed with correct cache */
         if (use_shadow_th && tlv0) {
           lv_set_storage_type(tlv0, rtype);
@@ -1811,9 +1821,13 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            as the analysis settled it */
         TyKind body_ty = comp_ntype(c, then_bb[then_bn - 1]);
         int tr = ++g_tmp, tres = ++g_tmp;
-        Buf rb = expr_buf(c, recv);
-        emit_indent(g_pre, g_indent); emit_ctype(c, rtype, g_pre);
-        buf_printf(g_pre, " _t%d = %s;\n", tr, rb.p ? rb.p : ""); free(rb.p);
+        Buf rb; memset(&rb, 0, sizeof rb);
+        if (recv_h) emit_strbuf_handle_of(c, recv, &rb);
+        else rb = expr_buf(c, recv);
+        emit_indent(g_pre, g_indent); emit_ctype_h(c, rtype, recv_h, g_pre);
+        buf_printf(g_pre, " _t%d = %s;", tr, rb.p ? rb.p : ""); free(rb.p);
+        if (recv_h) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", tr);
+        buf_puts(g_pre, "\n");
         /* Declare tres at outer scope so it is visible after any shadow block */
         emit_indent(g_pre, g_indent); emit_ctype(c, body_ty, g_pre);
         buf_printf(g_pre, " _t%d;\n", tres);

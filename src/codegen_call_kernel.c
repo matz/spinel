@@ -1322,13 +1322,18 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       Scope *ccbs = ctp0 ? comp_scope_of(c, blk) : NULL;
       LocalVar *cclv = ccbs ? scope_local(ccbs, ctp0) : NULL;
       TyKind cpt = cclv ? cclv->type : TY_UNKNOWN;
-      int expr_tag = ctp0 && cclv && ctk != NK_SymbolNode && ctk != NK_StringNode && ctk != NK_IntegerNode &&
-                     ctk != NK_LocalVariableReadNode &&
+      int expr_tag = ctp0 && cclv &&
+                     ((ctk != NK_SymbolNode && ctk != NK_StringNode && ctk != NK_IntegerNode &&
+                       ctk != NK_LocalVariableReadNode) ||
+                      (ctk == NK_StringNode && repr_of_slot(c, cclv).handle)) &&
                      (cpt == TY_POLY || ty_is_object(cpt) || cpt == TY_INT || cpt == TY_SYMBOL || cpt == TY_STRING);
       if (expr_tag) {
         const char *lv = rename_local(ctp0);
+        int cpth = repr_of_slot(c, cclv).handle;
         Buf vb; memset(&vb, 0, sizeof vb);
-        if (cpt == TY_POLY) emit_boxed(c, argv[0], &vb); else emit_expr(c, argv[0], &vb);
+        if (cpt == TY_POLY) emit_boxed(c, argv[0], &vb);
+        else if (cpth) emit_strbuf_value(c, argv[0], &vb);
+        else emit_expr(c, argv[0], &vb);
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "lv_%s = %s;\n", lv, vb.p ? vb.p : "");
         free(vb.p);
@@ -1348,6 +1353,10 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         else if (cpt == TY_SYMBOL) {
           buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_sym_to_s(lv_%s);\n", lv);
           tag_kind = 0;
+        }
+        else if (cpth) {
+          buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = (const char *)(void *)lv_%s;\n", lv);
+          tag_kind = 3;
         }
         else {
           buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = lv_%s;\n", lv);

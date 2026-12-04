@@ -35799,6 +35799,9 @@ int desugar_missing_cmethod_calls(Compiler *c) {
       if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], mm_name)) { has_mm = 1; break; }
   if (!has_mm) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
+  int n_cm_mm = -1;
+  comp_name_responders_nodep(c, "method_missing", 1, &n_cm_mm);
+  if (n_cm_mm == 0 && !ct_version_named(c, "method_missing")) return 0;
   int n = 0, changed = 0, nhit = 0, *hit = NULL, n0 = nt->count, *parent = NULL;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
@@ -35820,6 +35823,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     if (is_method_missing_method(nm)) continue;
     int k = const_node_class_index(c, r);
     if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) continue;
+    if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
     /* a name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a module,
        Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches the hook,
        as in CRuby */
@@ -35831,7 +35835,6 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     MethodLookup ml; memset(&ml, 0, sizeof ml);
     if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
         cmethod_chain_has_record_cmethod(c, k, nm)) continue;
-    if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }
@@ -36538,6 +36541,9 @@ int desugar_missing_method_calls(Compiler *c) {
 int desugar_missing_cvalue_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
+  int n_cm_mm = -1;
+  comp_name_responders_nodep(c, "method_missing", 1, &n_cm_mm);
+  if (n_cm_mm == 0 && !ct_version_named(c, "method_missing")) return 0;
   int n = 0, changed = 0, nhit = 0, *hit = NULL, nc = c->nclasses;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {

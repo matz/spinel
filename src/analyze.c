@@ -9922,6 +9922,51 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
    Enumerable and Enumerator routes read: each_char.with_index, the
    each.with_object family and the rest. A run sees shapes an earlier one
    made, so the row runs twice. */
+/* transform_keys(mapping, &b), b a local: b may be nil, and a key the
+   mapping leaves out then stays as it is. The block mapping.fetch takes,
+   `{ |k| block_given? ? yield(k) : k }` where b is the enclosing method's
+   own block (an inlined method has no value of it), else
+   `{ |k| b ? b.call(k) : k }`; -1 for any other `&`. */
+static int tk_maybe_nil_block(NodeTable *nt, int id, int ba) {
+  int ex = nt_ref(nt, ba, "expression");
+  const char *en = ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
+  if (!en) return -1;
+  const int *par = nt_parents(nt);
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode && nt_kind(nt, d) != NK_ClassNode && nt_kind(nt, d) != NK_ModuleNode &&
+         nt_kind(nt, d) != NK_LambdaNode)
+    d = par[d];
+  int pn = d >= 0 && nt_kind(nt, d) == NK_DefNode ? nt_ref(nt, d, "parameters") : -1;
+  int bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
+  const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+  int own = bn && sp_streq(bn, en);
+  char pname[64];
+  snprintf(pname, sizeof pname, "__tk_m_%d", id);
+  int kp = nt_new_node(nt, "RequiredParameterNode");
+  nt_node_set_str(nt, kp, "name", pname);
+  int params = nt_new_node(nt, "ParametersNode");
+  nt_node_set_arr(nt, params, "requireds", &kp, 1);
+  int bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int arg = ast_lvar_read(nt, pname), call;
+  if (own) {
+    call = nt_new_node(nt, "YieldNode");
+    nt_node_set_ref(nt, call, "arguments", ast_args(nt, &arg, 1));
+  }
+  else call = ast_call(nt, nt_clone_subtree(nt, ex), "call", ast_args(nt, &arg, 1));
+  int pred = own ? ast_call(nt, -1, "block_given?", -1) : nt_clone_subtree(nt, ex);
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &call, 1));
+  int el = nt_new_node(nt, "ElseNode");
+  int keep = ast_lvar_read(nt, pname);
+  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &keep, 1));
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  int blk = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, blk, "parameters", bparams);
+  nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &ifn, 1));
+  return blk;
+}
 static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -10132,6 +10177,8 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_arr(nt, fargs, "arguments", fa, 2);
       }
       int fetch = ast_call(nt, mnode, "fetch", fargs);
+      int vblk = origblk >= 0 && nt_kind(nt, origblk) == NK_BlockArgumentNode ? tk_maybe_nil_block(nt, id, origblk) : -1;
+      if (vblk >= 0) origblk = vblk;
       if (origblk >= 0) nt_node_set_ref(nt, fetch, "block", origblk);
       int blkbody = ast_stmts(nt, &fetch, 1);
       int blk = nt_new_node(nt, "BlockNode");

@@ -14895,6 +14895,13 @@ static int fwd_str_listing_iter(const char *name) {
   for (int k = 0; names[k]; k++) if (sp_streq(name, names[k])) return 1;
   return 0;
 }
+/* 1 for Hash#transform_keys(!), whose block takes each key, 2 for
+   transform_values(!), whose block takes each value, 0 for another name */
+static int fwd_hash_transform(const char *name) {
+  if (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")) return 1;
+  if (sp_streq(name, "transform_values") || sp_streq(name, "transform_values!")) return 2;
+  return 0;
+}
 /* Is read id the operand of an `&` (a forward of the callable, or one a
    rewrite left behind, its call made into another node)? */
 static int fwd_is_block_arg_expr(Compiler *c, int id) {
@@ -16725,6 +16732,16 @@ int desugar_value_callable_forwards(Compiler *c) {
          emitters run a literal block's body, and refused the `&b` form. */
       arity = 1;
       pty[0] = sp_streq(name, "bytes") || sp_streq(name, "codepoints") ? TY_INT : TY_STRING;
+    }
+    else if (ty_is_hash(rt) && fwd_hash_transform(name) &&
+             (nt_ref(nt, id, "arguments") < 0 || (fwd_one_plain_arg(nt, id) && fwd_hash_transform(name) == 1)) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
+      /* Hash#transform_keys(!) and transform_values(!) call the block with
+         each key (each value), keys a mapping argument leaves out included;
+         their emitters run a literal block's body, and had no arm for the
+         `&b` form (NotImplementedError) */
+      arity = 1;
+      pty[0] = fwd_hash_transform(name) == 1 ? ty_hash_key(rt) : ty_hash_val(rt);
     }
     else if (ty_is_hash(rt) && (sp_streq(name, "uniq") || sp_streq(name, "reverse_each")) &&
              nt_ref(nt, id, "arguments") < 0 && !recv_may_reach_program_method(c, id, rt, name)) {

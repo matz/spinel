@@ -1602,6 +1602,10 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
    of the arm's statement; nothing for a name Module does not have. */
 static void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b) {
   if (!cplan_class_value_answers(c, id, nt_ref(c->nt, id, "receiver"), name) || poly_class_reflect_arm(c, id, name, NULL)) return;
+  /* (a record class's own members or keyword_init? is no Module method: the
+     class arm ahead took a record class, and any other class value answers
+     the program's method, as in CRuby) */
+  if (is_record_block_self_cmethod(name) && nt_ref(c->nt, id, "block") < 0 && cls_record_obj_fallback(c, id, name)) return;
   int ln; const char *file = unsup_pos(c, id, &ln);
   buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_raise_cls(\"NotImplementedError\", \"%s:%d: `%s` on a class value held in a boxed receiver is not supported by AOT compilation: CRuby answers it with Module's method, not the program's Object or Kernel def\"); ",
              tv, file, ln, name);
@@ -1973,6 +1977,11 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     const char *cbc = (ret == TY_POLY && !boxed_ans) ? ")" : "";
     if (ps->class_reflect_cls_only)
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS && !sp_class_is_module_val(sp_unbox_class(_t%d))) _t%d = %s", tv, tv, tr, cbo);
+    else if (sp_streq(name, "keyword_init?")) {
+      buf_puts(b, "if (");
+      emit_cls_record_test(c, id, name, tv, b);
+      buf_printf(b, ") _t%d = %s", tr, cbo);
+    }
     else
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s", tv, tr, cbo);
     if (sp_streq(name, "ancestors"))
@@ -2447,9 +2456,12 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
   if (!emit_poly_cls_value_prearm(c, id, name, 0, NULL, NULL, NULL, NULL, NULL, tv, tr, ret, blk_tmp0, b) &&
       ps->cls_members) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CLS_MEMBERS, -1, TY_UNKNOWN, PC_SAME);
-    if (ret == TY_POLY || ret == TY_POLY_ARRAY)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %ssp_cls_members(_t%d)%s; else ",
-                 tv, tr, ret == TY_POLY ? "sp_box_poly_array(" : "", tv, ret == TY_POLY ? ")" : "");
+    if (ret == TY_POLY || ret == TY_POLY_ARRAY) {
+      buf_puts(b, "if (");
+      emit_cls_record_test(c, id, name, tv, b);
+      buf_printf(b, ") _t%d = %ssp_cls_members(_t%d)%s; else ",
+                 tr, ret == TY_POLY ? "sp_box_poly_array(" : "", tv, ret == TY_POLY ? ")" : "");
+    }
     else
       buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"members\", _t%d)); else ",
                  tv, tv);

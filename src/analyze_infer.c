@@ -9519,6 +9519,14 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
     TyKind srt = infer_type(c, recv);
     if (ty_is_hash(srt) || ty_is_untyped(srt)) { *out = TY_POLY_ARRAY; return 1; }
   }
+  /* `poly.members` or `poly.keyword_init?` where Object has a method of the
+     name: a record class's own answers (a Symbol Array; nil, true or false)
+     beside that method's, boxed */
+  if (recv >= 0 && is_record_block_self_cmethod(name) && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      an_program_has_struct(c) && infer_type(c, recv) == TY_POLY) {
+    int obj = comp_core_class(c, CORE_OBJECT);
+    if (obj >= 0 && call_target(c, id, obj, name, 0, NULL) >= 0) { *out = TY_POLY; return 1; }
+  }
   /* `poly.members` on a Struct/Data read out of a container: the field-name
      symbols as a generic Array. #deconstruct is the member values (like to_a).
      A class that reads a value of its own as `members` -- an attr_reader, a

@@ -2685,10 +2685,26 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   /* a Struct or Data class with no `self.members` of its own answers its
      member names (the generated sp_cls_members), as emit_poly_call's arm
      answers a class value when no class method takes the name */
-  if (!rdef8 && argc == 0 && sp_streq(name, "members") && g_gen_cls_answers &&
-      (ret == TY_POLY || ret == TY_POLY_ARRAY))
-    buf_printf(b, " default: _t%d = %ssp_cls_members(_t%d)%s; break;", tr,
-               ret == TY_POLY ? "sp_box_poly_array(" : "", tv, ret == TY_POLY ? ")" : "");
+  /* (and so does a Struct class with no `self.keyword_init?` its own) */
+  if (!rdef8 && argc == 0 && g_gen_cls_answers &&
+      ((sp_streq(name, "members") && (ret == TY_POLY || ret == TY_POLY_ARRAY)) ||
+       (sp_streq(name, "keyword_init?") && ret == TY_POLY && nt_ref(nt, id, "block") < 0))) {
+    int kwp = name[0] == 'k';
+    char ans[96];
+    if (kwp) snprintf(ans, sizeof ans, "sp_cls_keyword_init_p(_t%d)", tv);
+    else snprintf(ans, sizeof ans, "%ssp_cls_members(_t%d)%s", ret == TY_POLY ? "sp_box_poly_array(" : "", tv,
+                  ret == TY_POLY ? ")" : "");
+    /* (where Object has a method of the name of the program's, a class
+       value that is no record class answers that: cls_record_obj_fallback) */
+    Buf ob = {0};
+    int bt = blk_tmp;
+    if (cls_record_obj_fallback(c, id, name) && emit_poly_obj_default0(c, id, name, argc, ret, tv, tr, &bt, &ob) &&
+        ob.p && strncmp(ob.p, " default: ", 10) == 0)
+      buf_printf(b, " default: if (sp_cls_record_p(_t%d, %d)) { _t%d = %s; break; }%s", tv, kwp, tr, ans, ob.p + 9);
+    else
+      buf_printf(b, " default: _t%d = %s; break;", tr, ans);
+    free(ob.p);
+  }
   /* any other class value answers what Module / Class / Kernel answer for
      it, as it would with no class method of this name in the program: a
      `def self.inspect` in one module left every other class raising

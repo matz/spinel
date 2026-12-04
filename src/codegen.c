@@ -14546,6 +14546,19 @@ void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, B
   buf_printf(b, " sp_PolyArray_push(%s, sp_box_class(((sp_Class){%d, NULL})));", arr, k);
 }
 
+/* See codegen_internal.h. */
+int cls_record_obj_fallback(Compiler *c, int id, const char *name) {
+  int obj = comp_core_class(c, CORE_OBJECT);
+  return g_gen_cls_answers && obj >= 0 && is_record_block_self_cmethod(name) &&
+         call_target(c, id, obj, name, id < 0 ? CT_SHARED : 0, NULL) >= 0;
+}
+/* See codegen_internal.h. */
+void emit_cls_record_test(Compiler *c, int id, const char *name, int tv, Buf *b) {
+  buf_printf(b, "_t%d.tag == SP_TAG_CLASS", tv);
+  if (cls_record_obj_fallback(c, id, name))
+    buf_printf(b, " && sp_cls_record_p(_t%d, %d)", tv, sp_streq(name, "keyword_init?"));
+}
+
 /* The class-side names a Class read out of a boxed slot answers, each a
    switch over the program's classes, since the typed constant's answer is
    compiled from the class table: `subclasses` lists the classes whose parent
@@ -14653,6 +14666,20 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
   }
   buf_puts(b, "    default: break;\n  }\n"
               "  sp_raise_nomethod(sp_nomethod_msg(\"keyword_init?\", v));\n  return sp_box_nil();\n}\n");
+  /* which class values the two answer, where a method of the program's
+     answers the others (cls_record_obj_fallback) */
+  if (cls_record_obj_fallback(c, -1, "members") || cls_record_obj_fallback(c, -1, "keyword_init?")) {
+    buf_puts(b, "static int sp_cls_record_p(sp_RbVal v, int kw) {\n"
+                "  switch (sp_cls_answers_id(v)) {\n");
+    for (int i = 0; i < c->nclasses; i++) {
+      ClassInfo *ci = &c->classes[i];
+      if (!ci->is_struct) continue;
+      int m = call_target(c, -1, i, "members", CT_CMETHOD | CT_SHARED, NULL) < 0;
+      int k = !ci->is_data && call_target(c, -1, i, "keyword_init?", CT_CMETHOD | CT_SHARED, NULL) < 0;
+      if (m || k) buf_printf(b, "    case %d: return kw ? %d : %d;\n", i, k, m);
+    }
+    buf_puts(b, "    default: return 0;\n  }\n}\n");
+  }
   g_tmp = tmp_saved;
 }
 /* member j of class cid's object `o`, boxed; an Integer or Float member
@@ -27200,6 +27227,8 @@ char *codegen_program(const NodeTable *nt) {
                  "static sp_RbVal sp_cls_allocate(sp_RbVal v);\n"
                  "static sp_PolyArray *sp_cls_members(sp_RbVal v);\n"
                  "static sp_RbVal sp_cls_keyword_init_p(sp_RbVal v);\n");
+  if (cls_record_obj_fallback(c, -1, "members") || cls_record_obj_fallback(c, -1, "keyword_init?"))
+    buf_puts(&b, "static int sp_cls_record_p(sp_RbVal v, int kw);\n");
   emit_file_top_decls(c, &b);
   /* Constructor defs, method defs, and main go into a separate buffer. Any
      proc literals they contain accumulate static functions into g_procs /

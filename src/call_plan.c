@@ -485,6 +485,10 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
      answers ahead of the top level's def */
   char slot[256];
   if (own && cplan_sg_accessor(c, id, ci, name, slot, sizeof slot) != CP_SG_NONE) return 1;
+  /* a Struct or Data class's own singleton answers its builtins (members,
+     keyword_init?) ahead of Object's and Kernel's methods */
+  int rci = recv >= 0 ? record_recv_class(c, recv) : -1;
+  if (rci >= 0 && elab_record_cmethod(c, rci, name)) return 1;
   if (own || !bn || !(is_builtin_class_name(bn) || is_builtin_module_const_name(bn)))
     return (!bn && !own && builtin_cmethod_known_any(name)) || core_class_value_answers("Class#", name) || core_class_value_answers("Module#", name);
   /* (a module of the table with no class id, Process or GC, has its singleton methods in the arity rows) */

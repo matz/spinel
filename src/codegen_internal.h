@@ -3010,6 +3010,15 @@ void emit_call(Compiler *c, int id, Buf *b);
 void emit_builtin_class_value(Compiler *c, const char *name, Buf *b);
 int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);   /* codegen_expr.c: Float::INFINITY, Process::WNOHANG */
 void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+/* Does a method of the program's stand behind a record class's own `members` or `keyword_init?` (name)
+   for a class value that is no record class (Object's, Kernel's)? Then the sp_cls_* answer is asked of
+   a record class alone (sp_cls_record_p), and another class value takes that method. Asked at call id, or
+   with id -1 for the program, by the dispatch that defines sp_cls_record_p (codegen.c) */
+int  cls_record_obj_fallback(Compiler *c, int id, const char *name);
+/* The C test that boxed value _t<tv> is a class value the generated sp_cls_* answer of record-class
+   name `name` (members, keyword_init?) answers: any class value, or with cls_record_obj_fallback a
+   record class's alone (codegen.c) */
+void emit_cls_record_test(Compiler *c, int id, const char *name, int tv, Buf *b);
 /* A builtin call the builtin-op table covers (codegen_ops.c): 1 when it
    emitted the call, 0 to keep falling through the chain. */
 struct BuiltinOp;

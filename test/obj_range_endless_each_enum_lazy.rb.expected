@@ -1,0 +1,26 @@
+[V1, V2]
+[V1, V2, V3]
+[10, 20, 30]
+[V2, V4]
+V1
+V2
+V3
+V1
+nil
+[V1, V2]
+[[V1, 0], [V2, 1]]
+[[V1, V2], [V3, V4]]
+V5
+"#<Enumerator: V1..:each>"
+[V1, V2, V3]
+nil
+"#<Enumerator: V1..V3:each>"
+[V1, V2]
+[V1, V2, V3]
+[1, 2, 3, 4]
+nil
+[V1]
+[V1, V2]
+nil
+Enumerator
+"can't iterate from W"

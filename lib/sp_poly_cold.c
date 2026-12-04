@@ -6333,12 +6333,53 @@ static sp_Enumerator *sp_enum_src_size(sp_Enumerator *e, sp_RbVal src) {
   return e;
 }
 
+/* An endless Range of the program's objects walked as it is read: the
+   begin's succ, one member at a time, through the fiber-generator path (the
+   mirror of sp_srange_endless_enum), so #next, #first(n), #take(n) and a
+   lazy chain over it need no member Array, which an endless Range cannot
+   make. The capture holds the boxed Range, which its scan marks; a begin
+   with no succ is the TypeError of the first pull, as CRuby's each raises
+   only once it walks. */
+typedef struct { sp_RbVal range; } sp_endless_orange_cap;
+static void sp_endless_orange_cap_scan(void *p) { sp_mark_rbval(((sp_endless_orange_cap *)p)->range); }
+static void sp_endless_orange_gen(sp_Fiber *f) {
+  sp_endless_orange_cap *cap = (sp_endless_orange_cap *)f->user_data;
+  sp_RbVal v = sp_orange_walk_start((const sp_ObjRange *)cap->range.v.p);
+  SP_GC_ROOT_RBVAL(v);
+  for (;;) {
+    sp_Fiber_yield(v);
+    v = sp_orange_walk_succ(v);
+  }
+}
+/* A blockless each (or each_entry, `m`) on the boxed Range of the program's
+   objects `box`: an endless one walks lazily by succ, a bounded one lists its
+   members; neither has a size, as the Range's own is nil */
+sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m) {
+  SP_GC_ROOT_RBVAL(box);
+  const sp_ObjRange *r = (const sp_ObjRange *)box.v.p;
+  if (!r) sp_raise_poly_nomethod(m, box);
+  sp_Enumerator *e;
+  if (r->last.tag == SP_TAG_NIL) {
+    sp_endless_orange_cap *cap = (sp_endless_orange_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_endless_orange_cap_scan);
+    SP_GC_ROOT(cap);
+    cap->range = box;
+    e = sp_Enumerator_new_gen(sp_endless_orange_gen, cap, sp_box_nil());
+    e->source = box; e->has_src = TRUE;   /* it inspects as the Range's own */
+  }
+  else e = sp_Enumerator_new_from(box);
+  e->meth = m;
+  e->size_nil = TRUE;
+  return e;
+}
+
 /* A blockless each, each_entry or reverse_each on a boxed receiver: the
    Enumerator over the members sp_poly_enum_chk reads, which hands a Range
    of the program's objects on as its member Array, so its missing size is
    said here, from the receiver */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "reverse_each") != 0)
+    return sp_orange_each_enum(v, strcmp(m, "each_entry") == 0 ? SPL("each_entry") : SPL("each"));
   sp_RbVal s = sp_poly_enum_chk(v, m);
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
   return sp_enum_src_size(e, v);

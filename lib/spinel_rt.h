@@ -15944,6 +15944,9 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
 /* a blockless each, each_entry or reverse_each on a boxed receiver, with
    no size over a String Range or one of the program's objects (sp_poly_cold.c) */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m);
+/* ...and on a Range of the program's objects, an endless one walked lazily
+   by succ (sp_poly_cold.c) */
+sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m);
 /* Range#step(n) over a Range of objects, as CRuby's range_step reads a
    non-Numeric begin: from the begin by its own `+ n`, in the direction the
    begin goes to the end, while <=> keeps the member on the begin's side of

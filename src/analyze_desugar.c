@@ -6766,6 +6766,10 @@ int desugar_obj_range_via_a(Compiler *c) {
     else if (sp_streq(nm, "last")) hit = an > 0;
     /* each with a block walks by succ itself (codegen_iter), so an endless one stops where it breaks */
     else if (sp_streq(nm, "each") && blk && an == 0) hit = 0;
+    /* ...and without one, or each_entry without one, is the Enumerator that
+       walks it as it is read (sp_orange_each_enum): an endless one has no
+       member Array */
+    else if ((sp_streq(nm, "each") || sp_streq(nm, "each_entry")) && !blk && an == 0) hit = 0;
     /* take(n) walks n members (sp_orange_take), as first(n) does */
     else if (sp_streq(nm, "take") && !blk && an == 1) hit = 0;
     if (!hit) continue;

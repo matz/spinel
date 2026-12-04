@@ -1244,6 +1244,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_OBJ_RANGE, "clone", 0, 0, BF_ANY, TY_OBJ_RANGE, BOPE_TEMPLATE, "sp_orange_copy($r, 1)", 0, 0, BOPF_KEYWORDS },
   { TY_OBJ_RANGE, "itself", 0, 0, BF_ANY, TY_OBJ_RANGE, BOPE_TEMPLATE, "$r", 0 },
   { TY_OBJ_RANGE, "each", 0, 0, BF_REQUIRED, TY_OBJ_RANGE, BOPE_NONE },  /* the receiver, as CRuby; codegen_iter walks it */
+  /* without a block, the Enumerator over the members, an endless Range's
+     walked by succ as it is read (sp_orange_each_enum) */
+  { TY_OBJ_RANGE, "each", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_orange_each_enum(sp_box_obj($r, SP_BUILTIN_OBJ_RANGE), SPL(\"each\"))", 0 },
+  { TY_OBJ_RANGE, "each_entry", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_orange_each_enum(sp_box_obj($r, SP_BUILTIN_OBJ_RANGE), SPL(\"each_entry\"))", 0 },
   { TY_OBJ_RANGE, "step", 1, 1, BF_REQUIRED, TY_OBJ_RANGE, BOPE_NONE },  /* the receiver too; codegen_iter walks it by the begin's + */
   /* without a block: the members by the same walk, as an Enumerator */
   { TY_OBJ_RANGE, "step", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; sp_orange_send(_t$T, \"step\", 1, _a$T); })", 0 },

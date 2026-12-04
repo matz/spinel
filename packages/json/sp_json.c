@@ -449,10 +449,14 @@ sp_RbVal sp_json_user_call(sp_RbVal v, sp_RbVal st, sp_int depth) {
 /* JSON.__user_json: what an object's or a Symbol's own #to_json answers --
    a String subclass's, a reopened builtin's (Symbol, Time) -- through the
    generated program's hook, as the C walk asks it, or nil where the program
-   gives it none, for the Ruby layer's State walk */
-sp_RbVal sp_json_user_text(sp_RbVal v) {
+   gives it none, for the Ruby layer's State walk. The hook is handed that
+   walk's State st at its depth, as json's generator calls obj.to_json(state). */
+sp_RbVal sp_json_user_text(sp_RbVal v, sp_RbVal st, sp_int depth) {
   if (!sp_obj_to_json_fn || !((v.tag == SP_TAG_OBJ && v.v.p) || v.tag == SP_TAG_SYM)) return sp_box_nil();
+  SP_GC_ROOT_RBVAL(st);
   jbuf w; memset(&w, 0, sizeof w);
+  w.hook_state = st.tag == SP_TAG_OBJ ? st.v.p : NULL;
+  w.hook_depth = (int)depth;
   SP_GC_ROOT(w.hook_state);
   const char *t = sp_obj_to_json_fn(sp_json_user_view(v), &w);
   return t ? sp_box_str_new(t) : sp_box_nil();
@@ -923,6 +927,7 @@ static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
          runs, should that #to_s take it out of the Hash */
       SP_GC_ROOT_RBVAL(k);
       SP_GC_ROOT_RBVAL(val);
+      b->hook_depth = depth + 1;   /* (a key's own hook runs inside the Hash, as the State's depth is there) */
       sp_json_key_b(b, k);
       jb_c(b, ':');
       sp_json_val_b(b, val, depth + 1);
@@ -1028,6 +1033,7 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
         sp_json_hpair_fn(v, i, &k, &val);
         SP_GC_ROOT_RBVAL(k);
         SP_GC_ROOT_RBVAL(val);
+        b->hook_depth = depth + 1;   /* (as in the compact walk) */
         sp_json_key_b(b, k);
         jb_add(b, ": ", 2);
         sp_json_pretty_val(b, val, depth + 1);

@@ -19,7 +19,7 @@ module JSON
   native_func :__dump,   [:any, :int], :string, "sp_json_dump"
   native_func :__parse,  [:string, :int, :int], :any, "sp_json_parse_flags"
   native_func :__pretty_generate, [:any], :string, "sp_json_pretty"
-  native_func :__user_json, [:any], :any, "sp_json_user_text"
+  native_func :__user_json, [:any, :any, :int], :any, "sp_json_user_text"
   native_func :__user_to_s, [:any], :any, "sp_json_user_to_s"
   native_func :__user_call, [:any, :any, :int], :any, "sp_json_user_call"
 
@@ -645,15 +645,15 @@ module JSON
         # json's generator calls it)
         # (asked of every Hash: instance_of?(Hash) answers true for a Hash
         # subclass's instance)
-        u = JSON.__user_json(obj)
+        u = JSON.__user_json(obj, self, @depth)
         u ? (out << u) : __hash(obj, out)
       elsif obj.is_a?(Array)
-        u = obj.instance_of?(Array) ? nil : JSON.__user_json(obj)
+        u = obj.instance_of?(Array) ? nil : JSON.__user_json(obj, self, @depth)
         u ? (out << u) : __array(obj, out)
       elsif obj.is_a?(String)
         # (a String subclass's own #to_json answers for it, as json's
         # generator calls it; String's own writes its bytes)
-        u = JSON.__user_json(obj)
+        u = JSON.__user_json(obj, self, @depth)
         out << (u || JSON.__escape(obj, __esc))
       elsif obj.is_a?(Integer)
         out << obj.to_s
@@ -685,7 +685,7 @@ module JSON
         else
           # (a reopened Symbol's own #to_json answers for it, as json's
           # generator calls it: the generated program's hook)
-          u = @strict ? nil : JSON.__user_json(obj)
+          u = @strict ? nil : JSON.__user_json(obj, self, @depth)
           out << (u || JSON.__escape(obj.to_s, __esc))
         end
       elsif !@strict && obj.is_a?(Regexp) && obj.respond_to?(:as_json)
@@ -845,7 +845,11 @@ module JSON
       unless ks.is_a?(String)
         raise TypeError, "can't convert #{k.class} to String (#{k.class}#to_s gives #{ks.class})"
       end
-      u = ks.instance_of?(String) ? nil : JSON.__user_json(ks)
+      # (a hook that sets state.depth leaves the walk's depth as it was, as
+      # json's generator keeps its own)
+      depth = @depth
+      u = ks.instance_of?(String) ? nil : JSON.__user_json(ks, self, depth)
+      @depth = depth
       out << (u || JSON.__escape(ks, __esc))
     end
 

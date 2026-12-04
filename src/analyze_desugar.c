@@ -35087,6 +35087,16 @@ static int cmethod_chain_has_accessor(Compiler *c, int k, const char *nm) {
   }
   return 0;
 }
+/* ...and whether a Struct or Data class up k's chain generates nm for its
+   singleton (new, [], members, inspect, a Struct's keyword_init?): the
+   record's, not the hook's, as in CRuby */
+static int cmethod_chain_has_record_cmethod(Compiler *c, int k, const char *nm) {
+  for (int cid = k; cid >= 0 && cid < c->nclasses; cid = c->classes[cid].parent) {
+    ClassInfo *ci = &c->classes[cid];
+    if ((ci->is_struct || ci->is_data) && is_record_class_cmethod(nm, ci->is_data)) return 1;
+  }
+  return 0;
+}
 /* `K.m(a)` on a class or module K of the program whose class-method chain
    has no m but a method_missing of its own: `K.method_missing(:m, a)`, as
    CRuby's dispatch has it (its super, in the hook, raises the NoMethodError
@@ -35129,7 +35139,8 @@ int desugar_missing_cmethod_calls(Compiler *c) {
        not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
        name is missing, and the rewrite is not undone, so the call waits for a later round) */
     MethodLookup ml; memset(&ml, 0, sizeof ml);
-    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm)) continue;
+    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
+        cmethod_chain_has_record_cmethod(c, k, nm)) continue;
     if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;

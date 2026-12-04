@@ -41219,10 +41219,46 @@ static const char *paren_operand_field(NodeKind k) {
   default: return NULL;
   }
 }
+/* A call's receiver that is a sequence ending in a constant, `(f; Math)`
+   or `begin; Math; end`, hides the class it names as the parentheses do:
+   `(nil; Math).sqrt(x)` was refused as a class method no class defines,
+   and `(nil; Data).define(:a)` raised NoMethodError. The statements before
+   the constant run first, then the call on the constant: the receiver is
+   the constant, and statements that do nothing (a literal, nil, self, a
+   local's read) are dropped, while others move out with the call,
+   `(f; Math.sqrt(x))`. The sequence's statements, or -1. */
+static int const_seq_recv_stmts(const NodeTable *nt, int rc) {
+  NodeKind k = nt_kind(nt, rc);
+  int st = -1;
+  if (k == NK_ParenthesesNode) st = nt_ref(nt, rc, "body");
+  else if (k == NK_BeginNode && nt_ref(nt, rc, "rescue_clause") < 0 && nt_ref(nt, rc, "else_clause") < 0 &&
+           nt_ref(nt, rc, "ensure_clause") < 0)
+    st = nt_ref(nt, rc, "statements");
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return -1;
+  int n = 0; const int *b = nt_arr(nt, st, "body", &n);
+  if (!b || n < 1 || (n == 1 && k == NK_ParenthesesNode)) return -1;
+  /* (or a call on one, `(f; Data.define(:a)).new(1)`, as the hoist of the
+     call before it leaves it) */
+  int last = b[n - 1];
+  for (int d = 0; d < 16 && nt_kind(nt, last) == NK_CallNode && nt_ref(nt, last, "receiver") >= 0; d++)
+    last = nt_ref(nt, last, "receiver");
+  NodeKind lk = nt_kind(nt, last);
+  return lk == NK_ConstantReadNode || lk == NK_ConstantPathNode ? st : -1;
+}
+static int stmt_is_inert(const NodeTable *nt, int n) {
+  switch (nt_kind(nt, n)) {
+  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode:
+  case NK_StringNode: case NK_SymbolNode: case NK_SelfNode: case NK_LocalVariableReadNode:
+    return 1;
+  default:
+    return 0;
+  }
+}
 int desugar_paren_operands_left(Compiler *c, LowerCtx *lc, int id) {
   const char *field = paren_operand_field(nt_kind(c->nt, id));
   int rc = field ? nt_ref(c->nt, id, field) : -1;
   if (rc < 0) return 0;
+  if (nt_kind(c->nt, id) == NK_CallNode && const_seq_recv_stmts(c->nt, rc) >= 0) return 1;
   int un = nt_paren_single(c->nt, rc);
   return un >= 0 && un != rc;
 }
@@ -41230,7 +41266,27 @@ int desugar_paren_operands_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *ntm = (NodeTable *)c->nt;
   if (!desugar_paren_operands_left(c, lc, id)) return 0;
   const char *field = paren_operand_field(nt_kind(ntm, id));
-  nt_node_set_ref(ntm, id, field, nt_paren_peel(ntm, nt_ref(ntm, id, field)));
+  int rc = nt_ref(ntm, id, field);
+  int st = nt_kind(ntm, id) == NK_CallNode ? const_seq_recv_stmts(ntm, rc) : -1;
+  if (st >= 0) {
+    int n = 0; const int *b = nt_arr(ntm, st, "body", &n);
+    int inert = 1;
+    for (int k = 0; k + 1 < n && inert; k++) inert = stmt_is_inert(ntm, b[k]);
+    int cst = b[n - 1];
+    if (inert) { nt_node_set_ref(ntm, id, "receiver", cst); return 1; }
+    int par = lower_parents(c, lc)[id];
+    if (par < 0) return 0;
+    /* the call takes the constant's place at the end of the sequence, and the sequence the call's */
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)n);
+    memcpy(nb, b, sizeof(int) * (size_t)n);
+    nb[n - 1] = id;
+    nt_node_set_ref(ntm, id, "receiver", cst);
+    nt_node_set_arr(ntm, st, "body", nb, n);
+    free(nb);
+    nt_replace_child(ntm, par, id, rc);
+    return 1;
+  }
+  nt_node_set_ref(ntm, id, field, nt_paren_peel(ntm, rc));
   return 1;
 }
 

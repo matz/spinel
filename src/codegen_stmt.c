@@ -8595,17 +8595,12 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, TyKind pt, int 
     TyKind lt = plv ? plv->type : TY_UNKNOWN;
     char tt[24]; snprintf(tt, sizeof tt, "_t%d", t);
     pm_bind_lhs(c, cond, lpnm, b);
-    Buf sref; memset(&sref, 0, sizeof sref);
-    /* a parameter that is the shared handle takes the subject's (the same
-       String: the lambda is called with it), or a handle of its own around
-       a subject that is a String of its own */
-    if (plv && repr_of_slot(c, plv).handle && pt == TY_STRING) {
-      if (subj >= 0 && strbuf_slot_text(c, subj, &sref)) {
-        buf_puts(b, sref.p);
-        free(sref.p);
-      }
-      else buf_printf(b, "SP_STR_HDL(%s)", tt);
-    }
+    (void)subj;
+    /* A handle-backed lambda parameter recovers the saved scrutinee's handle
+       through SP_STR_HDL rather than rereading the subject variable, so an
+       earlier `when` label reassigning the variable does not alter the subject. */
+    if (plv && repr_of_slot(c, plv).handle && pt == TY_STRING)
+      buf_printf(b, "SP_STR_HDL(%s)", tt);
     else if (pt == TY_POLY && oint_kind(lt))
       buf_printf(b, "%s(%s)", slot_is_oint(plv) ? oint_unbox(lt) : lt == TY_INT ? "sp_poly_to_i" : "sp_poly_to_f", tt);
     else if (!ty_is_untyped(pt) && lt == TY_POLY) emit_boxed_text(c, pt, tt, b);
@@ -16766,6 +16761,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           }
           else if (oint_kind(ivt) && ix >= 0 && iv_h.cls_slot && civ_is_oint(c, iv_h.cid, ix))
             emit_oint_expr(c, value, ivt, b);
+          else if (ivt == TY_STRBUF && ty_is_string(st))
+            emit_strbuf_handle_of(c, value, b);
           else emit_expr(c, value, b);
         }
         else if (ivt == TY_POLY) buf_puts(b, "sp_box_nil()");
@@ -19382,6 +19379,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         Buf irv; memset(&irv, 0, sizeof irv);
         /* box the rhs when the operator's param widened to poly (promote mode) */
         if (ipt == TY_POLY && repr_of(c, ival).kind != RK_BOXED) emit_boxed(c, ival, &irv);
+        else if (ipt == TY_STRBUF && ty_is_string(repr_of(c, ival).as_ty)) emit_strbuf_handle_of(c, ival, &irv);
         else emit_expr(c, ival, &irv);
         emit_indent(g_pre, g_indent);
         emit_ctype(c, ipt, g_pre);

@@ -16921,8 +16921,9 @@ static int aref_arg_mistyped(Compiler *c, int ci, const int *argv, int argc) {
   for (int j = 0; j < argc && j < k->nreaders; j++) {
     char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", k->readers[j]);
     int mvi = comp_ivar_index(k, mvn);
-    TyKind pt = (mvi >= 0 && k->ivar_types[mvi] != TY_UNKNOWN) ? repr_ivar_ty(k->ivar_types[mvi]) : TY_POLY;
-    if (pt != TY_POLY && repr_of(c, argv[j]).as_ty != pt) return 1;
+    TyKind pt = (mvi >= 0 && k->ivar_types[mvi] != TY_UNKNOWN) ? k->ivar_types[mvi] : TY_POLY;
+    TyKind at = repr_of(c, argv[j]).as_ty;
+    if (pt != TY_POLY && !(ty_is_string(pt) && ty_is_string(at)) && at != pt) return 1;
   }
   return 0;
 }
@@ -17287,7 +17288,9 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       has_user_method = cplan_boxed_cmethod(c, id, name);
     if (!has_user_method) {
       Repr r = repr_of(c, id);
-      TyKind slot = r.as_ty != TY_STRBUF && r.kind == RK_BOXED ? TY_POLY : r.as_ty;
+      int want_h = native_handle_wanted(c, id);
+      TyKind slot = want_h && r.as_ty == TY_STRING ? TY_STRBUF
+                  : (r.as_ty != TY_STRBUF && r.kind == RK_BOXED ? TY_POLY : r.as_ty);
       if (emit_builtin_boxed_fallback(c, id, recv, name, NULL, slot, b)) {
         *out = 1;
         return 1;
@@ -18286,7 +18289,6 @@ static int class_ivar_slot(Compiler *c, int k, const char *sym, char *out, size_
   int iv = comp_class_ivar_index(ci, sym);
   if (iv < 0) return 0;
   *t = ci->ivar_types[iv] == TY_UNKNOWN ? TY_INT : repr_ivar_ty(ci->ivar_types[iv]);
-  if (*t == TY_STRBUF) return 0;
   snprintf(out, n, "civ_%s_%s", ci->name, iv_c(base));
   return 1;
 }

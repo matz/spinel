@@ -37828,6 +37828,29 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
       /* Array and Hash the same (emit_array_hash_reopen_call) */
       if (emit_array_hash_reopen_call(c, id, recvR, rtR, nmR, b)) return;
+      /* (an empty `{}` or `[]` has no kind of its own here, so the identity copy below took `{}.dup` for the
+         literal itself: a Hash or an Array all the same, its reopening's method answers, the literal boxed) */
+      NodeKind lkR = nt_kind(ntR, recvR);
+      if (ty_is_unknown_or_void(rtR) && (lkR == NK_HashNode || lkR == NK_ArrayNode)) {
+        int en = 0;
+        nt_arr(ntR, recvR, "elements", &en);
+        TyKind lt = lkR == NK_HashNode ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
+        if (en == 0 && array_hash_reopen_mi(c, id, lt, nmR, NULL) >= 0) {
+          int pv = view_push(c, recvR, lt);
+          Buf rb; memset(&rb, 0, sizeof rb);
+          int done = emit_array_hash_reopen_call(c, id, recvR, lt, nmR, &rb);
+          view_pop(c, pv);
+          if (done) {
+            /* (the reopening's method answers a box; the call's slot may be the literal's kind) */
+            Repr cr = repr_of(c, id);
+            if (cr.kind == RK_BOXED || cr.as_ty == TY_POLY) buf_puts(b, rb.p ? rb.p : "sp_box_nil()");
+            else emit_unbox_text(c, cr.as_ty, rb.p ? rb.p : "sp_box_nil()", b);
+            free(rb.p);
+            return;
+          }
+          free(rb.p);
+        }
+      }
     }
   }
 

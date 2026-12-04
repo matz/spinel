@@ -423,8 +423,10 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     else if (m->pdefault[i] >= 0) buf_printf(&d, "%s=...", wn);
     else buf_puts(&d, wn);
   }
-  /* the block parameter, last, as CRuby renders it (`&blk`; `&` anonymous) */
-  if (m->blk_param) {
+  /* the block parameter, last, as CRuby renders it (`&blk`; `&` anonymous);
+     not the one a proc-form clone or a builtin's wrapper takes, which the
+     program never wrote */
+  if (m->blk_param && !bam && !sp_streq(m->blk_param, "__pf_blk") && !sp_streq(m->blk_param, "__bam_b")) {
     const LocalVar *blv = m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
     buf_printf(&d, "%s&%s", m->nparams ? ", " : "", (blv ? lv_wname(blv) : m->blk_param));
   }

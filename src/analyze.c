@@ -27066,6 +27066,8 @@ int make_yield_proc_forms(Compiler *c) {
     Scope *dst = &c->scopes[di];
     { dst->class_id = src->class_id; comp_touch_scope_shape(c, dst->idx); }
     { dst->is_cmethod = src->is_cmethod; comp_touch_scope_shape(c, dst->idx); }
+    /* (a module's method copied in: its #owner is the module, as the source's) */
+    { dst->origin_module_ci = src->origin_module_ci; comp_touch_scope(dst->idx); }
     { dst->body = nb; comp_touch_scope(dst->idx); }
     { dst->reachable = 1; comp_touch_scope(dst->idx); }
     /* the method's shape, the posts after a rest and the rest of it included

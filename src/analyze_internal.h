@@ -938,6 +938,7 @@ int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
 int desugar_super_method_missing(Compiler *c);
 int desugar_missing_cmethod_calls(Compiler *c);
+int desugar_cmethod_subclass_self_calls(Compiler *c);
 int desugar_missing_method_calls(Compiler *c);
 int desugar_missing_cvalue_calls(Compiler *c);
 int desugar_method_missing_why(Compiler *c);

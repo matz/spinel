@@ -10594,6 +10594,14 @@ static int dsend_in_def_self(Compiler *c, int n) {
   return r >= 0 && nt_kind(c->nt, r) == NK_SelfNode;
 }
 
+/* Does a class below cls define its own class method nm? Not a Kernel function's name: on cls itself the call runs
+   the function, which the Kernel-function lowering already splits from the subclass's method. */
+static int dsend_subclass_cmethod(Compiler *c, int id, int cls, const char *nm) {
+  if (kernel_private_method(nm) || is_kernel_module_function(nm) || bop_kernel_answers(nm, -1, 0)) return 0;
+  for (int j = 0; j < c->nclasses; j++)
+    if (j != cls && is_descendant(c, j, cls) && call_target(c, id, j, nm, CT_OWN | CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
+}
 /* The class a Class-valued send receiver names: `self` in a class method,
    or a constant naming one of the program's classes. -1 when unknown. */
 static int dsend_class_recv(Compiler *c, int send, int recv) {
@@ -11725,8 +11733,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          top-level def that reads self, whose lowering takes main's, refuses: cplan_top_name_reads_self) */
       if (class_recv >= 0) {
         int whole = !shaped, oc = comp_builtin_class_named(c, "Object");
+        /* (on self in a `def self.`, a subclass's own `def self.` of the name answers where self is that subclass:
+           its arm reads self into a local, desugar_cmethod_subclass_self_calls) */
+        int self_sub = nt_kind(nt, recv) == NK_SelfNode && dsend_in_def_self(c, id);
         for (int k = 0; k < nown && (shaped || whole); k++)
           if (call_target(c, id, class_recv, own[k], CT_CMETHOD, NULL) < 0 &&
+              !(self_sub && dsend_subclass_cmethod(c, id, class_recv, own[k])) &&
               (!dsend_every_object_name(c, oc, own[k]) || dsend_top_def_reads_self(c, oc, own[k])))
             shaped = whole = 0;
         /* A name nothing fixes (`self.class.send(enum_name)`) may name
@@ -34982,6 +34994,67 @@ static int cmethod_chain_has_accessor(Compiler *c, int k, const char *nm) {
    as a constant: a Class value an expression computes keeps its candidates
    (comp_cmethod_candidates). A name Object or Module answers (`K.name`,
    `K.send`) is theirs, as before. */
+/* `from_c(a)` (or `self.from_c(a)`) in a `def self.` of class K where K's class side has no from_c but a subclass's
+   own `def self.from_c` answers: self is K or the subclass the method was called on, so the call reads self into a
+   local first, `(__cself = self).from_c(a)`, whose Class value the class-value dispatch answers for each class it
+   may be (a subclass's method, NoMethodError for K), as `k = self; k.from_c(a)` is. On self the call was refused. */
+int desugar_cmethod_subclass_self_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, changed = 0, nhit = 0, *hit = NULL;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    int id = ids[i], r = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || nt_safe_nav(nt, id)) continue;
+    if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "attr_write", 0)) continue;
+    if (!dsend_in_def_self(c, id)) continue;
+    Scope *s = comp_scope_of(c, id);
+    int k = s->class_id;
+    if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_native_class) continue;
+    if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_module_method_known(nm)) continue;
+    MethodLookup ml; memset(&ml, 0, sizeof ml);
+    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure) continue;
+    if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0) continue;
+    /* (a receiverless name a top-level def answers is that def, wherever self is) */
+    if (r < 0 && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
+    if (!dsend_subclass_cmethod(c, id, k, nm)) continue;
+    hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
+    hit[nhit++] = id;
+  }
+  for (int i = 0; i < nhit; i++) {
+    int id = hit[i], mark = nt->count;
+    Scope *s = comp_scope_of(c, id);
+    /* (one local for the method, written first in its body: the class-value dispatch reads a local's Class
+       value, not a write's) */
+    int body = s->def_node >= 0 ? nt_ref(nt, s->def_node, "body") : -1;
+    if (body >= 0 && nt_kind(nt, body) == NK_BeginNode) body = nt_ref(nt, body, "statements");
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    const char *ln = "__cself";
+    int bn = 0;
+    const int *bv = nt_arr(nt, body, "body", &bn);
+    int has = bn > 0 && nt_kind(nt, bv[0]) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, bv[0], "name"), ln);
+    if (!has) {
+      int sn = fwd_new_node_like(nt, id, "SelfNode");
+      int w = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
+      nt_node_set_str(nt, w, "name", ln);
+      nt_node_set_ref(nt, w, "value", sn);
+      int *nv = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+      nv[0] = w;
+      for (int j = 0; j < bn; j++) nv[j + 1] = bv[j];
+      nt_node_set_arr(nt, body, "body", nv, bn + 1);
+      free(nv);
+      scope_local_intern(s, ln);
+    }
+    int rd = fwd_new_node_like(nt, id, "LocalVariableReadNode");
+    nt_node_set_str(nt, rd, "name", ln);
+    nt_set_self_receiver(nt, id, rd);
+    comp_grow_node_arrays(c);
+    for (int j = mark; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+    changed = 1;
+  }
+  free(hit);
+  return changed;
+}
 int desugar_missing_cmethod_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, changed = 0, nhit = 0, *hit = NULL, n0 = nt->count, *parent = NULL;

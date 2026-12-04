@@ -31203,18 +31203,25 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   }
   /* For a call with a block of its own, snapshot the receiver's bytes AFTER
      the call's arguments have run so argument side effects on the receiver
-     are visible, while the block cannot mutate the bytes read by the call. */
+     are visible, while the block cannot mutate the bytes read by the call.
+     When an argument was left unbound (rest_runs), keep the live handle
+     binding so the call reads the receiver after that argument runs. */
   if (recv_route_th >= 0 && nt_ref(nt, id, "block") >= 0) {
-    int t = ++g_tmp;
-    buf_puts(b, lead);
-    buf_printf(b, "const char * _t%d = ", t);
-    int held0 = g_one_held;
-    g_one_held = 1;
-    str_read_handle_tmp(b, recv_route_th);
-    g_one_held = held0;
-    buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
-    buf_puts(b, *lead ? "\n" : " ");
-    ran_first_bind(r, t, recv_route_th);
+    if (rest_runs) {
+      ran_first_bind_read(r, recv_route_th);
+    }
+    else {
+      int t = ++g_tmp;
+      buf_puts(b, lead);
+      buf_printf(b, "const char * _t%d = ", t);
+      int held0 = g_one_held;
+      g_one_held = 1;
+      str_read_handle_tmp(b, recv_route_th);
+      g_one_held = held0;
+      buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
+      buf_puts(b, *lead ? "\n" : " ");
+      ran_first_bind(r, t, recv_route_th);
+    }
   }
   if (rout) snprintf(rout, rcap, "%s", rtext);
   if (!test) { nil_operands_free(&ops); return; }

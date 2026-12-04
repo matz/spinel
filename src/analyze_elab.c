@@ -6897,6 +6897,64 @@ static int lr_mod_has_unscoped_members(Compiler *c, int mod, int depth) {
   }
   return 0;
 }
+static int lr_node_has_super(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++)
+    if (lr_node_has_super(nt, nt_ref_at(nt, node, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, node, i, &m);
+    for (int j = 0; j < m; j++) if (lr_node_has_super(nt, ids[j])) return 1;
+  }
+  return 0;
+}
+static int lr_cls_has_own_cmethod_super(Compiler *c, int cls, const char *nm) {
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id == cls && sc->is_cmethod && sc->name && sp_streq(sc->name, nm) &&
+        sc->body >= 0 && lr_node_has_super(c->nt, sc->body))
+      return 1;
+  }
+  return 0;
+}
+/* Does module mod (or any module it includes/prepends) contain a member that
+   cannot be lowered through a class-side link cell on cls: attr_*, alias,
+   method_missing/respond_to_missing?, a builtin Class method override, an
+   own def self.m calling super, or an open class-side history on cls? */
+static int lr_mod_blocks_body_extend(Compiler *c, int cls, int mod, int depth) {
+  if (mod < 0 || mod >= c->nclasses || depth > 32) return 1;
+  const ClassInfo *ki = &c->classes[mod];
+  if (ki->nreaders || ki->nwriters || ki->naliases) return 1;
+  LoadRecord *r = c->lrec;
+  for (int i = 0; r && i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a != mod || h->b != 0) continue;
+    for (int j = 0; j < h->n; j++) {
+      LrKind k = h->v[j].kind;
+      if (k == LR_READER || k == LR_WRITER || k == LR_ALIAS) return 1;
+    }
+  }
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id != mod || sc->is_cmethod || !sc->name) continue;
+    if (is_method_missing_name(sc->name)) return 1;
+    if (cplan_class_builtin_has(c, cls, sc->name)) return 1;
+    if (lr_cls_has_own_cmethod_super(c, cls, sc->name)) return 1;
+    const LrHist *h = lr_hist(c->lrec, cls, 1, sc->name, 0);
+    for (int j = 0; h && j < h->n; j++)
+      if (h->v[j].body || h->v[j].may || h->v[j].unplaced) return 1;
+  }
+  const LrClass *km = c->lrec && mod + 1 < c->lrec->ncls ? &c->lrec->cls[mod + 1] : NULL;
+  for (int i = 0; km && i < km->nmix; i++) {
+    if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
+    int sub = km->mix[i].mod;
+    if (sub >= 0 && lr_mod_blocks_body_extend(c, cls, sub, depth + 1)) return 1;
+  }
+  return 0;
+}
 /* Does any class in c->classes descend from cls (or is any anonymous class
    constructed in the program whose superclass could be cls)? */
 static int lr_class_has_descendant(Compiler *c, int cls) {
@@ -6921,7 +6979,7 @@ static int lr_class_has_descendant(Compiler *c, int cls) {
   }
   return 0;
 }
-/* Does module m (or a module it mixes in) define an instance method named nm? */
+/* Does module mod (or a module it mixes in) define an instance method named nm? */
 static int lr_mod_has_inst_method(Compiler *c, int mod, const char *nm, int depth) {
   if (mod < 0 || mod >= c->nclasses || !nm || depth > 32) return 0;
   for (int s = 0; s < c->nscopes; s++) {
@@ -7024,7 +7082,7 @@ static void lr_body_mixins(Compiler *c) {
     if (!kc || kc->nmix < 2) continue;
     int drop = 0;
     for (int i = 0; i < kc->nmix; i++) {
-      if (!kc->mix[i].body) continue;
+      if (!kc->mix[i].body || (kc->mix[i].kind != LR_INCLUDE && kc->mix[i].kind != LR_PREPEND)) continue;
       for (int j = i + 1; j < kc->nmix; j++) {
         if (!kc->mix[j].body || kc->mix[i].node == kc->mix[j].node ||
             kc->mix[i].kind != kc->mix[j].kind || kc->mix[i].mod == kc->mix[j].mod) continue;
@@ -7038,7 +7096,101 @@ static void lr_body_mixins(Compiler *c) {
     if (drop) {
       int w = 0;
       for (int i = 0; i < kc->nmix; i++)
-        if (!kc->mix[i].body || !nt_int(nt, kc->mix[i].node, "body_mixin_declined", 0))
+        if (!kc->mix[i].body || (kc->mix[i].kind != LR_INCLUDE && kc->mix[i].kind != LR_PREPEND) ||
+            !nt_int(nt, kc->mix[i].node, "body_mixin_declined", 0))
+          kc->mix[w++] = kc->mix[i];
+      kc->nmix = w;
+      r->hgen++;
+    }
+  }
+}
+/* Method-body `extend M` (and `self.extend M`) calls in class methods of a
+   fixed program class (no subclasses, constant program-module arguments, no
+   `extended` hook): recorded as conditional LrMixin entries with .body = cm
+   so register_extends guards their class-method copies and ancestry checks
+   with link cells set when the method body runs (#10866 step 7). */
+static void lr_body_extends(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  const int *par = lr_par(c, 0);
+  for (int id = 0; id < r->n; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !is_extend_name(nm)) continue;
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) continue;
+    int cm = lr_body_cmethod(nt, par, r->n, id);
+    if (cm < 0) continue;
+    int in_dm = 0;
+    for (int p = par[id]; p >= 0 && p < r->n && p != cm; p = par[p]) {
+      if (nt_kind(nt, p) == NK_BlockNode && par[p] >= 0 && par[p] < r->n && nt_kind(nt, par[p]) == NK_CallNode &&
+          is_define_method_name(nt_str(nt, par[p], "name"))) { in_dm = 1; break; }
+    }
+    if (in_dm) continue;
+    int list = par[id];
+    if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
+    int cls = -1, sg = 0;
+    lr_call_side(c, par, r->n, id, -1, &cls, &sg);
+    if (sg || cls < 0 || cls >= c->nclasses || comp_class_is_module(c, &c->classes[cls]) || lr_chain_open(c, cls)) continue;
+    const char *cn = c->classes[cls].name;
+    if (!cn || builtin_class_id(cn) || is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME)) continue;
+    if (lr_class_has_descendant(c, cls)) continue;
+    if (an_user_method_reaches(c, nm, 1)) continue;
+    LrClass *kc0 = lr_class(r, cls);
+    if (!kc0 || kc0->nopen < 1) continue;
+    int open_node = kc0->open[0].node;
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac <= 0) continue;
+    int ok = 1;
+    int *mods = sp_xmalloc(sizeof(int) * (size_t)ac);
+    for (int i = 0; i < ac && ok; i++) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) { ok = 0; break; }
+      int mod = lr_body_const(c, av[i], -1, 0);
+      if (mod < 0) mod = const_node_class_index(c, av[i]);
+      ElabVersion hv[1];
+      if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
+          lr_mod_blocks_body_extend(c, cls, mod, 0) ||
+          (lr_named(c, "extended") && lr_chain_versions(c, mod, 1, "extended", hv, 1) != 0)) { ok = 0; break; }
+      mods[i] = mod;
+    }
+    if (ok) {
+      LrClass *kc = lr_class(r, cls);
+      for (int i = ac - 1; kc && i >= 0; i--) {
+        kc->mix = lr_grow(kc->mix, &kc->cmix, kc->nmix, sizeof *kc->mix);
+        kc->mix[kc->nmix++] = (LrMixin){ id, LR_EXTEND, mods[i], av[i], .cond = 1, .applied = 0,
+                                         .open = open_node, .unplaced = 1, .may = 1, .body = cm };
+        r->hgen++;
+      }
+      nt_node_set_int((NodeTable *)nt, id, "body_extend_recorded", 1);
+    }
+    free(mods);
+  }
+  /* Two distinct method-body extends on the same class whose modules share an
+     instance method name have a call-order-dependent MRO that a static
+     boolean link cell cannot select: drop both so feature_limit cleanly
+     refuses them. */
+  for (int cls = 0; cls < c->nclasses; cls++) {
+    LrClass *kc = cls + 1 < r->ncls ? &r->cls[cls + 1] : NULL;
+    if (!kc || kc->nmix < 2) continue;
+    int drop = 0;
+    for (int i = 0; i < kc->nmix; i++) {
+      if (!kc->mix[i].body || kc->mix[i].kind != LR_EXTEND) continue;
+      for (int j = i + 1; j < kc->nmix; j++) {
+        if (!kc->mix[j].body || kc->mix[j].kind != LR_EXTEND ||
+            kc->mix[i].node == kc->mix[j].node || kc->mix[i].mod == kc->mix[j].mod) continue;
+        if (lr_mods_overlap_methods(c, kc->mix[i].mod, kc->mix[j].mod, 0)) {
+          nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_extend_declined", 1);
+          nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_extend_declined", 1);
+          drop = 1;
+        }
+      }
+    }
+    if (drop) {
+      int w = 0;
+      for (int i = 0; i < kc->nmix; i++)
+        if (!kc->mix[i].body || kc->mix[i].kind != LR_EXTEND ||
+            !nt_int(nt, kc->mix[i].node, "body_extend_declined", 0))
           kc->mix[w++] = kc->mix[i];
       kc->nmix = w;
       r->hgen++;
@@ -7203,6 +7355,7 @@ static void lr_record_unplaced(Compiler *c) {
   }
   lr_body_versions(c);
   lr_body_mixins(c);
+  lr_body_extends(c);
   lr_unplaced_words(c);
 }
 
@@ -7715,6 +7868,12 @@ int elab_body_mixin_guarded(Compiler *c, int call) {
   return call >= 0 && nt_int(c->nt, call, "body_mixin_recorded", 0) &&
          nt_int(c->nt, call, "body_mixin_guarded", 0) &&
          !nt_int(c->nt, call, "body_mixin_declined", 0);
+}
+/* See analyze.h */
+int elab_body_extend_guarded(Compiler *c, int call) {
+  return call >= 0 && nt_int(c->nt, call, "body_extend_recorded", 0) &&
+         nt_int(c->nt, call, "body_extend_guarded", 0) &&
+         !nt_int(c->nt, call, "body_extend_declined", 0);
 }
 
 static int lr_refl_has(char *const *l, int n, const char *name);

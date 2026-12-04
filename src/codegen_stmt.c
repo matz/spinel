@@ -4090,7 +4090,9 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
         for (int k = 0; k < c->nclasses; k++)
           if (comp_class_singleton_has_module(c, k, cid)) {
             if (!any) buf_printf(b, " || (%s.tag == SP_TAG_CLASS && (", tmp);
-            buf_printf(b, "%s%s == %d", any ? " || " : "", key, k);
+            buf_printf(b, "%s(%s == %d", any ? " || " : "", key, k);
+            emit_extend_guard_cond(c, k, cid, b);
+            buf_puts(b, ")");
             any = 1;
           }
         if (any) buf_puts(b, "))");
@@ -18377,10 +18379,11 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
     /* `singleton_class.attr_reader :x`: an attr of the body's singleton,
        registered from the load record as `class << self`'s are */
     int sc_attr = recv >= 0 && (nt_int(nt, id, "sg_attr_decl", 0) || nt_int(nt, id, "mixin_by_record", 0) ||
-                                elab_body_mixin_guarded(c, id));
-    /* (an include or prepend in a method's body mixes in only when the
+                                elab_body_mixin_guarded(c, id) || elab_body_extend_guarded(c, id));
+    /* (an include, prepend or extend in a method's body mixes in only when the
        method runs: guarded by link cells where supported, else refused) */
-    if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend")) &&
+    if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && nm &&
+        (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) &&
         call_in_def_body(nt, id) && diagnose_unsupported_call(c, id)) return 1;
     if ((recv < 0 || sc_attr) && nm && !nt_int(nt, id, "mixin_own_call", 0) && (sp_streq(nm, "include") || sp_streq(nm, "extend") ||
                            sp_streq(nm, "prepend") || sp_streq(nm, "module_function") ||

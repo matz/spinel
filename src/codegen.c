@@ -23850,6 +23850,20 @@ static void anc_cell_test(Compiler *c, int cell, char *out, size_t cap) {
   if (g->type == TY_INT) snprintf(out, cap, "gv_%s==1", name + 1);
   else if (g->type == TY_POLY) snprintf(out, cap, "sp_poly_eq(gv_%s,sp_box_int(1LL))", name + 1);
 }
+void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b) {
+  int cells[64], nc = cplan_extend_guard_cells(c, cls, mod, cells, 64);
+  if (nc <= 0) return;
+  int any = 0;
+  for (int i = 0; i < nc; i++) {
+    char t[96];
+    anc_cell_test(c, cells[i], t, sizeof t);
+    if (!t[0]) continue;
+    buf_printf(b, "%s(%s)", any ? " || " : " && (", t);
+    any = 1;
+  }
+  if (any) buf_puts(b, ")");
+  else buf_puts(b, " && 0");
+}
 /* guard g (freed) or test t */
 static char *anc_guard_or(char *g, const char *t) {
   size_t n = strlen(g) + strlen(t) + 7;
@@ -24479,7 +24493,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        under no condition brings, is left out. */
     char ***cls_inc_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
     char ***cls_prep_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
-    int any_guard = 0;
+    int any_guard = 0, any_ext_guard = 0;
     for (int ci = 0; ci < c->nclasses; ci++) {
       int nmx = 0;
       const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -24487,6 +24501,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         for (ge = g + 1; ge < nmx && mx[ge].node == mx[g].node; ge++) {}
         int prep = mx[g].kind == LR_PREPEND;
         int cell = mx[g].cond || mx[g].may || !mx[g].applied ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
+        if (mx[g].kind == LR_EXTEND && mx[g].body > 0 && cell) { any_ext_guard = 1; continue; }
         if ((!prep && mx[g].kind != LR_INCLUDE) || (mx[g].cond && !cell)) continue;
         int **tgt_mods = prep ? cls_preps : cls_incs;
         int  *tgt_n    = prep ? cls_npreps : cls_nincs;
@@ -24650,7 +24665,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        array as the reopening's index, as Class#superclass answers it */
     /* (the cells the guarded steps test, declared ahead of the walk where
        the method_defined? table did not declare them) */
-    if (any_guard && !refl_md_dynamic_used(c)) emit_cell_gvar_decls(c, b);
+    if ((any_guard || any_ext_guard) && !refl_md_dynamic_used(c)) emit_cell_gvar_decls(c, b);
     buf_puts(b, "static int sp_class_anc_step(sp_PolyArray *a,sp_Class want,sp_RbVal v){\n");
     if (comp_reopens_cv_builtin(c))
       buf_puts(b, "  if(a&&v.tag==SP_TAG_CLASS&&v.cls_id<0){int k=sp_cls_reopen((int)v.cls_id);if(k>=0)v=sp_box_class(((sp_Class){k}));}\n");
@@ -24889,7 +24904,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
           int any = 0;
           for (int m = 0; m < c->nclasses; m++)
             if (comp_class_is_module(c, &c->classes[m]) && comp_class_singleton_has_module(c, k, m)) {
-              buf_printf(&eb, "%sklass.cls_id == %d", any ? " || " : "", m);
+              buf_printf(&eb, "%s(klass.cls_id == %d", any ? " || " : "", m);
+              emit_extend_guard_cond(c, k, m, &eb);
+              buf_puts(&eb, ")");
               any = 1;
             }
           buf_puts(&eb, any ? ") return 1; break;\n" : "0) return 1; break;\n");

@@ -707,6 +707,9 @@ int elab_body_call_version(Compiler *c, int call, int *cls, int *sg);
 /* Did a method-body include/prepend call get compiled with link-cell guards
    (lr_body_mixins + register_includes/register_prepends)? */
 int elab_body_mixin_guarded(Compiler *c, int call);
+/* Did a method-body `extend` call get compiled with class-side link-cell
+   guards (lr_body_extends + register_extends)? */
+int elab_body_extend_guarded(Compiler *c, int call);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
 /* The define_method call whose block makes self an object where node
    stands, with no class body, eval block (or the spliced value of one),

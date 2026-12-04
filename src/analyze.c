@@ -47579,6 +47579,7 @@ static int an_lower_yielders(Compiler *c) {
     if (!self_rec && !thread_yld && !blk_value_use && !ret_proc) continue;
     m->is_lowered_yield = 1;
     m->lowered_lifted_yield = thread_yld;
+    int ret_untyped = ty_is_unknown_or_void(m->ret);
     m->yields = 0;
     /* `if block_given? ... else ... end` was typed per call form while the
        method was inlined (Scope.ret_noblock); as one emitted function both
@@ -47617,7 +47618,20 @@ static int an_lower_yielders(Compiler *c) {
          agree: a poly return is the one shape every consumer already handles,
          and it is what "the block answered something only the call site
          knows" has meant everywhere else. */
+    {
+      int placeholder = !m->lowered_carries_block_value && ty_is_unknown_or_void(m->ret);
       scope_set_ret(m, m->lowered_carries_block_value ? TY_POLY : TY_INT);
+      /* the TY_INT of a return nothing typed yet is a slot to declare, not
+         a value: the body's, once typed, replaces it (analyze_pass) */
+      if (placeholder) m->lowered_ret_open = 2;
+    }
+    /* A return not typed yet when the method was lowered follows the body
+       after (analyze_pass): a value typed only in the backstop rounds (an
+       empty `[]` memo) never reached it, and the C returned it through the
+       Enumerator of a blockless arm or the TY_INT slot above. A method
+       whose value comes out of a yield keeps its boxed carrier. */
+    if (ret_untyped && !m->lowered_carries_block_value && !m->lowered_ret_open)
+      m->lowered_ret_open = 1;
     if (!m->blk_param) m->blk_param = sp_xstrdup("__yblk__");
     LocalVar *yblk = scope_local_intern(m, m->blk_param);
     if (yblk) {

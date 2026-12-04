@@ -17816,6 +17816,17 @@ static int desugar_to_enum(Compiler *c) {
     if (self_recv && !ty_is_object(rt) && es && es->class_id >= 0 && !es->is_cmethod &&
         is_builtin_reopen(c->classes[es->class_id].name))
       reopen_ci = es->class_id;
+    /* ...and in the copy of a program's Integer method that call sites take
+       (`__int_m__N(__self, ...)`, desugar_builtin_scalar_defs), whose self
+       is the __self parameter: the helper is the Integer reopening's, when
+       the reopening defines one (`to_enum(:times)` calls the builtin) */
+    if (reopen_ci < 0 && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode &&
+        sp_streq(nt_str(nt, recv, "name"), "__self") && es && es->class_id < 0 && es->name &&
+        strncmp(es->name, "__int_", 6) == 0) {
+      int ic = comp_core_class(c, CORE_INTEGER);
+      char ihname[160]; snprintf(ihname, sizeof ihname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
+      if (ic >= 0 && call_target(c, id, ic, ihname, CT_METHODS, NULL) >= 0) reopen_ci = ic;
+    }
     if (ty_is_object(rt) || toplevel || reopen_ci >= 0) {
       char hname[160]; snprintf(hname, sizeof hname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
       int helper = toplevel ? call_target(c, id, -1, hname, CT_TOP, NULL)

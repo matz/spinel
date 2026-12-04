@@ -14805,6 +14805,13 @@ static void fwd_drop_spent_anon_block_param(Compiler *c, int id, int n0) {
   ms->yields = 1;
 }
 
+/* The String readers that list the elements, and with a block yield each
+   one in turn instead (String#chars, ...) */
+static int fwd_str_listing_iter(const char *name) {
+  static const char *const names[] = { "chars", "bytes", "lines", "codepoints", "grapheme_clusters", NULL };
+  for (int k = 0; names[k]; k++) if (sp_streq(name, names[k])) return 1;
+  return 0;
+}
 /* Is read id the operand of an `&` (a forward of the callable, or one a
    rewrite left behind, its call made into another node)? */
 static int fwd_is_block_arg_expr(Compiler *c, int id) {
@@ -16628,6 +16635,13 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 1;
       (void)dv; (void)dn;
       pty[0] = TY_POLY;   /* (the emitters bind the parameter boxed) */
+    }
+    else if (rt == TY_STRING && fwd_str_listing_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) {
+      /* String#chars, bytes, lines, codepoints and grapheme_clusters with a
+         block call it with each element and answer the receiver. Their
+         emitters run a literal block's body, and refused the `&b` form. */
+      arity = 1;
+      pty[0] = sp_streq(name, "bytes") || sp_streq(name, "codepoints") ? TY_INT : TY_STRING;
     }
     else if ((is_tap_alias(name)) &&
              rt != TY_UNKNOWN && !recv_may_reach_program_method(c, id, rt, name)) {

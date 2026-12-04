@@ -2314,12 +2314,6 @@ spinel: 1 refusal, nothing written
 == test/reject/string_encode_xml_option.rb [promote] rc=1
 spinel: test/reject/string_encode_xml_option.rb:5: String#encode with the xml: option
 spinel: 1 refusal, nothing written
-== test/reject/string_iter_block_argument.rb [default] rc=1
-spinel: test/reject/string_iter_block_argument.rb:7: unsupported a String iterator given its block as a block argument (&blk): write the block out, or use each_char / each_byte / each_line: node N (CallNode `bytes`) recv=StringNode/ty6 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/string_iter_block_argument.rb [promote] rc=1
-spinel: test/reject/string_iter_block_argument.rb:7: unsupported a String iterator given its block as a block argument (&blk): write the block out, or use each_char / each_byte / each_line: node N (CallNode `bytes`) recv=StringNode/ty6 argc=0
-spinel: 1 refusal, nothing written
 == test/reject/string_minus_argument_call.rb [default] rc=1
 spinel: test/reject/string_minus_argument_call.rb:4: undefined method '-' for an instance of String (NoMethodError)
 spinel: 1 refusal, nothing written

@@ -12371,19 +12371,20 @@ int is_builtin_reopen(const char *name) {
    every boxed block call each time they are built. */
 static unsigned char *g_breopen;
 static int g_breopen_n = -1;
-static unsigned g_breopen_gen;
+static unsigned g_breopen_gen, g_breopen_pgen;
 static const Compiler *g_breopen_c;
 int class_is_builtin_reopen(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
-  if (g_breopen_c != c || g_breopen_n != c->nclasses || g_breopen_gen != comp_class_shape_gen()) {
+  if (g_breopen_c != c || g_breopen_n != c->nclasses || g_breopen_gen != comp_class_shape_gen() ||
+      g_breopen_pgen != comp_class_path_gen()) {
     free(g_breopen);
     g_breopen = calloc((size_t)c->nclasses + 1, 1);
-    g_breopen_n = c->nclasses; g_breopen_gen = comp_class_shape_gen(); g_breopen_c = c;
+    g_breopen_n = c->nclasses; g_breopen_gen = comp_class_shape_gen(); g_breopen_pgen = comp_class_path_gen(); g_breopen_c = c;
   }
+  if (g_breopen && g_breopen[ci]) return g_breopen[ci] == 2;
   int yes = !comp_class_in_namespace(c, ci) && is_builtin_reopen(c->classes[ci].name);
-  if (!g_breopen) return yes;
-  if (!g_breopen[ci]) g_breopen[ci] = (unsigned char)(yes ? 2 : 1);
-  return g_breopen[ci] == 2;
+  if (g_breopen) g_breopen[ci] = (unsigned char)(yes ? 2 : 1);
+  return yes;
 }
 
 /* Returns 1 if n is a known built-in exception class name. */

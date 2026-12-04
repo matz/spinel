@@ -466,6 +466,14 @@ void class_pin_ivar_nilable(ClassInfo *ci, const char *name) {
   SP_VEC_ENSURE(ci->rbs_nil_ivars, ci->c_rbs_nil_ivars, ci->n_rbs_nil_ivars + 1, 4);
   ci->rbs_nil_ivars[ci->n_rbs_nil_ivars++] = sp_xstrdup(name);
 }
+static void class_unpin_ivar_nilable(ClassInfo *ci, const char *name) {
+  for (int i = 0; i < ci->n_rbs_nil_ivars; i++)
+    if (sp_streq(ci->rbs_nil_ivars[i], name)) {
+      free(ci->rbs_nil_ivars[i]);
+      ci->rbs_nil_ivars[i] = ci->rbs_nil_ivars[--ci->n_rbs_nil_ivars];
+      return;
+    }
+}
 
 /* Record an ivar's original RBS-declared type on `ci` so --strict-rbs can
    still judge assignments and layout drops after a pin gives way. cls says
@@ -985,7 +993,11 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
     int idx = comp_ivar_intern(ci, ivn, IVS_INST);
     ivar_set_type(ci, idx, t);
     class_pin_ivar(ci, ivn);
+    /* (a seed of the class's own that is not nilable refuses nil, where
+       the parent's nilable one was copied in first: `@io: IO` under a
+       parent's `@io: IO?`, an IO staying a typed slot either way) */
     if (t_nilable) class_pin_ivar_nilable(ci, ivn);
+    else class_unpin_ivar_nilable(ci, ivn);
     class_record_rbs_ivar(ci, ivn, t, 0);
     seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }

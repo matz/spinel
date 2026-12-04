@@ -88,13 +88,8 @@ typedef struct {
 typedef enum {
   RS_NONE,
   RS_HANDLE,     /* a variable's own handle: a local, an ivar, an ivar
-                    write; or the one a route hands on (a String
-                    conversion, a String Range's endpoint) */
-  RS_DEMANDED,   /* a call that renders the handle itself (a reader, a call
-                    answering its receiver) under a handle mark or demand */
-  RS_FRESH,      /* a String value wrapped in a fresh handle where one is
-                    demanded */
-  RS_SLOT_POLY   /* a handle-marked read of a slot that settled poly */
+                    write; or a static slot holding the handle */
+  RS_SLOT_POLY   /* a narrowed read of a String slot that settled poly */
 } ReprStrSrc;
 
 /* Where a local's value lives. */
@@ -104,8 +99,6 @@ typedef enum {
                     scope, read and written through *_cell_<name> */
 } ReprCell;
 
-/* Does the storage of r take a fresh handle formed from its byte result? */
-int repr_handle_apart(Repr r);
 /* Whether r carries a shared String handle representation (slot handle or
    non-boxed handle source). */
 static inline int repr_is_strbuf(Repr r) {
@@ -116,7 +109,6 @@ static inline int repr_is_strbuf(Repr r) {
    substitutions, RBS-mismatched seeds, and temporary const char * shadows. */
 static inline int repr_slot_is_handle(const Compiler *c, const LocalVar *lv) {
   if (!lv || lv->bytes_shadow) return 0;
-  if (lv->type == TY_STRBUF) return 1;
   if (lv->type != TY_STRING) return 0;
   if (lv->rbs_seeded && lv->rbs_type != TY_UNKNOWN && lv->rbs_type != TY_STRING) return 0;
   if (lv->owner >= 0 && lv->owner < c->nscopes) {
@@ -125,12 +117,8 @@ static inline int repr_slot_is_handle(const Compiler *c, const LocalVar *lv) {
   }
   return 1;
 }
-/* Storage TyKind of a slot/ivar/cvar (TY_STRBUF for sp_String * handle slots). */
-static inline TyKind repr_slot_ty(const Compiler *c, const LocalVar *lv) {
-  return repr_slot_is_handle(c, lv) ? TY_STRBUF : (lv ? lv->type : TY_UNKNOWN);
-}
-static inline TyKind repr_ivar_ty(TyKind t) { return t == TY_STRING ? TY_STRBUF : t; }
-static inline TyKind repr_cvar_ty(TyKind t) { return t == TY_STRING ? TY_STRBUF : t; }
+static inline int repr_ivar_is_handle(TyKind t) { return t == TY_STRING; }
+static inline int repr_cvar_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);
@@ -177,9 +165,9 @@ Repr repr_array_operand(Compiler *c, int node);
    slot idx, and of method scope sc's value. */
 Repr repr_of_ivar(const Compiler *c, int cid, int iv);
 Repr repr_of_cvar(const Compiler *c, int cid, int idx);
-TyKind repr_call_result_storage(TyKind result);
 TyKind repr_poly_result_slot(TyKind result);
-TyKind repr_method_ret_storage(const Scope *sc);
+TyKind repr_method_ret_ty(const Scope *sc);
+int repr_method_ret_is_handle(const Scope *sc);
 Repr repr_of_ret(const Compiler *c, const Scope *sc);
 /* repr_of_slot(c, lv).kind alone, without the rest (dyn_cls scans the
    classes): what inference asks of a global's or constant's slot on every
@@ -291,13 +279,17 @@ typedef enum {
 /* How emit_coerce may convert: hold as-is, or run a Ruby conversion. */
 enum { CO_HOLD, CO_CONVERT };
 /* the form emit_coerce stores `node` into a `slot` slot in (how: CO_HOLD
-   or CO_CONVERT) */
+   or CO_CONVERT); `_h` variants carry an explicit handle flag for TY_STRING */
+int repr_store_fits_h(Compiler *c, TyKind from, int from_h, TyKind to, int to_h);
 int repr_coerce_form(Compiler *c, int node, TyKind slot, int how);
+int repr_coerce_form_h(Compiler *c, int node, TyKind slot, int slot_h, int how);
 /* the same, with the kind of the value as stored (store_value_kind) through
    from_out: emit_coerce's plan */
 int repr_coerce_plan(Compiler *c, int node, TyKind slot, int how, TyKind *from_out);
+int repr_coerce_plan_h(Compiler *c, int node, TyKind slot, int slot_h, int how, TyKind *from_out, int *from_h_out);
 /* the form emit_coerce_text stores an already-rendered `from` value in */
 int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int how);
+int repr_coerce_text_form_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how);
 const char *repr_coerce_form_name(int form);
 
 /* Does local lv of scope s hold a String the rule shares (a slot whose type

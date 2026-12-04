@@ -317,16 +317,14 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
     /* (a String the share rule holds as a handle reads as its bytes: it
        fell to the TypeError below, `Integer($&)` held in a local under
        --int-overflow=promote) */
-    else if ((at == TY_STRING || at == TY_STRBUF) && repr_of(c, id).kind == RK_BOXED) {   /* promote mode: a Bignum past sp_int */
+    else if (at == TY_STRING && repr_of(c, id).kind == RK_BOXED) {   /* promote mode: a Bignum past sp_int */
       buf_puts(b, "sp_str_to_i_promote(");
-      if (at == TY_STRBUF) { buf_puts(b, "SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      else emit_expr(c, av[0], b);
+      emit_expr(c, av[0], b);
       buf_puts(b, ", 0, 1)");
     }
-    else if (at == TY_STRING || at == TY_STRBUF) {
+    else if (at == TY_STRING) {
       buf_puts(b, "sp_str_to_i_strict(");
-      if (at == TY_STRBUF) { buf_puts(b, "SP_STR_B("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
-      else emit_expr(c, av[0], b);
+      emit_expr(c, av[0], b);
       buf_puts(b, ")");
     }
     /* a Float truncates, and NaN or an infinity is CRuby's FloatDomainError
@@ -1526,7 +1524,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
      module the top level includes or main extends, as inference asks), and
      Kernel.`("cmd"), and self's in a poly self dispatch's builtin default */
   if (sp_streq(name, "`") && nt_kind(nt, argv[0]) != NK_SplatNode &&
-      (infer_type(c, argv[0]) == TY_STRING || infer_type(c, argv[0]) == TY_STRBUF) &&
+      comp_ntype(c, argv[0]) == TY_STRING &&
       (recv < 0 ? call_target(c, id, -1, name, CT_INCLUDED, NULL) < 0
                 : an_kernel_backtick_recv(c, id, recv, 0, g_poly_builtin_arm && g_pd_skip == id))) {
     /* self in the default can be a BasicObject subclass's instance, which
@@ -1714,14 +1712,14 @@ static void emit_env_str(Compiler *c, int v, int value, Buf *b) {
   if (env_str_checked(c, v)) buf_printf(b, ", %d)", value);
 }
 /* The ordinary operand holders keep both Ruby objects through the write. */
-static void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind face, Buf *b) {
+static void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind face, int face_h, Buf *b) {
   buf_puts(b, "({ ");
   int key = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
   int value = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);
-  if (face == TY_STRBUF) buf_puts(b, "sp_strface_h_box(");
+  if (face == TY_STRING && face_h) buf_puts(b, "sp_strface_h_box(");
   else if (face == TY_STRING) buf_puts(b, "sp_strface_b_box(");
   buf_printf(b, "sp_env_aset(_t%d, _t%d, %d)%s; })", key, value, nt_attr_write(c->nt, id),
-             face == TY_STRBUF || face == TY_STRING ? ")" : "");
+             face == TY_STRING ? ")" : "");
 }
 /* The value ENV.delete(k)'s literal block answers when k is unset: its
    last statement (codegen_internal.h; repr_call_returns_handle asks it) */
@@ -1765,7 +1763,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       const char *enm = nt_str(nt, id, "name");
       int eac = 0; const int *eav = call_args(nt, id, &eac);
       if (enm && eac == 2 && is_store_alias(enm)) {
-        emit_env_store_value(c, id, eav, repr_of(c, id).kind == RK_BOXED ? TY_POLY : TY_STRING, b);
+        emit_env_store_value(c, id, eav, repr_of(c, id).kind == RK_BOXED ? TY_POLY : TY_STRING, 0, b);
         return 1;
       }
       /* scalar keys to these readers raise TypeError. */
@@ -1930,7 +1928,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                analyzed type (it may not be a declared local here) */
             LocalVar *dlv = scope_local(comp_scope_of(c, id), dp0);
             TyKind dpt = dlv ? dlv->type : TY_STRING;
-            if (dpt != TY_STRING && dpt != TY_STRBUF && dpt != TY_POLY)
+            if (dpt != TY_STRING && dpt != TY_POLY)
               unsupported_feature(c, id, "ENV.delete is not supported: its block parameter cannot carry the String key; see docs/limitations.md");
             if (repr_of_slot(c, dlv).handle) {
               if (!key_handle && !key_new && nt_kind(nt, eav[0]) != NK_StringNode) buf_printf(b, "SP_GC_ROOT(_t%d); ", t1);
@@ -2014,7 +2012,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* the default is an argument: it evaluates whether or not the
            variable is set, before the lookup */
         if (argc >= 2) {
-          buf_puts(b, "; "); emit_ctype(c, fhandle ? TY_STRBUF : fpoly ? TY_POLY : TY_STRING, b);
+          buf_puts(b, "; "); emit_ctype_h(c, fpoly ? TY_POLY : TY_STRING, fhandle, b);
           buf_printf(b, " _t%d = ", td);
           if (fhandle) emit_strbuf_handle_of(c, argv[1], b);
           else if (fpoly) emit_boxed(c, argv[1], b);
@@ -2024,7 +2022,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* the name is checked after the default evaluates, as CRuby does */
         buf_printf(b, "; const char *_t%d = getenv(%s%s_t%d%s%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
                    "SP_STR_B(", tky, ")", env_str_checked(c, argv[0]) ? ", 0)" : "");
-        emit_ctype(c, fhandle ? TY_STRBUF : fpoly ? TY_POLY : TY_STRING, b);
+        emit_ctype_h(c, fpoly ? TY_POLY : TY_STRING, fhandle, b);
         buf_printf(b, " _t%d = _t%d ? ", tv, tk);
         if (fhandle) buf_printf(b, "sp_String_new_shared(sp_env_str(_t%d)) : ", tk);
         else if (fpoly) buf_printf(b, "sp_box_str_new(sp_env_str(_t%d)) : ", tk);

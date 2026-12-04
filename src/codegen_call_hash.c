@@ -213,7 +213,6 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
      coerced to its name; that was an older Hash.new{} model (#4531). */
   if (!ty_is_untyped(hash_kt) &&
       arg_ktr.kind != RK_BOXED && arg_kt != TY_UNKNOWN && arg_kt != hash_kt &&
-      !(hash_kt == TY_STRING && arg_kt == TY_STRBUF) &&
       !hash_bigint_key(c, argv[0], hash_kt) &&
       !hash_nil_key_stored(c, argv[0], hash_kt)) {
     TyKind vt = ty_hash_val(rt);
@@ -388,7 +387,7 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
   /* (a String value is read as the Hash holds it, the handle: its miss
      arm is the handle's NULL, so the conditional keeps the handle's type) */
   const char *miss_v = vo ? "sp_oint_nil()" : vt == TY_POLY ? "sp_box_nil()" :
-                       typed_elem_held(rt) == TY_STRBUF ? "(sp_String *)NULL" : default_value_from_compiler(c, vt);
+                       typed_elem_is_handle(rt) ? "(sp_String *)NULL" : default_value_from_compiler(c, vt);
   int th = ++g_tmp, tk = ++g_tmp;
   char keytmp[32], htmp[32];
   snprintf(keytmp, sizeof keytmp, "_t%d", tk);
@@ -475,7 +474,7 @@ static void emit_hash_recv_named(Compiler *c, const BopCtx *x, Buf *b) {
    (elem_held), and an Integer value carries its nil where analyze marked
    the Hash as able to hold one (hash_vals_nullable, DESIGN.md D3b-ii). */
 static int hash_typed_val_may_nil(Compiler *c, int recv, TyKind rt) {
-  return typed_elem_held(rt) == TY_STRBUF || hash_int_vals_nil(c, recv, rt);
+  return typed_elem_is_handle(rt) || hash_int_vals_nil(c, recv, rt);
 }
 /* The loop body copying each pair of such a Hash _t<th> (kind rt) whose
    value is not nil into _t<tf>, at the walk's index _t<ti> */
@@ -678,7 +677,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     else {
       buf_printf(b, " if (_t%d) { _t%d->default_nil = 0; _t%d->default_v = ", t, t, t);
       if (held && at == TY_POLY) buf_printf(b, "sp_poly_hval_i(%s)", av);
-      else if (str_default) emit_coerce_text(c, argv[0], TY_STRBUF, TY_INT, CO_HOLD, av, "a Hash default", b);
+      else if (str_default) emit_coerce_text_h(c, argv[0], TY_STRING, 1, TY_INT, 0, CO_HOLD, av, "a Hash default", b);
       else if (held) emit_coerce_text(c, argv[0], at, TY_INT, CO_HOLD, av, "a Hash default", b);
       else emit_coerce(c, argv[0], TY_INT, CO_HOLD, "a Hash default", b);
       buf_puts(b, "; }");
@@ -810,9 +809,10 @@ int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b) {
        entries), the call's answer that handle or its bytes
        (typed_elem_read_open) */
     TyKind ht = typed_elem_held(rt);
+    int hh = typed_elem_is_handle(rt);
     buf_printf(b, "; %s _t%d = sp_%sHash_has_key%s(_t%d, _t%d) ? sp_%sHash_get%s%s(_t%d, _t%d) : %s;",
-               c_type_name(ht), tv, hn, ks, th, tk, hn, ks, typed_elem_store_sfx(rt), th, tk,
-               vt == TY_POLY ? "sp_box_nil()" : ht == TY_STRBUF ? "NULL" : default_value_from_compiler(c, vt));
+               c_type_name_h(ht, hh), tv, hn, ks, th, tk, hn, ks, typed_elem_store_sfx(rt), th, tk,
+               vt == TY_POLY ? "sp_box_nil()" : hh ? "NULL" : default_value_from_compiler(c, vt));
   }
   buf_printf(b, " sp_%sHash_delete%s(_t%d, _t%d); ", hn, rt == TY_STR_POLY_HASH ? "_bytes" : ks, th, tk);
   if (vt == TY_INT) { oint_open(c, x->id, TY_INT, b); buf_printf(b, "_t%d", tv); oint_close(c, x->id, b); buf_puts(b, "; })"); }
@@ -949,7 +949,7 @@ int emit_op_hash_nil_recv(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_hash_has_value(Compiler *c, int recv, int arg, TyKind rt, const char *hn, int poly,
                         const char *name, Buf *b) {
   int guard = !recv_never_nil(c, recv);
-  int string_values = !poly && typed_elem_held(rt) == TY_STRBUF;
+  int string_values = !poly && typed_elem_is_handle(rt);
   int root = operand_may_allocate(c, arg);
   if (guard || (string_values && (root || order_runs_code(c, recv) || order_runs_code(c, arg)))) {
     Buf rx = expr_buf(c, recv);

@@ -24458,13 +24458,6 @@ static int ctor_writes_ivar(Compiler *c, int ci, const char *ivname) {
   return 0;
 }
 
-/* Shared-mutable strings, phase 3 (#3227): a container STORE (array/hash
-   literal element, `arr << s`, `arr[i] = s`) or an `equal?` argument of an
-   in-place-mutated string local promotes it to a shared TY_STRBUF handle
-   DURING the fixpoint, and marks that read in c->strbuf_box so infer types
-   it TY_STRBUF (the container then unifies to a poly variant and emit_boxed
-   wraps the sp_String* as SP_BUILTIN_STRBUF). Unmarked reads of the same
-   local keep demoting to TY_STRING, so ordinary consumers are unchanged. */
 /* Both mutation probes below ask "over EVERY call whose receiver names this
    local (or this ivar), was it mutated in place?" -- and the promotion asks
    them per candidate, from inside whole-table walks, so a probe that rescans
@@ -25967,10 +25960,7 @@ static int narrow_params_from_arrays(Compiler *c) {
           LocalVar *lv = ls ? scope_local(ls, ln) : NULL;
           TyKind lt = lv ? lv->type : TY_UNKNOWN;
           /* only a type an ELEMENT READ can hand back -- the kinds `ec` above
-             produces. Any concrete type is not enough: TY_STRBUF is a storage
-             refinement a mutable-string local carries without coming from an
-             element, and narrowing the parameter to it declares an sp_String *
-             where the ordinary local read hands a const char *. */
+             produces. */
           if (!lv || !(lt == TY_INT || lt == TY_FLOAT || lt == TY_STRING ||
                        ty_is_num_array(lt) || ty_is_object(lt)))
             { ok[slot] = 0; continue; }

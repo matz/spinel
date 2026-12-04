@@ -39,6 +39,7 @@ typedef struct {
   int pos_argc;
   const int *atmp;
   const TyKind *atmp_ty;
+  const unsigned char *atmp_h;
   const PolyKw *kw;
   /* per positional, the temp holding the handle its String variable had
      when the argument ran, or 0 (emit_poly_shared_arg) */
@@ -55,19 +56,20 @@ typedef struct {
   TyKind ret;
   const int *argv, *atmp, *htmp;
   const TyKind *atmp_ty;
+  const unsigned char *atmp_h;
   const PolyKw *kw;
   const struct PolyPlan_s *plan;   /* the dispatch's plan (cplan_poly_arms) */
 } PolyUserArgs;
 void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, Buf *b);
 void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L, const PolyArgs *A, const char *selfd, const char *lead, Buf *pre, Buf *cb);
-int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int *argv, const int *atmp, const TyKind *atmp_ty, int tv, Buf *cb, TyKind *mret);
-int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, TyKind ret, int so, int tr, int is_setter_val, Buf *b);
+int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int *argv, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, Buf *cb, TyKind *mret, int *mret_h);
+int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, int mret_h, TyKind ret, int so, int tr, int is_setter_val, Buf *b);
 int  poly_arm_count(Compiler *c, Scope *m, int kwh, int pos_argc, int splat, char *exp, size_t n);
 int  poly_kw_splat_ok(Compiler *c, int el);
 int  poly_kw_any_key(Compiler *c, int kwh);
 int  obj_class_unrelated(Compiler *c, int a, int b);
 int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int *argv,
-                          const TyKind *atmp_ty, TyKind *mret);
+                          const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind *mret, int *mret_h);
 int  emit_poly_user_arm_n(Compiler *c, int id, int k, const char *call, TyKind mret, Scope *ms, TyKind ret,
                           int tr, int so, int is_setter_val, Buf *b);
 /* The temp a String dispatch whose answer a pickup takes keeps a user arm's
@@ -106,6 +108,7 @@ typedef struct {
   int argc, pos_argc;
   const int *argv, *atmp;
   const TyKind *atmp_ty;
+  const unsigned char *atmp_h;
   int kwall, kwn;
   const int *kwels, *kwtmp;
   const TyKind *kwty;
@@ -135,10 +138,10 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
                           int is_fetch, int blk_tmp2, int is_setter_val, Buf *b);
 int  poly_num_arm(const char *name, int argc);
 void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
-                            const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, int done,
+                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, int done,
                             Buf *b);
-int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty, int tv, int tr, int blk_tmp2, Buf *b);
-int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b);
+int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, int tr, int blk_tmp2, Buf *b);
+int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b);
 void emit_kwh_pos_hash(Compiler *c, const PolyKw *kw, int boxed, Buf *out);
 /* May an arm whose parameter of type `kpt` receives the collapsed keyword
    hash stay in the dispatch? The hash is the dispatch's own kind (a
@@ -154,21 +157,21 @@ static inline int kwh_param_fits(TyKind kpt, int kwall_any) {
 }
 int poly_call_blk_proc(Compiler *c, int id, int have);
 int  emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa, const int *atmp,
-                                      const TyKind *atmp_ty, int st, const char *kwpos, int blk,
+                                      const TyKind *atmp_ty, const unsigned char *atmp_h, int st, const char *kwpos, int blk,
                                       int tv, int tr, TyKind ret, Buf *b);
 void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                         int tv, int tr, Buf *b);
 void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                             int tv, int tr, int blk_tmp0, Buf *b);
 int  emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
-                               const int *atmp, const TyKind *atmp_ty, const char *guard,
+                               const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const char *guard,
                                int tv, int tr, TyKind ret, int kwpos, int tblk, Buf *b);
 int  emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
-                                const int *atmp, const TyKind *atmp_ty, const int *htmp,
+                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const int *htmp,
                                 const PolyKw *kw, int tv, int tr, TyKind ret, int blk_tmp, Buf *b);
 void emit_builtin_len_cases(Buf *b, int tr, int tv, const char *open, const char *close);
-int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, int label, Buf *b);
-int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b);
+int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, int label, Buf *b);
+int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b);
 int emit_poly_pred_value(Compiler *c, int id, const char *tvref, const char *argref, Buf *b);
 void emit_poly_enum_for(Compiler *c, const char *val, Buf *b);
 void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps,

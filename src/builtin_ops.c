@@ -3646,15 +3646,14 @@ TyKind bop_family_of(TyKind rt) {
 /* the flags of the row a call on a receiver of kind rt finds, the Array and
    Hash kinds through their family's rows */
 static unsigned bop_call_flags(TyKind rt, const char *name, int argc, int has_block) {
-  const BuiltinOp *op = bop_find(rt == TY_STRBUF ? TY_STRING : bop_family_of(rt), name, argc, has_block);
+  const BuiltinOp *op = bop_find(bop_family_of(rt), name, argc, has_block);
   return op ? op->flags : 0;
 }
 
 /* Does a row take a call of name and argc arguments on a receiver of kind rt,
-   its Array or Hash variant through the family's rows, a String buffer as a
-   String? */
+   its Array or Hash variant through the family's rows? */
 int bop_row_takes(TyKind rt, const char *name, int argc, int has_block) {
-  return bop_find(rt == TY_STRBUF ? TY_STRING : bop_family_of(rt), name, argc, has_block) != NULL;
+  return bop_find(bop_family_of(rt), name, argc, has_block) != NULL;
 }
 
 int bop_answers_self(TyKind rt, const char *name, int argc, int has_block) {
@@ -4719,7 +4718,6 @@ static unsigned bop_poly_nil_mask(const char *name) {
 }
 
 static TyKind bop_nil_family(TyKind rt) {
-  if (rt == TY_STRBUF) return TY_STRING;
   if (rt == TY_ARGF) return TY_IO;
   if (ty_is_array(rt) || ty_is_obj_array(rt)) return BOP_ANY_ARRAY;
   if (ty_is_hash(rt)) return BOP_ANY_HASH;

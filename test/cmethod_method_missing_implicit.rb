@@ -61,3 +61,26 @@ p Mod.anything(1, 2, 3)
     puts "#{tag}: #{e.message} | #{e.name.inspect} | #{e.args.inspect} | #{e.receiver.inspect}"
   end
 end
+
+# a class-side accessor is no def, and still answers before the hook, on the
+# class and on one below it
+class Keep
+  class << self
+    attr_reader :token
+    attr_accessor :level
+  end
+  @token = 7
+  def self.method_missing(name, *args) = [:hook, name]
+end
+class KeepSub < Keep
+end
+Keep.level = 3
+p [Keep.token, Keep.level, KeepSub.token, Keep.other]
+
+# a module has no new: the hook takes it, where Module's own methods stay its
+module Maker
+  def self.method_missing(name, *args) = [:made, name, args]
+end
+p Maker.new
+p Maker.new(1)
+p Maker.name

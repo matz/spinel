@@ -15256,6 +15256,7 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
   int noblk = nt_clone_subtree(nt, id);
   if (noblk < 0) return;
   nt_node_set_ref(nt, noblk, "block", -1);
+  an_blockless_arm_name(nt, noblk, id);
   int ifn = nt_new_node(nt, "IfNode");
   int pred = cx >= 0 ? cx : nt_new_node(nt, "CallNode");
   int then = nt_new_node(nt, "StatementsNode");
@@ -16602,6 +16603,12 @@ int desugar_value_callable_forwards(Compiler *c) {
     int blockless_form = rt == TY_STRING || rt == TY_IO ||
                          ((ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY) &&
                           builtin_enum_name_index(name) < 0) ||
+                         /* (each_with_index is written in Ruby too, but a typed
+                            Array's or Range's blockless one has its own arm,
+                            whose Enumerator keeps its receiver and name; not a super into
+                            the builtin, which its subclass's method answers for) */
+                         ((ty_is_array(rt) || rt == TY_RANGE) && sp_streq(name, "each_with_index") &&
+                          !an_enum_prog_method(c, name) && !cplan_builtin_call(c, id)) ||
                          fwd_array_new_call(nt, id);
     if (blk_nilable && !blockless_form) continue;
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array
@@ -23462,6 +23469,7 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
       for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); kb[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
       int without = spl_arm(nt, id, recv, kb, k, -1);
       spl_keep_send_rule(nt, id, without);
+      an_blockless_arm_name(nt, without, id);
       arm = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
     }
     int kn = hwi_new_int(nt, k);
@@ -23560,6 +23568,13 @@ int desugar_match_block(Compiler *c) {
     changed = 1;
   }
   return changed;
+}
+/* The blockless arm `arm` made of call id, which had a block: a name the
+   block form was renamed to (find_all to select, each_entry to each) goes
+   back to the one written, whose blockless Enumerator says it. */
+void an_blockless_arm_name(NodeTable *nt, int arm, int id) {
+  const char *w = nt_str(nt, id, "written_name");
+  if (w && arm >= 0) nt_node_set_str(nt, arm, "name", w);
 }
 /* Is call id's block `&block`, the enclosing method's own block parameter
    (nil where the method's caller gave none)? */

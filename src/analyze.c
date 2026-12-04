@@ -14174,6 +14174,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             erecv_enum = 1;
         }
         if (erecv_enum) nt_node_set_int(nt, id, "enum_self_result", erecv);
+        nt_node_set_str(nt, id, "written_name", "each_entry");   /* (an_blockless_arm_name) */
         nt_node_set_str(nt, id, "name", "each");
         *changed = 1;
         return 1;   /* `nm` was the name just replaced (freed): the arms below read it */
@@ -14843,6 +14844,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       nt_node_set_str(nt, id, "name", "select");
       /* a blockless one's Enumerator still says find_all */
       if (nt_ref(nt, id, "block") < 0) nt_node_set_str(nt, id, "enum_label", "find_all");
+      else nt_node_set_str(nt, id, "written_name", "find_all");   /* (an_blockless_arm_name) */
       *changed = 1;
       return 1;
     }
@@ -39454,6 +39456,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     else if (own_blk && nt_ref(nt, cl, "block") >= 0) {
       int bare = nt_clone_subtree(nt, cl);
       nt_node_set_ref(nt, bare, "block", -1);
+      an_blockless_arm_name(nt, bare, id);
       cl = sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
     }
     int ard = splat_operand_read(c, nt, anm, adepth, aview);

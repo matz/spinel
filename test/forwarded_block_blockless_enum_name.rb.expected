@@ -1,0 +1,12 @@
+#<Enumerator: [3, 1, 2]:each_with_index>
+[3, 1, 2]
+#<Enumerator: 1..4:each_with_index>
+#<Enumerator: [3, 1, 2]:find_all>
+[3, 2]
+#<Enumerator: 1..4:each_entry>
+1..4
+#<Enumerator: [3, 1, 2]:each_with_index>
+[[3, 0], [1, 1], [2, 2]]
+#<Enumerator: [3, 1, 2]:find_all>
+#<Enumerator: 1..4:each_entry>
+[1, 2, 3]

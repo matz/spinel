@@ -4653,9 +4653,15 @@ static SP_INLINE int sp_poly_sizeless_builtin(sp_RbVal v) {
     default: return 0;
   }
 }
+static int sp_poly_root_defines(const char *m);   /* defined below */
 static SP_INLINE sp_RbVal sp_poly_coll_chk(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT ||
       v.tag == SP_TAG_BIGINT || v.tag == SP_TAG_BOOL)
+    sp_raise_poly_nomethod(m, v);
+  /* a Class value has none of these either (its class's own method is
+     dispatched before this), except Module#include? and a class's [] (Hash[],
+     Array[]), and a name a reopened Object or Kernel defines */
+  if (v.tag == SP_TAG_CLASS && strcmp(m, "include?") != 0 && strcmp(m, "[]") != 0 && !sp_poly_root_defines(m))
     sp_raise_poly_nomethod(m, v);
   return v;
 }

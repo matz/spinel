@@ -45944,12 +45944,14 @@ static int renarrow_resets_floor(Compiler *c, int x) {
 
 /* The slot types a re-narrow pass starts from, kept when it resets a site
    floor, so the pass can be taken back if the floor turns out to hold for a
-   reason of its own (#13615) */
+   reason of its own (#13615). The narrowed-array pins go with them: a write
+   the pass re-derives can drop a pin (lv_put_pin_back), and the type put
+   back without it re-derives as the general Array. */
 typedef struct {
   int ncls, nsc, nsite;
   TyKind **iv; unsigned char **ivw; int *niv;
-  TyKind *ret; SlotWhy *rwhy;
-  int *nlv; TyKind **lt; SlotWhy **lw; TyKind **lj;
+  TyKind *ret, *rpin; SlotWhy *rwhy;
+  int *nlv; TyKind **lt; SlotWhy **lw; TyKind **lj, **lpin;
   TyKind *sk; int *sws, *swn;
 } RenarrowSnap;
 
@@ -45969,20 +45971,24 @@ static void renarrow_snap_take(Compiler *c, RenarrowSnap *sn) {
     }
   }
   sn->ret = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)sn->nsc + 1));
+  sn->rpin = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)sn->nsc + 1));
   sn->rwhy = (SlotWhy *)sp_xmalloc(sizeof(SlotWhy) * ((size_t)sn->nsc + 1));
   sn->nlv = (int *)sp_xcalloc((size_t)sn->nsc + 1, sizeof(int));
   sn->lt = (TyKind **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(TyKind *));
   sn->lw = (SlotWhy **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(SlotWhy *));
   sn->lj = (TyKind **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(TyKind *));
+  sn->lpin = (TyKind **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(TyKind *));
   for (int s = 0; s < sn->nsc; s++) {
     Scope *sc = &c->scopes[s];
-    sn->ret[s] = sc->ret; sn->rwhy[s] = sc->ret_why;
+    sn->ret[s] = sc->ret; sn->rwhy[s] = sc->ret_why; sn->rpin[s] = sc->ret_oa_pin;
     int n = sn->nlv[s] = sc->nlocals;
     sn->lt[s] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
     sn->lw[s] = (SlotWhy *)sp_xmalloc(sizeof(SlotWhy) * ((size_t)n + 1));
     sn->lj[s] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
+    sn->lpin[s] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
     for (int i = 0; i < n; i++) {
       sn->lt[s][i] = sc->locals[i].type; sn->lw[s][i] = sc->locals[i].why; sn->lj[s][i] = sc->locals[i].ctr_join;
+      sn->lpin[s][i] = sc->locals[i].oa_pin;
     }
   }
   sn->sk = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)sn->nsite + 1));
@@ -46003,10 +46009,11 @@ static void renarrow_snap_restore(Compiler *c, const RenarrowSnap *sn) {
   }
   for (int s = 0; s < sn->nsc && s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    scope_set_ret(sc, sn->ret[s]); sc->ret_why = sn->rwhy[s];
+    scope_set_ret(sc, sn->ret[s]); sc->ret_why = sn->rwhy[s]; sc->ret_oa_pin = sn->rpin[s];
     for (int i = 0; i < sn->nlv[s] && i < sc->nlocals; i++) {
       LocalVar *lv = &sc->locals[i];
       lv_set_storage_type(lv, sn->lt[s][i]); lv->why = sn->lw[s][i]; lv->ctr_join = sn->lj[s][i];
+      lv->oa_pin = sn->lpin[s][i];
     }
   }
   for (int x = 0; x < sn->nsite && x < c->nctr_site; x++) {
@@ -46070,9 +46077,9 @@ static int renarrow_snap_boxed(Compiler *c, const RenarrowSnap *sn) {
 
 static void renarrow_snap_free(RenarrowSnap *sn) {
   for (int ci = 0; ci < sn->ncls; ci++) { free(sn->iv[ci]); free(sn->ivw[ci]); }
-  for (int s = 0; s < sn->nsc; s++) { free(sn->lt[s]); free(sn->lw[s]); free(sn->lj[s]); }
-  free(sn->iv); free(sn->ivw); free(sn->niv); free(sn->ret); free(sn->rwhy);
-  free(sn->nlv); free(sn->lt); free(sn->lw); free(sn->lj); free(sn->sk); free(sn->sws); free(sn->swn);
+  for (int s = 0; s < sn->nsc; s++) { free(sn->lt[s]); free(sn->lw[s]); free(sn->lj[s]); free(sn->lpin[s]); }
+  free(sn->iv); free(sn->ivw); free(sn->niv); free(sn->ret); free(sn->rpin); free(sn->rwhy);
+  free(sn->nlv); free(sn->lt); free(sn->lw); free(sn->lj); free(sn->lpin); free(sn->sk); free(sn->sws); free(sn->swn);
 }
 
 static void an_phase_infer_fixpoint(Compiler *c) {

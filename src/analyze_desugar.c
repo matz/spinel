@@ -34257,6 +34257,19 @@ static int mm_set_intersects_bits(const ClsSet *s, const unsigned long long *bit
   }
   return 0;
 }
+/* Does class k's class side answer nm by an accessor rather than a def (`class << self; attr_reader :token`,
+   a singleton class ivar's reader, their writers for a name's base), on k or a class above it? An accessor is
+   no def scope, which comp_cmethod_in_chain alone would miss. */
+static int cmethod_chain_has_accessor(Compiler *c, int k, const char *nm) {
+  char wbase[256]; wbase[0] = '\0';
+  int is_wr = setter_base_name(nm, wbase, sizeof wbase);
+  for (int cid = k; cid >= 0 && cid < c->nclasses; cid = c->classes[cid].parent) {
+    ClassInfo *ci = &c->classes[cid];
+    if (comp_is_sg_reader(ci, nm) || comp_is_sg_civ(ci, nm)) return 1;
+    if (is_wr && (comp_is_sg_writer(ci, wbase) || comp_is_sg_civ(ci, wbase))) return 1;
+  }
+  return 0;
+}
 /* `K.m(a)` on a class or module K of the program whose class-method chain
    has no m but a method_missing of its own: `K.method_missing(:m, a)`, as
    CRuby's dispatch has it (its super, in the hook, raises the NoMethodError
@@ -34280,10 +34293,15 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     /* (an assignment `K.x = v` answers v, not the hook: it keeps its refusal until it is held and reread as
        the instance pass holds one) */
     if (nt_int(nt, id, "attr_write", 0)) continue;
-    if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_module_method_known(nm)) continue;
+    if (is_method_missing_method(nm) || builtin_object_method_known(nm)) continue;
     int k = const_node_class_index(c, r);
     if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) continue;
-    if (comp_cmethod_in_chain(c, k, nm, NULL) >= 0) continue;
+    /* a name the receiver's own kind answers is the builtin's: Module's for a module, Class's for a class
+       (`K.new`, `M.name`); a module has no `new`, so `M.new` reaches the hook, as in CRuby */
+    { const char *own = NULL;
+      if (comp_class_is_module(c, &c->classes[k]) ? core_method_vis("Module", nm, 1, &own) > 0
+                                                  : builtin_module_method_known(nm)) continue; }
+    if (comp_cmethod_in_chain(c, k, nm, NULL) >= 0 || cmethod_chain_has_accessor(c, k, nm)) continue;
     if (comp_cmethod_in_chain(c, k, "method_missing", NULL) < 0) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;

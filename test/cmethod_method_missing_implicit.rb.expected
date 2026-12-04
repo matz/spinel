@@ -10,3 +10,7 @@ true
 builtins: undefined method 'nope' for class Builtins | :nope | [] | Builtins
 sub: undefined method 'nope' for class Sub | :nope | [1] | Sub
 own: undefined method 'b' for class Own | :b | [] | Own
+[7, 3, nil, [:hook, :other]]
+[:made, :new, []]
+[:made, :new, [1]]
+"Maker"

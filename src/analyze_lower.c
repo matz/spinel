@@ -698,18 +698,28 @@ int lower_row_once(Compiler *c, int row) {
 /* One row's visit at one node, after the stage: a pass that makes the row's
    shape at a node it rewrites asks the row there, not over the program
    (desugar_public_send_recv retargets `r.send(:max, n) { }` to the max(n)
-   desugar_enum_chain_shapes lowers). Answers whether the table changed. */
+   desugar_enum_chain_shapes lowers). Answers whether the table changed.
+   The stage runs before the scopes are made, and this after: the nodes the
+   visit makes take the node's scope, and a local one of them writes is
+   declared there (max(n) { cmp } holds its count in a local of its own). */
 int lower_row_visit_at(Compiler *c, int row, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   const Lowering *w = &lowerings[row];
   LowerCtx lc;
   lower_begin(c, &lc);
   lc.check = 0;
-  lc.n0 = nt->count;
+  int base = nt->count;
+  lc.n0 = base;
+  comp_grow_node_arrays(c);
+  int sc = c->nscope[id];
   unsigned long edits = nt->edits;
   const char *was = nt_set_pass(nt, w->name);
   w->visit(c, &lc, id);
-  comp_grow_node_arrays(c);
+  comp_stamp_new_scope(c, base, sc);
+  if (sc >= 0 && sc < c->nscopes)
+    for (int j = base; j < nt->count; j++)
+      if (nt_kind(nt, j) == NK_LocalVariableWriteNode && nt_str(nt, j, "name"))
+        scope_local_intern(&c->scopes[sc], nt_str(nt, j, "name"));
   nt_set_pass(nt, was);
   lower_release(&lc);
   return nt->edits != edits;

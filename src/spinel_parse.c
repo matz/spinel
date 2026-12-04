@@ -6979,11 +6979,7 @@ NodeTable *sp_parse_file(const char *source_file, const char *argv0) {
    "(eval at FILE:LINE)" by default, FILE being what `__FILE__` answers at
    the site; each node's display line/file maps to the site's line and file.
    The table's source_file is the path. */
-NodeTable *sp_parse_snippet(const char *src) {
-  if (!src || !sp_snippet_graftable(src)) return NULL;
-  return sp_parse_snippet_in(src, NULL);
-}
-NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
+static NodeTable *sp_parse_snippet_impl(const char *src, const SnipFrame *f, int check_graftable) {
   if (!src || (f && (f->line < 1 || f->line > INT32_MAX))) return NULL;
   SpFlatCtx saved = g_flat;
   g_flat = (SpFlatCtx){
@@ -7022,7 +7018,7 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
   pm_parser_t parser;
   pm_parser_init(&parser, (const uint8_t *)src, strlen(src), &opts);
   pm_node_t *root = pm_parse(&parser);
-  if (parser.error_list.size == 0) {
+  if (parser.error_list.size == 0 && (!check_graftable || sp_snippet_graftable(&parser, root))) {
     g_parser = &parser;
     out_nt = nt_new_table(); node_counter = 0;
     for (int i = 0; f && i < f->nscopes; i++) decl_push(-1);   /* the host's scopes: no decl */
@@ -7053,4 +7049,10 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
   free(path);
   g_flat = saved;
   return res;
+}
+NodeTable *sp_parse_snippet(const char *src) {
+  return sp_parse_snippet_impl(src, NULL, 1);
+}
+NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f) {
+  return sp_parse_snippet_impl(src, f, 0);
 }

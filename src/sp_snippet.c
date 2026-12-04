@@ -53,19 +53,9 @@ static bool sp_snippet_visit(const pm_node_t *n, void *data) {
     return true;
   }
 }
-/* 1 when `src` parses and reads the same spliced into the body (above) */
-static int sp_snippet_graftable(const char *src) {
-  if (!src) return 0;
-  pm_parser_t parser;
-  sp_pm_parser_init(&parser, src, strlen(src), NULL);
-  pm_node_t *root = pm_parse(&parser);
-  int ok = parser.error_list.size == 0;
-  if (ok) {
-    SpSnipScan s = { &parser, 0, 0 };
-    pm_visit_node(root, sp_snippet_visit, &s);
-    ok = !s.bad;
-  }
-  pm_node_destroy(&parser, root);
-  pm_parser_free(&parser);
-  return ok;
+/* 1 when parsed `root` reads the same spliced into the body (above) */
+static int sp_snippet_graftable(const pm_parser_t *parser, const pm_node_t *root) {
+  SpSnipScan s = { parser, 0, 0 };
+  pm_visit_node(root, sp_snippet_visit, &s);
+  return !s.bad;
 }

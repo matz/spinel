@@ -1,0 +1,11 @@
+true
+true
+"wrong number of arguments (given 0, expected 2+)"
+"wrong number of arguments (given 1, expected 2+)"
+true
+true
+"wrong number of arguments (given 0, expected 2+)"
+"wrong number of arguments (given 0, expected 2+)"
+side
+true
+[true, 2]

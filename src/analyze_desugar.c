@@ -7655,11 +7655,11 @@ static void nt_reset_keeping_arm(NodeTable *nt, int id, const char *kind) {
 static int cvb_builtin_takes(const char *bn, const char *m) {
   return builtin_cmethod_known(bn, m) && (is_builtin_module_name(bn) || !builtin_instance_method_known(bn, m));
 }
-/* The receivers cvb_split takes: a value read or made, not a constant
-   (its call is the class's own) nor self */
+/* The receivers cvb_split takes: a value read or made (a sequence's,
+   `(f; m)`, too), not a constant (its call is the class's own) nor self */
 static int cvb_recv_kind(NodeKind k) {
   return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
-         k == NK_ClassVariableReadNode || k == NK_CallNode;
+         k == NK_ClassVariableReadNode || k == NK_CallNode || k == NK_ParenthesesNode;
 }
 /* No class value answers m in the dispatch of a Class-typed receiver: no
    program class has the class method, and every Class lacks the method in
@@ -7746,6 +7746,15 @@ static int disp_raise_parts(Compiler *c, const char *name, int em, int recv, int
    A const_get or const_defined? of a name written out takes an arm per
    builtin the program reads as a value (cvb_const_arg), on a boxed or
    Class-typed value alike. */
+/* Do the facts say a value of set rs may be builtin bn's own object: its
+   Class object, where the program reopens it (a class of the table), or
+   for a module, some builtin Module object? */
+static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char *bn) {
+  if (!rs) return 0;
+  int k = comp_builtin_class_named(c, bn);
+  if (k >= 0 && k < c->cls_fact_ncls && cls_set_has(rs, k + c->cls_fact_ncls)) return 1;
+  return is_builtin_module_name(bn) && rs->bv && rs->bc && cls_bk_has(rs, CORE_MODULE);
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -7774,15 +7783,21 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   const char *arms[64];
   int armk[64];
   int na = 0, time_arm = 0;
+  const ClsSet *rs0 = cls_typed ? NULL : cls_fact_node(c, recv);
+  if (rs0 && rs0->all) rs0 = NULL;
   for (int i = 0; i < nb && na < 64; i++) {
     const BuiltinClass *row = builtin_class_at(bval[i]);
     const char *bn = row ? row->name : NULL;
     /* (past a receiver other than a local's read, only a builtin whose
-       method takes the call's count: another's arm is only its
-       ArgumentError, which the call kept whole raises as NoMethodError) */
+       method takes the call's count, or one whose object the facts say the
+       value may hold: another's arm is only its ArgumentError, where the
+       call on what is no such builtin is far more likely -- IO.write with
+       one argument beside an IO's write -- but CRuby's ArgumentError for
+       `@m.kill` on Process) */
     if (bn && (reflect || carg ||
                (cvb_builtin_takes(bn, nm) &&
-                (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc))))) {
+                (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc) ||
+                 cvb_may_hold_builtin_object(c, rs0, bn))))) {
       armk[na] = -1;
       arms[na++] = bn;
       time_arm |= sp_streq(bn, "Time");
@@ -7800,7 +7815,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     int held = rs->bv && rs->bc;
     for (int i = 0; !held && i < nbarm; i++) {
       int k = comp_builtin_class_named(c, arms[i]);
-      held = k >= 0 && cls_set_has(rs, k + c->nclasses);
+      /* (a Class object's member is counted from the class table the facts
+         saw, cls_fact_ncls: the top level's ivar holder made since shifts
+         c->nclasses past it) */
+      held = k >= 0 && k < c->cls_fact_ncls && cls_set_has(rs, k + c->cls_fact_ncls);
     }
     if (!held && !reflect) return 0;
     if (!held) na = nbarm = time_arm = 0;
@@ -7809,7 +7827,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      be, a reopened builtin's aside (its arm is the builtin's) */
   for (int k = 0; reflect && k < c->nclasses && na < 64; k++) {
     const char *kn = c->classes[k].name;
-    if (!kn || !comp_class_may_be_value(c, k) || (rs && !cls_set_has(rs, k + c->nclasses))) continue;
+    if (!kn || !comp_class_may_be_value(c, k) || (rs && (k >= c->cls_fact_ncls || !cls_set_has(rs, k + c->cls_fact_ncls)))) continue;
     int dup = 0;
     for (int i = 0; i < nbarm && !dup; i++) dup = sp_streq(arms[i], kn);
     if (dup) continue;
@@ -7844,8 +7862,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     inplace = par >= 0;
   }
   /* (a variable's read the tests read again, as the call reads it; a call's
-     answer is held, and the call reads the local) */
-  if (nt_kind(nt, recv) == NK_CallNode || (nt_kind(nt, recv) != NK_LocalVariableReadNode && !inplace)) {
+     or a sequence's answer is held, and the call reads the local) */
+  if (nt_kind(nt, recv) == NK_CallNode || nt_kind(nt, recv) == NK_ParenthesesNode || (nt_kind(nt, recv) != NK_LocalVariableReadNode && !inplace)) {
     hoist = nt_new_node(nt, "LocalVariableWriteNode");
     int rd = nt_new_node(nt, "LocalVariableReadNode");
     if (hoist < 0 || rd < 0) return 0;

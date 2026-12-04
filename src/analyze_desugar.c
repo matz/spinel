@@ -16726,6 +16726,14 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 1;
       pty[0] = sp_streq(name, "bytes") || sp_streq(name, "codepoints") ? TY_INT : TY_STRING;
     }
+    else if (rt == TY_STRING && (sp_streq(name, "scrub") || sp_streq(name, "scrub!")) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
+      /* String#scrub's block takes each invalid byte sequence and answers
+         its replacement: its emitter runs a literal block's body, and had
+         no arm for the `&b` form */
+      arity = 1;
+      pty[0] = TY_STRING;
+    }
     else if ((is_tap_alias(name)) &&
              rt != TY_UNKNOWN && !recv_may_reach_program_method(c, id, rt, name)) {
       /* Kernel#tap / #then hand the receiver itself to the block: any
@@ -23431,6 +23439,47 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
     tail = disp_choose(nt, eq, arm, tail);
   }
   return tail;
+}
+/* `s.scrub!(repl) { |bytes| .. }`: the replacement the block answers, in
+   place, as `(t = s; t.replace(t.scrub(repl) { .. }))`, whose emitters run
+   the block (scrub!'s own ran no block). */
+int desugar_scrub_bang_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (!nm || !sp_streq(nm, "scrub!") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_STRING && rt != TY_STRBUF) continue;
+    int argc = 0; const int *av0 = call_args(nt, id, &argc);
+    if (argc > 1 || (argc == 1 && nt_is_nonpos_arg_kind(nt_kind(nt, av0[0])))) continue;
+    int arg = argc ? av0[0] : -1;
+    int encl = c->nscope[id];
+    if (encl < 0 || encl >= c->nscopes) continue;
+    int base = nt->count;
+    char tn[64];
+    snprintf(tn, sizeof tn, "_spsb%s", comp_node_tag(c, id));
+    scope_local_intern(&c->scopes[encl], tn);
+    int hold = hwi_lwrite(nt, tn, recv, -1);
+    int scrub = spl_call(nt, hwi_lread(nt, tn), "scrub", &arg, argc, blk);
+    int repl = spl_call(nt, hwi_lread(nt, tn), "replace", &scrub, 1, -1);
+    int stmts[2] = { hold, repl };
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    int body = nt_new_node(nt, "StatementsNode");
+    nt_node_set_arr(nt, body, "body", stmts, 2);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = encl;
+      nt_node_set_int(nt, j, "node_line", line);
+      nt_node_set_int(nt, j, "node_file", file);
+    }
+    changed = 1;
+  }
+  return changed;
 }
 /* Is call id's block `&block`, the enclosing method's own block parameter
    (nil where the method's caller gave none)? */

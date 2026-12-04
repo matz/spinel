@@ -2152,12 +2152,6 @@ spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_singleton_methods.rb [promote] rc=1
 spinel: test/reject/runtime_condition_def_singleton_methods.rb:8: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
-== test/reject/scrub_bang_block.rb [default] rc=1
-spinel: test/reject/scrub_bang_block.rb:2: String#scrub! with a block is not yet supported: the block would be ignored
-spinel: 1 refusal, nothing written
-== test/reject/scrub_bang_block.rb [promote] rc=1
-spinel: test/reject/scrub_bang_block.rb:2: String#scrub! with a block is not yet supported: the block would be ignored
-spinel: 1 refusal, nothing written
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

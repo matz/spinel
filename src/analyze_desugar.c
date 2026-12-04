@@ -16581,6 +16581,41 @@ static void fwd_wrap_call(Compiler *c, int id, int *stm, int n) {
   comp_stamp_new_scope(c, base, encl);
 }
 
+/* The filters a Hash has too, with a key and a value for its block (the
+   in-place ones, and select, filter and reject): on a boxed receiver the
+   split below has an Array arm, which takes the callable as a literal
+   block's body of one value, and a Hash arm of two. */
+static int fwd_inplace_filter(const char *name) {
+  return is_select_reject_bang(name) || sp_streq(name, "keep_if") || sp_streq(name, "delete_if") ||
+         is_select_reject(name);
+}
+
+/* An arm of a filter split on a boxed receiver (fwd_poly_split_on_array):
+   each arm forwards the named `&b` as `b.call` with its own count of
+   values, and an arm a method of the program's may take keeps `&b`, so
+   the arms keep the parameter a value (fwd_blk_param_read_elsewhere no
+   longer counts the other forwards as reads) */
+static int fwd_filter_arm(const NodeTable *nt, int id) {
+  return (nt_int(nt, id, "fwd_hash_arm", 0) || nt_int(nt, id, "fwd_ary_arm", 0) || nt_int(nt, id, "fwd_ary_kept", 0)) &&
+         fwd_inplace_filter(nt_str(nt, id, "name"));
+}
+
+/* cond && !recv.is_a?(K) for each of the n classes K of ks */
+static int fwd_and_not_classes(Compiler *c, int cond, int recv, const int *ks, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int q = 0; q < n; q++) {
+    int kc = sus_class_const(c, ks[q]);
+    if (kc < 0) continue;
+    int isk = fwd_new_call(nt, nt_clone_subtree(nt, recv), "is_a?", kc);
+    nt_mark_builtin_call(nt, isk);
+    int both = nt_new_node(nt, "AndNode");
+    nt_node_set_ref(nt, both, "left", cond);
+    nt_node_set_ref(nt, both, "right", fwd_new_call(nt, isk, "!", -1));
+    cond = both;
+  }
+  return cond;
+}
+
 /* A callable forwarded to an Array iterator no Hash has (map!, rindex,
    uniq, ...) on a boxed receiver that may be an object whose class answers
    the name itself (an Array subclass's own method, or a class that is no
@@ -16595,8 +16630,9 @@ static void fwd_wrap_call(Compiler *c, int id, int *stm, int n) {
    read, and Array's own reopening does not define the name. 1 when made. */
 static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (nt_int(nt, id, "fwd_ary_arm", 0) || nt_int(nt, id, "fwd_ary_kept", 0)) return 0;
-  if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || iter_row(BOP_ANY_HASH, name, -1, 0)) return 0;
+  if (nt_int(nt, id, "fwd_ary_arm", 0) || nt_int(nt, id, "fwd_ary_kept", 0) || nt_int(nt, id, "fwd_hash_arm", 0)) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) ||
+      (iter_row(BOP_ANY_HASH, name, -1, 0) && !fwd_inplace_filter(name))) return 0;
   int argc = 0;
   const int *av = call_args(nt, id, &argc);
   for (int k = 0; k < argc; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
@@ -16604,10 +16640,20 @@ static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *na
   int aci = comp_core_class(c, CORE_ARRAY);
   int ami = aci >= 0 ? call_target(c, id, aci, name, CT_METHODS, NULL) : -1;
   if (ami >= 0 && c->scopes[ami].def_node >= 0 && !nt_int(nt, c->scopes[ami].def_node, "node_bi", 0)) return 0;
-  int own[32], no = 0;
+  /* (nor Hash's, for a filter a Hash has too) */
+  int hci = fwd_inplace_filter(name) ? comp_core_class(c, CORE_HASH) : -1;
+  int hmi = hci >= 0 ? call_target(c, id, hci, name, CT_METHODS, NULL) : -1;
+  if (hmi >= 0 && c->scopes[hmi].def_node >= 0 && !nt_int(nt, c->scopes[hmi].def_node, "node_bi", 0)) return 0;
+  int own[32], no = 0, hown[32], nh = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (comp_ary_root(c, k) < 0 || comp_ary_is_hash(c, k) || comp_ary_is_str(c, k) ||
-        comp_arysub_name_is_array(c, id, k, name)) continue;
+    if (comp_ary_root(c, k) < 0 || comp_ary_is_str(c, k) || comp_arysub_name_is_array(c, id, k, name)) continue;
+    if (comp_ary_is_hash(c, k)) {
+      /* (a Hash subclass with its own filter: out of the Hash arm) */
+      if (!fwd_inplace_filter(name)) continue;
+      if (nh == 32) return 0;
+      hown[nh++] = k;
+      continue;
+    }
     if (no == 32) return 0;
     own[no++] = k;
   }
@@ -16619,19 +16665,32 @@ static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *na
   nt_node_set_int(nt, call, "fwd_ary_kept", 1);
   int ary = nt_new_node(nt, "ConstantReadNode");
   nt_node_set_str(nt, ary, "name", "Array");
+  nt_node_set_int(nt, ary, "root_anchored", 1);   /* ::Array, past a nested Array */
   int cond = fwd_new_call(nt, nt_clone_subtree(nt, recv), "is_a?", ary);
   nt_mark_builtin_call(nt, cond);
-  for (int q = 0; q < no; q++) {
-    int kc = sus_class_const(c, own[q]);
-    if (kc < 0) continue;
-    int isk = fwd_new_call(nt, nt_clone_subtree(nt, recv), "is_a?", kc);
-    nt_mark_builtin_call(nt, isk);
-    int both = nt_new_node(nt, "AndNode");
-    nt_node_set_ref(nt, both, "left", cond);
-    nt_node_set_ref(nt, both, "right", fwd_new_call(nt, isk, "!", -1));
-    cond = both;
+  cond = fwd_and_not_classes(c, cond, recv, own, no);
+  int rest = call;
+  if (fwd_inplace_filter(name)) {
+    /* (a Hash's own filter hands its block the key and the value: a second
+       arm, marked fwd_hash_arm, for the forward of two) */
+    int harm = nt_clone_subtree(nt, call);
+    nt_node_set_int(nt, harm, "fwd_hash_arm", 1);
+    nt_node_set_int(nt, harm, "fwd_ary_kept", 0);
+    int hc = nt_new_node(nt, "ConstantReadNode");
+    nt_node_set_str(nt, hc, "name", "Hash");
+    nt_node_set_int(nt, hc, "root_anchored", 1);   /* ::Hash, past a nested Hash */
+    int hcond = fwd_new_call(nt, nt_clone_subtree(nt, recv), "is_a?", hc);
+    nt_mark_builtin_call(nt, hcond);
+    hcond = fwd_and_not_classes(c, hcond, recv, hown, nh);
+    int hthen = ast_stmts(nt, &harm, 1), hother = ast_stmts(nt, &call, 1);
+    int hels = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, hels, "statements", hother);
+    rest = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, rest, "predicate", hcond);
+    nt_node_set_ref(nt, rest, "statements", hthen);
+    nt_node_set_ref(nt, rest, "subsequent", hels);
   }
-  int then = ast_stmts(nt, &arm, 1), other = ast_stmts(nt, &call, 1);
+  int then = ast_stmts(nt, &arm, 1), other = ast_stmts(nt, &rest, 1);
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, els, "statements", other);
   nt_node_set_ref(nt, id, "predicate", cond);
@@ -16682,7 +16741,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       Scope *ms = comp_scope_of(c, id);
       const char *xn = nt_str(nt, ex, "name");
       if (ms && ms->name && !ms->is_proc_form && ms->blk_param && ms->blk_param[0] && xn && sp_streq(xn, ms->blk_param) &&
-          !ms->blk_param_value_use && !fwd_blk_param_read_elsewhere(c, ms, xn, ex))
+          !ms->blk_param_value_use && !fwd_blk_param_read_elsewhere(c, ms, xn, ex) && !fwd_filter_arm(nt, id))
         anon = 1;
     }
     if (anon) {
@@ -16783,7 +16842,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
       if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && sk != TY_UNKNOWN) rt = sk; }
-    if (rt == TY_POLY && !anon && recv_may_reach_program_method(c, id, rt, name) &&
+    if (rt == TY_POLY && ((!anon && recv_may_reach_program_method(c, id, rt, name)) || fwd_inplace_filter(name)) &&
         fwd_poly_split_on_array(c, id, recv, name)) {
       changed = 1;
       continue;
@@ -16899,7 +16958,23 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 1;
       pty[0] = TY_INT;
     }
-    else if (rt == TY_POLY && !iter_row(BOP_ANY_HASH, name, -1, 0) &&
+    else if (rt == TY_POLY && nt_int(nt, id, "fwd_hash_arm", 0)) {
+      /* the Hash arm of a filter on a boxed receiver
+         (fwd_poly_split_on_array): the key and the value, as two */
+      arity = 2;
+      pty[0] = pty[1] = TY_POLY;
+    }
+    else if (rt == TY_POLY && nt_int(nt, id, "fwd_ary_kept", 0) && is_select_reject(name) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
+      /* the last arm of select, filter or reject on a boxed receiver: one
+         boxed value per element, as the method's own block is forwarded
+         where the call is not split. Not where a method of the program's
+         may take the call: it yields what it likes. */
+      arity = 1;
+      pty[0] = TY_POLY;
+    }
+    else if (rt == TY_POLY &&
+             (!iter_row(BOP_ANY_HASH, name, -1, 0) || (nt_int(nt, id, "fwd_ary_arm", 0) && fwd_inplace_filter(name))) &&
              (nt_int(nt, id, "fwd_ary_arm", 0) || !recv_may_reach_program_method(c, id, rt, name)) &&
              (arity = fwd_array_row_yield(c, id, rt, name, anon, pty)) > 0) {
       /* An Array iterator no Hash has (rindex, uniq, bsearch, combination,

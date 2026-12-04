@@ -8556,7 +8556,10 @@ static void desugar_struct_index_ctor(Compiler *c) {
       ci = const_node_class_index(c, recv);
     else if (rk == NK_LocalVariableReadNode)
       ci = class_var_static_ci(c, recv);
-    if (ci < 0 || !c->classes[ci].is_struct) continue;
+    /* (a class under a Struct or Data class takes its `[]` too) */
+    int rc = ci;
+    for (int g = 0; rc >= 0 && !c->classes[rc].is_struct && g < 64; g++) rc = c->classes[rc].parent;
+    if (ci < 0 || rc < 0 || !c->classes[rc].is_struct) continue;
     nt_node_set_str(nt, id, "name", "new");
     nt_node_set_int(nt, id, "index_ctor", ci + 1);   /* (the class whose own `[]` it is: cplan_user_new, cr_collect_calls) */
   }
@@ -8566,6 +8569,29 @@ static void desugar_struct_index_ctor(Compiler *c) {
    the members in order, so a user `def initialize(x:, y: 5)` is reached by
    `D.new(1, 2)` too. Rewrite such a call to `D.new(x: 1, y: 2)`; a Data
    class without its own initialize fills the members positionally already. */
+/* The class a `new` call `id` on `recv` builds where the compiler names one:
+   a constant, a local holding one class, an inline Data.define, `self` or
+   a receiverless call in a class method, or `self.class` of a leaf class.
+   The keywords are the members' names, which every class under a Data
+   class shares, so a class method's self of a subclass takes them too.
+   -1 for a receiver only the run time tells (the Class-value arms). */
+static int data_new_recv_class(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0) {
+    const Scope *s = comp_scope_of(c, id);
+    if (!s || !s->is_cmethod || s->class_id < 0 || ie_class_of(c, id) != -1) return -1;
+    return s->class_id;
+  }
+  if (nt_is_const_ref_kind(nt_kind(nt, recv))) return const_node_class_index(c, recv);
+  if (nt_kind(nt, recv) == NK_SelfNode) {
+    /* (record_recv_class's reading, for a class under a Data class too) */
+    const Scope *s = comp_scope_of(c, recv);
+    if (nt_int(nt, recv, "ie_rself", 0) || ie_class_of(c, recv) != -1) return -1;
+    return s && s->is_cmethod ? s->class_id : class_body_self_ci(c, recv);
+  }
+  int ci = class_recv_static_ci(c, recv);
+  return ci >= 0 ? ci : self_class_static_ci(c, recv);
+}
 static void desugar_data_positional_new(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -8576,9 +8602,7 @@ static void desugar_data_positional_new(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "new")) continue;
     int recv = nt_ref(nt, id, "receiver");
-    NodeKind rk = nt_kind(nt, recv);
-    if (!nt_is_const_ref_kind(rk)) continue;
-    int ci = const_node_class_index(c, recv);
+    int ci = data_new_recv_class(c, id, recv);
     if (ci < 0) continue;
     int dc = ci;
     for (int g = 0; dc >= 0 && !c->classes[dc].is_data && g < 64; g++) dc = c->classes[dc].parent;
@@ -41953,6 +41977,9 @@ static void an_phase_class_structure(Compiler *c) {
   type_rescue_bindings(c);
 
   AN_STEP_V("resolve_parents", resolve_parents(c));
+  /* ...and a `[]` on a class under a Struct or Data class, whose parent
+     is known now */
+  desugar_struct_index_ctor(c);
   register_rt_sites(c);
   AN_STEP_V("desugar_data_positional_new", desugar_data_positional_new(c));
   topup_forwarding_arity(c);

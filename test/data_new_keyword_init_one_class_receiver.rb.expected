@@ -1,0 +1,24 @@
+#<data P a=2>
+#<data R a=11>
+#<data R a=21>
+#<data P a=7>
+#<data R a=511>
+#<data P a=2>
+#<data P a=3>
+#<data R a=31>
+#<data R a=31>
+#<data R a=41>
+#<data R a=51>
+#<data R a=61>
+#<data P a=8>
+#<data P a=9>
+#<data z=6>
+#<data S a=1, b=3>
+#<data S a=4, b=1>
+3
+#<struct U x=8>
+#<struct U x=10>
+#<data E a=1, b=9>
+#<data E a=1, b=2>
+#<data E a=3, b=9>
+"wrong number of arguments (given 3, expected 0..2)"

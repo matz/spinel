@@ -11517,6 +11517,19 @@ static int srange_own_method(const char *nm) {
   for (int i = 0; own[i]; i++) if (sp_streq(nm, own[i])) return 1;
   return 0;
 }
+/* Does call id find a method the program defines in Range (or in a module
+   Range includes or prepends)? The same lookup as reject_range_reopen_nonint
+   in codegen.c, so the call it keeps on the Range is the one refused there. */
+static int srange_reopen_defines(Compiler *c, int id, const char *nm) {
+  int rci = comp_core_class(c, CORE_RANGE);
+  if (rci < 0) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, rci, nm, 0, &ml);
+  if (mi < 0) return 0;
+  if (!c->scopes[mi].is_prepend_copy && ml.def_class != rci && builtin_method_known("Range", nm)) return 0;
+  if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy && builtin_method_known("Range", nm)) return 0;
+  return 1;
+}
 /* Range#to_set raises RangeError for an endless Range before it calls
    Enumerable's: put that test in front of the receiver of a to_set the
    program's Enumerable answers, `(raise RangeError, "..." if r.end.nil?;
@@ -11701,6 +11714,12 @@ static int desugar_str_range_methods(Compiler *c) {
        instance_variables, `!` and `=~` raised RangeError where CRuby answers */
     if (range_object_face(nm)) native = 1;
     if (native) continue;
+    /* a method the program defines in Range runs with the RANGE as self:
+       through to_a, the member Array's method of that name ran, a reopened
+       Array#to_proc or #sum in place of Range's. The call stays on the
+       Range, where reject_range_reopen_nonint refuses it as it does for a
+       Float Range. */
+    if (srange_reopen_defines(c, id, nm)) continue;
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) continue;
     nt_node_set_int(nt, toa, "made_to_a", 1);

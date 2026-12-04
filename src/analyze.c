@@ -11679,6 +11679,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *owner_name = NULL;   /* the builtin's class or module, its Method's #owner */
     const char *bclasses = NULL;   /* the builtin classes the receiver may be of */
     int reopen_def = 0;   /* the method is a def the program adds to the builtin (cplan_builtin_reopen_def) */
+    int reopen_scope = -1;   /* ...that def's scope */
     /* an undefined name must reach codegen's immediate NameError, not become
        a wrapper whose body call aborts the build (#2752). A name the builtin
        tables lack is defined all the same where the program's reopening of
@@ -11718,6 +11719,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
         if (rd >= 0 && nt_int(nt, id, "public_capture", 0) && !cplan_reopen_def_public(c, id, rd, sym)) rd = -1;
         if (rd < 0) continue;
         reopen_def = 1;
+        reopen_scope = rd;
       }
       cmp_only = bcls && !builtin_method_known(bcls, sym) && builtin_comparable_owns(bcls, sym);
       num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
@@ -11816,6 +11818,19 @@ static int desugar_builtin_method_obj(Compiler *c) {
     else if (!poly_self && !binop && !passed && sites == -1 && have_arity && sym_arity != 0 &&
              nt_int(nt, id, "dyn_of", -1) < 0)
       nfwd = sym_arity > 0 ? sym_arity : BAM_VARIADIC;
+    /* A def the program adds to the builtin has its own parameters, which the
+       wrapper takes: a fixed count where it has only required ones, any
+       count (the def checks it) where it has more. Sized from the sites, a
+       Method that reaches its call through a parameter, an Array element or
+       `(f; m)`, which no site counts, took none and raised ArgumentError
+       for the arguments it was given. */
+    if (reopen_scope >= 0 && reopen_scope < c->nscopes && !binop) {
+      const Scope *rs = &c->scopes[reopen_scope];
+      int rpn = rs->def_node >= 0 ? nt_ref(nt, rs->def_node, "parameters") : -1, rkn = 0;
+      if (rpn >= 0) nt_arr(nt, rpn, "keywords", &rkn);
+      if (rkn == 0 && rs->kwrest_idx < 0)
+        nfwd = rs->rest_idx < 0 && rs->nrequired == rs->nparams ? rs->nrequired : BAM_VARIADIC;
+    }
     if (nfwd > 8) nfwd = BAM_VARIADIC;
     if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
     int params, cargs;

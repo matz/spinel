@@ -1,0 +1,11 @@
+[1, 2]
+4
+4
+0
+-1
+5
+[:x, 2]
+[1, [2, 3]]
+6
+"wrong number of arguments (given 1, expected 2)"
+[:a, :b]

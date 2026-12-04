@@ -42595,6 +42595,81 @@ int desugar_time_singleton_bare_ctor(Compiler *c) {
   return changed;
 }
 
+/* ---- a mixin call in an instance method of a class ----
+ *
+ *   class C
+ *     def go = include M        ->  def go = self.include M
+ *   end
+ *
+ * In an instance method of a class self is an object of it, which has no
+ * `include` or `prepend` (Module's): CRuby's call raises NoMethodError
+ * where it runs. Left bare, the statement read as a class body's
+ * declaration and did nothing. Given self as its receiver it is the same
+ * call (a receiverless call and one on self reach the same method, a
+ * private one too), which binds a method of the program's of the name or
+ * raises as CRuby does. Not in a class that may be a Module (a reopening
+ * of a builtin, a subclass of Module or Class), nor in a block, which may
+ * run under another self. */
+static int imm_walk(NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k) || nt_is_block_kind(k)) return 0;
+  int changed = 0;
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && (is_include_name(nm) || is_prepend_name(nm))) {
+      int r = nt_new_node(nt, "SelfNode");
+      if (r >= 0) {
+        nt_node_set_int(nt, r, "node_line", nt_int(nt, n, "node_line", 0));
+        nt_node_set_ref(nt, n, "receiver", r);
+        changed = 1;
+      }
+    }
+  }
+  int nr = nt_num_refs(nt, n), refs[64];
+  if (nr > 64) nr = 64;
+  for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
+  for (int j = 0; j < nr; j++) changed |= imm_walk(nt, refs[j]);
+  for (int j = 0; j < nt_num_arrs(nt, n); j++) {
+    int an = 0;
+    const int *a = nt_arr_at(nt, n, j, &an);
+    int *ids = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
+    if (an) memcpy(ids, a, sizeof(int) * (size_t)an);
+    for (int q = 0; q < an; q++) changed |= imm_walk(nt, ids[q]);
+    free(ids);
+  }
+  return changed;
+}
+/* the body of an instance method def statement st of a class body (one a
+   visibility word wraps, `private def go`, too); -1 for any other */
+static int imm_def_body(const NodeTable *nt, int st) {
+  if (nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && visibility_of_name(nt_str(nt, st, "name"))) {
+    int an = 0;
+    const int *av = nt_call_args(nt, st, &an);
+    st = an == 1 ? av[0] : -1;
+  }
+  if (st < 0 || nt_kind(nt, st) != NK_DefNode || nt_ref(nt, st, "receiver") >= 0) return -1;
+  return nt_ref(nt, st, "body");
+}
+int desugar_instance_method_mixins(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, n) {
+    int cp = nt_ref(nt, n, "constant_path"), sup = nt_ref(nt, n, "superclass");
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    const char *sn = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+    if (!cn || is_builtin_reopen_name(cn) || (sup >= 0 && !sn) || (sn && (sp_streq(sn, "Module") || sp_streq(sn, "Class"))))
+      continue;
+    int body = nt_ref(nt, n, "body"), bn = 0;
+    const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    int *sts = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    if (bn) memcpy(sts, bs, sizeof(int) * (size_t)bn);
+    for (int k = 0; k < bn; k++) changed |= imm_walk(nt, imm_def_body(nt, sts[k]));
+    free(sts);
+  }
+  return changed;
+}
+
 /* ---- a builtin's class method from a class method of its reopening ----
  *
  *   class Integer

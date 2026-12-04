@@ -1,0 +1,11 @@
+[NoMethodError, :include, Host]
+undefined method 'include' for an instance of Host
+[NoMethodError, :prepend, Host]
+undefined method 'prepend' for an instance of Host
+[NoMethodError, :include, Host]
+undefined method 'include' for an instance of Host
+[NoMethodError, :include, Kid]
+undefined method 'include' for an instance of Kid
+false
+false
+"own Greet"

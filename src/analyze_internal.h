@@ -157,6 +157,7 @@ int builtin_class_parent_id(int id);
 int desugar_builtin_reopen_named_superclass(Compiler *c);
 int desugar_builtin_reopen_self_class(Compiler *c);
 int desugar_time_singleton_bare_ctor(Compiler *c);
+int desugar_instance_method_mixins(Compiler *c);
 int desugar_builtin_reopen_self_cmethods(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci); /* codegen.c */
 int builtin_object_method_known(const char *m);

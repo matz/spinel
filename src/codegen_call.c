@@ -28223,6 +28223,14 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
            expression may not be independently emittable. */
         char rdesc[128];
         int anon_ci = -1;   /* a Class.new receiver class names itself at run time */
+        /* self in a method a subclass inherits is an object of that subclass
+           too: the run time names its class, as a poly receiver's */
+        int self_named = 0;
+        if (recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && ty_is_object(grt)) {
+          int nd = 0;
+          (void)comp_descendants(c, ty_object_class(grt), &nd);
+          self_named = nd > 0;
+        }
         if (grt == TY_NIL) snprintf(rdesc, sizeof rdesc, "nil");
         else if (grt == TY_INT) snprintf(rdesc, sizeof rdesc, "an instance of Integer");
         else if (grt == TY_STRING) snprintf(rdesc, sizeof rdesc, "an instance of String");
@@ -28255,7 +28263,7 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
                        ? "module" : "class", rci >= 0 && class_ruby_name(c, rci) ? class_ruby_name(c, rci) : rcn);
               anon_ci = -1; }
         }
-        if (grt == TY_POLY || grt == TY_BOOL) {
+        if (grt == TY_POLY || grt == TY_BOOL || self_named) {
           /* The RESULT slot is sized by the call's own type (ret), not the
              receiver's: a poly receiver whose unresolved call is typed to a
              concrete scalar (`poly.strftime` -> String) must yield that scalar,

@@ -3802,7 +3802,7 @@ void mark_ie_subtree(Compiler *c, int node, int cls) {
   if (ty_k == NK_NONE) return;
   /* a nested def/class starts a fresh self; don't bleed the rebind into it */
   if (nt_is_class_mod_def_kind(ty_k)) return;
-  if (c->ie_map.cls[node] != cls) { c->ie_map.cls[node] = cls; comp_touch_node(c, node); }
+  if (c->ie_map.cls[node] != cls) { c->ie_map.cls[node] = cls; c->ie_map.cls_ver++; comp_touch_node(c, node); }
   /* ... nor into the block a nested instance_eval/exec runs on a receiver
      of its own, a `&` proc's too: that call marks it (build_ie_map) */
   int nr = nt_num_refs(c->nt, node);
@@ -6245,7 +6245,7 @@ void build_ie_map(Compiler *c) {
   if (!ie_program_has_eval(c)) {
     int had = 0;
     for (int i = 0; i < c->ie_map.cap; i++) {
-      if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; comp_touch_node(c, i); had = 1; }
+      if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; c->ie_map.cls_ver++; comp_touch_node(c, i); had = 1; }
       if (c->ie_map.nonobj[i]) { c->ie_map.nonobj[i] = 0; comp_touch_node(c, i); had = 1; }
       if (c->ie_map.pending[i]) { c->ie_map.pending[i] = 0; comp_touch_node(c, i); had = 1; }
       c->ie_map.own[i] = -1;
@@ -6281,7 +6281,7 @@ void build_ie_map(Compiler *c) {
     c->ie_map.own[i] = -1;
     ccls_old[i] = c->ie_map.ccls[i];
     c->ie_map.ccls[i] = 0;
-    if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; comp_touch_node(c, i); }
+    if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; c->ie_map.cls_ver++; comp_touch_node(c, i); }
   }
   ie_param_n = 0;
   int dfr_n = 0;
@@ -6514,7 +6514,7 @@ void ie_body_restore(Compiler *c, int *snap) {
   for (int i = 0; i < n; i++) {
     /* (a node past the arrays was kept as unset and has no slot to put back) */
     if (comp_node_in(c, i)) comp_set_ntype(c, i, (TyKind)snap[1 + i]);
-    if (c->ie_map.cls[i] != snap[1 + n + i]) { c->ie_map.cls[i] = snap[1 + n + i]; comp_touch_node(c, i); }
+    if (c->ie_map.cls[i] != snap[1 + n + i]) { c->ie_map.cls[i] = snap[1 + n + i]; c->ie_map.cls_ver++; comp_touch_node(c, i); }
   }
   free(snap);
 }

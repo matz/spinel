@@ -100,6 +100,7 @@ int cvar_read_raises(const Compiler *c, int node);
    class side, anywhere else. 0, with *cid -1, when the node has no scope
    or there is no class to hold it. */
 int holder_ivar_side(const Compiler *c, int node, int *cid);
+int holder_ie_class_id(void);
 /* The classes whose slot the ivar node `node` (a write, or a multiple
    assignment's target) stores into, with their side (*side, if asked): each class a
    boxed instance_eval/exec receiver can be (ie_poly_classes_at; *poly set

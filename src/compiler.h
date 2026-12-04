@@ -2208,6 +2208,7 @@ typedef struct {
     int *prm;
     int *ccls;   /* per block body: 0 none, 1 dynamic TY_CLASS, k+2 static Class/Module k */
     unsigned rb_ver;
+    unsigned cls_ver;
     int rb_scan;
     int poly_else;   /* active emit_ie_poly fallback call_id + 1, or 0 */
     int cap;
@@ -3464,6 +3465,7 @@ int allocate_on_own_class(Compiler *c, int id);    /* allocate on the method's o
 int class_ivar_pinned(ClassInfo *ci, const char *name);
 
 void analyze_caches_free(Compiler *c);              /* analyze.c */
+void an_rat_rw_free(Compiler *c);                   /* analyze_infer.c */
 void analyze_infer_caches_free(const Compiler *c);    /* analyze_infer.c */
 void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */

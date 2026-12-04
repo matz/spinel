@@ -14284,7 +14284,8 @@ static int an_rat_local_key(Compiler *c, const LocalVar *lv, int n) {
 typedef struct { const char *name; int local, key, next; } AnRatRewrite;
 typedef struct AnRatRewriteCache {
   NtStamp stamp;
-  int ready, nscopes;
+  int ready, nscopes, ie_class_id;
+  unsigned ie_cls_ver;
   AnRatRewrite *rw;
   int nn, cap;
   int *head;
@@ -14294,13 +14295,18 @@ static int an_rat_slot_rewritten(Compiler *c, int local, const char *name, int k
   if (!c->an_rat_rw) {
     c->an_rat_rw = sp_xcalloc(1, sizeof *c->an_rat_rw);
     c->an_rat_rw->nscopes = -1;
+    c->an_rat_rw->ie_class_id = -2;
   }
   AnRatRewriteCache *rc = c->an_rat_rw;
   const NodeTable *nt = c->nt;
+  int cur_ie = holder_ie_class_id();
   /* NtStamp with renames: codegen's nt_new_local_read and CallNode name swaps
-     leave variable-write nodes unchanged, avoiding per-call rebuilds. */
-  if (!rc->ready || rc->nscopes != c->nscopes || !nt_stamp_holds(nt, rc->stamp, 1)) {
-    rc->stamp = nt_stamp(nt); rc->ready = 1; rc->nscopes = c->nscopes; rc->nn = 0;
+     leave variable-write nodes unchanged, avoiding per-call rebuilds. Key also
+     on active instance_eval/exec class context so ivar write keys stay valid. */
+  if (!rc->ready || rc->nscopes != c->nscopes || rc->ie_class_id != cur_ie ||
+      rc->ie_cls_ver != c->ie_map.cls_ver || !nt_stamp_holds(nt, rc->stamp, 1)) {
+    rc->stamp = nt_stamp(nt); rc->ready = 1; rc->nscopes = c->nscopes;
+    rc->ie_class_id = cur_ie; rc->ie_cls_ver = c->ie_map.cls_ver; rc->nn = 0;
     static const NodeKind ks[] = {
       NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
       NK_LocalVariableTargetNode, NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableOrWriteNode,
@@ -14751,6 +14757,14 @@ int exc_message_super_to_s(Compiler *c, int id, int *out, int cap) {
     else out[n++] = mi;
   }
   return wide ? -1 : n;
+}
+
+void an_rat_rw_free(Compiler *c) {
+  if (!c || !c->an_rat_rw) return;
+  free(c->an_rat_rw->rw);
+  free(c->an_rat_rw->head);
+  free(c->an_rat_rw);
+  c->an_rat_rw = NULL;
 }
 
 void analyze_infer_caches_free(const Compiler *c) {

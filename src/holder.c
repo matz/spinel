@@ -129,6 +129,8 @@ int holder_of_node_slot(const Compiler *c, int node, HolderRef *out) {
   return r;
 }
 
+int holder_ie_class_id(void) { return g_ie_class_id; }
+
 int holder_ivar_side(const Compiler *c, int node, int *cid) {
   Compiler *mc = (Compiler *)c;
   *cid = -1;

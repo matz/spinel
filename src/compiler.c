@@ -847,6 +847,7 @@ void comp_free(Compiler *c) {
   free(c->ret_ix.head); free(c->ret_ix.next);
   free(c->cell_writes.w); free(c->cell_writes.seed);
   analyze_caches_free(c);
+  an_rat_rw_free(c);
   analyze_infer_caches_free(c);
   analyze_scope_caches_free(c);
   analyze_desugar_caches_free(c);

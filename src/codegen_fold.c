@@ -13045,9 +13045,9 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
        unspecified (gcc walks it right to left). Once two arguments can observe
        each other's side effects, every one of them but the last has to be
        sequenced into a temp -- including scalars, which need no root. */
-    int last_se = -1, n_se = 0, last_root = -1, hoisted_str = 0;
+    int last_se = -1, last_root = -1, hoisted_str = 0;
     for (int k = 0; k < pos_argc && k < m->nparams; k++) {
-      if (subtree_has_side_effect(c, argv[k])) { last_se = k; n_se++; }
+      if (subtree_has_side_effect(c, argv[k])) last_se = k;
       Repr rk = repr_of(c, argv[k]);
       TyKind atk = repr_handle_apart(rk) ? TY_STRING : rk.as_ty;
       NodeKind akk = nt_kind(nt, argv[k]);
@@ -13071,13 +13071,23 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
          not return, so no sibling can observe it. Leave it to the argument
          slot below, which coerces it to the parameter's type. */
       int has_storage = ty_is_object(at) || c_type_name(at) != NULL;
+      NodeKind ak = nt_kind(nt, argv[k]);
+      int const_lit = (ak == NK_IntegerNode || ak == NK_FloatNode ||
+                       ak == NK_TrueNode || ak == NK_FalseNode ||
+                       ak == NK_NilNode || ak == NK_SymbolNode ||
+                       ak == NK_StringNode || ak == NK_SelfNode);
+      /* Any non-literal argument before a later side-effecting argument can
+         observe that later argument's mutation if left inline (either because
+         the later argument is hoisted into g_pre or under right-to-left C
+         argument evaluation), so sequence it into a temp in left-to-right
+         order. */
       int seq = (has_storage &&
-                 ((((n_se >= 2 && k < last_se) || k < last_root) && subtree_has_side_effect(c, argv[k])) ||
+                 ((k < last_se && !const_lit) ||
+                  (k < last_root && subtree_has_side_effect(c, argv[k])) ||
                   (hoisted_str && k <= last_se)));
       /* a String Range is two Strings by value, each rooted as a local's are */
       int root = (at == TY_POLY || needs_root(at) || at == TY_STR_RANGE);
       if (!root && !seq) continue;
-      NodeKind ak = nt_kind(nt, argv[k]);
       /* a splat at/after the rest slot (splat_idx only marks splats needing
          ELEMENT expansion) is consumed by the rest collection below, which
          evaluates and roots the operand itself -- hoisting here both

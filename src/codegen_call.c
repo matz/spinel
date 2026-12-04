@@ -9058,6 +9058,7 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
   #define PA_SLOT(k) do { \
     TyKind _at = atmp_ty[k]; \
     if (_at == TY_POLY) buf_printf(&eb, "%s(_t%d)", pa_conv, atmp[k]); \
+    else if (_at == TY_STRING && atmp_h && atmp_h[k]) buf_printf(&eb, "(sp_int)(uintptr_t)(_t%d ? sp_String_cstr(_t%d) : NULL)", atmp[k], atmp[k]); \
     else if (proc_slot_is_ptr(_at) || _at == TY_PROC) buf_printf(&eb, "(sp_int)(uintptr_t)_t%d", atmp[k]); \
     else if (_at == TY_FLOAT || proc_slot_via_poly(c, _at)) buf_puts(&eb, "0"); \
     else buf_printf(&eb, "_t%d", atmp[k]); \
@@ -11285,7 +11286,7 @@ static int poly_arm_last_read(Compiler *c, Scope *ms, const ArgLayout *L, const 
     if (L->from[a] != ARG_NODE || L->arg[a] >= A->pos_argc) return ms->nparams;
     TyKind at = A->atmp_ty[L->arg[a]];
     int at_h = A->atmp_h && A->atmp_h[L->arg[a]];
-    if ((pr.as_ty == at && !at_h) || (pr.handle && at_h)) continue;
+    if (pr.as_ty == at && pr.handle == at_h) continue;
     if (pr.as_ty == TY_STRING && at_h) { last = a; continue; }
     Repr ar = repr_of(c, A->argv[L->arg[a]]);
     if (pr.kind == RK_BOXED && ar.kind != RK_STRUCT && ar.kind != RK_VOBJ) continue;
@@ -11341,7 +11342,7 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
     for (int a = 0; pav && a < ms->nparams; a++) {
       emit_poly_arm_param(c, ms, a, L, A, ct, selfd, a < last_read, &pav[a]);
       if (pav[a].p && (strstr(pav[a].p, "SP_GC_ROOT(") || strstr(pav[a].p, "sp_poly_as_"))) nfresh++;
-      else if (pav[a].p && (strstr(pav[a].p, "_new(") || poly_arm_default_allocates(c, ms, a, L, A))) nrun++;
+      else if (pav[a].p && (strstr(pav[a].p, "_new(") || strstr(pav[a].p, "sp_String_new_shared(") || poly_arm_default_allocates(c, ms, a, L, A))) nrun++;
     }
   }
   for (int a = 0; a < ms->nparams; a++) {

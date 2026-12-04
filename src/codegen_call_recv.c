@@ -2294,7 +2294,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
           /* (one representation: the element stored is the handle the block
              answers, its own parameter's for a bang, a new one over bytes) */
           Repr lr = repr_of(c, bb[bn - 1]);
-          if (lr.strbuf_src != RS_NONE) emit_strbuf_handle_of(c, bb[bn - 1], &sv2);
+          if (st.slot < 0 && lr.strbuf_src != RS_NONE) emit_strbuf_handle_of(c, bb[bn - 1], &sv2);
           else buf_printf(&sv2, "SP_STR_HDL(%s)", vb.p ? vb.p : "NULL");
         }
         else emit_typed_sink_text(c, bb[bn - 1], et, vb.p ? vb.p : "0", &sv2);

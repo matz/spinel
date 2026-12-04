@@ -2332,6 +2332,10 @@ static void emit_ivar_write_result(Compiler *c, int id, int value, TyKind slot,
     buf_puts(b, "; })");
     return;
   }
+  if (slot == TY_STRING && !(result.handle && repr_write_share(c, id))) {
+    buf_printf(b, "sp_strbuf_read(%s); })", ref);
+    return;
+  }
   buf_printf(b, "%s; })", ref);
 }
 
@@ -5470,16 +5474,17 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
   for (int k = 0; k < n; k++)
     hoists = hoists || buf_nonempty(&a[k].val_pre) || buf_nonempty(&a[k].cond_pre) || node_is_raise(c, a[k].then_node);
   if (!hoists) {
+    const char *fo = res == TY_STRING && !res_o ? "SP_STR_B(" : "";
+    const char *fc = fo[0] ? ")" : "";
     buf_puts(b, "(");
     for (int k = 0; k < n; k++) {
       if (k) buf_puts(b, a[k].cond.p ? a[k].cond.p : "0");
       else emit_arm_cond(c, a[k].pred, a[k].unless, b);
       buf_puts(b, " ? ");
-      buf_puts(b, a[k].val.p ? a[k].val.p : "0");
+      buf_printf(b, "%s%s%s", fo, a[k].val.p ? a[k].val.p : "0", fc);
       buf_puts(b, " : ");
     }
-    buf_puts(b, last_val.p ? last_val.p : "0");
-    buf_puts(b, ")");
+    buf_printf(b, "%s%s%s)", fo, last_val.p ? last_val.p : "0", fc);
   }
   else {
     int tr = ++g_tmp;

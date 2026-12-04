@@ -39709,6 +39709,7 @@ static int scan_subject_trusted(Compiler *c, int blk, int subj, ScanNamed *nm) {
    turn the block returns from (emit_scan_rtcheck_open). */
 static void mark_scan_rtchecks(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int *marks = NULL, nmarks = 0, cap = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
     const char *un = nt_str(nt, u, "name");
     int blk = nt_ref(nt, u, "block"), r = nt_ref(nt, u, "receiver");
@@ -39749,11 +39750,15 @@ static void mark_scan_rtchecks(Compiler *c) {
           /* (a block that rebinds the subject's variable changes no String:
              no check; any other takes the length check) */
           if (!trusted && !rt && subj) { rt = 1; rt_grow = 1; }
-          if (rt && rt_grow && !(trusted && nm.n == 0) && share_block_returns(c, blk))
-            nt_node_set_int((NodeTable *)nt, u, "scan_rtcheck", 1);
+          if (rt && rt_grow && !(trusted && nm.n == 0) && share_block_returns(c, blk)) {
+            SP_VEC_ENSURE(marks, cap, nmarks + 1, 16);
+            marks[nmarks++] = u;
+          }
         }
       }
   }
+  for (int i = 0; i < nmarks; i++) nt_node_set_int((NodeTable *)nt, marks[i], "scan_rtcheck", 1);
+  free(marks);
 }
 
 /* A multiple assignment's index target that a Struct's own `[]=` can take

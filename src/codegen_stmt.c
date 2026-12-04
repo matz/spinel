@@ -13407,13 +13407,16 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
        method's), the other funnel's function for its own: a Symbol slot
        leaving a method that also returns an Integer is boxed first, under
        the slot's own name so the exits below read it unchanged */
-    int conv = has_retval && self->oret_ty != self->retv_ty &&
-               (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY);
+    int hconv = has_retval && self->oret_ty == TY_STRING && self->retv_ty == TY_STRING &&
+                self->oret_h != self->retv_h;
+    int conv = hconv || (has_retval && self->oret_ty != self->retv_ty &&
+               (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY));
     if (conv) {
       char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);
       emit_ctype_h(c, self->oret_ty, self->oret_h, b);
       buf_printf(b, " _rvo%d = ", eid);
-      if (self->oret_ty == TY_POLY) {
+      if (hconv) buf_printf(b, "%s(%s)", self->oret_h ? "SP_STR_HDL" : "SP_STR_B", rv);
+      else if (self->oret_ty == TY_POLY) {
         if (oint_kind(self->retv_ty) && self->retv_o) buf_printf(b, "%s(%s)", oint_box(self->retv_ty), rv);
         else emit_boxed_text(c, self->retv_ty, rv, b);
       }

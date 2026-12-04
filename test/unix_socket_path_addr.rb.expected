@@ -1,0 +1,20 @@
+true
+true
+true
+Errno::ENOTCONN
+true
+""
+["AF_UNIX", ""]
+true
+true
+true
+["AF_UNIX", ""]
+"path"
+""
+NoMethodError
+"closed stream"
+false
+true
+false
+[104, true, true, true]
+[110, "too long unix socket path (Nbytes given but Nbytes max)"]

@@ -785,13 +785,9 @@ void sp_exc_stage_key(sp_RbVal v);
 SP_NORETURN void sp_raise_frozen_array_rv(sp_RbVal v);
 /* the prefix naming a frozen value's class, a program's subclass of Array, Hash or String by its own name (lib/sp_cold.c) */
 const char *sp_frozen_what(sp_RbVal v, const char *what);
-static SP_NOINLINE SP_COLD void sp_raise_frozen_array_at(void *a, int cls_id) {
-  sp_raise_frozen_array_rv(sp_box_obj(a, cls_id));
-}
+SP_NOINLINE SP_COLD void sp_raise_frozen_array_at(void *a, int cls_id);
 /* boxed-receiver variant (the mutator holds an sp_RbVal, not the raw ptr) */
-static SP_NOINLINE SP_COLD void sp_raise_frozen_array_v(sp_RbVal v) {
-  sp_raise_frozen_array_rv(v);
-}
+SP_NOINLINE SP_COLD void sp_raise_frozen_array_v(sp_RbVal v);
 
 /* Top-level self (#4926): an Object allocated on first use whose to_s and
    inspect answer "main". The runtime global roots mark sp_main_obj, and
@@ -809,8 +805,8 @@ sp_RbVal sp_main_self(void);
    shares its word, so the array keeps its size. */
 #define SP_POLYARR_INLINE 8
 typedef struct { sp_RbVal *data; sp_int len; sp_int cap; int32_t frozen; int32_t head; sp_RbVal inl[SP_POLYARR_INLINE]; } sp_PolyArray;
-static inline void sp_PolyArray_scan(void *p) { sp_PolyArray *a = (sp_PolyArray *)p; for (sp_int i = 0; i < a->len; i++) sp_mark_rbval(a->data[i]); }
-static inline void sp_PolyArray_fin(void *p) { sp_PolyArray *a = (sp_PolyArray *)p; if (SP_ARR_BUF(a) == a->inl) return; sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr)); sp_gc_bytes_sub(sizeof(sp_RbVal) * SP_ARR_BUF_CAP(a)); h->size -= sizeof(sp_RbVal) * SP_ARR_BUF_CAP(a); sp_pl_free(SP_ARR_BUF(a)); }
+void sp_PolyArray_scan(void *p);
+void sp_PolyArray_fin(void *p);
 /* Free-list pool for PolyArray, header AND data buffer kept together. The
    allocation-heaviest programs (per-point tuple building: BabyStark's
    constraint evaluation) churn millions of short-lived PolyArrays; recycling
@@ -859,30 +855,8 @@ static inline sp_PolyArray *sp_PolyArray_new(void) {
 /* past the inline elements: the first growth moves them to a payload and
    gives the object the finalizer that will free it; later growths resize */
 /* The buffer reallocated to nc slots, past the inline ones on the first */
-static SP_NOINLINE void sp_PolyArray_grow_to(sp_PolyArray *a, sp_int nc) {
-  sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr));
-  if ((uintmax_t)nc > SIZE_MAX / sizeof(sp_RbVal)) sp_oom_die();
-  if (a->data == a->inl) {
-    sp_RbVal *nd = (sp_RbVal *)sp_pl_alloc(sizeof(sp_RbVal) * (size_t)nc);
-    memcpy(nd, a->inl, sizeof(sp_RbVal) * (size_t)a->len);
-    a->data = nd;
-    if (!h->finalize) { h->finalize = sp_PolyArray_fin; sp_slab_set_fin(h); }
-  }
-  else {
-    sp_gc_bytes_sub(sizeof(sp_RbVal) * a->cap); h->size -= sizeof(sp_RbVal) * a->cap;
-    a->data = (sp_RbVal *)sp_pl_realloc(a->data, sizeof(sp_RbVal) * (size_t)nc);
-  }
-  a->cap = nc;
-  h->size += sizeof(sp_RbVal) * a->cap; sp_gc_bytes_add(sizeof(sp_RbVal) * a->cap);
-}
-static SP_NOINLINE void sp_PolyArray_grow(sp_PolyArray *a) {
-  /* a queue's shifts free the room its pushes need. Moving the elements back
-     costs no more than the shifts that freed the room did when they are no
-     more than the freed slots; with fewer freed slots the array grows as
-     well, or each push would move them all again for a slot or two */
-  if (a->head > 0) { int room = a->head >= a->len; SP_ARR_REBASE(a); if (room) return; }
-  sp_PolyArray_grow_to(a, (a->cap * 2) + 1);
-}
+SP_NOINLINE void sp_PolyArray_grow_to(sp_PolyArray *a, sp_int nc);
+SP_NOINLINE void sp_PolyArray_grow(sp_PolyArray *a);
 /* see sp_IntArray_new_cap: a new (or recycled) array, its buffer grown
    once when n is past what it holds */
 static inline sp_PolyArray *sp_PolyArray_new_cap(sp_int n) {

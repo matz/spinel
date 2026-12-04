@@ -98,7 +98,7 @@ static inline int sp_fd_grow(sp_String *s, int64_t need){
   sp_fd_retire(old);
   return 1;
 }
-static inline void sp_String_fin(void*p){sp_str_lcache_drop(((sp_String*)p)->data);free(sp_fd_base(((sp_String*)p)->data));}
+void sp_String_fin(void *p);
 /* Build a handle over an explicit byte length. Everything the caller needs to
    read out of `s` must be read BEFORE this returns: the copy below happens
    ahead of sp_gc_alloc precisely because a collection there frees an `s` that
@@ -295,24 +295,8 @@ static inline sp_String*sp_String_adopt(const char*s,sp_String*o){
    out. Taking a character into a local made one through the general
    constructor, about 200 instructions of the 300 bm_json_parse spent per
    character over the default build. */
-static SP_NOINLINE sp_String*sp_String_new_static1(unsigned char c){
-  enum{CAP=1*2+16};
-  sp_String*r=(sp_String*)sp_gc_alloc_sized(sizeof(sp_String)+SP_FD_OVH+CAP,NULL);
-  /* the object comes zeroed: the header's hash, the binary word and
-     the NUL need no store */
-  sp_str_hdr*h=(sp_str_hdr*)(void*)(r+1);
-  char*data=(char*)(h+1)+1;
-  h->next=(sp_str_hdr*)(void*)r;h->len=c!=0;
-  data[-1]=(char)0xfd;data[0]=(char)c;
-  r->data=data;r->len=c!=0;r->cap=CAP;
-  /* Fixed-width reads use the header. Writes that invalidate that fact
-     also drop the cache entry, and collection clears the workers' length
-     caches before releasing slab slots. */
-  if (c < 0x80) h->size = SP_STR_SIZE_ASCII7;
-  else sp_str_lcache_drop(data);
-  return r;
-}
-static SP_NOINLINE sp_String*sp_String_new_shared_make(const char*s);
+SP_NOINLINE sp_String *sp_String_new_static1(unsigned char c);
+SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s);
 static inline sp_String*sp_String_new_shared(const char*s){
   if(!s)return NULL;
   unsigned char mk=((const unsigned char*)s)[-1];
@@ -325,42 +309,6 @@ static inline sp_String*sp_String_new_shared(const char*s){
     sp_String*o=sp_str_born_owner(s);if(o)return sp_String_adopt(s,o);
   }
   return sp_String_new_shared_make(s);
-}
-static SP_NOINLINE sp_String*sp_String_new_shared_make(const char*s){
-  if(!s)return NULL;   /* nil into a shared-string slot stays nil (a nullable String, #4567) */
-  /* one representation: the bytes of a live payload are the handle its
-     owner link names (sp_fd_own), which keeps the String's identity */
-  if(((const unsigned char*)s)[-1]==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
-  /* Read every property of `s` HERE, before the allocation below: the handle's
-     constructor can collect, and `s` is typically an unrooted temporary (the
-     codegen hands this `sp_IntArray_pack(...)` directly), so touching it
-     afterwards is a read of freed memory.
-
-     The ASCII-8BIT tag is inherited, not just the frozen bit: a pack / String#b
-     result captured by a block becomes one of these handles, and dropping the
-     tag put its bytes back on the character-counting path. The LENGTH has to
-     come with it. strlen stops at the first NUL, so sizing a binary payload
-     that way truncated it: `Array.new(n, 0).pack("C*")` became the empty string
-     the moment it was stored anywhere that promotes it, and the next setbyte
-     raised "index 0 out of string" against a zero-length buffer.
-
-     The length comes from the header for EVERY marked string, not only a
-     binary-tagged one. A string of NUL bytes is all-ASCII, so the binary bit
-     is off and strlen answered 0 for it too: `Box.new("\0" * 8)` whose ivar is
-     later mutated through its reader -- the promotion that brings a handle
-     here -- arrived empty, and the setbyte raised against the zero-length
-     buffer. sp_str_byte_len reads the header length and falls back to strlen
-     only for an UNMARKED string, which this constructor is never given. */
-  int bin=sp_str_is_binary(s);
-  int frozen=sp_str_is_frozen_val(s);
-  int64_t len=(int64_t)sp_str_byte_len(s);
-  /* one representation: every String a slot takes becomes a handle, so the
-     payload is laid out inside the object when it fits (no malloc, no
-     finalizer); its first growth moves it out (sp_fd_grow_inline) */
-  sp_String*r=sp_String_new_inline_len(s,len);
-  if(bin){r->binary=1;sp_fd_publish(r);}
-  if(frozen){sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->frozen=1;}
-  return r;
 }
 /* The handle a Hash key stands for (sp_String_key_handle): a frozen handle's payload, which
    sp_hash_key_str keeps as the key, answers that handle through the owner

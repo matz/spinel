@@ -331,7 +331,7 @@ diff -r "$U" "$T/u2" > /dev/null 2>&1 && det=1 || det=0
 # The pointer, boxed, string and caller-context guards use __COUNTER__.
 # Count macro arguments so a comment that names it does not count.
 nctr=$(grep -c '[(,][ 	]*__COUNTER__[ 	]*)' lib/sp_gc.h)
-other=$(grep -rl --include='*.h' '[(,][ 	]*__COUNTER__[ 	]*)' lib | grep -v '^lib/sp_gc.h$' | wc -l | tr -d ' ')
+other=$(find lib -name '*.h' -exec grep -l '[(,][ 	]*__COUNTER__[ 	]*)' {} + | grep -v '^lib/sp_gc.h$' | wc -l | tr -d ' ')
 o=0
 [ $r1 = 0 ] && [ $r2 = 0 ] && [ "$nu" -gt 0 ] && [ "$nu" = "$lines" ] && [ "$npr" = 0 ] && [ "$nproto" = 0 ] &&
   [ "$nuse" -gt 0 ] && [ "$nbody" = 0 ] && [ "$gaps" = 0 ] && [ "$dupl" = 0 ] && [ "$dupf" = 0 ] &&

@@ -5426,11 +5426,13 @@ const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) 
 }
 /* `({ <receiver into _tK>; <each argument for its effect>; raise; <the slot's default> })`: CRuby's NoMethodError
    for the class value the receiver gives, once the receiver and the arguments are evaluated, in order */
-static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, Buf *b) {
+static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *self_cls, const char *name, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
   int tk = ++g_tmp;
   buf_puts(b, "({ ");
-  { Buf pre, eb; memset(&pre, 0, sizeof pre); memset(&eb, 0, sizeof eb);
+  /* (a receiverless call's self is the class value self_cls names) */
+  if (recv < 0) buf_printf(b, "sp_Class _t%d = %s; ", tk, self_cls);
+  else { Buf pre, eb; memset(&pre, 0, sizeof pre); memset(&eb, 0, sizeof eb);
     Buf *sv = g_pre; g_pre = &pre;
     emit_expr(c, recv, &eb);
     g_pre = sv;
@@ -5500,12 +5502,52 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name) {
   for (int i = 0; i < n; i++) { Scope *sc = comp_scope_of(c, ss[i]); if (sc && sc->def_node >= 0) return 1; }
   return 0;
 }
+/* The class a class method's self is at call id, a call on self or with no
+   receiver in a `def self.` of a program class whose name a class below
+   defines as a class method (each class the method runs for has a copy of
+   its own, specialize_cmethod_for, so the class is the copy's), and in
+   self_cls the C of that class value; -1 for any other call. */
+static int cmethod_self_call_class(Compiler *c, int id, int recv, char *self_cls, size_t cap) {
+  const NodeTable *nt = c->nt;
+  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "ie_rself", 0) || nt_int(nt, recv, "ie_self", 0) ||
+                    ie_class_of(c, recv) != -1)) return -1;
+  /* (not in a block an instance_eval or a class_eval runs on another self) */
+  if (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2) return -1;
+  Scope *s = comp_scope_of(c, id);
+  if (!s || !s->is_cmethod || s->def_node < 0 || s->class_id < 0 || s->class_id >= c->nclasses) return -1;
+  /* (only where a class below defines the name: a call no class's class side
+     answers is the provable NoMethodError the build reports) */
+  const char *name = nt_str(nt, id, "name");
+  int below = 0;
+  for (int d = 0; name && d < c->nclasses && !below; d++)
+    below = d != s->class_id && is_descendant(c, d, s->class_id) && call_target(c, id, d, name, CT_CMETHOD, NULL) >= 0;
+  if (!below) return -1;
+  if (cmethod_takes_self_cls(c, s)) snprintf(self_cls, cap, "%s", cmethod_cls_token(c, s));
+  else snprintf(self_cls, cap, "((sp_Class){%d})", s->class_id);
+  return s->class_id;
+}
+/* See codegen_call_arms.h. */
+int emit_cmethod_self_nomethod(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  char self_cls[64];
+  if (!name || cmethod_self_call_class(c, id, recv, self_cls, sizeof self_cls) < 0) return 0;
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  emit_cls_value_nomethod(c, id, recv, self_cls, name, argc, argv, b);
+  return 1;
+}
 int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   const char *name = nt_str(nt, id, "name");
-  if (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
-  int k = const_node_class_index(c, recv);
+  char self_cls[64];
+  /* (and a call on a class method's self, or with no receiver there: the
+     method's copy for a class whose class side lacks the name, which only a
+     subclass defines, raises when it runs) */
+  int sk = name ? cmethod_self_call_class(c, id, recv, self_cls, sizeof self_cls) : -1;
+  if (sk < 0 && (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
+  int k = sk >= 0 ? sk : const_node_class_index(c, recv);
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
   if (builtin_object_method_known(name) || builtin_method_answers("Class", name, 0, 0) ||
       builtin_method_answers("Module", name, 0, 0) || builtin_cmethod_name_any(name) ||
@@ -5519,7 +5561,7 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
     if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, j, name, 0, NULL) >= 0) return 0;
   }
   if (const_cmethod_may_be_made_at_run(c, name)) return 0;
-  emit_cls_value_nomethod(c, id, recv, name, argc, argv, b);
+  emit_cls_value_nomethod(c, id, recv, self_cls, name, argc, argv, b);
   return 1;
 }
 
@@ -6200,7 +6242,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (ncand9 == 0 && nwrong9 == 0 && cls_value_call_unanswered(c, id, name)) {
         /* no class value answers it: CRuby's NoMethodError for the value,
            once the receiver and the arguments are evaluated */
-        emit_cls_value_nomethod(c, id, recv, name, argc, argv, b);
+        emit_cls_value_nomethod(c, id, recv, NULL, name, argc, argv, b);
         return 1;
       }
       if (ncand9 == 0 && nwrong9 > 0) { uret9 = wret9; uret_set9 = 1; }

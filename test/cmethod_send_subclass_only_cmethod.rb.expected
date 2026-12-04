@@ -1,0 +1,11 @@
+"c1"
+"a1"
+"o1"
+"c1"
+"a1"
+NoMethodError
+"undefined method 'from_c' for class Tok"
+NoMethodError
+"undefined method 'from_c' for class Plain"
+"c2"
+"a2"

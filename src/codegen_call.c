@@ -27618,6 +27618,9 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        (cplan_bare_miss_arm(c, id) == BMISS_OWNER && cplan_bare_raises(c, id)))) {
     int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
     if (plain && emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
+    /* (in a class method self is a class, the one the method runs for:
+       a send's arm a subclass's `def self.` answers elsewhere) */
+    if (plain && emit_cmethod_self_nomethod(c, id, b)) return 1;
     if (plain) {
       /* (a raise the owner gives in an instance_eval arm names the arm's class, not the method's) */
       char self[160];

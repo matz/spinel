@@ -11170,6 +11170,32 @@ int cmethod_needs_specialization(Compiler *c, int mi, int ci, int def_cls, int *
   return cmethod_needs_specialization_d(c, mi, ci, def_cls, has_new, 0);
 }
 
+/* Does inherited class method mi (defined on def_cls) send on self by a name
+   only the run time knows (`send(name, a)`, `method(name)`), where ci
+   defines a class method of its own that def_cls has not? The send's arm of
+   that name resolves in ci's chain only in a copy of the method for ci; the
+   defining class's raises NoMethodError, as CRuby's lookup does for it. */
+static int cmethod_sends_to_own(Compiler *c, int mi, int ci, int def_cls) {
+  const NodeTable *nt = c->nt;
+  int sends = 0;
+  for (int id = sn_next(c, mi, -1); id >= 0 && !sends; id = sn_next(c, mi, id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !cm_call_on_self(nt, id)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
+                 sp_streq(nm, "method") || sp_streq(nm, "public_method"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    sends = ak != NK_SymbolNode && ak != NK_StringNode;
+  }
+  if (!sends) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id != ci || !sc->is_cmethod || !sc->name || sc->is_cmethod_copy) continue;
+    if (call_target(c, -1, def_cls, sc->name, CT_CMETHOD, NULL) < 0) return 1;
+  }
+  return 0;
+}
 static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_cls,
                                           int *has_new, int depth) {
   const NodeTable *nt = c->nt;
@@ -11195,6 +11221,7 @@ static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_c
      separate mechanism, so only plain @ivar nodes trigger this. */
   if (!need && cmethod_reaches_class_ivar(c, mi, def_cls, 0)) need = 1;
   if (cmethod_reaches_override(c, mi, ci, def_cls, 0)) need = 1;
+  if (!need && cmethod_sends_to_own(c, mi, ci, def_cls)) need = 1;
   if (!need && cmethod_calls_specialized_sibling(c, mi, ci, def_cls, depth)) need = 1;
   return need;
 }

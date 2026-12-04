@@ -2393,8 +2393,12 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
       p->chain = 1;
       return;
     }
-    if (p->mi < 0 && self && self->class_id >= 0)
-      cplan_descendant_call(c, id, self->class_id, name, self->is_cmethod, p);
+    /* (not in a class method: each class the method runs for that has the
+       method of its own has a copy of the method where the call resolves,
+       cmethod_needs_specialization; the copy for any other raises
+       NoMethodError, emit_cmethod_self_nomethod) */
+    if (p->mi < 0 && self && self->class_id >= 0 && !self->is_cmethod)
+      cplan_descendant_call(c, id, self->class_id, name, 0, p);
     return;
   }
   NodeKind rk = nt_kind(nt, recv);
@@ -11566,7 +11570,14 @@ static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, i
   for (int j = 0; j < c->nclasses; j++) {
     if (comp_class_is_module(c, &c->classes[j])) continue;
     if (j != k && !is_descendant(c, j, k) && !(mod && class_mixes_in(c, j, k, 0))) continue;
-    if (e >= 0 && !cplan_scope_runs_on(c, e, j)) continue;
+    if (e >= 0 && !cls_side && !cplan_scope_runs_on(c, e, j)) continue;
+    /* (a class method runs on no class whose class-side lookup of its name is another method: a copy of it made for
+       that class, specialize_cmethod_for, or the class's own) */
+    if (e >= 0 && cls_side && call_target(c, -1, j, c->scopes[e].name, CT_CMETHOD, NULL) != e) continue;
+    /* (nor on one that would run it through such a copy, made where a call on the class reaches it: no copy, no
+       call) */
+    { int hn = 0;
+      if (e >= 0 && cls_side && j != k && cmethod_needs_specialization(c, e, j, k, &hn)) continue; }
     /* (a builtin class's objects, a reopening's: their methods are the builtin's, which the owner does not hold) */
     if (cplan_builtin_values_class(c, j)) return -1;
     if (n >= cap) return cap + 1;
@@ -11619,7 +11630,7 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   /* (a module's class method runs on the module alone; its instance method extended into an object, on that object) */
   if (s->is_cmethod && comp_class_is_module(c, &c->classes[s->class_id])) return -1;
   /* (a class's instance method runs on no descendant whose lookup of its name is another method, cplan_scope_runs_on) */
-  return bare_selves_of(c, s->class_id, s->is_cmethod, s->is_cmethod ? -1 : (int)(s - c->scopes), out, cap);
+  return bare_selves_of(c, s->class_id, s->is_cmethod, (int)(s - c->scopes), out, cap);
 }
 /* See call_plan.h. */
 int cplan_builtin_values_class(Compiler *c, int k) {

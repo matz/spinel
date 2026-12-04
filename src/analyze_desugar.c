@@ -10777,6 +10777,12 @@ static int dsend_in_def_self(Compiler *c, int n) {
 
 /* The class a Class-valued send receiver names: `self` in a class method,
    or a constant naming one of the program's classes. -1 when unknown. */
+/* Does a class below cls (not cls itself) define class method nm? */
+static int dsend_subclass_cmethod(Compiler *c, int id, int cls, const char *nm) {
+  for (int d = 0; d < c->nclasses; d++)
+    if (d != cls && is_descendant(c, d, cls) && call_target(c, id, d, nm, CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
+}
 static int dsend_class_recv(Compiler *c, int send, int recv) {
   const NodeTable *nt = c->nt;
   NodeKind rk = nt_kind(nt, recv);
@@ -11904,11 +11910,19 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          exists. */
       /* (a name the class reaches through Object answers on it, as on any object: dsend_class_names lists it; a
          top-level def that reads self, whose lowering takes main's, refuses: cplan_top_name_reads_self) */
+      /* On a class method's own self, a subclass's `def self.` is an arm
+         too: the method has a copy for each class it runs for, where the
+         arm's call on self resolves, and the copy for a class that lacks
+         the name raises NoMethodError when the arm runs
+         (emit_call_const_cmethod_unanswered), as CRuby's lookup does. */
+      int self_sub = class_recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && dsend_in_def_self(c, id) &&
+                     !comp_class_is_module(c, &c->classes[class_recv]);
       if (class_recv >= 0) {
         int whole = !shaped, oc = comp_builtin_class_named(c, "Object");
         for (int k = 0; k < nown && (shaped || whole); k++)
           if (call_target(c, id, class_recv, own[k], CT_CMETHOD, NULL) < 0 &&
-              (!dsend_every_object_name(c, oc, own[k]) || dsend_top_def_reads_self(c, oc, own[k])))
+              (!dsend_every_object_name(c, oc, own[k]) || dsend_top_def_reads_self(c, oc, own[k])) &&
+              !(self_sub && dsend_subclass_cmethod(c, id, class_recv, own[k])))
             shaped = whole = 0;
         /* A name nothing fixes (`self.class.send(enum_name)`) may name
            Class's own methods too (`name`, `new`): they are arms beside the

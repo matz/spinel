@@ -8768,6 +8768,16 @@ static int lr_mixed_before(Compiler *c, const LrMixin *m, LoadPoint p, int late,
 static int lr_mixin_class(Compiler *c, LrMixin *m) {
   int cls = lr_later(c, &m->mod, m->ref);
   if (cls >= 0) return cls;
+  if (!c->node_class_ready) {
+    /* While node_class[] is not yet populated (during elab_program), calling
+       elab_mixin_module -> const_node_class_index on an unresolved program
+       module re-enters lr_class_ref_at -> lr_const_in -> lr_mixin_class
+       exponentially, only to discard any non-builtin result below. */
+    NodeKind k = m->ref >= 0 ? nt_kind(c->nt, m->ref) : NK_NilNode;
+    if (!nt_is_const_ref_kind(k)) return cls;
+    int bmod = elab_module_named(c, key_name(c, m->ref));
+    if (!(bmod < LR_MAIN || (bmod >= 0 && builtin_mixin_module_id(c->classes[bmod].name)))) return cls;
+  }
   int mod = elab_mixin_module(c, m);
   if (mod >= 0 && builtin_mixin_module_id(c->classes[mod].name)) return m->mod = mod;
   return mod < LR_MAIN ? mod : cls;
@@ -9005,14 +9015,16 @@ static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const 
   LrMixin *m = &k->mix[i];
   int b = lr_mixed_before(c, m, p, late, elab_mixin_may(c, m));
   if (b == ELAB_NO) return ELAB_NO;
+  int mc = lr_mixin_class(c, m);
   /* a module already among the ancestors where the mixin runs (an
      earlier mixin's, the superclass's) stays where it is */
-  int dup = lr_mixin_dup(c, cls, sg, k, i);
-  if (dup == ELAB_YES) return ELAB_NO;
-  if (dup == ELAB_UNKNOWN && !*unsure) *unsure = 1;
+  if (mc >= 0) {
+    int dup = lr_mixin_dup(c, cls, sg, k, i);
+    if (dup == ELAB_YES) return ELAB_NO;
+    if (dup == ELAB_UNKNOWN && !*unsure) *unsure = 1;
+  }
   /* (a module's search is its own step, as it has no superclass; with
      LR_MIXIN_STOPS it keeps an undef's stop, which lr_search's end drops) */
-  int mc = lr_mixin_class(c, m);
   /* an unreopened builtin module (Comparable, Enumerable, Kernel, Math) cannot
      be or include a program module, nor has a method its core one lacks */
   int o = mc < 0 ? (!name && mod >= 0 && lr_builtin_mod_id(mc) ? ELAB_NO
@@ -13791,10 +13803,13 @@ static int lr_const_in(Compiler *c, int cls, const char *name, LoadPoint p, int 
         if (m->kind != (pass == 0 ? LR_PREPEND : LR_INCLUDE)) continue;
         int b = lr_mixed_before(c, m, p, late, elab_mixin_may(c, m));
         if (b == ELAB_NO) continue;
-        int dup = lr_mixin_dup(c, fk ? cls : oc, 0, lk, ix);
-        if (dup == ELAB_YES) continue;
-        if (dup == ELAB_UNKNOWN) unsure = 1;
-        int mo = lr_const_in(c, lr_mixin_class(c, m), name, p, late, top, out, depth + 1, key);
+        int mc = lr_mixin_class(c, m);
+        if (mc >= 0) {
+          int dup = lr_mixin_dup(c, fk ? cls : oc, 0, lk, ix);
+          if (dup == ELAB_YES) continue;
+          if (dup == ELAB_UNKNOWN) unsure = 1;
+        }
+        int mo = lr_const_in(c, mc, name, p, late, top, out, depth + 1, key);
         if (mo == ELAB_YES && b == ELAB_YES) { found = 1; break; }
         if (mo != ELAB_NO) unsure = 1;
       }

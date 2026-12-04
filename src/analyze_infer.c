@@ -4496,13 +4496,25 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          built at all (a class nothing instantiates), no arm of the dispatch
          calls one, and the call answers what the builtin alone answers: the
          rules ahead re-derived without the program's methods. An answer
-         they leave unknown falls back to the union over every class. */
+         they leave unknown falls back to the union over every class. A
+         name no class defines at all is not this case: the rules below
+         answer it, with the row they read. */
       if (!an_poly_cands_live(c, pcs, npc, name)) {
-        if (!an_builtin_only && !an_poly_name_live(c, name)) {
+        int nall = 0;
+        const PolyCand *all = comp_poly_candidates(c, name, &nall);
+        if (nall > 0 && !an_builtin_only && !an_poly_name_live(c, name)) {
           TyKind bt = an_builtin_answer(c, id);
-          if (!ty_is_unknown_or_void(bt)) { *out = bt; return 1; }
+          if (!ty_is_unknown_or_void(bt)) {
+            /* (the re-derivation records no row: the boxed receiver's
+               row, as the dispatch's builtin default reads it) */
+            if (an_bop_records(c, id) && !c->bop_inf[id]) {
+              int blk = nt_ref(nt, id, "block") >= 0;
+              if (!an_bop_find(c, id, BOP_BOXED_FALLBACK, name, argc, blk)) an_bop_find(c, id, TY_POLY, name, argc, blk);
+            }
+            *out = bt; return 1;
+          }
         }
-        pcs = comp_poly_candidates(c, name, &npc);
+        pcs = all; npc = nall;
       }
       char ivn_same[256] = "";   /* "@name" for a reader under its own name */
       /* A call a desugar marked builtin (nt_mark_builtin_call) answers what the

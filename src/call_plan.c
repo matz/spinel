@@ -14474,6 +14474,10 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
   const char *hc = nt_kind(nt, host) == NK_BlockNode ? nt_str(nt, comp_parent_map(c)[host], "name") : NULL;
   if (sg && (is_define_method_name(hc) || is_define_singleton_method_name(hc))) return "a define_method's or a define_singleton_method's block makes it";
   if (rm || um) {
+    ElabVersion vs[VER_MAX_ARMS];
+    int nv = rm ? elab_history_versions(c, cls, sg, nm, vs, VER_MAX_ARMS)
+                : elab_chain_versions(c, cls, sg, nm, vs, VER_MAX_ARMS);
+    if (nv < 0) return "the method's version history exceeds the version cell limit";
     char base[256];
     int wr = setter_base_name(nm, base, sizeof base);
     if (sg) {
@@ -20655,6 +20659,7 @@ int cplan_body_remove_step(Compiler *c, int id, int k, CplanBodyRemove *out) {
   ElabVersion vs[VER_MAX_ARMS];
   int nv = rm ? elab_history_versions(c, cls, sg, nm, vs, VER_MAX_ARMS)
               : elab_chain_versions(c, cls, sg, nm, vs, VER_MAX_ARMS);
+  if (nv < 0) return 0;
   int wcell = -1, wval = 0;
   for (int i = 0; i < nv; i++) {
     if (vs[i].v->kind == LR_REMOVE) {

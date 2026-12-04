@@ -186,6 +186,11 @@ int class_inherits_builtin_exception(Compiler *c, int ci);
 int an_user_defines_or_reads(Compiler *c, const char *name);
 /* ...counting only the classes that can have an object (analyze_infer.c) */
 int an_live_user_defines_or_reads(Compiler *c, const char *name);
+/* Does a definition of the program give a class's class_eval family a
+   method of its own (a reopening of Module, a singleton def, a module that
+   may extend it)? A plain class's instance method of the name is no such
+   one (analyze_desugar.c) */
+int an_program_owns_class_eval(Compiler *c);
 /* Defined in codegen_util.c: does a value of builtin type t answer `is_a?(cn)` (1), not (0), or
    only at run time (-1); exact is the instance_of? form. Reached by name, as codegen_internal.h is
    not included here. */

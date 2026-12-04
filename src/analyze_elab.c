@@ -4014,7 +4014,9 @@ static int lr_call_plain(Compiler *c, int n);
    own: what it defines is what its block does, which the walk over its parts reads (a def in it is the record's body version where
    held, any other form is asked as it stands) */
 static int lr_block_eval(Compiler *c, int n) {
-  return class_eval_block(c->nt, n) >= 0 && !lr_named(c, nt_str(c->nt, n, "name"));
+  /* (a program's def of the name that no class reaches, a plain class's
+     instance method, leaves the call the builtin's) */
+  return class_eval_block(c->nt, n) >= 0 && (!lr_named(c, nt_str(c->nt, n, "name")) || !an_program_owns_class_eval(c));
 }
 /* ...does the method body around node (lr_body_around; none: yes) call only
    code the record can follow? Each call it makes itself (in no def nested

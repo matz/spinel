@@ -5519,7 +5519,7 @@ void sp_sig_run_pending(void) {
     sigset_t m; sigemptyset(&m); sigaddset(&m, no);
 #ifdef SP_THREADS
     pthread_sigmask(SIG_BLOCK, &m, NULL);
-#else
+#elif !defined(SP_NO_SIGNALS)
     sigprocmask(SIG_BLOCK, &m, NULL);
 #endif
     sp_trap_call(p, no);
@@ -5538,14 +5538,14 @@ void sp_sig_blocking_raise(void) {
   sigset_t m, old; sigemptyset(&m); sigaddset(&m, SIGINT); sigaddset(&m, SIGTERM);
 #ifdef SP_THREADS
   pthread_sigmask(SIG_BLOCK, &m, &old);
-#else
+#elif !defined(SP_NO_SIGNALS)
   sigprocmask(SIG_BLOCK, &m, &old);
 #endif
   int no = 0;
   if (sp_sig_take_begin()) { no = sp_sig_default_take(); sp_sig_take_end(); }
 #ifdef SP_THREADS
   pthread_sigmask(SIG_SETMASK, &old, NULL);
-#else
+#elif !defined(SP_NO_SIGNALS)
   sigprocmask(SIG_SETMASK, &old, NULL);
 #endif
   if (no) sp_sig_default_raiser(no);
@@ -8290,7 +8290,9 @@ int sp_exc_signal_of(const char *cls, const char *msg, void *ending) {
 void sp_exc_resignal(int no) {
   if (!no) return;
   fflush(NULL);   /* the buffered output exit() would have written */
+#ifndef SP_NO_SIGNALS
   signal(no, SIG_DFL);
+#endif
   raise(no);
 }
 sp_Exception *sp_interrupt_new(const char *msg) {SP_GC_ROOT_STR(msg);

@@ -12386,7 +12386,94 @@ int hc_iob_write(Compiler *c, int id) {
   return vt == TY_INT || (comp_iob_ty_is_float(it) && vt == TY_FLOAT);
 }
 
+/* A call of a program method the plan binds to one function (cplan_user,
+   CP_DIRECT): no block, no visibility guard, no Method object. The region
+   takes it only when the method is quiet (hc_quiet_callee). A call of any
+   other method keeps the loop out of the region, as before: a refresh after
+   each such call costs a loop that makes many of them (optcarrot's PPU
+   loop) more than its cached reads save. */
+static int hc_user_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  CallPlan pl = cplan_user(c, id);
+  if (pl.mi < 0 || pl.dispatch != CP_DIRECT || pl.method_call || pl.method_node >= 0 || pl.send_fallback >= 0 ||
+      pl.vis_cell || pl.delegate || (pl.via != UC_TOP && pl.via != UC_INST && pl.via != UC_CMETH))
+    return 0;
+  const Scope *m = &c->scopes[pl.mi];
+  return m->def_node >= 0 && !m->yields && !m->is_proc_form && m->name && !sp_streq(m->name, "initialize");
+}
+static int hc_builtin_call_ok(Compiler *c, int id, int stmt);
+static int hc_quiet_callee(Compiler *c, int mi);
 static int hc_call_ok(Compiler *c, int id, int stmt) {
+  return hc_builtin_call_ok(c, id, stmt) || (hc_user_call(c, id) && hc_quiet_callee(c, cplan_user(c, id).mi));
+}
+/* ---- A quiet callee: a method whose call leaves every header as it was ----
+
+   A program method's body that runs only what a cached region admits of a
+   builtin (hc_builtin_call_ok, no element write), local writes, control
+   flow, and calls of other quiet methods: no loop (whose polls run other
+   code), no call cycle, no instance variable write, no parameter default,
+   no rescue, no constant read that autoloads, no builtin that walks a
+   String (subtree_pass_grows: a loop that polls once a run of passes asks
+   that of each pass). Its call needs
+   no refresh after it, and leaves a loop's proofs (hc_bounded_index, the
+   versioned and chunked walks) standing, as the builtins it runs would. */
+static int subtree_pass_grows(Compiler *c, int id);
+static signed char *g_hcq;   /* per scope: -1 not asked yet, 2 being asked, else the answer */
+static int g_hcq_n = -1;
+static int hc_quiet_node(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  switch (k) {
+    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_FloatNode: case NK_NilNode:
+    case NK_TrueNode: case NK_FalseNode: case NK_SelfNode: case NK_SymbolNode:
+      return 1;
+    /* a read that autoloads runs the loaded file's code, which can change
+       an array the caller's loop holds (spinel calls no const_missing) */
+    case NK_ConstantReadNode: return !an_const_read_effect(c, n).autoload;
+    case NK_IntegerNode: return !nt_str(nt, n, "bigval");
+    case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+    case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_ArgumentsNode: case NK_LocalVariableWriteNode:
+      break;
+    case NK_LocalVariableOperatorWriteNode: {
+      /* (over numbers: an object's operator is the program's code) */
+      int v = nt_ref(nt, n, "value");
+      if (!ty_is_int_or_float(comp_ntype(c, n)) || v < 0 || !ty_is_int_or_float(comp_ntype(c, v))) return 0;
+      break;
+    }
+    case NK_CallNode:
+      if (nt_ref(nt, n, "block") >= 0) return 0;
+      if (hc_user_call(c, n)) { if (!hc_quiet_callee(c, cplan_user(c, n).mi)) return 0; }
+      else if (!hc_builtin_call_ok(c, n, 0) || subtree_pass_grows(c, n)) return 0;
+      break;
+    default:
+      return 0;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!hc_quiet_node(c, _ch)) return 0; }
+  return 1;
+}
+static int hc_quiet_callee(Compiler *c, int mi) {
+  if (mi < 0 || mi >= c->nscopes) return 0;
+  if (g_hcq_n != c->nscopes) {
+    free(g_hcq); g_hcq = sp_xmalloc((size_t)c->nscopes + 1);
+    memset(g_hcq, -1, (size_t)c->nscopes + 1); g_hcq_n = c->nscopes;
+  }
+  if (g_hcq[mi] >= 0) return g_hcq[mi] == 1;
+  g_hcq[mi] = 2;   /* met again while it is asked: not quiet */
+  const Scope *m = &c->scopes[mi];
+  int ok = m->def_node >= 0 && !m->yields && !m->blk_param && m->rest_idx < 0 && m->kwrest_idx < 0 &&
+           !poll_scope_on_cycle(c, mi) && !scope_has_begin(c, mi);
+  for (int i = 0; ok && i < m->nparams; i++) if (m->pdefault && m->pdefault[i] >= 0) ok = 0;
+  if (ok) {
+    int pn = nt_ref(c->nt, m->def_node, "parameters"), kn = 0;
+    if (pn >= 0) nt_arr(c->nt, pn, "keywords", &kn);
+    ok = kn == 0 && hc_quiet_node(c, m->body);
+  }
+  g_hcq[mi] = (signed char)ok;
+  return ok;
+}
+static int hc_builtin_call_ok(Compiler *c, int id, int stmt) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");

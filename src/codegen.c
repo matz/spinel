@@ -6596,8 +6596,13 @@ int g_no_write_barrier = 0;
    Everything here is a veto: the region between the root and the local's last
    mention must contain only calls known to stay inside the runtime, and the
    poly reads among them must be reading THIS local. Anything unrecognised
-   keeps the root. */
-static int gc_elide_call_ok(const char *id, size_t n, const char *lvname) {
+   keeps the root.
+
+   `strict` is for a value no container is known to hold (a pointer local,
+   below): there nothing may collect at all, so the boxed-value helpers are
+   out too -- on a user object sp_poly_to_i, sp_unbox_ofloat and
+   sp_poly_length call its #to_int, #to_f or #each, which may allocate. */
+static int gc_elide_call_ok(const char *id, size_t n, const char *lvname, int strict) {
   static const char *const KW[] = { "if", "while", "for", "switch", "return",
                                     "sizeof", "do", "else", NULL };
   static const char *const SAFE[] = {
@@ -6632,6 +6637,7 @@ static int gc_elide_call_ok(const char *id, size_t n, const char *lvname) {
        allocate, and it cannot reach Ruby code */
     "sp_gc_wb", "SP_WBO", NULL };
   for (int i = 0; KW[i]; i++) if (strlen(KW[i]) == n && !strncmp(id, KW[i], n)) return 1;
+  if (strict && ((n > 8 && !strncmp(id, "sp_poly_", 8)) || (n > 9 && !strncmp(id, "sp_unbox_", 9)))) return 0;
   for (int i = 0; SAFE[i]; i++) if (strlen(SAFE[i]) == n && !strncmp(id, SAFE[i], n)) return 1;
   /* the poly index reads: safe only on the local this root protects, whose
      values are arrays or nil and so cannot reach the allocating arms */
@@ -6649,15 +6655,33 @@ static int gc_elide_call_ok(const char *id, size_t n, const char *lvname) {
 }
 
 /* The region [from, to) calls nothing that could collect or re-enter. */
-static int gc_region_inert(const char *from, const char *to, const char *lvname) {
+static int gc_region_inert(const char *from, const char *to, const char *lvname, int strict) {
   for (const char *p = from; p < to; p++) {
     if (*p != '(') continue;
     const char *e = p;
     while (e > from && (isalnum((unsigned char)e[-1]) || e[-1] == '_')) e--;
     if (e == p) continue;                       /* `(` after an operator */
-    if (!gc_elide_call_ok(e, (size_t)(p - e), lvname)) return 0;
+    if (!gc_elide_call_ok(e, (size_t)(p - e), lvname, strict)) return 0;
   }
   return 1;
+}
+
+/* Does [from, to) call through a pointer: a `(` right after a `)` whose
+   group is not a cast (`(double)(x)`, `(sp_Acc *)(p)`), as `(*fn)(x)` is? */
+static int gc_region_calls_through(const char *from, const char *to) {
+  for (const char *p = from + 1; p < to; p++) {
+    if (*p != '(' || p[-1] != ')') continue;
+    const char *o = p - 2;
+    int d = 1;
+    for (; o >= from; o--) { if (*o == ')') d++; else if (*o == '(' && --d == 0) break; }
+    if (o < from) return 1;
+    const char *q = o + 1;
+    if (!(isalpha((unsigned char)*q) || *q == '_')) return 1;
+    while (q < p - 1 && (isalnum((unsigned char)*q) || *q == '_' || *q == ' ')) q++;
+    while (q < p - 1 && (*q == '*' || *q == ' ')) q++;
+    if (q != p - 1) return 1;
+  }
+  return 0;
 }
 
 /* The same proof for a TEMP. A temp has no LocalVar to carry a flag, so its
@@ -6732,7 +6756,29 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
     const char *body = at + rl;
     const char *last = NULL;
     for (const char *q = strstr(body, lvname); q; q = strstr(q + 1, lvname)) last = q;
-    if (last && !gc_region_inert(body, last, lvname)) continue;
+    if (last && !gc_region_inert(body, last, lvname, 0)) continue;
+    if (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), scope_local_wname(c, s->idx, lv))) continue;
+    buf_erase(b, (size_t)(at - b->p), rl);
+  }
+  /* A pointer a local holds (an Array parameter of a formula `-0.5 *
+     logt[c] + ...`): no container is known to hold its value, so the last
+     mention is not enough -- in `f(lv_s, g())` the value sits unrooted in a
+     register while g runs. The whole rest of the function must be unable to
+     collect (gc_region_inert, strict); then the root guards nothing, and a
+     call in a hot loop costs no frame (the root was the function's only
+     one). A call through a pointer (`(*fn)(x)`), which the name scan does
+     not see, keeps the root. */
+  for (int i = 0; i < s->nlocals; i++) {
+    LocalVar *lv = &s->locals[i];
+    char lvname[300], rootline[340];
+    snprintf(lvname, sizeof lvname, "lv_%s", lv->name);
+    snprintf(rootline, sizeof rootline, "    SP_GC_ROOT(%s);\n", lvname);
+    char *at = strstr(b->p + fn_off, rootline);
+    if (!at) continue;
+    size_t rl = strlen(rootline);
+    const char *body = at + rl;
+    const char *end = b->p + b->len;
+    if (!gc_region_inert(body, end, lvname, 1) || gc_region_calls_through(body, end)) continue;
     if (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), scope_local_wname(c, s->idx, lv))) continue;
     buf_erase(b, (size_t)(at - b->p), rl);
   }
@@ -6753,7 +6799,7 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
       const char *body = q + strlen(rootline);
       const char *lastq = NULL;
       for (const char *r = strstr(body, tname); r; r = strstr(r + 1, tname)) lastq = r;
-      if (lastq && !gc_region_inert(body, lastq, tname)) continue;
+      if (lastq && !gc_region_inert(body, lastq, tname, 0)) continue;
       /* a temp has no name of its own to key: the temps read out of one
          container ivar in one method share a decision */
       if (!decide_fn("root-elide", decide_method_site(c, s), ivar)) continue;

@@ -179,6 +179,8 @@ int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
 /* the program's method_missing class k falls to that the split can call, or -1 */
 int mm_user(Compiler *c, int id, int k);
 int builtin_read_ignores_block(const char *nm);
+int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
+int call_block_arg_callable(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
 /* 1 if super node n, in instance method mi `inspect` / `to_s` of a plain

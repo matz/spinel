@@ -9849,7 +9849,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   /* a forwarded `&b` the builtin leaves unused is left out of its arm, whose
      emitters take the call without one (an_builtin_answer asks the same) */
   int dblk = nt_ref(nt, id, "block");
-  int drop_blk = omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_read_ignores_block(name));
+  int drop_blk = omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name));
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
   /* Array#at, kept by name where a program class owns it */
   char *sv_nm = NULL;
@@ -9898,7 +9898,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                  resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1)) ||
                 /* (a reader that leaves any block unused, `x.first(&b)` with a block given or
                    `x.take(2) { }`: its arm is the blockless call, as bi_default_probe emits it) */
-                builtin_read_ignores_block(name) ||
+                builtin_ignores_block_at(c, id, name) ||
                 /* (and the searches given the value to find, which CRuby
                    reads in place of the block: `x.count(3) { }`) */
                 (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||

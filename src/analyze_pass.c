@@ -1132,6 +1132,26 @@ static TyKind splice_incoming_elem(Compiler *c, int id, int rhs) {
   return t;   /* scalar (incl. TY_NIL, and TY_POLY = statically unknown) */
 }
 
+/* A splice source of a kind decided at run time (`a[s, l] = v`, v boxed)
+   that the class facts show may be a value the typed array's elements
+   cannot take: a Symbol or a Float spliced into an Array of Integers is
+   one element of its own in CRuby, where the typed store raised. A source
+   the facts cannot bound, or one that can only be an Array (its elements
+   spliced in, as a typed one's are), nil or of the elements' own kind,
+   keeps the run-time check as before. */
+static int splice_boxed_foreign(Compiler *c, int v, TyKind elem) {
+  const ClsSet *s = v >= 0 ? cls_fact_node(c, v) : NULL;
+  /* (a builtin of a class the core table lacks may be any value; a set of
+     every class bounds nothing, when the program has classes to bound) */
+  if (!s || s->all || cls_bk_has(s, CLS_BK_OTHER) || (c->cls_fact_ncls > 0 && cls_fact_unbounded(c, v))) return 0;
+  if (s->n > 0 || s->os) return 1;
+  int own = elem == TY_INT ? CORE_INTEGER : elem == TY_FLOAT ? CORE_FLOAT : elem == TY_STRING ? CORE_STRING :
+            elem == TY_SYMBOL ? CORE_SYMBOL : -1;
+  for (int k = 0; k < CORE_N; k++)
+    if (cls_bk_has(s, k) && k != CORE_ARRAY && k != own && k != CORE_NILCLASS) return 1;
+  return 0;
+}
+
 /* The array type an array-pattern scrutinee deconstructs to. A Struct/Data
    object has no member array of its own; #deconstruct boxes its members into a
    poly array, so its element/rest bindings are poly (not the parent's int
@@ -6572,6 +6592,13 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           bx_resolve_for(c, &bx, recv);
           if (bx.how == BOXED_STORE_KIND ? vk_is_set(bx.fit) || vk_lvl(bx.fit) != 0
                                           : !boxed_param_scalars_only(c, argv[2])) bx.how = BOXED_STORE_NONE;
+        }
+        /* a boxed source that may be a foreign scalar is a source of
+           several kinds (splice_boxed_foreign) */
+        if (vt == TY_POLY) {
+          TyKind st = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+          if (ty_is_array(st) && st != TY_POLY_ARRAY && splice_boxed_foreign(c, argv[2], ty_array_elem(st)))
+            vt = TY_POLY_ARRAY;
         }
       }
       else if (name && sp_streq(name, "fill") && an >= 1 && an <= 3 &&

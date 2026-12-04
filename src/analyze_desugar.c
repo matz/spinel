@@ -12146,6 +12146,8 @@ static int desugar_dynamic_method_inner(Compiler *c) {
         /* (a Kernel function's name only where no held class defines its own: Array#select is one) */
         int own_def = 0;
         for (int h = 0; h < nheld && !own_def; h++) {
+          int hcore = builtin_core_class_slot(held[h]);
+          if (hcore >= 0 && !cls_fact_may_hold_builtin(c, recv, hcore)) continue;
           const char *ow = builtin_method_owner(held[h], cand[k]);
           own_def = ow && !sp_streq(ow, "Kernel") && !sp_streq(ow, "Object") && !sp_streq(ow, "BasicObject");
         }

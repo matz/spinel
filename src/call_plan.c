@@ -5713,8 +5713,10 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     }
   }
   /* (whether the call asks rcls's class object, live from its header on, where no instance may be yet: a class
-     method's call, or a reach ask's reader, a list or a method_defined?) */
-  int on_class = sg || (flags & CT_REACH);
+     method's call, a reach ask's reader, a list or a method_defined?, or an instance_method capture on the class) */
+  int on_class = sg || (flags & CT_REACH) ||
+                 ((flags & CT_CAPTURE) && id >= 0 && nt_kind(c->nt, id) == NK_CallNode &&
+                  is_instance_method_name(nt_str(c->nt, id, "name")));
   if (at == ELAB_YES) {
     vi = ct_def_version(c, rcls, name, sg, d, &dc);
     if (vi < 0 && (flags & CT_CAPTURE) && d && d->kind == LR_DEF && rcls >= 0) vi = comp_shadowed_body(c, rcls, sg, d->node, &dc);
@@ -10145,6 +10147,11 @@ static int capture_absent_hooked(Compiler *c, int cls, int sg) {
   return comp_name_responder(c, cls, RESPOND_TO_MISSING_NAME, CT_CMETHOD) >= 0 ||
          (ob >= 0 && comp_name_responder(c, ob, RESPOND_TO_MISSING_NAME, 0) >= 0);
 }
+static int ver_entry_is_guard(const Compiler *c, int e) {
+  for (int i = 0; e >= 0 && i < c->nver_entries; i++)
+    if (c->ver_entries[i].scope == e) return c->ver_entries[i].guard == VER_ENTRY_GUARD;
+  return 0;
+}
 static int cplan_capture_absent(Compiler *c, int id, int mi) {
   const char *name = NULL;
   const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
@@ -10153,7 +10160,7 @@ static int cplan_capture_absent(Compiler *c, int id, int mi) {
   if (m) {
     name = method_sym_arg(c, id);
     if (m->entry != ENTRY_DISPATCH && m->entry != ENTRY_TABLE && m->entry != ENTRY_NAMED) return 0;
-    if (is_instance_method_name(nt_str(c->nt, id, "name")) && !entry_ends_in_layer(c, mi)) {
+    if (is_instance_method_name(nt_str(c->nt, id, "name")) && ver_entry_is_guard(c, mi)) {
       CplanCells cs;
       if (!cplan_guarded_presence(c, cls, name, 0, &cs) || cs.els) return 0;
     } else if ((m->entry == ENTRY_TABLE ? cplan_entry_finds(c, mi) : entry_end_finds(c, mi)) != VER_FINDS_NONE) return 0;
@@ -14003,10 +14010,66 @@ static int ver_dm_keywords(const NodeTable *nt, int dm);
    call from the class's other methods where a define_method's or a define_singleton_method's block makes it, and a
    super into it from a subclass's method. (An object's singleton method under cls bars the call in the record,
    lr_body_call_barred.) */
+/* Does any reachable Method / UnboundMethod maker naming `nm` fail to read
+   the version cells of `(cls, sg, nm)` (for example, a capture on a boxed
+   receiver, a dynamic Class value, or via `send`)? */
+static int cplan_capture_unread(Compiler *c, int cls, int sg, const char *nm) {
+  if (!elab_method_captured(c, nm)) return 0;
+  const NodeTable *nt = c->nt;
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  for (int r = 0; r < 3; r++)
+    for (int cap = an_calls_named_first(c, sends[r]); cap >= 0; cap = an_calls_named_next(cap)) {
+      if (prog_node_in_dropped_file(c, cap)) continue;
+      const Scope *cs = comp_scope_of(c, cap);
+      if (cs && !cs->reachable) continue;
+      int used = 0, ac = 0;
+      const char *sn = call_sent_name(nt, cap, &used);
+      if (!sn || !is_method_object_maker(sn)) continue;
+      const int *av = call_args(nt, cap, &ac);
+      const char *sym = used < ac ? vis_arg_name(nt, av[used]) : NULL;
+      if (!sym || sp_streq(sym, nm)) return 1;
+    }
+  static const char *const makers[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method" };
+  for (int r = 0; r < 5; r++)
+    for (int cap = an_calls_named_first(c, makers[r]); cap >= 0; cap = an_calls_named_next(cap)) {
+      if (prog_node_in_dropped_file(c, cap)) continue;
+      const Scope *cs = comp_scope_of(c, cap);
+      if (cs && !cs->reachable) continue;
+      const char *sym = method_sym_arg(c, cap);
+      if (!sym) return 1;
+      CallPlan plan = cplan_method_call(c, cap);
+      if (strncmp(sym, "__bam_", 6) == 0) {
+        int dn = plan.mi >= 0 ? c->scopes[plan.mi].def_node : -1;
+        const char *orig = dn >= 0 ? nt_str(nt, dn, "bam_sym") : NULL;
+        if (!orig || sp_streq(orig, nm)) return 1;
+        continue;
+      }
+      if (!sp_streq(sym, nm)) continue;
+      if (plan.mi < 0) {
+        if (!plan.absent) return 1;
+        continue;
+      }
+      const Scope *tm = &c->scopes[plan.mi];
+      if (tm->entry == ENTRY_NONE) {
+        if (tm->is_cmethod != sg) continue;
+        if (tm->class_id >= 0 && tm->class_id != cls &&
+            !is_descendant(c, tm->class_id, cls) && !is_descendant(c, cls, tm->class_id))
+          continue;
+        MethodLookup ml = { .def_class = -1 };
+        (void)call_target(c, cap, cls, nm, CT_CAPTURE | (sg ? CT_CMETHOD : 0), &ml);
+        if (ml.kind == ML_TABLE) return 1;
+        continue;
+      }
+      if (plan.dispatch != CP_SWITCH) return 1;
+      int finds = tm->entry == ENTRY_TABLE ? cplan_entry_finds(c, plan.mi) : entry_end_finds(c, plan.mi);
+      if (finds == VER_FINDS_NONE && !plan.absent) return 1;
+    }
+  return 0;
+}
 static const char *cplan_call_version_unread(Compiler *c, int id, int host, int cls, int sg, const char *nm) {
   const NodeTable *nt = c->nt;
   if (cplan_has_method_missing(c, id, cls, sg)) return "the class's chain has a method_missing";
-  if (elab_method_captured(c, nm)) return "a Method or UnboundMethod of it is made";
+  if (cplan_capture_unread(c, cls, sg, nm)) return "a Method or UnboundMethod of it is made";
   if (elab_definer_hook_live(c, cls, sg, nt_str(nt, id, "name"))) return "a method_added or singleton_method_added hook of the program may observe it";
   if (method_name_implicitly_invoked(nm)) return "Ruby calls it by itself (to_s, <=>, coerce and their kin)";
   if (is_object_method_name(nm)) return "every object has a method of the name (tap, then, dup and their kin)";
@@ -14136,8 +14199,9 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
     (!def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) != NK_DefNode)) && an_block_captures(nt, blk, 0) ? "reads or writes a local from outside it, where the definer is inside another definer's block" :
     /* (the environment is the definer's one, so every run must define on the class and side the method is registered on) */
     an_block_captures(nt, blk, 0) && !elab_body_call_owner(c, id) ? "reads or writes that method's locals where a run may define it on another class or object than the one it is registered on" :
-    /* (an alias keeps the method it found: the environment of one run of the definer) */
+    /* (an alias or captured Method/UnboundMethod keeps the environment of one run of the definer) */
     an_block_captures(nt, blk, 0) && an_aliases_name(c, mn, NULL) ? "reads or writes that method's locals where the program aliases the name it defines (the alias would keep the environment of one run)" :
+    an_block_captures(nt, blk, 0) && elab_method_captured(c, mn) ? "reads or writes that method's locals where a Method or UnboundMethod of it is made (a captured Method would keep the environment of one run)" :
     /* (a local of a type no closure cell holds, as a proc's capture is refused) */
     elab_def_scope_of(c, id) > 0 && !cplan_env_cells_ok(c, &c->scopes[elab_def_scope_of(c, id)]) ? "reads or writes a local of a type that a closure cell cannot hold" : NULL;
   if (run && (def || host >= 0) && envgap && (dm || dsm) && an_name_reached(c, mn, av[0])) {
@@ -20708,6 +20772,19 @@ int ver_entries_demand(Compiler *c) {
         if (callbacks[i].roles & BCR_ARG) call_target(c, id, symbol, callbacks[i].name, CT_IMPLIED, NULL);
     }
   presence_readers(c, 0, pres_target, NULL);   /* (an instance's presence reader, of the classes it may ask of) */
+  /* A Method or UnboundMethod maker whose value is dropped (e.g. inside
+     `begin; k.method(:m); rescue NameError; end`) is not visited by
+     infer_type; ask its target here so absent/late entries are built. */
+  {
+    static const char *const makers[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method" };
+    an_pure_read_begin();
+    for (int r = 0; r < 5; r++)
+      for (int id = an_calls_named_first(c, makers[r]); id >= 0; id = an_calls_named_next(id)) {
+        const char *sym = method_sym_arg(c, id);
+        if (sym && ct_version_named(c, sym)) (void)method_obj_target_mi(c, id);
+      }
+    an_pure_read_end();
+  }
   late = c->nver_late;
   int new_guard = c->nver_guards && !c->ver_guards[c->nver_guards - 1].cells;
   if (!any && !late && !c->ver_vis_read_new && !new_guard) return 0;

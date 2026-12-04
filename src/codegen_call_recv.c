@@ -15584,6 +15584,14 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           /* a value of another class is never eql? to a Range */
           buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); 0; })");
         }
+        else if (argc == 1 && comp_ntype(c, argv[0]) != TY_RANGE) {
+          /* a boxed value (a splat's element, `r.eql?(*a)`) is eql? only
+             as an Integer Range */
+          int tv = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+          buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p && _t%d.cls_id == SP_BUILTIN_RANGE && "
+                        "sp_range_eql(_t%d, *(sp_Range *)_t%d.v.p); })", tv, tv, tv, t, tv);
+        }
         else { buf_printf(b, "sp_range_eql(_t%d, ", t); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       }
       else if (sp_streq(name, "overlap?")) {

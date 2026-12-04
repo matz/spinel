@@ -1,0 +1,6 @@
+true
+false
+false
+ArgumentError: wrong number of arguments (given 0, expected 1)
+true
+true

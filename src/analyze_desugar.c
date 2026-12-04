@@ -14805,9 +14805,17 @@ static void fwd_drop_spent_anon_block_param(Compiler *c, int id, int n0) {
   ms->yields = 1;
 }
 
+/* Is read id the operand of an `&` (a forward of the callable, or one a
+   rewrite left behind, its call made into another node)? */
+static int fwd_is_block_arg_expr(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  int p = par[id];
+  return p >= 0 && nt_kind(nt, p) == NK_BlockArgumentNode && nt_ref(nt, p, "expression") == id;
+}
 /* Is the method's `&blk` name read anywhere in scope `ms` other than as the
    BlockArgumentNode expression `only`? A `blk.call`, a `blk` handed on as a
-   value, or a second forward keeps the parameter a value. */
+   value keeps the parameter a value; a second forward does not. */
 static int fwd_blk_param_read_elsewhere(Compiler *c, Scope *ms, const char *name, int only) {
   const NodeTable *nt = c->nt;
   /* the reads and writes of the name in ms, off the variable-site index:
@@ -14822,7 +14830,13 @@ static int fwd_blk_param_read_elsewhere(Compiler *c, Scope *ms, const char *name
       NodeKind nk = nt_kind(nt, id);
       if (nk != NK_LocalVariableReadNode && nk != NK_LocalVariableWriteNode) continue;
       const char *n = nt_str(nt, id, "name");
-      if (n && sp_streq(n, name)) return 1;
+      if (!n || !sp_streq(n, name)) continue;
+      /* (another forward of it, `x ? t.find(&blk) : t.find(v, &blk)`, the
+         arms a splat spread into: each becomes a yield in its turn, and the
+         parameter is dropped with the last (fwd_drop_spent_anon_block_param);
+         read as a value there, it was none where the method is inlined) */
+      if (nk == NK_LocalVariableReadNode && fwd_is_block_arg_expr(c, id)) continue;
+      return 1;
     }
   return 0;
 }

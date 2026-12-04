@@ -5420,8 +5420,20 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   int arm_oint = !self_ret && oint_kind(at) && node_may_be_nil(c, arm);
   /* The dispatch publishes the selected String answer as a box. */
   int arm_str = !self_ret && (ty_is_string(at));
+  /* an arm on self that only subclasses' defs answer (desugar_dynamic_send's dsend_kernel_guard): the def where
+     self's class reaches one, Kernel's bare function otherwise, each with its own prelude, both boxed */
+  int kguard = nt_ref(nt, arm, "dsend_kernel_guard"), kelse = nt_ref(nt, arm, "dsend_kernel_else");
+  Buf kcond = {0}, kapre = {0}, kabody = {0}, kepre = {0}, kebody = {0};
+  int kpick = kguard >= 0 && kelse >= 0;
   if (setjmp(g_unsup_recover) == 0) {
-    if (self_ret) emit_strbuf_handle_of(c, arm, &body);
+    if (kpick) {
+      Buf *sv_kpre = g_pre;
+      emit_cond(c, kguard, &kcond);
+      g_pre = &kapre; emit_boxed(c, arm, &kabody);
+      g_pre = &kepre; emit_boxed(c, kelse, &kebody);
+      g_pre = sv_kpre;
+    }
+    else if (self_ret) emit_strbuf_handle_of(c, arm, &body);
     else if (arm_oint) emit_oint_expr(c, arm, at, &body);
     else if (arm_str) emit_boxed(c, arm, &body);
     else emit_expr(c, arm, &body);
@@ -5439,14 +5451,23 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
        call (#4854). A name interned at run time resolves to the same id. */
     buf_printf(b, "case %d: { ", comp_sym_intern(c, nm));
     if (pre.p && pre.len) buf_puts(b, pre.p);
-    buf_printf(b, "_r%d = ", t);
-    if (arm_oint) buf_printf(b, "%s(%s)", oint_box(at), body.p ? body.p : "sp_oint_nil()");
-    else if (arm_str) buf_puts(b, body.p ? body.p : "sp_box_nil()");
-    else emit_boxed_text(c, self_ret ? TY_STRBUF : at, body.p ? body.p : "0", b);
-    buf_puts(b, "; break; }\n");
-    seen[(*nseen)++] = comp_sym_intern(c, nm);
+    if (kpick) {
+      buf_printf(b, "if (%s) { %s_r%d = %s; } else { %s_r%d = %s; } break; }\n",
+                 kcond.p ? kcond.p : "0", kapre.p ? kapre.p : "", t, kabody.p ? kabody.p : "sp_box_nil()",
+                 kepre.p ? kepre.p : "", t, kebody.p ? kebody.p : "sp_box_nil()");
+      seen[(*nseen)++] = comp_sym_intern(c, nm);
+    }
+    else {
+      buf_printf(b, "_r%d = ", t);
+      if (arm_oint) buf_printf(b, "%s(%s)", oint_box(at), body.p ? body.p : "sp_oint_nil()");
+      else if (arm_str) buf_puts(b, body.p ? body.p : "sp_box_nil()");
+      else emit_boxed_text(c, self_ret ? TY_STRBUF : at, body.p ? body.p : "0", b);
+      buf_puts(b, "; break; }\n");
+      seen[(*nseen)++] = comp_sym_intern(c, nm);
+    }
   }
   free(pre.p); free(body.p);
+  free(kcond.p); free(kapre.p); free(kabody.p); free(kepre.p); free(kebody.p);
 }
 
 /* The cases of the names a send by a run-time name has no arm of because no

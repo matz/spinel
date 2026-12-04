@@ -5,3 +5,8 @@
 true
 via send
 "sub"
+"2"
+"sub"
+"2"
+"own x"
+kernel puts

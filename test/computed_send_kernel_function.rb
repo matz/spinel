@@ -28,3 +28,19 @@ class D < C
   def format(*) = "sub"
 end
 p D.new.go(:format)
+# ...and Kernel's function on self's class without one, chosen by self's class at run time
+p C.new.go(:format)
+class E < D
+end
+class F < C
+end
+p E.new.go(:format)
+p F.new.go(:format)
+class G
+  def say(name, s) = send(name, s)
+end
+class H < G
+  def puts(s) = "own #{s}"
+end
+p H.new.say(:puts, "x")
+G.new.say(:puts, "kernel puts")

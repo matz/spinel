@@ -10891,6 +10891,38 @@ static int dsend_self_may_define(Compiler *c, int id, const char *name) {
     if (d != k && is_descendant(c, d, k) && dsend_self_answers(c, id, d, name, side | CT_OWN)) return 1;
   return 0;
 }
+/* Where only subclasses of self's class define name (self's own chain and
+   the top level do not), whether self's run-time class reaches one of
+   those defs: `self.is_a?(D1) || ...` over the subclasses that define it,
+   on the instance side; -1 where self's own chain or the top level
+   answers, on a class's side, or where a subclass's path has no node. The
+   arm then runs the program's def where the test holds and Kernel's
+   function where it does not, as CRuby's lookup of self's class does. */
+static int mm_path_node(NodeTable *nt, int like, const char *qn);
+static int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
+static int dsend_self_kernel_guard(Compiler *c, int id, int recv, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = comp_scope_of(c, id);
+  int k = sc ? sc->class_id : -1;
+  if (k < 0 || k >= c->nclasses || sc->is_cmethod) return -1;
+  if (dsend_self_answers(c, id, -1, name, CT_TOP) || dsend_self_answers(c, id, k, name, 0)) return -1;
+  int guard = -1;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == k || !is_descendant(c, d, k) || !dsend_self_answers(c, id, d, name, CT_OWN)) continue;
+    const char *dn = c->classes[d].name;
+    int kp = dn ? mm_path_node(nt, id, dn) : -1;
+    int test = kp >= 0 ? fwd_new_call(nt, recv, "is_a?", kp) : -1;
+    if (test < 0) return -1;
+    nt_mark_builtin_call(nt, test);
+    if (guard < 0) { guard = test; continue; }
+    int or = nt_new_node(nt, "OrNode");
+    if (or < 0) return -1;
+    nt_node_set_ref(nt, or, "left", guard);
+    nt_node_set_ref(nt, or, "right", test);
+    guard = or;
+  }
+  return guard;
+}
 static int desugar_dynamic_send_inner(Compiler *c);
 int desugar_dynamic_send(Compiler *c) {
   dsn_memo_begin(c);
@@ -11689,6 +11721,24 @@ static int desugar_dynamic_send_inner(Compiler *c) {
                   !dsend_self_may_define(c, id, use[k]);
       nt_node_set_ref(nt, call, "receiver", kbare ? -1 : recv);
       if (kbare) { nt_node_set_int(nt, call, "kernel_recv", 1); nt_mark_builtin_call(nt, call); }
+      /* (where only subclasses define it, the arm chooses by self's class: the def on the subclasses' instances,
+         Kernel's bare function on the others, dsend_self_kernel_guard) */
+      else if (recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name && !sp_streq(nm, "public_send") &&
+               (is_kernel_module_function(use[k]) || kernel_private_method(use[k]))) {
+        int kg = dsend_self_kernel_guard(c, id, recv, use[k]);
+        int kc = kg >= 0 ? nt_new_node(nt, "CallNode") : -1;
+        if (kc >= 0) {
+          nt_node_set_ref(nt, kc, "receiver", -1);
+          nt_node_set_str(nt, kc, "name", use[k]);
+          if (na >= 0) nt_node_set_ref(nt, kc, "arguments", na);
+          if (sblk >= 0) nt_node_set_ref(nt, kc, "block", sblk);
+          nt_node_set_int(nt, kc, "kernel_recv", 1);
+          nt_mark_builtin_call(nt, kc);
+          nt_node_set_str(nt, kc, "send_blind", "1");
+          nt_node_set_ref(nt, call, "dsend_kernel_guard", kg);
+          nt_node_set_ref(nt, call, "dsend_kernel_else", kc);
+        }
+      }
       if (sblk >= 0) nt_node_set_ref(nt, call, "block", sblk);
       nt_node_set_str(nt, call, "name", use[k]);
       comp_sym_intern(c, use[k]);
@@ -11704,6 +11754,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (sp_streq(nm, "public_send")) nt_node_set_str(nt, call, "vis_enforce", "1");
       else nt_node_set_str(nt, call, "send_blind", "1");
       nt_set_ignore_visibility(nt, call, !nt_str(nt, call, "vis_enforce") && nt_ignore_visibility(nt, id));
+      { int kc = nt_ref(nt, call, "dsend_kernel_else");
+        if (kc >= 0 && nt_ref(nt, call, "block") >= 0) nt_node_set_ref(nt, kc, "block", nt_ref(nt, call, "block")); }
       arms[narm++] = call;
     }
     /* A name no arm takes reaches the method_missing of a class the

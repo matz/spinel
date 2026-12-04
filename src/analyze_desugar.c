@@ -34555,7 +34555,7 @@ static int cmethod_chain_has_accessor(Compiler *c, int k, const char *nm) {
    `K.send`) is theirs, as before. */
 int desugar_missing_cmethod_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = 0, changed = 0, nhit = 0, *hit = NULL;
+  int n = 0, changed = 0, nhit = 0, *hit = NULL, n0 = nt->count, *parent = NULL;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
@@ -34563,9 +34563,15 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     if (r < 0 || !nm || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_safe_nav(nt, id) || nt_str(nt, id, "send_blind")) continue;
-    /* (an assignment `K.x = v` answers v, not the hook: it keeps its refusal until it is held and reread as
-       the instance pass holds one) */
-    if (nt_int(nt, id, "attr_write", 0)) continue;
+    /* (an assignment `K.x = v` answers v, not the hook: its value is held where it is evaluated and read
+       after the call, as the instance pass holds one (mm_hold_written_value); one with no statement
+       around it, no scope, or a splat as its value is left as it was) */
+    if (nt_int(nt, id, "attr_write", 0)) {
+      if (!parent) parent = an_parent_map(nt);
+      int a = nt_ref(nt, id, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      if (parent[id] < 0 || !comp_scope_of(c, id) || an < 1 || nt_kind(nt, av[an - 1]) == NK_SplatNode) continue;
+    }
     if (is_method_missing_method(nm) || builtin_object_method_known(nm)) continue;
     int k = const_node_class_index(c, r);
     if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) continue;
@@ -34588,6 +34594,8 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     int id = hit[i], mark = nt->count;
     const char *nm = nt_str(nt, id, "name");
     int args = nt_ref(nt, id, "arguments"), an = 0;
+    /* (the assignment's value first: the hold wraps the call and replaces its last argument) */
+    if (nt_int(nt, id, "attr_write", 0)) mm_hold_written_value(c, nt, id, args, parent, n0);
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
     for (int j = 0; j < an; j++) nv[j + 1] = av[j];
@@ -34611,6 +34619,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     changed = 1;
   }
   free(hit);
+  free(parent);
   return changed;
 }
 int desugar_missing_method_calls(Compiler *c) {

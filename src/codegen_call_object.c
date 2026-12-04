@@ -2091,16 +2091,6 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           if (b->p) b->p[b0] = '\0';
         }
       }
-      if (rrr.kind == RK_BOXED && is_len_alias(name) &&
-          repr_of(c, id).kind == RK_BOXED) {
-        /* poly&.length/size: the poly builtin emits an unboxed sp_int, but
-           the safe-nav result is inferred poly -- box it so both ternary arms
-           are sp_RbVal (#3269). */
-        int tsn = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _sn_%d = ", tsn); emit_expr(c, recv, b);
-        buf_printf(b, "; _sn_%d.tag == SP_TAG_NIL ? sp_box_nil() : sp_box_int(sp_poly_length(_sn_%d)); })", tsn, tsn);
-        return 1;
-      }
       if (rrr.kind == RK_BOXED && g_sn_skip != id) {
         /* poly &. method: nil-guard, then re-enter the normal call emission
            on the guarded temp so the method dispatches through the regular

@@ -112,7 +112,8 @@ Dependents of a package never compile its `bin/`.
 the `bin/` mechanics. Pass/fail is the compiler-repo oracle convention: a
 committed `.expected` snapshot diffs against stdout; with no snapshot the
 same file runs under `ruby` and diffs directly — the subset-parity check.
-`spin test --regen` refreshes snapshots. Subdirectories of `test/` hold
+`spin test --regen` refreshes snapshots, and `spin test -- <flags>` compiles
+the tests with extra compiler flags. Subdirectories of `test/` hold
 `require_relative` helpers, not entries.
 
 **Manifest** (`spin.toml`) is TOML and never executable: fetching or

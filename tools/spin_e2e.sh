@@ -119,6 +119,43 @@ after=$(head -c 4 build/bin/app | od -An -c | tr -d ' \n')
 expect "build -- -c leaves the binary" "$before" "$after"
 "$SPIN" clean >/dev/null
 
+# --- `spin test -- <flags>` passes compiler flags --------------------------------
+# `spin test` passed the compiler -O 1 and the project's flags, and dropped the
+# words after `--`. A run with flags builds into build/test-flags/ and compiles
+# each time: with the inputs backdated, a reused binary would pass the
+# default-mode run after the promote run, or print "(cached)".
+printf 'x = 4611686018427387904 + ARGV.size\nputs x * 4\n' > test/ovf_test.rb
+printf '18446744073709551616\n' > test/ovf_test.rb.expected
+find . -path ./build -prune -o -type f -exec touch -t 200001010000 {} +
+expect "test (default mode raises)" "0/1 passed" "$("$SPIN" test ovf_test.rb 2>&1 | tail -1)"
+expect "test -- <flag>" "1/1 passed" "$("$SPIN" test ovf_test.rb -- --int-overflow=promote 2>&1 | tail -1)"
+[ -x build/test-flags/ovf_test ] || fail "test -- <flag>: no binary in build/test-flags/"
+expect "test -- <flag> (compiled again)" "ok   ovf_test.rb" "$("$SPIN" test ovf_test.rb -- --int-overflow=promote 2>&1 | grep '^ok')"
+expect "test (default mode after -- <flag>)" "0/1 passed" "$("$SPIN" test ovf_test.rb 2>&1 | tail -1)"
+"$SPIN" test ovf_test.rb -- -c >/dev/null 2>&1 && fail "test -- -c: exited zero"
+rm -f test/ovf_test.rb test/ovf_test.rb.expected
+# A word after `--` is one word to the compiler: a directory whose name has
+# spaces and ` -c ` in it, through the shell (build) and through xargs (test).
+mkdir -p "$WORK/inc -c dir"
+printf 'def helper = "h"\n' > "$WORK/inc -c dir/helper.rb"
+printf 'require "helper"\nputs helper\n' > test/inc_test.rb
+printf 'h\n' > test/inc_test.rb.expected
+expect "test -- -I <dir with a space>" "1/1 passed" "$("$SPIN" test inc_test.rb -- -I "$WORK/inc -c dir" 2>&1 | tail -1)"
+cp test/inc_test.rb bin/inc.rb
+"$SPIN" build inc -- -I "$WORK/inc -c dir" >/dev/null 2>&1 || fail "build -- -I <dir with a space>: exited non-zero"
+expect "build -- -I <dir with a space>" "h" "$(build/bin/inc)"
+"$SPIN" clean >/dev/null
+rm -rf bin/inc.rb test/inc_test.rb test/inc_test.rb.expected "$WORK/inc -c dir"
+
+# --- a manifest key outside the keys spin reads gets a warning on stderr ----------
+# `[build] spinel-flags` left the build as it was, and stderr was empty.
+cp spin.toml spin.toml.orig
+printf '[package]\nname = "app"\nversion = "0.1.0"\n' >> spin.toml
+[ -z "$("$SPIN" flags 2>&1 >/dev/null)" ] || fail "manifest of keys spin reads: warned"
+printf '\n[build]\nspinel-flags = ["--int-overflow=wrap"]\n' >> spin.toml
+"$SPIN" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[build\] spinel-flags is ignored' || fail "unread manifest key: no warning"
+mv spin.toml.orig spin.toml
+
 # --- library package (path dependency) --------------------------------------------
 cd "$WORK"
 "$SPIN" new spinel-ansi >/dev/null

@@ -1603,6 +1603,11 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/renarrow_param_elem_write_boxed.rb -c --no-line-map -o "$$tmp/rpeb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (renarrow_param_elem_write_boxed: -c)"; ok=0; }; \
 	awk '/^struct sp_Holder_s \{/,/^\}/' "$$tmp/rpeb.c" | grep -q 'sp_PolyArray \* iv_a;' && grep -qE '^static inline SP_ALWAYS_INLINE sp_int sp_Tool_s_put\(sp_PolyArray \* lv_a, sp_RbVal lv_v\);$$' "$$tmp/rpeb.c" && \
 	grep -qE '^ +sp_PolyArray \* lv_buf = NULL;$$' "$$tmp/rpeb.c" || { echo "infer-test: FAIL (an element write of a value that stays boxed, held until the re-narrow, left the parameter or the caller's Array typed)"; ok=0; }; \
+	for t in renarrow_param_elem_write_builtin renarrow_param_elem_write_chain; do \
+	$(SPINEL) --int-overflow=promote test/$$t.rb -o "$$tmp/$$t.pr" >/dev/null 2>&1 && "$$tmp/$$t.pr" 2>&1 | cmp -s - test/$$t.rb.expected || { echo "infer-test: FAIL ($$t: under --int-overflow=promote a builtin call rewritten while a held store kept its receiver typed stayed on the Integer copy)"; ok=0; }; \
+	done; \
+	$(SPINEL) test/renarrow_param_elem_write_chain.rb -c --no-line-map -o "$$tmp/rpec.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (renarrow_param_elem_write_chain: -c)"; ok=0; }; \
+	! grep -q 'sp_sum_step' "$$tmp/rpec.c" || { echo "infer-test: FAIL (renarrow_param_elem_write_chain: a store held until the re-narrow decided after it, and the guard in the sum block no longer narrowed)"; ok=0; }; \
 	$(SPINEL) test/table_row_to_mutating_param.rb -c --no-line-map -o "$$tmp/trm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_row_to_mutating_param: -c, a walked row handed to a method storing another kind was refused)"; ok=0; }; \
 	grep -qE '^ +sp_PolyArray \* lv_t1 = NULL;$$' "$$tmp/trm.c" && grep -qE '^ +sp_PtrArray \* lv_t10 = NULL;$$' "$$tmp/trm.c" || { echo "infer-test: FAIL (a table whose walked row a method stores another kind into narrowed, or one whose rows go to no such method stayed boxed)"; ok=0; }; \
 	$(SPINEL) test/table_printed_narrows.rb -c --no-line-map -o "$$tmp/tpn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_printed_narrows: -c)"; ok=0; }; \

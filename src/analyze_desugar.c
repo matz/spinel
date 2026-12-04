@@ -22621,6 +22621,11 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
    array where the emitter it replaced answered the element's own kind. */
 int fold_static_is_a(Compiler *c) {
   if (g_infer_optimistic) return 0;
+  /* A store held until the re-narrow (pivs_hold_box_store) may still
+     widen an Array a local reads its element from: `x = buf[1]` reads an
+     Integer until then, and `x.is_a?(Array)` would lose its arm for good.
+     The fixpoint runs again after the re-narrow, and the folds with it. */
+  if (pivs_arr_stores_pending(c)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;

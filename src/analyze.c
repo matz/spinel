@@ -46377,7 +46377,9 @@ static void an_phase_infer_fixpoint(Compiler *c) {
      a store that depends on it decides in the same round. A round that
      stopped short of a fixpoint (on the stability test) has the next one
      run even with no poly slot to reset. */
-  int unsettled = 0;
+  /* (held: an Array parameter's store waited for this re-narrow, not for a
+     re-run's: the fixpoint runs again after it, below) */
+  int unsettled = 0, held = pivs_arr_stores_pending(c), arr_widened0 = pivs_arr_stores_widened(c);
   double tm_rn = sp_timing_now();
   for (int pass = 0;; pass++) {
     g_renarrow_rounds++;
@@ -46836,6 +46838,15 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     if (AN_PASS("pivs_box_stores_widened", pivs_box_stores_widened(c)) == widened0) break;
   }
   if (sp_timing_on()) g_renarrow_ms += sp_timing_now() - tm_rn;
+  /* The rounds' own passes last ran while an Array store was held, the
+     Array then still reading typed: a guard they would have folded on it
+     waited (fold_static_is_a), and one that widens it in the re-narrow
+     leaves behind a builtin call they rewrote onto the Integer copy
+     (`x.fdiv(2)` -> `__int_fdiv(x, 2)`) and a guard they narrowed
+     (`e.is_a?(Float) ? e : 0.0`). Derive once more from the settled
+     Arrays, as the rounds did when such a store decided in them; the
+     stores are settled now, so the re-run holds none. */
+  if (AN_PASS("pivs_arr_stores_widened", pivs_arr_stores_widened(c)) != arr_widened0 || held) an_phase_infer_fixpoint(c);
   /* A parameter the reverse binding widened for a callee's parameter that
      settled boxed or untyped keeps its general Array, though the callee takes
      the array by reference (#7948). Now that the callee's type is final, give

@@ -12744,6 +12744,7 @@ typedef struct PivsFacts {
   const char **init_done_pn;      /* and the parameter (pivs_param) */
   int stores_settled, stores_held, stores_widened;
   int arr_stores_widened;   /* (pivs_box_store_widened) Array parameters a boxed element write widened */
+  int arr_stores_held;      /* (pivs_hold_box_store) such a write was held back */
   const NodeTable *ix_nt;
   unsigned ix_ver;
   int ix_count;
@@ -14818,7 +14819,7 @@ int pivs_hash_stores_widened(Compiler *c) {
 int pivs_hold_box_store(Compiler *c) {
   PivsFacts *f = pivs_facts(c);
   if (f->stores_settled) return 0;
-  f->stores_held = 1;
+  f->stores_held = 1; f->arr_stores_held = 1;
   return 1;
 }
 /* such a store widened its parameter */
@@ -14828,6 +14829,11 @@ void pivs_box_store_widened(Compiler *c) { pivs_facts(c)->arr_stores_widened++; 
 int pivs_box_stores_widened(Compiler *c) {
   return c->pivs ? c->pivs->stores_widened + c->pivs->arr_stores_widened : 0;
 }
+/* ... of which an Array parameter's */
+int pivs_arr_stores_widened(Compiler *c) { return c->pivs ? c->pivs->arr_stores_widened : 0; }
+/* 1 when an Array parameter's store waited for the re-narrow, which is
+   still to decide it (pivs_settle_hash_stores) */
+int pivs_arr_stores_pending(Compiler *c) { return c->pivs && c->pivs->arr_stores_held && !c->pivs->stores_settled; }
 /** @brief Infer ivar types, including writes through uniquely resolved boxed attr-writer families. */
 int infer_ivar_types(Compiler *c) {
   const NodeTable *nt = c->nt;

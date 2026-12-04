@@ -2188,9 +2188,9 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         bfn[sizeof bfn - 1] = 0;
       }
       else snprintf(bfn, sizeof bfn, "%s(", pfn);
-      /* (and so does boxing a Rational, Complex or Range read into a new
-         cell: `half(3) * b`, with b a Rational, box_copies_struct) */
-      if (subtree_may_allocate(c, argv[0]) || box_copies_struct(c, argv[0])) {
+      /* (and so does boxing a Rational, Complex, Range, or struct read into a new
+         cell: `half(3) * b`, with b a Rational, box_copies_struct / repr_box_allocates) */
+      if (subtree_may_allocate(c, argv[0]) || box_copies_struct(c, argv[0]) || repr_box_allocates(c, repr_of(c, argv[0]))) {
         int th = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
         buf_printf(&pcall, "%s_t%d, ", bfn, th); emit_boxed(c, argv[0], &pcall); buf_puts(&pcall, ")");
       }

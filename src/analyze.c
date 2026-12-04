@@ -12165,6 +12165,44 @@ static int srange_endless_guard(Compiler *c, int id, int recv) {
   comp_stamp_scope_from(c, base0, id);
   return 1;
 }
+/* `r.%(n) { }` on a value of more than one type: a Range in it walks as
+   `r.step(n) { }`, any other value takes `%` as written,
+   `(__rmod = r).is_a?(Range) ? __rmod.step(n) { } : __rmod.%(n) { }`.
+   Only one branch runs, so the stride is read once. Not where a program
+   defines Range#% itself. 1 when the call was split. */
+static int range_mod_block_split(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_int(nt, id, "range_mod_split", 0)) return 0;
+  int rg = comp_core_class(c, CORE_RANGE);
+  int mi = rg >= 0 ? comp_method_in_chain(c, rg, "%", NULL) : -1;
+  if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+      !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) return 0;
+  int base = nt->count;
+  char hn[48];
+  snprintf(hn, sizeof hn, "__rmod_recv_%d", id);
+  /* (the clones leave the receiver out: it runs once, into the local) */
+  nt_node_set_ref(nt, id, "receiver", -1);
+  int walk = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
+  nt_node_set_ref(nt, id, "receiver", recv);
+  if (walk < 0 || kept < 0) return 0;
+  nt_node_set_int(nt, kept, "range_mod_split", 1);
+  nt_node_set_str(nt, walk, "name", "step");
+  nt_node_set_ref(nt, walk, "receiver", ast_lvar_read(nt, hn));
+  nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
+  int kr = te_const(nt, "Range");
+  int cond = ast_call_args(nt, ast_lvar_write(nt, hn, recv), "is_a?", &kr, 1);
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &kept, 1));
+  nt_node_reset_keep_loc(nt, id, "IfNode");
+  nt_node_set_ref(nt, id, "predicate", cond);
+  nt_node_set_ref(nt, id, "statements", ast_stmts(nt, &walk, 1));
+  nt_node_set_ref(nt, id, "subsequent", els);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, id);
+  Scope *ss = comp_scope_of(c, id);
+  if (ss) scope_local_intern(ss, hn);
+  return 1;
+}
 /* `range % n { }` on an Integer or Float Range is `range.step(n) { }`:
    Range#% is step's other name, and the block form had no row under it
    (the String Range's is named below). Not where the call finds a
@@ -12178,6 +12216,7 @@ static int desugar_range_mod_block(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (nt_kind(nt, id) != NK_CallNode || recv < 0 || nt_ref(nt, id, "block") < 0) continue;
     TyKind rt = infer_type(c, recv);
+    if (rt == TY_POLY) { changed |= range_mod_block_split(c, id, recv); continue; }
     if (rt != TY_RANGE && rt != TY_FLOAT_RANGE) continue;
     /* (the call plan, asked at the call: a program's method the call finds) */
     if (cplan_user(c, id).mi >= 0) continue;

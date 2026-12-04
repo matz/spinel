@@ -25453,7 +25453,10 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   }
   else if (want_poly && vtyr.kind != RK_BOXED) emit_boxed(c, is_subst ? g_dm_subst_node : id, b);
   else if (!g_result_var && emit_ret_hash_widen_conv(c, g_ret_type, vty, is_subst ? g_dm_subst_node : id, b)) { }
-  else if (!g_result_var && emit_ret_poly_array_conv(c, g_ret_type, vty, is_subst ? g_dm_subst_node : id, b)) { }
+  /* (a result variable's slot too: a yield-inlined copy's local is typed
+     from the block, `out.push(yield x)` a String Array, where the call's
+     slot is the general Array an --rbs `Array[untyped]` return says) */
+  else if (emit_ret_poly_array_conv(c, g_result_var ? g_result_ty : g_ret_type, vty, is_subst ? g_dm_subst_node : id, b)) { }
   /* A `loop` whose body leaves only by `return` has no value of its own: it
      types nil, and its emitter answers the boxed StopIteration result. Under
      a nullable pointer return slot (the returns' `sp_PolyArray *` joined

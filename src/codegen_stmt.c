@@ -4109,7 +4109,7 @@ static int emit_held_self_answer_shim(Compiler *c, int id, int r, TyKind ty, Buf
   if (!hb.p || !hb.p[0]) { free(hb.p); return 0; }
   int mark = sb_shim_args_first(c, id, &pre, g_indent);
   view_bind(r, "%s", sb_held_shadow_cname(tH).s);
-  int shv = view_push_repr(c, r, VR_STR_SHADOW, 2);
+  int shv = view_push_str_shadow(c, r, 2);
   /* what the arm puts ahead of its statement reads the shadow: it goes
      after the shadow's declaration; the shim tests the receiver for nil,
      which the arm does not test again (cplan_nil) */

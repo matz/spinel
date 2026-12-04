@@ -2373,12 +2373,12 @@ const char *token_unbox_fmt(TyKind target) {
 }
 
 /* Is node `id`'s value thrown away where it is emitted: it is emitted for
-   its effect (Repr.discarded, emit_expr_for_effect), or so is the node its
+   its effect (view_discarded, emit_expr_for_effect), or so is the node its
    value is the value of, an arm of a conditional or the right of `&&` or
    `||` (an_value_top; the tested left of `||` is read)? */
 static int value_thrown_away(Compiler *c, int id) {
   int top = an_value_top(c, id);
-  return repr_of(c, id).discarded || (top >= 0 && repr_of(c, nt_paren_single(c->nt, top)).discarded);
+  return view_discarded(c, id) || (top >= 0 && view_discarded(c, nt_paren_single(c->nt, top)));
 }
 /* Node `node` emitted as the value of node `owner`, a call that answers it
    (`x.itself`, `x.freeze`, an identity `dup`): for its effect where owner's

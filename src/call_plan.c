@@ -14031,6 +14031,8 @@ static int cplan_capture_unread(Compiler *c, int cls, int sg, const char *nm) {
     }
   static const char *const makers[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method" };
   for (int r = 0; r < 5; r++)
+    if (an_aliases_name(c, makers[r], NULL)) return 1;
+  for (int r = 0; r < 5; r++)
     for (int cap = an_calls_named_first(c, makers[r]); cap >= 0; cap = an_calls_named_next(cap)) {
       if (prog_node_in_dropped_file(c, cap)) continue;
       const Scope *cs = comp_scope_of(c, cap);

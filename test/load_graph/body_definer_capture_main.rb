@@ -46,7 +46,9 @@ bd = BodyDefHost.new
 bds = BodyDefSub.new
 begin; bd.method(:m); rescue NameError => e; p [:bd_m_drop, e.class, e.message]; end
 begin; BodyDefHost.instance_method(:m); rescue NameError => e; p [:bd_u_drop, e.class, e.message]; end
-begin; u0 = BodyDefHost.instance_method(:m); p [:bad, u0.bind_call(bd, 1)]; rescue NameError => e; p [:bd_u_used, e.class, e.message]; end
+u0 = nil
+begin; u0 = BodyDefHost.instance_method(:m); rescue NameError => e; p [:bd_u_used, e.class, e.message]; end
+p [:bad, u0.bind_call(bd, 1)] if u0
 begin; bds.method(:m); rescue NameError => e; p [:bds_m_before, e.class, e.message]; end
 begin; BodyDefSub.instance_method(:m); rescue NameError => e; p [:bds_u_before, e.class, e.message]; end
 BodyDefHost.setup

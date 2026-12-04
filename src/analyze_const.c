@@ -574,6 +574,9 @@ int an_class_needs_presence(Compiler *c, int ci) {
   if (c->classes[ci].is_singleton_of || c->object_standin == ci + 1) return 0;
   int node = c->classes[ci].def_node;
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantPathWriteNode) return 1;
+  /* (a builder under a condition, `K = Class.new { } unless defined?(K)`: the class is present once it has run,
+     and a read ahead of it or after it, which it may not have, asks) */
+  if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantWriteNode && elab_point_may(c, node)) return 1;
   return c->classes[ci].path_ns || header_in_unplaced_file(c, ci);
 }
 /* A class of the program's own that only plain headers (`class K`, `module

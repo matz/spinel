@@ -10991,7 +10991,7 @@ int cplan_bare_settled(Compiler *c, int id, int self) {
           (c->scopes[s].is_cmethod ? cs < 0 || (j != cs && !is_descendant(c, cs, j))
                                    : !comp_class_is_module(c, &c->classes[j]) && c->classes[j].core_slot < 0))
         continue;
-      if (late) r = 0;
+      if (late && elab_scope_late(c, names[k], s)) r = 0;
       else if (d >= 0 && nt_kind(c->nt, d) == NK_DefNode) {
         if (win < 0) win = elab_call_window(c, id, &w) == ELAB_YES;
         if (!win || !elab_def_before_window(c, &w, d)) r = 0;
@@ -12070,7 +12070,8 @@ int cplan_bare_raise_names_self(Compiler *c, int id) {
   int blk = cplan_block_self_call(c, id) >= 0;
   if (!blk && !bare_lookup_misses(c, id)) return 0;
   int r = cplan_bare_may_raise(c, id);
-  if (r >= 0 || !blk) return r > 0;
+  /* (a held answer, the emitters' own, may be the raise the tables give a listed self: bare_lookup_misses) */
+  if (r >= 0 || !blk) return r != 0;
   /* (in a block or a lambda that may run with another self, whose selves the owner cannot list: where the self it
      runs on misses the call, nothing answers it there; where the owner cannot name that self, it may) */
   BareRaiseSelf rs = cplan_bare_raise_self(c, id);

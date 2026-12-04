@@ -8052,6 +8052,18 @@ int elab_method_late(Compiler *c, const char *name) {
   lr_late_make(c);
   return x->late == 2;
 }
+/* See analyze.h. */
+int elab_scope_late(Compiler *c, const char *name, int scope) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded ? lr_vers(r, name) : NULL;
+  if (!x || !x->nver) return 0;
+  lr_late_make(c);
+  if (x->late != 2 || scope <= 0) return x->late == 2;
+  for (int h = x->first; h >= 0; h = r->hist[h].nlink)
+    for (int j = 0; j < r->hist[h].n; j++)
+      if (r->hist[h].v[j].scope == scope) return r->hist[h].late == 2;
+  return 1;
+}
 int elab_versions_late(Compiler *c, const char *name, const ElabVersion *vs, int n) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded ? lr_vers(r, name) : NULL;

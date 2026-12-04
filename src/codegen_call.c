@@ -26135,6 +26135,12 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
     else emit_boxed(c, vrecv, b);
     buf_puts(b, "), ");
   }
+  /* (a public_send onto self, which names no receiver node: self as it runs, an instance or main) */
+  else {
+    buf_puts(b, "sp_exc_stage_recv(");
+    emit_call_self_boxed(c, id, b);
+    buf_puts(b, "), ");
+  }
   /* the arguments evaluate before the lookup refuses, as CRuby's do (a
      call in them is its own receiver's: the arm's cast is out of reach) */
   const char *sv_arm_recv = g_inline_recv_expr; int sv_arm_cls = g_inline_recv_class;

@@ -638,6 +638,10 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind);
    ahead of the first version of one of its histories, where the name is
    absent on that class and side? */
 int elab_method_late(Compiler *c, const char *name);
+/* elab_method_late for the one history that holds method scope `scope`'s
+   version (LrDef.scope): another class's history of the name, late or not,
+   leaves it alone; the name's answer where no history holds the scope */
+int elab_scope_late(Compiler *c, const char *name, int scope);
 /* Does a reflection reader that answers from the method table (respond_to?,
    method_defined?, defined?, a list of methods: not a Method's maker) name
    `name` among the methods of side sg (1 the class side), or one name any

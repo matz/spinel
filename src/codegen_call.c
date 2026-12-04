@@ -6989,6 +6989,17 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   if (recv < 0 && sp_streq(name, "__enum_named") && argc == 1) {
     const char *lab = nt_str(nt, id, "enum_label");
     /* (a receiver's own each, a user class's, answers what it answers) */
+    /* (a boxed each, as in a copy two calls share, one with a block: an
+       Enumerator it returns is labeled at run time, so its each runs the
+       method, where an Enumerator over `each` walked the receiver) */
+    if (lab && comp_ntype(c, argv[0]) == TY_POLY && comp_ntype(c, id) == TY_POLY) {
+      int te = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", te); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) ? "
+                    "sp_box_nullable_obj((void *)sp_enum_named((sp_Enumerator *)_t%d.v.p, SPL(\"%s\")), SP_BUILTIN_ENUMERATOR) : _t%d; })",
+                 te, te, te, te, te, lab, te);
+      return 1;
+    }
     if (comp_ntype(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
     buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
     buf_printf(b, ", SPL(\"%s\"))", lab);

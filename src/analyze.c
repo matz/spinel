@@ -14253,7 +14253,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     if (rac == 0) { for (int k = 0; RENUM0[k]; k++) if (sp_streq(nm, RENUM0[k])) { hit = 1; break; } }
     if (hit) {
       int rrecv = nt_ref(nt, id, "receiver");
-      if (rrecv >= 0 && infer_type(c, rrecv) == TY_RANGE) {
+      /* (a Range reopen's own method of the name is the call's target, with
+         the Range as self, as range_enum_redispatch leaves it: through to_a
+         the blockless map answered the member Array's Enumerator) */
+      if (rrecv >= 0 && infer_type(c, rrecv) == TY_RANGE && an_reopen_owner(c, id, CORE_RANGE) < 0) {
         int rlit = nt_paren_single(nt, rrecv);
         int open_ended = rlit >= 0 && nt_kind(nt, rlit) == NK_RangeNode &&
                          (nt_ref(nt, rlit, "left") < 0 || nt_ref(nt, rlit, "right") < 0);

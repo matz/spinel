@@ -34342,6 +34342,10 @@ int desugar_missing_method_calls(Compiler *c) {
     if (object_answers &&
         (elab_method_may_be_hidden(c, nm, !nt_str(nt, id, "vis_enforce") && bare) || cplan_kernel_fn_closed(c, id, -1, nm)))
       object_answers = 0;
+    /* (a bare call the program wrote in a blank slate's method, `raise` or `puts` in a BasicObject subclass: no
+       Kernel there, so method_missing takes it, as CRuby's lookup misses; the lowerings' own raise and new keep
+       Kernel's, written after the parse) */
+    if (object_answers && bare && !reaches_obj && id < c->parsed_nodes) object_answers = 0;
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
     int mark = nt->count;

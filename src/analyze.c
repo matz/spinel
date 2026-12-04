@@ -50954,6 +50954,7 @@ static void mark_warn_uplevel(Compiler *c) {
 }
 
 void analyze_program(Compiler *c) {
+  c->parsed_nodes = c->nt->count;
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
      `super` in Hash/Array subclasses on the NodeTable before any analysis
      pass inspects the AST, so written-name/symbol tracking and pruning see

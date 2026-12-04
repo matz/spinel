@@ -1,0 +1,9 @@
+arg 1
+arg 2
+[:hooked, :zork, [1, 2], nil]
+[:hooked, :zork, [], :blk]
+:hi
+[:hooked, :zork, [3], nil]
+arg 4
+"undefined method 'zork' for class Bare"
+"mod:anything:2"

@@ -27839,7 +27839,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           char raise[256];
           snprintf(raise, sizeof raise,
                    "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 0, (sp_RbVal[]){sp_box_nil()}))",
-                   nm, tv);
+                   cls_value_raise_name(nt, id, nm), tv);
           int *hoisted_sv, *hoisted_ty;
           int targ0 = g_tmp;
           /* (the number of classes past which the arms are shared: a few

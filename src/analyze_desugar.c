@@ -35063,6 +35063,86 @@ int desugar_missing_method_calls(Compiler *c) {
   return changed;
 }
 
+/* `v.m(a)` on a Class value (held in a variable, answered by a call) that
+   can be only Class objects of the program's classes, none of which answers
+   m (no class method or class-side accessor of it on its chain, and no
+   method of Class, Module, Object or Kernel, builtin or reopened), while
+   one of them has a class-side method_missing:
+   `v.method_missing(:m, a)`, as CRuby's dispatch has it. A class without a
+   hook of its own reaches BasicObject's, whose NoMethodError names m: the
+   dispatch's default arm reads the written name. The call is rewritten in
+   place, its name, the written name, a Symbol in front of its arguments,
+   visibility ignored and the reason mark, as the instance side's split
+   does. Where none of them has a hook the call keeps its dispatch, which
+   raises NoMethodError at run time. */
+int desugar_missing_cvalue_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!c->cls_fact) return 0;
+  int n = 0, changed = 0, nhit = 0, *hit = NULL, nc = c->nclasses;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    int id = ids[i], r = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (r < 0 || !nm || r >= c->cls_fact_n || nt_kind(nt, r) == NK_SelfNode) continue;
+    if (nt_is_const_ref_kind(nt_kind(nt, r)) && const_node_class_index(c, r) >= 0) continue;
+    if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
+        nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id) || nt_str(nt, id, "send_blind")) continue;
+    if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_method_answers("Class", nm, 0, 0) ||
+        builtin_method_answers("Module", nm, 0, 0) || builtin_cmethod_name_any(nm) ||
+        builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) || cplan_object_method_named(c, nm)) continue;
+    /* (only Class objects of the program's classes: a builtin's Class object, an instance or every class keeps the
+       call's own dispatch) */
+    const ClsSet *rs = cls_fact_node(c, r);
+    if (!rs || rs->all || rs->bv || rs->os || rs->bc || rs->n == 0) continue;
+    int argc = 0; nt_call_args(nt, id, &argc);
+    int ok = 1, hook = 0;
+    for (int m = cls_set_next(rs, -1); ok && m >= 0; m = cls_set_next(rs, m)) {
+      int k = m - nc;
+      if (k < 0 || k >= nc || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) { ok = 0; break; }
+      MethodLookup ml; memset(&ml, 0, sizeof ml);
+      if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cplan_cls_own_sg_answers(c, id, k, nm, argc)) ok = 0;
+      else if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0) hook = 1;
+    }
+    /* (a reopened Class or Module answers every class value) */
+    for (int k = 0; ok && k < nc; k++) {
+      const char *kn = c->classes[k].name;
+      if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, k, nm, 0, NULL) >= 0) ok = 0;
+    }
+    if (!ok || !hook) continue;
+    hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
+    hit[nhit++] = id;
+  }
+  /* (the rewrites once the walk is done: they add nodes) */
+  for (int i = 0; i < nhit; i++) {
+    int id = hit[i], mark = nt->count;
+    const char *nm = nt_str(nt, id, "name");
+    int args = nt_ref(nt, id, "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
+    for (int j = 0; j < an; j++) nv[j + 1] = av[j];
+    int sym = fwd_new_node_like(nt, id, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", nm);
+    comp_sym_intern(c, nm);
+    nv[0] = sym;
+    if (args < 0) nt_node_set_ref(nt, id, "arguments", args = fwd_new_node_like(nt, id, "ArgumentsNode"));
+    nt_node_set_arr(nt, args, "arguments", nv, an + 1);
+    free(nv);
+    nt_node_set_str(nt, id, "written_name", nm);
+    nt_node_set_str(nt, id, "name", "method_missing");
+    nt_set_ignore_visibility(nt, id, 1);
+    mm_why_mark(nt, id, MM_WHY_NONE);
+    nt_node_set_int(nt, id, "mm_split", 1);
+    comp_grow_node_arrays(c);
+    for (int j = mark; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[id];
+      if (c->node_cbody && j < c->node_cap && id < c->node_cap) c->node_cbody[j] = c->node_cbody[id];
+    }
+    changed = 1;
+  }
+  free(hit);
+  return changed;
+}
+
 /* `(<held operands>; <row>(<arg>); <call>)`: a reason row (`__mm_why_set(why)`, `__mm_why_keep`) run after the
    operands of call or super id, which may run a hook, and before it (sd_hold_call_all), under parent p; 1 where a
    held operand moved */

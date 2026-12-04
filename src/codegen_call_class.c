@@ -5404,6 +5404,10 @@ static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {
   }
   return 1;
 }
+const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) {
+  const char *wn = name && nt_int(nt, id, "mm_split", 0) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
+  return wn ? wn : name;
+}
 
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* SomeClass.superclass -> the parent class as sp_Class value */
@@ -6207,7 +6211,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           emit_class_value_key(c, recv, kv9, b); buf_puts(b, ") {");
           char rcls9[24], rraise9[256];
           snprintf(rcls9, sizeof rcls9, "_t%d", tk9);
-          snprintf(rraise9, sizeof rraise9, "sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d))))", name, tk9);
+          /* (a call the desugar sent to method_missing names the method as written: BasicObject's hook,
+             which a class without its own reaches, raises for it) */
+          snprintf(rraise9, sizeof rraise9, "sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d))))", cls_value_raise_name(nt, id, name), tk9);
           int rdef9 = 0;
           /* the arms the plan answers for the call (cplan_cls_value_arms): the classes that
              have one and the class method each calls */

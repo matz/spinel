@@ -35011,6 +35011,10 @@ int desugar_cmethod_subclass_self_calls(Compiler *c) {
     Scope *s = comp_scope_of(c, id);
     int k = s->class_id;
     if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_native_class) continue;
+    /* (not in a parameter's default, which runs before the body's first statement writes the local: it keeps
+       its refusal) */
+    { int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1;
+      if (pn >= 0 && nt_subtree_contains(nt, pn, id)) continue; }
     if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_module_method_known(nm)) continue;
     MethodLookup ml; memset(&ml, 0, sizeof ml);
     if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure) continue;

@@ -1,0 +1,17 @@
+3
+[3]
+[3, 1]
+2
+[1, 2]
+[3, 1]
+1
+[1, 2]
+true
+[:a, 1]
+[[:a, 1]]
+"  ab  "
+"**ab**"
+:picky
+"wrong number of arguments (given 2, expected 0..1)"
+"no implicit conversion of String into Integer"
+:first

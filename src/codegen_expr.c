@@ -1678,7 +1678,8 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   if (rmi < 0) {
     char rivn[300]; snprintf(rivn, sizeof rivn, "@%s", attr);
     int riv = comp_ivar_index(&c->classes[cid], rivn);
-    TyKind ivt = riv >= 0 ? c->classes[cid].ivar_types[riv] : TY_UNKNOWN;
+    /* (a String field holds the String's handle: repr_ivar_ty) */
+    TyKind ivt = riv >= 0 ? repr_ivar_ty(c->classes[cid].ivar_types[riv]) : TY_UNKNOWN;
     if (!ty_is_nil_void_or_unknown(ivt)) rdt = ivt;
     if (riv >= 0 && rdt == ivt && oint_kind(ivt) && ivar_has_nilbit(c, cid, riv)) rnb = riv;
   }

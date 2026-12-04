@@ -6774,7 +6774,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     if (rk == NK_LocalVariableWriteNode) rk = NK_LocalVariableReadNode;
     else if (rk == NK_InstanceVariableWriteNode) rk = NK_InstanceVariableReadNode;
     if (elem_splat_index && rk != NK_LocalVariableReadNode) continue;
-    /* --share-strings: an element read out of an Array whose Strings are
+    /* an element read out of an Array whose Strings are
        shared is boxed, the Array being the general one that holds their
        handles, where the default build reads a String out of a String
        Array. Stored into an Integer or Float array, it is the String it
@@ -18189,7 +18189,7 @@ int infer_catch_block_params(Compiler *c) {
     TyKind want = an == 1 ? infer_type(c, av[0]) : TY_STRING;
     if (want == TY_UNKNOWN) continue;
     if (an == 1 && lv->type != TY_UNKNOWN && lv->type != want) want = TY_POLY;
-    /* --share-strings: a String tag the rule made the shared handle is
+    /* a String tag the rule made the shared handle is
        that String already; resetting it each round kept the fixpoint from
        settling */
     if (lv_is_handle_of(c, lv, want)) continue;
@@ -25245,7 +25245,7 @@ int infer_block_params(Compiler *c) {
        A parameter narrow_walk_block_params pinned to the element class
        keeps it (bp_keeps_oa_pin), and the emitters bind it unboxed. */
     if (ty_is_obj_array(rt)) rt = TY_POLY_ARRAY;
-    /* --share-strings: the walk of a String Array of handles binds each String
+    /* the walk of a String Array of handles binds each String
        as a typed String Array's does. Left untyped until the receiver was
        known (a call's value, a parameter), the block's own uses typed the
        parameter first: `x << "."` made it an Array, and a String's handle was
@@ -26309,7 +26309,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      ivar (`def to_h = { "v" => @v }` returned an sp_StrPolyHash * through
      an sp_StrIntHash *, which does not build). Everything else is left
      where the earlier, gated re-runs settled it. */
-  /* At 3 (--share-strings' late conversion, an_phase_storage) a return
+  /* At 3 (late storage pass, an_phase_storage) a return
      follows its body only from a typed String Array to the poly Array the
      rule made of the local it answers. */
   if (c->an.ret_no_new_poly == 3 && !(r == TY_POLY_ARRAY && sc->ret == TY_STR_ARRAY)) return ch;

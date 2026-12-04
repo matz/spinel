@@ -2186,7 +2186,7 @@ static int boxed_writer_defs(Compiler *c, int call, const char *wn, const char *
 /* The ivar slot of an attribute assignment `obj.x = v` of one plain value
    that an attr writer makes: its class in *cid and ivar index in *iv, or 0
    for any other call. The assignment's value is v itself (the slot's String
-   too, under --share-strings: repr_write_share). */
+   too,: repr_write_share). */
 int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -2201,7 +2201,7 @@ int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
   if (ln - 1 >= sizeof base) return 0;
   memcpy(base, name, ln - 1);
   base[ln - 1] = '\0';
-  /* --share-strings: a boxed receiver is dispatched on its class
+  /* a boxed receiver is dispatched on its class
      (emit_boxed_writer_arms); where one class has the writer, an attr
      writer or a Struct member, the slot is that class's */
   if ((ty_is_untyped(rt))) {
@@ -2228,7 +2228,7 @@ int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
    caller may not call raises (emit_call_or_write_via_methods), and a
    receiver of no one class takes the two calls (desugar_call_or_write_reopen).
    The write's value is what the field holds after it (the slot's String
-   too, under --share-strings: repr_write_share). The receiver's class is
+   too,: repr_write_share). The receiver's class is
    read off its Repr's stored type, which is the node's type itself
    (repr_of sets as_ty from comp_ntype and nothing else): the type the
    write's emitter reads for the field it stores through, so the field
@@ -2302,7 +2302,7 @@ int user_assign_handle(Compiler *c, int id) {
 
 /* Is call id an attribute assignment of one plain String to a native class's
    binding that keeps its argument (`native_share ... "keeps"`: StringIO#string=),
-   where the --share-strings rule shares the String the object keeps? Its value
+   where handle-backed String representation shares the String the object keeps? Its value
    is the String the binding was handed, as the handle it is a name of (the
    binding's handle form answers that handle). The binding, or NULL. */
 const NativeMethod *native_assign_keeps(Compiler *c, int id) {
@@ -2324,7 +2324,7 @@ const NativeMethod *native_assign_keeps(Compiler *c, int id) {
 
 /* Does the subtree at n change local `name` in place (a mutator called on
    its read; not freeze)? */
-/* (with share set, under --share-strings: a mutator called on a call that
+/* (with share set,: a mutator called on a call that
    is handed `name` (`px.pick(name) << x`) changes the String the dispatch
    answers, which may be the one `name` holds) */
 static int subtree_changes_local(const NodeTable *nt, int n, const char *name, int share) {
@@ -2396,7 +2396,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
                        ak == NK_StringNode || ak == NK_LocalVariableReadNode ||
                        ak == NK_InstanceVariableReadNode || ak == NK_SelfNode);
   TyKind at = repr_of(c, argv[0]).as_ty;
-  /* --share-strings: where the rule shares the String (shr), the
+  /* where the rule shares the String (shr), the
      writer is handed its handle, not a copy of its bytes, and where
      the value is taken as the handle it is that handle (hv) */
   Repr hr = repr_of(c, id);
@@ -3417,8 +3417,8 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
    when it boxes an immediate (an Integer, a Float, true or false, nil, a
    Symbol, a Class), nor a bare read of a slot that holds the pointer it boxes
    (arg_wants_root's reads). A by-value object or a struct-valued kind (a
-   Range, a String Range) is copied into a new box, and --share-strings may
-   box a String as a new handle. */
+   Range, a String Range) is copied into a new box, and a String may be
+   boxed as a new handle. */
 int boxed_arg_wants_root(Compiler *c, int node) {
   Repr tr = repr_of(c, node);
   TyKind t = tr.as_ty;
@@ -5361,7 +5361,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
 }
 
 /* A class value's name reader renders its C name; where the call is read as
-   a handle (a `.to_s` on it under --share-strings), the handle of that name */
+   a handle (a `.to_s` on it), the handle of that name */
 static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b) {
   if (!native_handle_wanted(c, id)) return 0;
   buf_puts(b, is_class_name_name(name) ? "SP_STR_HDL(sp_str_frozen_name(" : "SP_STR_HDL((");

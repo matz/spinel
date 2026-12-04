@@ -869,7 +869,7 @@ static int repr_boxed_native_handle(Compiler *c, int v) {
   return any;
 }
 
-/* --share-strings: `super(v)` in a method of a subclass of a native class
+/* `super(v)` in a method of a subclass of a native class
    whose object keeps a String, reaching the class's binding of the name
    that keeps the String it is handed (`native_share "string=" ...
    "keeps"`), where the instance's own String is shared (#9258): the
@@ -1154,7 +1154,7 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
      a face of its own (eql?, casecmp?) reads the bound text as it is */
   if ((ty_is_string(t)) && k == NK_CallNode && one_str_elem_call(mc, node, TY_UNKNOWN)) return RS_HANDLE;
   if (t == TY_STRING) {
-    /* a global holding the handle (--share-strings): its read boxes it */
+    /* a global holding the handle: its read boxes it */
     if (repr_static_read_kind(k)) return repr_static_share(c, node) ? RS_HANDLE : RS_NONE;
     /* An ivar promoted after the node types settled still reads as
        String here. Its box carries the shared slot's handle too. */
@@ -1681,7 +1681,7 @@ void repr_seal(Compiler *c) {
 }
 
 
-/* ---- --share-strings (#6765) ---- */
+/* ---- Shared String handles (#6765) ---- */
 
 int repr_static_read_kind(NodeKind k) {
   return k == NK_GlobalVariableReadNode || k == NK_ConstantReadNode || k == NK_ConstantPathNode ||

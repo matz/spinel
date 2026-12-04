@@ -68,7 +68,7 @@ int pivs_value_classes(Compiler *c, int v, int elems, char *set);
 /* The same for the boxed ivar ivn of class cid: the classes its stores can
    put there, marked in set; 0 when it cannot bound them. */
 int pivs_ivar_classes(Compiler *c, int cid, const char *ivn, char *set);
-/* --share-strings: the callable literals (a lambda, a proc's literal
+/* the callable literals (a lambda, a proc's literal
    block, a top-level method's `method(:name)`) the receiver of call `call`
    can be, by the same walk: into out (at most cap), their count, or -1
    when it cannot bound them. */

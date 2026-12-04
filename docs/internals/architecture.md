@@ -129,18 +129,19 @@ before the right-hand side.
 A method inferred or declared to return String returns `sp_String *`.
 The String addition emitter boxes its result when Repr selects a boxed
 result for the call, even when both operands are known Strings.
-`repr_method_ret_storage` supplies the physical result type to signatures,
-return slots and callers. A nullable String uses the same pointer and returns
-`NULL` for nil. The caller can retain the handle, box it for a Ruby value,
-or read its bytes for a text operation. An initializer used for its effects
-has a void C signature even if its last expression is a String. Other String
-methods return their selected object even when the caller drops it. A nil arm
-joined to a String handle uses a null of that pointer type, so boxing the
-result still selects the handle representation. Mixed receiver dispatch joins
-Ruby values in the switch and projects the result once. Proc and C extension
-callback signatures retain their declared result representation.
-A builtin row can declare the same native handle result with `BuiltinOp.result`
-set to `TY_STRBUF`. Semantic inference reads the result as `TY_STRING`.
+`repr_of_ret` (with `repr_method_ret_ty` and `Repr.handle`) supplies the
+physical result representation to signatures, return slots and callers. A
+nullable String uses the same pointer and returns `NULL` for nil. The caller
+can retain the handle, box it for a Ruby value, or read its bytes for a text
+operation. An initializer used for its effects has a void C signature even if
+its last expression is a String. Other String methods return their selected
+object even when the caller drops it. A nil arm joined to a String handle uses
+a null of that pointer type, so boxing the result still selects the handle
+representation. Mixed receiver dispatch joins Ruby values in the switch and
+projects the result once. Proc and C extension callback signatures retain their
+declared result representation.
+A builtin row can declare the same native handle result with `BOPF_RET_HANDLE`
+(`bop_returns_handle`) while `BuiltinOp.result` stays `TY_STRING`.
 The call plan gives the renderer and Repr the same selected producer. Boxed
 dispatch arms use the row they emitted to box the result. An override-capable
 display conversion still returns its actual boxed value.

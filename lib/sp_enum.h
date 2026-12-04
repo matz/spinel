@@ -108,7 +108,7 @@ typedef struct {
   sp_bool walk_done;                     /* the source has no more items */
   /* (the three below sit in the padding after walk_done: an Enumerator no
      String backs is no larger than before them) */
-  sp_bool live;                          /* --share-strings: an sp_EnumStr whose items are laid
+  sp_bool live;                          /* an sp_EnumStr whose items are laid
                                             out at each walk's start (over a String handle, or
                                             built on such an Enumerator), and each walk reads a
                                             copy of its own holding them as `items`

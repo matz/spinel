@@ -56,8 +56,8 @@ typedef struct sp_Exception_s {
                                  nil for the unset case). The GC mark visits it
                                  alongside the boxed fields. */
   void *msg_h;                /* the message as a shared String handle (an
-                                 sp_String *), or NULL: a program built
-                                 --share-strings raises with the String it
+                                 sp_String *), or NULL: raises with the
+                                 String it
                                  was given, which #message answers itself
                                  (sp_exc_attach_msg). Read the message
                                  through sp_exc_message / sp_exc_msg_text. */

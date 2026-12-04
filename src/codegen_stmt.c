@@ -1639,7 +1639,7 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   buf_puts(b, "; })");
   return 1;
 }
-/* --share-strings: the handle slot a variable's read names (strbuf_slot_text),
+/* the handle slot a variable's read names (strbuf_slot_text),
    for a read of a variable only: text that reads the slot again and runs
    nothing, appended to b. 0 for any other node. */
 int strbuf_var_handle(Compiler *c, int n, Buf *b) {
@@ -1670,8 +1670,7 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
   if (alloc) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
 }
 /* String mutator id's receiver recv as the handle it changes, its text
-   appended to out: 1 for a slot that holds it (strbuf_slot_text), 2 for a route over one
-   (emit_strbuf_route, --share-strings) or the handle a nil test took of one
+   appended to out: 1 for a slot that holds it (strbuf_slot_text), 2 for a route over one or the handle a nil test took of one
    ahead of the call (emit_nil_target_head), whose text the caller reads
    once and whose node it binds while it re-reads the receiver; 0 for
    neither, with nothing emitted. A route that can answer nil raises
@@ -1722,9 +1721,9 @@ int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *o
 }
 /* strbuf_recv_handle's route half: 1 with the text in out, else 0 with
    nothing emitted */
-/* --share-strings: the handle a String mutator's receiver hands on, into b
+/* the handle a String mutator's receiver hands on, into b
    as one expression of any length: the handle a head took of it (a nil
-   test's, a `&.` guard's: ran_first_handle), a route's (emit_strbuf_route),
+   test's, a `&.` guard's: ran_first_handle), a route's,
    or a call answering its own receiver over a handle that no route or chain
    arm reads (`id(s).concat(x)`, a bang on one; strbuf_self_route), as the
    seal takes it (strbuf_flow_value). The receiver runs here once: one that
@@ -1821,7 +1820,7 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
   return 1;
 }
 
-/* --share-strings: is v `x.to_s` on a box or a variable's handle (either may
+/* is v `x.to_s` on a box or a variable's handle (either may
    be nil), which a box takes as the receiver's own String, nil's ""
    (sp_poly_to_s_box, sp_strbuf_to_s_box)? No method of the program's own
    name, and not a call the plan answers as finding no method (cplan_missing:
@@ -1886,7 +1885,7 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
       emit_strbuf_value(c, nt_ref(c->nt, w, "receiver"), b);
       return;
     } }
-  /* A shared-mutable alias (`s2 = s1`, both str_shared) copies the sp_String
+  /* A shared-mutable alias (`s2 = s1`, both handle-backed) copies the sp_String
      HANDLE, not the buffer, so the two names denote one object: a later
      `s1 << x` shows through s2 and `s1.equal?(s2)` is true (#3227). */
   Buf srefV; memset(&srefV, 0, sizeof srefV);
@@ -1951,7 +1950,7 @@ void emit_strbuf_value(Compiler *c, int v, Buf *b) {
   g_one_held = sv_oh;
 }
 /* Does call v take a splat argument (`s.concat(*a)`)? Its emission does not
-   build with one, so the --share-strings routes below leave such a call to
+   build with one, so the handle routes below leave such a call to
    the refusal it had. */
 static int call_takes_splat(const NodeTable *nt, int v) {
   if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
@@ -3061,7 +3060,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     return;
   }
   /* `s += x` on a local that holds a shared handle (an alias pair's, or
-     the --share-strings rule's) makes s name a new String, as it does for
+     handle-backed String representation's) makes s name a new String, as it does for
      any String: a fresh handle over the concatenation, while every other
      name keeps the old one. An RHS that runs code may append to the old
      String through another name (`t << ...`) or rebind s: the handle is
@@ -5931,7 +5930,7 @@ static const char *pm_target_name(const NodeTable *nt, int pat) {
 }
 
 /* A local bound to the whole subject (`in t`, `in String => t`) that is
-   the shared String handle (--share-strings: the share facts join it with
+   the shared String handle (the share facts join it with
    the subject) takes the subject's own handle when the subject is a
    variable that holds it, so a change through the local is the subject's;
    any other String subject is a new one, which a fresh handle wraps. */
@@ -6245,7 +6244,7 @@ static int pm_subject_boxable(Compiler *c, TyKind pt) {
   return ty_is_object(pt) || ty_is_obj_array(pt);
 }
 
-/* --share-strings: a String subject the rule holds as its handle (repr_of
+/* a String subject the rule holds as its handle (repr_of
    answers a handle representation) in a variable's slot, which the arms test as the bytes
    it reads: its handle, taken beside those bytes as a call's argument that
    runs first takes it (emit_arg_temp), into `sp_String *_tN`, for the
@@ -8905,7 +8904,7 @@ static int find_hoistable_strlen(Compiler *c, int root) {
 static int subtree_changes_local_syn(Compiler *c, int root, const char *name);
 static int subtree_changes_local(Compiler *c, int root, const char *name) {
   if (root < 0) return 0;
-  /* --share-strings: a local that is the shared handle is changed through
+  /* a local that is the shared handle is changed through
      any name that holds it, a call's parameter or a dispatch's result
      (`px.pick(s) << x`): a subtree that runs code may change it */
   {
@@ -12670,7 +12669,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
       else if (n == 1) {
         buf_printf(b, "%s = ", g_method_pr_var);
         TyKind r0 = ret_arg_ntype(c, a[0]);
-        /* (--share-strings: an inlined call read as the handle holds the
+        /* (an inlined call read as the handle holds the
            handle its `return` answers, as its tail does) */
         if (g_ret_handle) emit_string_return_value(c, a[0], b);
         else if (g_ret_type == TY_POLY && r0 != TY_POLY) emit_boxed(c, a[0], b);
@@ -14878,7 +14877,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     int kmi = wa.mi, wmdc = wa.def_class, writer_wins = wa.attr;
     /* (beside a method dispatch's own arms: only the classes it has none for) */
     if (g_writer_arms_attr_only && !writer_wins) continue;
-    /* --share-strings: inside a dispatch's builtin arm, an explicit writer's
+    /* inside a dispatch's builtin arm, an explicit writer's
        class was the dispatch's own arm (no user class owns the name here) */
     if (!writer_wins && g_poly_builtin_arm) continue;
     /* (a class whose writer cannot take the value: writer_arm_of) */
@@ -16338,7 +16337,7 @@ static void emit_massign_poly_target(Compiler *c, int id, const MasgnTmps *mt, i
 }
 
 /* A `next` value a block's boxed answer slot takes (a proc's return, a
-   fiber body's value): under --share-strings, a String the rule shares
+   fiber body's value):, a String the rule shares
    handed on as its handle's box, as the block's tail boxes it; any other
    value boxed as it is. A String Range's endpoint (its first, last, min or
    max) boxes as the tail boxes it too: the handle the Range keeps, else
@@ -16769,7 +16768,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
       if (i == 0) {
         if (lpoly && st != TY_POLY) emit_boxed(c, value, b);
         else if (llv && slot_is_oint(llv)) emit_oint_expr(c, value, llv->type, b);   /* the slot's oint */
-        /* --share-strings: a String into a local that is the handle: its handle
+        /* a String into a local that is the handle: its handle
            (`|(q)|` over a String, desugared to `q, = __destr`) */
         else if (llv && repr_of_slot(c, llv).handle && (ty_is_string(st)))
           emit_strbuf_handle_of(c, value, b);
@@ -18636,7 +18635,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             /* an Integer or a Float that may be nil goes boxed, nil and all,
                as the value form's does (#8769) */
             if (!nil_rhs && !unk_rhs && (ty_is_int_or_float(at)) && node_is_oint(c, argv[0])) unk_rhs = 1;
-            /* --share-strings: a String argument that is a handle is held as
+            /* a String argument that is a handle is held as
                it, and each arm stores it (the value form's rule,
                emit_poly_index_call) */
             int hs = at == TY_STRING && repr_of(c, argv[0]).strbuf_src == RS_HANDLE;
@@ -18696,7 +18695,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
     if (frcv >= 0 && fnm && sp_streq(fnm, "freeze") && comp_ntype(c, frcv) == TY_STRING) {
       const char *rty2 = nt_type(nt, frcv);
       NodeKind rty2_k = nt_kind(nt, frcv);
-      /* (a global holding the handle, --share-strings) */
+      /* (a global holding the handle) */
       int gvh = repr_static_read_kind(nt_kind(nt, frcv)) &&
                 strbuf_slot_has(c, frcv);
       if (rty2 && (nt_is_lvar_or_ivar_read_kind(rty2_k) || gvh)) {
@@ -18920,7 +18919,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       else if (strbuf_slot_text(c, v, b)) { }
       /* a write whose slot holds the rule's handle: that handle */
       else if (emit_strbuf_write_handle(c, v, b)) { }
-      /* --share-strings: any other value in the String plan's form for a
+      /* any other value in the String plan's form for a
          handle slot (emit_str_form's handle face), as a method's parameter
          takes it: a box that holds a String's handle hands over that
          handle (`@x: String` seeded over a poly argument), where a copy of
@@ -19017,7 +19016,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     emit_indent(b, indent);
     buf_printf(b, "%s = ", ref.p);
     free(ref.p);
-    /* --share-strings: a class variable holding the shared handle takes an
+    /* a class variable holding the shared handle takes an
        alias's handle or a fresh one, as a handle local's write does */
     if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
@@ -19091,7 +19090,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     holder_slot_buf(c, &h, &ref);
     TyKind ot = h.idx >= 0 ? c->classes[sc].cvar_types[h.idx] : TY_UNKNOWN;
     emit_indent(b, indent);
-    /* --share-strings: a class variable holding the shared handle, as a
+    /* a class variable holding the shared handle, as a
        global's slot (#6765) */
     if (h.r.handle) {
       emit_strbuf_orw_guard(c, ref.p, v, is_or, NULL, b);
@@ -20225,7 +20224,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     }
     emit_indent(b, indent);
     buf_printf(b, "%s_%s = ", pfx, key);
-    /* --share-strings: a global or a constant holding the shared handle
+    /* a global or a constant holding the shared handle
        takes an alias's handle, or a fresh one (#6765) */
     if (repr_of_slot(c, lv).handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
@@ -21269,7 +21268,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         /* The destination owns the store's representation. A boxed yield
            carrier boxes even a next value already held as a String handle. */
         if (g_ie_res_poly) emit_boxed(c, nv[0], b);
-        /* a next that leaves a block read as the handle (emit_strbuf_route) */
+        /* a next that leaves a block read as the handle */
         else if (g_ie_next_handle) {
           /* (one representation: the slot is the handle; a value of either face is adopted) */
           buf_puts(b, "SP_STR_HDL(");
@@ -21487,7 +21486,7 @@ static int str_alias_chain_walk(Compiler *c, int id) {
 }
 int str_alias_chain_base(Compiler *c, int id) {
   int base = str_alias_chain_walk(c, id);
-  /* (--share-strings: a link that reaches a method of the program's own,
+  /* (a link that reaches a method of the program's own,
      `class String; def concat`, answers what that method answers, so the
      chain names no variable's String) */
   return base != id && strbuf_chain_user_target(c, id, base, 0) ? id : base;
@@ -21754,7 +21753,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
                     (g_result_var ? g_result_poly : g_ret_type == TY_POLY);
     int rt_h = 0;
     if (share_box) rt = TY_POLY;
-    /* --share-strings: a begin whose value the slot it tails reads as the
+    /* a begin whose value the slot it tails reads as the
        handle (a spliced block's under the demand) holds its arms' values as
        handles: the temp is the handle, each arm stores its own */
     else if (g_result_var && g_result_handle && (ty_is_string(rt)))
@@ -22218,7 +22217,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   if (k == NK_CallNode) {
     int _srecv = nt_ref(nt, id, "receiver");
     const char *_snm = nt_str(nt, id, "name");
-    /* (--share-strings: a receiver that may be nil, a shared parameter an
+    /* (a receiver that may be nil, a shared parameter an
        argument binds nil, runs behind its nil test, as the statement form
        does) */
     /* concat, replace, insert and prepend answer the receiver too: a
@@ -22228,9 +22227,9 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     int _sself = _snm && (sp_streq(_snm, "concat") || sp_streq(_snm, "replace") ||
                           sp_streq(_snm, "insert") || sp_streq(_snm, "prepend")) &&
                  _srecv >= 0 && nt_kind(nt, _srecv) == NK_LocalVariableReadNode;
-    /* (--share-strings: a link that reaches a method of the program's own
+    /* (a link that reaches a method of the program's own
        answers what that method answers, through the value path below) */
-    /* (--share-strings: a chain over a call, `id(s) << x << y`, reads no
+    /* (a chain over a call, `id(s) << x << y`, reads no
        base again: the value path below publishes the handle the chain
        answers, its base run once) */
     int _scb = nt_paren_single(c->nt, str_append_chain_base(c, id));
@@ -22297,7 +22296,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, ", %s)", g_result_oint ? oint_nil(g_result_ty) : default_value_from_compiler(c, g_result_ty));
     else buf_printf(b, ", (__typeof__(%s))0)", g_result_var);
   }
-  /* --share-strings: a begin read as the handle (emit_strbuf_route) holds
+  /* a begin read as the handle holds
      its arms' values as handles */
   else if ((g_result_var ? g_result_handle : g_ret_handle) && !want_poly)
     emit_string_return_value(c, is_subst ? g_dm_subst_node : id, b);
@@ -23492,7 +23491,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
       const char *cnm = nt_str(nt, cur, "name");
       int crecv = nt_ref(nt, cur, "receiver");
       if (!cnm || (!sp_streq(cnm, "<<") && !sp_streq(cnm, "concat")) || crecv < 0) break;
-      /* --share-strings: a link a head ran already (a nil test's, a `&.`
+      /* a link a head ran already (a nil test's, a `&.`
          guard's) is held, and a `&.` link skips a nil: the chain stops
          there, and the links above take the held handle */
       if (cur != nt_paren_single(c->nt, id) && (arg_ran_first(cur, 0) || nt_safe_nav(nt, cur)))
@@ -24474,7 +24473,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
          to be spent here -- pushed raw it went in as a struct pointer that the
          C compiler only warned about, and the element read back as garbage
          (#3400). The copy is the same one every other plain-String slot takes:
-         only a str_shared slot aliases. (Under the one-String mode the
+         only a handle-backed slot aliases. (Under the one-String mode the
          element is the handle: the value goes in as it is, emit_coerce.) */
       else if (vt == TY_UNKNOWN) emit_unresolved_coerced(c, argv[a], et, &vb);   /* a raise token, a void call */
       else is_held = emit_typed_elem_coerce(c, argv[a], rt, "an Array push", &vb);

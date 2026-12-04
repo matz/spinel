@@ -8697,10 +8697,9 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
 /* String#encode! on `s`, given the String encode answered for it (`t`). The
    same bytes retag `s` in place, which every name for the String sees, and
    answer it. New bytes (a replacement under invalid: or undef:) would have
-   to move into the String, and a String that is not shared by reference
-   (--share-strings) has no place to put them that its other names would
+   to move into the String, and a String that is not shared by reference has no place to put them that its other names would
    see: that is NotImplementedError rather than an answer only one name
-   holds (under --share-strings such a String is a handle, or has one slot
+   holds (such a String is a handle, or has one slot
    that takes the bytes back: sp_str_encode_slot). A String in an encoding
    the model does not have keeps its tag, as force_encoding to one does. */
 const char *sp_str_encode_into(const char *s, const char *t) {
@@ -8712,8 +8711,8 @@ const char *sp_str_encode_into(const char *s, const char *t) {
   if (sp_str_is_binary(t)) sp_str_as_binary(s); else sp_str_as_text(s);
   return s;
 }
-/* The same for a String the one slot holding it takes back (a String
-   --share-strings leaves unshared: no other name sees it): the String,
+/* The same for a String whose single slot takes it back (no other name
+   sees it): the String,
    retagged, or the new bytes */
 const char *sp_str_encode_slot(const char *s, const char *t) {
   size_t n = sp_str_byte_len(s);

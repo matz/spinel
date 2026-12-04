@@ -46,11 +46,10 @@ enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
    under SP_TY_GUARD (`make ty-setter-check`), so a direct write does not
    compile there. The tables infer_type reads have setters that count each
    change in comp_ty_edits, so that its memo can tell whether an earlier
-   query's answer still holds (#8852). The four per-node fact arrays
-   (ntype, nilnarrow, strbuf_box, strbuf_handle_demand) are written through
+   query's answer still holds (#8852). Per-node fact arrays
+   (ntype, nilnarrow) are written through
    the setters, by the storage (compiler.c) and
-   by the views (codegen_view.c). Not every one has a counting setter: the
-   stores that count nothing are listed at comp_ask_without_box_mark. */
+   by the views (codegen_view.c). */
 #ifdef SP_TY_GUARD
 #define SP_TY_FIELD const
 #else
@@ -1095,7 +1094,7 @@ typedef struct {
   int is_native_class;
   int native_decl;     /* the `native_struct` call that declared it, +1 (0: none) */
   int is_builtin_const; /* builtin class/module name, classified at registration */
-  /* --share-strings: a native class whose binding declares that its object
+  /* a native class whose binding declares that its object
      keeps a String (`native_share ... "keeps"`): its objects are holders */
   int native_share_keeps;
   /* An Array subclass (#7449): its instances ARE Arrays -- the struct starts
@@ -1334,7 +1333,7 @@ typedef struct {
   int nargs;       /* fixed arguments, not counting a trailing :rest */
   int rest;        /* a trailing :rest takes every further argument, boxed,
                       as a count and an array after the fixed ones */
-  /* --share-strings: what the binding does with the String its object
+  /* what the binding does with the String its object
      keeps, as the package declares it (`native_share`): NSH_* bits, and
      the C symbol of the form that takes or answers it as the shared
      handle (sp_String *), or NULL */
@@ -1871,8 +1870,8 @@ typedef struct {
     int *pbase; int pbase_n;
     char **pbase_keys; int *pbase_key_cnt; int pbase_key_slots, pbase_key_n;   /* key -> times seen */
   } ntag;
-  /* every String slot is the shared handle (#6765, --share-strings is
-     still accepted); the share classes (share.h) are rebuilt as the
+  /* every String slot is the shared handle (#6765); the share classes
+     (share.h) are rebuilt as the
      analysis goes for the questions still asked of them. */
   /* the constant_path of every class and module header, sorted (const_node_names_header), and the table it was read from */
   int *hdr_cp, hdr_cp_n, hdr_cp_count;
@@ -1902,7 +1901,7 @@ typedef struct {
   /* the last eight method C names mc_method spelled, and the next to reuse:
      each grown to its name (mc_ring_setf), which no length bounds */
   char *mc_ring[8]; size_t mc_ring_cap[8]; int mc_ring_next;
-  /* --share-strings: does the program make an Enumerator over a String
+  /* does the program make an Enumerator over a String
      handle (str_enum_h_made): 0 not asked yet, 1 no, 2 yes */
   unsigned char str_enum_h;
   /* does any call find no method where it runs (cplan_program_missing):

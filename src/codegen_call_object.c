@@ -1845,7 +1845,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   return 0;
 }
 
-/* --share-strings: `x&.freeze` over a receiver that hands on the shared
+/* `x&.freeze` over a receiver that hands on the shared
    handle (a variable's, a write's, an attribute assignment's): the guard
    holds that handle, not a copy of its bytes, so the freeze reaches every
    name of the String, and the call answers it (or its frozen face), or nil. */
@@ -1981,7 +1981,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
    assignment in sight, and then the call keeps the guard's bytes, as it did;
    a computed-name send is left to the operand order it had before its guard
    (3): that binds a state read ahead of an argument that can reassign it, and
-   reads a local after a method that changes its parameter in place. 2 under --share-strings when the
+   reads a local after a method that changes its parameter in place. 2 when the
    receiver is a call publishing a shared handle: the guard holds that handle,
    which is the receiver whatever the arguments run, and the call reads its
    String after them. Otherwise 0 (in the default build a call's String answer

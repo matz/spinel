@@ -1,4 +1,4 @@
-/* lib/sp_enum_str.c -- Enumerators a String handle backs (--share-strings).
+/* lib/sp_enum_str.c -- Enumerators a String handle backs.
 
    The Enumerator of a blockless each_char, each_line, each_byte or
    each_codepoint over a shared String, the ones built on it (with_index,
@@ -21,7 +21,7 @@ void sp_Enumerator_scan(void *p);
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth);
 sp_PolyArray *sp_str_chars_poly(const char *s);
 
-/* --share-strings: the Enumerator of a blockless each_char, each_line,
+/* the Enumerator of a blockless each_char, each_line,
    each_byte or each_codepoint over a shared String holds the String (its
    handle, str_h), as CRuby's holds the String object, and reads it when it
    is walked, not when it is made: each walk (a #next run, to_a, a block, a

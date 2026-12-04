@@ -2198,7 +2198,7 @@ static int cplan_called_before_def(Compiler *c, int id, int mi) {
 int cplan_runs_before_def_node(Compiler *c, int id, int dn) {
   return dn >= 0 && !cplan_in_closure(c, id, 0) && elab_cmp(elab_point_of(c, id), elab_point_of(c, dn)) == PROG_BEFORE;
 }
-/* --share-strings: does call `id`, with a literal block, still reach the
+/* does call `id`, with a literal block, still reach the
    builtin rather than String reopening mi's yielding method of its name,
    for being one the program runs ahead of mi's definition at its top level
    (as in CRuby)? The plan, the inference and the emitter ask it alike. */
@@ -2563,7 +2563,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
   if (rc >= 0) {
     int ci = comp_core_class(c, rc);
     int mi = ci >= 0 ? call_target(c, id, ci, rname, 0, NULL) : -1;
-    /* (--share-strings: a String reopening's yielding method of a name,
+    /* (a String reopening's yielding method of a name,
        which a call with a literal block reaches, is the builtin's still for
        a call the program runs ahead of the method's definition, at its top
        level, as in CRuby) */
@@ -12694,7 +12694,7 @@ static int ct_resolve(Compiler *c, int id, int *out) {
     if (n == CPT_MAX) return CPT_UNKNOWN;
     out[n++] = k;
   }
-  /* --share-strings: the methods named by the call, each class's own
+  /* the methods named by the call, each class's own
      (comp_poly_candidates follows an alias, `alias get text`, whose method
      has another name than the call's and the first target's) */
   const char *cn = plan.delegate ? plan.delegate : nt_str(c->nt, id, "name");
@@ -17032,7 +17032,7 @@ int cplan_nil(Compiler *c, int id) {
      its handle where the refinement reads one as the other) has no nil
      arm */
   TyKind rt = comp_ntype_settled(c, r);
-  /* under --share-strings, a String the rule made the shared handle is
+  /*, a String the rule made the shared handle is
      nil as its NULL handle (#6765) */
   /* Exception text dispatch has the same nil target as an ordinary call,
      including a subclass whose #message invokes #to_s implicitly. */

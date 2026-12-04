@@ -46,13 +46,9 @@ field on it, or in a layer built on it:
 Ruby type each expression settled on. It is an input to the layers, not
 a decision codegen should make from. How the value is laid out is
 `repr_of`'s answer, and which emitter, builtin, method or arm a call
-takes is the call plan's and the builtin-op rows'. Codegen still reads
-`comp_ntype` in many places; those reads move to the layers as each
-emitter is converted, and a new one is a finding unless the type is
+takes is the call plan's and the builtin-op rows'. Codegen still reads `comp_ntype` in many places; those reads move to the layers
+as each emitter is converted, and a new one is a finding unless the type is
 itself the data, such as a class name in a diagnostic.
-(`comp_ntype` also normalizes `TY_STRBUF` to `TY_STRING`; that storage
-refinement is left from the two String representations (#9258) and goes
-with the rest of them.)
 
 ### Scopes and locals
 

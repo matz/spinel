@@ -1402,7 +1402,7 @@ void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const
   Buf *saved_pre = g_pre; g_pre = &vpre;
   if (strbuf_slot_text(c, v, &vval)) { }
   else if (emit_strbuf_write_handle(c, v, &vval)) { }
-  /* (--share-strings: in the String plan's form, a box's handle) */
+  /* (in the String plan's form, a box's handle) */
   else emit_str_form_handle(c, v, &vval);
   g_pre = saved_pre;
   buf_printf(b, "if (%s%s) { ", is_or ? "!" : "", ref);
@@ -1413,7 +1413,7 @@ void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const
 }
 
 /* A write (through single-statement parentheses) whose slot holds the
-   handle the --share-strings rule assigned (repr_write_share), where a
+   handle handle-backed String representation assigned (repr_write_share), where a
    handle is taken -- a box, a slot that holds a handle: the write under
    the handle mark, whose value is then its slot's handle (each write's
    value form reads the mark), so both hold one String. The value read out
@@ -2335,8 +2335,8 @@ static void emit_ivar_write_result(Compiler *c, int id, int value, TyKind slot,
   buf_printf(b, "%s; })", ref);
 }
 
-/* The value of a local's `||=` / `&&=`: its slot. A slot that holds the
-   --share-strings handle is an sp_String *: where the write is typed
+/* The value of a local's `||=` / `&&=`: its slot. A slot that holds a
+   shared String handle is an sp_String *: where the write is typed
    String and no handle mark asks for the handle, the slot's read face, as
    `=`'s value is (an sp_String * where a String is read did not build).
    The default build's mutable handle needs the same read face. */
@@ -3048,7 +3048,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       return 1;
     }
     if (held && h.idx >= 0) {
-      /* --share-strings: a class variable holding the shared handle */
+      /* a class variable holding the shared handle */
       Buf sref; memset(&sref, 0, sizeof sref);
       /* a variable the program removes may be unset where it is read:
          CRuby's NameError then (remove_class_variable) */
@@ -3092,7 +3092,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     Buf sref; memset(&sref, 0, sizeof sref);
     holder_slot_buf(c, &h, &sref);
     buf_printf(b, "(%s = ", sref.p);
-    /* --share-strings: a class variable holding the shared handle; the
+    /* a class variable holding the shared handle; the
        value is its read */
     if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
@@ -3286,7 +3286,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     Buf ref; memset(&ref, 0, sizeof ref);
     holder_slot_buf(c, &h, &ref);
     TyKind ot = h.idx >= 0 ? c->classes[cid].cvar_types[h.idx] : TY_UNKNOWN;
-    /* --share-strings: a class variable holding the shared handle, as the
+    /* a class variable holding the shared handle, as the
        statement form (the raw String went into its sp_String * slot) */
     if (h.idx >= 0 && repr_of_cvar(c, cid, h.idx).handle) {
       emit_strbuf_orw_share_value(c, id, ref.p, v, 1, cid, nm, NULL, NULL, b);
@@ -3375,7 +3375,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     if (nm && nm[0] == '$') {
       const char *rn = comp_resolve_gvar(c, nm + 1);
       LocalVar *gv = comp_gvar(c, rn);
-      /* --share-strings: a global holding the shared handle (#6765) */
+      /* a global holding the shared handle (#6765) */
       if (gv && repr_of_slot(c, gv).handle) {
         char sref[256]; snprintf(sref, sizeof sref, "gv_%s", rn);
         emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
@@ -3643,7 +3643,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     const char *nm = const_key_at(c, id);
     LocalVar *cv = nm ? comp_const(c, nm) : NULL;
     if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
-    /* --share-strings: a constant holding the shared handle (#6765) */
+    /* a constant holding the shared handle (#6765) */
     if (cv && !slot && repr_of_slot(c, cv).handle && !cv->init_guarded) {
       Buf ref = {0};
       buf_printf(&ref, "cst_%s", nm);
@@ -3955,7 +3955,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       else buf_puts(b, sref);
       return 1;
     }
-    /* --share-strings: a constant holding the shared handle (#6765) */
+    /* a constant holding the shared handle (#6765) */
     if (cpcv && !slot && repr_of_slot(c, cpcv).handle) {
       char sref[256]; snprintf(sref, sizeof sref, "cst_%s", nm);
       emit_const_read_open(c, id, cpcv, b);
@@ -4730,7 +4730,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
   return 0;
 }
 
-/* --share-strings: does element v of a literal carry the handle of a String
+/* does element v of a literal carry the handle of a String
    the rule shares: a variable's that holds it, or a call's whose every
    target publishes it? */
 static int lit_elem_carries_handle(Compiler *c, int v) {
@@ -4739,7 +4739,7 @@ static int lit_elem_carries_handle(Compiler *c, int v) {
   if (nt_kind(c->nt, v) == NK_CallNode) return repr_call_returns_handle(c, v);
   return strbuf_var_handle(c, v, NULL);
 }
-/* --share-strings: is String Array literal els[0..n) one whose elements
+/* is String Array literal els[0..n) one whose elements
    are read only once all of them ran: an element carrying a handle
    (lit_elem_carries_handle) before one that can change that String in place
    (operand_may_change_string) before anything reads the Array? Its bytes taken

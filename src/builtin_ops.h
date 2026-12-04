@@ -736,7 +736,7 @@ BopElemNil bop_elem_nil_kind(TyKind rt, const char *name, int argc, int has_bloc
 int bop_runtime_callback(const char *name);
 
 /* ---- What a builtin call does with the Strings it is handed (#6765) ----
-   The facts --share-strings reads (analyze_share.c): which of the call's
+   The String-sharing facts per builtin: which of the call's
    values the answer can be, and where the arguments can end up. One row per
    receiver family and name. Generated pure rows cover exact observed
    names; "*" denotes an operator. A name without a row receives the

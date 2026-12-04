@@ -4366,8 +4366,8 @@ SP_NORETURN SP_COLD void sp_raise_nomethod_rest_c(int czset, void *cz, const cha
 }
 
 SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
-  /* a String boxed as its shared handle (an element the --share-strings
-     rule shares) is a String too: a RuntimeError whose message is that
+  /* a String boxed as its shared handle is a String too: a RuntimeError
+     whose message is that
      String, held as the handle (sp_exc_attach_msg), as `raise s` holds a
      variable's */
   if (sp_poly_is_strbuf(v) && v.v.p) {

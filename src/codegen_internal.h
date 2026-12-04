@@ -257,19 +257,19 @@ int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *o
    or one of its argc ty operands argv; a slot's needs none (codegen_stmt.c) */
 void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv, TyKind ty, Buf *b);
 /* Can the native String call return a null handle? */
-/* --share-strings: the handle slot a variable's read names, 0 for any
+/* the handle slot a variable's read names, 0 for any
    other node (codegen_stmt.c) */
 int strbuf_var_handle(Compiler *c, int n, Buf *b);
-/* --share-strings: a route that hands its String on as a box (a proc's
+/* a route that hands its String on as a box (a proc's
    answer, a spliced call's tails), as that box (codegen_stmt.c) */
 /* The selected native String result, as a handle or a box. */
-/* --share-strings: `@s + x` as a new String for an ivar held as the shared handle (codegen_stmt.c) */
+/* `@s + x` as a new String for an ivar held as the shared handle (codegen_stmt.c) */
 void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b);
 /* one representation: does and/or v (through parentheses) answer its String
    as the handle its left is, which a reader of the bytes takes through
    SP_STR_B? (codegen_expr.c) */
 int logic_value_handle(Compiler *c, int v);
-/* --share-strings: an exception's message argument that reads a variable
+/* an exception's message argument that reads a variable
    holding the handle, which the exception then holds (exc_msg_handle), or
    is any other String value the plan hands over as a handle, held in a
    temp first (exc_msg_hold, closed by exc_msg_release)
@@ -280,14 +280,14 @@ int exc_msg_hold(Compiler *c, int arg, Buf *b, Buf *mh, int *mark);
 void exc_msg_release(Buf *b, int mark);
 void emit_slot_expr(Compiler *c, int id, Buf *b);
 /* A `next` value a block's boxed answer slot takes: a shared String as its
-   handle's box under --share-strings (codegen_stmt.c) */
+   handle's box (codegen_stmt.c) */
 /* The value a Struct constructor or an attribute writer stores into a String
    ivar slot (codegen_stmt.c) */
 void emit_strbuf_ivar_store(Compiler *c, int v, Buf *b);
 void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b);
 /* A read of a shared-mutable String slot `sref` at node `id` (codegen_expr.c) */
 void emit_strbuf_node_read(Compiler *c, int id, const char *sref, Buf *b);
-/* A write whose slot holds the --share-strings handle, where a handle is
+/* A write whose slot holds the shared String handle, where a handle is
    taken: the write, valued as that handle (codegen_expr.c) */
 int emit_strbuf_write_handle(Compiler *c, int v, Buf *b);
 int operand_may_allocate(Compiler *c, int id);
@@ -802,7 +802,7 @@ int node_may_reassign_state(Compiler *c, int id);
 int subtree_may_run_proc(Compiler *c, int id);
 /* a builtin reading a value of kind t runs no program code */
 int ty_runs_no_code(TyKind t);
-/* --share-strings: a watched scan's handle and length before its loop, and
+/* a watched scan's handle and length before its loop, and
    the loop step that raises "string modified" (codegen_iter.c) */
 void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent, char *step, size_t n);
 /* Does evaluating the subtree run no code, store nothing and allocate nothing
@@ -1610,7 +1610,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
 void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
                             const char *objp, const char *src, TyKind at, int vnode,
                             int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b);
-/* --share-strings: is String value v held as its handle for those arms
+/* is String value v held as its handle for those arms
    (a field of theirs holds it), -1 when not, else the field's sharing. */
 int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);
 int  method_is_void(Scope *s);
@@ -3439,7 +3439,7 @@ int emit_string_line_loop_start(int receiver, int separator, int keywords, int c
                                 const char *method, Buf *b);
 void emit_string_line_enum(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b);
 int str_each_recv_shares(Compiler *c, int recv);
-int str_each_enum_keeps(Compiler *c, int id);   /* --share-strings: a String iterator's Enumerator holds the handle */
+int str_each_enum_keeps(Compiler *c, int id);   /* a String iterator's Enumerator holds the handle */
 int str_enum_h_made(Compiler *c);                   /* ...does the program make one anywhere */
 int emit_unresolved_call(Compiler *c, int id, Buf *b);
 int emit_array_call(Compiler *c, int id, Buf *b);

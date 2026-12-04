@@ -82,8 +82,10 @@ module JSON
   PARSE_CONTROL = 8 # :nodoc:
   PARSE_SYMBOLIZE = 16 # :nodoc:
   PARSE_DECIMAL = 32 # :nodoc:
+  DEFAULT_MAX_NESTING = 100 # :nodoc:
 
   def self.parse(source, opts = nil)
+    return __parse(source, DEFAULT_MAX_NESTING, PARSE_DUPLICATES) if opts.nil? && source.is_a?(String)
     Parser.new(source, opts).parse
   end
 
@@ -93,6 +95,7 @@ module JSON
   # JSON's core values, where JSON.parse's own answer may be any class the
   # Loader makes (object_class, create_additions).
   def self.__parse_core(source, opts = nil) # :nodoc:
+    return __parse(source, DEFAULT_MAX_NESTING, PARSE_DUPLICATES) if opts.nil? && source.is_a?(String)
     Parser.new(source, opts).__core_tree
   end
 
@@ -117,7 +120,7 @@ module JSON
 
     def initialize(source, opts = nil)
       @source = __string(source)
-      @max_nesting = 100
+      @max_nesting = DEFAULT_MAX_NESTING
       @flags = PARSE_DUPLICATES
       @loader = nil
       @decimal = false

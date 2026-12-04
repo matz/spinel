@@ -1,0 +1,8 @@
+{"key" => [1, true, nil]}
+{"key" => ["value"]}
+{"from" => "to_str"}
+{key: [1]}
+true
+JSON::ParserError
+JSON::NestingError
+JSON::ParserError

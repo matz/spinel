@@ -3704,14 +3704,20 @@ static Scope *guard_body(Compiler *c, int scope) {
   int inherited = cplan_super_target(c, -1, s, NULL);
   return inherited >= 0 ? &c->scopes[inherited] : s;
 }
-static int guard_visibility(Compiler *c, int scope) {
+/* The visibility of the method a guard's arm runs, where presence reader id (-1: none) asks it. A class method's is
+   the plan's at that point (cplan_method_vis), which looks up the superclass chain: a parent's private_class_method
+   hides an inherited one. */
+static int guard_visibility_at(Compiler *c, int id, int scope) {
   Scope *s = guard_body(c, scope);
   if (s->super_behind && object_private_method_name(comp_scope_user_name(s))) return SP_VIS_PRIVATE;
   int owner = s->origin_module_ci - 1;
   if (owner >= 0) return comp_method_vis(&c->classes[owner], comp_scope_user_name(s));
   if (s->class_id < 0) return SP_VIS_PUBLIC;
-  return s->is_cmethod ? comp_cmethod_vis_declared(c, s->class_id, s->name, NULL)
+  return s->is_cmethod ? cplan_method_vis(c, id, s->class_id, s->name, CPV_CMETHOD, NULL)
                        : comp_method_vis(&c->classes[s->class_id], s->name);
+}
+static int guard_visibility(Compiler *c, int scope) {
+  return guard_visibility_at(c, -1, scope);
 }
 /* ...and that of a module's version a guarded copy runs (guard_body): -1 where only the run tells it (elab_version_vis:
    a word in a body), the cell of the version's history in *cell, whose visibility cell the word writes; else the
@@ -6608,7 +6614,7 @@ static void presence_readers(Compiler *c, int written, CtClassFn fn, void *arg) 
    respond_to? asks only the methods (respond_to_missing_defined), where
    no reader answering from the table reports the class side's methods
    (elab_method_reflected: a capture it guards binds the table's method) */
-static int cplan_guarded_presence_side(Compiler *c, int cls, int sg, const char *name, int own, CplanCells *out);
+static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out);
 static int cplan_presence_asks(Compiler *c, int id, int cls, const char *name) {
   return id >= 0 && cls >= 0 &&
          (ct_version_named(c, name) || conditional_guard_method_side(c, cls, 1, name) >= 0) &&
@@ -6651,10 +6657,10 @@ static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int
    run knows is read from its cell, which the entry writes for a reader
    (ver_presence_mark); a guard entry's (ct_guard), the prepends' cells its arms test, as cplan_guarded_presence
    gives them, each answer counted against mask */
-static int presence_cells(Compiler *c, int e, int cls, int sg, const char *name, int mask, int own, CplanCells *out) {
+static int presence_cells(Compiler *c, int id, int e, int cls, int sg, const char *name, int mask, int own, CplanCells *out) {
   for (int i = 0; e >= 0 && i < c->nver_entries; i++)
     if (c->ver_entries[i].scope == e && c->ver_entries[i].guard == VER_ENTRY_GUARD) {
-      if (!cplan_guarded_presence_side(c, cls, sg, name, own, out)) return 0;
+      if (!cplan_guarded_presence_side(c, id, cls, sg, name, own, out)) return 0;
       for (int k = 0; k < out->n; k++)   /* (a visibility cell counts for a mask short of all three: presence_cells_of) */
         if (out->vis[k][0] && mask == 7) out->vis[k][0] = 0, out->ans[k] = 1;
         else out->ans[k] = (out->ans[k] & mask) != 0;
@@ -6736,7 +6742,7 @@ static int pres_kernel_owner(Compiler *c, int id, int cls, const char *name) {
   return call_target(c, -1, oc, name, CT_OWN, NULL) >= 0 ? oc : -1;
 }
 static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup *ml, int cls, int sg, const char *name, int mask, int own, CplanCells *out) {
-  if (ml->kind == ML_ENTRY) return presence_cells(c, e, cls, sg, name, mask, own, out);
+  if (ml->kind == ML_ENTRY) return presence_cells(c, id, e, cls, sg, name, mask, own, out);
   int koc = !sg ? pres_kernel_owner(c, id, cls, name) : -1;
   /* (a module's own where the table answers, its versions more than one: their cells all the same, pres_module_cells) */
   int mod_cells = !sg && pres_module_cells(c, id, e, ml, cls, name);
@@ -18291,7 +18297,7 @@ static int guard_miss_face(Compiler *c, int id, int mi, const int *to, int n) {
 }
 /* Reflection uses the call's selectors, but a method_missing arm does
    not supply a physical method. */
-static int cplan_guarded_presence_side(Compiler *c, int cls, int sg, const char *name, int own, CplanCells *out) {
+static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out) {
   int mi = conditional_guard_method_side(c, cls, sg, name);
   if (mi < 0) return 0;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
@@ -18334,11 +18340,11 @@ static int cplan_guarded_presence_side(Compiler *c, int cls, int sg, const char 
   const Scope *s = &c->scopes[last];
   if (guard_behind_finds_none(c, last, cls, sg, name)) return 1;
   if (!own || (!s->super_behind && s->class_id == cls && !s->is_include_copy && !s->is_prepend_copy && !s->is_extend_copy))
-    out->els = core_bit_of_vis(guard_visibility(c, last));
+    out->els = core_bit_of_vis(guard_visibility_at(c, id, last));
   return 1;
 }
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
-  return cplan_guarded_presence_side(c, cls, 0, name, own, out);
+  return cplan_guarded_presence_side(c, -1, cls, 0, name, own, out);
 }
 /* See call_plan.h. */
 int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
@@ -20736,7 +20742,7 @@ static void guard_presence_cells_keep(Compiler *c) {
         if (k < 0 || seen[k] == stamp) continue;
         seen[k] = stamp;
         for (int sg = 0; sg <= 1; sg++) {
-          if (!cplan_guarded_presence_side(c, k, sg, g[i].name, 0, &cs)) continue;
+          if (!cplan_guarded_presence_side(c, -1, k, sg, g[i].name, 0, &cs)) continue;
           for (int x = 0; x < cs.n; x++) {
             ver_cell_keep(c, cs.cell[x]);
             if (cs.vis[x][0]) ver_cell_keep(c, cs.vis[x]);

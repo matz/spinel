@@ -2212,10 +2212,15 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
          element it was handed, kept before the block ran, in the answer
          slot's type */
       int bpbox = tkeep > 0;
+      /* (so is a block value of another kind than true or false: a boxed
+         one, the value of a forwarded block, is no C condition) */
+      int tn = 0; const int *tb = nt_arr(nt, body, "body", &tn);
+      TyKind tt = tn > 0 ? comp_ntype(c, tb[tn - 1]) : TY_UNKNOWN;
+      int truth = bpbox || (tt != TY_BOOL && tt != TY_UNKNOWN);
       Buf cb; memset(&cb, 0, sizeof cb);
       { IterStep st; emit_iter_step_open(c, block, 1, g_indent + 1, &st);
         int sv = g_indent; g_indent++;
-        emit_iter_step_cond(c, &st, !bpbox, &cb); g_indent = sv; }
+        emit_iter_step_cond(c, &st, !truth, &cb); g_indent = sv; }
       emit_indent(g_pre, g_indent + 1);
       if (bpbox) buf_printf(g_pre, "if (%s) { _t%d = _t%d; break; }\n", cb.p ? cb.p : "0", tres, tkeep);
       else if (bp && find_param_is_oint(c, block, block_param_name(c, block, 0), et))

@@ -10885,6 +10885,23 @@ void emit_env_store(Compiler *c, int id, Buf *b, int indent) {
 }
 
 void emit_proc_literal(Compiler *c, int create, Buf *b) {
+  /* The block current in a spliced method, made a Proc there (the method's
+     `&b` passed on to a call that takes a Proc): a `yield` in it is the
+     yield of the method the block was written in. Where that method takes
+     its block as a parameter, the yield calls that parameter, as it does
+     when the block runs spliced (emit_inline_block_body); the spliced
+     method's own context had no block for it, and the yield raised
+     LocalJumpError. */
+  if (create >= 0 && create == g_block_id && g_yield_lowered_fallback && !g_current_scope_is_lowered) {
+    int sv_low = g_current_scope_is_lowered;
+    const char *sv_name = g_lowered_blk_name;
+    g_current_scope_is_lowered = g_yield_lowered_fallback;
+    g_lowered_blk_name = g_yield_lowered_blk_fallback;
+    emit_proc_literal(c, create, b);
+    g_current_scope_is_lowered = sv_low;
+    g_lowered_blk_name = sv_name;
+    return;
+  }
   if (create < 0 || create != g_block_id || !g_yield_self_fallback) {
     emit_proc_literal_here(c, create, b);
     return;

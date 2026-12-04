@@ -23422,8 +23422,10 @@ static int spl_time_zone_both(Compiler *c, int id, int recv, const int *fields, 
 }
 /* The arms of desugar_builtin_splat_forward for the counts lo..hi, one call
    per `rest.size` (blk on each, or by block_given? where own), and CRuby's
-   ArgumentError, worded by lo_exp / hi_exp, for any other size. */
-static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, int hi, const char *lo_exp,
+   ArgumentError, worded by lo_exp / hi_exp, for any other size. The arms
+   run up to top, past hi where the call counts only when its Enumerator is
+   walked. */
+static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, int hi, int top, const char *lo_exp,
                      const char *hi_exp, int tkw, int blk, int own) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -23451,7 +23453,7 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
       tail = disp_choose(nt, lt, rz, tail);
     }
   }
-  for (int k = hi; k >= lo; k--) {
+  for (int k = top; k >= lo; k--) {
     int ka[SPL_MAX_ARITY + 1];
     for (int i = 0; i < k; i++) { int ix = hwi_new_int(nt, i); ka[i] = spl_call(nt, hwi_lread(nt, rest), "[]", &ix, 1, -1); }
     if (tkw >= 0 && k == hi) {
@@ -23686,12 +23688,16 @@ int desugar_builtin_splat_forward(Compiler *c) {
     }
     int bsame = blo == lo && bhi == hi && sp_streq(bhi_exp, hi_exp) &&
                 (lo_exp ? blo_exp && sp_streq(blo_exp, lo_exp) : !blo_exp);
+    /* (a builtin that counts only when its Enumerator is walked takes the
+       counts past its own too, blockless: each is that Enumerator) */
+    int walked = !tnew && builtin_counts_when_walked(cls, nm);
     int tail;
-    if (blk < 0 || bsame) tail = spl_chain(c, id, recv, rest, lo, hi, lo_exp, hi_exp, tkw, blk, own);
-    else if (!own) tail = spl_chain(c, id, recv, rest, blo, bhi, blo_exp, bhi_exp, tkw, blk, 0);
+    if (blk < 0 || bsame)
+      tail = spl_chain(c, id, recv, rest, lo, hi, walked && (blk < 0 || own) ? SPL_MAX_ARITY : hi, lo_exp, hi_exp, tkw, blk, own);
+    else if (!own) tail = spl_chain(c, id, recv, rest, blo, bhi, bhi, blo_exp, bhi_exp, tkw, blk, 0);
     else {
-      int with = spl_chain(c, id, recv, rest, blo, bhi, blo_exp, bhi_exp, tkw, blk, 0);
-      int without = spl_chain(c, id, recv, rest, lo, hi, lo_exp, hi_exp, tkw, -1, 0);
+      int with = spl_chain(c, id, recv, rest, blo, bhi, bhi, blo_exp, bhi_exp, tkw, blk, 0);
+      int without = spl_chain(c, id, recv, rest, lo, hi, walked ? SPL_MAX_ARITY : hi, lo_exp, hi_exp, tkw, -1, 0);
       tail = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
     }
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);

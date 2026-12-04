@@ -23099,6 +23099,12 @@ int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
   }
   return 0;
 }
+/* Does cls's builtin `m`, called with no block, answer its Enumerator before
+   it counts its arguments (RETURN_SIZED_ENUMERATOR ahead of rb_check_arity),
+   so a count it does not take raises only when the Enumerator is walked? */
+int builtin_counts_when_walked(const char *cls, const char *m) {
+  return cls && m && sp_streq(cls, "Array") && sp_streq(m, "permutation");
+}
 /* Does every one of Array, Hash, String and Range that has a method `m`
    take at most cap arguments, with a block and without, and some one of
    them have it? (desugar_builtin_splat_forward spreads a splat into those
@@ -28260,6 +28266,26 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
                            "constant (an Enumerator::Lazy is fused into the call that forces it; "
                            "keep the chain in a local or force it where it is built)");
       }
+      /* Array#permutation with no block makes its Enumerator before it
+         counts its arguments: given too many, it answers the Enumerator,
+         which raises CRuby's ArgumentError when it is walked */
+      if (nm && ty_is_array(grt) && builtin_counts_when_walked("Array", nm) && nt_ref(nt, id, "block") < 0) {
+        int aac = 0; const int *aav = call_args(nt, id, &aac);
+        int alo = 0, ahi = 0; const char *aloe = NULL, *ahie = NULL;
+        if (!nt_argv_has(nt, aav, aac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING) &&
+            builtin_class_arity_spec_blk("Array", nm, &alo, &ahi, &aloe, &ahie) && aac > ahi && ahie) {
+          Buf eb; memset(&eb, 0, sizeof eb);
+          buf_puts(&eb, "({ ");
+          if (recv >= 0 && subtree_has_side_effect(c, recv)) { buf_puts(&eb, "(void)("); emit_expr(c, recv, &eb); buf_puts(&eb, "); "); }
+          for (int k = 0; k < aac; k++) { buf_puts(&eb, "(void)("); emit_expr(c, aav[k], &eb); buf_puts(&eb, "); "); }
+          buf_printf(&eb, "sp_enum_raise_lazy(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); })",
+                     aac, ahie);
+          if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_ENUMERATOR, eb.p, b);
+          else buf_puts(b, eb.p);
+          free(eb.p);
+          return 1;
+        }
+      }
       if (emit_unrouted_gap(c, id, b)) return 1;
       /* an Array, a Hash or a String given a count its builtin of the name does not take: CRuby's ArgumentError,
          after the receiver and the arguments run (a splat's arm by length, for a count a method of the program's
@@ -28267,8 +28293,11 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
       { const char *acls = ty_is_array(grt) ? "Array" : ty_is_hash(grt) ? "Hash" : grt == TY_STRING ? "String" : NULL;
         int aac = 0; const int *aav = call_args(nt, id, &aac);
         int alo = 0, ahi = 0; const char *aloe = NULL, *ahie = NULL;
+        /* (with a block, by the counts the table proved for one: find's,
+           permutation's) */
         if (acls && nm && !nt_argv_has(nt, aav, aac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING) &&
-            builtin_class_arity_spec(acls, nm, &alo, &ahi, &aloe, &ahie) &&
+            (builtin_class_arity_spec(acls, nm, &alo, &ahi, &aloe, &ahie) ||
+             (nt_ref(nt, id, "block") >= 0 && builtin_class_arity_spec_blk(acls, nm, &alo, &ahi, &aloe, &ahie))) &&
             ((aac < alo && aloe) || (aac > ahi && ahie))) {
           int ret_scalar = is_scalar_ret(ret) && ret != TY_UNKNOWN && !ty_is_nil_or_void(ret);
           buf_puts(b, "(sp_raise_cls(\"ArgumentError\", ({ ");

@@ -4044,8 +4044,8 @@ static const BopShareRow bop_share_rows[] = {
   { TY_CLASS,       "quote", BSH_PURE },
 
   /* An OpenStruct's fields are its elements; a field's reader and writer
-     (`os.name`, `os.name = s`) are read as `[]` and `[]=` (analyze_share.c
-     sh_ostruct_call). each_pair has no row: codegen refuses it. */
+     (`os.name`, `os.name = s`) are read as `[]` and `[]=`. each_pair has
+     no row: codegen refuses it. */
   { TY_OPENSTRUCT, "[]",          BSH_ELEM },
   { TY_OPENSTRUCT, "dig",         BSH_ELEM },
   { TY_OPENSTRUCT, "delete_field", BSH_FETCH },
@@ -4828,8 +4828,7 @@ static int iter_yields_fresh(const IterRow *r) {
   return 1;
 }
 
-/* The BSH_ITER_* (or BSH_PURE) answer of an iterator row: what the share
-   analysis (analyze_share.c sh_builtin) reads for the call. */
+/* The BSH_ITER_* (or BSH_PURE) answer of an iterator row. */
 static int iter_row_share(const IterRow *r) {
   switch (r->answer) {
   case IA_BLOCKVALS: return BSH_ITER_MAP;

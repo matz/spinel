@@ -2020,8 +2020,8 @@ int text_diverges(const char *txt) {
 }
 
 static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
-  /* --share-strings: a value marked to be stored as the handle (strbuf_box:
-     a literal or a constant a shared container keeps) is read here as its
+  /* a handle-backed String value (a literal or a constant a shared
+     container keeps) is read here as its
      String, with the mark lifted, as emit_boxed_strbuf reads it: this slot
      takes its bytes, and the marked form is the handle, which no
      conversion keeps in a const char * slot */
@@ -2502,7 +2502,7 @@ const char *ty_box_nil_fn(TyKind t) {
   return tr ? tr->box_nil : NULL;
 }
 
-/* --share-strings: a write in value position whose slot holds the handle
+/* a write in value position whose slot holds the handle
    (`x ||= (o = +"o")`, `a << (@s = +"s")`, repr_write_share) is that slot:
    box its handle (emit_strbuf_write_handle). 0 for any other node. */
 static int emit_boxed_write_handle(Compiler *c, int node, Buf *b) {
@@ -2586,7 +2586,7 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
     RC(RF_STRBUF_HANDLE, RW_NONE);
     return;
   }
-  /* an ivar's, or a global's (--share-strings), shared handle slot */
+  /* an ivar's, or a global's, shared handle slot */
   if (rp->strbuf_src == RS_HANDLE &&
       repr_slot_read_kind(k)) {
     Buf srefX; memset(&srefX, 0, sizeof srefX);
@@ -2613,9 +2613,8 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   /* any other write whose slot holds the rule's handle, typed as the
      handle (a value a handle is demanded of), as the String-typed one */
   if (rp->strbuf_src == RS_HANDLE && emit_boxed_write_handle(c, node, b)) return;
-  /* --share-strings: a variable that holds a handle the rule shares (a
-     `next s` an Array.new block answers), or a route that hands on one
-     (emit_strbuf_route): that handle's box */
+  /* a variable that holds a handle the rule shares (a
+     `next s` an Array.new block answers), or a route that hands on one: that handle's box */
   { Buf vref; memset(&vref, 0, sizeof vref);
     /* a `next s` tail is its value's */
     int vn = node, na = 0;
@@ -3025,14 +3024,14 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
       emit_boxed_strbuf(c, node, t, &tr, b);
       return;
     }
-    /* --share-strings: a mutator on a narrowed box (`a << x` where an
+    /* a mutator on a narrowed box (`a << x` where an
        is_a? guard narrows a boxed a) answers that box, read as one */
     if (t == TY_STRING && strbuf_narrowed_box_mutator(c, node)) {
       emit_narrowed_box_mutator(c, node, b);
       RC(RF_PASS, RW_HANDLE_ROUTE);
       return;
     }
-    /* --share-strings: a box's to_s is the box's own String
+    /* a box's to_s is the box's own String
        (sp_poly_to_s_box) */
     if (t == TY_STRING && strbuf_poly_to_s(c, node)) {
       int r = nt_ref(c->nt, node, "receiver");
@@ -3187,13 +3186,13 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
 /* emit_boxed: the boxing of node `node`'s value (emit_boxed_impl); under
    --repr-check it keeps the nesting the recorder reads */
 /* Operand k of argv[0..argc), boxed for a builtin that reads the boxes
-   only once every operand ran (p, printf's arguments). --share-strings: a
+   only once every operand ran (p, printf's arguments). A
    call whose every target publishes the handle of a String the rule
    shares, before a later operand that can change a String
    (operand_may_change_string), is boxed as that handle,
    which the later code's change reaches (`p get, (get << "!"; 1)`); its
    bytes boxed, the box kept the String as it was. */
-/* --share-strings: can evaluating subtree n change a String in place: a
+/* can evaluating subtree n change a String in place: a
    String mutator's call, a call that reaches a method of the program's own
    (its body can), a block, a yield or a super? A builtin that only reads
    cannot. */
@@ -3230,10 +3229,10 @@ void emit_boxed(Compiler *c, int node, Buf *b) {
     str_box_close(b);
     return;
   }
-  /* --share-strings: a String stored into a boxed slot the rule shares (an
+  /* a String stored into a boxed slot the rule shares (an
      ivar that also holds nil) is boxed as its handle, which a later `<<`
      on the slot's box appends to in place (share_lift_poly_ivar_stores) */
-  /* --share-strings: a `next v` written anywhere but where the block's value
+  /* a `next v` written anywhere but where the block's value
      is (an operand, `x = c ? (next v) : w`) leaves the block from where it
      is: the jump runs as a statement, and the boxed value after it is never
      read. Boxed as the block's answer it left nothing and ran on. */
@@ -3244,7 +3243,7 @@ void emit_boxed(Compiler *c, int node, Buf *b) {
     buf_puts(b, "sp_box_nil(); })");
     return;
   }
-  /* --share-strings: a `next v` that is a block's boxed answer (a proc's
+  /* a `next v` that is a block's boxed answer (a proc's
      tail) boxes v as a next does (emit_boxed_next_value) */
   if (node >= 0 && nt_kind(c->nt, node) == NK_NextNode && nt_ref(c->nt, node, "arguments") >= 0) {
     int na = 0;
@@ -3261,7 +3260,7 @@ void emit_boxed(Compiler *c, int node, Buf *b) {
 /* emit_boxed's arms for a value that hands on a String's handle by a route
    of its own: 1, the box written, or 0 with nothing emitted. */
 static int emit_boxed_routes(Compiler *c, int node, Buf *b) {
-  /* --share-strings: a value that ran ahead as its handle, read as that
+  /* a value that ran ahead as its handle, read as that
      handle's String (ran_first_bind_read), is boxed as the handle */
   if (ran_first_handle(node) >= 0 &&
       ran_first_read_handle(node) >= 0) {
@@ -7197,8 +7196,8 @@ static int wb_field_is_ref_in(Compiler *c, int only, const char *fld, size_t n) 
       if (ci->is_value_type) continue;
       TyKind t = ci->ivar_types[i];
       if (needs_root(t) && !comp_ty_value_obj(c, t)) return 1;
-      /* a String Range by value holds two strings (and, built
-         --share-strings, their handles) the holder's scan marks */
+      /* a String Range by value holds two String handles the holder's
+         scan marks */
       if (t == TY_STR_RANGE) return 1;
     }
   }
@@ -9887,7 +9886,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
         emit_stmt(c, last, pb, 1);
         buf_puts(pb, "    _fb->yielded_value = sp_box_nil();\n");
       }
-      /* --share-strings: a String the rule shares is the thread's value
+      /* a String the rule shares is the thread's value
          itself (`Thread.new { s }.value << x` changes s): its handle, boxed */
       else if ((ty_is_string(lty)) && strbuf_var_handle(c, last, &sref_fb)) {
         buf_puts(pb, "    _fb->yielded_value = ");
@@ -13173,7 +13172,7 @@ static void emit_ctor_srange_roots(Compiler *c, int init, Buf *b) {
   }
 }
 
-/* --share-strings: an exception class's constructor allocates the
+/* an exception class's constructor allocates the
    exception before its initialize roots the parameters, and an argument
    can be a fresh String handle no one else holds (`raise E, "lit"` into a
    parameter the rule shares): the heap parameters are rooted first. */
@@ -18486,7 +18485,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         if (pt == TY_POLY)
           buf_printf(b, "(%s->msg = %s.tag == SP_TAG_NIL ? NULL : sp_poly_to_s(%s), sp_gc_wb((void *)%s), %s->msg)",
                      g_self, rn.p, rn.p, g_self, g_self);
-        /* --share-strings: a parameter whose slot is the rule's shared
+        /* a parameter whose slot is the rule's shared
            handle (the message is changed in place through another name)
            gives its bytes as the message, and the exception holds the handle
            too, as the explicit super(m) store above does (exc_msg_handle).
@@ -25246,7 +25245,7 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
       if (m->rest) buf_puts(b, ", sp_int, sp_RbVal *");
       buf_puts(b, ");\n");
     }
-    /* --share-strings: the handle forms `native_share` names, which take
+    /* the handle forms `native_share` names, which take
        (a constructor's first argument) or answer the shared String as its
        sp_String * handle */
     for (int mi = 0; mi < cf->n_native_methods; mi++) {

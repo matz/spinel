@@ -266,7 +266,7 @@ typedef enum {
   CF_POLY_RHS,      /* a boxed value through its scalar conversion
                        (emit_poly_rhs_coerced) */
   CF_CHECKED_UNBOX, /* a boxed value through the checked unbox */
-  CF_STRBUF_HANDLE, /* --share-strings: a String into a shared String handle
+  CF_STRBUF_HANDLE, /* a String into a shared String handle
                        slot, as the handle it is or a fresh one
                        (emit_strbuf_ivar_store) */
   CF_HASH_WIDEN,    /* a fresh narrower Hash widened into a poly-valued or general Hash slot */

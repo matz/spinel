@@ -455,8 +455,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       if (argc == 0) { buf_printf(b, "_t%d; })", t); return 1; }
       if (!sm) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p == _t%d.v.p) ? _t%d : ", ta, ta, t, t);
       /* a String message as the typed arm takes it: given (an empty one
-         stays empty), and held as the shared handle a variable carries
-         under --share-strings; any other value through its #to_s, nil
+         stays empty), and held as the shared handle a variable carries; any other value through its #to_s, nil
          being no message */
       Buf mh; memset(&mh, 0, sizeof mh);
       int hm = sm && exc_msg_handle(c, argv[0], &mh);
@@ -1294,7 +1293,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-/* --share-strings: an exception built with message `arg` that reads a
+/* an exception built with message `arg` that reads a
    variable whose slot holds the shared handle (strbuf_var_handle) holds
    that handle as its message (sp_Exception.msg_h, through
    sp_exc_attach_msg around its construction), so #message answers the

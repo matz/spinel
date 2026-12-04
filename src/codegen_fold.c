@@ -409,7 +409,7 @@ static void emit_hash_p0_rhs(Compiler *c, Repr hr, const char *hn,
 }
 
 /* Does a hash block's parameter slot lv hold a String handle where the
-   Hash hands it a String (`actual`)? Under --share-strings the rule's
+   Hash hands it a String (`actual`)? the rule's
    handle; without it a mutable String (one a caller appends to after a
    `[]=` it feeds stores it). Either way the plain String is wrapped, not
    bound as it is. */
@@ -2155,7 +2155,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     Scope *ps = comp_scope_of(c, block);
     LocalVar *plv = ps ? scope_local(ps, block_param_name(c, block, 0)) : NULL;
     int box = plv && plv->type == TY_POLY;
-    /* a parameter held as a shared handle (--share-strings) takes a fresh
+    /* a parameter held as a shared handle takes a fresh
        String of the match */
     int hnd = !box && plv && repr_of_slot(c, plv).handle;
     emit_indent(g_pre, g_indent + 1);
@@ -8123,7 +8123,7 @@ static void emit_arg_or_default_at(Compiler *c, Scope *m, int idx, int provided,
    has to be the HANDLE (a shared-string parameter's argument). Its node type
    is String, so the value forms produce the const char * copy; run the write
    as a statement instead and yield the local's sp_String *. So does any
-   other write whose slot holds the --share-strings handle (an ivar's, a
+   other write whose slot holds the shared String handle (an ivar's, a
    global's, a class variable's, a `||=` or `&&=`: repr_write_share), as
    that slot's handle. A write already hoisted into a temp
    (emit_args_filled) is that temp. Returns 0 for any other node. */
@@ -9339,8 +9339,8 @@ else {
    here: that temp is rooted, but a parameter that converts it (a String Range
    boxed into a poly one) builds a new value from it, which nothing roots.
    emit_arg_rooted asks whether the argument renders as the temp itself.
-   A String Range is no pointer, but it carries two Strings by value (and,
-   built --share-strings, their handles): one made in the list is held by
+   A String Range is no pointer, but it carries two String handles by value:
+   one made in the list is held by
    nothing once its own expression ends, and a later argument that
    allocates (`T.new(a.to_s..b.to_s, :"k#{i}")`) collected its ends. */
 /* Is argument v a read whose box copies a by-value struct (a Rational,
@@ -9917,7 +9917,7 @@ static void ran_first_bind_o(int v, int t, int th, int to) {
   }
   if (to) view_bind_temp_o(v, t); else view_bind_temp(v, t);
 }
-/* --share-strings: String node v whose handle ran into _t<th>: its reads
+/* String node v whose handle ran into _t<th>: its reads
    are that handle's String (sp_strbuf_read), as a variable's that holds
    the handle are, and ran_first_handle (strbuf_slot_text) answers _t<th>. */
 void ran_first_bind_read(int v, int th) {
@@ -12543,8 +12543,7 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out) {
   else if (!ty_is_untyped(pt)) emit_unbox_nilable_text_h(c, pt, pt_h, raw, &eb);
   else buf_puts(&eb, raw);
   /* a handle made around a plain String element (a parameter whose slot
-     is an sp_String *, the shared one --share-strings assigns or master's
-     own, #3227) is an object nothing else holds until the callee roots
+     is an sp_String *) is an object nothing else holds until the callee roots
      it, and the call's other arguments allocate first: it is made ahead
      of the call, in a temp rooted for the statement */
   int hoist = repr_of_slot(c, sp).handle && g_pre;
@@ -13184,7 +13183,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         if (held) held[k] = ht;
         continue;
       }
-      /* any other write whose slot holds the --share-strings handle runs
+      /* any other write whose slot holds the shared String handle runs
          with its handle taken, which a box or a handle slot binds
          (emit_arg_temp, ran_first_handle) */
       if (repr_write_share(c, nt_paren_single(c->nt, argv[k]))) { emit_arg_temp(c, argv[k]); if (ty_is_string(at)) hoisted_str = 1; continue; }

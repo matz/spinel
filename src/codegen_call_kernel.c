@@ -1911,7 +1911,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         int dpoly = repr_of(c, id).kind == RK_BOXED;
         int dhandle = native_handle_wanted(c, id) && repr_native_call_handle(c, id);
         int result = dpoly || dhandle ? ++g_tmp : t2;
-        /* --share-strings: a variable's handle is read as a copy of its
+        /* a variable's handle is read as a copy of its
            bytes, which reach unsetenv past sp_env_str's allocation */
         Buf kref; memset(&kref, 0, sizeof kref);
         int key_handle = strbuf_slot_text(c, eav[0], &kref);

@@ -1002,7 +1002,7 @@ static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf 
   return 1;
 }
 
-/* --share-strings: the key reaches this parameter through the fetch row's
+/* the key reaches this parameter through the fetch row's
    existing route. A String slot reads its bytes; a handle slot takes the
    handle out of the boxed key, so both still denote the requested String. */
 static int fetch_blk_param_routes_key(Compiler *c, int id, int blk, LocalVar *lv, const char *p0) {
@@ -1045,7 +1045,7 @@ static int fetch_blk_left_behind(Compiler *c) {
    boxed can unbox the key into it? Only where this list shows it: the key
    is a Symbol or a String literal (frozen, so the unboxed value is no second
    name for a String someone changes in place) and the slot has that type
-   once inference has settled, and is no shared handle (--share-strings);
+   once inference has settled, and is no shared handle;
    nothing assigns k; every read of k is a call's receiver, an interpolation
    or the block's value; the block answers a plain value, so that nothing
    built from the typed k is hidden behind fetch's boxed answer; and no
@@ -1102,14 +1102,14 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
   if (flv && flv->type == TY_POLY && kt != TY_POLY) {
     char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
     buf_printf(b, "lv_%s = ", rename_local(fp0));
-    /* --share-strings: the String asked for is the key the block is handed
+    /* the String asked for is the key the block is handed
        (`fetch(s) { |k| k << x }` changes s): its handle, boxed */
     if (kt == TY_STRING && fac >= 1 && strbuf_var_handle(c, fav[0], &kref))
       buf_printf(b, "sp_box_nullable_obj(%s, SP_BUILTIN_STRBUF)", kref.p);
     else emit_boxed_text(c, kt, ktn, b);
     buf_puts(b, "; ");
   }
-  /* a parameter that is the shared handle (--share-strings) takes the key
+  /* a parameter that is the shared handle takes the key
      argument's handle, the String it was asked for, or a handle of its own
      around a key that is a String of its own */
   else if (flv && repr_of_slot(c, flv).handle && kt == TY_STRING) {
@@ -2023,7 +2023,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        stores one is widened), so another kind -- nil too -- raises */
     char kexpr[128];
     if (kty == TY_SYMBOL)      snprintf(kexpr, sizeof kexpr, "(sp_sym)sp_poly_arr_get(_t%d, 0).v.i", tp);
-    /* (--share-strings: a pair's String may be boxed as its handle) */
+    /* (a pair's String may be boxed as its handle) */
     else if (kty == TY_STRING) snprintf(kexpr, sizeof kexpr, "sp_poly_unbox_s(sp_poly_arr_get(_t%d, 0))", tp);
     else if (kty == TY_POLY)   snprintf(kexpr, sizeof kexpr, "sp_poly_arr_get(_t%d, 0)", tp);
     else if (kty == TY_INT)    snprintf(kexpr, sizeof kexpr, "sp_poly_hkey_i(sp_poly_arr_get(_t%d, 0))", tp);
@@ -5126,7 +5126,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              inside the class) emits as the sp_String *, which the plain form
              below cannot take as its receiver: it reads the contents already
              bound in _tob instead, and the call runs once (#6436); so does a
-             route over a handle (`(+s).upcase!`, --share-strings) */
+             route over a handle (`(+s).upcase!`) */
           int rd_call = (nt_kind(nt, recv) == NK_CallNode || hrB == 2) && g_n_argov < MAX_ARG_OVERRIDE;
           int tsb = ++g_tmp, tob = ++g_tmp, tnb = ++g_tmp;
           /* gsub!/sub!'s block form runs its loop ahead of the statement
@@ -5291,7 +5291,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
          tests by pointer; a changed one in a frozen receiver raises) */
       if (sb_same_ok)
         buf_printf(b, "if (sp_str_eq(_t%d, _t%d)) _t%d = _t%d; else if (sp_str_is_frozen_val(_t%d)) sp_raise_frozen_str(_t%d); ", to, tn2, tn2, to, to, to);
-      /* --share-strings: a write into a shared handle changes the
+      /* a write into a shared handle changes the
          receiver's bytes where they are that handle's buffer (`($t <<
          x).upcase!`), so "did it change?" is decided ahead of it, as the
          handle arm above does */
@@ -5340,7 +5340,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
                       ? scope_local(comp_scope_of(c, cur), nt_str(nt, cur, "name")) : NULL;
       /* STRBUF base: the buffer appends in place (its cstr read is not an
          lvalue, so the concat-and-write-back form below can't serve it) */
-      /* a global or a constant holding the handle (--share-strings) too */
+      /* a global or a constant holding the handle too */
       Buf sref9; memset(&sref9, 0, sizeof sref9);
       int static9 = nchain > 0 && holder_static_handle_buf(c, cur, &sref9);
       if (nchain > 0 && (static9 || (repr_of_slot(c, blv).handle &&
@@ -8764,7 +8764,7 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      Only the unambiguous reflexive case -- the same side-effect-free local
      or ivar read on both sides (`x.equal?(x)`) -- is certainly identity-
      true; every other form is conservatively false, still evaluating the
-     argument for its side effects. (--share-strings compares the
+     argument for its side effects. (String handle identity compares the
      identities the String plan gives the operands, emit_str_equal, ahead
      of these arms.) */
   else if (sp_streq(name, "equal?") && argc == 1) {
@@ -9098,7 +9098,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     Buf feref; memset(&feref, 0, sizeof feref);
     int hr = strbuf_recv_handle(c, id, recv, &feref);
     if (hr) emit_strbuf_force_encoding(c, name, feref.p, hr, argv, argc, b);
-    /* --share-strings leaves a String unshared only where no other name
+    /* A String is unshared only where no other name
        sees it (repr_str_class_shares): its one slot takes encode!'s new
        bytes back, unless the receiver reads a temp the call site bound
        (`n&.encode!`), which is no slot */
@@ -10573,7 +10573,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                   "sp_int_to_s_base(_t%d.v, _t%d); })", tr, tr, tb);
     *out = 1; return 1;
   }
-  /* --share-strings: an encoding mutator over a call that hands on a handle
+  /* an encoding mutator over a call that hands on a handle
      takes that handle alone: the receiver's read made below first would run
      the call a second time (the arm itself uses the handle) */
   if (rt == TY_STRING && name && is_encoding_mutator(name) &&
@@ -11301,7 +11301,7 @@ static int emit_scalar_call_arms(Compiler *c, int id, Buf *b) {
        a heap string in place and copies only a static literal, so the
        handle's buffer serves directly and the republish is needed only in
        that one case. */
-    /* (--share-strings: a route over a handle, `(+s).setbyte(0, 90)`, too) */
+    /* (a route over a handle, `(+s).setbyte(0, 90)`, too) */
     if (nmS && recvS >= 0 && sp_streq(nmS, "setbyte") &&
         comp_ntype(c, recvS) == TY_STRING) {
       int aS = nt_ref(ntS, id, "arguments"); int acS = 0;
@@ -13761,7 +13761,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
          methods, or an object such a method answers. The read then
          dispatches on the runtime class, as a receiverless call to the
          reader does, and the receiver is evaluated once. */
-      /* --share-strings: the read as the handle (a demand, or the read
+      /* the read as the handle (a demand, or the read
          marked as the handle) or as a box, of a String slot a
          descendant's def overrides: each arm's handle, as a receiverless
          read takes it (emit_reader_override_handle). Read as the slot's
@@ -14221,8 +14221,8 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
   *npos = spl ? -1 : pos;
   return ta;
 }
-/* encode!'s receiver is the slot that takes new bytes back: under
-   --share-strings, a variable the call reads itself */
+/* encode!'s receiver is the slot that takes new bytes back: a variable
+   the call reads itself */
 static int encode_bang_slot(Compiler *c, int recv) {
   return str_mut_var_recv(c, recv) && !arg_ran_first(recv, 0);
 }
@@ -16357,8 +16357,8 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
          new contents, which no alias observes (s.concat("!").equal?(s)). */
       /* The typed emitter answered on the String face, so its value is the
          new contents the write-back hands on, a String, also where the call
-         itself is marked to answer the handle (strbuf_box: `c.s.concat(x)`
-         over a reader of a String the rule shares); the value is the box. */
+         itself answers a handle (`c.s.concat(x)` over a handle-backed
+         String reader); the value is the box. */
       const char *sty = c_type_name(TY_STRING);
       int tq = ++g_tmp;
       if (face_str_var_recv(nt, recv)) buf_printf(val, "({ %s _t%d = %s; sp_RbVal _t%d = (%s); _t%d; })", sty, tr, call, tq, wb.p, tq);
@@ -16788,7 +16788,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   char bang[64], plain[64];   /* a table row's bang name: never empty, never near the cap */
   snprintf(bang, sizeof bang, "%s", name);
   snprintf(plain, sizeof plain, "%.*s", (int)strlen(name) - 1, name);
-  /* --share-strings: asked for as a box (emit_boxed_bang_self, which reads
+  /* asked for as a box (emit_boxed_bang_self, which reads
      the call as one), the answer is the box become() answers below -- the
      receiver's own box when it holds a handle -- so `x.strip! || x` is x
      itself, as in CRuby, where the bytes boxed again were a new String.
@@ -16950,7 +16950,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
       Repr ar = repr_of(c, argv[i]);
       TyKind at = ar.as_ty;
       int ta = ++g_tmp;
-      /* --share-strings: a String argument the rule hands on as its handle
+      /* a String argument the rule hands on as its handle
          runs as that handle and reads as its String (ran_first_bind_read),
          as emit_arg_temp takes one: emit_expr of a literal the rule boxes
          answers its bytes, which the handle-typed temp did not hold */
@@ -17852,8 +17852,8 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          number where the method's value is the nilable one (#8769) */
       int o_rhs = !nil_rhs && !unk_rhs && (ty_is_int_or_float(at)) && node_is_oint(c, argv[0]);
       if (o_rhs) unk_rhs = 1;
-      /* --share-strings: a call read as the handle its writers are handed
-         (repr_write_share) holds that handle, which each arm stores and the
+      /* a call read as the handle its writers are handed
+         (handle-backed slot) holds that handle, which each arm stores and the
          call answers; a String argument that is a handle is held as it,
          the dispatch's poly_arg_storage, and each arm stores it */
       Repr ir = repr_of(c, id);
@@ -19388,7 +19388,7 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (shlv && shlv->type == TY_POLY) {
         if (live) buf_printf(b, " sp_RbVal lv_%s = SP_STR_BOX(_t%d);", sp0r, tm);
         else buf_printf(b, " sp_RbVal lv_%s = %ssp_StrArray_get%s(_t%d, _t%d));", sp0r, ONE_SA_BOXO, ONE_SA_GE, tm, ti);
-        /* --share-strings: a boxed parameter of a shared class takes the match
+        /* a boxed parameter of a shared class takes the match
            as a handle of its own, as the typed arms bind it */
         Buf lb; memset(&lb, 0, sizeof lb);
         emit_block_param_share(c, sbs, shlv, sp0r, &lb, 0);
@@ -19521,7 +19521,7 @@ static void emit_poly_encoding_mutator(Compiler *c, const char *name, int recv, 
                   " sp_String_encode_into(_h%d, sp_str_encode(sp_String_cstr(_h%d), ",
                tv, tv, tv, tv, tv, tv, tv);
     emit_encode_args(ta, npos, b);
-    /* --share-strings: a String left unshared has this one slot, which
+    /* a String left unshared has this one slot, which
        takes new bytes back (as the String receiver's arm) */
     int slot = encode_bang_slot(c, recv);
     buf_printf(b, ")); } else { const char *_s%d = sp_poly_recv_s(_t%d, \"encode!\"); sp_str_check_mutable(_s%d);"

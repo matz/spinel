@@ -4415,11 +4415,13 @@ static int lazy_alias_reads_fuse(Compiler *c, int write) {
    and each force site (emit_lazy_pipeline_expr) reads it from there;
    before, the source ran at each force site and never at the write. A
    source held in another such local is that local's. An Enumerator over a
-   String copies the String's bytes in the default build, where it stays at
-   each force site, reading the String as it is then. Under --share-strings
-   it is evaluated once where it holds the handle (str_each_enum_keeps), or
-   where the rule does not share the String, whose bytes then change through
-   no other name; a view of it keeps that Enumerator. */
+   String stays at each force site (reading the String as it is then) when
+   the receiver is polymorphic or shared without the Enumerator keeping the
+   handle (`str_each_recv_shares && !str_each_enum_keeps`); otherwise it is
+   evaluated once at the write — either because the Enumerator holds the
+   handle (`str_each_enum_keeps`) or because the String is not shared and
+   cannot change through another name — and a view of it keeps that
+   Enumerator. */
 static int lazy_alias_src_hoist_1(Compiler *c, int write) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, write) != NK_LocalVariableWriteNode) return -1;
@@ -5048,7 +5050,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     else
       buf_printf(g_pre, "sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d);\n", te, sb.p ? sb.p : "0", te);
     free(sb.p);
-    /* --share-strings: the walk starts here, where an Enumerator over a
+    /* the walk starts here, where an Enumerator over a
        String handle lays its items out from the String; the walk reads a
        copy holding them, which a walk nested in it leaves as it is
        (sp_enum_walk) */
@@ -5695,7 +5697,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     buf_drain_to(&ph, b);
     view_bind_temp(sym, tp);
     /* the receiver as the arms read it: its temp, or the local a
-       --share-strings receiver was evaluated into */
+       handle-backed receiver was evaluated into */
     emit_boxed(c, dsr && !recv_held ? nt_ref(nt, arms[0], "receiver") : recv, &sockr);
   }
   if (dsr) g_pre = &npre;
@@ -9911,7 +9913,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     if (nt_kind(nt, argv[a]) == NK_KeywordHashNode) {
       if (kwh_values_held(nt, argv[a])) continue;
     }
-    /* (--share-strings: an assignment's right-hand side held as the handle
+    /* (an assignment's right-hand side held as the handle
        its arms store, which the re-entry reads as that handle) */
     int held_h = atmp_h && atmp_h[a] && (gathered || (argc == 1 && call_is_setter_assign(nt, id) &&
                                                       repr_of(c, argv[a]).as_ty == TY_STRING));
@@ -9962,7 +9964,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     TyKind tt = bn > 0 ? comp_ntype(c, bb[bn - 1]) : TY_UNKNOWN;
     if (ty_is_array(tt)) bt = tt;
   }
-  /* --share-strings: a reflective read of a String ivar beside a user arm
+  /* a reflective read of a String ivar beside a user arm
      answers the slot's box, a shared String's handle's, boxed as it is
      (its bytes boxed anew are another String) */
   if (ret == TY_POLY && bt == TY_STRING && bop_share_named(BOP_ANY_RECV, name) == BSH_IVAR_GET)
@@ -11153,8 +11155,8 @@ static int poly_name_takes_handle(Compiler *c, const char *name) {
   return 0;
 }
 
-/* Positional `k` into an arm whose parameter is a shared handle
-   (str_shared). The temp holds the argument's String VALUE -- the other
+/* Positional `k` into an arm whose parameter is a shared handle.
+   The temp holds the argument's String VALUE -- the other
    arms take that -- so a handle argument passes its slot's handle itself,
    the way a direct call's binder does (emit_arg_or_default_fill), and the
    callee's appends land in the caller's String; anything else wraps a fresh
@@ -12023,7 +12025,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       int ran = subtree_has_side_effect(c, recv);
       Repr svr0 = repr_of(c, id);
       int setter_handle = is_setter_val && (svr0.handle && repr_write_share(c, id));
-      /* --share-strings: a setter read as a String, where a writer changes
+      /* a setter read as a String, where a writer changes
          the String it is handed (`(o.a = +"ef").size`): the argument's
          handle too, in its htmp, read once the arm ran */
       int setter_late = is_setter_val && !setter_handle && rr.as_ty == TY_STRING &&
@@ -12584,7 +12586,7 @@ void emit_native_rest_args(Compiler *c, const NativeMethod *m, int argc, const i
    assigned cls_id first (runtime cls_id == class index), then the args in
    their native representation. The returned pointer is GC-allocated by the
    package. Shared by every `.new` shape (ConstantRead, ConstantPath). */
-/* --share-strings: a constructor whose object keeps the String it is
+/* a constructor whose object keeps the String it is
    handed (`native_share ... "keeps"`), when the rule shares the String the
    object keeps: its handle form, handed the handle of the variable the
    String is in, or with no argument making a String of its own. A String
@@ -12621,7 +12623,7 @@ static int emit_native_share_ctor(Compiler *c, int id, int ci, const NativeMetho
   buf_puts(b, ")");
   return 1;
 }
-/* --share-strings: a method that keeps the String it is handed from then on
+/* a method that keeps the String it is handed from then on
    (`native_share "string=", ... "keeps"`), where the rule shares the String
    the object keeps: its handle form, handed the String's handle as a
    member store hands it on (emit_strbuf_handle_of; the seal checks that
@@ -17015,7 +17017,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
 }
 
 /* Is Array.new(n, fill)'s fill held only in its C temp across the array's
-   allocation: a fresh handle box under --share-strings, or an object the
+   allocation: a fresh handle box, or an object the
    operand builds where it stands (`Array.new(2, {})`, `Array.new(3, "x#{i}")`),
    which that allocation freed before the first push? A numeric fill holds no
    reference, and a variable's or a constant's is held where it is. */
@@ -18113,7 +18115,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            itself, an Array or Hash literal's elements: CRuby evaluates the
            size first; array_new_size_hold) */
         int ts = -1, size_form = array_new_size_hold(c, argv[0], argv[1], an_eff, tn, &ts);
-        /* --share-strings: a fill stored as the shared handle is boxed as
+        /* a fill stored as the shared handle is boxed as
            its handle, one object in every slot, as a literal's element is */
         int fh = array_fill_boxes_handle(c, id, argv[1]);
         /* an Integer or Float fill value that can be nil is held as its oint */
@@ -25304,7 +25306,7 @@ static int str_each_boxed_enum(Compiler *c, int id) {
   return recv >= 0 && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0 &&
          is_str_each_iter(nt_str(nt, id, "name")) && comp_ntype(c, recv) == TY_POLY && poly_str_iter_enum(c, id);
 }
-/* --share-strings: does the program make an Enumerator over a String
+/* does the program make an Enumerator over a String
    handle anywhere? Each of its walks reads a copy laid out at the walk's
    start (sp_enum_walk), and only Enumerators made from one are live, so a
    program making none walks every Enumerator as before. Asked once. */
@@ -25567,7 +25569,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
   /* The other String walks over characters, codepoints and bytes. */
   if (recv >= 0 && comp_ntype(c, recv) == TY_STRING && argc == 0 &&
       nt_ref(nt, id, "block") < 0 && is_str_each_iter(name) && !sp_streq(name, "each_line")) {
-    /* --share-strings: over a String the rule shares, the Enumerator holds
+    /* over a String the rule shares, the Enumerator holds
        its handle and reads it as it is walked (sp_enum_str_each_h), as
        CRuby's holds the String: one made from a copy of the bytes missed a
        change in place made before its first step */
@@ -29537,11 +29539,11 @@ static int operand_binds_as_value(NodeKind k) {
          k != NK_AssocSplatNode && k != NK_BlockArgumentNode && k != NK_RangeNode && k != NK_LambdaNode;
 }
 
-/* --share-strings: is operand `v` bound as the handle it hands on, not as
+/* is operand `v` bound as the handle it hands on, not as
    its bytes: the default setter's String (harg), or a conversion over a
    String the rule shares (`h[k] = value.to_s` with value a parameter
    holding one), whose String arm reads the bytes while its route answers
-   the receiver's handle (emit_strbuf_route)? Bound as the bytes, the store
+   the receiver's handle? Bound as the bytes, the store
    wrapped a copy, and a mutation through the element missed the variable
    (#8549's test under the flag). */
 static int operand_binds_handle(Compiler *c, int v, int harg) {
@@ -29549,7 +29551,7 @@ static int operand_binds_handle(Compiler *c, int v, int harg) {
   return v == harg;
 }
 
-/* --share-strings: is operand v the message of the `raise` or `fail` call id
+/* is operand v the message of the `raise` or `fail` call id
    (its second argument after a class, else its only one), a String
    exc_msg_hold holds as a handle? Bound as its bytes, the exception was
    built around a new handle of them, and `e.message` was another String
@@ -29563,10 +29565,10 @@ static int operand_binds_exc_msg(Compiler *c, int id, int v) {
          v == argv[argc > 1 ? 1 : 0] && !arg_ran_first(v, 0) && exc_msg_holds(c, v);
 }
 
-/* --share-strings: is operand v of call id a `to_s` of a boxed receiver
+/* is operand v of call id a `to_s` of a boxed receiver
    beside program classes that define their own (repr_boxed_to_s_operand),
    whose route answers the receiver's own String when it is one (`k.to_s` of
-   a String is k) and a class's fresh answer otherwise (emit_strbuf_route),
+   a String is k) and a class's fresh answer otherwise,
    given to a call on a boxed receiver that a method taking its parameter as
    the handle may answer (poly_name_takes_handle)? Bound as its bytes, the
    poly dispatch's route argument found its operand held as the String and
@@ -29746,12 +29748,12 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   /* a `&.` call orders its operands inside its guard (emit_call_safe_nav_arms),
      after the nil test that skips them */
   if (sn_guard_pending(c, id)) return 0;
-  /* --share-strings: a String mutator's receiver that is a call answering
+  /* a String mutator's receiver that is a call answering
      its receiver over a handle (`id(s).upcase!.sub!(x, y())`) is held as
      that handle, run once: the mutator takes it from the temp
      (ran_first_handle), where it took the receiver's bytes and ran the
      receiver again for its handle */
-  /* --share-strings: a `&.` call on such a receiver orders its operands
+  /* a `&.` call on such a receiver orders its operands
      inside its guard (emit_call_safe_nav_arms holds the receiver's handle
      and re-enters the call): run here, the arguments ran ahead of the nil
      test that skips them */
@@ -30313,7 +30315,7 @@ static void emit_utime_arg_bad(Compiler *c, int node, TyKind t, Buf *b) {
 }
 
 /* May call `id` take a reopening's own method of its name ahead of the
-   builtin arms (emit_call_body)? One without a block may. --share-strings:
+   builtin arms (emit_call_body)? One without a block may;
    so may one with a literal block whose String method of the program's own
    yields: emit_reopen_primitive_call runs it (the proc form, or spliced),
    the program's method winning as in CRuby, where the builtin arm had the
@@ -30954,7 +30956,7 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
      tested in its slot, where a mutator writes back. */
   int rebound = 0;
   TyKind rty = rk == NK_LocalVariableReadNode ? repr_of(c, r).as_ty : TY_UNKNOWN;
-  /* (a boxed local too under --share-strings, where a boxed String is a
+  /* (a boxed local too, where a boxed String is a
      handle: the held box sees an in-place change as the slot does; without
      it a boxed String is a copy written back to the slot, and the held one
      would be stale) */
@@ -31118,8 +31120,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   int recv_route_th = -1;
   for (int i = 0; i < n; i++) {
     Buf ob, op;
-    /* --share-strings: a receiver that is a route over a shared String
-       (emit_strbuf_route) is held as the handle it hands on, which the
+    /* a receiver that is a route over a shared String is held as the handle it hands on, which the
        mutator then changes (strbuf_recv_handle reads it) */
     if (node[i] == r && (ty_is_string(ty[i]))) {
       int t = emit_nil_target_route(c, id, r, b, lead);
@@ -33212,7 +33213,7 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
 }
 
 static void emit_call_held(Compiler *c, int id, Buf *b) {
-  /* --share-strings: equal? with a String on a side compares the identities
+  /* equal? with a String on a side compares the identities
      the String plan gives its operands (emit_str_equal). Asked before
      anything of the call is emitted: an operand emitted for another arm and
      dropped leaves its conversion hoisted ahead of the call, to run twice. */
@@ -33476,7 +33477,7 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
     Repr rp = repr_of(c, id);
     int rb_oint = 0;
     int want_handle = rp.handle || native_handle_wanted(c, id);
-    /* --share-strings: the read as a box, where a subclass overrides the
+    /* the read as a box, where a subclass overrides the
        reader: each arm boxes its own String (emit_reader_override_handle) */
     if (rty_h && !want_handle && rp.as_ty == TY_POLY && sp_streq(g_self_deref, "->")) {
       char hb[400];
@@ -33501,7 +33502,7 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
       rb_oint = 1;
     }
     else buf_printf(&rb, "%s%siv_%s", g_self, g_self_deref, iv_c(rn));
-    /* --share-strings: the handle read, where a subclass overrides the
+    /* the handle read, where a subclass overrides the
        reader, answers each arm's handle */
     if (rty_h && sp_streq(g_self_deref, "->") &&
         emit_reader_override_handle(c, id, dispatch_cid, name, g_self, rb.p, 0, b)) {
@@ -35873,7 +35874,7 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b) {
                mt, mt, rv, rv, rv, mt, mt);
     return;
   }
-  /* --share-strings: a message read from a variable holding the shared
+  /* a message read from a variable holding the shared
      handle is held as that handle (exc_msg_handle), as `C.new(s)` holds it */
   Buf mh; memset(&mh, 0, sizeof mh);
   int mk, hm = comp_ntype(c, arg) == TY_STRING && exc_msg_hold(c, arg, b, &mh, &mk);
@@ -37298,7 +37299,7 @@ void emit_handle_inspect(Compiler *c, int recv, TyKind rt, Buf *b) {
   buf_printf(b, "sp_sprintf(\"#<%s:0x%%016llx>\", (unsigned long long)(uintptr_t)(", hn);
   emit_expr(c, recv, b); buf_puts(b, "))");
 }
-/* --share-strings: is String call id a mutator (or a `<<` chain) on a local
+/* is String call id a mutator (or a `<<` chain) on a local
    an is_a? guard narrows out of its box, which the call body routes
    through the poly append and answers boxed when read as a box (its
    narrowed-box arm)? */
@@ -37390,7 +37391,7 @@ static int emit_anon_struct_value(Compiler *c, int id, Buf *b) {
    program's code (arg_runs_nothing); it is rooted there unless nothing
    can run between the temp and the call (no hoist, and each parameter
    given a pure read of its own type). A method that keeps self as a
-   handle (--share-strings) takes the receiver's handle, which the temp is
+   handle takes the receiver's handle, which the temp is
    not: its call is guarded only where the receiver is read again. Answers
    1 when it emitted the call. */
 static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, const char *name, int mi, Buf *b) {

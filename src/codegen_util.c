@@ -2353,8 +2353,7 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
 void emit_local_ref(Compiler *c, int scope_node, const char *name, Buf *b) {
   emit_scope_local_ref(c, scope_node >= 0 ? comp_scope_of(c, scope_node) : NULL, name, b);
 }
-/* The name the held chain's shim (emit_held_self_answer_shim,
-   --share-strings) gives its shadow copy of a String. A Ruby local cannot
+/* The name a held chain's shim gives its shadow copy of a String. A Ruby local cannot
    start with an uppercase letter, so `lv_Sh<T>` is no program local's C
    name, where `lv__sh1`, the old spelling, was the C name of a program
    local `_sh1`. A shadow read is known by its view (VR_STR_SHADOW 2),
@@ -3863,7 +3862,7 @@ int strbuf_marked_yields_handle(Compiler *c, int v) {
   }
   if (!ty_is_string(rt)) return 1;
   const char *nm = nt_str(nt, v, "name");
-  /* (--share-strings: so does any builtin answering its receiver, whatever
+  /* (so does any builtin answering its receiver, whatever
      its count of arguments, `prepend(a, b)`, and a bang, whose nil the
      reader of its handle has tested) */
   return nm && (is_append_concat(nm) || str_self_call(nt, v) ||
@@ -3871,7 +3870,7 @@ int strbuf_marked_yields_handle(Compiler *c, int v) {
                  (bop_answers_self(TY_STRING, nm, call_plain_argc(c, v), 0) == BOPF_SELF ||
                   bop_share_self_answer(nm, 0))));
 }
-/* --share-strings: is call n `instance_variable_get(:@x)` (a literal name)
+/* is call n `instance_variable_get(:@x)` (a literal name)
    on a boxed receiver, which an Object or Kernel method's `@x` reads as
    (its self is any class)? Its read is a box holding the handle where the
    slot keeps one. */
@@ -3911,7 +3910,7 @@ int strbuf_call_reads_handle(Compiler *c, int recv) {
 /* The handle text of recv's slot, appended to b of any length, and with b
    NULL only the answer is given, nothing emitted. The one place the paths
    are decided: strbuf_slot_text and strbuf_slot_has are this. */
-/* --share-strings (#8328 step 5): the handle call v (an element read or a
+/* The handle call v (an element read or a
    pop or shift of a String Array of handles, strh_call_op) answers, as the
    C expression of the sp_String * */
 void strh_elem_handle_text(Compiler *c, int v, Buf *b) {
@@ -4092,7 +4091,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     emit_native_string_handle(c, recv, b);
     return 1;
   }
-  /* (--share-strings: a value route over a handle, `(+s)`, whose handle
+  /* (a value route over a handle, `(+s)`, whose handle
      already ran into a temp (emit_bang_self_handle): that temp holds it,
      as a variable's slot does) */
   if (recv >= 0 && ran_first_read_handle(recv) >= 0) {
@@ -4109,7 +4108,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
      moving the call off the surface that dispatches it (see compiler.h). */
   /* (not a conversion over a String the rule shares, nor a boxed to_s: its
      String arm reads the bytes, and its route answers the receiver's
-     handle, or the box's, emit_strbuf_route) */
+     handle, or the box's) */
   /* (an Object method's `@x` through its boxed self: the handle the box
      holds, read as the box) */
   if (strbuf_poly_ivar_get(c, recv) && strbuf_poly_ivar_mutated(c, recv) && !arg_ran_first(recv, 0)) {
@@ -4127,7 +4126,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
       !((repr_string_conversion_operand(c, recv) >= 0 || repr_boxed_to_s_operand(c, recv) >= 0))) {
     if (!b) return 1;
     Buf rb2; memset(&rb2, 0, sizeof rb2);
-    /* (--share-strings: what the read put ahead of the statement goes with
+    /* (what the read put ahead of the statement goes with
        a declined read, or the call runs there and again where it is read) */
     Buf *pre = g_pre;
     size_t pre_mark = pre ? pre->len : 0;
@@ -4159,7 +4158,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     free(sb.p);
     return fit;
   }
-  /* a global or a constant holding the handle (--share-strings, #6765) */
+  /* a global or a constant holding the handle (#6765) */
   if (recv >= 0 && repr_static_read_kind(nt_kind(c->nt, recv))) {
     /* inside the shim over it, the read is its plain shadow */
     if (sb_shadowed_reader(c, recv)) return 0;
@@ -5361,7 +5360,7 @@ void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, cons
     return;
   }
   case CF_STRBUF_HANDLE:
-    /* --share-strings: a String into a shared handle slot is the handle the
+    /* a String into a shared handle slot is the handle the
        value is (a variable that is one) or a fresh handle around it; a
        variable that is no handle is refused rather than copied
        (emit_strbuf_ivar_store) */

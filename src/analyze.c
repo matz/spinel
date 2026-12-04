@@ -2705,7 +2705,7 @@ else {
             return 1;
         }
       }
-      /* --share-strings: a String reopening's yielding method runs its
+      /* a String reopening's yielding method runs its
          block through the method's proc-form clone (emit_reopen_block_call,
          and a builtin's name with a literal block, reopen_override_block_ok):
          the block is a real proc, and its captures need cells. A spurious
@@ -9375,7 +9375,7 @@ static int is_array_enum_method(const char *nm) {
      (the each.with_index chain machinery keys on the `each` shape)
    - enum_recv.each.with_object(x) { }  ->  enum_recv.each_with_object(x) { }
    Both rewrites produce constructs the existing emitters already serve. */
-/* --share-strings: is the blockless call id an Enumerator kept past the
+/* is the blockless call id an Enumerator kept past the
    expression it is made in (no call's receiver: held, handed on or
    answered)? `s.each_char.with_index` kept so stays an Enumerator over
    each_char's, which holds a String the rule shares and reads it when it is
@@ -18101,8 +18101,8 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
      sites derive an ivar type from one, so something re-derives this one on
      nearly every round -- and TY_INT_ARRAY_ARRAY unified with TY_POLY_ARRAY is
      the plain poly SCALAR, strictly worse than either. Guarding every writer
-     is not practical; restoring the pinned type on each round is what
-     ivar_str_shared already does for the same reason. */
+     is not practical; restoring the pinned type on each round keeps it
+     stable across fixpoint passes. */
   for (int ci = 0; ci < c->nclasses; ci++) {
     ClassInfo *cl = &c->classes[ci];
     for (int iv = 0; iv < cl->nivars; iv++) {
@@ -24730,12 +24730,11 @@ static int array_call_store_values(Compiler *c, int w, StoreVals *sv) {
   sv->n = 0;
   if (!wcn) return 0;
   int add = array_unseen_add_kind(wcn);
-  /* prepend and insert under --share-strings, whose rule demands what they
-     store (the default build refuses a named String they add: sa_refuse) */
+  /* push/unshift/prepend store all arguments; insert skips its leading index. */
   if (is_push_unshift(wcn) || ((add == ARRAY_ADD_PREPEND || (add == ARRAY_ADD_INSERT && an >= 2))))
     for (int e = add == ARRAY_ADD_INSERT ? 1 : 0; e < an; e++) store_vals_add(sv, av[e]);
   else if (is_index_assign(wcn) && an >= 2) store_vals_add(sv, av[an - 1]);
-  /* under --share-strings a store with a block (not rewritten to []=)
+  /* a store with a block (not rewritten to []=)
      stores its value as well (#6765) */
   else if (is_store_alias(wcn) && an == 2 && nt_ref(nt, w, "block") >= 0)
     store_vals_add(sv, av[1]);
@@ -24747,7 +24746,7 @@ static int array_call_store_values(Compiler *c, int w, StoreVals *sv) {
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn > 0) store_vals_add(sv, bb[bn - 1]);
   }
-  /* under --share-strings the pushes chained on a push answer its
+  /* the pushes chained on a push answer its
      container too (`o << a << b`): their values are stored as a separate
      `o << b` stores b, which the store walks otherwise never see for a
      call whose receiver is not the container itself */
@@ -24798,7 +24797,8 @@ static int strbuf_container_store_values(Compiler *c, int w, const char *contn, 
 }
 /* The nodes that can store into a local named `name`, ascending: its
    writes, and the calls on a read of it (strbuf_container_store_values
-   answers 0 for every other node). Rebuilt when the node table changes. */
+   answers 0 for every other node). Rebuilt when table identity, `version`,
+   or `count` changes (cst_ready). */
 static ANameHash g_cst_names;
 static int *g_cst_first, *g_cst_next, g_cst_cap = 0, g_cst_cnt = -1;
 static const NodeTable *g_cst_nt;
@@ -25584,7 +25584,7 @@ static void an_call_targets_of(Compiler *c, int u, ACallTargets *t) {
      K#initialize as a constructor. Resolving to a single scope dropped one of
      them -- whichever arm ran second -- and the call site vanished from that
      scope's chain, which is how `Holder.new(s)` stopped being evidence and the
-     copy came back. Under --share-strings a unique name still has to be this
+     copy came back. a unique name still has to be this
      call's own target: StringIO.open must not pull File.open's path into its
      shared init. */
   int byname = an_unique_scope_by_name(c, un);
@@ -26014,18 +26014,6 @@ static int narrow_params_from_arrays(Compiler *c) {
   return any;
 }
 
-/* `obj.reader.equal?(x)` and `x.equal?(obj.reader)` ask whether two names are
-   one object, and a reader that hands out a reading of the slot answers no for
-   an object that IS shared. The in-fixpoint rule beside the container stores
-   marks the argument side, but it cannot see a slot promoted after the
-   fixpoint -- a parameter retained in an ivar becomes a handle below -- so the
-   demand is made again once every promotion has settled.
-
-   It goes in strbuf_handle_demand rather than strbuf_box because the two mean
-   different things here: strbuf_box is read as the node's TYPE as well, and
-   the emitters pick their arm from the receiver's type, so marking a receiver
-   moves `equal?` off the String surface that answers it. This says only "hand
-   out the handle" (#4363). */
 /* A reader call whose result is only READ hands out the live handle.
 
    Runs after the handle promotion has converged, because it asks whether the
@@ -39422,13 +39410,6 @@ static void rewrite_array_subclass_calls(Compiler *c) {
 
 void an_rewrite_array_subclass_new(Compiler *c, int id) { rewrite_array_subclass_new(c, id); }
 
-
-/* The String arguments a call's method answers as they are (`def id(x) =
-   x`, also through `x.itself` or `x.strip!`, and each arm of `f ? x : y`):
-   parameters the method never reassigns, read as one of its values. Up to
-   `cap` into out; the count. A call the deep-return rule hands the shared
-   handle (strbuf_box) answers none. */
-
 /* Does a String answer `nm` with its built-in method: one String has, that
    the program defines nowhere on String's chain (a reopen, an include, a
    prepend) and with no `method_missing` there to answer it instead? A
@@ -39772,15 +39753,10 @@ static void mark_struct_aset_targets(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_IndexTargetNode, t) {
     int ev = (int)nt_int(nt, t, "aset_ev", 0) - 1;
     if (ev < 0 || !struct_aset_may_reach(c, t)) continue;
-    /* Without --share-strings a String in a member is a copy of the one the
-       value's other name holds, and a later change through either name
-       would show it: on a receiver typed as the Struct, where master
-       refused every such target, a value that can be such a String (not a
-       fresh literal) keeps that refusal (masgn_store's). */
     /* A String member keeps its type (infer_struct_aset_call), so a value
        that may not fit one the key can name would raise TypeError where it
        runs: on a receiver typed as the Struct, by a key no literal names,
-       master's refusal stays. */
+       the refusal stays. */
     TyKind rt = comp_ntype(c, nt_ref(nt, t, "receiver"));
     if (ty_is_object(rt) && sp_streq(nt_str(nt, ev, "name"), "[]=")) {
       int evn = 0, lo, hi, str = 0;
@@ -40479,7 +40455,7 @@ static int tvw_names_local(const NodeTable *nt, int id, const char *nm, int dept
   }
   return 0;
 }
-/* --share-strings: `x.itself` is `x` for a variable x where the program
+/* `x.itself` is `x` for a variable x where the program
    defines no itself of its own: the builtin answers its receiver. Each
    route a value takes then sees the variable itself; through the call, a
    String a block parameter held was pushed or answered as a copy, or
@@ -40540,7 +40516,7 @@ int desugar_itself_receiver_at(Compiler *c, LowerCtx *lc, int id) {
   if (rk == NK_LocalVariableReadNode) { nt_node_set_int(nt, id, "depth", depth); nt_local_facts_from(nt, id, r); }
   return 1;
 }
-/* --share-strings: `x = E.tap { |t| ... }` is `x = (x = E).tap { ... }`
+/* `x = E.tap { |t| ... }` is `x = (x = E).tap { ... }`
    when the block names no x: tap answers its receiver, so x is E's object
    either way, and the block runs before the outer write as before. Written
    that way, the receiver is a variable, whose handle the block parameter
@@ -41326,8 +41302,8 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_eval_method_block", desugar_eval_method_block(c));          /* k.class_eval(&o.method(:m)) -> o.m(k) */
   lower_run(c, &lc, LW_NIL_BLOCK_ARG);
   AN_STEP_V("desugar_literal_const_get", desugar_literal_const_get(c));          /* Object.const_get("A::B") -> A::B */
-  lower_run(c, &lc, LW_ITSELF_RECEIVER);           /* x.itself -> x (--share-strings) */
-  lower_run(c, &lc, LW_TAP_VALUE_WRITE);            /* x = E.tap { } -> x = (x = E).tap { } (--share-strings) */
+  lower_run(c, &lc, LW_ITSELF_RECEIVER);           /* x.itself -> x */
+  lower_run(c, &lc, LW_TAP_VALUE_WRITE);            /* x = E.tap { } -> x = (x = E).tap { } */
   AN_STEP_V("desugar_self_const_get", desugar_self_const_get(c));            /* const_get(:X) / self::X in a class method -> per subclass */
   AN_STEP_V("desugar_holder_block_self_const", desugar_holder_block_self_const(c));  /* self.class::X in a Data.define block -> Holder::X */
   AN_STEP_V("desugar_user_send_others", desugar_user_send_others(c));          /* o.send(n, a) beside a class's own send -> (WS === o) ? o.send(n, a) : o.__send__(n, a) */
@@ -43110,7 +43086,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_class_value_class_eval", desugar_class_value_class_eval(c));   /* k.class_eval { } on a Class value -> k.instance_eval { } */
     ch |= AN_PASS("desugar_symbol_string_methods", desugar_symbol_string_methods(c));    /* :sym.match(re) -> :sym.to_s.match(re) */
     ch |= AN_PASS("desugar_interp_reopened_to_s", desugar_interp_reopened_to_s(c));     /* "#{5}" with Integer#to_s reopened -> "#{5.to_s}" */
-    ch |= AN_PASS("desugar_interp_elided_to_s", desugar_interp_elided_to_s(c));         /* "#{s}\<nl>" -> s.to_s (--share-strings) */
+    ch |= AN_PASS("desugar_interp_elided_to_s", desugar_interp_elided_to_s(c));         /* "#{s}\<nl>" -> s.to_s */
     /* re-run inside the fixpoint: a key whose type comes from a PARAMETER is
        still UNKNOWN on the pre-fixpoint pass, so `h[k] ||= []` fell back to
        the StrPolyHash default and handed an Integer key to a const char *

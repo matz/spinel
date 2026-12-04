@@ -3154,8 +3154,8 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
     if (r == j || ty_is_unknown_or_void(r)) continue;
     if (r == TY_NIL && an_ty_holds_nil(j)) continue;
     /* two Arrays meet in the boxed Array, which holds either: a String's
-       split beside a module's `def self.split = [1, s]` (under
-       --share-strings a String Array moves in as its handles,
+       split beside a module's `def self.split = [1, s]` (a String Array
+       moves in as its handles,
        sp_StrArray_to_poly_handles) */
     if (ty_is_array(r) && ty_is_array(j)) { j = TY_POLY_ARRAY; continue; }
     return TY_POLY;
@@ -5148,7 +5148,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
   return 0;
 }
 
-/* `Array.new(n, v)`: an Array of v's kind. Under --share-strings a fill
+/* `Array.new(n, v)`: an Array of v's kind. a fill
    stored as the shared handle settles it in its poly form, whose boxes hold
    the handle, as a literal's element does (#6765). */
 /* The block of a `new` call id as Array.new takes it: none (-1) for a `&`
@@ -5749,8 +5749,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
 }
 
 /* A Dir's entry or a line of ARGF or an IO is a fresh String its loop binds
-   the block parameter `blv` to (emit_line_param_decl). One the
-   --share-strings rule made the handle stays the handle: reset to String
+   the block parameter `blv` to (emit_line_param_decl). A handle-backed
+   String slot stays handle-backed: reset to plain bytes
    here each round, the rule set it back the next and the storage fixpoint
    never settled. */
 static void an_bind_line_param(LocalVar *blv) {
@@ -11930,7 +11930,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
      the nil tail -- so the class id is emitted and then discarded by a
      comma expression. The bare form was already guarded; only the
      qualified path was not (#4271). */
-  /* (--share-strings: a constant whose slot is an sp_String * handle reads
+  /* (a constant whose slot is an sp_String * handle reads
      as a String, as the bare ConstantReadNode does: `A::X`'s storage form
      leaked into a yield's site type and a method's return) */
   if (lv && repr_of_slot(c, lv).handle) { *out = TY_STRING; return 1; }
@@ -12691,7 +12691,7 @@ static TyKind infer_array_literal(Compiler *c, int id) {
          the String join now absorbs nil (#4567), and a typed array or hash
          is not where a written nil belongs */
       if (et == TY_NIL) et = TY_POLY;
-      /* --share-strings: an element stored as the shared handle settles the
+      /* an element stored as the shared handle settles the
          literal in its poly form, whose boxes hold the handle (#6765) */
       e = ty_unify(e, et);
     }
@@ -13196,8 +13196,7 @@ TyKind infer_uncached(Compiler *c, int id) {
        an && / || or a condition around the read is not typed by its other
        side alone (`backtrace && $DEBUG` cached Boolean, then read the box). */
     if (lv && lv->type == TY_UNKNOWN && !gvar_has_write(c, rn)) return TY_POLY;
-    /* a global whose slot is an sp_String * handle (master's own, #3227,
-       or the shared one --share-strings assigns) reads as a String, as a
+    /* a global whose slot is an sp_String * handle reads as a String, as a
        local's or an ivar's does */
     return lv ? (repr_of_slot(c, lv).handle ? TY_STRING : lv->type) : TY_UNKNOWN;
   }
@@ -13533,7 +13532,7 @@ TyKind infer_uncached(Compiler *c, int id) {
           vt_elem = TY_POLY;
       }
       if (vt_elem == TY_NIL) vt_elem = TY_POLY;   /* a nil value keeps the hash poly-valued (see the array literal) */
-      /* --share-strings: a value stored as the shared handle settles the
+      /* a value stored as the shared handle settles the
          hash in its poly form, whose boxes hold the handle (#6765) */
       vt = ty_unify(vt, vt_elem);
     }

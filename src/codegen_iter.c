@@ -283,9 +283,9 @@ void emit_strbuf_param_bind(Compiler *c, const LocalVar *pv, TyKind want, const 
   emit_strbuf_param_bind_h(c, pv, want, 0, src, b);
 }
 int emit_handle_var_ref(Compiler *c, int a, Buf *b) {
-  /* so is a write whose slot holds the rule's handle (--share-strings) */
+  /* so is a write whose slot holds the rule's handle */
   if (emit_strbuf_write_handle(c, a, b)) return 1;
-  /* under --share-strings a global or an ivar holding the handle is one too.
+  /* a global or an ivar holding the handle is one too.
      A String reopening's self has the handle selected by its receiver ABI. */
   if (!local_is_handle(c, a) && !repr_static_share(c, a) &&
       !repr_self_shared(c, a) &&
@@ -1588,7 +1588,7 @@ void bi_method_side(BiRen *r) {
 }
 
 /* The default dv of block parameter pl (of type pt), on the block side.
-   Under --share-strings a parameter that is the shared handle takes the
+   a parameter that is the shared handle takes the
    handle a default reads off a variable (`|v = s|`, `|v: s|`), as it takes
    a yielded one: coerced, the default bound a copy of s. The default build
    coerces it as before. */
@@ -2783,7 +2783,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
          Integer next is the nullable Integer, not nil */
       { TyKind nxv = block_next_value_ntype(c, bbody);
         if (!ty_is_unknown_or_void(nxv)) nx_bt = ty_unify(nx_bt, nxv); }
-      /* a yield read as the shared handle (emit_strbuf_route): the carrier
+      /* a yield read as the shared handle: the carrier
          is the handle, which each `next` and the tail hand on */
       if (want_h) { nx_bt = TY_STRING; nx_h = 1; }
       if (bn3 > 0) {
@@ -2932,7 +2932,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     g_result_var = sv_rv; g_result_poly = sv_rp; g_result_ty = sv_rty; g_result_handle = sv_rh; g_result_oint = sv_ro;
   }
   else if (as_expr && !nx_own && want_h && bn3 > 0 && !stmts_diverge(c, bbody)) {
-    /* --share-strings: a yield read as the shared handle (emit_strbuf_route)
+    /* a yield read as the shared handle
        answers its block's String as one */
     /* (a block that ends in a raise has no String to answer: asked for its
        handle, `raise "b"` was wrapped as one, a void in SP_STR_HDL, and the
@@ -4145,7 +4145,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
 
   int tr = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
-  /* --share-strings: a block parameter that is the shared handle is bound
+  /* a block parameter that is the shared handle is bound
      to the receiver's own String: a handle receiver's handle, a fresh
      String as a handle of its own (emit_strbuf_handle_of), and tap answers
      it. A copy wrapped as a new handle forked the parameter off the
@@ -4196,7 +4196,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   /* a then result temp is declared outside the (optional) shadow block so the
      block value escapes it. */
   int tres = 0, tres_o = 0; TyKind rett = TY_VOID; int rett_h = 0;
-  /* `then` read as the handle (emit_strbuf_route), or stored as one (a call
+  /* `then` read as the handle, or stored as one (a call
      marked to hand out the handle), answers its block's value as one */
   int hres = is_then && native_handle_wanted(c, id);
   /* (one representation: a String value of either face is collected as the handle) */
@@ -5123,7 +5123,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
      the first name alone, `|*qs|` was never bound and read nil, and
      `|a, b|` took the whole element. */
   char es[32]; snprintf(es, sizeof es, "_t%d", te);
-  /* --share-strings: the elements of a PolyArray of handles (a fresh String
+  /* the elements of a PolyArray of handles (a fresh String
      Array's, emit_array_filter_loop_handles) are Strings, not tuples to
      spread, bound to a parameter the scope holds as the handle */
   int handle_param = et == TY_POLY && (ty_is_string(fsaved));
@@ -5155,7 +5155,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     /* a parameter slot that holds its nil reads the element with it */
     Scope *fbs = comp_scope_of(c, block);
     LocalVar *fpl = fbs && bp0 ? scope_local(fbs, bp0) : NULL;
-    /* under --share-strings a parameter the scope holds as the handle over
+    /* a parameter the scope holds as the handle over
        a PolyArray of handles (emit_array_filter_loop_handles) is shadowed
        boxed, as a typed one is */
     int boxed_shadow = handle_param;
@@ -5391,7 +5391,7 @@ static int emit_iteration_stmt_sn(Compiler *c, int id, Buf *b, int indent) {
      statement that runs it) */
   Buf rpre; memset(&rpre, 0, sizeof rpre);
   Buf *sv_pre = g_pre;
-  /* (--share-strings: what the guarded form put ahead of the statement goes
+  /* (what the guarded form put ahead of the statement goes
      with a declined guard too) */
   size_t pre0_mark = sv_pre ? sv_pre->len : 0;
   g_pre = &rpre;
@@ -5838,7 +5838,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
     LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
     TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
-    /* --share-strings: a parameter that is the shared handle takes each
+    /* a parameter that is the shared handle takes each
        match, a fresh String, as a handle of its own (a plain String under
        a String-typed shadow would hand the body a copy) */
     LocalVar *sclv = (csc && p0_orig) ? scope_local(csc, p0_orig) : NULL;
@@ -7733,7 +7733,7 @@ void emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t
 
 /* Bind a String Range walk's member `elem` to the block parameter: the String
    itself, or a fresh shared handle over it where the scope holds the
-   parameter as one (--share-strings), as the member Array's walk bound it. */
+   parameter as one, as the member Array's walk bound it. */
 void emit_srange_member_param(Compiler *c, int block, const char *p0_orig, const char *p0, const char *elem, Buf *b, int indent) {
   Scope *sc = comp_scope_of(c, block);
   LocalVar *lv = sc ? scope_local(sc, p0_orig) : NULL;
@@ -7936,7 +7936,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, indent + 1); buf_puts(b, "else {\n");
         free(pb.p);
       }
-      /* --share-strings: the walk starts here and reads a copy of its own
+      /* the walk starts here and reads a copy of its own
          (sp_enum_walk) */
       int live_walk = str_enum_h_made(c);
       int tbw = live_walk ? ++g_tmp : 0;
@@ -8774,7 +8774,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
 
 /* ---- interpolation ---- */
 
-/* --share-strings: a scan whose subject the run-time check watches
+/* a scan whose subject the run-time check watches
    (scan_rtcheck, set where the share facts cannot vouch that its block
    leaves the subject alone, and the block changes Strings only by growing
    or clearing the subject's own local, which it never rebinds): the

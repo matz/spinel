@@ -66,9 +66,9 @@ normally.
 3. **A promotion the reset wipes has to be re-asserted inside the window**, the
    way `oa_pin` already is (92ce0476) -- or the pass that made it will keep
    re-making it forever. And a promotion has to stand down where its
-   representation does not apply: `TY_STRBUF` is an sp_String handle, so a slot
-   that widened to POLY cannot carry it, and forcing it back only fought
-   whatever widened it (bc73dc5a).
+   representation does not apply: historically `TY_STRBUF` (since retired in
+   #11391) was an sp_String handle, so a slot that widened to POLY cannot carry
+   it, and forcing it back only fought whatever widened it (bc73dc5a).
 
 ## What is left
 

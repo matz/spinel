@@ -1472,8 +1472,7 @@ int is_select_reject_bang(const char *n) {
 int is_raise_alias(const char *n) {
   return sp_streq(n, "raise") || sp_streq(n, "fail");
 }
-/* +s alone: a route that answers its String operand unless frozen
-   (--share-strings, emit_strbuf_route) */
+/* +s alone: a route that answers its String operand unless frozen */
 int is_unary_plus(const char *n) {
   return sp_streq(n, "+@");
 }
@@ -2214,7 +2213,7 @@ int is_new_name(const char *n) { return n && sp_streq(n, "new"); }
 /* `capacity:`: Hash.new's and String.new's keyword, converted as an Integer is (#to_int) */
 int is_capacity_keyword(const char *n) { return n && sp_streq(n, "capacity"); }
 /* `native_share`: a package's declaration of what a native binding does
-   with the String its object keeps (--share-strings) */
+   with the String its object keeps */
 int is_native_share_decl(const char *n) { return n && sp_streq(n, "native_share"); }
 /* `Proc.new`, by its receiver's constant name and the method */
 int is_proc_new(const char *recv, const char *meth) {

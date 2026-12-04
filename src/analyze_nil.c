@@ -56,7 +56,7 @@
 /* a memo entry whose value is being computed */
 #define NF_BUSY 0xff
 
-/* A slot the fact covers: nil_fact_tracked's, and under --share-strings
+/* A slot the fact covers: nil_fact_tracked's, and
    the shared String handle a String slot became (#6765), whose NULL is nil
    as the String's is */
 static int nf_tracked(const Compiler *c, TyKind t) {
@@ -866,7 +866,7 @@ static int nf_call(NF *f, int v) {
     }
   }
   int blk = nt_ref(nt, v, "block");
-  /* --share-strings: `then` with a literal block answers its block's value,
+  /* `then` with a literal block answers its block's value,
      which can be the receiver's nil (a route of the shared String, which a
      parameter it is handed may then bind) */
   if (r >= 0 && is_then_alias(nm)) {

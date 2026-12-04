@@ -4879,7 +4879,7 @@ int desugar_reopen_implicit_self(Compiler *c) {
     if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;                            /* a top-level def */
     /* the `self` a call was tried on is kept on the call and tried again the
        next round: a new one each round grew the program every round, and
-       --share-strings, waiting for the types to hold still, saw them move
+       later passes waiting for the types to hold still saw them move
        and asked for another round until the cap */
     int sn = (int)nt_int(nt, id, "reopen_self", 0) - 1;
     if (sn < 0) {
@@ -11012,7 +11012,7 @@ int desugar_dynamic_send(Compiler *c) {
   return changed;
 }
 /* Is receiver recv one a dynamic send evaluates once into a local its arms
-   read (under --share-strings): code that runs, whose every value is a
+   read (): code that runs, whose every value is a
    String or an object some method of the program answers or a variable
    holds, none of which is a typed container's miss? That miss is the
    element type's own C nil (`h["zz"]` on a Hash of Strings is a NULL
@@ -11874,7 +11874,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       else if (splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name &&
           dsend_defined_arity_excludes(c, use[k], nrest)) { dsend_note_arity_miss(&amiss, use[k]); continue; }
-      /* (under --share-strings an arm with no argument has no arguments
+      /* (an arm with no argument has no arguments
          node, as the literal call it stands for has none: the String
          routes ask for the absence of one, and an empty node made a reader
          arm no field read and `+@` no unary plus) */
@@ -11995,7 +11995,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        routed send's candidates */
     for (int k = 0; narm > 0 && !sock_name && k < nuse; k++)
       if (!anh_has(&c->dt_names, use[k])) anh_add(&c->dt_names, sp_xstrdup(use[k]));
-    /* --share-strings: a receiver that runs code (a call, a conditional, a
+    /* a receiver that runs code (a call, a conditional, a
        sequence) is evaluated once into a local the arms read, as `x = recv;
        x.send(name)` has it: every arm then sees a variable's read, and the
        String routes that take a variable's handle take it. The send's own
@@ -13110,8 +13110,7 @@ static int interp_empty_part(const NodeTable *nt, int p) {
    that is itself a part of another (adjacent literals: `"#{x}\<newline>"
    "tail"`), a `yield` part, and any interpolation in a program that
    reopens String#to_s (CRuby does not call it on a String part). The
-   rewrite cannot be taken back, so it waits for settled types.
-   --share-strings only: a build without it copies in every case. */
+   rewrite cannot be taken back, so it waits for settled types. */
 int desugar_interp_elided_to_s(Compiler *c) {
   if (g_infer_optimistic) return 0;
   int sc = comp_core_class(c, CORE_STRING);
@@ -13670,8 +13669,8 @@ int desugar_call_or_write_reopen(Compiler *c) {
     free(wname);
     wname = setter_name_of(attr);
     /* an object of a native class (or a subclass's) that binds both halves,
-       the writer one that keeps its argument (`io.string ||= s`, where
-       --share-strings binds StringIO#string=), has no member of the
+       the writer one that keeps its argument (`io.string ||= s`, for
+       StringIO#string=), has no member of the
        program's to pair: the two calls are the bindings */
     int native_pair = 0;
     if (ty_is_object(rt)) {

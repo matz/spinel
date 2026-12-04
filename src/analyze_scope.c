@@ -6796,8 +6796,8 @@ void register_ffi_decls(Compiler *c) {
         c->native_methods[mi].nargs = c->native_methods[mi].rest ? en - 1 : en;
         /* a cstring or cbinstr answer is the callee's own buffer, copied
            onto the String heap at the call site (emit of a native call):
-           a new String each call, whatever the package declares. Under
-           --share-strings only, as a package's <name>.share.rb is read. */
+           a new String each call, whatever the package declares, as a
+           package's <name>.share.rb is read. */
         c->native_methods[mi].share = (sp_streq(ret_spec, "cstring") || sp_streq(ret_spec, "cbinstr"))
                                       ? NSH_FRESH : 0;
         c->native_methods[mi].share_csym = NULL;
@@ -6805,7 +6805,7 @@ void register_ffi_decls(Compiler *c) {
       }
       /* native_share "name", [arg_specs], "kind"[, "csym"]  (or "name",
          "kind" for every binding of the name): what the bindings declared
-         above do with the String their object keeps, for --share-strings.
+         above do with the String their object keeps,.
          "new" names the constructors; kind is "keeps", "answers" or
          "changes", and csym the form taking or answering that String as the
          shared handle. Strings, not Symbols: a Symbol in a binding joins
@@ -13943,8 +13943,7 @@ static int pivs_elems_uncached(Compiler *c, int arr, char *set, int depth) {
    analysis cannot bound them. Memoized per call, found through a
    node-indexed slot, until the tree or the class table changes.
    Hash stores ask separately, retaining up to 64 literal origins and using
-   the return, ivar and proc arms without changing the class-only answer;
-   under --share-strings the seal asks for the callable literals alike
+   the return, ivar and proc arms without changing the class-only answer; the seal asks for the callable literals alike
    (mode 2, pivs_callables).
    Only answers that read inferred call targets expire each inference sweep;
    their targets can change as the receiver types converge. */
@@ -14083,7 +14082,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
   if (cls) { *cls = f->memo[m].cls; *n = f->memo[m].ncls; }
   return f->memo[m].set;
 }
-/* --share-strings: the callable literals (pivs_callable_lit) the
+/* the callable literals (pivs_callable_lit) the
    receiver of call `call` can be, by the walk above (memoized per call):
    into out (at most cap), their count, or -1 when the walk cannot bound
    them or the receiver can be an instance of a class. */
@@ -14632,8 +14631,8 @@ static void struct_aset_ix_build(Compiler *c, StructAsetIx *x) {
    address printed as the Integer): a key no literal names, which may be any
    member, and a boxed receiver, which may be any Struct its box can hold
    (poly_recv_classes), or any Struct at all when the analysis cannot tell.
-   A String member is not typed by these stores (see below). Under
-   --share-strings a String the rule holds as a handle is stored as the
+   A String member is not typed by these stores (see below). A String held
+   as a handle is stored as the
    handle (share_struct_aset_handles): a member of another type is boxed to
    hold it. */
 static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, StructAsetIx *x) {
@@ -14676,8 +14675,8 @@ static int infer_struct_aset_call(Compiler *c, int id, NilWrites *writes, Struct
     ClassInfo *ci = &c->classes[k];
     for (int m = lo; m < hi; m++) {
       if (class_ivar_pinned(ci, ci->ivars[m])) continue;
-      /* Without --share-strings a boxed String member holds a copy of what
-         its construction and writers store, which loses the changes the
+      /* A boxed String member would hold a copy if not stored as a handle,
+         losing the changes the
          String's other names make (`S.new(s)` beside `s << x`, `m.x << y`),
          and none of these stores is proven to reach it: a box may hold
          another value, a key no literal names another member, and either

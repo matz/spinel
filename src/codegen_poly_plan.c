@@ -663,7 +663,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
   /* shared-mutable ivar read into a plain string slot: the safe
      copy, not the raw handle pointer (#3227) */
   else if (ivt == TY_STRING && ret == TY_STRING) {
-    /* (--share-strings: always published. A consumer that picks the
+    /* (always published. A consumer that picks the
        handle up clears the channel before the call, so a publication no one
        picks up is harmless; asked here, repr_call_returns_handle reads the
        call under the pickup's own view, which has dropped the box mark, and

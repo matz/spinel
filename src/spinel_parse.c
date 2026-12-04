@@ -3589,9 +3589,9 @@ static int sp_call_receiver_is_kernel(const pm_parser_t *parser, const pm_node_t
 /* g_require_unread: may the program load a file this compiler did not read?
    Such a file can define or reopen anything, so a pass that asks what the
    program gives a class has to take the answer as unknown where this is set.
-   It stays clear only where the program proves there is no such file, read as
-   written (ahead of every rewrite below) in each file handed to
-   resolve_requires, up to the file's `__END__` line:
+   It stays clear only where the program proves there is no such file, noted
+   as each non-builtin file is flattened into the load graph
+   (sp_note_load_site), up to the file's `__END__` line:
      - none of $LOAD_PATH, $:, $-I, $LOADED_FEATURES, $" is read or written
        (a variable node of the file's tree), so a name is looked up where
        this compiler looks;
@@ -3602,9 +3602,7 @@ static int sp_call_receiver_is_kernel(const pm_parser_t *parser, const pm_node_t
        the scan gave up counts as written and not resolved, and so does a
        LoadNode that names no file; one a
        rewrite made sets the flag itself.
-   The text the class macros write (sp_expand_class_macros) is parsed once
-   they have, for the load and load-path nodes: the parts a macro joins need
-   not spell one. The flag is final when the parser returns.
+   The flag is final when the parser returns.
    All of it is read from the trees, so the word in a comment or a string
    sets nothing. Declared extern in compiler.h. */
 int g_require_unread = 0;

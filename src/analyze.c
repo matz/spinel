@@ -15081,8 +15081,8 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
        time and raise NoMethodError otherwise; a program that defines any of
        the names itself keeps the call to its own dispatch */
     int grpoly = grt == TY_POLY && nt_ref(nt, id, "arguments") < 0 &&
-                 !an_user_defines_or_reads(c, nm) &&
-                 !an_user_defines_or_reads(c, sp_streq(nm, "grapheme_clusters") ? "chars" : "each_char");
+                 !an_live_user_defines_or_reads(c, nm) &&
+                 !an_live_user_defines_or_reads(c, sp_streq(nm, "grapheme_clusters") ? "chars" : "each_char");
     if (grt == TY_STRING || grpoly) {
       /* (an OpenStruct reads its member by the name as written) */
       if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", nm);

@@ -731,6 +731,28 @@ int an_user_defines_or_reads(Compiler *c, const char *name) {
   return ans;
 }
 
+/* an_user_defines_or_reads for a call on a receiver of more than one type,
+   whose arms are the instantiated classes': a class of the program that is
+   never instantiated (nor any class under it) has no object to answer the
+   call, so its method of the name leaves the builtin's reading alone. The
+   census read is the one the boxed call's return union reads
+   (an_poly_class_live: the early census during the fixpoint, which only
+   over-marks the arms the dispatch keeps); a module, a reopened builtin
+   class and a native class count as before. */
+static int an_poly_class_live(Compiler *c, int k);
+int an_live_user_defines_or_reads(Compiler *c, const char *name) {
+  if (!an_user_defines_or_reads(c, name)) return 0;
+  int ans = 0;
+  mtab_enter(c);
+  for (int k = 0; k < c->nclasses && !ans; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (!comp_poly_arm_defines(c, k, name) && (ci->is_native_class || !comp_reader_in_chain(c, k, name, NULL))) continue;
+    if (an_poly_class_live(c, k) || ci->is_native_class || is_builtin_reopen(ci->name)) ans = 1;
+  }
+  mtab_leave(c);
+  return ans;
+}
+
 void sp_narrow_memo_bump(void) { g_narrow_gen++; }
 
 /* Is node `id` the receiver of some call? Asked while typing every
@@ -4465,7 +4487,18 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          this receiver, or left only ones the census below drops, the union
          over all of them is still the answer they left it to (the
          dispatch's builtin arm meets their returns). */
-      if (!an_poly_cands_live(c, pcs, npc, name)) pcs = comp_poly_candidates(c, name, &npc);
+      /* ...but where no class of the program that defines the name can be
+         built at all (a class nothing instantiates), no arm of the dispatch
+         calls one, and the call answers what the builtin alone answers: the
+         rules ahead re-derived without the program's methods. An answer
+         they leave unknown falls back to the union over every class. */
+      if (!an_poly_cands_live(c, pcs, npc, name)) {
+        if (!an_builtin_only && !an_poly_name_live(c, name)) {
+          TyKind bt = an_builtin_answer(c, id);
+          if (!ty_is_unknown_or_void(bt)) { *out = bt; return 1; }
+        }
+        pcs = comp_poly_candidates(c, name, &npc);
+      }
       char ivn_same[256] = "";   /* "@name" for a reader under its own name */
       /* A call a desugar marked builtin (nt_mark_builtin_call) answers what the
          builtin alone answers, as it is emitted: no class's own method of the
@@ -8788,8 +8821,10 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
     if (c->poly_builtin_ty && !an_pure_reads && id < c->node_cap &&
         c->poly_builtin_ty[id] == TY_UNKNOWN)
       comp_set_poly_builtin_ty(c, id, TY_POLY_ARRAY);   /* the dispatch's builtin default */
+    /* (a class nothing builds has no arm: an_poly_class_live) */
     for (int k = 0; k < c->nclasses; k++)
-      if (comp_poly_arm_defines_n(c, k, name, argc)) { *out = TY_POLY; return 1; }
+      if (comp_poly_arm_defines_n(c, k, name, argc) && (c->classes[k].is_native_class || an_poly_class_live(c, k)))
+        { *out = TY_POLY; return 1; }
     { *out = TY_POLY_ARRAY; return 1; }
   }
 

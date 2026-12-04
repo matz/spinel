@@ -10154,10 +10154,13 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
 
 /* `x[k] = v` where a user class owns `[]=`: a receiver that is really an
    Array or a Hash stores through the runtime, which dispatches on the
-   container's own kind (#4879). Written after the default label. */
+   container's own kind (#4879). Written after the default label. A Range
+   index is no key the runtime store reads: it splices, which the builtin's
+   own default (emit_poly_builtin_default) writes, so it is left to that. */
 int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *atmp,
                                   const TyKind *atmp_ty, TyKind ret, int tv, int tr, Buf *b) {
   if (argc != 2 || !name || !sp_streq(name, "[]=") || !atmp || !atmp_ty) return 0;
+  if (atmp_ty[0] == TY_RANGE) return 0;
   char k0[24], v0[24];
   snprintf(k0, sizeof k0, "_t%d", atmp[0]);
   snprintf(v0, sizeof v0, "_t%d", atmp[1]);

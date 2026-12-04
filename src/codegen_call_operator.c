@@ -2050,8 +2050,22 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     /* Ruby truthiness: only nil and false are falsy. `!x` negates the same
        per-type truthiness emit_cond uses -- a poly / nullable scalar / nullable
        pointer can be falsy, so the result is not unconditionally false. */
+    /* A yield's type is its first call site's block's, and another site's
+       block may answer another kind (nil at one, an Integer or false at the
+       next): the value is boxed by the site it runs at, and asked. */
+    int ry = nt_paren_single(c->nt, recv);
+    if (ry >= 0 && nt_kind(c->nt, ry) == NK_YieldNode && !ty_is_object(rt) &&
+        (g_poly_builtin_arm || !user_defines_or_reads(c, "!"))) {
+      buf_puts(b, "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
+      return 1;
+    }
     if (rt == TY_BOOL) { buf_puts(b, "(!"); emit_expr(c, recv, b); buf_puts(b, ")"); }
-    else if (rt == TY_NIL) { buf_puts(b, "1"); }
+    /* (nil is always falsy, but the receiver still runs: `!yield`,
+       `!puts(x)`) */
+    else if (rt == TY_NIL) {
+      if (nt_kind(c->nt, recv) == NK_NilNode) buf_puts(b, "1");
+      else { buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 1)"); }
+    }
     else if (rt == TY_POLY) {
       if (!g_poly_builtin_arm && user_defines_or_reads(c, "!")) return 0;
       buf_puts(b, "(!sp_poly_truthy("); emit_expr(c, recv, b); buf_puts(b, "))");

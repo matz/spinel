@@ -3014,7 +3014,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
        the value at THIS site is what the block one level out answers, the
        one the splice will run (#4495), and a tail yield there answers what
        the block a level further out does (yield_block_out). */
-    int tblk = g_block_id, plain = 0;
+    int tblk = g_block_id, plain = 0, ttail = -1;
     TyKind bt = TY_NIL;
     for (int depth = 0; tblk >= 0; depth++) {
       int bbody = nt_ref(c->nt, tblk, "body");
@@ -3024,6 +3024,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
       if (nt_kind(c->nt, tail) == NK_YieldNode &&
           yield_block_out(depth + 1) >= 0) { tblk = yield_block_out(depth + 1); continue; }
       bt = comp_ntype(c, tail);
+      ttail = tail;
       /* The tail is not the only value the block can produce: `next v` leaves
          it early with one, and that value is as much this site's answer as
          the tail is. Read from the tail alone, a block whose tail is `nil`
@@ -3048,7 +3049,9 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     }
     /* The inline block can publish its String directly in a box,
        including a nullable result or an early next. */
-    if (ty_is_string(bt)) {
+    /* (and so can an Integer tail that may be nil, where the yield's own
+       slot, another site's, holds no nil: `{ |x| n += x if x > 5 }`) */
+    if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && node_is_oint(c, ttail) && !node_is_oint(c, node))) {
       emit_block_invoke(c, node, b, 0, 1, TY_POLY);
       RC(RF_YIELD, RW_YIELD);
       return;

@@ -5193,8 +5193,16 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              call enters the runtime through its wrapper, and a block form answers
              "a match was found" in a C local of its loop, which the block
              cannot touch (sub_bang_reenters, emit_gsub_block_expr) */
-          int sv_sbB = g_sub_bang_id;
-          g_sub_bang_id = subm && sub_bang_reenters(c, id, recv, argc, argv) ? id : -1; g_sub_bang_tm = 0;
+          CgSubBang sv_sbB = g_sub_bang;
+          g_sub_bang.id = subm && sub_bang_reenters(c, id, recv, argc, argv) ? id : -1;
+          g_sub_bang.tm = 0;
+          if (sub_blk && hb == g_pre) {
+            g_sub_bang.chk_id = id;
+            g_sub_bang.tsb = tsb;
+            g_sub_bang.tob = tob;
+            g_sub_bang.tsml = tsm_l;
+          }
+          else g_sub_bang.chk_id = -1;
           /* the handle is tested above: the plain form reads its bytes, bound
              in _tob, and must not test them again as a handle (cplan_nil) */
           int nil_view = view_push_call_nil_tested(c, id);
@@ -5203,7 +5211,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           /* the plain form read the handle's bytes, and the set_bin below
              writes its answer back into the handle (the bang's own answer,
              when it is used, is the bytes: only a dropped one is declared) */
-          int tsmB = g_sub_bang_tm; g_sub_bang_id = sv_sbB; g_sub_bang_tm = 0;
+          int tsmB = g_sub_bang_tm; g_sub_bang = sv_sbB;
           char smB[40] = "";
           if (tsmB) snprintf(smB, sizeof smB, " || _t%d", tsmB);
           else if (subm) snprintf(smB, sizeof smB, " || sp_re_sub_matched");
@@ -9059,7 +9067,8 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
       if (lo_n >= 0) emit_boxed(c, lo_n, &cb); else buf_puts(&cb, "sp_box_nil()");
       buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tlo, thi);
       if (hi_n >= 0) emit_boxed(c, hi_n, &cb); else buf_puts(&cb, "sp_box_nil()");
-      buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_recv_ck(_t%d, \"clamp\"); ", thi, tc);
+      buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); (void)sp_range_new_box(_t%d, _t%d, %d); sp_poly_recv_ck(_t%d, \"clamp\"); ",
+                 thi, tlo, thi, nt_range_excl(c->nt, rn) ? 1 : 0, tc);
       if (nt_range_excl(c->nt, rn))
         buf_printf(&cb, "if (_t%d.tag != SP_TAG_NIL) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\"); ", thi);
       buf_printf(&cb, "sp_obj_clamp(_t%d, _t%d, _t%d); })", tc, tlo, thi);

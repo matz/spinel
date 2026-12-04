@@ -264,8 +264,7 @@ static int emit_compare_lead_arms(Compiler *c, int id, const char *name, int rec
   if (recv >= 0 && argc == 1 && is_identity_query(name) && is_equality_name(name) &&
       comp_recv_type(c, recv) == TY_STRING && repr_of(c, recv).may_nil &&
       (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).as_ty == TY_NIL ||
-       (repr_of(c, argv[0]).may_nil && repr_of(c, argv[0]).as_ty != TY_STRING &&
-        repr_of(c, argv[0]).as_ty != TY_STRBUF))) {
+       (repr_of(c, argv[0]).may_nil && repr_of(c, argv[0]).as_ty != TY_STRING))) {
     emit_value_identity(c, recv, argv[0], b);
     return 1;
   }
@@ -1707,11 +1706,12 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     buf_puts(&cb, mc_method(c, ks));
     buf_printf(&cb, "(_t%d.v.%s, ", ta, i == 0 ? "i" : "f");
     LocalVar *pv = ks->pnames && ks->pnames[0] ? scope_local(ks, ks->pnames[0]) : NULL;
-    TyKind pt = pv ? repr_slot_ty(c, pv) : TY_POLY;
+    TyKind pt = pv ? pv->type : TY_POLY;
+    int ph = pv && repr_slot_is_handle(c, pv);
     char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
     if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
     else if (oint_kind(pt) && slot_is_oint(pv)) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
-    else emit_unbox_text(c, pt, tbn, &cb);
+    else emit_unbox_text_h(c, pt, ph, tbn, &cb);
     buf_puts(&cb, ")");
     buf_printf(b, "_t%d = ", tr);
     if (method_is_void(ks)) buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "");
@@ -1797,21 +1797,8 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* String#concat with no arguments returns the receiver unchanged (#2309):
      a stage-1 builtin-op row (builtin_ops.c); the shared handle's arm stays */
   if (recv >= 0 && rt == TY_STRING && emit_builtin_op_stage(c, id, recv, rt, name, 1, b)) return 1;
-  if (recv >= 0 && rt == TY_STRBUF && sp_streq(name, "concat") && argc == 0) {
-    /* zero-argument concat returns the receiver, but CRuby checks frozen
-       first -- the empty append is still a mutation attempt (#3339). The
-       receiver once: a call with effects must not run twice. */
-    int tcc = ++g_tmp;
-    buf_printf(b, "({ const char *_t%d = SP_STR_B(", tcc); emit_expr(c, recv, b);
-    buf_printf(b, "); sp_str_check_mutable(_t%d); _t%d; })", tcc, tcc);
-    return 1;
-  }
   /* String#clear consumed as a value: empty the assignable receiver in place
      and yield the now-empty string (#2332) */
-  /* TY_STRBUF too: a reader handing out the shared handle is still a String
-     receiver, and the strbuf_slot_text arm just below is the one written for
-     it. Gated on TY_STRING alone, the value form of `obj.buf.clear` matched
-     nothing, cleared nothing and answered nil. */
   if (recv >= 0 && (ty_is_string(rt)) && sp_streq(name, "clear") && argc == 0) {
     /* A shared-mutable receiver owns a buffer: empty it in place and answer
        the same string, as CRuby does. Its read is a copy out of the handle,

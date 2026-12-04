@@ -34,7 +34,7 @@ static int trait_has_box_text(TyKind t) {
   if (t == TY_POLY || t == TY_UNKNOWN || t == TY_VOID || t == TY_NIL) return 1;
   if (ty_nullable_builtin_id(t) || (ty_is_hash(t) && hash_box_cls(t)) || ty_is_obj_array(t)) return 1;
   switch (t) {
-  case TY_STRBUF: case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_STRING: case TY_BOOL:
+  case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_STRING: case TY_BOOL:
   case TY_SYMBOL: case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TMS:
   case TY_TIME: case TY_COMPLEX: case TY_RATIONAL: case TY_CLASS: case TY_INT_ARRAY:
   case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY: case TY_OPENSTRUCT:
@@ -57,8 +57,8 @@ static TyTraits trait_from_functions(Compiler *c, TyKind t) {
   r.box_nil = ty_box_nil_fn(t);
   int sv_tmp = g_tmp;
   /* (one-String mode boxes a String of either face through SP_STR_BOX,
-     ahead of the table: the rows keep the two representations' boxes) */
-  if ((t == TY_STRING || t == TY_STRBUF)) {
+     ahead of the table: the row keeps the bytes box) */
+  if (t == TY_STRING) {
     r.box_text = ty_traits[t].box_text;
     r.box_form = ty_traits[t].box_form;
   }
@@ -93,7 +93,7 @@ static TyTraits trait_from_functions(Compiler *c, TyKind t) {
   if ((ty_is_array(t) && !ty_is_array(ty_array_elem(t))) || ty_is_hash(t)) {
     TyKind e = typed_elem_kind(t);
     r.elem_sfx = e == TY_STRING ? "_e" : "";
-    r.elem_held = (unsigned char)(e == TY_STRING ? TY_STRBUF : e);
+    r.elem_held = (unsigned char)e;
   }
   return r;
 }

@@ -13034,9 +13034,7 @@ TyKind infer_uncached(Compiler *c, int id) {
      lowers `x = expr` to `({ lv_x = ...; lv_x; })`, so the chain value IS the
      slot. Return the local's slot type (when known) so a chained `a = b = expr`
      boxes consistently with the slot, mirroring the ivar-write rule below.
-     A handle slot's write, like its read, is the String face: the raw
-     TY_STRBUF typed a method whose body ends in the write `sp_String *`,
-     which callers that read the face took as bytes. */
+     A handle slot's write, like its read, is the String face. */
   if (nk == NK_LocalVariableWriteNode) {
     const char *lwn = nt_str(nt, id, "name");
     Scope *lws = comp_scope_of(c, id);
@@ -13100,7 +13098,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     LocalVar *lv2 = nm2 ? scope_local(s2, nm2) : NULL;
     TyKind ct2 = lv2 ? lv2->type : TY_UNKNOWN;
     TyKind vt2 = infer_type(c, nt_ref(nt, id, "value"));
-    /* a handle local's (TY_STRBUF) value is its String face, as its read
+    /* a String handle local's value is its String face, as its read
        is: the operator answers a new String (`s += x`) */
     if (ty_is_string(ct2)) return TY_STRING;
     if (ty_is_numeric(ct2) && (ty_is_numeric(vt2) || vt2 == TY_POLY))

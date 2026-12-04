@@ -1641,6 +1641,7 @@ typedef struct CplanTreeFacts {
    holds every name the program defines and every class it subclasses */
 int cplan_block_self_untold(Compiler *c, const int *par, int n, int node, const CplanTreeFacts *tf);
 TyKind cplan_poly_arg_storage(Compiler *c, int id);
+int cplan_poly_arg_is_handle(Compiler *c, int id);
 /* The re-entry of a call on an object whose static class cannot answer the
    name while one of its subclasses can (#4023). Computed afresh. */
 PolyPlan cplan_poly_sub(Compiler *c, int id);

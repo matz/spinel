@@ -475,7 +475,6 @@ typedef struct {
 
 /* Record a binding's type. */
 static inline TyKind lv_set_storage_type(LocalVar *lv, TyKind t) {
-  if (t == TY_STRBUF) t = TY_STRING;
   if (lv->type != t) {
     *(TyKind *)&lv->type = t;
     if (comp_lv_touch_count && lv->owner >= 0 && lv->owner < comp_scope_ver_cap) comp_lv_touch_count[lv->owner]++;
@@ -1110,7 +1109,7 @@ typedef struct {
      class of the chain. The comp_ary_* / comp_arysub_* functions answer for
      both; the Array-only ones say so. A String subclass is the same with its
      String, a mutable handle (sp_String) by value: ary_str is set on every
-     class of the chain and ary_kind is TY_STRBUF. A Time subclass embeds
+     class of the chain and ary_kind is TY_STRING. A Time subclass embeds
      its Time value (sp_Time) the same way: ary_time is set on every class of
      the chain and ary_kind is TY_TIME. */
   int ary_root;
@@ -3300,8 +3299,6 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
    view's. It is the one to read
     - for a decision the analysis takes and emission asks again, where the
       two must agree;
-    - to tell a String from its handle (TY_STRING from TY_STRBUF), which
-      comp_ntype reads as one or the other by the node's marks;
     - beside comp_ntype, to see whether the two differ;
     - in the yield-site hook and the String refinement, which compute
       comp_ntype from it;
@@ -3417,11 +3414,7 @@ static inline TyKind comp_ntype(const Compiler *c, int id) {
     if (sp_yield_site_type_hook(c, id, &yt)) return yt;
   }
   if (!comp_node_in(c, id)) return TY_UNKNOWN;
-  /* TY_STRBUF is a codegen-only storage refinement (mutable sp_String).
-     A narrowed TY_POLY local read demotes back to TY_STRING (repr_stored_type). */
-  TyKind t = c->ntype[id];
-  if (t == TY_STRBUF) return repr_stored_type(c, id, t);
-  return t;
+  return c->ntype[id];
 }
 
 /* 1 iff t is a user-object type whose class is represented by value (sp_X,

@@ -257,7 +257,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       else if (oint_kind(rk) && !node_is_oint(c, x->id)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_arg(rk));
       /* a String Array's element is its handle: the node's text where it
          is the raw read, else the bytes */
-      else if (typed_elem_held(x->rt) == TY_STRBUF && !typed_elem_read_raw(x->rt, x->id))
+      else if (typed_elem_is_handle(x->rt) && !typed_elem_read_raw(x->rt, x->id))
         buf_puts(b, p[1] == '<' ? "SP_STR_B(" : ")");
       p++;
     }
@@ -745,11 +745,12 @@ int emit_builtin_boxed_fallback(Compiler *c, int id, int recv, const char *name,
   const BuiltinOp *op = cplan_boxed_fallback_row(c, id, name, slot, &argc);
   if (!op) return 0;
   int ret_h = bop_returns_handle(op);
+  int slot_h = slot == TY_STRING && native_handle_wanted(c, id);
   TyKind result = bop_native_result(op, TY_POLY);
   BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
-  if (ret_h ? slot == TY_STRBUF : result == slot) return emit_selected_op(c, &x, 0, b);
+  if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, 0, b);
   if (ret_h) buf_puts(b, slot == TY_POLY ? "SP_STR_BOX(" : "SP_STR_B(");
-  else buf_puts(b, slot == TY_STRBUF ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
+  else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
   emit_selected_op(c, &x, 0, b);
   buf_puts(b, ")");
   return 1;

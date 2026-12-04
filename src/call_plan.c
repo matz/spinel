@@ -428,7 +428,7 @@ static void cplan_set(CallPlan *p, int mi, int owner, int via, int dispatch) {
 /* The core id of the class a builtin receiver kind is reopened as, or -1. */
 static int cplan_reopen_class(TyKind rt) {
   switch (rt) {
-  case TY_STRING: case TY_STRBUF: case TY_INT:
+  case TY_STRING: case TY_INT:
   case TY_FLOAT: case TY_SYMBOL: case TY_RANGE:
   case TY_TIME: case TY_THREAD: case TY_FIBER:
   case TY_ENUMERATOR: case TY_RANDOM: case TY_CLASS:
@@ -3824,7 +3824,7 @@ int cplan_bam_string_guard(Compiler *c, int cap, int scope) {
   if (!name || !is_string_boxed_reader(name)) return -1;
   int recv = nt_ref(c->nt, cap, "receiver");
   TyKind type = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
-  if (type != TY_STRING && type != TY_STRBUF && type != TY_POLY) return -1;
+  if (type != TY_STRING && type != TY_POLY) return -1;
   int mi = conditional_guard_method(c, comp_core_class(c, CORE_STRING), name);
   if (mi < 0) return -1;
   int targets[VER_MAX_ARMS + 1], n = guard_chain(c, mi, targets, NULL, NULL);
@@ -9495,7 +9495,7 @@ const BuiltinOp *cplan_builtin_op_row(Compiler *c, int id, TyKind rt, const char
 }
 
 const BuiltinOp *cplan_boxed_fallback_row(Compiler *c, int id, const char *name, TyKind slot, int *argc) {
-  if (slot != TY_POLY && slot != TY_STRING && slot != TY_STRBUF) return NULL;
+  if (slot != TY_POLY && slot != TY_STRING) return NULL;
   const BuiltinOp *op = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 1, argc);
   if (op) return op->emit == BOPE_TEMPLATE && (op->result == TY_POLY || bop_returns_handle(op)) ? op : NULL;
   op = cplan_builtin_op_row(c, id, TY_POLY, name, 1, argc);
@@ -12377,7 +12377,7 @@ const BuiltinOp *cplan_builtin_handle_row(Compiler *c, int id) {
   if (recv < 0) return NULL;
   TyKind rt = comp_ntype(c, recv), base;
   if (ty_is_object(rt) && comp_ary_is_str(c, ty_object_class(rt)) && comp_arysub_call(c, id, rt, &base)) rt = base;
-  const BuiltinOp *op = rt == TY_POLY ? cplan_boxed_fallback_row(c, id, name, TY_STRBUF, NULL)
+  const BuiltinOp *op = rt == TY_POLY ? cplan_boxed_fallback_row(c, id, name, TY_STRING, NULL)
                                       : cplan_builtin_op_row(c, id, rt, name, 0, NULL);
   if (!cplan_handle_emitter(op)) return NULL;
   if (cplan_pinned_builtin(c, id) || cplan_builtin_call(c, id) || (g_poly_builtin_arm && g_pd_skip == id)) return op;
@@ -14892,7 +14892,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
          got an arm calling it with none, which C refused (#5359). A
          receiver of that class then lands in the default arm. */
       if (nmi >= 0 && native_takes(&c->native_methods[nmi], 0)) {
-        TyKind mret = repr_native_arm_handle(c, id, k) ? TY_STRBUF : comp_native_ret_ty(c, nmi, k);
+        TyKind mret = repr_native_arm_handle(c, id, k) ? TY_STRING : comp_native_ret_ty(c, nmi, k);
         cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, mret == TY_NIL ? PC_VOID : cpoly_conv(ret, mret));
       }
       /* one that needs arguments is CRuby's ArgumentError for this call */
@@ -14950,7 +14950,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
          method never needed (#3399). */
       int pfi = scope_proc_form_of(c, mi);
       Scope *ms = &c->scopes[pfi >= 0 ? pfi : mi];
-      TyKind cret = repr_method_ret_storage(ms);
+      TyKind cret = repr_method_ret_ty(ms);
       int conv;
       if (method_is_void(ms)) conv = PC_VOID;
       else {
@@ -14958,7 +14958,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
         conv = cpoly_conv(ret, cret);
         if (conv == PC_SAME && cret == TY_BIGINT && (ty_is_int_or_float(slotty))) conv = PC_NUM;
         /* a String's handle into a plain String slot is read, as a reader's is */
-        else if (conv == PC_SAME && cret == TY_STRBUF && ret == TY_STRING) conv = PC_COPY;
+        else if (conv == PC_SAME && cret == TY_STRING && ret == TY_STRING) conv = PC_COPY;
       }
       cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, cret, conv);
       p->arm[p->n - 1].def = (short)defcls;
@@ -14970,7 +14970,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       const char *rn = comp_resolve_alias(c, k, name);
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
       int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-      TyKind ivt = ivx >= 0 ? repr_ivar_ty(c->classes[rdcls].ivar_types[ivx]) : TY_INT;
+      TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
       /* an Integer or Float ivar with a nil bit goes with its nil into a
          boxed result or a result slot that holds one (an sp_oint), as the
          arm emitter writes it; one without a nil bit holds no nil, and
@@ -14979,7 +14979,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       /* (the call's result slot, one for every arm: asked once) */
       if (slot_oint < 0) slot_oint = is_scalar_ret(ret) && oint_kind(ret) && node_is_oint(c, id);
       int conv = nilbit && (ret == TY_POLY || slot_oint) ? PC_BOX_OR_NIL
-               : ivt == TY_STRBUF && ret == TY_STRING && cpoly_conv(ret, ivt) == PC_SAME ? PC_COPY
+               : ivt == TY_STRING && ret == TY_STRING && cpoly_conv(ret, ivt) == PC_SAME ? PC_COPY
                : cpoly_conv(ret, ivt);
       cpoly_add(p, &cap, PA_READER, k, -1, ivt, conv);
       p->arm[p->n - 1].def = (short)rdcls;
@@ -15009,9 +15009,6 @@ int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
     TyKind pt0 = pv0 ? pv0->type : TY_UNKNOWN;
     TyKind at0 = atmp_ty[L->arg[a]];
     if (repr_of_slot(c, pv0).handle && ty_is_string(at0)) continue;
-    /* --share-strings: a handle into a String parameter passes its bytes
-       (emit_poly_temp_as reads the held handle) */
-    if (pt0 == TY_STRING && at0 == TY_STRBUF) continue;
     int pc = pt0 != TY_POLY && pt0 != TY_UNKNOWN && pt0 != TY_NIL && pt0 != TY_VOID;
     int ac = at0 != TY_POLY && at0 != TY_UNKNOWN && at0 != TY_NIL && at0 != TY_VOID;
     if (pc && ac && pt0 != at0 &&
@@ -15175,7 +15172,7 @@ static int cpoly_root_default_n(Compiler *c, int id, TyKind ret, int is_setter_v
   int nahead = 0, mi = is_setter_val ? -1 : cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
   if (mi < 0) return 0;
   Scope *ms = &c->scopes[mi];
-  TyKind rs = repr_method_ret_storage(ms);
+  TyKind rs = repr_method_ret_ty(ms);
   cpoly_add(p, cap, PA_USER, PA_KEY_DEFAULT, mi, rs, method_is_void(ms) ? PC_VOID : cpoly_conv(ret, rs));
   return !nahead;
 }
@@ -15220,7 +15217,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
     }
   }
   PolyKw kw = { kwh, kwn, ps.kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
-  PolyArgs A = { argv, pos_argc, NULL, atmp_ty, &kw, NULL };
+  PolyArgs A = { argv, pos_argc, NULL, atmp_ty, NULL, &kw, NULL };
   cpoly_cls_value_arms(c, id, name, pos_argc, &A, ret, !is_setter_val, p, cap);
   free(kwty);
   int callable = is_call_or_yield(name);
@@ -15256,8 +15253,11 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
 TyKind cplan_poly_arg_storage(Compiler *c, int id) {
   Repr r = repr_of(c, id);
   if (r.strbuf_src == RS_SLOT_POLY) return TY_POLY;
-  if (r.as_ty == TY_STRING && (r.strbuf_src == RS_HANDLE || r.handle)) return TY_STRBUF;
   return r.as_ty;
+}
+int cplan_poly_arg_is_handle(Compiler *c, int id) {
+  Repr r = repr_of(c, id);
+  return r.strbuf_src != RS_SLOT_POLY && r.as_ty == TY_STRING && (r.strbuf_src == RS_HANDLE || r.handle);
 }
 
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
@@ -15304,7 +15304,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
              (cpoly_key_clsv(c, id, name) ? PPF_KEY_CLSV : 0) |
              (poly_exc_cand(c, name) ? PPF_KEY_EXC : 0);
   PolyKw kw = { kwh, 0, kw_ds ? 0 : -1, NULL, NULL, NULL, kwall_any };
-  PolyArgs pargs = { argv, pos_argc, NULL, atmp_ty, &kw, NULL };
+  PolyArgs pargs = { argv, pos_argc, NULL, atmp_ty, NULL, &kw, NULL };
   if (full) cpoly_prearms_n(c, id, name, argc, argv, ret, atmp_ty, kwall_any, is_setter_val, p, &cap);
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   int nks = cpoly_arm_classes(c, id, name, ks);
@@ -15341,13 +15341,13 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
       if (!kw_pos || has_splat_arg || !c->classes[k].instantiated) continue;
       TyKind mret = TY_UNKNOWN;
       if (!kw_ds) {
-        if (poly_native_arm_fits(c, k, name, argc, argv, atmp_ty, &mret) < 0) continue;
+        if (poly_native_arm_fits(c, k, name, argc, argv, atmp_ty, NULL, &mret, NULL) < 0) continue;
         cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
         continue;
       }
       int fit = 0;
       for (int n = pos_argc; n <= argc && !fit; n++)
-        if (poly_native_arm_fits(c, k, name, n, argv, atmp_ty, &mret) >= 0 &&
+        if (poly_native_arm_fits(c, k, name, n, argv, atmp_ty, NULL, &mret, NULL) >= 0 &&
             (mret == TY_NIL || is_setter_val || ret == TY_POLY || mret == TY_POLY || mret == ret))
           fit = 1;
       if (fit) cpoly_add(p, &cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
@@ -15376,9 +15376,9 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     int fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, kwall_any);
     arg_layout_free(&L);
     if (!fits) continue;
-    TyKind mret = repr_method_ret_storage(ks);
+    TyKind mret = repr_method_ret_ty(ks);
     int conv = is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID
-             : mret == TY_STRBUF && ret == TY_STRING ? PC_COPY
+             : mret == TY_STRING && ret == TY_STRING ? PC_COPY
              : cpoly_conv(ret, mret);
     cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret, conv);
     p->arm[p->n - 1].def = (short)defcls;
@@ -15407,13 +15407,13 @@ static void cpoly_obj_default0(Compiler *c, int id, const char *name, TyKind ret
   char oexp[600];
   if (obj_pf >= 0) {
     Scope *ps = &c->scopes[obj_pf];
-    cpoly_add(p, cap, PA_PROC_FORM, PA_KEY_DEFAULT, obj_mi, repr_method_ret_storage(ps),
-              method_is_void(ps) ? PC_VOID : cpoly_conv(ret, repr_method_ret_storage(ps)));
+    cpoly_add(p, cap, PA_PROC_FORM, PA_KEY_DEFAULT, obj_mi, repr_method_ret_ty(ps),
+              method_is_void(ps) ? PC_VOID : cpoly_conv(ret, repr_method_ret_ty(ps)));
   }
   else if (c->scopes[obj_mi].nrequired == 0 && scope_has_callable_symbol(c, obj_mi)) {
     Scope *ms = &c->scopes[obj_mi];
-    cpoly_add(p, cap, PA_USER, PA_KEY_DEFAULT, obj_mi, repr_method_ret_storage(ms),
-              method_is_void(ms) ? PC_VOID : cpoly_conv(ret, repr_method_ret_storage(ms)));
+    cpoly_add(p, cap, PA_USER, PA_KEY_DEFAULT, obj_mi, repr_method_ret_ty(ms),
+              method_is_void(ms) ? PC_VOID : cpoly_conv(ret, repr_method_ret_ty(ms)));
   }
   else if (poly_arm_refuses_none(c, obj_mi, oexp, sizeof oexp))
     cpoly_add(p, cap, PA_ARITY, PA_KEY_DEFAULT, obj_mi, TY_UNKNOWN, PC_VOID);
@@ -15507,7 +15507,7 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
     Scope *ks = &c->scopes[cmi[i]];
     if (cexp[i][0]) cpoly_add(p, cap, PA_ARITY, PA_KEY_CLASS_VALUE + ccls[i], cmi[i], TY_UNKNOWN, PC_VOID);
     else {
-      TyKind result = repr_method_ret_storage(ks);
+      TyKind result = repr_method_ret_ty(ks);
       cpoly_add(p, cap, PA_USER, PA_KEY_CLASS_VALUE + ccls[i], cmi[i], result,
                 !has_tr || method_is_void(ks) ? PC_VOID : cpoly_conv(ret, result));
     }
@@ -15530,7 +15530,7 @@ static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const Poly
     cpoly_family(p, cap, PB_ENUM_PROC);
   if (live_blk && sp_streq(name, "synchronize")) cpoly_family(p, cap, PB_SYNC);
   if (is_call_or_yield(name)) cpoly_family(p, cap, PB_CALLABLE);
-  PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL };
+  PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL, NULL };
   if (!cpoly_cls_value_arms(c, id, name, 0, &none, ret, 1, p, cap) && ps->cls_members)
     cpoly_family(p, cap, PB_CLS_MEMBERS);
 }
@@ -15816,7 +15816,7 @@ PolyPlan cplan_each_split(Compiler *c, int id) {
   /* the default arm's walk writes a Class value's class-side arms ahead of it
      (iter_ewi_zip_poly_arms), where a class method of the name exists */
   if (comp_ntype(c, recv) == TY_POLY) {
-    PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL };
+    PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL, NULL };
     cpoly_cls_value_arms(c, id, name, 0, &none, TY_POLY, 1, &sp, &cap);
   }
   return cpoly_keep(c, sp);
@@ -17038,7 +17038,7 @@ int cplan_nil(Compiler *c, int id) {
      including a subclass whose #message invokes #to_s implicitly. */
   int exc_text = is_exception_message(nm) &&
     (rt == TY_EXCEPTION || (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt))));
-  if (!(cplan_nil_family(rt) || exc_text || (rt == TY_STRBUF)) || comp_ntype(c, r) != rt) return CN_NONE;
+  if (!(cplan_nil_family(rt) || exc_text) || comp_ntype(c, r) != rt) return CN_NONE;
   Repr rr = repr_of(c, r);
   if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, r)) return CN_NONE;
   /* an ivar keeps the release build's policy (ivar_nil_recv_guard, #5960):
@@ -17050,8 +17050,7 @@ int cplan_nil(Compiler *c, int id) {
      after it has converted the argument, and the argument's TypeError came
      first where CRuby raises NoMethodError, having run the arguments. (A
      mutator writes back into the slot the head would hold.) */
-  /* (one-String mode: every String slot is the handle, TY_STRBUF) */
-  int conv = (rt == TY_STRING || (rt == TY_STRBUF)) && !an_str_mutator_name(nm) &&
+  int conv = rt == TY_STRING && !an_str_mutator_name(nm) &&
              cplan_nil_arg_converts(c, id);
   /* (and see cplan_nil_ivar_tested) */
   NodeKind rk = nt_kind(nt, r);

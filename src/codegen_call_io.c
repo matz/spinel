@@ -2731,7 +2731,7 @@ static int copy_stream_end_boxed(Compiler *c, int node) {
   Repr r = repr_of(c, node);
   TyKind t = r.as_ty;
   if (r.kind == RK_BOXED) return 1;
-  if (t == TY_IO || t == TY_STRING || t == TY_STRBUF || ty_is_object(t)) return 0;
+  if (t == TY_IO || t == TY_STRING || ty_is_object(t)) return 0;
   return t == TY_NIL || ty_boxable(t);
 }
 

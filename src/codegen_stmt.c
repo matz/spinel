@@ -2,7 +2,6 @@
 #include "implicit_calls.h"
 #include "order_plan.h"
 static void emit_ivar_lhs_otext(Compiler *c, int cid, int iv, const char *ivn, const char *lhs, const char *otext, Buf *b);
-static int emit_strbuf_boxed_store(Compiler *c, int v, Buf *b);
 static void emit_args_for_effect(Compiler *c, int call, Buf *b, int indent);
 static void emit_effect_stmt(Compiler *c, int e, Buf *b, int indent);
 #include "repr.h"
@@ -114,11 +113,6 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* (one representation: the String of either face as its bytes; the
        cast read a handle's struct as bytes) */
     buf_puts(b, "{ const char *_ps = SP_STR_B("); emit_expr(c, arg, b);
-    buf_puts(b, "); sp_puts_str_line(_ps); }\n");
-  }
-  /* a String the plan holds as its handle (an argument a user `puts(s = "")` shares) prints its bytes */
-  else if (t == TY_STRBUF) {
-    buf_puts(b, "{ const char *_ps = sp_strbuf_read("); emit_strbuf_handle_of(c, arg, b);
     buf_puts(b, "); sp_puts_str_line(_ps); }\n");
   }
   else if (t == TY_BOOL) {
@@ -370,10 +364,6 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
   else if (t == TY_STRING) {
     buf_puts(b, "sp_print_str_bin("); emit_expr(c, arg, b);
     buf_puts(b, ");\n");
-  }
-  else if (t == TY_STRBUF) {
-    buf_puts(b, "sp_print_str_bin(sp_strbuf_read("); emit_strbuf_handle_of(c, arg, b);
-    buf_puts(b, "));\n");
   }
   else if (t == TY_BIGINT) {
     /* a nil (NULL) prints as nothing, the way `print nil` does */
@@ -1624,12 +1614,10 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   if (sn) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_String *)NULL : ", t);
   if (!native) str_new_handle_open(b);
   int mark = view_bind_temp(x, t);
-  int sv = repr_of(c, v).as_ty == TY_STRBUF ? view_push(c, v, TY_STRING) : -1;
   if (sn) g_sn_skip = v;
   if (native) emit_native_string_handle(c, v, b);
   else emit_expr(c, v, b);
   g_sn_skip = sn_skip;
-  if (sv >= 0) view_pop(c, sv);
   view_unbind(mark);
   if (!native) str_new_handle_close(b);
   buf_puts(b, "; })");
@@ -1672,10 +1660,6 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
    once and whose node it binds while it re-reads the receiver; 0 for
    neither, with nothing emitted. A route that can answer nil raises
    NoMethodError for id there, as the copy's own check did. */
-/* A handle held for a nullable receiver must be tested before mutation. */
-static int strbuf_call_result_may_nil(Compiler *c, int recv) {
-  return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && repr_of(c, recv).as_ty == TY_STRBUF;
-}
 int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
   int held = ran_first_handle(recv);
   NodeKind k = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
@@ -1708,7 +1692,7 @@ int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *o
   /* Evaluate a nullable receiver once and check it before mutation. */
   Buf rb; memset(&rb, 0, sizeof rb);
   if (!strbuf_slot_text(c, recv, &rb)) { free(rb.p); return 0; }
-  if (!strbuf_call_result_may_nil(c, recv) && !repr_of(c, recv).may_nil) {
+  if (!repr_of(c, recv).may_nil) {
     buf_puts(out, rb.p);
     free(rb.p);
     return 1;
@@ -1882,7 +1866,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      HANDLE, not the buffer, so the two names denote one object: a later
      `s1 << x` shows through s2 and `s1.equal?(s2)` is true (#3227). */
   Buf srefV; memset(&srefV, 0, sizeof srefV);
-  Repr rpv = repr_of(c, v);
   /* a String's dup or clone where the program keeps instance variables on
      Strings (Compiler.bivar_table): the new String is made as a handle so
      that it takes a copy of the receiver's variables, as CRuby's does
@@ -1904,46 +1887,6 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      recover its handle via SP_STR_HDL */
   else if (emit_strbuf_write_handle(c, v, b)) { }
   else if (emit_strbuf_io_read(c, nt_paren_single(c->nt, v), b) || emit_boxed_to_s_handle(c, v, b)) { }
-  /* a demand-marked read (a reader call, a container element) already
-     yields the handle: alias it directly (#3227 P5). Any other marked call
-     -- `+"lit"`, a `dup` the alias leaves demanded -- renders as a fresh
-     String, wrapped below as a new handle the way a store wraps one
-     (emit_boxed); handed over bare, the C did not build. */
-  /* (a match global, `$&` or `$1`, is bytes the regexp runtime holds: a
-     new handle below, as any other bytes; aliased, the handle slot took a
-     `const char *`) */
-  /* (nor is a String literal, typed the handle where it fills one -- the
-     arm of `s || "lit"` -- which renders as its bytes, #10350; nor an
-     interpolation, which builds its bytes (emit_interp) whatever its type:
-     typed the handle where an extension's demand reached the slot it fills
-     (`opaque = "#{opaque}?#{query}"` in URI's parser, beside a package
-     with a C extension), the slot took a `const char *`) */
-  else if (rpv.as_ty == TY_STRBUF &&
-           nt_kind(c->nt, v) != NK_BackReferenceReadNode && nt_kind(c->nt, v) != NK_NumberedReferenceReadNode &&
-           nt_kind(c->nt, v) != NK_StringNode && nt_kind(c->nt, v) != NK_InterpolatedStringNode &&
-           (nt_kind(c->nt, v) != NK_CallNode || strbuf_marked_yields_handle(c, v))) {
-    /* A demanded builtin can still emit bytes. Take its handle without
-       changing how the call is emitted under the demand. */
-    if (repr_handle_apart(rpv) && nt_kind(c->nt, v) == NK_CallNode &&
-        cplan_user(c, v).dispatch == CP_NONE) {
-      str_new_handle_open(b);
-      emit_expr(c, v, b);
-      str_new_handle_close(b);
-    }
-    else emit_expr(c, v, b);
-  }
-  /* a box written to the slot: its nil is the slot's NULL (a String? slot
-     takes nil), and only another value takes the String argument's strict
-     conversion (#9278) */
-  else if (rpv.as_ty == TY_STRBUF && emit_strbuf_boxed_store(c, v, b)) { }
-  else if (rpv.as_ty == TY_STRBUF) {
-    int sv = view_push(c, v, TY_STRING);
-    Buf e; memset(&e, 0, sizeof e);
-    emit_str_expr(c, v, &e);
-    strbuf_new_of_text(c, v, e.p, b);
-    free(e.p);
-    view_pop(c, sv);
-  }
   /* a mutator on a narrowed box answers that box: its
      handle (strbuf_narrowed_box_mutator) */
   else if (strbuf_narrowed_box_mutator(c, v)) {
@@ -2027,7 +1970,7 @@ void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b) {
   free(pre.p);
 }
 /* The value a generated Struct or Data constructor or an attribute writer
-   stores into a String ivar slot (TY_STRBUF), which no `@iv = v` of the
+   stores into a String ivar slot (sp_String *), which no `@iv = v` of the
    program writes: what a write into a slot of that kind hands it
    (emit_strbuf_value). */
 void emit_strbuf_ivar_store(Compiler *c, int v, Buf *b) {
@@ -2284,9 +2227,9 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     /* a typed local assigned an unresolved call (the gate's raise-all token):
        coerce the sp_RbVal token to the slot type (`k = yield rec` where the
        yield is unresolvable, into an sp_int k). A non-token RHS emits raw. */
-    emit_unresolved_coerced(c, v, repr_slot_ty(c, lv), b);
+    emit_unresolved_coerced(c, v, lv->type, b);
   }
-  else if (lv) emit_coerce(c, v, repr_slot_ty(c, lv), CO_HOLD, "a local variable write", b);
+  else if (lv) emit_coerce(c, v, lv->type, CO_HOLD, "a local variable write", b);
   else emit_expr(c, v, b);
   buf_puts(b, ";\n");
 }
@@ -3044,7 +2987,9 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
   const char *op = nt_str(nt, id, "binary_operator");
   int v = nt_ref(nt, id, "value");
   LocalVar *lv = scope_local(comp_scope_of(c, id), nm);
-  TyKind t = lv ? repr_slot_ty(c, lv) : TY_UNKNOWN;
+  Repr lr = lv ? repr_of_slot(c, lv) : (Repr){ .as_ty = TY_UNKNOWN };
+  TyKind t = lr.as_ty;
+  int t_h = lr.handle;
   emit_indent(b, indent);
 
   /* Whether the slot lives in a cell (captured by a proc) only decides how it
@@ -3064,7 +3009,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
      that String holds by then. An RHS that changes s in place (`s += (s <<
      "zz"; "c")`) has to run before s is read; one that rebinds s reads it
      first (cap, lv_op_assign_src). */
-  if (t == TY_STRING && (is_plus_op(op))) {
+  if (t == TY_STRING && !t_h && (is_plus_op(op))) {
     if (!cap && subtree_reads_local(nt, v, nm)) {
       int tr = ++g_tmp;
       buf_printf(b, "%s = ", lval);
@@ -3088,7 +3033,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
      name keeps the old one. An RHS that runs code may append to the old
      String through another name (`t << ...`) or rebind s: the handle is
      taken first and its bytes read after the RHS ran. */
-  if (t == TY_STRBUF && is_plus_op(op) && repr_of_slot(c, lv).handle) {
+  if (t == TY_STRING && is_plus_op(op) && t_h) {
     /* String#+ through sp_str_plus: a nil local (a NULL handle) raises
        its NoMethodError and a nil operand String's TypeError, once the
        operand has run, as CRuby raises them */
@@ -5642,12 +5587,7 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
     emit_unbox_text(c, rt, boxed.p, &le);
     free(boxed.p);
   }
-  else if (rt == TY_STRBUF) {
-    buf_puts(&le, "SP_STR_HDL(");
-    emit_expr(c, last, &le);
-    buf_puts(&le, ")");
-  }
-  else if (rt == TY_STRING && (lt == TY_STRBUF || logic_value_handle(c, last))) {
+  else if (rt == TY_STRING && logic_value_handle(c, last)) {
     buf_puts(&le, g_one_held ? "SP_STR_BC(" : "SP_STR_B(");
     emit_expr(c, last, &le);
     buf_puts(&le, ")");
@@ -5669,7 +5609,8 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
 static void emit_pm_typed_assign(Compiler *c, Scope *sc, const char *lnm,
                                  const char *boxed, Buf *b, int indent) {
   LocalVar *lv = sc ? scope_local(sc, lnm) : NULL;
-  TyKind ty = lv ? repr_slot_ty(c, lv) : TY_POLY;
+  Repr lr = lv ? repr_of_slot(c, lv) : (Repr){ .as_ty = TY_POLY };
+  TyKind ty = lr.as_ty;
   emit_indent(b, indent); pm_bind_lhs_scope(c, sc, lnm, b);
   switch (ty) {
   case TY_INT: case TY_FLOAT:    /* a slot that holds its nil takes the oint */
@@ -5680,7 +5621,10 @@ static void emit_pm_typed_assign(Compiler *c, Scope *sc, const char *lnm,
   case TY_STR_ARRAY:             buf_printf(b, "(sp_StrArray *)(%s).v.p", boxed); break;
   /* the slice keeps the scrutinee's kind, which may be a typed array */
   case TY_POLY_ARRAY:            buf_printf(b, "sp_poly_to_a_arr(%s)", boxed); break;
-  case TY_STRING:                buf_printf(b, "sp_poly_unbox_s(%s)", boxed); break;
+  case TY_STRING:
+    if (lr.handle) emit_unbox_nilable_text_h(c, TY_STRING, 1, boxed, b);
+    else buf_printf(b, "sp_poly_unbox_s(%s)", boxed);
+    break;
   case TY_POLY: case TY_UNKNOWN: buf_puts(b, boxed); break;
   default:                       emit_unbox_nilable_text(c, ty, boxed, b); break;
   }
@@ -7528,14 +7472,15 @@ static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   LocalVar *wp = ws->nparams == 1 ? scope_local(ws, ws->pnames[0]) : NULL;
   /* a parameter the case subject alone typed (infer_block_params) takes it
      as it is */
-  TyKind wp_st = wp ? repr_slot_ty(c, wp) : TY_UNKNOWN;
-  int raw = wp && wp_st == pt && pt != TY_POLY;
+  Repr wpr = wp ? repr_of_slot(c, wp) : (Repr){ .as_ty = TY_UNKNOWN };
+  TyKind wp_st = wpr.as_ty;
+  int raw = wp && wp_st == pt && !wpr.handle && pt != TY_POLY;
   /* (one representation: a String subject goes to a String parameter of
      the other face through SP_STR_HDL / SP_STR_B) */
   const char *face = NULL;
   if (wp && !raw && (ty_is_string(pt)) &&
       (ty_is_string(wp_st))) {
-    face = wp_st == TY_STRBUF ? "SP_STR_HDL" : "SP_STR_B";
+    face = wpr.handle ? "SP_STR_HDL" : "SP_STR_B";
     raw = 1;
   }
   /* an answer that is an object or nil (`x.size > 2 ? x : nil`) is true
@@ -8459,7 +8404,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
                an Array. Passing the array pointer to sp_str_eq did not even
                typecheck; evaluate the arm for its effects and answer false. */
             TyKind wat = comp_ntype(c, conds[j]);
-            if (wat != TY_STRING && wat != TY_STRBUF && wat != TY_POLY && wat != TY_UNKNOWN) {
+            if (wat != TY_STRING && wat != TY_POLY && wat != TY_UNKNOWN) {
               /* ...save an object whose class has its own ===, which may */
               if (!emit_when_user_eq(c, conds[j], t, pt, b)) {
                 buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
@@ -8680,7 +8625,7 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
        is the handle of either side (logic_value_handle) though the chain is
        typed bytes; assigned as it was, the handle sat in the bytes slot and
        the C did not compile */
-    else if (rt == TY_STRING && (lt == TY_STRBUF || logic_value_handle(c, tail))) {
+    else if (rt == TY_STRING && logic_value_handle(c, tail)) {
       buf_puts(&val, g_one_held ? "SP_STR_BC(" : "SP_STR_B(");
       emit_expr(c, tail, &val);
       buf_puts(&val, ")");
@@ -8690,12 +8635,7 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
   else buf_puts(&val, rt == TY_POLY ? "sp_box_nil()" : res_zero(c, rt, res_o));
   g_pre = sv_pre;
   buf_drain_to(&pre, b);
-  /* (one-String mode: a handle result takes the arm's String in either
-     face) */
-  int hdl = rt == TY_STRBUF && n > 0;
-  buf_printf(b, hdl ? "_cr%d = SP_STR_HDL(" : "_cr%d = ", cr);
-  buf_puts(b, val.p ? val.p : "");
-  buf_puts(b, hdl ? "); " : "; ");
+  buf_printf(b, "_cr%d = %s; ", cr, val.p ? val.p : "");
   free(val.p);
 }
 
@@ -8863,7 +8803,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
           /* an arm of another type can never be `===` a String (see the sibling
              arm above): evaluate it and answer false */
           TyKind wat2 = comp_ntype(c, conds[j]);
-          if (wat2 != TY_STRING && wat2 != TY_STRBUF && wat2 != TY_POLY && wat2 != TY_UNKNOWN) {
+          if (wat2 != TY_STRING && wat2 != TY_POLY && wat2 != TY_UNKNOWN) {
             if (!emit_when_user_eq(c, conds[j], t, pt, b)) {
               buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
             }
@@ -10029,18 +9969,6 @@ static void hc_bounded_index(Compiler *c, int prev, int pred, int body, HcRegion
   if (!r->bic || !r->bac) { free(r->bic); free(r->bac); r->bic = r->bac = NULL; r->bi = r->ba = NULL; }
 }
 
-/* A box stored into a shared String slot (a variable's or an ivar's
-   write, which can hold nil): its nil is the slot's NULL, and only
-   another value takes a String argument's strict conversion, as
-   str_handle_new does (#9278). 0 for a value that is not boxed. */
-static int emit_strbuf_boxed_store(Compiler *c, int v, Buf *b) {
-  if (repr_of(c, v).kind != RK_BOXED) return 0;
-  int t = ++g_tmp;
-  buf_puts(b, "({ ");
-  t = hold_operand(c, v, TY_POLY, 0, t, 1, " ", b);
-  buf_printf(b, "sp_poly_nil_p(_t%d) ? (sp_String *)NULL : SP_STR_HDL(sp_poly_arg_str_chk(_t%d)); })", t, t);
-  return 1;
-}
 /* An Integer or Float value with its nil (an sp_oint / sp_ofloat text) into
    the ivar whose C lvalue is lhs: a field (`<obj>->iv_<name>`) takes the
    value and keeps its nil bit in step; a class-level or top-level ivar is a
@@ -12031,7 +11959,7 @@ static int struct_ret_unboxes(TyKind t) {
   const TyTraits *tr = ty_traits_of(t);
   return tr && tr->struct_valued && tr->unbox;
 }
-static void emit_unbox_ret_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
+static void emit_unbox_ret_text_h(Compiler *c, TyKind t, int t_h, const char *expr, Buf *b) {
   /* When the slot being narrowed into is a SEEDED return, the narrowing is the
      moment the seed's truth becomes checkable, so it carries the assertion --
      a no-op macro without -DSP_RBS_CHECK (#3412). g_ret_seeded is set for the
@@ -12065,12 +11993,15 @@ static void emit_unbox_ret_text(Compiler *c, TyKind t, const char *expr, Buf *b)
     const char *cn = c_type_name(t);
     if (t == TY_STRING || ty_is_object(t) || (cn && cn[0] && cn[strlen(cn) - 1] == '*') ||
         struct_ret_unboxes(t))
-      emit_unbox_text(c, t, v, b);
+      emit_unbox_text_h(c, t, t_h, v, b);
     else buf_puts(b, v);
     break;
   }
   }
   free(val.p);
+}
+static void emit_unbox_ret_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
+  emit_unbox_ret_text_h(c, t, 0, expr, b);
 }
 static void emit_unbox_node(Compiler *c, TyKind t, int node, Buf *b) {
   Buf src; memset(&src, 0, sizeof src);
@@ -12091,14 +12022,14 @@ static void emit_string_return_value(Compiler *c, int node, Buf *b) {
   int inline_yield = nt_kind(c->nt, node) == NK_YieldNode && g_block_id >= 0 &&
                      !g_current_scope_is_lowered && !g_yield_proc_ref;
   if (!arg_ran_first(node, 0) && (inline_yield || is_block_call(c, node))) {
-    emit_block_invoke(c, node, b, 0, 1, TY_STRBUF);
+    emit_block_invoke_h(c, node, b, 0, 1, TY_STRING, 1);
   }
   /* A yield uses the current block's returned object. Its node's
      settled type can describe a different call site's block. */
   else if (source.kind == RK_BOXED || nt_kind(c->nt, node) == NK_YieldNode) {
     Buf box = {0};
     emit_boxed(c, node, &box);
-    emit_unbox_ret_text(c, TY_STRBUF, box.p, b);
+    emit_unbox_ret_text_h(c, TY_STRING, 1, box.p, b);
     free(box.p);
   }
   else if (ty_is_nil_void_or_unknown(source.ty)) {
@@ -12111,7 +12042,7 @@ static void emit_string_return_value(Compiler *c, int node, Buf *b) {
   else {
     Buf box = {0};
     emit_boxed(c, node, &box);
-    emit_unbox_ret_text(c, TY_STRBUF, box.p, b);
+    emit_unbox_ret_text_h(c, TY_STRING, 1, box.p, b);
     free(box.p);
   }
 }
@@ -12585,7 +12516,7 @@ static int same_pr_label(const char *a, const char *b) {
 static void ensure_note_oret(EnsureCtx *ctx) {
   if (ctx->oret) return;
   ctx->oret = 1;
-  ctx->oret_label = g_method_pr_label; ctx->oret_var = g_method_pr_var; ctx->oret_ty = g_ret_type;
+  ctx->oret_label = g_method_pr_label; ctx->oret_var = g_method_pr_var; ctx->oret_ty = g_ret_type; ctx->oret_h = g_ret_handle;
   ctx->oret_exc = g_method_pr_exc_depth; ctx->oret_ens = g_method_pr_ensure_depth; ctx->oret_rsc = g_method_pr_rescue_depth;
 }
 static void emit_return_deferred(Compiler *c, const int *a, int n, Buf *b, int indent) {
@@ -12614,7 +12545,7 @@ static void emit_return_deferred(Compiler *c, const int *a, int n, Buf *b, int i
       /* the FRAME's slot type, not g_ret_type: see EnsureCtx.retv_ty */
       else if (ctx->retv_ty == TY_POLY && repr_of(c, a[0]).kind != RK_BOXED) emit_boxed(c, a[0], b);
       else if (oint_kind(ctx->retv_ty) && ctx->retv_o) emit_oint_expr(c, a[0], ctx->retv_ty, b);
-      else if (ctx->retv_ty == TY_STRBUF) emit_string_return_value(c, a[0], b);
+      else if (ctx->retv_h) emit_string_return_value(c, a[0], b);
       else {
         /* a subclass through an ancestor-typed slot, as the flat return
            casts it (#3418, #8204) */
@@ -12708,7 +12639,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
         TyKind r0 = ret_arg_ntype(c, a[0]);
         /* (--share-strings: an inlined call read as the handle holds the
            handle its `return` answers, as its tail does) */
-        if (g_ret_type == TY_STRBUF) emit_string_return_value(c, a[0], b);
+        if (g_ret_handle) emit_string_return_value(c, a[0], b);
         else if (g_ret_type == TY_POLY && r0 != TY_POLY) emit_boxed(c, a[0], b);
         else if (emit_ret_hash_widen_conv(c, g_ret_type, r0, a[0], b)) { }
         else if (emit_ret_poly_array_conv(c, g_ret_type, r0, a[0], b)) { }
@@ -12807,9 +12738,9 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "{ ");
     /* a method answering an oint returns the value with its nil */
     if (g_ret_oint && oint_kind(g_ret_type)) buf_puts(b, oint_ctype(g_ret_type));
-    else emit_ctype(c, g_ret_type == TY_UNKNOWN ? TY_INT : g_ret_type, b);
+    else emit_ctype_h(c, g_ret_type == TY_UNKNOWN ? TY_INT : g_ret_type, g_ret_handle, b);
     buf_printf(b, " _t%d = ", tr);
-    if (g_ret_type == TY_STRBUF) emit_string_return_value(c, a[0], b);
+    if (g_ret_handle) emit_string_return_value(c, a[0], b);
     else if (g_ret_oint && oint_kind(g_ret_type)) emit_oint_expr(c, a[0], g_ret_type, b);
     else if (g_ret_type == TY_POLY && r0 != TY_POLY) emit_boxed(c, a[0], b);
     else if (emit_ret_hash_widen_conv(c, g_ret_type, r0, a[0], b)) { }
@@ -12865,7 +12796,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     }
     buf_puts(b, "return ");
     TyKind r0 = ret_arg_ntype(c, a[0]);
-    if (g_ret_type == TY_STRBUF) emit_string_return_value(c, a[0], b);
+    if (g_ret_handle) emit_string_return_value(c, a[0], b);
     else if (g_ret_type == TY_POLY && r0 != TY_POLY) emit_boxed(c, a[0], b);
     else if (emit_ret_hash_widen_conv(c, g_ret_type, r0, a[0], b)) { }
     else if (emit_ret_poly_array_conv(c, g_ret_type, r0, a[0], b)) { }
@@ -13466,8 +13397,10 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
      first, as it would be where it was written */
   if (self && self->oret) {
     const char *sl = g_method_pr_label, *sv = g_method_pr_var;
-    TyKind st = g_ret_type; int se = g_method_pr_exc_depth, sn = g_method_pr_ensure_depth, sr = g_method_pr_rescue_depth;
-    g_method_pr_label = self->oret_label; g_method_pr_var = self->oret_var; g_ret_type = self->oret_ty;
+    TyKind st = g_ret_type; int sth = g_ret_handle;
+    int se = g_method_pr_exc_depth, sn = g_method_pr_ensure_depth, sr = g_method_pr_rescue_depth;
+    g_method_pr_label = self->oret_label; g_method_pr_var = self->oret_var;
+    g_ret_type = self->oret_ty; g_ret_handle = self->oret_h;
     g_method_pr_exc_depth = self->oret_exc; g_method_pr_ensure_depth = self->oret_ens; g_method_pr_rescue_depth = self->oret_rsc;
     buf_printf(b, "if (_retf%d == 2) { ", eid);
     /* the frame's slot is typed for its own funnel (an inlined yielding
@@ -13478,22 +13411,22 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
                (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY);
     if (conv) {
       char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);
-      emit_ctype(c, self->oret_ty, b);
+      emit_ctype_h(c, self->oret_ty, self->oret_h, b);
       buf_printf(b, " _rvo%d = ", eid);
       if (self->oret_ty == TY_POLY) {
         if (oint_kind(self->retv_ty) && self->retv_o) buf_printf(b, "%s(%s)", oint_box(self->retv_ty), rv);
         else emit_boxed_text(c, self->retv_ty, rv, b);
       }
-      else emit_unbox_text(c, self->oret_ty, rv, b);
+      else emit_unbox_text_h(c, self->oret_ty, self->oret_h, rv, b);
       buf_puts(b, "; { ");
-      emit_ctype(c, self->oret_ty, b);
+      emit_ctype_h(c, self->oret_ty, self->oret_h, b);
       buf_printf(b, " _retv%d = _rvo%d; ", eid, eid);
     }
     emit_ensure_return_1(c, eid, has_retval, b, indent);
     if (conv) buf_puts(b, "}");
     buf_puts(b, "}\n");
     emit_indent(b, indent);
-    g_method_pr_label = sl; g_method_pr_var = sv; g_ret_type = st;
+    g_method_pr_label = sl; g_method_pr_var = sv; g_ret_type = st; g_ret_handle = sth;
     g_method_pr_exc_depth = se; g_method_pr_ensure_depth = sn; g_method_pr_rescue_depth = sr;
   }
   emit_ensure_return_1(c, eid, has_retval, b, indent);
@@ -13624,21 +13557,21 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
       if (oint_kind(g_ret_type) && g_ret_oint)
         buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_ret_type), eid, oint_nil(g_ret_type));
       else {
-        emit_ctype(c, g_ret_type, b);
+        emit_ctype_h(c, g_ret_type, g_ret_handle, b);
         if (ty_is_object(g_ret_type) && comp_ty_value_obj(c, g_ret_type))
           buf_printf(b, " _retv%d = (sp_%s){0};", eid, c->classes[ty_object_class(g_ret_type)].c_name);
         else
           buf_printf(b, " _retv%d = %s;", eid, default_value_from_compiler(c, g_ret_type));
       }
-      if (ty_gc_rootable(c, g_ret_type)) {
+      if (g_ret_handle || ty_gc_rootable(c, g_ret_type)) {
         char rn[24]; snprintf(rn, sizeof rn, "_retv%d", eid);
-        buf_puts(b, " "); emit_gc_root_var(c, g_ret_type, rn, b);
+        buf_puts(b, " "); emit_gc_root_var_h(c, g_ret_type, g_ret_handle, rn, b);
       }
       buf_puts(b, "\n");
     }
     g_ensure_stack[g_ensure_depth++] = (EnsureCtx){
       .lid = eid, .has_retval = has_retval, .exc_base = g_exc_frame_depth,
-      .retv_ty = g_ret_type, .rescue_base = g_rescue_save_depth,
+      .retv_ty = g_ret_type, .retv_h = g_ret_handle, .rescue_base = g_rescue_save_depth,
       .retv_o = g_ret_oint, .pr_track = 1, .pr_label = g_method_pr_label
     };
     /* Wrap body/else in a block scope so goto _ensure<eid> never jumps past an
@@ -13806,7 +13739,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       /* a number slot holding its nil beside the value is the oint */
       if (oint_kind(g_ret_type) && g_ret_oint) buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_ret_type), eid, oint_nil(g_ret_type));
       else {
-      emit_ctype(c, g_ret_type, b);
+      emit_ctype_h(c, g_ret_type, g_ret_handle, b);
       /* a by-value object class is a bare struct: default_value's NULL is
          ill-typed C there */
       if (ty_is_object(g_ret_type) && comp_ty_value_obj(c, g_ret_type))
@@ -13816,14 +13749,14 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       }
       /* the deferred value waits in the slot while the ensure body runs,
          which may allocate */
-      if (ty_gc_rootable(c, g_ret_type)) {
+      if (g_ret_handle || ty_gc_rootable(c, g_ret_type)) {
         char rn[24]; snprintf(rn, sizeof rn, "_retv%d", eid);
-        buf_puts(b, " "); emit_gc_root_var(c, g_ret_type, rn, b);
+        buf_puts(b, " "); emit_gc_root_var_h(c, g_ret_type, g_ret_handle, rn, b);
       }
       buf_puts(b, "\n");
     }
     g_ensure_stack[g_ensure_depth++] = (EnsureCtx){ .lid = eid, .has_retval = has_retval, .exc_base = g_exc_frame_depth,
-                                                    .retv_ty = g_ret_type, .rescue_base = g_rescue_save_depth,
+                                                    .retv_ty = g_ret_type, .retv_h = g_ret_handle, .rescue_base = g_rescue_save_depth,
                                                     .retv_o = g_ret_oint, .pr_track = 1, .pr_label = g_method_pr_label };
 
     /* retry in the rescue restarts the body; the ensure runs only when the
@@ -14782,7 +14715,7 @@ int boxed_writer_attr_wins(Compiler *c, int k, const char *base) {
    else the field the attr writer stores (w->ivt, w->iv). A fresh value (a
    new typed Array nothing else holds, emit_boxed_writer_arms) is taken
    lifted where the parameter or field is the general Array. */
-typedef struct { int attr, mi, def_class, api, iv; TyKind pt, ivt; } WriterArm;
+typedef struct { int attr, mi, def_class, api, iv, pt_h, ivt_h; TyKind pt, ivt; } WriterArm;
 static int writer_arm_of(Compiler *c, int k, const char *base, TyKind at, int fresh, WriterArm *w) {
   *w = (WriterArm){ .api = -1, .iv = -1, .pt = TY_POLY, .ivt = at };
   w->attr = boxed_writer_of(c, k, base, &w->mi, &w->def_class);
@@ -14792,7 +14725,11 @@ static int writer_arm_of(Compiler *c, int k, const char *base, TyKind at, int fr
     w->api = arm_arg_param(c, arm);
     if (w->api >= 0 && arm->pnames && arm->pnames[w->api]) {
       LocalVar *pl = scope_local(arm, arm->pnames[w->api]);
-      w->pt = (pl && pl->type != TY_UNKNOWN) ? repr_slot_ty(c, pl) : TY_POLY;
+      if (pl && pl->type != TY_UNKNOWN) {
+        Repr pr = repr_of_slot(c, pl);
+        w->pt = pr.as_ty;
+        w->pt_h = pr.handle;
+      }
     }
     /* Skip a class whose PARAMETER cannot take this concrete value -- the
        attr arm below has had this skip all along, and the method arm did
@@ -14806,12 +14743,12 @@ static int writer_arm_of(Compiler *c, int k, const char *base, TyKind at, int fr
     TyKind pt = w->pt;
     if (fresh && pt == TY_POLY_ARRAY) return 1;
     return !(at != pt && !ty_is_untyped(at) && !ty_is_untyped(pt) &&
-             !(ty_is_numeric(at) && ty_is_numeric(pt)) && !(at == TY_STRBUF && pt == TY_STRING) &&
-             !(at == TY_STRING && pt == TY_STRBUF));
+             !(ty_is_numeric(at) && ty_is_numeric(pt)));
   }
   char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", base);
   w->iv = comp_ivar_index(&c->classes[k], ivn);
-  w->ivt = w->iv >= 0 ? repr_ivar_ty(c->classes[k].ivar_types[w->iv]) : at;
+  w->ivt = w->iv >= 0 ? c->classes[k].ivar_types[w->iv] : at;
+  w->ivt_h = w->iv >= 0 && repr_ivar_is_handle(w->ivt);
   /* skip a class whose slot can't hold this concrete rhs (the runtime object
      isn't that class anyway): a raw assignment between mismatched C types
      would not compile. A slot typed as an ancestor of the rhs's class does
@@ -14821,7 +14758,7 @@ static int writer_arm_of(Compiler *c, int k, const char *base, TyKind at, int fr
      that holds a handle is wrapped as a new one.) */
   TyKind ivt = w->ivt;
   if (fresh && ivt == TY_POLY_ARRAY) return 1;
-  return !(at != ivt && at != TY_POLY && ivt != TY_POLY && !(at == TY_STRING && ivt == TY_STRBUF) &&
+  return !(at != ivt && at != TY_POLY && ivt != TY_POLY &&
            !slot_takes_subclass(c, ivt, at));
 }
 
@@ -14848,6 +14785,12 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
 void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
                             const char *objp, const char *src, TyKind at, int vnode,
                             int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b) {
+  emit_boxed_writer_arms_h(c, base, nm, objp, src, at, 0, vnode, box_tv, src_tv, native_answer, fresh, back_tv, b);
+}
+
+void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
+                              const char *objp, const char *src, TyKind at, int at_h, int vnode,
+                              int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b) {
   if (box_tv >= 0 && sp_streq(nm, "timeout=") && (!native_answer || at == TY_POLY)) {
     int tf = ++g_tmp;
     buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_t%d = (sp_File *)_t%d.v.p; ", tf, box_tv);
@@ -14881,13 +14824,15 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
        binding whose answer the temp can't hold keeps no arm. */
     if (box_tv >= 0 && !g_writer_arms_attr_only && c->classes[k].is_native_class && c->classes[k].instantiated) {
       TyKind ats[1] = { at }, mret;
+      unsigned char aths[1] = { (unsigned char)at_h };
+      int mret_h = 0;
       Buf cb;
-      if (poly_native_arm_call(c, k, nm, 1, &vnode, &src_tv, ats, box_tv, &cb, &mret)) {
+      if (poly_native_arm_call(c, k, nm, 1, &vnode, &src_tv, ats, aths, box_tv, &cb, &mret, &mret_h)) {
         if (!native_answer) buf_printf(b, " case %d: (void)%s; break;", k, cb.p);
-        else if (mret == at) buf_printf(b, " case %d: _t%d = %s; break;", k, src_tv, cb.p);
+        else if (mret == at && mret_h == at_h) buf_printf(b, " case %d: _t%d = %s; break;", k, src_tv, cb.p);
         else if (at == TY_POLY && !ty_is_unknown_or_void(mret)) {
           buf_printf(b, " case %d: _t%d = ", k, src_tv);
-          emit_boxed_text(c, mret, cb.p, b);
+          emit_boxed_text_h(c, mret, mret_h, cb.p, b);
           buf_puts(b, "; break;");
         }
         free(cb.p);
@@ -14911,10 +14856,10 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
       int api = wa.api;
       /* (a String held as its handle, boxed_writer_holds_handle, is read
          for a String parameter) */
-      int hread = at == TY_STRBUF && pt == TY_STRING;
+      int hread = at_h && pt == TY_STRING && !wa.pt_h;
       /* (a String into a parameter the writer changes in place, a handle:
          wrapped, as a call's argument is) */
-      int wrap = at == TY_STRING && pt == TY_STRBUF;
+      int wrap = !at_h && at == TY_STRING && wa.pt_h;
       /* (a parameter that holds its nil takes the value as its oint, nil
          and all: handed the bare number, the writer's C call did not
          compile) */
@@ -14931,7 +14876,7 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
       else if (hread) buf_printf(&vb, "sp_strbuf_read(%s)", src);
       else if (wrap) buf_printf(&vb, "SP_STR_HDL(%s)", src);
       else if (pt == TY_POLY && !ty_is_untyped(at)) emit_boxed_text(c, at, src, &vb);
-      else if (at == TY_POLY && !ty_is_untyped(pt)) emit_unbox_text(c, pt, src, &vb);
+      else if (at == TY_POLY && !ty_is_untyped(pt)) emit_unbox_text_h(c, pt, wa.pt_h, src, &vb);
       else buf_puts(&vb, src);
       char selfp[160];
       snprintf(selfp, sizeof selfp, "((sp_%s *)%s)", c->classes[wmdc].c_name, objp);
@@ -14940,7 +14885,7 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
       char raise[640];
       if (emit_arm_args_text(c, kmi, selfp, &val, 1, &pre, &args, NULL, raise, sizeof raise)) {
         buf_printf(b, " case %d: { ", k);
-        if (hread || wrap || (pt == TY_POLY && at == TY_STRING)) emit_writer_arm_src_root(at, src, b);
+        if (hread || wrap || (pt == TY_POLY && at == TY_STRING && !at_h)) emit_writer_arm_src_root(at, src, b);
         buf_printf(b, "%s%s(%s%s); break; }", pre.p ? pre.p : "",
                    mc_method(c, arm), selfp, args.p ? args.p : "");
       }
@@ -14977,14 +14922,14 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
       free(lit.p);
     }
     /* (a String into a field that holds a handle, wrapped as a new one) */
-    int hwrap = at == TY_STRING && ivt == TY_STRBUF;
+    int hwrap = !at_h && at == TY_STRING && wa.ivt_h;
     /* (a value that allocates is stored as a statement of its own, which
        the write barrier follows: wrapped beside the store, the barrier ran
        before the allocation, whose collection dropped its record; a boxed
        String unboxed into a handle field is wrapped in a new handle) */
     int flift = fresh && (ivt == TY_POLY || ivt == TY_POLY_ARRAY);
     int alloc_store = hwrap || flift ||
-                      (at == TY_POLY && ivt == TY_STRBUF);
+                      (at == TY_POLY && wa.ivt_h);
     buf_printf(b, " case %d: %s", k, alloc_store ? "{ " : "");
     if (alloc_store) emit_writer_arm_src_root(at, src, b);
     size_t on = strlen(c->classes[k].c_name) + strlen(objp) + 16;
@@ -15004,7 +14949,7 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
     }
     else if (flift) emit_writer_arm_lifted(c, at, ivt, src, back_tv, b);
     else if (ivt == TY_POLY && at != TY_POLY) emit_boxed_text(c, at, src, b);
-    else if (at == TY_POLY && ivt != TY_POLY) emit_unbox_text(c, ivt, src, b);
+    else if (at == TY_POLY && ivt != TY_POLY) emit_unbox_text_h(c, ivt, wa.ivt_h, src, b);
     else if (hwrap) buf_printf(b, "SP_STR_HDL(%s)", src);
     else { emit_obj_upcast_prefix(c, ivt, at, b); buf_puts(b, src); }
     /* and its assigned mark (ivar_set_mark) */
@@ -15237,11 +15182,14 @@ static int masgn_hold_allocates(Compiler *c, int id) {
 }
 /* The root push for a temp, after the `;` of the statement that set it, when
    `emit_gc_root_tmp` has one for the type. */
-static void masgn_root(Compiler *c, TyKind t, int tmp, Buf *b) {
+static void masgn_root_h(Compiler *c, TyKind t, int t_h, int tmp, Buf *b) {
   Buf rb; memset(&rb, 0, sizeof rb);
-  emit_gc_root_tmp(c, t, tmp, &rb);
+  emit_gc_root_tmp_h(c, t, t_h, tmp, &rb);
   if (rb.p && rb.p[0]) buf_printf(b, " %s", rb.p);
   free(rb.p);
+}
+static void masgn_root(Compiler *c, TyKind t, int tmp, Buf *b) {
+  masgn_root_h(c, t, 0, tmp, b);
 }
 /* Where an instance-variable target of a multiple assignment lives, as the
    single write's home is (holder_ivar_side): the field of self in an
@@ -15274,7 +15222,7 @@ static int masgn_slot_boxes(Compiler *c, int id, const int *lefts, int ln, int v
   if (k == NK_InstanceVariableTargetNode) {
     HolderRef h;
     int ix = masgn_ivar_home(c, lefts[vi], &h) ? comp_ivar_index(&c->classes[h.cid], nm) : -1;
-    return ix < 0 || repr_ivar_ty(c->classes[h.cid].ivar_types[ix]) != vt;
+    return ix < 0 || c->classes[h.cid].ivar_types[ix] != vt;
   }
   return 1;
 }
@@ -15282,18 +15230,23 @@ static int masgn_slot_boxes(Compiler *c, int id, const int *lefts, int ln, int v
    store takes it: boxed for a poly slot, an Integer for an Array's index, a
    hash's key as its kind keys. The part is emitted whole first, so what it
    hoists lands before the declaration. */
-static int masgn_hoist_part(Compiler *c, int node, TyKind t, Buf *hb) {
+static int masgn_hoist_part_h(Compiler *c, int node, TyKind t, int t_h, Buf *hb) {
   Buf eb; memset(&eb, 0, sizeof eb);
   if (t == TY_POLY) emit_boxed(c, node, &eb);
   else if (t == TY_INT) emit_int_expr(c, node, &eb);
+  else if (t_h && t == TY_STRING) emit_strbuf_handle_of(c, node, &eb);
   else emit_expr_face(c, node, t, &eb);
   int tmp = ++g_tmp;
   emit_indent(hb, g_indent);
-  emit_ctype(c, t, hb);
+  emit_ctype_h(c, t, t_h, hb);
   buf_printf(hb, " _t%d = %s;", tmp, eb.p ? eb.p : ""); free(eb.p);
-  masgn_root(c, t, tmp, hb);
+  if (t_h && t == TY_STRING) buf_printf(hb, " SP_GC_ROOT(_t%d);", tmp);
+  else masgn_root(c, t, tmp, hb);
   buf_puts(hb, "\n");
   return tmp;
+}
+static int masgn_hoist_part(Compiler *c, int node, TyKind t, Buf *hb) {
+  return masgn_hoist_part_h(c, node, t, 0, hb);
 }
 /* The frozen guard a single ivar write makes, on a line of its own, when the
    class has one; the guard's text ends in the separator an inline caller
@@ -15381,7 +15334,7 @@ static int masgn_writer_takes_nil(Compiler *c, int tgt) {
   TyKind ivt = ix >= 0 ? c->classes[wcls].ivar_types[ix] : TY_UNKNOWN;
   return ix < 0 || ivt == TY_POLY || (oint_kind(ivt) && ivar_has_nilbit(c, wcls, ix));
 }
-static int masgn_index_writer(Compiler *c, TyKind rt, int *cdef, TyKind *kt);
+static int masgn_index_writer(Compiler *c, TyKind rt, int *cdef, TyKind *kt, int *kt_h);
 /* The class holding class variable `nm` that multiple assignment `id`
    stores into, in the method or the class body being emitted
    (holder_cvar_owner); -1 at main's top level, where infer_cvar_types
@@ -15420,7 +15373,7 @@ static int masgn_target_takes_nil(Compiler *c, int id, int tgt) {
     }
     if (ty_is_hash(rt)) return ty_hash_val(rt) == TY_POLY;
     if (ty_is_object(rt)) {
-      int wmi = masgn_index_writer(c, rt, NULL, NULL);
+      int wmi = masgn_index_writer(c, rt, NULL, NULL, NULL);
       const LocalVar *vp = wmi >= 0 && c->scopes[wmi].nparams >= 2 ? scope_local(&c->scopes[wmi], c->scopes[wmi].pnames[1]) : NULL;
       return !vp || vp->type == TY_POLY || slot_is_oint(vp);
     }
@@ -15451,7 +15404,7 @@ static int masgn_elem_temp(Compiler *c, int id, int tgt, TyKind st, TyKind elem,
   snprintf(out, on, "_t%d", tv);
   return tv;
 }
-static void masgn_conv(Compiler *c, int id, TyKind st, TyKind vt, const char *val, Buf *b) {
+static void masgn_conv_h(Compiler *c, int id, TyKind st, int st_h, TyKind vt, int vt_h, const char *val, Buf *b) {
   /* an element held with its nil beside it boxes as that oint */
   int on = masgn_oint_temp(val);
   if (on >= 0 && st == TY_POLY && oint_kind(vt)) { buf_printf(b, "%s(_t%do)", oint_box(vt), on); return; }
@@ -15464,8 +15417,11 @@ static void masgn_conv(Compiler *c, int id, TyKind st, TyKind vt, const char *va
      unboxes it (#3458) */
   else if (vt == TY_POLY && st == TY_INT) buf_printf(b, "sp_poly_to_i(%s)", val);
   else if (vt == TY_POLY && st == TY_FLOAT) buf_printf(b, "sp_poly_to_f(%s)", val);
-  else if (vt == TY_POLY && !ty_is_untyped(st)) emit_unbox_text(c, st, val, b);
-  else emit_coerce_text(c, id, vt, st, CO_HOLD, val, "a multiple assignment's target", b);
+  else if (vt == TY_POLY && !ty_is_untyped(st)) emit_unbox_text_h(c, st, st_h, val, b);
+  else emit_coerce_text_h(c, id, vt, vt_h, st, st_h, CO_HOLD, val, "a multiple assignment's target", b);
+}
+static void masgn_conv(Compiler *c, int id, TyKind st, TyKind vt, const char *val, Buf *b) {
+  masgn_conv_h(c, id, st, 0, vt, 0, val, b);
 }
 /* Is a typed Array of Integers, Floats or Strings into general Array slot
    st a widening? The store converts the element, as a plain write does a
@@ -15476,10 +15432,10 @@ static int masgn_widens_array(TyKind st, TyKind vt) {
 }
 /* masgn_conv into a user writer's parameter: one that holds its nil takes
    the element's oint */
-static void masgn_conv_param(Compiler *c, int id, const LocalVar *p, TyKind vt, const char *val, Buf *b) {
-  TyKind st = p ? repr_slot_ty(c, p) : vt;
-  if (p && slot_is_oint(p)) masgn_conv_o(c, st, vt, val, b);
-  else masgn_conv(c, id, st, vt, val, b);
+static void masgn_conv_param(Compiler *c, int id, const LocalVar *p, TyKind vt, int vt_h, const char *val, Buf *b) {
+  Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = vt, .handle = vt_h };
+  if (p && slot_is_oint(p)) masgn_conv_o(c, pr.as_ty, vt, val, b);
+  else masgn_conv_h(c, id, pr.as_ty, pr.handle, vt, vt_h, val, b);
 }
 /* A tuple element with no value of its own (nil, or a call that answers
    none): its temp holds a boxed nil, and a typed slot takes its own nil. */
@@ -15490,12 +15446,14 @@ static int masgn_nil_el(Compiler *c, int el) {
 /* The `[]=` of an object receiver type taking a key and a value (the
    plan's, cplan_index_writer): its method scope, the class defining it and
    its key parameter's type; -1 when none. */
-static int masgn_index_writer(Compiler *c, TyKind rt, int *cdef, TyKind *kt) {
+static int masgn_index_writer(Compiler *c, TyKind rt, int *cdef, TyKind *kt, int *kt_h) {
   int wmi = cplan_index_writer(c, ty_object_class(rt), cdef);
   if (wmi < 0) return -1;
-  if (kt) {
+  if (kt || kt_h) {
     LocalVar *kp = scope_local(&c->scopes[wmi], c->scopes[wmi].pnames[0]);
-    *kt = kp ? repr_slot_ty(c, kp) : TY_UNKNOWN;
+    Repr kr = kp ? repr_of_slot(c, kp) : (Repr){ .as_ty = TY_UNKNOWN };
+    if (kt) *kt = kr.as_ty;
+    if (kt_h) *kt_h = kr.handle;
   }
   return wmi;
 }
@@ -15562,27 +15520,27 @@ static TyKind masgn_slot_type(Compiler *c, int id, int tgt) {
   if (!ty || !nm) return TY_UNKNOWN;
   if (k == NK_LocalVariableTargetNode) {
     const LocalVar *lv = scope_local(comp_scope_of(c, tgt), nm);
-    return lv ? repr_slot_ty(c, lv) : TY_UNKNOWN;
+    return lv ? lv->type : TY_UNKNOWN;
   }
   if (k == NK_GlobalVariableTargetNode) {
     const char *name = comp_resolve_gvar(c, nm + 1);
     const LocalVar *gv = name ? comp_gvar(c, name) : NULL;
-    return gv ? repr_slot_ty(c, gv) : TY_UNKNOWN;
+    return gv ? gv->type : TY_UNKNOWN;
   }
   if (k == NK_InstanceVariableTargetNode) {
     HolderRef h;
     if (!masgn_ivar_home(c, tgt, &h)) return TY_UNKNOWN;
     int ix = comp_ivar_index(&c->classes[h.cid], nm);
-    return ix >= 0 ? repr_ivar_ty(c->classes[h.cid].ivar_types[ix]) : TY_UNKNOWN;
+    return ix >= 0 ? c->classes[h.cid].ivar_types[ix] : TY_UNKNOWN;
   }
   if (k == NK_ClassVariableTargetNode) {
     int cid = masgn_cvar_class(c, id, nm);
     int cx = cid >= 0 ? comp_cvar_index(&c->classes[cid], nm) : -1;
-    return cx >= 0 ? repr_cvar_ty(c->classes[cid].cvar_types[cx]) : TY_UNKNOWN;
+    return cx >= 0 ? c->classes[cid].cvar_types[cx] : TY_UNKNOWN;
   }
   if (nt_is_const_target_kind(k)) {
     LocalVar *cv = comp_const(c, const_key_at(c, tgt));
-    return cv ? repr_slot_ty(c, cv) : TY_UNKNOWN;
+    return cv ? cv->type : TY_UNKNOWN;
   }
   return TY_UNKNOWN;
 }
@@ -15600,7 +15558,7 @@ static TyKind masgn_attr_slot_type(Compiler *c, int tgt) {
     return TY_UNKNOWN;
   snprintf(ivn, sizeof ivn, "@%s", base);
   int owner, ix = masgn_attr_field(c, cls, ivn, &writer, &owner);
-  return ix >= 0 ? repr_ivar_ty(c->classes[owner].ivar_types[ix]) : TY_UNKNOWN;
+  return ix >= 0 ? c->classes[owner].ivar_types[ix] : TY_UNKNOWN;
 }
 /* Element i of multiple assignment mw's literal right side (*el), and the
    target it goes to; -1 where it has none or the side has a splat. */
@@ -15737,10 +15695,10 @@ static int masgn_take_elements_boxed(int src, Buf *b, int indent) {
   return t;
 }
 /* An index target's key as the `[]=` key parameter of type `kt` takes it. */
-static void masgn_index_key(Compiler *c, int key, TyKind kt, Buf *b) {
+static void masgn_index_key(Compiler *c, int key, TyKind kt, int kt_h, Buf *b) {
   if (kt == TY_POLY && repr_of(c, key).kind != RK_BOXED) emit_boxed(c, key, b);
   else if (kt == TY_INT) emit_int_expr(c, key, b);
-  else if (kt == TY_STRBUF) emit_strbuf_handle_of(c, key, b);
+  else if (kt_h) emit_strbuf_handle_of(c, key, b);
   else emit_expr(c, key, b);
 }
 /* Store `val` (of type `vt`, NULL for nil) into a multiple-assignment target
@@ -15763,14 +15721,14 @@ static int masgn_ev_is_mm(const NodeTable *nt, int tgt) {
    element (its temp `val_t`, when it has one). A nil element is the boxed
    nil.
    The same evidence call checks any target's visibility before its store. */
-static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, TyKind vt, int val_t,
+static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, TyKind vt, int vt_h, int val_t,
                                int recv_tmp, int key_tmp, int indent, int vis_only, Buf *b);
-static int masgn_call_store(Compiler *c, int tgt, const char *val, TyKind vt, int val_t,
+static int masgn_call_store_h(Compiler *c, int tgt, const char *val, TyKind vt, int vt_h, int val_t,
                               int recv_tmp, int key_tmp, int indent, int vis_only, Buf *b) {
-  return masgn_call_store_as(c, tgt, -1, val, vt, val_t, recv_tmp, key_tmp, indent, vis_only, b);
+  return masgn_call_store_as(c, tgt, -1, val, vt, vt_h, val_t, recv_tmp, key_tmp, indent, vis_only, b);
 }
 /* ...emitting ALT, a call on the same receiver and value nodes (the store's method_missing, mm_ev), for the call */
-static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, TyKind vt, int val_t,
+static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, TyKind vt, int vt_h, int val_t,
                                int recv_tmp, int key_tmp, int indent, int vis_only, Buf *b) {
   const NodeTable *nt = c->nt;
   int call = (int)nt_int(nt, tgt, "aset_ev", 0) - 1;
@@ -15792,9 +15750,9 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   Buf hold; memset(&hold, 0, sizeof hold);
   if (!boxed && val_t <= 0 && strlen(val) >= ARGOV_TEXT_LEN - 1) {
     val_t = ++g_tmp;
-    emit_indent(&hold, indent); emit_ctype(c, vt, &hold);
+    emit_indent(&hold, indent); emit_ctype_h(c, vt, vt_h, &hold);
     buf_printf(&hold, " _t%d = %s;", val_t, val);
-    if (needs_root(vt)) { buf_puts(&hold, " "); emit_gc_root_tmp(c, vt, val_t, &hold); }
+    if (vt_h || needs_root(vt)) { buf_puts(&hold, " "); emit_gc_root_tmp_h(c, vt, vt_h, val_t, &hold); }
     buf_puts(&hold, "\n");
   }
   int vr = view_push(c, recv, comp_ntype(c, recv) == TY_UNKNOWN ? TY_POLY : comp_ntype(c, recv));
@@ -15809,7 +15767,7 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   }
   int vv = view_push(c, vn, boxed ? TY_POLY : vt);
   int vb = g_n_argov;
-  if (!boxed && val_t > 0 && vt == TY_STRBUF) ran_first_bind(vn, val_t, val_t);
+  if (!boxed && val_t > 0 && vt_h) ran_first_bind(vn, val_t, val_t);
   else if (!boxed && val_t > 0) view_bind_temp(vn, val_t);
   else view_bind(vn, "%s", ob.p ? ob.p : boxed ? "sp_box_nil()" : val);
   free(ob.p);
@@ -15921,8 +15879,8 @@ static int masgn_store_slice(Compiler *c, int id, const MasgnTmps *mt, int tgt, 
   free(vb.p);
   return 1;
 }
-static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const char *val, TyKind vt,
-                       int val_t, int recv_tmp, int key_tmp, int indent, Buf *b) {
+static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, const char *val, TyKind vt, int vt_h,
+                         int val_t, int recv_tmp, int key_tmp, int indent, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *ty = nt_type(nt, tgt), *nm = nt_str(nt, tgt, "name");
   NodeKind ty_k = nt_kind(nt, tgt);
@@ -15930,7 +15888,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
   /* a target the statement hoisted (masgn_hoist_targets): the splat's, a
      right's and a nested one's receiver is read from its temp as a left's */
   if (recv_tmp < 0 && key_tmp < 0) masgn_target_tmps(mt, tgt, &recv_tmp, &key_tmp);
-  if (masgn_call_store(c, tgt, val, vt, val_t, recv_tmp, key_tmp, indent, 1, b)) return 1;
+  if (masgn_call_store_h(c, tgt, val, vt, vt_h, val_t, recv_tmp, key_tmp, indent, 1, b)) return 1;
   if (ty_k == NK_InstanceVariableTargetNode && nm) {
     HolderRef h;
     if (!masgn_ivar_home(c, tgt, &h)) return 1;
@@ -15947,7 +15905,8 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       free(ot.p);
     }
     else {
-      masgn_conv(c, id, ix >= 0 ? repr_ivar_ty(c->classes[cid].ivar_types[ix]) : TY_UNKNOWN, vt, val, b);
+      TyKind ivt = ix >= 0 ? c->classes[cid].ivar_types[ix] : TY_UNKNOWN;
+      masgn_conv_h(c, id, ivt, ix >= 0 && repr_ivar_is_handle(ivt), vt, vt_h, val, b);
     }
     buf_puts(b, ";\n");
     return 1;
@@ -15956,7 +15915,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
     /* `$0, x = ...`: the program name, as the plain write stores it */
     emit_indent(b, indent);
     buf_puts(b, "sp_program_name = sp_program_name_of_poly(");
-    masgn_conv(c, id, TY_POLY, vt, val, b);
+    masgn_conv_h(c, id, TY_POLY, 0, vt, vt_h, val, b);
     buf_puts(b, ");\n");
     return 1;
   }
@@ -15964,12 +15923,13 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
     const char *gn = comp_resolve_gvar(c, nm + 1);
     LocalVar *gv = gn ? comp_gvar(c, gn) : NULL;
     if (!gv) { unsupported(c, id, "multiple assignment global target"); return 1; }
-    TyKind gvt = repr_slot_ty(c, gv);
+    Repr gr = repr_of_slot(c, gv);
+    TyKind gvt = gr.as_ty;
     emit_indent(b, indent);
     buf_printf(b, "gv_%s = ", gn);
     int ow = one_str_to_open(b, gvt, "gv_%s", gn);
     if (gvar_is_oint(c, gv)) masgn_conv_o(c, gv->type, vt, val, b);
-    else masgn_conv(c, id, gvt, vt, val, b);
+    else masgn_conv_h(c, id, gvt, gr.handle, vt, vt_h, val, b);
     if (ow) buf_puts(b, ")");
     buf_puts(b, ";\n");
     return 1;
@@ -15978,13 +15938,13 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
     int cid = masgn_cvar_class(c, id, nm);
     int cx = cid >= 0 ? comp_cvar_index(&c->classes[cid], nm) : -1;
     if (cx < 0) { unsupported(c, id, "multiple assignment class variable target"); return 1; }
-    TyKind cvt = repr_cvar_ty(c->classes[cid].cvar_types[cx]);
+    TyKind cvt = c->classes[cid].cvar_types[cx];
     emit_indent(b, indent);
     emit_cvar_set_flag(c, cid, nm, 0, b);
     buf_printf(b, "cvar_%s_%s = ", c->classes[cid].name, nm + 2);
     int ow = one_str_to_open(b, cvt, "cvar_%s_%s", c->classes[cid].name, nm + 2);
-    if (cvar_is_oint(c, cid, cx)) masgn_conv_o(c, c->classes[cid].cvar_types[cx], vt, val, b);
-    else masgn_conv(c, id, cvt, vt, val, b);
+    if (cvar_is_oint(c, cid, cx)) masgn_conv_o(c, cvt, vt, val, b);
+    else masgn_conv_h(c, id, cvt, repr_cvar_is_handle(cvt), vt, vt_h, val, b);
     if (ow) buf_puts(b, ")");
     buf_puts(b, ";\n");
     return 1;
@@ -15993,11 +15953,12 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
     nm = const_key_at(c, tgt);
     LocalVar *cv = comp_const(c, nm);
     if (!cv) { unsupported(c, id, "multiple assignment constant target"); return 1; }
-    TyKind cvt = repr_slot_ty(c, cv);
+    Repr cr = repr_of_slot(c, cv);
+    TyKind cvt = cr.as_ty;
     emit_indent(b, indent);
     buf_printf(b, "cst_%s = ", nm);
     int ow = one_str_to_open(b, cvt, "cst_%s", nm);
-    masgn_conv(c, id, cvt, vt, val, b);
+    masgn_conv_h(c, id, cvt, cr.handle, vt, vt_h, val, b);
     if (ow) buf_puts(b, ")");
     buf_puts(b, ";\n");
     emit_const_flag_set(cv, nm, b, indent);
@@ -16005,7 +15966,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
     return 1;
   }
   if (ty_k == NK_IndexTargetNode) {
-    if (masgn_call_store(c, tgt, val, vt, val_t, recv_tmp, key_tmp, indent, 0, b)) return 1;
+    if (masgn_call_store_h(c, tgt, val, vt, vt_h, val_t, recv_tmp, key_tmp, indent, 0, b)) return 1;
     int recv = nt_ref(nt, tgt, "receiver");
     int args = nt_ref(nt, tgt, "arguments"), argc = 0;
     const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
@@ -16024,7 +15985,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       emit_node_or_tmp(c, recv, recv_tmp, b); buf_puts(b, ", ");
       if (key_tmp >= 0) buf_printf(b, "_t%d", key_tmp); else emit_int_expr(c, argv[0], b);
       buf_puts(b, ", ");
-      masgn_conv(c, id, ty_array_elem(rt), vt, val, b);
+      masgn_conv_h(c, id, ty_array_elem(rt), 0, vt, vt_h, val, b);
       buf_puts(b, ");\n");
       return 1;
     }
@@ -16035,7 +15996,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       emit_indent(b, indent);
       /* a masgn element is often nil (a short right side): the store notes it */
       /* (an Array that holds the handle stores the value's: its row's `_e` entry) */
-      int str_h = rt != TY_POLY_ARRAY && typed_elem_held(rt) == TY_STRBUF;
+      int str_h = rt != TY_POLY_ARRAY && typed_elem_is_handle(rt);
       emit_elem_entry(b, 0, rt, k, "set", nil_store_sfx(c, k, NIL_STORE_BOXED)); buf_puts(b, "(");
       emit_node_or_tmp(c, recv, recv_tmp, b); buf_puts(b, ", ");
       if (key_tmp >= 0) buf_printf(b, "_t%d", key_tmp); else emit_int_expr(c, argv[0], b);
@@ -16049,7 +16010,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       else if (val && vt == TY_POLY && str_h) buf_printf(&sv, "sp_poly_elem_e(%s)", val);   /* (the handle itself) */
       else if (val && vt == TY_POLY && (et == TY_INT || et == TY_FLOAT || et == TY_STRING))
         buf_printf(&sv, "sp_poly_elem_%c(%s)", et == TY_INT ? 'i' : et == TY_FLOAT ? 'f' : 's', val);
-      else masgn_conv(c, id, et, vt, val, &sv);
+      else masgn_conv_h(c, id, et, 0, vt, vt_h, val, &sv);
       if (str_h && !(val && vt == TY_POLY)) emit_typed_elem_hold(c, -1, rt, sv.p ? sv.p : "NULL", b);
       else buf_puts(b, sv.p ? sv.p : "");
       free(sv.p);
@@ -16065,7 +16026,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
         buf_printf(b, "; sp_poly_arr_set(_t%d, ", tm);
         emit_int_expr(c, argv[0], b); buf_puts(b, ", ");
       }
-      masgn_conv(c, id, TY_POLY, vt, val, b);
+      masgn_conv_h(c, id, TY_POLY, 0, vt, vt_h, val, b);
       buf_puts(b, recv_tmp >= 0 ? ");\n" : "); }\n");
     }
     else if (ty_is_hash(rt) && ty_hash_cname(rt)) {
@@ -16085,21 +16046,21 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       else if (ty_hash_key(rt) == TY_POLY) emit_boxed(c, argv[0], b);
       else emit_expr(c, argv[0], b);
       buf_puts(b, ", ");
-      { Buf mv = {0}; masgn_conv(c, id, ty_hash_val(rt), vt, val, &mv); emit_typed_elem_hold(c, -1, rt, mv.p ? mv.p : "NULL", b); free(mv.p); }
+      { Buf mv = {0}; masgn_conv_h(c, id, ty_hash_val(rt), 0, vt, vt_h, val, &mv); emit_typed_elem_hold(c, -1, rt, mv.p ? mv.p : "NULL", b); free(mv.p); }
       buf_puts(b, ");\n");
     }
-    else if (ty_is_object(rt) && masgn_index_writer(c, rt, NULL, NULL) >= 0) {
-      int cdef = -1; TyKind kt = TY_UNKNOWN;
-      int wmi = masgn_index_writer(c, rt, &cdef, &kt);
+    else if (ty_is_object(rt) && masgn_index_writer(c, rt, NULL, NULL, NULL) >= 0) {
+      int cdef = -1, kt_h = 0; TyKind kt = TY_UNKNOWN;
+      int wmi = masgn_index_writer(c, rt, &cdef, &kt, &kt_h);
       Scope *ws = &c->scopes[wmi];
       LocalVar *vp = scope_local(ws, ws->pnames[1]);
       emit_indent(b, indent);
       buf_printf(b, "%s((sp_%s *)", mc_method(c, ws), c->classes[cdef].c_name);
       emit_node_or_tmp(c, recv, recv_tmp, b); buf_puts(b, ", ");
       if (key_tmp >= 0) buf_printf(b, "_t%d", key_tmp);
-      else masgn_index_key(c, argv[0], kt, b);
+      else masgn_index_key(c, argv[0], kt, kt_h, b);
       buf_puts(b, ", ");
-      masgn_conv_param(c, id, vp, vt, val, b);
+      masgn_conv_param(c, id, vp, vt, vt_h, val, b);
       buf_puts(b, ");\n");
     }
     else unsupported(c, id, "multiple assignment index target non-array/hash");
@@ -16123,6 +16084,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
          dispatched boxed as that oint, so a writer sees the nil */
       int oel = masgn_oint_temp(val) >= 0 && oint_kind(vt);
       if (oel) at = TY_POLY;
+      int at_h = val && !ty_is_nil_void_or_unknown(vt) && !oel ? vt_h : 0;
       int tv = ++g_tmp, tval = ++g_tmp, tp = vdisp ? ++g_tmp : -1;
       if (vdisp) masgn_recv_guard(c, crecv, recv_tmp, nm, indent, b);
       emit_indent(b, indent);
@@ -16134,7 +16096,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       }
       else if (recv_tmp >= 0) buf_printf(b, "_t%d", recv_tmp); else emit_boxed(c, crecv, b);
       buf_puts(b, "; ");
-      emit_ctype(c, at, b); buf_printf(b, " _t%d = ", tval);
+      emit_ctype_h(c, at, at_h, b); buf_printf(b, " _t%d = ", tval);
       if (oel) masgn_conv(c, id, TY_POLY, vt, val, b);
       else if (at == TY_POLY && !(val && vt == TY_POLY)) {
         /* (a nil value's own side effects run, before the precheck can raise) */
@@ -16148,7 +16110,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
       int back = -1, fresh = val && masgn_el_fresh_array(c, id, tgt, at, &back);
-      emit_boxed_writer_arms(c, base, nm, objp, src, at, -1, tv, tval, 0, fresh, back, b);
+      emit_boxed_writer_arms_h(c, base, nm, objp, src, at, at_h, -1, tv, tval, 0, fresh, back, b);
       /* a class the receiver can be with no writer and a method_missing: that method_missing (mm_ev) */
       int ev = (int)nt_int(nt, tgt, "aset_ev", 0) - 1, mmc = ev >= 0 ? (int)nt_int(nt, ev, "mm_ev", 0) - 1 : -1;
       /* (no class the receiver can be has the writer: the evidence call is the method_missing call itself) */
@@ -16171,7 +16133,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
             emit_indent(b, indent + 1);
             buf_printf(b, "sp_%s *_t%d = (sp_%s *)_t%d.v.p;\n", cn, rt_k, cn, tv);
           }
-          masgn_call_store_as(c, tgt, mmc, val ? src : NULL, at, tval, rt_k, -1, indent + 1, 0, b);
+          masgn_call_store_as(c, tgt, mmc, val ? src : NULL, at, at_h, tval, rt_k, -1, indent + 1, 0, b);
           emit_indent(b, indent); buf_puts(b, "break; }");
         }
       }
@@ -16181,7 +16143,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
     }
     if (!ty_is_object(crt)) { unsupported(c, id, "multiple assignment call target non-object"); return 1; }
     /* (no class the receiver can be defines the writer: its method_missing) */
-    if (masgn_ev_is_mm(nt, tgt)) return masgn_call_store(c, tgt, val, vt, val_t, recv_tmp, key_tmp, indent, 0, b);
+    if (masgn_ev_is_mm(nt, tgt)) return masgn_call_store_h(c, tgt, val, vt, vt_h, val_t, recv_tmp, key_tmp, indent, 0, b);
     int crc = ty_object_class(crt);
     MethodLookup ml = { .def_class = -1 };
     int wmi = call_target(c, tgt, crc, nm, 0, &ml);
@@ -16198,7 +16160,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       if (!spec || aw == TY_UNKNOWN) { unsupported(c, id, "multiple assignment call target native writer"); return 1; }
       buf_printf(b, "%s((%s *)", nw->csym, c->classes[crc].c_struct);
       emit_node_or_tmp(c, crecv, recv_tmp, b); buf_puts(b, ", ");
-      masgn_conv(c, id, aw, vt, val, b);
+      masgn_conv_h(c, id, aw, 0, vt, vt_h, val, b);
       buf_puts(b, ");\n");
       return 1;
     }
@@ -16206,7 +16168,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       LocalVar *wp = c->scopes[wmi].nparams >= 1 ? scope_local(&c->scopes[wmi], c->scopes[wmi].pnames[0]) : NULL;
       buf_printf(b, "%s((sp_%s *)", mc_method(c, &c->scopes[wmi]), c->classes[ml.def_class].c_name);
       emit_node_or_tmp(c, crecv, recv_tmp, b); buf_puts(b, ", ");
-      masgn_conv_param(c, id, wp, vt, val, b);
+      masgn_conv_param(c, id, wp, vt, vt_h, val, b);
       buf_puts(b, ");\n");
     }
     else {
@@ -16218,7 +16180,8 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       int wcls, ix = masgn_attr_field(c, crc, ivn, &wml, &wcls);
       /* (no writer and no field: a nested target's store, which takes no method_missing call) */
       if (ix < 0 && wml.kind != ML_ATTR) { unsupported(c, id, "multiple assignment call target no writer"); return 1; }
-      TyKind ivt = ix >= 0 ? repr_ivar_ty(c->classes[wcls].ivar_types[ix]) : vt;
+      TyKind ivt = ix >= 0 ? c->classes[wcls].ivar_types[ix] : vt;
+      int ivt_h = ix >= 0 ? repr_ivar_is_handle(ivt) : vt_h;
       /* the receiver is held once for the assigned mark */
       int pk = comp_ivar_index(&c->classes[crc], ivn) >= 0 && ivar_set_kind(c, crc, ivn) == 3;
       int th = pk && recv_tmp < 0 ? ++g_tmp : recv_tmp;
@@ -16236,7 +16199,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
         emit_ivar_text_nilbit(c, wcls, ix, pfx, ob.p ? ob.p : oint_nil(ivt), b);
         free(ob.p);
       }
-      else masgn_conv(c, id, ivt, vt, val, b);
+      else masgn_conv_h(c, id, ivt, ivt_h, vt, vt_h, val, b);
       free(rb.p);
       char tn[32], mk[300];
       snprintf(tn, sizeof tn, "_t%d", th);
@@ -16247,6 +16210,10 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
     return 1;
   }
   return 0;
+}
+static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const char *val, TyKind vt,
+                       int val_t, int recv_tmp, int key_tmp, int indent, Buf *b) {
+  return masgn_store_h(c, id, mt, tgt, val, vt, 0, val_t, recv_tmp, key_tmp, indent, b);
 }
 
 /* Bind a target of multiple assignment `id` from `val`, a boxed sp_RbVal C
@@ -16271,7 +16238,8 @@ static void emit_massign_poly_target(Compiler *c, int id, const MasgnTmps *mt, i
     emit_local_ref(c, tgt, lnm, b); buf_puts(b, " = ");
     if (lv && slot_is_oint(lv)) masgn_conv_o(c, lv->type, TY_POLY, val, b);
     else {
-      masgn_conv(c, id, lv ? repr_slot_ty(c, lv) : TY_POLY, TY_POLY, val, b);
+      Repr lr = lv ? repr_of_slot(c, lv) : (Repr){ .as_ty = TY_POLY };
+      masgn_conv_h(c, id, lr.as_ty, lr.handle, TY_POLY, 0, val, b);
     }
     buf_puts(b, ";\n");
     return;
@@ -16632,11 +16600,12 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
    slot as the handle, a boxed element unboxed, a typed Array into a
    general Array slot converted, masgn_widens_array). Both arms of a
    multiple assignment, before and after its splat, store through it. */
-static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, int tmp, TyKind valt, int nil_el, int indent, Buf *b) {
+static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, int tmp, TyKind valt, int valt_h, int nil_el, int indent, Buf *b) {
   const char *ivnm = nt_str(c->nt, tgt, "name");
   int cid = h->cid, st = h->cls_slot;
   int ix = ivnm ? comp_ivar_index(&c->classes[cid], ivnm) : -1;
-  TyKind ivt = ix >= 0 ? repr_ivar_ty(c->classes[cid].ivar_types[ix]) : TY_UNKNOWN;
+  TyKind ivt = ix >= 0 ? c->classes[cid].ivar_types[ix] : TY_UNKNOWN;
+  int ivt_h = ix >= 0 && repr_ivar_is_handle(ivt);
   char lhs[320]; masgn_ivar_lhs(c, h, lhs, sizeof lhs);
   if (!st) {
     Buf fb; memset(&fb, 0, sizeof fb);
@@ -16666,10 +16635,10 @@ static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, i
   else if (o_static) masgn_conv_o(c, ivt, valt, nil_el ? NULL : ivex, b);
   /* a mutable-String ivar holds an sp_String *: a String element is
      wrapped, as a local target's is */
-  else if (ivt == TY_STRBUF && valt == TY_STRING) buf_printf(b, "sp_String_new_shared(_t%d)", tmp);
+  else if (ivt_h && valt == TY_STRING && !valt_h) buf_printf(b, "sp_String_new_shared(_t%d)", tmp);
   /* a boxed element into a String ivar: a box holding a handle is that
      handle, a boxed nil the slot's NULL, as a local target's is */
-  else if (ivt == TY_STRBUF && valt == TY_POLY) buf_printf(b, "sp_poly_as_strbuf(_t%d)", tmp);
+  else if (ivt_h && valt == TY_POLY) buf_printf(b, "sp_poly_as_strbuf(_t%d)", tmp);
   /* a boxed element into any other typed ivar: unboxed, behind the
      --rbs seed's assertion where a seed pins the slot, as the single
      write's store is (a general Array slot converts the box, nil kept:
@@ -16723,7 +16692,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           masgn_ivar_home(c, lefts[i], &iv_h)) {
         masgn_ivar_lhs(c, &iv_h, iv_lhs, sizeof iv_lhs);
         int ix = comp_ivar_index(&c->classes[iv_h.cid], nt_str(nt, lefts[i], "name"));
-        TyKind ivt = ix >= 0 ? repr_ivar_ty(c->classes[iv_h.cid].ivar_types[ix]) : TY_POLY;
+        TyKind ivt = ix >= 0 ? c->classes[iv_h.cid].ivar_types[ix] : TY_POLY;
         emit_indent(b, indent);
         buf_printf(b, "%s = ", iv_lhs);
         if (i == 0) {
@@ -16734,7 +16703,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           }
           else if (oint_kind(ivt) && ix >= 0 && iv_h.cls_slot && civ_is_oint(c, iv_h.cid, ix))
             emit_oint_expr(c, value, ivt, b);
-          else if (ivt == TY_STRBUF && ty_is_string(st))
+          else if (ix >= 0 && repr_ivar_is_handle(ivt) && ty_is_string(st))
             emit_strbuf_handle_of(c, value, b);
           else emit_expr(c, value, b);
         }
@@ -16781,7 +16750,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
       else {
         /* the target NODE's type can read TY_UNKNOWN here; use the local's
            DECLARED type so the nil matches its C slot. */
-        TyKind tt = llv ? repr_slot_ty(c, llv) : repr_of(c, lefts[i]).as_ty;
+        TyKind tt = llv ? llv->type : repr_of(c, lefts[i]).as_ty;
         buf_puts(b, nil_for_local(c, lefts[i], llv, tt, "a multiple assignment target"));
       }
       buf_puts(b, ";\n");
@@ -16847,7 +16816,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         else emit_expr(c, value, b);
       }
       else if (rpoly) buf_puts(b, "sp_box_nil()");
-      else { TyKind tt = rlv ? repr_slot_ty(c, rlv) : repr_of(c, rights[j]).as_ty; buf_puts(b, nil_for_local(c, rights[j], rlv, tt, "a multiple assignment target")); }
+      else { TyKind tt = rlv ? rlv->type : repr_of(c, rights[j]).as_ty; buf_puts(b, nil_for_local(c, rights[j], rlv, tt, "a multiple assignment target")); }
       buf_puts(b, ";\n");
     }
     return 1;
@@ -16924,10 +16893,12 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         emit_local_ref(c, lefts[i], lvn, b);
         buf_puts(b, " = ");
         LocalVar *llv = lvn ? scope_local(rt_scope, lvn) : NULL;
-        TyKind ltt = llv ? repr_slot_ty(c, llv) : repr_of(c, lefts[i]).as_ty;
+        Repr llr = llv ? repr_of_slot(c, llv) : repr_of(c, lefts[i]);
+        TyKind ltt = llr.as_ty;
+        int ltt_h = llr.handle;
         char gx[64]; typed_elem_getf(gx, sizeof gx, st, k, "_t%d, %dLL", tarr, i);
         /* (one representation: a handle local takes the element itself) */
-        if (sp_streq(k, "Str") && ltt == TY_STRBUF) buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
+        if (sp_streq(k, "Str") && ltt_h) buf_printf(b, "sp_StrArray_get_e(_t%d, %dLL)", tarr, i);
         /* a local that holds its nil takes the element with it */
         else if (oint_kind(ltt) && llv && slot_is_oint(llv)) {
           if (sp_streq(k, "Poly")) buf_printf(b, "%s(%s)", oint_unbox(ltt), gx);
@@ -16940,11 +16911,11 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         else if (ltt == TY_POLY && !sp_streq(k, "Poly")) emit_boxed_src(c, elem, gx, b);
         else if (sp_streq(k, "Poly") && !ty_is_untyped(ltt)) {
           /* typed target from a poly tuple (known multi-value return) */
-          emit_unbox_text(c, ltt, gx, b);
+          emit_unbox_text_h(c, ltt, ltt_h, gx, b);
         }
         /* a mutable-String local holds an sp_String *: wrap a String
            element, as the single write and the tuple path do */
-        else if (ltt == TY_STRBUF && elem == TY_STRING) buf_printf(b, "SP_STR_HDL(%s)", gx);
+        else if (ltt_h && elem == TY_STRING) buf_printf(b, "SP_STR_HDL(%s)", gx);
         else buf_puts(b, gx);
         buf_puts(b, ";\n");
       }
@@ -16956,7 +16927,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         char get_expr[64]; typed_elem_getf(get_expr, sizeof get_expr, st, k, "_t%d, %dLL", tarr, i);
         TyKind ivt = TY_UNKNOWN;
         int iv_rt = comp_ivar_index(&c->classes[iv_h.cid], ivnm);
-        if (iv_rt >= 0) ivt = repr_ivar_ty(c->classes[iv_h.cid].ivar_types[iv_rt]);
+        if (iv_rt >= 0) ivt = c->classes[iv_h.cid].ivar_types[iv_rt];
+        int ivt_h = iv_rt >= 0 && repr_ivar_is_handle(ivt);
         buf_printf(b, "%s = ", iv_lhs);
         /* (the slot keeps its nil: an object's field in its nil bit, a
            class-level static in itself, ivar_read_slot_is_oint) */
@@ -16974,11 +16946,11 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         else if (ivt == TY_POLY && elem != TY_POLY) emit_boxed_src(c, elem, get_expr, b);
         else if (sp_streq(k, "Poly") && !ty_is_untyped(ivt)) {
           /* typed target from a poly tuple (known multi-value return) */
-          emit_unbox_text(c, ivt, get_expr, b);
+          emit_unbox_text_h(c, ivt, ivt_h, get_expr, b);
         }
         /* a String field from a String Array: the element's handle, as
            for a local above */
-        else if (ivt == TY_STRBUF && elem == TY_STRING) buf_printf(b, "SP_STR_HDL(%s)", get_expr);
+        else if (ivt_h && elem == TY_STRING) buf_printf(b, "SP_STR_HDL(%s)", get_expr);
         else buf_puts(b, get_expr);
         buf_puts(b, ";\n");
       }
@@ -16989,8 +16961,10 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         emit_indent(b, indent);
         char cgx[80]; typed_elem_getf(cgx, sizeof cgx, st, k, "_t%d, %dLL", tarr, i);
         buf_printf(b, "cst_%s = ", cnm_rt);
-        if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type))
-          emit_unbox_text(c, repr_slot_ty(c, cv_rt), cgx, b);  /* typed constant from a poly tuple */
+        if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
+          Repr cvr = repr_of_slot(c, cv_rt);
+          emit_unbox_text_h(c, cvr.as_ty, cvr.handle, cgx, b);  /* typed constant from a poly tuple */
+        }
         else
           buf_puts(b, cgx);
         buf_puts(b, ";\n");
@@ -17112,7 +17086,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         typed_elem_getf(get_expr2, sizeof get_expr2, st, k, "_t%d, _t%d", tarr, tix);
         TyKind ivt2 = TY_UNKNOWN;
         int iv_rt2 = comp_ivar_index(&c->classes[iv_h.cid], ivnm2);
-        if (iv_rt2 >= 0) ivt2 = repr_ivar_ty(c->classes[iv_h.cid].ivar_types[iv_rt2]);
+        if (iv_rt2 >= 0) ivt2 = c->classes[iv_h.cid].ivar_types[iv_rt2];
         buf_printf(b, "%s = ", iv_lhs);
         if (ivt2 == TY_POLY && elem != TY_POLY) {
           Buf bx2; memset(&bx2, 0, sizeof bx2);
@@ -17132,12 +17106,13 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           int tev = ++g_tmp;
           char evn[24]; snprintf(evn, sizeof evn, "_t%d", tev);
           buf_printf(b, "({ sp_RbVal _t%d = (_t%d >= _t%d->len ? sp_box_nil() : %s); ", tev, tix, tarr, get_expr2);
+          int ivt2_h = iv_rt2 >= 0 && repr_ivar_is_handle(ivt2);
           const char *nilv = nil_value(ivt2);
           if (nilv) {
             buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tev, nilv);
-            emit_unbox_text(c, ivt2, evn, b);
+            emit_unbox_text_h(c, ivt2, ivt2_h, evn, b);
           }
-          else emit_unbox_text(c, ivt2, evn, b);
+          else emit_unbox_text_h(c, ivt2, ivt2_h, evn, b);
           buf_puts(b, "; })");
         }
         else if (sp_streq(k, "Int") || sp_streq(k, "Float")) buf_puts(b, get_expr2);
@@ -17222,8 +17197,10 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           LocalVar *mlv = scope_local(comp_scope_of(c, lefts[i]), lnm);
           /* The target's C slot is whatever the fixpoint settled on it: a
              scalar one takes the unboxed value, not the sp_RbVal. */
-          if (mlv && !ty_is_untyped(mlv->type))
-            emit_unbox_text(c, repr_slot_ty(c, mlv), mge, b);
+          if (mlv && !ty_is_untyped(mlv->type)) {
+            Repr mlr = repr_of_slot(c, mlv);
+            emit_unbox_text_h(c, mlr.as_ty, mlr.handle, mge, b);
+          }
           else buf_puts(b, mge); }
         buf_puts(b, ";\n");
       }
@@ -17233,7 +17210,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         const char *ivnm = nt_str(nt, lefts[i], "name");
         int iv_rt = comp_ivar_index(&c->classes[iv_h.cid], ivnm);
         if (iv_rt < 0) continue;
-        TyKind ivt = repr_ivar_ty(c->classes[iv_h.cid].ivar_types[iv_rt]);
+        TyKind ivt = c->classes[iv_h.cid].ivar_types[iv_rt];
         emit_indent(b, indent);
         char get_expr[64]; snprintf(get_expr, sizeof get_expr, "sp_poly_massign_get(_t%d, %dLL)", tarr, i);
         buf_printf(b, "%s = ", iv_lhs);
@@ -17324,168 +17301,6 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
   return 0;
 }
 
-/* Could a `[]=`, a `+@` or a `dup` be the program's own? Asked of the
-   program as written and not of a class's chain, which a `class_eval`, a
-   `prepend` or a singleton `def` goes round: no def and no Symbol of such a
-   name, and no site that names, makes or loads a method by something the
-   text does not spell (an_prog_never_gives). */
-static int masgn_program_may_own(void) {
-  return !an_prog_never_gives("[]=", 0) || !an_prog_never_gives("+@", 0) || !an_prog_never_gives("dup", 0);
-}
-
-/* Is every part of interpolation `s` text, or one literal or one local
-   read? Then no part of it writes a local, and none holds a call, a block
-   or a write that could. The values of a multiple assignment are
-   evaluated before its keys and its holder are read, where CRuby reads
-   those first: a value that changes a key's local or rebinds the holder
-   (`r[k], r[1] = "a#{k += 1}", +"cd"`) would store where CRuby does not. */
-static int masgn_interp_reads_only(const NodeTable *nt, int s) {
-  int pn = 0;
-  const int *parts = nt_arr(nt, s, "parts", &pn);
-  for (int i = 0; i < pn; i++) {
-    NodeKind k = nt_kind(nt, parts[i]);
-    if (k == NK_StringNode) continue;
-    if (k != NK_EmbeddedStatementsNode) return 0;
-    int st = nt_ref(nt, parts[i], "statements"), bn = 0;
-    const int *body = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
-    if (bn != 1) return 0;
-    k = nt_kind(nt, body[0]);
-    if (k != NK_IntegerNode && k != NK_FloatNode && k != NK_SymbolNode && k != NK_StringNode && k != NK_NilNode &&
-        k != NK_TrueNode && k != NK_FalseNode && k != NK_LocalVariableReadNode)
-      return 0;
-  }
-  return 1;
-}
-
-/* Is tuple element `el` a new String written as one, which its element
-   target wraps in a handle of its own (repr_of's RS_FRESH): an
-   interpolation of literals and locals (masgn_interp_reads_only),
-   `+"lit"`, `"lit".dup`? Only these kinds: a value in parentheses, a bang
-   method's result or a lambda's call names a String that lives elsewhere,
-   and a second handle around it would be a copy. `+@` and `dup` are
-   String's own here: masgn_fresh_stmt lists no statement of a program
-   that could have either of its own. */
-static int masgn_el_fresh_str(Compiler *c, int el) {
-  const NodeTable *nt = c->nt;
-  Repr er = repr_of(c, el);
-  if (er.as_ty != TY_STRBUF || er.strbuf_src != RS_FRESH) return 0;
-  NodeKind k = nt_kind(nt, el);
-  if (k == NK_InterpolatedStringNode) return masgn_interp_reads_only(nt, el);
-  if (k != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, el, "name");
-  int r = nt_ref(nt, el, "receiver");
-  if (!nm || r < 0 || nt_ref(nt, el, "arguments") >= 0 || nt_ref(nt, el, "block") >= 0) return 0;
-  if (!sp_streq(nm, "+@") && !sp_streq(nm, "dup")) return 0;
-  return nt_kind(nt, r) == NK_StringNode ||
-         (nt_kind(nt, r) == NK_InterpolatedStringNode && masgn_interp_reads_only(nt, r));
-}
-
-/* Is `v` an Array or a Hash by its text, or nil written as nil: a literal, or
-   a conditional or parentheses whose every value position is one? The nil
-   fact (may_nil) follows a nil written so. A position that is missing, a
-   jump, or a walk that gave up is none. Read through the iterator with the
-   `if` and `unless` shapes; a sequence's value is its last statement. */
-static int masgn_not_holder_leaf(const VpLeaf *leaf, void *ud) {
-  const NodeTable *nt = ud;
-  NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(nt, leaf->node) : NK_NONE;
-  return k != NK_ArrayNode && k != NK_HashNode && k != NK_NilNode;
-}
-static int masgn_holder_value(const NodeTable *nt, int v) {
-  return !for_each_value_position(nt, v, VPS_IF | VPS_UNLESS, masgn_not_holder_leaf, (void *)nt);
-}
-
-/* Is the local `r` reads known to hold an Array or a Hash wherever its nil
-   fact says it is not nil? Only by its text: each write of it is a plain
-   assignment of a value that is one (masgn_holder_value). A call's answer
-   is not: one typed an Array can be nil when it runs (`r.uniq!`, `r[5..]`,
-   a method that answers nil), and nothing follows that. A parameter is
-   what its callers hand it, a block's parameter what the iterator does,
-   and a local a proc captures is written where these writes do not show. */
-static int masgn_local_written_as_holder(Compiler *c, int r) {
-  const NodeTable *nt = c->nt;
-  Scope *s = comp_scope_of(c, r);
-  const char *rn = nt_str(nt, r, "name");
-  LocalVar *lv = s && rn ? scope_local(s, rn) : NULL;
-  if (!lv || lv->is_param || lv->is_block_param || lv->is_cell || lv->proc_rebinds) return 0;
-  int writes = 0;
-  for (int w = comp_lvw_first_sc(c, (int)(s - c->scopes), rn); w >= 0; w = comp_lvw_next_sc(c, w)) {
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, rn) || comp_scope_of(c, w) != s) continue;
-    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !masgn_holder_value(nt, nt_ref(nt, w, "value"))) return 0;
-    writes++;
-  }
-  return writes > 0;
-}
-
-/* A target the wrap is proved for: `r[k]` on a local that is an Array or a
-   Hash by its text and is not nil here (masgn_local_written_as_holder), k a
-   literal or a local no proc rebinds (no part of it runs the program's
-   code, and nothing a value runs can change it) of the kind the store
-   takes as it is: an Integer that is not nil for an Array (a Bignum
-   raises in CRuby), the Hash's own kind of key for a Hash. A boxed
-   local (a block's parameter, a `for` variable, a local a pattern binds, a
-   local of two kinds) stores by another road, whatever it holds, and a
-   store on a local that can be nil is not this statement's to make. */
-static int masgn_plain_element_target(Compiler *c, int t) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, t) != NK_IndexTargetNode || nt_ref(nt, t, "block") >= 0) return 0;
-  int r = nt_ref(nt, t, "receiver"), args = nt_ref(nt, t, "arguments"), an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || an != 1) return 0;
-  TyKind rt = comp_ntype(c, r);
-  if ((!ty_is_array(rt) && !ty_is_hash(rt)) || repr_of(c, r).may_nil || !masgn_local_written_as_holder(c, r)) return 0;
-  NodeKind k = nt_kind(nt, av[0]);
-  if (k != NK_IntegerNode && k != NK_SymbolNode && k != NK_StringNode && k != NK_LocalVariableReadNode) return 0;
-  TyKind kt = comp_ntype(c, av[0]);
-  /* promote has every Integer test for nil when boxed, a literal included */
-  if (repr_of(c, av[0]).may_nil && !(g_promote_mode && k == NK_IntegerNode)) return 0;
-  if (k == NK_LocalVariableReadNode) {
-    Scope *ks = comp_scope_of(c, av[0]);
-    const char *kn = nt_str(nt, av[0], "name");
-    LocalVar *kl = ks && kn ? scope_local(ks, kn) : NULL;
-    if (!kl || kl->proc_rebinds) return 0;
-  }
-  if (ty_is_array(rt)) return kt == TY_INT;
-  return ty_hash_cname(rt) && (ty_hash_key(rt) == TY_POLY || ty_hash_key(rt) == kt);
-}
-
-/* Whether the statement is one whose new Strings are held as handles
-   (masgn_el_fresh_str): as many values as targets, every target a plain
-   element or a local, every value a new String, a literal or a local (so
-   no value writes a local, or runs more of the program's than a `to_s`),
-   and one new String at least bound for an element. A new String bound
-   for a local is none of these (masgn_el_fresh_str asks what the target
-   keeps), and a String literal bound for an element has no handle to be
-   held as: either takes the statement off the list. So does an
-   assignment read for its value, whose values are held before the
-   statement is emitted (emit_expr binds them), and a program that could
-   have a `[]=`, a `+@` or a `dup` of its own (masgn_program_may_own).
-   Any other statement is emitted as it was. */
-static int masgn_fresh_stmt(Compiler *c, int id, const int *lefts, int ln, const int *els, int en) {
-  const NodeTable *nt = c->nt;
-  int rn = 0, fresh = 0, any = 0;
-  nt_arr(nt, id, "rights", &rn);
-  if (!els || en != ln || rn > 0 || nt_ref(nt, id, "rest") >= 0) return 0;
-  /* the values first: a statement with no new String asks nothing more */
-  for (int i = 0; i < en; i++) {
-    NodeKind k = nt_kind(nt, els[i]);
-    if (arg_ran_first(els[i], 0)) return 0;
-    if (masgn_el_fresh_str(c, els[i])) fresh = 1;
-    else if (k != NK_IntegerNode && k != NK_FloatNode && k != NK_SymbolNode && k != NK_StringNode &&
-             k != NK_NilNode && k != NK_TrueNode && k != NK_FalseNode && k != NK_LocalVariableReadNode)
-      return 0;
-  }
-  if (!fresh) return 0;
-  for (int i = 0; i < ln; i++) {
-    int elem = masgn_plain_element_target(c, lefts[i]);
-    if (!elem && nt_kind(nt, lefts[i]) != NK_LocalVariableTargetNode) return 0;
-    if (!elem) continue;
-    if (nt_kind(nt, els[i]) == NK_StringNode) return 0;
-    if (masgn_el_fresh_str(c, els[i])) any = 1;
-  }
-  return any && !masgn_program_may_own();
-}
-
 /* A multiple write's value's own prelude, put in the statement right
    before that value's hold (at), and the statement's prelude back. */
 static void masgn_el_pre_flush(Buf *b, size_t at, Buf *el_pre, Buf *sv_pre) {
@@ -17559,10 +17374,10 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     Repr rr = repr_of(c, r);
     TyKind rt = rr.as_ty;
     int poly_r = index && (ty_is_untyped(rt));
-    TyKind okt = TY_UNKNOWN;
-    int obj_ix = index && ty_is_object(rt) && masgn_index_writer(c, rt, NULL, &okt) >= 0;
+    TyKind okt = TY_UNKNOWN; int okt_h = 0;
+    int obj_ix = index && ty_is_object(rt) && masgn_index_writer(c, rt, NULL, &okt, &okt_h) >= 0;
     /* a Struct's `[]=` (masgn_struct_store) takes the key as it is */
-    if (index && nt_int(nt, flat[i], "struct_aset", 0)) { obj_ix = 1; okt = TY_UNKNOWN; }
+    if (index && nt_int(nt, flat[i], "struct_aset", 0)) { obj_ix = 1; okt = TY_UNKNOWN; okt_h = 0; }
     int k2 = index ? masgn_target_key2(nt, flat[i]) : -1;
     if (k2 >= 0) obj_ix = 0;   /* a user `[]=` takes one key here */
     int arr_ix = index && (ty_is_array(rt) || ty_is_obj_array(rt));
@@ -17571,7 +17386,7 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
        dispatches on its class */
     if (!index && !ty_is_object(rt) && rt != TY_POLY) continue;
     mt->recv[i] = masgn_hoist_part(c, r, poly_r || rr.kind == RK_BOXED ? TY_POLY : rt, hb);
-    if (obj_ix) mt->key[i] = masgn_hoist_part(c, k, okt == TY_UNKNOWN ? repr_of(c, k).as_ty : okt, hb);
+    if (obj_ix) mt->key[i] = masgn_hoist_part_h(c, k, okt == TY_UNKNOWN ? repr_of(c, k).as_ty : okt, okt == TY_UNKNOWN ? 0 : okt_h, hb);
     else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r || arr_ix ? TY_INT : ty_hash_key(rt), hb);
     /* a Hash raises for two keys, so its second key is only evaluated */
     if (k2 >= 0 && !obj_ix) {
@@ -17698,15 +17513,13 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
   /* evaluate all RHS values into temps first (so `a, b = b, a` swaps).
      Save each temp index separately: emit_expr may consume extra g_tmp
      slots via preludes (e.g. array literals), so base+i is unreliable. */
-  /* a statement whose new Strings are held as handles roots every temp:
-     nothing else holds a handle until its own store, and a store before
-     it can allocate (a Hash copies a String key, a container grows) */
-  int fresh_stmt = masgn_fresh_stmt(c, id, lefts, ln, els, en);
   int *tmps = en > 0 ? alloca(sizeof(int) * (size_t)en) : NULL;
   /* The RESOLVED C type each temp was declared with (empty-literal adoption
      below can override the element node's inferred type); the assign loop
      must box/unbox from this, not re-derive comp_ntype (#3280). */
   TyKind *tmpts = en > 0 ? alloca(sizeof(TyKind) * (size_t)en) : NULL;
+  int *tmpts_h = en > 0 ? alloca(sizeof(int) * (size_t)en) : NULL;
+  if (tmpts_h) memset(tmpts_h, 0, sizeof(int) * (size_t)en);
   for (int i = 0; i < en; i++) {
     /* what a value puts ahead of itself (an Array literal's pushes) runs
        right before its own hold, after the values before it: in the
@@ -17766,10 +17579,11 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       if (held >= 0) buf_printf(b, "_t%d", held);
       else emit_str_form_handle(c, els[i], b);
       buf_puts(b, ";");
-      tmpts[i] = TY_STRBUF;
-      int later_alloc = store_alloc || fresh_stmt;
+      tmpts[i] = TY_STRING;
+      tmpts_h[i] = 1;
+      int later_alloc = store_alloc;
       for (int j = i + 1; j < en && !later_alloc; j++) later_alloc = masgn_hold_allocates(c, els[j]);
-      if (later_alloc) masgn_root(c, TY_STRBUF, tmps[i], b);
+      if (later_alloc) masgn_root_h(c, TY_STRING, 1, tmps[i], b);
       buf_puts(b, "\n");
       masgn_el_pre_flush(b, el_at, &el_pre, el_sv_pre);
       continue;
@@ -17854,7 +17668,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
     /* Nothing holds the temp until its target takes it, and whatever can
        allocate after it can run user code that drops its other holder, so
        it is rooted while a later value or a store can collect. */
-    int later_alloc = store_alloc || fresh_stmt;
+    int later_alloc = store_alloc;
     for (int j = i + 1; j < en && !later_alloc; j++) later_alloc = masgn_hold_allocates(c, els[j]);
     if (!nilish && !masgn_rodata(c, els[i]) && later_alloc) masgn_root(c, boxed_el ? TY_POLY : elt, tmps[i], b);
     buf_puts(b, "\n");
@@ -17864,8 +17678,9 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
   for (int i = 0; i < ln; i++) {
     NodeKind lk = nt_kind(nt, lefts[i]);
     char assigned[32]; snprintf(assigned, sizeof assigned, "_t%d", i < en ? tmps[i] : 0);
-    if (masgn_call_store(c, lefts[i], i < en ? assigned : NULL, i < en ? tmpts[i] : TY_NIL,
-                         i < en ? tmps[i] : -1, ttr[i], ttk[i], indent, 1, b)) continue;
+    if (masgn_call_store_h(c, lefts[i], i < en ? assigned : NULL, i < en ? tmpts[i] : TY_NIL,
+                           i < en && tmpts_h ? tmpts_h[i] : 0,
+                           i < en ? tmps[i] : -1, ttr[i], ttk[i], indent, 1, b)) continue;
     if (i >= en) {
       if (lk == NK_LocalVariableTargetNode) {
         emit_indent(b, indent);
@@ -17874,7 +17689,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
            under-filled slot lands nil, so the variable is typically widened
            to poly and needs a boxed-nil default rather than a scalar zero. */
         LocalVar *llv = lvn ? scope_local(comp_scope_of(c, id), lvn) : NULL;
-        TyKind ltt = llv ? repr_slot_ty(c, llv) : repr_of(c, lefts[i]).as_ty;
+        TyKind ltt = llv ? llv->type : repr_of(c, lefts[i]).as_ty;
         /* An under-filled massign target is Ruby `nil`, not the type's zero
            value; emit the slot's nil (mirroring the typed-array
            under-fill arm above) so `a, b, c = 1` yields [1, nil, nil]. */
@@ -17910,8 +17725,11 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       int proc_cell = emit_proc_cell_lvalue(c, id, lvn, b);
       if (!proc_cell) { emit_local_ref(c, id, lvn, b); buf_puts(b, " = "); }
       LocalVar *llv = lvn ? scope_local(comp_scope_of(c, id), lvn) : NULL;
-      TyKind ltt = llv ? repr_slot_ty(c, llv) : repr_of(c, lefts[i]).as_ty;
+      Repr llr = llv ? repr_of_slot(c, llv) : repr_of(c, lefts[i]);
+      TyKind ltt = llr.as_ty;
+      int ltt_h = llr.handle;
       TyKind valt = tmpts ? tmpts[i] : repr_of(c, els[i]).as_ty;
+      int valt_h = tmpts_h ? tmpts_h[i] : 0;
       if (proc_cell) {
         /* The cell stores (sp_int)(uintptr_t)sp_Proc*, so the value has to
            be a bare pointer. But a nil/void element was pre-evaluated into a
@@ -17926,8 +17744,9 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       else if (ltt == TY_POLY && valt != TY_POLY) emit_boxed_tmp(c, valt, tmps[i], b);
       /* a mutable-String slot holds an sp_String *: a String element is
          wrapped, as the single write wraps it (emit_strbuf_value) */
-      else if (ltt == TY_STRBUF && valt == TY_STRING) buf_printf(b, "sp_String_new_shared(_t%d)", tmps[i]);
-      else if (ltt == TY_STRBUF && valt == TY_POLY) buf_printf(b, "sp_poly_as_strbuf(_t%d)", tmps[i]);
+      else if (ltt_h && valt == TY_STRING && !valt_h) buf_printf(b, "sp_String_new_shared(_t%d)", tmps[i]);
+      else if (ltt_h && valt == TY_POLY) buf_printf(b, "sp_poly_as_strbuf(_t%d)", tmps[i]);
+      else if (!ltt_h && ltt == TY_STRING && valt_h) buf_printf(b, "SP_STR_B(_t%d)", tmps[i]);
       /* an Integer element into a local the program promotes to a Bignum
          wraps, as the plain write does (`a, b = 0, 1` ahead of a loop that
          grows them, #9537: the raw sp_int did not build) */
@@ -17941,7 +17760,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       }
       else if ((valt == TY_POLY && !ty_is_untyped(ltt)) || masgn_widens_array(ltt, valt)) {
         char tv[24]; snprintf(tv, sizeof tv, "_t%d", tmps[i]);
-        masgn_conv(c, masgn_widens_array(ltt, valt) ? els[i] : lefts[i], ltt, valt, tv, b);
+        masgn_conv_h(c, masgn_widens_array(ltt, valt) ? els[i] : lefts[i], ltt, ltt_h, valt, valt_h, tv, b);
       }
       else buf_printf(b, "_t%d", tmps[i]);
       if (proc_cell) buf_puts(b, ")");
@@ -17954,7 +17773,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       emit_indent(b, indent);
       buf_printf(b, "cst_%s = ", cnm_l);
       if (comp_const(c, cnm_l)->type == TY_POLY && valt != TY_POLY) emit_boxed_tmp(c, valt, tmps[i], b);
-      else if (one_str_to_open(b, repr_slot_ty(c, comp_const(c, cnm_l)), "cst_%s", cnm_l)) buf_printf(b, "_t%d)", tmps[i]);
+      else if (one_str_to_open(b, comp_const(c, cnm_l)->type, "cst_%s", cnm_l)) buf_printf(b, "_t%d)", tmps[i]);
       else buf_printf(b, "_t%d", tmps[i]);
       buf_puts(b, ";\n");
       emit_const_flag_set(comp_const(c, cnm_l), cnm_l, b, indent);
@@ -17962,7 +17781,8 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
     }
     else if (lk == NK_InstanceVariableTargetNode) {
       if (masgn_ivar_home(c, lefts[i], &iv_h))
-        masgn_ivar_store(c, lefts[i], els[i], &iv_h, tmps[i], tmpts ? tmpts[i] : repr_of(c, els[i]).as_ty, masgn_nil_el(c, els[i]), indent, b);
+        masgn_ivar_store(c, lefts[i], els[i], &iv_h, tmps[i], tmpts ? tmpts[i] : repr_of(c, els[i]).as_ty,
+                         tmpts_h ? tmpts_h[i] : 0, masgn_nil_el(c, els[i]), indent, b);
     }
     else if (lk == NK_CallTargetNode) {
       /* setter call: e.g. @c.v = _t<i> */
@@ -17975,7 +17795,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       TyKind rt2 = rt2r.as_ty;
       if (rt2r.kind == RK_BOXED) {
         char rv[32]; snprintf(rv, sizeof rv, "_t%d", tmps[i]);
-        masgn_store(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmps[i], ttr[i], ttk[i], indent, b);
+        masgn_store_h(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmpts_h[i], tmps[i], ttr[i], ttk[i], indent, b);
         continue;
       }
       if (!ty_is_object(rt2))
@@ -17993,15 +17813,16 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         /* (a class below with the writer: the store's switch on the receiver's class, masgn_store) */
         if (!wr2 && wmi2 < 0 && comp_native_method_find(c, rc2, setnm, 1, 0) < 0 && masgn_ev_is_mm(nt, lefts[i]) &&
             !cplan_target_writer_switch(c, lefts[i], rc2, setnm))
-          masgn_call_store(c, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmps[i], ttr[i], ttk[i], indent, 0, b);
+          masgn_call_store_h(c, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmpts_h[i], tmps[i], ttr[i], ttk[i], indent, 0, b);
         else if (!wr2 && wmi2 < 0 && comp_native_method_find(c, rc2, setnm, 1, 0) < 0 && !masgn_ev_is_mm(nt, lefts[i]))
           unsupported(c, id, "multiple assignment call target no writer");
-        else masgn_store(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmps[i], ttr[i], ttk[i], indent, b);
+        else masgn_store_h(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmpts_h[i], tmps[i], ttr[i], ttk[i], indent, b);
         continue;
       }
       char ivn2[260]; snprintf(ivn2, sizeof ivn2, "@%s", base2);
       int wcls2, iv2 = masgn_attr_field(c, rc2, ivn2, &wml2, &wcls2);
-      TyKind ivt2 = iv2 >= 0 ? repr_ivar_ty(c->classes[wcls2].ivar_types[iv2]) : TY_UNKNOWN;
+      TyKind ivt2 = iv2 >= 0 ? c->classes[wcls2].ivar_types[iv2] : TY_UNKNOWN;
+      int ivt2_h = iv2 >= 0 && repr_ivar_is_handle(ivt2);
       /* a field with a nil bit takes the element with its nil, the bit kept in step */
       int nb2 = iv2 >= 0 && oint_kind(ivt2) && ivar_has_nilbit(c, wcls2, iv2);
       char expr2[32]; snprintf(expr2, sizeof expr2, "_t%d", tmps[i]);
@@ -18023,7 +17844,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         }
       }
       /* a nil element lands the slot's own nil, not the boxed temp */
-      if (!nb2) masgn_conv(c, id, ivt2, tmpts[i], masgn_nil_el(c, els[i]) ? NULL : expr2, b);
+      if (!nb2) masgn_conv_h(c, id, ivt2, ivt2_h, tmpts[i], tmpts_h[i], masgn_nil_el(c, els[i]) ? NULL : expr2, b);
       char ro[300], mk[300];
       snprintf(ro, sizeof ro, "(%s)", rb.p ? rb.p : "");
       const char *m = iv2 >= 0 ? ivar_set_mark(c, wcls2, ivn2, ro, "->", mk, sizeof mk) : NULL;
@@ -18042,8 +17863,9 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
     else if (lk == NK_GlobalVariableTargetNode && is_program_name_global(nt_str(nt, lefts[i], "name"))) {
       /* `$0, x = ...`: the program name, as the plain write stores it */
       TyKind gvalt = tmpts ? tmpts[i] : repr_of(c, els[i]).as_ty;
+      int gvalt_h = tmpts_h ? tmpts_h[i] : 0;
       emit_indent(b, indent);
-      if (gvalt == TY_STRING) buf_printf(b, "sp_program_name = sp_program_name_of(_t%d);\n", tmps[i]);
+      if (gvalt == TY_STRING && !gvalt_h) buf_printf(b, "sp_program_name = sp_program_name_of(_t%d);\n", tmps[i]);
       else { buf_puts(b, "sp_program_name = sp_program_name_of_poly("); emit_boxed_tmp(c, gvalt, tmps[i], b); buf_puts(b, ");\n"); }
     }
     else if (lk == NK_GlobalVariableTargetNode) {
@@ -18062,7 +17884,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         char ex[32]; snprintf(ex, sizeof ex, "_t%d", tmps[i]);
         masgn_conv_o(c, gv2->type, gvalt, masgn_nil_el(c, els[i]) ? NULL : ex, b);
       }
-      else if (one_str_to_open(b, repr_slot_ty(c, gv2), "gv_%s", rn2)) buf_printf(b, "_t%d)", tmps[i]);
+      else if (one_str_to_open(b, gv2->type, "gv_%s", rn2)) buf_printf(b, "_t%d)", tmps[i]);
       else buf_printf(b, "_t%d", tmps[i]);
       buf_puts(b, ";\n");
     }
@@ -18076,7 +17898,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
          takes, as it takes an object Array's element */
       if (ty_is_object(recv_t) || ty_is_obj_array(recv_t) || nt_int(nt, lefts[i], "struct_aset", 0) || idx_argc == 2) {
         char rv[32]; snprintf(rv, sizeof rv, "_t%d", tmps[i]);
-        masgn_store(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmps[i], ttr[i], ttk[i], indent, b);
+        masgn_store_h(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmpts_h[i], tmps[i], ttr[i], ttk[i], indent, b);
         continue;
       }
       if (ty_is_array(recv_t) || ty_is_hash(recv_t)) masgn_recv_guard(c, recv_id, ttr[i], "[]=", indent, b);
@@ -18174,7 +17996,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       emit_indent(b, indent);
       emit_cvar_set_flag(c, cv_cid, cnm, 0, b);
       buf_printf(b, "cvar_%s_%s = ", c->classes[cv_cid].name, cnm + 2);
-      TyKind cvt = repr_cvar_ty(c->classes[cv_cid].cvar_types[cv_idx]);
+      TyKind cvt = c->classes[cv_cid].cvar_types[cv_idx];
       TyKind valt = tmpts ? tmpts[i] : repr_of(c, els[i]).as_ty;
       if (cvt == TY_POLY && valt != TY_POLY) emit_boxed_tmp(c, valt, tmps[i], b);
       /* an oint static takes the element with its nil, as a global's does */
@@ -18284,12 +18106,13 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       emit_local_ref(c, id, rnm_j, b); buf_puts(b, " = ");
       if (ridx >= 0 && ridx < en) {
         TyKind value_type = tmpts[ridx];
+        int value_h = tmpts_h ? tmpts_h[ridx] : 0;
         char rex[32]; snprintf(rex, sizeof rex, "_t%d", tmps[ridx]);
         const char *value = masgn_nil_el(c, els[ridx]) ? NULL : rex;
         if (rjo) masgn_conv_o(c, rjlv->type, value_type, value, b);
         else {
-          TyKind rst = rjlv ? repr_slot_ty(c, rjlv) : value_type;
-          masgn_conv(c, masgn_widens_array(rst, value_type) ? els[ridx] : rights[j], rst, value_type, value, b);
+          Repr rjr = rjlv ? repr_of_slot(c, rjlv) : (Repr){ .as_ty = value_type, .handle = value_h };
+          masgn_conv_h(c, masgn_widens_array(rjr.as_ty, value_type) ? els[ridx] : rights[j], rjr.as_ty, rjr.handle, value_type, value_h, value, b);
         }
       }
       else {
@@ -18304,12 +18127,14 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       int has = ridx >= 0 && ridx < en;
       masgn_ivar_store(c, rights[j], has ? els[ridx] : -1, &iv_h, has ? tmps[ridx] : -1,
                        has ? (tmpts ? tmpts[ridx] : repr_of(c, els[ridx]).as_ty) : TY_NIL,
+                       has && tmpts_h ? tmpts_h[ridx] : 0,
                        has && masgn_nil_el(c, els[ridx]), indent, b);
     }
     else {
       char rv[32];
       if (ridx >= 0) snprintf(rv, sizeof rv, "_t%d", tmps[ridx]);
       TyKind rvt = ridx >= 0 ? (tmpts ? tmpts[ridx] : repr_of(c, els[ridx]).as_ty) : TY_NIL;
+      int rvt_h = ridx >= 0 && tmpts_h ? tmpts_h[ridx] : 0;
       if (lk == NK_MultiTargetNode) {
         Buf ge; memset(&ge, 0, sizeof ge);
         if (ridx >= 0) emit_boxed_text(c, rvt, rv, &ge);
@@ -18317,7 +18142,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
                                  ridx >= 0 && ridx < en ? els[ridx] : -1, indent, b);
         free(ge.p);
       }
-      else if (!masgn_store(c, id, mt, rights[j], ridx >= 0 ? rv : NULL, rvt, ridx >= 0 ? tmps[ridx] : -1, -1, -1, indent, b))
+      else if (!masgn_store_h(c, id, mt, rights[j], ridx >= 0 ? rv : NULL, rvt, rvt_h, ridx >= 0 ? tmps[ridx] : -1, -1, -1, indent, b))
         unsupported(c, id, "multiple assignment target");
     }
   }
@@ -18660,7 +18485,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               call_target(c, -1, rc, base, CT_WRITER, &wml);
               int defc = wml.kind == ML_ATTR ? wml.def_class : -1;
               int iv = comp_ivar_index(&c->classes[defc < 0 ? rc : defc], ivn);
-              TyKind ivt = iv >= 0 ? repr_ivar_ty(c->classes[defc < 0 ? rc : defc].ivar_types[iv]) : TY_UNKNOWN;
+              TyKind ivt = iv >= 0 ? c->classes[defc < 0 ? rc : defc].ivar_types[iv] : TY_UNKNOWN;
+              int ivt_h = iv >= 0 && repr_ivar_is_handle(ivt);
               emit_indent(b, indent);
               int fo = rc >= 0 && rc < c->nclasses &&
                        c->classes[rc].freeze_observed && !c->classes[rc].is_value_type;
@@ -18690,7 +18516,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                  is concrete because an --rbs signature said so while the
                  value is poly from observed dataflow, so the two only meet
                  here (#4093); without it the sp_RbVal was assigned raw. */
-              else if (ivt != TY_POLY && emit_poly_rhs_coerced(c, ivt, argv[0], b)) { }
+              else if (ivt != TY_POLY && !ivt_h && emit_poly_rhs_coerced(c, ivt, argv[0], b)) { }
               /* A concrete slot takes the coercing emit: an unresolved rhs
                  lowers to the gate's raising sp_RbVal token, which assigned
                  raw into an object-pointer or scalar field is ill-typed C.
@@ -18701,7 +18527,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               else if ((ty_is_array(ivt) || ty_is_hash(ivt)) && emit_empty_literal_as(c, argv[0], ivt, b)) { }
               /* a String slot that is a handle: the handle the value is, or a
                  fresh one */
-              else if (ivt == TY_STRBUF && repr_of(c, argv[0]).kind != RK_BOXED)
+              else if (ivt_h && repr_of(c, argv[0]).kind != RK_BOXED)
                 emit_strbuf_ivar_store(c, argv[0], b);
               else if (!ty_is_untyped(ivt) && comp_ntype(c, argv[0]) == TY_UNKNOWN)
                 emit_unresolved_coerced(c, argv[0], ivt, b);
@@ -18709,7 +18535,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                  rebuilds it (a promote join widens the field so) */
               else if (emit_array_into_poly_slot(c, ivt, argv[0], b)) { }
               else if (!ty_is_untyped(ivt))
-                emit_coerce(c, argv[0], ivt, CO_HOLD, "an attribute writer", b);
+                emit_coerce_h(c, argv[0], ivt, ivt_h, CO_HOLD, "an attribute writer", b);
               else emit_expr(c, argv[0], b);
               char twn[32], mk[300];
               snprintf(twn, sizeof twn, "_t%d", tw);
@@ -18781,8 +18607,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                it, and each arm stores it (the value form's rule,
                emit_poly_index_call) */
             int hs = at == TY_STRING && repr_of(c, argv[0]).strbuf_src == RS_HANDLE;
-            if (hs) at = TY_STRBUF;
             TyKind at_eff = (nil_rhs || unk_rhs) ? TY_POLY : at;
+            int at_eff_h = (nil_rhs || unk_rhs) ? 0 : hs;
             int tv = ++g_tmp, tval = ++g_tmp;
             emit_indent(b, indent);
             buf_printf(b, "{ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
@@ -18799,7 +18625,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               buf_printf(b, "sp_RbVal _t%d = ", tval); emit_boxed(c, argv[0], b); buf_puts(b, ";");
             }
             else if (boxed_writer_holds_handle(c, base, argv[0])) {
-              at_eff = TY_STRBUF;
+              at_eff = TY_STRING;
+              at_eff_h = 1;
               buf_printf(b, "sp_String *_t%d = ", tval); emit_strbuf_ivar_store(c, argv[0], b);
               buf_puts(b, ";");
               NodeKind vk = nt_kind(nt, argv[0]);
@@ -18820,7 +18647,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
-            emit_boxed_writer_arms(c, base, nm, objp, src, at_eff, argv[0], tv, tval, 0, 0, -1, b);
+            emit_boxed_writer_arms_h(c, base, nm, objp, src, at_eff, at_eff_h, argv[0], tv, tval, 0, 0, -1, b);
             buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", nm, tv);
             buf_puts(b, " } }\n");
             return 1;
@@ -18990,9 +18817,13 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     if (sc < 0 && g_class_body_id >= 0) sc = g_class_body_id;
     if (sc < 0) sc = c->toplevel_class;
     TyKind ivt = TY_INT;
+    int ivt_h = 0;
     if (sc >= 0) {
       int iv = comp_ivar_index(&c->classes[sc], nm);
-      if (iv >= 0) ivt = repr_ivar_ty(c->classes[sc].ivar_types[iv]);
+      if (iv >= 0) {
+        ivt = c->classes[sc].ivar_types[iv];
+        ivt_h = repr_ivar_is_handle(ivt);
+      }
     }
     int ven = 0;
     int v_empty_array = vk == NK_ArrayNode && (nt_arr(nt, v, "elements", &ven), ven == 0);
@@ -19046,7 +18877,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     else if ((v_empty_array || v_empty_hash) && emit_empty_literal_as(c, v, ivt, b)) {
       /* the literal took the slot's variant */
     }
-    else if (ivt == TY_STRBUF) {
+    else if (ivt_h) {
       /* shared handle slot: an alias RHS (a shared local/ivar read) copies
          the handle; anything else wraps a fresh handle, inheriting the
          source's frozen state (#3227 P4) */
@@ -19196,7 +19027,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     Buf ref; memset(&ref, 0, sizeof ref);
     holder_slot_buf(c, &h, &ref);
     emit_indent(b, indent);
-    if (ct == TY_STRBUF && op && sp_streq(op, "+")) {
+    if (h.r.handle && op && sp_streq(op, "+")) {
       buf_printf(b, "%s = SP_STR_TO(%s, sp_str_concat(SP_STR_B(%s), ", ref.p, ref.p, ref.p);
       emit_str_expr(c, v, b); buf_puts(b, "));\n");
     }
@@ -19266,9 +19097,13 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     if (sc < 0 && g_class_body_id >= 0) sc = g_class_body_id;
     if (sc < 0 && g_ie_class_id < 0) sc = c->toplevel_class;
     TyKind vt = TY_UNKNOWN;
+    int vt_h = 0;
     if (sc >= 0) {
       int iv = comp_ivar_index(&c->classes[sc], nm);
-      if (iv >= 0) vt = repr_ivar_ty(c->classes[sc].ivar_types[iv]);
+      if (iv >= 0) {
+        vt = c->classes[sc].ivar_types[iv];
+        vt_h = repr_ivar_is_handle(vt);
+      }
     }
     char ref[300];
     Scope *cs = comp_scope_of(c, id);
@@ -19319,14 +19154,14 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         emit_expr(c, ival, b); buf_puts(b, "));\n");
       }
     }
-    else if (vt == TY_STRING && op && sp_streq(op, "+")) {
+    else if (vt == TY_STRING && !vt_h && op && sp_streq(op, "+")) {
       buf_printf(b, "%s = ", ref);
       emit_str_op_assign_concat(c, ref, nt_ref(nt, id, "value"), b);
       buf_puts(b, ";\n");
     }
     /* a slot the rule makes the shared handle: `@s += x` is `@s = @s + x`, a new
        String made from the handle's bytes, as the plain write emits it */
-    else if (vt == TY_STRBUF && op && is_plus_op(op)) {
+    else if (vt_h && op && is_plus_op(op)) {
       buf_printf(b, "%s = ", ref);
       emit_strbuf_ivar_plus(c, nt_ref(nt, id, "value"), ref, b);
       buf_puts(b, ";\n");
@@ -19358,7 +19193,9 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         LocalVar *ip = ims->nparams >= 1 ? scope_local(ims, ims->pnames[0]) : NULL;
         int iatmp = ++g_tmp;
         int ival = nt_ref(nt, id, "value");
-        TyKind ipt = ip ? repr_slot_ty(c, ip) : repr_of(c, ival).as_ty;
+        Repr ipr = ip ? repr_of_slot(c, ip) : repr_of(c, ival);
+        TyKind ipt = ipr.as_ty;
+        int ipt_h = ipr.handle;
         /* render the value into a side buffer FIRST: an RHS that is itself a
            call hoists its own argument temps through g_pre, and emitting it
            while this declaration line is half-written spliced those
@@ -19366,10 +19203,10 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         Buf irv; memset(&irv, 0, sizeof irv);
         /* box the rhs when the operator's param widened to poly (promote mode) */
         if (ipt == TY_POLY && repr_of(c, ival).kind != RK_BOXED) emit_boxed(c, ival, &irv);
-        else if (ipt == TY_STRBUF && ty_is_string(repr_of(c, ival).as_ty)) emit_strbuf_handle_of(c, ival, &irv);
+        else if (ipt_h && ty_is_string(repr_of(c, ival).as_ty)) emit_strbuf_handle_of(c, ival, &irv);
         else emit_expr(c, ival, &irv);
         emit_indent(g_pre, g_indent);
-        emit_ctype(c, ipt, g_pre);
+        emit_ctype_h(c, ipt, ipt_h, g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", iatmp, irv.p ? irv.p : "");
         free(irv.p);
         buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
@@ -19401,8 +19238,10 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         TyKind rhst = rhstr.as_ty;
         Scope *pms = &c->scopes[poly_mi];
         LocalVar *pp = pms->nparams >= 1 ? scope_local(pms, pms->pnames[0]) : NULL;
-        TyKind paramt = (pp && pp->type != TY_UNKNOWN) ? repr_slot_ty(c, pp) : rhst;
-        if (paramt == TY_UNKNOWN) paramt = TY_INT;
+        Repr ppr = (pp && pp->type != TY_UNKNOWN) ? repr_of_slot(c, pp) : rhstr;
+        TyKind paramt = ppr.as_ty;
+        int paramt_h = ppr.handle;
+        if (paramt == TY_UNKNOWN) { paramt = TY_INT; paramt_h = 0; }
         int iatmp = ++g_tmp;
         /* render the value into a side buffer FIRST: an RHS that is itself a
            call hoists its own argument temps through g_pre, and emitting it
@@ -19425,16 +19264,18 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
            compile for an Integer and raised TypeError for a box (#9131).
            The user arm unboxes it to its parameter, the other takes the box. */
         TyKind tmpt = paramt;
-        if (paramt != TY_POLY && rhst != paramt && pnum) tmpt = TY_POLY;
+        int tmpt_h = paramt_h;
+        if (paramt != TY_POLY && (rhst != paramt || paramt_h) && pnum) { tmpt = TY_POLY; tmpt_h = 0; }
         if (tmpt == TY_POLY && rhstr.kind != RK_BOXED) emit_boxed(c, ival, &irv);
         else if (tmpt != TY_POLY && rhstr.kind == RK_BOXED) {
           Buf rvb; memset(&rvb, 0, sizeof rvb); emit_expr(c, ival, &rvb);
-          emit_unbox_text(c, paramt, rvb.p ? rvb.p : "sp_box_nil()", &irv);
+          emit_unbox_text_h(c, paramt, paramt_h, rvb.p ? rvb.p : "sp_box_nil()", &irv);
           free(rvb.p);
         }
+        else if (tmpt_h) emit_strbuf_handle_of(c, ival, &irv);
         else emit_expr(c, ival, &irv);
         emit_indent(g_pre, g_indent);
-        emit_ctype(c, tmpt, g_pre);
+        emit_ctype_h(c, tmpt, tmpt_h, g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", iatmp, irv.p ? irv.p : "");
         free(irv.p);
         if (tmpt == TY_POLY) {
@@ -19443,9 +19284,9 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         }
         /* the user arm's argument: the temp, or its box unboxed to the parameter */
         char uarg[96];
-        if (tmpt == paramt) snprintf(uarg, sizeof uarg, "_t%d", iatmp);
+        if (tmpt == paramt && tmpt_h == paramt_h) snprintf(uarg, sizeof uarg, "_t%d", iatmp);
         else { char itn[24]; snprintf(itn, sizeof itn, "_t%d", iatmp);
-               Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_text(c, paramt, itn, &ub);
+               Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_text_h(c, paramt, paramt_h, itn, &ub);
                snprintf(uarg, sizeof uarg, "%s", ub.p ? ub.p : itn); free(ub.p); }
         /* The operator method can `return nil` (a NULL reference); box a
            reference-type result via sp_box_nullable_obj so NULL becomes nil, not
@@ -19975,7 +19816,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
          raw C on an sp_Str pointer or an sp_RbVal (pointer arithmetic / a
          type error) */
       /* (one representation: a handle slot is a String slot too) */
-      int ivs = ivt == TY_STRING || (ivt == TY_STRBUF);
+      int ivs = ivt == TY_STRING;
       if (ivs && !(op && sp_streq(op, "+")))
         unsupported(c, id, "call operator write (operator on a string attribute)");
       if (ivt == TY_POLY && !cpf && !bitop)
@@ -20192,7 +20033,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
            the default raise instead -- same skip-on-static-mismatch shape
            as the poly attr-write dispatch above. */
         /* (one representation: a handle slot is a String slot too) */
-        int ivs = ivt == TY_STRING || (ivt == TY_STRBUF);
+        int ivs = ivt == TY_STRING;
         if ((ivs && !(op && sp_streq(op, "+"))) || (ivt == TY_POLY && !cpf && !bitop)) {
           unplaced = 1;
           emit_poly_attr_unplaced(b, indent + 1, k, attr, trecv);
@@ -20383,8 +20224,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         buf_puts(b, lv->type == TY_RANGE ? "(sp_Range){0}" : nil_sentinel(lv->type)); }
     else if (oint_kind(lv->type) && !gvar_is_oint(c, lv) && node_may_be_nil(c, v))
       refuse_nil_store(c, v, lv->type, "a global variable write");
-    else if (!emit_named_slot_container(c, v, lv, b))
-      emit_coerce(c, v, repr_slot_ty(c, lv), CO_HOLD, isg ? "a global variable write" : "a constant write", b);
+    else if (!emit_named_slot_container(c, v, lv, b)) {
+      Repr lvr = repr_of_slot(c, lv);
+      emit_coerce_h(c, v, lvr.as_ty, lvr.handle, CO_HOLD, isg ? "a global variable write" : "a constant write", b);
+    }
     buf_puts(b, ";\n");
     if (!isg && lv->init_guarded) {
       emit_indent(b, indent); buf_printf(b, "sp_init_in_progress_%s = 0;\n", key);
@@ -20432,9 +20275,11 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     /* with a receiver to check, the value waits in a temp until it has been */
     int val_t = recv_t >= 0 ? ++g_tmp : -1;
     emit_indent(b, indent);
-    TyKind cvt = repr_slot_ty(c, cv);
+    Repr cvr = repr_of_slot(c, cv);
+    TyKind cvt = cvr.as_ty;
+    int cvt_h = cvr.handle;
     /* (a String held of either face, read through SP_STR_TO below) */
-    if (val_t >= 0 && cvt == TY_STRBUF) buf_printf(b, "__auto_type _t%d = ", val_t);
+    if (val_t >= 0 && cvt_h) buf_printf(b, "__auto_type _t%d = ", val_t);
     else if (val_t >= 0) { emit_ctype(c, cvt, b); buf_printf(b, " _t%d = ", val_t); }
     else buf_printf(b, "cst_%s = ", nm);
     if (nt_kind(nt, v) == NK_NilNode)
@@ -20449,7 +20294,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     if (recv_t >= 0) {
       emit_cpath_recv_check(recv_t, b, indent);
       emit_indent(b, indent);
-      if (cvt == TY_STRBUF) buf_printf(b, "cst_%s = SP_STR_TO(cst_%s, _t%d);\n", nm, nm, val_t);
+      if (cvt_h) buf_printf(b, "cst_%s = SP_STR_TO(cst_%s, _t%d);\n", nm, nm, val_t);
       else buf_printf(b, "cst_%s = _t%d;\n", nm, val_t);
       if (cv->type == TY_CLASS) emit_cpath_recv_name(c, nm, recv_t, b, indent);
     }
@@ -20472,10 +20317,11 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     }
     emit_indent(b, indent);
     char cslot[256]; snprintf(cslot, sizeof cslot, "cst_%s", nm);
-    TyKind cvt = repr_slot_ty(c, cv);
+    Repr cvr = repr_of_slot(c, cv);
+    TyKind cvt = cvr.as_ty;
     /* (a String constant holds the handle; `+=` makes a new String, whose
        handle it then holds) */
-    if (cvt == TY_STRBUF && op && sp_streq(op, "+")) {
+    if (cvr.handle && op && sp_streq(op, "+")) {
       char cref[300]; snprintf(cref, sizeof cref, "SP_STR_B(cst_%s)", nm);
       buf_printf(b, "cst_%s = SP_STR_HDL(", nm);
       emit_str_op_assign_concat(c, cref, v, b); buf_puts(b, ");\n");
@@ -20522,7 +20368,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       /* ||= on one that is not assigned yet assigns */
       if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
       buf_printf(b, "cst_%s = ", nm);
-      emit_coerce(c, v, repr_slot_ty(c, cv), CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
+      Repr cvr = repr_of_slot(c, cv);
+      emit_coerce_h(c, v, cvr.as_ty, cvr.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
     }
     /* ||= on an always-truthy constant: no-op */
     emit_const_flag_set(cv, nm, b, indent);
@@ -20547,14 +20394,16 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (cv->type == TY_BOOL) {
       emit_indent(b, indent);
       buf_printf(b, "if (%scst_%s) { cst_%s = ", is_or ? "!" : "", nm, nm);
-      emit_coerce(c, v, repr_slot_ty(c, cv), CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, "; }\n");
+      Repr cvr = repr_of_slot(c, cv);
+      emit_coerce_h(c, v, cvr.as_ty, cvr.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, "; }\n");
     }
     else if (!is_or || const_has_flag(cv)) {  /* &&= on an always-truthy constant: always assign */
       emit_indent(b, indent);
       /* ||= on one that is not assigned yet assigns */
       if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
       buf_printf(b, "cst_%s = ", nm);
-      emit_coerce(c, v, repr_slot_ty(c, cv), CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
+      Repr cvr = repr_of_slot(c, cv);
+      emit_coerce_h(c, v, cvr.as_ty, cvr.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
     }
     /* ||= on an always-truthy constant: no-op */
     emit_const_flag_set(cv, nm, b, indent);
@@ -20578,7 +20427,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (emit_slot_op_assign(c, gref, lv->type, op, v, gvar_is_oint(c, lv), b)) { }
     else {
       buf_printf(b, "gv_%s %s= ", rn, op ? op : "+");
-      emit_coerce(c, v, repr_slot_ty(c, lv), CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ";\n");
+      Repr lvr = repr_of_slot(c, lv);
+      emit_coerce_h(c, v, lvr.as_ty, lvr.handle, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ";\n");
     }
     return 1;
   }
@@ -20622,7 +20472,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
          into a global that also holds a bool assigned the bare C 0 */
       if (lv->type == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, b);
       else if (gvar_is_oint(c, lv)) emit_oint_expr(c, v, lv->type, b);
-      else emit_coerce(c, v, repr_slot_ty(c, lv), CO_HOLD, "a global variable's `||=` or `&&=`", b);
+      else { Repr lvr = repr_of_slot(c, lv); emit_coerce_h(c, v, lvr.as_ty, lvr.handle, CO_HOLD, "a global variable's `||=` or `&&=`", b); }
       buf_puts(b, "; }\n"); }
     return 1;
   }
@@ -20954,9 +20804,13 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     if (ie_class_of(c, id) >= 0) sc2 = ie_class_of(c, id);
     else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_ie_class_id >= 0) sc2 = g_ie_class_id;
     TyKind ivt2 = TY_UNKNOWN;
+    int ivt2_h = 0;
     if (sc2 >= 0) {
       int iv2 = comp_ivar_index(&c->classes[sc2], nm);
-      if (iv2 >= 0) ivt2 = repr_ivar_ty(c->classes[sc2].ivar_types[iv2]);
+      if (iv2 >= 0) {
+        ivt2 = c->classes[sc2].ivar_types[iv2];
+        ivt2_h = repr_ivar_is_handle(ivt2);
+      }
       /* an ivar only nil is written to has no slot, here or below: it is
          nil, so `||=` runs its value (a frozen receiver refusing the write)
          and `&&=` runs nothing (emit_expr_node's value form says the same)
@@ -20986,12 +20840,12 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       snprintf(ref2, sizeof ref2, "civ_Toplevel_%s", iv_c(nm + 1));
     else
       snprintf(ref2, sizeof ref2, "%s%siv_%s", g_self, g_self_deref, iv_c(nm + 1));
-    if (ivt2 == TY_STRBUF || ivt2 == TY_POLY) {
+    if (ivt2_h || ivt2 == TY_POLY) {
       Buf frozen = {0};
       if (sc2 >= 0 && strncmp(ref2, "civ_", 4) != 0)
         emit_frozen_obj_guard(c, sc2, g_self ? g_self : "self", &frozen);
       emit_indent(b, indent);
-      if (ivt2 == TY_STRBUF) emit_strbuf_orw_guard(c, ref2, v, is_or, frozen.p, b);
+      if (ivt2_h) emit_strbuf_orw_guard(c, ref2, v, is_or, frozen.p, b);
       else {
         const char *saved = g_orw_store_guard;
         g_orw_store_guard = frozen.p;
@@ -21092,7 +20946,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     int class_id = ty_object_class(rt);
     char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
     int iidx = comp_ivar_index(&c->classes[class_id], ivn);
-    TyKind ivt = iidx >= 0 ? repr_ivar_ty(c->classes[class_id].ivar_types[iidx]) : TY_UNKNOWN;
+    TyKind ivt = iidx >= 0 ? c->classes[class_id].ivar_types[iidx] : TY_UNKNOWN;
     int tr = ++g_tmp;
     emit_indent(b, indent);
     buf_puts(b, "{ ");
@@ -21383,7 +21237,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
            carrier boxes even a next value already held as a String handle. */
         if (g_ie_res_poly) emit_boxed(c, nv[0], b);
         /* a next that leaves a block read as the handle (emit_strbuf_route) */
-        else if (g_ie_next_ty == TY_STRBUF) {
+        else if (g_ie_next_handle) {
           /* (one representation: the slot is the handle; a value of either face is adopted) */
           buf_puts(b, "SP_STR_HDL(");
           emit_expr(c, nv[0], b);
@@ -21609,8 +21463,7 @@ int str_alias_chain_base(Compiler *c, int id) {
 /* A String iterator is inferred as String while a method answers its handle.
    Matching only the storage type drops the receiver instead of returning it. */
 static int tail_receiver_matches_slot(Repr value, TyKind slot) {
-  return !ty_is_unknown_or_void(value.as_ty) &&
-         (value.as_ty == slot || (value.ty == TY_STRING && slot == TY_STRBUF));
+  return !ty_is_unknown_or_void(value.as_ty) && value.as_ty == slot;
 }
 
 /* `x.<m>.with_index(off) { }`, its Enumerator made right there by a
@@ -21770,17 +21623,17 @@ static int tail_slot_reaches_ret(Compiler *c, TyKind slot) {
   int want_poly = g_result_var ? g_result_poly : (ret == TY_POLY);
   if (ty_is_unknown_or_void(slot)) return 0;
   if (want_poly || slot == ret) return 1;
-  if (repr_call_result_storage(slot) == TY_STRBUF && repr_call_result_storage(ret) == TY_STRBUF) return 1;
   return slot == TY_POLY && !ty_is_nil_void_or_unknown(ret) && unbox_ret_converts(c, ret);
 }
 static void emit_tail_slot(Compiler *c, TyKind slot, const char *ref, Buf *b, int node) {
   TyKind ret = g_result_var ? g_result_ty : g_ret_type;
+  int ret_h = g_result_var ? g_result_handle : g_ret_handle;
   int want_poly = g_result_var ? g_result_poly : (ret == TY_POLY);
   Buf bx; memset(&bx, 0, sizeof bx);
   if (want_poly && slot != TY_POLY) emit_boxed_text(c, slot, ref, &bx);
-  else if (!want_poly && slot == TY_POLY && ret != TY_POLY) emit_unbox_ret_text(c, ret, ref, &bx);
-  else if (repr_call_result_storage(slot) == TY_STRBUF && repr_call_result_storage(ret) == TY_STRBUF)
-    buf_printf(&bx, "%s(%s)", ret == TY_STRBUF ? "SP_STR_HDL" : "SP_STR_B", ref);
+  else if (!want_poly && slot == TY_POLY && ret != TY_POLY) emit_unbox_ret_text_h(c, ret, ret_h, ref, &bx);
+  else if (slot == TY_STRING && ret == TY_STRING)
+    buf_printf(&bx, "%s(%s)", ret_h ? "SP_STR_HDL" : "SP_STR_B", ref);
   else buf_puts(&bx, ref);
   buf_printf(b, "%s;\n", bx.p ? bx.p : "sp_box_nil()");
   free(bx.p);
@@ -21804,7 +21657,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
 
   /* Parentheses keep their last statement in tail position. In a mixed
      String return its conditional leaves must publish or clear too. */
-  if (k == NK_ParenthesesNode && (g_result_var ? g_result_ty : g_ret_type) == TY_STRBUF) {
+  if (k == NK_ParenthesesNode && (g_result_var ? g_result_handle : g_ret_handle)) {
     emit_stmts_tail(c, nt_ref(nt, id, "body"), b, indent);
     return;
   }
@@ -21866,23 +21719,24 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
        own identity. */
     int share_box = (ty_is_string(rt)) &&
                     (g_result_var ? g_result_poly : g_ret_type == TY_POLY);
+    int rt_h = 0;
     if (share_box) rt = TY_POLY;
     /* --share-strings: a begin whose value the slot it tails reads as the
        handle (a spliced block's under the demand) holds its arms' values as
        handles: the temp is the handle, each arm stores its own */
-    else if (g_result_var && g_result_ty == TY_STRBUF && (ty_is_string(rt)))
-      rt = TY_STRBUF;
+    else if (g_result_var && g_result_handle && (ty_is_string(rt)))
+      rt_h = 1;
     /* (one representation: a method that answers the handle takes the
        begin's String result as one, each arm storing its own) */
-    else if (!g_result_var && g_ret_type == TY_STRBUF && rt == TY_STRING)
-      rt = TY_STRBUF;
+    else if (!g_result_var && g_ret_handle && rt == TY_STRING)
+      rt_h = 1;
     if (is_scalar_ret(rt)) {
       int t = ++g_tmp;
       char rv[32]; snprintf(rv, sizeof rv, "_t%d", t);
       /* an Integer / Float begin some arm of which answers nil: the temp is
          the oint (the arms store that form, g_result_oint) */
       int bo = cond_res_oint(c, id, rt);
-      emit_indent(b, indent); emit_res_ctype(c, rt, bo, b);
+      emit_indent(b, indent); emit_res_ctype_h(c, rt, rt_h, bo, b);
       /* emit_ctype declares a BY-VALUE object class as a bare struct, and
          default_value cannot know that: it takes a TyKind, and the value-ness
          lives on the class. It answers NULL, which is not a struct, so a
@@ -21899,19 +21753,21 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
          watermark restore keeps it. An empty ensure clause runs nothing between
          the write and the read, so it gets no root. */
       int ec = nt_ref(nt, id, "ensure_clause");
-      if (ec >= 0 && nt_ref(nt, ec, "statements") >= 0 && ty_gc_rootable(c, rt)) { buf_puts(b, " "); emit_gc_root_tmp(c, rt, t, b); }
+      if (ec >= 0 && nt_ref(nt, ec, "statements") >= 0 && (rt_h || ty_gc_rootable(c, rt))) { buf_puts(b, " "); emit_gc_root_tmp_h(c, rt, rt_h, t, b); }
       buf_puts(b, "\n");
       int sp = g_result_poly; g_result_poly = (rt == TY_POLY);
       TyKind srt = g_result_ty; g_result_ty = rt;   /* the arms' nil is this slot's */
+      int srh = g_result_handle; g_result_handle = rt_h;
       int sro = g_result_oint; g_result_oint = cond_res_oint(c, id, rt);
       emit_begin(c, id, b, indent, rv);
-      g_result_poly = sp; g_result_ty = srt; g_result_oint = sro;
+      g_result_poly = sp; g_result_ty = srt; g_result_handle = srh; g_result_oint = sro;
       emit_indent(b, indent); emit_tail_lead(b);
       /* the begin's scalar result temp feeds a poly tail slot (return type or an
          outer poly result var widened under promote): box it to match. */
       int target_poly = g_result_var ? g_result_poly : (g_ret_type == TY_POLY);
       int slot_o = g_result_var ? g_result_oint : g_ret_oint;
       TyKind slot_t = g_result_var ? g_result_ty : g_ret_type;
+      int slot_h = g_result_var ? g_result_handle : g_ret_handle;
       if (target_poly && rt != TY_POLY && bo) buf_printf(b, "%s(_t%d);\n", oint_box(rt), t);
       else if (target_poly && rt != TY_POLY) { emit_boxed_tmp(c, rt, t, b); buf_puts(b, ";\n"); }
       /* the oint temp into a plain slot is its value (TypeError for nil);
@@ -21931,8 +21787,8 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
                is_scalar_ret(slot_t)) {
         char ex[24]; snprintf(ex, sizeof ex, "_t%d", t);
         Buf ux; memset(&ux, 0, sizeof ux);
-        if (slot_o) emit_unbox_nilable_text(c, slot_t, ex, &ux);
-        else emit_unbox_text(c, slot_t, ex, &ux);
+        if (slot_o) emit_unbox_nilable_text_h(c, slot_t, slot_h, ex, &ux);
+        else emit_unbox_text_h(c, slot_t, slot_h, ex, &ux);
         buf_printf(b, "%s;\n", ux.p ? ux.p : "0"); free(ux.p);
       }
       /* a typed Array begin value into a general Array slot (an --rbs
@@ -22011,7 +21867,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     if ((plain9 || cmeth9 || tl9 >= 0) && inm9) {
       int icls9 = tl9 >= 0 ? tl9 : ics9->class_id;
       int iidx9 = comp_ivar_index(&c->classes[icls9], inm9);
-      TyKind it9 = iidx9 >= 0 ? repr_ivar_ty(c->classes[icls9].ivar_types[iidx9]) : TY_UNKNOWN;
+      TyKind it9 = iidx9 >= 0 ? c->classes[icls9].ivar_types[iidx9] : TY_UNKNOWN;
       if (iidx9 >= 0 && tail_slot_reaches_ret(c, it9)) {
         emit_stmt(c, id, b, indent);
         emit_indent(b, indent); emit_tail_lead(b);
@@ -22058,7 +21914,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       k == NK_LocalVariableAndWriteNode) {
     HolderRef h9;
     LocalVar *lv9 = holder_of_node(c, id, &h9) ? h9.lv : NULL;
-    TyKind lt9 = lv9 ? repr_slot_ty(c, lv9) : TY_UNKNOWN;
+    TyKind lt9 = lv9 ? lv9->type : TY_UNKNOWN;
     int slot_ok = lv9 && tail_slot_reaches_ret(c, lt9);
     emit_stmt(c, id, b, indent);
     if (!slot_ok) return;
@@ -22107,7 +21963,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   if (k == NK_GlobalVariableWriteNode) {
     HolderRef h9;
     LocalVar *gv9 = holder_of_node(c, id, &h9) ? h9.lv : NULL;
-    TyKind gt9 = gv9 ? repr_slot_ty(c, gv9) : TY_UNKNOWN;
+    TyKind gt9 = gv9 ? gv9->type : TY_UNKNOWN;
     int slot_ok = gv9 && tail_slot_reaches_ret(c, gt9);
     emit_stmt(c, id, b, indent);
     if (!slot_ok) return;
@@ -22132,7 +21988,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   if (k == NK_ConstantWriteNode) {
     const char *cn9 = const_key_at(c, id);
     LocalVar *cv9 = cn9 ? comp_const(c, cn9) : NULL;
-    TyKind ct9 = cv9 ? repr_slot_ty(c, cv9) : TY_UNKNOWN;
+    TyKind ct9 = cv9 ? cv9->type : TY_UNKNOWN;
     if (comp_const_write_valued(cv9) && tail_slot_reaches_ret(c, ct9)) {
       emit_stmt(c, id, b, indent);
       Buf ref = {0};
@@ -22171,7 +22027,8 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
          publish it into the proc's result slot. */
       if (g_in_proc_body && g_result_var) {
         emit_stmt(c, id, b, indent);
-        TyKind ct = lv ? repr_slot_ty(c, lv) : TY_INT;
+        Repr lvr = lv ? repr_of_slot(c, lv) : (Repr){ .as_ty = TY_INT };
+        TyKind ct = lvr.as_ty;
         Buf rb; memset(&rb, 0, sizeof rb); emit_local_ref(c, id, nm, &rb);
         emit_indent(b, indent); buf_printf(b, "%s = ", g_result_var);
         if (g_result_poly && ct != TY_POLY) {
@@ -22186,6 +22043,8 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
           int co = lv && oint_kind(ct) && slot_is_oint(lv);
           if (co && !g_result_oint) buf_printf(b, "%s.v;\n", rb.p ? rb.p : "0");
           else if (!co && oint_kind(ct) && g_result_oint) buf_printf(b, "%s(%s);\n", oint_of(ct), rb.p ? rb.p : "0");
+          else if (ct == TY_STRING && lvr.handle != g_result_handle)
+            buf_printf(b, "%s(%s);\n", g_result_handle ? "SP_STR_HDL" : "SP_STR_B", rb.p ? rb.p : "0");
           else buf_printf(b, "%s;\n", rb.p ? rb.p : "0");
         }
         free(rb.p);
@@ -22301,7 +22160,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       TyKind tct = repr_of(c, id).as_ty;
       if ((g_result_var ? g_result_oint : g_ret_oint) && repr_of(c, _rr).kind != RK_BOXED)
         emit_oint_expr(c, _rr, tct, b);
-      else if ((g_result_var ? g_result_ty : g_ret_type) == TY_STRBUF) emit_strbuf_handle_of(c, _rr, b);
+      else if (g_result_var ? g_result_handle : g_ret_handle) emit_strbuf_handle_of(c, _rr, b);
       else emit_tail_recv_value(c, id, _rr, b);
       buf_puts(b, ";\n");
     }
@@ -22358,7 +22217,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, indent); emit_tail_lead(b);
       int _wp = g_result_var ? g_result_poly : (g_ret_type == TY_POLY);
       if (_wp) emit_boxed(c, _sbase, b);
-      else if ((g_result_var ? g_result_ty : g_ret_type) == TY_STRBUF) emit_strbuf_handle_of(c, _sbase, b);
+      else if (g_result_var ? g_result_handle : g_ret_handle) emit_strbuf_handle_of(c, _sbase, b);
       else emit_expr(c, _sbase, b);
       buf_puts(b, ";\n");
       return;
@@ -22407,7 +22266,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   }
   /* --share-strings: a begin read as the handle (emit_strbuf_route) holds
      its arms' values as handles */
-  else if (tail_slot_ty == TY_STRBUF && !want_poly)
+  else if ((g_result_var ? g_result_handle : g_ret_handle) && !want_poly)
     emit_string_return_value(c, is_subst ? g_dm_subst_node : id, b);
   /* a `next {}` the block's boxed value is: the empty literal boxed as the
      general container of its kind (typed as the `next`, no kind, it boxed
@@ -22968,7 +22827,7 @@ TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b) {
     buf_puts(b, held.p);
     free(held.p);
     buf_puts(b, " ");
-    return TY_STRBUF;
+    return TY_STRING;
   }
   buf_printf(b, "%s _t%d = ", c_type_name(kt), temp);
   emit_hash_store_key(c, key, rt, b);
@@ -22981,7 +22840,7 @@ TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b) {
 }
 
 void emit_held_hash_store_key(TyKind rt, TyKind held, int temp, Buf *b) {
-  if (held == TY_STRBUF) buf_printf(b, "SP_STR_B(_t%d)", temp);
+  if (held == TY_STRING) buf_printf(b, "SP_STR_B(_t%d)", temp);
   else if (held == TY_POLY && ty_hash_key(rt) == TY_STRING)
     buf_printf(b, "sp_poly_hkey_s(_t%d)", temp);
   else buf_printf(b, "_t%d", temp);
@@ -23011,13 +22870,13 @@ static void emit_hash_store_val(Compiler *c, int val, TyKind rt, Buf *b) {
   int vboxed = repr_of(c, val).kind == RK_BOXED;
   /* a String value is held as its handle (elem_held, emit_typed_elem_value);
      a boxed one is unboxed first, as below */
-  if (typed_elem_held(rt) == TY_STRBUF && vboxed) {
+  if (typed_elem_is_handle(rt) && vboxed) {
     Buf v; memset(&v, 0, sizeof v);
     buf_puts(&v, "sp_poly_hval_s("); emit_expr(c, val, &v); buf_puts(&v, ")");
     emit_typed_elem_hold(c, val, rt, v.p ? v.p : "", b);
     free(v.p);
   }
-  else if (typed_elem_held(rt) == TY_STRBUF) emit_typed_elem_value(c, val, rt, b);
+  else if (typed_elem_is_handle(rt)) emit_typed_elem_value(c, val, rt, b);
   else if (vboxed && hvt == TY_STRING) { buf_puts(b, "sp_poly_hval_s("); emit_expr(c, val, b); buf_puts(b, ")"); }
   else if (vboxed && hvt == TY_INT) { buf_puts(b, "sp_poly_hval_i("); emit_expr(c, val, b); buf_puts(b, ")"); }
   else if (vboxed && hvt == TY_FLOAT) { buf_puts(b, "sp_poly_hval_f("); emit_expr(c, val, b); buf_puts(b, ")"); }
@@ -23393,10 +23252,7 @@ static int strbuf_recv_hold(Compiler *c, int recv, const char *name, int argc, c
   recv = nt_paren_single(c->nt, recv);
   int call = nt_kind(c->nt, recv) == NK_CallNode;
   int runs = call && !subtree_is_pure_read(c, recv);
-  /* --share-strings: a deep-return pickup that can answer nil is held, and
-     nil raises NoMethodError for the mutator, as the copy's check did */
-  int nilt = strbuf_call_result_may_nil(c, recv);
-  int hold = (runs && many) || nilt;
+  int hold = runs && many;
   for (int a = 0; a < argc && !hold; a++) {
     if (runs) hold = subtree_has_side_effect(c, argv[a]) || read_rebound_by(c, argv[a], recv);
     else hold = read_rebound_by(c, recv, argv[a]) || (call && subtree_may_reassign_state(c, argv[a]));
@@ -23404,9 +23260,7 @@ static int strbuf_recv_hold(Compiler *c, int recv, const char *name, int argc, c
   if (!hold) return 0;
   int t = ++g_tmp;
   emit_indent(b, indent);
-  buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);", t, sref->p, t);
-  if (nilt) buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\");", t, name);
-  buf_puts(b, "\n");
+  buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", t, sref->p, t);
   sref->len = 0;
   if (sref->p) sref->p[0] = 0;
   buf_printf(sref, "_t%d", t);
@@ -23425,7 +23279,7 @@ static int concat_arg_ordered_handle(Compiler *c, int v) {
    not as its bytes. */
 static int concat_arg_is_handle(Compiler *c, int v) {
   Repr r = repr_of(c, v);
-  return r.as_ty == TY_STRBUF || r.handle || r.read_raw || strbuf_slot_has(c, v);
+  return r.handle || r.read_raw || strbuf_slot_has(c, v);
 }
 /* Can staging argument v of a multi-argument concat allocate: its evaluation
    (subtree_may_allocate, unless an ordering ran it already), or its handle?
@@ -24093,9 +23947,9 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
         if (subtree_may_allocate(c, recv) || subtree_has_side_effect(c, argv[0]) || subtree_has_side_effect(c, argv[1])) { emit_gc_root_tmp(c, rt, tr, b); buf_puts(b, " "); }
         TyKind kt = hold_hash_store_key(c, argv[0], rt, tk, b);
         int vo = hash_store_oset(c, argv[1], rt);
-        const char *vct = vo ? "sp_oint" : c_type_name(typed_elem_held(rt));
+        const char *vct = vo ? "sp_oint" : typed_elem_is_handle(rt) ? "sp_String *" : c_type_name(typed_elem_held(rt));
         Buf value = {0}, *saved_pre = g_pre;
-        if (kt == TY_STRBUF || (kt == TY_POLY && ty_hash_key(rt) == TY_STRING)) g_pre = b;
+        if (kt == TY_STRING || (kt == TY_POLY && ty_hash_key(rt) == TY_STRING)) g_pre = b;
         emit_hash_store_val(c, argv[1], rt, &value);
         g_pre = saved_pre;
         buf_printf(b, "%s _t%d = ", vct ? vct : "sp_RbVal", tv);
@@ -24119,10 +23973,11 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
         /* an `_oset` value is the oint emit_hash_store_val writes, a plain
            word the GC does not trace */
         TyKind vt = typed_elem_held(rt);
+        int vh = typed_elem_is_handle(rt);
         tv = ++g_tmp;
-        buf_printf(b, "{ %s _t%d = ", vo ? "sp_oint" : c_type_name(vt), tv); emit_hash_store_val(c, argv[1], rt, b);
+        buf_printf(b, "{ %s _t%d = ", vo ? "sp_oint" : c_type_name_h(vt, vh), tv); emit_hash_store_val(c, argv[1], rt, b);
         buf_puts(b, "; ");
-        if (!vo) { emit_gc_root_tmp(c, vt, tv, b); buf_puts(b, " "); }
+        if (!vo) { emit_gc_root_tmp_h(c, vt, vh, tv, b); buf_puts(b, " "); }
       }
       buf_puts(b, "if (sp_gc_is_frozen("); emit_expr(c, recv, b); buf_puts(b, ")) sp_raise_frozen_hash_at("); emit_expr(c, recv, b); buf_printf(b, ", %s);\n", hash_box_cls(rt));
       emit_indent(b, indent);
@@ -24963,7 +24818,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
     /* a String value is the handle the Hash holds (elem_held): an operator
        but `+` runs on that String's own box, as on a boxed value (`<<`
        appends to the String itself), and the String it answers is stored */
-    int hbox = typed_elem_held(rt) == TY_STRBUF && !is_plus_op(op);
+    int hbox = typed_elem_is_handle(rt) && !is_plus_op(op);
     const char *pf = (vt == TY_POLY || hbox) ?
         (sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub" :
          sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div" :
@@ -25008,7 +24863,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
        promoted Integer) takes it as an Integer, as an Integer operand */
     int rhs_int = !pf && vt == TY_INT && repr_of(c, v).kind == RK_BOXED;
     char *rhs = iow_rhs(c, v, pf ? IOW_RHS_BOXED : rhs_int ? IOW_RHS_INT : IOW_RHS_EXPR, eff ? b : NULL);
-    buf_printf(b, "%s _t%d = ", c_type_name(hbox ? TY_STRBUF : vt), tv);
+    buf_printf(b, "%s _t%d = ", hbox ? "sp_String *" : c_type_name(vt), tv);
     /* a poly-valued slot folds via the dynamic operator on boxed operands */
     /* a String slot that misses (no default) reads nil: `nil + "x"` is
        NoMethodError, which sp_str_plus raises (sp_str_concat took nil as "") */

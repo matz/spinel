@@ -3,7 +3,7 @@ const Pt: none ty=unknown
 cvar Tally @@made: scalar ty=int
 gvar $log: ptr ty=str_array
 ivar Buf @hits: scalar ty=int
-ivar Buf @s: ptr ty=string handle may_nil
+ivar Buf @s: ptr ty=string handle
 ivar Pt @x: scalar ty=int
 ivar Pt @y: scalar ty=int
 local <main> buf: ptr ty=obj:Buf
@@ -12,7 +12,7 @@ local <main> gaps: ptr ty=int_array elem_nil
 local <main> mixed: boxed ty=poly
 local <main> range: struct ty=range
 local <main> seen: scalar ty=int cell=heap
-local Buf#peek t: ptr ty=string handle may_nil
+local Buf#peek t: ptr ty=string handle
 local pair_at a: boxed ty=poly may_nil arr_or_nil
 param Buf#initialize n: scalar ty=int
 param find a: ptr ty=int_array

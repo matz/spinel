@@ -87,8 +87,8 @@ static int rf_plain_user_class(const Compiler *c, int k) {
 }
 
 /* Can node `id` with representation `r` be nil at runtime?
-   Checks both Repr.may_nil and nil_fact_node (the latter also tracks TY_STRBUF
-   handles whose null_is_nil trait is 0). */
+   Checks both Repr.may_nil and nil_fact_node (the latter also tracks handle
+   slots whose null_is_nil trait is 0). */
 static int rf_may_nil(const Compiler *c, int id, Repr r) {
   if (r.may_nil) return 1;
   if (id >= 0 && (r.kind == RK_PTR || r.kind == RK_VOBJ) &&

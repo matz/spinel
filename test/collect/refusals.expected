@@ -5,140 +5,140 @@ spinel: 1 refusal, nothing written
 spinel: test/collect/gap_inside_capturing_proc.rb:19: unsupported class variable read (no class scope): node N (ClassVariableReadNode)
 spinel: 1 refusal, nothing written
 == test/collect/inline_depth_after_refusals.rb [default] rc=1
-spinel: test/collect/inline_depth_after_refusals.rb:23: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:29: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:35: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:41: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:47: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:53: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:59: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:65: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:71: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:77: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:83: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:89: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:95: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:101: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:107: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:113: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:119: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:125: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:131: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:137: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:143: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:149: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:155: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:161: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:167: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:173: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:179: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:185: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:191: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:197: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:203: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:209: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:215: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:221: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:227: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:233: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:239: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:245: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:251: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:257: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:263: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:269: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:275: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:281: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:287: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:293: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:299: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:305: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:311: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:317: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:323: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:329: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:335: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:341: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:347: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:353: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:359: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:365: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:371: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:377: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:383: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:389: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:395: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:401: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:407: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:413: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:23: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:29: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:35: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:41: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:47: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:53: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:59: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:65: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:71: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:77: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:83: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:89: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:95: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:101: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:107: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:113: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:119: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:125: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:131: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:137: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:143: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:149: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:155: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:161: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:167: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:173: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:179: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:185: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:191: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:197: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:203: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:209: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:215: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:221: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:227: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:233: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:239: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:245: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:251: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:257: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:263: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:269: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:275: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:281: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:287: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:293: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:299: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:305: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:311: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:317: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:323: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:329: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:335: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:341: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:347: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:353: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:359: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:365: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:371: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:377: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:383: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:389: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:395: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:401: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:407: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:413: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: 66 refusals, nothing written
 == test/collect/inline_depth_after_refusals.rb [promote] rc=1
-spinel: test/collect/inline_depth_after_refusals.rb:23: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:29: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:35: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:41: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:47: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:53: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:59: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:65: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:71: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:77: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:83: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:89: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:95: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:101: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:107: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:113: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:119: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:125: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:131: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:137: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:143: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:149: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:155: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:161: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:167: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:173: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:179: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:185: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:191: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:197: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:203: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:209: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:215: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:221: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:227: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:233: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:239: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:245: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:251: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:257: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:263: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:269: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:275: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:281: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:287: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:293: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:299: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:305: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:311: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:317: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:323: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:329: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:335: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:341: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:347: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:353: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:359: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:365: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:371: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:377: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:383: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:389: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:395: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:401: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:407: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
-spinel: test/collect/inline_depth_after_refusals.rb:413: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty49 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:23: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:29: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:35: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:41: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:47: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:53: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:59: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:65: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:71: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:77: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:83: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:89: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:95: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:101: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:107: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:113: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:119: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:125: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:131: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:137: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:143: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:149: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:155: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:161: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:167: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:173: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:179: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:185: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:191: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:197: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:203: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:209: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:215: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:221: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:227: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:233: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:239: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:245: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:251: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:257: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:263: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:269: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:275: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:281: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:287: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:293: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:299: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:305: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:311: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:317: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:323: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:329: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:335: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:341: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:347: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:353: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:359: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:365: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:371: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:377: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:383: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:389: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:395: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:401: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:407: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
+spinel: test/collect/inline_depth_after_refusals.rb:413: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: 66 refusals, nothing written
 == test/reject/alias_of_extended_super_behind_redef_two_modules.rb [default] rc=1
 spinel: test/reject/alias_of_extended_super_behind_redef_two_modules.rb:16: B.n: alias of an inherited class method whose `super` reaches a module the class extends, behind a later definition of the name, is not supported; see docs/limitations.md
@@ -283,16 +283,16 @@ spinel: test/reject/body_definer_object_frame_def_self.rb:22: singleton method o
 == test/reject/body_definer_object_frame_def_self.rb [promote] rc=1
 spinel: test/reject/body_definer_object_frame_def_self.rb:22: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
 == test/reject/body_definer_object_frame_def_self_uncalled.rb [default] rc=1
-spinel: test/reject/body_definer_object_frame_def_self_uncalled.rb:14: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty8
+spinel: test/reject/body_definer_object_frame_def_self_uncalled.rb:14: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/body_definer_object_frame_def_self_uncalled.rb [promote] rc=1
-spinel: test/reject/body_definer_object_frame_def_self_uncalled.rb:14: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty8
+spinel: test/reject/body_definer_object_frame_def_self_uncalled.rb:14: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/body_definer_object_frame_sclass_def.rb [default] rc=1
-spinel: test/reject/body_definer_object_frame_sclass_def.rb:17: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty8
+spinel: test/reject/body_definer_object_frame_sclass_def.rb:17: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/body_definer_object_frame_sclass_def.rb [promote] rc=1
-spinel: test/reject/body_definer_object_frame_sclass_def.rb:17: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty8
+spinel: test/reject/body_definer_object_frame_sclass_def.rb:17: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/body_word_unrecorded_include_reach.rb [default] rc=1
 spinel: test/reject/body_word_unrecorded_include_reach.rb:29: undefined method 'nm' for a Class: no class in the program defines a class method 'nm' (NoMethodError)
@@ -455,16 +455,16 @@ spinel: test/reject/class_eval_block_many_forwarded_calls.rb:28: an instance var
 == test/reject/class_eval_block_many_forwarded_calls.rb [promote] rc=1
 spinel: test/reject/class_eval_block_many_forwarded_calls.rb:28: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
 == test/reject/class_eval_hooked_site_local.rb [default] rc=1
-spinel: test/reject/class_eval_hooked_site_local.rb:11: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: test/reject/class_eval_hooked_site_local.rb:11: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_hooked_site_local.rb [promote] rc=1
-spinel: test/reject/class_eval_hooked_site_local.rb:11: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: test/reject/class_eval_hooked_site_local.rb:11: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_method_block_effectful_receiver.rb [default] rc=1
-spinel: test/reject/class_eval_method_block_effectful_receiver.rb:12: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: test/reject/class_eval_method_block_effectful_receiver.rb:12: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_method_block_effectful_receiver.rb [promote] rc=1
-spinel: test/reject/class_eval_method_block_effectful_receiver.rb:12: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: test/reject/class_eval_method_block_effectful_receiver.rb:12: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_on_class_in_method.rb [default] rc=1
 spinel: test/reject/class_eval_on_class_in_method.rb:9: Class.class_eval is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
@@ -481,10 +481,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_eval_proc_block_arg.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_site_local_ivar.rb [default] rc=1
-spinel: test/reject/class_eval_site_local_ivar.rb:8: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: test/reject/class_eval_site_local_ivar.rb:8: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_site_local_ivar.rb [promote] rc=1
-spinel: test/reject/class_eval_site_local_ivar.rb:8: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: test/reject/class_eval_site_local_ivar.rb:8: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_const_inherited.rb [default] rc=1
 spinel: test/reject/class_eval_static_const_inherited.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
@@ -883,10 +883,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_new_captured_path.rb:5: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/class_new_site_local_methods_order.rb [default] rc=1
-spinel: test/reject/class_new_site_local_methods_order.rb:13: unsupported call: node N (CallNode `instance_methods`) recv=LocalVariableReadNode/ty49 argc=1 arg0ty9
+spinel: test/reject/class_new_site_local_methods_order.rb:13: unsupported call: node N (CallNode `instance_methods`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty8
 spinel: 1 refusal, nothing written
 == test/reject/class_new_site_local_methods_order.rb [promote] rc=1
-spinel: test/reject/class_new_site_local_methods_order.rb:13: unsupported call: node N (CallNode `instance_methods`) recv=LocalVariableReadNode/ty49 argc=1 arg0ty9
+spinel: test/reject/class_new_site_local_methods_order.rb:13: unsupported call: node N (CallNode `instance_methods`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty8
 spinel: 1 refusal, nothing written
 == test/reject/class_new_variable_block_argument.rb [default] rc=1
 spinel: test/reject/class_new_variable_block_argument.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
@@ -1065,12 +1065,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_value_include.rb:9: include / prepend on a Class held in a variable is not supported by AOT compilation: the ancestor chain is baked at compile time, so the class must be named by a constant. Write `K.include(M)` (or `include M` inside `class K ... end`) for each class (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/cmp_builtin_recv_toplevel_comparable.rb [default] rc=1
-spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:10: unsupported comparison: node N (CallNode `>=`) recv=LocalVariableReadNode/ty18 argc=1 arg0ty3
-spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:16: unsupported comparison: node N (CallNode `>`) recv=CallNode/ty9 argc=1 arg0ty3
+spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:10: unsupported comparison: node N (CallNode `>=`) recv=LocalVariableReadNode/ty17 argc=1 arg0ty3
+spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:16: unsupported comparison: node N (CallNode `>`) recv=CallNode/ty8 argc=1 arg0ty3
 spinel: 2 refusals, nothing written
 == test/reject/cmp_builtin_recv_toplevel_comparable.rb [promote] rc=1
-spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:10: unsupported comparison: node N (CallNode `>=`) recv=LocalVariableReadNode/ty18 argc=1 arg0ty3
-spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:16: unsupported comparison: node N (CallNode `>`) recv=CallNode/ty9 argc=1 arg0ty3
+spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:10: unsupported comparison: node N (CallNode `>=`) recv=LocalVariableReadNode/ty17 argc=1 arg0ty3
+spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:16: unsupported comparison: node N (CallNode `>`) recv=CallNode/ty8 argc=1 arg0ty3
 spinel: 2 refusals, nothing written
 == test/reject/compact_class_internal_name_clash.rb [default] rc=1
 spinel: test/reject/compact_class_internal_name_clash.rb:5: a class or module named Foo under a module path takes the internal name X__Foo, which the program's own class X__Foo already has, and a top-level Foo is defined too; rename one of them
@@ -1099,11 +1099,11 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/comparable_copy_alias_kernel_name.rb:15: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/comparable_copy_alias_kernel_name_rational.rb [default] rc=1
-spinel: test/reject/comparable_copy_alias_kernel_name_rational.rb:11: unsupported puts argument: node N (CallNode `qa`) recv=CallNode/ty15 argc=0
+spinel: test/reject/comparable_copy_alias_kernel_name_rational.rb:11: unsupported puts argument: node N (CallNode `qa`) recv=CallNode/ty14 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/comparable_copy_alias_kernel_name_rational.rb [promote] rc=0
 == test/reject/comparable_copy_alias_method_kernel_name_rational.rb [default] rc=1
-spinel: test/reject/comparable_copy_alias_method_kernel_name_rational.rb:11: unsupported puts argument: node N (CallNode `qa`) recv=CallNode/ty15 argc=0
+spinel: test/reject/comparable_copy_alias_method_kernel_name_rational.rb:11: unsupported puts argument: node N (CallNode `qa`) recv=CallNode/ty14 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/comparable_copy_alias_method_kernel_name_rational.rb [promote] rc=0
 == test/reject/comparable_copy_const_class_alias_kernel_name.rb [default] rc=1
@@ -1137,22 +1137,22 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/comparable_copy_unplain_mixin_kernel_name.rb:18: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/compare_by_identity_chained.rb [default] rc=1
-spinel: test/reject/compare_by_identity_chained.rb:8: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty28 argc=0
+spinel: test/reject/compare_by_identity_chained.rb:8: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty27 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/compare_by_identity_chained.rb [promote] rc=1
-spinel: test/reject/compare_by_identity_chained.rb:8: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty28 argc=0
+spinel: test/reject/compare_by_identity_chained.rb:8: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty27 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/compare_by_identity_chained_aset.rb [default] rc=1
-spinel: test/reject/compare_by_identity_chained_aset.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty28 argc=0
+spinel: test/reject/compare_by_identity_chained_aset.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty27 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/compare_by_identity_chained_aset.rb [promote] rc=1
-spinel: test/reject/compare_by_identity_chained_aset.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty28 argc=0
+spinel: test/reject/compare_by_identity_chained_aset.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty27 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/compare_by_identity_chained_boxed.rb [default] rc=1
-spinel: test/reject/compare_by_identity_chained_boxed.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): node N (CallNode `compare_by_identity`) recv=CallNode/ty50 argc=0
+spinel: test/reject/compare_by_identity_chained_boxed.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): node N (CallNode `compare_by_identity`) recv=CallNode/ty49 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/compare_by_identity_chained_boxed.rb [promote] rc=1
-spinel: test/reject/compare_by_identity_chained_boxed.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): node N (CallNode `compare_by_identity`) recv=CallNode/ty50 argc=0
+spinel: test/reject/compare_by_identity_chained_boxed.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): node N (CallNode `compare_by_identity`) recv=CallNode/ty49 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/complex_bignum_component.rb [default] rc=1
 spinel: test/reject/complex_bignum_component.rb:7: a Complex component given an Integer past 64 bits, which no conversion keeps in its sp_float slot
@@ -1421,14 +1421,14 @@ spinel: test/reject/enumerator_with_object_builtin_alias.rb:17: Enumerator#with_
 == test/reject/enumerator_with_object_builtin_alias.rb [promote] rc=1
 spinel: test/reject/enumerator_with_object_builtin_alias.rb:17: Enumerator#with_object of the program's own (an Enumerator reopening, or a module it prepends or includes) is not supported
 == test/reject/exception_ivar_set_nil_numeric_slot.rb [default] rc=1
-spinel: test/reject/exception_ivar_set_nil_numeric_slot.rb:10: unsupported instance_variable_set of a value that may be nil into an exception's Integer or Float ivar: node N (CallNode `instance_variable_set`) recv=LocalVariableReadNode/ty18 argc=2 arg0ty8
+spinel: test/reject/exception_ivar_set_nil_numeric_slot.rb:10: unsupported instance_variable_set of a value that may be nil into an exception's Integer or Float ivar: node N (CallNode `instance_variable_set`) recv=LocalVariableReadNode/ty17 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/exception_ivar_set_nil_numeric_slot.rb [promote] rc=0
 == test/reject/exception_own_ivar_reflection.rb [default] rc=1
-spinel: test/reject/exception_own_ivar_reflection.rb:9: unsupported call: node N (CallNode `instance_variables`) recv=LocalVariableReadNode/ty18 argc=0
+spinel: test/reject/exception_own_ivar_reflection.rb:9: unsupported call: node N (CallNode `instance_variables`) recv=LocalVariableReadNode/ty17 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/exception_own_ivar_reflection.rb [promote] rc=1
-spinel: test/reject/exception_own_ivar_reflection.rb:9: unsupported call: node N (CallNode `instance_variables`) recv=LocalVariableReadNode/ty18 argc=0
+spinel: test/reject/exception_own_ivar_reflection.rb:9: unsupported call: node N (CallNode `instance_variables`) recv=LocalVariableReadNode/ty17 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/extend_alias_of_own_class_method.rb [default] rc=1
 spinel: test/reject/extend_alias_of_own_class_method.rb:7: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
@@ -1451,10 +1451,10 @@ spinel: test/reject/ffi_offload_with_callback.rb:11: `offload: true` in a progra
 == test/reject/ffi_offload_with_callback.rb [promote] rc=1
 spinel: test/reject/ffi_offload_with_callback.rb:11: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
 == test/reject/ffi_ptr_ruby_object.rb [default] rc=1
-spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument (a Ruby object has no C address; pass an IO::Buffer, a String or a :ptr value): node N (CallNode `new`) recv=ConstantReadNode/ty49 argc=0
+spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument (a Ruby object has no C address; pass an IO::Buffer, a String or a :ptr value): node N (CallNode `new`) recv=ConstantReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/ffi_ptr_ruby_object.rb [promote] rc=1
-spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument (a Ruby object has no C address; pass an IO::Buffer, a String or a :ptr value): node N (CallNode `new`) recv=ConstantReadNode/ty49 argc=0
+spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument (a Ruby object has no C address; pass an IO::Buffer, a String or a :ptr value): node N (CallNode `new`) recv=ConstantReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/ffi_source_undeclared_call.rb [default] rc=0
 == test/reject/ffi_source_undeclared_call.rb [promote] rc=0
@@ -1605,28 +1605,28 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/io_popen.rb:4: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
 spinel: 1 refusal, nothing written
 == test/reject/io_reopen_yielding_call.rb [default] rc=1
-spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty46 argc=0
+spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty45 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/io_reopen_yielding_call.rb [promote] rc=1
-spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty46 argc=0
+spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty45 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [default] rc=1
-spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [promote] rc=1
-spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_in_global.rb [default] rc=1
-spinel: test/reject/lazy_chain_in_global.rb:3: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty19 argc=0
+spinel: test/reject/lazy_chain_in_global.rb:3: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_in_global.rb [promote] rc=1
-spinel: test/reject/lazy_chain_in_global.rb:3: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty19 argc=0
+spinel: test/reject/lazy_chain_in_global.rb:3: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_in_ivar.rb [default] rc=1
-spinel: test/reject/lazy_chain_in_ivar.rb:8: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty19 argc=0
+spinel: test/reject/lazy_chain_in_ivar.rb:8: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_in_ivar.rb [promote] rc=1
-spinel: test/reject/lazy_chain_in_ivar.rb:8: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty19 argc=0
+spinel: test/reject/lazy_chain_in_ivar.rb:8: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/lazy_each_slice_then_stage_endless.rb [default] rc=1
 spinel: test/reject/lazy_each_slice_then_stage_endless.rb:4: unsupported a lazy stage after each_slice or each_cons over a source that may not end (an endless Range, an Enumerator) is not supported yet: put the stage ahead of each_slice, or take a finite part of the source first (see docs/limitations.md): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
@@ -1647,45 +1647,45 @@ spinel: test/reject/load_path_assign.rb:3: unsupported assignment to `$LOAD_PATH
 == test/reject/load_path_assign.rb [promote] rc=1
 spinel: test/reject/load_path_assign.rb:3: unsupported assignment to `$LOAD_PATH`: it is a read-only variable (CRuby raises NameError); change its Array in place instead
 == test/reject/macro_block_write.rb [default] rc=1
-spinel: test/reject/macro_block_write.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_block_write.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_block_write.rb [promote] rc=1
-spinel: test/reject/macro_block_write.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_block_write.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_const_added_hook.rb [default] rc=1
-spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_const_added_hook.rb [promote] rc=1
-spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_const_added_hook.rb:4: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_extend_in_branch.rb [default] rc=1
-spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty50
+spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty49
 spinel: test/reject/macro_extend_in_branch.rb:12: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
 spinel: 1 refusal, nothing written
 == test/reject/macro_extend_in_branch.rb [promote] rc=1
-spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty50
+spinel: test/reject/macro_extend_in_branch.rb:5: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty49
 spinel: test/reject/macro_extend_in_branch.rb:12: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
 spinel: 1 refusal, nothing written
 == test/reject/macro_generated_call.rb [default] rc=1
-spinel: test/reject/macro_generated_call.rb:13: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_generated_call.rb:13: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_generated_call.rb [promote] rc=1
-spinel: test/reject/macro_generated_call.rb:13: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_generated_call.rb:13: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_generated_writer.rb [default] rc=1
-spinel: test/reject/macro_generated_writer.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_generated_writer.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_generated_writer.rb [promote] rc=1
-spinel: test/reject/macro_generated_writer.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_generated_writer.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_hidden_alias.rb [default] rc=1
-spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_hidden_alias.rb [promote] rc=1
-spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_hidden_define.rb [default] rc=1
-spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty8
+spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
 spinel: 1 refusal, nothing written
 == test/reject/macro_hidden_define.rb [promote] rc=1
-spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty8
+spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
 spinel: 1 refusal, nothing written
 == test/reject/macro_hook_send.rb [default] rc=1
-spinel: test/reject/macro_hook_send.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_hook_send.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_hook_send.rb [promote] rc=1
-spinel: test/reject/macro_hook_send.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_hook_send.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_lambda_assign.rb [default] rc=1
 spinel: test/reject/macro_lambda_assign.rb:11: undefined method 'k' for a Class: no class in the program defines a class method 'k' (NoMethodError)
 spinel: 1 refusal, nothing written
@@ -1693,21 +1693,21 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/macro_lambda_assign.rb:11: undefined method 'k' for a Class: no class in the program defines a class method 'k' (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/macro_mention_send.rb [default] rc=1
-spinel: test/reject/macro_mention_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_mention_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_mention_send.rb [promote] rc=1
-spinel: test/reject/macro_mention_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_mention_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_named_by_string.rb [default] rc=1
-spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_named_by_string.rb [promote] rc=1
-spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_not_extended.rb [default] rc=1
-spinel: test/reject/macro_not_extended.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_not_extended.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_not_extended.rb [promote] rc=1
-spinel: test/reject/macro_not_extended.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_not_extended.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_prim_override.rb [default] rc=1
-spinel: test/reject/macro_prim_override.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_prim_override.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_prim_override.rb [promote] rc=1
-spinel: test/reject/macro_prim_override.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_prim_override.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_private_before.rb [default] rc=1
 spinel: test/reject/macro_private_before.rb:5: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
@@ -1719,17 +1719,17 @@ spinel: test/reject/macro_residual_call_keeps_macro.rb:12: Module#define_method 
 == test/reject/macro_residual_call_keeps_macro.rb [promote] rc=1
 spinel: test/reject/macro_residual_call_keeps_macro.rb:12: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/macro_runtime_name_send.rb [default] rc=1
-spinel: test/reject/macro_runtime_name_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_runtime_name_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_runtime_name_send.rb [promote] rc=1
-spinel: test/reject/macro_runtime_name_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_runtime_name_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_send_ivar_set.rb [default] rc=1
-spinel: test/reject/macro_send_ivar_set.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_send_ivar_set.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_send_ivar_set.rb [promote] rc=1
-spinel: test/reject/macro_send_ivar_set.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_send_ivar_set.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_setter_send.rb [default] rc=1
-spinel: test/reject/macro_setter_send.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=2 arg0ty6
+spinel: test/reject/macro_setter_send.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=2 arg0ty6
 == test/reject/macro_setter_send.rb [promote] rc=1
-spinel: test/reject/macro_setter_send.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=2 arg0ty6
+spinel: test/reject/macro_setter_send.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=2 arg0ty6
 == test/reject/macro_super_override_keeps_macro.rb [default] rc=1
 spinel: test/reject/macro_super_override_keeps_macro.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -1737,9 +1737,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/macro_super_override_keeps_macro.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/macro_template_top_write.rb [default] rc=1
-spinel: test/reject/macro_template_top_write.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_template_top_write.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_template_top_write.rb [promote] rc=1
-spinel: test/reject/macro_template_top_write.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty49 argc=1 arg0ty6
+spinel: test/reject/macro_template_top_write.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_text_local.rb [default] rc=1
 spinel: test/reject/macro_text_local.rb:4: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: test/reject/macro_text_local.rb:11: warning: uninitialized constant Box::Y: defined nowhere in the program (raises NameError when reached)
@@ -1803,10 +1803,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/method_defined_polyfill_unimplemented_builtin.rb:10: Proc#ruby2_keywords is not supported: it is a shim for the Ruby 2.x-to-3.0 keyword-argument transition, and spinel targets modern keyword semantics, so it has nothing to toggle (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/method_defined_unlisted_builtin_superclass.rb [default] rc=1
-spinel: test/reject/method_defined_unlisted_builtin_superclass.rb:6: unsupported method_defined? (needs a compile-time-known class and literal method name): node N (CallNode `method_defined?`) recv=ConstantReadNode/ty49 argc=1 arg0ty8
+spinel: test/reject/method_defined_unlisted_builtin_superclass.rb:6: unsupported method_defined? (needs a compile-time-known class and literal method name): node N (CallNode `method_defined?`) recv=ConstantReadNode/ty48 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/method_defined_unlisted_builtin_superclass.rb [promote] rc=1
-spinel: test/reject/method_defined_unlisted_builtin_superclass.rb:6: unsupported method_defined? (needs a compile-time-known class and literal method name): node N (CallNode `method_defined?`) recv=ConstantReadNode/ty49 argc=1 arg0ty8
+spinel: test/reject/method_defined_unlisted_builtin_superclass.rb:6: unsupported method_defined? (needs a compile-time-known class and literal method name): node N (CallNode `method_defined?`) recv=ConstantReadNode/ty48 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/method_made_before_late_override.rb [default] rc=1
 spinel: test/reject/method_made_before_late_override.rb:11: nil written into a non-nullable Integer slot: parameter b of __spinel_reinit
@@ -1923,16 +1923,16 @@ spinel: test/reject/object_builtin_alias_respond_to_redefine.rb:7: K#respond_to_
 == test/reject/object_builtin_alias_respond_to_redefine.rb [promote] rc=1
 spinel: test/reject/object_builtin_alias_respond_to_redefine.rb:7: K#respond_to_without_dyn?: alias of the builtin respond_to? that the class later overrides is not supported; see docs/limitations.md
 == test/reject/object_method_ivar_native_slot.rb [default] rc=1
-spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty50 argc=2 arg0ty8
+spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/object_method_ivar_native_slot.rb [promote] rc=1
-spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty50 argc=2 arg0ty8
+spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/object_method_ivar_struct_slot.rb [default] rc=1
-spinel: test/reject/object_method_ivar_struct_slot.rb:3: unsupported instance_variable_set to an ivar absent from the fixed object layout: node N (CallNode `instance_variable_set`) recv=SelfNode/ty50 argc=2 arg0ty8
+spinel: test/reject/object_method_ivar_struct_slot.rb:3: unsupported instance_variable_set to an ivar absent from the fixed object layout: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/object_method_ivar_struct_slot.rb [promote] rc=1
-spinel: test/reject/object_method_ivar_struct_slot.rb:3: unsupported instance_variable_set to an ivar absent from the fixed object layout: node N (CallNode `instance_variable_set`) recv=SelfNode/ty50 argc=2 arg0ty8
+spinel: test/reject/object_method_ivar_struct_slot.rb:3: unsupported instance_variable_set to an ivar absent from the fixed object layout: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/object_receiver_include_alias.rb [default] rc=1
 spinel: test/reject/object_receiver_include_alias.rb:8: Object.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class Object ... end` (see docs/limitations.md)
@@ -2011,7 +2011,7 @@ spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines
 == test/reject/range_reopened_time_range.rb [promote] rc=1
 spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
 == test/reject/rational_include_method.rb [default] rc=1
-spinel: test/reject/rational_include_method.rb:9: unsupported a method of a module included or prepended into Rational or Complex (define it in the class body instead): node N (CallNode `desc`) recv=RationalNode/ty15 argc=0
+spinel: test/reject/rational_include_method.rb:9: unsupported a method of a module included or prepended into Rational or Complex (define it in the class body instead): node N (CallNode `desc`) recv=RationalNode/ty14 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/rational_include_method.rb [promote] rc=0
 == test/reject/rational_pow_bignum.rb [default] rc=1
@@ -2076,12 +2076,8 @@ spinel: test/reject/require_relative_adjacent_literals.rb:5: warning: uninitiali
 spinel: test/reject/require_relative_adjacent_literals.rb:5: warning: uninitialized constant B_VALUE: defined nowhere in the program (raises NameError when reached)
 == test/reject/require_relative_literal_expression.rb [default] rc=0
 == test/reject/require_relative_literal_expression.rb [promote] rc=0
-== test/reject/rescue_modifiers_nested_too_deep.rb [default] rc=1
-spinel: test/reject/rescue_modifiers_nested_too_deep.rb:6: this expression nests more levels of conditionals, rescue modifiers or blocks than the compiler's emission stack holds; bind an inner part to a local or a method
-spinel: 1 refusal, nothing written
-== test/reject/rescue_modifiers_nested_too_deep.rb [promote] rc=1
-spinel: test/reject/rescue_modifiers_nested_too_deep.rb:6: this expression nests more levels of conditionals, rescue modifiers or blocks than the compiler's emission stack holds; bind an inner part to a local or a method
-spinel: 1 refusal, nothing written
+== test/reject/rescue_modifiers_nested_too_deep.rb [default] rc=0
+== test/reject/rescue_modifiers_nested_too_deep.rb [promote] rc=0
 == test/reject/respond_to_missing_blank_slate_kernel_below.rb [default] rc=1
 spinel: test/reject/respond_to_missing_blank_slate_kernel_below.rb:13: a def under a condition only the run time decides, in a class without Kernel, called on a subclass that includes Kernel, is not supported: Kernel's method answers in front of the def whether the branch ran or not, and the def's entry stands for the def; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -2297,10 +2293,10 @@ spinel: test/reject/singleton_untraced_no_self.rb:125: singleton method on a rec
 spinel: test/reject/singleton_untraced_no_self.rb:68: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
 spinel: 16 refusals, nothing written
 == test/reject/stdout_reassigned_pp.rb [default] rc=1
-spinel: test/reject/stdout_reassigned_pp.rb:6: unsupported pp while the program reassigns $stdout (puts, print, printf and p without a splat or block argument write through it): node N (CallNode `pp`) recv=-/ty-1 argc=1 arg0ty19
+spinel: test/reject/stdout_reassigned_pp.rb:6: unsupported pp while the program reassigns $stdout (puts, print, printf and p without a splat or block argument write through it): node N (CallNode `pp`) recv=-/ty-1 argc=1 arg0ty18
 spinel: 1 refusal, nothing written
 == test/reject/stdout_reassigned_pp.rb [promote] rc=1
-spinel: test/reject/stdout_reassigned_pp.rb:6: unsupported pp while the program reassigns $stdout (puts, print, printf and p without a splat or block argument write through it): node N (CallNode `pp`) recv=-/ty-1 argc=1 arg0ty19
+spinel: test/reject/stdout_reassigned_pp.rb:6: unsupported pp while the program reassigns $stdout (puts, print, printf and p without a splat or block argument write through it): node N (CallNode `pp`) recv=-/ty-1 argc=1 arg0ty18
 spinel: 1 refusal, nothing written
 == test/reject/string_encode_newline_option.rb [default] rc=1
 spinel: test/reject/string_encode_newline_option.rb:5: String#encode with the crlf_newline: option
@@ -2561,10 +2557,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/table_loop_array_entry_changed.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_array_other_receiver.rb [default] rc=1
-spinel: test/reject/table_loop_array_other_receiver.rb:8: unsupported call: node N (CallNode `const_set`) recv=ConstantReadNode/ty49 argc=2 arg0ty6
+spinel: test/reject/table_loop_array_other_receiver.rb:8: unsupported call: node N (CallNode `const_set`) recv=ConstantReadNode/ty48 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_array_other_receiver.rb [promote] rc=1
-spinel: test/reject/table_loop_array_other_receiver.rb:8: unsupported call: node N (CallNode `const_set`) recv=ConstantReadNode/ty49 argc=2 arg0ty6
+spinel: test/reject/table_loop_array_other_receiver.rb:8: unsupported call: node N (CallNode `const_set`) recv=ConstantReadNode/ty48 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_intersection.rb [default] rc=1
 spinel: test/reject/table_loop_class_intersection.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6

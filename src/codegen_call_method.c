@@ -2148,28 +2148,31 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         /* an expanded splat element, coerced to the wrapper's param type */
         LocalVar *pp = (k + shift < tm->nparams && tm->pnames)
                          ? scope_local(tm, tm->pnames[k + shift]) : NULL;
-        TyKind pt3 = pp ? repr_slot_ty(c, pp) : TY_INT;
+        TyKind pt3 = pp ? pp->type : TY_INT;
+        int ph3 = pp && repr_slot_is_handle(c, pp);
         int o3 = oint_kind(pt3) && slot_is_oint(pp);
         char el[64];
         snprintf(el, sizeof el, "sp_PolyArray_get(_t%d, %d)", tsplat, k - splat_at2);
-        if (o3) buf_puts(b, oint_ctype(pt3)); else emit_ctype(c, pt3, b);
+        if (o3) buf_puts(b, oint_ctype(pt3)); else emit_ctype_h(c, pt3, ph3, b);
         buf_printf(b, " _t%d = ", atmp[k]);
         if (pt3 == TY_POLY) buf_puts(b, el);
         else if (o3) buf_printf(b, "%s(%s)", oint_unbox(pt3), el);
-        else emit_unbox_text(c, pt3, el, b);
+        else emit_unbox_text_h(c, pt3, ph3, el, b);
         buf_puts(b, "; ");
-        emit_named_root(c, pt3, "_t", atmp[k], b);
+        emit_named_root_h(c, pt3, ph3, "_t", atmp[k], b);
         buf_puts(b, " ");
       }
       else if (tm && k + shift < tm->nparams) {
         LocalVar *pp = scope_local(tm, tm->pnames[k + shift]);
+        TyKind pt3 = pp ? pp->type : TY_INT;
+        int ph3 = pp && repr_slot_is_handle(c, pp);
         /* the parameter's own slot type: emit_arg_or_default fills an oint
            parameter with an oint */
-        if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, b); else emit_ctype(c, pp ? repr_slot_ty(c, pp) : TY_INT, b);
+        if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, b); else emit_ctype_h(c, pt3, ph3, b);
         buf_printf(b, " _t%d = ", atmp[k]);
         emit_arg_or_default(c, tm, k + shift, argv[k], b);
         buf_puts(b, "; ");
-        emit_named_root(c, pp ? repr_slot_ty(c, pp) : TY_INT, "_t", atmp[k], b);
+        emit_named_root_h(c, pt3, ph3, "_t", atmp[k], b);
         buf_puts(b, " ");
       }
       else if (poly_abi) { buf_printf(b, "sp_RbVal _t%d = ", atmp[k]); emit_boxed(c, argv[k], b); buf_puts(b, "; "); emit_named_root(c, TY_POLY, "_t", atmp[k], b); }
@@ -2358,7 +2361,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_puts(b, "((");
       if (bm_kinds) buf_puts(b, pass == 0 ? "sp_RbVal" : pass == 2 ? "void" : "sp_int");
       else if (oret) buf_puts(b, oint_ctype(tret));
-      else emit_ctype(c, tm ? repr_call_result_storage(tret) : tret, b);
+      else emit_ctype_h(c, tret, tm != NULL && tret == TY_STRING, b);
       buf_puts(b, " (*)(");
       const char *sct = bm_self_ctype(c, tm, shift);
       if (arm == 0) buf_puts(b, sct);
@@ -2676,7 +2679,7 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
      box is the handle's own and nothing allocates before the Method is
      rooted) */
   char st[48];
-  if (self_box_ty == TY_STRBUF) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
+  if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
   else snprintf(st, sizeof st, "_t%d", self_tmp);
   buf_puts(b, ", (");
   emit_boxed_text(c, self_box_ty, st, b);
@@ -2981,7 +2984,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       self_tmp = ++g_tmp;
       self_kind = "SP_BM_SELF_OBJ";
       self_rooted = 1;
-      self_box_ty = TY_STRBUF;
+      self_box_ty = TY_STRING;
       buf_printf(b, "({ void *_t%d = (void *)(", self_tmp);
       emit_strbuf_handle_of(c, recv, b);
       buf_printf(b, "); SP_GC_ROOT(_t%d); ", self_tmp);
@@ -3944,8 +3947,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                  emit_boxed_text(c, _at, _tn, b); } \
         } \
         else if (mabi_poly) emit_boxed(c, argv[k], b); \
-        else if (aptmp && (repr_of(c, argv[k]).as_ty == TY_STRING || \
-                                           repr_of(c, argv[k]).as_ty == TY_STRBUF)) \
+        else if (aptmp && repr_of(c, argv[k]).as_ty == TY_STRING) \
           buf_printf(b, "(sp_int)(uintptr_t)SP_STR_HDL(_t%d)", aptmp[k]); \
         else EMIT_POLY_CALL_SLOT(k); \
       } while (0)

@@ -8571,9 +8571,17 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind 
   emit_cond(c, lbb[lbn - 1], &cval);
   g_pre = sv_pre;
   buf_drain_to(&cpre, b);
-  buf_puts(b, cval.p ? cval.p : "0");
+  if (pt == TY_STRING && th >= 0) {
+    int tr = ++g_tmp;
+    buf_printf(b, "int _t%d = (", tr);
+    buf_puts(b, cval.p ? cval.p : "0");
+    buf_printf(b, "); _t%d = _t%d ? sp_String_cstr(_t%d) : NULL; _t%d; })", t, th, th, tr);
+  }
+  else {
+    buf_puts(b, cval.p ? cval.p : "0");
+    buf_puts(b, "; })");
+  }
   free(cval.p);
-  buf_puts(b, "; })");
   return 1;
 }
 

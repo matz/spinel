@@ -23694,7 +23694,7 @@ int desugar_scrub_bang_block(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (!nm || !sp_streq(nm, "scrub!") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     TyKind rt = infer_type(c, recv);
-    if (rt != TY_STRING && rt != TY_STRBUF) continue;
+    if (rt != TY_STRING) continue;
     int argc = 0; const int *av0 = call_args(nt, id, &argc);
     if (argc > 1 || (argc == 1 && nt_is_nonpos_arg_kind(nt_kind(nt, av0[0])))) continue;
     int arg = argc ? av0[0] : -1;
@@ -23737,7 +23737,7 @@ int desugar_match_block(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (!nm || !sp_streq(nm, "match") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     TyKind rt = infer_type(c, recv);
-    if (rt != TY_STRING && rt != TY_STRBUF) continue;
+    if (rt != TY_STRING) continue;
     int argc = 0; const int *av = call_args(nt, id, &argc);
     if (argc < 1 || argc > 2) continue;
     int bad = 0;

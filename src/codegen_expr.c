@@ -1795,10 +1795,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     wpv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
   }
   int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && node_has_oint_form(c, v);
-  int v_inner = nt_paren_single(nt, v);
-  int vt_h = vt == TY_STRING &&
-             (repr_is_strbuf(repr_of(c, v)) ||
-              (v_inner >= 0 && nt_kind(nt, v_inner) == NK_ClassVariableOperatorWriteNode));
+  int vt_h = vt == TY_STRING;
   { Buf vpre = {0}, vval = {0};
     Buf *saved_pre = g_pre; g_pre = &vpre;
     if (vo) emit_oint_expr(c, v, vt, &vval);

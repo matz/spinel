@@ -2552,7 +2552,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD && _t%d.v.p))"
                     " sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected VM/thread)\","
                     " _t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL ? sp_poly_inspect(_t%d) : sp_poly_class_name(_t%d)));"
-                    " sp_Thread_kill_m((sp_thread *)_t%d.v.p); })", tv, tv, tv, tv, tv, tv, tv, tv, tv, tv);
+                    " sp_Thread_kill_m((sp_thread *)_t%d.v.p); })", tv, tv, tv, tv, tv, tv, tv, tv, tv);
       return 1;
     }
     if (tcn && sp_streq(tcn, "Thread") && sp_streq(name, "list") && argc == 0) {

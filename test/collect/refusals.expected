@@ -1290,10 +1290,6 @@ spinel: test/reject/define_method_late_replaces_attr_subclass.rb:8: Module#defin
 spinel: test/reject/define_method_late_replaces_builtin.rb:4: Module#define_method in a method body is not supported where every object has a method of the name (tap, then, dup and their kin): the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/define_method_late_replaces_builtin.rb [promote] rc=1
 spinel: test/reject/define_method_late_replaces_builtin.rb:4: Module#define_method in a method body is not supported where every object has a method of the name (tap, then, dup and their kin): the method it defines would be found before that body runs (see docs/limitations.md)
-== test/reject/define_method_late_replaces_subclass.rb [default] rc=1
-spinel: test/reject/define_method_late_replaces_subclass.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
-== test/reject/define_method_late_replaces_subclass.rb [promote] rc=1
-spinel: test/reject/define_method_late_replaces_subclass.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/define_method_name_class_method.rb [default] rc=1
 spinel: test/reject/define_method_name_class_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

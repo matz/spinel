@@ -2153,6 +2153,7 @@ typedef struct {
      ver_kern_sites; cplan_vis_cell_after), and what they were made from */
   struct VerKernAfter { int node, cls; } *ver_kern_after;
   int nver_kern_after, ver_kern_made;
+  unsigned char has_ver_cell_cls; /* any ver_cell_cls write emitted (cplan_kern_site_by_class) */
   long ver_kern_stamp;   /* the classes, the scopes and the record's mixins the list was made of */
   unsigned char *ver_kern_has;   /* [nclasses] 1 for a class some include of the list writes the cell of */
   /* the chains a typed call may meet with no version made yet, whose

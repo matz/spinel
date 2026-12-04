@@ -118,6 +118,13 @@ typedef struct {
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);
+  /* macro mode: the value of constant read `node` (a read in the macro's
+     def, or in a constant's value this resolves in turn), when the host
+     knows it as one object nothing changes before the call: its one final
+     write's literal Array, Hash, Symbol, String or Integer, or a read-only
+     method's answer on such a constant (`RESERVED_PARAMETERS_COMPAT.keys`,
+     `%w[a b].freeze`). 0 leaves the read a name (CT_CONST). */
+  int (*self_const)(void *host, int node, Mv *out);
   void *host;
   CtFrame *frames; int nframes, cframes;
   int frame, depth;   /* the frame running, and how many run */

@@ -147,6 +147,23 @@ module Zlib
       @closed = false
     end
 
+    # Back to the start of a stream, the input and output not handed over
+    # dropped, with the window_bits it was made with.
+    def reset
+      ready
+      @stage = :header
+      @gzip = false
+      @buf = String.new
+      @out = String.new
+      @window = String.new
+      @bit = 0
+      @resume = 0
+      @check = raw? ? 0 : 1
+      @total_in = 0
+      @total_out = 0
+      nil
+    end
+
     def <<(str)
       ready
       read(str.to_s)
@@ -354,6 +371,19 @@ module Zlib
       @total_in = 0
       @adler = 1
       @crc = 0
+    end
+
+    # Back to the start of a stream, the input not written yet dropped, with
+    # the level and window_bits it was made with.
+    def reset
+      raise Error, "stream is not ready" if @closed
+      @buf = String.new
+      @finished = false
+      @started = false
+      @total_in = 0
+      @adler = 1
+      @crc = 0
+      nil
     end
 
     def <<(str)

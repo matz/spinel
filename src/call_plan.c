@@ -13737,8 +13737,14 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
      brings such a method, until the load record holds such a mixin as a
      version of the class's ancestry (link cells, #10866 step 7). (A block
      in a class body, `1.times { include M }`, is the body's: the load
-     record places its mixin.) */
-  if (!why && mixin > 0 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && call_in_def_body(nt, id) &&
+     record places its mixin.) A call on self where self is an object (an
+     instance method of a class, whose bare `include M` the desugaring
+     gives self as its receiver) is no mixin: the object has no include or
+     prepend, and the call raises NoMethodError where it runs, as CRuby's
+     does. */
+  if (!why && mixin > 0 &&
+      (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(comp_ntype(c, recv)))) &&
+      call_in_def_body(nt, id) &&
       mixin_args_bring_methods(c, id) && (!elab_body_mixin_guarded(c, id) || cplan_definer_value_used(c, id)) &&
       cplan_reachable(c, id)) {
     snprintf(buf, cap, "%s of a module that defines methods, in a method body, is not supported yet "

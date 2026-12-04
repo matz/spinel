@@ -7955,8 +7955,11 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
   }
 
   /* built-in class reopening: look up user-defined methods on scalar built-in
-     types -- not for an alias that captured the builtin (builtin_only) */
-  if (recv >= 0 && !bonly && !cplan_builtin_call(c, id)) {
+     types -- not for an alias that captured the builtin (builtin_only), nor
+     for a versioned entry's else arm pinned to the builtin
+     (cplan_pinned_builtin), which codegen emits from the builtin's row and
+     whose row the lookup below records */
+  if (recv >= 0 && !bonly && !cplan_builtin_call(c, id) && !cplan_pinned_builtin(c, id)) {
     /* true and false: each value's own class's method, or the builtin's
        where its class has none; one answer where they agree, else boxed */
     int tmi, fmi;

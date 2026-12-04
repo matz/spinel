@@ -19474,7 +19474,7 @@ static int ver_init_else_kind(Compiler *c, int cls, const int *to, int nv, int b
   MethodLookup ml = { .def_class = -1 };
   if (cplan_super_target(c, -1, &c->scopes[to[nv - 1]], &ml) >= 0) return VK_SUPER;
   if (behind) return VK_KEEP;
-  if (class_is_exc_reopen(c, cls)) return VK_KEEP;
+  if (class_is_exc_reopen(c, cls)) return VK_SUPER;
   if (!ml.bowner || is_basic_object_name(ml.bowner)) return VK_INIT;
   return class_is_exc_subclass(c, cls) || builtin_owner_kind(ml.bowner) == BOWN_STRUCT ? VK_SUPER : VK_KEEP;
 }

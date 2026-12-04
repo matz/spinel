@@ -1322,8 +1322,10 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       Scope *ccbs = ctp0 ? comp_scope_of(c, blk) : NULL;
       LocalVar *cclv = ccbs ? scope_local(ccbs, ctp0) : NULL;
       TyKind cpt = cclv ? cclv->type : TY_UNKNOWN;
-      int expr_tag = ctp0 && cclv && ctk != NK_SymbolNode && ctk != NK_StringNode && ctk != NK_IntegerNode &&
-                     ctk != NK_LocalVariableReadNode &&
+      int expr_tag = ctp0 && cclv &&
+                     ((ctk != NK_SymbolNode && ctk != NK_StringNode && ctk != NK_IntegerNode &&
+                       ctk != NK_LocalVariableReadNode) ||
+                      (ctk == NK_StringNode && repr_of_slot(c, cclv).handle)) &&
                      (cpt == TY_POLY || ty_is_object(cpt) || cpt == TY_INT || cpt == TY_SYMBOL || cpt == TY_STRING);
       if (expr_tag) {
         const char *lv = rename_local(ctp0);

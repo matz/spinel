@@ -3703,10 +3703,13 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
      sp_int[] slot is value-truncated (0.7 -> 0), so it must be published boxed
      like a poly and read back with sp_poly_to_f in the callee. */
   for (int k = 0; k < nargs && !any_poly; k++) {
-    TyKind at = proc_arg_ty(c, argv[k], NULL);
+    int at_h = 0;
+    TyKind at = proc_arg_ty(c, argv[k], &at_h);
     /* a by-value struct (Range, Time, Rational, ...) rides the side channel for
-       the same reason a float does: the sp_int slot cannot hold it (#3962) */
-    if (at == TY_POLY || at == TY_FLOAT || proc_slot_via_poly(c, at)) any_poly = 1;
+       the same reason a float does: the sp_int slot cannot hold it (#3962).
+       A String argument does too: a callee parameter holding a handle reads
+       from the boxed side-channel via sp_poly_as_strbuf. */
+    if (at == TY_POLY || at == TY_FLOAT || at == TY_STRING || at_h || proc_slot_via_poly(c, at)) any_poly = 1;
   }
   buf_printf(b, "%d, ", argc);
   /* a trailing argument that is not a keyword argument is positional even
@@ -9778,7 +9781,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
        that writes what the argument reads (`w(@x, *side)`) does not
        change it (poly_default_arg_held) */
     if ((a < last_splat || gathered) && nt_kind(nt, argv[a]) != NK_KeywordHashNode) {
-      if (gathered && atmp_h && atmp_h[a])
+      if (atmp_h && atmp_h[a])
         ran_first_bind_read(argv[a], atmp[a]);
       else bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
       continue;

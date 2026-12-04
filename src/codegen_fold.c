@@ -4676,6 +4676,24 @@ TyKind emit_iter_step_tail(Compiler *c, const IterStep *st, Buf *vb) {
   step_arm_end(c, arm);
   return t;
 }
+void emit_iter_step_tail_handle(Compiler *c, const IterStep *st, Buf *vb) {
+  int arm = step_arm_begin();
+  int held = g_one_held;
+  g_one_held = 0;
+  if (st->slot) {
+    buf_printf(vb, "SP_STR_HDL(_t%d)", st->slot);
+  }
+  else {
+    const NodeTable *nt = c->nt;
+    int body = nt_ref(nt, st->block, "body");
+    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (bn == 0) buf_puts(vb, "(sp_String *)NULL");
+    else if (repr_of(c, bb[bn - 1]).strbuf_src != RS_NONE) emit_strbuf_handle_of(c, bb[bn - 1], vb);
+    else { buf_puts(vb, "SP_STR_HDL("); emit_expr(c, bb[bn - 1], vb); buf_puts(vb, ")"); }
+  }
+  g_one_held = held;
+  step_arm_end(c, arm);
+}
 static TyKind emit_iter_step_tail_body(Compiler *c, const IterStep *st, Buf *vb) {
   const NodeTable *nt = c->nt;
   if (st->slot) {

@@ -4450,6 +4450,14 @@ static int case_subject_ptr_nil(Compiler *c, int pred, TyKind pt) {
    (an Integer or Float scrutinee that can be nil), or -1: `when nil` tests
    the oint's flag, and the plain `_tN` compares the value. */
 static int g_case_scrut_oint = -1;
+static int case_has_lambda_when(const NodeTable *nt, const int *whens, int nw) {
+  for (int w = 0; w < nw; w++) {
+    int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
+    for (int j = 0; j < wc; j++)
+      if (nt_kind(nt, conds[j]) == NK_LambdaNode) return 1;
+  }
+  return 0;
+}
 static void case_nil_test(int t, int want_nil, Buf *b) {
   if (g_case_scrut_oint == t) buf_printf(b, "(%s_o%d.nil)", want_nil ? "" : "!", t);
   else buf_puts(b, want_nil ? "0" : "1");
@@ -5510,8 +5518,18 @@ static void emit_pm_elem_bind(Compiler *c, LocalVar *plv, const char *k, TyKind 
     else buf_printf(b, "%.*sArray_oget(%s", (int)(g - gx), gx, g + 10);
   }
   else if (plv && plv->type == TY_POLY && !sp_streq(k, "Poly")) emit_boxed_src(c, elem, gx, b);
-  /* (one representation: a handle slot takes the element's handle) */
-  else if (plv && repr_of_slot(c, plv).handle) buf_printf(b, "SP_STR_HDL(%s)", gx);
+  /* (one representation: a handle slot takes the element's handle; a boxed
+     Poly element may hold a non-strbuf String, whose bytes must be wrapped
+     rather than returning an empty string from sp_poly_as_strbuf) */
+  else if (plv && repr_of_slot(c, plv).handle) {
+    if (sp_streq(k, "Poly")) {
+      int te = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = %s; sp_poly_is_strbuf(_t%d) ? (sp_String *)_t%d.v.p : "
+                    "sp_rbval_is_string(_t%d) ? SP_STR_HDL(sp_rbval_string_bytes(_t%d)) : (sp_String *)NULL; })",
+                 te, gx, te, te, te, te);
+    }
+    else buf_printf(b, "SP_STR_HDL(%s)", gx);
+  }
   else buf_puts(b, gx);
 }
 
@@ -6319,7 +6337,7 @@ static int pm_unwrap_guard(const NodeTable *nt, int pat, int *guard, int *negate
   return pat;
 }
 
-static int emit_when_lambda_inline(Compiler *c, int cond, int t, TyKind pt, int subj, Buf *b);
+static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind pt, int subj, Buf *b);
 /* Can the inlined lambda `lam` bind its parameter to the subject `_tN`? One
    that can be nil (its oint `_oN` beside it) only into a parameter slot of
    its type that holds a nil. */
@@ -6840,7 +6858,8 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
          as a `when` lambda is; a subject that can be nil hands on its oint */
       int sso = g_case_scrut_oint;
       if (g_pm_sentinel_t == arm_t) g_case_scrut_oint = arm_t;
-      has_cond = emit_when_lambda_inline(c, pat, arm_t, arm_pt, arm_t == t && arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
+      has_cond = emit_when_lambda_inline(c, pat, arm_t, arm_t == t && arm_pt == pt ? th : -1, arm_pt,
+                                         arm_t == t && arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
       g_case_scrut_oint = sso;
     }
     else {
@@ -8131,7 +8150,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
   const int *whens = nt_arr(nt, id, "conditions", &nw);
   int else_clause = nt_ref(nt, id, "else_clause");
 
-  int t = -1;
+  int t = -1, th = -1;
   TyKind pt = TY_UNKNOWN;
   if (pred >= 0) {
     Repr pr = repr_of(c, pred);
@@ -8142,6 +8161,11 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
         (pr.kind == RK_SCALAR && pt == TY_NIL) || case_subject_ptr_nil(c, pred, pt)) {
       emit_ctype(c, TY_POLY, b); buf_printf(b, " _t%d = ", t); emit_boxed(c, pred, b);
       buf_puts(b, ";\n"); pt = TY_POLY;
+    }
+    else if (pt == TY_STRING && case_has_lambda_when(nt, whens, nw)) {
+      th = ++g_tmp;
+      buf_printf(b, "sp_String *_t%d = ", th); emit_strbuf_handle_of(c, pred, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL;\n", th, t, th, th);
     }
     else emit_case_scrutinee(c, pred, pt, t, ";\n", b);
     if (case_subject_needs_root(c, pt, whens, nw)) {
@@ -8308,7 +8332,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
         }
         else {
           NodeKind cnk = nt_kind(nt, conds[j]);
-          if (emit_when_lambda_inline(c, conds[j], typed_t, typed_pt, pred, b)) { /* literal lambda predicate */ }
+          if (emit_when_lambda_inline(c, conds[j], typed_t, typed_t == t ? th : -1, typed_pt, pred, b)) { /* literal lambda predicate */ }
           /* `when <proc>` (a variable): Proc#=== calls the proc with the
              subject, via the proc-call ABI (mirrors the case-as-value arm) */
           /* a Proc read out of a container arrives boxed: dispatch on the tag
@@ -8494,7 +8518,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
    (#4730). A boxed subject is unboxed into a scalar parameter, raising past
    the word as the other typed sinks do; a typed subject is boxed into a
    poly parameter. */
-static int emit_when_lambda_inline(Compiler *c, int cond, int t, TyKind pt, int subj, Buf *b) {
+static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind pt, int subj, Buf *b) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, cond) != NK_LambdaNode) return 0;
   int lbody = nt_ref(nt, cond, "body");
@@ -8514,14 +8538,22 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, TyKind pt, int 
     char tt[24]; snprintf(tt, sizeof tt, "_t%d", t);
     pm_bind_lhs(c, cond, lpnm, b);
     (void)subj;
-    /* A handle-backed lambda parameter recovers the saved scrutinee's handle
-       through SP_STR_HDL rather than rereading the subject variable, so an
-       earlier `when` label reassigning the variable does not alter the subject. */
-    if (plv && repr_of_slot(c, plv).handle && pt == TY_STRING)
-      buf_printf(b, "SP_STR_HDL(%s)", tt);
+    /* A handle-backed lambda parameter reads the rooted scrutinee handle when
+       one was saved (so an earlier lambda mutating the subject does not leave
+       a stale byte pointer), else recovers it through SP_STR_HDL. */
+    if (plv && repr_of_slot(c, plv).handle && pt == TY_STRING) {
+      if (th >= 0) buf_printf(b, "_t%d", th);
+      else buf_printf(b, "SP_STR_HDL(%s)", tt);
+    }
+    else if (pt == TY_STRING && lt == TY_STRING && th >= 0)
+      buf_printf(b, "(_t%d ? sp_String_cstr(_t%d) : NULL)", th, th);
     else if (pt == TY_POLY && oint_kind(lt))
       buf_printf(b, "%s(%s)", slot_is_oint(plv) ? oint_unbox(lt) : lt == TY_INT ? "sp_poly_to_i" : "sp_poly_to_f", tt);
-    else if (!ty_is_untyped(pt) && lt == TY_POLY) emit_boxed_text(c, pt, tt, b);
+    else if (!ty_is_untyped(pt) && lt == TY_POLY) {
+      if (pt == TY_STRING && th >= 0)
+        buf_printf(b, "SP_STR_BOX(_t%d)", th);
+      else emit_boxed_text(c, pt, tt, b);
+    }
     /* a parameter slot holding its nil: the subject's oint (`_oN` beside a
        scrutinee that can be nil), else the value wrapped */
     else if (plv && oint_kind(lt) && slot_is_oint(plv) && oint_kind(pt)) {
@@ -8666,7 +8698,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
   buf_puts(b, "({ ");
   emit_res_ctype(c, rt, res_o, b);
   buf_printf(b, " _cr%d = %s; ", cr, res_zero(c, rt, res_o));
-  int t = -1;
+  int t = -1, th = -1;
   TyKind pt = TY_UNKNOWN;
   if (pred >= 0) {
     Repr pr = repr_of(c, pred);
@@ -8679,6 +8711,11 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         (pr.kind == RK_SCALAR && pt == TY_NIL) || case_subject_ptr_nil(c, pred, pt)) {
       emit_ctype(c, TY_POLY, b); buf_printf(b, " _t%d = ", t); emit_boxed(c, pred, b); buf_puts(b, "; ");
       pt = TY_POLY;
+    }
+    else if (pt == TY_STRING && case_has_lambda_when(nt, whens, nw)) {
+      th = ++g_tmp;
+      buf_printf(b, "sp_String *_t%d = ", th); emit_strbuf_handle_of(c, pred, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = _t%d ? sp_String_cstr(_t%d) : NULL; ", th, t, th, th);
     }
     else emit_case_scrutinee(c, pred, pt, t, "; ", b);
     if (case_subject_needs_root(c, pt, whens, nw)) { emit_gc_root_tmp(c, pt, t, b); buf_puts(b, " "); }
@@ -8787,7 +8824,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         else {
         if (emit_when_typed_test(c, conds[j], t, pt, b)) { }
         else if (comp_ntype(c, conds[j]) == TY_PROC &&
-                 emit_when_lambda_inline(c, conds[j], typed_t, typed_pt, pred, b)) { /* literal lambda inlined */ }
+                 emit_when_lambda_inline(c, conds[j], typed_t, typed_t == t ? th : -1, typed_pt, pred, b)) { /* literal lambda inlined */ }
         /* a Proc read out of a container arrives boxed: dispatch on the tag so
            it is CALLED and not compared (#3683) */
         else if (repr_of(c, conds[j]).kind == RK_BOXED) emit_when_boxed_test(c, conds[j], t, pt, b);
@@ -13391,7 +13428,7 @@ void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer) {
 /* A deferred return runs only ensures belonging to its method, then pops
    frames down to that method's exit. An inline exit is inside the caller's
    protected regions, which must remain live after the call. */
-static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, Buf *b, int indent);
+static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, TyKind src_ty, int src_h, Buf *b, int indent);
 void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_retval, Buf *b, int indent) {
   /* a return of another funnel than this frame's (EnsureCtx.oret): taken
      first, as it would be where it was written */
@@ -13425,16 +13462,18 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
       emit_ctype_h(c, self->oret_ty, self->oret_h, b);
       buf_printf(b, " _retv%d = _rvo%d; ", eid, eid);
     }
-    emit_ensure_return_1(c, eid, has_retval, b, indent);
+    emit_ensure_return_1(c, eid, has_retval, conv ? self->oret_ty : self->retv_ty,
+                         conv ? self->oret_h : self->retv_h, b, indent);
     if (conv) buf_puts(b, "}");
     buf_puts(b, "}\n");
     emit_indent(b, indent);
     g_method_pr_label = sl; g_method_pr_var = sv; g_ret_type = st; g_ret_handle = sth;
     g_method_pr_exc_depth = se; g_method_pr_ensure_depth = sn; g_method_pr_rescue_depth = sr;
   }
-  emit_ensure_return_1(c, eid, has_retval, b, indent);
+  emit_ensure_return_1(c, eid, has_retval, self ? self->retv_ty : g_ret_type,
+                       self ? self->retv_h : g_ret_handle, b, indent);
 }
-static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, Buf *b, int indent) {
+static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, TyKind src_ty, int src_h, Buf *b, int indent) {
   int base = g_method_pr_label ? g_method_pr_ensure_depth : 0;
   if (g_ensure_depth > base) {
     EnsureCtx *outer = &g_ensure_stack[g_ensure_depth - 1];
@@ -13443,8 +13482,12 @@ static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, Buf *b, i
     int other = outer->pr_track && !same_pr_label(g_method_pr_label, outer->pr_label);
     if (other) ensure_note_oret(outer);
     buf_printf(b, "if (_retf%d) { ", eid);
-    if (has_retval && outer->has_retval)
-      buf_printf(b, "_retv%d = _retv%d; ", outer->lid, eid);
+    if (has_retval && outer->has_retval) {
+      if (src_ty == TY_STRING && outer->retv_ty == TY_STRING && src_h != outer->retv_h)
+        buf_printf(b, "_retv%d = %s(_retv%d); ", outer->lid, outer->retv_h ? "SP_STR_HDL" : "SP_STR_B", eid);
+      else
+        buf_printf(b, "_retv%d = _retv%d; ", outer->lid, eid);
+    }
     buf_printf(b, "_retf%d = %d; ", outer->lid, other ? 2 : 1);
     emit_ensure_chain_pops(b, outer);
     buf_printf(b, "goto _ensure%d; }\n", outer->lid);
@@ -15639,11 +15682,46 @@ static int masgn_el_fresh_array(Compiler *c, int mw, int tgt, TyKind vt, int *ba
     }
   return 0;
 }
-/* Unboxing into an Array slot can allocate a conversion of a typed Array. */
+/* Whether target tgt writes into a handle-backed String slot (where unboxing
+   a boxed sp_RbVal via sp_poly_as_strbuf can allocate a fresh sp_String). */
+static int masgn_slot_is_handle(Compiler *c, int id, int tgt) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, tgt);
+  const char *nm = nt_str(nt, tgt, "name");
+  if (k == NK_CallTargetNode) return repr_ivar_is_handle(masgn_attr_slot_type(c, tgt));
+  if (!nm) return 0;
+  if (k == NK_LocalVariableTargetNode) {
+    const LocalVar *lv = scope_local(comp_scope_of(c, tgt), nm);
+    return lv && repr_of_slot(c, lv).handle;
+  }
+  if (k == NK_GlobalVariableTargetNode) {
+    const char *name = comp_resolve_gvar(c, nm + 1);
+    const LocalVar *gv = name ? comp_gvar(c, name) : NULL;
+    return gv && repr_of_slot(c, gv).handle;
+  }
+  if (k == NK_InstanceVariableTargetNode) {
+    HolderRef h;
+    if (!masgn_ivar_home(c, tgt, &h)) return 0;
+    int ix = comp_ivar_index(&c->classes[h.cid], nm);
+    return ix >= 0 && repr_of_ivar(c, h.cid, ix).handle;
+  }
+  if (k == NK_ClassVariableTargetNode) {
+    int cid = masgn_cvar_class(c, id, nm);
+    int cx = cid >= 0 ? comp_cvar_index(&c->classes[cid], nm) : -1;
+    return cx >= 0 && repr_of_cvar(c, cid, cx).handle;
+  }
+  if (nt_is_const_target_kind(k)) {
+    LocalVar *cv = comp_const(c, const_key_at(c, tgt));
+    return cv && repr_of_slot(c, cv).handle;
+  }
+  return 0;
+}
+/* Unboxing into an Array, Bignum, or handle-backed String slot can allocate. */
 static int masgn_slot_unbox_allocates(Compiler *c, int id, int tgt) {
   TyKind ty = nt_kind(c->nt, tgt) == NK_CallTargetNode ?
               masgn_attr_slot_type(c, tgt) : masgn_slot_type(c, id, tgt);
-  return ty_is_array(ty) || ty_is_obj_array(ty);
+  return ty_is_array(ty) || ty_is_obj_array(ty) || ty == TY_BIGINT ||
+         masgn_slot_is_handle(c, id, tgt);
 }
 /* Whether a store can collect while tuple values are waiting. Destructuring
    may run to_ary or snapshot its source, and a named splat builds an Array.
@@ -16642,6 +16720,8 @@ static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, i
   /* a boxed element into a String ivar: a box holding a handle is that
      handle, a boxed nil the slot's NULL, as a local target's is */
   else if (ivt_h && valt == TY_POLY) buf_printf(b, "sp_poly_as_strbuf(_t%d)", tmp);
+  /* a handle String element into a plain String ivar: its bytes */
+  else if (!ivt_h && ivt == TY_STRING && valt_h) buf_printf(b, "SP_STR_B(_t%d)", tmp);
   /* a boxed element into any other typed ivar: unboxed, behind the
      --rbs seed's assertion where a seed pins the slot, as the single
      write's store is (a general Array slot converts the box, nil kept:
@@ -17509,9 +17589,13 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
     Repr vr = repr_of(c, els[i]);
     int tgt = i < ln ? lefts[i] : i >= right_start ? rights[i - right_start] : -1;
     store_alloc = (vr.kind == RK_STRUCT || vr.kind == RK_VOBJ) && masgn_slot_boxes(c, id, lefts, ln, i, vr.as_ty);
-    if (!store_alloc && vr.kind == RK_BOXED) store_alloc = tgt >= 0 && masgn_slot_unbox_allocates(c, id, tgt);
-    /* (a typed Array into a general Array slot is converted, a new Array) */
-    if (!store_alloc && tgt >= 0) store_alloc = masgn_widens_array(masgn_slot_type(c, id, tgt), vr.as_ty);
+    if (!store_alloc && (vr.kind == RK_BOXED || vr.as_ty == TY_POLY)) store_alloc = tgt >= 0 && masgn_slot_unbox_allocates(c, id, tgt);
+    /* (a typed Array into a general Array slot converts to a new Array, and
+       an Integer into a Bignum-promoted target allocates sp_bigint_new_int) */
+    if (!store_alloc && tgt >= 0) {
+      TyKind st = nt_kind(nt, tgt) == NK_CallTargetNode ? masgn_attr_slot_type(c, tgt) : masgn_slot_type(c, id, tgt);
+      store_alloc = masgn_widens_array(st, vr.as_ty) || (st == TY_BIGINT && vr.as_ty == TY_INT);
+    }
   }
   /* evaluate all RHS values into temps first (so `a, b = b, a` swaps).
      Save each temp index separately: emit_expr may consume extra g_tmp

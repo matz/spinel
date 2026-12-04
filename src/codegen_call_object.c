@@ -816,9 +816,14 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else if (nscalar) {
         int tr = ++g_tmp;
-        Buf vb = expr_buf(c, nbb[nbn - 1]);
-        emit_indent(g_pre, g_indent); emit_ctype(c, nbt, g_pre);
-        buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0"); free(vb.p);
+        int nres_h = nbt == TY_STRING && !nbox && native_handle_wanted(c, id);
+        Buf vb; memset(&vb, 0, sizeof vb);
+        if (nres_h) emit_strbuf_handle_of(c, nbb[nbn - 1], &vb);
+        else vb = expr_buf(c, nbb[nbn - 1]);
+        emit_indent(g_pre, g_indent); emit_ctype_h(c, nbt, nres_h, g_pre);
+        if (nres_h) buf_printf(g_pre, " _t%d = %s; SP_GC_ROOT(_t%d);\n", tr, vb.p ? vb.p : "NULL", tr);
+        else buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0");
+        free(vb.p);
         ie_body_restore(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }

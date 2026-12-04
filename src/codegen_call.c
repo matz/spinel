@@ -27413,7 +27413,14 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   /* the raises below that need no receiver come first; an explicit receiver
      has arms that answer (a subclass's dispatch, a boxed hash's face), so its
      gap is read after them, where its NoMethodError would be made */
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && emit_unrouted_gap(c, id, b)) return 1;
+  /* (a reopened Hash's boxed self, `self.default` or a bare `default`,
+     `transform_keys { }` or `merge!(o) { }`, takes the boxed hash's arms
+     below, as an explicit receiver does) */
+  Scope *hsc = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && rt == TY_POLY &&
+               (ty_poly_hash_face_name(name) || is_hash_merge_bang(name)) ? comp_scope_of(c, id) : NULL;
+  int hash_self = hsc && !hsc->is_cmethod && hsc->class_id >= 0 &&
+                  hsc->class_id == comp_core_class(c, CORE_HASH);
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !hash_self && emit_unrouted_gap(c, id, b)) return 1;
   /* NoMethodError gate: an unresolved call on a dynamically-typed receiver
      (poly/nil/int/unknown -- no user class defines the method and no builtin
      matches) yields a typed nil/0 placeholder instead of aborting. In practice
@@ -27440,7 +27447,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
      for some other runtime type, or a plain typo -- the diagnosis is still the
      one CRuby gives for a bare identifier, so the vcall flag the node still
      carries keeps that wording rather than falling to the method-call form. */
-  if ((recv < 0 || (nt_kind(nt, recv) == NK_SelfNode)) &&
+  if ((recv < 0 || (nt_kind(nt, recv) == NK_SelfNode)) && !hash_self &&
       nt_vcall(nt, id) && nt_ref(nt, id, "block") < 0 &&
       g_gate_raise) {
     int vac = 0; call_args(nt, id, &vac);

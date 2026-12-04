@@ -1,0 +1,11 @@
+"Integer"
+arg 1
+arg 2
+"undefined method 'frob' for class Integer"
+:frob
+nil
+"undefined method 'frob' for class String"
+"undefined method 'frob' for module Mod"
+arg 3
+arg 4
+"undefined method 'frob' for class Integer"

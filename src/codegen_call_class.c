@@ -5369,6 +5369,42 @@ static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b)
   return 1;
 }
 
+/* Does no class or module value answer call id's name, so that the call on
+   a class value is CRuby's NoMethodError wherever it runs: no class of the
+   program has the class method or a singleton accessor of it, no builtin
+   class or module has it as a class method, no Class, Module, Object or
+   Kernel method (the builtin's or a reopening's) answers it, and no class
+   method_missing takes it? */
+/* `(void)(e);` with the statements e's emission hoists ahead of it, in
+   place: the values a call's arguments run in their order */
+static void cls_value_eval_for_effect(Compiler *c, int e, Buf *b) {
+  Buf pre, eb; memset(&pre, 0, sizeof pre); memset(&eb, 0, sizeof eb);
+  Buf *sv = g_pre; g_pre = &pre;
+  emit_expr(c, e, &eb);
+  g_pre = sv;
+  buf_drain_to(&pre, b);
+  buf_printf(b, "(void)(%s); ", eb.p ? eb.p : "0");
+  free(eb.p);
+}
+int builtin_cmethod_name_any(const char *name);
+static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {
+  int n = 0;
+  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0, 0) ||
+      builtin_method_answers("Module", name, 0, 0) || builtin_cmethod_name_any(name) ||
+      builtin_method_known("Kernel", name) || is_kernel_module_function(name)) return 0;
+  comp_cmethod_candidates(c, name, &n);
+  if (n > 0 || cplan_object_method_named(c, name)) return 0;
+  comp_cmethod_candidates(c, "method_missing", &n);
+  if (n > 0 || cplan_object_method_named(c, "method_missing")) return 0;
+  int argc = 0; nt_call_args(c->nt, id, &argc);
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, k, name, 0, NULL) >= 0) return 0;
+    if (cplan_cls_own_sg_answers(c, id, k, name, argc)) return 0;
+  }
+  return 1;
+}
+
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* SomeClass.superclass -> the parent class as sp_Class value */
   if (recv >= 0 && argc == 0 && sp_streq(name, "superclass") &&
@@ -6043,6 +6079,40 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       /* (the inference's guard: where Class's own method answers the
          classes without one, the call keeps the dispatch below) */
       if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
+      if (ncand9 == 0 && nwrong9 == 0 && cls_value_call_unanswered(c, id, name)) {
+        /* no class value answers it: CRuby's NoMethodError for the value,
+           once the receiver and the arguments are evaluated */
+        int tk = ++g_tmp;
+        buf_puts(b, "({ ");
+        { Buf pre, eb; memset(&pre, 0, sizeof pre); memset(&eb, 0, sizeof eb);
+          Buf *sv = g_pre; g_pre = &pre;
+          emit_expr(c, recv, &eb);
+          g_pre = sv;
+          buf_drain_to(&pre, b);
+          buf_printf(b, "sp_Class _t%d = %s; ", tk, eb.p ? eb.p : "SP_CLASS_NIL");
+          free(eb.p); }
+        for (int i = 0; i < argc; i++) {
+          int a = argv[i];
+          if (nt_kind(nt, a) == NK_SplatNode) a = nt_ref(nt, a, "expression");
+          else if (nt_kind(nt, a) == NK_BlockArgumentNode) a = nt_ref(nt, a, "expression");
+          if (a < 0) continue;
+          if (nt_kind(nt, a) == NK_KeywordHashNode) {
+            int ne = 0; const int *ev = nt_arr(nt, a, "elements", &ne);
+            for (int j = 0; j < ne; j++) {
+              int v = nt_ref(nt, ev[j], "value");
+              if (v >= 0) cls_value_eval_for_effect(c, v, b);
+            }
+            continue;
+          }
+          cls_value_eval_for_effect(c, a, b);
+        }
+        buf_printf(b, "sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d)))); ",
+                   name, tk);
+        TyKind rt = comp_ntype(c, id);
+        if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
+        else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
+        return 1;
+      }
       if (ncand9 == 0 && nwrong9 > 0) { uret9 = wret9; uret_set9 = 1; }
       if (ncand9 > 0 || nwrong9 > 0) {
         int ovis9 = SP_VIS_PUBLIC;

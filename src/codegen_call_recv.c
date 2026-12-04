@@ -2115,8 +2115,12 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
   /* find(ifnone) { |x| cond } on a typed array: the element (boxed) or
      the ifnone proc's value on no-match; the result rides poly since the
      proc can return anything. A non-proc ifnone stays a loud reject. */
+  /* (a boxed ifnone, the arm of a rest's splat, is asked when nothing
+     matched: nil answers nil, a Proc, Method or curried Proc is called) */
   if ((is_find_alias(name)) && block >= 0 &&
-      argc == 1 && comp_ntype(c, argv[0]) == TY_PROC) {
+      argc == 1 && (comp_ntype(c, argv[0]) == TY_PROC || comp_ntype(c, argv[0]) == TY_POLY) &&
+      nt_kind(nt, argv[0]) != NK_SplatNode) {
+    int fpoly = comp_ntype(c, argv[0]) == TY_POLY;
     const char *bp = block_param_name(c, block, 0); if (bp) bp = rename_local(bp);
     int body = nt_ref(nt, block, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -2131,8 +2135,13 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       buf_printf(g_pre, " _t%d = %s; SP_GC_ROOT(_t%d);\n", trecv, rb.p ? rb.p : "", trecv); free(rb.p);
       { Buf nb = expr_buf(c, argv[0]);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); int _tf%d = 0;\n",
-                   tfn, nb.p ? nb.p : "NULL", tfn, tfn); free(nb.p); }
+        if (fpoly)
+          buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); int _tf%d = 0;\n",
+                     tfn, nb.p ? nb.p : "sp_box_nil()", tfn, tfn);
+        else
+          buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); int _tf%d = 0;\n",
+                     tfn, nb.p ? nb.p : "NULL", tfn, tfn);
+        free(nb.p); }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tres, tres);
       emit_find_loop_head(c, id, k, ti, trecv);
@@ -2166,8 +2175,12 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       free(cb.p);
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
-                 tfn, tres, tfn);
+      if (fpoly)
+        buf_printf(g_pre, "if (!_tf%d && !sp_poly_nil_p(_t%d)) _t%d = ((void)sp_proc_call(sp_poly_to_proc(_t%d), 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+                   tfn, tfn, tres, tfn);
+      else
+        buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+                   tfn, tres, tfn);
       buf_printf(b, "_t%d", tres);
       { *out = 1; return 1; }
     }

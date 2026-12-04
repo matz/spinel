@@ -1,0 +1,4 @@
+NameError: uninitialized constant App::Busy
+rescued: busy
+rescued by another leaf: busy
+Lib::Busy: raised by the alias

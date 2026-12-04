@@ -3755,7 +3755,6 @@ int desugar_explicit_receiver_mixin(Compiler *c) {
    defs. Only instance-method bodies are rewritten; `@x op= v` is lowered
    first. A module also mixed in elsewhere, or into both Fiber and Thread,
    is left alone. */
-static void cbi_lower_op_writes(NodeTable *nt, int node);
 static int ma_def(NodeTable *nt, const char *name, int self_recv, int with_val, int body_stmt, long long line);
 static int ha_call(NodeTable *nt, const char *m, const char *key, int with_val, long long line);
 static void hiv_call_into(NodeTable *nt, int id, const char *m, const char *iv, int val) {
@@ -31273,7 +31272,6 @@ static void incl_call_on_mod(NodeTable *nt, int node, const InclSubst *is) {
    a call of its own singleton method, bare or on self, goes to it. A
    class_eval family block, a define_method block and a `class << x` body
    have a self of their own; a `&blk` expression is the hook's. */
-static void cbi_lower_op_writes(NodeTable *nt, int node);
 
 /* `@x` / `@x = v` in the hook, where self is the module: the module's own
    ivar, `M.instance_variable_get(:@x)` / `M.instance_variable_set(:@x, v)`,
@@ -37005,7 +37003,7 @@ static int cev_self_changing_block(const NodeTable *nt, int call) {
 
 /* `@x op= v` / `@x ||= v` / `@x &&= v` spelled as the plain read and write
    the accessor rewrite handles: `@x = @x op v`, `@x || @x = v`, `@x && @x = v` */
-static void cbi_lower_op_writes(NodeTable *nt, int node) {
+void cbi_lower_op_writes(NodeTable *nt, int node) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k))

@@ -3910,6 +3910,11 @@ int is_enum_helper_name(const char *n) {
   return n && (sp_streq(n, "__enum_pairs") || sp_streq(n, "__enum_count_int") || sp_streq(n, "__enum_named"));
 }
 int is_enum_item_helper(const char *n) { return n && sp_streq(n, "__enum_item"); }
+/* The receiverless calls the compiler writes for itself and codegen emits by name (no Kernel row holds them) */
+int is_codegen_intrinsic_name(const char *n) {
+  return is_enum_helper_name(n) || (n && (sp_streq(n, "__exc_class") || sp_streq(n, "__rself_bound") ||
+                                       sp_streq(n, "__enum_chain") || sp_streq(n, "__enum_chain_of")));
+}
 /* The calls by which a method body changes what the load record holds:
    ones that define, undefine or set methods, constants or variables, mix
    a module in or refine, load a file, or run code it cannot follow from

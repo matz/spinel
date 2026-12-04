@@ -35105,8 +35105,9 @@ int desugar_missing_method_calls(Compiler *c) {
         (nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "vis_enforce"))) continue;
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
-    /* (a call of the compiler's own, __mm_why_set's among them, is never missing) */
-    if (!nm || is_method_missing_method(nm) || (r < 0 && bop_kernel_internal(nm))) continue;
+    /* (a call of the compiler's own, __mm_why_set's among them, is never missing: a desugared
+       `k.exception` in a class with a method_missing became `method_missing(:__exc_class, k)`) */
+    if (!nm || is_method_missing_method(nm) || (r < 0 && (bop_kernel_internal(nm) || is_codegen_intrinsic_name(nm)))) continue;
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */

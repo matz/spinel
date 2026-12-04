@@ -11514,6 +11514,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (sp_streq(self_cls, "Integer") || sp_streq(self_cls, "Symbol")) self_sc = "sp_int";
     else if (sp_streq(self_cls, "Float")) self_sc = "double";
     else if (is_immediate_class_name(self_cls)) self_sc = "int";
+    /* (a Range's, whose methods take the struct by value) */
+    else if (sp_streq(self_cls, "Range")) self_sc = "sp_Range";
   }
 
   /* parameter metadata for Proc#parameters: every parameter kind in signature

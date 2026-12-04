@@ -9579,7 +9579,13 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   /* (and the Enumerable predicates, whose one argument is a pattern: a program class's own `none?` beside an Array
      or a Hash in the receiver left only the class's arm, and the builtin's raised NoMethodError) */
   int pred = sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
-  if (!(universal_object_method(name) || pred) || argc < 1 || argc > 2) return 0;
+  /* (and the element reads of a count, `first` an element and `first(n)` an Array, which each count's arm answers
+     in its own type: not every builtin of two counts or fewer, whose generic entry, bi_generic_fn, answers a
+     count it does not take with the method's own ArgumentError) */
+  static const char *const counted_names[] = { "first", "last", "min", "max", "take", "drop", NULL };
+  int counted = 0;
+  for (int k = 0; counted_names[k] && !counted; k++) counted = sp_streq(name, counted_names[k]);
+  if (!(universal_object_method(name) || pred || counted) || argc < 1 || argc > 2) return 0;
   if (nt_kind(nt, argv[0]) != NK_SplatNode) return 0;
   if (argc == 2) {
     if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
@@ -9619,8 +9625,13 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int eatmp[2] = { atmp[0], atmp[0] };
     TyKind ety[2] = { TY_POLY, TY_POLY };
     Buf one; memset(&one, 0, sizeof one);
+    /* (each count answers its own type, `first` an element and `first(n)` an Array: not the splatted form's,
+       which the analysis recorded once for the call, as bi_generic_fn asks a count's arm) */
+    int sv_ca = g_arm.count_arm;
+    g_arm.count_arm = ret == TY_POLY;
     int ok = emit_poly_builtin_default_at(c, id, recv, name, n, n ? el : NULL, n ? eatmp : NULL,
                                           n ? ety : NULL, ret, tv, tr, 0, &one);
+    g_arm.count_arm = sv_ca;
     nt_node_set_ref(nt, id, "arguments", sargs);
     nt_node_set_ref(nt, id, "block", blk);
     view_unbind(slot);

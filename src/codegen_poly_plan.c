@@ -4541,7 +4541,10 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
        (cplan_poly_arg_storage, RS_SLOT_POLY), and the String arms below
        bound it to a `const char *` parameter, C that did not compile */
     if ((ty_is_string(at)) && atmp_ty[0] == TY_POLY) at = TY_POLY;
-    switch (at) {
+    /* a String some name changes in place (a handle, the temp too): the
+       String cases, which read its bytes (poly_strarg_text) */
+    int str_arg = at == TY_STRING || (at == TY_STRBUF && atmp_ty[0] == TY_STRBUF);
+    switch (str_arg ? TY_STRING : at) {
     case TY_INT:
       buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %ssp_IntArray_include((sp_IntArray *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       /* an Integer is == the Float of its value (`[2.0].include?(2)`);
@@ -4651,7 +4654,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       int tbox = ++g_tmp;
       buf_puts(b, " case SP_BUILTIN_POLY_POLY_HASH:");
       if (sp_streq(name, "key?")) buf_puts(b, " case SP_BUILTIN_THREAD:");
-      if (at != TY_STRING)
+      if (!str_arg)
         buf_puts(b, " case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH: case SP_BUILTIN_STR_POLY_HASH:");
       if (at != TY_SYMBOL) buf_puts(b, " case SP_BUILTIN_SYM_POLY_HASH:");
       buf_puts(b, " case SP_BUILTIN_INT_INT_HASH: case SP_BUILTIN_INT_STR_HASH:");

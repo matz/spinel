@@ -11749,6 +11749,15 @@ int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
      body with a padded a. */
   int over = m->rest_idx < 0 && given > nfixed && !bam_variadic_kernel(c, m);
   if (!over && given >= nreq) return 0;
+  /* a Data's `new` hands its positionals to its own initialize as keywords
+     (data_new_kw_class), and counts them against the members: more than
+     that is Data's own count error */
+  int dk = m->name && !m->is_cmethod && m->class_id >= 0 && is_initialize_name(m->name)
+           ? data_new_kw_class(c, m->class_id, (int)(m - c->scopes), given) : -1;
+  if (dk >= 0 && given > c->classes[dk].nmembers) {
+    arity_message(msg, n, given, 0, c->classes[dk].nmembers, NULL);
+    return 1;
+  }
   if (given == 0 && method_is_sym_proc(c, m)) {
     snprintf(msg, n, "no receiver given");
     return 1;

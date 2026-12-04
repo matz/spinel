@@ -2867,6 +2867,10 @@ static int an_poly_class_live(Compiler *c, int k) {
          (c->classes[k].core_slot >= 0 && builtin_class_id(c->classes[k].name) != 0) ||
          class_is_prim_reopen(c, k) || comp_class_is_module(c, &c->classes[k]);
 }
+/* See analyze_internal.h. */
+int an_class_live(Compiler *c, int k) {
+  return k >= 0 && k < c->nclasses && an_poly_class_live(c, k);
+}
 /* Whether the census leaves one of candidates pcs a class to answer `name`. */
 static int an_poly_cands_live(Compiler *c, const PolyCand *pcs, int npc, const char *name) {
   for (int pi = 0; pi < npc; pi++) {

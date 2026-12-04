@@ -7158,6 +7158,8 @@ static int send_any_class_owns(Compiler *c, int id, const char *name) {
     const int *rs = comp_name_responders(c, name, side, &n);
     for (int i = 0, k = 0; rs ? i < n : k < c->nclasses; i++, k++) {
       if (rs) k = rs[2 * i];
+      /* (an instance method of a class nothing builds answers no value) */
+      if (side == 0 && !an_class_live(c, k)) continue;
       if (send_own_in_chain(c, id, k, name, side)) return 1;
     }
   }
@@ -7173,6 +7175,7 @@ static int send_poly_user_answers(Compiler *c, int id, int recv, const char *nam
   if (!s || s->all) return send_any_class_owns(c, id, name);
   for (int k = cls_set_next(s, -1); k >= 0; k = cls_set_next(s, k)) {
     int cm = k >= c->nclasses;
+    if (!cm && !an_class_live(c, k)) continue;   /* (no object of a class nothing builds) */
     if (send_own_in_chain(c, id, cm ? k - c->nclasses : k, name, cm)) return 1;
   }
   /* a builtin in the slot: the program's only through a reopening of its class */

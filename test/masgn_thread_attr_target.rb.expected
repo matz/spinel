@@ -1,0 +1,14 @@
+nil
+:b
+[[:recv, Thread], [:recv, Thread], [:val, :b]]
+:b
+:c
+:c
+:d
+[1, 2]
+1
+2
+5
+[6, 7]
+nil
+:f

@@ -10344,7 +10344,6 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v);
 /* A boxed IO handle (a File::Stat is none) is an Enumerable over its lines:
    its Enumerable calls read it as its each_line Enumerator, line by line */
 sp_RbVal sp_io_lines_enumerator(sp_File *io);
-extern SP_TLS sp_File *sp_io_seeded_walk;
 sp_int sp_io_lines_count(sp_File *io, int has_x, sp_RbVal x);
 /* (here, not in sp_poly_cold.c: its `+` is the overflow-checked one, which
    the program's overflow mode compiles) */

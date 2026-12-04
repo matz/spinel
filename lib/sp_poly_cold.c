@@ -11705,10 +11705,6 @@ void sp_poly_iter_check(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->nobeg && sp_range_step(*(sp_Range *)v.v.p) > 0)
     sp_range_nil_begin_raise();
-  /* the walk of a seedless inject or reduce over a boxed IO starts after
-     the line its `acc = first` took (sp_io_lines_enumerator) */
-  sp_io_seeded_walk = (sp_poly_io_lines_p(v) && (strcmp(m, "inject") == 0 || strcmp(m, "reduce") == 0))
-                      ? (sp_File *)v.v.p : NULL;
   /* a boxed index search's or gsub's Enumerator: this walk does not compute its result */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p && strcmp(m, "each") == 0)
     sp_enum_index_search_each_raise(v.v.p);

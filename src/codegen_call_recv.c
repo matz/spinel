@@ -9059,10 +9059,10 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
       if (lo_n >= 0) emit_boxed(c, lo_n, &cb); else buf_puts(&cb, "sp_box_nil()");
       buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tlo, thi);
       if (hi_n >= 0) emit_boxed(c, hi_n, &cb); else buf_puts(&cb, "sp_box_nil()");
-      buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); ", thi);
+      buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_recv_ck(_t%d, \"clamp\"); ", thi, tc);
       if (nt_range_excl(c->nt, rn))
         buf_printf(&cb, "if (_t%d.tag != SP_TAG_NIL) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\"); ", thi);
-      buf_printf(&cb, "sp_poly_recv_ck(_t%d, \"clamp\"); sp_obj_clamp(_t%d, _t%d, _t%d); })", tc, tc, tlo, thi);
+      buf_printf(&cb, "sp_obj_clamp(_t%d, _t%d, _t%d); })", tc, tlo, thi);
       if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
       else emit_unbox_text(c, TY_STRING, cb.p, b);
       free(cb.p);
@@ -9086,8 +9086,6 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
       buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d); sp_String *_t%d = SP_STR_HDL(sp_srange_first(_t%d)); SP_GC_ROOT(_t%d);"
                       " sp_String *_t%d = SP_STR_HDL(sp_srange_last(_t%d)); SP_GC_ROOT(_t%d);",
                    trg, hlo, trg, hlo, hhi, trg, hhi);
-      buf_printf(b, " if (_t%d.excl && _t%d)", trg, hhi);
-      buf_puts(b, " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");");
     }
     else {
       /* Hold each endpoint as a rooted sp_String * across the remaining
@@ -9100,12 +9098,16 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
       if (hi_n >= 0) { buf_puts(b, "SP_STR_HDL("); emit_str_expr_sep(c, hi_n, b); buf_puts(b, ")"); }
       else buf_puts(b, "NULL");
       buf_printf(b, "; SP_GC_ROOT(_t%d);", hhi);
-      if (excl_r)
-        buf_printf(b, " if (_t%d) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");", hhi);
     }
     buf_printf(b, " const char *_t%d = SP_STR_B(_t%d), *_t%d = SP_STR_B(_t%d), *_t%d = SP_STR_B(_t%d);",
                tc, hc, tlo, hlo, thi, hhi);
     buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"clamp\");", tc);
+    if (rvar) {
+      buf_printf(b, " if (_t%d.excl && _t%d)", trg, hhi);
+      buf_puts(b, " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");");
+    }
+    else if (excl_r)
+      buf_printf(b, " if (_t%d) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");", hhi);
     buf_printf(b, " if (_t%d && _t%d && sp_str_cmp_bytes(_t%d, _t%d) > 0)"
                   " sp_raise_cls(\"ArgumentError\", \"min argument must be less than or equal to max argument\");",
                tlo, thi, tlo, thi);

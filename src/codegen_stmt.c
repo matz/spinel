@@ -23559,7 +23559,7 @@ void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *
 static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, const char *name, int recv, TyKind rt, int argc, const int *argv) {
   /* Expression-form bang emission binds a call receiver's handle once and
      runs the non-bang transform under a view. */
-  if (nt_kind(nt, recv) == NK_CallNode && ty_str_typed_bang_flags(name)) {
+  if (ty_is_string(rt) && nt_kind(nt, recv) == NK_CallNode && ty_str_typed_bang_flags(name)) {
     emit_indent(b, indent);
     emit_expr(c, id, b);
     buf_puts(b, ";\n");

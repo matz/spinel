@@ -38383,13 +38383,20 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
     int dp = made >= 0 ? arysub_new_call(c, at, made, "default_proc", -1, -1) : -1;
     if (dp >= 0) { arysub_set_call(c, n, self, "default_proc=", arysub_args(c, at, &dp, 1), -1); nt_mark_builtin_call((NodeTable *)c->nt, n); }
   }
-  else if (an == 0 && blk < 0 && !sp_streq(bn, "Time")) arysub_set_call(c, n, self, "clear", -1, -1);
+  /* (the builtin's clear and replace, never the subclass's own: CRuby's
+     initialize sets the value without calling them, so a String subclass's
+     replace that wraps its argument wrapped the value super set, as
+     ActiveSupport's SafeBuffer escapes) */
+  else if (an == 0 && blk < 0 && !sp_streq(bn, "Time")) {
+    arysub_set_call(c, n, self, "clear", -1, -1);
+    nt_mark_builtin_call((NodeTable *)c->nt, n);
+  }
   else {
     int an_call = arysub_builtin_call(c, at, bn, "new", an ? args : -1, blk);
     /* (a Time has no replace: its subclass's construction sets the Time it embeds) */
     const char *put = sp_streq(bn, "Time") ? "__sp_time_set" : "replace";
     if (an_call >= 0) arysub_set_call(c, n, self, put, arysub_args(c, at, &an_call, 1), -1);
-    if (an_call >= 0 && init == 2) nt_mark_builtin_call((NodeTable *)c->nt, n);
+    if (an_call >= 0) nt_mark_builtin_call((NodeTable *)c->nt, n);
   }
   nt_set_ignore_visibility((NodeTable *)c->nt, n, 1);
   free(mn);

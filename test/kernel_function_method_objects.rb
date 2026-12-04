@@ -19,3 +19,6 @@ sl = method(:sleep)
 p sl.call(0)
 p method(:format).owner, method(:throw).owner, method(:rand).owner
 p ["%d", "%x"].map { |fmt| method(:format).call(fmt, 255) }
+def call_it(m, *a) = m.call(*a)
+p call_it(method(:format), "%d-%s", 1, "x")
+p call_it(method(:sprintf), "%03d", 7)

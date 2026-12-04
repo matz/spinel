@@ -10043,7 +10043,12 @@ static int lr_baf_own(void *ud, int cls, int sg) {
   for (int j = 0; j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if (v->may || v->unplaced || v->body || v->absent) { b->ambig = 1; return LR_W_STOP; }
-    if (v->kind == LR_VIS) { vis = v->vis; continue; }
+    if (v->kind == LR_VIS) {
+      /* A later visibility change (`private :source`) may run after the body alias executes,
+         so only accept a no-op LR_VIS that preserves the target's existing visibility. */
+      if (!ndef || v->vis != vis) { b->ambig = 1; return LR_W_STOP; }
+      continue;
+    }
     ndef++;
     def = v;
     vis = v->vis;

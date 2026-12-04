@@ -7697,6 +7697,13 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
   int range_recv = (rt == TY_RANGE);
   int poly_recv = (rr.kind == RK_BOXED);
   if (!ty_is_array(rt) && !range_recv && !poly_recv) return 0;
+  /* a pattern argument is the test and the block goes unused, as in CRuby: the loop ran the block and answered
+     without the pattern (`h.none?(Array, &b)`, a forwarded block that is none: LocalJumpError) */
+  int pargc = 0;
+  const int *pargv = nt_call_args(nt, id, &pargc);
+  if (pargc > 1 || (pargc == 1 && (!poly_recv || nt_kind(nt, pargv[0]) == NK_SplatNode ||
+                                   nt_kind(nt, pargv[0]) == NK_KeywordHashNode))) return 0;
+  int pattern = pargc == 1 ? pargv[0] : -1;
   const char *k = range_recv ? "Int" : (rr.elem == TY_POLY ? "Poly" : array_kind(rt));
   if (!k && !poly_recv) return 0;
   int body = nt_ref(nt, block, "body");
@@ -7730,6 +7737,15 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", trecv, rb.p ? rb.p : "sp_box_nil()"); free(rb.p);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", trecv);
+    /* (the argument runs before the call does, so ahead of its receiver checks) */
+    int tpat = -1;
+    if (pattern >= 0) {
+      tpat = ++g_tmp;
+      Buf pb; memset(&pb, 0, sizeof pb); emit_boxed(c, pattern, &pb);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tpat, pb.p ? pb.p : "sp_box_nil()", tpat);
+      free(pb.p);
+    }
     emit_indent(g_pre, g_indent);
     emit_poly_iter_obj_reject_as(c, id, trecv, name, enum_walk_name(c, id, recv, name), g_pre);
     emit_indent(g_pre, g_indent);
@@ -7747,6 +7763,20 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
                "(sp_rbval_is_array(_t%d) ? sp_poly_arr_len(_t%d) : _t%d); _t%d++) {\n",
                ti, ti, trecv, trecv, tlen, ti);
     int bodyIndentP = g_indent + 1;
+    if (tpat >= 0) {
+      char cond[96];
+      snprintf(cond, sizeof cond, "sp_poly_case_eq(_t%d, sp_poly_each_elem(_t%d, _t%d))", tpat, trecv, ti);
+      emit_indent(g_pre, bodyIndentP);
+      emit_pred_cond(g_pre, PRED_BOOL, cond, tacc, is_all);
+      if (!is_all) {
+        emit_indent(g_pre, bodyIndentP);
+        buf_printf(g_pre, "if (_t%d > %d) break;\n", tacc, is_one ? 1 : 0);
+      }
+      emit_indent(g_pre, g_indent);
+      buf_puts(g_pre, "}\n");
+      pred_fold_answer(c, id, tacc, is_all, is_any, is_none, b);
+      return 1;
+    }
     {
       /* A multi-param block over a boxed receiver auto-splats each element,
          exactly as the sibling element loops do: `h.none? { |k, v| ... }` on a

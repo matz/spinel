@@ -14,3 +14,7 @@ ArgumentError: true
 ArgumentError: true
 ArgumentError: true
 ArgumentError: true
+ArgumentError: unknown keywords: "zz", "yy", :zz, "xx"
+#<data Pipe command="str", redirs=[]>
+ArgumentError: unknown keywords: "zz", "yy", :zz, "xx"
+#<data Sub command="str", redirs=[], extra=1>

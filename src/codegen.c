@@ -15366,8 +15366,9 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
 }
 /* Data#with copy-update, installed as sp_obj_with_fn. cls_id switch over every
    instantiated Data: construct a fresh instance whose members come from the
-   symbol-keyed override hash `ov` where present, else copied from the receiver.
-   Mirrors the typed Data#with emitter for a poly receiver (#2890). */
+   override hash `ov` (the call's keywords as written, a Symbol or a String
+   naming a member: sp_poly_with_member) where present, else copied from the
+   receiver. Mirrors the typed Data#with emitter for a poly receiver (#2890). */
 /* User-object #deconstruct, installed as sp_obj_deconstruct_fn: what a
    `case/in` array pattern matches a boxed element against. A Data answers
    #deconstruct with its members but has no #to_a at all, so the to_a dispatch
@@ -15500,8 +15501,9 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
     int idx = i;
     buf_printf(b, "    case %d: {\n", idx);
     buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
-    /* a key no member takes is CRuby's ArgumentError, as on a typed
-       receiver: a `**hash` can carry one */
+    /* a key no member takes is CRuby's ArgumentError, naming each as its
+       #inspect writes it, a key of another kind its TypeError, as on a typed
+       receiver: a `**hash` can carry either */
     buf_puts(b, "      if (sp_poly_length(ov) > 0) (void)sp_kw_splat_check(ov, (const char *const[]){");
     for (int j = 0; j < ci->nmembers; j++) buf_printf(b, "%s\"%s\"", j ? ", " : "", ci->ivars[j] + 1);
     if (ci->nmembers == 0) buf_puts(b, "\"\"");
@@ -15517,7 +15519,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
       TyKind mt = ci->ivar_types[j];
       const char *iv = ci->ivars[j] + 1;
       char nb[128]; ivar_nilbit_test(c, i, j, "o->", nb, sizeof nb);
-      buf_printf(b, "      %s _n%d = ({ sp_bool _f; sp_RbVal _pv = sp_poly_hash_probe(ov, sp_box_sym(sp_sym_intern(\"%s\")), &_f); "
+      buf_printf(b, "      %s _n%d = ({ sp_bool _f; sp_RbVal _pv = sp_poly_with_member(ov, \"%s\", &_f); "
                     "_f ? %s(_pv) : (%s){ o->iv_%s, %s }; });\n",
                  oint_ctype(mt), j, iv, oint_unbox(mt), oint_ctype(mt), iv_c(iv), nb);
     }
@@ -15530,7 +15532,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
       if (ivar_has_nilbit(c, i, j)) { buf_printf(b, "_n%d.v", j); continue; }
       /* a per-member statement-expr with its OWN found flag: sp_X_new's args
          evaluate in unspecified order, so a shared flag would race. */
-      buf_printf(b, "({ sp_bool _f; sp_RbVal _pv = sp_poly_hash_probe(ov, sp_box_sym(sp_sym_intern(\"%s\")), &_f); _f ? ", iv);
+      buf_printf(b, "({ sp_bool _f; sp_RbVal _pv = sp_poly_with_member(ov, \"%s\", &_f); _f ? ", iv);
       Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_text_h(c, mt, repr_ivar_is_handle(mt), "_pv", &ub);
       buf_puts(b, ub.p ? ub.p : "_pv"); free(ub.p);
       buf_printf(b, " : o->iv_%s; })", ivf);

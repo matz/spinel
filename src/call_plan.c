@@ -12049,6 +12049,20 @@ static int bare_all_raise(Compiler *c, int id, int report) {
 /* See call_plan.h. */
 int cplan_bare_all_raise(Compiler *c, int id) { return bare_all_raise(c, id, 1); }
 /* See call_plan.h. */
+int cplan_bare_row_answers(Compiler *c, int id) {
+  if (!cplan_bare_site(c, id)) return 0;
+  int sel[64], *root = NULL, rcap = 0, n = cplan_bare_selves(c, id, sel, 64), r = 0;
+  if (n < 0) n = bare_root_list(c, id, &root, &rcap, NULL);
+  const int *v = root ? root : sel;
+  char own[128];
+  for (int i = 0; i < n && !r; i++) {
+    BareKind k = cplan_bare_arm(c, id, v[i]).kind;
+    r = (k == BA_ROW || k == BA_BUILTIN) && cplan_unrouted(c, id, own, sizeof own, NULL) != CU_GAP;
+  }
+  free(root);
+  return r;
+}
+/* See call_plan.h. */
 BareVisRaise cplan_bare_vis_raise(Compiler *c, int id, int iec, int classes) {
   BareVisRaise r = { CM_NONE, CM_NONE, 0, NULL }, none = r;
   int xcap = 0;

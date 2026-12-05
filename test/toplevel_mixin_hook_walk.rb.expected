@@ -1,0 +1,21 @@
+B inc Object
+A inc Object
+A inc Object
+B ext main Object
+A ext main Object
+A ext main Object
+a-b
+B inc Object
+B ext main Object
+top_hooked
+ExtB:MultiTarget
+ExtA:MultiTarget
+aa-ab
+ExtA:InHostTarget
+aa
+prep Box
+prepended_cm
+[hi]
+42-99
+root_shadow
+aa

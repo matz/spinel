@@ -42587,13 +42587,9 @@ static void an_phase_desugar_register(Compiler *c) {
   host_end(c, &hs);
   desugar_struct_block_anonymous(c);    /* Point = Struct.new do p self end: anonymous until written */
   AN_STEP_V("desugar_singleton_body_self", desugar_singleton_body_self(c));       /* class << X; p self; end -> refused */
-  /* include M / extend M -> M.included/extended(base)'s body, a splice the
-     host grafts (its class_eval "<text>") and lowers with the rows run so far */
-  host_begin(&hs, &lc);
-  AN_STEP_V("desugar_toplevel_hooked_mixins", desugar_toplevel_hooked_mixins(c)); /* Ver.extend(Basic), Basic hooked -> module Ver; extend ::Basic; end */
-  /* (a mixin's hook runs where the walk reaches the mixin, in a class body
-     and in a class builder's block alike: elab_fire_after, lr_fire_mixin) */
-  host_end(c, &hs);
+  /* (a mixin's hook runs where the walk reaches the mixin: in a class body,
+     a class builder's block, a foreign mixin and the top level alike:
+     elab_fire_after, lr_fire_mixin) */
   AN_STEP_V("desugar_eval_method_block", desugar_eval_method_block(c));          /* k.class_eval(&o.method(:m)) -> o.m(k) */
   lower_run(c, &lc, LW_NIL_BLOCK_ARG);
   AN_STEP_V("desugar_literal_const_get", desugar_literal_const_get(c));          /* Object.const_get("A::B") -> A::B */

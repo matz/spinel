@@ -1416,7 +1416,11 @@ const char *sp_File_read(sp_File *f);
    naming "ODES" with a nonsense size, and the renderer then drew 1496 pixels
    out of 76800. */
 const char *sp_File_read_n(sp_File *f, sp_int n);
-static inline const char *sp_File_path(sp_File *f) { return f && f->path ? f->path : sp_str_empty; }
+/* A socket has no path of its own; a UNIX socket's is its bound one */
+const char *sp_sock_unix_path_of(sp_File *f);
+static inline const char *sp_File_path(sp_File *f) {
+  return f && f->path ? f->path : f && f->is_sock ? sp_sock_unix_path_of(f) : sp_str_empty;
+}
 /* sp_file_join: moved to lib/sp_cold.c */
 const char *sp_file_join(const char **parts, int n);
 static inline sp_StrArray *sp_File_readlines(sp_File *f) {

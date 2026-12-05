@@ -2147,9 +2147,18 @@ SP_NORETURN static void sp_sock_raise_errno_path(const char *syscall, const char
   if (!path) sp_sock_raise_errno(syscall);
   sp_sock_raise_errno_for(syscall, path);
 }
+/* A path longer than a sockaddr_un takes, as CRuby's UNIXSocket refuses it */
+static void sp_sock_unix_path_check(const char *path) {
+  extern int sp_net_unix_path_max(void);
+  size_t n = path ? strlen(path) : 0;
+  int max = sp_net_unix_path_max();
+  if (n > (size_t)max)
+    sp_raise_cls("ArgumentError", sp_sprintf("too long unix socket path (%zubytes given but %dbytes max)", n, max));
+}
 /* a failed bind has connect(2) in its message, as in CRuby's UNIXServer.new */
 sp_File *sp_sock_unix_server(const char *path) {SP_GC_ROOT_STR(path);
   extern int sp_net_unix_listen(const char *path, int backlog);
+  sp_sock_unix_path_check(path);
   int fd = sp_net_unix_listen(path, 0);   /* 0: SOMAXCONN, as CRuby */
   if (fd < 0) sp_sock_raise_errno_path("connect(2)", path);
   sp_File *f = sp_io_fdopen_sock(fd, SPL("unixserver"));
@@ -2157,6 +2166,7 @@ sp_File *sp_sock_unix_server(const char *path) {SP_GC_ROOT_STR(path);
 }
 sp_File *sp_sock_unix_connect(const char *path) {SP_GC_ROOT_STR(path);
   extern int sp_net_unix_connect(const char *path);
+  sp_sock_unix_path_check(path);
   int fd = sp_net_unix_connect(path);
   if (fd < 0) sp_sock_raise_errno_path("connect(2)", path);
   return sp_io_fdopen_sock(fd, SPL("unix"));
@@ -2502,6 +2512,22 @@ const char *sp_sock_unpack_sockaddr_un(const char *sa) {SP_GC_ROOT_STR(sa);
                                          len, (int)sizeof(struct sockaddr_un)));
   if (n < 0) sp_raise_cls("ArgumentError", "not an AF_UNIX sockaddr");
   return sp_str_from_bytes(path, (size_t)n);
+}
+
+/* UNIXSocket#path: the path this end is bound to, as CRuby's getsockname
+   reads it (a UNIXServer's is the path it was made with, a client's is
+   empty). Another socket has no path. */
+const char *sp_sock_unix_path_of(sp_File *f) {SP_GC_ROOT(f);
+  extern int sp_net_unix_path(int fd, int peer, char *buf, int cap);
+  const char *k = sp_io_kind_name(f);
+  if (strcmp(k, "UNIXSocket") != 0 && strcmp(k, "UNIXServer") != 0) return sp_str_empty;
+  SP_IO_OPEN(f);
+  char buf[256];
+  buf[0] = '\0';
+  int fd = sp_io_fd_use(f);
+  sp_net_unix_path(fd, 0, buf, (int)sizeof buf);
+  sp_io_fd_unuse(f);
+  return buf[0] ? sp_str_dup_external(buf) : sp_str_empty;
 }
 
 /* #local_address / #remote_address -> Addrinfo for this end / the peer. */

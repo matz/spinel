@@ -6729,6 +6729,24 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
   SP_IO_OPEN(f);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
+  const char *k = sp_io_kind_name(f);
+  if (strcmp(k, "UNIXSocket") == 0 || strcmp(k, "UNIXServer") == 0) {
+    /* ["AF_UNIX", path], the path empty for an unnamed end */
+    extern int sp_net_unix_path(int fd, int peer, char *buf, int cap);
+    char path[256];
+    if (sp_net_unix_path(fileno(f->fp), peer, path, (int)sizeof path) != 0) {
+      /* a server's peeraddr: ENOTCONN, naming this end's path as CRuby does */
+      int e = errno;
+      const char *sys = peer ? "getpeername(2)" : "getsockname(2)";
+      sp_net_unix_path(fileno(f->fp), 0, path, (int)sizeof path);
+      sp_raise_cls(sp_errno_class_name(e),
+                   path[0] ? sp_sprintf("%s - %s for %s", strerror(e), sys, path)
+                           : sp_sprintf("%s - %s", strerror(e), sys));
+    }
+    sp_PolyArray_push(a, sp_box_str_new(SPL("AF_UNIX")));
+    sp_PolyArray_push(a, sp_box_str_new(sp_sprintf("%s", path)));
+    return a;
+  }
   char ip[64], host[1025];
   int port = sp_net_sock_ip(fileno(f->fp), peer, ip, (int)sizeof ip);
   if (port < 0) { ip[0] = '\0'; port = 0; }

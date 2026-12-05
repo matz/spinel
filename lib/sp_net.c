@@ -595,30 +595,39 @@ int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, 
 /* UNIX-domain stream sockets. `path` is a filesystem path; a server unlinks a
    stale socket file first, as CRuby's UNIXServer does not (it raises) -- so we
    do not either, and bind fails on a leftover file. */
+/* The longest path a sockaddr_un takes: one that fills sun_path, with no
+   NUL after it, as CRuby's UNIXSocket passes the path's own length. */
+int sp_net_unix_path_max(void) {
+    struct sockaddr_un sa;
+    return (int)sizeof sa.sun_path;
+}
+/* The address's length, or -1 for an empty path or one past the limit. */
 static int sp_net_unix_addr(const char *path, struct sockaddr_un *sa) {
     if (!path || !*path) return -1;
     size_t n = strlen(path);
-    if (n >= sizeof sa->sun_path) return -1;
+    if (n > sizeof sa->sun_path) return -1;
     memset(sa, 0, sizeof *sa);
     sa->sun_family = AF_UNIX;
-    memcpy(sa->sun_path, path, n + 1);
-    return 0;
+    memcpy(sa->sun_path, path, n);
+    return (int)(offsetof(struct sockaddr_un, sun_path) + n);
 }
 int sp_net_unix_listen(const char *path, int backlog) {SP_GC_ROOT_STR(path);
     struct sockaddr_un sa;
-    if (sp_net_unix_addr(path, &sa) != 0) return -1;
+    int sl = sp_net_unix_addr(path, &sa);
+    if (sl < 0) return -1;
     int fd = sp_net_socket_cloexec(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-    if (bind(fd, (struct sockaddr *)&sa, sizeof sa) != 0) { close(fd); return -1; }
+    if (bind(fd, (struct sockaddr *)&sa, (socklen_t)sl) != 0) { close(fd); return -1; }
     if (listen(fd, sp_net_backlog(backlog)) != 0) { close(fd); return -1; }
     return fd;
 }
 int sp_net_unix_connect(const char *path) {SP_GC_ROOT_STR(path);
     struct sockaddr_un sa;
-    if (sp_net_unix_addr(path, &sa) != 0) return -1;
+    int sl = sp_net_unix_addr(path, &sa);
+    if (sl < 0) return -1;
     int fd = sp_net_socket_cloexec(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-    if (SP_SIG_BLOCKING(connect(fd, (struct sockaddr *)&sa, sizeof sa)) != 0) { close(fd); return -1; }
+    if (SP_SIG_BLOCKING(connect(fd, (struct sockaddr *)&sa, (socklen_t)sl)) != 0) { close(fd); return -1; }
 #ifdef SP_THREADS
     sp_net_set_nonblock(fd);
 #endif
@@ -632,7 +641,14 @@ int sp_net_unix_path(int fd, int peer, char *buf, int cap) {
     int rc = peer ? getpeername(fd, (struct sockaddr *)&sa, &sl)
                   : getsockname(fd, (struct sockaddr *)&sa, &sl);
     if (rc != 0 || cap <= 0) { if (cap > 0) buf[0] = '\0'; return -1; }
-    snprintf(buf, (size_t)cap, "%s", sa.sun_path);
+    /* sun_path need not end in a NUL when the path fills it */
+    long n = (long)sl - (long)offsetof(struct sockaddr_un, sun_path);
+    if (n < 0) n = 0;
+    if (n > (long)sizeof sa.sun_path) n = (long)sizeof sa.sun_path;
+    n = (long)strnlen(sa.sun_path, (size_t)n);
+    if (n >= cap) n = cap - 1;
+    memcpy(buf, sa.sun_path, (size_t)n);
+    buf[n] = '\0';
     return 0;
 }
 

@@ -33668,10 +33668,12 @@ static int mark_struct_super_nullable(Compiler *c, int su) {
 
 /* The keyword elements of a `with` (or of a `super` that reaches the
    builtin Data#with) that can give a member nil: a nil or nullable value
-   under a Symbol key, the same in a Hash literal under `**`. On a boxed
-   receiver (cid < 0) a String key names a member too, and a `**` operand
-   whose values can be nil can give every member nil; on a typed one such
-   an operand widens the members instead (struct_with_types_members). */
+   under a Symbol key, or under the String key naming the member (byte for
+   byte: one with a NUL in it names none), the same in a Hash literal under
+   `**`; under a key the run computes it can give every member nil. On a
+   boxed receiver (cid < 0) a `**` operand whose values can be nil can give
+   every member nil; on a typed one such an operand widens the members
+   instead (struct_with_types_members). */
 static int mark_with_kw_nullable(Compiler *c, int cid, const int *ke, int kn) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -33695,11 +33697,14 @@ static int mark_with_kw_nullable(Compiler *c, int cid, const int *ke, int kn) {
     }
     if (nt_kind(nt, ke[e]) != NK_AssocNode) continue;
     int key = nt_ref(nt, ke[e], "key");
-    NodeKind kk = key >= 0 ? nt_kind(nt, key) : NK_NilNode;
-    const char *mn = kk == NK_SymbolNode ? nt_str(nt, key, "value")
-                   : kk == NK_StringNode && cid < 0 ? nt_str(nt, key, "content") : NULL;
-    if (!mn || (nt_kind(nt, v) != NK_NilNode && !nullable_int_value(c, v))) continue;
-    changed |= mark_with_member_nullable(c, cid, mn);
+    if (key < 0 || (nt_kind(nt, v) != NK_NilNode && !nullable_int_value(c, v))) continue;
+    NodeKind kk = nt_kind(nt, key);
+    if (kk == NK_SymbolNode) changed |= mark_with_member_nullable(c, cid, nt_str(nt, key, "value"));
+    else if (kk == NK_StringNode) {
+      const char *kn = nt_str(nt, key, "content");
+      if (kn && strlen(kn) == nt_str_len(nt, key, "content")) changed |= mark_with_member_nullable(c, cid, kn);
+    }
+    else changed |= mark_with_member_nullable(c, cid, NULL);
   }
   return changed;
 }

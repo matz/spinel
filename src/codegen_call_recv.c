@@ -11606,36 +11606,36 @@ static int data_with_kw_needs_poly(const NodeTable *nt, int kwh) {
 }
 static int data_with_el_temp(Compiler *c, int v, Buf *b);
 /* The override Hash of a Data#with, built from the keyword hash `kwh` into
-   a rooted temp whose number is answered: each element in source order with
-   its own hoists, its key as the call wrote it (a Symbol, a String naming
-   the member byte for byte, or whatever the run computed in its place,
-   before its value); a `**hash` binds its keys over equal ones before it,
-   as a later key does. The keys are judged once the Hash is whole, as
-   CRuby judges them after building the whole argument Hash (sp_obj_with:
-   a key no member has is the ArgumentError spelling each as its #inspect
-   does, a key of another kind the TypeError, both after every argument
-   ran). */
+   a rooted temp whose number is answered, as CRuby builds the call's
+   argument Hash: each element in source order with its own hoists, into
+   the Hash as it runs, its key as the call wrote it (a Symbol, a String
+   naming the member byte for byte, or whatever the run computed in its
+   place, before its value); a `**hash` is expanded where it stands, its
+   keys over equal ones before it as a later key's are, so a change a later
+   argument makes to that Hash is not in the copy. Nothing is judged while
+   the Hash is built: once it is whole, sp_obj_with names the members and
+   raises for the rest (a key no member has is the ArgumentError spelling
+   each as its #inspect does, a key of another kind the TypeError), both
+   after every argument ran. */
 static int emit_data_with_poly_hash(Compiler *c, int id, int kwh, Buf *b) {
   const NodeTable *nt = c->nt;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   int th = ++g_tmp;
-  int *tk = (int *)sp_xcalloc((size_t)(en > 0 ? en : 1), sizeof(int)), *tv = (int *)sp_xcalloc((size_t)(en > 0 ? en : 1), sizeof(int));
   buf_printf(b, " sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", th, th);
   for (int e = 0; e < en; e++) {
     int splat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
     int val = nt_ref(nt, els[e], "value");
     if (splat && val < 0) unsupported_feature(c, id, "Data#with with an anonymous `**`");
-    tv[e] = tk[e] = -1;
     if (val < 0) continue;
-    tk[e] = splat ? -1 : data_with_el_temp(c, nt_ref(nt, els[e], "key"), b);
-    tv[e] = data_with_el_temp(c, val, b);
+    if (splat) {
+      int tv = data_with_el_temp(c, val, b);
+      buf_printf(b, " sp_poly_with_kw_merge(_t%d, _t%d);", th, tv);
+      continue;
+    }
+    int tk = data_with_el_temp(c, nt_ref(nt, els[e], "key"), b);
+    int tv = data_with_el_temp(c, val, b);
+    buf_printf(b, " sp_PolyPolyHash_set(_t%d, _t%d, _t%d);", th, tk, tv);
   }
-  for (int e = 0; e < en; e++) {
-    if (tv[e] < 0) continue;
-    if (tk[e] < 0) buf_printf(b, " sp_poly_with_kw_merge(_t%d, _t%d);", th, tv[e]);
-    else buf_printf(b, " sp_PolyPolyHash_set(_t%d, _t%d, _t%d);", th, tk[e], tv[e]);
-  }
-  free(tk); free(tv);
   return th;
 }
 

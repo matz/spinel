@@ -1,0 +1,33 @@
+[NoMethodError, :absent_m]
+[NoMethodError, :absent_cm]
+[NoMethodError, :absent_x]
+[NoMethodError, :absent_y=]
+[NoMethodError, :absent_dm]
+[NoMethodError, :nested_absent]
+[NameError, :cond_req_absent_top]
+:always
+[NoMethodError, :shared_m]
+[NoMethodError, :mod_absent]
+[NoMethodError, :cond_req_absent_ext]
+[NoMethodError, :total_absent]
+[NoMethodError, :total_absent]
+false
+false
+false
+false
+false
+11
+21
+5
+8
+31
+41
+:mod_loaded
+4
+5
+5
+true
+true
+true
+true
+true

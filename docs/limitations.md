@@ -973,16 +973,14 @@ a file defines are defined from the start of the program, whether the
 CRuby defines them when the file loads. So `defined?(Foo)` before the require
 that defines `Foo` answers `"constant"` where CRuby answers `nil`. A file's
 other top-level statements run when it is loaded. Its methods are there from
-the require on where the require stands in a top-level statement that runs
-unconditionally, in a method or in a block: a call made before that require
-runs raises NoMethodError, as in CRuby. They are there from the start of the
-program, whether the require has run or not, where the require stands under
-a condition the program decides as it runs (`if`, `unless`, a `case` arm, a
-modifier, also inside a block) or in a loop's body, and where the method or
-the block it stands in may leave before it through a raise or a `throw` in
-a method it calls (`1.times { check; require_relative "x" }` with the raise
-rescued around it); and a file that raises part way, with the raise
-rescued, has the methods it would have defined after the raise too.
+the require on where the require stands in a top-level statement (including
+under a run-time condition such as `if`, `unless`, `case`, `&&`, a modifier,
+a loop, or an iterator block), in a method, or in a block: a call made before
+that require runs, or when it never runs, raises NoMethodError (or NameError
+for a bare top-level call), as in CRuby. They still answer as if the file had
+loaded where a method body may leave before its require through a raise or a
+`throw` in a method it calls, or where a file raises part way (with the raise
+rescued) before its later definitions.
 
 #### A core class's reopened method answers from the start of the program
 

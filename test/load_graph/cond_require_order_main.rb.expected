@@ -1,0 +1,15 @@
+[NoMethodError, :m]
+[NoMethodError, :m]
+:later_main
+[:mm, :absent_mm]
+:real_loaded
+[NoMethodError, :absent_priv]
+[NameError, :absent_priv]
+false
+false
+[NoMethodError, :loaded_priv]
+99
+false
+true
+[NameError, :absent_cap]
+7

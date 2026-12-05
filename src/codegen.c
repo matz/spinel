@@ -11339,6 +11339,17 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   }
   int rself_boxed = rself_src.p && g_self && (sv_rself_on || text_names_ident(rself_src.p, g_self));
   const char *self_cls = cap_self ? c->classes[scls].c_name : NULL;
+  /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
+     scalar (emit_method_signature): captured by value, with nothing to mark */
+  const char *self_sc = NULL;
+  if (cap_self && !self_is_value && !self_boxed && self_cls &&
+      !repr_self_handle(c, bs ? (int)(bs - c->scopes) : -1)) {
+    if (sp_streq(self_cls, "Integer") || sp_streq(self_cls, "Symbol")) self_sc = "sp_int";
+    else if (sp_streq(self_cls, "Float")) self_sc = "double";
+    else if (is_immediate_class_name(self_cls)) self_sc = "int";
+    /* (a Range's, whose methods take the struct by value) */
+    else if (sp_streq(self_cls, "Range")) self_sc = "sp_Range";
+  }
 
   /* parameter metadata for Proc#parameters: every parameter kind in signature
      order. Positionals (leading + post) are :req for a lambda and :opt for a
@@ -11440,6 +11451,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     emit_cap_fields(c, bs, &caps, &g_procs);
     if (cap_self && self_is_value) buf_printf(&g_procs, " sp_%s __self_val;", self_cls);
     else if (self_boxed) buf_puts(&g_procs, " sp_RbVal __self_rb;");
+    else if (self_sc) buf_printf(&g_procs, " %s __self_sv;", self_sc);
     else if (cap_self || ie_fb) buf_puts(&g_procs, " void *__self;");
     if (cap_cls) buf_puts(&g_procs, " sp_Class __self_cls;");
     if (rself_boxed) buf_puts(&g_procs, " sp_RbVal __rself_dflt;");
@@ -11455,6 +11467,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
         buf_printf(&g_procs, "  sp_%s__gc_scan(&_c->__self_val);\n", self_cls);
     }
     else if (self_boxed) buf_puts(&g_procs, "  sp_mark_rbval(_c->__self_rb);\n");
+    else if (self_sc) {}
     else if (cap_self || ie_fb) buf_puts(&g_procs, "  if (_c->__self) sp_gc_mark(_c->__self);\n");
     if (rself_boxed) buf_puts(&g_procs, "  sp_mark_rbval(_c->__rself_dflt);\n");
     buf_puts(&g_procs, "}\n");
@@ -11565,6 +11578,10 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   }
   else if (self_boxed) {
     buf_printf(pb, "    sp_RbVal self = ((_proc_cap_%s *)_cap)->__self_rb;\n", pid);
+    buf_puts(pb, "    (void)self;\n");
+  }
+  else if (self_sc) {
+    buf_printf(pb, "    %s self = ((_proc_cap_%s *)_cap)->__self_sv;\n", self_sc, pid);
     buf_puts(pb, "    (void)self;\n");
   }
   else if (cap_self) {
@@ -12100,6 +12117,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
         buf_printf(g_pre, "_capv_%s->__self_val = %s%s;\n", pid, self_ptr ? "*" : "", sv_self ? sv_self : "self");
       }
       else if (self_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self_rb = %s;\n", pid, sv_self ? sv_self : "self"); }
+      else if (self_sc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self_sv = %s;\n", pid, sv_self ? sv_self : "self"); }
       else if (cap_self || ie_fb) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self = (void *)%s;\n", pid, sv_self ? sv_self : "self"); }
       /* Capture the home method's proc-return frame so the proc's `return`
          longjmps to it (the creating method declared `_pr`). */

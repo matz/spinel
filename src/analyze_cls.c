@@ -6946,6 +6946,13 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core) {
   return 0;
 }
 
+/* See compiler.h. */
+int cls_fact_may_hold_any_builtin(Compiler *c, int node) {
+  const ClsSet *s = cls_fact_node(c, node);
+  if (!s || s->all || s->bv || s->os || s->bc || cls_bk_any(s)) return 1;
+  return cls_fact_may_hold_builtin(c, node, -1);
+}
+
 /* See compiler.h. The answer is the class's alone: kept per class (a
    consumer asks it of every class for each poly receiver) */
 static int cls_fact_bounded_raw(Compiler *c, int k);

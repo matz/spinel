@@ -34,5 +34,6 @@ test/bigint_op_assign_nilable_int.rb
 # default mode grows it into a Bignum, which wrap never makes
 test/byte_radix_accumulator_32bit.rb
 test/byte_radix_accumulator_bignum.rb
+test/byte_radix_accumulator_own_index.rb
 test/byte_radix_accumulator_own_mod.rb
 test/byte_radix_accumulator_program_getbyte.rb

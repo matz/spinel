@@ -1,0 +1,12 @@
+[:mine, 1]
+[:mine_blk, 2]
+:mycollect
+:myewi
+[:mycycle, nil]
+[:mycycle, 2]
+[:mine, 1]
+:mycollect
+[0, 2]
+#<Enumerator: [1]:collect>
+:enum_flat
+[1, 2, 3]

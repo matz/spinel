@@ -6022,6 +6022,36 @@ static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw
   }
   return changed;
 }
+/* ...and its hashes: a key or value an index write stores through the
+   boxed ivar that a Hash it is written cannot hold (`@h = h`, h a
+   parameter whose default is `{}`, its keys Symbols, and `@h["k"] = v`)
+   widens the hashes that write's value can be to the poly-keyed variant,
+   as a store through a typed ivar widens them. */
+static int widen_hash_sources(Compiler *c, int v);
+static int widen_boxed_ivar_hash_sources(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm, TyKind kt, TyKind vt) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  for (int r = ivw_index_first(ivw, inm); r >= 0; r = ivw->next[r]) {
+    int wi = ivw->node[r];
+    const char *wnm = nt_str(nt, wi, "name");
+    Scope *ws = comp_scope_of(c, wi);
+    int wc = ws && ws->class_id >= 0 ? ws->class_id : cls;
+    if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode ||
+        !ws || !(ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls))) continue;
+    int wl[16];
+    int nl = value_leaves(c, nt_ref(nt, wi, "value"), wl, 0, 16);
+    for (int i = 0; i < nl; i++) {
+      TyKind lt = infer_type(c, wl[i]), now = lt;
+      /* (an empty literal written there takes its kind from the ivar's
+         own fold: an ivar boxed only for a round kept its hash widened) */
+      if (!ty_is_hash(lt) || lt == TY_POLY_POLY_HASH) continue;
+      if (nt_kind(nt, wl[i]) == NK_HashNode) { int hen = 0; nt_arr(nt, wl[i], "elements", &hen); if (hen == 0) continue; }
+      fold_evidence(&now, 0, 0, kt, vt);
+      if (now != lt) changed |= widen_hash_sources(c, wl[i]);
+    }
+  }
+  return changed;
+}
 /* the parameter a merge!'s or replace's receiver reads, one the body never
    assigns and no RBS signature types, or NULL */
 static LocalVar *merge_param_recv(Compiler *c, int recv) {
@@ -7123,6 +7153,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       vt = ivt;
       if (*slot == TY_POLY && is_push && push_widens_arrays(nt, id, (TyKind)vt) && !concat_scalar)
         changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, (TyKind)vt);
+      if (*slot == TY_POLY && is_idx_write && !is_push && !is_splice && kt != TY_UNKNOWN && vt != TY_UNKNOWN)
+        changed |= widen_boxed_ivar_hash_sources(c, &ivw_ix, ivar_cls_id, inm, (TyKind)kt, (TyKind)vt);
       watch_nm = inm;
       watch_cls = ivar_cls_id;
     }

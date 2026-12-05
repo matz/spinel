@@ -22278,26 +22278,34 @@ int respond_to_user_defined(Compiler *c, int id, int recv) {
   int any = 0;
   for (int k = 0; k < c->nclasses && !any; k++)
     if (call_target(c, -1, k, RESPOND_TO_NAME, CT_OWN, NULL) >= 0) any = 1;
-  if (!any) return 0;
+  /* a respond_to? the program gives Object, a module Object includes or Kernel answers for every instance of a
+     class that is an Object (an implicit self here, or a typed receiver) */
+  int obj = comp_core_class(c, CORE_OBJECT);
+  int obj_own = obj >= 0 && call_target(c, -1, obj, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0;
+  if (!any && !obj_own) return 0;
   /* the dispatch's default arm re-enters for a boxed value that is not an
      overriding class's, which answers by the fold */
   if (g_poly_builtin_arm && recv >= 0 && repr_of(c, recv).kind == RK_BOXED) return 0;
   int k = -1;
   if (recv < 0) {
     Scope *s = comp_scope_of(c, id);
-    if (!s || s->is_cmethod) return 0;
+    if (!s) return 0;
+    if (s->is_cmethod) return obj_own;   /* (a class object is an Object too) */
     k = s->class_id;
   }
   else {
     Repr tr = repr_of(c, recv);
     TyKind t = tr.as_ty;
     if (ty_is_object(t)) k = ty_object_class(t);
+    else if (t == TY_CLASS && obj_own) return 1;   /* (a class is an Object) */
     else if (tr.kind == RK_BOXED) {
+      if (obj_own) return 1;   /* (every value reaches Object's) */
       for (int j = 0; j < c->nclasses; j++)
         if (c->classes[j].instantiated && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
       return 0;
     }
   }
+  if (k >= 0 && obj_own && !class_is_blank_slate(c, k)) return 1;
   return k >= 0 && call_target(c, id, k, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0;
 }
 
@@ -36654,9 +36662,23 @@ int object_private_method_name(const char *qm) {
 /* The classes whose objects a respond_to? super of class cid answers for:
    cid, and (unless its objects are by-value) the descendants that inherit
    the method and its super. */
+static int super_respond_wide(Compiler *c, int cid) {
+  return cid == comp_core_class(c, CORE_OBJECT) || cid == comp_core_class(c, CORE_KERNEL) ||
+         cid == comp_core_class(c, CORE_BASIC_OBJECT) || comp_class_is_module(c, &c->classes[cid]);
+}
 static int super_respond_classes(Compiler *c, int cid, int cls[256]) {
   int ncls = 0;
   cls[ncls++] = cid;
+  if (super_respond_wide(c, cid)) {
+    /* a method of Object, Kernel, BasicObject or a module is every instance's that reaches it: each class's
+       (a builtin value takes the answer for cid itself, the switch's default) */
+    for (int k = 0; k < c->nclasses && ncls < 256; k++)
+      if (k != cid && !comp_class_is_module(c, &c->classes[k]) && !c->classes[k].unreferenced &&
+          (cid == comp_core_class(c, CORE_OBJECT) || cid == comp_core_class(c, CORE_KERNEL) ||
+           cid == comp_core_class(c, CORE_BASIC_OBJECT) || class_includes_module(c, k, cid)))
+        cls[ncls++] = k;
+    return ncls;
+  }
   if (!c->classes[cid].is_value_type)
     for (int k = 0; k < c->nclasses && ncls < 256; k++)
       if (k != cid && is_descendant(c, k, cid)) cls[ncls++] = k;
@@ -36798,7 +36820,10 @@ void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b) {
   free(ia.p);
   /* the runtime class: this one, or a descendant inheriting the method */
   int cls[256], ncls = super_respond_classes(c, cid, cls);
-  if (ncls > 1) buf_printf(b, "; sp_int _c%d = sp_obj_cls_id_of((void *)%s)", t, g_self);
+  int wide = super_respond_wide(c, cid);
+  int rootself = wide && !comp_class_is_module(c, &c->classes[cid]);   /* (Object's self is boxed: it may be a builtin value) */
+  if (rootself) buf_printf(b, "; sp_int _c%d = %s.tag == SP_TAG_OBJ ? (sp_int)%s.cls_id : -1", t, g_self, g_self);
+  else if (ncls > 1) buf_printf(b, "; sp_int _c%d = sp_obj_cls_id_of((void *)%s)", t, g_self);
   /* a block argument runs after the arguments, for its effect (a gathered list's ran it before its count check) */
   buf_puts(b, "; ");
   if (ga == -1) emit_super_blockarg_effect(c, id, b);
@@ -36823,16 +36848,22 @@ void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b) {
     if (same) buf_printf(b, " _r%d = %s; break;", t, ans[0] == 2 ? "1" : incl);
     else {
       buf_printf(b, " _r%d = ", t);
-      for (int k = 0; k < ncls; k++) {
-        if (!ans[k]) continue;
-        buf_printf(b, "_c%d == %d ? %s : ", t, cls[k], ans[k] == 2 ? "1" : incl);
+      for (int k = wide ? 1 : 0; k < ncls; k++) {
+        if (ans[k] == (wide ? ans[0] : 0)) continue;
+        buf_printf(b, "_c%d == %d ? %s : ", t, cls[k], ans[k] == 0 ? "0" : ans[k] == 2 ? "1" : incl);
       }
-      buf_puts(b, "0; break;");
+      if (wide) buf_printf(b, "%s; break;", ans[0] == 0 ? "0" : ans[0] == 2 ? "1" : incl);
+      else buf_puts(b, "0; break;");
     }
     free(names[q]);
   }
   free(names);
-  buf_printf(b, " default: _r%d = 0; } _r%d; })", t, t);
+  buf_printf(b, " default: _r%d = 0; }", t);
+  /* a builtin value that reached Object's respond_to? answers its own surface too */
+  if (rootself)
+    buf_printf(b, " if (!_r%d && _c%d < 0) _r%d = sp_poly_responds_builtin(%s, sp_sym_to_s(_s%d)) || sp_class_value_responds(%s, sp_sym_to_s(_s%d));",
+               t, t, t, g_self, t, g_self, t);
+  buf_printf(b, " _r%d; })", t);
 }
 
 /* The compile-time answer to `recv.respond_to?(qm)` for the call node `id`:

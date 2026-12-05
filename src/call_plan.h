@@ -2187,6 +2187,10 @@ int cplan_bare_raises_at(Compiler *c, int id, int iec);
    def runs late (BA_HELD); a self another arm answers is a disagreement,
    which --plan-check reports as a cplan-conflict. */
 int cplan_bare_all_raise(Compiler *c, int id);
+/* Bare call id: does a builtin's row answer it on some self the tree lists
+   (BA_ROW, BA_BUILTIN), as Module's or Object's method does on a class value?
+   Such a call is no miss, whatever name the program defines nowhere. */
+int cplan_bare_row_answers(Compiler *c, int id);
 /* Which arm raises bare call id where every self it runs on misses it
    (cplan_bare_misses): none, where some self answers it; the gate on the
    call's receiver (BMISS_GATE), in a method of the roots every object has

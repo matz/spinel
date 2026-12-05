@@ -10239,6 +10239,7 @@ static void prepend_copy_name(Compiler *c, int mi) {
 }
 static void specialize_cmethod_for(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
 static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
+static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw);
 static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers);
 static int prepend_cell(Compiler *c, int *cell);
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
@@ -11125,20 +11126,22 @@ static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, uns
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (!cm_call_on_self(nt, id)) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || sp_streq(nm, "new")) continue;
-    /* a `class << self` accessor's @ivar is per class too (`self.x = v`) */
-    if (def_cls >= 0 && def_cls < c->nclasses) {
-      char base[256];
-      if (setter_base_name(nm, base, sizeof base) || snprintf(base, sizeof base, "%s", nm) < (int)sizeof base) {
-        ClassInfo *dc = &c->classes[def_cls];
-        if (comp_is_sg_reader(dc, base) || comp_is_sg_writer(dc, base)) return 1;   /* sg_ or civ_, per class */
+    int it = 0;
+    for (const char *nm; (nm = cm_call_next_name(c, id, def_cls, &it, 1)); ) {
+      if (sp_streq(nm, "new")) continue;
+      /* a `class << self` accessor's @ivar is per class too (`self.x = v`) */
+      if (def_cls >= 0 && def_cls < c->nclasses) {
+        char base[256];
+        if (setter_base_name(nm, base, sizeof base) || snprintf(base, sizeof base, "%s", nm) < (int)sizeof base) {
+          ClassInfo *dc = &c->classes[def_cls];
+          if (comp_is_sg_reader(dc, base) || comp_is_sg_writer(dc, base)) return 1;   /* sg_ or civ_, per class */
+        }
       }
+      MethodLookup ml = { .def_class = -1 };
+      int mdef = call_target(c, id, def_cls, nm, CT_CMETHOD, &ml);
+      if (mdef >= 0 && mdef != mi && ml.def_class >= 0 &&
+          cmethod_reaches_class_ivar_walk(c, mdef, ml.def_class, seen)) return 1;
     }
-    MethodLookup ml = { .def_class = -1 };
-    int mdef = call_target(c, id, def_cls, nm, CT_CMETHOD, &ml);
-    if (mdef >= 0 && mdef != mi && ml.def_class >= 0 &&
-        cmethod_reaches_class_ivar_walk(c, mdef, ml.def_class, seen)) return 1;
   }
   return 0;
 }
@@ -11310,22 +11313,24 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallNode) continue;
     if (!cm_call_on_self(nt, id)) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || sp_streq(nm, "new")) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int sub_mi = call_target(c, id, ci, nm, CT_CMETHOD, &ml), sub_def = ml.def_class;
-    if (sub_mi < 0 || sub_def == ci) continue;   /* unresolved, or ci-native */
-    /* The nearest one may be a copy just made for an intermediate class (Test
-       between Runnable and AddTest): copied from it, ci's version would call
-       that class's own copies, with that class as self. Copy the original. */
-    for (int o = 1; o < sub_mi; o++)
-      if (c->scopes[o].def_node == c->scopes[sub_mi].def_node && c->scopes[o].is_cmethod) {
-        sub_mi = o; sub_def = c->scopes[o].class_id; break;
-      }
-    if (sub_def == ci) continue;
-    int sub_new = 0;
-    if (cmethod_needs_specialization(c, sub_mi, ci, sub_def, &sub_new))
-      specialize_cmethod_for(c, sub_mi, NULL, sub_def, ci, 0, -1);
+    int it = 0;
+    for (const char *nm; (nm = cm_call_next_name(c, id, ci, &it, 1)); ) {
+      if (sp_streq(nm, "new")) continue;
+      MethodLookup ml = { .def_class = -1 };
+      int sub_mi = call_target(c, id, ci, nm, CT_CMETHOD, &ml), sub_def = ml.def_class;
+      if (sub_mi < 0 || sub_def == ci) continue;   /* unresolved, or ci-native */
+      /* The nearest one may be a copy just made for an intermediate class (Test
+         between Runnable and AddTest): copied from it, ci's version would call
+         that class's own copies, with that class as self. Copy the original. */
+      for (int o = 1; o < sub_mi; o++)
+        if (c->scopes[o].def_node == c->scopes[sub_mi].def_node && c->scopes[o].is_cmethod) {
+          sub_mi = o; sub_def = c->scopes[o].class_id; break;
+        }
+      if (sub_def == ci) continue;
+      int sub_new = 0;
+      if (cmethod_needs_specialization(c, sub_mi, ci, sub_def, &sub_new))
+        specialize_cmethod_for(c, sub_mi, NULL, sub_def, ci, 0, -1);
+    }
   }
 }
 
@@ -11395,6 +11400,41 @@ static const char *cls_call_name(Compiler *c, int id) {
   return sym ? sym : nm;
 }
 
+/* Does call id, written as `send`, `__send__` or `public_send`, run the
+   class method s on cls by that name (a program's own `def self.send`)? */
+static int cls_call_runs_written(Compiler *c, int id, int cls, int s) {
+  if (nt_kind(c->nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || !is_send_family(nm) || !c->scopes[s].name || !sp_streq(c->scopes[s].name, nm)) return 0;
+  return call_target(c, id, cls, nm, CT_CMETHOD, NULL) == s;
+}
+
+/* A send whose method name is computed (`K.send(m, ...)`): the arms
+   desugar_dynamic_send makes later call each class method the receiver
+   has, so each counts as called here. */
+static int cls_call_computed_send(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || !is_send_family(nm) || method_sym_arg(c, id)) return 0;
+  int a = nt_ref(c->nt, id, "arguments"), ac = 0;
+  if (a >= 0) nt_arr(c->nt, a, "arguments", &ac);
+  return ac > 0;
+}
+/* The next name call id may run as a class method of cls, from *it = 0:
+   the call's own name (cls_call_name; with raw, the name as written, which
+   is `send` for `send(:m)`, a method of the program's own when it defines
+   one), then for a computed send the name of each class method of cls and
+   its ancestors. NULL past the last. */
+static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw) {
+  const char *own = raw ? nt_str(c->nt, id, "name") : cls_call_name(c, id);
+  if (!cls_call_computed_send(c, id)) return (*it)++ == 0 ? own : NULL;
+  if (raw && *it == 0) { *it = -1; return own; }
+  while (++*it < c->nscopes) {
+    const Scope *s = &c->scopes[*it];
+    if (s->is_cmethod && s->name && s->class_id >= 0 && (s->class_id == cls || is_descendant(c, cls, s->class_id))) return s->name;
+  }
+  return NULL;
+}
+
 static int node_inside_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -11420,7 +11460,11 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
   for (int id = 0; id < node_count && !found; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = cls_call_name(c, id);
-    if (!nm || !cm_call_names(c, nm, mi, from, nfrom, an, memo)) continue;
+    /* (`k.public_send(:m)` runs a program's own `public_send` by the name
+       as written) */
+    const char *wn = nt_str(nt, id, "name");
+    int written = wn && is_send_family(wn) && c->scopes[mi].name && sp_streq(c->scopes[mi].name, wn);
+    if (!written && (!nm || !(cls_call_computed_send(c, id) || cm_call_names(c, nm, mi, from, nfrom, an, memo)))) continue;
     int r = nt_ref(nt, id, "receiver");
     if (r < 0) {
       if (has_ie && node_inside_block(c, id)) found = 1;
@@ -11498,6 +11542,15 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
   comp_touch_scope_shape(c, c->scopes[own].idx);
 }
 
+/* Is u a write whose value's block is a class body: a class builder's
+   (`K = Class.new do ... end`, a constant, constant path or local) or a
+   Struct or Data block's (`P = Struct.new(:a) do ... end`)? */
+static int body_nest_builder(const NodeTable *nt, int u) {
+  NodeKind k = nt_kind(nt, u);
+  if (k != NK_ConstantWriteNode && k != NK_LocalVariableWriteNode && k != NK_ConstantPathWriteNode) return 0;
+  return class_def_body(nt, u) >= 0;
+}
+
 void specialize_inherited_cls_new(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -11530,6 +11583,32 @@ void specialize_inherited_cls_new(Compiler *c) {
         if (br == -1 || (br >= 0 && nt_kind(nt, br) == NK_SelfNode && !nt_pass_flag(nt, br, NT_PF_SCLASS_VALUE)))
           body_cls[bstmts[k]] = bci;
       }
+    }
+  }
+  /* The calls a class body runs below its direct statements (in an if, a
+     case, a begin, a loop, `a && m`, `m if c`, a block: `[1].each { m }`) are
+     the class's own calls too, as far as keeping a source goes: the source
+     retention check counts them as direct calls (body_nest). Every
+     receiver-less or `self.` call whose nearest enclosing def, class, module
+     or `class << self` is a class or module body maps to that class. A call
+     counted that runs on another self (an instance_eval block) only keeps a
+     source that was kept anyway. */
+  int *body_nest = sp_xmalloc((size_t)node_count * sizeof(int));
+  if (body_nest) {
+    const int *bpar = comp_parent_map(c);
+    for (int i = 0; i < node_count; i++) body_nest[i] = -1;
+    for (int id = 0; bpar && id < node_count; id++) {
+      if (nt_kind(nt, id) != NK_CallNode || (body_cls && body_cls[id] >= 0)) continue;
+      int br = nt_ref(nt, id, "receiver");
+      if (!(br == -1 || (br >= 0 && nt_kind(nt, br) == NK_SelfNode && !nt_pass_flag(nt, br, NT_PF_SCLASS_VALUE)))) continue;
+      /* (a class builder's block, `Base = Class.new do ... end`, and a
+         Struct or Data block are the class's body too: class_def_body is
+         the block's statements) */
+      int u = bpar[id];
+      while (u >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, u)) && !body_nest_builder(nt, u)) u = bpar[u];
+      if (u < 0 || !(body_nest_builder(nt, u) ||
+                     ((nt_kind(nt, u) == NK_ClassNode || nt_kind(nt, u) == NK_ModuleNode) && class_def_opens_frame(nt, u)))) continue;
+      body_nest[id] = elab_header_class(c, u, NULL, NULL);
     }
   }
   /* (the lookups below change no scope: they share one walk of the scopes
@@ -11607,31 +11686,33 @@ void specialize_inherited_cls_new(Compiler *c) {
       ci = const_node_class_index(c, recv);
       if (ci < 0) continue;
     }
-    const char *mname = cls_call_name(c, id);
-    if (!mname || sp_streq(mname, "new")) continue;
-    if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) continue;  /* defined on ci */
-    MethodLookup ml = { .def_class = -1 };
-    int mi = call_target(c, id, ci, mname, CT_CMETHOD, &ml), def_cls = ml.def_class;
-    if (mi < 0 || def_cls == ci) continue;                   /* not inherited */
-    /* The nearest inherited copy may itself be a fresh specialization built
-       this pass for an INTERMEDIATE subclass (index >= snap); specializing
-       from it would re-attribute that intermediate's storage. Remap to the
-       ORIGINAL (same def_node, index < snap) so ci binds its own civ_. */
-    if (mi >= snap) {
-      int orig = -1;
-      for (int o = 1; o < snap; o++)
-        if (c->scopes[o].def_node == c->scopes[mi].def_node && c->scopes[o].is_cmethod) { orig = o; break; }
-      if (orig < 0) continue;
-      mi = orig; def_cls = c->scopes[orig].class_id;
-      if (def_cls == ci) continue;
+    int it = 0;
+    for (const char *mname; (mname = cm_call_next_name(c, id, ci, &it, 0)); ) {
+      if (sp_streq(mname, "new")) continue;
+      if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) continue;  /* defined on ci */
+      MethodLookup ml = { .def_class = -1 };
+      int mi = call_target(c, id, ci, mname, CT_CMETHOD, &ml), def_cls = ml.def_class;
+      if (mi < 0 || def_cls == ci) continue;                   /* not inherited */
+      /* The nearest inherited copy may itself be a fresh specialization built
+         this pass for an INTERMEDIATE subclass (index >= snap); specializing
+         from it would re-attribute that intermediate's storage. Remap to the
+         ORIGINAL (same def_node, index < snap) so ci binds its own civ_. */
+      if (mi >= snap) {
+        int orig = -1;
+        for (int o = 1; o < snap; o++)
+          if (c->scopes[o].def_node == c->scopes[mi].def_node && c->scopes[o].is_cmethod) { orig = o; break; }
+        if (orig < 0) continue;
+        mi = orig; def_cls = c->scopes[orig].class_id;
+        if (def_cls == ci) continue;
+      }
+      int has_new = 0;
+      if (!cmethod_needs_specialization(c, mi, ci, def_cls, &has_new)) continue;
+      /* Clone mi for ci and, transitively, the inherited intermediates it reaches
+         (#1451). nscopes growth below stands in for the old did_clone flag. */
+      comp_scope_batch_end();
+      specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
+      comp_scope_batch_begin(c);
     }
-    int has_new = 0;
-    if (!cmethod_needs_specialization(c, mi, ci, def_cls, &has_new)) continue;
-    /* Clone mi for ci and, transitively, the inherited intermediates it reaches
-       (#1451). nscopes growth below stands in for the old did_clone flag. */
-    comp_scope_batch_end();
-    specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
-    comp_scope_batch_begin(c);
   }
   comp_scope_batch_end();
   /* A Class value the analysis cannot pin (`CONTAINERS.fetch(ext).open`)
@@ -11764,6 +11845,12 @@ void specialize_inherited_cls_new(Compiler *c) {
       /* the source's own name on its own class, or whatever the call's name
          runs on its class being this source */
       if (sp_streq(nm1, src->name) && rc == src->class_id) { called_direct = 1; break; }
+      if (cls_call_runs_written(c, ccall[ii], rc, s)) { called_direct = 1; break; }
+      /* (a computed send on the class may run the source by its name) */
+      if (cls_call_computed_send(c, ccall[ii]) && call_target(c, ccall[ii], rc, src->name, CT_CMETHOD, NULL) == s) {
+        called_direct = 1;
+        break;
+      }
       if (ccres[ii] == -2) ccres[ii] = call_target(c, ccall[ii], rc, nm1, CT_CMETHOD, NULL);
       if (ccres[ii] == s) called_direct = 1;
     }
@@ -11776,7 +11863,9 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (called_direct) break;
       int r2 = nt_ref(nt, id, "receiver");
       if (r2 >= 0 && nt_kind(nt, r2) != NK_SelfNode) continue;
-      const char *nm2 = cls_call_name(c, id);
+      Scope *encl2 = comp_scope_of(c, id);
+      if (encl2 && encl2->is_cmethod && encl2->class_id >= 0 && cls_call_runs_written(c, id, encl2->class_id, s)) { called_direct = 1; break; }
+      const char *nm2 = cls_call_computed_send(c, id) ? src->name : cls_call_name(c, id);
       if (!nm2 || !cm_call_names(c, nm2, s, &src->class_id, 1, &an, cmemo)) continue;
       Scope *encl = comp_scope_of(c, id);
       if (!encl || !encl->is_cmethod || encl->class_id < 0) continue;
@@ -11786,10 +11875,15 @@ void specialize_inherited_cls_new(Compiler *c) {
        self there is the class, and a class that needed no specialized copy of
        its own emits that call against this one. */
     for (int id = 0; id < node_count && !called_direct; id++) {
-      if (!body_cls || body_cls[id] < 0) continue;
-      const char *nm3 = nt_str(nt, id, "name");
+      int bcl = body_cls && body_cls[id] >= 0 ? body_cls[id] : body_nest ? body_nest[id] : -1;
+      if (bcl < 0) continue;
+      /* (a literal-symbol send runs its target: `send(:record, v)` calls record;
+         and a class that defines its own `send` runs that method by the
+         name as written) */
+      if (cls_call_runs_written(c, id, bcl, s)) { called_direct = 1; break; }
+      const char *nm3 = cls_call_computed_send(c, id) ? src->name : cls_call_name(c, id);
       if (!nm3 || !cm_call_names(c, nm3, s, &src->class_id, 1, &an, cmemo)) continue;
-      if (call_target(c, id, body_cls[id], nm3, CT_CMETHOD, NULL) == s) called_direct = 1;
+      if (call_target(c, id, bcl, nm3, CT_CMETHOD, NULL) == s) called_direct = 1;
     }
     /* ... or if an `obj.class.<name>` call exists anywhere. That compiles to a
        switch over the receiver's cls_id whose DEFAULT arm calls this source, so
@@ -11800,7 +11894,7 @@ void specialize_inherited_cls_new(Compiler *c) {
        its value may be this source's own class. */
     for (int id = 0; id < node_count && !called_direct; id++) {
       if (nt_kind(nt, id) != NK_CallNode) continue;
-      const char *nm4 = cls_call_name(c, id);
+      const char *nm4 = cls_call_computed_send(c, id) ? src->name : cls_call_name(c, id);
       if (!nm4 || !cm_call_names(c, nm4, s, &src->class_id, 1, &an, cmemo)) continue;
       int r4 = nt_ref(nt, id, "receiver");
       if (r4 < 0 || nt_kind(nt, r4) != NK_CallNode) continue;
@@ -11819,6 +11913,7 @@ void specialize_inherited_cls_new(Compiler *c) {
   }
   free(ccall); free(ccrc); free(ccres); free(ccnm);
   free(body_cls);
+  free(body_nest);
   free(an.nm);
   sn_end();
   /* The cloned bodies introduced new local/ivar nodes; intern them. */

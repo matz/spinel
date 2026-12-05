@@ -85,12 +85,16 @@ static inline ReprQueryCtx repr_ctx_codegen(void) {
 }
 
 int repr_cg_ctx_is_plain(int node) {
+  (void)node;
   return g_ie_class_id < 0 && !g_ie_nil_ivars && g_class_body_id < 0 &&
-         g_sn_skip != node && !(g_io_skip_reopen && g_io_skip_node == node) &&
-         !(g_poly_builtin_arm && g_pd_skip == node);
+         g_sn_skip < 0 && !g_io_skip_reopen && !g_poly_builtin_arm && !g_arm.arm_cls;
 }
 
+static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
 static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx);
+static int node_has_oint_form_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
+  return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_of_ctx(c, node, ctx).kind == RK_OPT);
+}
 
 /* Codegen asks this while a view overrides a node's type (a re-entered
    call on its receiver boxed), and the analysis it asks (nullable_int_value)
@@ -199,7 +203,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
        whatever the reader answers (`o.count &&= nil` on an Integer reader) */
     if (k == NK_CallAndWriteNode && (rmi >= 0 || rml.kind == ML_ATTR)) {
       int v = nt_ref(nt, node, "value");
-      if (v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form(c, v))) return 1;
+      if (v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form_ctx(c, v, ctx))) return 1;
     }
     /* a reader that only answers nil: `&&=` never assigns, and answers its nil */
     if (rmi >= 0 && k == NK_CallAndWriteNode && (ty_is_nil_or_void(c->scopes[rmi].ret))) return 1;
@@ -208,7 +212,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
        only where the value can be */
     if (rml.kind == ML_ATTR && k == NK_CallOrWriteNode) {
       int v = nt_ref(nt, node, "value");
-      return v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form(c, v));
+      return v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form_ctx(c, v, ctx));
     }
     if (rml.kind == ML_ATTR) return reader_ivar_has_nilbit(c, cid, nm);
     return nullable_int_value(c, node);
@@ -261,7 +265,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     if (kernel && is_then_alias(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
       int bb = nt_ref(nt, blk, "body");
       int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
-      if (bn > 0 && (node_has_oint_form(c, bs[bn - 1]) || nt_kind(nt, bs[bn - 1]) == NK_NilNode)) return 1;
+      if (bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode)) return 1;
       return bb >= 0 && block_next_may_be_nil(c, bb);
     }
     /* Mutex#synchronize { ... } answers its block's value as well: its oint
@@ -269,7 +273,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     if (sp_streq(nm, "synchronize") && r >= 0 && rt == TY_MUTEX && an2 == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
       int bb = nt_ref(nt, blk, "body");
       int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
-      return bn > 0 && (node_has_oint_form(c, bs[bn - 1]) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);
+      return bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);
     }
     /* `a[i] = v` on an Integer / Float array answers v as it was stored:
        with its nil (a nil, a boxed value, an oint) -- emit_array_call's
@@ -280,7 +284,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int sa = nt_ref(nt, node, "arguments"), san = 0;
       const int *sav = nt_arr(nt, sa, "arguments", &san);
       int lv = sav[san - 1];
-      return nt_kind(nt, lv) == NK_NilNode || repr_of(c, lv).kind == RK_BOXED || node_has_oint_form(c, lv);
+      return nt_kind(nt, lv) == NK_NilNode || repr_of_ctx(c, lv, ctx).kind == RK_BOXED || node_has_oint_form_ctx(c, lv, ctx);
     }
     /* `x.tap { ... }` answers its receiver, in the receiver's form */
     if (kernel && is_tap_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
@@ -475,7 +479,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     /* `o.instance_variable_set(:@x, v)` answers v: its form */
     if (sp_streq(nm, "instance_variable_set") && an2 == 2 && r >= 0) {
       int a1n; const int *a1a = nt_call_args(nt, node, &a1n);
-      return a1a && a1n == 2 && (nt_kind(nt, a1a[1]) == NK_NilNode || node_has_oint_form(c, a1a[1]));
+      return a1a && a1n == 2 && (nt_kind(nt, a1a[1]) == NK_NilNode || node_has_oint_form_ctx(c, a1a[1], ctx));
     }
     /* a receiver that stayed poly: the dispatch answers an oint when a
        target can answer nil (the analysis's dispatch set) -- except on the

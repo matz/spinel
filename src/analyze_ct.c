@@ -1445,6 +1445,7 @@ typedef struct {
   NodeTable *nt; const CtEnv *e; int frame, lexical, residual, value, apply, root;
   const CtFx *fx;
   CtProm *prom; int nprom, cprom;
+  Compiler *c; int call;   /* the macro call, where a residual runs (ct_const_reads_alike) */
 } CtBind;
 
 /* is nm a local of some frame of e's, or the name a promoted local is
@@ -1648,6 +1649,33 @@ static int ct_residual_node(const NodeTable *nt, int id, NodeKind k) {
   }
 }
 
+/* Does constant read id, in a residual of a macro whose def stands in
+   another lexical scope than the class body (b->lexical 0), read the same
+   constant written into the class body as in the def's scopes, where Ruby
+   reads it? Where both scopes find the same write or class definition at
+   the call's point, and nothing in the program may write a constant of
+   that name but that one (a reopening of its class aside;
+   elab_const_written_only_by), no write the run makes -- an effect spliced
+   ahead of the residual, a call in the residual itself, a loop's next
+   round -- can give either scope another one. A builtin's own constant
+   (Math::PI) is no write the program makes: neither scope may be a
+   builtin's or inherit one's (elab_scopes_hold_builtin_consts). A read in
+   a block is left out still: it may run later, outside the run. */
+static int ct_const_reads_alike(const CtBind *b, int id, int lv) {
+  const NodeTable *nt = b->nt;
+  if (!b->c || b->call < 0 || lv != 0 || b->frame < 0) return 0;
+  int def = b->e->frames[b->frame].def;
+  if (elab_scopes_hold_builtin_consts(b->c, def) || elab_scopes_hold_builtin_consts(b->c, b->call)) return 0;
+  const char *nm = nt_str(nt, id, "qc_orig_name");
+  if (!nm) nm = nt_str(nt, id, "name");
+  if (!nm) return 0;
+  LoadPoint p = elab_point_of(b->c, b->call);
+  const LrDef *at_def = NULL, *at_call = NULL;
+  return elab_const_at(b->c, def, nm, p, &at_def) == ELAB_YES &&
+         elab_const_at(b->c, b->call, nm, p, &at_call) == ELAB_YES && at_def && at_def == at_call &&
+         elab_const_written_only_by(b->c, nm, at_def);
+}
+
 static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   NodeTable *nt = b->nt;
   if (id < 0) return 1;
@@ -1685,7 +1713,10 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
       nt_set_vcall(nt, id, 0);
     }
     break;
-  case NK_ConstantReadNode: case NK_ConstantWriteNode: case NK_ConstantOperatorWriteNode: case NK_ConstantOrWriteNode:
+  case NK_ConstantReadNode:
+    if (!b->lexical && !(b->residual && ct_const_reads_alike(b, id, lv))) return 0;
+    break;
+  case NK_ConstantWriteNode: case NK_ConstantOperatorWriteNode: case NK_ConstantOrWriteNode:
   case NK_ConstantAndWriteNode: case NK_ConstantTargetNode:
   case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode:
   case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: case NK_ClassVariableTargetNode:
@@ -2498,7 +2529,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   if (ok) ok = (defs > 0 || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn);
   /* the code each effect carries must run where the call stands; a local
      a promoted local's value reads may need promoting too */
-  CtBind b = { nt, &e, 0, 0, 0, 0, 0, -1, NULL, NULL, 0, 0 };
+  CtBind b = { nt, &e, 0, 0, 0, 0, 0, -1, NULL, NULL, 0, 0, c, call };
   for (int f = 0; f < e.nfx && ok; f++)
     if (e.fx[f].k != CT_FX_LOCAL && e.fx[f].k != CT_FX_ATTR && e.fx[f].k != CT_FX_EVAL &&
         (e.fx[f].k != CT_FX_CONST_SET || e.fx[f].vcode))

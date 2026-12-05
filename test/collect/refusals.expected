@@ -820,6 +820,38 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_guard_after.rb [promote] rc=1
 spinel: test/reject/class_macro_guard_after.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb [default] rc=1
+spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:21: warning: uninitialized constant Todo::X: only the top level defines it, which a path through a class or module does not reach (raises NameError when reached)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:21: warning: uninitialized constant Todo::X: only the top level defines it, which a path through a class or module does not reach (raises NameError when reached)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_an_ancestor_shadows.rb [default] rc=1
+spinel: test/reject/class_macro_residual_constant_an_ancestor_shadows.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_an_ancestor_shadows.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_constant_an_ancestor_shadows.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_an_enclosing_module_shadows.rb [default] rc=1
+spinel: test/reject/class_macro_residual_constant_an_enclosing_module_shadows.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_an_enclosing_module_shadows.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_constant_an_enclosing_module_shadows.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_in_a_builtin_module.rb [default] rc=1
+spinel: test/reject/class_macro_residual_constant_in_a_builtin_module.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_in_a_builtin_module.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_constant_in_a_builtin_module.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_the_residual_sets.rb [default] rc=1
+spinel: test/reject/class_macro_residual_constant_the_residual_sets.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_constant_the_residual_sets.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_constant_the_residual_sets.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
 spinel: 1 refusal, nothing written

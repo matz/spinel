@@ -15811,6 +15811,105 @@ static int lr_object_const_node(NodeTable *nt, int like) {
   return n;
 }
 
+/* Does the target class/module (or, for a body splice, its lexical enclosing
+   bodies, or any nested constant write in the source) define a constant named
+   `nm` that could shadow a top-level constant when a hook body is spliced in? */
+static int lr_target_shadows_const(Compiler *c, int target_cls, int frame, int wrap_splice, const char *nm, LoadPoint p) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (target_cls >= 0 && lr_const_in(c, target_cls, nm, p, 1, 0, NULL, 0, LR_KEY_CONST) != ELAB_NO) return 1;
+  if (!wrap_splice && frame >= 0 && frame < r->n && r->at[frame] >= 0) {
+    for (int f = r->at[frame]; f >= 0; f = r->st[f].frame) {
+      int fn = r->st[f].node;
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, fn))) continue;
+      int fc = elab_header_class(c, fn, NULL, NULL);
+      if (fc >= 0 && lr_owner_last(c, LR_KEY_CONST, lr_const_owner(fc), nm, p, 1, NULL) != ELAB_NO) return 1;
+    }
+  }
+  const int *par = NULL;
+  for (int i = lr_srcw_next(r, nt, nm, -1, 0); i >= 0; i = lr_srcw_next(r, nt, nm, i, 0)) {
+    if (!par) par = comp_parent_map(c);
+    if (elab_lexical_header(nt, par, r->srcw[i].node) >= 0) return 1;
+  }
+  return 0;
+}
+
+/* Preserve the hook module's lexical constant bindings in cloned hook subtree
+   `node` before splicing it into `target_cls` (`frame`): bare ConstantReadNodes
+   that resolve in the hook's lexical nesting or module ancestors are qualified
+   to `::Owner::Name`, and top-level ones shadowed by a nested constant are
+   rooted to `::Name`. String `class_eval` literals are untouched so they still
+   evaluate in the target's scope when grafted. */
+static void lr_qualify_hook_consts(Compiler *c, NodeTable *nt, int node, int hook_frame, int hook_mod,
+                                   int target_cls, int frame, int wrap_splice, LoadPoint p, int deferred) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (class_def_opens_frame(nt, node)) return;
+  if (k == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (!nm || !nm[0]) return;
+    const LoadRecord *r = c->lrec;
+    int owner_cls = -1;
+    /* 1. Lexical nesting around the hook def, innermost first */
+    for (int f = hook_frame; f >= 0 && owner_cls < 0; f = r->st[f].frame) {
+      int fn = r->st[f].node;
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, fn))) continue;
+      int fc = elab_header_class(c, fn, NULL, NULL);
+      if (fc >= 0 && lr_owner_last(c, LR_KEY_CONST, lr_const_owner(fc), nm, p, deferred, NULL) != ELAB_NO)
+        owner_cls = fc;
+    }
+    /* 2. Ancestors of the hook's module itself (e.g. a module it included) */
+    if (owner_cls < 0 && hook_mod >= 0 &&
+        lr_const_in(c, hook_mod, nm, p, deferred, 0, NULL, 0, LR_KEY_CONST) != ELAB_NO)
+      owner_cls = hook_mod;
+    if (owner_cls >= 0) {
+      int par = lr_class_const_node(c, node, owner_cls);
+      if (par >= 0) {
+        char *copy = sp_xstrdup(nm);
+        nt_node_reset_keep_loc(nt, node, "ConstantPathNode");
+        nt_node_set_str(nt, node, "name", copy);
+        nt_node_set_ref(nt, node, "parent", par);
+        free(copy);
+      }
+      return;
+    }
+    /* 3. Not in the hook's own lexical scope: root only when a nested constant
+       could otherwise shadow the top-level constant in the target's scope */
+    if (lr_target_shadows_const(c, target_cls, frame, wrap_splice, nm, p)) {
+      char *copy = sp_xstrdup(nm);
+      nt_node_reset_keep_loc(nt, node, "ConstantPathNode");
+      nt_node_set_str(nt, node, "name", copy);
+      nt_node_set_ref(nt, node, "parent", -1);
+      free(copy);
+    }
+    return;
+  }
+  int next_def = deferred || k == NK_DefNode || k == NK_LambdaNode;
+  int blk_def = -1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, node, "name");
+    int blk = nt_ref(nt, node, "block");
+    if (cn && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+        (is_define_method_name(cn) || is_define_singleton_method_name(cn)))
+      blk_def = blk;
+  }
+  int nr = nt_num_refs(nt, node);
+  for (int i = 0; i < nr; i++) {
+    int ch = nt_ref_at(nt, node, i);
+    lr_qualify_hook_consts(c, nt, ch, hook_frame, hook_mod, target_cls, frame, wrap_splice, p, next_def || ch == blk_def);
+  }
+  int na = nt_num_arrs(nt, node);
+  for (int i = 0; i < na; i++) {
+    int cnt = 0;
+    const int *ids = nt_arr_at(nt, node, i, &cnt);
+    int *cp = cnt > 0 ? sp_xmalloc(sizeof(int) * (size_t)cnt) : NULL;
+    if (cnt > 0) memcpy(cp, ids, sizeof(int) * (size_t)cnt);
+    for (int j = 0; j < cnt; j++)
+      lr_qualify_hook_consts(c, nt, cp[j], hook_frame, hook_mod, target_cls, frame, wrap_splice, p, next_def);
+    free(cp);
+  }
+}
+
 static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   const LrDef *d = NULL;
@@ -15909,6 +16008,7 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   int mn; const int *mv = nt_call_args(nt, node, &mn);
   int fold_cls = main_inc ? comp_core_class(c, CORE_OBJECT) : v->cls;
   if (fold_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode) lr_hook_guard_fold(c, clone, param, fold_cls, p);
+  lr_qualify_hook_consts(c, nt, clone, ds ? ds->frame : -1, v->mod, fold_cls, frame, wrap_splice, p, 0);
   InclSubst is = { param, NULL, mod_node, hdr, wrap_splice ? wrap_path : base };
   incl_subst(c, nt, clone, &is, 1);
   const char *hl = nt_str(nt, dn, "locals");

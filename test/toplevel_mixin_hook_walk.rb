@@ -109,3 +109,75 @@ module ShadowTarget
 end
 ShadowTarget.extend(ShadowMod)
 puts ShadowTarget.api_a
+
+# Spliced hook bodies preserve the hook module's lexical constant bindings
+# (including inside `class << base` defs, foreign `Target.extend(Hook)` calls
+# inside another class body, outer lexical modules, and shadowed top-level
+# constants), while string `class_eval` text still resolves in the target.
+module LexTokenMod
+  TOKEN = 7
+  def self.included(base)
+    @last = base
+    class << base
+      def token
+        TOKEN
+      end
+    end
+  end
+end
+class LexTokenClass
+  TOKEN = 9
+  include LexTokenMod
+end
+puts LexTokenClass.token
+
+module LexHook
+  VALUE = "hook"
+  def self.extended(base)
+    base.class
+    puts VALUE
+  end
+end
+module LexTarget
+  VALUE = "target"
+end
+class LexHost
+  LexTarget.extend(LexHook)
+end
+
+module LexHookStruct
+  VALUE = "hook_struct"
+  def self.extended(base)
+    base.extend(ApiA)
+    puts VALUE
+  end
+end
+module LexTargetStruct
+  VALUE = "target_struct"
+end
+class LexHostStruct
+  LexTargetStruct.extend(LexHookStruct)
+end
+puts LexTargetStruct.api_a
+
+TOP_LEX_VAL = "top_val"
+module OuterLex
+  OUTER_VAL = "outer_val"
+  module InnerHook
+    def self.included(base)
+      base.class_eval do
+        def got_outer = OUTER_VAL
+        def got_top = TOP_LEX_VAL
+      end
+      base.class_eval "def got_str_eval = OUTER_VAL"
+    end
+  end
+end
+class ShadowLexClass
+  OUTER_VAL = "target_outer"
+  TOP_LEX_VAL = "target_top"
+  include OuterLex::InnerHook
+end
+s_lex = ShadowLexClass.new
+puts "#{s_lex.got_outer}-#{s_lex.got_top}-#{s_lex.got_str_eval}"
+

@@ -32339,7 +32339,7 @@ int incl_hook_acts_on_param(const NodeTable *nt, int node, const char *param) {
     const char *cn = nt_str(nt, node, "name"), *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
     if (rn && param && sp_streq(rn, param) &&
         !(cn && (sp_streq(cn, "name") || sp_streq(cn, "to_s") || sp_streq(cn, "inspect") || sp_streq(cn, "==") ||
-                 sp_streq(cn, "!=") || sp_streq(cn, "equal?") || sp_streq(cn, "hash"))))
+                 sp_streq(cn, "!=") || sp_streq(cn, "equal?") || sp_streq(cn, "hash") || is_class_query(cn))))
       return 1;
   }
   int nr = nt_num_refs(nt, node);

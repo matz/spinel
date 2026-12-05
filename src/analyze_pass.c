@@ -28479,6 +28479,16 @@ static void bi_promote(Compiler *c, int write_id, const char *lname) {
   if (lv->type == TY_UNKNOWN || lv->type == TY_INT) lv_set_type(lv, TY_BIGINT);
 }
 
+/* May the operand added to a radix step be a program object whose coerce
+   answers `|`, `+` or `^` with anything? Its width is unknown, and the
+   program defines coerce (or a method_missing that may stand for it). A
+   Bignum slot holds an Integer alone, so the accumulator stays untyped and
+   the value goes on as CRuby's does (a String from the object's own `|`
+   raises NoMethodError at the next `<<`). */
+static int bi_radix_operand_coerces(Compiler *c, int other) {
+  return other >= 0 && !bi_builtin_byte_read(c, "coerce") && bi_addend_bits(c, other, 0) >= 64;
+}
+
 static int bi_loop_body(const NodeTable *nt, int id);
 /* A radix write `lname = v` in loop `loop`'s body, under the nested loop
    `owner` (-1: none): grows unless bounded. The owner alone judges a step
@@ -28492,7 +28502,7 @@ static void bi_scan_radix(Compiler *c, int loop, int owner, int id, const char *
   if (owner >= 0) loop = owner;
   int reach = 0;
   for (int q = 0; q < nx && !reach; q++) reach = bi_reaches(pairs, np, lname, xn[q], 0);
-  if (reach && !bi_radix_loop_bounded(c, loop, bits, lname, nx, other, xn[0]))
+  if (reach && !bi_radix_operand_coerces(c, other) && !bi_radix_loop_bounded(c, loop, bits, lname, nx, other, xn[0]))
     bi_promote(c, id, lname);
 }
 /* (`owner`: the innermost loop nested in `loop` that id is under, -1 for
@@ -28788,6 +28798,7 @@ static int bi_round(Compiler *c) {
           int own = bi_rw.ce_owner[q];
           grows = own >= 0 && (own == id || !((rn && sp_streq(rn, l)) || (an && sp_streq(an, l)))) &&
                   ((rn && bi_reaches(pairs, np, l, rn, 0)) || (an && bi_reaches(pairs, np, l, an, 0))) &&
+                  !bi_radix_operand_coerces(c, bi_radix_addend(nt, bi_rw.ce_node[q])) &&
                   !bi_radix_loop_bounded(c, own, bi_rw.ce_bits[q], l, (rn != NULL) + (an != NULL),
                                          bi_radix_addend(nt, bi_rw.ce_node[q]), rn);
         }

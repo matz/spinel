@@ -730,6 +730,8 @@ int elab_body_mixin_guarded(Compiler *c, int call);
 /* Did a method-body `extend` call get compiled with class-side link-cell
    guards (lr_body_extends + register_extends)? */
 int elab_body_extend_guarded(Compiler *c, int call);
+/* The scope filed for body alias `call` (NK_AliasMethodNode or alias_method), 0 for none. */
+int elab_body_alias_scope(Compiler *c, int call);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
 /* The define_method call whose block makes self an object where node
    stands, with no class body, eval block (or the spliced value of one),
@@ -1367,6 +1369,9 @@ void elab_absent_aliases(Compiler *c);
    caller frees the array. Any other accessor of a history no def is in
    stays its class's slot or field alone. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
+/* Method-body alias / alias_method versions (LrDef.body > 0) whose target resolved to a fixed
+   program method and whose scope is not yet linked; *n of them, caller frees the array. */
+ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose
    method is the name's own? */

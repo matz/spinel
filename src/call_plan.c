@@ -15198,9 +15198,10 @@ static int cplan_object_builtin_body_ok(Compiler *c, int id, int cls, int sg, co
 }
 static const char *cplan_call_version_unread(Compiler *c, int id, int host, int cls, int sg, const char *nm) {
   const NodeTable *nt = c->nt;
-  int kw_undef = nt_kind(nt, id) == NK_UndefNode;
-  const char *cn = kw_undef ? "undef_method" : nt_str(nt, id, "name");
-  int rm = !kw_undef && is_remove_method_name(cn), um = kw_undef || is_undef_method_name(cn);
+  NodeKind nk = nt_kind(nt, id);
+  int kw_undef = nk == NK_UndefNode, kw_al = nk == NK_AliasMethodNode;
+  const char *cn = kw_undef ? "undef_method" : kw_al ? "alias_method" : nt_str(nt, id, "name");
+  int rm = !kw_undef && !kw_al && is_remove_method_name(cn), um = kw_undef || (!kw_al && is_undef_method_name(cn));
   if (rm || um ? cplan_mm_unread(c, id, cls, sg, nm)
                : (!is_method_missing_method(nm) && cplan_has_method_missing(c, id, cls, sg)))
     return "the class's chain has a method_missing";
@@ -15224,7 +15225,7 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
   int obj_builtin_ok = cplan_object_builtin_body_ok(c, id, cls, sg, nm, rm, um);
   if (((rm || um) || !is_method_missing_method(nm)) && is_object_method_name(nm) && !obj_builtin_ok)
     return "every object has a method of the name (tap, then, dup and their kin)";
-  if (!kw_undef && ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
+  if (nk == NK_CallNode && ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
   if (!kw_undef && cplan_definer_value_used(c, id)) return "the call's value is read";
   const char *hc = nt_kind(nt, host) == NK_BlockNode ? nt_str(nt, comp_parent_map(c)[host], "name") : NULL;
   if (sg && (is_define_method_name(hc) || is_define_singleton_method_name(hc))) return "a define_method's or a define_singleton_method's block makes it";
@@ -15353,17 +15354,19 @@ static int cplan_env_cells_ok(Compiler *c, const Scope *dm) {
    (an_object_definer_missing) raises CRuby's NoMethodError (cplan_missing). */
 static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
   const NodeTable *nt = c->nt;
-  int kw_undef = nt_kind(nt, id) == NK_UndefNode;
-  const char *nm = kw_undef ? NULL : nt_str(nt, id, "name");
+  NodeKind nk = nt_kind(nt, id);
+  int kw_undef = nk == NK_UndefNode, kw_al = nk == NK_AliasMethodNode, kw = kw_undef || kw_al;
+  const char *nm = kw_undef ? NULL : kw_al ? "alias" : nt_str(nt, id, "name");
   const Scope *hs = comp_scope_of(c, id);
-  int dm = is_define_method_name(nm), dsm = is_define_singleton_method_name(nm);
-  int rm = is_remove_method_name(nm), um = is_undef_method_name(nm);
-  int rv = kw_undef ? -1 : nt_ref(nt, id, "receiver");
-  int blk = kw_undef ? -1 : nt_ref(nt, id, "block"), an = kw_undef ? -1 : nt_ref(nt, id, "arguments"), ac = 0, cls = -1, sg = 0;
+  int dm = !kw && is_define_method_name(nm), dsm = !kw && is_define_singleton_method_name(nm);
+  int rm = !kw && is_remove_method_name(nm), um = !kw && is_undef_method_name(nm);
+  int al = kw_al || (!kw_undef && nm && is_alias_method_name(nm));
+  int rv = kw ? -1 : nt_ref(nt, id, "receiver");
+  int blk = kw ? -1 : nt_ref(nt, id, "block"), an = kw ? -1 : nt_ref(nt, id, "arguments"), ac = 0, cls = -1, sg = 0;
   const int *av = kw_undef ? nt_arr(nt, id, "names", &ac) : an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-  const char *mn = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
-  if ((!kw_undef && !dm && !dsm && !rm && !um && !is_attr_name(nm)) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) ||
-      (!kw_undef && !mn) || !hs || prog_node_in_dropped_file(c, id) || (!kw_undef && an_object_definer_missing(c, id, hs)))
+  const char *mn = kw_al ? vis_arg_name(nt, nt_ref(nt, id, "new_name")) : ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+  if ((!kw_undef && !dm && !dsm && !rm && !um && !al && !is_attr_name(nm)) || (!kw && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) ||
+      (!kw && !mn) || !hs || prog_node_in_dropped_file(c, id) || (!kw && an_object_definer_missing(c, id, hs)))
     return NULL;
   int lit = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode, def = elab_body_def(c, id) >= 0, run = hs->reachable;
   int host = elab_body_call_version(c, id, &cls, &sg);
@@ -15437,8 +15440,19 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
     else if (rm || um)
       snprintf(buf, cap, "Module#%s in a method body is not supported where %s (see docs/limitations.md)", nm, why);
     else
-      snprintf(buf, cap, "Module#%s in a method body is not supported where %s: the method it defines would be "
-               "found before that body runs (see docs/limitations.md)", nm, why);
+      snprintf(buf, cap, "%s%s in a method body is not supported where %s: the method it defines would be "
+               "found before that body runs (see docs/limitations.md)", kw_al ? "`" : "Module#",
+               kw_al ? "alias`" : nm, why);
+    return buf;
+  }
+  if (run && host >= 0 && al && elab_body_alias_scope(c, id) <= 0) {
+    snprintf(buf, cap, "%s in a method body is supported only when its target resolves to a single fixed method of the "
+             "program (see docs/limitations.md)", kw_al ? "`alias`" : "Module#alias_method");
+    return buf;
+  }
+  if (run && host < 0 && kw_al && (def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_CallNode))) {
+    snprintf(buf, cap, "`alias` in a method body is not supported here: its target must resolve to a single fixed "
+             "method of the program on a fixed class (see docs/limitations.md)");
     return buf;
   }
   int nd = 0;
@@ -15491,7 +15505,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     }
     return;
   }
-  if (k == NK_UndefNode) {
+  if (k == NK_UndefNode || k == NK_AliasMethodNode) {
     char dwb[640];
     const char *dw = cplan_body_definer_gap(c, id, dwb, sizeof dwb);
     if (dw) cplan_refuse_set(p, CRF_DEFINER, CR_FEATURE, dw, buf, cap);
@@ -19841,6 +19855,20 @@ static int ver_init_else_kind(Compiler *c, int cls, const int *to, int nv, int b
   if (!ml.bowner || is_basic_object_name(ml.bowner)) return VK_INIT;
   return class_is_exc_subclass(c, cls) || builtin_owner_kind(ml.bowner) == BOWN_STRUCT ? VK_SUPER : VK_KEEP;
 }
+/* The method of `name` behind `last` on `(cls, sg)`'s chain: `cplan_super_target`
+   for a non-alias scope; for an alias scope (`alias_of` or `super_of`), look up
+   `name` directly in the parent (since `cplan_super_target` follows `alias_of` /
+   `super_of` for `super` inside the aliased body, not the alias's own name). */
+static int ver_behind_target(Compiler *c, int cls, int sg, const char *name, int last) {
+  (void)cls;
+  const Scope *s = last >= 0 ? &c->scopes[last] : NULL;
+  if (!s) return -1;
+  if (s->alias_of || s->super_of) {
+    int par = comp_super_parent(c, s->class_id, s->is_cmethod);
+    return par >= 0 ? call_target(c, -1, par, name, sg ? CT_CMETHOD : CT_METHODS, NULL) : -1;
+  }
+  return cplan_super_target(c, -1, s, NULL);
+}
 static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm, int shared) {
   Compiler *c = q->c;
   ElabVersion cv[VER_MAX_ARMS];
@@ -19855,7 +19883,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
   if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, last < nc - 1);
   for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
-  if (cls >= 0 && (st = cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL)) >= 0) {
+  if (cls >= 0 && (st = ver_behind_target(c, cls, sg, name, to[nv - 1])) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
     int sc = c->scopes[st].class_id, om = c->scopes[st].origin_module_ci - 1;
     mtab_enter(c);   /* (entry construction: the visibility the super's holder's table gives the name, which the entry keeps) */
@@ -19909,7 +19937,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
 static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const char *name) {
   int t = -1;
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && is_tap_alias(name)) return 1;
-  if (els == VK_SUPER) t = cplan_super_target(c, -1, &c->scopes[last], NULL);
+  if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
   else if (els == VK_MM) t = cplan_mm_method(c, -1, cls, sg);
   return t < 0 || !(c->scopes[t].blk_param || c->scopes[t].yields) ? 0 : c->scopes[t].yields ? 2 : 1;
 }
@@ -19955,7 +19983,7 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
     }
     break;
   case VK_SUPER:
-    if (last < 0 || cplan_super_target(c, -1, &c->scopes[last], NULL) < 0) vis = SP_VIS_PRIVATE;
+    if (last < 0 || ver_behind_target(c, cls, sg, name, last) < 0) vis = SP_VIS_PRIVATE;
     break;
   default: break;
   }

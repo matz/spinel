@@ -23,7 +23,7 @@ Dir.mktmpdir('spinel-cext-send-') do |tmp|
   FileUtils.cp(File.join(ROOT, 'test/cext/send/program.rb'), File.join(native, 'program.rb'))
   command(RbConfig.ruby, '-rmkmf', '-e', 'create_makefile("send_sample")', chdir: native)
   command('make', env: CextRecord::MAKE_ENV, chdir: native)
-  expected = command(RbConfig.ruby, File.join(native, 'program.rb'))
+  expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'))
   exe = File.join(tmp, 'program')
   command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'),
     '--link', File.join(tmp, 'send_sample.a'), '-o', exe)

@@ -219,7 +219,7 @@ module BuiltinRowGen
   def rows
     @rows ||= begin
       path = File.join(ROOT, "src/builtin_ops.c")
-      src = File.read(path)
+      src = File.read(path, encoding: "UTF-8")
       start = src.index("static const BuiltinOp bop_rows[] = {") or raise GeneratorError, "no bop_rows in #{path}"
       stop = src.index("\n};", start)
       out = []

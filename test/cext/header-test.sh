@@ -3,7 +3,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-cext-header.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-${CC:-cc} -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Iinclude test/cext/immediates.c -o "$tmp/immediates"
+ubsan=-fsanitize=undefined
+# OpenBSD ships no UBSan runtime
+[ "$(uname)" = OpenBSD ] && ubsan="$ubsan -fsanitize-trap=undefined"
+${CC:-cc} -std=c11 -Wall -Wextra -Werror $ubsan -Iinclude test/cext/immediates.c -o "$tmp/immediates"
 # what CRuby's ruby.h brings in: a -std=c11 extension reads the clock, its pid and bool (sqlite3)
 cat > "$tmp/libc.c" <<'EOF'
 #include <ruby.h>

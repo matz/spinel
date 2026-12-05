@@ -73,7 +73,7 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
   FileUtils.cp(File.join(ROOT, 'test/cext/compiler/program.rb'), File.join(native, 'program.rb'))
   command(RbConfig.ruby, '-rmkmf', '-e', 'create_makefile("sample")', chdir: native)
   command('make', "CC=#{ENV.fetch('CC', RbConfig::CONFIG['CC'])}", env: CextRecord::MAKE_ENV, chdir: native)
-  expected = command(RbConfig.ruby, File.join(native, 'program.rb'))
+  expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'))
   raise "CRuby differs\nexpected:\n#{expected}\nactual:\n#{actual}" unless actual == expected
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
@@ -102,7 +102,7 @@ def cruby_oracle(name, assembly: [])
     objects = ["#{name}.o", *assembly.map { |file| File.basename(file, '.*') + '.o' }]
     command(RbConfig.ruby, '-rmkmf', '-e', "$objs = #{objects.inspect}; create_makefile(#{name.dump})", chdir: native)
     command('make', "CC=#{ENV.fetch('CC', RbConfig::CONFIG['CC'])}", env: CextRecord::MAKE_ENV, chdir: native)
-    expected = command(RbConfig.ruby, File.join(native, 'program.rb'))
+    expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'))
     recorded = File.join(ROOT, "test/cext/compiler/#{name}.rb.expected")
     raise "stale #{name} CRuby expectation" if File.file?(recorded) && File.read(recorded) != expected
     raise "CRuby differs on #{name}\nexpected:\n#{expected}\nactual:\n#{actual}" unless actual == expected

@@ -1,6 +1,26 @@
 require 'tmpdir'
 require 'fileutils'
 require_relative '../../tools/cext-build'
+require 'rbconfig'
+# A compiler on Windows ends its -M continuations in backslash-CRLF: the
+# fingerprint still reads every header the source includes (not a file "\r").
+Dir.mktmpdir('spinel-cext-crlf-') do |root|
+  source = File.join(root, 'sample.c')
+  header = File.join(root, 'answer.h')
+  File.write(source, "#include \"answer.h\"\n")
+  File.write(header, "#define ANSWER 7\n")
+  compiler = File.join(root, 'cc.rb')
+  File.write(compiler, <<~'RUBY')
+    if ARGV.include?('--version') then puts 'crlf-cc 1'
+    else $stdout.binmode; print "spinel_cext: #{ARGV.last} \\\r\n #{File.join(File.dirname(ARGV.last), 'answer.h')}\r\n"
+    end
+  RUBY
+  cc = Shellwords.join([RbConfig.ruby, compiler])
+  recipe = {'name' => 'sample', 'init' => 'Init_sample', 'sources' => [source], 'cflags' => [], 'libs' => [], 'require' => 'sample', 'init_imports' => []}
+  first = CextBuild.fingerprint(recipe, cc)
+  File.write(header, "#define ANSWER 9\n")
+  raise 'a header after a backslash-CRLF continuation was not fingerprinted' if CextBuild.fingerprint(recipe, cc) == first
+end
 Dir.mktmpdir('spinel-cext-build-') do |root|
   File.write(File.join(root, 'spin.toml'), <<~TOML)
     [package]

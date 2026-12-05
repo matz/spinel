@@ -75,7 +75,10 @@ module CextExtconf
 
   def variables(path)
     values = {}
-    File.read(path).gsub(/\\\n/, ' ').each_line do |line|
+    # a newline after an odd run of backslashes continues the line, as make
+    # reads it (LF, or CRLF where the Makefile was written on Windows); after
+    # an even run the backslashes are escaped and the newline ends it
+    File.read(path).gsub(/\\+\r?\n/) { |m| m.count('\\').odd? ? m.sub(/\\\r?\n\z/, ' ') : m }.each_line do |line|
       match = line.match(/\A\s*([A-Za-z_][A-Za-z_0-9]*)\s*(\+=|:=|\?=|=)\s*(.*?)\s*\z/)
       next unless match
       key, operation, value = match.captures

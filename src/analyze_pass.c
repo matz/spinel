@@ -19366,6 +19366,11 @@ void check_block_rest_support(Compiler *c) {
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
     if (!(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_INT ||
           rt == TY_ENUMERATOR || rt == TY_STRING)) continue;
+    /* (a program's method of the name in the reopened class takes the block
+       as a proc, which binds a rest) */
+    { int own = ty_is_hash(rt) ? CORE_HASH : ty_is_array(rt) ? CORE_ARRAY : core_of_type(rt);
+      int oci = own >= 0 ? comp_core_class(c, own) : -1;
+      if (oci >= 0 && call_target(c, id, oci, nm, 0, NULL) >= 0) continue; }
     {
       /* report the param as written, not its slot's name */
       const char *disp = nt_wname(nt, block_rest_node(c, blk));
@@ -25496,6 +25501,14 @@ int infer_block_params(Compiler *c) {
         if (bp_widen(comp_scope_of(c, block), p0, TY_POLY_ARRAY)) changed = 1;
         continue;
       } }
+    /* A program's method of the name in a reopened Hash or Array, or in
+       another builtin's class, that takes the block as its `&b`: the block is
+       that method's proc, and its parameters are what the method's calls pass
+       (the builtin's own walk, a Hash's key and value, does not run). */
+    { int own = ty_is_hash(rt) ? CORE_HASH : ty_is_array(rt) ? CORE_ARRAY : core_of_type(rt);
+      int oci = own >= 0 ? comp_core_class(c, own) : -1;
+      int omi = oci >= 0 && name ? call_target(c, id, oci, name, 0, NULL) : -1;
+      if (omi >= 0 && c->scopes[omi].blk_param && c->scopes[omi].blk_param[0] && !c->scopes[omi].yields) continue; }
     { int r = infer_block_params_enum_arms(c, nt, id, block, name, recv, rt, p0); changed |= r & 1; if (r & 2) continue; }
 
     { int r = infer_block_params_container_arms(c, nt, id, block, name, recv, rt, p0, pt); changed |= r & 1; if (r & 2) continue; }

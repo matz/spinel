@@ -27033,6 +27033,11 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     if ((rt == TY_POLY || is_tap_alias(nm)) &&
         def_exists_by_name(nt, nm)) continue;
     if (bs_type_guess(c, recv, rt, nm)) continue;
+    /* (and so does its own method of the name in a reopened Hash or Array,
+       or in another builtin's class: the block is that method's proc) */
+    { int own = ty_is_hash(rt) ? CORE_HASH : ty_is_array(rt) ? CORE_ARRAY : core_of_type(rt);
+      int oci = own >= 0 ? comp_core_class(c, own) : -1;
+      if (oci >= 0 && call_target(c, id, oci, nm, 0, NULL) >= 0) continue; }
     TyKind elem; int hash_pair;
     int m = bs_enum_yield_count(c, recv, nm, argc, &elem);
     int via_enum = m != 0;

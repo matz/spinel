@@ -214,6 +214,12 @@ module Zlib
       @total_in
     end
 
+    # The bytes inflated so far, handed over or not
+    def total_out
+      ready
+      @total_out
+    end
+
     def finished?
       ready
       @stage == :ended

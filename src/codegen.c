@@ -16024,6 +16024,57 @@ static void emit_inspect_kind_fn(Compiler *c, TyKind t, int k, Buf *b) {
   buf_puts(b, "; }\n");
   free(ct);
 }
+/* The program's instance_variables_to_inspect for class i, which the
+   default inspect calls (Ruby 4.0), or -1; *def is the class defining it */
+static int inspect_ivars_pick_scope(Compiler *c, int i, int *def) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, i, "instance_variables_to_inspect", CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || c->scopes[mi].nparams != 0 || ml.def_class < 0)
+    return -1;
+  *def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
+  return mi;
+}
+/* The rows class i's inspect shows, as a ranked class's order function
+   lists them: those its instance_variables_to_inspect names, in the
+   object's own order (all of them for nil; TypeError for anything but an
+   Array or nil, as CRuby's inspect raises), each one set */
+static void emit_inspect_pick_fn(Compiler *c, int i, int mi, int def, int ranked, int any1, Buf *b) {
+  ClassInfo *ci = &c->classes[i];
+  buf_printf(b, "static int sp_insp_pick_%d(void *p, int *out) {\n  SP_GC_ROOT(p);\n  sp_RbVal _l = ", i);
+  char self[160];
+  snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
+  emit_zero_arg_boxed_call(c, mi, self, b);
+  buf_puts(b, ";\n  SP_GC_ROOT_RBVAL(_l);\n");
+  buf_puts(b, "  int _all = _l.tag == SP_TAG_NIL;\n"
+              "  if (!_all && !(_l.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_l.cls_id)))\n"
+              "    sp_raise_cls(\"TypeError\", sp_sprintf(\"Expected #instance_variables_to_inspect to return an Array or nil, but it returned %s\", sp_poly_class_name(_l)));\n"
+              "  sp_int _ln = _all ? 0 : sp_poly_length(_l);\n");
+  int nord, *ord = ivar_listing_order_new(c, i, &nord);
+  buf_printf(b, "  int _ix[%d], _nx = 0, n = 0;\n", nord > 0 ? nord : 1);
+  if (ranked) buf_printf(b, "  _nx = sp_%s_ivar_order(p, _ix);\n", ci->c_name);
+  else {
+    for (int jj = 0; jj < nord; jj++) {
+      char ex[200], tb[256];
+      snprintf(ex, sizeof ex, "((sp_%s *)p)->iv_%s", ci->c_name, iv_c(ci->ivars[ord[jj]] + 1));
+      const char *set = any1 ? ivar_set_test(c, i, ci->ivars[ord[jj]], ex, tb, sizeof tb) : NULL;
+      if (set) buf_printf(b, "  if %s ", set); else buf_puts(b, "  ");
+      buf_printf(b, "_ix[_nx++] = %d;\n", jj);
+    }
+  }
+  buf_puts(b, "  static const char *const _nm[] = { ");
+  for (int jj = 0; jj < nord; jj++) { buf_puts(b, "\""); emit_c_escaped(b, ci->ivars[ord[jj]]); buf_puts(b, "\", "); }
+  buf_puts(b, "NULL };\n");
+  free(ord);
+  buf_puts(b, "  for (int k = 0; k < _nx; k++) {\n"
+              "    int _in = _all;\n"
+              "    for (sp_int q = 0; q < _ln && !_in; q++) {\n"
+              "      sp_RbVal _e = sp_poly_arr_get(_l, q);\n"
+              "      _in = _e.tag == SP_TAG_SYM && _e.v.i == (sp_int)sp_sym_intern(_nm[_ix[k]]);\n"
+              "    }\n"
+              "    if (_in) out[n++] = _ix[k];\n"
+              "  }\n"
+              "  return n;\n}\n");
+}
 /* the row of class i, whose inspect is the default walk */
 static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   ClassInfo *ci = &c->classes[i];
@@ -16036,6 +16087,10 @@ static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   int ranked = ivar_ranked(c, i);
   /* (the object's own: a class-level ivar is the class object's) */
   int niv = comp_inst_ivar_count(ci);
+  /* the program's instance_variables_to_inspect picks among them: its
+     rows go through the ranked walk, by a function that asks it */
+  int pdef = -1, pick = niv > 0 ? inspect_ivars_pick_scope(c, i, &pdef) : -1;
+  if (pick >= 0) { emit_inspect_pick_fn(c, i, pick, pdef, ranked, any1, b); ranked = 1; }
   if (niv > 0) {
     /* the rows keep the offsets in 16 bits */
     buf_printf(b, "_Static_assert(sizeof(sp_%s) <= 32767, \"sp_%s: too large for the inspect table\");\n",
@@ -16078,7 +16133,8 @@ static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   }
   buf_printf(b, "%d, %d, %d, %d, ", niv, any1, ranked, ci->computed_ivar_set ? 1 : 0);
   if (niv > 0) buf_printf(b, "sp_insp_iv_%d, ", i); else buf_puts(b, "NULL, ");
-  if (ranked) buf_printf(b, "(int (*)(void *, int *))sp_%s_ivar_order };\n", ci->c_name);
+  if (pick >= 0) buf_printf(b, "sp_insp_pick_%d };\n", i);
+  else if (ranked) buf_printf(b, "(int (*)(void *, int *))sp_%s_ivar_order };\n", ci->c_name);
   else buf_puts(b, "NULL };\n");
 }
 /* the walk over the rows, as the arm per class wrote it */

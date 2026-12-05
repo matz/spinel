@@ -1516,9 +1516,10 @@ static sp_RbVal jp_object(jrd *j, int depth) {
     }
     j->p++;
     sp_RbVal v = jp_value(j, depth + 1);
-    sp_int before = sp_json_len_fn(box);
+    int check_duplicate = !j->allow_duplicate_key && !duplicate;
+    sp_int before = check_duplicate ? sp_json_len_fn(box) : 0;
     sp_json_hash_set_fn(box, key, v);
-    if (!j->allow_duplicate_key && !duplicate && before == sp_json_len_fn(box)) duplicate = key;
+    if (check_duplicate && before == sp_json_len_fn(box)) duplicate = key;
     jp_ws(j);
     if (j->p < j->end && *j->p == ',') {
       j->p++; jp_ws(j);

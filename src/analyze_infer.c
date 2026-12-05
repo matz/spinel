@@ -12954,6 +12954,8 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
   case BSUP_NATIVE_CTOR: return TY_NIL;
+  /* (Module's and Class's definition hooks answer nil: `super` in an `included` that also answers a Proc or an Array) */
+  case BSUP_CORE_HOOK: return TY_NIL;
   case BSUP_NATIVE: {
     int sa = nt_ref(c->nt, id, "arguments"), sac = 0;
     if (sa >= 0) (void)nt_arr(c->nt, sa, "arguments", &sac);

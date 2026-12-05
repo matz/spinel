@@ -43027,11 +43027,63 @@ static void desugar_sclass_reader_self_recv(Compiler *c) {
    lowers through the object-receiver handler instead of failing as an
    unsupported bare call (#3059). The synthesized SelfNode must inherit the
    call's scope so infer_type resolves self to the instance (not top-level
-   main), which the return-type fixpoint depends on. */
+   main), which the return-type fixpoint depends on. In a class method self
+   is the class: a literal name there is the ivar a plain `@x` reads in that
+   method, so the call becomes that access (ivr_cmethod_access), as
+   desugar_body_ivars makes it in a class's own `def self.m`; this one is a
+   module's method made the class's by `extend` after that step ran. */
+/* ...the access a receiverless `instance_variable_get(:@x)`, `_set(:@x, v)`
+   or `_defined?(:@x)` in class method call id is: `@x`, `@x = v`,
+   `!defined?(@x).nil?`, in the call's own node. Another name, a block, or
+   a name the program defines a method of, is left as written. */
+static int ivr_new_like(Compiler *c, int like, const char *type) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = nt_new_node(nt, type);
+  if (n < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  comp_grow_node_arrays(c);
+  c->nscope[n] = c->nscope[like];
+  nt_node_set_int(nt, n, "node_line", nt_int(nt, like, "node_line", 0));
+  nt_node_set_int(nt, n, "node_file", nt_int(nt, like, "node_file", 0));
+  return n;
+}
+static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int set = sp_streq(nm, "instance_variable_set"), has = sp_streq(nm, "instance_variable_defined?");
+  if ((!set && !has && !sp_streq(nm, "instance_variable_get")) || nt_ref(nt, id, "block") >= 0) return;
+  /* (a def of the program's of the name, `def self.instance_variable_get`
+     among them: the call may be its) */
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  if (!av || ac != (set ? 2 : 1) || nt_kind(nt, av[0]) != NK_SymbolNode) return;
+  const char *iv0 = nt_str(nt, av[0], "value");
+  if (!iv0 || iv0[0] != '@' || !iv0[1] || iv0[1] == '@' || isdigit((unsigned char)iv0[1])) return;
+  for (const char *q = iv0 + 1; *q; q++) if (!isalnum((unsigned char)*q) && *q != '_') return;
+  char *iv = sp_xstrdup(iv0);
+  int v = set ? av[1] : -1;
+  if (has) {
+    int r = ivr_new_like(c, id, "InstanceVariableReadNode");
+    nt_node_set_str(nt, r, "name", iv);
+    int d = ivr_new_like(c, id, "DefinedNode");
+    nt_node_set_ref(nt, d, "value", r);
+    int q = ivr_new_like(c, id, "CallNode");
+    nt_node_set_str(nt, q, "name", "nil?");
+    nt_node_set_ref(nt, q, "receiver", d);
+    nt_node_reset_keep_loc(nt, id, "CallNode");
+    nt_node_set_str(nt, id, "name", "!");
+    nt_node_set_ref(nt, id, "receiver", q);
+  }
+  else {
+    nt_node_reset_keep_loc(nt, id, set ? "InstanceVariableWriteNode" : "InstanceVariableReadNode");
+    nt_node_set_str(nt, id, "name", iv);
+    if (set) nt_node_set_ref(nt, id, "value", v);
+  }
+  free(iv);
+}
 static void desugar_ivar_reflection_self_recv(Compiler *c) {
   NodeTable *ntm = (NodeTable *)c->nt;
   int nend = ntm->count;
-  int *self_ids = NULL, *self_scopes = NULL, npend = 0, cap = 0;
+  int *self_ids = NULL, *self_scopes = NULL, npend = 0, cap = 0, *cms = NULL, ncm = 0, ccap = 0;
   for (int id = 0; id < nend; id++) {
     if (nt_kind(ntm, id) != NK_CallNode) continue;
     if (nt_ref(ntm, id, "receiver") >= 0) continue;
@@ -43041,7 +43093,12 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
                 !sp_streq(nm, "instance_variable_defined?") &&
                 !sp_streq(nm, "remove_instance_variable"))) continue;
     Scope *s = comp_scope_of(c, id);
-    if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) continue;
+    if (!s || s->class_id < 0 || s->class_id >= c->nclasses) continue;
+    if (s->is_cmethod) {   /* (rewritten below, once the parents are read) */
+      if (ncm == ccap) { ccap = ccap ? ccap * 2 : 8; cms = sp_xrealloc(cms, (size_t)ccap * sizeof(int)); }
+      cms[ncm++] = id;
+      continue;
+    }
     int sid = nt_new_node(ntm, "SelfNode");
     nt_set_self_receiver(ntm, id, sid);
     if (npend == cap) { cap = cap ? cap * 2 : 8;
@@ -43052,6 +43109,23 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
   if (ntm->count != nend) comp_grow_node_arrays(c);
   for (int k = 0; k < npend; k++) c->nscope[self_ids[k]] = self_scopes[k];
   free(self_ids); free(self_scopes);
+  /* a class method's call written in the def's own body: in a block or a
+     lambda, self may be another value (`base.class_eval do ... end`) */
+  int nok = 0;
+  if (ncm) {
+    const int *par = comp_parent_map(c);
+    /* (up to the def, or the top of a body a mixin copied, which the map
+       leaves detached; under defined?, the call is asked about as a
+       method, "method") */
+    for (int k = 0; k < ncm; k++) {
+      int p = par[cms[k]], d = 0, blk = 0;
+      for (; p >= 0 && nt_kind(ntm, p) != NK_DefNode && d < 256; p = par[p], d++)
+        if (nt_kind(ntm, p) == NK_BlockNode || nt_kind(ntm, p) == NK_LambdaNode || nt_kind(ntm, p) == NK_DefinedNode) { blk = 1; break; }
+      if (!blk && d < 256) cms[nok++] = cms[k];
+    }
+  }
+  for (int k = 0; k < nok; k++) ivr_cmethod_access(c, cms[k], nt_str(ntm, cms[k], "name"));
+  free(cms);
 }
 /* A receiverless call to a Struct/Data-inherited builtin (to_h, with, to_a,
    members, deconstruct, ...) inside an instance method of that Struct/Data

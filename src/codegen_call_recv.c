@@ -18275,6 +18275,20 @@ static int class_ivar_slot(Compiler *c, int k, const char *sym, char *out, size_
   return 1;
 }
 
+/* Without the runtime's ivar map, may instance_variable_defined? of ivar
+   `sym` ("@x") on a class value read each class slot of the name by its
+   assigned flag (civ_<C>_<x>__set)? A slot of another kind (a `class <<
+   self` accessor's sg_) has no flag, and its value says nothing of a nil
+   stored: such a call is refused, or answers false as it did. */
+static int civ_has_flags(Compiler *c, const char *sym) {
+  if (!sym || sym[0] != '@' || !civ_defined_probed(c, sym)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    char slot[300]; TyKind t;
+    if (class_ivar_slot(c, k, sym, slot, sizeof slot, &t, NULL) && strncmp(slot, "civ_", 4) != 0) return 0;
+  }
+  return 1;
+}
+
 /* The class arm of a boxed ivar access, once the program can write an ivar
    on a builtin value: a class value whose class declares the slot reads or
    writes it, as the class's own methods do, and any other ivar of a class
@@ -18286,7 +18300,9 @@ static int class_ivar_slot(Compiler *c, int k, const char *sym, char *out, size_
    A boxed receiver only needs those of a class value that can escape. */
 static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, const char *dflt, int chain, Buf *b) {
   char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
-  if (!c->bivar_table && op != 'g') return;
+  /* (defined? without the map: the slots' flags alone, civ_has_flags) */
+  int flags = op == 'd' && !c->bivar_table && civ_has_flags(c, sym);
+  if (!c->bivar_table && op != 'g' && !flags) return;
   int any = 0;
   for (int k = 0; k < c->nclasses; k++) {
     char slot[300]; TyKind t; int t_h = 0;
@@ -18321,7 +18337,11 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
     }
     else {
       buf_printf(b, "%s%d = ", op == 'g' ? "_ivg" : "_ivd", tv);
-      if (so && op == 'g') buf_printf(b, "%s(%s)", oint_box(t), slot);
+      /* (defined?: a civ_ slot's assigned flag where the program has one,
+         civ_set_mark's; a slot stored nil is defined) */
+      if (flags) buf_printf(b, "%s__set", slot);
+      else if (op == 'd' && strncmp(slot, "civ_", 4) == 0 && civ_defined_probed(c, sym)) buf_printf(b, "%s__set || %s", slot, dflt);
+      else if (so && op == 'g') buf_printf(b, "%s(%s)", oint_box(t), slot);
       else if (so) buf_printf(b, "!(%s).nil || %s", slot, dflt);
       else if (op == 'g') emit_boxed_text(c, t, slot, b);
       else { buf_puts(b, "("); emit_boxed_text(c, t, slot, b); buf_printf(b, ").tag != SP_TAG_NIL || %s", dflt); }
@@ -18330,13 +18350,70 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
     buf_puts(b, " break;");
   }
   if (!any) {
-    if (!c->bivar_table) return;
+    if (!c->bivar_table) return;   /* (flags too: no class has the slot, and the answer stays false) */
     buf_printf(b, "%sif (_t%d.tag == SP_TAG_CLASS) switch (", chain ? "else " : "", tv);
     emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
   }
-  if (op == 'd') buf_printf(b, " default: _ivd%d = %s; break; } ", tv, dflt);
+  if (op == 'd' && flags) buf_puts(b, " default: break; } ");
+  else if (op == 'd') buf_printf(b, " default: _ivd%d = %s; break; } ", tv, dflt);
   else if (c->bivar_table) buf_printf(b, " default: %s; break; } ", dflt);
   else buf_puts(b, " default: break; } ");
+}
+
+/* instance_variable_get of computed name `syv` (an sp_sym) on boxed class
+   value _t<tv>, into _ivg<tv>: each class-level ivar name the program's
+   classes declare a slot for, compared in turn, reads its class arm; the
+   map (`bst`, a statement) answers the rest. */
+static void emit_class_ivar_computed_get(Compiler *c, int tv, const char *syv, const char *bst, Buf *b) {
+  ANameHash seen; memset(&seen, 0, sizeof seen);
+  int any = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    for (int j = 0; j < ci->nivars; j++) {
+      const char *nm = ci->ivars[j];
+      char slot[300]; TyKind t;
+      if (!nm || !ivar_name_ok(nm) || anh_has(&seen, nm) || !class_ivar_slot(c, k, nm, slot, sizeof slot, &t, NULL)) continue;
+      anh_add(&seen, nm);
+      if (!any) buf_printf(b, "else if (_t%d.tag == SP_TAG_CLASS) { ", tv);
+      buf_printf(b, "%sif (%s == sp_sym_intern(\"%s\")) { ", any ? "else " : "", syv, nm);
+      emit_class_ivar_arm(c, tv, nm, 'g', bst, 0, b);
+      buf_puts(b, "} ");
+      any = 1;
+    }
+  }
+  anh_free(&seen);
+  if (any && c->bivar_table) buf_printf(b, "else { %s; } } ", bst);
+  else if (any) buf_puts(b, "} ");
+  else if (c->bivar_table) buf_printf(b, "else if (_t%d.tag == SP_TAG_CLASS) %s; ", tv, bst);
+}
+
+/* The computed set of a class value, after the object arms: a name some
+   class declares a static slot for stores into that slot and the map, as
+   the literal name does (emit_class_ivar_arm, 's'), so the computed read
+   (emit_class_ivar_computed_get) that checks the slots first returns what
+   was written; the other names go to the map alone. Ends the `else` the
+   caller opened for the receivers that are no object: an immediate, a
+   String, a Time (`bst` raises or is refused when it runs). */
+static void emit_class_ivar_computed_set(Compiler *c, int tv, const char *syv, const char *bst, Buf *b) {
+  ANameHash seen; memset(&seen, 0, sizeof seen);
+  int any = 0;
+  for (int k = 0; c->bivar_table && k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    for (int j = 0; j < ci->nivars; j++) {
+      const char *nm = ci->ivars[j];
+      char slot[300]; TyKind t;
+      if (!nm || !ivar_name_ok(nm) || anh_has(&seen, nm) || !class_ivar_slot(c, k, nm, slot, sizeof slot, &t, NULL)) continue;
+      anh_add(&seen, nm);
+      if (!any) buf_printf(b, "else if (_t%d.tag == SP_TAG_CLASS) { ", tv);
+      buf_printf(b, "%sif (%s == sp_sym_intern(\"%s\")) { ", any ? "else " : "", syv, nm);
+      emit_class_ivar_arm(c, tv, nm, 's', bst, 0, b);
+      buf_puts(b, "} ");
+      any = 1;
+    }
+  }
+  anh_free(&seen);
+  if (any) buf_printf(b, "else { %s; } } else %s; ", bst, bst);
+  else buf_printf(b, "else %s; ", bst);
 }
 
 /* instance_variables of a class value: its map's names, then those of the
@@ -18535,6 +18612,13 @@ void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b) {
   else buf_printf(b, "%s; })", ivn);
 }
 
+/* does a class of the program define a class method `name`
+   (`def self.instance_variable_set`), which a class value's call reaches? */
+static int civ_cmethod_defined(Compiler *c, const char *name) {
+  int n = 0;
+  comp_cmethod_candidates(c, name, &n);
+  return n > 0;
+}
 /* does an instantiated class of the program define its own
    instance_variable_get (or _set)? Its instances take the program's
    method, which the by-name read cannot call: a boxed receiver that may be
@@ -18722,10 +18806,10 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
   snprintf(bst, sizeof bst, "sp_bivar_set(_t%d, %s, %s)", tv, syv, ivn);
   emit_bivar_arm(c, tv, bst, b);
   buf_puts(b, " } ");
-  /* a class value takes the map (its static slots answer a literal name
-     alone); an immediate, a String, a Time: FrozenError, or refused when it
-     runs */
-  buf_printf(b, "else %s; ", bst);
+  /* a class value: a name its class declares a slot for stores into it and
+     the map; an immediate, a String, a Time: FrozenError, or refused when
+     it runs */
+  emit_class_ivar_computed_set(c, tv, syv, bst, b);
   emit_ivar_reflect_answer(c, id, ivn, b);
 }
 
@@ -18788,9 +18872,10 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
     snprintf(bst, sizeof bst, "%s = sp_bivar_get(_t%d, %s)", ivn, tv, syv);
     emit_bivar_arm(c, tv, bst, b);
     buf_puts(b, " } ");
-    /* a class value: the names a reflective write recorded in the map (its
-       static slots are reached by a literal name alone) */
-    if (c->bivar_table) buf_printf(b, "else if (_t%d.tag == SP_TAG_CLASS) %s; ", tv, bst);
+    /* a class value: a name some class declares a static slot for reads
+       that slot, as the literal name does (emit_class_ivar_arm), and the
+       other names a reflective write recorded in the map */
+    emit_class_ivar_computed_get(c, tv, syv, bst, b);
     emit_ivar_reflect_answer(c, id, ivn, b);
     *out = 1; return 1;
   }
@@ -18801,6 +18886,57 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       !poly_class_defines(c, name)) {
     emit_poly_ivar_set_computed(c, id, recv, rt, argv, b);
     *out = 1; return 1;
+  }
+  /* A class value reads, writes and asks the same static ivar slots as the
+     boxed class arm, and the runtime's map for a class whose slot is
+     another's (emit_class_ivar_arm). A set needs the map, which a
+     reflective set on a receiver other than self turns on
+     (desugar_builtin_ivars), and answers the value; defined? answers a
+     bool. */
+  int civ_set = is_ivar_set_name(name), civ_has = sp_streq(name, "instance_variable_defined?");
+  if (recv >= 0 && rt == TY_CLASS && (civ_set || civ_has) && argc == (civ_set ? 2 : 1) && nt_ref(nt, id, "block") < 0 &&
+      (civ_set ? c->bivar_table : c->bivar_table || civ_has_flags(c, nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content"))) &&
+      !civ_cmethod_defined(c, name) &&
+      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
+    const char *sym = nt_str(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "content");
+    /* a name that is no instance variable name (`:"@a-b"`): CRuby's
+       NameError, after the receiver and the value run, as on a boxed
+       receiver */
+    if (sym && sym[0] == '@' && !ivar_name_ok(sym)) {
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
+      for (int k = 1; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
+      emit_ivar_name_error(c, b, sym, argv[0]);
+      buf_printf(b, ", %s)", ivar_raise_tail(c, id));
+      *out = 1; return 1;
+    }
+    if (sym && sym[0] == '@') {
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
+      if (civ_set) {
+        buf_printf(b, "; sp_RbVal _ivs%d = ", tv); emit_boxed(c, argv[1], b);
+        char bst[320];
+        snprintf(bst, sizeof bst, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d)", tv, sym, tv);
+        buf_puts(b, "; ");
+        emit_class_ivar_arm(c, tv, sym, 's', bst, 0, b);
+        char ivn[24]; snprintf(ivn, sizeof ivn, "_ivs%d", tv);
+        Repr rp = repr_of(c, id);
+        if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
+          TyKind res = rp.as_ty;
+          if (oint_kind(res)) { oint_open(c, id, res, b); buf_printf(b, "%s(%s)", oint_unbox(res), ivn); oint_close(c, id, b); }
+          else emit_unbox_text(c, res, ivn, b);
+        }
+        else buf_puts(b, ivn);
+      }
+      else {
+        buf_printf(b, "; sp_bool _ivd%d = FALSE; ", tv);
+        char dex[300];
+        snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, sym);
+        emit_class_ivar_arm(c, tv, sym, 'd', dex, 0, b);
+        buf_printf(b, "_ivd%d", tv);
+      }
+      buf_puts(b, "; })");
+      *out = 1; return 1;
+    }
   }
   /* A class value reads the same static ivar slots as the boxed class arm. */
   if (recv >= 0 && rt == TY_CLASS && is_ivar_access(name) && !is_ivar_set_name(name) &&

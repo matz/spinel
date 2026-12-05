@@ -20001,6 +20001,16 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         return 1;
       }
     }
+    /* the same pair the other way round: Array#== asks only an operand with to_ary, which none of these has (not a
+       String: a typed one may be nil, as the Array may, and nil == nil holds) */
+    if (recv >= 0 && (ty_is_array(rt) || ty_is_obj_array(rt)) && a0r.kind != RK_BOXED &&
+        (a0 == TY_SYMBOL || a0 == TY_INT || a0 == TY_FLOAT) && !user_defines_or_reads(c, "to_ary")) {
+      int ac_ = comp_core_class(c, CORE_ARRAY);
+      if (ac_ < 0 || call_target(c, -1, ac_, "==", 0, NULL) < 0) {
+        emit_voided_operands(c, recv, argv[0], eq ? 0 : 1, b);
+        return 1;
+      }
+    }
     unsupported(c, id, "equality");
   }
   return 0;

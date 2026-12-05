@@ -25,7 +25,7 @@ static void emit_exc_own_render_raw(Compiler *c, int id, int recv, int xcm, cons
     int tested = view_push_nil_tested(c, recv, 1);
     emit_exc_own_render_raw(c, id, recv, xcm, plan, b);
     view_pop(c, tested); view_unbind(mark);
-    buf_puts(b, " : SP_STR_BOX(sp_str_frozen_empty); })");
+    buf_puts(b, " : sp_box_str_new(sp_str_frozen_empty); })");
     return;
   }
   int defc = plan->owner_ci;
@@ -622,7 +622,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", &cb);
           buf_puts(&cb, ")");
           TyKind mrt = (TyKind)c->scopes[mi].ret;
-          if (xpoly && mrt != TY_POLY) emit_boxed_text(c, mrt, cb.p, b);
+          if (xpoly && mrt != TY_POLY) emit_boxed_text_h(c, mrt, repr_method_ret_is_handle(&c->scopes[mi]), cb.p, b);
           else buf_puts(b, cb.p);
           free(cb.p);
           if (q != xn - 1) buf_puts(b, " : ");
@@ -703,7 +703,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       buf_printf(b, "(_t%d ? ", t);
       emit_exc_result(c, id, name, e, b);
       Repr r = repr_of(c, id);
-      if (r.kind == RK_BOXED) buf_puts(b, " : SP_STR_BOX(sp_str_frozen_empty))");
+      if (r.kind == RK_BOXED) buf_puts(b, " : sp_box_str_new(sp_str_frozen_empty))");
       else if (repr_native_call_handle(c, id))
         buf_puts(b, " : SP_STR_HDL(sp_str_frozen_empty))");
       else if (r.as_ty == TY_STRING) buf_puts(b, " : sp_str_frozen_empty)");

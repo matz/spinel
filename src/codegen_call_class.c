@@ -3369,7 +3369,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
               buf_printf(b, "; %s", _amsp);
               /* (one representation: an assignment whose value is boxed,
                  a writer a subclass overrides, boxes the handle) */
-              if (_avt == TY_POLY) buf_printf(b, "SP_STR_BOX(%s)", _asr);
+              if (_avt == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", _asr);
               else emit_strbuf_node_read(c, id, _asr, b);
               buf_puts(b, "; })");
             }

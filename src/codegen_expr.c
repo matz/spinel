@@ -4864,7 +4864,7 @@ static int lit_leaf_row(const char *t, Buf *rows) {
       buf_printf(rows, "%s(%s),", forms[i].lit, arg);
       return 1;
     }
-  static const char sb[] = "SP_STR_BOX(";
+  static const char sb[] = "sp_box_str_new(";
   size_t tl = strlen(t);
   if (tl > sizeof sb && strncmp(t, sb, sizeof sb - 1) == 0 && t[tl - 1] == ')') {
     char *in = strndup(t + sizeof sb - 1, tl - sizeof sb);

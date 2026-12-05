@@ -1920,7 +1920,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
       buf_printf(b, "(%d < (_t%d ? _t%d->len : 0) ? ", k, t, t);
     }
     if (bt == TY_POLY && !ty_is_untyped(et))
-      emit_boxed_text(c, et, eb.p ? eb.p : "0", b);
+      emit_boxed_text_h(c, et, at == TY_STR_ARRAY, eb.p ? eb.p : "0", b);
     /* a nil element (`yield(*[1, nil])`) into a nullable Integer or
        Float is its nil flag, where `.v.i` / `.v.f` read the 0 under the
        nil tag. Such a parameter holds no other kind: an Integer and a
@@ -1970,7 +1970,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_array_elem_at(at, t, P + oi, &eb);
     buf_printf(b, "(%d < _t%d ? ", oi, t_ot);
-    if (ot == TY_POLY && !ty_is_untyped(et)) emit_boxed_text(c, et, eb.p ? eb.p : "0", b);
+    if (ot == TY_POLY && !ty_is_untyped(et)) emit_boxed_text_h(c, et, at == TY_STR_ARRAY, eb.p ? eb.p : "0", b);
     else if (et == TY_POLY && !ty_is_untyped(ot) && slot_is_oint(ol))
       emit_unbox_nilable_text_h(c, ot, oh, eb.p ? eb.p : "", b);
     else if (et == TY_POLY && !ty_is_untyped(ot)) emit_unbox_text_h(c, ot, oh, eb.p ? eb.p : "", b);

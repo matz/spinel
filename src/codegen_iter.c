@@ -5717,7 +5717,11 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     const int *es_opts = NULL;
     int nopt_es = row_block_optionals(nt, block, &es_opts);
     Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
-    LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
+    /* (looked up by the block's own name: p0 is renamed where the method
+       holding the loop is inlined, `_y48___fwd_..`, and with no local found
+       the slice was stored raw into a boxed slot) */
+    const char *es_p0_orig = p0 ? block_param_name(c, block, 0) : NULL;
+    LocalVar *clv0 = (csc && es_p0_orig) ? scope_local(csc, es_p0_orig) : NULL;
     TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
     int use_shadow_es = np_es == 1 && clv0 && clv0->type != rt && rt != TY_UNKNOWN;
     int ta = ++g_tmp, ts = ++g_tmp, ti = ++g_tmp;

@@ -77,7 +77,8 @@ lib/libspinel_rt.a lib/libspinel_rt_mt.a: | $(PLATFORM_STUB_LIBS)
 PLATFORM_NO_PKG_OBJS = packages/pty/sp_pty.o
 
 # every bundled package object includes the runtime headers, and so the shim's
-$(foreach p,$(wildcard packages/*/sp_*.c),$(p:.c=.o) $(p:.c=_mt.o)): $(PLATFORM_HDRS)
+# (the _pic ones `make runtime-pic` builds for a library too)
+$(foreach p,$(wildcard packages/*/sp_*.c),$(p:.c=.o) $(p:.c=_mt.o) $(p:.c=_pic.o) $(p:.c=_mt_pic.o)): $(PLATFORM_HDRS)
 
 # spinel-timeout over CreateProcess, in place of the fork/SIGALRM one
 SPINEL_TIMEOUT_SRC = lib/win32/spinel-timeout.c

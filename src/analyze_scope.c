@@ -9791,6 +9791,7 @@ static int include_late_stmt(Compiler *c, int ci, int body, int *unplaced) {
   const NodeTable *nt = c->nt;
   int nb = 0;
   *unplaced = 0;
+  if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
   int fl = foreign_late_stmt(c, ci, body, ob, nb);
   if (fl >= 0) {
@@ -9845,6 +9846,13 @@ static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
 static int mixin_body_late_stmt(Compiler *c, int ci, int body) {
   int nb = 0, f, rank;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
+  if (body < 0) {
+    if (nb > 0 && ob[0].body < 0) {
+      elab_top_place(c, ob[0].node, &f, &rank);
+      return f >= 0 ? ob[0].node : -1;
+    }
+    return -1;
+  }
   for (int k = 0; k < nb; k++) {
     if (ob[k].body != body) continue;
     elab_top_place(c, ob[k].node, &f, &rank);
@@ -10300,15 +10308,23 @@ void register_includes(Compiler *c) {
         if (!done[b2] && bo[b2].cls == bo[b].cls) ready = 0;
       if (ready) ready = body_mixin_dependencies_ready(c, bo[b].cls, bo[b].body, remaining);
       if (!ready) continue;
-      if (!(bo[b].body < 0 && seen_empty[bo[b].cls]++))
-        process_include_body(c, bo[b].cls, bo[b].body);
+      int skip_empty = 0;
+      if (bo[b].body < 0) {
+        if (seen_empty[bo[b].cls]) skip_empty = 1;
+        else seen_empty[bo[b].cls] = 1;
+      }
+      if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
       done[b] = 1; remaining[bo[b].cls]--; left--; progress = 1;
     }
     if (!progress) {   /* a cycle: take the first body left */
       for (int b = 0; b < nb; b++) {
         if (done[b]) continue;
-        if (!(bo[b].body < 0 && seen_empty[bo[b].cls]++))
-          process_include_body(c, bo[b].cls, bo[b].body);
+        int skip_empty = 0;
+        if (bo[b].body < 0) {
+          if (seen_empty[bo[b].cls]) skip_empty = 1;
+          else seen_empty[bo[b].cls] = 1;
+        }
+        if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
         done[b] = 1; remaining[bo[b].cls]--; left--;
         break;
       }
@@ -12665,6 +12681,7 @@ static int prepend_after_call(Compiler *c, int ci, int body) {
 static int prepend_late_stmt(Compiler *c, int ci, int body, int nested, int string_readers) {
   const NodeTable *nt = c->nt;
   int nb = 0;
+  if (body < 0) return -1;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
   int fl = foreign_late_stmt(c, ci, body, ob, nb);
   if (fl >= 0) return fl;
@@ -13008,7 +13025,10 @@ void register_prepends(Compiler *c) {
   char *seen_empty = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   c->an.inc_did_clone = 0;
   for (int b = 0; b < nb; b++) {
-    if (bo[b].body < 0 && seen_empty[bo[b].cls]++) continue;
+    if (bo[b].body < 0) {
+      if (seen_empty[bo[b].cls]) continue;
+      seen_empty[bo[b].cls] = 1;
+    }
     process_prepend_body(c, bo[b].cls, bo[b].body);
   }
   free(bo); free(seen_empty);

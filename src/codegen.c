@@ -24287,14 +24287,24 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
       int d = dir[ci][q], r = -1, phit = 0;
       const char *own = dg[ci] ? dg[ci][q] : NULL;
       int mod = d >= 0 && d < c->nclasses && d != ci;
-      char *pgd = NULL;
+      char *pgd = NULL, *inner = NULL;
       if (d != m) {
         for (int j = 0; mod && j < nincs[d] && r < 0; j++) if (incs[d][j] == m) r = j;
-        if (mod && r < 0) pgd = anc_prep_brings_guard(c, d, m, incs, nincs, preps, npreps, pg, g, &phit);
+        const char *ig = r >= 0 && g[d] ? g[d][r] : NULL;
+        if (mod && (r < 0 || ig))
+          pgd = anc_prep_brings_guard(c, d, m, incs, nincs, preps, npreps, pg, g, &phit);
         if (r < 0 && !phit) { free(pgd); continue; }
+        if (r >= 0 && phit) {
+          inner = (ig && pgd) ? anc_guard_or(sp_xstrdup(ig), pgd) : NULL;
+        } else if (r >= 0) {
+          inner = ig ? sp_xstrdup(ig) : NULL;
+        } else {
+          inner = pgd ? sp_xstrdup(pgd) : NULL;
+        }
       }
-      char *t = anc_guard_and(own, r >= 0 && g[d] ? g[d][r] : phit ? pgd : NULL);
       free(pgd);
+      char *t = anc_guard_and(own, inner);
+      free(inner);
       any = 1;
       if (!t) { plain = 1; break; }
       acc = acc ? anc_guard_or(acc, t) : sp_xstrdup(t);
@@ -24967,7 +24977,10 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         int *seen = sp_xcalloc((size_t)c->nclasses, sizeof(int));
         seen[ci] = 1;
         /* frame: (class index, next include position) */
-        int fr_ci[128], fr_q[128], fr_at[128]; int nfr = 0;
+        int fr_cap = 128, nfr = 0;
+        int *fr_ci = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
+        int *fr_q = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
+        int *fr_at = sp_xmalloc(sizeof(int) * (size_t)fr_cap);
         fr_ci[nfr] = ci; fr_q[nfr] = 0; fr_at[nfr] = -1; nfr++;
         while (nfr > 0) {
           int cur = fr_ci[nfr - 1]; int q = fr_q[nfr - 1];
@@ -24982,8 +24995,14 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
               int mat = fr_at[nfr];
               for (int j = cls_npreps[m] - 1; m >= 0 && m < c->nclasses && j >= 0; j--) {
                 int pm = cls_preps[m][j];
-                if (pm < 0 || pm >= c->nclasses || nfr >= 128 || seen[pm]) continue;
+                if (pm < 0 || pm >= c->nclasses || seen[pm]) continue;
                 seen[pm] = 1;
+                if (nfr >= fr_cap) {
+                  fr_cap *= 2;
+                  fr_ci = sp_xrealloc(fr_ci, sizeof(int) * (size_t)fr_cap);
+                  fr_q = sp_xrealloc(fr_q, sizeof(int) * (size_t)fr_cap);
+                  fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
+                }
                 fr_ci[nfr] = pm; fr_q[nfr] = 0; fr_at[nfr] = mat; nfr++;
               } }
             continue;
@@ -24997,7 +25016,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
             if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = top; out[nout++] = m; }
             continue;
           }
-          if (m >= c->nclasses || nfr >= 128) continue;
+          if (m >= c->nclasses) continue;
           if (seen[m]) {
             /* (reached again on a path that ran earlier: walked again with the earlier node) */
             int j = 0;
@@ -25006,8 +25025,15 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
             out_at[j] = top;
           }
           seen[m] = 1;
+          if (nfr >= fr_cap) {
+            fr_cap *= 2;
+            fr_ci = sp_xrealloc(fr_ci, sizeof(int) * (size_t)fr_cap);
+            fr_q = sp_xrealloc(fr_q, sizeof(int) * (size_t)fr_cap);
+            fr_at = sp_xrealloc(fr_at, sizeof(int) * (size_t)fr_cap);
+          }
           fr_ci[nfr] = m; fr_q[nfr] = 0; fr_at[nfr] = top; nfr++;
         }
+        free(fr_ci); free(fr_q); free(fr_at);
         free(seen);
         closed[ci] = out; closed_at[ci] = out_at; nclosed[ci] = nout;
       }

@@ -14307,7 +14307,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   if (!why && mixin > 0 &&
       (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(comp_ntype(c, recv)))) &&
       call_in_def_body(nt, id) &&
-      ((mixin_args_bring_methods(c, id) && !elab_body_mixin_guarded(c, id)) ||
+      (((mixin_args_bring_methods(c, id) || nt_int(nt, id, "body_mixin_declined", 0)) && !elab_body_mixin_guarded(c, id)) ||
        (elab_body_mixin_guarded(c, id) && cplan_definer_value_used(c, id))) &&
       cplan_reachable(c, id)) {
     snprintf(buf, cap, "%s of a module that defines methods, in a method body, is not supported yet "

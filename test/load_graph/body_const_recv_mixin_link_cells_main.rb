@@ -410,3 +410,33 @@ end
 p [:dual_before, DualK.ancestors.include?(DualT)]
 arm_dual
 p [:dual_after, DualK.ancestors.include?(DualT)]
+
+# 19: Direct K.include(D) where D has false conditional include + true conditional prepend of T
+module DualDirT; end
+module DualDirD
+  include DualDirT if ARGV.length == 1
+  prepend DualDirT if ARGV.length == 0
+end
+class DualDirK; end
+def arm_dual_dir
+  DualDirK.include(DualDirD)
+  nil
+end
+p [:dual_dir_before, DualDirK.ancestors.include?(DualDirT)]
+arm_dual_dir
+p [:dual_dir_after, DualDirK.ancestors.include?(DualDirT)]
+
+# 20: Earlier class-body include strictly ahead of def arm + non-overlapping module prepend
+module PriorMod; def prior_v; :prior; end; end
+module NonOvlpPre; def pre_v; :pre; end; end
+module LaterMod; prepend NonOvlpPre; def later_v; :later; end; end
+class OrderHost
+  include PriorMod
+end
+def arm_order
+  OrderHost.include(LaterMod)
+  nil
+end
+p [:order_before, OrderHost.ancestors.take(2)]
+arm_order
+p [:order_after, OrderHost.ancestors.take(4), OrderHost.new.prior_v, OrderHost.new.pre_v, OrderHost.new.later_v]

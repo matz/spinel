@@ -34,3 +34,7 @@
 [:shadow_exc, [true, false, false]]
 [:dual_before, false]
 [:dual_after, true]
+[:dual_dir_before, false]
+[:dual_dir_after, true]
+[:order_before, [OrderHost, PriorMod]]
+[:order_after, [OrderHost, NonOvlpPre, LaterMod, PriorMod], :prior, :pre, :later]

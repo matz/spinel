@@ -16770,7 +16770,7 @@ static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, i
   buf_puts(b, ";\n");
 }
 /* A MultiWriteNode whose value is not an Array literal (a, b = x) (emit_multi_write_stmt's arms, in their order) */
-static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int ln, const int *lefts, int value, const char *vty, int tuple, int rn, const int *rights, const char *rest_var, const char *rest_gvar, int rest_tgt, int *ttr, int *ttk, const MasgnTmps *mt) {
+static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int ln, const int *lefts, int value, const char *vty, int tuple, int rn, const int *rights, const char *rest_var, const char *rest_gvar, LocalVar *rest_glv, int rest_tgt, int *ttr, int *ttk, const MasgnTmps *mt) {
   if (!(!tuple)) return 0;
   char iv_lhs[320]; HolderRef iv_h;   /* an ivar target's home (masgn_ivar_home) */
   /* scalar RHS (`a, b = 1`): the first target takes the value, the rest
@@ -16870,7 +16870,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
        and the rest is empty. */
     if (rest_var || rest_gvar || rest_tgt >= 0) {
       Scope *rsc0 = comp_scope_of(c, id);
-      LocalVar *rlv0 = rest_var ? scope_local(rsc0, rest_var) : rest_gvar ? comp_gvar(c, rest_gvar) : NULL;
+      LocalVar *rlv0 = rest_var ? scope_local(rsc0, rest_var) : rest_glv;
       TyKind rst0 = rlv0 ? rlv0->type : masgn_slot_type(c, id, rest_tgt);
       TyKind rat0 = ty_is_array(rst0) ? rst0 : TY_POLY_ARRAY;
       const char *rk0 = (rat0 == TY_POLY_ARRAY) ? "Poly" : array_kind(rat0);
@@ -17091,7 +17091,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
     }
     if (rest_var || rest_gvar || rest_tgt >= 0) {
       Scope *rscope = comp_scope_of(c, id);
-      LocalVar *rlv = rest_var ? scope_local(rscope, rest_var) : rest_gvar ? comp_gvar(c, rest_gvar) : NULL;
+      LocalVar *rlv = rest_var ? scope_local(rscope, rest_var) : rest_glv;
       TyKind rslot = rlv ? rlv->type : rest_tgt >= 0 ? masgn_slot_type(c, id, rest_tgt) : st;
       if (rest_tgt >= 0 && rslot == TY_UNKNOWN) rslot = st;
       TyKind rest_arr_t = rslot;
@@ -17364,7 +17364,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         if (rest_tgt >= 0) masgn_store(c, id, mt, rest_tgt, rx, TY_POLY_ARRAY, tr, -1, -1, indent, b);
         else {
           emit_indent(b, indent);
-          LocalVar *rg = rest_var ? scope_local(comp_scope_of(c, id), rest_var) : comp_gvar(c, rest_gvar);
+          LocalVar *rg = rest_var ? scope_local(comp_scope_of(c, id), rest_var) : rest_glv;
           if (rest_var) { emit_local_ref(c, id, rest_var, b); buf_puts(b, " = "); }
           else buf_printf(b, "gv_%s = ", rest_gvar);
           masgn_conv(c, id, rg ? rg->type : TY_POLY_ARRAY, TY_POLY_ARRAY, rx, b);
@@ -17560,6 +17560,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
   int rest_nid = nt_ref(nt, id, "rest");
   int rest_inner = -1;
   const char *rest_var = NULL;
+  HolderRef rest_gh = {0};
   const char *rest_gvar = NULL;  /* global variable name (without $) for *$rest */
   int rest_tgt = -1;             /* any other splat target node */
   if (rest_nid >= 0) {
@@ -17574,11 +17575,10 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         /* `*$0 = ...`: the program name has no slot; the collected array
            goes through masgn_store, which raises TypeError for it */
         if (gnm_r && is_program_name_global(gnm_r)) rest_tgt = rest_inner;
-        else {
-          if (gnm_r) rest_gvar = comp_resolve_gvar(c, gnm_r + 1);
-          if (!rest_gvar || !comp_gvar(c, rest_gvar))
-            unsupported(c, id, "multiple assignment: a splat into an untyped global");
-        }
+        else if (holder_of_node(c, rest_inner, &rest_gh))
+          rest_gvar = rest_gh.lv->name;
+        else
+          unsupported(c, id, "multiple assignment: a splat into an untyped global");
       }
       /* any other target -- an instance or class variable, a constant, an
          attribute or an index -- takes the collected array through
@@ -17598,7 +17598,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
   int *ttr = ln > 0 ? alloca(sizeof(int) * (size_t)ln) : NULL;
   int *ttk = ln > 0 ? alloca(sizeof(int) * (size_t)ln) : NULL;
   for (int i = 0; i < ln; i++) masgn_target_tmps(mt, lefts[i], &ttr[i], &ttk[i]);
-  if (emit_multi_write_scalar(c, id, b, indent, nt, ln, lefts, value, vty, tuple, rn, rights, rest_var, rest_gvar, rest_tgt, ttr, ttk, mt)) return 1;
+  if (emit_multi_write_scalar(c, id, b, indent, nt, ln, lefts, value, vty, tuple, rn, rights, rest_var, rest_gvar, rest_gh.lv, rest_tgt, ttr, ttk, mt)) return 1;
   /* A store that can run user code -- the general hash's key hooks, a
      receiver typed at run time, a user `[]=` or writer -- or that
      allocates -- the rest array, a store that copies a String key (#6410), a
@@ -18125,8 +18125,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
   /* build and assign rest (splat) target. A slot that is not a typed
      array -- a poly local or global -- takes an array typed by the
      elements, boxed into it. */
-  LocalVar *rest_slot = rest_var ? scope_local(comp_scope_of(c, id), rest_var)
-                      : rest_gvar ? comp_gvar(c, rest_gvar) : NULL;
+  LocalVar *rest_slot = rest_var ? scope_local(comp_scope_of(c, id), rest_var) : rest_gh.lv;
   if (rest_var || rest_slot || rest_tgt >= 0) {
     int rstart = ln, rend = en - rn;
     if (rend < rstart) rend = rstart;
@@ -18893,6 +18892,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       if (ncb >= 0) { emit_stmt_inner(c, v, b, indent); v = ncb; }
     }
     Scope *cws = comp_scope_of(c, id);
+    int cls_slot = 0;
     /* Ivar write inside instance_eval block: access ivar via receiver pointer. */
     if (cws && cws->class_id < 0 && !cws->is_cmethod && g_ie_class_id >= 0) {
       emit_indent(b, indent);
@@ -18903,7 +18903,9 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     else if (cws && cws->class_id < 0 && !cws->is_cmethod && g_class_body_id >= 0) {
       /* one with no slot (`@a = nil` that nothing reads: a nil-only ivar
          is given none) has nothing to store; its value runs for its effects */
-      if (comp_ivar_index(&c->classes[g_class_body_id], nm) < 0) {
+      HolderRef cbh;
+      holder_ivar(c, id, g_class_body_id, 1, &cbh);
+      if (cbh.idx < 0) {
         if (v >= 0 && nt_kind(nt, v) != NK_NilNode) {
           emit_indent(b, indent);
           buf_puts(b, "(void)(");
@@ -18912,12 +18914,14 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         }
         return 1;
       }
+      cls_slot = 1;
       emit_indent(b, indent);
       buf_printf(b, "civ_%s_%s = ", c->classes[g_class_body_id].name, iv_c(nm + 1));
     }
     /* Top-level method (class_id<0, not cmethod): use Toplevel pseudo-class global. */
     else if (cws && cws->class_id < 0 && !cws->is_cmethod &&
              c->toplevel_class >= 0) {
+      cls_slot = 1;
       emit_indent(b, indent);
       buf_printf(b, "civ_Toplevel_%s = ", iv_c(nm + 1));
     }
@@ -18925,8 +18929,10 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     else if (!cws || (cws->class_id < 0 && !cws->is_cmethod)) { return 1; }
     else {
       emit_indent(b, indent);
-      if (cws && cws->is_cmethod && cws->class_id >= 0)
+      if (cws && cws->is_cmethod && cws->class_id >= 0) {
+        cls_slot = 1;
         buf_printf(b, "civ_%s_%s = ", c->classes[cws->class_id].name, iv_c(nm + 1));
+      }
       else {
         if (cws && cws->class_id >= 0)
           emit_frozen_obj_guard(c, cws->class_id, g_self ? g_self : "self", b);
@@ -18941,10 +18947,11 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     TyKind ivt = TY_INT;
     int ivt_h = 0;
     if (sc >= 0) {
-      int iv = comp_ivar_index(&c->classes[sc], nm);
-      if (iv >= 0) {
-        ivt = c->classes[sc].ivar_types[iv];
-        ivt_h = repr_ivar_is_handle(ivt);
+      HolderRef ivh;
+      holder_ivar(c, id, sc, cls_slot, &ivh);
+      if (ivh.idx >= 0) {
+        ivt = ivh.r.as_ty;
+        ivt_h = ivh.r.handle;
       }
     }
     int ven = 0;
@@ -19218,27 +19225,35 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
        Toplevel pseudo-class global (a bare `self` here is undeclared C) */
     if (sc < 0 && g_class_body_id >= 0) sc = g_class_body_id;
     if (sc < 0 && g_ie_class_id < 0) sc = c->toplevel_class;
+    char ref[300];
+    Scope *cs = comp_scope_of(c, id);
+    int cls_slot = 0;
+    if (cs && cs->is_cmethod && cs->class_id >= 0) {
+      cls_slot = 1;
+      snprintf(ref, sizeof ref, "civ_%s_%s", c->classes[cs->class_id].name, iv_c(nm + 1));
+    }
+    else if (cs && cs->class_id < 0 && !cs->is_cmethod && g_ie_class_id < 0 &&
+             g_class_body_id >= 0) {
+      cls_slot = 1;
+      snprintf(ref, sizeof ref, "civ_%s_%s", c->classes[g_class_body_id].name, iv_c(nm + 1));
+    }
+    else if (cs && cs->class_id < 0 && !cs->is_cmethod && g_ie_class_id < 0 &&
+             c->toplevel_class >= 0) {
+      cls_slot = 1;
+      snprintf(ref, sizeof ref, "civ_Toplevel_%s", iv_c(nm + 1));
+    }
+    else
+      snprintf(ref, sizeof ref, "%s%siv_%s", g_self, g_self_deref, iv_c(nm + 1));
     TyKind vt = TY_UNKNOWN;
     int vt_h = 0;
     if (sc >= 0) {
-      int iv = comp_ivar_index(&c->classes[sc], nm);
-      if (iv >= 0) {
-        vt = c->classes[sc].ivar_types[iv];
-        vt_h = repr_ivar_is_handle(vt);
+      HolderRef ivh;
+      holder_ivar(c, id, sc, cls_slot, &ivh);
+      if (ivh.idx >= 0) {
+        vt = ivh.r.as_ty;
+        vt_h = ivh.r.handle;
       }
     }
-    char ref[300];
-    Scope *cs = comp_scope_of(c, id);
-    if (cs && cs->is_cmethod && cs->class_id >= 0)
-      snprintf(ref, sizeof ref, "civ_%s_%s", c->classes[cs->class_id].name, iv_c(nm + 1));
-    else if (cs && cs->class_id < 0 && !cs->is_cmethod && g_ie_class_id < 0 &&
-             g_class_body_id >= 0)
-      snprintf(ref, sizeof ref, "civ_%s_%s", c->classes[g_class_body_id].name, iv_c(nm + 1));
-    else if (cs && cs->class_id < 0 && !cs->is_cmethod && g_ie_class_id < 0 &&
-             c->toplevel_class >= 0)
-      snprintf(ref, sizeof ref, "civ_Toplevel_%s", iv_c(nm + 1));
-    else
-      snprintf(ref, sizeof ref, "%s%siv_%s", g_self, g_self_deref, iv_c(nm + 1));
     emit_indent(b, indent);
     /* An op-assign is a write, so a frozen receiver refuses it the way a plain
        `@x = v` does: `c.freeze; c.bump` was changing the ivar (#3736). */
@@ -20252,9 +20267,9 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     const char *nm = key_name(c, id);
     int isg = ty_k == NK_GlobalVariableWriteNode;
     const char *pfx = isg ? "gv" : "cst";
-    const char *raw_key = isg ? nm + 1 : const_key_at(c, id);
-    const char *key = isg ? comp_resolve_gvar(c, raw_key) : raw_key;
-    LocalVar *lv = isg ? comp_gvar(c, key) : comp_const(c, key);
+    HolderRef h;
+    LocalVar *lv = holder_of_node_in(c, id, g_class_body_id, &h) ? h.lv : NULL;
+    const char *key = lv ? lv->name : NULL;
     int v = nt_ref(nt, id, "value");
     if (!lv || (!isg && lv->type == TY_UNKNOWN)) {
       /* The struct-def constant itself (`Foo = Struct.new(...) do ... end`,
@@ -20316,7 +20331,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     buf_printf(b, "%s_%s = ", pfx, key);
     /* a global or a constant holding the shared handle
        takes an alias's handle, or a fresh one (#6765) */
-    if (repr_of_slot(c, lv).handle) {
+    if (h.r.handle) {
       if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
       else emit_strbuf_value(c, v, b);
       buf_puts(b, ";\n");
@@ -20347,8 +20362,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (oint_kind(lv->type) && !gvar_is_oint(c, lv) && node_may_be_nil(c, v))
       refuse_nil_store(c, v, lv->type, "a global variable write");
     else if (!emit_named_slot_container(c, v, lv, b)) {
-      Repr lvr = repr_of_slot(c, lv);
-      emit_coerce_h(c, v, lvr.as_ty, lvr.handle, CO_HOLD, isg ? "a global variable write" : "a constant write", b);
+      emit_coerce_h(c, v, h.r.as_ty, h.r.handle, CO_HOLD, isg ? "a global variable write" : "a constant write", b);
     }
     buf_puts(b, ";\n");
     if (!isg && lv->init_guarded) {
@@ -20382,24 +20396,26 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
        constant must already be typed (registered by analysis), like the
        operator/or/and path-write forms. */
     int tgt = nt_ref(nt, id, "target");
-    const char *nm = tgt >= 0 ? const_key_at(c, tgt) : NULL;
     /* `A::B = Class.new do ... end`: the class the record holds for the
        write, made there (emit_builder_write) */
     if (elab_builder_class(c, id) >= 0) {
       emit_builder_write(c, id, b, indent);
       return 1;
     }
-    LocalVar *cv = nm ? comp_const(c, nm) : NULL;
-    if (!cv || cv->type == TY_UNKNOWN) { unsupported(c, id, "constant path write"); return 1; }
+    HolderRef ch;
+    if (!holder_of_node_in(c, id, g_class_body_id, &ch) || ch.lv->type == TY_UNKNOWN) {
+      unsupported(c, id, "constant path write"); return 1;
+    }
+    LocalVar *cv = ch.lv;
+    const char *nm = cv->name;
     int v = nt_ref(nt, id, "value");
     int crecv = nt_ref(nt, tgt, "parent");
     int recv_t = cpath_recv_dynamic(c, crecv, cv->type == TY_CLASS) ? emit_cpath_recv_hold(c, crecv) : -1;
     /* with a receiver to check, the value waits in a temp until it has been */
     int val_t = recv_t >= 0 ? ++g_tmp : -1;
     emit_indent(b, indent);
-    Repr cvr = repr_of_slot(c, cv);
-    TyKind cvt = cvr.as_ty;
-    int cvt_h = cvr.handle;
+    TyKind cvt = ch.r.as_ty;
+    int cvt_h = ch.r.handle;
     /* (a String held of either face, converted at the constant write below) */
     if (val_t >= 0 && cvt_h) buf_printf(b, "__auto_type _t%d = ", val_t);
     else if (val_t >= 0) { emit_ctype(c, cvt, b); buf_printf(b, " _t%d = ", val_t); }
@@ -20428,9 +20444,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
   if (ty_k == NK_ConstantPathOperatorWriteNode || ty_k == NK_ConstantOperatorWriteNode) {
     int path = ty_k == NK_ConstantPathOperatorWriteNode;
     int tgt = path ? nt_ref(nt, id, "target") : id;
-    const char *nm = tgt >= 0 ? const_key_at(c, tgt) : NULL;
-    LocalVar *cv = nm ? comp_const(c, nm) : NULL;
-    if (!cv) { if (path) unsupported(c, id, "constant path operator write"); return 1; }
+    HolderRef ch;
+    if (!holder_of_node_in(c, id, g_class_body_id, &ch)) { if (path) unsupported(c, id, "constant path operator write"); return 1; }
+    LocalVar *cv = ch.lv;
+    const char *nm = cv->name;
     const char *op = nt_str(nt, id, "binary_operator");
     int v = nt_ref(nt, id, "value");
     /* the read it starts with raises while the constant is unset */
@@ -20440,11 +20457,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     }
     emit_indent(b, indent);
     char cslot[256]; snprintf(cslot, sizeof cslot, "cst_%s", nm);
-    Repr cvr = repr_of_slot(c, cv);
-    TyKind cvt = cvr.as_ty;
+    TyKind cvt = ch.r.as_ty;
     /* (a String constant holds the handle; `+=` makes a new String, whose
        handle it then holds) */
-    if (cvr.handle && op && sp_streq(op, "+")) {
+    if (ch.r.handle && op && sp_streq(op, "+")) {
       char cref[300]; snprintf(cref, sizeof cref, "SP_STR_B(cst_%s)", nm);
       buf_printf(b, "cst_%s = SP_STR_HDL(", nm);
       emit_str_op_assign_concat(c, cref, v, b); buf_puts(b, ");\n");
@@ -20465,9 +20481,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
   if (nt_kind(nt, id) == NK_ConstantPathOrWriteNode || nt_kind(nt, id) == NK_ConstantPathAndWriteNode) {
     int is_or = nt_kind(nt, id) == NK_ConstantPathOrWriteNode;
     int tgt = nt_ref(nt, id, "target");
-    const char *nm = tgt >= 0 ? const_key_at(c, tgt) : NULL;
-    LocalVar *cv = nm ? comp_const(c, nm) : NULL;
-    if (!cv) { unsupported(c, id, "constant path or/and write"); return 1; }
+    HolderRef ch;
+    if (!holder_of_node_in(c, id, g_class_body_id, &ch)) { unsupported(c, id, "constant path or/and write"); return 1; }
+    LocalVar *cv = ch.lv;
+    const char *nm = cv->name;
     int v = nt_ref(nt, id, "value");
     /* Both assignments resolve the parent before testing the child's slot
        or running the right-hand side, even when ||= finds no child. */
@@ -20491,8 +20508,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       /* ||= on one that is not assigned yet assigns */
       if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
       buf_printf(b, "cst_%s = ", nm);
-      Repr cvr = repr_of_slot(c, cv);
-      emit_coerce_h(c, v, cvr.as_ty, cvr.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
+      emit_coerce_h(c, v, ch.r.as_ty, ch.r.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
     }
     /* ||= on an always-truthy constant: no-op */
     emit_const_flag_set(cv, nm, b, indent);
@@ -20924,13 +20940,17 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
        plain write reads it */
     if (ie_class_of(c, id) >= 0) sc2 = ie_class_of(c, id);
     else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_ie_class_id >= 0) sc2 = g_ie_class_id;
+    int cls_slot2 = ie_class_of(c, id) >= 0 ? 0 :
+                    (cws2 && cws2->is_cmethod && cws2->class_id >= 0) ||
+                    (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_ie_class_id < 0 && (g_class_body_id >= 0 || sc2 >= 0));
     TyKind ivt2 = TY_UNKNOWN;
     int ivt2_h = 0;
     if (sc2 >= 0) {
-      int iv2 = comp_ivar_index(&c->classes[sc2], nm);
-      if (iv2 >= 0) {
-        ivt2 = c->classes[sc2].ivar_types[iv2];
-        ivt2_h = repr_ivar_is_handle(ivt2);
+      HolderRef ivh2;
+      holder_ivar(c, id, sc2, cls_slot2, &ivh2);
+      if (ivh2.idx >= 0) {
+        ivt2 = ivh2.r.as_ty;
+        ivt2_h = ivh2.r.handle;
       }
       /* an ivar only nil is written to has no slot, here or below: it is
          nil, so `||=` runs its value (a frozen receiver refusing the write)
@@ -21993,14 +22013,14 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
               g_class_body_id < 0 ? c->toplevel_class : -1;
     if ((plain9 || cmeth9 || tl9 >= 0) && inm9) {
       int icls9 = tl9 >= 0 ? tl9 : ics9->class_id;
-      int iidx9 = comp_ivar_index(&c->classes[icls9], inm9);
-      TyKind it9 = iidx9 >= 0 ? c->classes[icls9].ivar_types[iidx9] : TY_UNKNOWN;
+      HolderRef h9;
+      holder_ivar(c, id, icls9, cmeth9 || tl9 >= 0, &h9);
+      int iidx9 = h9.idx;
+      TyKind it9 = h9.r.as_ty;
       if (iidx9 >= 0 && tail_slot_reaches_ret(c, it9)) {
         emit_stmt(c, id, b, indent);
         emit_indent(b, indent); emit_tail_lead(b);
         Buf islot9; memset(&islot9, 0, sizeof islot9);
-        HolderRef h9;
-        holder_ivar(c, id, icls9, cmeth9 || tl9 >= 0, &h9);
         holder_slot_buf(c, &h9, &islot9);
         /* a class-level / toplevel static is an oint, and so is an instance
            field read beside its nil bit: boxed as one, read as its value
@@ -22113,13 +22133,13 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   /* A tail CONSTANT write (a block's `{ A = v }`) answers the constant
      after the write, where the value form does (comp_const_write_valued) */
   if (k == NK_ConstantWriteNode) {
-    const char *cn9 = const_key_at(c, id);
-    LocalVar *cv9 = cn9 ? comp_const(c, cn9) : NULL;
+    HolderRef h9;
+    LocalVar *cv9 = holder_of_node(c, id, &h9) ? h9.lv : NULL;
     TyKind ct9 = cv9 ? cv9->type : TY_UNKNOWN;
     if (comp_const_write_valued(cv9) && tail_slot_reaches_ret(c, ct9)) {
       emit_stmt(c, id, b, indent);
       Buf ref = {0};
-      buf_printf(&ref, "cst_%s", cn9);
+      buf_printf(&ref, "cst_%s", cv9->name);
       emit_indent(b, indent); emit_tail_lead(b);
       emit_tail_slot(c, ct9, ref.p, b, id);
       free(ref.p);

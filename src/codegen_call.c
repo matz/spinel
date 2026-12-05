@@ -14003,25 +14003,12 @@ static TyKind write_slot_ty_of(Compiler *c, int id, NodeKind kind) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, kind, w) {
     if (nt_ref(nt, w, "value") != id) continue;
-    const char *vn = nt_str(nt, w, "name");
-    if (!vn) return TY_UNKNOWN;
-    if (kind == NK_GlobalVariableOrWriteNode) {
-      const char *rn = comp_resolve_gvar(c, vn + 1);
-      LocalVar *gv = rn ? comp_gvar(c, rn) : NULL;
-      return gv ? gv->type : TY_UNKNOWN;
+    if (kind == NK_InstanceVariableWriteNode || kind == NK_InstanceVariableOrWriteNode) {
+      Scope *ws = comp_scope_of(c, w);
+      if (!ws || ws->class_id < 0) return TY_UNKNOWN;
     }
-    Scope *ws = comp_scope_of(c, w);
-    int cid = ws ? ws->class_id : -1;
-    if (kind == NK_ClassVariableOrWriteNode) {
-      cid = holder_cvar_owner(c, w, vn, holder_cbody(c, w));
-      if (cid < 0) return TY_UNKNOWN;
-      int idx = comp_cvar_index(&c->classes[cid], vn);
-      return idx >= 0 ? c->classes[cid].cvar_types[idx] : TY_UNKNOWN;
-    }
-    if (cid < 0) return TY_UNKNOWN;
-    ClassInfo *ci = &c->classes[cid];
-    int idx = comp_ivar_index(ci, vn);
-    return idx >= 0 ? ci->ivar_types[idx] : TY_UNKNOWN;
+    HolderRef h;
+    return holder_of_node(c, w, &h) ? h.r.as_ty : TY_UNKNOWN;
   }
   return TY_UNKNOWN;
 }

@@ -3506,6 +3506,20 @@ int user_defines_calls_super(Compiler *c, const char *name) {
   return 0;
 }
 
+/* Does a plain program class (no builtin ancestor, not a module) define instance method `name`? Its calls to the
+   name go to that class's method, which a poly call's builtin shortcut would skip. */
+int user_plain_class_defines(Compiler *c, const char *name) {
+  if (!name) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->def_node < 0 || sc->is_cmethod || !sc->name || !sp_streq(sc->name, name)) continue;
+    int k = sc->class_id, core = 0;
+    for (int ck = 0; ck < CORE_N && k >= 0 && !core; ck++) core = comp_core_class(c, ck) == k;
+    if (k >= 0 && k < c->nclasses && !core && !comp_class_is_module(c, &c->classes[k]) && comp_plain_class(c, k)) return 1;
+  }
+  return 0;
+}
+
 int user_defines_or_reads(Compiler *c, const char *name) {
   if (comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
   if (g_poly_builtin_arm) return 0;

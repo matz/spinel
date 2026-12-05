@@ -1,0 +1,39 @@
+#<data P x=5, y=2>
+ArgumentError: unknown keyword: :zz
+#<data P x=1, y=7>
+tick 3
+tick 4
+#<data P x=3, y=4>
+#<data P x=8, y=9>
+#<data P x=1, y=10>
+tick 5
+TypeError: nil is not a symbol nor a string
+tick 5
+TypeError: 42 is not a symbol nor a string
+tick 5
+ArgumentError: unknown keyword: :zz
+tick x
+tick v
+#<data P x=:v, y=2>
+#<data P x=2, y=2>
+#<data P x=1, y=2>
+tock 6
+tock 7
+TypeError: nil is not a symbol nor a string
+tock 8
+tock 9
+TypeError: nil is not a symbol nor a string
+ArgumentError: unknown keywords: :z, "s"
+ArgumentError: unknown keyword: "zz"
+ArgumentError: unknown keyword: "zz"
+ArgumentError: unknown keywords: "z", :z
+ArgumentError: unknown keywords: "a b", :"c d"
+tick 10
+tick 11
+TypeError: nil is not a symbol nor a string
+tick 12
+tick 13
+TypeError: nil is not a symbol nor a string
+#<data P x=1, y=2>
+#<data P x=1, y=2>
+#<data P x=1, y=3>

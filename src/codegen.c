@@ -24202,16 +24202,16 @@ static int anc_plain_mixin_of(Compiler *c, const LrMixin *mx, int nmx, int kind,
    never truncate into unconditional ancestry. */
 static char *anc_prep_brings_guard_rec(Compiler *c, int d, int m, int **incs, const int *nincs,
                                        int **preps, const int *npreps, char ***pg, char ***g,
-                                       unsigned char *state, signed char *mhit, char **mgrd, int *hit) {
+                                       unsigned char *state, signed char *mhit, char **mgrd, int *hit, int *saw_busy) {
   if (d < 0 || d >= c->nclasses) return NULL;
-  if (state[d] == 1) return NULL;
+  if (state[d] == 1) { if (saw_busy) *saw_busy = 1; return NULL; }
   if (state[d] == 2) {
     if (mhit[d]) *hit = 1;
     return mgrd[d] ? sp_xstrdup(mgrd[d]) : NULL;
   }
   state[d] = 1;
   char *acc = NULL;
-  int any = 0;
+  int any = 0, local_busy = 0;
   for (int j = 0; j < npreps[d]; j++) {
     int p = preps[d][j];
     if (p < 0 || p >= c->nclasses || p == d) continue;
@@ -24221,8 +24221,17 @@ static char *anc_prep_brings_guard_rec(Compiler *c, int d, int m, int **incs, co
     if (!sub_hit) {
       for (int r = 0; r < nincs[p]; r++)
         if (incs[p][r] == m) { sub_hit = 1; inner = g[p] && g[p][r] ? sp_xstrdup(g[p][r]) : NULL; break; }
+      if (!(sub_hit && !inner)) {
+        int prep_hit = 0;
+        char *prep_inner = anc_prep_brings_guard_rec(c, p, m, incs, nincs, preps, npreps, pg, g, state, mhit, mgrd, &prep_hit, &local_busy);
+        if (prep_hit) {
+          if (!sub_hit) { sub_hit = 1; inner = prep_inner; }
+          else if (!prep_inner) { free(inner); inner = NULL; }
+          else { inner = anc_guard_or(inner, prep_inner); free(prep_inner); }
+        }
+        else free(prep_inner);
+      }
     }
-    if (!sub_hit) inner = anc_prep_brings_guard_rec(c, p, m, incs, nincs, preps, npreps, pg, g, state, mhit, mgrd, &sub_hit);
     if (!sub_hit) continue;
     char *t = anc_guard_and(own, inner);
     free(inner);
@@ -24231,10 +24240,17 @@ static char *anc_prep_brings_guard_rec(Compiler *c, int d, int m, int **incs, co
     acc = acc ? anc_guard_or(acc, t) : sp_xstrdup(t);
     free(t);
   }
+  if (any) *hit = 1;
+  /* A partial result that encountered an active cycle node depends on the
+     current stack and must not be cached as final for other search contexts. */
+  if (local_busy && !(any && !acc)) {
+    state[d] = 0;
+    if (saw_busy) *saw_busy = 1;
+    return acc;
+  }
   state[d] = 2;
   mhit[d] = (signed char)any;
   mgrd[d] = acc;
-  if (any) *hit = 1;
   return acc ? sp_xstrdup(acc) : NULL;
 }
 static char *anc_prep_brings_guard(Compiler *c, int d, int m, int **incs, const int *nincs,
@@ -24243,7 +24259,8 @@ static char *anc_prep_brings_guard(Compiler *c, int d, int m, int **incs, const 
   unsigned char *state = sp_xcalloc((size_t)c->nclasses, 1);
   signed char *mhit = sp_xcalloc((size_t)c->nclasses, 1);
   char **mgrd = sp_xcalloc((size_t)c->nclasses, sizeof(char *));
-  char *res = anc_prep_brings_guard_rec(c, d, m, incs, nincs, preps, npreps, pg, g, state, mhit, mgrd, hit);
+  int saw_busy = 0;
+  char *res = anc_prep_brings_guard_rec(c, d, m, incs, nincs, preps, npreps, pg, g, state, mhit, mgrd, hit, &saw_busy);
   for (int i = 0; i < c->nclasses; i++) free(mgrd[i]);
   free(mgrd);
   free(mhit);

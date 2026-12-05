@@ -32,3 +32,5 @@
 [:dp_before, false, false, false, [false, false]]
 [:dp_after, true, true, true, [true, false]]
 [:shadow_exc, [true, false, false]]
+[:dual_before, false]
+[:dual_after, true]

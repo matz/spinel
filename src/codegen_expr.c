@@ -6922,8 +6922,21 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
      body's own typing reads self as the defining class: the standalone
      function takes `sp_Parent *self`. A value use of self (a temp, a local,
      an argument) is a Parent slot, so spell the upcast C needs (#6769). */
-  if (g_emitting_class_id >= 0 && g_self_deref && sp_streq(g_self_deref, "->"))
+  if (g_emitting_class_id >= 0 && g_self_deref && sp_streq(g_self_deref, "->")) {
+    /* a method of Object (or another class whose self is boxed) emitted for
+       a class below it, the node typed boxed: self there is the class's
+       pointer, boxed where the node is a boxed value */
+    const Scope *hs = comp_scope_of(c, id);
+    const ClassInfo *ec = &c->classes[g_emitting_class_id];
+    if (hs && hs->class_id >= 0 && hs->class_id != g_emitting_class_id && !hs->is_cmethod &&
+        repr_self_boxed(c, (int)(hs - c->scopes)) && !comp_class_is_module(c, ec) &&
+        !is_builtin_reopen(ec->name) && !is_object_root(ec->name) &&
+        repr_of(c, id).kind == RK_BOXED && comp_ntype(c, id) == TY_POLY) {
+      emit_boxed_text(c, ty_object(g_emitting_class_id), g_self, b);
+      return;
+    }
     emit_obj_upcast_prefix(c, repr_as_ty(c, id), ty_object(g_emitting_class_id), b);
+  }
   buf_puts(b, g_self); return;   /* self is the object reference (pointer) */
 }
 

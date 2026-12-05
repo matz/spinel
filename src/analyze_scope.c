@@ -4923,26 +4923,16 @@ void register_structs(Compiler *c) {
       if (is_recv || !is_write_value) {
         char an[48];
         snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
-        /* `Ns::S = Struct.new(:a)`: the path write names the class when it
-           runs (emit_const_target_class_name), as `S = Struct.new(:a)`
-           names it, so the class takes a name once written */
-        if (!is_recv && p >= 0 && pk == NK_ConstantPathWriteNode && nt_ref(nt, p, "value") == id)
-          nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
-        /* ...and so does a constant's write the call is a branch of the value
-           of (`S = k.new(:x)` with k a Class value that may be Struct, split
-           on it): the write names the class it holds when it runs */
-        else if (!is_recv) {
-          for (int a = p, d = 0; a >= 0 && d < 16; a = par[a], d++) {
-            NodeKind ak = nt_kind(nt, a);
-            if (ak == NK_ConstantWriteNode || ak == NK_ConstantPathWriteNode) {
+        /* `Ns::S = Struct.new(:a)` or a branch of a constant's write
+           (`S = k.new(:x)` with k a Class value that may be Struct, split on
+           it): the write names the class it holds when it runs. */
+        if (!is_recv) {
+          VpUp up;
+          if (vp_climb(nt, par, id, VPS_ALL | VP_AND_LEFT, &up) == VPU_ENDED && up.parent >= 0) {
+            NodeKind ak = nt_kind(nt, up.parent);
+            if ((ak == NK_ConstantWriteNode || ak == NK_ConstantPathWriteNode) &&
+                nt_ref(nt, up.parent, "value") == up.node)
               nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
-              break;
-            }
-            /* (through the value positions alone: a branch, parentheses, a
-               statement list's last, `||` and `&&`) */
-            if (ak != NK_IfNode && ak != NK_UnlessNode && ak != NK_ElseNode && ak != NK_ParenthesesNode &&
-                ak != NK_StatementsNode && ak != NK_OrNode && ak != NK_AndNode && ak != NK_CaseNode &&
-                ak != NK_WhenNode && ak != NK_BeginNode) break;
           }
         }
         ClassInfo *cls = comp_class_new(c, an, id);

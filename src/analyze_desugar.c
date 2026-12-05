@@ -11350,48 +11350,41 @@ int desugar_dynamic_send(Compiler *c) {
    pointer), which a receiver temp keeps the guards of and a local does not.
    Answers 0 for a receiver that is only a variable, self, a constant or a
    literal, which needs no local. *runs is set when code runs. */
-static int dsend_recv_local_ok(Compiler *c, const NodeTable *nt, int n, int *runs) {
-  if (n < 0) return 0;
-  switch (nt_kind(nt, n)) {
+typedef struct { Compiler *c; const NodeTable *nt; int root, *runs, ok; } DsendLocalOk;
+static int dsend_recv_local_ok_leaf(const VpLeaf *lf, void *ud) {
+  DsendLocalOk *w = ud;
+  if (lf->kind != VPK_EXPR) { w->ok = 0; return 1; }
+  if (lf->cond_depth > 0 || lf->node != w->root) *w->runs = 1;
+  int n = lf->node;
+  switch (nt_kind(w->nt, n)) {
   case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode:
   case NK_ClassVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_SelfNode:
   case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode: case NK_NilNode:
   case NK_TrueNode: case NK_FalseNode:
-    return 1;
+    return 0;
   case NK_CallNode: {
-    const char *nm = nt_str(nt, n, "name");
-    *runs = 1;
+    const char *nm = nt_str(w->nt, n, "name");
+    *w->runs = 1;
     /* (`klass.new` on a class value only the run time knows has no
        target: its arms then each held their own `klass.new`, and a String
        mutator arm's handle step for it ran ahead of the dispatch. A `new`
        answers an object; a program's own `new` that answers a typed
        container's miss puts a nil in the local, whose arms answer for nil,
        as test/dsend_class_value_new_recv.rb checks) */
-    return nm && (call_target(c, n, -1, nm, CT_TOP, NULL) >= 0 || sp_streq(nm, "new"));
+    if (nm && (call_target(w->c, n, -1, nm, CT_TOP, NULL) >= 0 || sp_streq(nm, "new"))) return 0;
+    break;
   }
-  case NK_ParenthesesNode: case NK_StatementsNode: {
-    int body = nt_kind(nt, n) == NK_ParenthesesNode ? nt_ref(nt, n, "body") : n;
-    if (body < 0) return 0;
-    if (nt_kind(nt, body) != NK_StatementsNode) return dsend_recv_local_ok(c, nt, body, runs);
-    int bn = 0;
-    const int *bv = nt_arr(nt, body, "body", &bn);
-    *runs = 1;
-    return bn > 0 && dsend_recv_local_ok(c, nt, bv[bn - 1], runs);
-  }
-  case NK_IfNode: case NK_UnlessNode: {
-    int els = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
-    int st = nt_ref(nt, n, "statements");
-    *runs = 1;
-    if (els < 0 || st < 0) return 0;
-    if (nt_kind(nt, els) == NK_ElseNode) els = nt_ref(nt, els, "statements");
-    return dsend_recv_local_ok(c, nt, st, runs) && dsend_recv_local_ok(c, nt, els, runs);
-  }
-  case NK_AndNode: case NK_OrNode:
-    *runs = 1;
-    return dsend_recv_local_ok(c, nt, nt_ref(nt, n, "left"), runs) && dsend_recv_local_ok(c, nt, nt_ref(nt, n, "right"), runs);
   default:
-    return 0;
+    break;
   }
+  w->ok = 0;
+  return 1;
+}
+static int dsend_recv_local_ok(Compiler *c, const NodeTable *nt, int n, int *runs) {
+  if (n < 0) return 0;
+  DsendLocalOk w = { c, nt, n, runs, 1 };
+  for_each_value_position(nt, n, VPS_ALL | VP_AND_LEFT, dsend_recv_local_ok_leaf, &w);
+  return w.ok;
 }
 
 /* Does a send's receiver take its value, through the locals and the joins it
@@ -11400,6 +11393,12 @@ static int dsend_recv_local_ok(Compiler *c, const NodeTable *nt, int n, int *run
    method not yet typed)? The type asked here, ahead of the fixpoint, then
    names only the kinds known so far (Integer), not the class the other
    value has. */
+static int dsend_recv_unsettled(Compiler *c, int n, int depth);
+typedef struct { Compiler *c; int root, depth; } DsendUnsettled;
+static int dsend_recv_unsettled_leaf(const VpLeaf *lf, void *ud) {
+  DsendUnsettled *w = ud;
+  return lf->kind == VPK_EXPR && lf->node != w->root && dsend_recv_unsettled(w->c, lf->node, w->depth + 1);
+}
 static int dsend_recv_unsettled(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   if (n < 0 || depth > 8) return 0;
@@ -11410,8 +11409,10 @@ static int dsend_recv_unsettled(Compiler *c, int n, int depth) {
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, n, "name");
     Scope *sc = comp_scope_of(c, n);
-    if (!nm) return 0;
-    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (!sc || !nm) return 0;
+    int si = (int)(sc - c->scopes);
+    for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
       const char *wn = nt_str(nt, w, "name");
       if (wn && sp_streq(wn, nm) && comp_scope_of(c, w) == sc &&
           dsend_recv_unsettled(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
@@ -11423,21 +11424,12 @@ static int dsend_recv_unsettled(Compiler *c, int n, int depth) {
     for (int i = 0; i < en; i++) if (dsend_recv_unsettled(c, ev[i], depth + 1)) return 1;
     return 0;
   }
-  case NK_ParenthesesNode: case NK_StatementsNode: {
-    int body = nt_kind(nt, n) == NK_ParenthesesNode ? nt_ref(nt, n, "body") : n;
-    if (body < 0) return 0;
-    if (nt_kind(nt, body) != NK_StatementsNode) return dsend_recv_unsettled(c, body, depth + 1);
-    int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
-    return bn > 0 && dsend_recv_unsettled(c, bv[bn - 1], depth + 1);
+  case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
+  case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
+  case NK_AndNode: case NK_OrNode: {
+    DsendUnsettled w = { c, n, depth };
+    return for_each_value_position(nt, n, VPS_ALL | VP_AND_LEFT, dsend_recv_unsettled_leaf, &w);
   }
-  case NK_IfNode: case NK_UnlessNode: {
-    int els = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
-    if (els >= 0 && nt_kind(nt, els) == NK_ElseNode) els = nt_ref(nt, els, "statements");
-    return dsend_recv_unsettled(c, nt_ref(nt, n, "statements"), depth + 1) || dsend_recv_unsettled(c, els, depth + 1);
-  }
-  case NK_AndNode: case NK_OrNode:
-    return dsend_recv_unsettled(c, nt_ref(nt, n, "left"), depth + 1) ||
-           dsend_recv_unsettled(c, nt_ref(nt, n, "right"), depth + 1);
   case NK_CallNode: {
     /* an element read of an Array the program writes out (`[w, 1][0]`) */
     const char *nm = nt_str(nt, n, "name");
@@ -35907,7 +35899,8 @@ static int mm_value_may_be_nil(Compiler *c, int n, int depth) {
     if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return 0;
     return mm_body_may_be_nil(c, nt_ref(nt, c->scopes[mi].def_node, "body"), depth + 1);
   }
-  if (k == NK_ParenthesesNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_BeginNode ||
+  if (k == NK_ParenthesesNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode ||
+      k == NK_CaseMatchNode || k == NK_BeginNode || k == NK_RescueModifierNode ||
       k == NK_OrNode || k == NK_AndNode || k == NK_StatementsNode)
     return mm_body_may_be_nil(c, n, depth);
   return 0;

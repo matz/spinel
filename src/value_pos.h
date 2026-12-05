@@ -90,9 +90,6 @@ enum {
      positions of `e`. Off, the write is a leaf. An operator write (`x += e`)
      answers the operator's result and is always a leaf. */
   VP_WRITES = 1u << 5,
-  /* a case/in without an else yields VPK_NIL (CRuby raises instead). Off, it
-     yields nothing for the missing else. */
-  VP_CASE_IN_RAISE_NIL = 1u << 6,
   /* an `a || b` or `a && b` that is walked (VPS_LOGIC) is also yielded as a
      leaf of its own, standing for the whole expression, before its operands:
      for a caller that judges the type the expression has as a whole as well
@@ -105,8 +102,7 @@ enum {
   VP_PAREN_ONE = 1u << 18,
 
   /* The shapes the walk sees through; a shape that is off is a leaf. No bit
-     at all means every shape. A walker passes the subset it handled before it
-     moved here, so that moving it changes no generated code. */
+     at all means every shape (VPS_ALL); VPS_NONE walks wrappers only. */
   VPS_IF = 1u << 8,           /* if, elsif, else, and the ternary */
   VPS_UNLESS = 1u << 9,
   VPS_CASE = 1u << 10,        /* case/when */
@@ -125,7 +121,7 @@ enum {
 
 /* Everything on: what --dump-value-positions walks with. */
 #define VP_ALL_FLAGS (VP_FOLLOW_RETURN | VP_FOLLOW_NEXT | VP_FOLLOW_BREAK | VP_AND_LEFT | \
-                      VP_BEGIN_BOTH | VP_WRITES | VP_CASE_IN_RAISE_NIL | VPS_ALL)
+                      VP_BEGIN_BOTH | VP_WRITES | VPS_ALL)
 
 /* Calls fn on each value position of root in source order, depth first (the
    `ensure` clause is never one). Answers the first nonzero fn answered, else 0. */

@@ -19451,7 +19451,7 @@ static int oa_unvalued_leaf(const VpLeaf *leaf, void *ud) {
    The branches are the value positions of an if, an unless, an elsif and an
    else. */
 static int oa_branches_all_valued(const NodeTable *nt, int v) {
-  return v >= 0 && !for_each_value_position(nt, v, VPS_IF | VPS_UNLESS, oa_unvalued_leaf, (void *)nt);
+  return v >= 0 && !for_each_value_position(nt, v, VPS_ALL, oa_unvalued_leaf, (void *)nt);
 }
 
 /* Classify one value flowing into slot S: an object or int-array literal is
@@ -20180,18 +20180,21 @@ static char *oa_walk_disc(Compiler *c, int nc) {
   for (int s = 0; s < c->nscopes; s++) if (tail[s] >= 0 && m_read[s]) tail_read[tail[s]] = 1;
   for (int s = 0; s < c->nscopes; s++)
     if (tail[s] >= 0 && !tail_read[tail[s]]) walk_disc[tail[s]] = 1;
-  /* a call ending a branch of an if, unless or case is that conditional's
-     value, so it is thrown away where the conditional is: climbed through
-     the branches and the statement lists they sit in, it takes the mark of
-     any node on the way (`if c; a.each { }; end; nil` reads no walk's
-     value, nor does `a.each { } if c` ending a loop body). Each step is a
-     node whose value is the call's; a write is no step, it keeps the value */
+  /* a call ending a branch of a conditional, case, begin/rescue or the right
+     of `&&`/`||` is that expression's value, so it is thrown away where the
+     expression is: climbed through value edges, it takes the mark of any
+     node on the way (`if c; a.each { }; end; nil` reads no walk's value, nor
+     does `a.each { } if c` ending a loop body). A write is no step (it keeps
+     the value), and the left of `||` or `&&` stops the climb because it is
+     tested for truthiness. */
   for (int id = 0; id < nt->count && id < nc && par; id++) {
     if (walk_disc[id] || nt_kind(nt, id) != NK_CallNode) continue;
     int cur = id;
     for (int budget = nt->count; budget > 0 && !walk_disc[id]; budget--) {
       int p = par[cur];
-      if (p < 0 || !vp_is_value_edge(nt, p, cur, VPS_IF | VPS_UNLESS | VPS_CASE)) break;
+      if (p < 0 || !vp_is_value_edge(nt, p, cur, VPS_ALL)) break;
+      if ((nt_kind(nt, p) == NK_OrNode || nt_kind(nt, p) == NK_AndNode) &&
+          cur == nt_ref(nt, p, "left")) break;
       cur = p;
       if (cur < nc && walk_disc[cur]) walk_disc[id] = 1;
     }
@@ -24146,7 +24149,7 @@ static int ekh_lit_leaf(const VpLeaf *lf, void *ud) {
 }
 static int ekh_value_literals(const NodeTable *nt, int recv, int *lits, int cap) {
   EkhLits a = { nt, lits, 0, cap };
-  if (for_each_value_position(nt, recv, VPS_IF | VPS_UNLESS | VPS_CASE, ekh_lit_leaf, &a)) return 0;
+  if (for_each_value_position(nt, recv, VPS_ALL, ekh_lit_leaf, &a)) return 0;
   return a.n;
 }
 /* The calls with a literal block, by the name of the block's first
@@ -29235,7 +29238,7 @@ static int carr_masgn_leaf(const VpLeaf *leaf, void *ud) {
 }
 static void carr_mark_masgn_value(const NodeTable *nt, int v, const char *name, unsigned char *ok) {
   CarrMasgn m = { nt, name, ok };
-  for_each_value_position(nt, v, VPS_IF | VPS_UNLESS, carr_masgn_leaf, &m);
+  for_each_value_position(nt, v, VPS_ALL, carr_masgn_leaf, &m);
 }
 static int carr_keeps(const char *nm) {
   static const char *const K[] = {
@@ -29340,7 +29343,7 @@ static int masgn_leaf_may_nil(const VpLeaf *leaf, void *ud) {
 }
 static int masgn_const_pos_may_nil(Compiler *c, int v, int pos) {
   MasgnPos m = { c, pos };
-  return for_each_value_position(c->nt, v, VPS_IF | VPS_UNLESS, masgn_leaf_may_nil, &m);
+  return for_each_value_position(c->nt, v, VP_AND_LEFT | VPS_ALL, masgn_leaf_may_nil, &m);
 }
 
 /* An Array literal with an element and no splat: it is never empty. */
@@ -30504,7 +30507,7 @@ static int an_int_nonneg_leaf(const VpLeaf *leaf, void *ud) {
 }
 int an_int_nonneg(Compiler *c, int id) {
   if (id < 0) return 0;
-  return !for_each_value_position(c->nt, id, VPS_IF | VPS_UNLESS, an_int_nonneg_leaf, c);
+  return !for_each_value_position(c->nt, id, VPS_ALL, an_int_nonneg_leaf, c);
 }
 
 /* An Integer power's exponent: an Integer that is no literal (a literal one
@@ -31200,12 +31203,20 @@ static int sg_civ_reader_call(Compiler *c, int v) {
   return ivi >= 0 && (ty_is_int_or_float(cls->ivar_types[ivi]));
 }
 
-/* a value position of nullable_int_value's conditional: an absent arm is
-   nil, and a walk that gave up may be */
+static inline TyKind nn_node_type(Compiler *c, int id);
+typedef struct { Compiler *c; int root; } NilIntWalk;
+/* a value position of nullable_int_value: an absent arm is nil, a walk that
+   gave up may be, and the left side of `||` only answers when truthy. */
 static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
+  NilIntWalk *w = ud;
+  if (leaf->reach & VPR_TRUTHY) return 0;
   if (leaf->kind == VPK_NIL || leaf->kind == VPK_GAVE_UP) return 1;
+  if (leaf->kind == VPK_JUMP || leaf->node == w->root) return 0;
   /* (an arm that raises gives no value: an_call_diverges) */
-  return !an_call_diverges(ud, leaf->node) && nullable_int_value(ud, leaf->node);
+  if (an_call_diverges(w->c, leaf->node)) return 0;
+  if (leaf->parent >= 0 && nt_is_logical_op_kind(nt_kind(w->c->nt, leaf->parent)) &&
+      ty_is_nil_or_void(nn_node_type(w->c, leaf->node))) return 1;
+  return nullable_int_value(w->c, leaf->node);
 }
 /* Once repr_seal() has run, settled (and view-overridden) node types are
    already in c->ntype / view stack, so nullable_int_value reads comp_ntype
@@ -31223,50 +31234,20 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
      the program: an inference that asks depends on the program) */
   IMEMO_DEP_GLOBAL();
   if (nt_kind(nt, v) == NK_NilNode) return 1;
-  /* `next v` hands the block's caller v; a bare `next`, nil */
-  if (nt_kind(nt, v) == NK_NextNode) {
-    int nn; const int *nav = nt_call_args(nt, v, &nn);
-    if (nn == 0) return 1;
-    return nav && nn == 1 ? nullable_int_value(c, nav[0]) : 0;
-  }
-  /* `return e` / `(e)` carry their inner value unchanged; a block tail can be
-     either, and so can a method's own tail statement. A bare `return` answers
-     nil, which an Integer or Float return carries as its nil. */
-  if (nt_kind(nt, v) == NK_ReturnNode) {
-    int rv = nt_ref(nt, v, "arguments");
-    int rn = 0; const int *ra = rv >= 0 ? nt_arr(nt, rv, "arguments", &rn) : NULL;
-    if (rn == 0) return 1;
-    return ra && rn == 1 ? nullable_int_value(c, ra[0]) : 0;
-  }
-  /* A conditional's value is one of its arms, so it can be nil if any arm
-     can. A ternary, an `if`/`unless` or `case` used as an expression, a
-     begin/rescue and `a || b` all reach a Hash key this way (#3505). An arm
-     that is absent yields nil, which an int slot holds as its nil. */
+  /* A conditional, sequence, begin/rescue, logical operator, or tail jump
+     answers one of its value positions; any absent arm (other than case/in,
+     which raises) yields nil. */
   switch (nt_kind(nt, v)) {
-  case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
-  case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
-    return for_each_value_position(nt, v, VP_BEGIN_BOTH | VP_CASE_IN_RAISE_NIL | VPS_IF | VPS_UNLESS | VPS_CASE |
-                                   VPS_CASE_IN | VPS_BEGIN | VPS_RESCUE_MOD, nullable_int_leaf, c);
+  case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode:
+  case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
+  case NK_BeginNode: case NK_RescueModifierNode: case NK_OrNode: case NK_AndNode:
+  case NK_ReturnNode: case NK_NextNode: {
+    NilIntWalk w = { c, v };
+    return for_each_value_position(nt, v, VP_FOLLOW_RETURN | VP_FOLLOW_NEXT | VP_AND_LEFT | VP_BEGIN_BOTH | VPS_ALL,
+                                   nullable_int_leaf, &w);
+  }
   default:
     break;
-  }
-  /* `a && b` / `a || b` answers one of its operands: nil where one is nil
-     (`nil && 2`, `false || nil`), not only where one is a number that can be */
-  if (nt_kind(nt, v) == NK_OrNode || nt_kind(nt, v) == NK_AndNode) {
-    int l = nt_ref(nt, v, "left"), r = nt_ref(nt, v, "right");
-    /* `a || b` answers a only when a is no nil: nil only through b
-       (`@ram[i] || 0` never is) */
-    if (nt_kind(nt, v) == NK_OrNode && r >= 0) {
-      TyKind rt2 = nn_node_type(c, r);
-      return nt_kind(nt, r) == NK_NilNode || ty_is_nil_or_void(rt2) || nullable_int_value(c, r);
-    }
-    for (int s = 0; s < 2; s++) {
-      int o = s ? r : l;
-      if (o < 0) continue;
-      TyKind ot = nn_node_type(c, o);
-      if (nt_kind(nt, o) == NK_NilNode || ty_is_nil_or_void(ot)) return 1;
-    }
-    return nullable_int_value(c, l) || nullable_int_value(c, r);
   }
   /* Reading a slot some write left nil in: the reader method a caller
      resolves to is this read, so its callers box through it too. */
@@ -40726,7 +40707,7 @@ static int scan_fresh_leaf_bad(const VpLeaf *lf, void *ud) {
 /* (the arms of an `if` or `unless`, each of which must be such a value) */
 static int scan_fresh_string(Compiler *c, int r, ScanNamed *nm) {
   ScanFresh f = { c, nm };
-  return !for_each_value_position(c->nt, r, VPS_IF | VPS_UNLESS, scan_fresh_leaf_bad, &f);
+  return !for_each_value_position(c->nt, r, VPS_ALL, scan_fresh_leaf_bad, &f);
 }
 /* The locals a chain of writes has followed: one met again adds no String. */
 typedef struct ScanChain { const struct ScanChain *up; int root; const char *name; int depth; } ScanChain;

@@ -355,6 +355,11 @@ int call_ignored_block_drops(Compiler *c, int id) {
   int bx = nt_ref(nt, blk, "expression");
   if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
   if (comp_name_answered(c, name, 0)) return 0;
+  /* (the call the missing-method split leaves, mm_split, is no method_missing's: the split sent every class
+     that misses the name to its own, with the block, and the classes left answer the name. It is the builtin
+     reader's, which leaves the block unused, where the block kept it: no row of the reader takes one, and the
+     call answered an always-raise beside the method_missing's value) */
+  if (nt_int(nt, id, "mm_split", 0)) return 1;
   /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
      the receiver's classes are not known, any class's) */
   const ClsSet *set = cls_fact_node(c, nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv);

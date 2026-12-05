@@ -24197,11 +24197,19 @@ static int anc_plain_mixin_of(Compiler *c, const LrMixin *mx, int nmx, int kind,
    them brings it under no condition. busy: a module whose guards are being
    built (a cycle takes its modules as brought) */
 /* Guard under which module d's prepend chain brings module m (sets *hit = 1
-   if brought; returns NULL for unconditional). */
-static char *anc_prep_brings_guard(Compiler *c, int d, int m, int **incs, const int *nincs,
-                                   int **preps, const int *npreps, char ***pg, char ***g,
-                                   int depth, int *hit) {
-  if (d < 0 || d >= c->nclasses || depth > 16) return NULL;
+   if brought; returns NULL for unconditional). Uses cycle-safe memoization
+   (state: 0 unvisited, 1 on stack, 2 done) so arbitrarily deep acyclic chains
+   never truncate into unconditional ancestry. */
+static char *anc_prep_brings_guard_rec(Compiler *c, int d, int m, int **incs, const int *nincs,
+                                       int **preps, const int *npreps, char ***pg, char ***g,
+                                       unsigned char *state, signed char *mhit, char **mgrd, int *hit) {
+  if (d < 0 || d >= c->nclasses) return NULL;
+  if (state[d] == 1) return NULL;
+  if (state[d] == 2) {
+    if (mhit[d]) *hit = 1;
+    return mgrd[d] ? sp_xstrdup(mgrd[d]) : NULL;
+  }
+  state[d] = 1;
   char *acc = NULL;
   int any = 0;
   for (int j = 0; j < npreps[d]; j++) {
@@ -24214,17 +24222,33 @@ static char *anc_prep_brings_guard(Compiler *c, int d, int m, int **incs, const 
       for (int r = 0; r < nincs[p]; r++)
         if (incs[p][r] == m) { sub_hit = 1; inner = g[p] && g[p][r] ? sp_xstrdup(g[p][r]) : NULL; break; }
     }
-    if (!sub_hit) inner = anc_prep_brings_guard(c, p, m, incs, nincs, preps, npreps, pg, g, depth + 1, &sub_hit);
+    if (!sub_hit) inner = anc_prep_brings_guard_rec(c, p, m, incs, nincs, preps, npreps, pg, g, state, mhit, mgrd, &sub_hit);
     if (!sub_hit) continue;
     char *t = anc_guard_and(own, inner);
     free(inner);
     any = 1;
-    if (!t) { free(acc); *hit = 1; return NULL; }
+    if (!t) { free(acc); acc = NULL; break; }
     acc = acc ? anc_guard_or(acc, t) : sp_xstrdup(t);
     free(t);
   }
+  state[d] = 2;
+  mhit[d] = (signed char)any;
+  mgrd[d] = acc;
   if (any) *hit = 1;
-  return acc;
+  return acc ? sp_xstrdup(acc) : NULL;
+}
+static char *anc_prep_brings_guard(Compiler *c, int d, int m, int **incs, const int *nincs,
+                                   int **preps, const int *npreps, char ***pg, char ***g, int *hit) {
+  if (d < 0 || d >= c->nclasses) return NULL;
+  unsigned char *state = sp_xcalloc((size_t)c->nclasses, 1);
+  signed char *mhit = sp_xcalloc((size_t)c->nclasses, 1);
+  char **mgrd = sp_xcalloc((size_t)c->nclasses, sizeof(char *));
+  char *res = anc_prep_brings_guard_rec(c, d, m, incs, nincs, preps, npreps, pg, g, state, mhit, mgrd, hit);
+  for (int i = 0; i < c->nclasses; i++) free(mgrd[i]);
+  free(mgrd);
+  free(mhit);
+  free(state);
+  return res;
 }
 static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const int *nd, int **incs, const int *nincs,
                               int **preps, const int *npreps, char ***pg, char ***g, unsigned char *busy) {
@@ -24249,7 +24273,7 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
       char *pgd = NULL;
       if (d != m) {
         for (int j = 0; mod && j < nincs[d] && r < 0; j++) if (incs[d][j] == m) r = j;
-        if (mod && r < 0) pgd = anc_prep_brings_guard(c, d, m, incs, nincs, preps, npreps, pg, g, 0, &phit);
+        if (mod && r < 0) pgd = anc_prep_brings_guard(c, d, m, incs, nincs, preps, npreps, pg, g, &phit);
         if (r < 0 && !phit) { free(pgd); continue; }
       }
       char *t = anc_guard_and(own, r >= 0 && g[d] ? g[d][r] : phit ? pgd : NULL);
@@ -25422,16 +25446,22 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        dispatch on the id takes for one of the program's classes. */
     buf_puts(b, "static sp_Class sp_user_exc_class(const char *cls) SP_UNUSED;\n");
     buf_puts(b, "static sp_Class sp_user_exc_class(const char *cls){\n");
+    /* Prefer exact qualified-name matches across all exception classes before
+       falling back to leaf-name aliases, so a top-level `E` is never shadowed
+       by an earlier nested `A::E`. */
     for (int i = 0; any && i < c->nclasses; i++) {
       if (!class_is_exc_subclass(c, i)) continue;
       const char *cn0 = class_ruby_name(c, i);
       if (!cn0) cn0 = c->classes[i].name;
       if (!cn0) continue;
-      char *cn = sp_xstrdup(cn0);
-      buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", cn, i);
-      if (c->classes[i].name && !sp_streq(cn, c->classes[i].name))
-        buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", c->classes[i].name, i);
-      free(cn);
+      buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", cn0, i);
+    }
+    for (int i = 0; any && i < c->nclasses; i++) {
+      if (!class_is_exc_subclass(c, i)) continue;
+      const char *cn0 = class_ruby_name(c, i);
+      if (!cn0) cn0 = c->classes[i].name;
+      if (!cn0 || !c->classes[i].name || sp_streq(cn0, c->classes[i].name)) continue;
+      buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", c->classes[i].name, i);
     }
     buf_puts(b, "  return ((sp_Class){-1, cls});\n}\n");
     /* The modules each exception class includes, for the module-aware match.

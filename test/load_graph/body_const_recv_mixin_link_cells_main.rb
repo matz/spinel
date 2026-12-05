@@ -341,3 +341,54 @@ class CondErr
   include ExcMarker if ARGV.length == 0
 end
 p [:exc_after, exc_box.is_a?(ExcMarker), ExcMarker === exc_box, exc_box.is_a?(StandardError), check_exc_poly([exc_box, 1])]
+
+# 16: Deep (>17) prepend chain brought in by method-body include
+module DP18; end
+module DP17; prepend DP18; end
+module DP16; prepend DP17; end
+module DP15; prepend DP16; end
+module DP14; prepend DP15; end
+module DP13; prepend DP14; end
+module DP12; prepend DP13; end
+module DP11; prepend DP12; end
+module DP10; prepend DP11; end
+module DP9; prepend DP10; end
+module DP8; prepend DP9; end
+module DP7; prepend DP8; end
+module DP6; prepend DP7; end
+module DP5; prepend DP6; end
+module DP4; prepend DP5; end
+module DP3; prepend DP4; end
+module DP2; prepend DP3; end
+module DP1; prepend DP2; end
+module DP0; prepend DP1; end
+class DPHost; end
+def arm_dp
+  DPHost.include(DP0)
+  nil
+end
+def check_dp_poly(arr)
+  arr.map { |x| x.is_a?(DP18) }
+end
+dp = DPHost.new
+p [:dp_before, DPHost.ancestors.include?(DP18), DPHost.include?(DP18), dp.is_a?(DP18), check_dp_poly([dp, 1])]
+arm_dp
+p [:dp_after, DPHost.ancestors.include?(DP18), DPHost.include?(DP18), dp.is_a?(DP18), check_dp_poly([dp, 1])]
+
+# 17: Nested ExcNs::ShadowExc declared before top-level ShadowExc
+module ExcTag; end
+module ExcNs
+  class ShadowExc < StandardError; end
+end
+class ShadowExc < StandardError; end
+class ExcNs::ShadowExc
+  include ExcTag if ARGV.length == 0
+end
+def check_exc_tag(arr)
+  arr.map { |x| x.is_a?(ExcTag) }
+end
+e_nested = nil
+begin; raise ExcNs::ShadowExc, "n"; rescue => e; e_nested = e; end
+e_top = nil
+begin; raise ShadowExc, "t"; rescue => e; e_top = e; end
+p [:shadow_exc, check_exc_tag([e_nested, e_top, 1])]

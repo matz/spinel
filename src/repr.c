@@ -942,12 +942,17 @@ int repr_string_iterator_handle(Compiler *c, int node) {
          cplan_user(c, node).dispatch == CP_NONE;
 }
 
+/* (a Class value's class method has no arm in cplan_poly_arms: an empty plan is not a builtin's answer) */
+static int fact_holds_class_values_only(Compiler *c, int node) {
+  const ClsSet *rs = cls_fact_node(c, node);
+  return rs && !rs->all && !rs->bv && !rs->os && !rs->pr && !rs->bc && rs->n > 0 && cls_set_next(rs, -1) >= c->nclasses;
+}
 /* A boxed receiver's call whose planned target is a class nothing constructs: the dispatch builds no
    class arm for it (compute_instantiated), so the builtin row answers alone and its String is the builtin's.
    cplan_poly_arms returns only the class arms (kept in its own memo slot apart from cplan_poly, G481). */
 static int repr_boxed_call_no_user_arm(Compiler *c, int v) {
   int r = nt_ref(c->nt, v, "receiver");
-  if (r < 0 || comp_ntype(c, r) != TY_POLY) return 0;
+  if (r < 0 || comp_ntype(c, r) != TY_POLY || fact_holds_class_values_only(c, r)) return 0;
   const PolyPlan p = cplan_poly_arms(c, v);
   for (int i = 0; i < p.n; i++)
     if (p.arm[i].kind != PA_BUILTIN && p.arm[i].kind != PA_TRIAL) return 0;
@@ -983,7 +988,7 @@ int repr_native_call_handle(Compiler *c, int v) {
   if (k == NK_CallNode && plan.mi >= 0 && c->scopes[plan.mi].is_cmethod) {
     int r = nt_ref(nt, v, "receiver");
     const char *name = nt_str(nt, v, "name");
-    if (r >= 0 && comp_ntype(c, r) == TY_POLY && !user_defines_or_reads(c, name)) return 0;
+    if (r >= 0 && comp_ntype(c, r) == TY_POLY && !user_defines_or_reads(c, name) && !fact_holds_class_values_only(c, r)) return 0;
   }
   /* (...unless the planned target is main's own method: it is no class's
      arm, and the dispatch's default calls it, a `send(:shout)` reaching a

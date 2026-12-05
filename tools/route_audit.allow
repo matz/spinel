@@ -62,6 +62,7 @@ src/analyze_desugar.c iter_name_program_defined a name's presence in a reopened 
 src/analyze_desugar.c send_split_by_owner the classes that define a send-family name of their own
 src/analyze_desugar.c send_family_defined_anywhere a name's presence
 src/analyze_infer.c an_any_class_cmethod a name's presence
+src/analyze_infer.c an_any_class_cmethod_at a name's presence
 src/analyze_infer.c an_object_methods_listable a name's presence
 src/analyze_infer.c an_reopen_method a name's presence in a reopened builtin
 src/analyze_infer.c an_value_methods_class a name's presence

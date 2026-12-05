@@ -17919,6 +17919,10 @@ int elab_class_kernel(Compiler *c, int cls) {
 /* See analyze.h. */
 int elab_class_includes_kernel(Compiler *c, int cls) {
   LoadRecord *r = c->lrec;
+  /* (an object's singleton class, made for `def obj.m`, mixes in nothing
+     the record holds: its class's chain says) */
+  for (int g = 0; cls >= 0 && cls < c->nclasses && c->classes[cls].is_singleton_of > 0 && g < c->nclasses; g++)
+    cls = c->classes[cls].is_singleton_of - 1;
   LrKernelWalk x = { c, NULL, 0 };
   int ref;
   if (r && r->recorded) (void)lr_chain_root(c, cls, lr_kw_class, &x, &ref);

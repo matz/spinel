@@ -18106,8 +18106,9 @@ static int bw_local_owner(Compiler *c, const LocalVar *lv, int *ix) {
    A binding gives its slot `dst` one source: the general Array (BW_GEN),
    another slot (BW_SLOT, `sid`), an Array built at the binding (BW_FRESH,
    its node) or another typed Array (BW_OTHER). `dst` is -1 for a typed
-   Array slot the pass may not move (an RBS signature seeded it, or a write
-   no edge models: a global's, a constant's, an `||=`). */
+   Array slot the pass may not move (an RBS signature seeded it, which a
+   query graph takes for a slot, or a write no edge models: a global's, a
+   constant's, an `||=`). */
 enum { BW_GEN, BW_SLOT, BW_FRESH, BW_OTHER };
 typedef struct { int dst, kind, sid, node; } BwEdge;
 typedef struct {
@@ -18123,6 +18124,8 @@ typedef struct {
   char *esc;           /* [node] a read some binding hands to a box no edge follows */
   int gave_up;         /* a value walk gave up (a cycle): nothing moves */
   ANameIndex ivix;     /* an ivar name: its slot's group (v), sorted by name */
+  int ivset_any;       /* an ivar is written by a name computed at run time */
+  int query;           /* built for bw_sites_held_typed (bw_graph_build) */
 } BwGraph;
 
 /* The value positions a binding takes a value's Arrays from (bw_bind) and
@@ -18183,7 +18186,7 @@ static int bw_ivar_name_id(BwGraph *g, const char *name) {
 /* The slot a binding into the ivar slot `id` gives its sources to, as
    bw_dst answers */
 static int bw_ivar_dst(BwGraph *g, int id) {
-  if (id < 0 || g->gpoly[id - g->nl]) return -2;
+  if (id < 0 || g->gpoly[id - g->nl]) return g->query ? -3 : -2;
   return g->in[id] ? id : -1;
 }
 
@@ -18265,12 +18268,13 @@ static int bw_name_reached_unseen(Compiler *c, const char *n) {
 /* The slot a binding into a slot of type `t` (id, -1 for a global's)
    gives its sources to (seeded: an RBS signature owns it); -2 for the
    general Array or a value no Array is (no binding to follow), -3 for a
-   box, which holds what it gets where no edge follows */
+   box, which holds what it gets where no edge follows. A query graph
+   follows a typed Array, so a general one is where no edge follows too,
+   and a seeded slot is a slot. */
 static int bw_dst(BwGraph *g, TyKind t, int seeded, int id) {
-  (void)g;
   if (ty_is_untyped(t)) return -3;
-  if (!widens_to_general(t)) return -2;
-  return seeded || id < 0 ? -1 : id;
+  if (!widens_to_general(t)) return g->query && ty_is_array(t) ? -3 : -2;
+  return (seeded && !g->query) || id < 0 ? -1 : id;
 }
 /* Could a value of type `t` be a typed Array at run time? */
 static int bw_may_hold_array(TyKind t) { return ty_is_array(t) || ty_is_untyped(t); }
@@ -18375,6 +18379,18 @@ static void bw_bind_params(BwGraph *g, int mi, const int *av, int an) {
   arg_layout_free(&L);
 }
 
+/* May only the program's methods answer the call `cl`: its receiver (self
+   when it has none) holds no builtin's value, by the class facts (`x = use ?
+   [] : Bag.new`, or a constant holding such a value, may be the builtin's
+   Array, whose push stores its argument as an element), or by its type, an
+   object of a program class (the facts keep a builtin part for some reads
+   the type proves, an element of an Array of the program's objects)? */
+static int bw_recv_user_only(Compiler *c, int cl) {
+  int rv = nt_ref(c->nt, cl, "receiver");
+  if (rv < 0 || !cls_fact_may_hold_any_builtin(c, rv)) return 1;
+  TyKind t = infer_type(c, rv);
+  return ty_is_object(t) && !class_is_builtin_or_standin(c, ty_object_class(t));
+}
 /* Is every method of the program the call `id` may run one the plan
    lists: no user method answers it (a builtin's call)? */
 static int bw_builtin_call(Compiler *c, int id) {
@@ -18962,6 +18978,10 @@ static int bw_value_safe(BwReads *r, int x) {
     int cl = bw_arg_call(nt, r->parent, e, n);
     const char *cn = cl >= 0 ? nt_str(nt, cl, "name") : NULL;
     if (!cn) return 0;
+    /* (a query follows the Array only into the user methods the graph
+       binds: a receiver that may be a builtin's (`x = use ? [] : Bag.new;
+       x.push(@buf)`) may take it where no edge follows, an Array's element) */
+    if (r->g->query && !bw_recv_user_only(c, cl)) return 0;
     size_t cnl = strlen(cn);
     if (is_ivar_set_name(cn) || (cnl > 1 && cn[cnl - 1] == '=')) return bw_value_safe(r, cl);
     return 1;
@@ -18996,14 +19016,446 @@ static int bw_value_safe(BwReads *r, int x) {
     if (!bw_builtin_call(c, e) || bw_block_sees_recv(c, e)) return 0;
     int argc, hb;
     TyKind rt = bw_call_rt(c, e, &argc, &hb);
-    if (!bw_block_elems_safe(r, e)) return 0;
+    /* (a query's slot stays typed: an element that holds no Array is no
+       holder of its Array, boxed or not) */
+    int scalar_elems = r->g->query && ty_is_array(rt) && bw_holds_no_array(ty_array_elem(rt));
+    if (!scalar_elems && !bw_block_elems_safe(r, e)) return 0;
     if (bop_answers_recv(rt, nt_str(nt, e, "name"), argc, hb)) return bw_value_safe(r, e);
     if (!bw_holds_no_array(infer_type(c, e))) return 0;
+    if (r->g->query) return 1;
     /* a count, a truth, a String it makes; an element is read as the
        general Array's (boxed) once the slot is one, and goes on */
     return bop_share(bop_family_of(rt), nt_str(nt, e, "name")) == BSH_PURE || bw_elem_safe(r, e, 0);
   }
   return 0;
+}
+
+/* Builds widen_bound_from_general_slots' graph from the types as they
+   stand: the slots, the ones that may move (in) and the bindings. query:
+   for bw_sites_held_typed, which follows where a typed Array goes rather
+   than which slots the general Array may take (bw_dst) */
+static void bw_graph_build(Compiler *c, BwGraph *g, int query) {
+  const NodeTable *nt = c->nt;
+  memset(g, 0, sizeof *g);
+  g->c = c;
+  g->query = query;
+  g->esc = sp_xcalloc((size_t)nt->count + 1, 1);
+  g->modeled = sp_xcalloc((size_t)nt->count + 1, 1);
+  g->loff = sp_xmalloc(sizeof *g->loff * (size_t)(c->nscopes + 1));
+  g->ioff = sp_xmalloc(sizeof *g->ioff * (size_t)(c->nclasses + 1));
+  g->loff[0] = 0;
+  for (int i = 0; i < c->nscopes; i++) g->loff[i + 1] = g->loff[i] + c->scopes[i].nlocals;
+  g->ioff[0] = 0;
+  for (int i = 0; i < c->nclasses; i++) g->ioff[i + 1] = g->ioff[i] + c->classes[i].nivars;
+  g->nl = g->loff[c->nscopes];
+  int ni = g->ioff[c->nclasses], ng = 0;
+  g->gid = sp_xmalloc(sizeof *g->gid * (size_t)(ni + 1));
+  {
+    /* one group per name (one per unnamed ivar) */
+    ANameIndex all = { 0 };
+    for (int i = 0; i < c->nclasses; i++)
+      for (int k = 0; k < c->classes[i].nivars; k++) {
+        const char *nm = c->classes[i].ivars[k];
+        if (nm) ani_add(&all, nm, g->ioff[i] + k);
+        else g->gid[g->ioff[i] + k] = ng++;
+      }
+    ani_sort(&all);
+    for (int q = 0; q < all.n; q++) {
+      if (q == 0 || !sp_streq(all.e[q].name, all.e[q - 1].name)) ani_add(&g->ivix, all.e[q].name, ng++);
+      g->gid[all.e[q].v] = ng - 1;
+    }
+    ani_free(&all);
+  }
+  g->n = g->nl + ng;
+  g->in = sp_xmalloc((size_t)g->n + 1);
+  g->gpoly = sp_xmalloc((size_t)ng + 1);
+  for (int i = 0; i < c->nscopes; i++)
+    for (int k = 0; k < c->scopes[i].nlocals; k++) {
+      const LocalVar *lv = &c->scopes[i].locals[k];
+      g->in[g->loff[i] + k] = widens_to_general(lv->type) && (query || !lv->rbs_seeded);
+    }
+  /* an ivar's name moves where every class's ivar of it may (not a
+     Struct's member, which `s[0]`, to_a and the synthesized each's yield
+     read where no edge sees; a query's may be an RBS-pinned one, as a
+     local may be seeded) */
+  for (int q = 0; q < ng; q++) { g->in[g->nl + q] = 1; g->gpoly[q] = 1; }
+  for (int i = 0; i < c->nclasses; i++)
+    for (int k = 0; k < c->classes[i].nivars; k++) {
+      ClassInfo *ci = &c->classes[i];
+      int id = bw_ivar_id(g, i, k);
+      if (!widens_to_general(ci->ivar_types[k]) || ci->is_struct || ci->is_data || (!query && class_ivar_pinned(ci, ci->ivars[k])))
+        g->in[id] = 0;
+      if (ci->ivar_types[k] != TY_POLY_ARRAY) g->gpoly[id - g->nl] = 0;
+    }
+  /* a method copy sharing its DefNode with another scope: a read or write
+     in it names one copy's local only, so none of the copies' locals moves */
+  {
+    int *own = sp_xmalloc(sizeof *own * (size_t)(c->node_cap + 1));
+    for (int i = 0; i < c->nscopes; i++) { int d = c->scopes[i].def_node; if (d >= 0 && d < c->node_cap) own[d] = -1; }
+    for (int i = 0; i < c->nscopes; i++) {
+      int d = c->scopes[i].def_node;
+      if (d < 0 || d >= c->node_cap) continue;
+      if (own[d] == -1) own[d] = i;
+      else if (own[d] != i) {
+        for (int k = 0; k < c->scopes[i].nlocals; k++) g->in[g->loff[i] + k] = 0;
+        for (int k = 0; k < c->scopes[own[d]].nlocals; k++) g->in[g->loff[own[d]] + k] = 0;
+      }
+    }
+    free(own);
+  }
+
+  /* a call's arguments into each method it may enter; where the plan
+     cannot list them, every method of the names that hold them */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (!av || an == 0) continue;
+    int ent[CPT_MAX];
+    int ne = cplan_entries(c, id, ent, CPT_MAX);
+    if (ne != CPT_UNKNOWN) {
+      for (int q = 0; q < ne; q++) bw_bind_params(g, ent[q], av, an);
+      continue;
+    }
+    const char *bn[2];
+    int nb = cplan_entries_bound_names(c, id, bn);
+    for (int oi = 0; oi < c->nscopes; oi++)
+      for (int q = 0; q < nb; q++)
+        if (bn[q] && c->scopes[oi].name && sp_streq(c->scopes[oi].name, bn[q])) bw_bind_params(g, oi, av, an);
+  }
+  /* an ivar's write, direct, by an attribute writer's name on any receiver,
+     or by instance_variable_set's literal name, into the name's slot; a
+     name computed at run time may be any ivar's */
+  for (int wn = 0; wn < nt->count && wn < c->node_cap; wn++) {
+    NodeKind wk = nt_kind(nt, wn);
+    if (wk == NK_InstanceVariableWriteNode) {
+      int val = nt_ref(nt, wn, "value");
+      if (comp_scope_of(c, wn)->is_cmethod) bw_bind(g, -1, val);   /* a class's own ivar (or another's, instance_eval) */
+      bw_bind(g, bw_ivar_dst(g, bw_ivar_name_id(g, nt_str(nt, wn, "name"))), val);
+      continue;
+    }
+    if (wk != NK_CallNode) continue;
+    const char *nm = nt_str(nt, wn, "name");
+    int an; const int *av = nt_call_args(nt, wn, &an);
+    if (!nm || !av) continue;
+    if (is_ivar_set_name(nm)) {
+      const char *lit = an >= 1 ? an_literal_name(nt, av[0]) : NULL;
+      if (!lit || an != 2) { g->ivset_any = 1; continue; }
+      bw_bind(g, bw_ivar_dst(g, bw_ivar_name_id(g, lit)), av[1]);
+      continue;
+    }
+    char base[256], ivb[300];
+    if (an != 1 || is_aref_name(nm) || !name_is_plain_setter(nm) || !setter_base_name(nm, base, sizeof base)) continue;
+    /* a call the plan binds to one method of the program's: its parameter
+       takes the argument (cplan_entries above), and the ivar writes in its
+       body bind it on; any other, an attribute writer among them (no
+       method scope), may write @name */
+    CallPlan wp = cplan_user_fresh(c, wn);
+    if (wp.mi >= 0 && wp.dispatch == CP_DIRECT && !wp.by_name) continue;
+    snprintf(ivb, sizeof ivb, "@%s", base);
+    bw_bind(g, bw_ivar_dst(g, bw_ivar_name_id(g, ivb)), av[0]);
+  }
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, wn) {
+    const char *n = nt_str(nt, wn, "name");
+    Scope *sc = n ? comp_scope_of(c, wn) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, n) : NULL;
+    if (lv) bw_bind(g, bw_dst(g, lv->type, lv->rbs_seeded, bw_local_id(g, lv)), nt_ref(nt, wn, "value"));
+  }
+}
+
+/* The deny scan (widen_bound_from_general_slots): takes out of in each
+   slot a read or a write of which the graph does not follow. Then answers
+   probe_ok[q], for each of the np nodes probe, whether the node's value
+   goes only where bw_value_safe allows. */
+static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) {
+  Compiler *c = g->c;
+  const NodeTable *nt = c->nt;
+  /* Deny by default. A slot moves only where every read of it goes where
+     its being general cannot copy it away from a typed holder
+     (bw_value_safe), every write into it is one the graph follows, and, for
+     a parameter, every caller is a call the graph follows (not a super, a
+     send by name, a Method object's). Whatever this does not name keeps
+     the slot's type, as on master. */
+  {
+    /* any: a call may reach any method by a name no node shows (a block
+       argument that may hold a Symbol, a missing-method handler); evals: a
+       frame or code is read where no node shows, so nothing moves */
+    int any = elab_names_method(c, METHOD_MISSING_NAME), evals = 0;
+    /* an ivar reflection a send or a Method object may call */
+    if (c->names_by_value) g->ivset_any = 1;
+    for (int pass = 0; pass < 2 && !g->ivset_any; pass++) {
+      int n = 0;
+      const int *v = nt_nodes_of_kind(nt, pass ? NK_StringNode : NK_SymbolNode, &n);
+      for (int i = 0; i < n && !g->ivset_any; i++) {
+        const char *s = nt_str(nt, v[i], pass ? "content" : "value");
+        if (s && is_ivar_reflection_name(s)) g->ivset_any = 1;
+      }
+    }
+    for (int id = 0; id < nt->count && id < c->node_cap; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+        /* a bare super hands on its method's own parameters, which no read
+           shows: that method keeps them (the method a block's super
+           resolves as included, comp_super_site) */
+        if (k == NK_ForwardingSuperNode) {
+          Scope *ss = comp_scope_of(c, id);
+          if (!ss) any = 1;
+          else {
+            bw_drop_params(g, ss->idx);
+            const Scope *sm = comp_super_site(c, ss);
+            if (sm) bw_drop_params(g, sm->idx);
+          }
+        }
+        /* a super's arguments, a bare one's too, reach the methods it enters unseen */
+        int ent[CPT_MAX];
+        int ne = cplan_entries(c, id, ent, CPT_MAX);
+        if (ne != CPT_UNKNOWN) {
+          for (int q = 0; q < ne; q++) if (ent[q] >= 0 && ent[q] < c->nscopes) bw_drop_params(g, ent[q]);
+          continue;
+        }
+        const char *bn[2];
+        int nb = cplan_entries_bound_names(c, id, bn);
+        for (int oi = 0; oi < c->nscopes; oi++)
+          for (int q = 0; q < nb; q++)
+            if (bn[q] && c->scopes[oi].name && sp_streq(c->scopes[oi].name, bn[q])) bw_drop_params(g, oi);
+        if (nb <= 0) any = 1;
+        continue;
+      }
+      if (k == NK_CallNode) {
+        const char *cn = nt_str(nt, id, "name");
+        if (!cn) continue;
+        if ((is_ivar_access(cn) && !is_ivar_set_name(cn)) || is_ivar_remove_name(cn)) {
+          /* an ivar read by its name keeps its type; any ivar, for a name
+             computed at run time */
+          int an; const int *av = nt_call_args(nt, id, &an);
+          const char *ivn = av && an == 1 ? an_literal_name(nt, av[0]) : NULL;
+          if (!ivn) g->ivset_any = 1;
+          else { int gi = bw_ivar_name_id(g, ivn); if (gi >= 0) g->in[gi] = 0; }
+          continue;
+        }
+        if (is_local_reflection(cn) || (is_code_eval_name(cn) && nt_ref(nt, id, "arguments") >= 0)) evals = 1;
+        continue;
+      }
+      if (k == NK_BlockArgumentNode) {
+        /* `&x` may hold a Symbol, which calls a method of any name; a
+           block parameter or a Symbol literal (spelled: the record sees
+           it) do not */
+        int ex = nt_ref(nt, id, "expression");
+        if (ex < 0 || nt_kind(nt, ex) == NK_SymbolNode) continue;
+        if (nt_kind(nt, ex) == NK_LocalVariableReadNode && bw_reads_block_param(c, ex)) continue;
+        any = 1;
+      }
+    }
+    /* a method a call the program does not show may enter keeps its parameters */
+    for (int mi = 0; mi < c->nscopes; mi++) {
+      if (!bw_has_param_in(g, mi)) continue;
+      const char *mn = c->scopes[mi].name;
+      if (any || bw_entered_unseen(&c->scopes[mi]) || bw_name_reached_unseen(c, mn)) bw_drop_params(g, mi);
+    }
+    /* an attribute reader or writer such a call may enter: its ivar keeps its type */
+    for (int ci = 0; ci < c->nclasses; ci++)
+      for (int k = 0; k < c->classes[ci].nivars; k++) {
+        int id = bw_ivar_id(g, ci, k);
+        if (!g->in[id]) continue;
+        const char *iv = c->classes[ci].ivars[k];
+        int hit = any || g->ivset_any || evals || !iv || iv[0] != '@';
+        if (!hit) {
+          char wn[300];
+          snprintf(wn, sizeof wn, "%s=", iv + 1);
+          hit = bw_name_reached_unseen(c, iv + 1) || bw_name_reached_unseen(c, wn);
+        }
+        if (hit) g->in[id] = 0;
+      }
+    if (evals) memset(g->in, 0, (size_t)g->nl);
+    BwReads rd = { g, comp_parent_map(c), g->modeled, sp_xcalloc((size_t)c->nscopes + 1, 1), any, NULL, 0 };
+    rd.lcyc = INT_MAX;
+    for (int id = 0; id < nt->count && id < c->node_cap; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k == NK_LocalVariableReadNode) {
+        int lid = bw_local_node_id(g, id);
+        if (lid == -2) bw_drop_locals_named(g, nt_str(nt, id, "name"));
+        else if (lid >= 0 && g->in[lid] && !bw_value_safe(&rd, id)) g->in[lid] = 0;
+        continue;
+      }
+      /* a write the graph follows: its value is the slot's Array too
+         (not one that holds no Array: `@resid = nil`) */
+      if (k == NK_LocalVariableWriteNode) {
+        int lid = bw_local_node_id(g, id);
+        if (lid == -2) bw_drop_locals_named(g, nt_str(nt, id, "name"));
+        else if (lid >= 0 && g->in[lid] && !bw_value_holds_no_array(c, nt_ref(nt, id, "value")) && !bw_value_safe(&rd, id)) g->in[lid] = 0;
+        continue;
+      }
+      if (k == NK_InstanceVariableWriteNode) {
+        int gi = bw_ivar_name_id(g, nt_str(nt, id, "name"));
+        if (gi >= 0 && g->in[gi] && !bw_value_holds_no_array(c, nt_ref(nt, id, "value")) && !bw_value_safe(&rd, id)) g->in[gi] = 0;
+        continue;
+      }
+      if (k == NK_CallNode) {
+        const char *cn = nt_str(nt, id, "name");
+        int an; const int *av = nt_call_args(nt, id, &an);
+        char base[256], ivb[300];
+        const char *wiv = NULL;
+        if (cn && av && an == 2 && is_ivar_set_name(cn)) wiv = an_literal_name(nt, av[0]);
+        else if (cn && av && an == 1 && !is_aref_name(cn) && name_is_plain_setter(cn) && setter_base_name(cn, base, sizeof base) &&
+                 snprintf(ivb, sizeof ivb, "@%s", base) < (int)sizeof ivb)
+          wiv = ivb;
+        int gi = wiv ? bw_ivar_name_id(g, wiv) : -1;
+        if (gi >= 0 && g->in[gi] && !bw_value_holds_no_array(c, av[an - 1]) && !bw_value_safe(&rd, id)) g->in[gi] = 0;
+        /* (and on, as a call of a reader's name) */
+      }
+      /* a write the graph does not follow, into a local: a target, an
+         `||=`/operator write, a parameter not a method's own required
+         positional one (a default, a keyword, a rest, a block's) */
+      if (k == NK_LocalVariableTargetNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+          k == NK_LocalVariableOperatorWriteNode || k == NK_OptionalParameterNode ||
+          k == NK_OptionalKeywordParameterNode || k == NK_RequiredKeywordParameterNode ||
+          k == NK_RestParameterNode || k == NK_KeywordRestParameterNode || k == NK_BlockParameterNode ||
+          (k == NK_RequiredParameterNode && !bw_def_param(&rd, id))) {
+        int lid = bw_local_node_id(g, id);
+        if (lid == -2) bw_drop_locals_named(g, nt_str(nt, id, "name"));
+        else if (lid >= 0) g->in[lid] = 0;
+        continue;
+      }
+      const char *ivw = NULL;
+      if (k == NK_InstanceVariableTargetNode || k == NK_InstanceVariableOrWriteNode ||
+          k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode)
+        ivw = nt_str(nt, id, "name");
+      if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallOperatorWriteNode || k == NK_CallTargetNode) {
+        /* `x.k ||= v`, `x.k += v`, `x.k, y = ...`: no call node, so no plan,
+           names the reader `k` and the writer `k=` it runs; every method of
+           the writer's name takes its value unseen */
+        const char *rn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
+        if (rn) {
+          char buf[256];
+          snprintf(buf, sizeof buf, "@%s", rn);
+          size_t bl = strlen(buf);
+          if (bl > 1 && buf[bl - 1] == '=') buf[bl - 1] = 0;
+          int gi = bw_ivar_name_id(g, buf);
+          if (gi >= 0) g->in[gi] = 0;
+          char wn[260];
+          snprintf(wn, sizeof wn, "%s=", buf + 1);
+          for (int mi = 0; mi < c->nscopes; mi++)
+            if (c->scopes[mi].name && sp_streq(c->scopes[mi].name, wn)) bw_drop_params(g, mi);
+        }
+        continue;
+      }
+      if (ivw) {
+        int gi = bw_ivar_name_id(g, ivw);
+        if (gi >= 0) g->in[gi] = 0;
+        continue;
+      }
+      /* a read of an ivar: directly, or a call of its reader's name on any
+         receiver (a bare one, one of no known class) */
+      int gi = -1;
+      if (k == NK_InstanceVariableReadNode) gi = bw_ivar_name_id(g, nt_str(nt, id, "name"));
+      else if (k == NK_CallNode) {
+        const char *cn = nt_str(nt, id, "name");
+        char ivb[300];
+        if (cn && snprintf(ivb, sizeof ivb, "@%s", cn) < (int)sizeof ivb) gi = bw_ivar_name_id(g, ivb);
+      }
+      if (gi >= 0 && g->in[gi] && !bw_value_safe(&rd, id)) g->in[gi] = 0;
+    }
+    for (int q = 0; q < np; q++) probe_ok[q] = !g->gave_up && probe[q] >= 0 && bw_value_safe(&rd, probe[q]);
+    free(rd.ret);
+    free(rd.calls);
+    ani_free(&rd.locals);
+    ani_free(&rd.params);
+    free(rd.yields); free(rd.cwrites); free(rd.supers); free(rd.lroot); free(rd.lmemo); free(rd.mmemo);
+  }
+  if (g->gave_up) memset(g->in, 0, (size_t)g->n + 1);
+}
+
+static void bw_graph_free(BwGraph *g) {
+  free(g->in); free(g->e); free(g->loff); free(g->ioff); free(g->modeled); free(g->gid); free(g->gpoly); free(g->esc);
+  ani_free(&g->ivix);
+}
+
+/* The re-narrow's question (an_phase_infer_fixpoint): may each of the ns
+   container sites `sites` (nodes) build its Array typed again? ok[k] = 1
+   where the binding graph follows every slot that Array may be held in and
+   finds none of them general. The slots are the site's bindings and every
+   slot bound from or into one of them (an alias joins the kinds of both
+   ways); each must be a typed Array slot the deny scan keeps (every read
+   and write of it one the graph follows, nothing the program does not
+   show reaching it), and the site's value must go only into them
+   (bw_value_safe). An Array bound into one of them from outside must be a
+   typed one too: the general Array (or a box, a splat's element) would be
+   copied into a slot it was not copied into before. Whatever else keeps
+   the site general, as before the re-narrow. */
+static void bw_sites_held_typed(Compiler *c, const int *sites, int ns, char *ok) {
+  memset(ok, 0, (size_t)ns);
+  if (ns <= 0) return;
+  /* the re-narrow changed types the plan's held answers read */
+  cplan_targets_drop();
+  BwGraph g;
+  bw_graph_build(c, &g, 1);
+  /* the bindings of each slot, both ways */
+  int *head = sp_xmalloc(sizeof(int) * ((size_t)g.n + 1)), *next = sp_xmalloc(sizeof(int) * ((size_t)g.ne * 2 + 1));
+  for (int i = 0; i <= g.n; i++) head[i] = -1;
+  for (int i = 0; i < g.ne; i++) {
+    const BwEdge *e = &g.e[i];
+    next[2 * i] = next[2 * i + 1] = -1;
+    if (e->kind == BW_SLOT && e->sid >= 0 && e->sid < g.n) { next[2 * i] = head[e->sid]; head[e->sid] = 2 * i; }
+    if (e->dst >= 0 && e->dst < g.n) { next[2 * i + 1] = head[e->dst]; head[e->dst] = 2 * i + 1; }
+  }
+  char **held = sp_xcalloc((size_t)ns + 1, sizeof(char *)), *bad = sp_xcalloc((size_t)ns + 1, 1);
+  char *any = sp_xcalloc((size_t)g.n + 1, 1);
+  int *work = sp_xmalloc(sizeof(int) * ((size_t)g.n + 1));
+  for (int k = 0; k < ns; k++) {
+    held[k] = sp_xcalloc((size_t)g.n + 1, 1);
+    int nw = 0, nb = 0;
+    for (int i = 0; i < g.ne && !bad[k]; i++) {
+      const BwEdge *e = &g.e[i];
+      if (sites[k] < 0 || e->node != sites[k] || (e->kind != BW_FRESH && e->kind != BW_OTHER)) continue;
+      nb++;
+      if (e->dst < 0 || !g.in[e->dst]) bad[k] = 1;
+      else if (!held[k][e->dst]) { held[k][e->dst] = 1; work[nw++] = e->dst; }
+    }
+    /* (a site no binding follows is where its value goes unseen) */
+    if (!nb) bad[k] = 1;
+    while (nw && !bad[k]) {
+      int sl = work[--nw];
+      for (int h = head[sl]; h >= 0 && !bad[k]; h = next[h]) {
+        const BwEdge *e = &g.e[h / 2];
+        if (e->kind != BW_SLOT) continue;
+        int o = (h & 1) ? e->sid : e->dst;
+        if (o < 0 || o >= g.n || !g.in[o]) bad[k] = 1;
+        else if (!held[k][o]) { held[k][o] = 1; work[nw++] = o; }
+      }
+    }
+    if (!bad[k])
+      for (int i = 0; i < g.n; i++) if (held[k][i]) any[i] = 1;
+    if (!bad[k] && sites[k] >= 0 && sites[k] < g.c->nt->count) g.modeled[sites[k]] = 1;
+  }
+  /* the scan asks only the slots that hold one */
+  for (int i = 0; i < g.n; i++) if (!any[i]) g.in[i] = 0;
+  char *vok = sp_xcalloc((size_t)ns + 1, 1);
+  bw_graph_deny(&g, sites, ns, vok);
+  for (int k = 0; k < ns; k++) {
+    if (bad[k] || !vok[k]) continue;
+    /* every slot holds the site's own kind of Array, and so does every
+       Array bound into one: two kinds would be two Arrays, one a copy of
+       the other (`@other = @buf` in a subclass, `@other << "str"` leaving
+       `@other` the String Array beside the Float Array `@buf`) */
+    TyKind st = infer_type(c, sites[k]);
+    int fine = widens_to_general(st);
+    for (int i = 0; i < g.n && fine; i++) if (held[k][i] && !g.in[i]) fine = 0;
+    for (int s = 0; s < c->nscopes && fine; s++)
+      for (int i = 0; i < c->scopes[s].nlocals && fine; i++)
+        if (held[k][g.loff[s] + i] && c->scopes[s].locals[i].type != st) fine = 0;
+    for (int ci = 0; ci < c->nclasses && fine; ci++)
+      for (int i = 0; i < c->classes[ci].nivars && fine; i++)
+        if (held[k][bw_ivar_id(&g, ci, i)] && c->classes[ci].ivar_types[i] != st) fine = 0;
+    for (int i = 0; i < g.ne && fine; i++) {
+      const BwEdge *e = &g.e[i];
+      if (e->dst < 0 || !held[k][e->dst]) continue;
+      if (e->kind == BW_GEN) fine = 0;
+      else if (e->kind == BW_OTHER || e->kind == BW_FRESH) fine = e->node >= 0 && infer_type(c, e->node) == st;
+      else if (e->kind == BW_SLOT) fine = e->sid >= 0 && held[k][e->sid];
+    }
+    ok[k] = (char)fine;
+  }
+  for (int k = 0; k < ns; k++) free(held[k]);
+  free(held); free(bad); free(any); free(work); free(vok); free(head); free(next);
+  bw_graph_free(&g);
 }
 
 /* A slot bound from an ivar the passes above widened after the fixpoint
@@ -19040,127 +19492,8 @@ static int widen_bound_from_general_slots(Compiler *c) {
   const NodeTable *nt = c->nt;
   /* the late widenings above changed types the plan's held answers read */
   cplan_targets_drop();
-  BwGraph g = { c, NULL, NULL, 0, 0, NULL, NULL, 0, 0, 0, NULL, NULL, NULL, NULL, 0 };
-  g.esc = sp_xcalloc((size_t)nt->count + 1, 1);
-  g.modeled = sp_xcalloc((size_t)nt->count + 1, 1);
-  g.loff = sp_xmalloc(sizeof *g.loff * (size_t)(c->nscopes + 1));
-  g.ioff = sp_xmalloc(sizeof *g.ioff * (size_t)(c->nclasses + 1));
-  g.loff[0] = 0;
-  for (int i = 0; i < c->nscopes; i++) g.loff[i + 1] = g.loff[i] + c->scopes[i].nlocals;
-  g.ioff[0] = 0;
-  for (int i = 0; i < c->nclasses; i++) g.ioff[i + 1] = g.ioff[i] + c->classes[i].nivars;
-  g.nl = g.loff[c->nscopes];
-  int ni = g.ioff[c->nclasses], ng = 0;
-  g.gid = sp_xmalloc(sizeof *g.gid * (size_t)(ni + 1));
-  {
-    /* one group per name (one per unnamed ivar) */
-    ANameIndex all = { 0 };
-    for (int i = 0; i < c->nclasses; i++)
-      for (int k = 0; k < c->classes[i].nivars; k++) {
-        const char *nm = c->classes[i].ivars[k];
-        if (nm) ani_add(&all, nm, g.ioff[i] + k);
-        else g.gid[g.ioff[i] + k] = ng++;
-      }
-    ani_sort(&all);
-    for (int q = 0; q < all.n; q++) {
-      if (q == 0 || !sp_streq(all.e[q].name, all.e[q - 1].name)) ani_add(&g.ivix, all.e[q].name, ng++);
-      g.gid[all.e[q].v] = ng - 1;
-    }
-    ani_free(&all);
-  }
-  g.n = g.nl + ng;
-  g.in = sp_xmalloc((size_t)g.n + 1);
-  g.gpoly = sp_xmalloc((size_t)ng + 1);
-  for (int i = 0; i < c->nscopes; i++)
-    for (int k = 0; k < c->scopes[i].nlocals; k++) {
-      const LocalVar *lv = &c->scopes[i].locals[k];
-      g.in[g.loff[i] + k] = widens_to_general(lv->type) && !lv->rbs_seeded;
-    }
-  /* an ivar's name moves where every class's ivar of it may (not a
-     Struct's member, which `s[0]`, to_a and the synthesized each's yield
-     read where no edge sees) */
-  for (int q = 0; q < ng; q++) { g.in[g.nl + q] = 1; g.gpoly[q] = 1; }
-  for (int i = 0; i < c->nclasses; i++)
-    for (int k = 0; k < c->classes[i].nivars; k++) {
-      ClassInfo *ci = &c->classes[i];
-      int id = bw_ivar_id(&g, i, k);
-      if (!widens_to_general(ci->ivar_types[k]) || ci->is_struct || ci->is_data || class_ivar_pinned(ci, ci->ivars[k]))
-        g.in[id] = 0;
-      if (ci->ivar_types[k] != TY_POLY_ARRAY) g.gpoly[id - g.nl] = 0;
-    }
-  /* a method copy sharing its DefNode with another scope: a read or write
-     in it names one copy's local only, so none of the copies' locals moves */
-  {
-    int *own = sp_xmalloc(sizeof *own * (size_t)(c->node_cap + 1));
-    for (int i = 0; i < c->nscopes; i++) { int d = c->scopes[i].def_node; if (d >= 0 && d < c->node_cap) own[d] = -1; }
-    for (int i = 0; i < c->nscopes; i++) {
-      int d = c->scopes[i].def_node;
-      if (d < 0 || d >= c->node_cap) continue;
-      if (own[d] == -1) own[d] = i;
-      else if (own[d] != i) {
-        for (int k = 0; k < c->scopes[i].nlocals; k++) g.in[g.loff[i] + k] = 0;
-        for (int k = 0; k < c->scopes[own[d]].nlocals; k++) g.in[g.loff[own[d]] + k] = 0;
-      }
-    }
-    free(own);
-  }
-
-  /* a call's arguments into each method it may enter; where the plan
-     cannot list them, every method of the names that hold them */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int an; const int *av = nt_call_args(nt, id, &an);
-    if (!av || an == 0) continue;
-    int ent[CPT_MAX];
-    int ne = cplan_entries(c, id, ent, CPT_MAX);
-    if (ne != CPT_UNKNOWN) {
-      for (int q = 0; q < ne; q++) bw_bind_params(&g, ent[q], av, an);
-      continue;
-    }
-    const char *bn[2];
-    int nb = cplan_entries_bound_names(c, id, bn);
-    for (int oi = 0; oi < c->nscopes; oi++)
-      for (int q = 0; q < nb; q++)
-        if (bn[q] && c->scopes[oi].name && sp_streq(c->scopes[oi].name, bn[q])) bw_bind_params(&g, oi, av, an);
-  }
-  /* an ivar's write, direct, by an attribute writer's name on any receiver,
-     or by instance_variable_set's literal name, into the name's slot; a
-     name computed at run time may be any ivar's */
-  int ivset_any = 0;
-  for (int wn = 0; wn < nt->count && wn < c->node_cap; wn++) {
-    NodeKind wk = nt_kind(nt, wn);
-    if (wk == NK_InstanceVariableWriteNode) {
-      int val = nt_ref(nt, wn, "value");
-      if (comp_scope_of(c, wn)->is_cmethod) bw_bind(&g, -1, val);   /* a class's own ivar (or another's, instance_eval) */
-      bw_bind(&g, bw_ivar_dst(&g, bw_ivar_name_id(&g, nt_str(nt, wn, "name"))), val);
-      continue;
-    }
-    if (wk != NK_CallNode) continue;
-    const char *nm = nt_str(nt, wn, "name");
-    int an; const int *av = nt_call_args(nt, wn, &an);
-    if (!nm || !av) continue;
-    if (is_ivar_set_name(nm)) {
-      const char *lit = an >= 1 ? an_literal_name(nt, av[0]) : NULL;
-      if (!lit || an != 2) { ivset_any = 1; continue; }
-      bw_bind(&g, bw_ivar_dst(&g, bw_ivar_name_id(&g, lit)), av[1]);
-      continue;
-    }
-    char base[256], ivb[300];
-    if (an != 1 || is_aref_name(nm) || !name_is_plain_setter(nm) || !setter_base_name(nm, base, sizeof base)) continue;
-    /* a call the plan binds to one method of the program's: its parameter
-       takes the argument (cplan_entries above), and the ivar writes in its
-       body bind it on; any other, an attribute writer among them (no
-       method scope), may write @name */
-    CallPlan wp = cplan_user_fresh(c, wn);
-    if (wp.mi >= 0 && wp.dispatch == CP_DIRECT && !wp.by_name) continue;
-    snprintf(ivb, sizeof ivb, "@%s", base);
-    bw_bind(&g, bw_ivar_dst(&g, bw_ivar_name_id(&g, ivb)), av[0]);
-  }
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, wn) {
-    const char *n = nt_str(nt, wn, "name");
-    Scope *sc = n ? comp_scope_of(c, wn) : NULL;
-    LocalVar *lv = sc ? scope_local(sc, n) : NULL;
-    if (lv) bw_bind(&g, bw_dst(&g, lv->type, lv->rbs_seeded, bw_local_id(&g, lv)), nt_ref(nt, wn, "value"));
-  }
+  BwGraph g;
+  bw_graph_build(c, &g, 0);
 
   /* Only a slot the general Array reaches over the bindings may move (the
      decision below keeps no other, and the scan only takes slots away), so
@@ -19172,198 +19505,7 @@ static int widen_bound_from_general_slots(Compiler *c) {
     free(rch);
   }
 
-  /* Deny by default. A slot moves only where every read of it goes where
-     its being general cannot copy it away from a typed holder
-     (bw_value_safe), every write into it is one the graph follows, and, for
-     a parameter, every caller is a call the graph follows (not a super, a
-     send by name, a Method object's). Whatever this does not name keeps
-     the slot's type, as on master. */
-  {
-    /* any: a call may reach any method by a name no node shows (a block
-       argument that may hold a Symbol, a missing-method handler); evals: a
-       frame or code is read where no node shows, so nothing moves */
-    int any = elab_names_method(c, METHOD_MISSING_NAME), evals = 0;
-    /* an ivar reflection a send or a Method object may call */
-    if (c->names_by_value) ivset_any = 1;
-    for (int pass = 0; pass < 2 && !ivset_any; pass++) {
-      int n = 0;
-      const int *v = nt_nodes_of_kind(nt, pass ? NK_StringNode : NK_SymbolNode, &n);
-      for (int i = 0; i < n && !ivset_any; i++) {
-        const char *s = nt_str(nt, v[i], pass ? "content" : "value");
-        if (s && is_ivar_reflection_name(s)) ivset_any = 1;
-      }
-    }
-    for (int id = 0; id < nt->count && id < c->node_cap; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
-        /* a bare super hands on its method's own parameters, which no read
-           shows: that method keeps them (the method a block's super
-           resolves as included, comp_super_site) */
-        if (k == NK_ForwardingSuperNode) {
-          Scope *ss = comp_scope_of(c, id);
-          if (!ss) any = 1;
-          else {
-            bw_drop_params(&g, ss->idx);
-            const Scope *sm = comp_super_site(c, ss);
-            if (sm) bw_drop_params(&g, sm->idx);
-          }
-        }
-        /* a super's arguments, a bare one's too, reach the methods it enters unseen */
-        int ent[CPT_MAX];
-        int ne = cplan_entries(c, id, ent, CPT_MAX);
-        if (ne != CPT_UNKNOWN) {
-          for (int q = 0; q < ne; q++) if (ent[q] >= 0 && ent[q] < c->nscopes) bw_drop_params(&g, ent[q]);
-          continue;
-        }
-        const char *bn[2];
-        int nb = cplan_entries_bound_names(c, id, bn);
-        for (int oi = 0; oi < c->nscopes; oi++)
-          for (int q = 0; q < nb; q++)
-            if (bn[q] && c->scopes[oi].name && sp_streq(c->scopes[oi].name, bn[q])) bw_drop_params(&g, oi);
-        if (nb <= 0) any = 1;
-        continue;
-      }
-      if (k == NK_CallNode) {
-        const char *cn = nt_str(nt, id, "name");
-        if (!cn) continue;
-        if ((is_ivar_access(cn) && !is_ivar_set_name(cn)) || is_ivar_remove_name(cn)) {
-          /* an ivar read by its name keeps its type; any ivar, for a name
-             computed at run time */
-          int an; const int *av = nt_call_args(nt, id, &an);
-          const char *ivn = av && an == 1 ? an_literal_name(nt, av[0]) : NULL;
-          if (!ivn) ivset_any = 1;
-          else { int gi = bw_ivar_name_id(&g, ivn); if (gi >= 0) g.in[gi] = 0; }
-          continue;
-        }
-        if (is_local_reflection(cn) || (is_code_eval_name(cn) && nt_ref(nt, id, "arguments") >= 0)) evals = 1;
-        continue;
-      }
-      if (k == NK_BlockArgumentNode) {
-        /* `&x` may hold a Symbol, which calls a method of any name; a
-           block parameter or a Symbol literal (spelled: the record sees
-           it) do not */
-        int ex = nt_ref(nt, id, "expression");
-        if (ex < 0 || nt_kind(nt, ex) == NK_SymbolNode) continue;
-        if (nt_kind(nt, ex) == NK_LocalVariableReadNode && bw_reads_block_param(c, ex)) continue;
-        any = 1;
-      }
-    }
-    /* a method a call the program does not show may enter keeps its parameters */
-    for (int mi = 0; mi < c->nscopes; mi++) {
-      if (!bw_has_param_in(&g, mi)) continue;
-      const char *mn = c->scopes[mi].name;
-      if (any || bw_entered_unseen(&c->scopes[mi]) || bw_name_reached_unseen(c, mn)) bw_drop_params(&g, mi);
-    }
-    /* an attribute reader or writer such a call may enter: its ivar keeps its type */
-    for (int ci = 0; ci < c->nclasses; ci++)
-      for (int k = 0; k < c->classes[ci].nivars; k++) {
-        int id = bw_ivar_id(&g, ci, k);
-        if (!g.in[id]) continue;
-        const char *iv = c->classes[ci].ivars[k];
-        int hit = any || ivset_any || evals || !iv || iv[0] != '@';
-        if (!hit) {
-          char wn[300];
-          snprintf(wn, sizeof wn, "%s=", iv + 1);
-          hit = bw_name_reached_unseen(c, iv + 1) || bw_name_reached_unseen(c, wn);
-        }
-        if (hit) g.in[id] = 0;
-      }
-    if (evals) memset(g.in, 0, (size_t)g.nl);
-    BwReads rd = { &g, comp_parent_map(c), g.modeled, sp_xcalloc((size_t)c->nscopes + 1, 1), any, NULL, 0 };
-    rd.lcyc = INT_MAX;
-    for (int id = 0; id < nt->count && id < c->node_cap; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if (k == NK_LocalVariableReadNode) {
-        int lid = bw_local_node_id(&g, id);
-        if (lid == -2) bw_drop_locals_named(&g, nt_str(nt, id, "name"));
-        else if (lid >= 0 && g.in[lid] && !bw_value_safe(&rd, id)) g.in[lid] = 0;
-        continue;
-      }
-      /* a write the graph follows: its value is the slot's Array too
-         (not one that holds no Array: `@resid = nil`) */
-      if (k == NK_LocalVariableWriteNode) {
-        int lid = bw_local_node_id(&g, id);
-        if (lid == -2) bw_drop_locals_named(&g, nt_str(nt, id, "name"));
-        else if (lid >= 0 && g.in[lid] && !bw_value_holds_no_array(c, nt_ref(nt, id, "value")) && !bw_value_safe(&rd, id)) g.in[lid] = 0;
-        continue;
-      }
-      if (k == NK_InstanceVariableWriteNode) {
-        int gi = bw_ivar_name_id(&g, nt_str(nt, id, "name"));
-        if (gi >= 0 && g.in[gi] && !bw_value_holds_no_array(c, nt_ref(nt, id, "value")) && !bw_value_safe(&rd, id)) g.in[gi] = 0;
-        continue;
-      }
-      if (k == NK_CallNode) {
-        const char *cn = nt_str(nt, id, "name");
-        int an; const int *av = nt_call_args(nt, id, &an);
-        char base[256], ivb[300];
-        const char *wiv = NULL;
-        if (cn && av && an == 2 && is_ivar_set_name(cn)) wiv = an_literal_name(nt, av[0]);
-        else if (cn && av && an == 1 && !is_aref_name(cn) && name_is_plain_setter(cn) && setter_base_name(cn, base, sizeof base) &&
-                 snprintf(ivb, sizeof ivb, "@%s", base) < (int)sizeof ivb)
-          wiv = ivb;
-        int gi = wiv ? bw_ivar_name_id(&g, wiv) : -1;
-        if (gi >= 0 && g.in[gi] && !bw_value_holds_no_array(c, av[an - 1]) && !bw_value_safe(&rd, id)) g.in[gi] = 0;
-        /* (and on, as a call of a reader's name) */
-      }
-      /* a write the graph does not follow, into a local: a target, an
-         `||=`/operator write, a parameter not a method's own required
-         positional one (a default, a keyword, a rest, a block's) */
-      if (k == NK_LocalVariableTargetNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-          k == NK_LocalVariableOperatorWriteNode || k == NK_OptionalParameterNode ||
-          k == NK_OptionalKeywordParameterNode || k == NK_RequiredKeywordParameterNode ||
-          k == NK_RestParameterNode || k == NK_KeywordRestParameterNode || k == NK_BlockParameterNode ||
-          (k == NK_RequiredParameterNode && !bw_def_param(&rd, id))) {
-        int lid = bw_local_node_id(&g, id);
-        if (lid == -2) bw_drop_locals_named(&g, nt_str(nt, id, "name"));
-        else if (lid >= 0) g.in[lid] = 0;
-        continue;
-      }
-      const char *ivw = NULL;
-      if (k == NK_InstanceVariableTargetNode || k == NK_InstanceVariableOrWriteNode ||
-          k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode)
-        ivw = nt_str(nt, id, "name");
-      if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallOperatorWriteNode || k == NK_CallTargetNode) {
-        /* `x.k ||= v`, `x.k += v`, `x.k, y = ...`: no call node, so no plan,
-           names the reader `k` and the writer `k=` it runs; every method of
-           the writer's name takes its value unseen */
-        const char *rn = nt_str(nt, id, "read_name") ? nt_str(nt, id, "read_name") : nt_str(nt, id, "name");
-        if (rn) {
-          char buf[256];
-          snprintf(buf, sizeof buf, "@%s", rn);
-          size_t bl = strlen(buf);
-          if (bl > 1 && buf[bl - 1] == '=') buf[bl - 1] = 0;
-          int gi = bw_ivar_name_id(&g, buf);
-          if (gi >= 0) g.in[gi] = 0;
-          char wn[260];
-          snprintf(wn, sizeof wn, "%s=", buf + 1);
-          for (int mi = 0; mi < c->nscopes; mi++)
-            if (c->scopes[mi].name && sp_streq(c->scopes[mi].name, wn)) bw_drop_params(&g, mi);
-        }
-        continue;
-      }
-      if (ivw) {
-        int gi = bw_ivar_name_id(&g, ivw);
-        if (gi >= 0) g.in[gi] = 0;
-        continue;
-      }
-      /* a read of an ivar: directly, or a call of its reader's name on any
-         receiver (a bare one, one of no known class) */
-      int gi = -1;
-      if (k == NK_InstanceVariableReadNode) gi = bw_ivar_name_id(&g, nt_str(nt, id, "name"));
-      else if (k == NK_CallNode) {
-        const char *cn = nt_str(nt, id, "name");
-        char ivb[300];
-        if (cn && snprintf(ivb, sizeof ivb, "@%s", cn) < (int)sizeof ivb) gi = bw_ivar_name_id(&g, ivb);
-      }
-      if (gi >= 0 && g.in[gi] && !bw_value_safe(&rd, id)) g.in[gi] = 0;
-    }
-    free(rd.ret);
-    free(rd.calls);
-    ani_free(&rd.locals);
-    ani_free(&rd.params);
-    free(rd.yields); free(rd.cwrites); free(rd.supers); free(rd.lroot); free(rd.lmemo); free(rd.mmemo);
-  }
-  if (g.gave_up) memset(g.in, 0, (size_t)g.n + 1);
+  bw_graph_deny(&g, NULL, 0, NULL);
 
   /* Decide: drop each slot one of whose sources is not general (another
      typed Array, or a slot dropped), and each slot bound into one that
@@ -19404,8 +19546,8 @@ static int widen_bound_from_general_slots(Compiler *c) {
     if (g.e[i].kind == BW_FRESH && g.e[i].dst >= 0 && g.in[g.e[i].dst]) widen_arg_array(c, g.e[i].node);
   /* the call-target answers read the slots' old types (cplan_targets) */
   if (any) cplan_targets_drop();
-  free(gen); free(fbad); free(g.in); free(g.e); free(g.loff); free(g.ioff); free(g.modeled); free(g.gid); free(g.gpoly); free(g.esc);
-  ani_free(&g.ivix);
+  free(gen); free(fbad);
+  bw_graph_free(&g);
   return any;
 }
 
@@ -44165,6 +44307,9 @@ typedef struct {
   TyKind **iv; unsigned char **ivw; int *niv;
   TyKind *ret, *rpin; SlotWhy *rwhy;
   int *nlv; TyKind **lt; SlotWhy **lw; TyKind **lj, **lpin;
+  /* a parameter's push widening and the cause the reverse binding recorded
+     with it: a pass taken back leaves no widening its stores made */
+  struct RenarrowWiden { int push; int from_scope; const char *from_name; } **lpw;
   TyKind *sk; int *sws, *swn;
 } RenarrowSnap;
 
@@ -44191,6 +44336,7 @@ static void renarrow_snap_take(Compiler *c, RenarrowSnap *sn) {
   sn->lw = (SlotWhy **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(SlotWhy *));
   sn->lj = (TyKind **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(TyKind *));
   sn->lpin = (TyKind **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(TyKind *));
+  sn->lpw = (struct RenarrowWiden **)sp_xcalloc((size_t)sn->nsc + 1, sizeof(struct RenarrowWiden *));
   for (int s = 0; s < sn->nsc; s++) {
     Scope *sc = &c->scopes[s];
     sn->ret[s] = sc->ret; sn->rwhy[s] = sc->ret_why; sn->rpin[s] = sc->ret_oa_pin;
@@ -44199,9 +44345,13 @@ static void renarrow_snap_take(Compiler *c, RenarrowSnap *sn) {
     sn->lw[s] = (SlotWhy *)sp_xmalloc(sizeof(SlotWhy) * ((size_t)n + 1));
     sn->lj[s] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
     sn->lpin[s] = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)n + 1));
+    sn->lpw[s] = (struct RenarrowWiden *)sp_xmalloc(sizeof(struct RenarrowWiden) * ((size_t)n + 1));
     for (int i = 0; i < n; i++) {
       sn->lt[s][i] = sc->locals[i].type; sn->lw[s][i] = sc->locals[i].why; sn->lj[s][i] = sc->locals[i].ctr_join;
       sn->lpin[s][i] = sc->locals[i].oa_pin;
+      sn->lpw[s][i].push = sc->locals[i].push_widened;
+      sn->lpw[s][i].from_scope = sc->locals[i].widen_from_scope;
+      sn->lpw[s][i].from_name = sc->locals[i].widen_from_name;
     }
   }
   sn->sk = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)sn->nsite + 1));
@@ -44227,6 +44377,8 @@ static void renarrow_snap_restore(Compiler *c, const RenarrowSnap *sn) {
       LocalVar *lv = &sc->locals[i];
       lv_set_storage_type(lv, sn->lt[s][i]); lv->why = sn->lw[s][i]; lv->ctr_join = sn->lj[s][i];
       lv->oa_pin = sn->lpin[s][i];
+      lv->push_widened = sn->lpw[s][i].push;
+      lv->widen_from_scope = sn->lpw[s][i].from_scope; lv->widen_from_name = sn->lpw[s][i].from_name;
     }
   }
   for (int x = 0; x < sn->nsite && x < c->nctr_site; x++) {
@@ -44235,38 +44387,6 @@ static void renarrow_snap_restore(Compiler *c, const RenarrowSnap *sn) {
     if (node >= 0 && node < c->ctr_site_cap) c->ctr_site_kind_of[node] = sn->sk[x];
     if (node >= 0 && node < c->node_cap) comp_touch_node(c, node);
   }
-}
-
-/* Whether a local or an ivar assigned a plain read of ivar ivn of class cid
-   (`@other = @buf`) holds a general kind: the alias widening makes the two
-   one container once both read as Arrays, so ivn goes general with it
-   (#13615) */
-static int renarrow_ivar_alias_general(Compiler *c, int cid, const char *ivn) {
-  const NodeTable *nt = c->nt;
-  static const NodeKind wks[] = { NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode };
-  for (int k = 0; k < 2; k++)
-    NT_FOREACH_KIND(nt, wks[k], w) {
-      int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
-      if (v < 0 || nt_kind(nt, v) != NK_InstanceVariableReadNode) continue;
-      const char *rn = nt_str(nt, v, "name");
-      if (!rn || !sp_streq(rn, ivn) || comp_ivar_owner(c, v) != cid) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn) continue;
-      TyKind t = TY_UNKNOWN;
-      if (wks[k] == NK_InstanceVariableWriteNode) {
-        int ocid = comp_ivar_owner(c, w);
-        int oiv = ocid >= 0 ? comp_ivar_index(&c->classes[ocid], wn) : -1;
-        if (oiv >= 0) t = c->classes[ocid].ivar_types[oiv];
-      } else {
-        Scope *ws = comp_scope_of(c, w);
-        LocalVar *lv = ws ? scope_local(ws, wn) : NULL;
-        if (lv) t = lv->type;
-      }
-      /* (a Hash is no alias of an Array: `pr[0] = v` on a `pr` read
-         unknown for a round takes it for one, which the next pass undoes) */
-      if (t == TY_POLY || (ty_is_array(t) && ty_degraded(t))) return 1;
-    }
-  return 0;
 }
 
 /* Whether an ivar, local or return that held a kind of its own when the
@@ -44290,9 +44410,9 @@ static int renarrow_snap_boxed(Compiler *c, const RenarrowSnap *sn) {
 
 static void renarrow_snap_free(RenarrowSnap *sn) {
   for (int ci = 0; ci < sn->ncls; ci++) { free(sn->iv[ci]); free(sn->ivw[ci]); }
-  for (int s = 0; s < sn->nsc; s++) { free(sn->lt[s]); free(sn->lw[s]); free(sn->lj[s]); free(sn->lpin[s]); }
+  for (int s = 0; s < sn->nsc; s++) { free(sn->lt[s]); free(sn->lw[s]); free(sn->lj[s]); free(sn->lpin[s]); free(sn->lpw[s]); }
   free(sn->iv); free(sn->ivw); free(sn->niv); free(sn->ret); free(sn->rpin); free(sn->rwhy);
-  free(sn->nlv); free(sn->lt); free(sn->lw); free(sn->lj); free(sn->lpin); free(sn->sk); free(sn->sws); free(sn->swn);
+  free(sn->nlv); free(sn->lt); free(sn->lw); free(sn->lj); free(sn->lpin); free(sn->lpw); free(sn->sk); free(sn->sws); free(sn->swn);
 }
 
 static void an_phase_infer_fixpoint(Compiler *c) {
@@ -44693,7 +44813,10 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       /* and an ivar the site is assigned to (`@pr_buf = Array.new(2, 0.0)`),
          which took the general kind from its group through the alias
          widening (ivar_alias_wide) and so was not reset above: re-cleared
-         with the others */
+         with the others. (Only where the site is the whole value: an ivar
+         the site is one arm of may take its kind from another arm, `@other
+         = (use && @buf) || Array.new(2, 0.0)`, whose alias widening the
+         re-clear would drop.) */
       NT_FOREACH_KIND(c->nt, NK_InstanceVariableWriteNode, w) {
         if (node < 0 || nt_paren_single(c->nt, nt_ref(c->nt, w, "value")) != node) continue;
         const char *ivn = nt_str(c->nt, w, "name");
@@ -45003,41 +45126,50 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       free(prev); free(lprev); free(prevd); free(lprevd); free(ivoff); free(ivrec); free(ivsnap); free(rsrec); free(rssnap); free(rprevd);
     }
     free(recCi); free(recIv); free(recLs); free(recLi); free(recRs); free(nsoff); free(nsbad); free(retfed);
-    /* A site floor reset above whose ivars or group locals the re-run made
-       general again went general for a reason of its own as well. So did
-       one whose ivar has a plain alias that came out general (`@other =
-       @buf; @other << "str"`): the ivar itself is still the typed Array
-       here, and the alias widening makes it general only once both read as
-       Arrays, after the re-narrow, which left the site building the typed
-       Array for an ivar that holds the general one. The pass is taken back
-       to the types it started from, that floor keeps its kind with no cause
+    /* A site floor reset above whose group locals the re-run made general
+       again went general for a reason of its own as well. So did one whose
+       Array the binding graph does not follow into every slot that may hold
+       it, or follows into a general one (`@other = @buf; @other << "str"`,
+       `ctx.resid = @buf` for a general `@resid`): the slot that took the
+       typed Array is still typed here, and the alias widening makes it
+       general only once both read as Arrays, after the re-narrow, which
+       left the site building the typed Array for a slot that holds the
+       general one (bw_sites_held_typed). The pass is taken back to the
+       types it started from, that floor keeps its kind with no cause
        recorded, so it is not reset again, and the pass runs once more from
        there. Taking back only the floor left what the re-run derived from
        the typed Array meanwhile (an attr_accessor's ivar the site's value
        was handed to) a scalar box rather than the general Array. */
-    int fl_undone = 0;
+    int fl_undone = 0, *fln = sp_xmalloc(sizeof(int) * ((size_t)nfl + 1));
+    char *flok = sp_xmalloc((size_t)nfl + 1);
+    for (int k = 0; k < nfl; k++) fln[k] = c->ctr_site_node[flx[k]];
+    /* (the rounds above stop on their ivars' stability, each deriving its
+       locals from the ivars it had just re-cleared: the graph reads the
+       locals as the settled ivars give them, the parameters bound from
+       those locals (an Enumerable method's copy each_with_index enters), and
+       the nodes, as a call's plan reads its receiver's node type: `res_p =
+       ctx.resid; res_p.size` left the read of res_p the type it had in a
+       round, unknown, and the plan took `size` for a call it cannot list) */
+    if (nfl) {
+      for (int r = 0; r < 8; r++)
+        if (!(AN_PASS("infer_write_types", infer_write_types(c)) | AN_PASS("infer_param_types", infer_param_types(c)))) break;
+      for (int id = 0; id < c->nt->count; id++) infer_type(c, id);
+    }
+    bw_sites_held_typed(c, fln, nfl, flok);
     for (int k = 0; k < nfl; k++) {
-      int x = flx[k], node = c->ctr_site_node[x];
+      int x = flx[k];
       /* the value that set the floor still reads a boxed local: the box
          was not transient (`v = flag ? 1.5 : "s"; pr[0] = v`) */
-      int back = renarrow_resets_read(c, flws[k], flwn[k], 0);
+      int back = !flok[k] || renarrow_resets_read(c, flws[k], flwn[k], 0);
       for (int s = 0; s < c->nscopes && !back; s++)
         for (int i = 0; i < c->scopes[s].nlocals && !back; i++) {
           const LocalVar *lv = &c->scopes[s].locals[i];
           if (lv->type != flk[k]) continue;
           for (int j = 0; j < lv->nctr_sites && !back; j++) back = lv->ctr_sites[j] == x;
         }
-      NT_FOREACH_KIND(c->nt, NK_InstanceVariableWriteNode, w) {
-        if (back) break;
-        if (node < 0 || nt_paren_single(c->nt, nt_ref(c->nt, w, "value")) != node) continue;
-        const char *ivn = nt_str(c->nt, w, "name");
-        int icid = comp_ivar_owner(c, w);
-        int iv = ivn && icid >= 0 ? comp_ivar_index(&c->classes[icid], ivn) : -1;
-        if (iv >= 0 && ty_degraded(c->classes[icid].ivar_types[iv])) back = 1;
-        if (iv >= 0 && !back) back = renarrow_ivar_alias_general(c, icid, ivn);
-      }
       if (back) flx[fl_undone++] = x;
     }
+    free(fln); free(flok);
     /* A slot that held a kind of its own when the pass started and comes
        out the scalar box joined two kinds the pass made disagree, which the
        re-narrow exists to narrow, not to cause: the floors reset this pass
@@ -45045,6 +45177,8 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     if (!fl_undone && nfl && renarrow_snap_boxed(c, &fsnap)) fl_undone = nfl;
     if (fl_undone) {
       renarrow_snap_restore(c, &fsnap);
+      /* (the call-target answers read the types taken back) */
+      cplan_targets_drop();
       for (int k = 0; k < fl_undone; k++) { c->ctr_site_why_scope[flx[k]] = -1; c->ctr_site_why_node[flx[k]] = -2; }
     }
     if (have_fsnap) renarrow_snap_free(&fsnap);

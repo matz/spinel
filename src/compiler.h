@@ -3039,6 +3039,14 @@ int cls_fact_may_be_enum_class(Compiler *c, int node);
    class the tables give no ancestry for. A program class below it is the
    class set's (cls_set_has), not this. */
 int cls_fact_may_hold_builtin(Compiler *c, int node, int core);
+/* May the value at `node` be an instance of any builtin class, so that a
+   builtin's method may answer a call on it: a container or a Proc (bv), an
+   OpenStruct, a builtin's Class object (bc: `Hash.new(a)` keeps `a`), any
+   class of the builtin part, or a class of the program that stands for a
+   builtin (a reopened one). 1 when the facts cannot say, as
+   cls_fact_may_hold_builtin. A Class object of the program's is not one:
+   its builtin `new` hands the arguments to the program's initialize. */
+int cls_fact_may_hold_any_builtin(Compiler *c, int node);
 void cplan_send_owners_free(Compiler *c);   /* call_plan.c: the memo of the builtin classes that answer a send's name */
 void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the classes a builtin answers a name for ahead of Object's */
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */

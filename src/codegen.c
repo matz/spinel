@@ -11206,7 +11206,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      top-level `break` in the body throws to it, exactly as an inlined
      block's does. It was emitted as a bare C `break` in a function with no
      loop and the C did not build (#4665, the take_while of a builtin). */
-  int brk_blk = !is_lambda && is_block_node && g_brk_ser_var != NULL && block_has_top_break(c, body);
+  /* (a literal block a spliced method hands on with its `&b`, lifted
+     there: the splice cleared the break scope for the method's own code,
+     and the block's breaks address the call site's, which it keeps) */
+  const char *brk_home_var = g_brk_ser_var ? g_brk_ser_var
+                           : is_block_node && create == g_block_id ? g_block_brk_var : NULL;
+  int brk_blk = !is_lambda && is_block_node && brk_home_var != NULL && block_has_top_break(c, body);
   /* a lambda whose body can top-level-break returns that value: box the ret */
   if (is_lambda && block_has_top_break(c, body)) ret = TY_POLY;
   /* A lambda with an early `return <e>` (possibly non-local, inside a nested
@@ -12118,7 +12123,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       }
       if (rself_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__rself_dflt = %s;\n", pid, rself_src.p); }
       if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_home = %s;\n", pid, in_home_proc ? g_proc_return_home : "_h.id"); }
-      if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, sv_cg.loop.brk_ser_var); }
+      if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, brk_home_var); }
     }
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
                pid, pid, pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);

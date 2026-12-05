@@ -1850,6 +1850,7 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
 /* The rules for a call on a boxed receiver (rt), which infer_call_inner
    asks in their order: the first that knows the call puts its type in
    *out and answers 1; 0 leaves the call to the rules after them. */
+
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   { const char *nm0 = nt_str(c->nt, id, "name");
     if (nm0 && (sp_streq(nm0, "__to_h_subject") || sp_streq(nm0, "__to_h_key_subject"))) { *out = TY_POLY; return 1; } }
@@ -2437,6 +2438,22 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       !an_user_recv_defines_method(c, name) && sp_streq(name, "to_a"))
     { *out = TY_POLY_ARRAY; return 1; }
+  /* Enumerable#entries on a poly value: its element array (sp_poly_entries).
+     entries runs no block, so a literal one or a forwarded `&b` (a local
+     read) changes nothing: with `&b` the call was left untyped, and took
+     the Hash face, where an Array raised NoMethodError */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && sp_streq(name, "entries") &&
+      !an_user_recv_defines_method(c, name) &&
+      /* (a send's arm, in a program with a method_missing, keeps its
+         dispatch: typed, the arm took an object of that class too, whose
+         method_missing the send's other arms reach) */
+      !((nt_str(nt, id, "dyn_name") || nt_int(nt, id, "dyn_arm", 0)) && an_user_defines_or_reads(c, "method_missing"))) {
+    int eb = nt_ref(nt, id, "block");
+    int ee = eb >= 0 && nt_kind(nt, eb) == NK_BlockArgumentNode ? nt_ref(nt, eb, "expression") : -1;
+    if (eb < 0 || nt_kind(nt, eb) == NK_BlockNode ||
+        (nt_kind(nt, eb) == NK_BlockArgumentNode && (ee < 0 || nt_kind(nt, ee) == NK_LocalVariableReadNode)))
+      { *out = TY_POLY_ARRAY; return 1; }
+  }
   /* uniq on a poly value that is an array at runtime: a poly array (#3341). */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       !an_user_recv_defines_method(c, name) && sp_streq(name, "uniq"))

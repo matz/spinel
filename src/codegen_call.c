@@ -27715,6 +27715,22 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       free(db.p);
       return 1;
     }
+    /* entries is Enumerable's, an Array's as much as a Hash's: through the
+       Hash face below, an Array raised NoMethodError (a forwarded `&b`,
+       `def f(o, &b) = o.entries(&b)`, passes over the arm that answers it
+       without one). sp_poly_entries answers every builtin that has it and
+       raises NoMethodError for the rest, as the face did; it runs no block. */
+    if (grt == TY_POLY && g_pp_hash_node != id && argc == 0 && sp_streq(nt_str(nt, id, "name"), "entries") &&
+        !cls_value_owns_name(c, id, "entries")) {
+      Buf eb; memset(&eb, 0, sizeof eb);
+      buf_puts(&eb, "sp_poly_entries("); emit_boxed(c, recv, &eb); buf_puts(&eb, ")");
+      /* (the PolyArray itself where the call is typed one, else boxed) */
+      Repr er = repr_of(c, id);
+      if (er.kind != RK_BOXED && er.as_ty == TY_POLY_ARRAY) buf_puts(b, eb.p ? eb.p : "");
+      else emit_boxed_text(c, TY_POLY_ARRAY, eb.p ? eb.p : "", b);
+      free(eb.p);
+      return 1;
+    }
     if (grt == TY_POLY && g_pp_hash_node != id &&
         ty_poly_hash_face_name(nt_str(nt, id, "name")) &&
         g_n_argov < MAX_ARG_OVERRIDE && !cls_value_owns_name(c, id, nt_str(nt, id, "name"))) {

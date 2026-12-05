@@ -10885,10 +10885,23 @@ static inline int sp_poly_user_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, s
   if (found) *out = r;
   return found;
 }
+/* ...and a step past the receiver, which may also land on an instance of
+   a Hash or Array subclass of the program's, boxed as its builtin
+   (sp_bsub_cls_fn). (The receiver itself is not asked: a subclass's own
+   dig that calls super reaches the walk with itself as the receiver.) */
+static inline int sp_poly_user_dig_step(sp_RbVal v, sp_int n, const sp_RbVal *keys, sp_RbVal *out) {
+  if (sp_obj_dig_fn && v.tag == SP_TAG_OBJ && v.v.p && v.cls_id < 0 && sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0) {
+    int found = 0;
+    sp_RbVal r = sp_obj_dig_fn(v, n, keys, &found);
+    if (found) *out = r;
+    return found;
+  }
+  return sp_poly_user_dig(v, n, keys, out);
+}
 /* (the last step of a walk: one key left) */
 static sp_RbVal sp_poly_dig_step_key(sp_RbVal a, sp_RbVal k) {
   if (a.tag == SP_TAG_NIL) return sp_box_nil();
-  { sp_RbVal r; if (sp_poly_user_dig(a, 1, &k, &r)) return r; }
+  { sp_RbVal r; if (sp_poly_user_dig_step(a, 1, &k, &r)) return r; }
   if (a.tag == SP_TAG_OBJ && a.v.p &&
       (sp_poly_is_array_kind(a.cls_id) || sp_poly_is_hash_kind(a.cls_id) ||
        (a.cls_id >= 0 && sp_obj_to_h_fn &&

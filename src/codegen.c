@@ -15274,7 +15274,10 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
   if (!obj_dig_any(c)) return;
   buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
-  buf_puts(b, "  switch (v.cls_id) {\n");
+  /* (a Hash or Array subclass instance is boxed as its builtin: its class
+     is the one its scan names) */
+  if (program_has_arysub(c)) buf_puts(b, "  switch (({ int _bk = sp_bsub_cls_of(v); _bk >= 0 ? _bk : v.cls_id; })) {\n");
+  else buf_puts(b, "  switch (v.cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;

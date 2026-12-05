@@ -4858,6 +4858,16 @@ static int fi_spliced_unforceable(Compiler *c, int body) {
   for (int i = 0; i < nc; i++) {
     int n2 = 0;
     fi_callees(c, calls[i], cal, &n2, FI_SPL_CALLEES);
+    /* `K.new` splices a yielding initialize (one that asks block_given?)
+       the same way; any class's may be the one reached, as the defaults'
+       walk below takes them */
+    const char *cnm = nt_str(c->nt, calls[i], "name");
+    if (cnm && sp_streq(cnm, "new"))
+      for (int si = 0; si < c->nscopes; si++) {
+        Scope *m = &c->scopes[si];
+        if (!m->name || m->is_cmethod || !m->yields || !sp_streq(m->name, "initialize")) continue;
+        if (fi_body_setjmp(c, m->body, 0)) return 1;
+      }
     for (int j = 0; j < n2; j++)
       if (c->scopes[cal[j]].yields && fi_body_setjmp(c, c->scopes[cal[j]].body, 0)) return 1;
   }

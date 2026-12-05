@@ -7,6 +7,9 @@
 #include <string.h>
 #include <stddef.h>
 #include "sp_compat.h"
+#if defined(__NetBSD__)
+#include <ucontext.h>   /* _UC_CLRSTACK, for leaving the signal stack */
+#endif
 
 /* (here, not in sp_poly_cold.c: the table is written on its first lookup,
    and sp_poly_cold.c holds no writable static, tools/poly_cold_check.rb) */
@@ -1717,6 +1720,17 @@ void sp_raise_stack_overflow(void) {
   sp_unwind_kind = SP_UNWIND_NONE;
   sp_handler_stacks_unwind();
   sp_poly_recur_unwind();
+#if defined(__NetBSD__)
+  /* NetBSD keeps "on the signal stack" as a flag that only a context
+     switch clears, and longjmp is none: the next overflow found the flag
+     set, had nowhere to put its frame, and died of SIGILL */
+  {
+    volatile int left = 0;
+    ucontext_t uc;
+    getcontext(&uc);
+    if (!left) { left = 1; uc.uc_flags = (uc.uc_flags & ~(_UC_STACK | _UC_SETSTACK)) | _UC_CLRSTACK; setcontext(&uc); }
+  }
+#endif
   longjmp(sp_exc_stack[sp_exc_top-1], 1);
 }
 /* Whether `obj` is on the cause chain that starts at `c` (c itself

@@ -12,6 +12,7 @@
 #include "sp_fiber.h"
 #if defined(__FreeBSD__)
 #include <pthread_np.h>
+#include <sys/sysctl.h>
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,14 @@
 #endif
 #ifndef MAP_STACK
 #define MAP_STACK 0
+#endif
+/* FreeBSD's MAP_STACK is a grow-down region with its own guard inside the
+   mapping, above the PROT_NONE one put below it, so the overflow faulted
+   in the usable stack where the handler did not look for it */
+#if defined(__FreeBSD__)
+#define SP_MAP_STACK 0
+#else
+#define SP_MAP_STACK MAP_STACK
 #endif
 
 /* A PROT_NONE guard page below the usable stack: the coroutine stack grows down
@@ -502,6 +511,14 @@ static void sp_thread_stack_bounds(char *here) {
         pthread_attr_getstack(&at, &base, &sz) != 0) { base = 0; sz = 0; }
     pthread_attr_destroy(&at);
   }
+  /* FreeBSD's MAP_STACK keeps its guard inside the range reported: the
+     lowest security.bsd.stack_guard_page pages, where the overflow faults */
+  if (base) {
+    int gp = 1; size_t gl = sizeof gp;
+    if (sysctlbyname("security.bsd.stack_guard_page", &gp, &gl, NULL, 0) != 0 || gp < 0) gp = 1;
+    size_t g = (size_t)gp * (size_t)getpagesize();
+    if (g < sz) { base = (char *)base + g; sz -= g; }
+  }
 #else
   if (pthread_getattr_np(self, &at) == 0) {
     if (pthread_attr_getstack(&at, &base, &sz) != 0) { base = 0; sz = 0; }
@@ -740,7 +757,7 @@ void sp_main_stack_run(void (*body)(void)) {
   char *base = MAP_FAILED;
   for (;;) {
     base = (char *)mmap(NULL, guard + want, PROT_READ | PROT_WRITE,
-                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK | MAP_NORESERVE, -1, 0);
+                        MAP_PRIVATE | MAP_ANONYMOUS | SP_MAP_STACK | MAP_NORESERVE, -1, 0);
     if (base != MAP_FAILED) break;
     if (want <= (size_t)(1u << 20)) break;    /* the floor: give up on mapping */
     want /= 2;                                 /* halve and ask again */
@@ -942,7 +959,7 @@ sp_Fiber*sp_Fiber_new(void(*body)(sp_Fiber*)){sp_fiber_fault_arm();sp_Fiber*f=(s
 #ifdef __EMSCRIPTEN__
 #define SP_FIBER_STACK_MAP(sz) ((void)(sz), MAP_FAILED)
 #else
-#define SP_FIBER_STACK_MAP(sz) mmap(NULL, (sz), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK | MAP_NORESERVE, -1, 0)
+#define SP_FIBER_STACK_MAP(sz) mmap(NULL, (sz), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | SP_MAP_STACK | MAP_NORESERVE, -1, 0)
 #endif
 f->stack=sp_stack_cache_take(f->stack_size);if(!f->stack){f->stack=(char*)SP_FIBER_STACK_MAP(_g+f->stack_size);if(f->stack==MAP_FAILED){f->stack=NULL;sp_raise_cls("FiberError","failed to allocate fiber stack");}mprotect(f->stack,_g,PROT_NONE);}}f->state=0;f->transferred=0;f->body=body;f->yielded_value=sp_box_nil();f->resumed_value=sp_box_nil();f->user_data=NULL;f->saved_exc_top=0;f->saved_catch_top=0;f->exc_ctx=sp_exc_ctx_new();f->raised=0;f->raised_cls=NULL;f->raised_msg=NULL;f->raised_obj=NULL;f->inject=0;f->inject_defer=0;f->inj_cls=NULL;f->inj_msg=NULL;f->inj_obj=NULL;f->storage=NULL;f->attrs=NULL;f->birth_file=NULL;f->birth_line=0;f->pass_argc=-1;f->pass_kw=0;f->owner=sp_thread_owner_id();f->return_to=NULL;f->thread_main=0;f->blocking=0;f->stack_released=0;f->saved_roots=NULL;f->saved_nroots=0;f->saved_roots_cap=0;f->fiber_next=NULL;f->fiber_prev=NULL;sp_fiber_list_add(f);sp_fiber_install_gc_hook();if(sp_fiber_current&&sp_fiber_current->storage){sp_Fiber*volatile _froot=f;int _pushed=0;if(sp_gc_nroots<SP_GC_STACK_MAX){sp_gc_roots[sp_gc_nroots++]=(void**)&_froot;_pushed=1;}sp_FiberStore*_fst=sp_FiberStore_dup((sp_FiberStore*)sp_fiber_current->storage);sp_gc_wb((void*)f);f->storage=_fst;if(_pushed)sp_gc_nroots--;}
 #ifdef SP_TSAN

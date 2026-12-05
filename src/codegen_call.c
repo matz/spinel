@@ -9963,13 +9963,6 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   }
   int va = view_push_arm(id, g_prbd_skip, 1);
   int vw = view_push(c, id, bt);
-  int io_h = ret == TY_POLY && bt == TY_STRING && root_mi < 0 && strbuf_io_outbuf(c, id) >= 0;
-  int vnh = (ret == TY_POLY && bt == TY_STRING)
-                ? view_push_native_handle(io_h ? id : -1)
-                : -1;
-  if (box_h)
-    *box_h = bt == TY_STRING && (root_mi >= 0 ? repr_method_ret_is_handle(&c->scopes[root_mi])
-                                              : (io_h || cplan_builtin_handle_row(c, id) != NULL));
   /* Under the silent probe the dynamic-send arms use: a builtin emitter
      that refuses these arguments (Array#join given a user object, a
      separator no String can be) drops the arm, not the build -- the call
@@ -9984,11 +9977,18 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   /* Array#at, kept by name where a program class owns it */
   char *sv_nm = NULL;
   int as_at = at_kept_by_name_swap(c, id, name, argc, argv, &sv_nm);
+  int want_h = ret == TY_POLY && bt == TY_STRING && root_mi < 0 &&
+               (strbuf_io_outbuf(c, id) >= 0 || cplan_builtin_handle_row(c, id) != NULL);
+  int vnh = (ret == TY_POLY && bt == TY_STRING)
+                ? view_push_native_handle(want_h ? id : -1)
+                : -1;
+  if (box_h)
+    *box_h = bt == TY_STRING && (root_mi >= 0 ? repr_method_ret_is_handle(&c->scopes[root_mi]) : want_h);
   int ok = poly_arm_probe(c, id, builtin_default_probe_fn, &pr, nb, arm_pre);
+  if (vnh >= 0) view_pop(c, vnh);
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", dblk);
   if (as_at) at_kept_by_name_restore(c, id, sv_nm);
   *box_o = pr.box_o;
-  if (vnh >= 0) view_pop(c, vnh);
   view_pop(c, vw);
   view_pop(c, va);
   view_unwind(mark);

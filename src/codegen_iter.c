@@ -1098,9 +1098,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
          instead of jumping over them in the same scope (a C error). */
       emit_indent(b, din); buf_puts(b, "{\n");
     }
-    int sv_oh = g_one_held; g_one_held = 0;
     emit_stmts_tail(c, m->body, b, m_has_ret ? din + 1 : din);
-    g_one_held = sv_oh;
     if (m_has_ret) {
       g_method_pr_label = sv_prl; g_method_pr_var = sv_prv; g_ret_type = sv_prt; g_ret_handle = sv_prh;
       g_method_pr_exc_depth = sv_prexc; g_method_pr_rescue_depth = sv_prrsc;

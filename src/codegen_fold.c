@@ -2050,7 +2050,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   if (recv_r.kind == RK_BOXED) buf_puts(&rb, "sp_poly_to_s(");
   emit_expr(c, recv, &rb);
   if (recv_r.kind == RK_BOXED) buf_puts(&rb, ")");
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = ", ts); buf_puts(g_pre, rb.p ? rb.p : "sp_str_empty"); buf_puts(g_pre, ";\n"); free(rb.p);
+  emit_indent(g_pre, g_indent);
+  if (g_sub_bang_id == id)
+    buf_printf(g_pre, "const char *_t%d = %s;\n", ts, rb.p ? rb.p : "sp_str_empty");
+  else
+    buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s);\n", ts, rb.p ? rb.p : "sp_str_empty");
+  free(rb.p);
   /* The SUBJECT is walked across every turn of the loop below, and every turn
      allocates: the substring before the match, the block's own value, the
      append into the accumulator. A receiver built by this same statement --
@@ -2083,7 +2088,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (mrb_regexp_pattern *)_t%d.v.p : NULL;\n",
                tre, tp, tp, tp);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "const char *_t%d = _t%d || !(sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) ? NULL : sp_poly_recv_s(_t%d, \"%s\");\n",
+    buf_printf(g_pre, "const char *_t%d = _t%d || !(sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) ? NULL : SP_STR_BC(sp_poly_recv_s(_t%d, \"%s\"));\n",
                tnd, tre, tp, tp, tp, name);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (!_t%d && !_t%d) sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected Regexp)\", sp_poly_class_name(_t%d)));\n",
@@ -2104,7 +2109,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     tnd = ++g_tmp; tnl = ++g_tmp;
     Buf ab; memset(&ab, 0, sizeof ab); emit_str_expr(c, argv[0], &ab);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "const char *_t%d = %s;\n", tnd, ab.p ? ab.p : "sp_str_empty");
+    buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s);\n", tnd, ab.p ? ab.p : "sp_str_empty");
     free(ab.p);
     /* the needle is read by every strstr below, for the same reason */
     emit_indent(g_pre, g_indent);
@@ -4679,22 +4684,12 @@ static void emit_iter_step_open_body(Compiler *c, int block, int want_poly, int 
 static TyKind emit_iter_step_tail_body(Compiler *c, const IterStep *st, Buf *vb);
 TyKind emit_iter_step_tail(Compiler *c, const IterStep *st, Buf *vb) {
   int arm = step_arm_begin();
-  /* (one representation: the step's answer is the block's value, not an
-     operand the call around it holds across the block, g_one_held, as
-     its leading statements and a framed body are not; held, its String
-     operands were read as copies (SP_STR_BC) that nothing roots while
-     the next one is made) */
-  int held = g_one_held;
-  g_one_held = 0;
   TyKind t = emit_iter_step_tail_body(c, st, vb);
-  g_one_held = held;
   step_arm_end(c, arm);
   return t;
 }
 void emit_iter_step_tail_handle(Compiler *c, const IterStep *st, Buf *vb) {
   int arm = step_arm_begin();
-  int held = g_one_held;
-  g_one_held = 0;
   if (st->slot) {
     buf_printf(vb, "SP_STR_HDL(_t%d)", st->slot);
   }
@@ -4706,7 +4701,6 @@ void emit_iter_step_tail_handle(Compiler *c, const IterStep *st, Buf *vb) {
     else if (repr_of(c, bb[bn - 1]).strbuf_src != RS_NONE) emit_strbuf_handle_of(c, bb[bn - 1], vb);
     else { buf_puts(vb, "SP_STR_HDL("); emit_expr(c, bb[bn - 1], vb); buf_puts(vb, ")"); }
   }
-  g_one_held = held;
   step_arm_end(c, arm);
 }
 static TyKind emit_iter_step_tail_body(Compiler *c, const IterStep *st, Buf *vb) {
@@ -5962,16 +5956,11 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
 static void emit_block_value_into_inner(Compiler *c, int block, const char *dest, int want_poly, int indent);
 void emit_block_value_into(Compiler *c, int block, const char *dest,
                            int want_poly, int indent) {
-  /* (one representation: the block's value is not an operand the call
-     around it holds across the block, g_one_held) */
-  int held = g_one_held;
-  g_one_held = 0;
   /* (a builtin iterator's step, whose pass may be long, polls first:
      emit_step_polls; as does a block run once, `tap`'s, where one poll is
      harmless) */
   emit_step_polls(c, block >= 0 ? nt_ref(c->nt, block, "body") : -1, g_pre, indent);
   emit_block_value_into_inner(c, block, dest, want_poly, indent);
-  g_one_held = held;
 }
 static void emit_block_value_into_inner(Compiler *c, int block, const char *dest,
                                         int want_poly, int indent) {
@@ -13261,14 +13250,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         view_bind_temp_o(argv[k], ht);
         continue;
       }
-      {
-        /* Capturing a String's handle (SP_STR_HDL below) needs its live
-           bytes face, not a block-held copy (SP_STR_BC). */
-        int sv_oh = g_one_held;
-        if (at == TY_STRING) g_one_held = 0;
-        emit_expr(c, argv[k], &hb);
-        g_one_held = sv_oh;
-      }
+      emit_expr(c, argv[k], &hb);
       emit_indent(g_pre, g_indent);
       if (at == TY_POLY) {
         buf_printf(g_pre, "sp_RbVal _t%d = %s;", ht, hb.p ? hb.p : "sp_box_nil()");

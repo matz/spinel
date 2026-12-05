@@ -1323,20 +1323,15 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
        is the String itself where it is stored (`[@s.each_char { }]`
        stored the copy) */
     int th_ech = 0;
-    NodeKind rk_ech = nt_kind(nt, recv);
     Buf hb_ech; memset(&hb_ech, 0, sizeof hb_ech);
     int tr_line = 0, ts_line = 0, tc_line = 0, n_line = 0;
     if (is_line) emit_string_line_operands(c, recv, argc, argv, &tr_line, &ts_line, &tc_line, &n_line, b);
     else {
-      Buf rb = expr_buf(c, recv);
-      if ((rk_ech == NK_InstanceVariableReadNode || rk_ech == NK_ClassVariableReadNode ||
-           rk_ech == NK_GlobalVariableReadNode) && strbuf_slot_text(c, recv, &hb_ech)) {
-        th_ech = ++g_tmp;
-        buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", th_ech, hb_ech.p, th_ech);
-      }
-      buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", ts, rb.p ? rb.p : "", ts);
-      free(rb.p);
-      if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", ts, name);
+      emit_str_form_handle(c, recv, &hb_ech);
+      th_ech = ++g_tmp;
+      buf_printf(b, "({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th_ech, hb_ech.p ? hb_ech.p : "NULL", th_ech);
+      if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", th_ech, name);
+      buf_printf(b, "const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, th_ech, ts);
     }
     free(hb_ech.p);
     /* Save outer variable before loop to restore it afterward */
@@ -1398,8 +1393,8 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     if (is_line && answer.kind == RK_BOXED && !native_handle_wanted(c, id)) buf_printf(b, " } _t%d; })", tr_line);
     else if (is_line && native_handle_wanted(c, id)) buf_printf(b, " } sp_poly_as_strbuf(_t%d); })", tr_line);
     else if (is_line) buf_printf(b, " } sp_poly_recv_s(_t%d, \"%s\"); })", tr_line, name);
-    else buf_printf(b, " } _t%d; })", ts);
-    if (th_ech) buf_printf(b, "; sp_strbuf_read(_t%d); })", th_ech);
+    else if (native_handle_wanted(c, id)) buf_printf(b, " } _t%d; })", th_ech);
+    else buf_printf(b, " } sp_strbuf_read(_t%d); })", th_ech);
     return 1;
   }
 
@@ -1457,7 +1452,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
   int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp;
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n", ts, x->rtext, ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s); SP_GC_ROOT_STR(_t%d);\n", ts, x->rtext, ts);
   if (argc == 1 && nt_kind(nt, argv[0]) != NK_NilNode) {
     Buf ab; memset(&ab, 0, sizeof ab); emit_boxed(c, argv[0], &ab);
     emit_indent(g_pre, g_indent);

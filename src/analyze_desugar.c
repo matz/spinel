@@ -9100,13 +9100,13 @@ static int engine_exclusive_arms(NodeTable *nt, int a, int b) {
   return 0;
 }
 
-static const char *engine_body_class(NodeTable *nt, int stmt) {
+static int engine_body_class_node(NodeTable *nt, int stmt) {
   for (int id = 0; id < nt->count; id++) {
     if (!class_def_opens_frame(nt, id)) continue;
     int bn = 0; const int *b = nt_arr(nt, class_def_body(nt, id), "body", &bn);
-    for (int i = 0; i < bn; i++) if (b[i] == stmt) return class_def_name(nt, id);
+    for (int i = 0; i < bn; i++) if (b[i] == stmt) return id;
   }
-  return NULL;
+  return -1;
 }
 
 static int me_record_defines(Compiler *c, const char *cls, const char *m, int in, int *is_data);
@@ -9461,14 +9461,27 @@ static int engine_absent(Compiler *c, int e, int in) {
   if (en && (method_defined_vis_mask(en) & 1)) {
     int r = nt_ref(nt, e, "receiver"), ac = 0;
     const int *av = nt_call_args(nt, e, &ac);
-    const char *cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? engine_body_class(nt, in) :
-                      nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+    int bcls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? engine_body_class_node(nt, in) : -1;
+    const char *cls = bcls >= 0 ? class_def_name(nt, bcls) :
+                      r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
     /* the second argument, inherit: true (the default) asks the ancestors
        too, false the class's own bodies alone, as CRuby does */
     int own = ac == 2 && nt_kind(nt, av[1]) == NK_FalseNode;
     int ok = ac == 1 || own || (ac == 2 && nt_kind(nt, av[1]) == NK_TrueNode);
     const char *m = !ok ? NULL : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                     nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    /* Non-builtin class/module body `unless method_defined?(:m)` / `unless
+       public_method_defined?(:m)` guards are deferred by
+       desugar_def_unless_method_defined and folded during the scope walk
+       (elab_fold_md_guard), after class-body macros and mixins ahead of them
+       have expanded. */
+    if (bcls >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, bcls)) && cls &&
+        !is_builtin_class_name(cls) && !is_builtin_module_name(cls) &&
+        (sp_streq(en, "method_defined?") || sp_streq(en, "public_method_defined?")) &&
+        ac == 1 && m && nt_kind(nt, in) == NK_UnlessNode && nt_ref(nt, in, "predicate") == e &&
+        nt_ref(nt, in, "else_clause") < 0 &&
+        nt_ref(nt, in, "statements") >= 0 && nt_kind(nt, nt_ref(nt, in, "statements")) == NK_StatementsNode)
+      return -1;
     int a = !cls || !m ? -1 : own ? engine_method_own_absent(c, cls, m, in) :
             builtin_object_method_known(m) ? 0 : engine_method_absent(c, cls, m, in, 0);
     /* (a def elsewhere could reach the class through a mixin; not asked of the own bodies alone) */
@@ -21038,6 +21051,10 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefQ
     break;
   }
   case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: {
+    /* a class-body `unless method_defined?` guard deferred to the scope walk
+       (desugar_def_unless_method_defined) is answered there, after macros and
+       mixins ahead of it have run, or left to version cells if still dynamic */
+    if (k == NK_UnlessNode && nt_int(nt, id, "defer_md_guard", 0)) break;
     /* a literal true, false or nil decides nothing at run time; an else
        goes with its if */
     NodeKind pk = k == NK_ElseNode ? NK_ElseNode : nt_kind(nt, nt_ref(nt, id, "predicate"));
@@ -41644,6 +41661,15 @@ int desugar_def_unless_method_defined(Compiler *c) {
           (pr >= 0 && nt_kind(nt, pr) != NK_SelfNode) || !m || nt_ref(nt, pred, "block") >= 0 ||
           nt_ref(nt, st, "else_clause") >= 0 || arm < 0 || nt_kind(nt, arm) != NK_StatementsNode) {
         out[no++] = st; continue;
+      }
+      /* Non-builtin classes and modules defer folding to the scope walk
+         (elab_fold_md_guard) so class-body macros, mixins, undefs and
+         conditional defs ahead of the guard are placed in execution order.
+         Builtin reopenings fold here ahead of desugar_builtin_reopen_methods. */
+      if (!is_builtin_class_name(cn) && !is_builtin_module_name(cn)) {
+        nt_node_set_int(nt, st, "defer_md_guard", 1);
+        out[no++] = st;
+        continue;
       }
       touched = 1; changed = 1;
       comp_def_asked_add(c, m);

@@ -517,6 +517,13 @@ int elab_self_value_at(Compiler *c, int node);
    that is not sure: a name the walk reads by itself (elab_block_when), one
    the program takes away somewhere, a statement that may run again. */
 int elab_block_never_runs(Compiler *c, int call, int cls);
+/* Fold a class-body `unless method_defined?(:m)` / `unless public_method_defined?(:m)`
+   statement deferred by desugar_def_unless_method_defined, at its execution point
+   during the scope walk (after class-body macros, mixins, undefs and visibility
+   changes ahead of it have been recorded). Returns the replacement statement node
+   (NilNode when defined/empty, or the first spliced body statement when absent),
+   or -1 to leave the guard dynamic for version cells. */
+int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls);
 /* Has module cls's singleton class been made where node at runs, which
    CRuby makes on the first of its makers (is_singleton_class_maker, a def
    on the singleton, `class << m`, an instance or class variable write), or

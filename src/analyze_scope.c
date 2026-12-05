@@ -2289,6 +2289,10 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
       }
     }
   }
+  else if (ty_k == NK_UnlessNode && w.slot && w.direct >= 0 && !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
+    int first = elab_fold_md_guard(c, id, w.pos.list, w.slot - 1, w.direct);
+    if (first >= 0) { walk_scope_in(c, first, w); return; }
+  }
 
   WalkCtx cw = { .scope = child, .cls = child_class, .proc = proc, .dead = dead,
                  .cbody = w.cbody, .direct = w.direct, .hdr = w.hdr,

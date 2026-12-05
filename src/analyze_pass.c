@@ -25296,9 +25296,11 @@ int infer_block_params(Compiler *c) {
     TyKind rt = infer_type(c, recv);
     /* a program's method on a root class that the plan binds takes the
        block: its own yield types the parameter, not the receiver */
+    int ver_tap_entry = 0;
     if (yields_self) {
       const CallPlan p = cplan_user_fresh(c, id);
       if (cplan_root_reopen_call(c, id, &p) || reopen_tap_plan(c, id, &p)) continue;
+      if (p.mi >= 0 && c->scopes[p.mi].entry) ver_tap_entry = 1;
     }
     /* An untyped receiver leaves the param untyped too -- body usage is what
        types it there (`[].tap { |a| a << 1 }` gets its array kind from the
@@ -25333,7 +25335,10 @@ int infer_block_params(Compiler *c) {
         const char *nm = numbered_param_name(c, pn, k - 1);
         if (!nm) continue;
         LocalVar *lv = scope_local_intern(bs, nm); lv->is_block_param = 1;
-        if (!intern_only && lv->type != rt && !lv_is_handle_of(c, lv, rt)) { lv_set_type(lv, rt); changed = 1; }
+        if (!intern_only && !lv_is_handle_of(c, lv, rt)) {
+          if (ver_tap_entry) { if (bp_widen(bs, nm, rt)) changed = 1; }
+          else if (lv->type != rt) { lv_set_type(lv, rt); changed = 1; }
+        }
       }
       continue;
     }
@@ -25344,7 +25349,10 @@ int infer_block_params(Compiler *c) {
       const char *p = nt_str(nt, reqs[k], "name");
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
-      if (!intern_only && lv->type != rt && !lv_is_handle_of(c, lv, rt)) { lv_set_type(lv, rt); changed = 1; }
+      if (!intern_only && !lv_is_handle_of(c, lv, rt)) {
+        if (ver_tap_entry) { if (bp_widen(bs, p, rt)) changed = 1; }
+        else if (lv->type != rt) { lv_set_type(lv, rt); changed = 1; }
+      }
     }
   }
 
@@ -27248,7 +27256,7 @@ static int cr_recv_builtin_value(Compiler *c, const NodeTable *nt, int id, const
      Integer that may outgrow a machine word under promote) is a builtin
      value too (#8530) */
   int boxed_builtin = 0;
-  if (rt == TY_POLY) { const ClsSet *cs = cls_fact_node(c, r); boxed_builtin = cs && cs->n == 0; }
+  if (rt == TY_POLY) { const ClsSet *cs = cls_fact_node(c, r); boxed_builtin = cs && cs->n == 0 && (cs->bv || cs->os); }
   if (!boxed_builtin && !cr_ty_builtin_value(c, rt)) return 0;
   if ((cr_ty_coerces(rt) || boxed_builtin) && g_cr_user_coerce) {
     int an = opw ? -1 : nt_ref(nt, id, "arguments"), n = 0;

@@ -3622,7 +3622,13 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
     if (each >= 0) n_each_seen++;
     MethodLookup ml = { .def_class = -1 };
     int mi = call_target(c, v, k, nm, 0, &ml);
-    if (mi >= 0) { if (!CF_UT(mi)) builtin = 1; continue; }
+    if (mi >= 0) {
+      /* A versioned Object public method whose absent-fallback entry is built
+         later (ver_late_make) returns ML_TABLE here; before that version is
+         installed, Object's builtin answers the call too. */
+      if (!CF_UT(mi) || (ml.kind == ML_TABLE && !class_is_blank_slate(c, k) && object_public_method_name(nm))) builtin = 1;
+      continue;
+    }
     if (ml.kind == ML_ATTR) {
       /* the reader an alias names reads its own ivar (`alias loc location`) */
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, k, nm));
@@ -4527,10 +4533,15 @@ static void cf_call(CF *f, int v) {
         for (int i = cls_set_next(&f->pool[dsi], -1); i >= 0; i = cls_set_next(&f->pool[dsi], i)) if (i != s->class_id && cf_sg_access(f, v, i, nm, argv, argc)) found = 1;
       }
       else {
+        int obj_ver_fallback = 0;
         for (int i = cls_set_next(&f->pool[dsi], -1); i >= 0; i = cls_set_next(&f->pool[dsi], i)) {
           MethodLookup ml = { .def_class = -1 };
           int mi = call_target(c, v, i, nm, 0, &ml);
-          if (mi >= 0) { if (cf_user_target(f, v, mi, argv, argc, blk)) found = 1; continue; }
+          if (mi >= 0) {
+            if (cf_user_target(f, v, mi, argv, argc, blk)) found = 1;
+            if (ml.kind == ML_TABLE && !class_is_blank_slate(c, i) && object_public_method_name(nm)) obj_ver_fallback = 1;
+            continue;
+          }
           if (ml.kind == ML_ATTR) {
             char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, i, nm));
             cf_flow(f, cf_entry(f, f->fam[i], ivn), v);
@@ -4540,9 +4551,12 @@ static void cf_call(CF *f, int v) {
           }
         }
         if (!found) {
-          int mi = call_target(c, v, s->class_id, nm, 0, NULL);
+          MethodLookup ml = { .def_class = -1 };
+          int mi = call_target(c, v, s->class_id, nm, 0, &ml);
           if (mi >= 0 && cf_user_target(f, v, mi, argv, argc, blk)) found = 1;
+          if (mi >= 0 && ml.kind == ML_TABLE && !class_is_blank_slate(c, s->class_id) && object_public_method_name(nm)) obj_ver_fallback = 1;
         }
+        if (found && obj_ver_fallback) cf_builtin_rule(f, v, cf_self_recv(f, v, si, nm), argv, argc, blk, nm);
         /* (a Kernel function, `raise` in a delegator's abstract method, is answered before method_missing) */
         if (!found && f->has_mm && !ie_kernel_global(nm)) {
           for (int i = cls_set_next(&f->pool[dsi], -1); i >= 0 && !found; i = cls_set_next(&f->pool[dsi], i))

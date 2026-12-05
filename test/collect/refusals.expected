@@ -1318,10 +1318,6 @@ spinel: test/reject/define_method_late_own_define_method.rb:6: Module#define_met
 spinel: test/reject/define_method_late_replaces_attr_subclass.rb:8: Module#define_method in a method body that replaces an attr_* method is not supported where the class has a subclass: a call on the subclass would keep the accessor after that body runs (see docs/limitations.md)
 == test/reject/define_method_late_replaces_attr_subclass.rb [promote] rc=1
 spinel: test/reject/define_method_late_replaces_attr_subclass.rb:8: Module#define_method in a method body that replaces an attr_* method is not supported where the class has a subclass: a call on the subclass would keep the accessor after that body runs (see docs/limitations.md)
-== test/reject/define_method_late_replaces_builtin.rb [default] rc=1
-spinel: test/reject/define_method_late_replaces_builtin.rb:4: Module#define_method in a method body is not supported where every object has a method of the name (tap, then, dup and their kin): the method it defines would be found before that body runs (see docs/limitations.md)
-== test/reject/define_method_late_replaces_builtin.rb [promote] rc=1
-spinel: test/reject/define_method_late_replaces_builtin.rb:4: Module#define_method in a method body is not supported where every object has a method of the name (tap, then, dup and their kin): the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/define_method_name_class_method.rb [default] rc=1
 spinel: test/reject/define_method_name_class_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

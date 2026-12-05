@@ -10495,6 +10495,38 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   }
   if ((sp_streq(nm, "transform_values!") || sp_streq(nm, "transform_keys!")) &&
       recv >= 0 && nt_ref(nt, id, "block") >= 0) {
+    /* `(a; h).transform_values!(&b)`: the statements before the last run
+       once, ahead of the call, which takes the last as its receiver
+       (`(a; h.transform_values!(&b))`). Both calls below name the
+       receiver node, and a later pass that moved the call into the
+       parentheses made the inner call's receiver hold the outer call */
+    while (nt_kind(nt, recv) == NK_ParenthesesNode && !nt_safe_nav(nt, id)) {
+      int pb = nt_ref(nt, recv, "body"), pn = 0;
+      const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+      if (pn < 1) break;
+      int last = ps[pn - 1];
+      if (pn == 1) { recv = last; nt_node_set_ref(nt, id, "receiver", recv); continue; }
+      int base = nt->count;
+      int x = nt_new_node(nt, "CallNode");
+      if (x < 0) break;
+      nt_copy_loc(nt, x, id);
+      nt_node_set_str(nt, x, "name", nm);
+      nt_node_set_ref(nt, x, "receiver", last);
+      nt_node_set_ref(nt, x, "arguments", nt_ref(nt, id, "arguments"));
+      nt_node_set_ref(nt, x, "block", nt_ref(nt, id, "block"));
+      nt_set_ignore_visibility(nt, x, nt_ignore_visibility(nt, id));
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)pn);
+      memcpy(nb, ps, sizeof(int) * (size_t)pn);
+      nb[pn - 1] = x;
+      nt_node_set_arr(nt, pb, "body", nb, pn);
+      free(nb);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", pb);
+      comp_stamp_nodes_from(c, base, id);
+      id = x;
+      recv = last;
+      nm = nt_str(nt, id, "name");
+    }
     int blk = nt_ref(nt, id, "block");
     int inner = nt_new_node(nt, "CallNode");
     int rargs = nt_new_node(nt, "ArgumentsNode");

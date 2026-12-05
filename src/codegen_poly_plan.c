@@ -4521,6 +4521,13 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       int key_only = !is_membership_alias(name);
       buf_printf(b, " default: { sp_poly_enum_name_chk(_t%d, \"%s\");", tv, name);
       if (key_only) buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) sp_raise_poly_nomethod(\"%s\", _t%d);", tv, tv, name, tv);
+      /* a class or module value: Module#include?, as the typed receiver's */
+      if (sp_streq(name, "include?") && g_needs_class_machinery)
+        buf_printf(b, " if (_t%d.tag == SP_TAG_CLASS) { sp_RbVal _ia%d = %s; sp_Class _ic%d = sp_unbox_class(_t%d);"
+                      " if (_ia%d.tag != SP_TAG_CLASS || !sp_class_is_module_val(sp_unbox_class(_ia%d)))"
+                      " sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected Module)\", sp_poly_class_name(_ia%d)));"
+                      " _t%d = %s!sp_class_eq(_ic%d, sp_unbox_class(_ia%d)) && sp_class_le(_ic%d, sp_unbox_class(_ia%d))%s; break; }",
+                   tv, tv, ab5.p ? ab5.p : "sp_box_nil()", tv, tv, tv, tv, tv, tr, ibo, tv, tv, tv, tv, ibc);
       buf_printf(b, " int _ui%d = sp_poly_user_include(_t%d, %s);", tv, tv, ab5.p ? ab5.p : "sp_box_nil()");
       buf_printf(b, " if (_ui%d < 0 && _t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) sp_raise_poly_nomethod(\"%s\", _t%d);", tv, tv, tv, name, tv);
       buf_printf(b, " _t%d = %s_ui%d > 0%s; break; }", tr, ibo, tv, ibc);

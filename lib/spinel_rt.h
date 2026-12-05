@@ -13223,6 +13223,10 @@ static void sp_raise_exc(volatile sp_Exception *ve) {
   sp_Exception *e = (sp_Exception *)ve;
   /* `raise nil`, or a raise of an Exception slot that holds nil */
   if (!e) sp_raise_operand_type("exception class/object expected");
+  /* A frozen exception given a backtrace (set_backtrace) is raised as an
+     unfrozen copy, which takes the cause, as CRuby raises it; one with no
+     backtrace is raised itself and takes none */
+  if (e->backtrace && sp_gc_is_frozen(e)) e = sp_exc_dup(e);
   /* Carry the object so a user subclass keeps its ivars across the
      longjmp; sp_raise_cls moves it into the current frame's slot. */
   sp_pending_exc_obj = (void *)e;

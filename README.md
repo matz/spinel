@@ -150,7 +150,8 @@ Integers are native fixed-width words. `--int-overflow=MODE` selects how
   CRuby. `9223372036854775807 + 1` returns `9223372036854775808`.
 
 In the default mode, integer locals that an obvious growth pattern would
-overflow (e.g. a `q = q * k` accumulator) are still auto-promoted to Bigint;
+overflow (e.g. a `q = q * k` accumulator, or `n = n * 256 + byte`) are still
+auto-promoted to Bigint; a decimal `n = n * 10 + digit` loop is not;
 `promote` extends that to every integer operation. `wrap` never widens an
 Integer implicitly: a growing loop local wraps like any other arithmetic.
 

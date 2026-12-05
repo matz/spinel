@@ -428,6 +428,11 @@ static inline int nt_is_callable_kind(NodeKind k) {
 static inline int nt_is_while_or_until_kind(NodeKind k) {
   return k == NK_WhileNode || k == NK_UntilNode;
 }
+/* Is `node` in the subtree of `top` (parent: comp_parent_map's)? */
+static inline int nt_within(const int *parent, int node, int top) {
+  for (; node >= 0; node = parent[node]) if (node == top) return 1;
+  return 0;
+}
 static inline int nt_is_loop_kind(NodeKind k) {
   return k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode;
 }

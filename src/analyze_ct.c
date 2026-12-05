@@ -127,11 +127,6 @@ static int ct_lexical_path(const NodeTable *nt, const int *parent, int node, cha
   return 1;
 }
 
-/* is `node` inside the subtree of `top` */
-static int ct_within(const int *parent, int node, int top) {
-  for (; node >= 0; node = parent[node]) if (node == top) return 1;
-  return 0;
-}
 
 /* a literal Symbol or String argument's text, or NULL */
 static const char *ct_lit_name(const NodeTable *nt, int arg) {
@@ -193,7 +188,7 @@ static int ct_gives_const(const NodeTable *nt, const int *parent, int id, char *
     path = id; leaf = nt_str(nt, id, "name");
     break;
   case NK_CallNode: {
-    if (!nt_str(nt, id, "name") || !is_const_set_name(nt_str(nt, id, "name")) || ct_within(parent, id, loop)) break;
+    if (!nt_str(nt, id, "name") || !is_const_set_name(nt_str(nt, id, "name")) || nt_within(parent, id, loop)) break;
     int an = 0, args = nt_ref(nt, id, "arguments"), rv = nt_ref(nt, id, "receiver");
     /* (at the loop's point, in the walk: a const_set on self in another
        class or module body sets that one's constant, never the loop's) */

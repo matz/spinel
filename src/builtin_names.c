@@ -215,6 +215,12 @@ int is_at_exit_name(const char *n) {
   return n && sp_streq(n, "at_exit");
 }
 
+/* Enumerator.new: its block is the Enumerator's generator, which hands its
+   values out through the yielder and whose own value is thrown away */
+int is_enumerator_generator(const char *recv, const char *n) {
+  return recv && n && sp_streq(recv, "Enumerator") && sp_streq(n, "new");
+}
+
 /* A call whose block the program keeps to run later, not before the call
    answers: a Proc or lambda made of it (`proc`, `lambda`, `Proc.new`), a
    method body (`define_method`, `define_singleton_method`), code run on its
@@ -226,7 +232,7 @@ int is_deferred_block_call(const char *recv, const char *n) {
   if (is_proc_constructor(n) || is_define_method_name(n) || is_define_singleton_method_name(n) ||
       is_at_exit_name(n) || is_async_code_entry(recv, n)) return 1;
   if (!recv) return 0;
-  return ((sp_streq(recv, "Proc") || sp_streq(recv, "Enumerator")) && sp_streq(n, "new")) ||
+  return (sp_streq(recv, "Proc") && sp_streq(n, "new")) || is_enumerator_generator(recv, n) ||
          (sp_streq(recv, "ObjectSpace") && sp_streq(n, "define_finalizer"));
 }
 
@@ -1039,6 +1045,12 @@ int is_const_added_name(const char *n) {
    method_undefined and their singleton kin, const_added */
 int is_definition_hook_name(const char *n) {
   return is_module_hook_name(n) || is_basic_object_hook_name(n);
+}
+
+/* deconstruct deconstruct_keys: what a case/in pattern calls on the value it
+   matches, with no call of the program's */
+int is_pattern_protocol_name(const char *n) {
+  return sp_streq(n, "deconstruct") || sp_streq(n, "deconstruct_keys");
 }
 
 /* ...the ones Class and Module define: their methods stand before Object's,

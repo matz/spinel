@@ -22581,10 +22581,124 @@ static void own_enum_mixin_defs(const NodeTable *nt, const char *ns, const char 
    taking the receiver as the first parameter as a builtin's does, the
    reopening's def left to answer for the module's includers; cls the
    module's name */
+/* `to_enum(:m)` / `enum_for(:m)` on self in the generic of method m, a
+   program's own Enumerable (Array, Hash, Range) method -- activesupport's
+   Enumerable#index_by and #index_with return one without a block. Its
+   copies serve a builtin receiver, which has no generator helper of its
+   own (synth_to_enum_generators makes those for a program class), and
+   the call was left as written, which raised NoMethodError. It becomes
+
+       Enumerator.new { |__ey| __self.m(*args) { |*__ev| __ey.yield(*__ev) } }
+
+   whose inner call is a call back to m, which takes the copy it sits in;
+   a size block that takes no parameter goes on as Enumerator.new's
+   `lambda { size }`. Rewritten in place, before any scope is built. */
+/* A return or a break among the nodes under id: in a size block it leaves
+   the method (or the call) it is written in, which a lambda would not */
+static int own_enum_block_exits(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_ReturnNode || nt_kind(nt, id) == NK_BreakNode) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (own_enum_block_exits(nt, ch)) return 1;
+  return 0;
+}
+static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
+  if (id < 0) return;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) own_enum_to_enum(nt, _ch, mname); }
+  if (nt_kind(nt, id) != NK_CallNode) return;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for"))) return;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, recv, "name"), "__self")) return;
+  int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
+  if (ac < 1 || nt_kind(nt, av0[0]) != NK_SymbolNode || !sp_streq(nt_str(nt, av0[0], "value"), mname)) return;
+  for (int j = 1; j < ac; j++) if (nt_is_nonpos_arg_kind(nt_kind(nt, av0[j]))) return;
+  int blk = nt_ref(nt, id, "block"), size = -1;
+  if (blk >= 0) {
+    if (nt_kind(nt, blk) != NK_BlockNode) return;
+    int bp = nt_ref(nt, blk, "parameters"), ln = 0;
+    if (bp >= 0 && (nt_kind(nt, bp) != NK_BlockParametersNode || nt_ref(nt, bp, "parameters") >= 0 ||
+                    (nt_arr(nt, bp, "locals", &ln), ln > 0))) return;
+    /* (a return or break in it leaves the call as written, as before) */
+    if (own_enum_block_exits(nt, nt_ref(nt, blk, "body"))) return;
+    size = ast_call(nt, -1, "lambda", -1);
+    nt_node_set_ref(nt, size, "block", blk);
+  }
+  int *ma = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac - 1 : 1));
+  int *pre = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac : 1));
+  if (!ma || !pre) { free(ma); free(pre); return; }
+  /* to_enum takes its argument values when it is called: an argument that
+     is not a literal is passed, in order, to a lambda called there, whose
+     parameter the generator reads. A parameter is new for each call, so
+     enumerators made from one site in a loop keep their own values. */
+  int npre = 0, *preargs = pre, *lamreq = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac : 1));
+  if (!lamreq) { free(ma); free(pre); return; }
+  for (int j = 1; j < ac; j++) {
+    NodeKind ak = nt_kind(nt, av0[j]);
+    if (ak == NK_SymbolNode || ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_NilNode ||
+        ak == NK_TrueNode || ak == NK_FalseNode) { ma[j - 1] = av0[j]; continue; }
+    char tn[64]; snprintf(tn, sizeof tn, "__tea_%d_%d", id, j);
+    int rq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, rq, "name", tn);
+    lamreq[npre] = rq;
+    preargs[npre++] = av0[j];
+    ma[j - 1] = ast_lvar_read(nt, tn);
+  }
+  /* inner block: |*__ev| __ey.yield(*__ev) */
+  int evs = nt_new_node(nt, "SplatNode");
+  nt_node_set_ref(nt, evs, "expression", ast_lvar_read(nt, "__ev"));
+  int step = ast_call(nt, ast_lvar_read(nt, "__ey"), "yield", ast_args(nt, &evs, 1));
+  int evr = nt_new_node(nt, "RestParameterNode"); nt_node_set_str(nt, evr, "name", "__ev");
+  int ip = nt_new_node(nt, "ParametersNode"); nt_node_set_ref(nt, ip, "rest", evr);
+  int ibp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, ibp, "parameters", ip);
+  int iblk = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, iblk, "parameters", ibp);
+  nt_node_set_ref(nt, iblk, "body", ast_stmts(nt, &step, 1));
+  int mcall = ast_call(nt, ast_lvar_read(nt, "__self"), mname, ac > 1 ? ast_args(nt, ma, ac - 1) : -1);
+  /* to_enum reaches a private method of the module */
+  nt_node_set_int(nt, mcall, "ignore_visibility", 1);
+  free(ma);
+  nt_node_set_ref(nt, mcall, "block", iblk);
+  /* outer block: |__ey| <mcall> */
+  int eyq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, eyq, "name", "__ey");
+  int op = nt_new_node(nt, "ParametersNode"); nt_node_set_arr(nt, op, "requireds", &eyq, 1);
+  int obp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, obp, "parameters", op);
+  int oblk = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, oblk, "parameters", obp);
+  nt_node_set_ref(nt, oblk, "body", ast_stmts(nt, &mcall, 1));
+  int en = ast_call(nt, ast_const_read(nt, "Enumerator"), "new", size >= 0 ? ast_args(nt, &size, 1) : -1);
+  nt_node_set_ref(nt, en, "block", oblk);
+  if (npre == 0) {
+    nt_node_set_str(nt, id, "name", "new");
+    nt_node_set_ref(nt, id, "receiver", nt_ref(nt, en, "receiver"));
+    nt_node_set_ref(nt, id, "arguments", nt_ref(nt, en, "arguments"));
+    nt_node_set_ref(nt, id, "block", oblk);
+  }
+  else {
+    /* `lambda { |__tea_N_J, ...| Enumerator.new { ... } }.call(arg, ...)`
+       in the call's place; the call's fields are all replaced, so the old
+       argument subtrees have no second path */
+    int lp = nt_new_node(nt, "ParametersNode"); nt_node_set_arr(nt, lp, "requireds", lamreq, npre);
+    int lbp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, lbp, "parameters", lp);
+    int lblk = nt_new_node(nt, "BlockNode");
+    nt_node_set_ref(nt, lblk, "parameters", lbp);
+    nt_node_set_ref(nt, lblk, "body", ast_stmts(nt, &en, 1));
+    int lam = ast_call(nt, -1, "lambda", -1);
+    nt_node_set_ref(nt, lam, "block", lblk);
+    nt_node_set_str(nt, id, "name", "call");
+    nt_node_set_ref(nt, id, "receiver", lam);
+    nt_node_set_ref(nt, id, "arguments", ast_args(nt, preargs, npre));
+    nt_node_set_ref(nt, id, "block", -1);
+  }
+  free(lamreq);
+  free(pre);
+}
 static int own_enum_generic(NodeTable *nt, BiRoots *br, int def, const char *cls) {
   int copy = nt_clone_subtree(nt, def);
   if (copy < 0) return -1;
   bi_self_to_local(nt, br, copy, cls, 1);
+  { const char *dn = nt_str(nt, def, "name");
+    if (dn) { char mn[256]; snprintf(mn, sizeof mn, "%s", dn); own_enum_to_enum(nt, nt_ref(nt, copy, "body"), mn); } }
   int pn = nt_ref(nt, copy, "parameters");
   if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) return -1; nt_node_set_ref(nt, copy, "parameters", pn); }
   int sp = nt_new_node(nt, "RequiredParameterNode"); if (sp < 0) return -1;

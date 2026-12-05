@@ -932,9 +932,13 @@ int desugar_ie_bare_object_calls(Compiler *c) {
    the pass adds would have the record rebuilt for the next question. */
 int desugar_main_singleton_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, ntodo = 0;
-  int *todo = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  int n0 = nt->count, ntodo = 0, ctodo = 0;
+  int *todo = NULL;
+  static const char *const calls_of[] = { "to_s", "inspect", "method", "public_method", NULL };
+  int *calls = NULL, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     int args = nt_ref(nt, id, "arguments"), argc = 0, was = nt_int(nt, id, "main_sg", 0);
     int cap = is_bound_method_maker(nt_str(nt, id, "name"));
     if (args >= 0) nt_arr(nt, args, "arguments", &argc);   /* (a retargeted send's may be empty) */
@@ -943,7 +947,10 @@ int desugar_main_singleton_calls(Compiler *c) {
     if (id >= n0 || id >= c->node_cap || argc != cap || nt_ref(nt, id, "block") >= 0 ||
         (cap && nt_ref(nt, id, "receiver") >= 0) || (!was && cplan_builtin_call(c, id))) continue;
     int on = cplan_main_singleton_call(c, id);
-    if (on != (was != 0)) todo[ntodo++] = on ? id : -1 - id;
+    if (on != (was != 0)) {
+      SP_VEC_ENSURE(todo, ctodo, ntodo + 1, 8);
+      todo[ntodo++] = on ? id : -1 - id;
+    }
   }
   for (int t = 0; t < ntodo; t++) {
     int id = todo[t] >= 0 ? todo[t] : -1 - todo[t];
@@ -5172,8 +5179,9 @@ int desugar_compose_method_operand(Compiler *c) {
    already and keeps its own elements. */
 int desugar_array_op_to_ary(Compiler *c) {
   int n_to_ary = -1;
-  comp_name_responders(c, "to_ary", 0, &n_to_ary);
+  const int *resp = comp_name_responders(c, "to_ary", 0, &n_to_ary);
   if (n_to_ary == 0) return 0;
+  int to_ary_ver = ct_version_named(c, "to_ary");
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
@@ -5191,6 +5199,24 @@ int desugar_array_op_to_ary(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int an; const int *av = nt_call_args(nt, id, &an);
     if (recv < 0 || an != 1 || !av || nt_ref(nt, id, "block") >= 0) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    if (ak == NK_StringNode || ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_SymbolNode ||
+        ak == NK_ArrayNode || ak == NK_HashNode || ak == NK_TrueNode || ak == NK_FalseNode ||
+        ak == NK_NilNode || ak == NK_InterpolatedStringNode || ak == NK_RegularExpressionNode ||
+        ak == NK_RangeNode || ak == NK_LambdaNode) continue;
+    if (ak == NK_LocalVariableReadNode && nt_int(nt, av[0], "depth", 0) == 0) {
+      Scope *sc = comp_scope_of(c, av[0]);
+      const char *ln = nt_str(nt, av[0], "name");
+      LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+      if (lv && !ty_is_object(lv->type) && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+    }
+    if (!to_ary_ver && resp && n_to_ary > 0) {
+      int any_k = 0;
+      for (int ri = 0; ri < n_to_ary; ri++)
+        if (!cls_fact_excludes(c, av[0], resp[2 * ri])) { any_k = 1; break; }
+      if (!any_k) continue;
+    }
+    if (!cls_fact_may_hold_builtin(c, recv, CORE_ARRAY)) continue;
     if (!ty_is_array(infer_type(c, recv))) continue;
     /* A selected program concat (or replace, union, ...) receives the
        original argument. */
@@ -6974,9 +7000,34 @@ int desugar_enumerable_chain(Compiler *c) {
     int is_chain = sp_streq(nm, "chain");
     /* Enumerator#+ only: `+` is overwhelmingly numeric/array/string, so require
        BOTH operands to be enumerators before touching it. */
-    int is_plus = sp_streq(nm, "+") && argc == 1 && argv &&
-                  infer_type(c, recv) == TY_ENUMERATOR &&
-                  infer_type(c, argv[0]) == TY_ENUMERATOR;
+    int is_plus = 0;
+    if (!is_chain && sp_streq(nm, "+") && argc == 1 && argv) {
+      NodeKind rk = nt_kind(nt, recv), ak = nt_kind(nt, argv[0]);
+      if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+          rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+          rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+          rk == NK_RangeNode || rk == NK_LambdaNode ||
+          ak == NK_StringNode || ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_SymbolNode ||
+          ak == NK_ArrayNode || ak == NK_HashNode || ak == NK_TrueNode || ak == NK_FalseNode ||
+          ak == NK_NilNode || ak == NK_InterpolatedStringNode || ak == NK_RegularExpressionNode ||
+          ak == NK_RangeNode || ak == NK_LambdaNode) continue;
+      if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
+        Scope *sc = comp_scope_of(c, recv);
+        const char *ln = nt_str(nt, recv, "name");
+        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+        if (lv && lv->type != TY_ENUMERATOR && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+      }
+      if (ak == NK_LocalVariableReadNode && nt_int(nt, argv[0], "depth", 0) == 0) {
+        Scope *sc = comp_scope_of(c, argv[0]);
+        const char *ln = nt_str(nt, argv[0], "name");
+        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+        if (lv && lv->type != TY_ENUMERATOR && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+      }
+      if (!cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) ||
+          !cls_fact_may_hold_builtin(c, argv[0], CORE_ENUMERATOR)) continue;
+      is_plus = infer_type(c, recv) == TY_ENUMERATOR &&
+                infer_type(c, argv[0]) == TY_ENUMERATOR;
+    }
     if (!is_chain && !is_plus) continue;
     /* `arr.chain` with no argument is just the receiver's own elements (#2468),
        so argc == 0 is valid for chain (but `+` always has its operand). */
@@ -34757,14 +34808,39 @@ static void bare_main_split(Compiler *c, NodeTable *nt, int id) {
 }
 int desugar_bare_main_split(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = 0, ns = 0;
-  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
-  int *split = NULL;
-  for (int i = 0; i < n; i++) {
-    if (cplan_main_split(c, ids[i]) < 0) continue;
-    split = sp_xrealloc(split, sizeof *split * (size_t)(ns + 1));
-    split[ns++] = ids[i];
+  /* cplan_main_split only triggers for bare calls naming a main singleton
+     method (`def self.m` at top level): collect those names once and skip
+     the CallNode scan entirely when none exist. */
+  const char *mnames[64];
+  const char **mn = mnames;
+  int nmn = 0, cmn = 64;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id >= 0 || !sc->is_cmethod || !sc->name) continue;
+    int dup = 0;
+    for (int j = 0; j < nmn; j++) if (sp_streq(mn[j], sc->name)) { dup = 1; break; }
+    if (dup) continue;
+    if (nmn >= cmn) {
+      int nc = cmn * 2;
+      const char **nl = sp_xmalloc(sizeof *nl * (size_t)nc);
+      memcpy(nl, mn, sizeof *nl * (size_t)nmn);
+      if (mn != mnames) free(mn);
+      mn = nl; cmn = nc;
+    }
+    mn[nmn++] = sc->name;
   }
+  if (!nmn) return 0;
+  int ns = 0, csplit = 0;
+  int *split = NULL;
+  for (int i = 0; i < nmn; i++) {
+    for (int id = an_calls_named_first(c, mn[i]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      if (cplan_main_split(c, id) < 0) continue;
+      SP_VEC_ENSURE(split, csplit, ns + 1, 8);
+      split[ns++] = id;
+    }
+  }
+  if (mn != mnames) free(mn);
   /* (once the walk is done: they add nodes) */
   for (int i = 0; i < ns; i++) bare_main_split(c, nt, split[i]);
   free(split);

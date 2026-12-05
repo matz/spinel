@@ -12869,7 +12869,20 @@ static int desugar_symbol_string_methods(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || infer_type(c, recv) != TY_SYMBOL) continue;
+    if (recv < 0) continue;
+    NodeKind rk = nt_kind(nt, recv);
+    if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode ||
+        rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+        rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+        rk == NK_RangeNode || rk == NK_LambdaNode) continue;
+    if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
+      Scope *sc = comp_scope_of(c, recv);
+      const char *ln = nt_str(nt, recv, "name");
+      LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+      if (lv && lv->type != TY_SYMBOL && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+    }
+    if (!cls_fact_may_hold_builtin(c, recv, CORE_SYMBOL)) continue;
+    if (infer_type(c, recv) != TY_SYMBOL) continue;
     /* an `at` desugar_array_at rewrote: Symbol has #[] but no #at */
     if (nt_int(nt, id, "was_at", 0)) continue;
     /* a Symbol reopen's own method of the name is the call's target, which
@@ -39268,7 +39281,10 @@ static int rewrite_time_maker_class_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "at", "gm", "local", "mktime", "now", "utc", NULL };
+  int *calls = NULL, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
@@ -47631,7 +47647,13 @@ static int desugar_env_call_recv_hold(Compiler *c) {
   int n = 0, cap = 0, *ids = NULL;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || infer_type(c, r) != TY_ENV || env_value_recv(c, r, TY_ENV)) continue;
+    if (r < 0 || env_value_recv(c, r, TY_ENV)) continue;
+    NodeKind rk = nt_kind(nt, r);
+    if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+        rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+        rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+        rk == NK_RangeNode || rk == NK_LambdaNode || rk == NK_SelfNode) continue;
+    if (infer_type(c, r) != TY_ENV) continue;
     if (!par || par[id] < 0) continue;
     if (n == cap) ids = sp_xrealloc(ids, sizeof(int) * (size_t)(cap = cap ? 2 * cap : 8));
     ids[n++] = id;

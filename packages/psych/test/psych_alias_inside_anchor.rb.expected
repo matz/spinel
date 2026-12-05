@@ -1,0 +1,15 @@
+"a"
+true
+2
+"x"
+true
+1
+true
+true
+2
+true
+true
+{"key" => "value", "other" => "key"}
+["scalar", "scalar"]
+[Psych::AnchorNotDefined, "An alias referenced an unknown anchor: 2"]
+true

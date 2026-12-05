@@ -281,7 +281,12 @@ static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
     sp_json_hpair_fn(env, i, &key, &val);
     if (!sp_rbval_is_string(val)) continue;
     envp[at++] = entry;
-    entry += sprintf(entry, "%s=%s", sp_rbval_string_bytes(key), sp_rbval_string_bytes(val)) + 1;
+    const char *k = sp_rbval_string_bytes(key), *v = sp_rbval_string_bytes(val);
+    size_t kl = strlen(k), vl = strlen(v);
+    memcpy(entry, k, kl);
+    entry[kl] = '=';
+    memcpy(entry + kl + 1, v, vl + 1);
+    entry += kl + vl + 2;
   }
   envp[at] = NULL;
   return envp;
@@ -652,7 +657,7 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
           sp_process_spawn_fail(owned, "NoMemoryError", "out of memory");
         if (wn == 0) { free(words); sp_process_spawn_fail(owned, "Errno::ENOENT", sp_errf_path(ENOENT, prog)); }
         prog = words[0];
-        if (strlen(prog) < sizeof prog_copy) prog = strcpy(prog_copy, prog);
+        { size_t pl = strlen(prog); if (pl < sizeof prog_copy) prog = memcpy(prog_copy, prog, pl + 1); }
       }
     }
   }
@@ -964,7 +969,7 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
     if (!(argv = sp_cmdline_words(prog, &wn))) sp_process_spawn_fail(owned, "NoMemoryError", "out of memory");
     if (wn == 0) { free(argv); sp_process_spawn_fail(owned, "Errno::ENOENT", sp_errf_path(ENOENT, prog)); }
     prog = argv[0];
-    if (strlen(prog) < sizeof prog_copy) prog = strcpy(prog_copy, prog);
+    { size_t pl = strlen(prog); if (pl < sizeof prog_copy) prog = memcpy(prog_copy, prog, pl + 1); }
   }
   else {
     argv = (char **)malloc(sizeof(char *) * (size_t)(na + 4));

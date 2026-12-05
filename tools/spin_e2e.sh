@@ -112,10 +112,10 @@ mv spin.toml.orig spin.toml
 # `spin build -- -c` used to write C SOURCE over build/bin/<target>, keep its
 # executable bit and exit 0, so nothing said the binary was gone.
 "$SPIN" build >/dev/null 2>&1 || fail "build before emit-only check: exited non-zero"
-before=$(head -c 4 build/bin/app | od -An -c | tr -d ' \n')
+before=$(od -An -c -N 4 build/bin/app | tr -d ' \n')
 "$SPIN" build -- -c >/dev/null 2>&1 && fail "build -- -c: exited zero"
 [ -f build/bin/app ] || fail "build -- -c: removed the binary"
-after=$(head -c 4 build/bin/app | od -An -c | tr -d ' \n')
+after=$(od -An -c -N 4 build/bin/app | tr -d ' \n')
 expect "build -- -c leaves the binary" "$before" "$after"
 "$SPIN" clean >/dev/null
 
@@ -1261,7 +1261,9 @@ for host_flag in -Werror= -fmax-errors -fno-show-column -fno-diagnostics-show-ca
     fail "pack: Makefile carries the packer's own $host_flag"
 done
 # the build itself, with PATH holding no spinel and no spin
-( cd build/pack/packer && make -j4 >/dev/null 2>&1 ) || fail "pack: make in the pack"
+# (GNU make: a BSD's make is gmake)
+GMAKE=make; command -v gmake >/dev/null 2>&1 && GMAKE=gmake
+( cd build/pack/packer && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in the pack"
 OUT=$( cd build/pack/packer && ./packer 2>&1 | tail -2 | tr '\n' '|' )
 expect "pack builds from C alone and answers the same" "$REF" "$OUT"
 
@@ -1277,7 +1279,7 @@ exec ${CC:-cc} "\$@"
 WRAPEOF
 chmod +x "$WORK/wrapcc"
 rm -f "$WORK/wrapcc.log"
-( cd build/pack/packer && make clean >/dev/null 2>&1 && make -j4 CC="$WORK/wrapcc" >/dev/null 2>&1 ) || \
+( cd build/pack/packer && $GMAKE clean >/dev/null 2>&1 && $GMAKE -j4 CC="$WORK/wrapcc" >/dev/null 2>&1 ) || \
   fail "pack: make CC=<other compiler> in the pack"
 [ -s "$WORK/wrapcc.log" ] || fail "pack: Makefile ignored CC"
 OUT2=$( cd build/pack/packer && ./packer 2>&1 | tail -2 | tr '\n' '|' )
@@ -1297,7 +1299,7 @@ for a in "\$@"; do case "\$a" in -lpthread|-pthread) echo "nopthread-cc: unknown
 exec ${CC:-cc} -I"$WORK/nopt/inc" "\$@"
 NOPTEOF
 chmod +x "$WORK/nopt/cc"
-NOPT_OUT=$( cd build/pack/packer && make clean >/dev/null 2>&1; make -j4 CC="$WORK/nopt/cc" 2>&1 || true )
+NOPT_OUT=$( cd build/pack/packer && $GMAKE clean >/dev/null 2>&1; $GMAKE -j4 CC="$WORK/nopt/cc" 2>&1 || true )
 case "$NOPT_OUT" in
   *"uses Thread"*"has no pthread"*) ;;
   *) fail "pack: a threaded pack on a target without pthread did not name the reason: $NOPT_OUT" ;;
@@ -1308,7 +1310,7 @@ cd plainpack
 printf 'puts "plain #{[1, 2, 3].sum}"\n' > bin/plainpack.rb
 "$SPIN" pack >/dev/null 2>&1 || fail "pack: spin pack plainpack"
 grep -q "SP_PTHREAD" build/pack/plainpack/Makefile && fail "pack: an unthreaded pack carries the pthread probe"
-( cd build/pack/plainpack && make -j4 CC="$WORK/nopt/cc" >/dev/null 2>&1 ) || \
+( cd build/pack/plainpack && $GMAKE -j4 CC="$WORK/nopt/cc" >/dev/null 2>&1 ) || \
   fail "pack: an unthreaded pack did not build on a target without pthread"
 expect "an unthreaded pack runs on a target without pthread" "plain 6" "$( cd build/pack/plainpack && ./plainpack 2>&1 )"
 

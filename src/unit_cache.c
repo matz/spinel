@@ -573,10 +573,19 @@ static const char *inc_compile(IncBuild *b, int jobs) {
     char obj[4096], map[4200] = "";
     inc_unit_obj(u, obj, sizeof obj);
     if (b->o->want_g) snprintf(map, sizeof map, " " SP_SHQ "-fdebug-prefix-map=%s=spinel-units" SP_SHQ, b->work);
-    size_t l = strlen(b->flags) + strlen(map) + 2 * strlen(u->path) + 256;
+    size_t l = strlen(b->flags) + strlen(map) + 3 * strlen(u->path) + 256;
     cmds[i] = sp_xmalloc(l);
     snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ,
              b->flags, u->hash, map, u->path, obj);
+#ifdef __OpenBSD__
+    /* OpenBSD's clang writes the path of the source cc reads into a
+       function's return guard cookie name, and that path holds the work
+       directory's random name: the unit is read from stdin, so the cookie
+       name is the same in every build */
+    if (!b->o->want_g)
+      snprintf(cmds[i], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s -iquote " SP_SHQ "%s" SP_SHQ " -x c -c - -o " SP_SHQ "%s" SP_SHQ " < " SP_SHQ "%s" SP_SHQ,
+               b->flags, u->hash, b->work, obj, u->path);
+#endif
     which[i] = k;
   }
   free(miss);

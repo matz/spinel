@@ -31,7 +31,7 @@ if [ "${1:-}" = "--one" ]; then
   out=$("$RUBY" tools/cls_fact_check.rb "$base.facts" "$base.trace" 2> "$base.err"); rc=$?
   [ -n "$out" ] && printf '%s\n' "$out" | sed "s|^|$t: |"
   # 0 clean, 1 violations; anything else is the check failing, which is never clean
-  [ "$rc" -le 1 ] || echo "$t: CHECK FAILED (exit $rc): $(head -c 200 "$base.err" | tr '\n' ' ')"
+  [ "$rc" -le 1 ] || echo "$t: CHECK FAILED (exit $rc): $(dd if="$base.err" bs=200 count=1 2>/dev/null | tr '\n' ' ')"
   exit 0
 fi
 

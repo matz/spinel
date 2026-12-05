@@ -8,6 +8,9 @@ hi
 false
 after_build=true
 2
+registry_build=true
+"value"
+false
 reject=unrescued:true
 reject=standard_error:true
 reject=modifier:true
@@ -18,3 +21,5 @@ reject=earlier_undef_const:true
 reject=same_clause_undef_const:true
 reject=earlier_raising_expr:true
 reject=computed_const_set_load_error:true
+reject=computed_const_set_own_module:true
+reject=computed_const_set_mixed_in_module:true

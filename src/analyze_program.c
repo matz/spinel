@@ -1500,7 +1500,63 @@ static void prog_note_rescues(Compiler *c) {
    send/const_set calls elsewhere in the program, and also recognises a
    require after earlier statements in the begin, a subsequent rescue
    clause, or a clause with retry. */
-static int prog_has_computed_const_set(Compiler *c) {
+static const char *prog_const_leaf(const NodeTable *nt, int n);
+/* The module a const_set call writes into, by its header's leaf name: its
+   constant receiver's, or for one on self, the class or module whose body
+   (or `def self.` method there) runs it. NULL where that may be another
+   module: another receiver, self in an instance method, a block (which an
+   instance_eval may run on another self), a singleton class or the top
+   level (Object). */
+static const char *prog_const_set_owner(const NodeTable *nt, const int *parent, int call) {
+  int rv = nt_ref(nt, call, "receiver");
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return prog_const_leaf(nt, rv);
+  for (int a = parent[call], from = call; a >= 0; from = a, a = parent[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_DefNode) {
+      int dr = nt_ref(nt, a, "receiver");
+      if (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) return NULL;
+      continue;
+    }
+    if (nt_is_callable_kind(ak) || ak == NK_SingletonClassNode) return NULL;
+    if (nt_is_class_or_mod_kind(ak))
+      return nt_ref(nt, a, "body") == from ? prog_const_leaf(nt, nt_ref(nt, a, "constant_path")) : NULL;
+  }
+  return NULL;
+}
+
+/* May the program give leaf another module's constants or name another
+   module by it: written by a constant write that is no header (`R = Llm`),
+   or named as a superclass or by a mixin (include, prepend, extend), whose
+   lookup then reaches what is set in it? A mixin by any other expression
+   may be anything. */
+static int prog_leaf_shared(const NodeTable *nt, const char *leaf) {
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    if (sp_streq(nt_str(nt, w, "name"), leaf)) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *sup = prog_const_leaf(nt, nt_ref(nt, k, "superclass"));
+    if (sup && sp_streq(sup, leaf)) return 1;
+  }
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *m = nt_str(nt, v[i], "name");
+    if (!m || !(sp_streq(m, "include") || sp_streq(m, "prepend") || sp_streq(m, "extend"))) continue;
+    int an = 0;
+    const int *av = call_args(nt, v[i], &an);
+    for (int j = 0; j < an; j++) {
+      const char *l = prog_const_leaf(nt, av[j]);
+      if (!l || sp_streq(l, leaf)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* May a const_set whose name the program computes rebind a constant
+   rescue clause rc looks up: one whose module may be Object, a module the
+   clause's lexical scope opens, or one shared with another module
+   (prog_leaf_shared)? A computed const_set on a module of its own (a
+   registry) cannot. */
+static int prog_computed_const_set_reaches(Compiler *c, const int *parent, int rc) {
   const NodeTable *nt = c->nt;
   int n = 0;
   const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
@@ -1509,18 +1565,28 @@ static int prog_has_computed_const_set(Compiler *c) {
     const char *m = call_sent_name(nt, v[i], &u);
     if (!m || !is_const_set_name(m)) continue;
     const int *av = call_args(nt, v[i], &an);
-    if (an <= u) return 1;
-    NodeKind ak = nt_kind(nt, av[u]);
-    const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[u], "value")
-                    : ak == NK_StringNode ? nt_str(nt, av[u], "content") : NULL;
-    if (!lit || !lit[0]) return 1;
+    if (an > u) {
+      NodeKind ak = nt_kind(nt, av[u]);
+      const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[u], "value")
+                      : ak == NK_StringNode ? nt_str(nt, av[u], "content") : NULL;
+      if (lit && lit[0]) continue;
+    }
+    /* (a send's own receiver is the one it sends to) */
+    const char *own = u == 0 ? prog_const_set_owner(nt, parent, v[i]) : NULL;
+    if (!own || is_object_class_name(own) || sp_streq(own, "Kernel") || sp_streq(own, "BasicObject") ||
+        prog_leaf_shared(nt, own))
+      return 1;
+    for (int a = parent[rc]; a >= 0; a = parent[a]) {
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, a))) continue;
+      const char *hl = prog_const_leaf(nt, nt_ref(nt, a, "constant_path"));
+      if (!hl || sp_streq(hl, own) || prog_leaf_shared(nt, hl)) return 1;
+    }
   }
   return 0;
 }
 
 static int prog_missing_require_rescued(Compiler *c, const int *parent, int id) {
   const NodeTable *nt = c->nt;
-  if (prog_has_computed_const_set(c)) return 0;
   for (int cur = id, p = parent[id]; p >= 0; cur = p, p = parent[p]) {
     NodeKind pk = nt_kind(nt, p);
     if (pk == NK_BeginNode && nt_ref(nt, p, "statements") == cur) {
@@ -1531,7 +1597,8 @@ static int prog_missing_require_rescued(Compiler *c, const int *parent, int id) 
           NodeKind k = nt_kind(nt, v[i]);
           const char *nm = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, v[i], "parent") < 0)
                            ? nt_str(nt, v[i], "name") : NULL;
-          if (!nm || prog_rescue_name_written(c, parent, rc, nm)) return 0;
+          if (!nm || prog_rescue_name_written(c, parent, rc, nm) || prog_computed_const_set_reaches(c, parent, rc))
+            return 0;
           if (is_load_error_catch_name(nm)) return 1;
           /* Ruby evaluates rescue class expressions in order before matching;
              only known defined builtin exception/class/module constants are

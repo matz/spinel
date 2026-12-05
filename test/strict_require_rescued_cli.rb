@@ -79,6 +79,32 @@ begin
   puts "after_build=#{ok}"
   puts IO.popen([af_bin], &:read)
 
+  # 3b. A computed const_set on a module of its own does not block it
+  registry_rb = File.join(dir, "registry.rb")
+  File.write(registry_rb, <<~'RUBY')
+    module Llm
+      def self.available?
+        require "a_library_not_in_the_build"
+        true
+      rescue LoadError
+        false
+      end
+    end
+    module Registry
+      def self.define(name)
+        const_set(name, "value")
+      end
+      define(:Item)
+    end
+    p Registry::Item
+    p Llm.available?
+  RUBY
+  rg_bin = File.join(dir, "registry")
+  ok = system("bin/spinel", "--strict-require", "-o", rg_bin, registry_rb,
+              out: File::NULL, err: File::NULL)
+  puts "registry_build=#{ok}"
+  puts IO.popen([rg_bin], &:read)
+
   # 4. Negative cases must still be refused under --strict-require
   negatives = [
     ["unrescued", 'require "a_library_not_in_the_build"'],
@@ -148,6 +174,33 @@ begin
         require "a_library_not_in_the_build"
       rescue LoadError
         false
+      end
+    RUBY
+    ["computed_const_set_own_module", <<~'RUBY'],
+      module Llm
+        def self.define(name) = const_set(name, Class.new(StandardError))
+        define(:LoadError)
+        def self.available?
+          require "a_library_not_in_the_build"
+          true
+        rescue LoadError
+          false
+        end
+      end
+    RUBY
+    ["computed_const_set_mixed_in_module", <<~'RUBY'],
+      module Shared
+        def self.define(name) = const_set(name, Class.new(StandardError))
+        define(:LoadError)
+      end
+      module Llm
+        include Shared
+        def self.available?
+          require "a_library_not_in_the_build"
+          true
+        rescue LoadError
+          false
+        end
       end
     RUBY
   ]

@@ -16284,11 +16284,17 @@ int elab_scopes_hold_builtin_consts(Compiler *c, int node) {
   return 0;
 }
 
+static const struct LrFinal *lr_final_of(Compiler *c, const char *name);
 /* See analyze.h. */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
   LoadRecord *r = lr_get(c);
   const NodeTable *nt = c->nt;
   if (!d || d->node < 0 || !name) return 0;
+  /* (code the record cannot follow may write it -- a require it does not
+     see; a remove_const may take it away, by its name or one computed) */
+  if (elab_runs_unseen(c)) return 0;
+  const struct LrFinal *fin = lr_final_of(c, name);
+  if ((fin && fin->removed) || r->fin_calls) return 0;
   int hdr = nt_is_class_or_mod_kind(nt_kind(nt, d->node));
   int cls = hdr ? elab_header_class(c, d->node, NULL, NULL) : -1;
   if (hdr && cls < 0) return 0;

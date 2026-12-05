@@ -16185,7 +16185,7 @@ static int cplan_value_dead_super(Compiler *c, int mi) {
     *f |= SSF_DEAD_ASKED;
     DeadSuperWalk w = { c, 0 };
     int b = c->scopes[mi].body;
-    if (b >= 0 && !for_each_value_position(c->nt, b, VP_ALL_FLAGS & ~VP_CASE_IN_RAISE_NIL, cplan_own_value_leaf, &w) &&
+    if (b >= 0 && !for_each_value_position(c->nt, b, VP_ALL_FLAGS, cplan_own_value_leaf, &w) &&
         w.dead)
       *f |= SSF_DEAD_SUPER;
   }

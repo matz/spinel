@@ -4575,7 +4575,7 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
 
 typedef struct { TyKind want, found; unsigned num; } BsvArms;
 static void bsv_leaf(BsvArms *a, TyKind t);
-static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth);
+static void bsv_arms(Compiler *c, int v, BsvArms *a);
 
 /* The value type of every `next` that leaves the block whose body is `node`
    (a nested loop, block, lambda or def binds its own). A bare `next` is nil.
@@ -4599,7 +4599,7 @@ static NtWalkAction block_next_value_cb(const NodeTable *nt, int node, int depth
         if (t != TY_UNKNOWN) u->r = (u->r == TY_UNKNOWN) ? t : ty_unify(u->r, t);
         else u->empty |= an_empty_container_kind((Compiler *)u->c, av[0]);
       } else {
-        bsv_arms(u->infer, av[0], u->arms, 0);
+        bsv_arms(u->infer, av[0], u->arms);
       }
     } else {
       TyKind t = an == 0 ? TY_NIL : TY_POLY_ARRAY;
@@ -4705,33 +4705,18 @@ static void bsv_leaf(BsvArms *a, TyKind t) {
    one nil), `&&` and `||` each side, `(e)` its last statement. The join
    of the arms can hide one the Array cannot hold: `next(x == 1 ? "s" :
    2)` is boxed, `next(x if x > 1)` a nullable Integer. */
-static void bsv_arms(Compiler *c, int v, BsvArms *a, int depth) {
-  const NodeTable *nt = c->nt;
+typedef struct { Compiler *c; BsvArms *a; } BsvWalk;
+static int bsv_arm_leaf(const VpLeaf *lf, void *ud) {
+  BsvWalk *w = ud;
+  if (lf->kind == VPK_NIL) bsv_leaf(w->a, TY_NIL);
+  else if (lf->kind == VPK_EXPR || (lf->kind == VPK_GAVE_UP && lf->node >= 0))
+    bsv_leaf(w->a, infer_type(w->c, lf->node));
+  return 0;
+}
+static void bsv_arms(Compiler *c, int v, BsvArms *a) {
   if (v < 0) { bsv_leaf(a, TY_NIL); return; }
-  if (depth > 32) { bsv_leaf(a, infer_type(c, v)); return; }
-  NodeKind k = nt_kind(nt, v);
-  if (k == NK_StatementsNode) {
-    int n = 0; const int *b = nt_arr(nt, v, "body", &n);
-    bsv_arms(c, n > 0 ? b[n - 1] : -1, a, depth + 1);
-  }
-  else if (k == NK_ParenthesesNode || (k == NK_BeginNode && nt_ref(nt, v, "rescue_clause") < 0 &&
-                                       nt_ref(nt, v, "else_clause") < 0))
-    bsv_arms(c, nt_ref(nt, v, k == NK_ParenthesesNode ? "body" : "statements"), a, depth + 1);
-  else if (nt_is_cond_kind(k)) {
-    bsv_arms(c, nt_ref(nt, v, "statements"), a, depth + 1);
-    bsv_arms(c, nt_ref(nt, v, k == NK_UnlessNode ? "else_clause" : "subsequent"), a, depth + 1);
-  }
-  else if (k == NK_ElseNode) bsv_arms(c, nt_ref(nt, v, "statements"), a, depth + 1);
-  else if (k == NK_CaseNode) {
-    int nw = 0; const int *whens = nt_arr(nt, v, "conditions", &nw);
-    for (int w = 0; w < nw; w++) bsv_arms(c, nt_ref(nt, whens[w], "statements"), a, depth + 1);
-    bsv_arms(c, nt_ref(nt, v, "else_clause"), a, depth + 1);
-  }
-  else if (nt_is_logical_op_kind(k)) {
-    bsv_arms(c, nt_ref(nt, v, "left"), a, depth + 1);
-    bsv_arms(c, nt_ref(nt, v, "right"), a, depth + 1);
-  }
-  else bsv_leaf(a, infer_type(c, v));
+  BsvWalk w = { c, a };
+  for_each_value_position(c->nt, v, VPS_ALL | VP_AND_LEFT, bsv_arm_leaf, &w);
 }
 
 /* The kind a block's value stores into an Array whose elements are `elem`
@@ -4753,7 +4738,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
   if (elem == TY_POLY) elem = TY_UNKNOWN;
   if (elem == TY_UNKNOWN ? joined != TY_POLY : joined != TY_POLY && joined != elem) return joined;
   BsvArms a = { elem, TY_UNKNOWN, 0 };
-  bsv_arms(c, tail, &a, 0);
+  bsv_arms(c, tail, &a);
   block_next_value_type(c, body, c, &a);
   *num = a.num;
   return a.found != TY_UNKNOWN ? a.found : joined;
@@ -6899,6 +6884,17 @@ TyKind method_obj_adapter_ret(TyKind arr, const char *op) {
    path means the value is bound (#2724). */
 /* (depth: a local's write is followed through the locals it reads, and
    `m = m` or `a = b; b = a` reads one it is already following) */
+static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth);
+typedef struct { Compiler *c; int root, depth; MethodKind kind; } MekWalk;
+static int method_expr_kind_leaf(const VpLeaf *lf, void *ud) {
+  MekWalk *w = ud;
+  if (lf->kind == VPK_NIL) return 0;   /* absent branch is nil, of no kind */
+  if (lf->kind != VPK_EXPR || lf->node == w->root) { w->kind = MK_UNTOLD; return 1; }
+  MethodKind ak = method_expr_kind_d(w->c, lf->node, w->depth + 1);
+  if (ak == MK_UNTOLD || (w->kind != MK_UNTOLD && ak != w->kind)) { w->kind = MK_UNTOLD; return 1; }
+  w->kind = ak;
+  return 0;
+}
 static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || depth > 8) return MK_UNTOLD;
@@ -6919,34 +6915,9 @@ static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth) {
   /* (an expression of branches, `c ? a.unbind : b.unbind`: the kind every
      branch's value has, untold where they differ; a branch left out is
      nil, of no kind) */
-  NodeKind k = nt_kind(nt, recv);
-  int arms[66], na = 0;
-  if (k == NK_StatementsNode) {
-    int n = 0; const int *b = nt_arr(nt, recv, "body", &n);
-    return n > 0 ? method_expr_kind_d(c, b[n - 1], depth + 1) : MK_UNTOLD;
-  }
-  if (k == NK_ParenthesesNode) return method_expr_kind_d(c, nt_ref(nt, recv, "body"), depth + 1);
-  if (k == NK_LocalVariableWriteNode) return method_expr_kind_d(c, nt_ref(nt, recv, "value"), depth + 1);
-  if (k == NK_ElseNode) return method_expr_kind_d(c, nt_ref(nt, recv, "statements"), depth + 1);
-  if (nt_is_cond_kind(k)) {
-    arms[na++] = nt_ref(nt, recv, "statements");
-    arms[na++] = nt_ref(nt, recv, k == NK_UnlessNode ? "else_clause" : "subsequent");
-  }
-  else if (k == NK_CaseNode) {
-    int nw = 0; const int *whens = nt_arr(nt, recv, "conditions", &nw);
-    if (nw > 64) return MK_UNTOLD;
-    for (int w = 0; w < nw; w++) arms[na++] = nt_ref(nt, whens[w], "statements");
-    arms[na++] = nt_ref(nt, recv, "else_clause");
-  }
-  else return MK_UNTOLD;
-  MethodKind kind = MK_UNTOLD;
-  for (int i = 0; i < na; i++) {
-    if (arms[i] < 0) continue;
-    MethodKind ak = method_expr_kind_d(c, arms[i], depth + 1);
-    if (ak == MK_UNTOLD || (kind != MK_UNTOLD && ak != kind)) return MK_UNTOLD;
-    kind = ak;
-  }
-  return kind;
+  MekWalk w = { c, recv, depth, MK_UNTOLD };
+  for_each_value_position(nt, recv, VPS_ALL | VP_WRITES, method_expr_kind_leaf, &w);
+  return w.kind;
 }
 MethodKind method_expr_kind(Compiler *c, int recv) { return method_expr_kind_d(c, recv, 0); }
 

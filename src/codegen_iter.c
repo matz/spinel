@@ -3982,21 +3982,18 @@ int subtree_owns_next(const NodeTable *nt, int body, int next) {
    and every other operand are not: their value is not the node's. The arms
    are read through the iterator; `&&` and `||` are leaves of it, whose right
    operand is walked from here (the left is not the block's value). */
-static void mark_value_nexts(const NodeTable *nt, int id, char *mark);
 typedef struct { const NodeTable *nt; char *mark; } MarkNexts;
 static int mark_next_leaf(const VpLeaf *lf, void *ud) {
   const MarkNexts *m = ud;
-  if (lf->kind != VPK_EXPR && lf->kind != VPK_JUMP) return 0;
-  NodeKind k = nt_kind(m->nt, lf->node);
-  if (k == NK_NextNode) m->mark[lf->node] = 1;
-  else if (nt_is_logical_op_kind(k)) mark_value_nexts(m->nt, nt_ref(m->nt, lf->node, "right"), m->mark);
+  if (lf->reach) return 0;   /* left of `||`: `next` leaves the block before `||` tests it */
+  if ((lf->kind == VPK_EXPR || lf->kind == VPK_JUMP) && nt_kind(m->nt, lf->node) == NK_NextNode)
+    m->mark[lf->node] = 1;
   return 0;
 }
 static void mark_value_nexts(const NodeTable *nt, int id, char *mark) {
   if (id < 0 || id >= nt->count) return;
   MarkNexts m = { nt, mark };
-  for_each_value_position(nt, id, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_CASE_IN | VPS_BEGIN | VPS_RESCUE_MOD,
-                          mark_next_leaf, &m);
+  for_each_value_position(nt, id, VPS_ALL, mark_next_leaf, &m);
 }
 
 /* Is this `next` the value of the block it leaves: written where the block's

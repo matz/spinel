@@ -64,7 +64,6 @@ def case_in_else line 111
 def case_in_no_else line 119
   EXPR #306 IntegerNode line 121 arm 0 parent #301 CaseMatchNode depth 1
   EXPR #310 IntegerNode line 122 arm 1 parent #301 CaseMatchNode depth 1
-  NIL line 120 arm 2 parent #301 CaseMatchNode depth 1
 def begin_plain line 126
   EXPR #315 IntegerNode line 128 arm 0 parent - depth 0
 def begin_empty line 132

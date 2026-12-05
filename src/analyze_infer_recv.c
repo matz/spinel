@@ -11,6 +11,7 @@
 #include "analyze_internal.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
+#include "value_pos.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -740,43 +741,31 @@ static int res_tail_add(ResTail *t, int id) {
    statement's last expression) answer the accumulator p0 -- p0 itself, a
    push into it, or a branch whose arms all do? The reads of p0 and the
    pushes found there are listed in `tail`. */
-static int res_tail_is_acc(Compiler *c, int n, const char *p0, ResTail *tail, int cap) {
-  const NodeTable *nt = c->nt;
-  if (n < 0 || n >= cap) return 0;
-  switch (nt_kind(nt, n)) {
-  case NK_LocalVariableReadNode:
-    if (!sp_streq(nt_str(nt, n, "name"), p0)) return 0;
-    return res_tail_add(tail, n);
-  case NK_CallNode: {
-    int r = nt_ref(nt, n, "receiver");
-    const char *nm = nt_str(nt, n, "name");
-    if (!nm || !is_push_alias(nm) || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode ||
-        !sp_streq(nt_str(nt, r, "name"), p0)) return 0;
-    return res_tail_add(tail, n);
-  }
-  case NK_StatementsNode: case NK_ParenthesesNode: {
-    int sn = 0;
-    int body = nt_kind(nt, n) == NK_ParenthesesNode ? nt_ref(nt, n, "body") : n;
-    if (body < 0) return 0;
-    if (nt_kind(nt, body) != NK_StatementsNode) return res_tail_is_acc(c, body, p0, tail, cap);
-    const int *sv = nt_arr(nt, body, "body", &sn);
-    return sn > 0 && res_tail_is_acc(c, sv[sn - 1], p0, tail, cap);
-  }
-  case NK_IfNode: {
-    int st = nt_ref(nt, n, "statements"), el = nt_ref(nt, n, "subsequent");
-    return st >= 0 && el >= 0 && res_tail_is_acc(c, st, p0, tail, cap) && res_tail_is_acc(c, el, p0, tail, cap);
-  }
-  case NK_UnlessNode: {
-    int st = nt_ref(nt, n, "statements"), el = nt_ref(nt, n, "else_clause");
-    return st >= 0 && el >= 0 && res_tail_is_acc(c, st, p0, tail, cap) && res_tail_is_acc(c, el, p0, tail, cap);
-  }
-  case NK_ElseNode: {
-    int st = nt_ref(nt, n, "statements");
-    return st >= 0 && res_tail_is_acc(c, st, p0, tail, cap);
-  }
-  default:
+typedef struct { const NodeTable *nt; const char *p0; ResTail *tail; int cap, ok; } ResTailWalk;
+static int res_tail_acc_leaf(const VpLeaf *lf, void *ud) {
+  ResTailWalk *w = ud;
+  if (lf->kind != VPK_EXPR || lf->node < 0 || lf->node >= w->cap) { w->ok = 0; return 1; }
+  int n = lf->node;
+  NodeKind k = nt_kind(w->nt, n);
+  if (k == NK_LocalVariableReadNode) {
+    if (!sp_streq(nt_str(w->nt, n, "name"), w->p0) || !res_tail_add(w->tail, n)) { w->ok = 0; return 1; }
     return 0;
   }
+  if (k == NK_CallNode) {
+    int r = nt_ref(w->nt, n, "receiver");
+    const char *nm = nt_str(w->nt, n, "name");
+    if (!nm || !is_push_alias(nm) || r < 0 || nt_kind(w->nt, r) != NK_LocalVariableReadNode ||
+        !sp_streq(nt_str(w->nt, r, "name"), w->p0) || !res_tail_add(w->tail, n)) { w->ok = 0; return 1; }
+    return 0;
+  }
+  w->ok = 0;
+  return 1;
+}
+static int res_tail_is_acc(Compiler *c, int n, const char *p0, ResTail *tail, int cap) {
+  if (n < 0 || n >= cap) return 0;
+  ResTailWalk w = { c->nt, p0, tail, cap, 1 };
+  for_each_value_position(c->nt, n, VPS_ALL, res_tail_acc_leaf, &w);
+  return w.ok;
 }
 /* Is the value of node n, the last statement of a statement list, thrown
    away: the list sits (through branches and parentheses) in a statement

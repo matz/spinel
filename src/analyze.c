@@ -18292,10 +18292,63 @@ static int bw_value_holds_no_array(Compiler *c, int v) {
   return v >= 0 && bw_holds_no_array(infer_type(c, v));
 }
 
+/* The ivar the method mi hands back as an attr_reader does, or NULL: an
+   instance method of a program class, with no parameters, whose every exit
+   hands back that one ivar (getter_exit_ivars: `def get_buf = @buf`,
+   `@buf ||= ...`, `return @buf if ...`), its value then */
+static const char *bw_getter_ivar(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *s = mi >= 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;
+  if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses || s->body < 0 || s->def_node < 0 ||
+      s->entry != ENTRY_NONE || s->mixin_guarded || s->nparams || s->blk_param ||
+      comp_class_is_module(c, &c->classes[s->class_id]) || nt_ref(nt, s->def_node, "parameters") >= 0)
+    return NULL;
+  const char *ivs[2];
+  return getter_exit_ivars(c, mi, ivs, 2) == 1 ? ivs[0] : NULL;
+}
+/* The method the zero-argument call `v` runs where it reads an ivar the way
+   an attr_reader's call does (bw_getter_ivar), with the class and the
+   ivar's name in sl and *ivn as ivar_src_slots gives them for that call;
+   -1 otherwise. The receiver is an object of one program class (self
+   where it has none), and no class below it answers the name by another
+   method. */
+static int bw_getter_call(Compiler *c, int v, const char **ivn, IvarSlots *sl) {
+  const NodeTable *nt = c->nt;
+  sl->cls = &sl->one; sl->n = 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return -1;
+  int an;
+  nt_call_args(nt, v, &an);
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = comp_scope_of(c, v);
+  if (an || !nm || !sc) return -1;
+  int rv = nt_ref(nt, v, "receiver"), cls = -1;
+  if (rv < 0) cls = sc->is_cmethod ? -1 : sc->class_id;
+  else {
+    TyKind rt = infer_type(c, rv);
+    if (ty_is_object(rt)) cls = ty_object_class(rt);
+  }
+  if (cls < 0 || cls >= c->nclasses || class_is_builtin_or_standin(c, cls)) return -1;
+  MtabMark mt_was = mtab_push_in(c, v);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, v, cls, nm, 0, &ml);
+  const char *gn = bw_getter_ivar(c, mi);
+  for (int k = 0; gn && k < c->nclasses; k++) {
+    MethodLookup kl = { .def_class = -1 };
+    if (k != cls && is_descendant(c, k, cls) && call_target(c, -1, k, nm, 0, &kl) != mi) gn = NULL;
+  }
+  mtab_pop(c, mt_was);
+  int ix = gn ? comp_ivar_index(&c->classes[cls], gn) : -1;
+  if (ix < 0) return -1;
+  *ivn = c->classes[cls].ivars[ix];
+  sl->one = cls;
+  sl->n = 1;
+  return mi;
+}
+
 /* Records the source one value position `v` of a bound value gives the
    slot `dst` (bw_dst's): what it reads by reference -- a local, or an ivar
-   read directly or through an attribute reader, each class's it may be --
-   else the Array it is */
+   read directly or through an attribute reader or a getter
+   (bw_getter_call), each class's it may be -- else the Array it is */
 static void bw_bind_one(BwGraph *g, int dst, int v) {
   Compiler *c = g->c;
   const NodeTable *nt = c->nt;
@@ -18319,6 +18372,7 @@ static void bw_bind_one(BwGraph *g, int dst, int v) {
   const char *ivn = NULL;
   IvarSlots isl;
   int ncl = ivar_src_slots(c, v, &ivn, &isl);
+  if (!ncl && bw_getter_call(c, v, &ivn, &isl) >= 0) ncl = isl.n;
   for (int q = 0; q < ncl; q++) {
     int ci = isl.cls[q];
     int ivi = ivn ? comp_ivar_index(&c->classes[ci], ivn) : -1;
@@ -18789,6 +18843,16 @@ static int bw_unlisted_reaches(Compiler *c, int id, const char *mn) {
   return nb <= 0;
 }
 
+/* Was the call `cl` bound as a read of the ivar the getter mi hands back
+   (bw_getter_call)? */
+static int bw_getter_modeled(Compiler *c, int cl, int mi) {
+  const char *ivn = NULL;
+  IvarSlots sl;
+  int m = bw_getter_call(c, cl, &ivn, &sl);
+  ivar_slots_free(&sl);
+  return m >= 0 && m == mi;
+}
+
 /* Is every call of the method `mi` one whose value bw_value_safe takes?
    The method's value is the read's then. A method a call by a runtime name
    may reach (dynamic) is not. */
@@ -18805,8 +18869,9 @@ static int bw_method_value_safe(BwReads *r, int mi) {
     const BwCaller *k = &r->calls[q];
     if (k->mi == mi || (k->mi < 0 && bw_unlisted_reaches(c, k->call, mn)))
       /* (a call a binding hands on was modeled as a reader's: this method's
-         value goes there unseen) */
-      if (r->modeled[k->call] || !bw_value_safe(r, k->call)) ok = 0;
+         value goes there unseen, but where the call is this getter's, whose
+         value its ivar's edge is) */
+      if (r->modeled[k->call] ? !bw_getter_modeled(c, k->call, mi) : !bw_value_safe(r, k->call)) ok = 0;
   }
   /* an `x.m ||= v` (and `&&=`, `+=`) calls m for its value too */
   for (int id = 0; ok && id < nt->count && id < c->node_cap; id++) {

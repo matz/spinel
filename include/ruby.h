@@ -31,6 +31,10 @@
 #ifndef _WIN32
 #include <unistd.h>
 #include <strings.h>
+#else
+/* getpid, which CRuby's win32.h declares for an extension there (sqlite3
+   compares the pid that opened a database with its own) */
+#include <process.h>
 #endif
 
 #ifdef __cplusplus

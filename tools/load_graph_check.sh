@@ -837,4 +837,58 @@ printf 'if RUBY_ENGINE == "spinel"\n  puts "spinel"\nelse\n  require "sqlite3"\n
 "$SPINEL" "$tmp/pe/dead_cext.rb" -o "$tmp/pe/dead_cext" >/dev/null 2>"$tmp/pe/dead_cext.err" &&
   [ "$("$tmp/pe/dead_cext")" = spinel ] || { fail "a C extension required in a branch that never runs"; head -3 "$tmp/pe/dead_cext.err"; }
 
+# Method-body alias / alias_method refuses targets that a method-body mixin
+# or a later visibility-only mixin can change.
+mkdir -p "$tmp/body_alias_refusals"
+cat > "$tmp/body_alias_refusals/main.rb" <<'EOF'
+class Base; def source = 1; end
+module M; def source = 2; end
+class C < Base
+  def self.install; alias copied source; end
+  def self.mix; include M; end
+end
+def run; C.install; p C.new.copied; C.mix; C.install; p C.new.copied; end
+run
+EOF
+refused body_alias_refusals 'target must resolve to a single fixed method'
+
+cat > "$tmp/body_alias_refusals/main.rb" <<'EOF'
+module M; def source = 2; end
+class C
+  def source = 1
+  def self.install; alias copied source; end
+  def self.mix; prepend M; end
+end
+def run; C.install; p C.new.copied; C.mix; C.install; p C.new.copied; end
+run
+EOF
+refused body_alias_refusals 'target must resolve to a single fixed method'
+
+cat > "$tmp/body_alias_refusals/main.rb" <<'EOF'
+class Object; def source = :object; end
+module M; private :source; end
+class C
+  def source = :class
+  def self.install; alias copied source; end
+end
+C.prepend M
+C.install
+p C.new.send(:copied)
+EOF
+refused body_alias_refusals 'target must resolve to a single fixed method'
+
+cat > "$tmp/body_alias_refusals/main.rb" <<'EOF'
+class Object; def source = :object; end
+module N; private :source; end
+module M; include N; end
+class C
+  def source = :class
+  def self.install; alias copied source; end
+end
+C.prepend M
+C.install
+p C.new.send(:copied)
+EOF
+refused body_alias_refusals 'target must resolve to a single fixed method'
+
 [ $ok -eq 1 ] && echo "load-graph-test: pass" || exit 1

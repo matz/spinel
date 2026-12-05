@@ -18378,6 +18378,9 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
        registered from the load record as `class << self`'s are */
     int sc_attr = recv >= 0 && (nt_int(nt, id, "sg_attr_decl", 0) || nt_int(nt, id, "mixin_by_record", 0) ||
                                 elab_body_mixin_guarded(c, id));
+    /* a method-body alias_method recorded as a version runs via its cell write ahead of it */
+    { int acls = -1, asg = 0;
+      if (nm && is_alias_method_name(nm) && elab_body_call_version(c, id, &acls, &asg) >= 0) return 1; }
     /* (an include or prepend in a method's body mixes in only when the
        method runs: guarded by link cells where supported, else refused) */
     if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend")) &&

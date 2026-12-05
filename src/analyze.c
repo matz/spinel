@@ -9919,6 +9919,36 @@ static int desugar_hash_merge_fold(Compiler *c) {
   return changed;
 }
 
+static void transform_bang_splice(Compiler *c, int id, int late);
+/* The lowerings of transform_keys(mapping) and transform_keys! /
+   transform_values! { } for a call desugar_enum_chain_shapes left (marked
+   tf_wait) because the program may own the name: once the receiver is
+   typed, an object of a class with a method of the name (a Hash subclass
+   of the program's that defines its own) keeps the call; any other
+   receiver lowers as it would have before. */
+static int desugar_transform_wait(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (nt_int(nt, id, "tf_wait", 0) != 1) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!nm || recv < 0) continue;
+    TyKind t = infer_type(c, recv);
+    int own = 0;
+    if (ty_is_object(t)) own = call_target(c, id, ty_object_class(t), nm, 0, NULL) >= 0;
+    else if (ty_is_hash(t)) own = comp_builtin_kind_reopen_mi(c, id, t, nm) >= 0;
+    nt_node_set_int(nt, id, "tf_wait", 2);
+    changed = 1;
+    if (own) continue;
+    (void)lower_transform_keys_mapping(c, id, 1);
+    if ((sp_streq(nm, "transform_values!") || sp_streq(nm, "transform_keys!")) && nt_ref(nt, id, "block") >= 0)
+      transform_bang_splice(c, id, 1);
+  }
+  return changed;
+}
+
 /* The nodes from `base` on, made for call `id`: once the scopes are known
    (`late`) they take the call's scope and line. */
 static void hash_brackets_adopt(Compiler *c, int id, int base, int late) {
@@ -10294,6 +10324,79 @@ static int tk_maybe_nil_block(NodeTable *nt, int id, int ba) {
   nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &ifn, 1));
   return blk;
 }
+/* transform_values! / transform_keys! { } on recv: build the transformed
+   hash, then splice it back into the receiver (aliases observe the
+   mutation). `late`: asked in the inference rounds (desugar_transform_wait),
+   so the new nodes take the call's scope. */
+static void transform_bang_splice(Compiler *c, int id, int late) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  int base0 = nt->count;
+  /* `(a; h).transform_values!(&b)`: the statements before the last run
+     once, ahead of the call, which takes the last as its receiver
+     (`(a; h.transform_values!(&b))`). Both calls below name the
+     receiver node, and a later pass that moved the call into the
+     parentheses made the inner call's receiver hold the outer call */
+  while (nt_kind(nt, recv) == NK_ParenthesesNode && !nt_safe_nav(nt, id)) {
+    int pb = nt_ref(nt, recv, "body"), pn = 0;
+    const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    if (pn < 1) break;
+    int last = ps[pn - 1];
+    if (pn == 1) { recv = last; nt_node_set_ref(nt, id, "receiver", recv); continue; }
+    int base = nt->count;
+    int x = nt_new_node(nt, "CallNode");
+    if (x < 0) break;
+    nt_copy_loc(nt, x, id);
+    nt_node_set_str(nt, x, "name", nm);
+    nt_node_set_ref(nt, x, "receiver", last);
+    nt_node_set_ref(nt, x, "arguments", nt_ref(nt, id, "arguments"));
+    nt_node_set_ref(nt, x, "block", nt_ref(nt, id, "block"));
+    nt_set_ignore_visibility(nt, x, nt_ignore_visibility(nt, id));
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)pn);
+    memcpy(nb, ps, sizeof(int) * (size_t)pn);
+    nb[pn - 1] = x;
+    nt_node_set_arr(nt, pb, "body", nb, pn);
+    free(nb);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", pb);
+    comp_stamp_nodes_from(c, base, id);
+    id = x;
+    recv = last;
+    nm = nt_str(nt, id, "name");
+  }
+  int blk = nt_ref(nt, id, "block");
+  int inner = nt_new_node(nt, "CallNode");
+  int rargs = nt_new_node(nt, "ArgumentsNode");
+  if (inner >= 0 && rargs >= 0) {
+    nt_node_set_str(nt, inner, "name",
+                    sp_streq(nm, "transform_keys!") ? "transform_keys" : "transform_values");
+    nt_node_set_ref(nt, inner, "receiver", recv);
+    nt_node_set_ref(nt, inner, "block", blk);
+    /* (a mapping the lowering above left, a rest's splat, goes along) */
+    nt_node_set_ref(nt, inner, "arguments", nt_ref(nt, id, "arguments"));
+    nt_node_set_arr(nt, rargs, "arguments", &inner, 1);
+    nt_node_set_str(nt, id, "name", "replace");
+    /* both calls name the receiver node: the poly replace arm reads this
+       to bind it once (codegen_call_recv.c) */
+    nt_node_set_str(nt, id, "bang_splice", "1");
+    /* both are Hash's own, as CRuby's bang form is: a class deriving from
+       Hash answers neither with its own replace or transform_values
+       (rack's Headers#transform_values is `dup.transform_values!`) */
+    nt_mark_builtin_call(nt, id);
+    nt_mark_builtin_call(nt, inner);
+    nt_node_set_ref(nt, id, "block", -1);
+    nt_node_set_ref(nt, id, "arguments", rargs);
+    comp_grow_node_arrays(c);
+    if (late) comp_stamp_nodes_from(c, base0, id);
+  }
+}
+
+static int tf_call_argc(const NodeTable *nt, int id) {
+  int an = 0;
+  (void)nt_call_args(nt, id, &an);
+  return an;
+}
 static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -10478,6 +10581,16 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       return;
     }
   }
+  /* a receiver that may be the program's own object with a method of the
+     name waits for its type (desugar_transform_wait), which lowers it or
+     keeps the call */
+  if (nt_int(nt, id, "tf_wait", 0)) return;
+  if ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!") || sp_streq(nm, "transform_values!")) &&
+      recv >= 0 && !nt_is_hash_kind(nt_kind(nt, recv)) &&
+      hash_merge_name_owned(nt, nm, tf_call_argc(nt, id))) {
+    nt_node_set_int(nt, id, "tf_wait", 1);
+    return;
+  }
   /* (the bang form, given a mapping, wraps in replace below as well) */
   (void)lower_transform_keys_mapping(c, id, 0);
   /* transform_values! / transform_keys! { }: build the transformed hash,
@@ -10495,62 +10608,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   }
   if ((sp_streq(nm, "transform_values!") || sp_streq(nm, "transform_keys!")) &&
       recv >= 0 && nt_ref(nt, id, "block") >= 0) {
-    /* `(a; h).transform_values!(&b)`: the statements before the last run
-       once, ahead of the call, which takes the last as its receiver
-       (`(a; h.transform_values!(&b))`). Both calls below name the
-       receiver node, and a later pass that moved the call into the
-       parentheses made the inner call's receiver hold the outer call */
-    while (nt_kind(nt, recv) == NK_ParenthesesNode && !nt_safe_nav(nt, id)) {
-      int pb = nt_ref(nt, recv, "body"), pn = 0;
-      const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-      if (pn < 1) break;
-      int last = ps[pn - 1];
-      if (pn == 1) { recv = last; nt_node_set_ref(nt, id, "receiver", recv); continue; }
-      int base = nt->count;
-      int x = nt_new_node(nt, "CallNode");
-      if (x < 0) break;
-      nt_copy_loc(nt, x, id);
-      nt_node_set_str(nt, x, "name", nm);
-      nt_node_set_ref(nt, x, "receiver", last);
-      nt_node_set_ref(nt, x, "arguments", nt_ref(nt, id, "arguments"));
-      nt_node_set_ref(nt, x, "block", nt_ref(nt, id, "block"));
-      nt_set_ignore_visibility(nt, x, nt_ignore_visibility(nt, id));
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)pn);
-      memcpy(nb, ps, sizeof(int) * (size_t)pn);
-      nb[pn - 1] = x;
-      nt_node_set_arr(nt, pb, "body", nb, pn);
-      free(nb);
-      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-      nt_node_set_ref(nt, id, "body", pb);
-      comp_stamp_nodes_from(c, base, id);
-      id = x;
-      recv = last;
-      nm = nt_str(nt, id, "name");
-    }
-    int blk = nt_ref(nt, id, "block");
-    int inner = nt_new_node(nt, "CallNode");
-    int rargs = nt_new_node(nt, "ArgumentsNode");
-    if (inner >= 0 && rargs >= 0) {
-      nt_node_set_str(nt, inner, "name",
-                      sp_streq(nm, "transform_keys!") ? "transform_keys" : "transform_values");
-      nt_node_set_ref(nt, inner, "receiver", recv);
-      nt_node_set_ref(nt, inner, "block", blk);
-      /* (a mapping the lowering above left, a rest's splat, goes along) */
-      nt_node_set_ref(nt, inner, "arguments", nt_ref(nt, id, "arguments"));
-      nt_node_set_arr(nt, rargs, "arguments", &inner, 1);
-      nt_node_set_str(nt, id, "name", "replace");
-      /* both calls name the receiver node: the poly replace arm reads this
-         to bind it once (codegen_call_recv.c) */
-      nt_node_set_str(nt, id, "bang_splice", "1");
-      /* both are Hash's own, as CRuby's bang form is: a class deriving from
-         Hash answers neither with its own replace or transform_values
-         (rack's Headers#transform_values is `dup.transform_values!`) */
-      nt_mark_builtin_call(nt, id);
-      nt_mark_builtin_call(nt, inner);
-      nt_node_set_ref(nt, id, "block", -1);
-      nt_node_set_ref(nt, id, "arguments", rargs);
-      comp_grow_node_arrays(c);
-    }
+    transform_bang_splice(c, id, 0);
     return;
   }
   if (sp_streq(nm, "[]") && recv >= 0 &&
@@ -44436,6 +44494,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_proc_expr_block_arg", desugar_proc_expr_block_arg(c));      /* &(a >> b) -> hoisted temp */
     ch |= AN_PASS("desugar_to_hash_splat", desugar_to_hash_splat(c));            /* f(**obj) -> f(**obj.to_hash) */
     ch |= AN_PASS("desugar_hash_merge_fold", desugar_hash_merge_fold(c));       /* h.merge(a, b) -> h.merge(a).merge(b) (a program merge elsewhere) */
+    ch |= AN_PASS("desugar_transform_wait", desugar_transform_wait(c));       /* transform_keys!{ } and the like where the program may own the name */
     ch |= AN_PASS("desugar_kernel_array_conv", desugar_kernel_array_conv(c));    /* Array(h) -> Array(h.to_ary) (Hash/String subclass's own) */
     ch |= AN_PASS("desugar_splat_to_a", desugar_splat_to_a(c));               /* [*h] -> [*h.to_a] (Hash, user #to_a) */
     ch |= AN_PASS("desugar_builtin_splat_forward", desugar_builtin_splat_forward(c));    /* @a.m(*args, &blk) on a builtin -> one fixed arity per args.size */

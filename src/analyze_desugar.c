@@ -1852,6 +1852,65 @@ void sce_pending_clear(void) {
   for (int i = 0; i < g_sce_npend; i++) free(g_sce_pend[i].name);
   g_sce_npend = 0;
 }
+/* Every name the texts of a statement define, read from each text's nodes
+   (elab_text_names), or the statement marked unreadable: a name or form the
+   text does not spell out. Kept past sce_pending_clear for the load record,
+   which takes the program's names as the walk begins (lr_names_take): a
+   class_eval call in a read statement names nothing it cannot read. Cleared
+   when the next first step begins. */
+typedef struct { int stmt; int unreadable; char **names; int n, cap; } SceTextNames;
+static SceTextNames *g_sce_tn;
+static int g_sce_ntn, g_sce_ctn;
+static void sce_text_names_clear(void) {
+  for (int i = 0; i < g_sce_ntn; i++) {
+    for (int j = 0; j < g_sce_tn[i].n; j++) free(g_sce_tn[i].names[j]);
+    free(g_sce_tn[i].names);
+  }
+  g_sce_ntn = 0;
+}
+static SceTextNames *sce_text_names_of(int stmt) {
+  for (int i = 0; i < g_sce_ntn; i++) if (g_sce_tn[i].stmt == stmt) return &g_sce_tn[i];
+  if (g_sce_ntn == g_sce_ctn) {
+    g_sce_ctn = g_sce_ctn ? g_sce_ctn * 2 : 16;
+    g_sce_tn = sp_xrealloc(g_sce_tn, sizeof *g_sce_tn * (size_t)g_sce_ctn);
+  }
+  g_sce_tn[g_sce_ntn] = (SceTextNames){ stmt, 0, NULL, 0, 0 };
+  return &g_sce_tn[g_sce_ntn++];
+}
+static void sce_text_name_add(void *ud, const char *name) {
+  SceTextNames *x = ud;
+  if (x->n == x->cap) {
+    x->cap = x->cap ? x->cap * 2 : 8;
+    x->names = sp_xrealloc(x->names, sizeof *x->names * (size_t)x->cap);
+  }
+  x->names[x->n++] = sp_xstrdup(name);
+}
+/* the text, parsed as tmp, of the statement stmt */
+static void sce_text_names_note(const NodeTable *tmp, int stmt) {
+  if (stmt < 0) return;
+  SceTextNames *x = sce_text_names_of(stmt);
+  if (!x->unreadable && !elab_text_names(tmp, sce_text_name_add, x)) x->unreadable = 1;
+}
+/* Do the texts of the statement s have names? 1 and each name passed to add;
+   -1 when s was read and the texts name more than they spell out; 0 when s
+   was not read */
+int sce_text_stmt_names(int s, void (*add)(void *ud, const char *name), void *ud) {
+  for (int i = 0; i < g_sce_ntn; i++) {
+    if (g_sce_tn[i].stmt != s) continue;
+    if (g_sce_tn[i].unreadable) return -1;
+    for (int j = 0; j < g_sce_tn[i].n; j++) add(ud, g_sce_tn[i].names[j]);
+    return 1;
+  }
+  return 0;
+}
+void sce_text_names_drop(void) { sce_text_names_clear(); }
+/* a text of the statement stmt the first step could not make or parse */
+static void sce_text_names_fail(int stmt) {
+  if (stmt >= 0) sce_text_names_of(stmt)->unreadable = 1;
+}
+/* The first step reads a loop's first text as the statement's defs, and each
+   later text for its names alone (the load record's). */
+static int sce_names_only;
 /* does statement s hold a class_eval text left to the walk that defines m? */
 static int sce_pending_stmt_defines(const NodeTable *nt, int s, const char *m) {
   if (!g_sce_npend || s < 0 || nt_kind(nt, s) != NK_CallNode) return 0;
@@ -43917,6 +43976,11 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   int prog = tmp->root_id;
   int stmts = prog >= 0 ? nt_ref(tmp, prog, "statements") : -1;
   int sn = 0; const int *ss = stmts >= 0 ? nt_arr(tmp, stmts, "body", &sn) : NULL;
+  if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
+    sce_text_names_note(tmp, sce_step_stmt);
+    nt_free(tmp);
+    return -2;
+  }
   if (sce_where == SCE_STEP) {   /* (the walk grafts it; the folds ahead of the walk read the statement as its defs) */
     SnipFrame nf = { NULL, 0, sf.line, NULL, sf.site_line, sf.site_file };   /* (sf's locals and path are freed above) */
     const int *pm = comp_parent_map(c);
@@ -43936,6 +44000,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
       allow_fw = uses_fw;
     }
     sce_declare(c, tmp, stmts, ss, sn, sce_step_stmt, body_id, &nf, allow_fw, body_user_def);
+    sce_text_names_note(tmp, sce_step_stmt);
     nt_free(tmp);
     return -2;
   }
@@ -45762,9 +45827,16 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         if (known) sce_scope_of(nt, &bs[1], nt_str(nt, blk, "locals"), 0);
         SceFrame bfr = { bs, known ? 2 : 0 };
         ok = 1;
-        for (int e = 0; e < ne && ok; e++) {
+        for (int e = 0; e < ne && (ok || sce_where == SCE_STEP); e++) {
           char *text = sce_text(nt, estr, var, elems[e]);
-          if (!text || sce_graft(c, &bfr, NULL, e, text, ss[0], NULL, &ins, &nins) < 0) ok = 0;
+          /* the first step grafts nothing (-2), and reads each text of the
+             loop for its names: a text it cannot make or parse leaves the
+             statement unreadable to the load record */
+          sce_names_only = sce_where == SCE_STEP && e > 0;
+          int r = text ? sce_graft(c, &bfr, NULL, e, text, ss[0], NULL, &ins, &nins) : -1;
+          sce_names_only = 0;
+          if (r < 0) ok = 0;
+          if (sce_where == SCE_STEP && r != -2) sce_text_names_fail(st);
           free(text);
         }
         sce_scope_free(&bs[1]);
@@ -45838,6 +45910,7 @@ int declare_class_eval_texts(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   sce_pending_clear();
+  sce_text_names_clear();
   sce_where = SCE_STEP;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);

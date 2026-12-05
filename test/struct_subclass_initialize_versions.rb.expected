@@ -1,0 +1,9 @@
+[[1, nil], [1, 2]]
+[[2, 9], [2, 2]]
+[[3, nil], "wrong number of arguments (given 2, expected 1)"]
+[1, nil]
+[2, 9]
+[3, nil]
+{a: 1, b: 2}
+{a: 2, b: 2}
+{a: 3, b: 2}

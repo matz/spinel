@@ -3608,6 +3608,20 @@ static int ver_count_arity(Compiler *c, int id, const char *name, int ar) {
   int n = ar >= 0 && id >= 0 && ver_call_runs(c->nt, id, name) ? ver_call_n(c, id, name) : -1;
   return n >= 0 && n != ar ? -1 : ar;
 }
+/* The count of arguments a construction at call id passes the initialize
+   it runs: a `new`'s own (ver_call_n), and a raise of a class's, its
+   message alone where it gives one (a backtrace is set apart, as
+   emit_ctor_alloc_init_argv passes them); -1 for a count only the run time
+   knows (a splat, keywords), -2 for a call that constructs nothing */
+static int ver_ctor_count(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -2;
+  if (is_new_name(nt_str(nt, id, "name"))) return ver_call_n(c, id, "initialize");
+  if (!cplan_kernel_raise(c, id)) return -2;
+  int a = nt_ref(nt, id, "arguments"), ac = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+  return nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) ? -1 : ac > 1;
+}
 /* ...for a version entry of `name` on rcls (mi, the table's answer): the
    versions an entry arms (ver_entry_make) */
 static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *name, int mi) {
@@ -3618,6 +3632,14 @@ static int ver_call_arity(Compiler *c, int id, int rcls, int sg, const char *nam
     int ar = ver_call_n(c, id, name);
     if (ar >= 0) return ar;
   }
+  /* A construction (ver_ctor_count) takes the entry of the count it passes
+     initialize, the entry of `*r, **k` for a count only the run time knows:
+     an arm whose version takes another raises as a call of it does, and
+     the else arm answers that count, as the lookup past the versions does
+     (BasicObject's initialize takes none), where the entry of the
+     versions' own count answered every count as theirs. */
+  int cn = !sg && is_initialize_name(name) ? ver_ctor_count(c, id) : -2;
+  if (cn != -2) return cn;
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS + 1], nto = 0, dc;
   int nv = elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS);
@@ -4706,23 +4728,96 @@ static int new_init_absent(Compiler *c, int id, int ci, const char *name) {
   if (framed) elab_plan_leave(c);
   return absent;
 }
-/* See call_plan.h. */
-int cplan_init_entry_unfit(Compiler *c, int ci) {
-  if (ci < 0 || !c->nver_entries) return 0;
-  int dc = -1;
-  mtab_enter(c);
-  int tm = comp_method_in_chain(c, ci, "initialize", &dc);
-  mtab_leave(c);
-  if (tm < 0 || ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams) return 0;
-  /* (the class that defines it holds two or more of its own: a chain of
-     one each, a subclass's over its parent's, is the table's to answer) */
-  ElabVersion vs[VER_MAX_ARMS];
-  if (elab_history_versions(c, dc >= 0 ? dc : ci, 0, "initialize", vs, VER_MAX_ARMS) < 2) return 0;
-  for (int i = 0; i < c->nver_entries; i++) {
-    const struct VerEntry *e = &c->ver_entries[i];
-    if (e->cls == ci && !e->sg && !e->guard && e->scope >= 0 && sp_streq(e->name, "initialize")) return 1;
+/* ...and may a construction of class ci at call id (a `new`, a raise:
+   ver_ctor_count) run where no initialize of the program's on ci's chain
+   is made yet: not one the record proves made at its point, and a state of
+   its window holds none, or the record answers any (ELAB_SPAN_ANY: a
+   version that may not have run)? A call with no window the record tells
+   is asked nothing. Then the entry of its count over the versions
+   (cplan_hook_target) answers for none with what the lookup finds past
+   them (ver_named_kind: BasicObject's initialize, or super's), noted for
+   the entries' demand to make (ver_late_make) where the entries' build
+   made the entry (ver_entries_build: some construction spans two versions
+   or more); where it made none, each construction takes its own answer
+   (cplan_hook_target, new_init_absent). An entry every construction of
+   which meets a version keeps the table's answer in its else arm, which
+   never runs. 1 where the entry is made and the construction may meet
+   none (*pmi, *par: the table's initialize and the count, for the note). */
+static void ver_absent_note(Compiler *c, int rcls, int sg, const char *name, int mi, int ar, int mm, int span, int face);
+static int ver_ctor_may_build(Compiler *c, int id, int ci);
+static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml);
+/* Does construction id of class ci meet two or more versions of its
+   initialize tm, the test the entries' build asks before it makes an entry
+   (ver_need's ct_version survey)? */
+static int ver_ctor_note_wanted(Compiler *c, int id, int ci, const char *name, int tm) {
+  MethodLookup sv = { .survey = 1, .def_class = -1 };
+  ct_version(c, id, ci, name, CT_NOFACE, tm, &sv);
+  return sv.n >= 2;
+}
+/* Is entry es one construction id cannot call: an entry whose arms yield
+   is emitted as no function of its own, so only a `new` or a super in a
+   `self.new`, which splice a yielding initialize at the site
+   (emit_ctor_yield_inline), run it; a raise has no block to give and takes
+   the window's answer instead */
+static int ver_entry_spliced_only(Compiler *c, int id, int es) {
+  return id >= 0 && c->scopes[es].yields && nt_kind(c->nt, id) == NK_CallNode && !is_new_name(nt_str(c->nt, id, "name"));
+}
+/* (the window's part: may construction id of class ci run where no initialize of the program's is made yet) */
+static int new_init_meets_none(Compiler *c, int id, int ci) {
+  const LrDef *ds[VER_MAX_ARMS];
+  int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, "initialize", 0, 0), none = at == ELAB_NO;
+  if (at == ELAB_UNKNOWN) {
+    int n = elab_call_span(c, id, ci, "initialize", 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
+    none = n == ELAB_SPAN_ANY;
+    for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= !ds[k];
   }
-  return 0;
+  if (framed) elab_plan_leave(c);
+  return none;
+}
+/* (the initialize class ci's chain holds in the tables, which a caller
+   asks once per class, not once per construction) */
+static int new_init_method(Compiler *c, int ci) {
+  mtab_enter(c);
+  int mi = comp_method_in_chain(c, ci, "initialize", NULL);
+  mtab_leave(c);
+  return mi;
+}
+/* (mi: new_init_method of ci) */
+static int new_init_entry_none(Compiler *c, int id, int ci, int mi, int *par) {
+  if (mi < 0) return 0;
+  /* (the entry first: the window's states are asked only of a count the
+     entries' build made one for) */
+  int ar = ver_call_arity(c, id, ci, 0, "initialize", mi);
+  *par = ar;
+  return ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, "initialize", ar, VF_NONE) >= 0 && new_init_meets_none(c, id, ci);
+}
+/* (noted where so: the entries' demand makes that entry again with its
+   else kind) */
+static void new_init_none_note(Compiler *c, int id, int ci, int mi) {
+  int ar = 0;
+  if (new_init_entry_none(c, id, ci, mi, &ar)) ver_absent_note(c, ci, 0, "initialize", mi, ar, 0, 0, VF_NONE);
+}
+/* A none answer m (ML_NONE) of class ci's hook `name`: the class's only
+   where its constant holds nothing else and no class of its chain defines
+   the name where the load record cannot place it. A constant the program
+   also writes with a value (`K = make` beside `class K`, make returning a
+   Data or Struct class) holds that value's class at run time, whose method
+   the tables of K need not hold (MLW_HELD); a def in a class body inside a
+   lambda or a proc, or a define_method the compiler made no method of
+   (elab_history_unplaced_def), makes no version, and may have run
+   (MLW_UNPLACED). Either way the answer is the tables', unproved:
+   BasicObject's is not shown to run. */
+static void hook_none_held(Compiler *c, int ci, const char *name, MethodLookup *m) {
+  if (m->kind != ML_NONE || ci < 0) return;
+  if (const_writes_hold_value(c, c->classes[ci].name)) {
+    *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_HELD, .def_class = -1 };
+    return;
+  }
+  for (int a = ci; a >= 0; a = c->classes[a].parent)
+    if (elab_history_unplaced_def(c, a, 0, name)) {
+      *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = -1 };
+      return;
+    }
 }
 /* See call_plan.h. Class#new's initialize, or the initialize_copy a dup or
    clone runs on the copy (name): none where the record proves
@@ -4743,26 +4838,37 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   int undef = tm >= 0 && id >= 0 && comp_is_undeffed_in_chain(c, ci, name);
   mtab_leave(c);
   /* (a class's initialize with versions the record leaves to the run: the
-     entry the calls of `new` asked over them, ver_entries_build, where the
-     constructor's initialize takes required parameters alone, the entry's
-     count; an optional one's default is the version's, which the
-     constructor's fixed parameters cannot leave out) */
-  if (tm >= 0 && is_initialize_name(name) && c->nver_entries && ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams) {
-    /* (by the index's chain of the key where it holds every entry, first to
-       last as the scan: every `new` scanned all of a large program's entries) */
-    int ar = c->scopes[tm].nparams, ix = c->ver_ix_nb && c->ver_ix_n == c->nver_entries;
-    for (int i = ix ? c->ver_ix[ver_key_hash(ci, 0, name, ar) % c->ver_ix_nb] : 0; ix ? i >= 0 : i < c->nver_entries;
-         i = ix ? c->ver_ix_next[i] : i + 1) {
-      const struct VerEntry *e = &c->ver_entries[i];
-      if (e->cls != ci || e->sg || e->guard || e->scope < 0 || e->ar != ar || !sp_streq(e->name, name)) continue;
-      *m = (MethodLookup){ .kind = ML_METHOD, .def_class = ci };
-      return e->scope;
+     entry the constructions asked over them, ver_entries_build, of the
+     construction's own count (a `new`'s or a raise's, ver_call_arity):
+     each arm passes the arguments on to its version, which binds them, its
+     defaults among them, as a call of it does. Asked of no construction,
+     the constructor's: the entry of the count its parameters take, where
+     they are required alone) */
+  int nw = tm >= 0 && is_initialize_name(name) && c->nver_entries ? ver_ctor_count(c, id) != -2 : -1;
+  if (nw >= 0 && (nw || ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams)) {
+    int ar = nw ? ver_call_arity(c, id, ci, 0, name, tm) : c->scopes[tm].nparams;
+    int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
+    if (ix >= 0 && c->ver_entries[ix].scope >= 0 && !ver_entry_spliced_only(c, id, c->ver_entries[ix].scope)) {
+      /* (a span-only entry has no absent else arm: a site proved absent
+         falls through to the absent path, and one that may meet none notes
+         it so ver_late_make adds the else arm) */
+      int skip = 0;
+      if (nw && !c->ver_entries[ix].absent) {
+        int unplaced = elab_in_unplaced_block(c, id);
+        if (!unplaced && new_init_absent(c, id, ci, name)) skip = 1;
+        else if (new_init_meets_none(c, id, ci)) ver_absent_note(c, ci, 0, name, tm, ar, 0, 0, VF_NONE);
+      }
+      if (!skip) {
+        *m = (MethodLookup){ .kind = ML_METHOD, .def_class = ci };
+        return c->ver_entries[ix].scope;
+      }
     }
   }
   *m = (MethodLookup){ .kind = tm >= 0 ? ML_TABLE : ML_NONE, .why = MLW_UNASKED, .def_class = dc };
   /* (a siteless ask, which every reader of a class's constructions makes with id -1, answers the table's method:
      for a name with versions that is an unasked table line, as call_target's no-site ask reports one) */
   if (g_method_table_check && id < 0 && tm >= 0 && ct_versioned(c, tm, name)) mtab_table(c, id, ci, 0, name, MLW_UNASKED);
+  if (tm < 0) hook_none_held(c, ci, name, m);
   if (tm < 0 || id < 0 || undef) return tm;
   /* (one version on the chain: the table's, the only one a site meets
      where there is one) */
@@ -4775,7 +4881,10 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
      no version of the table's method, nv 0, as for a def a method body
      makes: it may be made before the site runs) */
   int vi = -1, unplaced = elab_in_unplaced_block(c, id), absent = !unplaced && nv != 0 && new_init_absent(c, id, ci, name);
-  if (absent) *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
+  if (absent) {
+    *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
+    hook_none_held(c, ci, name, m);
+  }
   else if (nv == 1) vi = tm;
   else if (unplaced) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = dc };
   else vi = ct_implied_at(c, id, ci, name, m);
@@ -4783,6 +4892,21 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
     if (m->kind != ML_TABLE) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = dc };
     vi = tm;
     if (g_method_table_check && nv != 1) mtab_table(c, id, ci, 0, name, m->why);
+    /* (a construction the entries' build did not ask, one a pass spells
+       after it, as `E.exception` and `E.send(:new)` become `new`, whose
+       window spans versions asks the entry of its count, as such a call
+       does (call_target): one whose else arm answers for none where it may
+       run before any version, new_init_none_note); not for an arm of a
+       class the construction never builds, whose entry nothing reaches,
+       nor where the site meets fewer than two versions, where the build
+       asks none either (ver_ctor_note_wanted) */
+    const Scope *in = m->why == MLW_MANY && nv >= 2 && c->ver_built ? comp_scope_of(c, id) : NULL;
+    if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2 &&
+        ver_ctor_may_build(c, id, ci) && ver_ctor_note_wanted(c, id, ci, name, tm)) {
+      int ar = ver_call_arity(c, id, ci, 0, name, tm);
+      if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE) < 0)
+        ver_absent_note(c, ci, 0, name, tm, ar, 0, !new_init_meets_none(c, id, ci), VF_NONE);
+    }
   }
   /* (the class that holds the method the answer is: the table's, or the version's own) */
   if (vi >= 0) m->def_class = vi == tm ? dc : c->scopes[vi].class_id;
@@ -4818,6 +4942,82 @@ int cplan_raise_class_value(Compiler *c, int id) {
   int val;
   ct_raise_class(c, id, &val);
   return val;
+}
+/* See call_plan.h. A self receiver, or none, is an instance of the
+   class whose instance method holds the call. A call its visibility
+   refuses raises NoMethodError, and one its target's arity refuses raises
+   ArgumentError (PA_ARITY / emit_call_arity_check), which is its value: as
+   the refusal reads it (emit_vis_refusal), the caller's view of the method,
+   or the plan's for a public_send, and not where a visibility cell decides
+   at run time. */
+static int init_call_class_void(Compiler *c, int id, int cls, const char *nm, int stamped, int enforce) {
+  if (cplan_undef_stops(c, id, cls, nm)) return 0;
+  if ((stamped || enforce) && !cplan_guarded_call_visibility(c, id, cls, nm) &&
+      (stamped ? cplan_method_vis(c, id, cls, nm, 0, NULL) : method_vis_for_caller(c, id, cls, nm)) != SP_VIS_PUBLIC)
+    return 0;
+  int si = call_target(c, id, cls, nm, 0, NULL);
+  return si > 0 && repr_method_ret_ty(&c->scopes[si]) == TY_VOID && cplan_target_binds(c, id, si);
+}
+int cplan_init_call_void(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!is_initialize_name(nm)) return 0;
+  int r = nt_ref(c->nt, id, "receiver"), cls = -1;
+  int stamped = nt_str(c->nt, id, "vis_enforce") != NULL;
+  int enforce = cplan_call_enforces_vis(c, id);
+  if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) {
+    int iec = ie_class_of(c, id);
+    if (iec >= 0) cls = iec;
+    else {
+      const Scope *s = comp_scope_of(c, id);
+      if (s && !s->is_cmethod) cls = s->class_id;
+    }
+  }
+  else {
+    TyKind rt = comp_ntype(c, r);
+    if (ty_is_object(rt)) cls = ty_object_class(rt);
+    else if (rt == TY_POLY) {
+      int npc = 0, obj = comp_core_class(c, CORE_OBJECT);
+      const PolyCand *pcs = comp_poly_candidates_at(c, id, nm, &npc);
+      for (int i = 0; i < npc; i++) {
+        int k = pcs[i].cls;
+        if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k) && k != obj) continue;
+        if (!poly_recv_may_be(c, id, k)) continue;
+        if (init_call_class_void(c, id, k, nm, stamped, enforce)) return 1;
+      }
+      return 0;
+    }
+  }
+  return cls >= 0 && init_call_class_void(c, id, cls, nm, stamped, enforce);
+}
+/* Does construction id of class ci bind initm, the table's answer for want
+   of a proof (cplan_hook_target), where the constructor cannot run the
+   version the site meets: the initialize takes optional parameters, whose
+   defaults are each version's own, so no entry of the constructor's fixed
+   parameters stands for them, it is defined more than once in the class
+   that holds it (a chain of one each, a subclass's over its parent's, is
+   the table's to answer), and the constructions asked an entry over the
+   versions (ver_entries_build), of ci or of that class: a construction of
+   a class whose own constructions asked none, an anonymous subclass's
+   (`Class.new(K).new(5)`), runs the same versions? Not an arm for a class the construction
+   never builds (ver_ctor_may_build): the arms of a `new` on a Class value
+   cover every class (cplan_new_arm_initialize). */
+static int ctor_init_unfit(Compiler *c, int id, int ci, int initm) {
+  MethodLookup ml = { .def_class = -1 };
+  if (id < 0 || initm < 0 || ver_plain_arity(c, initm, 0) == c->scopes[initm].nparams || !ver_ctor_may_build(c, id, ci)) return 0;
+  if (cplan_hook_target(c, id, ci, "initialize", &ml) != initm || ml.kind != ML_TABLE || ml.why == MLW_HELD) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int hold = ml.def_class >= 0 ? ml.def_class : ci;
+  if (elab_history_versions(c, hold, 0, "initialize", vs, VER_MAX_ARMS) < 2) return 0;
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *e = &c->ver_entries[i];
+    if ((e->cls == ci || e->cls == hold) && !e->sg && !e->guard && e->scope >= 0 && is_initialize_name(e->name)) return 1;
+  }
+  return 0;
+}
+/* See call_plan.h. */
+CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm) {
+  if (initm == cplan_hook_target(c, -1, ci, "initialize", NULL)) return ctor_init_unfit(c, id, ci, initm) ? CTOR_REFUSE : CTOR_NEW;
+  return initm < 0 ? CTOR_BASIC : CTOR_ALLOC;
 }
 /* See call_plan.h. A class not opened yet at the last statement of the
    site's window (elab_class_live_at) is opened at none of them. */
@@ -4982,14 +5182,19 @@ static void new_census(Compiler *c, struct NewInits *m) {
 }
 /* Does a site of the census build an instance of class k where the plan
    answers no initialize of the program's (cplan_hook_target: one that
-   comes later)? Such an instance has none of what k's initialize sets. */
+   comes later), or the entry of its count over k's versions where none
+   may be made yet, whose else arm answers BasicObject's
+   (new_init_entry_none)? Such an instance has none of what k's initialize
+   sets. */
 static int new_census_none(Compiler *c, struct NewInits *m, int k) {
   if (m->nsites < 0) new_census(c, m);
+  int mi = new_init_method(c, k);
   for (int i = 0; i < m->nsites; i++) {
     const struct NewSite *s = &m->sites[i];
     int builds = s->ci == NEW_ANY ? 1 : s->ci == NEW_ANY_EXC ? class_is_exc_subclass(c, k) :
                  k == s->ci || (s->own && is_descendant(c, k, s->ci));
-    if (builds && cplan_hook_target(c, s->id, k, "initialize", NULL) < 0) return 1;
+    int ar;
+    if (builds && (cplan_hook_target(c, s->id, k, "initialize", NULL) < 0 || new_init_entry_none(c, s->id, k, mi, &ar))) return 1;
   }
   return 0;
 }
@@ -17792,12 +17997,13 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
    (bop_class_answers, or a record class's own: elab_record_cmethod),
    called on self; VK_NOOP a definition hook's own in the core
    (method_added, inherited and the like: a private no-op, nil after its
-   arguments); VK_BASIC_MM BasicObject#method_missing's raise; VK_NOMETHOD
-   NoMethodError; VK_KEEP
+   arguments); VK_BASIC_MM BasicObject#method_missing's raise; VK_INIT
+   BasicObject's initialize (private, of no parameter: nil, or ArgumentError
+   for any argument); VK_NOMETHOD NoMethodError; VK_KEEP
    no entry, where none of these is CRuby's answer: the history keeps the
    handling it had (its last version taken as run); a version entry's
    else arm the same, VK_KEEP its last version (ver_entry_make) */
-enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM };
+enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT };
 struct VerNamedAsks;
 static int ver_named_kind(const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm, int shared);
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced);
@@ -17947,9 +18153,10 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   /* (an undef on the chain has run no more than the defs where no version has: the else arm is what the lookup finds
      past all of them, as without one. Versions of more than one visibility ask it with none, -1: what lies past
      them is found whatever theirs, but a method behind them that answers only for their visibility, super's
-     or a reader's, is not told, and the last is kept) */
+     or a reader's, is not told, and the last is kept; on a builtin's chain too for initialize, whose builtin
+     answer ver_named_kind gives: ver_init_else_kind) */
   if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
-      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) ||
+      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
        (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
@@ -17962,7 +18169,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   else if (q && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
     kind = VK_NOMETHOD;
   int priv_else = 0;
-  if (kind == VK_NOOP && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private) */
+  if ((kind == VK_NOOP || kind == VK_INIT) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
   if (kind == VK_BASIC_MM) {
     int bvis = elab_basic_mm_vis(c, rcls, sg, NULL);
     if (ver_closed_to(bvis, face)) { kind = VK_NOMETHOD; priv_else = bvis == SP_VIS_PROTECTED ? 4 : 3; }
@@ -17994,7 +18201,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
       arm[k].stmt = 1 + call;
     }
   int e = ver_entry_emit(c, into, sg, name, ar, blk, spliced, arm, to, face ? avis : NULL, na, fallback, els, 0);
-  if (els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
+  if (e >= 0 && els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "vk_basic_mm", 1);
     if (kind == VK_BASIC_MM) {
       scope_local_intern(&c->scopes[e], "__bmm_w");
@@ -18002,10 +18209,9 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
       if (ar < 0) { scope_local_intern(&c->scopes[e], "__bmm_n"); scope_local_intern(&c->scopes[e], "__bmm_a"); }
     }
   }
-  /* (an else arm's super, VK_SUPER's or Kernel's text, finds what the
-     farthest version's would, past every history: ver_named_kind asked
-     it so) */
-  if (els >= 0 && (kind == VK_SUPER || kind == VK_TEXT)) c->scopes[e].super_of = dto[nd - 1] + 1;
+  /* (an else arm's super reaches what the farthest version's own does, ver_named_kind's answer: from into, a class
+     under the versions' own, it would find the table's version of a parent's history) */
+  if (e >= 0 && els >= 0 && (kind == VK_SUPER || kind == VK_TEXT)) c->scopes[e].super_of = dto[nd - 1] + 1;
   return e;
 }
 /* A face entry's arm call `call` of a version whose visibility only the
@@ -18998,6 +19204,10 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
   case VK_SUPER: return disp_super_call(nt, w->ar, w->blk);
   case VK_NOOP: return nt_new_node(nt, "NilNode");
   case VK_BASIC_MM: return disp_basic_mm_raise(c, cls, sg, w->ar);
+  /* (of no parameter: `*r, **k` passed on are counted at run time, disp_when_fixed_arity) */
+  case VK_INIT:
+    return !w->ar ? nt_new_node(nt, "NilNode") : w->ar > 0 ? disp_raise_arity(c, nt_new_int(nt, w->ar), 0)
+                                                          : disp_when_fixed_arity(c, nt_new_node(nt, "NilNode"), 0, 0);
   /* (Kernel's, which takes no argument: CRuby's ArgumentError for any, BSUP_ARITY, and for a count the run gives where
      it is not none, disp_when_fixed_arity) */
   case VK_TEXT: return w->ar < 0 ? disp_when_fixed_arity(c, disp_super_call(nt, 0, 0), 0, 0) : disp_super_call(nt, w->ar, 0);
@@ -19236,7 +19446,8 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
    there, mm 1), NoMethodError (NameError in a variable-like call's
    entry, VF_VCALL: ver_absent_else), but VK_KEEP for a name a bare call
    names in an entry shared by every call (shared: an open history's),
-   which does not see the call's form */
+   which does not see the call's form; initialize's what Class#new finds
+   past the versions (ver_init_else_kind) */
 static int ver_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void ver_name_add(const char ***v, int *n, const char *name) {
   if (!name) return;
@@ -19273,6 +19484,20 @@ static int ver_descendant_has_mm(Compiler *c, int cls, int sg) {
   }
   return 0;
 }
+/* ...for initialize on class cls: what Class#new runs with none of the versions to[0..nv) made, as the farthest
+   one's own super reaches past them all: a method of the program's (a superclass's, a module's copy) or the
+   builtin exception's or record's own (its message, its members), through super (VK_SUPER), else BasicObject's
+   (VK_INIT). VK_KEEP where a version behind the history (behind) is one no super reaches, a module's that no copy
+   stands for, and for another builtin's (an Array's, a Hash's), whose super only a version's own def lowers: a
+   gap, the last version runs there */
+static int ver_init_else_kind(Compiler *c, int cls, const int *to, int nv, int behind) {
+  MethodLookup ml = { .def_class = -1 };
+  if (cplan_super_target(c, -1, &c->scopes[to[nv - 1]], &ml) >= 0) return VK_SUPER;
+  if (behind) return VK_KEEP;
+  if (class_is_exc_reopen(c, cls)) return VK_SUPER;
+  if (!ml.bowner || is_basic_object_name(ml.bowner)) return VK_INIT;
+  return class_is_exc_subclass(c, cls) || builtin_owner_kind(ml.bowner) == BOWN_STRUCT ? VK_SUPER : VK_KEEP;
+}
 static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm, int shared) {
   Compiler *c = q->c;
   ElabVersion cv[VER_MAX_ARMS];
@@ -19285,6 +19510,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
+  if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, last < nc - 1);
   for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL)) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
@@ -19373,7 +19599,7 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
   switch (els) {
   case VK_NOMETHOD: case VK_MM: return VER_FINDS_NONE;
   case VK_BUILTIN: case VK_TEXT: return VER_FINDS_PUBLIC;
-  case VK_CELL: case VK_NOOP: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook: private) */
+  case VK_CELL: case VK_NOOP: case VK_INIT: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook, BasicObject's initialize: private, not found where the cell is clear either) */
   case VK_BASIC_MM:
     vis = elab_basic_mm_vis(c, cls, sg, NULL);
     break;
@@ -20248,7 +20474,8 @@ static unsigned ver_pre_hash(int k, unsigned flags, const char *nm, int n) {
 }
 static VerPre *ver_pre(Compiler *c, VerNeeds *o, int id, const char *nm, int k, unsigned flags) {
   ElabVersion vs[VER_MAX_ARMS];
-  int n = ver_call_n(c, id, nm);
+  /* (a construction's count is the one it passes initialize: ver_ctor_count) */
+  int cn = is_initialize_name(nm) && !(flags & CT_CMETHOD) ? ver_ctor_count(c, id) : -2, n = cn != -2 ? cn : ver_call_n(c, id, nm);
   if (o->npre * 2 >= (int)o->nbpre) {
     unsigned onb = o->nbpre; VerPre *op = o->pre;
     o->nbpre = onb ? onb * 2 : 256;
@@ -20718,12 +20945,41 @@ static void ver_main_undef_guards(Compiler *c) {
   free(at);
   free(par);
 }
+enum { VCB_NONE, VCB_CLASS, VCB_DYNAMIC, VCB_RAISE };
+/* Which classes construction id (ver_ctor_count), one with no block, may
+   build, for the entries' build to ask: VCB_CLASS, the one *own a constant
+   or a raise of one names (-1 for none of the program's); VCB_DYNAMIC, a
+   `new` on a value, those dynamic_new_may_reach answers; VCB_RAISE, a
+   raise of a Class value, every exception class, as its arms build them
+   (cplan_new_arm_initialize); VCB_NONE for a call that constructs nothing */
+static int ver_ctor_classes(Compiler *c, int id, int *own) {
+  const NodeTable *nt = c->nt;
+  if (ver_ctor_count(c, id) == -2 || nt_ref(nt, id, "block") >= 0) return VCB_NONE;
+  int rval = 0, rv = nt_ref(nt, id, "receiver");
+  if ((*own = ct_raise_class(c, id, &rval)) >= 0) return VCB_CLASS;
+  if (rval) return VCB_RAISE;
+  if (!is_new_name(nt_str(nt, id, "name"))) return VCB_NONE;
+  if (rv < 0 || (nt_kind(nt, rv) != NK_ConstantReadNode && nt_kind(nt, rv) != NK_ConstantPathNode) || const_class_value_only(c, rv))
+    return VCB_DYNAMIC;
+  *own = const_node_class_index(c, rv);
+  return VCB_CLASS;
+}
+/* ...and does it build class k there (ck, own: ver_ctor_classes)? */
+static int ver_ctor_builds(Compiler *c, int id, int ck, int own, int k) {
+  return ck == VCB_CLASS ? k == own : ck == VCB_RAISE ? class_is_exc_subclass(c, k) : ck == VCB_DYNAMIC && dynamic_new_may_reach(c, id, k);
+}
+/* May call id build class ci: yes for a call no construction form the
+   entries' build knows (VCB_NONE), which the table answers */
+static int ver_ctor_may_build(Compiler *c, int id, int ci) {
+  int own = -1, ck = ver_ctor_classes(c, id, &own);
+  return ck == VCB_NONE || ver_ctor_builds(c, id, ck, own, ci);
+}
 static int ver_cells_reader(Compiler *c, int id, int written, const char **qm, int *mask);
 void ver_entries_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   const char *names[2];
   VerNeeds o = { NULL, 0, NULL, 0, NULL, 0, 0, NULL, 0, 0 };
-  int *gc = NULL, ngc = 0;
+  int *gc = NULL, ngc = 0, *ni = NULL, nni = 0;   /* (ni: a construction and the class it may build, by pairs, for new_init_none_note) */
   for (int s = 0; s < c->nscopes; s++) {   /* the later prepends' copies */
     if (!c->scopes[s].mixin_guarded) continue;
     const Scope *m = &c->scopes[s];
@@ -20771,16 +21027,19 @@ void ver_entries_build(Compiler *c) {
     if (pc >= 0 && cplan_presence_asks(c, id, pc, qm)) ver_need(c, id, qm, pc, CT_CMETHOD | CT_PUBLIC | CT_PROTECTED, &o);
     list_asks(c, id, list_ver_need, &o);   /* (a class-side list asks the same of each name it may list) */
     ct_implied_classes(c, id, ct_version_named, ver_need, &o);
-    /* a `new` runs the initialize of the class it builds, which no name
-       of the call names: where that initialize has versions, the entry
-       over them (cplan_hook_target), of each class the call may build */
-    if (nt_kind(nt, id) == NK_CallNode && is_new_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") < 0 &&
-        ct_version_named(c, "initialize")) {
-      int rv = nt_ref(nt, id, "receiver");
-      int ck = rv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, rv))) &&
-               !const_class_value_only(c, rv) ? const_node_class_index(c, rv) : -2;
-      for (int k = 0; k < c->nclasses; k++)
-        if (ck >= -1 ? k == ck : dynamic_new_may_reach(c, id, k)) ver_need(c, id, "initialize", k, CT_NOFACE, &o);
+    /* a construction (ver_ctor_count) runs the initialize of the class it
+       builds, which no name of the call names: where that initialize has
+       versions, the entry over them (cplan_hook_target), of each class the
+       call may build (ver_ctor_classes) */
+    int own = -1, ck = ct_version_named(c, "initialize") ? ver_ctor_classes(c, id, &own) : VCB_NONE;
+    if (ck != VCB_NONE) {
+      int k0 = ck == VCB_CLASS ? own : 0, k1 = ck == VCB_CLASS ? own + 1 : c->nclasses;
+      for (int k = k0 < 0 ? 0 : k0; k < k1 && k < c->nclasses; k++)
+        if (ver_ctor_builds(c, id, ck, own, k)) {
+          ver_need(c, id, "initialize", k, CT_NOFACE, &o);
+          if (!(nni & (nni - 1))) ni = sp_xrealloc(ni, sizeof *ni * 2 * (size_t)(nni ? 2 * nni : 1));
+          ni[2 * nni] = id, ni[2 * nni + 1] = k, nni++;
+        }
     }
     for (int i = 0, nn = call_node_names(c, id, names); i < nn; i++) {
       if (!names[i]) continue;
@@ -20838,6 +21097,17 @@ void ver_entries_build(Compiler *c) {
   free(o.v); free(o.ix); free(o.pre); free(o.ga);
   ver_vcall_twins(c);
   ver_entries_index(c);
+  /* (once the entries it gives an else arm are made; im: each class's
+     initialize, looked up at its first pair) */
+  int *im = NULL;
+  if (nni) im = sp_xmalloc(sizeof *im * (size_t)c->nclasses);
+  for (int k = 0; k < c->nclasses && im; k++) im[k] = -2;
+  for (int i = 0; i < nni; i++) {
+    int k = ni[2 * i + 1];
+    if (im[k] == -2) im[k] = new_init_method(c, k);
+    new_init_none_note(c, ni[2 * i], k, im[k]);
+  }
+  free(im); free(ni);
   /* The table answers the general entry. Copies keep their own super
      chain under a shadow name; argument-specific entries stay hidden. */
   for (int j = 0; j < ngc; j++) {

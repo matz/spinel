@@ -1053,6 +1053,7 @@ extern CgFaceLive g_face_live;
    the value in g_method_pr_var; a returning proc's body longjmps to the home
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
+int scope_takes_self_by_value(const Compiler *c, const Scope *s);
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
@@ -1725,7 +1726,7 @@ int splat_operand_is_scalar(TyKind t);
    returns 1. Shared by emit_args_filled and the INLINE parameter binding, which
    walks parameters looking for keys and so could not see an unclaimed one
    (#4419). */
-void emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv);
+int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv);
 /* The arity ArgumentError, in CRuby's words, for every binder (codegen_util.c):
    the expected range (max < 0 for no upper bound), the whole message, the
    callee's "; required keyword(s): ..." suffix, and the run-time raise and

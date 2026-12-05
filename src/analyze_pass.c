@@ -9348,10 +9348,10 @@ int class_value_escapes(Compiler *c, int cid) {
 }
 
 /* Mark in `set` each class the value of `v` can be, when every value it can
-   take is a constant naming a class: through parentheses, the branches of
-   an if, unless, case or case/in, a begin (its body, rescue clauses and
-   else) and the rescue modifier, and either side of `||` or `&&`. 0 when
-   some value can be anything else. */
+   take is a constant naming a class or a class builder's call: through
+   parentheses, the branches of an if, unless, case or case/in, a begin (its
+   body, rescue clauses and else) and the rescue modifier, and either side
+   of `||` or `&&`. 0 when some value can be anything else. */
 typedef struct {
   Compiler *c;
   char *set;
@@ -9359,14 +9359,15 @@ typedef struct {
 } ClassSetLeaves;
 
 static int recv_class_set_at(Compiler *c, int recv, char *set, int depth);
-/* One value position: a constant naming a class marks it, a builtin class's
-   constant, nil and a local whose writes are such values mark what they
-   hold, and anything else (a nil by absence too) fails the walk. */
+/* One value position: a constant naming a class or a builder's call marks it,
+   a builtin class's constant, nil and a local whose writes are such values
+   mark what they hold, and anything else (a nil by absence too) fails the
+   walk. */
 static int class_set_leaf(const VpLeaf *leaf, void *ud) {
   ClassSetLeaves *k = ud;
   const NodeTable *nt = k->c->nt;
   if (leaf->kind == VPK_EXPR &&
-      (nt_is_const_ref_kind(nt_kind(nt, leaf->node)))) {
+      nt_is_const_ref_kind(nt_kind(nt, leaf->node))) {
     int ci = const_node_class_index(k->c, leaf->node);
     if (ci >= 0) {
       k->set[ci] = 1;
@@ -9393,6 +9394,16 @@ static int class_set_leaf(const VpLeaf *leaf, void *ud) {
     for (int i = 0; ok && i < k->c->nclasses; i++) if (sub[i]) k->set[i] = 1;
     free(sub);
     if (ok) return 0;
+  }
+  /* (a class builder's call, `Class.new(K)`: the class it makes, each
+     evaluation's of its site class's code, cplan_class_new) */
+  if (leaf->kind == VPK_EXPR) {
+    int ci = -1;
+    cplan_class_new(k->c, leaf->node, &ci);
+    if (ci >= 0) {
+      k->set[ci] = 1;
+      return 0;
+    }
   }
   k->ok = 0;
   return 1;
@@ -17310,6 +17321,44 @@ static int widen_stream_writer_params(Compiler *c) {
   free(set);
   return changed;
 }
+/* A bare `new` at id in a class method s runs on self, a class that may be
+   one below s->class_id: bind its arguments to the initialize its
+   construction emits for each (emit_ctor_site_alloc), the site's answer
+   where the constructor does not run it, else the table's; for descendants
+   that can reach s, only where the initialize takes the call's arguments */
+static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
+  const NodeTable *nt = c->nt;
+  int changed = 0, cls = s->class_id;
+  int si = cplan_hook_target(c, id, cls, "initialize", NULL), sl = cplan_hook_target(c, -1, cls, "initialize", NULL);
+  int initmi = si >= 0 && si != sl ? si : sl;
+  if (initmi >= 0) changed |= bind_call_params(c, id, initmi);
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  if (nd > 0) {
+    int an = nt_ref(nt, id, "arguments");
+    int dyn_args = nt_args_has_splat(nt, an) || nt_args_has_kwsplat(nt, an);
+    if (!dyn_args && nt_args_has_forwarding(nt, an)) {
+      int argc = 0;
+      const int *av = nt_arr(nt, an, "arguments", &argc);
+      dyn_args = nt_argv_only_forwarding(nt, av, argc);
+    }
+    int npos = 0, kwh = 0;
+    if (!dyn_args) dynamic_new_arg_counts(c, id, &npos, &kwh);
+    for (int di = 0; di < nd; di++) {
+      int k = ds[di];
+      if (k == cls || !cplan_cmethod_may_run_on(c, s, k)) continue;
+      if (cplan_user_new(c, id, k) >= 0) continue;
+      int ksi = cplan_hook_target(c, id, k, "initialize", NULL), ksl = cplan_hook_target(c, -1, k, "initialize", NULL);
+      int dinit = ksi >= 0 && ksi != ksl ? ksi : ksl;
+      if (dinit < 0 || dinit == initmi) continue;
+      if (!dyn_args && c->scopes[dinit].def_node >= 0 &&
+          !dynamic_new_fits_initialize(c, dinit, npos, kwh))
+        continue;
+      changed |= bind_call_params(c, id, dinit);
+    }
+  }
+  return changed;
+}
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -17703,38 +17752,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (s && s->is_cmethod && s->class_id >= 0) {
           if (c->classes[s->class_id].is_struct)
             changed |= struct_new_types_members(c, id, s->class_id);
-          else {
-            /* (a bare `new` runs on self, a class that may be one below this
-               one: the table's initialize, as its construction emits it; bind
-               each descendant that can reach this class method and whose
-               initialize takes the call's arguments) */
-            int initmi = cplan_hook_target(c, -1, s->class_id, "initialize", NULL);
-            if (initmi >= 0) changed |= bind_call_params(c, id, initmi);
-            int nd = 0;
-            const int *ds = comp_descendants(c, s->class_id, &nd);
-            if (nd > 0) {
-              int an = nt_ref(nt, id, "arguments");
-              int dyn_args = nt_args_has_splat(nt, an) || nt_args_has_kwsplat(nt, an);
-              if (!dyn_args && nt_args_has_forwarding(nt, an)) {
-                int argc = 0;
-                const int *av = nt_arr(nt, an, "arguments", &argc);
-                dyn_args = nt_argv_only_forwarding(nt, av, argc);
-              }
-              int npos = 0, kwh = 0;
-              if (!dyn_args) dynamic_new_arg_counts(c, id, &npos, &kwh);
-              for (int di = 0; di < nd; di++) {
-                int k = ds[di];
-                if (k == s->class_id || !cplan_cmethod_may_run_on(c, s, k)) continue;
-                if (cplan_user_new(c, id, k) >= 0) continue;
-                int dinit = cplan_hook_target(c, -1, k, "initialize", NULL);
-                if (dinit < 0 || dinit == initmi) continue;
-                if (!dyn_args && c->scopes[dinit].def_node >= 0 &&
-                    !dynamic_new_fits_initialize(c, dinit, npos, kwh))
-                  continue;
-                changed |= bind_call_params(c, id, dinit);
-              }
-            }
-          }
+          else
+            changed |= bare_new_bind_params(c, id, s);
         }
         continue;
       }

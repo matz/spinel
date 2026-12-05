@@ -2563,11 +2563,29 @@ int record_recv_class(Compiler *c, int node) {
   return ci >= 0 && c->classes[ci].is_struct ? ci : -1;
 }
 
+/* Does constant write w (a write the load record holds, LR_WRITE, or one
+   const_writes_head lists) give the constant a value the program computes
+   (`K = mk`), rather than define one of the program's classes: a class or
+   module header, `K = Class.new`, `K = Struct.new(...)` or `Data.define`?
+   Such a write can hold any value, a class among them. */
+static int const_write_holds_value(const NodeTable *nt, int w) {
+  NodeKind k = w >= 0 ? nt_kind(nt, w) : NK_NONE;
+  return k != NK_NONE && k != NK_ClassNode && k != NK_ModuleNode && class_def_builder(nt, w) < 0 &&
+         class_def_record(nt, w) < 0;
+}
+
+/* See compiler.h. */
+int const_writes_hold_value(Compiler *c, const char *key) {
+  for (int w = const_writes_head(c, key); w >= 0; w = const_writes_next(c, w))
+    if (const_write_holds_value(c->nt, w)) return 1;
+  return 0;
+}
+
 /* A constant that may hold a class known only at run time, judged on its
-   writes alone: lexical lookup finds a visible write, and the constant is
-   not a class named by the program, a builtin class or an alias, which
-   have their own static dispatch. Such a write can hold any value, a class
-   among them. It reads no type, so the census ahead of the type fixpoint
+   writes alone: lexical lookup finds a visible write of a value
+   (const_write_holds_value), and the constant is not a class named by the
+   program, a builtin class or an alias, which have their own static
+   dispatch. It reads no type, so the census ahead of the type fixpoint
    can ask it (cplan_cv_ctor_shape); const_class_value_only adds the slot's
    type. */
 int const_writes_may_hold_class(Compiler *c, int node) {
@@ -2577,14 +2595,16 @@ int const_writes_may_hold_class(Compiler *c, int node) {
   if (!nm || class_recv_static_ci(c, node) >= 0 || is_builtin_class_name(nm) || resolve_class_alias_chain(c, nm)) return 0;
   const LrDef *d = NULL;
   if (k == NK_ConstantReadNode)
-    return elab_const_at(c, node, nm, (LoadPoint){ -1, -1, -1 }, &d) != ELAB_NO && d && d->kind == LR_WRITE;
+    return elab_const_at(c, node, nm, (LoadPoint){ -1, -1, -1 }, &d) != ELAB_NO && d && d->kind == LR_WRITE &&
+           const_write_holds_value(nt, d->node);
   /* `M::X` (or `::X`): the write must be the constant of the class or
      module the parent names (Object's for `::X`) where the read stands, as
      `M::X` looks it up; a parent known only at run time names none */
   int par = nt_ref(nt, node, "parent");
   int owner = par < 0 ? -1 : class_recv_static_ci(c, par);
   if (par >= 0 && owner < 0) return 0;
-  return elab_const_own_at(c, owner, nm, elab_point_of(c, node), &d) != ELAB_NO && d && d->kind == LR_WRITE;
+  return elab_const_own_at(c, owner, nm, elab_point_of(c, node), &d) != ELAB_NO && d && d->kind == LR_WRITE &&
+         const_write_holds_value(nt, d->node);
 }
 
 /* A constant slot whose value may be a class known only at run time: one

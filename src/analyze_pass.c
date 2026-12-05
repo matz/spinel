@@ -23001,10 +23001,18 @@ static void ple_build(Compiler *c) {
   }
   /* A proc literal that is the fallback of `||=` / `&&=` (`blk ||= proc { |k|
      ... }`, the default for an absent block) shares its slot with a value
-     this scan cannot see, and the slot is called as a poly. It escapes. */
+     this scan cannot see, and the slot is called as a poly. It escapes: in a
+     variable, a constant, an element (`cache[k] ||= ->(s) { }`) or an
+     attribute. */
   {
     static const NodeKind orw[] = { NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
-                                    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode };
+                                    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode,
+                                    NK_ClassVariableOrWriteNode, NK_ClassVariableAndWriteNode,
+                                    NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
+                                    NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                    NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                    NK_CallOrWriteNode, NK_CallAndWriteNode,
+                                    NK_IndexOrWriteNode, NK_IndexAndWriteNode };
     for (unsigned q = 0; q < sizeof orw / sizeof orw[0]; q++) {
       NT_FOREACH_KIND(nt, orw[q], id) ple_mark_escaped(c, nt_ref(nt, id, "value"));
     }

@@ -237,9 +237,11 @@ int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out) {
         (const_path_in_closed_builtin(mc, node) || const_path_misses_toplevel(mc, node) || const_path_is_private(mc, node)))
       return 0;
     /* `k::BUF` off a Class value: the class the value carries owns the
-       constant, so there is no one slot (emit_constant_value switches) */
-    if (nk == NK_ConstantPathNode &&
-        const_path_on_class_value(c, node, repr_of(c, nt_ref(c->nt, node, "parent")).as_ty)) return 0;
+       constant, so there is no one slot (emit_constant_value switches;
+       operator / or / and path writes have no receiver dispatch and refuse) */
+    if ((nk == NK_ConstantPathNode || nk == NK_ConstantPathOperatorWriteNode ||
+         nk == NK_ConstantPathOrWriteNode || nk == NK_ConstantPathAndWriteNode) &&
+        const_path_on_class_value(c, key_node, repr_of(c, nt_ref(c->nt, key_node, "parent")).as_ty)) return 0;
     out->lv = comp_const(mc, const_key_at(mc, key_node));
     if (!out->lv) return 0;
     break;

@@ -1,0 +1,18 @@
+:cls_size
+:inst_size
+true
+2
+3
+1
+nil
+NoMethodError
+:cls_len
+:inst_len
+NoMethodError
+2
+3
+1
+nil
+NoMethodError
+[:cls_size, :inst_size, true, 2, 3, 1, :none, :none]
+[1, 2, nil]

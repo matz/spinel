@@ -1617,11 +1617,9 @@ int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b) {
   if (x < 0) return 0;
   v = nt_paren_single(nt, v);
   if (cplan_user(c, v).dispatch != CP_NONE) {
-    int sv_oh = g_one_held; g_one_held = 0;
     buf_puts(b, "SP_STR_HDL(");
     emit_expr(c, v, b);
     buf_puts(b, ")");
-    g_one_held = sv_oh;
     return 1;
   }
   int t = ++g_tmp;
@@ -1950,10 +1948,7 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
   free(srefV.p);
 }
 void emit_strbuf_value(Compiler *c, int v, Buf *b) {
-  int sv_oh = g_one_held;
-  g_one_held = 0;
   emit_strbuf_value_in(c, v, b);
-  g_one_held = sv_oh;
 }
 /* Does call v take a splat argument (`s.concat(*a)`)? Its emission does not
    build with one, so the handle routes below leave such a call to
@@ -5639,7 +5634,7 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
     free(boxed.p);
   }
   else if (rt == TY_STRING && logic_value_handle(c, last)) {
-    buf_puts(&le, g_one_held ? "SP_STR_BC(" : "SP_STR_B(");
+    buf_puts(&le, "SP_STR_B(");
     emit_expr(c, last, &le);
     buf_puts(&le, ")");
   }
@@ -8699,7 +8694,7 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
        typed bytes; assigned as it was, the handle sat in the bytes slot and
        the C did not compile */
     else if (rt == TY_STRING && logic_value_handle(c, tail)) {
-      buf_puts(&val, g_one_held ? "SP_STR_BC(" : "SP_STR_B(");
+      buf_puts(&val, "SP_STR_B(");
       emit_expr(c, tail, &val);
       buf_puts(&val, ")");
     }
@@ -20627,13 +20622,8 @@ static void emit_lambda_body_break(Compiler *c, int id, Buf *b, int indent) {
 }
 
 void emit_stmt_inner(Compiler *c, int id, Buf *b, int indent) {
-  /* a statement's own operands are not held by the call around it (the
-     statements of a block's body): see g_one_held */
-  int held = g_one_held;
-  g_one_held = 0;
   emit_stmt_node(c, id, b, indent);
   emit_ivar_write_marks(c, id, b, indent);
-  g_one_held = held;
 }
 static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
@@ -23490,10 +23480,6 @@ void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *
   int last_alloc = -1;
   for (int a = argc - 1; a >= 0 && last_alloc < 0; a--)
     if (concat_arg_stage_allocates(c, argv[a])) last_alloc = a;
-  /* (one representation: no call holds what it is computed from: the
-     operands are read where they run, as a statement's are) */
-  int held0 = g_one_held;
-  g_one_held = 0;
   for (int a = 0; a < argc; a++) {
     /* a String operand is read as its handle; an Integer (a codepoint), a
        boxed value and any other conversion are bytes, whose handle is made
@@ -23541,7 +23527,6 @@ void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *
     if (a < last_alloc && !literal && !concat_arg_ordered_handle(c, argv[a]))
       buf_printf(b, " SP_GC_ROOT(_t%d);", base + a);
   }
-  g_one_held = held0;
   free(rt.p);
   buf_printf(b, " sp_String *const _a%d[] = {", base);
   for (int a = 0; a < argc; a++) buf_printf(b, "%s_t%d", a ? ", " : "", base + a);

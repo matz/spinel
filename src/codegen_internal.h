@@ -120,11 +120,6 @@ extern int  g_tmp;
 /* the program reopens a builtin exception with an initialize, so the runtime builds its own errors through it (sp_user_exc_reinit) */
 #define g_exc_reinit_hook (g_cgp.exc_reinit_hook)
 const char *raise_fn(const char *fn);
-/* one representation: the String operands now being rendered are held across
-   a block the program runs (emit_call sets it for a call with a block,
-   emit_stmt_inner clears it for the statements inside), so a handle's read
-   face is a copy (SP_STR_BC, sp_strbuf_read_own), not the live bytes */
-#define g_one_held (g_cg.fn.one_held)
 
 /* Inlining a yielding method: method-local names are renamed (to avoid
    clashing with the call site's locals), and yield emits the active
@@ -153,7 +148,6 @@ const char *strbuf_local_name(Compiler *c, int recv);
 int attr_assign_slot(Compiler *c, int id, int *cid, int *iv);
 int attr_orw_slot(Compiler *c, int id, int *cid, int *iv);
 const int *codegen_node_parents(Compiler *c, int node);
-int node_is_block_stmt(Compiler *c, int node);
 int user_assign_handle(Compiler *c, int id);
 const NativeMethod *native_assign_keeps(Compiler *c, int id);
 void emit_native_assign_read(Compiler *c, int id, const char *href, Buf *b);
@@ -497,7 +491,6 @@ typedef struct {
   const char   *iow_key_ref;
   const char   *orw_store_guard;
   int           raise_cz;
-  int           one_held;
   const unsigned char *poly_new_only;
   int           setter_stmt_id;
   int           cls_tag_skip;

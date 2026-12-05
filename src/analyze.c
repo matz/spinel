@@ -18283,6 +18283,11 @@ static int bw_holds_no_array(TyKind t) {
   return tr && !tr->needs_root;
 }
 
+/* Does the value `v` (a node) hold no Array object (bw_holds_no_array)? */
+static int bw_value_holds_no_array(Compiler *c, int v) {
+  return v >= 0 && bw_holds_no_array(infer_type(c, v));
+}
+
 /* Records the source one value position `v` of a bound value gives the
    slot `dst` (bw_dst's): what it reads by reference -- a local, or an ivar
    read directly or through an attribute reader, each class's it may be --
@@ -19274,16 +19279,17 @@ static int widen_bound_from_general_slots(Compiler *c) {
         else if (lid >= 0 && g.in[lid] && !bw_value_safe(&rd, id)) g.in[lid] = 0;
         continue;
       }
-      /* a write the graph follows: its value is the slot's Array too */
+      /* a write the graph follows: its value is the slot's Array too
+         (not one that holds no Array: `@resid = nil`) */
       if (k == NK_LocalVariableWriteNode) {
         int lid = bw_local_node_id(&g, id);
         if (lid == -2) bw_drop_locals_named(&g, nt_str(nt, id, "name"));
-        else if (lid >= 0 && g.in[lid] && !bw_value_safe(&rd, id)) g.in[lid] = 0;
+        else if (lid >= 0 && g.in[lid] && !bw_value_holds_no_array(c, nt_ref(nt, id, "value")) && !bw_value_safe(&rd, id)) g.in[lid] = 0;
         continue;
       }
       if (k == NK_InstanceVariableWriteNode) {
         int gi = bw_ivar_name_id(&g, nt_str(nt, id, "name"));
-        if (gi >= 0 && g.in[gi] && !bw_value_safe(&rd, id)) g.in[gi] = 0;
+        if (gi >= 0 && g.in[gi] && !bw_value_holds_no_array(c, nt_ref(nt, id, "value")) && !bw_value_safe(&rd, id)) g.in[gi] = 0;
         continue;
       }
       if (k == NK_CallNode) {
@@ -19296,7 +19302,7 @@ static int widen_bound_from_general_slots(Compiler *c) {
                  snprintf(ivb, sizeof ivb, "@%s", base) < (int)sizeof ivb)
           wiv = ivb;
         int gi = wiv ? bw_ivar_name_id(&g, wiv) : -1;
-        if (gi >= 0 && g.in[gi] && !bw_value_safe(&rd, id)) g.in[gi] = 0;
+        if (gi >= 0 && g.in[gi] && !bw_value_holds_no_array(c, av[an - 1]) && !bw_value_safe(&rd, id)) g.in[gi] = 0;
         /* (and on, as a call of a reader's name) */
       }
       /* a write the graph does not follow, into a local: a target, an

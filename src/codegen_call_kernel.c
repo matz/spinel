@@ -122,9 +122,9 @@ int emit_op_kernel_string(Compiler *c, const BopCtx *x, Buf *b) {
   int argc = x->argc;
   const int *argv = x->argv ? x->argv : call_args(c->nt, x->id, &argc);
   int arg = argv[0], sym = comp_core_class(c, CORE_SYMBOL);
-  int str = sym >= 0 ? call_target(c, x->id, sym, "to_str", CT_IMPLIED, NULL) : -1;
+  int str = sym >= 0 ? cplan_method_target(c, x->id, sym, "to_str", CT_IMPLIED, NULL) : -1;
   MethodLookup lookup = { .def_class = -1 };
-  int text = sym >= 0 ? call_target(c, x->id, sym, "to_s", CT_IMPLIED, &lookup) : -1;
+  int text = sym >= 0 ? cplan_method_target(c, x->id, sym, "to_s", CT_IMPLIED, &lookup) : -1;
   int text_undef = lookup.kind == ML_NONE && lookup.why == MLW_UNDEF;
   if (str < 0 && text < 0 && !text_undef) {
     buf_puts(b, "sp_poly_as_strbuf(sp_kernel_string(");
@@ -983,7 +983,7 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
   if (recv < 0 && is_freeze_family(name)) {
     Scope *s = comp_scope_of(c, id);
     int scid = s ? s->class_id : -1;
-    if (scid >= 0 && call_target(c, id, scid, name, 0, NULL) < 0) {
+    if (scid >= 0 && !cplan_has_method(c, id, scid, name, 0)) {
       if (!s->is_cmethod && !c->classes[scid].is_value_type) {
         if (sp_streq(name, "freeze"))
           buf_printf(b, "((sp_%s *)sp_gc_freeze((void *)%s))",
@@ -1553,7 +1553,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
      Kernel.`("cmd"), and self's in a poly self dispatch's builtin default */
   if (sp_streq(name, "`") && nt_kind(nt, argv[0]) != NK_SplatNode &&
       repr_of(c, argv[0]).as_ty == TY_STRING &&
-      (recv < 0 ? call_target(c, id, -1, name, CT_INCLUDED, NULL) < 0
+      (recv < 0 ? !cplan_has_method(c, id, -1, name, CT_INCLUDED)
                 : an_kernel_backtick_recv(c, id, recv, 0, g_poly_builtin_arm && g_pd_skip == id))) {
     /* self in the default can be a BasicObject subclass's instance, which
        has no Kernel#`: it raises, as CRuby does */

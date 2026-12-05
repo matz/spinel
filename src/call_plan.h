@@ -2776,6 +2776,16 @@ int cplan_class_value_allocate(Compiler *c, int id);
    class's own method, for a `new` too: one a superclass or an alias
    defines is not its own) added to its side. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags);
+/* The method scope call `id` reaches for `name` on class `cls` under the
+   lookup `flags` (0 for the instance chain, CT_OWN for cls's own table,
+   CT_CMETHOD for the class side, CT_TOP for top-level defs, CT_INCLUDED
+   for top-level included modules, CT_IMPLIED for an implied call,
+   CT_NOFACE to omit visibility faces); `ml`, when non-NULL, receives the
+   lookup metadata. Returns the scope index, or -1 for none. */
+int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+/* Does call `id` reach a method of `name` on class `cls` under the lookup
+   `flags` (cplan_method_target >= 0)? */
+int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags);
 /* How a NameError or NoMethodError of call id names self, into buf:
    "class U" or "module M" in a class or module body and "main" at the top
    level (the record's self where the call runs, elab_self_at), else "an

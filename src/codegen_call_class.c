@@ -652,7 +652,7 @@ static int obj_defines_own(Compiler *c, int id, int recv, const char *name) {
   /* a boxed receiver that may be an instance of a class defining the name
      takes the dispatch, whose builtin arm (a class value's) re-enters here */
   if ((ty_is_untyped(t)) && !g_poly_builtin_arm && an_user_defines_method(c, name)) return 1;
-  return ty_is_object(t) && call_target(c, id, ty_object_class(t), name, 0, NULL) >= 0;
+  return ty_is_object(t) && cplan_has_method(c, id, ty_object_class(t), name, 0);
 }
 
 /* The builtin classes whose values reach `qm` through the program's
@@ -2021,7 +2021,7 @@ static int ffi_arg_plain_reader(Compiler *c, int node) {
     int reopen = cid < 0 && kn && (is_builtin_reopen(kn) || is_builtin_class_name(kn) || is_builtin_module_name(kn));
     if (cid >= 0 ? !is_descendant(c, k, cid) : !c->classes[k].instantiated && !reopen) continue;
     if (c->classes[k].is_native_class) return 0;
-    int mi = call_target(c, id, k, nm, 0, NULL);
+    int mi = cplan_method_target(c, id, k, nm, 0, NULL);
     if (mi < 0) {
       if (cid >= 0 || comp_method_in_chain(c, k, "method_missing", NULL) >= 0) return 0;
       continue;
@@ -2165,7 +2165,7 @@ static int attr_writer_field(Compiler *c, int call, int arc, const char *base, c
   MethodLookup ml = { .def_class = -1 }, wml = { .def_class = -1 };
   int awins = call_attr_target(c, call, arc, base, CT_ATTR | CT_WRITER, &wml);
   *defc = awins ? wml.def_class : -1;
-  if (awins && call_target(c, call, arc, name, 0, &ml) >= 0) {
+  if (awins && cplan_method_target(c, call, arc, name, 0, &ml) >= 0) {
     for (int k = arc; k >= 0; k = c->classes[k].parent) {
       if (k == ml.def_class) { awins = 0; break; }
       if (k == *defc) { awins = 1; break; }
@@ -3228,7 +3228,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           return 1;
         }
         /* its value is the argument (emit_setter_assign_value) */
-        if (argc == 1 && call_target(c, id, _arc, name, 0, NULL) >= 0 &&
+        if (argc == 1 && cplan_has_method(c, id, _arc, name, 0) &&
             nt_ref(nt, id, "block") < 0 && !g_setter_value_inner &&
             call_is_setter_assign(nt, id) &&   /* not a send's plain call (#4921) */
             (name[0] == '_' || (name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'))) {   /* a setter, not ==, <=, [] = */
@@ -4846,12 +4846,12 @@ static void emit_exc_cls_name_pick(Compiler *c, int id, const char *name, int tk
    (`ie_self`) and raise a visibility NoMethodError otherwise. */
 static int cls_value_obj_fallback(Compiler *c, int id, const char *name, int *vis_out) {
   int oc = comp_core_class(c, CORE_OBJECT);
-  int mi = oc >= 0 ? call_target(c, id, oc, name, CT_NOFACE, NULL) : -1;
+  int mi = oc >= 0 ? cplan_method_target(c, id, oc, name, CT_NOFACE, NULL) : -1;
   if (mi >= 0) {
     if (vis_out) *vis_out = cplan_method_vis(c, id, oc, name, 0, NULL);
     return mi;
   }
-  int tm = call_target(c, id, -1, name, CT_TOP, NULL);
+  int tm = cplan_method_target(c, id, -1, name, CT_TOP, NULL);
   if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
     int tv = cplan_top_def_vis(c, id, name);
     if (vis_out) *vis_out = tv >= 0 ? tv : SP_VIS_PRIVATE;
@@ -5441,7 +5441,7 @@ static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {
   int argc = 0; nt_call_args(c->nt, id, &argc);
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
-    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, k, name, 0, NULL) >= 0) return 0;
+    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, k, name, 0)) return 0;
     if (cplan_cls_own_sg_answers(c, id, k, name, argc)) return 0;
   }
   return 1;
@@ -5580,11 +5580,11 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
       builtin_method_known("Kernel", name) || is_kernel_module_function(name) ||
       cplan_object_method_named(c, name) || cplan_object_method_named(c, "method_missing")) return 0;
   int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
-  if (call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0 || cplan_cls_own_sg_answers(c, id, k, name, argc) ||
-      call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0) return 0;
+  if (cplan_has_method(c, id, k, name, CT_CMETHOD) || cplan_cls_own_sg_answers(c, id, k, name, argc) ||
+      cplan_cmethod_target(c, id, k, "method_missing", 0) >= 0) return 0;
   for (int j = 0; j < c->nclasses; j++) {
     const char *kn = c->classes[j].name;
-    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, j, name, 0, NULL) >= 0) return 0;
+    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, j, name, 0)) return 0;
   }
   if (const_cmethod_may_be_made_at_run(c, name)) return 0;
   emit_cls_value_nomethod(c, id, recv, self_cls, name, argc, argv, b);
@@ -5632,7 +5632,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     int own_op = 0;
     if (crt == TY_CLASS) {
       int oci = class_recv_static_ci(c, recv);
-      own_op = oci >= 0 && call_target(c, id, oci, name, CT_CMETHOD, NULL) >= 0;
+      own_op = oci >= 0 && cplan_cmethod_target(c, id, oci, name, 0) >= 0;
     }
     if (!own_op && ((crt == TY_CLASS && cat != TY_CLASS) || (crr.kind == RK_BOXED && cat == TY_CLASS))) {
       int op = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 :
@@ -5668,7 +5668,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         (nt_is_const_ref_kind(nt_kind(nt, recv))) &&   /* `Outer::Nested.name(x)`: the leaf keys the class (#4526) */
         key_name(c, recv)) {
       int sci = const_node_class_index(c, recv);
-      if (sci >= 0 && call_target(c, id, sci, name, CT_CMETHOD, NULL) >= 0) cls_shadowed = 1;
+      if (sci >= 0 && cplan_has_method(c, id, sci, name, CT_CMETHOD)) cls_shadowed = 1;
     }
     /* a local naming one class that has its own, or a class known only at
        run time where some class has: the class method dispatch below, whose
@@ -6508,7 +6508,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (ncand9 == 0 && emit_cls_value_sg_accessor(c, id, recv, name, argc, argv, b)) return 1;
       skip_cls_cmethod9:;
       int ie_rci9 = nt_kind(nt, recv) == NK_SelfNode ? ie_class_eval_target(c, recv) : -1;
-      int ie_rec_ok9 = ie_rci9 >= 0 && call_target(c, id, ie_rci9, name, CT_CMETHOD, NULL) < 0;
+      int ie_rec_ok9 = ie_rci9 >= 0 && !cplan_has_method(c, id, ie_rci9, name, CT_CMETHOD);
       if ((recv_is_var9 || ie_rec_ok9) &&
           ncand9 == 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
           is_record_block_self_cmethod(name)) {
@@ -6601,7 +6601,7 @@ int ie_arm_self_is_object(Compiler *c) {
    class method, as the call plan takes it. */
 static int ie_recv_answers(Compiler *c, int id, const char *name) {
   int iec = ie_class_of(c, id);
-  return iec >= 0 && iec < c->nclasses && call_target(c, id, iec, name, 0, NULL) >= 0;
+  return iec >= 0 && iec < c->nclasses && cplan_has_method(c, id, iec, name, 0);
 }
 
 /* a call that reaches a class method: a bare call inside a class method, a class body or a module_function's includer, obj.class.name / obj.class.cmeth, and a bare name in a class method */
@@ -6612,7 +6612,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      shadows it -- spinel kept top-level defs in a flat table consulted here
      and picked the top-level one, so a `log` helper in a class lost to a `log`
      helper beside it. Fall through to the class-member resolution instead. */
-  if (recv < 0 && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) {
+  if (recv < 0 && cplan_has_method(c, id, -1, name, CT_TOP)) {
     Scope *esc = comp_scope_of(c, id);
     /* a block run by instance_eval answers on its receiver's class: a
        forwarded block's bare call took the top-level def of the same name
@@ -6621,8 +6621,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     int ecm = g_ie_class_id < 0 && esc && esc->is_cmethod;
     int shadowed = ecls >= 0 && ecls < c->nclasses &&
                    (ecm
-                      ? call_target(c, id, ecls, name, CT_CMETHOD, NULL) >= 0
-                      : (call_target(c, id, ecls, name, 0, NULL) >= 0 ||
+                      ? cplan_has_method(c, id, ecls, name, CT_CMETHOD)
+                      : (cplan_has_method(c, id, ecls, name, 0) ||
                          comp_is_reader(&c->classes[ecls], name)));
     /* (so does a class or module body's own class method, comp_cbody_call_mi) */
     if (!shadowed && g_ie_class_id < 0 && ecls < 0 && comp_cbody_call_mi(c, id, name) >= 0) shadowed = 1;
@@ -6895,7 +6895,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, ")");
         return 1;
       }
-      int smi = call_target(c, id, encl->class_id, name, CT_CMETHOD, NULL);
+      int smi = cplan_method_target(c, id, encl->class_id, name, CT_CMETHOD, NULL);
       if (smi >= 0) {
         Scope *ms = &c->scopes[smi];
         if (g_plan_check) ucall_observe(c, id, smi, encl->class_id, 0);
@@ -6958,7 +6958,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* bare call to a class method of the enclosing module/class body */
   int body = recv < 0 ? emit_self_class_body(c, id) : -1;
   if (body >= 0) {
-    int smi = call_target(c, id, body, name, CT_CMETHOD, NULL);
+    int smi = cplan_method_target(c, id, body, name, CT_CMETHOD, NULL);
     if (smi < 0 && argc == 0 && comp_class_anonymous(c, body) && is_name_reader(name)) {
       buf_printf(b, "%s((sp_Class){%d})",
                  comp_class_reader_fn(c, name, 0), body);
@@ -6985,7 +6985,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
        (Main's own chain is the mixins this arm binds.) */
     { int bself = cplan_bare_self_at(c, id, g_ie_class_id, g_emitting_class_id);
       if (bself != BARE_SELF_MAIN && cplan_bare_owned(c, id, bself)) goto skip_toplevel_include; }
-    int imi = call_target(c, id, -1, name, CT_INCLUDED, NULL);
+    int imi = cplan_method_target(c, id, -1, name, CT_INCLUDED, NULL);
     if (imi >= 0) {
       Scope *ms = &c->scopes[imi];
       if (g_plan_check) ucall_observe(c, id, imi, ms->class_id, 0);
@@ -7303,7 +7303,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       is_name_reader(name) &&
       nt_kind(nt, recv) == NK_ConstantReadNode &&
       nt_str(nt, recv, "name") && const_node_class_index(c, recv) >= 0 &&
-      call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) < 0) {
+      cplan_cmethod_target(c, id, const_node_class_index(c, recv), name, 0) < 0) {
     { int qci = const_node_class_index(c, recv);
       if (comp_class_anonymous(c, qci)) {
         buf_printf(b, "%s((sp_Class){%d})", comp_class_reader_fn(c, name, cplan_pinned_builtin(c, id)), qci);
@@ -7324,7 +7324,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
        !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)))) {   /* a singleton class's is its own */
     Scope *encl = comp_scope_of(c, id);
     if (encl && encl->is_cmethod && encl->class_id >= 0 &&
-        call_target(c, id, encl->class_id, name, CT_CMETHOD, NULL) < 0) {
+        cplan_cmethod_target(c, id, encl->class_id, name, 0) < 0) {
       if (cmethod_takes_self_cls(c, encl))
         buf_printf(b, "%s(%s)", comp_class_reader_fn(c, name, cplan_pinned_builtin(c, id)), cmethod_self_cls(c, encl));
       else if (comp_class_anonymous(c, encl->class_id))
@@ -7472,7 +7472,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (oc_cn >= 0) {
       int oc_ci = rt == TY_IO ? io_reopen_class(c, id, name) : comp_core_class(c, oc_cn);
       if (oc_ci >= 0) {
-        int oc_mi = call_target(c, id, oc_ci, name, 0, NULL);
+        int oc_mi = cplan_method_target(c, id, oc_ci, name, 0, NULL);
         if (oc_mi >= 0 && rt == TY_IO) { emit_io_reopen_call(c, id, recv, name, b); return 1; }
         if (oc_mi >= 0) {
           if (core_reopen_calls_proc_form(oc_cn) && emit_reopen_block_call(c, id, recv, oc_mi, NULL, b)) return 1;
@@ -7492,7 +7492,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     /* Hash reopening: any hash-typed receiver -> box to sp_RbVal */
     if (ty_is_hash(rt)) {
       int hc_ci = comp_core_class(c, CORE_HASH);
-      int hc_mi = hc_ci >= 0 ? call_target(c, id, hc_ci, name, 0, NULL) : -1;
+      int hc_mi = cplan_core_method(c, id, CORE_HASH, name);
       if (hc_mi >= 0 && emit_reopen_block_call(c, id, recv, hc_mi, NULL, b)) return 1;
       if (hc_mi >= 0) {
         if (g_plan_check) ucall_observe(c, id, hc_mi, hc_ci, 0);
@@ -7509,14 +7509,14 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
        inference twin has typed it) */
     if (rt == TY_NIL || rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) {
       int rc_ci = comp_core_class(c, rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC);
-      int rc_mi = rc_ci >= 0 ? call_target(c, id, rc_ci, name, 0, NULL) : -1;
+      int rc_mi = cplan_core_method(c, id, rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC, name);
       if (rc_mi >= 0) return emit_root_reopen_call(c, id, b, nt, recv, rc_ci, rc_mi);
     }
     /* Array reopening: any array-typed receiver -> box to sp_RbVal */
     if (ty_is_array(rt)) {
       int oc_ci2 = comp_core_class(c, CORE_ARRAY);
       if (oc_ci2 >= 0) {
-        int oc_mi2 = call_target(c, id, oc_ci2, name, 0, NULL);
+        int oc_mi2 = cplan_core_method(c, id, CORE_ARRAY, name);
         if (oc_mi2 >= 0) {
           const char *box_fn = (rt == TY_INT_ARRAY) ? "sp_box_int_array" :
                                (rt == TY_STR_ARRAY) ? "sp_box_str_array" :
@@ -7543,7 +7543,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
            is not what `klass.class_eval { ... }` runs, so the call is left
            to the class-value paths, and refused where none has it */
         if (!planned && rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) return 0;
-        int oc_mi3 = planned ? pl.mi : call_target(c, id, oc_ci3, name, 0, NULL);
+        int oc_mi3 = planned ? pl.mi : cplan_core_method(c, id, CORE_OBJECT, name);
         if (g_plan_check && planned) {
           cplan_served("object-fallback");
           int own = call_target(c, id, oc_ci3, name, 0, NULL);
@@ -7604,7 +7604,7 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          does not reach Object, a blank slate's: cplan_self_reaches_object.) */
       if (mi < 0 && !self->is_cmethod && nt_ref(nt, id, "block") < 0 && g_self && cplan_self_reaches_object(c, dispatch_cid)) {
         int oc = comp_core_class(c, CORE_OBJECT);
-        int omi = oc >= 0 && oc != dispatch_cid ? call_target(c, id, oc, name, 0, NULL) : -1;
+        int omi = oc >= 0 && oc != dispatch_cid ? cplan_core_method(c, id, CORE_OBJECT, name) : -1;
         if (omi >= 0) {
           const char *scn = c->classes[dispatch_cid].name;
           TyKind st = TY_UNKNOWN;

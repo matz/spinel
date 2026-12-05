@@ -16060,6 +16060,8 @@ static int enum_each_hop_unwrap(Compiler *c, int id) {
   int er = nt_ref(nt, recv, "receiver");
   TyKind ert = er >= 0 ? infer_type(c, er) : TY_UNKNOWN;
   if (er < 0 || ert == TY_ENUMERATOR || ty_is_unknown_or_void(ert)) return 0;
+  /* (a block shaped for the hop's packed steps takes its shape back) */
+  enum_hop_view_undo(c, id, recv);
   nt_node_set_ref(nt, id, "receiver", er);
   return 1;
 }

@@ -45150,12 +45150,17 @@ static void an_phase_infer_fixpoint(Compiler *c) {
        the nodes, as a call's plan reads its receiver's node type: `res_p =
        ctx.resid; res_p.size` left the read of res_p the type it had in a
        round, unknown, and the plan took `size` for a call it cannot list) */
+    int fl_settled = 1;
     if (nfl) {
-      for (int r = 0; r < 8; r++)
-        if (!(AN_PASS("infer_write_types", infer_write_types(c)) | AN_PASS("infer_param_types", infer_param_types(c)))) break;
+      fl_settled = 0;
+      for (int r = 0; r < 8 && !fl_settled; r++)
+        fl_settled = !(AN_PASS("infer_write_types", infer_write_types(c)) | AN_PASS("infer_param_types", infer_param_types(c)));
       for (int id = 0; id < c->nt->count; id++) infer_type(c, id);
     }
     bw_sites_held_typed(c, fln, nfl, flok);
+    /* (rounds that stop on the cap still moving give types the check cannot
+       trust: no floor is shown to hold, and each is taken back) */
+    if (!fl_settled) memset(flok, 0, (size_t)nfl);
     for (int k = 0; k < nfl; k++) {
       int x = flx[k];
       /* the value that set the floor still reads a boxed local: the box

@@ -4945,17 +4945,18 @@ int cplan_raise_class_value(Compiler *c, int id) {
 }
 /* See call_plan.h. A self receiver, or none, is an instance of the
    class whose instance method holds the call. A call its visibility
-   refuses raises NoMethodError, which is its value: as the refusal reads
-   it (emit_vis_refusal), the caller's view of the method, or the plan's
-   for a public_send, and not where a visibility cell decides at run
-   time. */
+   refuses raises NoMethodError, and one its target's arity refuses raises
+   ArgumentError (PA_ARITY / emit_call_arity_check), which is its value: as
+   the refusal reads it (emit_vis_refusal), the caller's view of the method,
+   or the plan's for a public_send, and not where a visibility cell decides
+   at run time. */
 static int init_call_class_void(Compiler *c, int id, int cls, const char *nm, int stamped, int enforce) {
   if (cplan_undef_stops(c, id, cls, nm)) return 0;
   if ((stamped || enforce) && !cplan_guarded_call_visibility(c, id, cls, nm) &&
       (stamped ? cplan_method_vis(c, id, cls, nm, 0, NULL) : method_vis_for_caller(c, id, cls, nm)) != SP_VIS_PUBLIC)
     return 0;
   int si = call_target(c, id, cls, nm, 0, NULL);
-  return si > 0 && repr_method_ret_ty(&c->scopes[si]) == TY_VOID;
+  return si > 0 && repr_method_ret_ty(&c->scopes[si]) == TY_VOID && cplan_target_binds(c, id, si);
 }
 int cplan_init_call_void(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");

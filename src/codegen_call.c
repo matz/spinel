@@ -13135,6 +13135,10 @@ static int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int
     if (iml.kind != ML_NONE) return 0;
     Buf ab; memset(&ab, 0, sizeof ab);
     int r = emit_no_param_arity(c, argv, argc, 0, &ab);
+    if (!r) {
+      free(ab.p);
+      unsupported_feature(c, id, "construction with an anonymous splat outside a rest method");
+    }
     if (ab.p) {
       emit_indent(pre, g_indent);
       buf_printf(pre, "%s;\n", ab.p);
@@ -16008,11 +16012,12 @@ static void emit_arg_effect_stmt(Compiler *c, int arg, const char *inc, Buf *b) 
 /* The arguments argv of a call into a callee that takes none of them
    (BasicObject's initialize, a keyword_init Struct's positionals), run in
    order into b as statements, then CRuby's ArgumentError for the count
-   they pass: each splat's elements, and keywords one Hash where they hold
+   they pass: each splat's elements (any explicit operand boxed through
+   sp_splat_to_array when !always), and keywords one Hash where they hold
    a key, a `**` spread's counted as it runs. With always, raised whatever
-   the count; else for a count past none. 0, emitting nothing, where a
-   splat's operand gives no count (splat_operand_ok) and !always. b is a
-   statement context: what an argument's emission hoists goes into it
+   the count; else for a count past none. 0, emitting nothing, where an
+   anonymous splat has no enclosing rest (splat_operand_ok) and !always. b
+   is a statement context: what an argument's emission hoists goes into it
    just before that argument, so a keyword Hash built ahead of the call
    no longer runs before the positionals. */
 static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b) {
@@ -16022,7 +16027,8 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
     int ak = nt_kind(nt, argv[e2]);
     if (ak == NK_SplatNode) {
       int op = nt_ref(nt, argv[e2], "expression");
-      if (splat_literal_elements(nt, op, NULL) < 0 && !splat_operand_ok(c, op >= 0 ? op : argv[e2])) {
+      if (op < 0 ? !splat_operand_ok(c, argv[e2])
+                 : always && splat_literal_elements(nt, op, NULL) < 0 && !splat_operand_ok(c, op)) {
         dyn = -1;
         break;
       }

@@ -1032,8 +1032,8 @@ int cplan_raise_class_value(Compiler *c, int id);
    `o.send(:initialize)` desugared to it, a bare `initialize` in an
    instance method) that binds — or on a boxed receiver, may reach — an
    initialize of the program's compiled as a constructor body, with no
-   value to answer (repr_method_ret_ty TY_VOID), and that its visibility
-   does not refuse? */
+   value to answer (repr_method_ret_ty TY_VOID), and that neither its
+   visibility nor its parameter arity refuses? */
 int cplan_init_call_void(Compiler *c, int id);
 /* The to_ary of the program's through which a value of type t converts
    where node `at` takes it apart (the implied to_ary call a row makes on

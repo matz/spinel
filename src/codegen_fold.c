@@ -11798,7 +11798,7 @@ int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
    slots and skipped every keyword hash, so `obj.m(3, 4)` against
    `def m(x, k: 1)` bound silently where `m(3, 4)` raised.
    call_arity_may_raise asks the same without emitting. */
-void emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
+int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
   int kwh = -1;
   int pos_argc = argc;
@@ -11813,7 +11813,7 @@ void emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
      key here, `**` spreads when the run time finds a key in them. Either way
      the hash binds nowhere (kwh_consumed_by_kwparam). */
   if (P.role == KWH_REFUSED) {
-    if (P.literal) { args_raise(c, argv, argc, "no keywords accepted"); return; }
+    if (P.literal) { args_raise(c, argv, argc, "no keywords accepted"); return 1; }
     Buf kb; memset(&kb, 0, sizeof kb);
     emit_args_in_source_order(c, argv, argc, g_pre);
     if (emit_kwh_spread_arg(c, kwh, &kb)) {
@@ -11831,11 +11831,11 @@ void emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
       emit_args_run(c, argv, argc);
       emit_arity_presence(c, m);
       emit_argument_error(msg);
-      return;
+      return 1;
     }
   }
-  if (arity_unjudged(c, m)) return;
-  if (!kw_plan_error(&P, msg, sizeof msg)) return;
+  if (arity_unjudged(c, m)) return 0;
+  if (!kw_plan_error(&P, msg, sizeof msg)) return 0;
   if (has_splat) {
     /* the count first, as the run time measures it, once the arguments
        have run */
@@ -11845,9 +11845,10 @@ void emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
     emit_positional_count_check(c, m, gb.p);
     free(gb.p);
     emit_argument_error(msg);
-    return;
+    return 1;
   }
   args_raise(c, argv, argc, "%s", msg);
+  return 1;
 }
 
 /* Does emit_call_arity_check raise for these arguments into `m`? Its
@@ -14400,7 +14401,30 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
      descendants define is judged in their arms instead (the plan's
      CP_PER_ARM, dispatch_count_misfits) */
   int judged_d = dispatch_count_judged(c, pm, argv, argc);
-  if (judged_d) emit_call_arity_check(c, pm, argc, argv);
+  if (judged_d && emit_call_arity_check(c, pm, argc, argv)) {
+    /* The arity check already ran the arguments and raised into g_pre; the
+       dead call below would never run and may be void or expect a pointer
+       self (e.g. a value-type initialize). Yield the slot's zero value. */
+    view_unbind(argov_saved_d);
+    const char *dv;
+    if (!ret_is_void) {
+      if (oint_kind(ret) && (g_disp_ro || (!virtual && m && method_ret_is_oint(m)) ||
+                             (!virtual && g_nd_call_id >= 0 && node_is_oint(c, g_nd_call_id))))
+        dv = oint_nil(ret);
+      else dv = disp_h ? "NULL" : default_value_from_compiler(c, disp_ret);
+    }
+    else if (g_nd_call_id >= 0) {
+      Repr rp = repr_of(c, g_nd_call_id);
+      if (rp.kind == RK_BOXED) dv = "sp_box_nil()";
+      else if (oint_kind(rp.as_ty) && (rp.kind == RK_OPT || node_is_oint(c, g_nd_call_id))) dv = oint_nil(rp.as_ty);
+      else if (rp.as_ty == TY_STRING) dv = "NULL";
+      else if (ty_is_nil_void_or_unknown(rp.as_ty)) dv = "0";
+      else dv = default_value_from_compiler(c, rp.as_ty);
+    }
+    else dv = "0";
+    buf_puts(b, dv);
+    return;
+  }
   /* `callee(...)`: forward the enclosing `def foo(...)` method's synthesized
      __fwd_* params positionally (#1288), same as the emit_args_filled path. */
   Scope *fwd_encl = NULL;

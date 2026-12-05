@@ -17264,6 +17264,16 @@ int desugar_value_callable_forwards(Compiler *c) {
       LocalVar *xlv = scope_local(comp_scope_of(c, ex), nt_str(nt, ex, "name"));
       blk_nilable = xlv && xlv->is_block_param;
     }
+    /* an arm of a filter split on a boxed receiver calls the callable once
+       per element: a local or an instance variable is read once, into a
+       temp, as CRuby takes `&pr` once (the Proc may assign pr). The
+       method's own `&b` is left as written: an inlined body has no value
+       of b to read into the temp. */
+    if (!blk_nilable && fwd_filter_arm(nt, id) && nt_is_lvar_or_ivar_read_kind(exk)) {
+      Scope *hs = comp_scope_of(c, id);
+      const char *hn = nt_str(nt, ex, "name");
+      hoist = !(exk == NK_LocalVariableReadNode && hs && hs->blk_param && hn && sp_streq(hn, hs->blk_param));
+    }
     /* A poly local can hold a callable produced by an operation whose static
        type stays poly -- e.g. `procs.reduce(:>>)`, a composed Proc. Forward it
        as a value callable too (its `.call` dispatches at runtime) (#3167). */

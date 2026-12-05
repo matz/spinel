@@ -11007,7 +11007,7 @@ void register_extends(Compiler *c) {
       int jlate = late;
       if (is_body) jlate = mixin_body_late_stmt(c, ci, body);
       if (!again) {
-        if (nseen == capseen) {
+        if (nseen == capseen || nuncond == capseen) {
           capseen *= 2;
           seen = sp_xrealloc(seen, sizeof(int) * (size_t)capseen);
           uncond_seen = sp_xrealloc(uncond_seen, sizeof(int) * (size_t)capseen);

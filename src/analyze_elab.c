@@ -6914,9 +6914,24 @@ static int lr_node_has_super(const NodeTable *nt, int node) {
 static int lr_cls_has_own_cmethod_super(Compiler *c, int cls, const char *nm) {
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (sc->class_id == cls && sc->is_cmethod && sc->name && sp_streq(sc->name, nm) &&
-        sc->body >= 0 && lr_node_has_super(c->nt, sc->body))
-      return 1;
+    if (sc->class_id != cls || !sc->is_cmethod || !sc->name || !sp_streq(sc->name, nm)) continue;
+    if (sc->body >= 0 && lr_node_has_super(c->nt, sc->body)) return 1;
+    for (int p = 0; sc->pdefault && p < sc->nparams; p++)
+      if (sc->pdefault[p] >= 0 && lr_node_has_super(c->nt, sc->pdefault[p])) return 1;
+  }
+  return 0;
+}
+static int lr_const_ref_final(Compiler *c, int ref) {
+  const NodeTable *nt = c->nt;
+  for (int cur = ref, d = 0; cur >= 0 && d < 32; d++) {
+    NodeKind k = nt_kind(nt, cur);
+    if (!nt_is_const_ref_kind(k)) return 0;
+    const char *nm = lr_written_name(nt, cur);
+    if (!nm || !lr_const_final(c, nm)) return 0;
+    if (k == NK_ConstantReadNode) return 1;
+    int par = nt_ref(nt, cur, "parent");
+    if (par < 0) return 1;
+    cur = par;
   }
   return 0;
 }
@@ -6984,7 +6999,7 @@ static int lr_mod_has_inst_method(Compiler *c, int mod, const char *nm, int dept
   if (mod < 0 || mod >= c->nclasses || !nm || depth > 32) return 0;
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (sc->class_id == mod && !sc->is_cmethod && sc->name && sp_streq(sc->name, nm)) return 1;
+    if (sc->class_id == mod && (!sc->is_cmethod || sc->is_module_function) && sc->name && sp_streq(sc->name, nm)) return 1;
   }
   const LrClass *km = c->lrec && mod + 1 < c->lrec->ncls ? &c->lrec->cls[mod + 1] : NULL;
   for (int i = 0; km && i < km->nmix; i++) {
@@ -6998,13 +7013,37 @@ static int lr_mods_overlap_methods(Compiler *c, int m1, int m2, int depth) {
   if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses || depth > 32) return 0;
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (sc->class_id == m1 && !sc->is_cmethod && sc->name && lr_mod_has_inst_method(c, m2, sc->name, 0))
+    if (sc->class_id == m1 && (!sc->is_cmethod || sc->is_module_function) && sc->name && lr_mod_has_inst_method(c, m2, sc->name, 0))
       return 1;
   }
   const LrClass *km = c->lrec && m1 + 1 < c->lrec->ncls ? &c->lrec->cls[m1 + 1] : NULL;
   for (int i = 0; km && i < km->nmix; i++) {
     if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
     if (km->mix[i].mod >= 0 && lr_mods_overlap_methods(c, km->mix[i].mod, m2, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Does module m bring target (itself or through included/prepended modules)? */
+static int lr_mod_brings_mod(Compiler *c, int m, int target, int depth) {
+  if (m == target) return 1;
+  if (m < 0 || m >= c->nclasses || target < 0 || target >= c->nclasses || depth > 32) return 0;
+  const LrClass *km = c->lrec && m + 1 < c->lrec->ncls ? &c->lrec->cls[m + 1] : NULL;
+  for (int i = 0; km && i < km->nmix; i++) {
+    if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
+    int sub = elab_mixin_module(c, &km->mix[i]);
+    if (sub >= 0 && lr_mod_brings_mod(c, sub, target, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Do modules m1 and m2 share any module in their include/prepend closure? */
+static int lr_mods_share_mod(Compiler *c, int m1, int m2, int depth) {
+  if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses || depth > 32) return 0;
+  if (lr_mod_brings_mod(c, m2, m1, 0)) return 1;
+  const LrClass *km = c->lrec && m1 + 1 < c->lrec->ncls ? &c->lrec->cls[m1 + 1] : NULL;
+  for (int i = 0; km && i < km->nmix; i++) {
+    if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
+    int sub = elab_mixin_module(c, &km->mix[i]);
+    if (sub >= 0 && lr_mods_share_mod(c, sub, m2, depth + 1)) return 1;
   }
   return 0;
 }
@@ -7150,8 +7189,8 @@ static void lr_body_extends(Compiler *c) {
     int ok = 1;
     int *mods = sp_xmalloc(sizeof(int) * (size_t)ac);
     for (int i = 0; i < ac && ok; i++) {
-      if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) { ok = 0; break; }
-      int mod = lr_body_const(c, av[i], -1, 0);
+      if (!nt_is_const_ref_kind(nt_kind(nt, av[i])) || !lr_const_ref_final(c, av[i])) { ok = 0; break; }
+      int mod = lr_body_const(c, av[i], r->at[id], 1);
       if (mod < 0) mod = const_node_class_index(c, av[i]);
       ElabVersion hv[1];
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
@@ -7172,22 +7211,34 @@ static void lr_body_extends(Compiler *c) {
     }
     free(mods);
   }
-  /* Two distinct method-body extends on the same class whose modules share an
-     instance method name have a call-order-dependent MRO that a static
-     boolean link cell cannot select: drop both so feature_limit cleanly
-     refuses them. */
+  /* Decline a method-body extend when another extend or singleton prepend on
+     the same class creates a call-order-dependent MRO (distinct modules
+     sharing an instance method name) or combines a conditional/unapplied
+     class-body extend with a body extend of a related module. */
   for (int cls = 0; cls < c->nclasses; cls++) {
     LrClass *kc = cls + 1 < r->ncls ? &r->cls[cls + 1] : NULL;
     if (!kc || kc->nmix < 2) continue;
     int drop = 0;
     for (int i = 0; i < kc->nmix; i++) {
       if (!kc->mix[i].body || kc->mix[i].kind != LR_EXTEND) continue;
-      for (int j = i + 1; j < kc->nmix; j++) {
-        if (!kc->mix[j].body || kc->mix[j].kind != LR_EXTEND ||
-            kc->mix[i].node == kc->mix[j].node || kc->mix[i].mod == kc->mix[j].mod) continue;
-        if (lr_mods_overlap_methods(c, kc->mix[i].mod, kc->mix[j].mod, 0)) {
+      for (int j = 0; j < kc->nmix; j++) {
+        if (j == i || kc->mix[i].node == kc->mix[j].node) continue;
+        if (kc->mix[j].kind != LR_EXTEND && kc->mix[j].kind != LR_SG_PREPEND) continue;
+        int m1 = kc->mix[i].mod, m2 = kc->mix[j].mod;
+        if (kc->mix[j].body) {
+          if (j > i && m1 != m2 && lr_mods_overlap_methods(c, m1, m2, 0)) {
+            nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_extend_declined", 1);
+            nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_extend_declined", 1);
+            drop = 1;
+          }
+          continue;
+        }
+        int cond_j = kc->mix[j].cond || kc->mix[j].may || kc->mix[j].unplaced || !kc->mix[j].applied;
+        int clash = m2 < 0 || (m1 != m2 && lr_mods_overlap_methods(c, m1, m2, 0));
+        if (!clash && cond_j && lr_mods_share_mod(c, m1, m2, 0))
+          clash = 1;
+        if (clash) {
           nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_extend_declined", 1);
-          nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_extend_declined", 1);
           drop = 1;
         }
       }
@@ -14335,6 +14386,7 @@ int elab_module_on_class_singleton_chain(Compiler *c, int host, int mod) {
     int k = ks[i];
     if (k < LR_MAIN) continue;
     if (k == mod) return 1;
+    int obj_sg = i == 1 || i == 2;   /* Object's and BasicObject's singletons sit on class chains */
     if (k >= 0) {
       const ClassInfo *ki = &c->classes[k];
       if (comp_class_is_module(c, ki) && comp_mixes_in(c, k, mod, 0)) return 1;
@@ -14342,10 +14394,13 @@ int elab_module_on_class_singleton_chain(Compiler *c, int host, int mod) {
         if (comp_mixes_in(c, ki->included_mods[j], mod, 0)) return 1;
       for (int j = 0; j < ki->nprepended_mods; j++)
         if (comp_mixes_in(c, ki->prepended_mods[j], mod, 0)) return 1;
+      for (int e = 0; obj_sg && e < ki->nextended_mods; e++)
+        if (comp_mixes_in(c, ki->extended_mods[e], mod, 0)) return 1;
     }
     const LrClass *lc = lr_class(r, k);
     for (int j = 0; lc && j < lc->nmix; j++) {
-      if (lc->mix[j].kind != LR_INCLUDE && lc->mix[j].kind != LR_PREPEND) continue;
+      int mk = lc->mix[j].kind;
+      if (mk != LR_INCLUDE && mk != LR_PREPEND && !(obj_sg && (mk == LR_EXTEND || mk == LR_SG_PREPEND))) continue;
       if (lc->mix[j].mod < 0 || comp_mixes_in(c, lc->mix[j].mod, mod, 0)) return 1;
     }
   }

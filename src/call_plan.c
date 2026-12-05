@@ -18678,14 +18678,36 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
   if (!c->n_prepend_cells || ci < 0 || ci >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
   int n = 0;
   unsigned char *seen = sp_xcalloc((size_t)c->n_prepend_cells + 1, 1);
+  int chain[68], nc = 0;
+  int seen_obj = 0, seen_bo = 0;
+  int obj_ci = comp_core_class(c, CORE_OBJECT), bo_ci = comp_core_class(c, CORE_BASIC_OBJECT);
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
+    chain[nc++] = k;
+    if (k == obj_ci) seen_obj = 1;
+    if (k == bo_ci) seen_bo = 1;
+  }
+  if (!comp_class_is_module(c, &c->classes[ci])) {
+    if (obj_ci >= 0 && !seen_obj && !class_is_blank_slate(c, ci)) chain[nc++] = obj_ci;
+    if (bo_ci >= 0 && !seen_bo) chain[nc++] = bo_ci;
+  }
+  for (int ci_i = 0; ci_i < nc; ci_i++) {
+    int k = chain[ci_i];
     int nmx = 0;
     const LrMixin *mx = elab_class_mixins(c, k, &nmx);
     for (int i = 0; i < nmx; i++) {
-      if (mx[i].kind != LR_EXTEND) continue;
+      if (mx[i].kind != LR_EXTEND && mx[i].kind != LR_SG_PREPEND) continue;
       int em = elab_mixin_module(c, &mx[i]);
       if (em < 0 || !comp_mixes_in(c, em, mod, 0)) continue;
-      if (!mx[i].body) { free(seen); return 0; }
+      if (!mx[i].body) {
+        if (!mx[i].cond && !mx[i].may && !mx[i].unplaced && mx[i].applied) { free(seen); return 0; }
+        int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
+        if (!cell || cell > c->n_prepend_cells) continue;
+        if (seen[cell]) continue;
+        seen[cell] = 1;
+        if (out && n < cap) out[n] = cell;
+        n++;
+        continue;
+      }
       int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
       if (!cell || cell > c->n_prepend_cells) { free(seen); return 0; }
       if (seen[cell]) continue;

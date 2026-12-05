@@ -308,6 +308,26 @@ class ManyArms
   def self.arm65; extend ManyMarker; nil; end
 end
 
+module E1; end; module E2; end; module E3; end; module E4; end
+module E5; end; module E6; end; module E7; end; module E8; end
+module E9; def e9 = :nine; end
+module OuterE
+  include E1, E2, E3, E4, E5, E6, E7, E8
+end
+class CapE
+  def self.arm; extend OuterE; nil; end
+end
+class CapE
+  extend E1, E2, E3, E4, E5, E6, E7, E8
+  extend E9
+end
+
+module SgPrepMarker; end
+class SgPrepHost
+  singleton_class.prepend SgPrepMarker
+  def self.arm; extend SgPrepMarker; nil; end
+end
+
 def check_case(x)
   case x
   when EmptyTag then :tag
@@ -428,3 +448,8 @@ p [:indir_after_outer, IndirHost.is_a?(IndirTag), IndirHost.is_a?(IndirOuter), I
 p [:many_before, ManyArms.is_a?(ManyMarker), ManyMarker === ManyArms]
 ManyArms.arm65
 p [:many_after, ManyArms.is_a?(ManyMarker), ManyMarker === ManyArms]
+
+p [:uncond_cap, CapE.e9, CapE.is_a?(E1), CapE.is_a?(E8), CapE.is_a?(E9)]
+p [:sg_prep_before, SgPrepHost.is_a?(SgPrepMarker)]
+SgPrepHost.arm
+p [:sg_prep_after, SgPrepHost.is_a?(SgPrepMarker)]

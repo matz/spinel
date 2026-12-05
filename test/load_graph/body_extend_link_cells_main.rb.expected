@@ -36,3 +36,6 @@
 [:indir_after_outer, true, true, :indir_outer]
 [:many_before, false, false]
 [:many_after, true, true]
+[:uncond_cap, :nine, true, true, true]
+[:sg_prep_before, true]
+[:sg_prep_after, true]

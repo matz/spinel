@@ -32435,6 +32435,9 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
       nt_int(nt, id, "defined_ask", 0)) return 0;
   if (is_itself_name(name) && nt_ignore_visibility(nt, id)) return 0;
   if (basicobject_own_method(name)) return 0;
+  /* (a define_singleton_method that moves its receiver to a singleton
+     class: the receiver is the pointer in its slot, an object of the class) */
+  if (sg_activates_ci(c, id) >= 0) return 0;
   int is_obj_m = 0;
   for (int u = 0; respond_universal_all[u]; u++)
     if (sp_streq(respond_universal_all[u], name)) { is_obj_m = 1; break; }

@@ -2251,7 +2251,10 @@ typedef struct {
     int yvt_mi_init;
     int yvt_mi_init_mi;
   } an;
-  int repr_sealed;  /* set by repr_seal() once analysis is final */
+  int repr_sealed;              /* set by repr_seal() once analysis is final */
+  struct Repr *node_repr;       /* lazily materialized plain Repr per node (repr_seal) */
+  unsigned long *node_repr_ver; /* comp_ty_edits when node_repr[i] was computed (0 = empty) */
+  int node_repr_cap;
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
    guards (mixin_guarded, guard_behind, mixin_unversioned, mixin_conditional, shadow, is_include_copy, is_extend_copy,

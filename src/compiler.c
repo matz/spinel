@@ -192,6 +192,11 @@ static void comp_free_node_arrays(Compiler *c) {
   free(c->node_cbody);
   free(c->node_class);
   free(c->node_class_epoch);
+  free(c->node_repr);
+  free(c->node_repr_ver);
+  c->node_repr = NULL;
+  c->node_repr_ver = NULL;
+  c->node_repr_cap = 0;
   for (int i = 0; i < 3; i++) { free(c->node_class_rec[i].v); free(c->node_class_rec[i].ep); }
 }
 

@@ -2054,7 +2054,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   if (g_sub_bang_id == id)
     buf_printf(g_pre, "const char *_t%d = %s;\n", ts, rb.p ? rb.p : "");
   else
-    buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s);\n", ts, rb.p ? rb.p : "");
+    buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s);\n", ts, rb.p ? rb.p : "sp_str_empty");
   free(rb.p);
   /* The SUBJECT is walked across every turn of the loop below, and every turn
      allocates: the substring before the match, the block's own value, the
@@ -2109,7 +2109,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     tnd = ++g_tmp; tnl = ++g_tmp;
     Buf ab; memset(&ab, 0, sizeof ab); emit_str_expr(c, argv[0], &ab);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s);\n", tnd, ab.p ? ab.p : "\"\"");
+    buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s);\n", tnd, ab.p ? ab.p : "sp_str_empty");
     free(ab.p);
     /* the needle is read by every strstr below, for the same reason */
     emit_indent(g_pre, g_indent);

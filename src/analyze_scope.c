@@ -428,7 +428,13 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
     int pn = 0;
     const int *pr = nt_arr(nt, p, "rt_probes", &pn);
     for (int i = 0; pr && i < pn; i++)
-      if (pr[i] == v) return 0;
+      if (pr[i] == up.node) return 0;
+    /* an arm of a dynamic send (e.g. a boxed socket send's literal arm)
+       hands its value to the send itself */
+    int dn = 0;
+    const int *da = nt_arr(nt, p, "dyn_send_arms", &dn);
+    for (int i = 0; da && i < dn; i++)
+      if (da[i] == up.node) return node_value_used_in_body(c, par, p);
     return 1;
   }
   case NK_BlockNode: {

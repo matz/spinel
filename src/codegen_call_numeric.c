@@ -14,7 +14,7 @@
    which the Integer conversion takes): any other kind is boxed for
    sp_rational_digits, which raises CRuby's "not an integer" for it. */
 static int rat_digits_plain(Compiler *c, int node) {
-  TyKind t = comp_ntype(c, node);
+  TyKind t = repr_of(c, node).as_ty;
   return (t == TY_INT && !node_is_oint(c, node)) || t == TY_BIGINT;
 }
 
@@ -153,7 +153,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if ((is_bounded_int_step(name)) && argc == 1 &&
         nt_ref(nt, id, "block") < 0) {
       int up = sp_streq(name, "upto");
-      int en = comp_ntype(c, id) == TY_ENUMERATOR;
+      int en = repr_of(c, id).as_ty == TY_ENUMERATOR;
       int tr = ++g_tmp, tl = ++g_tmp;
       buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, tl);
       Repr ar = repr_of(c, argv[0]);
@@ -470,7 +470,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
        one through sp_bigint_powmod_big and raises pow's own TypeError for the
        rest; converting it to a word raised RangeError for a Bignum. */
     if (sp_streq(name, "pow") && argc == 2 &&
-        (comp_ntype(c, argv[0]) != TY_INT || repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED ||
+        (repr_of(c, argv[0]).as_ty != TY_INT || repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED ||
          (node_is_oint(c, argv[0]) && nullable_int_value(c, argv[0])))) {
       buf_printf(b, "sp_bigint_powmod_arg(%s, ", r); emit_boxed(c, argv[0], b); buf_puts(b, ", ");
       emit_bigint_operand(c, argv[1], b); buf_puts(b, ")");
@@ -648,7 +648,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   /* ...and where the blockless form is not kept as its Range for the call
      on it (an_int_step_range_chain), the Enumerator CRuby answers, over the
      same Integers, with the receiver read once */
-  if (recv >= 0 && nt_ref(nt, id, "block") < 0 && comp_ntype(c, id) == TY_ENUMERATOR &&
+  if (recv >= 0 && nt_ref(nt, id, "block") < 0 && repr_of(c, id).as_ty == TY_ENUMERATOR &&
       int_or_boxed_operand(c, recv) &&
       ((sp_streq(name, "times") && argc == 0) || (is_bounded_int_step(name) && argc == 1))) {
     int tr = ++g_tmp;
@@ -669,7 +669,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       else buf_printf(b, "; sp_int_step_enum(sp_range_new_step(_t%d, sp_flt_range_bound(_t%d, 0), 0, -1LL)", tr, tl);
       buf_printf(b, ", _t%d, \"%s\", sp_box_float(_t%d)); })", tr, name, tl);
     }
-    else if (ty_never_compares_int(comp_ntype(c, argv[0]))) {
+    else if (ty_never_compares_int(repr_of(c, argv[0]).as_ty)) {
       /* a limit that never compares with an Integer (a String in a local):
          the Enumerator raises the comparison's ArgumentError when walked,
          where the limit was read as an offset */
@@ -708,7 +708,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* a boxed or Bignum limit is read by its kind (sp_int_step_range), as
        is one that never compares with an Integer */
     if ((sp_streq(name, "upto") || sp_streq(name, "downto")) && argc == 1 &&
-        (boxed_or_big_operand(c, argv[0]) || ty_never_compares_int(comp_ntype(c, argv[0])))) {
+        (boxed_or_big_operand(c, argv[0]) || ty_never_compares_int(repr_of(c, argv[0]).as_ty))) {
       int up = sp_streq(name, "upto");
       buf_puts(b, "sp_int_step_range(");
       if (up) emit_upto_recv(c, recv, argv[0], b); else emit_int_recv_named(c, recv, name, b);

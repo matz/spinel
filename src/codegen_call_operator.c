@@ -615,7 +615,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       emit_boxed(c, argv[0], &ob);
       buf_printf(&ob, ", %d)", name[0] == '&' ? 0 : name[0] == '|' ? 1 : 2);
       if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, ob.p);
-      else emit_unbox_text(c, comp_ntype(c, id), ob.p, b);
+      else emit_unbox_text(c, repr_of(c, id).as_ty, ob.p, b);
       free(ob.p);
       return 1;
     }
@@ -752,7 +752,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   if (recv >= 0 && ty_is_array(rt) && emit_builtin_op_stage(c, id, recv, rt, name, 5, b)) return 1;
   if (recv >= 0 && argc == 1 && sp_streq(name, "<=>")) {
     /* the receiver's own settled type where the dispatch type is poly */
-    TyKind lrt = (ty_is_untyped(rt)) ? comp_ntype(c, recv) : rt;
+    TyKind lrt = (ty_is_untyped(rt)) ? repr_of(c, recv).as_ty : rt;
     Repr latr = repr_of(c, argv[0]);
     TyKind lat = latr.as_ty;
     /* NULL in a String slot is nil, including nil <=> nil == 0. */
@@ -885,7 +885,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        non-Symbol) operand is not comparable and answers nil (#3081). A Symbol
        receiver can reach here typed as a string (it prints as its name), so
        ask the receiver's own type rather than trusting lrt alone. */
-    if ((lrt == TY_SYMBOL || comp_ntype(c, recv) == TY_SYMBOL) &&
+    if ((lrt == TY_SYMBOL || repr_of(c, recv).as_ty == TY_SYMBOL) &&
         lat != TY_SYMBOL && lat != TY_POLY && !latr.untyped) {
       oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
@@ -942,14 +942,14 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        node kind nor the inferred type says Symbol on its own. All three
        spellings are asked. */
     { NodeKind rvt_s_k = nt_kind(nt, recv);
-      int recv_is_sym = (comp_ntype(c, recv) == TY_SYMBOL) ||
+      int recv_is_sym = (repr_of(c, recv).as_ty == TY_SYMBOL) ||
                         (rvt_s_k == NK_SymbolNode);
       if (!recv_is_sym && rvt_s_k == NK_CallNode) {
         const char *rcn = nt_str(nt, recv, "name");
         int rr = nt_ref(nt, recv, "receiver");
         NodeKind rrk = nt_kind(nt, rr);
         if (rcn && sp_streq(rcn, "to_s") &&
-            ((rrk == NK_SymbolNode) || (rr >= 0 && comp_ntype(c, rr) == TY_SYMBOL)))
+            ((rrk == NK_SymbolNode) || (rr >= 0 && repr_of(c, rr).as_ty == TY_SYMBOL)))
           recv_is_sym = 1;
       }
     if (lrt == TY_STRING && !recv_is_sym &&
@@ -1239,7 +1239,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       return 1;
     }
     if (rt == TY_STRING) {
-      TyKind sat = comp_ntype(c, argv[0]);
+      TyKind sat = repr_of(c, argv[0]).as_ty;
       /* Comparable's relational operators are built on <=>, which answers nil
          against a non-String: that is an ArgumentError, not a comparison
          against the operand reinterpreted as a char pointer (#3592) */
@@ -1296,7 +1296,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     /* Time comparison via sp_time_cmp; a relational against a non-Time operand
        raises ArgumentError (CRuby's Comparable, its <=> having returned nil). */
     if (rt == TY_TIME) {
-      if (comp_ntype(c, argv[0]) == TY_TIME) {
+      if (repr_of(c, argv[0]).as_ty == TY_TIME) {
         int tt = ++g_tmp, tu = ++g_tmp;
         buf_puts(b, "({ SP_TIME_TMP(_t"); buf_printf(b, "%d) = ", tt); emit_expr(c, recv, b);
         buf_printf(b, "; SP_TIME_TMP(_t%d) = ", tu); emit_expr(c, argv[0], b);
@@ -1590,7 +1590,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
      operand's truthiness (an Integer operand included -- 0 is truthy) */
   if (recv >= 0 && rt == TY_BOOL && argc == 1 &&
       is_bit_op(name)) {
-    TyKind bat = comp_ntype(c, argv[0]);
+    TyKind bat = repr_of(c, argv[0]).as_ty;
     if (bat != TY_BOOL) {
       int tb3 = ++g_tmp;
       buf_printf(b, "({ sp_bool _t%d = ", tb3); emit_expr(c, recv, b);
@@ -1771,7 +1771,7 @@ static int mutator0_block_droppable(Compiler *c, int id) {
   NodeKind ek = nt_kind(nt, ex);
   if (ek == NK_NilNode || ek == NK_LambdaNode) return 1;
   if (!nt_is_lvar_or_ivar_read_kind(ek)) return 0;
-  TyKind et = comp_ntype(c, ex);
+  TyKind et = repr_of(c, ex).as_ty;
   return et == TY_PROC || et == TY_NIL;
 }
 
@@ -1919,7 +1919,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   if (recv >= 0 && sp_streq(name, "default_proc=") && argc == 1 &&
       (repr_hash_is(hrr, TY_STRING, TY_POLY) || repr_hash_is(hrr, TY_SYMBOL, TY_POLY) ||
        repr_hash_is(hrr, TY_POLY, TY_POLY)) &&
-      comp_ntype(c, argv[0]) == TY_PROC) {
+      repr_of(c, argv[0]).as_ty == TY_PROC) {
     TyKind hrt = hrr.as_ty;
     const char *hn2 = ty_hash_cname(hrt);
     const char *keyct = hrr.key == TY_SYMBOL ? "sp_sym"
@@ -2089,7 +2089,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_rb_equal(_t%d, _t%d) ? sp_box_int(0) : sp_box_nil(); })",
                  tb, ta, tb);
     }
-    else if (comp_ntype(c, argv[0]) == rt) {
+    else if (repr_of(c, argv[0]).as_ty == rt) {
       int ta = ++g_tmp, tb = ++g_tmp;
       buf_printf(b, "({ sp_%s *_t%d = ", cn, ta); emit_expr(c, recv, b);
       buf_printf(b, "; sp_%s *_t%d = ", cn, tb); emit_expr(c, argv[0], b);

@@ -1065,7 +1065,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2)
   const int *argv = call_args(nt, x->id, &argc);
   int mn2 = method_recv_node(c, recv);
   if (t2 < 0) return 0;
-  TyKind ot = comp_ntype(c, argv[0]);
+  TyKind ot = repr_of(c, argv[0]).as_ty;
   if (bind_owner_mismatch(c, t2, argv[0], ot)) {
     /* obj of another class: CRuby's TypeError, at bind time, whether or
        not the Method is ever called. It was bound and called as one. */
@@ -1755,7 +1755,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   if (mrecv >= 0) {
-    TyKind mrt = comp_ntype(c, mrecv);
+    TyKind mrt = repr_of(c, mrecv).as_ty;
     const char *mcls = mrt == TY_STRING ? "String" : mrt == TY_INT ? "Integer"
                      : mrt == TY_FLOAT ? "Float" : mrt == TY_SYMBOL ? "Symbol"
                      : ty_is_array(mrt) ? "Array" : ty_is_hash(mrt) ? "Hash"
@@ -1908,7 +1908,7 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
     const char *msym = method_sym_arg(c, mn);
     if (is_bam) msym = bam_builtin_sym(c, target, NULL);
     int mrecv = nt_ref(nt, mn, "receiver");
-    TyKind mrt = mrecv >= 0 ? comp_ntype(c, mrecv) : TY_UNKNOWN;
+    TyKind mrt = mrecv >= 0 ? repr_of(c, mrecv).as_ty : TY_UNKNOWN;
     const char *mcls = mrt == TY_STRING ? "String" : mrt == TY_INT ? "Integer"
                      : mrt == TY_FLOAT ? "Float" : mrt == TY_SYMBOL ? "Symbol"
                      : ty_is_array(mrt) ? "Array" : ty_is_hash(mrt) ? "Hash"
@@ -2048,7 +2048,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* `m === x` on a Method value that is nil (`super_method` with no
      super) is nil's own `===`, true for a nil argument. The receiver goes
      into a temp the call reads, so it is evaluated once. */
-  if (sp_streq(name, "===") && argc == 1 && recv >= 0 && comp_ntype(c, recv) == TY_METHOD &&
+  if (sp_streq(name, "===") && argc == 1 && recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD &&
       g_nil_eqq_node != id && g_n_argov < MAX_ARG_OVERRIDE) {
     Repr rr = repr_of(c, id);
     int boxed = rr.kind == RK_BOXED || rr.as_ty == TY_POLY;
@@ -2662,7 +2662,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* <proc>.call(args) / .() / [] / yield -> sp_proc_call with the sp_int[] ABI.
      (A `&block`-param `.call` is handled earlier by the inline path, whose
      receiver name matches g_block_param_name; this is the escaped-value case.) */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_PROC &&
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_PROC &&
       (is_call_or_yield(name) ||
        (sp_streq(name, "===") && argc == 1))) {
     Repr rtyr = repr_of(c, id);
@@ -2801,9 +2801,9 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* proc << proc / proc >> proc -> composed Proc. f<<g = f(g(x)) (outer f,
      inner g); f>>g = g(f(x)) (outer g, inner f). */
   if (recv >= 0 && argc == 1 && (is_shift_op(name)) &&
-      (comp_ntype(c, recv) == TY_PROC || comp_ntype(c, recv) == TY_CURRY ||
+      (repr_of(c, recv).as_ty == TY_PROC || repr_of(c, recv).as_ty == TY_CURRY ||
        repr_of(c, recv).kind == RK_BOXED) &&
-      (comp_ntype(c, argv[0]) == TY_PROC || comp_ntype(c, argv[0]) == TY_CURRY ||
+      (repr_of(c, argv[0]).as_ty == TY_PROC || repr_of(c, argv[0]).as_ty == TY_CURRY ||
        repr_of(c, argv[0]).kind == RK_BOXED) &&
       /* `<<` on a boxed receiver is far more often Array/String append, so a
          poly receiver composes only through `>>`, which nothing else spells */
@@ -2820,7 +2820,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       if (repr_of(c, (nd_)).kind == RK_BOXED) { \
         buf_puts(b, "sp_poly_to_proc("); emit_boxed(c, (nd_), b); buf_puts(b, ")"); \
       } \
-      else if (comp_ntype(c, (nd_)) == TY_CURRY) { \
+      else if (repr_of(c, (nd_)).as_ty == TY_CURRY) { \
         /* a curry accumulates arguments; composition threads Procs (#3864) */ \
         buf_puts(b, "sp_curry_to_proc("); emit_expr(c, (nd_), b); buf_puts(b, ")"); \
       } \
@@ -2839,10 +2839,10 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      receiver first, before the raise. A reopened builtin with its own
      #call disarms the rule, mirroring the inference side. */
   if (recv >= 0 &&
-      (comp_ntype(c, recv) == TY_PROC || comp_ntype(c, recv) == TY_CURRY ||
-       comp_ntype(c, recv) == TY_METHOD) &&
+      (repr_of(c, recv).as_ty == TY_PROC || repr_of(c, recv).as_ty == TY_CURRY ||
+       repr_of(c, recv).as_ty == TY_METHOD) &&
       argc == 1 && (is_shift_op(name)) &&
-      ty_never_callable(comp_ntype(c, argv[0])) &&
+      ty_never_callable(repr_of(c, argv[0]).as_ty) &&
       !user_defines_or_reads(c, "call")) {
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
     buf_puts(b, "); (void)("); emit_boxed(c, argv[0], b);
@@ -2853,7 +2853,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* Proc's receiver-and-argument arms (arity, lambda?, inspect/to_s, the
      identity and state predicates, freeze/dup/clone/itself, to_proc,
      parameters, source_location): builtin-op rows (builtin_ops.c) */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_PROC &&
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_PROC &&
       emit_builtin_op(c, id, recv, TY_PROC, name, b)) return 1;
   return 0;
 }
@@ -3096,7 +3096,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
   /* A Method has no bind or bind_call (UnboundMethod's): CRuby's
      NoMethodError, after the receiver and the arguments have run, for nil
      where the Method is none (a super_method past the chain's end) */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_METHOD) {
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD) {
     if (is_method_bind_name(name) && method_expr_kind(c, recv) == MK_BOUND) {
       if (g_plan_check) ucall_refused(id);
       int tr = ++g_tmp;
@@ -3110,7 +3110,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     if (emit_builtin_op(c, id, recv, TY_METHOD, name, b)) return 1;
   }
   /* An UNBOUND method is not callable: CRuby's NoMethodError (#2724). */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_METHOD &&
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD &&
       is_call_alias(name) &&
       method_expr_kind(c, recv) == MK_UNBOUND) {
     if (g_plan_check) ucall_refused(id);
@@ -3123,7 +3123,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
      statically-known instance-method target, call it directly with obj as
      self (#3246), the arguments after obj bound as bind(obj).call binds
      them (emit_bind_call). */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_METHOD && argc >= 1 &&
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD && argc >= 1 &&
       sp_streq(name, "bind_call")) {
     CallPlan plan = cplan_method_call(c, id);
     int t2 = plan.mi;
@@ -3545,7 +3545,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
            not at call time. A poly/unknown receiver keeps the lenient path.
            The message names the receiver's class, as CRuby's does
            ("for class 'NilClass'"), the program's own by its Ruby name. */
-        TyKind nrt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
+        TyKind nrt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
         const char *ncls = nrt == TY_STRING ? "String" : nrt == TY_INT ? "Integer"
                          : nrt == TY_FLOAT ? "Float" : nrt == TY_SYMBOL ? "Symbol"
                          : ty_is_array(nrt) ? "Array" : ty_is_hash(nrt) ? "Hash"
@@ -3682,7 +3682,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
   if (emit_refl_im_params_call(c, id, b)) return 1;
   /* Method/UnboundMethod#parameters: a builtin-op row of stage 1, which sits
      after the reflection arm above (it claims the same call) */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_METHOD &&
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD &&
       emit_builtin_op_stage(c, id, recv, TY_METHOD, name, 1, b)) return 1;
   /* `method(:m).receiver.equal?(self)` / `== self` for a bare top-level
      method: the receiver IS the main object, so the identity test folds to
@@ -3694,7 +3694,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       nt_kind(nt, recv) == NK_CallNode &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "receiver")) {
     int mrecv2 = nt_ref(nt, recv, "receiver");
-    if (mrecv2 >= 0 && comp_ntype(c, mrecv2) == TY_METHOD) {
+    if (mrecv2 >= 0 && repr_of(c, mrecv2).as_ty == TY_METHOD) {
       int mn3 = method_recv_node(c, mrecv2);
       int tg3 = mn3 >= 0 ? method_obj_target_mi(c, mn3) : -1;
       int bare3 = mn3 >= 0 && nt_ref(nt, mn3, "receiver") < 0;
@@ -4036,7 +4036,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     if (!has_user_arity) {
       /* the site may be typed boxed (a C extension's stub answers a box):
          the count goes out boxed then */
-      int boxed = comp_ntype(c, id) == TY_POLY;
+      int boxed = repr_of(c, id).as_ty == TY_POLY;
       int t = ++g_tmp;
       if (boxed) buf_puts(b, "sp_box_int(");
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
@@ -4390,7 +4390,7 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   /* proc {} / lambda {} / Proc.new {} literal -> a first-class Proc value.
      Guard with is_proc_literal so that any method call that returns TY_PROC
      and happens to have a block (e.g. wrap { }) is not mistaken for a literal. */
-  if (comp_ntype(c, id) == TY_PROC && nt_ref(nt, id, "block") >= 0) {
+  if (repr_of(c, id).as_ty == TY_PROC && nt_ref(nt, id, "block") >= 0) {
     int _pr_recv = nt_ref(nt, id, "receiver");
     const char *_pr_nm = nt_str(nt, id, "name");
     int is_literal = 0;
@@ -4431,7 +4431,7 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_puts(b, "((sp_Proc *)(sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"), NULL))");
           return 1;
         }
-        if (_fwd >= 0 && comp_ntype(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
+        if (_fwd >= 0 && repr_of(c, _fwd).as_ty == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
         /* a boxed one (the block argument's conversion, __blk_conv, of a
            value that may be no Proc): the Proc it holds, as it is, and nil's
            ArgumentError */

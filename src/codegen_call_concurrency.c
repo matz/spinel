@@ -217,7 +217,7 @@ int emit_op_queue_push(Compiler *c, const BopCtx *x, Buf *b) {
     int t = ++g_tmp;
     /* a timed push returns the queue, or nil when the wait times out: boxed
        where inference typed the call TY_POLY (an_queue_timeout_arg) */
-    int boxed = timed && comp_ntype(c, x->id) == TY_POLY;
+    int boxed = timed && repr_of(c, x->id).as_ty == TY_POLY;
     if (boxed) buf_puts(b, "sp_box_nullable_obj((void *)");
     buf_printf(b, "({ sp_queue *_t%d = ", t); emit_expr(c, recv, b);
     int v = ++g_tmp;
@@ -615,7 +615,7 @@ int emit_call_handle_op_arms(Compiler *c, int id, Buf *b, const char *name, int 
   /* the concurrency handles: builtin-op rows (builtin_ops.c). nil? and
      itself sat above the Proc arms, which no handle reaches. */
   if (recv >= 0) {
-    TyKind hrt = comp_ntype(c, recv);
+    TyKind hrt = repr_of(c, recv).as_ty;
     if ((hrt == TY_FIBER || hrt == TY_THREAD || hrt == TY_QUEUE || hrt == TY_MUTEX ||
          hrt == TY_CONDVAR) && emit_builtin_op(c, id, recv, hrt, name, b)) return 1;
   }

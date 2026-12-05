@@ -30373,6 +30373,17 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        would lose the slot the arms reach through the node */
     if ((state_read || local_read) && strbuf_slot_has(c, operand[i]))
       state_read = local_read = 0;
+    /* a `*` or `**` operand is expanded where it stands, into a copy of
+       what its Array or Hash holds then: a later operand with an effect
+       can change that Array (`*a, (a << 7; 2)`), not only what the
+       variable holds, so the operand is taken as one no binding takes,
+       which keeps the operands after it in the call, in their order,
+       where the dispatch expands it before them */
+    if (k == NK_SplatNode || k == NK_AssocSplatNode) {
+      int later_effect = 0;
+      for (int j = i + 1; j < nop && !later_effect; j++) later_effect = subtree_has_side_effect(c, operand[j]);
+      if (later_effect) { if (unb < 0) unb = i; unb_lit = 1; obs[i] = 2; continue; }
+    }
     if (!held[i] && !local_read && at[i] != OPA_AHEAD &&
         (state_read ? effects < 1 : !subtree_has_side_effect(c, operand[i]))) {
       cand[i] = at[i] == OPA_HOLD;
@@ -31340,13 +31351,13 @@ static void nil_operands_add(NilOperands *o, int v, TyKind t) {
 }
 static int nil_target_operand(Compiler *c, int v, int a, int boxed, NilOperands *o) {
   const NodeTable *nt = c->nt;
-  /* a `**` operand is expanded where it stands, into a copy of the pairs
-     its Hash holds then: not bound ahead (bound as the Hash it reads, a
-     later operand's change to that Hash, `**h, y: (h[:x] = 9)`, would be in
-     the copy) and not left behind operands bound ahead of it (its
-     expansion would come after them). It and the operands after it run in
-     the call, in order. */
-  if (v >= 0 && nt_kind(nt, v) == NK_AssocSplatNode) return 0;
+  /* a `*` or `**` operand is expanded where it stands, into a copy of what
+     its Array or Hash holds then: not bound ahead (bound as the Hash it
+     reads, a later operand's change to that Hash, `**h, y: (h[:x] = 9)`,
+     would be in the copy) and not left behind operands bound ahead of it
+     (its expansion would come after them, `*a, (a << 7; 2)`). It and the
+     operands after it run in the call, in order. */
+  if (v >= 0 && (nt_kind(nt, v) == NK_AssocSplatNode || nt_kind(nt, v) == NK_SplatNode)) return 0;
   int read = v >= 0 && nil_target_read_rebound(c, v, a);
   if (read && strbuf_slot_has(c, v)) return 0;
   if (v < 0 || (!read && !subtree_has_side_effect(c, v))) return 1;

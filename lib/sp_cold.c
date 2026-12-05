@@ -2654,16 +2654,27 @@ static int sp_bt_is_runtime(const char *n) {
   return 0;
 }
 
-/* Extract the symbol token from a backtrace_symbols line. Two formats:
+/* Extract the symbol token from a backtrace_symbols line. Three formats:
      - glibc/Linux: "<module>(<symbol>+0x<off>) [0x<addr>]". The symbol is
        empty for unresolved frames (static or stripped fns) -> skip.
      - macOS:       "<idx> <image> <addr> <symbol> + <off>".
+     - libexecinfo (the BSDs): "0x<addr> <<symbol>+0x<off>> at <module>",
+       "<???>" for an unresolved frame.
    Returns NULL if it isn't a keepable user frame. Detect Linux by the '('
    that delimits the symbol (the macOS format has none). */
 static const char *sp_bt_symbol(const char *line, char *raw, size_t rawcap, int *cold) {
   char sym[256];
   const char *lp = strchr(line, '(');
-  if (lp) {                                       /* glibc/Linux paren form */
+  const char *lt = (line[0] == '0' && line[1] == 'x') ? strstr(line, " <") : 0;
+  if (lt) {                                       /* libexecinfo */
+    const char *p = lt + 2;
+    const char *end = p;
+    while (*end && *end != '+' && *end != '>') end++;
+    size_t len = (size_t)(end - p);
+    if (len == 0 || len > 250 || *p == '?') return 0;
+    memcpy(sym, p, len); sym[len] = 0;
+  }
+  else if (lp) {                                  /* glibc/Linux paren form */
     const char *p = lp + 1;
     const char *end = p;
     while (*end && *end != '+' && *end != ')') end++;
@@ -2754,10 +2765,49 @@ else {                                        /* macOS: "<idx> <image> <addr> <s
   return strdup(out);
 }
 
-#if defined(__linux__) && defined(HAVE_EXECINFO_H)
+#if (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__)) && defined(HAVE_EXECINFO_H)
 #include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
+#ifndef ElfW
+#define ElfW(type) Elf_##type
+#endif
+/* The address a symbol's st_value is added to for the image whose ELF header is at fbase: the load address of a
+   shared object or PIE (ET_DYN), 0 for a non-PIE executable (ET_EXEC), whose st_value is already absolute. */
+static uintptr_t sp_bt_load_bias(const void *fbase) {
+  const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)fbase;
+  return eh->e_type == ET_DYN ? (uintptr_t)fbase : 0;
+}
+#if defined(__FreeBSD__) || defined(__OpenBSD__)
+/* The program's own absolute path, found at startup before the program can change its working directory. No
+   /proc/self/exe here: dladdr names the program as the loader was given it, which may be relative ("./bt") or a bare
+   name found through PATH, and the symbolizer runs after the program may have called Dir.chdir. */
+static char sp_bt_exe_path[PATH_MAX];
+static void sp_bt_exe_find(const char *name) {
+  if (!name || !*name) return;
+  if (strchr(name, '/')) {
+    if (!realpath(name, sp_bt_exe_path)) sp_bt_exe_path[0] = 0;
+    return;
+  }
+  for (const char *path = getenv("PATH"); path && *path; ) {
+    const char *end = strchr(path, ':');
+    size_t len = end ? (size_t)(end - path) : strlen(path);
+    char cand[PATH_MAX];
+    if (len && len + 1 + strlen(name) < sizeof cand) {
+      memcpy(cand, path, len);
+      cand[len] = '/';
+      strcpy(cand + len + 1, name);
+      if (access(cand, X_OK) == 0 && realpath(cand, sp_bt_exe_path)) return;
+    }
+    path = end ? end + 1 : NULL;
+  }
+  sp_bt_exe_path[0] = 0;
+}
+static void SP_CONSTRUCTOR sp_bt_exe_init(void) {
+  Dl_info di;
+  if (dladdr((void *)sp_bt_exe_init, &di)) sp_bt_exe_find(di.dli_fname);
+}
+#endif
 /* The source line of each return address, from the DWARF the debug build
    carries: addr2line reads the program's own file, and the generated C's #line
    directives make the line one of the .rb source. Run once per backtrace, for
@@ -2767,18 +2817,26 @@ else {                                        /* macOS: "<idx> <image> <addr> <s
    The file of the line goes to files[i] (malloc'd), for sp_bt_block_depth. */
 static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   char exe[1024];
-  ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1);
-  if (el <= 0) return;
-  exe[el] = 0;   /* readlink writes no NUL: end the path before searching it */
-  if (strchr(exe, '\'')) return;
   Dl_info di;
   /* the program's own load address, from a function of it: buf is the
      frames sp_bt_lines has no line for yet, and its first may be any of them */
   if (!dladdr((void *)sp_bt_lines_ask, &di) || !di.dli_fbase) return;
-  const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)di.dli_fbase;
-  uintptr_t bias = eh->e_type == ET_DYN ? (uintptr_t)di.dli_fbase : 0;
+  ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (el > 0) exe[el] = 0;   /* readlink writes no NUL: end the path before searching it */
+#if defined(__FreeBSD__) || defined(__OpenBSD__)
+  else if (!sp_bt_exe_path[0] || snprintf(exe, sizeof exe, "%s", sp_bt_exe_path) >= (int)sizeof exe) return;   /* no /proc (the BSDs): the path found at startup */
+#else
+  else return;
+#endif
+  if (strchr(exe, '\'')) return;
+#ifdef __OpenBSD__
+  const char *a2l = "llvm-addr2line";   /* the base system's GNU addr2line is too old to read clang's DWARF 5 */
+#else
+  const char *a2l = "addr2line";
+#endif
+  uintptr_t bias = sp_bt_load_bias(di.dli_fbase);
   char cmd[4096];
-  int o = snprintf(cmd, sizeof cmd, "addr2line -e '%s'", exe);
+  int o = snprintf(cmd, sizeof cmd, "%s -e '%s'", a2l, exe);
   for (int i = 0; i < n && o < (int)sizeof cmd - 32; i++)
     o += snprintf(cmd + o, sizeof cmd - (size_t)o, " 0x%lx", (unsigned long)((uintptr_t)buf[i] - 1 - bias));
   /* (a host without addr2line: the shell's complaint is not the program's
@@ -2832,7 +2890,7 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
 }
 #endif
 
-#if (defined(__linux__) || defined(__APPLE__)) && defined(HAVE_EXECINFO_H)
+#if (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)) && defined(HAVE_EXECINFO_H)
 #ifdef SP_THREADS
 #include <pthread.h>
 /* only the threaded runtime runs Ruby on more than one OS thread; the other
@@ -2941,6 +2999,34 @@ static int sp_bt_c_source(const char *file) {
   return l > 2 && file[l - 2] == '.' && (file[l - 1] == 'c' || file[l - 1] == 'h');
 }
 
+#ifdef __OpenBSD__
+#include <dlfcn.h>
+#include <link.h>
+/* OpenBSD's dladdr answers the nearest exported symbol below an address
+   whatever the symbol's size, so a static function's frame took the name of
+   the function before it in the program. glibc's checks the size: a frame
+   of the program here is named only when it lies within its symbol. */
+static int sp_bt_within_symbol(void *addr) {
+  Dl_info di, self;
+  if (!dladdr(addr, &di) || !di.dli_saddr) return 0;
+  if (!dladdr((void *)sp_bt_within_symbol, &self) || di.dli_fbase != self.dli_fbase) return 1;
+  uintptr_t base = (uintptr_t)di.dli_fbase, bias = sp_bt_load_bias(di.dli_fbase);
+  const Elf_Sym *sym = NULL;
+  const Elf_Word *hash = NULL;
+  for (const Elf_Dyn *d = _DYNAMIC; d->d_tag != DT_NULL; d++) {
+    uintptr_t v = (uintptr_t)d->d_un.d_ptr;
+    if (v < base) v += base;
+    if (d->d_tag == DT_SYMTAB) sym = (const Elf_Sym *)v;
+    else if (d->d_tag == DT_HASH) hash = (const Elf_Word *)v;
+  }
+  if (!sym || !hash) return 1;
+  for (Elf_Word k = 0; k < hash[1]; k++)
+    if (bias + sym[k].st_value == (uintptr_t)di.dli_saddr && sym[k].st_size)
+      return (uintptr_t)addr < (uintptr_t)di.dli_saddr + sym[k].st_size;
+  return 1;
+}
+#endif
+
 sp_StrArray *sp_bt_format(void **buf, int n) {
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
@@ -2954,6 +3040,10 @@ sp_StrArray *sp_bt_format(void **buf, int n) {
   if (!at) return a;
   for (int i = 0; i < n; i++) at[i] = i > 0 ? (void *)((char *)buf[i] - 1) : buf[i];
   char **syms = backtrace_symbols(at, n);
+#ifdef __OpenBSD__
+  for (int i = 0; syms && i < n; i++)
+    if (!sp_bt_within_symbol(at[i])) syms[i] = (char *)"0x0 <???>";
+#endif
   free(at);
   if (!syms) return a;
   const char *src = (sp_bt_srcfile && sp_bt_srcfile[0]) ? sp_bt_srcfile : "(spinel)";

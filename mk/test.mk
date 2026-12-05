@@ -1976,12 +1976,12 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) --debug --no-inline-hot test/backtrace/required_main.rb -o "$$tmp/rq" >/dev/null 2>&1 || \
 	  { echo "backtrace-test: FAIL (compile required_main)"; ok=0; }; \
 	"$$tmp/rq" > "$$tmp/rq.out" 2>&1; \
-	l3=; l17=; case "$$(uname -s)" in Linux|Darwin) l3=3:; l17=17:;; esac; \
+	l3=; l17=; case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) l3=3:; l17=17:;; esac; \
 	for f in "required_lib.rb:$${l3}in .Lib#inner'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .Lib#boom'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .Lib.go'" "required_main.rb:\([0-9]*:\)\{0,1\}in .Top#run'" "required_lib.rb:$${l17}in .lib_inner'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .lib_outer'" "required_main.rb:\([0-9]*:\)\{0,1\}in .entry_run'"; do \
 	  grep -q "$$f" "$$tmp/rq.out" || { echo "backtrace-test: FAIL (#7658: no frame $$f)"; cat "$$tmp/rq.out"; ok=0; }; \
 	done; \
 	grep -qE "required_main.rb:([0-9]*:)?in .(Lib|lib_)" "$$tmp/rq.out" && { echo "backtrace-test: FAIL (#7658: a Lib frame names the entry script)"; cat "$$tmp/rq.out"; ok=0; }; \
-	case "$$(uname -s)" in Linux|Darwin) \
+	case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) \
 	  $(SPINEL) --debug --no-inline-hot test/backtrace/block_frames.rb -o "$$tmp/bf" >/dev/null 2>&1 || \
 	    { echo "backtrace-test: FAIL (compile block_frames)"; ok=0; }; \
 	  "$$tmp/bf" > "$$tmp/bf.out" 2>&1; \
@@ -2011,6 +2011,22 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	  { echo "backtrace-test: FAIL (-g: one frame named twice in a row, again for its cold piece)"; cat "$$tmp/cs.out"; ok=0; }; \
 	grep -qE "in .[^']*[.](cold|part|isra|constprop)" "$$tmp/cs.out" && \
 	  { echo "backtrace-test: FAIL (-g: a frame keeps the C compiler's clone suffix)"; cat "$$tmp/cs.out"; ok=0; }; \
+	case "$$(uname -s)" in FreeBSD|OpenBSD) \
+	  $(SPINEL) --debug --no-inline-hot --cc="$${CC:-cc} -no-pie -fno-pie" test/backtrace/block_frames.rb -o "$$tmp/np" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile block_frames, non-PIE)"; ok=0; }; \
+	  "$$tmp/np" > "$$tmp/np.out" 2>&1; \
+	  for f in "block_frames.rb:14:in .block in Runner#run'" "block_frames.rb:29:in .block in <main>'" "block_frames_lib.rb:2:in .block in lib_blocks'"; do \
+	    grep -q "$$f" "$$tmp/np.out" || { echo "backtrace-test: FAIL (a non-PIE executable: no $$f)"; cat "$$tmp/np.out"; ok=0; }; \
+	  done;; \
+	esac; \
+	case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) \
+	  $(SPINEL) --debug --no-inline-hot test/backtrace/chdir_before_raise.rb -o "$$tmp/cb" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile chdir_before_raise)"; ok=0; }; \
+	  (cd "$$tmp" && ./cb) > "$$tmp/cb.out" 2>&1; \
+	  for f in "chdir_before_raise.rb:8:in .block in Runner#run'" "chdir_before_raise.rb:15:in .<main>'"; do \
+	    grep -q "$$f" "$$tmp/cb.out" || { echo "backtrace-test: FAIL (a program that changed its directory: no $$f)"; cat "$$tmp/cb.out"; ok=0; }; \
+	  done;; \
+	esac; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "backtrace-test: pass"; else exit 1; fi
 

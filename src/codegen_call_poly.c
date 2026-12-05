@@ -16,7 +16,7 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
   /* Check and root the receiver before converting a nullable or boxed count.
      The conversion may raise or call the program's to_int. */
   int hold = array_only || (count_node >= 0 &&
-                          (node_has_oint_form(c, count_node) || repr_of(c, count_node).kind == RK_BOXED));
+                          (repr_has_opt(c, count_node) || repr_of(c, count_node).kind == RK_BOXED));
   int held = hold ? ++g_tmp : -1;
   int count_binding = -1, count_view = -1;
   Buf call = {0};

@@ -741,7 +741,7 @@ void emit_bigint_operand(Compiler *c, int node, Buf *b) {
      method whose value is a Bignum answered -9223372036854775808 rather
      than nil, silently (#4800). The guard is only for a value that CAN be
      nil -- a plain Integer of INT64_MIN is a real value and must convert. */
-  if (t == TY_INT && call_returns_nullable_int(c, node)) {
+  if (t == TY_INT && repr_has_opt(c, node)) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_oint _t%d = ", tv);
     emit_oint_expr(c, node, TY_INT, b);
@@ -851,7 +851,7 @@ void emit_re_opts_flags(Compiler *c, int argc, const int *argv, Buf *out) {
     /* an Integer that can be nil: `Regexp.new(s, h[:missing])` is CRuby's
        nil options, i.e. none (#4896) -- its nil read as no flags, never
        unwrapped as a conversion */
-    if (node_has_oint_form(c, argv[1])) {
+    if (repr_has_opt(c, argv[1])) {
       int to = ++g_tmp;
       buf_printf(out, "({ sp_oint _t%d = ", to); emit_oint_expr(c, argv[1], TY_INT, out);
       buf_printf(out, "; _t%d.nil ? 0u : sp_re_opts_to_flags(_t%d.v); })", to, to);
@@ -1459,7 +1459,7 @@ int sn_guard_pending(Compiler *c, int id) {
   if ((ty_is_object(rt) && rr.kind != RK_VOBJ) || ty_is_string(rt) ||
       /* an Integer / Float receiver only when it can be nil (its oint form):
          `3&.fdiv(2)` has no guard and no nil to answer */
-      ((ty_is_int_or_float(rt)) && node_has_oint_form(c, recv)) ||
+      ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv)) ||
       ty_is_array(rt) || ty_is_hash(rt) || rt == TY_BIGINT)
     return 1;
   /* a link after a pending one (`v&.each_with_index&.to_a`): a chain
@@ -3755,7 +3755,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
       atmp[k] = ++g_tmp;
       /* an Integer or Float argument that can be nil rides an oint temp:
          boxed with its nil, its value in the sp_int slot */
-      aoint[k] = oint_kind(at) && node_has_oint_form(c, argv[k]);
+      aoint[k] = oint_kind(at) && repr_has_opt(c, argv[k]);
       /* render the value into a side buffer first: emit_expr drains the arg's
          own prelude (e.g. a nested proc call) into g_pre, which must land
          before -- not inside -- this temp's declaration line. */
@@ -9305,7 +9305,7 @@ static char *poly_arm_take_pre(size_t mark) {
    arm that re-enters the call reads it as that oint (bind_poly_arg_temp),
    and converts it where the method does. */
 static int poly_arg_held_oint(Compiler *c, int v, TyKind held) {
-  return held == TY_POLY && oint_kind(repr_of(c, v).as_ty) && node_has_oint_form(c, v);
+  return held == TY_POLY && oint_kind(repr_of(c, v).as_ty) && repr_has_opt(c, v);
 }
 /* Bind argument v of a re-entered builtin arm to the dispatch's temp _t<tn>
    (held as `held`): the temp as it is, or one held boxed for its nil as the
@@ -10848,7 +10848,7 @@ static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int ty_h, int bo
 TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v) {
   (void)name; (void)pos_argc;
   TyKind at = cplan_poly_arg_storage(c, v);
-  if (ty_is_nil_void_or_unknown(at) || (oint_kind(at) && node_has_oint_form(c, v)))
+  if (ty_is_nil_void_or_unknown(at) || (oint_kind(at) && repr_has_opt(c, v)))
     return TY_POLY;
   return at;
 }
@@ -12548,7 +12548,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         buf_puts(b, "; })");
       }
       else if (!pd_done && is_setter_val && rr.kind == RK_BOXED && atmp_ty[0] != TY_POLY &&
-               atmp_ty[0] != TY_UNKNOWN && !node_has_oint_form(c, argv[0])) {
+               atmp_ty[0] != TY_UNKNOWN && !repr_has_opt(c, argv[0])) {
         /* the value is the call's, and the call is boxed: a Symbol, an
            Integer or a String argument boxes as its kind */
         char sref[32]; snprintf(sref, sizeof sref, "_t%d", atmp[0]);
@@ -16332,7 +16332,7 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
     /* a nil (literal or typed) member: 0 in the constructor, the bit set */
     if (nt_kind(nt, v) == NK_NilNode || comp_ntype(c, v) == TY_NIL) { unset[un++] = m; continue; }
     int boxed = repr_of(c, v).kind == RK_BOXED;
-    if (!node_has_oint_form(c, v) && !boxed) continue;
+    if (!repr_has_opt(c, v) && !boxed) continue;
     mval[m] = v;
   }
   int sv[64], sn = 0;
@@ -18928,7 +18928,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
        the nil test reads the value, not what it points to */
     int ta = ++g_tmp;
     /* a number that can be nil is held with its nil, which the box reads */
-    int ao = oint_kind(ar.as_ty) && node_has_oint_form(c, arg);
+    int ao = oint_kind(ar.as_ty) && repr_has_opt(c, arg);
     Buf vb;
     if (ao) { memset(&vb, 0, sizeof vb); emit_oint_expr(c, arg, ar.as_ty, &vb); }
     else vb = expr_buf(c, arg);
@@ -19105,7 +19105,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        flag, a String's NULL) is nil, though, and nil === nil: that one is
        asked at run time. */
     if (fr && fr != 5 && fr != 6 && a0 == TY_NIL &&
-        (rt == TY_STRING || ((ty_is_int_or_float(rt)) && call_returns_nullable_int(c, recv)))) {
+        (rt == TY_STRING || ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv)))) {
       char ref[24];
       buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
       buf_puts(b, "(void)("); emit_boxed(c, argv[0], b); buf_puts(b, "); !");
@@ -32062,7 +32062,7 @@ static int onum_nil_program_method(Compiler *c, int id, int *rn, const char **nm
   else if ((!ty_is_int_or_float(rt)) || !node_is_oint(c, r)) return -1;
   /* (a call read in its own oint form, an Integer or Float that can be
      nil, is left as it is: both arms here are plain values) */
-  if (node_has_oint_form(c, id)) return -1;
+  if (repr_has_opt(c, id)) return -1;
   int nmi = cplan_nil_program_method(c, id, name, nilcls);
   if (nmi < 0) return -1;
   /* the number's own, Numeric's, or none (Object's through the fallback) */
@@ -33516,7 +33516,7 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
       int ta = ++g_tmp;
       /* (one that can be nil with its nil: converted, a TypeError for nil,
          only once the check has found #at) */
-      int ko = oint_kind(at) && node_has_oint_form(c, argv[i]);
+      int ko = oint_kind(at) && repr_has_opt(c, argv[i]);
       if (ko) buf_puts(b, oint_ctype(at)); else emit_ctype(c, at, b);
       buf_printf(b, " _t%d = ", ta);
       if (ko) emit_oint_expr(c, argv[i], at, b); else emit_expr(c, argv[i], b);
@@ -35504,7 +35504,7 @@ static void gets_arg_roles(Compiler *c, const int *argv, int argc, int strict, i
     if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) continue;
     Repr ar = repr_of(c, argv[k]);
     TyKind at = ar.as_ty;
-    if (at == TY_INT && glone && npos == 1 && node_has_oint_form(c, argv[k])) *glone = argv[k];
+    if (at == TY_INT && glone && npos == 1 && repr_has_opt(c, argv[k])) *glone = argv[k];
     else if (at == TY_INT) *glim = argv[k];
     /* a lone boxed variable is the limit or the separator as its value is
        an Integer or not (an Integer parameter under --int-overflow=promote) */
@@ -35555,7 +35555,7 @@ static void gets_sep_arg_texts_impl(Compiler *c, const int *argv, int argc, int 
     }
     /* a limit after a separator that may be nil (a nilable Integer) is its
        own sp_oint: nil there is no limit */
-    else if (optional && node_has_oint_form(c, glim))
+    else if (optional && repr_has_opt(c, glim))
       emit_oint_expr(c, glim, TY_INT, lim);
     else {
       if (optional) buf_puts(lim, "sp_oint_of(");
@@ -37409,7 +37409,7 @@ int static_respond_to_cond(Compiler *c, int pred) {
      otherwise by a method of the program's: not folded */
   if (ans >= 0 && ans != nil_too && recv >= 0 && nil_prog &&
       (((ty_is_string(rt)) && repr_of(c, recv).may_nil) ||
-       ((ty_is_int_or_float(rt)) && call_returns_nullable_int(c, recv))))
+       ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv))))
     return -1;
   return ans;
 }
@@ -37445,7 +37445,7 @@ int emit_int_operand_fail(Compiler *c, int id, int recv, int arg, int is_shift, 
   const char *nm = nt_str(c->nt, id, "name");
   /* a receiver that can be nil answers nil's boolean there: `&` false, `|`
      and `^` the operand's truth */
-  if (!is_shift && ct == TY_BOOL && comp_ntype(c, recv) == TY_INT && call_returns_nullable_int(c, recv)) {
+  if (!is_shift && ct == TY_BOOL && comp_ntype(c, recv) == TY_INT && repr_has_opt(c, recv)) {
     int tr = ++g_tmp;
     char nilv[64];
     if (nm && sp_streq(nm, "&")) snprintf(nilv, sizeof nilv, "0");
@@ -37980,7 +37980,7 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
   g_pre = &rpre;
   /* a number receiver that can be nil is read with its nil, which the
      guard tests (nil out of band); the call reads the plain temp */
-  int ro_recv = rt != TY_STRING && node_has_oint_form(c, recv);
+  int ro_recv = rt != TY_STRING && repr_has_opt(c, recv);
   Buf rx;
   if (ro_recv) { memset(&rx, 0, sizeof rx); emit_oint_expr(c, recv, rt, &rx); }
   else rx = expr_buf(c, recv);

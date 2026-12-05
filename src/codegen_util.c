@@ -2986,7 +2986,7 @@ static int ivs_never_nil(Compiler *c, int v) {
   /* nil out of band: an Integer or Float value the analysis does not mark
      nullable is never nil (a plain slot cannot hold one) */
   if (v >= 0 && nt_kind(nt, v) != NK_NilNode && oint_kind(comp_ntype(c, v)) && !nullable_int_value(c, v) &&
-      !node_has_oint_form(c, v))
+      !repr_has_opt(c, v))
     return 1;
   /* under --int-overflow=promote an Integer slot is widened to the box
      after the analysis (comp_ntype answers poly, infer_type the Integer it
@@ -5692,7 +5692,7 @@ const char *nil_store_sfx(Compiler *c, const char *k, int node) {
   if (!ty_is_int_or_float(t)) return "";
   /* a value with an oint form stores with its nil (the _nilable store takes
      an sp_oint: emit_elem_store_value) */
-  return node_has_oint_form(c, node) ? "_nilable" : "";
+  return repr_has_opt(c, node) ? "_nilable" : "";
 }
 /* The value node `node` stored into an Integer / Float array (kind k) as
    the store nil_store_sfx picked takes it: an sp_oint for the `_nilable`
@@ -8732,7 +8732,7 @@ CgOintState g_oint = { .bv_dest_ty = TY_UNKNOWN };
    a boxed value, a nil); otherwise it is a plain value that clears the bit */
 int ivar_value_carries_nil(Compiler *c, TyKind t, int v) {
   Repr r = repr_of(c, v);
-  return node_has_oint_form(c, v) || r.kind == RK_BOXED || ty_is_nil_or_void(r.as_ty) ||
+  return repr_has_opt(c, v) || r.kind == RK_BOXED || ty_is_nil_or_void(r.as_ty) ||
          r.as_ty == TY_UNKNOWN || (oint_kind(r.as_ty) && r.as_ty != t);
 }
 
@@ -8931,10 +8931,6 @@ void emit_slot_nil_read(Compiler *c, TyKind t, Buf *b) {
   buf_puts(b, nv ? nv : default_value_from_compiler(c, t));
 }
 
-int node_has_oint_form(Compiler *c, int node) {
-  return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_opt_kind(c, node) != TY_UNKNOWN);
-}
-
 void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
   if (b == g_pre) {
     /* as emit_into_pre_line, with the kind threaded through */
@@ -9030,7 +9026,7 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
    truthy (evaluated for its effect); one with an oint form is truthy
    exactly when it is not nil. */
 void emit_oint_truthy(Compiler *c, int node, TyKind t, Buf *b) {
-  if (node_has_oint_form(c, node)) {
+  if (repr_has_opt(c, node)) {
     buf_puts(b, "(!("); emit_oint_expr(c, node, t, b); buf_puts(b, ").nil)");
   }
   else { buf_puts(b, "(("); emit_expr_for_effect(c, node, b); buf_puts(b, "), 1)"); }

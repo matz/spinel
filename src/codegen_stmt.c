@@ -347,7 +347,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
   }
   /* a nullable Integer or Float holding nil (its nil flag) prints as
      nothing, as `print nil` does -- the nil went out as its number */
-  if ((ty_is_int_or_float(t)) && call_returns_nullable_int(c, arg)) {
+  if ((ty_is_int_or_float(t)) && repr_has_opt(c, arg)) {
     char ref[24];
     buf_puts(b, "{ "); emit_sentinel_bind(c, t, arg, ref, sizeof ref, b);
     buf_puts(b, "if "); emit_slot_truthy(t, ref, b);
@@ -647,7 +647,7 @@ static void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, "(void)(");
     /* a producer whose nil rides beside it is evaluated as that oint, never unwrapped */
     int ve = effect_view_open(c, arg);
-    if (node_has_oint_form(c, arg)) emit_oint_expr(c, arg, TY_INT, b); else emit_expr(c, arg, b);
+    if (repr_has_opt(c, arg)) emit_oint_expr(c, arg, TY_INT, b); else emit_expr(c, arg, b);
     effect_view_close(c, ve);
     buf_puts(b, "); fputs(\"nil\\n\", stdout);\n");
     g_value_discarded = sv_vd;
@@ -17743,7 +17743,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
     else if (boxed_el) emit_boxed(c, els[i], b);
     /* a number that can be nil: its oint `_tNo` beside the value, which the
        targets that hold a nil take (masgn_conv_o) and the others read */
-    else if (oint_kind(elt) && node_has_oint_form(c, els[i])) {
+    else if (oint_kind(elt) && repr_has_opt(c, els[i])) {
       Buf vb; memset(&vb, 0, sizeof vb); emit_oint_expr(c, els[i], elt, &vb);
       /* the declaration above reads `<ctype> _tN = `: finish it from the oint */
       buf_printf(b, "0; %s _t%do = %s; _t%d = _t%do.v", oint_ctype(elt), tmps[i], vb.p ? vb.p : oint_nil(elt), tmps[i], tmps[i]);
@@ -22958,7 +22958,7 @@ void emit_held_hash_store_key(TyKind rt, TyKind held, int temp, Buf *b) {
    in the entry's bit (D3b-ii), with the value as its oint */
 static int hash_store_oset(Compiler *c, int val, TyKind rt) {
   if (rt != TY_STR_INT_HASH && rt != TY_INT_INT_HASH) return 0;
-  return nt_kind(c->nt, val) == NK_NilNode || node_has_oint_form(c, val) || repr_of(c, val).kind == RK_BOXED;
+  return nt_kind(c->nt, val) == NK_NilNode || repr_has_opt(c, val) || repr_of(c, val).kind == RK_BOXED;
 }
 /* The value of a hash store, as the kind's set takes it (as an oint for
    hash_store_oset's `_oset`, as the handle for the `_e` set of a Hash of

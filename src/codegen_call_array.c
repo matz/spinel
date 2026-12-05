@@ -2569,14 +2569,14 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            its oint and stored with its nil (_oset, DESIGN.md D3b-ii); the
            expression answers it in the form node_is_oint gives the store */
         int voset = !is_poly_hash && hvt == TY_INT && !unbox_poly_val &&
-                    (nt_kind(c->nt, argv[1]) == NK_NilNode || node_has_oint_form(c, argv[1]));
+                    (nt_kind(c->nt, argv[1]) == NK_NilNode || repr_has_opt(c, argv[1]));
         /* ...and a boxed one, which may hold nil at run time: unboxed with its
            nil, and the expression answers it boxed again */
         int vboxo = unbox_poly_val && hvt == TY_INT;
         /* ...and one that can be nil into a Hash of boxed values: held as
            its oint, boxed with its nil (a Float parameter that holds one) */
         TyKind vpt = ty_is_int_or_float(vt) ? vt : TY_UNKNOWN;
-        int vpolyo = is_poly_hash && vpt != TY_UNKNOWN && node_has_oint_form(c, argv[1]);
+        int vpolyo = is_poly_hash && vpt != TY_UNKNOWN && repr_has_opt(c, argv[1]);
         buf_puts(b, "({ ");
         /* A receiver or a key that can allocate goes into a temp ahead of the
            value, in Ruby's order; the receiver is rooted when the key or the

@@ -2827,7 +2827,7 @@ static int emit_typed_index_query(Compiler *c, int id, int recv, TyKind rt, cons
   Buf rix; char tyx[32];
   snprintf(tyx, sizeof tyx, "sp_%sArray *", k);
   int cix = hold_recv_open(c, recv, 0, tyx, "SP_GC_ROOT", b, &rix);
-  if ((ty_is_num_array(rt)) && node_has_oint_form(c, argv[0])) {
+  if ((ty_is_num_array(rt)) && repr_has_opt(c, argv[0])) {
     /* a needle that can be nil searches with its nil (a nil needle finds
        the nil elements); the _o answer is boxed as the _poly one is */
     buf_printf(b, "sp_box_oint(sp_%sArray_%s_o(%s, ", k, is_rindex_name(name) ? "rindex" : "index", rix.p);
@@ -2957,7 +2957,7 @@ static int emit_kind_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
         /* a nil-capable index stays an oint until the receiver is tested:
            a nil receiver's NoMethodError comes before the nil index's
            TypeError, as CRuby calls [] on the receiver first */
-        int io = node_has_oint_form(c, argv[0]);
+        int io = repr_has_opt(c, argv[0]);
         char redo[160] = "";
         if (io) {
           buf_printf(b, "({ sp_oint _o%d = ", tk); emit_oint_expr(c, argv[0], TY_INT, b);
@@ -3764,7 +3764,7 @@ static void emit_bsearch_param(Compiler *c, int block, const char *bp, const cha
 /* An Array#fill offset with its nil: a nil start is 0, a nil length runs
    to the end */
 static void emit_fill_offset(Compiler *c, int node, Buf *b) {
-  if (node_has_oint_form(c, node)) { emit_oint_expr(c, node, TY_INT, b); return; }
+  if (repr_has_opt(c, node)) { emit_oint_expr(c, node, TY_INT, b); return; }
   /* a boxed one (a method's nilable Integer under --int-overflow=promote):
      its nil is the slot's nil, anything else an Integer argument */
   if (repr_of(c, node).kind == RK_BOXED) {
@@ -6960,7 +6960,7 @@ static int emit_hash_nilkey_read(Compiler *c, int id, const char *name, int recv
   Repr ktr = repr_of(c, key);
   TyKind kt = ktr.as_ty;
   int kbox = ktr.kind == RK_BOXED;   /* a boxed key: its nil tag */
-  if (!(kt == TY_NIL || kbox || (kt == TY_INT && node_has_oint_form(c, key)))) return 0;
+  if (!(kt == TY_NIL || kbox || (kt == TY_INT && repr_has_opt(c, key)))) return 0;
   int is_aref = sp_streq(name, "[]") && argc == 1;
   int is_q = is_key_query(name) && argc == 1;
   int is_fetch = sp_streq(name, "fetch") && argc == 2;
@@ -8470,7 +8470,7 @@ static int str_needle_p(Compiler *c, int a) {
    for. */
 int recv_may_be_sentinel(Compiler *c, int node) {
   if (node < 0) return 0;
-  if (call_returns_nullable_int(c, node)) return 1;
+  if (repr_has_opt(c, node)) return 1;
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, node);
   if (nk != NK_CallNode) return 0;
@@ -10104,7 +10104,7 @@ static int int_arms_clamp_pow(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   else if ((is_eql_or_equal(name)) && argc == 1) {
     /* a receiver whose nil flag is set is nil, which is eql? and
        equal? to nil alone: ask the boxed pair, as nil where it is one */
-    if (call_returns_nullable_int(c, recv)) {
+    if (repr_has_opt(c, recv)) {
       buf_printf(b, "%s(sp_box_oint(", sp_streq(name, "eql?") ? "sp_poly_eql" : "sp_poly_equal");
       emit_oint_expr(c, recv, TY_INT, b); buf_puts(b, "), ");
       emit_boxed(c, argv[0], b); buf_puts(b, ")");
@@ -11196,7 +11196,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     else if ((is_eql_or_equal(name)) && argc == 1) {
       TyKind a0 = comp_ntype(c, argv[0]);
       /* a receiver whose nil flag is set is nil (see Integer#eql?) */
-      if (call_returns_nullable_int(c, recv)) {
+      if (repr_has_opt(c, recv)) {
         buf_printf(b, "sp_poly_%s(sp_box_ofloat(", sp_streq(name, "eql?") ? "eql" : "equal");
         emit_oint_expr(c, recv, TY_FLOAT, b); buf_puts(b, "), ");
         emit_boxed(c, argv[0], b); buf_puts(b, ")");
@@ -11406,7 +11406,7 @@ static int setter_value_open(Compiler *c, int id, Buf *b, TyKind *vt_out, int *s
   int boxed = (ty_is_nil_or_void(vt) || vr.kind == RK_BOXED);
   /* an Integer or Float that can be nil is held with its nil (view_bind_o):
      the writer gets it, and so does the assignment's value */
-  int so = !boxed && oint_kind(vt) && node_has_oint_form(c, argv[0]);
+  int so = !boxed && oint_kind(vt) && repr_has_opt(c, argv[0]);
   Buf ab; memset(&ab, 0, sizeof ab);
   if (boxed) emit_boxed(c, argv[0], &ab);
   else if (so) emit_oint_expr(c, argv[0], vt, &ab);
@@ -11442,7 +11442,7 @@ static void setter_value_close(Compiler *c, int id, TyKind vt, int so, Buf *b, i
     /* the oint: boxed with its nil, as it is where the consumer takes the
        oint, unwrapped for a plain one */
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "%s(_t%d)", oint_box(vt), tv);
-    else if (node_is_oint(c, id) || node_has_oint_form(c, id)) buf_printf(b, "_t%d", tv);
+    else if (node_is_oint(c, id) || repr_has_opt(c, id)) buf_printf(b, "_t%d", tv);
     else buf_printf(b, "%s(_t%d)", oint_arg(vt), tv);
   }
   else if (repr_of(c, id).kind == RK_BOXED && vt != TY_POLY) {

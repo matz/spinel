@@ -578,7 +578,7 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   int want_poly = (bret == TY_POLY || bret == TY_NIL || bret == TY_VOID);
   /* an Integer or Float value that can be nil, where the caller asked */
   int vo = g_hbe_want_oint && oint_kind(bret) && bb && bn > 0 &&
-           (node_has_oint_form(c, bb[bn - 1]) || block_next_may_be_nil(c, body));
+           (repr_has_opt(c, bb[bn - 1]) || block_next_may_be_nil(c, body));
   g_hbe_oint = vo;
   emit_indent(g_pre, g_indent + 1);
   /* rooted where an `ensure` can run before the store (bv_root_tmp) */
@@ -1213,9 +1213,9 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
   TyKind result_slot = keys ? dr.key : dr.val;
   int box_result = result_slot == TY_POLY &&
                    (ty_is_string(bret) ||
-                    (oint_kind(bret) && (has_next || node_has_oint_form(c, lastv))));
+                    (oint_kind(bret) && (has_next || repr_has_opt(c, lastv))));
   int oset_v = !keys && dvn && dr.val == TY_INT &&
-               (has_next || bret != TY_INT || node_has_oint_form(c, lastv));
+               (has_next || bret != TY_INT || repr_has_opt(c, lastv));
   int value_oint = oset_v && (bret == TY_INT || bret == TY_NIL);
   /* a `next <v>` answers for this pair: the body writes a slot and the
      set below reads it, where the bare `continue` of a tail read skipped
@@ -4741,7 +4741,7 @@ int emit_iter_step_tail_o(Compiler *c, const IterStep *st, TyKind t, Buf *vb) {
   }
   int body = nt_ref(c->nt, st->block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
-  if (bn == 0 || st->want_poly || !node_has_oint_form(c, bb[bn - 1])) return 0;
+  if (bn == 0 || st->want_poly || !repr_has_opt(c, bb[bn - 1])) return 0;
   int arm = step_arm_begin();
   emit_oint_expr(c, bb[bn - 1], t, vb);
   step_arm_end(c, arm);
@@ -5014,7 +5014,7 @@ static TyKind ewi_block_value_ty(Compiler *c, int block, const int *bb, int bn, 
      sp_RbVal assigned to an sp_int and the C did not build. */
   if (bt == TY_UNKNOWN) bt = TY_POLY;
   /* a number that can be nil is carried boxed, so its nil reads falsy */
-  *boxed = (bt == TY_POLY || bt == TY_NIL || (oint_kind(bt) && bn > 0 && node_has_oint_form(c, bb[bn - 1])) ||
+  *boxed = (bt == TY_POLY || bt == TY_NIL || (oint_kind(bt) && bn > 0 && repr_has_opt(c, bb[bn - 1])) ||
             bv_value_may_be_nil(c, block, bt) ||   /* a `next nil` too */
             bv_next_boxed(c, block, bt) ||         /* and a boxed `next v` */
             /* and a value of another kind than the tail's (`next 0.5` in an
@@ -6959,7 +6959,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     { TyKind nxv = block_next_value_ntype(c, nt_ref(c->nt, block, "body"));
       if (!ty_is_nil_void_or_unknown(nxv) && nxv != cty) cty = TY_POLY; }
     /* a number that can be nil is carried boxed, so its nil reads falsy */
-    if (oint_kind(cty) && node_has_oint_form(c, bb[bn - 1])) cty = TY_POLY;
+    if (oint_kind(cty) && repr_has_opt(c, bb[bn - 1])) cty = TY_POLY;
     int cond_poly = (cty == TY_POLY);
     int tv = ++g_tmp;
     char tvbuf[24]; snprintf(tvbuf, sizeof tvbuf, "_t%d", tv);
@@ -9203,7 +9203,7 @@ int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int
            nil went in as one nil element, where CRuby's `*nil` is empty
            (`r(*x)` gave [nil]) */
         int may_nil = at == TY_STRING ||
-                      ((ty_is_int_or_float(at)) && call_returns_nullable_int(c, inner));
+                      ((ty_is_int_or_float(at)) && repr_has_opt(c, inner));
         if (may_nil)
           buf_printf(b, " { sp_RbVal _sv = %s; if (!sp_poly_nil_p(_sv)) sp_PolyArray_push(_t%d, _sv); }",
                      el.p ? el.p : "sp_box_nil()", t);
@@ -9727,9 +9727,9 @@ static int kw_splat_operand_nilable(Compiler *c, int node, TyKind t) {
   /* the reading emit_boxed boxes a scalar by: its nil beside the value
      where the value is nilable */
   if (t == TY_INT)
-    return call_returns_nullable_int(c, node) || box_nullable_arg(c, node) ||
+    return repr_has_opt(c, node) || box_nullable_arg(c, node) ||
            nt_kind(c->nt, node) == NK_InstanceVariableReadNode;
-  if (t == TY_FLOAT) return call_returns_nullable_int(c, node) || box_nullable_arg(c, node);
+  if (t == TY_FLOAT) return repr_has_opt(c, node) || box_nullable_arg(c, node);
   /* a Class value holds nil as SP_CLASS_NIL (`BasicObject.superclass`),
      which it boxes as nil (sp_box_class) */
   if (t == TY_CLASS) return 1;
@@ -12819,7 +12819,7 @@ static void emit_strict_args(Compiler *c, int mi, const int *argv, int pos_argc,
   for (int j = 0; kwh < 0 && j < m->nparams && j < 16 && j < L->n; j++)
     if (L->from[j] == ARG_NODE && L->arg[j] >= 0 && L->arg[j] < pos_argc &&
         param_strict(c, mi, j, NULL, NULL) &&
-        (node_has_oint_form(c, argv[L->arg[j]]) || repr_of(c, argv[L->arg[j]]).kind == RK_BOXED)) sj[sn++] = j;
+        (repr_has_opt(c, argv[L->arg[j]]) || repr_of(c, argv[L->arg[j]]).kind == RK_BOXED)) sj[sn++] = j;
   if (sn == 0) return;
   /* the checks in the callee's order */
   for (int a = 1; a < sn; a++)
@@ -13243,7 +13243,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
       /* an Integer / Float argument that can be nil is held with its nil
          (emit_arg_temp's oint): the plain temp unwrapped it here, ahead of
          the callee, with the wrong error */
-      if (oint_kind(at) && node_has_oint_form(c, argv[k])) {
+      if (oint_kind(at) && repr_has_opt(c, argv[k])) {
         emit_oint_expr(c, argv[k], at, &hb);
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(at), ht, hb.p ? hb.p : oint_nil(at));

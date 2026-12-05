@@ -6945,7 +6945,7 @@ sp_int sp_poly_to_i_meth(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return sp_float_to_i_checked(v.v.f);
   /* a shared String handle converts as the String it holds (#7263) */
 
-  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) sp_raise_nomethod(sp_nomethod_msg("to_i", v));
+  if (v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) sp_raise_nomethod(sp_nomethod_msg("to_i", v));
   /* IO#to_i is its file descriptor, as the typed call answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return sp_File_fileno((sp_File *)v.v.p);
   /* true, false, a Symbol, an Array, a Hash and a Range have no #to_i: the

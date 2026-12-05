@@ -16946,12 +16946,17 @@ static void emit_dproc_block_locals(Compiler *c, int blk, const char *hp, const 
           nt_str(nt, ids[j], "name") && sp_streq(nt_str(nt, ids[j], "name"), nm)) first = 0;
     }
     if (!first) continue;
-    int shared = 0;
-    for (int m = 0; m < nt->count && !shared; m++) {
+    int shared = 0, si = (int)(s - c->scopes);
+    for (int m = comp_lvw_first_sc(c, si, nm); m >= 0 && !shared; m = comp_lvw_next_sc(c, m)) {
       if (in[m]) continue;
-      NodeKind km = nt_kind(nt, m);
-      if (!nt_is_lvar_kind(km)) continue;
-      if (comp_scope_of(c, m) == s && nt_str(nt, m, "name") && sp_streq(nt_str(nt, m, "name"), nm)) shared = 1;
+      const char *mn = nt_str(nt, m, "name");
+      if (mn && sp_streq(mn, nm) && comp_scope_of(c, m) == s) shared = 1;
+    }
+    for (int e = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, nm, si); e >= 0 && !shared; e = comp_vsite_next(c, e)) {
+      int m = comp_vsite_node(c, e);
+      if (m < 0 || in[m]) continue;
+      const char *mn = nt_str(nt, m, "name");
+      if (mn && sp_streq(mn, nm) && comp_scope_of(c, m) == s) shared = 1;
     }
     LocalVar *lv = shared ? NULL : scope_local(s, nm);
     if (!lv || lv->is_cell) continue;

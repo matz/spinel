@@ -1873,16 +1873,6 @@ typedef struct {
   /* fi_fiber_stack_risk's answer (codegen.c), 1 + it (0 unasked), and the
      table/class state it read. */
   struct { int ans, count, ncls, has_lrec; unsigned version, shape; unsigned long edits; } fiber_risk_memo;
-  /* per-scope cache for scope_has_return (analyze_util.c): 1 if scope `si`
-     holds an NK_ReturnNode, rebuilt from NK_ReturnNode ids when their
-     generation or the scope table changes. */
-  struct {
-    unsigned char *has;
-    int nscopes;
-    unsigned kgen;
-    unsigned sgen;
-    int built;
-  } scope_ret;
   /* Per-class cache for class_builtin_superclass (codegen.c): 0 unasked,
      non-zero cached negative builtin class id. Keyed on nt->const_ver (so
      non-constant desugar splits do not flush it), elab_const_keys_gen,
@@ -2244,6 +2234,7 @@ typedef struct {
     int inc_did_clone;
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
+    int ie_rself_done;
     int yvt_unify_all;
     int yvt_mi[32];
     int yvt_depth;

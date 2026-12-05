@@ -829,10 +829,6 @@ void comp_free(Compiler *c) {
     free(c->ffi_sources[i].val);
   }
   free(c->ffi_sources);
-  free(c->scope_ret.has);
-  c->scope_ret.has = NULL;
-  c->scope_ret.nscopes = 0;
-  c->scope_ret.built = 0;
   if (c->stmt_wr.names)
     for (int i = 0; i < c->stmt_wr.cap; i++) free(c->stmt_wr.names[i]);
   free(c->stmt_wr.names); free(c->stmt_wr.state); free(c->stmt_wr.mark);

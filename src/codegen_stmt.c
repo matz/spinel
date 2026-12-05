@@ -3746,13 +3746,7 @@ int static_block_given_cond(Compiler *c, int pred) {
        block; a `&block` parameter read cannot, because it does. */
     if (g_block_id < 0) return -1;
     /* A body that ASSIGNS to the name is not asking this question any more. */
-    for (int w = 0; w < nt->count; w++) {
-      NodeKind wk = nt_kind(nt, w);
-      if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOperatorWriteNode &&
-          wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (wn && sp_streq(wn, ln) && comp_scope_of(c, w) == ls) return -1;
-    }
+    if (comp_lvw_first_valued(c, (int)(ls - c->scopes), ln) >= 0) return -1;
   }
   else {
     if (nt_kind(nt, pred) != NK_CallNode) return -1;

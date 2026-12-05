@@ -53,10 +53,10 @@ static void str_handle_value(Compiler *c, int v, Buf *b) {
    nil). The handle's own text is the caller's: str_box_handle boxes text
    already written, str_box_handle_tmp a temp, and str_box_open /
    str_box_close wrap text the caller emits between them. */
-/* SP_STR_BOX accepts a handle or its byte view and boxes the handle. */
+/* Box a String handle (sp_String *): NULL boxes as nil. */
 void str_box_open(Buf *b, int nullable) {
   (void)nullable;
-  buf_puts(b, "SP_STR_BOX(");
+  buf_puts(b, "sp_strface_box_h(");
 }
 void str_box_close(Buf *b) {
   buf_puts(b, ")");
@@ -92,24 +92,37 @@ void str_new_handle_close(Buf *b) {
 }
 
 /* The box face of a String value by its representation (emit_boxed_impl's
-   TY_STRING arm): SP_STR_BOX of the value. A value that may allocate (a
-   call's answer, a new String) is boxed into a rooted temp first: the box
-   can go to a runtime call that allocates (an Array push, a Hash lookup).
-   Reserve the temp before emitting the operand. */
+   TY_STRING arm): sp_strface_box_h for a handle-face expression, else
+   sp_box_str_new. A value that may allocate (a call's answer, a new String)
+   is boxed into a rooted temp first: the box can go to a runtime call that
+   allocates (an Array push, a Hash lookup). Reserve the temp before emitting
+   the operand. */
 void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   /* A reader whose read is a field holding the String's handle
      (call_is_field_read, which says its plain read is the bytes): boxed, it
-     is that handle. Read as the bytes, SP_STR_BOX found their owner again,
+     is that handle. Read as the bytes, boxing had to find their owner again,
      and the read counted as one that allocates, held in a rooted temp
      (`env[node.name]`). */
   int fv = nt_paren_single(c->nt, v), falloc = 0, fd = -1;
-  if (fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc)
+  int ran = arg_ran_first(v, 0) || (fv >= 0 && arg_ran_first(fv, 0));
+  if (!ran && fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc)
     fd = view_push_native_handle(fv);
+  int is_h = fd >= 0;
+  if (!is_h && !ran && fv >= 0 && (nt_kind(c->nt, fv) == NK_OrNode || nt_kind(c->nt, fv) == NK_AndNode)) {
+    int left = nt_ref(c->nt, fv, "left"), right = nt_ref(c->nt, fv, "right");
+    int jump = right >= 0 ? nt_paren_single(c->nt, right) : -1;
+    NodeKind jk = jump >= 0 ? nt_kind(c->nt, jump) : NK_NilNode;
+    int is_jump = jump >= 0 && (jk == NK_ReturnNode || jk == NK_BreakNode || jk == NK_NextNode);
+    if (!is_jump && left >= 0) {
+      Repr lr = repr_of(c, left);
+      if (lr.as_ty == TY_STRING && lr.strbuf_src == RS_HANDLE) is_h = 1;
+    }
+  }
   /* (the field's handle off a receiver that is a pure read allocates
      nothing: no temp) */
   int temp = (fd >= 0 && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;
   if (temp) buf_printf(b, "({ sp_RbVal _t%d = ", temp);
-  buf_puts(b, "SP_STR_BOX(");
+  buf_puts(b, is_h ? "sp_strface_box_h(" : "sp_box_str_new(");
   emit_expr(c, v, b);
   buf_puts(b, ")");
   if (temp) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d; })", temp, temp);

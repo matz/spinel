@@ -828,9 +828,9 @@ the member:
   is rejected at compile time rather than raising at run time as CRuby does.
   A `<=>` whose result is only `poly`/unknown statically keeps the CRuby
   runtime behavior (an incomparable pair raises `ArgumentError`).
-- **`undef_method` on a class held in a variable** (`k.send(:undef_method, :m)`)
-  and a `remove_method` in a block, a method or on a class held in a value
-  (`K.class_eval { remove_method :m }`) -- rejected at compile time. The call
+- **`undef_method` / `remove_method` / `undef` on a class held in a variable,
+  on a module, or outside the versioned method-body subset** (`k.send(:undef_method, :m)`,
+  `K.class_eval { remove_method :m }`) -- rejected at compile time. The call
   is reported rather than silently ignored. `remove_class_variable` with a
   literal name answers the value and leaves the variable unset (a read after
   it raises NameError, as does removing an unset one). (A class that defines its own method by one of these
@@ -840,7 +840,14 @@ the member:
   subclass inherits taken away too; after a remove the superclass's method
   (or the builtin's) answers, or the call raises, `respond_to?` and
   `instance_methods` following it, and removing a name the class has no
-  method of raises NameError.
+  method of raises NameError. In a class's method body, literal-name
+  `remove_method`, `undef_method` (on implicit/`self` when `self` is a fixed
+  class) and keyword `undef` (on the lexical class or `class << self` frame)
+  update the target history's version cell at run time and raise `NameError`
+  if the method is absent when executed; calls, `respond_to?`,
+  `method_defined?`, and `instance_methods` observe the change. Forms targeting
+  modules, `method_missing` / hook / captured / builtin-only / plain `attr_*` /
+  `super`-ed methods, or whose return value is read remain refused.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

@@ -2491,7 +2491,7 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
      start) */
   const int *par = x->body ? lr_par(x->c, 0) : NULL;
   int vkey = node * 2 + sg + 1, body = 0;
-  if ((kind <= LR_WRITER || kind == LR_VIS) && x->body) {
+  if ((kind <= LR_WRITER || kind == LR_UNDEF || kind == LR_REMOVE || kind == LR_VIS) && x->body) {
     if (x->vkey != vkey) x->vkey = vkey, x->vans = (unsigned char)lr_body_def_version(x->c, par, x->r->n, node, sg);
     body = x->vans ? x->body : 0;
   }
@@ -3783,14 +3783,23 @@ static int lr_in_method_body(Compiler *c, int node) {
   }
   return 0;
 }
-/* A definer call a method's body runs (lr_in_method_body) that makes versions of its own (lr_body_versions), as a
-   def does: define_method or define_singleton_method with a literal name and a literal block, an attr_* with
-   literal names, each on no receiver or self. Its kind (LR_DEFINE_METHOD; LR_READER for an attr_*, whose writers
-   it makes too), else -1. A Proc or Method value for a body, a computed name, a receiver of any other kind make
-   none, nor does a name whose writer's name would not fit ELAB_FORM_NAME_CAP. */
+/* A definer or removal form a method's body runs (lr_in_method_body) that makes versions of its own
+   (lr_body_versions), as a def does: define_method or define_singleton_method with a literal name and a literal block,
+   an attr_*, remove_method or undef_method with literal names, each on no receiver or self, or a keyword `undef` with
+   literal names. Its kind (LR_DEFINE_METHOD; LR_READER for an attr_*, whose writers it makes too; LR_REMOVE;
+   LR_UNDEF), else -1. A Proc or Method value for a body, a computed name, a receiver of any other kind make none, nor
+   does a name whose writer's name would not fit ELAB_FORM_NAME_CAP. */
 static int lr_body_call(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_UndefNode) {
+    int ac = 0;
+    const int *av = nt_arr(nt, node, "names", &ac);
+    if (ac < 1) return -1;
+    for (int i = 0; i < ac; i++) if (!vis_arg_name(nt, av[i])) return -1;
+    return lr_in_method_body(c, node) ? LR_UNDEF : -1;
+  }
+  const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   int rv = nm ? nt_ref(nt, node, "receiver") : -1, an = nm ? nt_ref(nt, node, "arguments") : -1, ac = 0, bk = nm ? nt_ref(nt, node, "block") : -1;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   if (ac < 1 || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) return -1;
@@ -3802,28 +3811,44 @@ static int lr_body_call(Compiler *c, int node) {
     for (int i = 0; i < ac; i++)
       if (!vis_arg_name(nt, av[i]) || strlen(vis_arg_name(nt, av[i])) + 2 > ELAB_FORM_NAME_CAP) kind = -1;   /* (`x=` in a buffer) */
   }
+  else if ((is_remove_method_name(nm) || is_undef_method_name(nm)) && bk < 0) {
+    kind = is_remove_method_name(nm) ? LR_REMOVE : LR_UNDEF;
+    for (int i = 0; i < ac; i++) if (!vis_arg_name(nt, av[i])) kind = -1;
+  }
   return kind >= 0 && lr_in_method_body(c, node) ? kind : -1;
 }
-/* ...the class and side it defines on, as lr_body_frame reads self there (e as for lr_word_side): the instance
-   side of the class self is, for a define_singleton_method that class's singleton (none in a `class << x` body,
-   whose self is a singleton class) */
+/* ...the class and side it acts on, as lr_body_frame reads self (or the lexical frame for keyword `undef`, whose
+   target is the enclosing class/module or singleton class body regardless of self): the instance side of the class
+   self is, for a define_singleton_method that class's singleton (none in a `class << x` body, whose self is a
+   singleton class) */
 static void lr_call_side(Compiler *c, const int *par, int n, int node, int e, int *cls, int *sg) {
-  int fs, pend = lr_bform_pending(c->lrec);
-  *cls = lr_body_frame(c, par, n, node, e, 1, &fs, NULL);
+  int fs, pend = lr_bform_pending(c->lrec), kw = nt_kind(c->nt, node) == NK_UndefNode;
+  *cls = lr_body_frame(c, par, n, node, e, !kw, &fs, NULL);
+  if (kw) {
+    if (fs == LR_FS_IEVAL_SCLASS) *cls = LR_UNKNOWN_CLASS, lr_bform_miss(c->lrec, pend);
+    *sg = fs != LR_FS_NONE;
+    return;
+  }
   *sg = fs == LR_FS_SCLASS || fs == LR_FS_IEVAL_SCLASS;
   if (is_define_singleton_method_name(nt_str(c->nt, node, "name"))) {
     if (fs != LR_FS_NONE) *cls = LR_UNKNOWN_CLASS, lr_bform_miss(c->lrec, pend);
     *sg = 1;
   }
 }
-/* ...the k-th name it defines (an attr_accessor's reader, then its writer, `x=`, in buf; *writer, where set, says
-   which), NULL past the last */
+/* ...the k-th name it defines or removes (an attr_accessor's reader, then its writer, `x=`, in buf; *writer, where
+   set, says which), NULL past the last */
 const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf, size_t nb, int *writer) {
+  if (nt_kind(nt, node) == NK_UndefNode) {
+    int ac = 0;
+    const int *av = nt_arr(nt, node, "names", &ac);
+    if (writer) *writer = 0;
+    return k >= 0 && k < ac ? vis_arg_name(nt, av[k]) : NULL;
+  }
   const char *nm = nt_str(nt, node, "name");
   int an = nt_ref(nt, node, "arguments"), ac = 0, rd = !is_attr_name(nm) || !is_attr_writer_family(nm) || is_attr_reader_family(nm);
   int wr = is_attr_name(nm) && is_attr_writer_family(nm), per = rd + wr;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-  if (!is_attr_name(nm)) ac = ac > 0;
+  if (!is_method_list_call(nm)) ac = ac > 0;
   if (k >= ac * per) return NULL;
   const char *a = vis_arg_name(nt, av[k / per]);
   if (writer) *writer = !rd || k % per == 1;
@@ -3850,7 +3875,7 @@ static int lr_body_target(Compiler *c, const int *par, int n, int d, int walk, i
   LoadRecord *r = c->lrec;
   int e = d >= 0 && d < r->n ? r->at[d] : -1, rv = nt_ref(nt, d, "receiver"), rk = rv >= 0 ? nt_def_receiver(nt, rv) : -1, fs;
   if (e < 0) return 0;
-  if (nt_kind(nt, d) == NK_CallNode && lr_body_call(c, d) >= 0) lr_call_side(c, par, n, d, e, cls, sg);
+  if (lr_body_call(c, d) >= 0) lr_call_side(c, par, n, d, e, cls, sg);
   else if (nt_kind(nt, d) == NK_CallNode) lr_word_side(c, par, n, d, e, cls, sg);
   else if (rk >= 0) *cls = nt_kind(nt, rk) == NK_SelfNode ? lr_body_self(c, par, n, d, e) : lr_body_const(c, rk, e, walk), *sg = 1;
   else *cls = lr_body_frame(c, par, n, d, e, 0, &fs, NULL), *sg = fs != LR_FS_NONE;
@@ -4520,16 +4545,17 @@ static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrB
    side where the program gives an object a singleton method or module (LrBodyNames.osg: the class the analysis
    makes of that object reads its class's methods from the start) */
 static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrBodyNames *x) {
-  int cls, sg;
+  int cls, sg, kind = lr_body_call(c, node), kw = nt_kind(c->nt, node) == NK_UndefNode;
+  int rm_or_un = kind == LR_REMOVE || kind == LR_UNDEF;
   char b[ELAB_FORM_NAME_CAP];
   lr_call_side(c, par, n, node, -1, &cls, &sg);
   int cm = lr_body_cmethod(c->nt, par, n, node);
   int rv = nt_ref(c->nt, node, "receiver");
   int self_cm = cm >= 0 && (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) && !x->anon;
   if (cls < 0 || lr_chain_open(c, cls) || comp_class_is_module(c, &c->classes[cls]) ||
-      an_user_method_reaches(c, nt_str(c->nt, node, "name"), 1) ||
-      (!self_cm && lr_body_self_unsure(c, x, cm, cls)) || lr_body_dsm_unsure(c, x, node) ||
-      lr_body_def_vis(c, par, n, node, sg) != BVIS_PUBLIC ||
+      (!kw && an_user_method_reaches(c, nt_str(c->nt, node, "name"), 1)) ||
+      (!kw && ((!self_cm || rm_or_un) && lr_body_self_unsure(c, x, cm, cls))) || (!kw && lr_body_dsm_unsure(c, x, node)) ||
+      (!rm_or_un && lr_body_def_vis(c, par, n, node, sg) != BVIS_PUBLIC) ||
       (!sg && x->osg))
     return 1;
   if (sg) return 0;   /* (before the memo, which is of a node's instance side) */
@@ -6802,7 +6828,7 @@ static void lr_body_versions(Compiler *c) {
     char b[ELAB_FORM_NAME_CAP];
     if ((nt_kind(nt, id) != NK_DefNode && !word && call < 0) || !lr_body_version_of(c, par, id, &body, &cls, &sg)) continue;
     const char *nm = call >= 0 ? elab_call_form_name(nt, id, 0, b, sizeof b, NULL) : word ? lr_word_name(nt, id, 0, 1) : nt_str(nt, id, "name");
-    int ntgt = !word ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1) : (tgts[0] = cls, 1);
+    int ntgt = (!word && call != LR_REMOVE && call != LR_UNDEF) ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1) : (tgts[0] = cls, 1);
     int multi = ntgt > 1;
     ElabRec x = { c, r, .unplaced = 1, .body = body };
     /* (a definer call: each name it defines, public, as in a method body; a define_singleton_method's on the
@@ -6815,7 +6841,8 @@ static void lr_body_versions(Compiler *c) {
         const LrHist *h = lr_hist(r, tc, sg, nm, 0);
         for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
         for (int k = 0, wr = 0; !have && (nm = elab_call_form_name(nt, id, k, b, sizeof b, &wr)); k++)
-          lr_method(&x, tc, sg, nm, id, call == LR_DEFINE_METHOD ? LR_DEFINE_METHOD : wr ? LR_WRITER : LR_READER,
+          lr_method(&x, tc, sg, nm, id,
+                    call == LR_DEFINE_METHOD ? LR_DEFINE_METHOD : call == LR_REMOVE ? LR_REMOVE : call == LR_UNDEF ? LR_UNDEF : wr ? LR_WRITER : LR_READER,
                     BVIS_PUBLIC, cond, NULL);
         nm = elab_call_form_name(nt, id, 0, b, sizeof b, NULL);
       }
@@ -16603,7 +16630,9 @@ int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint
       int nv = elab_chain_versions(c, cls, sg, name, vs, 32);
       if (nv < 0) return -1;
       for (int i = 0; i < nv; i++)
-        if (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE && elab_version_vis(c, &vs[i]) < 0) return -1;
+        if ((vs[i].v->body && (vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF)) ||
+            (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE && elab_version_vis(c, &vs[i]) < 0))
+          return -1;
     }
   }
   int v = lr_vis_last(c, cls, name, sg, p, &d);

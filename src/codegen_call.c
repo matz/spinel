@@ -22448,6 +22448,46 @@ static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b) {
 }
 int emit_vis_cell_write(Compiler *c, int id, Buf *b) { return emit_vis_cell_writes(c, id, -1, b); }
 /* See codegen_call_arms.h. */
+int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr) {
+  CplanBodyRemove step;
+  if (!cplan_body_remove_step(c, id, 0, &step)) return 0;
+  if (expr) buf_puts(b, "({ ");
+  for (int k = 0; cplan_body_remove_step(c, id, k, &step); k++) {
+    const char *cn = step.cls >= 0 && class_ruby_name(c, step.cls)
+      ? class_ruby_name(c, step.cls)
+      : (step.cls >= 0 ? c->classes[step.cls].name : "");
+    if (!expr) emit_indent(b, indent);
+    buf_puts(b, "if (!(");
+    emit_cells_answer(c, &step.present, b);
+    buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
+    if (step.is_remove) {
+      buf_puts(b, "method '");
+      emit_c_escaped(b, step.name);
+      buf_puts(b, step.sg ? "' not defined in #<Class:" : "' not defined in ");
+      emit_c_escaped(b, cn);
+      buf_puts(b, step.sg ? ">\");" : "\");");
+    } else {
+      buf_puts(b, "undefined method '");
+      emit_c_escaped(b, step.name);
+      buf_puts(b, "' for class '");
+      emit_c_escaped(b, cn);
+      buf_puts(b, "'\");");
+    }
+    buf_puts(b, expr ? " " : "\n");
+    if (step.write_gvar) {
+      if (!expr) emit_indent(b, indent);
+      buf_printf(b, repr_slot_kind(c, step.write_gvar) == RK_BOXED ? "gv_%s = sp_box_int(%dLL);" : "gv_%s = %dLL;",
+                 step.write_gvar->name, step.write_val);
+      buf_puts(b, expr ? " " : "\n");
+    }
+  }
+  if (expr) {
+    Repr r = repr_of(c, id);
+    buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
+  }
+  return 1;
+}
+/* See codegen_call_arms.h. */
 void emit_presence_answer(Compiler *c, const CplanPresArm *a, Buf *b) {
   if (a->ans == PRA_CELLS) emit_cells_answer(c, &a->cells, b);
   else buf_printf(b, "%d", a->ans);

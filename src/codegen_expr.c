@@ -7677,6 +7677,13 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     return;
   }
   if (ty_k == NK_NextNode && emit_next_expr(c, id, b)) return;
+  if (ty_k == NK_UndefNode) {
+    if (!emit_body_remove_undef(c, id, b, 0, 1)) {
+      Repr r = repr_of(c, id);
+      buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil()" : "0");
+    }
+    return;
+  }
 
   unsupported(c, id, "expression");
 }

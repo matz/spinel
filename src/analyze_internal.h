@@ -372,6 +372,29 @@ int an_name_maker_free(Compiler *c, const char *name, unsigned how);
 int an_name_never_made(Compiler *c, const char *name);
 int an_native_defines_method(Compiler *c, const char *name);
 int an_user_recv_defines_method(Compiler *c, const char *name);
+int an_any_class_cmethod_at(Compiler *c, int id, const char *name);
+
+/* Compact data-driven typing rows for builtin / boxed call surfaces whose
+   return kind depends only on (name, argc, block/splat/feature guards). */
+enum {
+  APR_AC_ANY      = 127,
+  APR_NO_BLOCK    = 1u << 0,
+  APR_REQ_BLOCK   = 1u << 1,
+  APR_NO_SPLAT    = 1u << 2,
+  APR_NO_KWH      = 1u << 3,
+  APR_REQ_SOCKET  = 1u << 4,
+  APR_FEAT_TIME   = 1u << 5,
+  APR_NO_OWN_ARM  = 1u << 6,
+  APR_DIRECT      = 1u << 7
+};
+typedef struct {
+  const char *name;
+  signed char min_ac, max_ac;
+  unsigned char flags;
+  TyKind ret;
+} AnPolyRule;
+const AnPolyRule *an_poly_rule_find(Compiler *c, const AnPolyRule *rules, const char *name,
+                                    int argc, const int *argv, int has_blk);
 /* where the program's own method of a definer's name sits (an_user_method_kinds):
    the self a receiverless call of the name could reach it from */
 enum { UDM_CLASS_SELF = 1, UDM_INSTANCE_SELF = 2, UDM_ANY_SELF = 4 };

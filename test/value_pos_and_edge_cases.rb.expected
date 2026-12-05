@@ -1,0 +1,7 @@
+false
+[1]
+NilClass
+undefined method 'call' for nil
+nil,nil
+7,8
+:ok

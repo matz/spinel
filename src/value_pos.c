@@ -132,14 +132,14 @@ static VpStep vp_and(VpWalk *w, VpItem *cur) {
 }
 
 /* case/in: the in clauses and the else. Without an else CRuby raises
-   NoMatchingPatternError, which VP_CASE_IN_RAISE_NIL reads as a nil position. */
+   NoMatchingPatternError, so no nil position is yielded. */
 static VpStep vp_case_in(VpWalk *w, VpItem *cur) {
   const NodeTable *nt = w->nt;
   if (!(w->shapes & VPS_CASE_IN)) return VPSTEP_LEAF;
   int n = cur->node, d = cur->depth + 1, an = 0;
   const int *av = nt_arr(nt, n, "conditions", &an);
   int els = nt_ref(nt, n, "else_clause");
-  if (els >= 0 || (w->flags & VP_CASE_IN_RAISE_NIL)) vp_push(w, els, n, an, d, 0);
+  if (els >= 0) vp_push(w, els, n, an, d, 0);
   for (int i = an - 1; i >= 0; i--) vp_push(w, av[i], n, i, d, 0);
   return VPSTEP_EXPANDED;
 }

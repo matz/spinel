@@ -11557,7 +11557,7 @@ static int call_may_reach_user_method(Compiler *c, int w, const char *wn) {
 /* The value arms value_arm_is follows and yu_collect lists: parentheses,
    statement lists, `if`, `unless` and `else`, and both operands of `||` and
    `&&`. */
-enum { YU_ARMS = VP_AND_LEFT | VPS_IF | VPS_UNLESS | VPS_LOGIC };
+enum { YU_ARMS = VP_AND_LEFT | VPS_ALL };
 
 /* Whether `v` answers the value of `node` itself: `v` is `node`, or a
    parenthesized, conditional, `&&`/`||` or statement-list expression one of

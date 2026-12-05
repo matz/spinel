@@ -2468,7 +2468,7 @@ static int alias_read_kind(NodeKind k) {
          k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || k == NK_ConstantReadNode;
 }
 
-enum { VL_NIL = 1, VL_NARROW = 2 };
+enum { VL_NIL = 1 };
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts);
 static int method_has_other_body(Compiler *c, int mi);
 int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap);
@@ -5861,7 +5861,7 @@ static void widen_named_hash_literals(Compiler *c, int recv, TyKind want) {
     if (!wn || !sp_streq(gv ? comp_resolve_gvar(c, wn + 1) : wn, gv ? gn : nm)) continue;
     if (!gv && cs && comp_const_at(c, w) != cs) continue;
     int v = nt_ref(nt, w, "value"), one;
-    if (vp_one(nt, v, VPS_BEGIN_PLAIN, &one) == VP1_NODE) v = one;
+    if (vp_one(nt, v, VPS_ALL, &one) == VP1_NODE) v = one;
     widen_value_hash_literals(c, v, want);
   }
 }
@@ -5963,7 +5963,7 @@ static int fold_const_path_hash_evidence(Compiler *c, int recv, TyKind kt, TyKin
     for (int w = const_writes_head(c, keys[i]); w >= 0; w = const_writes_next(c, w)) {
       int v = nt_ref(c->nt, w, "value"), one;
       if (v < 0) continue;
-      if (vp_one(c->nt, v, VPS_BEGIN_PLAIN, &one) == VP1_NODE) v = one;
+      if (vp_one(c->nt, v, VPS_ALL, &one) == VP1_NODE) v = one;
       widen_value_hash_literals(c, v, now);
     }
     changed = 1;
@@ -9033,7 +9033,7 @@ static void mark_body_self(const NodeTable *nt, int id, int owner, int *body_sel
 /* The edges value_handed_on climbs: the conditionals, `||` and `&&` (both
    sides), and a begin with its rescue clauses. A begin's body beside an else
    is climbed too: the answer errs on the side of handing a class on. */
-enum { HANDED_CLIMB = VPS_IF | VPS_UNLESS | VPS_CASE | VPS_CASE_IN | VPS_LOGIC | VPS_BEGIN | VP_AND_LEFT | VP_BEGIN_BOTH };
+enum { HANDED_CLIMB = VPS_ALL | VP_AND_LEFT | VP_BEGIN_BOTH };
 
 /* Is the value of node `u` handed on -- stored, passed, returned -- rather
    than only consumed where it stands? Consumed: the receiver of a call that
@@ -10648,11 +10648,7 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
    `unless` or `case`. Answers the new count, or -1 when a path has no
    such expression (an arm left out answers nil) or out[] is full. */
 /* With VL_NIL, a path that answers nil (an arm left out, an empty body, a
-   bare `return`) adds no expression instead of answering -1. VL_NARROW keeps
-   the walk to the shapes it began with, parentheses, sequences, `if`, `unless`,
-   `case` and a tail `return`: a caller that has to see exactly those asks for
-   it. Every other shape the iterator knows is looked through, one per
-   commit, each with the program it changes. */
+   bare `return`) adds no expression instead of answering -1. */
 typedef struct {
   const NodeTable *nt;
   int *out;
@@ -10680,9 +10676,7 @@ static int value_leaf_collect(const VpLeaf *leaf, void *ud) {
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts) {
   if (nout < 0) return -1;
   ValueLeaves v = { c->nt, out, nout, cap, (opts & VL_NIL) != 0 };
-  unsigned shapes = VPS_IF | VPS_UNLESS | VPS_CASE;
-  if (!(opts & VL_NARROW)) shapes |= VPS_BEGIN | VPS_CASE_IN | VPS_LOGIC | VPS_RESCUE_MOD;
-  for_each_value_position(c->nt, n, VP_FOLLOW_RETURN | shapes, value_leaf_collect, &v);
+  for_each_value_position(c->nt, n, VP_FOLLOW_RETURN | VPS_ALL, value_leaf_collect, &v);
   return v.nout;
 }
 static int value_leaves(Compiler *c, int n, int *out, int nout, int cap) {
@@ -10715,11 +10709,6 @@ int method_value_leaves(Compiler *c, int mi, int *out, int cap) {
    value the method may answer, beside a nil. */
 int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap) {
   return method_value_leaves_ex(c, mi, out, cap, VL_NIL);
-}
-/* The same on the narrow shapes (VL_NARROW), for the caller whose answer a
-   wider walk would turn into a refusal in the default build. */
-int method_value_leaves_or_nil_narrow(Compiler *c, int mi, int *out, int cap) {
-  return method_value_leaves_ex(c, mi, out, cap, VL_NIL | VL_NARROW);
 }
 
 /* Is local `name` of method mi, read as a value, always a `super` that
@@ -11905,7 +11894,9 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
   if (is_fresh_array(c, v)) return pinned && !apply;
   /* a conditional or a sequence: each array an arm can answer
      (`(b.empty? ? [2.5] : b) << :k`) */
-  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_ParenthesesNode) {
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+      k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_OrNode || k == NK_AndNode ||
+      k == NK_ParenthesesNode) {
     int bl[16];
     int n = value_leaves_ex(c, v, bl, 0, 16, VL_NIL), ch = 0;
     if (n <= 0 || (n == 1 && bl[0] == v)) return 0;
@@ -14099,7 +14090,7 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
     }
     for (int q = 0; q < n; q++) {
       int *leaves = cext_walk_values(c);
-      int count = value_leaves_ex(c, c->scopes[targets[q]].body, leaves, 0, nt->count, VL_NARROW);
+      int count = value_leaves(c, c->scopes[targets[q]].body, leaves, 0, nt->count);
       for (int j = 0; j < count; j++) changed |= cext_widen_containers(c, leaves[j], seen);
       free(leaves);
     }
@@ -14139,13 +14130,11 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
     for (int j = 0; j < literals.count; j++) changed |= cext_widen_containers(c, literals.items[j], seen);
     free_container_literals(&literals);
   } else if (kind == NK_StatementsNode || kind == NK_IfNode || kind == NK_UnlessNode ||
-             kind == NK_BeginNode || kind == NK_LocalVariableWriteNode || kind == NK_ReturnNode) {
+             kind == NK_CaseNode || kind == NK_CaseMatchNode || kind == NK_BeginNode ||
+             kind == NK_RescueModifierNode || kind == NK_OrNode || kind == NK_AndNode ||
+             kind == NK_LocalVariableWriteNode || kind == NK_ReturnNode) {
     int *leaves = cext_walk_values(c);
-    /* the narrow shapes (VL_NARROW), as before the iterator: a begin's
-       String read through here was demanded as a handle under a begin
-       whose own slot stays a const char *, and the tail's value was
-       dropped (test/cext/send-test, rb_eval_string's `begin ... end`) */
-    int count = value_leaves_ex(c, v, leaves, 0, nt->count, VL_NARROW);
+    int count = value_leaves(c, v, leaves, 0, nt->count);
     for (int j = 0; j < count; j++) if (leaves[j] != v)
       changed |= cext_widen_containers(c, leaves[j], seen);
     free(leaves);
@@ -26171,6 +26160,14 @@ static TyKind irt_returns_hash(Compiler *c, int s, const IrtCtx *x, int *boxed) 
    the trusted case). Anything not followed, or too deep, may be. A value
    not typed yet is taken as none for now: the next round asks again. */
 static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, int depth);
+static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth);
+typedef struct { Compiler *c; TyKind seed; int root, depth; } ArrBoxWalk;
+static int arr_box_other_leaf(const VpLeaf *lf, void *ud) {
+  ArrBoxWalk *w = ud;
+  if (lf->kind == VPK_NIL) return 0;
+  if (lf->kind != VPK_EXPR || lf->node == w->root) return 1;
+  return arr_box_other_form(w->c, lf->node, w->seed, w->depth + 1);
+}
 static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
@@ -26179,22 +26176,12 @@ static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
   if (ty_is_array(t)) return t != seed;
   if (t != TY_POLY) return 0;
   switch (nt_kind(nt, v)) {
-  case NK_ParenthesesNode: case NK_StatementsNode: {
-    int body = nt_kind(nt, v) == NK_ParenthesesNode ? nt_ref(nt, v, "body") : v;
-    if (body < 0) return 0;
-    if (nt_kind(nt, body) != NK_StatementsNode) return arr_box_other_form(c, body, seed, depth + 1);
-    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-    return bn > 0 && arr_box_other_form(c, bb[bn - 1], seed, depth + 1);
+  case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
+  case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
+  case NK_OrNode: case NK_AndNode: {
+    ArrBoxWalk w = { c, seed, v, depth };
+    return for_each_value_position(nt, v, VPS_ALL | VP_AND_LEFT, arr_box_other_leaf, &w);
   }
-  case NK_IfNode: case NK_UnlessNode: {
-    int els = nt_ref(nt, v, nt_kind(nt, v) == NK_IfNode ? "subsequent" : "else_clause");
-    if (els >= 0 && nt_kind(nt, els) == NK_ElseNode) els = nt_ref(nt, els, "statements");
-    return arr_box_other_form(c, nt_ref(nt, v, "statements"), seed, depth + 1) ||
-           arr_box_other_form(c, els, seed, depth + 1);
-  }
-  case NK_OrNode: case NK_AndNode:
-    return arr_box_other_form(c, nt_ref(nt, v, "left"), seed, depth + 1) ||
-           arr_box_other_form(c, nt_ref(nt, v, "right"), seed, depth + 1);
   case NK_LocalVariableReadNode: {
     Scope *sc = comp_scope_of(c, v);
     const char *nm = nt_str(nt, v, "name");
@@ -26254,10 +26241,17 @@ static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
       if (m->yields || m->is_proc_form) return 1;
       int last = scope_body_last(c, tg[i]);
       if (last < 0 || arr_box_other_form(c, last, seed, depth + 1)) return 1;
-      NT_FOREACH_KIND(nt, NK_ReturnNode, r) {
-        if (comp_scope_of(c, r) != m) continue;
-        int rn; const int *rv = nt_call_args(nt, r, &rn);
-        if (rn != 1 || arr_box_other_form(c, rv[0], seed, depth + 1)) return 1;
+      if (comp_scope_index_is_frozen()) {
+        for (int r = comp_ret_first(c, tg[i]); r >= 0; r = comp_ret_next(c, r)) {
+          int rn; const int *rv = nt_call_args(nt, r, &rn);
+          if (rn != 1 || arr_box_other_form(c, rv[0], seed, depth + 1)) return 1;
+        }
+      } else {
+        NT_FOREACH_KIND(nt, NK_ReturnNode, r) {
+          if (comp_scope_of(c, r) != m) continue;
+          int rn; const int *rv = nt_call_args(nt, r, &rn);
+          if (rn != 1 || arr_box_other_form(c, rv[0], seed, depth + 1)) return 1;
+        }
       }
     }
     return 0;

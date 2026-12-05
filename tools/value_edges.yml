@@ -76,7 +76,7 @@ nodes:
   BeginNode:         {role: hand, value: [statements, rescue_clause, else_clause], skip: [ensure_clause]}
   # the left side only under VP_AND_LEFT
   AndNode:           {role: hand, value: [left, right]}
-  # without an else CRuby raises NoMatchingPatternError: VP_CASE_IN_RAISE_NIL
+  # without an else CRuby raises NoMatchingPatternError (no nil position)
   CaseMatchNode:     {role: hand, value: [conditions.*, else_clause], skip: [predicate]}
   # the jump flags: a single argument is the value that leaves
   ReturnNode:        {role: hand, up: climb, value: [arguments]}

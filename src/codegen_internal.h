@@ -351,8 +351,6 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b);
 void strh_elem_handle_text(Compiler *c, int v, Buf *b);
 int strh_elem_slot(Compiler *c, int v);
 int one_str_elem_call(Compiler *c, int v, TyKind rt);
-/* one representation: a block parameter bound to a typed String Array's element is the handle (codegen_fold.c) */
-int one_elem_is_handle(const char *k, TyKind et);
 /* ...and boxed: the element's own box (a handle box under the mode, which keeps
    the String's identity where a box of its bytes made a second object) */
 #define ONE_SA_BOX ("SP_SEBOX(_sa->data[_si])")

@@ -2406,7 +2406,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
      writer is handed its handle, not a copy of its bytes, and where
      the value is taken as the handle it is that handle (hv) */
   Repr hr = repr_of(c, id);
-  int shr = user_assign_handle(c, id), hv = shr && hr.handle;
+  int shr = user_assign_handle(c, id), sv_h = (at == TY_STRING), hv = sv_h && hr.handle;
   if (simple) {
     buf_puts(b, "({ (void)(");
     emit_setter_call_for_effect(c, id, shr, b);
@@ -2434,7 +2434,6 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       char svn[32]; snprintf(svn, sizeof svn, "__sv%d", ++g_tmp);
       LocalVar *lv = scope_local_intern(esc, svn);
       lv_set_storage_type(lv, at);
-      lv->bytes_shadow = (at == TY_STRING && !shr);
       /* the temporary holds the argument's value, nil included: an
          Integer one that can be nil (`r.x = h[k]&.to_i`) keeps the
          slot's nil, or the setter's -2^63 check reads it as -2^63 */
@@ -2455,14 +2454,14 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       /* a temporary that can hold nil takes the argument's oint form */
       int sv_oint = slot_is_oint(lv);
       { Buf *sv_pre = g_pre; g_pre = &apre;
-        if (shr) emit_strbuf_handle_of(c, saved0, &aval);
+        if (sv_h) emit_strbuf_handle_of(c, saved0, &aval);
         else if (sv_oint) emit_oint_expr(c, saved0, at, &aval);
         else emit_one_arg(c, saved0, 0, &aval);
         g_pre = sv_pre; }
       if (!g_pre) buf_puts(b, "({ ");
       buf_drain_to(&apre, decl);
       if (g_pre) emit_indent(g_pre, g_indent);
-      if (sv_oint) buf_puts(decl, oint_ctype(at)); else emit_ctype_h(c, at, shr, decl);
+      if (sv_oint) buf_puts(decl, oint_ctype(at)); else emit_ctype_h(c, at, sv_h, decl);
       buf_printf(decl, " lv_%s = %s; ", svn, aval.p ? aval.p : "0");
       free(aval.p);
       /* a poly temporary is an sp_RbVal, and its root is the RbVal
@@ -2470,7 +2469,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
          test has to come second, or the plain root reads the
          RbVal's tag word as an object pointer at the next mark */
       if (at == TY_POLY) buf_printf(decl, "SP_GC_ROOT_RBVAL(lv_%s); ", svn);
-      else if (shr || (needs_root(at) && !comp_ty_value_obj(c, at))) buf_printf(decl, "SP_GC_ROOT(lv_%s); ", svn);
+      else if (sv_h || (needs_root(at) && !comp_ty_value_obj(c, at))) buf_printf(decl, "SP_GC_ROOT(lv_%s); ", svn);
       if (g_pre) { buf_puts(g_pre, "\n"); buf_puts(b, "({ "); }
       /* (a swap the table undoes: the load record places the read and is
          not built again, as it was for every such setter) */
@@ -2482,7 +2481,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       nt_node_restore_arr((NodeTable *)nt, argsn, "arguments", held, held_n);
       /* the assignment's value is the argument as written, nil
          included: its oint where the consumer takes one */
-      if (shr && !hv) {
+      if (sv_h && !hv) {
         char sref[40]; snprintf(sref, sizeof sref, "lv_%s", svn);
         emit_strbuf_node_read(c, id, sref, b);   /* the handle's read */
       }

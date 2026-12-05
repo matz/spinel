@@ -458,8 +458,6 @@ typedef struct {
                        values a block answers, left untyped by widen_block_key_cmp_params:
                        the runtime hands it any class, so the body-usage inferences leave
                        it alone and the method backstop boxes it after the fixpoint */
-  unsigned char bytes_shadow; /* (codegen) temporary const char * shadow variable is active for
-                       this local, suppressing handle-slot storage while emitting its body */
   int owner;        /* the scope that holds the slot (Scope.idx), -1 for a global
                        or a constant: the owner its writes move (comp_touch_scope) */
   int *ctr_sites, nctr_sites;  /* (#10930) the allocation sites (indices

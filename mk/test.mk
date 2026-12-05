@@ -11,7 +11,7 @@ endif
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
 # the rbs C parser is fetched; without it the annotations are comments.
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: needs-rbs-parser' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: needs-rbs-parser',test),$(TESTS))
 endif
 # Mode-incompatible: int_overflow_raises pins raise-mode semantics; under
 # --int-overflow=promote the same code auto-promotes and output diverges.
@@ -103,7 +103,7 @@ endif
 # printed hash value, a 64-bit FFI width) says so in its first line and is
 # not run there. `make CC='cc -m32'` on a 64-bit host is such a target.
 ifeq ($(SPINEL_INT_BITS),32)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: int64' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: int64',test),$(TESTS))
 endif
 # Host-incompatible: io_winsize_set sets a size on a /dev/ptmx master, which
 # Linux accepts; macOS takes a size on the pty's slave only, so TIOCSWINSZ on
@@ -119,7 +119,7 @@ endif
 # a test runs on Linux alone; master's Linux jobs and the ryzen9 lanes are
 # its check.
 ifneq ($(shell uname -s),Linux)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: linux' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: linux',test),$(TESTS))
 endif
 # A platform that cannot give some tests their subject lists them in
 # TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
@@ -154,7 +154,7 @@ TESTS := $(call shard_pick,$(TESTS))
 # (tools/os_sensitive.re). The match is the shell's: `grep -l` over the glob, not over TESTS,
 # whose names as one argument were once too long for a single `sh -c` (see above).
 ifneq ($(TEST_ALWAYS),)
-ALWAYS_PICK := $(shell grep -lEf $(TEST_ALWAYS) test/*.rb) $(wildcard test/tools_*.rb)
+ALWAYS_PICK := $(call rb_grep,-lEf $(TEST_ALWAYS),test) $(wildcard test/tools_*.rb)
 TESTS := $(sort $(TESTS) $(filter $(ALWAYS_PICK),$(SHARD_ALL)))
 endif
 # A slice that comes out empty from a non-empty corpus means the pick
@@ -191,13 +191,13 @@ PKG_TESTS := $(filter-out $(PKG_ONDEMAND_TESTS),$(PKG_TESTS))
 # same probe, and `require "openssl"` is then an unsatisfiable require.
 ifneq ($(OPENSSL_AVAILABLE),yes)
 PKG_TESTS := $(filter-out packages/openssl/test/%.rb \
-               $(shell grep -lE '^require .(openssl|net/https).' packages/*/test/*.rb),$(PKG_TESTS))
+               $(call rb_grep,-lE '^require .(openssl|net/https).',packages/*/test),$(PKG_TESTS))
 endif
 ifneq ($(FFI_AVAILABLE),yes)
 PKG_TESTS := $(filter-out packages/ffi/test/%.rb packages/fiddle/test/%.rb,$(PKG_TESTS))
 endif
 ifeq ($(SPINEL_INT_BITS),32)   # the same first-line marker as test/*.rb
-PKG_TESTS := $(filter-out $(shell grep -l '^\# spinel: int64' packages/*/test/*.rb),$(PKG_TESTS))
+PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: int64',packages/*/test),$(PKG_TESTS))
 endif
 # sqlite3's tests need its extension, built only where libsqlite3 is
 ifneq ($(SQLITE3_AVAILABLE),yes)
@@ -370,7 +370,7 @@ re-lit-test: $(SPINEL)
 # refused as a copy of a shared String answer as CRuby there, and are in
 # the corpus.
 SHARE_TESTS = $(wildcard test/share/*.rb test/share_strings_*.rb) \
-               $(shell grep -l '^\# spinel: share$$' test/*.rb packages/*/test/*.rb)
+               $(call rb_grep,-l '^\# spinel: share$$',test packages/*/test)
 # test/share_strings_copy_beside_alloc.rb runs at SPINEL_GC_STRESS=2 as
 # well: a copy its roots lost can still read right at level 1.
 ifneq ($(FFI_AVAILABLE),yes)
@@ -514,8 +514,8 @@ test-corpus-results: $(TEST_TARGETS) $(PKG_TEST_TARGETS)
 test-corpus-summary: test-corpus-results
 	@if [ -z "$(TIMEOUT_BIN)" ]; then echo "Note: no 'timeout' command found; running without time limits."; fi
 	@if [ -t 1 ]; then printf '\n'; fi
-	@count_stamps() { printf '%s\0' "$(TEST_RESULT_DIR)"/*.ok | \
-	  xargs -0 grep -hm 1 "$$1" 2>/dev/null | wc -l; }; \
+	@count_stamps() { find "$(TEST_RESULT_DIR)" -maxdepth 1 -name '*.ok' -type f -exec \
+	  grep -hm 1 "$$1" {} + 2>/dev/null | wc -l; }; \
 	pass=$$(count_stamps '^PASS'); fail=$$(count_stamps '^FAIL'); err=$$(count_stamps '^ERR'); \
 	if [ $$pass -eq 0 ] || [ $$fail -ne 0 ] || [ $$err -ne 0 ]; then \
 		for f in "$(TEST_RESULT_DIR)"/*.ok; do \
@@ -963,7 +963,7 @@ test-run: decisions-test
 # kind changes some program's C when it is denied: a key that gates nothing
 # would be named by no bisect. A key holds the whole of a long name.
 # Each kind also has its row in the table in tools/README.md.
-DECISION_TESTS = $(shell grep -l '^\# spinel: decisions$$' test/*.rb test/fixtures/decisions/*.rb)
+DECISION_TESTS = $(call rb_grep,-l '^\# spinel: decisions$$',test test/fixtures/decisions)
 DECISION_KINDS = aon-get case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root nn-inb nn-read no-alloc \
                  pd-hoist pow-int push-slot root-context root-elide root-frame strbuf-raw
 decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
@@ -1146,8 +1146,8 @@ reach-test: $(SPINEL) $(SP_RT_LIB)
 link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@ok=1; tmp=$$(mktemp -d /tmp/spinel-linknames.XXXXXX); t=test/link-names/regexp_program.rb; \
 	for a in $(SP_RT_LIB) $(SP_RT_MT_LIB); do \
-	  s=$$(nm -gP --defined-only "$$a") || { echo "link-names-test: FAIL (nm could not read $$a)"; ok=0; continue; }; \
-	  n=$$(echo "$$s" | awk '$$1 ~ /^_?mrb_/ { print $$1 }' | sort -u); \
+	  s=$$(nm -gP "$$a") || { echo "link-names-test: FAIL (nm could not read $$a)"; ok=0; continue; }; \
+	  n=$$(echo "$$s" | awk '$$1 ~ /^_?mrb_/ && $$2 != "U" { print $$1 }' | sort -u); \
 	  [ -z "$$n" ] || { echo "link-names-test: FAIL ($$a defines mruby names: $$(echo $$n | tr '\n' ' '))"; ok=0; }; \
 	done; \
 	$(CC) -c test/link-names/foreign_mrb.c -o "$$tmp/foreign_mrb.o" || ok=0; \
@@ -1556,7 +1556,7 @@ gc-phases-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 # promote_* program is compiled in the mode its answer is defined in. Each
 # program runs in tools/gc_stress_one.sh, one per core: one after another,
 # the 280 of them were the gate's last leg running alone.
-GC_STRESS_TESTS = $(shell grep -l '^\# spinel: gc-stress$$' test/*.rb)
+GC_STRESS_TESTS = $(call rb_grep,-l '^\# spinel: gc-stress$$',test)
 gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-gcstress.XXXXXX); ok=1; \
 	if $(CC) -O1 -w -Ilib test/gc-stress/lost.c $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/lost" 2>"$$tmp/cc.err"; then \
@@ -1640,7 +1640,7 @@ no-alloc-report-test: $(SPINEL)
 	  $(CC) $(COPT) -w -c -DSP_NO_ALLOC_REPORT -Ilib -Ilib/regexp "$$tmp/t.c" -o "$$tmp/t.o" 2>"$$tmp/t.err" || { echo "no-alloc-report-test: FAIL (TU compile)"; head -5 "$$tmp/t.err"; ok=0; }; \
 	  [ $$ok -eq 1 ] && nm "$$tmp/t.o" | grep -q 'sp_alloc_report' && { echo "no-alloc-report-test: FAIL (TU references the reporter)"; ok=0; }; \
 	  $(CC) $(COPT) -w -c -DSP_NO_ALLOC_REPORT -Ilib -Ilib/regexp lib/sp_alloc.c -o "$$tmp/a.o" 2>"$$tmp/a.err" || { echo "no-alloc-report-test: FAIL (sp_alloc.c compile)"; head -5 "$$tmp/a.err"; ok=0; }; \
-	  [ $$ok -eq 1 ] && nm "$$tmp/a.o" | grep -q 'sp_alloc_report\|sp_alloc_stats' && { echo "no-alloc-report-test: FAIL (sp_alloc.c still defines the reporter)"; nm "$$tmp/a.o" | grep 'sp_alloc_report\|sp_alloc_stats' | head -3; ok=0; }; \
+	  [ $$ok -eq 1 ] && nm "$$tmp/a.o" | grep -qE 'sp_alloc_report|sp_alloc_stats' && { echo "no-alloc-report-test: FAIL (sp_alloc.c still defines the reporter)"; nm "$$tmp/a.o" | grep -E 'sp_alloc_report|sp_alloc_stats' | head -3; ok=0; }; \
 	fi; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "no-alloc-report-test: pass"; else exit 1; fi
 
@@ -1824,7 +1824,7 @@ threaded-render-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "threaded-render-test: pass"; else exit 1; fi
 
-GC_MINOR_TESTS := $(shell grep -l '^\# spinel: gc-minor$$' test/*.rb test/share/*.rb)
+GC_MINOR_TESTS := $(call rb_grep,-l '^\# spinel: gc-minor$$',test test/share)
 
 # Each program runs with the minor mark off and on and must answer the same;
 # then once more under the generational verifier with stress on (every
@@ -1909,9 +1909,9 @@ build/gc-minor-results/never_young_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(S
 	$(SPINEL) test/gc_minor_never_young_store.rb --no-line-map -c -o "$$tmp/ny.c" >/dev/null 2>&1; \
 	sed -n '/^[^ ].* sp_Node_initialize(.*) {$$/,/^}$$/p' "$$tmp/ny.c" > "$$tmp/ny.init"; \
 	sed -n '/^[^ ].* sp_grow(.*) {$$/,/^}$$/p' "$$tmp/ny.c" > "$$tmp/ny.grow"; \
-	if [ ! -s "$$tmp/ny.init" ] || grep -E '= NULL;' "$$tmp/ny.init" | grep -q 'sp_gc_wb\|SP_WBO'; then \
+	if [ ! -s "$$tmp/ny.init" ] || grep -E '= NULL;' "$$tmp/ny.init" | grep -qE 'sp_gc_wb|SP_WBO'; then \
 	  echo "gc-minor-test: FAIL (a store of nil took a barrier: nil is no object)"; ok=0; fi; \
-	if ! grep -q '_o\.s);' "$$tmp/ny.init" || grep '_o\.s);' "$$tmp/ny.init" | grep -q 'sp_gc_wb\|SP_WBO'; then \
+	if ! grep -q '_o\.s);' "$$tmp/ny.init" || grep '_o\.s);' "$$tmp/ny.init" | grep -qE 'sp_gc_wb|SP_WBO'; then \
 	  echo "gc-minor-test: FAIL (a store of a literal's handle took a barrier: it is a static object)"; ok=0; fi; \
 	if [ "$$(grep -c sp_gc_wb "$$tmp/ny.grow")" != 3 ]; then \
 	  echo "gc-minor-test: FAIL (a store of a fresh object or string lost its barrier)"; ok=0; fi; \
@@ -1980,7 +1980,7 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	for f in "required_lib.rb:$${l3}in .Lib#inner'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .Lib#boom'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .Lib.go'" "required_main.rb:\([0-9]*:\)\{0,1\}in .Top#run'" "required_lib.rb:$${l17}in .lib_inner'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .lib_outer'" "required_main.rb:\([0-9]*:\)\{0,1\}in .entry_run'"; do \
 	  grep -q "$$f" "$$tmp/rq.out" || { echo "backtrace-test: FAIL (#7658: no frame $$f)"; cat "$$tmp/rq.out"; ok=0; }; \
 	done; \
-	grep -q "required_main.rb:\([0-9]*:\)\{0,1\}in .\(Lib\|lib_\)" "$$tmp/rq.out" && { echo "backtrace-test: FAIL (#7658: a Lib frame names the entry script)"; cat "$$tmp/rq.out"; ok=0; }; \
+	grep -qE "required_main.rb:([0-9]*:)?in .(Lib|lib_)" "$$tmp/rq.out" && { echo "backtrace-test: FAIL (#7658: a Lib frame names the entry script)"; cat "$$tmp/rq.out"; ok=0; }; \
 	case "$$(uname -s)" in Linux|Darwin) \
 	  $(SPINEL) --debug --no-inline-hot test/backtrace/block_frames.rb -o "$$tmp/bf" >/dev/null 2>&1 || \
 	    { echo "backtrace-test: FAIL (compile block_frames)"; ok=0; }; \
@@ -2009,7 +2009,7 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	  { echo "backtrace-test: FAIL (-g: no Spike.inner frame)"; cat "$$tmp/cs.out"; ok=0; }; \
 	[ -z "$$(uniq -d "$$tmp/cs.out")" ] || \
 	  { echo "backtrace-test: FAIL (-g: one frame named twice in a row, again for its cold piece)"; cat "$$tmp/cs.out"; ok=0; }; \
-	grep -q "in .[^']*[.]\(cold\|part\|isra\|constprop\)" "$$tmp/cs.out" && \
+	grep -qE "in .[^']*[.](cold|part|isra|constprop)" "$$tmp/cs.out" && \
 	  { echo "backtrace-test: FAIL (-g: a frame keeps the C compiler's clone suffix)"; cat "$$tmp/cs.out"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "backtrace-test: pass"; else exit 1; fi
@@ -2664,7 +2664,7 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	strict_rbs_ok) \
 	$(SPINEL) test/rbs-seed/strict_rbs_ok.rb --rbs test/rbs-seed/sig --strict-rbs \
 	  -c --no-line-map -o "$$tmp/sro.c" 2>"$$tmp/sro.err"; \
-	if grep -q "warning:.*RBS\|warning: --rbs" "$$tmp/sro.err"; then echo "rbs-seed-test: FAIL (strict_rbs_ok dropped an annotation)"; cat "$$tmp/sro.err"; ok=0; fi; \
+	if grep -qE "warning:.*RBS|warning: --rbs" "$$tmp/sro.err"; then echo "rbs-seed-test: FAIL (strict_rbs_ok dropped an annotation)"; cat "$$tmp/sro.err"; ok=0; fi; \
 	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/sro.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/sro" 2>"$$tmp/sro.cc"; then \
 	  "$$tmp/sro" > "$$tmp/sro.out" 2>/dev/null && \
 	  cmp -s "$$tmp/sro.out" test/rbs-seed/strict_rbs_ok.expected || { echo "rbs-seed-test: FAIL (strict_rbs_ok output mismatch)"; diff -u test/rbs-seed/strict_rbs_ok.expected "$$tmp/sro.out" || true; ok=0; }; \
@@ -3375,20 +3375,20 @@ if [ $$built -eq 0 ] && [ $$hit = 1 ]; then \
   if [ -t 1 ]; then printf .; fi; \
 elif [ $$built -eq 0 ]; then \
   if [ -f "$<.expected" ]; then \
-    LC_ALL=C sed 's/\r$$//' "$<.expected" >"$$exp.n"; \
+    $(STRIP_CR) "$<.expected" >"$$exp.n"; \
   else \
     $(TIMEOUT10) $(REF_RUBY) "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     ruby_rc=$$?; \
     if [ $$ruby_rc -ne 0 ] && [ "$(REF_RUBY)" != "ruby" ]; then \
       $(TIMEOUT10) ruby "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     fi; \
-    LC_ALL=C sed 's/\r$$//' "$$exp" >"$$exp.n"; \
+    $(STRIP_CR) "$$exp" >"$$exp.n"; \
   fi; \
   $(TIMEOUT10) "$$bin" $$args <"$$stdinf" >"$$act" 2>"$$acterr"; run_rc=$$?; \
-  LC_ALL=C sed 's/\r$$//' "$$act" >"$$act.n"; \
-  LC_ALL=C sed 's/\r$$//' "$$acterr" >"$$acterr.n"; \
+  $(STRIP_CR) "$$act" >"$$act.n"; \
+  $(STRIP_CR) "$$acterr" >"$$acterr.n"; \
   if [ -f "$<.err.expected" ]; then \
-    LC_ALL=C sed 's/\r$$//' "$<.err.expected" >"$$experr.n"; \
+    $(STRIP_CR) "$<.err.expected" >"$$experr.n"; \
   else \
     : > "$$experr.n"; \
   fi; \
@@ -3458,7 +3458,7 @@ benchmark/%.rb.expected: benchmark/%.rb | $(SPINEL_TIMEOUT)
 	if [ $$rc -ne 0 ]; then \
 	  echo "regen-bench-expected: $< failed (rc=$$rc); skipping $@" >&2; rm -f $@.tmp; \
 	else \
-	  LC_ALL=C sed 's/\r$$//' $@.tmp > $@; rm -f $@.tmp; echo "regen $@"; \
+	  $(STRIP_CR) $@.tmp > $@; rm -f $@.tmp; echo "regen $@"; \
 	fi
 
 # Regenerate $@ from the reference Ruby (falling back to a system ruby); $1 is
@@ -3476,7 +3476,7 @@ fi; \
 if [ $$rc -ne 0 ]; then \
   echo "regen-expected: $< failed (rc=$$rc); skipping $@" >&2; rm -f $@.tmp; \
 else \
-  LC_ALL=C sed 's/\r$$//' $@.tmp > $@; rm -f $@.tmp; \
+  $(STRIP_CR) $@.tmp > $@; rm -f $@.tmp; \
 fi
 endef
 
@@ -3536,7 +3536,7 @@ bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	    fi; \
 	    if [ $$rc -eq 124 ]; then echo SKIP >"$$res"; \
 	    else $(TIMEOUT60) "$$bin" >"$$act" 2>"$$act.err"; run_rc=$$?; \
-	      LC_ALL=C sed "s/\r$$//" "$$exp" >"$$exp.n"; LC_ALL=C sed "s/\r$$//" "$$act" >"$$act.n"; \
+	      $(STRIP_CR) "$$exp" >"$$exp.n"; $(STRIP_CR) "$$act" >"$$act.n"; \
 	      if [ $$rc -eq 0 ] && [ $$run_rc -eq 0 ] && cmp -s "$$exp.n" "$$act.n"; then echo PASS >"$$res"; \
 	      else { echo FAIL; \
 	        if [ $$rc -ne 0 ]; then echo "Reference exit status: $$rc"; head -10 "$$exp.err"; fi; \

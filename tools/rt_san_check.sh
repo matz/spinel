@@ -89,7 +89,7 @@ if [ "${1-}" = "--one" ]; then
     # report on the program: it ends the run, which is then not checked.
     if ls "$d.$r.san".* > /dev/null 2>&1; then
       cat "$d.$r.san".* > "$d.$r.san"
-      if grep -q 'ERROR: AddressSanitizer: \|runtime error:' "$d.$r.san"; then
+      if grep -qE 'ERROR: AddressSanitizer: |runtime error:' "$d.$r.san"; then
         mv "$d.$r.san" "$d.$r.report"
       elif grep -q 'ERROR: AddressSanitizer failed' "$d.$r.san"; then
         echo "$r $f: $(grep -m1 'ERROR: AddressSanitizer failed' "$d.$r.san" | sed 's/^==[0-9]*==//')" > "$d.$r.sanfail"

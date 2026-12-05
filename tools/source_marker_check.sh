@@ -43,9 +43,9 @@ cmp -s got.txt want.txt || { diff want.txt got.txt; fail "the program's output c
 "$OLDPWD/$SPINEL" main.rb -S > out.c 2>/dev/null
 grep -q '^#line 1 "greeting.html.erb"' out.c || fail "no #line 1 greeting.html.erb"
 grep -q '^#line 2 "greeting.html.erb"' out.c || fail "no #line 2 greeting.html.erb"
-grep -q '^#line 7 "weird name.erb:7"\|^#line 3 "weird name.erb:7"' out.c || fail "a path with a colon splits at the last one"
+grep -qE '^#line 7 "weird name.erb:7"|^#line 3 "weird name.erb:7"' out.c || fail "a path with a colon splits at the last one"
 grep -q '^#line 2 "greeting.rb"' out.c || fail "lines before the first marker keep their place"
-grep -q 'nocolon\|"x.erb"\|^#line [0-9]* ""' out.c && fail "a malformed marker was taken"
+grep -qE 'nocolon|"x.erb"|^#line [0-9]* ""' out.c && fail "a malformed marker was taken"
 
 # Which file's `# spinel: defer-refusals` governs a line is the physical file's
 # own, whatever name a marker gives it: a marker in a deferring file keeps the

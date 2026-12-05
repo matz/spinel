@@ -75,7 +75,7 @@ done | xargs -0 -n 1 -P "$JOBS" sh -c '
   st=$?
   : > "$2/$key.ran"
   rm -f "$2/$key.c"
-  grep -q "runtime error:\|ERROR: AddressSanitizer" "$2/$key.log" && exit 0
+  grep -qE "runtime error:|ERROR: AddressSanitizer" "$2/$key.log" && exit 0
   kind=left
   [ "$st" -le 128 ] || kind=died
   [ "$st" -eq 0 ] || { echo "$st $f"; cat "$2/$key.log"; } > "$2/$key.$kind"

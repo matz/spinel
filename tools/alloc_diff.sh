@@ -48,7 +48,7 @@ i=0
 for p in "$@"; do i=$((i + 1)); printf '%06d:%s\n' "$i" "$p"; done | xargs -P "$JOBS" -I{} bash -c '
   k=${1%%:*}; p=${1#*:}; d=$4/b/$k; rec=$4/r/$k
   if [ -z "$ALLOC_DIFF_ALL" ]; then
-    w=$(grep -o -E "\b(Thread|Ractor|fork|spawn|rand|srand|Random|Time\.now|clock_gettime|sleep|Socket|popen|system|ENV)\b" "$p" | head -1)
+    w=$(grep -o -w -E "(Thread|Ractor|fork|spawn|rand|srand|Random|Time\.now|clock_gettime|sleep|Socket|popen|system|ENV)" "$p" | head -1)
     [ -n "$w" ] && { printf "S\t%s\tits source can run differently each time (%s)\n" "$p" "$w" > "$rec"; exit 0; }
   fi
   args=; [ -f "$p.args" ] && args=$(cat "$p.args")

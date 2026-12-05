@@ -148,7 +148,7 @@ wasm-rt: $(SP_RT_WASI_LIB) $(BUNDLED_NATIVE_WASI_OBJS) $(SP_RT_WASI_NOEXC_LIB) $
 # with `# spinel: wasm-c-noinline: FN...` (or `wasm-c-inline: FN...`) is
 # also emitted as C (-c), where each FN must (or must not) be SP_NOINLINE.
 WASMTIME ?= wasmtime
-WASM_TESTS = $(shell grep -l '^\# spinel: wasm$$' test/*.rb)
+WASM_TESTS = $(call rb_grep,-l '^\# spinel: wasm$$',test)
 # --exceptions=abort: programs built without exception handling and run with
 # the engine's exceptions off, which a module still holding one of their
 # instructions fails to load; a raise must trap with its message

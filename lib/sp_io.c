@@ -4166,7 +4166,15 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
 #if !defined(__APPLE__)
   if (so && set) fflush(stdout);
 #endif
+  /* a set of the open file's flags waits for a non-blocking read or write
+     of a handle that shares it (sp_io_nb_begin to sp_io_nb_end): cleared
+     between that call's set and its read(2) or write(2), the flag left it
+     blocked, and the other end's reader could be that same thread */
+  if (cmd == F_SETFL) sp_io_nb_lock();
   int r = fcntl(fileno(f->fp), (int)cmd, (long)arg);
+  int fe = errno;
+  if (cmd == F_SETFL) sp_io_nb_unlock();
+  errno = fe;
   if (r < 0) sp_file_raise_errno("fcntl", f->path ? f->path : "");
 #if defined(__APPLE__)
   if (so && set) sp_io_stdout_drain(sp_io_stdout());

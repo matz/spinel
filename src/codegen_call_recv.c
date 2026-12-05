@@ -20856,9 +20856,11 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
         if (splat) buf_printf(b, " sp_poly_with_kw_merge(_t%d, _t%d);", th, tv);
         else if (tk >= 0) buf_printf(b, " sp_SymPolyHash_set(_t%d, sp_poly_with_key(_t%d), _t%d);", th, tk, tv);
         else {
-          buf_printf(b, " sp_SymPolyHash_set(_t%d, sp_sym_intern(", th);
-          emit_str_literal(b, kn);
-          buf_printf(b, "), _t%d);", tv);
+          /* (by its byte length: a literal with a NUL in it names no member, as in CRuby) */
+          size_t kl = nt_str_len(nt, key, kk == NK_SymbolNode ? "value" : "content");
+          buf_printf(b, " sp_SymPolyHash_set(_t%d, sp_sym_intern_n(", th);
+          emit_str_literal_n(b, kn, kl, 0);
+          buf_printf(b, ", %zu), _t%d);", kl, tv);
         }
       }
       buf_printf(b, " sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_SYM_POLY_HASH)); })", tr, th);

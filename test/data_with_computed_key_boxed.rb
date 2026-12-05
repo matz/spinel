@@ -30,3 +30,19 @@ p list[0].with(tick(:key, :command) => tick(:value, "ordered"))
     puts "#{e.class}: #{e.message}"
   end
 end
+
+# a key names a member byte for byte: a String with a NUL after a member's
+# name is no member, whether the run computes it or the program writes it
+nul = "redirs\0x"
+list.each do |n|
+  begin
+    p n.with(nul => 1)
+  rescue ArgumentError => e
+    puts "#{e.class}: #{e.message.start_with?('unknown keyword')}"
+  end
+  begin
+    p n.with("command\0x" => 1)
+  rescue ArgumentError => e
+    puts "#{e.class}: #{e.message.start_with?('unknown keyword')}"
+  end
+end

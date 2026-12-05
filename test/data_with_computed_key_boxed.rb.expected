@@ -10,3 +10,7 @@ eval value
 ArgumentError: unknown keyword: :zz
 TypeError: nil is not a symbol nor a string
 TypeError: 42 is not a symbol nor a string
+ArgumentError: true
+ArgumentError: true
+ArgumentError: true
+ArgumentError: true

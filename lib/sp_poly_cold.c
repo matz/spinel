@@ -1609,7 +1609,7 @@ sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsi
       for (sp_int j = 0; j < nk && !f; j++) {
         sp_RbVal k, v;
         sp_poly_hash_pair(h, j, &k, &v);
-        f = strcmp(sp_kw_key_name(k), mem[i]) == 0;
+        f = sp_kw_key_names(sp_kw_key_name(k), mem[i]);
       }
       if (f) continue;
       if (len < sizeof buf) len += (size_t)snprintf(buf + len, sizeof buf - len, "%s:%s", cnt ? ", " : "", mem[i]);
@@ -1630,7 +1630,7 @@ sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsi
     const char *kn = sp_kw_key_name(k);
     int at = -1;
     sp_int idx = 0;
-    for (int i = 0; kn && i < n && at < 0; i++) if (strcmp(kn, mem[i]) == 0) at = i;
+    for (int i = 0; kn && i < n && at < 0; i++) if (sp_kw_key_names(kn, mem[i])) at = i;
     if (!kn) at = sp_kw_key_pos(k, n, &idx);
     if (at >= 0) {
       if (named) sp_PolyPolyHash_set(named, sp_box_sym(sp_sym_intern(mem[at])), v);

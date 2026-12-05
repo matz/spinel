@@ -1,0 +1,15 @@
+7
+7
+7
+[true, nil]
+nil
+[false, "kk"]
+{a: 1, b: 2}
+{"a" => 1}
+{"a" => 2}
+{"a" => 3, "b" => 5}
+true
+{a: 9, c: 2}
+{z: 2}
+0
+FrozenError

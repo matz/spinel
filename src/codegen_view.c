@@ -529,6 +529,7 @@ void view_nil_test_written(Compiler *c, int recv) {
 int view_push_nilnarrow(Compiler *c, int id, TyKind t) {
   int tok = view_open_mark(VK_NILNARROW, id, (int)t, NULL);
   view_stack[tok].c = c;
+  comp_touch_node(c, id);
   view_nodes++;
   return tok;
 }
@@ -554,6 +555,8 @@ static void view_close(int tok) {
   }
   if (view_stack[tok].kind == VK_TYPE)
     comp_set_ntype(view_stack[tok].c, view_stack[tok].id, (TyKind)view_stack[tok].saved);
+  else if (view_stack[tok].kind == VK_NILNARROW)
+    comp_touch_node(view_stack[tok].c, view_stack[tok].id);
   view_nodes--;
 }
 

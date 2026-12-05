@@ -36788,11 +36788,12 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     int k = const_node_class_index(c, r);
     if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) continue;
     if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
-    /* a name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a module,
-       Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches the hook,
-       as in CRuby */
+    /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
+       module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
+       the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
+       method called on a receiver is missing to its caller, and CRuby's dispatch hands it to method_missing */
     { const char *own = NULL;
-      if (core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own) > 0) continue; }
+      if (core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own) == 1) continue; }
     /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
        not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
        name is missing, and the rewrite is not undone, so the call waits for a later round) */

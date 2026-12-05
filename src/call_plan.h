@@ -2487,6 +2487,19 @@ int cplan_body_remove_step(Compiler *c, int id, int k, CplanBodyRemove *out);
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
+   module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)
+   extends `mod` unconditionally or has no guarded extend for `mod`, else
+   fills `out[0..min(n, cap))` (when `out != NULL`) with the distinct
+   `mixin_anc_cell` numbers whose OR decides whether `ci.is_a?(mod)` /
+   `mod === ci` holds at run time, and returns the exact total count `n`
+   (which may exceed `cap`). */
+int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap);
+/* Does class `ci` (or a superclass) statically or conditionally extend module
+   `mod` (including via a guarded conditional non-body `extend` / singleton
+   `prepend` whose runtime cell `cplan_extend_guard_cells` returns)? */
+int cplan_class_singleton_has_module(Compiler *c, int ci, int mod);
+int cplan_class_extends_any(Compiler *c, int ci);
 /* Whether an implied callback has a live definition in its version entry.
    The caller supplies its own fallback when there is no definition. */
 int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *out);

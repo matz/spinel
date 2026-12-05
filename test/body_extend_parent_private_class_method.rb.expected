@@ -1,0 +1,4 @@
+[false, NoMethodError, true, :p]
+[true, :ext, false, NoMethodError]
+[false, NoMethodError, true]
+[false, NoMethodError]

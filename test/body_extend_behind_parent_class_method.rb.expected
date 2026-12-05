@@ -1,0 +1,7 @@
+[false, NoMethodError, false, :d]
+private method 'tok' called for class E
+[true, :ext_tok, false, NoMethodError]
+[2, 1]
+[:ext_val, 1]
+[2, 1]
+[:ext_lvl, 1]

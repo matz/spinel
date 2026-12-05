@@ -536,6 +536,10 @@ int elab_singleton_made(Compiler *c, int cls, int at, const char *own);
    into a core class (Object, Kernel, Module, ...), or one into a receiver
    the record does not hold as a class */
 int elab_module_on_singleton_chain(Compiler *c, int cls);
+/* May module mod be on class host's singleton ancestor chain (core host
+   modules like Kernel/Object/Module/Class, an unresolved/dynamic singleton
+   mixin anywhere, or an extend/singleton prepend on host or a superclass)? */
+int elab_module_on_class_singleton_chain(Compiler *c, int host, int mod);
 /* What a reflection on class cls at call id (from the first statement of
    its window, elab_call_window) cannot answer as the load's end does: of
    `kinds`, each whose every contributor the record cannot prove ran for
@@ -714,6 +718,9 @@ int elab_body_call_version(Compiler *c, int call, int *cls, int *sg);
 /* Did a method-body include/prepend call get compiled with link-cell guards
    (lr_body_mixins + register_includes/register_prepends)? */
 int elab_body_mixin_guarded(Compiler *c, int call);
+/* Did a method-body `extend` call get compiled with class-side link-cell
+   guards (lr_body_extends + register_extends)? */
+int elab_body_extend_guarded(Compiler *c, int call);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
 /* The define_method call whose block makes self an object where node
    stands, with no class body, eval block (or the spliced value of one),

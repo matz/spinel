@@ -432,7 +432,7 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
     if (call < 0) return 1;
     if (cplan_block_value_ignored(c, call)) return 0;
     const char *cn = nt_str(nt, call, "name");
-    if (cn && sp_streq(cn, "tap")) {
+    if (cn && is_tap_name(cn)) {
       int tg[CPT_MAX], n = cplan_entries(c, call, tg, CPT_MAX);
       if (n == 0) return 0;
     }

@@ -4967,7 +4967,7 @@ int cplan_init_call_void(Compiler *c, int id) {
       (stamped ? cplan_method_vis(c, id, cls, nm, 0, NULL) : method_vis_for_caller(c, id, cls, nm)) != SP_VIS_PUBLIC)
     return 0;
   int si = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
-  return si > 0 && repr_method_ret_storage(&c->scopes[si]) == TY_VOID;
+  return si > 0 && repr_method_ret_ty(&c->scopes[si]) == TY_VOID;
 }
 /* Does construction id of class ci bind initm, the table's answer for want
    of a proof (cplan_hook_target), where the constructor cannot run the

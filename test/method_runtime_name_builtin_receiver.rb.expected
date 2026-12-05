@@ -1,0 +1,16 @@
+[[:opt, :n]]
+-1
+3
+[]
+2
+[:a]
+0
+6
+NameError
+1
+[[:req]]
+false
+true
+false
+false
+false

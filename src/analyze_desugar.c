@@ -12529,15 +12529,17 @@ static int desugar_dynamic_method_inner(Compiler *c) {
        `Token.from_request`) answers its own class methods, as its send does */
     int class_recv = rt == TY_CLASS ? dsend_class_recv(c, id, recv) : -1;
     if (class_recv >= 0) own_method = call_target(c, id, class_recv, "method", CT_CMETHOD, NULL) >= 0;
-    if ((cls < 0 && rt != TY_POLY && class_recv < 0) || (own_method && !bonly)) continue;
+    /* a typed builtin receiver (an Array, a String) answers its class's builtin methods, as a boxed one's arms do */
+    const char *tbcls = cls < 0 && rt != TY_POLY && class_recv < 0 && !ty_is_untyped(rt) ? builtin_class_of_type(rt) : NULL;
+    if ((cls < 0 && rt != TY_POLY && class_recv < 0 && !tbcls) || (own_method && !bonly)) continue;
     char **own = NULL;
     int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
     /* a boxed receiver may be a String or an Array as well as an object of the program: a builtin's method the
        program spells as a literal is an arm too (`r.method(:center)` with the name in a variable), as a send's
        candidates are. Not every builtin method, whose arms ran past what a site can hold. */
-    if (rt == TY_POLY && class_recv < 0 && !own_method) {
+    if ((rt == TY_POLY || tbcls) && class_recv < 0 && !own_method) {
       const char *held[16];
-      int nheld = dsend_poly_builtin_classes(c, held, 16), bcap = 0, nb = 0, cap = nown;
+      int nheld = tbcls ? (held[0] = tbcls, 1) : dsend_poly_builtin_classes(c, held, 16), bcap = 0, nb = 0, cap = nown;
       char **bn = NULL;
       ANameHash bseen, seen; memset(&bseen, 0, sizeof bseen); memset(&seen, 0, sizeof seen);
       for (int k = 0; k < nheld; k++) {

@@ -5557,6 +5557,83 @@ static int bp_method(Compiler *c, int mi, int *cut) {
   if (!own && memo && infer_memo_edits(c) == ed) { m->bp_edits = ed + 1; m->bp_bits = bits; }
   return bits;
 }
+/* Is pred true exactly when the block of method s is present (want 1:
+   `blk`, `block_given?`) or exactly when it is absent (want 0: `!blk`,
+   `blk.nil?`, `!block_given?`), xn the block parameter's name? */
+static int bp_guard_pred(const NodeTable *nt, int pred, const char *xn, int want) {
+  pred = pred >= 0 && nt_kind(nt, pred) == NK_ParenthesesNode ? nt_paren_single((NodeTable *)nt, pred) : pred;
+  if (pred < 0) return 0;
+  NodeKind k = nt_kind(nt, pred);
+  if (want && k == NK_LocalVariableReadNode) return xn && nt_str(nt, pred, "name") && sp_streq(nt_str(nt, pred, "name"), xn);
+  if (k != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, pred, "name");
+  int r = nt_ref(nt, pred, "receiver");
+  if (!nm || nt_ref(nt, pred, "arguments") >= 0 || nt_ref(nt, pred, "block") >= 0) return 0;
+  if (want) return r < 0 && sp_streq(nm, "block_given?");
+  if (sp_streq(nm, "!")) return bp_guard_pred(nt, r, xn, 1);
+  /* (`blk&.nil?` is nil for a nil blk, which is false: no test of absence) */
+  return sp_streq(nm, "nil?") && !nt_safe_nav(nt, pred) && r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && xn &&
+         nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), xn);
+}
+/* Does statement st of a method body leave the method when its block
+   (parameter xn) is nil: `return e unless blk`, `return e unless
+   block_given?`, `return e if blk.nil?` / `if !blk`, with no else? */
+static int bp_nil_guard_stmt(const NodeTable *nt, int st, const char *xn) {
+  NodeKind k = nt_kind(nt, st);
+  if ((k != NK_UnlessNode && k != NK_IfNode) || nt_ref(nt, st, k == NK_IfNode ? "subsequent" : "else_clause") >= 0) return 0;
+  if (!bp_guard_pred(nt, nt_ref(nt, st, "predicate"), xn, k == NK_UnlessNode)) return 0;
+  int body = nt_ref(nt, st, "statements"), n = 0;
+  const int *b = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  return n > 0 && nt_kind(nt, b[n - 1]) == NK_ReturnNode;
+}
+/* Is node id in the branch of an enclosing if, unless or ternary (below
+   the method's body) taken only when the block (parameter xn) is present:
+   `blk ? recv.map(&blk) : x`, `if block_given?`, `unless blk.nil?`, or the
+   else of their negations? */
+static int bp_in_present_branch(Compiler *c, int id, int body, const char *xn) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int n = id, p = par[id]; p >= 0 && n != body; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ElseNode && par[p] >= 0) {
+      int q = par[p]; NodeKind qk = nt_kind(nt, q);
+      if ((qk == NK_IfNode && nt_ref(nt, q, "subsequent") == p) || (qk == NK_UnlessNode && nt_ref(nt, q, "else_clause") == p))
+        if (bp_guard_pred(nt, nt_ref(nt, q, "predicate"), xn, qk == NK_UnlessNode)) return 1;
+      continue;
+    }
+    if ((k == NK_IfNode || k == NK_UnlessNode) && nt_ref(nt, p, "statements") == n &&
+        bp_guard_pred(nt, nt_ref(nt, p, "predicate"), xn, k == NK_IfNode))
+      return 1;
+    if (nt_is_class_mod_def_kind(k) || k == NK_LambdaNode) return 0;
+  }
+  return 0;
+}
+/* Is the forward `&xn` of call id, in a method whose block parameter is xn,
+   after a body statement that returns when that block is nil
+   (bp_nil_guard_stmt), or in a branch taken only when it is present
+   (bp_in_present_branch)? The block it forwards is never nil, whatever the
+   calls of the method pass. */
+static int fwd_block_guarded(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int ex = blk >= 0 ? nt_ref(nt, blk, "expression") : -1;
+  if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
+  Scope *s = comp_scope_of(c, id);
+  const char *xn = nt_str(nt, ex, "name");
+  if (!s || s->def_node < 0 || !s->blk_param || !xn || !sp_streq(s->blk_param, xn)) return 0;
+  int body = nt_ref(nt, s->def_node, "body"), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (!st) return 0;
+  if (bp_in_present_branch(c, id, body, xn)) return 1;
+  /* the body statement the call is in */
+  const int *par = comp_parent_map(c);
+  int top = id;
+  while (top >= 0 && par[top] != body) top = par[top];
+  if (top < 0) return 0;
+  for (int i = 0; i < n && st[i] != top; i++)
+    if (bp_nil_guard_stmt(nt, st[i], xn)) return 1;
+  return 0;
+}
 /* (analyze.h) */
 int an_fwd_block_may_be_nil(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
@@ -5565,6 +5642,20 @@ int an_fwd_block_may_be_nil(Compiler *c, int id) {
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_int(c->nt, blk, "fwd_non_nil", 0))
     return 0;
   return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && (bp_site(c, id, blk, 0, -1, NULL) & BP_WITHOUT);
+}
+/* See analyze.h. */
+int an_fwd_block_is_named_param(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  const char *xn = nt_str(nt, ex, "name");
+  return s && s->blk_param && xn && sp_streq(s->blk_param, xn);
+}
+/* See analyze.h. */
+int an_fwd_block_never_nil(Compiler *c, int id) {
+  return !an_fwd_block_may_be_nil(c, id) || fwd_block_guarded(c, id);
 }
 
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,

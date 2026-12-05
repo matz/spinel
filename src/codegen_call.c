@@ -27739,11 +27739,15 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        forwarded proc has no block body for the loop emitters to splice, so
        nothing above claimed the call. Drive the proc through the enumerable
        helper, ahead of the hash-face coercion below -- which would turn an
-       Array receiver into a NoMethodError. */
+       Array receiver into a NoMethodError. A typed Array the forward desugar
+       did not reach (its slot typed after that pass: `@items =
+       other.items`) goes there boxed where the callable is never nil, as
+       the statement form sends it (fwd_typed_ary_to_driver): its value was
+       nil. */
     { const char *fpn = nt_str(nt, id, "name");
       int fpb = nt_call_block_arg(nt, id);
       const char *fpop = fpn ? poly_enum_op_for(fpn) : NULL;
-      if (fpop && recv >= 0 && grt == TY_POLY && fpb >= 0) {
+      if (fpop && recv >= 0 && (grt == TY_POLY || fwd_typed_ary_to_driver(c, id)) && fpb >= 0) {
         Buf fpp; memset(&fpp, 0, sizeof fpp);
         /* a `&blk` forwarding the block of an inlined body is its caller's:
            a literal built into a proc, the caller's `&expr`, the real proc

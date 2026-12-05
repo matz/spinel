@@ -7868,13 +7868,29 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    answer is the call's, and the statement form below drops it: at a
    method's tail the value form carries it (emit_stmt_tail_inner), and at a
    block's tail an inlined yield reads (emit_block_invoke). */
+/* Does call id hand a callable it forwards to the driver from a typed
+   Array, one the forward desugar did not reach because its slot was typed
+   after that pass (`@items = other.items` elsewhere)? Only where the
+   callable is never nil (an_fwd_block_never_nil, a guard such as `return
+   to_enum unless block` included): with none the call answers as written
+   blockless (an Enumerator, a count, a sum), which the driver does not
+   build, and the call stays unrouted. */
+int fwd_typed_ary_to_driver(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  /* (the driver takes no positional argument: `a.each(1, &blk)` is not its call) */
+  if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 || !an_fwd_block_is_named_param(c, id) || !ty_is_array(comp_ntype(c, recv)) ||
+      !an_fwd_block_never_nil(c, id))
+    return 0;
+  return repr_of(c, recv).kind != RK_BOXED;
+}
 int iter_fwd_proc_to_driver(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int rfb = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  return rfb >= 0 && nt_kind(nt, rfb) == NK_BlockArgumentNode && nm && poly_enum_op_for(nm) &&
-         recv >= 0 && repr_of(c, recv).kind == RK_BOXED;
+  if (!(rfb >= 0 && nt_kind(nt, rfb) == NK_BlockArgumentNode && nm && poly_enum_op_for(nm) && recv >= 0)) return 0;
+  Repr rr = repr_of(c, recv);
+  return rr.kind == RK_BOXED || fwd_typed_ary_to_driver(c, id);
 }
 
 /* The block attached to Kernel#loop breaks out of its own loop. */

@@ -9475,6 +9475,13 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
      answer the call (cplan_driver_walks_recv; typed nil, a method answering
      `a.reverse_each(&b)` returned a zero). Keep this structural rule here:
      builtin rows cannot distinguish a block argument from a literal block. */
+  /* A typed Array's each the forward desugar did not reach (its slot typed
+     after that pass) also goes to the driver, where the callable is never
+     nil (fwd_typed_ary_to_driver), and answers its receiver: the type the
+     desugared call takes, so a call the desugar does reach later keeps it */
+  if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_name(name) && an_fwd_block_is_named_param(c, id) &&
+      an_fwd_block_never_nil(c, id))
+    { *out = rt; return 1; }
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
       (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_walks_recv(c, id))))
     { *out = TY_POLY; return 1; }

@@ -15945,8 +15945,13 @@ int cplan_reopen_own_block(Compiler *c, int id, int mi) {
    of a class with an `each` of its own is read as an empty one, where
    CRuby's Enumerable runs that each. And it runs the callable on every
    element: a nil one is no block in CRuby, where the call answers as
-   written without one (an Enumerator for most names). */
+   written without one (an Enumerator for most names). A typed Array
+   receiver is no object of the program's, whatever class defines an each
+   (poly_recv_defines asks the classes a boxed one may be), and it goes to
+   the driver only with a callable that is never nil
+   (fwd_typed_ary_to_driver). */
 int cplan_driver_walks_recv(Compiler *c, int id) {
+  if (fwd_typed_ary_to_driver(c, id)) return 1;
   return !poly_recv_defines(c, id, "each") && !an_fwd_block_may_be_nil(c, id);
 }
 

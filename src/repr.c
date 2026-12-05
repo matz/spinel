@@ -801,6 +801,10 @@ TyKind repr_opt_kind(const Compiler *c, int node) {
   return r.kind == RK_OPT ? r.as_ty : TY_UNKNOWN;
 }
 
+int repr_has_opt(const Compiler *c, int node) {
+  return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_opt_kind(c, node) != TY_UNKNOWN);
+}
+
 /* repr.h: the write's slot holds the rule's handle */
 int repr_write_share(const Compiler *c, int node) {
   if (node < 0) return 0;

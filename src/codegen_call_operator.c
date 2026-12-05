@@ -193,13 +193,13 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
   TyKind at = ar.as_ty;
   int a_num = oint_kind(at), a_poly = ar.kind == RK_BOXED || at == TY_UNKNOWN;
   if (!a_num && !a_poly) return 0;
-  if (!node_has_oint_form(c, recv) && !(a_num && node_has_oint_form(c, argv[0]))) return 0;
+  if (!repr_has_opt(c, recv) && !(a_num && repr_has_opt(c, argv[0]))) return 0;
   int ne = name[0] == '!';
   int tl = ++g_tmp, tr = ++g_tmp;
   /* against a number literal of the same kind: the flag and the value,
      with no oint built for the literal */
   NodeKind ak = nt_kind(c->nt, argv[0]);
-  if (rt == at && !node_has_oint_form(c, argv[0]) &&
+  if (rt == at && !repr_has_opt(c, argv[0]) &&
       ((rt == TY_INT && ak == NK_IntegerNode) || (rt == TY_FLOAT && ak == NK_FloatNode))) {
     /* an element of an array a loop holds the header of (`flags[i] == 1`):
        below the nil-free length the slot itself is compared with the
@@ -212,7 +212,7 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
     TyKind ert = er >= 0 ? repr_of(c, er).elem : TY_UNKNOWN;
     char hd[48], hl[48], hw[48];
     if (eav && ean == 1 && ert == rt &&
-        (repr_of(c, eav[0]).as_ty == TY_INT || hc_promoted_int(c, eav[0])) && !node_has_oint_form(c, eav[0]) &&
+        (repr_of(c, eav[0]).as_ty == TY_INT || hc_promoted_int(c, eav[0])) && !repr_has_opt(c, eav[0]) &&
         !view_nil_cold(c, er) &&
         hc_array(c, er, rt == TY_FLOAT, hd, hl, hw, sizeof hd)) {
       char hr[48]; hc_read_len(hd, hr, sizeof hr);
@@ -1060,7 +1060,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        nil. User objects fall through to their own #<=> dispatch. A nullable
        Integer or Float receiver against nil is the exception: with its nil
        flag set it is nil, and nil <=> nil is 0. */
-    if ((ty_is_int_or_float(lrt)) && lat == TY_NIL && call_returns_nullable_int(c, recv)) {
+    if ((ty_is_int_or_float(lrt)) && lat == TY_NIL && repr_has_opt(c, recv)) {
       char ref[24];
       oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "({ "); emit_sentinel_bind(c, lrt, recv, ref, sizeof ref, b);
@@ -1439,7 +1439,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        String slot holds nil as NULL and answers the same way. */
     if (emit_scalar_class_test(c, recv, eff_rt, kcn, kcls,
                                sp_streq(name, "instance_of?"), b)) return 1;
-    if (yes >= 0 && oint_kind(eff_rt) && node_has_oint_form(c, recv)) {
+    if (yes >= 0 && oint_kind(eff_rt) && repr_has_opt(c, recv)) {
       /* a number that can be nil: nil's own answer where it is one
          (`Integer === nil` false, `nil.is_a?(Object)` true) */
       int nilyes = ty_matches_class(c, TY_NIL, kcn, kcls, sp_streq(name, "instance_of?"));
@@ -1894,7 +1894,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* +@ is the receiver itself: a value that can be nil passes through
          as its oint where the call's consumer takes one (unwrapped, nil's
          TypeError, otherwise) */
-      if (name[0] == '+' && (ty_is_int_or_float(rt)) && node_has_oint_form(c, recv)) {
+      if (name[0] == '+' && (ty_is_int_or_float(rt)) && repr_has_opt(c, recv)) {
         oint_unwrap_open(c, id, rt, b); emit_oint_expr(c, recv, rt, b); oint_unwrap_close(c, id, b);
       }
       /* a nullable Integer or Float slot's nil has no -@ */

@@ -309,7 +309,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
          the empty string; the raise means nothing reads the answer. */
       /* an Integer or Float part that may be nil is rendered from its oint
          (nil writes nothing) */
-      int oint_part = oint_kind(t) && !vexpr[0] && node_has_oint_form(c, expr);
+      int oint_part = oint_kind(t) && !vexpr[0] && repr_has_opt(c, expr);
       { Buf ivp; memset(&ivp, 0, sizeof ivp);
         int ivp_emitted = 0;
         if (vexpr[0]) buf_puts(&ivp, vexpr);
@@ -1806,7 +1806,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     Scope *ws = &c->scopes[wmi];
     wpv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
   }
-  int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && node_has_oint_form(c, v);
+  int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && repr_has_opt(c, v);
   int vt_h = vt == TY_STRING;
   { Buf vpre = {0}, vval = {0};
     Buf *saved_pre = g_pre; g_pre = &vpre;
@@ -5035,7 +5035,7 @@ static int emit_array_hash_literal_body(Compiler *c, int id, Buf *b, const NodeT
                a call answering it still runs */
             buf_printf(g_pre, "(void)(%s);\n", ep);
           /* a nullable Integer or Float holding nil is that nil */
-          else if ((ty_is_int_or_float(it)) && call_returns_nullable_int(c, inner)) {
+          else if ((ty_is_int_or_float(it)) && repr_has_opt(c, inner)) {
             Buf bx; memset(&bx, 0, sizeof bx); emit_boxed(c, inner, &bx);
             buf_printf(g_pre, "{ sp_RbVal _sv = %s; if (_sv.tag != SP_TAG_NIL) sp_PolyArray_push(_t%d, _sv); }\n",
                        bx.p ? bx.p : "sp_box_nil()", t);
@@ -5122,7 +5122,7 @@ static int emit_array_hash_literal_body(Compiler *c, int id, Buf *b, const NodeT
           buf_printf(g_pre, "(void)(%s);\n", ep);
         /* nor does a nullable Integer or Float holding nil */
         else if (((it == TY_INT && sp_streq(k, "Int")) || (it == TY_FLOAT && sp_streq(k, "Float"))) &&
-                 call_returns_nullable_int(c, inner)) {
+                 repr_has_opt(c, inner)) {
           Buf ov; memset(&ov, 0, sizeof ov);
           emit_oint_expr(c, inner, it, &ov);
           buf_printf(g_pre, "{ %s _sv = %s; if (!_sv.nil) sp_%sArray_push(_t%d, _sv.v); }\n",
@@ -5811,7 +5811,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       /* an Integer / Float left that can be nil is held as its oint; the
          expression's value is the left's (its oint where the chain can be
          nil, else its value) */
-      int lo2 = oint_kind(vt) && node_has_oint_form(c, left);
+      int lo2 = oint_kind(vt) && repr_has_opt(c, left);
       int ro2 = cond_res_oint(c, id, vt);
       if (vt == TY_POLY && lt != TY_POLY) emit_boxed(c, left, &lb);
       else if (lo2) emit_oint_expr(c, left, vt, &lb);
@@ -5915,7 +5915,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     const char *ltxt = lunk.p ? lunk.p : "";
     /* an Integer or Float left that can be nil is held as its oint (lo);
        the chain's value is an oint when either side can be nil (ro) */
-    int lo = oint_kind(lt) && !lt_falsy_const && node_has_oint_form(c, left);
+    int lo = oint_kind(lt) && !lt_falsy_const && repr_has_opt(c, left);
     int ro = cond_res_oint(c, id, res);
     buf_puts(b, "({ ");
     if (lo) buf_puts(b, oint_ctype(lt));
@@ -6452,8 +6452,8 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
      turn, for what it does. Converted as a number it raised TypeError. */
   int left_nil = !left_unbounded && left >= 0 && repr_of(c, left).as_ty == TY_NIL;
   int right_nil = !right_unbounded && right >= 0 && rt_end == TY_NIL;
-  int lo_o = left_unbounded || left_nil || (left >= 0 && (repr_of(c, left).kind == RK_BOXED || (comp_ntype(c, left) == TY_INT && node_has_oint_form(c, left))));
-  int hi_o = right_unbounded || right_nil || (right >= 0 && !fend && !pend && comp_ntype(c, right) == TY_INT && node_has_oint_form(c, right));
+  int lo_o = left_unbounded || left_nil || (left >= 0 && (repr_of(c, left).kind == RK_BOXED || (comp_ntype(c, left) == TY_INT && repr_has_opt(c, left))));
+  int hi_o = right_unbounded || right_nil || (right >= 0 && !fend && !pend && comp_ntype(c, right) == TY_INT && repr_has_opt(c, right));
   /* Ruby runs the begin before the end; C does not order a call's
      arguments (gcc ran `at(3)` before `at(1)` in `x&.slice(at(1)..at(3))`
      on a boxed x). Where an end can do something, the two go to temps in

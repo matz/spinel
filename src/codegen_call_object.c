@@ -372,7 +372,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       !cplan_boxed_own_call(c, id)) {
     /* a nullable Integer or Float whose nil flag is set is nil, whose id
        is nil's */
-    if ((ty_is_int_or_float(rt)) && call_returns_nullable_int(c, recv)) {
+    if ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv)) {
       char ref[24];
       buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
       emit_slot_truthy(rt, ref, b);
@@ -457,7 +457,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      asks its oint's flag; a plain one is never nil, so `5.nil?` folds to
      false (the receiver still evaluated). */
   if (recv >= 0 && oint_kind(rt) && sp_streq(name, "nil?") && argc == 0) {
-    if (node_has_oint_form(c, recv)) { buf_puts(b, "(("); emit_oint_expr(c, recv, rt, b); buf_puts(b, ").nil)"); }
+    if (repr_has_opt(c, recv)) { buf_puts(b, "(("); emit_oint_expr(c, recv, rt, b); buf_puts(b, ").nil)"); }
     else { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 0)"); }
     return 1;
   }
@@ -2240,7 +2240,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          the guard with a concrete receiver, not a poly one. Guard those too, or
          the miss takes the result type's zero and `&.` answers false (#4070).
          An Integer / Float receiver with no oint form is never nil. */
-      int sn_scalar = oint_kind(rrt) && node_has_oint_form(c, recv);
+      int sn_scalar = oint_kind(rrt) && repr_has_opt(c, recv);
       /* a typed array or hash is a pointer too, and a slice past the end
          (`a[4..]&.size`) or a container miss hands it NULL (#4524) */
       int sn_cont = needs_root(rrt) && rrt != TY_POLY && rrt != TY_STRING && !ty_is_object(rrt);

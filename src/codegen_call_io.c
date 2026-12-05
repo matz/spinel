@@ -167,7 +167,7 @@ static void emit_io_read_len_call(Compiler *c, const char *r, int len, Buf *b) {
     buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? sp_File_read(%s) : sp_File_read_n(%s, sp_poly_arg_int_chk(_t%d)); })",
                tl, r, r, tl);
   }
-  else if (lt0 == TY_INT && node_has_oint_form(c, len)) {
+  else if (lt0 == TY_INT && repr_has_opt(c, len)) {
     int tl = ++g_tmp;
     buf_printf(b, "({ sp_oint _t%d = ", tl); emit_oint_expr(c, len, TY_INT, b);
     buf_printf(b, "; _t%d.nil ? sp_File_read(%s) : sp_File_read_n(%s, _t%d.v); })", tl, r, r, tl);
@@ -772,7 +772,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
   int boxed[8];
   for (int i = 0; i < argc; i++) {
     TyKind at = repr_of(c, argv[i]).as_ty;
-    boxed[i] = at == TY_POLY || (oint_kind(repr_of(c, argv[i]).as_ty) && node_has_oint_form(c, argv[i]));
+    boxed[i] = at == TY_POLY || (oint_kind(at) && repr_has_opt(c, argv[i]));
     held[i] = hold_operand(c, argv[i], boxed[i] ? TY_POLY : at, boxed[i], ++g_tmp, 1, " ", &hb);
   }
   g_pre = saved_pre;

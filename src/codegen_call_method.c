@@ -2454,7 +2454,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       else {
         Repr pkr = repr_of(c, argv[k]);
         TyKind pk = pkr.as_ty;
-        if (bm_want_boxed && k < 16 && oint_kind(pk) && node_has_oint_form(c, argv[k])) {
+        if (bm_want_boxed && k < 16 && oint_kind(pk) && repr_has_opt(c, argv[k])) {
           bxtmp[k] = ++g_tmp; bxo[k] = 1; any_bxo = 1;
           buf_printf(b, "sp_RbVal _t%d = %s(", bxtmp[k], pk == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint");
           emit_oint_expr(c, argv[k], pk, b); buf_puts(b, "); ");

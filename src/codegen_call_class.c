@@ -868,7 +868,7 @@ static int emit_respond_to_flag_split(Compiler *c, int id, int recv, TyKind rt, 
   g_rto_force_ia = -1;
   g_rto_nil_obj = s_nil; g_rto_by_cls = s_cls; g_rto_exc = s_exc;
   if (!ok) return 0;
-  int num = (ty_is_int_or_float(rt)) && call_returns_nullable_int(c, recv), str = 0;
+  int num = (ty_is_int_or_float(rt)) && repr_has_opt(c, recv), str = 0;
   if (!num) {
     Repr rr = repr_of(c, recv);
     /* (a pointer whose NULL is its nil; any other nil form is left alone) */
@@ -1096,7 +1096,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* the answer is the slot kind's; a nullable Integer or Float whose
          nil flag is set is nil, which answers its own, smaller surface */
       if (ans >= 0 && recv >= 0 && (ty_is_int_or_float(rt)) &&
-          call_returns_nullable_int(c, recv)) {
+          repr_has_opt(c, recv)) {
         char ref[24];
         buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
         int ia = nil_too == 2 ? ++g_tmp : 0;
@@ -5330,7 +5330,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
          reports NilClass when it holds nil, matching how p prints it; a plain
          one is never nil */
       const char *cls = rt == TY_INT ? "Integer" : "Float";
-      if (node_has_oint_form(c, recv)) {
+      if (repr_has_opt(c, recv)) {
         int tcv = ++g_tmp;
         buf_printf(b, "({ %s _t%d = ", oint_ctype(rt), tcv); emit_oint_expr(c, recv, rt, b);
         buf_printf(b, "; _t%d.nil ? ", tcv); emit_builtin_class_value(c, "NilClass", b);

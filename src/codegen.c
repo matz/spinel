@@ -2500,16 +2500,6 @@ int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const cha
   return emit_unresolved_coerced_text_h(c, node, target, 0, txt, b);
 }
 
-/* An Integer or Float node that has an sp_oint form of its own: a builtin
-   that answers nil (bsearch's miss, nonzero? on the boundary, MatchData#begin
-   of an unmatched group), a nullable method, a read of a slot that holds its
-   nil. Its box reads that nil (sp_box_oint); every other Integer boxes
-   plainly, the hot path (optcarrot's pixels). The one predicate is
-   node_has_oint_form (codegen_util.c); this name is its older spelling. */
-int call_returns_nullable_int(Compiler *c, int node) {
-  return node_has_oint_form(c, node);
-}
-
 /* emit_boxed's box functions: a value boxed as it is (ty_box_fn), and one
    whose slot can hold its nil (ty_box_nil_fn). NULL: no function box. */
 const char *ty_box_fn(TyKind t) {
@@ -9943,7 +9933,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
         Buf pre2 = {0}, vb = {0};
         CgPre sv2 = cg_pre_enter(&pre2, 1);
         /* an Integer / Float with its nil beside the value boxes as that oint */
-        int lo2 = lr.kind != RK_BOXED && oint_kind(lty) && node_has_oint_form(c, last);
+        int lo2 = lr.kind != RK_BOXED && oint_kind(lty) && repr_has_opt(c, last);
         if (lo2) emit_oint_expr(c, last, lty, &vb); else emit_expr(c, last, &vb);
         cg_pre_leave(sv2);
         if (pre2.p) buf_puts(pb, pre2.p);

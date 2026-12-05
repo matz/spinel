@@ -316,7 +316,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
     Repr result = repr_of(c, id);
     TyKind rt9 = result.as_ty;
     if ((at == TY_INT || at == TY_FLOAT) && (rt9 == TY_INT || result.kind == RK_BOXED) &&
-        call_returns_nullable_int(c, av[0])) {
+        repr_has_opt(c, av[0])) {
       char ref[24];
       buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
       buf_puts(b, "if (!"); emit_slot_truthy(at, ref, b);
@@ -403,7 +403,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       if (at == TY_UNKNOWN && (ek == NK_HashNode || ek == NK_KeywordHashNode || ek == NK_ArrayNode))
         at = TY_POLY_ARRAY; }
     /* the Float twin of Integer's nullable arm above */
-    if ((at == TY_INT || at == TY_FLOAT) && call_returns_nullable_int(c, av[0])) {
+    if ((at == TY_INT || at == TY_FLOAT) && repr_has_opt(c, av[0])) {
       char ref[24];
       buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
       buf_puts(b, "if (!"); emit_slot_truthy(at, ref, b);
@@ -475,7 +475,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       int t = ++g_tmp;
       /* a nullable Integer or Float whose nil flag is set is nil, and
          Array(nil) is empty: the element goes in only when it is one */
-      if (at != TY_STRING && call_returns_nullable_int(c, av[0])) {
+      if (at != TY_STRING && repr_has_opt(c, av[0])) {
         char ref[24];
         buf_puts(b, "({ "); emit_sentinel_bind(c, at, av[0], ref, sizeof ref, b);
         buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); if (", ak, t, ak, t);

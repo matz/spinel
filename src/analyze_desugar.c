@@ -550,6 +550,8 @@ int desugar_json_state_to_json(Compiler *c) {
    nothing, so every member was nil. */
 int desugar_kw_init_zsuper(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int nsup = 0; nt_nodes_of_kind(nt, NK_ForwardingSuperNode, &nsup);
+  if (nsup == 0) return 0;
   int changed = 0;
   const int *par = NULL;
   for (int mi = 1; mi < c->nscopes; mi++) {
@@ -559,8 +561,8 @@ int desugar_kw_init_zsuper(Compiler *c) {
     if (!ci->is_data && !(ci->is_struct && comp_class_kw_init(c, s->class_id))) continue;
     if (s->kwrest_idx < 0 || s->nparams != 1 || !s->pnames[0] || s->pnames[0][0] == '*') continue;
     if (!par) par = comp_parent_map(c);
-    for (int id = s->def_node + 1; id < nt->count; id++) {
-      if (nt_kind(nt, id) != NK_ForwardingSuperNode || nt_ref(nt, id, "block") >= 0) continue;
+    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
+      if (id <= s->def_node || nt_ref(nt, id, "block") >= 0) continue;
       int q = par[id], own = 0;
       for (; q >= 0; q = par[q]) {
         if (q == s->def_node) { own = 1; break; }
@@ -746,7 +748,11 @@ int desugar_json_parse_core(Compiler *c) {
 int desugar_class_body_bare_new(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  static const char *const calls_of[] = { "new", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "new")) continue;
     if (nt_ref(nt, id, "receiver") >= 0) continue;
@@ -768,6 +774,7 @@ int desugar_class_body_bare_new(Compiler *c) {
     nt_node_set_int(nt, id, "self_call", 1);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -802,9 +809,18 @@ int desugar_bare_class_self_calls(Compiler *c) {
     { "kind_of?", 1 }, { "instance_of?", 1 }, { "equal?", 1 }, { "eql?", 1 },
     { "singleton_class?", 0 },
   };
+  static const char *const calls_of[] = {
+    "const_get", "const_defined?", "superclass", "ancestors", "subclasses",
+    "include?", "to_s", "inspect", "frozen?", "itself", "constants",
+    "object_id", "__id__", "hash", "nil?", "is_a?", "kind_of?",
+    "instance_of?", "equal?", "eql?", "singleton_class?", "members", NULL
+  };
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int want = -2;
@@ -818,12 +834,6 @@ int desugar_bare_class_self_calls(Compiler *c) {
     int in_cmethod = sc && sc->name && sc->is_cmethod && sc->class_id >= 0;
     int in_body = (!sc || !sc->name) && self_class_body(c, id) >= 0;
     if (!in_cmethod && !in_body) continue;
-    /* A Struct or Data class answers `members` itself, ahead of Object's (a
-       top-level def): in its class method the bare call is `self.members`,
-       as it is in the block that builds the class (cb_struct_act). A block
-       there can run on another self: the call in one keeps its bare form
-       where instance_eval or instance_exec runs the block, or where the
-       program hands either of them a proc at all. */
     if (rec) {
       const int *par = comp_parent_map(c);
       int blk = 0, rebinds = ie_class_of(c, id) != -1;
@@ -849,6 +859,7 @@ int desugar_bare_class_self_calls(Compiler *c) {
     nt_set_self_receiver(nt, id, sn);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -1322,9 +1333,8 @@ static int masgn_ev_store(Compiler *c, int id, int tgt, int val) {
 int desugar_masgn_store_evidence(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_MultiWriteNode || id >= c->node_cap) continue;
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
+    if (id >= c->node_cap) continue;
     if (nt_pass_flag(nt, id, NT_PF_MASGN_EV)) continue;
     int ln = 0; const int *ls = nt_arr(nt, id, "lefts", &ln);
     int rn = 0; const int *rs = nt_arr(nt, id, "rights", &rn);
@@ -4827,6 +4837,9 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;
+  static const char *const calls_of[] = { "const_get", "const_defined?", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  if (ncalls == 0) { free(calls); return 0; }
   /* a user-defined const_get / const_defined? that may answer a class
      resolves normally; don't intercept that name. One only a class's
      objects answer (inst_get, inst_def) leaves the calls on a receiver
@@ -4839,7 +4852,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (g) { if (reaches) user_get = 1; else inst_get = 1; }
     if (d) { if (reaches) user_def = 1; else inst_def = 1; } }
   int any = 0;
-  for (int id = 0; id < n0 && !any; id++) {
+  for (int q = 0; q < ncalls && !any; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || nt_ref(nt, id, "receiver") < 0) continue;
@@ -4853,14 +4867,15 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (nt_is_str_or_sym_kind(k0)) continue;
     any = 1;
   }
-  if (!any) return 0;
+  if (!any) { free(calls); return 0; }
   CgCands cs = {0};
   cg_cands_collect(c, n0, &cs);
   CgShares sh = {0};
   char **cand = NULL;
   int *bstart = NULL, *bk = NULL;
   unsigned char *atrk = NULL;
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     const char *stash = nm ? dyn_const_arms_stash(nm, user_get, user_def) : NULL;
@@ -5037,6 +5052,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   for (int i = 0; i < sh.n; i++) free(sh.v[i].arms);
   free(sh.v);
   cg_cands_free(&cs);
+  free(calls);
   return changed;
 }
 
@@ -5068,9 +5084,7 @@ static int reopen_kernel_name(const char *nm) {
 int desugar_reopen_implicit_self(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     /* (a call the compiler made, a reason row of the method_missing split's among them, reaches no method of self's:
@@ -5135,9 +5149,9 @@ int desugar_reopen_implicit_self(Compiler *c) {
    fixpoint, after the scope pass. */
 int desugar_handle_reopen_self_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     Scope *s = comp_scope_of(c, id);
@@ -7515,7 +7529,9 @@ int desugar_implicit_send(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  int *calls, ncalls = an_calls_named_if(c, is_send_family, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (nt_ref(nt, id, "receiver") >= 0) continue;        /* implicit self only */
     const char *nm = nt_str(nt, id, "name");
@@ -7561,6 +7577,7 @@ int desugar_implicit_send(Compiler *c) {
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -8205,16 +8222,19 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
    first, without the memo: past the memo's capacity each such name read
    every builtin's rows again, once per call each round, which grew with
    the program's distinct names times its calls. */
+static int cvb_reflect_or_const(const char *nm) {
+  return cvb_reflect_name(nm, 0) || sp_streq(nm, "const_get") || sp_streq(nm, "const_defined?");
+}
 static int cvb_name_may_split(const char *nm) {
   enum { CAP = 1 << 12 };
   static struct { char *nm; signed char may; } memo[CAP];
   static int nmemo;
   if (!builtin_cmethod_name_any(nm) && !builtin_method_known("Kernel", nm) && !is_kernel_module_function(nm))
-    return cvb_reflect_name(nm, 0) || sp_streq(nm, "const_get") || sp_streq(nm, "const_defined?");
+    return cvb_reflect_or_const(nm);
   unsigned h = sp_strhash(nm) & (CAP - 1);
   for (; memo[h].nm; h = (h + 1) & (CAP - 1))
     if (sp_streq(memo[h].nm, nm)) return memo[h].may;
-  int may = cvb_reflect_name(nm, 0) || sp_streq(nm, "const_get") || sp_streq(nm, "const_defined?");
+  int may = cvb_reflect_or_const(nm);
   const BuiltinClass *r = NULL;
   for (int i = 0; !may && (r = builtin_class_at(i)); i++)
     may = r->name && cvb_builtin_takes(r->name, nm);
@@ -8263,8 +8283,14 @@ static int cvr_unanswered(Compiler *c, int id, const char *nm) {
 int desugar_class_value_builtin_cmethod(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int bval[32], nb = -1, changed = 0, n0 = nt->count;
+  const char *bnames[32];
   /* Collect the calls and defined? targets once so cvb_split edits do not
-     rebuild the kind index or load record on every rewrite. */
+     rebuild the kind index or load record on every rewrite; per-pass memo
+     filters names against this program's bval[0..nb-1] once per distinct name. */
+  enum { PMCAP = 512 };
+  const char *pm_nm[PMCAP];
+  signed char pm_may[PMCAP];
+  memset(pm_nm, 0, sizeof pm_nm);
   int ncalls = 0, ccalls = 0, *calls = NULL;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cvb_split", 0)) continue;
@@ -8272,14 +8298,39 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
     if (nt_int(nt, id, "cvr_split", 0)) {
-      if (cvr_unanswered(c, id, nm)) changed = 1;
+      if (cvr_unanswered(c, id, nm)) {
+        changed = 1;
+        memset(pm_nm, 0, sizeof pm_nm);
+      }
       continue;
     }
-    /* what cvb_split turns down by the tree and the name alone, ahead of
-       the receiver's inference: asked of every call each round, that was
-       most of this pass */
-    if (!cvb_recv_kind(nt_kind(nt, recv)) || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) ||
-        !cvb_name_may_split(nm)) continue;
+    if (!cvb_recv_kind(nt_kind(nt, recv)) || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    if (nb < 0) {
+      nb = cvb_value_builtins(c, bval, 32);
+      for (int bi = 0; bi < nb; bi++) {
+        const BuiltinClass *row = builtin_class_at(bval[bi]);
+        bnames[bi] = row ? row->name : NULL;
+      }
+    }
+    int may = -1, empty_slot = -1;
+    unsigned ph = sp_strhash(nm) & (PMCAP - 1);
+    for (int step = 0; step < 8; step++) {
+      unsigned slot = (ph + (unsigned)step) & (PMCAP - 1);
+      if (!pm_nm[slot]) { empty_slot = (int)slot; break; }
+      if (pm_nm[slot] == nm || sp_streq(pm_nm[slot], nm)) { may = pm_may[slot]; break; }
+    }
+    if (may < 0) {
+      may = cvb_reflect_or_const(nm);
+      if (!may && nb > 0 && cvb_name_may_split(nm)) {
+        for (int bi = 0; !may && bi < nb; bi++)
+          may = bnames[bi] && cvb_builtin_takes(bnames[bi], nm);
+      }
+      if (empty_slot >= 0) {
+        pm_nm[empty_slot] = nm;
+        pm_may[empty_slot] = (signed char)may;
+      }
+    }
+    if (!may) continue;
     SP_VEC_ENSURE(calls, ccalls, ncalls + 1, 64);
     calls[ncalls++] = id;
   }
@@ -8308,7 +8359,6 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     if (!nm || recv < 0) continue;
     TyKind rty = infer_type(c, recv);
     if (rty != TY_POLY && rty != TY_CLASS) continue;
-    if (nb < 0) nb = cvb_value_builtins(c, bval, 32);
     if (nb == 0 && !cvb_reflect_name(nm, 0)) {
       int argc; const int *argv = nt_call_args(nt, id, &argc);
       if (!cvb_const_own(nt, nm, argc, argv, rty == TY_POLY)) continue;
@@ -8660,7 +8710,10 @@ int desugar_step_kwargs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "step", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "step")) continue;
@@ -8686,6 +8739,7 @@ int desugar_step_kwargs(Compiler *c) {
     step_kw_positional(c, nt, id, args, to_v, by_v, by_first);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -8717,9 +8771,9 @@ static int ie_stored_block_self(Compiler *c, NodeTable *nt, int id, const char *
 }
 int desugar_ie_stored_block_self_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     int sc = id < c->node_cap ? c->nscope[id] : -1;
     if (nm && sc >= 0 && sc < c->nscopes && ie_stored_block_self(c, nt, id, nm, sc)) changed = 1;
@@ -8730,7 +8784,10 @@ int desugar_toplevel_instance_exec(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "instance_exec", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (nt_ref(nt, id, "receiver") >= 0) continue;         /* implicit self only */
     const char *nm = nt_str(nt, id, "name");
@@ -8746,6 +8803,7 @@ int desugar_toplevel_instance_exec(Compiler *c) {
     nt_node_set_ref(nt, id, "block", -1);                  /* the block is now the receiver */
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -8758,9 +8816,13 @@ int desugar_toplevel_instance_exec(Compiler *c) {
    binding uses have no static answer and are rejected in codegen. */
 int desugar_binding_lvget(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "binding") < 0) return 0;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "local_variable_get", "local_variable_set", "local_variable_defined?", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int get = nm && sp_streq(nm, "local_variable_get"), set = nm && sp_streq(nm, "local_variable_set");
@@ -8847,6 +8909,7 @@ int desugar_binding_lvget(Compiler *c) {
     comp_stamp_new_scope(c, base, sc);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -12388,12 +12451,16 @@ static int desugar_dynamic_send_inner(Compiler *c) {
    NoMethodError raise (#6484). A program defining its own `method` keeps it. */
 int desugar_method_call_runtime_name(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "method") < 0) return 0;
   int n0 = nt->count, changed = 0;
   for (int s = 0; s < c->nscopes; s++) {
     const char *sn = c->scopes[s].name;
     if (sn && sp_streq(sn, "method")) return 0;
   }
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "call", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "call")) continue;
     int m = nt_ref(nt, id, "receiver");
     if (m < 0 || nt_kind(nt, m) != NK_CallNode || !sp_streq(nt_str(nt, m, "name"), "method")) continue;
@@ -12416,6 +12483,7 @@ int desugar_method_call_runtime_name(Compiler *c) {
     nt_node_set_ref(nt, id, "arguments", na);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -12570,19 +12638,18 @@ int desugar_dynamic_respond_to(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;
+  static const char *const calls_of[] = { "respond_to?", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  if (ncalls == 0) { free(calls); return 0; }
   /* a user-defined respond_to? resolves normally; don't intercept */
   for (int s = 0; s < c->nscopes; s++) { const char *sn = c->scopes[s].name;
-    if (sn && sp_streq(sn, "respond_to?")) return 0; }
-  for (int id = 0; id < n0; id++) {
+    if (sn && sp_streq(sn, "respond_to?")) { free(calls); return 0; } }
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "dyn_arm", 0)) continue;
     if (!self_is_main(c, id)) {
-      /* a computed name in a class's instance method is the `self.` form's
-         run-time check over the class's methods, which no candidate list can
-         cut short. A module's method may run on main, which that check does
-         not see the mixins of; a class method or a class body keeps the arms
-         below too */
       Scope *es = comp_scope_of(c, id);
       if (!es || es->class_id < 0 || es->is_cmethod || ie_class_of(c, id) != -1) continue;
       if (comp_class_is_module(c, &c->classes[es->class_id])) continue;
@@ -12599,7 +12666,8 @@ int desugar_dynamic_respond_to(Compiler *c) {
   /* `self.respond_to?(name)` in a class method is the receiverless form,
      which lowers below; the explicit one on a Class value had no runtime
      name check and was refused (minitest's `self.respond_to? msg`) */
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "dyn_arm", 0)) continue;
@@ -12614,7 +12682,8 @@ int desugar_dynamic_respond_to(Compiler *c) {
     changed = 1;
   }
   int any = 0;
-  for (int id = 0; id < n0 && !any; id++) {
+  for (int q = 0; q < ncalls && !any; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?")) continue;
@@ -12624,11 +12693,12 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (!rto_runtime_name(nt, id)) continue;
     any = 1;
   }
-  if (!any) return changed;
+  if (!any) { free(calls); return changed; }
   int ncand = 0;
   char **cand = dsend_candidates(c, &ncand);
-  if (ncand == 0) { free(cand); return changed; }
-  for (int id = 0; id < n0; id++) {
+  if (ncand == 0) { free(cand); free(calls); return changed; }
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?")) continue;
@@ -12673,6 +12743,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
   }
   for (int k = 0; k < ncand; k++) free(cand[k]);
   free(cand);
+  free(calls);
   return changed;
 }
 
@@ -12839,8 +12910,12 @@ int desugar_respond_to_missing(Compiler *c) {
      itself) */
   if (an_scopes_named_first(c, RESPOND_TO_MISSING_NAME) < 0 || program_own_respond_to(c)) return 0;
   int changed = 0, n0 = nt->count;
+  static const char *const calls_of[] = { "respond_to?", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  if (ncalls == 0) { free(calls); return 0; }
   elab_hold(c, 1);
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
@@ -12922,6 +12997,7 @@ int desugar_respond_to_missing(Compiler *c) {
     changed = 1;
   }
   elab_hold(c, 0);
+  free(calls);
   return changed;
 }
 
@@ -12944,8 +13020,12 @@ int desugar_respond_to_missing(Compiler *c) {
 int desugar_respond_to_flag(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, own = -1;
+  static const char *const calls_of[] = { "respond_to?", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  if (ncalls == 0) { free(calls); return 0; }
   unsigned char *dfd = NULL;
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
     if (!is_respond_to_name(nt_str(nt, id, "name"))) continue;
     if (nt_safe_nav(nt, id) || nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "rtm_or", 0)) continue;
@@ -13005,6 +13085,7 @@ int desugar_respond_to_flag(Compiler *c) {
     changed = 1;
   }
   free(dfd);
+  free(calls);
   return changed;
 }
 
@@ -13020,6 +13101,10 @@ int desugar_respond_to_flag(Compiler *c) {
    and name (not arity), so an arg-taking method like `+`/`[]` still types. */
 int desugar_respond_to_probe(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  static const char *const calls_of[] = { "respond_to?", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  if (ncalls == 0) { free(calls); return 0; }
   /* a user-defined respond_to? resolves normally on its own class's
      instances; the other receivers keep their probes (one such definition --
      activesupport's TimeWithZone -- used to switch every probe in the program
@@ -13027,9 +13112,9 @@ int desugar_respond_to_probe(Compiler *c) {
   int user_rto = 0;
   for (int s = 0; s < c->nscopes; s++) { const char *sn = c->scopes[s].name;
     if (sn && sp_streq(sn, "respond_to?")) { user_rto = 1; break; } }
-  int n0 = nt->count;
   int changed = 0;
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?")) continue;
@@ -13130,6 +13215,7 @@ int desugar_respond_to_probe(Compiler *c) {
     nt_node_set_arr(nt, id, "rt_probes", probes, np);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -13221,7 +13307,11 @@ int desugar_defined_method_call(Compiler *c) {
   int changed = 0;
   /* (a guard made here is itself a defined?, asked of in this same run: the
      pass is a tree-only one, run again only when the tree changes) */
-  for (int id = 0; id < nt->count; id++) {
+  for (int i = 0;; i++) {
+    int nd = 0;
+    const int *dids = nt_nodes_of_kind(nt, NK_DefinedNode, &nd);
+    if (i >= nd) break;
+    int id = dids[i];
     if (nt_kind(nt, id) != NK_DefinedNode || nt_ref(nt, id, "method_cond") >= 0) continue;
     int v = nt_ref(nt, id, "value");
     /* defined?((e)) asks of e: parentheses around one statement are looked
@@ -13603,6 +13693,7 @@ int desugar_unused_block_arg(Compiler *c) {
 
 int desugar_array_at(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "at") < 0) return 0;
   int changed = 0;
   /* a user class owning the name keeps its own dispatch */
   int user_at = 0;
@@ -13611,13 +13702,17 @@ int desugar_array_at(Compiler *c) {
         /* a bare `private :at` reopening with no redefinition (K-028,
            kilau docs/CATALOG.md), same reason as desugar_array_first_last */
         cplan_method_vis(c, -1, k, "at", 0, NULL) != SP_VIS_PUBLIC) user_at = 1;
+  if (user_at) return 0;
   /* a class method `at` of the program's own (Stamp.at): a receiver that
      is boxed, or not typed yet, may hold that Class at run time */
   int user_cat = 0;
   for (int k = 0; k < c->nclasses && !user_cat; k++)
     if (call_target(c, -1, k, "at", CT_CMETHOD | CT_SHARED, NULL) >= 0) user_cat = 1;
-  if (!user_at)
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  static const char *const calls_of[] = { "at", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "at")) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -13646,6 +13741,7 @@ int desugar_array_at(Compiler *c) {
     nt_node_set_str(nt, id, "name", "[]");
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -13679,11 +13775,26 @@ static int cow_statement_dropped(Compiler *c, const int *parent, int id) {
    nothing sets, nil or a NULL handle. */
 int desugar_program_name_op_write(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count, *parent = NULL;
-  for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_GlobalVariableOperatorWriteNode && k != NK_GlobalVariableOrWriteNode &&
-        k != NK_GlobalVariableAndWriteNode) continue;
+  static const NodeKind gkinds[] = {
+    NK_GlobalVariableOperatorWriteNode, NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode
+  };
+  NtKindIter its[3];
+  for (int ki = 0; ki < 3; ki++) its[ki] = nt_kind_iter_begin(nt, gkinds[ki]);
+  int changed = 0, *parent = NULL, parent_n = 0;
+  /* 3-way merge of the sorted kind lists so outer writes are rewritten before
+     nested inner writes across kinds (`$0 ||= $0 += "!"`), keeping parent[val]
+     updates in bounds. */
+  for (;;) {
+    int best = -1, id = 0;
+    for (int ki = 0; ki < 3; ki++) {
+      if (its[ki].i < its[ki].n && (best < 0 || its[ki].ids[its[ki].i] < id)) {
+        best = ki;
+        id = its[ki].ids[its[ki].i];
+      }
+    }
+    if (best < 0) break;
+    nt_kind_iter_next(&its[best]);
+    NodeKind k = gkinds[best];
     const char *nm0 = nt_str(nt, id, "name");
     int val = nt_ref(nt, id, "value");
     if (!nm0 || !is_program_name_global(nm0) || val < 0) continue;
@@ -13694,8 +13805,8 @@ int desugar_program_name_op_write(Compiler *c) {
     snprintf(nm, sizeof nm, "%s", nm0);
     snprintf(opb, sizeof opb, "%s", op0 ? op0 : "");
     const char *op = op0 ? opb : NULL;
-    if (!parent) parent = an_parent_map(nt);
-    if (!parent || parent[id] < 0) continue;
+    if (!parent) { parent_n = nt->count; parent = an_parent_map(nt); }
+    if (!parent || id >= parent_n || parent[id] < 0) continue;
     int mark = nt->count;
     int rd = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
     nt_node_set_str(nt, rd, "name", nm);
@@ -13715,9 +13826,10 @@ int desugar_program_name_op_write(Compiler *c) {
     comp_stamp_scope_from(c, mark, id);
     /* (the value moved under the new call or Or / And node: an op-write in it,
        `$0 += $0 += "!"`, is replaced there later in this loop) */
-    parent[val] = op ? nt_ref(nt, rhs, "arguments") : rhs;
+    if (val < parent_n) parent[val] = op ? nt_ref(nt, rhs, "arguments") : rhs;
     changed = 1;
   }
+  for (int ki = 0; ki < 3; ki++) nt_kind_iter_close(&its[ki]);
   free(parent);
   return changed;
 }
@@ -13773,7 +13885,10 @@ int desugar_gets_sets_lastline(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!lastline_reads(nt)) return 0;
   int changed = 0, n0 = nt->count, *parent = NULL;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "gets", "readline", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "sets_lastline", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline"))) continue;
@@ -13814,6 +13929,7 @@ int desugar_gets_sets_lastline(Compiler *c) {
     changed = 1;
   }
   free(parent);
+  free(calls);
   return changed;
 }
 
@@ -13866,12 +13982,9 @@ static void cow_fact_like(NodeTable *nt, int node, int recv) {
 int desugar_call_op_write(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
   int *parent = NULL;
   char *wname = NULL, *aname = NULL;   /* this round's copies, freed by the next */
-  for (int id = 0; id < n0; id++) {
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k != NK_CallOperatorWriteNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallOperatorWriteNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     const char *attr = nt_str(nt, id, "name");
     const char *op = nt_str(nt, id, "binary_operator");
@@ -14035,12 +14148,12 @@ static void cow_bind_temp(NodeTable *nt, int tw, int tr1, int tr2, const char *t
    user-object receiver keeps the emitter's own pairing. */
 int desugar_call_or_write_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind ckinds[] = { NK_CallOrWriteNode, NK_CallAndWriteNode };
   int changed = 0;
-  int n0 = nt->count;
   char *wname = NULL;   /* this round's copy, freed by the next */
-  for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) continue;
+  for (int ki = 0; ki < 2; ki++)
+  NT_FOREACH_KIND(nt, ckinds[ki], id) {
+    NodeKind k = ckinds[ki];
     int recv = nt_ref(nt, id, "receiver");
     const char *attr = nt_str(nt, id, "name");
     int val = nt_ref(nt, id, "value");
@@ -14136,9 +14249,7 @@ int desugar_call_or_write_reopen(Compiler *c) {
 int desugar_main_self_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
@@ -14186,19 +14297,20 @@ int desugar_main_self_call(Compiler *c) {
 int desugar_cmethod_cvar_reflection(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, nk = 0;
+  int *cand, ncand = an_calls_named_if(c, is_cvar_reflection_name, n0, &cand);
+  if (ncand == 0) { free(cand); return 0; }
   /* every call's class is decided before any node is appended: an append
      makes the record's next answer a rebuild */
-  int *calls = malloc(sizeof(int) * 2 * (size_t)(n0 > 0 ? n0 : 1));
-  if (!calls) return 0;
-  for (int id = 0; id < n0; id++) {
+  int *calls = malloc(sizeof(int) * 2 * (size_t)ncand);
+  if (!calls) { free(cand); return 0; }
+  for (int q = 0; q < ncand; q++) {
+    int id = cand[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *name = nt_str(nt, id, "name");
     if (!is_cvar_reflection_name(name)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "ie_self", 0))) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
-    /* a literal name, a Symbol or a String; one that is no class
-       variable's raises NameError where the reflection is emitted */
     if (an < 1 || !vis_arg_name(nt, av[0])) continue;
     Scope *s = comp_scope_of(c, id);
     if (!s || ie_class_of(c, id) != -1) continue;
@@ -14214,6 +14326,7 @@ int desugar_cmethod_cvar_reflection(Compiler *c) {
     calls[nk++] = id;
     calls[nk++] = cid;
   }
+  free(cand);
   for (int q = 0; q < nk; q += 2) {
     int cr = nt_new_node(nt, "ConstantReadNode");
     if (cr < 0) continue;
@@ -14319,13 +14432,15 @@ static int ixw_user_class(Compiler *c, int id, int k) {
 
 int desugar_index_op_write_user(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind ikinds[] = {
+    NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode
+  };
   int changed = 0;
-  int n0 = nt->count;
   MtabMark mt_pass = mtab_mark(c);
-  for (int id = 0; id < n0; id++) {
+  for (int ki = 0; ki < 3; ki++)
+  NT_FOREACH_KIND(nt, ikinds[ki], id) {
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_IndexOrWriteNode && k != NK_IndexAndWriteNode && k != NK_IndexOperatorWriteNode) continue;
+    NodeKind k = ikinds[ki];
     int recv = nt_ref(nt, id, "receiver");
     int val = nt_ref(nt, id, "value");
     int args = nt_ref(nt, id, "arguments");
@@ -14678,6 +14793,9 @@ static int unpack_hoist_operands(Compiler *c, int id, int *recv, int args, int *
 }
 int desugar_unpack_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  int *calls, ncalls = an_calls_named_if(c, is_unpack_name, n0, &calls);
+  if (ncalls == 0) { free(calls); return 0; }
   int user_any = 0, user_str = 0;
   for (int k = 0; k < c->nclasses; k++)
     if (call_target(c, -1, k, "unpack", CT_METHODS | CT_SHARED, NULL) >= 0) {
@@ -14685,8 +14803,8 @@ int desugar_unpack_block(Compiler *c) {
       if (c->classes[k].name && sp_streq(c->classes[k].name, "String")) user_str = 1;
     }
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_unpack_name(nm)) continue;
@@ -14762,6 +14880,7 @@ int desugar_unpack_block(Compiler *c) {
     comp_stamp_scope_from(c, base, id);   /* new nodes share the scope */
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -14935,9 +15054,7 @@ int desugar_proc_expr_block_arg(Compiler *c) {
 int desugar_to_hash_splat(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_AssocSplatNode) continue;
+  NT_FOREACH_KIND(nt, NK_AssocSplatNode, id) {
     int val = nt_ref(nt, id, "value");
     if (val < 0) continue;
     if (nt_kind(nt, val) == NK_CallNode && nt_str(nt, val, "name") &&
@@ -15175,9 +15292,7 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, TyKind 
 int desugar_splat_to_a(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_SplatNode) continue;
+  NT_FOREACH_KIND(nt, NK_SplatNode, id) {
     int val = nt_ref(nt, id, "expression");
     if (val < 0) continue;
     NodeKind vk = nt_kind(nt, val);
@@ -15237,9 +15352,7 @@ int desugar_splat_to_a(Compiler *c) {
 int desugar_lazy_method_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) continue;
     int chain = lazy_method_chain(c, recv);
@@ -23887,9 +24000,8 @@ int block_body_breaks(const NodeTable *nt, int node) {
 int desugar_enum_walk_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (call_target(c, -1, -1, lower_row_of(LR_ENUM_WALK)->target, CT_TOP | CT_SHARED, NULL) < 0) return 0;   /* not spliced */
-  int n0 = nt->count;
   int changed = 0;
-  for (int id = 0; id < n0; id++) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     /* the shape, a block that can break included (LR_ENUM_WALK's rows) */
     const LowerRow *r = lower_row_nt(nt, id, LR_ENUM_WALK);
     if (!r) continue;
@@ -24245,7 +24357,10 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
 int desugar_scrub_bang_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "scrub!", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
@@ -24278,6 +24393,7 @@ int desugar_scrub_bang_block(Compiler *c) {
     }
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 /* `s.match(pat, pos) { |m| .. }` on a String: the block runs with the
@@ -24288,7 +24404,10 @@ int desugar_scrub_bang_block(Compiler *c) {
 int desugar_match_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "match", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
@@ -24327,6 +24446,7 @@ int desugar_match_block(Compiler *c) {
     }
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 /* The blockless arm `arm` made of call id, which had a block: a name the
@@ -24349,9 +24469,8 @@ int an_call_blk_is_own_param(Compiler *c, int id) {
 }
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
@@ -26345,12 +26464,13 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
 
 int desugar_builtin_scalar_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count;
+  int any_names = 0;
+  for (int bx = 0; bx < SP_BX_N; bx++) if (sp_builtin_extra_names_n(bx) > 0) any_names = 1;
+  if (!any_names) return 0;
   int changed = 0;
   MtabMark mt_pass = mtab_mark(c);
-  for (int id = 0; id < n0; id++) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     mtab_pop(c, mt_pass);
-    if (nt_kind(nt, id) != NK_CallNode) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     int copy = (int)nt_int(nt, id, "bx_copy", -1);
     if (copy < 0 || copy >= nt->count) continue;
@@ -27576,10 +27696,8 @@ static int bs_type_guess(Compiler *c, int recv, TyKind rt, const char *nm) {
    is_a?(Array) test when the element type does not settle it. */
 int desugar_builtin_iter_block_shapes(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count;
   int changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     int blk = nt_ref(nt, id, "block");
     if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
@@ -28181,10 +28299,8 @@ int sym_proc_poly_pair_view(Compiler *c, int id) {
    nothing. */
 int desugar_enum_pair_lone_param(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count;
   int changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     int blk = nt_ref(nt, id, "block");
     const char *nm = nt_str(nt, id, "name");
@@ -35768,6 +35884,12 @@ static int cmethod_chain_has_record_cmethod(Compiler *c, int k, const char *nm) 
    (comp_cmethod_candidates). A name Object or Module answers (`K.name`,
    `K.send`) is theirs, as before. */
 int desugar_missing_cmethod_calls(Compiler *c) {
+  const char *mm_name = "method_missing";
+  int has_mm = an_scopes_named_first(c, mm_name) >= 0;
+  for (int k = 0; !has_mm && k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], mm_name)) { has_mm = 1; break; }
+  if (!has_mm) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, changed = 0, nhit = 0, *hit = NULL, n0 = nt->count, *parent = NULL;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
@@ -39997,10 +40119,13 @@ int desugar_reader_index_write(Compiler *c) {
 
 int desugar_index_assign_user_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_IndexOrWriteNode && k != NK_IndexAndWriteNode && k != NK_IndexOperatorWriteNode) continue;
+  static const NodeKind ikinds[] = {
+    NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode
+  };
+  int changed = 0;
+  for (int ki = 0; ki < 3; ki++)
+  NT_FOREACH_KIND(nt, ikinds[ki], id) {
+    NodeKind k = ikinds[ki];
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
     int v = nt_ref(nt, id, "value");

@@ -12555,7 +12555,9 @@ static int missing_cmethod_obj(Compiler *c, int id) {
 static int desugar_missing_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  int *calls, ncalls = an_calls_named_if(c, is_bound_method_maker, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || !is_bound_method_maker(nt_str(nt, id, "name")) ||
         nt_int(nt, id, "mm_target", 0) || cplan_builtin_call(c, id)) continue;
     if (missing_cmethod_obj(c, id)) { changed = 1; continue; }
@@ -12629,6 +12631,7 @@ static int desugar_missing_method_obj(Compiler *c) {
        is, as the yield marking before this pass decided for the others) */
     { c->scopes[ws].yields = c->scopes[mmi].yields; comp_touch_scope(c->scopes[ws].idx); }
   }
+  free(calls);
   return changed;
 }
 
@@ -13178,8 +13181,9 @@ static int desugar_reduce_method_symbol(Compiler *c) {
      and no block, as CRuby passes it (#11117): where the program defines
      one, only a receiver known to take the builtin's is rewritten */
   int own_reduce = -1, own_inject = -1;
-  for (int id0 = 0; id0 < n0; id0++) {
-    int id = id0;
+  int *calls, ncalls = an_calls_named_if(c, is_reduce_alias, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -13246,6 +13250,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -13408,7 +13413,10 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
     /* not stateful, but unfused: over a finite source the eager forms agree
        (#3127) */
     "compact", "zip", NULL };
-  for (int id = 0; id < nt->count; id++) {
+  static const char *const calls_of[] = { "lazy", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -13527,13 +13535,13 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
        source array directly. */
     if (hit == 2) { nt_node_set_str(nt, id, "name", "each"); }
     else {
-      for (int k = 0; k < nt->count; k++)
-        if (nt_kind(nt, k) == NK_CallNode &&
-            nt_ref(nt, k, "receiver") == id)
+      NT_FOREACH_KIND(nt, NK_CallNode, k)
+        if (nt_ref(nt, k, "receiver") == id)
           nt_node_set_ref(nt, k, "receiver", src);
     }
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -13987,7 +13995,25 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
   int *parent = NULL;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const tp_names[] = { "to_proc", NULL };
+  int *tcalls, ntcalls = an_calls_named_any(c, tp_names, n0, &tcalls);
+  int *bcalls = NULL, nbcalls = 0;
+  int nban = 0; nt_nodes_of_kind(nt, NK_BlockArgumentNode, &nban);
+  if (nban > 0) nbcalls = an_calls_with_block_arg(c, n0, &bcalls);
+  int nsup = 0; const int *sids = nban > 0 ? nt_nodes_of_kind(nt, NK_SuperNode, &nsup) : NULL;
+  int ncand = ntcalls + nbcalls + nsup;
+  if (ncand == 0) { free(tcalls); free(bcalls); return 0; }
+  int *cands = (int *)sp_xmalloc(sizeof(int) * (size_t)ncand);
+  int nc = 0;
+  for (int i = 0; i < ntcalls; i++) cands[nc++] = tcalls[i];
+  for (int i = 0; i < nbcalls; i++) {
+    const char *cn = nt_str(nt, bcalls[i], "name");
+    if (!cn || !sp_streq(cn, tp_names[0])) cands[nc++] = bcalls[i];
+  }
+  for (int i = 0; i < nsup; i++) if (sids[i] < n0) cands[nc++] = sids[i];
+  free(tcalls); free(bcalls);
+  for (int q = 0; q < nc; q++) {
+    int id = cands[q];
     NodeKind ty_k = nt_kind(nt, id);
     /* `super(a, &s)` too: left as the block argument, the parent's `&b`
        had no proc for a Symbol and the call was refused */
@@ -14123,6 +14149,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     sv_block_local(nt, parent, id, vn);
     changed = 1;
   }
+  free(cands);
   free(parent);
   return changed;
 }
@@ -14538,9 +14565,7 @@ static int pin_arg_position_hash_new(Compiler *c) {
 static int desugar_kernel_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
     NodeKind rk = nt_kind(nt, recv);
@@ -14653,7 +14678,10 @@ static int desugar_std_stream_bare_output(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "puts", "print", "p", "printf", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
     if (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
     if (nt_ref(nt, id, "block") >= 0) continue;
@@ -14795,6 +14823,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     }
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -14816,7 +14845,10 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
   int verb_nil = gvar_has_write(c, "VERBOSE");
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "warn", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
     if (nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "warn_text", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -14872,6 +14904,7 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     }
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -14922,7 +14955,10 @@ static int desugar_class_literal_ctors(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "[]", "new", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
@@ -15043,6 +15079,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
     else continue;
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -15050,7 +15087,7 @@ static int desugar_include_math(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int has_include = 0;
-  for (int id = 0; id < n0 && !has_include; id++) {
+  for (int id = an_calls_named_first(c, "include"); id >= 0 && id < n0 && !has_include; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -17326,7 +17363,10 @@ static int desugar_file_stat_new(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "new", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "new")) continue;
@@ -17352,6 +17392,7 @@ static int desugar_file_stat_new(Compiler *c) {
     c->nscope[fc] = c->nscope[id];
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -17412,13 +17453,10 @@ static int desugar_lazy_terminal(Compiler *c) {
     "sort", "sort_by", "each_with_object", "find_index", "each_entry", NULL };
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  int *calls, ncalls = an_calls_named_any(c, TERMS, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
-    int hit = 0;
-    for (int t = 0; TERMS[t] && !hit; t++) if (sp_streq(nm, TERMS[t])) hit = 1;
-    if (!hit) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || !chain_is_lazy_valued(c, recv)) continue;
     int wrap = an_interpose_recv_call(c, id, "to_a", -1);
@@ -17426,16 +17464,14 @@ static int desugar_lazy_terminal(Compiler *c) {
     nt_node_set_int(nt, wrap, "made_to_a", 1);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
 static int desugar_for_enumerable(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_ForNode) continue;
+  NT_FOREACH_KIND(nt, NK_ForNode, id) {
     int coll = nt_ref(nt, id, "collection");
     if (coll < 0) continue;
     NodeKind ck = nt_kind(nt, coll);
@@ -17885,7 +17921,10 @@ static int desugar_to_enum(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  static const char *const calls_of[] = { "to_enum", "enum_for", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     char m[128]; int extra = 0, has_block = 0;
     if (!to_enum_target(c, id, m, sizeof m, &extra, &has_block)) continue;
     /* A size block -- `to_enum(:m) { size }`, the blockless-branch idiom of
@@ -18040,6 +18079,7 @@ static int desugar_to_enum(Compiler *c) {
     /* else: unresolved/unsupported receiver -- leave for a later iteration or a
        downstream loud reject. */
   }
+  free(calls);
   return changed;
 }
 
@@ -38485,7 +38525,16 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  int nban = 0; nt_nodes_of_kind(nt, NK_BlockArgumentNode, &nban);
+  if (nban == 0) return 0;
+  int *calls, ncalls = an_calls_with_block_arg(c, n0, &calls);
+  int nsup = 0; const int *sids = nt_nodes_of_kind(nt, NK_SuperNode, &nsup);
+  if (nsup > 0) {
+    calls = (int *)sp_xrealloc(calls, sizeof(int) * (size_t)(ncalls + nsup));
+    for (int i = 0; i < nsup; i++) if (sids[i] < n0) calls[ncalls++] = sids[i];
+  }
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallNode && k != NK_SuperNode) continue;
     int ba = nt_ref(nt, id, "block");
@@ -38595,6 +38644,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (syms.n > 0 || syms.dyn) lv_set_type(scope_local_intern(sc, bn), TY_POLY);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 

@@ -18147,6 +18147,33 @@ static int bw_local_id(BwGraph *g, const LocalVar *lv) {
   return o >= 0 ? g->loff[o] + ix : -1;
 }
 static int bw_ivar_id(BwGraph *g, int ci, int ivi) { return g->nl + g->gid[g->ioff[ci] + ivi]; }
+/* The slots the general Array reaches over the bindings into slots that
+   may move (in): rch[slot] = 1. One walk from the BW_GEN edges along each
+   slot's BW_SLOT edges out. */
+static void bw_gen_reach(const BwGraph *g, char *rch) {
+  memset(rch, 0, (size_t)g->n + 1);
+  int *head = sp_xmalloc(sizeof(int) * ((size_t)g->n + 1)), *next = sp_xmalloc(sizeof(int) * ((size_t)g->ne + 1));
+  int *work = sp_xmalloc(sizeof(int) * ((size_t)g->n + 1)), nw = 0;
+  for (int i = 0; i <= g->n; i++) head[i] = -1;
+  for (int i = 0; i < g->ne; i++) {
+    const BwEdge *e = &g->e[i];
+    next[i] = -1;
+    if (e->kind == BW_SLOT && e->sid >= 0 && e->sid < g->n) { next[i] = head[e->sid]; head[e->sid] = i; }
+  }
+  for (int i = 0; i < g->ne; i++) {
+    const BwEdge *e = &g->e[i];
+    if (e->kind == BW_GEN && e->dst >= 0 && g->in[e->dst] && !rch[e->dst]) { rch[e->dst] = 1; work[nw++] = e->dst; }
+  }
+  while (nw) {
+    int sl = work[--nw];
+    for (int i = head[sl]; i >= 0; i = next[i]) {
+      int d = g->e[i].dst;
+      if (d >= 0 && g->in[d] && !rch[d]) { rch[d] = 1; work[nw++] = d; }
+    }
+  }
+  free(head); free(next); free(work);
+}
+
 /* The slot of the ivar `name` (`@x`), -1 when no class has one */
 static int bw_ivar_name_id(BwGraph *g, const char *name) {
   if (!name) return -1;
@@ -18370,17 +18397,28 @@ static int bw_block_sees_recv(Compiler *c, int cl) {
   for (int i = 0; i < ir->nyield && i < 3; i++) if (ir->yield[i] == YS_RECV) return 1;
   return 0;
 }
+/* Is the call `gen` the core Enumerator's generator (`Enumerator.new { }`):
+   its constant names the core class, not a program's own Enumerator? */
+static int bw_core_generator(Compiler *c, int gen) {
+  const NodeTable *nt = c->nt;
+  int gr = gen >= 0 && nt_kind(nt, gen) == NK_CallNode ? nt_ref(nt, gen, "receiver") : -1;
+  return gr >= 0 && nt_kind(nt, gr) == NK_ConstantReadNode &&
+         is_enumerator_generator(nt_str(nt, gr, "name"), nt_str(nt, gen, "name")) &&
+         const_recv_core_class(c, gr) == CORE_ENUMERATOR && bw_builtin_call(c, gen);
+}
 /* Does the builtin call `cl` throw its block's value away: its iterator
    row answers the receiver (each and its kin), or it is an Enumerator's
    generator? */
 static int bw_block_value_dropped(Compiler *c, int cl) {
   if (!bw_builtin_call(c, cl)) return 0;
-  int rv = nt_ref(c->nt, cl, "receiver");
-  if (rv >= 0 && nt_kind(c->nt, rv) == NK_ConstantReadNode &&
-      is_enumerator_generator(nt_str(c->nt, rv, "name"), nt_str(c->nt, cl, "name")))
-    return 1;
+  if (bw_core_generator(c, cl)) return 1;
   int argc, hb;
   TyKind rt = bw_call_rt(c, cl, &argc, &hb);
+  /* (an Enumerator's walk answers what made it: `map.each_with_index`
+     the block's values; iter_row_of's any-receiver rows do not see that) */
+  if (!(rt == BOP_ANY_ARRAY || rt == BOP_ANY_HASH || ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||
+        rt == TY_INT || rt == TY_FLOAT || rt == TY_STRING || rt == TY_RANGE || rt == TY_FLOAT_RANGE))
+    return 0;
   const IterRow *ir = iter_row_of(rt, nt_str(c->nt, cl, "name"), argc);
   return ir && ir->answer == IA_RECV;
 }
@@ -18400,7 +18438,7 @@ typedef struct {
   BwCaller *calls; int ncalls;   /* the calls whose value a method's may be; mi -1: the plan cannot list them */
   int lseen[32][2]; int nlseen;  /* the locals (def node, name node) bw_local_elem_safe is following */
   ANameIndex locals, params;      /* bw_index_locals: the local variable and the parameter nodes by name */
-  int *yields, nyields, *cwrites, ncwrites, *lroot, indexed;
+  int *yields, nyields, *cwrites, ncwrites, *supers, nsupers, *lroot, indexed;
   char (*lmemo)[2];                /* per local node: bw_local_elem_safe's answer + 1 (by fresh_only), 0 not asked */
   int lcyc;                        /* the lowest lseen entry a revisit leaned on (INT_MAX none) */
   char *mmemo;                     /* per method: bw_method_elem_safe's answer + 1, 3 being asked */
@@ -18413,9 +18451,14 @@ static void bw_index_locals(BwReads *r) {
   r->indexed = 1;
   Compiler *c = r->g->c;
   const NodeTable *nt = c->nt;
-  int cap = 0, wcap = 0;
+  int cap = 0, wcap = 0, scap = 0;
   for (int id = 0; id < nt->count && id < c->node_cap; id++) {
     NodeKind k = nt_kind(nt, id);
+    if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+      SP_VEC_ENSURE(r->supers, scap, r->nsupers + 1, 16);
+      r->supers[r->nsupers++] = id;
+      continue;
+    }
     if (k == NK_YieldNode) {
       SP_VEC_ENSURE(r->yields, cap, r->nyields + 1, 16);
       r->yields[r->nyields++] = id;
@@ -18539,10 +18582,17 @@ static int bw_elem_safe(BwReads *r, int x, int depth) {
   if (ek == NK_EmbeddedStatementsNode || ek == NK_InterpolatedStringNode) return 1;
   /* an element of an Array literal: a fresh Array, which goes on as its elements do (`p [x, i]`) */
   if (ek == NK_ArrayNode) return bw_elem_safe(r, e, depth + 1);
-  /* written to a local: it goes where the local's reads do */
+  /* written to a local: it goes where the local's reads do; an operator
+     write hands it to its operator first, which a builtin's pure one keeps
+     nowhere (`t += e` on a Float; a program's own `+` may store it) */
   if ((ek == NK_LocalVariableWriteNode || ek == NK_LocalVariableOperatorWriteNode || ek == NK_LocalVariableOrWriteNode ||
-       ek == NK_LocalVariableAndWriteNode) && nt_ref(nt, e, "value") == n)
+       ek == NK_LocalVariableAndWriteNode) && nt_ref(nt, e, "value") == n) {
+    if (ek == NK_LocalVariableOperatorWriteNode) {
+      const char *op = nt_str(nt, e, "binary_operator");
+      if (!op || bop_share(bop_family_of(infer_type(c, e)), op) != BSH_PURE) return 0;
+    }
     return bw_local_elem_safe(r, e, 0, depth);
+  }
   /* yielded: to the block of each call of the method */
   if (ek == NK_YieldNode) return bw_yield_safe(r, e, n, depth);
   if (ek == NK_ArgumentsNode && r->parent[e] >= 0 && nt_kind(nt, r->parent[e]) == NK_YieldNode)
@@ -18770,10 +18820,7 @@ static int bw_yielder_call(Compiler *c, const int *par, int cl) {
       continue;
     int gen = par[q];
     if (gen < 0 || nt_kind(nt, gen) != NK_CallNode || nt_ref(nt, gen, "block") != q) return -1;
-    int gr = nt_ref(nt, gen, "receiver");
-    if (gr < 0 || nt_kind(nt, gr) != NK_ConstantReadNode ||
-        !is_enumerator_generator(nt_str(nt, gr, "name"), nt_str(nt, gen, "name")) || !bw_builtin_call(c, gen))
-      return -1;
+    if (!bw_core_generator(c, gen)) return -1;
     /* (the yielder written in the block: some other value) */
     for (int v = 0; v < nt->count && v < c->node_cap; v++) {
       NodeKind vk = nt_kind(nt, v);
@@ -18835,6 +18882,12 @@ static int bw_block_value_elem_safe(BwReads *r, int bc, int depth) {
     int ps = nt_ref(nt, d, "parameters");
     if (ps >= 0 && nt_ref(nt, ps, "block") >= 0) return 0;
     bw_index_locals(r);
+    /* a super that takes no block of its own hands this one on to the
+       parent's method, whose yields this does not ask */
+    for (int si = 0; si < r->nsupers; si++)
+      if (nt_within(r->parent, r->supers[si], d) &&
+          (nt_kind(nt, r->supers[si]) == NK_ForwardingSuperNode || nt_ref(nt, r->supers[si], "block") < 0))
+        return 0;
     for (int yi = 0; yi < r->nyields; yi++) {
       int y = r->yields[yi];
       if (!nt_within(r->parent, y, d)) continue;
@@ -18870,8 +18923,10 @@ static int bw_yield_safe(BwReads *r, int yn, int n, int depth) {
     const BwCaller *k = &r->calls[q];
     if (k->mi < 0) { if (bw_unlisted_reaches(c, k->call, mn)) return 0; continue; }
     if (k->mi != mi) continue;
-    if (nt_kind(nt, k->call) == NK_ForwardingSuperNode) return 0;
     int blk = nt_ref(nt, k->call, "block");
+    /* a super with no block of its own hands on its method's block, from
+       calls this does not ask */
+    if (nt_kind(nt, k->call) == NK_ForwardingSuperNode || (nt_kind(nt, k->call) == NK_SuperNode && blk < 0)) return 0;
     if (blk >= 0 && !bw_block_params_safe(r, blk, pos, an == 1, depth + 1)) return 0;
   }
   return 1;
@@ -19106,15 +19161,8 @@ static int widen_bound_from_general_slots(Compiler *c) {
      decision below keeps no other, and the scan only takes slots away), so
      the scan asks no other */
   {
-    char *rch = sp_xcalloc((size_t)g.n + 1, 1);
-    for (int ch = 1; ch;) {
-      ch = 0;
-      for (int i = 0; i < g.ne; i++) {
-        const BwEdge *e = &g.e[i];
-        if (e->dst < 0 || !g.in[e->dst] || rch[e->dst]) continue;
-        if (e->kind == BW_GEN || (e->kind == BW_SLOT && rch[e->sid])) { rch[e->dst] = 1; ch = 1; }
-      }
-    }
+    char *rch = sp_xmalloc((size_t)g.n + 1);
+    bw_gen_reach(&g, rch);
     for (int i = 0; i < g.n; i++) if (!rch[i]) g.in[i] = 0;
     free(rch);
   }
@@ -19307,7 +19355,7 @@ static int widen_bound_from_general_slots(Compiler *c) {
     free(rd.calls);
     ani_free(&rd.locals);
     ani_free(&rd.params);
-    free(rd.yields); free(rd.cwrites); free(rd.lroot); free(rd.lmemo); free(rd.mmemo);
+    free(rd.yields); free(rd.cwrites); free(rd.supers); free(rd.lroot); free(rd.lmemo); free(rd.mmemo);
   }
   if (g.gave_up) memset(g.in, 0, (size_t)g.n + 1);
 
@@ -19332,16 +19380,7 @@ static int widen_bound_from_general_slots(Compiler *c) {
         else if (e->kind == BW_FRESH && dkeep && fbad[e->node]) { g.in[e->dst] = 0; ch = 1; }
       }
     }
-    memset(gen, 0, (size_t)g.n + 1);
-    ch = 1;
-    while (ch) {
-      ch = 0;
-      for (int i = 0; i < g.ne; i++) {
-        const BwEdge *e = &g.e[i];
-        if (e->dst < 0 || !g.in[e->dst] || gen[e->dst]) continue;
-        if (e->kind == BW_GEN || (e->kind == BW_SLOT && gen[e->sid])) { gen[e->dst] = 1; ch = 1; }
-      }
-    }
+    bw_gen_reach(&g, gen);
     int dropped = 0;
     for (int i = 0; i < g.n; i++)
       if (g.in[i] && !gen[i]) { g.in[i] = 0; dropped = 1; }
@@ -19357,6 +19396,8 @@ static int widen_bound_from_general_slots(Compiler *c) {
       if (g.in[bw_ivar_id(&g, ci, k)]) { ivar_set_type(&c->classes[ci], k, TY_POLY_ARRAY); any = 1; }
   for (int i = 0; i < g.ne; i++)
     if (g.e[i].kind == BW_FRESH && g.e[i].dst >= 0 && g.in[g.e[i].dst]) widen_arg_array(c, g.e[i].node);
+  /* the call-target answers read the slots' old types (cplan_targets) */
+  if (any) cplan_targets_drop();
   free(gen); free(fbad); free(g.in); free(g.e); free(g.loff); free(g.ioff); free(g.modeled); free(g.gid); free(g.gpoly); free(g.esc);
   ani_free(&g.ivix);
   return any;

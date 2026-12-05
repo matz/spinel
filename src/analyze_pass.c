@@ -28122,6 +28122,9 @@ static int bi_counter_enters_nonneg(Compiler *c, int loop, int body, const char 
     int w = ws[i];
     if (!bi_write_of_scope(c, s, w, ctr)) continue;
     if (nt_subtree_contains(nt, body, w)) continue;
+    /* (a write in a block or lambda may run during the loop: `reset = ->
+       { i = 0 }` called in the body steps i past the limit again) */
+    if (nt_int(nt, w, "depth", 0) > 0 || comp_scope_of(c, w) != s) return 0;
     NodeKind wk = nt_kind(nt, w);
     long long v;
     if (wk == NK_LocalVariableWriteNode && bi_int_lit(nt, nt_ref(nt, w, "value"), &v) && v >= 0) continue;
@@ -28142,6 +28145,13 @@ static int bi_lit_bits(const NodeTable *nt, int id) {
 /* Is every `name` (getbyte, bytes, `&`, `%`) the program can call a builtin one? */
 static int bi_builtin_byte_read(Compiler *c, const char *name) {
   return !an_user_defines_or_reads(c, name) && !an_user_defines_or_reads(c, "method_missing");
+}
+/* Does `[]` on an Array (the one `bytes` returns) call Array's builtin, at
+   call id? A program's Array#[] may return anything. */
+static int bi_builtin_array_index(Compiler *c, int id) {
+  int aci = comp_core_class(c, CORE_ARRAY);
+  int ami = aci >= 0 ? call_target(c, id, aci, "[]", CT_METHODS, NULL) : -1;
+  return !(ami >= 0 && c->scopes[ami].def_node >= 0 && !nt_int(c->nt, c->scopes[ami].def_node, "node_bi", 0));
 }
 /* The bits of the operand added to a step, where they are known, else 64:
    a literal (its magnitude's width), a builtin byte read
@@ -28175,12 +28185,12 @@ static int bi_addend_bits(Compiler *c, int id, int depth) {
     if (sp_streq(op, "[]") && an == 1 && nt_kind(nt, recv) == NK_CallNode &&
         sp_streq(nt_str(nt, recv, "name"), "bytes") && nt_ref(nt, recv, "receiver") >= 0) {
       int bn; (void)nt_call_args(nt, recv, &bn);
-      return bn == 0 && bi_builtin_byte_read(c, "bytes") ? 8 : 64;
+      return bn == 0 && bi_builtin_byte_read(c, "bytes") && bi_builtin_array_index(c, id) ? 8 : 64;
     }
     if (sp_streq(op, "ord") && an == 0 && nt_kind(nt, recv) == NK_StringNode) {
       const char *sv = nt_str(nt, recv, "unescaped");
       if (!sv) sv = nt_str(nt, recv, "content");
-      if (sv && sv[0] && !sv[1]) return 8;
+      if (sv && sv[0] && !sv[1]) return bi_builtin_byte_read(c, "ord") ? 8 : 64;
     }
     /* (`x & K` and `x % K` are as narrow as K for a builtin receiver, an
        Integer's; a program's own `&` or `%`, or a method_missing, may

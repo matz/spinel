@@ -490,3 +490,42 @@ def two_fibers
   n
 end
 p paren_operand, outer_feedback, two_fibers
+
+# a lambda that resets the counter during the loop runs the step more often
+# than the limit says
+def closure_reset
+  n = 0
+  i = 0
+  t = 0
+  reset = -> { i = 0 }
+  while i < 4
+    n = n * 256 + 255
+    i += 1
+    t += 1
+    reset.call if t < 6
+  end
+  n
+end
+
+# a boxed operand that is a program object answers through its coerce, on
+# the Bignum the accumulator grows into as on a machine integer
+class Ten
+  def coerce(other) = [other, 10]
+end
+def boxed_coerce
+  b = [Ten.new, 1][0]
+  n = 1
+  i = 0
+  while i < 9
+    n = (n << 8) | b
+    i += 1
+  end
+  m = 1
+  i = 0
+  while i < 1
+    m = (m << 8) | b
+    i += 1
+  end
+  [n, m]
+end
+p closure_reset, boxed_coerce

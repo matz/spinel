@@ -459,7 +459,10 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     buf_puts(b, "({ ");
     /* result temp is declared before the setjmp so it survives the block scope;
        the body assigns into it. */
-    if (scalar) { emit_ctype(c, res, b); buf_printf(b, " _t%d = %s; ", rv, default_value_from_compiler(c, res)); }
+    /* (the block's tail can be nil: the result is its oint, node_is_oint) */
+    int sync_ro = scalar && oint_kind(res) && node_is_oint(c, id);
+    if (sync_ro) { emit_res_ctype(c, res, 1, b); buf_printf(b, " _t%d = %s; ", rv, oint_nil(res)); }
+    else if (scalar) { emit_ctype(c, res, b); buf_printf(b, " _t%d = %s; ", rv, default_value_from_compiler(c, res)); }
     if (is_mx) {
       mtmp = ++g_tmp; eid = ++g_tmp;
       has_retval = ensure_region_has_retval();
@@ -533,6 +536,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         Buf tpre = {0}, tval = {0};
         CgPre sv_pre = cg_pre_enter(&tpre, 0);
         if (rr.kind == RK_BOXED && ltyr.kind != RK_BOXED) emit_boxed(c, bbb[bbn-1], &tval);
+        else if (sync_ro) emit_oint_expr(c, bbb[bbn-1], res, &tval);
         else emit_expr(c, bbb[bbn-1], &tval);
         cg_pre_leave(sv_pre);
         buf_drain_to(&tpre, b);

@@ -12213,6 +12213,19 @@ int class_is_exc_subclass(Compiler *c, int ci) {
   return ans;
 }
 
+/* Can the program set an exception's @path, which LoadError#path answers
+   (sp_exc_ivar_get_fn): an exception class of its own declares it, or it
+   writes the ivars of builtin values (instance_variable_set)? */
+static int exc_ivar_get_hook(Compiler *c) {
+  if (c->bivar_table) return 1;
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    for (int k = 0; k < ci->nivars; k++)
+      if (sp_streq(ci->ivars[k], "@path") && class_is_exc_subclass(c, i)) return 1;
+  }
+  return 0;
+}
+
 /* True when one of the program's exception classes defines `name` itself
    (as call id's lookup finds it there: call_target on the class's own
    table): reflection on an exception then has to call it, not answer for it. */
@@ -20531,6 +20544,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (prog_super_names_class(c)) buf_puts(b, "  sp_exc_super_text_fn = sp_super_nomethod_text;\n");
   if (c->bivar_table)
     buf_puts(b, "  sp_exc_bivar_copy_fn = sp_exc_bivar_copy;\n");
+  if (exc_ivar_get_hook(c))
+    buf_puts(b, "  sp_exc_ivar_get_fn = sp_exc_ivar_get;\n");
   if (exc_ivar_classes(c))
     buf_puts(b, "  sp_user_exc_layout_fn = sp_user_exc_layout;\n  sp_user_exc_ivinit_fn = sp_user_exc_ivinit;\n");
   if (g_needs_class_machinery)
@@ -26332,6 +26347,32 @@ static void emit_user_exc_dispatch(Compiler *c, Buf *b) {
     buf_puts(&lb, "}\n");
     buf_puts(b, lb.p);
     free(lb.p);
+  }
+
+  /* LoadError#path answers the @path the program set on an exception
+     (sp_exc_ivar_get_fn): a field of its class, or the runtime's map */
+  if (exc_ivar_get_hook(c)) {
+    buf_puts(b, "static int sp_exc_ivar_get(void *p, const char *ivar, sp_RbVal *out){\n"
+                "  const char *n = ((sp_Exception *)p)->cls_name; (void)n;\n");
+    for (int i = 0; i < c->nclasses; i++) {
+      ClassInfo *ci = &c->classes[i];
+      if (!class_is_exc_subclass(c, i)) continue;
+      const char *qn = class_ruby_name(c, i);
+      if (!qn) qn = ci->name;
+      if (!qn) continue;
+      for (int k = 0; k < ci->nivars; k++) {
+        if (!sp_streq(ci->ivars[k], "@path")) continue;
+        char fe[256];
+        snprintf(fe, sizeof fe, "((sp_%s *)p)->iv_%s", ci->c_name, iv_c(ci->ivars[k] + 1));
+        buf_printf(b, "  if (n && strcmp(n, \"%s\") == 0 && strcmp(ivar, \"%s\") == 0) { *out = ", qn, ci->ivars[k]);
+        emit_boxed_text(c, ci->ivar_types[k], fe, b);
+        buf_puts(b, "; return 1; }\n");
+      }
+    }
+    if (c->bivar_table)
+      buf_puts(b, "  { sp_RbVal o = sp_box_obj(p, SP_BUILTIN_EXCEPTION); sp_sym k = sp_sym_intern(ivar);\n"
+                  "    if (sp_bivar_defined(o, k)) { *out = sp_bivar_get(o, k); return 1; } }\n");
+    buf_puts(b, "  return 0;\n}\n");
   }
 
   /* User exception #message / #to_s overrides: a cls_name-keyed dispatcher so

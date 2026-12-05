@@ -1083,9 +1083,12 @@ sp_RbVal sp_exc_receiver_acc(sp_Exception *e) {SP_GC_ROOT(e);
   return e->xrecv;
 }
 /* LoadError#path: the feature a require that loaded nothing was given
-   (sp_raise_load_error); nil for one raised by hand, as in CRuby */
+   (sp_raise_load_error); nil for one raised by hand, as in CRuby, unless
+   the program set its @path, which CRuby's reader answers */
 sp_RbVal sp_exc_path_acc(sp_Exception *e) {SP_GC_ROOT(e);
   sp_exc_acc_gate(e, SP_BCLS_LOADERROR, "LoadError", "path");
+  sp_RbVal v;
+  if (e && sp_exc_ivar_get_fn && sp_exc_ivar_get_fn(e, "@path", &v)) return v;
   return e->has_key ? e->xkey : sp_box_nil();
 }
 sp_RbVal sp_exc_result_acc(sp_Exception *e) {SP_GC_ROOT(e);

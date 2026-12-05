@@ -1,0 +1,7 @@
+nil
+"optional_codec"
+"optional_codec"
+true
+[AdapterNotFound, "adapters/0", "no adapter"]
+nil
+["cannot load such file -- pg", "pg"]

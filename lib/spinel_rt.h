@@ -10568,8 +10568,7 @@ SP_UNUSED static sp_RbVal sp_bivar_remove_obj(const void *obj, sp_sym k) {
    sp_exc_bivar_copy_fn once the program can write a builtin value's ivar */
 SP_UNUSED static void sp_exc_bivar_copy(void *from, void *to) {
   sp_bivar_copy(sp_box_obj(from, SP_BUILTIN_EXCEPTION), sp_box_obj(to, SP_BUILTIN_EXCEPTION));
-}
-/* eql? for a poly value: like == but without cross-kind numeric coercion, so
+}/* eql? for a poly value: like == but without cross-kind numeric coercion, so
    1.eql?(1.0) is false while 1 == 1.0 is true. Every other type answers as ==.
    Backs the universal `x.should.eql?(y)` matcher on a poly receiver. */
 sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b);
@@ -12913,11 +12912,13 @@ extern const char *(*sp_user_exc_parent_fn)(const char *);
 extern size_t (*sp_user_exc_layout_fn)(const char *, void (**)(void *));
 extern void (*sp_user_exc_ivinit_fn)(void *);
 extern void (*sp_exc_bivar_copy_fn)(void *, void *);
+extern int (*sp_exc_ivar_get_fn)(void *, const char *, sp_RbVal *);
 #else
 const char *(*sp_user_exc_parent_fn)(const char *) = NULL;
 size_t (*sp_user_exc_layout_fn)(const char *, void (**)(void *)) = NULL;
 void (*sp_user_exc_ivinit_fn)(void *) = NULL;
 void (*sp_exc_bivar_copy_fn)(void *, void *) = NULL;
+int (*sp_exc_ivar_get_fn)(void *, const char *, sp_RbVal *) = NULL;
 #endif
 /* Kernel#exit: raises a rescuable SystemExit carrying the status; with no
    handler in scope and no at_exit hook to read it as `$!`, it terminates

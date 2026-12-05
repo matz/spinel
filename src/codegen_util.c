@@ -3702,7 +3702,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
     }
     if (an == 1 && nt_kind(nt, av[0]) == NK_NilNode) an = 0;
     if (an == 0) { buf_printf(b, "sp_%sHash_new()", hcn); return 1; }
-    TyKind hv = ty_hash_val(slot), dt = repr_of(c, av[0]).as_ty;
+    TyKind hv = ty_hash_val(slot), dt = comp_ntype(c, av[0]);
     if (hv != TY_POLY && dt != TY_UNKNOWN && dt != hv && !(hv == TY_FLOAT && dt == TY_INT))
       unsupported(c, v, "a Hash.new default of another type than the typed hash slot's values");
     emit_hash_new_with_default(c, slot, av[0], b);

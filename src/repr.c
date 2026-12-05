@@ -284,7 +284,10 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int sa = nt_ref(nt, node, "arguments"), san = 0;
       const int *sav = nt_arr(nt, sa, "arguments", &san);
       int lv = sav[san - 1];
-      return nt_kind(nt, lv) == NK_NilNode || repr_of_ctx(c, lv, ctx).kind == RK_BOXED || node_has_oint_form_ctx(c, lv, ctx);
+      if (lv < 0) return 0;
+      if (nt_kind(nt, lv) == NK_NilNode) return 1;
+      ReprKind lk = (ReprKind)repr_of_ctx(c, lv, ctx).kind;
+      return lk == RK_BOXED || lk == RK_OPT;
     }
     /* `x.tap { ... }` answers its receiver, in the receiver's form */
     if (kernel && is_tap_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);

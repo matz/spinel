@@ -2,9 +2,11 @@
 name = "sqlite3"
 
 # Pre-installed spin package: ships with the compiler, versioned with it.
-# `require "sqlite3"` -- sqlite3-ruby 2.9.5 (lib/ and ext/ vendored unchanged,
+# `require "sqlite3"` -- sqlite3-ruby 2.9.5 (vendored,
 # BSD-3-Clause, LICENSE), its C extension compiled from source against the
 # system libsqlite3 (pkg-config sqlite3) by the C extension layer (#7210).
+# The bundled Database skips read-only connections in the fork tracker:
+# Spinel's WeakRef retains its target while the tracker holds the reference.
 # The HAVE_* flags are what the gem's extconf.rb sets for a libsqlite3 of
 # 3.39 or later and the Ruby C API this layer provides, less the two of
 # load_extension: macOS's libsqlite3 leaves it out (SQLITE_OMIT_LOAD_EXTENSION),

@@ -72,7 +72,9 @@ module CextBuild
     [[], ['-DSP_THREADS']].each do |variant|
       recipe.fetch('sources').each do |source|
         deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, ['-std=c11', '-DSP_CEXT_RECORDER', "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
-        inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\n/, ' ')))
+        # a continuation ends in CRLF on Windows (the C compiler's output is
+        # read as bytes there), and a backslash-CR would split as a file "\r"
+        inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\r?\n/, ' ')))
       end
     end
     inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*')].select { |p| File.file?(p) })

@@ -75,7 +75,7 @@ module CextExtconf
 
   def variables(path)
     values = {}
-    File.read(path).gsub(/\\\n/, ' ').each_line do |line|
+    File.read(path).gsub(/\\\r?\n/, ' ').each_line do |line|
       match = line.match(/\A\s*([A-Za-z_][A-Za-z_0-9]*)\s*(\+=|:=|\?=|=)\s*(.*?)\s*\z/)
       next unless match
       key, operation, value = match.captures

@@ -13783,13 +13783,26 @@ static int cow_statement_dropped(Compiler *c, const int *parent, int id) {
    nothing sets, nil or a NULL handle. */
 int desugar_program_name_op_write(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const NodeKind gkinds[3] = {
+  static const NodeKind gkinds[] = {
     NK_GlobalVariableOperatorWriteNode, NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode
   };
-  int changed = 0, *parent = NULL;
-  for (int ki = 0; ki < 3; ki++)
-  NT_FOREACH_KIND(nt, gkinds[ki], id) {
-    NodeKind k = gkinds[ki];
+  NtKindIter its[3];
+  for (int ki = 0; ki < 3; ki++) its[ki] = nt_kind_iter_begin(nt, gkinds[ki]);
+  int changed = 0, *parent = NULL, parent_n = 0;
+  /* 3-way merge of the sorted kind lists so outer writes are rewritten before
+     nested inner writes across kinds (`$0 ||= $0 += "!"`), keeping parent[val]
+     updates in bounds. */
+  for (;;) {
+    int best = -1, id = 0;
+    for (int ki = 0; ki < 3; ki++) {
+      if (its[ki].i < its[ki].n && (best < 0 || its[ki].ids[its[ki].i] < id)) {
+        best = ki;
+        id = its[ki].ids[its[ki].i];
+      }
+    }
+    if (best < 0) break;
+    nt_kind_iter_next(&its[best]);
+    NodeKind k = gkinds[best];
     const char *nm0 = nt_str(nt, id, "name");
     int val = nt_ref(nt, id, "value");
     if (!nm0 || !is_program_name_global(nm0) || val < 0) continue;
@@ -13800,8 +13813,8 @@ int desugar_program_name_op_write(Compiler *c) {
     snprintf(nm, sizeof nm, "%s", nm0);
     snprintf(opb, sizeof opb, "%s", op0 ? op0 : "");
     const char *op = op0 ? opb : NULL;
-    if (!parent) parent = an_parent_map(nt);
-    if (!parent || parent[id] < 0) continue;
+    if (!parent) { parent_n = nt->count; parent = an_parent_map(nt); }
+    if (!parent || id >= parent_n || parent[id] < 0) continue;
     int mark = nt->count;
     int rd = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
     nt_node_set_str(nt, rd, "name", nm);
@@ -13821,9 +13834,10 @@ int desugar_program_name_op_write(Compiler *c) {
     comp_stamp_scope_from(c, mark, id);
     /* (the value moved under the new call or Or / And node: an op-write in it,
        `$0 += $0 += "!"`, is replaced there later in this loop) */
-    parent[val] = op ? nt_ref(nt, rhs, "arguments") : rhs;
+    if (val < parent_n) parent[val] = op ? nt_ref(nt, rhs, "arguments") : rhs;
     changed = 1;
   }
+  for (int ki = 0; ki < 3; ki++) nt_kind_iter_close(&its[ki]);
   free(parent);
   return changed;
 }
@@ -14142,7 +14156,7 @@ static void cow_bind_temp(NodeTable *nt, int tw, int tr1, int tr2, const char *t
    user-object receiver keeps the emitter's own pairing. */
 int desugar_call_or_write_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const NodeKind ckinds[2] = { NK_CallOrWriteNode, NK_CallAndWriteNode };
+  static const NodeKind ckinds[] = { NK_CallOrWriteNode, NK_CallAndWriteNode };
   int changed = 0;
   char *wname = NULL;   /* this round's copy, freed by the next */
   for (int ki = 0; ki < 2; ki++)
@@ -14426,7 +14440,7 @@ static int ixw_user_class(Compiler *c, int id, int k) {
 
 int desugar_index_op_write_user(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const NodeKind ikinds[3] = {
+  static const NodeKind ikinds[] = {
     NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode
   };
   int changed = 0;
@@ -40106,7 +40120,7 @@ int desugar_reader_index_write(Compiler *c) {
 
 int desugar_index_assign_user_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const NodeKind ikinds[3] = {
+  static const NodeKind ikinds[] = {
     NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode
   };
   int changed = 0;

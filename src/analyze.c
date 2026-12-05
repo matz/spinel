@@ -14008,7 +14008,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
   for (int i = 0; i < ntcalls; i++) cands[nc++] = tcalls[i];
   for (int i = 0; i < nbcalls; i++) {
     const char *cn = nt_str(nt, bcalls[i], "name");
-    if (!cn || !sp_streq(cn, "to_proc")) cands[nc++] = bcalls[i];
+    if (!cn || !sp_streq(cn, tp_names[0])) cands[nc++] = bcalls[i];
   }
   for (int i = 0; i < nsup; i++) if (sids[i] < n0) cands[nc++] = sids[i];
   free(tcalls); free(bcalls);

@@ -3369,18 +3369,17 @@ static int rsl_read_keeps_list(Compiler *c, const int *par, int r) {
 }
 static int rsl_list_may_change(Compiler *c, const char *name, Scope *scp) {
   const NodeTable *nt = c->nt;
-  /* `X::KEYS` reaches the constant by another node kind */
-  if (!scp) NT_FOREACH_KIND(nt, NK_ConstantPathNode, r) {
-    const char *rn = nt_str(nt, r, "name");
-    if (rn && sp_streq(rn, name)) return 1;
-  }
   const int *par = NULL;
-  NT_FOREACH_KIND(nt, scp ? NK_LocalVariableReadNode : NK_ConstantReadNode, r) {
-    const char *rn = nt_str(nt, r, "name");
-    if (!rn || !sp_streq(rn, name) || (scp && comp_scope_of(c, r) != scp)) continue;
-    if (!par) par = comp_parent_map(c);
-    if (!rsl_read_keeps_list(c, par, r)) return 1;
-  }
+  /* (`X::KEYS` reaches the constant by another node kind; the parent of a
+     path read, `KEYS` in `KEYS::X`, is a read of another constant) */
+  for (int ri = 0; ri < (scp ? 1 : 2); ri++)
+    NT_FOREACH_KIND(nt, scp ? NK_LocalVariableReadNode : ri ? NK_ConstantPathNode : NK_ConstantReadNode, r) {
+      const char *rn = nt_str(nt, r, "name");
+      if (!rn || !sp_streq(rn, name) || (scp && comp_scope_of(c, r) != scp)) continue;
+      if (!par) par = comp_parent_map(c);
+      if (!scp && par[r] >= 0 && nt_kind(nt, par[r]) == NK_ConstantPathNode && nt_ref(nt, par[r], "parent") == r) continue;
+      if (!rsl_read_keeps_list(c, par, r)) return 1;
+    }
   return 0;
 }
 
@@ -3435,6 +3434,34 @@ static int rsl_read_keeps_hash(Compiler *c, const int *par, int r, int h, int va
   for (int i = 0; VALUE[i]; i++) if (sp_streq(m, VALUE[i])) return !values || rsl_read_keeps_list(c, par, p);
   return 0;
 }
+/* `Lock::DEFAULTS` (#11729): does the path read node reach the constant
+   wnode writes? The one write of the name stands in the body of a class
+   or module the path's parent names by its last name, or at a file's top
+   level for `::DEFAULTS`; a path to another namespace is not read (CRuby
+   answers it with a NameError, or with an ancestor's) */
+static int rsl_path_reaches_write(Compiler *c, int node, int wnode) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int pp = nt_ref(nt, node, "parent"), owner = -1;
+  for (int a = par[wnode]; a >= 0 && owner < 0; a = par[a])
+    if (nt_is_class_or_mod_kind(nt_kind(nt, a))) owner = a;
+    else if (nt_kind(nt, a) == NK_DefNode || nt_kind(nt, a) == NK_BlockNode || nt_kind(nt, a) == NK_SingletonClassNode) return 0;
+  if (pp < 0) { if (owner >= 0) return 0; }
+  else {
+    /* the class the path's parent names where the read runs, as the load
+       record resolves the reference (elab_class_ref_at: none for a name
+       written only later), is the one the write's body opened
+       (elab_header_class): `Outer::Lock::DEFAULTS` does not read a
+       top-level Lock's, whatever the last names are */
+    NodeKind pk = nt_kind(nt, pp);
+    int core = -1;
+    int pc = nt_is_const_ref_kind(pk) ? elab_class_ref_at(c, pp, &core) : -1;
+    if (core >= 0) pc = -1;
+    int oc = owner >= 0 ? elab_header_class(c, owner, NULL, NULL) : -1;
+    if (pc < 0 || oc < 0 || pc != oc) return 0;
+  }
+  return 1;
+}
 /* The literal Hash (a HashNode) that node stands for: the literal, its
    `.freeze`, or a constant the program writes once with one, whose every
    read leaves it as written (rsl_read_keeps_hash, with values: the lists
@@ -3470,30 +3497,7 @@ static int rsl_hash_literal(Compiler *c, int node, int depth, int values) {
   }
   if (src < 0) return -1;
   const int *par = comp_parent_map(c);
-  /* `Lock::DEFAULTS` (#11729): the one write of the name stands in the body
-     of a class or module the path's parent names by its last name, or at a
-     file's top level for `::DEFAULTS`; a path to another namespace is not
-     read (CRuby answers it with a NameError, or with an ancestor's) */
-  if (k == NK_ConstantPathNode) {
-    int pp = nt_ref(nt, node, "parent"), owner = -1;
-    for (int a = par[wnode]; a >= 0 && owner < 0; a = par[a])
-      if (nt_is_class_or_mod_kind(nt_kind(nt, a))) owner = a;
-      else if (nt_kind(nt, a) == NK_DefNode || nt_kind(nt, a) == NK_BlockNode || nt_kind(nt, a) == NK_SingletonClassNode) return -1;
-    if (pp < 0) { if (owner >= 0) return -1; }
-    else {
-      /* the class the path's parent names where the read runs, as the load
-         record resolves the reference (elab_class_ref_at: none for a name
-         written only later), is the one the write's body opened
-         (elab_header_class): `Outer::Lock::DEFAULTS` does not read a
-         top-level Lock's, whatever the last names are */
-      NodeKind pk = nt_kind(nt, pp);
-      int core = -1;
-      int pc = nt_is_const_ref_kind(pk) ? elab_class_ref_at(c, pp, &core) : -1;
-      if (core >= 0) pc = -1;
-      int oc = owner >= 0 ? elab_header_class(c, owner, NULL, NULL) : -1;
-      if (pc < 0 || oc < 0 || pc != oc) return -1;
-    }
-  }
+  if (k == NK_ConstantPathNode && !rsl_path_reaches_write(c, node, wnode)) return -1;
   int h = rsl_hash_literal(c, src, depth + 1, values);
   /* every read of it, bare or by a path (a path that is a write's target,
      `Lock::DEFAULTS = ...`, is no read that keeps it) */
@@ -3556,10 +3560,12 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
     return resolve_symbol_list(c, src, out, cap, depth + 1);
   }
   /* a constant the program writes once (`KEYS = %i[a b].freeze`, regexp_parser's
-     `Token = Struct.new(*TOKEN_KEYS)`) resolves to its value, as a local does */
-  if (nt_kind(nt, node) == NK_ConstantReadNode) {
+     `Token = Struct.new(*TOKEN_KEYS)`) resolves to its value, as a local does,
+     and so does a path to it, `Struct.new(*Regexp::TOKEN_KEYS)`, when the
+     path reaches that write (rsl_path_reaches_write) */
+  if (nt_kind(nt, node) == NK_ConstantReadNode || nt_kind(nt, node) == NK_ConstantPathNode) {
     const char *cn = nt_str(nt, node, "name");
-    int src = -1;
+    int src = -1, wnode = -1;
     for (int w = 0; cn && w < nt->count; w++) {
       NodeKind wk = nt_kind(nt, w);
       if (wk != NK_ConstantWriteNode && wk != NK_ConstantOperatorWriteNode && wk != NK_ConstantOrWriteNode &&
@@ -3569,8 +3575,10 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
       /* `KEYS += [:c]`, `KEYS ||= ...`, `KEYS, X = ...`: a second write */
       if (src >= 0 || wk != NK_ConstantWriteNode) return -1;
       src = nt_ref(nt, w, "value");
+      wnode = w;
     }
     if (src < 0) return -1;
+    if (nt_kind(nt, node) == NK_ConstantPathNode && !rsl_path_reaches_write(c, node, wnode)) return -1;
     if (!rsl_frozen_literal(nt, src) && rsl_list_may_change(c, cn, NULL)) return -1;
     return resolve_symbol_list(c, src, out, cap, depth + 1);
   }

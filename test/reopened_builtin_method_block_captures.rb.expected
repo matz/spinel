@@ -1,0 +1,12 @@
+[:own_max, -1]
+[:own_sort, :blk]
+[:own_max, :noblk]
+[:own_sort, :noblk]
+[:own_max, 8]
+[:own_pick, 15]
+[:own_each_key, [:a, 5]]
+[:own_range, 7]
+[[:own_max, -1], [:own_pick, 13]]
+[[:own_max, 1], [:own_pick, 13]]
+[:own_pick, 9]
+9

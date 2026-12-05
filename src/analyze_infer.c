@@ -7793,8 +7793,14 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
 /* Does a reopening of the receiver's builtin class answer call id with a
    method of its own, as infer_user_method_call's reopen lookup finds it? */
 int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly) {
-  if (recv < 0 || bonly || !name || core_of_type(rt) < 0) return 0;
-  int ci = comp_core_class(c, core_of_type(rt));
+  if (recv < 0 || bonly || !name) return 0;
+  /* (an empty `{}` or `[]` has no element types yet, and so no kind, while the inference asks: it is a Hash or an
+     Array all the same, whose reopening's `dup` answers `{}.dup`) */
+  int core = core_of_type(rt);
+  if (core < 0 && nt_kind(c->nt, recv) == NK_HashNode) core = core_of_type(TY_POLY_POLY_HASH);
+  if (core < 0 && nt_kind(c->nt, recv) == NK_ArrayNode) core = core_of_type(TY_POLY_ARRAY);
+  if (core < 0) return 0;
+  int ci = comp_core_class(c, core);
   int mi = ci >= 0 ? call_target(c, id, ci, name, 0, NULL) : -1;
   return mi >= 0 && !cplan_reopen_runs_builtin(c, id, mi);
 }

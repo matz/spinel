@@ -37673,6 +37673,38 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
       /* Array and Hash the same (emit_array_hash_reopen_call) */
       if (emit_array_hash_reopen_call(c, id, recvR, rtR, nmR, b)) return;
+      /* (an empty `{}` or `[]` has no kind of its own here, so the identity copy below took `{}.dup` for the
+         literal itself: a Hash or an Array all the same, its reopening's method answers, the literal boxed) */
+      NodeKind lkR = nt_kind(ntR, recvR);
+      if (ty_is_unknown_or_void(rtR) && (lkR == NK_HashNode || lkR == NK_ArrayNode)) {
+        int en = 0;
+        nt_arr(ntR, recvR, "elements", &en);
+        TyKind lt = lkR == NK_HashNode ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
+        int lmi = en == 0 ? array_hash_reopen_mi(c, id, lt, nmR, NULL) : -1;
+        /* (the method answers its own C type; the call's slot may be the literal's kind, or a box: a method whose
+           answer fits neither, a scalar where the slot is the literal's, is left to the paths below) */
+        TyKind mret = lmi >= 0 ? (TyKind)c->scopes[lmi].ret : TY_UNKNOWN;
+        Repr cr = repr_of(c, id);
+        int slot_box = cr.kind == RK_BOXED || cr.as_ty == TY_POLY;
+        int fits = lmi >= 0 && !ty_is_unknown_or_void(mret) && (slot_box || mret == cr.as_ty || mret == TY_POLY);
+        /* (nor a private or protected one, which the literal's call, with an explicit receiver, cannot reach) */
+        if (fits && !cplan_reopen_def_public(c, id, lmi, nmR)) fits = 0;
+        if (fits) {
+          int pv = view_push(c, recvR, lt);
+          Buf rb; memset(&rb, 0, sizeof rb);
+          int done = emit_array_hash_reopen_call(c, id, recvR, lt, nmR, &rb);
+          view_pop(c, pv);
+          if (done) {
+            const char *t = rb.p ? rb.p : "sp_box_nil()";
+            if (mret == cr.as_ty && !slot_box) buf_puts(b, t);
+            else if (slot_box) { if (mret == TY_POLY) buf_puts(b, t); else emit_boxed_text(c, mret, t, b); }
+            else emit_unbox_text(c, cr.as_ty, t, b);
+            free(rb.p);
+            return;
+          }
+          free(rb.p);
+        }
+      }
     }
   }
 

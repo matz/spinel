@@ -1,3 +1,4 @@
+# spinel: int64
 # A loop nested in another leaves its signal poll to the enclosing loop
 # (#9222), and a builtin iterator's own loop (map, sum, select, ...) takes
 # none, but not when a pass walks what a String holds: a String's length

@@ -181,3 +181,97 @@ end
 s_lex = ShadowLexClass.new
 puts "#{s_lex.got_outer}-#{s_lex.got_top}-#{s_lex.got_str_eval}"
 
+# 1. Singleton-class constant on `class << K` takes precedence over Hook::TOKEN
+module SgPrecedenceHook
+  TOKEN = 7
+  def self.included(base)
+    class << base
+      def token = TOKEN
+    end
+  end
+end
+class SgPrecedenceK
+  class << self
+    TOKEN = 9
+  end
+  include SgPrecedenceHook
+end
+puts SgPrecedenceK.token
+
+# 2. Private constant in Hook remains accessible lexically in spliced hooks,
+#    while an explicit external path still raises NameError
+module PrivConstHook
+  TOKEN = 7
+  private_constant :TOKEN
+  def self.extended(base)
+    base.superclass
+    puts TOKEN
+  end
+end
+class PrivConstTarget; end
+PrivConstTarget.extend(PrivConstHook)
+begin
+  p PrivConstHook::TOKEN
+rescue NameError
+  puts "priv_external_blocked"
+end
+
+# 3. Deferred lexical lookup sees a nearer constant added after the include
+module LateNearerOuter
+  TOKEN = 7
+  module Hook
+    def self.included(base)
+      base.define_method(:token) { TOKEN }
+    end
+    class Target
+      include Hook
+    end
+    TOKEN = 9
+  end
+end
+puts LateNearerOuter::Hook::Target.new.token
+
+# 4. Late-defined hook constant shadows top-level constant at call time
+LATE_VAL = :top
+module LateHookMod
+  def self.extended(base)
+    base.class_eval do
+      def late_val = LATE_VAL
+    end
+  end
+  class Target; end
+  Target.extend(LateHookMod)
+  LATE_VAL = :late
+end
+puts LateHookMod::Target.new.late_val
+
+# 5. Singleton-local constant inside `class << base` takes precedence over Hook::TOKEN
+module SgLocalHook
+  TOKEN = 7
+  def self.extended(base)
+    class << base
+      TOKEN = 9
+      def token = TOKEN
+    end
+  end
+end
+class SgLocalTarget; end
+SgLocalTarget.extend(SgLocalHook)
+puts SgLocalTarget.token
+
+# 6. Hook included into target's own `class << self` still reads Hook::TOKEN
+module SgTargetOnlyHook
+  TOKEN = 7
+  def self.included(base)
+    base.class_eval { def token = TOKEN }
+  end
+end
+class SgTargetOnlyK
+  class << self
+    TOKEN = 9
+    include SgTargetOnlyHook
+  end
+end
+puts SgTargetOnlyK.token
+
+

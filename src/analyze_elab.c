@@ -1912,7 +1912,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
       const char *pnm = lr_written_name(nt, par);
       const BuiltinClass *pbc = par_core >= 0 ? builtin_class_at(par_core) : NULL;
       const char *bpnm = pbc ? pbc->name
-                       : (pnm && lr_const_at(c, at, pnm, p, NULL, LR_KEY_CONST) == ELAB_NO ? pnm : NULL);
+                       : (pnm && lr_const_at(c, lr_anchor(c, par), pnm, p, NULL, LR_KEY_CONST) == ELAB_NO ? pnm : NULL);
       if (bpnm) {
         int nc = lr_native_qualified(c, bpnm, nm);
         if (nc >= 0) return nc;
@@ -2264,6 +2264,23 @@ static int lr_class_named(Compiler *c, ElabNames *nx, int node, int depth, int c
       const char *hn = hcp >= 0 ? nt_str(nt, hcp, "name") : NULL;
       if (hn && sp_streq(hn, nm)) return LR_UNKNOWN_CLASS;
     }
+  }
+  int hc = !lr_root_read(nt, node) ? (int)nt_int(nt, node, "hook_cref", 0) - 1 : -1;
+  if (hc >= 0 && c->lrec) {
+    for (int a = par[node]; a >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, a)); a = par[a])
+      if (nt_kind(nt, a) == NK_SingletonClassNode && nt_int(nt, a, "hook_sclass", 0)) return LR_UNKNOWN_CLASS;
+    for (int g = hc; g >= 0; g = c->lrec->st[g].frame) {
+      int gn = c->lrec->st[g].node;
+      NodeKind ak = nt_kind(nt, gn);
+      if (ak == NK_SingletonClassNode) return LR_UNKNOWN_CLASS;
+      if (!nt_is_class_or_mod_kind(ak)) continue;
+      int cls = elab_header_class(c, gn, NULL, NULL);
+      if (cls < 0) return LR_UNKNOWN_CLASS;
+      int o = lr_class_written_as(c, cls, nm);
+      if (o != LR_LATER) return o;
+    }
+    int o = lr_class_written_as(c, LR_MAIN, nm);
+    return o == LR_LATER ? LR_UNKNOWN_CLASS : o;
   }
   for (int a = lr_root_read(nt, node) ? -1 : par[node]; a >= 0; a = par[a]) {   /* (`::X`, read as X: Object's alone) */
     NodeKind ak = nt_kind(nt, a);
@@ -14932,6 +14949,21 @@ static int lr_singleton_const_written(Compiler *c, const char *name, int own) {
   return 0;
 }
 
+/* First/next frame in a constant read's lexical cref chain: for a bare
+   ConstantReadNode spliced from a mixin hook (`hook_cref`), walk any
+   `class << base` singleton frames written inside the hook (`hook_sclass`)
+   first, then switch to the hook's own enclosing frame `hc`. */
+static int lr_cref_step(const Compiler *c, int g, int hc, int *switched) {
+  if (hc >= 0 && !*switched) {
+    if (g >= 0 && nt_kind(c->nt, c->lrec->st[g].node) == NK_SingletonClassNode &&
+        nt_int(c->nt, c->lrec->st[g].node, "hook_sclass", 0))
+      return g;
+    *switched = 1;
+    return hc;
+  }
+  return g;
+}
+
 /* What constant `name` read in node's lexical scopes resolves to at p, as
    CRuby resolves it there: each lexical scope's own constants, innermost
    first, then the ancestors of the innermost (Object's last) */
@@ -14940,7 +14972,9 @@ static int lr_const_at(Compiler *c, int node, const char *name, LoadPoint p, con
   int e = node >= 0 && node < r->n ? r->at[node] : -1, late = p.region < 0, first = LR_MAIN;
   int singleton = 0, sgowner = 0;
   if (e < 0 || !name) return ELAB_UNKNOWN;
-  for (int g = r->st[e].frame; g >= 0; g = r->st[g].frame) {   /* the class and module bodies around it */
+  int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
+  for (int g = lr_cref_step(c, r->st[e].frame, hc, &switched); g >= 0;
+       g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {   /* the class and module bodies around it */
     NodeKind k = nt_kind(c->nt, r->st[g].node);
     if (k == NK_SingletonClassNode) {
       int owner = lr_singleton_owner(c, g);
@@ -15811,103 +15845,26 @@ static int lr_object_const_node(NodeTable *nt, int like) {
   return n;
 }
 
-/* Does the target class/module (or, for a body splice, its lexical enclosing
-   bodies, or any nested constant write in the source) define a constant named
-   `nm` that could shadow a top-level constant when a hook body is spliced in? */
-static int lr_target_shadows_const(Compiler *c, int target_cls, int frame, int wrap_splice, const char *nm, LoadPoint p) {
-  const LoadRecord *r = c->lrec;
-  const NodeTable *nt = c->nt;
-  if (target_cls >= 0 && lr_const_in(c, target_cls, nm, p, 1, 0, NULL, 0, LR_KEY_CONST) != ELAB_NO) return 1;
-  if (!wrap_splice && frame >= 0 && frame < r->n && r->at[frame] >= 0) {
-    for (int f = r->at[frame]; f >= 0; f = r->st[f].frame) {
-      int fn = r->st[f].node;
-      if (!nt_is_class_or_mod_kind(nt_kind(nt, fn))) continue;
-      int fc = elab_header_class(c, fn, NULL, NULL);
-      if (fc >= 0 && lr_owner_last(c, LR_KEY_CONST, lr_const_owner(fc), nm, p, 1, NULL) != ELAB_NO) return 1;
-    }
-  }
-  const int *par = NULL;
-  for (int i = lr_srcw_next(r, nt, nm, -1, 0); i >= 0; i = lr_srcw_next(r, nt, nm, i, 0)) {
-    if (!par) par = comp_parent_map(c);
-    if (elab_lexical_header(nt, par, r->srcw[i].node) >= 0) return 1;
-  }
-  return 0;
-}
-
-/* Preserve the hook module's lexical constant bindings in cloned hook subtree
-   `node` before splicing it into `target_cls` (`frame`): bare ConstantReadNodes
-   that resolve in the hook's lexical nesting or module ancestors are qualified
-   to `::Owner::Name`, and top-level ones shadowed by a nested constant are
-   rooted to `::Name`. String `class_eval` literals are untouched so they still
-   evaluate in the target's scope when grafted. */
-static void lr_qualify_hook_consts(Compiler *c, NodeTable *nt, int node, int hook_frame, int hook_mod,
-                                   int target_cls, int frame, int wrap_splice, LoadPoint p, int deferred) {
-  if (node < 0) return;
+/* Stamp a cloned hook body's bare ConstantReadNodes with the hook def's
+   enclosing load-record frame (hook_frame + 1) so lexical constant lookup
+   (lr_const_at / lr_const_cand / lr_class_named) follows the hook's cref
+   chain instead of the target body the hook is spliced into. Singleton bodies
+   written inside the hook (`class << base`) are marked `hook_sclass` so their
+   own singleton-class constants still take precedence ahead of the hook's
+   enclosing scopes; nested class/module declarations open their own cref. */
+static void lr_mark_hook_cref(NodeTable *nt, int node, int hook_frame) {
+  if (node < 0 || hook_frame < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (class_def_opens_frame(nt, node)) return;
   if (k == NK_ConstantReadNode) {
-    const char *nm = nt_str(nt, node, "name");
-    if (!nm || !nm[0]) return;
-    const LoadRecord *r = c->lrec;
-    int owner_cls = -1;
-    /* 1. Lexical nesting around the hook def, innermost first */
-    for (int f = hook_frame; f >= 0 && owner_cls < 0; f = r->st[f].frame) {
-      int fn = r->st[f].node;
-      if (!nt_is_class_or_mod_kind(nt_kind(nt, fn))) continue;
-      int fc = elab_header_class(c, fn, NULL, NULL);
-      if (fc >= 0 && lr_owner_last(c, LR_KEY_CONST, lr_const_owner(fc), nm, p, deferred, NULL) != ELAB_NO)
-        owner_cls = fc;
-    }
-    /* 2. Ancestors of the hook's module itself (e.g. a module it included) */
-    if (owner_cls < 0 && hook_mod >= 0 &&
-        lr_const_in(c, hook_mod, nm, p, deferred, 0, NULL, 0, LR_KEY_CONST) != ELAB_NO)
-      owner_cls = hook_mod;
-    if (owner_cls >= 0) {
-      int par = lr_class_const_node(c, node, owner_cls);
-      if (par >= 0) {
-        char *copy = sp_xstrdup(nm);
-        nt_node_reset_keep_loc(nt, node, "ConstantPathNode");
-        nt_node_set_str(nt, node, "name", copy);
-        nt_node_set_ref(nt, node, "parent", par);
-        free(copy);
-      }
-      return;
-    }
-    /* 3. Not in the hook's own lexical scope: root only when a nested constant
-       could otherwise shadow the top-level constant in the target's scope */
-    if (lr_target_shadows_const(c, target_cls, frame, wrap_splice, nm, p)) {
-      char *copy = sp_xstrdup(nm);
-      nt_node_reset_keep_loc(nt, node, "ConstantPathNode");
-      nt_node_set_str(nt, node, "name", copy);
-      nt_node_set_ref(nt, node, "parent", -1);
-      free(copy);
-    }
+    if (!nt_int(nt, node, "hook_cref", 0))
+      nt_node_set_int(nt, node, "hook_cref", hook_frame + 1);
     return;
   }
-  int next_def = deferred || k == NK_DefNode || k == NK_LambdaNode;
-  int blk_def = -1;
-  if (k == NK_CallNode) {
-    const char *cn = nt_str(nt, node, "name");
-    int blk = nt_ref(nt, node, "block");
-    if (cn && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
-        (is_define_method_name(cn) || is_define_singleton_method_name(cn)))
-      blk_def = blk;
-  }
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) {
-    int ch = nt_ref_at(nt, node, i);
-    lr_qualify_hook_consts(c, nt, ch, hook_frame, hook_mod, target_cls, frame, wrap_splice, p, next_def || ch == blk_def);
-  }
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) {
-    int cnt = 0;
-    const int *ids = nt_arr_at(nt, node, i, &cnt);
-    int *cp = cnt > 0 ? sp_xmalloc(sizeof(int) * (size_t)cnt) : NULL;
-    if (cnt > 0) memcpy(cp, ids, sizeof(int) * (size_t)cnt);
-    for (int j = 0; j < cnt; j++)
-      lr_qualify_hook_consts(c, nt, cp[j], hook_frame, hook_mod, target_cls, frame, wrap_splice, p, next_def);
-    free(cp);
-  }
+  if (k == NK_SingletonClassNode) nt_node_set_int(nt, node, "hook_sclass", 1);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    lr_mark_hook_cref(nt, ch, hook_frame);
 }
 
 static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
@@ -16008,7 +15965,7 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   int mn; const int *mv = nt_call_args(nt, node, &mn);
   int fold_cls = main_inc ? comp_core_class(c, CORE_OBJECT) : v->cls;
   if (fold_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode) lr_hook_guard_fold(c, clone, param, fold_cls, p);
-  lr_qualify_hook_consts(c, nt, clone, ds ? ds->frame : -1, v->mod, fold_cls, frame, wrap_splice, p, 0);
+  lr_mark_hook_cref(nt, clone, ds ? ds->frame : -1);
   InclSubst is = { param, NULL, mod_node, hdr, wrap_splice ? wrap_path : base };
   incl_subst(c, nt, clone, &is, 1);
   const char *hl = nt_str(nt, dn, "locals");
@@ -19022,8 +18979,10 @@ static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const c
   }
   int e = node >= 0 && node < r->n ? r->at[node] : -1, first = LR_MAIN;
   if (e < 0) return NULL;
-  if (!lr_root_read(nt, node))
-    for (int g = r->st[e].frame; g >= 0; g = r->st[g].frame) {
+  if (!lr_root_read(nt, node)) {
+    int hc = (int)nt_int(nt, node, "hook_cref", 0) - 1, switched = 0;
+    for (int g = lr_cref_step(c, r->st[e].frame, hc, &switched); g >= 0;
+         g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
       NodeKind k = nt_kind(nt, r->st[g].node);
       if (k == NK_SingletonClassNode) {
         int owner = lr_singleton_owner(c, g);
@@ -19036,6 +18995,7 @@ static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const c
       if (first == LR_MAIN) first = ci;
       if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(ci), name, 0)) && h->n) return h;
     }
+  }
   for (int cls = first == LR_MAIN ? LR_UNKNOWN_CLASS : lr_super(c, first), d = 0; cls >= 0 && d < 64; cls = lr_super(c, cls), d++)
     if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(cls), name, 0)) && h->n) return h;
   return (h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n ? h : NULL;

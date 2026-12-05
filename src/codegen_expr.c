@@ -3386,15 +3386,17 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        A program that never assigns has no such global and emits as before. */
     if (nm && (is_standard_output_global(nm))) {
       const char *base = sp_streq(nm, "$stdout") ? "sp_io_stdout()" : "sp_io_stderr()";
-      const char *gv = sp_streq(nm, "$stdout") ? "gv_stdout" : "gv_stderr";
       HolderRef sh;
       LocalVar *sv = holder_of_node_slot(c, id, &sh) ? sh.lv : NULL;
-      if (sv && sv->type == TY_IO) buf_printf(b, "(%s ? %s : %s)", gv, gv, base);
+      if (sv && sv->type == TY_IO)
+        buf_printf(b, "(gv_%s ? gv_%s : %s)", sv->name, sv->name, base);
       /* a slot that can hold a non-IO (`$stdout = StringIO.new`) is boxed;
          nil there means never assigned, which reads as the stream itself
          (assigning nil raises TypeError in Ruby) */
-      else if (std_stream_boxed(c, nm))
-        buf_printf(b, "(sp_poly_nil_p(%s) ? sp_box_nullable_obj((void *)(%s), SP_BUILTIN_IO) : %s)", gv, base, gv);
+      else if (std_stream_boxed(c, nm)) {
+        const char *rn = sv && sv->type == TY_POLY ? sv->name : nm + 1;
+        buf_printf(b, "(sp_poly_nil_p(gv_%s) ? sp_box_nullable_obj((void *)(%s), SP_BUILTIN_IO) : gv_%s)", rn, base, rn);
+      }
       else buf_puts(b, base);
       return 1;
     }

@@ -10973,23 +10973,50 @@ static void extend_ancestry_cells(Compiler *c) {
   }
 }
 
-/* Do modules m1 and m2 share any module in their include/prepend closures? */
-static int mods_share_module(Compiler *c, int m1, int m2, int depth) {
-  if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses || depth > 32) return 0;
-  if (comp_mixes_in(c, m2, m1, 1)) return 1;
-  int nmx = 0;
-  const LrMixin *mx = elab_class_mixins(c, m1, &nmx);
-  for (int i = 0; i < nmx; i++) {
-    if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
-    int sub = elab_mixin_module(c, &mx[i]);
-    if (sub >= 0 && mods_share_module(c, sub, m2, depth + 1)) return 1;
+/* Mark every module reachable from `start` via include/prepend closures. */
+static void mark_mod_closure(Compiler *c, int start, unsigned char *seen, int *stk) {
+  if (start < 0 || start >= c->nclasses) return;
+  int top = 0;
+  seen[start] = 1;
+  stk[top++] = start;
+  while (top > 0) {
+    int cur = stk[--top];
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      int sub = elab_mixin_module(c, &mx[i]);
+      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
+    }
+    const ClassInfo *km = &c->classes[cur];
+    for (int i = 0; i < km->nincluded_mods; i++) {
+      int sub = km->included_mods[i];
+      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
+    }
+    for (int i = 0; i < km->nprepended_mods; i++) {
+      int sub = km->prepended_mods[i];
+      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
+    }
   }
-  const ClassInfo *km = &c->classes[m1];
-  for (int i = 0; i < km->nincluded_mods; i++)
-    if (mods_share_module(c, km->included_mods[i], m2, depth + 1)) return 1;
-  for (int i = 0; i < km->nprepended_mods; i++)
-    if (mods_share_module(c, km->prepended_mods[i], m2, depth + 1)) return 1;
-  return 0;
+}
+
+/* Do modules m1 and m2 share any module in their include/prepend closures? */
+static int mods_share_module(Compiler *c, int m1, int m2) {
+  if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses) return 0;
+  if (m1 == m2) return 1;
+  unsigned char *seen1 = sp_xcalloc((size_t)c->nclasses, 1);
+  unsigned char *seen2 = sp_xcalloc((size_t)c->nclasses, 1);
+  int *stk = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  mark_mod_closure(c, m1, seen1, stk);
+  mark_mod_closure(c, m2, seen2, stk);
+  int hit = 0;
+  for (int i = 0; i < c->nclasses; i++) {
+    if (seen1[i] && seen2[i]) { hit = 1; break; }
+  }
+  free(seen1);
+  free(seen2);
+  free(stk);
+  return hit;
 }
 
 /* Does `ci` or any class in its superclass chain (including Object /
@@ -11013,10 +11040,11 @@ static int body_extend_ancestor_unguarded(Compiler *c, int ci, int mod) {
     for (int j = 0; j < nmx; j++) {
       if (mx[j].body > 0 || (mx[j].kind != LR_EXTEND && mx[j].kind != LR_SG_PREPEND)) continue;
       if (!mx[j].cond && !mx[j].may && !mx[j].unplaced && mx[j].applied) continue;
-      int em = elab_mixin_module(c, &mx[j]);
-      if (em >= 0 && !mods_share_module(c, mod, em, 0)) continue;
       int cell = mx[j].node >= 0 ? (int)nt_int(c->nt, mx[j].node, "mixin_anc_cell", 0) : 0;
-      if (!cell || cell > c->n_prepend_cells) return 1;
+      if (cell > 0 && cell <= c->n_prepend_cells) continue;
+      int em = elab_mixin_module(c, &mx[j]);
+      if (em >= 0 && !mods_share_module(c, mod, em)) continue;
+      return 1;
     }
   }
   return 0;

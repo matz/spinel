@@ -18697,6 +18697,36 @@ static int cplan_guarded_presence_side(Compiler *c, int cls, int sg, const char 
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
   return cplan_guarded_presence_side(c, cls, 0, name, own, out);
 }
+/* Does module `em` reach `mod` through any chain of included or prepended
+   modules (cycle-safe, no fixed depth truncation)? */
+static int cplan_mod_reaches(Compiler *c, int em, int mod) {
+  if (em < 0 || em >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
+  if (em == mod) return 1;
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  int *stk = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, hit = 0;
+  seen[em] = 1;
+  stk[top++] = em;
+  while (top > 0) {
+    int cur = stk[--top];
+    const ClassInfo *km = &c->classes[cur];
+    for (int i = 0; i < km->nincluded_mods; i++) {
+      int sub = km->included_mods[i];
+      if (sub == mod) { hit = 1; goto done; }
+      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
+    }
+    for (int i = 0; i < km->nprepended_mods; i++) {
+      int sub = km->prepended_mods[i];
+      if (sub == mod) { hit = 1; goto done; }
+      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
+    }
+  }
+done:
+  free(seen);
+  free(stk);
+  return hit;
+}
+
 /* See call_plan.h. */
 int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
   if (!c->n_prepend_cells || ci < 0 || ci >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
@@ -18721,7 +18751,7 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
     for (int i = 0; i < nmx; i++) {
       if (mx[i].kind != LR_EXTEND && mx[i].kind != LR_SG_PREPEND) continue;
       int em = elab_mixin_module(c, &mx[i]);
-      if (em < 0 || !comp_mixes_in(c, em, mod, 0)) continue;
+      if (em < 0 || !cplan_mod_reaches(c, em, mod)) continue;
       if (!mx[i].body) {
         if (!mx[i].cond && !mx[i].may && !mx[i].unplaced && mx[i].applied) { free(seen); return 0; }
         int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;

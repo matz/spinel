@@ -508,3 +508,20 @@ CondAncChildTaken.arm
 CondAncChildSkipped.arm
 p [:cond_anc_after, CondAncParentTaken.is_a?(CondAncMarker), CondAncChildTaken.is_a?(CondAncMarker),
    CondAncParentSkipped.is_a?(CondAncMarker), CondAncChildSkipped.is_a?(CondAncMarker)]
+
+module PrepEmptyMarker; end
+module PrepEmptyOuter
+  prepend PrepEmptyMarker
+end
+class PrepEmptyBodyHost
+  def self.arm
+    self.extend(PrepEmptyOuter)
+    nil
+  end
+end
+class PrepEmptyStaticHost
+  extend PrepEmptyOuter
+end
+p [:prep_empty_before, PrepEmptyBodyHost.is_a?(PrepEmptyMarker), PrepEmptyStaticHost.is_a?(PrepEmptyMarker)]
+PrepEmptyBodyHost.arm
+p [:prep_empty_after, PrepEmptyBodyHost.is_a?(PrepEmptyMarker), PrepEmptyStaticHost.is_a?(PrepEmptyMarker)]

@@ -1807,14 +1807,12 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         Scope *tsc = bp0 ? comp_scope_of(c, blk) : NULL;
         LocalVar *tlv0 = (tsc && bp0) ? scope_local(tsc, bp0) : NULL;
         TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
-        unsigned char sv_bs = tlv0 ? tlv0->bytes_shadow : 0;
         Repr tlvr = tlv0 ? repr_of_slot(c, tlv0) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
-        int recv_h = rtype == TY_STRING && tlv0 && tlvr.as_ty == TY_STRING && tlvr.handle;
-        int use_shadow_th = tlv0 && !recv_h && (tlvr.as_ty != rtype || tlvr.handle) && rtype != TY_UNKNOWN;
+        int recv_h = (rtype == TY_STRING);
+        int use_shadow_th = tlv0 && (tlvr.as_ty != rtype || tlvr.handle != recv_h) && rtype != TY_UNKNOWN;
         /* Pin block param type early so body_ty is computed with correct cache */
         if (use_shadow_th && tlv0) {
           lv_set_storage_type(tlv0, rtype);
-          tlv0->bytes_shadow = (rtype == TY_STRING);
           arm_body_infer(c, ARM_SITE_THEN, blk, rtype, then_bb, then_bn);
         }
         /* the tail's type as the arm typed it (the fact just applied), or
@@ -1835,7 +1833,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (use_shadow_th) {
           emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
           bodyIndent = g_indent + 1;
-          emit_indent(g_pre, bodyIndent); emit_ctype(c, rtype, g_pre);
+          emit_indent(g_pre, bodyIndent); emit_ctype_h(c, rtype, recv_h, g_pre);
           buf_printf(g_pre, " lv_%s = _t%d;\n", bp0, tr);
         }
         else if (bp0) {
@@ -1847,10 +1845,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         g_indent = save_ind;
         emit_indent(g_pre, bodyIndent); buf_printf(g_pre, "_t%d = %s;\n", tres, vb.p ? vb.p : "0"); free(vb.p);
         if (use_shadow_th) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-        if (use_shadow_th && tlv0) {
-          lv_set_storage_type(tlv0, tsaved0);
-          tlv0->bytes_shadow = sv_bs;
-        }
+        if (use_shadow_th && tlv0) lv_set_storage_type(tlv0, tsaved0);
         buf_printf(b, "_t%d", tres);
         return 1;
       }

@@ -1,0 +1,5 @@
+setter:hello:HELLO
+reduce:ccc:bb-a-ccc-:0:bb,1:a,2:ccc,
+minmax:a:ccc:true:true
+hselect:alpha,gamma:one!,three!
+tapthen:hi!?.:4:hi!?.:true

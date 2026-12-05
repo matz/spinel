@@ -2260,10 +2260,9 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       Scope *ms = comp_scope_of(c, block);
       LocalVar *mlv = (ms && bp0) ? scope_local(ms, bp0) : NULL;
       TyKind msaved = mlv ? mlv->type : TY_UNKNOWN;
-      unsigned char mbs = mlv ? mlv->bytes_shadow : 0;
       /* (one representation: a String element is the handle, and so is the parameter's slot) */
-      int bt_h = one_elem_is_handle(k, et);
-      if (mlv) { lv_set_storage_type(mlv, et); mlv->bytes_shadow = (et == TY_STRING && !bt_h); for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]); }
+      int bt_h = (et == TY_STRING);
+      if (mlv) { lv_set_storage_type(mlv, et); for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]); }
       int trecv = ++g_tmp, ti = ++g_tmp;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
@@ -2318,7 +2317,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
            read of the parameter elsewhere in the block is its own) */
  }
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      if (mlv) { lv_set_storage_type(mlv, msaved); mlv->bytes_shadow = mbs; }
+      if (mlv) lv_set_storage_type(mlv, msaved);
       buf_printf(b, "_t%d", trecv); { *out = 1; return 1; }
     }
   }

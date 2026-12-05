@@ -94,9 +94,9 @@ static inline int repr_is_strbuf(Repr r) {
 }
 /* Whether a LocalVar slot (local, param, gvar, const) is stored in C as an
    sp_String * handle: every String slot except unrolled define_method
-   substitutions, RBS-mismatched seeds, and temporary const char * shadows. */
+   substitutions and RBS-mismatched seeds. */
 static inline int repr_slot_is_handle(const Compiler *c, const LocalVar *lv) {
-  if (!lv || lv->bytes_shadow) return 0;
+  if (!lv) return 0;
   if (lv->type != TY_STRING) return 0;
   if (lv->rbs_seeded && lv->rbs_type != TY_UNKNOWN && lv->rbs_type != TY_STRING) return 0;
   if (lv->owner >= 0 && lv->owner < c->nscopes) {

@@ -8128,7 +8128,19 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
     int plain = !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data &&
                 class_builtin_parent(c, h->a) == -116 &&
                 !(core_method_vis("Comparable", x->name, 0, NULL) > 0 || core_method_vis("Enumerable", x->name, 0, NULL) > 0);
-    if (plain) return !is_object_method_name(x->name);
+    if (plain) {
+      if (!is_object_method_name(x->name)) return 1;
+      if (!method_name_implicitly_invoked(x->name) && builtin_object_method_known(x->name) &&
+          object_public_method_name(x->name) && !object_self_call_unanswered(x->name) &&
+          !bop_kernel_answers(x->name, -1, 0) && !is_send_family(x->name) &&
+          !is_instance_eval_family(x->name) && !is_enumerator_maker(x->name) &&
+          !is_method_presence_query(x->name) && !is_ivar_reflection_name(x->name) &&
+          !sp_streq(x->name, "singleton_class") && !class_is_blank_slate(c, h->a)) {
+        for (int j = 0; j < h->n; j++)
+          if (h->v[j].body || h->v[j].may || h->v[j].unplaced) return 1;
+      }
+      return 0;
+    }
   }
   return !(is_object_method_name(x->name) || builtin_instance_name_known(x->name));
 }

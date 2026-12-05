@@ -15055,6 +15055,53 @@ static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm)
   }
   return 0;
 }
+static int ver_object_builtin_name_ok(Compiler *c, int cls, const char *name) {
+  const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
+  int lo, hi;
+  if (!name || !root || !is_object_base_name(root) || class_is_blank_slate(c, cls)) return 0;
+  if (method_name_implicitly_invoked(name) || !builtin_object_method_known(name) ||
+      !object_public_method_name(name) || object_self_call_unanswered(name) ||
+      bop_kernel_answers(name, -1, 0) || is_send_family(name) ||
+      is_instance_eval_family(name) || is_enumerator_maker(name) ||
+      is_method_presence_query(name) || is_ivar_reflection_name(name) ||
+      sp_streq(name, "singleton_class"))
+    return 0;
+  if (c->classes[cls].is_builtin_const || c->classes[cls].is_native_class ||
+      c->classes[cls].is_struct || c->classes[cls].is_data ||
+      class_builtin_parent(c, cls) != -116 ||
+      core_method_vis("Comparable", name, 0, NULL) > 0 ||
+      core_method_vis("Enumerable", name, 0, NULL) > 0)
+    return 0;
+  return elab_class_kernel(c, cls) == KERN_HAS &&
+         builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) &&
+         cplan_object_self_path(c, cls, 0, name, NULL);
+}
+static int cplan_object_builtin_body_ok(Compiler *c, int id, int cls, int sg, const char *nm, int rm, int um) {
+  if (sg || cls < 0 || !ver_object_builtin_name_ok(c, cls, nm)) return 0;
+  if (!elab_body_call_owner(c, id)) {
+    int nd = 0;
+    const int *ds = comp_descendants(c, cls, &nd);
+    for (int i = 0; i < nd; i++)
+      if (!ver_object_builtin_name_ok(c, ds[i], nm)) return 0;
+  }
+  const char *le, *he;
+  int lo, hi;
+  if (!builtin_class_arity_spec("Object", nm, &lo, &hi, &le, &he)) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, cls, 0, nm, vs, VER_MAX_ARMS);
+  if (nv < 0) return 0;
+  int has_def = 0;
+  for (int i = 0; i < nv; i++) {
+    if (vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) continue;
+    int dc = -1, s = ct_def_version(c, cls, nm, 0, vs[i].v, &dc);
+    if (s < 0) continue;
+    has_def = 1;
+    int ar = ver_arity(c, -1, &s, 1);
+    if (ar < lo || ar > hi) return 0;
+  }
+  if ((rm || um) && !has_def) return 0;
+  return 1;
+}
 static const char *cplan_call_version_unread(Compiler *c, int id, int host, int cls, int sg, const char *nm) {
   const NodeTable *nt = c->nt;
   int kw_undef = nt_kind(nt, id) == NK_UndefNode;
@@ -15080,7 +15127,8 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
     }
   }
   if (method_name_implicitly_invoked(nm)) return "Ruby calls it by itself (to_s, <=>, coerce and their kin)";
-  if (((rm || um) || !is_method_missing_method(nm)) && is_object_method_name(nm))
+  int obj_builtin_ok = cplan_object_builtin_body_ok(c, id, cls, sg, nm, rm, um);
+  if (((rm || um) || !is_method_missing_method(nm)) && is_object_method_name(nm) && !obj_builtin_ok)
     return "every object has a method of the name (tap, then, dup and their kin)";
   if (!kw_undef && ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
   if (!kw_undef && cplan_definer_value_used(c, id)) return "the call's value is read";
@@ -15104,9 +15152,10 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
                         : (wr ? comp_writer_in_chain(c, cls, base, NULL) : comp_reader_in_chain(c, cls, nm, NULL));
       if (has_attr && call_target(c, -1, cls, nm, rm ? CT_OWN : 0, NULL) < 0)
         return "it names an attr_* accessor without a method scope";
-      if (other_answers(c, cls, 0, nm, 0, 0) || capture_builtin_answers(c, cls, nm) ||
-          ver_builtin_chain(c, cls, 0, nm, 0, 0) ||
-          (c->classes[cls].is_builtin_const && builtin_instance_method_known(c->classes[cls].name, nm)))
+      if ((other_answers(c, cls, 0, nm, 0, 0) || capture_builtin_answers(c, cls, nm) ||
+           ver_builtin_chain(c, cls, 0, nm, 0, 0) ||
+           (c->classes[cls].is_builtin_const && builtin_instance_method_known(c->classes[cls].name, nm))) &&
+          !obj_builtin_ok)
         return "a builtin method of the name answers on the class's chain";
     }
   }
@@ -18059,7 +18108,7 @@ static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, in
   int lo, hi;
   return root && is_object_base_name(root) && !bop_kernel_answers(name, -1, 0) && elab_class_kernel(c, cls) == KERN_HAS &&
          builtin_object_method_known(name) && builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) && ar >= lo && ar <= hi &&
-         (blk || !object_method_reads_block(name) || is_then_alias(name)) && cplan_object_self_path(c, cls, 0, name, NULL);
+         (blk || !object_method_reads_block(name) || is_tap_alias(name)) && cplan_object_self_path(c, cls, 0, name, NULL);
 }
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk) {
   if (sg && (bop_class_answers(name, ar, blk) || elab_record_class_of(c, cls) >= 0)) return 0;
@@ -18713,7 +18762,8 @@ static int ver_else_runs_builtin(Compiler *c, int e) {
   int at = ver_first_stmt(nt, nt_ref(nt, c->scopes[e].def_node, "body"));
   while (at >= 0 && nt_kind(nt, at) == NK_IfNode) at = nt_ref(nt, at, "subsequent");
   int st = at >= 0 ? ver_first_stmt(nt, nt_kind(nt, at) == NK_ElseNode ? nt_ref(nt, at, "statements") : at) : -1;
-  return cplan_arm_text_else(c, e) || (st >= 0 && ct_pin_of(c, st) == CT_PIN_BUILTIN);
+  return cplan_arm_text_else(c, e) ||
+         (st >= 0 && (ct_pin_of(c, st) == CT_PIN_BUILTIN || nt_int(nt, st, "vk_obj_builtin_else", 0)));
 }
 /* The arms of entry e that a super or a super_method reaches, in the order a lookup takes them, each under the test
    of its cells (cplan_method_arms): one that is the entry itself, or that finds no method (the method behind a guard's
@@ -19292,6 +19342,48 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     int obj = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) && !ver_builtin_instance_answers(c, w->cls, name, w->ar) &&
               ver_object_builtin_answers(c, w->cls, name, w->ar, w->blk);
     if (obj) {
+      if (is_tap_alias(name)) {
+        int no_blk;
+        if (is_then_alias(name)) {
+          no_blk = disp_self_call(nt, name, w->ar, 0);
+          nt_mark_builtin_call(nt, no_blk);
+          ver_pin(c, no_blk, CT_PIN_BUILTIN, 0);
+        } else {
+          int ec = nt_new_node(nt, "ConstantPathNode");
+          nt_node_set_ref(nt, ec, "parent", -1);
+          nt_node_set_str(nt, ec, "name", "LocalJumpError");
+          int msg = nt_new_node(nt, "StringNode");
+          nt_node_set_str(nt, msg, "unescaped", "no block given (yield)");
+          nt_node_set_str(nt, msg, "content", "no block given (yield)");
+          int av[2] = { ec, msg }, an = nt_new_node(nt, "ArgumentsNode");
+          nt_node_set_arr(nt, an, "arguments", av, 2);
+          no_blk = disp_forward_call(nt, "raise", 0, 0);
+          nt_node_set_ref(nt, no_blk, "arguments", an);
+          nt_node_set_int(nt, no_blk, "kernel_recv", 1);
+          nt_node_set_int(nt, no_blk, "vk_obj_builtin_else", 1);
+        }
+        if (!w->blk) return no_blk;
+        int brd = nt_new_node(nt, "LocalVariableReadNode");
+        nt_node_set_str(nt, brd, "name", "__condb");
+        int bcall = disp_forward_call(nt, "call", 0, 0);
+        nt_node_set_ref(nt, bcall, "receiver", brd);
+        int self_arg = nt_new_node(nt, "SelfNode"), ba = nt_new_node(nt, "ArgumentsNode");
+        nt_node_set_arr(nt, ba, "arguments", &self_arg, 1);
+        nt_node_set_ref(nt, bcall, "arguments", ba);
+        int with_blk = bcall;
+        if (!is_then_alias(name)) {
+          int seq[2] = { bcall, nt_new_node(nt, "SelfNode") };
+          int stmts = nt_new_node(nt, "StatementsNode"), par = nt_new_node(nt, "ParenthesesNode");
+          nt_node_set_arr(nt, stmts, "body", seq, 2);
+          nt_node_set_ref(nt, par, "body", stmts);
+          with_blk = par;
+        }
+        int pred = nt_new_node(nt, "LocalVariableReadNode");
+        nt_node_set_str(nt, pred, "name", "__condb");
+        int res = disp_choose(nt, pred, with_blk, no_blk);
+        nt_node_set_int(nt, res, "vk_obj_builtin_else", 1);
+        return res;
+      }
       int call = disp_self_call(nt, name, w->ar, object_method_reads_block(name) ? w->blk : 0);
       nt_mark_builtin_call(nt, call);
       ver_pin(c, call, CT_PIN_BUILTIN, 0);
@@ -19580,8 +19672,9 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a
    block it is given flowing in like a yield (2)? */
-static int ver_else_block(Compiler *c, int cls, int sg, int last, int els) {
+static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const char *name) {
   int t = -1;
+  if (els == VK_BUILTIN && !sg && cls >= 0 && name && is_tap_alias(name)) return 1;
   if (els == VK_SUPER) t = cplan_super_target(c, -1, &c->scopes[last], NULL);
   else if (els == VK_MM) t = cplan_mm_method(c, -1, cls, sg);
   return t < 0 || !(c->scopes[t].blk_param || c->scopes[t].yields) ? 0 : c->scopes[t].yields ? 2 : 1;
@@ -19596,7 +19689,7 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els) {
    (ver_else_block). */
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced) {
   static const char *const at[] = { "node_line", "node_file", "node_col" };
-  int eb = ver_else_block(c, rcls, sg, to[na - 1], els), like = c->scopes[to[na - 1]].def_node;
+  int eb = ver_else_block(c, rcls, sg, to[na - 1], els, name), like = c->scopes[to[na - 1]].def_node;
   *blk |= eb != 0;
   *spliced &= eb != 1;
   VerNamed w = { .cls = rcls, .sg = sg, .ar = ar, .blk = *blk, .els = els, .vcall = vcall, .name = name };
@@ -19745,9 +19838,9 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   q->acc = 0;
   if (els == VK_KEEP && !held) return;
   if (els == VK_KEEP) refuse = "cond_def_override";
-  eb = refuse ? 0 : ver_else_block(c, cls, sg, last, els);
+  eb = refuse ? 0 : ver_else_block(c, cls, sg, last, els, name);
   if (undef && !refuse) {
-    int mb = ver_else_block(c, cls, sg, last, VK_MM);
+    int mb = ver_else_block(c, cls, sg, last, VK_MM, name);
     if (mb) blk = 1;
   }
   blk |= eb != 0;
@@ -21480,7 +21573,7 @@ int cplan_body_remove_step(Compiler *c, int id, int k, CplanBodyRemove *out) {
   out->sg = sg;
   out->is_remove = rm;
   out->present.mask = 7;
-  out->present.els = 0;
+  out->present.els = !rm && !sg && ver_object_builtin_name_ok(c, cls, nm) ? 1 : 0;
   ElabVersion vs[VER_MAX_ARMS];
   int nv = rm ? elab_history_versions(c, cls, sg, nm, vs, VER_MAX_ARMS)
               : elab_chain_versions(c, cls, sg, nm, vs, VER_MAX_ARMS);

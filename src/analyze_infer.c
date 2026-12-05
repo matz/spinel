@@ -13271,7 +13271,7 @@ TyKind infer_uncached(Compiler *c, int id) {
 
   if (nk == NK_LocalVariableReadNode) {
     /* a `return .. if p.nil?`-guarded param read: the non-nil type (#1661) */
-    if (comp_nilnarrow_stored(c, id) != TY_UNKNOWN) return comp_nilnarrow_stored(c, id);
+    if (comp_nilnarrow_of(c, id) != TY_UNKNOWN) return comp_nilnarrow_of(c, id);
     const char *nm = nt_str(nt, id, "name");
     Scope *s = comp_scope_of(c, id);
     /* A kept &block reads as the Proc-or-NULL value passed by the caller. */

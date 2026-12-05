@@ -1710,7 +1710,7 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
     if (!arg_ran_first(argv[1], 0)) {
       /* held as what it is, an Integer or a box (the row converts it) */
       Repr r1 = repr_of(c, argv[1]);
-      int bx = r1.kind == RK_BOXED || r1.as_ty != TY_INT || r1.nil_scalar || r1.may_nil;
+      int bx = r1.kind == RK_BOXED || r1.as_ty != TY_INT || r1.kind == RK_OPT || r1.may_nil;
       b2 = g_n_argov;
       int t2 = hold_operand(c, argv[1], bx ? TY_POLY : TY_INT, bx, ++g_tmp, 1, " ", b);
       view_bind_temp(argv[1], t2);
@@ -1942,7 +1942,7 @@ static void str_mut_hold_as(Compiler *c, const int *argv, int argc, int i, int a
   TyKind ty = r.as_ty;
   int boxed = r.kind == RK_BOXED || ty == TY_POLY || ty == TY_NIL || ty == TY_VOID || ty == TY_UNKNOWN ||
               yield_site_type(c, n) == TY_POLY;
-  if (as_index && !(ty == TY_INT && !r.nil_scalar && !r.may_nil)) boxed = 1;
+  if (as_index && !(ty == TY_INT && r.kind != RK_OPT && !r.may_nil)) boxed = 1;
   o->node = n; o->t = -1; o->boxed = boxed;
   if (str_mut_inert(c, n, later)) return;
   buf_puts(b, " ");
@@ -2053,7 +2053,7 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
   int rx = re >= 0 || k0 == TY_REGEX;
   int form = argc == 3 ? (rx ? SA_RE_N : k0 == TY_POLY ? SA_BOX_N : SA_SPAN)
            : rx ? SA_RE : k0 == TY_RANGE ? SA_RANGE : k0 == TY_STRING ? SA_STR
-           : k0 == TY_INT && !r0.nil_scalar && !r0.may_nil ? SA_INDEX : SA_BOX;
+           : k0 == TY_INT && r0.kind != RK_OPT && !r0.may_nil ? SA_INDEX : SA_BOX;
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
   StrMutOp k[2], v;
   for (int i = 0; i < argc - 1; i++)

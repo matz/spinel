@@ -3254,8 +3254,9 @@ int view_nil_tested(const Compiler *c, int id);
 int view_nil_cold(const Compiler *c, int id);
 /* One representation flag of node id seen as v for one nested emission,
    restored by view_pop (or view_unwind on a refusal) like a type view. */
-enum { VR_NILNARROW };
-int view_push_repr(Compiler *c, int id, int flag, int v);
+/* Override a node's nil-narrowed type on the view stack without mutating
+   c->nilnarrow[]. Popped with view_pop. */
+int view_push_nilnarrow(Compiler *c, int id, TyKind t);
 void view_unwind(int mark);   /* back to a view_mark(): views, arm contexts and bindings */
 int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b);
 /* CRuby's NameError for `sym`, a literal name that is no instance variable

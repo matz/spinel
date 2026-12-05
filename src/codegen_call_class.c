@@ -872,7 +872,7 @@ static int emit_respond_to_flag_split(Compiler *c, int id, int recv, TyKind rt, 
   if (!num) {
     Repr rr = repr_of(c, recv);
     /* (a pointer whose NULL is its nil; any other nil form is left alone) */
-    if (rr.may_nil && (rr.nil_scalar || rr.kind != RK_PTR)) return 0;
+    if (rr.may_nil && rr.kind != RK_PTR) return 0;
     str = rr.may_nil;
   }
   int t = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;

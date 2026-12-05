@@ -76,7 +76,7 @@
 enum { VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
-       VK_NIL_TESTED = -17 };
+       VK_NIL_TESTED = -17, VK_NILNARROW = -18 };
 static struct { Compiler *c; int id; int kind; int saved; int val; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
@@ -215,20 +215,6 @@ void view_hold_handle(int slot) {
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
 
 
-/* the slot an entry of `kind` names for node `id` */
-static int view_read(Compiler *c, int kind, int id) {
-  switch (kind) {
-  case VK_TYPE:          return (int)c->ntype[id];
-  default:               return (int)c->nilnarrow[id];
-  }
-}
-static void view_write(Compiler *c, int kind, int id, int v) {
-  switch (kind) {
-  case VK_TYPE:          comp_set_ntype(c, id, (TyKind)v); break;
-  default:               comp_set_nilnarrow(c, id, (TyKind)v); break;
-  }
-}
-
 /* The stack is full: the program nests more conditionals, rescue modifiers
    or blocks than it holds. A refusal at the innermost open view that names a
    node, as any other construct the compiler does not take; with none, the
@@ -250,9 +236,9 @@ static int view_open(Compiler *c, int id, int kind, int v) {
   view_stack[tok].c = c;
   view_stack[tok].id = id;
   view_stack[tok].kind = kind;
-  view_stack[tok].saved = view_read(c, kind, id);
+  view_stack[tok].saved = (int)c->ntype[id];
   view_stack[tok].val = v;
-  view_write(c, kind, id, v);
+  comp_set_ntype(c, id, (TyKind)v);
   view_nodes++;
   return tok;
 }
@@ -540,6 +526,23 @@ void view_nil_test_written(Compiler *c, int recv) {
   }
 }
 
+int view_push_nilnarrow(Compiler *c, int id, TyKind t) {
+  int tok = view_open_mark(VK_NILNARROW, id, (int)t, NULL);
+  view_stack[tok].c = c;
+  comp_touch_node(c, id);
+  view_nodes++;
+  return tok;
+}
+int view_nilnarrow_override(const Compiler *c, int id, TyKind *out) {
+  if (!view_nodes || id < 0) return 0;
+  for (int i = view_sp - 1; i >= 0; i--)
+    if (view_stack[i].kind == VK_NILNARROW && view_stack[i].c == c && view_stack[i].id == id) {
+      if (out) *out = (TyKind)view_stack[i].saved;
+      return 1;
+    }
+  return 0;
+}
+
 /* the entry on top, put back */
 static void view_close(int tok) {
   if (view_stack[tok].kind == VK_ARM) { g_arm = view_stack[tok].arm_saved; return; }
@@ -550,14 +553,14 @@ static void view_close(int tok) {
     if (g_argov_node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov_node[view_stack[tok].id] = view_stack[tok].saved;
     return;
   }
-  if (view_stack[tok].kind == VK_TYPE || view_stack[tok].kind >= 0)
-    view_write(view_stack[tok].c, view_stack[tok].kind, view_stack[tok].id, view_stack[tok].saved);
+  if (view_stack[tok].kind == VK_TYPE)
+    comp_set_ntype(view_stack[tok].c, view_stack[tok].id, (TyKind)view_stack[tok].saved);
+  else if (view_stack[tok].kind == VK_NILNARROW)
+    comp_touch_node(view_stack[tok].c, view_stack[tok].id);
   view_nodes--;
 }
 
 int view_push(Compiler *c, int id, TyKind t) { return view_open(c, id, VK_TYPE, (int)t); }
-
-int view_push_repr(Compiler *c, int id, int flag, int v) { return view_open(c, id, flag, v); }
 
 void view_pop(Compiler *c, int tok) {
   if (tok != view_sp - 1) {

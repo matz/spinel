@@ -1878,6 +1878,8 @@ typedef struct {
      non-constant desugar splits do not flush it), elab_const_keys_gen,
      nclasses, nconsts, comp_class_shape_gen, and comp_table_gen. */
   struct { int *ans, ncls, nconsts, ckey_gen; unsigned const_ver, tgen, shape; } cbs_memo;
+  /* Per-class flag: 1 when another class inherits from this class (repr.c). */
+  unsigned char *class_inherited; int class_inherited_n; unsigned class_inherited_shape;
   /* the last eight method C names mc_method spelled, and the next to reuse:
      each grown to its name (mc_ring_setf), which no length bounds */
   char *mc_ring[8]; size_t mc_ring_cap[8]; int mc_ring_next;
@@ -3300,7 +3302,12 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
     - for a stamp that tells when the type moved;
     - for a report of what the analysis concluded. */
 static inline TyKind comp_ntype_settled(const Compiler *c, int id) { return comp_node_in(c, id) ? c->ntype[id] : TY_UNKNOWN; }
+int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);
 static inline TyKind comp_nilnarrow_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nilnarrow[id] : TY_UNKNOWN; }
+static inline TyKind comp_nilnarrow_of(const Compiler *c, int id) {
+  TyKind ov;
+  return view_nilnarrow_override(c, id, &ov) ? ov : comp_nilnarrow_stored(c, id);
+}
 
 /* The settled types kept and compared as a whole, for the analysis's
    convergence check. A node past the arrays (n may run to the table's
@@ -3394,7 +3401,6 @@ static inline TyKind comp_sn_retype(Compiler *c, int id, TyKind t) {
 }
 
 /* repr.c: the representation decisions the inline readers below defer to */
-TyKind repr_stored_type(const Compiler *c, int id, TyKind t);
 int repr_value_obj(const Compiler *c, TyKind t);
 
 /* A node's type here (the other reader is comp_ntype_settled, above). */

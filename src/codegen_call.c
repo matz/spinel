@@ -33233,7 +33233,7 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
         Repr cr = repr_of(c, id);
         TyKind ct = cr.as_ty;
         int vr = view_push(c, r, TY_POLY);
-        int vn = view_push_repr(c, r, VR_NILNARROW, TY_UNKNOWN);
+        int vn = view_push_nilnarrow(c, r, TY_UNKNOWN);
         int vc = view_push(c, id, TY_POLY);
         int vch = nch > 0 ? view_push(c, chain[0], TY_POLY) : -1;
         for (int i = 1; i < nch; i++) view_push(c, chain[i], TY_POLY);

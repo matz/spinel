@@ -144,7 +144,7 @@ int emit_op_condvar_wait(Compiler *c, const BopCtx *x, Buf *b) {
       }
       /* an Integer or Float timeout that can be nil: nil waits with no
          timeout, as a boxed nil does */
-      else if (tr.nil_scalar) {
+      else if (tr.kind == RK_OPT) {
         int timeout = ++g_tmp;
         TyKind tk = tr.as_ty;
         buf_printf(b, "; %s _timeout%d = ", oint_ctype(tk), timeout); emit_oint_expr(c, to_arg, tk, b);

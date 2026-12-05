@@ -705,6 +705,8 @@ void comp_free(Compiler *c) {
   c->hdr_cp = NULL; c->hdr_cp_n = 0;
   free(c->cbs_memo.ans);
   c->cbs_memo.ans = NULL; c->cbs_memo.ncls = 0;
+  free(c->class_inherited);
+  c->class_inherited = NULL; c->class_inherited_n = 0;
   free(c->lazy_hoist);
   c->lazy_hoist = NULL;
   c->lazy_hoist_n = 0;

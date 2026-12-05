@@ -980,8 +980,10 @@ executes. Plain `class` and `module` headers (including conditional headers and
 headers in required files), as well as path and conditional class builders
 (`A::B = Class.new`, `K = Class.new if cond`), are tracked by load point:
 reading them before their header or `require` runs raises `NameError`,
-`defined?(Foo)` answers `nil`, and `const_defined?` answers `false`, matching
-CRuby. A class bound unconditionally by a top-level constant write
+`defined?(Foo)` answers `nil`, and the new binding is unavailable to
+`const_defined?` (which answers `false` when no binding is available, while
+inherited lookup can still find an existing binding such as a superclass's
+constant), matching CRuby. A class bound unconditionally by a top-level constant write
 (`K = Class.new`, `K = Struct.new(...)`, or a class alias) still answers as
 present from the start of the program. A required file's methods are there from
 the require on where the require stands in a top-level statement (including

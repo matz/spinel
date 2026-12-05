@@ -964,24 +964,50 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
 static int const_flag_literal(NodeKind k) {
   return k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode;
 }
-static int cdp_has_check(const ConstDefinedPresence *p) {
+static int cdp_has_leaf_check(const ConstDefinedPresence *p) {
   return !p->always && (p->nlvs > 0 || p->ncls > 0);
 }
+static int cdp_has_check(const ConstDefinedPresence *p) {
+  return p->nreq_cls > 0 || cdp_has_leaf_check(p);
+}
+static int cdp_equal(const ConstDefinedPresence *a, const ConstDefinedPresence *b) {
+  int ac = cdp_has_check(a), bc = cdp_has_check(b);
+  if (ac != bc) return 0;
+  if (!ac) return 1;
+  if (a->nreq_cls != b->nreq_cls || a->nlvs != b->nlvs || a->ncls != b->ncls) return 0;
+  for (int i = 0; i < a->nreq_cls; i++) if (a->req_cls[i] != b->req_cls[i]) return 0;
+  for (int i = 0; i < a->nlvs; i++) if (a->lvs[i] != b->lvs[i]) return 0;
+  for (int i = 0; i < a->ncls; i++) if (a->cls[i] != b->cls[i]) return 0;
+  return 1;
+}
 static void emit_cdp_test(const ConstDefinedPresence *p, Buf *b) {
-  int total = p->nlvs + p->ncls;
-  if (total > 1) buf_puts(b, "(");
-  int first = 1;
-  for (int i = 0; i < p->nlvs; i++) {
-    if (!first) buf_puts(b, " || ");
-    buf_printf(b, "cst_%s__set", p->lvs[i]->name);
-    first = 0;
+  int leaf = cdp_has_leaf_check(p);
+  int leaf_total = p->nlvs + p->ncls;
+  int parts = p->nreq_cls + (leaf ? 1 : 0);
+  if (parts > 1) buf_puts(b, "(");
+  int first_and = 1;
+  for (int i = 0; i < p->nreq_cls; i++) {
+    if (!first_and) buf_puts(b, " && ");
+    buf_printf(b, "sp_class_present_%d", p->req_cls[i]);
+    first_and = 0;
   }
-  for (int i = 0; i < p->ncls; i++) {
-    if (!first) buf_puts(b, " || ");
-    buf_printf(b, "sp_class_present_%d", p->cls[i]);
-    first = 0;
+  if (leaf) {
+    if (!first_and) buf_puts(b, " && ");
+    if (leaf_total > 1) buf_puts(b, "(");
+    int first_or = 1;
+    for (int i = 0; i < p->nlvs; i++) {
+      if (!first_or) buf_puts(b, " || ");
+      buf_printf(b, "cst_%s__set", p->lvs[i]->name);
+      first_or = 0;
+    }
+    for (int i = 0; i < p->ncls; i++) {
+      if (!first_or) buf_puts(b, " || ");
+      buf_printf(b, "sp_class_present_%d", p->cls[i]);
+      first_or = 0;
+    }
+    if (leaf_total > 1) buf_puts(b, ")");
   }
-  if (total > 1) buf_puts(b, ")");
+  if (parts > 1) buf_puts(b, ")");
 }
 /* `B.const_defined?(:N)` with N written out, B a constant resolved to class
    CLS: the answer as C, searching B's own constants alone where OWN. */
@@ -993,10 +1019,73 @@ static void emit_const_defined_answer(Compiler *c, int recv, int cls, const char
   if (yes) {
     /* a constant or class not defined yet is not defined: asked at run time */
     ConstDefinedPresence cdp = const_defined_presence(c, cls, qm, own);
-    if (cdp_has_check(&cdp)) { emit_cdp_test(&cdp, b); return; }
+    if (cdp_has_check(&cdp)) {
+      emit_cdp_test(&cdp, b);
+      const_defined_presence_free(&cdp);
+      return;
+    }
+    const_defined_presence_free(&cdp);
   }
   if (bcd) buf_puts(b, bcd);
   else buf_printf(b, "%d", yes);
+}
+/* Runtime class value `recv.const_defined?(:cn0)` for a top-level constant:
+   emits per-receiver-class checks for BasicObject, classes below BasicObject,
+   and classes with their own/inherited binding differing from Object's, while
+   keeping top-level presence only for receivers resolving through Object.
+   Returns 1 when emitted, 0 when the caller's plain fallback suffices. */
+static int emit_class_value_const_defined_top(Compiler *c, int recv, const char *cn0, Buf *b) {
+  ConstDefinedPresence top_cdp = const_defined_presence(c, CG_OBJECT, cn0, 0);
+  int top_chk = cdp_has_check(&top_cdp);
+  int nb = 0, bo = !sp_streq(cn0, "BasicObject") && comp_builtin_class_named(c, "BasicObject") < 0;
+  int nspec = 0;
+  unsigned char *spec = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (class_below_object(c, k)) {
+      if (!const_defined_from(c, k, cn0)) { nb++; continue; }
+      ConstDefinedPresence k_cdp = const_defined_presence(c, k, cn0, 0);
+      if (cdp_has_check(&k_cdp) || top_chk) { spec[k] = 1; nspec++; }
+      const_defined_presence_free(&k_cdp);
+    } else if (top_chk && const_seen_by_class(c, k, cn0)) {
+      ConstDefinedPresence k_cdp = const_defined_presence(c, k, cn0, 0);
+      if (!cdp_equal(&k_cdp, &top_cdp)) { spec[k] = 1; nspec++; }
+      const_defined_presence_free(&k_cdp);
+    }
+  }
+  if (!(nb > 0 || bo || nspec > 0 || top_chk)) {
+    free(spec);
+    const_defined_presence_free(&top_cdp);
+    return 0;
+  }
+  int tc = ++g_tmp;
+  buf_printf(b, "({ sp_Class _t%d = ", tc); emit_expr(c, recv, b);
+  char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
+  class_value_key(c, -1, tcn, key, sizeof key);
+  buf_puts(b, "; (");
+  if (nspec > 0) buf_puts(b, "(");
+  buf_puts(b, "!(0");
+  /* BasicObject itself (no class of the table: its builtin id) */
+  if (bo) buf_printf(b, " || _t%d.cls_id == %d", tc, builtin_class_id("BasicObject"));
+  for (int k = 0; k < c->nclasses; k++)
+    if ((class_below_object(c, k) && !const_defined_from(c, k, cn0)) || spec[k])
+      buf_printf(b, " || %s == %d", key, k);
+  buf_puts(b, ")");
+  /* top-level presence applies only to receivers resolving through Object */
+  if (top_chk) { buf_puts(b, " && "); emit_cdp_test(&top_cdp, b); }
+  if (nspec > 0) {
+    buf_puts(b, ")");
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!spec[k]) continue;
+      ConstDefinedPresence k_cdp = const_defined_presence(c, k, cn0, 0);
+      if (cdp_has_check(&k_cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&k_cdp, b); buf_puts(b, ")"); }
+      else buf_printf(b, " || %s == %d", key, k);
+      const_defined_presence_free(&k_cdp);
+    }
+  }
+  buf_puts(b, "); })");
+  free(spec);
+  const_defined_presence_free(&top_cdp);
+  return 1;
 }
 /* `B.const_get(:N, false)` where N is not B's own: CRuby's NameError,
    qualified by the receiver's name, with the receiver staged (#3762) */
@@ -5820,25 +5909,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            every class but those below BasicObject, which reach no Object
            (const_defined_from) */
         if (!lit0 && yes && !strstr(cn0, "::") && const_defined_top_level(c, cn0)) {
-          int nb = 0, bo = !sp_streq(cn0, "BasicObject") && comp_builtin_class_named(c, "BasicObject") < 0;
-          for (int k = 0; k < c->nclasses; k++) nb += class_below_object(c, k) && !const_defined_from(c, k, cn0);
-          if (nb > 0 || bo) {
-            int tc = ++g_tmp;
-            buf_printf(b, "({ sp_Class _t%d = ", tc); emit_expr(c, recv, b);
-            buf_puts(b, "; !(0");
-            /* BasicObject itself (no class of the table: its builtin id) */
-            if (bo) buf_printf(b, " || _t%d.cls_id == %d", tc, builtin_class_id("BasicObject"));
-            char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
-            class_value_key(c, -1, tcn, key, sizeof key);
-            for (int k = 0; k < c->nclasses; k++)
-              if (class_below_object(c, k) && !const_defined_from(c, k, cn0)) buf_printf(b, " || %s == %d", key, k);
-            buf_puts(b, ")");
-            /* a constant or class not defined yet is not defined: asked at run time */
-            ConstDefinedPresence cdp = const_defined_presence(c, CG_OBJECT, cn0, 0);
-            if (cdp_has_check(&cdp)) { buf_puts(b, " && "); emit_cdp_test(&cdp, b); }
-            buf_puts(b, "; })");
-            return 1;
-          }
+          if (emit_class_value_const_defined_top(c, recv, cn0, b)) return 1;
         }
         if (!lit0 && yes && !strstr(cn0, "::") && !const_defined_top_level(c, cn0)) {
           int tc = ++g_tmp;
@@ -5853,6 +5924,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             class_value_key(c, -1, tcn, key, sizeof key);
             if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
             else buf_printf(b, " || %s == %d", key, k);
+            const_defined_presence_free(&cdp);
           }
           buf_puts(b, ")");
           buf_puts(b, "; })");
@@ -5866,6 +5938,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (yes && cdp_has_check(&cdp)) { buf_puts(b, "), "); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
         else if (bcd) buf_printf(b, "), %s)", bcd);
         else buf_printf(b, "), %d)", yes);
+        const_defined_presence_free(&cdp);
         return 1;
       }
     }

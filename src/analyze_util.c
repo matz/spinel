@@ -3891,18 +3891,34 @@ int const_defined_from(Compiler *c, int rk, const char *cgn) {
   return const_seen_by_class(c, rk, cgn);
 }
 
+void const_defined_presence_free(ConstDefinedPresence *p) {
+  free(p->lvs);
+  free(p->cls);
+  free(p->req_cls);
+  *p = (ConstDefinedPresence){0};
+}
+
 static void cdp_add_lv(ConstDefinedPresence *p, const LocalVar *lv) {
   if (!lv || p->always) return;
   if (!const_has_flag(lv)) { p->always = 1; return; }
   for (int i = 0; i < p->nlvs; i++) if (p->lvs[i] == lv) return;
-  if (p->nlvs < 16) p->lvs[p->nlvs++] = lv; else p->always = 1;
+  SP_VEC_ENSURE(p->lvs, p->clvs, p->nlvs + 1, 8);
+  p->lvs[p->nlvs++] = lv;
 }
 
 static void cdp_add_cls(const Compiler *c, ConstDefinedPresence *p, int ci) {
   if (ci < 0 || ci >= c->nclasses || p->always) return;
   if (!an_class_presence_is_read(c, ci)) { p->always = 1; return; }
   for (int i = 0; i < p->ncls; i++) if (p->cls[i] == ci) return;
-  if (p->ncls < 16) p->cls[p->ncls++] = ci; else p->always = 1;
+  SP_VEC_ENSURE(p->cls, p->ccls, p->ncls + 1, 8);
+  p->cls[p->ncls++] = ci;
+}
+
+static void cdp_add_req_cls(ConstDefinedPresence *p, int ci) {
+  if (ci < 0) return;
+  for (int i = 0; i < p->nreq_cls; i++) if (p->req_cls[i] == ci) return;
+  SP_VEC_ENSURE(p->req_cls, p->creq_cls, p->nreq_cls + 1, 4);
+  p->req_cls[p->nreq_cls++] = ci;
 }
 
 static void cdp_add_owner(Compiler *c, ConstDefinedPresence *p, int k, const char *cgn) {
@@ -3912,7 +3928,7 @@ static void cdp_add_owner(Compiler *c, ConstDefinedPresence *p, int k, const cha
   const char *ok = const_value_owned_key(c, k, cgn);
   if (ok) {
     LocalVar *lv = comp_const(c, ok);
-    if (lv && lv->type != TY_UNKNOWN && (nk < 0 || const_has_flag(lv))) cdp_add_lv(p, lv);
+    if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(p, lv);
   }
 }
 
@@ -3930,12 +3946,61 @@ static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const cha
 /* Runtime presence flags (`cst_*__set` and `sp_class_present_*`) to check for
    `R.const_defined?(cgn, !own)` when static lookup says R can see cgn. When any
    reachable binding is unconditionally present (a builtin, an unflagged value
-   constant, or a class with no presence flag), `always` is set and no runtime
-   check is emitted. */
+   constant, or a class with no presence flag), `always` is set and no leaf
+   runtime check is emitted (any required prefix classes in `req_cls` are still
+   checked). Caller frees with const_defined_presence_free. */
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own) {
   ConstDefinedPresence p = {0};
   if (!cgn) { p.always = 1; return p; }
+  int obj_ci = comp_core_class(c, CORE_OBJECT);
   if (strstr(cgn, "::")) {
+    const char *s = cgn;
+    int cur = rk;
+    if (s[0] == ':' && s[1] == ':') { s += 2; cur = CG_OBJECT; }
+    int ok = 1;
+    for (const char *sep; (sep = strstr(s, "::")); s = sep + 2) {
+      char seg[256];
+      size_t l = (size_t)(sep - s);
+      if (l == 0 || l >= sizeof seg) { ok = 0; break; }
+      memcpy(seg, s, l); seg[l] = '\0';
+      int next_cls = -1;
+      if (const_get_resolve(c, cur, seg, &next_cls) || next_cls < 0) { ok = 0; break; }
+      if (an_class_presence_is_read(c, next_cls)) cdp_add_req_cls(&p, next_cls);
+      cur = next_cls;
+    }
+    if (ok && *s && cur >= 0 && cur < c->nclasses) {
+      if (cur == obj_ci) {
+        if (is_builtin_toplevel_const(s)) p.always = 1;
+        else {
+          cdp_add_owner(c, &p, cur, s);
+          if (!own) {
+            for (int j = 0; j < c->classes[cur].nprepended_mods && !p.always; j++)
+              cdp_add_chain(c, &p, c->classes[cur].prepended_mods[j], s);
+            for (int j = 0; j < c->classes[cur].nincluded_mods && !p.always; j++)
+              cdp_add_chain(c, &p, c->classes[cur].included_mods[j], s);
+          }
+          if (!p.always) {
+            int tci = comp_class_at_ruby_path(c, s);
+            if (tci >= 0) cdp_add_cls(c, &p, tci);
+            if (const_name_resolves_top_level(c, s)) {
+              LocalVar *lv = comp_const(c, s);
+              if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(&p, lv);
+            }
+          }
+        }
+      } else if (own) {
+        cdp_add_owner(c, &p, cur, s);
+      } else {
+        cdp_add_chain(c, &p, cur, s);
+      }
+      if (!p.always && p.nlvs == 0 && p.ncls == 0) {
+        int tci = -1;
+        const char *key = const_get_resolve(c, cur, s, &tci);
+        if (key) cdp_add_lv(&p, comp_const(c, key));
+        else if (tci >= 0) cdp_add_cls(c, &p, tci);
+      }
+      return p;
+    }
     int tci = -1;
     const char *key = const_get_resolve(c, rk, cgn, &tci);
     if (key) cdp_add_lv(&p, comp_const(c, key));
@@ -3946,16 +4011,15 @@ ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn
     }
     return p;
   }
-  int obj_ci = comp_core_class(c, CORE_OBJECT);
   if (own && rk != CG_NONE) {
     if (rk == CG_OBJECT || (obj_ci >= 0 && rk == obj_ci)) {
       if (is_builtin_toplevel_const(cgn)) { p.always = 1; return p; }
       int tci = comp_class_at_ruby_path(c, cgn);
       if (tci >= 0) cdp_add_cls(c, &p, tci);
       if (obj_ci >= 0) cdp_add_owner(c, &p, obj_ci, cgn);
-      if (tci < 0 && const_name_resolves_top_level(c, cgn)) {
+      if (const_name_resolves_top_level(c, cgn)) {
         LocalVar *lv = comp_const(c, cgn);
-        if (lv) cdp_add_lv(&p, lv);
+        if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(&p, lv);
       }
       return p;
     }
@@ -3993,9 +4057,9 @@ ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn
   if (!p.always) {
     int tci = comp_class_at_ruby_path(c, cgn);
     if (tci >= 0) cdp_add_cls(c, &p, tci);
-    if (tci < 0 && const_name_resolves_top_level(c, cgn)) {
+    if (const_name_resolves_top_level(c, cgn)) {
       LocalVar *lv = comp_const(c, cgn);
-      if (lv) cdp_add_lv(&p, lv);
+      if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(&p, lv);
     }
   }
   if (!p.always && p.nlvs == 0 && p.ncls == 0) {

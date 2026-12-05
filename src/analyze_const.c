@@ -357,6 +357,7 @@ int an_const_read_finds(Compiler *c, int id, const char *name) {
 static int const_class_presence(Compiler *c, int id, int program);
 static int class_presence_at(Compiler *c, int id, int ci, int plain, int program);
 static const char *class_leaf(const char *full);
+static int qm_has_segment(const char *qm, const char *cl);
 static int class_first_header(Compiler *c, int ci);
 static void plain_headers_build(Compiler *c);
 static void plain_headers_free(void);
@@ -531,13 +532,12 @@ void an_const_presence(Compiler *c) {
       qm = nt_str(nt, av[arg_idx], "content");
       if (!qm) qm = nt_str(nt, av[arg_idx], "unescaped");
     }
-    const char *leaf = qm ? class_leaf(qm) : NULL;
     for (int ci = 0; ci < c->nclasses; ci++) {
       if (c->classes[ci].presence_read) continue;
-      if (leaf) {
+      if (qm) {
         const char *rn = class_ruby_name(c, ci);
         const char *cl = rn ? class_leaf(rn) : NULL;
-        if (!cl || !sp_streq(cl, leaf)) continue;
+        if (!cl || !qm_has_segment(qm, cl)) continue;
       }
       int needs = an_class_needs_presence(c, ci);
       int plain = needs ? 0 : class_first_header(c, ci);
@@ -662,6 +662,21 @@ static int *plain_first, plain_nclasses;
 static const char *class_leaf(const char *full) {
   const char *l = full ? strrchr(full, ':') : NULL;
   return l ? l + 1 : full;
+}
+/* Does `qm` (either a bare name or a `::`-qualified path) contain segment `cl`? */
+static int qm_has_segment(const char *qm, const char *cl) {
+  if (!qm || !cl) return 0;
+  size_t clen = strlen(cl);
+  const char *p = qm;
+  if (p[0] == ':' && p[1] == ':') p += 2;
+  while (*p) {
+    const char *sep = strstr(p, "::");
+    size_t len = sep ? (size_t)(sep - p) : strlen(p);
+    if (len == clen && strncmp(p, cl, clen) == 0) return 1;
+    if (!sep) break;
+    p = sep + 2;
+  }
+  return 0;
 }
 static const Compiler *leaf_c;
 static int leaf_cmp(const void *a, const void *b) {

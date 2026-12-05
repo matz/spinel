@@ -84,3 +84,72 @@ M::Built = Class.new do
   def self.ok = true
 end
 p [:builder_after, M.const_defined?(:Built), M.const_defined?(:Built, false)]
+
+# 8. Overflow beyond 16 included modules with unset flagged constants/classes
+module Inc1; X = 1 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc2; X = 2 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc3; X = 3 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc4; X = 4 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc5; X = 5 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc6; X = 6 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc7; X = 7 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc8; X = 8 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc9; X = 9 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc10; X = 10 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc11; X = 11 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc12; X = 12 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc13; X = 13 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc14; X = 14 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc15; X = 15 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc16; X = 16 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc17; X = 17 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+module Inc18; X = 18 if ARGV.size > 99; class C; end if ARGV.size > 99; end
+class ManyIncHost
+  include Inc1; include Inc2; include Inc3; include Inc4; include Inc5; include Inc6
+  include Inc7; include Inc8; include Inc9; include Inc10; include Inc11; include Inc12
+  include Inc13; include Inc14; include Inc15; include Inc16; include Inc17; include Inc18
+end
+p [:many_inc, ManyIncHost.const_defined?(:X), ManyIncHost.const_defined?(:C)]
+
+# 9. Existing constant binding beside unexecuted conditional nested class, plus conditional Class.new
+class ExistingAlias; end
+module ValAndCond
+  K = ExistingAlias
+  class K; end if ARGV.size > 99
+end
+CondBld = Class.new { def hi = 1 } if ARGV.size > 99
+p [:val_and_cond, ValAndCond.const_defined?(:K, false), ValAndCond.const_defined?(:K, true),
+   Object.const_defined?(:CondBld), defined?(CondBld)]
+
+# 10. Qualified const_defined? with inherited constant and conditional child header / late prefix
+class ParentQual
+  class QualK; end
+end
+class SubQual < ParentQual
+  class QualK; end if ARGV.size > 99
+end
+p [:qual_inh, Object.const_defined?("SubQual::QualK"), Object.const_defined?("SubQual::QualK", true),
+   Object.const_defined?("SubQual::QualK", false)]
+p [:qual_prefix_before, Object.const_defined?("LatePrefix::Child")]
+class LatePrefix
+  class Child; end
+end
+p [:qual_prefix_after, Object.const_defined?("LatePrefix::Child")]
+
+# 11. Runtime class value const_defined? when M::SharedK exists before top-level class SharedK
+module SharedHolder
+  class SharedK; end
+end
+class SharedSub
+  include SharedHolder
+end
+class SharedOther; end
+def has_shared_k(k)
+  k.const_defined?(:SharedK)
+end
+p [:rt_val_before, has_shared_k(SharedHolder), has_shared_k(SharedSub),
+   has_shared_k(Object), has_shared_k(SharedOther)]
+class SharedK; end
+p [:rt_val_after, has_shared_k(SharedHolder), has_shared_k(SharedSub),
+   has_shared_k(Object), has_shared_k(SharedOther)]
+

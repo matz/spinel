@@ -2790,13 +2790,16 @@ int        class_below_object(Compiler *c, int k);   /* below BasicObject, or Ba
 int        const_seen_by_class(Compiler *c, int k, const char *cgn);
 LocalVar  *const_defined_slot(Compiler *c, int rk, const char *cgn);
 typedef struct {
-  const LocalVar *lvs[16];
-  int nlvs;
-  int cls[16];
-  int ncls;
+  const LocalVar **lvs;
+  int nlvs, clvs;
+  int *cls;
+  int ncls, ccls;
+  int *req_cls;
+  int nreq_cls, creq_cls;
   int always;
 } ConstDefinedPresence;
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own);
+void const_defined_presence_free(ConstDefinedPresence *p);
 int        const_defined_any_class(Compiler *c, const char *cgn);
 const char *const_key_leaf(const char *key);
 int        const_lookup_order(Compiler *c, int k, int *out, int cap);

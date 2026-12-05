@@ -25487,7 +25487,13 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      if (blk >= 0) { int bc = nt_clone_subtree(nt, blk); if (bc >= 0) nt_node_set_ref(nt, gen, "block", bc); }
+      if (blk >= 0) {
+        int bc = nt_clone_subtree(nt, blk);
+        if (bc >= 0) nt_node_set_ref(nt, gen, "block", bc);
+        /* Detaching/moving blk off id leaves PX_BLOCK_PARAM entries pointing
+           at the old call node; drop the held index so later queries rebuild. */
+        c->an.pivs_hold_ready = 0;
+      }
       recv_read = genr;
       generic = gen;
       Scope *es2 = comp_scope_of(c, id);

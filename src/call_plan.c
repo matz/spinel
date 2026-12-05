@@ -11321,22 +11321,44 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   if (!c->self_only) c->self_only = sp_xcalloc(1, sizeof *c->self_only);
   SelfOnlyFacts *fp = c->self_only;
   const NodeTable *nt = c->nt;
-  if (fp->nt == nt && fp->nscopes == c->nscopes) return fp;
-  /* Incremental update when scopes/nodes were only appended (e.g. lambda
-     wrappers in desugar_builtin_method_obj): avoid re-walking every scope's
-     AST with scope_calls_super and rescanning all CallNodes per wrapper. */
-  if (fp->nt == nt && c->nscopes > fp->nscopes && nt->count >= fp->nt_count) {
-    int flip_reach = 0;
-    if (!fp->reach_up) {
-      for (int id = fp->nt_count; id < nt->count && !flip_reach; id++) {
-        NodeKind k = nt_kind(nt, id);
+  if (fp->nt == nt && nt->sof_mark == fp->nt_count && fp->nscopes == c->nscopes &&
+      nt->count == fp->nt_count && !nt->sof_touched && nt->nsof_lit == 0)
+    return fp;
+  /* Check whether any in-place edits below sof_mark touched only synthetic
+     __bam_ wrapper symbol retargets (bam_sym set, non-reach_up); any other
+     edit to an existing CallNode, AliasMethodNode, ArgumentsNode, DefNode, or
+     literal forces a full rescan. */
+  int dirty = nt->sof_touched || nt->sof_mark != fp->nt_count;
+  for (int i = 0; i < nt->nsof_lit && !dirty; i++) {
+    int lid = nt->sof_lit[i];
+    NodeKind lk = nt_kind(nt, lid);
+    const char *v = lk == NK_SymbolNode ? nt_str(nt, lid, "value")
+                  : lk == NK_StringNode ? nt_str(nt, lid, "content") : NULL;
+    if (sof_reach_up_name(v) || lk != NK_SymbolNode || !nt_str(nt, lid, "bam_sym") ||
+        !v || strncmp(v, "__bam_", 6) != 0)
+      dirty = 1;
+  }
+  if (fp->nt == nt && !dirty && fp->nscopes == c->nscopes && nt->count == fp->nt_count) {
+    nt_sof_watch((NodeTable *)nt);
+    return fp;
+  }
+  /* Incremental update when scopes/nodes were only appended and no relevant
+     existing node changed in place (e.g. wrapper defs in
+     desugar_builtin_method_obj): avoid re-walking every scope's AST with
+     scope_calls_super and rescanning all CallNodes per wrapper. */
+  if (fp->nt == nt && !dirty && c->nscopes >= fp->nscopes && nt->count >= fp->nt_count) {
+    int need_rebuild = 0;
+    for (int id = fp->nt_count; id < nt->count && !need_rebuild; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (nt_is_super_kind(k)) { need_rebuild = 1; break; }
+      if (!fp->reach_up) {
         const char *s = k == NK_CallNode ? nt_str(nt, id, "name")
                       : k == NK_SymbolNode ? nt_str(nt, id, "value")
                       : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
-        if (sof_reach_up_name(s)) flip_reach = 1;
+        if (sof_reach_up_name(s)) need_rebuild = 1;
       }
     }
-    if (!flip_reach) {
+    if (!need_rebuild) {
       int old_sup = fp->nsup, old_named = fp->nnamed, old_bnamed = fp->nbnamed;
       int any_named_scope = 0;
       for (int s = fp->nscopes; s < c->nscopes; s++) {
@@ -11345,9 +11367,11 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
           if (scope_calls_super(c, s)) sof_push(&fp->sup, &fp->nsup, &fp->csup, c->scopes[s].name);
         }
       }
-      fp->settled = sp_xrealloc(fp->settled, (size_t)c->nscopes + 1);
-      if (any_named_scope) memset(fp->settled, 0, (size_t)c->nscopes + 1);
-      else memset(fp->settled + fp->nscopes, 0, (size_t)(c->nscopes - fp->nscopes + 1));
+      if (c->nscopes > fp->nscopes) {
+        fp->settled = sp_xrealloc(fp->settled, (size_t)c->nscopes + 1);
+        if (any_named_scope) memset(fp->settled, 0, (size_t)c->nscopes + 1);
+        else memset(fp->settled + fp->nscopes, 0, (size_t)(c->nscopes - fp->nscopes + 1));
+      }
       for (int id = fp->nt_count; id < nt->count; id++) {
         NodeKind k = nt_kind(nt, id);
         if (k == NK_AliasMethodNode) {
@@ -11364,6 +11388,7 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
       if (fp->nbnamed != old_bnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sof_cmp);
       fp->nscopes = c->nscopes;
       fp->nt_count = nt->count;
+      nt_sof_watch((NodeTable *)nt);
       return fp;
     }
   }
@@ -11408,6 +11433,7 @@ static const SelfOnlyFacts *self_only_facts(Compiler *c) {
   if (fp->nsup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
   if (fp->nnamed) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
   if (fp->nbnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sof_cmp);
+  nt_sof_watch((NodeTable *)nt);
   return fp;
 }
 

@@ -2210,7 +2210,8 @@ typedef struct {
      (bvi_stamp); how many asks are open, how many methods deep one is, and
      the shallowest method still being asked that an answer rested on (0: a
      held one); the methods the open ask holds (held, nheld of held_cap),
-     and whether a method of it was found to read a value (read) */
+     and whether a method of it, or of an ask opened inside it, was found to
+     read a value (read), after which it holds none */
   struct {
     int epoch, calls, mdepth, low;
     int *held, nheld, held_cap, read;

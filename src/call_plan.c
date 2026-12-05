@@ -896,15 +896,15 @@ int cplan_object_method_named(Compiler *c, const char *name) {
    cycle) is taken as throwing them away, an answer kept only where it rests
    on no method still being asked further out. One that does is held
    (BVI_HELD) for the rest of the outermost ask, and taken there as throwing
-   them away, as a method being asked is: the ask searches for a method that
-   reads one, and a read ends every method being asked with it, so a method
-   the search already went through leads to no read the search does not
-   find anyway. Asked afresh on each path into it instead, a held method
+   them away, while no method of the ask, or of an ask opened inside it (a
+   yield's an_value_dropped), has read one: until then every method the ask
+   finished threw them away, so a held method asked afresh would find what
+   it found before. Asked afresh on each path into it instead, a held method
    searched its cycles again each time: exponential in the methods that hand
    their block on to one another, as each class's `each` does through a
-   receiver of no type yet (cplan_bvi_named). When the ask ends, its held
-   methods throw them away where no method of it read one, and are asked
-   afresh where one did. */
+   receiver of no type yet (cplan_bvi_named). The first read lets every
+   held method go, to be asked afresh, and the ask holds none after it; when
+   the ask ends, the methods it still holds throw them away. */
 enum { BVI_BUSY = 1, BVI_DROPS, BVI_READS, BVI_HELD };
 static int cplan_bvi_call(Compiler *c, int call);
 /* Is method s's block handed on at call n: `&bp`, or a bare `&` where s
@@ -966,12 +966,20 @@ static int cplan_bvi_method(Compiler *c, int s) {
   /* (an answer that took a method further out, or a held one, as throwing
      them away is held: it waits for the ask's end) */
   if (drops && c->bvi.low < sc->bvi_depth) {
-    sc->bvi_state = BVI_HELD;
-    SP_VEC_ENSURE(c->bvi.held, c->bvi.held_cap, c->bvi.nheld + 1, 64);
-    c->bvi.held[c->bvi.nheld++] = s;
+    if (c->bvi.read) sc->bvi_epoch = 0;
+    else {
+      sc->bvi_state = BVI_HELD;
+      SP_VEC_ENSURE(c->bvi.held, c->bvi.held_cap, c->bvi.nheld + 1, 64);
+      c->bvi.held[c->bvi.nheld++] = s;
+    }
   }
   else sc->bvi_state = drops ? BVI_DROPS : BVI_READS;
-  if (!drops) c->bvi.read = 1;
+  /* (the first read lets the held methods go: one may rest on this one) */
+  if (!drops && !c->bvi.read) {
+    c->bvi.read = 1;
+    for (int i = 0; i < c->bvi.nheld; i++) c->scopes[c->bvi.held[i]].bvi_epoch = 0;
+    c->bvi.nheld = 0;
+  }
   if (c->bvi.low >= sc->bvi_depth) c->bvi.low = low;
   else if (low < c->bvi.low) c->bvi.low = low;
   return drops;
@@ -1027,13 +1035,9 @@ int cplan_block_value_ignored(Compiler *c, int call) {
   }
   int r = cplan_bvi_call(c, call);
   if (--c->bvi.calls == 0) {
-    /* (the methods the ask held: theirs is its answer where it read none,
-       else they are asked afresh) */
-    for (int i = 0; i < c->bvi.nheld; i++) {
-      Scope *sc = &c->scopes[c->bvi.held[i]];
-      if (c->bvi.read) sc->bvi_epoch = 0;
-      else sc->bvi_state = BVI_DROPS;
-    }
+    /* (the methods the ask still holds: it read none, so they throw the
+       values away) */
+    for (int i = 0; i < c->bvi.nheld; i++) c->scopes[c->bvi.held[i]].bvi_state = BVI_DROPS;
     c->bvi.nheld = 0;
   }
   return r;

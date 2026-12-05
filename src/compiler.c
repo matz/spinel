@@ -690,6 +690,8 @@ void comp_free(Compiler *c) {
   builtin_given_free(c);
   ic_free(c);
   cplan_to_ary_entries_free(c);
+  free(c->bvi.held);
+  c->bvi.held = NULL; c->bvi.held_cap = c->bvi.nheld = 0;
   yvt_free(c);
   free(c->shadow.tab);
   pivs_facts_free(c);

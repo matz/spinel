@@ -1690,17 +1690,52 @@ static NtWalkAction ct_reads_name_cb(const NodeTable *nt, int id, int depth, voi
 static int ct_reads_name(const NodeTable *nt, int id, const char *nm) {
   return nt_walk_preorder(nt, id, ct_reads_name_cb, (void *)nm);
 }
+/* Does value m hold String object str: m itself, or an element of an
+   Array or a Hash it holds (`box = [fk]`)? Past a depth or a number of
+   containers visited (an Array may hold one Array many times), it may. */
+#define CT_HOLDS_BUDGET 4096
+static int ct_mv_holds_str(const Mv *m, const char *str, int depth, int *budget) {
+  if (m->k == MV_STR) return m->s == str;
+  if (m->k != MV_ARR && m->k != MV_HASH) return 0;
+  if (depth > 16 || --*budget < 0) return 1;
+  int n = m->k == MV_HASH ? 2 * m->n : m->n;
+  for (int i = 0; i < n; i++) if (ct_mv_holds_str(&m->a[i], str, depth + 1, budget)) return 1;
+  return 0;
+}
+static int ct_locals_hold(const NodeTable *nt, int node, const char *str, const CtLocal *loc, int n) {
+  for (int i = 0; i < n; i++) {
+    int budget = CT_HOLDS_BUDGET;
+    if (loc[i].v.k == CT_VALUE && ct_reads_name(nt, node, loc[i].name) && ct_mv_holds_str(&loc[i].v.mv, str, 0, &budget))
+      return 1;
+  }
+  return 0;
+}
+/* Does node read, anywhere under it, local nm or a local that held String
+   object str: where the residual r ran (r's snapshot of the frame's
+   locals), or when the run left the frame (fr's locals) -- an effect keeps
+   no snapshot of its own */
+static int ct_reads_holder(const NodeTable *nt, int node, const char *nm, const char *str, const CtFx *r,
+                           const CtFrame *fr) {
+  if (ct_reads_name(nt, node, nm)) return 1;
+  return str && (ct_locals_hold(nt, node, str, r->snap, r->nsnap) || ct_locals_hold(nt, node, str, fr->loc, fr->nloc));
+}
 /* A residual hands a String local on to code that runs where it stands,
    which may change it (`keep(fk)`, a method of the program's that appends
    to its argument): the run went on reading the bytes it held. May an
-   effect the run made after the residual have read the local (a
-   define_method's name, not its block), or come of a frame the run
-   entered after it, whose arguments it may have computed from it? Then
-   the residual can't share it. */
+   effect the run made after the residual have read the String -- through
+   the local, or through another that held the same object (`g = fk`, `box
+   = [fk]`) -- (a define_method's name, not its block), or come of a frame
+   the run entered after it, whose arguments it may have computed from it?
+   Then the residual can't share it. */
 static int ct_read_after(const CtBind *b, const char *nm) {
   const CtEnv *e = b->e;
   int at = b->fx ? (int)(b->fx - e->fx) : -1;
   if (at < 0 || at >= e->nfx) return 1;
+  /* (the object the residual reads: the local as it stood where it ran) */
+  const CtLocal *l = ct_frame_local(e, b->fx->frame, nm);
+  int li = l ? (int)(l - e->frames[b->fx->frame].loc) : -1;
+  const CtVal *rv = li >= 0 && li < b->fx->nsnap ? &b->fx->snap[li].v : NULL;
+  const char *str = rv && rv->k == CT_VALUE && rv->mv.k == MV_STR ? rv->mv.s : NULL;
   for (int g = at + 1; g < e->nfx; g++) {
     const CtFx *f = &e->fx[g];
     if (f->frame != b->fx->frame) return 1;
@@ -1711,10 +1746,10 @@ static int ct_read_after(const CtBind *b, const char *nm) {
     if (f->k == CT_FX_DEFINE_METHOD) {
       int da = nt_int(b->nt, f->site, "define_method_name", 0) == 1 ? (int)nt_int(b->nt, f->site, "dm_args", -1)
                                                                     : nt_ref(b->nt, f->site, "arguments");
-      if (ct_reads_name(b->nt, da, nm)) return 1;
+      if (ct_reads_holder(b->nt, da, nm, str, b->fx, &e->frames[b->fx->frame])) return 1;
       continue;
     }
-    if (ct_reads_name(b->nt, f->site, nm)) return 1;
+    if (ct_reads_holder(b->nt, f->site, nm, str, b->fx, &e->frames[b->fx->frame])) return 1;
   }
   return 0;
 }

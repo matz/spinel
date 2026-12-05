@@ -45,8 +45,8 @@ typedef struct {
 
 /* The holder kind a node of kind k names: a read, a write (=, ||=, &&=,
    op=) or a multiple-assignment target of a local, an ivar, a global, a
-   class variable or a constant (bare or `A::B`, as a read or a target).
-   HK_NONE for any other node. */
+   class variable or a constant (bare or `A::B`, as a read, a write or a
+   target). HK_NONE for any other node. */
 HolderKind holder_kind_of(NodeKind k);
 /* Is k a read or a write (not a target) of a global, a constant or a class
    variable: a node whose value repr_of answers as its slot's? */

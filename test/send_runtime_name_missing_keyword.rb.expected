@@ -1,0 +1,21 @@
+[1, 2, 3]
+[4, 2, 3]
+[4, 5, 3]
+ArgumentError: missing keyword: :b
+ArgumentError: missing keyword: :b
+ArgumentError: missing keywords: :b, :d
+ArgumentError: missing keyword: :k
+ArgumentError: missing keyword: :k
+ArgumentError: missing keyword: :b
+ArgumentError: missing keyword: :b
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: b)
+ArgumentError: wrong number of arguments (given 2, expected 1; required keyword: b)
+ArgumentError: wrong number of arguments (given 1, expected 2; required keywords: b, d)
+ArgumentError: wrong number of arguments (given 1, expected 0; required keyword: b)
+ArgumentError: missing keyword: :b
+[:r, 1]
+1
+"kw 0 4 2"
+"reqkw 0 4"
+"reqkw 0 6"
+ArgumentError: missing keyword: :k

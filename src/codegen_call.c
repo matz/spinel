@@ -5447,6 +5447,7 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, int rnode, int t,
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (!list || !*list || rnode < 0 || argc < 1) return;
   int given = argc - 1, pub = sp_streq(nt_str(nt, id, "name"), "public_send");
+  int kwh = nt_argv_kwh(nt, argv + 1, argc - 1) >= 0;
   Buf cases = {0}, tests = {0};
   /* (the questions below name no temp: what they number is put back, and the text is as it was where no case is written) */
   int sv_tmp = g_tmp;
@@ -5479,7 +5480,11 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, int rnode, int t,
         }
         char msg[512];
         if (mi >= 0) {
-          if (!arity_count_error(c, &c->scopes[mi], given, msg, sizeof msg)) continue;
+          /* (a count the method takes, where a required keyword is one no
+             positional argument supplies: CRuby's missing keyword) */
+          if (!arity_count_error(c, &c->scopes[mi], given, msg, sizeof msg) &&
+              (kwh || !scope_missing_kw_message(c, &c->scopes[mi], msg, sizeof msg)))
+            continue;
         }
         else if (ma.kind == ML_ATTR) {
           if (given == (w ? 1 : 0)) continue;

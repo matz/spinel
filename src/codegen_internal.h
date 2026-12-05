@@ -1747,6 +1747,7 @@ int scope_refuses_keywords(Compiler *c, const Scope *m);
    keywords already inspected and joined in `names` (codegen_util.c). */
 void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names);
 void kw_names_add(char *list, size_t n, int *count, const char *inspected);
+int scope_missing_kw_message(Compiler *c, const Scope *m, char *out, size_t n);
 /* A literal Symbol (is_sym) or String key as #inspect writes it, and whether
    a Symbol's shows bare. */
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);

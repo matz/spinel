@@ -1,0 +1,6 @@
+[:nil_u, "undefined method 'nope' for nil"]
+[:nil_p, "private method 'nil_secret' called for nil"]
+[:true_u, "undefined method 'nope' for true"]
+[:true_p, "private method 'true_secret' called for true"]
+[:false_u, "undefined method 'nope' for false"]
+[:false_p, "private method 'false_secret' called for false"]

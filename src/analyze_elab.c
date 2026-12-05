@@ -10341,6 +10341,63 @@ int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name) {
   return 0;
 }
 
+typedef struct {
+  Compiler *c;
+  int cls, sg, blank, want_own;
+  int own_last, own_mask, inherited;
+} LrBasicMmVis;
+
+static int lr_bmm_own(void *ud, int cls, int sg) {
+  LrBasicMmVis *b = ud;
+  if (b->blank && cls == LR_MAIN) return LR_W_STOP;
+  const LrHist *h = lr_hist(b->c->lrec, cls, sg, METHOD_MISSING_NAME, 0);
+  int last = -1, mask = 0;
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->kind == LR_VIS && !v->body && !v->unplaced && !v->absent && lr_applied(b->c, h, v) == 1) {
+      last = v->vis;
+      mask |= 1 << v->vis;
+    }
+  }
+  if (cls == b->cls && sg == b->sg) {
+    b->own_last = last;
+    b->own_mask = mask;
+    return last >= 0 && !b->want_own ? LR_W_STOP : 0;
+  }
+  if (last >= 0) {
+    b->inherited = last;
+    return LR_W_STOP;
+  }
+  return 0;
+}
+
+static int lr_bmm_mixin(void *ud, int cls, int ref) {
+  (void)ud; (void)cls; (void)ref;
+  return 0;
+}
+
+static int lr_bmm_core(void *ud, int core) {
+  (void)ud; (void)core;
+  return 0;
+}
+
+int elab_basic_mm_vis(Compiler *c, int cls, int sg, int *own_decl) {
+  if (own_decl) *own_decl = 0;
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || cls < LR_MAIN) return SP_VIS_PRIVATE;
+  int blank = !sg && cls >= 0 && class_is_blank_slate(c, cls);
+  LrBasicMmVis b = { c, cls, sg != 0, blank, own_decl != NULL, -1, 0, -1 };
+  LrWalker w = { lr_bmm_own, lr_bmm_mixin, NULL, NULL, blank ? NULL : lr_bmm_core, NULL, LR_TAIL_N, NULL, NULL };
+  lr_walk(c, &w, &b, cls, sg != 0, 0);
+  if (blank && b.inherited < 0) {
+    int bo = lr_core(r, CORE_BASIC_OBJECT);
+    if (bo >= 0 && bo != cls) lr_walk_one(c, &w, &b, bo, 0, 0);
+  }
+  int inh = b.inherited >= 0 ? b.inherited : SP_VIS_PRIVATE;
+  if (own_decl) *own_decl = (b.own_mask & ~(1 << inh)) != 0;
+  return b.own_last >= 0 ? b.own_last : inh;
+}
+
 static int lr_chain_may_hold(Compiler *c, int cls, int sg, int k, LoadPoint p);
 /* See analyze.h. */
 int elab_method_vis_tied(Compiler *c, int cls, const char *name, int def_cls, LoadPoint p) {

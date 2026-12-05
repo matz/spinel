@@ -1935,6 +1935,13 @@ static int cplan_object_self_path(Compiler *c, int cls, int behind, const char *
          object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (behind && is_method_ref_name(uname))) &&
          !comp_chain_core_answers(c, cls, uname) && (!is_send_family(uname) || behind);
 }
+/* Is name an Enumerable method that Array defines itself too, whose Enumerable version answers an Array as Array's
+   own does, and which takes no block (a bare super would hand on the caller's)? */
+static int array_enum_super_same(const char *name) {
+  static const char *const names[] = { "first", "take", "drop", NULL };
+  for (int k = 0; names[k]; k++) if (sp_streq(name, names[k])) return 1;
+  return 0;
+}
 static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Scope *st, const char *uname, const char *bowner) {
   /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend is that
      call's method: a Kernel function is private, and the visibility-blind call a lowered super is would answer an
@@ -1965,6 +1972,11 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
      builtin's own does, past the reopening's method that replaced it (the builtin's call on self, builtin_only) */
   if (self && !st->is_prepend_copy && (slot == CORE_ARRAY || slot == CORE_HASH || slot == CORE_STRING) &&
       (sp_streq(uname, "dup") || sp_streq(uname, "clone")) && cplan_super_argc(c, id, s) == 0 &&
+      cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_OBJECT;
+  /* a reopened Array's method of a name Enumerable defines too, which takes no block: its super is Enumerable's,
+     which answers an Array as the builtin's own does (`def first(*a) = super || :none`) */
+  if (self && !st->is_prepend_copy && slot == CORE_ARRAY && array_enum_super_same(uname) &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* (Array's initialize and initialize_copy are rewrite_array_subclass_super's) */

@@ -16015,7 +16015,7 @@ int bind_coerce_operator_params(Compiler *c) {
       if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
           rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
           rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
-          rk == NK_RangeNode || rk == NK_LambdaNode) continue;
+          rk == NK_LambdaNode) continue;
       if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
         Scope *sc = comp_scope_of(c, recv);
         const char *ln = nt_str(nt, recv, "name");

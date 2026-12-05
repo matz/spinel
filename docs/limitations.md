@@ -973,14 +973,20 @@ as on CRuby. In a few cases CRuby's behavior depends on a feature Spinel does
 not implement, and silently returning a wrong value would be worse than a
 visible error. Those deliberate divergences are listed here.
 
-#### A required file's classes, and some of its methods, exist from the start of the program
+#### Some required-file definitions exist from the start of the program
 
-Spinel compiles every file the program requires, and the classes and modules
-a file defines are defined from the start of the program, whether the
-`require` that loads the file has run yet or not, and whether it ever runs.
-CRuby defines them when the file loads. So `defined?(Foo)` before the require
-that defines `Foo` answers `"constant"` where CRuby answers `nil`. A file's
-other top-level statements run when it is loaded. Its methods are there from
+Spinel compiles every statically reachable file the program requires and runs
+each file's top-level statements when its `require` or `require_relative`
+executes. Plain `class` and `module` headers (including conditional headers and
+headers in required files), as well as path and conditional class builders
+(`A::B = Class.new`, `K = Class.new if cond`), are tracked by load point:
+reading them before their header or `require` runs raises `NameError`,
+`defined?(Foo)` answers `nil`, and the new binding is unavailable to
+`const_defined?` (which answers `false` when no binding is available, while
+inherited lookup can still find an existing binding such as a superclass's
+constant), matching CRuby. A class bound unconditionally by a top-level constant write
+(`K = Class.new`, `K = Struct.new(...)`, or a class alias) still answers as
+present from the start of the program. A required file's methods are there from
 the require on where the require stands in a top-level statement (including
 under a run-time condition such as `if`, `unless`, `case`, `&&`, a modifier,
 a loop, or an iterator block), in a method, or in a block: a call made before

@@ -1023,8 +1023,12 @@ int is_const_set_name(const char *n) {
   return sp_streq(n, "const_set");
 }
 
+int is_const_defined_name(const char *n) {
+  return n && sp_streq(n, "const_defined?");
+}
+
 int is_const_query_name(const char *n) {
-  return sp_streq(n, "const_get") || sp_streq(n, "const_defined?") || sp_streq(n, "const_source_location");
+  return sp_streq(n, "const_get") || is_const_defined_name(n) || sp_streq(n, "const_source_location");
 }
 
 int is_constants_list_name(const char *n) {

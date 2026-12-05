@@ -355,6 +355,10 @@ int an_const_read_finds(Compiler *c, int id, const char *name) {
 }
 
 static int const_class_presence(Compiler *c, int id, int program);
+static int class_presence_at(Compiler *c, int id, int ci, int plain, int program);
+static const char *class_leaf(const char *full);
+static int qm_has_segment(const char *qm, const char *cl);
+static int class_first_header(Compiler *c, int ci);
 static void plain_headers_build(Compiler *c);
 static void plain_headers_free(void);
 
@@ -511,6 +515,37 @@ void an_const_presence(Compiler *c) {
     if (!an_class_needs_presence(c, ci - 1)) own[id] = 2;   /* a plain header's class (plain_presence) */
     else if (nt_kind(nt, c->classes[ci - 1].def_node) == NK_ConstantPathWriteNode) own[id] = 1;
   }
+  /* A const_defined? call asks a class's presence flag when that class may
+     not be defined yet at the call's point (matching defined?(Foo)). */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    const char *sn = cn ? call_sent_name(nt, id, NULL) : NULL;
+    if (!is_const_defined_name(sn)) continue;
+    int argc = 0;
+    const int *av = call_args(nt, id, &argc);
+    int arg_idx = is_const_defined_name(cn) ? 0 : 1;
+    if (argc <= arg_idx || !av) continue;
+    NodeKind ak = nt_kind(nt, av[arg_idx]);
+    const char *qm = NULL;
+    if (ak == NK_SymbolNode) qm = nt_str(nt, av[arg_idx], "value");
+    else if (ak == NK_StringNode) {
+      qm = nt_str(nt, av[arg_idx], "content");
+      if (!qm) qm = nt_str(nt, av[arg_idx], "unescaped");
+    }
+    for (int ci = 0; ci < c->nclasses; ci++) {
+      if (c->classes[ci].presence_read) continue;
+      if (qm) {
+        const char *rn = class_ruby_name(c, ci);
+        const char *cl = rn ? class_leaf(rn) : NULL;
+        if (!cl || !qm_has_segment(qm, cl)) continue;
+      }
+      int needs = an_class_needs_presence(c, ci);
+      int plain = needs ? 0 : class_first_header(c, ci);
+      if (!needs && !plain) continue;
+      if (class_presence_at(c, id, ci, plain, 1))
+        c->classes[ci].presence_read = 1;
+    }
+  }
   plain_headers_free();
   /* Class#subclasses lists the subclasses whose header has run, as CRuby's
      does while classes load (a library walking a class's descendants from
@@ -565,6 +600,35 @@ static int header_in_unplaced_file(Compiler *c, int ci) {
   int node = c->classes[ci].def_node;
   return node >= 0 && elab_point_from(c, node).region > 0;
 }
+/* Is a class/module header node conditional under a branch or loop (either
+   directly in its own file, e.g. `class K; end if flag`, or in a file loaded
+   under a non-rescue branch)? Files loaded only inside a rescue clause keep
+   the existing static load-model reachability behavior. */
+static int header_under_branch(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || !elab_point_may(c, node)) return 0;
+  const int *par = comp_parent_map(c);
+  for (int p = par[node]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_RescueNode) return 0;
+    if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+        nt_is_loop_kind(k) || k == NK_AndNode || k == NK_OrNode) return 1;
+    if (k == NK_ProgramNode) {
+      int f = -1;
+      for (int i = 0; i < nt_nroots(nt); i++) if (nt_root(nt, i) == p) { f = i; break; }
+      if (f <= 0) return 0;
+      int any_load = 0, any_rescue = 0;
+      NT_FOREACH_KIND(nt, NK_LoadNode, lid) {
+        if ((int)nt_int(nt, lid, "target_file", -1) != f) continue;
+        any_load = 1;
+        for (int lp = par[lid]; lp >= 0; lp = par[lp])
+          if (nt_kind(nt, lp) == NK_RescueNode) { any_rescue = 1; break; }
+      }
+      return any_load && !any_rescue;
+    }
+  }
+  return 0;
+}
 int an_class_needs_presence(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   /* A builtin already exists; a later header only reopens it. */
@@ -574,9 +638,11 @@ int an_class_needs_presence(Compiler *c, int ci) {
   if (c->classes[ci].is_singleton_of || c->object_standin == ci + 1) return 0;
   int node = c->classes[ci].def_node;
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantPathWriteNode) return 1;
-  /* (a builder under a condition, `K = Class.new { } unless defined?(K)`: the class is present once it has run,
-     and a read ahead of it or after it, which it may not have, asks) */
+  /* (a builder under a condition, `K = Class.new { } unless defined?(K)`, or a
+     class/module header under a branch/loop: the class is present once it has
+     run, and a read ahead of it or after it, which it may not have, asks) */
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantWriteNode && elab_point_may(c, node)) return 1;
+  if (node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, node)) && header_under_branch(c, node)) return 1;
   return c->classes[ci].path_ns || header_in_unplaced_file(c, ci);
 }
 /* A class of the program's own that only plain headers (`class K`, `module
@@ -596,6 +662,21 @@ static int *plain_first, plain_nclasses;
 static const char *class_leaf(const char *full) {
   const char *l = full ? strrchr(full, ':') : NULL;
   return l ? l + 1 : full;
+}
+/* Does `qm` (either a bare name or a `::`-qualified path) contain segment `cl`? */
+static int qm_has_segment(const char *qm, const char *cl) {
+  if (!qm || !cl) return 0;
+  size_t clen = strlen(cl);
+  const char *p = qm;
+  if (p[0] == ':' && p[1] == ':') p += 2;
+  while (*p) {
+    const char *sep = strstr(p, "::");
+    size_t len = sep ? (size_t)(sep - p) : strlen(p);
+    if (len == clen && strncmp(p, cl, clen) == 0) return 1;
+    if (!sep) break;
+    p = sep + 2;
+  }
+  return 0;
 }
 static const Compiler *leaf_c;
 static int leaf_cmp(const void *a, const void *b) {
@@ -669,20 +750,7 @@ static int const_read_written(const NodeTable *nt, int id) {
    it is a constant read of the program (program: an_const_presence asks of
    each, and marks those that ask `own_presence`), not a reference to the
    class the passes made of self later. */
-static int const_class_presence(Compiler *c, int id, int program) {
-  /* (a class test a split made: no instance of a class not yet defined exists) */
-  if (nt_int(c->nt, id, "class_test", 0)) return 0;
-  NodeKind ik = nt_kind(c->nt, id);
-  int ci = nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : -1;
-  int plain = 0;
-  if (!an_class_needs_presence(c, ci)) {
-    /* (a plain header's class: the constant pass answers each read once and
-       marks those that ask `plain_presence`, so a later ask costs no walk
-       and no rebuild of the record) */
-    if (!program) return ci >= 0 && nt_str(c->nt, id, "plain_presence") ? ci + 1 : 0;
-    plain = const_read_written(c->nt, id) ? class_first_header(c, ci) : 0;
-    if (!plain) return 0;
-  }
+static int class_presence_at(Compiler *c, int id, int ci, int plain, int program) {
   int def = plain ? plain - 1 : c->classes[ci].def_node, in_own = 0;
   Scope *scope = comp_scope_of(c, id);
   int own = scope && scope->class_id >= 0 ? scope->class_id : id < c->node_cap ? c->node_cbody[id] : -1;
@@ -701,6 +769,22 @@ static int const_class_presence(Compiler *c, int id, int program) {
      under one) */
   if (!elab_point_may(c, def) && elab_cmp(elab_point_from(c, id), elab_point_done(c, def)) == PROG_AFTER) return 0;
   return !in_own || program || nt_str(c->nt, id, "own_presence") ? ci + 1 : 0;
+}
+static int const_class_presence(Compiler *c, int id, int program) {
+  /* (a class test a split made: no instance of a class not yet defined exists) */
+  if (nt_int(c->nt, id, "class_test", 0)) return 0;
+  NodeKind ik = nt_kind(c->nt, id);
+  int ci = nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : -1;
+  int plain = 0;
+  if (!an_class_needs_presence(c, ci)) {
+    /* (a plain header's class: the constant pass answers each read once and
+       marks those that ask `plain_presence`, so a later ask costs no walk
+       and no rebuild of the record) */
+    if (!program) return ci >= 0 && nt_str(c->nt, id, "plain_presence") ? ci + 1 : 0;
+    plain = const_read_written(c->nt, id) ? class_first_header(c, ci) : 0;
+    if (!plain) return 0;
+  }
+  return class_presence_at(c, id, ci, plain, program);
 }
 
 /* The creation that sets the flag is a header or a class-valued constant

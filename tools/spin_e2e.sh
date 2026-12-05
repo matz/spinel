@@ -320,6 +320,25 @@ case "$out" in *"ok   stale_test.rb"*) fail "broken build still reported ok" ;; 
 if [ "$status" = "0" ]; then fail "broken build exited 0"; fi
 rm -f test/stale_test.rb test/stale_test.rb.expected
 
+# a test that exits non-zero fails although its output is the snapshot;
+# `spin test` read the output and dropped the exit status
+printf 'puts "first"\nexit 3\n' > test/status_test.rb
+printf 'first\n' > test/status_test.rb.expected
+out=$("$SPIN" test status_test.rb 2>&1) && fail "test exiting 3 with the snapshot's output: spin test exited 0"
+expect "test (exit status 3)" "0/1 passed" "$(printf '%s\n' "$out" | tail -1)"
+case "$out" in *"FAIL status_test.rb (exit status 3)"*) ;; *) fail "exit status 3: no status in the FAIL line" ;; esac
+case "$out" in *"--- expected"*) fail "exit status 3: printed a diff of equal output" ;; esac
+printf 'puts "second"\nexit 3\n' > test/status_test.rb
+out=$("$SPIN" test status_test.rb 2>&1) && fail "test exiting 3 with other output: spin test exited 0"
+case "$out" in *"FAIL status_test.rb (exit status 3)"*"--- actual"*) ;; *) fail "exit status 3 with other output: no status or no diff" ;; esac
+printf 'puts "first"\n$stdout.flush\nProcess.kill("KILL", Process.pid)\n' > test/status_test.rb
+out=$("$SPIN" test status_test.rb 2>&1) && fail "test killed by a signal: spin test exited 0"
+# sh runs the test: a shell that forks it exits 137 for the signal
+case "$out" in *"FAIL status_test.rb (signal 9)"*|*"FAIL status_test.rb (exit status 137)"*) ;; *) fail "signal 9: no signal in the FAIL line" ;; esac
+printf 'puts "first"\nexit 0\n' > test/status_test.rb
+expect "test (exit status 0)" "1/1 passed" "$("$SPIN" test status_test.rb 2>&1 | tail -1)"
+rm -f test/status_test.rb test/status_test.rb.expected
+
 # a large test/ directory: enumerating ~60 entries allocates enough to GC
 # mid-glob, which swept the unrooted result array (heap corruption before
 # any child spawned, #2178)

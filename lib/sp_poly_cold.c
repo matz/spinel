@@ -2909,7 +2909,7 @@ sp_int sp_poly_arg_int_chk_slow(sp_RbVal v) {
 
 sp_bool sp_io_line_args(sp_PolyArray *a, const char **sep, sp_int *lim, const char *who) {
   sp_int n = a ? a->len : 0;
-  *sep = "\n"; *lim = 0;
+  *sep = SPL("\n"); *lim = 0;
   if (n > 2)
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 0..2)", (long long)n));
   sp_RbVal lv = sp_box_nil();

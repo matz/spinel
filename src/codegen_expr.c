@@ -3872,7 +3872,6 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
        constants themselves are already stored per owner (cst_Probe__Block__CODE
        and cst_Probe__Region__CODE both exist), so switch on the class the
        value carries and read the one that class owns. */
-    LocalVar *self_cv = NULL;
     { Repr prtr = repr_of(c, par_idc >= 0 ? par_idc : -1);
       TyKind prt = par_idc >= 0 ? prtr.as_ty : TY_UNKNOWN;
     /* (a slot emit_const_recv_wrap already holds is read below: the switch
@@ -3916,10 +3915,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
          writing it as its own: self is that class, and the read is the plain
          one below, not a switch of one arm (#10787) */
       if (nc == 1 && par_idc >= 0 && nt_kind(nt, par_idc) == NK_SelfNode && self_class_body(c, par_idc) == ccls[0] &&
-          !elab_const_descendant_writes(c, ccls[0], nm)) {
-        if (sp_streq(ckey[0], nm)) self_cv = (LocalVar *)clv[0];
-        nc = 0;
-      }
+          !elab_const_descendant_writes(c, ccls[0], nm)) nc = 0;
       const LocalVar *topc = through ? NULL : const_value_path_top(c, nm);
       if (topc) {
         if (nc == 0) ct = topc->type;
@@ -3996,19 +3992,19 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       free(ccls); free(ckey); free(cty); free(clv);
     } }
     HolderRef cph;
-    LocalVar *cpcv = holder_of_node(c, id, &cph) ? cph.lv : self_cv;
+    LocalVar *cpcv = holder_const(c, id, nm, &cph) ? cph.lv : NULL;
     if (cpcv && !const_path_reaches_leaf_const(c, id)) cpcv = NULL;
     if (cpcv && const_alias_reads_as_class(c, id)) cpcv = NULL;
     /* the slot of a flagged constant already read through its receiver (emit_const_recv_wrap) */
     if (cptr && (cpcv || const_path_on_class_value(c, id, par_idc >= 0 ? repr_of(c, par_idc).as_ty : TY_UNKNOWN))) {
       char sref[40]; snprintf(sref, sizeof sref, "(*_p%d)", cptr);
       if (slot) buf_printf(b, "_p%d", cptr);
-      else if (cpcv ? (cpcv == cph.lv ? cph.r.handle : repr_of_slot(c, cpcv).handle) : repr_is_strbuf(repr_of(c, id))) emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
+      else if (cpcv ? cph.r.handle : repr_is_strbuf(repr_of(c, id))) emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
       else buf_puts(b, sref);
       return 1;
     }
     /* a constant holding the shared handle (#6765) */
-    if (cpcv && !slot && (cpcv == cph.lv ? cph.r.handle : repr_of_slot(c, cpcv).handle)) {
+    if (cpcv && !slot && cph.r.handle) {
       char sref[256]; snprintf(sref, sizeof sref, "cst_%s", nm);
       emit_const_read_open(c, id, cpcv, b);
       emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);

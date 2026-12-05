@@ -116,6 +116,9 @@ int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out);
 /* The ivar holder of `node` in class cid, by the caller's own storage
    rule: the class-level global when cls_slot, else the object's field. */
 void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *out);
+/* The constant holder of `node` for resolved constant key `key`: for a
+   caller that already ruled out a class-value switch on a ConstantPathNode. */
+int holder_const(const Compiler *c, int node, const char *key, HolderRef *out);
 
 /* The representation of h's slot: repr_of_slot for a local, a global or a
    constant, repr_of_ivar / repr_of_cvar for an ivar or a class variable

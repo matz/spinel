@@ -13049,6 +13049,79 @@ static int rto_undef_in_line(Compiler *c, int cid) {
    time is the shape it does not cover. Before this a user object raised
    NoMethodError for respond_to? itself and the receiverless form was
    refused. */
+/* Can a respond_to? the program defines answer call id, a respond_to? on
+   self (receiverless or `self.`)? Self is an instance of a class whose
+   chain has one: the enclosing class, a class below it, or for a module's
+   method a class whose instances answer the method's name; main where
+   Object's chain has one; a class object where the class or a class below
+   it has one on its class side. */
+/* Does the program give Object, Kernel or a module they include a respond_to?? Every object answers through it. */
+static int rto_object_side_answers(Compiler *c, int id) {
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, -1 };
+  for (int u = 0; roots[u] >= 0; u++) {
+    int r = comp_core_class(c, roots[u]);
+    if (r >= 0 && call_target(c, id, r, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+static int rto_user_answers_self(Compiler *c, int id, int any_user) {
+  if (!any_user) return 0;
+  Scope *es = comp_scope_of(c, id);
+  if (!es) return 1;
+  /* a block run by instance_eval or instance_exec has the receiver's class for self: the program's respond_to? of
+     that class, a class it inherits from or one below it answers, and so does Object's */
+  int iec = ie_class_of(c, id);
+  if (iec >= 0) {
+    if (rto_object_side_answers(c, id)) return 1;
+    for (int k = 0; k < c->nclasses; k++)
+      if ((k == iec || is_descendant(c, k, iec) || is_descendant(c, iec, k)) &&
+          call_target(c, id, k, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
+    return 0;
+  }
+  /* self is the class itself in a class method and in a class body: a class is an Object, so the instance chain of
+     Object answers, and so does a respond_to? the class, a superclass or a subclass (whose own it may be) defines on
+     the class side */
+  int body = self_class_body(c, id), cls = body >= 0 ? body : es->class_id;
+  if (body < 0 && (es->class_id < 0 || self_is_main(c, id))) return rto_object_side_answers(c, id);
+  if (es->is_cmethod || body >= 0) {
+    if (rto_object_side_answers(c, id)) return 1;
+    for (int k = 0; k < c->nclasses; k++)
+      if ((k == cls || is_descendant(c, k, cls) || is_descendant(c, cls, k)) &&
+          call_target(c, id, k, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0) return 1;
+    return 0;
+  }
+  int module = comp_class_is_module(c, &c->classes[es->class_id]);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (call_target(c, id, k, RESPOND_TO_NAME, CT_METHODS, NULL) < 0) continue;
+    if (k == es->class_id || is_descendant(c, k, es->class_id)) return 1;
+    if (module && es->name && call_target(c, id, k, es->name, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+static int rtm_may_reach(Compiler *c, int cid, int k);
+/* Beside a respond_to? of the program's own: may the self of respond_to? call id reach a respond_to_missing? the
+   program defines? desugar_respond_to_missing rewrites such a call to ask it (rtm_or marks the rewritten call);
+   until it has, the call is left as written. */
+static int rto_missing_may_reach(Compiler *c, int id) {
+  Scope *es = comp_scope_of(c, id);
+  int cid = es && es->class_id >= 0 && !self_is_main(c, id) ? es->class_id : comp_core_class(c, CORE_OBJECT);
+  for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0;
+       s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->def_node < 0 || sc->is_cmethod) continue;
+    if (sc->class_id < 0 || rtm_may_reach(c, cid, sc->class_id)) return 1;
+  }
+  return 0;
+}
+/* Is respond_to? call id on self left as written beside a respond_to? of the program's own? */
+static int rto_left_as_written(Compiler *c, int id, int any_user) {
+  if (rto_user_answers_self(c, id, any_user)) return 1;
+  if (!any_user) return 0;
+  /* (a splat argument: the lowered call takes one name and one include_all) */
+  int argc = 0; const int *argv = nt_call_args(c->nt, id, &argc);
+  for (int i = 0; argv && i < argc; i++) if (nt_kind(c->nt, argv[i]) == NK_SplatNode) return 1;
+  return !nt_int(c->nt, id, "rtm_or", 0) && rto_missing_may_reach(c, id);
+}
 int desugar_dynamic_respond_to(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -13056,14 +13129,19 @@ int desugar_dynamic_respond_to(Compiler *c) {
   static const char *const calls_of[] = { "respond_to?", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   if (ncalls == 0) { free(calls); return 0; }
-  /* a user-defined respond_to? resolves normally; don't intercept */
-  for (int s = 0; s < c->nscopes; s++) { const char *sn = c->scopes[s].name;
-    if (sn && sp_streq(sn, "respond_to?")) { free(calls); return 0; } }
+  /* a user-defined respond_to? resolves normally on its own class's
+     instances, whose calls are left as written; the others lower (one
+     such definition used to leave every receiverless call in the program
+     unrouted) */
+  int any_user = 0;
+  for (int s = 0; s < c->nscopes && !any_user; s++) { const char *sn = c->scopes[s].name;
+    if (sn && sp_streq(sn, "respond_to?")) any_user = 1; }
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (rto_left_as_written(c, id, any_user)) continue;
     if (!self_is_main(c, id)) {
       Scope *es = comp_scope_of(c, id);
       if (!es || es->class_id < 0 || es->is_cmethod || ie_class_of(c, id) != -1) continue;
@@ -13092,7 +13170,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (ac < 1 || !av) continue;
     NodeKind k0 = nt_kind(nt, av[0]);
     if (k0 == NK_SymbolNode || k0 == NK_StringNode || k0 == NK_SplatNode) continue;
-    if (!dsend_in_def_self(c, id)) continue;
+    if (!dsend_in_def_self(c, id) || rto_left_as_written(c, id, any_user)) continue;
     nt_node_set_ref(nt, id, "receiver", -1);
     changed = 1;
   }
@@ -13105,7 +13183,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (nt_int(nt, id, "dyn_arm", 0)) continue;
     { int dn = 0; nt_arr(nt, id, "dyn_rto_arms", &dn); if (dn > 0) continue; }
     if (nt_ref(nt, id, "receiver") >= 0) continue;
-    if (!rto_runtime_name(nt, id)) continue;
+    if (!rto_runtime_name(nt, id) || rto_left_as_written(c, id, any_user)) continue;
     any = 1;
   }
   if (!any) { free(calls); return changed; }
@@ -13128,7 +13206,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (args < 0) continue;
     int argc = 0; const int *argv = nt_arr(nt, args, "arguments", &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
-    if (!rto_runtime_name(nt, id)) continue;
+    if (!rto_runtime_name(nt, id) || rto_left_as_written(c, id, any_user)) continue;
     int extra = argc == 2 ? argv[1] : -1;                    /* include_all */
     int base = nt->count;
     int *arms = (int *)malloc(sizeof(int) * (size_t)ncand);
@@ -13173,8 +13251,8 @@ int desugar_dynamic_respond_to(Compiler *c) {
    private respond_to_missing? answers too). A builtin value reaches
    Kernel's respond_to_missing? row (false) unless the program reopens a
    root. Left alone: a call that may run where a respond_to_missing? is not
-   defined (rtm_live_at), a program with its own respond_to? (its own answer,
-   whose super is Object's), a name known only at run time, a safe-navigation
+   defined (rtm_live_at), a call that may run a respond_to? of the program's
+   own (its own answer, whose super is Object's), a safe-navigation
    call, and a splat or block argument. */
 /* Does the program give some class a respond_to? of its own, by def or
    define_method (a scope named so) or by alias? Its calls answer through
@@ -13319,11 +13397,26 @@ static int rtm_class_own(Compiler *c, int id) {
   int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
   return d >= 0 && !nt_int(c->nt, d, "cond_lone", 0) && !nt_int(c->nt, d, "cond_dispatch", 0) && elab_def_applied(c, d);
 }
+/* Beside a respond_to? of the program's own: may respond_to? call id run one? A call on self asks
+   rto_user_answers_self. A receiver typed as an instance of class k runs one where k's chain or the chain of a
+   class below k has one. A receiver of another kind (a boxed value, a class) may. */
+static int rtm_user_respond_to_runs(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return rto_user_answers_self(c, id, 1);
+  TyKind rt = infer_type(c, recv);
+  if (!ty_is_object(rt)) return 1;
+  int k = ty_object_class(rt);
+  for (int j = 0; j < c->nclasses; j++)
+    if ((j == k || is_descendant(c, j, k)) && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
+  return 0;
+}
 int desugar_respond_to_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (a program's own respond_to?, by def, alias or define_method, answers
-     itself) */
-  if (an_scopes_named_first(c, RESPOND_TO_MISSING_NAME) < 0 || program_own_respond_to(c)) return 0;
+     itself: beside one, a call is rewritten where its self or its typed
+     receiver runs none of them, rtm_user_respond_to_runs) */
+  if (an_scopes_named_first(c, RESPOND_TO_MISSING_NAME) < 0) return 0;
+  int own_rto = program_own_respond_to(c);
   int changed = 0, n0 = nt->count;
   static const char *const calls_of[] = { "respond_to?", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
@@ -13335,6 +13428,7 @@ int desugar_respond_to_missing(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
         nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
+    if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
     NodeKind k0 = nt_kind(nt, argv[0]);

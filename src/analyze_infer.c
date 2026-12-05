@@ -10892,6 +10892,28 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (op && op->result != TY_UNKNOWN)
       return !c->an.infer_ignore_brk && call_breaks(c, id) ? an_planned_call_ret(c, id, TY_POLY) : bop_result(op, op->recv);
   }
+  /* a receiverless respond_to? in a class method, beside a respond_to? the program gives Object (or Kernel, or a
+     module they include): a class is an Object, so the call is that method's, typed by what it returns (not the
+     Boolean of the builtin's row), unless a class side of the chain answers first */
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && sp_streq(name, "respond_to?") && !cplan_builtin_call(c, id)) {
+    Scope *rs = comp_scope_of(c, id);
+    static const int roots[] = { CORE_OBJECT, CORE_KERNEL, -1 };
+    /* (not where self is rebound, an instance_eval's receiver, nor where Class's or Module's own respond_to? answers a
+       class ahead of Object's) */
+    if (ie_class_of(c, id) != -1 || nt_int(nt, id, "ie_rself", 0)) rs = NULL;
+    for (int u = 0; rs && u < 2; u++) {
+      int cm = comp_core_class(c, u ? CORE_MODULE : CORE_CLASS);
+      if (cm >= 0 && call_target(c, id, cm, name, CT_METHODS, NULL) >= 0) rs = NULL;
+    }
+    for (int u = 0; rs && rs->is_cmethod && rs->class_id >= 0 && roots[u] >= 0; u++) {
+      int r = comp_core_class(c, roots[u]), cside = 0;
+      for (int k = 0; k < c->nclasses && !cside; k++)
+        cside = (k == rs->class_id || is_descendant(c, k, rs->class_id) || is_descendant(c, rs->class_id, k)) &&
+                call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0;
+      int mi = r >= 0 && !cside ? call_target(c, id, r, name, CT_METHODS, NULL) : -1;
+      if (mi >= 0 && mi < c->nscopes && !c->scopes[mi].yields) return an_user_call(c, id, mi, UC_INST, r);
+    }
+  }
   { TyKind kr; if (infer_kernel_row(c, id, name, argc, argv, &kr)) return kr; }
   { TyKind ar; if (infer_arysub_call(c, id, &ar)) return ar; }   /* Array's, on an Array subclass (#7449) */
 

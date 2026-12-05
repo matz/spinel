@@ -2435,6 +2435,17 @@ int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b) {
   return emit_unresolved_coerced_h(c, node, target, 0, b);
 }
 
+/* An if or unless (through parentheses) whose value has no C storage type
+   of its own: emit_if_expr renders it boxed (cond_value_ty) */
+static int untyped_cond_node(Compiler *c, int node) {
+  node = nt_paren_single(c->nt, node);
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(c->nt, node);
+  if (k != NK_IfNode && k != NK_UnlessNode) return 0;
+  TyKind t = repr_of(c, node).as_ty;
+  return ty_is_nil_void_or_unknown(t);
+}
+
 /* The same over the node's emitted text, for a caller that has it already */
 int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int handle, const char *txt, Buf *b) {
   int is_tok = emitted_no_method(past_open_parens(txt));
@@ -2468,6 +2479,13 @@ int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int han
                                     (target != TY_POLY && call_never_returns(c, node)))) {
     buf_printf(b, "((void)(%s), %s)", txt, (target == TY_STRING && handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));
     is_tok = 1;
+  }
+  /* An untyped if or ternary is emitted boxed (its arms, a dispatch through
+     method_missing and the NoMethodError of the call it stands for, settle
+     no type): its sp_RbVal, unboxed into the typed slot */
+  else if (target != TY_UNKNOWN && target != TY_POLY && !(target == TY_STRING && handle) &&
+           untyped_cond_node(c, node)) {
+    emit_unbox_text(c, target, txt, b);
   }
   else {
     store_check(c, node, target, "a store of an untyped value", b);

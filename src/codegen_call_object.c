@@ -102,7 +102,7 @@ int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself
    boxed one (an Integer local under --int-overflow=promote) is converted at
    run time like the rest */
 int str_cmp_bound_foreign(Compiler *c, int n) {
-  TyKind t = comp_ntype(c, n);
+  TyKind t = repr_of(c, n).as_ty;
   NodeKind k = nt_kind(c->nt, n);
   return ty_is_object(t) || t == TY_POLY || t == TY_INT|| t == TY_FLOAT || t == TY_NIL || t == TY_BOOL || t == TY_SYMBOL ||
          t == TY_BIGINT || t == TY_RANGE || ty_is_hash(t) || ty_is_array(t) || k == NK_ArrayNode || k == NK_HashNode;
@@ -135,7 +135,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        anything else, which the conversion below tells apart at run time;
        the plain arm after it would hand the box to the byte compare */
     if (rt == TY_STRING && (str_cmp_bound_foreign(c, argv[0]) || str_cmp_bound_foreign(c, argv[1]) ||
-                            comp_ntype(c, argv[0]) == TY_POLY || comp_ntype(c, argv[1]) == TY_POLY)) {
+                            repr_of(c, argv[0]).as_ty == TY_POLY || repr_of(c, argv[1]).as_ty == TY_POLY)) {
       /* Comparable#between? is two <=>s and it STOPS at the first: when
          `self >= lo` is false CRuby never asks hi for anything, so
          `"abc".between?(W.new("abd"), Plain.new)` is false rather than the
@@ -160,7 +160,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(b, "({ const char *_t%d = ", tv); emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tv);
       for (int i = 0; i < 2; i++) {
-        isstr[i] = comp_ntype(c, argv[i]) == TY_STRING;
+        isstr[i] = repr_of(c, argv[i]).as_ty == TY_STRING;
         if (isstr[i]) {
           buf_printf(b, "const char *_t%d = ", tb[i]); emit_expr(c, argv[i], b);
           buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tb[i]);
@@ -258,9 +258,9 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        the Symbol, and the boxed compare orders Symbols by name and raises
        the incomparable ArgumentError for anything else, as CRuby does. */
     if (((ty_is_int_or_float(rt)) &&
-         (comp_ntype(c, argv[0]) == TY_RATIONAL || comp_ntype(c, argv[1]) == TY_RATIONAL ||
-          comp_ntype(c, argv[0]) == TY_POLY || comp_ntype(c, argv[1]) == TY_POLY)) ||
-        (rt == TY_SYMBOL && (comp_ntype(c, argv[0]) != TY_SYMBOL || comp_ntype(c, argv[1]) != TY_SYMBOL))) {
+         (repr_of(c, argv[0]).as_ty == TY_RATIONAL || repr_of(c, argv[1]).as_ty == TY_RATIONAL ||
+          repr_of(c, argv[0]).as_ty == TY_POLY || repr_of(c, argv[1]).as_ty == TY_POLY)) ||
+        (rt == TY_SYMBOL && (repr_of(c, argv[0]).as_ty != TY_SYMBOL || repr_of(c, argv[1]).as_ty != TY_SYMBOL))) {
       int ts = hoist_boxed_rooted(c, recv);
       int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);
       buf_printf(b, "(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)",
@@ -556,7 +556,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   if (recv >= 0 && argc == 1 && sp_streq(name, "===") && nt_type(nt, recv) &&
       /* a constant holding a value (`M = Object.new; def M.===`, `R = 1..3`)
          is that value's #===, not a class test */
-      (comp_ntype(c, recv) == TY_CLASS || comp_ntype(c, recv) == TY_UNKNOWN) &&
+      (repr_of(c, recv).as_ty == TY_CLASS || repr_of(c, recv).as_ty == TY_UNKNOWN) &&
       (nt_kind(nt, recv) == NK_ConstantReadNode ||
        (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0) ||
        /* a parented path is this same static dispatch only when its FULL
@@ -910,8 +910,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         is_descendant(c, g_emitting_class_id, ie_self_cls))
       ie_self_cls = g_emitting_class_id;
   }
-  if (!ie_direct && recv >= 0 && nt_ref(nt, id, "block") >= 0 && ty_is_object(comp_ntype(c, recv)))
-    ie_tramp = comp_trampoline_kind(c, call_target(c, id, ty_object_class(comp_ntype(c, recv)), name, 0, NULL));
+  if (!ie_direct && recv >= 0 && nt_ref(nt, id, "block") >= 0 && ty_is_object(repr_of(c, recv).as_ty))
+    ie_tramp = comp_trampoline_kind(c, call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL));
   /* a RECEIVERLESS call to a trampoline method inside an instance method:
      self is the receiver (`go { ... }` where `def go(&b) = instance_exec(&b)`).
      Without this the call lowers to the real method, whose body is the
@@ -933,7 +933,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
        body is that block's definition-site code (as a yield splices it) */
     int ie_blk_fwd = 0;
     if (nt_call_has_block_arg(nt, id) && call_forwards_own_block(c, id) &&
-        g_ie_poly_node != id && (recv < 0 || comp_ntype(c, recv) != TY_POLY)) {
+        g_ie_poly_node != id && (recv < 0 || repr_of(c, recv).as_ty != TY_POLY)) {
       Scope *fsc = comp_scope_of(c, id);
       int fmi = fsc ? (int)(fsc - c->scopes) : -1;
       ie_fwd_boxed = fmi >= 0 && yield_value_diverges(c, fmi) && !node_is_scope_tail(c, fmi, id);
@@ -957,7 +957,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       blk = g_block_id;
       ie_blk_fwd = blk >= 0;
     }
-    TyKind rtype = ie_self_cls >= 0 ? ty_object(ie_self_cls) : comp_ntype(c, recv);
+    TyKind rtype = ie_self_cls >= 0 ? ty_object(ie_self_cls) : repr_of(c, recv).as_ty;
     if (blk >= 0 && ty_is_object(rtype) &&
         (ie_tramp || call_target(c, id, ty_object_class(rtype), name, 0, NULL) < 0)) {
       int blk_body = nt_ref(nt, blk, "body");
@@ -1303,20 +1303,20 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* an Integer or Float receiver that may be nil, where the plan binds no
      method of the program's: freeze / dup / clone answer it, nil included
      (the call's oint, node_is_oint), and frozen? is true of both */
-  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && oint_kind(comp_ntype(c, recv)) &&
+  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && oint_kind(repr_of(c, recv).as_ty) &&
       node_is_oint(c, recv) && (is_self_copy(name) || sp_streq(name, "frozen?"))) {
     CallPlan kp = cplan_user(c, id);
     if (kp.mi < 0 && kp.dispatch == CP_NONE) {
       if (sp_streq(name, "frozen?")) {
-        buf_puts(b, "((void)("); emit_oint_expr(c, recv, comp_ntype(c, recv), b); buf_puts(b, "), 1)");
+        buf_puts(b, "((void)("); emit_oint_expr(c, recv, repr_of(c, recv).as_ty, b); buf_puts(b, "), 1)");
       }
-      else emit_oint_expr(c, recv, comp_ntype(c, recv), b);
+      else emit_oint_expr(c, recv, repr_of(c, recv).as_ty, b);
       return 1;
     }
   }
-  if (recv >= 0 && (comp_ntype(c, recv) == TY_RANGE || comp_ntype(c, recv) == TY_FLOAT_RANGE ||
-                   comp_ntype(c, recv) == TY_STR_RANGE) &&
-      emit_builtin_op_stage(c, id, recv, comp_ntype(c, recv), name, 1, b)) return 1;
+  if (recv >= 0 && (repr_of(c, recv).as_ty == TY_RANGE || repr_of(c, recv).as_ty == TY_FLOAT_RANGE ||
+                   repr_of(c, recv).as_ty == TY_STR_RANGE) &&
+      emit_builtin_op_stage(c, id, recv, repr_of(c, recv).as_ty, name, 1, b)) return 1;
   /* freeze / frozen? on an array set/read the struct's frozen flag: builtin-op
      rows of the same stage (builtin_ops.c) */
   if (recv >= 0 && repr_of(c, recv).kind != RK_BOXED) {
@@ -1348,9 +1348,9 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* Hash[h] of one Hash: a new Hash of its pairs, where h.to_h (the
      rewrite) answers h itself; the copy takes no default, as CRuby's */
   if (recv >= 0 && sp_streq(name, "to_h") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) && ty_is_hash(comp_ntype(c, recv)) &&
-      ty_hash_cname(comp_ntype(c, recv)) && comp_ntype(c, id) == comp_ntype(c, recv)) {
-    const char *hn = ty_hash_cname(comp_ntype(c, recv));
+      nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) && ty_is_hash(repr_of(c, recv).as_ty) &&
+      ty_hash_cname(repr_of(c, recv).as_ty) && repr_of(c, id).as_ty == repr_of(c, recv).as_ty) {
+    const char *hn = ty_hash_cname(repr_of(c, recv).as_ty);
     int t = ++g_tmp;
     buf_printf(b, "({ sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d); sp_%sHash_replace(_t%d, ",
                hn, t, hn, t, hn, t);
@@ -1359,8 +1359,8 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   }
   /* freeze / frozen? on hashes use the GC-header frozen bit, and to_h is the
      hash itself: builtin-op rows of the same stage */
-  if (recv >= 0 && ty_is_hash(comp_ntype(c, recv)) &&
-      emit_builtin_op_stage(c, id, recv, comp_ntype(c, recv), name, 1, b)) return 1;
+  if (recv >= 0 && ty_is_hash(repr_of(c, recv).as_ty) &&
+      emit_builtin_op_stage(c, id, recv, repr_of(c, recv).as_ty, name, 1, b)) return 1;
 
   /* frozen? on numeric/symbol scalars: always frozen in Ruby semantics.
      TY_STRING uses a runtime check because dup/String.new produce unfrozen strings. */
@@ -1408,9 +1408,9 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          does a method the class defines itself: Nokogiri's Node#dup is a deep
          copy, and the built-in shallow copy took its place (#5450). Not for
          a call an alias captured the builtin for (builtin_only). */
-      !(!cplan_builtin_call(c, id) && ty_is_object(comp_ntype(c, recv)) &&
-        (call_answers(c, -1, ty_object_class(comp_ntype(c, recv)), name, 0, &ml))) &&
-      !(comp_ntype(c, recv) == TY_POLY && an_user_defines_method(c, name))) {
+      !(!cplan_builtin_call(c, id) && ty_is_object(repr_of(c, recv).as_ty) &&
+        (call_answers(c, -1, ty_object_class(repr_of(c, recv).as_ty), name, 0, &ml))) &&
+      !(repr_of(c, recv).as_ty == TY_POLY && an_user_defines_method(c, name))) {
     int dargc; const int *dargv = nt_call_args(nt, id, &dargc);
     Repr drr = repr_of(c, recv);
     TyKind drt = drr.as_ty;
@@ -1586,7 +1586,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
 
   /* nil? on a pointer-backed Enumerator: NULL encodes nil, as elsewhere */
   if (recv >= 0 && argc == 0 && sp_streq(name, "nil?") &&
-      comp_ntype(c, recv) == TY_ENUMERATOR) {
+      repr_of(c, recv).as_ty == TY_ENUMERATOR) {
     buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, " == NULL)");
     return 1;
   }
@@ -1594,7 +1594,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* frozen? on an immutable value type is constantly true (CRuby freezes
      Integer/Float/Symbol/booleans/nil/Complex/Rational values) */
   if (recv >= 0 && argc == 0 && sp_streq(name, "frozen?")) {
-    TyKind fvt = comp_ntype(c, recv);
+    TyKind fvt = repr_of(c, recv).as_ty;
     if (fvt == TY_NIL) { buf_puts(b, "1"); return 1; }
     if (fvt == TY_INT || fvt == TY_FLOAT || fvt == TY_SYMBOL || fvt == TY_BOOL ||
         fvt == TY_COMPLEX || fvt == TY_RATIONAL ||
@@ -1616,8 +1616,8 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          the value itself for every element of `[1, "s"].map(&:itself)`.
          Not while a method of the name calls super (user_defines_calls_super):
          a reopened builtin's super does not reach the builtin method yet. */
-      !(!cplan_builtin_call(c, id) && ty_is_object(comp_ntype(c, recv)) &&
-        (call_answers(c, -1, ty_object_class(comp_ntype(c, recv)), name, 0, &ml))) &&
+      !(!cplan_builtin_call(c, id) && ty_is_object(repr_of(c, recv).as_ty) &&
+        (call_answers(c, -1, ty_object_class(repr_of(c, recv).as_ty), name, 0, &ml))) &&
       !(!cplan_builtin_call(c, id) && repr_of(c, recv).as_ty == TY_CLASS && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
         const_node_class_index(c, recv) >= 0 &&
         call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0) &&
@@ -1786,9 +1786,9 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      that may be one goes through the dispatch, whose builtin arm comes back
      here */
   if (recv >= 0 && (is_then_alias(name)) &&
-      !(ty_is_object(comp_ntype(c, recv)) &&
-        call_target(c, id, ty_object_class(comp_ntype(c, recv)), name, 0, NULL) >= 0) &&
-      !(comp_ntype(c, recv) == TY_POLY && !g_poly_builtin_arm && user_defines_or_reads(c, name))) {
+      !(ty_is_object(repr_of(c, recv).as_ty) &&
+        call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) >= 0) &&
+      !(repr_of(c, recv).as_ty == TY_POLY && !g_poly_builtin_arm && user_defines_or_reads(c, name))) {
     int blk = nt_ref(nt, id, "block");
     /* with NO block, an enumerator of one element -- the receiver (#4028),
        named `then` for either name, as CRuby's yield_self is then's alias */
@@ -1817,7 +1817,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         }
         /* the tail's type as the arm typed it (the fact just applied), or
            as the analysis settled it */
-        TyKind body_ty = comp_ntype(c, then_bb[then_bn - 1]);
+        TyKind body_ty = repr_of(c, then_bb[then_bn - 1]).as_ty;
         int tr = ++g_tmp, tres = ++g_tmp;
         Buf rb; memset(&rb, 0, sizeof rb);
         if (recv_h) emit_strbuf_handle_of(c, recv, &rb);
@@ -1944,7 +1944,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
         if (nt_kind(nt, ps[i]) != NK_EmbeddedStatementsNode) return 0;
         int body = nt_ref(nt, ps[i], "statements"), bn = 0;
         const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-        if (!sn_runs_no_code(c, body, rk, nm, wrote) || bn < 1 || !ty_runs_no_code(comp_ntype(c, bv[bn - 1]))) return 0;
+        if (!sn_runs_no_code(c, body, rk, nm, wrote) || bn < 1 || !ty_runs_no_code(repr_of(c, bv[bn - 1]).as_ty)) return 0;
       }
       return 1;
     }
@@ -1959,7 +1959,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
                    (nt_kind(nt, recv) == NK_LocalVariableReadNode || nt_kind(nt, recv) == NK_InstanceVariableReadNode ||
                     nt_kind(nt, recv) == NK_GlobalVariableReadNode || nt_kind(nt, recv) == NK_ConstantReadNode) &&
                    !any_class_defines(c, "[]") && !prog_has_hash_default_block(c));
-      if (!plain && (!cn || recv < 0 || sn_reflective_name(cn) || !ty_runs_no_code(comp_ntype(c, recv)) ||
+      if (!plain && (!cn || recv < 0 || sn_reflective_name(cn) || !ty_runs_no_code(repr_of(c, recv).as_ty) ||
                      call_target(c, n, -1, cn, CT_TOP, NULL) >= 0 || sn_builtin_reopened_defines(c, cn)))
         return 0;
       int ac; const int *av = nt_call_args(nt, n, &ac);
@@ -1967,7 +1967,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
       for (int i = 0; i < ac; i++) {
         NodeKind ak = nt_kind(nt, av[i]);
         if (!plain && (nt_is_nonpos_arg_kind(ak) ||
-                       !ty_runs_no_code(comp_ntype(c, av[i]))))
+                       !ty_runs_no_code(repr_of(c, av[i]).as_ty)))
           return 0;
         if (!sn_runs_no_code(c, av[i], rk, nm, wrote)) return 0;
       }
@@ -2075,7 +2075,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
                the call's emitter unboxes it (a String-or-nil one kept its
                String node type, and `x&.pre_match&.match?(re)` handed the box
                to sp_re_match_p as the String's bytes) */
-            int vr = comp_ntype(c, recv) != TY_POLY ? view_push(c, recv, TY_POLY) : -1;
+            int vr = repr_of(c, recv).as_ty != TY_POLY ? view_push(c, recv, TY_POLY) : -1;
             Buf vb; memset(&vb, 0, sizeof vb);
             /* A value arm that hoists statements names `_sn_` ahead of the
                expression declaring it: the statement guard below serves it. */
@@ -2176,7 +2176,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              value wrapped (the re-entry sees the inner call's form) */
           /* the receiver is read through `_sn`, its box: seen boxed, as the
              arm above sees it (a program defining the method comes here) */
-          int vr = comp_ntype(c, recv) != TY_POLY ? view_push(c, recv, TY_POLY) : -1;
+          int vr = repr_of(c, recv).as_ty != TY_POLY ? view_push(c, recv, TY_POLY) : -1;
           if (oint_kind(ret2)) emit_oint_expr(c, id, ret2, b);
           else if (sn_ptr) emit_expr(c, id, b);
           else if (gbox) {
@@ -2469,7 +2469,7 @@ static int plain_read_node(const NodeTable *nt, int node) {
    argument cannot hold the receiver. */
 static int emit_case_eq_identity(Compiler *c, int id, int recv, Buf *b) {
   const NodeTable *nt = c->nt;
-  TyKind rt = comp_ntype(c, recv);
+  TyKind rt = repr_of(c, recv).as_ty;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
   Repr ar = repr_of(c, argv[0]);
   TyKind at = ar.as_ty;
@@ -2525,7 +2525,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     const char *pn = nt_str(nt, id, "name");
     int pc; const int *pv = nt_call_args(nt, id, &pc);
     if (pr >= 0 && pn && sp_streq(pn, "===") && pc == 1 &&
-        (repr_of(c, pr).kind == RK_BOXED || comp_ntype(c, pr) == TY_PROC) &&
+        (repr_of(c, pr).kind == RK_BOXED || repr_of(c, pr).as_ty == TY_PROC) &&
         !user_defines_or_reads(c, "===")) {
       /* The ANSWER is the proc's return value, not whether it was truthy:
          `->(x){ x * 2 } === 5` is 10 in Ruby, and a case/when only cares
@@ -2542,7 +2542,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
            holder is declared in the Proc's arm: a Method and a pattern that
            is no callable take the arms below as they did. */
         Buf hb3; memset(&hb3, 0, sizeof hb3);
-        int th3 = proc_arg_box_hold(c, comp_ntype(c, pv[0]), &hb3, 0);
+        int th3 = proc_arg_box_hold(c, repr_of(c, pv[0]).as_ty, &hb3, 0);
         if (th3 >= 0) {
           buf_puts(&pb3, "({ "); buf_puts(&pb3, hb3.p);
           buf_printf(&pb3, "_t%d = ", th3); buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()");
@@ -2579,8 +2579,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     const char *ic_n = nt_str(nt, id, "name");
     int ic_c; const int *ic_v = nt_call_args(nt, id, &ic_c);
     if (ic_r >= 0 && ic_n && sp_streq(ic_n, "initialize_copy") && ic_c == 1 &&
-        ty_is_object(comp_ntype(c, ic_r)) &&
-        call_target(c, id, ty_object_class(comp_ntype(c, ic_r)), "initialize_copy", CT_METHODS, NULL) < 0) {
+        ty_is_object(repr_of(c, ic_r).as_ty) &&
+        call_target(c, id, ty_object_class(repr_of(c, ic_r).as_ty), "initialize_copy", CT_METHODS, NULL) < 0) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, ic_v[0], b); buf_puts(b, "), ");
       emit_expr(c, ic_r, b); buf_puts(b, ")");
       return 1;
@@ -2594,8 +2594,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     int na2 = nt_ref(nt, id, "arguments");
     int nc2 = 0; const int *nv2 = na2 >= 0 ? nt_arr(nt, na2, "arguments", &nc2) : NULL;
     if (nr2 >= 0 && nn2 && (sp_streq(nn2, "!") || sp_streq(nn2, "!=")) &&
-        ty_is_object(comp_ntype(c, nr2))) {
-      int nd = ty_object_class(comp_ntype(c, nr2));
+        ty_is_object(repr_of(c, nr2).as_ty)) {
+      int nd = ty_object_class(repr_of(c, nr2).as_ty);
       MethodLookup ml = { .def_class = nd };
       int nmi2 = call_target(c, id, nd, nn2, 0, &ml);
       /* The arguments go straight into the parameters only when there is
@@ -2649,7 +2649,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     const char *eqn = nt_str(nt, id, "name");
     int eqc; const int *eqv = nt_call_args(nt, id, &eqc);
     if (eqr >= 0 && eqn && sp_streq(eqn, "equal?") && eqc == 1 && eqv &&
-        comp_ntype(c, eqr) == TY_FLOAT && comp_ntype(c, eqv[0]) == TY_FLOAT) {
+        repr_of(c, eqr).as_ty == TY_FLOAT && repr_of(c, eqv[0]).as_ty == TY_FLOAT) {
       int t1 = ++g_tmp, t2 = ++g_tmp;
       buf_printf(b, "({ sp_float _t%d = ", t1); emit_expr(c, eqr, b);
       buf_printf(b, "; sp_float _t%d = ", t2); emit_expr(c, eqv[0], b);
@@ -2691,7 +2691,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     int erecv = nt_ref(nt, id, "receiver");
     if (enm && sp_streq(enm, "===") && erecv >= 0) {
       int eac = 0; call_args(nt, id, &eac);
-      TyKind ert = comp_ntype(c, erecv);
+      TyKind ert = repr_of(c, erecv).as_ty;
       if (eac == 1 && ty_is_object(ert) &&
           call_target(c, id, ty_object_class(ert), enm, CT_METHODS, NULL) < 0 &&
           !comp_subclass_answers(c, ty_object_class(ert), "===")) {
@@ -2720,7 +2720,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (cnm && (sp_streq(cnm, "extend") ||
                 (sp_streq(cnm, "define_singleton_method") && nt_ref(nt, id, "block") >= 0)) &&
         crecv >= 0) {
-      TyKind crt = comp_ntype(c, crecv);
+      TyKind crt = repr_of(c, crecv).as_ty;
       /* only a call the analysis resolved (sg_activates / sg_resolved): an
          `extend` of a module it could not transplant (a builtin one, one
          with an `extended` hook) or a program's own define_singleton_method
@@ -2743,7 +2743,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
             !c->classes[ty_object_class(crt)].is_value_type)
           sgci = ty_object_class(crt);
         if (sgci >= 0) {
-          int dsm_sym = comp_ntype(c, id) == TY_SYMBOL;   /* its name, as the analysis typed it */
+          int dsm_sym = repr_of(c, id).as_ty == TY_SYMBOL;   /* its name, as the analysis typed it */
           if (dsm_sym) buf_puts(b, "(");
           buf_puts(b, "((void)"); emit_sg_frozen_check(c, sgci, id, crecv, b);
           buf_puts(b, ", (void)(("); emit_sg_recv(c, id, crecv, b);
@@ -2824,7 +2824,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (nm0 && is_itself_name(nm0) && nt_ref(nt, id, "receiver") >= 0 &&
         nt_ref(nt, id, "block") < 0) {
       int ac0 = 0; call_args(nt, id, &ac0);
-      TyKind irt0 = comp_ntype(c, nt_ref(nt, id, "receiver"));
+      TyKind irt0 = repr_of(c, nt_ref(nt, id, "receiver")).as_ty;
       /* an Integer or Float receiver that may be nil, where the plan binds
          no method of the program's to the call (another class's `itself`
          is no target): the call answers its oint (node_is_oint), which the
@@ -2848,7 +2848,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   {
     const char *nm0 = nt_str(nt, id, "name");
     int rv0 = nt_ref(nt, id, "receiver");
-    TyKind rt0 = rv0 >= 0 ? comp_ntype(c, rv0) : TY_UNKNOWN;
+    TyKind rt0 = rv0 >= 0 ? repr_of(c, rv0).as_ty : TY_UNKNOWN;
     int ac0 = 0; const int *av0 = call_args(nt, id, &ac0);
     /* true <=> true is 0; nil <=> nil is 0; any other bool/nil pairing is nil */
     if (nm0 && sp_streq(nm0, "<=>") && ac0 == 1 &&
@@ -2946,7 +2946,7 @@ int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *n
            return/if-else arm). puts adds a newline after each argument. */
         for (int k = 0; k < argc; k++) {
           if (k > 0) buf_puts(b, ", ");
-          TyKind at = comp_ntype(c, argv[k]);
+          TyKind at = repr_of(c, argv[k]).as_ty;
           if (at == TY_STRING) { buf_printf(b, "fputs("); emit_expr(c, argv[k], b); buf_printf(b, ", %s)", fd); }
           else if (at == TY_INT) { buf_printf(b, "fprintf(%s, \"%%lld\", (long long)(", fd); emit_expr(c, argv[k], b); buf_puts(b, "))"); }
           else { buf_printf(b, "fputs(sp_poly_to_s("); emit_expr(c, argv[k], b); buf_printf(b, "), %s)", fd); }
@@ -2960,7 +2960,7 @@ int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *n
         /* IO#write: write each arg (stringified), return total bytes written. */
         buf_puts(b, "({ sp_int _w = 0; ");
         for (int k = 0; k < argc; k++) {
-          int sk9 = comp_ntype(c, argv[k]) == TY_STRING;
+          int sk9 = repr_of(c, argv[k]).as_ty == TY_STRING;
           buf_puts(b, "{ const char *_s = ");
           if (sk9) emit_expr(c, argv[k], b);
           else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, argv[k], b); buf_puts(b, ")"); }
@@ -3167,12 +3167,12 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (recv >= 0 && sp_streq(name, "display") && argc == 0 &&
       /* the class's own `display`, a generated reader (#4190) or a def,
          owns the name, as in CRuby */
-      !(ty_is_object(comp_ntype(c, recv)) &&
-        (call_answers(c, -1, ty_object_class(comp_ntype(c, recv)), name, 0, NULL))) &&
-      !(comp_ntype(c, recv) == TY_POLY && an_user_defines_method(c, name))) {
+      !(ty_is_object(repr_of(c, recv).as_ty) &&
+        (call_answers(c, -1, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL))) &&
+      !(repr_of(c, recv).as_ty == TY_POLY && an_user_defines_method(c, name))) {
     /* Struct#to_s IS inspect in CRuby ("#<struct Point x=1, y=2>"); the
        boxed sp_poly_to_s default would print the bare-object form */
-    TyKind drt2 = comp_ntype(c, recv);
+    TyKind drt2 = repr_of(c, recv).as_ty;
     if (ty_is_object(drt2) && c->classes[ty_object_class(drt2)].is_struct &&
         cplan_implied_target(c, id, recv, ty_object_class(drt2), "to_s", 0, NULL) < 0 &&
         cplan_implied_target(c, id, recv, ty_object_class(drt2), "inspect", 0, NULL) < 0) {

@@ -898,7 +898,7 @@ int call_is_scalar_op(Compiler *c, int id) {
   if (nt_ref(c->nt, id, "block") >= 0) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0) return 0;
-  TyKind rt = comp_ntype(c, recv), vt = comp_ntype(c, id);
+  TyKind rt = repr_of(c, recv).as_ty, vt = repr_of(c, id).as_ty;
   int scalar_r = (rt == TY_INT || rt == TY_FLOAT || rt == TY_BOOL);
   int scalar_v = (vt == TY_INT || vt == TY_FLOAT || vt == TY_BOOL);
   return scalar_r && scalar_v;
@@ -912,17 +912,17 @@ int call_is_scalar_op(Compiler *c, int id) {
 int scalar_op_over_scalars(Compiler *c, int id) {
   int ac = 0;
   const int *av = call_args(c->nt, id, &ac);
-  TyKind t = ac == 1 ? comp_ntype(c, av[0]) : TY_UNKNOWN;
+  TyKind t = ac == 1 ? repr_of(c, av[0]).as_ty : TY_UNKNOWN;
   return call_is_scalar_op(c, id) && (t == TY_INT || t == TY_FLOAT || t == TY_BOOL);
 }
 /* ...of Integers and Floats alone, the receiver and every operand: the
    operators the pure-argument walks take (arg_runs_nothing). */
 int scalar_op_over_numbers(Compiler *c, int id) {
-  if (!call_is_scalar_op(c, id) || comp_ntype(c, nt_ref(c->nt, id, "receiver")) == TY_BOOL) return 0;
+  if (!call_is_scalar_op(c, id) || repr_of(c, nt_ref(c->nt, id, "receiver")).as_ty == TY_BOOL) return 0;
   int ac = 0;
   const int *av = call_args(c->nt, id, &ac);
   for (int i = 0; i < ac; i++)
-    if (comp_ntype(c, av[i]) != TY_INT && comp_ntype(c, av[i]) != TY_FLOAT) return 0;
+    if (repr_of(c, av[i]).as_ty != TY_INT && repr_of(c, av[i]).as_ty != TY_FLOAT) return 0;
   return 1;
 }
 /* ...whose operand reaches no method of the program's: `1 << obj` runs
@@ -992,7 +992,7 @@ for (int w = 0; w < nw; w++) {
   for (int i = 0; i < wc; i++) {
     NodeKind ck = nt_kind(nt, conds[i]);
     if (ck == NK_RegularExpressionNode || ck == NK_InterpolatedRegularExpressionNode ||
-        comp_ntype(c, conds[i]) == TY_REGEX)
+        repr_of(c, conds[i]).as_ty == TY_REGEX)
       return 1;
   }
 }
@@ -1321,7 +1321,7 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
   if (ac != 1 || !av) return 0;
   TyKind rt, at;
   if (!sp_yield_site_type(c, recv, &rt)) return 0;
-  at = comp_ntype(c, av[0]);
+  at = repr_of(c, av[0]).as_ty;
   int arith = sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "*") ||
               sp_streq(op, "/") || sp_streq(op, "%");
   if (!arith) return 0;
@@ -1397,7 +1397,7 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, TyKind *out
        bounds -- matches yield_recv_chain_kind's own identical widening
        in analyze_infer.c, so both sides of the shared table agree on
        what arg0 means. */
-    TyKind a0 = ac >= 1 && av ? comp_ntype(c, av[0]) : TY_UNKNOWN;
+    TyKind a0 = ac >= 1 && av ? repr_of(c, av[0]).as_ty : TY_UNKNOWN;
     TyKind a1; int rhfb;
     ty_recv_call_extra_args(c, av, ac, &a1, &rhfb);
     if (ty_recv_builtin_result(op, ac, a0, a1, rhfb, rt, g_promote_mode, out, NULL)) return 1;
@@ -1986,7 +1986,7 @@ int re_lit_node(Compiler *c, int nid) {
   if (ty_k == NK_NONE) return -1;
   if (ty_k == NK_RegularExpressionNode) return nid;
   int want_const = nt_kind_is_constant(ty_k);
-  int want_local = ty_k == NK_LocalVariableReadNode && comp_ntype(c, nid) == TY_REGEX;
+  int want_local = ty_k == NK_LocalVariableReadNode && repr_of(c, nid).as_ty == TY_REGEX;
   if (!want_const && !want_local) return -1;
   const char *nm = want_const ? const_key_at(c, nid) : nt_str(nt, nid, "name");
   if (!nm) return -1;
@@ -2985,13 +2985,13 @@ static int ivs_never_nil(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   /* nil out of band: an Integer or Float value the analysis does not mark
      nullable is never nil (a plain slot cannot hold one) */
-  if (v >= 0 && nt_kind(nt, v) != NK_NilNode && oint_kind(comp_ntype(c, v)) && !nullable_int_value(c, v) &&
+  if (v >= 0 && nt_kind(nt, v) != NK_NilNode && oint_kind(repr_of(c, v).as_ty) && !nullable_int_value(c, v) &&
       !repr_has_opt(c, v))
     return 1;
   /* under --int-overflow=promote an Integer slot is widened to the box
      after the analysis (comp_ntype answers poly, infer_type the Integer it
      settled on): a value the analysis proved non-nil is still never nil */
-  if (v >= 0 && nt_kind(nt, v) != NK_NilNode && comp_ntype(c, v) == TY_POLY) {
+  if (v >= 0 && nt_kind(nt, v) != NK_NilNode && repr_of(c, v).as_ty == TY_POLY) {
     an_pure_read_begin();
     TyKind it = infer_type(c, v);
     int nn = oint_kind(it) && !nullable_int_value(c, v);
@@ -3019,7 +3019,7 @@ static int ivs_never_nil(Compiler *c, int v) {
         return ci < 0 ? 1 : cplan_user_new(c, v, ci) < 0;
       }
       if (is_unary_sign(nm)) return nt_kind(nt, r) == NK_StringNode;
-      TyKind rt = comp_ntype(c, r);
+      TyKind rt = repr_of(c, r).as_ty;
       static const char *const OPS[] = { "+", "-", "*", "/", "%", "**", "<<", "to_s", "to_i", "to_f",
                                          "to_a", "to_sym", "dup", NULL };
       if (rt != TY_INT && rt != TY_FLOAT && rt != TY_STRING) return 0;
@@ -3702,7 +3702,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
     }
     if (an == 1 && nt_kind(nt, av[0]) == NK_NilNode) an = 0;
     if (an == 0) { buf_printf(b, "sp_%sHash_new()", hcn); return 1; }
-    TyKind hv = ty_hash_val(slot), dt = comp_ntype(c, av[0]);
+    TyKind hv = ty_hash_val(slot), dt = repr_of(c, av[0]).as_ty;
     if (hv != TY_POLY && dt != TY_UNKNOWN && dt != hv && !(hv == TY_FLOAT && dt == TY_INT))
       unsupported(c, v, "a Hash.new default of another type than the typed hash slot's values");
     emit_hash_new_with_default(c, slot, av[0], b);
@@ -3813,7 +3813,7 @@ int str_mut_var_recv(Compiler *c, int recv) {
        slot's pointer is held (emit_const_recv_wrap), and the node reads it */
     if (view_const_slot(c, recv)) return 1;
     /* the path's read resolves through several tables; ask it for its text */
-    if (comp_ntype(c, recv) != TY_STRING) return 0;
+    if (repr_of(c, recv).as_ty != TY_STRING) return 0;
     int save = g_tmp;
     Buf rb = expr_buf(c, recv);
     g_tmp = save;
@@ -3863,7 +3863,7 @@ int strbuf_marked_yields_handle(Compiler *c, int v) {
   if (nt_kind(nt, v) != NK_CallNode) return 0;
   if (repr_call_returns_handle(c, v)) return 1;
   int r = nt_ref(nt, v, "receiver");
-  TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
+  TyKind rt = r >= 0 ? repr_of(c, r).as_ty : TY_UNKNOWN;
   /* A yielding call can inline into the requested handle slot. A field
      reader can take its handle from the slot it reads. */
   if (ty_is_object(rt)) {
@@ -3890,7 +3890,7 @@ int strbuf_poly_ivar_get(Compiler *c, int n) {
   const char *nm = nt_str(nt, n, "name");
   int recv = nt_ref(nt, n, "receiver"), a = nt_ref(nt, n, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-  return nm && sp_streq(nm, "instance_variable_get") && recv >= 0 && comp_ntype(c, recv) == TY_POLY &&
+  return nm && sp_streq(nm, "instance_variable_get") && recv >= 0 && repr_of(c, recv).as_ty == TY_POLY &&
          ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && nt_ref(nt, n, "block") < 0;
 }
 /* ...and is it the receiver of a String mutator, which changes the String
@@ -4296,7 +4296,7 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
        not a compiler gap: it is the program's NoMethodError, caught ahead of
        time. Report it in CRuby's words instead of the internal node dump. */
     if (recv >= 0) {
-      TyKind rvt = comp_ntype(c, recv);
+      TyKind rvt = repr_of(c, recv).as_ty;
       /* Same for a typed BUILTIN receiver: when CRuby's own surface for that
          class does not carry the name either, the call is the program's
          NoMethodError, proved at compile time rather than left for run time --
@@ -4358,9 +4358,9 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
     int n = snprintf(msg, cap, "unsupported %s: node %d (%s `%s`) recv=%s/ty%d argc=%d",
                      what, id, ty, mname,
                      recv >= 0 ? nt_type(c->nt, recv) : "-",
-                     recv >= 0 ? (int)comp_ntype(c, recv) : -1, ac);
+                     recv >= 0 ? (int)repr_of(c, recv).as_ty : -1, ac);
     if (ac > 0 && av && n > 0 && (size_t)n < cap)
-      snprintf(msg + n, cap - (size_t)n, " arg0ty%d", (int)comp_ntype(c, av[0]));
+      snprintf(msg + n, cap - (size_t)n, " arg0ty%d", (int)repr_of(c, av[0]).as_ty);
   }
   /* The parser's stand-in for a Prism node kind it has no case for: the kind
      it carries and where it was written are what the user can act on, and
@@ -4513,7 +4513,7 @@ static int const_value_recv(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int par = nt_kind(nt, id) == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
   if (par < 0 || nt_kind_is_constant(nt_kind(nt, par))) return -1;
-  return comp_ntype(c, par) == TY_CLASS || comp_ntype(c, par) == TY_POLY ? par : -1;
+  return repr_of(c, par).as_ty == TY_CLASS || repr_of(c, par).as_ty == TY_POLY ? par : -1;
 }
 /* ... and one whose evaluation is more than a read (a call): the read then
    evaluates it once, into a temp, and names the class in its error by that
@@ -5273,7 +5273,7 @@ void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, cons
     NodeKind fit_k = nt_kind(c->nt, node);
     int cvar_read = fit_k == NK_ClassVariableReadNode;
     if ((nt_kind_is_constant(fit_k) || cvar_read) &&
-        comp_ntype(c, node) == TY_UNKNOWN && !ty_is_untyped(slot) &&
+        repr_of(c, node).as_ty == TY_UNKNOWN && !ty_is_untyped(slot) &&
         (cvar_read || slot != TY_CLASS)) {
       Buf t; memset(&t, 0, sizeof t);
       emit_expr(c, node, &t);
@@ -5566,7 +5566,7 @@ static int plain_local(Compiler *c, LocalVar *lv, const char *name, int depth) {
     if (k == NK_LocalVariableWriteNode) ok = plain_expr(c, nt_ref(nt, w, "value"), depth + 1);
     else if (k == NK_LocalVariableOperatorWriteNode) {
       const char *op = nt_str(nt, w, "binary_operator");
-      ok = op && plain_int_op(c, w, op) && comp_ntype(c, w) == TY_INT;
+      ok = op && plain_int_op(c, w, op) && repr_of(c, w).as_ty == TY_INT;
     }
     else ok = 0;
   }
@@ -5577,7 +5577,7 @@ static int plain_expr(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
   n = nt_paren_single(c->nt, n);
-  if (n < 0 || comp_ntype(c, n) != TY_INT) return 0;
+  if (n < 0 || repr_of(c, n).as_ty != TY_INT) return 0;
   switch (nt_kind(nt, n)) {
   case NK_IntegerNode: return 1;
   case NK_LocalVariableReadNode: {
@@ -5612,7 +5612,7 @@ static int plain_expr(Compiler *c, int n, int depth) {
     /* a collection's or String's size: a count, never nil (unless the program
        reopens the class with its own) */
     if (argc == 0 && (!strcmp(nm, "size") || !strcmp(nm, "length") || !strcmp(nm, "bytesize"))) {
-      TyKind rk = comp_ntype(c, recv);
+      TyKind rk = repr_of(c, recv).as_ty;
       const char *cn = rk == TY_STRING ? "String" : ty_is_array(rk) ? "Array" : ty_is_hash(rk) ? "Hash" : NULL;
       if (!cn) return 0;
       int ci = comp_builtin_class_named(c, cn);
@@ -5620,8 +5620,8 @@ static int plain_expr(Compiler *c, int n, int depth) {
     }
     /* under promote the receiver of an Integer ~ is boxed, and ~ still
        answers a number */
-    if (comp_ntype(c, recv) != TY_INT &&
-        !(g_promote_mode && argc == 0 && !strcmp(nm, "~") && comp_ntype(c, n) == TY_INT)) return 0;
+    if (repr_of(c, recv).as_ty != TY_INT &&
+        !(g_promote_mode && argc == 0 && !strcmp(nm, "~") && repr_of(c, n).as_ty == TY_INT)) return 0;
     if (argc == 0 && (!strcmp(nm, "~") || !strcmp(nm, "-@") || !strcmp(nm, "+@"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
       if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return 0;
@@ -5638,7 +5638,7 @@ static int plain_expr(Compiler *c, int n, int depth) {
       if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return 0;
       return nm[0] == 't' ? plain_expr(c, recv, depth + 1) : 1;
     }
-    return plain_int_op(c, n, nm) && argc == 1 && comp_ntype(c, argv[0]) == TY_INT;
+    return plain_int_op(c, n, nm) && argc == 1 && repr_of(c, argv[0]).as_ty == TY_INT;
   }
   default: return 0;
   }
@@ -5718,7 +5718,7 @@ int typed_array_lit_flag_free(Compiler *c, int node) {
   if (node < 0 || nt_kind(nt, node) != NK_ArrayNode) return 0;
   int en = 0; const int *els = nt_arr(nt, node, "elements", &en);
   for (int k = 0; els && k < en; k++) {
-    TyKind t = comp_ntype(c, els[k]);
+    TyKind t = repr_of(c, els[k]).as_ty;
     if (nt_kind(nt, els[k]) == NK_SplatNode || (!ty_is_int_or_float(t)) || *nil_store_sfx(c, "Int", els[k]))
       return 0;
   }
@@ -5858,7 +5858,7 @@ const char *ptr_array_stamp(Compiler *c, TyKind t) {
 }
 /* comp_ntype through fold_seed_kind, which owns the rule (see types.c). */
 TyKind fold_seed_ntype(Compiler *c, int node) {
-  return fold_seed_kind(comp_ntype(c, node), nt_type(c->nt, node));
+  return fold_seed_kind(repr_of(c, node).as_ty, nt_type(c->nt, node));
 }
 /* sum(seed) through the boxed fold. The receiver is boxed into a ROOTED temp
    before the seed runs: a seed that allocates -- a Rational, a Bignum -- can
@@ -5890,7 +5890,7 @@ void emit_poly_sum_seed(Compiler *c, int recv, int seed, Buf *b) {
    account.work`, CRuby's NoMethodError for nil). */
 int call_unanswered_boxed(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || comp_ntype(c, id) != TY_UNKNOWN) return 0;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || repr_of(c, id).as_ty != TY_UNKNOWN) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_safe_nav(nt, id)) return 0;
   Repr rr = repr_of(c, recv);
@@ -5953,11 +5953,11 @@ int call_never_returns(Compiler *c, int id) {
      runs first, and the method never answers. Not one a subclass overrides
      (abstract_raise_override_return): dispatch may reach a body that
      returns. */
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && comp_ntype(c, id) == TY_UNKNOWN) {
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && repr_of(c, id).as_ty == TY_UNKNOWN) {
     int smi = comp_self_call_mi(c, id, nm);
     if (smi >= 0 && body_is_call_on_raise(c, smi) && !overridden_below(c, id, smi, nm)) return 1;
   }
-  if (comp_ntype(c, id) != TY_VOID) return 0;
+  if (repr_of(c, id).as_ty != TY_VOID) return 0;
   if (recv < 0 && (is_raise_alias(nm))) return 1;
   int mi = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, id, nm);
@@ -5993,7 +5993,7 @@ int call_never_returns(Compiler *c, int id) {
    dispatch's text is its boxed nil, which a typed slot does not take */
 int boxed_dispatch_no_value(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || comp_ntype(c, id) != TY_UNKNOWN) return 0;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || repr_of(c, id).as_ty != TY_UNKNOWN) return 0;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
@@ -6552,7 +6552,7 @@ int emit_catch_tag(Compiler *c, int id, Buf *b) {
    (`2**64 - 2**64 + 5`), and CRuby's Integer is one class, so the lookup is
    decided at run time (sp_bigint_okey). */
 int hash_bigint_key(Compiler *c, int key, TyKind kt) {
-  return kt == TY_INT && comp_ntype(c, key) == TY_BIGINT;
+  return kt == TY_INT && repr_of(c, key).as_ty == TY_BIGINT;
 }
 /* A key whose static kind can never be in a typed hash's table: a String
    or a user object looked up in an Integer-keyed Hash, a Float where
@@ -6567,7 +6567,7 @@ int hash_bigint_key(Compiler *c, int key, TyKind kt) {
    row: none is a String, a Symbol or an Integer, and Complex(1, 0).eql?(1)
    is false. */
 int hash_key_misses(Compiler *c, int key, TyKind kt) {
-  TyKind actual = comp_ntype(c, key);
+  TyKind actual = repr_of(c, key).as_ty;
   if (kt == TY_POLY || actual == kt || ty_is_untyped(actual)) return 0;
   if (hash_bigint_key(c, key, kt)) return 0;
   return actual == TY_NIL || actual == TY_BOOL || actual == TY_INT ||
@@ -6734,7 +6734,7 @@ int str_append_chain(Compiler *c, int recv, int *chain, int *base) {
     if (ck != NK_CallNode) break;
     const char *cnm = nt_str(nt, cur, "name");
     int crecv = nt_ref(nt, cur, "receiver");
-    if (!cnm || !sp_streq(cnm, "<<") || crecv < 0 || comp_ntype(c, crecv) != TY_STRING) break;
+    if (!cnm || !sp_streq(cnm, "<<") || crecv < 0 || repr_of(c, crecv).as_ty != TY_STRING) break;
     int cac; const int *cav = nt_call_args(nt, cur, &cac);
     if (cac != 1) break;
     chain[nchain++] = cav[0];
@@ -6759,7 +6759,7 @@ int range_float_begin(Compiler *c, int recv) {
     if (rn < 0) return 0;
   }
   int lo = nt_ref(nt, rn, "left");
-  return lo >= 0 && comp_ntype(c, lo) == TY_FLOAT;
+  return lo >= 0 && repr_of(c, lo).as_ty == TY_FLOAT;
 }
 const char *int_arith_fn(const char *op) {
   if (sp_streq(op, "+"))  return "sp_int_add";
@@ -6824,7 +6824,7 @@ const char *array_index_bad_class(Compiler *c, int id) {
   int ir = nt_ref(nt, id, "receiver");
   const char *inm = nt_str(nt, id, "name");
   int ic; const int *iv = nt_call_args(nt, id, &ic);
-  TyKind irt = ir >= 0 ? comp_ntype(c, ir) : TY_UNKNOWN;
+  TyKind irt = ir >= 0 ? repr_of(c, ir).as_ty : TY_UNKNOWN;
   if (ir < 0 || !inm || ic < 1 || !iv || iv[0] < 0) return NULL;
   if (!(ty_is_array(irt) || ty_is_obj_array(irt))) return NULL;
   if (user_defines_or_reads(c, inm)) return NULL;
@@ -6836,7 +6836,7 @@ const char *array_index_bad_class(Compiler *c, int id) {
   for (int k = 0; IDX[k]; k++) if (sp_streq(inm, IDX[k])) { is_idx = 1; break; }
   if (!is_idx) return NULL;
   for (int k = 0; SLICE_OK[k]; k++) if (sp_streq(inm, SLICE_OK[k])) { range_ok = 1; break; }
-  TyKind at4 = comp_ntype(c, iv[0]);
+  TyKind at4 = repr_of(c, iv[0]).as_ty;
   if (ty_is_string(at4)) return "String";
   if (at4 == TY_SYMBOL) return "Symbol";
   if (ty_is_array(at4) || ty_is_obj_array(at4)) return "Array";
@@ -7483,7 +7483,7 @@ static int array_index_is_own(Compiler *c) {
 static int arm_is_held(Compiler *c, int stmts, TyKind t) {
   int n = 0;
   const int *body = stmts >= 0 ? nt_arr(c->nt, stmts, "body", &n) : NULL;
-  return n == 1 && comp_ntype(c, body[0]) == t && read_is_held(c, body[0]);
+  return n == 1 && repr_of(c, body[0]).as_ty == t && read_is_held(c, body[0]);
 }
 static int else_is_held(Compiler *c, int els, TyKind t) {
   return els >= 0 && nt_kind(c->nt, els) == NK_ElseNode &&
@@ -7494,7 +7494,7 @@ static int read_is_held(Compiler *c, int node) {
   node = nt_paren_single(c->nt, node);
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
-  TyKind t = comp_ntype(c, node);
+  TyKind t = repr_of(c, node).as_ty;
   if (expr_is_held_ref(c, node) || k == NK_ConstantPathNode ||
       k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode)
     return 1;
@@ -7502,7 +7502,7 @@ static int read_is_held(Compiler *c, int node) {
     int sub = nt_ref(nt, node, "subsequent");
     if (!arm_is_held(c, nt_ref(nt, node, "statements"), t)) return 0;
     /* an elsif is the if of its own arm */
-    if (sub >= 0 && nt_kind(nt, sub) == NK_IfNode) return comp_ntype(c, sub) == t && read_is_held(c, sub);
+    if (sub >= 0 && nt_kind(nt, sub) == NK_IfNode) return repr_of(c, sub).as_ty == t && read_is_held(c, sub);
     return else_is_held(c, sub, t);
   }
   if (k == NK_UnlessNode)
@@ -7520,7 +7520,7 @@ static int read_is_held(Compiler *c, int node) {
            nt_ref(nt, node, "else_clause") < 0 && arm_is_held(c, nt_ref(nt, node, "statements"), t);
   if (nt_is_logical_op_kind(k)) {
     int l = nt_ref(nt, node, "left"), r = nt_ref(nt, node, "right");
-    return l >= 0 && r >= 0 && comp_ntype(c, l) == t && comp_ntype(c, r) == t &&
+    return l >= 0 && r >= 0 && repr_of(c, l).as_ty == t && repr_of(c, r).as_ty == t &&
            read_is_held(c, l) && read_is_held(c, r);
   }
   if (k == NK_CallNode) {
@@ -7531,8 +7531,8 @@ static int read_is_held(Compiler *c, int node) {
     const char *nm = nt_str(nt, node, "name");
     int ac; const int *av = nt_call_args(nt, node, &ac);
     if (!nm || !sp_streq(nm, "[]") || ac != 1 || nt_ref(nt, node, "block") >= 0 ||
-        !(ty_is_array(comp_ntype(c, recv)) || ty_is_obj_array(comp_ntype(c, recv))) ||
-        comp_ntype(c, av[0]) != TY_INT || array_index_is_own(c))
+        !(ty_is_array(repr_of(c, recv).as_ty) || ty_is_obj_array(repr_of(c, recv).as_ty)) ||
+        repr_of(c, av[0]).as_ty != TY_INT || array_index_is_own(c))
       return 0;
     if (subtree_is_pure_read(c, av[0])) return 1;
     recv = nt_paren_single(c->nt, recv);
@@ -8837,7 +8837,7 @@ int node_may_be_nil(Compiler *c, int node) {
       break;
     }
   if (nt_kind(c->nt, node) == NK_NilNode) return 1;
-  TyKind t = comp_ntype(c, node);
+  TyKind t = repr_of(c, node).as_ty;
   if (t == TY_NIL) return 1;
   if (!oint_kind(t)) return 0;
   for (int i = g_n_argov - 1; i >= 0; i--)
@@ -9088,12 +9088,12 @@ int poly_int_key_boxed(Compiler *c, int key) {
 
 void emit_scalar_operand_op(Compiler *c, int node, const char *op, Buf *b) {
   if (emit_scalar_recv_maybe_nil(c, node, op, b)) return;
-  emit_scalar_operand(c, node, comp_ntype(c, node) == TY_FLOAT ? "0.0" : "0", b);
+  emit_scalar_operand(c, node, repr_of(c, node).as_ty == TY_FLOAT ? "0.0" : "0", b);
 }
 
 /* See codegen_internal.h. */
 int emit_scalar_recv_maybe_nil(Compiler *c, int node, const char *op, Buf *b) {
-  TyKind t = node >= 0 ? comp_ntype(c, node) : TY_UNKNOWN;
+  TyKind t = node >= 0 ? repr_of(c, node).as_ty : TY_UNKNOWN;
   if (!oint_kind(t) || !cmp_operand_may_be_nil(c, node)) return 0;
   emit_oint_unwrap_ck(c, node, t, op, b);
   return 1;

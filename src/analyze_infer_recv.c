@@ -764,7 +764,7 @@ static int res_tail_acc_leaf(const VpLeaf *lf, void *ud) {
 static int res_tail_is_acc(Compiler *c, int n, const char *p0, ResTail *tail, int cap) {
   if (n < 0 || n >= cap) return 0;
   ResTailWalk w = { c->nt, p0, tail, cap, 1 };
-  for_each_value_position(c->nt, n, VPS_ALL, res_tail_acc_leaf, &w);
+  for_each_value_position(c->nt, n, VP_AND_LEFT | VPS_ALL, res_tail_acc_leaf, &w);
   return w.ok;
 }
 /* Is the value of node n, the last statement of a statement list, thrown

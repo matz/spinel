@@ -20097,18 +20097,21 @@ static char *oa_walk_disc(Compiler *c, int nc) {
   for (int s = 0; s < c->nscopes; s++) if (tail[s] >= 0 && m_read[s]) tail_read[tail[s]] = 1;
   for (int s = 0; s < c->nscopes; s++)
     if (tail[s] >= 0 && !tail_read[tail[s]]) walk_disc[tail[s]] = 1;
-  /* a call ending a branch of an if, unless or case is that conditional's
-     value, so it is thrown away where the conditional is: climbed through
-     the branches and the statement lists they sit in, it takes the mark of
-     any node on the way (`if c; a.each { }; end; nil` reads no walk's
-     value, nor does `a.each { } if c` ending a loop body). Each step is a
-     node whose value is the call's; a write is no step, it keeps the value */
+  /* a call ending a branch of a conditional, case, begin/rescue or the right
+     of `&&`/`||` is that expression's value, so it is thrown away where the
+     expression is: climbed through value edges, it takes the mark of any
+     node on the way (`if c; a.each { }; end; nil` reads no walk's value, nor
+     does `a.each { } if c` ending a loop body). A write is no step (it keeps
+     the value), and the left of `||` or `&&` stops the climb because it is
+     tested for truthiness. */
   for (int id = 0; id < nt->count && id < nc && par; id++) {
     if (walk_disc[id] || nt_kind(nt, id) != NK_CallNode) continue;
     int cur = id;
     for (int budget = nt->count; budget > 0 && !walk_disc[id]; budget--) {
       int p = par[cur];
       if (p < 0 || !vp_is_value_edge(nt, p, cur, VPS_ALL)) break;
+      if ((nt_kind(nt, p) == NK_OrNode || nt_kind(nt, p) == NK_AndNode) &&
+          cur == nt_ref(nt, p, "left")) break;
       cur = p;
       if (cur < nc && walk_disc[cur]) walk_disc[id] = 1;
     }
@@ -29253,7 +29256,7 @@ static int masgn_leaf_may_nil(const VpLeaf *leaf, void *ud) {
 }
 static int masgn_const_pos_may_nil(Compiler *c, int v, int pos) {
   MasgnPos m = { c, pos };
-  return for_each_value_position(c->nt, v, VPS_ALL, masgn_leaf_may_nil, &m);
+  return for_each_value_position(c->nt, v, VP_AND_LEFT | VPS_ALL, masgn_leaf_may_nil, &m);
 }
 
 /* An Array literal with an element and no splat: it is never empty. */

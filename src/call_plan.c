@@ -16166,10 +16166,19 @@ static int cplan_own_value_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->kind != VPK_EXPR && leaf->kind != VPK_GAVE_UP) return 1;
   NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(w->c->nt, leaf->node) : NK_NONE;
   /* (a walk that gave up is taken as dead: the refusal is the safe answer) */
-  if (leaf->kind == VPK_GAVE_UP ||
-      ((nt_is_super_kind(k)) && cplan_user(w->c, leaf->node).mi < 0)) {
+  if (leaf->kind == VPK_GAVE_UP) {
     w->dead = 1;
     return 0;
+  }
+  if (nt_is_super_kind(k)) {
+    const CallPlan p = cplan_user(w->c, leaf->node);
+    /* (only a super reaching neither a user method nor a builtin is dead) */
+    if (p.mi < 0 && p.dispatch != CP_REFUSE && !p.bowner &&
+        p.bsuper == BSUP_NONE && p.bpath == BSP_NONE) {
+      w->dead = 1;
+      return 0;
+    }
+    return 1;
   }
   return !an_call_diverges(w->c, leaf->node);
 }

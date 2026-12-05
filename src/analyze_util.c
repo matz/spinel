@@ -6889,7 +6889,11 @@ typedef struct { Compiler *c; int root, depth; MethodKind kind; } MekWalk;
 static int method_expr_kind_leaf(const VpLeaf *lf, void *ud) {
   MekWalk *w = ud;
   if (lf->kind == VPK_NIL) return 0;   /* absent branch is nil, of no kind */
-  if (lf->kind != VPK_EXPR || lf->node == w->root) { w->kind = MK_UNTOLD; return 1; }
+  /* a falsy-reaching left operand of `&&` evaluates to nil/false, never a Method */
+  if ((lf->reach & VPR_FALSY) || lf->kind != VPK_EXPR || lf->node == w->root) {
+    w->kind = MK_UNTOLD;
+    return 1;
+  }
   MethodKind ak = method_expr_kind_d(w->c, lf->node, w->depth + 1);
   if (ak == MK_UNTOLD || (w->kind != MK_UNTOLD && ak != w->kind)) { w->kind = MK_UNTOLD; return 1; }
   w->kind = ak;
@@ -6916,7 +6920,7 @@ static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth) {
      branch's value has, untold where they differ; a branch left out is
      nil, of no kind) */
   MekWalk w = { c, recv, depth, MK_UNTOLD };
-  for_each_value_position(nt, recv, VPS_ALL | VP_WRITES, method_expr_kind_leaf, &w);
+  for_each_value_position(nt, recv, VP_AND_LEFT | VPS_ALL | VP_WRITES, method_expr_kind_leaf, &w);
   return w.kind;
 }
 MethodKind method_expr_kind(Compiler *c, int recv) { return method_expr_kind_d(c, recv, 0); }

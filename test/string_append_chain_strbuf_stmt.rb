@@ -36,3 +36,13 @@ p q
 r = +"r"
 r << (puts "x"; "1") << xs.select { |x| puts "sel"; x > 1 }.join << (puts "y"; "2")
 p r
+
+# a method ending in a long chain whose first link rebinds the base answers
+# the String the chain appended to, the one the receiver read first, not the
+# one the link bound (the base is held ahead, desugar_mutator_recv_rebind)
+def rebound_tail
+  s = +"a"
+  s << (s = +"b"; "x") << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y" << "y"
+end
+rt = rebound_tail
+p [rt.size, rt[0, 4]]

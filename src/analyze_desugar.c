@@ -34536,11 +34536,11 @@ static int mms_class_text(NodeTable *nt, int obj, int kc) {
    a builtin such as Hash, whose builtin `class` would name Hash), the class's
    name by Module's own to_s (mms_class_text or builtin self.to_s). */
 /* The words between the name and the receiver in the message for an instance
-   of the class of method_missing scope s: nil, true and false are named
-   themselves, as CRuby's message does ("undefined method 'x' for nil"),
-   with no class after them (mms_message) */
-static const char *mms_mid(Compiler *c, const Scope *s, int called) {
-  const char *cn = s && !s->is_cmethod && s->class_id >= 0 && s->class_id < c->nclasses ? c->classes[s->class_id].name : NULL;
+   of class cls (when !sg): nil, true and false are named themselves, as
+   CRuby's message does ("undefined method 'x' for nil"), with no class after
+   them (mms_message) */
+static const char *mms_mid(Compiler *c, int cls, int sg, int called) {
+  const char *cn = !sg && cls >= 0 && cls < c->nclasses ? c->classes[cls].name : NULL;
   if (cn && sp_streq(cn, "NilClass")) return called ? "' called for nil" : "' for nil";
   if (cn && sp_streq(cn, "TrueClass")) return called ? "' called for true" : "' for true";
   if (cn && sp_streq(cn, "FalseClass")) return called ? "' called for false" : "' for false";
@@ -34902,7 +34902,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, nt_new_frozen_str_like(nt, sp, "undefined local variable or method '"),
                           mms_why_is(nt, sp, why, MM_WHY_SUPER, nt_new_frozen_str_like(nt, sp, "super: no superclass method '"),
                                      nt_new_frozen_str_like(nt, sp, "undefined method '")));
-    const char *mid = s->is_cmethod ? (is_mod ? "' for module " : "' for class ") : mms_mid(c, s, 0);
+    const char *mid = s->is_cmethod ? (is_mod ? "' for module " : "' for class ") : mms_mid(c, s->class_id, s->is_cmethod, 0);
     int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), mid, kc, s->is_cmethod);
     if (recv_nm) {
       /* (for another call only: a variable-like call or a super calls a private or protected method, so its
@@ -34918,7 +34918,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
         nt_mark_builtin_call(nt, q);
         nt_node_set_int(nt, q, "mm_vis_query", 1);
         nt_node_set_ref(nt, ifn, "predicate", q);
-        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), mms_mid(c, s, 1), kc, 0)));
+        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), mms_mid(c, s->class_id, s->is_cmethod, 1), kc, 0)));
         nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, plain));
         nt_node_set_ref(nt, ifn, "subsequent", el);
         plain = ifn;
@@ -35018,7 +35018,7 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
   int head = mms_why_is(nt, -1, why_rd, MM_WHY_VCALL, nt_new_frozen_str_like(nt, -1, "undefined local variable or method '"),
                         mms_why_is(nt, -1, why_rd, MM_WHY_SUPER, nt_new_frozen_str_like(nt, -1, "super: no superclass method '"),
                                    nt_new_frozen_str_like(nt, -1, "undefined method '")));
-  const char *mid = sg ? (is_mod ? "' for module " : "' for class ") : "' for an instance of ";
+  const char *mid = sg ? (is_mod ? "' for module " : "' for class ") : mms_mid(c, cls, sg, 0);
   int em = mms_message(nt, -1, head, cdef_local(nt, "LocalVariableReadNode", name_var), mid, kc, sg);
   if (!sg && !elab_hidden_may_not_run(c, cls)) {
     int plain = mms_message(nt, -1, nt_new_frozen_str_like(nt, -1, "undefined method '"),
@@ -35031,7 +35031,7 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
       nt_mark_builtin_call(nt, q);
       nt_node_set_int(nt, q, "mm_vis_query", 1);
       plain = disp_choose(nt, q, mms_message(nt, -1, nt_new_frozen_str_like(nt, -1, vis[v][1]),
-                                             cdef_local(nt, "LocalVariableReadNode", name_var), "' called for an instance of ", kc, 0),
+                                             cdef_local(nt, "LocalVariableReadNode", name_var), mms_mid(c, cls, sg, 1), kc, 0),
                           plain);
     }
     em = mms_why_is(nt, -1, why_rd, MM_WHY_NONE, plain, em);

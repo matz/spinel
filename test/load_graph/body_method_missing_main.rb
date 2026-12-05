@@ -91,6 +91,20 @@ class BodyFooAndMM
   end
 end
 
+class PubDeclMM
+  public :method_missing
+  def self.arm
+    def method_missing(n, *a) = "pubdecl:#{n}"
+  end
+end
+
+class ProtDeclMM
+  protected :method_missing
+  def self.arm
+    def method_missing(n, *a) = "protdecl:#{n}"
+  end
+end
+
 def call_foo_safe(o)
   o.foo
 rescue NoMethodError => e
@@ -188,3 +202,26 @@ BodyFooAndMM.arm_mm
 p [:bf_1, call_foo_safe(bf)]
 BodyFooAndMM.arm_foo
 p [:bf_2, call_foo_safe(bf)]
+
+# 10. public/protected :method_missing declaration preserved before body def runs
+pd = PubDeclMM.new
+p [:pubdecl_before,
+   PubDeclMM.public_method_defined?(:method_missing),
+   PubDeclMM.public_method_defined?(:method_missing, false),
+   PubDeclMM.private_method_defined?(:method_missing),
+   pd.respond_to?(:method_missing),
+   pd.respond_to?(:method_missing, true)]
+begin; pd.method_missing(:foo); rescue NoMethodError => e; p [:pubdecl_dir_before, e.class, e.message]; end
+PubDeclMM.arm
+p [:pubdecl_after, pd.respond_to?(:method_missing), pd.method_missing(:foo)]
+
+pr = ProtDeclMM.new
+p [:protdecl_before,
+   ProtDeclMM.protected_method_defined?(:method_missing),
+   ProtDeclMM.protected_method_defined?(:method_missing, false),
+   ProtDeclMM.public_method_defined?(:method_missing),
+   pr.respond_to?(:method_missing),
+   pr.respond_to?(:method_missing, true)]
+begin; pr.method_missing(:bar); rescue NoMethodError => e; p [:protdecl_dir_before, e.class, e.message]; end
+ProtDeclMM.arm
+p [:protdecl_after, pr.method_missing(:bar)]

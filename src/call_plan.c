@@ -5653,8 +5653,12 @@ static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name,
   /* (a call that enforces visibility, which may meet none of a class's definition hook or a class's
      versioned method_missing: the core's private method raises for it, where a send's or dispatch runs it) */
   if (none && id >= 0 && cplan_call_enforces_vis(c, id) &&
-      ((sg && is_definition_hook_name(name)) || (is_method_missing_method(name) && ct_calls(c, id, name))))
+      ((sg && is_definition_hook_name(name)) || (is_method_missing_method(name) && ct_calls(c, id, name)))) {
+    if (!sg && is_method_missing_method(name) && rcls != comp_core_class(c, CORE_OBJECT) &&
+        ver_protected_closed(c, id, rcls, name))
+      return VF_PUBLIC;
     return VF_PRIVATE;
+  }
   int face = ct_face_for(c, rcls, sg, name, flags);
   if (face == VF_PRIVATE && !sg && rcls != comp_core_class(c, CORE_OBJECT) && ver_protected_closed(c, id, rcls, name)) face = VF_PUBLIC;
   return face;
@@ -6694,9 +6698,12 @@ static int presence_cells(Compiler *c, int e, int cls, int sg, const char *name,
       out->els = (out->els & mask) != 0, out->mask = mask;
       return 1;
     }
-  int finds = own && cls >= 0 && !c->classes[cls].is_builtin_const ? VER_FINDS_NONE : entry_end_finds(c, e);
+  int own_bmm = own && e >= 0 && nt_int(c->nt, c->scopes[e].def_node, "vk_basic_mm", 0);
+  int bmm_decl = 0;
+  if (own_bmm) elab_basic_mm_vis(c, cls, sg, &bmm_decl);
+  int finds = own && !bmm_decl && cls >= 0 && !c->classes[cls].is_builtin_const ? VER_FINDS_NONE : entry_end_finds(c, e);
   if (finds < 0) return 0;
-  if (own && e >= 0 && nt_int(c->nt, c->scopes[e].def_node, "vk_basic_mm", 0)) finds = VER_FINDS_NONE;
+  if (own_bmm && !bmm_decl) finds = VER_FINDS_NONE;
   return presence_cells_of(c, cls, sg, name, mask, own, finds, ver_entry_vis(c, e), out);
 }
 static int ver_first_stmt(const NodeTable *nt, int stmts);
@@ -17670,9 +17677,9 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
    or take one only at run time) */
 static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
   char msg[512];
-  int super = vcall == 2, priv = vcall == 3;   /* (2: super reaching no method; 3: private method called) */
-  const char *what = priv ? "private method" : super ? "super: no superclass method" : vcall ? "undefined local variable or method" : "undefined method";
-  const char *verb = priv ? " called" : "";
+  int super = vcall == 2, priv = vcall == 3, prot = vcall == 4;   /* (2: super reaching no method; 3: private method called; 4: protected method called) */
+  const char *what = prot ? "protected method" : priv ? "private method" : super ? "super: no superclass method" : vcall ? "undefined local variable or method" : "undefined method";
+  const char *verb = priv || prot ? " called" : "";
   vcall = vcall == 1;
   int mod = cls >= 0 && comp_class_is_module(c, &c->classes[cls]), nd = 0;
   comp_sym_intern(c, name);   /* (the error's name, a Symbol made after the literals were interned) */
@@ -17870,7 +17877,10 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
     kind = VK_NOMETHOD;
   int priv_else = 0;
   if (kind == VK_NOOP && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private) */
-  if (kind == VK_BASIC_MM && ver_closed_to(SP_VIS_PRIVATE, face)) { kind = VK_NOMETHOD; priv_else = 1; }
+  if (kind == VK_BASIC_MM) {
+    int bvis = elab_basic_mm_vis(c, rcls, sg, NULL);
+    if (ver_closed_to(bvis, face)) { kind = VK_NOMETHOD; priv_else = bvis == SP_VIS_PROTECTED ? 4 : 3; }
+  }
   /* (an else arm that runs a method or the core's no-op, or the last
      version kept (VK_KEEP), raises nothing of its own, whatever the call's
      form or its method_missing: asked with a variable-like call's face or a
@@ -17878,7 +17888,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP || kind == VK_BASIC_MM || kind == VK_KEEP;
   if (anyform) *anyform = forms;
   if (q && ver_face_raise(face) && forms) return -2;
-  if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? 3 : ver_face_raise(face), &blk, &spliced);
+  if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
   if (absent) *absent = els >= 0;
   *finds = ver_else_finds(c, priv_else ? VK_BASIC_MM : kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */
@@ -19277,7 +19287,10 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
   switch (els) {
   case VK_NOMETHOD: case VK_MM: return VER_FINDS_NONE;
   case VK_BUILTIN: case VK_TEXT: return VER_FINDS_PUBLIC;
-  case VK_CELL: case VK_NOOP: case VK_BASIC_MM: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook, BasicObject#method_missing: private) */
+  case VK_CELL: case VK_NOOP: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook: private) */
+  case VK_BASIC_MM:
+    vis = elab_basic_mm_vis(c, cls, sg, NULL);
+    break;
   case VK_KEEP:   /* (main's: the versions', a private one unless declared) */
     if (cls >= 0) {
       mtab_enter(c);   /* (entry construction: the visibility the versions' table leaves the name) */

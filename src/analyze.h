@@ -449,6 +449,13 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
+/* Visibility of BasicObject#method_missing on cls's chain (side sg) before any
+   open/body definition of method_missing runs: the nearest applied non-body
+   visibility declaration on method_missing along the chain, defaulting to
+   SP_VIS_PRIVATE. If own_decl is non-NULL, sets *own_decl to 1 when cls itself
+   declares a visibility word that installs a wrapper entry (differs from
+   inherited visibility). */
+int elab_basic_mm_vis(Compiler *c, int cls, int sg, int *own_decl);
 /* ...and open with no version applied for sure (all may not have run, or
    are partial): the method may be absent wherever it is asked */
 int elab_history_absent(Compiler *c, int cls, int sg, const char *name);

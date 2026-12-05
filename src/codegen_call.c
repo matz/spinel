@@ -28899,7 +28899,7 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
       int ext = !exact && comp_class_is_module(c, &c->classes[cid]);
       if (ext) {
         ext = 0;
-        for (int k = 0; k < c->nclasses && !ext; k++) if (comp_class_singleton_has_module(c, k, cid)) ext = 1;
+        for (int k = 0; k < c->nclasses && !ext; k++) if (cplan_class_singleton_has_module(c, k, cid)) ext = 1;
       }
       if (ext) buf_puts(b, "(");
       buf_printf(b, "(%s.tag == SP_TAG_OBJ && (", v);
@@ -28925,8 +28925,10 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
         char uv[256], key[512]; snprintf(uv, sizeof uv, "sp_unbox_class(%s)", v);
         class_value_key(c, -1, uv, key, sizeof key);
         for (int k = 0; k < c->nclasses; k++)
-          if (comp_class_singleton_has_module(c, k, cid)) {
-            buf_printf(b, "%s%s == %d", any ? " || " : "", key, k);
+          if (cplan_class_singleton_has_module(c, k, cid)) {
+            buf_printf(b, "%s(%s == %d", any ? " || " : "", key, k);
+            emit_extend_guard_cond(c, k, cid, b);
+            buf_puts(b, ")");
             any = 1;
           }
         buf_puts(b, ")))");

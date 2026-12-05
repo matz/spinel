@@ -1071,6 +1071,9 @@ int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int a
 void emit_ctor_alloc_init_argv(Compiler *c, int cid, int initm, const int *argv, int argc, int argsNode,
                                const char *rtid, Buf *b);
 void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` */
+/* Append ` && (<cell_or_expr>)` if class `cls`'s singleton-ancestry membership
+   in module `mod` is gated by method-body `extend` link cells. */
+void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b);
 #define g_expr_depth (g_cg.fn.expr_depth)
 typedef struct { const char *self; const Scope *scope; int depth; } ArmDflt;
 extern ArmDflt g_arm_dflt;

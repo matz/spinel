@@ -6210,9 +6210,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           buf_puts(b, "(");
           if (mcid >= 0 && comp_class_is_module(c, &c->classes[mcid]) && !exact)
             for (int k = 0; k < c->nclasses; k++)
-              if (comp_class_singleton_has_module(c, k, mcid)) {
+              if (cplan_class_singleton_has_module(c, k, mcid)) {
                 char cln[24], key[64]; snprintf(cln, sizeof cln, "_cl%d", _clt);
-                buf_printf(b, "%s%s == %d", any ? " || " : "", class_value_key(c, -1, cln, key, sizeof key), k);
+                buf_printf(b, "%s(%s == %d", any ? " || " : "", class_value_key(c, -1, cln, key, sizeof key), k);
+                emit_extend_guard_cond(c, k, mcid, b);
+                buf_puts(b, ")");
                 any = 1;
               }
           if (!any) buf_printf(b, "(void)_cl%d, 0", _clt);

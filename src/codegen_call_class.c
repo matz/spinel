@@ -964,17 +964,38 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
 static int const_flag_literal(NodeKind k) {
   return k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode;
 }
+static int cdp_has_check(const ConstDefinedPresence *p) {
+  return !p->always && (p->nlvs > 0 || p->ncls > 0);
+}
+static void emit_cdp_test(const ConstDefinedPresence *p, Buf *b) {
+  int total = p->nlvs + p->ncls;
+  if (total > 1) buf_puts(b, "(");
+  int first = 1;
+  for (int i = 0; i < p->nlvs; i++) {
+    if (!first) buf_puts(b, " || ");
+    buf_printf(b, "cst_%s__set", p->lvs[i]->name);
+    first = 0;
+  }
+  for (int i = 0; i < p->ncls; i++) {
+    if (!first) buf_puts(b, " || ");
+    buf_printf(b, "sp_class_present_%d", p->cls[i]);
+    first = 0;
+  }
+  if (total > 1) buf_puts(b, ")");
+}
 /* `B.const_defined?(:N)` with N written out, B a constant resolved to class
    CLS: the answer as C, searching B's own constants alone where OWN. */
 static void emit_const_defined_answer(Compiler *c, int recv, int cls, const char *qm, int own, Buf *b) {
   int yes = const_defined_from(c, cls, qm) && !const_defined_basic_object_misses(c, recv, qm);
   if (yes && own && cls != CG_NONE && !const_defined_own(c, cls, qm)) yes = 0;
-  /* a constant not assigned yet is not defined: asked at run time */
-  LocalVar *lv = const_defined_slot(c, cls, qm);
   char bt[160];
   const char *bcd = yes ? NULL : builtin_const_defined_text(c, recv, cls, qm, own, bt, sizeof bt);
-  if (yes && const_has_flag(lv)) buf_printf(b, "cst_%s__set", lv->name);
-  else if (bcd) buf_puts(b, bcd);
+  if (yes) {
+    /* a constant or class not defined yet is not defined: asked at run time */
+    ConstDefinedPresence cdp = const_defined_presence(c, cls, qm, own);
+    if (cdp_has_check(&cdp)) { emit_cdp_test(&cdp, b); return; }
+  }
+  if (bcd) buf_puts(b, bcd);
   else buf_printf(b, "%d", yes);
 }
 /* `B.const_get(:N, false)` where N is not B's own: CRuby's NameError,
@@ -5812,8 +5833,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             for (int k = 0; k < c->nclasses; k++)
               if (class_below_object(c, k) && !const_defined_from(c, k, cn0)) buf_printf(b, " || %s == %d", key, k);
             buf_puts(b, ")");
-            /* a constant not assigned yet is not defined: asked at run time */
-            if (const_has_flag(comp_const(c, cn0))) buf_printf(b, " && cst_%s__set", cn0);
+            /* a constant or class not defined yet is not defined: asked at run time */
+            ConstDefinedPresence cdp = const_defined_presence(c, CG_OBJECT, cn0, 0);
+            if (cdp_has_check(&cdp)) { buf_puts(b, " && "); emit_cdp_test(&cdp, b); }
             buf_puts(b, "; })");
             return 1;
           }
@@ -5826,10 +5848,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
              own is keyed by its owner, with that key's set flag */
           for (int k = 0; k < c->nclasses; k++) {
             if (!const_seen_by_class(c, k, cn0)) continue;
-            LocalVar *klv = const_defined_slot(c, k, cn0);
+            ConstDefinedPresence cdp = const_defined_presence(c, k, cn0, 0);
             char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
             class_value_key(c, -1, tcn, key, sizeof key);
-            if (const_has_flag(klv)) buf_printf(b, " || (%s == %d && cst_%s__set)", key, k, klv->name);
+            if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
             else buf_printf(b, " || %s == %d", key, k);
           }
           buf_puts(b, ")");
@@ -5839,9 +5861,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         char bt[160];
         const char *bcd = !yes && vci < 0 && lit0 ? builtin_const_defined_text(c, recv, rk0c, cn0, 0, bt, sizeof bt) : NULL;
         buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
-        /* a constant not assigned yet is not defined: asked at run time */
-        LocalVar *cd0 = const_defined_slot(c, rk0c, cn0);
-        if (yes && const_has_flag(cd0)) buf_printf(b, "), cst_%s__set)", cd0->name);
+        /* a constant or class not defined yet is not defined: asked at run time */
+        ConstDefinedPresence cdp = yes ? const_defined_presence(c, rk0c, cn0, 0) : (ConstDefinedPresence){0};
+        if (yes && cdp_has_check(&cdp)) { buf_puts(b, "), "); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
         else if (bcd) buf_printf(b, "), %s)", bcd);
         else buf_printf(b, "), %d)", yes);
         return 1;

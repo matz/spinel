@@ -397,6 +397,7 @@ int is_constant_or_object_reflection(const char *n);
    constant by a name it computes, or an object past the reads the program's syntax shows */
 int is_const_reaching_name(const char *n);
 int is_const_set_name(const char *n); /* const_set */
+int is_const_defined_name(const char *n); /* const_defined? */
 int is_const_query_name(const char *n); /* const_get const_defined? const_source_location */
 int is_constants_list_name(const char *n); /* constants */
 int is_autoload_query_name(const char *n); /* autoload? */

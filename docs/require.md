@@ -17,16 +17,20 @@ They are different mechanisms and stay distinct:
 
 | form | resolves to | when |
 |---|---|---|
-| `require_relative "path"` | a project-local file, spliced into the program | always; a missing file is a **compile error** |
-| `require "name"` | a named **feature** (bundled stdlib, native, or -- planned -- a package) | the feature must exist, else a **compile error** |
+| `require_relative "path"` | a project-local file, compiled into the program's load graph and executed at the `require_relative` call | resolved at compile time; an unresolved file raises `LoadError` at runtime (or a **compile error** under `--strict-require`) |
+| `require "name"` | a named **feature** (bundled stdlib, native, `-I` / project file, or package) | resolved at compile time; an unresolved feature raises `LoadError` at runtime (or a **compile error** under `--strict-require`) |
 | `Kernel.require "name"` / `::Kernel.require "name"` | the same as the bare `require` | as above; any other receiver (`obj.require`) is an ordinary method call |
 
-`require` is *not* a runtime file load. Spinel is a whole-program
-ahead-of-time compiler, so every `require` is known at compile time and no
-directory is searched at runtime. `$LOAD_PATH` (`$:`, `$-I`) is still an Array
-of Strings the program can read and change, but it starts empty and a change to
-it looks nothing up. A `require` that names something Spinel cannot provide is
-reported when you compile, not when you run.
+Spinel is a whole-program ahead-of-time compiler: every statically reachable
+`require` and `require_relative` target is parsed and compiled ahead of time
+into the binary, and no directory is searched at runtime. Each file's
+top-level statements and definitions execute once when its `require` runs,
+matching CRuby's load order and `$LOADED_FEATURES`. `$LOAD_PATH` (`$:`, `$-I`)
+is still an Array of Strings the program can read and change, but it starts
+empty and runtime changes to it do not search the filesystem. Under
+`--strict-require` (and `spin build`), a `require` that names something Spinel
+cannot provide is reported when you compile instead of raising `LoadError` at
+runtime.
 
 ## Strict require
 

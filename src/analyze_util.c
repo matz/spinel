@@ -3891,6 +3891,126 @@ int const_defined_from(Compiler *c, int rk, const char *cgn) {
   return const_seen_by_class(c, rk, cgn);
 }
 
+static void cdp_add_lv(ConstDefinedPresence *p, const LocalVar *lv) {
+  if (!lv || p->always) return;
+  if (!const_has_flag(lv)) { p->always = 1; return; }
+  for (int i = 0; i < p->nlvs; i++) if (p->lvs[i] == lv) return;
+  if (p->nlvs < 16) p->lvs[p->nlvs++] = lv; else p->always = 1;
+}
+
+static void cdp_add_cls(const Compiler *c, ConstDefinedPresence *p, int ci) {
+  if (ci < 0 || ci >= c->nclasses || p->always) return;
+  if (!an_class_presence_is_read(c, ci)) { p->always = 1; return; }
+  for (int i = 0; i < p->ncls; i++) if (p->cls[i] == ci) return;
+  if (p->ncls < 16) p->cls[p->ncls++] = ci; else p->always = 1;
+}
+
+static void cdp_add_owner(Compiler *c, ConstDefinedPresence *p, int k, const char *cgn) {
+  if (k < 0 || k >= c->nclasses || p->always) return;
+  int nk = class_nested_leaf(c, k, cgn);
+  if (nk >= 0) cdp_add_cls(c, p, nk);
+  const char *ok = const_value_owned_key(c, k, cgn);
+  if (ok) {
+    LocalVar *lv = comp_const(c, ok);
+    if (lv && lv->type != TY_UNKNOWN && (nk < 0 || const_has_flag(lv))) cdp_add_lv(p, lv);
+  }
+}
+
+static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const char *cgn) {
+  if (k < 0 || k >= c->nclasses || p->always) return;
+  int anc[256], nanc = const_lookup_order(c, k, anc, 256);
+  if (nanc > 0) {
+    for (int i = 0; i < nanc && !p->always; i++) cdp_add_owner(c, p, anc[i], cgn);
+  } else {
+    for (int j = k, n = 0; j >= 0 && j < c->nclasses && n < 64 && !p->always; j = c->classes[j].parent, n++)
+      cdp_add_owner(c, p, j, cgn);
+  }
+}
+
+/* Runtime presence flags (`cst_*__set` and `sp_class_present_*`) to check for
+   `R.const_defined?(cgn, !own)` when static lookup says R can see cgn. When any
+   reachable binding is unconditionally present (a builtin, an unflagged value
+   constant, or a class with no presence flag), `always` is set and no runtime
+   check is emitted. */
+ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own) {
+  ConstDefinedPresence p = {0};
+  if (!cgn) { p.always = 1; return p; }
+  if (strstr(cgn, "::")) {
+    int tci = -1;
+    const char *key = const_get_resolve(c, rk, cgn, &tci);
+    if (key) cdp_add_lv(&p, comp_const(c, key));
+    else if (tci >= 0) cdp_add_cls(c, &p, tci);
+    else {
+      LocalVar *lv = const_defined_slot(c, rk, cgn);
+      if (lv) cdp_add_lv(&p, lv);
+    }
+    return p;
+  }
+  int obj_ci = comp_core_class(c, CORE_OBJECT);
+  if (own && rk != CG_NONE) {
+    if (rk == CG_OBJECT || (obj_ci >= 0 && rk == obj_ci)) {
+      if (is_builtin_toplevel_const(cgn)) { p.always = 1; return p; }
+      int tci = comp_class_at_ruby_path(c, cgn);
+      if (tci >= 0) cdp_add_cls(c, &p, tci);
+      if (obj_ci >= 0) cdp_add_owner(c, &p, obj_ci, cgn);
+      if (tci < 0 && const_name_resolves_top_level(c, cgn)) {
+        LocalVar *lv = comp_const(c, cgn);
+        if (lv) cdp_add_lv(&p, lv);
+      }
+      return p;
+    }
+    if (rk >= 0) {
+      cdp_add_owner(c, &p, rk, cgn);
+      return p;
+    }
+  }
+  if (rk >= 0 && rk < c->nclasses) {
+    cdp_add_chain(c, &p, rk, cgn);
+    if (p.always || class_below_object(c, rk)) return p;
+  }
+  if (is_builtin_toplevel_const(cgn) || comp_is_wellknown_const(cgn)) { p.always = 1; return p; }
+  for (int i = 0; i < c->ntoplevel_includes && !p.always; i++)
+    cdp_add_chain(c, &p, c->toplevel_includes[i], cgn);
+  const int roots[] = { obj_ci, comp_core_class(c, CORE_KERNEL) };
+  for (size_t i = 0; i < sizeof roots / sizeof roots[0] && !p.always; i++) {
+    int r = roots[i];
+    if (r < 0) continue;
+    cdp_add_owner(c, &p, r, cgn);
+    for (int j = 0; j < c->classes[r].nprepended_mods && !p.always; j++)
+      cdp_add_chain(c, &p, c->classes[r].prepended_mods[j], cgn);
+    for (int j = 0; j < c->classes[r].nincluded_mods && !p.always; j++)
+      cdp_add_chain(c, &p, c->classes[r].included_mods[j], cgn);
+  }
+  if (rk < CG_UNTABLED && !p.always) {
+    const char *rb = cg_recv_builtin_name(rk);
+    for (int k = 0; k < c->nclasses && !p.always; k++) {
+      const char *kn = c->classes[k].name;
+      if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
+      if (!cg_builtin_reaches(rb, kn)) continue;
+      cdp_add_chain(c, &p, k, cgn);
+    }
+  }
+  if (!p.always) {
+    int tci = comp_class_at_ruby_path(c, cgn);
+    if (tci >= 0) cdp_add_cls(c, &p, tci);
+    if (tci < 0 && const_name_resolves_top_level(c, cgn)) {
+      LocalVar *lv = comp_const(c, cgn);
+      if (lv) cdp_add_lv(&p, lv);
+    }
+  }
+  if (!p.always && p.nlvs == 0 && p.ncls == 0) {
+    int fci = -1;
+    const char *fkey = const_get_resolve(c, rk, cgn, &fci);
+    if (fkey) cdp_add_lv(&p, comp_const(c, fkey));
+    else if (fci >= 0) cdp_add_cls(c, &p, fci);
+    else {
+      LocalVar *lv = const_defined_slot(c, rk, cgn);
+      if (lv) cdp_add_lv(&p, lv);
+    }
+  }
+  return p;
+}
+
 /* Does this receiver denote a Hash built by a blockless `Hash.new` (or an
    empty Hash literal)? Such a hash carries no default block. Traces a local's
    writes the way hash_new_default_arg does (#3568). */

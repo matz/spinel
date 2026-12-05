@@ -5580,6 +5580,33 @@ static int masgn_class_setter_target(const NodeTable *nt, int t) {
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
   return (nt_is_const_ref_kind(rk)) && name_is_plain_setter(nt_str(nt, t, "name"));
 }
+/* ...or a plain setter on a builtin value the store of a multiple
+   assignment takes no route for (a Thread's or a Fiber's attr_accessor
+   the program adds: `old, t.state = t.state, :b`): written after the
+   values as a single setter call, as a class setter is */
+static int masgn_moved_target(Compiler *c, int t) {
+  const NodeTable *nt = c->nt;
+  if (masgn_class_setter_target(nt, t)) return 1;
+  if (nt_kind(nt, t) != NK_CallTargetNode || !name_is_plain_setter(nt_str(nt, t, "name"))) return 0;
+  int r = nt_ref(nt, t, "receiver");
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) return 0;
+  TyKind rt = infer_type(c, r);
+  const char *nm = nt_str(nt, t, "name");
+  /* (a value typed as the reopened builtin class itself, or a boxed one it
+     may be, `scope.current` of `Thread` or `Fiber`: the boxed store's arm
+     for it names a struct the program does not have) */
+  if (ty_is_object(rt)) {
+    int k = ty_object_class(rt);
+    return k >= 0 && k < c->nclasses && c->classes[k].name && is_builtin_reopen(c->classes[k].name);
+  }
+  if (rt == TY_POLY) {
+    for (int k = 0; k < c->nclasses; k++)
+      if (c->classes[k].name && is_builtin_reopen(c->classes[k].name) && !cls_fact_excludes(c, r, k) &&
+          call_target(c, -1, k, nm, 0, NULL) >= 0) return 1;
+    return 0;
+  }
+  return !ty_is_untyped(rt) && rt != TY_NIL;
+}
 /* A receiver or index argument a late target can keep: any expression but
    a splat, keyword hash or block argument. self, a constant and a literal
    read the same at any time; anything else masgn_pre_read reads ahead of
@@ -5688,9 +5715,10 @@ static int masgn_class_setters_movable(Compiler *c, int id) {
       if (nt_kind(nt, t) != NK_SplatNode) continue;
       int e = nt_ref(nt, t, "expression");
       if (e >= 0 && !masgn_late_target(c, id, e)) all = 0;
+      if (e >= 0 && !masgn_class_setter_target(nt, e) && masgn_moved_target(c, e)) seen = 1;
       continue;
     }
-    if (masgn_class_setter_target(nt, t)) seen = 1;
+    if (masgn_moved_target(c, t)) seen = 1;
     if (!masgn_late_target(c, id, t)) all = 0;
   }
   return !seen ? 0 : all ? 2 : 1;
@@ -5718,8 +5746,8 @@ int desugar_masgn_class_setters(Compiler *c) {
         int slot = a == 0 && i == n ? -2 : i;
         int tg = slot == -2 ? (rest >= 0 && nt_kind(nt, rest) == NK_SplatNode ? nt_ref(nt, rest, "expression") : -1) : t[i];
         if (tg < 0) continue;
-        if (!seen && slot != -2 && masgn_class_setter_target(nt, tg)) seen = 1;
-        if (!seen || (!full && (slot == -2 || !masgn_class_setter_target(nt, tg)))) continue;
+        if (!seen && (slot != -2 || (full && !masgn_class_setter_target(nt, tg))) && masgn_moved_target(c, tg)) seen = 1;
+        if (!seen || (!full && (slot == -2 || !masgn_moved_target(c, tg)))) continue;
         char tname[64];
         snprintf(tname, sizeof tname, "__mwc_%s_%d_%d", comp_node_tag(c, id), a, slot == -2 ? n : i);
         int lt = nt_new_node(nt, "LocalVariableTargetNode"), rd = nt_new_node(nt, "LocalVariableReadNode");

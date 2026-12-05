@@ -857,7 +857,7 @@ void emit_poly_enum_includer_arms0(Compiler *c, int id, const char *name, TyKind
    box's bytes. Any other temp is its own text. */
 static void poly_strarg_text(Compiler *c, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty,
                              const unsigned char *atmp_h, char *out, size_t n) {
-  TyKind nt0 = argc > 0 && atmp_ty[0] == TY_POLY ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
+  TyKind nt0 = argc > 0 && atmp_ty[0] == TY_POLY ? repr_of(c, argv[0]).as_ty : TY_UNKNOWN;
   snprintf(out, n, argc > 0 && atmp_h && atmp_h[0] ? "sp_strbuf_read(_t%d)"
            : argc > 0 && atmp_ty[0] == TY_STRING ? "SP_STR_B(_t%d)"
            : ty_is_string(nt0) ? "sp_rbval_string_bytes(_t%d)" : "_t%d",
@@ -1531,7 +1531,7 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
      union of an rbs-seeded Hash and a class instance, #3278): the user-class
      switch has no builtin arm, so the hash fell through to the nil seed. */
   int is_poly_to_a = sp_streq(name, "to_a") &&
-                     (comp_ntype(c, id) == TY_POLY_ARRAY || repr_of(c, id).kind == RK_BOXED);
+                     (repr_of(c, id).as_ty == TY_POLY_ARRAY || repr_of(c, id).kind == RK_BOXED);
   /* to_h on a poly value that is really a builtin hash (or an Array of
      pairs, or a Struct): the user-class switch carries an arm per class that
      defines to_h and none for the builtin, so a plain Hash reached the
@@ -3023,7 +3023,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
      index; in promote mode that index variable may have widened to poly, so
      accept poly too (the index is unboxed where it is used below). */
   int is_index = sp_streq(name, "[]") && argc == 1 &&
-                 (comp_ntype(c, argv[0]) == TY_INT || repr_of(c, argv[0]).kind == RK_BOXED);
+                 (repr_of(c, argv[0]).as_ty == TY_INT || repr_of(c, argv[0]).kind == RK_BOXED);
   /* `fetch(key[, default])` on a poly value that is actually a str/sym-keyed
      hash: without a user `fetch` candidate the dispatch was skipped and the
      call collapsed to default_value (an empty string), dropping the lookup.
@@ -3082,7 +3082,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
      switch needs a pre-arm routing to String#delete (doom's
      `data[offset, 8].delete("\x00").upcase` WAD name fields). */
   int is_strdel = sp_streq(name, "delete") && argc == 1 &&
-                  comp_ntype(c, argv[0]) == TY_STRING;
+                  repr_of(c, argv[0]).as_ty == TY_STRING;
   /* partition / rpartition on a boxed String receiver. They have no poly arm of
      their own ahead of the name-collision test -- which is why `split`,
      `upcase` and `strip` survived a same-named user method and these did
@@ -3091,7 +3091,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
      (#4413). A class nothing instantiates no longer takes the name away;
      this is the same hole for one that IS instantiated. */
   int is_strpart = (is_partition_family(name)) &&
-                   argc == 1 && comp_ntype(c, argv[0]) == TY_STRING;
+                   argc == 1 && repr_of(c, argv[0]).as_ty == TY_STRING;
   /* The multi-set forms of count/delete/squeeze (String's alone) when a
      user class also owns the name: the switch needs a String pre-arm or
      a genuine String receiver falls to its NoMethodError default, the
@@ -3105,7 +3105,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
                       nt_ref(nt, id, "block") < 0;
   if (is_strsetop_n)
     for (int a = 0; a < argc; a++)
-      if (comp_ntype(c, argv[a]) != TY_STRING) { is_strsetop_n = 0; break; }
+      if (repr_of(c, argv[a]).as_ty != TY_STRING) { is_strsetop_n = 0; break; }
   /* Hash#store when a user class also owns the name: a boxed hash takes
      the runtime store, anything else its own arm or the default (#4195). */
   int is_pstore = sp_streq(name, "store") && argc == 2 && !has_splat_arg &&
@@ -3115,7 +3115,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
      emit_poly_str_aset_prearm. An Integer index, a String or Regexp key,
      or a boxed one (an Integer, a Range, a String or a Regexp at run time),
      the forms the builtin path writes back. */
-  TyKind straset_k = argc == 2 ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
+  TyKind straset_k = argc == 2 ? repr_of(c, argv[0]).as_ty : TY_UNKNOWN;
   int is_straset = is_element_access(name) && is_store_alias(name) && argc == 2 && !has_splat_arg &&
                    nt_ref(nt, id, "block") < 0 &&
                    (straset_k == TY_INT || straset_k == TY_STRING || straset_k == TY_REGEX || straset_k == TY_POLY);
@@ -3124,9 +3124,9 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
      arm. Same hole #3394 closed for the zero-arg form (#3401). */
   int is_strsplit = sp_streq(name, "split") && argc == 1 &&
                     nt_ref(nt, id, "block") < 0 &&
-                    (comp_ntype(c, argv[0]) == TY_STRING ||
-                     comp_ntype(c, argv[0]) == TY_NIL ||
-                     comp_ntype(c, argv[0]) == TY_REGEX);
+                    (repr_of(c, argv[0]).as_ty == TY_STRING ||
+                     repr_of(c, argv[0]).as_ty == TY_NIL ||
+                     repr_of(c, argv[0]).as_ty == TY_REGEX);
   int is_pred = poly_pred_kind(name, argc);
   /* String#encode when a user class also owns `encode`: the String receiver
      needs a pre-arm, or a genuine String falls to the switch's raising
@@ -3206,7 +3206,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
   /* the format may be boxed too: a String formats, anything else raises the
      TypeError CRuby's does (sp_poly_arg_str_chk) */
   int is_strftime = sp_streq(name, "strftime") && argc == 1 &&
-                    (comp_ntype(c, argv[0]) == TY_STRING || comp_ntype(c, argv[0]) == TY_POLY);
+                    (repr_of(c, argv[0]).as_ty == TY_STRING || repr_of(c, argv[0]).as_ty == TY_POLY);
   /* cover? on a container-read Range; gcdlcm on a container-read int
      receiver (#3234): builtin pre-arms, no user candidates required */
   /* `merge` on a poly value that is really a builtin Hash. A user class
@@ -3229,7 +3229,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
      one (#4292). Without the arm the builtin case reaches the raise, which
      is what CRuby answers for a non-String separator anyway. */
   if (is_pjoin && argc == 1) {
-    TyKind jat = comp_ntype(c, argv[0]);
+    TyKind jat = repr_of(c, argv[0]).as_ty;
     if (!(jat == TY_STRING || jat == TY_POLY || jat == TY_NIL || jat == TY_UNKNOWN))
       is_pjoin = 0;
   }
@@ -3248,7 +3248,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
      builtin case reaches the raise, which is what CRuby answers for a
      non-String format anyway. */
   if (is_ppack) {
-    TyKind pat = comp_ntype(c, argv[0]);
+    TyKind pat = repr_of(c, argv[0]).as_ty;
     if (!(pat == TY_STRING || pat == TY_POLY || pat == TY_UNKNOWN)) is_ppack = 0;
   }
   /* Both arms answer a String, so they can only be emitted where the result
@@ -3351,7 +3351,7 @@ static void str_aset_store_text(Compiler *c, const PolyTemps *T, const char *rv,
   snprintf(v0, sizeof v0, "_t%d", T->atmp[1]);
   /* an Integer index rides raw (unboxed from a poly temp in promote mode),
      a String or Regexp key boxed */
-  int int_key = comp_ntype(c, T->argv[0]) == TY_INT;
+  int int_key = repr_of(c, T->argv[0]).as_ty == TY_INT;
   buf_printf(out, "%s(%s, ", int_key ? "sp_poly_arr_widen_and_set" : "sp_poly_str_aset_key", rv);
   if (int_key && kty == TY_POLY) buf_printf(out, "sp_poly_arg_i(%s)", k0);
   else if (int_key || kty == TY_POLY) buf_puts(out, k0);
@@ -3620,7 +3620,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   }
   /* (a String narrowed out of a boxed slot is held as that box: the boxed
      arm below reads it) */
-  else if (is_include && comp_ntype(c, argv[0]) == TY_STRING && atmp_ty[0] != TY_POLY)
+  else if (is_include && repr_of(c, argv[0]).as_ty == TY_STRING && atmp_ty[0] != TY_POLY)
     { buf_puts(b, "if ("); emit_str_kind_test(c, name, STROWN_PUBLIC, b, "_t%d", tv);
       buf_printf(b, ") { _t%d = %ssp_str_include(sp_poly_recv_s(_t%d, \"include?\"), %s)%s; }\nelse ",
                  tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, strarg,
@@ -3771,7 +3771,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
      whitespace, as CRuby's does. */
   if (str_builtin && is_strsplit && (ret == TY_STR_ARRAY || ret == TY_POLY_ARRAY || ret == TY_POLY)) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STR_SPLIT_N, -1, TY_UNKNOWN, PC_SAME);
-    TyKind sat = comp_ntype(c, argv[0]);
+    TyKind sat = repr_of(c, argv[0]).as_ty;
     char call[192];
     if (sat == TY_NIL) snprintf(call, sizeof call, "sp_str_split_ws(sp_rbval_string_bytes(_t%d))", tv);
     else if (sat == TY_REGEX) snprintf(call, sizeof call, "sp_re_split(_t%d, sp_rbval_string_bytes(_t%d))", atmp[0], tv);
@@ -4534,7 +4534,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       free(ab5.p); }
     /* an Integer or a Float that can be nil is held boxed (the dispatch's
        argument temps): the arms take it as promote's boxed argument */
-    TyKind at = comp_ntype(c, argv[0]);
+    TyKind at = repr_of(c, argv[0]).as_ty;
     if (oint_kind(at) && atmp_ty[0] == TY_POLY) at = TY_POLY;
     /* so is a String narrowed out of a boxed slot (`if name.is_a?(String)`
        with name a boxed parameter): the temp is the slot's box
@@ -4733,7 +4733,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   /* the poly value may actually be a string-keyed hash: dispatch `[]` /
      `fetch` to the matching hash storage, boxing the value into the poly
      result. */
-  if ((is_aref || is_fetch) && comp_ntype(c, argv[0]) == TY_STRING) {
+  if ((is_aref || is_fetch) && repr_of(c, argv[0]).as_ty == TY_STRING) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_AREF_STR, -1, TY_UNKNOWN, PC_SAME);
     TyKind trt = is_scalar_ret(ret) ? ret : TY_INT;  /* the result temp's type */
     static const TyKind HV[] = { TY_STR_STR_HASH, TY_STR_INT_HASH, TY_STR_POLY_HASH };
@@ -4789,7 +4789,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   /* a symbol-keyed hash (`{ name: ... }`) reaches here as SymPolyHash; add
      its `[]` / `fetch` arm so a Hash receiver indexed by a symbol is not
      dropped when a user class also defines an instance `[]` (#1437). */
-  if ((is_aref || is_fetch) && comp_ntype(c, argv[0]) == TY_SYMBOL) {
+  if ((is_aref || is_fetch) && repr_of(c, argv[0]).as_ty == TY_SYMBOL) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_AREF_SYM, -1, TY_UNKNOWN, PC_SAME);
     TyKind trt = is_scalar_ret(ret) ? ret : TY_INT;
     char getx[200];
@@ -4840,7 +4840,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
      explicit poly key -- cover it here so a Hash reached by such a key is
      not dropped to nil (gemini review). */
   if ((is_aref || is_fetch) &&
-      (repr_of(c, argv[0]).kind == RK_BOXED || comp_ntype(c, argv[0]) == TY_UNKNOWN)) {
+      (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).as_ty == TY_UNKNOWN)) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_AREF_POLY, -1, TY_UNKNOWN, PC_SAME);
     TyKind ptrt = is_scalar_ret(ret) ? ret : TY_INT;
     buf_puts(b, " case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH:"

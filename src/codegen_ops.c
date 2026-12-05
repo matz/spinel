@@ -400,7 +400,7 @@ static int emit_op_pstatus_eq(Compiler *c, const BopCtx *x, Buf *b) {
 typedef struct { const Compiler *c; const int *argv; } BopArgs;
 static TyKind bop_arg_ntype(const void *ud, int i) {
   const BopArgs *a = ud;
-  return comp_ntype(a->c, a->argv[i]);
+  return repr_of(a->c, a->argv[i]).as_ty;
 }
 
 /* Does the row answer this call boxed by its facts (an index query in a
@@ -451,7 +451,7 @@ static void plan_check_observe(Compiler *c, int id, TyKind rt, const BuiltinOp *
      its own; inference records no row for it (an_bop_find), so answering
      without one is what the row says. The call still has to have been
      typed: an untyped one stays unrecorded. */
-  if (!inf && (op->flags & BOPF_INFERRED) && comp_ntype(c, id) != TY_UNKNOWN) return;
+  if (!inf && (op->flags & BOPF_INFERRED) && repr_of(c, id).as_ty != TY_UNKNOWN) return;
   /* A different name is a different call: codegen renamed the node to emit
      it (a String bang's value form runs the plain method), so the row
      inference chose for the original name says nothing about this one. */

@@ -1035,7 +1035,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
      of any keys and values; nil, it is the enumerator form, which the call's
      type does not take, so it raises as a missing block does */
   if (nt_kind(nt, block) == NK_BlockArgumentNode && nt_ref(nt, block, "expression") >= 0 &&
-      comp_ntype(c, nt_ref(nt, block, "expression")) == TY_PROC) {
+      repr_of(c, nt_ref(nt, block, "expression")).as_ty == TY_PROC) {
     Repr pdr = repr_of(c, id);
     if (pdr.as_ty == TY_POLY_POLY_HASH || pdr.kind == RK_BOXED) {
       int th = ++g_tmp, tp = ++g_tmp, tr = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
@@ -1352,23 +1352,23 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
      block is truthy at/after the answer, falsy before. */
   /* an Integer begin with a Float end, (1..2.5), is bisected over the
      doubles as well: CRuby treats a Range with either bound a Float so */
-  if (recv >= 0 && ((comp_ntype(c, recv) == TY_RANGE &&
+  if (recv >= 0 && ((repr_of(c, recv).as_ty == TY_RANGE &&
                      (range_float_begin(c, recv) || range_lit_float_end(c, recv) >= 0)) ||
-                    comp_ntype(c, recv) == TY_FLOAT_RANGE)) {
+                    repr_of(c, recv).as_ty == TY_FLOAT_RANGE)) {
     int rn9 = nt_paren_single(c->nt, recv);
     if (rn9 >= 0 && nt_type(nt, rn9) && nt_kind(nt, rn9) != NK_RangeNode)
       rn9 = local_sole_range_node(c, rn9);
     int rleft = rn9 >= 0 ? nt_ref(nt, rn9, "left") : -1;
     int rright = rn9 >= 0 ? nt_ref(nt, rn9, "right") : -1;
-    TyKind blt9 = rleft >= 0 ? comp_ntype(c, rleft) : TY_NIL;
-    TyKind brt9 = rright >= 0 ? comp_ntype(c, rright) : TY_NIL;
+    TyKind blt9 = rleft >= 0 ? repr_of(c, rleft).as_ty : TY_NIL;
+    TyKind brt9 = rright >= 0 ? repr_of(c, rright).as_ty : TY_NIL;
     /* a Float range held where no literal can be seen (a captured or
        re-assigned variable, a call's answer) bisects its run-time bounds;
        so does one whose literal's bounds are boxed (a boxed range's Float
        arm, which reads the range the box holds) */
     int bnum9 = (blt9 == TY_NIL || blt9 == TY_INT || blt9 == TY_FLOAT) &&
                 (brt9 == TY_NIL || brt9 == TY_INT || brt9 == TY_FLOAT);
-    int fvar = (rn9 < 0 || !bnum9) && comp_ntype(c, recv) == TY_FLOAT_RANGE;
+    int fvar = (rn9 < 0 || !bnum9) && repr_of(c, recv).as_ty == TY_FLOAT_RANGE;
     if (rn9 < 0 && !fvar) return 0;
     /* A half-open Float range (..2.5), (1.5..): CRuby bisects the doubles
        themselves, in the order of their bit patterns (sp_f2key), so an
@@ -1439,13 +1439,13 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     oint_kept_open(c, id, TY_FLOAT, b); buf_printf(b, "_t%d", fres); oint_kept_close(c, id, b);
     return 1;
   }
-  if (recv < 0 || comp_ntype(c, recv) != TY_RANGE) return 0;
+  if (recv < 0 || repr_of(c, recv).as_ty != TY_RANGE) return 0;
   int tr = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp, tres = ++g_tmp, tmid = ++g_tmp;
   /* an Integer-typed block is CRuby's find-any mode (0 found, positive means
      the target sorts after the probe, negative before); a truthy block is
      find-minimum mode */
   /* a Float answer is find-any as well (Float::INFINITY searches right) */
-  TyKind fa_t = comp_ntype(c, bb[bn - 1]);
+  TyKind fa_t = repr_of(c, bb[bn - 1]).as_ty;
   int find_any = ty_is_int_or_float(fa_t);
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_Range _t%d = ", tr); buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";\n"); free(rb.p);
@@ -2023,10 +2023,10 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
        Only a literal was admitted before, so activesupport's
        `word.gsub!(inflections.acronyms_underscore_regex) { ... }` fell to
        a static NoMethodError. */
-    if (comp_ntype(c, argv[0]) == TY_REGEX) dynre = 1;
+    if (repr_of(c, argv[0]).as_ty == TY_REGEX) dynre = 1;
     /* a plain-String pattern: the same scan loop, matching by strstr (an
        empty needle degenerates to the zero-width branch, like CRuby) */
-    else if (comp_ntype(c, argv[0]) == TY_STRING) strpat = 1;
+    else if (repr_of(c, argv[0]).as_ty == TY_STRING) strpat = 1;
     /* a pattern that is a Regexp or a String only at run time (an element
        of a mixed array, a splat read back out of one): both scans, the tag
        picking one, as sp_poly_pat_gsub does for the replacement form */
@@ -2392,7 +2392,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
      boxed accumulation adds: an empty receiver never runs it and keeps the 0
      it starts from, and a non-empty one raises on the first nil, as CRuby's
      "nil can't be coerced" does (#3991). */
-  TyKind acct = bn > 0 ? comp_ntype(c, bb[bn - 1]) : TY_POLY;
+  TyKind acct = bn > 0 ? repr_of(c, bb[bn - 1]).as_ty : TY_POLY;
   if (bn > 0 && acct == TY_NIL) acct = TY_POLY;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc > 1) return 0;
@@ -2494,7 +2494,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
   /* a float initial value promotes the whole sum to Float, even when the block
      yields integers (matches analyze and CRuby): accumulate in floating point
      rather than truncating the init into an integer accumulator. */
-  if (argc == 1 && argv && comp_ntype(c, argv[0]) == TY_FLOAT) acct = TY_FLOAT;
+  if (argc == 1 && argv && repr_of(c, argv[0]).as_ty == TY_FLOAT) acct = TY_FLOAT;
   int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp;
   /* Float accumulation uses Kahan-Babuska-Neumaier compensation (matches
      CRuby's Array#sum), so it needs a running compensation temp plus
@@ -2664,7 +2664,7 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   if (pr < 0) return 0;
   /* an empty array literal has nothing to slice/chunk: the whole chain is
      statically "[]" (the literal has no side effects to preserve) */
-  if (comp_ntype(c, pr) == TY_UNKNOWN &&
+  if (repr_of(c, pr).as_ty == TY_UNKNOWN &&
       nt_kind(nt, pr) == NK_ArrayNode) {
     int en = 0; nt_arr(nt, pr, "elements", &en);
     if (en == 0) { buf_puts(b, "\"[]\""); return 1; }
@@ -3052,7 +3052,7 @@ int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   /* first(n) answered poly beside another site's kind (the analyzer's per-site
      answer for cycle.first): the elements are boxed into a poly array as the
      bounded result, so the call's value has the kind its type names (T4) */
-  int boxed_out = comp_ntype(c, id) == TY_POLY_ARRAY && !sp_streq(k, "Poly");
+  int boxed_out = repr_of(c, id).as_ty == TY_POLY_ARRAY && !sp_streq(k, "Poly");
   int ta = ++g_tmp, tn = ++g_tmp, tr = ++g_tmp, tlen = ++g_tmp, ti = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, pr, &rb);
   Buf nb = {0}, npre = {0};
@@ -3504,7 +3504,7 @@ int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
     return 1;
   }
   /* slice_before / slice_after with an int delimiter */
-  if (comp_ntype(c, pav[0]) != TY_INT) return 0;
+  if (repr_of(c, pav[0]).as_ty != TY_INT) return 0;
   buf_printf(b, "sp_IntArrayPtrArray_inspect(sp_IntArray_%s(", m);
   emit_expr(c, pr, b); buf_puts(b, ", "); emit_expr(c, pav[0], b); buf_puts(b, "))");
   return 1;
@@ -3517,7 +3517,7 @@ int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
    step with a block) and is the step 1 otherwise. 0, emitting nothing, for
    any other step. */
 int emit_num_step_poly(Compiler *c, int node, TyKind want, int nil_raises, Buf *b) {
-  if (node < 0 || comp_ntype(c, node) != TY_POLY || repr_of(c, node).kind != RK_BOXED) return 0;
+  if (node < 0 || repr_of(c, node).as_ty != TY_POLY || repr_of(c, node).kind != RK_BOXED) return 0;
   buf_puts(b, want == TY_FLOAT ? "sp_poly_to_f(" : want == TY_INT ? "sp_poly_arg_int_chk(" : "");
   buf_puts(b, "sp_num_step_chk("); emit_boxed(c, node, b); buf_printf(b, ", %d)", nil_raises ? 1 : 0);
   if (want == TY_FLOAT || want == TY_INT) buf_puts(b, ")");
@@ -3593,7 +3593,7 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
   buf_printf(b, " sp_RbVal _t%d = ", ts); emit_boxed(c, step, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ts);
   /* a step of no known kind may hold no number at all */
-  if (comp_ntype(c, step) == TY_POLY && !an_rat_value(c, step))
+  if (repr_of(c, step).as_ty == TY_POLY && !an_rat_value(c, step))
     buf_printf(b, " sp_range_step_num_chk(_t%d);", ts);
   buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.last);", tl, tr);
   buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.first); SP_GC_ROOT_RBVAL(_t%d); ", tc, tr, tc);
@@ -3616,7 +3616,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
   if (!name || !sp_streq(name, "step")) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
-  TyKind rt = comp_ntype(c, recv);
+  TyKind rt = repr_of(c, recv).as_ty;
   if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && !(rt == TY_POLY && an_rat_value(c, recv))) return 0;
   int sc; const int *sv = nt_call_args(nt, id, &sc);
   /* no limit, or a nil one, is no end: an Enumerator, decided from the
@@ -3667,8 +3667,8 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
     buf_printf(b, " _t%d; })", trr);
     return 1;
   }
-  int is_float = (rt == TY_FLOAT) || comp_ntype(c, sv[0]) == TY_FLOAT ||
-                 (sc >= 2 && comp_ntype(c, sv[1]) == TY_FLOAT);
+  int is_float = (rt == TY_FLOAT) || repr_of(c, sv[0]).as_ty == TY_FLOAT ||
+                 (sc >= 2 && repr_of(c, sv[1]).as_ty == TY_FLOAT);
   if (rt == TY_INT && !is_float && repr_of(c, sv[0]).kind == RK_BOXED) return emit_step_boxed_limit(c, recv, sv, sc, b);
   int tr = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp, ti = ++g_tmp;
   if (!is_float) {
@@ -3848,7 +3848,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
      fold carries a total past the word as the Bignum (sp_IntArray_fold_v) */
   if (g_promote_mode && op && et == TY_INT && k && sp_streq(k, "Int") &&
       (sp_streq(op, "+") || sp_streq(op, "*")) && repr_of(c, id).kind == RK_BOXED &&
-      (init < 0 || comp_ntype(c, init) == TY_INT)) {
+      (init < 0 || repr_of(c, init).as_ty == TY_INT)) {
     int mul = sp_streq(op, "*");
     if (init >= 0) {
       int tf = ++g_tmp;
@@ -3863,7 +3863,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
      operator, and anything else raises CRuby's TypeError (sp_poly_inject_op) */
   int runtime_sym = (!op && block < 0 && argc >= 1 && comp_ntype(c, argv[argc - 1]) != TY_UNKNOWN);
   int poly_sym_fold = (k && sp_streq(k, "Poly") && block < 0 && argc >= 1 &&
-                       comp_ntype(c, argv[argc - 1]) == TY_SYMBOL);
+                       repr_of(c, argv[argc - 1]).as_ty == TY_SYMBOL);
   /* A seed of a class other than the elements' folds boxed as well. Ruby's
      accumulator IS the seed object and every step is the seed's own operator,
      so `[1, 2, 3].reduce(0.5, :+)` accumulates Float (6.5) where the typed arm
@@ -3872,7 +3872,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
      generated C did not compile. Either spelling of the operator gets here:
      the symbol node is the one found above, not always a trailing argument. */
   int seed_boxed_fold = (op && init >= 0 && sym_node >= 0 &&
-                         (comp_ntype(c, sym_node) == TY_SYMBOL ||
+                         (repr_of(c, sym_node).as_ty == TY_SYMBOL ||
                           repr_of(c, sym_node).kind == RK_BOXED) &&
                          !fold_seed_typed(fold_seed_ntype(c, init), et));
   if (runtime_sym || poly_sym_fold || seed_boxed_fold) {
@@ -5342,7 +5342,7 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return 0;
-  TyKind kt = comp_ntype(c, bb[bn - 1]);
+  TyKind kt = repr_of(c, bb[bn - 1]).as_ty;
   /* an unresolved key (a symbol-proc naming a method the element does not
      have) is the raising token: sort as poly so the call compiles and raises */
   if (kt == TY_UNKNOWN && block_tail_is_unresolved(c, bb[bn - 1])) kt = TY_POLY;
@@ -6108,7 +6108,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
        sp_streq(nt_str(nt, recv, "name"), "each_cons")) &&
       nt_ref(nt, recv, "block") < 0) {
     int es_recv = nt_ref(nt, recv, "receiver");
-    if (es_recv >= 0 && comp_ntype(c, es_recv) == TY_RANGE &&
+    if (es_recv >= 0 && repr_of(c, es_recv).as_ty == TY_RANGE &&
         range_enum_redispatch(c, recv) && g_n_argov < MAX_ARG_OVERRIDE) {
       int ta = ++g_tmp, tr = ++g_tmp;
       Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, es_recv, &rb);
@@ -7349,18 +7349,18 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     pblk = nt_ref(nt, block, "expression");
     /* a boxed one (a proc's own &blk) is unwrapped, and a box holding no
        callable raises the TypeError CRuby's `&` conversion does */
-    if (pblk < 0 || (comp_ntype(c, pblk) != TY_PROC && comp_ntype(c, pblk) != TY_POLY)) return 0;
+    if (pblk < 0 || (repr_of(c, pblk).as_ty != TY_PROC && repr_of(c, pblk).as_ty != TY_POLY)) return 0;
   }
   else if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || comp_ntype(c, recv) != TY_ENUMERATOR) return 0;
+  if (recv < 0 || repr_of(c, recv).as_ty != TY_ENUMERATOR) return 0;
   /* the program's own Enumerator method of the name is the call's target */
   { const CallPlan up = cplan_user(c, id);
     if (up.mi >= 0 && up.via == UC_REOPEN) return 0; }
   /* find(ifnone) { }: the proc answers when nothing matched, exactly as the
      array form serves it. Any other argument stays a loud reject. (#3814) */
   int f_ifnone = !inc && !take && iargc == 1 && iargv &&
-                 comp_ntype(c, iargv[0]) == TY_PROC;
+                 repr_of(c, iargv[0]).as_ty == TY_PROC;
   if (!inc && iargc > 0 && !f_ifnone) return 0;
   int noblk = inc || pblk >= 0;
   const char *p0_orig = noblk ? NULL : block_param_name(c, block, 0);
@@ -7391,7 +7391,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   int tpr = pblk >= 0 ? ++g_tmp : -1;
   if (pblk >= 0) {
     Buf pb; memset(&pb, 0, sizeof pb); emit_expr(c, pblk, &pb);
-    int boxed = comp_ntype(c, pblk) == TY_POLY;
+    int boxed = repr_of(c, pblk).as_ty == TY_POLY;
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_Proc *_t%d = %s%s%s; SP_GC_ROOT(_t%d);\n", tpr, boxed ? "sp_poly_to_proc(" : "",
                pb.p ? pb.p : "NULL", boxed ? ")" : "", tpr);
@@ -7529,7 +7529,7 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || comp_ntype(c, recv) != TY_ENUMERATOR) return 0;
+  if (recv < 0 || repr_of(c, recv).as_ty != TY_ENUMERATOR) return 0;
   int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
   if (wargc > 1) return 0;
   const char *p0_orig = block_param_name(c, block, 0);
@@ -8884,7 +8884,7 @@ else if (dk == NK_NilNode) {
      (`def f(x = 7)`) reaching a bigint parameter is an sp_int in a
      sp_Bigint* slot without it. */
   else if (pt == TY_BIGINT && !repr_of(c, dv).big &&
-           ty_is_numeric(comp_ntype(c, dv))) {
+           ty_is_numeric(repr_of(c, dv).as_ty)) {
     if (!emit_bigint_lit(c, dv, out)) { buf_puts(out, "sp_bigint_new_int("); emit_int_expr(c, dv, out); buf_puts(out, ")"); }
   }
   /* a number slot that holds its nil beside the value takes the default's
@@ -9397,7 +9397,7 @@ void emit_rooted_operand_h(Compiler *c, TyKind pt, int pt_h, int provided, const
   emit_indent(g_pre, g_indent);
   emit_ctype_h(c, pt, pt_h, g_pre);
   buf_printf(g_pre, " _t%d = ", t);
-  if (provided >= 0) emit_obj_upcast_prefix(c, pt, comp_ntype(c, provided), g_pre);
+  if (provided >= 0) emit_obj_upcast_prefix(c, pt, repr_of(c, provided).as_ty, g_pre);
   buf_printf(g_pre, "%s;\n", expr);
   emit_indent(g_pre, g_indent);
   if (pt == TY_POLY) buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", t);
@@ -9568,7 +9568,7 @@ static void emit_arg_rooted(Compiler *c, Scope *m, int idx, int provided, int he
   if (ht[0] && provided >= 0 && ab.p && pt_h && view_held_handle(provided))
     buf_puts(out, ab.p);
   else if (ht[0] && provided >= 0 && ab.p && sp_streq(ab.p, ht)) {
-    emit_obj_upcast_prefix(c, pt, comp_ntype(c, provided), out);
+    emit_obj_upcast_prefix(c, pt, repr_of(c, provided).as_ty, out);
     buf_puts(out, ht);
   }
   /* a poly parameter boxing the held value holds nothing new when the box
@@ -9738,13 +9738,13 @@ static int kw_splat_operand_nilable(Compiler *c, int node, TyKind t) {
 
 /* See codegen_internal.h. */
 int kw_splat_checked_boxed(Compiler *c, int node) {
-  TyKind t = comp_ntype(c, node);
+  TyKind t = repr_of(c, node).as_ty;
   return t == TY_BOOL || (kw_splat_bad_cls(c, t) && kw_splat_operand_nilable(c, node, t));
 }
 
 /* See codegen_internal.h. */
 int kw_splat_raises(Compiler *c, int node) {
-  TyKind t = comp_ntype(c, node);
+  TyKind t = repr_of(c, node).as_ty;
   return t == TY_BOOL || (kw_splat_bad_cls(c, t) && !kw_splat_operand_nilable(c, node, t));
 }
 
@@ -9761,7 +9761,7 @@ static void emit_kw_splat_bad_operand(Compiler *c, int node) {
     emit_expr(c, node, &hb);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "(void)(%s);\n", hb.p ? hb.p : "0");
-    emit_kw_splat_conv_check(c, comp_ntype(c, node), NULL);
+    emit_kw_splat_conv_check(c, repr_of(c, node).as_ty, NULL);
   }
   free(hb.p);
 }
@@ -9890,7 +9890,7 @@ int kwh_runs_ahead(Compiler *c, Scope *m, int kwh) {
   for (int e = 0; e < en; e++) {
     if (nt_kind(nt, el[e]) != NK_AssocSplatNode) continue;
     int v = nt_ref(nt, el[e], "value");
-    TyKind t = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;
+    TyKind t = v >= 0 ? repr_of(c, v).as_ty : TY_UNKNOWN;
     return v >= 0 && subtree_has_side_effect(c, v) &&
            (ty_is_hash(t) || t == TY_POLY || t == TY_NIL || kw_splat_bad_cls(c, t));
   }
@@ -10698,7 +10698,7 @@ static int kwh_spreads_any_key(Compiler *c, int kwh) {
     if (nt_kind(nt, el[e]) == NK_AssocNode && nt_kind(nt, nt_ref(nt, el[e], "key")) != NK_SymbolNode) return 1;
     if (nt_kind(nt, el[e]) != NK_AssocSplatNode) continue;
     int v = nt_ref(nt, el[e], "value");
-    TyKind t = v >= 0 ? comp_ntype(c, v) : anon_kwrest_name(c, el[e]) ? anon_kwrest_type(c, el[e]) : TY_UNKNOWN;
+    TyKind t = v >= 0 ? repr_of(c, v).as_ty : anon_kwrest_name(c, el[e]) ? anon_kwrest_type(c, el[e]) : TY_UNKNOWN;
     if (t == TY_POLY || (ty_is_hash(t) && ty_hash_key(t) != TY_SYMBOL)) return 1;
   }
   return 0;
@@ -11100,7 +11100,7 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
           else buf_printf(g_pre, "sp_%sHash_update(_t%d, lv_%s);\n", hk, krhash, rename_local(akw));
           continue;
         }
-        TyKind sty = comp_ntype(c, inner3);
+        TyKind sty = repr_of(c, inner3).as_ty;
         /* `**{}` carries no keywords */
         { int nsrc = -1;
           if (sty == TY_UNKNOWN && nt_kind(nt, inner3) == NK_HashNode) nt_arr(nt, inner3, "elements", &nsrc);
@@ -12045,7 +12045,7 @@ static int splat_spreads_in_place(Compiler *c, int splat) {
     free(anon.p);
     return ok;
   }
-  TyKind at = comp_ntype(c, inner);
+  TyKind at = repr_of(c, inner).as_ty;
   return ty_is_untyped(at) || splat_operand_is_scalar(at) || ty_is_array(at) ||
          at == TY_POLY_ARRAY;
 }

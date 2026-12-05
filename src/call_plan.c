@@ -5653,7 +5653,7 @@ static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name,
   /* (a call that enforces visibility, which may meet none of a class's definition hook or a class's
      versioned method_missing: the core's private method raises for it, where a send's or dispatch runs it) */
   if (none && id >= 0 && cplan_call_enforces_vis(c, id) &&
-      ((sg && is_definition_hook_name(name)) || (is_method_missing_name(name) && ct_calls(c, id, name))))
+      ((sg && is_definition_hook_name(name)) || (is_method_missing_method(name) && ct_calls(c, id, name))))
     return VF_PRIVATE;
   int face = ct_face_for(c, rcls, sg, name, flags);
   if (face == VF_PRIVATE && !sg && rcls != comp_core_class(c, CORE_OBJECT) && ver_protected_closed(c, id, rcls, name)) face = VF_PUBLIC;
@@ -6983,7 +6983,7 @@ int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
   /* BasicObject#method_missing (on every object, blank slates too) and Object's
      private methods (exit, puts, raise) answer to include_all; one a root
      reopening redefines is left as the chain reads it */
-  if (!found) return (is_method_missing_name(qm) || (object_private_method_name(qm) && !class_is_blank_slate(c, cid))) &&
+  if (!found) return (is_method_missing_method(qm) || (object_private_method_name(qm) && !class_is_blank_slate(c, cid))) &&
                      !root_reopen_defines(c, id, qm) ? 1 : 0;
   return pr.vis == SP_VIS_PUBLIC ? 2 : 1;
 }
@@ -14757,7 +14757,7 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
   const char *cn = kw_undef ? "undef_method" : nt_str(nt, id, "name");
   int rm = !kw_undef && is_remove_method_name(cn), um = kw_undef || is_undef_method_name(cn);
   if (rm || um ? cplan_mm_unread(c, id, cls, sg, nm)
-               : (!is_method_missing_name(nm) && cplan_has_method_missing(c, id, cls, sg)))
+               : (!is_method_missing_method(nm) && cplan_has_method_missing(c, id, cls, sg)))
     return "the class's chain has a method_missing";
   if (cplan_capture_unread(c, cls, sg, nm)) return "a Method or UnboundMethod of it is made";
   if (elab_definer_hook_live(c, cls, sg, cn))
@@ -14768,7 +14768,7 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
     const int *ds = comp_descendants(c, cls, &nd);
     for (int i = 0; i < nd; i++) {
       if (rm || um ? cplan_mm_unread(c, id, ds[i], sg, nm)
-                   : (!is_method_missing_name(nm) && cplan_has_method_missing(c, id, ds[i], sg)))
+                   : (!is_method_missing_method(nm) && cplan_has_method_missing(c, id, ds[i], sg)))
         return "the class's chain has a method_missing";
       if (elab_definer_hook_live(c, ds[i], sg, cn))
         return rm || um ? "a method_removed or method_undefined hook of the program may observe it"
@@ -14776,7 +14776,7 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
     }
   }
   if (method_name_implicitly_invoked(nm)) return "Ruby calls it by itself (to_s, <=>, coerce and their kin)";
-  if (((rm || um) || !is_method_missing_name(nm)) && is_object_method_name(nm))
+  if (((rm || um) || !is_method_missing_method(nm)) && is_object_method_name(nm))
     return "every object has a method of the name (tap, then, dup and their kin)";
   if (!kw_undef && ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
   if (!kw_undef && cplan_definer_value_used(c, id)) return "the call's value is read";
@@ -17858,7 +17858,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) ||
        (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
-       (!sg && is_method_missing_name(name) && class_is_blank_slate(c, rcls))))
+       (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
   /* (on a reopened builtin's instance side, a method the builtin itself
      has: with no version run, the builtin's own, #11819) */
@@ -19199,7 +19199,7 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
     return sc >= 0 && sv == vis ? VK_SUPER : VK_KEEP;
   }
   if (!sg && cls >= 0 && ar >= -1 && (is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) return VK_TEXT;
-  if (is_method_missing_name(name) && last >= nc - 1 && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
+  if (is_method_missing_method(name) && last >= nc - 1 && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
   if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name))) return VK_BUILTIN;
@@ -19445,7 +19445,7 @@ static void ver_mixers_build(VerNamedAsks *q) {
    only the run time knows reaches it through the arms the fixpoint makes,
    ver_entries_demand.) */
 static int ver_name_read(const VerNamedAsks *q, const char *name, int sg) {
-  return method_name_implicitly_invoked(name) || is_method_missing_name(name) || ic_core_callback(name, sg) ||
+  return method_name_implicitly_invoked(name) || is_method_missing_method(name) || ic_core_callback(name, sg) ||
          (q->nrn && bsearch(&name, q->rn, (size_t)q->nrn, sizeof *q->rn, ver_name_cmp));
 }
 /* the first deferred history of name, the others of the name after it, or NULL */

@@ -951,7 +951,6 @@ int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the s
 int incl_give_self(Compiler *c, NodeTable *nt, int node, const char *cname);
 int cb_walk_give_self(Compiler *c, int frame);
 int desugar_sclass_hooks(Compiler *c);
-int desugar_toplevel_hooked_mixins(Compiler *c);
 int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
@@ -1416,6 +1415,7 @@ typedef struct {
 void incl_subst(const Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame);
 void incl_detach_shell(NodeTable *nt, int node, const int *out, int no);   /* an unwrapped container lets its statements go */
+int incl_hook_acts_on_param(const NodeTable *nt, int node, const char *param);
 int incl_hook_called(const NodeTable *nt, int body, const char *param);
 int incl_hook_returns(const NodeTable *nt, int node);   /* a `return` that leaves the hook */
 int desugar_struct_block_anonymous(Compiler *c);

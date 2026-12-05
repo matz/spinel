@@ -5794,7 +5794,9 @@ static const char *lr_mix_hook(int kind) {
 static void lr_mix_event(ElabRec *x, int cls, int node, int arg, int mod, int kind) {
   LoadRecord *r = x->r;
   const char *hook = lr_mix_hook(kind);
-  if (x->unplaced || !r->walk || !hook || cls < 0 || nt_int(x->c->nt, arg, "incl_prewalk", 0) || !lr_named(x->c, hook)) return;
+  if (x->unplaced || !r->walk || !hook || cls < LR_MAIN || !lr_named(x->c, hook)) return;
+  if (cls == LR_MAIN && kind != LR_INCLUDE && kind != LR_EXTEND) return;
+  if (cls == LR_MAIN && kind == LR_INCLUDE && nt_ref(x->c->nt, node, "receiver") >= 0) return;
   r->ev = lr_grow(r->ev, &r->cev, r->nev, sizeof *r->ev);
   char *copy = sp_xstrdup(hook);
   r->ev[r->nev] = (LrEvent){ .stmt = x->cur, .cls = cls, .node = node, .mod = mod, .arg = arg, .mix = (unsigned char)(kind + 1), .name = copy };
@@ -15655,16 +15657,21 @@ static int lr_core_method(int sg, const char *name) {
 /* What a mixin's hook puts after the mixin: one span of statements, each a
    scope of its own (host_splice), run in a frame of the locals `locals`
    but `gone` (NULL: not known, none) */
-typedef struct { int *ids; int n; char *locals, *gone; } LrSpan;
+typedef struct { int *ids; int n; char *locals, *gone; int owner, body, inner_n; } LrSpan;
 typedef struct { LrSpan *v; int n, cap; } LrSpans;
 
-static void lr_span_add(LrSpans *s, int *ids, int n, char *locals, const char *gone) {
+static void lr_span_add_wrap(LrSpans *s, int *ids, int n, char *locals, const char *gone, int owner, int body, int inner_n) {
   if (n <= 0) { free(ids); free(locals); return; }
   s->v = lr_grow(s->v, &s->cap, s->n, sizeof *s->v);
   s->v[s->n].ids = ids; s->v[s->n].n = n; s->v[s->n].locals = locals;
   s->v[s->n].gone = gone ? sp_xstrdup(gone) : NULL;
+  s->v[s->n].owner = owner; s->v[s->n].body = body; s->v[s->n].inner_n = inner_n;
   if (gone && !s->v[s->n].gone) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   s->n++;
+}
+
+static void lr_span_add(LrSpans *s, int *ids, int n, char *locals, const char *gone) {
+  lr_span_add_wrap(s, ids, n, locals, gone, -1, -1, 0);
 }
 
 /* Does any name the program defines a mixin hook (lr_mix_hook)? */
@@ -15797,14 +15804,26 @@ static void lr_hook_guard_fold(Compiler *c, int body, const char *param, int cls
    the record cannot name is called: `M.__send__(:included, K)`. A core
    class's reopening fires nothing: its mixins the builtin reopen steps
    read, and the pre-walk splice takes them. */
+static int lr_object_const_node(NodeTable *nt, int like) {
+  int n = lr_made(nt, like, "ConstantPathNode");
+  nt_node_set_str(nt, n, "name", "Object");
+  nt_node_set_ref(nt, n, "parent", -1);
+  return n;
+}
+
 static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   const LrDef *d = NULL;
-  if (v->cls < 0 || v->cls >= c->nclasses || v->mod >= c->nclasses) return;
+  if (v->cls < LR_MAIN || v->cls >= c->nclasses || v->mod >= c->nclasses) return;
+  int is_main = v->cls == LR_MAIN;
+  int main_ext = is_main && v->mix - 1 == LR_EXTEND;
+  int main_inc = is_main && v->mix - 1 == LR_INCLUDE;
   /* a module the record cannot name (lr_mix_hook_unknown): `M.__send__(:included, K)`, which binds to the hook of
      the module M holds when the statement runs, or to Module's no-op */
   if (v->mod == LR_UNKNOWN_CLASS) {
-    int base = lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
+    int base = main_ext ? lr_made(nt, node, "SelfNode")
+             : main_inc ? lr_object_const_node(nt, node)
+             : lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
     if (base < 0) return;
     int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
     nt_node_set_int(nt, call, "class_recv", 1);
@@ -15817,14 +15836,18 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   if (v->mod < 0) return;
   if (!lr_hook_live(c, v->mod, v->name, p, &d)) return;
   int dn = d ? d->node : -1;
-  /* the includer: the frame's class, or the receiver a record-taken
-     mixin names (`K.include(M)` at the top level or in another body) */
-  int recv = nt_int(nt, node, "mixin_by_record", 0) ? nt_ref(nt, node, "receiver") : -1;
+  /* the includer: main's self (extend) or Object (include) at the top level,
+     the receiver a record-taken mixin names (`K.include(M)` at the top level
+     or in another body), or the frame's class */
+  int recv = !is_main && nt_int(nt, node, "mixin_by_record", 0) ? nt_ref(nt, node, "receiver") : -1;
   /* a class builder's block (`S = Struct.new do include M end`): the constant
      is written when the block has run, so nothing names the class while it
      runs, as in CRuby; self in the block is the class, and the hook takes
      self, as the pre-walk splice gave it (a bare `extend`) */
-  int base = recv >= 0 ? nt_clone_subtree(nt, recv) : lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
+  int base = main_ext ? lr_made(nt, node, "SelfNode")
+           : main_inc ? lr_object_const_node(nt, node)
+           : recv >= 0 ? nt_clone_subtree(nt, recv)
+           : lr_frame_builder(nt, frame) ? lr_made(nt, frame, "SelfNode") : lr_frame_const(c, frame);
   if (base < 0) return;   /* (a body with no constant to name its class by) */
   /* spliced: the module's own def self.<hook>(base), one required parameter
      (a keyword or a block parameter beside it as the pre-walk splice takes
@@ -15838,10 +15861,20 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   /* (a class builder's block is a body too: the hook's statements join it,
      as the pre-walk splice joined them, with self for `base` where no
      constant names the class) */
+  int body_splice = !is_main && nt_ref(nt, node, "receiver") < 0 &&
+                    (nt_kind(nt, frame) == NK_ClassNode || nt_kind(nt, frame) == NK_ModuleNode || lr_frame_builder(nt, frame));
+  /* a foreign mixin (`K.extend(M)`, `K.include(M)`, `K.prepend(M)` at the top
+     level or in another body) or top-level `include M` whose hook acts on
+     `base` (`base.extend(Api)`, `base.class_eval { ... }`): spliced into a
+     rooted reopening of the target class/module right after the mixin */
+  const char *wname = !is_main && v->cls >= 0 && !c->classes[v->cls].is_anon_struct && !c->classes[v->cls].is_singleton_of
+                    ? class_ruby_name(c, v->cls) : NULL;
+  int wrap_splice = !body_splice && !main_ext && ((recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) || main_inc) &&
+                    (main_inc || (wname && wname[0] >= 'A' && wname[0] <= 'Z')) &&
+                    param && incl_hook_acts_on_param(nt, hb, param);
   int splice = param && dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && hdr >= 0 && class_def_is_module(nt, hdr) &&
-               nt_ref(nt, node, "receiver") < 0 && !nt_int(nt, dn, "cond_lone_disp", 0) &&
-               (nt_kind(nt, frame) == NK_ClassNode || nt_kind(nt, frame) == NK_ModuleNode || lr_frame_builder(nt, frame)) &&
-               !incl_hook_called(nt, hb, param);
+               !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param) &&
+               (body_splice || wrap_splice);
   if (!splice) {
     int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
     nt_node_set_int(nt, call, "class_recv", 1);   /* (a module is a class value: the receiver is proven one) */
@@ -15852,6 +15885,21 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
     return;
   }
   if (hb < 0) return;   /* an empty hook: nothing to run */
+  int wrap_path = -1, mod_node = v->arg;
+  if (wrap_splice) {
+    wrap_path = main_inc ? lr_object_const_node(nt, node) : lr_class_const_node(c, node, v->cls);
+    if (wrap_path < 0) {
+      int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, base, NULL);
+      nt_node_set_int(nt, call, "class_recv", 1);
+      nt_pass_flag_set(nt, call, NT_PF_EVENT_HOOK);
+      int *ids = sp_xmalloc(sizeof(int));
+      ids[0] = call;
+      lr_span_add(out, ids, 1, NULL, NULL);
+      return;
+    }
+    int rmod = lr_class_const_node(c, node, v->mod);
+    if (rmod >= 0) mod_node = rmod;
+  }
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   /* (a statement that mixes in several modules fires their hooks in turn,
@@ -15859,8 +15907,9 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
      ask after another's include, so only a lone module's hook is folded;
      before the parameter's reads become the class's name) */
   int mn; const int *mv = nt_call_args(nt, node, &mn);
-  if (mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode) lr_hook_guard_fold(c, clone, param, v->cls, p);
-  InclSubst is = { param, NULL, v->arg, hdr, base };
+  int fold_cls = main_inc ? comp_core_class(c, CORE_OBJECT) : v->cls;
+  if (fold_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode) lr_hook_guard_fold(c, clone, param, fold_cls, p);
+  InclSubst is = { param, NULL, mod_node, hdr, wrap_splice ? wrap_path : base };
   incl_subst(c, nt, clone, &is, 1);
   const char *hl = nt_str(nt, dn, "locals");
   char *fr = sp_xstrdup(hl ? hl : "");   /* the hook's frame, then the blocks' it unwraps */
@@ -15876,7 +15925,22 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   incl_detach_shell(nt, clone, ids, n);   /* (the clone's shell, once its statements are the span's) */
   /* a bare Object or Module method among them has the class for self, as
      one written in the body has: the step that gives it ran before the walk */
-  for (int q = 0; q < n; q++) incl_give_self(c, nt, ids[q], class_def_key(c, frame));
+  const char *self_cname = wrap_splice ? (main_inc ? "Object" : c->classes[v->cls].name) : class_def_key(c, frame);
+  for (int q = 0; q < n; q++) incl_give_self(c, nt, ids[q], self_cname);
+  if (wrap_splice) {
+    if (n <= 0) { free(ids); free(fr); return; }
+    int is_mod = !main_inc && comp_class_is_module(c, &c->classes[v->cls]);
+    int rn = lr_made(nt, node, is_mod ? "ModuleNode" : "ClassNode");
+    int rbody = lr_made(nt, node, "StatementsNode");
+    nt_node_set_ref(nt, rn, "constant_path", wrap_path);
+    nt_node_set_arr(nt, rbody, "body", ids, n);
+    nt_node_set_ref(nt, rn, "body", rbody);
+    free(ids);
+    int *wids = sp_xmalloc(sizeof(int));
+    wids[0] = rn;
+    lr_span_add_wrap(out, wids, 1, fr, param, rn, rbody, n);
+    return;
+  }
   lr_span_add(out, ids, n, fr, param);
 }
 
@@ -15931,7 +15995,7 @@ int elab_fire_after(Compiler *c, int list, int j) {
   for (int i = first; i < r->nev; i++) {
     LrEvent *v = &r->ev[i];
     if (v->mix) {   /* a mixin's: the module's hook, after the mixin (lr_fire_mixin) */
-      if ((body || nt_int(nt, node, "mixin_by_record", 0)) && v->stmt == e && v->node == node)
+      if ((body || nt_int(nt, node, "mixin_by_record", 0) || v->cls == LR_MAIN) && v->stmt == e && v->node == node)
         lr_fire_mixin(c, v, node, frame, p, &mix);
       continue;
     }
@@ -15997,7 +16061,12 @@ int elab_fire_after(Compiler *c, int list, int j) {
     comp_grow_node_arrays(c);
     total = 0;
     for (int k = 0, at2 = j + 1; k < mix.n; k++) {
-      int got = host_splice(c, h, frame, list, at2, mix.v[k].n, mix.v[k].locals, mix.v[k].gone);
+      int got;
+      if (mix.v[k].owner >= 0) {
+        host_splice(c, h, mix.v[k].owner, mix.v[k].body, 0, mix.v[k].inner_n, mix.v[k].locals, mix.v[k].gone);
+        got = mix.v[k].n;
+      }
+      else got = host_splice(c, h, frame, list, at2, mix.v[k].n, mix.v[k].locals, mix.v[k].gone);
       comp_grow_node_arrays(c);
       at2 += got; total += got;
     }

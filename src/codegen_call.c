@@ -37951,8 +37951,13 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     } }
   /* a Class value the boxed receiver may hold answers by its class method
      of the name: the dispatch arms it ahead of the builtin shortcuts below,
-     which its arm for any other value comes back to (g_cls_tag_skip) */
-  if (g_cls_tag_skip != id && !g_poly_builtin_arm && cplan_cls_value_arm(c, id)) {
+     which its arm for any other value comes back to (g_cls_tag_skip).
+     Not a `&.` call ahead of its nil guard: emit_call_safe_nav_arms tests
+     the receiver for nil and comes back here past the test (g_sn_skip);
+     armed first, the dispatch sent `x&.key?(k)` on a nil x to its default,
+     NoMethodError */
+  if (g_cls_tag_skip != id && !g_poly_builtin_arm && !(nt_safe_nav(c->nt, id) && g_sn_skip != id) &&
+      cplan_cls_value_arm(c, id)) {
     if (emit_poly_method_dispatch(c, id, b)) { nd_stamp(id, ND_SWITCH); return; }
     if (cls_value_owns_name(c, id, nt_str(c->nt, id, "name")) && emit_unresolved_call(c, id, b)) return;
   }

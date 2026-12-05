@@ -15000,9 +15000,10 @@ static int cplan_definer_value_used(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   if (!cplan_value_read(c, par, id)) return 0;
-  VpUp up;
+  VpUp up = {0};
   NodeKind k;
-  for (int at = id; vp_climb(nt, par, at, VPS_ALL, &up) == VPU_ENDED;) {
+  for (int at = id; vp_climb(nt, par, at, VPS_ALL | VP_AND_LEFT, &up) == VPU_ENDED;) {
+    if (up.reach) return 1;
     if (nt_ref(nt, up.parent, "body") == up.node &&
         ((k = nt_kind(nt, up.parent)) == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode)) {
       at = up.parent;   /* (a class body's value is its class's) */
@@ -15018,13 +15019,14 @@ static int cplan_definer_value_used(Compiler *c, int id) {
     }
     if (nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node &&
         nt_kind(nt, up.node) == NK_ParenthesesNode && nt_int(nt, up.node, "self_rebound", 0) &&
-        nt_str(nt, up.parent, "name") && sp_streq(nt_str(nt, up.parent, "name"), "itself")) {
+        nt_str(nt, up.parent, "name") && is_itself_name(nt_str(nt, up.parent, "name"))) {
       at = up.parent;   /* (a spliced class_eval block's value is its `itself` call's) */
       if (!cplan_value_read(c, par, at)) return 0;
       continue;
     }
     break;
   }
+  if (up.reach) return 1;
   int d = vp_up_def(nt, &up), an = 0, ac = 0;
   int dc = d < 0 && up.kind == VPU_ENDED && nt_kind(nt, up.parent) == NK_BlockNode ? par[up.parent] : -1;
   const int *av = dc >= 0 && (is_define_method_name(nt_str(nt, dc, "name")) || is_define_singleton_method_name(nt_str(nt, dc, "name"))) &&

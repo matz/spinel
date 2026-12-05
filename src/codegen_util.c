@@ -7795,7 +7795,7 @@ int module_has_guarded_mixin(Compiler *c, int mod) {
       if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
       if (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0)) continue;
       int em = elab_mixin_module(c, &mx[i]);
-      if (em >= 0 && comp_mixes_in(c, em, mod, 0)) return 1;
+      if (em >= 0 && comp_mixes_in(c, em, mod, 1)) return 1;
     }
   }
   return 0;

@@ -7829,7 +7829,8 @@ static int lr_class_first_open_sure_before(Compiler *c, int cls, int cm) {
   int opn = kc->open[0].node;
   const LrStmt *st = lr_stmt_of(r, opn);
   const LrStmt *sc = lr_stmt_of(r, cm);
-  if (!st || !sc || st->region < 0 || sc->region < 0 || st->bmay || st->fmay || st->fpartial) return 0;
+  if (!st || !sc || st->region < 0 || sc->region < 0 ||
+      st->may || st->partial || st->bmay || st->fmay || st->fpartial || st->kept) return 0;
   return st->region == sc->region && st < sc;
 }
 /* Method-body `include M` and `prepend M` calls targeting a fixed program
@@ -7939,9 +7940,10 @@ static void lr_body_mixins(Compiler *c) {
     free(mods);
   }
   /* Decline a method-body include or prepend when another mixin of the same
-     kind on the same class creates a call-order-dependent MRO (distinct
-     modules sharing an instance method name) or combines a conditional/
-     unapplied class-body mixin with a body mixin sharing a module. */
+     kind on the same class creates a call-order-dependent MRO or ancestor
+     order (two distinct method-body mixin sites of the same kind with
+     different modules, a class-body mixin with overlapping methods, or a
+     conditional/unapplied class-body mixin sharing a module). */
   for (int cls = 0; cls < c->nclasses; cls++) {
     LrClass *kc = cls + 1 < r->ncls ? &r->cls[cls + 1] : NULL;
     if (!kc || kc->nmix < 2) continue;
@@ -7952,7 +7954,7 @@ static void lr_body_mixins(Compiler *c) {
         if (j == i || kc->mix[i].node == kc->mix[j].node || kc->mix[i].kind != kc->mix[j].kind) continue;
         int m1 = kc->mix[i].mod, m2 = kc->mix[j].mod;
         if (kc->mix[j].body) {
-          if (j > i && m1 != m2 && lr_mods_overlap_methods(c, m1, m2)) {
+          if (j > i && m1 != m2) {
             nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_mixin_declined", 1);
             nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_mixin_declined", 1);
             drop = 1;

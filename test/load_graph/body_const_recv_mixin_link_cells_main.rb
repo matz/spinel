@@ -190,6 +190,42 @@ def arm_in_blk
   1.times { BlkHost.include(Greet) }
 end
 
+# 14. Method-body include of a module that prepends another module
+module PrepInner
+  def who_p = [:inner, super]
+end
+module WithPrep
+  prepend PrepInner
+  def who_p = :outer
+end
+class PrepIncHost; end
+def arm_prep_inc
+  PrepIncHost.include(WithPrep)
+end
+def check_prep_poly(arr)
+  arr.map do |x|
+    tag = case x
+          when PrepInner then :inner
+          else :plain
+          end
+    [x.is_a?(PrepInner), PrepInner === x, tag]
+  end
+end
+
+# 15. Rescue-boxed exception subclass observing conditional include
+module ExcMarker; end
+class CondErr < StandardError; end
+def check_exc_poly(arr)
+  arr.map do |x|
+    tag = case x
+          when ExcMarker then :marked
+          when StandardError then :std
+          else :other
+          end
+    [x.is_a?(ExcMarker), ExcMarker === x, x.is_a?(StandardError), x.is_a?(ArgumentError), tag]
+  end
+end
+
 # ---- Run checks ----
 
 # 1
@@ -286,3 +322,22 @@ bh = BlkHost.new
 p [:blk_before, bh.respond_to?(:hi), BlkHost.include?(Greet)]
 arm_in_blk
 p [:blk_after, bh.hi(99), BlkHost.include?(Greet)]
+
+# 14
+ph = PrepIncHost.new
+p [:prep_inc_before, ph.is_a?(PrepInner), PrepInner === ph, PrepIncHost.include?(PrepInner), PrepIncHost.ancestors.take(3), check_prep_poly([ph, 1])]
+arm_prep_inc
+p [:prep_inc_after, ph.who_p, ph.is_a?(PrepInner), PrepInner === ph, PrepIncHost.include?(PrepInner), PrepIncHost.ancestors.take(3), check_prep_poly([ph, 1])]
+
+# 15
+exc_box = nil
+begin
+  raise CondErr, "boom"
+rescue => ex
+  exc_box = ex
+end
+p [:exc_before, exc_box.is_a?(ExcMarker), ExcMarker === exc_box, exc_box.is_a?(StandardError), check_exc_poly([exc_box, 1])]
+class CondErr
+  include ExcMarker if ARGV.length == 0
+end
+p [:exc_after, exc_box.is_a?(ExcMarker), ExcMarker === exc_box, exc_box.is_a?(StandardError), check_exc_poly([exc_box, 1])]

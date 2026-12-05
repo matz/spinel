@@ -13333,6 +13333,11 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
             buf_printf(b, " || sp_exc_cls_matches(_rcls_%d, \"%s\")",
                        rc, kq ? kq : c->classes[k].name);
           }
+          if (module_has_guarded_mixin(c, uci)) {
+            const char *mq = class_ruby_name(c, uci);
+            buf_printf(b, " || sp_exc_cls_matches(_rcls_%d, \"%s\")",
+                       rc, mq ? mq : c->classes[uci].name);
+          }
         }
         buf_puts(b, ")");
       }
@@ -18439,7 +18444,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
     /* a spliced K.class_eval { ...; include M } statement ending in a guarded
        body mixin: run every statement as a statement so the mixin skips cleanly
        after its link-cell write (instead of emitting the tail as a value). */
-    if (nm && sp_streq(nm, "itself") && recv >= 0 && nt_kind(nt, recv) == NK_ParenthesesNode &&
+    if (nm && is_itself_name(nm) && recv >= 0 && nt_kind(nt, recv) == NK_ParenthesesNode &&
         nt_int(nt, recv, "self_rebound", 0) && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
       int pb = nt_ref(nt, recv, "body"), pn = 0;
       const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;

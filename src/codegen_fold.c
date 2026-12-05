@@ -2104,6 +2104,15 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tnl, tnd);
   }
+  if (trv && g_sub_bang.chk_id == id) {
+    /* Refresh the bang wrapper's modification baseline after pattern evaluation
+       (including implicit #to_str conversion in polypat) so pattern-induced
+       receiver mutations are part of the pre-loop baseline while mutations
+       inside the block still raise RuntimeError("string modified"). */
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "_t%d = sp_String_cstr(_t%d); _t%d = sp_str_byte_len(_t%d);\n",
+               g_sub_bang.tob, g_sub_bang.tsb, g_sub_bang.tsml, g_sub_bang.tob);
+  }
   emit_indent(g_pre, g_indent);
   if (trv) {
     if (g_sub_bang_id == id)

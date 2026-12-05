@@ -35192,8 +35192,13 @@ static int splat_dyn_arm_range(Compiler *c, int id, const char *name, int with_b
                                int *lo, int *hi, int *variadic) {
   if (!nt_int((NodeTable *)c->nt, id, "dyn_arm", 0)) return 0;
   int l, h;
+  /* (a receiverless arm of a Kernel function that takes no block, `throw`
+     or `exit` behind `send(*args, &b)`, ignores the block as CRuby does:
+     the blockless counts are its counts) */
   if (!(name[0] >= 'A' && name[0] <= 'Z' && builtin_kernel_fn_span(name, with_block, &l, &h)) &&
-      !builtin_name_arity_span(name, with_block, &l, &h)) return 0;
+      !builtin_name_arity_span(name, with_block, &l, &h) &&
+      !(with_block && nt_ref(c->nt, id, "receiver") < 0 &&
+        (builtin_kernel_fn_span(name, 0, &l, &h) || kernel_fn_few_counts(name, &l, &h)))) return 0;
   int v = 0;
   if (h < 0 || h > l + 3) { h = l + 3; v = 2; }
   if (lo) *lo = l;

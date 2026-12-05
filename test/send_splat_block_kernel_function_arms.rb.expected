@@ -1,0 +1,11 @@
+5
+5
+5
+5
+[:throw, :catch, :exit, :abort, :at_exit]
+"throw"
+5
+3
+"ABC"
+nil
+:bye

@@ -797,8 +797,13 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
        the same END register it once */
     if (end_once) buf_printf(b, "({ static int _t%d; if (!SP_ATOMIC_EXCHANGE(&_t%d, 1, __ATOMIC_ACQ_REL)) { ", to, to);
     buf_puts(b, "sp_at_exit_push(");
-    /* (`at_exit(&pr)` registers the Proc the expression holds, not a block of its own) */
-    if (!emit_forwarded_proc_arg(c, nt_ref(nt, id, "block"), b)) emit_proc_literal(c, id, b);
+    /* (`at_exit(&pr)` registers the Proc the expression holds, not a block of its own;
+       a spliced method's `&b` is the block its caller handed it, or none) */
+    int ablk0 = nt_ref(nt, id, "block"), ablk = resolve_forwarded_block(c, ablk0);
+    const char *afwd = forwarded_real_proc(ablk0, ablk);
+    if (ablk < 0) buf_puts(b, afwd ? afwd : "NULL");
+    else if (ablk != ablk0) { if (!emit_forwarded_proc_arg(c, ablk, b)) emit_proc_literal(c, ablk, b); }
+    else if (!emit_forwarded_proc_arg(c, ablk0, b)) emit_proc_literal(c, id, b);
     buf_puts(b, ")");
     if (end_once) buf_puts(b, "; } 0; })");
     return 1;

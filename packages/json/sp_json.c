@@ -200,6 +200,22 @@ SP_COLD static SP_NOINLINE SP_NORETURN void jb_bad_utf8(jbuf *b, const char *s, 
   }
   sp_raise_cls("JSON::GeneratorError", "source sequence is illegal/malformed utf-8");
 }
+/* Skip blocks of plain ASCII at the start of a run. The fixed-size scan
+   lets the C compiler check the bytes together. Leave the first block that
+   needs escaping or UTF-8 validation to the scalar loop. */
+enum { JB_SCAN_BYTES = 16 };
+static const char *jb_plain_prefix(const char *p, const char *end) {
+  while (end - p >= JB_SCAN_BYTES) {
+    unsigned char special = 0;
+    for (int i = 0; i < JB_SCAN_BYTES; i++) {
+      unsigned char c = (unsigned char)p[i];
+      special |= (c < 0x20) | (c >= 0x80) | (c == '"') | (c == '\\');
+    }
+    if (special) break;
+    p += JB_SCAN_BYTES;
+  }
+  return p;
+}
 /* A String quoted and escaped straight into the buffer, the bytes between two
    escapes copied as one run. S is read while the buffer grows, and a moved
    buffer's growth can collect: every caller's S is held by the document the
@@ -212,13 +228,23 @@ static void jb_strn(jbuf *b, const char *s, size_t n) {
   if (b->esc) { jb_strn_esc(b, s, n); return; }
   jb_c(b, '"');
   if (s) {
-    const char *run = s, *p = s, *end = s + n;
+    const char *run = s, *end = s + n;
+    const char *p = s, *next_scan = n >= JB_SCAN_BYTES ? s : end;
     unsigned char c;
     while (p < end) {
       c = (unsigned char)*p;
       char e = jb_esc[c];
       if (!e) {
-        if (c < 0x80) { p++; continue; }
+        if (c < 0x80) {
+          if (p >= next_scan) {
+            p = jb_plain_prefix(p, end);
+            /* Read the mixed block one byte at a time before scanning again. */
+            next_scan = end - p >= JB_SCAN_BYTES ? p + JB_SCAN_BYTES : end;
+            continue;
+          }
+          p++;
+          continue;
+        }
         /* a byte past ASCII: the characters from here to the next ASCII
            byte stay in the run, each checked as UTF-8 */
         const unsigned char *q = (const unsigned char *)p, *qe = (const unsigned char *)end;

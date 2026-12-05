@@ -17984,6 +17984,28 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       int xr[8], xn = exc_reopen_definers(c, name, xr, 8);
       for (int xi = 0; xi < xn; xi++) changed |= bind_call_params(c, id, call_target(c, id, xr[xi], name, 0, NULL));
     }
+    /* String#== hands an operand with #to_str to the operand's own == with
+       the String (codegen's primitive-against-object arm), so the parameter
+       that == binds its argument to, and a subclass override's, takes a
+       String. A boxed operand may be an object of any class with #to_str,
+       so a String (or boxed) receiver against one widens each such ==. */
+    if (name && (rt == TY_STRING || ty_is_untyped(rt)) && (sp_streq(name, "==") || sp_streq(name, "!="))) {
+      int a5 = nt_ref(nt, id, "arguments"), ac5 = 0;
+      const int *av5 = a5 >= 0 ? nt_arr(nt, a5, "arguments", &ac5) : NULL;
+      TyKind at5 = ac5 == 1 ? infer_type(c, av5[0]) : TY_VOID;
+      int k5 = rt == TY_STRING && ty_is_object(at5) ? ty_object_class(at5) : -1;
+      int any5 = ac5 == 1 && ty_is_untyped(at5);
+      for (int k = 0; k < c->nclasses && (k5 >= 0 || any5); k++) {
+        if (any5 ? !c->classes[k].instantiated : (k != k5 && !is_descendant(c, k, k5))) continue;
+        if (call_target(c, id, k, "to_str", 0, NULL) < 0) continue;
+        int mi5 = call_target(c, id, k, "==", (any5 || k == k5) ? 0 : CT_OWN, NULL);
+        if (mi5 < 0) continue;
+        int pi5 = arm_arg_param(c, &c->scopes[mi5]);
+        if (pi5 < 0 || pi5 == c->scopes[mi5].rest_idx) continue;
+        LocalVar *lv5 = scope_local(&c->scopes[mi5], c->scopes[mi5].pnames[pi5]);
+        if (lv5 && !lv5->rbs_seeded) changed |= lv_widen(lv5, TY_STRING);
+      }
+    }
     if (ty_is_object(rt)) {
       int cid3 = ty_object_class(rt);
       int mi3 = call_target(c, id, cid3, name, 0, NULL);

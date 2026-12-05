@@ -19656,8 +19656,24 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       int    prim_n = ty_is_object(a0) ? recv : argv[0];
       int    obj_cid = ty_object_class(obj_t);
       int    eqm = cplan_implied_target(c, id, obj_n, obj_cid, "==", CIT_TABLE, NULL);
-      /* Numeric types delegate == to other.==(self) when types mismatch */
-      if (ty_is_numeric(prim_t) && eqm >= 0) {
+      /* Numeric types delegate == to other.==(self) when types mismatch,
+         and String#== does so for an operand with #to_str */
+      int str_conv = rt == TY_STRING && obj_n == argv[0] &&
+                     cplan_implied_target(c, id, obj_n, obj_cid, "to_str", CIT_TABLE, NULL) >= 0;
+      /* (a parameter the inference left unable to take the String: the
+         boxed equality, which asks the object's == at run time) */
+      if (str_conv && eqm >= 0) {
+        Scope *sm = &c->scopes[eqm];
+        LocalVar *sp1 = sm->nparams == 1 && arm_arg_param(c, sm) == 0 && sm->rest_idx != 0 ? scope_local(sm, sm->pnames[0]) : NULL;
+        if (!sp1 || (sp1->type != TY_POLY && sp1->type != TY_STRING)) {
+          int ts = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, recv, b);
+          buf_printf(b, "; sp_poly_truthy(sp_poly_eq_value(_t%d, ", ts); emit_boxed(c, obj_n, b);
+          buf_printf(b, ", %d)); })", eq ? 0 : 1);
+          return 1;
+        }
+      }
+      if ((ty_is_numeric(prim_t) || str_conv) && eqm >= 0) {
         Scope *ms = &c->scopes[eqm];
         int to2 = ++g_tmp;
         Buf ob2 = expr_buf(c, obj_n);
@@ -19669,21 +19685,35 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         TyKind mret = ms->ret;
         Buf cb; memset(&cb, 0, sizeof cb);
         buf_puts(&cb, mc_method(c, ms));
-        buf_printf(&cb, "(_t%d, ", to2);
+        /* (an == the class inherits takes its definer's self) */
+        int dk = ms->class_id;
+        if (dk >= 0 && dk != obj_cid && !comp_class_is_module(c, &c->classes[dk]) && !comp_ty_value_obj(c, obj_t))
+          buf_printf(&cb, "((sp_%s *)_t%d, ", c->classes[dk].c_name, to2);
+        else buf_printf(&cb, "(_t%d, ", to2);
         /* Match the parameter type: if == expects TY_POLY, box the primitive */
         LocalVar *p1 = (ms->nparams > 0) ? scope_local(ms, ms->pnames[0]) : NULL;
         if (p1 && p1->type == TY_POLY) emit_boxed(c, prim_n, &cb);
+        /* (a String parameter is the handle, as the binop hook passes it) */
+        else if (str_conv && p1 && p1->type == TY_STRING) {
+          buf_puts(&cb, "sp_poly_as_strbuf("); emit_boxed(c, prim_n, &cb); buf_puts(&cb, ")");
+        }
         else emit_expr(c, prim_n, &cb);
         buf_puts(&cb, ")");
         if (!eq) buf_puts(b, "(!");
+        /* (an operand read as NULL is nil, which has no #to_str and is no
+           number: the comparison is false without calling the ==) */
+        int nguard = !comp_ty_value_obj(c, obj_t);
+        if (nguard) buf_printf(b, "(_t%d ? ", to2);
         if (mret == TY_BOOL) buf_puts(b, cb.p);
         else if (mret == TY_NIL) buf_printf(b, "((void)(%s), 0)", cb.p);
         else {
+          /* (a nullable Integer or Float return boxes as its nil, too) */
           Buf vb; memset(&vb, 0, sizeof vb);
-          emit_boxed_text(c, mret, cb.p, &vb);
+          emit_boxed_ret_call(c, ms, cb.p, &vb);
           buf_printf(b, "sp_poly_truthy(%s)", vb.p ? vb.p : "sp_box_nil()");
           free(vb.p);
         }
+        if (nguard) buf_puts(b, " : 0)");
         if (!eq) buf_puts(b, ")");
         free(cb.p);
         return 1;

@@ -16143,13 +16143,19 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
     }
     MethodLookup lookup = { .def_class = -1 };
     int mi = call_target(c, -1, k, "to_str", CT_METHODS | CT_SHARED, &lookup);
-    if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields) continue;
+    if (mi < 0) continue;
     int def = lookup.def_class;
-    if (def < 0) continue;
+    /* (a NULL object is a probe: true, the class has a #to_str, which
+       String#== asks before it calls the operand's ==; the probe calls
+       nothing, so a #to_str this bridge cannot call still answers it) */
+    if (!c->scopes[mi].reachable || c->scopes[mi].yields || def < 0) {
+      buf_printf(b, "    case %d: if (!p) return sp_box_bool(1); *found = 0; return sp_box_nil();\n", k);
+      continue;
+    }
     if (comp_class_is_module(c, &c->classes[def])) def = k;
     char self[160];
     snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
-    buf_printf(b, "    case %d: { sp_RbVal r = ", k);
+    buf_printf(b, "    case %d: { if (!p) return sp_box_bool(1); sp_RbVal r = ", k);
     emit_zero_arg_boxed_call(c, mi, self, b);
     buf_puts(b, "; SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
   }

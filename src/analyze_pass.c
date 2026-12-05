@@ -10516,14 +10516,14 @@ static int value_leaves(Compiler *c, int n, int *out, int nout, int cap) {
 
 /* The values method scope `mi` answers: its body's, and each `return`'s.
    The walks that follow a call into its callee ask this once per call they
-   follow, so the returns come from the scope's own chain (comp_sret_first,
+   follow, so the returns come from the scope's own chain (comp_ret_first,
    in node order as the scan was) once scope shape is fixed, instead of a
    scan of every ReturnNode of the program per question. */
 static int method_value_leaves_ex(Compiler *c, int mi, int *out, int cap, int opts) {
   Scope *m = &c->scopes[mi];
   int n = m->body >= 0 ? value_leaves_ex(c, m->body, out, 0, cap, opts) : (opts & VL_NIL) ? 0 : -1;
   if (comp_scope_index_is_frozen()) {
-    for (int r = comp_sret_first(c, mi); r >= 0 && n >= 0; r = comp_sret_next(c, r))
+    for (int r = comp_ret_first(c, mi); r >= 0 && n >= 0; r = comp_ret_next(c, r))
       n = value_leaves_ex(c, r, out, n, cap, opts);
     return n;
   }

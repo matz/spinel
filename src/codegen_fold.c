@@ -8068,8 +8068,7 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
 static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 3 || mi < 0) return 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, q) {
-    if (c->nscope[q] != mi) continue;
+  for (int q = comp_scall_first(c, mi); q >= 0; q = comp_scall_next(c, q)) {
     int r = nt_ref(nt, q, "receiver");
     if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode) {
       const char *rn = nt_str(nt, r, "name");

@@ -1755,10 +1755,6 @@ int is_boolean_class_name(const char *n) {
   return sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass");
 }
 
-int is_array_or_object_class(const char *n) {
-  return sp_streq(n, "Object") || sp_streq(n, "Array");
-}
-
 int is_array_hash_or_object_class(const char *n) {
   return sp_streq(n, "Array") || sp_streq(n, "Hash") || sp_streq(n, "Object");
 }

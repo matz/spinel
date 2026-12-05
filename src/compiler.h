@@ -1644,16 +1644,6 @@ typedef struct {
     int built;
   } kind_ix;
 
-  /* ReturnNode-by-scope chain; see comp_sret_first */
-  struct {
-    int *head;          /* [nscopes] first ReturnNode id in each scope */
-    int *next;          /* [count] next ReturnNode id in the same scope */
-    int nscopes, count;
-    unsigned version;   /* nt_kind_gen(NK_ReturnNode) */
-    unsigned rewrites;
-    int built;
-  } sret;
-
   /* CallNode-by-scope chain; see comp_scall_first */
   struct {
     int *head;          /* [nscopes] first CallNode id in each scope */
@@ -2399,8 +2389,6 @@ int comp_lwrite_next(const Compiler *c, int w);
 int comp_value_dropped(Compiler *c, int n);
 int comp_kind_first(Compiler *c, int kind);
 int comp_kind_next(const Compiler *c, int id);
-int comp_sret_first(Compiler *c, int scope_idx);
-int comp_sret_next(const Compiler *c, int r);
 /* Does a bare-form gets or readline read ARGF's next line (compiler.c, bare_gets_scan)? kernel_self: the call's self
    is known to have Kernel (a send whose target is Kernel's function), which a BasicObject the program names cannot be. */
 int comp_bare_gets_is_argf(Compiler *c, int kernel_self);

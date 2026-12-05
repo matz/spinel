@@ -466,7 +466,6 @@ int is_queue_class_name(const char *n); /* Queue SizedQueue */
 int is_thread_class_name(const char *n); /* Queue SizedQueue Mutex ConditionVariable */
 int is_thread_const_name(const char *n); /* Thread */
 int is_threading_name(const char *n); /* Thread Monitor and is_thread_class_name's */
-int is_array_or_object_class(const char *n); /* Array Object */
 int is_array_hash_or_object_class(const char *n); /* Array Hash Object */
 
 int is_integer_class_name(const char *n); /* Fixnum Integer */

@@ -80,6 +80,31 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   system("git", "-C", dir, "commit", "-q", "-m", "init")
   _, err, st = run_kpi("--root", dir, "--rev", "HEAD")
   ok(st.success?, "--rev HEAD mode passes (#{err})")
+  # Verify C backslash-newline line splicing and function-size edge cases
+  File.binwrite(File.join(dir, "src/codegen_splice.c"),
+                "// continued comment \\\n" \
+                "comp_ntype(c, ignored_comment);\n" \
+                "static void sp_fn(Compiler *c, int x) {\n" \
+                "  const char *s = \"continued string \\\n" \
+                "comp_ntype(c, ignored_string)\";\n" \
+                "  TyKind t = comp_ntype\\\n" \
+                "(c, x);\n" \
+                "  (void)s; (void)t;\n" \
+                "}\n" \
+                "static int\n" \
+                "exact_limit(\n" \
+                "  int a,\n" \
+                "  int b\n" \
+                ")\n" \
+                "{\n" + ("  a += b;\n" * 998) + "}\n" \
+                "static int\n" \
+                "split_big(int a)\n" \
+                "{\n" + ("  a++;\n" * 1000) + "}\n")
+  out, err, st = run_kpi("--root", dir, "--update")
+  ok(st.success?, "--update handles spliced tokens and split signatures (#{err})")
+  base2 = File.binread(File.join(dir, "tools/arch_kpi.baseline"))
+  ok(base2.include?("cg_comp_ntype             1"), "detects spliced call and ignores spliced comment/string")
+  ok(base2.include?("src_big_funcs             1"), "counts split-signature big function and excludes exact 1000-line body")
 end
 
 exit($failed ? 1 : 0)

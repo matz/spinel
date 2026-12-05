@@ -2309,7 +2309,11 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
     if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
     if (repr_slot_read_kind(vk) && !arg_ran_first(node, 0) && !arg_ran_first(vn, 0) &&
         strbuf_var_handle(c, vn, b)) return 1;
+    /* Taking the element's handle (emit_typed_elem_hold -> SP_STR_HDL): not raw
+       bytes held across an enclosing block call (g_one_held), so read live 0xfd bytes. */
+    int sv_oh = g_one_held; g_one_held = 0;
     emit_expr(c, node, b);
+    g_one_held = sv_oh;
     return 0;
   }
   emit_coerce(c, node, et, CO_HOLD, what, b);
@@ -3608,6 +3612,17 @@ const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap) {
 /* The parent map for asking about node, or NULL when node is out of range. */
 const int *codegen_node_parents(Compiler *c, int node) {
   return node >= 0 && node < c->nt->count ? comp_parent_map(c) : NULL;
+}
+/* Is `node` a statement of a block's body, its tail among them? An emitter
+   that inlines the block renders it inside the call that holds its operands
+   across the block, and none of its own is one of those (g_one_held). */
+int node_is_block_stmt(Compiler *c, int node) {
+  const int *par = codegen_node_parents(c, node);
+  if (!par) return 0;
+  int p = par[node];
+  if (p >= 0 && nt_kind(c->nt, p) == NK_StatementsNode) p = par[p];
+  if (p >= 0 && nt_kind(c->nt, p) == NK_BeginNode) p = par[p];
+  return p >= 0 && nt_kind(c->nt, p) == NK_BlockNode;
 }
 /* Emit-side lvalue for a shared-mutable string receiver: lv_<x> for a
    strbuf local, <self>-><iv_x> (or civ_Toplevel_x) for a strbuf ivar.

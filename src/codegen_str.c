@@ -72,11 +72,15 @@ void str_box_handle_tmp(Buf *b, int tmp) {
   str_box_close(b);
 }
 
+/* A read held across a block borrows a snapshot. */
+static const char *str_read_face(void) {
+  return g_one_held ? "sp_strbuf_read_own" : "sp_strbuf_read";
+}
 void str_read_handle(Buf *b, const char *h) {
-  buf_printf(b, "sp_strbuf_read(%s)", h ? h : "NULL");
+  buf_printf(b, "%s(%s)", str_read_face(), h ? h : "NULL");
 }
 void str_read_handle_tmp(Buf *b, int tmp) {
-  buf_printf(b, "sp_strbuf_read(_t%d)", tmp);
+  buf_printf(b, "%s(_t%d)", str_read_face(), tmp);
 }
 /* A new handle around bytes no handle holds: the one place the text of its
    making is written, around the bytes the caller emits between the open
@@ -108,15 +112,19 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   /* (the field's handle off a receiver that is a pure read allocates
      nothing: no temp) */
   int temp = (fd >= 0 && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;
+  /* Boxing into an sp_RbVal takes the String handle via SP_STR_BOX, not raw
+     bytes held across an enclosing block call (g_one_held). */
+  int sv_oh = g_one_held; g_one_held = 0;
   if (temp) buf_printf(b, "({ sp_RbVal _t%d = ", temp);
   buf_puts(b, "SP_STR_BOX(");
   emit_expr(c, v, b);
   buf_puts(b, ")");
   if (temp) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d; })", temp, temp);
+  g_one_held = sv_oh;
   if (fd >= 0) view_pop(c, fd);
 }
 
-void emit_str_form_handle(Compiler *c, int v, Buf *b) {
+static void emit_str_form_handle_in(Compiler *c, int v, Buf *b) {
   if (!arg_ran_first(v, 0) && repr_native_call_handle(c, v)) {
     emit_native_string_handle(c, v, b);
     return;
@@ -124,6 +132,14 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b) {
   if (emit_strbuf_local_write_handle(c, v, b) || str_handle_ran_first(c, v, b)) return;
   if (repr_of(c, v).kind != RK_BOXED && str_handle_slot(c, v, b)) return;
   str_handle_value(c, v, b);
+}
+
+void emit_str_form_handle(Compiler *c, int v, Buf *b) {
+  /* Taking a String handle (not raw bytes held across an enclosing block call)
+     reads live 0xfd bytes so SP_STR_HDL recovers the existing handle. */
+  int sv_oh = g_one_held; g_one_held = 0;
+  emit_str_form_handle_in(c, v, b);
+  g_one_held = sv_oh;
 }
 
 /* Is v an operand whose identity is a String's? */

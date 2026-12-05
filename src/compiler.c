@@ -7748,7 +7748,7 @@ int comp_class_is_module(Compiler *c, const ClassInfo *ci) {
 }
 
 int scope_is_initialize(const Scope *s) {
-  if (s->class_id < 0 || !s->name) return 0;
+  if (s->class_id < 0 || s->is_cmethod || !s->name) return 0;
   const char *u = comp_scope_user_name(s);
   size_t n = strlen(u);
   if (n > 3 && strcmp(u + n - 3, "#pf") == 0) n -= 3;

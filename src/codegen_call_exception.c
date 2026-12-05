@@ -1039,7 +1039,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
         xc = -1;
       }
       int ic = (xc >= 0 && class_is_exc_subclass(c, xc)) ? cplan_hook_target(c, id, xc, "initialize", NULL) : -1;
-      if (xc >= 0 && ic >= 0 && c->scopes[ic].reachable && (!ctor_new_runs(c, xc, ic) || ctor_needs_self_defaults(c, ic, 0))) {
+      if (xc >= 0 && ic >= 0 && c->scopes[ic].reachable && (ctor_site_allocates(c, id, xc, ic) || ctor_needs_self_defaults(c, ic, 0))) {
         /* a default reading the instance runs on the allocated object, as
            the same `.new` does (emit_ctor_alloc_init), and a version the
            constructor does not run on it too */
@@ -1112,7 +1112,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
       int ic = -1;
       if (xc >= 0 && class_is_exc_subclass(c, xc))
         ic = cplan_hook_target(c, id, xc, "initialize", NULL);
-      if (xc >= 0 && ic >= 0 && c->scopes[ic].reachable && (!ctor_new_runs(c, xc, ic) || ctor_needs_self_defaults(c, ic, 1))) {
+      if (xc >= 0 && ic >= 0 && c->scopes[ic].reachable && (ctor_site_allocates(c, id, xc, ic) || ctor_needs_self_defaults(c, ic, 1))) {
         /* a default the message leaves reading the instance runs on the
            allocated object, as for `Cls.new(msg)`, and a version the
            constructor does not run on it too */

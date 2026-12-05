@@ -465,7 +465,8 @@ const char *vis_word_call(const NodeTable *nt, int id, int *skip);
    CT_REACH, CT_CAPTURE or CT_IMPLIED ask, or a name the call does not call
    itself. */
 typedef enum { ML_METHOD, ML_ENTRY, ML_NONE, ML_OBJECT, ML_TABLE, ML_SINGLETON, ML_ATTR, ML_BUILTIN } MlKind;
-/* why the table answers: no window, or an unplaced capture (UNPLACED); the
+/* why the table answers: no window, an unplaced capture, or a hook none
+   beside a def the record does not place (UNPLACED); the
    chain moves inside the window (MOVES); two or more versions, or a window
    with no version, and no entry (MANY); a version the plan cannot map
    (UNMAPPED); the record says no version while the table answers one,
@@ -483,8 +484,11 @@ typedef enum { ML_METHOD, ML_ENTRY, ML_NONE, ML_OBJECT, ML_TABLE, ML_SINGLETON, 
    hold no method scope of (an accessor's), asked only under CT_REACH, the
    record proves the call runs before every version of it
    (ct_before_versions). Any other why on an ML_NONE (0, or UNASKED from
-   cplan_hook_target) is a none the tables give */
-typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE, MLW_NEVER, MLW_UNASKED, MLW_ACCESSOR, MLW_RECORD, MLW_VIS, MLW_UNDEF } MlWhy;
+   cplan_hook_target) is a none the tables give. HELD, on cplan_hook_target's
+   ML_TABLE with no method: the tables hold none for the class, but its
+   constant is also written with a value (const_writes_hold_value), the
+   class at run time, whose method they need not hold */
+typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE, MLW_NEVER, MLW_UNASKED, MLW_ACCESSOR, MLW_RECORD, MLW_VIS, MLW_UNDEF, MLW_HELD } MlWhy;
 /* unsure: the answer is one for a body the fixpoint has not reached yet,
    which asked no entry; the plan keeps no memo of it (ct_version) */
 typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
@@ -960,7 +964,11 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    static construction site asks it, so the site's arity, arguments, block
    and call name one method; the arms of a `new` on a Class value, and its
    block decisions, ask cplan_new_arm_initialize, which may answer the
-   table's for a class no run of the site can build. A reader whose
+   table's for a class no run of the site can build. A none is ML_NONE
+   only where the class's constant holds nothing else, else ML_TABLE
+   (MLW_HELD), and where no class of its chain defines the name in a body
+   the record does not place, else ML_TABLE (MLW_UNPLACED): -1 still, as
+   no answer of the tables proves BasicObject's runs. A reader whose
    receiver is a self in a class method asks with id -1, the table's
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */
@@ -971,13 +979,20 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
    which version has run, as a call's do; -1 where no call asked one, and
    the hook keeps the table's method */
 int cplan_hook_entry(const Compiler *c, int ci, const char *name, int ar);
-/* Does class ci's initialize, defined more than once in the class that
-   holds it, have versions the record leaves to the run, with an entry the
-   calls of `new` asked over them, which the constructor
-   cannot call: the initialize takes optional parameters, whose defaults are
-   each version's own and which the constructor's fixed parameters cannot
-   leave out (cplan_hook_target keeps the table's there)? */
-int cplan_init_entry_unfit(Compiler *c, int ci);
+/* How construction id of class ci runs initm, the initialize the plan
+   binds it (cplan_hook_target, or cplan_new_arm_initialize for an arm of
+   a `new` on a Class value): CTOR_NEW, by the class's constructor
+   sp_<ci>_new (emit_class_new), which runs the one the plan answers with
+   no site (the table's, or the version entry of the constructor's
+   count); CTOR_ALLOC, on an object the construction allocates itself,
+   where it binds another version or entry; CTOR_BASIC, on that object
+   with no initialize of the program's run (initm -1), where the
+   constructor runs one; CTOR_REFUSE, where the plan has no answer: the
+   table's, unproved, of an initialize whose versions the constructor
+   cannot stand for (optional parameters, defined more than once), which a
+   construction no entry was made for binds. */
+typedef enum { CTOR_NEW, CTOR_ALLOC, CTOR_BASIC, CTOR_REFUSE } CtorRun;
+CtorRun cplan_ctor_run(Compiler *c, int id, int ci, int initm);
 /* The initialize the arm for class ci of a `new` on a Class value (call
    id) runs: the site's (cplan_hook_target), else the table's where ci
    is opened at no statement the call may run at (its window): no run
@@ -1013,6 +1028,13 @@ int cplan_raise_initialize(Compiler *c, int id);
    an exception class at run time (not a constant naming one)? Its arm for
    each exception class runs cplan_new_arm_initialize's initialize. */
 int cplan_raise_class_value(Compiler *c, int id);
+/* Is call id an explicit call of initialize (`o.initialize`, the
+   `o.send(:initialize)` desugared to it, a bare `initialize` in an
+   instance method) that binds — or on a boxed receiver, may reach — an
+   initialize of the program's compiled as a constructor body, with no
+   value to answer (repr_method_ret_ty TY_VOID), and that neither its
+   visibility nor its parameter arity refuses? */
+int cplan_init_call_void(Compiler *c, int id);
 /* The to_ary of the program's through which a value of type t converts
    where node `at` takes it apart (the implied to_ary call a row makes on
    operand op: a multiple assignment's value, the element a nested target

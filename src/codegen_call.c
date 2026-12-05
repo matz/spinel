@@ -183,7 +183,7 @@ int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *
      the plan answers here instead (cplan_hook_target) that does not
      yield takes the proc as a plain construction does; one that yields
      runs by its own clone on the proc (ctor_alloc_init). */
-  if (!ctor_new_runs(c, ci, initm)) {
+  if (ctor_site_allocates(c, id, ci, initm)) {
     if (initm < 0 || !c->scopes[initm].yields) return 0;
     if (by_sblk || nt_kind(c->nt, blk) != NK_BlockArgumentNode || scope_proc_form_of(c, initm) < 0) initm = cplan_hook_target(c, -1, ci, "initialize", NULL);
     else { emit_ctor_alloc_init(c, ci, initm, nt_ref(c->nt, id, "arguments"), id, rtid, b); return 1; }
@@ -332,7 +332,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      below. A version the constructor does not run is spliced on the bare
      allocation: sp_X_new would run the other one. */
   buf_printf(b, "sp_%s %s_t%d = ", c->classes[ci].c_name, is_val ? "" : "*", st);
-  if (!ctor_new_runs(c, ci, mi)) emit_obj_alloc_expr(c, ci, rtid, b);
+  if (ctor_site_allocates(c, id, ci, mi)) emit_obj_alloc_expr(c, ci, rtid, b);
   else {
     buf_printf(b, "sp_%s_new%s(", c->classes[ci].c_name, ctor_init_proc_form(c, ci) >= 0 ? "_noinit" : "");
     const char *lead = emit_ctor_rt_arg(c, ci, rtid, b);
@@ -13116,10 +13116,36 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
   return 1;
 }
 
-static int emit_new_arity_check(Compiler *c, int initm, int argc,
-                                const int *argv, Buf *pre) {
+static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b);
+/* The ArgumentError a construction `new` (call id of class ci) raises
+   for the count its initialize, as the plan binds it (cplan_hook_target),
+   does not take: written into pre after the arguments run; 0 where none
+   is raised. */
+static int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre) {
   const NodeTable *nt = c->nt;
-  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 0;
+  MethodLookup iml = { .def_class = -1 };
+  int initm = cplan_hook_target(c, id, ci, "initialize", &iml);
+  /* (BasicObject's initialize, the plan's ML_NONE, takes no argument in any
+     form: a splat's elements or keywords, counted as they run,
+     emit_no_param_arity; the construction then passes it none. An answer
+     the tables give unproved, as for a class whose constant also holds a
+     value (MLW_HELD) or whose chain defines initialize where the record
+     cannot place it (MLW_UNPLACED), checks nothing here) */
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
+    if (iml.kind != ML_NONE) return 0;
+    Buf ab; memset(&ab, 0, sizeof ab);
+    int r = emit_no_param_arity(c, argv, argc, 0, &ab);
+    if (!r) {
+      free(ab.p);
+      unsupported_feature(c, id, "construction with an anonymous splat outside a rest method");
+    }
+    if (ab.p) {
+      emit_indent(pre, g_indent);
+      buf_printf(pre, "%s;\n", ab.p);
+    }
+    free(ab.p);
+    return r;
+  }
   int lo, hi;
   if (!class_new_pos_arity(c, initm, &lo, &hi)) return 0;
   if (argc >= lo && argc <= hi) return 0;
@@ -13789,12 +13815,63 @@ static void ctor_init_call(Compiler *c, int cid, int initm, int t, const char *a
   /* These paths bypass the constructor wrapper, which freezes a Data. */
   if (c->classes[cid].is_data) buf_printf(b, "sp_gc_freeze(_t%d); ", t);
 }
-/* Does class cid's constructor sp_<cid>_new (emit_class_new) run
-   initialize initm? It runs the one the call plan answers with no site,
-   the method table's; a `new` the plan answers another version for
-   allocates the object and runs that one (emit_ctor_alloc_init) */
-int ctor_new_runs(Compiler *c, int cid, int initm) {
-  return initm == cplan_hook_target(c, -1, cid, "initialize", NULL);
+/* Does construction id of class ci allocate the object and run initm on
+   it itself (emit_ctor_alloc_init), as the plan answers (cplan_ctor_run:
+   CTOR_ALLOC, or CTOR_BASIC for none), where for CTOR_NEW it calls the
+   class's constructor sp_<ci>_new? */
+int ctor_site_allocates(Compiler *c, int id, int ci, int initm) {
+  switch (cplan_ctor_run(c, id, ci, initm)) {
+  case CTOR_NEW:
+    return 0;
+  case CTOR_ALLOC:
+  case CTOR_BASIC:
+    return 1;
+  case CTOR_REFUSE:
+    unsupported_feature(c, id, "a construction of a class whose initialize takes optional parameters and is redefined "
+                               "(a later `def initialize`), where the construction may run before or after the "
+                               "redefinition: the constructor would run the last definition; give the definitions the "
+                               "same parameters with no defaults");
+  }
+  return 1;
+}
+
+/* A construction of class ci at site id, its arguments argsn, that
+   allocates (ctor_site_allocates) for the site's plan (CTOR_ALLOC for a
+   different initialize of the program's, or CTOR_BASIC for none): the
+   allocation and that initialize, into b (rtid: the class the object is
+   built for); 0, with nothing spelled, where the constructor runs it
+   (CTOR_NEW) */
+int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rtid, Buf *b) {
+  int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
+  if (!ctor_site_allocates(c, id, ci, initm)) return 0;
+  if (initm < 0 && c->classes[ci].is_struct) {
+    int argc = 0; const int *argv = call_args(c->nt, id, &argc);
+    return emit_struct_new_call(c, id, ci, argc, argv, b);
+  }
+  if (initm < 0 && class_is_exc_subclass(c, ci)) {
+    int argc = 0; const int *argv = call_args(c->nt, id, &argc);
+    emit_exc_new_no_init(c, id, ci, argc, argv, b);
+    return 1;
+  }
+  if (initm < 0 && argsn >= 0) {
+    int argc = 0; const int *argv = nt_arr(c->nt, argsn, "arguments", &argc);
+    if (argc > 0) {
+      Buf apre = {0};
+      CgPre sv_pre = cg_pre_enter(&apre, 0);
+      emit_new_arity_check(c, id, ci, argc, argv, &apre);
+      cg_pre_leave(sv_pre);
+      if (apre.p && apre.len) {
+        buf_printf(b, "({ %s", apre.p);
+        emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
+        buf_puts(b, "; })");
+        free(apre.p);
+        return 1;
+      }
+      free(apre.p);
+    }
+  }
+  emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
+  return 1;
 }
 
 /* The `case` of a `k.new(...)` dispatch arm for class `ci`: construct with
@@ -13805,16 +13882,16 @@ int ctor_new_runs(Compiler *c, int cid, int initm) {
    (emit_ctor_rt_arg). */
 /* The nil bytes a Struct arm sets for the arguments it was given that turn
    out nil (`k.new("x", nil)`), statements on `_s` (emit_ctor_arm_case) */
-void emit_ctor_arm_case(Compiler *c, int ci, int initm, int rt2, int self_t, const char *pre,
+void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int self_t, const char *pre,
                                const char *args, int given, const char *rtid, Buf *b) {
   const char *cn = c->classes[ci].c_name;
-  /* A version the constructor does not run (ctor_new_runs: the site's plan
+  /* A version the constructor does not run (ctor_site_allocates: the site's plan
      answers none, or another one) runs on the object allocated here, as
      emit_ctor_alloc_init runs it; a Struct's none is its members
      constructor (emit_struct_members_ctor_name). */
   int members = initm < 0 && c->classes[ci].is_struct;
   Buf apre; memset(&apre, 0, sizeof apre);
-  if (self_t < 0 && !members && !ctor_new_runs(c, ci, initm)) {
+  if (self_t < 0 && !members && ctor_site_allocates(c, id, ci, initm)) {
     if (pre) buf_puts(&apre, pre);
     self_t = ctor_alloc_decl(c, ci, rtid, &apre);
     pre = apre.p;
@@ -15020,7 +15097,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
     g_nren = pd_base;
     g_pre = sv_pre;
     if (ctor_init_takes_block(c, initm)) buf_puts(&ab, is->nparams > 0 ? ", NULL" : "NULL");
-    emit_ctor_arm_case(c, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, b);
+    emit_ctor_arm_case(c, id, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, b);
     free(pdpre.p); free(ab.p);
   }
   ctor_arity_emit(&aerr, b);
@@ -15317,7 +15394,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
       /* (an initialize the constructor runs and the site does not: the
          object alone) */
       Buf obj; memset(&obj, 0, sizeof obj);
-      if (ctor_new_runs(c, ci, -1)) {
+      if (!ctor_site_allocates(c, id, ci, -1)) {
         buf_printf(&obj, "sp_%s_new(", c->classes[ci].c_name);
         emit_ctor_rt_arg(c, ci, rtid, &obj);
         buf_puts(&obj, ")");
@@ -15406,7 +15483,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     }
     /* a default reading the instance runs on the allocated object, and so
        does a version the constructor does not run */
-    if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
+    if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
       g_pre = sv_pre;
       buf_printf(b, "case %d: { %s _t%d=", ci, apre.p ? apre.p : "", rt2);
       buf_printf(b, c->classes[ci].is_value_type ? "sp_box_vobj_%s(" : "sp_box_obj(",
@@ -15634,6 +15711,12 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
   int argc = 0; if (argsn >= 0) nt_arr(nt, argsn, "arguments", &argc);
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
     Scope *s = comp_scope_of(c, id);
+    /* (both spellings below call the constructor, which runs the plan's
+       answer with no site: one this construction's plan answers another
+       initialize for, or none, it has no arguments node to bind it with) */
+    if (ctor_site_allocates(c, id, ci, cplan_hook_target(c, id, ci, "initialize", NULL)))
+      unsupported_feature(c, id, "bare super in `self.new` where the construction runs another initialize than the "
+                                 "class's constructor: spell the arguments, `super(*a, **k, &b)`");
     /* A pure forwarder -- `def self.new(*a, **k, &blk) ... super end` -- means
        exactly what `super(*a, **k, &blk)` means, and that spelling already
        compiles. Fill the constructor from the rest array and the keyword-rest
@@ -15704,6 +15787,8 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
     buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), %s)", am, default_value_from_compiler(c, ty_object(ci)));
     return;
   }
+  /* (a version the constructor does not run: on the allocated object) */
+  if (emit_ctor_site_alloc(c, id, ci, argsn, rtid, b)) return;
   if (initm >= 0 && ctor_needs_self_defaults(c, initm, sp_unknown_argc ? 0 : argc)) {
     emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
     return;
@@ -15911,6 +15996,87 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b) {
   else if (oint_kind(cls->ivar_types[a])) emit_unbox_text(c, cls->ivar_types[a], gv, b);
   else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_text_h(c, ivt, repr_ivar_is_handle(ivt), gv, b); }
 }
+/* Argument arg run for its effect into b as a statement (then `inc`,
+   when not NULL). The setup lines its emission hoists (g_pre) go into b
+   too, just ahead of it: the arguments run in their order, as CRuby runs
+   them. */
+static void emit_arg_effect_stmt(Compiler *c, int arg, const char *inc, Buf *b) {
+  Buf vb, *sv = g_pre;
+  memset(&vb, 0, sizeof vb);
+  g_pre = b;
+  emit_boxed(c, arg, &vb);
+  g_pre = sv;
+  buf_printf(b, "(void)(%s); %s", vb.p ? vb.p : "0", inc ? inc : "");
+  free(vb.p);
+}
+/* The arguments argv of a call into a callee that takes none of them
+   (BasicObject's initialize, a keyword_init Struct's positionals), run in
+   order into b as statements, then CRuby's ArgumentError for the count
+   they pass: each splat's elements (any explicit operand boxed through
+   sp_splat_to_array when !always), and keywords one Hash where they hold
+   a key, a `**` spread's counted as it runs. With always, raised whatever
+   the count; else for a count past none. 0, emitting nothing, where an
+   anonymous splat has no enclosing rest (splat_operand_ok) and !always. b
+   is a statement context: what an argument's emission hoists goes into it
+   just before that argument, so a keyword Hash built ahead of the call
+   no longer runs before the positionals. */
+static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int always, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int dyn = 0;
+  for (int e2 = 0; e2 < argc; e2++) {
+    int ak = nt_kind(nt, argv[e2]);
+    if (ak == NK_SplatNode) {
+      int op = nt_ref(nt, argv[e2], "expression");
+      if (op < 0 ? !splat_operand_ok(c, argv[e2])
+                 : always && splat_literal_elements(nt, op, NULL) < 0 && !splat_operand_ok(c, op)) {
+        dyn = -1;
+        break;
+      }
+      dyn = 1;
+    }
+    else if (ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2])) dyn = 1;
+  }
+  if (dyn < 0 && !always) return 0;
+  if (dyn <= 0) {
+    for (int e2 = 0; e2 < argc; e2++) emit_arg_effect_stmt(c, argv[e2], NULL, b);
+    if (!argc && !always) return 1;
+    char am[128];
+    arity_message(am, sizeof am, argc, 0, 0, NULL);
+    buf_puts(b, "sp_raise_cls(\"ArgumentError\", ");
+    emit_str_literal(b, am);
+    buf_puts(b, ")");
+    return 1;
+  }
+  int tg = ++g_tmp;
+  char inc[32]; snprintf(inc, sizeof inc, "_t%d++; ", tg);
+  buf_printf(b, "sp_int _t%d = 0; ", tg);
+  for (int e2 = 0; e2 < argc; e2++) {
+    int ak = nt_kind(nt, argv[e2]);
+    if (ak != NK_SplatNode && !(ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2]))) {
+      emit_arg_effect_stmt(c, argv[e2], inc, b);
+      continue;
+    }
+    int op = ak == NK_SplatNode ? nt_ref(nt, argv[e2], "expression") : -1;
+    const int *lel = NULL;
+    int nl = ak == NK_SplatNode ? splat_literal_elements(nt, op, &lel) : -1;
+    for (int e = 0; e < nl; e++) emit_arg_effect_stmt(c, lel[e], inc, b);
+    if (nl >= 0) continue;
+    /* (a spread counted as it runs: its hoisted setup goes ahead of it in b too) */
+    Buf kb, *sv = g_pre;
+    memset(&kb, 0, sizeof kb);
+    g_pre = b;
+    if (ak == NK_SplatNode) emit_splat_operand_array(c, op >= 0 ? op : argv[e2], &kb);
+    int kw = ak != NK_SplatNode && emit_kwh_spread_arg(c, argv[e2], &kb);
+    g_pre = sv;
+    if (ak == NK_SplatNode) buf_printf(b, "_t%d += sp_PolyArray_length(%s); ", tg, kb.p ? kb.p : "");
+    else if (kw) buf_printf(b, "_t%d += sp_poly_length(%s) > 0; ", tg, kb.p);
+    free(kb.p);
+  }
+  char gv[32]; snprintf(gv, sizeof gv, "_t%d", tg);
+  if (always) emit_arity_raise(b, gv, 0, 0, NULL);
+  else emit_arity_check(b, gv, 0, 0, NULL);
+  return 1;
+}
 /* What a Data or Struct construction `ci.new(argv)` answers before its
    members bind, where its generated constructor builds it (`kwh` its sole
    keyword hash, or -1 when it has none or a keyword_init: false Struct
@@ -15941,62 +16107,8 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
        passes: keywords are one Hash when they hold a key (`S.new(1,
        **nil)` is given 1). With a `**` among them it is counted as they
        run. */
-    int dyn = 0;
-    for (int e2 = 0; e2 < argc; e2++) {
-      int ak = nt_kind(nt, argv[e2]);
-      if (ak == NK_SplatNode) {
-        int op = nt_ref(nt, argv[e2], "expression");
-        if (splat_literal_elements(nt, op, NULL) < 0 && !splat_operand_ok(c, op >= 0 ? op : argv[e2])) {
-          dyn = -1;
-          break;
-        }
-        dyn = 1;
-      }
-      else if (ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2])) dyn = 1;
-    }
     buf_puts(b, "({ ");
-    if (dyn <= 0) {
-      for (int e2 = 0; e2 < argc; e2++) {
-        buf_puts(b, "(void)("); emit_boxed(c, argv[e2], b); buf_puts(b, "); ");
-      }
-      char am[128];
-      arity_message(am, sizeof am, argc, 0, 0, NULL);
-      buf_puts(b, "sp_raise_cls(\"ArgumentError\", ");
-      emit_str_literal(b, am);
-      buf_puts(b, ")");
-    }
-    else {
-      int tg = ++g_tmp;
-      buf_printf(b, "sp_int _t%d = 0; ", tg);
-      for (int e2 = 0; e2 < argc; e2++) {
-        int ak = nt_kind(nt, argv[e2]);
-        if (ak == NK_SplatNode) {
-          int op = nt_ref(nt, argv[e2], "expression");
-          const int *lel = NULL;
-          int nl = splat_literal_elements(nt, op, &lel);
-          for (int e = 0; e < nl; e++) {
-            buf_puts(b, "(void)("); emit_boxed(c, lel[e], b);
-            buf_printf(b, "); _t%d++; ", tg);
-          }
-          if (nl >= 0) continue;
-          buf_printf(b, "_t%d += sp_PolyArray_length(", tg);
-          emit_splat_operand_array(c, op >= 0 ? op : argv[e2], b);
-          buf_puts(b, "); ");
-        }
-        else if (ak == NK_KeywordHashNode && kwh_only_spreads(nt, argv[e2])) {
-          Buf kb; memset(&kb, 0, sizeof kb);
-          if (emit_kwh_spread_arg(c, argv[e2], &kb))
-            buf_printf(b, "_t%d += sp_poly_length(%s) > 0; ", tg, kb.p);
-          free(kb.p);
-        }
-        else {
-          buf_puts(b, "(void)("); emit_boxed(c, argv[e2], b);
-          buf_printf(b, "); _t%d++; ", tg);
-        }
-      }
-      char gv[32]; snprintf(gv, sizeof gv, "_t%d", tg);
-      emit_arity_raise(b, gv, 0, 0, NULL);
-    }
+    emit_no_param_arity(c, argv, argc, 1, b);
     buf_printf(b, "; (sp_%s *)0; })", cls->c_name);
     return 1;
   }
@@ -16446,7 +16558,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
       /* a default reading the instance runs on the allocated object, as a
          class's does: in the call it read the caller's self; and a version
          the constructor does not run is called on the allocated object */
-      if (!ctor_new_runs(c, ci, scust) || ctor_needs_self_defaults_argv(c, scust, argv, argc)) {
+      if (ctor_site_allocates(c, id, ci, scust) || ctor_needs_self_defaults_argv(c, scust, argv, argc)) {
         emit_ctor_alloc_init(c, ci, scust, nt_ref(nt, id, "arguments"), id, NULL, b);
         return 1;
       }
@@ -17430,34 +17542,40 @@ static int dproc_self_is_ident(const char *e) {
     if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
   return 1;
 }
+/* A local statically holding one class constant dispatches like the
+   constant itself (`k = Klass; k.new(...)`), boxed to match the poly type
+   of a class-variable construction (#2653). */
+static int emit_static_local_new_call(Compiler *c, int id, int ci, int recv, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  char rcb[256]; const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
+  if (emit_native_ctor(c, id, ci, argc, argv, b)) return 1;
+  if (ci < 0 || c->classes[ci].is_struct) return 0;
+  int is_val = comp_ty_value_obj(c, ty_object(ci));
+  int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
+  if (!comp_class_is_module(c, &c->classes[ci]) && !class_is_exc_subclass(c, ci))
+    emit_new_arity_check(c, id, ci, argc, argv, g_pre);
+  if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
+    buf_printf(b, is_val ? "sp_box_vobj_%s(" : "sp_box_obj(", c->classes[ci].c_name);
+    emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
+    if (is_val) buf_puts(b, ")");
+    else { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
+    return 1;
+  }
+  if (is_val) buf_printf(b, "sp_box_vobj_%s(sp_%s_new(", c->classes[ci].c_name, c->classes[ci].c_name);
+  else buf_printf(b, "sp_box_obj(sp_%s_new(", c->classes[ci].c_name);
+  emit_ctor_new_args(c, id, ci, initm, rcls, b);
+  if (is_val) buf_puts(b, "))");
+  else { buf_puts(b, "), "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
+  return 1;
+}
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
   if (!(recv >= 0 && (is_hash_constructor(name)))) return 0;
   NodeKind rk = nt_kind(nt, recv);
   /* a local statically holding one class constant dispatches like the
      constant itself (k = Klass; k.new(...)) */
-  if (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) {
-    int ci = class_var_static_ci(c, recv);
-    char rcb[256]; const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
-    if (emit_native_ctor(c, id, ci, argc, argv, b)) { *out = 1; return 1; }
-    if (ci >= 0 && !c->classes[ci].is_struct) {
-      /* the .new result is typed poly (a class-var receiver dispatches
-         dynamically), so box the concrete constructor result to match (#2653) */
-      int is_val = comp_ty_value_obj(c, ty_object(ci));
-      int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-      if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
-        buf_printf(b, is_val ? "sp_box_vobj_%s(" : "sp_box_obj(", c->classes[ci].c_name);
-        emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
-        if (is_val) buf_puts(b, ")");
-        else { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
-        { *out = 1; return 1; }
-      }
-      if (is_val) buf_printf(b, "sp_box_vobj_%s(sp_%s_new(", c->classes[ci].c_name, c->classes[ci].c_name);
-      else buf_printf(b, "sp_box_obj(sp_%s_new(", c->classes[ci].c_name);
-      emit_ctor_new_args(c, id, ci, initm, rcls, b);
-      if (is_val) buf_puts(b, "))");
-      else { buf_puts(b, "), "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
-      { *out = 1; return 1; }
-    }
+  if (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0 &&
+      emit_static_local_new_call(c, id, class_var_static_ci(c, recv), recv, argc, argv, b)) {
+    *out = 1; return 1;
   }
   if (nt_is_const_ref_kind(rk) ||
       (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) ||
@@ -17487,7 +17605,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a yielding initialize takes this site's block the way any class's does */
         if (initm >= 0 && c->scopes[initm].yields && nt_ref(nt, id, "block") >= 0 &&
             (emit_ctor_yield_inline(c, id, ci, NULL, b) || emit_ctor_new_with_proc(c, id, ci, NULL, b))) { *out = 1; return 1; }
-        if (initm >= 0 && (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc))) {
+        if (initm >= 0 && (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc))) {
           /* a default reading the instance runs on the allocated object, and
              a version the constructor does not run on it too */
           emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, NULL, b);
@@ -17562,10 +17680,10 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* Extra/missing positional args to a fixed-arity initialize raise
          ArgumentError at the .new site, as in MRI; the check emits the raise
          into the prelude and the (dead) construction below keeps the type. */
-      emit_new_arity_check(c, initm, argc, argv, g_pre);
+      emit_new_arity_check(c, id, ci, argc, argv, g_pre);
       /* a default reading the instance runs on the allocated object, and a
          version the constructor does not run on it too */
-      if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
+      if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
         emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
         { *out = 1; return 1; }
       }

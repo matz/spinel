@@ -12349,6 +12349,11 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     int wimi = cplan_hook_target(c, -1, (int)(sc - c->classes), "initialize", NULL);
     if (wimi >= 0 && c->scopes[wimi].reachable) {
+      /* (the copy is built by the constructor alone: a version it does not
+         run, where the call's plan binds one, is not built here) */
+      if (ctor_site_allocates(c, id, (int)(sc - c->classes), cplan_hook_target(c, id, (int)(sc - c->classes), "initialize", NULL)))
+        unsupported_feature(c, id, "Data#with on a Data whose initialize is defined more than once, where the copy would "
+                                   "run another definition than the constructor runs");
       emit_data_with_init(c, id, recv, sc, wimi, wkwh, b);
       { *out = 1; return 1; }
     }

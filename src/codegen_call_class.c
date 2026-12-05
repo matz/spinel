@@ -3578,7 +3578,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
   free(selftxt);
   emit_ctor_block_slot(c, id, initm, np > 0 ? ", " : "", &ab);
   g_arm_member_fills = afill.p;
-  emit_ctor_arm_case(c, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is || kw_ctor ? -1 : argc, rtid, b);
+  emit_ctor_arm_case(c, id, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is || kw_ctor ? -1 : argc, rtid, b);
   g_arm_member_fills = NULL;
   free(pdpre.p); free(ab.p); free(afill.p);
 }
@@ -3775,7 +3775,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
          two anon struct classes (so no single one resolves) with an EMPTY
          switch: the call answered nil and the next write through it took the
          nil box's cls_id 0 as a real class (#4048). */
-      if (c->classes[ci].is_struct && (initm < 0 || ctor_new_runs(c, ci, initm))) {
+      if (c->classes[ci].is_struct && (initm < 0 || !ctor_site_allocates(c, id, ci, initm))) {
         int nmem = c->classes[ci].nmembers;
         Buf fills; memset(&fills, 0, sizeof fills);
         struct_nil_fill_stmts(c, ci, 0, "_s->", &fills);
@@ -3804,7 +3804,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
          one that raises (or is refused) stopped the call for all of them */
       Buf apre; memset(&apre, 0, sizeof apre);
       Buf *sv_pre = g_pre; g_pre = &apre;
-      if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
+      if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
         Buf av; memset(&av, 0, sizeof av);
         buf_printf(&av, c->classes[ci].is_value_type ? "sp_box_vobj_%s(" : "sp_box_obj(",
                    c->classes[ci].c_name);
@@ -3959,7 +3959,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
            form above */
         Buf apre = {0}, av = {0};
         Buf *sv_pre = g_pre; g_pre = &apre;
-        if (!ctor_new_runs(c, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
+        if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults(c, initm, 0)) {
           buf_printf(&av, c->classes[ci].is_value_type ? "sp_box_vobj_%s(" : "sp_box_obj(",
                      c->classes[ci].c_name);
           emit_ctor_alloc_init(c, ci, initm, -1, id, rtid, &av);
@@ -4106,7 +4106,8 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     char rid[528];
     const char *rtid = ctor_rt_id(sc.p, rid, sizeof rid);
     /* (a yielding initialize takes the block as `C.new` hands it) */
-    if (emit_ctor_yield_inline(c, id, cid, rtid, b) || emit_ctor_new_with_proc(c, id, cid, rtid, b)) { free(sc.p); return 1; }
+    if (emit_ctor_yield_inline(c, id, cid, rtid, b) || emit_ctor_new_with_proc(c, id, cid, rtid, b) ||
+        emit_ctor_site_alloc(c, id, cid, nt_ref(nt, id, "arguments"), rtid, b)) { free(sc.p); return 1; }
     buf_printf(b, "sp_%s_new(", c->classes[cid].c_name);
     const char *lead = emit_ctor_rt_arg(c, cid, rtid, b);
     free(sc.p);
@@ -4134,7 +4135,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (class_is_exc_subclass(c, ci)) {
         int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
         /* (a version the constructor does not run: on the allocated object) */
-        if (initm >= 0 && !ctor_new_runs(c, ci, initm)) {
+        if (initm >= 0 && ctor_site_allocates(c, id, ci, initm)) {
           emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, NULL, b);
           return 1;
         }
@@ -4204,10 +4205,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
            with too few arguments (a plain `Reg.new` never came this way). */
         if (emit_or_take_back(c, id, b, emit_class_new_call)) return 1;
         int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-        if (initm >= 0 && !ctor_new_runs(c, ci, initm)) {
-          emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
-          return 1;
-        }
+        if (emit_ctor_site_alloc(c, id, ci, nt_ref(nt, id, "arguments"), rcls, b)) return 1;
         buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
         const char *lead = emit_ctor_rt_arg(c, ci, rcls, b);
         if (initm >= 0) emit_args_filled(c, initm, nt_ref(nt, id, "arguments"), lead, b);
@@ -6754,8 +6752,9 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                     continue;
                   }
                   int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
+                  int ik_site = cplan_hook_target(c, id, k, "initialize", NULL);
                   char amsg[512];
-                  if (ik >= 0 && call_static_arity_error(c, &c->scopes[ik], dargc, dargv, amsg, sizeof amsg)) {
+                  if (ik_site >= 0 && call_static_arity_error(c, &c->scopes[ik_site], dargc, dargv, amsg, sizeof amsg)) {
                     buf_printf(b, "%s == %d ? (sp_raise_cls(\"ArgumentError\", ", skey, k);
                     buf_puts(b, "\"");
                     emit_c_escaped_n(b, amsg, strlen(amsg));
@@ -6764,10 +6763,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                     continue;
                   }
                   buf_printf(b, "%s == %d ? (sp_%s *)", skey, k, ncls->c_name);
-                  emit_ctor_alloc_init(c, k, ik, nt_ref(nt, id, "arguments"), id, scls, b);
+                  /* (the initialize the site's plan binds, where the constructor's is not it) */
+                  if (!emit_ctor_site_alloc(c, id, k, nt_ref(nt, id, "arguments"), scls, b))
+                    emit_ctor_alloc_init(c, k, ik, nt_ref(nt, id, "arguments"), id, scls, b);
                   buf_puts(b, " : ");
                 }
               }
+              int initm_site = cplan_hook_target(c, id, new_cls, "initialize", NULL);
               char bmsg[512];
               if (!cplan_cmethod_visible(c, id, new_cls, "new")) {
                 int vis = cplan_method_vis(c, id, new_cls, "new", CPV_CMETHOD, NULL);
@@ -6775,12 +6777,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 buf_printf(b, "(sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])), (sp_%s *)NULL)",
                            vis == SP_VIS_PRIVATE ? "private" : "protected", bn ? bn : "?", ncls->c_name);
               }
-              else if (arms && call_static_arity_error(c, &c->scopes[initm], dargc, dargv, bmsg, sizeof bmsg)) {
+              else if (arms && initm_site >= 0 && call_static_arity_error(c, &c->scopes[initm_site], dargc, dargv, bmsg, sizeof bmsg)) {
                 buf_puts(b, "(sp_raise_cls(\"ArgumentError\", \"");
                 emit_c_escaped_n(b, bmsg, strlen(bmsg));
                 buf_printf(b, "\"), (sp_%s *)NULL)", ncls->c_name);
               }
-              else emit_ctor_alloc_init(c, new_cls, initm, nt_ref(nt, id, "arguments"), id, scls, b);
+              else if (!emit_ctor_site_alloc(c, id, new_cls, nt_ref(nt, id, "arguments"), scls, b))
+                emit_ctor_alloc_init(c, new_cls, initm, nt_ref(nt, id, "arguments"), id, scls, b);
               if (arms) buf_puts(b, ")");
               return 1;
             }
@@ -6822,12 +6825,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 continue;
               }
               int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
+              int ik_site = cplan_hook_target(c, id, k, "initialize", NULL);
               /* (a subclass whose initialize cannot take the call's
                  arguments raises CRuby's ArgumentError in its own arm, and any
                  runtime splat/kw check or temp hoisted by emit_args_filled
                  stays inside that arm rather than running ahead of dispatch) */
               char amsg[512];
-              if (ik >= 0 && call_static_arity_error(c, &c->scopes[ik], nargs0, av0, amsg, sizeof amsg)) {
+              if (ik_site >= 0 && call_static_arity_error(c, &c->scopes[ik_site], nargs0, av0, amsg, sizeof amsg)) {
                 buf_printf(b, "%s == %d ? (sp_raise_cls(\"ArgumentError\", ", skey, k);
                 buf_puts(b, "\"");
                 emit_c_escaped_n(b, amsg, strlen(amsg));
@@ -6836,28 +6840,32 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 continue;
               }
               buf_printf(b, "%s == %d ? (sp_%s *)", skey, k, ncls->c_name);
-              if (ik >= 0 && ctor_needs_self_defaults_argv(c, ik, av0, nargs0)) {
-                emit_ctor_alloc_init(c, k, ik, nt_ref(nt, id, "arguments"), id, scls, b);
-              }
-              else {
-                Buf apre, acall;
-                memset(&apre, 0, sizeof apre);
-                memset(&acall, 0, sizeof acall);
-                CgPre sv_pre = cg_pre_enter(&apre, 0);
-                buf_printf(&acall, "sp_%s_new(", c->classes[k].c_name);
-                const char *klead = emit_ctor_rt_arg(c, k, scls, &acall);
-                if (ik >= 0) emit_args_filled(c, ik, nt_ref(nt, id, "arguments"), klead, &acall);
-                /* (an initialize that takes its block as a proc takes it in
-                   each arm, as the static constructor below does) */
-                if (ik >= 0) emit_ctor_block_slot(c, id, ik, c->scopes[ik].nparams > 0 ? ", " : klead, &acall);
-                buf_puts(&acall, ")");
-                cg_pre_leave(sv_pre);
-                if (apre.p && apre.len) buf_printf(b, "({ %s%s; })", apre.p, acall.p);
-                else buf_puts(b, acall.p);
-                free(apre.p); free(acall.p);
+              /* (each arm builds its class as the site's plan binds it) */
+              if (!emit_ctor_site_alloc(c, id, k, nt_ref(nt, id, "arguments"), scls, b)) {
+                if (ik >= 0 && ctor_needs_self_defaults_argv(c, ik, av0, nargs0)) {
+                  emit_ctor_alloc_init(c, k, ik, nt_ref(nt, id, "arguments"), id, scls, b);
+                }
+                else {
+                  Buf apre, acall;
+                  memset(&apre, 0, sizeof apre);
+                  memset(&acall, 0, sizeof acall);
+                  CgPre sv_pre = cg_pre_enter(&apre, 0);
+                  buf_printf(&acall, "sp_%s_new(", c->classes[k].c_name);
+                  const char *klead = emit_ctor_rt_arg(c, k, scls, &acall);
+                  if (ik >= 0) emit_args_filled(c, ik, nt_ref(nt, id, "arguments"), klead, &acall);
+                  /* (an initialize that takes its block as a proc takes it in
+                     each arm, as the static constructor below does) */
+                  if (ik >= 0) emit_ctor_block_slot(c, id, ik, c->scopes[ik].nparams > 0 ? ", " : klead, &acall);
+                  buf_puts(&acall, ")");
+                  cg_pre_leave(sv_pre);
+                  if (apre.p && apre.len) buf_printf(b, "({ %s%s; })", apre.p, acall.p);
+                  else buf_puts(b, acall.p);
+                  free(apre.p); free(acall.p);
+                }
               }
               buf_puts(b, " : ");
             }
+            int initm_site = cplan_hook_target(c, id, new_cls, "initialize", NULL);
             char bmsg[512];
             if (!cplan_cmethod_visible(c, id, new_cls, "new")) {
               int vis = cplan_method_vis(c, id, new_cls, "new", CPV_CMETHOD, NULL);
@@ -6865,10 +6873,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               buf_printf(b, "(sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])), (sp_%s *)NULL))",
                          vis == SP_VIS_PRIVATE ? "private" : "protected", bn ? bn : "?", ncls->c_name);
             }
-            else if (initm >= 0 && call_static_arity_error(c, &c->scopes[initm], nargs0, av0, bmsg, sizeof bmsg)) {
+            else if (initm_site >= 0 && call_static_arity_error(c, &c->scopes[initm_site], nargs0, av0, bmsg, sizeof bmsg)) {
               buf_puts(b, "(sp_raise_cls(\"ArgumentError\", \"");
               emit_c_escaped_n(b, bmsg, strlen(bmsg));
               buf_printf(b, "\"), (sp_%s *)NULL))", ncls->c_name);
+            }
+            else if (emit_ctor_site_alloc(c, id, new_cls, nt_ref(nt, id, "arguments"), scls, b)) {
+              buf_puts(b, ")");
             }
             else {
               Buf apre, acall;
@@ -6888,6 +6899,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             return 1;
           }
         }
+        if (emit_ctor_site_alloc(c, id, new_cls, nt_ref(nt, id, "arguments"), scls, b)) return 1;
         buf_printf(b, "sp_%s_new(", ncls->c_name);
         const char *lead = emit_ctor_rt_arg(c, new_cls, scls, b);
         if (initm >= 0) emit_args_filled(c, initm, nt_ref(nt, id, "arguments"), lead, b);

@@ -539,7 +539,8 @@ typedef struct {
      class's def, or an initialize, the class's own too): 1 + the scope
      that def's method is in the alias's class's ancestry (the owner's own,
      a mixin's copy or a prepend's), whose super the copy's is
-     (cplan_super_target); 0 for none */
+     (cplan_super_target); for a version entry whose else arm supers, 1 +
+     the farthest version, whose super its is (ver_entry_make); 0 for none */
   int super_of;
   /* a yielding method's proc-form clone (make_yield_proc_forms) and the
      method it was cloned from, each 1 + the other's scope; 0 for none. The
@@ -2687,6 +2688,9 @@ int        class_body_self_ci(Compiler *c, int node);   /* the class a class bod
    the class (a version entry's else arm); -1 for none */
 int        record_recv_class(Compiler *c, int node);
 int        const_writes_may_hold_class(Compiler *c, int node); /* ...by its writes alone, no type read (the census ahead of the fixpoint) */
+/* Does the program write constant `key` anywhere with a value it computes
+   (`K = mk` beside `class K`), not a definition of a class of its own? */
+int        const_writes_hold_value(Compiler *c, const char *key);
 int        const_class_value_only(Compiler *c, int node); /* constant slot that may hold a class known only at run time */
 int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *name); /* call's user class method of the name on it */
 /* the builtin reader's arity raise applies */
@@ -3221,7 +3225,7 @@ int method_answers_receiver(Compiler *c, int mi);
 int comp_super_parent(Compiler *c, int class_id, int is_cmethod); /* super in `self.new` is Class#new */
 const char *comp_super_builtin_root(Compiler *c, int cid, int *self);   /* the builtin at the top of class cid's chain ("Array", "Struct", "Object"); *self: cid is that reopening */
 const char *comp_super_bowner(Compiler *c, const Scope *s, const char *uname);   /* the builtin a super in instance method scope s reaches when no program method answers: the call plan's bowner */
-const Scope *comp_super_site(Compiler *c, const Scope *s);   /* the method scope a super in s resolves as: its class starts the parent chain, its def names the method asked for; a copy of an alias (Scope.super_of) is the owner's */
+const Scope *comp_super_site(Compiler *c, const Scope *s);   /* the method scope a super in s resolves as: its class starts the parent chain, its def names the method asked for; a copy of an alias (Scope.super_of) is the owner's, a version entry its farthest version's */
 enum { SUPER_OBJ_SAME = 1, SUPER_OBJ_FALSE, SUPER_OBJ_FROZEN, SUPER_OBJ_SELF, SUPER_OBJ_ROW };
 /* a super (node id) no program ancestor answers that reaches BasicObject's
    or Kernel's ==, equal?, eql?, !, nil?, frozen?, itself or

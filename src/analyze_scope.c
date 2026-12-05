@@ -369,13 +369,28 @@ static int super_modifier_in_expression(const NodeTable *nt, const int *par, int
   return modifier && (parens || ended == VPU_JUMP);
 }
 
+/* Is def node d an instance method's initialize, whose last value `new`
+   drops? */
+static int def_drops_value(Compiler *c, int d) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, d, "receiver") >= 0 || !is_initialize_name(nt_str(nt, d, "name"))) return 0;
+  int si = elab_def_scope_of(c, d);
+  if (si > 0 && si < c->nscopes) return !c->scopes[si].is_cmethod;
+  int body = nt_ref(nt, d, "body");
+  const Scope *sc = body >= 0 ? comp_scope_of(c, body) : NULL;
+  if (sc && sc->def_node == d) return !sc->is_cmethod;
+  return 1;
+}
+
 /* Is node v's value used? A statement list, a branch, a begin and a rescue
    pass it on to whatever holds them (vp_climb). A statement before a list's
    last, a loop body, an ensure clause, a method body and the block of an
    iterator that ignores its block's value throw it away, and so does a
-   defined? or a respond_to? probe that asks about it without running it: a method's own last
-   value is not followed to its callers. */
-static int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
+   defined? or a respond_to? probe that asks about it without running it. A
+   method's own last value is used, as its callers' (not followed to them),
+   except an initialize's, which `new` drops. */
+static int node_value_used_in_body(Compiler *c, const int *par, int v) {
+  const NodeTable *nt = c->nt;
   VpUp up;
   VpUpKind ended = vp_climb(nt, par, v, SUPER_CLIMB, &up);
   if (super_modifier_in_expression(nt, par, v, up.node, ended)) return 1;
@@ -386,11 +401,15 @@ static int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
   case VPU_GAVE_UP:
     return 1;
   case VPU_JUMP:
-    /* `return super` leaves initialize, whose value `new` drops; only a
-       lambda's return hands the value on. */
+    /* `return super` leaves initialize, whose value `new` drops; a
+       lambda's return and another method's hand the value on. */
     for (int q = par[up.parent]; q >= 0; q = par[q]) {
       if (nt_kind(nt, q) == NK_LambdaNode) return 1;
-      if (nt_kind(nt, q) == NK_DefNode) return 0;
+      if (nt_kind(nt, q) == NK_BlockNode && par[q] >= 0 && nt_kind(nt, par[q]) == NK_CallNode) {
+        const char *cn = nt_str(nt, par[q], "name");
+        if (cn && is_lambda_constructor(cn) && nt_ref(nt, par[q], "receiver") < 0) return 1;
+      }
+      if (nt_kind(nt, q) == NK_DefNode) return !def_drops_value(c, q);
     }
     return 0;
   case VPU_ENDED:
@@ -402,23 +421,31 @@ static int node_value_used_in_body(const NodeTable *nt, const int *par, int v) {
   int p = up.parent;
   switch (nt_kind(nt, p)) {
   case NK_DefNode:
+    return !def_drops_value(c, p);
   case NK_DefinedNode:   /* defined?(x) asks about x and never runs it */
     return 0;
   case NK_CallNode: {   /* ...nor does respond_to? run the probes it keeps (desugar_respond_to_probe) */
     int pn = 0;
     const int *pr = nt_arr(nt, p, "rt_probes", &pn);
     for (int i = 0; pr && i < pn; i++)
-      if (pr[i] == v) return 0;
+      if (pr[i] == up.node) return 0;
+    /* an arm of a dynamic send (e.g. a boxed socket send's literal arm)
+       hands its value to the send itself */
+    int dn = 0;
+    const int *da = nt_arr(nt, p, "dyn_send_arms", &dn);
+    for (int i = 0; da && i < dn; i++)
+      if (da[i] == up.node) return node_value_used_in_body(c, par, p);
     return 1;
   }
   case NK_BlockNode: {
     int call = vp_up_block_call(nt, par, &up);
-    const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
-    static const char *const it[] = { "each", "each_with_index", "each_index", "times", "upto",
-                                      "downto", "step", "loop", "each_slice", "each_cons",
-                                      "reverse_each", "tap", NULL };
-    for (int k = 0; cn && it[k]; k++)
-      if (sp_streq(cn, it[k])) return 0;
+    if (call < 0) return 1;
+    if (cplan_block_value_ignored(c, call)) return 0;
+    const char *cn = nt_str(nt, call, "name");
+    if (cn && is_tap_name(cn)) {
+      int tg[CPT_MAX], n = cplan_entries(c, call, tg, CPT_MAX);
+      if (n == 0) return 0;
+    }
     return 1;
   }
   default:
@@ -463,6 +490,24 @@ void refuse_readonly_global_write(Compiler *c) {
   }
 }
 
+/* Each node's parent in the tree as it stands (-1 for a root), for
+   node_value_used_in_body. The caller frees it. */
+static int *node_parent_map(const NodeTable *nt) {
+  int *par = malloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+  if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  for (int n = 0; n < nt->count; n++) par[n] = -1;
+  for (int p = 0; p < nt->count; p++) {
+    int nr = nt_num_refs(nt, p), na = nt_num_arrs(nt, p);
+    for (int r = 0; r < nr + na; r++) {
+      int n = 1, one = r < nr ? nt_ref_at(nt, p, r) : -1;
+      const int *kids = r < nr ? &one : nt_arr_at(nt, p, r - nr, &n);
+      for (int j = 0; kids && j < n; j++)
+        if (kids[j] >= 0 && kids[j] < nt->count) par[kids[j]] = p;
+    }
+  }
+  return par;
+}
+
 /* initialize is emitted as a void C function (method_is_void), so `super`
    in a subclass's initialize has no value to give when the parent's
    initialize is one the program wrote: `c = super` assigned the void call.
@@ -488,7 +533,7 @@ void refuse_super_init_value(Compiler *c) {
       if (!s || s->is_cmethod || s->class_id < 0 || !s->name || !sp_streq(s->name, "initialize")) continue;
       if (cplan_super_target(c, v, s0, NULL) < 0) continue;
       if (!par) par = comp_parent_map(c);
-      if (!node_value_used_in_body(nt, par, v)) continue;
+      if (!node_value_used_in_body(c, par, v)) continue;
       comp_scope_batch_end();   /* (a refusal does not come back here) */
       unsupported_feature(c, v, "unsupported value of `super` in initialize: initialize is compiled to "
                                 "return nothing, so the parent's last value is not there to answer "
@@ -496,6 +541,28 @@ void refuse_super_init_value(Compiler *c) {
     }
   }
   comp_scope_batch_end();
+}
+
+/* An explicit call of initialize that binds one of the program's
+   (cplan_init_call_void) is the void call of a constructor body, as a
+   `super` in initialize is above: where its value is used and is not nil
+   (a call typed nil answers its nil beside the void call), it is refused
+   rather than compiled into C that does not build. CRuby answers the
+   method's last value. Asked on the settled types; a call in a method
+   that never runs (comp_scope_may_run), whose body codegen leaves out, is
+   not asked. */
+void refuse_initialize_call_value(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const int *par = NULL;
+  for (int id = an_calls_named_first(c, INITIALIZE_NAME); id >= 0; id = an_calls_named_next(id)) {
+    const Scope *in = comp_scope_of(c, id);
+    if (in && !comp_scope_may_run(c, (int)(in - c->scopes))) continue;
+    if (comp_ntype(c, id) == TY_NIL || !cplan_init_call_void(c, id)) continue;
+    if (!par) par = comp_parent_map(c);
+    if (!node_value_used_in_body(c, par, id)) continue;
+    unsupported_feature(c, id, "unsupported value of a call of initialize: initialize is compiled to return "
+                               "nothing, so its last value is not there to answer (see docs/limitations.md)");
+  }
 }
 
 /* `super(...)` in a Struct or Data initialize reaches the built-in one that

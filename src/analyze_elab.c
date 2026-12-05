@@ -10165,6 +10165,13 @@ int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int
     if (lr_is_version(&h->v[j]) && h->v[j].scope == scope) return 1;
   return 0;
 }
+int elab_history_unplaced_def(Compiler *c, int cls, int sg, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
+  for (int j = 0; h && j < h->n; j++)
+    if ((h->v[j].unplaced || !h->v[j].scope) && (h->v[j].kind == LR_DEF || h->v[j].kind == LR_DEFINE_METHOD)) return 1;
+  return 0;
+}
 int elab_main_object_one_entry(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, LR_MAIN, 0, name, 0) : NULL;
@@ -13426,6 +13433,14 @@ static void lr_readers_from(Compiler *c, LoadRecord *r, int from) {
       else if (k == LR_MAIN) continue;   /* (main is no class) */
       else if (rk == NK_SelfNode && !anymaker) lr_reader_self(c, r, &hd, id, keys[i]);
       else lr_reader_add(r, keys[i], id, RD_ANY, -2, 1, 0);
+    }
+    /* (a `new` calls the initialize of the class it builds, on the instance, as the call plan binds it:
+       cplan_hook_target) */
+    for (int i = 0; i < nk; i++) {
+      if (keys[i] && is_new_name(keys[i])) {
+        lr_reader_add(r, INITIALIZE_NAME, id, RD_ANY, -2, 0, 0);
+        break;
+      }
     }
   }
   lr_holders_free(&hd);

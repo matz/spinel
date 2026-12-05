@@ -21483,6 +21483,16 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
     nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", values, count);
     condition = fwd_new_call(nt, nt_clone_subtree(nt, given), "==", nt_new_int(nt, arity));
   }
+  nt_node_set_ref(nt, iff, "predicate", condition);
+  nt_node_set_ref(nt, iff, "statements", cdef_stmts(nt, call));
+  nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, disp_raise_arity(c, given, arity)));
+  nt_node_set_ref(nt, iff, "subsequent", el);
+  return iff;
+}
+/* `raise ArgumentError, "wrong number of arguments (given #{given}, expected
+   arity)"`, a dispatcher arm's raise for the count node given */
+int disp_raise_arity(Compiler *c, int given, int arity) {
+  NodeTable *nt = (NodeTable *)c->nt;
   char expected[32];
   snprintf(expected, sizeof expected, ", expected %d)", arity);
   int msg = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
@@ -21498,11 +21508,7 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
   int ra[2] = { ec, msg }, rargs = nt_new_node(nt, "ArgumentsNode"), raise = fwd_new_call(nt, -1, "raise", -1);
   nt_node_set_arr(nt, rargs, "arguments", ra, 2);
   nt_node_set_ref(nt, raise, "arguments", rargs);
-  nt_node_set_ref(nt, iff, "predicate", condition);
-  nt_node_set_ref(nt, iff, "statements", cdef_stmts(nt, call));
-  nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, raise));
-  nt_node_set_ref(nt, iff, "subsequent", el);
-  return iff;
+  return raise;
 }
 /* ...and `if <sel> == val then <then> else <els> end`, an arm that tests a
    cell beside its own (a version entry's visibility cell) */

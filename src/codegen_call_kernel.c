@@ -1425,9 +1425,12 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         tag_kind = 3;
         const char *bp0 = block_param_name(c, blk, 0);
         if (bp0) {
+          Scope *csc = comp_scope_of(c, blk);
+          LocalVar *clv = csc ? scope_local(csc, bp0) : NULL;
           emit_indent(g_pre, g_indent);
           /* (one representation: in the parameter slot's face) */
-          buf_printf(g_pre, "lv_%s = SP_STR_TO(lv_%s, _ctagh%d);\n", rename_local(bp0), rename_local(bp0), t);
+          buf_printf(g_pre, "lv_%s = %s_ctagh%d);\n", rename_local(bp0),
+                     str_slot_face_open(repr_of_slot(c, clv).handle), t);
         }
       }
       if (tag_kind >= 0) {

@@ -2874,14 +2874,20 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
   buf_printf(g_pre, "lv_%s = ", p0);
   if (box0) emit_boxed_text(c, kt, ksrc, g_pre);
   /* (one representation: a String key or value into the parameter's face) */
-  else if (lv0 && one_str_to_open(g_pre, repr_of_slot(c, lv0).as_ty, "lv_%s", p0)) { buf_puts(g_pre, ksrc); buf_puts(g_pre, ")"); }
+  else if (lv0 && ty_is_string(repr_of_slot(c, lv0).as_ty)) {
+    buf_puts(g_pre, str_slot_face_open(repr_of_slot(c, lv0).handle));
+    buf_puts(g_pre, ksrc); buf_puts(g_pre, ")");
+  }
   else buf_puts(g_pre, ksrc);
   buf_puts(g_pre, ";\n");
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "lv_%s = ", p1);
   if (box1) emit_held_boxed_text(c, typed_elem_held(hr.as_ty), vsrc, g_pre);
   else if (vh) emit_strbuf_param_bind_h(c, lv1, TY_STRING, 1, vsrc, g_pre);
-  else if (lv1 && one_str_to_open(g_pre, repr_of_slot(c, lv1).as_ty, "lv_%s", p1)) { buf_puts(g_pre, vsrc); buf_puts(g_pre, ")"); }
+  else if (lv1 && ty_is_string(repr_of_slot(c, lv1).as_ty)) {
+    buf_puts(g_pre, str_slot_face_open(repr_of_slot(c, lv1).handle));
+    buf_puts(g_pre, vsrc); buf_puts(g_pre, ")");
+  }
   else buf_puts(g_pre, vsrc);
   buf_puts(g_pre, ";\n");
 
@@ -6064,7 +6070,10 @@ static void row_elem_for_param(Compiler *c, int block, const char *pn, const cha
     flatmap_coerce_from_poly(lv->type, 0, slot_is_oint(lv), acc, out);
   else if (oget && lv->type == TY_POLY) buf_printf(out, "%s(%s)", oint_box(sp_streq(k, "Int") ? TY_INT : TY_FLOAT), acc);
   /* (one representation: a String element into the parameter's face) */
-  else if (lv && sp_streq(k, "Str") && one_str_to_open(out, repr_of_slot(c, lv).as_ty, "lv_%s", pn)) { buf_puts(out, acc); buf_puts(out, ")"); }
+  else if (lv && sp_streq(k, "Str") && ty_is_string(repr_of_slot(c, lv).as_ty)) {
+    buf_puts(out, str_slot_face_open(repr_of_slot(c, lv).handle));
+    buf_puts(out, acc); buf_puts(out, ")");
+  }
   else buf_puts(out, acc);
 }
 
@@ -7947,7 +7956,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     else if (pbt == TY_STRING) {
       /* (one representation: the element into the variable's face, a handle or the bytes) */
       emit_ctype_h(c, pbt, pbt_h, g_pre);
-      buf_printf(g_pre, " lv_%s = SP_STR_TO(lv_%s, %s);\n", p0, p0, es_pr);
+      buf_printf(g_pre, " lv_%s = %s%s);\n", p0, str_slot_face_open(pbt_h), es_pr);
     }
     else if (pblv && oint_kind(pbt) && slot_is_oint(pblv)) {
       /* a param that holds its nil beside the value (a forwarding block
@@ -13610,7 +13619,7 @@ static void emit_disp_arm_assign(Compiler *c, const Scope *s, const char *call, 
      answers, into the face of the switch's temp) */
   int one_s = (ty_is_string(disp_ret)) &&
               !(arm_ret != ret && ret == TY_POLY);
-  if (one_s) buf_printf(b, "SP_STR_TO(_t%d, ", rtmp);
+  if (one_s) buf_puts(b, str_slot_face_open(disp_h));
   if (arm_ret != ret && ret == TY_POLY) {
     if (arm_o) buf_printf(b, "%s(%s)", oint_box(arm_ret), call);
     else emit_boxed_text(c, arm_ret, call, b);

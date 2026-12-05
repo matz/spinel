@@ -194,3 +194,36 @@ const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin) {
   sp_String_freeze(h);
   return h->data;
 }
+
+void sp_String_fin(void *p) {
+  sp_str_lcache_drop(((sp_String *)p)->data);
+  free(sp_fd_base(((sp_String *)p)->data));
+}
+
+SP_NOINLINE sp_String *sp_String_new_static1(unsigned char c) {
+  enum { CAP = 1 * 2 + 16 };
+  sp_String *r = (sp_String *)sp_gc_alloc_sized(sizeof(sp_String) + SP_FD_OVH + CAP, NULL);
+  sp_str_hdr *h = (sp_str_hdr *)(void *)(r + 1);
+  char *data = (char *)(h + 1) + 1;
+  h->next = (sp_str_hdr *)(void *)r; h->len = c != 0;
+  data[-1] = (char)0xfd; data[0] = (char)c;
+  r->data = data; r->len = c != 0; r->cap = CAP;
+  if (c < 0x80) h->size = SP_STR_SIZE_ASCII7;
+  else sp_str_lcache_drop(data);
+  return r;
+}
+
+SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
+  if (!s) return NULL;
+  if (((const unsigned char *)s)[-1] == 0xfd) {
+    sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(s))->next;
+    if (o) return o;
+  }
+  int bin = sp_str_is_binary(s);
+  int frozen = sp_str_is_frozen_val(s);
+  int64_t len = (int64_t)sp_str_byte_len(s);
+  sp_String *r = sp_String_new_inline_len(s, len);
+  if (bin) { r->binary = 1; sp_fd_publish(r); }
+  if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
+  return r;
+}

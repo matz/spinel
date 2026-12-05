@@ -1070,3 +1070,43 @@ SP_CONSTRUCTOR static void sp_alloc_report_boot(void) {
   }
 }
 #endif /* !SP_NO_ALLOC_REPORT */
+
+/* Out-of-line PolyArray GC/growth helpers (declared in sp_alloc.h). Keeping
+   one extern definition avoids duplicating these in every archive object and
+   gives sp_PolyArray_scan a single canonical address across TUs for
+   --alloc-report. */
+void sp_PolyArray_scan(void *p) {
+  sp_PolyArray *a = (sp_PolyArray *)p;
+  for (sp_int i = 0; i < a->len; i++) sp_mark_rbval(a->data[i]);
+}
+
+void sp_PolyArray_fin(void *p) {
+  sp_PolyArray *a = (sp_PolyArray *)p;
+  if (SP_ARR_BUF(a) == a->inl) return;
+  sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr));
+  sp_gc_bytes_sub(sizeof(sp_RbVal) * SP_ARR_BUF_CAP(a));
+  h->size -= sizeof(sp_RbVal) * SP_ARR_BUF_CAP(a);
+  sp_pl_free(SP_ARR_BUF(a));
+}
+
+SP_NOINLINE void sp_PolyArray_grow_to(sp_PolyArray *a, sp_int nc) {
+  sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr));
+  if ((uintmax_t)nc > SIZE_MAX / sizeof(sp_RbVal)) sp_oom_die();
+  if (a->data == a->inl) {
+    sp_RbVal *nd = (sp_RbVal *)sp_pl_alloc(sizeof(sp_RbVal) * (size_t)nc);
+    memcpy(nd, a->inl, sizeof(sp_RbVal) * (size_t)a->len);
+    a->data = nd;
+    if (!h->finalize) { h->finalize = sp_PolyArray_fin; sp_slab_set_fin(h); }
+  }
+  else {
+    sp_gc_bytes_sub(sizeof(sp_RbVal) * a->cap); h->size -= sizeof(sp_RbVal) * a->cap;
+    a->data = (sp_RbVal *)sp_pl_realloc(a->data, sizeof(sp_RbVal) * (size_t)nc);
+  }
+  a->cap = nc;
+  h->size += sizeof(sp_RbVal) * a->cap; sp_gc_bytes_add(sizeof(sp_RbVal) * a->cap);
+}
+
+SP_NOINLINE void sp_PolyArray_grow(sp_PolyArray *a) {
+  if (a->head > 0) { int room = a->head >= a->len; SP_ARR_REBASE(a); if (room) return; }
+  sp_PolyArray_grow_to(a, (a->cap * 2) + 1);
+}

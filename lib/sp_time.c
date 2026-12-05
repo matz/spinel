@@ -813,6 +813,16 @@ const char *sp_timev_rfc2822(sp_Time t) {
   return sp_timev_strftime(t, t.is_utc == 1 ? "%a, %d %b %Y %H:%M:%S -0000" : "%a, %d %b %Y %H:%M:%S %z");
 }
 
+/* ISO 8601 uses numeric civil fields regardless of the host locale. */
+static size_t sp_time_iso_civil(char *buf, size_t cap, const struct tm *b) {
+  int year = sp_time_year_str(buf, cap, (long)b->tm_year + 1900);
+  if (year < 0 || (size_t)year >= cap) return 0;
+  size_t left = cap - (size_t)year;
+  int n = snprintf(buf + year, left, "-%02d-%02dT%02d:%02d:%02d",
+                   b->tm_mon + 1, b->tm_mday, b->tm_hour, b->tm_min, b->tm_sec);
+  return n >= 0 && (size_t)n < left ? (size_t)year + (size_t)n : 0;
+}
+
 /* RFC 3339 / iso8601. sp_timev_vtm resolves the civil fields and the offset
    for all three zone kinds; the suffix is formatted here because MSVCRT's
    %z renders the timezone name rather than ±HHMM. */
@@ -822,7 +832,7 @@ const char *sp_timev_iso8601(sp_Time t) {
   struct tm b;
   int32_t off;
   sp_timev_vtm(t, &b, &off, NULL);
-  size_t n = sp_time_year_then(buf, cap, &b, "-%m-%dT%H:%M:%S");
+  size_t n = sp_time_iso_civil(buf, cap, &b);
   if (n == 0) return sp_str_empty;
   sp_time_iso_zone(buf, n, cap, t, off);
   return sp_str_dup_external(buf);
@@ -838,7 +848,7 @@ const char *sp_timev_iso8601_frac(sp_Time t, int64_t digits) {
   struct tm b;
   int32_t off;
   sp_timev_vtm(t, &b, &off, NULL);
-  size_t n = sp_time_year_then(buf, cap, &b, "-%m-%dT%H:%M:%S");
+  size_t n = sp_time_iso_civil(buf, cap, &b);
   if (n == 0) return sp_str_empty;
   char fb[16]; snprintf(fb, sizeof fb, "%09ld", (long)t.tv_nsec);
   if (n + 1 + (size_t)digits < cap) {

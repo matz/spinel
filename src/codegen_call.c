@@ -28937,6 +28937,23 @@ void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *
   *first = 0;
 }
 
+/* ` || <v is an instance of a program class below Numeric>`, for the
+   Numeric arms of the poly class tests: a program's Numeric subclass
+   (BigDecimal, `class Money < Numeric`) boxes as a user object, which the
+   tag tests for the builtin numerics never match. Nothing for the exact
+   (instance_of?) form, which no subclass instance answers. */
+void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b) {
+  int nmi = exact ? -1 : comp_builtin_class_named(c, "Numeric");
+  if (nmi < 0) return;
+  int n = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == nmi || !class_isa_user(c, k, nmi)) continue;
+    if (n++) buf_printf(b, " || %s.cls_id == %d", v, k);
+    else buf_printf(b, " || (%s.tag == SP_TAG_OBJ && (%s.cls_id == %d", v, v, k);
+  }
+  if (n) buf_puts(b, "))");
+}
+
 /* The runtime test for `<poly value v> is_a? <class named cn>` (exact: the
    instance_of? form, no ancestry). Shared by is_a?/kind_of?/instance_of? and by
    `Klass === poly`, which used to carry its own shorter copy of the table and
@@ -28972,11 +28989,21 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
   else if (builtin_fast && sp_streq(cn, "NilClass")) buf_printf(b, "%s.tag == SP_TAG_NIL", v);
   else if (builtin_fast && sp_streq(cn, "TrueClass"))  buf_printf(b, "(%s.tag == SP_TAG_BOOL && %s.v.b)", v, v);
   else if (builtin_fast && sp_streq(cn, "FalseClass")) buf_printf(b, "(%s.tag == SP_TAG_BOOL && !%s.v.b)", v, v);
-  else if (builtin_fast && sp_streq(cn, "Numeric"))
+  /* (an Integer, Float, Rational or Complex is an instance of its own
+     class: only a `Numeric.new` is an instance of Numeric) */
+  else if (builtin_fast && exact && sp_streq(cn, "Numeric")) {
+    int nmi = comp_builtin_class_named(c, "Numeric");
+    if (nmi >= 0) buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == %d)", v, v, nmi);
+    else buf_puts(b, "0");
+  }
+  else if (builtin_fast && sp_streq(cn, "Numeric")) {
     buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_FLT || %s.tag == SP_TAG_BIGINT || "
                   "(%s.tag == SP_TAG_OBJ && (%s.cls_id == SP_BUILTIN_RATIONAL || "
-                  "%s.cls_id == SP_BUILTIN_BIG_RATIONAL || %s.cls_id == SP_BUILTIN_COMPLEX)))",
+                  "%s.cls_id == SP_BUILTIN_BIG_RATIONAL || %s.cls_id == SP_BUILTIN_COMPLEX))",
                v, v, v, v, v, v, v);
+    emit_numeric_subclass_arms(c, v, exact, b);
+    buf_puts(b, ")");
+  }
   else if (builtin_fast && sp_streq(cn, "Array")) {
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && sp_poly_is_array_kind(%s.cls_id)", v, v);
     /* an Array subclass instance is no instance of Array itself (#7449) */

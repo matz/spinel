@@ -19204,17 +19204,48 @@ static int lr_md_def_sure(Compiler *c, const LrDef *d, LoadPoint p) {
          !(d->may || (st && (st->may || st->fmay || st->fpartial))) &&
          !(st && prog_load_deferred(c, st->file));
 }
+/* Does any module transitively prepended or included into `cur` before `p`
+   have an opaque definer before `p` that may define/remove `m`? */
+static int lr_md_mixins_opaque_before(Compiler *c, int cur, const char *m, LoadPoint p) {
+  LoadRecord *r = c->lrec;
+  int ncls = c->nclasses;
+  if (ncls <= 0) return 0;
+  unsigned char *seen = sp_xcalloc((size_t)ncls + 1, 1);
+  int *stk = sp_xmalloc(sizeof(int) * ((size_t)ncls + 1));
+  int top = 0, hit = 0;
+  if (cur >= LR_MAIN && cur < ncls) {
+    seen[cur + 1] = 1;
+    stk[top++] = cur;
+  }
+  while (top > 0) {
+    int k = stk[--top];
+    LrClass *kc = lr_class(r, k);
+    for (int i = 0; kc && i < kc->nmix; i++) {
+      LrMixin *mx = &kc->mix[i];
+      if (mx->kind != LR_PREPEND && mx->kind != LR_INCLUDE) continue;
+      if (lr_mixed_before(c, mx, p, 0, elab_mixin_may(c, mx)) == ELAB_NO) continue;
+      int mc = lr_mixin_class(c, mx);
+      if (mc < 0 || mc >= ncls) continue;
+      if (lr_opaque_may_define_before(c, mc, m, p)) { hit = 1; goto done; }
+      if (!seen[mc + 1]) { seen[mc + 1] = 1; stk[top++] = mc; }
+    }
+  }
+done:
+  free(seen);
+  free(stk);
+  return hit;
+}
 /* Check one owner step (cls, optionally with LR_AFTER_MAIN) for method m at p:
    returns 1 (defined & matching vis), 0 (not defined / stopped / non-matching vis),
    -1 (unknown), or -2 (not found on this owner; *vis_over updated if a visibility
    word on this owner overrides inherited visibility). */
 static int lr_md_step(Compiler *c, int cur, const char *m, int pub, LoadPoint p, int depth, unsigned extra, int *vis_over) {
-  if (lr_opaque_may_define_before(c, cur, m, p)) return -1;
+  if (lr_opaque_may_define_before(c, cur, m, p) || lr_md_mixins_opaque_before(c, cur, m, p)) return -1;
   const LrDef *d = NULL;
   int unsure = 0;
   int o = lr_search_one(c, cur, 0, m, -1, p, 0, 0, &d, depth, &unsure, LR_MIXIN_STOPS | extra);
   if (o == ELAB_UNKNOWN || unsure) return -1;
-  if (o == LR_STOP) return 0;
+  if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
   if (o == ELAB_YES) {
     if (!lr_md_def_sure(c, d, p)) return -1;
     if (*vis_over >= 0) return lr_md_vis_match(*vis_over, pub);
@@ -19239,6 +19270,85 @@ static int lr_md_step(Compiler *c, int cur, const char *m, int pub, LoadPoint p,
   }
   return -2;
 }
+/* Check only LR_MAIN's top-level `include` mixins (used after Object's own
+   table already consulted main's own entries via lr_table_twin, so a removal on
+   Object is never bypassed by restarting at LR_MAIN's own table). */
+static int lr_md_main_includes(Compiler *c, const char *m, int pub, LoadPoint p, int depth, int *vis_over) {
+  if (lr_opaque_may_define_before(c, LR_MAIN, m, p) || lr_md_mixins_opaque_before(c, LR_MAIN, m, p)) return -1;
+  LrClass *km = lr_class(c->lrec, LR_MAIN);
+  for (int i = km ? km->nmix - 1 : -1; i >= 0; i--) {
+    if (km->mix[i].kind != LR_INCLUDE) continue;
+    const LrDef *d = NULL;
+    int unsure = 0;
+    int o = lr_search_mix(c, LR_MAIN, 0, km, i, m, -1, p, 0, 0, &d, depth, &unsure, LR_MIXIN_STOPS);
+    if (o == ELAB_UNKNOWN || unsure) return -1;
+    if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
+    if (o == ELAB_YES) {
+      if (!lr_md_def_sure(c, d, p)) return -1;
+      if (*vis_over >= 0) return lr_md_vis_match(*vis_over, pub);
+      const LrDef *vd = NULL;
+      int vunsure = 0;
+      int vo = lr_search_mix(c, LR_MAIN, 0, km, i, m, -1, p, 0, 1, &vd, depth, &vunsure, LR_MIXIN_STOPS);
+      if (vo != ELAB_YES || vunsure || !vd) return -1;
+      if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) {
+        if (vd != d || !lr_md_def_sure(c, vd, p)) return -1;
+      }
+      return lr_md_vis_match(vd->vis, pub);
+    }
+  }
+  return -2;
+}
+/* Check whether cls's singleton lookup for predicate `pn` (method_defined? /
+   public_method_defined?) is completely untouched before p — returning 0 if
+   any program def, alias, undef (LR_STOP), or unknown entry stands in front of
+   the builtin Module#method_defined?. */
+static int lr_sg_pred_untouched(Compiler *c, int cls, const char *pn, LoadPoint p) {
+  int cur = cls;
+  for (int d = 0; cur >= 0 && d <= lr_chain_bound(c); d++) {
+    int unsure = 0;
+    int o = lr_search_one(c, cur, 1, pn, -1, p, 0, 0, NULL, d, &unsure, LR_MIXIN_STOPS);
+    if (o != ELAB_NO || unsure) return 0;
+    int sup = lr_super(c, cur);
+    if (sup == LR_MAIN) break;
+    cur = sup;
+  }
+  int tail[LR_TAIL_N];
+  for (int i = lr_sg_tail_of(c, cls, tail), end = lr_sg_tail_end(pn); i < end; i++) {
+    int t = tail[i];
+    if (t < LR_MAIN || (t == LR_MAIN && lr_sg_tail_end(pn) < 5)) continue;
+    int unsure = 0;
+    int o = lr_search_one(c, t, 0, pn, -1, p, 0, 0, NULL, 0, &unsure, LR_MIXIN_STOPS);
+    if (o != ELAB_NO || unsure) return 0;
+  }
+  return 1;
+}
+/* Does any method body in the AST define instance method `m` (via nested
+   `def m` or `define_method(:m)`), whose version lr_body_versions only records
+   after the scope walk finishes? */
+static int lr_pending_body_def_for(Compiler *c, const char *m) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (nt_ref(nt, d, "receiver") >= 0) continue;
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, m)) continue;
+    for (int a = par[d]; a >= 0; a = par[a])
+      if (nt_kind(nt, a) == NK_DefNode) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    const char *cn = nt_str(nt, call, "name");
+    if (!cn || !is_define_method_name(cn)) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, call, &ac);
+    if (ac < 1) continue;
+    const char *dm = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                   : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (!dm || !sp_streq(dm, m)) continue;
+    for (int a = par[call]; a >= 0; a = par[a])
+      if (nt_kind(nt, a) == NK_DefNode) return 1;
+  }
+  return 0;
+}
 static int lr_md_query(Compiler *c, int cls, const char *m, int pub, LoadPoint p) {
   LoadRecord *r = c->lrec;
   int oc = lr_core(r, CORE_OBJECT), kc = lr_core(r, CORE_KERNEL), bc = lr_core(r, CORE_BASIC_OBJECT);
@@ -19254,6 +19364,11 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int pub, LoadPoint p
         st = lr_md_step(c, oc, m, pub, p, depth, LR_AFTER_MAIN, &vis_over);
         if (st != -2) return st;
       }
+      break;
+    }
+    if (cur == oc) {
+      st = lr_md_main_includes(c, m, pub, p, depth, &vis_over);
+      if (st != -2) return st;
       break;
     }
     if (comp_class_is_module(c, &c->classes[cur])) {
@@ -19295,25 +19410,30 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int pub, LoadPoint p
       continue;
     }
     if (cur == bc) { reach_obj = 0; break; }
-    if (cur == oc) { cur = LR_MAIN; continue; }
     cur = oc >= 0 && !obj_seen ? oc : LR_MAIN;
   }
   if (!reach_obj) {
     if ((bsup && sp_streq(bsup, "BasicObject")) || (bc >= 0 && cur == bc)) {
-      int bv = core_method_vis("BasicObject", m, 1, NULL);
+      int bv = core_method_vis("BasicObject", m, 0, NULL);
       return bv > 0 && vis_over >= 0 ? lr_md_vis_match(vis_over, pub) : lr_md_core_match(bv, pub);
     }
     return 0;
   }
+  /* Ruby ancestor order: Object -> Kernel -> BasicObject (each reopening
+     followed by its builtin own table before moving to the next ancestor). */
+  int bv = core_method_vis("Object", m, 0, NULL);
+  if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, pub) : lr_md_core_match(bv, pub);
   if (kc >= 0) {
     int st = lr_md_step(c, kc, m, pub, p, 0, 0, &vis_over);
     if (st != -2) return st;
   }
+  bv = core_method_vis("Kernel", m, 0, NULL);
+  if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, pub) : lr_md_core_match(bv, pub);
   if (bc >= 0) {
     int st = lr_md_step(c, bc, m, pub, p, 0, 0, &vis_over);
     if (st != -2) return st;
   }
-  int bv = core_method_vis("Object", m, 1, NULL);
+  bv = core_method_vis("BasicObject", m, 0, NULL);
   return bv > 0 && vis_over >= 0 ? lr_md_vis_match(vis_over, pub) : lr_md_core_match(bv, pub);
 }
 int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
@@ -19346,7 +19466,8 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   if (is_builtin_class_name(c->classes[cls].name) || is_builtin_module_name(c->classes[cls].name)) return -1;
   LoadPoint p = elab_point_of(c, id);
   if (p.region < 0 || !lr_ready(c, p) || elab_self_at(c, id) != cls || lr_repeat_holds(r, nt, p, -1)) return -1;
-  if (elab_method_at(c, cls, pn, 1, p, NULL) != ELAB_NO) return -1;
+  if (!lr_sg_pred_untouched(c, cls, pn, p)) return -1;
+  if (lr_pending_body_def_for(c, m)) return -1;
   int ans = lr_md_query(c, cls, m, pub, p);
   if (ans < 0) return -1;
   int take = ans == 0 ? arm : ebody;

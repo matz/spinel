@@ -145,3 +145,30 @@ v2 = class ValHost
   def vm = 2 unless method_defined?(:vm)
 end
 p [:val, v1, v2, ValHost.new.vm]
+
+# 18: Runtime-dynamic custom self.method_defined? with lone def in arm
+class CustomDyn
+  def self.method_defined?(_n) = ARGV.empty?
+  def dyn_m = :dyn_ok unless method_defined?(:dyn_m)
+end
+p [:custom_dyn, (CustomDyn.new.dyn_m rescue $!.class)]
+
+# 19: Reopened BasicObject must not shadow builtin Kernel#puts on Object subclasses
+class BasicObject
+  def puts(*_a) = :bo_puts
+end
+class KernelOrderHost
+  def puts(*_a) = :own_puts unless public_method_defined?(:puts)
+end
+p [:kernel_order, KernelOrderHost.new.puts]
+
+# 20: Object#remove_method over a top-level public def
+def top_rm_m = :top_orig
+public :top_rm_m
+class Object
+  remove_method :top_rm_m
+end
+class AfterObjRm
+  def top_rm_m = :after_rm unless method_defined?(:top_rm_m)
+end
+p [:after_obj_rm, AfterObjRm.new.top_rm_m]

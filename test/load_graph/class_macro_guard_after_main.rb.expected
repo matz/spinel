@@ -12,3 +12,6 @@
 [:top_inc, :from_top_mix]
 [:mod_guard, :from_sub_m, :good_outer]
 [:val, :vm, nil, 1]
+[:custom_dyn, NoMethodError]
+[:kernel_order, :own_puts]
+[:after_obj_rm, :after_rm]

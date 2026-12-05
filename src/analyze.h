@@ -521,8 +521,10 @@ int elab_block_never_runs(Compiler *c, int call, int cls);
    statement deferred by desugar_def_unless_method_defined, at its execution point
    during the scope walk (after class-body macros, mixins, undefs and visibility
    changes ahead of it have been recorded). Returns the replacement statement node
-   (NilNode when defined/empty, or the first spliced body statement when absent),
-   or -1 to leave the guard dynamic for version cells. */
+   (first spliced statement of the `unless` body when absent, first spliced
+   statement of a nonempty `else` branch when present, or a `NilNode` when the
+   selected branch is absent/empty), or -1 to leave the guard dynamic for version
+   cells. */
 int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls);
 /* Has module cls's singleton class been made where node at runs, which
    CRuby makes on the first of its makers (is_singleton_class_maker, a def

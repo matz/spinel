@@ -4091,11 +4091,13 @@ static int g_fwd_splice_body = -1;
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
   if (body >= 0 && body == g_fwd_splice_body) {
     g_fwd_splice_body = -1;
-    CgYieldState svy = g_cg.yield; CgSelfBind svs = { g_self, g_self_deref, g_emitting_class_id };
+    InlineBlockCtx svx; inline_block_ctx_save(&svx);
+    CgSelfBind svs = { g_self, g_self_deref, g_emitting_class_id };
     BiRen bi = { .cs_nren = g_nren };
     bi.bi_nren = g_block_nren < bi.cs_nren ? g_block_nren : bi.cs_nren;
     bi.cnt = bi.cs_nren - bi.bi_nren;
     bi_block_side(&bi);
+    int svb = g_block_id;
     g_block_id = g_yield_block_fallback; g_yield_block_fallback = -1;
     g_block_nren = g_yield_block_fallback_nren;
     g_block_param_name = g_block_owner_param_name;
@@ -4111,10 +4113,21 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
     g_brk_rescue_base = g_block_brk_rescue_base;
     g_block_brk_var = g_yield_blk_brk_fallback;
     g_block_brk_ebase = g_yield_blk_brk_efallback;
+    /* the fallback level just consumed, refilled from the yield targets as
+       emit_block_invoke does, after the break scope above is taken (the
+       refill moves the fallback's own break scope one block further out): a
+       yield or a block parameter's call in the caller's block finds the
+       caller's own block, not none */
+    {
+      int fe = (g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == svb) ? g_ytgt[g_ytgt_cur].up : -1;
+      if (fe >= 0 && g_ytgt[fe].blk != g_block_id) fe = -1;
+      g_ytgt_cur = fe;
+      if (fe >= 0) yield_target_enter(fe);
+    }
     emit_loop_body(c, body, b, indent);
     g_cg.loop = svl;
     bi_method_side(&bi); ren_copy_free(&bi.k);
-    g_cg.yield = svy; g_self = svs.self; g_self_deref = svs.deref; g_emitting_class_id = svs.cls;
+    inline_block_ctx_restore(&svx); g_self = svs.self; g_self_deref = svs.deref; g_emitting_class_id = svs.cls;
     g_fwd_splice_body = body;
     return;
   }

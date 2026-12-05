@@ -32,6 +32,7 @@ module StringIOPackage
   native_new [:string, :any],    "sp_StringIO_new_sa"   # either, or nil, at run time
 
   native_method :string,   [], :string,  "sp_StringIO_string"
+  native_method :string=,  [:string], :string, "sp_StringIO_set_string"
   native_method :pos,      [], :int,     "sp_StringIO_pos"
   native_method :pos=,     [:int], :int, "sp_StringIO_set_pos"
   native_method :tell,     [], :int,     "sp_StringIO_tell"
@@ -113,6 +114,20 @@ module StringIOPackage
   native_method :fsync,    [], :int,     "sp_StringIO_zero"
   native_method :fileno,   [], :int,     "sp_StringIO_zero"
   native_method :pid,      [], :int,     "sp_StringIO_zero"
+
+  # A StringIO reads and writes the String it is opened on, and #string
+  # answers that String itself:
+  #   native_share "name", [arg_specs], "kind"[, "csym"]
+  #   kind "keeps" (a constructor's object keeps its first String argument,
+  #   or a String of its own; a method's, its argument from then on) or
+  #   "answers" (answers the String kept); csym is the form taking or
+  #   answering that String as its shared handle (sp_String *).
+  #   Strings, not Symbols: a binding's Symbols join the program's own.
+  native_share "new",      [],                 "keeps",   "sp_StringIO_new_hn"
+  native_share "new",      [:string],          "keeps",   "sp_StringIO_new_h"
+  native_share "new",      [:string, :string], "keeps",   "sp_StringIO_new_hm"
+  native_share "string",   [],                 "answers", "sp_StringIO_string_h"
+  native_share "string=",  [:string],          "keeps",   "sp_StringIO_set_string_h"
 end
 
 # StringIO.open: sugar over .new -- plain Ruby, no compiler knowledge needed.

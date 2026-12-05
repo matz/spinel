@@ -191,7 +191,7 @@ and callbacks.
   handle. For a call that runs a block, emit the result from the selected
   call path. The block can reassign the original receiver's slot. Changes
   should use that result and the ordinary representation views as the
-  remaining freshness rules, byte routes and copy refusals are removed.
+  remaining byte routes are removed.
   A program that answers differently from CRuby is welcome as a new issue,
   with a reduction.
 

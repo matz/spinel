@@ -6579,12 +6579,11 @@ static void bare_native_func_calls(Compiler *c) {
   }
 }
 
-/* A `native_share` kind word ("keeps", "answers", "changes", "fresh", as
-   a package's <name>.share.rb spells it): its NSH_* bit, or 0 */
+/* A `native_share` kind word ("keeps", "answers"): its NSH_* bit, or 0 */
 static unsigned native_share_kind(const char *kind) {
-  static const char *const words[] = { "keeps", "answers", "changes", "fresh" };
-  static const unsigned bits[] = { NSH_KEEPS, NSH_ANSWERS, NSH_CHANGES, NSH_FRESH };
-  for (int i = 0; kind && i < 4; i++)
+  static const char *const words[] = { "keeps", "answers" };
+  static const unsigned bits[] = { NSH_KEEPS, NSH_ANSWERS };
+  for (int i = 0; kind && i < 2; i++)
     if (strcmp(kind, words[i]) == 0) return bits[i];
   return 0;
 }
@@ -6815,23 +6814,16 @@ void register_ffi_decls(Compiler *c) {
         c->native_methods[mi].args = arg_specs;
         c->native_methods[mi].rest = en > 0 && sp_streq(arg_specs[en - 1], "rest");
         c->native_methods[mi].nargs = c->native_methods[mi].rest ? en - 1 : en;
-        /* a cstring or cbinstr answer is the callee's own buffer, copied
-           onto the String heap at the call site (emit of a native call):
-           a new String each call, whatever the package declares, as a
-           package's <name>.share.rb is read. */
-        c->native_methods[mi].share = (sp_streq(ret_spec, "cstring") || sp_streq(ret_spec, "cbinstr"))
-                                      ? NSH_FRESH : 0;
+        c->native_methods[mi].share = 0;
         c->native_methods[mi].share_csym = NULL;
         continue;
       }
       /* native_share "name", [arg_specs], "kind"[, "csym"]  (or "name",
          "kind" for every binding of the name): what the bindings declared
-         above do with the String their object keeps,.
-         "new" names the constructors; kind is "keeps", "answers" or
-         "changes", and csym the form taking or answering that String as the
-         shared handle. Strings, not Symbols: a Symbol in a binding joins
-         the program's own. A package keeps them in <name>.share.rb, which
-         the parser reads only under the flag. */
+         above do with the String their object keeps.
+         "new" names the constructors; kind is "keeps" or "answers", and csym
+         the form taking or answering that String as the shared handle.
+         Strings, not Symbols: a Symbol in a binding joins the program's own. */
       if (is_native_share_decl(dname) && native_cid >= 0 && an >= 2) {
         const char *sname = ffi_arg_str(nt, args[0]);
         int has_specs = nt_kind(nt, args[1]) == NK_ArrayNode;

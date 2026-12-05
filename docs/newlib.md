@@ -40,8 +40,9 @@ sources together into its firmware with the board's own cross compiler.
   include directories.
 - `-w` on the generated C and the runtime sources in a build that turns
   warnings into errors, as ESP-IDF's does.
-- `libspinel_newlib.a` on the link after the C library and every library of
-  the board or its SDK (see below), and `-Wl,--gc-sections`.
+- `-Wl,--gc-sections`, and, when the code reaches a call the board leaves
+  out (see below), `libspinel_newlib.a` on the link after the C library and
+  every library of the board or its SDK.
 
 ## Into a firmware
 
@@ -83,10 +84,14 @@ spec.cc.defines.concat(lines.scan(/^define -D(.+)$/).flatten)
 `lib/regexp/*.c` reads `lib/regexp/shim`'s `mruby.h` and `mruby/*.h` in
 place of mruby's own, so the runtime is compiled apart from the gem, by the
 lines at the top, and its objects go into an archive. The firmware links
-that archive and `libspinel_newlib.a` last; in an ESP-IDF project:
+that archive right after the gem's library and before the SDK's libraries,
+which define calls the runtime makes, such as ESP-IDF's `sysconf`. In an
+ESP-IDF project, the project's `CMakeLists.txt` adds it to the component
+that links `libmruby.a` (`picoruby-esp32` in PicoRuby's ESP32 port):
 
 ```cmake
-set(CMAKE_CXX_STANDARD_LIBRARIES "${CMAKE_CXX_STANDARD_LIBRARIES} /path/to/libspinel_rt_board.a /path/to/libspinel_newlib.a")
+idf_component_get_property(lib picoruby-esp32 COMPONENT_LIB)
+target_link_libraries(${lib} INTERFACE /path/to/libspinel_rt_board.a)
 ```
 
 ## Several libraries
@@ -135,9 +140,10 @@ call has returned.
 
 Each header in `lib/newlib/` reads the environment's header of the same
 name first, the toolchain's or an SDK's, and then adds what it leaves out:
-a constant, a type, or the declaration of a call that `sp_newlib.c`
-defines. Where the environment's header is missing, or defines none of its
-own constants, the `lib/newlib` header defines them and its calls fail.
+a constant, a type, the declaration of a call that `sp_newlib.c`
+defines, or, for four calls, an inline definition (see below). Where the
+environment's header is missing, or defines none of its own constants, the
+`lib/newlib` header defines them and its calls fail.
 Every call is a function, so a board's C++ file or a struct member with the
 name of one is untouched.
 
@@ -158,14 +164,27 @@ runtime calls, such as `getline` and `lstat`. `lib/newlib/sp_newlib.c`
 defines each one the runtime reaches as a weak function: it fails with
 `ENOSYS`, or answers as a board with no processes, users or signals does
 (`getuid` is 0, `sigprocmask` succeeds, `umask` is 022); `getline` and
-`lstat` call newlib's `__getline` and `stat`; `clock_gettime` and
-`nanosleep` read `gettimeofday`, so every clock is the wall clock and
-`sleep` spins on it.
+`lstat` call newlib's `__getline` and `stat`.
+
+Four calls are inline functions of the `lib/newlib` header that declares
+them, where the environment does not declare them, so they need no archive:
+`clock_gettime`, `clock_getres` and `nanosleep` where `<time.h>` has no POSIX
+timers, and `gai_strerror` where `<netdb.h>` is missing or defines no
+`AI_PASSIVE`, or is lwIP's without `LWIP_NETDB_HAS_GAI_STRERROR`. The three
+read `gettimeofday`, so every clock is the wall clock and `sleep` spins on
+it; `gai_strerror` answers one message.
+
+Under `SP_NO_SIGNALS`, the runtime calls neither `signal` nor `sigprocmask`
+on the paths every library keeps. A library links without the archive under
+`-Wl,--gc-sections` unless it reaches a call the board leaves out, such as
+`getcwd` for `Dir.pwd` or `sigaction` for `trap`. A program needs the archive
+where the board leaves out `sigaction`, which it calls to set its `SIGPIPE`
+handler when it starts.
 
 The archive goes after every library that may define one of those names.
 The first of its names still undefined there brings in all of them, so a
 definition in a library after the archive is not linked. ESP-IDF, for one,
-defines `opendir`, `sysconf`, `realpath` and `clock_gettime`. In an ESP-IDF
+defines `opendir`, `sysconf`, `realpath` and `getcwd`. In an ESP-IDF
 project, `target_link_libraries` on the firmware puts the archive among the
 components' libraries; the project's `CMakeLists.txt` puts it last with
 
@@ -208,7 +227,9 @@ with `NEWLIB_CC` (default `arm-none-eabi-gcc`) for `NEWLIB_ARCH` (default
 these under `NEWLIB_RUN` (default `qemu-arm`):
 
 - `test/newlib/kernel.rb`, as an `--ext-init` library that
-  `test/newlib/host.c` calls, against `test/newlib/expected`.
+  `test/newlib/host.c` calls, against `test/newlib/expected`. It is
+  linked a second time without `libspinel_newlib.a`, and a call left
+  undefined there fails the test.
 - Every other `test/newlib/*.rb`, as a program, against its
   `.rb.expected`. `sensor_log.rb` prints what CRuby prints, and
   `differences.rb` prints what the sections above say each method answers.

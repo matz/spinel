@@ -31,6 +31,8 @@ newlib-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	if [ $$ok -eq 1 ]; then \
 	  link "$$k/k.elf" "$$k"/*.o 2>"$$k/ld.err" || \
 	    { echo "newlib-test: FAIL (link) test/newlib/kernel.rb"; grep -m4 'undefined reference\|error' "$$k/ld.err"; ok=0; }; \
+	  $(NEWLIB_CC) $(NEWLIB_ARCH) $(NEWLIB_LDFLAGS) -Wl,--gc-sections "$$k"/*.o "$$rtd"/*.o -lc -lm -o "$$k/k-nostubs.elf" 2>"$$k/ld-nostubs.err" || \
+	    { echo "newlib-test: FAIL (a library needs libspinel_newlib.a) test/newlib/kernel.rb"; grep -m4 'undefined reference' "$$k/ld-nostubs.err"; ok=0; }; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
 	  $(TIMEOUT10) $(NEWLIB_RUN) "$$k/k.elf" > "$$k/out" 2>&1; \

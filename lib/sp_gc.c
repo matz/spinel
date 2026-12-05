@@ -281,6 +281,7 @@ static void sp_gc_verify_fail(void *obj, sp_gc_hdr *h){
    Name the root slot the collector was walking, which is what turns an
    unreproducible crash into a variable. Re-raises so the core dump is still
    produced. */
+#ifndef SP_NO_SIGNALS
 void sp_gc_fault_report(int sig) {
   static const char hex[] = "0123456789abcdef";
   char buf[256]; size_t o = 0;
@@ -305,6 +306,7 @@ void sp_gc_fault_report(int sig) {
   signal(sig, SIG_DFL);
   raise(sig);
 }
+#endif
 /* The collector's boot-time modes, read from the environment once, before
    main. */
 #ifndef SP_GC_NONE   /* (--gc=none: no collector to set the modes of; #10699) */
@@ -340,7 +342,9 @@ SP_CONSTRUCTOR static void sp_gc_debug_env(void){
                           : 2;
     /* The fixed setting holds every collection to the configured floor. */
     sp_gc_obj_budget_fixed = (ob && strcmp(ob, "fixed") == 0); }
+#ifndef SP_NO_SIGNALS
   if (sp_gc_verify) { signal(SIGSEGV, sp_gc_fault_report); signal(SIGBUS, sp_gc_fault_report); }
+#endif
 }
 #endif
 

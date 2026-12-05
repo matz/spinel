@@ -3,6 +3,13 @@
 #if __has_include_next(<netdb.h>)
 #include_next <netdb.h>
 #endif
+#if !defined(AI_PASSIVE) || (defined(LWIP_HDR_NETDB_H) && !LWIP_NETDB_HAS_GAI_STRERROR)
+static inline const char *gai_strerror(int e) { (void)e; return "name resolution failed"; }
+#else
+_BEGIN_STD_C
+const char *gai_strerror(int);
+_END_STD_C
+#endif
 #ifndef AI_PASSIVE
 #include <sys/socket.h>
 struct addrinfo {
@@ -36,7 +43,4 @@ static inline int getnameinfo(const struct sockaddr *a, socklen_t al, char *h, s
 #ifndef NI_MAXHOST
 #define NI_MAXHOST 1025
 #endif
-_BEGIN_STD_C
-const char *gai_strerror(int);
-_END_STD_C
 #endif

@@ -4716,7 +4716,7 @@ static void cg_cands_free(CgCands *cs) {
    classes below its own too, and its arms read `self` in a class method of
    the same class, which every such site, and every copy specialization made
    of one, has. */
-typedef struct { const char *nm; int rk, vis, self, recv; int *arms; int narm; } CgShared;
+typedef struct { const char *nm; int rk, vis, self, recv, bi; int *arms; int narm; } CgShared;
 typedef struct { CgShared *v; int n, cap; } CgShares;
 
 /* The key of call ID on RECV when its arms can be shared, else 0: a constant
@@ -4734,13 +4734,17 @@ static int cg_share_key(Compiler *c, int id, int recv, int nrest, const char *nm
   else if (!nt_is_const_ref_kind(rvk)) return 0;
   int rk = const_get_recv_class(c, id, recv);
   if (rk < 0 && (self || rk != CG_OBJECT)) return 0;
-  *key = (CgShared){ nm, rk, nt_ignore_visibility(c->nt, id) ? 1 : 0, self, recv, NULL, 0 };
+  /* bi: the call may take the builtin top-level names' arms (a constant
+     `Object` in the program's own files, as the const_get branch below
+     requires), so it shares its arms with such calls alone */
+  int bi = rvk == NK_ConstantReadNode && nt_file_tier(c->nt, (int)nt_int(c->nt, id, "node_file", -1)) == SP_LIB_NONE;
+  *key = (CgShared){ nm, rk, nt_ignore_visibility(c->nt, id) ? 1 : 0, self, recv, bi, NULL, 0 };
   return 1;
 }
 
 static CgShared *cg_share_find(CgShares *sh, const CgShared *key) {
   for (int i = 0; i < sh->n; i++)
-    if (sh->v[i].rk == key->rk && sh->v[i].vis == key->vis && sh->v[i].self == key->self &&
+    if (sh->v[i].rk == key->rk && sh->v[i].vis == key->vis && sh->v[i].self == key->self && sh->v[i].bi == key->bi &&
         sp_streq(sh->v[i].nm, key->nm)) return &sh->v[i];
   return NULL;
 }
@@ -4754,6 +4758,69 @@ static void cg_share_add(CgShares *sh, const CgShared *key, const int *arms, int
   memcpy(sh->v[sh->n].arms, arms, sizeof(int) * (size_t)narm);
   sh->v[sh->n].narm = narm;
   sh->n++;
+}
+
+/* Is builtin name wn written in the program's own source (a file of the
+   builtins, lib/ or a package is not: json's `Object.const_get(path)` reads
+   the program's classes): a String or Symbol literal, or a segment of one
+   ("ArgumentError", :Comparable, "Errno::ENOENT", a fragment of an
+   interpolation), or a constant read? A run-time const_get on Object
+   reads only such a builtin name: a name the program never writes is
+   seldom made at run time, and each case is compiled for each call made
+   on the result. The symbols of the arms of a run-time const_defined?,
+   which are every builtin name, are left out (dyn_arm). A threading name
+   (Thread, Mutex, Queue: is_threading_name) counts as a constant read
+   alone: the read of Thread makes the program threaded, which a name
+   written as text did not. */
+static int cg_builtin_name_written(Compiler *c, int n0, const char *wn) {
+  const NodeTable *nt = c->nt;
+  static const NodeTable *memo_nt; static int memo_n0 = -1;
+  static char **memo; static unsigned char *memo_read; static int nmemo;
+  if (memo_nt != nt || memo_n0 != n0) {
+    for (int i = 0; i < nmemo; i++) free(memo[i]);
+    free(memo); free(memo_read); memo = NULL; memo_read = NULL; nmemo = 0;
+    memo_nt = nt; memo_n0 = n0;
+    unsigned char *arm_arg = sp_xcalloc((size_t)n0 + 1, 1);
+    for (int id = 0; id < n0; id++) {
+      if (nt_kind(nt, id) != NK_CallNode || !nt_int(nt, id, "dyn_arm", 0)) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (ac >= 1 && av && av[0] >= 0 && av[0] < n0) arm_arg[av[0]] = 1;
+    }
+    int cap = 0;
+    for (int id = 0; id < n0; id++) {
+      NodeKind k = nt_kind(nt, id);
+      const char *t = k == NK_StringNode ? nt_str(nt, id, "content")
+                    : k == NK_SymbolNode ? nt_str(nt, id, "value")
+                    : (k == NK_ConstantReadNode || k == NK_ConstantPathNode) ? nt_str(nt, id, "name") : NULL;
+      if (!t || !(t[0] >= 'A' && t[0] <= 'Z' || strstr(t, "::")) || arm_arg[id]) continue;
+      if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE) continue;
+      for (const char *sg = t; *sg; ) {
+        const char *e = strstr(sg, "::");
+        size_t len = e ? (size_t)(e - sg) : strlen(sg);
+        if (len > 0 && len < 128) {
+          char seg[128]; memcpy(seg, sg, len); seg[len] = 0;
+          if (comp_is_wellknown_const(seg) || is_builtin_toplevel_const(seg) || sp_streq(seg, "Errno")) {
+            int rd = k == NK_ConstantReadNode || k == NK_ConstantPathNode, at = -1;
+            for (int i = 0; i < nmemo && at < 0; i++) if (sp_streq(memo[i], seg)) at = i;
+            if (at < 0) {
+              int ocap = cap;
+              SP_VEC_ENSURE(memo, cap, nmemo + 1, 16);
+              if (cap != ocap) { memo_read = sp_xrealloc(memo_read, (size_t)cap); }
+              at = nmemo++;
+              memo[at] = sp_xstrdup(seg);
+              memo_read[at] = 0;
+            }
+            if (rd) memo_read[at] = 1;
+          }
+        }
+        if (!e) break;
+        sg = e + 2;
+      }
+    }
+    free(arm_arg);
+  }
+  for (int i = 0; i < nmemo; i++) if (sp_streq(memo[i], wn)) return memo_read[i] || !is_threading_name(wn);
+  return 0;
 }
 
 int desugar_dynamic_const_get_arms(Compiler *c) {
@@ -4867,6 +4934,30 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         if (!dup) cand[ncand++] = (char *)wn;
       }
     }
+    /* const_get on Object also reads the builtin top-level names (String,
+       Comparable, ARGV, StandardError: comp_wellknown_const_at and
+       is_builtin_toplevel_const) the program writes (cg_builtin_name_written),
+       for a call in the program's own files (json's reads the program's classes),
+       each arm the read of the constant, as desugar_root_scoped_constants
+       makes the literal form. ObjectSpace is left to the NameError: a call on
+       its value is a compile-time refusal, and a method called on the result
+       has an arm per builtin read. */
+    else if ((rci == CG_OBJECT || (rci >= 0 && rci == comp_core_class(c, CORE_OBJECT))) &&
+             nt_kind(nt, recv) == NK_ConstantReadNode && nrest == 0 &&
+             nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE) {
+      int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
+      int nb = 0; while (builtin_class_at(nb)) nb++;
+      cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + nw + nb + 2));
+      for (int w = 0; w < nw + nb + 1; w++) {
+        const BuiltinClass *br = w >= nw && w < nw + nb ? builtin_class_at(w - nw) : NULL;
+        const char *wn = w < nw ? comp_wellknown_const_at(w) : w < nw + nb ? (br ? br->name : NULL) : "Errno";
+        if (!wn || (w >= nw && !is_builtin_toplevel_const(wn)) || sp_streq(wn, "ObjectSpace") ||
+            !cg_builtin_name_written(c, n0, wn)) continue;
+        int dup = 0;
+        for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
+        if (!dup) cand[ncand++] = (char *)wn;
+      }
+    }
     if (ncand == 0) continue;
     int base = nt->count;
     int nextra = bstart ? bstart[nbase] : 0;
@@ -4881,6 +4972,13 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
          looks the name up as its class does, and that arm is on the class:
          on self, a literal name some class below writes is not resolved
          here (const_get_recv_class_for) */
+      if (k >= nbase && sp_streq(nm, "const_get")) {
+        int rd = nt_new_node(nt, "ConstantReadNode"); if (rd < 0) break;
+        nt_node_set_str(nt, rd, "name", cand[k]);
+        nt_node_set_int(nt, rd, "root_anchored", 1);   /* Object's X, whatever the call's scope holds */
+        arms[narm++] = rd;
+        continue;
+      }
       int nb = bstart && k < nbase ? bstart[k + 1] - bstart[k] : 0;
       int own = !bstart || k >= nbase || atrk[k];
       int rkc = nb > 0 ? const_get_recv_class(c, id, recv) : -1;

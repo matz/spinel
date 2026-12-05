@@ -7634,9 +7634,11 @@ static void md_name_note(void *ud, const char *name) {
    answers (refl_md_dynamic_used's) names its method by a literal, its
    receiver perhaps the run time's alone (`v.class.private_method_defined?(:to_ary)`,
    Enumerable#flat_map's); 0 where one names it by a value. A call on a
-   constant counts too, which the table may answer once it is written. */
+   constant counts too, which the table may answer once it is written. The
+   literal names are collected into out in both cases. */
 static int refl_md_asked_names(Compiler *c, ReflNames *out) {
   const NodeTable *nt = c->nt;
+  int all = 1;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!sp_streq(nm, "method_defined?") && !sp_streq(nm, "public_method_defined?") &&
@@ -7645,10 +7647,10 @@ static int refl_md_asked_names(Compiler *c, ReflNames *out) {
     if (an < 1 || !av) continue;
     NodeKind ak = nt_kind(nt, av[0]);
     const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (!lit) return 0;
+    if (!lit) { all = 0; continue; }
     refl_note(out, lit, 0);
   }
-  return 1;
+  return all;
 }
 /* Is m among r's names? */
 static int refl_names_has(const ReflNames *r, const char *m) {
@@ -7817,6 +7819,43 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       buf_puts(b, "      break;\n");
     }
     free(rows.p);
+  }
+  /* a builtin class or module a run-time Object.const_get may return (the
+     reads desugar_dynamic_const_get_arms makes, String or Comparable) whose
+     value carries the builtin's id: CRuby's own table answers each name a
+     caller writes, as the literal branch answers `String.method_defined?(:upcase)`.
+     Where a caller's name is the run time's, or the table lacks the class,
+     the call raises NotImplementedError */
+  {
+    const NodeTable *nt = c->nt;
+    int *seen = NULL, nseen = 0, cap = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, cid) {
+      int dn = 0; const int *da = nt_arr(nt, cid, "dyn_cget_arms", &dn);
+      for (int i = 0; i < dn; i++) {
+        if (nt_kind(nt, da[i]) != NK_ConstantReadNode) continue;
+        const char *bn = nt_str(nt, da[i], "name");
+        int bid = bn ? builtin_class_id(bn) : 0;
+        if (!bid || cv_builtin_class_index(c, bn) >= 0 || (sp_streq(bn, "Kernel") && kci < 0)) continue;
+        int dup = 0;
+        for (int j = 0; j < nseen && !dup; j++) dup = seen[j] == bid;
+        if (dup) continue;
+        SP_VEC_ENSURE(seen, cap, nseen + 1, 16);
+        seen[nseen++] = bid;
+        buf_printf(b, "    case %d:\n", bid);
+        for (int q = 0; q < asked.n; q++) {
+          int vi = cplan_builtin_method_vis(c, -1, -1, bn, asked.v[q], 1, 1);
+          int vo = cplan_builtin_method_vis(c, -1, -1, bn, asked.v[q], 0, 1);
+          if (vi < 0 || vo < 0) continue;
+          buf_puts(b, "      if (!strcmp(name, \"");
+          emit_c_escaped(b, asked.v[q]);
+          buf_printf(b, "\")) return ((inherit ? %d : %d) & mask) != 0;\n", vi, vo);
+        }
+        buf_puts(b, "      sp_raise_cls(\"NotImplementedError\", \"spinel: method_defined? on ");
+        emit_c_escaped(b, bn);
+        buf_puts(b, " held in a variable is modeled for a method name written in the program\");\n");
+      }
+    }
+    free(seen);
   }
   /* (the Kernel module where the program gives it no class: the builtin's value) */
   if (kci < 0 && builtin_class_id("Kernel")) {

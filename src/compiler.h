@@ -3091,6 +3091,11 @@ int cls_fact_excludes(Compiler *c, int recv, int k);
 /* ...and as a Class object: may recv's value not be class k itself (a
    `new` on it then builds no k)? */
 int cls_fact_excludes_class_value(Compiler *c, int recv, int k);
+/* (analyze_pass.c) Does call `id`'s receiver -- not self, not a constant --
+   have a class fact that holds no Class object of a class or module that
+   answers class method `nm` (comp_cmethod_candidates_at is empty)? Its call
+   then reaches an instance's method of the name, never a class's. */
+int cr_recv_holds_no_answering_class(Compiler *c, int id, const char *nm);
 /* May node's value be an OpenStruct (an OpenStruct.new reaches it, or the
    walk has no answer for it), in a program that requires "ostruct"? */
 int cls_fact_may_ostruct(Compiler *c, int node);

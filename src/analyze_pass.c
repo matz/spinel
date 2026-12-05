@@ -27758,6 +27758,16 @@ static const char *cr_count_name(Compiler *c, const NodeTable *nt, int id, const
   return buf;
 }
 
+/* See compiler.h. */
+int cr_recv_holds_no_answering_class(Compiler *c, int id, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver"), n = 0;
+  if (r < 0 || !nm || nt_kind(nt, r) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, r)) || cls_fact_idx(c, r) <= 0)
+    return 0;
+  comp_cmethod_candidates_at(c, id, nm, &n);
+  return n == 0;
+}
+
 /* One node of cr_collect_calls: the names the node `id` calls. Returns
    CR_KIDS to walk its children, CR_SKIP to walk none, or the one child to
    walk alone (a defined? guard's live side). */
@@ -27966,6 +27976,15 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
      module gives its class may be the one called, a class method never */
   if (g_cr_typed && k0 == NK_CallNode && nm && names[0] == nm && !nt_int(nt, id, "dyn_arm", 0) &&
       nt_ref(nt, id, "receiver") >= 0 && cr_ty_builtin_value(c, comp_ntype(c, nt_ref(nt, id, "receiver")))) {
+    snprintf(inst_name, sizeof inst_name, "\x03%s", nm);
+    names[0] = inst_name;
+  }
+  /* so is a receiver whose class fact holds no Class object that answers
+     the name (comp_cmethod_candidates_at, the call plan's own dispatch
+     set): `@proxy.config_param(..)` and `configure_proxy(n).config_param(..)`
+     run Proxy's, not a class's macro of the name */
+  if (g_cr_typed && k0 == NK_CallNode && nm && names[0] == nm && !nt_int(nt, id, "dyn_arm", 0) &&
+      cr_recv_holds_no_answering_class(c, id, nm)) {
     snprintf(inst_name, sizeof inst_name, "\x03%s", nm);
     names[0] = inst_name;
   }

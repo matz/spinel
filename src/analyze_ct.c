@@ -1890,6 +1890,27 @@ static int ct_const_reads_alike(const CtBind *b, int id, int lv) {
          elab_const_written_only_by(b->c, nm, at_def);
 }
 
+/* Is call `id`, in a macro's residual, a read of self's name: `self.name`,
+   `name`, `to_s` or `inspect` with no argument and no block, Module's (the
+   program defines no method of the name for the class at the call's point,
+   nor one of Class's or its ancestors': ct_macro_core_changed)? The macro's
+   self is the class whose body the call stands in, so the residual reads
+   the same name there (fluentd's `configure_proxy(self.name)`). */
+static int ct_bind_self_name(const CtBind *b, int id) {
+  const NodeTable *nt = b->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int rv = nt_ref(nt, id, "receiver"), ac = 0;
+  if (!b->residual || b->e->self_macro != ct_macro_def || !nm ||
+      !(sp_streq(nm, "name") || sp_streq(nm, "to_s") || sp_streq(nm, "inspect")) ||
+      (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || nt_ref(nt, id, "block") >= 0) return 0;
+  nt_call_args(nt, id, &ac);
+  if (ac != 0) return 0;
+  const CtMacroHost *m = b->e->host;
+  if (elab_method_at(m->c, m->cls, nm, 1, m->p, NULL) != ELAB_NO) return 0;
+  CtRan ran = { "Class", nm };
+  return !ct_macro_core_changed(m->c, m->h, &ran, 1);
+}
+
 static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   NodeTable *nt = b->nt;
   if (id < 0) return 1;
@@ -1904,7 +1925,7 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
                   (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode) &&
                   nt_ref(nt, id, "block") < 0 && nt_str(nt, id, "name") && !ct_body_word_name(nt_str(nt, id, "name")) &&
                   b->e->self_macro(b->e->host, nt_str(nt, id, "name")) >= 0;
-  if (b->residual && !self_call && !ct_residual_node(nt, id, k)) return 0;
+  if (b->residual && !self_call && !(k == NK_CallNode && ct_bind_self_name(b, id)) && !ct_residual_node(nt, id, k)) return 0;
   switch (k) {
   case NK_LocalVariableReadNode: return !here || ct_bind_read(b, id, lv, par, gpar);
   case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode:

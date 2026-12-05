@@ -159,6 +159,155 @@ class CapHost
   end
 end
 
+module CapMod2
+  def compute(x)
+    x * 20
+  end
+end
+class CapHost2
+  def self.arm
+    extend CapMod2
+  end
+end
+
+module NilBlkMod
+  def hi
+    :hi_nil_blk
+  end
+end
+class NilBlkHost
+  def self.arm
+    extend(NilBlkMod, &nil)
+    nil
+  end
+end
+
+module ReopenExtMod
+  def ping
+    :reopen_pong
+  end
+end
+class ReopenExtHost
+  def self.arm
+    extend ReopenExtMod
+    nil
+  end
+end
+class ReopenExtHost
+  extend ReopenExtMod
+end
+
+module PartialA
+  def fa
+    :pa
+  end
+end
+module PartialB
+  def fb
+    :pb
+  end
+end
+class PartialHost
+  def self.arm_both
+    extend PartialA, PartialB
+    nil
+  end
+  def self.arm_a
+    extend PartialA
+    nil
+  end
+end
+
+module IndirTag
+end
+module IndirOuter
+  include IndirTag
+  def from_indir_outer
+    :indir_outer
+  end
+end
+class IndirHost
+  def self.arm_outer
+    extend IndirOuter
+    nil
+  end
+  def self.arm_tag
+    extend IndirTag
+    nil
+  end
+end
+
+module ManyMarker
+end
+class ManyArms
+  def self.arm0; extend ManyMarker; nil; end
+  def self.arm1; extend ManyMarker; nil; end
+  def self.arm2; extend ManyMarker; nil; end
+  def self.arm3; extend ManyMarker; nil; end
+  def self.arm4; extend ManyMarker; nil; end
+  def self.arm5; extend ManyMarker; nil; end
+  def self.arm6; extend ManyMarker; nil; end
+  def self.arm7; extend ManyMarker; nil; end
+  def self.arm8; extend ManyMarker; nil; end
+  def self.arm9; extend ManyMarker; nil; end
+  def self.arm10; extend ManyMarker; nil; end
+  def self.arm11; extend ManyMarker; nil; end
+  def self.arm12; extend ManyMarker; nil; end
+  def self.arm13; extend ManyMarker; nil; end
+  def self.arm14; extend ManyMarker; nil; end
+  def self.arm15; extend ManyMarker; nil; end
+  def self.arm16; extend ManyMarker; nil; end
+  def self.arm17; extend ManyMarker; nil; end
+  def self.arm18; extend ManyMarker; nil; end
+  def self.arm19; extend ManyMarker; nil; end
+  def self.arm20; extend ManyMarker; nil; end
+  def self.arm21; extend ManyMarker; nil; end
+  def self.arm22; extend ManyMarker; nil; end
+  def self.arm23; extend ManyMarker; nil; end
+  def self.arm24; extend ManyMarker; nil; end
+  def self.arm25; extend ManyMarker; nil; end
+  def self.arm26; extend ManyMarker; nil; end
+  def self.arm27; extend ManyMarker; nil; end
+  def self.arm28; extend ManyMarker; nil; end
+  def self.arm29; extend ManyMarker; nil; end
+  def self.arm30; extend ManyMarker; nil; end
+  def self.arm31; extend ManyMarker; nil; end
+  def self.arm32; extend ManyMarker; nil; end
+  def self.arm33; extend ManyMarker; nil; end
+  def self.arm34; extend ManyMarker; nil; end
+  def self.arm35; extend ManyMarker; nil; end
+  def self.arm36; extend ManyMarker; nil; end
+  def self.arm37; extend ManyMarker; nil; end
+  def self.arm38; extend ManyMarker; nil; end
+  def self.arm39; extend ManyMarker; nil; end
+  def self.arm40; extend ManyMarker; nil; end
+  def self.arm41; extend ManyMarker; nil; end
+  def self.arm42; extend ManyMarker; nil; end
+  def self.arm43; extend ManyMarker; nil; end
+  def self.arm44; extend ManyMarker; nil; end
+  def self.arm45; extend ManyMarker; nil; end
+  def self.arm46; extend ManyMarker; nil; end
+  def self.arm47; extend ManyMarker; nil; end
+  def self.arm48; extend ManyMarker; nil; end
+  def self.arm49; extend ManyMarker; nil; end
+  def self.arm50; extend ManyMarker; nil; end
+  def self.arm51; extend ManyMarker; nil; end
+  def self.arm52; extend ManyMarker; nil; end
+  def self.arm53; extend ManyMarker; nil; end
+  def self.arm54; extend ManyMarker; nil; end
+  def self.arm55; extend ManyMarker; nil; end
+  def self.arm56; extend ManyMarker; nil; end
+  def self.arm57; extend ManyMarker; nil; end
+  def self.arm58; extend ManyMarker; nil; end
+  def self.arm59; extend ManyMarker; nil; end
+  def self.arm60; extend ManyMarker; nil; end
+  def self.arm61; extend ManyMarker; nil; end
+  def self.arm62; extend ManyMarker; nil; end
+  def self.arm63; extend ManyMarker; nil; end
+  def self.arm64; extend ManyMarker; nil; end
+  def self.arm65; extend ManyMarker; nil; end
+end
+
 def check_case(x)
   case x
   when EmptyTag then :tag
@@ -248,3 +397,34 @@ rescue NameError => e
 end
 CapHost.arm
 p [:cap_after, CapHost.method(:compute).call(4)]
+begin
+  CapHost2.method(:compute)
+rescue NameError => e
+  p [:cap2_before, e.class, e.message]
+end
+CapHost2.arm
+p [:cap2_after, CapHost2.method(:compute).call(4)]
+
+p [:nil_blk_before, NilBlkHost.respond_to?(:hi)]
+NilBlkHost.arm
+p [:nil_blk_after, NilBlkHost.hi, NilBlkHost.is_a?(NilBlkMod)]
+
+p [:reopen_ext, ReopenExtHost.ping, ReopenExtHost.respond_to?(:ping), ReopenExtHost.is_a?(ReopenExtMod)]
+
+p [:partial_init, PartialHost.respond_to?(:fa), PartialHost.respond_to?(:fb), PartialHost.is_a?(PartialA), PartialHost.is_a?(PartialB)]
+PartialHost.arm_a
+p [:partial_after_a, PartialHost.fa, PartialHost.respond_to?(:fb),
+   (begin; PartialHost.fb; rescue NoMethodError => e; e.name; end),
+   PartialHost.is_a?(PartialA), PartialHost.is_a?(PartialB)]
+PartialHost.arm_both
+p [:partial_after_both, PartialHost.fa, PartialHost.fb, PartialHost.is_a?(PartialA), PartialHost.is_a?(PartialB)]
+
+p [:indir_init, IndirHost.is_a?(IndirTag), IndirHost.is_a?(IndirOuter), IndirTag === IndirHost]
+IndirHost.arm_tag
+p [:indir_after_tag, IndirHost.is_a?(IndirTag), IndirHost.is_a?(IndirOuter), IndirTag === IndirHost, IndirHost.respond_to?(:from_indir_outer)]
+IndirHost.arm_outer
+p [:indir_after_outer, IndirHost.is_a?(IndirTag), IndirHost.is_a?(IndirOuter), IndirHost.from_indir_outer]
+
+p [:many_before, ManyArms.is_a?(ManyMarker), ManyMarker === ManyArms]
+ManyArms.arm65
+p [:many_after, ManyArms.is_a?(ManyMarker), ManyMarker === ManyArms]

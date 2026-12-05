@@ -23851,8 +23851,13 @@ static void anc_cell_test(Compiler *c, int cell, char *out, size_t cap) {
   else if (g->type == TY_POLY) snprintf(out, cap, "sp_poly_eq(gv_%s,sp_box_int(1LL))", name + 1);
 }
 void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b) {
-  int cells[64], nc = cplan_extend_guard_cells(c, cls, mod, cells, 64);
+  int stack_cells[64], *cells = stack_cells;
+  int nc = cplan_extend_guard_cells(c, cls, mod, stack_cells, 64);
   if (nc <= 0) return;
+  if (nc > 64) {
+    cells = sp_xmalloc(sizeof(int) * (size_t)nc);
+    nc = cplan_extend_guard_cells(c, cls, mod, cells, nc);
+  }
   int any = 0;
   for (int i = 0; i < nc; i++) {
     char t[96];
@@ -23863,6 +23868,7 @@ void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b) {
   }
   if (any) buf_puts(b, ")");
   else buf_puts(b, " && 0");
+  if (cells != stack_cells) free(cells);
 }
 /* guard g (freed) or test t */
 static char *anc_guard_or(char *g, const char *t) {

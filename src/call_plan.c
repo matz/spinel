@@ -3742,7 +3742,7 @@ static int guard_visibility(Compiler *c, int scope) {
   int owner = s->origin_module_ci - 1;
   if (owner >= 0) return comp_method_vis(&c->classes[owner], comp_scope_user_name(s));
   if (s->class_id < 0) return SP_VIS_PUBLIC;
-  return s->is_cmethod ? comp_cmethod_vis_declared(c, s->class_id, s->name, NULL)
+  return s->is_cmethod ? cplan_method_vis(c, -1, s->class_id, s->name, CPV_CMETHOD, NULL)
                        : comp_method_vis(&c->classes[s->class_id], s->name);
 }
 /* ...and that of a module's version a guarded copy runs (guard_body): -1 where only the run tells it (elab_version_vis:
@@ -10565,10 +10565,10 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
     int sc = c->scopes[s].class_id;
     if (sc < 0) return 0;
     int smod = comp_class_is_module(c, &c->classes[sc]);
-    if (sg && !c->scopes[s].is_cmethod && (smod ? elab_module_on_singleton_chain(c, sc) : c->classes[sc].is_builtin_const)) {
-      int gcells[VER_MAX_ARMS];
+    if (sg && !c->scopes[s].is_cmethod &&
+        (smod ? elab_module_on_class_singleton_chain(c, cls, sc) : c->classes[sc].is_builtin_const)) {
       if (entry && smod && comp_class_singleton_has_module(c, cls, sc) &&
-          cplan_extend_guard_cells(c, cls, sc, gcells, VER_MAX_ARMS) > 0 &&
+          cplan_extend_guard_cells(c, cls, sc, NULL, 0) > 0 &&
           !cplan_other_answers(c, cls, 1, name, 1))
         continue;
       return 0;
@@ -18677,6 +18677,7 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
 int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
   if (!c->n_prepend_cells || ci < 0 || ci >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
   int n = 0;
+  unsigned char *seen = sp_xcalloc((size_t)c->n_prepend_cells + 1, 1);
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
     int nmx = 0;
     const LrMixin *mx = elab_class_mixins(c, k, &nmx);
@@ -18684,14 +18685,16 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
       if (mx[i].kind != LR_EXTEND) continue;
       int em = elab_mixin_module(c, &mx[i]);
       if (em < 0 || !comp_mixes_in(c, em, mod, 0)) continue;
-      if (!mx[i].body) return 0;
+      if (!mx[i].body) { free(seen); return 0; }
       int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
-      if (!cell) return 0;
-      int dup = 0;
-      for (int q = 0; q < n && !dup; q++) dup = out[q] == cell;
-      if (!dup && n < cap) out[n++] = cell;
+      if (!cell || cell > c->n_prepend_cells) { free(seen); return 0; }
+      if (seen[cell]) continue;
+      seen[cell] = 1;
+      if (out && n < cap) out[n] = cell;
+      n++;
     }
   }
+  free(seen);
   return n;
 }
 /* The guard entry of mi, a copy a later prepend puts in front of a method

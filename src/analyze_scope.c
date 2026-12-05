@@ -9119,7 +9119,7 @@ static int mixin_already_brought(Compiler *c, int ci, int mod, LrMixKind kind, c
 static int mixin_def_module(Compiler *c, Scope *src) {
   for (int s = 0; s < c->nscopes && !src->def_module_ci; s++) {
     const Scope *k = &c->scopes[s];
-    if (k->def_node == src->def_node && !k->is_include_copy && !k->shadow && k->class_id >= 0 &&
+    if (k->def_node == src->def_node && !k->is_include_copy && !k->is_extend_copy && !k->shadow && k->class_id >= 0 &&
         comp_class_is_module(c, &c->classes[k->class_id]))
       src->def_module_ci = k->class_id + 1;
   }
@@ -10590,7 +10590,28 @@ static int cmethod_super_behind(Compiler *c, int ci, const char *name, int like)
   c->scopes[e].super_behind = 1;
   return e;
 }
-static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cell, int body_ext) {
+/* An extend of module mod into class ci at statement `stmt` of list `list`,
+   when an earlier guarded extend brought mod (directly or through a module
+   that includes it): sets the per-module guard cells of ONLY the modules mod
+   brings, leaving any sibling module from a multi-argument or outer extend
+   untouched. */
+static void extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, int after) {
+  char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  char *set = sp_xcalloc((size_t)c->n_prepend_cells + 1, 1);
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *k = &c->scopes[s];
+    if (k->class_id != ci || !k->is_extend_copy || !k->mixin_guarded || set[k->mixin_guarded]) continue;
+    int dm = mixin_def_module(c, k);
+    if (dm < 0 && k->origin_module_ci > 0) dm = k->origin_module_ci - 1;
+    if (dm < 0) continue;
+    memset(seen, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+    if (!mixin_brings(c, mod, dm, seen)) continue;
+    set[k->mixin_guarded] = 1;
+    prepend_cell_set_at(c, list, stmt, k->mixin_guarded, after);
+  }
+  free(seen); free(set);
+}
+static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int did_clone = 0;
   int snap = c->nscopes;
@@ -10641,6 +10662,8 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
        (mixin_reached_behind_own). With neither, nothing can reach the copy. */
     char *own_name = NULL;
     int guard = 0, behind_mi = -1;
+    int dm = cells ? mixin_def_module(c, src) : -1;
+    int cell_owner = dm >= 0 && dm < c->nclasses ? dm : mod_id;
     char behind[256] = "";
     if (own >= 0 && !c->scopes[own].is_extend_copy && !prepend) {
       extend_alias_refuse_own(c, mod_id, ci, src->name);
@@ -10680,10 +10703,10 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
           break;
         }
       int reached = scope_body_has_super(c, ms);
-      if (cell) {
+      if (cells) {
         /* the copy's own super reaches the method it stands in front of,
            and so does a call until the prepend has run */
-        guard = prepend_cell(c, cell);
+        guard = prepend_cell(c, &cells[cell_owner]);
         behind_mi = own;
         reached = 1;
       }
@@ -10706,19 +10729,19 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       mixin_copies_rename(c, ci, own, shadow, SHADOW_INC, src->name, reached, 1);
       src = &c->scopes[ms];
     }
-    else if (!ver && !gver && cell && c->classes[ci].parent >= 0 &&
+    else if (!ver && !gver && cells && c->classes[ci].parent >= 0 &&
              (behind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, src->name, NULL)) >= 0)
       /* no class method of the class's own, but one it inherits: until the
          reopening's statement has run, a call reaches that one, which the
          copy's super reaches */
-      guard = prepend_cell(c, cell);
-    else if (!ver && !gver && cell && body_ext) {
+      guard = prepend_cell(c, &cells[cell_owner]);
+    else if (!ver && !gver && cells && body_ext) {
       /* method-body extend with no class method behind it: a super stand-in
          so the guard entry's else arm raises NoMethodError / calls
          method_missing until the body runs */
       behind_mi = cmethod_super_behind(c, ci, src->name, src->def_node);
       src = &c->scopes[ms];
-      if (behind_mi >= 0) guard = prepend_cell(c, cell);
+      if (behind_mi >= 0) guard = prepend_cell(c, &cells[cell_owner]);
     }
     /* Always a clone re-walked against `ci`, as include does: a shared
        body kept the module's attribution, so `self`, the block and the
@@ -10918,6 +10941,7 @@ static void sn_begin(void);
 static void sn_end(void);
 void register_extends(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
+  g_list_has_c = c;
   /* (each copy asks of a class method's body, cmethod_needs_specialization:
      by its scope's chain of nodes, as specialize_inherited_cls_new's do,
      where each step scanned the node table) */
@@ -10925,10 +10949,12 @@ void register_extends(Compiler *c) {
   int did_clone = 0;
   cell_writes_defer(c);
   int cls_mod = comp_core_class(c, CORE_CLASS_REOPEN);
-  int nseen = 0, capseen = 8;
+  int nseen = 0, nuncond = 0, capseen = 8;
   int *seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
+  int *uncond_seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
   for (int ci = 0; ci < c->nclasses; ci++) {
    nseen = 0;
+   nuncond = 0;
    /* Class's own methods first: a module the class extends sits in front
       of Class among the singleton's ancestors, so its copies, made after,
       take the place of these */
@@ -10958,26 +10984,43 @@ void register_extends(Compiler *c) {
        the first): its copies answer as the class's own until the prepend
        has run, each prepend's by a cell of its own */
     int late = -2;
-    int cell = 0, any_new = 0, reused_cell = 0;
+    int *cells = NULL, body_stmt_guarded = 0;
     for (int j = 0; j < n; j++) {
       int s = mx[j].stmt, mod_id = mx[j].mod;
       int is_body = mx[j].body > 0;
       int list = is_body ? mx[j].list : body;
+      int set_list = list;
+      if (!is_body && !list_has_stmt(c->nt, set_list, s)) {
+        int actual = elab_stmt_list(c, s, NULL);
+        if (actual >= 0) set_list = actual;
+      }
+      int has_stmt = list_has_stmt(c->nt, set_list, s);
       /* extending a module the class already extends, or one such a module
          brings, is a no-op: it stays where it was, and a second copy in
          front would hide the later one */
       int again = mod_id < 0 || mixin_already_brought(c, ci, mod_id, LR_EXTEND, seen, nseen, NULL, -1);
+      int uncond_again = mod_id < 0 || mixin_already_brought(c, ci, mod_id, LR_EXTEND, uncond_seen, nuncond, NULL, -1);
+      /* An ordinary class-body extend must not be dropped as a repeat when
+         only a guarded method-body extend brought the module and we cannot
+         place a cell write at its statement. */
+      if (!is_body && again && !uncond_again && !has_stmt) again = 0;
       int jlate = late;
       if (is_body) jlate = mixin_body_late_stmt(c, ci, body);
       if (!again) {
         if (nseen == capseen) {
           capseen *= 2;
           seen = sp_xrealloc(seen, sizeof(int) * (size_t)capseen);
+          uncond_seen = sp_xrealloc(uncond_seen, sizeof(int) * (size_t)capseen);
         }
         seen[nseen++] = mod_id;
+        if (!is_body) uncond_seen[nuncond++] = mod_id;
         { ClassInfo *xc = &c->classes[ci];
-          SP_VEC_ENSURE(xc->extended_mods, xc->cextended_mods, xc->nextended_mods + 1, 4);
-          xc->extended_mods[xc->nextended_mods++] = mod_id; }
+          int dup_ext = 0;
+          for (int e = 0; e < xc->nextended_mods && !dup_ext; e++) dup_ext = xc->extended_mods[e] == mod_id;
+          if (!dup_ext) {
+            SP_VEC_ENSURE(xc->extended_mods, xc->cextended_mods, xc->nextended_mods + 1, 4);
+            xc->extended_mods[xc->nextended_mods++] = mod_id;
+          } }
         int inherited = 0;
         for (int p = c->classes[ci].parent; p >= 0 && !inherited; p = c->classes[p].parent)
           inherited = class_extends_module(c, p, mod_id);
@@ -10986,50 +11029,44 @@ void register_extends(Compiler *c) {
            record's where it runs: its copies need no guard, foreign_late_stmt) */
         if (!is_body && late == -2) late = jlate = sprep || bi < nb ? prepend_late_stmt(c, ci, body, 0, 0) : -1;
         int guard = jlate >= 0, plain = !guard && !is_body && bi > 0 && bi < nb && reopening_may_not_run(c, ob[bi].node);
+        if (guard && !cells) cells = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int));
         int s0 = c->nscopes;
-        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? &cell : NULL, is_body);
-        if (is_body && guard) any_new = 1;
+        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? cells : NULL, is_body);
+        if (is_body && guard) body_stmt_guarded = 1;
         for (int k = s0; plain && k < c->nscopes; k++)
           if (c->scopes[k].class_id == ci && c->scopes[k].is_cmethod) { c->scopes[k].mixin_unversioned = 1; comp_touch_scope_shape(c, k); }
-      } else if (is_body && mod_id >= 0 && jlate >= 0 && list_has_stmt(c->nt, list, s)) {
-        /* A second body extend of the same module sets any guard cell already
-           created for an earlier body extend of it. */
-        int set_cell = 0;
-        for (int k = 0; k < c->nscopes && !set_cell; k++)
-          if (c->scopes[k].class_id == ci && c->scopes[k].is_extend_copy &&
-              c->scopes[k].origin_module_ci == mod_id + 1 && c->scopes[k].mixin_guarded)
-            set_cell = c->scopes[k].mixin_guarded;
-        if (!set_cell) {
-          int nmx2 = 0;
-          const LrMixin *mx2 = elab_class_mixins(c, ci, &nmx2);
-          for (int k = 0; k < nmx2 && !set_cell; k++)
-            if (mx2[k].kind == LR_EXTEND && mx2[k].body > 0 && mx2[k].node != s &&
-                elab_mixin_module(c, &mx2[k]) == mod_id)
-              set_cell = (int)nt_int(c->nt, mx2[k].node, "mixin_anc_cell", 0);
-        }
-        if (set_cell) {
-          prepend_cell_set_at(c, list, s, set_cell, 0);
-          reused_cell = set_cell;
-        }
-      }
-      /* after the call's last module, the write that sets the cell its
-         copies read */
-      if (j + 1 == n || mx[j + 1].stmt != s) {
-        if (is_body && jlate >= 0 && list_has_stmt(c->nt, list, s)) {
-          if (any_new) {
-            if (!cell) prepend_cell(c, &cell);
-            nt_node_set_int((NodeTable *)c->nt, s, "mixin_anc_cell", cell);
-          } else if (reused_cell) {
-            nt_node_set_int((NodeTable *)c->nt, s, "mixin_anc_cell", reused_cell);
+      } else if (mod_id >= 0 && has_stmt) {
+        /* A repeat extend (either another method-body extend or a later
+           class-body extend after an earlier method-body extend) sets the
+           per-module guard cells of only the modules brought by mod_id. */
+        if (!is_body && !uncond_again) {
+          if (nuncond == capseen) {
+            capseen *= 2;
+            seen = sp_xrealloc(seen, sizeof(int) * (size_t)capseen);
+            uncond_seen = sp_xrealloc(uncond_seen, sizeof(int) * (size_t)capseen);
           }
+          uncond_seen[nuncond++] = mod_id;
+        }
+        extend_cells_set(c, ci, mod_id, set_list, s, is_body ? 0 : 1);
+        if (is_body && jlate >= 0) body_stmt_guarded = 1;
+      }
+      /* after the call's last module, emit per-module cell writes and, for a
+         method-body extend, a dedicated ancestry cell for this statement */
+      if (j + 1 == n || mx[j + 1].stmt != s) {
+        if (cells) {
+          for (int k = 0; k < c->nclasses; k++)
+            if (cells[k]) prepend_cell_write_at(c, jlate, set_list, s, cells[k], is_body ? 0 : 1);
+          free(cells);
+          cells = NULL;
+        }
+        if (is_body && body_stmt_guarded && jlate >= 0 && has_stmt) {
+          int anc_cell = 0;
+          prepend_cell(c, &anc_cell);
+          prepend_cell_write_at(c, jlate, set_list, s, anc_cell, 0);
+          nt_node_set_int((NodeTable *)c->nt, s, "mixin_anc_cell", anc_cell);
           nt_node_set_int((NodeTable *)c->nt, s, "body_extend_guarded", 1);
         }
-        if (cell) {
-          prepend_cell_write_at(c, jlate, list, s, cell, is_body ? 0 : 1);
-          cell = 0;
-        }
-        any_new = 0;
-        reused_cell = 0;
+        body_stmt_guarded = 0;
       }
     }
     free(mx);
@@ -11041,8 +11078,10 @@ void register_extends(Compiler *c) {
      it was never declared and every read of it answered nil (#4535). The
      include and inherited-class-method clones re-register the same way. */
   free(seen);
+  free(uncond_seen);
   sn_end();
   cell_writes_flush(c);
+  g_list_has_c = NULL;
   if (did_clone) register_locals(c);
   mtab_leave(c);
 }

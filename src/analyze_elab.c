@@ -7106,9 +7106,9 @@ static void lr_body_mixins(Compiler *c) {
 }
 /* Method-body `extend M` (and `self.extend M`) calls in class methods of a
    fixed program class (no subclasses, constant program-module arguments, no
-   `extended` hook): recorded as conditional LrMixin entries with .body = cm
-   so register_extends guards their class-method copies and ancestry checks
-   with link cells set when the method body runs (#10866 step 7). */
+   `extended`/`extend_object` hook): recorded as conditional LrMixin entries
+   with .body = cm so register_extends guards their class-method copies and
+   ancestry checks with link cells set when the method body runs (#10866 step 7). */
 static void lr_body_extends(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -7139,6 +7139,11 @@ static void lr_body_extends(Compiler *c) {
     LrClass *kc0 = lr_class(r, cls);
     if (!kc0 || kc0->nopen < 1) continue;
     int open_node = kc0->open[0].node;
+    int blk = nt_ref(nt, id, "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      int ex = nt_ref(nt, blk, "expression");
+      if (ex < 0 || nt_kind(nt, ex) != NK_NilNode) continue;
+    }
     int ac = 0;
     const int *av = nt_call_args(nt, id, &ac);
     if (ac <= 0) continue;
@@ -7151,7 +7156,8 @@ static void lr_body_extends(Compiler *c) {
       ElabVersion hv[1];
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
           lr_mod_blocks_body_extend(c, cls, mod, 0) ||
-          (lr_named(c, "extended") && lr_chain_versions(c, mod, 1, "extended", hv, 1) != 0)) { ok = 0; break; }
+          (lr_named(c, "extended") && lr_chain_versions(c, mod, 1, "extended", hv, 1) != 0) ||
+          (lr_named(c, "extend_object") && lr_chain_versions(c, mod, 1, "extend_object", hv, 1) != 0)) { ok = 0; break; }
       mods[i] = mod;
     }
     if (ok) {
@@ -14316,6 +14322,44 @@ int elab_module_on_singleton_chain(Compiler *c, int cls) {
   if (!r->recorded || cls < 0 || cls >= c->nclasses) return 1;
   lr_sg_makers(c);
   return r->sgchain_any || r->sgchain[cls];
+}
+int elab_module_on_class_singleton_chain(Compiler *c, int host, int mod) {
+  LoadRecord *r = elab_fresh(c);
+  if (!r->recorded || host < 0 || host >= c->nclasses || mod < 0 || mod >= c->nclasses) return 1;
+  lr_sg_makers(c);
+  if (r->sgchain_any || lr_chain_open(c, host)) return 1;
+  int ks[6] = { LR_MAIN, comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_BASIC_OBJECT),
+                comp_core_class(c, CORE_KERNEL), comp_core_class(c, CORE_MODULE),
+                comp_core_class(c, CORE_CLASS_REOPEN) };
+  for (int i = 0; i < 6; i++) {
+    int k = ks[i];
+    if (k < LR_MAIN) continue;
+    if (k == mod) return 1;
+    if (k >= 0) {
+      const ClassInfo *ki = &c->classes[k];
+      if (comp_class_is_module(c, ki) && comp_mixes_in(c, k, mod, 0)) return 1;
+      for (int j = 0; j < ki->nincluded_mods; j++)
+        if (comp_mixes_in(c, ki->included_mods[j], mod, 0)) return 1;
+      for (int j = 0; j < ki->nprepended_mods; j++)
+        if (comp_mixes_in(c, ki->prepended_mods[j], mod, 0)) return 1;
+    }
+    const LrClass *lc = lr_class(r, k);
+    for (int j = 0; lc && j < lc->nmix; j++) {
+      if (lc->mix[j].kind != LR_INCLUDE && lc->mix[j].kind != LR_PREPEND) continue;
+      if (lc->mix[j].mod < 0 || comp_mixes_in(c, lc->mix[j].mod, mod, 0)) return 1;
+    }
+  }
+  for (int k = host, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
+    const ClassInfo *ki = &c->classes[k];
+    for (int e = 0; e < ki->nextended_mods; e++)
+      if (comp_mixes_in(c, ki->extended_mods[e], mod, 0)) return 1;
+    const LrClass *lc = lr_class(r, k);
+    for (int j = 0; lc && j < lc->nmix; j++) {
+      if (lc->mix[j].kind != LR_EXTEND && lc->mix[j].kind != LR_SG_PREPEND) continue;
+      if (lc->mix[j].mod < 0 || comp_mixes_in(c, lc->mix[j].mod, mod, 0)) return 1;
+    }
+  }
+  return 0;
 }
 /* (does history h hold a version made at node, or one that removes the method: an undef, a remove_method?) */
 static int lr_hist_holds(const LrHist *h, int node) {

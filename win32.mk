@@ -24,6 +24,17 @@ endif
 # <windows.h> (the shim declares its own sockets)
 # Windows 10: the stack-limit and other calls the shim makes are declared from 0x0602 on, and a mingw-w64 default is Windows 7 (0x0601)
 PLATFORM_FLAGS = -Ilib/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
+# the small code model, as every compile of the runtime and of a program
+# takes it (SPINEL_PLATFORM_CFLAGS in lib/win32/sp_win32_driver.h). Under
+# mingw-w64's default medium model, gcc 16 with native TLS reaches an extern
+# thread-local array that an inlined function indexes through a pointer
+# parameter by the array's .refptr -- the address of its TLS template, not
+# the thread's copy: sp_gc_push_at(&sp_gc_nroots, sp_gc_roots, p) bumped
+# the thread's count and stored the root elsewhere, the first collection
+# of a threaded program read a NULL root and faulted, and the fault
+# trampoline faulted after it, a hang. The small model names the array by
+# its section-relative offset, as the direct index `sp_gc_roots[i]` does.
+PLATFORM_FLAGS += -mcmodel=small
 # a cross toolchain (Debian's and Ubuntu's mingw-w64) defaults to the old
 # msvcrt.dll; the native ones above target the UCRT, and so does the build:
 # its headers say the UCRT's, and its import library goes ahead of msvcrt's
@@ -66,7 +77,8 @@ lib/libspinel_rt.a lib/libspinel_rt_mt.a: | $(PLATFORM_STUB_LIBS)
 PLATFORM_NO_PKG_OBJS = packages/pty/sp_pty.o
 
 # every bundled package object includes the runtime headers, and so the shim's
-$(foreach p,$(wildcard packages/*/sp_*.c),$(p:.c=.o) $(p:.c=_mt.o)): $(PLATFORM_HDRS)
+# (the _pic ones `make runtime-pic` builds for a library too)
+$(foreach p,$(wildcard packages/*/sp_*.c),$(p:.c=.o) $(p:.c=_mt.o) $(p:.c=_pic.o) $(p:.c=_mt_pic.o)): $(PLATFORM_HDRS)
 
 # spinel-timeout over CreateProcess, in place of the fork/SIGALRM one
 SPINEL_TIMEOUT_SRC = lib/win32/spinel-timeout.c

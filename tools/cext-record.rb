@@ -251,8 +251,39 @@ module CextRecord
         bytes[strings_section+24,16]=[bytes.bytesize,names.bytesize].pack('Q<2')
         bytes << names
       end
+    elsif bytes.byteslice(0,2)=="\x64\x86".b
+      # x86-64 COFF (mingw-w64): 18-byte symbols, the string table right
+      # after them, its first word its size. An undefined external has
+      # section 0 and value 0 (a nonzero value is a common symbol), or is a
+      # weak external (class 105, which nm lists as `w`): either is renamed,
+      # as the ELF branch renames an undefined symbol of any binding, so a
+      # weak import reaches the trap too rather than resolving to 0. A name
+      # longer than 8 bytes is a zero word then its string table offset.
+      symbols,count=bytes.byteslice(8,8).unpack('V2')
+      strings=symbols+count*18
+      length=bytes.byteslice(strings,4).unpack1('V')
+      raise Refusal,'recorder object has data after its string table' unless strings+length==bytes.bytesize
+      names=bytes.byteslice(strings,length)
+      index=0
+      while index<count
+        entry=symbols+index*18
+        value,section=bytes.byteslice(entry+8,6).unpack('Vv')
+        storage,aux=bytes.byteslice(entry+16,2).unpack('C2')
+        if section==0 && ((value==0 && storage==2) || storage==105)
+          raw=bytes.byteslice(entry,8)
+          name=raw.byteslice(0,4)=="\0\0\0\0".b ? names.byteslice(raw.byteslice(4,4).unpack1('V')..).split("\0",2).first : raw.split("\0",2).first
+          replacement=replacements[name]
+          if replacement
+            bytes[entry,8]=[0,names.bytesize].pack('V2')
+            names << replacement+"\0"
+          end
+        end
+        index+=1+aux
+      end
+      names[0,4]=[names.bytesize].pack('V')
+      bytes[strings,length]=names
     else
-      raise Refusal,'native recorder imports require a little-endian ELF64 or Mach-O64 object'
+      raise Refusal,'native recorder imports require a little-endian ELF64, Mach-O64 or x86-64 COFF object'
     end
     File.binwrite(output,bytes)
   end

@@ -2600,6 +2600,17 @@ static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
          call_answers_no_value(c, tail) || call_never_returns(c, tail) || call_unanswered_boxed(c, tail);
 }
 
+/* Is id an ivar write whose statement form ends in its assigned mark
+   (ivar_write_mark: the program asks defined? of the ivar)? */
+static int ivar_write_tail_marked(Compiler *c, int id) {
+  NodeKind k = id >= 0 ? nt_kind(c->nt, id) : NK_NONE;
+  if (k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableOrWriteNode &&
+      k != NK_InstanceVariableOperatorWriteNode) return 0;
+  char mk[300];
+  const char *m = ivar_write_mark(c, id, mk, sizeof mk);
+  if (m && m != mk) free((void *)m);
+  return m != NULL;
+}
 static int block_tail_lacks_value(Compiler *c, int id, int poly) {
   if (id < 0 || nt_kind(c->nt, id) != NK_CallNode) return 0;
   if (repr_of(c, id).as_ty != TY_VOID && repr_of(c, id).as_ty != TY_UNKNOWN) return 0;
@@ -3149,14 +3160,17 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     buf_puts(b, "; ");
   }
   else if (as_expr && !nx_own && bn3 > 0 && !nx_tail_stmt &&
-           nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode &&
-           ((repr_of(c, bd3[bn3 - 1]).opt_producer && tail_iter_receiver(c, bd3[bn3 - 1]) < 0) ||
-            sn_guard_pending(c, bd3[bn3 - 1]) ||
-            (iter_fwd_proc_to_driver(c, bd3[bn3 - 1]) && !an_fwd_block_may_be_nil(c, bd3[bn3 - 1])) ||
-            cplan_nil(c, bd3[bn3 - 1]) == CN_ANSWER || cplan_nil(c, bd3[bn3 - 1]) == CN_PROGRAM)) {
+           ((nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode &&
+             ((repr_of(c, bd3[bn3 - 1]).opt_producer && tail_iter_receiver(c, bd3[bn3 - 1]) < 0) ||
+              sn_guard_pending(c, bd3[bn3 - 1]) ||
+              (iter_fwd_proc_to_driver(c, bd3[bn3 - 1]) && !an_fwd_block_may_be_nil(c, bd3[bn3 - 1])) ||
+              cplan_nil(c, bd3[bn3 - 1]) == CN_ANSWER || cplan_nil(c, bd3[bn3 - 1]) == CN_PROGRAM)) ||
+            ivar_write_tail_marked(c, bd3[bn3 - 1]))) {
     /* a tail call answering its oint, read as the statement expression's
        value in the plain form: emitted as the value, not as a statement
-       (which discards an oint); a `&.` call whose nil guard is pending is the
+       (which discards an oint); an ivar write whose statement ends in its
+       assigned mark (`civ_C_x__set = 1;`, which the statement expression
+       would read as its value) the same; a `&.` call whose nil guard is pending is the
        same, its statement form being the guard around a call whose value is
        dropped, and so is a callable handed to the enumerable driver on a
        boxed receiver (`t { a.map(&pr) }`, iter_fwd_proc_to_driver) when the

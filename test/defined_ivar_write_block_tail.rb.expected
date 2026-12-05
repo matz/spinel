@@ -1,0 +1,12 @@
+true
+true
+"s"
+"s"
+[2, 3]
+[[1, 2], "instance-variable"]
+:sym
+:sym
+[nil, "instance-variable"]
+2.5
+"instance-variable"
+[[4, 5], [6, 7]]

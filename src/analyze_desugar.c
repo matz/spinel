@@ -22233,7 +22233,9 @@ static int bi_opens(const NodeTable *nt, int id, const char *ns, const char *lea
   const char *cn = nt_is_class_or_mod_kind(k) ? class_def_name(nt, id) : NULL;
   if (!cn || !sp_streq(cn, leaf)) return 0;
   key[0] = '\0';
-  fwd_ns_key(nt, id, key, cap);
+  /* (`module M; class ::Integer` opens the top-level Integer) */
+  int cp = nt_ref(nt, id, "constant_path");
+  if (!(nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0)) fwd_ns_key(nt, id, key, cap);
   if (!sp_streq(key, ns)) return 0;
   fwd_key_add(key, cap, cn);
   return 1;
@@ -25596,6 +25598,137 @@ static int bx_of_name(const char *mn) {
 }
 
 
+/* The placed top-level statement a reopen of the core class runs within,
+   or -1 to leave it out. From `node` up, only bodies stand between: a
+   statements list, a `module` or a `class` (a `class Integer` without
+   `::` inside one of them is that body's own constant). Anything else (an
+   `if`, a def, a block, a lambda) runs at a time only the run knows, and
+   the reopen is left out, as the load order leaves it. The root of a
+   required file goes on from the `require` of that file (its LoadNode)
+   that runs first (bx_file_anchor). */
+typedef struct {
+  const NodeTable *nt; const int *par; const unsigned char *placed;
+  const int *pos;   /* a placed statement's index in the load order */
+  int *file;        /* per file: -2 not asked, -3 being asked, -1 none, else the anchor */
+  int nfile;
+} BxAnchor;
+static int bx_file_anchor(BxAnchor *A, int f);
+static int bx_reopen_anchor(BxAnchor *A, int node, int rooted, int is_reopen) {
+  const NodeTable *nt = A->nt;
+  int in_body = 0;
+  int at = A->par[node];
+  while (at >= 0 && !A->placed[at]) {
+    NodeKind ak = nt_kind(nt, at);
+    if (ak == NK_ModuleNode || ak == NK_ClassNode) in_body = 1;
+    else if (ak != NK_StatementsNode && ak != NK_ProgramNode && ak != NK_LoadNode) return -1;
+    at = A->par[at];
+  }
+  if (at >= 0) {
+    NodeKind ak = nt_kind(nt, at);
+    /* (a placed body, or a placed `require`: a placed def, `if` or call
+       with a block runs its inside later, or not at all) */
+    if (ak == NK_ModuleNode || ak == NK_ClassNode) in_body = 1;
+    else if (ak != NK_LoadNode) return -1;
+    if (is_reopen && in_body && !rooted) return -1;
+    return at;
+  }
+  /* the root of a file: the entry's is placed, a required one's goes on */
+  if (is_reopen && in_body && !rooted) return -1;
+  return bx_file_anchor(A, (int)nt_int(nt, node, "node_file", 0));
+}
+/* The anchor of required file f's top level: of the requires that may load
+   f, the one whose anchor comes first in the load order, as CRuby loads f
+   there and the later ones load nothing. -1 when one of them may run at
+   another time: a require the parser marks req_deferred (in a def, a block,
+   a branch, after a `return` of its file), a `load`, a require whose path
+   is computed, or one in a cycle of requires; and when f has a `return`
+   of its own. `module Early; require
+   "shared"; end` in a file the entry requires first, and `module Late;
+   require "shared"; end` in the entry, anchor shared.rb at Early's module.
+   One answer per file for the pass. */
+static int bx_file_anchor(BxAnchor *A, int f) {
+  const NodeTable *nt = A->nt;
+  if (f <= 0 || f >= A->nfile) return -1;
+  if (A->file[f] != -2) return A->file[f] == -3 ? -1 : A->file[f];
+  A->file[f] = -3;
+  /* (a `return` of the file's own, `return if ARGV.empty?` among its
+     statements, may end the load before a later reopen) */
+  int best = -1, ok = !subtree_has_return(nt, nt_root(nt, f), -1);
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int hit = (int)nt_int(nt, ld, "target_file", -1) == f;
+    for (int k = 0; !hit && k < prog_load_ncand(nt, ld); k++) hit = prog_load_cand(nt, ld, k) == f;
+    if (!hit && !prog_load_open(nt, ld)) continue;
+    const char *how = nt_str(nt, ld, "method");
+    if (prog_load_ncand(nt, ld) > 0 || prog_load_open(nt, ld) || nt_int(nt, ld, "req_deferred", 0) ||
+        (how && is_load_name(how))) { ok = 0; break; }
+    int a = A->placed[ld] ? ld : bx_reopen_anchor(A, ld, 1, 0);
+    if (a < 0) { ok = 0; break; }
+    if (best < 0 || A->pos[a] < A->pos[best]) best = a;
+  }
+  A->file[f] = ok ? best : -1;
+  return A->file[f];
+}
+
+
+/* The defs a placed statement `top` makes for reopens of the core class,
+   in the order they run: a def in the body of `cur` (a reopen of the core
+   class, or -1), and through module and class bodies and requires, each
+   nested reopen whose anchor (xanchor) is `top`, at its place in the body.
+   `class Integer; class ::Integer; def m = 1; end; def m = 2; end` makes
+   the inner `m`, then the outer one, and the outer one is the method. */
+typedef struct { int *def, *cls, n, cap; unsigned char *file_done; int nfile; } BxSeq;
+static void bx_seq_push(BxSeq *q, int def, int cls) {
+  if (q->n >= q->cap) {
+    q->cap = q->cap > 0 ? q->cap * 2 : 16;
+    q->def = (int *)sp_xrealloc(q->def, sizeof(int) * (size_t)q->cap);
+    q->cls = (int *)sp_xrealloc(q->cls, sizeof(int) * (size_t)q->cap);
+  }
+  q->def[q->n] = def; q->cls[q->n] = cls; q->n++;
+}
+static void bx_seq_walk(const NodeTable *nt, const int *xanchor, int xcount, int top, int own_top,
+                        int n, int cur, BxSeq *q) {
+  if (n < 0) return;
+  switch (nt_kind(nt, n)) {
+  case NK_StatementsNode: {
+    int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
+    for (int k = 0; k < bn; k++) bx_seq_walk(nt, xanchor, xcount, top, own_top, bb[k], cur, q);
+    break; }
+  case NK_ProgramNode:
+    bx_seq_walk(nt, xanchor, xcount, top, own_top, nt_ref(nt, n, "statements"), cur, q);
+    break;
+  case NK_ClassNode: case NK_ModuleNode: {
+    /* (another class's body: its defs are its own) */
+    int is_top = n == top ? own_top : (n < xcount && xanchor[n] == top);
+    bx_seq_walk(nt, xanchor, xcount, top, own_top, class_def_body(nt, n), is_top ? n : -1, q);
+    break; }
+  case NK_LoadNode: {
+    /* a required file runs its top level once, where it is first required */
+    int f = (int)nt_int(nt, n, "target_file", -1);
+    if (f <= 0 || f >= q->nfile || q->file_done[f]) break;
+    q->file_done[f] = 1;
+    bx_seq_walk(nt, xanchor, xcount, top, own_top, nt_root(nt, f), -1, q);
+    break; }
+  case NK_DefNode:
+    if (cur >= 0) bx_seq_push(q, n, cur);
+    break;
+  default:
+    break;
+  }
+}
+
+
+/* Does the subtree read a constant by its bare name (`TOKEN`, or the `Lib`
+   of `Lib::X`)? */
+static int bx_reads_bare_const(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  if (nt_kind(nt, id) == NK_ConstantReadNode) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (bx_reads_bare_const(nt, ch)) return 1;
+  return 0;
+}
+
+
 int desugar_builtin_scalar_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   BiRoots br = { .n = 0 };
@@ -25611,6 +25744,51 @@ int desugar_builtin_scalar_defs(Compiler *c) {
   int *nb = (int *)malloc(sizeof(int) * (size_t)(tn + 64));
   if (!nb) { free(tb); free(tfile); return 0; }
   int nbn = 0, cap = tn + 64;
+  /* ...and a reopen of the core class the load order does not place: the
+     top level of a file required from inside a body (`module M; require
+     "x"; end`, which CRuby loads at the top level), and a `class ::Integer`
+     nested in a body. Each runs within the top-level statement that holds
+     the require of its file, or the one it is nested in (its anchor), at
+     its place in that statement's body (bx_seq_walk), so a later top-level
+     definition of the same name still replaces it, as CRuby's later load
+     does, and so does a later def in the anchor's own body. They take the
+     reopen's registration below, as another file's statements (never
+     added to the entry's list). A nested `class Integer` without `::`, and
+     a `class Outer::Integer`, name another constant and stay out. */
+  int xcount = nt->count, nx = 0;
+  int *xanchor = (int *)sp_xmalloc(sizeof(int) * (size_t)(xcount + 1));
+  unsigned char *is_anchor = (unsigned char *)sp_xcalloc((size_t)xcount + 1, 1);
+  /* a reopen in a module or class body (`module Scope; class ::Integer`):
+     a bare constant in its methods is looked up in Scope first, which the
+     copy below, made outside Scope, reads differently */
+  unsigned char *xnest = (unsigned char *)sp_xcalloc((size_t)xcount + 1, 1);
+  for (int i = 0; i <= xcount; i++) xanchor[i] = -1;
+  { const int *par = nt_parents(nt);
+    int ncount = xcount;
+    unsigned char *placed = (unsigned char *)sp_xcalloc((size_t)ncount + 1, 1);
+    int *pos = (int *)sp_xmalloc(sizeof(int) * ((size_t)ncount + 1));
+    for (int i = 0; i <= ncount; i++) pos[i] = -1;
+    for (int i = 0; i < tn; i++) if (tb[i] >= 0 && tb[i] < ncount) { placed[tb[i]] = 1; if (pos[tb[i]] < 0) pos[tb[i]] = i; }
+    int nfile = nt_nroots(nt);
+    int *fanchor = (int *)sp_xmalloc(sizeof(int) * ((size_t)nfile + 1));
+    for (int i = 0; i <= nfile; i++) fanchor[i] = -2;
+    BxAnchor A = { nt, par, placed, pos, fanchor, nfile };
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      if (placed[k] || !class_def_opens_frame(nt, k)) continue;
+      int cp0 = nt_ref(nt, k, "constant_path");
+      if (cp0 < 0 || bx_of_name(key_name(c, cp0)) < 0) continue;
+      int rooted = nt_kind(nt, cp0) == NK_ConstantPathNode && nt_ref(nt, cp0, "parent") < 0;
+      int bare = nt_kind(nt, cp0) == NK_ConstantReadNode;
+      if (!rooted && !bare) continue;
+      int at = bx_reopen_anchor(&A, k, rooted, 1);
+      if (at < 0 || at >= ncount) continue;
+      xanchor[k] = at; is_anchor[at] = 1; nx++;
+      for (int p = par[k]; p >= 0 && nt_kind(nt, p) != NK_ProgramNode; p = par[p])
+        if (nt_kind(nt, p) == NK_ModuleNode || nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_SingletonClassNode) { xnest[k] = 1; break; }
+    }
+    free(placed); free(pos); free(fanchor); }
+  BxSeq seq = { NULL, NULL, 0, 0, NULL, nt_nroots(nt) };
+  seq.file_done = (unsigned char *)sp_xcalloc((size_t)seq.nfile + 1, 1);
   int *gdef[SP_BX_N];
   for (int bx = 0; bx < SP_BX_N; bx++) {
     int n = sp_builtin_extra_names_n(bx);
@@ -25652,15 +25830,23 @@ int desugar_builtin_scalar_defs(Compiler *c) {
   int bx_done[SP_BX_N] = { 0 };
   for (int i = 0; i < tn; i++) {
     int st = tb[i];
-    if (!class_def_opens_frame(nt, st)) { if (!tfile[i]) nb[nbn++] = st; continue; }
-    int cp = nt_ref(nt, st, "constant_path");
-    const char *mn = cp >= 0 ? key_name(c, cp) : nt_str(nt, st, "name");
-    int bx = bx_of_name(mn);
-    if (bx < 0 || sp_builtin_extra_names_n(bx) == 0) { if (!tfile[i]) nb[nbn++] = st; continue; }
-    int body = class_def_body(nt, st);
+    int anchors = nx > 0 && st >= 0 && st < xcount && is_anchor[st];
+    int cp = -1, bx = -1;
+    const char *mn = NULL;
+    if (class_def_opens_frame(nt, st)) {
+      cp = nt_ref(nt, st, "constant_path");
+      mn = cp >= 0 ? key_name(c, cp) : nt_str(nt, st, "name");
+      bx = bx_of_name(mn);
+    }
+    if (bx < 0 || sp_builtin_extra_names_n(bx) == 0) {
+      if (!tfile[i]) nb[nbn++] = st;
+      if (!anchors) continue;
+      bx = -1;
+    }
+    int body = bx >= 0 ? class_def_body(nt, st) : -1;
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     int all_builtin = 0;
-    if (!bx_done[bx] && bn > 0) {
+    if (bx >= 0 && !bx_done[bx] && bn > 0) {
       all_builtin = 1;
       for (int k = 0; k < bn; k++)
         if (nt_kind(nt, bb[k]) != NK_DefNode || sp_builtin_extra_name_index(bx, nt_str(nt, bb[k], "name")) < 0) { all_builtin = 0; break; }
@@ -25699,10 +25885,23 @@ int desugar_builtin_scalar_defs(Compiler *c) {
        original is never touched. A splat or a block param must be cloned
        too: a call with a block (`1.step(3, 1) { }`) that the generic does
        not take stays on the builtin iteration, which ignores the reopen. */
-    if (!tfile[i]) nb[nbn++] = st;
-    for (int k = 0; k < bn; k++) {
-      int def = bb[k];
+    if (bx >= 0 && !tfile[i]) nb[nbn++] = st;
+    /* the defs in the order they run: the statement's own, with the
+       reopens nested in it at their places */
+    seq.n = 0;
+    if (anchors) {
+      memset(seq.file_done, 0, (size_t)seq.nfile + 1);
+      bx_seq_walk(nt, xanchor, xcount, st, bx >= 0, st, -1, &seq);
+    }
+    else for (int k = 0; k < bn; k++) if (nt_kind(nt, bb[k]) == NK_DefNode) bx_seq_push(&seq, bb[k], st);
+    for (int s = 0; s < seq.n; s++) {
+      int def = seq.def[s];
       if (nt_kind(nt, def) != NK_DefNode) continue;
+      { int ocls = seq.cls[s];
+        int ocp = nt_ref(nt, ocls, "constant_path");
+        mn = ocp >= 0 ? key_name(c, ocp) : nt_str(nt, ocls, "name");
+        bx = bx_of_name(mn);
+        if (bx < 0 || sp_builtin_extra_names_n(bx) == 0) continue; }
       /* `def self.times`: a method of the class, never the instance
          generic for `3.times` */
       if (nt_ref(nt, def, "receiver") >= 0) continue;
@@ -25720,6 +25919,12 @@ int desugar_builtin_scalar_defs(Compiler *c) {
          builtin iteration, which ignores the reopen and types the call
          as the reopen's answer */
       if (pn0 >= 0) { int psn = 0; nt_arr(nt, pn0, "posts", &psn); if (psn > 0) shape_ok = 0; }
+      /* a method of a reopen in a module body that reads a bare constant
+         (xnest): `module Scope; TOKEN = :nested; class ::Integer; def
+         token = TOKEN` reads Scope::TOKEN, and the copy would read the
+         top-level TOKEN. It stands the name down as below, and a call on
+         a Bignum is refused. */
+      if (seq.cls[s] < xcount && xnest[seq.cls[s]] && bx_reads_bare_const(nt, def)) shape_ok = 0;
       if (!shape_ok) {
         /* A reopen this registration cannot clone (post-splat
            parameters) still REPLACES the name for the program.
@@ -25798,6 +26003,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
   }
   bi_roots_free(&br);
   free(tb); free(tfile);
+  free(seq.def); free(seq.cls); free(seq.file_done); free(xanchor); free(is_anchor); free(xnest);
   if (!changed) {
     for (int bx = 0; bx < SP_BX_N; bx++) {
       free(gdef[bx]);

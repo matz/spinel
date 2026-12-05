@@ -202,7 +202,6 @@ Compiler *comp_new(const NodeTable *nt) {
   if (g_method_table_check) c->mtab = mtab_new();
   c->toplevel_class = -1;
   c->node_class_gen = 1;
-  c->an.nn_builtin_call = -1;
   c->an.yvt_mi_init = -1;
   c->an.yvt_mi_init_mi = -1;
   int n = nt->count > 0 ? nt->count : 1;

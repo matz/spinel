@@ -2225,7 +2225,6 @@ typedef struct {
      pass-level mode flags). */
   struct {
     int final_bind_pass;
-    int nn_builtin_call;
     int infer_ignore_brk;
     int ret_no_new_poly;
     int ivn_entries_hold;
@@ -2241,6 +2240,7 @@ typedef struct {
     int yvt_mi_init;
     int yvt_mi_init_mi;
   } an;
+  int repr_sealed;  /* set by repr_seal() once analysis is final */
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
    guards (mixin_guarded, guard_behind, mixin_unversioned, mixin_conditional, shadow, is_include_copy, is_extend_copy,

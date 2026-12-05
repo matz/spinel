@@ -150,6 +150,15 @@ module Gate
     touched = git("diff", *change.diff, "--name-only").to_s.split("\n")
     names_src = touched.any? { |f| f.match?(%r{\Asrc/[^/]+\.(c|h|inc)\z}) || f == "tools/entry_names.allow" }
     warn "gate: a store or search entry name is formatted by hand (tools/entry_names_check.rb)" if names_src && !system(RbConfig.ruby, File.join(__dir__, "entry_names_check.rb"), *at, out: $stderr)
+    # #7100 Layer 1 and #11391 architectural KPI ceilings (tools/arch_kpi_check.rb)
+    kpi_src = touched.any? { |f| f.match?(%r{\Asrc/[^/]+\.[ch]\z}) || f == "tools/arch_kpi.baseline" }
+    if kpi_src && (touched.include?("tools/arch_kpi.baseline") || !show("#{change.after}tools/arch_kpi.baseline").empty?)
+      kpi_out, kpi_st = Open3.capture2e(RbConfig.ruby, File.join(__dir__, "arch_kpi_check.rb"), "--root", Dir.pwd, "--quiet", *at)
+      unless kpi_st.success?
+        warn kpi_out unless kpi_out.empty?
+        warn "gate: an architectural KPI exceeded its ceiling (tools/arch_kpi_check.rb)"
+      end
+    end
     added = git("diff", *change.diff, "--name-only", "--diff-filter=A", "--", "test/*.rb").to_s.split("\n")
       .reject { |t| t.count("/") > 1 }
     ruby = reference_ruby unless added.empty?

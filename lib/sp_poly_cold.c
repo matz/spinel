@@ -11584,10 +11584,12 @@ void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v) {
     idx = (idx + 1) & h->mask;
   }
   /* An identity Hash stores the very value whose identity it hashed.
-     An ordinary Hash stores a frozen copy of a mutable String key. */
+     An ordinary Hash stores a frozen copy of a mutable String key; an
+     instance of a String subclass (a String with a scan of its class's
+     own) is stored as it is, as CRuby copies only a String's own. */
   if (!h->ident) {
     const char *bytes = sp_rbval_string_bytes(k);
-    if (bytes) k = sp_box_str_new(sp_hash_key_str(bytes));
+    if (bytes && !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan) k = sp_box_str_new(sp_hash_key_str(bytes));
   }
   sp_gc_wb(h);
   h->keys[idx] = k;

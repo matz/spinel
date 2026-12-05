@@ -1766,7 +1766,8 @@ readers), method parameters (a callee's mutation stays visible through the
 caller's aliases), returned values (including a string the callee also
 retained), closure captures, and iteration variables. Frozen strings keep
 raising FrozenError through every path; a hash string KEY is
-snapshot-frozen on store, exactly CRuby's dup-and-freeze. Strings never
+snapshot-frozen on store, exactly CRuby's dup-and-freeze (a String
+subclass instance is stored as it is, as in CRuby). Strings never
 mutated in place, or mutated but never aliased, keep the plain value
 representation (no cost).
 

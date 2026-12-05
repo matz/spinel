@@ -7785,12 +7785,62 @@ static int lr_mods_share_mod(Compiler *c, int m1, int m2) {
   lr_memo_free(&c1); lr_memo_free(&c2);
   return hit;
 }
-/* Method-body `include M` and `prepend M` calls in class methods of a fixed
+/* Enclosing DefNode around node with no class/module/singleton_class body,
+   lambda, or define_method/define_singleton_method block between; -1 if none. */
+static int lr_body_enclosing_def(const NodeTable *nt, const int *par, int n, int node) {
+  for (int p = node >= 0 && node < n ? par[node] : -1; p >= 0 && p < n; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_LambdaNode) return -1;
+    if (k == NK_BlockNode && par[p] >= 0 && par[p] < n && nt_kind(nt, par[p]) == NK_CallNode) {
+      const char *bn = nt_str(nt, par[p], "name");
+      if (bn && (is_define_method_name(bn) || is_define_singleton_method_name(bn))) return -1;
+    }
+    if (k == NK_DefNode) return p;
+  }
+  return -1;
+}
+/* Enclosing K.class_eval / K.module_eval / K.class_exec / K.module_exec call
+   whose literal block directly wraps node (with no def, class/module body,
+   lambda, or other eval/definer block between); -1 if none. */
+static int lr_body_class_eval_call(const NodeTable *nt, const int *par, int n, int node) {
+  for (int p = node >= 0 && node < n ? par[node] : -1; p >= 0 && p < n; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_LambdaNode) return -1;
+    if (k == NK_BlockNode && par[p] >= 0 && par[p] < n && nt_kind(nt, par[p]) == NK_CallNode &&
+        nt_ref(nt, par[p], "block") == p) {
+      const char *bn = nt_str(nt, par[p], "name");
+      if (bn && is_class_eval_family(bn)) {
+        int bbody = nt_ref(nt, p, "body");
+        if (bbody >= 0 && nt_subtree_has_kind(nt, bbody, NK_DefNode)) return -1;
+        return par[p];
+      }
+      if (bn && (is_instance_eval_family(bn) || is_define_method_name(bn) || is_define_singleton_method_name(bn)))
+        return -1;
+    }
+  }
+  return -1;
+}
+/* Does class/module ci have an unconditionally-placed first definition body
+   strictly ahead of enclosing def cm in the same load region? */
+static int lr_class_first_open_sure_before(Compiler *c, int cls, int cm) {
+  LoadRecord *r = c->lrec;
+  LrClass *kc = lr_class(r, cls);
+  if (!kc || kc->nopen < 1) return 0;
+  int opn = kc->open[0].node;
+  const LrStmt *st = lr_stmt_of(r, opn);
+  const LrStmt *sc = lr_stmt_of(r, cm);
+  if (!st || !sc || st->region < 0 || sc->region < 0 || st->bmay || st->fmay || st->fpartial) return 0;
+  return st->region == sc->region && st < sc;
+}
+/* Method-body `include M` and `prepend M` calls targeting a fixed program
    class (no subclasses, constant program-module arguments, no included/
-   prepended hook): recorded as conditional LrMixin entries with .body = cm so
-   register_includes / register_prepends guard their method copies and
-   mixin_ancestry_cells guards ancestors / include? / is_a? / === with link
-   cells set when the method body runs (#10866 step 7). */
+   prepended hook) — either receiverless / `self.` in a class method, explicit
+   `K.include(M)` / `K.prepend(M)` in any method body, or receiverless / `self.`
+   inside `K.class_eval` / `K.module_eval` in a method body: recorded as
+   conditional LrMixin entries with .body = cm so register_includes /
+   register_prepends guard their method copies and mixin_ancestry_cells guards
+   ancestors / include? / is_a? / === with link cells set when the method body
+   runs (#10866 step 7). */
 static void lr_body_mixins(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -7799,21 +7849,57 @@ static void lr_body_mixins(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_include_name(nm) && !is_prepend_name(nm))) continue;
-    int rv = nt_ref(nt, id, "receiver");
-    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) continue;
-    int cm = lr_body_cmethod(nt, par, r->n, id);
-    if (cm < 0) continue;
-    int in_dm = 0;
-    for (int p = par[id]; p >= 0 && p < r->n && p != cm; p = par[p]) {
-      if (nt_kind(nt, p) == NK_BlockNode && par[p] >= 0 && par[p] < r->n && nt_kind(nt, par[p]) == NK_CallNode &&
-          is_define_method_name(nt_str(nt, par[p], "name"))) { in_dm = 1; break; }
-    }
-    if (in_dm) continue;
+    if (nt_int(nt, id, "mixin_by_record", 0) || nt_safe_nav(nt, id)) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk >= 0 && !(nt_kind(nt, blk) == NK_BlockArgumentNode &&
+                      nt_ref(nt, blk, "expression") >= 0 &&
+                      nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_NilNode))
+      continue;
     int list = par[id];
     if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
-    int cls = -1, sg = 0;
-    lr_call_side(c, par, r->n, id, -1, &cls, &sg);
-    if (sg || cls < 0 || cls >= c->nclasses || comp_class_is_module(c, &c->classes[cls]) || lr_chain_open(c, cls)) continue;
+    int rv = nt_ref(nt, id, "receiver");
+    int cm = -1, cls = -1;
+    if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
+      cm = lr_body_enclosing_def(nt, par, r->n, id);
+      if (cm < 0 || !lr_const_ref_final(c, rv)) continue;
+      cls = lr_body_const(c, rv, r->at[id], 1);
+      if (cls < 0) cls = const_node_class_index(c, rv);
+      if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm)) continue;
+    } else if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+      int ce = lr_body_class_eval_call(nt, par, r->n, id);
+      if (ce >= 0) {
+        const char *cen = nt_str(nt, ce, "name");
+        int ce_ac = 0;
+        nt_call_args(nt, ce, &ce_ac);
+        int ce_rv = nt_ref(nt, ce, "receiver");
+        if (nt_safe_nav(nt, ce) || an_program_owns_class_eval(c) ||
+            (!is_class_exec_name(cen) && ce_ac > 0) ||
+            ce_rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, ce_rv)) || !lr_const_ref_final(c, ce_rv))
+          continue;
+        cm = lr_body_enclosing_def(nt, par, r->n, ce);
+        if (cm < 0) continue;
+        cls = lr_body_const(c, ce_rv, r->at[ce], 1);
+        if (cls < 0) cls = const_node_class_index(c, ce_rv);
+        if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm)) continue;
+      } else {
+        cm = lr_body_cmethod(nt, par, r->n, id);
+        if (cm < 0) continue;
+        int in_dm = 0;
+        for (int p = par[id]; p >= 0 && p < r->n && p != cm; p = par[p]) {
+          if (nt_kind(nt, p) == NK_LambdaNode) { in_dm = 1; break; }
+          if (nt_kind(nt, p) == NK_BlockNode && par[p] >= 0 && par[p] < r->n && nt_kind(nt, par[p]) == NK_CallNode &&
+              (is_define_method_name(nt_str(nt, par[p], "name")) ||
+               is_define_singleton_method_name(nt_str(nt, par[p], "name")))) { in_dm = 1; break; }
+        }
+        if (in_dm) continue;
+        int sg = 0;
+        lr_call_side(c, par, r->n, id, -1, &cls, &sg);
+        if (sg) continue;
+      }
+    } else {
+      continue;
+    }
+    if (cls < 0 || cls >= c->nclasses || comp_class_is_module(c, &c->classes[cls]) || lr_chain_open(c, cls)) continue;
     const char *cn = c->classes[cls].name;
     if (!cn || builtin_class_id(cn) || is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME)) continue;
     if (lr_class_has_descendant(c, cls)) continue;
@@ -7829,11 +7915,12 @@ static void lr_body_mixins(Compiler *c) {
     int ok = 1;
     int *mods = sp_xmalloc(sizeof(int) * (size_t)ac);
     for (int i = 0; i < ac && ok; i++) {
-      if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) { ok = 0; break; }
-      int mod = lr_body_const(c, av[i], -1, 0);
+      if (!nt_is_const_ref_kind(nt_kind(nt, av[i])) || !lr_const_ref_final(c, av[i])) { ok = 0; break; }
+      int mod = lr_body_const(c, av[i], r->at[id], 1);
       if (mod < 0) mod = const_node_class_index(c, av[i]);
       ElabVersion hv[1];
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
+          !lr_class_first_open_sure_before(c, mod, cm) ||
           lr_mod_has_unscoped_members(c, mod) ||
           (lr_named(c, hook) && lr_chain_versions(c, mod, 1, hook, hv, 1) != 0)) { ok = 0; break; }
       mods[i] = mod;
@@ -7851,22 +7938,33 @@ static void lr_body_mixins(Compiler *c) {
     }
     free(mods);
   }
-  /* Two distinct method-body includes (or two distinct method-body prepends)
-     on the same class whose modules share an instance method name have a
-     call-order-dependent MRO that a static boolean link cell cannot select:
-     drop both so feature_limit cleanly refuses them. */
+  /* Decline a method-body include or prepend when another mixin of the same
+     kind on the same class creates a call-order-dependent MRO (distinct
+     modules sharing an instance method name) or combines a conditional/
+     unapplied class-body mixin with a body mixin sharing a module. */
   for (int cls = 0; cls < c->nclasses; cls++) {
     LrClass *kc = cls + 1 < r->ncls ? &r->cls[cls + 1] : NULL;
     if (!kc || kc->nmix < 2) continue;
     int drop = 0;
     for (int i = 0; i < kc->nmix; i++) {
       if (!kc->mix[i].body || (kc->mix[i].kind != LR_INCLUDE && kc->mix[i].kind != LR_PREPEND)) continue;
-      for (int j = i + 1; j < kc->nmix; j++) {
-        if (!kc->mix[j].body || kc->mix[i].node == kc->mix[j].node ||
-            kc->mix[i].kind != kc->mix[j].kind || kc->mix[i].mod == kc->mix[j].mod) continue;
-        if (lr_mods_overlap_methods(c, kc->mix[i].mod, kc->mix[j].mod)) {
+      for (int j = 0; j < kc->nmix; j++) {
+        if (j == i || kc->mix[i].node == kc->mix[j].node || kc->mix[i].kind != kc->mix[j].kind) continue;
+        int m1 = kc->mix[i].mod, m2 = kc->mix[j].mod;
+        if (kc->mix[j].body) {
+          if (j > i && m1 != m2 && lr_mods_overlap_methods(c, m1, m2)) {
+            nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_mixin_declined", 1);
+            nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_mixin_declined", 1);
+            drop = 1;
+          }
+          continue;
+        }
+        int cond_j = kc->mix[j].cond || kc->mix[j].may || kc->mix[j].unplaced || !kc->mix[j].applied;
+        int clash = m2 < 0 || (m1 != m2 && lr_mods_overlap_methods(c, m1, m2));
+        if (!clash && cond_j && lr_mods_share_mod(c, m1, m2))
+          clash = 1;
+        if (clash) {
           nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_mixin_declined", 1);
-          nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_mixin_declined", 1);
           drop = 1;
         }
       }

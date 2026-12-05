@@ -7783,6 +7783,23 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   }
   return 0;
 }
+/* Is program module `mod` brought into any class by a guarded (conditional or
+   method-body) include or prepend (with a mixin_anc_cell)? */
+int module_has_guarded_mixin(Compiler *c, int mod) {
+  if (!c->n_prepend_cells || mod < 0 || mod >= c->nclasses ||
+      !comp_class_is_module(c, &c->classes[mod])) return 0;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      if (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0)) continue;
+      int em = elab_mixin_module(c, &mx[i]);
+      if (em >= 0 && comp_mixes_in(c, em, mod, 0)) return 1;
+    }
+  }
+  return 0;
+}
 /* Is class entry `cid` the program's reopening of a builtin module
    (`module Comparable; def m; end`)? A builtin value (an Integer, a
    String, an Array) carries no program class id, so an is_a? or a `when`

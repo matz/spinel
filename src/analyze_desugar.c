@@ -797,6 +797,10 @@ int desugar_bare_class_self_calls(Compiler *c) {
     { "const_get", -1 }, { "const_defined?", -1 }, { "superclass", 0 }, { "ancestors", 0 }, { "subclasses", 0 },
     { "include?", 1 }, { "to_s", 0 }, { "inspect", 0 }, { "frozen?", 0 },
     { "itself", 0 }, { "constants", -1 },
+    /* Kernel's and BasicObject's identity questions, and Module#singleton_class? */
+    { "object_id", 0 }, { "__id__", 0 }, { "hash", 0 }, { "nil?", 0 }, { "is_a?", 1 },
+    { "kind_of?", 1 }, { "instance_of?", 1 }, { "equal?", 1 }, { "eql?", 1 },
+    { "singleton_class?", 0 },
   };
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

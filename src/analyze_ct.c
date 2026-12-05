@@ -1618,18 +1618,23 @@ static int ct_reads_name(const NodeTable *nt, int id, const char *nm) {
   return nt_walk_preorder(nt, id, ct_reads_name_cb, (void *)nm);
 }
 /* Does value m hold String object str: m itself, or an element of an
-   Array or a Hash it holds (`box = [fk]`)? */
-static int ct_mv_holds_str(const Mv *m, const char *str, int depth) {
+   Array or a Hash it holds (`box = [fk]`)? Past a depth or a number of
+   containers visited (an Array may hold one Array many times), it may. */
+#define CT_HOLDS_BUDGET 4096
+static int ct_mv_holds_str(const Mv *m, const char *str, int depth, int *budget) {
   if (m->k == MV_STR) return m->s == str;
   if (m->k != MV_ARR && m->k != MV_HASH) return 0;
-  if (depth > 16) return 1;
+  if (depth > 16 || --*budget < 0) return 1;
   int n = m->k == MV_HASH ? 2 * m->n : m->n;
-  for (int i = 0; i < n; i++) if (ct_mv_holds_str(&m->a[i], str, depth + 1)) return 1;
+  for (int i = 0; i < n; i++) if (ct_mv_holds_str(&m->a[i], str, depth + 1, budget)) return 1;
   return 0;
 }
 static int ct_locals_hold(const NodeTable *nt, int node, const char *str, const CtLocal *loc, int n) {
-  for (int i = 0; i < n; i++)
-    if (loc[i].v.k == CT_VALUE && ct_mv_holds_str(&loc[i].v.mv, str, 0) && ct_reads_name(nt, node, loc[i].name)) return 1;
+  for (int i = 0; i < n; i++) {
+    int budget = CT_HOLDS_BUDGET;
+    if (loc[i].v.k == CT_VALUE && ct_reads_name(nt, node, loc[i].name) && ct_mv_holds_str(&loc[i].v.mv, str, 0, &budget))
+      return 1;
+  }
   return 0;
 }
 /* Does node read, anywhere under it, local nm or a local that held String

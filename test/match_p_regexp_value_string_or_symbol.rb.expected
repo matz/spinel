@@ -1,0 +1,9 @@
+true
+true
+false
+false
+"undefined method 'match?' for nil"
+"undefined method 'match?' for an instance of Integer"
+:own
+true
+true

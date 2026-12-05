@@ -669,6 +669,22 @@ no_gsub_enum:
             /* A symbol receiver matches over its name, so feed the runtime
                pattern the symbol's string rather than the raw sp_sym. */
             else if (rt == TY_SYMBOL) { buf_printf(b, "sp_re_match_p(%s, sp_sym_to_s(", rp.p); emit_expr(c, recv, b); buf_puts(b, "))"); }
+            /* A boxed receiver may be a String or a Symbol, each matched over
+               its text, as the literal pattern's boxed arm has it; another
+               value takes the boxed match? check (a class's own, or
+               NoMethodError). emit_str_expr raised TypeError for a Symbol. */
+            else if (rt == TY_POLY) {
+              int ts = ++g_tmp, tq = ++g_tmp;
+              buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_expr(c, recv, b);
+              buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); mrb_regexp_pattern *_t%d = %s; ", ts, tq, rp.p);
+              char tqn[24]; snprintf(tqn, sizeof tqn, "_t%d", tq);
+              buf_printf(b, "(sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match_p(_t%d, sp_rbval_string_bytes(_t%d))"
+                            " : _t%d.tag == SP_TAG_SYM ? sp_re_match_p(_t%d, sp_sym_to_s((sp_sym)_t%d.v.i))"
+                            " : (sp_poly_match_check(_t%d, \"match?\", 1, (sp_RbVal[]){",
+                         ts, tq, ts, ts, tq, ts, ts);
+              emit_boxed_text(c, TY_REGEX, tqn, b);
+              buf_puts(b, "}), 0)); })");
+            }
             /* emit_str_expr, not emit_expr: a poly receiver (a String read out
                of a widened container) needs coercing into the const char* slot
                the same way the precompiled-literal arms do it (#3389). */

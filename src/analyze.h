@@ -326,6 +326,7 @@ typedef struct {
   unsigned char gate;   /* a visibility word's entry of a word that takes a name the run's cells decide (lr_word_reach), up to the end of the
                            reach: the word changes the names from that one on only where the names ahead of it are present, so it writes the
                            visibility cells as it passes each name, between the tests (elab_version_word), whatever condition holds the word */
+  unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
 } LrDef;
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;
@@ -967,6 +968,18 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
    the load region it stands in, where its region's requires order it
    (analyze_elab.c's lr_version_extent); 0 for a version at a point */
 int elab_version_extent(Compiler *c, const ElabVersion *ev);
+/* class id (>= 0) whose cell write for version ev must be guarded by self's
+   class (LrDef.multi), or -1 for an unconditional write */
+int elab_version_by_class(Compiler *c, const ElabVersion *ev);
+/* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
+   for name, whose scope belongs to a superclass? */
+int elab_has_multi_own(Compiler *c, int cls, int sg, const char *name);
+/* Next name of a multi-target body version (LrDef.multi > 1) on class cls and
+   side sg (start with *iter = 0); NULL when done. */
+const char *elab_multi_own_name(Compiler *c, int cls, int sg, int *iter);
+/* Is method scope `scope` defined by a multi-target self-receiver definer in
+   an inherited class method (LrDef.multi > 0)? */
+int elab_scope_is_multi(Compiler *c, int scope);
 /* the late bit of the histories of `name` that versions vs[0..n) are in
    (elab_chain_versions): 2 where a call may run ahead of the first version
    of one of them, 3 where none is but one was not asked (a name a

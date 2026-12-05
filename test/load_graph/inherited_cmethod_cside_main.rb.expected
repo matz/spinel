@@ -1,0 +1,24 @@
+[false, false, false, false]
+[[:add_cm, :add_dsm, :add_lex, :add_sc], [], [], []]
+[false, true, false, true]
+[123, 123]
+[false, true, false, true]
+[:from_sclass, :from_sclass]
+[false, false, true]
+99
+[[:add_cm, :add_dsm, :add_lex, :add_sc], [:cm, :sc], [:dsm], []]
+[[:lex], [], :lexical, :lexical]
+[:base, :base, :base]
+[:base, :retagged, :base]
+[:retagged, :retagged, :retagged]
+hook:HookSub:singleton_method_added
+:h
+hook:HookSub:h
+:h
+:h
+hook:HookSubSub:h
+:h
+[77, 77, 77, 77]
+ns_hook:Ns::Sub:singleton_method_added
+ns_hook:Ns::Sub:k
+55

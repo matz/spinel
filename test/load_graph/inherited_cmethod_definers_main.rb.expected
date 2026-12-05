@@ -1,0 +1,20 @@
+[false, false, false, false]
+[false, false, false, false]
+[[], [], [], []]
+sub_before_raised
+[false, true, false, true]
+[false, true, false, true]
+[false, true, false, false]
+[[], [:m], [], []]
+[:ok, :ok]
+base_still_raised
+[false, false, false]
+[7, 42]
+[false, false]
+[:base, :base, :base]
+[:base, :added, :base]
+[:added, :added, :added]
+"plain 1"
+"fancy 2"
+[false, true, false]
+:installed

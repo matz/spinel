@@ -3539,6 +3539,18 @@ int cplan_kern_site_by_class(Compiler *c, int scope) {
     for (int j = 0; j < c->nver_kern_after; j++) n += c->ver_kern_after[j].node == c->ver_kern_after[i].node;
     if (n > 1) return 1;
   }
+  if (c->has_ver_cell_cls) {
+    const NodeTable *nt = c->nt;
+    NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, id) {
+      if (id < c->node_cap && c->nscope[id] == scope && nt_int(nt, id, "ver_cell_cls", 0) > 0 &&
+          !cplan_cell_write_dropped(c, id))
+        return 1;
+    }
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (id < c->node_cap && c->nscope[id] == scope && nt_int(nt, id, "ver_cell_cls", 0) > 0)
+        return 1;
+    }
+  }
   return 0;
 }
 /* Is scope s a version held under a condition (a lone def, cond_lone) of an instance-side name a Kernel row answers behind
@@ -6778,7 +6790,8 @@ int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int m
 static int presence_cells_at(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   MethodLookup ml = { .def_class = -1 };
   if (id < 0 || cls < 0 || (side & (CT_CMETHOD | CT_TOP))) return 0;
-  int e = call_target(c, id, cls, name, side | CT_REACH, &ml);
+  unsigned qside = (side & CT_OWN) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;
+  int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);
   return presence_target_cells(c, id, e, &ml, cls, 0, name, mask, (side & CT_OWN) != 0, out);
 }
 /* ...a module's own instance side, no call of which takes an entry (the record gives its methods no verdict,
@@ -8247,6 +8260,7 @@ static int pr_in_table(Compiler *c, int cls, unsigned side, const char *name, in
   char base[256];
   if (side & CT_CMETHOD) {
     if (mi >= 0 && !((side & CT_OWN) && pr_cmethod_copy(c, mi))) return 1;
+    if ((side & CT_OWN) && elab_has_multi_own(c, cls, 1, name)) return 1;
     if (pr_alias(c, cls, side, name)) return 1;
     if (name_is_plain_setter(name)) return setter_base_name(name, base, sizeof base) && comp_is_sg_writer(k, base) && (!(side & CT_OWN) || comp_sg_accessor_own(c, cls, name));
     return comp_is_sg_reader(k, name) && (!(side & CT_OWN) || comp_sg_accessor_own(c, cls, name));
@@ -8260,6 +8274,7 @@ static int pr_in_table(Compiler *c, int cls, unsigned side, const char *name, in
   if (mi >= 0 && c->scopes[mi].entry == ENTRY_TABLE && c->scopes[mi].mixin_guarded)
     return pr_guarded_own(c, cls, name) || pr_alias(c, cls, side, name);
   return (mi >= 0 && !scope_is_struct_synth(c, mi) && c->scopes[mi].origin_module_ci == 0 && pr_named_own(c, cls, name, mi)) ||
+         elab_has_multi_own(c, cls, 0, name) ||
          pr_prep_body(c, cls, name) >= 0 ||
          (comp_is_reader(k, name) && pr_accessor_own(c, cls, name, 0, 0)) ||
          (wr && comp_is_writer(k, base) && pr_accessor_own(c, cls, base, 1, 0)) || pr_alias(c, cls, side, name);
@@ -8420,7 +8435,8 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
       name_list_has(c->classes[cls].undefs, c->classes[cls].nundefs, name))
     out->undef = cplan_undef_at(c, id, cls, name) != 0;   /* (where the record cannot tell, the table's) */
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
-  int e = call_target(c, id, cls, name, side | CT_REACH, &ml);
+  unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;
+  int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);
   /* (an instance's entry the call takes there: its cells tell, cplan_presence_cells) */
   if (ml.kind == ML_ENTRY && !(side & (CT_CMETHOD | CT_TOP)) && !respond_to_missing_answers(c, id, cls)) return PR_CELLS;
   /* (and a module's own, whose chain's cells a guard writes: pres_module_cells) */
@@ -8618,6 +8634,9 @@ static void list_instance_candidates(Compiler *c, int ci, unsigned side, CplanCa
     char wn[256]; snprintf(wn, sizeof wn, "%s=", k->writers[i]);
     if (pr_accessor_own(c, ci, k->writers[i], 1, 1)) list_ask(c, ci, side, wn, fn, ud);
   }
+  const char *mn;
+  for (int it = 0; (mn = elab_multi_own_name(c, ci, 0, &it)); )
+    list_ask(c, ci, side, mn, fn, ud);
 }
 /* The class methods cls defines (defs, `class << self` aliases and
    accessors), then, unless CT_OWN, those of its superclasses and extended
@@ -8638,6 +8657,9 @@ static void list_cmethod_candidates(Compiler *c, int cls, unsigned side, CplanCa
       char wn[256]; snprintf(wn, sizeof wn, "%s=", kc->sg_writers[i]);
       list_ask(c, cls, side, wn, fn, ud);
     }
+    const char *mn;
+    for (int it = 0; (mn = elab_multi_own_name(c, k, 1, &it)); )
+      list_ask(c, cls, side, mn, fn, ud);
     if (side & CT_OWN) break;
   }
 }
@@ -14461,6 +14483,14 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
   if (cplan_has_method_missing(c, id, cls, sg)) return "the class's chain has a method_missing";
   if (elab_method_captured(c, nm)) return "a Method or UnboundMethod of it is made";
   if (elab_definer_hook_live(c, cls, sg, nt_str(nt, id, "name"))) return "a method_added or singleton_method_added hook of the program may observe it";
+  if (!elab_body_call_owner(c, id) && cls >= 0) {
+    int nd = 0;
+    const int *ds = comp_descendants(c, cls, &nd);
+    for (int i = 0; i < nd; i++) {
+      if (cplan_has_method_missing(c, id, ds[i], sg)) return "the class's chain has a method_missing";
+      if (elab_definer_hook_live(c, ds[i], sg, nt_str(nt, id, "name"))) return "a method_added or singleton_method_added hook of the program may observe it";
+    }
+  }
   if (method_name_implicitly_invoked(nm)) return "Ruby calls it by itself (to_s, <=>, coerce and their kin)";
   if (is_object_method_name(nm)) return "every object has a method of the name (tap, then, dup and their kin)";
   if (ver_dm_keywords(nt, id)) return "its block takes keyword parameters";
@@ -14469,7 +14499,7 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
   if (sg && (is_define_method_name(hc) || is_define_singleton_method_name(hc))) return "a define_method's or a define_singleton_method's block makes it";
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *m = &c->scopes[s];
-    if (!m->name || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(m->name, nm) || !scope_calls_super(c, s)) continue;
+    if (m->entry || !m->name || m->class_id < 0 || !m->is_cmethod != !sg || !sp_streq(m->name, nm) || !scope_calls_super(c, s)) continue;
     for (int a = c->classes[m->class_id].parent; a >= 0; a = c->classes[a].parent)
       if (a == cls) return "a subclass's method of the name calls super";
   }
@@ -14666,6 +14696,14 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   cplan_set(p, -1, -1, UC_NONE, CP_NONE);
   NodeKind k = nt_kind(c->nt, id);
   if (nt_is_super_kind(k)) {
+    Scope *ss = comp_scope_of(c, id);
+    if (ss && elab_scope_is_multi(c, (int)(ss - c->scopes))) {
+      cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE,
+                       "super in a method defined on self by an inherited class method is not supported: "
+                       "the method's scope belongs to the superclass and would skip it when installed on a subclass "
+                       "(see docs/limitations.md)", buf, cap);
+      return;
+    }
     int gap = cplan_bycount_gap(c, id);
     if (gap) {
       cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, cond_def_override_why(gap == BYCOUNT_FRONT), buf, cap);
@@ -20324,7 +20362,7 @@ int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v) {
    own history's versions. The writes are placed list by list, one rebuild
    of each list's statements: ahead of a statement in the order made, after
    it in the reverse order, as one insertion at a time placed them. */
-typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes) */
+typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word, cls; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes); cls: class_id + 1 when guarded by self's class */
 static void ver_write_add(VerWrite **w, int *nw, VerWrite x) {
   if (!(*nw & (*nw - 1))) *w = sp_xrealloc(*w, sizeof **w * (size_t)(*nw ? 2 * *nw : 1));
   (*w)[(*nw)++] = x;
@@ -20703,7 +20741,8 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   int cw = ver_cell_once(cells, node, v->cell);
   if ((!cw && !vw) || !pass) return;
   /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
-  VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st), 0, -1, v->v->body != 0 };
+  int only = elab_version_by_class(c, v);
+  VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
   if (cw) ver_write_add(wp, nwp, x);
   if (vw) x.n = v->v->vis, x.vis = 1, ver_write_add(wp, nwp, x);
   if (v->cell >= *nh) *nh = v->cell + 1;
@@ -21033,6 +21072,10 @@ static int ver_cells_put(Compiler *c) {
     all[nz] = w[k];
     all[nz].k = nz;
     all[nz].g = ver_cell_node(c, cell, w[k].stmt, w[k].n);
+    if (w[k].cls > 0) {
+      nt_node_set_int(nt, all[nz].g, "ver_cell_cls", w[k].cls);
+      c->has_ver_cell_cls = 1;
+    }
     nz++;
   }
   int nm = 0;   /* (recorded once placed: the version writes, then the zero writes) */

@@ -1,0 +1,19 @@
+"mm a? []"
+"mm b! []"
+"mm c []"
+:own
+"mm hid? []"
+:hid
+false
+"mm q? [1, 2]"
+"mm x! []"
+"mm y? []"
+"mm z []"
+"mm w? []"
+"mm w? []"
+true
+false
+false
+false
+true
+false

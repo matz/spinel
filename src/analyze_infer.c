@@ -8262,6 +8262,25 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   return 0;
 }
 
+/* Is call id an arm of a run-time-name send (dyn_arm), for a name no builtin
+   class and no program method defines, whose receiver may be an instance of a
+   class with a method_missing? Such an arm is dropped, and the send's
+   method_missing is called for its name, so a name ending in `?` is typed by
+   no rule of its shape. */
+static int dyn_arm_to_mm(Compiler *c, int id, int recv, TyKind rt) {
+  if (recv < 0 || !nt_int(c->nt, id, "dyn_arm", 0)) return 0;
+  /* (a name a builtin class or a program method defines is typed as before: the
+     arm calls that method where the receiver has it) */
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || builtin_instance_name_known(nm) || builtin_method_known_any(nm) || builtin_object_method_known(nm) ||
+      an_user_defines_method(c, nm)) return 0;
+  if (ty_is_object(rt)) return call_target(c, id, ty_object_class(rt), METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0;
+  if (rt != TY_POLY) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (!cls_fact_excludes(c, recv, k) && call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 1;
+  return 0;
+}
+
 /* A name any receiver answers by its shape: ===, the unary operators, !, respond_to?, nil?, object_id and hash, between?, match and =~, the operators (infer_operator_call), a ? predicate, a conversion, tap, then, instance_eval (infer_call_inner's rules, in their order) */
 static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind *out) {
   /* A boxed receiver's `===` can be a Proc's, whose answer is the proc's
@@ -8378,7 +8397,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if (object_reopen_answers(c, id, &ort)) { *out = ort; return 1; }
   }
   size_t nl = strlen(name);
-  if (nl > 0 && name[nl - 1] == '?') { *out = TY_BOOL; return 1; }
+  /* (not a run-time-name send's arm whose receiver's class has a
+     method_missing: an arm no method defines is dropped, and the send's
+     method_missing is called for its name, as for a name without `?`) */
+  if (nl > 0 && name[nl - 1] == '?' && !dyn_arm_to_mm(c, id, recv, rt)) { *out = TY_BOOL; return 1; }
 
   if (sp_streq(name, "to_s") || sp_streq(name, "inspect") ||
       sp_streq(name, "chr") || sp_streq(name, "to_str")) { *out = TY_STRING; return 1; }

@@ -3150,16 +3150,16 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
   if (ty_k == NK_GlobalVariableOperatorWriteNode) {
     /* `$g += v` as a value: parenthesized assignment yielding the updated
        slot, the same shapes as the statement form (string + concatenates). */
-    const char *nm = nt_str(nt, id, "name");
-    const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
-    LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
-    if (!lv) { unsupported(c, id, "global variable op-write (unregistered global)"); return 1; }
+    HolderRef gh;
+    if (!holder_of_node_in(c, id, g_class_body_id, &gh)) { unsupported(c, id, "global variable op-write (unregistered global)"); return 1; }
+    LocalVar *lv = gh.lv;
+    const char *rn = lv->name;
     const char *op = nt_str(nt, id, "binary_operator");
     int v = nt_ref(nt, id, "value");
     char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
     /* a global holding the shared handle: `+=` makes a new String, and the
        value is its read */
-    if (repr_of_slot(c, lv).handle && op && is_plus_op(op)) {
+    if (gh.r.handle && op && is_plus_op(op)) {
       buf_printf(b, "({ gv_%s = sp_String_new_shared(sp_str_concat(sp_String_cstr(gv_%s), ", rn, rn);
       emit_str_expr(c, v, b);
       buf_printf(b, ")); sp_String_cstr(gv_%s); })", rn);
@@ -3192,12 +3192,13 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       buf_puts(b, "sp_program_name; })");
       return 1;
     }
-    const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
-    LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
-    if (!lv) { unsupported(c, id, "global variable write (unregistered global)"); return 1; }
+    HolderRef gh;
+    if (!holder_of_node_in(c, id, g_class_body_id, &gh)) { unsupported(c, id, "global variable write (unregistered global)"); return 1; }
+    LocalVar *lv = gh.lv;
+    const char *rn = lv->name;
     buf_puts(b, "({ ");
     emit_stmt_inner(c, id, b, 0);
-    if (repr_of_slot(c, lv).handle) {
+    if (gh.r.handle) {
       /* a global holding the shared handle: the handle where a handle is
          asked for, else its read face */
       char sref[256]; snprintf(sref, sizeof sref, "gv_%s", rn);
@@ -3212,8 +3213,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
   if (ty_k == NK_ConstantWriteNode) {
     /* `m(A = v)` / `(A = v) + 1`: ({ <the write>; cst_A; }) -- the statement
        form sets the constant, and the constant is the expression's value */
-    const char *nm = const_key_at(c, id);
-    LocalVar *cv = nm ? comp_const(c, nm) : NULL;
+    HolderRef ch;
+    int has_ch = holder_of_node_in(c, id, g_class_body_id, &ch);
+    LocalVar *cv = has_ch ? ch.lv : NULL;
+    const char *nm = cv ? cv->name : const_key_at(c, id);
     /* a class builder's write (`K = Class.new do ... end`, one the record
        opens its class at: elab_header_class) is emitted where it stands,
        once (emit_builder_write); its value, the class, is not made where a
@@ -3232,7 +3235,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     }
     buf_puts(b, "({ ");
     emit_stmt_inner(c, id, b, 0);
-    if (repr_of_slot(c, cv).handle) {
+    if (ch.r.handle) {
       Buf ref = {0};
       buf_printf(&ref, "cst_%s", nm);
       emit_strbuf_slot_read(c, id, repr_of(c, id), ref.p, b);
@@ -3242,10 +3245,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     return 1;
   }
   if (ty_k == NK_GlobalVariableOrWriteNode || ty_k == NK_GlobalVariableAndWriteNode) {
-    const char *nm = nt_str(nt, id, "name");
-    const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
-    LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
-    if (!lv) { unsupported(c, id, "global variable or/and-write (unregistered global)"); return 1; }
+    HolderRef gh;
+    if (!holder_of_node_in(c, id, g_class_body_id, &gh)) { unsupported(c, id, "global variable or/and-write (unregistered global)"); return 1; }
+    LocalVar *lv = gh.lv;
+    const char *rn = lv->name;
     char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
     int is_or = nt_kind(nt, id) == NK_GlobalVariableOrWriteNode;
     /* the handle under the mark, as an ivar's */
@@ -3256,7 +3259,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       emit_slot_orw_value_o(c, lv->type, gref, nt_ref(nt, id, "value"), is_or, gnt, -1, -1, NULL,
                             NULL, b);
     }
-    else emit_slot_orw_value_h(c, lv->type, repr_of_slot(c, lv).handle, gref, nt_ref(nt, id, "value"), is_or,
+    else emit_slot_orw_value_h(c, lv->type, gh.r.handle, gref, nt_ref(nt, id, "value"), is_or,
                                NULL, b);
     return 1;
   }

@@ -4205,10 +4205,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
            with too few arguments (a plain `Reg.new` never came this way). */
         if (emit_or_take_back(c, id, b, emit_class_new_call)) return 1;
         int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-        if (initm >= 0 && ctor_site_allocates(c, id, ci, initm)) {
-          emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
-          return 1;
-        }
+        if (emit_ctor_site_alloc(c, id, ci, nt_ref(nt, id, "arguments"), rcls, b)) return 1;
         buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
         const char *lead = emit_ctor_rt_arg(c, ci, rcls, b);
         if (initm >= 0) emit_args_filled(c, initm, nt_ref(nt, id, "arguments"), lead, b);
@@ -6755,8 +6752,9 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                     continue;
                   }
                   int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
+                  int ik_site = cplan_hook_target(c, id, k, "initialize", NULL);
                   char amsg[512];
-                  if (ik >= 0 && call_static_arity_error(c, &c->scopes[ik], dargc, dargv, amsg, sizeof amsg)) {
+                  if (ik_site >= 0 && call_static_arity_error(c, &c->scopes[ik_site], dargc, dargv, amsg, sizeof amsg)) {
                     buf_printf(b, "%s == %d ? (sp_raise_cls(\"ArgumentError\", ", skey, k);
                     buf_puts(b, "\"");
                     emit_c_escaped_n(b, amsg, strlen(amsg));
@@ -6771,6 +6769,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                   buf_puts(b, " : ");
                 }
               }
+              int initm_site = cplan_hook_target(c, id, new_cls, "initialize", NULL);
               char bmsg[512];
               if (!cplan_cmethod_visible(c, id, new_cls, "new")) {
                 int vis = cplan_method_vis(c, id, new_cls, "new", CPV_CMETHOD, NULL);
@@ -6778,7 +6777,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 buf_printf(b, "(sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])), (sp_%s *)NULL)",
                            vis == SP_VIS_PRIVATE ? "private" : "protected", bn ? bn : "?", ncls->c_name);
               }
-              else if (arms && call_static_arity_error(c, &c->scopes[initm], dargc, dargv, bmsg, sizeof bmsg)) {
+              else if (arms && initm_site >= 0 && call_static_arity_error(c, &c->scopes[initm_site], dargc, dargv, bmsg, sizeof bmsg)) {
                 buf_puts(b, "(sp_raise_cls(\"ArgumentError\", \"");
                 emit_c_escaped_n(b, bmsg, strlen(bmsg));
                 buf_printf(b, "\"), (sp_%s *)NULL)", ncls->c_name);
@@ -6826,12 +6825,13 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                 continue;
               }
               int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
+              int ik_site = cplan_hook_target(c, id, k, "initialize", NULL);
               /* (a subclass whose initialize cannot take the call's
                  arguments raises CRuby's ArgumentError in its own arm, and any
                  runtime splat/kw check or temp hoisted by emit_args_filled
                  stays inside that arm rather than running ahead of dispatch) */
               char amsg[512];
-              if (ik >= 0 && call_static_arity_error(c, &c->scopes[ik], nargs0, av0, amsg, sizeof amsg)) {
+              if (ik_site >= 0 && call_static_arity_error(c, &c->scopes[ik_site], nargs0, av0, amsg, sizeof amsg)) {
                 buf_printf(b, "%s == %d ? (sp_raise_cls(\"ArgumentError\", ", skey, k);
                 buf_puts(b, "\"");
                 emit_c_escaped_n(b, amsg, strlen(amsg));
@@ -6865,6 +6865,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               }
               buf_puts(b, " : ");
             }
+            int initm_site = cplan_hook_target(c, id, new_cls, "initialize", NULL);
             char bmsg[512];
             if (!cplan_cmethod_visible(c, id, new_cls, "new")) {
               int vis = cplan_method_vis(c, id, new_cls, "new", CPV_CMETHOD, NULL);
@@ -6872,7 +6873,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               buf_printf(b, "(sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method 'new' called for class %s\")[1])), (sp_%s *)NULL))",
                          vis == SP_VIS_PRIVATE ? "private" : "protected", bn ? bn : "?", ncls->c_name);
             }
-            else if (initm >= 0 && call_static_arity_error(c, &c->scopes[initm], nargs0, av0, bmsg, sizeof bmsg)) {
+            else if (initm_site >= 0 && call_static_arity_error(c, &c->scopes[initm_site], nargs0, av0, bmsg, sizeof bmsg)) {
               buf_puts(b, "(sp_raise_cls(\"ArgumentError\", \"");
               emit_c_escaped_n(b, bmsg, strlen(bmsg));
               buf_printf(b, "\"), (sp_%s *)NULL))", ncls->c_name);

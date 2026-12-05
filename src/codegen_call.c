@@ -13832,13 +13832,40 @@ int ctor_site_allocates(Compiler *c, int id, int ci, int initm) {
 }
 
 /* A construction of class ci at site id, its arguments argsn, that
-   allocates (ctor_site_allocates) for the initialize of the program's the
-   site's plan binds: the allocation and that initialize, into b (rtid: the
-   class the object is built for); 0, with nothing spelled, where the
-   constructor runs it or no initialize of the program's runs */
+   allocates (ctor_site_allocates) for the site's plan (CTOR_ALLOC for a
+   different initialize of the program's, or CTOR_BASIC for none): the
+   allocation and that initialize, into b (rtid: the class the object is
+   built for); 0, with nothing spelled, where the constructor runs it
+   (CTOR_NEW) */
 int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rtid, Buf *b) {
   int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-  if (initm < 0 || !ctor_site_allocates(c, id, ci, initm)) return 0;
+  if (!ctor_site_allocates(c, id, ci, initm)) return 0;
+  if (initm < 0 && c->classes[ci].is_struct) {
+    int argc = 0; const int *argv = call_args(c->nt, id, &argc);
+    return emit_struct_new_call(c, id, ci, argc, argv, b);
+  }
+  if (initm < 0 && class_is_exc_subclass(c, ci)) {
+    int argc = 0; const int *argv = call_args(c->nt, id, &argc);
+    emit_exc_new_no_init(c, id, ci, argc, argv, b);
+    return 1;
+  }
+  if (initm < 0 && argsn >= 0) {
+    int argc = 0; const int *argv = nt_arr(c->nt, argsn, "arguments", &argc);
+    if (argc > 0) {
+      Buf apre = {0};
+      CgPre sv_pre = cg_pre_enter(&apre, 0);
+      emit_new_arity_check(c, id, ci, argc, argv, &apre);
+      cg_pre_leave(sv_pre);
+      if (apre.p && apre.len) {
+        buf_printf(b, "({ %s", apre.p);
+        emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
+        buf_puts(b, "; })");
+        free(apre.p);
+        return 1;
+      }
+      free(apre.p);
+    }
+  }
   emit_ctor_alloc_init(c, ci, initm, argsn, id, rtid, b);
   return 1;
 }
@@ -17509,34 +17536,40 @@ static int dproc_self_is_ident(const char *e) {
     if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
   return 1;
 }
+/* A local statically holding one class constant dispatches like the
+   constant itself (`k = Klass; k.new(...)`), boxed to match the poly type
+   of a class-variable construction (#2653). */
+static int emit_static_local_new_call(Compiler *c, int id, int ci, int recv, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  char rcb[256]; const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
+  if (emit_native_ctor(c, id, ci, argc, argv, b)) return 1;
+  if (ci < 0 || c->classes[ci].is_struct) return 0;
+  int is_val = comp_ty_value_obj(c, ty_object(ci));
+  int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
+  if (!comp_class_is_module(c, &c->classes[ci]) && !class_is_exc_subclass(c, ci))
+    emit_new_arity_check(c, id, ci, argc, argv, g_pre);
+  if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
+    buf_printf(b, is_val ? "sp_box_vobj_%s(" : "sp_box_obj(", c->classes[ci].c_name);
+    emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
+    if (is_val) buf_puts(b, ")");
+    else { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
+    return 1;
+  }
+  if (is_val) buf_printf(b, "sp_box_vobj_%s(sp_%s_new(", c->classes[ci].c_name, c->classes[ci].c_name);
+  else buf_printf(b, "sp_box_obj(sp_%s_new(", c->classes[ci].c_name);
+  emit_ctor_new_args(c, id, ci, initm, rcls, b);
+  if (is_val) buf_puts(b, "))");
+  else { buf_puts(b, "), "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
+  return 1;
+}
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
   if (!(recv >= 0 && (is_hash_constructor(name)))) return 0;
   NodeKind rk = nt_kind(nt, recv);
   /* a local statically holding one class constant dispatches like the
      constant itself (k = Klass; k.new(...)) */
-  if (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) {
-    int ci = class_var_static_ci(c, recv);
-    char rcb[256]; const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
-    if (emit_native_ctor(c, id, ci, argc, argv, b)) { *out = 1; return 1; }
-    if (ci >= 0 && !c->classes[ci].is_struct) {
-      /* the .new result is typed poly (a class-var receiver dispatches
-         dynamically), so box the concrete constructor result to match (#2653) */
-      int is_val = comp_ty_value_obj(c, ty_object(ci));
-      int initm = cplan_hook_target(c, id, ci, "initialize", NULL);
-      if (ctor_site_allocates(c, id, ci, initm) || ctor_needs_self_defaults_argv(c, initm, argv, argc)) {
-        buf_printf(b, is_val ? "sp_box_vobj_%s(" : "sp_box_obj(", c->classes[ci].c_name);
-        emit_ctor_alloc_init(c, ci, initm, nt_ref(nt, id, "arguments"), id, rcls, b);
-        if (is_val) buf_puts(b, ")");
-        else { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
-        { *out = 1; return 1; }
-      }
-      if (is_val) buf_printf(b, "sp_box_vobj_%s(sp_%s_new(", c->classes[ci].c_name, c->classes[ci].c_name);
-      else buf_printf(b, "sp_box_obj(sp_%s_new(", c->classes[ci].c_name);
-      emit_ctor_new_args(c, id, ci, initm, rcls, b);
-      if (is_val) buf_puts(b, "))");
-      else { buf_puts(b, "), "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
-      { *out = 1; return 1; }
-    }
+  if (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0 &&
+      emit_static_local_new_call(c, id, class_var_static_ci(c, recv), recv, argc, argv, b)) {
+    *out = 1; return 1;
   }
   if (nt_is_const_ref_kind(rk) ||
       (rk == NK_LocalVariableReadNode && class_var_static_ci(c, recv) >= 0) ||

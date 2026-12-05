@@ -13436,7 +13436,12 @@ static void lr_readers_from(Compiler *c, LoadRecord *r, int from) {
     }
     /* (a `new` calls the initialize of the class it builds, on the instance, as the call plan binds it:
        cplan_hook_target) */
-    if (nk && keys[0] && is_new_name(keys[0])) lr_reader_add(r, INITIALIZE_NAME, id, RD_ANY, -2, 0, 0);
+    for (int i = 0; i < nk; i++) {
+      if (keys[i] && is_new_name(keys[i])) {
+        lr_reader_add(r, INITIALIZE_NAME, id, RD_ANY, -2, 0, 0);
+        break;
+      }
+    }
   }
   lr_holders_free(&hd);
 }

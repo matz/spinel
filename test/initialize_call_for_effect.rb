@@ -32,3 +32,28 @@ class R
   def again(r) = send(:initialize, r)
 end
 p R.new(9).r
+# A boxed receiver calling public initialize for effect runs it; calling a
+# private initialize raises NoMethodError rather than being refused.
+class PA
+  attr_accessor :x
+  def initialize = @x = (@x || 0) + 1
+  public :initialize
+end
+class PB
+  attr_accessor :x
+  def initialize = @x = (@x || 0) + 10
+  public :initialize
+end
+po = ARGV.size < 5 ? PA.new : PB.new
+po.initialize
+p po.x
+class QA
+  attr_accessor :x
+  def initialize = @x = 1
+end
+class QB
+  attr_accessor :x
+  def initialize = @x = 2
+end
+qo = ARGV.size < 5 ? QA.new : QB.new
+p((qo.initialize rescue $!.class))

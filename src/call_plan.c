@@ -4949,10 +4949,20 @@ int cplan_raise_class_value(Compiler *c, int id) {
    it (emit_vis_refusal), the caller's view of the method, or the plan's
    for a public_send, and not where a visibility cell decides at run
    time. */
+static int init_call_class_void(Compiler *c, int id, int cls, const char *nm, int stamped, int enforce) {
+  if (cplan_undef_stops(c, id, cls, nm)) return 0;
+  if ((stamped || enforce) && !cplan_guarded_call_visibility(c, id, cls, nm) &&
+      (stamped ? cplan_method_vis(c, id, cls, nm, 0, NULL) : method_vis_for_caller(c, id, cls, nm)) != SP_VIS_PUBLIC)
+    return 0;
+  int si = call_target(c, id, cls, nm, 0, NULL);
+  return si > 0 && repr_method_ret_ty(&c->scopes[si]) == TY_VOID;
+}
 int cplan_init_call_void(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
   if (!is_initialize_name(nm)) return 0;
   int r = nt_ref(c->nt, id, "receiver"), cls = -1;
+  int stamped = nt_str(c->nt, id, "vis_enforce") != NULL;
+  int enforce = cplan_call_enforces_vis(c, id);
   if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) {
     int iec = ie_class_of(c, id);
     if (iec >= 0) cls = iec;
@@ -4961,13 +4971,22 @@ int cplan_init_call_void(Compiler *c, int id) {
       if (s && !s->is_cmethod) cls = s->class_id;
     }
   }
-  else if (ty_is_object(comp_ntype(c, r))) cls = ty_object_class(comp_ntype(c, r));
-  int stamped = nt_str(c->nt, id, "vis_enforce") != NULL;
-  if (cls >= 0 && (stamped || cplan_call_enforces_vis(c, id)) && !cplan_guarded_call_visibility(c, id, cls, nm) &&
-      (stamped ? cplan_method_vis(c, id, cls, nm, 0, NULL) : method_vis_for_caller(c, id, cls, nm)) != SP_VIS_PUBLIC)
-    return 0;
-  int si = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
-  return si > 0 && repr_method_ret_ty(&c->scopes[si]) == TY_VOID;
+  else {
+    TyKind rt = comp_ntype(c, r);
+    if (ty_is_object(rt)) cls = ty_object_class(rt);
+    else if (rt == TY_POLY) {
+      int npc = 0, obj = comp_core_class(c, CORE_OBJECT);
+      const PolyCand *pcs = comp_poly_candidates_at(c, id, nm, &npc);
+      for (int i = 0; i < npc; i++) {
+        int k = pcs[i].cls;
+        if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k) && k != obj) continue;
+        if (!poly_recv_may_be(c, id, k)) continue;
+        if (init_call_class_void(c, id, k, nm, stamped, enforce)) return 1;
+      }
+      return 0;
+    }
+  }
+  return cls >= 0 && init_call_class_void(c, id, cls, nm, stamped, enforce);
 }
 /* Does construction id of class ci bind initm, the table's answer for want
    of a proof (cplan_hook_target), where the constructor cannot run the

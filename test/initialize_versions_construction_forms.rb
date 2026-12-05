@@ -31,3 +31,16 @@ class D; def initialize(a = dflt + 1) = @v = a * 10; end
 class N; def initialize(a = 5) = @v = a; end
 class N; def initialize(a = 6) = @v = a * 10; end
 p f.()
+
+# A bare `new` or `x.class.new` before a later `def initialize` takes the
+# BasicObject allocation path and does not run the later initialize.
+class E
+  attr_reader :v
+  $e0 = new
+end
+$e1 = $e0.class.new
+p [$e0.v, $e1.v]
+class E
+  def initialize = @v = :late
+end
+p [E.new.v, $e0.class.new.v]

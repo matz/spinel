@@ -8,3 +8,9 @@
 [1, 3]
 "wrong number of arguments (given 3, expected 0)"
 [1, 2, 3]
+"wrong number of arguments (given 1, expected 0)"
+[1]
+"wrong number of arguments (given 1, expected 0)"
+[1]
+2
+[2]

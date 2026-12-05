@@ -20,3 +20,9 @@ class R; def initialize(a) = @v = [:r, a]; end
 p g.()
 class R; def initialize(a) = @v = [:r2, a]; end
 p g.()
+
+module P; def initialize = @v = :p; end
+class Q; include P; attr_reader :v; end
+p Q.public_send(:new).v, Q.send(:new).v
+class Q; def initialize = @v = :q; end
+p Q.public_send(:new).v, Q.send(:new).v

@@ -405,6 +405,10 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
        lambda's return and another method's hand the value on. */
     for (int q = par[up.parent]; q >= 0; q = par[q]) {
       if (nt_kind(nt, q) == NK_LambdaNode) return 1;
+      if (nt_kind(nt, q) == NK_BlockNode && par[q] >= 0 && nt_kind(nt, par[q]) == NK_CallNode) {
+        const char *cn = nt_str(nt, par[q], "name");
+        if (cn && is_lambda_constructor(cn) && nt_ref(nt, par[q], "receiver") < 0) return 1;
+      }
       if (nt_kind(nt, q) == NK_DefNode) return !def_drops_value(c, q);
     }
     return 0;

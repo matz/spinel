@@ -953,8 +953,11 @@ typedef struct {
   /* the requires that are no top-level `require` statement (nest), and the ones that are (top: file, LoadNode) */
   int *nnest, *nest_site, *nest_at; unsigned char *nest_sure, *spoil;
   int *top_file, *top_load, ntop, captop;
-  /* every nested require, with the top-level statement holding it (file, statement) */
-  int *nf_file, *nf_at, nnf, capnf;
+  /* every nested require, with the top-level statement holding it (file, statement) and whether the walk reaches
+     it where it stands (ok: in_place) */
+  int *nf_file, *nf_at, nnf, capnf; unsigned char *nf_ok;
+  /* per file: the first require of it in the tree (its node, and the top-level statement holding it) */
+  int *first_site, *first_at;
 } ProgSites;
 static void prog_site_note(void *ud, int load, int in_place) {
   ProgSites *q = ud;
@@ -967,6 +970,7 @@ static void prog_site_note(void *ud, int load, int in_place) {
   int t = (int)nt_int(nt, load, "target_file", -1);
   if (t <= 0 || t >= q->n) return;
   q->nsite[t]++; q->site[t] = load; q->at[t] = q->stmt; q->ok[t] = (unsigned char)(in_place & 1);
+  if (q->first_site && (q->first_site[t] < 0 || load < q->first_site[t])) { q->first_site[t] = load; q->first_at[t] = q->stmt; }
   /* (not a `load`, which runs its file again) */
   const char *m = nt_str(nt, load, "method");
   if (load == q->stmt && m && (sp_streq(m, "require") || sp_streq(m, "require_relative"))) {
@@ -984,8 +988,9 @@ static void prog_site_note(void *ud, int load, int in_place) {
     q->capnf = q->capnf ? q->capnf * 2 : 8;
     q->nf_file = sp_xrealloc(q->nf_file, sizeof(int) * (size_t)q->capnf);
     q->nf_at = sp_xrealloc(q->nf_at, sizeof(int) * (size_t)q->capnf);
+    q->nf_ok = sp_xrealloc(q->nf_ok, (size_t)q->capnf);
   }
-  q->nf_file[q->nnf] = t; q->nf_at[q->nnf++] = q->stmt;
+  q->nf_file[q->nnf] = t; q->nf_at[q->nnf] = q->stmt; q->nf_ok[q->nnf++] = (unsigned char)(in_place & 1);
 }
 /* The top-level statement of a file that holds node id, or -1. */
 static int prog_top_stmt_of(const Compiler *c, const int *parent, int id) {
@@ -1936,6 +1941,33 @@ int prog_node_in_dropped_file(Compiler *c, int node) {
   return f > 0 && nt_int(nt, nt_root(nt, f), "file_dropped", 0) != 0;
 }
 
+/* May a require whose path only the run knows (an open one, prog_load_open), which may name any file, run
+   file f's top level before the site under top-level statement S does? Not one that is a statement of f's own
+   (f is loaded before any of them runs), nor one in a file only f's top level loads (at any depth, by the
+   loads placed so far); any other runs no earlier than the top-level statement T holding it, so not before S
+   when both are in the order and T comes after S. Otherwise it may: f keeps its own region. Asked of the
+   loads the program runs (seen). */
+static int prog_open_may_run_first(const Compiler *c, const int *parent, const unsigned char *seen, const int *pos,
+                                   int f, int S) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_LoadNode, o) {
+    if (!seen[o] || !prog_load_open(nt, o)) continue;
+    int g = prog_file_of(nt, o);
+    if (g == f) continue;
+    int through = 0;
+    for (int x = g; x > 0 && !through; ) {
+      int by = prog_load_by(c, x);
+      if (by < 0) break;
+      x = prog_file_of(nt, by);
+      through = x == f;
+    }
+    if (through) continue;
+    int T = prog_top_stmt_of(c, parent, o);
+    if (T < 0 || S < 0 || !pos || pos[T] < 0 || pos[S] < 0 || pos[T] < pos[S]) return 1;
+  }
+  return 0;
+}
+
 void prog_settle_files(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = nt_nroots(nt);
@@ -1947,7 +1979,10 @@ void prog_settle_files(Compiler *c) {
   if (n < 2) { free(seen); free(live); free(ok); free(nsite); free(site); free(at); return; }
   int *nnest = sp_xcalloc((size_t)n, sizeof(int)), *nest_site = sp_xcalloc((size_t)n, sizeof(int)), *nest_at = sp_xcalloc((size_t)n, sizeof(int));
   unsigned char *nest_sure = sp_xcalloc((size_t)n, 1), *spoil = sp_xcalloc((size_t)n, 1);
-  ProgSites q = { c, -1, n, 0, nsite, site, at, ok, nnest, nest_site, nest_at, nest_sure, spoil, NULL, NULL, 0, 0, NULL, NULL, 0, 0 };
+  int *first_site = sp_xmalloc(sizeof(int) * (size_t)n), *first_at = sp_xmalloc(sizeof(int) * (size_t)n);
+  for (int f = 0; f < n; f++) first_site[f] = first_at[f] = -1;
+  ProgSites q = { c, -1, n, 0, nsite, site, at, ok, nnest, nest_site, nest_at, nest_sure, spoil, NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL,
+                  first_site, first_at };
   for (int f = 0; f < n; f++) {
     int st = prog_root_stmts(c, f), m = 0;
     const int *v = st >= 0 && live[f] ? nt_arr(nt, st, "body", &m) : NULL;
@@ -1957,7 +1992,9 @@ void prog_settle_files(Compiler *c) {
     const AutoloadRegistration *a = &c->autoloads[k];
     if (seen[a->node] && a->file > 0 && a->file < n) { nsite[a->file]++; ok[a->file] = 0; spoil[a->file] = 1; }
   }
-  if (q.open) memset(ok, 0, (size_t)n);   /* an open require may run any file first */
+  /* (an open require, one whose path only the run knows, may run a file first: asked of each file as it is
+     placed, prog_open_may_run_first, where the file's own statements, and those of the files it loads, cannot) */
+  const int *parent = comp_parent_map(c);
   prog_unplace_candidates(c, seen, live);
   int sn = 0, *seq = q.ntop ? prog_top_seq(c, &sn, NULL) : NULL, *pos = NULL;
   if (seq) {
@@ -1968,52 +2005,55 @@ void prog_settle_files(Compiler *c) {
   for (int f = 1; f < n; f++) {
     int st = live[f] ? -1 : prog_root_stmts(c, f);
     if (st >= 0) { nt_node_set_arr(nt, st, "body", NULL, 0); nt_node_set_int(nt, nt_root(nt, f), "file_dropped", 1); }
-    else if (live[f] && prog_load_by(c, f) < 0 && nsite[f] == 1 && ok[f]) {
-      nt_node_set_int(nt, nt_root(nt, f), "load_by", site[f]);
-      nt_node_set_int(nt, nt_root(nt, f), "load_stmt", at[f]);
-    }
-    else if (live[f] && pos && prog_load_by(c, f) < 0 && !q.open && !spoil[f] && nnest[f] == 1 && nest_sure[f] &&
-             pos[nest_at[f]] >= 0) {
-      int after = 1;
-      for (int k = 0; k < q.ntop && after; k++)
-        if (q.top_file[k] == f) after = pos[q.top_load[k]] > pos[nest_at[f]];
-      if (after) {
-        nt_node_set_int(nt, nt_root(nt, f), "load_by", nest_site[f]);
-        nt_node_set_int(nt, nt_root(nt, f), "load_stmt", nest_at[f]);
-      }
-    }
   }
-  if (pos) {   /* the files the passes above placed: their statements join the order */
-    free(seq); seq = prog_top_seq(c, &sn, NULL);
-    for (int i = 0; i < nt->count; i++) pos[i] = -1;
-    for (int k = 0; k < sn; k++) pos[seq[k]] = k;
-  }
-  /* A file that several requires name, each a top-level `require`
-     statement or one nested in a statement that runs after the first of
-     those: the first loads it and the others load nothing, as CRuby runs
-     them, so it is placed at that first one -- once every one of them is
-     in the order (`pos`: a statement of a placed file). Placing a file puts
-     its statements in the order, so the files settle in rounds (the
-     program and a package it requires both require another package). */
-  for (int round = 0, again = pos && !q.open; again && round < n; round++) {
+  /* Each file the parse did not place, at the require that loads it, where one does (see above): at its one
+     require; at its one nested require, which surely runs, when its top-level `require` statements all come
+     after it; at the first of its requires when every one of them is nested in the same top-level statement,
+     where the walk reaches each (the branches of an `if`, one in a block: whichever runs first loads it, the
+     others load nothing, all inside that statement, as a lone nested require loads it inside its own); or,
+     with several requires, each a top-level `require` statement or one nested in a statement that runs after
+     the first of those, at that first one -- once every one of them is in the order (`pos`: a statement of a
+     placed file). Not where an open require may run it first (prog_open_may_run_first). Placing a file puts
+     its statements in the order, so the files settle in rounds (the program and a package it requires both
+     require another package; an open require in a file placed in one round is ordered in the next). */
+  for (int round = 0, again = 1; again && round <= n; round++) {
     again = 0;
     for (int f = 1; f < n; f++) {
-      if (!live[f] || prog_load_by(c, f) >= 0 || spoil[f] || nsite[f] < 2) continue;
-      int first = -1, firstpos = -1, all = 1;
-      for (int k = 0; k < q.ntop && all; k++) {
-        if (q.top_file[k] != f) continue;
-        int p = pos[q.top_load[k]];
-        if (p < 0) all = 0;
-        else if (first < 0 || p < firstpos) { first = q.top_load[k]; firstpos = p; }
+      if (!live[f] || prog_load_by(c, f) >= 0 || spoil[f]) continue;
+      int by = -1, stmt = -1;
+      if (nsite[f] == 1 && ok[f]) { by = site[f]; stmt = at[f]; }
+      else if (pos && nnest[f] == 1 && nest_sure[f] && pos[nest_at[f]] >= 0) {
+        int after = 1;
+        for (int k = 0; k < q.ntop && after; k++)
+          if (q.top_file[k] == f) after = pos[q.top_load[k]] > pos[nest_at[f]];
+        if (after) { by = nest_site[f]; stmt = nest_at[f]; }
       }
-      for (int k = 0; k < q.nnf && all; k++)
-        if (q.nf_file[k] == f && (first < 0 || pos[q.nf_at[k]] <= firstpos)) all = 0;   /* may run it first */
-      if (!all || first < 0) continue;
-      nt_node_set_int(nt, nt_root(nt, f), "load_by", first);
-      nt_node_set_int(nt, nt_root(nt, f), "load_stmt", first);
+      else if (nsite[f] >= 2 && nnest[f] == nsite[f] && first_site[f] >= 0) {
+        /* (every require of it nested in that one statement, each where the walk reaches it: a file required
+           under a condition and again later keeps a region of its own, as before) */
+        int one = 1, S = first_at[f];
+        for (int k = 0; k < q.nnf && one; k++)
+          if (q.nf_file[k] == f) one = q.nf_at[k] == S && q.nf_ok[k];
+        if (one) { by = first_site[f]; stmt = S; }
+      }
+      if (by < 0 && pos && nsite[f] >= 2) {
+        int first = -1, firstpos = -1, all = 1;
+        for (int k = 0; k < q.ntop && all; k++) {
+          if (q.top_file[k] != f) continue;
+          int p = pos[q.top_load[k]];
+          if (p < 0) all = 0;
+          else if (first < 0 || p < firstpos) { first = q.top_load[k]; firstpos = p; }
+        }
+        for (int k = 0; k < q.nnf && all; k++)
+          if (q.nf_file[k] == f && (first < 0 || pos[q.nf_at[k]] <= firstpos)) all = 0;   /* may run it first */
+        if (all && first >= 0) { by = first; stmt = first; }
+      }
+      if (by < 0 || (q.open && prog_open_may_run_first(c, parent, seen, pos, f, stmt))) continue;
+      nt_node_set_int(nt, nt_root(nt, f), "load_by", by);
+      nt_node_set_int(nt, nt_root(nt, f), "load_stmt", stmt);
       again = 1;
     }
-    if (again) {   /* the placed files' statements join the order */
+    if (again && pos) {   /* the placed files' statements join the order */
       free(seq); seq = prog_top_seq(c, &sn, NULL);
       for (int i = 0; i < nt->count; i++) pos[i] = -1;
       for (int k = 0; k < sn; k++) pos[seq[k]] = k;
@@ -2021,7 +2061,7 @@ void prog_settle_files(Compiler *c) {
   }
   free(seq); free(pos);
   free(nnest); free(nest_site); free(nest_at); free(nest_sure); free(spoil); free(q.top_file); free(q.top_load);
-  free(q.nf_file); free(q.nf_at);
+  free(q.nf_file); free(q.nf_at); free(q.nf_ok); free(first_site); free(first_at);
   unsigned char *state = sp_xcalloc((size_t)n, 1);
   for (int f = 1; f < n; f++) prog_stamp_deferred(c, f, state);
   free(state);

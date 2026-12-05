@@ -12522,19 +12522,15 @@ const char *obj_str_fn(Compiler *c, int site, int cid, int want_inspect) {
                       want_inspect ? "inspect" : "to_s");
 }
 
-static int struct_display_is_handle(Compiler *c, int cid, const char *name);
-
 /* A display consumer reads the result of the method selected at this site.
    The receiver stays rooted across that call and its non-String fallback. */
 int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char *recv, Buf *b) {
   int inspect = use == DISPLAY_INSPECT;
   int owner = cid, mi = display_method_scope(c, site, cid, inspect, &owner);
-  /* A selected Ruby conversion can return an existing mutable String. The
-     interpolation caller requests its handle through the end of the segment.
-     Generated record renderers produce private formatting bytes. */
-  int handle = mi >= 0 ? repr_method_ret_is_handle(&c->scopes[mi])
-                       : struct_display_is_handle(c, cid, inspect ? "inspect" : "to_s");
-  int retain = use == DISPLAY_INTERP_PART && (mi >= 0 || handle);
+  /* Every String-returning user method and generated Struct/Data renderer
+     returns sp_String *. */
+  int handle = mi >= 0 ? repr_method_ret_is_handle(&c->scopes[mi]) : 1;
+  int retain = use == DISPLAY_INTERP_PART;
   TyKind self_ty = ty_object(cid);
   int value_self = comp_ty_value_obj(c, self_ty), temp = ++g_tmp;
   char self[32];
@@ -12548,8 +12544,7 @@ int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char 
   buf_printf(&call, "%s(", obj_str_fn(c, site, cid, inspect));
   if (mi >= 0 && owner != cid) buf_printf(&call, "(sp_%s *)", c->classes[owner].c_name);
   buf_printf(&call, "%s%s)", self, obj_str_blockarg(c, site, cid, inspect));
-  if (mi < 0 && !handle) buf_puts(b, call.p);  /* private record formatting bytes */
-  else {
+  {
     int v = ++g_tmp;
     if (handle)
       buf_printf(b, "({ sp_String *_t%d = %s; _t%d ? %s_t%d%s : ", v, call.p, v,
@@ -13261,17 +13256,9 @@ static int struct_display_member(Compiler *c, int cid, const char *nm) {
   if (idx < 0 || (!ty_is_string(ci->ivar_types[idx]))) return -1;
   return call_attr_target(c, -1, cid, nm, 0, NULL) ? idx : -1;
 }
-/* A generated member reader returns the field in its stored representation.
-   Only the private record formatter produces a new byte string. */
-static int struct_display_is_handle(Compiler *c, int cid, const char *name) {
-  int member = struct_display_member(c, cid, name);
-  return member >= 0 ? repr_of_ivar(c, cid, member).handle : 0;
-}
 static void emit_struct_display_signature(Compiler *c, int cid, const char *name, Buf *b) {
   const char *cn = c->classes[cid].c_name;
-  buf_puts(b, "static ");
-  emit_ctype_h(c, TY_STRING, struct_display_is_handle(c, cid, name), b);
-  buf_printf(b, " sp_%s_%s(sp_%s *self)", cn, name, cn);
+  buf_printf(b, "static sp_String *sp_%s_%s(sp_%s *self)", cn, name, cn);
 }
 /* Does the program (a def) or a member own class cid's inspect or to_s? */
 static int struct_display_owned(Compiler *c, int cid, const char *nm) {
@@ -13300,7 +13287,7 @@ static void emit_struct_display_decls(Compiler *c, int cid, Buf *b) {
     buf_puts(b, ";\n");
   }
   if (sp_streq(struct_default_text_fn(c, cid), "_struct_inspect"))
-    buf_printf(b, "static const char *sp_%s__struct_inspect(sp_%s *self);\n", cn, cn);
+    buf_printf(b, "static sp_String *sp_%s__struct_inspect(sp_%s *self);\n", cn, cn);
 }
 
 /* The default Struct/Data representation, `#<struct Name m=v, ...>` (Data
@@ -13309,8 +13296,8 @@ static void emit_struct_display_decls(Compiler *c, int cid, Buf *b) {
    Data#to_s alias the builtin inspect, they do not call self.inspect. */
 static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, const char *fn, Buf *b) {
   const char *rn = class_ruby_name(c, cid); if (!rn) rn = ci->name;
-  buf_printf(b, "static const char *sp_%s_%s(sp_%s *self) {\n", ci->c_name, fn, ci->c_name);
-  buf_puts(b, "  if (!self) return SPL(\"nil\");\n");
+  buf_printf(b, "static sp_String *sp_%s_%s(sp_%s *self) {\n", ci->c_name, fn, ci->c_name);
+  buf_puts(b, "  if (!self) return sp_String_new(\"nil\");\n");
   /* the String built below allocates while the members are still to be
      read, and the caller may hold the object only in an unrooted temp
      (`p D.make(1)`): swept at the first allocation, the members read
@@ -13334,12 +13321,12 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
   if (ci->nmembers > 0 && anon_now) {
     char fb[96]; snprintf(fb, sizeof fb, "sp_class_display((sp_Class){%d, NULL})", cid);
     buf_printf(b, "  if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, self, NULL))\n"
-                  "    return sp_sprintf(SPL(\"#<%s %%s:...>\"), %s%s);\n"
+                  "    return SP_STR_HDL(sp_sprintf(SPL(\"#<%s %%s:...>\"), %s%s));\n"
                   "  int _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, self, NULL);\n",
                ci->is_data ? "data" : "struct", rt_name ? "_anm" : "_anm ? _anm : ", rt_name ? "" : fb);
   }
   else if (ci->nmembers > 0)
-    buf_printf(b, "  if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, self, NULL)) return SPL(\"#<%s %s:...>\");\n"
+    buf_printf(b, "  if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, self, NULL)) return sp_String_new(\"#<%s %s:...>\");\n"
                   "  int _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, self, NULL);\n",
                ci->is_data ? "data" : "struct", ci->is_anon_struct ? "" : rn);
   if (anon_now)
@@ -13376,7 +13363,7 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
       /* Inside pp, a member with an overridden inspect can still use its
          record layout. */
       if (pp_prints_by_rt(c) && record_pp_skips_inspect(c, -1, mc))
-        buf_printf(b, "  sp_String_append_bin(s, !self->iv_%s ? SPL(\"nil\") : sp_pp_printing ? sp_%s_%s(%s) : %s);\n",
+        buf_printf(b, "  sp_String_append_bin(s, !self->iv_%s ? SPL(\"nil\") : sp_pp_printing ? sp_String_cstr(sp_%s_%s(%s)) : %s);\n",
                    ivn, c->classes[mc].c_name, struct_default_text_fn(c, mc), receiver.p, text.p);
       else buf_printf(b, "  sp_String_append_bin(s, self->iv_%s ? %s : SPL(\"nil\"));\n", ivn, text.p);
       free(receiver.p); free(text.p);
@@ -13390,7 +13377,7 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
   }
   buf_puts(b, "  sp_String_append(s, \">\");\n");
   if (ci->nmembers > 0) buf_puts(b, "  sp_poly_recur_pop(_rcm);\n");
-  buf_puts(b, "  return s->data;\n}\n");
+  buf_puts(b, "  return s;\n}\n");
 }
 
 /* Does Struct or Data class cid's constructor sp_<cid>_new run the
@@ -13582,7 +13569,7 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
       else if (struct_display_owned(c, cid, "inspect"))
         emit_struct_default_inspect(c, ci, cid, "to_s", b);
       else
-        buf_printf(b, "static const char *sp_%s_to_s(sp_%s *self) { return sp_%s_inspect(self); }\n",
+        buf_printf(b, "static sp_String *sp_%s_to_s(sp_%s *self) { return sp_%s_inspect(self); }\n",
                    ci->c_name, ci->c_name, ci->c_name);
     }
     /* with both owned, the default text a super in either reaches
@@ -18195,8 +18182,11 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     /* (a block argument runs for its effect: the default text takes none) */
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_super_blockarg_effect(c, id, &eb);
-    buf_printf(b, "%s%ssp_%s_%s(%s%s)%s", eb.p ? "({ " : "", eb.p ? eb.p : "", c->classes[cid].c_name,
-               struct_default_text_fn(c, cid), comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_self, eb.p ? "; })" : "");
+    int want_h = native_handle_wanted(c, id);
+    buf_printf(b, "%s%s%ssp_%s_%s(%s%s)%s%s", eb.p ? "({ " : "", eb.p ? eb.p : "",
+               want_h ? "" : "SP_STR_B(", c->classes[cid].c_name,
+               struct_default_text_fn(c, cid), comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_self,
+               want_h ? "" : ")", eb.p ? "; })" : "");
     free(eb.p);
     return;
   }

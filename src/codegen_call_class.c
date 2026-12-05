@@ -1539,7 +1539,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     if (recv < 0 && encl) {
       self_cls = scope_self_cls_text(c, encl, selfbuf, sizeof selfbuf);
     }
-    TyKind nty = infer_type(c, argv[0]);
+    TyKind nty = repr_of(c, argv[0]).as_ty;
     /* a splat (`*args` in a synthesized wrapper) is not a name: the array
        its elements make is no Symbol or String */
     if (nt_kind(nt, argv[0]) == NK_SplatNode) nty = TY_UNKNOWN;
@@ -1570,7 +1570,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (t) buf_printf(b, "({ sp_Class _c%d = ", t);
       else buf_puts(b, "sp_refl_method_defined(");
       /* a class held boxed (out of an Array, say) is unboxed to its sp_Class */
-      if (recv >= 0 && infer_type(c, recv) == TY_POLY) {
+      if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED) {
         buf_puts(b, "sp_unbox_class(");
         emit_boxed(c, recv, b);
         buf_puts(b, ")");
@@ -1687,7 +1687,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int cg_inherit = argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_TrueNode);
     if (cg_qm && cg_rk == CG_NONE && cg_inherit) {
       NodeKind rk0 = nt_kind(nt, recv);
-      TyKind rt0 = infer_type(c, recv);
+      TyKind rt0 = repr_of(c, recv).as_ty;
       int dflt = -1;
       if (rk0 != NK_ConstantReadNode && rk0 != NK_ConstantPathNode && rk0 != NK_SelfNode &&
           (rt0 == TY_CLASS || rt0 == TY_POLY) && !const_get_resolve(c, CG_NONE, cg_qm, &dflt)) {
@@ -1745,7 +1745,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int cg_guard = cg_key ? const_get_value_guard(c, recv, cg_rk, cg_qm, cg_key, cg_inherit) : 0;
       if (cg_guard) {
         int t = ++g_tmp;
-        TyKind rt1 = infer_type(c, recv);
+        TyKind rt1 = repr_of(c, recv).as_ty;
         /* (a boxed receiver that holds no class keeps the read: its own
            NoMethodError is not this check's) */
         char crv[24]; snprintf(crv, sizeof crv, "_cr%d", t);
@@ -6139,7 +6139,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            boxed when the parameter is boxed. (A class whose method takes
            another type is left to is_a?.) The answer is boxed when one of
            those methods answers more than true or false. */
-        TyKind at = infer_type(c, argv[0]);
+        TyKind at = repr_of(c, argv[0]).as_ty;
         int own = 0, bx = class_eqq_answers_value(c);
         for (int k = 0; k < c->nclasses && !own; k++) own = class_own_cmethod_eqq(c, -1, -1, k) >= 0;
         buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
@@ -7903,7 +7903,7 @@ int emit_refl_im_params_call(Compiler *c, int id, Buf *b) {
   int im = nt_ref(nt, id, "receiver");
   int recv = nt_ref(nt, im, "receiver");
   int an; const int *av = nt_call_args(nt, im, &an);
-  TyKind nty = infer_type(c, av[0]);
+  TyKind nty = repr_of(c, av[0]).as_ty;
   if (nty != TY_SYMBOL && nty != TY_STRING && nty != TY_POLY) return 0;
   Scope *encl = comp_scope_of(c, id);
   char selfbuf[48];
@@ -7913,7 +7913,7 @@ int emit_refl_im_params_call(Compiler *c, int id, Buf *b) {
   }
   if (recv < 0 && !self_cls) return 0;
   buf_puts(b, "sp_refl_instance_method_parameters(");
-  if (recv >= 0 && infer_type(c, recv) == TY_POLY) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, recv, b); buf_puts(b, ")"); }
+  if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, recv, b); buf_puts(b, ")"); }
   else if (recv >= 0) emit_expr(c, recv, b);
   else buf_puts(b, self_cls);
   /* a boxed name: a Symbol or a String, else CRuby's TypeError */

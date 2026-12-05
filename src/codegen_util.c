@@ -5988,6 +5988,26 @@ int call_never_returns(Compiler *c, int id) {
   }
   return mi >= 0 && c->scopes[mi].ret == TY_VOID;
 }
+/* An untyped call on a boxed receiver whose every arm is a method with no
+   value (`[h, "x"][0].stop`, stop ending in a throw or an exit): the
+   dispatch's text is its boxed nil, which a typed slot does not take */
+int boxed_dispatch_no_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || comp_ntype(c, id) != TY_UNKNOWN) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
+      repr_of(c, recv).kind != RK_BOXED) return 0;
+  int any = 0;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    MethodLookup ml = { .def_class = -1 };
+    int m = call_target(c, id, ci, nm, 0, &ml);
+    if (m < 0 || ml.def_class != ci || !c->scopes[m].reachable) continue;
+    if (c->scopes[m].yields || !method_is_void(&c->scopes[m])) return 0;
+    any = 1;
+  }
+  return any;
+}
 /* The general Array a fresh typed Array becomes for a push or concat of
    another kind (an_push_widens_fresh), as an sp_PolyArray * expression: a
    copy of its elements that keeps its frozen flag (`s.split.freeze << 1`

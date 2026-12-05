@@ -2396,6 +2396,7 @@ const char *array_to_poly_fn(TyKind t);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);
 int call_never_returns(Compiler *c, int id);
+int boxed_dispatch_no_value(Compiler *c, int id);
 /* comp_ntype for a fold seed, with an empty `[]` / `{}` literal resolved to
    its container kind rather than left TY_UNKNOWN (see types.c). */
 TyKind fold_seed_ntype(Compiler *c, int node);

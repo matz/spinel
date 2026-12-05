@@ -2476,7 +2476,8 @@ int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int han
      evaluated for that and answers its own type's placeholder, here an
      untyped one's boxed nil, which the slot's type does not hold. */
   else if (target != TY_UNKNOWN && (call_answers_no_value(c, node) ||
-                                    (target != TY_POLY && call_never_returns(c, node)))) {
+                                    (target != TY_POLY && (call_never_returns(c, node) ||
+                                                           boxed_dispatch_no_value(c, nt_paren_single(c->nt, node)))))) {
     buf_printf(b, "((void)(%s), %s)", txt, (target == TY_STRING && handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));
     is_tok = 1;
   }

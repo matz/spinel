@@ -1032,8 +1032,14 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
      why only a TYPED sibling ever saw this (#4163). */
   /* (so has a yield that hands no value at this site, yield_hands_no_value,
      whatever its type) */
+  /* (so has a call of a method that never returns, `throw` or `exit` at its
+     end: emit_reading_no_value reads it as a String's nil, whatever the
+     sibling is) */
   { TyKind at = repr_of(c, nd).as_ty;
-    if ((ty_is_nil_or_void(at) || yield_hands_no_value(c, nd)) && !ty_is_untyped(res) &&
+    int nd1 = nt_paren_single(nt, nd);
+    int no_val = nd1 >= 0 && nt_kind(nt, nd1) == NK_CallNode && call_answers_no_value(c, nd1) &&
+                 (at == TY_STRING || at == TY_UNKNOWN) && res != TY_STRING;
+    if ((ty_is_nil_or_void(at) || no_val || yield_hands_no_value(c, nd)) && !ty_is_untyped(res) &&
         !ty_is_nil_or_void(res)) {
       Buf ab; memset(&ab, 0, sizeof ab);
       emit_expr_for_effect(c, nd, &ab);

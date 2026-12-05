@@ -1,0 +1,16 @@
+class: E
+single: 5
+send: 5
+public_send: 5
+send_plain: 4
+frozen: false
+nil: false
+kind: [true, true, true]
+no_single_send: 7
+no_single_public: 7
+bare_send: NoMethodError
+bare_public: NoMethodError
+bare_under: 1
+cond_send: NoMethodError
+cond_public: NoMethodError
+cond_under: 3

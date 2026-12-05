@@ -8035,7 +8035,12 @@ int desugar_public_send_recv(Compiler *c) {
     if (!sp_streq(nm, "__send__")) {
       int bsrecv = nt_ref(nt, id, "receiver");
       TyKind bsrt = bsrecv >= 0 ? infer_type(c, bsrecv) : TY_UNKNOWN;
-      if (ty_is_object(bsrt) && class_is_blank_slate(c, ty_object_class(bsrt))) continue;
+      /* (a blank slate with an include of Kernel that surely runs has Kernel's
+         send and public_send; one whose include runs under a condition, or
+         whose chain the record cannot read, is left as it is; an object's
+         singleton class has the includes of the object's class) */
+      if (ty_is_object(bsrt) && class_is_blank_slate(c, ty_object_class(bsrt)) &&
+          !elab_class_includes_kernel(c, singleton_visible_ci(c, ty_object_class(bsrt)))) continue;
       /* A socket's #send is the datagram write, not Object#send: CRuby picks
          by the receiver's class, and `u.send("ping", 0, host, port)` would
          otherwise retarget to a method named "ping" (#2922). */

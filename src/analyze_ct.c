@@ -1407,7 +1407,10 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
 }
 
 /* the frame the macro runs in: self is class cls at point p */
-typedef struct { Compiler *c; int cls; LoadPoint p; } CtMacroHost;
+typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth; } CtMacroHost;
+static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h);
+static CtConstIdx *ct_const_idx(const NodeTable *nt, int count);
+static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id);
 static int ct_macro_core(void *host, const char *meth) {
   CtMacroHost *m = host;
   return elab_method_at(m->c, m->cls, meth, 1, m->p, NULL) == ELAB_NO;
@@ -1422,6 +1425,114 @@ static int ct_macro_def(void *host, const char *meth) {
       nt_kind(m->c->nt, d->node) != NK_DefNode || !elab_def_applied(m->c, d->node))
     return -1;
   return d->node;
+}
+
+/* A method whose answer tells nothing of its receiver's object: the
+   receiver is read, not handed on */
+static int ct_const_scalar_call(const char *m) {
+  static const char *const S[] = { "include?", "member?", "key?", "has_key?", "has_value?", "value?", "size", "length",
+    "count", "empty?", "any?", "all?", "none?", "index", "find_index", "frozen?", "==", "!=", "eql?", "equal?", "hash",
+    "inspect", "to_s", "join", "sum", "min", "max", "is_a?", "kind_of?", "respond_to?", "class", "nil?", NULL };
+  for (int i = 0; m && S[i]; i++) if (sp_streq(m, S[i])) return 1;
+  return 0;
+}
+/* a read-only method whose answer holds the receiver's elements, or is the receiver */
+static int ct_const_element_call(const char *m) {
+  static const char *const E[] = { "[]", "fetch", "dig", "first", "last", "each", "each_with_index", "each_index",
+    "reverse_each", "map", "collect", "flat_map", "filter_map", "select", "filter", "reject", "find", "detect",
+    "take", "drop", "reverse", "compact", "flatten", "uniq", "sort", "sort_by", "min_by", "max_by", "group_by",
+    "partition", "reduce", "inject", "zip", "to_a", "dup", "freeze", "values_at", "each_slice", "each_cons",
+    "sample", "shuffle", "cycle", "lazy", NULL };
+  for (int i = 0; m && E[i]; i++) if (sp_streq(m, E[i])) return 1;
+  return is_hash_read_only(m);
+}
+/* a method whose answer is the receiver itself (`each`, `freeze`): kept, it is another name of the object */
+static int ct_const_self_answer(const char *m) {
+  return is_hash_self_answer(m) || sp_streq(m, "each_with_index") || sp_streq(m, "each_index") ||
+         sp_streq(m, "reverse_each") || sp_streq(m, "to_a") || sp_streq(m, "each_slice") || sp_streq(m, "each_cons");
+}
+/* Use `id` of the constant named leaf `name` (a node of the facts' map):
+   1 a write of it, 0 a use that cannot change the object the constant
+   holds, -1 one that may. A read may be the receiver of a method whose
+   answer is a scalar; or, when the object holds no Array or Hash (its
+   elements are Symbols, Strings the program cannot change, Integers), of
+   a read-only method whose answer holds elements -- but one whose answer
+   is the object itself only as a statement, its answer dropped. Any other
+   read (an argument, a value stored, a receiver of anything else) may hand
+   the object to code that changes it. */
+static int ct_const_use(const NodeTable *nt, const int *parent, int id, const char *name, int containers) {
+  switch (nt_kind(nt, id)) {
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+  case NK_ConstantOperatorWriteNode:
+    return ct_eq(nt_str(nt, id, "name"), name) ? 1 : 0;
+  case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
+    return ct_eq(nt_str(nt, id, "name"), name) ? -1 : 0;
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode:
+    return ct_eq(nt_str(nt, nt_ref(nt, id, "target"), "name"), name) ? 1 : 0;
+  case NK_ConstantReadNode: case NK_ConstantPathNode: {
+    if (!ct_eq(nt_str(nt, id, "name"), name)) return 0;
+    int p = parent[id];
+    if (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") == id) return 0;   /* (`NAME::X`) */
+    if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != id) return -1;
+    const char *m = nt_str(nt, p, "name");
+    if (ct_const_scalar_call(m) && nt_ref(nt, p, "block") < 0) return 0;
+    if (containers || !ct_const_element_call(m)) return -1;
+    if (ct_const_self_answer(m) && (parent[p] < 0 || nt_kind(nt, parent[p]) != NK_StatementsNode)) return -1;
+    return 0;
+  }
+  default: return 0;
+  }
+}
+/* is write `w` the one write of its constant's leaf name among the uses
+   that may run before the call, and no other use one that may change the
+   object (ct_const_use)? */
+static int ct_const_only_read(const NodeTable *nt, const int *parent, const char *name, int w, int containers, const CtLoopAt *at) {
+  int m = 0, writes = 0, mine = 0;
+  const int *ids = ct_const_idx_ids(at->idx, name, &m);
+  for (int k = 0; k < m; k++) {
+    if (ct_runs_after(nt, parent, at, ids[k])) continue;
+    int u = ct_const_use(nt, parent, ids[k], name, containers);
+    if (u < 0) return 0;
+    if (u > 0) { writes++; mine |= ids[k] == w; }
+  }
+  return writes == 1 && mine;
+}
+/* The value constant read `node` names at the call's point (CtEnv.self_const):
+   the one write of the entity the read names (const_key_at, const_writes_head),
+   final (elab_const_write_final) and complete before the point
+   (elab_const_slot_present_at), whose value the evaluator computes (a
+   literal, or a read-only method's answer on a constant resolved in turn:
+   `RESERVED_PARAMETERS_COMPAT.keys`, `%w[a b].freeze`), and whose object no
+   use of the program's that may run before the call changes
+   (ct_const_only_read). A constant holding a class, or one the record does
+   not settle at the point, stays a name. */
+static int ct_macro_const(void *host, int node, Mv *out) {
+  CtMacroHost *m = host;
+  Compiler *c = m->c;
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, node, "name"), *key = name && m->h && m->cdepth < 8 ? const_key_at(c, node) : NULL;
+  int w = key ? const_writes_head(c, key) : -1;
+  if (w < 0 || const_writes_next(c, w) >= 0 || !elab_const_write_final(c, w) ||
+      elab_const_slot_present_at(c, key, m->p) != ELAB_YES)
+    return 0;
+  NodeKind wk = nt_kind(nt, w);
+  if (wk != NK_ConstantWriteNode && wk != NK_ConstantPathWriteNode) return 0;
+  CtEnv e; memset(&e, 0, sizeof e);
+  e.self_const = ct_macro_const; e.host = m;
+  m->cdepth++;
+  CtVal v;
+  int ok = ct_eval(nt, &e, nt_ref(nt, w, "value"), &v) && v.k == CT_VALUE && v.mv.k != MV_UNDEF;
+  m->cdepth--;
+  ct_env_free(&e);
+  if (!ok) return 0;
+  struct CtMacroFacts *f = ct_macro_facts(c, m->h);
+  if (!f->cidx) f->cidx = ct_const_idx(nt, f->count);
+  CtLoopAt at = { c, m->cls, m->p, f->cidx };
+  if (!ct_const_only_read(nt, f->parent, name, w, (v.mv.k == MV_ARR || v.mv.k == MV_HASH) && mv_holds_container(v.mv), &at))
+    return 0;
+  *out = v.mv;
+  return 1;
 }
 
 /* The code a macro's effect becomes, read in macro frame `frame` at block
@@ -2448,10 +2559,11 @@ static int ct_ffi_decl_note(Compiler *c, HostStep *h, int call, int cls, LoadPoi
 }
 
 /* Does tree `id` hold a define_method of a computed name that the scope
-   walk made a refusal (define_method_name 1)? */
+   walk made a refusal (define_method_name 1), or an attr_* call of one
+   (attr_name)? */
 static NtWalkAction ct_holds_dm_refusal_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth; (void)ud;
-  return (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "define_method_name", 0) == 1)
+  return (nt_kind(nt, id) == NK_CallNode && (nt_int(nt, id, "define_method_name", 0) == 1 || nt_int(nt, id, "attr_name", 0)))
          ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 static int ct_holds_dm_refusal(const NodeTable *nt, int id) {
@@ -2459,9 +2571,10 @@ static int ct_holds_dm_refusal(const NodeTable *nt, int id) {
 }
 
 /* A run that defined nothing (a macro that returned early, `return if
-   name == :id`) is still the macro's form when a def it ran holds such a
-   define_method: left as written, the call would reach that refusal,
-   where CRuby runs the same branch and defines nothing */
+   name == :id`; fluentd's `attr_accessor(name) unless RESERVED.include?(name.to_s)`
+   for a reserved name) is still the macro's form when a def it ran holds
+   such a define_method or attr_* call: left as written, the call would
+   reach that refusal, where CRuby runs the same branch and defines nothing */
 static int ct_ran_dm_refusal(const NodeTable *nt, const CtEnv *e) {
   for (int i = 0; i < e->nframes; i++)
     if (ct_holds_dm_refusal(nt, nt_ref(nt, e->frames[i].def, "body"))) return 1;
@@ -2488,9 +2601,10 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
     return -1;
   /* run it: self the class, the parameters the call's values; the macros
      it calls in turn run in frames of their own */
-  CtMacroHost mh = { c, cls, p };
+  CtMacroHost mh = { c, cls, p, h, 0 };
   CtEnv e; memset(&e, 0, sizeof e);
-  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.host = &mh;
+  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_const = ct_macro_const;
+  e.host = &mh;
   /* self's state as the class's statements before the call leave it */
   CtIvs st;
   ct_class_state(c, ct_macro_facts(c, h), cls, call, list, j, &st);

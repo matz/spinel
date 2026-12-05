@@ -389,9 +389,15 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
     }
     return 1;
   }
-  case NK_ConstantReadNode: case NK_ConstantPathNode:
+  case NK_ConstantReadNode: case NK_ConstantPathNode: {
+    Mv cv;
+    if (e->self_const && e->self_const(e->host, node, &cv)) {   /* (a value the constant holds: one object) */
+      out->mv = cv; out->shared = 1;
+      return 1;
+    }
     out->k = CT_CONST; out->node = node;
     return 1;
+  }
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, node, "name");
     CtVal *v = nm && nt_int(nt, node, "depth", 0) <= e->blk ? ct_lookup(e, nm) : NULL;
@@ -654,8 +660,8 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
      the one object, which a literal in the callee's statements would not
      be (ct_param_holder leaves it unpromoted; a kept read of it then
      declines the form) */
-  for (int i = 0; i < np; i++) pv[i].shared = ct_held(e, pv[i].mv, NULL);
-  for (int i = 0; i < nk; i++) kv[i].shared = ct_held(e, kv[i].mv, NULL);
+  for (int i = 0; i < np; i++) pv[i].shared |= ct_held(e, pv[i].mv, NULL);
+  for (int i = 0; i < nk; i++) kv[i].shared |= ct_held(e, kv[i].mv, NULL);
   CtLocal *saved = sp_xmalloc(sizeof *saved * (size_t)(e->nloc + 1));
   int nsaved = e->nloc, caller = e->frame;
   memcpy(saved, e->loc, sizeof *saved * (size_t)nsaved);
@@ -1055,7 +1061,7 @@ static int ct_readonly_call(const char *nm) {
     "any?", "none?", "all?", "to_h", "to_a", "merge", "slice", "except", "first", "last", "each", "each_pair", "each_with_index",
     "map", "select", "filter", "reject", "filter_map", "inspect", "to_s", "dup", "nil?", "==", "!=", "frozen?", "join", "compact",
     "flatten", "uniq", "sort", "sort_by", "min", "max", "sum", "find", "detect", "index", "find_index", "values_at",
-    "fetch_values", "transform_values", "transform_keys", "invert", "key", "group_by", "partition", "reduce", "inject",
+    "fetch_values", "transform_values", "transform_keys", "invert", "key", "group_by", "partition", "reduce", "inject", "freeze",
     "each_with_object", "zip", "take", "drop", "reverse", "class", "is_a?", "kind_of?", "respond_to?", "hash", "eql?", "equal?",
     NULL };
   for (int i = 0; nm && R[i]; i++) if (strcmp(R[i], nm) == 0) return 1;

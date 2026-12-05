@@ -43970,14 +43970,15 @@ static int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int 
    Numeric, Comparable or Object reopening serves several classes and keeps
    its run-time answer. Where the program has a String subclass, self in the
    String reopening may be an instance of it, and a bare `self.class` is
-   read off the box (bsc_string_subclassed); `self.class.new` still builds
-   the builtin. */
-static int bsc_string_subclassed(Compiler *c) {
+   read off the box (bsc_subclassed); `self.class.new` still builds
+   the builtin. An Array or Hash subclass of the program's does the same. */
+static int bsc_subclassed(Compiler *c, const char *cn) {
   const NodeTable *nt = c->nt;
+  if (!is_string_class_name(cn) && !sp_streq(cn, "Array") && !sp_streq(cn, "Hash")) return 0;
   for (int n = comp_kind_first(c, NK_ClassNode); n >= 0; n = comp_kind_next(c, n)) {
     int sup = nt_kind(nt, n) == NK_ClassNode ? class_def_super(nt, n) : -1;
     const char *sn = sup >= 0 && nt_kind(nt, sup) == NK_ConstantReadNode ? nt_str(nt, sup, "name") : NULL;
-    if (sn && is_string_class_name(sn)) return 1;
+    if (sn && sp_streq(sn, cn)) return 1;
   }
   return 0;
 }
@@ -44041,7 +44042,7 @@ static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
    module's own body keeps its run-time `self.class`). */
 int desugar_included_self_class(Compiler *c, int body, const char *cn) {
   if (!cn || !bsc_builtin_one_class(cn)) return 0;
-  return bsc_walk((NodeTable *)c->nt, body, cn, is_string_class_name(cn) && bsc_string_subclassed(c));
+  return bsc_walk((NodeTable *)c->nt, body, cn, bsc_subclassed(c, cn));
 }
 
 /* Whether the program defines instance method `nm` in the reopened builtin
@@ -44125,7 +44126,7 @@ int desugar_builtin_reopen_self_class(Compiler *c) {
     if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
     const char *cn = key_name(c, cp);
     if (!cn || !bsc_builtin_one_class(cn)) continue;
-    int keep_bare = is_string_class_name(cn) && bsc_string_subclassed(c);
+    int keep_bare = bsc_subclassed(c, cn);
     char cname[64]; snprintf(cname, sizeof cname, "%s", cn);
     int b = nt_ref(nt, n, "body");
     int bn = 0; const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;

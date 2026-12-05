@@ -7675,6 +7675,14 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   if (nk == NK_IntegerNode || nk == NK_FloatNode || nk == NK_StringNode) return 0;
   int yes = ty_matches_class(c, t, cn, mod, exact);
   if (yes < 0) return 0;
+  /* a String slot may hold an instance of a String subclass (self in a
+     method added to String), which is no instance of String itself */
+  if (t == TY_STRING && exact && yes == 1 && program_has_strsub(c)) {
+    int ts = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, node, b);
+    buf_printf(b, "; _t%d.tag != SP_TAG_NIL && !sp_poly_is_str_subclass(_t%d); })", ts, ts);
+    return 1;
+  }
   int nilyes = ty_matches_class(c, TY_NIL, cn, mod, exact) == 1;
   int univ = !exact && is_object_root(cn);
   if (univ || yes == nilyes) return 0;   /* equal answers need no nil test */
@@ -28870,7 +28878,12 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
     if (exact && program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
     buf_puts(b, ")");
   }
-  else if (builtin_fast && sp_streq(cn, "Hash"))     buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34))", v, v, v, v);
+  else if (builtin_fast && sp_streq(cn, "Hash")) {
+    buf_printf(b, "(%s.tag == SP_TAG_OBJ && ((%s.cls_id <= -13 && %s.cls_id >= -20) || %s.cls_id == -34)", v, v, v, v);
+    /* a Hash subclass instance is no instance of Hash itself */
+    if (exact && program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(%s) < 0", v);
+    buf_puts(b, ")");
+  }
   else if (builtin_fast && sp_streq(cn, "Encoding")) buf_printf(b, "%s.tag == SP_TAG_ENCODING", v);
   else {
     /* a reopened builtin's entry (`class Time; def m`) is not the class a

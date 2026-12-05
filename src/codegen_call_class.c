@@ -5151,6 +5151,18 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       const Scope *ss = comp_scope_of(c, recv);
       if (ss && ss->class_id >= 0 && ss->class_id == comp_core_class(c, CORE_STRING)) rt = TY_STRING;
     }
+    /* ...and self in the program's Array or Hash may be an instance of a
+       subclass, boxed as its builtin: its class is read off the box too */
+    if (nt_kind(nt, recv) == NK_SelfNode && program_has_arysub(c) && (ty_is_array(rt) || ty_is_hash(rt))) {
+      const Scope *ss = comp_scope_of(c, recv);
+      if (ss && ss->class_id >= 0 && !ss->is_cmethod &&
+          (ss->class_id == comp_core_class(c, CORE_ARRAY) || ss->class_id == comp_core_class(c, CORE_HASH))) {
+        buf_puts(b, "sp_poly_class_val(");
+        emit_boxed(c, recv, b);
+        buf_puts(b, ")");
+        return 1;
+      }
+    }
     /* MatchData is nullable (nil on no-match): .class checks at run time so a
        non-match reports NilClass, not MatchData (#2311) */
     if (rt == TY_MATCHDATA) {

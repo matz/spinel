@@ -20,8 +20,11 @@ Changes:
   `Kernel#respond_to?` to a `BasicObject` target (`UnboundMethod#bind_call`).
 - `method_missing` has no `Kernel.instance_method(m).bind_call(self, ...)`
   fallback, so a name the target lacks raises `NoMethodError`.
-- `method_missing` and `Delegator.delegating_block` take `**kw` and pass it on,
-  where 0.6.1 marks them `ruby2_keywords`.
+- `method_missing` takes `**kw` and passes it on, where 0.6.1 marks it
+  `ruby2_keywords`.
+- No `Delegator.delegating_block`, which 0.6.1 calls from `DelegateClass`.
+  Its lambda is written to run with a delegator as self, and a `__send__` of
+  a name chosen at run time on a class target compiled it and was refused.
 - No `uplevel:` on the private-method `warn`, since Spinel keeps no caller
   locations.
 - No `Delegator.public_api`, which 0.6.1 only records for `DelegateClass`.

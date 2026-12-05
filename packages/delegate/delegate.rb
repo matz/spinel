@@ -348,12 +348,7 @@ class SimpleDelegator < Delegator
   end
 end
 
-def Delegator.delegating_block(mid) # :nodoc:
-  lambda do |*args, **kw, &block|
-    target = self.__getobj__
-    target.__send__(mid, *args, **kw, &block)
-  end # spinel: keywords as **kw, where 0.6.1 calls .ruby2_keywords on the proc
-end
+# spinel: no Delegator.delegating_block (0.6.1 calls it from DelegateClass)
 
 #
 # The primary interface to this library.  Use to setup delegation when defining

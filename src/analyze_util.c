@@ -3894,7 +3894,6 @@ int const_defined_from(Compiler *c, int rk, const char *cgn) {
 void const_defined_presence_free(ConstDefinedPresence *p) {
   free(p->lvs);
   free(p->cls);
-  free(p->req_cls);
   *p = (ConstDefinedPresence){0};
 }
 
@@ -3912,13 +3911,6 @@ static void cdp_add_cls(const Compiler *c, ConstDefinedPresence *p, int ci) {
   for (int i = 0; i < p->ncls; i++) if (p->cls[i] == ci) return;
   SP_VEC_ENSURE(p->cls, p->ccls, p->ncls + 1, 8);
   p->cls[p->ncls++] = ci;
-}
-
-static void cdp_add_req_cls(ConstDefinedPresence *p, int ci) {
-  if (ci < 0) return;
-  for (int i = 0; i < p->nreq_cls; i++) if (p->req_cls[i] == ci) return;
-  SP_VEC_ENSURE(p->req_cls, p->creq_cls, p->nreq_cls + 1, 4);
-  p->req_cls[p->nreq_cls++] = ci;
 }
 
 static void cdp_add_owner(Compiler *c, ConstDefinedPresence *p, int k, const char *cgn) {
@@ -3943,64 +3935,105 @@ static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const cha
   }
 }
 
+/* Does class/module k hold leaf in its own constants (`own`), or in its
+   non-Object ancestor lookup chain (`!own`)? Used for the final segment of a
+   qualified path (`Sub::Ns::Child`), which does not fall back to Object. */
+int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own) {
+  if (k < 0 || k >= c->nclasses || !leaf) return 0;
+  if (own) return const_owned_by_class(c, k, leaf);
+  int anc[256], na = const_lookup_order(c, k, anc, 256);
+  if (na > 0) {
+    for (int i = 0; i < na; i++) if (const_owned_by_class(c, anc[i], leaf)) return 1;
+    return 0;
+  }
+  for (int j = k, d = 0; j >= 0 && j < c->nclasses && d < 64; j = c->classes[j].parent, d++)
+    if (const_owned_by_class(c, j, leaf)) return 1;
+  return 0;
+}
+
+/* Presence flags for leaf in class/module k's own constants (`own`) or
+   non-Object lookup chain (`!own`). */
+ConstDefinedPresence const_defined_presence_chain(Compiler *c, int k, const char *leaf, int own) {
+  ConstDefinedPresence p = {0};
+  if (k < 0 || k >= c->nclasses || !leaf) { p.always = 1; return p; }
+  if (own) cdp_add_owner(c, &p, k, leaf);
+  else cdp_add_chain(c, &p, k, leaf);
+  return p;
+}
+
+static int cdp_seg_add(const Compiler *c, int ci, int *out, int *n, int cap) {
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  for (int i = 0; i < *n; i++) if (out[i] == ci) return !an_class_presence_is_read(c, ci);
+  if (*n < cap) out[(*n)++] = ci;
+  return !an_class_presence_is_read(c, ci);
+}
+
+/* Ordered candidate classes for intermediate segment `seg` of a qualified
+   const_defined? path starting from `cur` (`own`: inherit == false;
+   `first_seg`: leading segment on the receiver, which reaches Object when
+   `!own`). Stops once an unconditionally present class is added. Returns -1
+   when `cur` cannot be walked via user classes (e.g. untabled builtins). */
+int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own, int first_seg, int *out, int cap) {
+  if (!seg || !*seg || cap <= 0) return -1;
+  int n = 0, obj_ci = comp_core_class(c, CORE_OBJECT);
+  if (cur == CG_OBJECT || (obj_ci >= 0 && cur == obj_ci)) {
+    if (obj_ci >= 0) {
+      if (cdp_seg_add(c, class_nested_leaf(c, obj_ci, seg), out, &n, cap)) return n;
+      if (!own) {
+        for (int j = 0; j < c->classes[obj_ci].nprepended_mods; j++) {
+          int anc[256], na = const_lookup_order(c, c->classes[obj_ci].prepended_mods[j], anc, 256);
+          for (int i = 0; i < na; i++) if (cdp_seg_add(c, class_nested_leaf(c, anc[i], seg), out, &n, cap)) return n;
+        }
+        for (int j = 0; j < c->classes[obj_ci].nincluded_mods; j++) {
+          int anc[256], na = const_lookup_order(c, c->classes[obj_ci].included_mods[j], anc, 256);
+          for (int i = 0; i < na; i++) if (cdp_seg_add(c, class_nested_leaf(c, anc[i], seg), out, &n, cap)) return n;
+        }
+      }
+    }
+    if (!own) {
+      for (int j = 0; j < c->ntoplevel_includes; j++) {
+        int anc[256], na = const_lookup_order(c, c->toplevel_includes[j], anc, 256);
+        for (int i = 0; i < na; i++) if (cdp_seg_add(c, class_nested_leaf(c, anc[i], seg), out, &n, cap)) return n;
+      }
+    }
+    cdp_seg_add(c, comp_class_at_ruby_path(c, seg), out, &n, cap);
+    return n;
+  }
+  if (cur >= 0 && cur < c->nclasses) {
+    if (own) {
+      cdp_seg_add(c, class_nested_leaf(c, cur, seg), out, &n, cap);
+      return n;
+    }
+    int anc[256], na = const_lookup_order(c, cur, anc, 256);
+    if (na > 0) {
+      for (int i = 0; i < na; i++) if (cdp_seg_add(c, class_nested_leaf(c, anc[i], seg), out, &n, cap)) return n;
+    } else {
+      for (int j = cur, d = 0; j >= 0 && j < c->nclasses && d < 64; j = c->classes[j].parent, d++)
+        if (cdp_seg_add(c, class_nested_leaf(c, j, seg), out, &n, cap)) return n;
+    }
+    if (first_seg && !class_below_object(c, cur)) {
+      if (obj_ci >= 0 && cdp_seg_add(c, class_nested_leaf(c, obj_ci, seg), out, &n, cap)) return n;
+      for (int j = 0; j < c->ntoplevel_includes; j++) {
+        int tanc[256], tna = const_lookup_order(c, c->toplevel_includes[j], tanc, 256);
+        for (int i = 0; i < tna; i++) if (cdp_seg_add(c, class_nested_leaf(c, tanc[i], seg), out, &n, cap)) return n;
+      }
+      cdp_seg_add(c, comp_class_at_ruby_path(c, seg), out, &n, cap);
+    }
+    return n;
+  }
+  return -1;
+}
+
 /* Runtime presence flags (`cst_*__set` and `sp_class_present_*`) to check for
    `R.const_defined?(cgn, !own)` when static lookup says R can see cgn. When any
    reachable binding is unconditionally present (a builtin, an unflagged value
-   constant, or a class with no presence flag), `always` is set and no leaf
-   runtime check is emitted (any required prefix classes in `req_cls` are still
-   checked). Caller frees with const_defined_presence_free. */
+   constant, or a class with no presence flag), `always` is set and no runtime
+   check is emitted. Caller frees with const_defined_presence_free. */
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own) {
   ConstDefinedPresence p = {0};
   if (!cgn) { p.always = 1; return p; }
   int obj_ci = comp_core_class(c, CORE_OBJECT);
   if (strstr(cgn, "::")) {
-    const char *s = cgn;
-    int cur = rk;
-    if (s[0] == ':' && s[1] == ':') { s += 2; cur = CG_OBJECT; }
-    int ok = 1;
-    for (const char *sep; (sep = strstr(s, "::")); s = sep + 2) {
-      char seg[256];
-      size_t l = (size_t)(sep - s);
-      if (l == 0 || l >= sizeof seg) { ok = 0; break; }
-      memcpy(seg, s, l); seg[l] = '\0';
-      int next_cls = -1;
-      if (const_get_resolve(c, cur, seg, &next_cls) || next_cls < 0) { ok = 0; break; }
-      if (an_class_presence_is_read(c, next_cls)) cdp_add_req_cls(&p, next_cls);
-      cur = next_cls;
-    }
-    if (ok && *s && cur >= 0 && cur < c->nclasses) {
-      if (cur == obj_ci) {
-        if (is_builtin_toplevel_const(s)) p.always = 1;
-        else {
-          cdp_add_owner(c, &p, cur, s);
-          if (!own) {
-            for (int j = 0; j < c->classes[cur].nprepended_mods && !p.always; j++)
-              cdp_add_chain(c, &p, c->classes[cur].prepended_mods[j], s);
-            for (int j = 0; j < c->classes[cur].nincluded_mods && !p.always; j++)
-              cdp_add_chain(c, &p, c->classes[cur].included_mods[j], s);
-          }
-          if (!p.always) {
-            int tci = comp_class_at_ruby_path(c, s);
-            if (tci >= 0) cdp_add_cls(c, &p, tci);
-            if (const_name_resolves_top_level(c, s)) {
-              LocalVar *lv = comp_const(c, s);
-              if (lv && lv->type != TY_UNKNOWN) cdp_add_lv(&p, lv);
-            }
-          }
-        }
-      } else if (own) {
-        cdp_add_owner(c, &p, cur, s);
-      } else {
-        cdp_add_chain(c, &p, cur, s);
-      }
-      if (!p.always && p.nlvs == 0 && p.ncls == 0) {
-        int tci = -1;
-        const char *key = const_get_resolve(c, cur, s, &tci);
-        if (key) cdp_add_lv(&p, comp_const(c, key));
-        else if (tci >= 0) cdp_add_cls(c, &p, tci);
-      }
-      return p;
-    }
     int tci = -1;
     const char *key = const_get_resolve(c, rk, cgn, &tci);
     if (key) cdp_add_lv(&p, comp_const(c, key));

@@ -21,3 +21,6 @@
 [:qual_prefix_after, true]
 [:rt_val_before, true, true, false, false]
 [:rt_val_after, true, true, true, true]
+[:qual_shadow_cond, true, false, false, false, true, false, true, false, true, false]
+[:qual_shadow_before, true]
+[:qual_shadow_after, false]

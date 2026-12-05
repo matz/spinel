@@ -2794,11 +2794,12 @@ typedef struct {
   int nlvs, clvs;
   int *cls;
   int ncls, ccls;
-  int *req_cls;
-  int nreq_cls, creq_cls;
   int always;
 } ConstDefinedPresence;
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own);
+ConstDefinedPresence const_defined_presence_chain(Compiler *c, int k, const char *leaf, int own);
+int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own);
+int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own, int first_seg, int *out, int cap);
 void const_defined_presence_free(ConstDefinedPresence *p);
 int        const_defined_any_class(Compiler *c, const char *cgn);
 const char *const_key_leaf(const char *key);

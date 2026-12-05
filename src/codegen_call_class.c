@@ -964,54 +964,111 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
 static int const_flag_literal(NodeKind k) {
   return k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode;
 }
-static int cdp_has_leaf_check(const ConstDefinedPresence *p) {
-  return !p->always && (p->nlvs > 0 || p->ncls > 0);
-}
 static int cdp_has_check(const ConstDefinedPresence *p) {
-  return p->nreq_cls > 0 || cdp_has_leaf_check(p);
+  return !p->always && (p->nlvs > 0 || p->ncls > 0);
 }
 static int cdp_equal(const ConstDefinedPresence *a, const ConstDefinedPresence *b) {
   int ac = cdp_has_check(a), bc = cdp_has_check(b);
   if (ac != bc) return 0;
   if (!ac) return 1;
-  if (a->nreq_cls != b->nreq_cls || a->nlvs != b->nlvs || a->ncls != b->ncls) return 0;
-  for (int i = 0; i < a->nreq_cls; i++) if (a->req_cls[i] != b->req_cls[i]) return 0;
+  if (a->nlvs != b->nlvs || a->ncls != b->ncls) return 0;
   for (int i = 0; i < a->nlvs; i++) if (a->lvs[i] != b->lvs[i]) return 0;
   for (int i = 0; i < a->ncls; i++) if (a->cls[i] != b->cls[i]) return 0;
   return 1;
 }
 static void emit_cdp_test(const ConstDefinedPresence *p, Buf *b) {
-  int leaf = cdp_has_leaf_check(p);
-  int leaf_total = p->nlvs + p->ncls;
-  int parts = p->nreq_cls + (leaf ? 1 : 0);
-  if (parts > 1) buf_puts(b, "(");
-  int first_and = 1;
-  for (int i = 0; i < p->nreq_cls; i++) {
-    if (!first_and) buf_puts(b, " && ");
-    buf_printf(b, "sp_class_present_%d", p->req_cls[i]);
-    first_and = 0;
+  int total = p->nlvs + p->ncls;
+  if (total > 1) buf_puts(b, "(");
+  int first = 1;
+  for (int i = 0; i < p->nlvs; i++) {
+    if (!first) buf_puts(b, " || ");
+    buf_printf(b, "cst_%s__set", p->lvs[i]->name);
+    first = 0;
   }
-  if (leaf) {
-    if (!first_and) buf_puts(b, " && ");
-    if (leaf_total > 1) buf_puts(b, "(");
-    int first_or = 1;
-    for (int i = 0; i < p->nlvs; i++) {
-      if (!first_or) buf_puts(b, " || ");
-      buf_printf(b, "cst_%s__set", p->lvs[i]->name);
-      first_or = 0;
-    }
-    for (int i = 0; i < p->ncls; i++) {
-      if (!first_or) buf_puts(b, " || ");
-      buf_printf(b, "sp_class_present_%d", p->cls[i]);
-      first_or = 0;
-    }
-    if (leaf_total > 1) buf_puts(b, ")");
+  for (int i = 0; i < p->ncls; i++) {
+    if (!first) buf_puts(b, " || ");
+    buf_printf(b, "sp_class_present_%d", p->cls[i]);
+    first = 0;
   }
-  if (parts > 1) buf_puts(b, ")");
+  if (total > 1) buf_puts(b, ")");
+}
+/* Evaluate the final segment `leaf` of a qualified path inside resolved class
+   `cur` (which does not fall back to Object unless `cur` is Object). */
+static void emit_const_defined_qual_leaf(Compiler *c, int cur, const char *leaf, int own, Buf *b) {
+  int obj_ci = comp_core_class(c, CORE_OBJECT);
+  if (cur == CG_OBJECT || (obj_ci >= 0 && cur == obj_ci)) {
+    int ok = own ? const_defined_own(c, cur, leaf) : const_defined_from(c, cur, leaf);
+    if (!ok) { buf_puts(b, "0"); return; }
+    ConstDefinedPresence cdp = const_defined_presence(c, cur, leaf, own);
+    if (cdp_has_check(&cdp)) emit_cdp_test(&cdp, b);
+    else buf_puts(b, "1");
+    const_defined_presence_free(&cdp);
+    return;
+  }
+  if (!const_defined_in_chain(c, cur, leaf, own)) { buf_puts(b, "0"); return; }
+  ConstDefinedPresence cdp = const_defined_presence_chain(c, cur, leaf, own);
+  if (cdp_has_check(&cdp)) emit_cdp_test(&cdp, b);
+  else buf_puts(b, "1");
+  const_defined_presence_free(&cdp);
+}
+/* Select each prefix segment of a qualified `const_defined?` path (`A::B::C`)
+   at runtime: the first present candidate class takes precedence (hiding
+   inherited namespaces behind a present shadow), and when absent, lookup falls
+   back to the next inherited candidate. Returns 1 when emitted, 0 when the
+   path uses a builtin/non-tabled prefix and should use the flat fallback. */
+static int emit_const_defined_qual_path(Compiler *c, int cur, const char *path, int own, int first_seg, int depth, Buf *b) {
+  if (!path || depth > 16) return 0;
+  if (first_seg && path[0] == ':' && path[1] == ':') {
+    path += 2;
+    cur = CG_OBJECT;
+  }
+  const char *sep = strstr(path, "::");
+  if (!sep) {
+    emit_const_defined_qual_leaf(c, cur, path, own, b);
+    return 1;
+  }
+  size_t l = (size_t)(sep - path);
+  if (l == 0 || l >= 256) return 0;
+  char seg[256];
+  memcpy(seg, path, l); seg[l] = '\0';
+  const char *rest = sep + 2;
+  if (!*rest) return 0;
+  int cands[64];
+  int nc = const_defined_seg_candidates(c, cur, seg, own, first_seg, cands, 64);
+  if (nc <= 0) return 0;
+  for (int i = 0; i < nc; i++) {
+    const ClassInfo *ci = &c->classes[cands[i]];
+    if (ci->is_builtin_const || (ci->name && (builtin_class_id(ci->name) || is_builtin_reopen(ci->name)))) return 0;
+  }
+  Buf expr = {0};
+  int has_uncond = !an_class_presence_is_read(c, cands[nc - 1]);
+  int start = nc - 1;
+  if (has_uncond) {
+    if (!emit_const_defined_qual_path(c, cands[nc - 1], rest, own, 0, depth + 1, &expr)) { free(expr.p); return 0; }
+    start = nc - 2;
+  } else {
+    buf_puts(&expr, "0");
+  }
+  for (int i = start; i >= 0; i--) {
+    Buf br = {0};
+    if (!emit_const_defined_qual_path(c, cands[i], rest, own, 0, depth + 1, &br)) { free(br.p); free(expr.p); return 0; }
+    if (br.p && expr.p && sp_streq(br.p, expr.p)) { free(br.p); continue; }
+    Buf next = {0};
+    buf_printf(&next, "(sp_class_present_%d ? %s : %s)", cands[i], br.p ? br.p : "0", expr.p ? expr.p : "0");
+    free(br.p);
+    free(expr.p);
+    expr = next;
+  }
+  buf_puts(b, expr.p ? expr.p : "0");
+  free(expr.p);
+  return 1;
 }
 /* `B.const_defined?(:N)` with N written out, B a constant resolved to class
    CLS: the answer as C, searching B's own constants alone where OWN. */
 static void emit_const_defined_answer(Compiler *c, int recv, int cls, const char *qm, int own, Buf *b) {
+  if (qm && strstr(qm, "::") && cls != CG_NONE && !const_defined_basic_object_misses(c, recv, qm) &&
+      emit_const_defined_qual_path(c, cls, qm, own, 1, 0, b))
+    return;
   int yes = const_defined_from(c, cls, qm) && !const_defined_basic_object_misses(c, recv, qm);
   if (yes && own && cls != CG_NONE && !const_defined_own(c, cls, qm)) yes = 0;
   char bt[160];
@@ -5933,6 +5990,14 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         char bt[160];
         const char *bcd = !yes && vci < 0 && lit0 ? builtin_const_defined_text(c, recv, rk0c, cn0, 0, bt, sizeof bt) : NULL;
         buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
+        Buf qb = {0};
+        if (lit0 && strstr(cn0, "::") && rk0c != CG_NONE && !(vci < 0 && const_defined_basic_object_misses(c, recv, cn0)) &&
+            emit_const_defined_qual_path(c, rk0c, cn0, 0, 1, 0, &qb)) {
+          buf_printf(b, "), %s)", qb.p);
+          free(qb.p);
+          return 1;
+        }
+        free(qb.p);
         /* a constant or class not defined yet is not defined: asked at run time */
         ConstDefinedPresence cdp = yes ? const_defined_presence(c, rk0c, cn0, 0) : (ConstDefinedPresence){0};
         if (yes && cdp_has_check(&cdp)) { buf_puts(b, "), "); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }

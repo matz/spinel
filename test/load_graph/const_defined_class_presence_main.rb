@@ -153,3 +153,39 @@ class SharedK; end
 p [:rt_val_after, has_shared_k(SharedHolder), has_shared_k(SharedSub),
    has_shared_k(Object), has_shared_k(SharedOther)]
 
+# 12. Qualified const_defined? with conditional/late intermediate namespace shadow
+class ParentNs
+  class Ns
+    class Child; end
+  end
+end
+class SubNsA < ParentNs
+  class Ns; end if ARGV.size > 99
+end
+class SubNsB < ParentNs
+  class Ns; end if ARGV.size >= 0
+end
+class SubNsC < ParentNs
+  class Ns < ParentNs::Ns; end if ARGV.size > 99
+end
+class SubNsD < ParentNs
+  class Ns < ParentNs::Ns; end if ARGV.size >= 0
+end
+class SubNsF < ParentNs
+  if false
+    class Ns < ParentNs::Ns; end
+  end
+end
+p [:qual_shadow_cond,
+   Object.const_defined?("SubNsA::Ns::Child"), Object.const_defined?("SubNsA::Ns::Child", false),
+   Object.const_defined?("SubNsB::Ns::Child"), Object.const_defined?("SubNsB::Ns::Child", false),
+   Object.const_defined?("SubNsC::Ns::Child"), Object.const_defined?("SubNsC::Ns::Child", false),
+   Object.const_defined?("SubNsD::Ns::Child"), Object.const_defined?("SubNsD::Ns::Child", false),
+   Object.const_defined?("SubNsF::Ns::Child"), Object.const_defined?("SubNsF::Ns::Child", false)]
+class SubNsE < ParentNs; end
+p [:qual_shadow_before, Object.const_defined?("SubNsE::Ns::Child")]
+class SubNsE
+  class Ns; end
+end
+p [:qual_shadow_after, Object.const_defined?("SubNsE::Ns::Child")]
+

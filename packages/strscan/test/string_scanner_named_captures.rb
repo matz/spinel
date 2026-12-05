@@ -33,7 +33,7 @@ keys = [:k, "v", 0]
 p [:scan_values_at_splat, s.values_at(*keys)]
 p [:scan_values_at_missing, capture_err { s.values_at(0, "missing") }]
 
-# 3. Freshness and --share-strings aliasing of named captures
+# 3. Freshness and handle aliasing of named captures
 a = s[:k]
 b = a
 b << "!"

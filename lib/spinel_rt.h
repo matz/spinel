@@ -19107,9 +19107,6 @@ static inline sp_RbVal sp_strface_box_self(sp_RbVal v) { return v; }
    handle itself, sp_String_new_shared) */
 #define SP_STR_HDL(x) SP_ONE_FACE(x, sp_strface_h_self, sp_strface_h_bytes, sp_strface_zero_h, sp_strface_h_box)
 #define SP_STR_BOX(x) SP_ONE_FACE(x, sp_strface_box_h, sp_box_str_new, sp_strface_zero_box, sp_strface_box_self)
-/* ...and a String of either face as the face slot `dst` has, where the
-   emitter of `dst = v` knows neither (a block parameter a typed walk binds) */
-#define SP_STR_TO(dst, v) _Generic((dst), sp_String *: SP_STR_HDL(v), default: SP_STR_B(v))
 /* A mutator whose receiver is no variable (`String(a[0]) << "!"`): when
    the receiver's bytes are a live payload's view the String is the
    payload's owner, which takes the new bytes, and the answer is its view

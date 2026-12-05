@@ -22,10 +22,10 @@ typedef struct sp_StringIO_s {
                           output-only mode ("w", "a"), SIO_NO_WRITE (2) for
                           "r"; #close sets both, and #closed? asks for both */
   int borrowed;
-  /* --share-strings: the String the StringIO is opened on, as its shared
-     handle (sp_StringIO_new_h): the handle holds the bytes, and buf, len
-     and cap mirror it, read again on each entry since a change to the
-     String through another name moves them. NULL otherwise. */
+  /* The String the StringIO is opened on, as its shared handle
+     (sp_StringIO_new_h): the handle holds the bytes, and buf, len and cap
+     mirror it, read again on each entry since a change to the String
+     through another name moves them. NULL otherwise. */
   sp_String *str;
   int ro;              /* no write: 1 opened on a frozen String (even after
                           #string=), 2 handed one by #string= */
@@ -116,9 +116,9 @@ void sp_StringIO_init_s(sp_StringIO *s, sp_int cls_id, const char *init);
 void sp_StringIO_init_sm(sp_StringIO *s, sp_int cls_id, const char *init, const char *mode);
 void sp_StringIO_init_si(sp_StringIO *s, sp_int cls_id, const char *init, sp_int flags);
 void sp_StringIO_init_sa(sp_StringIO *s, sp_int cls_id, const char *init, sp_RbVal mode);
-/* --share-strings: the forms over the String as its shared handle (the
-   binding's `native_share`): opened on it, with a mode, or on a String of
-   its own; and #string answering that handle itself */
+/* The handle forms over the String as its shared handle (the binding's
+   `native_share`): opened on it, with a mode, or on a String of its own;
+   and #string answering that handle itself */
 sp_StringIO *sp_StringIO_new_h(sp_int cls_id, sp_String *str);
 sp_StringIO *sp_StringIO_new_hm(sp_int cls_id, sp_String *str, const char *mode);
 sp_StringIO *sp_StringIO_new_hn(sp_int cls_id);

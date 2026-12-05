@@ -4129,33 +4129,17 @@ static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, s
    the one place that reads the file, so no reader differs on its text. Only the compiler's own libraries
    (`tier` is SP_LIB_BUILTIN or SP_LIB_PACKAGE, as the require that found
    the file says) have any. `content` is the file's text and is consumed;
-   `path` is the file as found. First, what a native Windows build
-   answers differently for it, lib/win32/overlay/<the same path>
-   (sp_win32_driver.c). Then a package's share declarations
-   (`native_share`), in <name>.share.rb beside the file. */
+   `path` is the file as found: what a native Windows build answers
+   differently for it, lib/win32/overlay/<the same path>
+   (sp_win32_driver.c). */
 static char *sp_lib_text_appended(char *content, size_t *lenp, const char *path, int tier) {
   if (!content || tier < SP_LIB_BUILTIN) return content;
 #if defined(_WIN32)
   content = sp_w32_overlay(content, path);
   if (content) *lenp = strlen(content);
+#else
+  (void)lenp; (void)path;
 #endif
-  if (strlen(path) > 3) {
-    char sp[1100];
-    snprintf(sp, sizeof sp, "%.*s.share.rb", (int)(strlen(path) - 3), path);
-    size_t sl = 0;
-    char *side = read_file_len(sp, &sl);
-    if (side) {
-      size_t cl = *lenp;
-      char *both = malloc(cl + sl + 2);
-      if (!both) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      memcpy(both, content, cl);
-      both[cl] = '\n';
-      memcpy(both + cl + 1, side, sl + 1);
-      free(content); free(side);
-      content = both;
-      *lenp = cl + 1 + sl;
-    }
-  }
   return content;
 }
 

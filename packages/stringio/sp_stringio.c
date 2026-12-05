@@ -13,15 +13,12 @@
 #include <sched.h>
 #endif
 
-/* Detach a borrowed (GC-string-backed) buffer into a private malloc'd copy
-   before any mutation. Spinel strings are immutable char*, so a StringIO
-   constructed over one shares it read-only ("string" keeps identity) and
-   copies on the first write; CRuby's write-through into the original String
-   object is not representable in this string model. */
-/* --share-strings: a StringIO over a shared handle (sio->str) reads its
-   bytes through the handle, whose payload moves when the String grows
-   through another name: the mirror fields are read again on each entry,
-   and a write is published back to it (sio_publish). */
+/* A StringIO over a shared handle (sio->str) reads its bytes through the
+   handle, whose payload moves when the String grows through another name:
+   the mirror fields are read again on each entry (sio_sync), and a write is
+   published back to it (sio_publish). For a borrowed (bytes-backed) buffer
+   without a handle, sio_own detaches into a private malloc'd copy before
+   mutation. */
 static void sio_sync(sp_StringIO *sio) {
   if (!sio->str) return;
   sio->buf = sio->str->data; sio->len = sio->str->len; sio->cap = sio->str->cap;
@@ -766,7 +763,7 @@ const char *sp_StringIO_read_opt(sp_StringIO *s, sp_RbVal n) {
   return sp_StringIO_read_va(s, 1, &n);
 }
 
-/* --share-strings: a StringIO over the String it is opened on, as CRuby's:
+/* A StringIO over the String it is opened on, as CRuby's:
    the shared handle holds the bytes (sio_sync), so a write changes that
    String and a change to it through another name shows in the next read.
    The StringIO's scan keeps the handle alive, and its finalizer leaves the

@@ -1,4 +1,4 @@
-# A package's share declarations, in <name>.share.rb beside its file, follow
+# A package's share declarations, declared inline in its package binding, follow
 # the package under both load models: a StringIO reads and writes the
 # String it is opened on, answers that String from #string, takes another
 # with #string=, and a StringScanner's readers answer Strings of their own.

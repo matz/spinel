@@ -593,7 +593,7 @@ module URI
       end
       no_proxy = env["no_proxy"] || env["NO_PROXY"]
       return nil if !no_proxy.nil? && !Generic.use_proxy?(h.to_s, addr, @port, no_proxy)
-      # a copy: --share-strings refuses the String env holds, shared with name's lookup
+      # a copy so URI.parse does not alias the String env holds
       URI.parse(proxy_uri.dup)
     end
 
@@ -1000,8 +1000,7 @@ module URI
                 else
                   hs.to_s
                 end
-        # (a new String, not `<<`: under --share-strings an @opaque changed in
-        # place refuses every writer's assignment in value position)
+        # build a new String rather than mutating opaque in place
         opaque = "#{opaque}?#{query}" unless query.empty?
       end
       u = new("mailto", nil, nil, nil, nil, nil, nil)
@@ -2031,8 +2030,6 @@ module URI
 
   # The byte tables CRuby's codecs read: each byte to its "%XX" (a space
   # as "+" for www-form), and each "%XX" in any letter case to its byte.
-  # (built whole rather than store by store: under --share-strings a
-  # constant's Strings stored into one by one are refused, #6765)
   TBLENCURICOMP_ = (0..255).map { |i| [i.chr, format("%%%02X", i)] }.to_h
   TBLENCWWWCOMP_ = TBLENCURICOMP_.merge({ " " => "+" })
   TBLDECWWWCOMP_ = (0..255).flat_map do |i|

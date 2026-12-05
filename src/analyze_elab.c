@@ -7785,6 +7785,35 @@ static int lr_mods_share_mod(Compiler *c, int m1, int m2) {
   lr_memo_free(&c1); lr_memo_free(&c2);
   return hit;
 }
+/* Does any module prepended within m1's include/prepend closure share a module
+   with m2's include/prepend closure? In Ruby, inserting m1 onto a class that
+   already contains m1's prepended module T places m1 behind T rather than at
+   the front of the class's include/prepend zone. */
+static int lr_mod_prep_shares_mod(Compiler *c, int m1, int m2) {
+  if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses) return 0;
+  unsigned char *s1 = sp_xcalloc((size_t)c->nclasses, 1);
+  unsigned char *sp = sp_xcalloc((size_t)c->nclasses, 1);
+  unsigned char *s2 = sp_xcalloc((size_t)c->nclasses, 1);
+  lr_mod_collect_closure(c, m1, s1);
+  for (int u = 0; u < c->nclasses; u++) {
+    if (!s1[u]) continue;
+    const LrClass *ku = c->lrec && u + 1 < c->lrec->ncls ? &c->lrec->cls[u + 1] : NULL;
+    for (int k = 0; ku && k < ku->nmix; k++) {
+      if (ku->mix[k].kind != LR_PREPEND) continue;
+      int pm = elab_mixin_module(c, &ku->mix[k]);
+      if (pm >= 0 && pm < c->nclasses) lr_mod_collect_closure(c, pm, sp);
+    }
+  }
+  lr_mod_collect_closure(c, m2, s2);
+  int shared = 0;
+  for (int i = 0; i < c->nclasses; i++) {
+    if (sp[i] && s2[i]) { shared = 1; break; }
+  }
+  free(s1);
+  free(sp);
+  free(s2);
+  return shared;
+}
 /* Enclosing DefNode around node with no class/module/singleton_class body,
    lambda, or define_method/define_singleton_method block between; -1 if none. */
 static int lr_body_enclosing_def(const NodeTable *nt, const int *par, int n, int node) {
@@ -7951,7 +7980,8 @@ static void lr_body_mixins(Compiler *c) {
     if (ac <= 0) continue;
     LrMixKind kind = is_prepend_name(nm) ? LR_PREPEND : LR_INCLUDE;
     const char *hook = kind == LR_PREPEND ? "prepended" : "included";
-    int ok = 1;
+    const char *feat = kind == LR_PREPEND ? "prepend_features" : "append_features";
+    int ok = 1, feat_blocked = 0;
     int *mods = sp_xmalloc(sizeof(int) * (size_t)ac);
     for (int i = 0; i < ac && ok; i++) {
       if (!nt_is_const_ref_kind(nt_kind(nt, av[i])) || !lr_const_ref_final(c, av[i])) { ok = 0; break; }
@@ -7963,8 +7993,12 @@ static void lr_body_mixins(Compiler *c) {
           !lr_const_ref_sure_before(c, av[i], cm, 0) ||
           lr_mod_has_unscoped_members(c, mod) ||
           (lr_named(c, hook) && lr_chain_versions(c, mod, 1, hook, hv, 1) != 0)) { ok = 0; break; }
+      if (lr_named(c, feat) && lr_chain_versions(c, mod, 1, feat, hv, 1) != 0) {
+        ok = 0; feat_blocked = 1; break;
+      }
       mods[i] = mod;
     }
+    if (feat_blocked) nt_node_set_int((NodeTable *)nt, id, "body_mixin_declined", 1);
     if (ok) {
       LrClass *kc = lr_class(r, cls);
       for (int i = ac - 1; kc && i >= 0; i--) {
@@ -7981,7 +8015,8 @@ static void lr_body_mixins(Compiler *c) {
   /* Decline a method-body include or prepend when another mixin of the same
      kind on the same class creates a call-order-dependent MRO or ancestor
      order (two distinct method-body mixin sites of the same kind with
-     different modules, a class-body mixin with overlapping methods, or a
+     different modules, a class-body mixin that may run after the enclosing
+     method or has overlapping methods, an overlapping module prepend, or a
      conditional/unapplied class-body mixin sharing a module). */
   for (int cls = 0; cls < c->nclasses; cls++) {
     LrClass *kc = cls + 1 < r->ncls ? &r->cls[cls + 1] : NULL;
@@ -7989,6 +8024,7 @@ static void lr_body_mixins(Compiler *c) {
     int drop = 0;
     for (int i = 0; i < kc->nmix; i++) {
       if (!kc->mix[i].body || (kc->mix[i].kind != LR_INCLUDE && kc->mix[i].kind != LR_PREPEND)) continue;
+      const LrStmt *sc = lr_stmt_of(r, kc->mix[i].body);
       for (int j = 0; j < kc->nmix; j++) {
         if (j == i || kc->mix[i].node == kc->mix[j].node || kc->mix[i].kind != kc->mix[j].kind) continue;
         int m1 = kc->mix[i].mod, m2 = kc->mix[j].mod;
@@ -8001,7 +8037,13 @@ static void lr_body_mixins(Compiler *c) {
           continue;
         }
         int cond_j = kc->mix[j].cond || kc->mix[j].may || kc->mix[j].unplaced || !kc->mix[j].applied;
-        int clash = m2 < 0 || (m1 != m2 && lr_mods_overlap_methods(c, m1, m2));
+        const LrStmt *sj = lr_stmt_of(r, kc->mix[j].node);
+        int j_before_cm = sj && sc && sj->region >= 0 && sc->region >= 0 &&
+                          sj->region == sc->region && sj < sc &&
+                          !kc->mix[j].unplaced && !sj->kept && sj->rep < 0;
+        int clash = m2 < 0 ||
+                    (m1 != m2 && (!j_before_cm || lr_mods_overlap_methods(c, m1, m2) ||
+                                  lr_mod_prep_shares_mod(c, m1, m2)));
         if (!clash && cond_j && lr_mods_share_mod(c, m1, m2))
           clash = 1;
         if (clash) {

@@ -207,6 +207,12 @@ static void cm_ret_open(const Scope *s, int w, Buf *b) {
 static void cm_ret_close(const Scope *s, int w, Buf *b) {
   if (oint_kind(s->ret) && method_ret_is_oint(s) != (w != 0)) buf_puts(b, ")");
 }
+/* The consumer flag of cm_ret_open for call id to s: the call's oint is
+   taken, or the call's value is discarded (a statement `K.x = nil`), where
+   the oint is left as it is: unwrapped, its nil raised TypeError */
+static int cm_ret_wants_oint(Compiler *c, int id, const Scope *s) {
+  return node_is_oint(c, id) || (method_ret_is_oint(s) && view_discarded(c, id));
+}
 
 /* Does the run-time respond_to? (emit_respond_to_runtime_name) answer call
    id on a receiver of type rt? An override answers only for its own class's
@@ -3242,7 +3248,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int mi = call_target(c, id, fold_ci, name, CT_CMETHOD, &ml);
       if (mi >= 0) {
         nd_callee(c, id, mi, ml.def_class, 0);
-        int w0 = node_is_oint(c, id);
+        int w0 = cm_ret_wants_oint(c, id, &c->scopes[mi]);
         cm_ret_open(&c->scopes[mi], w0, b);
         buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
         const char *lead0 = emit_cmethod_self_cls_arg(c, mi, fold_ci, NULL, b);
@@ -3390,7 +3396,7 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       if (mi >= 0) {
         nd_callee(c, id, mi, defcls, 0);
-        int w1 = node_is_oint(c, id);
+        int w1 = cm_ret_wants_oint(c, id, &c->scopes[mi]);
         cm_ret_open(&c->scopes[mi], w1, b);
         buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
         /* (a constant of a site's family may hold a class made at run
@@ -4657,6 +4663,13 @@ static int emit_class_value_singleton_methods(Compiler *c, int id, Buf *b, const
   return 1;
 }
 
+/* The boxed value of class variable slot `ref` (index cvi of class ccid,
+   type ct): an Integer or Float slot that holds its nil (cvar_is_oint) is
+   boxed with that nil */
+static void emit_cvar_boxed(Compiler *c, int ccid, int cvi, TyKind ct, const char *ref, Buf *b) {
+  if (cvar_is_oint(c, ccid, cvi)) buf_printf(b, "%s(%s)", oint_box(ct), ref);
+  else emit_boxed_text(c, ct, ref, b);
+}
 /* class-variable reflection (class_variable_get, _set, _defined?) with a
    literal @@name on a constant class receiver: resolve to the cvar's C
    global (#2694). 1 when emitted. */
@@ -4703,7 +4716,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, "((%s__set ? (void)0 : ", ref);
         emit_cvar_name_error(c, rcid, cvn, b);
         buf_puts(b, "), ");
-        emit_boxed_text(c, ct, ref, b);
+        emit_cvar_boxed(c, ccid, cvi, ct, ref, b);
         buf_puts(b, ")");
         return 1;
       }
@@ -4720,7 +4733,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, "), ");
         emit_str_literal(b, msg);
         buf_printf(b, ")); sp_RbVal _t%d = ", tv);
-        emit_boxed_text(c, ct, ref, b);
+        emit_cvar_boxed(c, ccid, cvi, ct, ref, b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s__set = 0; _t%d; })", tv, ref, tv);
         return 1;
       }
@@ -4729,10 +4742,12 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (ct == TY_POLY) emit_boxed(c, argv[1], b);
         /* (a slot that holds a String's handle takes the String's) */
         else if (ct_h) { buf_puts(b, "SP_STR_HDL("); emit_expr(c, argv[1], b); buf_puts(b, ")"); }
+        /* (an Integer or Float slot that holds its nil takes the value's oint) */
+        else if (cvar_is_oint(c, ccid, cvi)) emit_oint_expr(c, argv[1], ct, b);
         else emit_expr(c, argv[1], b);
         buf_puts(b, ", ");
         emit_cvar_set_flag(c, ccid, cvn, 1, b);
-        emit_boxed_text(c, ct, ref, b); buf_puts(b, ")");
+        emit_cvar_boxed(c, ccid, cvi, ct, ref, b); buf_puts(b, ")");
         return 1;
       }
     }

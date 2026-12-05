@@ -55,7 +55,42 @@ Repr repr_array_operand(Compiler *c, int node) {
   return r;
 }
 
-static int node_is_oint_asked(Compiler *c, int node);
+/* Dynamic codegen overlay context read by repr queries. All fields take
+   neutral defaults in repr_ctx_plain() so pure static queries never touch
+   codegen globals or mutate compiler/codegen state. */
+typedef struct {
+  int ie_class_id;     /* -1 when plain */
+  int ie_nil_ivars;    /* 0 when plain */
+  int class_body_id;   /* -1 when plain */
+  int sn_skip;         /* -1 when plain */
+  int io_skip_node;    /* -1 when plain */
+  int pd_skip;         /* -1 when plain */
+  const char *arm_cls; /* NULL when plain */
+} ReprQueryCtx;
+
+static inline ReprQueryCtx repr_ctx_plain(void) {
+  return (ReprQueryCtx){ -1, 0, -1, -1, -1, -1, NULL };
+}
+
+static inline ReprQueryCtx repr_ctx_codegen(void) {
+  return (ReprQueryCtx){
+    .ie_class_id = g_ie_class_id,
+    .ie_nil_ivars = g_ie_nil_ivars,
+    .class_body_id = g_class_body_id,
+    .sn_skip = g_sn_skip,
+    .io_skip_node = g_io_skip_reopen ? g_io_skip_node : -1,
+    .pd_skip = g_poly_builtin_arm ? g_pd_skip : -1,
+    .arm_cls = g_arm.arm_cls,
+  };
+}
+
+int repr_cg_ctx_is_plain(int node) {
+  return g_ie_class_id < 0 && !g_ie_nil_ivars && g_class_body_id < 0 &&
+         g_sn_skip != node && !(g_io_skip_reopen && g_io_skip_node == node) &&
+         !(g_poly_builtin_arm && g_pd_skip == node);
+}
+
+static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx);
 
 /* Codegen asks this while a view overrides a node's type (a re-entered
    call on its receiver boxed), and the analysis it asks (nullable_int_value)
@@ -64,11 +99,11 @@ static int node_is_oint_asked(Compiler *c, int node);
    view's. */
 int node_is_oint(Compiler *c, int node) {
   an_pure_read_begin();
-  int r = node_is_oint_asked(c, node);
+  int r = node_is_oint_ctx(c, node, repr_ctx_codegen());
   an_pure_read_end();
   return r;
 }
-static int node_is_oint_asked(Compiler *c, int node) {
+static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
@@ -89,10 +124,10 @@ static int node_is_oint_asked(Compiler *c, int node) {
        there, whatever the analysis says of the name elsewhere -- short of
        a nested block run on a receiver of its own class (ie_class_of) */
     if (oint_kind(comp_ntype(c, node))) {
-      if (ie_nil_ivar_read(c, node)) return 1;
-      Scope *ics = comp_scope_of(c, node);
       int iec = ie_class_of(c, node);
-      if (iec < 0 && ics && ics->class_id < 0 && !ics->is_cmethod) iec = g_ie_class_id;
+      if (ctx.ie_nil_ivars && iec < 0) return 1;
+      Scope *ics = comp_scope_of(c, node);
+      if (iec < 0 && ics && ics->class_id < 0 && !ics->is_cmethod) iec = ctx.ie_class_id;
       int icid, iiv;
       if (iec >= 0 && !ivar_node_slot(c, node, &icid, &iiv)) return 1;
     }
@@ -136,7 +171,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
   case NK_ClassVariableAndWriteNode:
   case NK_ClassVariableOperatorWriteNode: {
     HolderRef h;
-    if (!holder_of_node_in(c, node, g_class_body_id, &h)) return 0;
+    if (!holder_of_node_in(c, node, ctx.class_body_id, &h)) return 0;
     return cvar_is_oint(c, h.cid, h.idx);
   }
   case NK_IndexOrWriteNode:
@@ -146,7 +181,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
   case NK_ParenthesesNode: {
     /* `(expr)` is its expression's form */
     int u = nt_paren_single(c->nt, node);
-    return u != node && u >= 0 ? node_is_oint(c, u) : nullable_int_value(c, node);
+    return u != node && u >= 0 ? node_is_oint_ctx(c, u, ctx) : nullable_int_value(c, node);
   }
   case NK_CallOrWriteNode:
   case NK_CallAndWriteNode: {
@@ -182,7 +217,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     /* `r&.m`: nil when r is -- except on the safe-navigation emitter's
        re-entry for the same node (g_sn_skip), which emits the plain call on
        the guarded receiver and wraps it itself */
-    if (nt_safe_nav(nt, node) && g_sn_skip != node) {
+    if (nt_safe_nav(nt, node) && ctx.sn_skip != node) {
       /* nil when the receiver is -- only where a guard stands (a receiver
          that cannot be nil, `3&.fdiv(2)`, has neither guard nor nil) */
       if (sn_guard_pending(c, node)) return 1;
@@ -248,13 +283,13 @@ static int node_is_oint_asked(Compiler *c, int node) {
       return nt_kind(nt, lv) == NK_NilNode || repr_of(c, lv).kind == RK_BOXED || node_has_oint_form(c, lv);
     }
     /* `x.tap { ... }` answers its receiver, in the receiver's form */
-    if (kernel && is_tap_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 && oint_kind(rt)) return node_is_oint(c, r);
+    if (kernel && is_tap_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
     /* so do `x.itself` (a desugar wraps a splat call's arms in one) and
        freeze / dup / clone, which answer an Integer or a Float and nil
        alike as themselves */
-    if (kernel && is_self_copy(nm) && an2 == 0 && blk < 0 && r >= 0 && oint_kind(rt)) return node_is_oint(c, r);
+    if (kernel && is_self_copy(nm) && an2 == 0 && blk < 0 && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
     /* unary `+` hands an Integer / Float its operand: the operand's form */
-    if (sp_streq(nm, "+@") && an2 == 0 && r >= 0 && oint_kind(rt)) return node_is_oint(c, r);
+    if (sp_streq(nm, "+@") && an2 == 0 && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
     /* a proc's result comes back boxed and is unboxed with its nil */
     if (is_call_or_yield(nm) && r >= 0 && rt == TY_PROC) return 1;
     /* `o.instance_eval { ... }` spliced over an object answers its body's
@@ -284,12 +319,10 @@ static int node_is_oint_asked(Compiler *c, int node) {
       int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
       /* (a splice nested in a non-object one reads its own receiver's
          ivars, as its emission does: emit_call_instance_eval_arms) */
-      int sv_nil = g_ie_nil_ivars;
-      if (r >= 0 && is_instance_eval_family(nm) && g_ie_nil_ivars != node + 1) g_ie_nil_ivars = 0;
-      int o = (bn > 0 && node_is_oint(c, bs[bn - 1])) ||
-              (bb >= 0 && (block_next_may_be_nil(c, bb) || block_break_may_be_nil(c, bb)));
-      g_ie_nil_ivars = sv_nil;
-      return o;
+      ReprQueryCtx sub = ctx;
+      if (r >= 0 && is_instance_eval_family(nm) && sub.ie_nil_ivars != node + 1) sub.ie_nil_ivars = 0;
+      return (bn > 0 && node_is_oint_ctx(c, bs[bn - 1], sub)) ||
+             (bb >= 0 && (block_next_may_be_nil(c, bb) || block_break_may_be_nil(c, bb)));
     }
     /* Array's, Hash's or String's own method on an instance of a subclass
        of one (comp_arysub_call, a `super` into it too): the rows below for
@@ -303,7 +336,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     int mi = -1;
     /* the builtin a reopened IO class overrides, emitted as that builtin
        (emit_io_builtin_call): the builtin's own rules below */
-    int io_bi = g_io_skip_reopen && g_io_skip_node == node;
+    int io_bi = (ctx.io_skip_node == node);
     int src = r < 0 && !io_bi && an2 == 0 && blk < 0 ? implicit_self_reader_cid(c, node) : -1;
     if (io_bi) ;
     /* a bare call of the class's own attr reader: the oint where the ivar
@@ -448,21 +481,18 @@ static int node_is_oint_asked(Compiler *c, int node) {
        target can answer nil (the analysis's dispatch set) -- except on the
        safe-navigation re-entry (g_sn_skip), where the analysis mark belongs
        to the `&.` as a whole and the inner emitter's own form decides */
-    if ((rt == TY_POLY || (r < 0 && !ty_is_object(rt))) && g_sn_skip != node) {
+    if ((rt == TY_POLY || (r < 0 && !ty_is_object(rt))) && ctx.sn_skip != node) {
       /* in the call's own builtin arm (a dispatch re-entering it with
          g_poly_builtin_arm) the program's methods of the name are no
          targets: the builtin's own answer, which the arm lifts to the
          dispatch's oint (emit_oint_expr) when it is plain */
-      int sv_bc = c->an.nn_builtin_call;
-      if (g_poly_builtin_arm && g_pd_skip == node) c->an.nn_builtin_call = node;
-      int nn = nullable_int_value(c, node);
-      c->an.nn_builtin_call = sv_bc;
+      int nn = nullable_int_value_for(c, node, ctx.pd_skip == node ? node : -1);
       if (nn) return 1;
       /* ... unless the arm's call reaches the program's Object method,
          which answers in its own form (in a String's arm, a name String
          answers is String's own: cplan_arm_object_target) */
-      if (g_poly_builtin_arm && g_pd_skip == node) {
-        int omi = cplan_arm_object_target(c, node, g_arm.arm_cls);
+      if (ctx.pd_skip == node) {
+        int omi = cplan_arm_object_target(c, node, ctx.arm_cls);
         if (omi >= 0 && method_ret_is_oint(&c->scopes[omi])) return 1;
       }
     }
@@ -569,7 +599,7 @@ static int node_is_oint_asked(Compiler *c, int node) {
     /* fetch with a nil default answers that nil */
     if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(nm, "fetch") && an2 == 2) {
       int fn; const int *fa = nt_call_args(nt, node, &fn);
-      if (fa && fn == 2 && (nt_kind(nt, fa[1]) == NK_NilNode || node_is_oint(c, fa[1]))) return 1;
+      if (fa && fn == 2 && (nt_kind(nt, fa[1]) == NK_NilNode || node_is_oint_ctx(c, fa[1], ctx))) return 1;
     }
     /* an element read that can miss, a fold or a search over a container
        that can hold nil: the analysis's answer, for a container receiver */
@@ -716,7 +746,7 @@ static void repr_set_class_facts(const Compiler *c, Repr *r, TyKind t) {
 
 /* The slot a leaf read names, when that slot is an oint: the local, the
    instance ivar with a nil bit, the oint static. */
-static int repr_leaf_slot_is_opt(Compiler *c, int node) {
+static int repr_leaf_slot_is_opt_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_LocalVariableReadNode) {
@@ -727,7 +757,7 @@ static int repr_leaf_slot_is_opt(Compiler *c, int node) {
   if (k == NK_InstanceVariableReadNode) return ivar_read_slot_is_oint(c, node);
   if (k == NK_ClassVariableReadNode) {
     HolderRef h;
-    return holder_of_node_in(c, node, g_class_body_id, &h) && cvar_is_oint(c, h.cid, h.idx);
+    return holder_of_node_in(c, node, ctx.class_body_id, &h) && cvar_is_oint(c, h.cid, h.idx);
   }
   if (k == NK_GlobalVariableReadNode) {
     const char *gn = nt_str(nt, node, "name");
@@ -746,21 +776,21 @@ static int repr_leaf_slot_is_opt(Compiler *c, int node) {
    Read the producer and slot facts directly here: the public form query
    reads Repr, so calling it would ask this same question again. */
 
-static int repr_nil_scalar_form(const Compiler *c, int node, TyKind t, int *producer) {
+static int repr_nil_scalar_form_ctx(const Compiler *c, int node, TyKind t, ReprQueryCtx ctx, int *producer) {
   Compiler *mc = (Compiler *)c;
   int r = 0;
   an_pure_read_begin();
   if (node >= 0 && (ty_is_int_or_float(t))) {
-    int p = node_is_oint(mc, node);
+    int p = node_is_oint_ctx(mc, node, ctx);
     if (producer) *producer = p;
-    r = p || repr_leaf_slot_is_opt(mc, node);
+    r = p || repr_leaf_slot_is_opt_ctx(mc, node, ctx);
   }
   an_pure_read_end();
   return r;
 }
 
 int repr_nil_scalar(const Compiler *c, int node, TyKind t) {
-  return repr_nil_scalar_form(c, node, t, NULL);
+  return repr_nil_scalar_form_ctx(c, node, t, repr_ctx_codegen(), NULL);
 }
 
 TyKind repr_opt_kind(const Compiler *c, int node) {
@@ -906,7 +936,7 @@ static int repr_leaf_not_raise(const VpLeaf *lf, void *ud) {
   if (lf->kind != VPK_EXPR) return 1;
   int n = lf->node;
   const char *nm = nt_kind(c->nt, n) == NK_CallNode && nt_ref(c->nt, n, "receiver") < 0 ? nt_str(c->nt, n, "name") : NULL;
-  return !(nm && is_raise_alias(nm) && !cplan_kernel_owned(c, n, g_ie_class_id, g_emitting_class_id));
+  return !(nm && is_raise_alias(nm) && !cplan_kernel_owned_in_tree(c, n));
 }
 int scope_always_raises(Compiler *c, int mi) {
   const Scope *s = mi > 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;
@@ -1237,7 +1267,7 @@ static int repr_may_nil(TyKind t, int fact) {
   return nil_fact_tracked(t) ? fact : ty_null_is_nil(t);
 }
 
-Repr repr_of(const Compiler *c, int node) {
+static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   Repr r;
   memset(&r, 0, sizeof r);
   r.ty = r.as_ty = r.narrowed = r.elem = r.key = r.val = r.range = TY_UNKNOWN;
@@ -1265,7 +1295,7 @@ Repr repr_of(const Compiler *c, int node) {
   r.kind = (unsigned char)repr_kind_of_type(c, kt);
   repr_set_class_facts(c, &r, kt);
   int opt_producer = 0;
-  if (repr_nil_scalar_form(c, node, kt, &opt_producer)) {
+  if (repr_nil_scalar_form_ctx(c, node, kt, ctx, &opt_producer)) {
     r.kind = RK_OPT;
     r.may_nil = r.nil_scalar = 1;
   }
@@ -1286,6 +1316,14 @@ Repr repr_of(const Compiler *c, int node) {
     if (lv) repr_slot_storage(&r, lv);
   }
   return r;
+}
+
+Repr repr_of(const Compiler *c, int node) {
+  return repr_of_ctx(c, node, repr_ctx_codegen());
+}
+
+Repr repr_of_static(const Compiler *c, int node) {
+  return repr_of_ctx(c, node, repr_ctx_plain());
 }
 
 int repr_elem_nil_reach(const Compiler *c, int node) {
@@ -1689,6 +1727,7 @@ static void repr_check_block_params(Compiler *c) {
 }
 
 void repr_seal(Compiler *c) {
+  c->repr_sealed = 1;
   if (g_repr_check) repr_check_block_params(c);
 }
 

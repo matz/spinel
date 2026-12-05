@@ -31076,7 +31076,16 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
   /* (an arm that raises gives no value: an_call_diverges) */
   return !an_call_diverges(ud, leaf->node) && nullable_int_value(ud, leaf->node);
 }
+/* Once repr_seal() has run, settled (and view-overridden) node types are
+   already in c->ntype / view stack, so nullable_int_value reads comp_ntype
+   directly instead of re-entering infer_type(). */
+static inline TyKind nn_node_type(Compiler *c, int id) {
+  return c->repr_sealed ? comp_ntype(c, id) : infer_type(c, id);
+}
 int nullable_int_value(Compiler *c, int v) {
+  return nullable_int_value_for(c, v, -1);
+}
+int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
   /* (it follows a parameter to its callers and a local to its writes across
@@ -31117,13 +31126,13 @@ int nullable_int_value(Compiler *c, int v) {
     /* `a || b` answers a only when a is no nil: nil only through b
        (`@ram[i] || 0` never is) */
     if (nt_kind(nt, v) == NK_OrNode && r >= 0) {
-      TyKind rt2 = infer_type(c, r);
+      TyKind rt2 = nn_node_type(c, r);
       return nt_kind(nt, r) == NK_NilNode || ty_is_nil_or_void(rt2) || nullable_int_value(c, r);
     }
     for (int s = 0; s < 2; s++) {
       int o = s ? r : l;
       if (o < 0) continue;
-      TyKind ot = infer_type(c, o);
+      TyKind ot = nn_node_type(c, o);
       if (nt_kind(nt, o) == NK_NilNode || ty_is_nil_or_void(ot)) return 1;
     }
     return nullable_int_value(c, l) || nullable_int_value(c, r);
@@ -31255,7 +31264,7 @@ int nullable_int_value(Compiler *c, int v) {
       const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
       if (sn && sp_streq(sn, "[]=") && san >= 2 && nt_ref(nt, v, "receiver") >= 0) {
         int sv2 = sav[san - 1];
-        TyKind st2 = infer_type(c, sv2);
+        TyKind st2 = nn_node_type(c, sv2);
         return nt_kind(nt, sv2) == NK_NilNode || st2 == TY_POLY || st2 == TY_NIL || nullable_int_value(c, sv2);
       }
       /* a present entry of a typed Integer-valued Hash that may hold a nil
@@ -31265,7 +31274,7 @@ int nullable_int_value(Compiler *c, int v) {
         return 1; }
     if (nn_index_inbounds(c, v)) return 0;
     /* a call that answers nothing (`$stdout.puts(x)`) is nil */
-    { TyKind cvt = infer_type(c, v); if (ty_is_nil_or_void(cvt)) return 1; }
+    { TyKind cvt = nn_node_type(c, v); if (ty_is_nil_or_void(cvt)) return 1; }
     /* a native class's method declared to answer an Integer or a Float
        (IO::Buffer#<=>) answers one */
     if (native_call_ret_plain_num(c, v)) return 0;
@@ -31275,7 +31284,7 @@ int nullable_int_value(Compiler *c, int v) {
       int cr = nt_ref(nt, v, "receiver"), ca = nt_ref(nt, v, "arguments"), can = 0;
       const int *cav = ca >= 0 ? nt_arr(nt, ca, "arguments", &can) : NULL;
       if (cr >= 0 && cav && can == 1) {
-        TyKind lt = infer_type(c, cr), at = infer_type(c, cav[0]);
+        TyKind lt = nn_node_type(c, cr), at = nn_node_type(c, cav[0]);
         /* a Float side can be NaN, which compares to nothing; a String
            side other than a literal can be the nil a String slot holds */
         int num_l = lt == TY_INT || lt == TY_FLOAT || lt == TY_BIGINT || lt == TY_RATIONAL;
@@ -31305,14 +31314,14 @@ int nullable_int_value(Compiler *c, int v) {
        with both ends has both */
     { const char *bn = nt_str(nt, v, "name"); int br = nt_ref(nt, v, "receiver");
       if (br >= 0 && bn && nt_ref(nt, v, "arguments") < 0 && (sp_streq(bn, "begin") || sp_streq(bn, "end"))) {
-        TyKind brt = infer_type(c, br);
+        TyKind brt = nn_node_type(c, br);
         int lit = nt_paren_single(nt, br);
         int both = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode && nt_ref(nt, lit, "left") >= 0 && nt_ref(nt, lit, "right") >= 0;
         if ((brt == TY_RANGE || brt == TY_FLOAT_RANGE) && !both) return 1;
       }
       /* a MatchData's group that took no part in the match has no offset:
          md.begin(1), md.end(1), md.bytebegin(1), md.byteend(1) are nil */
-      if (br >= 0 && bn && nt_ref(nt, v, "arguments") >= 0 && infer_type(c, br) == TY_MATCHDATA &&
+      if (br >= 0 && bn && nt_ref(nt, v, "arguments") >= 0 && nn_node_type(c, br) == TY_MATCHDATA &&
           (sp_streq(bn, "begin") || sp_streq(bn, "end") || sp_streq(bn, "bytebegin") || sp_streq(bn, "byteend")))
         return 1;
     }
@@ -31346,7 +31355,7 @@ int nullable_int_value(Compiler *c, int v) {
        elements */
     if (rcv0 >= 0 && cn && sp_streq(cn, "sum") && nt_ref(nt, v, "block") < 0) {
       int sn; const int *sav = nt_call_args(nt, v, &sn);
-      TyKind srt = infer_type(c, rcv0);
+      TyKind srt = nn_node_type(c, rcv0);
       if (sav && sn == 1 && (ty_is_num_array(srt)) && nullable_int_value(c, sav[0])) return 1;
     }
     /* ... as `tap { }` does, whatever its block answers */
@@ -31355,7 +31364,7 @@ int nullable_int_value(Compiler *c, int v) {
     /* Array#fetch answers its default argument, or its block's value, for
        an index out of range, and Hash#fetch for a missing key: either can
        be nil (`x = h.fetch(k, nil)` into an Integer local, #12223) */
-    if (rcv0 >= 0 && cn && sp_streq(cn, "fetch") && (ty_is_array(infer_type(c, rcv0)) || ty_is_hash(infer_type(c, rcv0)))) {
+    if (rcv0 >= 0 && cn && sp_streq(cn, "fetch") && (ty_is_array(nn_node_type(c, rcv0)) || ty_is_hash(nn_node_type(c, rcv0)))) {
       int fn; const int *fav = nt_call_args(nt, v, &fn);
       if (fn == 2 && (nt_kind(nt, fav[1]) == NK_NilNode || nullable_int_value(c, fav[1]))) return 1;
       int ft = call_block_tail(c, v);
@@ -31368,7 +31377,7 @@ int nullable_int_value(Compiler *c, int v) {
     }
     /* Mutex#synchronize { } answers its block's value too */
     if (cn && sp_streq(cn, "synchronize") && rcv0 >= 0 && nt_ref(nt, v, "arguments") < 0 &&
-        infer_type(c, rcv0) == TY_MUTEX) {
+        nn_node_type(c, rcv0) == TY_MUTEX) {
       int ft = call_block_tail(c, v);
       if (ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
     }
@@ -31412,10 +31421,10 @@ int nullable_int_value(Compiler *c, int v) {
        of the name, the probe took the nil a `def length = nil` answers and
        was emitted as an oint, while its emitter -- the builtin's, by the
        same mark -- answers the plain sp_int, and the C did not compile. */
-    if (v == c->an.nn_builtin_call || cplan_builtin_call(c, v)) return 0;
+    if (v == builtin_call || cplan_builtin_call(c, v)) return 0;
     if (mi < 0 && cn) {
       if (rcv >= 0) {
-        TyKind rt = infer_type(c, rcv);
+        TyKind rt = nn_node_type(c, rcv);
         /* an attr reader answers its ivar, nil included: an Integer or
            Float one some write left nil, or a Float one initialize need not
            assign. Asking only the Float once let `A.new(nil).x > 0` of an
@@ -31523,7 +31532,7 @@ int nullable_int_value(Compiler *c, int v) {
     /* the methods the call dispatches over, by the receiver's class: self's
        for a receiverless call, an object's, or a class constant's class
        methods */
-    TyKind vt = infer_type(c, v);
+    TyKind vt = nn_node_type(c, v);
     if (vt != TY_INT && vt != TY_FLOAT && vt != TY_NIL) return 0;
     if (rcv < 0) {
       if (mi >= 0 && method_answers_nil(&c->scopes[mi])) return 1;
@@ -31531,7 +31540,7 @@ int nullable_int_value(Compiler *c, int v) {
       return ss && ss->class_id >= 0 &&
              dispatch_answers_nil(c, v, ss->class_id, cn, ss->is_cmethod && mi >= 0 && c->scopes[mi].is_cmethod);
     }
-    TyKind rt = infer_type(c, rcv);
+    TyKind rt = nn_node_type(c, rcv);
     if (ty_is_object(rt)) return dispatch_answers_nil(c, v, ty_object_class(rt), cn, 0);
     if (nt_is_const_ref_kind(nt_kind(nt, rcv)))
       return dispatch_answers_nil(c, v, const_node_class_index(c, rcv), cn, 1);

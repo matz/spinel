@@ -5872,6 +5872,8 @@ static int sg_delegate_scope(Compiler *c, Scope *s) {
     LocalVar *bp = scope_local(ps, ps->pnames[i]);
     if (!a || !bp) return -1;
     if (!sg_slot_convertible(a->type, bp->type)) return -1;
+    if (a->type == TY_STRING && bp->type == TY_STRING &&
+        repr_of_slot(c, a).handle != repr_of_slot(c, bp).handle) return -1;
   }
   return pm;
 }
@@ -13195,9 +13197,12 @@ static void emit_ctor_param_roots(Compiler *c, int init, Buf *b) {
   if (init < 0) return;
   Scope *s = &c->scopes[init];
   for (int i = 0; i < s->nparams; i++) {
-    TyKind pt = scope_param_type(c, s, i);
+    LocalVar *plv = s->pnames[i] ? scope_local(s, s->pnames[i]) : NULL;
+    Repr pr = plv ? repr_of_slot(c, plv) : (Repr){ .as_ty = TY_UNKNOWN };
+    TyKind pt = pr.as_ty;
     if (pt == TY_POLY) buf_printf(b, "  SP_GC_ROOT_RBVAL(lv_%s);\n", s->pnames[i]);
-    else if (needs_root(pt) && !comp_ty_value_obj(c, pt)) buf_printf(b, "  SP_GC_ROOT(lv_%s);\n", s->pnames[i]);
+    else if (pt == TY_STRING && !pr.handle) buf_printf(b, "  SP_GC_ROOT_STR(lv_%s);\n", s->pnames[i]);
+    else if ((pr.handle || needs_root(pt)) && !comp_ty_value_obj(c, pt)) buf_printf(b, "  SP_GC_ROOT(lv_%s);\n", s->pnames[i]);
   }
 }
 static void anon_name_expr(char *out, size_t cap, int ci);

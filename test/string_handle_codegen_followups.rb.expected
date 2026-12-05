@@ -1,0 +1,9 @@
+" ab "
+true
+[:matched_after_mut, "ab"]
+[:caught, "tok!"]
+"hi!"
+["a1", "b1"]
+["a1:0", "b1:1"]
+["orig_mut", "orig_mut", true]
+["p!", "q"]

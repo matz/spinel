@@ -2587,6 +2587,7 @@ void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent);
 typedef struct { int block, want_poly, slot; TyKind slot_ty; } IterStep;
 void emit_iter_step_open(Compiler *c, int block, int want_poly, int indent, IterStep *st);
 TyKind emit_iter_step_tail(Compiler *c, const IterStep *st, Buf *vb);
+void emit_iter_step_tail_handle(Compiler *c, const IterStep *st, Buf *vb);
 void emit_iter_step_cond(Compiler *c, const IterStep *st, int raw, Buf *cb);
 int emit_iter_step_tail_o(Compiler *c, const IterStep *st, TyKind t, Buf *vb);
 int emit_collect_expr(Compiler *c, int id, Buf *b);

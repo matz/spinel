@@ -1801,19 +1801,21 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     wpv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
   }
   int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && node_has_oint_form(c, v);
+  int vt_h = vt == TY_STRING;
   { Buf vpre = {0}, vval = {0};
     Buf *saved_pre = g_pre; g_pre = &vpre;
     if (vo) emit_oint_expr(c, v, vt, &vval);
     else if (vt == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, &vval);
     else if (vunk) emit_unresolved_coerced(c, v, vt, &vval);
-    else emit_expr(c, v, &vval);
+    else if (vt_h) emit_strbuf_handle_of(c, v, &vval);
+    else emit_expr_face(c, v, vt, &vval);
     g_pre = saved_pre;
     buf_drain_to(&vpre, b);
-    if (vo) buf_puts(b, oint_ctype(vt)); else emit_ctype(c, vt, b);
+    if (vo) buf_puts(b, oint_ctype(vt)); else emit_ctype_h(c, vt, vt_h, b);
     buf_printf(b, " _t%d = %s; ", tw, vval.p ? vval.p : "");
     free(vval.p); }
   if (vt == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tw);
-  else if (!is_scalar_ret(vt) && !comp_ty_value_obj(c, vt)) buf_printf(b, "SP_GC_ROOT(_t%d); ", tw);
+  else if (vt_h || (!is_scalar_ret(vt) && !comp_ty_value_obj(c, vt))) buf_printf(b, "SP_GC_ROOT(_t%d); ", tw);
   /* an attr writer is the ivar's store, `@x = v`: a frozen receiver refuses it */
   if (wmi < 0 && wvis == SP_VIS_PUBLIC) {
     char fobj[64]; snprintf(fobj, sizeof fobj, "((sp_%s *)_t%d)", c->classes[cid].c_name, tr);
@@ -1836,7 +1838,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
          lifted (`self.count ||= 0` on an Integer? writer) */
       if (vo) buf_puts(b, sw);
       else if (pv && slot_is_oint(pv) && pt == vt && oint_kind(vt)) buf_printf(b, "%s(%s)", oint_of(vt), sw);
-      else emit_coerce_text_h(c, v, vt, 0, pt, pvr.handle, CO_HOLD, sw, "a conditional attribute writer's argument", b);
+      else emit_coerce_text_h(c, v, vt, vt_h, pt, pvr.handle, CO_HOLD, sw, "a conditional attribute writer's argument", b);
     }
     buf_puts(b, ")");
   }
@@ -1850,8 +1852,8 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     int wivt_h = wiv >= 0 && repr_ivar_is_handle(wivt);
     buf_printf(b, "((sp_%s *)_t%d)->iv_%s = ", c->classes[cid].c_name, tr, iv_c(attr));
     char sw[32]; snprintf(sw, sizeof sw, "_t%d", tw);
-    if ((wivt == TY_POLY && vt != TY_POLY) || wivt_h)
-      emit_coerce_text_h(c, v, vt, 0, wivt, wivt_h, CO_HOLD, sw, "a conditional attribute writer's argument", b);
+    if ((wivt == TY_POLY && vt != TY_POLY) || wivt_h || vt_h)
+      emit_coerce_text_h(c, v, vt, vt_h, wivt, wivt_h, CO_HOLD, sw, "a conditional attribute writer's argument", b);
     else buf_puts(b, sw);
   }
   buf_puts(b, "); ");
@@ -1872,8 +1874,9 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
       return 1;
     }
     if (wo) buf_printf(b, "%s(", oint_of(want));
-    if (vt == want) buf_puts(b, sw);
+    if (vt == want && !vt_h) buf_puts(b, sw);
     else if (want == TY_POLY) emit_boxed_text(c, vt, sw, b);
+    else if (vt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sw);
     else emit_unbox_text(c, want, sw, b);
     if (wo) buf_puts(b, ")");
   }
@@ -2336,6 +2339,10 @@ static void emit_ivar_write_result(Compiler *c, int id, int value, TyKind slot,
       is_scalar_ret(wt)) {
     emit_unbox_text(c, wt, ref, b);
     buf_puts(b, "; })");
+    return;
+  }
+  if (slot == TY_STRING && !(result.handle && repr_write_share(c, id))) {
+    buf_printf(b, "sp_strbuf_read(%s); })", ref);
     return;
   }
   buf_printf(b, "%s; })", ref);
@@ -5485,16 +5492,17 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
   for (int k = 0; k < n; k++)
     hoists = hoists || buf_nonempty(&a[k].val_pre) || buf_nonempty(&a[k].cond_pre) || node_is_raise(c, a[k].then_node);
   if (!hoists) {
+    const char *fo = res == TY_STRING && !res_o ? (g_one_held ? "SP_STR_BC(" : "SP_STR_B(") : "";
+    const char *fc = fo[0] ? ")" : "";
     buf_puts(b, "(");
     for (int k = 0; k < n; k++) {
       if (k) buf_puts(b, a[k].cond.p ? a[k].cond.p : "0");
       else emit_arm_cond(c, a[k].pred, a[k].unless, b);
       buf_puts(b, " ? ");
-      buf_puts(b, a[k].val.p ? a[k].val.p : "0");
+      buf_printf(b, "%s%s%s", fo, a[k].val.p ? a[k].val.p : "0", fc);
       buf_puts(b, " : ");
     }
-    buf_puts(b, last_val.p ? last_val.p : "0");
-    buf_puts(b, ")");
+    buf_printf(b, "%s%s%s)", fo, last_val.p ? last_val.p : "0", fc);
   }
   else {
     int tr = ++g_tmp;
@@ -5504,7 +5512,7 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
        (value-class objects, sp_Range); every branch assigns over it */
     buf_printf(b, " _t%d = {0}; ", tr);
     /* (one representation: a String arm of either face lands in the bytes result as its view) */
-    const char *fo = res == TY_STRING && !res_o ? "SP_STR_B(" : "";
+    const char *fo = res == TY_STRING && !res_o ? (g_one_held ? "SP_STR_BC(" : "SP_STR_B(") : "";
     const char *fc = fo[0] ? ")" : "";
     for (int k = 0; k < n; k++) {
       if (k == 0) {

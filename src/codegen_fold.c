@@ -2050,31 +2050,18 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   if (recv_r.kind == RK_BOXED) buf_puts(&rb, "sp_poly_to_s(");
   emit_expr(c, recv, &rb);
   if (recv_r.kind == RK_BOXED) buf_puts(&rb, ")");
-  emit_indent(g_pre, g_indent);
-  if (g_sub_bang_id == id)
-    buf_printf(g_pre, "const char *_t%d = %s;\n", ts, rb.p ? rb.p : "sp_str_empty");
-  else
-    buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s);\n", ts, rb.p ? rb.p : "sp_str_empty");
-  free(rb.p);
-  /* The SUBJECT is walked across every turn of the loop below, and every turn
-     allocates: the substring before the match, the block's own value, the
-     append into the accumulator. A receiver built by this same statement --
-     `text.gsub(re) { ... }` hoists a fresh concat -- has nothing else holding
-     it, so a collection landing in one of those freed it mid-walk and
-     sp_re_match_at read the freed bytes. The accumulator below has been rooted
-     since it was written; the subject never was (#4369's rule, at the one site
-     that walks a STRING rather than an array). */
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", ts);
-  /* (one representation: when the program reads the match registers, every
-     turn's match keeps its target, sp_re_set_captures, and a live payload
-     is kept as a copy; the subject is kept once here, not copied per match,
-     as the scan loop does. 80,000 matches over a 600 KB subject copied 33 GB.) */
-  if (g_reads_match_regs) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = sp_str_keep(_t%d);\n", ts, ts); }
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = 0;\n", tpos);
-  /* the SUBJECT's length bounds the scan, and strlen stops at an embedded
-     NUL: `"a\0b".gsub(/./m) { }` walked one character and stopped. */
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tslen, ts);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new(\"\"); _t%d->binary = sp_str_is_binary(_t%d); SP_GC_ROOT(_t%d);\n", tout, tout, ts, tout);
+  /* When the pattern expression runs code (dynamic Regexp, String, or boxed
+     pattern), evaluate and root the receiver's handle ahead of the pattern so
+     left-to-right evaluation order is preserved, then snapshot the subject
+     AFTER pattern evaluation so mutations during pattern evaluation (e.g.
+     `s.gsub((s.replace("zzz"); /z/)) { ... }`) are visible to the scan. */
+  int trv = (polypat || dynre || strpat) ? ++g_tmp : 0;
+  if (trv) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n",
+               trv, rb.p ? rb.p : "sp_str_empty", trv);
+    free(rb.p); rb.p = NULL;
+  }
   int tnd = 0, tnl = 0, tre = 0;
   if (polypat) {
     int tp = ++g_tmp;
@@ -2117,6 +2104,39 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tnl, tnd);
   }
+  emit_indent(g_pre, g_indent);
+  if (trv) {
+    if (g_sub_bang_id == id)
+      buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", ts, trv);
+    else
+      buf_printf(g_pre, "const char *_t%d = SP_STR_BC(_t%d);\n", ts, trv);
+  }
+  else {
+    if (g_sub_bang_id == id)
+      buf_printf(g_pre, "const char *_t%d = %s;\n", ts, rb.p ? rb.p : "sp_str_empty");
+    else
+      buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s);\n", ts, rb.p ? rb.p : "sp_str_empty");
+    free(rb.p);
+  }
+  /* The SUBJECT is walked across every turn of the loop below, and every turn
+     allocates: the substring before the match, the block's own value, the
+     append into the accumulator. A receiver built by this same statement --
+     `text.gsub(re) { ... }` hoists a fresh concat -- has nothing else holding
+     it, so a collection landing in one of those freed it mid-walk and
+     sp_re_match_at read the freed bytes. The accumulator below has been rooted
+     since it was written; the subject never was (#4369's rule, at the one site
+     that walks a STRING rather than an array). */
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", ts);
+  /* (one representation: when the program reads the match registers, every
+     turn's match keeps its target, sp_re_set_captures, and a live payload
+     is kept as a copy; the subject is kept once here, not copied per match,
+     as the scan loop does. 80,000 matches over a 600 KB subject copied 33 GB.) */
+  if (g_reads_match_regs) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = sp_str_keep(_t%d);\n", ts, ts); }
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = 0;\n", tpos);
+  /* the SUBJECT's length bounds the scan, and strlen stops at an embedded
+     NUL: `"a\0b".gsub(/./m) { }` walked one character and stopped. */
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tslen, ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new(\"\"); _t%d->binary = sp_str_is_binary(_t%d); SP_GC_ROOT(_t%d);\n", tout, tout, ts, tout);
   /* `$~` is each turn's match inside the block and the last one after the
      call, or nil when nothing matched: the registers start cleared, every
      match sets them, and the miss that ends the loop leaves them alone

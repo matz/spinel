@@ -24,3 +24,21 @@ s = YAML.unsafe_load("--- \n- &s scalar\n- *s\n")
 p s
 show("--- &1\n- *2\n")
 p YAML.load("--- &1\n- a\n- *1\n", aliases: true).then { |x| x[1].equal?(x) }
+
+# a property inside a flow collection, and the !!seq and !!map tags, which
+# leave the collection as it is
+a = YAML.unsafe_load("--- &a [&b [*a, *b]]\n")
+p a[0][0].equal?(a), a[0][1].equal?(a[0])
+m = YAML.unsafe_load("--- {a: &x [*x]}\n")
+p m["a"][0].equal?(m["a"])
+["--- !!seq &a [1, *a]\n", "--- &a !!seq [1, *a]\n", "--- &a !!seq\n- 1\n- *a\n"].each do |y|
+  v = YAML.unsafe_load(y)
+  p [v[0], v[1].equal?(v)]
+end
+h = YAML.unsafe_load("--- &a !!map {k: *a}\n")
+p h["k"].equal?(h)
+h2 = YAML.unsafe_load("--- !!map &a\nk: *a\n")
+p h2["k"].equal?(h2)
+p YAML.unsafe_load("--- [&s x, *s, &t [*s]]\n")
+p YAML.unsafe_load("--- [&q !!str x, *q]\n")
+p YAML.unsafe_load("--- {a: &v 1, b: [*v]}\n")

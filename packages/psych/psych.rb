@@ -424,7 +424,7 @@ module Psych
       end
       # an untagged collection is its anchor's from the start, so an alias
       # inside it (`&1 [a, *1]`) is the collection itself, as in Psych
-      @early_anchor = tag ? nil : anchor
+      @early_anchor = same_collection_tag?(tag) ? anchor : nil
       value =
         if eol?
           skip_to_content
@@ -449,6 +449,14 @@ module Psych
       value = apply_tag(tag, value) if tag
       @anchors[anchor] = value if anchor
       value
+    end
+
+    # Does the tag leave the collection it is on as it is (none, !!seq or
+    # !!map)? Then the collection is the node's value from the start.
+    def same_collection_tag?(tag)
+      return true if tag.nil?
+      t = expand_tag(tag)
+      t == "tag:yaml.org,2002:seq" || t == "tag:yaml.org,2002:map"
     end
 
     # The collection just begun takes the anchor its properties named
@@ -1096,6 +1104,8 @@ module Psych
           word.start_with?("&") ? (anchor = word[1..]) : (tag = word)
           flow_space
         end
+        # (as in parse_properties: the collection takes the anchor at once)
+        @early_anchor = same_collection_tag?(tag) ? anchor : nil
         v =
           if tag.nil?
             parse_flow_node(depth)
@@ -1104,6 +1114,7 @@ module Psych
           else
             apply_tag(tag, [:sp_tagged_text, flow_scalar_text])
           end
+        @early_anchor = nil
         @anchors[anchor] = v if anchor
         return v
       end

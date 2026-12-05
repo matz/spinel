@@ -5798,6 +5798,7 @@ typedef struct {
   int nlocals, local_capacity;
   ContainerLocalVisit small_locals[8];
   int levels;   /* (the hand-ons the walk is in: container_hand_on) */
+  int builders; /* collect the Array constructors whose elements a store reaches */
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
 } ContainerLiterals;
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth);
@@ -10035,7 +10036,23 @@ static void container_hand_on(Compiler *c, int arg, Scope *sc, const char *nm, C
 static void container_local_literals(Compiler *c, Scope *sc, const char *nm, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes);
-  if (depth > 4 || container_local_seen(out, si, nm, depth)) return;
+  if (depth > 4) return;
+  /* A sole assignment from another local is the same container. Follow
+     those aliases iteratively, without spending a level of nested values. */
+  while (1) {
+    if (container_local_seen(out, si, nm, depth)) return;
+    if (!out->builders) break;
+    int w = comp_lvw_first_valued(c, si, nm);
+    LocalVar *lv = scope_local(sc, nm);
+    if (w < 0 || !lv || lv->is_param || lv->is_block_param ||
+        nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_lvw_next_valued(c, w, si, nm) >= 0) break;
+    int v = value_node_or_self(nt, nt_ref(nt, w, "value"));
+    if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) break;
+    sc = comp_scope_of(c, v);
+    nm = nt_str(nt, v, "name");
+    if (!sc || !nm) return;
+    si = (int)(sc - c->scopes);
+  }
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
     container_literals(c, nt_ref(nt, w, "value"), out, depth + 1);
@@ -10159,10 +10176,6 @@ static int container_write_literals(Compiler *c, int w, void *ctx) {
   if (v >= 0) container_literals(c, v, x->out, x->depth + 1);
   return 0;
 }
-/* The container literals the elements of Array `r` can be where a call
-   builds it from a block or a value, through a local's writes:
-   `Array.new(n) { [0, 0] }` and `x.map { [0, 0] }` (each value the block
-   answers), `Array.new(n, [0, 0])` (the one row every element is). */
 /* Is `v` `Array.new(n, v)` with no block, a new Array a fill builds
    (built as the general Array where arr_want says so)? */
 static int array_new_fill_call(Compiler *c, int v) {
@@ -10175,43 +10188,21 @@ static int array_new_fill_call(Compiler *c, int v) {
          sp_streq(nt_str(nt, r, "name"), "Array") && cplan_const_user(c, v, r, 1).mi < 0 &&
          ty_is_array(infer_type(c, v));
 }
+/* A builtin that supplies its elements from a block tail or a fill
+   argument. Only its value sources belong to an element write. */
+static int container_row_builder(Compiler *c, int call, const char *name, int recv) {
+  if (recv < 0 || !name) return 0;
+  const NodeTable *nt = c->nt;
+  if (sp_streq(name, "new"))
+    return nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Array") &&
+           ty_is_array(infer_type(c, call)) && cplan_const_user(c, call, recv, 1).mi < 0;
+  return (sp_streq(name, "map") || sp_streq(name, "collect")) &&
+         ty_is_array(infer_type(c, call)) && cplan_user_fresh(c, call).mi < 0;
+}
+
 static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
-  r = value_node_or_self(nt, r);
-  if (r < 0 || depth > 4) return;
-  NodeKind k = nt_kind(nt, r);
-  if (k == NK_LocalVariableReadNode) {
-    const char *nm = nt_str(nt, r, "name");
-    Scope *sc = nm ? comp_scope_of(c, r) : NULL;
-    if (!sc) return;
-    int si = (int)(sc - c->scopes);
-    for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm))
-      if (nt_kind(nt, w) == NK_LocalVariableWriteNode) container_block_rows(c, nt_ref(nt, w, "value"), out, depth + 1);
-    /* a method's parameter: what its callers pass there (`def bump(t) =
-       t[0][1] += 0.5` with `bump(Array.new(2) { [0, 0] })`) */
-    LocalVar *lv = scope_local(sc, nm);
-    if (lv && lv->is_param && !lv->is_block_param && sc->name && sc->def_node >= 0) {
-      int pi = -1;
-      for (int i = 0; i < sc->nparams && pi < 0; i++) if (sc->pnames[i] && sp_streq(sc->pnames[i], nm)) pi = i;
-      for (int call = pi < 0 ? -1 : an_calls_named_first(c, sc->name); call >= 0; call = an_calls_named_next(call)) {
-        int targets[CPT_MAX], ntg = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
-        for (int t = 0; t < ntg && !hit; t++) hit = targets[t] == si;
-        if (!hit) continue;
-        int an; const int *av = nt_call_args(nt, call, &an);
-        int from = cla_layout_arg(c, call, si, sc, av, an, pi);
-        if (from >= 0 && from < an) container_block_rows(c, av[from], out, depth + 1);
-      }
-    }
-    return;
-  }
-  if (k != NK_CallNode) return;
-  const char *cn = nt_str(nt, r, "name");
-  int rr = nt_ref(nt, r, "receiver"), blk = nt_ref(nt, r, "block");
-  if (!cn || rr < 0 || !ty_is_array(infer_type(c, r))) return;
-  int anew = sp_streq(cn, "new") && nt_kind(nt, rr) == NK_ConstantReadNode &&
-             sp_streq(nt_str(nt, rr, "name"), "Array") && cplan_const_user(c, r, rr, 1).mi < 0;
-  int amap = (sp_streq(cn, "map") || sp_streq(cn, "collect")) && cplan_user_fresh(c, r).mi < 0;
-  if (!anew && !amap) return;
+  int blk = nt_ref(nt, r, "block");
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
     int lv[16];
     int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
@@ -10223,16 +10214,20 @@ static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int
     return;
   }
   int an; const int *av = nt_call_args(nt, r, &an);
-  if (anew && blk < 0 && an == 2) container_literals(c, av[1], out, depth + 1);
+  if (blk < 0 && an == 2 && sp_streq(nt_str(nt, r, "name"), "new")) container_literals(c, av[1], out, depth + 1);
 }
 /* The container literals an element of the container `r` can be: the
    container literals among the elements of each literal r can be, and
    the rows a block builds (`Array.new(2) { [0, 0] }`) */
 static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
-  ContainerLiterals outer = { .levels = out->levels };
+  ContainerLiterals outer = { .levels = out->levels, .builders = 1 };
   container_literals(c, r, &outer, depth + 1);
   for (int q = 0; q < outer.count; q++) {
+    if (nt_kind(nt, outer.items[q]) == NK_CallNode) {
+      container_block_rows(c, outer.items[q], out, depth);
+      continue;
+    }
     int en = 0; const int *ev = nt_arr(nt, outer.items[q], "elements", &en);
     for (int e = 0; e < en; e++) {
       int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
@@ -10241,7 +10236,6 @@ static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, 
     }
   }
   free_container_literals(&outer);
-  container_block_rows(c, r, out, depth + 1);
 }
 /* ...and those the first parameter of a block an Array's each, map or
    the like calls with each element can be (`g.each { |row| row[1] += 0.5 }`),
@@ -10328,6 +10322,10 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
   if (k == NK_CallNode) {
     int r = nt_ref(nt, n, "receiver"), a = nt_ref(nt, n, "arguments"), an = 0;
     if (a >= 0) nt_arr(nt, a, "arguments", &an);
+    if (out->builders && container_row_builder(c, n, nm, r)) {
+      add_container_literal(out, n, nt->count);
+      return;
+    }
     int elem_read = (sp_streq(nm, "[]") && an == 1) || (sp_streq(nm, "fetch") && an >= 1) ||
                     ((is_endpoint_query(nm)) && an == 0);
     /* a copy is built as the container it copies: the two widen together;

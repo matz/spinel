@@ -167,7 +167,7 @@ static int poly_cmp_reopen_test(Compiler *c, int id, int recv, const char *v, ch
   for (size_t i = 0; i < sizeof owners / sizeof owners[0]; i++) {
     int k = comp_core_class(c, owners[i].cls);
     if (k < 0) continue;
-    int mi = owners[i].cls == CORE_STRING ? call_target(c, id, k, "<=>", 0, NULL)
+    int mi = owners[i].cls == CORE_STRING ? cplan_core_method(c, id, CORE_STRING, "<=>")
                                           : cplan_implied_target(c, id, recv, k, "<=>", CIT_TABLE, NULL);
     if (mi < 0) continue;
     char one[200];
@@ -443,7 +443,7 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
    where the box was expected. */
 static int kind_query_overridden(Compiler *c, int id, const char *name) {
   for (int k = 0; k < c->nclasses; k++)
-    if (!is_builtin_reopen(c->classes[k].name) && call_target(c, id, k, name, 0, NULL) >= 0) return 1;
+    if (!is_builtin_reopen(c->classes[k].name) && cplan_has_method(c, id, k, name, 0)) return 1;
   return 0;
 }
 /* Is kind query `id` on a boxed receiver the general dispatch's? When a
@@ -1321,7 +1321,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        Set#< aliased to proper_subset?): dispatch to the user method. */
     if (ty_is_object(rt)) {
       int cid5 = ty_object_class(rt);
-      if (call_target(c, id, cid5, name, 0, NULL) >= 0) {
+      if (cplan_has_method(c, id, cid5, name, 0)) {
         Buf selfb = emit_cmp_self(c, recv, rt, NULL);
         emit_dispatch(c, cid5, name, selfb.p, nt_ref(nt, id, "arguments"), -1, b);
         free(selfb.p);
@@ -1333,7 +1333,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        has no method */
     if (ty_is_object(rt)) {
       int cid4 = ty_object_class(rt);
-      if (call_target(c, id, cid4, name, 0, NULL) < 0 &&
+      if (!cplan_has_method(c, id, cid4, name, 0) &&
           cplan_implied_target(c, id, recv, cid4, "<=>", 0, NULL) >= 0 && class_is_comparable(c, cid4)) {
         if (user_cmp_invalid_ret(c, id, recv, cid4) != TY_UNKNOWN)
           unsupported_feature(c, id, "Comparable operator on an object whose #<=> returns a non-Integer (protocol requires Integer or nil)");
@@ -1359,7 +1359,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     /* an object whose class has no such method and no Comparable to supply
        it (a `<=>` alone gives none): CRuby's NoMethodError, raised once the
        argument has run */
-    if (ty_is_object(rt) && call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0) {
+    if (ty_is_object(rt) && !cplan_has_method(c, id, ty_object_class(rt), name, 0)) {
       int tv = hoist_boxed_rooted(c, recv);
       buf_puts(b, "({ (void)(");
       emit_expr_for_effect(c, argv[0], b);
@@ -1689,7 +1689,7 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     int k = comp_core_class(c, cn[i]);
     if (k < 0 || !class_is_prim_reopen(c, k)) continue;
     MethodLookup ml = { .def_class = -1 };
-    int mi = call_target(c, id, k, name, 0, &ml);
+    int mi = cplan_method_target(c, id, k, name, 0, &ml);
     if (mi < 0 || ml.def_class != k || c->scopes[mi].nparams != 1 || c->scopes[mi].rest_idx >= 0) continue;
     mis[i] = mi;
   }
@@ -2023,7 +2023,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        receiver to a pointer, which for a value-type object is not even a
        conversion the C accepts (#3819). */
     if (ty_is_object(rt)) {
-      int bmi = call_target(c, id, ty_object_class(rt), "!", 0, NULL);
+      int bmi = cplan_method_target(c, id, ty_object_class(rt), "!", 0, NULL);
       if (bmi >= 0) {
         buf_puts(b, "(");
         buf_puts(b, mc_method(c, &c->scopes[bmi]));
@@ -2074,14 +2074,14 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* default Object#<=>: 0 when the operands are the same object or ==, nil
      otherwise. Only for a reference user object with no user `<=>` (#2686). */
   if (sp_streq(name, "<=>") && argc == 1 && recv >= 0 && ty_is_object(rt) &&
-      !comp_ty_value_obj(c, rt) && call_target(c, id, ty_object_class(rt), "<=>", 0, NULL) < 0 &&
+      !comp_ty_value_obj(c, rt) && !cplan_has_method(c, id, ty_object_class(rt), "<=>", 0) &&
       comp_native_method_find(c, ty_object_class(rt), "<=>", 1, 0) < 0) {
     const ClassInfo *rci = &c->classes[ty_object_class(rt)];
     const char *cn = rci->c_name;
     /* a class whose == is not identity (its own, or a Struct's or a Data's
        field-wise one): CRuby's rb_equal, the same object first, then ==;
        and a boxed operand, which may be the object itself */
-    if (rci->is_struct || rci->is_data || call_target(c, id, ty_object_class(rt), "==", 0, NULL) >= 0 ||
+    if (rci->is_struct || rci->is_data || cplan_has_method(c, id, ty_object_class(rt), "==", 0) ||
         repr_of(c, argv[0]).kind == RK_BOXED) {
       int ta = ++g_tmp, tb = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);

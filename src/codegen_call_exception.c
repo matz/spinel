@@ -236,7 +236,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* dup/clone copy the whole subclass struct via the GC header size, so
        mutating the copy's ivars leaves the original alone (#2772) */
     if (is_object_copy(name) && argc == 0 &&
-        call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) < 0) {
+        !cplan_has_method(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0)) {
       int xc2 = ty_object_class(repr_of(c, recv).as_ty);
       buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc2].c_name,
                  sp_streq(name, "clone") ? "clone" : "dup");
@@ -247,7 +247,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* #inspect on an exception subclass is "#<Class: message>"; the generic
        object renderer had no idea and printed "#<Object>" (#3713) */
     if (sp_streq(name, "inspect") && argc == 0 &&
-        call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) < 0) {
+        !cplan_has_method(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0)) {
       buf_puts(b, "sp_exc_inspect((void *)("); emit_expr(c, recv, b); buf_puts(b, "))");
       return 1;
     }
@@ -271,7 +271,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* An instance of a user exception subclass is an sp_Exception, so the
        message-taking #exception and the value #== read off it too; only the
        no-argument accessors had an arm and both were refused (#3870). */
-    if (argc == 1 && call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) < 0 &&
+    if (argc == 1 && !cplan_has_method(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0) &&
         (sp_streq(name, "exception") ||
          ((is_eq_or_eql(name)) && repr_of(c, argv[0]).exc))) {
       if (sp_streq(name, "exception")) { emit_exc_exception(c, recv, argv[0], b); return 1; }
@@ -286,7 +286,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     if ((argc == 0 || kw_only) && (sp_streq(name, "cause") || sp_streq(name, "backtrace") ||
                       sp_streq(name, "full_message") || sp_streq(name, "detailed_message") ||
                       sp_streq(name, "exception")) &&
-        call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) < 0) {
+        !cplan_has_method(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0)) {
       if (sp_streq(name, "exception")) { emit_expr(c, recv, b); return 1; }
       if (sp_streq(name, "cause")) {
         buf_puts(b, "((sp_Exception *)("); emit_expr(c, recv, b); buf_puts(b, "))->cause");
@@ -353,7 +353,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
    * the legacy path already provided. */
   if (sp_streq(name, "backtrace") && argc == 0 && recv >= 0) {
     Repr rrr = repr_of(c, recv);
-    if (rrr.exc && call_target(c, id, ty_object_class(rrr.as_ty), name, 0, NULL) < 0) {
+    if (rrr.exc && !cplan_has_method(c, id, ty_object_class(rrr.as_ty), name, 0)) {
       /* The base sp_Exception struct's backtrace field is the storage for
        * a builtin exception. A user exception subclass has a different
        * layout (the first 8 base fields, then its own ivars -- the base
@@ -390,7 +390,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
    * array. */
   if (argc == 1 && sp_streq(name, "set_backtrace") && recv >= 0) {
     Repr rrr = repr_of(c, recv);
-    if (rrr.exc && call_target(c, id, ty_object_class(rrr.as_ty), name, 0, NULL) < 0) {
+    if (rrr.exc && !cplan_has_method(c, id, ty_object_class(rrr.as_ty), name, 0)) {
       int t = ++g_tmp;
       buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)((void*)(", t);
       emit_expr(c, recv, b);
@@ -412,7 +412,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       repr_of(c, recv).as_ty == TY_POLY && nt_ref(nt, id, "block") < 0) {
     int pu = 0;
     for (int k = 0; k < c->nclasses && !pu; k++)
-      if (call_target(c, id, k, name, CT_OWN, NULL) >= 0) pu = 1;
+      if (cplan_has_method(c, id, k, name, CT_OWN)) pu = 1;
     if (!pu || g_poly_builtin_arm) {
       int t = ++g_tmp, ta = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", t);
@@ -436,7 +436,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       repr_of(c, recv).as_ty == TY_POLY && nt_ref(nt, id, "block") < 0) {
     int pu = 0;
     for (int k = 0; k < c->nclasses && !pu; k++)
-      if (call_target(c, id, k, name, CT_OWN, NULL) >= 0 ||
+      if (cplan_has_method(c, id, k, name, CT_OWN) ||
           call_attr_target(c, id, k, name, CT_ATTR, NULL)) pu = 1;
     if (!pu || g_poly_builtin_arm) {
       int t = ++g_tmp, ta = ++g_tmp;
@@ -588,7 +588,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     MethodLookup ml = { .def_class = -1 };
     int xob = ty_is_object(xrt) ? ty_object_class(xrt) : -1;
     int xhit = xob >= 0 && class_is_exc_subclass(c, xob)
-                 ? call_target(c, id, xob, name, 0, &ml) : -1;
+                 ? cplan_method_target(c, id, xob, name, 0, &ml) : -1;
     if (xrt == TY_EXCEPTION ||
         (xob >= 0 && class_is_exc_subclass(c, xob) &&
          (xhit < 0 || (ml.def_class >= 0 && is_builtin_reopen(c->classes[ml.def_class].name))))) {
@@ -614,7 +614,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         /* definers that answer different types meet as a boxed value */
         int xpoly = repr_of(c, id).kind == RK_BOXED;
         for (int q = 0; q < xn; q++) {
-          int mi = call_target(c, id, xr[q], name, 0, NULL);
+          int mi = cplan_method_target(c, id, xr[q], name, 0, NULL);
           if (g_plan_check) ucall_observe(c, id, mi, xr[q], 1);   /* one definer's arm */
           if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
           Buf cb; memset(&cb, 0, sizeof cb);

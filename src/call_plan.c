@@ -7351,6 +7351,14 @@ int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned
   if (!is_new_name(name)) return call_target(c, id, ci, name, CT_CMETHOD | flags, NULL);
   return (flags & CT_OWN) && call_target(c, -1, ci, name, CT_CMETHOD | CT_OWN, NULL) < 0 ? -1 : cplan_user_new(c, id, ci);
 }
+/* See call_plan.h. */
+int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml) {
+  return call_target(c, id, cls, name, flags, ml);
+}
+/* See call_plan.h. */
+int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags) {
+  return call_target(c, id, cls, name, flags, NULL) >= 0;
+}
 /* Is call id a `new` (or a record class's `[]`) on a record class whose
    target the record cannot place (user_new_at)? The class is the
    receiver's constant, or self's in a class method (the copy's class for

@@ -2069,7 +2069,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
       } }
     if (tcn && (sp_streq(tcn, "IO") || sp_streq(tcn, "File")) && sp_streq(name, "popen")) {
       int ioc = comp_core_class(c, builtin_core_class_slot(tcn));
-      if (ioc < 0 || call_target(c, id, ioc, name, CT_CMETHOD, NULL) < 0) {
+      if (ioc < 0 || cplan_cmethod_target(c, id, ioc, name, 0) < 0) {
         unsupported_feature(c, id, "IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)");
         buf_puts(b, "sp_box_nil()");
         return 1;
@@ -2115,7 +2115,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (tcn && sp_feature_required("socket") && sp_streq(name, "getaddress") && argc == 1 &&
         (sp_streq(tcn, "IPSocket") || sp_streq(tcn, "TCPSocket") || sp_streq(tcn, "UDPSocket"))) {
       int skc = comp_core_class(c, builtin_core_class_slot(tcn));
-      if (skc < 0 || call_target(c, id, skc, name, CT_CMETHOD, NULL) < 0) {
+      if (skc < 0 || cplan_cmethod_target(c, id, skc, name, 0) < 0) {
         buf_puts(b, "sp_sock_getaddress(");
         emit_str_expr(c, argv[0], b);
         buf_puts(b, ")");
@@ -2129,7 +2129,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         ((sp_streq(name, "do_not_reverse_lookup") && argc == 0) ||
          (sp_streq(name, "do_not_reverse_lookup=") && argc == 1))) {
       int skc = comp_core_class(c, builtin_core_class_slot(tcn));
-      if (skc < 0 || call_target(c, id, skc, name, CT_CMETHOD, NULL) < 0) {
+      if (skc < 0 || cplan_cmethod_target(c, id, skc, name, 0) < 0) {
         if (argc == 0) { buf_puts(b, "sp_sock_dnrl_default"); return 1; }
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv);
@@ -2145,7 +2145,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (tcn && sp_feature_required("socket") && io_family_name(tcn) && !is_io_class_name(tcn) &&
         sp_streq(name, "for_fd") && argc == 1) {
       int skc = comp_core_class(c, builtin_core_class_slot(tcn));
-      if (skc < 0 || call_target(c, id, skc, name, CT_CMETHOD, NULL) < 0) {
+      if (skc < 0 || cplan_cmethod_target(c, id, skc, name, 0) < 0) {
         int kind = sp_streq(tcn, "TCPServer") ? 1 : sp_streq(tcn, "TCPSocket") ? 2 :
                    sp_streq(tcn, "UDPSocket") ? 3 : sp_streq(tcn, "UNIXServer") ? 4 :
                    sp_streq(tcn, "UNIXSocket") ? 5 : 0;
@@ -2160,7 +2160,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (tcn && sp_streq(tcn, "UNIXSocket") && sp_feature_required("socket") &&
         is_socket_pair_alias(name) && argc <= 2 && nt_ref(nt, id, "block") < 0) {
       int skc = comp_core_class(c, builtin_core_class_slot(tcn));
-      if (skc < 0 || call_target(c, id, skc, name, CT_CMETHOD, NULL) < 0) {
+      if (skc < 0 || cplan_cmethod_target(c, id, skc, name, 0) < 0) {
         emit_sock_pair(c, -1, argc >= 1 ? argv[0] : -1, argc >= 2 ? argv[1] : -1, 1, b);
         return 1;
       }

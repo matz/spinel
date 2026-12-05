@@ -16463,8 +16463,10 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
     }
     /* (one representation: a String answer keeps the face the typed
        emitter gave it, which the consumer reads through the face macros) */
+    /* (a String answer and a user object, whose C type c_type_name does
+       not carry, take the type of the call) */
     else buf_printf(val, "({ %s _t%d = %s; %s; _t%d; })",
-                    (ty_is_string(nat)) ? "__auto_type" : c_type_name(nat),
+                    ty_is_string(nat) || !c_type_name(nat) ? "__auto_type" : c_type_name(nat),
                     tr, call, wb.p, tr);
     free(wb.p);
   }

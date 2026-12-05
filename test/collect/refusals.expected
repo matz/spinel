@@ -814,12 +814,6 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [promote] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/class_macro_guard_after.rb [default] rc=1
-spinel: test/reject/class_macro_guard_after.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_guard_after.rb [promote] rc=1
-spinel: test/reject/class_macro_guard_after.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb [default] rc=1
 spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: test/reject/class_macro_residual_constant_after_a_const_set_on_self.rb:21: warning: uninitialized constant Todo::X: only the top level defines it, which a path through a class or module does not reach (raises NameError when reached)

@@ -1424,6 +1424,10 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* an object whose class defines the name itself (an options object's
      accessor) answers through that method, as its const_get does */
   if (md_family && recv >= 0 && obj_defines_own(c, id, recv, name)) md_family = 0;
+  /* bare or `self.` method_defined? in a class body: respect any singleton override */
+  int md_body = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? self_class_body(c, id) : -1;
+  if (md_family && md_body >= 0 && elab_method_at(c, md_body, name, 1, elab_point_of(c, id), NULL) != ELAB_NO)
+    md_family = 0;
   /* a constant path receiver (`CGI::EscapeExt.method_defined?`, cgi/escape.rb)
      names its class by the leaf, as constant paths resolve here */
   if (md_family && recv >= 0 && argc >= 1 && nt_type(nt, recv) &&
@@ -1538,6 +1542,10 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     char selfbuf[48];
     if (recv < 0 && encl) {
       self_cls = scope_self_cls_text(c, encl, selfbuf, sizeof selfbuf);
+    }
+    if (recv < 0 && !self_cls && md_body >= 0) {
+      snprintf(selfbuf, sizeof selfbuf, "((sp_Class){%d})", md_body);
+      self_cls = selfbuf;
     }
     TyKind nty = repr_of(c, argv[0]).as_ty;
     /* a splat (`*args` in a synthesized wrapper) is not a name: the array

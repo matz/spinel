@@ -60,24 +60,12 @@ typedef struct {
   unsigned opt_producer:1; /* a scalar producer returns its optional form;
                               a narrowed leaf can still have RK_OPT from
                               its slot without returning that form */
-  unsigned nil_scalar:1;  /* an Integer or Float whose box reads its nil
-                             (sp_box_oint / sp_box_ofloat) */
   unsigned big:1;         /* an Integer held as an sp_Bigint * */
   unsigned untyped:1;     /* meaningful only with RK_NONE: no type was
                              inferred (TY_UNKNOWN, or no node or slot at
                              all), as against a value-less void. A flag
                              beside the kind, not a kind of its own, so no
                              switch on the kind changes */
-  unsigned elem_nil_marked:1; /* an Array slot the analysis saw a nil stored
-                             into (set on slots/ivars for --dump-repr). An
-                             Integer or Float one (nullable_int_elem): its
-                             elements can be nil (their nil bits); a pointer
-                             one (the nil fact's obj_elem_may_nil): a nil
-                             stored, or a gap a write past the end leaves */
-  unsigned arr_or_nil:1;  /* a boxed local proven to hold only a PolyArray
-                             or nil (arr_or_nil), and a read of it: an index
-                             read takes the runtime's inline array arm,
-                             which neither allocates nor needs a root */
   unsigned char cell;     /* ReprCell: where a local's value lives, for the
                              slot and for a read of it */
   unsigned char strbuf_src; /* ReprStrSrc: where a shared String's box comes

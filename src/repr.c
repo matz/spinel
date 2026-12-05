@@ -647,7 +647,6 @@ static void repr_layout(Repr *r, TyKind t) {
    same. */
 static void repr_slot_storage(Repr *r, const LocalVar *lv) {
   r->cell = (unsigned char)(lv->is_cell ? RC_HEAP : RC_NONE);
-  r->arr_or_nil = lv->arr_or_nil == 1 && lv->type == TY_POLY;
 }
 
 /* An Array the analysis saw a nil stored into: an Integer or Float one's
@@ -683,19 +682,19 @@ static int repr_class_facts(const Compiler *c, TyKind t, int *exc) {
      inherits from: asked of every stored value, the scan of every class
      grew with the square of the program) */
   if (g_scopes_settled) {
-    static unsigned char *inherited = NULL;
-    static int inh_n = -1;
-    static unsigned inh_shape;
-    if (inh_n != c->nclasses || inh_shape != comp_class_shape_gen()) {
-      free(inherited);
-      inh_n = c->nclasses; inh_shape = comp_class_shape_gen();
-      inherited = sp_xcalloc((size_t)(inh_n > 0 ? inh_n : 1), 1);
-      for (int k = 0; k < inh_n; k++) {
+    Compiler *mc = (Compiler *)c;
+    unsigned shape = comp_class_shape_gen();
+    if (mc->class_inherited_n != c->nclasses || mc->class_inherited_shape != shape) {
+      free(mc->class_inherited);
+      mc->class_inherited_n = c->nclasses;
+      mc->class_inherited_shape = shape;
+      mc->class_inherited = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+      for (int k = 0; k < c->nclasses; k++) {
         int p = c->classes[k].parent;
-        if (p >= 0 && p < inh_n && p != k) inherited[p] = 1;
+        if (p >= 0 && p < c->nclasses && p != k) mc->class_inherited[p] = 1;
       }
     }
-    return inherited[cid];
+    return mc->class_inherited[cid];
   }
   for (int k = 0; k < c->nclasses; k++)
     if (k != cid && c->classes[k].parent == cid) return 1;
@@ -1182,15 +1181,10 @@ static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
     const char *ln = nt_str(nt, node, "name");
     Scope *s = ln ? comp_scope_of(mc, node) : NULL;
     LocalVar *lv = s ? scope_local(s, ln) : NULL;
-    if (lv && lv->type == TY_POLY && comp_nilnarrow_stored(c, node) == TY_STRING) return RS_SLOT_POLY;
+    if (lv && lv->type == TY_POLY && comp_nilnarrow_of(c, node) == TY_STRING) return RS_SLOT_POLY;
     return lv && repr_of_slot(c, lv).handle ? RS_HANDLE : RS_NONE;
   }
   return RS_NONE;
-}
-
-TyKind repr_stored_type(const Compiler *c, int id, TyKind t) {
-  (void)c; (void)id;
-  return t;
 }
 
 /* 1 iff t is a user-object type whose class is represented by value (sp_X,
@@ -1256,7 +1250,7 @@ Repr repr_of(const Compiler *c, int node) {
     if (nt_kind(c->nt, value) == NK_BeginNode) r.as_ty = TY_POLY;
   }
   repr_layout(&r, r.as_ty);
-  r.narrowed = comp_nilnarrow_stored(c, node);
+  r.narrowed = comp_nilnarrow_of(c, node);
   r.handle = 0;
   r.read_raw = c->strbuf_read_raw ? c->strbuf_read_raw[node] != 0 : 0;
   /* a node is boxed as the type it is stored as; a nil-guard narrowing is
@@ -1267,7 +1261,7 @@ Repr repr_of(const Compiler *c, int node) {
   int opt_producer = 0;
   if (repr_nil_scalar_form(c, node, kt, &opt_producer)) {
     r.kind = RK_OPT;
-    r.may_nil = r.nil_scalar = 1;
+    r.may_nil = 1;
   }
   r.opt_producer = (unsigned)opt_producer;
   r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, kt);
@@ -1659,12 +1653,11 @@ Repr repr_of_slot(const Compiler *c, const LocalVar *lv) {
   repr_layout(&r, lv->type);
   r.handle = repr_slot_is_handle(c, lv);
   ReprKind k = repr_slot_kind(c, lv);
-  if (k == RK_OPT) r.may_nil = r.nil_scalar = 1;
+  if (k == RK_OPT) r.may_nil = 1;
   /* a `||=` can read the slot before any write: nil until then */
   if (lv->or_written) r.may_nil = 1;
   /* a pointer slot that can hold nil (repr_may_nil) */
   if (repr_may_nil(r.as_ty, lv->obj_may_nil)) r.may_nil = 1;
-  r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, lv->nullable_int_elem & NIE_MARKED, lv->obj_elem_may_nil);
   repr_slot_storage(&r, lv);
   r.kind = (unsigned char)k;
   repr_set_class_facts(c, &r, lv->type);
@@ -1808,20 +1801,9 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
   r.kind = (unsigned char)repr_kind_of_type(c, r.ty);
   if (ivar_has_nilbit((Compiler *)c, cid, iv)) {
     r.kind = RK_OPT;
-    r.may_nil = r.nil_scalar = 1;
+    r.may_nil = 1;
   }
   if (repr_may_nil(r.as_ty, nil_fact_ivar(c, cid, ci->ivars[iv]))) r.may_nil = 1;
-  /* the element marking sits on the family's topmost class that has the
-     ivar, where every subclass reads it (nullable_elem_ivar_in) */
-  int ec = cid, ek = iv;
-  for (int p = ci->parent; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
-    int k = comp_ivar_index((ClassInfo *)&c->classes[p], ci->ivars[iv]);
-    if (k < 0) break;
-    ec = p; ek = k;
-  }
-  r.elem_nil_marked = (unsigned)repr_elem_nil(r.elem, c->classes[ec].ivar_nullable_int_elem[ek] & NIE_MARKED,
-                                               iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
-                                               ci->ivar_elem_may_nil[iv]);
   repr_set_class_facts(c, &r, r.ty);
   return r;
 }
@@ -1847,7 +1829,7 @@ Repr repr_of_cvar(const Compiler *c, int cid, int idx) {
   repr_layout(&r, r.ty);
   r.handle = repr_cvar_is_handle(r.ty);   /* (after the layout: see repr_of_slot) */
   r.kind = (unsigned char)repr_cvar_kind(c, cid, idx);
-  if (r.kind == RK_OPT) r.may_nil = r.nil_scalar = 1;
+  if (r.kind == RK_OPT) r.may_nil = 1;
   if (repr_may_nil(r.as_ty, 1)) r.may_nil = 1;
   repr_set_class_facts(c, &r, r.ty);
   return r;
@@ -1884,7 +1866,7 @@ Repr repr_of_ret(const Compiler *c, const Scope *sc) {
   r.kind = (unsigned char)repr_kind_of_type(c, r.as_ty);
   if (method_ret_is_oint(sc)) {
     r.kind = RK_OPT;
-    r.may_nil = r.nil_scalar = 1;
+    r.may_nil = 1;
   }
   if (repr_may_nil(r.ty, sc->ret_obj_may_nil)) r.may_nil = 1;
   repr_set_class_facts(c, &r, r.ty);
@@ -1911,15 +1893,29 @@ static const char *repr_cell_name(int cell) {
   return " cell=?";
 }
 
-static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, Repr r) {
+static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, Repr r,
+                           int elem_nil, int arr_or_nil) {
   char ty[256], line[1024];
   repr_dump_ty(c, r.ty, ty, sizeof ty);
   snprintf(line, sizeof line, "%s: %s ty=%s%s%s%s%s%s%s", where, repr_kind_name(r.kind), ty,
            r.handle ? " handle" : "", r.may_nil ? " may_nil" : "", r.dyn_cls ? " dyn_cls" : "",
-           r.elem_nil_marked ? " elem_nil" : "", r.arr_or_nil ? " arr_or_nil" : "",
+           elem_nil ? " elem_nil" : "", arr_or_nil ? " arr_or_nil" : "",
            repr_cell_name(r.cell));
   SP_VEC_ENSURE(ls->v, ls->cap, ls->n + 1, 64);
   ls->v[ls->n++] = strdup(line);
+}
+
+static int repr_dump_ivar_elem_nil(const Compiler *c, int cid, int iv, TyKind elem) {
+  const ClassInfo *ci = &c->classes[cid];
+  int ec = cid, ek = iv;
+  for (int p = ci->parent; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
+    int k = comp_ivar_index((ClassInfo *)&c->classes[p], ci->ivars[iv]);
+    if (k < 0) break;
+    ec = p; ek = k;
+  }
+  return repr_elem_nil(elem, c->classes[ec].ivar_nullable_int_elem[ek] & NIE_MARKED,
+                       iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
+                       ci->ivar_elem_may_nil[iv]);
 }
 
 static int repr_line_cmp(const void *a, const void *b) {
@@ -1948,30 +1944,40 @@ char *repr_dump(const Compiler *c) {
       const LocalVar *lv = &sc->locals[k];
       if (!lv->name) continue;
       snprintf(where, sizeof where, "%s %s %s", lv->is_param ? "param" : "local", label, lv->name);
-      repr_dump_line(c, &ls, where, repr_of_slot(c, lv));
+      Repr r = repr_of_slot(c, lv);
+      repr_dump_line(c, &ls, where, r,
+                     repr_elem_nil(r.elem, lv->nullable_int_elem & NIE_MARKED, lv->obj_elem_may_nil),
+                     lv->arr_or_nil == 1 && lv->type == TY_POLY);
     }
     if (sc->def_node >= 0) {
       snprintf(where, sizeof where, "ret %s", label);
-      repr_dump_line(c, &ls, where, repr_of_ret(c, sc));
+      repr_dump_line(c, &ls, where, repr_of_ret(c, sc), 0, 0);
     }
   }
   for (int cid = 0; cid < c->nclasses; cid++)
     for (int iv = 0; iv < c->classes[cid].nivars; iv++) {
       snprintf(where, sizeof where, "ivar %s %s", c->classes[cid].name, c->classes[cid].ivars[iv]);
-      repr_dump_line(c, &ls, where, repr_of_ivar(c, cid, iv));
+      Repr r = repr_of_ivar(c, cid, iv);
+      repr_dump_line(c, &ls, where, r, repr_dump_ivar_elem_nil(c, cid, iv, r.elem), 0);
     }
   for (int cid = 0; cid < c->nclasses; cid++)
     for (int cv = 0; cv < c->classes[cid].ncvars; cv++) {
       snprintf(where, sizeof where, "cvar %s %s", c->classes[cid].name, c->classes[cid].cvars[cv]);
-      repr_dump_line(c, &ls, where, repr_of_cvar(c, cid, cv));
+      repr_dump_line(c, &ls, where, repr_of_cvar(c, cid, cv), 0, 0);
     }
   for (int k = 0; k < c->ngvars; k++) {
     snprintf(where, sizeof where, "gvar $%s", c->gvars[k].name);
-    repr_dump_line(c, &ls, where, repr_of_slot(c, &c->gvars[k]));
+    Repr r = repr_of_slot(c, &c->gvars[k]);
+    repr_dump_line(c, &ls, where, r,
+                   repr_elem_nil(r.elem, c->gvars[k].nullable_int_elem & NIE_MARKED, c->gvars[k].obj_elem_may_nil),
+                   c->gvars[k].arr_or_nil == 1 && c->gvars[k].type == TY_POLY);
   }
   for (int k = 0; k < c->nconsts; k++) {
     snprintf(where, sizeof where, "const %s", c->consts[k].name);
-    repr_dump_line(c, &ls, where, repr_of_slot(c, &c->consts[k]));
+    Repr r = repr_of_slot(c, &c->consts[k]);
+    repr_dump_line(c, &ls, where, r,
+                   repr_elem_nil(r.elem, c->consts[k].nullable_int_elem & NIE_MARKED, c->consts[k].obj_elem_may_nil),
+                   c->consts[k].arr_or_nil == 1 && c->consts[k].type == TY_POLY);
   }
   qsort(ls.v, (size_t)ls.n, sizeof *ls.v, repr_line_cmp);
   size_t len = 1;

@@ -23913,7 +23913,7 @@ static int str_mutate_narrowed_poly(Compiler *c, int id, Buf *b, int indent, con
   LocalVar *rlN = rsN ? scope_local(rsN, rnN) : NULL;
   if (!rlN || rlN->type != TY_POLY) return -1;
   int vr = view_push(c, recv, TY_POLY);
-  int vn = view_push_repr(c, recv, VR_NILNARROW, TY_UNKNOWN);
+  int vn = view_push_nilnarrow(c, recv, TY_UNKNOWN);
   /* the call's value is the poly arm's too (a String-typed call made an
      arm hold its boxed answer in a String temp) */
   int vi = view_push(c, id, TY_POLY);

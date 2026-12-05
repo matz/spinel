@@ -54,7 +54,7 @@ grep ': repr-check: conflict:' "$OUT" |
   sort | uniq -c | sort -rn | head -15
 echo "repr-check: $(count conflict) conflicts, $(count view) view, $(count yield-site) yield-site," \
      "$(count transplant) transplant," \
-     "$(count ran-first) ran-first, $(count late-slot) late-slot, $(count literal) literal," \
+     "$(count ran-first) ran-first, $(count handle-route) handle-route, $(count late-slot) late-slot, $(count literal) literal," \
      "$(count text-vs-node) text-vs-node"
 echo "repr-check: top coerce conflict shapes (node kind, from->slot, emitted, predicted):"
 grep ': repr-check: coerce-conflict:' "$OUT" |

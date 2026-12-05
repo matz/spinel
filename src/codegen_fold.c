@@ -7949,6 +7949,14 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
       emit_ctype_h(c, pbt, pbt_h, g_pre);
       buf_printf(g_pre, " lv_%s = SP_STR_TO(lv_%s, %s);\n", p0, p0, es_pr);
     }
+    else if (pblv && oint_kind(pbt) && slot_is_oint(pblv)) {
+      /* a param that holds its nil beside the value (a forwarding block
+         some other call yields nil to): the element read with its nil bit */
+      buf_printf(g_pre, "%s lv_%s = ", oint_ctype(pbt), p0);
+      if (rr.elem == pbt) buf_printf(g_pre, "sp_%sArray_oget(_t%d, _t%d);\n", k, trecv, ti);
+      else if (rr.elem == TY_POLY) buf_printf(g_pre, "%s(%s);\n", oint_unbox(pbt), es_pr);
+      else buf_printf(g_pre, "%s(%s);\n", oint_of(pbt), es_pr);
+    }
     else {
       emit_ctype(c, pbt, g_pre);
       buf_printf(g_pre, " lv_%s = %s;\n", p0, es_pr);

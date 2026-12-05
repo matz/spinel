@@ -24,7 +24,7 @@ typedef enum {
   RK_BOXED      /* an sp_RbVal */
 } ReprKind;
 
-typedef struct {
+typedef struct Repr {
   TyKind ty;              /* the node's or slot's type as inferred */
   TyKind as_ty;           /* the type it is stored as (comp_ntype for a node:
                              the handle under a strbuf mark or demand) */

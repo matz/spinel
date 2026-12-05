@@ -1316,12 +1316,39 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   return r;
 }
 
+static int repr_cache_eligible(const Compiler *c, int node) {
+  return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
+         !sp_yield_site_type_hook && view_depth() == 0 && !imemo_dep_on &&
+         !ivs_in_flight() && comp_ty_edits != 0;
+}
+
+static Repr repr_of_plain_cached(const Compiler *c, int node) {
+  if (!repr_cache_eligible(c, node)) return repr_of_ctx(c, node, repr_ctx_plain());
+  unsigned long ver = comp_ty_edits;
+  if (c->node_repr_ver[node] == ver) {
+    if (g_repr_check) {
+      Repr fresh = repr_of_ctx(c, node, repr_ctx_plain());
+      if (memcmp(&c->node_repr[node], &fresh, sizeof fresh) != 0)
+        fprintf(stderr, "repr-check: conflict: materialized Repr mismatch on node %d (%s)\n",
+                node, nt_type(c->nt, node));
+    }
+    return c->node_repr[node];
+  }
+  Repr r = repr_of_ctx(c, node, repr_ctx_plain());
+  if (comp_ty_edits == ver) {
+    ((Compiler *)c)->node_repr[node] = r;
+    ((Compiler *)c)->node_repr_ver[node] = ver;
+  }
+  return r;
+}
+
 Repr repr_of(const Compiler *c, int node) {
+  if (repr_cg_ctx_is_plain(node)) return repr_of_plain_cached(c, node);
   return repr_of_ctx(c, node, repr_ctx_codegen());
 }
 
 Repr repr_of_static(const Compiler *c, int node) {
-  return repr_of_ctx(c, node, repr_ctx_plain());
+  return repr_of_plain_cached(c, node);
 }
 
 int repr_elem_nil_reach(const Compiler *c, int node) {
@@ -1725,6 +1752,18 @@ static void repr_check_block_params(Compiler *c) {
 
 void repr_seal(Compiler *c) {
   c->repr_sealed = 1;
+  int n = c->nt ? c->nt->count : 0;
+  free(c->node_repr);
+  free(c->node_repr_ver);
+  c->node_repr = NULL;
+  c->node_repr_ver = NULL;
+  c->node_repr_cap = 0;
+  if (n > 0) {
+    c->node_repr = sp_xcalloc((size_t)n, sizeof *c->node_repr);
+    c->node_repr_ver = sp_xcalloc((size_t)n, sizeof *c->node_repr_ver);
+    c->node_repr_cap = n;
+  }
+  if (comp_ty_edits == 0) comp_ty_edits = 1;
   if (g_repr_check) repr_check_block_params(c);
 }
 

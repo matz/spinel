@@ -1,0 +1,101 @@
+[7]
+[7]
+[7]
+[7]
+[7]
+[7]
+nil
+nil
+[7, 3]
+[[7, 8]]
+[[7, 8]]
+[[7, 8]]
+[[7, 8]]
+[[7, 8]]
+[[7, 8]]
+nil
+nil
+[[7, 8], 3]
+[NoMethodError, "undefined method 'keep_if' for an instance of String"]
+[NoMethodError, "undefined method 'select!' for an instance of String"]
+[NoMethodError, "undefined method 'filter!' for an instance of String"]
+[NoMethodError, "undefined method 'reject!' for an instance of String"]
+[NoMethodError, "undefined method 'delete_if' for an instance of String"]
+[NoMethodError, "undefined method 'keep_if' for an instance of String"]
+[NoMethodError, "undefined method 'select!' for an instance of String"]
+[NoMethodError, "undefined method 'reject!' for an instance of String"]
+[NoMethodError, "undefined method 'keep_if' for an instance of String"]
+[NoMethodError, "undefined method 'keep_if' for nil"]
+[NoMethodError, "undefined method 'select!' for nil"]
+[NoMethodError, "undefined method 'filter!' for nil"]
+[NoMethodError, "undefined method 'reject!' for nil"]
+[NoMethodError, "undefined method 'delete_if' for nil"]
+[NoMethodError, "undefined method 'keep_if' for nil"]
+[NoMethodError, "undefined method 'select!' for nil"]
+[NoMethodError, "undefined method 'reject!' for nil"]
+[NoMethodError, "undefined method 'keep_if' for nil"]
+{b: 4}
+{b: 4}
+{b: 4}
+{b: 4}
+{b: 4}
+{b: 4}
+nil
+nil
+{}
+{}
+{}
+{}
+{}
+{}
+nil
+nil
+true
+[[7, 8], 4]
+true
+{b: 4}
+[[7, 8]]
+[[7, 8]]
+nil
+[[7, 8]]
+[[7, 8]]
+[[7, 8]]
+[3]
+[5]
+{b: 4}
+{b: 4}
+{b: 4}
+{b: 4}
+{a: 3, b: 4}
+{a: 3, b: 4}
+{}
+{}
+{}
+{}
+{"k" => 3}
+{"k" => 3}
+[7, 3]
+[]
+[7, 3]
+[7, 3]
+[7]
+[7]
+[[7, 8], 3]
+[]
+[[7, 8], 3]
+[[7, 8], 3]
+[[7, 8]]
+[[7, 8]]
+[NoMethodError, "private method 'select' called for an instance of String"]
+[NoMethodError, "undefined method 'filter' for an instance of String"]
+[NoMethodError, "undefined method 'reject' for an instance of String"]
+[NoMethodError, "private method 'select' called for an instance of String"]
+[NoMethodError, "private method 'select' called for an instance of String"]
+[NoMethodError, "undefined method 'reject' for an instance of String"]
+[NoMethodError, "private method 'select' called for nil"]
+[NoMethodError, "undefined method 'filter' for nil"]
+[NoMethodError, "undefined method 'reject' for nil"]
+[NoMethodError, "private method 'select' called for nil"]
+[NoMethodError, "private method 'select' called for nil"]
+[NoMethodError, "undefined method 'reject' for nil"]
+{a: 3, b: 4}

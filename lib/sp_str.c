@@ -87,11 +87,56 @@ const char *sp_bin_char(unsigned char c) { return sp_hdr_char(c, 1); }
    byte length rather than strstr's C-string scan, which stops at the first NUL
    and diverges from CRuby's byte-based #include?/#index (issue #1778). Returns
    a pointer into `hay`, or NULL. An empty needle matches at the start. */
+/* Multi-byte forward search, kept out-of-line so sp_bytestr stays small enough
+   to inline into callers like sp_str_split_into without spilling callee-saved
+   registers on the 1-byte path. */
+static SP_NOINLINE const char *sp_bytestr_multi(const char *hay, size_t hn, const char *need, size_t nn) {
+  unsigned char first = (unsigned char)need[0];
+  char last = need[nn - 1];
+  const char *p = hay, *limit = hay + (hn - nn + 1);
+  while (p < limit) {
+    if ((unsigned char)*p != first) {
+      if (++p == limit) return NULL;
+      p = memchr(p, first, (size_t)(limit - p));
+      if (!p) return NULL;
+    }
+    if (p[nn - 1] == last && (nn == 2 || memcmp(p + 1, need + 1, nn - 2) == 0))
+      return p;
+    p++;
+  }
+  return NULL;
+}
+
 const char *sp_bytestr(const char *hay, size_t hn, const char *need, size_t nn) {
   if (nn == 0) return hay;
   if (nn > hn) return NULL;
-  for (size_t i = 0; i + nn <= hn; i++)
-    if (hay[i] == need[0] && memcmp(hay + i, need, nn) == 0) return hay + i;
+  if (nn == 1) {
+    unsigned char first = (unsigned char)need[0];
+    size_t head = hn < 16 ? hn : 16;
+    for (size_t i = 0; i < head; i++)
+      if ((unsigned char)hay[i] == first) return hay + i;
+    return hn > 16 ? memchr(hay + 16, first, hn - 16) : NULL;
+  }
+  return sp_bytestr_multi(hay, hn, need, nn);
+}
+
+/* Rightmost byte match. An empty needle matches at the end. */
+static const char *sp_rbytestr(const char *hay, size_t hn, const char *need, size_t nn) {
+  if (nn == 0) return hay + hn;
+  if (nn > hn) return NULL;
+  char first = need[0];
+  if (nn == 1) {
+    for (size_t i = hn; i > 0; i--)
+      if (hay[i - 1] == first) return hay + i - 1;
+    return NULL;
+  }
+  char last = need[nn - 1];
+  for (size_t i = hn - nn + 1; i > 0; i--) {
+    const char *p = hay + i - 1;
+    if (p[0] == first && p[nn - 1] == last &&
+        (nn == 2 || memcmp(p + 1, need + 1, nn - 2) == 0))
+      return p;
+  }
   return NULL;
 }
 int sp_utf8_set_has(const uint32_t*cps,size_t n,uint32_t cp){for(size_t i=0;i<n;i++)if(cps[i]==cp)return 1;return 0;}
@@ -497,7 +542,6 @@ sp_StrArray *sp_str_partition(const char *s, const char *sep) {
   return r;
 }
 /* rpartition: split at the last sep; no match -> ["", "", s]. */
-/* rpartition: split at the last sep; no match -> ["", "", s]. */
 sp_StrArray *sp_str_rpartition(const char *s, const char *sep) {
   if (!s) sp_nil_recv("rpartition");
   if (!sep) sp_raise_cls("TypeError", "wrong argument type nil (expected Regexp)");
@@ -505,9 +549,7 @@ sp_StrArray *sp_str_rpartition(const char *s, const char *sep) {
   sp_StrArray *r = sp_StrArray_new();
   SP_GC_ROOT(r);   /* keep r (and its pushed slices) live across the byteslice allocs */
   sp_int bl = (sp_int)sp_str_byte_len(s), sl = (sp_int)sp_str_byte_len(sep);
-  const char *last = sl == 0 ? s + bl : NULL;   /* an empty sep matches at the end: [s, "", ""] */
-  if (sl > 0) { const char *p = s, *e = s + bl;
-    while (p < e) { const char *f2 = sp_bytestr(p, (size_t)(e - p), sep, (size_t)sl); if (!f2) break; last = f2; p = f2 + 1; } }
+  const char *last = sp_rbytestr(s, (size_t)bl, sep, (size_t)sl);
   if (!last) { sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(sp_str_empty))); sp_StrArray_push_e(r, sp_String_new_shared(sp_str_dup(s))); return r; }
   sp_int pre = (sp_int)(last - s);
   sp_StrArray_push_e(r, sp_String_new_shared(sp_str_byteslice(s, 0, pre)));
@@ -1278,10 +1320,32 @@ sp_int sp_str_index(const char*s,const char*sub){if(!s)sp_nil_recv("index");if(!
 sp_int sp_str_index_from(const char*s,const char*sub,sp_int start){if(!s)sp_nil_recv("index");sp_int cl=sp_str_length(s);if(start<0)start+=cl;if(start<0)return -1;if(start>cl)return -1;size_t boff=sp_str_unit_offset(s,start);const char*f=sp_bytestr(s+boff,sp_str_byte_len(s)-boff,sub,sp_str_byte_len(sub));if(!f)return -1;return start+sp_str_units_between(s,s+boff,f);}
 /* `s.rindex(sub)` -- rightmost occurrence of sub; returns a codepoint
    offset, or -1 if not found. Empty sub matches at the end. */
-sp_int sp_str_rindex(const char*s,const char*sub){if(!s)sp_nil_recv("rindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");size_t sl=sp_str_byte_len(sub);if(sl==0)return sp_str_length(s);size_t hn=sp_str_byte_len(s);const char*end=s+hn;const char*last=NULL;const char*p=s;while(p<end){const char*f=sp_bytestr(p,(size_t)(end-p),sub,sl);if(!f)break;last=f;p=f+1;}if(!last)return -1;return sp_str_units_between(s,s,last);}
+sp_int sp_str_rindex(const char *s, const char *sub) {
+  if (!s) sp_nil_recv("rindex");
+  if (!sub) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  size_t sl = sp_str_byte_len(sub);
+  if (sl == 0) return sp_str_length(s);
+  const char *last = sp_rbytestr(s, sp_str_byte_len(s), sub, sl);
+  return last ? sp_str_units_between(s, s, last) : -1;
+}
 /* `s.rindex(sub, pos)` -- rightmost occurrence at or before codepoint pos.
    Negative pos counts back from the char length; nil on miss. */
-sp_oint sp_str_rindex_from(const char*s,const char*sub,sp_int pos){if(!s)sp_nil_recv("rindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");sp_int cl=sp_str_length(s);if(pos<0)pos=cl+pos;if(pos<0)return sp_oint_nil();size_t sl=sp_str_byte_len(sub);if(sl==0){if(pos>=cl)return sp_oint_of(cl);return sp_oint_of(pos);}size_t hn=sp_str_byte_len(s);const char*end=s+hn;const char*p=s;sp_int best=-1;const char*r=s;sp_int cur_n=0;while(p<end){const char*f=sp_bytestr(p,(size_t)(end-p),sub,sl);if(!f)break;cur_n+=sp_str_units_between(s,r,f);r=f;if(cur_n>pos)break;best=cur_n;p=f+1;}return best<0?sp_oint_nil():sp_oint_of(best);}
+sp_oint sp_str_rindex_from(const char *s, const char *sub, sp_int pos) {
+  if (!s) sp_nil_recv("rindex");
+  if (!sub) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  sp_int cl = sp_str_length(s);
+  if (pos < 0) pos += cl;
+  if (pos < 0) return sp_oint_nil();
+  size_t sl = sp_str_byte_len(sub);
+  if (sl == 0) return sp_oint_of(pos < cl ? pos : cl);
+  size_t hn = sp_str_byte_len(s);
+  if (sl > hn) return sp_oint_nil();
+  size_t boff = pos < cl ? sp_str_unit_offset(s, pos) : hn;
+  /* The offset bounds the start of a match. Leave room for the needle. */
+  size_t limit = boff <= hn - sl ? boff + sl : hn;
+  const char *last = sp_rbytestr(s, limit, sub, sl);
+  return last ? sp_oint_of(sp_str_units_between(s, s, last)) : sp_oint_nil();
+}
 /* byteindex/byterindex: like index/rindex but the result and the start/pos
    arguments are BYTE offsets, not codepoint indices. Byte-oriented throughout
    (sp_bytestr), so no utf8 walk is needed. nil on miss. */
@@ -1291,8 +1355,29 @@ static int sp_str_byte_needle_ok(const char *s, const char *sub) {
 }
 sp_oint sp_str_byteindex(const char*s,const char*sub){if(!s)sp_nil_recv("byteindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();const char*f=sp_bytestr(s,sp_str_byte_len(s),sub,sp_str_byte_len(sub));return f?sp_oint_of((sp_int)(f-s)):sp_oint_nil();}
 sp_oint sp_str_byteindex_from(const char*s,const char*sub,sp_int start){if(!s)sp_nil_recv("byteindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");sp_int bl=(sp_int)sp_str_byte_len(s);if(start<0)start+=bl;if(start<0||start>bl)return sp_oint_nil();sp_str_byte_pos_check(s,bl,start);if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();const char*f=sp_bytestr(s+start,(size_t)(bl-start),sub,sp_str_byte_len(sub));return f?sp_oint_of((sp_int)(f-s)):sp_oint_nil();}
-sp_oint sp_str_byterindex(const char*s,const char*sub){if(!s)sp_nil_recv("byterindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();size_t sl=sp_str_byte_len(sub);size_t hn=sp_str_byte_len(s);if(sl==0)return sp_oint_of((sp_int)hn);const char*end=s+hn;const char*last=NULL;const char*p=s;while(p<end){const char*f=sp_bytestr(p,(size_t)(end-p),sub,sl);if(!f)break;last=f;p=f+1;}return last?sp_oint_of((sp_int)(last-s)):sp_oint_nil();}
-sp_oint sp_str_byterindex_from(const char*s,const char*sub,sp_int pos){if(!s)sp_nil_recv("byterindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");sp_int bl=(sp_int)sp_str_byte_len(s);if(pos<0)pos+=bl;if(pos<0)return sp_oint_nil();if(pos>bl)pos=bl;sp_str_byte_pos_check(s,bl,pos);if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();size_t sl=sp_str_byte_len(sub);if(sl==0)return sp_oint_of(pos);const char*end=s+bl;const char*p=s;sp_int best=-1;while(p<end){const char*f=sp_bytestr(p,(size_t)(end-p),sub,sl);if(!f)break;sp_int off=(sp_int)(f-s);if(off>pos)break;best=off;p=f+1;}return best<0?sp_oint_nil():sp_oint_of(best);}
+sp_oint sp_str_byterindex(const char *s, const char *sub) {
+  if (!s) sp_nil_recv("byterindex");
+  if (!sub) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  if (!sp_str_byte_needle_ok(s, sub)) return sp_oint_nil();
+  const char *last = sp_rbytestr(s, sp_str_byte_len(s), sub, sp_str_byte_len(sub));
+  return last ? sp_oint_of((sp_int)(last - s)) : sp_oint_nil();
+}
+sp_oint sp_str_byterindex_from(const char *s, const char *sub, sp_int pos) {
+  if (!s) sp_nil_recv("byterindex");
+  if (!sub) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  sp_int bl = (sp_int)sp_str_byte_len(s);
+  if (pos < 0) pos += bl;
+  if (pos < 0) return sp_oint_nil();
+  if (pos > bl) pos = bl;
+  sp_str_byte_pos_check(s, bl, pos);
+  if (!sp_str_byte_needle_ok(s, sub)) return sp_oint_nil();
+  size_t sl = sp_str_byte_len(sub);
+  size_t hn = (size_t)bl, boff = (size_t)pos;
+  if (sl > hn) return sp_oint_nil();
+  size_t limit = boff <= hn - sl ? boff + sl : hn;
+  const char *last = sp_rbytestr(s, limit, sub, sl);
+  return last ? sp_oint_of((sp_int)(last - s)) : sp_oint_nil();
+}
 /* start/len are codepoint indices/counts. */
 /* The String a one-byte character c reads as: a BINARY string's own, or the
    shared one-character String, which costs no allocation; NULL for NUL,

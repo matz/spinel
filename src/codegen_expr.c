@@ -2258,8 +2258,8 @@ static void emit_if_arm_value(Compiler *c, int last, TyKind res, int res_o, int 
   if (res_o && oint_kind(res)) buf_puts(g_pre, le.p ? le.p : oint_nil(res));
   else if (boxed) buf_puts(g_pre, le.p ? le.p : "sp_box_nil()");
   else if (emit_arm_text_as_bigint(res, lt, le.p ? le.p : default_value_from_compiler(c, lt), g_pre)) { }
-  /* (one representation: the arm of either face into the temp's, SP_STR_TO) */
-  else if (le.p && one_str_to_open(g_pre, res, "_t%d", tr)) { buf_puts(g_pre, le.p); buf_puts(g_pre, ")"); }
+  /* (one representation: the arm of either face into the bytes result temp) */
+  else if (le.p && ty_is_string(res)) { buf_puts(g_pre, "SP_STR_B("); buf_puts(g_pre, le.p); buf_puts(g_pre, ")"); }
   else buf_puts(g_pre, le.p ? le.p : default_value_from_compiler(c, res));
   buf_puts(g_pre, ";\n");
   free(le.p);
@@ -3283,7 +3283,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     holder_slot_buf(c, &h, &ref);
     /* (one representation: a handle slot takes the new String in its face) */
     if (ct_h && op && sp_streq(op, "+")) {
-      buf_printf(b, "(%s = SP_STR_TO(%s, sp_str_plus(SP_STR_B(%s), ", ref.p, ref.p, ref.p);
+      buf_printf(b, "(%s = SP_STR_HDL(sp_str_plus(SP_STR_B(%s), ", ref.p, ref.p);
       emit_str_expr(c, v, b); buf_puts(b, ")))");
     }
     else if (ct == TY_STRING && op && sp_streq(op, "+")) {
@@ -6894,7 +6894,8 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       int one_to = nlv && (ty_is_string(nlv->type));
       /* (a local that also holds another kind is boxed: the capture, or nil) */
       int boxed = nlv && nlv->type == TY_POLY;
-      if (one_to) buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), rename_local(tnm), reidx);
+      if (one_to) buf_printf(b, "lv_%s = %ssp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm),
+                             str_slot_face_open(repr_of_slot(c, nlv).handle), reidx);
       else if (boxed) buf_printf(b, "lv_%s = sp_box_nullable_str_new(sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
       else buf_printf(b, "lv_%s = sp_re_named_capture(sp_re_pat_%d, ", rename_local(tnm), reidx);
       emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */

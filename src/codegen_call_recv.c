@@ -1242,7 +1242,10 @@ static void emit_merge_blk_param(Compiler *c, int blk, const char *pn, TyKind vt
   }
   else if (lv && lv->type == TY_POLY && vt != TY_POLY) emit_boxed_text(c, vt, text, b);
   /* (one representation: a String key or value into the parameter's face) */
-  else if (lv && one_str_to_open(b, repr_of_slot(c, lv).as_ty, "lv_%s", rename_local(pn))) { buf_puts(b, text); buf_puts(b, ")"); }
+  else if (lv && ty_is_string(repr_of_slot(c, lv).as_ty)) {
+    buf_puts(b, str_slot_face_open(repr_of_slot(c, lv).handle));
+    buf_puts(b, text); buf_puts(b, ")");
+  }
   else buf_puts(b, text);
   buf_puts(b, ";");
 }
@@ -1650,7 +1653,7 @@ static int emit_find_elem_decl(Compiler *c, int block, const char *bp0, const ch
   }
   if (sp_streq(k, "Str") && mlv && repr_of_slot(c, mlv).handle) {
     emit_ctype_h(c, TY_STRING, 1, g_pre);
-    buf_printf(g_pre, " lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d));\n", bp, bp, trecv, ti);
+    buf_printf(g_pre, " lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", bp, trecv, ti);
     return 0;
   }
   emit_ctype(c, et, g_pre);
@@ -2282,7 +2285,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       }
       else if (bp) {
         emit_indent(g_pre, g_indent + 1); emit_ctype_h(c, et, bt_h, g_pre);
-        if (sp_streq(k, "Str")) buf_printf(g_pre, " lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d));\n", bp, bp, trecv, ti);
+        if (sp_streq(k, "Str")) buf_printf(g_pre, " lv_%s = %ssp_StrArray_get_e(_t%d, _t%d));\n", bp, str_slot_face_open(bt_h), trecv, ti);
         else
         buf_printf(g_pre, " lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
       }
@@ -2487,7 +2490,13 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
                  ti, ti, k, trecv, ti);
-      if (bp && sp_streq(k, "Str")) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d));\n", bp, bp, trecv, ti); }
+      if (bp && sp_streq(k, "Str")) {
+        Scope *bsc = comp_scope_of(c, blk);
+        LocalVar *blv = bsc ? scope_local(bsc, block_param_name(c, blk, 0)) : NULL;
+        emit_indent(g_pre, g_indent + 1);
+        buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d));\n", bp,
+                   str_slot_face_open(repr_of_slot(c, blv).handle), trecv, ti);
+      }
       else if (bp && (sp_streq(k, "Int") || sp_streq(k, "Float"))) {
         /* (emit_iter_param_assign: a param that holds its nil beside the
            value reads the element with its nil bit) */
@@ -3757,7 +3766,7 @@ static void emit_bsearch_param(Compiler *c, int block, const char *bp, const cha
     else buf_printf(g_pre, "lv_%s = %s(sp_%sArray_get(_t%d, _t%d));\n", bp, oint_of(lv->type), k, trecv, tmid);
     return;
   }
-  if (sp_streq(k, "Str")) buf_printf(g_pre, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d));\n", bp, bp, trecv, tmid);
+  if (sp_streq(k, "Str")) buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d));\n", bp, str_slot_face_open(repr_of_slot(c, lv).handle), trecv, tmid);
   else
   buf_printf(g_pre, "lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, tmid);
 }
@@ -9783,8 +9792,10 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       }
       else {
         const char *value = sc_m;
+        Scope *sc = comp_scope_of(c, blk);
+        LocalVar *lv = sc ? scope_local(sc, block_param_name(c, blk, 0)) : NULL;
         /* (one representation: the match, an element, into the parameter's face) */
-        buf_printf(g_pre, "lv_%s = SP_STR_TO(lv_%s, %s);\n", p0r, p0r, value);
+        buf_printf(g_pre, "lv_%s = %s%s);\n", p0r, str_slot_face_open(repr_of_slot(c, lv).handle), value);
       }
     }
     /* a `next` continues this C loop: it leaves only the frames and rescue

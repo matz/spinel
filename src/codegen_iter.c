@@ -5533,12 +5533,13 @@ static void emit_row_param_bind(Compiler *c, int block, int pj, const char *k, T
   if (!pn) return;
   const char *rpn = rename_local(pn);
   Scope *sc = comp_scope_of(c, block);
-  LocalVar *lv = sc ? scope_local(sc, rpn) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, pn) : NULL;
+  if (!lv && sc) lv = scope_local(sc, rpn);
   TyKind pt = lv ? lv->type : TY_UNKNOWN;
   Buf val; memset(&val, 0, sizeof val);
-  /* (one representation: a String element into the parameter's face, SP_STR_TO) */
+  /* (one representation: a String element into the parameter's face) */
   if (k && sp_streq(k, "Str") && (ty_is_string(pt)))
-    buf_printf(&val, "SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d + %d))", rpn, ta, ti, pj);
+    buf_printf(&val, "%ssp_StrArray_get_e(_t%d, _t%d + %d))", str_slot_face_open(repr_of_slot(c, lv).handle), ta, ti, pj);
   else
   row_param_value(c, lv, pt, k, rt, ta, ti, pj, &val);
   const char *value = val.p ? val.p : "0";
@@ -5854,9 +5855,12 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     }
     else {
       if (p0) {
+        LocalVar *splv = (csc && p0_orig) ? scope_local(csc, p0_orig) : clv0;
+        if (!splv) splv = clv0;
         emit_indent(b, spIndent);
         /* (one representation: the element into the variable's face) */
-        buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d));\n", p0, p0, tm, ti);
+        buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d));\n", p0,
+                   str_slot_face_open(repr_of_slot(c, splv).handle), tm, ti);
       }
       emit_loop_body(c, body, b, spIndent);
     }
@@ -5942,7 +5946,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
         emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = ", p0);
         /* (a match of the live scan is bytes, an element of the built Array its handle) */
         if (live) emit_strbuf_param_bind(c, sclv, TY_STRING, sc_get, b);
-        else buf_printf(b, "SP_STR_TO(lv_%s, %s)", p0, sc_get_e);
+        else buf_printf(b, "%s%s)", str_slot_face_open(sc_handle), sc_get_e);
         buf_puts(b, ";\n");
       }
       emit_loop_body(c, body, b, bodyIndent);
@@ -6031,7 +6035,8 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
         }
         else {
           emit_indent(b, indent + 1);
-          buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d));\n", p0, p0, ta, ti);
+          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d));\n", p0,
+                     str_slot_face_open(repr_of_slot(c, slv).handle), ta, ti);
           emit_loop_body(c, body, b, indent + 1);
         }
         emit_indent(b, indent); buf_puts(b, "}\n");
@@ -6211,7 +6216,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     else buf_puts(b, ", 0);\n");
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", ta);
     emit_indent(b, indent); buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, ta, ti);
-    emit_indent(b, indent + 1); buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, _t%d->data[_t%d]);\n", p0, p0, ta, ti);
+    { Scope *usc = comp_scope_of(c, block);
+      LocalVar *ulv = usc ? scope_local(usc, p0_orig ? p0_orig : p0) : NULL;
+      emit_indent(b, indent + 1);
+      buf_printf(b, "lv_%s = %s_t%d->data[_t%d]);\n", p0, str_slot_face_open(repr_of_slot(c, ulv).handle), ta, ti); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     return 1;
@@ -6556,9 +6564,13 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
             emit_indent(b, indent + 1);
             int oj = (sp_streq(inner_kk, "Int") || sp_streq(inner_kk, "Float")) && block_param_slot_is_oint(c, block, pj);
             /* an oint slot reads the element with its nil (oget) */
-            /* (one representation: the element into a slot of either face, SP_STR_TO) */
-            if (sp_streq(inner_kk, "Str"))
-              buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, %d));\n", rename_local(pnj), rename_local(pnj), tsub, pj);
+            /* (one representation: the element into the parameter slot's face) */
+            if (sp_streq(inner_kk, "Str")) {
+              Scope *bsc = comp_scope_of(c, block);
+              LocalVar *plvj = bsc ? scope_local(bsc, pnj) : NULL;
+              buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, %d));\n", rename_local(pnj),
+                         str_slot_face_open(repr_of_slot(c, plvj).handle), tsub, pj);
+            }
             else
             buf_printf(b, "lv_%s = sp_%sArray_%s(_t%d, %d);\n",
                        rename_local(pnj), inner_kk, oj ? "oget" : "get", tsub, pj);
@@ -6706,8 +6718,11 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
             if (!pname2) continue;
             emit_indent(b, indent + 1);
             int oj = (sp_streq(inner_k, "Int") || sp_streq(inner_k, "Float")) && block_param_slot_is_oint(c, block, pj);
-            if (sp_streq(inner_k, "Str"))
-              buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, %d));\n", rename_local(pname2), rename_local(pname2), tsub, pj);
+            if (sp_streq(inner_k, "Str")) {
+              LocalVar *plvj = blk_s ? scope_local(blk_s, pname2) : NULL;
+              buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, %d));\n", rename_local(pname2),
+                         str_slot_face_open(repr_of_slot(c, plvj).handle), tsub, pj);
+            }
             else
             buf_printf(b, "lv_%s = sp_%sArray_%s(_t%d, %d);\n",
                        rename_local(pname2), inner_k, oj ? "oget" : "get", tsub, pj);
@@ -6753,11 +6768,13 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       else {
         int o0 = (sp_streq(k, "Int") || sp_streq(k, "Float")) && block_param_slot_is_oint(c, block, 0);
         /* an oint slot reads the element with its nil (oget) */
-        /* (one representation: the element into a slot of either face, SP_STR_TO) */
+        /* (one representation: the element into a slot of either face) */
         if (sp_streq(k, "Str") && hp)
-          buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, (sp_strelem)%s[_t%d]);\n", p0, p0, hd, t);
+          buf_printf(b, "lv_%s = %s(sp_strelem)%s[_t%d]);\n", p0,
+                     str_slot_face_open(repr_of_slot(c, outer ? outer : bp0).handle), hd, t);
         else if (sp_streq(k, "Str")) {
-          buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(", p0, p0);
+          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(", p0,
+                     str_slot_face_open(repr_of_slot(c, outer ? outer : bp0).handle));
           buf_puts(b, rb.p); buf_printf(b, ", _t%d));\n", t);
         }
         else if (hp) buf_printf(b, "lv_%s = %s[_t%d];\n", p0, hd, t);
@@ -6940,9 +6957,13 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       else {
         int o0 = (sp_streq(k, "Int") || sp_streq(k, "Float")) && block_param_slot_is_oint(c, block, 0);
         /* an oint slot reads the element with its nil (oget) */
-        /* (one representation: the element into a slot of either face, SP_STR_TO) */
+        /* (one representation: the element into a slot of either face) */
         if (sp_streq(k, "Str")) {
-          buf_printf(b, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(", p0, p0);
+          Scope *ewsc2 = comp_scope_of(c, block);
+          const char *p0o2 = block_param_name(c, block, 0);
+          LocalVar *ewlv = (ewsc2 && p0o2) ? scope_local(ewsc2, p0o2) : NULL;
+          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(", p0,
+                     str_slot_face_open(repr_of_slot(c, clv_ewi_p0 ? clv_ewi_p0 : ewlv).handle));
           buf_puts(b, rb.p); buf_printf(b, ", _t%d));\n", t);
         }
         else {

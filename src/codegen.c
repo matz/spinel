@@ -18716,7 +18716,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         if (is_fwd && pk < 0) continue;
         buf_printf(b, "%s->iv_%s = ", g_self, iv_c(cls->ivars[a] + 1));
         /* (one representation: a String member is the handle; the value of either face into it) */
-        int one_to = one_str_to_open(b, ivt, "%s->iv_%s", g_self, iv_c(cls->ivars[a] + 1));
+        int one_to = ty_is_string(ivt);
+        if (one_to) buf_puts(b, str_slot_face_open(ivt_h));
         if (is_fwd && roff >= 0) {
           LocalVar *rv = scope_local(s, s->pnames[pk]);
           Buf src; memset(&src, 0, sizeof src); emit_scope_local_ref(c, s, s->pnames[pk], &src);

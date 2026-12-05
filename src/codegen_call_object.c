@@ -1118,8 +1118,11 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             Repr plvr = plv ? repr_of_slot(c, plv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
             if (an >= 0 && pscalar && repr_of(c, an).kind == RK_BOXED)
               emit_unbox_text_h(c, plvr.as_ty, plvr.handle, eb.p ? eb.p : "", g_pre);
-            /* (one representation: the argument of either face into the parameter's, SP_STR_TO) */
-            else if (pdecl && eb.p && one_str_to_open(g_pre, plvr.as_ty, "lv_%s", rename_local(pn))) { buf_puts(g_pre, eb.p); buf_puts(g_pre, ")"); }
+            /* (one representation: the argument of either face into the parameter's) */
+            else if (pdecl && eb.p && ty_is_string(plvr.as_ty)) {
+              buf_puts(g_pre, str_slot_face_open(plvr.handle));
+              buf_puts(g_pre, eb.p); buf_puts(g_pre, ")");
+            }
             else buf_puts(g_pre, eb.p ? eb.p : "0");
             free(eb.p);
           }

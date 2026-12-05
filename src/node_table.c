@@ -1535,7 +1535,13 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
   }
 }
 
+static void node_set_int(NodeTable *nt, int id, const char *key, long long val);
 void nt_node_set_int(NodeTable *nt, int id, const char *key, long long val) {
+  unsigned long e0 = nt->edits;
+  node_set_int(nt, id, key, val);
+  nt->int_edits += nt->edits - e0;
+}
+static void node_set_int(NodeTable *nt, int id, const char *key, long long val) {
   nt_elab_touch(nt, id);
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;

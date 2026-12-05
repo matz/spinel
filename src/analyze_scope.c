@@ -14082,18 +14082,24 @@ static void pivs_local_escapes_build(const NodeTable *nt) {
       pivs_esc_note(nt, b);
     }
 }
-/* Does a read of a local named vn appear where it is handed on? */
+/* Does a read of a local named vn appear where it is handed on? The names
+   are kept while the table has changed only by local reads appended (each
+   an edit per version bump), calls renamed between names pivs_read_root
+   reads alike, and int fields set: the walk reads no int field, and the
+   boxed `[]` re-entry under the name `new` (emit_boxed_class_aref), which
+   renames its call and sets its index_ctor and puts both back, made a walk
+   of the whole table for each `[]` it emitted. */
 static int pivs_local_escapes(Compiler *c, const char *vn) {
   const NodeTable *nt = c->nt;
-  if (g_esc_nt == nt && g_esc_cnt >= 0 && nt_stamp_holds(nt, g_esc_stamp, 0) &&
+  if (g_esc_nt == nt && g_esc_cnt >= 0 && nt_renames_spare(nt, g_esc_stamp, pivs_rv_reads_name) &&
       nt->count >= g_esc_cnt &&
-      nt->edits == g_esc_edits + (unsigned long)(nt->version - g_esc_stamp.version) &&
+      nt->edits - nt->int_edits == g_esc_edits + (unsigned long)(nt->read_version - g_esc_stamp.reads) &&
       nt_appended_only_local_reads(nt, g_esc_cnt)) {
-    g_esc_cnt = nt->count; g_esc_stamp = nt_stamp(nt); g_esc_edits = nt->edits;
+    g_esc_cnt = nt->count; g_esc_stamp = nt_stamp(nt); g_esc_edits = nt->edits - nt->int_edits;
     return anh_find(&g_esc_names, vn) >= 0;
   }
   anh_free(&g_esc_names); memset(&g_esc_names, 0, sizeof g_esc_names);
-  g_esc_nt = nt; g_esc_cnt = nt->count; g_esc_stamp = nt_stamp(nt); g_esc_edits = nt->edits;
+  g_esc_nt = nt; g_esc_cnt = nt->count; g_esc_stamp = nt_stamp(nt); g_esc_edits = nt->edits - nt->int_edits;
   pivs_local_escapes_build(nt);
   return anh_find(&g_esc_names, vn) >= 0;
 }

@@ -593,8 +593,7 @@ module URI
       end
       no_proxy = env["no_proxy"] || env["NO_PROXY"]
       return nil if !no_proxy.nil? && !Generic.use_proxy?(h.to_s, addr, @port, no_proxy)
-      # a copy so URI.parse does not alias the String env holds
-      URI.parse(proxy_uri.dup)
+      URI.parse(proxy_uri)
     end
 
     # false when +no_proxy+ ("example.com,.local:8080,10.0.0.0/8") names

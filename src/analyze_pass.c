@@ -99,7 +99,6 @@ static void wrn_build(Compiler *c) {
   }
 }
 static int recv_has_array_write(Compiler *c, int recv);
-static int getter_exit_ivars(Compiler *c, int mi, const char **names, int max);
 
 /* The class owning the slot an `@x` receiver names. Ivar slots are per-class
    (comp_ivar_index is a flat per-class table, and a subclass interns its own),
@@ -3453,7 +3452,7 @@ static int returns_are_ivars(const NodeTable *nt, int node, const char **names, 
 
 /* The ivars a zero-argument getter can return: its tail and every `return`
    must be one. Returns the count, 0 when some exit is anything else. */
-static int getter_exit_ivars(Compiler *c, int mi, const char **names, int max) {
+int getter_exit_ivars(Compiler *c, int mi, const char **names, int max) {
   const NodeTable *nt = c->nt;
   int body = c->scopes[mi].body;
   const char *tail = exit_ivar_name(nt, stmts_tail(nt, body));

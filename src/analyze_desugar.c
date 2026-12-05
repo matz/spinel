@@ -10206,7 +10206,8 @@ static void dsend_add_name(char ***names, int *n, int *cap, ANameHash *seen, con
    set every descendant's methods, readers, writers and aliases count too. */
 static const char *const object_methods[] = { "to_s", "inspect", "class", "hash", "frozen?", "nil?",
   "==", "!=", "equal?", "eql?", "respond_to?", "is_a?", "kind_of?", "instance_of?", "freeze", "dup",
-  "itself", "object_id", NULL };
+  "itself", "object_id", "instance_variables", "instance_variable_get",
+  "instance_variable_set", "instance_variable_defined?", NULL };
 /* While desugar_dynamic_send runs, each class's names are computed once:
    an untyped receiver's send asks every class, and every such send asked
    again (dsend_receiver_names_uncached walks each class's chain, and the

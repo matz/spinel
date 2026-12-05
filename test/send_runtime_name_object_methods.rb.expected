@@ -1,0 +1,9 @@
+[ArgumentError, "wrong number of arguments (given 4, expected 2)"]
+[:@a]
+1
+7
+7
+true
+false
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+NoMethodError

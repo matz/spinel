@@ -47,6 +47,17 @@ Dir.mktmpdir('spinel-extconf-test-') do |dir|
   assembled = CextExtconf.recipe(makefile)
   raise "OBJS's sources were not taken" unless assembled.fetch('sources') == [File.join(dir, 'sample.c'), File.join(dir, 'x86.S')]
   File.write(makefile, File.read(makefile).sub("SRCS = sample.c unlisted.c sample.c x86.c\nOBJS = sample.o x86.o", 'SRCS = sample.c'))
+  # A Makefile written on Windows ends its lines in CRLF: a backslash-CRLF
+  # continues the line, and a newline after an even run of backslashes ends
+  # it (ESCAPED's value is `a\\`), so OBJS stays an assignment of its own.
+  plain = File.read(makefile)
+  crlf = plain.sub('CPPFLAGS = -DEXAMPLE=7') { "CPPFLAGS = -DEXAMPLE=7 \\\n  -DCONTINUED=1" }
+              .sub('SRCS = sample.c') { "SRCS = sample.c unlisted.c\nESCAPED = a\\\\\nOBJS = sample.o" }
+  File.binwrite(makefile, crlf.gsub(/\r?\n/, "\r\n"))
+  windows = CextExtconf.recipe(makefile)
+  raise 'a backslash-CRLF continuation was not joined' unless windows.fetch('cflags').include?('-DCONTINUED=1') && windows.fetch('cflags').include?('-DEXAMPLE=7')
+  raise 'a newline after an escaped backslash was joined' unless windows.fetch('sources') == [File.join(dir, 'sample.c')]
+  File.write(makefile, plain)
   CextRecord.validate_flags(recipe.fetch('cflags'))
   File.write(makefile, File.read(makefile).sub('-Wall', '-include custom.h'))
   begin

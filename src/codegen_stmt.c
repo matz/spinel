@@ -4088,7 +4088,7 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
         char uv[256], key[512]; snprintf(uv, sizeof uv, "sp_unbox_class(%s)", tmp);
         class_value_key(c, -1, uv, key, sizeof key);
         for (int k = 0; k < c->nclasses; k++)
-          if (comp_class_singleton_has_module(c, k, cid)) {
+          if (cplan_class_singleton_has_module(c, k, cid)) {
             if (!any) buf_printf(b, " || (%s.tag == SP_TAG_CLASS && (", tmp);
             buf_printf(b, "%s(%s == %d", any ? " || " : "", key, k);
             emit_extend_guard_cond(c, k, cid, b);
@@ -14462,6 +14462,7 @@ static void emit_class_presence_store(Compiler *c, int id, Buf *b, int indent) {
    arguments are constant reads that run where the call stands: an autoload's
    file loads there. */
 static void emit_mixin_arg_reads(Compiler *c, int id, Buf *b, int indent) {
+  if (elab_body_extend_guarded(c, id)) return;
   int argc = 0;
   const int *av = c->nautoloads && is_mixin_call(nt_str(c->nt, id, "name")) ? call_args(c->nt, id, &argc) : NULL;
   for (int i = 0; av && i < argc; i++)
@@ -14553,6 +14554,17 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   emit_trace_node(c, id, 's');
 #endif
   if (g_repr_check) repr_check_ask(c, id);
+  /* Evaluate constant arguments of a guarded method-body `extend` before any
+     of its activation cells are written (and even if the cell write itself is
+     dropped), so an uninitialized constant raises NameError without activating
+     the extension. */
+  { int be_call = (int)nt_int(c->nt, id, "body_extend_const_check", 0) - 1;
+    if (be_call >= 0 && elab_body_extend_guarded(c, be_call)) {
+      int argc = 0;
+      const int *av = nt_call_args(c->nt, be_call, &argc);
+      for (int i = 0; av && i < argc; i++)
+        if (emit_const_read_stmt(c, av[i], b, indent)) buf_puts(b, "\n");
+    } }
   /* a version cell no emitted code reads is not written (ver_cells_settle) */
   if (cplan_cell_write_dropped(c, id)) return;
   /* a self-receiver definer (or its event hook) in an inherited class method acts only on the receiving class */

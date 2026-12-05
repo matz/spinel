@@ -24507,7 +24507,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         for (ge = g + 1; ge < nmx && mx[ge].node == mx[g].node; ge++) {}
         int prep = mx[g].kind == LR_PREPEND;
         int cell = mx[g].cond || mx[g].may || !mx[g].applied ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
-        if (mx[g].kind == LR_EXTEND && mx[g].body > 0 && cell) { any_ext_guard = 1; continue; }
+        if ((mx[g].kind == LR_EXTEND || mx[g].kind == LR_SG_PREPEND) && cell) { any_ext_guard = 1; continue; }
         if ((!prep && mx[g].kind != LR_INCLUDE) || (mx[g].cond && !cell)) continue;
         int **tgt_mods = prep ? cls_preps : cls_incs;
         int  *tgt_n    = prep ? cls_npreps : cls_nincs;
@@ -24900,16 +24900,16 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        are spliced in here at the end, and only when the program calls
        sp_poly_is_a: most programs that extend a module never do. */
     { int any_ext = 0;
-      for (int k = 0; k < c->nclasses && !any_ext; k++) if (comp_class_extends_any(c, k)) any_ext = 1;
+      for (int k = 0; k < c->nclasses && !any_ext; k++) if (cplan_class_extends_any(c, k)) any_ext = 1;
       if (any_ext) {
         Buf eb; memset(&eb, 0, sizeof eb);
         buf_puts(&eb, "  if (obj.tag == SP_TAG_CLASS) switch ("); emit_class_value_key(c, -1, "sp_unbox_class(obj)", &eb); buf_puts(&eb, ") {\n");
         for (int k = 0; k < c->nclasses; k++) {
-          if (!comp_class_extends_any(c, k)) continue;
+          if (!cplan_class_extends_any(c, k)) continue;
           buf_printf(&eb, "  case %d: if (", k);
           int any = 0;
           for (int m = 0; m < c->nclasses; m++)
-            if (comp_class_is_module(c, &c->classes[m]) && comp_class_singleton_has_module(c, k, m)) {
+            if (comp_class_is_module(c, &c->classes[m]) && cplan_class_singleton_has_module(c, k, m)) {
               buf_printf(&eb, "%s(klass.cls_id == %d", any ? " || " : "", m);
               emit_extend_guard_cond(c, k, m, &eb);
               buf_puts(&eb, ")");

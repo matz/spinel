@@ -2473,6 +2473,11 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
    `mod === ci` holds at run time, and returns the exact total count `n`
    (which may exceed `cap`). */
 int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap);
+/* Does class `ci` (or a superclass) statically or conditionally extend module
+   `mod` (including via a guarded conditional non-body `extend` / singleton
+   `prepend` whose runtime cell `cplan_extend_guard_cells` returns)? */
+int cplan_class_singleton_has_module(Compiler *c, int ci, int mod);
+int cplan_class_extends_any(Compiler *c, int ci);
 /* Whether an implied callback has a live definition in its version entry.
    The caller supplies its own fallback when there is no definition. */
 int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *out);

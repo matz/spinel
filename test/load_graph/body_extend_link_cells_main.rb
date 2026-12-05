@@ -453,3 +453,58 @@ p [:uncond_cap, CapE.e9, CapE.is_a?(E1), CapE.is_a?(E8), CapE.is_a?(E9)]
 p [:sg_prep_before, SgPrepHost.is_a?(SgPrepMarker)]
 SgPrepHost.arm
 p [:sg_prep_after, SgPrepHost.is_a?(SgPrepMarker)]
+
+class LateHost
+  def self.arm_late
+    extend LateExtMod
+    :ok
+  end
+end
+begin
+  p [:late_unexpected, LateHost.arm_late]
+rescue NameError => e
+  p [:late_rescued, e.class]
+end
+module LateExtMod
+  def ping
+    :late_pong
+  end
+end
+p [:late_after_decl, LateHost.respond_to?(:ping), LateHost.is_a?(LateExtMod)]
+p [:late_arm, LateHost.arm_late]
+p [:late_after_arm, LateHost.respond_to?(:ping), LateHost.ping, LateHost.is_a?(LateExtMod)]
+
+class AfterInitHost
+  def self.arm_after
+    extend AfterInitMod
+    :after_ok
+  end
+end
+module AfterInitMod
+  def pong
+    :after_pong
+  end
+end
+p [:after_init_before, AfterInitHost.respond_to?(:pong), AfterInitHost.is_a?(AfterInitMod)]
+p [:after_init_arm, AfterInitHost.arm_after]
+p [:after_init_after, AfterInitHost.pong, AfterInitHost.is_a?(AfterInitMod)]
+
+module CondAncMarker; end
+class CondAncParentTaken
+  extend CondAncMarker if ARGV.length == 0
+end
+class CondAncChildTaken < CondAncParentTaken
+  def self.arm; extend CondAncMarker; nil; end
+end
+class CondAncParentSkipped
+  extend CondAncMarker if ARGV.length > 0
+end
+class CondAncChildSkipped < CondAncParentSkipped
+  def self.arm; extend CondAncMarker; nil; end
+end
+p [:cond_anc_before, CondAncParentTaken.is_a?(CondAncMarker), CondAncChildTaken.is_a?(CondAncMarker),
+   CondAncParentSkipped.is_a?(CondAncMarker), CondAncChildSkipped.is_a?(CondAncMarker)]
+CondAncChildTaken.arm
+CondAncChildSkipped.arm
+p [:cond_anc_after, CondAncParentTaken.is_a?(CondAncMarker), CondAncChildTaken.is_a?(CondAncMarker),
+   CondAncParentSkipped.is_a?(CondAncMarker), CondAncChildSkipped.is_a?(CondAncMarker)]

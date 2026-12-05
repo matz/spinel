@@ -13599,6 +13599,28 @@ int call_in_def_body(const NodeTable *nt, int id) {
   return 0;
 }
 static int cplan_definer_value_used(Compiler *c, int id);
+static int body_extend_const_ref_ready(Compiler *c, int ref, int depth) {
+  if (ref < 0 || depth > 32) return 0;
+  NodeKind k = nt_kind(c->nt, ref);
+  if (!nt_is_const_ref_kind(k)) return 0;
+  if (k == NK_ConstantPathNode) {
+    int par = nt_ref(c->nt, ref, "parent");
+    if (par >= 0 && !body_extend_const_ref_ready(c, par, depth + 1)) return 0;
+  }
+  LocalVar *lv = comp_const_at(c, ref);
+  if (lv && lv->const_early && !const_has_flag(lv)) {
+    ConstReadEffect ce = an_const_read_effect(c, ref);
+    if (!ce.class_presence && !ce.autoload) return 0;
+  }
+  return 1;
+}
+static int body_extend_consts_ready(Compiler *c, int id) {
+  int ac = 0;
+  const int *av = nt_call_args(c->nt, id, &ac);
+  for (int i = 0; av && i < ac; i++)
+    if (!body_extend_const_ref_ready(c, av[i], 0)) return 0;
+  return ac > 0;
+}
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -13748,8 +13770,10 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     if (elab_body_call_version(c, id, &rc, &rsg) >= 0) hit = -1;
   }
   /* a method-body `extend` / `self.extend` lowered via class-side link cells
-     when its return value is unused */
-  if (hit >= 0 && is_extend_name(name) && elab_body_extend_guarded(c, id) && !cplan_definer_value_used(c, id)) hit = -1;
+     when its return value is unused and every early constant argument has a
+     runtime presence guard */
+  if (hit >= 0 && is_extend_name(name) && elab_body_extend_guarded(c, id) &&
+      !cplan_definer_value_used(c, id) && body_extend_consts_ready(c, id)) hit = -1;
 
   /* The receiver's constant name, for the limits that are keyed on it. */
   NodeKind rty_k = nt_kind(nt, recv);
@@ -18708,6 +18732,7 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
         n++;
         continue;
       }
+      if (mx[i].node >= 0 && nt_int(c->nt, mx[i].node, "body_extend_declined", 0)) continue;
       int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
       if (!cell || cell > c->n_prepend_cells) { free(seen); return 0; }
       if (seen[cell]) continue;
@@ -18718,6 +18743,35 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap) {
   }
   free(seen);
   return n;
+}
+int cplan_class_singleton_has_module(Compiler *c, int ci, int mod) {
+  return comp_class_singleton_has_module(c, ci, mod) ||
+         cplan_extend_guard_cells(c, ci, mod, NULL, 0) > 0;
+}
+int cplan_class_extends_any(Compiler *c, int ci) {
+  if (comp_class_extends_any(c, ci)) return 1;
+  if (!c->n_prepend_cells || ci < 0 || ci >= c->nclasses) return 0;
+  int chain[68], nc = 0, seen_obj = 0, seen_bo = 0;
+  int obj_ci = comp_core_class(c, CORE_OBJECT), bo_ci = comp_core_class(c, CORE_BASIC_OBJECT);
+  for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
+    chain[nc++] = k;
+    if (k == obj_ci) seen_obj = 1;
+    if (k == bo_ci) seen_bo = 1;
+  }
+  if (!comp_class_is_module(c, &c->classes[ci])) {
+    if (obj_ci >= 0 && !seen_obj && !class_is_blank_slate(c, ci)) chain[nc++] = obj_ci;
+    if (bo_ci >= 0 && !seen_bo) chain[nc++] = bo_ci;
+  }
+  for (int i = 0; i < nc; i++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, chain[i], &nmx);
+    for (int j = 0; j < nmx; j++) {
+      if (mx[j].kind != LR_EXTEND && mx[j].kind != LR_SG_PREPEND) continue;
+      int cell = mx[j].node >= 0 ? (int)nt_int(c->nt, mx[j].node, "mixin_anc_cell", 0) : 0;
+      if (cell > 0 && cell <= c->n_prepend_cells) return 1;
+    }
+  }
+  return 0;
 }
 /* The guard entry of mi, a copy a later prepend puts in front of a method
    (Scope.mixin_guarded), with ar parameters: the same if-chain over the

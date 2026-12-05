@@ -7833,6 +7833,42 @@ static int lr_class_first_open_sure_before(Compiler *c, int cls, int cm) {
       st->may || st->partial || st->bmay || st->fmay || st->fpartial || st->kept) return 0;
   return st->region == sc->region && st < sc;
 }
+/* Is constant reference `ref` (every path segment and any alias binding)
+   unconditionally bound in the same load region strictly ahead of enclosing
+   def `cm`? */
+static int lr_const_ref_sure_before(Compiler *c, int ref, int cm, int depth) {
+  if (ref < 0 || depth > 32) return 0;
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  NodeKind k = nt_kind(nt, ref);
+  if (!nt_is_const_ref_kind(k)) return 0;
+  const char *nm = lr_written_name(nt, ref);
+  if (!nm) return 0;
+  const LrStmt *sc = lr_stmt_of(r, cm);
+  if (!sc || sc->region < 0) return 0;
+  LoadPoint p = elab_point_of(c, cm);
+  if (p.region < 0) return 0;
+  const LrDef *d = NULL;
+  int o = ELAB_NO;
+  if (k == NK_ConstantReadNode && !lr_root_read(nt, ref)) {
+    o = lr_const_at(c, cm, nm, p, &d, LR_KEY_CONST);
+  } else {
+    int par = k == NK_ConstantPathNode ? nt_ref(nt, ref, "parent") : -1;
+    int pc = LR_MAIN;
+    if (par >= 0) {
+      if (!lr_const_ref_sure_before(c, par, cm, depth + 1)) return 0;
+      pc = lr_body_const(c, par, r->at[cm], 1);
+      if (pc < 0) pc = const_node_class_index(c, par);
+      if (pc < LR_MAIN) return 0;
+    }
+    o = lr_const_in(c, pc, nm, p, 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
+  }
+  if (o != ELAB_YES || !d || d->node < 0 || d->may || d->unplaced) return 0;
+  const LrStmt *st = lr_stmt_of(r, d->node);
+  if (!st || st->region != sc->region || st >= sc ||
+      st->may || st->partial || st->bmay || st->fmay || st->fpartial || st->kept) return 0;
+  return 1;
+}
 /* Method-body `include M` and `prepend M` calls targeting a fixed program
    class (no subclasses, constant program-module arguments, no included/
    prepended hook) — either receiverless / `self.` in a class method, explicit
@@ -7865,7 +7901,8 @@ static void lr_body_mixins(Compiler *c) {
       if (cm < 0 || !lr_const_ref_final(c, rv)) continue;
       cls = lr_body_const(c, rv, r->at[id], 1);
       if (cls < 0) cls = const_node_class_index(c, rv);
-      if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm)) continue;
+      if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm) ||
+          !lr_const_ref_sure_before(c, rv, cm, 0)) continue;
     } else if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
       int ce = lr_body_class_eval_call(nt, par, r->n, id);
       if (ce >= 0) {
@@ -7881,7 +7918,8 @@ static void lr_body_mixins(Compiler *c) {
         if (cm < 0) continue;
         cls = lr_body_const(c, ce_rv, r->at[ce], 1);
         if (cls < 0) cls = const_node_class_index(c, ce_rv);
-        if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm)) continue;
+        if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm) ||
+            !lr_const_ref_sure_before(c, ce_rv, cm, 0)) continue;
       } else {
         cm = lr_body_cmethod(nt, par, r->n, id);
         if (cm < 0) continue;
@@ -7922,6 +7960,7 @@ static void lr_body_mixins(Compiler *c) {
       ElabVersion hv[1];
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
           !lr_class_first_open_sure_before(c, mod, cm) ||
+          !lr_const_ref_sure_before(c, av[i], cm, 0) ||
           lr_mod_has_unscoped_members(c, mod) ||
           (lr_named(c, hook) && lr_chain_versions(c, mod, 1, hook, hv, 1) != 0)) { ok = 0; break; }
       mods[i] = mod;

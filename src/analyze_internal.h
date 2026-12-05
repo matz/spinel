@@ -744,7 +744,7 @@ int kwh_lookup(const NodeTable *nt, int kwh, const char *kname); /* codegen_fold
 int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call.c */
 int proc_form_source(Compiler *c, int s);                        /* codegen_util.c */
 int scope_is_shadowed(Compiler *c, int s);                       /* codegen_util.c */
-int str_append_chain(Compiler *c, int recv, int *chain, int *base);  /* codegen_util.c */
+int str_append_chain(Compiler *c, int recv, int **chain, int *base);  /* codegen_util.c */
 int subtree_may_reassign_state(Compiler *c, int id);             /* codegen_call.c */
 int subtree_may_run_proc(Compiler *c, int id);                   /* codegen_call.c */
 /* The type a READ of ivar slot `iv` yields (a shared-mutable string slot

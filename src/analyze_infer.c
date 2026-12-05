@@ -10852,6 +10852,19 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
   if (g_plan_check) an_user_union_record(c, id, recv, rt);
+  /* `r&.m` on a receiver that only ever holds nil answers nil, whatever m
+     answers on another value: a nil local is boxed after the fixpoint
+     (nil_only), and typed by m's builtin arm the call then answered an
+     Integer, which an argument converted as one for a parameter the
+     fixpoint had settled on nil */
+  if (recv >= 0 && nt_safe_nav(nt, id) && nt_ref(nt, id, "block") < 0 &&
+      (rt == TY_NIL || (rt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode))) {
+    if (rt == TY_NIL) return TY_NIL;
+    const char *rn = nt_str(nt, recv, "name");
+    Scope *rs = rn ? comp_scope_of(c, recv) : NULL;
+    LocalVar *rv = rs ? scope_local(rs, rn) : NULL;
+    if (rv && rv->nil_only) return TY_NIL;
+  }
   /* respond_to? on a boxed receiver is the compile-time fold
      (emit_call_body) unless a class that can be the value overrides it
      (respond_to_user_defined: an instantiated class with respond_to? in its

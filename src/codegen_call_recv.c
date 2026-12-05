@@ -16720,7 +16720,15 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
     if (!ok) { free(pre.p); free(val.p); continue; }
     if (narm) buf_puts(&arms, "}\nelse ");
     buf_puts(&arms, "if ");
-    emit_face_kind_test(kind, box, &arms);
+    /* (an Integer Range is Enumerable: with no Range arm of its own in this
+       switch, a call no Range row takes, `partition(x)`, is the Enumerable
+       arm's, its ArgumentError, not the NoMethodError past the arms) */
+    if (kind == PF_ENUM && !(own & PF_RANGE)) {
+      buf_puts(&arms, "(");
+      emit_face_kind_test(kind, box, &arms);
+      buf_printf(&arms, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE))", box, box);
+    }
+    else emit_face_kind_test(kind, box, &arms);
     buf_puts(&arms, " { ");
     if (pre.p) buf_puts(&arms, pre.p);
     if (misfit >= 0) buf_printf(&arms, "%s;", val.p);

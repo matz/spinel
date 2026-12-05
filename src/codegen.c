@@ -9592,6 +9592,16 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     self_is_value = c->classes[encl->class_id].is_value_type;
     self_is_ptr = !self_is_value || (encl->name && sp_streq(encl->name, "initialize"));
   }
+  /* a reopened builtin whose self is its raw value, no pointer (a Range's
+     sp_Range, an Integer's sp_int: emit_method_self_ctype): captured by
+     value, as its signature takes it; no heap reference to scan */
+  char self_raw[48] = "";
+  if (cap_self && !self_boxed && !self_is_value) {
+    Buf st; memset(&st, 0, sizeof st);
+    emit_method_self_ctype(c, encl, &st);
+    if (st.p && st.len > 0 && st.len < sizeof self_raw && st.p[st.len - 1] != '*') snprintf(self_raw, sizeof self_raw, "%s", st.p);
+    free(st.p);
+  }
 
   /* A class method that takes its receiving class as _sp_cls hands it to the
      body in the capture struct too: the body is a function of its own, where
@@ -9603,6 +9613,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     buf_printf(&g_proc_protos, "typedef struct {");
     if (cap_cls) buf_puts(&g_proc_protos, " sp_Class self_cls;");
     if (cap_self && self_boxed) buf_puts(&g_proc_protos, " sp_RbVal self_val;");
+    else if (cap_self && self_raw[0]) buf_printf(&g_proc_protos, " %sself_val;", self_raw);
     else if (cap_self) buf_printf(&g_proc_protos, self_is_value ? " sp_%s self_val;" : " sp_%s *self_ptr;", cap_self_class);
     for (int i = 0; i < ncap; i++) {
       LocalVar *lv = encl ? scope_local(encl, caps.v[i]) : NULL;
@@ -9626,6 +9637,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     buf_printf(&g_proc_protos, "  _fib_cap_%s *_c = (_fib_cap_%s *)p;\n", fid, fid);
     if (cap_self && self_boxed)
       buf_puts(&g_proc_protos, "  sp_mark_rbval(_c->self_val);\n");
+    else if (cap_self && self_raw[0]) { /* (a raw value: nothing to mark) */ }
     else if (cap_self && !self_is_value)
       buf_printf(&g_proc_protos, "  if (_c->self_ptr) sp_gc_mark((void *)_c->self_ptr);\n");
     else if (cap_self && class_needs_scan(&c->classes[encl->class_id]))
@@ -9724,6 +9736,10 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
       const char *svar = sv_self ? sv_self : "self";
       buf_printf(pb, "    sp_RbVal %s = _fc->self_val;\n", svar);
       buf_printf(pb, "    SP_GC_ROOT_RBVAL(%s);\n", svar);
+    }
+    else if (cap_self && self_raw[0]) {
+      const char *svar = sv_self ? sv_self : "self";
+      buf_printf(pb, "    %s%s = _fc->self_val;\n", self_raw, svar);
     }
     else if (cap_self && self_is_value) {
       /* value-type self: a by-value copy; its heap fields stay reachable through
@@ -9980,7 +9996,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     }
     if (cap_self) {
       emit_indent(g_pre, g_indent);
-      if (self_boxed) buf_printf(g_pre, "_t%d->self_val = %s;\n", tc, sv_self ? sv_self : "self");
+      if (self_boxed || self_raw[0]) buf_printf(g_pre, "_t%d->self_val = %s;\n", tc, sv_self ? sv_self : "self");
       else buf_printf(g_pre, self_is_value ? (self_is_ptr ? "_t%d->self_val = *%s;\n"
                                                       : "_t%d->self_val = %s;\n")
                                       : "_t%d->self_ptr = %s;\n",

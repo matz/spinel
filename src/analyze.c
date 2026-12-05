@@ -18903,6 +18903,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
     ClassInfo *cl = &c->classes[ci];
     for (int iv = 0; iv < cl->nivars; iv++) {
       if (!cl->ivar_int_table[iv]) continue;
+      if (cl->computed_ivar_set) { cl->ivar_int_table[iv] = 0; cl->ivar_oa_type[iv] = TY_UNKNOWN; comp_touch_class(cl->idx); continue; }
       TyKind want = cl->ivar_oa_type[iv] != TY_UNKNOWN ? cl->ivar_oa_type[iv] : TY_INT_ARRAY_ARRAY;
       if (cl->ivar_types[iv] != want) ivar_set_type(cl, iv, want);
     }
@@ -18965,7 +18966,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
       if (!pinned && cl->ivar_types[iv] != TY_POLY_ARRAY) continue;
       const char *ivn = cl->ivars[iv];
       if (!ivn || !ivn[0]) continue;
-      if (class_ivar_pinned(cl, ivn)) continue;         /* an --rbs seed owns it */
+      if (class_ivar_pinned(cl, ivn) || cl->computed_ivar_set) continue;         /* an --rbs seed owns it */
       /* this pass makes int tables only; a slot declared `Array[Array[Float]]`
          is narrow_object_arrays' to decide, where the seed is evidence and
          an int row against it is the contradiction reported after the
@@ -21472,6 +21473,9 @@ static int narrow_object_arrays(Compiler *c) {
            array, the evidence decides again (the same reset the locals get) */
         ivar_set_type(cl, iv, TY_POLY_ARRAY); { cl->ivar_int_table[iv] = 0; comp_touch_class(cl->idx); }
       }
+      /* (a computed instance_variable_set can store any value in any field: infer_ivar_types boxes the slot every
+         round, so a pin here and its re-assertion in narrow_int_table_ivars alternated with it forever) */
+      if (cl->computed_ivar_set) { cl->ivar_oa_type[iv] = TY_UNKNOWN; continue; }
       if (cl->ivar_types[iv] != TY_POLY_ARRAY || cl->ivar_int_table[iv]) continue;
       if (class_ivar_pinned(cl, ivn)) continue;
       const char *bare = ivn + 1;

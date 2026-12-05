@@ -23626,8 +23626,6 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
           free(o1.p); free(o2.p);
           if (done) continue;
         }
-        emit_indent(b, indent + held);
-        buf_printf(b, "sp_String_append_bin(%s, ", srefC.p);
         (void)at;
         /* One rule for what a String append does with its argument, shared with
            the value-position emitter. This copy had the typed-Integer half and
@@ -23638,11 +23636,19 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
            really the unresolved-call gate's sp_raise_nomethod(...) poly
            (`s << time_or_nil.strftime(...)`) goes through emit_str_expr, which
            keeps the raise instead of passing the sp_RbVal through raw. */
-        { Buf rt; memset(&rt, 0, sizeof rt);
+        /* (the statements a link puts ahead of itself, a block's
+           `xs.map { ... }.join`, run here, after the links before it, as the
+           operand order has them (#11506), not ahead of the chain) */
+        { Buf rt, op, ab; memset(&rt, 0, sizeof rt); memset(&op, 0, sizeof op); memset(&ab, 0, sizeof ab);
           buf_printf(&rt, "sp_String_cstr(%s)", srefC.p);
-          emit_str_append_arg_immediate(c, arg, rt.p, b);
-          free(rt.p); }
-        buf_puts(b, ");\n");
+          Buf *sv_pre = g_pre;
+          g_pre = &op;
+          emit_str_append_arg_immediate(c, arg, rt.p, &ab);
+          g_pre = sv_pre;
+          if (op.p && op.p[0]) { emit_indent(b, indent + held); buf_drain_to(&op, b); buf_puts(b, "\n"); }
+          emit_indent(b, indent + held);
+          buf_printf(b, "sp_String_append_bin(%s, %s);\n", srefC.p, ab.p ? ab.p : "sp_str_empty");
+          free(rt.p); free(ab.p); }
       }
       free(srefC.p);
       if (held) { emit_indent(b, indent); buf_puts(b, "}\n"); }
@@ -23698,11 +23704,19 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
         emit_indent(b, indent);
         buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", tbC, srefC.p, tbC);
         for (int j = nchain - 1; j >= 0; j--) {
-          emit_indent(b, indent + 1);
-          buf_printf(b, "sp_String_append_bin(_t%d, ", tbC);
+          /* (the statements a link puts ahead of itself, a block's
+             `xs.map { ... }.join`, run here, after the links before it, as
+             the operand order has them (#11506), not ahead of the chain) */
+          Buf op, ab; memset(&op, 0, sizeof op); memset(&ab, 0, sizeof ab);
+          Buf *sv_pre = g_pre;
+          g_pre = &op;
           { char rt[48]; snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tbC);
-            emit_str_append_arg_immediate(c, chain[j], rt, b); }
-          buf_puts(b, ");\n");
+            emit_str_append_arg_immediate(c, chain[j], rt, &ab); }
+          g_pre = sv_pre;
+          if (op.p && op.p[0]) { emit_indent(b, indent + 1); buf_drain_to(&op, b); buf_puts(b, "\n"); }
+          emit_indent(b, indent + 1);
+          buf_printf(b, "sp_String_append_bin(_t%d, %s);\n", tbC, ab.p ? ab.p : "sp_str_empty");
+          free(ab.p);
         }
         emit_indent(b, indent); buf_puts(b, "}\n");
         free(srefC.p); free(chain); return 1;

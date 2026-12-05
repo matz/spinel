@@ -21,3 +21,18 @@ w = +""
 w << w << "end" << w.size.to_s
 puts w.size
 puts w[-6..]
+
+# each link runs in its place: the statements a link puts ahead of itself
+# (a block's `xs.map { ... }.join`) run after the links before it, not
+# ahead of the chain
+xs = [1, 2]
+o = +"o"
+o << (puts "first"; "b") << xs.map { |x| puts "second"; x }.join
+p o
+def tick(v) = (puts "tick #{v}"; v.to_s)
+q = +""
+q << tick(1) << xs.map { |x| puts "map"; x * 2 }.join(",") << tick(2) << "#{tick(3)}!"
+p q
+r = +"r"
+r << (puts "x"; "1") << xs.select { |x| puts "sel"; x > 1 }.join << (puts "y"; "2")
+p r

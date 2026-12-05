@@ -8221,25 +8221,6 @@ static int cvb_name_may_split(const char *nm) {
   if (nmemo < CAP / 2) { memo[h].nm = sp_xstrdup(nm); memo[h].may = (signed char)may; nmemo++; }
   return may;
 }
-/* Is call id what a defined? asks of (its value, through parentheses
-   around one statement)? defined? does not run it: it asks respond_to? of
-   the receiver (desugar_defined_method_call), which a split into arms
-   would hide. */
-static int cvb_defined_value(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  for (int d = comp_kind_first(c, NK_DefinedNode); d >= 0; d = comp_kind_next(c, d)) {
-    if (nt_kind(nt, d) != NK_DefinedNode) continue;
-    int v = nt_ref(nt, d, "value");
-    while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
-      int body = nt_ref(nt, v, "body"), bn = 0;
-      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-      if (bn != 1) break;
-      v = bb[0];
-    }
-    if (v == id) return 1;
-  }
-  return 0;
-}
 /* The call a record builder on a value leaves to the dispatch past its
    Data or Struct arm (desugar_class_value_record_builders), on a Class value
    no class answers: CRuby's NoMethodError for the value, after the
@@ -8282,6 +8263,9 @@ static int cvr_unanswered(Compiler *c, int id, const char *nm) {
 int desugar_class_value_builtin_cmethod(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int bval[32], nb = -1, changed = 0, n0 = nt->count;
+  /* Collect the calls and defined? targets once so cvb_split edits do not
+     rebuild the kind index or load record on every rewrite. */
+  int ncalls = 0, ccalls = 0, *calls = NULL;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cvb_split", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -8296,6 +8280,32 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
        most of this pass */
     if (!cvb_recv_kind(nt_kind(nt, recv)) || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) ||
         !cvb_name_may_split(nm)) continue;
+    SP_VEC_ENSURE(calls, ccalls, ncalls + 1, 64);
+    calls[ncalls++] = id;
+  }
+  if (!ncalls) return changed;
+  int ndef = 0, cdef = 0, *defv = NULL;
+  for (int d = comp_kind_first(c, NK_DefinedNode); d >= 0; d = comp_kind_next(c, d)) {
+    if (nt_kind(nt, d) != NK_DefinedNode) continue;
+    int v = nt_ref(nt, d, "value");
+    while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+      int body = nt_ref(nt, v, "body"), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      if (bn != 1) break;
+      v = bb[0];
+    }
+    if (v >= 0) {
+      SP_VEC_ENSURE(defv, cdef, ndef + 1, 16);
+      defv[ndef++] = v;
+    }
+  }
+  elab_hold(c, 1);
+  for (int ci = 0; ci < ncalls; ci++) {
+    int id = calls[ci];
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cvb_split", 0)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!nm || recv < 0) continue;
     TyKind rty = infer_type(c, recv);
     if (rty != TY_POLY && rty != TY_CLASS) continue;
     if (nb < 0) nb = cvb_value_builtins(c, bval, 32);
@@ -8303,9 +8313,14 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
       int argc; const int *argv = nt_call_args(nt, id, &argc);
       if (!cvb_const_own(nt, nm, argc, argv, rty == TY_POLY)) continue;
     }
-    if (cvb_defined_value(c, id)) continue;
+    int is_def = 0;
+    for (int di = 0; di < ndef; di++) if (defv[di] == id) { is_def = 1; break; }
+    if (is_def) continue;
     if (cvb_split(c, id, nm, bval, nb)) changed = 1;
   }
+  elab_hold(c, 0);
+  free(calls);
+  free(defv);
   return changed;
 }
 
@@ -25472,7 +25487,13 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_ref(nt, id, "arguments", -1);
       nt_node_set_ref(nt, id, "block", -1);
-      if (blk >= 0) { int bc = nt_clone_subtree(nt, blk); if (bc >= 0) nt_node_set_ref(nt, gen, "block", bc); }
+      if (blk >= 0) {
+        int bc = nt_clone_subtree(nt, blk);
+        if (bc >= 0) nt_node_set_ref(nt, gen, "block", bc);
+        /* Detaching/moving blk off id leaves PX_BLOCK_PARAM entries pointing
+           at the old call node; drop the held index so later queries rebuild. */
+        c->an.pivs_hold_ready = 0;
+      }
       recv_read = genr;
       generic = gen;
       Scope *es2 = comp_scope_of(c, id);
@@ -25530,11 +25551,16 @@ int desugar_builtin_enum_calls(Compiler *c) {
      recv_lacks_enumerable (an_rat_value's write sites) rebuilt the whole
      index, once per call site, every round */
   int hold = c->an.vsite_hold;
+  int phold = c->an.pivs_hold;
   c->an.vsite_hold = 1;
   c->an.vsite_hold_ready = 0;
+  c->an.pivs_hold = 1;
+  c->an.pivs_hold_ready = 0;
   int changed = desugar_builtin_enum_calls_held(c);
   c->an.vsite_hold = hold;
   c->an.vsite_hold_ready = 0;
+  c->an.pivs_hold = phold;
+  c->an.pivs_hold_ready = 0;
   return changed;
 }
 
@@ -35009,15 +35035,24 @@ static int mm_bare_self_may_be(Compiler *c, int id, int cls) {
 }
 int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
   int def = c->scopes[own].def_node;
-  if (def < 0 || elab_body_def(c, def) >= 0 || elab_point_may(c, def) || elab_point_partial(c, def)) return 0;
-  LoadPoint d = elab_point_of(c, def);
-  if (d.region < 0 || !elab_class_live_at(c, cls, 0, d)) return 0;
-  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
-    ElabWindow w;
-    if (mm_bare_self_may_be(c, id, cls) && elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(d, w.from) == PROG_AFTER)
-      return 1;
+  if (def < 0) return 0;
+  int framed = elab_plan_enter(c, def);
+  int res = 0;
+  if (elab_body_def(c, def) < 0 && !elab_point_may(c, def) && !elab_point_partial(c, def)) {
+    LoadPoint d = elab_point_of(c, def);
+    if (d.region >= 0 && elab_class_live_at(c, cls, 0, d)) {
+      for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
+        ElabWindow w;
+        if (!mm_bare_self_may_be(c, id, cls)) continue;
+        int f2 = elab_plan_enter(c, id);
+        int hit = elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(d, w.from) == PROG_AFTER;
+        if (f2) elab_plan_leave(c);
+        if (hit) { res = 1; break; }
+      }
+    }
   }
-  return 0;
+  if (framed) elab_plan_leave(c);
+  return res;
 }
 /* the program's method_missing class k answers with, or -1 (mm_chain) */
 int mm_user(Compiler *c, int id, int k) {

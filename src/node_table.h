@@ -178,6 +178,14 @@ typedef struct {
      of being rebuilt (an_calls_named_first). */
   int low_mark;
   unsigned char low_touched;
+  /* The count SelfOnlyFacts (call_plan.c) last scanned to (sof_mark, set by
+     nt_sof_watch), whether an edit since mutated a CallNode, AliasMethodNode,
+     ArgumentsNode, DefNode, or node kind below it (sof_touched), and the
+     SymbolNode/StringNode ids below it whose value/content changed (sof_lit). */
+  int sof_mark;
+  unsigned char sof_touched;
+  int sof_lit[16];
+  int nsof_lit;
   unsigned char pm_flags_stale;   /* NT_PMF_STALE_* bits: invalidated when a retype occurs without nt->par */
   /* The count the load record's points were last placed over in full
      (elab_mark, set by nt_elab_watch), and whether since then a node below
@@ -796,6 +804,8 @@ int  nt_new_frozen_str_like(NodeTable *nt, int like, const char *s);
 int  nt_appended_only_local_reads(const NodeTable *nt, int from);
 /* Start watching the nodes below the count for edits (low_mark, low_touched). */
 void nt_low_watch(NodeTable *nt);
+/* Start watching the nodes below the count for SelfOnlyFacts (sof_mark). */
+void nt_sof_watch(NodeTable *nt);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Set an array field of a node for a stretch only, its old contents

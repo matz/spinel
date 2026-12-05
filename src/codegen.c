@@ -12703,26 +12703,36 @@ int program_has_arysub(Compiler *c) { return c->has_arysub; }
 /* Does the program reference BasicObject (so a bare BasicObject.new instance
    with SP_BUILTIN_BASIC_OBJECT can exist)? */
 int program_has_basic_object(Compiler *c) {
-  unsigned ver = c->nt->version + 1u;
+  unsigned ver = c->nt->const_ver + 1u;
   if (c->bo_ref_ver == ver) return c->bo_ref;
   c->bo_ref_ver = ver;
   c->bo_ref = 0;
   const NodeTable *nt = c->nt;
-  for (int i = 0; i < nt->count; i++) {
-    NodeKind k = nt_kind(nt, i);
-    if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
-      const char *nm = nt_str(nt, i, "name");
-      if (nm && is_basic_object_name(nm)) { c->bo_ref = 1; break; }
-    }
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, i) {
+    const char *nm = nt_str(nt, i, "name");
+    if (nm && is_basic_object_name(nm)) { c->bo_ref = 1; return 1; }
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, i) {
+    const char *nm = nt_str(nt, i, "name");
+    if (nm && is_basic_object_name(nm)) { c->bo_ref = 1; return 1; }
   }
   return c->bo_ref;
 }
 /* a class of the program's is a blank slate (class X < BasicObject), or
    the program may construct a bare BasicObject.new instance */
 int program_has_blank_slate(Compiler *c) {
+  unsigned ver = c->nt->const_ver + 1u;
+  unsigned shape = comp_class_shape_gen();
+  if (c->bs_ref_ver == ver && c->bs_ref_ncls == c->nclasses && c->bs_ref_shape == shape) return c->bs_ref;
+  int has = 0;
   for (int k = 0; k < c->nclasses; k++)
-    if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k])) return 1;
-  return program_has_basic_object(c);
+    if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k])) { has = 1; break; }
+  if (!has) has = program_has_basic_object(c);
+  c->bs_ref_ver = ver;
+  c->bs_ref_ncls = c->nclasses;
+  c->bs_ref_shape = shape;
+  c->bs_ref = (signed char)has;
+  return has;
 }
 /* The key a switch over the classes of the boxed object _t<tv> takes: its
    cls_id, a sentinel no class matches for anything but an object, and for
@@ -12733,18 +12743,25 @@ void emit_obj_switch_key(Compiler *c, int tv, Buf *b) {
   buf_printf(b, "({ int _sk%d = sp_bsub_cls_of(_t%d); _sk%d >= 0 ? _sk%d : _t%d.tag == SP_TAG_OBJ ? _t%d.cls_id : 0x7fffffff; })",
              tv, tv, tv, tv, tv, tv);
 }
-static int program_has_hashsub(Compiler *c) {
-  for (int k = 0; k < c->nclasses; k++) if (c->classes[k].ary_root > 0 && c->classes[k].ary_hash) return 1;
-  return 0;
+static unsigned char program_bsub_flags(Compiler *c) {
+  if (!c->has_arysub) return 0;
+  unsigned shape = comp_class_shape_gen();
+  if (c->bsub_ncls == c->nclasses + 1 && c->bsub_shape == shape) return c->bsub_flags;
+  unsigned char f = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].ary_root <= 0) continue;
+    if (c->classes[k].ary_hash) f |= 1;
+    if (c->classes[k].ary_str) f |= 2;
+    if (c->classes[k].ary_time) f |= 4;
+  }
+  c->bsub_ncls = c->nclasses + 1;
+  c->bsub_shape = shape;
+  c->bsub_flags = f;
+  return f;
 }
-int program_has_strsub(Compiler *c) {
-  for (int k = 0; k < c->nclasses; k++) if (c->classes[k].ary_root > 0 && c->classes[k].ary_str) return 1;
-  return 0;
-}
-int program_has_timesub(Compiler *c) {
-  for (int k = 0; k < c->nclasses; k++) if (c->classes[k].ary_root > 0 && c->classes[k].ary_time) return 1;
-  return 0;
-}
+static int program_has_hashsub(Compiler *c) { return (program_bsub_flags(c) & 1) != 0; }
+int program_has_strsub(Compiler *c) { return (program_bsub_flags(c) & 2) != 0; }
+int program_has_timesub(Compiler *c) { return (program_bsub_flags(c) & 4) != 0; }
 
 /* Whether the boxed value `v` is an instance of a String subclass that
    answers `name` itself (comp_strsub_own_classes), as a C test; 0 when no

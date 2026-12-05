@@ -1710,8 +1710,15 @@ typedef struct {
                           name, #class, instance_of?: visible_cls_id). */
   int has_arysub;      /* some class is an Array or Hash subclass (ClassInfo.ary_root, #7449) */
   int has_record;      /* some class is a Struct or Data class (register_struct_members) */
-  unsigned bo_ref_ver; /* nt->version when bo_ref was computed (+1; 0 = uncached) */
+  unsigned bo_ref_ver; /* nt->const_ver when bo_ref was computed (+1; 0 = uncached) */
   signed char bo_ref;  /* cached program_has_basic_object answer */
+  unsigned bs_ref_ver; /* cached program_has_blank_slate stamp */
+  int bs_ref_ncls;
+  unsigned bs_ref_shape;
+  signed char bs_ref;
+  int bsub_ncls;       /* cached program_has_{hash,str,time}sub stamp */
+  unsigned bsub_shape;
+  unsigned char bsub_flags;
   unsigned sock_cls_ver; /* 1 once sock_cls is computed (asked once: program_makes_socket_class) */
   signed char sock_cls;  /* cached program_makes_socket_class answer */
   /* the nodes infer_type answered as an Array subclass instance's Array
@@ -1907,6 +1914,7 @@ typedef struct {
   struct SelKey { unsigned index, edit, shape, mixin, table; int nclasses, nscopes; } sel_key;
   /* the whole program's super/alias names self_scope_runs_only_inherited reads, gathered once */
   struct SelfOnlyFacts *self_only;
+  struct AnRatRewriteCache *an_rat_rw;
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
@@ -2200,6 +2208,7 @@ typedef struct {
     int *prm;
     int *ccls;   /* per block body: 0 none, 1 dynamic TY_CLASS, k+2 static Class/Module k */
     unsigned rb_ver;
+    unsigned cls_ver;
     int rb_scan;
     int poly_else;   /* active emit_ie_poly fallback call_id + 1, or 0 */
     int cap;
@@ -2230,6 +2239,8 @@ typedef struct {
     int ivn_entries_hold;
     int vsite_hold;
     int vsite_hold_ready;
+    int pivs_hold;
+    int pivs_hold_ready;
     int inc_did_clone;
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
@@ -3454,6 +3465,7 @@ int allocate_on_own_class(Compiler *c, int id);    /* allocate on the method's o
 int class_ivar_pinned(ClassInfo *ci, const char *name);
 
 void analyze_caches_free(Compiler *c);              /* analyze.c */
+void an_rat_rw_free(Compiler *c);                   /* analyze_infer.c */
 void analyze_infer_caches_free(const Compiler *c);    /* analyze_infer.c */
 void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */

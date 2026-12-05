@@ -1310,7 +1310,7 @@ int elab_plan_enter(Compiler *c, int id) {
   LoadRecord *r = lr_get(c);
   /* (while the registration's walk makes the map there is none to copy:
      the asks read the map as the walk has made it so far) */
-  if (r->walk) return 0;
+  if (r->walk || id < 0) return 0;
   if (!r->plan_made) {
     elab_fresh(c);
     r->plan.st = lr_dup(r->st, sizeof *r->st * (size_t)r->nst); r->plan.nst = r->plan.cst = r->nst;

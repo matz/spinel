@@ -2789,9 +2789,12 @@ static const char *read_key_name(const NodeTable *nt, int read) {
 static int builder_call_of(const NodeTable *nt, int def_node, int *module) {
   int val = nt_ref(nt, def_node, "value"), recv = val >= 0 ? nt_ref(nt, val, "receiver") : -1;
   if (recv < 0 || nt_kind(nt, val) != NK_CallNode || nt_kind(nt, recv) != NK_ConstantReadNode) return -1;
-  const char *rn = read_key_name(nt, recv), *mn = nt_str(nt, val, "name");
+  const char *mn = nt_str(nt, val, "name");
   int blk = nt_ref(nt, val, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  const char *raw = nt_key_name(nt, recv);
+  if (!is_module_new(raw, mn) && !is_class_new(raw, mn)) return -1;
+  const char *rn = read_key_name(nt, recv);
   *module = is_module_new(rn, mn);
   if (!*module && !is_class_new(rn, mn)) return -1;
   if (nt_kind(nt, def_node) == NK_ConstantPathWriteNode && !nt_str(nt, def_node, "ns_defined_before")) return -1;
@@ -2916,9 +2919,10 @@ void class_def_set_body(NodeTable *nt, int def_node, int body) {
    value, a receiver, a superclass, or a call they walked to. */
 int class_def_is_record_call(const NodeTable *nt, int val) {
   if (val < 0 || nt_kind(nt, val) != NK_CallNode) return 0;
+  const char *mn = nt_str(nt, val, "name");
   int vr = nt_ref(nt, val, "receiver");
-  return vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
-         is_record_class_builder(read_key_name(nt, vr), nt_str(nt, val, "name"));
+  if (vr < 0 || nt_kind(nt, vr) != NK_ConstantReadNode || !is_record_class_builder(nt_key_name(nt, vr), mn)) return 0;
+  return is_record_class_builder(read_key_name(nt, vr), mn);
 }
 
 /* The `Struct.new(...)` / `Data.define(...)` call a constant or local write
@@ -13083,6 +13087,7 @@ static void pivs_rv_build(Compiler *c, PivsFacts *f);
 static PivsFacts *pivs_ix_ready(Compiler *c) {
   const NodeTable *nt = c->nt;
   PivsFacts *f = pivs_facts(c);
+  if (c->an.pivs_hold && c->an.pivs_hold_ready && f->ix_nt == nt && f->ix_count >= 0) return f;
   /* A local variable read appended or a call renamed since is none of the
      lists' nodes, and a list's node is below the count it was built at; the
      call indexes read the calls' names, so a rename rebuilds them alone. */
@@ -13134,6 +13139,7 @@ static PivsFacts *pivs_ix_ready(Compiler *c) {
     }
     pivs_rv_build(c, f);
   }
+  if (c->an.pivs_hold) c->an.pivs_hold_ready = 1;
   return f;
 }
 /* The first node of list q named nm (then f->next), in node order */

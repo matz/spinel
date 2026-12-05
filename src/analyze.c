@@ -3802,7 +3802,7 @@ void mark_ie_subtree(Compiler *c, int node, int cls) {
   if (ty_k == NK_NONE) return;
   /* a nested def/class starts a fresh self; don't bleed the rebind into it */
   if (nt_is_class_mod_def_kind(ty_k)) return;
-  if (c->ie_map.cls[node] != cls) { c->ie_map.cls[node] = cls; comp_touch_node(c, node); }
+  if (c->ie_map.cls[node] != cls) { c->ie_map.cls[node] = cls; c->ie_map.cls_ver++; comp_touch_node(c, node); }
   /* ... nor into the block a nested instance_eval/exec runs on a receiver
      of its own, a `&` proc's too: that call marks it (build_ie_map) */
   int nr = nt_num_refs(c->nt, node);
@@ -5451,8 +5451,9 @@ static int ie_trace_local(Compiler *c, int x, int *out, int cap, int depth) {
   const char *ln = nt_str(nt, x, "name");
   const Scope *s = comp_scope_of(c, x);
   if (!ln || !s) return -1;
+  int si = (int)(s - c->scopes);
   int w = -1;
-  for (int id = 0; id < nt->count; id++) {
+  for (int id = comp_lvw_first_sc(c, si, ln); id >= 0; id = comp_lvw_next_sc(c, id)) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_lvar_write_kind(k)) continue;
     if (!sp_streq(nt_str(nt, id, "name"), ln) || comp_scope_of(c, id) != s) continue;
@@ -5465,8 +5466,9 @@ static int ie_trace_local(Compiler *c, int x, int *out, int cap, int depth) {
   /* a parameter: a method's required positional one, before any optional or rest */
   if (pi < 0 || s->def_node < 0 || !s->name || s->class_id < 0 || pi >= s->nrequired || s->rest_idx >= 0 ||
       (s->pdefault && s->pdefault[pi] >= 0)) return -1;
-  int si = (int)(s - c->scopes), total = 0, any = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+  int total = 0, any = 0;
+  for (int call = an_calls_named_first(c, s->name); call >= 0; call = an_calls_named_next(call)) {
+    if (nt_kind(nt, call) != NK_CallNode) continue;
     const char *cn = nt_str(nt, call, "name");
     if (!cn || !sp_streq(cn, s->name)) continue;
     /* (a call that may reach the method: receiverless or on self in a
@@ -6243,7 +6245,7 @@ void build_ie_map(Compiler *c) {
   if (!ie_program_has_eval(c)) {
     int had = 0;
     for (int i = 0; i < c->ie_map.cap; i++) {
-      if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; comp_touch_node(c, i); had = 1; }
+      if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; c->ie_map.cls_ver++; comp_touch_node(c, i); had = 1; }
       if (c->ie_map.nonobj[i]) { c->ie_map.nonobj[i] = 0; comp_touch_node(c, i); had = 1; }
       if (c->ie_map.pending[i]) { c->ie_map.pending[i] = 0; comp_touch_node(c, i); had = 1; }
       c->ie_map.own[i] = -1;
@@ -6279,7 +6281,7 @@ void build_ie_map(Compiler *c) {
     c->ie_map.own[i] = -1;
     ccls_old[i] = c->ie_map.ccls[i];
     c->ie_map.ccls[i] = 0;
-    if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; comp_touch_node(c, i); }
+    if (c->ie_map.cls[i] != -1) { c->ie_map.cls[i] = -1; c->ie_map.cls_ver++; comp_touch_node(c, i); }
   }
   ie_param_n = 0;
   int dfr_n = 0;
@@ -6512,7 +6514,7 @@ void ie_body_restore(Compiler *c, int *snap) {
   for (int i = 0; i < n; i++) {
     /* (a node past the arrays was kept as unset and has no slot to put back) */
     if (comp_node_in(c, i)) comp_set_ntype(c, i, (TyKind)snap[1 + i]);
-    if (c->ie_map.cls[i] != snap[1 + n + i]) { c->ie_map.cls[i] = snap[1 + n + i]; comp_touch_node(c, i); }
+    if (c->ie_map.cls[i] != snap[1 + n + i]) { c->ie_map.cls[i] = snap[1 + n + i]; c->ie_map.cls_ver++; comp_touch_node(c, i); }
   }
   free(snap);
 }
@@ -12964,11 +12966,24 @@ static int desugar_str_range_methods(Compiler *c) {
     /* step / % walk the members by stride: their own arm answers, the block
        form's too when the stride is an Integer (see below, #3671). */
     "step", "%", NULL };
+  int has_range_reopen = comp_core_class(c, CORE_RANGE) >= 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
+    NodeKind rk = nt_kind(nt, recv);
+    if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+        rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+        rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+        rk == NK_LambdaNode) continue;
+    if (rk == NK_SelfNode && !has_range_reopen) continue;
+    if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
+      Scope *sc = comp_scope_of(c, recv);
+      const char *ln = nt_str(nt, recv, "name");
+      LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+      if (lv && lv->type != TY_STR_RANGE && lv->type != TY_UNKNOWN && lv->type != TY_POLY) continue;
+    }
     if (infer_type(c, recv) != TY_STR_RANGE) continue;
     /* a program's Enumerable method that Range does not define itself runs
        with the RANGE as self, as it does for an Integer Range. For a String

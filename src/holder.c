@@ -91,6 +91,18 @@ void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *
   if (!g_holder_bare) out->r = repr_of_holder(c, out);
 }
 
+int holder_const(const Compiler *c, int node, const char *key, HolderRef *out) {
+  memset(out, 0, sizeof *out);
+  out->cid = out->idx = -1;
+  out->kind = HK_CONST;
+  out->node = node;
+  out->name = key;
+  out->lv = key ? comp_const((Compiler *)c, key) : NULL;
+  if (!out->lv) return 0;
+  if (!g_holder_bare) out->r = repr_of_holder(c, out);
+  return 1;
+}
+
 /* Is constant path `id` read off a Class VALUE (`k::BUF`, `pick::BUF`,
    `[A, B].each { |k| k::BUF }`), not off a written constant? prt is its
    parent's type as the caller knows it (repr_of's in the emitters,

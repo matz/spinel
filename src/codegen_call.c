@@ -35664,7 +35664,7 @@ static void gets_sep_arg_texts_impl(Compiler *c, const int *argv, int argc, int 
     if (hb) conv_hold_end(tmp);
     buf_puts(lim, optional ? "sp_poly_gets_olim(" : "sp_poly_gets_lim("); emit_expr(c, gpoly, lim); buf_puts(lim, ")");
   }
-  else if (gsep >= 0) emit_str_expr_sep(c, gsep, sep); else buf_puts(sep, "\"\\n\"");
+  else if (gsep >= 0) emit_str_expr_sep(c, gsep, sep); else buf_puts(sep, "(&(\"\\xff\\n\")[1])");
   if (glim >= 0 && repr_of(c, glim).kind == RK_BOXED) {
     /* a boxed limit: nil is no limit, anything else an Integer argument */
     int tl = ++g_tmp;

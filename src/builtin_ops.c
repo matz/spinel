@@ -4491,6 +4491,8 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_HASH, "detect",           0, 0, 1, { YS_PAIR }, IA_ONE, 0 },
   { BOP_ANY_HASH, "detect",           1, 1, 1, { YS_PAIR }, IA_ONE, IRF_GAP_SHAPE },
   { BOP_ANY_HASH, "find_index",       0, 0, 1, { YS_PAIR }, IA_OTHER, IRF_GAP_SHARE },
+  { BOP_ANY_HASH, "min",              0, 0, 2, { YS_PAIR, YS_PAIR }, IA_ONE, IRF_GAP_SHAPE },
+  { BOP_ANY_HASH, "max",              0, 0, 2, { YS_PAIR, YS_PAIR }, IA_ONE, IRF_GAP_SHAPE },
   { BOP_ANY_HASH, "min_by",           0, 0, 1, { YS_PAIR }, IA_ONE, 0 },
   { BOP_ANY_HASH, "min_by",           1, 1, 1, { YS_PAIR }, IA_SOME, IRF_GAP_SHAPE },
   { BOP_ANY_HASH, "max_by",           0, 0, 1, { YS_PAIR }, IA_ONE, 0 },

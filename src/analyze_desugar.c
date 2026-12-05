@@ -17084,7 +17084,8 @@ static void fwd_wrap_call(Compiler *c, int id, int *stm, int n) {
 static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_int(nt, id, "fwd_ary_arm", 0) || nt_int(nt, id, "fwd_ary_kept", 0)) return 0;
-  if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || iter_row(BOP_ANY_HASH, name, -1, 0)) return 0;
+  /* (min and max have a Hash row only for a forward on a typed Hash: on a boxed receiver they stay the Array's) */
+  if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || (iter_row(BOP_ANY_HASH, name, -1, 0) && !is_minmax_query(name))) return 0;
   int argc = 0;
   const int *av = call_args(nt, id, &argc);
   for (int k = 0; k < argc; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
@@ -17394,7 +17395,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 1;
       pty[0] = TY_INT;
     }
-    else if (rt == TY_POLY && !iter_row(BOP_ANY_HASH, name, -1, 0) &&
+    else if (rt == TY_POLY && (!iter_row(BOP_ANY_HASH, name, -1, 0) || is_minmax_query(name)) &&
              (nt_int(nt, id, "fwd_ary_arm", 0) || !recv_may_reach_program_method(c, id, rt, name)) &&
              (arity = fwd_array_row_yield(c, id, rt, name, anon, pty)) > 0) {
       /* An Array iterator no Hash has (rindex, uniq, bsearch, combination,
@@ -17488,6 +17489,8 @@ int desugar_value_callable_forwards(Compiler *c) {
     int wrap_pair = 0;
     int spread = 0, find_proc_test = 0;   /* spread -1: chosen at run time */
     if (ty_is_hash(rt) && hash_two_value_iter(name)) wrap_pair = 0;
+    /* a comparator's two parameters are two entries, each a [k, v] pair already: neither one key and value nor a pair to wrap */
+    else if (ty_is_hash(rt) && arity == 2 && is_minmax_query(name)) wrap_pair = 0;
     else if (ty_is_hash(rt) && anon) {
       /* a yield hands the pair as one array, which the caller's block
          auto-splats into |k, v| or takes whole as |pair|, as Hash#each does */

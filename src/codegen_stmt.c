@@ -15325,7 +15325,7 @@ static int masgn_slot_boxes(Compiler *c, int id, const int *lefts, int ln, int v
   }
   if (k == NK_InstanceVariableTargetNode) {
     HolderRef h;
-    int ix = masgn_ivar_home(c, lefts[vi], &h) ? comp_ivar_index(&c->classes[h.cid], nm) : -1;
+    int ix = masgn_ivar_home(c, lefts[vi], &h) ? h.idx : -1;
     return ix < 0 || c->classes[h.cid].ivar_types[ix] != vt;
   }
   return 1;
@@ -15439,14 +15439,16 @@ static int masgn_writer_takes_nil(Compiler *c, int tgt) {
   return ix < 0 || ivt == TY_POLY || (oint_kind(ivt) && ivar_has_nilbit(c, wcls, ix));
 }
 static int masgn_index_writer(Compiler *c, TyKind rt, int *cdef, TyKind *kt, int *kt_h);
-/* The class holding class variable `nm` that multiple assignment `id`
-   stores into, in the method or the class body being emitted
-   (holder_cvar_owner); -1 at main's top level, where infer_cvar_types
-   registers no target */
-static int masgn_cvar_class(Compiler *c, int id, const char *nm) {
-  Scope *sc = comp_scope_of(c, id);
-  if (!(sc && sc->class_id >= 0) && g_class_body_id < 0) return -1;
-  return holder_cvar_owner(c, id, nm, g_class_body_id);
+/* Resolve a multiple-assignment target to its HolderRef in the current class
+   body. A class-variable target at main's top level has no home (matching
+   infer_cvar_types, which registers no top-level target). */
+static int masgn_holder(Compiler *c, int id, int tgt, HolderRef *h) {
+  if (!holder_of_node_in(c, tgt, g_class_body_id, h)) return 0;
+  if (h->kind == HK_CVAR) {
+    Scope *sc = comp_scope_of(c, id);
+    if (!(sc && sc->class_id >= 0) && g_class_body_id < 0) return 0;
+  }
+  return 1;
 }
 /* Can the slot a global, class variable, index or call target stores into
    take an element with its nil: a boxed slot, one that holds its nil, an Array
@@ -15455,17 +15457,16 @@ static int masgn_cvar_class(Compiler *c, int id, const char *nm) {
 static int masgn_target_takes_nil(Compiler *c, int id, int tgt) {
   const NodeTable *nt = c->nt;
   NodeKind tk = nt_kind(nt, tgt);
-  const char *nm = nt_str(nt, tgt, "name");
   if (tk == NK_CallTargetNode) return masgn_writer_takes_nil(c, tgt);
-  if (tk == NK_GlobalVariableTargetNode && nm) {
-    const char *gn = comp_resolve_gvar(c, nm + 1);
-    LocalVar *gv = gn ? comp_gvar(c, gn) : NULL;
-    return !gv || gv->type == TY_POLY || gvar_is_oint(c, gv);
+  if (tk == NK_GlobalVariableTargetNode) {
+    HolderRef h;
+    if (!masgn_holder(c, id, tgt, &h)) return 1;
+    return h.lv->type == TY_POLY || gvar_is_oint(c, h.lv);
   }
-  if (tk == NK_ClassVariableTargetNode && nm) {
-    int cid = masgn_cvar_class(c, id, nm);
-    int cx = cid >= 0 ? comp_cvar_index(&c->classes[cid], nm) : -1;
-    return cx < 0 || c->classes[cid].cvar_types[cx] == TY_POLY || cvar_is_oint(c, cid, cx);
+  if (tk == NK_ClassVariableTargetNode) {
+    HolderRef h;
+    if (!masgn_holder(c, id, tgt, &h) || h.idx < 0) return 1;
+    return c->classes[h.cid].cvar_types[h.idx] == TY_POLY || cvar_is_oint(c, h.cid, h.idx);
   }
   if (tk == NK_IndexTargetNode) {
     int recv = nt_ref(nt, tgt, "receiver");
@@ -15618,35 +15619,11 @@ static int masgn_takes_elements_first(Compiler *c, int mw, int src) {
 /* The C slot type of a variable or constant target masgn_store writes, or
    TY_UNKNOWN for a target reached through a receiver. */
 static TyKind masgn_slot_type(Compiler *c, int id, int tgt) {
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, tgt), *nm = nt_str(nt, tgt, "name");
-  NodeKind k = nt_kind(nt, tgt);
-  if (!ty || !nm) return TY_UNKNOWN;
-  if (k == NK_LocalVariableTargetNode) {
-    const LocalVar *lv = scope_local(comp_scope_of(c, tgt), nm);
-    return lv ? lv->type : TY_UNKNOWN;
-  }
-  if (k == NK_GlobalVariableTargetNode) {
-    const char *name = comp_resolve_gvar(c, nm + 1);
-    const LocalVar *gv = name ? comp_gvar(c, name) : NULL;
-    return gv ? gv->type : TY_UNKNOWN;
-  }
-  if (k == NK_InstanceVariableTargetNode) {
-    HolderRef h;
-    if (!masgn_ivar_home(c, tgt, &h)) return TY_UNKNOWN;
-    int ix = comp_ivar_index(&c->classes[h.cid], nm);
-    return ix >= 0 ? c->classes[h.cid].ivar_types[ix] : TY_UNKNOWN;
-  }
-  if (k == NK_ClassVariableTargetNode) {
-    int cid = masgn_cvar_class(c, id, nm);
-    int cx = cid >= 0 ? comp_cvar_index(&c->classes[cid], nm) : -1;
-    return cx >= 0 ? c->classes[cid].cvar_types[cx] : TY_UNKNOWN;
-  }
-  if (nt_is_const_target_kind(k)) {
-    LocalVar *cv = comp_const(c, const_key_at(c, tgt));
-    return cv ? cv->type : TY_UNKNOWN;
-  }
-  return TY_UNKNOWN;
+  HolderRef h;
+  if (!masgn_holder(c, id, tgt, &h)) return TY_UNKNOWN;
+  if (h.kind == HK_IVAR) return h.idx >= 0 ? c->classes[h.cid].ivar_types[h.idx] : TY_UNKNOWN;
+  if (h.kind == HK_CVAR) return h.idx >= 0 ? c->classes[h.cid].cvar_types[h.idx] : TY_UNKNOWN;
+  return h.lv ? h.lv->type : TY_UNKNOWN;
 }
 /* A synthesized attribute writer stores directly into this field. */
 static TyKind masgn_attr_slot_type(Compiler *c, int tgt) {
@@ -15743,36 +15720,9 @@ static int masgn_el_fresh_array(Compiler *c, int mw, int tgt, TyKind vt, int *ba
 /* Whether target tgt writes into a handle-backed String slot (where unboxing
    a boxed sp_RbVal via sp_poly_as_strbuf can allocate a fresh sp_String). */
 static int masgn_slot_is_handle(Compiler *c, int id, int tgt) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, tgt);
-  const char *nm = nt_str(nt, tgt, "name");
-  if (k == NK_CallTargetNode) return repr_ivar_is_handle(masgn_attr_slot_type(c, tgt));
-  if (!nm) return 0;
-  if (k == NK_LocalVariableTargetNode) {
-    const LocalVar *lv = scope_local(comp_scope_of(c, tgt), nm);
-    return lv && repr_of_slot(c, lv).handle;
-  }
-  if (k == NK_GlobalVariableTargetNode) {
-    const char *name = comp_resolve_gvar(c, nm + 1);
-    const LocalVar *gv = name ? comp_gvar(c, name) : NULL;
-    return gv && repr_of_slot(c, gv).handle;
-  }
-  if (k == NK_InstanceVariableTargetNode) {
-    HolderRef h;
-    if (!masgn_ivar_home(c, tgt, &h)) return 0;
-    int ix = comp_ivar_index(&c->classes[h.cid], nm);
-    return ix >= 0 && repr_of_ivar(c, h.cid, ix).handle;
-  }
-  if (k == NK_ClassVariableTargetNode) {
-    int cid = masgn_cvar_class(c, id, nm);
-    int cx = cid >= 0 ? comp_cvar_index(&c->classes[cid], nm) : -1;
-    return cx >= 0 && repr_of_cvar(c, cid, cx).handle;
-  }
-  if (nt_is_const_target_kind(k)) {
-    LocalVar *cv = comp_const(c, const_key_at(c, tgt));
-    return cv && repr_of_slot(c, cv).handle;
-  }
-  return 0;
+  if (nt_kind(c->nt, tgt) == NK_CallTargetNode) return repr_ivar_is_handle(masgn_attr_slot_type(c, tgt));
+  HolderRef h;
+  return masgn_holder(c, id, tgt, &h) && h.r.handle;
 }
 /* Unboxing into an Array, Bignum, or handle-backed String slot can allocate. */
 static int masgn_slot_unbox_allocates(Compiler *c, int id, int tgt) {
@@ -16033,7 +15983,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     if (!masgn_ivar_home(c, tgt, &h)) return 1;
     char lhs[320]; masgn_ivar_lhs(c, &h, lhs, sizeof lhs);
     int cid = h.cid;
-    int ix = comp_ivar_index(&c->classes[cid], nm);
+    int ix = h.idx;
     emit_indent(b, indent);
     buf_printf(b, "%s = ", lhs);
     if (ix >= 0 && ivar_has_nilbit(c, cid, ix)) {
@@ -16059,45 +16009,45 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     return 1;
   }
   if (ty_k == NK_GlobalVariableTargetNode && nm) {
-    const char *gn = comp_resolve_gvar(c, nm + 1);
-    LocalVar *gv = gn ? comp_gvar(c, gn) : NULL;
-    if (!gv) { unsupported(c, id, "multiple assignment global target"); return 1; }
-    Repr gr = repr_of_slot(c, gv);
-    TyKind gvt = gr.as_ty;
+    HolderRef h;
+    if (!masgn_holder(c, id, tgt, &h)) { unsupported(c, id, "multiple assignment global target"); return 1; }
+    LocalVar *gv = h.lv;
+    const char *gn = gv->name;
+    TyKind gvt = h.r.as_ty;
     emit_indent(b, indent);
     buf_printf(b, "gv_%s = ", gn);
     int ow = one_str_to_open(b, gvt, "gv_%s", gn);
     if (gvar_is_oint(c, gv)) masgn_conv_o(c, gv->type, vt, val, b);
-    else masgn_conv_h(c, id, gvt, gr.handle, vt, vt_h, val, b);
+    else masgn_conv_h(c, id, gvt, h.r.handle, vt, vt_h, val, b);
     if (ow) buf_puts(b, ")");
     buf_puts(b, ";\n");
     return 1;
   }
   if (ty_k == NK_ClassVariableTargetNode && nm) {
-    int cid = masgn_cvar_class(c, id, nm);
-    int cx = cid >= 0 ? comp_cvar_index(&c->classes[cid], nm) : -1;
-    if (cx < 0) { unsupported(c, id, "multiple assignment class variable target"); return 1; }
+    HolderRef h;
+    if (!masgn_holder(c, id, tgt, &h) || h.idx < 0) { unsupported(c, id, "multiple assignment class variable target"); return 1; }
+    int cid = h.cid, cx = h.idx;
     TyKind cvt = c->classes[cid].cvar_types[cx];
     emit_indent(b, indent);
     emit_cvar_set_flag(c, cid, nm, 0, b);
     buf_printf(b, "cvar_%s_%s = ", c->classes[cid].name, nm + 2);
     int ow = one_str_to_open(b, cvt, "cvar_%s_%s", c->classes[cid].name, nm + 2);
     if (cvar_is_oint(c, cid, cx)) masgn_conv_o(c, cvt, vt, val, b);
-    else masgn_conv_h(c, id, cvt, repr_cvar_is_handle(cvt), vt, vt_h, val, b);
+    else masgn_conv_h(c, id, cvt, h.r.handle, vt, vt_h, val, b);
     if (ow) buf_puts(b, ")");
     buf_puts(b, ";\n");
     return 1;
   }
   if ((nt_is_const_target_kind(ty_k)) && nm) {
-    nm = const_key_at(c, tgt);
-    LocalVar *cv = comp_const(c, nm);
-    if (!cv) { unsupported(c, id, "multiple assignment constant target"); return 1; }
-    Repr cr = repr_of_slot(c, cv);
-    TyKind cvt = cr.as_ty;
+    HolderRef h;
+    if (!masgn_holder(c, id, tgt, &h)) { unsupported(c, id, "multiple assignment constant target"); return 1; }
+    LocalVar *cv = h.lv;
+    nm = cv->name;
+    TyKind cvt = h.r.as_ty;
     emit_indent(b, indent);
     buf_printf(b, "cst_%s = ", nm);
     int ow = one_str_to_open(b, cvt, "cst_%s", nm);
-    masgn_conv_h(c, id, cvt, cr.handle, vt, vt_h, val, b);
+    masgn_conv_h(c, id, cvt, h.r.handle, vt, vt_h, val, b);
     if (ow) buf_puts(b, ")");
     buf_puts(b, ";\n");
     emit_const_flag_set(cv, nm, b, indent);
@@ -16832,7 +16782,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
       if (lk == NK_InstanceVariableTargetNode && nt_str(nt, lefts[i], "name") &&
           masgn_ivar_home(c, lefts[i], &iv_h)) {
         masgn_ivar_lhs(c, &iv_h, iv_lhs, sizeof iv_lhs);
-        int ix = comp_ivar_index(&c->classes[iv_h.cid], nt_str(nt, lefts[i], "name"));
+        int ix = iv_h.idx;
         TyKind ivt = ix >= 0 ? c->classes[iv_h.cid].ivar_types[ix] : TY_POLY;
         emit_indent(b, indent);
         buf_printf(b, "%s = ", iv_lhs);
@@ -17066,9 +17016,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         const char *ivnm = nt_str(nt, lefts[i], "name");
         emit_indent(b, indent);
         char get_expr[64]; typed_elem_getf(get_expr, sizeof get_expr, st, k, "_t%d, %dLL", tarr, i);
-        TyKind ivt = TY_UNKNOWN;
-        int iv_rt = comp_ivar_index(&c->classes[iv_h.cid], ivnm);
-        if (iv_rt >= 0) ivt = c->classes[iv_h.cid].ivar_types[iv_rt];
+        int iv_rt = iv_h.idx;
+        TyKind ivt = iv_rt >= 0 ? c->classes[iv_h.cid].ivar_types[iv_rt] : TY_UNKNOWN;
         int ivt_h = iv_rt >= 0 && repr_ivar_is_handle(ivt);
         buf_printf(b, "%s = ", iv_lhs);
         /* (the slot keeps its nil: an object's field in its nil bit, a
@@ -17096,15 +17045,15 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         buf_puts(b, ";\n");
       }
       else if (nt_is_const_target_kind(lk)) {
-        const char *cnm_rt = const_key_at(c, lefts[i]);
-        LocalVar *cv_rt = cnm_rt ? comp_const(c, cnm_rt) : NULL;
-        if (!cv_rt) continue;
+        HolderRef ch;
+        if (!masgn_holder(c, id, lefts[i], &ch)) continue;
+        LocalVar *cv_rt = ch.lv;
+        const char *cnm_rt = cv_rt->name;
         emit_indent(b, indent);
         char cgx[80]; typed_elem_getf(cgx, sizeof cgx, st, k, "_t%d, %dLL", tarr, i);
         buf_printf(b, "cst_%s = ", cnm_rt);
         if (sp_streq(k, "Poly") && !ty_is_untyped(cv_rt->type)) {
-          Repr cvr = repr_of_slot(c, cv_rt);
-          emit_unbox_text_h(c, cvr.as_ty, cvr.handle, cgx, b);  /* typed constant from a poly tuple */
+          emit_unbox_text_h(c, ch.r.as_ty, ch.r.handle, cgx, b);  /* typed constant from a poly tuple */
         }
         else
           buf_puts(b, cgx);
@@ -17225,9 +17174,8 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         emit_indent(b, indent);
         char get_expr2[96];
         typed_elem_getf(get_expr2, sizeof get_expr2, st, k, "_t%d, _t%d", tarr, tix);
-        TyKind ivt2 = TY_UNKNOWN;
-        int iv_rt2 = comp_ivar_index(&c->classes[iv_h.cid], ivnm2);
-        if (iv_rt2 >= 0) ivt2 = c->classes[iv_h.cid].ivar_types[iv_rt2];
+        int iv_rt2 = iv_h.idx;
+        TyKind ivt2 = iv_rt2 >= 0 ? c->classes[iv_h.cid].ivar_types[iv_rt2] : TY_UNKNOWN;
         buf_printf(b, "%s = ", iv_lhs);
         if (ivt2 == TY_POLY && elem != TY_POLY) {
           Buf bx2; memset(&bx2, 0, sizeof bx2);
@@ -17349,7 +17297,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
                masgn_ivar_home(c, lefts[i], &iv_h)) {
         masgn_ivar_lhs(c, &iv_h, iv_lhs, sizeof iv_lhs);
         const char *ivnm = nt_str(nt, lefts[i], "name");
-        int iv_rt = comp_ivar_index(&c->classes[iv_h.cid], ivnm);
+        int iv_rt = iv_h.idx;
         if (iv_rt < 0) continue;
         TyKind ivt = c->classes[iv_h.cid].ivar_types[iv_rt];
         emit_indent(b, indent);
@@ -17705,7 +17653,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       HolderRef ish0;
       const char *ivn0 = nt_str(nt, lefts[i], "name");
       if (ivn0 && masgn_ivar_home(c, lefts[i], &ish0)) {
-        int ix0 = comp_ivar_index(&c->classes[ish0.cid], ivn0);
+        int ix0 = ish0.idx;
         TyKind it0 = ix0 >= 0 ? c->classes[ish0.cid].ivar_types[ix0] : TY_UNKNOWN;
         if ((el_empty_arr && ty_is_array(it0)) ||
             (el_empty_hash && ty_is_hash(it0)) || it0 == TY_POLY) elt = it0;
@@ -17911,18 +17859,20 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       if (proc_cell) buf_puts(b, ")");
       buf_puts(b, ";\n");
     }
-    else if ((nt_is_const_target_kind(lk)) &&
-             const_key_at(c, lefts[i]) && comp_const(c, const_key_at(c, lefts[i]))) {
-      const char *cnm_l = const_key_at(c, lefts[i]);
+    else if (nt_is_const_target_kind(lk)) {
+      HolderRef ch;
+      if (!masgn_holder(c, id, lefts[i], &ch)) { unsupported(c, id, "multiple assignment constant target"); continue; }
+      LocalVar *cv_l = ch.lv;
+      const char *cnm_l = cv_l->name;
       TyKind valt = tmpts ? tmpts[i] : repr_of(c, els[i]).as_ty;
       emit_indent(b, indent);
       buf_printf(b, "cst_%s = ", cnm_l);
-      if (comp_const(c, cnm_l)->type == TY_POLY && valt != TY_POLY) emit_boxed_tmp(c, valt, tmps[i], b);
-      else if (one_str_to_open(b, comp_const(c, cnm_l)->type, "cst_%s", cnm_l)) buf_printf(b, "_t%d)", tmps[i]);
+      if (cv_l->type == TY_POLY && valt != TY_POLY) emit_boxed_tmp(c, valt, tmps[i], b);
+      else if (one_str_to_open(b, cv_l->type, "cst_%s", cnm_l)) buf_printf(b, "_t%d)", tmps[i]);
       else buf_printf(b, "_t%d", tmps[i]);
       buf_puts(b, ";\n");
-      emit_const_flag_set(comp_const(c, cnm_l), cnm_l, b, indent);
-      if (comp_const(c, cnm_l)->type == TY_CLASS) emit_const_target_class_name(c, lefts[i], cnm_l, b, indent);
+      emit_const_flag_set(cv_l, cnm_l, b, indent);
+      if (cv_l->type == TY_CLASS) emit_const_target_class_name(c, lefts[i], cnm_l, b, indent);
     }
     else if (lk == NK_InstanceVariableTargetNode) {
       if (masgn_ivar_home(c, lefts[i], &iv_h))
@@ -18014,10 +17964,10 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       else { buf_puts(b, "sp_program_name = sp_program_name_of_poly("); emit_boxed_tmp(c, gvalt, tmps[i], b); buf_puts(b, ");\n"); }
     }
     else if (lk == NK_GlobalVariableTargetNode) {
-      const char *gnm = nt_str(nt, lefts[i], "name");
-      const char *rn2 = gnm ? comp_resolve_gvar(c, gnm + 1) : NULL;
-      LocalVar *gv2 = rn2 ? comp_gvar(c, rn2) : NULL;
-      if (!gv2) { unsupported(c, id, "multiple assignment global target"); continue; }
+      HolderRef gh;
+      if (!masgn_holder(c, id, lefts[i], &gh)) { unsupported(c, id, "multiple assignment global target"); continue; }
+      LocalVar *gv2 = gh.lv;
+      const char *rn2 = gv2->name;
       emit_indent(b, indent);
       buf_printf(b, "gv_%s = ", rn2);
       /* a boxed global (widened under --int-overflow=promote) boxes the
@@ -18132,11 +18082,11 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       else { unsupported(c, id, "multiple assignment index target non-array/hash"); }
     }
     else if (lk == NK_ClassVariableTargetNode) {
+      HolderRef cvh;
       const char *cnm = nt_str(nt, lefts[i], "name");
       if (!cnm || cnm[0] != '@' || cnm[1] != '@') { unsupported(c, id, "multiple assignment class variable target"); continue; }
-      int cv_cid = masgn_cvar_class(c, id, cnm);
-      if (cv_cid < 0) { unsupported(c, id, "multiple assignment class variable target no class"); continue; }
-      int cv_idx = comp_cvar_index(&c->classes[cv_cid], cnm);
+      if (!masgn_holder(c, id, lefts[i], &cvh)) { unsupported(c, id, "multiple assignment class variable target no class"); continue; }
+      int cv_cid = cvh.cid, cv_idx = cvh.idx;
       if (cv_idx < 0) { unsupported(c, id, "multiple assignment class variable target unregistered"); continue; }
       emit_indent(b, indent);
       emit_cvar_set_flag(c, cv_cid, cnm, 0, b);
@@ -20528,9 +20478,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
   }
   if (ty_k == NK_ConstantOrWriteNode || ty_k == NK_ConstantAndWriteNode) {
     int is_or = ty_k == NK_ConstantOrWriteNode;
-    const char *nm = const_key_at(c, id);
-    LocalVar *cv = nm ? comp_const(c, nm) : NULL;
-    if (!cv) return 1;
+    HolderRef ch;
+    if (!holder_of_node_in(c, id, g_class_body_id, &ch)) return 1;
+    LocalVar *cv = ch.lv;
+    const char *nm = cv->name;
     int v = nt_ref(nt, id, "value");
     /* `&&=` reads the constant first: an unset one raises */
     if (!is_or && const_has_flag(cv)) {
@@ -20545,32 +20496,30 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (cv->type == TY_BOOL) {
       emit_indent(b, indent);
       buf_printf(b, "if (%scst_%s) { cst_%s = ", is_or ? "!" : "", nm, nm);
-      Repr cvr = repr_of_slot(c, cv);
-      emit_coerce_h(c, v, cvr.as_ty, cvr.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, "; }\n");
+      emit_coerce_h(c, v, ch.r.as_ty, ch.r.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, "; }\n");
     }
     else if (!is_or || const_has_flag(cv)) {  /* &&= on an always-truthy constant: always assign */
       emit_indent(b, indent);
       /* ||= on one that is not assigned yet assigns */
       if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
       buf_printf(b, "cst_%s = ", nm);
-      Repr cvr = repr_of_slot(c, cv);
-      emit_coerce_h(c, v, cvr.as_ty, cvr.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
+      emit_coerce_h(c, v, ch.r.as_ty, ch.r.handle, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
     }
     /* ||= on an always-truthy constant: no-op */
     emit_const_flag_set(cv, nm, b, indent);
     return 1;
   }
   if (ty_k == NK_GlobalVariableOperatorWriteNode) {
-    const char *nm = nt_str(nt, id, "name");
-    const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
-    LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
-    if (!lv) return 1;
+    HolderRef gh;
+    if (!holder_of_node_in(c, id, g_class_body_id, &gh)) return 1;
+    LocalVar *lv = gh.lv;
+    const char *rn = lv->name;
     const char *op = nt_str(nt, id, "binary_operator");
     int v = nt_ref(nt, id, "value");
     emit_indent(b, indent);
     char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
     /* a global holding the shared handle: `+=` makes a new String */
-    if (repr_of_slot(c, lv).handle && op && is_plus_op(op)) {
+    if (gh.r.handle && op && is_plus_op(op)) {
       buf_printf(b, "gv_%s = ", rn);
       emit_strbuf_ivar_plus(c, v, gref, b);
       buf_puts(b, ";\n");
@@ -20578,24 +20527,23 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (emit_slot_op_assign(c, gref, lv->type, op, v, gvar_is_oint(c, lv), b)) { }
     else {
       buf_printf(b, "gv_%s %s= ", rn, op ? op : "+");
-      Repr lvr = repr_of_slot(c, lv);
-      emit_coerce_h(c, v, lvr.as_ty, lvr.handle, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ";\n");
+      emit_coerce_h(c, v, gh.r.as_ty, gh.r.handle, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ";\n");
     }
     return 1;
   }
   if (ty_k == NK_GlobalVariableOrWriteNode || ty_k == NK_GlobalVariableAndWriteNode) {
     int is_or = ty_k == NK_GlobalVariableOrWriteNode;
-    const char *nm = nt_str(nt, id, "name");
-    const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
-    LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
-    if (!lv) return 1;
+    HolderRef gh;
+    if (!holder_of_node_in(c, id, g_class_body_id, &gh)) return 1;
+    LocalVar *lv = gh.lv;
+    const char *rn = lv->name;
     int v = nt_ref(nt, id, "value");
     /* The slot's own truthiness, not C's: an int-typed global holds nil as
        its oint's flag, so a plain `if (!gv_x)` read a never-assigned global
        as truthy and `$x ||= v` stopped firing once the slot started at nil
        (#4248). This is also closer to Ruby than the zero test it replaces --
        `$x = 0; $x ||= 5` leaves 0, where the C test fired. */
-    if (repr_of_slot(c, lv).handle) {
+    if (gh.r.handle) {
       /* a global holding the shared handle, as an ivar's slot (#6765) */
       char gref[256];
       snprintf(gref, sizeof gref, "gv_%s", rn);

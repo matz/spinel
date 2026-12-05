@@ -13226,7 +13226,15 @@ static void sp_raise_exc(volatile sp_Exception *ve) {
   /* A frozen exception given a backtrace (set_backtrace) is raised as an
      unfrozen copy, which takes the cause, as CRuby raises it; one with no
      backtrace is raised itself and takes none */
-  if (e->backtrace && sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+  if (e->backtrace && sp_gc_is_frozen(e)) {
+    sp_Exception *src = e; SP_GC_ROOT(src);
+    sp_Exception *cp = sp_exc_dup(src); SP_GC_ROOT(cp);
+    /* the ivars kept in a table beside the object (instance_variable_set
+       by a computed name) go with the copy, as sp_exc_exception's do */
+    if (sp_exc_bivar_copy_fn) sp_exc_bivar_copy_fn(src, cp);
+    sp_gc_wb((void *)cp);
+    e = cp;
+  }
   /* Carry the object so a user subclass keeps its ivars across the
      longjmp; sp_raise_cls moves it into the current frame's slot. */
   sp_pending_exc_obj = (void *)e;

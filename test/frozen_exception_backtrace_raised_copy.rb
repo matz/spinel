@@ -52,3 +52,17 @@ Q = MyErr.new.tap { |e| e.set_backtrace([]) }.freeze
 r = begin; raise "z"; rescue; begin; raise Q; rescue MyErr => e; e; end; end
 p [r.class, r.equal?(Q), r.cause&.message, r.message]
 p N.backtrace, B.backtrace
+
+# an ivar set by a computed name is kept beside the object, and the raised
+# copy has it too
+class NoteError < StandardError; end
+note_names = ["@note", "@code"]
+ne = NoteError.new("noted")
+ne.instance_variable_set(note_names[0], "kept")
+ne.set_backtrace(["x:1"])
+ne.freeze
+begin
+  raise ne
+rescue NoteError => r
+  p r.equal?(ne), r.frozen?, r.instance_variable_get(:@note)
+end

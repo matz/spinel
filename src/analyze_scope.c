@@ -10052,6 +10052,13 @@ static void unbound_module_methods_away(Compiler *c) {
     if (sp_streq(nm, "instance_method") || sp_streq(nm, "public_instance_method")) {
       int k = recv >= 0 && (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode)
                 ? const_node_class_index(c, recv) : -1;
+      /* (on self, or bare: in a module's own class method or body, self is
+         the module) */
+      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+        const Scope *es = comp_scope_of(c, id);
+        if (es && es->is_cmethod) k = es->class_id;
+        else if ((!es || !es->name) && c->node_cbody && id < c->node_cap) k = c->node_cbody[id];
+      }
       if (k >= 0 && k < c->nclasses) bound[k] = 1;
       continue;
     }

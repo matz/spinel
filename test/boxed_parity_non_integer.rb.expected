@@ -1,0 +1,8 @@
+"undefined method 'odd?' for an instance of Array"
+"undefined method 'even?' for an instance of Float"
+true
+false
+true
+false
+"undefined method 'odd?' for nil"
+{nm: [[:a, [1]], ["b", 2.5]], true => [[:c, 3]]}

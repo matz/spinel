@@ -1,3 +1,4 @@
+#include <stdlib.h>
 /* codegen_call_method.c -- emit_call_body's arms of Method, UnboundMethod and Proc values.
    Moved from emit_call_body (codegen_call.c) unchanged: each function holds
    a run of its arms, in their order, and answers 1 when one emitted the call
@@ -666,6 +667,35 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
 static void emit_source_path_literal(Buf *b, const char *file) {
   emit_str_literal_n(b, file, strlen(file), 1);
 }
+/* A Proc literal's #source_location path, the string `__FILE__` is in its
+   file (spinel_parse.c's sp_required_file_path): a required file's
+   absolute path, the main program's as given */
+/* A Proc literal's #source_location line: where its block opens, as CRuby
+   has it (`proc(` and `) do` on two lines take the second line; a `->`
+   takes the line of its `{` or `do`) */
+/* Is Proc literal `lit` a Symbol's to_proc: `&:name`, whose block the parse
+   made (sym_proc_block), or `:name.to_proc` and `sym.to_proc`, which lower
+   to a lambda marked stp_arity? CRuby's has no #source_location. */
+int proc_literal_is_symbol(const NodeTable *nt, int lit) {
+  if (lit < 0) return 0;
+  if (nt_int(nt, lit, "stp_arity", 0)) return 1;
+  int blk = nt_kind(nt, lit) == NK_BlockNode ? lit : nt_ref(nt, lit, "block");
+  return blk >= 0 && nt_int(nt, blk, "sym_proc_block", 0);
+}
+int proc_literal_line(const NodeTable *nt, int lit) {
+  if (nt_kind(nt, lit) == NK_LambdaNode)
+    return (int)(nt_int(nt, lit, "node_line", 0) + nt_int(nt, lit, "open_line_delta", 0));
+  int blk = nt_kind(nt, lit) == NK_BlockNode ? lit : nt_ref(nt, lit, "block");
+  return (int)nt_int(nt, blk >= 0 ? blk : lit, "node_line", 0);
+}
+void emit_node_file_as_source(Compiler *c, int node, Buf *b) {
+  int nf = (int)nt_int(c->nt, node, "node_file", 0);
+  const char *fp = nf > 0 ? nt_file_path(c->nt, nf) : NULL;
+  char *abs = fp ? realpath(fp, NULL) : NULL;
+  const char *path = abs ? abs : fp ? fp : c->nt->source_file ? c->nt->source_file : "?";
+  emit_source_path_literal(b, path);
+  free(abs);
+}
 
 /* The descriptor arguments of sp_bound_method_new_d for method mi, which
    node mn (-1: none) makes the Method of, the class the maker searched
@@ -850,21 +880,25 @@ int emit_op_proc_source_location(Compiler *c, const BopCtx *x, Buf *b) {
       lit = val;
     }
   }
+  if (lit >= 0 && proc_literal_is_symbol(nt, lit)) {
+    buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+    buf_printf(b, "); (sp_PolyArray *)NULL; })");
+    return 1;
+  }
   if (lit >= 0) {
-    int nl = (int)nt_int(nt, lit, "node_line", 0);
-    int nf = (int)nt_int(nt, lit, "node_file", 0);
-    const char *fn = nt_file_path(nt, nf);
-    if (!fn) fn = nt->source_file;
-    if (!fn) fn = "?";
+    int nl = proc_literal_line(nt, lit);
     int ta = ++g_tmp;
     buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
     buf_printf(b, "); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
-    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_str_new(", ta); emit_source_path_literal(b, fn); buf_puts(b, "));");
+    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_str_new(", ta); emit_node_file_as_source(c, lit, b); buf_puts(b, "));");
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int(%d));", ta, nl);
     buf_printf(b, " _t%d; })", ta);
     return 1;
   }
-  return 0;
+  /* (a Proc only the run time knows, a block parameter or a Proc in an
+     ivar: the location its literal stamped, emit_proc_literal_here) */
+  buf_puts(b, "sp_proc_source_location("); emit_expr(c, recv, b); buf_puts(b, ")");
+  return 1;
 }
 
 /* Method#unbind: the same target with no self, re-rendered as an

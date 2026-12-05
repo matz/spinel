@@ -13712,6 +13712,21 @@ static sp_PolyArray *sp_bm_source_location(sp_BoundMethod *m) {
   sp_PolyArray_push(a, sp_box_int(m->src_line));
   return a;
 }
+/* Proc#source_location of a Proc only the run time knows (a block
+   parameter, a Proc held in a variable): the literal it was built from
+   (sp_proc_at), or the Method a method's to_proc holds; nil for none (a
+   Symbol's to_proc), as CRuby has it. A nil block raises NoMethodError. */
+static sp_PolyArray *sp_proc_source_location(sp_Proc *p) {
+  /* (a block parameter no block was passed to is nil, which has no such method) */
+  if (!p) { sp_raise_nomethod(sp_nomethod_msg("source_location", sp_box_nil())); return NULL; }
+  if (p->cap_scan == sp_method_proc_scan && p->cap) return sp_bm_source_location((sp_BoundMethod *)p->cap);
+  if (!p->src_file) return NULL;
+  SP_GC_ROOT(p);
+  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
+  sp_PolyArray_push(a, sp_box_str_new(p->src_file));
+  sp_PolyArray_push(a, sp_box_int(p->src_line));
+  return a;
+}
 /* #parameters from the list the bind site stamped (sp_BoundMethod.params):
    [kind] or [kind, name] per entry */
 static sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m) {

@@ -1,0 +1,85 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+# Self-test for tools/arch_kpi_check.rb.
+require "fileutils"
+require "open3"
+require "rbconfig"
+require "tmpdir"
+
+SCRIPT = File.expand_path("arch_kpi_check.rb", __dir__)
+$failed = false
+
+def ok(cond, msg)
+  if cond
+    puts "ok   #{msg}"
+  else
+    warn "FAIL #{msg}"
+    $failed = true
+  end
+end
+
+def run_kpi(*args)
+  Open3.capture3(RbConfig.ruby, SCRIPT, *args)
+end
+
+Dir.mktmpdir("spinel-arch-kpi-") do |dir|
+  FileUtils.mkdir_p(File.join(dir, "src"))
+  FileUtils.mkdir_p(File.join(dir, "tools"))
+  File.binwrite(File.join(dir, "src/codegen_sample.c"), <<~C)
+    /* comp_ntype(c, x) in a comment must not count */
+    // infer_type(c, x) in a line comment must not count
+    static void f(Compiler *c, int x) {
+      TyKind t = comp_ntype(c, x);
+      const char *s = "comp_ntype(c, x) in a string must not count";
+      buf_puts(b, "SP_GC_ROOT(_t1);");
+      /* SP_GC_ROOT(_t2); in a comment must not count */
+      buf_puts(b, "SP_STR_TO(lv_x, v)");
+    }
+  C
+  File.binwrite(File.join(dir, "src/codegen_internal.h"), <<~H)
+    #define g_foo (g_cg.foo)
+    extern int g_bar;
+  H
+
+  out, err, st = run_kpi("--root", dir, "--update")
+  ok(st.success? && out.include?("updated"), "--update writes baseline (#{err})")
+
+  base = File.binread(File.join(dir, "tools/arch_kpi.baseline"))
+  ok(base.include?("cg_comp_ntype             1"), "counts comp_ntype outside comments/strings")
+  ok(base.include?("cg_infer_calls            0"), "ignores infer_type in comments")
+  ok(base.include?("cg_gc_root                1"), "counts SP_GC_ROOT inside string literals, ignores comments")
+  ok(base.include?("cg_sp_str_to              1"), "counts SP_STR_TO inside string literals")
+  ok(base.include?("cg_globals                2"), "counts g_* macros and externs in codegen_internal.h")
+
+  out, err, st = run_kpi("--root", dir)
+  ok(st.success? && out.include?("pass"), "passes when all KPIs match baseline (#{err})")
+
+  # Regress cg_comp_ntype by adding one more call
+  File.binwrite(File.join(dir, "src/codegen_sample.c"),
+                File.binread(File.join(dir, "src/codegen_sample.c")) +
+                "\nstatic void g(Compiler *c, int y) { (void)comp_ntype(c, y); }\n")
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("cg_comp_ntype: 2 > ceiling 1"), "fails when a KPI exceeds its ceiling")
+
+  # Improve cg_comp_ntype below baseline
+  File.binwrite(File.join(dir, "src/codegen_sample.c"), <<~C)
+    static void f(Compiler *c, int x) {
+      (void)c; (void)x;
+    }
+  C
+  out, err, st = run_kpi("--root", dir)
+  ok(st.success? && err.include?("improved cg_comp_ntype: 0 < ceiling 1"), "passes and notes improvement below ceiling")
+
+  # Verify git --staged and --rev modes
+  system("git", "-C", dir, "init", "-q") or raise "git init failed"
+  system("git", "-C", dir, "config", "user.email", "test@example.com")
+  system("git", "-C", dir, "config", "user.name", "Test")
+  system("git", "-C", dir, "add", ".")
+  _, err, st = run_kpi("--root", dir, "--staged")
+  ok(st.success?, "--staged mode passes (#{err})")
+  system("git", "-C", dir, "commit", "-q", "-m", "init")
+  _, err, st = run_kpi("--root", dir, "--rev", "HEAD")
+  ok(st.success?, "--rev HEAD mode passes (#{err})")
+end
+
+exit($failed ? 1 : 0)

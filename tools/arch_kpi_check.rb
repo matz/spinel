@@ -1,0 +1,352 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+# arch_kpi_check.rb -- track and ratchet #7100 Layer 1 and #11391 architectural KPIs.
+#
+#   tools/arch_kpi_check.rb [--staged | --rev REV] [--report] [--update]
+#
+# Layer 1 (#7100) establishes the rule "analysis decides, codegen prints"
+# through shared tables (Repr, CallPlan, HolderRef, builtin_ops, CP_REFUSE),
+# and #11391 unifies String's C representation on sp_String *. Many legacy
+# bypasses remain in src/codegen*.c (direct comp_ntype/node_is_oint/call_target/
+# comp_ivar_index reads, mid-emission infer_* callbacks, post-seal type
+# mutations, view_push/view_bind overrides, ad-hoc sp_streq(name, ...) chains,
+# codegen unsupported() refusals, and dual-face String macros).
+#
+# This check measures each KPI outside C comments and string literals and
+# compares it against tools/arch_kpi.baseline:
+# - Any KPI exceeding its baseline fails (exit 1), preventing architectural
+#   regression.
+# - Any KPI below its baseline prints a tightening reminder so cleanup PRs
+#   ratchet the ceiling downward monotonically.
+# - --report prints the full scorecard with per-file top offenders.
+# - --update rewrites tools/arch_kpi.baseline from the working tree.
+#
+# With --staged the sources and baseline are read from the git index; with
+# --rev REV from that revision (matching tools/route_audit.rb and
+# tools/entry_names_check.rb).
+require "open3"
+
+ROOT = File.expand_path("..", __dir__)
+BASELINE_PATH = "tools/arch_kpi.baseline"
+
+root = ROOT
+mode = nil
+rev = nil
+report = false
+update = false
+quiet = false
+
+i = 0
+while i < ARGV.size
+  case ARGV[i]
+  when "--root"
+    i += 1
+    root = ARGV[i]
+    abort "arch-kpi: --root needs a directory" if root.nil? || root.empty?
+  when "--staged"
+    abort "usage: arch_kpi_check.rb [--root DIR] [--staged | --rev REV] [--report] [--update] [--quiet]" if mode
+    mode = "--staged"
+  when "--rev"
+    abort "usage: arch_kpi_check.rb [--root DIR] [--staged | --rev REV] [--report] [--update] [--quiet]" if mode
+    mode = "--rev"
+    i += 1
+    rev = ARGV[i]
+    abort "arch-kpi: --rev needs a revision" if rev.nil? || rev.empty?
+  when "--report"
+    report = true
+  when "--update"
+    update = true
+  when "--quiet"
+    quiet = true
+  else
+    abort "usage: arch_kpi_check.rb [--root DIR] [--staged | --rev REV] [--report] [--update] [--quiet]"
+  end
+  i += 1
+end
+
+abort "arch-kpi: --update only applies to the working tree" if update && mode
+
+def git_show(root, spec)
+  out, st = Open3.capture2("git", "-C", root, "show", spec, binmode: true)
+  st.success? ? out : nil
+end
+
+def read_sources(root, mode, rev)
+  files = {}
+  case mode
+  when "--staged", "--rev"
+    ref = mode == "--staged" ? ":" : "#{rev}:"
+    list = mode == "--staged" ? ["ls-files", "--", "src"] : ["ls-tree", "-r", "--name-only", rev, "--", "src"]
+    names, st = Open3.capture2("git", "-C", root, *list)
+    abort "arch-kpi: git #{list.first} failed" unless st.success?
+    names.split("\n").grep(%r{\Asrc/[^/]+\.[ch]\z}).sort.each do |f|
+      files[f] = git_show(root, "#{ref}#{f}") or abort "arch-kpi: cannot read #{ref}#{f}"
+    end
+    baseline = git_show(root, "#{ref}#{BASELINE_PATH}")
+  else
+    Dir[File.join(root, "src/*.{c,h}")].sort.each do |p|
+      files["src/#{File.basename(p)}"] = File.binread(p)
+    end
+    bp = File.join(root, BASELINE_PATH)
+    baseline = File.exist?(bp) ? File.binread(bp) : nil
+  end
+  [files, baseline]
+end
+
+# Non-backtracking C comment/string tokenizer (preserves newlines).
+STRING_OR_COMMENT_RX = %r{"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//[^\n]*}
+
+def strip_comments(src)
+  src.b.gsub(STRING_OR_COMMENT_RX) { |t| t.start_with?("/") ? t.gsub(/[^\n]/, " ") : t }
+end
+
+def strip_c(src)
+  src.b.gsub(STRING_OR_COMMENT_RX) { |t| t.gsub(/[^\n]/, " ") }
+end
+
+C_KEYWORDS = %w[if else while for switch return sizeof do case typedef struct enum union].freeze
+
+# Count C functions exceeding `limit` lines in a comment/string-stripped file,
+# matching Gate.functions (opening '{' through column-0 '}').
+def count_big_functions(stripped, limit = 1000)
+  big = 0
+  start = nil
+  pending = nil
+  stripped.each_line.with_index(1) do |line, i|
+    if start.nil?
+      if pending
+        if line.include?("{")
+          start = pending unless line.include?("}")
+          pending = nil
+        elsif line.include?(";")
+          pending = nil
+        end
+      elsif line =~ /\A[A-Za-z_][^;=]*?\b(\w+)\s*\(/ && !C_KEYWORDS.include?($1)
+        if line.include?("{")
+          start = i unless line.include?("}")
+        elsif !line.include?(";")
+          pending = i
+        end
+      end
+    elsif line.start_with?("}")
+      big += 1 if (i - start + 1) > limit
+      start = nil
+    end
+  end
+  big
+end
+
+KPIS = [
+  # #7100 Layer 1: Analysis decides, codegen prints
+  {
+    key: "cg_infer_calls",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen",
+    rx: /\b(?:infer_type|infer_subtree|infer_call|an_builtin_answer)\s*\(/
+  },
+  {
+    key: "cg_comp_ntype",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "comp_ntype() reads in codegen bypassing Repr",
+    rx: /\bcomp_ntype\s*\(/
+  },
+  {
+    key: "cg_node_is_oint",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr",
+    rx: /\bnode_(?:is_oint|has_oint_form)\s*\(/
+  },
+  {
+    key: "cg_call_target",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "call_target() lookups in codegen bypassing CallPlan",
+    rx: /\bcall_target\s*\(/
+  },
+  {
+    key: "cg_holder_bypass",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef",
+    rx: /\b(?:comp_ivar_index|comp_cvar_index|comp_gvar|comp_const)\s*\(/
+  },
+  {
+    key: "cg_type_mut",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "comp_set_ntype() / lv_set_storage_type() mutations in codegen",
+    rx: /\b(?:comp_set_ntype|lv_set_storage_type)\s*\(/
+  },
+  {
+    key: "cg_view_push",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "view_push*() overrides in codegen",
+    rx: /\bview_push[a-z_]*\s*\(/
+  },
+  {
+    key: "cg_view_bind",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "view_bind*() text overrides in codegen",
+    rx: /\bview_bind[a-z_]*\s*\(/
+  },
+  {
+    key: "cg_unsupported",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "unsupported() refusals remaining in codegen instead of CP_REFUSE",
+    rx: /\bunsupported\s*\(/
+  },
+  {
+    key: "cg_name_streq",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "sp_streq(name/nm/..., ...) dispatch chains in codegen bypassing builtin_ops",
+    rx: /\bsp_streq\s*\(\s*(?:name|nm|mn|cn|mname)\s*,/
+  },
+  {
+    key: "cg_gc_root",
+    group: "layer1",
+    scope: :codegen_c,
+    keep_strings: true,
+    desc: "manual SP_GC_ROOT*() sites emitted by codegen",
+    rx: /\bSP_GC_ROOT[A-Z_]*\s*\(/
+  },
+  {
+    key: "cg_globals",
+    group: "layer1",
+    scope: :cg_header,
+    desc: "g_* emission globals declared in src/codegen_internal.h",
+    rx: /(?:^\s*#define\s+g_[A-Za-z0-9_]+|\bextern\b[^;]*\bg_[A-Za-z0-9_]+)/
+  },
+  {
+    key: "src_big_funcs",
+    group: "layer1",
+    scope: :all_c,
+    desc: "C functions exceeding 1,000 lines across src/*.c",
+    fn: ->(stripped) { count_big_functions(stripped, 1000) }
+  },
+  # #11391 Single String C representation (sp_String *)
+  {
+    key: "cg_one_held",
+    group: "string",
+    scope: :codegen_c,
+    desc: "g_one_held references in codegen",
+    rx: /\bg_one_held\b/
+  },
+  {
+    key: "cg_sp_str_to",
+    group: "string",
+    scope: :codegen_c,
+    keep_strings: true,
+    desc: "SP_STR_TO / one_str_to_open sites in codegen",
+    rx: /\b(?:SP_STR_TO|one_str_to_open)\b/
+  },
+  {
+    key: "cg_dual_face_h",
+    group: "string",
+    scope: :codegen_c,
+    desc: "emit_ctype_h / emit_unbox_text_h / emit_coerce_text_h dual-face helpers in codegen",
+    rx: /\bemit_(?:ctype|unbox_text|coerce_text)_h\b/
+  }
+].freeze
+
+files, baseline_text = read_sources(root, mode, rev)
+stripped = {}
+no_comments = {}
+files.each do |f, txt|
+  stripped[f] = strip_c(txt)
+  no_comments[f] = strip_comments(txt) if f =~ %r{\Asrc/codegen.*\.c\z}
+end
+
+codegen_c = files.keys.select { |f| f =~ %r{\Asrc/codegen.*\.c\z} }.sort
+all_c = files.keys.select { |f| f =~ %r{\Asrc/.*\.c\z} }.sort
+
+measured = {}
+per_file = {}
+
+KPIS.each do |k|
+  targets = case k[:scope]
+            when :codegen_c then codegen_c
+            when :cg_header then files.key?("src/codegen_internal.h") ? ["src/codegen_internal.h"] : []
+            when :all_c     then all_c
+            end
+  total = 0
+  pf = {}
+  targets.each do |f|
+    src = k[:keep_strings] ? no_comments[f] : stripped[f]
+    n = k[:fn] ? k[:fn].call(src) : src.scan(k[:rx]).size
+    next if n.zero?
+    total += n
+    pf[File.basename(f)] = n
+  end
+  measured[k[:key]] = total
+  per_file[k[:key]] = pf.sort_by { |name, n| [-n, name] }
+end
+
+if update
+  out = +"# tools/arch_kpi.baseline -- monotonic ceilings for #7100 Layer 1 and #11391 KPIs.\n"
+  out << "# Checked by `tools/arch_kpi_check.rb` (`make arch-kpi-check`).\n"
+  out << "# Only lower these numbers; never raise them without explicit architectural justification.\n"
+  KPIS.each do |k|
+    out << format("%-20s %6d  # %s\n", k[:key], measured[k[:key]], k[:desc])
+  end
+  File.binwrite(File.join(root, BASELINE_PATH), out)
+  puts "arch-kpi: updated #{BASELINE_PATH}"
+  exit 0
+end
+
+abort "arch-kpi: missing #{BASELINE_PATH} (run `ruby tools/arch_kpi_check.rb --update`)" unless baseline_text
+
+baseline = {}
+baseline_text.each_line.with_index(1) do |line, lineno|
+  l = line.sub(/#.*/, "").strip
+  next if l.empty?
+  key, val = l.split(/\s+/, 2)
+  abort "arch-kpi: invalid baseline line #{lineno} in #{BASELINE_PATH}: #{line.strip}" if val.nil?
+  baseline[key] = Integer(val)
+end
+
+regressions = []
+improvements = []
+
+KPIS.each do |k|
+  key = k[:key]
+  cur = measured[key]
+  base = baseline[key]
+  if base.nil?
+    regressions << "#{key}: missing from #{BASELINE_PATH} (current=#{cur})"
+  elsif cur > base
+    regressions << "#{key}: #{cur} > ceiling #{base} (+#{cur - base}) -- #{k[:desc]}"
+  elsif cur < base
+    improvements << "#{key}: #{cur} < ceiling #{base} (#{cur - base})"
+  end
+end
+
+if report
+  puts format("%-18s %7s %7s %7s  %s", "KPI", "CURRENT", "CEILING", "DELTA", "TOP FILES")
+  puts "-" * 96
+  KPIS.each do |k|
+    key = k[:key]
+    cur = measured[key]
+    base = baseline[key] || 0
+    delta = cur - base
+    ds = delta.zero? ? "0" : format("%+d", delta)
+    top = per_file[key].first(3).map { |f, n| "#{f}:#{n}" }.join(", ")
+    puts format("%-18s %7d %7d %7s  %s", key, cur, base, ds, top)
+  end
+end
+
+improvements.each { |m| warn "arch-kpi: improved #{m} (tighten #{BASELINE_PATH})" } unless report || quiet
+regressions.each { |m| warn "arch-kpi: FAIL #{m}" }
+
+if regressions.empty?
+  puts "arch-kpi-check: pass (#{KPIS.size} KPIs within ceiling)" unless report || quiet
+  exit 0
+else
+  exit 1
+end

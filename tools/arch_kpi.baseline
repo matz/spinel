@@ -1,0 +1,19 @@
+# tools/arch_kpi.baseline -- monotonic ceilings for #7100 Layer 1 and #11391 KPIs.
+# Checked by `tools/arch_kpi_check.rb` (`make arch-kpi-check`).
+# Only lower these numbers; never raise them without explicit architectural justification.
+cg_infer_calls           46  # infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen
+cg_comp_ntype          1354  # comp_ntype() reads in codegen bypassing Repr
+cg_node_is_oint         257  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
+cg_call_target          449  # call_target() lookups in codegen bypassing CallPlan
+cg_holder_bypass        160  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef
+cg_type_mut             111  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
+cg_view_push            217  # view_push*() overrides in codegen
+cg_view_bind            256  # view_bind*() text overrides in codegen
+cg_unsupported          219  # unsupported() refusals remaining in codegen instead of CP_REFUSE
+cg_name_streq          3377  # sp_streq(name/nm/..., ...) dispatch chains in codegen bypassing builtin_ops
+cg_gc_root             1821  # manual SP_GC_ROOT*() sites emitted by codegen
+cg_globals              276  # g_* emission globals declared in src/codegen_internal.h
+src_big_funcs            13  # C functions exceeding 1,000 lines across src/*.c
+cg_one_held              70  # g_one_held references in codegen
+cg_sp_str_to             43  # SP_STR_TO / one_str_to_open sites in codegen
+cg_dual_face_h          210  # emit_ctype_h / emit_unbox_text_h / emit_coerce_text_h dual-face helpers in codegen

@@ -314,7 +314,7 @@ int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b) {
        (self, key); default() (or a hash with no proc) returns default_v
        (#2464). Only the poly-value variants carry a dproc. */
     /* A key the typed table cannot hold goes to its foreign-key miss path. */
-    TyKind dkt = argc == 1 ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
+    TyKind dkt = argc == 1 ? repr_of(c, argv[0]).as_ty : TY_UNKNOWN;
     int dkey_ok = rt == TY_POLY_POLY_HASH ||
                   (rt == TY_SYM_POLY_HASH && dkt == TY_SYMBOL) ||
                   (rt == TY_STR_POLY_HASH && (ty_is_string(dkt)));
@@ -608,7 +608,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
      as a setter's argument is, and the same value is the result. A
      nil-typed value (a nil literal, or a call that returns nil as void)
      is evaluated for its effects and stored as nil. */
-  TyKind at = comp_ntype(c, argv[0]);
+  TyKind at = repr_of(c, argv[0]).as_ty;
   int str_default = ty_is_string(at);
   int is_nil = ty_is_nil_or_void(at);
   int held = !is_nil && (ty_is_object(at) || c_type_name(at));
@@ -1101,7 +1101,7 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   /* store argument */
   /* (one-String mode: ENV.assoc's pair holds the argument itself, which
      the caller can change, so its handle is held and boxed) */
-  int one_k = env && !is_rassoc && comp_ntype(c, argv[0]) == TY_STRING;
+  int one_k = env && !is_rassoc && repr_of(c, argv[0]).as_ty == TY_STRING;
   int tk = one_k ? ++g_tmp : 0;
   if (one_k) {
     buf_printf(b, " sp_String *_t%d = SP_STR_HDL(", tk); emit_expr(c, argv[0], b);
@@ -1228,7 +1228,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      fixed method surface. Any other bare name is a member access; the names
      it answers with its own, Object's or Kernel's method
      (ostruct_keeps_method) fall through to their generic handlers. */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_OPENSTRUCT) {
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_OPENSTRUCT) {
     if (sp_streq(name, "to_h") && argc == 0) {
       buf_puts(b, "sp_OpenStruct_to_h("); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
@@ -1255,7 +1255,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     if (sp_streq(name, "respond_to?") && argc >= 1) {
       buf_puts(b, "(sp_OpenStruct_has("); emit_expr(c, recv, b); buf_puts(b, ", ");
-      if (comp_ntype(c, argv[0]) == TY_SYMBOL) emit_expr(c, argv[0], b);
+      if (repr_of(c, argv[0]).as_ty == TY_SYMBOL) emit_expr(c, argv[0], b);
       else { buf_puts(b, "sp_sym_intern("); emit_str_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_puts(b, ") ? 1 : 0)");
       return 1;
@@ -1276,7 +1276,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     if (sp_streq(name, "[]") && argc == 1) {
       buf_puts(b, "sp_OpenStruct_get("); emit_expr(c, recv, b); buf_puts(b, ", ");
-      if (comp_ntype(c, argv[0]) == TY_SYMBOL) emit_expr(c, argv[0], b);
+      if (repr_of(c, argv[0]).as_ty == TY_SYMBOL) emit_expr(c, argv[0], b);
       else { buf_puts(b, "sp_sym_intern("); emit_str_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_puts(b, ")");
       return 1;
@@ -1285,7 +1285,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int tv = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _v%d = ", tv); emit_boxed(c, argv[1], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_v%d); sp_OpenStruct_set(", tv); emit_expr(c, recv, b); buf_puts(b, ", ");
-      if (comp_ntype(c, argv[0]) == TY_SYMBOL) emit_expr(c, argv[0], b);
+      if (repr_of(c, argv[0]).as_ty == TY_SYMBOL) emit_expr(c, argv[0], b);
       else { buf_puts(b, "sp_sym_intern("); emit_str_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_printf(b, ", _v%d); _v%d; })", tv, tv);
       return 1;

@@ -341,7 +341,7 @@ static int emit_array_operand_type_error(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   if (argc != 1) return 0;
-  TyKind at = comp_ntype(c, argv[0]);
+  TyKind at = repr_of(c, argv[0]).as_ty;
   if (!conv_to_ary_misfit(c, at)) return 0;
   /* a nullable Integer or Float slot (a parameter one call site passes nil)
      names nil or its class by what it holds */
@@ -1185,7 +1185,7 @@ int emit_op_array_flatten(Compiler *c, const BopCtx *x, Buf *b) {
         int cfl = hold_recv_open(c, recv, 0, "sp_PolyArray *", "SP_GC_ROOT", b, &rfl);
         buf_printf(b, "sp_PolyArray_flatten_n(%s, ", rfl.p);
         /* a nil depth is legal and means "no limit" (flatten_n: < 0) */
-        if (comp_ntype(c, argv[0]) == TY_NIL) { buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), (sp_int)-1)"); }
+        if (repr_of(c, argv[0]).as_ty == TY_NIL) { buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), (sp_int)-1)"); }
         else emit_int_expr(c, argv[0], b);
         buf_puts(b, ")");
         free(rfl.p);
@@ -1222,7 +1222,7 @@ int emit_op_array_flatten(Compiler *c, const BopCtx *x, Buf *b) {
        answering an empty array (CodeRabbit, yosefbennywidyo/spinel#43).
        So this arm builds its own conversion instead of reusing that
        helper, with the nil check first and the frozen flag dropped. */
-    if (comp_ntype(c, id) == TY_POLY_ARRAY) {
+    if (repr_of(c, id).as_ty == TY_POLY_ARRAY) {
       const char *lk = rt == TY_INT_ARRAY ? "int" : rt == TY_FLOAT_ARRAY ? "float" : "str";
       int t = ++g_tmp, t2 = ++g_tmp;
       buf_printf(b, "({ sp_%sArray *_t%d = ", k, t); emit_expr(c, recv, b);
@@ -1526,7 +1526,7 @@ int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b) {
       /* a poly-array receiver materializes the tuples where the call on them
          answers alike (an_blockless_tuples_kept); elsewhere it answers the
          Enumerator over them, labeled with the receiver and the call */
-      if (comp_ntype(c, id) == TY_ENUMERATOR) {
+      if (repr_of(c, id).as_ty == TY_ENUMERATOR) {
         int tn = ++g_tmp, te = ++g_tmp;
         buf_printf(b, "({ sp_PolyArray *_t%d = ", ta); emit_expr(c, recv, b);
         buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", ta, tn);
@@ -1796,7 +1796,7 @@ int emit_op_array_sum1(Compiler *c, const BopCtx *x, Buf *b) {
   (void)name; (void)k; (void)block; (void)argv;
   if (rt != TY_POLY_ARRAY) return 0;
   if (rt == TY_POLY_ARRAY && sp_streq(name, "sum") && argc == 1 && nt_ref(nt, id, "block") < 0) {
-    TyKind init_t = comp_ntype(c, argv[0]);
+    TyKind init_t = repr_of(c, argv[0]).as_ty;
     /* an Array initial value concatenates one level ([[1],[2]].sum([])) */
     if (ty_is_array(init_t)) {
       emit_poly_sum_seed(c, recv, argv[0], b);
@@ -2155,7 +2155,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int r = x->recv, rr = r >= 0 && nt_kind(nt, r) == NK_CallNode ? nt_ref(nt, r, "receiver") : -1;
   if (rr >= 0 && ((nt_int(nt, r, "made_to_a", 0) && is_to_array_alias(nt_str(nt, r, "name")) &&
-                   comp_ntype(c, rr) == TY_ENUMERATOR && str_enum_h_made(c)) ||
+                   repr_of(c, rr).as_ty == TY_ENUMERATOR && str_enum_h_made(c)) ||
                   /* ...and so is any Enumerator's, through the hop the analysis routes it
                      by: a generator runs only as far as the cycle is read */
                   enum_hop_enumerator(c, r) >= 0)) {
@@ -2180,7 +2180,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_array_slice_groups(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  TyKind spat = comp_ntype(c, argv[0]);
+  TyKind spat = repr_of(c, argv[0]).as_ty;
   if (spat == TY_PROC)
     unsupported(c, x->id, "slice_before/slice_after with a Proc pattern; use the block form");
   buf_printf(b, "sp_Enumerator_new_from_items(sp_poly_slice_groups(");
@@ -2773,7 +2773,7 @@ int aset_range_held(Compiler *c, TyKind rt, const int *argv) {
      splice unboxes it as an element, the store as it stores one */
   if (repr_of(c, argv[1]).kind == RK_BOXED) return 1;
   /* an Integer or Float that can be nil splices and stores with its nil */
-  TyKind vt = comp_ntype(c, argv[1]);
+  TyKind vt = repr_of(c, argv[1]).as_ty;
   return vt == et || (vt == TY_NIL && et != TY_STRING);
 }
 void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *argv, Buf *b) {
@@ -2893,26 +2893,26 @@ int frange_index_view(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
   if (recv < 0 || !nm || sn_guard_pending(c, id)) return -1;
-  TyKind rt = comp_ntype(c, recv);
+  TyKind rt = repr_of(c, recv).as_ty;
   int vals = sp_streq(nm, "values_at");
   int str = ty_is_string(rt);
   if (str ? !is_seq_index_call(nm) : !ty_is_array(rt) || !(vals || (is_seq_index_call(nm) && !sp_streq(nm, "byteslice"))))
     return -1;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int n = vals ? argc : argc >= 1 ? 1 : 0, any = 0;
-  for (int i = 0; i < n; i++) any |= comp_ntype(c, argv[i]) == TY_FLOAT_RANGE;
+  for (int i = 0; i < n; i++) any |= repr_of(c, argv[i]).as_ty == TY_FLOAT_RANGE;
   if (!any) return -1;
   int ci = comp_core_class(c, str ? CORE_STRING : CORE_ARRAY);
   if (ci >= 0 && call_target(c, id, ci, nm, 0, NULL) >= 0) return -1;
   int mark = view_mark();
   int held = subtree_is_pure_read(c, recv), done = 0;
   for (int i = 0; i < n; i++) {
-    if (comp_ntype(c, argv[i]) != TY_FLOAT_RANGE) continue;
+    if (repr_of(c, argv[i]).as_ty != TY_FLOAT_RANGE) continue;
     if (!subtree_is_pure_read(c, argv[i]) && g_pre) {
       if (!held) hold_and_bind_pre(c, recv, 1);
       held = 1;
       for (; done < i; done++)
-        if (comp_ntype(c, argv[done]) != TY_FLOAT_RANGE &&
+        if (repr_of(c, argv[done]).as_ty != TY_FLOAT_RANGE &&
             (!subtree_is_pure_read(c, argv[done]) || read_rebound_by(c, argv[done], argv[i])))
           hold_and_bind_pre(c, argv[done], 1);
       done = i + 1;
@@ -3246,7 +3246,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
 static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN, k = TY_UNKNOWN;
+  TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN, k = TY_UNKNOWN;
   v->bound = -1; v->vr = v->vf = v->vi = -1; v->nv = 0; v->nat = TY_UNKNOWN; v->copy = 0; v->copy_class = 0;
   v->string_receiver = -1;
   v->trecv = g_timesub_view_recv; v->tcls = g_timesub_view_cls;

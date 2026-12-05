@@ -160,7 +160,7 @@ static int exc_detailed_user_below(Compiler *c, int id, int base, int nocase) {
    keeps the existing route. */
 static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
   if (recv < 0 || argc != 1 || nt_kind(c->nt, argv[0]) != NK_KeywordHashNode) return 0;
-  TyKind rt = comp_ntype(c, recv);
+  TyKind rt = repr_of(c, recv).as_ty;
   int xr[1];
   int reopened = exc_reopen_definers(c, "detailed_message", xr, 1) > 0;
   if (rt == TY_POLY) {
@@ -236,7 +236,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* dup/clone copy the whole subclass struct via the GC header size, so
        mutating the copy's ivars leaves the original alone (#2772) */
     if (is_object_copy(name) && argc == 0 &&
-        call_target(c, id, ty_object_class(comp_ntype(c, recv)), name, 0, NULL) < 0) {
+        call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) < 0) {
       int xc2 = ty_object_class(repr_of(c, recv).as_ty);
       buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc2].c_name,
                  sp_streq(name, "clone") ? "clone" : "dup");
@@ -247,7 +247,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* #inspect on an exception subclass is "#<Class: message>"; the generic
        object renderer had no idea and printed "#<Object>" (#3713) */
     if (sp_streq(name, "inspect") && argc == 0 &&
-        call_target(c, id, ty_object_class(comp_ntype(c, recv)), name, 0, NULL) < 0) {
+        call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) < 0) {
       buf_puts(b, "sp_exc_inspect((void *)("); emit_expr(c, recv, b); buf_puts(b, "))");
       return 1;
     }
@@ -257,7 +257,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
        reader judges its class as it does a base-typed one's -- the call fell
        to the object dispatch, which knew none of them */
     if (argc == 0 && exc_gated_acc_fn(name) && nt_ref(nt, id, "block") < 0 &&
-        !call_answers(c, id, ty_object_class(comp_ntype(c, recv)), name, 0, NULL)) {
+        !call_answers(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL)) {
       if (sp_streq(name, "reason") || sp_streq(name, "tag") || sp_streq(name, "key") ||
           sp_streq(name, "name"))
         g_uses_symbols = 1;  /* staged names intern back to symbols */
@@ -271,7 +271,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* An instance of a user exception subclass is an sp_Exception, so the
        message-taking #exception and the value #== read off it too; only the
        no-argument accessors had an arm and both were refused (#3870). */
-    if (argc == 1 && call_target(c, id, ty_object_class(comp_ntype(c, recv)), name, 0, NULL) < 0 &&
+    if (argc == 1 && call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) < 0 &&
         (sp_streq(name, "exception") ||
          ((is_eq_or_eql(name)) && repr_of(c, argv[0]).exc))) {
       if (sp_streq(name, "exception")) { emit_exc_exception(c, recv, argv[0], b); return 1; }
@@ -286,7 +286,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     if ((argc == 0 || kw_only) && (sp_streq(name, "cause") || sp_streq(name, "backtrace") ||
                       sp_streq(name, "full_message") || sp_streq(name, "detailed_message") ||
                       sp_streq(name, "exception")) &&
-        call_target(c, id, ty_object_class(comp_ntype(c, recv)), name, 0, NULL) < 0) {
+        call_target(c, id, ty_object_class(repr_of(c, recv).as_ty), name, 0, NULL) < 0) {
       if (sp_streq(name, "exception")) { emit_expr(c, recv, b); return 1; }
       if (sp_streq(name, "cause")) {
         buf_puts(b, "((sp_Exception *)("); emit_expr(c, recv, b); buf_puts(b, "))->cause");
@@ -324,7 +324,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       /* the class's OWN to_s answers whatever it answers -- a Symbol, say --
          so it cannot go through the message helpers, whose result is a string
          (#3714) */
-      int xcm = ty_object_class(comp_ntype(c, recv));
+      int xcm = ty_object_class(repr_of(c, recv).as_ty);
       /* only for the name the class itself defines: #message keeps the helper,
          whose result type the call site is typed for */
       CallPlan render = cplan_exception_render(c, id, xcm);
@@ -443,7 +443,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       buf_printf(b, "({ sp_RbVal _t%d = ", t);
       emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
-      int sm = argc == 1 && comp_ntype(c, argv[0]) == TY_STRING;
+      int sm = argc == 1 && repr_of(c, argv[0]).as_ty == TY_STRING;
       if (argc == 1 && !sm) {
         buf_printf(b, "sp_RbVal _t%d = ", ta);
         emit_boxed(c, argv[0], b);
@@ -550,7 +550,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      parameter it is passed to): the call re-enters with the receiver boxed
      as the exception it is, and the poly dispatch keys it by its user class,
      raising NoMethodError for any exception whose class lacks the method */
-  if (recv >= 0 && exc_um_skip != id && comp_ntype(c, recv) == TY_EXCEPTION && exc_user_method_name(c, id, name, argc)) {
+  if (recv >= 0 && exc_um_skip != id && repr_of(c, recv).as_ty == TY_EXCEPTION && exc_user_method_name(c, id, name, argc)) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
     emit_expr(c, recv, b);
@@ -584,7 +584,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     return 1;
   }
   if (recv >= 0 && !sp_streq(name, "message") && !sp_streq(name, "to_s")) {
-    TyKind xrt = comp_ntype(c, recv);
+    TyKind xrt = repr_of(c, recv).as_ty;
     MethodLookup ml = { .def_class = -1 };
     int xob = ty_is_object(xrt) ? ty_object_class(xrt) : -1;
     int xhit = xob >= 0 && class_is_exc_subclass(c, xob)
@@ -632,7 +632,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       }
     }
   }
-  if (recv >= 0 && comp_ntype(c, recv) == TY_EXCEPTION) {
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_EXCEPTION) {
     if (emit_exception_object_accessor(c, id, recv, name, argc, b)) return 1;
     /* equal? and eql? are pointer identity; == and === are CRuby's value
        equality (same class and message): Object's protocol arm, which also
@@ -765,7 +765,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       /* Only an exception arg can share identity with the receiver; nil compares
          against a NULL pointer. Any other type is a struct or scalar that can't
          be cast to void* (a -Werror break) and can never be the same object. */
-      TyKind at = comp_ntype(c, argv[0]);
+      TyKind at = repr_of(c, argv[0]).as_ty;
       if (at == TY_EXCEPTION) {
         Buf rb = expr_buf(c, recv), ab = expr_buf(c, argv[0]);
         buf_printf(b, "((void *)(%s) == (void *)(%s))", rb.p ? rb.p : "0", ab.p ? ab.p : "0");
@@ -918,7 +918,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
          the message operands ran, in place of the exception; one that may
          hold nil at run time (a String or an object read from a container)
          raises only when it is not nil, and before the operands. */
-      TyKind ckt = comp_ntype(c, cause_node);
+      TyKind ckt = repr_of(c, cause_node).as_ty;
       NodeKind cty0_k = nt_kind(nt, cause_node);
       int cause_lit = (cty0_k == NK_StringNode || cty0_k == NK_InterpolatedStringNode ||
                                cty0_k == NK_IntegerNode || cty0_k == NK_FloatNode ||
@@ -935,12 +935,12 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
       int cause_exc = cause_is_nil || (!cause_lit && (ckt == TY_NIL || ckt == TY_POLY || ckt == TY_UNKNOWN ||
                       repr_of(c, cause_node).exc));
       int first_const = ac > 0 && nt_type(nt, av[0]) &&
-                        comp_ntype(c, av[0]) != TY_STRING &&
+                        repr_of(c, av[0]).as_ty != TY_STRING &&
                         (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
                         !raise_const_read_early(c, av[0]);
       const char *first_cn = first_const ? exc_const_class_name(c, av[0]) : NULL;
       int first_xc = first_cn ? const_node_match_class_or_named(c, av[0]) : -1;
-      TyKind first_ty = ac > 0 && !first_const ? comp_ntype(c, av[0]) : TY_UNKNOWN;
+      TyKind first_ty = ac > 0 && !first_const ? repr_of(c, av[0]).as_ty : TY_UNKNOWN;
       /* a class of the program with its own initialize is built before the
          cause is judged, which this path does not do: it keeps the old one.
          A first argument typed as an exception may hold nil at run time
@@ -1013,7 +1013,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
              (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
              !raise_const_read_early(c, av[0]) &&
              /* A String constant is the message, as a String variable is. */
-             comp_ntype(c, av[0]) != TY_STRING &&
+             repr_of(c, av[0]).as_ty != TY_STRING &&
              /* a constant holding an exception INSTANCE (`ERR = RuntimeError.new(..)`;
                 `raise ERR`) is a value, not a class name: it takes the object
                 path below, or it raised a class called "ERR" */
@@ -1087,7 +1087,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
       }
     }
     else if (ac >= 2 && nt_type(nt, av[0]) &&
-             comp_ntype(c, av[0]) != TY_STRING &&
+             repr_of(c, av[0]).as_ty != TY_STRING &&
              (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
              !raise_const_read_early(c, av[0])) {
       /* `raise Cls, arg` on a user exception subclass with an initialize is
@@ -1191,12 +1191,12 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
         else {
           /* an explicitly given message is kept even when empty, unlike the
              class-only form, which falls back to the class name (#3711) */
-          if (comp_ntype(c, av[1]) == TY_STRING && exc_msg_holds(c, av[1])) {
+          if (repr_of(c, av[1]).as_ty == TY_STRING && exc_msg_holds(c, av[1])) {
             buf_printf(b, "%s\"%s\", ", raise_fn("sp_raise_cls_handle"), effn);
             emit_str_form_handle(c, av[1], b);
             buf_puts(b, ")");
           }
-          else if (comp_ntype(c, av[1]) == TY_STRING) {
+          else if (repr_of(c, av[1]).as_ty == TY_STRING) {
             buf_printf(b, "%s\"%s\", sp_exc_msg_given(%s", raise_fn("sp_raise_cls_u"), effn, "SP_STR_B(");
             emit_expr(c, av[1], b);
             buf_puts(b, ")))");

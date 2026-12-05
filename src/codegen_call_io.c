@@ -136,7 +136,7 @@ static void emit_io_read_buffer(Compiler *c, const char *name, const char *r, co
    (class_to_io_dispatched). */
 static int reopen_arg_may_be_io(Compiler *c, int arg) {
   if (yield_site_type(c, arg) == TY_POLY) return 1;
-  TyKind t = comp_ntype(c, arg);
+  TyKind t = repr_of(c, arg).as_ty;
   int cid = ty_is_object(t) ? ty_object_class(t) : -1;
   return cid >= 0 && !c->classes[cid].is_native_class && class_to_io_dispatched(c, ic_operand_host(c, arg), arg, cid);
 }
@@ -222,7 +222,7 @@ static void emit_io_line_read_spread(Compiler *c, const char *name, int rf, cons
 
 static int emit_io_read_outbuf(Compiler *c, int id, const char *name, const char *r, const int *argv,
                                int nint, int ob, int rest, Buf *b) {
-  TyKind bt = comp_ntype(c, ob);
+  TyKind bt = repr_of(c, ob).as_ty;
   int boxed = repr_of(c, ob).kind == RK_BOXED;
   if (!boxed && (ty_is_string(bt))) return 0;
   emit_io_read_buffer(c, name, r, argv, nint, ob, rest, 0, b);
@@ -771,7 +771,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
      boxed and read boxed) */
   int boxed[8];
   for (int i = 0; i < argc; i++) {
-    TyKind at = comp_ntype(c, argv[i]);
+    TyKind at = repr_of(c, argv[i]).as_ty;
     boxed[i] = at == TY_POLY || (oint_kind(repr_of(c, argv[i]).as_ty) && node_has_oint_form(c, argv[i]));
     held[i] = hold_operand(c, argv[i], boxed[i] ? TY_POLY : at, boxed[i], ++g_tmp, 1, " ", &hb);
   }
@@ -796,7 +796,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
                hb.p ? hb.p : "", tr, tr, tr, iob.p ? iob.p : "0", kb.p ? kb.p : "0");
     Repr r = repr_of(c, id);
     char held0[24]; snprintf(held0, sizeof held0, "_t%d", putc ? held[0] : 0);
-    TyKind at0 = putc ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
+    TyKind at0 = putc ? repr_of(c, argv[0]).as_ty : TY_UNKNOWN;
     if (putc && boxed[0] && r.kind == RK_BOXED) buf_puts(b, held0);
     else if (putc && boxed[0]) emit_unbox_text(c, r.as_ty, held0, b);
     else if (putc && r.kind == RK_BOXED) emit_boxed_text(c, at0, held0, b);
@@ -863,7 +863,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           the arguments, the advice is not a Symbol, or a class method or an
           attribute writer of that name may be the receiver's */
        (boxed_desc_control_arity(name, argc) && !nt_argv_has_splat(nt, argv, argc) &&
-        !(sp_streq(name, "advise") && comp_ntype(c, argv[0]) != TY_SYMBOL) &&
+        !(sp_streq(name, "advise") && repr_of(c, argv[0]).as_ty != TY_SYMBOL) &&
         !comp_name_answered(c, name, 1) && !attr_writer_named(c, id, -1, name)) ||
        /* the descriptor surface a boxed handle needs as much as a typed one:
           an fd table is a mixed Hash (0/1/2 an IO, the rest Files), so every
@@ -1839,7 +1839,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     if (!handle) buf_puts(b, ")");
     return 1;
   }
-  if (recv >= 0 && comp_ntype(c, recv) == TY_IO) {
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_IO) {
     if (sp_streq(name, "timeout=") && argc == 1)
       return emit_io_timeout_set(c, id, recv, argv[0], b);
     if (argc >= 1 && is_positional_io(name) && name[1] == 'w' && nt_argv_has_splat(nt, argv, argc) &&
@@ -2307,7 +2307,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       int pos[2], np = 0;
       for (int k = 0; k < argc; k++)
         if (nt_kind(nt, argv[k]) != NK_KeywordHashNode && np < 2) pos[np++] = argv[k];
-      TyKind st = np == 1 ? comp_ntype(c, pos[0]) : TY_UNKNOWN;
+      TyKind st = np == 1 ? repr_of(c, pos[0]).as_ty : TY_UNKNOWN;
       if (np == 2 || (np == 1 && ((!ty_is_string(st)) || repr_of(c, pos[0]).kind == RK_BOXED)))
         emit_io_readlines_args(c, r, pos, np, rchomp.p ? rchomp.p : "0", b);
       else if (rsep < 0 && (!rchomp.p || sp_streq(rchomp.p, "0"))) buf_printf(b, "sp_File_readlines(%s)", r);
@@ -2576,7 +2576,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
 /* ARGF's pseudo-IO methods, the Socket::Option and Addrinfo readers, and a Dir handle's methods */
 int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* ARGF pseudo-IO methods: read the ARGV files (or stdin) in sequence. */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_ARGF) {
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_ARGF) {
     if (sp_streq(name, "read")) { buf_puts(b, "sp_argf_read()"); return 1; }
     /* `chomp:` read as IO#gets reads it (emit_io_line_read): the flag
        first, then the line, whose ending "\n" or "\r\n" goes when the flag
@@ -2619,11 +2619,11 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   }
 
   /* Socket::Option and Addrinfo readers: builtin-op rows (builtin_ops.c) */
-  if (recv >= 0 && (comp_ntype(c, recv) == TY_SOCKOPT || comp_ntype(c, recv) == TY_ADDRINFO) &&
-      emit_builtin_op(c, id, recv, comp_ntype(c, recv), name, b)) return 1;
+  if (recv >= 0 && (repr_of(c, recv).as_ty == TY_SOCKOPT || repr_of(c, recv).as_ty == TY_ADDRINFO) &&
+      emit_builtin_op(c, id, recv, repr_of(c, recv).as_ty, name, b)) return 1;
   /* TY_IO (File/IO handle) instance methods */
   /* Dir handle instance methods (#2821) */
-  if (recv >= 0 && comp_ntype(c, recv) == TY_DIR) {
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_DIR) {
     Buf drb = {0};
     emit_expr(c, recv, &drb);
     const char *dr = drb.p ? drb.p : "NULL";
@@ -2710,7 +2710,7 @@ int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
      STRING as-is, a widened (poly) one unboxed -- the TY_STRING-only
      guard dropped a mode variable that widened in a larger program
      (PR #4209's observation). argv[1] may also BE the keyword hash. */
-  if (argc >= 2 && argv[1] != kwh && comp_ntype(c, argv[1]) == TY_STRING)
+  if (argc >= 2 && argv[1] != kwh && repr_of(c, argv[1]).as_ty == TY_STRING)
     emit_expr(c, argv[1], b);
   else if (argc >= 2 && argv[1] != kwh && repr_of(c, argv[1]).kind == RK_BOXED) {
     buf_puts(b, "sp_poly_to_s("); emit_expr(c, argv[1], b); buf_puts(b, ")");

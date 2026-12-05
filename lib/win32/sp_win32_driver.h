@@ -6,7 +6,9 @@
 #define SP_WIN32_DRIVER_H
 #define SPINEL_DEFAULT_CC "gcc"
 #define SPINEL_EXE_SUFFIX ".exe"
-#define SPINEL_PLATFORM_CFLAGS "-I@LIB@/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN"
+/* -mcmodel=small as the runtime archives are built (win32.mk says why: an
+   extern thread-local array under the default medium model) */
+#define SPINEL_PLATFORM_CFLAGS "-I@LIB@/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -mcmodel=small"
 #define SPINEL_PLATFORM_LIBS   "-L@LIB@/win32 -static -lws2_32 -lbcrypt -Wl,--stack,8388608"
 /* $TMPDIR as the C compiler can use it, and gcc on PATH when RubyInstaller's
    Devkit or MSYS2 has one that is not */

@@ -1879,9 +1879,10 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	case "$$rounds" in ''|*[!0-9]*) echo "infer-test: FAIL (no fixpoint round count for dynamic_send_name_conversion_converges)"; ok=0;; \
 	  *) [ "$$rounds" -lt 128 ] || { echo "infer-test: FAIL (a send's to_sym was split on method_missing and the send lowered again every round: the fixpoint ran to its cap)"; ok=0; };; \
 	esac; \
-	rounds=$$(SP_FIXPOINT_LOG=1 $(SPINEL) test/computed_ivar_set_object_array_converges.rb -c --no-line-map -o "$$tmp/cso.c" 2>&1 | sed -n 's/^\[fp\] rounds=\([0-9]*\).*/\1/p' | tail -1); \
+	SP_FIXPOINT_LOG=1 $(SPINEL) test/computed_ivar_set_object_array_converges.rb -c --no-line-map -o "$$tmp/cso.c" >"$$tmp/cso.log" 2>&1 || { echo "infer-test: FAIL (compile computed_ivar_set_object_array_converges)"; ok=0; }; \
+	rounds=$$(sed -n 's/^\[fp\] rounds=\([0-9]*\).*/\1/p' "$$tmp/cso.log" | tail -1); \
 	case "$$rounds" in ''|*[!0-9]*) echo "infer-test: FAIL (no fixpoint round count for computed_ivar_set_object_array_converges)"; ok=0;; \
-	  *) [ "$$rounds" -lt 128 ] || { echo "infer-test: FAIL (a computed instance_variable_set boxed an object-array ivar and its pin narrowed it back every round: the fixpoint ran to its cap)"; ok=0; };; \
+	  *) [ "$$rounds" -lt 128 ] && ! grep -q 'CAP' "$$tmp/cso.log" || { echo "infer-test: FAIL (a computed instance_variable_set boxed an object-array ivar and its pin narrowed it back every round: the fixpoint ran to its cap)"; ok=0; };; \
 	esac; \
 	rounds=$$(SP_FIXPOINT_LOG=1 $(SPINEL) test/infer/module_ivar_object_array_converges.rb -c --no-line-map -o "$$tmp/mio.c" 2>&1 | sed -n 's/^\[fp\] rounds=\([0-9]*\).*/\1/p' | tail -1); \
 	case "$$rounds" in ''|*[!0-9]*) echo "infer-test: FAIL (no fixpoint round count for module_ivar_object_array_converges)"; ok=0;; \

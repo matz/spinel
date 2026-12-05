@@ -5,6 +5,11 @@
 #include "codegen_internal.h"
 #include "analyze_internal.h"
 
+static int is_const_path_write_kind(NodeKind k) {
+  return k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
+         k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode;
+}
+
 HolderKind holder_kind_of(NodeKind k) {
   switch (k) {
   case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:
@@ -22,7 +27,8 @@ HolderKind holder_kind_of(NodeKind k) {
     return HK_CVAR;
   case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_ConstantWriteNode: case NK_ConstantOrWriteNode:
   case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode:
-  case NK_ConstantPathTargetNode:
+  case NK_ConstantPathTargetNode: case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
+  case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
     return HK_CONST;
   default:
     return HK_NONE;
@@ -32,7 +38,8 @@ HolderKind holder_kind_of(NodeKind k) {
 int holder_static_node(NodeKind k) {
   HolderKind hk = holder_kind_of(k);
   return (hk == HK_GVAR || hk == HK_CVAR || hk == HK_CONST) && k != NK_GlobalVariableTargetNode &&
-         k != NK_ClassVariableTargetNode && k != NK_ConstantTargetNode && k != NK_ConstantPathTargetNode;
+         k != NK_ClassVariableTargetNode && k != NK_ConstantTargetNode && k != NK_ConstantPathTargetNode &&
+         !is_const_path_write_kind(k);
 }
 
 int holder_scope_class(const Compiler *c, int node, int body) {
@@ -82,6 +89,18 @@ void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *
   ClassInfo *ci = cid >= 0 && out->name ? &((Compiler *)c)->classes[cid] : NULL;
   out->idx = !ci ? -1 : cls_slot ? comp_class_ivar_index(ci, out->name) : comp_inst_ivar_index(ci, out->name);
   if (!g_holder_bare) out->r = repr_of_holder(c, out);
+}
+
+int holder_const(const Compiler *c, int node, const char *key, HolderRef *out) {
+  memset(out, 0, sizeof *out);
+  out->cid = out->idx = -1;
+  out->kind = HK_CONST;
+  out->node = node;
+  out->name = key;
+  out->lv = key ? comp_const((Compiler *)c, key) : NULL;
+  if (!out->lv) return 0;
+  if (!g_holder_bare) out->r = repr_of_holder(c, out);
+  return 1;
 }
 
 /* Is constant path `id` read off a Class VALUE (`k::BUF`, `pick::BUF`,
@@ -177,8 +196,10 @@ int ivar_node_classes(const Compiler *c, int node, int *out, int max, int *side,
 
 int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out) {
   Compiler *mc = (Compiler *)c;
-  HolderKind hk = node >= 0 ? holder_kind_of(nt_kind(c->nt, node)) : HK_NONE;
-  const char *nm = hk != HK_NONE ? key_name(c, node) : NULL;
+  NodeKind nk = node >= 0 ? nt_kind(c->nt, node) : NK_NONE;
+  HolderKind hk = holder_kind_of(nk);
+  int key_node = is_const_path_write_kind(nk) ? nt_ref(c->nt, node, "target") : node;
+  const char *nm = hk != HK_NONE && key_node >= 0 ? key_name(c, key_node) : NULL;
   /* *out is defined on every answer: a caller may spell it whatever this
      answered */
   memset(out, 0, sizeof *out);
@@ -212,14 +233,14 @@ int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out) {
     /* `File::SEPARATOR`: a builtin's own constant, or a path the top level
        alone defines, is no slot of a program constant of the leaf's name
        (emit_constant_expr reads it so) */
-    if (nt_kind(c->nt, node) == NK_ConstantPathNode &&
+    if (nk == NK_ConstantPathNode &&
         (const_path_in_closed_builtin(mc, node) || const_path_misses_toplevel(mc, node) || const_path_is_private(mc, node)))
       return 0;
     /* `k::BUF` off a Class value: the class the value carries owns the
        constant, so there is no one slot (emit_constant_value switches) */
-    if (nt_kind(c->nt, node) == NK_ConstantPathNode &&
+    if (nk == NK_ConstantPathNode &&
         const_path_on_class_value(c, node, repr_of(c, nt_ref(c->nt, node, "parent")).as_ty)) return 0;
-    out->lv = comp_const(mc, const_key_at(mc, node));
+    out->lv = comp_const(mc, const_key_at(mc, key_node));
     if (!out->lv) return 0;
     break;
   case HK_CVAR:

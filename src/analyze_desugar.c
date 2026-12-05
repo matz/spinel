@@ -12146,6 +12146,7 @@ int desugar_method_call_runtime_name(Compiler *c) {
   return changed;
 }
 
+static int program_defines_method_named(Compiler *c, const char *name);
 static int desugar_dynamic_method_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -12181,6 +12182,44 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     if ((cls < 0 && rt != TY_POLY && class_recv < 0) || (own_method && !bonly)) continue;
     char **own = NULL;
     int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
+    /* a boxed receiver may be a String or an Array as well as an object of the program: a builtin's method the
+       program spells as a literal is an arm too (`r.method(:center)` with the name in a variable), as a send's
+       candidates are. Not every builtin method, whose arms ran past what a site can hold. */
+    if (rt == TY_POLY && class_recv < 0 && !own_method) {
+      const char *held[16];
+      int nheld = dsend_poly_builtin_classes(c, held, 16), bcap = 0, nb = 0, cap = nown;
+      char **bn = NULL;
+      ANameHash bseen, seen; memset(&bseen, 0, sizeof bseen); memset(&seen, 0, sizeof seen);
+      for (int k = 0; k < nheld; k++) {
+        int core = builtin_core_class_slot(held[k]);
+        if (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core)) continue;
+        dsend_add_builtin_names(c, held[k], &bn, &nb, &bcap, &bseen);
+      }
+      for (int k = 0; k < nown; k++) anh_add(&seen, own[k]);
+      int ncand = 0, ndef = 0;
+      char **cand = dsend_candidates_ex(c, &ncand, &ndef);
+      for (int k = 0; k < ncand; k++) {
+        /* (not a method of the program's, a top-level def among them, Object's private: its arms are the receiver's
+           classes' above) */
+        /* (a Kernel function's name only where no held class defines its own: Array#select is one) */
+        int own_def = 0;
+        for (int h = 0; h < nheld && !own_def; h++) {
+          int hcore = builtin_core_class_slot(held[h]);
+          if (hcore >= 0 && !cls_fact_may_hold_builtin(c, recv, hcore)) continue;
+          const char *ow = builtin_method_owner(held[h], cand[k]);
+          own_def = ow && !sp_streq(ow, "Kernel") && !sp_streq(ow, "Object") && !sp_streq(ow, "BasicObject");
+        }
+        int kernel_only = (kernel_private_method(cand[k]) || is_kernel_module_function(cand[k])) && !own_def;
+        if (anh_has(&bseen, cand[k]) && !kernel_only &&
+            !program_defines_method_named(c, cand[k]) && call_target(c, id, -1, cand[k], CT_TOP, NULL) < 0)
+          dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
+        free(cand[k]);
+      }
+      free(cand);
+      for (int k = 0; k < nb; k++) free(bn[k]);
+      free(bn);
+      anh_free(&bseen); anh_free(&seen);
+    }
     int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(nown > 0 ? nown : 1));
     for (int k = 0; k < nown; k++) {
       int sym = nt_new_node(nt, "SymbolNode"), na = nt_new_node(nt, "ArgumentsNode");

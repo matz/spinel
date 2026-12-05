@@ -392,3 +392,21 @@ begin; raise ExcNs::ShadowExc, "n"; rescue => e; e_nested = e; end
 e_top = nil
 begin; raise ShadowExc, "t"; rescue => e; e_top = e; end
 p [:shadow_exc, check_exc_tag([e_nested, e_top, 1])]
+
+# 18: Module P with false conditional include + true conditional prepend of T
+module DualT; end
+module DualP
+  include DualT if ARGV.length == 1
+  prepend DualT if ARGV.length == 0
+end
+module DualM
+  prepend DualP
+end
+class DualK; end
+def arm_dual
+  DualK.include(DualM)
+  nil
+end
+p [:dual_before, DualK.ancestors.include?(DualT)]
+arm_dual
+p [:dual_after, DualK.ancestors.include?(DualT)]

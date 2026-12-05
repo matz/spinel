@@ -3816,7 +3816,6 @@ static const BopShareRow bop_share_rows[] = {
   { TY_STRING, "prepend",    BSH_RECV },
   { TY_STRING, "insert",     BSH_RECV },
   { TY_STRING, "replace",    BSH_RECV },
-  { TY_STRING, "[]=",        BSH_FETCH },
   { TY_STRING, "+@",         BSH_RECV },
   { TY_STRING, "freeze",     BSH_RECV },
   { TY_STRING, "itself",     BSH_RECV },
@@ -4004,9 +4003,6 @@ static const BopShareRow bop_share_rows[] = {
   { TY_IO, "sysread",      BSH_FILL1 },
   { TY_IO, "read_nonblock", BSH_FILL1 },
   { TY_IO, "pread",        BSH_FILL2 },
-  { TY_IO, "putc",         BSH_ARGS },
-  { TY_IO, "sync=",        BSH_ARGS },
-  { TY_IO, "autoclose=",   BSH_ARGS },
   { TY_IO, "<<",           BSH_RECV },
   { TY_IO, "flush",        BSH_RECV },
   { TY_IO, "binmode",      BSH_RECV },
@@ -5234,23 +5230,40 @@ int builtin_ops_share_check(void) {
   static const struct {
     TyKind fam;
     const char *cls, *name;
-    unsigned char argc, block, object, origins, wrapped, ret, store, yield, mut;
+    unsigned char argc, shapes, base_origins, wrapped, ret, store, yield, mut;
   } specs[] = {
-#define BSS(fam, cls, name, argc, block, object, origins, wrapped, ret, store, yield, mut) \
-    { fam, cls, name, argc, block, object, origins, wrapped, ret, store, yield, mut },
+#define BSS(fam, cls, name, argc, shapes, base_origins, wrapped, ret, store, yield, mut) \
+    { fam, cls, name, argc, shapes, base_origins, wrapped, ret, store, yield, mut },
 #include "builtin_share_spec.inc"
 #undef BSS
   };
-  int bad = 0, more = 0, unknown = 0;
-  int count = (int)(sizeof specs / sizeof specs[0]);
+  int bad = 0, dups = 0, more = 0, unknown = 0, count = 0;
+  for (int i = 0; i < BOP_NSHARE; i++) {
+    for (int j = i + 1; j < BOP_NSHARE; j++) {
+      if (bop_share_rows[i].fam == bop_share_rows[j].fam &&
+          sp_streq(bop_share_rows[i].name, bop_share_rows[j].name)) {
+        printf("DUP\t%d\t%s\t%s shadows %s\n", (int)bop_share_rows[i].fam, bop_share_rows[i].name,
+               bop_share_kind_name(bop_share_rows[i].share), bop_share_kind_name(bop_share_rows[j].share));
+        dups++;
+      }
+    }
+  }
+  int nrows = (int)(sizeof specs / sizeof specs[0]);
   if (getenv("SPINEL_SHARE_CHECK_VERBOSE")) puts("comparison\tclass\tmethod\tshare-kind\targc/block/marker\tobserved R/S/Y/M\tallowed R/S/Y/M");
-  for (int i = 0; i < count; i++)
-    bad += bop_share_spec_one(specs[i].fam, specs[i].cls, specs[i].name,
-                             specs[i].argc, specs[i].block, specs[i].object, specs[i].origins, specs[i].wrapped,
-                             specs[i].ret, specs[i].store, specs[i].yield, specs[i].mut, &more, &unknown);
-  printf("bop-share-check: %d observed shapes, %d less conservative, %d potential opportunities, %d unknown contracts\n",
-         count, bad, more, unknown);
-  return bad;
+  for (int i = 0; i < nrows; i++) {
+    for (int sh = 0; sh < 4; sh++) {
+      if (!(specs[i].shapes & (1u << sh))) continue;
+      int block = (sh >> 1) & 1, object = sh & 1;
+      unsigned origins = specs[i].base_origins | (block ? 32u : 0u);
+      count++;
+      bad += bop_share_spec_one(specs[i].fam, specs[i].cls, specs[i].name,
+                               specs[i].argc, block, object, origins, specs[i].wrapped,
+                               specs[i].ret, specs[i].store, specs[i].yield, specs[i].mut, &more, &unknown);
+    }
+  }
+  printf("bop-share-check: %d observed shapes, %d less conservative, %d duplicate contracts, %d potential opportunities, %d unknown contracts\n",
+         count, bad, dups, more, unknown);
+  return bad + dups;
 }
 
 #endif

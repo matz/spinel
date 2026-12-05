@@ -6723,12 +6723,17 @@ int kwh_only_spreads(const NodeTable *nt, int kwh) {
   return 1;
 }
 /* Walk a String `<<` chain (`(s << a) << b`) down to its base, peeling
-   parens. Fills chain[] outermost-first with each link's argument (at most
-   64) and stores the base node in *base. Returns the link count. */
-int str_append_chain(Compiler *c, int recv, int *chain, int *base) {
+   parens. Stores in *chain an array (the caller's to free) of each link's
+   argument, outermost first, of any length: a chain the walk stopped short
+   of left its outer links nested one inside the next in the C, which a C
+   compiler's parser refuses past a few hundred links (clang's stack check,
+   #13877's neighbour). Stores the base node in *base. Returns the link
+   count. */
+int str_append_chain(Compiler *c, int recv, int **chain, int *base) {
   const NodeTable *nt = c->nt;
-  int nchain = 0; int cur = recv;
-  while (nchain < 64) {
+  int nchain = 0, cap = 0, cur = recv;
+  *chain = NULL;
+  for (;;) {
     cur = nt_paren_single(c->nt, cur);
     NodeKind ck = nt_kind(nt, cur);
     if (ck != NK_CallNode) break;
@@ -6737,7 +6742,8 @@ int str_append_chain(Compiler *c, int recv, int *chain, int *base) {
     if (!cnm || !sp_streq(cnm, "<<") || crecv < 0 || comp_ntype(c, crecv) != TY_STRING) break;
     int cac; const int *cav = nt_call_args(nt, cur, &cac);
     if (cac != 1) break;
-    chain[nchain++] = cav[0];
+    if (nchain == cap) { cap = cap ? cap * 2 : 64; *chain = (int *)sp_xrealloc(*chain, sizeof(int) * (size_t)cap); }
+    (*chain)[nchain++] = cav[0];
     cur = crecv;
   }
   *base = cur;

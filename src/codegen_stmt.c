@@ -23671,8 +23671,8 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
      one reassignment per argument in left-to-right order. */
   if (rt == TY_STRING && sp_streq(name, "<<") && argc == 1) {
     /* walk down the receiver chain, collecting each `<<` argument */
-    int chain[64]; int cur;
-    int nchain = str_append_chain(c, id, chain, &cur);
+    int *chain = NULL; int cur;
+    int nchain = str_append_chain(c, id, &chain, &cur);
     NodeKind rk = nt_kind(nt, cur);
     /* a chain from a guard-narrowed POLY local appends through the box, as
        the value form does (emit_call) */
@@ -23685,9 +23685,29 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
         buf_puts(b, "(void)(");
         emit_call(c, id, b);
         buf_puts(b, ");\n");
-        return 1;
+        free(chain); return 1;
       }
     }
+    /* a STRBUF base (a local, global or constant holding the handle) appends
+       in place, one append per link in order, as the value form does
+       (emit_call): its read is no lvalue for the write-back below, and the
+       chain's text grows as each link runs (`s << s << s`) */
+    { Buf srefC; memset(&srefC, 0, sizeof srefC);
+      if (nchain > 0 && strbuf_slot_text(c, cur, &srefC)) {
+        int tbC = ++g_tmp;
+        emit_indent(b, indent);
+        buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", tbC, srefC.p, tbC);
+        for (int j = nchain - 1; j >= 0; j--) {
+          emit_indent(b, indent + 1);
+          buf_printf(b, "sp_String_append_bin(_t%d, ", tbC);
+          { char rt[48]; snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tbC);
+            emit_str_append_arg_immediate(c, chain[j], rt, b); }
+          buf_puts(b, ");\n");
+        }
+        emit_indent(b, indent); buf_puts(b, "}\n");
+        free(srefC.p); free(chain); return 1;
+      }
+      free(srefC.p); }
     if (nchain > 0 && str_mut_recv_assignable(c, cur)) {
       /* chain was collected outermost-first; emit left-to-right */
       for (int j = nchain - 1; j >= 0; j--) {
@@ -23738,7 +23758,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
           free(rt.p); }
         buf_puts(b, ");\n");
       }
-      return 1;
+      free(chain); return 1;
     }
     /* `<<` onto a frozen string literal raises FrozenError, once the first
        link's argument is evaluated (the later links never run) */
@@ -23746,9 +23766,9 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
       emit_stmt(c, chain[nchain - 1], b, indent);
       emit_indent(b, indent);
       buf_puts(b, "sp_raise_frozen_str("); emit_expr(c, cur, b); buf_puts(b, ");\n");
-      return 1;
+      free(chain); return 1;
     }
-    return 0;
+    free(chain); return 0;
   }
 
   /* in-place string bang methods on an assignable receiver: reassign the

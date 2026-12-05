@@ -2456,7 +2456,7 @@ void emit_hash_key(Compiler *c, int key, TyKind kt, Buf *b);
 int hoisted_value_is_stmt(Compiler *c, int id);
 /* Collect a String `<<` chain's args outermost-first (max 64); *base gets
    the node the chain bottoms out at. Returns the link count. */
-int str_append_chain(Compiler *c, int recv, int *chain, int *base);
+int str_append_chain(Compiler *c, int recv, int **chain, int *base);
 int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv);
 int kwh_only_spreads(const NodeTable *nt, int kwh);
 int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et);

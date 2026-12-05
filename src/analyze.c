@@ -11296,6 +11296,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *ks = is_bound_method_maker(nt_str(nt, id, "name")) ? method_sym_arg(c, id) : NULL;
     if (ks && ks[0] && ks[0] != '_') kst_of[q] = cplan_main_chain_step(c, id, ks);
   }
+  /* (each receiver's type too: a wrapper below adds a scope and nodes, after which the next ask re-reads the whole
+     program's self-only and escaping-class facts, once per wrapper) */
+  TyKind *rt_of = sp_xmalloc((size_t)nmcalls * sizeof *rt_of);
+  for (int q = 0; q < nmcalls; q++) {
+    int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+  }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
     NodeKind ty_k = nt_kind(nt, id);
@@ -11363,7 +11370,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       for (int k = 0; !binop && BAM_UNOPS[k]; k++) if (sp_streq(sym, BAM_UNOPS[k])) { unop = 1; break; }
       if (!binop && !unop) continue;
     }
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = rt_of[q];
     /* A user-object receiver whose sym is an attr/struct accessor with NO real
        def has no callable target (accessors inline at the call site), so
        method(:attr) / method(:attr=) would fail. Synthesize the same __bam_
@@ -11744,6 +11751,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
   }
   elab_hold(c, 0);
   free(kst_of);
+  free(rt_of);
   free(mcalls);
   bam_tab_free();
   bsu_tab_free();

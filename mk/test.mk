@@ -2233,6 +2233,12 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	elif ! grep -q 'seed contradicted' "$$tmp/nsc.err"; then \
 	  echo "rbs-seed-test: FAIL (#4484: nested seed conflict refused for another reason)"; sed -n 1,2p "$$tmp/nsc.err"; ok=0; fi; \
 	;; \
+	nested_array_seed_conflict_computed_set) \
+	if $(SPINEL) test/rbs-seed/nested_array_seed_conflict_computed_set.rb --rbs test/rbs-seed/sig -o "$$tmp/nscc" >"$$tmp/nscc.err" 2>&1; then \
+	  echo "rbs-seed-test: FAIL (a nested seed against rows of the other kind in a class a computed instance_variable_set reaches was not refused)"; ok=0; \
+	elif ! grep -q 'seed contradicted' "$$tmp/nscc.err"; then \
+	  echo "rbs-seed-test: FAIL (nested seed conflict with a computed instance_variable_set refused for another reason)"; sed -n 1,2p "$$tmp/nscc.err"; ok=0; fi; \
+	;; \
 	nested_array_literal_rows_conflict) \
 	if $(SPINEL) test/rbs-seed/nested_array_literal_rows_conflict.rb --rbs test/rbs-seed/sig -o "$$tmp/nlrc" >"$$tmp/nlrc.err" 2>&1; then \
 	  echo "rbs-seed-test: FAIL (the literal rows of a nested seed took a String and were not refused)"; ok=0; \

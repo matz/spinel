@@ -532,8 +532,7 @@ void *sp_pl_realloc(void *p, size_t newn);   /* lib/sp_slab.c: a slab block know
 #define SP_BUILTIN_STR_INT_HASH (-13)
 #define SP_BUILTIN_STR_STR_HASH (-14)
 #define SP_BUILTIN_INT_STR_HASH (-15)
-#define SP_BUILTIN_SYM_INT_HASH (-16)
-#define SP_BUILTIN_SYM_STR_HASH (-17)
+/* (-16) and (-17) are unused slots inside the [-20, -13] hash cls_id block. */
 #define SP_BUILTIN_STR_POLY_HASH (-18)
 #define SP_BUILTIN_SYM_POLY_HASH (-19)
 #define SP_BUILTIN_POLY_POLY_HASH (-20)

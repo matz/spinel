@@ -121,7 +121,6 @@ static inline void sp_builtin_cls_ids_distinct(int id) {
     case SP_BUILTIN_RANGE: case SP_BUILTIN_TIME:
     case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_STR_INT_HASH:
     case SP_BUILTIN_STR_STR_HASH: case SP_BUILTIN_INT_STR_HASH:
-    case SP_BUILTIN_SYM_INT_HASH: case SP_BUILTIN_SYM_STR_HASH:
     case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:
     case SP_BUILTIN_POLY_POLY_HASH: case SP_BUILTIN_INT_INT_HASH:
     case SP_BUILTIN_OBJECT: case SP_BUILTIN_BASIC_OBJECT:
@@ -706,9 +705,6 @@ static inline sp_Encoding sp_encoding_windows_31j(void){return(sp_Encoding){&("\
 #ifndef SP_GC_MARK_STACK_MAX   /* the collector's initial mark stack (lib/sp_gc.c) */
 #define SP_GC_MARK_STACK_MAX (1024*64)
 #endif
-#define SP_GC_NBUCKETS 32
-static sp_gc_hdr*sp_gc_buckets[SP_GC_NBUCKETS];
-static inline int sp_gc_bucket(size_t sz){int b=(int)(sz/16);return b<SP_GC_NBUCKETS?b:SP_GC_NBUCKETS-1;}
 /* sp_gc_cycle / sp_gc_old_bytes are in lib/sp_gc.c (extern via sp_gc.h);
    sp_gc_old_heap is collector-private to lib/sp_gc.c. */
 
@@ -9312,7 +9308,7 @@ static void _sp_poly_msort(sp_PolyArray *a, int (*cmp)(const void *, const void 
    <accumulator's class> with <new element> failed" (CRuby's literal-array
    VM shortcut says it the other way round, but `a = [1, "a"]; a.min` and
    minmax do not). */
-static sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {sp_gc_wb((void*)a); 
+static sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("max"); if (a->len == 0) return sp_box_nil();
   SP_GC_ROOT(a);  /* sp_poly_cmp can allocate; keep a (and best, which is one of
                      its elements) reachable across the comparisons. */
@@ -9325,7 +9321,7 @@ static sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {sp_gc_wb((void*)a);
   }
   return best;
 }
-static sp_RbVal sp_PolyArray_min(sp_PolyArray *a) {sp_gc_wb((void*)a); 
+static sp_RbVal sp_PolyArray_min(sp_PolyArray *a) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("min"); if (a->len == 0) return sp_box_nil();
   SP_GC_ROOT(a);  /* sp_poly_cmp can allocate; keep a (and best, which is one of
                      its elements) reachable across the comparisons. */
@@ -9422,7 +9418,7 @@ static void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id) {sp_gc_wb((voi
 }
 /* min/max over an object array; empty -> NULL (the object-typed nil). */
 static void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max) SP_UNUSED;
-static void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max) {sp_gc_wb((void*)a); 
+static void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max) {
   if (SP_UNLIKELY(!a)) sp_nil_recv(want_max ? "max" : "min"); if (a->len == 0) return NULL;
   SP_GC_ROOT(a);
   void *best = a->data[0];
@@ -9824,7 +9820,6 @@ static sp_StrArray*sp_StrPolyHash_keys(sp_StrPolyHash*h){SP_GC_ROOT(h);sp_StrArr
 static sp_PolyArray*sp_StrPolyHash_values(sp_StrPolyHash*h){SP_GC_ROOT(h);sp_PolyArray*a=sp_PolyArray_new();SP_GC_ROOT(a);for(sp_int i=0;i<h->len;i++)sp_PolyArray_push(a,sp_StrPolyHash_get(h,h->order[i]));return a;}
 static sp_bool sp_StrPolyHash_has_value(sp_StrPolyHash*h,sp_RbVal v){if (SP_UNLIKELY(!h)) sp_nil_recv("value?");for(sp_int i=0;i<h->len;i++)if(sp_poly_rb_equal(sp_StrPolyHash_get(h,h->order[i]),v))return TRUE;return FALSE;}
 static void sp_StrPolyHash_delete(sp_StrPolyHash*h,const char*k){ sp_gc_wb((void*)h);sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k)){sp_order_drop_str(h->order,h->len,h->keys[idx]);h->keys[idx]=NULL;h->vals[idx]=sp_box_nil();h->len--;sp_int j=(idx+1)&h->mask;while(h->keys[j]){sp_int nj=(sp_int)(sp_str_hash(h->keys[j])&h->mask);if((j>idx&&(nj<=idx||nj>j))||(j<idx&&nj<=idx&&nj>j)){h->keys[idx]=h->keys[j];h->vals[idx]=h->vals[j];h->keys[j]=NULL;h->vals[j]=sp_box_nil();idx=j;}j=(j+1)&h->mask;}return;}idx=(idx+1)&h->mask;}}
-static void sp_StrPolyHash_delete_bytes(sp_StrPolyHash*h,const char*k){ sp_gc_wb((void*)h);sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k)){sp_order_drop_str(h->order,h->len,h->keys[idx]);h->keys[idx]=NULL;h->vals[idx]=sp_box_nil();h->len--;sp_int j=(idx+1)&h->mask;while(h->keys[j]){sp_int nj=(sp_int)(sp_str_hash(h->keys[j])&h->mask);if((j>idx&&(nj<=idx||nj>j))||(j<idx&&nj<=idx&&nj>j)){h->keys[idx]=h->keys[j];h->vals[idx]=h->vals[j];h->keys[j]=NULL;h->vals[j]=sp_box_nil();idx=j;}j=(j+1)&h->mask;}return;}idx=(idx+1)&h->mask;}}
 /* Hash#delete returns the removed value. Keep lookup and removal together:
    has_key/get/delete would hash and probe the same lookup key three times.
    The caller retains the frozen-hash guard used by typed deletion paths.
@@ -9836,7 +9831,7 @@ sp_RbVal sp_StrPolyHash_delete_value(sp_StrPolyHash *h, const char *k);
 sp_StrPolyHash*sp_StrPolyHash_merge(sp_StrPolyHash*a,sp_StrPolyHash*b);
 static void sp_StrPolyHash_update(sp_StrPolyHash*a,sp_StrPolyHash*b){if (SP_UNLIKELY(!a)) sp_nil_recv("update"); if (!b||a==b)return;SP_GC_ROOT(a);SP_GC_ROOT(b);for(sp_int i=0;i<b->len;i++)sp_StrPolyHash_set(a,b->order[i],sp_StrPolyHash_get(b,b->order[i]));}
 sp_StrPolyHash*sp_StrPolyHash_dup(sp_StrPolyHash*h);
-static sp_StrPolyHash*sp_StrPolyHash_replace(sp_StrPolyHash*h,sp_StrPolyHash*o){ sp_gc_wb((void*)h);if (SP_UNLIKELY(!h)) sp_nil_recv("replace");if(h==o)return h;for(sp_int i=0;i<h->cap;i++)h->keys[i]=NULL;h->len=0;if(o)for(sp_int i=0;i<o->len;i++)sp_StrPolyHash_set(h,o->order[i],sp_StrPolyHash_get(o,o->order[i]));return h;}
+static sp_StrPolyHash*sp_StrPolyHash_replace(sp_StrPolyHash*h,sp_StrPolyHash*o){SP_GC_ROOT(h);SP_GC_ROOT(o); sp_gc_wb((void*)h);if (SP_UNLIKELY(!h)) sp_nil_recv("replace");if(h==o)return h;for(sp_int i=0;i<h->cap;i++)h->keys[i]=NULL;h->len=0;if(o)for(sp_int i=0;i<o->len;i++)sp_StrPolyHash_set(h,o->order[i],sp_StrPolyHash_get(o,o->order[i]));return h;}
 void sp_StrPolyHash_clear(sp_StrPolyHash*h);
 static sp_bool sp_StrPolyHash_eq(sp_StrPolyHash*a,sp_StrPolyHash*b){if(!a||!b)return a==b;if(a->len!=b->len)return FALSE;for(sp_int i=0;i<a->len;i++){const char*k=a->order[i];if(!sp_StrPolyHash_has_key(b,k))return FALSE;if(!sp_poly_rb_equal(sp_StrPolyHash_get(a,k),sp_StrPolyHash_get(b,k)))return FALSE;}return TRUE;}
 /* Issue #851: inspect for str_poly_hash. */
@@ -11411,7 +11406,7 @@ static sp_RbVal sp_poly_delete_key_bytes(sp_RbVal recv, sp_RbVal key) {
 
   if (!sp_poly_has_key(recv, key)) return sp_box_nil();
   sp_RbVal was = sp_poly_index_poly(recv, key);
-  sp_StrPolyHash_delete_bytes((sp_StrPolyHash *)recv.v.p, sp_rbval_string_bytes(key));
+  sp_StrPolyHash_delete((sp_StrPolyHash *)recv.v.p, sp_rbval_string_bytes(key));
   return was;
 }
 /* The kinds Ruby's #dig walks through: Array, Hash, Struct and anything the

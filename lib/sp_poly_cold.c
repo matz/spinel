@@ -918,9 +918,8 @@ static const char *sp_poly_class_name_arm(sp_RbVal v, int *id)
         case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_SYM_ARRAY:
         case SP_BUILTIN_PTR_ARRAY: case SP_BUILTIN_POLY_ARRAY: return (*id = SP_BCLS_ARRAY, SPL("Array"));
         case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH:
-        case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_SYM_INT_HASH:
-         case SP_BUILTIN_INT_INT_HASH:
-        case SP_BUILTIN_SYM_STR_HASH: case SP_BUILTIN_STR_POLY_HASH:
+        case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_INT_INT_HASH:
+        case SP_BUILTIN_STR_POLY_HASH:
         case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH: return (*id = SP_BCLS_HASH, SPL("Hash"));
         case SP_BUILTIN_RANGE: return (*id = SP_BCLS_RANGE, SPL("Range"));
         case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE: return (*id = SP_BCLS_RANGE, SPL("Range"));
@@ -3504,123 +3503,11 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
   return 0;
 }
 
+static sp_bool sp_eql_strict_inner(sp_RbVal a, sp_RbVal b, int hash_key);
+
 sp_bool sp_rbval_eql_key(sp_RbVal a, sp_RbVal b) {
-  if (sp_rbval_is_string(a) || sp_rbval_is_string(b)) {
-    const char *x = sp_rbval_string_bytes(a), *y = sp_rbval_string_bytes(b);
-    return x == y || (x && y && sp_str_cmp_bytes(x, y) == 0);
-  }
-  if (a.tag != b.tag) return FALSE;
-  switch (a.tag) {
-    case SP_TAG_INT: case SP_TAG_BOOL: case SP_TAG_NIL: case SP_TAG_SYM:
-      return a.v.i == b.v.i;
-    case SP_TAG_BIGINT:
-      return sp_bigint_cmp((sp_Bigint *)a.v.p, (sp_Bigint *)b.v.p) == 0;
-    case SP_TAG_ENCODING:
-      if (a.v.s == b.v.s) return TRUE;
-      if (!a.v.s || !b.v.s) return FALSE;
-      return strcmp(a.v.s, b.v.s) == 0;
-    case SP_TAG_CLASS: {   /* by name, paired with the name-based hash above */
-      /* (the first name rooted while the second is built: sp_poly_eq_slow) */
-      const char *an = sp_class_val_name(a); SP_GC_ROOT_STR(an);
-      const char *bn = sp_class_val_name(b);
-      return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
-    }
-    case SP_TAG_FLT:
-      /* a NaN is not == to itself, but CRuby's container lookups fall back on
-         identity, so the very same NaN is still found by its own key (#3650) */
-      if (a.v.f != a.v.f && b.v.f != b.v.f)
-        return memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0;
-      return a.v.f == b.v.f;
-    case SP_TAG_OBJ:
-      /* a Range of Times is eql? to another with the same ends */
-      if (a.cls_id == SP_BUILTIN_TIME_RANGE && b.cls_id == SP_BUILTIN_TIME_RANGE)
-        return sp_trange_eq((sp_TimeRange *)a.v.p, (sp_TimeRange *)b.v.p);
-      /* ...and a Range of objects by its ends' eql?, as Range#eql? asks, not their == */
-      if (a.cls_id == SP_BUILTIN_OBJ_RANGE && b.cls_id == SP_BUILTIN_OBJ_RANGE) {
-        const sp_ObjRange *ra = (const sp_ObjRange *)a.v.p, *rb = (const sp_ObjRange *)b.v.p;
-        if (!ra || !rb) return ra == rb;
-        return ra->excl == rb->excl && sp_rbval_eql_key(ra->first, rb->first) && sp_rbval_eql_key(ra->last, rb->last);
-      }
-      /* Arrays are eql across storage kinds and element-wise eql (so 1 and 1.0
-         stay distinct): an IntArray [0, 0] key and a PolyArray [0, 0] lookup
-         (e.g. one from Array#product) must collide, so this runs BEFORE the
-         cls_id inequality check below (their kinds differ). Also covers
-         same-kind PolyArray keys. Paired with the value-based array hash
-         above (#2911). */
-      if (sp_poly_is_array_kind(a.cls_id) && sp_poly_is_array_kind(b.cls_id)) {
-        if (a.v.p == b.v.p && a.cls_id == b.cls_id) return TRUE;
-        sp_int n = sp_poly_length(a);
-        if (n != sp_poly_length(b)) return FALSE;
-        /* The same pair guard sp_poly_eql carries: this is the eql? a Hash
-           LOOKUP runs, so `h = {a => 1}; h[b]` with two distinct arrays that
-           each hold themselves walks into the same pair for ever without it. */
-        if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return TRUE;
-        {
-          int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
-          sp_bool r = TRUE;
-          for (sp_int i = 0; r && i < n; i++)
-            r = sp_rbval_eql_key(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i));
-          sp_poly_recur_pop(mark);
-          return r;
-        }
-      }
-      /* Hashes likewise, across variants and value by value with eql?: paired
-         with the content hash above, so a Hash key is found by an equal one. */
-      if (sp_poly_is_hash_kind(a.cls_id) && sp_poly_is_hash_kind(b.cls_id)) return sp_poly_eql(a, b);
-      if (a.cls_id != b.cls_id) return FALSE;
-      if (a.v.p == b.v.p) return TRUE;
-      if (a.cls_id == SP_BUILTIN_REGEX)
-        return sp_re_eq(a.v.p, b.v.p);   /* same source, same pattern (#3681) */
-      if (a.cls_id == SP_BUILTIN_METHOD) {
-        return sp_bm_same((sp_BoundMethod *)a.v.p, (sp_BoundMethod *)b.v.p);
-      }
-      if (a.cls_id == SP_BUILTIN_PROC)
-        return sp_proc_root((sp_Proc *)a.v.p) == sp_proc_root((sp_Proc *)b.v.p);
-      if (a.cls_id == SP_BUILTIN_RATIONAL) {
-        /* value-based so equal Rationals serve as one Hash key (paired with the
-           value-based hash above). */
-        sp_Rational *ra = (sp_Rational *)a.v.p, *rb = (sp_Rational *)b.v.p;
-        return (ra && rb) ? (ra->num == rb->num && ra->den == rb->den) : (ra == rb);
-      }
-      if (a.cls_id == SP_BUILTIN_TIME) {
-        /* instant equality, paired with the value-based hash above */
-        sp_Time *ta = (sp_Time *)a.v.p, *tb = (sp_Time *)b.v.p;
-        return (ta && tb) ? (ta->tv_sec == tb->tv_sec && ta->tv_nsec == tb->tv_nsec) : (ta == tb);
-      }
-      if (a.cls_id == SP_BUILTIN_RANGE) {
-        /* same bounds, same exclusivity -- paired with the hash above (#3669) */
-        sp_Range *ra = (sp_Range *)a.v.p, *rb = (sp_Range *)b.v.p;
-        return (ra && rb) ? sp_range_eql(*ra, *rb) : (ra == rb);   /* a Float end too */
-      }
-      if (a.cls_id == SP_BUILTIN_STR_RANGE) {
-        if (!a.v.p || !b.v.p) return a.v.p == b.v.p;
-        return sp_srange_eq(sp_srange_value(a.v.p), sp_srange_value(b.v.p));
-      }
-      if (a.cls_id == SP_BUILTIN_FLOAT_RANGE) {
-        sp_FloatRange *ra = (sp_FloatRange *)a.v.p, *rb = (sp_FloatRange *)b.v.p;
-        return (ra && rb) ? (ra->first == rb->first && ra->last == rb->last &&
-                             (!ra->excl) == (!rb->excl)) : (ra == rb);
-      }
-      if (a.cls_id == SP_BUILTIN_COMPLEX) {
-        /* value-based so an equal Complex serves as one Hash key (#2615),
-           paired with the value-based hash above */
-        sp_Complex *ca = (sp_Complex *)a.v.p, *cb = (sp_Complex *)b.v.p;
-        /* (the part kinds too: Complex(1, 0) and Complex(1.0, 0) are two keys) */
-        return (ca && cb) ? sp_complex_eql(ca, cb) : (ca == cb);
-      }
-      if (sp_obj_eql_hook) {
-        /* a Struct key that holds itself reaches its own eql? through the hook */
-        if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return TRUE;
-        {
-          int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
-          sp_bool r = sp_obj_eql_hook(a.cls_id, a.v.p, b.v.p);
-          sp_poly_recur_pop(mark);
-          return r;
-        }
-      }
-      return FALSE;
-  }
-  return FALSE;
+  /* CRuby's st_table invokes lookup_key.eql?(stored_key); callers pass (stored, lookup). */
+  return sp_eql_strict_inner(b, a, 1);
 }
 
 const char *sp_io_read_splat(sp_File *f, sp_PolyArray *a) {
@@ -5725,7 +5612,7 @@ sp_int sp_poly_arr_len_ex_slow(sp_RbVal a) {
   }
 }
 
-sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
+static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
   if (b.tag == SP_TAG_OBJ && a.v.p == b.v.p && a.cls_id == b.cls_id) return TRUE;
   /* a program object's own eql? takes any argument */
   if (sp_poly_is_user_obj(a)) {
@@ -5743,9 +5630,11 @@ sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
   }
   if (b.tag != SP_TAG_OBJ) return FALSE;
   /* Rational#eql?: a Rational of the same value, either representation */
-  if ((sp_poly_is_rational(a) || sp_poly_is_brat(a)) && (sp_poly_is_rational(b) || sp_poly_is_brat(b)))
+  if ((sp_poly_is_rational(a) || sp_poly_is_brat(a)) && (sp_poly_is_rational(b) || sp_poly_is_brat(b))) {
+    if (!a.v.p || !b.v.p) return FALSE;
     return sp_poly_is_brat(a) || sp_poly_is_brat(b) ? sp_brat_cmp_poly(a, b) == 0
                                                     : sp_rational_eq(*(sp_Rational *)a.v.p, *(sp_Rational *)b.v.p);
+  }
   int ary = sp_poly_is_array_kind(a.cls_id), hsh = sp_poly_is_hash_kind(a.cls_id);
   if (ary || hsh) {
     if (ary ? !sp_poly_is_array_kind(b.cls_id) : !sp_poly_is_hash_kind(b.cls_id)) return FALSE;
@@ -5755,11 +5644,11 @@ sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
     int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
     sp_bool r = TRUE;
     for (sp_int i = 0; r && i < n; i++) {
-      if (ary) { r = sp_poly_eql_strict(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i)); continue; }
+      if (ary) { r = sp_eql_strict_inner(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i), hash_key); continue; }
       sp_RbVal k, va, vb; sp_bool found;
       sp_poly_hash_pair(a, i, &k, &va);
       vb = sp_poly_hash_probe(b, k, &found);
-      r = found && sp_poly_eql_strict(va, vb);
+      r = found && sp_eql_strict_inner(va, vb, hash_key);
     }
     sp_poly_recur_pop(mark);
     return r;
@@ -5780,9 +5669,16 @@ sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
     case SP_BUILTIN_RANGE: return sp_range_eql(*(sp_Range *)a.v.p, *(sp_Range *)b.v.p);
     case SP_BUILTIN_FLOAT_RANGE: {
       sp_FloatRange *x = (sp_FloatRange *)a.v.p, *y = (sp_FloatRange *)b.v.p;
-      return x->first == y->first && x->last == y->last && x->excl == y->excl;
+      return x->first == y->first && x->last == y->last && (!x->excl) == (!y->excl);
     }
     case SP_BUILTIN_STR_RANGE: return sp_srange_eq(sp_srange_value(a.v.p), sp_srange_value(b.v.p));
+    case SP_BUILTIN_TIME_RANGE: return sp_trange_eq((sp_TimeRange *)a.v.p, (sp_TimeRange *)b.v.p);
+    case SP_BUILTIN_OBJ_RANGE: {
+      const sp_ObjRange *ra = (const sp_ObjRange *)a.v.p, *rb = (const sp_ObjRange *)b.v.p;
+      return ra->excl == rb->excl &&
+             sp_eql_strict_inner(ra->first, rb->first, hash_key) &&
+             sp_eql_strict_inner(ra->last, rb->last, hash_key);
+    }
     case SP_BUILTIN_OPENSTRUCT: {   /* its member table's eql? */
       sp_SymPolyHash *x = ((sp_OpenStruct *)a.v.p)->tbl, *y = ((sp_OpenStruct *)b.v.p)->tbl;
       if (!x || !y) return x == y;
@@ -5792,7 +5688,8 @@ sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
       sp_bool r = TRUE;
       for (sp_int i = 0; r && i < x->len; i++) {
         sp_sym k = x->order[i];
-        r = sp_SymPolyHash_has_key(y, k) && sp_poly_eql_strict(sp_SymPolyHash_get(x, k), sp_SymPolyHash_get(y, k));
+        r = sp_SymPolyHash_has_key(y, k) &&
+            sp_eql_strict_inner(sp_SymPolyHash_get(x, k), sp_SymPolyHash_get(y, k), hash_key);
       }
       sp_poly_recur_pop(mark);
       return r;
@@ -5806,7 +5703,7 @@ sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
   }
 }
 
-sp_bool sp_poly_eql_strict_slow(sp_RbVal a, sp_RbVal b) {
+static sp_bool sp_eql_strict_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
   /* Only a String comparison reads the argument's bytes. A program's eql?
      receives the original box and may retain it. */
   if (sp_rbval_is_string(a)) {
@@ -5817,14 +5714,28 @@ sp_bool sp_poly_eql_strict_slow(sp_RbVal a, sp_RbVal b) {
     case SP_TAG_INT: case SP_TAG_BIGINT:
       if (b.tag != SP_TAG_INT && b.tag != SP_TAG_BIGINT) return FALSE;
       return a.tag == SP_TAG_INT && b.tag == SP_TAG_INT ? a.v.i == b.v.i : sp_poly_eq(a, b);
-    case SP_TAG_FLT: return b.tag == SP_TAG_FLT && a.v.f == b.v.f;
+    case SP_TAG_FLT:
+      if (b.tag != SP_TAG_FLT) return FALSE;
+      /* a NaN is not == to itself, but CRuby's container lookups fall back on
+         identity, so the very same NaN is still found by its own key (#3650) */
+      if (hash_key && a.v.f != a.v.f && b.v.f != b.v.f)
+        return memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0;
+      return a.v.f == b.v.f;
     case SP_TAG_SYM: return b.tag == SP_TAG_SYM && a.v.i == b.v.i;
     case SP_TAG_BOOL: return b.tag == SP_TAG_BOOL && !a.v.b == !b.v.b;
     case SP_TAG_NIL: return b.tag == SP_TAG_NIL;
     case SP_TAG_ENCODING: case SP_TAG_CLASS: return a.tag == b.tag && sp_poly_eq(a, b);
-    case SP_TAG_OBJ: return sp_poly_eql_strict_obj(a, b);
+    case SP_TAG_OBJ: return sp_eql_strict_obj_inner(a, b, hash_key);
     default: return FALSE;
   }
+}
+
+sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
+  return sp_eql_strict_obj_inner(a, b, 0);
+}
+
+sp_bool sp_poly_eql_strict_slow(sp_RbVal a, sp_RbVal b) {
+  return sp_eql_strict_inner(a, b, 0);
 }
 
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) {

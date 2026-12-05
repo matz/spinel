@@ -77,6 +77,14 @@ static CtVal *ct_lookup(CtEnv *e, const char *name) {
   return l ? &l->v : NULL;
 }
 
+/* `x.freeze` of an Array or Hash a local holds: the local's value is frozen
+   from here on, which a write of it anew spells (ct_value_node) */
+static void ct_mark_frozen(const NodeTable *nt, CtEnv *e, int rv) {
+  if (nt_kind(nt, rv) != NK_LocalVariableReadNode || !nt_str(nt, rv, "name")) return;
+  CtVal *lv = ct_lookup(e, nt_str(nt, rv, "name"));
+  if (lv && lv->k == CT_VALUE) lv->mv.frozen = 1;
+}
+
 const CtLocal *ct_frame_local(const CtEnv *e, int frame, const char *name) {
   if (!name || frame < 0 || frame >= e->nframes) return NULL;
   const CtFrame *f = &e->frames[frame];
@@ -325,6 +333,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
   if (!mv_call(name, r, argc, a0, &out->mv)) return 0;
   if ((r.k == MV_ARR || r.k == MV_HASH) && (!strcmp(name, "inspect") || !strcmp(name, "to_s") || !strcmp(name, "join")))
     ct_ran_inspect(e, r);   /* (what it holds is inspected too) */
+  if ((r.k == MV_ARR || r.k == MV_HASH) && is_freeze_name(name)) ct_mark_frozen(nt, e, rv);
   if (ct_class_of(r)) ct_env_ran(e, ct_class_of(r), name);
   return 1;
 }
@@ -1033,7 +1042,19 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
        read by its caller): followed when the evaluator knows it */
     int rv = nt_ref(nt, n, "receiver");
     CtVal v;
-    return e->self_macro && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && ct_eval(nt, e, n, &v) && v.k == CT_VALUE;
+    if (!e->self_macro || rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return 0;
+    if (is_freeze_name(nt_str(nt, n, "name")) && nt_ref(nt, n, "block") < 0) {
+      /* `x.freeze` of an Array or Hash as a statement: the object's frozen
+         state is the run time's, so the statement runs as written where the
+         call stands (a residual); the value is frozen from here on */
+      Mv r;
+      if (ct_value(nt, e, rv, &r) && (r.k == MV_ARR || r.k == MV_HASH)) {
+        if (ct_class_of(r)) ct_env_ran(e, ct_class_of(r), "freeze");   /* (a program's own Array#freeze would do more) */
+        ct_mark_frozen(nt, e, rv);
+        return 0;
+      }
+    }
+    return ct_eval(nt, e, n, &v) && v.k == CT_VALUE;
   }
   /* an expression that does nothing but answer (a body's value, read by
      the caller), followed when the evaluator knows it */

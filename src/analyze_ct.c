@@ -938,6 +938,16 @@ static int ct_const_read(NodeTable *nt, const char *name) {
   return id;
 }
 
+/* `<id>.freeze`: an Array or Hash written anew keeps its frozen state */
+static int ct_freeze_node(NodeTable *nt, int id) {
+  int call = ct_node(nt, "CallNode");
+  nt_node_set_str(nt, call, "name", "freeze");
+  nt_node_set_ref(nt, call, "receiver", id);
+  nt_node_set_ref(nt, call, "arguments", -1);
+  nt_node_set_ref(nt, call, "block", -1);
+  return call;
+}
+
 /* the node of a value ct_spellable accepts */
 static int ct_value_node(NodeTable *nt, const CtEnv *e, CtVal v) {
   if (v.k == CT_CONST) return nt_clone_subtree(nt, v.node);
@@ -966,7 +976,7 @@ static int ct_value_node(NodeTable *nt, const CtEnv *e, CtVal v) {
     id = ct_node(nt, "HashNode");
     nt_node_set_arr(nt, id, "elements", el, v.mv.n);
     free(el);
-    return id;
+    return v.mv.frozen ? ct_freeze_node(nt, id) : id;
   }
   default: {
     int *el = sp_xmalloc(sizeof(int) * ((size_t)v.mv.n + 1));
@@ -977,7 +987,7 @@ static int ct_value_node(NodeTable *nt, const CtEnv *e, CtVal v) {
     id = ct_node(nt, "ArrayNode");
     nt_node_set_arr(nt, id, "elements", el, v.mv.n);
     free(el);
-    return id;
+    return v.mv.frozen ? ct_freeze_node(nt, id) : id;
   }
   }
 }
@@ -1432,7 +1442,7 @@ static int ct_macro_def(void *host, const char *meth) {
 static int ct_const_scalar_call(const char *m) {
   static const char *const S[] = { "include?", "member?", "key?", "has_key?", "has_value?", "value?", "size", "length",
     "count", "empty?", "any?", "all?", "none?", "index", "find_index", "frozen?", "==", "!=", "eql?", "equal?", "hash",
-    "inspect", "to_s", "join", "sum", "min", "max", "is_a?", "kind_of?", "respond_to?", "class", "nil?", NULL };
+    "inspect", "to_s", "join", "sum", "is_a?", "kind_of?", "respond_to?", "class", "nil?", NULL };
   for (int i = 0; m && S[i]; i++) if (sp_streq(m, S[i])) return 1;
   return 0;
 }
@@ -1442,25 +1452,77 @@ static int ct_const_element_call(const char *m) {
     "reverse_each", "map", "collect", "flat_map", "filter_map", "select", "filter", "reject", "find", "detect",
     "take", "drop", "reverse", "compact", "flatten", "uniq", "sort", "sort_by", "min_by", "max_by", "group_by",
     "partition", "reduce", "inject", "zip", "to_a", "dup", "freeze", "values_at", "each_slice", "each_cons",
-    "sample", "shuffle", "cycle", "lazy", NULL };
+    "sample", "shuffle", "cycle", "lazy", "min", "max", NULL };
   for (int i = 0; m && E[i]; i++) if (sp_streq(m, E[i])) return 1;
   return is_hash_read_only(m);
 }
 /* a method whose answer is the receiver itself (`each`, `freeze`): kept, it is another name of the object */
 static int ct_const_self_answer(const char *m) {
   return is_hash_self_answer(m) || sp_streq(m, "each_with_index") || sp_streq(m, "each_index") ||
-         sp_streq(m, "reverse_each") || sp_streq(m, "to_a") || sp_streq(m, "each_slice") || sp_streq(m, "each_cons");
+         sp_streq(m, "reverse_each") || sp_streq(m, "to_a") || sp_streq(m, "each_slice") || sp_streq(m, "each_cons") ||
+         sp_streq(m, "lazy");
+}
+/* The class of the value a constant holds, as the program names it */
+static const char *ct_const_cls(Mv v) {
+  switch (v.k) {
+  case MV_ARR: return "Array";
+  case MV_HASH: return "Hash";
+  case MV_STR: return "String";
+  case MV_SYM: return "Symbol";
+  case MV_INT: return "Integer";
+  default: return NULL;
+  }
+}
+/* Is the value of `id` dropped: a statement whose value nothing reads. Not
+   the last of its statements; or the last, where the statements are the
+   program's or a loop's body, or a branch's, a begin's, a class body's
+   (whose own value is dropped in turn). A def's or a block's last statement
+   is its value, and so is any other position (an argument, a right-hand side). */
+static int ct_value_discarded(const NodeTable *nt, const int *parent, int id) {
+  for (int cur = id;;) {
+    int p = parent[cur];
+    if (p < 0) return 1;
+    switch (nt_kind(nt, p)) {
+    case NK_StatementsNode: {
+      int n = 0;
+      const int *b = nt_arr(nt, p, "body", &n);
+      if (n > 0 && b[n - 1] != cur) return 1;
+      int g = parent[p];
+      if (g < 0) return 1;
+      switch (nt_kind(nt, g)) {
+      case NK_ProgramNode: case NK_WhileNode: case NK_UntilNode: case NK_ForNode: return 1;
+      case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_BeginNode: case NK_CaseNode: case NK_CaseMatchNode:
+      case NK_WhenNode: case NK_InNode: case NK_ParenthesesNode: case NK_RescueNode: case NK_EnsureNode:
+      case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode:
+        cur = g; continue;
+      default: return 0;
+      }
+    }
+    case NK_IfNode: case NK_UnlessNode: case NK_BeginNode: case NK_CaseNode: case NK_CaseMatchNode: case NK_RescueModifierNode:
+      /* (a case's subject is handed to `===`, not dropped; an if's condition is only tested) */
+      if ((nt_kind(nt, p) == NK_CaseNode || nt_kind(nt, p) == NK_CaseMatchNode) && nt_ref(nt, p, "predicate") == cur) return 0;
+      cur = p; continue;   /* (a branch's value is the branching's) */
+    default: return 0;
+    }
+  }
 }
 /* Use `id` of the constant named leaf `name` (a node of the facts' map):
    1 a write of it, 0 a use that cannot change the object the constant
    holds, -1 one that may. A read may be the receiver of a method whose
    answer is a scalar; or, when the object holds no Array or Hash (its
    elements are Symbols, Strings the program cannot change, Integers), of
-   a read-only method whose answer holds elements -- but one whose answer
-   is the object itself only as a statement, its answer dropped. Any other
-   read (an argument, a value stored, a receiver of anything else) may hand
-   the object to code that changes it. */
-static int ct_const_use(const NodeTable *nt, const int *parent, int id, const char *name, int containers) {
+   a read-only method whose answer holds elements (containers: it holds
+   an Array, a Hash or an unfrozen String, which `first.replace(..)` or a
+   block would change) -- but one whose answer
+   is the object itself (`each`, `freeze`; a String's `to_s`, str) only
+   where its answer is dropped (ct_value_discarded). Any other read (an
+   argument, a value stored, a receiver of anything else) may hand the
+   object to code that changes it; so may a call of a core method of the
+   value's class `cls` that the program defines again (`def size; self <<
+   ..`), whatever its name (ct_core_method_changed over the table's nodes
+   [0, count)). */
+static int ct_const_use(const NodeTable *nt, const int *parent, int count, int id, const char *name, const char *cls,
+                        int containers, int str) {
   switch (nt_kind(nt, id)) {
   case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
   case NK_ConstantOperatorWriteNode:
@@ -1476,9 +1538,14 @@ static int ct_const_use(const NodeTable *nt, const int *parent, int id, const ch
     if (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") == id) return 0;   /* (`NAME::X`) */
     if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != id) return -1;
     const char *m = nt_str(nt, p, "name");
+    if (!m || !cls) return -1;
+    CtRan ran = { cls, m };
+    if (ct_core_method_changed(nt, parent, count, &ran, 1)) return -1;
+    int stmt = ct_value_discarded(nt, parent, p);
+    if (str && (sp_streq(m, "to_s") || sp_streq(m, "to_str"))) return stmt ? 0 : -1;   /* (`S.to_s.replace(..)`) */
     if (ct_const_scalar_call(m) && nt_ref(nt, p, "block") < 0) return 0;
     if (containers || !ct_const_element_call(m)) return -1;
-    if (ct_const_self_answer(m) && (parent[p] < 0 || nt_kind(nt, parent[p]) != NK_StatementsNode)) return -1;
+    if (ct_const_self_answer(m) && !stmt) return -1;
     return 0;
   }
   default: return 0;
@@ -1487,12 +1554,13 @@ static int ct_const_use(const NodeTable *nt, const int *parent, int id, const ch
 /* is write `w` the one write of its constant's leaf name among the uses
    that may run before the call, and no other use one that may change the
    object (ct_const_use)? */
-static int ct_const_only_read(const NodeTable *nt, const int *parent, const char *name, int w, int containers, const CtLoopAt *at) {
+static int ct_const_only_read(const NodeTable *nt, const int *parent, int count, const char *name, const char *cls, int w,
+                              int containers, int str, const CtLoopAt *at) {
   int m = 0, writes = 0, mine = 0;
   const int *ids = ct_const_idx_ids(at->idx, name, &m);
   for (int k = 0; k < m; k++) {
     if (ct_runs_after(nt, parent, at, ids[k])) continue;
-    int u = ct_const_use(nt, parent, ids[k], name, containers);
+    int u = ct_const_use(nt, parent, count, ids[k], name, cls, containers, str);
     if (u < 0) return 0;
     if (u > 0) { writes++; mine |= ids[k] == w; }
   }
@@ -1503,7 +1571,8 @@ static int ct_const_only_read(const NodeTable *nt, const int *parent, const char
    final (elab_const_write_final) and complete before the point
    (elab_const_slot_present_at), whose value the evaluator computes (a
    literal, or a read-only method's answer on a constant resolved in turn:
-   `RESERVED_PARAMETERS_COMPAT.keys`, `%w[a b].freeze`), and whose object no
+   `RESERVED_PARAMETERS_COMPAT.keys`, `%w[a b].freeze`) by core methods the
+   program leaves as they are (ct_macro_core_changed), and whose object no
    use of the program's that may run before the call changes
    (ct_const_only_read). A constant holding a class, or one the record does
    not settle at the point, stays a name. */
@@ -1524,12 +1593,16 @@ static int ct_macro_const(void *host, int node, Mv *out) {
   CtVal v;
   int ok = ct_eval(nt, &e, nt_ref(nt, w, "value"), &v) && v.k == CT_VALUE && v.mv.k != MV_UNDEF;
   m->cdepth--;
+  /* (a core method the value's computation ran that the program redefines,
+     `class Hash; def keys`, would answer otherwise at run time) */
+  if (ok) ok = !ct_macro_core_changed(c, m->h, e.ran, e.nran);
   ct_env_free(&e);
   if (!ok) return 0;
   struct CtMacroFacts *f = ct_macro_facts(c, m->h);
   if (!f->cidx) f->cidx = ct_const_idx(nt, f->count);
   CtLoopAt at = { c, m->cls, m->p, f->cidx };
-  if (!ct_const_only_read(nt, f->parent, name, w, (v.mv.k == MV_ARR || v.mv.k == MV_HASH) && mv_holds_container(v.mv), &at))
+  if (!ct_const_only_read(nt, f->parent, f->count, name, ct_const_cls(v.mv), w,
+                          (v.mv.k == MV_ARR || v.mv.k == MV_HASH) && mv_holds_mutable(v.mv), v.mv.k == MV_STR, &at))
     return 0;
   *out = v.mv;
   return 1;

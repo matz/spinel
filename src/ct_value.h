@@ -16,7 +16,8 @@
 
 typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, MV_ARR, MV_HASH } MvKind;
 
-/* A String is an object with an identity. frozen: the object is frozen.
+/* A String is an object with an identity. frozen: the object is frozen (an
+   Array's or Hash's too, after `freeze`: spelled so when written anew).
    lit: a literal of the program made it -- frozen, it is the literal of its
    bytes, the one object every such literal is; unfrozen, it is an object
    the program holds (a table's element). A String an operation answers is a
@@ -47,6 +48,9 @@ Mv mv_hash(int n);
 int mv_shares(Mv a, Mv b);
 /* does Array or Hash v hold an Array or Hash (0 for a scalar) */
 int mv_holds_container(Mv v);
+/* does Array or Hash v hold an object the program can change: an Array, a
+   Hash, or a String not frozen (0 for a scalar) */
+int mv_holds_mutable(Mv v);
 
 /* `s` spells a Symbol that needs no quotes (`:name`, `:name?`) */
 int mv_sym_plain(const char *s);

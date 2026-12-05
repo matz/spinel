@@ -72,6 +72,15 @@ int mv_holds_container(Mv v) {
     if (v.a[i].k == MV_ARR || v.a[i].k == MV_HASH) return 1;
   return 0;
 }
+int mv_holds_mutable(Mv v) {
+  if (v.k != MV_ARR && v.k != MV_HASH) return 0;
+  int n = v.k == MV_HASH ? 2 * v.n : v.n;
+  for (int i = 0; i < n; i++) {
+    Mv x = v.a[i];
+    if (x.k == MV_ARR || x.k == MV_HASH || (x.k == MV_STR && !x.frozen)) return 1;
+  }
+  return 0;
+}
 
 int mv_shares(Mv a, Mv b) {
   if ((a.k != MV_ARR && a.k != MV_HASH) || (b.k != MV_ARR && b.k != MV_HASH)) return 0;
@@ -356,14 +365,14 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
     return 1;
   case MVOP_COMPACT: {
     if (r.k != MV_ARR) return 0;
-    Mv v = r; v.a = mv_calloc((size_t)r.n + 1, sizeof(Mv)); v.n = 0;
+    Mv v = r; v.a = mv_calloc((size_t)r.n + 1, sizeof(Mv)); v.n = 0; v.frozen = 0;   /* (a new Array) */
     for (int i = 0; i < r.n; i++) if (r.a[i].k != MV_NIL) v.a[v.n++] = r.a[i];
     *out = v;
     return 1;
   }
   case MVOP_REVERSE: {
     if (r.k != MV_ARR) return 0;
-    Mv v = r; v.a = mv_calloc((size_t)r.n + 1, sizeof(Mv));
+    Mv v = r; v.a = mv_calloc((size_t)r.n + 1, sizeof(Mv)); v.frozen = 0;
     for (int i = 0; i < r.n; i++) v.a[i] = r.a[r.n - i - 1];
     *out = v;
     return 1;
@@ -400,7 +409,7 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
       return 1;
     }
     if (r.k == MV_ARR && a0.k == MV_ARR) {
-      Mv v = r; v.a = mv_calloc((size_t)r.n + (size_t)a0.n + 1, sizeof(Mv)); v.n = 0;
+      Mv v = r; v.a = mv_calloc((size_t)r.n + (size_t)a0.n + 1, sizeof(Mv)); v.n = 0; v.frozen = 0;
       for (int i = 0; i < r.n; i++) v.a[v.n++] = r.a[i];
       for (int i = 0; i < a0.n; i++) v.a[v.n++] = a0.a[i];
       *out = v;
@@ -468,9 +477,9 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
     if (r.k == MV_HASH) out->k = r.n ? MV_TRUE : MV_FALSE;
     else for (int i = 0; i < r.n; i++) if (mv_truthy(r.a[i])) out->k = MV_TRUE;
     return 1;
-  case MVOP_FREEZE:   /* Array#freeze, Hash#freeze: the receiver itself (a String's is ct_exec_call's) */
+  case MVOP_FREEZE:   /* Array#freeze, Hash#freeze: the receiver itself, frozen (a String's is ct_exec_call's) */
     if (r.k != MV_ARR && r.k != MV_HASH) return 0;
-    *out = r;
+    *out = r; out->frozen = 1;
     return 1;
   default: return 0;
   }

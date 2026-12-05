@@ -9910,20 +9910,16 @@ static int mdfold_names(NodeTable *nt, int id, const char *m) {
   }
   return 0;
 }
-static int mdfold_within(const int *parent, int n, int top) {
-  for (; n >= 0; n = parent[n]) if (n == top) return 1;
-  return 0;
-}
 static int mdfold_answer_sure(NodeTable *nt, const int *parent, const char *m, int cond) {
   static const char *const changers[] = { "remove_method", "undef_method", "alias_method", "define_method",
     "private", "public", "protected", "module_function", "private_class_method", "public_class_method",
     "attr", "attr_reader", "attr_writer", "attr_accessor", NULL };
   for (int i = 0; i < g_sce_npend; i++)   /* (a def of the name in a text left to the walk) */
-    if (sp_streq(g_sce_pend[i].name, m) && !mdfold_within(parent, g_sce_pend[i].stmt, cond)) return 0;
+    if (sp_streq(g_sce_pend[i].name, m) && !nt_within(parent, g_sce_pend[i].stmt, cond)) return 0;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), m) &&
-        !mdfold_within(parent, id, cond)) return 0;
+        !nt_within(parent, id, cond)) return 0;
     if (k == NK_UndefNode) {
       int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
       for (int i = 0; i < un; i++)

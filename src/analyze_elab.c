@@ -13799,12 +13799,15 @@ int elab_version_captured(Compiler *c, const char *name) {
 }
 /* See analyze.h */
 /* Is Symbol or String node one that runs no method it names: a node a rewrite made, or a presence query's
-   argument (elab_name_spelled's runs)? */
-static int elab_spelling_inert(Compiler *c, int node) {
+   argument (elab_name_spelled's runs); at runs 2 also an attribute declaration's or a visibility call's, which
+   define a method or restrict one and never call it? */
+static int elab_spelling_inert(Compiler *c, int node, int runs) {
   if (!an_written_call(c, node)) return 1;
   const int *par = comp_parent_map(c);
   int a = par[node], q = a >= 0 && nt_kind(c->nt, a) == NK_ArgumentsNode ? par[a] : -1;
-  return q >= 0 && nt_kind(c->nt, q) == NK_CallNode && is_method_presence_name_query(nt_str(c->nt, q, "name"));
+  const char *qn = q >= 0 && nt_kind(c->nt, q) == NK_CallNode ? nt_str(c->nt, q, "name") : NULL;
+  if (!qn) return 0;
+  return is_method_presence_name_query(qn) || (runs == 2 && (is_attr_name(qn) || visibility_of_name(qn)));
 }
 int elab_name_spelled(Compiler *c, const char *name, int except, int runs) {
   const NodeTable *nt = c->nt;
@@ -13812,12 +13815,12 @@ int elab_name_spelled(Compiler *c, const char *name, int except, int runs) {
   const int *v = nt_nodes_of_kind(nt, NK_SymbolNode, &n);
   for (int i = 0; !hit && i < n; i++) {
     const char *sv = nt_str(nt, v[i], "value");
-    hit = v[i] != except && sv && sp_streq(sv, name) && !(runs && elab_spelling_inert(c, v[i]));
+    hit = v[i] != except && sv && sp_streq(sv, name) && !(runs && elab_spelling_inert(c, v[i], runs));
   }
   v = nt_nodes_of_kind(nt, NK_StringNode, &n);
   for (int i = 0; !hit && i < n; i++) {
     const char *s = nt_str(nt, v[i], "content");   /* a StringNode's text */
-    hit = v[i] != except && s && sp_streq(s, name) && !(runs && elab_spelling_inert(c, v[i]));
+    hit = v[i] != except && s && sp_streq(s, name) && !(runs && elab_spelling_inert(c, v[i], runs));
   }
   return hit;
 }

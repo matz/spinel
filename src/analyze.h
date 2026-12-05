@@ -1080,7 +1080,8 @@ int elab_version_captured(Compiler *c, const char *name);
 int an_written_call(const Compiler *c, int id);
 /* does a Symbol or a String literal of the program spell `name`, but node except? With runs, only one that may
    run the method, in the program's own code (an_written_call): an argument of a presence query (respond_to?,
-   method_defined? and its kin, is_method_presence_name_query), which answers without running it, is none */
+   method_defined? and its kin, is_method_presence_name_query), which answers without running it, is none; at runs 2
+   neither is an attribute declaration's or a visibility call's argument, which defines or restricts the method */
 int elab_name_spelled(Compiler *c, const char *name, int except, int runs);
 /* is module mod in the ancestors of cls (of its singleton when sg) at p? */
 int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);

@@ -18364,7 +18364,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
      method-body remove_method / undef_method runs its cell check and update. */
   {
     const char *rnm = nt_str(nt, id, "name");
-    if (rnm && (sp_streq(rnm, "remove_method") || sp_streq(rnm, "undef_method")) &&
+    if (rnm && (is_remove_method_name(rnm) || is_undef_method_name(rnm)) &&
         emit_body_remove_undef(c, id, b, indent, 0)) return 1;
     if (rnm && (sp_streq(rnm, "remove_method") || sp_streq(rnm, "undef_method") ||
                 sp_streq(rnm, "remove_class_variable")) &&
@@ -21109,8 +21109,14 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
           emit_stmt_or_defer(c, stmts[k], b, indent);
           continue;
         }
-        if (sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && !nt_str(nt, stmts[k], "alias_absent") &&
-            !prog_sclass_call_executable(c, stmts[k])) continue;
+        {
+          int brc = -1, brs = 0;
+          const char *snm = sk == NK_CallNode ? nt_str(nt, stmts[k], "name") : NULL;
+          int body_rm = snm && (is_remove_method_name(snm) || is_undef_method_name(snm)) &&
+                        elab_body_call_version(c, stmts[k], &brc, &brs) >= 0;
+          if (sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && !nt_str(nt, stmts[k], "alias_absent") &&
+              !body_rm && !prog_sclass_call_executable(c, stmts[k])) continue;
+        }
         emit_stmt(c, stmts[k], b, indent);
       }
       return;

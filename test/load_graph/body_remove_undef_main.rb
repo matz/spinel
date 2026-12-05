@@ -152,3 +152,31 @@ sm = SubUndef.new
 p [:sub_before, sm.sub_m]
 ParentUndef.kill
 p [:sub_after_um, (sm.sub_m rescue :sm_gone)]
+
+# 8. class << self remove_method and fallback to method_missing
+class SclassStrip
+  def self.gone = :orig
+  def self.strip!
+    class << self
+      remove_method :gone
+    end
+  end
+end
+
+p [:sclass_before, SclassStrip.gone]
+SclassStrip.strip!
+p [:sclass_after, (SclassStrip.gone rescue :sclass_gone)]
+
+class WithMM
+  def rm_m = :orig_rm
+  def um_m = :orig_um
+  def method_missing(name, *args) = [:mm, name]
+  def self.rm! = remove_method(:rm_m)
+  def self.um! = undef_method(:um_m)
+end
+
+wmm = WithMM.new
+p [:mm_before, wmm.rm_m, wmm.um_m]
+WithMM.rm!
+WithMM.um!
+p [:mm_after, wmm.rm_m, wmm.um_m]

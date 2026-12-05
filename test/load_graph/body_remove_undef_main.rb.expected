@@ -19,3 +19,7 @@
 [:mix_after_rm, "mix", "own"]
 [:sub_before, "parent"]
 [:sub_after_um, :sm_gone]
+[:sclass_before, :orig]
+[:sclass_after, :sclass_gone]
+[:mm_before, :orig_rm, :orig_um]
+[:mm_after, [:mm, :rm_m], [:mm, :um_m]]

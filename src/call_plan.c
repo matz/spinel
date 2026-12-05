@@ -8391,7 +8391,7 @@ int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
   const LrDef *d = NULL;
   if (p.region >= 0 && cplan_runs_once(c, id)) o = elab_method_at(c, cls, name, 0, p, &d);
   if (framed) elab_plan_leave(c);
-  if (o == ELAB_UNKNOWN) return -1;
+  if (o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->body)) return -1;
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
 }
 /* See call_plan.h. */
@@ -14609,12 +14609,149 @@ static int cplan_capture_unread(Compiler *c, int cls, int sg, const char *nm) {
     }
   return 0;
 }
+/* Does any reachable call or reflection reader of `(cls, sg, nm)` fail to
+   route through a versioned entry (with VK_MM / cell reads) when cls's chain
+   has a method_missing? */
+static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm) {
+  if (!cplan_has_method_missing(c, id, cls, sg)) return 0;
+  if (sp_streq(nm, METHOD_MISSING_NAME) || is_respond_to_missing_method(nm)) return 1;
+  if (cplan_mm_method(c, -1, cls, sg) < 0) return 1;
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *e = &c->ver_entries[i];
+    if (e->sg != sg || !e->name || !sp_streq(e->name, nm)) continue;
+    if (e->cls != cls && !is_descendant(c, e->cls, cls)) continue;
+    if (e->absent == 1) return 1;
+  }
+  const NodeTable *nt = c->nt;
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  for (int r = 0; r < 3; r++) {
+    if (an_aliases_name(c, sends[r], NULL)) return 1;
+    for (int sc = an_calls_named_first(c, sends[r]); sc >= 0; sc = an_calls_named_next(sc)) {
+      if (prog_node_in_dropped_file(c, sc)) continue;
+      const Scope *cs = comp_scope_of(c, sc);
+      if (cs && !cs->reachable) continue;
+      int used = 0;
+      const char *sn = call_sent_name(nt, sc, &used);
+      if (!sn || sp_streq(sn, nm) || (respond_to_missing_defined(c) && is_respond_to_name(sn))) return 1;
+    }
+  }
+  if (respond_to_missing_defined(c)) {
+    if (an_aliases_name(c, "respond_to?", NULL)) return 1;
+    for (int rc = an_calls_named_first(c, "respond_to?"); rc >= 0; rc = an_calls_named_next(rc)) {
+      if (prog_node_in_dropped_file(c, rc)) continue;
+      const Scope *cs = comp_scope_of(c, rc);
+      if (cs && !cs->reachable) continue;
+      int rv = nt_ref(nt, rc, "receiver");
+      TyKind rt = rv >= 0 ? comp_ntype(c, rv) : TY_UNKNOWN;
+      if (sg && rv >= 0 && ty_is_object(rt)) continue;
+      if (!sg && rv >= 0 && ty_is_object(rt)) {
+        int oci = ty_object_class(rt);
+        if (oci >= 0 && oci != cls && !is_descendant(c, oci, cls) && !is_descendant(c, cls, oci)) continue;
+      }
+      if (rv >= 0) {
+        int rci = class_recv_static_ci(c, rv);
+        if (rci >= 0 && (!sg || (rci != cls && !is_descendant(c, rci, cls) && !is_descendant(c, cls, rci)))) continue;
+      } else if (cs && cs->class_id >= 0) {
+        if (cs->is_cmethod != sg) continue;
+        if (cs->class_id != cls && !is_descendant(c, cs->class_id, cls) && !is_descendant(c, cls, cs->class_id)) continue;
+      }
+      int ac = 0;
+      const int *av = call_args(nt, rc, &ac);
+      const char *sym = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+      if (!sym || sp_streq(sym, nm)) return 1;
+    }
+    if (!sg) {
+      static const char *const mds[] = { "method_defined?", "public_method_defined?", "private_method_defined?", "protected_method_defined?" };
+      for (int r = 0; r < 4; r++)
+        for (int rc = an_calls_named_first(c, mds[r]); rc >= 0; rc = an_calls_named_next(rc)) {
+          if (prog_node_in_dropped_file(c, rc)) continue;
+          const Scope *cs = comp_scope_of(c, rc);
+          if (cs && !cs->reachable) continue;
+          int ac = 0;
+          const int *av = call_args(nt, rc, &ac);
+          const char *sym = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+          if (!sym || sp_streq(sym, nm)) return 1;
+        }
+      static const char *const lists[] = { "instance_methods", "public_instance_methods", "private_instance_methods", "protected_instance_methods", "methods" };
+      for (int r = 0; r < 5; r++)
+        for (int rc = an_calls_named_first(c, lists[r]); rc >= 0; rc = an_calls_named_next(rc)) {
+          if (prog_node_in_dropped_file(c, rc)) continue;
+          const Scope *cs = comp_scope_of(c, rc);
+          if (cs && !cs->reachable) continue;
+          int rv = nt_ref(nt, rc, "receiver");
+          int rci = rv >= 0 ? class_recv_static_ci(c, rv) : (cs ? cs->class_id : -1);
+          if (rci >= 0 && rci != cls && !is_descendant(c, rci, cls) && !is_descendant(c, cls, rci)) continue;
+          if (rv >= 0 && ty_is_object(comp_ntype(c, rv))) {
+            int oci = ty_object_class(comp_ntype(c, rv));
+            if (oci >= 0 && oci != cls && !is_descendant(c, oci, cls) && !is_descendant(c, cls, oci)) continue;
+          }
+          return 1;
+        }
+    } else {
+      static const char *const slists[] = { "singleton_methods", "methods" };
+      for (int r = 0; r < 2; r++)
+        for (int rc = an_calls_named_first(c, slists[r]); rc >= 0; rc = an_calls_named_next(rc)) {
+          if (prog_node_in_dropped_file(c, rc)) continue;
+          const Scope *cs = comp_scope_of(c, rc);
+          if (cs && !cs->reachable) continue;
+          int rv = nt_ref(nt, rc, "receiver");
+          if (rv >= 0 && ty_is_object(comp_ntype(c, rv))) continue;
+          int rci = rv >= 0 ? class_recv_static_ci(c, rv) : (cs ? cs->class_id : -1);
+          if (rci >= 0 && rci != cls && !is_descendant(c, rci, cls) && !is_descendant(c, cls, rci)) continue;
+          return 1;
+        }
+    }
+  }
+  for (int cid = an_calls_named_first(c, nm); cid >= 0; cid = an_calls_named_next(cid)) {
+    if (prog_node_in_dropped_file(c, cid)) continue;
+    const Scope *cs = comp_scope_of(c, cid);
+    if (cs && (!cs->reachable || cs->entry != ENTRY_NONE)) continue;
+    CallPlan pl = cplan_user(c, cid);
+    if (pl.via == UC_POLY) return 1;
+    int rv = nt_ref(nt, cid, "receiver");
+    if (pl.dispatch == CP_NONE) {
+      TyKind rt = rv >= 0 ? comp_ntype(c, rv) : TY_UNKNOWN;
+      if (sg && rv >= 0 && ty_is_object(rt)) continue;
+      if (!sg && rv >= 0 && ty_is_object(rt)) {
+        int oci = ty_object_class(rt);
+        if (oci >= 0 && oci != cls && !is_descendant(c, oci, cls) && !is_descendant(c, cls, oci)) continue;
+      }
+      int rci = rv >= 0 ? class_recv_static_ci(c, rv) : (cs ? cs->class_id : -1);
+      if (rci >= 0 && rci != cls && !is_descendant(c, rci, cls) && !is_descendant(c, cls, rci)) continue;
+      return 1;
+    }
+    if (pl.mi < 0) return 1;
+    const Scope *tm = &c->scopes[pl.mi];
+    if (tm->is_cmethod != sg) continue;
+    if (tm->class_id >= 0 && tm->class_id != cls &&
+        !is_descendant(c, tm->class_id, cls) && !is_descendant(c, cls, tm->class_id))
+      continue;
+    if (sg && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && class_recv_static_ci(c, rv) < 0) return 1;
+    if (tm->class_id >= 0 && tm->class_id != cls && is_descendant(c, cls, tm->class_id)) return 1;
+    if (tm->entry == ENTRY_NONE) {
+      int qcls = tm->class_id >= 0 ? tm->class_id : cls;
+      if (cplan_runs_once(c, cid) && elab_method_at(c, qcls, nm, sg, elab_point_of(c, cid), NULL) == ELAB_YES)
+        continue;
+      return 1;
+    }
+    if (pl.dispatch != CP_DIRECT && pl.dispatch != CP_SWITCH) return 1;
+    int ok_entry = 0;
+    for (int i = 0; i < c->nver_entries; i++) {
+      if (c->ver_entries[i].scope != pl.mi) continue;
+      if (c->ver_entries[i].absent == 2 || c->ver_entries[i].guard == VER_ENTRY_HISTORY) ok_entry = 1;
+      break;
+    }
+    if (!ok_entry) return 1;
+  }
+  return 0;
+}
 static const char *cplan_call_version_unread(Compiler *c, int id, int host, int cls, int sg, const char *nm) {
   const NodeTable *nt = c->nt;
   int kw_undef = nt_kind(nt, id) == NK_UndefNode;
   const char *cn = kw_undef ? "undef_method" : nt_str(nt, id, "name");
   int rm = !kw_undef && is_remove_method_name(cn), um = kw_undef || is_undef_method_name(cn);
-  if (cplan_has_method_missing(c, id, cls, sg)) return "the class's chain has a method_missing";
+  if (rm || um ? cplan_mm_unread(c, id, cls, sg, nm) : cplan_has_method_missing(c, id, cls, sg))
+    return "the class's chain has a method_missing";
   if (cplan_capture_unread(c, cls, sg, nm)) return "a Method or UnboundMethod of it is made";
   if (elab_definer_hook_live(c, cls, sg, cn))
     return rm || um ? "a method_removed or method_undefined hook of the program may observe it"
@@ -14623,7 +14760,8 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
     int nd = 0;
     const int *ds = comp_descendants(c, cls, &nd);
     for (int i = 0; i < nd; i++) {
-      if (cplan_has_method_missing(c, id, ds[i], sg)) return "the class's chain has a method_missing";
+      if (rm || um ? cplan_mm_unread(c, id, ds[i], sg, nm) : cplan_has_method_missing(c, id, ds[i], sg))
+        return "the class's chain has a method_missing";
       if (elab_definer_hook_live(c, ds[i], sg, cn))
         return rm || um ? "a method_removed or method_undefined hook of the program may observe it"
                         : "a method_added or singleton_method_added hook of the program may observe it";
@@ -17734,7 +17872,10 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
   if (els < 0 && (q || (nv < 2 && !cellv) || !nd || (same && !face))) return -1;   /* (asked for its else arm only: ver_late_make stores no scope for an entry without one) */
   for (int k = 0; k < na; k++)
     if (to[k] < 0) {
-      arm[k].stmt = 1 + ver_no_method_raise(c, into, sg, name, ar, ver_face_raise(face));
+      if (nd > 0 && cplan_mm_method(c, -1, into, sg) >= 0 && mm == 1)
+        arm[k].stmt = 1 + ver_absent_else(c, VK_MM, into, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
+      else
+        arm[k].stmt = 1 + ver_no_method_raise(c, into, sg, name, ar, ver_face_raise(face));
       nt_node_set_int((NodeTable *)c->nt, arm[k].stmt - 1, "undef_arm", 1);   /* (cplan_method_arms) */
     }
     else if (arm[k].stmt < 0) {

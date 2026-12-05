@@ -17420,7 +17420,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        the pair array by the call-site argument inference (a container arg
        overrides the bare-int default). */
     TyKind pty[4];
-    int arity;
+    int arity, two_pairs = 0;
     if (sp_streq(name, "each_with_object")) {
       /* each_with_object(init) { |elem, memo| }: two params, the element and the
          accumulator. Array receivers only (a `{}` hash memo is unsupported even
@@ -17607,6 +17607,16 @@ int desugar_value_callable_forwards(Compiler *c) {
          out of an Array) takes the same arm through its runtime check. */
       arity = 0;
     }
+    else if (ty_is_hash(rt) && (sp_streq(name, "min") || sp_streq(name, "max")) &&
+             nt_ref(nt, id, "arguments") < 0 && !recv_may_reach_program_method(c, id, rt, name)) {
+      /* Hash#min and max compare two [key, value] pairs with the block,
+         and hand both on as two (two_pairs below), as a literal block's
+         `{ |a, b| }` takes them. Left as `&b`, no arm of a Hash took the
+         Proc and the call raised NoMethodError. */
+      arity = 2;
+      pty[0] = pty[1] = TY_POLY_ARRAY;
+      two_pairs = 1;
+    }
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
@@ -17621,7 +17631,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        key/value for `each_key`/`each_value`). */
     int wrap_pair = 0;
     int spread = 0, find_proc_test = 0;   /* spread -1: chosen at run time */
-    if (ty_is_hash(rt) && hash_two_value_iter(name)) wrap_pair = 0;
+    if (two_pairs || (ty_is_hash(rt) && hash_two_value_iter(name))) wrap_pair = 0;
     else if (ty_is_hash(rt) && anon) {
       /* a yield hands the pair as one array, which the caller's block
          auto-splats into |k, v| or takes whole as |pair|, as Hash#each does */

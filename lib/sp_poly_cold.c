@@ -5927,6 +5927,22 @@ sp_RbVal sp_hash_brackets_splat(sp_RbVal args) {
   return sp_poly_to_h_m(sp_box_poly_array(pairs));
 }
 
+void sp_MatchData_values_at_range(sp_PolyArray *out, sp_MatchData *m, sp_Range range) {
+  SP_GC_ROOT(out); SP_GC_ROOT(m);
+  sp_int count = sp_MatchData_length(m);
+  sp_Range r = sp_range_ix(range);
+  sp_int first = r.nobeg ? 0 : r.first;
+  if (first < 0) first += count;
+  if (first < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str(range)));
+  sp_int last = r.noend ? count - 1 : (r.last < 0 ? r.last + count : r.last);
+  if (last < first || (last == first && !r.noend && r.excl)) return;
+  if (!r.noend && r.excl) last--;
+  for (sp_int i = first; ; i++) {
+    sp_PolyArray_push(out, i < count ? sp_box_nullable_str_new(sp_MatchData_aref(m, i)) : sp_box_nil());
+    if (i == last) break;
+  }
+}
+
 /* One argument of MatchData#values_at, boxed: a Range selects the run of
    groups it covers, as Array#values_at's does (an end past the last group
    reads nil, an open end runs to the last, a begin before the whole match
@@ -5937,14 +5953,7 @@ sp_RbVal sp_hash_brackets_splat(sp_RbVal args) {
 void sp_MatchData_values_at_push(sp_PolyArray *out, sp_MatchData *m, sp_RbVal k) {
   SP_GC_ROOT(out); SP_GC_ROOT(m); SP_GC_ROOT_RBVAL(k);
   if (k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_RANGE && k.v.p) {
-    sp_int glen = m->ncap;
-    sp_Range r = *(sp_Range *)k.v.p;
-    sp_int f = r.nobeg ? 0 : r.first;
-    if (f < 0) f += glen;
-    if (f < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(k)));
-    sp_int l = r.noend ? glen - 1 : ((r.last < 0 ? r.last + glen : r.last) - (r.excl ? 1 : 0));
-    for (sp_int i = f; i <= l; i++)
-      sp_PolyArray_push(out, i < glen ? sp_poly_md_group(m, sp_box_int(i)) : sp_box_nil());
+    sp_MatchData_values_at_range(out, m, *(sp_Range *)k.v.p);
     return;
   }
   sp_PolyArray_push(out, sp_box_nullable_str_new(sp_MatchData_aref_poly(m, k)));

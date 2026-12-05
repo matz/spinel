@@ -894,8 +894,18 @@ int cplan_object_method_named(Compiler *c, const char *name) {
    method is asked once while nothing changes (Scope.bvi_*, numbered by
    Compiler.bvi_epoch); a method asked again while it is being asked (a
    cycle) is taken as throwing them away, an answer kept only where it rests
-   on no method still being asked further out. */
-enum { BVI_BUSY = 1, BVI_DROPS, BVI_READS };
+   on no method still being asked further out. One that does is held
+   (BVI_HELD) for the rest of the outermost ask, and taken there as throwing
+   them away, as a method being asked is: the ask searches for a method that
+   reads one, and a read ends every method being asked with it, so a method
+   the search already went through leads to no read the search does not
+   find anyway. Asked afresh on each path into it instead, a held method
+   searched its cycles again each time: exponential in the methods that hand
+   their block on to one another, as each class's `each` does through a
+   receiver of no type yet (cplan_bvi_named). When the ask ends, its held
+   methods throw them away where no method of it read one, and are asked
+   afresh where one did. */
+enum { BVI_BUSY = 1, BVI_DROPS, BVI_READS, BVI_HELD };
 static int cplan_bvi_call(Compiler *c, int call);
 /* Is method s's block handed on at call n: `&bp`, or a bare `&` where s
    takes an anonymous one (bp "")? */
@@ -937,8 +947,10 @@ static int cplan_bvi_method(Compiler *c, int s) {
   const NodeTable *nt = c->nt;
   Scope *sc = &c->scopes[s];
   if (sc->bvi_epoch == c->bvi.epoch) {
-    if (sc->bvi_state != BVI_BUSY) return sc->bvi_state == BVI_DROPS;
-    if (sc->bvi_depth < c->bvi.low) c->bvi.low = sc->bvi_depth;
+    if (sc->bvi_state == BVI_DROPS || sc->bvi_state == BVI_READS) return sc->bvi_state == BVI_DROPS;
+    /* (a held answer rests on the whole ask: whatever takes it is held too) */
+    int at = sc->bvi_state == BVI_HELD ? 0 : sc->bvi_depth;
+    if (at < c->bvi.low) c->bvi.low = at;
     return 1;
   }
   int prm = sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode ? nt_ref(nt, sc->def_node, "parameters") : -1;
@@ -951,10 +963,15 @@ static int cplan_bvi_method(Compiler *c, int s) {
   c->bvi.low = INT_MAX;
   int drops = sc->body < 0 || cplan_bvi_body(c, s, sc->blk_param, sc->body);
   c->bvi.mdepth--;
-  /* (an answer that took a method further out as throwing them away waits
-     for that method's own) */
-  if (drops && c->bvi.low < sc->bvi_depth) sc->bvi_epoch = 0;
+  /* (an answer that took a method further out, or a held one, as throwing
+     them away is held: it waits for the ask's end) */
+  if (drops && c->bvi.low < sc->bvi_depth) {
+    sc->bvi_state = BVI_HELD;
+    SP_VEC_ENSURE(c->bvi.held, c->bvi.held_cap, c->bvi.nheld + 1, 64);
+    c->bvi.held[c->bvi.nheld++] = s;
+  }
   else sc->bvi_state = drops ? BVI_DROPS : BVI_READS;
+  if (!drops) c->bvi.read = 1;
   if (c->bvi.low >= sc->bvi_depth) c->bvi.low = low;
   else if (low < c->bvi.low) c->bvi.low = low;
   return drops;
@@ -1006,9 +1023,19 @@ int cplan_block_value_ignored(Compiler *c, int call) {
       c->bvi.stamp.scope_gen = gen;
     }
     c->bvi.low = INT_MAX;
+    c->bvi.read = 0;
   }
   int r = cplan_bvi_call(c, call);
-  c->bvi.calls--;
+  if (--c->bvi.calls == 0) {
+    /* (the methods the ask held: theirs is its answer where it read none,
+       else they are asked afresh) */
+    for (int i = 0; i < c->bvi.nheld; i++) {
+      Scope *sc = &c->scopes[c->bvi.held[i]];
+      if (c->bvi.read) sc->bvi_epoch = 0;
+      else sc->bvi_state = BVI_DROPS;
+    }
+    c->bvi.nheld = 0;
+  }
   return r;
 }
 /* Is core slot s one of the roots a program's method on a builtin

@@ -38805,6 +38805,10 @@ enum { BIV_NONE, BIV_TABLE, BIV_FROZEN, BIV_STRING, BIV_OBJECT };
 static int biv_mode(const char *cn) {
   if (!cn) return BIV_NONE;
   if (is_object_root(cn)) return BIV_OBJECT;
+  /* Numeric's self is an Integer, a Float or another frozen number, or an
+     instance of a program's subclass with fields of its own: the reflective
+     layout dispatch Object's methods use reaches each */
+  if (sp_streq(cn, "Numeric")) return BIV_OBJECT;
   if (is_bivar_keyed_class(cn)) return BIV_TABLE;
   /* a builtin exception's: its struct has no slot of the program's, and the
      runtime keeps an exception's ivars in the object-keyed map as it does a

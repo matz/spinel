@@ -19059,6 +19059,12 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_class_ivar_arm(c, tv, sym, 's', bst, 1, b);
       /* an immediate, a String, a Time: FrozenError, or refused when it runs */
       if (c->bivar_table) buf_printf(b, "else %s; ", bst);
+      /* without the map, a frozen value (an Integer or a Float as Numeric's
+         or Object's self) still raises */
+      else
+        buf_printf(b, "else if (sp_poly_frozen(_t%d)) { const char *_w%d = sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]), "
+                      "sp_poly_class_name(_t%d)); SP_GC_ROOT_STR(_w%d); sp_raise_frozen_obj(_t%d, _w%d); } ",
+                   tv, tv, tv, tv, tv, tv);
       if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
         char ivn[24]; snprintf(ivn, sizeof ivn, "_ivs%d", tv);
         /* a number answers with its nil beside the value: the call is the

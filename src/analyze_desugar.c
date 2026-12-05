@@ -14912,6 +14912,17 @@ static int fwd_one_plain_arg(const NodeTable *nt, int id) {
   return ac == 1 && av && nt_kind(nt, av[0]) != NK_SplatNode && nt_kind(nt, av[0]) != NK_KeywordHashNode;
 }
 
+/* An Enumerable method written in Ruby in the builtins (each_with_index,
+   minmax, group_by, ...) called on an Array, a Hash, a Range or a boxed
+   value, as an arm of `@o.__send__(m, *args, &block)` is: the receiver's
+   arm runs it, which does not ask block_given? of the method whose block
+   the forward stands for, and it has its blockless form. (Not a call on
+   self, as a super out of an Array subclass's override becomes, which
+   keeps the builtin's own form.) */
+static int enum_row_blockless(TyKind rt, const char *name) {
+  return (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY) && builtin_enum_name_index(name) >= 0;
+}
+
 /* Is ex a read of the named `&blk` of the method holding call id? */
 static int fwd_own_named_block(Compiler *c, int id, int ex) {
   const NodeTable *nt = c->nt;
@@ -17006,7 +17017,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                        nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), fms->blk_param));
     /* (the method's own block is tested by block_given? wherever it may be
        nil: read as a value, it is none where the method is inlined) */
-    int by_block_given = own && blockless_form &&
+    int by_block_given = own && (blockless_form || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && enum_row_blockless(rt, name))) &&
                          (fwd_method_called_blockless(c, fms) || blk_nilable || fill_nilable);
     if (by_block_given) fill_nilable = blk_nilable = 0;
     /* The hoist and the nil test below rewrite the `&` node in place, and
@@ -22640,11 +22651,19 @@ int desugar_builtins(Compiler *c) {
      still put their names in the symbol table (the Proc#parameters names interned after the passes). */
   int late = bi_program_calls_late(nt, n0);
   ANameHash spelled; memset(&spelled, 0, sizeof spelled);
+  /* (a method_missing of the program's that sends the name it is given
+     takes the name of any call the program writes: `w.partition`) */
+  int mm_named = 0;
+  if (late == 1)
+    for (int id = 0; id < own_lo && !mm_named; id++)
+      mm_named = !in_generic[id] && nt_kind(nt, id) == NK_DefNode && nt_str(nt, id, "name") &&
+                 sp_streq(nt_str(nt, id, "name"), "method_missing");
   if (late == 1)
     for (int id = 0; id < own_lo; id++) {
       if (in_generic[id]) continue;
       NodeKind k = nt_kind(nt, id);
-      const char *v = k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+      const char *v = k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") :
+                      mm_named && k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
       const LowerRow *al = v && builtin_enum_name_index(v) < 0 ? lower_row_named(LR_ENUM_NAME, v) : NULL;
       if (al) v = al->target;   /* `:collect_concat` is flat_map's (enum_send_copy_take) */
       if (v && builtin_enum_name_index(v) >= 0 && !anh_has(&spelled, v)) anh_add(&spelled, v);

@@ -2942,9 +2942,19 @@ int an_program_makes_collector_enum(Compiler *c) {
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;
   for (int id = 0; id < nt->count && !memo; id++) {
-    /* (a dynamic send's arm, one per name a send may reach, makes none the program spelled) */
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
+    /* (a send copy of a builtin, `__enum_partition__send`, stands for a name
+       the program calls -- a method_missing that sends its name on -- and
+       makes the Enumerator with or without the forward of the caller's
+       block, which may be absent) */
+    size_t nml = nm ? strlen(nm) : 0;
+    int send_copy = nml > 13 && strncmp(nm, "__enum_", 7) == 0 && sp_streq(nm + nml - 6, "__send");
+    int sblk = nt_ref(nt, id, "block");
+    int fwd_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_int(nt, sblk, "fwd_yield", 0);
+    /* (a dynamic send's arm, one per name a send may reach, makes none the program spelled) */
+    if (!send_copy && (sblk >= 0 || nt_int(nt, id, "dyn_arm", 0))) continue;
+    if (send_copy && sblk >= 0 && !fwd_blk) continue;
     int argc = 0; call_args(nt, id, &argc);
     /* (gsub and gsub! take their pattern) */
     if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!"))) { memo = 1; break; }

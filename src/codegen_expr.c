@@ -1108,6 +1108,12 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     else if (ab.p && repr_of(c, un).as_ty == TY_UNKNOWN && !ty_is_untyped(res) &&
              res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un))))
       emit_unbox_text(c, res, ab.p, b);
+    /* a boxed arm in a typed result: a call spliced in place whose method's
+       answer is held boxed (a send copy of a builtin in Ruby that two calls
+       share), beside a typed sibling or a raise, is unboxed to the result */
+    else if (ab.p && repr_of(c, un).kind == RK_BOXED && res != TY_POLY && !ty_is_untyped(res) &&
+             res != TY_VOID && (ty_is_array(res) || ty_is_hash(res)))
+      emit_unbox_text(c, res, ab.p, b);
     else buf_puts(b, ab.p ? ab.p : "");
     free(ab.p);
   }

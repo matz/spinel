@@ -2499,10 +2499,35 @@ static sp_RbVal sp_brat_div_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn
    anything else converts as sp_poly_kernel_rational does. With one argument
    (argc 1, b unused), strict1 is whether a value with no conversion is the
    TypeError sp_poly_kernel_rational1 raises. */
-SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int argc, int strict1);
+static SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int argc, int strict1) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  if (argc == 1) {
+    if (a.tag == SP_TAG_BIGINT) return SP_BRAT_BOX((sp_Bigint *)a.v.p, sp_bigint_new_int(1));
+    if (sp_poly_is_brat(a)) return a;
+    return sp_box_rational(strict1 ? sp_poly_kernel_rational1(a) : sp_poly_kernel_rational_arg(a));
+  }
+  if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't convert nil into Rational");
+  if (a.tag == SP_TAG_BIGINT || sp_poly_is_brat(a) || b.tag == SP_TAG_BIGINT || sp_poly_is_brat(b)) {
+    /* (the other one as a small Rational: a Float its exact value, a String parsed) */
+    if (a.tag != SP_TAG_BIGINT && !sp_poly_is_brat(a)) a = sp_box_rational(sp_poly_kernel_rational(a));
+    if (b.tag != SP_TAG_BIGINT && !sp_poly_is_brat(b)) b = sp_box_rational(sp_poly_kernel_rational(b));
+    return sp_brat_div_poly(a, b);
+  }
+  return sp_box_rational(sp_rational_div(sp_poly_kernel_rational(a), sp_poly_kernel_rational(b)));
+}
 /* a Rational (small or big) to an Integer power, its parts raised as
    Bignums; sp_box_brat brings a result that fits back to a small Rational */
-sp_RbVal sp_poly_brat_pow(sp_RbVal a, sp_int e);
+static sp_RbVal sp_poly_brat_pow(sp_RbVal a, sp_int e) {
+  sp_Bigint *n, *d;
+  sp_poly_to_brat(a, &n, &d); SP_GC_ROOT(n); SP_GC_ROOT(d);
+  if (e < 0) {
+    if (sp_bigint_sign(n) == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+    sp_Bigint *t = n; n = d; d = t;
+    e = -e;
+  }
+  sp_Bigint *pn = sp_bigint_pow(n, (int64_t)e); SP_GC_ROOT(pn);
+  return SP_BRAT_BOX(pn, sp_bigint_pow(d, (int64_t)e));
+}
 /* A small Rational's + - * / on boxed operands. Under --int-overflow=promote
    a result whose reduced terms leave sp_int goes on as a big Rational, as an
    Integer's goes on as a Bignum; otherwise it raises RangeError. */
@@ -3048,7 +3073,19 @@ static SP_UNUSED sp_RbVal sp_IntArray_fold_v(sp_IntArray *a, sp_RbVal acc, int m
 }
 /* the same without a seed (inject / reduce with only the operator): the
    first element starts the fold, and an empty array answers nil */
-SP_UNUSED sp_RbVal sp_IntArray_fold1_v(sp_IntArray *a, int mul);
+static SP_UNUSED sp_RbVal sp_IntArray_fold1_v(sp_IntArray *a, int mul) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv("inject"); if (a->len == 0) return sp_box_nil();
+  SP_GC_ROOT(a);
+  sp_RbVal acc = sp_IntArray_box_elem(a, 0);
+  SP_GC_ROOT_RBVAL(acc);
+  for (sp_int i = 1; i < a->len; i++) {
+    if (SP_UNLIKELY(sp_IntArray_elem_nil(a, i))) { acc = mul ? sp_poly_mul(acc, sp_box_nil()) : sp_poly_add(acc, sp_box_nil()); continue; }
+    sp_int x = a->data[a->start + i];
+    if (acc.tag == SP_TAG_INT) acc = mul ? SP_POLY_INT_OP(mul, acc.v.i, x) : SP_POLY_INT_OP(add, acc.v.i, x);
+    else acc = mul ? sp_poly_mul(acc, sp_box_int(x)) : sp_poly_add(acc, sp_box_int(x));
+  }
+  return acc;
+}
 sp_int sp_poly_to_i_cold(sp_RbVal v);
 /* Int and float are what an unboxed integer slot is fed in a hot loop; every
    other kind -- bigint, a numeric string, a Rational, a Time -- goes out of
@@ -4942,7 +4979,20 @@ SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
    through the string succ answered "" for an Enumerator and a string for an
    Integer (#3843). */
 static sp_RbVal sp_enum_next_boxed(sp_RbVal v);      /* defined below, after sp_enum.h */
-sp_RbVal sp_poly_succ_m(sp_RbVal v, sp_bool allow_enum);
+static sp_RbVal sp_poly_succ_m(sp_RbVal v, sp_bool allow_enum) {
+  if (v.tag == SP_TAG_INT) return SP_POLY_INT_OP(add, v.v.i, (sp_int)1);
+  if (v.tag == SP_TAG_BIGINT) return sp_box_bigint(sp_bigint_add((sp_Bigint *)v.v.p,
+                                                                 sp_bigint_new_int(1)));
+  if (sp_rbval_is_string(v)) return sp_box_str_new(sp_str_succ(sp_rbval_string_bytes(v)));
+  /* a shared-string handle succeeds as its live value (#4279) */
+  if (sp_poly_is_strbuf(v)) return sp_box_str_new(sp_str_succ(sp_poly_to_s(v)));
+  if (v.tag == SP_TAG_SYM && sp_sym_name_fn && sp_json_sym_intern_fn)
+    return sp_box_sym(sp_json_sym_intern_fn(sp_str_succ(sp_sym_name_fn((sp_sym)v.v.i))));
+  if (allow_enum && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
+    return sp_enum_next_boxed(v);
+  sp_raise_nomethod(sp_nomethod_msg(allow_enum ? "next" : "succ", v));
+  return sp_box_nil();
+}
 /* An EXPLICIT `.to_i` on a boxed receiver, as opposed to a slot that WANTS an
    Integer: the program asked for the method by name, so a user object whose
    class does not define it is CRuby's NoMethodError -- not the implicit
@@ -7582,10 +7632,58 @@ static sp_PolyArray *sp_poly_enum_recv(sp_RbVal v, const char *m) {
    tower poly ops: the arithmetic operators, `%`, `**`, and the bitwise
    `&`, `|`, `^`, `<<`, `>>`. Anything else raises like an unresolved
    method. */
-sp_RbVal sp_poly_inject_sym(sp_RbVal v, sp_sym op);
+static sp_RbVal sp_poly_inject_sym(sp_RbVal v, sp_sym op) {
+  sp_PolyArray *a = sp_poly_arr_recv(v, "inject");
+  if (!a || a->len == 0) return sp_box_nil();
+  const char *nm = sp_sym_name_fn ? sp_sym_name_fn(op) : "";
+  sp_RbVal (*fn)(sp_RbVal, sp_RbVal) = NULL;
+  if (!strcmp(nm, "+")) fn = sp_poly_add;
+  else if (!strcmp(nm, "-")) fn = sp_poly_sub;
+  else if (!strcmp(nm, "*")) fn = sp_poly_mul;
+  else if (!strcmp(nm, "/")) fn = sp_poly_div;
+  else if (!strcmp(nm, "%")) fn = sp_poly_mod;
+  else if (!strcmp(nm, "**")) fn = sp_poly_pow;
+  else if (!strcmp(nm, "&")) fn = sp_poly_band;
+  else if (!strcmp(nm, "|")) fn = sp_poly_bor;
+  else if (!strcmp(nm, "^")) fn = sp_poly_bxor;
+  else if (!strcmp(nm, "<<")) fn = sp_poly_shl;
+  else if (!strcmp(nm, ">>")) fn = sp_poly_shr;
+  sp_RbVal acc = sp_PolyArray_get(a, 0);
+  SP_GC_ROOT_RBVAL(acc);
+  for (sp_int i = 1; i < a->len; i++) {
+    sp_RbVal e = sp_PolyArray_get(a, i);
+    if (!fn) sp_raise_nomethod(sp_nomethod_msg(nm, acc));
+    acc = fn(acc, e);
+  }
+  return acc;
+}
 /* inject/reduce(init, :op) over a poly iterable: the fold of sp_poly_inject_sym
    from init over every element (CRuby's two-argument form). */
-sp_RbVal sp_poly_inject_init_sym(sp_RbVal v, sp_RbVal init, sp_sym op);
+static sp_RbVal sp_poly_inject_init_sym(sp_RbVal v, sp_RbVal init, sp_sym op) {
+  sp_PolyArray *a = sp_poly_arr_recv(v, "inject");
+  SP_GC_ROOT_RBVAL(init);
+  if (!a) return init;
+  const char *nm = sp_sym_name_fn ? sp_sym_name_fn(op) : "";
+  sp_RbVal (*fn)(sp_RbVal, sp_RbVal) = NULL;
+  if (!strcmp(nm, "+")) fn = sp_poly_add;
+  else if (!strcmp(nm, "-")) fn = sp_poly_sub;
+  else if (!strcmp(nm, "*")) fn = sp_poly_mul;
+  else if (!strcmp(nm, "/")) fn = sp_poly_div;
+  else if (!strcmp(nm, "%")) fn = sp_poly_mod;
+  else if (!strcmp(nm, "**")) fn = sp_poly_pow;
+  else if (!strcmp(nm, "&")) fn = sp_poly_band;
+  else if (!strcmp(nm, "|")) fn = sp_poly_bor;
+  else if (!strcmp(nm, "^")) fn = sp_poly_bxor;
+  else if (!strcmp(nm, "<<")) fn = sp_poly_shl;
+  else if (!strcmp(nm, ">>")) fn = sp_poly_shr;
+  sp_RbVal acc = init;
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_RbVal e = sp_PolyArray_get(a, i);
+    if (!fn) sp_raise_nomethod(sp_nomethod_msg(nm, acc));
+    acc = fn(acc, e);
+  }
+  return acc;
+}
 /* The argument vector for `format`/`String#%` from a single poly right-hand
    side: an Array value is spread across the directives, any other value formats
    as a one-element list. Used when the `%` RHS is statically poly so the array
@@ -8281,7 +8379,17 @@ static sp_int sp_IntArray_sum_checked(sp_IntArray *a, sp_int seed) {
 #ifndef SP_INT_OVERFLOW_MODE_WRAP
 #define sp_IntArray_sum sp_IntArray_sum_checked
 #endif
-sp_RbVal sp_IntArray_sum_promote(sp_IntArray *a, sp_int seed);
+static sp_RbVal sp_IntArray_sum_promote(sp_IntArray *a, sp_int seed) {
+  sp_int sum;
+  sp_int i = sp_IntArray_sum_prefix(a, seed, &sum);
+  if (i == a->len) return sp_box_int_nn(sum);
+  /* An overflowing prefix still needs the Array after boxing can allocate. */
+  SP_GC_ROOT(a);
+  sp_RbVal acc = sp_box_int_nn(sum);
+  SP_GC_ROOT_RBVAL(acc);
+  for (; i < a->len; i++) acc = sp_poly_add(acc, sp_box_int(a->data[a->start + i]));
+  return acc;
+}
 static sp_RbVal sp_PolyArray_sum_poly(sp_PolyArray *a) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("sum");
   return sp_poly_sum_seed(sp_box_poly_array(a), sp_box_int(0));
@@ -8304,7 +8412,19 @@ static sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init) {
 }
 /* Check each addend as it is appended. A non-Array still goes through
    Array#+, including its to_ary conversion and TypeError wording. */
-sp_PolyArray *sp_PolyArray_sum_concat_checked(sp_PolyArray *a, sp_RbVal init);
+static sp_PolyArray *sp_PolyArray_sum_concat_checked(sp_PolyArray *a, sp_RbVal init) {
+  SP_GC_ROOT(a);
+  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+  sp_PolyArray_flatten_into_n(r, init, 1);
+  if (SP_UNLIKELY(!a)) sp_nil_recv("sum");
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_RbVal e = a->data[i];
+    if (e.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(e.cls_id))
+      r = sp_poly_to_poly_array(sp_poly_add(sp_box_poly_array(r), e));
+    else sp_PolyArray_flatten_into_n(r, e, 1);
+  }
+  return r;
+}
 /* A widened copy is still the same Ruby object, so it carries the frozen bit:
    without it `a = [1, 2].freeze` followed by any call that widens a -- push of
    a String, replace by another kind -- quietly mutated a frozen array. The
@@ -11458,7 +11578,21 @@ static void sp_sum_init(sp_SumState *s, sp_RbVal seed) {
   else if (seed.tag == SP_TAG_FLT) { s->phase = 1; s->f = seed.v.f; }
   else s->phase = 2;
 }
-void sp_sum_step(sp_SumState *s, sp_RbVal e);
+static void sp_sum_step(sp_SumState *s, sp_RbVal e) {
+  if (s->phase == 0) {
+    if (sp_poly_sum_exact_p(e)) { s->acc = sp_poly_add(s->acc, e); return; }
+    if (e.tag == SP_TAG_FLT) { s->phase = 1; s->f = sp_poly_to_f(s->acc); s->c = 0.0; }
+    else s->phase = 2;
+  }
+  if (s->phase == 1) {
+    if (e.tag == SP_TAG_FLT || sp_poly_sum_exact_p(e)) { sp_float_sum_step(&s->f, &s->c, sp_poly_to_f(e)); return; }
+    /* a run that ends before the last value folds no compensation back,
+       as CRuby's does not */
+    s->acc = sp_box_float(s->f);
+    s->phase = 2;
+  }
+  s->acc = sp_poly_add(s->acc, e);
+}
 static sp_RbVal sp_sum_result(sp_SumState *s) SP_UNUSED;
 static sp_RbVal sp_sum_result(sp_SumState *s) {
   return s->phase == 1 ? sp_box_float(s->f + s->c) : s->acc;
@@ -14156,7 +14290,18 @@ static SP_UNUSED int sp_orange_step_cmp(sp_RbVal a, sp_RbVal b) {
   sp_bool ok = FALSE; sp_int c = sp_poly_cmp(a, b, &ok);
   return !ok ? 2 : c < 0 ? -1 : c > 0;
 }
-SP_UNUSED int sp_orange_step_init(const sp_ObjRange *r, sp_RbVal n, int blk);
+static SP_UNUSED int sp_orange_step_init(const sp_ObjRange *r, sp_RbVal n, int blk) {
+  SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(n);
+  if (r->first.tag == SP_TAG_NIL)
+    sp_raise_cls("ArgumentError", blk ? "#step iteration for beginless ranges is meaningless"
+                                      : "#step for non-numeric beginless ranges is meaningless");
+  if (r->last.tag == SP_TAG_NIL) return 2;
+  int dir = sp_orange_step_cmp(r->first, r->last);
+  if (dir == 2) return 0;
+  if (dir == 0) return r->excl ? 0 : 3;
+  if (sp_orange_step_cmp(r->first, sp_poly_add(r->first, n)) != dir) return 0;
+  return -dir;
+}
 /* the member after v, and the state it is taken in */
 static SP_UNUSED int sp_orange_step_next(const sp_ObjRange *r, sp_RbVal *v, sp_RbVal n, int st) {
   if (st == 3) return 0;
@@ -14166,7 +14311,55 @@ static SP_UNUSED int sp_orange_step_next(const sp_ObjRange *r, sp_RbVal *v, sp_R
   if (c == -st) return st;
   return c == 0 && !r->excl ? 3 : 0;
 }
-sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0);
+static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0) {
+  SP_GC_ROOT(r);
+  if (argc == 0) {
+    if (!strcmp(n, "begin")) return r->first;
+    if (!strcmp(n, "first")) return sp_orange_first(r);
+    if (!strcmp(n, "end")) return r->last;
+    if (!strcmp(n, "last")) return sp_orange_last(r);
+    if (!strcmp(n, "min")) return sp_orange_min(r);
+    if (!strcmp(n, "max")) return sp_orange_max(r);
+    if (!strcmp(n, "minmax")) {
+      sp_PolyArray *mm = sp_PolyArray_new(); SP_GC_ROOT(mm);
+      sp_PolyArray_push(mm, sp_orange_min(r));
+      sp_PolyArray_push(mm, sp_orange_max(r));
+      return sp_box_poly_array(mm);
+    }
+    if (!strcmp(n, "to_a") || !strcmp(n, "entries")) return sp_box_poly_array(SP_ORANGE_WALK(r));
+    if (!strcmp(n, "count")) return r->last.tag == SP_TAG_NIL || r->first.tag == SP_TAG_NIL ? sp_box_float(HUGE_VAL) : sp_box_int(SP_ORANGE_WALK(r)->len);
+    if (!strcmp(n, "exclude_end?")) return sp_box_bool(r->excl != 0);
+    if (!strcmp(n, "to_s")) return sp_box_str_new(sp_orange_to_s(r));
+    if (!strcmp(n, "inspect")) return sp_box_str_new(sp_orange_inspect(r));
+    if (!strcmp(n, "hash")) return sp_box_int(sp_orange_hash(r));
+    if (!strcmp(n, "frozen?")) return sp_box_bool(!r->unfrozen);
+  }
+  if (argc == 1) {
+    if (!strcmp(n, "cover?")) return sp_box_bool(sp_orange_cover(r, a0));
+    if (!strcmp(n, "include?") || !strcmp(n, "member?")) return sp_box_bool(sp_orange_include(r, a0));
+    /* === takes no Range, as cover? does */
+    if (!strcmp(n, "==="))
+      return sp_box_bool(!(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE) && sp_orange_cover(r, a0));
+    if (!strcmp(n, "==") || !strcmp(n, "eql?"))
+      return sp_box_bool(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE && sp_orange_eq(r, (sp_ObjRange *)a0.v.p));
+    if (!strcmp(n, "overlap?")) return sp_box_bool(sp_orange_overlap_v(sp_box_obj(r, SP_BUILTIN_OBJ_RANGE), a0));
+    if (!strcmp(n, "first")) return sp_box_poly_array(sp_orange_first_n(r, sp_poly_to_i(a0)));
+    /* step(n) and %(n) without a block: the members from the begin by `+ n`
+       (the begin's own +, as CRuby's Range#step reads a non-Numeric begin),
+       up to the end, as an Enumerator (the walk of sp_orange_step_init) */
+    if ((!strcmp(n, "step") || !strcmp(n, "%")) && r->last.tag != SP_TAG_NIL) {
+      SP_GC_ROOT_RBVAL(a0);
+      sp_PolyArray *items = sp_PolyArray_new(); SP_GC_ROOT(items);
+      sp_RbVal x = r->first; SP_GC_ROOT_RBVAL(x);
+      for (int st = sp_orange_step_init(r, a0, 0); st; st = sp_orange_step_next(r, &x, a0, st))
+        sp_PolyArray_push(items, x);
+      sp_Enumerator *e = sp_Enumerator_new_from(sp_box_poly_array(items)); SP_GC_ROOT(e);
+      return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+    }
+  }
+  sp_raise_cls("NoMethodError", sp_sprintf("undefined method '%s' for an instance of Range", n));
+  return sp_box_nil();
+}
 sp_bool sp_range_overlap_v(sp_RbVal a, sp_RbVal o);
 /* Enumerable#entries on a boxed receiver: an Array's elements, a Hash's
    [key, value] pairs, an Integer or String Range's members, an Enumerator's
@@ -14689,7 +14882,19 @@ static sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool 
    CRuby does, and a step is taken only when another member is read. */
 typedef struct { sp_int first; sp_int step; sp_int left; sp_int recv; sp_RbVal lim; } sp_int_step_cap;
 void sp_int_step_cap_scan(void *p);
-void sp_int_step_gen(sp_Fiber *f);
+static void sp_int_step_gen(sp_Fiber *f) {
+  sp_int_step_cap *cap = (sp_int_step_cap *)f->user_data;
+  sp_RbVal v = sp_box_int(cap->first);
+  SP_GC_ROOT_RBVAL(v);
+  sp_bool bounded = cap->lim.tag == SP_TAG_BIGINT;
+  for (sp_int n = cap->left; n != 0; n--) {
+    if (bounded && (cap->step > 0 ? sp_poly_gt(v, cap->lim) : sp_poly_lt(v, cap->lim))) break;
+    sp_Fiber_yield(v);
+    if (n == 1) break;
+    v = sp_poly_add(v, sp_box_int(cap->step));
+  }
+  f->yielded_value = sp_box_int(cap->recv);   /* the walk answers the receiver */
+}
 #define SP_INT_STEP_ENUM_LAYOUT_MAX 65536
 /* A boxed limit of #upto (`up`) or #downto as the bound its walk stops at:
    a Float floors or ceils; a Bignum is past every Integer the walk can
@@ -14717,7 +14922,41 @@ static sp_Range sp_int_step_range(sp_int recv, sp_RbVal lim, int up) {
   sp_int l = sp_int_step_lim(lim, up);
   return up ? (sp_Range){ .first = recv, .last = l, .excl = 0 } : sp_range_new_step(recv, l, 0, -1LL);
 }
-sp_Enumerator *sp_int_step_enum(sp_Range rng, sp_int recv, const char *op, sp_RbVal lim);
+static sp_Enumerator *sp_int_step_enum(sp_Range rng, sp_int recv, const char *op, sp_RbVal lim) {
+  SP_GC_ROOT_RBVAL(lim);
+  sp_int st = rng.step ? rng.step : 1;
+  sp_bool endless = lim.tag == SP_TAG_FLT && isinf(lim.v.f) && (st > 0) == (lim.v.f > 0);
+  /* a Bignum limit: the walk heads toward it, past the word, or is empty */
+  sp_bool big = lim.tag == SP_TAG_BIGINT;
+  sp_bool toward = big && (sp_bigint_sign(sp_poly_as_bigint(lim)) > 0) == (st > 0);
+  if (big && !toward) rng = (sp_Range){ .first = 0, .last = 0, .excl = 1 };
+  sp_int n = endless || toward ? 0 : sp_range_count(rng);
+  sp_Enumerator *e;
+  if (endless || toward || n > SP_INT_STEP_ENUM_LAYOUT_MAX) {
+    sp_int_step_cap *cap = (sp_int_step_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_int_step_cap_scan);
+    SP_GC_ROOT(cap);
+    cap->first = rng.first; cap->step = st; cap->left = endless || toward ? -1 : n; cap->recv = recv;
+    cap->lim = toward ? lim : sp_box_nil();
+    /* toward a Bignum: |lim - recv| + 1 members */
+    sp_RbVal size = endless ? sp_box_float(INFINITY) : sp_box_int(n);
+    if (toward) {
+      SP_GC_ROOT_RBVAL(size);
+      size = st > 0 ? sp_poly_sub(lim, sp_box_int(recv)) : sp_poly_sub(sp_box_int(recv), lim);
+      size = sp_poly_add(size, sp_box_int(1));
+    }
+    e = sp_Enumerator_new_gen(sp_int_step_gen, cap, size);
+  }
+  else e = sp_Enumerator_new_from(sp_box_range(rng));
+  SP_GC_ROOT(e);
+  /* the label is built before the store, whose barrier it must follow */
+  const char *m = SPL("times");
+  SP_GC_ROOT_STR(m);
+  if (op) { const char *li = sp_poly_inspect(lim); SP_GC_ROOT_STR(li); m = sp_sprintf("%s(%s)", op, li); }
+  sp_gc_wb((void *)e);
+  e->source = sp_box_int(recv); e->has_src = TRUE;
+  e->meth = m;
+  return e;
+}
 /* A blockless #upto / #downto (`op`) over members laid out ahead (a String's
    or a Bignum's), labeled as CRuby labels it: the receiver as its source and
    the call with its arguments (`n` of `lims`): #<Enumerator: "a":upto("c")>,
@@ -14741,7 +14980,45 @@ static void sp_big_step_gen(sp_Fiber *f) {
   }
   f->yielded_value = cap->recv;   /* the walk answers the receiver */
 }
-sp_RbVal sp_poly_upto_enum(sp_RbVal r, sp_RbVal lim, int up);
+static sp_RbVal sp_poly_upto_enum(sp_RbVal r, sp_RbVal lim, int up) {
+  SP_GC_ROOT_RBVAL(r); SP_GC_ROOT_RBVAL(lim);
+  const char *op = up ? "upto" : "downto";
+  if (up && (sp_rbval_is_string(r))) {
+    sp_StrArray *s = sp_StrArray_from_string_range(sp_poly_recv_s(r, "upto"), sp_poly_arg_str_chk(lim), 0);
+    SP_GC_ROOT(s);
+    /* a String's walk has no size of its own: CRuby's `"a".upto("c").size` is nil */
+    return sp_box_nullable_obj((void *)sp_enum_size_nil(sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_nullable_obj((void *)s, SP_BUILTIN_STR_ARRAY)), r, op, &lim, 1)),
+                               SP_BUILTIN_ENUMERATOR);
+  }
+  if (r.tag != SP_TAG_INT && r.tag != SP_TAG_BIGINT) sp_raise_nomethod(sp_nomethod_msg(op, r));
+  if (!(lim.tag == SP_TAG_INT || lim.tag == SP_TAG_BIGINT || lim.tag == SP_TAG_FLT))
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(lim)));
+  if (r.tag == SP_TAG_INT) {
+    sp_int l = sp_int_step_lim(lim, up);
+    sp_Range rg = up ? (sp_Range){ .first = r.v.i, .last = l, .excl = 0 } : sp_range_new_step(r.v.i, l, 0, -1LL);
+    return sp_box_nullable_obj((void *)sp_int_step_enum(rg, r.v.i, op, lim), SP_BUILTIN_ENUMERATOR);
+  }
+  /* a Bignum counts boxed, as far as the walk is read; its size is the
+     members between, none past the limit, or infinite toward an infinite Float */
+  sp_big_step_cap *cap = (sp_big_step_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_big_step_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->recv = r; cap->lim = lim; cap->step = up ? 1 : -1;
+  sp_RbVal size = sp_box_int(0);
+  SP_GC_ROOT_RBVAL(size);
+  if (lim.tag == SP_TAG_FLT && isinf(lim.v.f)) size = (lim.v.f > 0) == (up != 0) ? sp_box_float(INFINITY) : sp_box_int(0);
+  else {
+    sp_RbVal edge = lim.tag == SP_TAG_FLT ? sp_box_float(up ? floor(lim.v.f) : ceil(lim.v.f)) : lim;
+    SP_GC_ROOT_RBVAL(edge);
+    sp_RbVal span = up ? sp_poly_sub(edge, r) : sp_poly_sub(r, edge);
+    if (sp_poly_cmp_ck(span, sp_box_int(0)) >= 0) size = sp_poly_add(span, sp_box_int(1));
+    /* a Float count (CRuby counts a Float limit in Floats too) as the
+       Integer it is, not narrowed to a word, which a far limit overflows */
+    /* (one past the Floats, `(-2**1023).upto(Float::MAX)`, stays Infinity, as CRuby's) */
+    if (size.tag == SP_TAG_FLT && isfinite(size.v.f)) size = sp_box_bigint(sp_bigint_new_double(size.v.f));
+  }
+  return sp_box_nullable_obj((void *)sp_enum_step_labeled(sp_Enumerator_new_gen(sp_big_step_gen, cap, size), r, op, &lim, 1),
+                             SP_BUILTIN_ENUMERATOR);
+}
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr);
 /* Wrap an already-built poly array as an Enumerator, taking ownership of it
    (no re-snapshot). Lets callers that already hold a fresh array skip the

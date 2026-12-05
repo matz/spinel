@@ -17413,6 +17413,15 @@ const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n) {
   return id;
 }
 
+/* Is the self expression `e` a C identifier (`self`, or the temporary an
+   initialize inlined at its `new` writes its object into)? A Hash.new
+   default block takes a pointer self by it. */
+static int dproc_self_is_ident(const char *e) {
+  if (!e || !*e || (*e >= '0' && *e <= '9')) return 0;
+  for (const char *p = e; *p; p++)
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
+  return 1;
+}
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
   if (!(recv >= 0 && (is_hash_constructor(name)))) return 0;
   NodeKind rk = nt_kind(nt, recv);
@@ -17980,8 +17989,21 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          or read ivars (the enclosing self is named `self` with `->`
          deref). Value-typed / top-level enclosers carry no usable pointer
          self, so pass NULL there. (#1379) */
-      int dp_self = (g_emitting_class_id >= 0 && g_self && sp_streq(g_self, "self") &&
-                     g_self_deref && sp_streq(g_self_deref, "->"));
+      /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
+         in a Hash subclass's) has its self in a temporary of the caller's
+         function (`_t3`): the call passes that pointer, and the body reads
+         it as `self`, as for a method's own. */
+      /* (the method's own self, or the temporary of an inlined initialize
+         for a block that initialize, or one above it, writes: a caller's
+         block that the initialize forwards (`super(&b)`) reads the self of
+         the code that wrote it, even a method of the same class, not the
+         temporary) */
+      Scope *dps = comp_scope_of(c, hblk);
+      int dp_self = (g_emitting_class_id >= 0 && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
+                     dproc_self_is_ident(g_self) && dps && !dps->is_cmethod &&
+                     (dps->class_id == g_emitting_class_id || is_descendant(c, g_emitting_class_id, dps->class_id)) &&
+                     (sp_streq(g_self, "self") || (dps->name && is_initialize_name(dps->name))));
+      char *dp_self_at = dp_self ? sp_xstrdup(g_self) : NULL;
       /* (the struct is named by the class's C name: a long name is hashed) */
       const char *dp_cls = dp_self ? c->classes[g_emitting_class_id].c_name : NULL;
       /* A value-typed class's method holds self by value: the hash takes a
@@ -18005,6 +18027,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (kp) buf_printf(pb, "  sp_RbVal lv_%s = _key; (void)lv_%s;\n", rename_local(kp), rename_local(kp));
       if (hblk != nt_ref(nt, id, "block")) emit_dproc_block_locals(c, hblk, hp, kp, pb);
       const char *sv_self = g_self;
+      if (dp_self) g_self = "self";
       CgPre sv_pre = cg_pre_enter(pb, 1);
       ahead_body_enter(c);
       int bn = 0; const int *bb = hbody >= 0 ? nt_arr(nt, hbody, "body", &bn) : NULL;
@@ -18045,8 +18068,10 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         *out = 1; return 1;
       }
       buf_drain_to(&dproc_buf, &g_procs);
-      if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
+      if (dp_self && sp_streq(dp_self_at, "self")) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
+      else if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)(%s))", dn, dp_self_at);
       else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
+      free(dp_self_at);
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Regexp") && argc >= 1) { emit_regexp_new(c, argc, argv, b); *out = 1; return 1; }

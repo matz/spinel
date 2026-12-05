@@ -8175,7 +8175,7 @@ static int to_enum_target(Compiler *c, int id, char *buf, int buflen,
       }
     }
     if (!mname) return 0;                       /* a dynamic method symbol: not handled */
-    extra = ac - 1;
+    extra = ac - 1 - (nt_int(nt, id, "te_size", 0) != 0);   /* (the size lambda last: no argument of m's) */
   }
   if (!mname) return 0;
   snprintf(buf, buflen, "%s", mname);
@@ -8228,6 +8228,54 @@ static const int *te_required_only_params(const NodeTable *nt, int def, int *n) 
   }
   if (*n <= 0) { *n = 0; return NULL; }
   return reqs;
+}
+/* The size of `to_enum(:m) { size }` (activesupport's Array#extract!,
+   index_by, index_with): the `lambda { size }` desugar_to_enum_size_blocks
+   made the block into, the call's last argument. -1 for none. */
+static int te_size_block(const NodeTable *nt, int id) {
+  if (!nt_int(nt, id, "te_size", 0)) return -1;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac >= 2 ? av[ac - 1] : -1;
+}
+/* `to_enum(:m) { size }` on self (or with no receiver): the block, which
+   takes no parameter, becomes the call's last argument `lambda { size }`,
+   marked te_size, before any scope is built, so it is a closure of the
+   method it is written in, which captures self and its locals. A block
+   with parameters, which CRuby hands the call's arguments, stays, and is
+   dropped as before. */
+static int desugar_to_enum_size_blocks(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for")) || nt_int(nt, id, "te_size", 0)) continue;
+    if ((recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    int bp = nt_ref(nt, blk, "parameters");
+    if (bp >= 0) {
+      if (nt_kind(nt, bp) != NK_BlockParametersNode) continue;
+      int ln = 0; nt_arr(nt, bp, "locals", &ln);
+      if (nt_ref(nt, bp, "parameters") >= 0 || ln > 0) continue;
+    }
+    int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
+    if (ac < 1 || nt_kind(nt, av0[0]) != NK_SymbolNode) continue;
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
+    for (int j = 0; j < ac; j++) av[j] = av0[j];
+    int plain = 1;
+    for (int j = 1; j < ac && plain; j++) plain = !nt_is_nonpos_arg_kind(nt_kind(nt, av[j]));
+    if (!plain) { free(av); continue; }
+    int lam = te_call(nt, -1, "lambda", -1, blk);
+    nt_node_set_int(nt, lam, "node_line", nt_int(nt, id, "node_line", 0));
+    av[ac] = lam;
+    int args = nt_ref(nt, id, "arguments");
+    if (args < 0) { args = nt_new_node(nt, "ArgumentsNode"); nt_node_set_ref(nt, id, "arguments", args); }
+    nt_node_set_arr(nt, args, "arguments", av, ac + 1);
+    free(av);
+    nt_node_set_ref(nt, id, "block", -1);
+    nt_node_set_int(nt, id, "te_size", 1);
+    changed = 1;
+  }
+  return changed;
 }
 static int te_stmts1(NodeTable *nt, int s) {
   int n = ast_stmts(nt, &s, 1); return n;
@@ -9440,10 +9488,17 @@ static void synth_to_enum_generators(Compiler *c) {
      classes). An `each` a program reopening NilClass or Object defines is
      none of those, and its generator did not compile. */
   int each_seeded_only = nnames == 1;
+  int nsz = 0;
+  char **szn = sp_xmalloc(sizeof(char *) * (size_t)(n0 + 1));   /* the names a size block's call takes */
   for (int id = 0; id < n0; id++) {
     char buf[128];
     if (!to_enum_target(c, id, buf, sizeof buf, NULL, NULL)) continue;
     if (sp_streq(buf, "each")) each_seeded_only = 0;
+    if (te_size_block(nt, id) >= 0) {
+      int sdup = 0;
+      for (int k = 0; k < nsz && !sdup; k++) sdup = sp_streq(szn[k], buf);
+      if (!sdup) szn[nsz++] = sp_xstrdup(buf);
+    }
     int dup = 0;
     for (int k = 0; k < nnames; k++) if (sp_streq(names[k], buf)) { dup = 1; break; }
     if (dup) continue;
@@ -9453,7 +9508,7 @@ static void synth_to_enum_generators(Compiler *c) {
     }
     names[nnames++] = sp_xstrdup(buf);
   }
-  if (nnames == 0) { free(names); return; }
+  if (nnames == 0) { free(names); free(szn); return; }
 
   /* Collect (class, method-name, def_node) triples: a yielding instance method
      whose name is a to_enum target. Snapshot before synthesis grows c->scopes. */
@@ -9485,10 +9540,22 @@ static void synth_to_enum_generators(Compiler *c) {
     tc[ntr] = m->class_id; tdef[ntr] = m->def_node; tm[ntr] = sp_xstrdup(m->name); ntr++;
   }
 
-  for (int k = 0; k < ntr; k++) {
+  for (int kk = 0; kk < 2 * ntr; kk++) {
+    int k = kk / 2, sized = kk % 2;
     int ci = tc[k];
     const char *m = tm[k];   /* stable strdup: survives nt_new_node reallocs */
-    char hname[160]; snprintf(hname, sizeof hname, "__to_enum_%s", m);
+    /* the second helper, `__to_sized_enum_m(..., __sz)`, for a call with a
+       size block: Enumerator.new(__sz), whose size calls the block
+       (desugar_to_enum hands it on as a lambda). A prefix of its own: under
+       `__to_enum_sz_`, `to_enum(:sz_walk)` and a sized `to_enum(:walk)`
+       named the same helper. */
+    if (sized) {
+      int want = 0;
+      for (int j = 0; j < nsz && !want; j++) want = sp_streq(szn[j], m);
+      if (!want) continue;
+    }
+    char hname[160]; snprintf(hname, sizeof hname, sized ? "__to_sized_enum_%s" : "__to_enum_%s", m);
+    if (sized && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
 
     int fyield = te_yield_step(nt);
     /* inner block: m { |*__ev| __ey.yield(*__ev) } */
@@ -9511,6 +9578,14 @@ static void synth_to_enum_generators(Compiler *c) {
       for (int i = 0; i < nreq; i++) free(pn[i]);
       free(pn); free(reads);
     }
+    /* the size callback's parameter: __sz, or a name none of m's
+       parameters, which the helper takes too, has (`def walk(__sz)`) */
+    char szp[48] = "__sz";
+    for (int clash = 1; sized && clash && strlen(szp) + 2 < sizeof szp; ) {
+      clash = 0;
+      for (int i = 0; i < nreq && !clash; i++) clash = sp_streq(nt_str(nt, reqs[i], "name"), szp);
+      if (clash) strcat(szp, "_");
+    }
     int mcall = te_call(nt, -1, m, margs, inner_blk);   /* implicit self.m -> cap_self */
     /* outer block: Enumerator.new { |__ey| <mcall> } */
     int eyreq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, eyreq, "name", "__ey");
@@ -9519,7 +9594,7 @@ static void synth_to_enum_generators(Compiler *c) {
     int outer_blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
     nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
-    int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", -1, outer_blk);
+    int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", sized ? te_args1(nt, te_lvread(nt, szp)) : -1, outer_blk);
     int mbody = te_stmts1(nt, enumnew);
 
     Scope *ms = comp_scope_new(c, hname, tdef[k]);
@@ -9528,6 +9603,7 @@ static void synth_to_enum_generators(Compiler *c) {
     { ms->body = mbody; comp_touch_scope(ms->idx); }
     int ms_idx = c->nscopes - 1;
     if (nreq > 0) collect_def_params(c, tdef[k], ms);   /* m's required parameters, the helper's own */
+    if (sized) scope_add_param(ms, szp, NULL, -1);
     LocalVar *ey = scope_local_intern(ms, "__ey"); if (ey) ey->is_block_param = 1;
     LocalVar *ev = scope_local_intern(ms, "__ev"); if (ev) ev->is_block_param = 1;
     comp_grow_node_arrays(c);
@@ -9536,7 +9612,8 @@ static void synth_to_enum_generators(Compiler *c) {
 
   for (int k = 0; k < nnames; k++) free(names[k]);
   for (int k = 0; k < ntr; k++) free(tm[k]);
-  free(names); free(tc); free(tdef); free(tm);
+  for (int k = 0; k < nsz; k++) free(szn[k]);
+  free(names); free(tc); free(tdef); free(tm); free(szn);
 }
 
 /* Enumerable methods that work on an array receiver in Spinel; a bare call to
@@ -17696,10 +17773,13 @@ static int desugar_to_enum(Compiler *c) {
     if (!to_enum_target(c, id, m, sizeof m, &extra, &has_block)) continue;
     /* A size block -- `to_enum(:m) { size }`, the blockless-branch idiom of
        activesupport's index_by / index_with / Array#extract! -- names what
-       Enumerator#size would answer, which is not modelled: the block is
+       Enumerator#size returns. On self it is the lambda argument
+       desugar_to_enum_size_blocks made it, which goes on to the helper
+       `__to_sized_enum_m`, which builds Enumerator.new(lambda). Elsewhere it is
        dropped once the call is rewritten below (left on the builtin form it
        would run as the iteration's block). A call the rewrite leaves is
        refused downstream as before. */
+    int szb = te_size_block(nt, id);
     int recv = nt_ref(nt, id, "receiver");
     Scope *es = comp_scope_of(c, id);
     /* receiver type: an explicit receiver's inferred type, else the enclosing
@@ -17737,7 +17817,7 @@ static int desugar_to_enum(Compiler *c) {
         is_builtin_reopen(c->classes[es->class_id].name))
       reopen_ci = es->class_id;
     if (ty_is_object(rt) || toplevel || reopen_ci >= 0) {
-      char hname[160]; snprintf(hname, sizeof hname, "__to_enum_%s", m);
+      char hname[160]; snprintf(hname, sizeof hname, szb >= 0 ? "__to_sized_enum_%s" : "__to_enum_%s", m);
       int helper = toplevel ? call_target(c, id, -1, hname, CT_TOP, NULL)
                  : call_target(c, id, reopen_ci >= 0 ? reopen_ci : ty_object_class(rt), hname, CT_METHODS, NULL);
       if (helper < 0) continue;  /* no yielding m: leave */
@@ -17788,7 +17868,8 @@ static int desugar_to_enum(Compiler *c) {
       }
       nt_node_set_str(nt, id, "name", hname);
       int empty = nt_new_node(nt, "ArgumentsNode");
-      { /* the method symbol goes; the arguments after it stay, for the helper */
+      { /* the method symbol goes; the arguments after it stay, for the
+           helper, the size lambda last */
         int ac2 = 0; const int *av2 = nt_call_args(nt, id, &ac2);
         nt_node_set_arr(nt, empty, "arguments", ac2 > 1 ? av2 + 1 : NULL, ac2 > 1 ? ac2 - 1 : 0); }
       nt_node_set_ref(nt, id, "arguments", empty);
@@ -17823,6 +17904,7 @@ static int desugar_to_enum(Compiler *c) {
                          (ary || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY);
     if (is_builtin && recv >= 0 && (to_enum_builtin_method(m) || blockless_enum)) {
       int ac; const int *av = nt_call_args(nt, id, &ac);
+      if (szb >= 0) ac--;   /* (the size lambda: no argument of m's) */
       int *rest = NULL;
       if (ac > 1) {
         rest = sp_xmalloc(sizeof(int) * (size_t)(ac - 1));
@@ -42344,6 +42426,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("split_kwsplat_calls", split_kwsplat_calls(c, 0));   /* r.sum(**kw) -> kw.empty? ? r.sum : r.sum(**kw) */
   if (getenv("SPINEL_LOWER_ROWS_CHECK")) lower_rows_check(c->nt);   /* both shapes of a split call (the table mode sees the parse only) */
   AN_STEP_V("desugar_builtins", desugar_builtins(c));
+  AN_STEP_V("desugar_to_enum_size_blocks", desugar_to_enum_size_blocks(c));   /* to_enum(:m) { size } -> to_enum(:m, lambda { size }) */
   /* `:m.to_proc.call(r, a)` -> `r.m(a)`, before the to_proc rewrite turns
      the receiver into the lambda (#3097); both ahead of the builtins/
      rewrites below, which their calls take as written ones do */

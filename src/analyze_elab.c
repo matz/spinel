@@ -6883,19 +6883,41 @@ static void lr_body_versions(Compiler *c) {
   for (int i = 0; i < nh; i += 3) lr_body_hook(c, par, hooked[i], hooked[i + 1], 1, hooked[i + 2]);   /* (after the walk over the defs: it adds nodes) */
   free(hooked);
 }
+/* Collect all modules reachable from m via include/prepend into seen[0..c->nclasses-1]. */
+static void lr_mod_collect_closure(Compiler *c, int m, unsigned char *seen) {
+  if (m < 0 || m >= c->nclasses) return;
+  int *stk = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0;
+  seen[m] = 1;
+  stk[top++] = m;
+  while (top > 0) {
+    int cur = stk[--top];
+    const LrClass *km = c->lrec && cur + 1 < c->lrec->ncls ? &c->lrec->cls[cur + 1] : NULL;
+    for (int i = 0; km && i < km->nmix; i++) {
+      if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
+      int sub = elab_mixin_module(c, &km->mix[i]);
+      if (sub >= 0 && sub < c->nclasses && !seen[sub]) {
+        seen[sub] = 1;
+        stk[top++] = sub;
+      }
+    }
+  }
+  free(stk);
+}
 /* Does module mod (or any module it includes/prepends) declare an attr_* or
    alias that is not compiled into a guarded Scope copy? */
-static int lr_mod_has_unscoped_members(Compiler *c, int mod, int depth) {
-  if (mod < 0 || mod >= c->nclasses || depth > 32) return 1;
-  const ClassInfo *ki = &c->classes[mod];
-  if (ki->nreaders || ki->nwriters || ki->naliases) return 1;
-  const LrClass *km = c->lrec && mod + 1 < c->lrec->ncls ? &c->lrec->cls[mod + 1] : NULL;
-  for (int i = 0; km && i < km->nmix; i++) {
-    if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
-    int sub = km->mix[i].mod;
-    if (sub >= 0 && lr_mod_has_unscoped_members(c, sub, depth + 1)) return 1;
+static int lr_mod_has_unscoped_members(Compiler *c, int mod) {
+  if (mod < 0 || mod >= c->nclasses) return 1;
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  lr_mod_collect_closure(c, mod, seen);
+  int res = 0;
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!seen[i]) continue;
+    const ClassInfo *ki = &c->classes[i];
+    if (ki->nreaders || ki->nwriters || ki->naliases) { res = 1; break; }
   }
-  return 0;
+  free(seen);
+  return res;
 }
 /* Does any class in c->classes descend from cls (or is any anonymous class
    constructed in the program whose superclass could be cls)? */
@@ -6921,58 +6943,46 @@ static int lr_class_has_descendant(Compiler *c, int cls) {
   }
   return 0;
 }
-/* Does module m (or a module it mixes in) define an instance method named nm? */
-static int lr_mod_has_inst_method(Compiler *c, int mod, const char *nm, int depth) {
-  if (mod < 0 || mod >= c->nclasses || !nm || depth > 32) return 0;
-  for (int s = 0; s < c->nscopes; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (sc->class_id == mod && (!sc->is_cmethod || sc->is_module_function) && sc->name && sp_streq(sc->name, nm)) return 1;
-  }
-  const LrClass *km = c->lrec && mod + 1 < c->lrec->ncls ? &c->lrec->cls[mod + 1] : NULL;
-  for (int i = 0; km && i < km->nmix; i++) {
-    if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
-    if (km->mix[i].mod >= 0 && lr_mod_has_inst_method(c, km->mix[i].mod, nm, depth + 1)) return 1;
-  }
-  return 0;
-}
 /* Do modules m1 and m2 (including modules they mix in) share any instance method name? */
-static int lr_mods_overlap_methods(Compiler *c, int m1, int m2, int depth) {
-  if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses || depth > 32) return 0;
-  for (int s = 0; s < c->nscopes; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (sc->class_id == m1 && (!sc->is_cmethod || sc->is_module_function) && sc->name && lr_mod_has_inst_method(c, m2, sc->name, 0))
-      return 1;
+static int lr_mods_overlap_methods(Compiler *c, int m1, int m2) {
+  if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses) return 0;
+  unsigned char *s1 = sp_xcalloc((size_t)c->nclasses, 1);
+  unsigned char *s2 = sp_xcalloc((size_t)c->nclasses, 1);
+  lr_mod_collect_closure(c, m1, s1);
+  lr_mod_collect_closure(c, m2, s2);
+  int overlap = 0;
+  for (int i = 0; i < c->nscopes && !overlap; i++) {
+    const Scope *a = &c->scopes[i];
+    if (a->class_id < 0 || a->class_id >= c->nclasses || !s1[a->class_id] ||
+        (a->is_cmethod && !a->is_module_function) || !a->name) continue;
+    for (int j = 0; j < c->nscopes; j++) {
+      const Scope *b = &c->scopes[j];
+      if (b->class_id >= 0 && b->class_id < c->nclasses && s2[b->class_id] &&
+          (!b->is_cmethod || b->is_module_function) && b->name && sp_streq(a->name, b->name)) {
+        overlap = 1;
+        break;
+      }
+    }
   }
-  const LrClass *km = c->lrec && m1 + 1 < c->lrec->ncls ? &c->lrec->cls[m1 + 1] : NULL;
-  for (int i = 0; km && i < km->nmix; i++) {
-    if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
-    if (km->mix[i].mod >= 0 && lr_mods_overlap_methods(c, km->mix[i].mod, m2, depth + 1)) return 1;
-  }
-  return 0;
-}
-/* Does module m bring target (itself or through included/prepended modules)? */
-static int lr_mod_brings_mod(Compiler *c, int m, int target, int depth) {
-  if (m == target) return 1;
-  if (m < 0 || m >= c->nclasses || target < 0 || target >= c->nclasses || depth > 32) return 0;
-  const LrClass *km = c->lrec && m + 1 < c->lrec->ncls ? &c->lrec->cls[m + 1] : NULL;
-  for (int i = 0; km && i < km->nmix; i++) {
-    if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
-    int sub = elab_mixin_module(c, &km->mix[i]);
-    if (sub >= 0 && lr_mod_brings_mod(c, sub, target, depth + 1)) return 1;
-  }
-  return 0;
+  free(s1);
+  free(s2);
+  return overlap;
 }
 /* Do modules m1 and m2 share any module in their include/prepend closure? */
-static int lr_mods_share_mod(Compiler *c, int m1, int m2, int depth) {
-  if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses || depth > 32) return 0;
-  if (lr_mod_brings_mod(c, m2, m1, 0)) return 1;
-  const LrClass *km = c->lrec && m1 + 1 < c->lrec->ncls ? &c->lrec->cls[m1 + 1] : NULL;
-  for (int i = 0; km && i < km->nmix; i++) {
-    if (km->mix[i].kind != LR_INCLUDE && km->mix[i].kind != LR_PREPEND) continue;
-    int sub = elab_mixin_module(c, &km->mix[i]);
-    if (sub >= 0 && lr_mods_share_mod(c, sub, m2, depth + 1)) return 1;
+static int lr_mods_share_mod(Compiler *c, int m1, int m2) {
+  if (m1 < 0 || m1 >= c->nclasses || m2 < 0 || m2 >= c->nclasses) return 0;
+  if (m1 == m2) return 1;
+  unsigned char *s1 = sp_xcalloc((size_t)c->nclasses, 1);
+  unsigned char *s2 = sp_xcalloc((size_t)c->nclasses, 1);
+  lr_mod_collect_closure(c, m1, s1);
+  lr_mod_collect_closure(c, m2, s2);
+  int shared = 0;
+  for (int i = 0; i < c->nclasses; i++) {
+    if (s1[i] && s2[i]) { shared = 1; break; }
   }
-  return 0;
+  free(s1);
+  free(s2);
+  return shared;
 }
 /* Is every segment of constant-reference ref final (bound once, never removed)? */
 static int lr_const_ref_final(Compiler *c, int ref) {
@@ -7033,7 +7043,8 @@ static int lr_class_first_open_sure_before(Compiler *c, int cls, int cm) {
   int opn = kc->open[0].node;
   const LrStmt *st = lr_stmt_of(r, opn);
   const LrStmt *sc = lr_stmt_of(r, cm);
-  if (!st || !sc || st->region < 0 || sc->region < 0 || st->bmay || st->fmay || st->fpartial) return 0;
+  if (!st || !sc || st->region < 0 || sc->region < 0 ||
+      st->may || st->partial || st->bmay || st->fmay || st->fpartial || st->kept) return 0;
   return st->region == sc->region && st < sc;
 }
 /* Method-body `include M` and `prepend M` calls targeting a fixed program
@@ -7125,7 +7136,7 @@ static void lr_body_mixins(Compiler *c) {
       ElabVersion hv[1];
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
           !lr_class_first_open_sure_before(c, mod, cm) ||
-          lr_mod_has_unscoped_members(c, mod, 0) ||
+          lr_mod_has_unscoped_members(c, mod) ||
           (lr_named(c, hook) && lr_chain_versions(c, mod, 1, hook, hv, 1) != 0)) { ok = 0; break; }
       mods[i] = mod;
     }
@@ -7142,9 +7153,10 @@ static void lr_body_mixins(Compiler *c) {
     free(mods);
   }
   /* Decline a method-body include or prepend when another mixin of the same
-     kind on the same class creates a call-order-dependent MRO (distinct
-     modules sharing an instance method name) or combines a conditional/
-     unapplied class-body mixin with a body mixin sharing a module. */
+     kind on the same class creates a call-order-dependent MRO or ancestor
+     order (two distinct method-body mixin sites of the same kind with
+     different modules, a class-body mixin with overlapping methods, or a
+     conditional/unapplied class-body mixin sharing a module). */
   for (int cls = 0; cls < c->nclasses; cls++) {
     LrClass *kc = cls + 1 < r->ncls ? &r->cls[cls + 1] : NULL;
     if (!kc || kc->nmix < 2) continue;
@@ -7155,7 +7167,7 @@ static void lr_body_mixins(Compiler *c) {
         if (j == i || kc->mix[i].node == kc->mix[j].node || kc->mix[i].kind != kc->mix[j].kind) continue;
         int m1 = kc->mix[i].mod, m2 = kc->mix[j].mod;
         if (kc->mix[j].body) {
-          if (j > i && m1 != m2 && lr_mods_overlap_methods(c, m1, m2, 0)) {
+          if (j > i && m1 != m2) {
             nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_mixin_declined", 1);
             nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_mixin_declined", 1);
             drop = 1;
@@ -7163,8 +7175,8 @@ static void lr_body_mixins(Compiler *c) {
           continue;
         }
         int cond_j = kc->mix[j].cond || kc->mix[j].may || kc->mix[j].unplaced || !kc->mix[j].applied;
-        int clash = m2 < 0 || (m1 != m2 && lr_mods_overlap_methods(c, m1, m2, 0));
-        if (!clash && cond_j && lr_mods_share_mod(c, m1, m2, 0))
+        int clash = m2 < 0 || (m1 != m2 && lr_mods_overlap_methods(c, m1, m2));
+        if (!clash && cond_j && lr_mods_share_mod(c, m1, m2))
           clash = 1;
         if (clash) {
           nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_mixin_declined", 1);

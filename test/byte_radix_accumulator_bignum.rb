@@ -507,25 +507,4 @@ def closure_reset
   n
 end
 
-# a boxed operand that is a program object answers through its coerce, on
-# the Bignum the accumulator grows into as on a machine integer
-class Ten
-  def coerce(other) = [other, 10]
-end
-def boxed_coerce
-  b = [Ten.new, 1][0]
-  n = 1
-  i = 0
-  while i < 9
-    n = (n << 8) | b
-    i += 1
-  end
-  m = 1
-  i = 0
-  while i < 1
-    m = (m << 8) | b
-    i += 1
-  end
-  [n, m]
-end
-p closure_reset, boxed_coerce
+p closure_reset

@@ -19000,6 +19000,15 @@ static void widen_ivars_from_pushed_params(Compiler *c) {
    TY_INT_ARRAY_ARRAY with the write's TY_POLY_ARRAY -- two array kinds,
    which unify to the plain poly scalar -- and the slot would come out
    WORSE than it went in. */
+static int computed_ivar_set_at_or_under(Compiler *c, int ci) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].computed_ivar_set) continue;
+    for (int x = k; x >= 0; x = c->classes[x].parent)
+      if (x == ci) return 1;
+  }
+  return 0;
+}
+
 static int narrow_int_table_ivars(Compiler *c, int in_round) {
   int narrowed = 0;
   /* Re-assert first. The slot's own write still reads TY_POLY_ARRAY and ~90
@@ -19012,7 +19021,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
     ClassInfo *cl = &c->classes[ci];
     for (int iv = 0; iv < cl->nivars; iv++) {
       if (!cl->ivar_int_table[iv]) continue;
-      if (cl->computed_ivar_set) { cl->ivar_int_table[iv] = 0; cl->ivar_oa_type[iv] = TY_UNKNOWN; comp_touch_class(cl->idx); continue; }
+      if (computed_ivar_set_at_or_under(c, ci)) { cl->ivar_int_table[iv] = 0; cl->ivar_oa_type[iv] = TY_UNKNOWN; comp_touch_class(cl->idx); continue; }
       TyKind want = cl->ivar_oa_type[iv] != TY_UNKNOWN ? cl->ivar_oa_type[iv] : TY_INT_ARRAY_ARRAY;
       if (cl->ivar_types[iv] != want) ivar_set_type(cl, iv, want);
     }
@@ -19075,7 +19084,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
       if (!pinned && cl->ivar_types[iv] != TY_POLY_ARRAY) continue;
       const char *ivn = cl->ivars[iv];
       if (!ivn || !ivn[0]) continue;
-      if (class_ivar_pinned(cl, ivn) || cl->computed_ivar_set) continue;         /* an --rbs seed owns it */
+      if (class_ivar_pinned(cl, ivn) || computed_ivar_set_at_or_under(c, ci)) continue;         /* an --rbs seed owns it */
       /* this pass makes int tables only; a slot declared `Array[Array[Float]]`
          is narrow_object_arrays' to decide, where the seed is evidence and
          an int row against it is the contradiction reported after the
@@ -21582,9 +21591,6 @@ static int narrow_object_arrays(Compiler *c) {
            array, the evidence decides again (the same reset the locals get) */
         ivar_set_type(cl, iv, TY_POLY_ARRAY); { cl->ivar_int_table[iv] = 0; comp_touch_class(cl->idx); }
       }
-      /* (a computed instance_variable_set can store any value in any field: infer_ivar_types boxes the slot every
-         round, so a pin here and its re-assertion in narrow_int_table_ivars alternated with it forever) */
-      if (cl->computed_ivar_set) { cl->ivar_oa_type[iv] = TY_UNKNOWN; continue; }
       if (cl->ivar_types[iv] != TY_POLY_ARRAY || cl->ivar_int_table[iv]) continue;
       if (class_ivar_pinned(cl, ivn)) continue;
       const char *bare = ivn + 1;
@@ -21596,7 +21602,11 @@ static int narrow_object_arrays(Compiler *c) {
          decision is applied to every copy, and reset with it above */
       if (inherited) { cl->ivar_oa_type[iv] = TY_UNKNOWN; continue; }
       if (n >= cap) { cap *= 2; sl = (OAS *)realloc(sl, sizeof(OAS) * cap); if (!sl) { fprintf(stderr, "oom\n"); exit(1); } }
-      sl[n].sidx = -1; sl[n].lv = NULL; sl[n].cls = -1; sl[n].alive = 1; sl[n].uf = n; sl[n].needs_cmp = 0; sl[n].removes = 0; sl[n].poly_elem = 0; sl[n].row_iter = 0; sl[n].saw_call = 0; sl[n].ici = ci; sl[n].iiv = iv; sl[n].row_cls = -1; sl[n].row_escape = 0; sl[n].row_mut = 0; sl[n].odd_elem = 0; sl[n].printed = 0;
+      /* (a computed instance_variable_set can store any value in any field: infer_ivar_types boxes the slot every
+         round, so a pin here and its re-assertion in narrow_int_table_ivars alternated with it forever; a subclass's
+         setter counts too, since the decision is copied into the subclass's slot. The slot is still enrolled, dead,
+         so its rows meet a nested seed and a contradiction is reported rather than warned about.) */
+      sl[n].sidx = -1; sl[n].lv = NULL; sl[n].cls = -1; sl[n].alive = !computed_ivar_set_at_or_under(c, ci); sl[n].uf = n; sl[n].needs_cmp = 0; sl[n].removes = 0; sl[n].poly_elem = 0; sl[n].row_iter = 0; sl[n].saw_call = 0; sl[n].ici = ci; sl[n].iiv = iv; sl[n].row_cls = -1; sl[n].row_escape = 0; sl[n].row_mut = 0; sl[n].odd_elem = 0; sl[n].printed = 0;
       /* An `Array[Array[Integer]]` / `Array[Array[Float]]` seed is element
          evidence, the same evidence a pushed row gives: it decides the kind
          when the program's own rows are silent (`Array.new(n) { [] }`), and

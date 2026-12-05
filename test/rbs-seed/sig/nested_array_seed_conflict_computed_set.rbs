@@ -1,0 +1,3 @@
+class SeedConflictComputedSet
+  @a: Array[Array[Float]]
+end

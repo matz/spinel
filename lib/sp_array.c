@@ -1221,6 +1221,7 @@ sp_StrArray *sp_StrArray_slice_bang(sp_StrArray *a, sp_int from, sp_int n) {SP_G
   if (n < 0) return NULL;   /* slice!(start, -1) is nil, not an empty slice */
   if (from + n > a->len) n = a->len - from;
   sp_StrArray *r = sp_StrArray_new();
+  SP_GC_ROOT(r);
   for (sp_int i = 0; i < n; i++) sp_StrArray_push_e(r, a->data[from + i]);
   for (sp_int i = from; i + n < a->len; i++) a->data[i] = a->data[i + n];
   a->len -= n;
@@ -1236,6 +1237,7 @@ sp_PtrArray *sp_PtrArray_slice_bang(sp_PtrArray *a, sp_int from, sp_int n) {SP_G
   if (n < 0) return NULL;   /* slice!(start, -1) is nil, not an empty slice */
   if (from + n > a->len) n = a->len - from;
   sp_PtrArray *r = sp_PtrArray_new_scan(a->scan_elem);
+  SP_GC_ROOT(r);
   for (sp_int i = 0; i < n; i++) sp_PtrArray_push(r, a->data[from + i]);
   for (sp_int i = from; i + n < a->len; i++) a->data[i] = a->data[i + n];
   a->len -= n;

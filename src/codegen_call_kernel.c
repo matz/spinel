@@ -179,10 +179,21 @@ int emit_dispatch_row_answer(Compiler *c, int id, const int *atmp, int natmp, Ty
   int ov = g_n_argov;
   if (atmp)
     for (int a = 0; a < argc && a < natmp; a++)
-      if (subtree_has_side_effect(c, argv[a])) view_bind_temp(argv[a], atmp[a]);
-  /* The result is the dispatch's, so do not observe the row as the full call. */
-  int ok = emit_builtin_kernel_dispatch_arm(c, id, name, ret, b);
+      /* (a keyword argument has no temp of its own, atmp[a] is 0: its values have theirs) */
+      if (atmp[a] > 0 && subtree_has_side_effect(c, argv[a])) view_bind_temp(argv[a], atmp[a]);
+  /* The result is the dispatch's, so do not observe the row as the full call.
+     What the emission hoists (a keyword Hash built from the operands) reads
+     the operands' temps, which the dispatch declares: it runs here, in the
+     arm, and not ahead of the dispatch. */
+  Buf pre = {0}, ans = {0};
+  Buf *sv_pre = g_pre;
+  g_pre = &pre;
+  int ok = emit_builtin_kernel_dispatch_arm(c, id, name, ret, &ans);
+  g_pre = sv_pre;
   view_unbind(ov);
+  if (ok && pre.p && pre.len) buf_printf(b, "({ %s %s; })", pre.p, ans.p ? ans.p : "0");
+  else if (ok && ans.p) buf_puts(b, ans.p);
+  free(pre.p); free(ans.p);
   return ok;
 }
 

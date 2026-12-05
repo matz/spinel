@@ -84,3 +84,33 @@ end
 p Maker.new
 p Maker.new(1)
 p Maker.name
+
+# a class-side writer alone leaves the reader's name to the hook
+class WriteOnly
+  class << self
+    attr_writer :token
+  end
+  @token = 7
+  def self.method_missing(name, *args) = [:hook, name, args]
+end
+WriteOnly.token = 1
+p WriteOnly.token
+
+# BasicObject's and Kernel's methods are every class's and module's, not the hook's
+p [Keep.__id__.is_a?(Integer), Maker.__id__.is_a?(Integer), Keep.equal?(Keep), Maker.instance_of?(Module)]
+
+# A Struct or Data class's own generated class methods (members, keyword_init?,
+# new) stay the record's beside a class-side hook; a name it has not reaches the hook.
+Rec = Struct.new(:x) do
+  def self.method_missing(name, *args) = [:hook, name, args]
+  def self.respond_to_missing?(name, priv = false) = true
+end
+p [Rec.members, Rec.keyword_init?, Rec.nope(1), Rec.new(3).x]
+class RecSub < Struct.new(:a, :b)
+  def self.method_missing(name, *args) = [:hook, name]
+end
+p [RecSub.members, RecSub.other]
+Val = Data.define(:q) do
+  def self.method_missing(name, *args) = [:hook, name]
+end
+p [Val.members, Val.zip, Val.new(q: 1).q]

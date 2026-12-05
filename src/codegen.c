@@ -21935,7 +21935,7 @@ static int program_needs_class_machinery(Compiler *c) {
     if (c->classes[k].is_singleton_of ||
         class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k) ||
         c->classes[k].nincluded_mods > 0 || c->classes[k].nextended_mods > 0 ||
-        c->classes[k].nincluded_mod_names > 0) return 1;
+        c->classes[k].nincluded_mod_names > 0 || module_has_guarded_mixin(c, k)) return 1;
   /* a boxed value unboxed into a class's slot is checked against the class
      chain (sp_poly_unbox_cls): a class beside any poly, Array or Hash type
      keeps the bank */

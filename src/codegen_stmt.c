@@ -4097,10 +4097,10 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
       emit_exc_box_isa_arms(c, cid, tmp, 0, &first, b);
       if (first) buf_puts(b, "0");
       buf_puts(b, "))");
-      /* a module a builtin's reopening includes (`class Hash; include M;
-         end`): a builtin value carries no program class id, so ask the
-         ancestor walk, which reads those reopenings */
-      if (builtin_reopen_includes_module(c, cid))
+      /* a module a builtin's reopening or a guarded (conditional/method-body)
+         mixin includes: ask the ancestor walk, which reads those reopenings
+         and link cells */
+      if (builtin_reopen_includes_module(c, cid) || module_has_guarded_mixin(c, cid))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", tmp, cid);
       /* a class value that extends the module (`class K; extend M; end`):
          `when M` matches K itself, as is_a?(M) does */
@@ -18417,6 +18417,18 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
   {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
+    /* a spliced K.class_eval { ...; include M } statement ending in a guarded
+       body mixin: run every statement as a statement so the mixin skips cleanly
+       after its link-cell write (instead of emitting the tail as a value). */
+    if (nm && sp_streq(nm, "itself") && recv >= 0 && nt_kind(nt, recv) == NK_ParenthesesNode &&
+        nt_int(nt, recv, "self_rebound", 0) && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
+      int pb = nt_ref(nt, recv, "body"), pn = 0;
+      const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+      if (pn > 0 && nt_kind(nt, ps[pn - 1]) == NK_CallNode && elab_body_mixin_guarded(c, ps[pn - 1])) {
+        for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
+        return 1;
+      }
+    }
     /* `singleton_class.attr_reader :x`: an attr of the body's singleton,
        registered from the load record as `class << self`'s are */
     int sc_attr = recv >= 0 && (nt_int(nt, id, "sg_attr_decl", 0) || nt_int(nt, id, "mixin_by_record", 0) ||
@@ -18426,7 +18438,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
       if (nm && is_alias_method_name(nm) && elab_body_call_version(c, id, &acls, &asg) >= 0) return 1; }
     /* (an include, prepend or extend in a method's body mixes in only when the
        method runs: guarded by link cells where supported, else refused) */
-    if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && nm &&
+    if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode || elab_body_mixin_guarded(c, id)) && nm &&
         (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) &&
         call_in_def_body(nt, id) && diagnose_unsupported_call(c, id)) return 1;
     if ((recv < 0 || sc_attr) && nm && !nt_int(nt, id, "mixin_own_call", 0) && (sp_streq(nm, "include") || sp_streq(nm, "extend") ||

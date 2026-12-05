@@ -1143,10 +1143,6 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       view_unbind(ie_sv_argov);   /* the binds were the arguments' last readers */
       if (ie_bn > 0) {
-        /* (one representation: the body's own reads are not operands held
-           across the block, g_one_held; `o.instance_eval { @s }` answers the
-           String @s holds) */
-        int sv_oh = g_one_held; g_one_held = 0;
         /* In statement position the value is discarded, so emit the whole body
            as statements -- the last node may not be expressible (e.g. puts). */
         int last_as_stmt = g_ie_discard_value && !scalar_res;
@@ -1213,7 +1209,6 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         }
         cg_loop_leave(sv_loop);
         g_ie_discard_value = saved_discard;
-        g_one_held = sv_oh;
       }
       if (ie_flip) { { ie_sc->is_cmethod = ie_sv_cm; comp_touch_scope_shape(c, ie_sc->idx); } { ie_sc->class_id = ie_sv_cls; comp_touch_scope_shape(c, ie_sc->idx); } comp_scope_move_end(); }
       cg_ie_leave(sv_ie);

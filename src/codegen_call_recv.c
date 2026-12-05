@@ -9591,26 +9591,29 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int body = nt_ref(nt, blk, "body");
     int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
     int tr = ++g_tmp, tm = ++g_tmp, ti = ++g_tmp, tpat = -1, trx = -1;
+    int live = re_idx >= 0;
+    int th_ret = ++g_tmp;
+    int need_snap = !live && subtree_reads_match_globals(c, body);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "const char *_t%d = %s;\n", tr, r);
+    buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th_ret, r, th_ret);
+    emit_indent(g_pre, g_indent);
+    if (need_snap) buf_printf(g_pre, "const char *_t%d = sp_strbuf_read_own(_t%d);\n", tr, th_ret);
+    else buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", tr, th_ret);
     /* (one representation: the subject is one String the block can change:
        each turn searches it as it is then and sets $~ to that turn's match,
        and a turn that changed its length raises, as rb_str_scan does) */
-    int live = re_idx >= 0;
     /* The precomputed walks answer the subject after the block has run, and
        the subject may be a temporary nothing else holds (`(s * n).scan("a")
        { ... }`): it is rooted across every turn, whose allocations and polls
-       may collect. The live walk roots its handle below. */
+       may collect. The live walk roots its handle above. */
     if (!live) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", tr);
     }
     emit_indent(g_pre, g_indent);
     if (live) {
-      int th = ++g_tmp, tit = ++g_tmp;
-      buf_printf(g_pre, "sp_String *_t%d = SP_STR_HDL(_t%d); SP_GC_ROOT(_t%d);\n", th, tr, th);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tit, tit, th);
+      int tit = ++g_tmp;
+      buf_printf(g_pre, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tit, tit, th_ret);
       emit_indent(g_pre, g_indent);
       if (has_cap) buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tm, tm);
       else buf_printf(g_pre, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tm, tm);
@@ -9665,7 +9668,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       Buf sb; memset(&sb, 0, sizeof sb);
       emit_expr(c, argv[0], &sb);
       tpat = ++g_tmp;
-      buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n",
+      buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s); SP_GC_ROOT_STR(_t%d);\n",
                  tpat, sb.p ? sb.p : "NULL", tpat);
       free(sb.p);
       emit_indent(g_pre, g_indent);
@@ -9797,7 +9800,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     g_indent = svind;
     cg_loop_leave(sv_loop);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-    buf_printf(b, "_t%d", tr);
+    buf_printf(b, "sp_strbuf_read(_t%d)", th_ret);
   }
   else if (sp_streq(name, "scan") && argc == 1 && re_lit_index(c, argv[0]) >= 0 &&
            !an_re_has_captures(re_lit_src(c, argv[0]))) {
@@ -19508,18 +19511,18 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
        own turn's match, as the typed-String arm does (#3601) */
     int tw = !live && (re_i >= 0 || pat_t == TY_STRING) && subtree_reads_match_globals(c, sbody) ? ++g_tmp : -1;
     int tp = tw >= 0 && re_i < 0 ? ++g_tmp : -1;
-    buf_printf(b, "({ const char *_t%d = sp_poly_recv_s(", ts); emit_expr(c, recv, b);
-    buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d);", name, ts);
+    int th_ret = ++g_tmp;
+    buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(sp_poly_recv_s(", th_ret); emit_expr(c, recv, b);
+    buf_printf(b, ", \"%s\")); SP_GC_ROOT(_t%d); const char *_t%d = %s(_t%d); SP_GC_ROOT_STR(_t%d);",
+               name, th_ret, ts, tw >= 0 ? "sp_strbuf_read_own" : "sp_strbuf_read", th_ret, ts);
     if (tp >= 0) {
-      buf_printf(b, " const char *_t%d = ", tp); emit_expr(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_STR(_t%d);", tp);
+      buf_printf(b, " const char *_t%d = SP_STR_BC(", tp); emit_expr(c, argv[0], b);
+      buf_printf(b, "); SP_GC_ROOT_STR(_t%d);", tp);
     }
     if (tw >= 0) buf_printf(b, " sp_int _t%d = 0;", tw);
     char sm[64];
     if (live) {
-      int th = ++g_tmp;
-      buf_printf(b, " sp_String *_t%d = SP_STR_HDL(_t%d); SP_GC_ROOT(_t%d);", th, ts, th);
-      buf_printf(b, " sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);", ti, ti, th);
+      buf_printf(b, " sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);", ti, ti, th_ret);
       buf_printf(b, " const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);", tm, tm);
       buf_printf(b, " while ((_t%d = sp_re_scan_next(sp_re_pat_%d, &_t%d)) != NULL) {", tm, re_i, ti);
       snprintf(sm, sizeof sm, "_t%d", tm);
@@ -19569,8 +19572,8 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* the receiver is the answer: boxed where the call's slot is (a block
        that breaks with a value of another kind made the slot poly, and the
        bytes assigned to it did not build) */
-    if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } SP_STR_BOX(_t%d); })", ts);
-    else buf_printf(b, " } _t%d; })", ts);
+    if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } SP_STR_BOX(_t%d); })", th_ret);
+    else buf_printf(b, " } sp_strbuf_read(_t%d); })", th_ret);
     return 1;
   }
   return 0;

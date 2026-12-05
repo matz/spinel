@@ -31396,9 +31396,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       /* (a reader whose box is the handle, repr_boxed_reader_handle, is read
          with the handle demanded) */
       if (!got && nt_kind(nt, node[i]) == NK_CallNode && repr_boxed_reader_handle(c, node[i])) {
-        int sv_oh = g_one_held; g_one_held = 0;
         emit_expr(c, node[i], &hb);
-        g_one_held = sv_oh;
         got = hb.p != NULL;
       }
       if (got) {
@@ -31494,12 +31492,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     else {
       int t = ++g_tmp;
       buf_puts(b, lead);
-      buf_printf(b, "const char * _t%d = ", t);
-      int held0 = g_one_held;
-      g_one_held = 1;
-      str_read_handle_tmp(b, recv_route_th);
-      g_one_held = held0;
-      buf_printf(b, "; SP_GC_ROOT(_t%d);", t);
+      buf_printf(b, "const char * _t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT(_t%d);", t, recv_route_th, t);
       buf_puts(b, *lead ? "\n" : " ");
       ran_first_bind(r, t, recv_route_th);
     }
@@ -32971,10 +32964,6 @@ static int call_ret_narrow_cls(Compiler *c, int id) {
   return ty_object_class(r.as_ty);
 }
 static void emit_call_lifted(Compiler *c, int id, Buf *b) {
-  /* one representation: the operands of a call with a block are held
-     across the block (g_one_held) */
-  int held = g_one_held;
-  if (nt_ref(c->nt, id, "block") >= 0) g_one_held = 1;
   int nk = call_ret_narrow_cls(c, id);
   int want_h = native_handle_wanted(c, id);
   int reads_string = !want_h && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
@@ -32989,7 +32978,6 @@ static void emit_call_lifted(Compiler *c, int id, Buf *b) {
   if (nh >= 0) view_pop(c, nh);
   if (nk >= 0) buf_puts(b, "))");
   if (reads_string) buf_puts(b, ")");
-  g_one_held = held;
 }
 /* One-String mode: a builtin String method's argument that can change a
    String in place (the receiver's own: `u.center((u << "x"; 9))`) runs

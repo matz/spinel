@@ -1438,11 +1438,9 @@ int emit_strbuf_write_handle(Compiler *c, int v, Buf *b) {
   int th = ran_first_handle(v);
   if (th < 0 && w != v) th = ran_first_handle(w);
   if (th >= 0) { buf_printf(b, "_t%d", th); return 1; }
-  int sv_oh = g_one_held; g_one_held = 0;
   buf_puts(b, "SP_STR_HDL(");
   emit_expr(c, w, b);
   buf_puts(b, ")");
-  g_one_held = sv_oh;
   return 1;
 }
 
@@ -2033,15 +2031,6 @@ static int emit_promote_rat_exact(Compiler *c, int id, Buf *b) {
 void emit_expr(Compiler *c, int id, Buf *b) {
   if (b == g_pre && g_pre) { emit_into_pre_line(c, emit_expr, id); return; }
   if (emit_const_class_call_wrap(c, id, b, emit_expr)) return;
-  /* a block's statement an emitter inlines (gsub!'s `{ |m| m + m }`): its
-     operands are not held across the block, and two copies of one live
-     String, neither rooted, let the second's allocation collect the first */
-  if (g_one_held && node_is_block_stmt(c, id)) {
-    g_one_held = 0;
-    emit_expr(c, id, b);
-    g_one_held = 1;
-    return;
-  }
   /* --defer-refusals: an identity Set's value checked where it arrives */
   /* an argument of a call re-emitted as its builtin sees the reopenings */
   if (g_io_skip_reopen && id != g_io_skip_node) {
@@ -2948,7 +2937,7 @@ static void emit_strbuf_slot_read(Compiler *c, int id, Repr rp, const char *sref
     buf_printf(b, "(%s ? sp_String_cstr(%s) : NULL)", sref, sref);
   }
   else {
-    str_read_handle(b, sref);   /* (one representation: a copy when held, g_one_held) */
+    str_read_handle(b, sref);
   }
 }
 
@@ -4918,21 +4907,7 @@ static int lit_table(Compiler *c, int id, int is_hash) {
 }
 
 /* An Array or Hash literal ([...], {...}, a keyword hash) (emit_expr_node's arms, in their order) */
-static int emit_array_hash_literal_body(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k);
 static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
-  /* (one representation: the elements of an Array or a Hash written out
-     are the container's, not operands the call around it holds across the
-     block, g_one_held; held, a String element was read as a copy, and
-     `instance_exec(*[(f; @s)]) { |t| t << "x" }` appended to the copy) */
-  if (!g_one_held || (ty_k != NK_ArrayNode && ty_k != NK_HashNode))
-    return emit_array_hash_literal_body(c, id, b, nt, ty_k);
-  int held = g_one_held;
-  g_one_held = 0;
-  int r = emit_array_hash_literal_body(c, id, b, nt, ty_k);
-  g_one_held = held;
-  return r;
-}
-static int emit_array_hash_literal_body(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_ArrayNode) {
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
@@ -5502,7 +5477,7 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
   for (int k = 0; k < n; k++)
     hoists = hoists || buf_nonempty(&a[k].val_pre) || buf_nonempty(&a[k].cond_pre) || node_is_raise(c, a[k].then_node);
   if (!hoists) {
-    const char *fo = res == TY_STRING && !res_o ? (g_one_held ? "SP_STR_BC(" : "SP_STR_B(") : "";
+    const char *fo = res == TY_STRING && !res_o ? "SP_STR_B(" : "";
     const char *fc = fo[0] ? ")" : "";
     buf_puts(b, "(");
     for (int k = 0; k < n; k++) {
@@ -5522,7 +5497,7 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
        (value-class objects, sp_Range); every branch assigns over it */
     buf_printf(b, " _t%d = {0}; ", tr);
     /* (one representation: a String arm of either face lands in the bytes result as its view) */
-    const char *fo = res == TY_STRING && !res_o ? (g_one_held ? "SP_STR_BC(" : "SP_STR_B(") : "";
+    const char *fo = res == TY_STRING && !res_o ? "SP_STR_B(" : "";
     const char *fc = fo[0] ? ")" : "";
     for (int k = 0; k < n; k++) {
       if (k == 0) {

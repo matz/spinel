@@ -88,6 +88,61 @@ class VisHost
   def read_other(o) = o.prot_copy
 end
 
+module EmptyMod; end
+module UnrelMod
+  def unrelated = :ok
+end
+class EmptyPrependHost
+  def source = :class_src
+  def self.install
+    alias copied source
+  end
+end
+EmptyPrependHost.prepend EmptyMod
+EmptyPrependHost.prepend UnrelMod
+
+module ShadowMod
+  def source = :mod_src
+end
+class OwnAheadOfBodyMix
+  def source = :own_src
+  def self.install
+    alias copied source
+  end
+  def self.mix
+    include ShadowMod
+  end
+end
+
+class BodyMixBase
+  def base_src = :from_body_mix_base
+end
+class BodyMixChild < BodyMixBase
+  def self.install
+    alias copied_src base_src
+  end
+  def self.mix
+    include UnrelMod
+  end
+end
+
+def run_body_mix_cases
+  OwnAheadOfBodyMix.install
+  o = OwnAheadOfBodyMix.new
+  r1 = o.copied
+  OwnAheadOfBodyMix.mix
+  OwnAheadOfBodyMix.install
+  r2 = o.copied
+  p [:own_ahead_body_mix, r1, r2]
+
+  BodyMixChild.install
+  c = BodyMixChild.new
+  c1 = c.copied_src
+  BodyMixChild.mix
+  BodyMixChild.install
+  p [:unrel_body_mix, c1, c.copied_src, c.unrelated]
+end
+
 b = Basic.new(10)
 p [:basic_before, b.respond_to?(:am_add), Basic.method_defined?(:am_add), Basic.instance_methods(false).include?(:am_add), b.respond_to?(:kw_add)]
 begin; b.am_add(1); rescue NoMethodError => e; p [:am_err, e.class]; end
@@ -141,3 +196,9 @@ p [:vis_after, v1.respond_to?(:secret_copy), v1.respond_to?(:secret_copy, true),
    v1.reveal, v1.read_other(v2)]
 begin; v1.secret_copy; rescue NoMethodError => e; p [:priv_err, e.class]; end
 begin; v1.prot_copy; rescue NoMethodError => e; p [:prot_err, e.class]; end
+
+EmptyPrependHost.install
+ep = EmptyPrependHost.new
+p [:empty_prepend, EmptyPrependHost.public_instance_methods(false).include?(:copied), ep.copied, ep.unrelated]
+
+run_body_mix_cases

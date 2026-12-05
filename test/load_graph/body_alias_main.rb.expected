@@ -21,3 +21,6 @@
 [:vis_after, false, true, true, true, :shh, 77]
 [:priv_err, NoMethodError]
 [:prot_err, NoMethodError]
+[:empty_prepend, true, :class_src, :ok]
+[:own_ahead_body_mix, :own_src, :own_src]
+[:unrel_body_mix, :from_body_mix_base, :from_body_mix_base, :ok]

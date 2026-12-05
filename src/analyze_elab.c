@@ -6843,31 +6843,22 @@ static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int 
   return ntgt;
 }
 typedef struct { int id, body, cls, sg, vis, fixed; const char *nm, *target; } LrBodyAl;
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target, const LrBodyAl *al, int nal, int *bvis);
+typedef struct { int cls, sg, mod, ref; LrMixKind kind; } LrBodyMix;
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target,
+                                      const LrBodyAl *al, int nal, const LrBodyMix *bmix, int nbmix, int *bvis);
 static void lr_body_versions(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   const int *par = lr_par(c, 0);
-  int nh = 0, ch = 0, nal = 0, cal = 0;
+  int nh = 0, ch = 0;
   int *hooked = NULL;
   int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
-  LrBodyAl *al = NULL;
   for (int id = 0; id < r->n; id++) {
     int word = lr_body_word(nt, id), call = lr_body_call(c, id), body, cls, sg;
     char b[ELAB_FORM_NAME_CAP];
     if ((nt_kind(nt, id) != NK_DefNode && !word && call < 0) || !lr_body_version_of(c, par, id, &body, &cls, &sg)) continue;
+    if (call == LR_ALIAS) continue;   /* (recorded after body mixins and unplaced vis words: lr_body_aliases) */
     const char *nm = call >= 0 ? elab_call_form_name(nt, id, 0, b, sizeof b, NULL) : word ? lr_word_name(nt, id, 0, 1) : nt_str(nt, id, "name");
-    if (call == LR_ALIAS) {
-      const LrHist *h = lr_hist(r, cls, sg, nm, 0);
-      int have = 0;
-      for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
-      const char *tg = lr_body_alias_target(nt, id);
-      if (!have && nm && tg) {
-        if (nal == cal) al = sp_xrealloc(al, sizeof *al * (size_t)(cal = cal ? 2 * cal : 16));
-        al[nal++] = (LrBodyAl){ id, body, cls, sg, BVIS_PUBLIC, 0, nm, tg };
-      }
-      continue;
-    }
     int ntgt = (!word && call != LR_REMOVE && call != LR_UNDEF) ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1) : (tgts[0] = cls, 1);
     int multi = ntgt > 1;
     ElabRec x = { c, r, .unplaced = 1, .body = body };
@@ -6920,11 +6911,75 @@ static void lr_body_versions(Compiler *c) {
     }
   }
   free(tgts);
-  /* Second pass for method-body alias / alias_method, after all body def/define_method/attr/vis entries are in
-     r->hist: check target fixedness against both r->hist and the other body aliases before recording any, so
-     ordering between body aliases never hides a target that another body alias redefines. */
+  for (int i = 0; i < nh; i += 3) lr_body_hook(c, par, hooked[i], hooked[i + 1], 1, hooked[i + 2]);   /* (after the walk over the defs: it adds nodes) */
+  free(hooked);
+}
+/* Method-body `alias` / `alias_method` pass, run after body defs, body mixins, and unplaced visibility words
+   are all in the record so fixed-target resolution sees every body mixin and visibility word that may execute
+   and change the target or its visibility. */
+static void lr_body_aliases(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  const int *par = lr_par(c, 0);
+  int nal = 0, cal = 0;
+  LrBodyAl *al = NULL;
+  for (int id = 0; id < r->n; id++) {
+    int body, cls, sg;
+    char b[ELAB_FORM_NAME_CAP];
+    if (lr_body_call(c, id) != LR_ALIAS || !lr_body_version_of(c, par, id, &body, &cls, &sg)) continue;
+    const char *nm = elab_call_form_name(nt, id, 0, b, sizeof b, NULL);
+    const LrHist *h = lr_hist(r, cls, sg, nm, 0);
+    int have = 0;
+    for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
+    const char *tg = lr_body_alias_target(nt, id);
+    if (!have && nm && tg) {
+      if (nal == cal) al = sp_xrealloc(al, sizeof *al * (size_t)(cal = cal ? 2 * cal : 16));
+      al[nal++] = (LrBodyAl){ id, body, cls, sg, BVIS_PUBLIC, 0, nm, tg };
+    }
+  }
+  if (!nal) return;
+  /* Collect unrecorded late/body include/prepend/extend calls (e.g. on a superclass, with extend,
+     or skipped by lr_body_mixins) so fixed-target checks cannot miss a mixin that runs later. */
+  int nbmix = 0, cbmix = 0;
+  LrBodyMix *bmix = NULL;
+  int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  for (int id = 0; id < r->n; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !(r->bits[id] & LR_LATE)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!is_include_name(nm) && !is_prepend_name(nm) && !is_extend_name(nm))) continue;
+    if (nt_int(nt, id, "body_mixin_recorded", 0) && !nt_int(nt, id, "body_mixin_declined", 0)) continue;
+    int rv = nt_ref(nt, id, "receiver"), mcls = LR_UNKNOWN_CLASS, msg = 0, ntgt = 0;
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+      lr_call_side(c, par, r->n, id, -1, &mcls, &msg);
+      if (mcls < LR_MAIN) continue;
+      if (is_extend_name(nm)) msg = 1;
+      ntgt = lr_body_self_targets(c, par, r->n, id, mcls, tgts, c->nclasses + 1);
+    } else if (nt_is_const_ref_kind(nt_kind(nt, rv))) {
+      mcls = lr_body_const(c, rv, -1, 0);
+      if (mcls < 0) mcls = const_node_class_index(c, rv);
+      if (mcls < LR_MAIN) continue;
+      msg = is_extend_name(nm) ? 1 : 0;
+      tgts[0] = mcls;
+      ntgt = 1;
+    } else continue;
+    LrMixKind kind = is_prepend_name(nm) ? (msg ? LR_SG_PREPEND : LR_PREPEND) : (msg ? LR_EXTEND : LR_INCLUDE);
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    for (int k = 0; k < ac; k++) {
+      int mod = -1;
+      if (nt_is_const_ref_kind(nt_kind(nt, av[k]))) {
+        mod = lr_body_const(c, av[k], -1, 0);
+        if (mod < 0) mod = const_node_class_index(c, av[k]);
+      }
+      for (int t = 0; t < ntgt; t++) {
+        if (nbmix == cbmix) bmix = sp_xrealloc(bmix, sizeof *bmix * (size_t)(cbmix = cbmix ? 2 * cbmix : 16));
+        bmix[nbmix++] = (LrBodyMix){ tgts[t], msg, mod, av[k], kind };
+      }
+    }
+  }
+  free(tgts);
   for (int i = 0; i < nal; i++)
-    al[i].fixed = lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].target, al, nal, &al[i].vis);
+    al[i].fixed = lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].target, al, nal, bmix, nbmix, &al[i].vis);
   int al_absent = 0;
   for (int i = 0; i < nal; i++) {
     ElabRec x = { c, r, .unplaced = 1, .body = al[i].body };
@@ -6937,9 +6992,8 @@ static void lr_body_versions(Compiler *c) {
     }
   }
   if (al_absent) lr_entries_changed(r);
+  free(bmix);
   free(al);
-  for (int i = 0; i < nh; i += 3) lr_body_hook(c, par, hooked[i], hooked[i + 1], 1, hooked[i + 2]);   /* (after the walk over the defs: it adds nodes) */
-  free(hooked);
 }
 /* Does module mod (or any module it includes/prepends) declare an attr_* or
    alias that is not compiled into a guarded Scope copy? */
@@ -7262,6 +7316,7 @@ static void lr_record_unplaced(Compiler *c) {
   lr_body_versions(c);
   lr_body_mixins(c);
   lr_unplaced_words(c);
+  lr_body_aliases(c);
 }
 
 /* The words the walk made entries of that stop short of their names, asked again of the finished record, where every
@@ -10023,7 +10078,74 @@ static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, Ela
 /* Whether a method-body `alias` / `alias_method` target on `(cls, sg)` resolves to a single fixed user method
    (no redefinition, body version, conditional def/mixin, undef, remove, or builtin ahead of it), setting its
    visibility in `*bvis`. */
-typedef struct { Compiler *c; LoadPoint bp; const char *target; const LrBodyAl *al; int nal, found, ambig, bvis; } LrBaf;
+typedef struct {
+  Compiler *c;
+  LoadPoint bp;
+  const char *target;
+  const LrBodyAl *al;
+  int nal;
+  const LrBodyMix *bmix;
+  int nbmix, found, ambig, bvis;
+} LrBaf;
+typedef struct { const LrBaf *b; int depth; } LrBafMod;
+static int lr_baf_mod_touches(const LrBaf *b, int mod, int depth);
+static int lr_baf_mod_own(void *ud, int cls, int sg) {
+  LrBafMod *m = ud;
+  const LrBaf *b = m->b;
+  const LrHist *h = lr_hist(b->c->lrec, cls, sg, b->target, 0);
+  if ((h && h->n) || lr_opaque_defines(b->c->lrec, cls)) return LR_W_STOP;
+  for (int j = 0; j < b->nbmix; j++) {
+    const LrBodyMix *bm = &b->bmix[j];
+    if (bm->cls != cls || bm->sg != sg) continue;
+    if (bm->mod < 0) {
+      const char *bn = lr_unreopened_builtin_mixin_ref(b->c, bm->ref);
+      if (bn && lr_builtin_mixin_lacks(bn, b->target)) continue;
+      return LR_W_STOP;
+    }
+    if (lr_chain_open(b->c, bm->mod) || lr_baf_mod_touches(b, bm->mod, m->depth + 1)) return LR_W_STOP;
+  }
+  return 0;
+}
+static int lr_baf_mod_mixin(void *ud, int cls, int ref) {
+  (void)cls;
+  const LrBaf *b = ((LrBafMod *)ud)->b;
+  const char *bn = lr_unreopened_builtin_mixin_ref(b->c, ref);
+  return bn && lr_builtin_mixin_lacks(bn, b->target) ? 0 : LR_W_STOP;
+}
+static int lr_baf_mod_builtin(void *ud, int cls, int sg) {
+  const LrBaf *b = ((LrBafMod *)ud)->b;
+  if (sg || cls < 0 || cls >= b->c->nclasses) return 0;
+  const char *cn = b->c->classes[cls].name;
+  if (cn && builtin_owns_instance_method(cn, b->target)) return LR_W_STOP;
+  if (cls == lr_core(b->c->lrec, CORE_KERNEL) && bop_kernel_answers(b->target, -1, 0)) return LR_W_STOP;
+  return 0;
+}
+/* Whether module `mod` (or anything in its mixin/superclass chain) holds any entry for `b->target`,
+   including visibility-only `LR_VIS` entries, unplaced/body entries, opaque defines, or builtins. */
+static int lr_baf_mod_touches(const LrBaf *b, int mod, int depth) {
+  if (mod < 0 || depth > lr_chain_bound(b->c)) return 1;
+  LrBafMod m = { b, depth };
+  LrWalker w = { lr_baf_mod_own, lr_baf_mod_mixin, lr_baf_mod_builtin, NULL, NULL, NULL, LR_TAIL_N, NULL, NULL };
+  return lr_walk(b->c, &w, &m, mod, 0, depth) != 0;
+}
+static int lr_baf_bmix_check(LrBaf *b, int cls, int sg, int pre) {
+  for (int j = 0; j < b->nbmix; j++) {
+    const LrBodyMix *m = &b->bmix[j];
+    int is_pre = m->kind == LR_PREPEND || m->kind == LR_SG_PREPEND;
+    if (m->cls != cls || m->sg != sg || is_pre != pre) continue;
+    if (m->mod < 0) {
+      const char *bn = lr_unreopened_builtin_mixin_ref(b->c, m->ref);
+      if (bn && lr_builtin_mixin_lacks(bn, b->target)) continue;
+      b->ambig = 1;
+      return 1;
+    }
+    if (lr_chain_open(b->c, m->mod) || lr_baf_mod_touches(b, m->mod, 0)) {
+      b->ambig = 1;
+      return 1;
+    }
+  }
+  return 0;
+}
 static int lr_baf_before(Compiler *c, LoadPoint bp, int node) {
   if (bp.region < 0 || node < 0) return 0;
   LoadPoint p = elab_point_of(c, node);
@@ -10034,13 +10156,13 @@ static int lr_baf_bvis(int vis) {
 }
 static int lr_baf_own(void *ud, int cls, int sg) {
   LrBaf *b = ud;
-  if (b->ambig) return LR_W_STOP;
+  if (b->ambig || lr_baf_bmix_check(b, cls, sg, 1)) return LR_W_STOP;
   LoadRecord *r = b->c->lrec;
   if (lr_opaque_defines(r, cls)) { b->ambig = 1; return LR_W_STOP; }
   for (int j = 0; j < b->nal; j++)
     if (b->al[j].cls == cls && b->al[j].sg == sg && sp_streq(b->al[j].nm, b->target)) { b->ambig = 1; return LR_W_STOP; }
   const LrHist *h = lr_hist(r, cls, sg, b->target, 0);
-  if (!h || !h->n) return 0;
+  if (!h || !h->n) return lr_baf_bmix_check(b, cls, sg, 0) ? LR_W_STOP : 0;
   /* Object's reopening and main's top level share one method table: reject conflicting histories. */
   if (!sg && cls >= 0 && cls == lr_core(r, CORE_OBJECT)) {
     const LrHist *mh = lr_hist(r, LR_MAIN, 0, b->target, 0);
@@ -10083,11 +10205,11 @@ static int lr_baf_mixin(void *ud, int cls, int ref) {
 static int lr_baf_skip(void *ud, int cls, const LrMixin *m) {
   (void)cls;
   LrBaf *b = ud;
-  /* (lr_body_versions runs before lr_early_settle stamps m->applied / m->early: read the walk's own flags;
-     a mixin not guaranteed to run before the enclosing method is defined can change the target after the alias runs) */
+  /* (lr_body_aliases runs before lr_early_settle stamps m->applied / m->early: read the walk's own flags;
+     a mixin not guaranteed to run before the enclosing method is defined can change the target or its
+     visibility after the alias runs) */
   if (!m->may && !m->cond && !m->unplaced && lr_baf_before(b->c, b->bp, m->node)) return 0;
-  ElabVersion one;
-  if (m->mod < 0 || lr_chain_open(b->c, m->mod) || lr_chain_versions(b->c, m->mod, 0, b->target, &one, 1) != 0) b->ambig = 1;
+  if (m->mod < 0 || lr_chain_open(b->c, m->mod) || lr_baf_mod_touches(b, m->mod, 0)) b->ambig = 1;
   return 1;
 }
 static int lr_baf_builtin(void *ud, int cls, int sg) {
@@ -10108,8 +10230,9 @@ static int lr_baf_core(void *ud, int core) {
   }
   return 0;
 }
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target, const LrBodyAl *al, int nal, int *bvis) {
-  LrBaf b = { c, elab_point_of(c, body), target, al, nal, 0, 0, BVIS_PUBLIC };
+static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, const char *target,
+                                      const LrBodyAl *al, int nal, const LrBodyMix *bmix, int nbmix, int *bvis) {
+  LrBaf b = { c, elab_point_of(c, body), target, al, nal, bmix, nbmix, 0, 0, BVIS_PUBLIC };
   LrWalker w = { lr_baf_own, lr_baf_mixin, lr_baf_builtin, NULL, lr_baf_core, lr_baf_mixin, lr_sg_tail_end(target), NULL, lr_baf_skip };
   int rc = !sg && lr_object_table(c, cls) ? lr_walk_object(c, &w, &b, 1, 0) : lr_walk(c, &w, &b, cls, sg, 0);
   if (rc < 0 || b.ambig || !b.found) return 0;

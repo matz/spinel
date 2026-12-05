@@ -36808,7 +36808,8 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
   for (int u = 0; !resolved && uni[u]; u++) if (sp_streq(qm, uni[u])) { yes = resolved = 1; break; }
   /* an Array (Hash) subclass instance answers Array's (Hash's) names (#7449) */
   if (!resolved && recv >= 0 && comp_ty_ary_root(c, rt) >= 0 &&
-      comp_arysub_builtin_name(c, -1, ty_object_class(rt), qm))
+      comp_arysub_builtin_name(c, -1, ty_object_class(rt), qm) &&
+      !(cplan_undefined(c, ty_object_class(rt), 0, qm) && (id < 0 || cplan_undef_at(c, id, ty_object_class(rt), qm) != 0)))
     { yes = resolved = 1; }
   /* A top-level def (a hoisted `module Kernel` method among them) is a
      private method of Object, so every receiver answers it to include_all:

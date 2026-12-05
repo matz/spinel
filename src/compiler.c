@@ -3204,6 +3204,9 @@ const int *comp_strsub_own_classes(Compiler *c, const char *name, StrOwnVis vis,
    has it. */
 int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
   if (comp_ary_root(c, cid) < 0 || !n) return 0;
+  /* (an undef of the name in the class or between it and the builtin
+     leaves the class without the builtin's method, from where it runs) */
+  if (cplan_undefined(c, cid, 0, n) && (id < 0 || cplan_undef_at(c, id, cid, n) != 0)) return 0;
   /* a method of the builtin's reopen is the builtin's */
   MethodLookup ml = { .def_class = -1 };
   int ro = comp_arysub_reopen(c, cid);

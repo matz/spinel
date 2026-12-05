@@ -10001,7 +10001,11 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     }
     /* (an assignment's right-hand side held as the handle
        its arms store, which the re-entry reads as that handle) */
-    int held_h = atmp_h && atmp_h[a] && (gathered || (argc == 1 && call_is_setter_assign(nt, id) &&
+    /* (the same for the value of an index store, `str[i, n] = v`, that the method_missing split holds in its
+       __mm_v local: the last argument, a write of that local) */
+    int mm_held_last = a == argc - 1 && nt_kind(nt, argv[a]) == NK_LocalVariableWriteNode &&
+                       !strncmp(nt_str(nt, argv[a], "name"), "__mm_v", 6);
+    int held_h = atmp_h && atmp_h[a] && (gathered || (((argc == 1 && call_is_setter_assign(nt, id)) || mm_held_last) &&
                                                       repr_of(c, argv[a]).as_ty == TY_STRING));
     /* a line reader handed a splat walks the keywords beside it again
        (`**kw` would run twice), so they count as the splat does */

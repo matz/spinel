@@ -299,7 +299,7 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     const char *rcn = NULL;
     int site = nt_int(c->nt, m->def_node, "bam_site", 0) - 1;
     int sr = site >= 0 ? nt_ref(c->nt, site, "receiver") : -1;
-    TyKind srt = sr >= 0 ? infer_type(c, sr) : TY_UNKNOWN;
+    TyKind srt = sr >= 0 ? repr_of(c, sr).as_ty : TY_UNKNOWN;
     char first[64] = "";
     if (ty_is_object(srt) && ty_object_class(srt) >= 0) rcn = method_desc_class_name(c, ty_object_class(srt));
     else {

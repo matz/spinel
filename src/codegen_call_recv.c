@@ -6676,7 +6676,7 @@ static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
 }
 
 static void emit_merge_arg_boxed(Compiler *c, int arg, Buf *b) {
-  TyKind at = infer_type(c, arg);
+  TyKind at = repr_of(c, arg).as_ty;
   if (!ty_is_hash(at) && !ty_is_untyped(at)) {
     int mdef = -1;
     TyKind mk = obj_container_conv(c, arg, at, "to_hash", &mdef);

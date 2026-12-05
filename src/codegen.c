@@ -19311,7 +19311,7 @@ static int program_has_poly_aset(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !(sp_streq(nm, "[]=") || sp_streq(nm, "store"))) continue;
     int r = nt_ref(nt, id, "receiver");
-    if (r >= 0 && infer_type(c, r) == TY_POLY) return 1;
+    if (r >= 0 && repr_of(c, r).kind == RK_BOXED) return 1;
   }
   return 0;
 }

@@ -2039,7 +2039,7 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
   }
   if (emit_nilbool_conv_raise_w(c, node, TY_STRING, !strict, 0, b)) return;
   if (!arg_ran_first(node, 0) && repr_native_call_handle(c, node)) {
-    buf_puts(b, (g_one_held && !node_is_block_stmt(c, node)) ? "SP_STR_BC(" : "SP_STR_B(");
+    buf_puts(b, "SP_STR_B(");
     emit_native_string_handle(c, node, b);
     buf_puts(b, ")");
     return;
@@ -2068,7 +2068,7 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
     /* one representation: the operand may be the handle (an element read,
        a slot) where this wants bytes; SP_STR_B resolves the face on the
        expression's C type (spinel_rt.h) */
-    buf_puts(b, (g_one_held && !node_is_block_stmt(c, node)) ? "SP_STR_BC(" : "SP_STR_B(");
+    buf_puts(b, "SP_STR_B(");
     emit_coerce_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);
     buf_puts(b, ")");
   }
@@ -2665,11 +2665,9 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
     buf_puts(b, "sp_String_new_shared(");
   }
   { Buf eb0; memset(&eb0, 0, sizeof eb0);
-    int sv_oh = g_one_held; g_one_held = 0;
     int sv_mark = view_push(c, node, TY_STRING);   /* emit the plain string value */
     emit_str_expr(c, node, &eb0);
     view_pop(c, sv_mark);
-    g_one_held = sv_oh;
     buf_puts(b, eb0.p ? eb0.p : "(&(\"\\xff\")[1])");
     free(eb0.p); }
   if (tn) {
@@ -22472,7 +22470,6 @@ typedef struct EmitUnitState {
      the block left its frame, and a lazy chain in a later unit read the
      dead frame's self */
   int ie_depth;
-  int one_held;
   CgSubBang sub_bang;
 } EmitUnitState;
 
@@ -22483,7 +22480,6 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->view_depth = view_mark();
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
-  s->one_held = g_one_held;
   s->sub_bang = g_sub_bang;
   s->cg = g_cg;
   s->pre = g_pre;
@@ -22501,7 +22497,6 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   view_unwind(s->view_depth);
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
-  g_one_held = s->one_held;
   g_sub_bang = s->sub_bang;
   g_cg = s->cg;
   g_pre = s->pre;

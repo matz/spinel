@@ -17633,6 +17633,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        of that method may not have given: codegen's block_given? in the
        callee answers from the outer block, not from this literal */
     if (anon) nt_node_set_int(nt, blocknode, "fwd_yield", 1);
+    else nt_node_set_int(nt, blocknode, "fwd_made", 1);
 
     nt_node_set_ref(nt, id, "block", blocknode);  /* call now takes a literal block */
     for (int j = 0; anon && j < n0; j++)

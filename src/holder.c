@@ -239,10 +239,20 @@ int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out) {
       return 0;
     /* `k::BUF` off a Class value: the class the value carries owns the
        constant, so there is no one slot (emit_constant_value switches;
-       operator / or / and path writes have no receiver dispatch and refuse) */
-    if ((nk == NK_ConstantPathNode || nk == NK_ConstantPathOperatorWriteNode ||
-         nk == NK_ConstantPathOrWriteNode || nk == NK_ConstantPathAndWriteNode) &&
+       operator / or / and path writes have no receiver dispatch and refuse
+       unless the load record statically resolved the target or its constant
+       alias parent, e.g. `O = Object; O::O2 ||= 21`) */
+    if (nk == NK_ConstantPathNode &&
         const_path_on_class_value(c, key_node, repr_of(c, nt_ref(c->nt, key_node, "parent")).as_ty)) return 0;
+    if ((nk == NK_ConstantPathOperatorWriteNode || nk == NK_ConstantPathOrWriteNode ||
+         nk == NK_ConstantPathAndWriteNode) &&
+        const_path_on_class_value(c, key_node, repr_of(c, nt_ref(c->nt, key_node, "parent")).as_ty)) {
+      int par = nt_ref(c->nt, key_node, "parent"), core = -1;
+      int bound = elab_const_node_id(mc, key_node) >= 0 ||
+                  (par >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, par)) &&
+                   (elab_class_ref_at(mc, par, &core) >= -1 || core >= 0 || elab_class_ref_one(mc, par) >= 0));
+      if (!bound) return 0;
+    }
     out->lv = comp_const(mc, const_key_at(mc, key_node));
     if (!out->lv) return 0;
     break;

@@ -31341,6 +31341,13 @@ static void nil_operands_add(NilOperands *o, int v, TyKind t) {
 }
 static int nil_target_operand(Compiler *c, int v, int a, int boxed, NilOperands *o) {
   const NodeTable *nt = c->nt;
+  /* a `**` operand is expanded where it stands, into a copy of the pairs
+     its Hash holds then: not bound ahead (bound as the Hash it reads, a
+     later operand's change to that Hash, `**h, y: (h[:x] = 9)`, would be in
+     the copy) and not left behind operands bound ahead of it (its
+     expansion would come after them). It and the operands after it run in
+     the call, in order. */
+  if (v >= 0 && nt_kind(nt, v) == NK_AssocSplatNode) return 0;
   int read = v >= 0 && nil_target_read_rebound(c, v, a);
   if (read && strbuf_slot_has(c, v)) return 0;
   if (v < 0 || (!read && !subtree_has_side_effect(c, v))) return 1;

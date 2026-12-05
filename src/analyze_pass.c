@@ -16219,7 +16219,9 @@ static int hash_lit_sym_keyed(const NodeTable *nt, int h) {
    literal key gives a member is one that member can hold, as a
    construction's is; a member the call does not name keeps what it had.
    Unread, `Row.new(1).with(a: nil)` left the Integer member unable to
-   hold nil and stored 0 (#8508).
+   hold nil and stored 0 (#8508). A String literal names the member its
+   Symbol does, byte for byte (one with a NUL in it names none); a key the
+   run computes can name any member, so each can hold its value.
    A `**hash` among the keywords: a Hash literal's Symbol keys each name
    the member they give, as a literal keyword does; any other hash can
    carry any member, so each member can hold the hash's value type. */
@@ -16257,11 +16259,18 @@ static int with_kw_types_members(Compiler *c, ClassInfo *cls, const int *ke, int
     }
     if (nt_kind(nt, ke[e]) != NK_AssocNode) continue;
     int key = nt_ref(nt, ke[e], "key"), v = nt_ref(nt, ke[e], "value");
-    const char *kname = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-    if (!kname || v < 0) continue;
+    if (key < 0 || v < 0) continue;
+    NodeKind kk = nt_kind(nt, key);
+    int spelled = kk == NK_SymbolNode || kk == NK_StringNode;
+    const char *kname = kk == NK_SymbolNode ? nt_str(nt, key, "value") : kk == NK_StringNode ? nt_str(nt, key, "content") : NULL;
+    size_t klen = kk == NK_StringNode ? nt_str_len(nt, key, "content") : kname ? strlen(kname) : 0;
+    if (spelled && !kname) continue;
+    TyKind vt = struct_member_arg_type(c, v);
     for (int a = 0; a < cls->nmembers; a++) {
-      if (!sp_streq(cls->ivars[a] + 1, kname) || class_ivar_pinned(cls, cls->ivars[a])) continue;
-      TyKind m = ty_unify(cls->ivar_types[a], struct_member_arg_type(c, v));
+      const char *mn = cls->ivars[a] + 1;
+      if (kname && !(strlen(mn) == klen && memcmp(mn, kname, klen) == 0)) continue;
+      if (class_ivar_pinned(cls, cls->ivars[a])) continue;
+      TyKind m = ty_unify(cls->ivar_types[a], vt);
       if (m != cls->ivar_types[a]) { ivar_set_type(cls, a, m); changed = 1; }
     }
   }

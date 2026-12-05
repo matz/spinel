@@ -11603,6 +11603,53 @@ static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const ch
   free(u.p);
 }
 
+/* Data#with keywords a Hash the run builds carries (sp_poly_with_m, as a
+   boxed receiver's do): a `**` operand, or a key no Symbol literal spells
+   (a String, or one the run computes) */
+static int data_with_kw_needs_poly(const NodeTable *nt, int kwh) {
+  int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, els[e]) == NK_AssocSplatNode) return 1;
+    int k = nt_ref(nt, els[e], "key");
+    if (k < 0 || nt_kind(nt, k) != NK_SymbolNode) return 1;
+  }
+  return 0;
+}
+static int data_with_el_temp(Compiler *c, int v, Buf *b);
+/* The override Hash of a Data#with, built from the keyword hash `kwh` into
+   a rooted temp whose number is answered, as CRuby builds the call's
+   argument Hash: each element in source order with its own hoists, into
+   the Hash as it runs, its key as the call wrote it (a Symbol, a String
+   naming the member byte for byte, or whatever the run computed in its
+   place, before its value); a `**hash` is expanded where it stands, its
+   keys over equal ones before it as a later key's are, so a change a later
+   argument makes to that Hash is not in the copy. Nothing is judged while
+   the Hash is built: once it is whole, sp_obj_with names the members and
+   raises for the rest (a key no member has is the ArgumentError spelling
+   each as its #inspect does, a key of another kind the TypeError), both
+   after every argument ran. */
+static int emit_data_with_poly_hash(Compiler *c, int id, int kwh, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
+  int th = ++g_tmp;
+  buf_printf(b, " sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", th, th);
+  for (int e = 0; e < en; e++) {
+    int splat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
+    int val = nt_ref(nt, els[e], "value");
+    if (splat && val < 0) unsupported_feature(c, id, "Data#with with an anonymous `**`");
+    if (val < 0) continue;
+    if (splat) {
+      int tv = data_with_el_temp(c, val, b);
+      buf_printf(b, " sp_poly_with_kw_merge(_t%d, _t%d);", th, tv);
+      continue;
+    }
+    int tk = data_with_el_temp(c, nt_ref(nt, els[e], "key"), b);
+    int tv = data_with_el_temp(c, val, b);
+    buf_printf(b, " sp_PolyPolyHash_set(_t%d, _t%d, _t%d);", th, tk, tv);
+  }
+  return th;
+}
+
 /* Data#with keywords that run in source order after the receiver, each
    into a boxed temp: a `**hash` among them, or a key a later element names
    again, whose overridden value still runs */
@@ -12357,39 +12404,44 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       emit_data_with_init(c, id, recv, sc, wimi, wkwh, b);
       { *out = 1; return 1; }
     }
+    /* a String key, a key the run computes or a `**` operand: the keys are
+       taken as a boxed receiver's are (sp_poly_with_m: a String names its
+       member, every argument runs before a key no member has raises CRuby's
+       ArgumentError spelling it as its #inspect does, a key of another kind
+       its TypeError), and the copy, of the receiver's class, is unboxed to
+       it */
+    if (wkwh >= 0 && data_with_kw_needs_poly(nt, wkwh)) {
+      int tr = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tr);
+      int th = emit_data_with_poly_hash(c, id, wkwh, b);
+      buf_printf(b, " (sp_%s *)sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)).v.p; })",
+                 sc->c_name, tr, th);
+      { *out = 1; return 1; }
+    }
     if (wkwh >= 0) {
       int en = 0; const int *els = nt_arr(nt, wkwh, "elements", &en);
-      /* an unknown member keyword is a runtime ArgumentError in CRuby (not a
-         compile error): evaluate the receiver, then raise, naming every
-         key no member takes, once each, as #inspect writes it (#2664) */
-      char unk[512] = ""; int nunk = 0, spelled = 1;
+      /* an unknown member keyword (every key is a Symbol literal here) is a
+         runtime ArgumentError in CRuby (not a compile error): evaluate the
+         receiver, then raise, naming every key no member takes, once each,
+         as #inspect writes it (#2664) */
+      char unk[512] = ""; int nunk = 0;
       for (int e = 0; e < en; e++) {
-        if (nt_kind(nt, els[e]) == NK_AssocSplatNode) continue;
         int key = nt_ref(nt, els[e], "key");
-        const char *kty = key >= 0 ? nt_type(nt, key) : NULL;
-        NodeKind kk = nt_kind(nt, key);
-        int is_sym = kk == NK_SymbolNode, is_str = kk == NK_StringNode;
-        const char *kn = is_sym ? nt_str(nt, key, "value") : is_str ? nt_str(nt, key, "content") : NULL;
+        const char *kn = nt_str(nt, key, "value");
         char ivn[256];
-        if (kn) snprintf(ivn, sizeof ivn, "@%s", kn);
-        if (is_sym && comp_member_index(sc, ivn) >= 0) continue;
-        if (!kn) { spelled = 0; continue; }
+        snprintf(ivn, sizeof ivn, "@%s", kn);
+        if (comp_member_index(sc, ivn) >= 0) continue;
         int dup = 0;
-        for (int e2 = 0; e2 < e && !dup; e2++) {
-          int k2 = nt_ref(nt, els[e2], "key");
-          const char *t2 = k2 >= 0 ? nt_type(nt, k2) : NULL;
-          const char *n2 = t2 && sp_streq(t2, kty) ? nt_str(nt, k2, is_sym ? "value" : "content") : NULL;
-          dup = n2 && sp_streq(n2, kn);
-        }
+        for (int e2 = 0; e2 < e && !dup; e2++) dup = sp_streq(nt_str(nt, nt_ref(nt, els[e2], "key"), "value"), kn);
         if (dup) continue;
         char iv[300];
-        kw_key_inspect(kn, is_sym, iv, sizeof iv);
+        kw_key_inspect(kn, 1, iv, sizeof iv);
         kw_names_add(unk, sizeof unk, &nunk, iv);
       }
-      if (nunk || !spelled) {
+      if (nunk) {
         char km[600];
-        if (nunk && spelled) kw_error_message(km, sizeof km, "unknown", nunk, unk);
-        else snprintf(km, sizeof km, "unknown keyword: :?");
+        kw_error_message(km, sizeof km, "unknown", nunk, unk);
         buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
         buf_puts(b, "); sp_raise_cls(\"ArgumentError\", ");
         emit_str_literal(b, km);
@@ -20854,44 +20906,20 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
     }
     return 1;
   }
-  /* Data#with on a poly receiver (a Data read out of a container): build a
-     symbol-keyed override hash from the keyword args, then dispatch by cls_id
-     to a copy-update constructor (#2890). The receiver runs first, then each
+  /* Data#with on a poly receiver (a Data read out of a container): build the
+     override hash from the keyword args, then dispatch by cls_id to a
+     copy-update constructor (#2890). The receiver runs first, then each
      element in source order with its own hoists (in the caller's prelude
      they ran before the receiver); a `**hash` binds its keys over the ones
      before it, as a later key does. */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "with") && argc == 1 &&
       nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
     if (!cplan_boxed_own_arm(c, "with", argc)) {
-      int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
-      int tr = ++g_tmp, th = ++g_tmp;
+      int tr = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); SP_GC_ROOT(_t%d);",
-                 tr, th, th);
-      for (int e = 0; e < en; e++) {
-        int splat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
-        int key = splat ? -1 : nt_ref(nt, els[e], "key");
-        NodeKind kk = key >= 0 ? nt_kind(nt, key) : NK_NilNode;
-        const char *kn = kk == NK_SymbolNode ? nt_str(nt, key, "value") : kk == NK_StringNode ? nt_str(nt, key, "content") : NULL;
-        int val = nt_ref(nt, els[e], "value");
-        if (splat && val < 0) unsupported_feature(c, id, "Data#with with an anonymous `**`");
-        if (val < 0) continue;
-        /* a key the run computes (`node.with(member => v)`) runs in its place,
-           before its value, and names the member its Symbol does, a String
-           as its Symbol (sp_poly_with_key: any other kind is CRuby's TypeError) */
-        int tk = !splat && !kn ? data_with_el_temp(c, key, b) : -1;
-        int tv = data_with_el_temp(c, val, b);
-        if (splat) buf_printf(b, " sp_poly_with_kw_merge(_t%d, _t%d);", th, tv);
-        else if (tk >= 0) buf_printf(b, " sp_SymPolyHash_set(_t%d, sp_poly_with_key(_t%d), _t%d);", th, tk, tv);
-        else {
-          /* (by its byte length: a literal with a NUL in it names no member, as in CRuby) */
-          size_t kl = nt_str_len(nt, key, kk == NK_SymbolNode ? "value" : "content");
-          buf_printf(b, " sp_SymPolyHash_set(_t%d, sp_sym_intern_n(", th);
-          emit_str_literal_n(b, kn, kl, 0);
-          buf_printf(b, ", %zu), _t%d);", kl, tv);
-        }
-      }
-      buf_printf(b, " sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_SYM_POLY_HASH)); })", tr, th);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tr);
+      int th = emit_data_with_poly_hash(c, id, argv[0], b);
+      buf_printf(b, " sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)); })", tr, th);
       return 1;
     }
   }

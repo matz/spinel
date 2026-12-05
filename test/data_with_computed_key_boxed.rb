@@ -46,3 +46,15 @@ list.each do |n|
     puts "#{e.class}: #{e.message.start_with?('unknown keyword')}"
   end
 end
+
+# a key no member has is named as #inspect writes it, a String in quotes
+# whether the run computes it, the program writes it or a `**` carries it
+sk = "zz"
+list.each do |n|
+  begin
+    p n.with(sk => 1, "yy" => 2, zz: 3, **{ "xx" => 4 })
+  rescue ArgumentError => e
+    puts "#{e.class}: #{e.message}"
+  end
+  p n.with("command" => "str", command: "sym")
+end

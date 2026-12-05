@@ -11938,6 +11938,28 @@ static sp_RbVal sp_kw_member_val(sp_RbVal h, const char *name) {
   }
   return r;
 }
+/* Member `name` of a Data#with from its override hash `h` (checked by
+   sp_kw_splat_check first), `*found` whether a key names it: the value of
+   the String key that does, else the Symbol's. CRuby merges the overrides
+   over the receiver's members, where the Symbol key already sits, so a
+   String naming the member is walked after the Symbol and sets it last,
+   whichever the call wrote first. */
+static sp_RbVal sp_poly_with_member(sp_RbVal h, const char *name, sp_bool *found) {
+  SP_GC_ROOT_RBVAL(h);
+  sp_RbVal r = sp_box_nil();
+  int str = 0;
+  *found = FALSE;
+  sp_int nk = sp_poly_length(h);
+  for (sp_int j = 0; j < nk; j++) {
+    sp_RbVal k, v;
+    sp_poly_hash_pair(h, j, &k, &v);
+    if (!sp_kw_key_names(sp_kw_key_name(k), name)) continue;
+    if (str && k.tag == SP_TAG_SYM) continue;
+    str = k.tag != SP_TAG_SYM;
+    r = v; *found = TRUE;
+  }
+  return r;
+}
 /* The keys a `**h` into a Data or keyword Struct constructor must answer for,
    checked as CRuby checks them (#5175): a Data member neither a literal key
    nor the hash names is missing, and a key the hash carries that names no
@@ -12681,14 +12703,11 @@ static sp_sym sp_thread_local_key(sp_RbVal k) {
   sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
   return (sp_sym)0;
 }
-/* A key of Data#with on a boxed receiver that the run computes
-   (`node.with(member => v)`): a Symbol, or a String naming the member its
-   Symbol does; any other key is CRuby's TypeError */
-static sp_sym sp_poly_with_key(sp_RbVal k) { return sp_thread_local_key(k); }
-/* A `**` operand of Data#with on a boxed receiver, bound into the override
-   hash `h` over the keys before it, as a later key binds. A String key
-   names the member its Symbol does; any other key is CRuby's TypeError. */
-static void sp_poly_with_kw_merge(sp_SymPolyHash *h, sp_RbVal s) {
+/* A `**` operand of Data#with, bound into the override hash `h` as the
+   call's keywords are: each key as it is, over an equal key before it. The
+   keys are judged once the hash is whole, where sp_kw_splat_check names
+   the members and spells the rest (sp_obj_with). */
+static void sp_poly_with_kw_merge(sp_PolyPolyHash *h, sp_RbVal s) {
   s = sp_kw_splat_conv(s, 0);
   if (s.tag == SP_TAG_NIL) return;
   SP_GC_ROOT_RBVAL(s);
@@ -12696,7 +12715,7 @@ static void sp_poly_with_kw_merge(sp_SymPolyHash *h, sp_RbVal s) {
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal k, v;
     sp_poly_hash_pair_i(s, i, &k, &v);
-    sp_SymPolyHash_set(h, sp_thread_local_key(k), v);
+    sp_PolyPolyHash_set(h, k, v);
   }
 }
 /* The operator inject / reduce is given when it is known only at run time:

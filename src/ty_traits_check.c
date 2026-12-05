@@ -56,13 +56,7 @@ static TyTraits trait_from_functions(Compiler *c, TyKind t) {
   r.box = ty_box_fn(t);
   r.box_nil = ty_box_nil_fn(t);
   int sv_tmp = g_tmp;
-  /* (one-String mode boxes a String of either face through SP_STR_BOX,
-     ahead of the table: the row keeps the bytes box) */
-  if (t == TY_STRING) {
-    r.box_text = ty_traits[t].box_text;
-    r.box_form = ty_traits[t].box_form;
-  }
-  else if (trait_has_box_text(t)) {
+  if (trait_has_box_text(t)) {
     Buf b; memset(&b, 0, sizeof b);
     g_tmp = 0;
     emit_boxed_text(c, t, "$e", &b);

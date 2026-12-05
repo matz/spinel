@@ -722,7 +722,7 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
   if (explicit_kernel) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
   Repr r = repr_of(c, id);
   int box = !native_handle_wanted(c, id) && r.kind == RK_BOXED;
-  if (box) buf_puts(b, "SP_STR_BOX(");
+  if (box) buf_puts(b, "sp_strface_box_h(");
   TyKind rt = op->recv == BOP_BOXED_FALLBACK ? TY_POLY : op->recv;
   BopCtx x = { id, recv, argc, rt, op->name, op, NULL, 0 };
   if (!emit_selected_op(c, &x, g_arm.send_split != id, b)) {
@@ -749,7 +749,7 @@ int emit_builtin_boxed_fallback(Compiler *c, int id, int recv, const char *name,
   TyKind result = bop_native_result(op, TY_POLY);
   BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
   if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, 0, b);
-  if (ret_h) buf_puts(b, slot == TY_POLY ? "SP_STR_BOX(" : "SP_STR_B(");
+  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "SP_STR_B(");
   else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
   emit_selected_op(c, &x, 0, b);
   buf_puts(b, ")");

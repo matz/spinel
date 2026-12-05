@@ -280,7 +280,7 @@ static void emit_io_read_nonblock_buffer(Compiler *c, int id, int handle, Buf *b
   buf_printf(b, ", &_e%d); ", eof);
   if (handle) buf_printf(b, "_t%d; })", result);
   else if (repr_of(c, id).kind == RK_BOXED)
-    buf_printf(b, "_t%d ? SP_STR_BOX(_t%d) : (_e%d ? sp_box_nil() : sp_box_sym(sp_sym_intern(\"wait_readable\"))); })",
+    buf_printf(b, "_t%d ? sp_strface_box_h(_t%d) : (_e%d ? sp_box_nil() : sp_box_sym(sp_sym_intern(\"wait_readable\"))); })",
                result, result, eof);
   else buf_printf(b, "sp_strbuf_read(_t%d); })", result);
 }

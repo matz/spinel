@@ -5906,17 +5906,21 @@ static void ie_rself_give_self(Compiler *c, int n) {
   }
 }
 
+static int ie_rself_op_write(NodeKind k) {
+  return k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
+}
 static int ie_rself_use(Compiler *c, int n, int nested) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_SelfNode) return nested ? 2 : 1;
   /* An ivar read or plain write is the rebound self's, through
-     instance_variable_get / _set (ie_rself_ivars); `@x ||= v` and the like
-     still are not rebound */
-  if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode) {
+     instance_variable_get / _set (ie_rself_ivars); so is `@x op= v`, `@x
+     ||= v` or `@x &&= v`, which ie_rself_literal spells as that read and
+     write first (cbi_lower_op_writes) */
+  if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode || ie_rself_op_write(k)) {
     if (nested) return 2;
-    if (k == NK_InstanceVariableWriteNode) return 1 | ie_rself_use(c, nt_ref(nt, n, "value"), nested);
+    if (k != NK_InstanceVariableReadNode) return 1 | ie_rself_use(c, nt_ref(nt, n, "value"), nested);
     return 1;
   }
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
@@ -6005,6 +6009,7 @@ static void ie_rself_ivars(Compiler *c, int n) {
   free(name);
 }
 
+static void ie_map_fit(Compiler *c);
 static void ie_rself_literal(Compiler *c, int lit) {
   NodeTable *nt = (NodeTable *)c->nt;
   int body = nt_ref(nt, lit, "body"), params = nt_ref(nt, lit, "parameters");
@@ -6012,10 +6017,24 @@ static void ie_rself_literal(Compiler *c, int lit) {
   if (body < 0 || !u) return;
   nt_node_set_int(nt, body, "ie_rself_lit", u & 2 ? 2 : 1);
   if (u & 2) return;
+  /* (an op-write as its read and write: the nodes it adds are the body's
+     scope's) */
+  int n0 = nt->count;
+  cbi_lower_op_writes(nt, params); cbi_lower_op_writes(nt, body);
+  if (nt->count != n0) {
+    comp_grow_node_arrays(c);
+    for (int i = n0; i < nt->count; i++) {
+      c->nscope[i] = c->nscope[body];
+      if (c->node_cbody && i < c->node_cap && body < c->node_cap) c->node_cbody[i] = c->node_cbody[body];
+    }
+  }
   ie_rself_give_self(c, params); ie_rself_give_self(c, body);
   ie_rself_ivars(c, params); ie_rself_ivars(c, body);
   int at = ie_rself_mark(nt, params), bt = ie_rself_mark(nt, body);
   nt_node_set_int(nt, body, "ie_rself_at", (at >= 0 ? at : bt) + 1);
+  /* (build_ie_map may ask for the rewrite partway through, and then marks
+     the body, the nodes added here included: the self map fits them) */
+  if (c->ie_map.cls) ie_map_fit(c);
 }
 
 static int ie_new_takes_block(Compiler *c, int id, int recv) {

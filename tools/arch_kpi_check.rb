@@ -93,6 +93,11 @@ def read_sources(root, mode, rev)
   [files, baseline]
 end
 
+# Remove C backslash-newline line splices before token classification.
+def splice_c(src)
+  src.b.gsub(/\\\r?\n/, "")
+end
+
 # Non-backtracking C comment/string tokenizer (preserves newlines).
 STRING_OR_COMMENT_RX = %r{"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//[^\n]*}
 
@@ -111,21 +116,21 @@ C_KEYWORDS = %w[if else while for switch return sizeof do case typedef struct en
 def count_big_functions(stripped, limit = 1000)
   big = 0
   start = nil
-  pending = nil
+  pending = false
   stripped.each_line.with_index(1) do |line, i|
     if start.nil?
       if pending
         if line.include?("{")
-          start = pending unless line.include?("}")
-          pending = nil
+          start = i unless line.include?("}")
+          pending = false
         elsif line.include?(";")
-          pending = nil
+          pending = false
         end
-      elsif line =~ /\A[A-Za-z_][^;=]*?\b(\w+)\s*\(/ && !C_KEYWORDS.include?($1)
+      elsif line =~ /\A(?=[A-Za-z_])[^;=]*?\b(\w+)\s*\(/ && !C_KEYWORDS.include?($1)
         if line.include?("{")
           start = i unless line.include?("}")
         elsif !line.include?(";")
-          pending = i
+          pending = true
         end
       end
     elsif line.start_with?("}")
@@ -227,6 +232,7 @@ KPIS = [
     key: "src_big_funcs",
     group: "layer1",
     scope: :all_c,
+    preserve_lines: true,
     desc: "C functions exceeding 1,000 lines across src/*.c",
     fn: ->(stripped) { count_big_functions(stripped, 1000) }
   },
@@ -257,10 +263,13 @@ KPIS = [
 
 files, baseline_text = read_sources(root, mode, rev)
 stripped = {}
+stripped_lines = {}
 no_comments = {}
 files.each do |f, txt|
-  stripped[f] = strip_c(txt)
-  no_comments[f] = strip_comments(txt) if f =~ %r{\Asrc/codegen.*\.c\z}
+  spliced = splice_c(txt)
+  stripped[f] = strip_c(spliced)
+  stripped_lines[f] = strip_c(txt) if f.end_with?(".c")
+  no_comments[f] = strip_comments(spliced) if f =~ %r{\Asrc/codegen.*\.c\z}
 end
 
 codegen_c = files.keys.select { |f| f =~ %r{\Asrc/codegen.*\.c\z} }.sort
@@ -278,7 +287,7 @@ KPIS.each do |k|
   total = 0
   pf = {}
   targets.each do |f|
-    src = k[:keep_strings] ? no_comments[f] : stripped[f]
+    src = k[:keep_strings] ? no_comments[f] : k[:preserve_lines] ? stripped_lines[f] : stripped[f]
     n = k[:fn] ? k[:fn].call(src) : src.scan(k[:rx]).size
     next if n.zero?
     total += n

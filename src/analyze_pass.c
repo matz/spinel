@@ -10187,6 +10187,21 @@ static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int
     int si = (int)(sc - c->scopes);
     for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm))
       if (nt_kind(nt, w) == NK_LocalVariableWriteNode) container_block_rows(c, nt_ref(nt, w, "value"), out, depth + 1);
+    /* a method's parameter: what its callers pass there (`def bump(t) =
+       t[0][1] += 0.5` with `bump(Array.new(2) { [0, 0] })`) */
+    LocalVar *lv = scope_local(sc, nm);
+    if (lv && lv->is_param && !lv->is_block_param && sc->name && sc->def_node >= 0) {
+      int pi = -1;
+      for (int i = 0; i < sc->nparams && pi < 0; i++) if (sc->pnames[i] && sp_streq(sc->pnames[i], nm)) pi = i;
+      for (int call = pi < 0 ? -1 : an_calls_named_first(c, sc->name); call >= 0; call = an_calls_named_next(call)) {
+        int targets[CPT_MAX], ntg = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
+        for (int t = 0; t < ntg && !hit; t++) hit = targets[t] == si;
+        if (!hit) continue;
+        int an; const int *av = nt_call_args(nt, call, &an);
+        int from = cla_layout_arg(c, call, si, sc, av, an, pi);
+        if (from >= 0 && from < an) container_block_rows(c, av[from], out, depth + 1);
+      }
+    }
     return;
   }
   if (k != NK_CallNode) return;
@@ -10209,6 +10224,67 @@ static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int
   }
   int an; const int *av = nt_call_args(nt, r, &an);
   if (anew && blk < 0 && an == 2) container_literals(c, av[1], out, depth + 1);
+}
+/* The container literals an element of the container `r` can be: the
+   container literals among the elements of each literal r can be, and
+   the rows a block builds (`Array.new(2) { [0, 0] }`) */
+static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  ContainerLiterals outer = { .levels = out->levels };
+  container_literals(c, r, &outer, depth + 1);
+  for (int q = 0; q < outer.count; q++) {
+    int en = 0; const int *ev = nt_arr(nt, outer.items[q], "elements", &en);
+    for (int e = 0; e < en; e++) {
+      int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
+      NodeKind ek = nt_kind(nt, el);
+      if (ek == NK_ArrayNode || ek == NK_HashNode) container_literals(c, el, out, depth + 1);
+    }
+  }
+  free_container_literals(&outer);
+  container_block_rows(c, r, out, depth + 1);
+}
+/* ...and those the first parameter of a block an Array's each, map or
+   the like calls with each element can be (`g.each { |row| row[1] += 0.5 }`),
+   for the read `n` of that parameter `nm` */
+static void container_block_param_rows(Compiler *c, int n, const char *nm, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par || depth > 4) return;
+  for (int up = par[n]; up >= 0; up = par[up]) {
+    NodeKind k = nt_kind(nt, up);
+    if (k == NK_DefNode || nt_is_module_body_kind(k) || k == NK_LambdaNode) return;
+    if (k != NK_BlockNode) continue;
+    int bp = nt_ref(nt, up, "parameters");
+    int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+    int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+    int at = -1;
+    for (int i = 0; i < rn && at < 0; i++) {
+      const char *pn = nt_kind(nt, rq[i]) == NK_RequiredParameterNode ? nt_str(nt, rq[i], "name") : NULL;
+      if (pn && sp_streq(pn, nm)) at = i;
+    }
+    if (at < 0) continue;   /* (a local of an outer scope the block reads) */
+    if (at != 0) return;
+    int call = par[up];
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != up) return;
+    const char *cn = nt_str(nt, call, "name");
+    int r = nt_ref(nt, call, "receiver");
+    static const char *const elem_iters[] = { "each", "each_with_index", "map", "collect", "flat_map",
+      "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by", "max_by", NULL };
+    /* (an iteration a Ruby-defined builtin serves, `__enum_each_with_index`,
+       takes the receiver as its first argument) */
+    char ebuf[64];
+    int lowered = cn && r < 0 && pivs_enum_iter(cn, ebuf, sizeof ebuf);
+    if (lowered) {
+      int an = 0; const int *av = nt_call_args(nt, call, &an);
+      if (an < 1) return;
+      r = av[0]; cn = ebuf;
+    }
+    int hit = 0;
+    for (int i = 0; cn && elem_iters[i] && !hit; i++) hit = sp_streq(cn, elem_iters[i]);
+    if (!hit || r < 0 || !ty_is_array(infer_type(c, r)) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
+    container_elem_literals(c, r, out, depth + 1);
+    return;
+  }
 }
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
@@ -10262,19 +10338,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
       return;
     }
     if (r < 0 || !elem_read || nt_ref(nt, n, "block") >= 0) return;
-    ContainerLiterals outer = { .levels = out->levels };
-    container_literals(c, r, &outer, depth + 1);
-    for (int q = 0; q < outer.count; q++) {
-      int en = 0; const int *ev = nt_arr(nt, outer.items[q], "elements", &en);
-      for (int e = 0; e < en; e++) {
-        int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
-        NodeKind ek = nt_kind(nt, el);
-        if (ek == NK_ArrayNode || ek == NK_HashNode) container_literals(c, el, out, depth + 1);
-      }
-    }
-    free_container_literals(&outer);
-    /* (and the rows a block builds, `Array.new(2) { [0, 0] }`) */
-    container_block_rows(c, r, out, depth + 1);
+    container_elem_literals(c, r, out, depth);
     return;
   }
   Scope *sc = comp_scope_of(c, n);
@@ -10537,6 +10601,9 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
       container_literals(c, wv, &lits, 0);
       rows |= lift_read_rows(c, wv, is_push, kt, vt);
     }
+    /* a block's parameter an Array's each or map hands each row
+       (`g.each { |row| row[1] += 0.5 }`): the rows of that Array */
+    if (rn && nt_kind(nt, r) == NK_LocalVariableReadNode) container_block_param_rows(c, r, rn, &lits, 0);
   }
   else {
     if (r < 0 || !(nt_kind(nt, r) == NK_CallNode || (seq && nt_kind(nt, r) == NK_ArrayNode))) return 0;

@@ -16270,6 +16270,53 @@ int elab_source_const_opaque(Compiler *c, const char *name) {
   return lr_src_opaque(lr_get(c), c->nt, name, 8);
 }
 
+static int lr_builtin_consts(Compiler *c, int cls);
+/* See analyze.h. */
+int elab_scopes_hold_builtin_consts(Compiler *c, int node) {
+  const int *par = comp_parent_map(c);
+  for (int a = node >= 0 ? par[node] : -1; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(c->nt, a);
+    if (k == NK_SingletonClassNode) return 1;
+    if (!nt_is_class_or_mod_kind(k)) continue;
+    int ci = elab_header_class(c, a, NULL, NULL);
+    if (ci < 0 || lr_builtin_consts(c, ci)) return 1;
+  }
+  return 0;
+}
+
+static const struct LrFinal *lr_final_of(Compiler *c, const char *name);
+/* See analyze.h. */
+int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
+  LoadRecord *r = lr_get(c);
+  const NodeTable *nt = c->nt;
+  if (!d || d->node < 0 || !name) return 0;
+  /* (code the record cannot follow may write it -- a require it does not
+     see; a remove_const may take it away, by its name or one computed) */
+  if (elab_runs_unseen(c)) return 0;
+  const struct LrFinal *fin = lr_final_of(c, name);
+  if ((fin && fin->removed) || r->fin_calls) return 0;
+  int hdr = nt_is_class_or_mod_kind(nt_kind(nt, d->node));
+  int cls = hdr ? elab_header_class(c, d->node, NULL, NULL) : -1;
+  if (hdr && cls < 0) return 0;
+  /* (d's write, or a header of d's class: a reopening) */
+#define LR_ONLY_D(w) ((w) == d->node || (hdr && nt_is_class_or_mod_kind(nt_kind(nt, (w))) && elab_header_class(c, (w), NULL, NULL) == cls))
+  for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0))
+    if (!LR_ONLY_D(r->srcw[i].node)) return 0;
+  /* (the tree as it stands: a pass lowers a literal const_set to a write) */
+  int nk = 0;
+  const NodeKind *kinds = elab_const_write_kinds(&nk);
+  for (int q = 0; q < nk; q++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, kinds[q], &n);
+    for (int i = 0; i < n; i++) {
+      const char *w = lr_const_written(nt, v[i]);
+      if (w && sp_streq(w, name) && !LR_ONLY_D(v[i])) return 0;
+    }
+  }
+#undef LR_ONLY_D
+  return !lr_call_writes_const_in_tree(r, nt, NULL, name, 0) && !elab_consts_by_value(c, 1);
+}
+
 /* See analyze.h. */
 int elab_source_values_const(Compiler *c, const char *name) {
   LoadRecord *r = lr_get(c);

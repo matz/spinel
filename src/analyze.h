@@ -1124,6 +1124,21 @@ int elab_module_named(Compiler *c, const char *nm);
    supplies a binding (such as an unknown builtin module's constants).
    A lowered read name is searched under its original lexical name. */
 int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const LrDef **out);
+/* Is every write of a constant named `name` the program may make d's
+   (elab_const_at's answer): d itself, or a header of d's class (a
+   reopening)? No other write of the name in the source or the tree as it
+   stands, no literal const_set of it, and nothing that may write a constant
+   by a name the source does not spell (elab_consts_by_value). Then a read
+   of `name` that finds d from one scope finds it from any scope that found
+   it once, whenever it runs -- among the program's constants: a builtin's
+   own (Math::PI) is no write, and is the caller's to rule out
+   (elab_scopes_hold_builtin_consts). */
+int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d);
+/* May a class or module whose body holds node (lexically), or an ancestor
+   of one, hold a builtin's own constants (Math's PI, Process's Status),
+   which neither the record nor elab_const_written_only_by sees? Also 1
+   for a singleton class's body or a header the record does not place. */
+int elab_scopes_hold_builtin_consts(Compiler *c, int node);
 /* Whether a definite write of flat name completes before p: ELAB_YES;
    no possible earlier write: ELAB_NO; an uncertain one: ELAB_UNKNOWN. */
 int elab_const_slot_present_at(Compiler *c, const char *name, LoadPoint p);

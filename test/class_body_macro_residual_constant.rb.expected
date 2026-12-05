@@ -1,0 +1,7 @@
+[#<struct Lib::HasMany name="comments">, #<struct Lib::HasMany name="tags">]
+"comments"
+"tags"
+[#<struct Lib::HasMany name="replies">]
+"replies"
+[#<struct Lib::HasMany name="pins">]
+"pins"

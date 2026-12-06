@@ -14165,8 +14165,19 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   int hit = -1;
   for (int k = 0; tbl[k].m; k++) if (sp_streq(name, tbl[k].m)) { hit = k; break; }
   /* a class's singleton class is a value of its own (sp_sclass_id); an
-     object's is not modeled */
-  if (hit >= 0 && sp_streq(name, "singleton_class") && sclass_value_call(c, id)) hit = -1;
+     object's is not modeled; a bare/self `singleton_class` receiving a
+     record-taken mixin or singleton attr declaration is handled at compile time */
+  if (hit >= 0 && sp_streq(name, "singleton_class")) {
+    if (sclass_value_call(c, id)) hit = -1;
+    else {
+      const int *par = comp_parent_map(c);
+      int p = par && id >= 0 && id < c->nt->count ? par[id] : -1;
+      if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id &&
+          (nt_int(nt, p, "mixin_by_record", 0) || nt_int(nt, p, "sg_attr_decl", 0) ||
+           nt_int(nt, p, "bsm_mixin", 0)))
+        hit = -1;
+    }
+  }
   /* remove_method / undef_method in a method body that the load record
      versions (lr_body_versions): validated by cplan_body_definer_gap */
   if (hit >= 0 && (is_remove_method_name(name) || is_undef_method_name(name))) {
@@ -14241,9 +14252,12 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
      for it: `Object.include M` (or through `O = Object`) otherwise compiled
      to a NoMethodError at run time. */
   int mixin = sp_streq(name, "include") || sp_streq(name, "prepend");
-  /* (one the load record takes as a mixin of the class's: mixin_by_record) */
-  if (mixin && nt_int(nt, id, "mixin_by_record", 0)) mixin = -1;
-  if (!why && rcn && mixin >= 0 && (const_node_class_index(c, recv) >= 0 || sp_streq(rcn, "Object") ||
+  /* (one the load record takes as a mixin of the class's: mixin_by_record,
+     or a method-body K.include/K.prepend lowered via link cells) */
+  if (mixin && (nt_int(nt, id, "mixin_by_record", 0) ||
+                (rcn && elab_body_mixin_guarded(c, id) && !cplan_definer_value_used(c, id)))) mixin = -1;
+  if (!why && rcn && mixin >= 0 && !nt_int(nt, id, "attr_by_record", 0) &&
+      (const_node_class_index(c, recv) >= 0 || sp_streq(rcn, "Object") ||
                       (mixin && is_builtin_reopen_name(rcn))) &&
       (mixin ||
        sp_streq(name, "attr_accessor") || sp_streq(name, "attr_reader") ||
@@ -14261,14 +14275,23 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     why = buf;
   }
   /* the same through a Class held in a variable (`[A, B].each { |k| k.include(M) }`)
-     or a singleton class the desugaring left: a NoMethodError at run time */
-  if (!why && mixin) {
+     or a singleton class the record did not take: a NoMethodError at run time */
+  if (!why && mixin > 0) {
     int rk = recv >= 0 ? nt_kind(nt, recv) : -1;
     if (rk == NK_CallNode && nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "singleton_class"))
       why = "singleton_class.include(...) / singleton_class.prepend(...) is supported only as a statement "
             "of a class or module body, or at the top level on a class or module the program declares, "
             "or on Process, Kernel, Math, GC, Signal or Warning: "
             "move it into `class X ... end` (see docs/limitations.md)";
+    else if (recv < 0) {
+      const int *par = comp_parent_map(c);
+      int p = par && id >= 0 && id < nt->count ? par[id] : -1;
+      if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
+      if (p >= 0 && nt_kind(nt, p) == NK_SingletonClassNode &&
+          nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode)
+        why = "include / prepend inside `class << x` is supported only in "
+              "`class << self`: write `singleton_class.prepend M` or `extend M` in the body of the class (see docs/limitations.md)";
+    }
     else if (!rcn && recv >= 0 &&
              !(rk == NK_SelfNode && elab_body_mixin_guarded(c, id) && !cplan_definer_value_used(c, id)) &&
              (comp_ntype(c, recv) == TY_CLASS ||
@@ -14297,7 +14320,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   if (!why && mixin > 0 &&
       (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(comp_ntype(c, recv)))) &&
       call_in_def_body(nt, id) &&
-      mixin_args_bring_methods(c, id) && (!elab_body_mixin_guarded(c, id) || cplan_definer_value_used(c, id)) &&
+      (((mixin_args_bring_methods(c, id) || nt_int(nt, id, "body_mixin_declined", 0)) && !elab_body_mixin_guarded(c, id)) ||
+       (elab_body_mixin_guarded(c, id) && cplan_definer_value_used(c, id))) &&
       cplan_reachable(c, id)) {
     snprintf(buf, cap, "%s of a module that defines methods, in a method body, is not supported yet "
              "(until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the "
@@ -14985,11 +15009,33 @@ static int cplan_definer_value_used(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   if (!cplan_value_read(c, par, id)) return 0;
-  VpUp up;
+  VpUp up = {0};
   NodeKind k;
-  for (int at = id; vp_climb(nt, par, at, VPS_ALL, &up) == VPU_ENDED && nt_ref(nt, up.parent, "body") == up.node &&
-                    ((k = nt_kind(nt, up.parent)) == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode);)
-    at = up.parent;   /* (a class body's value is its class's) */
+  for (int at = id; vp_climb(nt, par, at, VPS_ALL | VP_AND_LEFT, &up) == VPU_ENDED;) {
+    if (up.reach) return 1;
+    if (nt_ref(nt, up.parent, "body") == up.node &&
+        ((k = nt_kind(nt, up.parent)) == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode)) {
+      at = up.parent;   /* (a class body's value is its class's) */
+      continue;
+    }
+    if (nt_kind(nt, up.parent) == NK_BlockNode && par[up.parent] >= 0 &&
+        nt_kind(nt, par[up.parent]) == NK_CallNode &&
+        nt_ref(nt, par[up.parent], "block") == up.parent &&
+        is_class_eval_family(nt_str(nt, par[up.parent], "name"))) {
+      at = par[up.parent];   /* (a class_eval block's value is the call's) */
+      if (!cplan_value_read(c, par, at)) return 0;
+      continue;
+    }
+    if (nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node &&
+        nt_kind(nt, up.node) == NK_ParenthesesNode && nt_int(nt, up.node, "self_rebound", 0) &&
+        nt_str(nt, up.parent, "name") && is_itself_name(nt_str(nt, up.parent, "name"))) {
+      at = up.parent;   /* (a spliced class_eval block's value is its `itself` call's) */
+      if (!cplan_value_read(c, par, at)) return 0;
+      continue;
+    }
+    break;
+  }
+  if (up.reach) return 1;
   int d = vp_up_def(nt, &up), an = 0, ac = 0;
   int dc = d < 0 && up.kind == VPU_ENDED && nt_kind(nt, up.parent) == NK_BlockNode ? par[up.parent] : -1;
   const int *av = dc >= 0 && (is_define_method_name(nt_str(nt, dc, "name")) || is_define_singleton_method_name(nt_str(nt, dc, "name"))) &&

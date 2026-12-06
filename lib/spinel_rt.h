@@ -14878,6 +14878,16 @@ static void sp_endless_range_gen(sp_Fiber *f) {
   sp_int v = cap->first;
   for (;;) { sp_Fiber_yield(sp_box_int(v)); v += cap->step; }
 }
+/* ...and a Range too long to list (sp_range_long_enum): from `from` to `to`,
+   up or down by one, stopping at `to` without stepping past it */
+typedef struct { sp_int from; sp_int to; int down; } sp_long_range_cap;
+static void sp_long_range_gen(sp_Fiber *f) {
+  sp_long_range_cap *cap = (sp_long_range_cap *)f->user_data;
+  for (sp_int v = cap->from;; v += cap->down ? -1 : 1) {
+    sp_Fiber_yield(sp_box_int(v));
+    if (v == cap->to) break;
+  }
+}
 /* ...and a Float walk, first + i * step as CRuby's float step computes it, so
    the steps do not accumulate rounding */
 typedef struct { sp_float first; sp_float step; } sp_endless_fstep_cap;

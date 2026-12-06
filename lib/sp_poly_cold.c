@@ -8662,6 +8662,28 @@ sp_Enumerator *sp_range_endless_step(sp_RbVal first, sp_RbVal step) {
   return e;
 }
 
+/* An Integer Range of more members than an Array is made of for its walk
+   (2**24): its blockless each, reverse_each and each_slice yield them as
+   they are pulled, where listing them first ran out of memory for a Range
+   to the word's end. NULL for any other receiver, which is listed. */
+#define SP_RANGE_LIST_MAX ((uintptr_t)1 << 24)
+static sp_Enumerator *sp_range_long_enum(sp_RbVal arr, int rev) {
+  if (!(arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p)) return NULL;
+  sp_Range *r = (sp_Range *)arr.v.p;
+  if (r->nobeg || r->noend || (r->step != 0 && r->step != 1)) return NULL;
+  sp_int e = r->last;
+  if (r->excl) { if (e <= r->first) return NULL; e--; }
+  if (e < r->first || (uintptr_t)e - (uintptr_t)r->first < SP_RANGE_LIST_MAX) return NULL;
+  SP_GC_ROOT_RBVAL(arr);
+  sp_long_range_cap *cap = (sp_long_range_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
+  SP_GC_ROOT(cap);
+  cap->from = rev ? e : r->first; cap->to = rev ? r->first : e; cap->down = rev;
+  sp_Enumerator *en = sp_Enumerator_new_gen(sp_long_range_gen, cap, sp_range_count_v(*r, 1));
+  SP_GC_ROOT(en);
+  en->source = arr; en->meth = rev ? SPL("reverse_each") : SPL("each");
+  return sp_enum_src_size(en, arr);
+}
+
 sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
   /* The receiver is the caller's temporary -- `(11..55).each` passes it straight
      in, unreachable from anywhere else -- and BOTH arms below allocate before
@@ -8689,6 +8711,7 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_STR_RANGE && arr.v.p &&
       !sp_srange_value(arr.v.p).last)
     return sp_srange_endless_enum(arr, 1);
+  { sp_Enumerator *le = sp_range_long_enum(arr, 0); if (le) return le; }
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
@@ -11349,6 +11372,7 @@ sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("reverse_each"));
+  { sp_Enumerator *le = sp_range_long_enum(arr, 1); if (le) return le; }
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
   if (items) {
@@ -11433,6 +11457,8 @@ sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->noend)
     return sp_Enumerator_regroup(sp_Enumerator_new_from(v), n, cons);
+  /* ...and so does one too long to list (sp_range_long_enum) */
+  { sp_Enumerator *le = sp_range_long_enum(v, 0); if (le) return sp_Enumerator_regroup(le, n, cons); }
   SP_GC_ROOT_RBVAL(v);
   /* a program Enumerable's #each runs only as far as the windows are read,
      through the Enumerator over it; labeled with the receiver */

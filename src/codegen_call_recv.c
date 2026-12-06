@@ -15808,6 +15808,16 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     buf_printf(b, "); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
     return 1;
   }
+  /* (...and a blockless reverse_each takes the members from the Range as
+     they are pulled, where listing them ran out of memory for a Range to
+     the word's end: sp_Enumerator_new_from_rev) */
+  if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id) && sp_streq(nt_str(c->nt, id, "name"), "reverse_each") &&
+      nt_ref(c->nt, id, "block") < 0 && nt_ref(c->nt, id, "arguments") < 0) {
+    buf_puts(b, "sp_Enumerator_new_from_rev(");
+    emit_boxed(c, recv, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id) &&
       g_n_argov < MAX_ARG_OVERRIDE) {
     int ta = ++g_tmp, tr = ++g_tmp;

@@ -42,6 +42,9 @@
 #   make test-rbenv
 #               install with ruby-build from the archive and the
 #               definition, and check the result
+#   make why M=name
+#               tell why Fluxpinel has, or does not have, the builtin
+#               method name: the rows of spinel and their wrappers
 #   make gem-oracle
 #               load the packages of spinel and the files of the libraries
 #               of --irb under Fluxpinel, and report the first failure of
@@ -663,6 +666,13 @@ regress: $(BUILD)/fluxpinel
 census: $(BUILD)/bop_gen_out.c
 	ruby tools/builtin_census.rb $(BUILD)/manifest.tsv $(BUILD)/regress/shadowed.txt
 
+# Why Fluxpinel has, or does not have, the builtin method M: the rows of
+# the builtin table of spinel with that name, the state of the wrapper of
+# each row, and the hand-written methods. M is a name (b) or the method as
+# an error or a trace names it (String#b/0).
+why: $(BUILD)/off.flags
+	@ruby tools/bop_why.rb $(BUILD) '$(M)'
+
 # The gem oracle: the entry files of the packages of spinel and the files of
 # the libraries of --irb (reline, irb, prism, rdoc, from IRB_LIBS_DIR),
 # loaded under Fluxpinel. The report lists the first failure of each and
@@ -921,5 +931,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress census gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive upgrade_spinel \
         check-spinel-master clean FORCE

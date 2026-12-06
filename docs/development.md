@@ -132,6 +132,8 @@ spinel, so it is fast.
 - A test that no longer gives the CRuby answer makes the run fail. The run
   prints the name and the first line that differs.
 - The outputs of a failed test go to `build/regress/cases/<test>/`.
+- For a test that fails on a missing method, the run prints the state of
+  the method (see `make why` below).
 - A listed test that is no longer in the spinel corpus gives a warning
   only.
 - The run collects the shadows: a call that a hand-written method answered
@@ -146,6 +148,35 @@ spinel, so it is fast.
   that `tools/bop_off_known.txt` does not list, and prints the error of the
   compiler. Make `tools/bop_gen.c` fit the row. To go on with the wrapper
   off, add a line with the reason to `tools/bop_off_known.txt`.
+
+### make why
+
+`make why M=name` tells why Fluxpinel has, or does not have, a builtin
+method. `M` is the name of the method (`b`), or the method as an error
+names it (`String#b/0`).
+
+```
+$ make why M=numerator
+numerator: 5 rows in the builtin table of spinel
+  complex/complex              wrapper ok
+  rational/rational            wrapper ok
+  float/float                  wrapper off: it does not compile (...)
+  int/-                        no wrapper: the row only types the call, ...
+  hand-written in src/: builtin.c (1)
+```
+
+Each line is one row of the builtin table of spinel: the family and the
+variant of the receiver, then the state of the generated wrapper.
+
+| State | Meaning |
+|---|---|
+| `wrapper ok` | The generated wrapper answers the call. |
+| `wrapper off` | The wrapper does not compile or link. The line gives the error. |
+| `no wrapper` | The generator cannot expand the row, or the row has no template. The line gives the reason. |
+
+The last line names the files of `src/` that answer the method by hand.
+With no row and no hand-written method, Fluxpinel does not have the
+method.
 
 ### make agree
 

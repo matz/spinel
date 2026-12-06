@@ -54,6 +54,7 @@
 require "etc"
 require "fileutils"
 require "optparse"
+require "rbconfig"
 require_relative "run_limited"
 
 opts = { jobs: Etc.nprocessors, timeout: 10, compile_timeout: 300, mode: "promote" }
@@ -269,6 +270,12 @@ if opts[:regress]
   bad.each { |r| puts "regress: #{r.test}: #{r.klass} #{r.detail}" }
   puts "regress: #{results.size - bad.size} of #{results.size} tests give the CRuby answer"
   puts "regress: the outputs are under #{File.join(OUT, 'cases')}" unless bad.empty?
+  # A method that went missing: the state of its wrappers tells why.
+  missing = bad.select { |r| r.klass == :fx_missing }.map(&:detail).uniq
+  unless missing.empty?
+    puts "regress: the missing methods (tools/bop_why.rb):"
+    system(RbConfig.ruby, File.join(__dir__, "bop_why.rb"), File.dirname(FLUXPINEL), *missing)
+  end
   puts "regress: #{nshadowed} hand-written methods shadow a generated wrapper (#{shadowed_file})"
   exit(bad.empty? ? 0 : 1)
 end

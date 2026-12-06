@@ -2901,6 +2901,24 @@ else if (PM_NODE_TYPE(n->parameters) != PM_NUMBERED_PARAMETERS_NODE && PM_NODE_T
     I("flags", n->base.flags);
     break;
   }
+  case PM_MATCH_LAST_LINE_NODE: {
+    /* a regexp literal as a condition: the regexp itself, marked, which the
+       analysis lowers to a match against $_ (desugar_match_last_line) */
+    pm_match_last_line_node_t *n = (pm_match_last_line_node_t *)node;
+    N(RegularExpressionNode);
+    emit_pm_string(id, "unescaped", &n->unescaped);
+    I("flags", n->base.flags);
+    I("last_line", 1);
+    break;
+  }
+  case PM_INTERPOLATED_MATCH_LAST_LINE_NODE: {
+    pm_interpolated_match_last_line_node_t *n = (pm_interpolated_match_last_line_node_t *)node;
+    N(InterpolatedRegularExpressionNode);
+    A("parts", &n->parts);
+    I("flags", n->base.flags);
+    I("last_line", 1);
+    break;
+  }
   case PM_NUMBERED_REFERENCE_READ_NODE: {
     pm_numbered_reference_read_node_t *n = (pm_numbered_reference_read_node_t *)node;
     N(NumberedReferenceReadNode);

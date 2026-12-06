@@ -14093,6 +14093,37 @@ int desugar_argv_global(Compiler *c) {
   free(parent);
   return changed;
 }
+/* A regexp literal as a condition (`if /re/`) matches $_: `/re/ =~ $_`. The
+   parser marks the literal (last_line); the mark moves to the call's receiver
+   as cleared, so the literal is wrapped once. */
+int desugar_match_last_line(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, *parent = NULL;
+  static const NodeKind kinds[] = { NK_RegularExpressionNode, NK_InterpolatedRegularExpressionNode };
+  for (int ki = 0; ki < 2; ki++) {
+    NT_FOREACH_KIND(nt, kinds[ki], g) {
+      if (!nt_int(nt, g, "last_line", 0)) continue;
+      if (!parent) parent = an_parent_map(nt);
+      if (!parent || parent[g] < 0) continue;
+      int mark = nt->count;
+      int rd = fwd_new_node_like(nt, g, "GlobalVariableReadNode");
+      nt_node_set_str(nt, rd, "name", "$_");
+      int ar[1] = { rd }, args = fwd_new_node_like(nt, g, "ArgumentsNode"), call = fwd_new_node_like(nt, g, "CallNode");
+      nt_node_set_arr(nt, args, "arguments", ar, 1);
+      nt_node_set_str(nt, call, "name", "=~");
+      nt_node_set_ref(nt, call, "receiver", g);
+      nt_node_set_ref(nt, call, "arguments", args);
+      nt_node_set_ref(nt, call, "block", -1);
+      nt_node_set_int(nt, g, "last_line", 0);
+      nt_replace_child(nt, parent[g], g, call);
+      comp_stamp_scope_from(c, mark, g);
+      changed = 1;
+      parent[g] = call;
+    }
+  }
+  free(parent);
+  return changed;
+}
 int desugar_gets_sets_lastline(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!lastline_reads(nt)) return 0;

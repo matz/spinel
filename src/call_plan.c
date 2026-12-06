@@ -13993,6 +13993,15 @@ static int body_extend_consts_ready(Compiler *c, int id) {
     if (!body_extend_const_ref_ready(c, av[i], 0)) return 0;
   return ac > 0;
 }
+/* undef_method's limit, as feature_limit words it; codegen refuses a run-time
+   undef in the same words where its names reach a method the run's log
+   cannot take away (dedit_refuse_unsupported) */
+static const char undef_method_why[] =
+  "Module#undef_method is not supported by AOT compilation: methods are resolved "
+  "statically and compiled to direct C calls, so there is no runtime method table to "
+  "undefine an entry in (see docs/limitations.md)";
+const char *cplan_undef_method_why(void) { return undef_method_why; }
+
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -14112,10 +14121,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     { "remove_method",
       "Module#remove_method is supported as a statement of a class or module body; one in a "
       "block, a method or on a class held in a value is not yet (see docs/limitations.md)" },
-    { "undef_method",
-      "Module#undef_method is not supported by AOT compilation: methods are resolved "
-      "statically and compiled to direct C calls, so there is no runtime method table to "
-      "undefine an entry in (see docs/limitations.md)" },
+    { "undef_method", undef_method_why },
     { "set_trace_func",
       "set_trace_func is not supported by AOT compilation: it requires an interpreter "
       "loop to hook, and compiled code has no such loop (see docs/limitations.md)" },

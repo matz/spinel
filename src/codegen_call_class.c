@@ -8118,8 +8118,10 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
    false. The rest of the program is compiled as it was: a name that it
    calls directly, reaches through a send's arm or a super, names to a
    reflective call, or that a builtin answers, is one the log cannot take
-   away from that code, and an undef of it raises NotImplementedError where
-   it runs. The others are the free names (sp_dedit_free_name). */
+   away from that code: an undef that may give such a name is refused once
+   the code is written (dedit_refuse_unsupported), and one whose name no
+   literal spells is refused here. The others are the free names
+   (dedit_free_scope). */
 int dedit_undef_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || !is_undef_method_name(nt_str(nt, id, "name")) ||
@@ -8137,7 +8139,16 @@ int dedit_undef_call(Compiler *c, int id) {
   /* (every name a literal: the load record's versions, or its refusal) */
   if (lit) return 0;
   const Scope *s = comp_scope_of(c, id);
-  return s && s->is_cmethod && s->class_id >= 0;
+  if (!s || !s->is_cmethod || s->class_id < 0) return 0;
+  /* a name no literal of the program spells (an interpolation, a method's
+     result): which methods it may take away is not known at compile time,
+     and the undef is refused as master refuses it (a dynamic send's
+     reading of its name, an_send_name_is_computed) */
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k != NK_SymbolNode && k != NK_StringNode && an_send_name_is_computed(c, av[i])) return 0;
+  }
+  return 1;
 }
 int dedit_undef_used(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_undef_call(c, id)) return 1;
@@ -8155,9 +8166,11 @@ int dedit_undef_used(Compiler *c) {
    method_defined? and an instance_methods on a receiver read plainly read
    the log where they run (emit_dedit_observer). Every other code that names
    a method (method, alias_method, a lister of an object's methods, ...)
-   keeps the name from a run-time undef: one raises NotImplementedError for
-   it (sp_dedit_supported, written after the program's code, once the sites
-   that read the log are known). A name the program's code reaches in no way
+   keeps the name from a run-time undef: an undef that may give it is
+   refused once the sites that read the log are known, after the program's
+   code is written (dedit_refuse_unsupported; sp_dedit_supported's
+   NotImplementedError is left for a name that flows past the reading of the
+   undef's argument). A name the program's code reaches in no way
    is free as well, with no cell. */
 
 /* Does a call of name nm observe the method a literal argument names (or
@@ -8201,6 +8214,8 @@ static struct {
   int nnames;
   unsigned char *read;
   int nread;
+  int *undefs;   /* the undefs by a run-time name the code reaches (emit_dedit_undef) */
+  int nundefs, cap_undefs;
 } g_de;
 /* A scope's Ruby name: a clone's (a proc form's `m#pf`) is its source's */
 static const char *dedit_ruby_name(const char *n, char *buf, size_t sz) {
@@ -8232,7 +8247,7 @@ static int dedit_guard_scope(Compiler *c, const Scope *s) {
 static void dedit_settle(Compiler *c) {
   if (g_de.c == c) return;
   for (int i = 0; i < g_de.nnames; i++) free(g_de.names[i]);
-  free(g_de.names); free(g_de.read);
+  free(g_de.names); free(g_de.read); free(g_de.undefs);
   memset(&g_de, 0, sizeof g_de);
   g_de.c = c;
   g_de.used = dedit_undef_used(c);
@@ -8496,31 +8511,31 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "  sp_dedit_n++;\n}\n");
 }
 
-/* See codegen_call_arms.h: sp_dedit_supported(cls, name), the cell of the
-   guarded method cls defines (-1 a free name, -2 a name the program's code
-   names where it does not read the log). */
-void emit_dedit_late(Compiler *c, Buf *b) {
-  if (!dedit_on(c)) return;
+/* What the program's code names, read once the code is written: the names
+   it reaches (seen: a call's, a literal name a send, a reflective call, a
+   `&:name`, a super or an alias names), those it names where the site does
+   not read the log (obs), whether a send by a name the run gives may reach
+   any method (every_a: no name is free) and whether a site names or lists
+   any method without reading the log (every_b: no name is guarded either). */
+typedef struct { ANameHash seen, obs; int every_a, every_b; } DeditSurvey;
+static void dedit_survey(Compiler *c, DeditSurvey *sv) {
   const NodeTable *nt = c->nt;
-  ANameHash seen, obs;
-  memset(&seen, 0, sizeof seen); memset(&obs, 0, sizeof obs);
-  /* every_a: no name is free; every_b: no name is guarded either */
-  int every_a = 0, every_b = 0;
-  for (int id = 0; id < nt->count && !every_b; id++) {
+  memset(sv, 0, sizeof *sv);
+  for (int id = 0; id < nt->count && !sv->every_b; id++) {
     NodeKind k = nt_kind(nt, id);
     int read = id < g_de.nread && g_de.read[id];
     if (k == NK_CallNode) {
       const char *nm = nt_str(nt, id, "name");
       if (!nm) continue;
-      dedit_note(&seen, nm);
-      if (dedit_lister_call(nm) && !read) every_b = 1;
+      dedit_note(&sv->seen, nm);
+      if (dedit_lister_call(nm) && !read) sv->every_b = 1;
       int an; const int *av = nt_call_args(nt, id, &an);
       if (dedit_sender_call(nm)) {
         for (int i = 0; av && i < an && i < 1; i++) {
           NodeKind ak = nt_kind(nt, av[i]);
-          if (ak == NK_SymbolNode) dedit_note(&seen, nt_str(nt, av[i], "value"));
-          else if (ak == NK_StringNode) dedit_note(&seen, nt_str(nt, av[i], "content"));
-          else every_a = 1;
+          if (ak == NK_SymbolNode) dedit_note(&sv->seen, nt_str(nt, av[i], "value"));
+          else if (ak == NK_StringNode) dedit_note(&sv->seen, nt_str(nt, av[i], "content"));
+          else sv->every_a = 1;
         }
         continue;
       }
@@ -8528,64 +8543,173 @@ void emit_dedit_late(Compiler *c, Buf *b) {
       for (int i = 0; av && i < an; i++) {
         NodeKind ak = nt_kind(nt, av[i]);
         const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
-        if (lit) { dedit_note(&seen, lit); if (!read) dedit_note(&obs, lit); }
+        if (lit) { dedit_note(&sv->seen, lit); if (!read) dedit_note(&sv->obs, lit); }
         /* (a name the run gives: any method; a method_defined? of one reads the log) */
         else if ((i == 0 || (i == 1 && sp_streq(nm, "alias_method"))) && !is_method_defined_query(nm) && !read)
-          every_b = 1;
+          sv->every_b = 1;
       }
     } else if (k == NK_BlockArgumentNode) {
       int e = nt_ref(nt, id, "expression");
-      if (e >= 0 && nt_kind(nt, e) == NK_SymbolNode) dedit_note(&seen, nt_str(nt, e, "value"));
+      if (e >= 0 && nt_kind(nt, e) == NK_SymbolNode) dedit_note(&sv->seen, nt_str(nt, e, "value"));
     } else if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
       const Scope *s = comp_scope_of(c, id);
-      if (s) dedit_note(&seen, s->name);
+      if (s) dedit_note(&sv->seen, s->name);
     } else if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
-      if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode) { dedit_note(&seen, nt_str(nt, nn, "value")); dedit_note(&obs, nt_str(nt, nn, "value")); }
-      if (on >= 0 && nt_kind(nt, on) == NK_SymbolNode) { dedit_note(&seen, nt_str(nt, on, "value")); dedit_note(&obs, nt_str(nt, on, "value")); }
+      if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode) { dedit_note(&sv->seen, nt_str(nt, nn, "value")); dedit_note(&sv->obs, nt_str(nt, nn, "value")); }
+      if (on >= 0 && nt_kind(nt, on) == NK_SymbolNode) { dedit_note(&sv->seen, nt_str(nt, on, "value")); dedit_note(&sv->obs, nt_str(nt, on, "value")); }
     }
   }
+}
+static void dedit_names_free(ANameHash *h) {
+  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
+  anh_free(h);
+}
+/* Is scope sc a guarded method sp_dedit_supported answers its cell for? */
+static int dedit_supported_scope(Compiler *c, const DeditSurvey *sv, const Scope *sc) {
+  char nm[256];
+  return !sv->every_b && dedit_guard_scope(c, sc) && !strchr(sc->name, '#') &&
+         !anh_has(&sv->obs, dedit_ruby_name(sc->name, nm, sizeof nm)) && dedit_cell(c, sc->name) >= 0;
+}
+/* Is scope sc a free one: a method of the program's that its code reaches in no way? */
+static int dedit_free_scope(Compiler *c, const DeditSurvey *sv, const Scope *sc) {
+  const char *n = sc->name;
+  return !sv->every_a && !sv->every_b && n && !strchr(n, '#') && sc->class_id >= 0 && !sc->is_cmethod &&
+         !anh_has(&sv->seen, n) && !dedit_hook_name(c, n) && !dsend_builtin_name(c, n);
+}
+static int dedit_free_name(Compiler *c, const DeditSurvey *sv, const char *n) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && sp_streq(c->scopes[s].name, n) && dedit_free_scope(c, sv, &c->scopes[s])) return 1;
+  return 0;
+}
+/* Does a builtin answer name n on the instances of class k? */
+static int dedit_builtin_answers(Compiler *c, int k, const char *n) {
+  if (!comp_plain_class(c, k)) return dsend_builtin_name(c, n);
+  if (builtin_every_object_answers(n, 0) || object_private_method_name(n)) return 1;
+  for (int i = 0; kernel_private_method_at(i); i++) if (sp_streq(kernel_private_method_at(i), n)) return 1;
+  return 0;
+}
+/* Does an attribute (attr_*, a Struct member) answer name n on class k? */
+static int dedit_attr_answers(Compiler *c, int k, const char *n) {
+  MethodLookup ml; memset(&ml, 0, sizeof ml);
+  if (call_target(c, -1, k, n, CT_ATTR, &ml) < 0 && ml.kind == ML_ATTR) return 1;
+  size_t l = strlen(n);
+  if (l < 2 || l >= 256 || n[l - 1] != '=') return 0;
+  char base[256];
+  memcpy(base, n, l - 1); base[l - 1] = 0;
+  memset(&ml, 0, sizeof ml);
+  return call_target(c, -1, k, base, CT_ATTR | CT_WRITER, &ml) < 0 && ml.kind == ML_ATTR;
+}
+/* Would an undef of name n on class k reach sp_dedit_supported's -2 (a
+   method the program's code names where it cannot read the log): what
+   answers n nearest on k's chain is no guarded method of a cell (an
+   attribute, a builtin's, any other method of the program's), and n is no
+   free name. A name nothing on the chain answers raises NameError. */
+static int dedit_unsupported(Compiler *c, const DeditSurvey *sv, int k, const char *n) {
+  int bad;
+  if (dedit_attr_answers(c, k, n)) bad = 1;
+  else {
+    int mi = call_target(c, -1, k, n, CT_METHODS, NULL);
+    bad = mi >= 0 ? !dedit_supported_scope(c, sv, &c->scopes[mi]) : dedit_builtin_answers(c, k, n);
+  }
+  return bad && !dedit_free_name(c, sv, n);
+}
+/* Is class k cls or below it? */
+static int dedit_below(Compiler *c, int k, int cls) {
+  for (int i = 0; k >= 0 && k < c->nclasses && i < 4096; i++, k = c->classes[k].parent) if (k == cls) return 1;
+  return 0;
+}
+/* Refuse, as master does, each run-time undef the program reaches where a
+   name it may give is a method the run's log cannot take away
+   (dedit_unsupported). Its names are no computed ones (dedit_undef_call),
+   so each is one a literal of the program spells or a method's own name;
+   it runs on its class or a class below it (a module's, on the module). */
+static void dedit_refuse_unsupported(Compiler *c, const DeditSurvey *sv) {
+  const NodeTable *nt = c->nt;
+  ANameHash names, known;
+  memset(&names, 0, sizeof names); memset(&known, 0, sizeof known);
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) dedit_note(&names, nt_str(nt, id, "value"));
+  NT_FOREACH_KIND(nt, NK_StringNode, id) dedit_note(&names, nt_str(nt, id, "content"));
+  /* (the names something of the program's answers: a method's, and an
+     attribute's or a member's, as its declaring call names it) */
+  for (int s = 0; s < c->nscopes; s++) {
+    char nm[256];
+    if (!c->scopes[s].name) continue;
+    dedit_note(&names, dedit_ruby_name(c->scopes[s].name, nm, sizeof nm));
+    dedit_note(&known, dedit_ruby_name(c->scopes[s].name, nm, sizeof nm));
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !(!strncmp(cn, "attr", 4) || sp_streq(cn, "new") || sp_streq(cn, "define"))) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; av && i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (!v || strlen(v) > 250) continue;
+      char w[256];
+      snprintf(w, sizeof w, "%s=", v);
+      dedit_note(&known, v); dedit_note(&known, w); dedit_note(&names, w);
+    }
+  }
+  int hit = -1;
+  for (int i = 0; i < g_de.nundefs && hit < 0; i++) {
+    int u = g_de.undefs[i];
+    const Scope *s = comp_scope_of(c, u);
+    if (!s || s->class_id < 0) continue;
+    int mod = comp_class_is_module(c, &c->classes[s->class_id]);
+    for (int k = 0; k < c->nclasses && hit < 0; k++) {
+      if (k != s->class_id && (mod || !dedit_below(c, k, s->class_id))) continue;
+      for (int j = 0; j < names.n && hit < 0; j++) {
+        const char *n = names.key[j];
+        if (!n || !*n || (!anh_has(&known, n) && !dsend_builtin_name(c, n))) continue;
+        if (dedit_unsupported(c, sv, k, n)) hit = u;
+      }
+    }
+  }
+  dedit_names_free(&names);
+  dedit_names_free(&known);
+  if (hit >= 0) unsupported_feature(c, hit, cplan_undef_method_why());
+}
+
+/* See codegen_call_arms.h: sp_dedit_supported(cls, name), the cell of the
+   guarded method cls defines (-1 a free name, -2 a name the program's code
+   names where it does not read the log). An undef that may give a name of
+   -2 that the program spells is refused (dedit_refuse_unsupported): -2 is
+   left for a name that flows past that reading of the undef's argument. */
+void emit_dedit_late(Compiler *c, Buf *b) {
+  if (!dedit_on(c)) return;
+  DeditSurvey sv;
+  dedit_survey(c, &sv);
+  dedit_refuse_unsupported(c, &sv);
   buf_puts(b, "static int sp_dedit_supported(sp_int cls, const char *n) {\n");
-  if (!every_b) {
+  if (!sv.every_b) {
     /* the guarded methods, by their class */
     buf_puts(b, "  switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) {
       int any = 0;
       for (int s = 0; s < c->nscopes; s++) {
         const Scope *sc = &c->scopes[s];
-        char nm[256];
-        if (sc->class_id != k || !dedit_guard_scope(c, sc) || strchr(sc->name, '#') ||
-            anh_has(&obs, dedit_ruby_name(sc->name, nm, sizeof nm)))
-          continue;
-        int cell = dedit_cell(c, sc->name);
-        if (cell < 0) continue;
+        if (sc->class_id != k || !dedit_supported_scope(c, &sv, sc)) continue;
         if (!any) buf_printf(b, "  case %d:\n", k);
         any = 1;
-        buf_puts(b, "    if (!strcmp(n, \""); emit_c_escaped(b, sc->name); buf_printf(b, "\")) return %d;\n", cell);
+        buf_puts(b, "    if (!strcmp(n, \""); emit_c_escaped(b, sc->name); buf_printf(b, "\")) return %d;\n", dedit_cell(c, sc->name));
       }
       if (any) buf_puts(b, "    break;\n");
     }
     buf_puts(b, "  default: break;\n  }\n");
   }
-  if (!every_a && !every_b) {
-    /* the free names: methods the program's code reaches in no way */
-    ANameHash fr; memset(&fr, 0, sizeof fr);
-    for (int s = 0; s < c->nscopes; s++) {
-      const Scope *sc = &c->scopes[s];
-      const char *n = sc->name;
-      if (!n || strchr(n, '#') || sc->class_id < 0 || sc->is_cmethod || anh_has(&seen, n) || anh_has(&fr, n) || dedit_hook_name(c, n) ||
-          dsend_builtin_name(c, n))
-        continue;
-      dedit_note(&fr, n);
-      buf_puts(b, "  if (!strcmp(n, \""); emit_c_escaped(b, n); buf_puts(b, "\")) return -1;\n");
-    }
-    for (int i = 0; i < fr.n; i++) free((char *)fr.key[i]);
-    anh_free(&fr);
+  /* the free names: methods the program's code reaches in no way */
+  ANameHash fr; memset(&fr, 0, sizeof fr);
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!dedit_free_scope(c, &sv, sc) || anh_has(&fr, sc->name)) continue;
+    dedit_note(&fr, sc->name);
+    buf_puts(b, "  if (!strcmp(n, \""); emit_c_escaped(b, sc->name); buf_puts(b, "\")) return -1;\n");
   }
+  dedit_names_free(&fr);
   buf_puts(b, "  (void)cls; (void)n;\n  return -2;\n}\n");
-  for (int i = 0; i < seen.n; i++) free((char *)seen.key[i]);
-  for (int i = 0; i < obs.n; i++) free((char *)obs.key[i]);
-  anh_free(&seen); anh_free(&obs);
+  dedit_names_free(&sv.seen);
+  dedit_names_free(&sv.obs);
 }
 /* See codegen_call_arms.h. */
 int emit_dedit_undef(Compiler *c, int id, Buf *b) {
@@ -8617,6 +8741,13 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
     buf_puts(b, "); ");
   }
   buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
+  /* (the undef the code reaches: its names are checked once the code is written, dedit_refuse_unsupported) */
+  int seen = 0;
+  for (int i = 0; i < g_de.nundefs && !seen; i++) seen = g_de.undefs[i] == id;
+  if (!seen) {
+    SP_VEC_ENSURE(g_de.undefs, g_de.cap_undefs, g_de.nundefs + 1, 4);
+    g_de.undefs[g_de.nundefs++] = id;
+  }
   return 1;
 }
 

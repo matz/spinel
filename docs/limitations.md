@@ -855,11 +855,14 @@ the member:
   block, by `send`, `&:name` or `super`) raises NoMethodError,
   `respond_to?`, `method_defined?` and its kin and `instance_methods` answer
   without it, a subclass's own definition still answers, and a name no
-  method has raises NameError. The undef raises NotImplementedError when it
-  runs where the method is not an instance method of a class whose objects
-  are references (a module's, a value class's, a reopened builtin's, an
-  `attr_*`), where the program has a `method_missing`, or where the program
-  names the method to `method`, `instance_method`, `alias_method`,
+  method has raises NameError. The names it may give are the ones the
+  program's literals spell and its methods' own names; a name no literal
+  spells (an interpolation, a method's result) refuses the undef. It is also
+  refused where one of those names, on the class or a class below it, is a
+  method that is not an instance method of a class whose objects are
+  references (a module's, a value class's, a reopened builtin's, a builtin's,
+  an `attr_*`), where the program has a `method_missing`, or where the
+  program names the method to `method`, `instance_method`, `alias_method`,
   `remove_method`, `define_method` or `try`, or to `respond_to?` and its kin
   on a receiver that is not a plain variable, constant or self, or lists an
   object's methods (`methods`); the call returns nil, not the class.

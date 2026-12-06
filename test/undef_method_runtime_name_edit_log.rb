@@ -12,35 +12,21 @@ end
 class Kid < Base
   def beta = 4
 end
-module Tools
-  def self.drop(name) = undef_method(name)
-  def self.has?(name) = method_defined?(name)
-  def tool = 5
-end
 
-names = [:alpha, "beta", "del" + "ta"]
-p names.map { |n| [Base.has?(n), Kid.has?(n)] }
+names = [:alpha, "beta", :delta, :miss]
+p names.first(3).map { |n| [Base.has?(n), Kid.has?(n)] }
 Base.drop(names[0])
 Base.drop(names[1])
-p names.map { |n| [Base.has?(n), Kid.has?(n)] }
+p names.first(3).map { |n| [Base.has?(n), Kid.has?(n)] }
 Base.drop(names[2])
-p names.map { |n| [Base.has?(n), Kid.has?(n)] }
+p names.first(3).map { |n| [Base.has?(n), Kid.has?(n)] }
 begin
   Base.drop(names[2])
 rescue NameError => e
   puts e.message
 end
 begin
-  Base.drop(:"miss#{names.size}")
-rescue NameError => e
-  puts e.message
-end
-tn = [:tool, :other]
-p Tools.has?(tn[0])
-Tools.drop(tn[0])
-p Tools.has?(tn[0])
-begin
-  Tools.drop(tn[1])
+  Base.drop(names[3])
 rescue NameError => e
   puts e.message
 end

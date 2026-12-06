@@ -2,7 +2,4 @@
 [[false, false], [false, true], [true, true]]
 [[false, false], [false, true], [false, false]]
 undefined method 'delta' for class 'Base'
-undefined method 'miss3' for class 'Base'
-true
-false
-undefined method 'other' for module 'Tools'
+undefined method 'miss' for class 'Base'

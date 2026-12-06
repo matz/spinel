@@ -2732,6 +2732,42 @@ spinel: 1 refusal, nothing written
 == test/reject/typed_array_include_user_eq.rb [promote] rc=1
 spinel: test/reject/typed_array_include_user_eq.rb:7: Array#include? of a user object defining == in a typed Array
 spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_attr.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_attr.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_attr.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_attr.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_builtin.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_builtin.rb:4: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_builtin.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_builtin.rb:4: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_computed.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_computed.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_computed.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_computed.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_method_capture.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_method_capture.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_method_capture.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_method_capture.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_method_missing.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_method_missing.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_method_missing.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_method_missing.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_module_method.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_module_method.rb:10: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_module_method.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_module_method.rb:10: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/unsupported_node_kind.rb [default] rc=1
 spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condition
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8

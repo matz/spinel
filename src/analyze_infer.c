@@ -10816,6 +10816,18 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (sr >= 0) return infer_type(c, sr);
   }
   const NodeTable *nt = c->nt;
+  /* `singleton_class.define_method(name) { ... }` answers the Symbol it defines (a run-time name's goes into the
+     run's edit log, emit_dedit_undef) */
+  {
+    const char *dn = nt_str(nt, id, "name");
+    int dr = nt_ref(nt, id, "receiver");
+    if (dn && is_define_method_name(dn) && dr >= 0 && nt_kind(nt, dr) == NK_CallNode &&
+        is_singleton_class_name(nt_str(nt, dr, "name")) && nt_ref(nt, dr, "arguments") < 0 &&
+        nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
+      int da; const int *dv = nt_call_args(nt, id, &da);
+      if (da == 1 && !nt_is_str_or_sym_kind(nt_kind(nt, dv[0]))) return TY_SYMBOL;
+    }
+  }
   /* `e.each { }` over an Enumerator, walked through its marked `to_a` hop:
      it answers the generator's body value or the collection the Enumerator
      was made from, not the hop's array. */

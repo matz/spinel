@@ -2338,6 +2338,14 @@ spinel: test/reject/singleton_def_self_in_subclass_bare_call.rb:7: singleton met
 spinel: test/reject/singleton_def_self_shadows_instance_method.rb:14: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
 == test/reject/singleton_def_self_shadows_instance_method.rb [promote] rc=1
 spinel: test/reject/singleton_def_self_shadows_instance_method.rb:14: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
+== test/reject/singleton_define_runtime_name_seen.rb [default] rc=1
+spinel: test/reject/singleton_define_runtime_name_seen.rb:4: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
+== test/reject/singleton_define_runtime_name_seen.rb [promote] rc=1
+spinel: test/reject/singleton_define_runtime_name_seen.rb:4: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
+== test/reject/singleton_define_runtime_name_unread.rb [default] rc=1
+spinel: test/reject/singleton_define_runtime_name_unread.rb:4: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
+== test/reject/singleton_define_runtime_name_unread.rb [promote] rc=1
+spinel: test/reject/singleton_define_runtime_name_unread.rb:4: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
 == test/reject/singleton_extend_extended_hook.rb [default] rc=1
 spinel: test/reject/singleton_extend_extended_hook.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written

@@ -8148,10 +8148,11 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
    Answers 1 for an undef, 2 for a remove.
 
    The same log takes the class's other edits by a name the run gives
-   (DEDIT_VIS, DEDIT_ALIAS below): `public`, `private` or `protected` of a
-   name that is a value, or a `send` whose visibility the run picks
-   (`send(visibility, name)`), and `alias_method(new, old)` with names that
-   are values. */
+   (DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF below): `public`, `private` or
+   `protected` of a name that is a value, or a `send` whose visibility the
+   run picks (`send(visibility, name)`), `alias_method(new, old)` with
+   names that are values, and `singleton_class.define_method(name) {...}`
+   with a name that is one. */
 static int dedit_vis_values(Compiler *c, int v, int depth);
 int dedit_edit_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -8160,14 +8161,21 @@ int dedit_edit_call(Compiler *c, int id) {
   if (!cn) return 0;
   int kind = is_remove_method_name(cn) ? DEDIT_REMOVE : is_undef_method_name(cn) ? DEDIT_UNDEF
            : visibility_of_name(cn) > BVIS_MODULE_FUNCTION ? DEDIT_VIS : is_alias_method_name(cn) ? DEDIT_ALIAS
-           : sp_streq(cn, "send") || sp_streq(cn, "__send__") ? DEDIT_VIS : 0;
+           : is_define_method_name(cn) ? DEDIT_SDEF : sp_streq(cn, "send") || sp_streq(cn, "__send__") ? DEDIT_VIS : 0;
   if (!kind) return 0;
-  int recv = nt_ref(nt, id, "receiver");
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  if (kind == DEDIT_SDEF) {
+    /* (on the class's singleton class, `singleton_class` read on self, with a literal block for the body) */
+    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !is_singleton_class_name(nt_str(nt, recv, "name")) ||
+        nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
+      return 0;
+    recv = nt_ref(nt, recv, "receiver");
+  }
+  else if (blk >= 0) return 0;
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an < 1 || an > 64 || !av) return 0;
-  if (kind == DEDIT_ALIAS && an != 2) return 0;
+  if ((kind == DEDIT_ALIAS && an != 2) || (kind == DEDIT_SDEF && an != 1)) return 0;
   /* (a send: the visibility is its first argument, a value the run gives, and the name its second) */
   int send = kind == DEDIT_VIS && is_send_family(cn);
   if (send && an != 2) return 0;
@@ -8188,12 +8196,21 @@ int dedit_edit_call(Compiler *c, int id) {
   /* a name no literal of the program spells (an interpolation, a method's
      result): which methods it may take away is not known at compile time,
      and the undef is refused as master refuses it (a dynamic send's
-     reading of its name, an_send_name_is_computed) */
-  for (int i = send; i < an; i++) {
+     reading of its name, an_send_name_is_computed). A singleton method's
+     name is read where the code is written (dedit_sdef_unsupported). */
+  for (int i = send; i < an && kind != DEDIT_SDEF; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k != NK_SymbolNode && k != NK_StringNode && an_send_name_is_computed(c, av[i])) return 0;
   }
   return kind;
+}
+/* See codegen_call_arms.h. */
+int dedit_sdef_receiver(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || !is_singleton_class_name(nt_str(nt, id, "name"))) return 0;
+  const int *par = codegen_node_parents(c, id);
+  int p = par ? par[id] : -1;
+  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && dedit_edit_call(c, p) == DEDIT_SDEF;
 }
 /* Is call id a visibility edit by a send (`send(visibility, name)`)? */
 static int dedit_vis_send(Compiler *c, int id) {
@@ -8836,7 +8853,7 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
   if (!dedit_on(c)) return;
   /* (rm, the entry's kind: 0 an undef, which stops the lookup; 1 a remove, which takes the class's own method away;
      2 a visibility the run gave (vis: 1 public, 2 protected, 4 private), which stands as the class's own entry;
-     3 an alias, with the visibility its old method had (vis)) */
+     3 an alias, with the visibility its old method had (vis); 4 a singleton method of the class, sym its name) */
   buf_puts(b, "typedef struct { sp_int cls; sp_sym sym; int rm; int vis; } sp_dedit_ent;\n"
               "static sp_dedit_ent *sp_dedit_log;\n"
               "static sp_int sp_dedit_n, sp_dedit_cap;\n");
@@ -8849,7 +8866,7 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
   /* the newest entry for instance method name s on class k, or -1 */
   buf_puts(b, "static sp_int sp_dedit_last(sp_Class k, sp_sym s) {\n"
               "  for (sp_int i = sp_dedit_n - 1; i >= 0; i--)\n"
-              "    if (sp_dedit_log[i].cls == k.cls_id && sp_dedit_log[i].sym == s) return i;\n"
+              "    if (sp_dedit_log[i].cls == k.cls_id && sp_dedit_log[i].sym == s && sp_dedit_log[i].rm != 4) return i;\n"
               "  return -1;\n}\n");
   /* the log's answer for the name on k, with visibility mask: -1 where it
      changes nothing, 0 where an undef on k (or, inherit, on an ancestor
@@ -8949,6 +8966,12 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "    sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: remove_method of '%s' by a name the run gives, a method the program's code names where it cannot read the run's removes, is not supported yet (see docs/limitations.md)\", name));\n"
               "  sp_dedit_add(k, s, 1, cell, 0);\n}\n");
   if (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)) emit_dedit_runtime_vis(b);
+  /* a singleton method the run defines: one no code of the program reaches but by the log (dedit_sdef_unsupported) */
+  if (DEDIT_HAS(DEDIT_SDEF))
+    buf_puts(b, "static sp_RbVal sp_dedit_sdef(sp_Class k, const char *name) {\n"
+                "  sp_sym s = sp_sym_intern(name);\n"
+                "  sp_dedit_add(k, s, 4, -1, 1);\n"
+                "  return sp_box_sym(s);\n}\n");
 }
 
 /* What the program's code names, read once the code is written: the names
@@ -9282,6 +9305,19 @@ static int dedit_alias_unsupported(Compiler *c, const DeditSurvey *sv, const ANa
   dedit_names_free(&nw);
   return bad;
 }
+/* Would singleton-method edit u define a name the log cannot serve: one
+   that is not fresh (dedit_fresh_name), or that its argument may hold
+   past what dedit_trace reads, or in a program with a
+   singleton_method_added hook? */
+static int dedit_sdef_unsupported(Compiler *c, const DeditSurvey *sv, const ANameHash *known, int u) {
+  int an; const int *av = nt_call_args(c->nt, u, &an);
+  if (an != 1 || dedit_has_scope_named(c, "singleton_method_added", NULL)) return 1;
+  ANameHash nw; memset(&nw, 0, sizeof nw);
+  int bad = !dedit_trace(c, av[0], &nw, 0);
+  for (int i = 0; i < nw.n && !bad; i++) bad = !dedit_fresh_name(c, sv, known, nw.key[i]);
+  dedit_names_free(&nw);
+  return bad;
+}
 /* Refuse, as master does, each run-time undef the program reaches where a
    name it may give is a method the run's log cannot take away
    (dedit_unsupported). Its names are no computed ones (dedit_edit_call),
@@ -9290,8 +9326,9 @@ static int dedit_alias_unsupported(Compiler *c, const DeditSurvey *sv, const ANa
    A visibility edit is read as an undef is; one the log cannot serve is
    refused where master refused it (a send whose name is a value), and
    otherwise raises NotImplementedError where it runs (sp_dedit_supported),
-   as master compiled it. An alias is refused as master refuses it where
-   dedit_alias_unsupported says so. */
+   as master compiled it. An alias or a singleton method is refused as
+   master refuses it where dedit_alias_unsupported or
+   dedit_sdef_unsupported says so. */
 static void dedit_refuse_unsupported(Compiler *c, const DeditSurvey *sv) {
   const NodeTable *nt = c->nt;
   ANameHash names, known;
@@ -9330,6 +9367,7 @@ static void dedit_refuse_unsupported(Compiler *c, const DeditSurvey *sv) {
     const Scope *s = comp_scope_of(c, u);
     if (!s || s->class_id < 0) continue;
     if (kind == DEDIT_ALIAS) { if (dedit_alias_unsupported(c, sv, &known, u)) hit = u; continue; }
+    if (kind == DEDIT_SDEF) { if (dedit_sdef_unsupported(c, sv, &known, u)) hit = u; continue; }
     int rm = kind == DEDIT_REMOVE, bad = 0;
     if (rm && rm_any) { hit = u; break; }
     int mod = comp_class_is_module(c, &c->classes[s->class_id]);
@@ -9358,6 +9396,14 @@ static void dedit_refuse_unsupported(Compiler *c, const DeditSurvey *sv) {
   char msg[1024];
   if (kind == DEDIT_REMOVE) unsupported_feature(c, hit, cplan_remove_method_why());
   else if (kind == DEDIT_UNDEF) unsupported_feature(c, hit, cplan_undef_method_why());
+  else if (kind == DEDIT_SDEF) {
+    /* (master's refusal of the singleton class it is called on) */
+    int r = nt_ref(nt, hit, "receiver"), stop = 0, sv_ref = g_dedit_send_refusal;
+    g_dedit_send_refusal = r;
+    const char *why = cplan_feature_why(c, r, &stop, msg, sizeof msg);
+    g_dedit_send_refusal = sv_ref;
+    unsupported_feature(c, r, why ? why : "Object#singleton_class is not supported by AOT compilation");
+  }
   else {
     int sv_ref = g_dedit_send_refusal;
     g_dedit_send_refusal = hit;
@@ -9445,12 +9491,19 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
     buf_puts(b, "; ");
   }
   if (kind == DEDIT_ALIAS) buf_printf(b, "sp_dedit_alias(_dk%d, _dn%d_0, _dn%d_1); ", t, t, t);
+  else if (kind == DEDIT_SDEF) {
+    /* (the Symbol define_method answers; the block is the run's alone, which no code of the program reaches) */
+    buf_printf(b, "sp_RbVal _dr%d = sp_dedit_sdef(_dk%d, _dn%d_0); ", t, t, t);
+    if (rr.kind == RK_BOXED || rr.as_ty == TY_POLY) buf_printf(b, "_dr%d; })", t);
+    else if (rr.as_ty == TY_SYMBOL) buf_printf(b, "(sp_sym)_dr%d.v.i; })", t);
+    else buf_printf(b, "(void)_dr%d; 0; })", t);
+  }
   else if (send) buf_printf(b, "sp_dedit_vis(_dk%d, _dn%d_0, _dn%d_1); ", t, t, t);
   for (int i = 0; i < an && (kind == DEDIT_UNDEF || kind == DEDIT_REMOVE || (kind == DEDIT_VIS && !send)); i++) {
     if (kind == DEDIT_VIS) buf_printf(b, "sp_dedit_vis(_dk%d, \"%s\", _dn%d_%d); ", t, nt_str(nt, id, "name"), t, i);
     else buf_printf(b, "%s(_dk%d, _dn%d_%d); ", kind == DEDIT_REMOVE ? "sp_dedit_remove" : "sp_dedit_undef", t, t, i);
   }
-  buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
+  if (kind != DEDIT_SDEF) buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
   /* (the undef the code reaches: its names are checked once the code is written, dedit_refuse_unsupported) */
   int seen = 0;
   for (int i = 0; i < g_de.nundefs && !seen; i++) seen = g_de.undefs[i] == id;

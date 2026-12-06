@@ -899,6 +899,11 @@ the member:
   interpolations to the program's literals) is one the program's code never
   names and no method has. Either is refused where the program has a
   `method_added`, and a name no method has raises NameError.
+  `singleton_class.define_method(name) { ... }` of the same shape defines a
+  singleton method by a name the run gives, answering the Symbol, refused
+  unless every name it may give (read as an alias's new name is) is one the
+  program's code never names and no method or builtin has, or where the
+  program has a `singleton_method_added`; nothing in the program can call it.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

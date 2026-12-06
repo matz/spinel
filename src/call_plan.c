@@ -14176,6 +14176,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   /* an undef_method or remove_method a class method runs on self with a name the run gives: the run's edit log
      (dedit_edit_call) */
   if (hit >= 0 && (is_undef_method_name(name) || is_remove_method_name(name)) && dedit_edit_call(c, id)) hit = -1;
+  /* (and the singleton class a define_method by a run-time name defines on: dedit_sdef_receiver) */
+  if (hit >= 0 && is_singleton_class_name(name) && g_dedit_send_refusal != id && dedit_sdef_receiver(c, id)) hit = -1;
   /* a method-body `extend` / `self.extend` lowered via class-side link cells
      when its return value is unused and every early constant argument has a
      runtime presence guard */

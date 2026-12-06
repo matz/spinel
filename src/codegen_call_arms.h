@@ -232,9 +232,11 @@ int refl_md_dynamic_used(Compiler *c);
    the call (1 an undef, 2 a remove), whether the program has one, the run's side (the edit log and the
    method_defined? table's reader of it, written after sp_class_ancestors), and the call's code (0 where it is none
    of them) */
-enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS };
+enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };
 int dedit_edit_call(Compiler *c, int id);
 int dedit_edit_used(Compiler *c);
+/* is call id the `singleton_class` a define_method by a run-time name is called on (DEDIT_SDEF)? */
+int dedit_sdef_receiver(Compiler *c, int id);
 /* the call cplan_runtime_send_what asks as master did, ignoring the log's visibility edit (dedit_refuse_unsupported) */
 extern int g_dedit_send_refusal;
 const char *cplan_runtime_send_refused(Compiler *c, int id);   /* master's words for a send whose name is a value, or NULL */

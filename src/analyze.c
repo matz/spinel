@@ -5809,9 +5809,13 @@ static int ie_param_literals(Compiler *c, int blk, int cls) {
   return traced;
 }
 
+/* (a boxed receiver among them: objects of several classes handed to one
+   parameter. No one class is the proc's self there, so no literal is marked
+   to run on one (ie_param_literals marks for a class), and the site binds
+   the receiver at run time as a builtin's does) */
 static int ie_builtin_recv(Compiler *c, int recv) {
   TyKind t = infer_type(c, recv);
-  return t != TY_UNKNOWN && t != TY_POLY && t != TY_VOID && !ty_is_object(t);
+  return t != TY_UNKNOWN && t != TY_VOID && !ty_is_object(t);
 }
 
 static int ie_untraced_site(Compiler *c, int id) {

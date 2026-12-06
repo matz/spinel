@@ -10505,6 +10505,17 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
      quotient as the typed arm above does. It was converted to an Integer
      first, and 17.div(2.5) answered 8 where CRuby answers 6. A Bignum or a
      Rational divides as Numeric#div does (sp_int_div_poly). */
+  else if (sp_streq(name, "div") && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
+    /* `n.div(*args)` where a program's own `div` kept the splat whole (the
+       Integer arm of a send by a computed name): the array holds the one
+       divisor, or the call is CRuby's ArgumentError */
+    int ta = ++g_tmp, tr = ++g_tmp;
+    buf_printf(b, "({ sp_int _t%d = (%s); sp_PolyArray *_t%d = ", tr, r, ta);
+    emit_expr(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray_length(_t%d) == 1 ? ", ta, ta);
+    if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "sp_poly_div_m(sp_box_int(_t%d), sp_PolyArray_get(_t%d, 0)) : (sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld, expected 1)\", (long long)sp_PolyArray_length(_t%d))), sp_box_nil()); })", tr, ta, ta);
+    else buf_printf(b, "sp_int_div_poly(_t%d, sp_PolyArray_get(_t%d, 0)) : (sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld, expected 1)\", (long long)sp_PolyArray_length(_t%d))), 0); })", tr, ta, ta);
+  }
   else if (sp_streq(name, "div") && argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED) {
     /* the boxed slot promote gives the call holds a quotient past the word */
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "sp_poly_div_m(sp_box_int(%s), ", r);

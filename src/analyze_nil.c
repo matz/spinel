@@ -52,6 +52,7 @@
 #include "analyze_internal.h"
 #include "call_plan.h"
 #include "value_pos.h"
+#include "value_origin.h"
 
 /* a memo entry whose value is being computed */
 #define NF_BUSY 0xff
@@ -1032,18 +1033,6 @@ static void nf_elem_mark(NF *f, int slot_node, int why) {
   if (why) (void)nf_elem_slot_op(f, slot_node, NF_EL_HOLDS);
 }
 
-static void nf_elem_mark_back(NF *f, int v, int depth);
-
-/* One value position of a conditional or a sequence: the slots the Array there
-   is read out of, at the next level. A walk that gave up marks only the node it
-   stopped at. */
-typedef struct { NF *f; int depth; } NfBackArms;
-static int nf_back_arm(const VpLeaf *leaf, void *ud) {
-  NfBackArms *a = ud;
-  if (leaf->kind != VPK_NIL) nf_elem_mark_back(a->f, leaf->node, a->depth + 1);
-  return 0;
-}
-
 /* An Array is a reference: a nil stored through one name of it (`b = a;
    b << nil`, a parameter, a reader's value) lands where every other name
    reads it. Mark the slots the Array value v is read out of as stored
@@ -1052,34 +1041,43 @@ static int nf_back_arm(const VpLeaf *leaf, void *ud) {
    branch of a choice. A copy (dup, a filter, `+`) is another Array and
    stays unmarked. Only a store goes back: an Array that merely received
    one that holds nil (a parameter bound from it) marks no other caller's. */
-static void nf_elem_mark_back(NF *f, int v, int depth) {
+static VoAction nf_back_node(VoWalk *w, int v, int depth, void *ud) {
+  NF *f = ud;
   const NodeTable *nt = f->nt;
-  if (v < 0 || v >= nt->count || depth > 8) return;
   switch (nt_kind(nt, v)) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
   case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
-  case NK_AndNode: case NK_OrNode: {
-    NfBackArms a = { f, depth };
-    for_each_value_position(nt, v, VP_AND_LEFT | VPS_ALL, nf_back_arm, &a);
-    return;
-  }
+  case NK_AndNode: case NK_OrNode:
+    return VO_CONT;
   case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
   case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
     (void)nf_elem_slot_op(f, v, NF_EL_HOLDS | NF_EL_STORED);
-    nf_elem_mark_back(f, nt_ref(nt, v, "value"), depth + 1);
-    return;
+    return VO_CONT;
   case NK_CallNode: {
-    if (nf_elem_slot_op(f, v, NF_EL_HOLDS | NF_EL_STORED) >= 0) return;
+    if (nf_elem_slot_op(f, v, NF_EL_HOLDS | NF_EL_STORED) >= 0) return VO_STOP_0;
     int pmi = nf_plan(f, v, NULL, NULL);
     /* the depth is passed unchanged: a method body is a structure node (a
        StatementsNode, a BeginNode, parentheses), which costs the level */
-    if (pmi >= 0) { nf_elem_mark_back(f, f->c->scopes[pmi].body, depth); return; }
-    if (mutated_array(f->c, v) != v) nf_elem_mark_back(f, nt_ref(nt, v, "receiver"), depth + 1);
-    return;
+    if (pmi >= 0) { (void)vo_walk_node(w, f->c->scopes[pmi].body, depth); return VO_STOP_0; }
+    if (mutated_array(f->c, v) != v) (void)vo_walk_node(w, nt_ref(nt, v, "receiver"), depth + 1);
+    return VO_STOP_0;
   }
   default:
     (void)nf_elem_slot_op(f, v, NF_EL_HOLDS | NF_EL_STORED);
+    return VO_STOP_0;
   }
+}
+
+static void nf_elem_mark_back(NF *f, int v, int depth) {
+  if (depth > 8) return;
+  static const VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_WRITES,
+    .max_depth = 8,
+    .on_node = nf_back_node,
+  };
+  VoConfig c2 = cfg;
+  c2.max_depth = 8 - depth;
+  (void)vo_walk_run(f->c, &c2, v, f);
 }
 
 /* Mark back Array sources returned via `next expr` in block body n (not inside

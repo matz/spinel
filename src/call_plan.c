@@ -11960,7 +11960,7 @@ static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, i
     /* (nor on one that would run it through such a copy, made where a call on the class reaches it: no copy, no
        call) */
     { int hn = 0;
-      if (e >= 0 && cls_side && j != k && cmethod_needs_specialization(c, e, j, k, &hn)) continue; }
+      if (e >= 0 && cls_side && j != k && cmethod_needs_specialization_kept(c, e, j, k, &hn)) continue; }
     /* (a builtin class's objects, a reopening's: their methods are the builtin's, which the owner does not hold) */
     if (cplan_builtin_values_class(c, j)) return -1;
     if (n >= cap) return cap + 1;

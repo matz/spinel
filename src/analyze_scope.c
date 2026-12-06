@@ -11482,8 +11482,94 @@ static int cm_call_on_self(const NodeTable *nt, int id) {
    specialized for ci too, or its implicit-self chain stays bound to the base and
    the override is skipped (#1451). The depth cap bounds the walk and doubles as a
    cycle guard for mutually-recursive cmethods. */
+/* What cmethod_needs_specialization_kept keeps between its asks, while the
+   facts the answers read stand (the key: the stamps a class's selves are
+   kept under, bare_selves_of, and the node count). An asker that works out
+   every class method of a class in turn walked the whole group of methods
+   that call each other once per method, and the sibling walk below branched
+   at every bare call down to its depth cap on top: a cycle of K layers of
+   two methods cost 2^9 * K walks of all 2K methods. Kept are
+   - whether a method reaches a class-level @ivar (ivar, per scope) or an
+     override for a class (CMK_OVERRIDE): a walk that answers no settles
+     every method it visited, as each reaches no more than the root does,
+     and one that answers yes settles the methods on the path to the hit;
+   - a method's own part of the answer for a class (CMK_LOCAL) and the
+     whole of it at each depth of the sibling walk (CMK_NEED), bit 0 the
+     answer and bit 1 has_new.
+   A walk's visited set is per scope, so these stand only where a method is
+   always asked with the class it is defined on: an ask with another class
+   sets taint, and the asker drops everything and asks the plain way. */
+enum { CMK_OVERRIDE = 1, CMK_LOCAL = 2, CMK_NEED = 3 };
+static struct {
+  int on, taint;
+  struct CmkKey { Compiler *c; unsigned index, edit, shape, mixin, table; int nclasses, nscopes, nnodes; } key;
+  int8_t *ivar;
+  uint64_t *hk; int8_t *hv; int hn, hcap;
+  int *vis, nvis, viscap;
+} g_cmk;
+static uint64_t cmk_key(int tag, int mi, int ci, int depth) {
+  return ((uint64_t)tag << 62) | ((uint64_t)depth << 56) | ((uint64_t)ci << 28) | (uint64_t)mi;
+}
+static unsigned cmk_slot(uint64_t k) { return (unsigned)((k * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & (unsigned)(g_cmk.hcap - 1); }
+static int cmk_get(uint64_t k) {
+  if (!g_cmk.hcap) return -1;
+  for (unsigned j = cmk_slot(k); g_cmk.hk[j]; j = (j + 1) & (unsigned)(g_cmk.hcap - 1))
+    if (g_cmk.hk[j] == k) return g_cmk.hv[j];
+  return -1;
+}
+static void cmk_put(uint64_t k, int v) {
+  if (!g_cmk.on || g_cmk.taint) return;
+  if (2 * (g_cmk.hn + 1) > g_cmk.hcap) {
+    int oc = g_cmk.hcap, nc = oc ? 2 * oc : 256;
+    uint64_t *ok = g_cmk.hk, *nk = sp_xcalloc((size_t)nc, sizeof *nk);
+    int8_t *ov = g_cmk.hv, *nv = sp_xcalloc((size_t)nc, 1);
+    if (!nk || !nv) { free(nk); free(nv); return; }
+    g_cmk.hk = nk; g_cmk.hv = nv; g_cmk.hcap = nc;
+    for (int i = 0; i < oc; i++) {
+      if (!ok[i]) continue;
+      unsigned j = cmk_slot(ok[i]);
+      while (nk[j]) j = (j + 1) & (unsigned)(nc - 1);
+      nk[j] = ok[i]; nv[j] = ov[i];
+    }
+    free(ok); free(ov);
+  }
+  unsigned j = cmk_slot(k);
+  while (g_cmk.hk[j] && g_cmk.hk[j] != k) j = (j + 1) & (unsigned)(g_cmk.hcap - 1);
+  if (!g_cmk.hk[j]) { g_cmk.hk[j] = k; g_cmk.hn++; }
+  g_cmk.hv[j] = (int8_t)v;
+}
+static void cmk_visit(int mi) {
+  if (g_cmk.nvis >= g_cmk.viscap) {
+    int nc = g_cmk.viscap ? 2 * g_cmk.viscap : 64;
+    int *nv = sp_xrealloc(g_cmk.vis, sizeof *nv * (size_t)nc);
+    if (!nv) { g_cmk.taint = 1; return; }
+    g_cmk.vis = nv; g_cmk.viscap = nc;
+  }
+  g_cmk.vis[g_cmk.nvis++] = mi;
+}
+static void cmk_clear(Compiler *c) {
+  if (g_cmk.hcap) { memset(g_cmk.hk, 0, sizeof *g_cmk.hk * (size_t)g_cmk.hcap); g_cmk.hn = 0; }
+  free(g_cmk.ivar);
+  g_cmk.ivar = sp_xmalloc((size_t)c->nscopes + 1);
+  if (g_cmk.ivar) memset(g_cmk.ivar, -1, (size_t)c->nscopes + 1);
+}
+
+static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_cls, unsigned char *seen);
 static int cmethod_reaches_override_walk(Compiler *c, int mi, int ci, int def_cls,
                                          unsigned char *seen) {
+  if (!g_cmk.on) return cmethod_reaches_override_walk1(c, mi, ci, def_cls, seen);
+  if (mi < 0 || mi >= c->nscopes || seen[mi]) return 0;
+  if (c->scopes[mi].class_id != def_cls) { g_cmk.taint = 1; return 0; }
+  uint64_t key = cmk_key(CMK_OVERRIDE, mi, ci, 0);
+  int kept = cmk_get(key);
+  if (kept >= 0) return kept;
+  cmk_visit(mi);
+  int r = cmethod_reaches_override_walk1(c, mi, ci, def_cls, seen);
+  if (r) cmk_put(key, 1);
+  return r;
+}
+static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_cls,
+                                          unsigned char *seen) {
   /* A visited set, not a depth cap: the walk branches at every bare call,
      so a depth cap alone is exponential on a class-side DSL whose methods
      call each other (a Rails-shaped app spent 20+ minutes here). Reachability
@@ -11526,8 +11612,12 @@ static int cmethod_reaches_override_walk(Compiler *c, int mi, int ci, int def_cl
 static int cmethod_reaches_override(Compiler *c, int mi, int ci, int def_cls, int depth) {
   (void)depth;
   unsigned char *seen = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  int v0 = g_cmk.nvis;
   int r = seen ? cmethod_reaches_override_walk(c, mi, ci, def_cls, seen) : 0;
   free(seen);
+  if (g_cmk.on && seen && !r)
+    for (int i = v0; i < g_cmk.nvis; i++) cmk_put(cmk_key(CMK_OVERRIDE, g_cmk.vis[i], ci, 0), 0);
+  g_cmk.nvis = v0;
   return r;
 }
 
@@ -11551,7 +11641,18 @@ static int is_ivar_reflection_literal_call(const NodeTable *nt, int id) {
                    nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   return iv && iv[0] == '@' && iv[1] != '@';
 }
+static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, unsigned char *seen);
 static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, unsigned char *seen) {
+  if (!g_cmk.on) return cmethod_reaches_class_ivar_walk1(c, mi, def_cls, seen);
+  if (mi < 0 || mi >= c->nscopes || seen[mi]) return 0;
+  if (c->scopes[mi].class_id != def_cls || !g_cmk.ivar) { g_cmk.taint = 1; return 0; }
+  if (g_cmk.ivar[mi] >= 0) return g_cmk.ivar[mi];
+  cmk_visit(mi);
+  int r = cmethod_reaches_class_ivar_walk1(c, mi, def_cls, seen);
+  if (r && !g_cmk.taint) g_cmk.ivar[mi] = 1;
+  return r;
+}
+static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, unsigned char *seen) {
   if (mi < 0 || mi >= c->nscopes || seen[mi]) return 0;
   seen[mi] = 1;
   const NodeTable *nt = c->nt;
@@ -11604,8 +11705,12 @@ static int cmethod_reaches_class_ivar_walk(Compiler *c, int mi, int def_cls, uns
 static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth) {
   (void)depth;
   unsigned char *seen = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  int v0 = g_cmk.nvis;
   int r = seen ? cmethod_reaches_class_ivar_walk(c, mi, def_cls, seen) : 0;
   free(seen);
+  if (g_cmk.on && !g_cmk.taint && seen && !r)
+    for (int i = v0; i < g_cmk.nvis; i++) g_cmk.ivar[g_cmk.vis[i]] = 0;
+  g_cmk.nvis = v0;
   return r;
 }
 
@@ -11676,8 +11781,9 @@ static int cmethod_sends_to_own(Compiler *c, int mi, int ci, int def_cls) {
   }
   return 0;
 }
-static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_cls,
-                                          int *has_new, int depth) {
+/* (the method's own part of the answer: what its body and the methods it
+   reaches say, without the siblings' say) */
+static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
   const NodeTable *nt = c->nt;
   int need = 0;
   if (has_new) *has_new = 0;
@@ -11702,8 +11808,58 @@ static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_c
   if (!need && cmethod_reaches_class_ivar(c, mi, def_cls, 0)) need = 1;
   if (cmethod_reaches_override(c, mi, ci, def_cls, 0)) need = 1;
   if (!need && cmethod_sends_to_own(c, mi, ci, def_cls)) need = 1;
-  if (!need && cmethod_calls_specialized_sibling(c, mi, ci, def_cls, depth)) need = 1;
   return need;
+}
+static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_cls,
+                                          int *has_new, int depth) {
+  uint64_t own_key = 0, need_key = 0;
+  int kept = -1, hn = 0;
+  if (g_cmk.on) {
+    if (c->scopes[mi].class_id != def_cls) g_cmk.taint = 1;
+    else {
+      need_key = cmk_key(CMK_NEED, mi, ci, depth);
+      kept = cmk_get(need_key);
+      if (kept >= 0) { if (has_new) *has_new = (kept >> 1) & 1; return kept & 1; }
+      own_key = cmk_key(CMK_LOCAL, mi, ci, 0);
+      kept = cmk_get(own_key);
+    }
+  }
+  int need;
+  if (kept >= 0) { need = kept & 1; hn = (kept >> 1) & 1; }
+  else {
+    need = cmethod_needs_specialization_own(c, mi, ci, def_cls, &hn);
+    if (own_key) cmk_put(own_key, need | (hn << 1));
+  }
+  if (has_new) *has_new = hn;
+  if (!need && cmethod_calls_specialized_sibling(c, mi, ci, def_cls, depth)) need = 1;
+  if (need_key) cmk_put(need_key, need | (hn << 1));
+  return need;
+}
+/* The same answer for an asker that asks while the program stands still
+   (the call plan, of every class method of a class in turn), kept between
+   the asks: see g_cmk. */
+int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
+  if (g_cmk.on || comp_scope_moving() || mi < 0 || mi >= c->nscopes || ci < 0 || ci >= c->nclasses ||
+      c->nscopes >= (1 << 28) || c->nclasses >= (1 << 28)) {
+    /* (an ask from inside one, or one the keys have no room for: the plain way) */
+    int was = g_cmk.on;
+    g_cmk.on = 0;
+    int r = cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
+    g_cmk.on = was;
+    return r;
+  }
+  struct CmkKey key;
+  memset(&key, 0, sizeof key);
+  key.c = c; key.index = comp_scope_index_gen(); key.edit = c->scope_edit_gen; key.shape = comp_class_shape_gen();
+  key.mixin = c->mixin_gen; key.table = comp_table_gen; key.nclasses = c->nclasses; key.nscopes = c->nscopes;
+  key.nnodes = c->nt->count;
+  if (!g_cmk.ivar || memcmp(&key, &g_cmk.key, sizeof key) != 0) { cmk_clear(c); g_cmk.key = key; }
+  g_cmk.on = 1; g_cmk.taint = 0; g_cmk.nvis = 0;
+  int r = cmethod_needs_specialization_d(c, mi, ci, def_cls, has_new, 0);
+  g_cmk.on = 0;
+  if (!g_cmk.taint) return r;
+  cmk_clear(c);
+  return cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
 }
 
 /* Clone inherited cls method `mi` (defined on def_cls) as a ci-owned copy whose

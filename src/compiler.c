@@ -1260,6 +1260,8 @@ Scope *comp_scope_new(Compiler *c, const char *name, int def_node) {
   }
   Scope *s = &c->scopes[c->nscopes++];
   memset(s, 0, sizeof(*s));
+  s->idx = c->nscopes - 1;
+  comp_ver_grow(&comp_scope_ver, &comp_scope_ver_cap, c->nscopes);
   s->name = name ? sp_xstrdup(name) : NULL;
   { s->def_node = def_node; comp_touch_scope(s->idx); }
   { s->body = -1; comp_touch_scope(s->idx); }
@@ -1267,8 +1269,6 @@ Scope *comp_scope_new(Compiler *c, const char *name, int def_node) {
   s->rest_idx = -1;
   s->kwrest_idx = -1;
   *(TyKind *)&s->ret = TY_UNKNOWN;
-  s->idx = c->nscopes - 1;
-  comp_ver_grow(&comp_scope_ver, &comp_scope_ver_cap, c->nscopes);
   comp_touch_global_r(5);    /* a new scope is a change of the tables */
   scope_set_ret_noblock(s, TY_UNKNOWN);
   scope_set_ret_pin_guard(s, -1);

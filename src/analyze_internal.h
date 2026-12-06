@@ -986,8 +986,11 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the 
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
-int desugar_singleton_class_mixin(Compiler *c);
-int desugar_explicit_receiver_mixin(Compiler *c);
+int is_builtin_module_mixin_name(const char *leaf);
+const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_sclass);
+int toplevel_include_object_eligible(Compiler *c, int st);
+const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st);
+void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf);
 int desugar_table_loop_const_sets(Compiler *c);
 int desugar_table_loop_defines(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);

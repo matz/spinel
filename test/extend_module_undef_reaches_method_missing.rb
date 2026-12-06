@@ -17,3 +17,31 @@ end
 p L.hi
 p L.again
 p L.kept
+
+# A call made before the module's undef still runs the method; one after it
+# reaches the hook.
+module Later
+  def lo = :old
+end
+class E
+  extend Later
+  def self.method_missing(n, *a) = [:ehook, n]
+end
+p E.lo
+module Later
+  undef lo
+end
+p E.lo
+
+# An alias made before the undef keeps the method under its own name.
+module Aliased
+  def hi = :aliased
+  alias hey hi
+  undef hi
+end
+class F
+  extend Aliased
+  def self.method_missing(n, *a) = [:fhook, n]
+end
+p F.hey
+p F.hi

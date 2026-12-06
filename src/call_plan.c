@@ -10412,6 +10412,14 @@ static int cm_builtin_answers(Compiler *c, int ci, const char *name) {
   return builtin_self_method_known(name, cm_self_kind(c, ci)) || (ci >= 0 && elab_record_cmethod(c, ci, name)) ||
          (cn && builtin_class_id(cn) && (builtin_cmethod_known(cn, name) || builtin_super_cmethod_known(cn, name)));
 }
+/* See call_plan.h. */
+int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name) {
+  if (id < 0 || ci < 0 || ci >= c->nclasses || !name) return 0;
+  ElabMeet m;
+  const LrDef *ds[1];
+  elab_call_meet(c, id, ci, name, 1, 0, &m, ds, 1);
+  return m.at == ELAB_NO && m.d && m.d->kind == LR_UNDEF;
+}
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -10443,6 +10451,12 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   int top = (ci < 0 || recv < 0) && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0;
   int oc = top && ci < 0 ? comp_core_class(c, CORE_OBJECT) : -1;
   MethodLookup cl = { .def_class = -1 }, tl = { .def_class = -1 };   /* (ML_OBJECT: Object's method answers the call; ML_BUILTIN: the builtin's) */
+  /* (an undef the record finds in force on the class side where the call runs, an extended module's among them,
+     takes the name away though the tables keep a copy for the calls before it: cplan_cmethod_undef_at) */
+  if (cm && cplan_cmethod_undef_at(c, id, ci, name)) {
+    if (anon) *anon = cm_self_name(c, ci, self_text, cap) ? -1 : ci;
+    return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
+  }
   if ((!cm && !top) || (cm && (call_target(c, id, ci, name, CT_CMETHOD, &cl) >= 0 || cl.kind == ML_BUILTIN)) ||
       (top && (call_target(c, id, -1, name, CT_TOP, &tl) >= 0 || tl.kind == ML_OBJECT || tl.kind == ML_BUILTIN)))
     return CM_NONE;

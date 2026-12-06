@@ -1,3 +1,7 @@
 [:hook, :hi]
 :again
 :kept
+:old
+[:ehook, :lo]
+:aliased
+[:fhook, :hi]

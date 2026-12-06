@@ -1933,6 +1933,10 @@ int cplan_block_arg_builtin_binds(Compiler *c, int id);
    NoMethodError names that object, as the run time describes it (self_text
    empty). Pure. */
 typedef enum { CM_NONE, CM_NAMEERROR, CM_NOMETHOD, CM_NOMETHOD_SELF, CM_PRIVATE_SELF, CM_PROTECTED_SELF } CplanMissing;
+/* Does an undef stand on class ci's class side where call id runs, the version of name the call meets there
+   (elab_call_meet): an undef of a module ci extends, made after the extend, among them? The tables keep the
+   module's method for the calls before it. */
+int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name);
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 /* Does an undef of `name` on class cls's chain stop call id, an instance
    call on a cls receiver (comp_is_undeffed_in_chain), with no version entry

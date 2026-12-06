@@ -36863,8 +36863,11 @@ int desugar_missing_cmethod_calls(Compiler *c) {
        not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
        name is missing, and the rewrite is not undone, so the call waits for a later round) */
     MethodLookup ml; memset(&ml, 0, sizeof ml);
-    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
-        cmethod_chain_has_record_cmethod(c, k, nm)) continue;
+    /* (an undef in force where the call runs takes the name away, whatever copy the tables keep for the calls
+       before it: cplan_cmethod_undef_at) */
+    if (!cplan_cmethod_undef_at(c, id, k, nm) &&
+        (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
+         cmethod_chain_has_record_cmethod(c, k, nm))) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }

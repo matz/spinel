@@ -10769,15 +10769,6 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
        `include` of the same module had made, with the class object cast
        to an instance pointer (#4648). */
     if (src->class_id != mod_id || (src->is_cmethod && !src->is_module_function) || !src->name) continue;
-    /* (nor one the module undefines, no later def following the undef: the class side's lookup stops at the undef,
-       and the class's method_missing answers, register_undefs; unless an alias of the module's names it, which is
-       bound by the name and reaches the copy) */
-    if (comp_is_undeffed_in_chain(c, mod_id, src->name)) {
-      const ClassInfo *mc = &c->classes[mod_id];
-      int aliased = 0;
-      for (int i = 0; i < mc->naliases && !aliased; i++) aliased = sp_streq(mc->alias_old[i], src->name);
-      if (!aliased) continue;
-    }
     /* an accessor the singleton class declares itself (`class << self;
        attr_reader :x`) answers before any module the class extends; only a
        singleton prepend goes in front of it */

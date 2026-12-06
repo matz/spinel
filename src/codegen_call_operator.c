@@ -1459,6 +1459,16 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       return 1;
     }
     if (yes >= 0) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_printf(b, "), %d)", yes); return 1; }
+    if (kcls >= 0 && !ty_is_object(eff_rt) && eff_rt != TY_POLY &&
+        eff_rt != TY_CLASS && eff_rt != TY_EXCEPTION && eff_rt != TY_IO &&
+        eff_rt != TY_UNKNOWN && eff_rt != TY_VOID &&
+        !sp_streq(name, "instance_of?") && builtin_reopen_includes_module(c, kcls)) {
+      g_needs_class_machinery = 1;
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
+      buf_printf(b, "; sp_poly_is_a(_t%d, ((sp_Class){%d, NULL})); })", t, kcls);
+      return 1;
+    }
   }
 
   /* poly.is_a?(class_var) where the argument is a TY_CLASS typed expression.

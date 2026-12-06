@@ -2052,6 +2052,18 @@ end
 
 # --- test --------------------------------------------------------------------
 
+# The exit status of a test that skips itself (automake's and Meson's).
+SKIP_STATUS = 77
+
+# The line `spin test` prints for a skipped test. One line of output is
+# printed after the test name; more lines are printed below the skip line.
+def skip_line(t, out)
+  reason = out.chomp
+  return "skip #{t}" if reason == ""
+  return "skip #{t}\n#{reason}" if reason.include?("\n")
+  "skip #{t}: #{reason}"
+end
+
 def cmd_test(prj, files, regen, extra)
   tests = prj.tests
   spin_die("no test/*.rb files") if tests.empty?
@@ -2076,7 +2088,16 @@ def cmd_test(prj, files, regen, extra)
   if regen
     tests.each do |t|
       src = File.join(prj.root, "test", t)
-      system("ruby#{inc} #{src} > #{src}.expected 2>&1")
+      tmp = File.join(tdir, "#{t}.#{Process.pid}.regen")
+      ran = system("ruby#{inc} #{src} > #{tmp} 2>&1")
+      spin_die("cannot capture the output of test/#{t}: #{tmp} was not written") unless File.exist?(tmp)
+      out = File.read(tmp)
+      File.delete(tmp)
+      if !ran && $?.exitstatus == SKIP_STATUS
+        puts skip_line(t, out)
+        next
+      end
+      File.write(src + ".expected", out)
       puts "regen #{t}"
     end
     return
@@ -2138,6 +2159,7 @@ def cmd_test(prj, files, regen, extra)
   # Phase 2: run each binary and compare, serial and in order (execution is
   # milliseconds; only the compile above was worth parallelizing).
   fails = 0
+  skips = 0
   tests.each_index do |i|
     t = tests[i]
     bin = bins[i]
@@ -2155,6 +2177,11 @@ def cmd_test(prj, files, regen, extra)
       how = st ? " (exit status #{st})" : " (signal #{$?.termsig})"
     end
     actual = File.exist?(outf) ? File.read(outf) : ""
+    if !ran && $?.exitstatus == SKIP_STATUS
+      puts skip_line(t, actual)
+      skips += 1
+      next
+    end
     if File.exist?(exp)
       expected = File.read(exp)
     else
@@ -2176,8 +2203,10 @@ def cmd_test(prj, files, regen, extra)
       fails += 1
     end
   end
-  puts "#{tests.length - fails}/#{tests.length} passed"
+  counted = tests.length - skips
+  puts "#{counted - fails}/#{counted} passed" + (skips > 0 ? ", #{skips} skipped" : "")
   exit 1 if fails > 0
+  counted - fails
 end
 
 
@@ -2443,7 +2472,9 @@ def cmd_publish(root, repo_override, ref_override, direct)
   # hard test gate (R8): a package publishes with passing tests or not at all
   prj = Project.new(root)
   spin_die("publish requires tests: add test/*.rb (spin test)") if prj.tests.empty?
-  cmd_test(prj, [], false, "")   # exits non-zero on any failure
+  passed = cmd_test(prj, [], false, "")   # exits non-zero on any failure
+  # A run in which every test skips returns normally; a gate needs a pass.
+  spin_die("every test skipped: spin publish needs at least one passing test") if passed == 0
 
   # write the index entry
   index_refresh(false)

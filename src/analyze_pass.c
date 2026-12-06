@@ -5,6 +5,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "repr.h"
 #include "holder.h"
 #include "method_table_check.h"
@@ -16157,49 +16158,59 @@ static int widen_proc_params_poly(Compiler *c, int ref) {
 
 /* The proc literals a block argument's value can be: the literal itself,
    either arm of a conditional, the last statement of parentheses, or any
-   write to the local it reads. Up to `max` are stored in `out`; the count
-   found is returned (it may pass `max`). `depth` counts the writes followed,
-   which bounds a local assigned from itself. */
+   write to the local it reads. Up to `max` unique literals are stored in
+   `out`; the count found is returned. */
 typedef struct {
   Compiler *c;
   int *out;
-  int max, n, depth;
-} ProcArms;
-static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int depth);
-static int proc_arm(const VpLeaf *leaf, void *ud) {
-  ProcArms *a = ud;
-  if (leaf->kind == VPK_EXPR)
-    a->n += proc_literals_reaching(a->c, leaf->node, a->out + (a->n < a->max ? a->n : a->max),
-                                   a->n < a->max ? a->max - a->n : 0, a->depth + 1);
+  int max, n, multi;
+} ProcReachCtx;
+
+static int proc_reach_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)leaf; (void)depth; (void)ud;
   return 0;
 }
-static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int depth) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  if (ref < 0 || depth > 16) return 0;
+
+static VoAction proc_reach_node(VoWalk *w, int ref, int depth, void *ud) {
+  (void)w; (void)depth;
+  ProcReachCtx *p = ud;
+  const NodeTable *nt = p->c->nt;
   NodeKind k = nt_kind(nt, ref);
-  if (k == NK_LambdaNode || is_proc_create(c, ref)) {
-    if (max > 0) out[0] = ref;
-    return 1;
+  if (k == NK_LambdaNode || is_proc_create(p->c, ref)) {
+    for (int i = 0; i < p->n && i < p->max; i++) if (p->out[i] == ref) return VO_STOP_0;
+    if (p->n < p->max) p->out[p->n] = ref;
+    p->n++;
+    return VO_STOP_0;
   }
-  int n = 0;
-  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
-      k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_OrNode || k == NK_AndNode ||
-      k == NK_ParenthesesNode) {
-    ProcArms a = { c, out, max, 0, depth };
-    for_each_value_position(nt, ref, VPS_ALL, proc_arm, &a);
-    return a.n;
-  }
-  if (k == NK_LocalVariableReadNode) {
-    const char *vn = nt_str(nt, ref, "name");
-    Scope *sc = vn ? comp_scope_of(c, ref) : NULL;
-    if (!sc) return 0;
-    for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
-      n += proc_literals_reaching(c, nt_ref(nt, w, "value"), out + (n < max ? n : max), n < max ? max - n : 0, depth + 1);
+  if (k == NK_StatementsNode || k == NK_ElseNode) return VO_STOP_0;
+  NodeKind bk = nt_kind(nt, nt_paren_single(nt, ref));
+  if (bk == NK_IfNode || bk == NK_UnlessNode || bk == NK_CaseNode || bk == NK_CaseMatchNode ||
+      bk == NK_OrNode || bk == NK_AndNode || bk == NK_RescueModifierNode) {
+    p->multi = 1;
+  } else if (k == NK_LocalVariableReadNode && !p->multi) {
+    Scope *sc = comp_scope_of(p->c, ref);
+    const char *nm = nt_str(nt, ref, "name");
+    if (sc && nm) {
+      int si = (int)(sc - p->c->scopes), nw = 0;
+      for (int wi = comp_lvw_first_valued(p->c, si, nm); wi >= 0; wi = comp_lvw_next_valued(p->c, wi, si, nm)) {
+        if (nt_kind(nt, wi) == NK_LocalVariableWriteNode && ++nw >= 2) { p->multi = 1; break; }
+      }
     }
   }
-  return n;
+  return VO_CONT;
+}
+
+static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int *multi) {
+  ProcReachCtx ctx = { c, out, max, 0, 0 };
+  static const VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
+    .max_depth = 16,
+    .on_node = proc_reach_node,
+    .on_vp_special = proc_reach_vp_special,
+  };
+  (void)vo_walk_run(c, &cfg, ref, &ctx);
+  if (multi) *multi = ctx.multi;
+  return ctx.n;
 }
 
 /* `m(&pr)` where `pr` is one of several proc literals, chosen at run time
@@ -16210,9 +16221,9 @@ static int proc_literals_reaching(Compiler *c, int ref, int *out, int max, int d
    them to POLY, as for a proc that may be nil (the call site's own arm). */
 static int widen_reaching_literals_poly(Compiler *c, int bexpr) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int lits[16];
-  int nl = proc_literals_reaching(c, bexpr, lits, 16, 0);
-  if (nl < 2) return 0;
+  int lits[16], multi = 0;
+  int nl = proc_literals_reaching(c, bexpr, lits, 16, &multi);
+  if (nl == 0 || (nl < 2 && !multi)) return 0;
   if (nl > 16) nl = 16;
   int changed = 0;
   for (int i = 0; i < nl; i++) {

@@ -1,0 +1,4 @@
+[Math::DomainError, "Numerical argument is out of domain - \"isqrt\""]
+[Math::DomainError, "Numerical argument is out of domain - \"isqrt\""]
+[Math::DomainError, "Numerical argument is out of domain - \"isqrt\""]
+4294967296

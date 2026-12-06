@@ -6018,6 +6018,9 @@ sp_Bigint *sp_bigint_lcm(sp_Bigint *a, sp_Bigint *b) {
 
 /* Integer.sqrt for a Bignum argument: exact integer square root via mpz (#2420) */
 sp_Bigint *sp_bigint_isqrt(sp_Bigint *a) {
+  /* a negative one is CRuby's DomainError; mpz_sqrt asserted on it */
+  if (sp_bigint_sign(a) < 0)
+    sp_raise_cls("Math::DomainError", "Numerical argument is out of domain - \"isqrt\"");
   mpz_t r_t;
   mpz_init(sp_mpz_ctx, &r_t);
   mpz_sqrt(sp_mpz_ctx, &r_t, &a->mpz);

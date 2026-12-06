@@ -3049,7 +3049,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
            the oint, and as the String it is typed where it was held as the
            handle */
         if (voint) { oint_open(c, id, et, b); buf_printf(b, "_t%d", tv); oint_close(c, id, b); buf_puts(b, "; })"); }
-        else if (held_h) buf_printf(b, "sp_strbuf_read(_t%d); })", tv);
+        else if (held_h && !native_handle_wanted(c, id) && !repr_of(c, id).handle) buf_printf(b, "sp_strbuf_read(_t%d); })", tv);
         else buf_printf(b, "_t%d; })", tv);
         return 1;
       }

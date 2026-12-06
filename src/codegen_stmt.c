@@ -13561,7 +13561,7 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
       if (hconv) buf_printf(b, "%s(%s)", self->oret_h ? "sp_strface_h_bytes" : "sp_strbuf_read", rv);
       else if (self->oret_ty == TY_POLY) {
         if (oint_kind(self->retv_ty) && self->retv_o) buf_printf(b, "%s(%s)", oint_box(self->retv_ty), rv);
-        else emit_boxed_text(c, self->retv_ty, rv, b);
+        else emit_boxed_text_h(c, self->retv_ty, self->retv_h, rv, b);
       }
       else emit_unbox_text_h(c, self->oret_ty, self->oret_h, rv, b);
       buf_puts(b, "; { ");
@@ -17941,8 +17941,9 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       buf_printf(b, "cst_%s = ", cnm_l);
       if (cv_l->type == TY_POLY && valt != TY_POLY) emit_boxed_tmp_h(c, valt, tmpts_h ? tmpts_h[i] : 0, tmps[i], b);
       else if (ty_is_string(cv_l->type)) {
-        int sh = tmpts_h ? tmpts_h[i] : 0, dh = ch.r.handle;
-        buf_printf(b, "%s_t%d%s", str_face_conv_open(sh, dh), tmps[i], str_face_conv_close(sh, dh));
+        char ex[32]; snprintf(ex, sizeof ex, "_t%d", tmps[i]);
+        masgn_conv_h(c, id, cv_l->type, ch.r.handle, valt, tmpts_h ? tmpts_h[i] : 0,
+                     masgn_nil_el(c, els[i]) ? NULL : ex, b);
       }
       else buf_printf(b, "_t%d", tmps[i]);
       buf_puts(b, ";\n");
@@ -18183,8 +18184,9 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         masgn_conv_o(c, cvt, valt, masgn_nil_el(c, els[i]) ? NULL : ex, b);
       }
       else if (ty_is_string(cvt)) {
-        int sh = tmpts_h ? tmpts_h[i] : 0, dh = repr_cvar_is_handle(cvt);
-        buf_printf(b, "%s_t%d%s", str_face_conv_open(sh, dh), tmps[i], str_face_conv_close(sh, dh));
+        char ex[32]; snprintf(ex, sizeof ex, "_t%d", tmps[i]);
+        masgn_conv_h(c, id, cvt, repr_cvar_is_handle(cvt), valt, tmpts_h ? tmpts_h[i] : 0,
+                     masgn_nil_el(c, els[i]) ? NULL : ex, b);
       }
       else buf_printf(b, "_t%d", tmps[i]);
       buf_puts(b, ";\n");

@@ -31802,7 +31802,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     if (!ko && ob.p && sscanf(ob.p, "_t%d%n", &t, &n2) == 1 && !ob.p[n2] && op.p &&
         snprintf(rk, sizeof rk, ty[i] == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d)" : "SP_GC_ROOT(_t%d)", t) > 0 &&
         strstr(op.p, rk))
-      buf_puts(b, *lead ? "" : " ");
+      { buf_puts(b, *lead ? "" : " "); hstr = want_hstr; }
     else {
       t = ++g_tmp;
       /* (one representation: a String operand beside a later argument that

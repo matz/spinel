@@ -19,6 +19,7 @@
  */
 #include "node_table.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "implied_calls.h"
 #include "implicit_calls.h"
 #include "spinel_rev.h"
@@ -624,6 +625,7 @@ static void usage(void) {
     "  --dump-value-positions  Print the value positions of each method body and of\n"
     "              the program, and exit (debug)\n"
     "  --check-value-pos  Check the value-position iterator's limits and exit (debug)\n"
+    "  --check-value-origin  Check the value-origin memoization and DAG invariants and exit (debug)\n"
     "  --dump-implied-calls  Print the methods CRuby calls for each node of the program\n"
     "              that its text does not name, and exit (debug)\n"
     "  --method-table-check  Print the reads of the static method tables made outside\n"
@@ -641,6 +643,7 @@ static int table_mode_of(const char *a) {
   if (sp_streq(a, "--dump-value-positions")) return 2;
   if (sp_streq(a, "--dump-implied-calls")) return 5;
   if (sp_streq(a, "--dump-load-graph")) return g_dump_load_graph = 4;
+  if (sp_streq(a, "--check-value-origin")) return 6;
   return sp_streq(a, "--check-value-pos") ? 3 : 0;
 }
 
@@ -681,6 +684,7 @@ static int run_table_mode(const NodeTable *nt, int mode) {
   else if (mode == 2) value_pos_dump(nt, stdout);
   else if (mode == 3) return value_pos_check();
   else if (mode == 5) implied_calls_dump(nt, stdout);
+  else if (mode == 6) return value_origin_check();
   return 0;
 }
 

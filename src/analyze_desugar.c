@@ -13918,6 +13918,25 @@ static int lastline_setter_recv(Compiler *c, int id, int recv, const char *name)
     if (c->classes[k].c_name && sp_streq(c->classes[k].c_name, "StringIO")) return 1;
   return 0;
 }
+/* `$*` is ARGV: a read of it is the constant's read. */
+int desugar_argv_global(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, *parent = NULL;
+  NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, g) {
+    const char *gn = nt_str(nt, g, "name");
+    if (!gn || !sp_streq(gn, "$*")) continue;
+    if (!parent) parent = an_parent_map(nt);
+    if (!parent || parent[g] < 0) continue;
+    int mark = nt->count;
+    int r = fwd_new_node_like(nt, g, "ConstantReadNode");
+    nt_node_set_str(nt, r, "name", "ARGV");
+    nt_replace_child(nt, parent[g], g, r);
+    comp_stamp_scope_from(c, mark, g);
+    changed = 1;
+  }
+  free(parent);
+  return changed;
+}
 int desugar_gets_sets_lastline(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!lastline_reads(nt)) return 0;

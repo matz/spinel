@@ -327,10 +327,12 @@ int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv =
    the numeric classes, none of which takes a block (a builtin's Method
    hands its block on to them: desugar_builtin_method_obj), and insert, Array's and
    String's, which leaves it unused too (`__send__(n, *args, &b)` in a
-   method_missing hands one on). */
+   method_missing hands one on). String's and Symbol's start_with? and
+   end_with? leave it unused as well. */
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
     "pack", "at", "dig", "include?", "join", "delete!", "squeeze", "squeeze!", "bytesplice", "match?",
+    "start_with?", "end_with?",
     "fdiv", "quo", "div", "divmod", "modulo", "remainder",
     "insert", "to_s", "inspect", "digits", "to_r", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;

@@ -3495,7 +3495,7 @@ int static_isa_cond(Compiler *c, int pred) {
   if (!ty_is_object(rt) && rt != TY_BOOL && rt != TY_QUEUE && rt != TY_UNKNOWN &&
       (is_builtin_class_name(target_name) || is_builtin_module_name(target_name))) {
     NodeKind rnk = nt_kind(nt, recv);
-    if (rnk != NK_LocalVariableReadNode) return -1;
+    if (rnk != NK_LocalVariableReadNode && rnk != NK_InstanceVariableReadNode) return -1;
     /* An IO's handle kind (IO, File, a socket) is told at run time, so only
        a yes of is_a?/kind_of? holds for every handle (`io.is_a?(IO)`, the
        guard io/console's raw/noecho dispatch reads); File or a socket class,

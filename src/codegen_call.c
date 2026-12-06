@@ -9607,7 +9607,9 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
      with the splat, which no count's builtin reads, and raised NoMethodError
      for an Array. Not the key-list readers, which read the list themselves) */
   int uni = universal_object_method(name) || pred, lo = 0, hi = 2;
-  if (!uni && (ret != TY_POLY || poly_splat_keyed(name) || !builtin_name_arity_span(name, 0, &lo, &hi) || hi < 0 || hi > 2 || lo > hi))
+  /* (a boxed Array slot takes each count's Array answer as one:
+     `o.take(*a)` beside a class's own take answering an Array) */
+  if (!uni && ((ret != TY_POLY && ret != TY_POLY_ARRAY) || poly_splat_keyed(name) || !builtin_name_arity_span(name, 0, &lo, &hi) || hi < 0 || hi > 2 || lo > hi))
     return 0;
   if (argc == 2) {
     if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
@@ -9973,6 +9975,10 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
       !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0)) &&
         (ret == TY_POLY || comp_value_dropped(c, id))) &&
+      /* (an in-place mutator the analysis typed as the boxed Array it
+         answers, `v.map! { }` on an Array is_a? narrows out of a box: the
+         arm's answer is checked against it below) */
+      !(poly_block_mutator_name(name) && ret == TY_POLY_ARRAY) &&
       !(is_step_call(name) && ret == TY_POLY)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;

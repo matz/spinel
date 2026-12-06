@@ -44782,14 +44782,46 @@ static int ivr_new_like(Compiler *c, int like, const char *type) {
   nt_node_set_int(nt, n, "node_file", nt_int(nt, like, "node_file", 0));
   return n;
 }
+/* Is def d an instance method of a program class that no class value
+   answers by: written in a `class` body (not a module's, not a singleton
+   class's, not Object's, BasicObject's, Module's or Class's or a class
+   under Module), without a receiver? A Class value self never runs it:
+   `class Proxy; def instance_variable_defined?(n)` is no answer for
+   `Feature`'s own. */
+static int def_misses_class_value(Compiler *c, int d) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_ref(nt, d, "receiver") >= 0) return 0;
+  const int *par = comp_parent_map(c);
+  int p = par[d];
+  while (p >= 0 && !class_def_opens_frame(nt, p) && nt_kind(nt, p) != NK_SingletonClassNode) {
+    /* (a def inside a block or another def may land anywhere) */
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefNode || nt_is_block_kind(pk) || pk == NK_LambdaNode) return 0;
+    p = par[p];
+  }
+  if (p < 0 || nt_kind(nt, p) != NK_ClassNode) return 0;
+  int cp = nt_ref(nt, p, "constant_path"), sup = nt_ref(nt, p, "superclass");
+  const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  /* (a class under another than Object may be one whose instances are classes) */
+  if (sup >= 0 && !(nt_kind(nt, sup) == NK_ConstantReadNode && nt_str(nt, sup, "name") &&
+                    !sp_streq(nt_str(nt, sup, "name"), "Module") && !sp_streq(nt_str(nt, sup, "name"), "Class")))
+    return 0;
+  return cn && !sp_streq(cn, "Object") && !sp_streq(cn, "BasicObject") &&
+         !sp_streq(cn, "Module") && !sp_streq(cn, "Class");
+}
+/* (analyze_internal.h) */
+int an_defines_for_class_value(Compiler *c, const char *name) {
+  NT_FOREACH_KIND(c->nt, NK_DefNode, d)
+    if (nt_str(c->nt, d, "name") && sp_streq(nt_str(c->nt, d, "name"), name) && !def_misses_class_value(c, d)) return 1;
+  return 0;
+}
 static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int set = sp_streq(nm, "instance_variable_set"), has = sp_streq(nm, "instance_variable_defined?");
   if ((!set && !has && !sp_streq(nm, "instance_variable_get")) || nt_ref(nt, id, "block") >= 0) return;
   /* (a def of the program's of the name, `def self.instance_variable_get`
      among them: the call may be its) */
-  NT_FOREACH_KIND(nt, NK_DefNode, d)
-    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return;
+  if (an_defines_for_class_value(c, nm)) return;
   int ac; const int *av = nt_call_args(nt, id, &ac);
   if (!av || ac != (set ? 2 : 1) || nt_kind(nt, av[0]) != NK_SymbolNode) return;
   const char *iv0 = nt_str(nt, av[0], "value");

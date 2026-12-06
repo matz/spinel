@@ -16673,6 +16673,19 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
     return bang ? sp_poly_hash_replace(recv, r, 1) : r;
   }
   if (op == SP_PENUM_TO_H) {
+    /* Hash#to_h yields the key and the value as two values, where map
+       yields the pair as one: a one-parameter block takes the key */
+    if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
+      SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
+      sp_PolyArray *hp = sp_PolyArray_new(); SP_GC_ROOT(hp);
+      for (sp_int i = 0; i < sp_poly_length(recv); i++) {   /* the block may change it */
+        sp_RbVal k, v;
+        sp_poly_hash_pair(recv, i, &k, &v);
+        SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+        sp_PolyArray_push(hp, sp_penum_call2(blk, k, v));
+      }
+      return sp_poly_to_h_val(sp_box_obj(hp, SP_BUILTIN_POLY_ARRAY));
+    }
     sp_RbVal pairs = sp_poly_enum_proc(recv, SP_PENUM_MAP, blk);
     SP_GC_ROOT_RBVAL(pairs);
     return sp_poly_to_h_val(pairs);

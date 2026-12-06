@@ -1839,6 +1839,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
        reads, sp_poly_unbox_cls) */
     if (kr.kind == RK_PTR && ty_is_object(kr.as_ty)) buf_printf(b, "(%s *)%s.v.p", class_ctype(c, ty_object_class(kr.as_ty)), rv);
     else if (kr.kind == RK_BOXED) buf_puts(b, rv);
+    else if (kr.as_ty == TY_STRING && native_handle_wanted(c, x->id)) emit_unbox_text(c, kr.as_ty, rv, b);
     else emit_unbox_bytes_text(c, kr.as_ty, rv, b);
     buf_puts(b, "; })");
     return 1;
@@ -1851,7 +1852,9 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
                       mrk == NK_InstanceVariableReadNode);
   if (pure) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
-    emit_expr(c, mrecv, b); buf_puts(b, ")");
+    if (ty_is_string(repr_of(c, mrecv).as_ty) && native_handle_wanted(c, x->id)) emit_strbuf_handle_of(c, mrecv, b);
+    else emit_expr(c, mrecv, b);
+    buf_puts(b, ")");
     return 1;
   }
   /* An expression receiver (`Calc.new(3).method(:add)`) must not be

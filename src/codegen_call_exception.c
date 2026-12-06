@@ -120,17 +120,26 @@ static int emit_exception_object_accessor(Compiler *c, int id, int recv, const c
     buf_puts(&ob, ")");
     Repr rp = repr_of(c, id);
     TyKind slot = rp.kind == RK_BOXED ? TY_POLY : rp.as_ty;
+    int want_h = slot == TY_STRING && native_handle_wanted(c, id);
     TyKind omr = repr_method_ret_ty(&c->scopes[xom]);
     int omr_h = repr_method_ret_is_handle(&c->scopes[xom]);
     buf_printf(b, "({ sp_Exception *_t%d = ", xt);
     emit_coerce(c, recv, TY_EXCEPTION, CO_HOLD, "an exception accessor receiver", b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_exc_has_acc(_t%d, \"%s\") ? ", xt, xt, name);
+    if (want_h) buf_puts(b, "sp_strface_h_bytes(");
     emit_coerce_bytes_text(c, id, bop_native_result(op, TY_EXCEPTION), slot, CO_HOLD, ab.p,
                            "an exception accessor result", b);
+    if (want_h) buf_puts(b, ")");
     buf_puts(b, " : ");
     if (method_is_void(&c->scopes[xom])) buf_printf(b, "(%s, sp_box_nil())", ob.p);
-    else if (omr == TY_STRING && omr_h && slot == TY_STRING) buf_printf(b, "sp_strbuf_read(%s)", ob.p);
+    else if (omr == TY_STRING && omr_h && slot == TY_STRING)
+      buf_printf(b, want_h ? "%s" : "sp_strbuf_read(%s)", ob.p);
     else if (omr == TY_STRING && omr_h && slot == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", ob.p);
+    else if (want_h) {
+      buf_puts(b, "sp_strface_h_bytes(");
+      emit_coerce_bytes_text(c, id, omr, slot, CO_HOLD, ob.p, "an Object method result", b);
+      buf_puts(b, ")");
+    }
     else emit_coerce_bytes_text(c, id, omr, slot, CO_HOLD, ob.p, "an Object method result", b);
     buf_puts(b, "; })");
     free(ab.p); free(ob.p);

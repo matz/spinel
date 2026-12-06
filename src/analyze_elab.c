@@ -17574,6 +17574,22 @@ static void lr_mark_hook_cref(NodeTable *nt, int node, int hook_frame) {
     lr_mark_hook_cref(nt, ch, hook_frame);
 }
 
+static int lr_hook_super_live(Compiler *c, int mod, const char *hook, LoadPoint p) {
+  LoadRecord *r = c->lrec;
+  const LrClass *k = lr_class(r, mod);
+  if (k) {
+    for (int i = 0; i < k->nmix; i++) {
+      if (k->mix[i].kind != LR_EXTEND) continue;
+      if (k->mix[i].mod < 0) return 1;
+      if (elab_method_at(c, k->mix[i].mod, hook, 0, p, NULL) != ELAB_NO) return 1;
+    }
+  }
+  int tail[3] = { lr_core(r, CORE_MODULE), lr_core(r, CORE_OBJECT), lr_core(r, CORE_KERNEL) };
+  for (int i = 0; i < 3; i++)
+    if (tail[i] >= 0 && elab_method_at(c, tail[i], hook, 0, p, NULL) != ELAB_NO) return 1;
+  return 0;
+}
+
 static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   const LrDef *d = NULL;
@@ -17641,6 +17657,7 @@ static void lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Lo
   int wrap_splice = wrap_cand && acts == 1;
   int splice = param && (self_hook || sclass_hook) &&
                !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param, acts) &&
+               !(hb >= 0 && lr_node_has_super(nt, hb) && lr_hook_super_live(c, v->mod, v->name, p)) &&
                (body_splice || wrap_splice);
   if (!splice) {
     lr_mixin_emit_call(c, v, node, frame, recv, main_ext, main_inc, out);

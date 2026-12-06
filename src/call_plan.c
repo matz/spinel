@@ -13993,14 +13993,19 @@ static int body_extend_consts_ready(Compiler *c, int id) {
     if (!body_extend_const_ref_ready(c, av[i], 0)) return 0;
   return ac > 0;
 }
-/* undef_method's limit, as feature_limit words it; codegen refuses a run-time
-   undef in the same words where its names reach a method the run's log
-   cannot take away (dedit_refuse_unsupported) */
+/* undef_method's and remove_method's limits, as feature_limit words them;
+   codegen refuses a run-time undef or remove in the same words where its
+   names reach a method the run's log cannot take away
+   (dedit_refuse_unsupported) */
 static const char undef_method_why[] =
   "Module#undef_method is not supported by AOT compilation: methods are resolved "
   "statically and compiled to direct C calls, so there is no runtime method table to "
   "undefine an entry in (see docs/limitations.md)";
+static const char remove_method_why[] =
+  "Module#remove_method is supported as a statement of a class or module body; one in a "
+  "block, a method or on a class held in a value is not yet (see docs/limitations.md)";
 const char *cplan_undef_method_why(void) { return undef_method_why; }
+const char *cplan_remove_method_why(void) { return remove_method_why; }
 
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
@@ -14118,9 +14123,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
       "to a per-object method table, which direct C calls have no room for -- the same "
       "limit as define_singleton_method. Define methods in the class body instead "
       "(see docs/limitations.md)" },
-    { "remove_method",
-      "Module#remove_method is supported as a statement of a class or module body; one in a "
-      "block, a method or on a class held in a value is not yet (see docs/limitations.md)" },
+    { "remove_method", remove_method_why },
     { "undef_method", undef_method_why },
     { "set_trace_func",
       "set_trace_func is not supported by AOT compilation: it requires an interpreter "
@@ -14147,8 +14150,9 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     int rc = -1, rsg = 0;
     if (elab_body_call_version(c, id, &rc, &rsg) >= 0) hit = -1;
   }
-  /* an undef_method a class method runs on self with a name the run gives: the run's edit log (dedit_undef_call) */
-  if (hit >= 0 && is_undef_method_name(name) && dedit_undef_call(c, id)) hit = -1;
+  /* an undef_method or remove_method a class method runs on self with a name the run gives: the run's edit log
+     (dedit_edit_call) */
+  if (hit >= 0 && (is_undef_method_name(name) || is_remove_method_name(name)) && dedit_edit_call(c, id)) hit = -1;
   /* a method-body `extend` / `self.extend` lowered via class-side link cells
      when its return value is unused and every early constant argument has a
      runtime presence guard */

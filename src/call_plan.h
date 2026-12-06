@@ -1277,8 +1277,10 @@ CallPlan cplan_refuse(Compiler *c, int id);
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap);
-/* Module#undef_method's limit in feature_limit's words (codegen's refusal of a run-time undef says the same) */
+/* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a
+   run-time undef or remove says the same) */
 const char *cplan_undef_method_why(void);
+const char *cplan_remove_method_why(void);
 int cplan_record_sclass_early(Compiler *c, int id);
 
 /* The plan of the same call read in a context the node does not carry

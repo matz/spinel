@@ -866,6 +866,17 @@ the member:
   `remove_method`, `define_method` or `try`, or to `respond_to?` and its kin
   on a receiver that is not a plain variable, constant or self, or lists an
   object's methods (`methods`); the call returns nil, not the class.
+  `remove_method(name)` of the same shape (a module's method an `extend`
+  copies in too) removes the class's own method of the name: a call of it
+  reaches the method behind it, with the arguments it was given, or raises
+  NoMethodError where none is there, the reflective calls answer as the
+  class's methods now are, and a name the class has no method of (or one an
+  undef or a remove already took away) raises NameError. Besides the shapes
+  refused for the undef, it is refused where a method it may remove has a
+  method behind it that is not an instance method of a class whose objects
+  are references (a builtin's, a module's), takes other C types, another
+  visibility, optional, keyword or block arguments, or yields, or where the
+  program has a `method_removed`; the call returns nil, not the class.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

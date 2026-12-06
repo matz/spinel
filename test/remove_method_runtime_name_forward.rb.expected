@@ -1,0 +1,16 @@
+["...", "woofwoof", "yip woof"]
+["...", "......", "yip ..."]
+NoMethodError: undefined method 'speak' for an instance of Animal
+NoMethodError: undefined method 'speak' for an instance of Dog
+NoMethodError: super: no superclass method 'speak' for an instance of Puppy
+[false, true, true, false]
+NameError: method 'speak' not defined in Animal
+["animal", "dog", "dog"]
+method 'name' not defined in Puppy
+["animal", "animal", "animal"]
+["animal", "animal"]
+["animal", "animal"]
+["animal 1", "dog \"x\"", "animal "]
+["animal 1", "animal x"]
+dog: before
+NoMethodError: undefined method 'log' for an instance of Dog

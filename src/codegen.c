@@ -4215,8 +4215,8 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
         if (nm && sp_streq(nm, "name")) ans = 1;
-        /* an undef_method by a run-time name edits the class it is called on (dedit_undef_call) */
-        else if (dedit_undef_call(c, nid)) ans = 1;
+        /* an undef_method or remove_method by a run-time name edits the class it is called on (dedit_edit_call) */
+        else if (dedit_edit_call(c, nid)) ans = 1;
         /* a bare call to a class method that reads its receiving class
            hands it this one's */
         else if (nm) {
@@ -6147,6 +6147,12 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
 
 void emit_method_signature(Compiler *c, Scope *s, Buf *b) {
   method_signature(c, s, b, METHOD_ENTRY, NULL);
+}
+/* See codegen_internal.h. */
+void emit_method_entry_args(Compiler *c, Scope *s, Buf *args) {
+  Buf sig; memset(&sig, 0, sizeof sig);
+  method_signature(c, s, &sig, METHOD_ENTRY, args);
+  free(sig.p);
 }
 
 /* CS_SYNTH_* markers (mirror of analyze_scope.c). */
@@ -8231,7 +8237,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   size_t sig_end = b->len;
   buf_puts(b, " {\n");
   /* a run-time undef of the name, read once one has run (emit_dedit_entry) */
-  emit_dedit_entry(c, s, "self", b);
+  emit_dedit_entry(c, s, "self", 0, b);
   /* the program's own #inspect, #to_s or #message, where a pp prints
      through sp_pp_inspect (pp_prints_by_rt): it runs as outside a pp, so its p and inspect
      calls run that method, however it was reached (a Struct member's, an

@@ -12569,6 +12569,13 @@ int emit_delegate_undef_arm(Compiler *c, int id, int recv, int argc, const int *
   return done;
 }
 
+/* Is a display method class owner defines, run for an instance of class cid, a reopened Array's or Hash's for an
+   instance of the program's subclass of it? Such a method takes self boxed (infer_builtin_self), where any other
+   inherited one takes the instance as its ancestor's struct. */
+static int display_self_boxed(Compiler *c, int owner, int cid) {
+  return owner >= 0 && owner != cid && c->classes[cid].ary_root > 0 && class_is_builtin_class_reopen(c, owner) &&
+         infer_builtin_self(c, owner) == TY_POLY;
+}
 const char *obj_str_cname(Compiler *c, int site, int cid, int want_inspect) {
   if (cid < 0 || cid >= c->nclasses) return NULL;
   int defcls = cid;
@@ -12609,8 +12616,14 @@ int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char 
 
   Buf call = {0};
   buf_printf(&call, "%s(", obj_str_fn(c, site, cid, inspect));
-  if (mi >= 0 && owner != cid) buf_printf(&call, "(sp_%s *)", c->classes[owner].c_name);
-  buf_printf(&call, "%s%s)", self, obj_str_blockarg(c, site, cid, inspect));
+  if (mi >= 0 && display_self_boxed(c, owner, cid)) {
+    emit_boxed_text(c, self_ty, self, &call);
+    buf_printf(&call, "%s)", obj_str_blockarg(c, site, cid, inspect));
+  }
+  else {
+    if (mi >= 0 && owner != cid) buf_printf(&call, "(sp_%s *)", c->classes[owner].c_name);
+    buf_printf(&call, "%s%s)", self, obj_str_blockarg(c, site, cid, inspect));
+  }
   {
     int v = ++g_tmp;
     if (handle)
@@ -16265,7 +16278,7 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
       if (!class_has_obj_arm(c, k) || c->classes[k].is_native_class) continue;
       int def = -1;
       int mi = display_method_scope(c, -1, k, inspect, &def);
-      char self[160];
+      char self[480];
       /* (none on the class's chain: a reopened Object's, which CRuby's lookup
          reaches ahead of Kernel's, on the boxed object, as a call of it
          passes self) */
@@ -16280,6 +16293,15 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
       if (mi < 0 || !c->scopes[mi].reachable || def < 0) continue;
       if (comp_class_is_module(c, &c->classes[def])) def = k;
       snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
+      if (display_self_boxed(c, def, k)) {
+        /* (a reopened Array's or Hash's, for a subclass instance: self boxed as the class boxes) */
+        Buf sb = {0};
+        char obj[64];
+        snprintf(obj, sizeof obj, "((sp_%s *)p)", c->classes[k].c_name);
+        emit_boxed_text(c, ty_object(k), obj, &sb);
+        snprintf(self, sizeof self, "%s", sb.p ? sb.p : "");
+        free(sb.p);
+      }
       if (c->scopes[mi].yields) {
         int pf = scope_unspliced_fn(c, mi);
         if (pf < 0 || c->scopes[mi].nparams != 0) continue;

@@ -602,7 +602,7 @@ static void emit_obj_conv_call(Compiler *c, int op, int def, const char *conv, i
   buf_puts(b, ")");
 }
 
-static void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b) {
+void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b) {
   Buf r = {0, 0, 0};
   emit_expr(c, node, &r);
   int byv = repr_of(c, node).kind == RK_VOBJ;

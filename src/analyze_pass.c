@@ -6471,6 +6471,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           ot = comp_ary_kind(c, ty_object_class(ot));
           if (ot == TY_UNKNOWN) continue;
         }
+        /* an object answering #to_hash is the Hash it answers */
+        if (ty_is_object(ot) && !comp_ary_is_hash(c, ty_object_class(ot))) {
+          int hmi = cplan_implied_target(c, id, argv[0], ty_object_class(ot), "to_hash", CIT_TABLE, NULL);
+          if (hmi >= 0 && ty_is_hash((TyKind)c->scopes[hmi].ret)) ot = (TyKind)c->scopes[hmi].ret;
+          else if (hmi >= 0 && c->scopes[hmi].nrequired == 0 && c->scopes[hmi].rest_idx < 0) ot = TY_POLY;   /* a boxed answer */
+        }
         if (recv < 0 || (!ty_is_hash(ot) && ot != TY_POLY)) continue;
         /* `(f; h).replace(o)` replaces h's contents (store_recv_target) */
         recv = store_recv_target(c, recv);

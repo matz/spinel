@@ -6,6 +6,7 @@
    nothing and taken no temp) to leave it to the arms after the lookup in
    emit_hash_call. */
 
+#include "implicit_calls.h"
 #include "codegen_internal.h"
 #include "builtin_ops.h"
 #include "codegen_call_arms.h"
@@ -562,15 +563,28 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   /* an empty `{}` has no variant of its own: it is read as the receiver's */
   Buf eb; memset(&eb, 0, sizeof eb);
-  int same = repr_hash_is(repr_of(c, argv[0]), ty_hash_key(rt), ty_hash_val(rt));
-  int empty = !same && emit_empty_literal_as(c, argv[0], rt, &eb);
+  /* an object answering #to_hash converts through it, at the call's turn
+     (after the frozen check): the Hash it answers is the source */
+  TyKind cvk = TY_UNKNOWN;
+  int dyn = 0;
+  Buf cv; memset(&cv, 0, sizeof cv);
+  { TyKind a0 = repr_of(c, argv[0]).as_ty; int cdef = -1;
+    if (ty_is_object(a0) && !comp_ary_is_hash(c, ty_object_class(a0)) &&
+        (cvk = obj_container_conv(c, argv[0], a0, "to_hash", &cdef)) != TY_UNKNOWN)
+      emit_obj_container_conv(c, argv[0], cdef, "to_hash", &cv);
+    /* a #to_hash whose answer is boxed converts at run time, as a boxed source does */
+    else if (ty_is_object(a0) && !comp_ary_is_hash(c, ty_object_class(a0))) {
+      int hmi = cplan_implied_target(c, ic_operand_host(c, argv[0]), argv[0], ty_object_class(a0), "to_hash", CIT_TABLE, NULL);
+      dyn = hmi >= 0 && c->scopes[hmi].nrequired == 0 && c->scopes[hmi].rest_idx < 0; } }
+  int same = cvk != TY_UNKNOWN ? cvk == rt : repr_hash_is(repr_of(c, argv[0]), ty_hash_key(rt), ty_hash_val(rt));
+  int empty = !same && cvk == TY_UNKNOWN && emit_empty_literal_as(c, argv[0], rt, &eb);
   if (same || empty) {
     int trp = ++g_tmp, to = ++g_tmp;
     buf_printf(b, "({ %s _t%d = ", c_type_name(rt), trp); emit_expr(c, recv, b);
     buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", trp, trp, hash_box_cls(rt));   /* (#3001) */
     buf_printf(b, " SP_GC_ROOT(_t%d); %s _t%d = ", trp, c_type_name(rt), to);
-    if (empty) buf_puts(b, eb.p); else emit_expr(c, argv[0], b);
-    free(eb.p);
+    if (empty) buf_puts(b, eb.p); else if (cvk != TY_UNKNOWN) buf_puts(b, cv.p ? cv.p : "NULL"); else emit_expr(c, argv[0], b);
+    free(eb.p); free(cv.p);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%sHash_replace(_t%d, _t%d);", to, hn, trp, to);
     if (!keep_default) {
       buf_printf(b, " if (_t%d && _t%d) { sp_gc_wb((void *)_t%d); _t%d->default_v = _t%d->default_v;",
@@ -587,14 +601,18 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   }
   /* any Hash, or a boxed value, which sp_poly_hash_replace checks is one */
   TyKind ot = repr_of(c, argv[0]).as_ty;
-  if (rt == TY_POLY_POLY_HASH && (ty_is_hash(ot) || ot == TY_POLY)) {
+  if (rt == TY_POLY_POLY_HASH && (cvk != TY_UNKNOWN || dyn || ty_is_hash(ot) || ot == TY_POLY)) {
     int th = ++g_tmp;
     buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", th); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", th, th);
-    emit_boxed(c, argv[0], b);
+    if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
+    else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
+    else emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d); _t%d; })", keep_default, th);
+    free(cv.p);
     return 1;
   }
+  free(cv.p);
   return 0;
 }
 

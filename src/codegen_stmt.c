@@ -23274,7 +23274,9 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
              as CRuby checks them: a nil one was taken as nothing to do */
           int taR = ++g_tmp;
           buf_printf(b, "{ sp_String *_t%d = SP_STR_HDL(%s); const char *_t%d = ", tbR, srefR2.p, taR);
-          emit_expr_face(c, argv[0], TY_STRING, b);   /* (one representation: its bytes, whatever the face) */
+          /* (one representation: its bytes, whatever the face; an object converts through its #to_str) */
+          if (ty_is_object(repr_of(c, argv[0]).as_ty)) emit_str_expr(c, argv[0], b);
+          else emit_expr_face(c, argv[0], TY_STRING, b);
           buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); "
                         "sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)); }\n", tbR, tbR, tbR, taR);
           free(srefR2.p);

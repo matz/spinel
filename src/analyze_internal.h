@@ -1252,6 +1252,7 @@ int desugar_obj_range_via_a(Compiler *c);
 int desugar_dir_surface(Compiler *c);
 int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
+int desugar_called_visibility_block(Compiler *c);
 int desugar_implicit_send(Compiler *c);
 int desugar_public_send_recv(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c);

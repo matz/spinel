@@ -7325,6 +7325,71 @@ static int chain_mk_concat(Compiler *c, int a, int b) {
    terminal the sources support (#to_a, #each, #map, #next, ...). Reusing #to_a
    is what lets a Struct, a user Enumerable, or another enumerator be an operand:
    each already knows how to materialize itself. #2545 / #2548 / #2551 */
+/* Does the subtree n hold a bare visibility word (`public`, `private`, `protected`), and nothing that a lambda's body
+   reads differently from a block's: a return, next, break, redo, retry, yield, super or a write of a local? */
+static int cvb_scan(const NodeTable *nt, int n, int *word) {
+  if (n < 0) return 1;
+  switch (nt_kind(nt, n)) {
+    case NK_ReturnNode: case NK_NextNode: case NK_BreakNode: case NK_RedoNode: case NK_RetryNode: case NK_YieldNode:
+    case NK_SuperNode: case NK_ForwardingSuperNode: case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode:
+    case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode: case NK_LocalVariableTargetNode:
+    case NK_MultiWriteNode: case NK_DefNode: case NK_LambdaNode: case NK_BlockNode: case NK_ClassNode: case NK_ModuleNode:
+    case NK_SingletonClassNode:
+      return 0;
+    case NK_CallNode: {
+      const char *cn = nt_str(nt, n, "name");
+      int bare = cn && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 && visibility_of_name(cn) &&
+                 visibility_of_name(cn) != BVIS_MODULE_FUNCTION;
+      if (bare) { int an = 0; nt_call_args(nt, n, &an); if (an == 0) *word = 1; }
+      break;
+    }
+    default: break;
+  }
+  const SpNode *nd = &nt->nodes[n];
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    if (!cvb_scan(nt, nt_ref_at(nt, n, j), word)) return 0;
+  for (int j = 0; j < nd->na; j++)
+    for (int q = 0; q < nd->a[j].n; q++)
+      if (!cvb_scan(nt, nd->a[j].ids[q], word)) return 0;
+  return 1;
+}
+/* A class body's `-> { public }.call` or `proc { private }.call`: the lambda runs at once, so its visibility word sets
+   the body's default for the defs after it, as `tap { public }` does (a block in the body shares the body's frame; the
+   record places a lambda's body as a later one). Only a parameterless literal whose body holds a bare word and nothing
+   a block reads differently is rewritten, and only as a statement of the body. */
+int desugar_called_visibility_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  int n0 = nt->count;
+  for (int d = 0; d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    if (dk != NK_ClassNode && dk != NK_ModuleNode) continue;
+    int body = class_def_body(nt, d), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i];
+      if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_ref(nt, st, "arguments") >= 0) continue;
+      const char *cn = nt_str(nt, st, "name");
+      int r = nt_ref(nt, st, "receiver");
+      if (!cn || !sp_streq(cn, "call") || r < 0) continue;
+      int lam = -1, blk = -1;
+      if (nt_kind(nt, r) == NK_LambdaNode) lam = blk = r;
+      else if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") < 0 && nt_ref(nt, r, "arguments") < 0 &&
+               nt_str(nt, r, "name") && (sp_streq(nt_str(nt, r, "name"), "proc") || sp_streq(nt_str(nt, r, "name"), "lambda")) &&
+               nt_ref(nt, r, "block") >= 0 && nt_kind(nt, nt_ref(nt, r, "block")) == NK_BlockNode)
+        blk = nt_ref(nt, r, "block");
+      if (blk < 0 || nt_ref(nt, blk, "parameters") >= 0) continue;
+      int word = 0;
+      if (!cvb_scan(nt, nt_ref(nt, blk, "body"), &word) || !word) continue;
+      if (lam >= 0) nt_node_set_type(nt, lam, "BlockNode");
+      nt_node_set_str(nt, st, "name", "tap");
+      nt_node_set_ref(nt, st, "receiver", -1);
+      nt_node_set_ref(nt, st, "block", blk);
+      changed = 1;
+    }
+  }
+  return changed;
+}
 int desugar_enumerable_chain(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

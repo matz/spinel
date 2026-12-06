@@ -14514,6 +14514,65 @@ static void widen_boxed_arg_by_sources(Compiler *c, Scope *m, LocalVar *p, const
     for (int k = from; k < to; k++) widen_boxed_for_stored_arg(c, anode, argv[k], changed, any);
 }
 
+/* May the argument of a `replace` be a Hash that carries a default block:
+   a boxed value or a Hash of boxed values, the variants a default block
+   lives in, not one built without a block (hash_new_blockless)? */
+static int replace_arg_may_carry_dproc(Compiler *c, int arg) {
+  TyKind ot = infer_type(c, arg);
+  return (ot == TY_POLY || (ty_is_hash(ot) && ty_hash_val(ot) == TY_POLY)) && !hash_new_blockless(c, arg);
+}
+
+/* A `replace` through the boxed value `v` may store a Hash that carries a
+   default block, which only the general Hash holds through a box: the
+   Hashes among what v can be are the general one where they are built. A
+   typed Hash widens as an argument a store widens does (widen_arg_hash); a
+   local is followed through its writes, a conditional through its arms,
+   and a boxed parameter records it for its callers' binding
+   (boxed_dproc_store). Anything else holds no Hash this can see. Returns 1
+   on a change. */
+static int widen_boxed_hash_sources(Compiler *c, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  v = value_node_or_self(nt, v);
+  if (v < 0 || depth > 6 || g_infer_optimistic) return 0;
+  TyKind vt = infer_type(c, v);
+  if (ty_is_hash(vt)) return vt == TY_POLY_POLY_HASH ? 0 : widen_arg_hash(c, v);
+  if (vt != TY_POLY) return 0;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode)
+    return widen_boxed_hash_sources(c, nt_ref(nt, v, "value"), depth + 1);
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_OrNode || k == NK_AndNode ||
+      k == NK_BeginNode || k == NK_ParenthesesNode) {
+    int lv[16];
+    int n = value_leaves_ex(c, v, lv, 0, 16, VL_NIL), ch = 0;
+    for (int i = 0; i < n; i++) ch |= widen_boxed_hash_sources(c, lv[i], depth + 1);
+    return ch;
+  }
+  if (k != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = nm ? comp_scope_of(c, v) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->rbs_seeded || lv->is_block_param) return 0;
+  if (lv->is_param) {
+    if (lv->boxed_dproc_store) return 0;
+    lv->boxed_dproc_store = 1;
+    return 1;
+  }
+  int ch = 0, si = (int)(sc - c->scopes);
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    NodeKind wk = nt_kind(nt, w);
+    if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) continue;
+    int wl[16];
+    int n = value_leaves_ex(c, nt_ref(nt, w, "value"), wl, 0, 16, VL_NIL);
+    for (int i = 0; i < n; i++) {
+      /* (`x = m(x) ? x : y`: this slot's own) */
+      if (nt_kind(nt, wl[i]) == NK_LocalVariableReadNode && comp_scope_of(c, wl[i]) == sc &&
+          sp_streq(nt_str(nt, wl[i], "name"), nm)) continue;
+      ch |= widen_boxed_hash_sources(c, wl[i], depth + 1);
+    }
+  }
+  return ch;
+}
+
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -14853,6 +14912,10 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     if (p->type == TY_POLY && at == TY_POLY &&
         (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN))
       changed |= widen_hash_arg_for_store(c, anode, p->boxed_store_key, p->boxed_store_val);
+    /* a `replace` through it may store a default block: the caller's Hashes
+       are the general one */
+    if (p->type == TY_POLY && p->boxed_dproc_store && anode >= 0 && (ty_is_hash(at) || at == TY_POLY))
+      changed |= widen_boxed_hash_sources(c, anode, 0);
     if (merged == TY_PROC) {
       /* every call's proc: the parameter answers what any of them returns
          (each call overwriting it flipped the slot round after round) */
@@ -15036,8 +15099,7 @@ static int hash_method_replaces_self(Compiler *c, int mi, int hci, int depth) {
     int an = 0;
     const int *av = nt_call_args(nt, id, &an);
     if (!sp_streq(nm, "replace") || an != 1) continue;
-    TyKind ot = infer_type(c, av[0]);
-    hit = (ot == TY_POLY || (ty_is_hash(ot) && ty_hash_val(ot) == TY_POLY)) && !hash_new_blockless(c, av[0]);
+    hit = replace_arg_may_carry_dproc(c, av[0]);
   }
   free(ids);
   return hit;
@@ -18463,6 +18525,17 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       }
     }
     else if (rt == TY_POLY) {
+      /* Hash#replace through the box with a Hash that may carry a default
+         block: the Hashes the receiver can be are the general one, the only
+         variant that keeps the block stored through a box (a method the
+         program gives Hash of the name answers instead) */
+      if (recv >= 0 && name && sp_streq(name, "replace")) {
+        int ran = 0, hci = comp_core_class(c, CORE_HASH);
+        const int *rav = nt_call_args(nt, id, &ran);
+        if (ran == 1 && nt_ref(nt, id, "block") < 0 && (hci < 0 || call_target(c, id, hci, name, 0, NULL) < 0) &&
+            replace_arg_may_carry_dproc(c, rav[0]))
+          changed |= widen_boxed_hash_sources(c, recv, 0);
+      }
       /* poly receiver: the call may dispatch to any user method of this name,
          so bind every candidate's params (they would otherwise stay UNKNOWN
          and fail to compile). EXCEPT an operator whose every argument is a

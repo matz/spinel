@@ -334,6 +334,11 @@ typedef struct {
                        value an element write through this BOXED parameter
                        stores, unified as boxed_push_elem is: the evidence
                        the binding checks a caller's hash against. */
+  int boxed_dproc_store; /* (params, boxed) a `replace` through this BOXED
+                       parameter may store a Hash that carries a default
+                       block: the Hashes each caller hands it are the general
+                       Hash where they are built (widen_boxed_hash_sources),
+                       the one variant that holds the block through a box. */
   unsigned long long store_key_src, store_val_src; /* (params, containers)
                        bit j set: an element write through this parameter
                        stores the method's own positional parameter j as

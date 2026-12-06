@@ -20,7 +20,7 @@
 /* The bytes of a String to change: FrozenError for a frozen one. */
 static const char *fx_str_mut(sp_RbVal r, const char *name) {
   const char *s = sp_poly_recv_s_mut(r, name);
-  if (!sp_poly_is_strbuf(r)) {
+  if (!sp_rbval_is_string(r)) {
     sp_str_check_mutable(s);
     fx_gap(sp_sprintf("String#%s on a String of the runtime", name));
   }
@@ -128,7 +128,7 @@ static int fx_string_class(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   const char *s = argc ? sp_poly_arg_str_chk(argv[0]) : NULL;
   SP_GC_ROOT_STR(s);
   *out = sp_box_str_new(s ? sp_str_dup(s) : sp_str_empty_binary());
-  if (enc.tag != SP_TAG_NIL && sp_poly_is_strbuf(*out))
+  if (enc.tag != SP_TAG_NIL && sp_rbval_is_string(*out))
     sp_String_force_encoding((sp_String *)out->v.p, fx_str_enc_mode(enc));
   return 1;
 }
@@ -405,7 +405,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
        one: sp_poly_shl looks for a << of the program first, which a super
        from that method would call again. */
     if (FX_IS("<<")) {
-      if (!sp_poly_is_strbuf(r)) fx_str_mut(r, name);
+      if (!sp_rbval_is_string(r)) fx_str_mut(r, name);
       if (sp_String_is_frozen((sp_String *)r.v.p)) sp_raise_frozen_str(sp_String_cstr((sp_String *)r.v.p));
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
@@ -414,7 +414,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("force_encoding")) {
       /* a frozen String raises before a bad argument does, as in
          emit_strbuf_force_encoding_mode */
-      if (sp_poly_is_strbuf(r)) {
+      if (sp_rbval_is_string(r)) {
         sp_String *h = (sp_String *)r.v.p;
         sp_String_force_encoding(h, sp_String_is_frozen(h) ? -1 : sp_force_encoding_mode(a));
       }

@@ -6551,10 +6551,17 @@ static int lr_autoload_defines_name(Compiler *c, int recv, const char *nm) {
   for (int a = 0; a < c->nautoloads; a++) {
     if (c->autoloads[a].slot != slot || c->autoloads[a].file <= 0) continue;
     int file = c->autoloads[a].file;
+    const int *par = nt_parents((NodeTable *)nt);
     NT_FOREACH_KIND(nt, NK_DefNode, d) {
       if ((int)nt_int(nt, d, "node_file", -1) != file) continue;
       const char *dn = nt_str(nt, d, "name");
-      if (dn && sp_streq(dn, nm)) return 1;
+      if (!dn || !sp_streq(dn, nm)) continue;
+      if (nt_ref(nt, d, "receiver") >= 0) return 1;
+      for (int p = par ? par[d] : -1; p >= 0; p = par[p]) {
+        NodeKind pk = nt_kind(nt, p);
+        if (pk == NK_SingletonClassNode) return 1;
+        if (class_def_opens_frame(nt, p) || pk == NK_DefNode || pk == NK_ProgramNode) break;
+      }
     }
   }
   return 0;
@@ -6878,6 +6885,9 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       mix = 0; naming = 0;
     }
   }
+  int foreign_all = mix && ac > 0, foreign_ok = 0;
+  LrClass *mix_k0 = mix ? lr_class(x->r, cls) : NULL;
+  int mix0 = mix_k0 ? mix_k0->nmix : 0;
   for (int j = 0; j < ac; j++) {
     int i = mix ? ac - 1 - j : j;
     const char *an_ = vis_arg_name(nt, av[i]);
@@ -6937,7 +6947,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
                 ? cls : lr_class_ref_at(x->c, av[i], NULL);
       /* a class among the arguments: TypeError where the statement runs
          (codegen reads the mark), and no mixin, not of the modules beside it */
-      if (lr_mix_names_class(x->c, av, ac)) { nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
+      if (lr_mix_names_class(x->c, av, ac)) { foreign_all = 0; nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
       /* an argument whose lookup fails (a constant the program defines
          nowhere, or `Known::Thing` where Known holds no Thing): the
          statement raises NameError where it runs, before it mixes any in,
@@ -6959,6 +6969,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       if (fail >= 0) {
         int path = nt_kind(nt, fail) == NK_ConstantPathNode && nt_ref(nt, fail, "parent") >= 0;
         nt_node_set_int((NodeTable *)nt, node, path ? "mixin_undefined_path" : "mixin_undefined_const", path ? fail + 1 : 1);
+        foreign_all = 0;
         continue;
       }
       if (mod < 0 && mod != LR_LATER) opaque = LR_OPAQUE_DEFINES;
@@ -6967,9 +6978,10 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       if (mod >= 0 && !sg && lr_mix_kind(nt, node, nm, sg) == LR_INCLUDE && nt_int(nt, node, "guarded_include", 0) &&
           lr_mixes_in(x->c, cls, mod, 0)) {
         nt_node_set_int((NodeTable *)nt, node, "mixin_already", 1);
+        foreign_all = 0;
         continue;
       }
-      if (!k) continue;
+      if (!k) { foreign_all = 0; continue; }
       k->mix = lr_grow(k->mix, &k->cmix, k->nmix, sizeof *k->mix);
       x->r->hgen++;
       LrStmt f;
@@ -6981,15 +6993,14 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
                                      .unplaced = x->unplaced != 0, .may = may == LR_MAY_IN };
       lr_chain_invalidate(x->r, cls, elab_mix_on_singleton(kind));
       /* `K.include M` in another class's body or at the top level, on a
-         class of the program: a mixin the passes take as one of K's
-         bodies' (elab_all_bodies), so the statement itself does nothing
-         where it runs (lr_foreign_mixin) */
-      if (lr_foreign_mixin(x, node, &k->mix[k->nmix - 1], cls, fc, sg, nested))
-        nt_node_set_int((NodeTable *)nt, node, "mixin_by_record", 1);
+         class of the program: validate every operand before marking the call
+         `mixin_by_record` after the loop (lr_foreign_mixin). */
+      if (lr_foreign_mixin(x, node, &k->mix[k->nmix - 1], cls, fc, sg, nested)) foreign_ok = 1;
+      else foreign_all = 0;
       /* include, extend or prepend on the body's own class: the module's
          hook fires after it (elab_fire_after) */
       if (mod >= 0 && !nested && fs == LR_FS_NONE && !sg &&
-          ((cls == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) || nt_int(nt, node, "mixin_by_record", 0)))
+          cls == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))
         lr_mix_event(x, cls, node, av[i], mod, lr_mix_kind(nt, node, nm, sg));
       /* ...and of a module the record cannot name there, in a file the load
          order does not place (a require of a computed path may run any file
@@ -7002,6 +7013,16 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     else if (is_undef_method_name(nm) || is_remove_method_name(nm)) {
       if (is_remove_method_name(nm) && lr_remove_shadowed(x->c, node, nm, cls, sg)) opaque = LR_OPAQUE_DEFINES;   /* (a program method answers: it may do anything) */
       else lr_method(x, cls, sg, an_, node, is_undef_method_name(nm) ? LR_UNDEF : LR_REMOVE, *vs, may, NULL);
+    }
+  }
+  if (foreign_all && foreign_ok) {
+    nt_node_set_int((NodeTable *)nt, node, "mixin_by_record", 1);
+    if (!nested && fs == LR_FS_NONE && !sg &&
+        !(cls == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))) {
+      LrClass *fk = lr_class(x->r, cls);
+      for (int mi = mix0; fk && mi < fk->nmix; mi++)
+        if (fk->mix[mi].node == node && fk->mix[mi].mod >= 0)
+          lr_mix_event(x, cls, node, fk->mix[mi].ref, fk->mix[mi].mod, fk->mix[mi].kind);
     }
   }
   /* Statement-level explicit-receiver `K.attr_reader/writer/accessor :sym...`
@@ -7021,8 +7042,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     LoadPoint apt = elab_point_of(x->c, node);
     int has_hook = lr_sg_chain_find(x->c, cls, "method_added", apt, &aown, &aoc) == ELAB_YES ||
                    lr_sg_chain_find(x->c, cls, "singleton_method_added", apt, &aown, &aoc) == ELAB_YES;
-    if (is_prog_cls && ok_frame && all_syms && !has_hook &&
-        lr_sg_chain_find(x->c, cls, nm, apt, &aown, &aoc) != ELAB_YES) {
+    int core_mod = lr_core(x->r, CORE_MODULE), core_cls = lr_core(x->r, CORE_CLASS);
+    int core_ov = (core_mod >= 0 && elab_method_at(x->c, core_mod, nm, 0, apt, NULL) != ELAB_NO) ||
+                  (core_cls >= 0 && elab_method_at(x->c, core_cls, nm, 0, apt, NULL) != ELAB_NO);
+    if (is_prog_cls && ok_frame && all_syms && !has_hook && !core_ov &&
+        lr_sg_chain_find(x->c, cls, nm, apt, &aown, &aoc) == ELAB_NO) {
       int fbody = lr_frame_body(nt, fnode), fbn = 0;
       const int *fbb = fbody >= 0 ? nt_arr(nt, fbody, "body", &fbn) : NULL;
       for (int i = 0; i < fbn; i++)

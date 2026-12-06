@@ -10837,6 +10837,43 @@ static int extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, in
 }
 static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth);
 static int cmethod_copy_behind_extend(Compiler *c, int mi, int def_cls, int ci, const char *name);
+/* Retarget the singleton super-chain link leaving `old_name` so it leaves `new_name`. */
+static void cprep_chain_retarget(ClassInfo *cif, const char *old_name, const char *new_name) {
+  char key[320];
+  snprintf(key, sizeof key, "self.%s", old_name);
+  for (int kk = 0; kk < cif->nprep_chain; kk++)
+    if (sp_streq(cif->prep_from[kk], key)) {
+      free(cif->prep_from[kk]);
+      snprintf(key, sizeof key, "self.%s", new_name);
+      cif->prep_from[kk] = sp_xstrdup(key);
+      break;
+    }
+}
+/* Move an existing class-method copy `own` at `as_name` onto a shadow name so
+   a newer extend/prepend copy of `ms` can take `as_name` ahead of it. */
+static void extend_supersede_copy(Compiler *c, int ci, int mod_id, int ms, int own, const char *as_name,
+                                  int prepend, int *cells, int cell_owner, int *out_guard, int *out_behind) {
+  ClassInfo *cif = &c->classes[ci];
+  char shadow[256];
+  snprintf(shadow, sizeof shadow, "__inc %d %s", cif->prep_shadow_count++, as_name);
+  cprep_chain_retarget(cif, c->scopes[own].name, shadow);
+  int reached = scope_body_has_super(c, ms);
+  if (cells) {
+    *out_guard = prepend_cell(c, &cells[cell_owner]);
+    *out_behind = own;
+    reached = 1;
+  }
+  if (reached) comp_cprep_chain_add(cif, as_name, shadow);
+  for (int as = 0; prepend && as < c->nscopes; as++) {
+    Scope *ac = &c->scopes[as];
+    if (ac->class_id != mod_id || ac->is_cmethod || !ac->name || sp_streq(ac->name, as_name) ||
+        ac->def_node < 0 || nt_kind(c->nt, ac->def_node) != NK_DefNode ||
+        !sp_streq(nt_str(c->nt, ac->def_node, "name"), as_name) || !scope_body_has_super(c, as)) continue;
+    comp_cprep_chain_add(cif, ac->name, shadow);
+    reached = 1;
+  }
+  mixin_copies_rename(c, ci, own, shadow, SHADOW_INC, as_name, reached, 1);
+}
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int did_clone = 0;
@@ -10866,7 +10903,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       mixin_shadow_name(c, ci, src, hidden, sizeof hidden);
       specialize_cmethod_for(c, ms, hidden, mod_id, ci, 0, -1);
       int cp = comp_cmethod_in_class(c, ci, hidden);
-      if (cp >= 0) { c->scopes[cp].is_extend_copy = 1; made[ms] = cp + 1; }
+      if (cp >= 0) { c->scopes[cp].is_extend_copy = prepend ? 2 : 1; made[ms] = cp + 1; }
       c->scopes[ms].is_transplanted_source = 1;
       did_clone = 1;
       continue;
@@ -10917,14 +10954,34 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         ClassInfo *mm = &c->classes[mod_id];
         for (int ak = 0; ak < mm->naliases; ak++) {
           if ((mm->alias_sg && mm->alias_sg[ak]) || !mm->alias_new[ak] || !mm->alias_old[ak] ||
-              !sp_streq(mm->alias_old[ak], src->name) || comp_cmethod_in_class(c, ci, mm->alias_new[ak]) >= 0)
+              !sp_streq(mm->alias_old[ak], src->name))
             continue;
-          specialize_cmethod_for(c, ms, mm->alias_new[ak], mod_id, ci, 0, -1);
+          char aname[256];
+          snprintf(aname, sizeof aname, "%s", mm->alias_new[ak]);
+          int aown = comp_cmethod_in_class(c, ci, aname);
+          if (aown >= 0 && c->scopes[aown].is_extend_copy != 1) continue;
+          int aguard = 0, abehind_mi = -1;
+          if (aown >= 0) {
+            extend_supersede_copy(c, ci, mod_id, ms, aown, aname, 0, cells, cell_owner, &aguard, &abehind_mi);
+          } else if (cells) {
+            if (c->classes[ci].parent >= 0)
+              abehind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, aname, NULL);
+            if (abehind_mi < 0) abehind_mi = cmethod_super_behind(c, ci, aname, src->def_node, NULL);
+            if (abehind_mi >= 0) aguard = prepend_cell(c, &cells[cell_owner]);
+          }
           src = &c->scopes[ms];  /* realloc-safe */
           mm = &c->classes[mod_id];
           cif = &c->classes[ci];
-          int acp = comp_cmethod_in_class(c, ci, mm->alias_new[ak]);
-          if (acp >= 0) c->scopes[acp].is_extend_copy = 1;
+          specialize_cmethod_for(c, ms, aname, mod_id, ci, aguard, abehind_mi);
+          src = &c->scopes[ms];
+          mm = &c->classes[mod_id];
+          cif = &c->classes[ci];
+          int acp = comp_cmethod_in_class(c, ci, aname);
+          if (acp >= 0) {
+            c->scopes[acp].is_extend_copy = 1;
+            int av = comp_method_vis(mm, aname);
+            if (av != SP_VIS_PUBLIC) comp_cmethod_extend_vis_set(&c->classes[ci], aname, av);
+          }
         }
       }
       if (!mixin_reached_behind_own(c, ci, 1, own, ms)) continue;
@@ -10937,16 +10994,8 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         cif = &c->classes[ci];
         if (behind_mi >= 0) guard = prepend_cell(c, &cells[cell_owner]);
       }
-      char key[320];
       snprintf(behind, sizeof behind, "__inc %d %s", cif->prep_shadow_count++, src->name);
-      snprintf(key, sizeof key, "self.%s", c->scopes[anchor].name);
-      for (int kk = 0; kk < cif->nprep_chain; kk++)
-        if (sp_streq(cif->prep_from[kk], key)) {
-          free(cif->prep_from[kk]);
-          snprintf(key, sizeof key, "self.%s", behind);
-          cif->prep_from[kk] = sp_xstrdup(key);
-          break;
-        }
+      cprep_chain_retarget(cif, c->scopes[anchor].name, behind);
       comp_cprep_chain_add(cif, c->scopes[anchor].name, behind);
       /* aside while the copy takes the name, then back */
       own_name = c->scopes[own].name;
@@ -10959,42 +11008,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
          takes a shadow name, carrying its own super target with it, and a
          super in this module's copy reaches it, as include does (#3731).
          A prepended module supersedes the class's own method so. */
-      ClassInfo *cif = &c->classes[ci];
-      char shadow[256], key[320];
-      snprintf(shadow, sizeof shadow, "__inc %d %s", cif->prep_shadow_count++, src->name);
-      snprintf(key, sizeof key, "self.%s", c->scopes[own].name);
-      for (int kk = 0; kk < cif->nprep_chain; kk++)
-        if (sp_streq(cif->prep_from[kk], key)) {
-          free(cif->prep_from[kk]);
-          snprintf(key, sizeof key, "self.%s", shadow);
-          cif->prep_from[kk] = sp_xstrdup(key);
-          break;
-        }
-      int reached = scope_body_has_super(c, ms);
-      if (cells) {
-        /* the copy's own super reaches the method it stands in front of,
-           and so does a call until the prepend has run */
-        guard = prepend_cell(c, &cells[cell_owner]);
-        behind_mi = own;
-        reached = 1;
-      }
-      if (reached) comp_cprep_chain_add(cif, src->name, shadow);
-      /* an earlier body of the name an alias captured, renamed to the alias
-         (alias_capture_earlier_def: activesupport's `alias
-         unwrapped_html_escape html_escape` ahead of its redefinition),
-         supers into the same method */
-      for (int as = 0; prepend && as < c->nscopes; as++) {
-        Scope *ac = &c->scopes[as];
-        if (ac->class_id != mod_id || ac->is_cmethod || !ac->name || sp_streq(ac->name, src->name) ||
-            ac->def_node < 0 || nt_kind(c->nt, ac->def_node) != NK_DefNode ||
-            !sp_streq(nt_str(c->nt, ac->def_node, "name"), src->name) || !scope_body_has_super(c, as)) continue;
-        comp_cprep_chain_add(cif, ac->name, shadow);
-        reached = 1;
-      }
-      /* the earlier copy goes to the shadow name with its versions; nothing
-         can reach them now, but a call that meets the earlier module's
-         version before this extend runs (elab_version_met) */
-      mixin_copies_rename(c, ci, own, shadow, SHADOW_INC, src->name, reached, 1);
+      extend_supersede_copy(c, ci, mod_id, ms, own, src->name, prepend, cells, cell_owner, &guard, &behind_mi);
       src = &c->scopes[ms];
     }
     else if (!ver && !gver && cells && c->classes[ci].parent >= 0 &&

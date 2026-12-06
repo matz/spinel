@@ -932,6 +932,18 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_through_an_alias.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_through_an_alias.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_string_parameter_a_default_holds.rb [default] rc=1
+spinel: test/reject/class_macro_string_parameter_a_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_string_parameter_a_default_holds.rb [promote] rc=1
+spinel: test/reject/class_macro_string_parameter_a_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_string_parameter_a_keyword_default_holds.rb [default] rc=1
+spinel: test/reject/class_macro_string_parameter_a_keyword_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_string_parameter_a_keyword_default_holds.rb [promote] rc=1
+spinel: test/reject/class_macro_string_parameter_a_keyword_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
 spinel: 1 refusal, nothing written

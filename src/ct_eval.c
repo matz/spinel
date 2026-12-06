@@ -627,6 +627,7 @@ static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
 }
 
 static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *pv, int np, const char **kn, const CtVal *kv, int nk) {
+  int nfx0 = e->nfx;
   int ps = nt_ref(nt, def, "parameters"), rn = 0, on = 0, kw = 0, pn = 0, used = 0;
   const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
   const int *opt = ps >= 0 ? nt_arr(nt, ps, "optionals", &on) : NULL;
@@ -695,6 +696,15 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
   if (bname) {
     CtVal b; memset(&b, 0, sizeof b); b.mv = mv_nil();
     if (!ct_env_set(e, bname, b)) return 0;
+  }
+  /* (a String parameter a later default holds too, `holder = [s]`: one
+     object, which a fresh literal of its bytes would not be -- unpromoted) */
+  for (int i = e->nfx - 1; i >= nfx0; i--) {
+    CtFx *f = &e->fx[i];
+    if (f->k != CT_FX_LOCAL || f->val.k != CT_VALUE || f->val.mv.k != MV_STR || !ct_str_held(e, f->val.mv.s, f->name)) continue;
+    ct_fx_clear(f);
+    memmove(f, f + 1, sizeof *f * (size_t)(e->nfx - i - 1));
+    e->nfx--;
   }
   return kwrest || used == nk;
 }

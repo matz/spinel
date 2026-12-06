@@ -4021,11 +4021,15 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
     buf_printf(b, "(%s.tag == SP_TAG_BOOL && %s.v.b)", tmp, tmp);
   else if (sp_streq(cn, "FalseClass"))
     buf_printf(b, "(%s.tag == SP_TAG_BOOL && !%s.v.b)", tmp, tmp);
-  else if (sp_streq(cn, "Numeric"))
+  else if (sp_streq(cn, "Numeric")) {
     buf_printf(b, "(%s.tag == SP_TAG_INT || %s.tag == SP_TAG_FLT || %s.tag == SP_TAG_BIGINT || "
                   "(%s.tag == SP_TAG_OBJ && (%s.cls_id == SP_BUILTIN_RATIONAL || "
-                  "%s.cls_id == SP_BUILTIN_BIG_RATIONAL || %s.cls_id == SP_BUILTIN_COMPLEX)))",
+                  "%s.cls_id == SP_BUILTIN_BIG_RATIONAL || %s.cls_id == SP_BUILTIN_COMPLEX))",
                tmp, tmp, tmp, tmp, tmp, tmp, tmp);
+    /* (and a program's Numeric subclass, BigDecimal) */
+    emit_numeric_subclass_arms(c, tmp, 0, b);
+    buf_puts(b, ")");
+  }
   /* The value types below have a builtin cls_id but no entry in the class
      table, so the user-class arm at the end found nothing and emitted a
      constant false: `when Rational` simply never matched (#3959). */

@@ -46539,6 +46539,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_splat_to_a", desugar_splat_to_a(c));               /* [*h] -> [*h.to_a] (Hash, user #to_a) */
     ch |= AN_PASS("desugar_builtin_splat_forward", desugar_builtin_splat_forward(c));    /* @a.m(*args, &blk) on a builtin -> one fixed arity per args.size */
     ch |= AN_PASS("desugar_boxed_splat_arity_raise", desugar_boxed_splat_arity_raise(c));    /* a splat's count no arm takes, on a boxed receiver -> its class's raise */
+    ch |= AN_PASS("desugar_boxed_lazy_ignored_block", desugar_boxed_lazy_ignored_block(c));    /* t.lazy(&b) on a boxed t, b a Proc or nil -> t.lazy */
     ch |= AN_PASS("desugar_scrub_bang_block", desugar_scrub_bang_block(c));    /* s.scrub!(r) { } -> (t = s; t.replace(t.scrub(r) { })) */
     ch |= AN_PASS("desugar_match_block", desugar_match_block(c));    /* s.match(p) { |m| } -> (t = s.match(p)) && t.then { |m| } */
     ch |= AN_PASS("rewrite_time_maker_class_value", rewrite_time_maker_class_value(c));  /* klass.at(..) on a Class value -> Time's, or a Time subclass's */

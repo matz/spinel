@@ -24685,6 +24685,29 @@ int desugar_boxed_splat_arity_raise(Compiler *c) {
   }
   return changed;
 }
+/* `t.lazy(&b)` / `t.chain(&b)` on a boxed receiver, where the block is one
+   the call leaves unused (call_ignored_block_drops: a Proc or nil, no class
+   of the program answering the name): the call is the blockless one, whose
+   lazy pipeline or chain the stages after it are fused with. Left with the
+   block, `def lz(t, &b) = t.lazy(&b).to_a` raised NoMethodError, a block's
+   lazy being no pipeline's source. */
+int desugar_boxed_lazy_ignored_block(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  static const char *const names[] = { "lazy", "chain", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), an = 0;
+    (void)nt_call_args(nt, id, &an);
+    if (recv < 0 || blk < 0 || an != 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    if (infer_type(c, recv) != TY_POLY || !call_ignored_block_drops(c, id)) continue;
+    nt_subtree_blank(nt, blk);
+    nt_node_set_ref(nt, id, "block", -1);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

@@ -13,3 +13,12 @@
 :cls
 :none
 ["SOL", "OPT", "VAL"]
+"sib!"
+"sib!"
+"sib?"
+[1, nil, []]
+[2, nil, []]
+["a1", ["b2", "c"], "d3"]
+["a1", "b2", "c", "d3"]
+"rebound"
+"rebound"

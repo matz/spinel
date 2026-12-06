@@ -16103,7 +16103,8 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       mrt_open = !user_defines;
     }
     if (sp_streq(nm, "member?") && man == 1 &&
-        (ty_is_array(mrt) || ty_is_hash(mrt) || mrt == TY_RANGE || mrt_open)) {
+        (ty_is_array(mrt) || ty_is_hash(mrt) || mrt == TY_RANGE || mrt_open) &&
+        !an_builtin_reopen_answers(c, id, "member?", mrc, mrt, 0)) {
       nt_node_set_str(nt, id, "name", "include?");
       *changed = 1;
       return 1;

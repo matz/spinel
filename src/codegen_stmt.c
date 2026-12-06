@@ -314,6 +314,11 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* unresolved constant: emit the expression which will raise NameError */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
+  else if (t == TY_ENUMERATOR) {
+    /* an Enumerator's to_s is Object's (class name and address) */
+    buf_puts(b, "{ sp_Enumerator *_pe = ("); emit_expr(c, arg, b);
+    buf_puts(b, "); sp_puts_line(sp_enum_to_s(_pe)); }\n");
+  }
   else {
     if (!diagnose_eval_call(c, arg) && !diagnose_unsupported_call(c, arg))
       unsupported(c, arg, "puts argument");

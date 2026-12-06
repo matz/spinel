@@ -11528,11 +11528,12 @@ sp_RbVal sp_enum_first(sp_Enumerator *e) {
   return a->len > 0 ? a->data[0] : sp_box_nil();
 }
 
-/* to_s is Object's for an arithmetic sequence, the inspect text otherwise */
+/* an Enumerator's to_s is Object's: the class name and the address */
 const char *sp_enum_to_s(sp_Enumerator *e) {
-  if (e && e->is_aseq)
-    return sp_sprintf("#<Enumerator::ArithmeticSequence:0x%016llx>", (unsigned long long)(uintptr_t)e);
-  return sp_enum_inspect(e);
+  if (!e) return sp_enum_inspect(e);
+  const char *cn = e->is_aseq ? "Enumerator::ArithmeticSequence" : e->is_chain ? "Enumerator::Chain"
+                 : e->is_product ? "Enumerator::Product" : "Enumerator";
+  return sp_sprintf("#<%s:0x%016llx>", cn, (unsigned long long)(uintptr_t)e);
 }
 
 const char *sp_enum_inspect(sp_Enumerator *e) {

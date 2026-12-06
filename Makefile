@@ -3028,6 +3028,19 @@ BOXED_CLASS_AREF_LIMIT ?= 2.5
 # bodies per append), 2.00x with a name's answer kept for the run
 # of the pass (mrr_callee_assigns). Each compile runs under a CPU-time limit.
 MUTATOR_ARG_METHODS_LIMIT ?= 2.6
+# N classes under one base with class methods named like Enumerable's, a
+# lookup answering any of them as a Class value, and N methods calling
+# select, find and count with a block on a boxed value that may hold one
+# (test/scale/boxed_class_enum_calls.sh), compiled to C at N=80 and N=160:
+# desugar_builtin_enum_calls' counted work. Each call it split into a
+# Module arm and the builtin's copy added nodes and moved the block, and
+# the next call's question whether its receiver may hold such a Class value
+# (poly_recv_cmethod_answers) built the receiver walk's indexes for the
+# whole program again: 3.75x at 2x the classes and methods; 2.22x with the
+# calls yet to come all asked at the first ask after a rewrite. What is
+# left above 2x is each call's pass over the classes for its arms. The
+# limit sits between them.
+BOXED_CLASS_ENUM_CALLS_LIMIT ?= 2.8
 # N classes, each with a class method making ten calls through other
 # classes' constants, in a program that requires the ffi package and has a
 # module extending FFI::Library (test/scale/ffi_library_calls.sh), compiled
@@ -3212,6 +3225,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen boxed_class_aref 100 ba1.rb; gen boxed_class_aref 200 ba2.rb; \
 	baa=$$(sws cg_methods -c -o "$$tmp/ba1.c" "$$tmp/ba1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	bab=$$(sws cg_methods -c -o "$$tmp/ba2.c" "$$tmp/ba2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen boxed_class_enum_calls 80 be1.rb; gen boxed_class_enum_calls 160 be2.rb; \
+	bea=$$(sws desugar_builtin_enum_calls -c -o "$$tmp/be1.c" "$$tmp/be1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	beb=$$(sws desugar_builtin_enum_calls -c -o "$$tmp/be2.c" "$$tmp/be2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
 	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
 	else \
@@ -3242,7 +3258,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bea" ] || [ -z "$$beb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	awk -v a="$$ha" -v b="$$hb" 'BEGIN { r = b / a; \
 	  printf "scale-test: boxed Hash store work at 2x the methods is %.2fx (limit 2.20)\n", r; exit (r > 2.20) }' || \
@@ -3346,6 +3362,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$maa" -v b="$$mab" -v lim="$(MUTATOR_ARG_METHODS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: mutator receiver rebind work at 2x the classes of one body is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_mutator_recv_rebind asked every method of a name again at each call of the name: see mrr_callee_assigns)"; exit 1; }; \
+	awk -v a="$$bea" -v b="$$beb" -v lim="$(BOXED_CLASS_ENUM_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: boxed Enumerable call split work at 2x the classes and call sites is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_builtin_enum_calls asked whether a boxed receiver holds a Class value between its rewrites, each ask building the receiver walk's indexes again: see poly_recv_cmethod_answers)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \

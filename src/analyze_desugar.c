@@ -25268,6 +25268,17 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
   int *calls = ncalls > 0 ? sp_xmalloc(sizeof(int) * (size_t)ncalls) : NULL;
   if (ncalls > 0) memcpy(calls, cids, sizeof(int) * (size_t)ncalls);
   MtabMark mt_pass = mtab_mark(c);
+  /* What poly_recv_cmethod_answers says of the boxed receivers' calls the
+     loop has yet to reach, asked of them all at the first ask that follows
+     an edit of the table (cm_ver: its version when the pass began). The
+     answer reads the receiver walk's indexes and memo, which are the whole
+     program's, and a rewrite (new nodes, a block moved to another call)
+     leaves them to be built again: asked one by one between the rewrites,
+     each rewritten call cost one build of them. Listed in node order with
+     the name asked; the loop reads them in step (cm_at). */
+  struct { int id; int ans; char *qn; } *cm = NULL;
+  int ncm = 0, ccm = 0, cm_at = 0, cm_asked = 0;
+  unsigned cm_ver = nt->version;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (id >= n0) break;
@@ -25534,9 +25545,39 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        poly dispatch's class arm. Rewritten, `klass.find(id)` walked the
        class's #each (NoMethodError) or was refused. Any other value it holds
        takes the builtin's copy, behind a Module test (cls_arm, below). */
-    else if (rt == TY_POLY && poly_recv_cmethod_answers(c, id, nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name))
-      ok = cls_arm = 1;
-    else if (rt == TY_POLY) ok = 1;   /* a class of its own definition is dispatched below */
+    else if (rt == TY_POLY) {
+      const char *cq = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name;
+      if (!cm_asked && nt->version != cm_ver) {
+        cm_asked = 1;
+        for (int q2 = q + 1; q2 < ncalls && calls[q2] < n0; q2++) {
+          int id2 = calls[q2];
+          if (nt_kind(nt, id2) != NK_CallNode || (chained && chained[id2])) continue;
+          int r2 = nt_ref(nt, id2, "receiver");
+          const char *n2 = nt_str(nt, id2, "name");
+          if (r2 < 0 || !n2) continue;
+          if (builtin_enum_name_index(n2) < 0 && !lower_row_nt(nt, id2, LR_INDEX_BLOCK) && !lower_row_nt(nt, id2, LR_WITH_OBJECT)) continue;
+          if (nt_int(nt, id2, "enum_range_own", 0) || nt_int(nt, id2, "enum_os_own", 0) || nt_int(nt, id2, "enum_cls_own", 0)) continue;
+          if (infer_type(c, r2) != TY_POLY) continue;
+          const char *q2n = nt_str(nt, id2, "orig_name") ? nt_str(nt, id2, "orig_name") : n2;
+          mtab_pop(c, mt_pass);
+          mtab_push_in(c, id2);
+          SP_VEC_ENSURE(cm, ccm, ncm + 1, 64);
+          cm[ncm].id = id2;
+          cm[ncm].qn = sp_xstrdup(q2n);
+          cm[ncm].ans = poly_recv_cmethod_answers(c, id2, q2n);
+          ncm++;
+        }
+        mtab_pop(c, mt_pass);
+        mtab_push_in(c, id);
+      }
+      while (cm_at < ncm && cm[cm_at].id < id) cm_at++;
+      /* (a call the loop renamed since asks under its name now) */
+      int ans = cm_at < ncm && cm[cm_at].id == id && cq && sp_streq(cm[cm_at].qn, cq) ? cm[cm_at].ans
+                                                                                   : poly_recv_cmethod_answers(c, id, cq);
+      ok = 1;
+      if (ans) cls_arm = 1;
+    }
+    /* (any other boxed receiver: a class of its own definition is dispatched below) */
     if (!ok) continue;
     /* after the fixpoint (an_phase_enum_late) only a block the program
        wrote, or none: one given by `&` (`&blk`, or `&:m`, which the parser
@@ -25920,6 +25961,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     changed = 1;
   }
   mtab_pop(c, mt_pass);
+  for (int i = 0; i < ncm; i++) free(cm[i].qn);
+  free(cm);
   free(calls);
   free(chained); free(in_default); free(defcls);
   return changed;
@@ -25935,7 +25978,9 @@ int desugar_builtin_enum_calls(Compiler *c) {
   c->an.vsite_hold_ready = 0;
   c->an.pivs_hold = 1;
   c->an.pivs_hold_ready = 0;
+  unsigned long long work = nt_work_now();
   int changed = desugar_builtin_enum_calls_held(c);
+  nt_work_step("desugar_builtin_enum_calls", work);
   c->an.vsite_hold = hold;
   c->an.vsite_hold_ready = 0;
   c->an.pivs_hold = phold;

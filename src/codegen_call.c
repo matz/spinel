@@ -1994,7 +1994,6 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     { int si = poly_key_reopen(c, CORE_STRING, pick_name);
       if (si >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STRBUF) ? %d : ", tv, tv, si); } }
   }
-  buf_printf(b, "(_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id", tv, tv);
   /* an Integer or Float whose own reopening (if any) lacks the name takes
      the Numeric reopening's arm (the plan's no-site asks: the key picks
      among the arms the dispatch emits, one per reopening that has the
@@ -2007,6 +2006,25 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
      with its own, as CRuby's do -- Float#infinite? is 1 for Infinity, where
      Numeric's answered nil once a subclass of Numeric loaded the file) */
   if (nmi >= 0 && nmm >= 0 && numeric_rb_method(c, nmm)) nmi = -1;
+  /* A boxed Rational or Complex is a Numeric too, an OBJ box naming the
+     builtin: the Numeric reopening's arm, which takes self boxed, answers
+     it where neither the builtin class nor a reopening of it has the name,
+     nor undefines it (Complex#positive?) */
+  if (nmi >= 0 && pick_name) {
+    static const struct { const char *cls; const char *ids[3]; } nb[] = {
+      { "Rational", { "SP_BUILTIN_RATIONAL", "SP_BUILTIN_BIG_RATIONAL", NULL } },
+      { "Complex", { "SP_BUILTIN_COMPLEX", NULL, NULL } } };
+    for (unsigned i = 0; i < sizeof nb / sizeof nb[0]; i++) {
+      if (builtin_method_known(nb[i].cls, pick_name) || core_method_undefined(nb[i].cls, pick_name)) continue;
+      int rk = comp_builtin_class_named(c, nb[i].cls);
+      if (rk >= 0 && rk != nmi && call_target(c, -1, rk, pick_name, CT_METHODS, NULL) != nmm) continue;
+      opened++;
+      buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (", tv);
+      for (int q = 0; nb[i].ids[q]; q++) buf_printf(b, "%s_t%d.cls_id == %s", q ? " || " : "", tv, nb[i].ids[q]);
+      buf_printf(b, ")) ? %d : ", nmi);
+    }
+  }
+  buf_printf(b, "(_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id", tv, tv);
   /* (and, below, not for a name Integer or Float defines itself: a
      Numeric#round of the program's answers to_f.round, and a Numeric
      subclass anywhere in the program sent `1.round(1)` there, giving 1.0) */

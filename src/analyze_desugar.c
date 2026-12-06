@@ -27188,6 +27188,116 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
   return 1;
 }
 
+/* A boxed receiver of a method the program adds to `module Comparable`
+   may be an Integer, a Float, a String, a Symbol, a Time, a Rational or a
+   Complex at run time, each of which is Comparable: the dispatch of a boxed
+   value has no arm for the module's method (its def takes a module's
+   object), so CRuby's answer was a NoMethodError. Of those classes, the
+   ones that reach the method as a typed receiver of the class does
+   (bx_recv_concrete, bx_cmp_own_class: no builtin method of the class or
+   of Numeric, and no method of the program's in them, answers first) take
+   the call's copy:
+     (__cmprecv = recv; __cmprecv.is_a?(Integer) || ... ? <copy>(__cmprecv, args) : __cmprecv.m(args))
+   the call as written answering any other value (an object of the
+   program's that includes Comparable, by its dispatch). 1 when rewritten. */
+static int bx_cmp_boxed_split(Compiler *c, int id, int copy, int recv, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!name || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0)) return 0;
+  const char *gn = nt_str(nt, copy, "name");
+  if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) return 0;
+  { int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
+    if (od >= 0 && cplan_runs_before_def_node(c, id, od)) return 0; }
+  int args = nt_ref(nt, id, "arguments");
+  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (!bx_args_fit_copy(nt, copy, av, an)) return 0;
+  static const struct { const char *cls; TyKind t; } rows[] = {
+    { "Integer", TY_INT }, { "Float", TY_FLOAT }, { "String", TY_STRING }, { "Symbol", TY_SYMBOL },
+    { "Time", TY_TIME }, { "Rational", TY_RATIONAL }, { "Complex", TY_COMPLEX } };
+  const char *take[8]; int ntake = 0;
+  for (unsigned r = 0; r < sizeof rows / sizeof rows[0]; r++) {
+    if (rows[r].t == TY_INT || rows[r].t == TY_FLOAT) {
+      /* (as desugar_builtin_scalar_calls has a typed one: a builtin method
+         of the class or of Numeric, or the program's own of the class's
+         chain, answers first) */
+      if (core_method_vis(rows[r].cls, name, 0, NULL) > 0 || core_method_vis("Numeric", name, 0, NULL) > 0) continue;
+      int cci = comp_builtin_class_named(c, rows[r].cls);
+      if (cci >= 0 && call_target(c, id, cci, name, 0, NULL) >= 0) continue;
+      int nmi = comp_builtin_class_named(c, "Numeric");
+      int mi = nmi >= 0 ? call_target(c, id, nmi, name, CT_METHODS, NULL) : -1;
+      if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+          !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) continue;
+    }
+    else if (!bx_cmp_own_class(c, id, SP_BX_COMPARABLE, copy, rows[r].t, name)) continue;
+    /* (a method of the program's in the class's chain answers first, as
+       desugar_builtin_scalar_calls asks a typed receiver's class) */
+    int cci = comp_builtin_class_named(c, rows[r].cls);
+    if (cci >= 0 && call_target(c, id, cci, name, 0, NULL) >= 0) continue;
+    take[ntake++] = rows[r].cls;
+  }
+  if (ntake == 0) return 0;
+  int base = nt->count, encl = c->nscope[id];
+  char rn[64]; snprintf(rn, sizeof rn, "__cmprecv_%s", comp_node_tag(c, id));
+  /* the call as written, on the receiver's local: a copy of it, its
+     arguments with it, and no copy of its own any more */
+  nt_node_set_ref(nt, id, "receiver", -1);
+  int gen = nt_clone_subtree(nt, id);
+  nt_node_set_ref(nt, id, "receiver", recv);
+  if (gen < 0) return 0;
+  int w = nt_new_node(nt, "LocalVariableWriteNode");
+  int genr = nt_new_node(nt, "LocalVariableReadNode");
+  int ownr = nt_new_node(nt, "LocalVariableReadNode");
+  int own = nt_new_node(nt, "CallNode");
+  int oargs = nt_new_node(nt, "ArgumentsNode");
+  int ifn = nt_new_node(nt, "IfNode");
+  int ts = nt_new_node(nt, "StatementsNode");
+  int es = nt_new_node(nt, "StatementsNode");
+  int eln = nt_new_node(nt, "ElseNode");
+  int body = nt_new_node(nt, "StatementsNode");
+  if (w < 0 || genr < 0 || ownr < 0 || own < 0 || oargs < 0 || ifn < 0 || ts < 0 || es < 0 || eln < 0 || body < 0) return 0;
+  int pred = -1;
+  for (int k = 0; k < ntake; k++) {
+    int ia = enum_is_a_named(c, rn, take[k]);
+    if (ia < 0) return 0;
+    if (pred < 0) { pred = ia; continue; }
+    int orn = nt_new_node(nt, "OrNode");
+    if (orn < 0) return 0;
+    nt_node_set_ref(nt, orn, "left", pred); nt_node_set_ref(nt, orn, "right", ia);
+    pred = orn;
+  }
+  nt_node_set_str(nt, w, "name", rn); nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_ref(nt, w, "value", recv);
+  nt_node_set_str(nt, genr, "name", rn); nt_node_set_int(nt, genr, "depth", 0);
+  nt_node_set_str(nt, ownr, "name", rn); nt_node_set_int(nt, ownr, "depth", 0);
+  nt_node_set_ref(nt, gen, "receiver", genr);
+  nt_node_set_int(nt, gen, "bx_copy", -1);
+  int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
+  if (!na) return 0;
+  na[0] = ownr; for (int j = 0; j < an; j++) na[j + 1] = av[j];
+  nt_node_set_arr(nt, oargs, "arguments", na, an + 1);
+  free(na);
+  nt_node_set_str(nt, own, "name", gn);
+  nt_node_set_ref(nt, own, "arguments", oargs);
+  nt_node_set_int(nt, own, "node_line", nt_int(nt, id, "node_line", 0));
+  nt_node_set_arr(nt, ts, "body", &own, 1);
+  nt_node_set_arr(nt, es, "body", &gen, 1);
+  nt_node_set_ref(nt, eln, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", ts);
+  nt_node_set_ref(nt, ifn, "subsequent", eln);
+  int stmts[2] = { w, ifn };
+  nt_node_set_arr(nt, body, "body", stmts, 2);
+  nt_node_set_type(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_int(nt, id, "bx_copy", -1);
+  Scope *sc = comp_scope_of(c, id);
+  if (sc) scope_local_intern(sc, rn);
+  comp_stamp_new_scope(c, base, encl);
+  return 1;
+}
+
 int desugar_builtin_scalar_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any_names = 0;
@@ -27234,6 +27344,10 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, recv, rt, name);
     if (cmp_cls) ok = 1;
     if (!ok) changed |= bx_bignum_arm_call(c, id, bx, copy, rt);
+    if (!ok && bx == SP_BX_COMPARABLE && rt == TY_POLY && bx_cmp_boxed_split(c, id, copy, recv, name)) {
+      changed = 1;
+      continue;
+    }
     if (bx == SP_BX_COMPARABLE) {
       /* Integer/Bignum/Float only, narrower than builtins/comparable.rb's
          own surface suggests. Two SEPARATE pre-existing gaps rule the

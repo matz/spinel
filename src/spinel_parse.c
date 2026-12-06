@@ -117,6 +117,130 @@ _Static_assert(NT_PMF_ARR_SPLAT        == PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT, "p
 _Static_assert(NT_PMF_KWH_SYMBOL_KEYS  == PM_KEYWORD_HASH_NODE_FLAGS_SYMBOL_KEYS, "pm_flags mismatch");
 _Static_assert(NT_PMF_ISTR_FROZEN      == PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN, "pm_flags mismatch");
 _Static_assert(NT_PMF_ISTR_MUTABLE     == PM_INTERPOLATED_STRING_NODE_FLAGS_MUTABLE, "pm_flags mismatch");
+/* The switches of the entry file's `#!` line, as CRuby reads them when it
+   runs `ruby file.rb`: -n and -p wrap the program in `while gets`, -a splits
+   $_ into $F, -l chomps each line and ends each `print` with the record
+   separator. A switch Spinel cannot honour is refused by name, never
+   dropped. The entry path is set when the entry file is read. */
+static const char *sp_main_path;
+
+static void sp_shebang_refuse(const char *path, const char *sw) {
+  fprintf(stderr, "spinel: %s:1: the %s switch on the #! line is not supported\n", path, sw);
+  exit(1);
+}
+
+/* 1 when `path` is the entry file and its first line is a `#!` naming ruby;
+   *flags the Prism command-line bits, *ors set for -l. */
+static int sp_shebang_switches(const char *path, const char *src, size_t len,
+                               uint8_t *flags, int *ors) {
+  *flags = 0; *ors = 0;
+  if (!sp_main_path || !path || strcmp(path, sp_main_path) != 0) return 0;
+  if (len < 2 || src[0] != '#' || src[1] != '!') return 0;
+  size_t eol = 0;
+  while (eol < len && src[eol] != '\n') eol++;
+  char line[512];
+  if (eol >= sizeof line) eol = sizeof line - 1;
+  memcpy(line, src, eol);
+  line[eol] = 0;
+  char *p = strstr(line, "ruby");
+  if (!p) return 0;
+  p += 4;
+  while (*p && *p != ' ' && *p != '\t') p++;   /* (ruby3.4, ruby.exe) */
+  for (;;) {
+    while (*p == ' ' || *p == '\t' || *p == '\r') p++;
+    if (*p != '-' || p[1] == '-' || !p[1]) break;
+    p++;
+    int more = 1;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\r' && more) {
+      switch (*p) {
+      case 'n': *flags |= PM_OPTIONS_COMMAND_LINE_N; break;
+      case 'p': *flags |= PM_OPTIONS_COMMAND_LINE_P; break;
+      case 'a': *flags |= PM_OPTIONS_COMMAND_LINE_A; break;
+      case 'l': *flags |= PM_OPTIONS_COMMAND_LINE_L; *ors = 1; break;
+      case '0': sp_shebang_refuse(path, "-0");
+      case 'F': sp_shebang_refuse(path, "-F");
+      case 'i': sp_shebang_refuse(path, "-i");
+      case 's': sp_shebang_refuse(path, "-s");
+      case 'x': sp_shebang_refuse(path, "-x");
+      case 'r': sp_shebang_refuse(path, "-r");
+      case 'I': case 'C': case 'E': case 'K': case 'T': case 'W': more = 0; break;   /* (take an argument) */
+      default: break;
+      }
+      if (more) p++;
+    }
+    while (*p && *p != ' ' && *p != '\t') p++;
+  }
+  if (*flags & PM_OPTIONS_COMMAND_LINE_P) *flags |= PM_OPTIONS_COMMAND_LINE_N;   /* (-p implies -n) */
+  return 1;
+}
+
+/* -n and -p: Prism wraps the program in `while gets($/)`. A bare `gets` here
+   does not set $_ (the program reads it), so the condition becomes
+   `$_ = ARGF.gets` (with -l, `ARGF.gets(chomp: true)`, the keyword Prism
+   gave kept and the `$/` argument dropped). */
+static void sp_wrap_gets(pm_parser_t *parser, pm_node_t *root) {
+  pm_statements_node_t *top = ((pm_program_node_t *)root)->statements;
+  if (!top || top->body.size == 0 || PM_NODE_TYPE(top->body.nodes[0]) != PM_WHILE_NODE) return;
+  pm_while_node_t *w = (pm_while_node_t *)top->body.nodes[0];
+  if (!w->predicate || PM_NODE_TYPE(w->predicate) != PM_CALL_NODE) return;
+  pm_call_node_t *c = (pm_call_node_t *)w->predicate;
+  if (c->receiver || !c->arguments || c->arguments->arguments.size == 0) return;
+  pm_node_list_t *al = &c->arguments->arguments;
+  if (al->size == 1) c->arguments = NULL;
+  else { memmove(al->nodes, al->nodes + 1, (al->size - 1) * sizeof *al->nodes); al->size--; }
+  pm_constant_read_node_t *k = calloc(1, sizeof *k);
+  k->base.type = PM_CONSTANT_READ_NODE;
+  k->base.node_id = ++parser->node_id;
+  k->base.location = c->base.location;
+  k->name = pm_constant_pool_insert_constant(&parser->constant_pool, (const uint8_t *)"ARGF", 4);
+  c->receiver = (pm_node_t *)k;
+  c->call_operator_loc = c->base.location;
+  c->call_operator_loc.end = c->call_operator_loc.start;
+  pm_global_variable_write_node_t *g = calloc(1, sizeof *g);
+  g->base.type = PM_GLOBAL_VARIABLE_WRITE_NODE;
+  g->base.node_id = ++parser->node_id;
+  g->base.location = c->base.location;
+  g->name = pm_constant_pool_insert_constant(&parser->constant_pool, (const uint8_t *)"$_", 2);
+  g->name_loc = g->operator_loc = c->base.location;
+  g->value = (pm_node_t *)c;
+  w->predicate = (pm_node_t *)g;
+}
+
+/* -l: every `print` of the program ends with "\n" ($\ taken from $/, which
+   Spinel keeps as a newline). A `print` with no argument prints $_. */
+static bool sp_ors_visit(const pm_node_t *node, void *data) {
+  pm_parser_t *parser = data;
+  if (PM_NODE_TYPE(node) == PM_CALL_NODE) {
+    pm_call_node_t *c = (pm_call_node_t *)node;
+    const pm_constant_t *k = pm_constant_pool_id_to_constant(&parser->constant_pool, c->name);
+    if (!c->receiver && k->length == 5 && memcmp(k->start, "print", 5) == 0) {
+      if (!c->arguments) {
+        pm_arguments_node_t *a = calloc(1, sizeof *a);
+        a->base.type = PM_ARGUMENTS_NODE;
+        a->base.node_id = ++parser->node_id;
+        a->base.location = c->base.location;
+        pm_global_variable_read_node_t *g = calloc(1, sizeof *g);
+        g->base.type = PM_GLOBAL_VARIABLE_READ_NODE;
+        g->base.node_id = ++parser->node_id;
+        g->base.location = c->base.location;
+        g->name = pm_constant_pool_insert_constant(&parser->constant_pool, (const uint8_t *)"$_", 2);
+        pm_node_list_append(&a->arguments, (pm_node_t *)g);
+        c->arguments = a;
+      }
+      pm_string_node_t *s = calloc(1, sizeof *s);
+      s->base.type = PM_STRING_NODE;
+      s->base.flags = PM_NODE_FLAG_STATIC_LITERAL | PM_STRING_FLAGS_FROZEN;
+      s->base.node_id = ++parser->node_id;
+      s->base.location = c->base.location;
+      s->content_loc.start = s->content_loc.end = c->base.location.start;
+      pm_string_constant_init(&s->unescaped, "\n", 1);
+      pm_node_list_append(&c->arguments->arguments, (pm_node_t *)s);
+    }
+  }
+  pm_visit_child_nodes(node, sp_ors_visit, data);
+  return false;
+}
+
 /* ---- Prism, told Spinel's policy ----
    Every Prism parser the front end makes is created here (#9898), with the
    options a CRuby 4.0 run of the program has: string literals frozen
@@ -147,6 +271,7 @@ static void sp_pm_parser_init_at(pm_parser_t *parser, const char *src, size_t le
                                  const char *path, int32_t start_line) {
   pm_options_t opts;
   sp_pm_options_init(&opts, path);
+  { uint8_t sw; int ors; if (sp_shebang_switches(path, src, len, &sw, &ors)) pm_options_command_line_set(&opts, sw); }
   if (start_line > 1) pm_options_line_set(&opts, start_line);
   pm_parser_init(parser, (const uint8_t *)src, len, &opts);
   pm_options_free(&opts);
@@ -181,6 +306,10 @@ static void sp_src_file_parse(SpSrcFile *f, const char *text, size_t len, const 
   f->shown = NULL;
   sp_pm_parser_init(&f->parser, text, len, path);
   f->root = pm_parse(&f->parser);
+  { uint8_t sw; int ors; if (sp_shebang_switches(path, text, len, &sw, &ors) && f->root) {
+    if (sw & (PM_OPTIONS_COMMAND_LINE_N | PM_OPTIONS_COMMAND_LINE_P)) sp_wrap_gets(&f->parser, f->root);
+    if (ors) pm_visit_node(f->root, sp_ors_visit, &f->parser);
+  } }
 }
 
 static void sp_src_file_free(SpSrcFile *f) {
@@ -6341,6 +6470,7 @@ static void sp_entry_data_attach(SpGraphFile *r, size_t n, const char *path) {
    could not be read or parsed (reported). */
 static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames *facts) {
   const char *path = f ? g->file[f] : source_file;
+  if (!f) sp_main_path = source_file;
   SpGraphFile *r = sp_graph_rec(g, f);
   size_t tlen = r->text_len;
   int tier = sp_load_tier(g, f);

@@ -8753,7 +8753,11 @@ int step_kw_own_method(Compiler *c, int id) {
     const ClsSet *cs = cls_fact_node(c, recv);
     if (!cs || cs->all) return 0;
     for (int k = cls_set_next(cs, -1); k >= 0; k = cls_set_next(cs, k)) {
-      if (call_target(c, id, k, "step", CT_METHODS, NULL) >= 0) return 1;
+      /* The upper half represents class objects. Look up their singleton
+         methods on the represented class. */
+      int sg = k >= c->cls_fact_ncls;
+      int ci = sg ? k - c->cls_fact_ncls : k;
+      if (call_target(c, id, ci, "step", sg ? CT_CMETHOD : CT_METHODS, NULL) >= 0) return 1;
     }
     return 0;
   }

@@ -2487,6 +2487,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           free(abs[k].p);
         }
         if (is_puts && argc == 0) buf_printf(g_pre, "sp_File_write(%s, \"\\n\"); ", r);
+        if (!is_puts && g_uses_ors) buf_printf(g_pre, "sp_File_print_ors(%s); ", r);
         buf_puts(g_pre, "});\n");
       }
       else for (int k = 0; k < argc; k++) free(abs[k].p);

@@ -842,7 +842,7 @@ int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const i
   emit_indent(b, indent + 2);
   /* (a splat of an empty Array that reaches here as the one argument is a bare puts) */
   if (sp_streq(name, "puts"))       buf_printf(b, "%s(sp_box_poly_array(_t%d));\n", p_frozen ? "sp_splat_puts" : "sp_puts_elems", t);
-  else if (sp_streq(name, "print")) buf_printf(b, "sp_splat_print(sp_box_poly_array(_t%d));\n", t);
+  else if (sp_streq(name, "print")) buf_printf(b, "sp_splat_print(sp_box_poly_array(_t%d));%s\n", t, g_uses_ors ? " sp_print_ors();" : "");
   else {
     /* (in a program that freezes an IO: the inspect, then the check, then
        the write, and p checks once more, since p flushes) */
@@ -1007,7 +1007,11 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
     for (int k = 0; k < argc; k++) emit_puts_one(c, argv[k], b, indent);
     return 1;
   }
-  if (sp_streq(name, "print")) { for (int k = 0; k < argc; k++) emit_print_one(c, argv[k], b, indent); return 1; }
+  if (sp_streq(name, "print")) {
+    for (int k = 0; k < argc; k++) emit_print_one(c, argv[k], b, indent);
+    if (g_uses_ors && argc > 0) { emit_indent(b, indent); buf_puts(b, "sp_print_ors();\n"); }
+    return 1;
+  }
   if (is_inspect_print(name)) {
     for (int k = 0; k < argc; k++) emit_p_one(c, argv[k], b, indent);
     if (io_frozen && sp_streq(name, "p")) { emit_indent(b, indent); buf_puts(b, "sp_io_stdout_check_frozen();\n"); }
@@ -20259,6 +20263,16 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     if (v >= 0 && comp_ntype(c, v) == TY_STRING) { buf_puts(b, "sp_program_name = sp_program_name_of("); emit_expr(c, v, b); }
     else { buf_puts(b, "sp_program_name = sp_program_name_of_poly("); if (v >= 0) emit_boxed(c, v, b); else buf_puts(b, "sp_box_nil()"); }
     buf_puts(b, ");\n");
+    return 1;
+  }
+  /* `$\ = s`: the slot Kernel#print appends (sp_ors). nil or a String; another class raises */
+  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$\\")) {
+    int v = nt_ref(nt, id, "value");
+    TyKind vt = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;
+    emit_indent(b, indent);
+    if (vt == TY_STRING) { buf_puts(b, "sp_ors = sp_ors_of("); emit_expr(c, v, b); buf_puts(b, ");\n"); }
+    else if (vt == TY_NIL) { buf_puts(b, "(void)("); emit_expr(c, v, b); buf_puts(b, "); sp_ors = NULL;\n"); }
+    else { buf_puts(b, "sp_ors = sp_ors_of_poly("); if (v >= 0) emit_boxed(c, v, b); else buf_puts(b, "sp_box_nil()"); buf_puts(b, ");\n"); }
     return 1;
   }
   if (ty_k == NK_GlobalVariableWriteNode || ty_k == NK_ConstantWriteNode) {

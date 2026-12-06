@@ -1496,6 +1496,8 @@ extern sp_Argv sp_argv;
 sp_Argv sp_argv;   /* type in sp_argf.h; storage here, populated by main() */
 #endif
 static const char *sp_program_name = SPL("");
+/* `$\ = s`: what Kernel#print writes after its arguments; NULL (nil) until assigned */
+static const char *sp_ors = NULL;
 
 /* ARGF: a pseudo-IO that reads the files named in ARGV in sequence, or stdin
    when ARGV is empty (a `-` filename also means stdin). The state is a single
@@ -1599,6 +1601,7 @@ static void sp_re_mark_globals(void) {
      as are not heap strings, and sp_mark_string skips those. */
   SP_GLB_PHASE("globals:program-name");
   sp_mark_string(sp_program_name);
+  sp_mark_string(sp_ors);
   SP_GLB_PHASE("globals");
 #undef SP_GLB_PHASE
 }
@@ -3322,6 +3325,16 @@ static SP_INLINE const char *sp_poly_match_subject(sp_RbVal v) {
 static inline const char *sp_program_name_of(const char *s) {
   if (!s) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   return sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
+}
+/* The value `$\ = v` stores: nil, or a String (a frozen copy of an unfrozen
+   one, held by sp_ors); another class raises TypeError before the store. */
+static inline const char *sp_ors_of(const char *s) {
+  return !s || sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
+}
+static inline const char *sp_ors_of_poly(sp_RbVal v) {
+  if (sp_poly_nil_p(v)) return NULL;
+  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "value of $\\ must be String");
+  return sp_ors_of(sp_poly_arg_str_chk(v));
 }
 static inline const char *sp_program_name_of_poly(sp_RbVal v) {
   /* (a Class, Module or Encoding, which the String conversion takes by its
@@ -8236,6 +8249,13 @@ static void sp_puts_str_line(const char *s) {
 /* Kernel#print on a String value: every byte, an embedded NUL too. */
 static void sp_print_str_bin(const char *s) {
   if (s) sp_stdout_put(s, sp_str_byte_len(s), 0);
+}
+/* The end of a Kernel#print: `$\`, when the program assigned one. */
+static void sp_print_ors(void) {
+  if (sp_ors) sp_stdout_put(sp_ors, sp_str_byte_len(sp_ors), 0);
+}
+static void sp_File_print_ors(sp_File *f) {
+  if (sp_ors) sp_File_write_bin(f, sp_ors);
 }
 static void sp_poly_print(sp_RbVal v) {
   if (sp_rbval_is_string(v)) { sp_print_str_bin(sp_rbval_string_bytes(v)); return; }

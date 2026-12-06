@@ -7222,6 +7222,26 @@ int desugar_obj_range_via_a(Compiler *c) {
   return changed;
 }
 
+/* May a class of the program the receiver of public_method call id can be define its own public_method? Its
+   call is that method's, not the capture (a class whose `public_method(n)` adds n, as ruby/spec's has it). */
+static int public_method_own_def(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) {
+    Scope *ss = comp_scope_of(c, id);
+    return ss && ss->class_id >= 0 && call_target(c, id, ss->class_id, PUBLIC_METHOD_NAME, CT_METHODS, NULL) >= 0;
+  }
+  TyKind rt = infer_type(c, recv);
+  if (ty_is_object(rt)) return call_target(c, id, ty_object_class(rt), PUBLIC_METHOD_NAME, CT_METHODS, NULL) >= 0;
+  if (rt != TY_POLY && !ty_is_untyped(rt)) return 0;
+  const ClsSet *set = cls_fact_node(c, recv);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (set && !set->all && !cls_set_has(set, k)) continue;
+    if (call_target(c, id, k, PUBLIC_METHOD_NAME, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+
 int desugar_public_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -7232,7 +7252,16 @@ int desugar_public_method(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "public_method")) continue;
-    if (!method_sym_arg(c, id)) continue;   /* literal symbol/string arg only */
+    /* (a name the run decides becomes the dynamic `method`'s arms, which
+       desugar_dynamic_method_inner builds from the receiver's names) */
+    if (!method_sym_arg(c, id)) {
+      int pa = nt_ref(nt, id, "arguments"), pn = 0;
+      if (pa >= 0) nt_arr(nt, pa, "arguments", &pn);
+      if (pn != 1 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "receiver") < 0) continue;
+      NodeKind pk = nt_kind(nt, nt_arr(nt, pa, "arguments", &pn)[0]);
+      if (pk == NK_SplatNode || pk == NK_KeywordHashNode) continue;
+    }
+    if (public_method_own_def(c, id)) continue;
     nt_node_set_str(nt, id, "name", "method");
     /* (respond_to_missing? is asked with include_private false for it:
        desugar_missing_method_obj) */
@@ -12671,6 +12700,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       nt_set_ignore_visibility(nt, arms[k], nt_ignore_visibility(nt, id));
       nt_node_set_str(nt, arms[k], "dyn_name", own[k]);
       nt_node_set_int(nt, arms[k], "dyn_of", id);
+      if (nt_int(nt, id, "public_capture", 0)) nt_node_set_int(nt, arms[k], "public_capture", 1);
       if (bonly) nt_mark_builtin_call(nt, arms[k]);
       nt_node_set_ref(nt, arms[k], "arguments", na);
       comp_sym_intern(c, own[k]);

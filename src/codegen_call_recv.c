@@ -21071,15 +21071,26 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
   /* poly receiver: pack(fmt) -> runtime dispatch (nullable array). */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "pack") && argc == 1 &&
       !user_defines_or_reads(c, name)) {
-    buf_puts(b, "sp_poly_pack("); emit_expr(c, recv, b);
+    TyKind fmt_t = repr_of(c, argv[0]).as_ty;
+    /* (a builtin's value of another class as the format raises in its conversion: a receiver that is no
+       Array raises NoMethodError first, as CRuby's lookup does) */
+    int chk = fmt_t != TY_STRING && fmt_t != TY_POLY && fmt_t != TY_UNKNOWN && !ty_is_object(fmt_t);
+    int tv = chk ? ++g_tmp : -1;
+    if (chk) {
+      buf_printf(b, "({ sp_RbVal _t%d = sp_poly_ary_chk(", tv); emit_expr(c, recv, b);
+      buf_printf(b, ", \"pack\", 0); SP_GC_ROOT_RBVAL(_t%d); ", tv);
+    }
+    buf_puts(b, "sp_poly_pack(");
+    if (chk) buf_printf(b, "_t%d", tv);
+    else emit_expr(c, recv, b);
     buf_puts(b, ", ");
     /* a boxed format unboxes to the const char * slot, and a format of
        another class takes the String slot's conversion, as the typed
        receiver's arm does (a TypeError, or the refusal of a Rational) */
-    TyKind fmt_t = repr_of(c, argv[0]).as_ty;
     if (fmt_t != TY_STRING) emit_str_expr(c, argv[0], b);
     else emit_expr(c, argv[0], b);
     buf_puts(b, ")");
+    if (chk) buf_puts(b, "; })");
     c->args_in_call = recv;
     return 1;
   }

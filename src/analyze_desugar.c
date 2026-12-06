@@ -12375,6 +12375,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
                   (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) &&
                   !dsend_self_may_define(c, id, use[k]);
       nt_node_set_ref(nt, call, "receiver", kbare ? -1 : recv);
+      /* (the self a receiverless send was given is the arm's too: the bare call it stands for, whose self's
+         method_missing takes a name its class misses, desugar_missing_method_calls) */
+      if (!kbare && recv >= 0 && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, call, "self_made", 1);
       if (kbare) { nt_node_set_int(nt, call, "kernel_recv", 1); nt_mark_builtin_call(nt, call); }
       /* (where only subclasses define it, the arm chooses by self's class: the def on the subclasses' instances,
          Kernel's bare function on the others, dsend_self_kernel_guard) */
@@ -36434,12 +36437,12 @@ int desugar_missing_method_calls(Compiler *c) {
      split rebuilt the map, #12542) */
   elab_hold(c, 1);
   for (int id = 0; id < n0; id++) {
-    /* (a dynamic send's arm keeps its name; a public_send's arm whose method is private or protected
-       is split as the literal public_send is, to method_missing) */
+    /* (a dynamic send's arm is split as the call it stands for is: a class the receiver may be that misses
+       the name, `size` another class answers, or whose method a public_send cannot reach, takes it to
+       method_missing, as CRuby's dispatch does whatever spelled the name) */
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "mm_split", 0) ||
         cplan_builtin_call(c, id) || nt_int(nt, id, "defined_ask", 0) ||
-        nt_int(nt, id, "kernel_recv", 0) ||
-        (nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "vis_enforce"))) continue;
+        nt_int(nt, id, "kernel_recv", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
     /* (a call of the compiler's own, __mm_why_set's among them, is never missing: a desugared
@@ -36482,7 +36485,7 @@ int desugar_missing_method_calls(Compiler *c) {
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
     int mark = nt->count;
-    /* (a dynamic send's arm: a name no class defines is the switch's default arm, method_missing already) */
+    /* (a dynamic send's arm: the split keeps the mark, which the dispatch finds its arms by) */
     int dyn = nt_int(nt, id, "dyn_arm", 0);
     int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;
     int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
@@ -36533,7 +36536,6 @@ int desugar_missing_method_calls(Compiler *c) {
           /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
              plan's arms have it, mm_made_after_a_call) */
           if (vcall_site && mm_made_after_a_call(c, nm, mu, k)) continue;
-          if (dyn && !mm_defines(c, id, k, nm)) continue;
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
         }
@@ -36557,7 +36559,6 @@ int desugar_missing_method_calls(Compiler *c) {
           /* (nor a hook a reopening makes past where a bare call may first run: the call's own NameError, as the call
              plan's arms have it, mm_made_after_a_call) */
           if (vcall_site && mm_made_after_a_call(c, nm, mu, k)) { others = 1; continue; }
-          if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
         }
@@ -36605,7 +36606,6 @@ int desugar_missing_method_calls(Compiler *c) {
             own_vis = 1;
           }
           if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) { others = 1; continue; }
-          if (dyn && !mm_defines(c, id, bk, nm)) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = bk;
         }
@@ -36638,7 +36638,6 @@ int desugar_missing_method_calls(Compiler *c) {
             own_vis = 1;
           }
           if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) { others = 1; continue; }
-          if (dyn && !mm_defines(c, id, k, nm)) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
         }
@@ -36653,8 +36652,7 @@ int desugar_missing_method_calls(Compiler *c) {
               if (bk < 0 || bk >= c->nclasses || mu < 0 ||
                   mm_answers(c, id, bk, nm, 0) ||
                   (top_closed && cplan_class_name_entry(c, id, bk, nm) == SP_VIS_PUBLIC) ||
-                  (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu))) ||
-                  (dyn && !mm_defines(c, id, bk, nm)))
+                  (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu))))
                 others = 1;
             }
           }
@@ -36673,7 +36671,6 @@ int desugar_missing_method_calls(Compiler *c) {
                 own_vis = 1;
               }
               if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) continue;
-              if (dyn && !mm_defines(c, id, k, nm)) continue;
               if (nmiss >= 16) { nmiss = -1; break; }
               miss[nmiss++] = k;
             }
@@ -36705,7 +36702,7 @@ int desugar_missing_method_calls(Compiler *c) {
         int dup = 0;
         for (int i = 0; i < nmiss; i++) dup |= miss[i] == nk;
         int mu = dup ? -1 : mm_user_cached(c, id, nk, mm_cls_cache);
-        if (mu >= 0 && !mm_answers(c, id, nk, nm, 0) && !(dyn && !mm_defines(c, id, nk, nm)) &&
+        if (mu >= 0 && !mm_answers(c, id, nk, nm, 0) &&
             !(top_closed && (cplan_class_name_entry(c, id, nk, nm) != -1 || cplan_mm_is_default(c, mu) ||
                              mm_super_renames(c, mu)))) {
           nil_arm = 1;

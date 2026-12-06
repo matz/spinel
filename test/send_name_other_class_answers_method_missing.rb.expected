@@ -1,0 +1,16 @@
+"mm upcase []"
+"mm size []"
+"mm length []"
+"mm foo []"
+"A#foo"
+"mm size []"
+"mm foo []"
+"A#foo"
+"mm push [1]"
+true
+5
+"HELLO"
+3
+"mm pack [1]"
+NoMethodError
+TypeError

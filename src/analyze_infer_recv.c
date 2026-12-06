@@ -1959,7 +1959,9 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       (nt_ref(nt, id, "block") < 0 || nt_call_has_block_arg(nt, id)) &&
       sp_streq(name, "pack") && !an_user_defines_or_reads(c, name)) {
     TyKind fmt_t = infer_type(c, argv[0]);
-    if (fmt_t == TY_STRING || fmt_t == TY_POLY || fmt_t == TY_UNKNOWN)
+    /* (a builtin's value of another class as the format, `pack(1)`, takes the String slot's conversion in
+       sp_poly_pack, as the emitter writes it: still a String's call, typed so beside a method_missing's arm) */
+    if (fmt_t == TY_STRING || fmt_t == TY_POLY || fmt_t == TY_UNKNOWN || !ty_is_object(fmt_t))
       { *out = TY_STRING; return 1; }
   }
   /* casecmp / casecmp? ignore a block, as CRuby does, and the emitter's

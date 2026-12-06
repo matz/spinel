@@ -23773,7 +23773,8 @@ static int proc_value_block_target(Compiler *c, const char *name, int recv, int 
     *boxed = 1;
     return -1;
   }
-  if (rt != TY_METHOD || !is_method_invoke(name)) return -1;
+  /* (an UnboundMethod's bind_call is bind(obj).call, block and all) */
+  if (rt != TY_METHOD || !(is_method_invoke(name) || is_bind_call(name))) return -1;
   int *mns = NULL, nmn = method_recv_nodes(c, recv, &mns), mi = -1;
   for (int j = 0; j < nmn; j++) {
     int t = method_obj_target_mi(c, mns[j]);

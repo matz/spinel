@@ -1074,7 +1074,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
         if (sp_streq(name, "puts")) emit_puts_one(c, argv[k], b, 0);
         else emit_print_one(c, argv[k], b, 0);
       }
-      if (g_uses_ors && argc > 0 && sp_streq(name, "print")) buf_puts(b, " sp_print_ors();");
+      if (g_uses_ors && sp_streq(name, "print")) buf_puts(b, " sp_print_ors();");
     }
     buf_puts(b, " sp_box_nil(); })");
     return 1;

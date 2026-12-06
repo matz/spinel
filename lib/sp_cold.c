@@ -6332,6 +6332,27 @@ sp_StrArray *sp_get_load_path(void) {
    The files are the program's ARGV as it stands when ARGF needs the next
    one, taken off its front as each is opened, as CRuby's ARGF does; a file
    that does not open raises. With ARGV empty before any file, stdin. */
+const char *sp_argf_inplace = NULL;
+/* the in-place file ARGF writes to: stdout, from here until the next file
+   (and past the last one, as CRuby's $stdout stays the last file) */
+static void sp_argf_inplace_open(const char *fn, FILE *in) {
+  struct stat st;
+  if (fstat(fileno(in), &st) != 0) sp_file_raise_errno("rb_sysopen", fn);
+  if (*sp_argf_inplace) {
+    size_t n = strlen(fn), m = strlen(sp_argf_inplace);
+    char *bak = malloc(n + m + 1);
+    memcpy(bak, fn, n); memcpy(bak + n, sp_argf_inplace, m + 1);
+    int r = rename(fn, bak);
+    free(bak);
+    if (r != 0) sp_file_raise_errno("rename", fn);
+  }
+  else if (unlink(fn) != 0) sp_file_raise_errno("unlink", fn);   /* (the open handle still reads it) */
+  int fd = open(fn, O_WRONLY | O_CREAT | O_TRUNC, st.st_mode & 07777);
+  if (fd < 0) sp_file_raise_errno("rb_sysopen", fn);
+  fflush(stdout);
+  dup2(fd, 1);
+  close(fd);
+}
 int sp_argf_ensure(void) {
   if (sp_argf_obj.cur) return 1;
   sp_strelem fne = NULL;
@@ -6355,6 +6376,7 @@ int sp_argf_ensure(void) {
   if (fn[0] == '-' && fn[1] == 0) { sp_argf_obj.cur = stdin; return 1; }
   FILE *f = fopen(fn, "r");
   if (!f) sp_file_raise_errno("rb_sysopen", fn);
+  if (sp_argf_inplace) sp_argf_inplace_open(fn, f);
   sp_argf_obj.cur = f;
   return 1;
 }

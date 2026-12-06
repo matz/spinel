@@ -1009,7 +1009,7 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   }
   if (sp_streq(name, "print")) {
     for (int k = 0; k < argc; k++) emit_print_one(c, argv[k], b, indent);
-    if (g_uses_ors && argc > 0) { emit_indent(b, indent); buf_puts(b, "sp_print_ors();\n"); }
+    if (g_uses_ors) { emit_indent(b, indent); buf_puts(b, "sp_print_ors();\n"); }
     return 1;
   }
   if (is_inspect_print(name)) {
@@ -20267,6 +20267,15 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
   }
   /* `$/ = s`: the default line separator (sp_rs) the readers and chomp
      take; nil or a String, another class raises */
+  /* `$-i = s` (-i): ARGF's in-place edit, the backup suffix (sp_argf_inplace) */
+  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$-i")) {
+    int v = nt_ref(nt, id, "value");
+    TyKind vt = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;
+    emit_indent(b, indent);
+    if (vt == TY_STRING) { buf_puts(b, "sp_argf_inplace_store("); emit_expr(c, v, b); buf_puts(b, ");\n"); }
+    else { buf_puts(b, "(void)("); if (v >= 0) emit_expr_for_effect(c, v, b); else buf_puts(b, "0"); buf_puts(b, "); sp_argf_inplace_store(NULL);\n"); }
+    return 1;
+  }
   if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$/")) {
     int v = nt_ref(nt, id, "value");
     TyKind vt = v >= 0 ? comp_ntype(c, v) : TY_UNKNOWN;

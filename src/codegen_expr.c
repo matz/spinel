@@ -3401,6 +3401,8 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       else buf_puts(b, base);
       return 1;
     }
+    if (nm && sp_streq(nm, "$-i")) { buf_puts(b, "sp_argf_inplace"); return 1; }
+    if (nm && sp_streq(nm, "$\\")) { buf_puts(b, g_uses_ors ? "sp_ors" : "((const char *)NULL)"); return 1; }
     if (nm && sp_streq(nm, "$/")) {
       if (g_writes_rs) buf_puts(b, "sp_rs_default()"); else emit_str_literal(b, "\n");
       return 1;

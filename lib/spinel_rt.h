@@ -1609,6 +1609,7 @@ static void sp_re_mark_globals(void) {
   SP_GLB_PHASE("globals:program-name");
   sp_mark_string(sp_program_name);
   sp_mark_string(sp_rs);
+  sp_mark_string(sp_argf_inplace);
   sp_mark_string(sp_ors);
   SP_GLB_PHASE("globals");
 #undef SP_GLB_PHASE
@@ -3355,6 +3356,19 @@ static inline const char *sp_program_name_of_poly(sp_RbVal v) {
 static inline void sp_rs_store(const char *s) {
   sp_rs = !s || sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
   sp_rs_set = 1;
+}
+/* gets(chomp: true) once a program assigned `$/`: the line loses the
+   separator it was read by ("\n" also takes a "\r\n"; nil takes nothing) */
+static inline const char *sp_gets_chomp_rs(const char *l) {
+  if (!l) return l;
+  if (sp_rs_set && !sp_rs) return l;
+  if (sp_rs_set && !(sp_str_byte_len(sp_rs) == 1 && sp_rs[0] == '\n')) return sp_str_chomp_sep(l, sp_rs);
+  size_t n = sp_str_byte_len(l);
+  return n && l[n - 1] == '\n' ? sp_str_chomp_sep(l, SPL("\n")) : l;
+}
+/* `$-i = v`: nil, or the suffix of the backups (a frozen copy) */
+static inline void sp_argf_inplace_store(const char *s) {
+  sp_argf_inplace = !s || sp_str_is_frozen_val(s) ? s : sp_str_frozen_copy(s);
 }
 static inline void sp_rs_store_poly(sp_RbVal v) {
   if (sp_poly_nil_p(v)) { sp_rs_store(NULL); return; }

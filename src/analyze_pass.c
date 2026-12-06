@@ -5,6 +5,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "repr.h"
 #include "holder.h"
 #include "method_table_check.h"
@@ -5787,21 +5788,13 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
   return widen_arg_array(c, recv);
 }
 
-typedef struct {
-  const char *name;
-  int scope, depth, levels;
-  int next;   /* (the next visit of the same hash bucket, -1 at the end) */
-} ContainerLocalVisit;
 /* The levels a value is handed on through, a parameter's callers' or a
    `super`'s arguments: one each, as block_reach counts a block's forwards. */
 enum { HAND_ON_LEVELS = 16 };
 typedef struct {
   int *items, count, capacity;
   int small[32];
-  ContainerLocalVisit *locals;
-  int nlocals, local_capacity;
-  ContainerLocalVisit small_locals[8];
-  int *lhead, lbuckets;   /* (scope, name) -> its visits, once there are many */
+  VoMemo seen;  /* 2D (depth, levels) Pareto-dominated visits per local/call/slot */
   int levels;   /* (the hand-ons the walk is in: container_hand_on) */
   int builders; /* collect the Array constructors whose elements a store reaches */
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
@@ -5809,8 +5802,7 @@ typedef struct {
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth);
 static void free_container_literals(ContainerLiterals *list) {
   if (list->items != list->small) free(list->items);
-  if (list->locals != list->small_locals) free(list->locals);
-  free(list->lhead);
+  vo_memo_free(&list->seen);
 }
 static int value_node_or_self(const NodeTable *nt, int n);
 /* Sets the Hash literals value `v` hands over to `want`. A chain of locals
@@ -10102,73 +10094,6 @@ static void add_container_literal(ContainerLiterals *out, int n, int nodes) {
   out->items[out->count++] = n;
 }
 
-/* Revisit a slot only from a path no earlier visit bounds, where the depth
-   or the hand-on bound permits more of its producers to be reached: a
-   visit at no greater depth with no more hand-ons reached all this one
-   can. Each visit is kept as it was, as two visits' smaller bounds taken
-   together are no one path's; a visit this one bounds is replaced. Keep
-   separate visits for an element read's intermediate collection of
-   receiver literals. */
-static unsigned container_local_bucket(const ContainerLiterals *out, int scope, const char *name) {
-  return (sp_strhash(name) ^ ((unsigned)scope * 0x9e3779b1u)) & (unsigned)(out->lbuckets - 1);
-}
-static void container_local_index(ContainerLiterals *out) {
-  int nb = 64;
-  while (nb < out->nlocals * 2) nb *= 2;
-  free(out->lhead);
-  out->lhead = sp_xmalloc(sizeof *out->lhead * (size_t)nb);
-  out->lbuckets = nb;
-  for (int b = 0; b < nb; b++) out->lhead[b] = -1;
-  for (int i = 0; i < out->nlocals; i++) {
-    unsigned b = container_local_bucket(out, out->locals[i].scope, out->locals[i].name);
-    out->locals[i].next = out->lhead[b];
-    out->lhead[b] = i;
-  }
-}
-static int container_local_seen(ContainerLiterals *out, int scope, const char *name, int depth) {
-  int bounded = -1;
-  /* (the bucket's chain runs newest first: the earliest bounded visit is the one replaced, as the scan in order picks) */
-  for (int i = out->lhead ? out->lhead[container_local_bucket(out, scope, name)] : (out->nlocals ? 0 : -1);
-       i >= 0;
-       i = out->lhead ? out->locals[i].next : (i + 1 < out->nlocals ? i + 1 : -1)) {
-    ContainerLocalVisit *visit = &out->locals[i];
-    if (visit->scope != scope || !sp_streq(visit->name, name)) continue;
-    if (visit->depth <= depth && visit->levels <= out->levels) return 1;
-    if ((bounded < 0 || i < bounded) && depth <= visit->depth && out->levels <= visit->levels) bounded = i;
-  }
-  if (bounded >= 0) {
-    out->locals[bounded].depth = depth;
-    out->locals[bounded].levels = out->levels;
-    return 0;
-  }
-  if (!out->locals) {
-    out->locals = out->small_locals;
-    out->local_capacity = (int)(sizeof out->small_locals / sizeof *out->small_locals);
-  } else if (out->nlocals == out->local_capacity) {
-    int capacity = out->local_capacity * 2;
-    ContainerLocalVisit *larger = sp_xmalloc(sizeof *larger * (size_t)capacity);
-    memcpy(larger, out->locals, sizeof *larger * (size_t)out->nlocals);
-    if (out->locals != out->small_locals) free(out->locals);
-    out->locals = larger;
-    out->local_capacity = capacity;
-  }
-  out->locals[out->nlocals++] = (ContainerLocalVisit){name, scope, depth, out->levels, -1};
-  if (!out->lhead && out->nlocals > 16) container_local_index(out);
-  else if (out->lhead && out->nlocals * 2 > out->lbuckets) container_local_index(out);
-  else if (out->lhead) {
-    unsigned b = container_local_bucket(out, scope, name);
-    out->locals[out->nlocals - 1].next = out->lhead[b];
-    out->lhead[b] = out->nlocals - 1;
-  }
-  return 0;
-}
-/* The same for the call `call`, whose answers the walk follows
-   (container_literals, a call of a method of the program): kept among the
-   locals' visits under a scope no local has, one per call node. */
-static int container_call_seen(ContainerLiterals *out, int call, int depth) {
-  return container_local_seen(out, -2 - call, "", depth);
-}
-
 /* The container literals local `nm` of scope sc can hold (container_literals,
    a local's read): its writes' values, and for a method's parameter what its
    callers pass there, a `super`'s too (container_super_literals). */
@@ -10190,7 +10115,7 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
   /* A sole assignment from another local is the same container. Follow
      those aliases iteratively, without spending a level of nested values. */
   while (1) {
-    if (container_local_seen(out, si, nm, depth)) return;
+    if (vo_seen_2d(&out->seen, vo_key_local(si, nm), depth, out->levels)) return;
     if (!out->builders) break;
     int w = comp_lvw_first_valued(c, si, nm);
     LocalVar *lv = scope_local(sc, nm);
@@ -10457,8 +10382,13 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
     const char *key = named_slot_name(c, n);
     int cls = fam == NS_IVAR ? ivar_node_class(c, n)
             : fam == NS_CVAR && key ? holder_cvar_owner(c, n, key, holder_cbody(c, n)) : -1;
-    ClWrites x = { out, depth };
-    if (key) slot_writes_each(c, fam, key, cls, container_write_literals, &x);
+    if (key) {
+      VoKeyKind vk = fam == NS_IVAR ? VOK_IVAR : fam == NS_CVAR ? VOK_CVAR
+                   : fam == NS_GVAR ? VOK_GVAR : VOK_CONST;
+      if (vo_seen_2d(&out->seen, vo_key_slot(vk, cls, key), depth, out->levels)) return;
+      ClWrites x = { out, depth };
+      slot_writes_each(c, fam, key, cls, container_write_literals, &x);
+    }
     return;
   }
   const char *nm = nt_str(nt, n, "name");
@@ -10504,7 +10434,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
            arguments), so a visit another one bounds adds no literal. A
            chain of methods answering calls was otherwise followed once
            per path to each call */
-        if (container_call_seen(out, n, depth)) return;
+        if (vo_seen_2d(&out->seen, vo_key_call(n), depth, out->levels)) return;
         for (int t = 0; t < ntg; t++) {
           int lv[16];
           int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;

@@ -311,6 +311,34 @@ runtime is a change of Fluxpinel; a table or a thunk of `--ext-class` that
 does not answer as `docs/spin.md` of spinel says is an issue of spinel.
 Move the pin on a green day.
 
+### When a change of spinel breaks a check
+
+Fluxpinel calls the functions of the runtime of spinel, reads its builtin
+table and runs its tests. A change of spinel breaks Fluxpinel in one of
+the ways below. Find the line by the symptom.
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| `make` stops with an error of the C compiler in a file of `src/` | Spinel removed or renamed a function of the runtime, or changed its parameters. | Change the calls in `src/`. `grep -rn sp_name src/` finds each call. |
+| `make` stops with an error in `tools/bop_gen.c` | Spinel changed the types of the builtin table (a kind of type, a flag of a row). | Make `tools/bop_gen.c` fit the table. |
+| `make census` prints `new wrapper off` | A generated wrapper does not compile or link. Its method is undefined now. | The line gives the error. Make `tools/bop_gen.c` fit the row, or add a line with the reason to `tools/bop_off_known.txt`. |
+| A test fails with `NoMethodError` on a builtin method | The wrapper of the method is off, or the generator cannot expand its row. | Run `make why M=name`. The output gives the state of each row. |
+| `make census` prints `new shadow` | A row of spinel now answers a method that Fluxpinel writes by hand. | Remove the hand-written method, or add a line with a reason to `tools/shadowed_known.txt`. |
+| `make regress` prints `the test changed in spinel` under a test | The test asks for a behavior that Fluxpinel does not have. | Fix Fluxpinel. To go on without the fix, run `make agree` and give the reason in the commit message. |
+| `make regress` prints `the test is as it was` under a test | The runtime of spinel changed, or Fluxpinel changed. | Compile the test with spinel and run it. A wrong answer there is an issue of spinel. A right answer there points to Fluxpinel. |
+| `make test` prints a call from `park_audit` | A function of the runtime that Fluxpinel calls now waits for another thread. | Put the call inside `FX_UNLOCKED` (`docs/design.md`, section 3.3.5). |
+
+`make census` runs at the end of `make regress`.
+
+Two files let the work go on before a fix. Each line in them needs a
+reason, and each line is work to do:
+
+- `tools/bop_off_known.txt` keeps a wrapper off.
+- `tools/shadowed_known.txt` keeps a hand-written method beside a row.
+
+`make agree` takes a test off the agree list. The commit message then
+names the test and the reason.
+
 ## Follow the main of Roundhouse
 
 `ROUNDHOUSE_COMMIT` pins Roundhouse for the blog with a console (see

@@ -41693,6 +41693,9 @@ static void lower_builtin_supers(Compiler *c) {
     /* (the plan says which supers lower, and to which path: CallPlan.bpath) */
     CallPlan sp = cplan_user_fresh(c, id);
     BsuperPath path = (BsuperPath)sp.bpath;
+    /* (Enumerable's search among the elements each gives is the Array's over the builtin's to_a, below) */
+    int elems = path == BSP_ELEMENTS;
+    if (elems) path = BSP_OBJECT;
     const Scope *st = comp_super_site(c, s);
     const char *mname = comp_scope_user_name(st);
     /* (Enumerable's method, which no builtin owner carries: the site's copy desugar_builtins made answers it) */
@@ -41739,6 +41742,11 @@ static void lower_builtin_supers(Compiler *c) {
     int pre = nt->count;
     lower_super_call(c, id, s, mn, 0, args, blk, kfn, path == BSP_PREPENDED || (path == BSP_OBJECT && !object_method_reads_block(mn)));
     c->scopes[st->idx].super_lowered = 1;
+    if (elems && nt_kind(nt, id) == NK_CallNode) {
+      int toa = an_interpose_recv_call(c, id, "to_a", -1);
+      if (toa >= 0) nt_mark_builtin_call(nt, toa);
+      nt_node_set_str(nt, id, "name", "include?");
+    }
     int m0 = nt->count;
     /* (the call, or each arm of its split on block_given?, takes the site's copy) */
     for (int n = id; enum_super && n < m0; n = n == id ? pre : n + 1) {

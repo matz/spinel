@@ -1979,7 +1979,7 @@ static int cplan_object_self_path(Compiler *c, int cls, int behind, const char *
 /* Is name an Enumerable method that Array defines itself too, whose Enumerable version answers an Array as Array's
    own does, and which takes no block (a bare super would hand on the caller's)? */
 static int array_enum_super_same(const char *name) {
-  static const char *const names[] = { "first", "take", "drop", NULL };
+  static const char *const names[] = { "first", "take", "drop", "include?", "member?", NULL };
   for (int k = 0; names[k]; k++) if (sp_streq(name, names[k])) return 1;
   return 0;
 }
@@ -2020,6 +2020,12 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
   if (self && !st->is_prepend_copy && slot == CORE_ARRAY && array_enum_super_same(uname) &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
+  /* a reopened Hash's or Range's include? or member?: its super is Enumerable's, which looks among the elements each
+     gives (a Hash's pairs, not its keys): the Array's method over the builtin's to_a (BSP_ELEMENTS) */
+  if (self && !st->is_prepend_copy && (slot == CORE_HASH || slot == CORE_RANGE) &&
+      (sp_streq(uname, "include?") || sp_streq(uname, "member?")) && cplan_super_argc(c, id, s) == 1 &&
+      !(cplan_super_args_shape(c, id, s) & SAS_SPLAT) && cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_ELEMENTS;
   /* (Array's initialize and initialize_copy are rewrite_array_subclass_super's) */
   return comp_ary_root(c, st->class_id) >= 0 && !is_initialize_family(uname) && comp_arysub_builtin_name(c, id, st->class_id, uname) ? BSP_ARRAY : BSP_NONE;
 }

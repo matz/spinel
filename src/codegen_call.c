@@ -1819,6 +1819,8 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
    an Array subclass instance, boxed as its Array, keys by the class its
    scan names (#7449), as the plan answers call id (-1 for a key of no one
    name). The pick's own recursions take the pick alone. */
+/* The key being emitted is of a call that is the builtin's alone (emit_poly_plan_key) */
+static int g_poly_key_builtin;
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                        const char *pick_name, Buf *b) {
   if (!program_has_arysub(c)) {
@@ -1843,8 +1845,13 @@ void emit_poly_dispatch_key(Compiler *c, int tv, int key_guard, int prim_cand, i
 }
 /* See codegen_call_arms.h. */
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b) {
+  /* (a call that is the builtin's alone, a reopening's super lowered to the call on self, has no arm of the
+     reopening's: a boxed Array or Hash keys by its own kind, to the builtin's arms) */
+  int sv = g_poly_key_builtin;
+  g_poly_key_builtin = id >= 0 && cplan_builtin_call(c, id);
   emit_poly_dispatch_key_top(c, id, tv, (form & (PPF_KEY_CLS0 | PPF_KEY_CLSV)) != 0, (form & PPF_KEY_PRIM) != 0,
                              (form & PPF_KEY_EXC) != 0, name, b);
+  g_poly_key_builtin = sv;
 }
 
 /* The reopening of builtin `cls` an OBJ box of it keys to in a dispatch of
@@ -1859,6 +1866,7 @@ static int numeric_rb_method(Compiler *c, int mi) {
   return n >= k && sp_streq(f + n - k, "builtins/numeric.rb");
 }
 static int poly_key_reopen(Compiler *c, int cls, const char *nm) {
+  if (g_poly_key_builtin) return -1;
   int idx = comp_core_class(c, cls);
   if (idx < 0 || !nm) return idx;
   return call_answers(c, -1, idx, nm, 0, NULL) ? idx : -1;

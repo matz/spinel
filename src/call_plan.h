@@ -43,8 +43,9 @@ typedef enum {
 
 /* The call path a super into a builtin is lowered to (CallPlan.bpath): an Array, Hash, String or Time subclass's
    own, a Kernel module function's bare call, a module prepended into a builtin, a plain class's Object method,
-   or none (the plan's arm, bsuper) */
-typedef enum { BSP_NONE, BSP_ARRAY, BSP_KERNEL, BSP_PREPENDED, BSP_OBJECT } BsuperPath;
+   a reopened Hash's or Range's search among its elements (Enumerable's include?: the Array's over to_a), or none
+   (the plan's arm, bsuper) */
+typedef enum { BSP_NONE, BSP_ARRAY, BSP_KERNEL, BSP_PREPENDED, BSP_OBJECT, BSP_ELEMENTS } BsuperPath;
 
 /* which decision refuses it, in the order codegen meets them: the prepasses
    before any emission, then the emitters' own */

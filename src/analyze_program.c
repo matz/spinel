@@ -1941,12 +1941,28 @@ int prog_node_in_dropped_file(Compiler *c, int node) {
   return f > 0 && nt_int(nt, nt_root(nt, f), "file_dropped", 0) != 0;
 }
 
+/* Climb top-level statements *a and *b, each through the require its file is placed at (load_stmt), to the first
+   file that holds both: 0 where none does within the loads placed so far. */
+static int prog_stmt_meet(const Compiler *c, int *a, int *b) {
+  const NodeTable *nt = c->nt;
+  for (int ha = 0, xa = *a; xa >= 0 && ha < 64; ha++) {
+    int fa = prog_file_of(nt, xa);
+    for (int hb = 0, xb = *b; xb >= 0 && hb < 64; hb++) {
+      if (prog_file_of(nt, xb) == fa) { *a = xa; *b = xb; return 1; }
+      int fb = prog_file_of(nt, xb);
+      xb = fb > 0 ? (int)nt_int(nt, nt_root(nt, fb), "load_stmt", -1) : -1;
+    }
+    xa = fa > 0 ? (int)nt_int(nt, nt_root(nt, fa), "load_stmt", -1) : -1;
+  }
+  return 0;
+}
+
 /* May a require whose path only the run knows (an open one, prog_load_open), which may name any file, run
    file f's top level before the site under top-level statement S does? Not one that is a statement of f's own
    (f is loaded before any of them runs), nor one in a file only f's top level loads (at any depth, by the
    loads placed so far); any other runs no earlier than the top-level statement T holding it, so not before S
-   when both are in the order and T comes after S (in S itself it may run ahead of the site). Otherwise it may:
-   f keeps its own region. Asked of the
+   when both are in the order and T comes after S, compared in the first file that holds both (prog_stmt_meet; in
+   one statement it may run ahead of the site). Otherwise it may: f keeps its own region. Asked of the
    loads the program runs (seen). */
 static int prog_open_may_run_first(const Compiler *c, const int *parent, const unsigned char *seen, const int *pos,
                                    int f, int S) {
@@ -1963,8 +1979,11 @@ static int prog_open_may_run_first(const Compiler *c, const int *parent, const u
       through = x == f;
     }
     if (through) continue;
-    int T = prog_top_stmt_of(c, parent, o);
-    if (T < 0 || S < 0 || !pos || pos[T] < 0 || pos[S] < 0 || pos[T] <= pos[S]) return 1;
+    int T = prog_top_stmt_of(c, parent, o), U = S;
+    /* (a file placed at a require runs within that require's statement, load_stmt, wherever the order lists its own
+       statements: the two are compared in the first file that holds both, each climbed to its statement there) */
+    if (T >= 0 && U >= 0 && !prog_stmt_meet(c, &T, &U)) return 1;
+    if (T < 0 || U < 0 || T == U || !pos || pos[T] < 0 || pos[U] < 0 || pos[T] < pos[U]) return 1;
   }
   return 0;
 }

@@ -16162,6 +16162,8 @@ static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
     if (ty_is_object(ut) && ms->class_id >= 0 &&
         (ty_object_class(ut) == ms->class_id || is_descendant(c, ty_object_class(ut), ms->class_id)))
       return 1;
+    /* (a builtin's value reaches a method the program adds to a builtin class: `"s".try(:chars)` to Object#try) */
+    if (!ty_is_object(ut) && ms->class_id >= 0 && c->classes[ms->class_id].core_slot >= 0) return 1;
   }
   return 0;
 }
@@ -17798,7 +17800,11 @@ int desugar_value_callable_forwards(Compiler *c) {
       (void)dv; (void)dn;
       pty[0] = TY_POLY;   /* (the emitters bind the parameter boxed) */
     }
-    else if (rt == TY_STRING && fwd_str_listing_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) {
+    else if (((rt == TY_STRING && fwd_str_listing_iter(name)) ||
+              /* (a boxed receiver's too, where its arm walks the String in the box, iter_boxed_str_block_arm:
+                 `public_send(*args, &block)` reaching chars) */
+              (rt == TY_POLY && nt_ref(nt, id, "arguments") < 0 && fwd_str_listing_iter(name) && !sp_streq(name, "lines"))) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
       /* String#chars, bytes, lines, codepoints and grapheme_clusters with a
          block call it with each element and answer the receiver. Their
          emitters run a literal block's body, and refused the `&b` form. */

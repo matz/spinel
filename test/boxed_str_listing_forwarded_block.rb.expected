@@ -1,0 +1,22 @@
+"a"
+"b"
+"ab"
+97
+98
+"ab"
+97
+98
+"ab"
+"a"
+"b"
+"ab"
+["a", "b"]
+[97, 98]
+[97, 98]
+["a", "b"]
+"c"
+"d"
+"cd"
+["c", "d"]
+undefined method 'chars' for an instance of Integer
+undefined method 'bytes' for an instance of Array

@@ -11578,10 +11578,15 @@ static TyKind infer_call_inner(Compiler *c, int id) {
          an sp_RbVal cast to a pointer. When the sites disagree the value is
          only known at run time (#3793). */
       TyKind bfirst = yield_value_type(c, emi);
-      { int sv_ua = c->an.yvt_unify_all;
+      /* (a site on a boxed receiver is one of them too: `x.select { }` on a
+         value a method_missing may take hands its block to this body, beside
+         a site whose block answers an Integer or nil) */
+      { int sv_ua = c->an.yvt_unify_all, sv_pj = c->an.yvt_poly_join;
         c->an.yvt_unify_all = 1;
+        c->an.yvt_poly_join = 1;
         TyKind ball = yield_value_type(c, emi);
         c->an.yvt_unify_all = sv_ua;
+        c->an.yvt_poly_join = sv_pj;
         if (ball != bfirst && ball != TY_UNKNOWN) return TY_POLY; }
       /* No call site could say what the block answers -- a method that
          declares `&blk` and calls it without ever yielding has none of the

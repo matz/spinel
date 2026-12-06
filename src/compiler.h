@@ -2260,6 +2260,7 @@ typedef struct {
     int infer_getter_write_pending;
     int ie_rself_done;
     int yvt_unify_all;
+    int yvt_poly_join;   /* yield_value_type: a site on a boxed receiver joins its unknown block, as poly */
     int yvt_mi[32];
     int yvt_depth;
     int yvt_mi_init;

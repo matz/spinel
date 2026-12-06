@@ -4792,13 +4792,22 @@ static int yvt_poly_recv_may_reach(Compiler *c, int cid, int mi) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cid, "name");
   const char *mn = c->scopes[mi].name;
-  if (!cn || !mn || !sp_streq(cn, mn)) return 0;
+  if (!cn || !mn) return 0;
+  /* (a method_missing is reached by a name its class lacks: asked only for
+     the blk_param call's join, yvt_poly_join, where the site's block is the
+     one the method's body calls) */
+  int mm = !sp_streq(cn, mn) && c->an.yvt_poly_join && is_method_missing_method(mn);
+  if (!mm && !sp_streq(cn, mn)) return 0;
   if (c->scopes[mi].class_id < 0 || c->scopes[mi].is_cmethod) return 0;
   /* the receiver is read once the names agree: nearly every site of the
      list is of another name, and its field scan was 7% of a Rails window */
   int crecv = nt_ref(nt, cid, "receiver");
-  if (crecv < 0) return 0;
-  return infer_type(c, crecv) == TY_POLY;
+  if (crecv < 0 || infer_type(c, crecv) != TY_POLY) return 0;
+  if (!mm) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    if (!cls_fact_excludes(c, crecv, k) && call_target(c, cid, k, METHOD_MISSING_NAME, CT_METHODS, NULL) == mi &&
+        call_target(c, cid, k, cn, 0, NULL) < 0) return 1;
+  return 0;
 }
 
 /* the yield_value_type query in progress: its method, and whether that method
@@ -5226,6 +5235,9 @@ TyKind yield_value_type(Compiler *c, int mi) {
      assigned from the yield (`found = yield(row)`) typed from its other writes
      alone: a nil, so the method returned nil and threw the value away. */
   if (result == TY_UNKNOWN && poly_site) result = TY_POLY;
+  /* (the join of every site's block, yvt_poly_join: a boxed receiver's
+     site hands a block of its own, whose value is known only at run time) */
+  if (poly_site && c->an.yvt_poly_join && c->an.yvt_unify_all) result = TY_POLY;
   c->an.yvt_depth--;
   return result;
 }

@@ -1,0 +1,13 @@
+big: RangeError integer 2147483648 too big to convert to 'int'
+small: RangeError integer -2147483649 too small to convert to 'int'
+word: RangeError integer 9223372036854775807 too big to convert to 'int'
+one: [1, [2], 3]
+all: [1, 2, 3]
+int max: [1, 2, 3]
+boxed big: RangeError integer 2147483648 too big to convert to 'int'
+boxed one: [1, [2], 3]
+typed: RangeError integer 2147483648 too big to convert to 'int'
+typed ok: [1, 2]
+bang: RangeError integer 2147483648 too big to convert to 'int'
+typed bang: RangeError integer -2147483649 too small to convert to 'int'
+bang ok: [1, 2]

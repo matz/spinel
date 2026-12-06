@@ -13237,6 +13237,7 @@ sp_PolyArray *sp_PolyArray_sort_by_first_ck(sp_PolyArray *a) {
 sp_RbVal sp_PolyArray_flatten_bangq_depth(sp_PolyArray *a, sp_int d) {sp_gc_wb((void*)a); 
   if (SP_UNLIKELY(!a)) sp_nil_recv("flatten!");
   if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);
+  sp_flatten_level(d);
   SP_GC_ROOT(a);
   int ch = 0;
   for (sp_int i = 0; i < a->len && !ch; i++)

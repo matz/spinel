@@ -1251,12 +1251,13 @@ int emit_op_array_flatten(Compiler *c, const BopCtx *x, Buf *b) {
          side effects run before the raise, as in CRuby */
       int t = ++g_tmp;
       buf_printf(b, "({ sp_%sArray *_t%d = ", k, t); emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT(_t%d); (void)(", t); emit_int_expr(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_flatten_level(", t); emit_int_expr(c, argv[0], b);
       buf_printf(b, "); if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); sp_box_nil(); })",
                  t, t, t, array_frozen_cls(rt));
     }
     else {
-      buf_puts(b, "((void)(");
+      /* the level is still a C int, as CRuby's NUM2INT takes it */
+      buf_puts(b, "((void)sp_flatten_level(");
       emit_int_expr(c, argv[0], b);
       buf_printf(b, "), sp_%sArray_dup(", k);
       emit_expr(c, recv, b);

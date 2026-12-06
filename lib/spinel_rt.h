@@ -8247,6 +8247,13 @@ sp_PolyArray *sp_PolyArray_flatten(sp_PolyArray *a);
 /* depth-limited flatten: depth counts how many nesting levels unwrap
    (CRuby's flatten(1)); a negative depth flattens fully. */
 void sp_PolyArray_flatten_into_d(sp_PolyArray *out, sp_RbVal v, sp_int depth);
+/* Array#flatten's level, a C int as CRuby's NUM2INT takes it: one past it
+   is a RangeError, where the level read as a deep (or no) flatten */
+static SP_UNUSED sp_int sp_flatten_level(sp_int n) {
+  if ((long long)n > 2147483647LL) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
+  if ((long long)n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
+  return n;
+}
 static sp_PolyArray *sp_PolyArray_flatten_depth(sp_PolyArray *a, sp_int d) {
   SP_GC_ROOT(a);
   sp_PolyArray *b = sp_PolyArray_new(); SP_GC_ROOT(b);
@@ -8488,6 +8495,7 @@ static sp_PolyArray *sp_PolyArray_flatten_n(sp_PolyArray *a, sp_int depth) {
   sp_PolyArray *b = sp_PolyArray_new();
   SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("flatten");
+  sp_flatten_level(depth);
   int mark = depth < 0 ? sp_poly_recur_push(SP_POLY_RECUR_FLATTEN, a, NULL) : sp_poly_recur_save();
   for (sp_int i = 0; i < a->len; i++) sp_PolyArray_flatten_into_n(b, a->data[i], depth);
   sp_poly_recur_pop(mark);
@@ -14787,6 +14795,7 @@ static sp_PolyArray *sp_poly_flatten_d(sp_RbVal v, sp_int d, int has_d) {
   if (!hash) sp_poly_ary_chk(v, "flatten", 0);
   sp_PolyArray *src = sp_poly_arr_recv(v, "flatten");
   SP_GC_ROOT(src);
+  if (has_d) sp_flatten_level(d);
   if (!has_d && !hash) return sp_PolyArray_flatten(src);
   return sp_PolyArray_flatten_depth(src, has_d ? d : 1);
 }

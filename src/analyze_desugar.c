@@ -10379,6 +10379,8 @@ typedef struct {
   unsigned char *def_shadowed;
   int allow_rbconfig;
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
+  int core_mixed;   /* a module is mixed into a core class: String#== is still String's own, every other fold stops */
+  int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String */
 } PreNtCtx;
 
 static int pre_nt_is_core_op_owner(const char *nm) {
@@ -10403,7 +10405,8 @@ static int pre_nt_body_redefines_op(NodeTable *nt, int id, int depth) {
     if (cn && (sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") ||
                sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method") ||
                sp_streq(cn, "include") || sp_streq(cn, "prepend"))) {
-      if (sp_streq(cn, "include") || sp_streq(cn, "prepend")) return 1;
+      /* (`include` and `prepend` in the body: pre_nt_scan_ctx reads them) */
+      if (sp_streq(cn, "include") || sp_streq(cn, "prepend")) return 0;
       int ac = 0; const int *av = call_args(nt, id, &ac);
       if (ac == 0) return 1;
       const char *mn = vis_arg_name(nt, av[0]);
@@ -10523,6 +10526,7 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
       if (nt_ref(nt, id, "block") >= 0) return 0;
       if (ctx->core_ops_reopened) return 0;
       const char *op = nt_str(nt, id, "name");
+      if (ctx->core_mixed && !(op && sp_streq(op, "=="))) return 0;
       int recv = nt_ref(nt, id, "receiver");
       int ac = 0; const int *av = call_args(nt, id, &ac);
       int snav = nt_safe_nav(nt, id);
@@ -10588,6 +10592,7 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
       if (ac == 1) {
         int rrc = 0; SpPreVal av0;
         if (!pre_nt_eval(nt, av[0], ctx, allow_bare, &av0, &rrc, depth + 1)) return 0;
+        if (ctx->core_mixed && !(rv.kind == SP_PRE_STR && av0.kind == SP_PRE_STR)) return 0;
         if (!sp_pre_eval_binary(&rv, op, &av0, out)) return 0;
         *used_const |= (rc | rrc);
         return 1;
@@ -10612,7 +10617,7 @@ static void pre_nt_mark_subtree(NodeTable *nt, int id, unsigned char *marks, int
 static int pre_nt_fold_cli_defined_guards(NodeTable *nt, int n0, const unsigned char *in_pat,
                                           const unsigned char *in_bo, const PreNtCtx *base) {
   int nd = sp_pre_define_count();
-  if (base->has_remove_const || base->core_ops_reopened || nd == 0) return 0;
+  if (base->has_remove_const || base->core_ops_reopened || base->core_mixed || nd == 0) return 0;
   unsigned char *all_shadowed = malloc((size_t)nd);
   if (!all_shadowed) return 0;
   memset(all_shadowed, 1, (size_t)nd);
@@ -10699,6 +10704,96 @@ static unsigned char *pre_nt_match_hot(const NodeTable *nt, int n0) {
   return hot;
 }
 
+/* A receiver of a class-changing call: 0 none, 1 a constant (the last
+   segment is *leaf), 2 anything else (a local, a call, self), which may be
+   String. */
+static int pre_nt_recv_kind(const NodeTable *nt, int recv, const char **leaf) {
+  *leaf = NULL;
+  if (recv < 0) return 0;
+  NodeKind k = nt_kind(nt, recv);
+  if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) { *leaf = nt_str(nt, recv, "name"); return *leaf ? 1 : 2; }
+  return 2;
+}
+
+/* Does a subtree write the method `==`: a def, an alias or an undef of it, a
+   define_method, alias_method, undef_method or remove_method call with the
+   literal name `==`, or a String literal that contains `==` (an eval
+   text)? */
+static int pre_nt_subtree_writes_eq(NodeTable *nt, int id, int depth) {
+  if (id < 0 || id >= nt->count) return 0;
+  if (depth > 200) return 1;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) {
+    const char *n = nt_str(nt, id, "name");
+    if (n && sp_streq(n, "==")) return 1;
+  }
+  if (k == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, id, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (v && sp_streq(v, "==")) return 1;
+  }
+  if (k == NK_UndefNode) {
+    int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
+    for (int i = 0; i < un; i++) { const char *v = nt_str(nt, uv[i], "value"); if (v && sp_streq(v, "==")) return 1; }
+  }
+  if (k == NK_StringNode) {
+    const char *c = nt_str(nt, id, "content");
+    if (!c) c = nt_str(nt, id, "unescaped");
+    if (c && strstr(c, "==")) return 1;
+  }
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && (sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") ||
+               sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"))) {
+      int ac = 0; const int *av = call_args(nt, id, &ac);
+      for (int i = 0; i < ac; i++) { const char *mn = vis_arg_name(nt, av[i]); if (mn && sp_streq(mn, "==")) return 1; }
+    }
+  }
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
+    if (pre_nt_subtree_writes_eq(nt, nt_ref_at(nt, id, i), depth + 1)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (pre_nt_subtree_writes_eq(nt, ids[j], depth + 1)) return 1;
+  }
+  return 0;
+}
+
+/* Does a define_method, alias_method, undef_method or remove_method call
+   have the literal name `==` among its arguments (from `first`, past the
+   name of a send)? */
+static int pre_nt_args_name_eq(NodeTable *nt, const int *av, int ac, int first) {
+  for (int i = first; i < ac; i++) {
+    const char *mn = vis_arg_name(nt, av[i]);
+    if (mn && sp_streq(mn, "==")) return 1;
+  }
+  return 0;
+}
+
+/* Is node `id` in a block or a lambda of its method or class body? A hook
+   (`def self.included(base)`) may run that block with String as self
+   (`base.class_eval(&blk)`, `base.instance_exec { ... }`). The block of
+   Struct.new, Class.new, Module.new or Data.define has the new class as
+   self. */
+static int pre_nt_in_block(NodeTable *nt, int id) {
+  const int *par = nt_parents(nt);
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_LambdaNode) return 1;
+    if (pk == NK_BlockNode) {
+      int call = par[p];
+      if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 1;
+      const char *cn = nt_str(nt, call, "name");
+      int recv = nt_ref(nt, call, "receiver");
+      const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+      if (cn && rn && sp_streq(cn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class") || sp_streq(rn, "Module"))) return 0;
+      if (cn && rn && sp_streq(cn, "define") && sp_streq(rn, "Data")) return 0;
+      return 1;
+    }
+    if (pk == NK_DefNode || nt_is_class_or_mod_kind(pk)) return 0;
+  }
+  return 0;
+}
+
 static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   int ndefs = sp_pre_define_count();
   ctx->allow_engine = 1;
@@ -10708,6 +10803,8 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   ctx->allow_rbconfig = 1;
   ctx->has_remove_const = 0;
   ctx->core_ops_reopened = 0;
+  ctx->core_mixed = 0;
+  ctx->eq_in_block = 0;
   ctx->cli_defined_only = 0;
   ctx->def_shadowed = ndefs > 0 ? sp_xcalloc((size_t)ndefs, 1) : NULL;
   ctx->match_hot = pre_nt_match_hot(nt, n0);
@@ -10739,19 +10836,82 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
         for (int i = 0; i < ndefs; i++)
           if (!cn || sp_streq(cn, sp_pre_define_name(i))) ctx->def_shadowed[i] = 1;
       }
+      if (!ctx->core_ops_reopened && nm) {
+        const char *leaf = NULL;
+        int rk = pre_nt_recv_kind(nt, nt_ref(nt, id, "receiver"), &leaf);
+        const char *rn = pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1);
+        int owner = rn && pre_nt_is_core_op_owner(rn);
+        int maybe_string = rk == 2 || (rk == 1 && leaf && sp_streq(leaf, "String"));
+        int mutator = sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
+                      sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method");
+        int evals = sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") ||
+                    sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec") ||
+                    sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec");
+        if (owner && (mutator || evals)) ctx->core_ops_reopened = 1;
+        /* a module mixed in by `include` or `extend` is behind String, so
+           String#== is still String's own; `prepend` into String, or into a
+           receiver that may be String, is in front of it */
+        else if (sp_streq(nm, "prepend") && maybe_string) ctx->core_ops_reopened = 1;
+        else if (owner && (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) ctx->core_mixed = 1;
+        else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->core_ops_reopened = 1;
+        else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->core_ops_reopened = 1;
+        /* a constant such as `Target` (`Target = String`) may be String */
+        else if (rk == 1 && ((mutator && pre_nt_args_name_eq(nt, av, ac, via)) ||
+                             (evals && pre_nt_subtree_writes_eq(nt, id, 0)))) ctx->eq_in_block = 1;
+        /* (`String.send(name, ...)`: a name read at run time) */
+        else if (owner && !via && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")))
+          ctx->core_ops_reopened = 1;
+      } else if (!ctx->core_ops_reopened) {
+        const char *cn = nt_str(nt, id, "name");
+        const char *rn = pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1);
+        if (cn && rn && pre_nt_is_core_op_owner(rn) && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")))
+          ctx->core_ops_reopened = 1;   /* (a name read at run time) */
+      }
+      /* `alias_method :==, :x` or `prepend M` with self as the receiver, in
+         a block */
+      if (!ctx->eq_in_block && nm && nt_ref(nt, id, "receiver") < 0 &&
+          (sp_streq(nm, "prepend") ||
+           ((sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
+             sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")) && pre_nt_args_name_eq(nt, av, ac, via))) &&
+          pre_nt_in_block(nt, id))
+        ctx->eq_in_block = 1;
       if (!ctx->core_ops_reopened && nm &&
-          (sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
-           sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method") ||
-           sp_streq(nm, "include") || sp_streq(nm, "prepend") ||
-           sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval"))) {
-        const char *rn = pre_nt_const_name((NodeTable *)nt, nt_ref(nt, id, "receiver"), 1);
-        if (rn && pre_nt_is_core_op_owner(rn)) ctx->core_ops_reopened = 1;
+          (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode) &&
+          (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) {
+        /* `include M` or `self.include M` in the body of a reopened core class */
+        const int *par = nt_parents(nt);
+        for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+          NodeKind pk = nt_kind(nt, p);
+          if (pk == NK_DefNode) break;
+          if (nt_is_class_or_mod_kind(pk)) {
+            const char *on = class_def_name(nt, p);
+            if (on && pre_nt_is_core_op_owner(on) && mo_def_is_toplevel(nt, p)) {
+              if (sp_streq(nm, "prepend") && sp_streq(on, "String")) ctx->core_ops_reopened = 1;
+              else ctx->core_mixed = 1;
+            }
+            break;
+          }
+        }
       }
       continue;
     }
     if ((nt_is_class_or_mod_kind(k)) && pre_nt_is_core_op_owner(class_def_name(nt, id)) &&
         mo_def_is_toplevel(nt, id)) {
       if (pre_nt_body_redefines_op(nt, class_def_body(nt, id), 0)) ctx->core_ops_reopened = 1;
+    }
+    if (!ctx->eq_in_block && (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode)) {
+      int eq = 0;
+      if (k == NK_DefNode) { const char *n = nt_str(nt, id, "name"); eq = n && sp_streq(n, "==") && nt_ref(nt, id, "receiver") < 0; }
+      else if (k == NK_AliasMethodNode) {
+        int nn = nt_ref(nt, id, "new_name");
+        const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+        eq = v && sp_streq(v, "==");
+      }
+      else {
+        int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
+        for (int i = 0; i < un; i++) { const char *v = nt_str(nt, uv[i], "value"); if (v && sp_streq(v, "==")) eq = 1; }
+      }
+      if (eq && pre_nt_in_block(nt, id)) ctx->eq_in_block = 1;
     }
     if (nt_int(nt, id, "cli_define", 0)) continue;
     const char *wn = engine_written(nt, id);
@@ -10766,6 +10926,9 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
       if (di >= 0) ctx->def_shadowed[di] = 1;
     }
   }
+  /* a hook of the module mixed in may run the block on String, and the
+     constant may be String */
+  if (ctx->core_mixed && ctx->eq_in_block) ctx->core_ops_reopened = 1;
 }
 
 int desugar_engine_branches(Compiler *c) {
@@ -10832,6 +10995,7 @@ int desugar_engine_branches(Compiler *c) {
     const char *l = engine_operand(nt, recv, eng, ver, &lc, &lg);
     const char *r = engine_operand(nt, av[0], eng, ver, &rc, &rg);
     if (!l || !r || lc == rc || rg > lg || (lg && (!engine_numeric(l) || !engine_numeric(r)))) continue;
+    if (pctx.core_mixed && (lg || !sp_streq(op, "=="))) continue;
     int cmp = lg ? engine_version_cmp(l, r) : strcmp(l, r);
     int truth = sp_streq(op, "==") ? cmp == 0 : sp_streq(op, "!=") ? cmp != 0 : sp_streq(op, "<") ? cmp < 0 :
                 sp_streq(op, "<=") ? cmp <= 0 : sp_streq(op, ">") ? cmp > 0 : sp_streq(op, ">=") ? cmp >= 0 :

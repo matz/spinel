@@ -27714,7 +27714,7 @@ int desugar_iter_splat_args(Compiler *c) {
   static const char *const names[] = {
     "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter",
     "find_all", "reject", "sort_by", "group_by", "partition", "take_while", "drop_while",
-    "each_with_index", "uniq", "minmax_by", NULL };
+    "each_with_index", "reverse_each", "uniq", "minmax_by", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;
@@ -27753,7 +27753,7 @@ int desugar_iter_splat_args(Compiler *c) {
     if (rt == TY_POLY && (an_user_defines_method(c, "method_missing") || nt_safe_nav(nt, id))) continue;
     if (rt == TY_POLY)
       poly = an_user_defines_method(c, nm) || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
-             sp_streq(nm, "partition") ? 1 : -1;
+             sp_streq(nm, "reverse_each") || sp_streq(nm, "partition") ? 1 : -1;
     if (!poly && !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
       continue;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);

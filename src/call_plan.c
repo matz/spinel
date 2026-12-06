@@ -16664,6 +16664,11 @@ int cplan_driver_walks_recv(Compiler *c, int id) {
   return !poly_recv_defines(c, id, "each") && !an_fwd_block_may_be_nil(c, id);
 }
 
+/* (call_plan.h) */
+int cplan_driver_answers_boxed(Compiler *c, int id) {
+  return fwd_typed_ary_to_driver(c, id) || !poly_recv_defines(c, id, "each");
+}
+
 /* (call_plan.h) Only `each`: its inline walk is what sp_poly_enum_proc does
    for the kinds it serves, reading the length at every step. The inline
    forms of reverse_each, each_pair and the rest differ from it on a

@@ -3970,6 +3970,17 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) {
                        ? sp_float_arg_i(idx.v.f) : sp_poly_bit_index_arg(idx)));
   if (idx.tag == SP_TAG_INT && (recv.tag == SP_TAG_INT || recv.tag == SP_TAG_BIGINT))
     return sp_box_int(sp_poly_int_bit(recv, idx.v.i));
+  /* ...at a Bignum index: below bit 0 is 0, and past every bit the
+     receiver's sign, where the index fell to 0 below and read bit 0 */
+  if (idx.tag == SP_TAG_BIGINT && idx.v.p && (recv.tag == SP_TAG_INT || recv.tag == SP_TAG_BIGINT)) {
+    if (sp_bigint_sign((sp_Bigint *)idx.v.p) < 0) return sp_box_int(0);
+    return sp_box_int(recv.tag == SP_TAG_INT ? (recv.v.i < 0) : recv.v.p && sp_bigint_sign((sp_Bigint *)recv.v.p) < 0);
+  }
+  /* a Bignum index into an Array, a String or a Symbol is a C long it does
+     not fit, CRuby's RangeError: it read element 0 */
+  if (idx.tag == SP_TAG_BIGINT && ((recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) ||
+                                   sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   /* any other kind of key (a Float, nil, an Array, ...) is no key of a String-,
      Symbol- or Integer-keyed Hash: a miss, not a read of key 0 */
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id) &&

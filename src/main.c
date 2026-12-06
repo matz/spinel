@@ -392,19 +392,6 @@ static void fx_body(void) {
 #endif
   /* the threaded runtime needs its root fiber before any fiber runs */
   fx_sched_start();
-  /* A signal that the process got as ignored (nohup, a background job of
-     a shell) stays ignored, and a trap answers "IGNORE" for it, as in
-     CRuby. The runtime reads an untouched signal as its default, so each
-     one goes in as a trap of "IGNORE", before the defaults below. */
-  {
-    static const int inherited[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
-                                     SIGTSTP, SIGTTIN, SIGTTOU };
-    for (size_t i = 0; i < sizeof inherited / sizeof inherited[0]; i++) {
-      struct sigaction sa;
-      if (sigaction(inherited[i], NULL, &sa) != 0 || sa.sa_handler != SIG_IGN) continue;
-      sp_signal_trap(sp_box_int(inherited[i]), sp_box_str_new(sp_str_dup("IGNORE")));
-    }
-  }
 #ifndef FX_KERNEL
   /* SIGINT and SIGTERM with no trap raise Interrupt and SignalException,
      as CRuby's default does, in a wait of the runtime or at the next poll

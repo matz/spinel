@@ -233,6 +233,13 @@ static const char *box(Str *s, TyKind k, int oint, const char *expr) {
   return NULL;
 }
 
+/* Boxes expr, the sp_String * of a row with BOPF_RET_HANDLE (b, to_s of a
+   Symbol, an end of a String Range), into s: the handle is the String, and
+   a NULL one is nil. */
+static void box_handle(Str *s, const char *expr) {
+  str_printf(s, "({ sp_String *h_ = (%s); h_ ? sp_box_obj(h_, SP_BUILTIN_STRBUF) : sp_box_nil(); })", expr);
+}
+
 /* What the lookup table says about each wrapper. */
 typedef struct {
   const char *recv, *name, *variant;
@@ -348,7 +355,8 @@ int main(int argc, char **argv) {
       if (!rt || !rt->ctype) why = "receiver kind with no C type";
       else if (!unbox(&recv, v->recv, "recv")) why = "receiver kind with no unbox";
       if (!why) why = expand(&body, op, v, &oint);
-      if (!why) why = box(&boxed, result_kind(op, v), oint, body.p);
+      if (!why && (op->flags & BOPF_RET_HANDLE) && result_kind(op, v) == TY_STRING) box_handle(&boxed, body.p);
+      else if (!why) why = box(&boxed, result_kind(op, v), oint, body.p);
       if (why) {
         fprintf(man, "-1\t%zu\t%s\t%s\t%s\tskip\t%s\n", i, rname, op->name, vname, why);
       } else {

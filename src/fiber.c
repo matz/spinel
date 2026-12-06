@@ -321,7 +321,14 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       *out = sp_box_bool(sp_Thread_get_report_default());
       return 1;
     }
-    if (FX_IS("abort_on_exception=") && argc == 1) { *out = argv[0]; return 1; }
+    if (FX_IS("abort_on_exception=") && argc == 1) {
+      *out = sp_box_bool(sp_Thread_set_abort_default(sp_poly_truthy(argv[0])));
+      return 1;
+    }
+    if (FX_IS("abort_on_exception") && argc == 0) {
+      *out = sp_box_bool(sp_Thread_get_abort_default());
+      return 1;
+    }
     return 0;
   }
   if ((!strcmp(cn, "Thread::Queue") || !strcmp(cn, "Thread::SizedQueue")) && FX_IS("new")) {
@@ -419,11 +426,6 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = sp_box_nil();
       return 1;
     }
-    if (FX_IS("report_on_exception=") && argc == 1) {
-      *out = sp_box_bool(sp_Thread_set_report(t, sp_poly_truthy(argv[0])));
-      return 1;
-    }
-    if (FX_IS("abort_on_exception=") && argc == 1) { *out = argv[0]; return 1; }
     /* the fiber-local slots, by a Symbol or a String */
     if ((FX_IS("[]") || FX_IS("key?")) && argc == 1 && fx_is_string(argv[0])) {
       sp_sym k = sp_sym_intern(sp_poly_recv_s(argv[0], name));

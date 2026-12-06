@@ -107,13 +107,6 @@ static int fx_complex_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = sp_box_bool(name[0] == '!' ? !eq : eq);
     return 1;
   }
-  /* <=> with a Rational, a big Integer or a value that is not a number:
-     the table has an Integer, a Float and a Complex */
-  if (argc == 1 && FX_IS("<=>") && argv[0].tag != SP_TAG_INT && argv[0].tag != SP_TAG_FLT && !fx_is_complex(argv[0])) {
-    sp_RbVal v = argv[0];
-    *out = fx_is_real(v) ? fx_complex_cmp(*(sp_Complex *)r.v.p, sp_poly_as_complex(v)) : sp_box_nil();
-    return 1;
-  }
   /* a Symbol operand names itself, as rb_num_coerce does */
   if (argc == 1 && argv[0].tag == SP_TAG_SYM &&
       (FX_IS("+") || FX_IS("-") || FX_IS("*") || FX_IS("/") || FX_IS("**") || FX_IS("quo") || FX_IS("fdiv")))

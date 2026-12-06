@@ -1577,13 +1577,7 @@ int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/s
 void sp_exc_resignal(int no);   /* lib/sp_cold.c */
 int (*sp_at_exit_run_fn)(int) = NULL;
 /* the program's at_exit drain, which answers the status to exit with */
-/* Installed by the scheduler; sp_at_exit_run calls it: drops what is still queued
-   for the main thread, so a raise that waited behind the exit does not come up
-   inside a hook. */
-void (*sp_exit_drop_pending_fn)(void) = NULL;
-static int sp_exc_at_exit(int status) {
-  return sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status;
-}
+static int sp_exc_at_exit(int status) { return sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status; }
 /* Set once a hook is registered: a raise nothing takes then ends the program
    with an exception its hooks can read. A program without hooks reaches its
    end allocating nothing for it. */

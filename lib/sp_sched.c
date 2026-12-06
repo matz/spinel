@@ -2434,15 +2434,11 @@ static void sp_sched_globals_mark(void) {
 static int sp_sched_start_workers(void);   /* defined after run_thread_once */
 #endif
 
-extern void (*sp_exit_drop_pending_fn)(void);
-static void sp_sched_drop_main_pending(void) { if (g_main_root) sp_fiber_drop_inject(g_main_root); }
-
 void sp_sched_init(void) {
   /* Called from main() before any fiber/thread op. Adopt this OS thread (worker
      0) as the main green thread: its native stack is the per-worker root fiber. */
   sp_fiber_worker_init();
   g_main_root = sp_fiber_worker_root();
-  sp_exit_drop_pending_fn = sp_sched_drop_main_pending;
   memset(&g_main_thread, 0, sizeof g_main_thread);
   g_main_thread.fiber = NULL;
   SP_TH_SET_STATE(&g_main_thread, SP_TH_RUNNING);

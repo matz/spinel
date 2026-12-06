@@ -12680,7 +12680,6 @@ struct sp_Exception_s;
    newly reserve that verb. The list is built by scanning these sources for
    sp_ tokens, comments included, so a comment must not spell one either. */
 static int sp_at_exit_run(int status);
-extern void (*sp_exit_drop_pending_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int (*sp_at_exit_run_fn)(int);   /* lib/sp_exc.c: the raise's way to the hooks */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
@@ -16053,8 +16052,6 @@ static int sp_at_exit_run(int status) {
      it left, or the first hook to inspect or compare that same object is told
      it is already inside it. */
   sp_poly_recur_pop(0);
-  /* A raise still queued for main (one that waited behind the exit) must not come up inside a hook. */
-  if (sp_exit_drop_pending_fn) sp_exit_drop_pending_fn();
   /* The hooks run at termination, where the path that got here has left its own
      raise in the pending slots. Clear them, or the first `raise` inside a hook
      binds the TERMINATING exception instead of its own: sp_raise_cls' recovery

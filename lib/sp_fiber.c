@@ -1148,15 +1148,6 @@ int sp_fiber_set_raise_inject_behind_exit(sp_Fiber*f,const char*cls,const char*m
   sp_fiber_inject_unlock(f,kind);
   return 1;
 }
-/* The program is ending: whatever waits in f's slot and queue is dropped, so
-   no pending raise fires inside an at_exit hook (CRuby runs a hook to its end). */
-void sp_fiber_drop_inject(sp_Fiber*f){
-  sp_fiber_inject_lock(f);
-  struct sp_fiber_inj*n=f->inj_qh;
-  f->inj_qh=f->inj_qt=NULL;f->inj_cls=NULL;f->inj_msg=NULL;f->inj_obj=NULL;
-  sp_fiber_inject_unlock(f,0);
-  while(n){struct sp_fiber_inj*nx=n->next;free(n);n=nx;}
-}
 /* (#8702) The slot held across a step of the scheduler's own. A thread that
    parks under a lock other than the scheduler's checks for a pending inject
    and publishes itself BLOCKED with its slot held. sp_thread_deliver publishes

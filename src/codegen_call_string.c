@@ -106,10 +106,10 @@ static void emit_string_match_p_at(Compiler *c, int recv, TyKind rt, const char 
     return;
   }
   if (!recv_never_nil(c, recv))
-    buf_printf(b, "if (!SP_STR_B(_t%d)) sp_nil_recv(\"match?\"); ", subject);
+    buf_printf(b, "if (!sp_strbuf_read(_t%d)) sp_nil_recv(\"match?\"); ", subject);
   int offset = ++g_tmp;
   buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); "
-                "sp_str_re_match_p_at(%s, SP_STR_B(_t%d), _t%d); })",
+                "sp_str_re_match_p_at(%s, sp_strbuf_read(_t%d), _t%d); })",
              offset, position, pattern, subject, offset);
 }
 
@@ -1347,7 +1347,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       if (p0) {
         if (p0_box_poly_ech) buf_printf(b, "lv_%s = SP_SEBOX(_t%d); ", p0, line);
         else if (p0_handle_ech) buf_printf(b, "lv_%s = _t%d; ", p0, line);
-        else buf_printf(b, "lv_%s = SP_STR_B(_t%d); ", p0, line);
+        else buf_printf(b, "lv_%s = sp_strbuf_read(_t%d); ", p0, line);
       }
     }
     /* codepoints yields each character's codepoint, not each byte: the String

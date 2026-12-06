@@ -2827,7 +2827,7 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
 /* the node is read as itself: nothing re-types or re-scopes it */
 int cplan_plain_ctx(void) {
   return view_depth() == 0 && comp_scope_move_depth() == 0 && g_ie_class_id < 0 &&
-         inline_splice_depth() == 0;
+         !g_ie_nil_ivars && inline_splice_depth() == 0;
 }
 
 static int cplan_capture_absent(Compiler *c, int id, int mi);

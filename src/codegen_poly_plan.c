@@ -853,15 +853,14 @@ void emit_poly_enum_includer_arms0(Compiler *c, int id, const char *name, TyKind
 }
 
 /* The first argument's temp as the bytes a String-taking builtin arm reads:
-   a handle held reads through sp_strbuf_read or SP_STR_B (one
-   representation), and a String narrowed out of a boxed slot, which the
-   dispatch holds as the slot's box (cplan_poly_arg_storage), reads the
-   box's bytes. Any other temp is its own text. */
+   a handle held reads through sp_strbuf_read, and a String narrowed out of a
+   boxed slot, which the dispatch holds as the slot's box
+   (cplan_poly_arg_storage), reads the box's bytes. Any other temp is its own
+   text. */
 static void poly_strarg_text(Compiler *c, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty,
                              const unsigned char *atmp_h, char *out, size_t n) {
   TyKind nt0 = argc > 0 && atmp_ty[0] == TY_POLY ? repr_of(c, argv[0]).as_ty : TY_UNKNOWN;
   snprintf(out, n, argc > 0 && atmp_h && atmp_h[0] ? "sp_strbuf_read(_t%d)"
-           : argc > 0 && atmp_ty[0] == TY_STRING ? "SP_STR_B(_t%d)"
            : ty_is_string(nt0) ? "sp_rbval_string_bytes(_t%d)" : "_t%d",
            argc > 0 ? atmp[0] : 0);
 }
@@ -875,7 +874,8 @@ static void emit_poly_struct_set(Compiler *c, int id, const PolyUserArgs *U, int
   int av[2];
   for (int i = 0; i < 2; i++) {
     av[i] = view_push(c, U->argv[i], U->atmp_ty[i]);
-    view_bind_temp(U->argv[i], U->atmp[i]);
+    if (U->atmp_h && U->atmp_h[i]) ran_first_bind_read(U->argv[i], U->atmp[i]);
+    else view_bind_temp(U->argv[i], U->atmp[i]);
   }
   buf_printf(b, " case %d: _t%d = ", k, U->tr);
   emit_object_call(c, id, b);
@@ -3695,10 +3695,9 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
         for (int a = 0; a < argc && sl < (int)sizeof sets - 16; a++) {
           int t = atmp[a];
           /* A later set read can allocate before the helper consumes this one. */
-          if (ty_is_string(atmp_ty[a])) {
-            const char *read = T->atmp_h && T->atmp_h[a] ? "sp_strbuf_read" : "SP_STR_B";
+          if (ty_is_string(atmp_ty[a]) && T->atmp_h && T->atmp_h[a]) {
             t = ++g_tmp;
-            buf_printf(b, "const char *_t%d = %s(_t%d); SP_GC_ROOT_STR(_t%d); ", t, read, atmp[a], t);
+            buf_printf(b, "const char *_t%d = sp_strbuf_read(_t%d); SP_GC_ROOT_STR(_t%d); ", t, atmp[a], t);
           }
           sl += snprintf(sets + sl, sizeof sets - (size_t)sl, "%s_t%d", a ? ", " : "", t);
         }

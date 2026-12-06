@@ -33087,7 +33087,7 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     }
     /* Mutex#synchronize { } answers its block's value too */
     if (cn && sp_streq(cn, "synchronize") && rcv0 >= 0 && nt_ref(nt, v, "arguments") < 0 &&
-        nn_node_type(c, rcv0) == TY_MUTEX) {
+        (nn_node_type(c, rcv0) == TY_MUTEX || nn_node_type(c, rcv0) == TY_POLY)) {
       int ft = call_block_tail(c, v);
       if (ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
     }

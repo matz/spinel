@@ -1229,12 +1229,14 @@ static int ct_mv_holds_rstr(const CtEnv *e, Mv m) {
   }
   return 0;
 }
-/* remember the unfrozen Strings m is or holds as handed on; past a depth
-   or a number of containers (budget, NULL for a String alone), any String
-   may be among them */
+/* remember the unfrozen Strings m is or holds as handed on; past a depth,
+   a number of elements (budget, NULL for a String alone) or a number of
+   Strings remembered, any String may be among them */
+#define CT_RSTR_MAX 4096
 static void ct_rstr_add(CtEnv *e, Mv m, int depth, int *budget) {
   if (m.k == MV_STR) {
     if (m.frozen) return;
+    if ((budget && --*budget < 0) || e->nrstr >= CT_RSTR_MAX) { e->rstr_all = 1; return; }
     for (int i = 0; i < e->nrstr; i++) if (e->rstr[i] == m.s) return;
     e->rstr = ct_grow(e->rstr, &e->crstr, e->nrstr + 1, sizeof *e->rstr);
     e->rstr[e->nrstr++] = m.s;

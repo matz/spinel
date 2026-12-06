@@ -27,15 +27,20 @@ rescue Errno::EPERM => e
   p [e.class, e.message]
 end
 
+# the title ps shows; FreeBSD's ps adds " (comm)" to a changed title
+def ps_title
+  comm = File.basename(`ps -o comm= -p #{$$}`.strip)
+  `ps -o command= -p #{$$}`.strip.delete_suffix(" (#{comm})")
+end
 title = "spinel-title-#{$$} one two"
 p Process.setproctitle(title) == title
-p `ps -o command= -p #{$$}`.strip == title
+p ps_title == title
 p Process.argv0 == $0
 class Title
   def to_str = "from-to_str"
 end
 p Process.setproctitle(Title.new).class
-p `ps -o command= -p #{$$}`.strip
+p ps_title
 begin
   Process.setproctitle(42)
 rescue TypeError => e
@@ -43,5 +48,5 @@ rescue TypeError => e
 end
 long = "x" * 4000
 Process.setproctitle(long)
-shown = `ps -o command= -p #{$$}`.strip
+shown = ps_title
 p [shown.length < long.length, shown.delete("x").empty?]

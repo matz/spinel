@@ -885,11 +885,15 @@ the member:
   one answers a caller whose self is of the class), a call from inside runs
   it, a subclass's own definition keeps its visibility, the reflective calls
   answer the visibility the run gave, and a name no method has raises
-  NameError. Where a name it may give is one the log cannot serve (the
-  shapes refused for the undef, a call from outside on a receiver that is
-  not a program object, a `&.` or `&:name` call of it, or `instance_methods`
-  in the program), a `send` form master refused is refused, and any other
-  raises NotImplementedError where it runs; the call returns nil.
+  NameError. Any name is taken, a method of any kind: every call from
+  outside (on any receiver, by `&.`, `&:name` or `public_send`, a yielding
+  one) checks the visibility the run gave once an edit of its name has run,
+  a method declared private that an edit opens is called, an alias the
+  class body makes afterwards carries the visibility, a def afterwards
+  makes the method anew, and `public_method` and the listers of methods
+  answer as the run left them. A call that the edit closes on an object
+  whose class has a `method_missing` raises NoMethodError rather than
+  calling it. The call returns nil.
   `alias_method(new_name, old_name)` of the same shape with names the run
   gives is the method it was where both are one variable
   (`alias_method m, m`), refused where the program has a `remove_method`,

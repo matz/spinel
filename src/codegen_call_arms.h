@@ -237,9 +237,8 @@ int dedit_edit_call(Compiler *c, int id);
 int dedit_edit_used(Compiler *c);
 /* is call id the `singleton_class` a define_method by a run-time name is called on (DEDIT_SDEF)? */
 int dedit_sdef_receiver(Compiler *c, int id);
-/* the call cplan_runtime_send_what asks as master did, ignoring the log's visibility edit (dedit_refuse_unsupported) */
+/* the call cplan_feature_why asks as master did, ignoring the log's edit (dedit_refuse_unsupported) */
 extern int g_dedit_send_refusal;
-const char *cplan_runtime_send_refused(Compiler *c, int id);   /* master's words for a send whose name is a value, or NULL */
 void emit_dedit_runtime(Compiler *c, Buf *b);
 int emit_dedit_undef(Compiler *c, int id, Buf *b);
 /* ...the sites it reaches: whether the program has one (read where the code
@@ -254,6 +253,18 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b);
    none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
 int emit_dedit_site(Compiler *c, int id, Buf *b);
 int dedit_call_vis_exempt(const NodeTable *nt, int id);
+/* may a call of name nm be refused for its visibility on some class (a private or protected declaration, an undef,
+   an alias of it)? */
+int dedit_vis_name_closed(Compiler *c, const char *nm);
+/* ...the check of a call from outside whose body is spliced with its block, on the receiver self (a program
+   object's pointer), after its arguments are bound */
+void emit_dedit_inline_site(Compiler *c, int id, const char *self, Buf *b);
+/* an alias by literal names in a class body, where the log may have given the old name a visibility (0 where the
+   program has no visibility edit) */
+int emit_dedit_alias_copy(Compiler *c, int id, Buf *b, int indent);
+/* a def in a class body, where the log may hold an entry of its name on the class (0 where the program has no
+   run-time edit) */
+int emit_dedit_redef(Compiler *c, int id, Buf *b, int indent);
 void emit_dedit_late(Compiler *c, Buf *b);
 /* The version cells the method_defined? table's guarded rows read, each
    passed to keep: none where the table is not written (ver_cells_settle) */

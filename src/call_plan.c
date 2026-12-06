@@ -14357,7 +14357,7 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
     if (rr >= 0 && sp_streq(nm, "send") && infer_type(c, rr) == TY_IO && sp_feature_required("socket")) return NULL; }
   if (nt_int(nt, id, "rt_probe", 0)) return NULL;  /* analysis-only respond_to? probe */
   /* a visibility the run picks (`send(visibility, name)` in a class method): the run's edit log (dedit_edit_call) */
-  if (g_dedit_send_refusal != id && dedit_edit_call(c, id) == DEDIT_VIS) return NULL;
+  if (dedit_edit_call(c, id) == DEDIT_VIS) return NULL;
   int args = nt_ref(nt, id, "arguments");
   if (args < 0) return NULL;
   int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
@@ -14383,8 +14383,6 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
   return "send with a runtime method name (AOT needs a compile-time-known name)";
 }
 
-/* See codegen_call_arms.h. */
-const char *cplan_runtime_send_refused(Compiler *c, int id) { return cplan_runtime_send_what(c, id); }
 
 static const char *cplan_runtime_const_get_what(Compiler *c, int id) {
   const NodeTable *nt = c->nt;

@@ -16631,12 +16631,16 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
       /* a refused one (sg_refused_msg) is refused here, as at top level */
       if (sg_activates_ci(c, stmts[k]) >= 0 || sg_refused_msg(c, stmts[k]))
         emit_stmt_or_defer(c, stmts[k], b, indent);
+      /* (a def anew of a name a run-time edit may have changed, emit_dedit_redef) */
+      else emit_dedit_redef(c, stmts[k], b, indent);
       continue;
     }
     /* (an alias of a method nothing answers is skipped for what it makes, not
        for what it does: it raises where it runs) */
     if (sk == NK_AliasMethodNode) {
-      if (nt_str(nt, stmts[k], "alias_absent")) emit_stmt_or_defer(c, stmts[k], b, indent);
+      /* (or where a visibility edit by a run-time name may have closed the old name: emit_dedit_alias_copy) */
+      if (nt_str(nt, stmts[k], "alias_absent") || emit_dedit_alias_copy(c, stmts[k], NULL, 0))
+        emit_stmt_or_defer(c, stmts[k], b, indent);
       continue;
     }
     /* `class << self`: its defs are the class's own, but the constants it
@@ -16697,7 +16701,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
          NameError there */
       if (nt_int(nt, stmts[k], "mixin_class_arg", 0) || nt_int(nt, stmts[k], "mixin_const_later", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* an alias_method of a method nothing answers: NameError where it runs */
-      if (nt_str(nt, stmts[k], "alias_absent")) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
+      if (nt_str(nt, stmts[k], "alias_absent") || emit_dedit_alias_copy(c, stmts[k], NULL, 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* a const_set on self the load stage left as written (the lowering
          desugar_const_set_write stays off where the program may define a
          const_set of its own) sets a constant the generated program has no
@@ -18413,6 +18417,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
   /* an alias_method of a method nothing answers (elab_absent_aliases): it makes
      no method and raises NameError where it runs */
   if (emit_alias_absent(c, id, b, indent)) return 1;
+  /* (where a visibility edit by a run-time name may have closed the old name, the alias carries what it gave) */
+  if (emit_dedit_alias_copy(c, id, b, indent)) return 1;
   if (emit_arysub_call_stmt(c, id, b, indent)) return 1;   /* #7449 */
   /* Reflection-mutation calls (remove_method/undef_method/remove_class_variable)
      in a class body are otherwise dropped silently; report the documented
@@ -20872,7 +20878,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
      guard leaves the name unresolved (it rejects loudly at the use site). The
      node itself emits no runtime code. */
   if (ty_k == NK_AliasMethodNode) {
-    emit_alias_absent(c, id, b, indent);
+    if (!emit_alias_absent(c, id, b, indent)) emit_dedit_alias_copy(c, id, b, indent);
     return;
   }
 

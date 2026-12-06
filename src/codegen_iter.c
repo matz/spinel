@@ -1024,7 +1024,11 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   inline_block_ctx_restore(&callee_bc);
   /* a run-time undef of the name, read as the method's own entry would (emit_dedit_entry) */
   if (!dedit_on(c) || mi < 0) {}
-  else if (recv_self_deref && sp_streq(recv_self_deref, "->")) emit_dedit_entry(c, &c->scopes[mi], selfbuf, 1, b);
+  else if (recv_self_deref && sp_streq(recv_self_deref, "->")) {
+    /* (and, a call from outside, the visibility an edit by a run-time name gave it: emit_dedit_inline_site) */
+    if (recv >= 0) emit_dedit_inline_site(c, id, selfbuf, b);
+    emit_dedit_entry(c, &c->scopes[mi], selfbuf, 1, b);
+  }
   else if (!recv_self_deref && recv < 0 && cm_class < 0 && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
            comp_scope_of(c, id) && !comp_scope_of(c, id)->is_cmethod && comp_scope_of(c, id)->class_id >= 0)
     emit_dedit_entry(c, &c->scopes[mi], g_self, 1, b);

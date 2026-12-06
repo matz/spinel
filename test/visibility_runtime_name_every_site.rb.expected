@@ -1,0 +1,28 @@
+"shown"
+NoMethodError: private method 'shown' called for an instance of A
+false
+1
+3
+NoMethodError: private method 'w=' called for an instance of A
+NoMethodError: private method 'each_twice' called for an instance of A
+NoMethodError: private method '+' called for an instance of A
+NoMethodError: private method '[]' called for an instance of A
+NoMethodError: protected method 'prot' called for an instance of A
+"prot"
+"again, public"
+NoMethodError: private method 'one_alias' called for an instance of A
+NoMethodError: private method 'two' called for an instance of A
+NoMethodError: private method 'closed' called for an instance of A
+"closed"
+NoMethodError: private method 'four' called for an instance of A
+NoMethodError: private method 'four' called for an instance of A
+NoMethodError: private method 'four' called for an instance of A
+NoMethodError: private method 'four' called for an instance of A
+"four"
+"four"
+NameError: method 'four' for class 'A' is private
+[:again, :closed, :peer, :w]
+[:+, :[], :each_twice, :four, :initialize, :one, :one_alias, :one_alias2, :three, :two, :w=]
+[false, true]
+NoMethodError: private method 'shout' called for an instance of String
+NoMethodError: private method 'norm' called for an instance of Pt

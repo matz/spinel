@@ -26768,6 +26768,8 @@ static int vis_name_may_refuse(Compiler *c, const char *nm) {
   }
   return 0;
 }
+/* See codegen_call_arms.h. */
+int dedit_vis_name_closed(Compiler *c, const char *nm) { return vis_name_may_refuse(c, nm); }
 /* A private (or protected) method of a program's Object reopening, called
    on a boxed receiver: every value whose class does not answer the name
    below Object reaches Object's method, which the call refuses as CRuby

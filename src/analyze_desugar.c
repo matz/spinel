@@ -11919,7 +11919,27 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         for (int k = 0; k < nrn; k++) { if (!anh_has(&answers, rn[k])) anh_add(&answers, rn[k]); else free(rn[k]); }
         free(rn);
       }
-      else if ((ty_is_untyped(rt)) && !dsn_all_names(c, &all, &nall, &all_seen, &all_any))
+      /* (a receiver that is a builtin's, or a boxed one that may hold some: those classes' names, `RANGE = { in:
+         :cover? }` read for `range.public_send(RANGE[:in], v)`) */
+      else if (builtin_class_of_type(rt) || ty_is_untyped(rt)) {
+        const char *bh[16]; int nbh = 0;
+        if (builtin_class_of_type(rt)) bh[nbh++] = builtin_class_of_type(rt);
+        else {
+          if (nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
+          for (int k = 0; k < nheld; k++) {
+            int core = builtin_core_class_slot(held[k]);
+            if (core < 0 || cls_fact_may_hold_builtin(c, recv, core)) bh[nbh++] = held[k];
+          }
+        }
+        for (int k = 0; k < nbh; k++) {
+          char **bn = NULL; int nbn = 0, bcap = 0; ANameHash bs; memset(&bs, 0, sizeof bs);
+          dsend_add_builtin_names(c, bh[k], &bn, &nbn, &bcap, &bs);
+          for (int j = 0; j < nbn; j++) { if (!anh_has(&answers, bn[j])) anh_add(&answers, bn[j]); else free(bn[j]); }
+          free(bn);
+          anh_free(&bs);
+        }
+      }
+      if (!ty_is_object(rt) && ty_is_untyped(rt) && !dsn_all_names(c, &all, &nall, &all_seen, &all_any))
         for (int d = 0; d < c->nclasses; d++) {
           if (comp_class_is_module(c, &c->classes[d])) continue;
           char **rn = NULL; int nrn = dsend_receiver_names(c, d, 0, &rn);

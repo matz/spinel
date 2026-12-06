@@ -11781,7 +11781,16 @@ static sp_RbVal sp_poly_span_subject(sp_RbVal v) {
 }
 /* first(n): a negative n reads as each receiver's own first raises it --
    Array#first, Range#first (rb_ary_new_capa) and Enumerable#first */
-sp_RbVal sp_poly_arr_take(sp_RbVal v, sp_int n);
+sp_RbVal sp_poly_arr_take_m(sp_RbVal v, sp_int n, int promote);
+/* (an Integer Range's elements past the word are the Bignums of promote,
+   which the runtime's own translation unit does not know it runs under) */
+static inline sp_RbVal sp_poly_arr_take(sp_RbVal v, sp_int n) {
+#ifdef SP_INT_OVERFLOW_MODE_PROMOTE
+  return sp_poly_arr_take_m(v, n, 1);
+#else
+  return sp_poly_arr_take_m(v, n, 0);
+#endif
+}
 /* take(n): every receiver's take raises the same message, unlike first */
 static sp_RbVal sp_poly_arr_take_n(sp_RbVal v, sp_int n) {
   if (n < 0) sp_raise_cls("ArgumentError", "attempt to take negative size");

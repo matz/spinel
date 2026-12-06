@@ -12,3 +12,7 @@ p rid(9223372036854775805..9223372036854775807).first(n(4))
 p rid(0..9223372036854775807).first(n(3))
 p (9223372036854775806..).first(n(3))
 p (1..5).first(n(3))
+# a boxed Range walks as the typed one does
+def box(x) = x
+box("s")
+p box(9223372036854775806..).first(n(3))

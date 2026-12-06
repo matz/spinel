@@ -1,0 +1,16 @@
+[0, 1, 2]
+[9223372036854775805, 9223372036854775806, 9223372036854775807]
+[-9223372036854775808, -9223372036854775807]
+[-9223372036854775808, -9223372036854775807]
+ArgumentError: array size too big
+ArgumentError: array size too big
+ArgumentError: array size too big
+[1, 2]
+ArgumentError: negative array size (or size too big)
+ArgumentError: array size too big
+ArgumentError: array size too big
+[1, 2, 3]
+ArgumentError: array size too big
+ArgumentError: array size too big
+ArgumentError: array size too big
+[0, 1, 2]

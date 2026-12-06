@@ -144,7 +144,14 @@ static inline sp_IntArray *sp_range_to_ia(sp_Range r){
    reaches an Integer the word does not hold, a RangeError (as an
    overflowing Integer result is in the default mode), where the walk
    stopped at its sentinel end and answered fewer. */
+/* first(n) allocates its n first, as CRuby's rb_ary_new_capa does: a count
+   past what an Array can hold is an ArgumentError however few the range
+   has (a negative one each caller raises itself, before its other checks) */
+static inline void sp_range_first_n_capa(sp_int n){
+  if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();
+}
 static inline sp_IntArray *sp_range_first_n(sp_Range r, sp_int n){
+  sp_range_first_n_capa(n);
   sp_int s=sp_range_step(r), cnt=sp_range_count(r);
   if(r.noend&&s>0&&n>cnt)sp_raise_cls("RangeError","integer overflow in Range#first");
   if(cnt>n)cnt=n;

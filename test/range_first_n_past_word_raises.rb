@@ -20,3 +20,7 @@ t("small") { rid(1..).first(n(3)) }
 t("bounded") { rid(9223372036854775805..9223372036854775807).first(n(4)) }
 t("wide") { rid(0..9223372036854775807).first(n(3)) }
 t("literal") { (9223372036854775806..).first(n(3)) }
+# a boxed Range walks as the typed one does
+def box(x) = x
+box("s")
+t("boxed") { box(9223372036854775806..).first(n(3)) }

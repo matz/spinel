@@ -7269,6 +7269,7 @@ sp_RbVal sp_rand_poly(sp_Random *g, sp_RbVal v, int kernel) {
 }
 
 sp_PolyArray *sp_range_first_n_v(sp_Range r, sp_int n) {
+  sp_range_first_n_capa(n);
   sp_int s = sp_range_step(r), cnt = sp_range_count(r);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_int k = cnt > n ? n : cnt;
@@ -8208,19 +8209,18 @@ sp_RbVal sp_poly_to_c_m(sp_RbVal v) {
   return sp_raise_nomethod(sp_nomethod_msg("to_c", v));  /* "for true", "for an instance of Array", as CRuby words it */
 }
 
-sp_RbVal sp_poly_arr_take(sp_RbVal v, sp_int n) {
+sp_RbVal sp_poly_arr_take_m(sp_RbVal v, sp_int n, int promote) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_box_poly_array(sp_orange_first_n((sp_ObjRange *)v.v.p, n));
+  int range = v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+                                      v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE);
   if (n < 0) {
-    int range = v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
-                                        v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE);
     int en = v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_ENUMERATOR || sp_poly_is_hash_kind(v.cls_id));
     sp_raise_cls("ArgumentError", range ? "negative array size (or size too big)" :
                                   en ? "attempt to take negative size" : "negative array size");
   }
-  /* a Range's first(n) makes its Array of n before it walks (range_first) */
-  if (n > SP_ARY_MAX_SIZE && v.tag == SP_TAG_OBJ &&
-      (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE))
-    sp_ary_size_too_big();
+  /* a Range's first(n) makes its Array of n before it walks (range_first,
+     rb_ary_new_capa), a Time Range's too */
+  if (range) sp_range_first_n_capa(n);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 0);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p)
     sp_raise_cls("TypeError", ((sp_TimeRange *)v.v.p)->first ? "can't iterate from Time" : "can't iterate from NilClass");
@@ -8230,11 +8230,12 @@ sp_RbVal sp_poly_arr_take(sp_RbVal v, sp_int n) {
      directly so an endless range is fine. sp_poly_length has no Range arm
      (a Range has no #length), and the call answered [] (#4837). */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) {
+    /* as the typed first(n): counted at either end of the word, and an
+       endless range walked past it raises RangeError, or under promote
+       answers the Bignums (where the walk to last + 1 wrapped) */
     sp_Range r = *(sp_Range *)v.v.p;
-    sp_IntArray *out = sp_IntArray_new(); SP_GC_ROOT(out);
-    sp_int stop = r.noend ? INTPTR_MAX : (r.excl ? r.last : r.last + 1);
-    for (sp_int x = r.first, k = 0; k < n && x < stop; x++, k++) sp_IntArray_push(out, x);
-    return sp_box_poly_array(sp_IntArray_to_poly(out));
+    if (promote) return sp_box_poly_array(sp_range_first_n_v(r, n));
+    return sp_box_poly_array(sp_IntArray_to_poly(sp_range_first_n(r, n)));
   }
   /* an endless String Range's first(n) walks n members by succ, where the
      span below converted it to an Array and raised (a beginless one reaches

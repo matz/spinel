@@ -3025,6 +3025,7 @@ static void lr_event(ElabRec *x, int cls, int sg, const char *name, LrKind kind,
    stands, and an alias, or an alias's forwarder (lr_def), takes its
    original's visibility */
 static int lr_chain_open(Compiler *c, int cls);
+static int lr_chain_core_rooted(Compiler *c, int cls);
 static int lr_main_alias_vis(Compiler *c, const char *target, LoadPoint p);
 static int lr_original_vis(Compiler *c, int cls, const char *name, int node);
 /* Is `name` on side sg an instance method CRuby makes private whatever word is around its def (initialize and its
@@ -3059,7 +3060,13 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
     if (x->vkey != vkey) x->vkey = vkey, x->vans = (unsigned char)lr_body_def_version(x->c, par, x->r->n, node, sg);
     body = x->vans ? x->body : 0;
   }
-  if (body && lr_chain_open(x->c, cls)) return;   /* (lr_body_versions) */
+  /* (lr_body_versions; a class side's `new` def under a core class is a version over that class's constructor, which
+     the late bit answers before it, lr_late_asked: not one that takes a `&b`, whose arm in the entry the core class's
+     construction with the block cannot be written in yet) */
+  int pl = kind == LR_DEF ? nt_ref(x->c->nt, node, "parameters") : -1;
+  int core_new = sg && kind == LR_DEF && is_new_name(name) && (pl < 0 || nt_ref(x->c->nt, pl, "block") < 0) &&
+                 lr_chain_core_rooted(x->c, cls);
+  if (body && !core_new && lr_chain_open(x->c, cls)) return;
   int sc = kind == LR_DEF || kind == LR_DEFINE_METHOD ? lr_def_scope(x->r, node) : 0;
   lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
                                                        .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi });
@@ -15058,6 +15065,27 @@ static int lr_chain_open(Compiler *c, int cls) {
     if (k && k->has_sup) { if (lr_later(c, &k->sup, k->sup_ref) < 0) return 1; continue; }
     if (c->classes[a].parent >= 0 || class_def_is_module(c->nt, dn) || lr_record_class(c, a)) continue;
     if (!class_def_is_class(c->nt, dn) || class_def_super(c->nt, dn) >= 0) return 1;
+  }
+  return 0;
+}
+/* Is cls's chain open (lr_chain_open) only at a class whose header names a core class (`< Array`, `<
+   StandardError`)? The class side's `new` past it is that core class's constructor, whatever else its chain holds. */
+static int lr_chain_core_rooted(Compiler *c, int cls) {
+  for (int a = cls, d = 0; a >= 0 && a < c->nclasses; a = lr_super(c, a)) {
+    if (++d > lr_chain_bound(c)) return 0;
+    LrClass *k = lr_class(c->lrec, a);
+    int dn = c->classes[a].def_node;
+    /* (a superclass the record names no class of the program's, LR_UNKNOWN_CLASS, may be the core class the header
+       names, asked below) */
+    if (k && k->has_sup) {
+      int s = lr_later(c, &k->sup, k->sup_ref);
+      if (s >= 0) continue;
+      if (s != LR_UNKNOWN_CLASS) return 0;
+    }
+    else if (c->classes[a].parent >= 0 || class_def_is_module(c->nt, dn) || lr_record_class(c, a)) continue;
+    if (c->classes[a].parent >= 0 || !class_def_is_class(c->nt, dn) || class_def_super(c->nt, dn) < 0) return 0;
+    int b = class_builtin_parent(c, a);
+    return (b != -116 && b != -145 && b != -146) || superclass_builtin_exc_name(c, c->nt, class_def_super(c->nt, dn)) != NULL;
   }
   return 0;
 }

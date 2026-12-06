@@ -18316,6 +18316,15 @@ static int ver_copy_unmet(Compiler *c, const ElabVersion *v, int into, int sg, c
   return into >= 0 && mod >= 0 && mod != into && comp_class_is_module(c, &c->classes[mod]) &&
          !elab_version_met(c, into, sg, name, v->v->node);
 }
+/* An entry's else arm that is a class's own constructor (ver_named_else: a bare `new`), on a class under a core
+   class whose instances its own are (an Array's, a Hash's, a String's, a Time's: comp_ary_root): that core class's
+   construction on an instance of the class, as a bare `new` written in its class method is (the early rewrite,
+   an_rewrite_array_subclass_new, which ran before the entry was made). Once the entry's scope holds it. */
+static void ver_else_core_ctor(Compiler *c, int cls, int sg, const char *name, int els) {
+  if (!sg || cls < 0 || els < 0 || !name || !is_new_name(name) || comp_ary_root(c, cls) < 0) return;
+  if (nt_kind(c->nt, els) != NK_CallNode || nt_ref(c->nt, els, "receiver") >= 0 || !sp_streq(nt_str(c->nt, els, "name"), name)) return;
+  an_rewrite_array_subclass_new(c, els);
+}
 static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, int into, int sg, const char *name, int mi, int ar, int mm,
                           int face, int *absent, int *finds, int *anyform) {
   ElabVersion vs[VER_MAX_ARMS];
@@ -18368,9 +18377,11 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
      past all of them, as without one. Versions of more than one visibility ask it with none, -1: what lies past
      them is found whatever theirs, but a method behind them that answers only for their visibility, super's
      or a reader's, is not told, and the last is kept; on a builtin's chain too for initialize, whose builtin
-     answer ver_named_kind gives: ver_init_else_kind) */
+     answer ver_named_kind gives: ver_init_else_kind, and for a class's `new`, whose else arm is the class's own
+     constructor, a core class's under it too) */
   if (q && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
+       (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (!sg && vs[nd - 1].v->may && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(q, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm, 0);
@@ -18415,6 +18426,7 @@ static int ver_entry_make(Compiler *c, const struct VerNamedAsks *q, int rcls, i
       arm[k].stmt = 1 + call;
     }
   int e = ver_entry_emit(c, into, sg, name, ar, blk, spliced, arm, to, face ? avis : NULL, na, fallback, els, 0);
+  if (e >= 0) ver_else_core_ctor(c, into, sg, name, els);
   if (e >= 0 && els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "vk_basic_mm", 1);
     if (kind == VK_BASIC_MM) {
@@ -19494,6 +19506,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
   static const char *const at[] = { "node_line", "node_file", "node_col" };
   for (int i = 0; i < 3; i++) nt_node_set_int(nt, els, at[i], nt_int(nt, like, at[i], 0));
   int e = ver_entry_emit(c, w->cls, w->sg, w->name, w->ar, w->blk, spliced, arm, to, NULL, w->refuse ? 0 : nv, last, els, 0);
+  if (e >= 0 && !w->refuse) ver_else_core_ctor(c, w->cls, w->sg, w->name, els);
   c->scopes[e].entry = ENTRY_NAMED;
   if (!w->refuse && w->els == VK_BASIC_MM) {
     nt_node_set_int(nt, c->scopes[e].def_node, "vk_basic_mm", 1);

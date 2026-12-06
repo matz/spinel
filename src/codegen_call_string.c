@@ -502,7 +502,7 @@ no_gsub_enum:
        receiver, the pattern and the position run in order, a nil receiver
        raises once they have, and the source is compiled then */
     if (are < 0 && ty_is_string(rt) && argc == 2 && repr_of(c, argv[0]).as_ty == TY_STRING &&
-        repr_of(c, argv[1]).as_ty == TY_INT && nt_kind(nt, argv[1]) != NK_SplatNode &&
+        (repr_of(c, argv[1]).as_ty == TY_INT || yield_site_type(c, argv[1]) == TY_POLY) && nt_kind(nt, argv[1]) != NK_SplatNode &&
         nt_ref(nt, id, "block") < 0 && (sp_streq(name, "match?") || sp_streq(name, "match"))) {
       int mp = sp_streq(name, "match?");
       int tr = ++g_tmp, ts = ++g_tmp, tp = ++g_tmp;

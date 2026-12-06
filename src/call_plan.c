@@ -13916,16 +13916,32 @@ static const char *cond_def_override_why(int front) {
 /* Does module k of the program, or a module it includes or prepends,
    define an instance method (a builtin's reopening aside, whose methods
    answer through the builtin's own arms)? */
-static int module_brings_methods(Compiler *c, int k, int depth) {
-  if (k < 0 || k >= c->nclasses || depth > 32 || is_builtin_reopen(c->classes[k].name)) return 0;
-  for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].class_id == k && !c->scopes[s].is_cmethod && c->scopes[s].name) return 1;
-  const ClassInfo *ki = &c->classes[k];
-  for (int i = 0; i < ki->nincluded_mods; i++)
-    if (module_brings_methods(c, ki->included_mods[i], depth + 1)) return 1;
-  for (int i = 0; i < ki->nprepended_mods; i++)
-    if (module_brings_methods(c, ki->prepended_mods[i], depth + 1)) return 1;
-  return 0;
+static int module_brings_methods(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  unsigned char sbuf[128];
+  int wbuf[128];
+  unsigned char *seen = c->nclasses <= 128 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = c->nclasses <= 128 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  if (!is_builtin_reopen(c->classes[k].name)) { seen[k] = 1; work[top++] = k; }
+  while (top > 0 && !found) {
+    int cur = work[--top];
+    for (int s = 0; s < c->nscopes; s++)
+      if (c->scopes[s].class_id == cur && !c->scopes[s].is_cmethod && c->scopes[s].name) { found = 1; break; }
+    if (found) break;
+    const ClassInfo *ki = &c->classes[cur];
+    for (int i = 0; i < ki->nincluded_mods; i++) {
+      int m = ki->included_mods[i];
+      if (m >= 0 && m < c->nclasses && !seen[m] && !is_builtin_reopen(c->classes[m].name)) { seen[m] = 1; work[top++] = m; }
+    }
+    for (int i = 0; i < ki->nprepended_mods; i++) {
+      int m = ki->prepended_mods[i];
+      if (m >= 0 && m < c->nclasses && !seen[m] && !is_builtin_reopen(c->classes[m].name)) { seen[m] = 1; work[top++] = m; }
+    }
+  }
+  if (seen != sbuf) free(seen);
+  if (work != wbuf) free(work);
+  return found;
 }
 /* Does a constant argument of mixin call id name a module of the program
    that brings an instance method (module_brings_methods)? */
@@ -13933,7 +13949,7 @@ static int mixin_args_bring_methods(Compiler *c, int id) {
   int an = 0;
   const int *av = nt_call_args(c->nt, id, &an);
   for (int i = 0; i < an; i++)
-    if (nt_is_const_ref_kind(nt_kind(c->nt, av[i])) && module_brings_methods(c, const_node_class_index(c, av[i]), 0))
+    if (nt_is_const_ref_kind(nt_kind(c->nt, av[i])) && module_brings_methods(c, const_node_class_index(c, av[i])))
       return 1;
   return 0;
 }

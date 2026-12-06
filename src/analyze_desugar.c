@@ -8739,19 +8739,23 @@ static int step_kw_paren(NodeTable *nt, int v) {
    which has a step of its own (a receiver typed later is asked again on
    a later pass). */
 int step_kw_own_method(Compiler *c, int id) {
+  if (nt_int(c->nt, id, "step_num_arm", 0)) return 0;
+  if (nt_int(c->nt, id, "step_kw_arm", 0)) return 1;
   int recv = nt_ref(c->nt, id, "receiver");
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
   /* (a class value or an object of the program is no number: its own
      class method or method takes the keywords, or none does) */
   if (rt == TY_CLASS || ty_is_object(rt)) return 1;
-  if (!an_user_defines_or_reads(c, "step")) return 0;
+  int nclass = 0;
+  comp_cmethod_candidates(c, "step", &nclass);
+  if (!nclass && !an_user_defines_or_reads(c, "step")) return 0;
   if (rt == TY_POLY) {
     static const int owners[] = { CORE_INTEGER, CORE_FLOAT, CORE_NUMERIC };
     for (size_t i = 0; i < sizeof(owners) / sizeof(*owners); i++)
       if (an_reopen_owner(c, id, owners[i]) >= 0) return 1;
     /* a boxed one only where no class it may hold has a step of its own */
     const ClsSet *cs = cls_fact_node(c, recv);
-    if (!cs || cs->all) return 0;
+    if (!cs || cs->all) return nclass != 0;
     for (int k = cls_set_next(cs, -1); k >= 0; k = cls_set_next(cs, k)) {
       /* The upper half represents class objects. Look up their singleton
          methods on the represented class. */
@@ -8870,6 +8874,48 @@ int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args) {
   return 1;
 }
 
+static void fwd_move_call(Compiler *c, int id, int call, const char *kind);
+
+/* Keep Ruby keywords on the program method and normalize them only on
+   the builtin Integer/Float arm. Both arms read the same receiver. */
+static int step_split_boxed_keywords(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (nt_int(nt, id, "step_kw_arm", 0) || infer_type(c, recv) != TY_POLY ||
+      an_reopen_owner(c, id, CORE_INTEGER) >= 0 || an_reopen_owner(c, id, CORE_FLOAT) >= 0 ||
+      an_reopen_owner(c, id, CORE_NUMERIC) >= 0) return 0;
+  int base = nt->count;
+  char temp[64];
+  Scope *scope = comp_scope_of(c, id);
+  int suffix = id;
+  do { snprintf(temp, sizeof temp, "__sp_step_recv_%d", suffix++); } while (scope_local(scope, temp));
+  scope_local_intern(scope, temp);
+  int saved = ast_lvar_write(nt, temp, recv);
+  int call = nt_new_node(nt, "CallNode");
+  fwd_move_call(c, id, call, "IfNode");
+  nt_node_set_ref(nt, call, "receiver", ast_lvar_read(nt, temp));
+  int numeric = nt_clone_subtree(nt, call);
+  nt_node_set_int(nt, call, "step_kw_arm", 1);
+  nt_node_set_int(nt, numeric, "step_num_arm", 1);
+  int integer = ast_const_read(nt, "Integer"), floating = ast_const_read(nt, "Float");
+  nt_node_set_int(nt, integer, "root_anchored", 1);
+  nt_node_set_int(nt, floating, "root_anchored", 1);
+  int is_int = fwd_new_call(nt, saved, "instance_of?", integer);
+  int is_float = fwd_new_call(nt, ast_lvar_read(nt, temp), "instance_of?", floating);
+  nt_mark_builtin_call(nt, is_int);
+  nt_mark_builtin_call(nt, is_float);
+  int cond = nt_new_node(nt, "OrNode");
+  nt_node_set_ref(nt, cond, "left", is_int);
+  nt_node_set_ref(nt, cond, "right", is_float);
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &call, 1));
+  nt_node_set_ref(nt, id, "predicate", cond);
+  nt_node_set_ref(nt, id, "statements", ast_stmts(nt, &numeric, 1));
+  nt_node_set_ref(nt, id, "subsequent", els);
+  comp_stamp_nodes_from(c, base, id);
+  return 1;
+}
+
 int desugar_step_kwargs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -8899,7 +8945,11 @@ int desugar_step_kwargs(Compiler *c) {
       else if (kn && sp_streq(kn, "by")) { by_v = nt_ref(nt, els[i], "value"); by_first = to_v < 0; }
       else { other = 1; break; }
     }
-    if (other || (to_v < 0 && by_v < 0) || step_kw_own_method(c, id)) continue;
+    if (other || (to_v < 0 && by_v < 0)) continue;
+    if (step_kw_own_method(c, id)) {
+      changed |= step_split_boxed_keywords(c, id);
+      continue;
+    }
     step_kw_positional(c, nt, id, args, to_v, by_v, by_first);
     changed = 1;
   }

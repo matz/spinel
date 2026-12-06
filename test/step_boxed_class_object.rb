@@ -1,8 +1,9 @@
 class CustomStep
-  def self.step = :class
+  def self.step(to:, by:) = [to, by]
 end
-def class_step?(value)
-  value.step == :class
+
+def steps(value)
+  value.step(to: 5, by: 2).to_a
 end
-p class_step?(CustomStep)
-p class_step?(1)
+
+p steps(CustomStep), steps(1)

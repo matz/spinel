@@ -269,7 +269,9 @@ spin test -- --int-overflow=wrap   # compile the tests with a compiler flag
 A committed `test/<name>.rb.expected` is diffed against the run's stdout.
 With no snapshot, the same file runs under `ruby` and the outputs are
 diffed directly -- the test doubles as a CRuby-parity check. A non-zero
-exit or a diff fails, so plain assert-and-raise style works.
+exit or a diff fails, so plain assert-and-raise style works. A test that
+exits non-zero fails with a snapshot as well, and the `FAIL` line has the
+exit status or the signal: `FAIL smoke_test.rb (exit status 1)`.
 
 The words after `--` are compiler flags, as for `spin build`, so a CI job
 can run the tests once with `--int-overflow=wrap` and once with

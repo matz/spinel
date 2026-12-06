@@ -2148,7 +2148,12 @@ def cmd_test(prj, files, regen, extra)
     end
     exp = File.join(prj.root, "test", t) + ".expected"
     outf = bin + ".out"
-    system("#{bin} > #{outf} 2>&1")
+    ran = system("#{bin} > #{outf} 2>&1")
+    how = ""
+    unless ran
+      st = $?.exitstatus
+      how = st ? " (exit status #{st})" : " (signal #{$?.termsig})"
+    end
     actual = File.exist?(outf) ? File.read(outf) : ""
     if File.exist?(exp)
       expected = File.read(exp)
@@ -2158,14 +2163,16 @@ def cmd_test(prj, files, regen, extra)
       system("ruby#{inc} #{File.join(prj.root, "test", t)} > #{cexp} 2>&1")
       expected = File.exist?(cexp) ? File.read(cexp) : ""
     end
-    if actual == expected
+    if actual == expected && ran
       puts "ok   #{t}" + (cached[i] ? " (cached)" : "")
     else
-      puts "FAIL #{t}"
-      puts "--- expected"
-      print expected
-      puts "--- actual"
-      print actual
+      puts "FAIL #{t}#{how}"
+      if actual != expected
+        puts "--- expected"
+        print expected
+        puts "--- actual"
+        print actual
+      end
       fails += 1
     end
   end

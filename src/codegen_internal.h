@@ -1980,6 +1980,7 @@ static inline int cg_is_captured(const char *nm) {
 /* the program's own Array#inspect (a reopened Array), or -1 (codegen.c) */
 int array_user_inspect_mi(Compiler *c);
 int string_user_inspect_mi(Compiler *c);
+int hash_user_inspect_mi(Compiler *c);
 /* does pp print a record of class cid by its layout, not by the class's
    own #inspect; does a pp print through sp_pp_inspect (codegen.c) */
 int record_pp_skips_inspect(Compiler *c, int site, int cid);

@@ -1908,6 +1908,9 @@ extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 extern const char *(*sp_array_user_inspect_fn)(sp_RbVal);
 /* the program's own String#inspect, for a String printed boxed (sp_poly_inspect), NULL where it has none */
 extern const char *(*sp_str_user_inspect_fn)(sp_RbVal);
+/* the program's own Hash#inspect, for a Hash printed boxed (sp_poly_inspect), NULL where it has none; pp lays a
+   Hash out itself, as it does an Array */
+extern const char *(*sp_hash_user_inspect_fn)(sp_RbVal);
 /* sp_poly_inspect as pp prints it: the program's own Array#inspect is left
    out, as CRuby's pp lays an Array out itself (sp_pp_printing is set while
    it runs) */

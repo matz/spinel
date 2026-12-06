@@ -620,6 +620,7 @@ sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 const char *(*sp_array_user_inspect_fn)(sp_RbVal);
 const char *(*sp_str_user_inspect_fn)(sp_RbVal);
+const char *(*sp_hash_user_inspect_fn)(sp_RbVal);
 /* set while pp prints: CRuby's pp lays out an Array by its own
    pretty_print, never by the program's Array#inspect. One flag for each
    thread, as each thread can print at the same time. */
@@ -1204,6 +1205,11 @@ const char *sp_poly_inspect(sp_RbVal v)
       /* an Array of any kind, where the program reopens Array#inspect */
       if (sp_array_user_inspect_fn && !sp_pp_printing && sp_poly_is_array_kind(v.cls_id)) {
         const char *r = sp_array_user_inspect_fn(v);
+        if (r) return r;
+      }
+      /* a Hash of any kind, where the program reopens Hash#inspect */
+      if (sp_hash_user_inspect_fn && !sp_pp_printing && sp_poly_is_hash_kind(v.cls_id)) {
+        const char *r = sp_hash_user_inspect_fn(v);
         if (r) return r;
       }
  /* Built-in container / value-type tags get their typed inspect

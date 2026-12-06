@@ -17394,6 +17394,8 @@ int desugar_value_callable_forwards(Compiler *c) {
       continue;
     }
     int blockless_form = rt == TY_STRING || rt == TY_IO ||
+                         (rt == TY_INT && (sp_streq(name, "times") || sp_streq(name, "upto") ||
+                                           sp_streq(name, "downto") || sp_streq(name, "step"))) ||
                          ((ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY) &&
                           builtin_enum_name_index(name) < 0) ||
                          /* (each_with_index is written in Ruby too, but a typed

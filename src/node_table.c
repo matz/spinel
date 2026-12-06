@@ -638,9 +638,28 @@ void nt_const_id_clear(NodeTable *nt) {
     memset(nt->const_id, 0, sizeof(int) * (size_t)nt->const_id_cap);
 }
 
+void nt_note_dropped_target(NodeTable *nt, int target) {
+  if (!nt || target < 0) return;
+  if (nt->ndropped_targets == nt->cdropped_targets) {
+    int nc = nt->cdropped_targets ? nt->cdropped_targets * 2 : 8;
+    int *grown = realloc(nt->dropped_targets, sizeof(int) * (size_t)nc);
+    if (!grown) nt_oom();
+    nt->dropped_targets = grown;
+    nt->cdropped_targets = nc;
+  }
+  nt->dropped_targets[nt->ndropped_targets++] = target;
+  nt->const_ver++;
+}
+
 void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->elab_mark) nt->elab_touched = 1;
   if (count < 0 || count >= nt->count) return;
+  if (nt->ndropped_targets) {
+    int w = 0;
+    for (int i = 0; i < nt->ndropped_targets; i++)
+      if (nt->dropped_targets[i] < count) nt->dropped_targets[w++] = nt->dropped_targets[i];
+    nt->ndropped_targets = w;
+  }
   if (nt->pass_flags && count < nt->pass_flags_cap) {
     int hi = nt->count < nt->pass_flags_cap ? nt->count : nt->pass_flags_cap;
     if (hi > count) memset(nt->pass_flags + count, 0, sizeof(unsigned) * (size_t)(hi - count));
@@ -656,13 +675,26 @@ void nt_truncate(NodeTable *nt, int count) {
   nt->kind_retype_ver++;
   nt->lvw_ver++;
   nt->const_ver++;
+  nt->par_ver++;
+  if (nt->cref_mark > count) nt->cref_mark = count;
   nki_drop(nt);
   nt->count = count;
+}
+
+static inline void nt_par_touch_edge(NodeTable *nt, int parent, int child) {
+  if (parent < nt->cref_mark || (child >= 0 && child < nt->cref_mark)) nt->par_ver++;
+}
+static inline void nt_par_touch_arr(NodeTable *nt, int id, const int *ids, int n) {
+  if (id < nt->cref_mark) { nt->par_ver++; return; }
+  for (int e = 0; e < n; e++)
+    if (ids[e] >= 0 && ids[e] < nt->cref_mark) { nt->par_ver++; return; }
 }
 
 void nt_parents_moved(NodeTable *nt, int parent, int old, int with) {
   nt_elab_touch(nt, parent);
   if (old == with) return;
+  if (parent < nt->cref_mark || (old >= 0 && old < nt->cref_mark) ||
+      (with >= 0 && with < nt->cref_mark)) nt->par_ver++;
   par_link(nt, parent, with);
   par_unlink(nt, parent, old);
 }
@@ -840,11 +872,14 @@ void nt_put_str(NodeTable *nt, int id, const char *key, const char *val, size_t 
 }
 void nt_put_int(NodeTable *nt, int id, const char *key, long long val) {
   SpNode *nd = node_put(nt, id);
-  if (nd) node_add_int(nt, nd, key, strlen(key), val);
+  if (!nd) return;
+  if (key[0] == 'h' && sp_streq(key, "hook_cref")) nt->const_ver++;
+  node_add_int(nt, nd, key, strlen(key), val);
 }
 void nt_put_ref(NodeTable *nt, int id, const char *key, int child) {
   SpNode *nd = node_put(nt, id);
   if (!nd) return;
+  nt_par_touch_edge(nt, id, child);
   int hs = nt_hot_ref_slot(key);
   node_add_ref(nt, nd, key, strlen(key), child);
   int slot = (hs >= 0 && ((nd->rmask >> hs) & 1)) ? (int)nd->hpos[hs] : node_ref_count(nd) - 1;
@@ -854,6 +889,7 @@ void nt_put_ref(NodeTable *nt, int id, const char *key, int child) {
 void nt_put_arr(NodeTable *nt, int id, const char *key, int *ids, int n) {
   SpNode *nd = node_put(nt, id);
   if (!nd) { free(ids); return; }
+  nt_par_touch_arr(nt, id, ids, n);
   node_add_arr(nt, nd, key, strlen(key), ids, n);
   for (int e = 0; e < n; e++) { nt_place(nt, id, ids[e], 'a', nd->na - 1); par_link(nt, id, ids[e]); }
 }
@@ -1322,6 +1358,7 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   if (!nd) return;
   NodeKind was = nt_kind(nt, id);
   nt->version++; nt->edits++;
+  nt->par_ver++;
   nt_low_touch(nt, id);
   nt_sof_touch(nt, id);
   nt_retire(nt, nd->content); nd->content = NULL;
@@ -1560,6 +1597,7 @@ static void node_set_int(NodeTable *nt, int id, const char *key, long long val) 
       nd->cmask |= bit;
       nd->cflags = (unsigned short)((nd->cflags & ~bit) | nv);
       nt->edits++;
+      if (bit == NT_CF_ROOT_ANCHORED) nt->const_ver++;
     }
     return;
   }
@@ -1604,12 +1642,14 @@ static void node_set_int(NodeTable *nt, int id, const char *key, long long val) 
       return;
     }
   }
+  int is_hook_cref = (klen == 9 && memcmp(key, "hook_cref", 9) == 0);
   for (int j = 0; j < nd->ni; j++)
     if (sp_streq(nd->i[j].key, key)) {
-      if (nd->i[j].val != val) { nd->i[j].val = val; nt->edits++; }
+      if (nd->i[j].val != val) { nd->i[j].val = val; nt->edits++; if (is_hook_cref) nt->const_ver++; }
       return;
     }
   nt->edits++;
+  if (is_hook_cref) nt->const_ver++;
   node_add_int(nt, nd, key, klen, val);
 }
 
@@ -1635,6 +1675,7 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
     int pos = node_ref_count(nd);
     if (pos < 255) {
       nt->edits++;
+      nt_par_touch_edge(nt, id, child);
       nd->hpos[hs] = (unsigned char)pos;
       nd->href[hs] = child;
       nd->rmask |= (unsigned char)(1u << hs);
@@ -1653,6 +1694,7 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
       return;
     }
   nt->edits++;
+  nt_par_touch_edge(nt, id, child);
   node_add_ref(nt, nd, key, strlen(key), child);
   nt_place(nt, id, child, 'r', node_ref_count(nd) - 1);
   par_link(nt, id, child);
@@ -1708,6 +1750,7 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
   if (nd->kind == NK_KeywordHashNode) pm_flags_clear_up(nt, id, 1, NT_PMF_STALE_ARGS);
   else if (nd->kind == NK_InterpolatedStringNode) nt->pm_flags_stale |= NT_PMF_STALE_ISTR;
   nt->edits++;
+  nt_par_touch_arr(nt, id, ids, n);
   int *copy = NULL;
   if (n > 0) {
     copy = nt_alloc(sizeof(int) * (size_t)n);
@@ -1829,6 +1872,7 @@ void nt_free(NodeTable *nt) {
   free(nt->nodes);
   free(nt->pass_flags);
   free(nt->const_id);
+  free(nt->dropped_targets);
   nki_drop(nt);
   free(nt->kind_gen);
   for (int i = 0; i < nt->nkind_retired; i++) free(nt->kind_retired[i]);
@@ -2004,6 +2048,7 @@ static void nki_retyped(NodeTable *nt, int id, NodeKind was) {
   NodeKind now = nt_kind(nt, id);
   if (now != was) {
     nt->kind_retype_ver++;
+    if (id < nt->cref_mark) nt->par_ver++;
     if (nt_is_lvw_kind(was) || nt_is_lvw_kind(now)) nt->lvw_ver++;
     if (nt_is_const_ref_or_hdr_kind(was) || nt_is_const_ref_or_hdr_kind(now)) nt->const_ver++;
   }
@@ -2134,6 +2179,10 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
     nt->const_id[a] = nt->const_id[b];
     nt->const_id[b] = cid;
   }
+  for (int i = 0; i < nt->ndropped_targets; i++) {
+    if (nt->dropped_targets[i] == a) nt->dropped_targets[i] = b;
+    else if (nt->dropped_targets[i] == b) nt->dropped_targets[i] = a;
+  }
   if (nt->nodes[a].kind != nt->nodes[b].kind) {
     pm_flags_on_retype(nt, a, (NodeKind)nt->nodes[b].kind, (NodeKind)nt->nodes[a].kind);
     pm_flags_on_retype(nt, b, (NodeKind)nt->nodes[a].kind, (NodeKind)nt->nodes[b].kind);
@@ -2141,6 +2190,8 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   /* a scope that moved is the declaration its locals name by its new number */
   if (nt_is_decl_scope(nt_kind(nt, b))) decl_follow(nt, b, a, b);
   if (nt_is_decl_scope(nt_kind(nt, a))) decl_follow(nt, a, b, a);
+  nt->par_ver++;
+  nt->const_ver++;
   nt->version++; nt->edits++;
   nt_low_touch(nt, a); nt_low_touch(nt, b);
   nt_sof_touch(nt, a); nt_sof_touch(nt, b);

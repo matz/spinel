@@ -29218,10 +29218,10 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
           }
         buf_puts(b, ")))");
       }
-      /* a module a builtin's reopening includes (`class Hash; include M;
-         end`): a builtin value carries no program class id, so ask the
-         ancestor walk, which reads those reopenings */
-      if (!exact && builtin_reopen_includes_module(c, cid))
+      /* a module a builtin's reopening or a guarded (conditional/method-body)
+         mixin includes: ask the ancestor walk, which reads those reopenings
+         and link cells */
+      if (!exact && (builtin_reopen_includes_module(c, cid) || module_has_guarded_mixin(c, cid)))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", v, cid);
       /* the program reopens a builtin module (`module Comparable; def m;
          end`): a builtin value that includes it (3, "s", [1]) has no
@@ -33241,6 +33241,11 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
 }
 
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (nt_int(c->nt, id, "bsm_mixin", 0)) {
+    Repr r = repr_of(c, id);
+    buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil()" : "0");
+    return;
+  }
   if (emit_call_builtin_split_arm(c, id, b)) return;
   if (upl_call_site(c, id)) {
     int sv = g_upl_wrapped;

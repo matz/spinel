@@ -17700,7 +17700,7 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
     int ck = const_node_class_index(c, recv);
     if (is_require_name(name) || is_load_name(name) || is_autoload_name(name) || ck < 0 || ck >= c->nclasses || c->classes[ck].is_native_class || c->classes[ck].core_slot >= 0 ||
         class_builtin_superclass(c, ck) >= 0 || call_target(c, id, ck, name, CT_CMETHOD, NULL) >= 0 ||
-        class_side_undef(c, ck, name))
+        class_side_undef(c, id, ck, name))
       return 0;
     return send_kernel_builtin_cls(c, id, comp_class_is_module(c, &c->classes[ck]) ? "Module" : "Class", name);
   }

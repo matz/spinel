@@ -574,7 +574,7 @@ void register_aliases(Compiler *c);
 void register_alias_methods(Compiler *c, int modules);   /* analyze_scope.c */
 void scope_copy_method_shape(Scope *dst, Scope *src);    /* analyze_scope.c */
 void register_undefs(Compiler *c);
-int class_side_undef(Compiler *c, int cls, const char *name);   /* analyze_scope.c: an undef takes name from cls's class side */
+int class_side_undef(Compiler *c, int id, int cls, const char *name);   /* analyze_scope.c: an undef takes name from cls's class side at call id (1), may (2) */
 void register_removes(Compiler *c);
 int is_c_ident(const char *s);
 void register_globals_consts(Compiler *c);

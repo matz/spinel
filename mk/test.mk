@@ -1496,7 +1496,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/unsupported_node_kind.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/unk.c" >"$$tmp/unk.out" 2>&1; then \
 	  echo "reject-test: FAIL (a flip-flop compiled)"; ok=0; \
-	else grep -qF "FlipFlopNode at $$t:5:8" "$$tmp/unk.out" && grep -qF "MatchLastLineNode at $$t:10:8" "$$tmp/unk.out" || \
+	else grep -qF "FlipFlopNode at $$t:5:8" "$$tmp/unk.out" || \
 	  { echo "reject-test: FAIL (an unsupported node kind refused without naming it)"; sed -n 1,5p "$$tmp/unk.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-time-parse: ' test/reject/*.rb); do \
 	  why=$$(sed -n 's/^# spinel: reject-time-parse: //p' "$$t"); \

@@ -1,5 +1,5 @@
-# A flip-flop and a bare regexp literal as a condition are Prism node kinds
-# spinel does not compile. The refusal names the kind and where it was
+# A flip-flop as a condition is a Prism node kind spinel does not compile
+# (a bare regexp literal beside it now matches $_ and compiles). The refusal names the kind and where it was
 # written, not the internal node id.
 def between(i)
   i if (i == 3)..(i == 5)

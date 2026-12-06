@@ -8107,8 +8107,8 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
        matches 3); a C == on the struct did not compile */
     buf_puts(b, "sp_complex_eq("); emit_complex_coerce(c, cond, b);
     if (pt == TY_COMPLEX) buf_printf(b, ", _t%d)", t);
-    else if (pt == TY_RATIONAL) buf_printf(b, ", ((sp_Complex){sp_rational_to_f(_t%d), 0, 1}))", t);
-    else buf_printf(b, ", ((sp_Complex){(sp_float)(_t%d), 0, %d}))", t, pt == TY_FLOAT ? 1 : 0);
+    else if (pt == TY_RATIONAL) buf_printf(b, ", sp_complex_new(sp_rational_to_f(_t%d), 0, 1))", t);
+    else buf_printf(b, ", sp_complex_new((sp_float)(_t%d), 0, %d))", t, pt == TY_FLOAT ? 1 : 0);
   }
   else if (comp_ntype(c, cond) == TY_CLASS) {
     /* `when <class value>`: Module#=== is instance membership, tested

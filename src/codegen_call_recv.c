@@ -11212,9 +11212,9 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            component can't become a Float (CRuby raises RangeError) */
         int tc9 = ++g_tmp;
         buf_printf(b, "({ sp_Complex _t%d = ", tc9); emit_expr(c, argv[0], b);
-        buf_printf(b, "; if (_t%d.im != 0) sp_raise_cls(\"RangeError\", \"can't convert complex into Float\");"
+        buf_printf(b, "; if (sp_complex_im_f(_t%d) != 0) sp_raise_cls(\"RangeError\", \"can't convert complex into Float\");"
                       " sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
-                      " sp_FloatArray_push(_t%d, _t%d.re);"
+                      " sp_FloatArray_push(_t%d, sp_complex_re_f(_t%d));"
                       " sp_FloatArray_push(_t%d, (%s)); _t%d; })", tc9, o, o, o, tc9, o, r, o);
       }
       else if (a0 == TY_INT) {
@@ -11253,7 +11253,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* fdiv(Complex) is self / c, as Float#/ divides by one: a Complex
        argument went into the Float coercion as a struct */
     else if (sp_streq(name, "fdiv") && argc == 1 && a0 == TY_COMPLEX) {
-      buf_printf(b, "sp_complex_div(((sp_Complex){(%s), 0, SP_CPLX_RE_F}), ", r);
+      buf_printf(b, "sp_complex_div(sp_complex_new((%s), 0, SP_CPLX_RE_F), ", r);
       emit_expr(c, argv[0], b); buf_puts(b, ")");
     }
     else if (sp_streq(name, "fdiv") && argc == 1) { buf_printf(b, "((%s) / (", r); emit_float_coerce_expr(c, argv[0], b); buf_puts(b, "))"); }
@@ -11299,7 +11299,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       else if (a0q == TY_COMPLEX) {
         int tq = ++g_tmp;
         buf_printf(b, "({ sp_Complex _t%d = ", tq); emit_expr(c, argv[0], b);
-        buf_printf(b, "; _t%d.im == 0.0 && _t%d.re == (%s); })", tq, tq, r);
+        buf_printf(b, "; sp_complex_im_f(_t%d) == 0.0 && sp_complex_re_f(_t%d) == (%s); })", tq, tq, r);
       }
       else if (a0qr.kind == RK_BOXED) {
         int tq = ++g_tmp;

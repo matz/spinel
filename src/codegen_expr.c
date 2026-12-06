@@ -6775,11 +6775,11 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   if (ty_k == NK_ImaginaryNode) {
     int num = nt_ref(nt, id, "numeric");
     NodeKind numk = nt_kind(nt, num);
-    buf_puts(b, "((sp_Complex){0.0, (sp_float)(");
+    buf_puts(b, "sp_complex_new(0.0, (sp_float)(");
     if (num >= 0) emit_expr(c, num, b);
     else buf_puts(b, "0");
     /* 3.5i marks the imaginary component Float-classed; 4i stays Integer */
-    buf_printf(b, "), %d})", numk == NK_FloatNode ? 2 : 0);
+    buf_printf(b, "), %d)", numk == NK_FloatNode ? 2 : 0);
     return;
   }
   if (ty_k == NK_RationalNode) {

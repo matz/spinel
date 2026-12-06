@@ -1558,7 +1558,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 1)");
       return 1;
     }
-    if (argc == 0 && sp_streq(name, "to_c"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (sp_Complex){0, 0})"); return 1; }
+    if (argc == 0 && sp_streq(name, "to_c"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_complex_new(0, 0, 0))"); return 1; }
     if (argc == 0 && sp_streq(name, "to_a"))    { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_PolyArray_new())"); return 1; }
     if (argc == 0 && sp_streq(name, "to_h"))    {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);

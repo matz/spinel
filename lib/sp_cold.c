@@ -531,15 +531,15 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
      `"abc".to_c` raised where CRuby answers (0+0i). */
   if (parsed && strict) { while (*fin == ' ' || *fin == '\t') fin++; if (*fin != '\0') parsed = 0; }
   if (!s && strict) {
-    if (sp_convert_soft) { sp_convert_failed = 1; return (sp_Complex){ 0.0, 0.0, 0 }; }
+    if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("TypeError", "can't convert nil into Complex");
   }
   if (!parsed) {
-    if (!strict) return (sp_Complex){ 0.0, 0.0, 0 };
-    if (sp_convert_soft) { sp_convert_failed = 1; return (sp_Complex){ 0.0, 0.0, 0 }; }
+    if (!strict) return sp_complex_new(0.0, 0.0, 0);
+    if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s ? s : ""));
   }
-  return (sp_Complex){ (sp_float)re, (sp_float)im, fl };
+  return sp_complex_new((sp_float)re, (sp_float)im, fl);
 }
 /* String#to_c: a leading complex, the rest ignored, (0+0i) when none. */
 sp_Complex sp_str_to_c(const char *s) { return sp_str_to_c_impl(s, 0); }
@@ -7566,13 +7566,15 @@ sp_RbVal sp_complex_comp_v(sp_float v, int is_f) {
    on an all-Integer complex; hypot is always a Float. #abs2 is Integer iff
    both components are Integer-classed. */
 sp_RbVal sp_complex_abs_v(sp_Complex a) {
-  if (a.fl == 0 && a.im == 0) return sp_complex_comp_v(a.re < 0 ? -a.re : a.re, 0);
-  if (a.fl == 0 && a.re == 0) return sp_complex_comp_v(a.im < 0 ? -a.im : a.im, 0);
+  int ints = !sp_complex_re_is_f(a) && !sp_complex_im_is_f(a);
+  sp_float re = sp_complex_re_f(a), im = sp_complex_im_f(a);
+  if (ints && im == 0) return sp_complex_comp_v(re < 0 ? -re : re, 0);
+  if (ints && re == 0) return sp_complex_comp_v(im < 0 ? -im : im, 0);
   return sp_box_float(sp_complex_abs(a));
 }
 sp_RbVal sp_complex_abs2_v(sp_Complex a) {
   sp_float v = sp_complex_abs2(a);
-  if (a.fl == 0) return sp_complex_comp_v(v, 0);
+  if (!sp_complex_re_is_f(a) && !sp_complex_im_is_f(a)) return sp_complex_comp_v(v, 0);
   return sp_box_float(v);
 }
 unsigned char sp_class_frozen_map[4096];
@@ -8243,7 +8245,7 @@ sp_float sp_brat_to_f(sp_BigRational *r) {SP_GC_ROOT(r);
 sp_RbVal sp_marv_arr_new(void) { return sp_box_poly_array(sp_PolyArray_new()); }
 void sp_marv_arr_push(sp_RbVal a, sp_RbVal v) {SP_GC_ROOT_RBVAL(a);SP_GC_ROOT_RBVAL(v); sp_PolyArray_push((sp_PolyArray *)a.v.p, v); }
 /* a loaded Complex keeps each part's kind (fl), which its eql?, hash and inspect read */
-sp_RbVal sp_marv_box_complex(sp_float re, sp_float im, int fl) { sp_Complex c; c.re = re; c.im = im; c.fl = (unsigned char)fl; return sp_box_complex(c); }
+sp_RbVal sp_marv_box_complex(sp_float re, sp_float im, int fl) { return sp_box_complex(sp_complex_new(re, im, (unsigned)fl)); }
 sp_RbVal sp_marv_box_rational(sp_int n, sp_int d) { return sp_box_rational(sp_rational_new(n, d)); }
 void sp_marv_raise(const char *cls, const char *msg) {SP_GC_ROOT_STR(msg); sp_raise_cls(cls, msg); }
 

@@ -2466,7 +2466,7 @@ int range_lit_float_end(Compiler *c, int recv) {
 
 /* An endless literal Range with a begin (`(1..)`, `(1.0...)`), written as
    the receiver or held by a local whose only assignment it is. */
-int range_lit_endless(Compiler *c, int recv) {
+static int range_lit_endless_x(Compiler *c, int recv, int inf) {
   const NodeTable *nt = c->nt;
   int rnode = recv;
   for (int g = 0; g < 8 && rnode >= 0 && nt_kind(nt, rnode) == NK_ParenthesesNode; g++) {
@@ -2478,9 +2478,17 @@ int range_lit_endless(Compiler *c, int recv) {
     int sl = local_sole_range_node(c, rnode);
     if (sl >= 0) rnode = sl;
   }
+  if (rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode && nt_ref(nt, rnode, "left") >= 0 &&
+      inf && infer_end_is_float_inf(c, nt_ref(nt, rnode, "right")) &&
+      infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT)
+    return 1;
   return rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode &&
          nt_ref(nt, rnode, "left") >= 0 && nt_ref(nt, rnode, "right") < 0;
 }
+int range_lit_endless(Compiler *c, int recv) { return range_lit_endless_x(c, recv, 0); }
+/* the same for Range#each, which walks an Integer begin up to Float::INFINITY
+   as it does an endless one (a step would yield Floats) */
+int range_lit_endless_each(Compiler *c, int recv) { return range_lit_endless_x(c, recv, 1); }
 
 static int range_each_is_external(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -6117,7 +6125,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
     if (is_quantifier(name)) { *out = TY_BOOL; return 1; }
     /* an endless one cannot materialize: walked as it is read, like step */
     if (sp_streq(name, "each") && nt_ref(nt, id, "block") < 0)
-      { *out = (range_each_is_external(c, id) || range_lit_endless(c, recv)) ? TY_ENUMERATOR : TY_INT_ARRAY; return 1; }
+      { *out = (range_each_is_external(c, id) || range_lit_endless_each(c, recv)) ? TY_ENUMERATOR : TY_INT_ARRAY; return 1; }
     if ((is_each_window(name)) &&
         argc == 1 && nt_ref(nt, id, "block") < 0) { *out = TY_ENUMERATOR; return 1; }
     if ((is_endpoint_query(name)) && argc == 1) { *out = TY_INT_ARRAY; return 1; }

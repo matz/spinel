@@ -405,6 +405,13 @@ int call_ignored_block_drops(Compiler *c, int id) {
   }
   if (sp_streq(name, "insert") && !call_block_arg_callable(c, id)) return 0;
   if (comp_name_answered(c, name, 0)) return 0;
+  return call_block_reaches_no_method_missing(c, id);
+}
+/* Does the block of call id, a builtin's name no class of the program answers, reach no method_missing of the
+   program's? */
+int call_block_reaches_no_method_missing(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
   /* (the call the missing-method split leaves, mm_split, is no method_missing's: the split sent every class
      that misses the name to its own, with the block, and the classes left answer the name. It is the builtin
      reader's, which leaves the block unused, where the block kept it: no row of the reader takes one, and the

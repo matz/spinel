@@ -15648,6 +15648,11 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
   if (noblk < 0) return;
   nt_node_set_ref(nt, noblk, "block", -1);
   an_blockless_arm_name(nt, noblk, id);
+  /* (the blockless call's receiver is a copy of the call's: the classes it may be are that one's, which the
+     missing-method split asks. With none, the copy was any class's, the split left the call whole, and a
+     wrapper in a wrapper reached the builtin's count(v) where its method_missing was due) */
+  { int r0 = nt_ref(nt, id, "receiver"), r1 = nt_ref(nt, noblk, "receiver");
+    if (r0 >= 0 && r1 >= 0) cow_fact_like(nt, r1, nt_int(nt, r0, "fact_like", 0) ? (int)nt_int(nt, r0, "fact_like", 0) - 1 : r0); }
   int ifn = nt_new_node(nt, "IfNode");
   int pred = cx >= 0 ? cx : nt_new_node(nt, "CallNode");
   int then = nt_new_node(nt, "StatementsNode");
@@ -24884,7 +24889,7 @@ int an_name_maker_free(Compiler *c, const char *name, unsigned how) { return val
 int desugar_value_form_drop_block(Compiler *c) {
   static const char *const names[] = { "count", "any?", "all?", "none?", "one?", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, nok[5] = { -1, -1, -1, -1, -1 };
+  int changed = 0, nok[5] = { -1, -1, -1, -1, -1 }, nodef[5] = { -1, -1, -1, -1, -1 };
   int *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
@@ -24914,7 +24919,13 @@ int desugar_value_form_drop_block(Compiler *c) {
     while (names[w] && !sp_streq(names[w], nm)) w++;
     if (!names[w]) continue;
     if (nok[w] < 0) nok[w] = value_block_name_free(c, nm, NB_MM);
-    if (!nok[w]) continue;
+    /* (a method_missing of the program's takes the block only from a class the receiver may be that misses
+       the name: where none is one, a delegator's `target.__send__(m, *args, &block)` reaching count(v), the
+       value form is the builtin's all the same, which counted by the nil block and answered 0) */
+    if (!nok[w]) {
+      if (nodef[w] < 0) nodef[w] = value_block_name_free(c, nm, 0);
+      if (!nodef[w] || !call_block_reaches_no_method_missing(c, id)) continue;
+    }
     /* an Enumerator's any?(v) and its siblings have no value-form emitter:
        the call keeps its block, and the path it took before */
     if (w > 0) {

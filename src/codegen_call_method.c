@@ -470,7 +470,7 @@ static void emit_method_params_literal(Compiler *c, int mi, Buf *b) {
    parameters by, and the test of each on the receiver _t<n> (twice) */
 static const char *const BAM_RECV_CLS[] = { "String", "Array", "Hash", "Integer", "Float", "Symbol", "Range", NULL };
 static const char *const BAM_RECV_TST[] = {
-  "sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)",
+  "sp_rbval_is_string(_t%d)",
   "_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)",
   "_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)",
   "_t%d.tag == SP_TAG_INT && _t%d.tag == SP_TAG_INT",
@@ -3445,7 +3445,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         TyKind art = method_obj_adapter_ret(brt, sym);
         bop_ret = art == TY_INT_ARRAY ? 2 /* SP_BM_RET_INT_ARRAY */
                 : art == TY_STR_ARRAY ? 3 /* SP_BM_RET_STR_ARRAY */
-                : art == TY_STRING    ? 1 /* SP_BM_RET_STR */
+                : art == TY_STRING    ? 11 /* SP_BM_RET_STRBUF */
                 : 0 /* SP_BM_RET_INT */;
         /* The promote adapter returns sp_RbVal: the call reads it through
            the sp_RbVal cast, which the POLY kind names. Stamped with the
@@ -3463,7 +3463,6 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         bop_sig[8 * bop_argc] = 0;
         if (!bam_done[ki][oi]) {
           bam_done[ki][oi] = 1;
-          const char *cast = (ki == 0) ? "" : "(sp_int)(uintptr_t)";
           const char *uncast = (ki == 0) ? "" : "(const char *)(uintptr_t)";
           if (g_promote_mode) {
             /* promote: bound methods are invoked through the poly ABI, so the
@@ -3506,17 +3505,21 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           }
           else if (oi == 0) {
             buf_printf(&g_proc_protos, "static sp_int _bam_%sArray_get(void *a, sp_int i);\n", bk);
-            buf_printf(&g_procs, "static sp_int _bam_%sArray_get(void *a, sp_int i) {\n"
-                                 "  return %ssp_%sArray_get((sp_%sArray *)a, i);\n}\n", bk, cast, bk, bk);
+            if (ki == 1)
+              buf_printf(&g_procs, "static sp_int _bam_%sArray_get(void *a, sp_int i) {\n"
+                                   "  return (sp_int)(uintptr_t)sp_StrArray_get_e((sp_StrArray *)a, i);\n}\n", bk);
+            else
+              buf_printf(&g_procs, "static sp_int _bam_%sArray_get(void *a, sp_int i) {\n"
+                                   "  return sp_IntArray_get((sp_IntArray *)a, i);\n}\n", bk);
           }
           else if (oi == 1) {
             buf_printf(&g_proc_protos, "static sp_int _bam_%sArray_set(void *a, sp_int i, sp_int v);\n", bk);
-            /* (one-String mode: the element comes as its handle, and the
-               value answered is its String, as the stamped kind reads it) */
+            /* (one-String mode: the element comes and returns as its handle,
+               matching SP_BM_RET_STRBUF) */
             if (ki == 1)
               buf_printf(&g_procs, "static sp_int _bam_%sArray_set(void *a, sp_int i, sp_int v) {\n"
                                    "  sp_%sArray_set_e((sp_%sArray *)a, i, (sp_String *)(uintptr_t)v);\n"
-                                   "  return (sp_int)(uintptr_t)SP_STR_B((sp_String *)(uintptr_t)v);\n}\n", bk, bk, bk);
+                                   "  return v;\n}\n", bk, bk, bk);
             else
             buf_printf(&g_procs, "static sp_int _bam_%sArray_set(void *a, sp_int i, sp_int v) {\n"
                                  "  sp_%sArray_set((sp_%sArray *)a, i, %sv);\n  return v;\n}\n", bk, bk, bk, uncast);

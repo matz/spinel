@@ -35,10 +35,10 @@ static void emit_io_readlines_args(Compiler *c, const char *r, const int *pos, i
              tc, chomp, tf, ts, g_writes_rs ? "sp_rs_default()" : "\"\\n\"", tl);
   if (np == 1)
     buf_printf(b, "if (sp_poly_nil_p(_t%d)) _t%d = NULL;\n"
-                  "else if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) _t%d = sp_poly_arg_str_chk(_t%d);\n"
+                  "else if (sp_rbval_is_string(_t%d)) _t%d = sp_poly_arg_str_chk(_t%d);\n"
                   "else if ((_t%d = sp_poly_arg_int_chk(_t%d)) == 0) "
                   "sp_raise_cls(\"ArgumentError\", \"invalid limit: 0 for readlines\"); ",
-               ta, ts, ta, ta, ts, ta, tl, ta);
+               ta, ts, ta, ts, ta, tl, ta);
   else
     buf_printf(b, "_t%d = sp_poly_nil_p(_t%d) ? NULL : sp_poly_arg_str_chk(_t%d); "
                   "if (!sp_poly_nil_p(_t%d) && (_t%d = sp_poly_arg_int_chk(_t%d)) == 0) "
@@ -2776,8 +2776,8 @@ int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b) {
     if (a0_poly) {
       int ts = ++g_tmp;
       buf_puts(b, "({ "); ts = hold_operand(c, argv[0], TY_POLY, repr_of(c, argv[0]).kind != RK_BOXED, ts, 1, " ", b);
-      buf_printf(b, "(sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d))"
-                    " ? sp_file_read(sp_poly_unbox_s(_t%d)) : ", ts, ts, ts);
+      buf_printf(b, "sp_rbval_is_string(_t%d)"
+                    " ? sp_file_read(sp_poly_unbox_s(_t%d)) : ", ts, ts);
       if (sio_cid >= 0)
         buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d"
                       " ? sp_StringIO_read((sp_StringIO *)_t%d.v.p) : ", ts, ts, sio_cid, ts);
@@ -2792,8 +2792,8 @@ int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b) {
     if (a1_poly) {
       int tdd = ++g_tmp;
       tdd = hold_operand(c, argv[1], TY_POLY, repr_of(c, argv[1]).kind != RK_BOXED, tdd, 1, " ", b);
-      buf_printf(b, "(sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d))"
-                    " ? sp_file_write(sp_poly_unbox_s(_t%d), _t%d) : ", tdd, tdd, tdd, td);
+      buf_printf(b, "sp_rbval_is_string(_t%d)"
+                    " ? sp_file_write(sp_poly_unbox_s(_t%d), _t%d) : ", tdd, tdd, td);
       if (sio_cid >= 0)
         buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d"
                       " ? sp_StringIO_write((sp_StringIO *)_t%d.v.p, _t%d) : ", tdd, tdd, sio_cid, tdd, td);

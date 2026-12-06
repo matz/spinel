@@ -2929,7 +2929,7 @@ sp_int sp_poly_arg_int_chk_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id < 0 &&
       !sp_poly_is_rational(v) && !sp_poly_is_brat(v) &&
       v.cls_id != SP_BUILTIN_COMPLEX) {
-    if (sp_poly_is_strbuf(v))
+    if (sp_rbval_is_string(v))
       sp_raise_cls("TypeError", "no implicit conversion of String into Integer");
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer",
                                          sp_poly_class_name(v)));
@@ -3397,8 +3397,8 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
          for one, without the renderer's dispatch; and naming the renderer
          here kept all of it in the link of a program that keys a Hash by an
          untyped value, where the runtime is built -ffunction-sections. */
-      if (sp_poly_is_strbuf(v)) { const char *hs = sp_String_cstr_nil((sp_String *)v.v.p);
-                                  return hs ? (sp_int)sp_str_hash(hs) : 0; }
+      if (sp_rbval_is_string(v)) { const char *hs = sp_String_cstr_nil((sp_String *)v.v.p);
+                                   return hs ? (sp_int)sp_str_hash(hs) : 0; }
       /* Arrays hash by value across storage kinds: an IntArray [0, 0] and a
          PolyArray [0, 0] (e.g. one built by Array#product) are `==` and must
          hash alike to collide in a Hash, so hash each element through
@@ -4325,7 +4325,7 @@ SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
      whose message is that
      String, held as the handle (sp_exc_attach_msg), as `raise s` holds a
      variable's */
-  if (sp_poly_is_strbuf(v) && v.v.p) {
+  if (sp_rbval_is_string(v)) {
     sp_String *h = (sp_String *)v.v.p;
 #if defined(SP_EXC_ABORT) && !defined(SP_EXC_ABORT_REPORT)
     sp_raise_cls("RuntimeError", sp_String_cstr(h));   /* print and trap, as sp_raise_cls_handle */
@@ -5300,7 +5300,7 @@ sp_RbVal sp_poly_pack_buffer(sp_RbVal recv, sp_RbVal format, sp_RbVal buffer) {
     if (!sp_rbval_is_string(buffer))
       sp_raise_cls("TypeError", sp_sprintf("buffer must be String, not %s", sp_poly_class_name(buffer)));
     initial = sp_poly_to_s(buffer);
-    if (sp_poly_is_strbuf(buffer) && sp_String_is_immutable((sp_String *)buffer.v.p)) sp_raise_frozen_str(initial);
+    if (sp_String_is_immutable((sp_String *)buffer.v.p)) sp_raise_frozen_str(initial);
     sp_str_check_mutable(initial);
   }
   SP_GC_ROOT_STR(initial);
@@ -5312,7 +5312,7 @@ sp_RbVal sp_poly_pack_buffer(sp_RbVal recv, sp_RbVal format, sp_RbVal buffer) {
      The buffer keeps its encoding unless the format selects UTF-8, as
      the full pack decides (sp_PolyArray_pack_buffer): the packed bytes are
      binary unless it does. */
-  if (sp_poly_is_strbuf(buffer) && !sp_pack_fmt_seeks(fmt)) {
+  if (sp_rbval_is_string(buffer) && !sp_pack_fmt_seeks(fmt)) {
     const char *r = sp_PolyArray_pack_buffer(sp_poly_to_poly_array(recv), fmt, NULL);
     SP_GC_ROOT_STR(r);
     /* an element's to_int / to_str ran while packing and may have frozen
@@ -5329,12 +5329,12 @@ sp_RbVal sp_poly_pack_buffer(sp_RbVal recv, sp_RbVal format, sp_RbVal buffer) {
   }
   const char *r = sp_PolyArray_pack_buffer(sp_poly_to_poly_array(recv), fmt, initial);
   SP_GC_ROOT_STR(r);
-  if (sp_poly_is_strbuf(buffer)) {
+  if (sp_rbval_is_string(buffer)) {
     sp_String_set_bin((sp_String *)buffer.v.p, r);
     sp_String_force_encoding((sp_String *)buffer.v.p, sp_str_is_binary(r));
     return buffer;
   }
-  return sp_poly_nil_p(buffer) ? sp_box_str_new(r) : sp_poly_str_become(buffer, r);
+  return sp_box_str_new(r);
 }
 
 /* ---- Additional cold boxed-value helpers (moved from spinel_rt.h) ---- */
@@ -5479,8 +5479,6 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
   }
   /* String#size is String#length: characters, not bytes (#4251) */
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v) ? sp_str_length(sp_rbval_string_bytes(v)) : 0;
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_strbuf(v))
-    return sp_str_length(sp_String_cstr((sp_String *)v.v.p));
   return sp_poly_length(v);
 }
 
@@ -6176,8 +6174,7 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) {
      which is not Comparable */
   if (strcmp(cn, "Comparable") == 0) return is_int || is_flt || is_rat ||
                                              sp_rbval_is_string(v) || v.tag == SP_TAG_SYM ||
-                                             (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) ||
-                                             (sp_poly_is_strbuf(v) && v.v.p);
+                                             (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p);
   /* an Enumerator (lazy ones too) and a Dir handle include Enumerable */
   if (strcmp(cn, "Enumerable") == 0)
     return is_arr || is_range || is_hash ||
@@ -7803,7 +7800,7 @@ sp_RbVal sp_poly_hash_foreign_miss(sp_RbVal recv, sp_RbVal key) {
 
 sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) {
   sp_int n = xs->len;
-  if (sp_rbval_is_string(v) || sp_poly_is_strbuf(v)) {
+  if (sp_rbval_is_string(v)) {
     if (n != 1)
       sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 2)", (long long)(n + 1)));
     return sp_poly_insert(v, i, xs->data[0]);
@@ -10754,7 +10751,7 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
   SP_POLY_IO_AS_LINES(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_box_float(sp_frange_first_v((*(sp_FloatRange *)v.v.p)));
   sp_poly_enum_name_chk(v, "first");
-  if (sp_rbval_is_string(v) || v.tag == SP_TAG_SYM || sp_poly_is_strbuf(v))
+  if (sp_rbval_is_string(v) || v.tag == SP_TAG_SYM)
     sp_raise_poly_nomethod("first", v);
   if (v.tag != SP_TAG_OBJ) return sp_box_nil();
   { sp_PolyArray *ps = sp_poly_hash_pairs_or_null(v);
@@ -11067,7 +11064,7 @@ sp_StrArray *sp_dir_glob_multi(sp_RbVal pats) {
   SP_GC_ROOT(ps);
   for (sp_int i = 0; ps && i < ps->len; i++) {
     sp_RbVal pv = ps->data[i];
-    const char *pat = sp_rbval_is_string(pv) ? sp_rbval_string_bytes(pv) : sp_poly_is_strbuf(pv) ? sp_poly_unbox_s(pv) : NULL;
+    const char *pat = sp_rbval_is_string(pv) ? sp_rbval_string_bytes(pv) : NULL;
     if (!pat) continue;
     sp_StrArray *one = sp_dir_glob(pat);
     SP_GC_ROOT(one);
@@ -11446,22 +11443,14 @@ sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
 
 sp_Enumerator *sp_poly_str_each_enum(sp_RbVal v, const char *meth) {
   SP_GC_ROOT_RBVAL(v);
-  if (sp_poly_is_strbuf(v) && v.v.p) return sp_enum_str_each_h((sp_String *)v.v.p, meth);
+  if (sp_rbval_is_string(v)) return sp_enum_str_each_h((sp_String *)v.v.p, meth);
   /* a boxed IO's Enumerator reads the stream as it is walked */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) {
     sp_File *io = (sp_File *)v.v.p;
     if (io->mode && (strcmp(io->mode, "stat") == 0 || strcmp(io->mode, "lstat") == 0)) sp_raise_poly_nomethod(meth, v);
     return sp_io_each_enumerator(io, meth);
   }
-  const char *s = sp_poly_recv_s(v, meth);
-  SP_GC_ROOT_STR(s);
-  int kind = strcmp(meth, "each_char") == 0 ? SP_ENUM_STR_CHAR : strcmp(meth, "each_line") == 0 ? SP_ENUM_STR_LINE
-           : strcmp(meth, "each_byte") == 0 ? SP_ENUM_STR_BYTE : SP_ENUM_STR_CODEPOINT;
-  sp_Enumerator *e = kind == SP_ENUM_STR_CHAR ? sp_Enumerator_new_from_items(sp_str_chars_poly(s))
-                   : kind == SP_ENUM_STR_LINE ? sp_Enumerator_new_from_items(sp_str_lines_poly(s))
-                   : sp_Enumerator_new_from(sp_box_int_array(kind == SP_ENUM_STR_BYTE ? sp_str_bytes(s) : sp_str_codepoints(s)));
-  SP_GC_ROOT(e);
-  return sp_enum_with_src(e, sp_box_str_new(s), meth);
+  sp_raise_poly_nomethod(meth, v);
 }
 
 /* What a materialized Enumerator of a walk that answers by its block's
@@ -11781,8 +11770,6 @@ sp_int sp_poly_length_m(sp_RbVal v) {
      at the first wider character, so a poly-carried string reported 7 for the
      five characters of "a - b" with an em dash (#4251). */
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v) ? sp_str_length(sp_rbval_string_bytes(v)) : 0;
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_strbuf(v))
-    return sp_str_length(sp_String_cstr((sp_String *)v.v.p));
   return sp_poly_length(v);
 }
 
@@ -13009,7 +12996,7 @@ sp_PolyArray *sp_bigint_range_array(sp_Bigint *lo, sp_Bigint *hi, int up) {
 }
 
 sp_RbVal sp_poly_pattern_chk(sp_RbVal v, int nil_ok) {
-  if (v.tag == SP_TAG_NIL ? !nil_ok : v.tag != SP_TAG_OBJ || (v.cls_id < 0 && !sp_poly_is_strbuf(v)))
+  if (v.tag == SP_TAG_NIL ? !nil_ok : v.tag != SP_TAG_OBJ || (v.cls_id < 0 && !sp_rbval_is_string(v)))
     sp_scan_bad_pattern(v);
   /* a user object without #to_str is no pattern either */
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) {

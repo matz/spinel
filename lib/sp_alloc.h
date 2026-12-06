@@ -617,10 +617,6 @@ static inline const char *sp_rbval_string_bytes(sp_RbVal v) {
   return NULL;
 }
 
-/* A String mutator's value from a poly arm, which answers the box or the
-   unboxed String by mutator: boxed either way (a NULL String is nil). */
-static inline sp_RbVal sp_box_same(sp_RbVal v){ return v; }
-#define SP_BOX_STR_OR_POLY(x) _Generic((x), sp_RbVal: sp_box_same, default: sp_box_str_new)(x)
 static inline sp_RbVal sp_box_float(sp_float v){ sp_RbVal r; r.tag = SP_TAG_FLT;  r.cls_id = 0; r.v.f = v; return r; }
 /* Write the full union word, not just the narrow `b` member: hash keys and
    poly equality compare bool values through `v.i`, so bytes left

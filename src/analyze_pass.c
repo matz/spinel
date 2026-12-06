@@ -8362,13 +8362,6 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
   return newt;
 }
 
-/* A String local or parameter holds the handle (one-string), from the round
-   its type says String: not the loop variable of an unrolled define_method
-   (collect_dm_each_unroll: no C slot, its reads are the literal), nor a slot
-   an --rbs seed pins to another type. A slot typed the handle without the
-   mark (a parameter a bare super widened from a handle) takes the mark.
-   Answers whether it changed the slot. */
-
 /* What infer_write_types keeps of a slot across its join: the decisions
    about the slot's representation that a re-derivation from its writes alone
    would undo. Inside the recompute frame (`stashed`), a slot the round could

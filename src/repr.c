@@ -1842,12 +1842,10 @@ static int repr_may_hold_string(const Compiler *c, TyKind t) {
   }
 }
 
-/* Does local lv of scope s hold a String the rule shares: one whose type
-   can hold a String, but the loop variable a define_method unroll
-   substitutes (collect_dm_each_unroll), which is no slot? */
+/* Does local lv of scope s hold a String the rule shares (one whose type
+   can hold a String)? */
 int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv) {
   if (!s || !lv) return 0;
-  if (s->dm_subst_name && lv->name && sp_streq(lv->name, s->dm_subst_name)) return 0;
   return repr_may_hold_string(c, lv->type);
 }
 

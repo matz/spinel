@@ -35980,9 +35980,12 @@ static int mm_split_declines(Compiler *c, int id, int r, int blk, int reread, in
   /* (an unbounded computed receiver gives no class evidence for a split,
      but an assignment left unsplit loses its value on a missing class) */
   /* (a receiver typed as one class of the program's is evidence: the
-     call is planned on that class, which misses nm) */
+     call is planned on that class, which misses nm; so is a class that
+     misses nm in the receiver's facts, which an unbounded set names as
+     one the value may be: `id(w).size` where a method_missing forwarding
+     with a rest splat may hand id anything) */
   if (!reread && !str_arm && !typed_builtin && !nt_int(nt, id, "attr_write", 0) && cls_fact_unbounded(c, r) &&
-      !ty_is_object(infer_type(c, r))) return 1;
+      !ty_is_object(infer_type(c, r)) && nmiss == 0) return 1;
   /* (a literal block goes to both calls, the method_missing arm's a copy;
      when only nil can reach the else arm, the block belongs solely to the
      method_missing arm) */

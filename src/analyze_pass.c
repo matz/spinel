@@ -14577,6 +14577,16 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       continue;
     }
     TyKind at = infer_type(c, anode);
+    /* An element of an untyped Array reads as no type here, yet is emitted
+       boxed: it can be any kind, so a parameter typed as an Array by the
+       other call sites takes it boxed (`show(x)` over `v.map { |x| ... }`
+       with `show(arr)` elsewhere) */
+    if (at == TY_UNKNOWN && !g_infer_optimistic && ty_is_array(p->type) && nt_kind(nt, anode) == NK_LocalVariableReadNode) {
+      const char *an_nm = nt_str(nt, anode, "name");
+      Scope *as = comp_scope_of(c, anode);
+      LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
+      if (al && al->type == TY_UNKNOWN && !al->is_param) at = TY_POLY;
+    }
     /* Post-convergence backstop only: an empty array-literal arg fills a
        parameter that no other call site typed, as an (empty) poly array so
        the callee's array methods dispatch. Never during the fixpoint -- a

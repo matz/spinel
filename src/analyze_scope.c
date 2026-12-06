@@ -10892,14 +10892,12 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     int cell_owner = dm >= 0 && dm < c->nclasses ? dm : mod_id;
     char behind[256] = "";
     if (own >= 0 && (!c->scopes[own].is_extend_copy || c->scopes[own].is_extend_copy == 2) && !prepend) {
-      extend_alias_refuse_own(c, mod_id, ci, src->name);
-      if (!mixin_reached_behind_own(c, ci, 1, own, ms)) continue;
       ClassInfo *cif = &c->classes[ci];
       /* A singleton prepend (is_extend_copy == 2) sits ahead of both the
          class's own def and any extended module; walk past any prepends and
          the class's own def so a later extend inserts right behind them in
          Ruby's singleton MRO. */
-      int anchor = own;
+      int anchor = own, anchor_next = -1;
       for (int step = 0; step < 32 && c->scopes[anchor].is_extend_copy == 2; step++) {
         char akey[320];
         snprintf(akey, sizeof akey, "self.%s", c->scopes[anchor].name);
@@ -10909,8 +10907,35 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
             next = comp_cmethod_in_class(c, ci, cif->prep_to[kk]);
             break;
           }
-        if (next < 0 || c->scopes[next].is_extend_copy == 1) break;
+        if (next < 0 || c->scopes[next].is_extend_copy == 1) { anchor_next = next; break; }
         anchor = next;
+      }
+      if (!c->scopes[anchor].is_extend_copy) extend_alias_refuse_own(c, mod_id, ci, src->name);
+      else if (c->scopes[anchor].is_extend_copy == 2) {
+        /* Preserve E's captured body for any alias of src->name on mod_id
+           when a singleton prepend occupies src->name on ci. */
+        ClassInfo *mm = &c->classes[mod_id];
+        for (int ak = 0; ak < mm->naliases; ak++) {
+          if ((mm->alias_sg && mm->alias_sg[ak]) || !mm->alias_new[ak] || !mm->alias_old[ak] ||
+              !sp_streq(mm->alias_old[ak], src->name) || comp_cmethod_in_class(c, ci, mm->alias_new[ak]) >= 0)
+            continue;
+          specialize_cmethod_for(c, ms, mm->alias_new[ak], mod_id, ci, 0, -1);
+          src = &c->scopes[ms];  /* realloc-safe */
+          mm = &c->classes[mod_id];
+          cif = &c->classes[ci];
+          int acp = comp_cmethod_in_class(c, ci, mm->alias_new[ak]);
+          if (acp >= 0) c->scopes[acp].is_extend_copy = 1;
+        }
+      }
+      if (!mixin_reached_behind_own(c, ci, 1, own, ms)) continue;
+      if (cells && c->scopes[anchor].is_extend_copy == 2) {
+        if (anchor_next >= 0) behind_mi = anchor_next;
+        else if (c->classes[ci].parent >= 0)
+          behind_mi = comp_cmethod_in_chain(c, c->classes[ci].parent, src->name, NULL);
+        if (behind_mi < 0) behind_mi = cmethod_super_behind(c, ci, src->name, src->def_node, NULL);
+        src = &c->scopes[ms];  /* realloc-safe */
+        cif = &c->classes[ci];
+        if (behind_mi >= 0) guard = prepend_cell(c, &cells[cell_owner]);
       }
       char key[320];
       snprintf(behind, sizeof behind, "__inc %d %s", cif->prep_shadow_count++, src->name);
@@ -11068,7 +11093,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         c->scopes[own].name = own_name;
         comp_touch_scope_shape(c, c->scopes[own].idx);
       } }
-    if (guard) prepend_copy_name(c, comp_cmethod_in_class(c, ci, src->name));
+    if (guard && !own_name) prepend_copy_name(c, comp_cmethod_in_class(c, ci, src->name));
     did_clone = 1;
     /* a module_function stays callable on the module itself
        (`Coordinates.countdown(1)`), so its source is not dead */

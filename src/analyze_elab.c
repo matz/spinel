@@ -6539,6 +6539,27 @@ static int lr_const_path_has_autoload(Compiler *c, int node) {
    autoload (and therefore defined in a later region not yet visible to
    lr_class_ref_at at the current statement). Returns the ClassInfo index
    (>= 0) or LR_UNKNOWN_CLASS. */
+static int lr_autoload_defines_name(Compiler *c, int recv, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (!nm || !c->nautoloads || recv < 0) return 0;
+  int cur = recv, slot = 0;
+  while (cur >= 0 && !(slot = elab_autoload_read(c, cur))) {
+    if (nt_kind(nt, cur) != NK_ConstantPathNode) break;
+    cur = nt_ref(nt, cur, "parent");
+  }
+  if (slot <= 0) return 0;
+  for (int a = 0; a < c->nautoloads; a++) {
+    if (c->autoloads[a].slot != slot || c->autoloads[a].file <= 0) continue;
+    int file = c->autoloads[a].file;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      if ((int)nt_int(nt, d, "node_file", -1) != file) continue;
+      const char *dn = nt_str(nt, d, "name");
+      if (dn && sp_streq(dn, nm)) return 1;
+    }
+  }
+  return 0;
+}
+
 static int lr_autoload_const_class(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -6754,8 +6775,9 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       else if (x->r->walk) {
         x->r->auto_mixin_retry = 1;
         /* Queue hook events now while the walk is active (lr_record_again has
-           no walk), so `HeaderTop.include(M)` still fires `M.included(HeaderTop)`. */
-        if (!nested && !may && fs == LR_FS_NONE) {
+           no walk), so `HeaderTop.include(M)` still fires `M.included(HeaderTop)`,
+           unless the autoloaded file defines its own `nm` override. */
+        if (!nested && !may && fs == LR_FS_NONE && !lr_autoload_defines_name(x->c, recv, nm)) {
           for (int j = 0; j < ac; j++) {
             int i = ac - 1 - j;
             int m = lr_class_ref_at(x->c, av[i], NULL);
@@ -8009,8 +8031,7 @@ static int lr_body_class_eval_call(const NodeTable *nt, const int *par, int n, i
         if (bbody >= 0 && nt_subtree_has_kind(nt, bbody, NK_DefNode)) return -1;
         return par[p];
       }
-      if (bn && (is_instance_eval_family(bn) || is_define_method_name(bn) || is_define_singleton_method_name(bn)))
-        return -1;
+      return -1;
     }
   }
   return -1;

@@ -210,6 +210,10 @@ typedef struct {
      which version leaves out. infer_type keeps an earlier query's answers
      only while neither it nor version has moved (#8852). */
   unsigned long edits;
+  /* The part of edits nt_node_set_int made: a cache of what no int field
+     decides (the tree's shape and names) keeps its answer across them, as
+     a re-entry that sets a flag on its call and puts it back makes. */
+  unsigned long int_edits;
   /* Per node (node_table.c): where a node appended from orig_lo on came
      from and the pass that appended it (nt_origin), and the scratch
      nt_clone_subtree marks its subtree with (a node is in the clone being

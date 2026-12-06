@@ -220,7 +220,13 @@ static int ct_parts(const NodeTable *nt, CtEnv *e, int node, MvBuf *b) {
   const int *parts = nt_arr(nt, node, "parts", &pn);
   for (int i = 0; i < pn; i++) {
     NodeKind k = nt_kind(nt, parts[i]);
-    if (k == NK_StringNode) { const char *t = nt_str(nt, parts[i], "content"); mvb_puts(b, t ? t : ""); }
+    if (k == NK_StringNode) {
+      /* (a NUL in the bytes: Mv text ends at it, so the run does not
+         follow such a String) */
+      const char *t = nt_str(nt, parts[i], "content");
+      if (t && strlen(t) != nt_str_len(nt, parts[i], "content")) return 0;
+      mvb_puts(b, t ? t : "");
+    }
     else if (k == NK_EmbeddedStatementsNode) {
       Mv v;
       int st = ct_single(nt, nt_ref(nt, parts[i], "statements"));
@@ -352,7 +358,7 @@ int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
   case NK_StringNode: case NK_SymbolNode: {
     int str = nt_kind(nt, node) == NK_StringNode;
     const char *t = nt_str(nt, node, str ? "content" : "value");
-    if (!t) return 0;
+    if (!t || strlen(t) != nt_str_len(nt, node, str ? "content" : "value")) return 0;   /* (a NUL: ct_parts) */
     out->mv = mv_str(t, strlen(t), str ? MV_STR : MV_SYM);
     /* a frozen literal is the literal of its bytes; an unfrozen one (the
        file's pragma off) a new String each time it runs */
@@ -600,8 +606,10 @@ static int ct_val_str_held(const CtEnv *e, CtVal v) {
 static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
   /* (a String no one else holds, one the caller made for the call
      (`attribute("#{name}_id")`): the statements the caller keeps write it
-     afresh, as ct_local_made writes a String local, `+"bytes"`) */
-  if (e->self_macro && v.k == CT_VALUE && v.mv.k == MV_STR && !v.mv.frozen && !v.shared && !ct_str_held(e, v.mv.s, name)) {
+     afresh, as ct_local_made writes a String local, `+"bytes"` -- bytes
+     with no NUL, which the literal would end at) */
+  if (e->self_macro && v.k == CT_VALUE && v.mv.k == MV_STR && !v.mv.frozen && !v.shared && strlen(v.mv.s) == v.mv.slen &&
+      !ct_str_held(e, v.mv.s, name)) {
     CtFx *f = ct_fx(e, CT_FX_LOCAL, param);
     f->name = ct_strdup(name);
     f->val = v;

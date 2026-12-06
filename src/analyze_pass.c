@@ -14587,6 +14587,18 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
       if (al && al->type == TY_UNKNOWN && !al->is_param) at = TY_POLY;
     }
+    /* A local that nothing typed, read once the guesses are settled, is
+       emitted boxed (a block parameter over a receiver held in a value of
+       more than one type): a parameter the other call sites typed takes it
+       boxed, rather than converting what it holds */
+    int boxed_unknown = 0;
+    if (at == TY_UNKNOWN && c->an.final_bind_pass && p->type != TY_UNKNOWN && p->type != TY_POLY &&
+        nt_kind(nt, anode) == NK_LocalVariableReadNode) {
+      const char *an_nm = nt_str(nt, anode, "name");
+      Scope *as = comp_scope_of(c, anode);
+      LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
+      if (al && al->type == TY_UNKNOWN && (al->is_block_param || !al->is_param)) { at = TY_POLY; boxed_unknown = 1; }
+    }
     /* Post-convergence backstop only: an empty array-literal arg fills a
        parameter that no other call site typed, as an (empty) poly array so
        the callee's array methods dispatch. Never during the fixpoint -- a
@@ -14646,6 +14658,8 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     else
       merged = ty_unify(p->type, at);
     changed |= slot_set(c, p, merged, at, anode);
+    /* (what the re-narrow reset must not give back) */
+    if (boxed_unknown && p->type == TY_POLY) p->poly_dispatch_widened = 1;
     /* Reverse binding for an empty `[]` the method fills (fill_empty_array_arg) */
     if (p->push_fill_elem != TY_UNKNOWN)
       changed |= fill_empty_array_arg(c, anode, p->push_fill_elem);

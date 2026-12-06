@@ -267,7 +267,7 @@ struct LoadRecord {
   unsigned char last_def_write;   /* 1 when lr_last_before hit a definite write (for lr_const_in memo replay) */
   int *mby, *mby_at, mby_unknown; struct { int nhist, ncls, recorded; unsigned ver; } mby_of;   /* lr_mixed_by: who mixes each module in, as (class + 1) * 2 + singleton, CSR by module + 1 */
   int *rclass; struct { unsigned long hgen, nedits; unsigned shape, nver; int nclasses; } rclass_of;
-  int *cref; int ncref, ccref; struct { unsigned long hgen; unsigned shape, pgen, const_ver; int nclasses; } cref_of;   /* [ncref] by node: elab_class_ref_at's answer - LR_BUILTIN + 1 and its core + 2, 0 for not asked yet, and the state it is of */
+  int *cref; int ncref, ccref; struct { unsigned long hgen; unsigned shape, pgen, const_ver, par_ver; int nclasses; } cref_of;   /* [ncref] by node: elab_class_ref_at's answer - LR_BUILTIN + 1 and its core + 2, 0 for not asked yet, and the state it is of */
   ANameHash path_w_names; struct { unsigned const_ver; int count, ndropped; unsigned char built; } path_w_of;   /* lr_path_names_none: all constant-path write/target/dropped leaf names */
   int *sghist_head, *sghist_next; int sghist_ncls, sghist_nhist; unsigned long sghist_hgen;   /* per-class singleton history lists for elab_singleton_made */
   struct LrSgMaker { int node, cls; unsigned char sure; } *sgm; int nsgm, csgm;   /* lr_sg_makers, with the modules a singleton chain may hold (any of them: sgchain_any) */
@@ -2508,7 +2508,8 @@ static int *lr_cref_memo(Compiler *c) {
   unsigned shape = comp_class_shape_gen(), pgen = comp_class_path_gen();
   int stale = !r->cref || r->cref_of.hgen != r->hgen || r->cref_of.shape != shape ||
               r->cref_of.pgen != pgen || r->cref_of.nclasses != c->nclasses ||
-              r->cref_of.const_ver != nt->const_ver;
+              r->cref_of.const_ver != nt->const_ver || r->cref_of.par_ver != nt->par_ver ||
+              nt->count < r->ncref;
   if (stale) {
     if (nt->count > r->ccref) {
       int nc = r->ccref ? r->ccref : 256;
@@ -2522,6 +2523,8 @@ static int *lr_cref_memo(Compiler *c) {
     r->ncref = nt->count;
     r->cref_of.hgen = r->hgen; r->cref_of.shape = shape; r->cref_of.pgen = pgen;
     r->cref_of.nclasses = c->nclasses; r->cref_of.const_ver = nt->const_ver;
+    r->cref_of.par_ver = nt->par_ver;
+    ((NodeTable *)nt)->cref_mark = nt->count;
   } else if (nt->count > r->ncref) {
     if (nt->count > r->ccref) {
       int nc = r->ccref ? r->ccref : 256;
@@ -2531,6 +2534,7 @@ static int *lr_cref_memo(Compiler *c) {
     }
     memset(r->cref + 2 * (size_t)r->ncref, 0, sizeof(int) * (2 * (size_t)(nt->count - r->ncref) + 2));
     r->ncref = nt->count;
+    ((NodeTable *)nt)->cref_mark = nt->count;
   }
   return r->cref;
 }
@@ -8374,7 +8378,7 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
         int clash = m2 < 0 ||
                     (m1 != m2 && (!j_before_cm || lr_mods_overlap_methods(ix, c, m1, m2) ||
                                   lr_mod_prep_shares_mod(c, m1, m2)));
-        if (!clash && cond_j && lr_mods_share_mod(c, m1, m2))
+        if (!clash && cond_j && lr_mods_share_mod(ix, c, m1, m2))
           clash = 1;
         if (clash) {
           nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_mixin_declined", 1);

@@ -6061,6 +6061,42 @@ static int note_merge_param_block(Compiler *c, int id, int recv) {
   if (!lv || nt_ref(c->nt, id, "block") < 0 || call_breaks(c, id)) return 0;
   return merge_block_add(lv, id);
 }
+/* `obj.replace(other)` with obj a boxed parameter: the keys and values
+   other brings are stored into each call's Hash, as a `[]=`'s are, and
+   recorded on obj for the binding to widen a typed Hash that cannot hold
+   them (boxed_store_key/val). transform_keys! and transform_values! with a
+   block lower to `replace(transform_keys { })`: one side is the block's
+   value, the other is the Hash's own and is recorded as nothing
+   (TY_UNKNOWN), so the binding reads the caller's own there. A boxed
+   other is note_merge_param_srcs's. */
+static int note_replace_boxed_param(Compiler *c, int id, int recv, int other, TyKind ot) {
+  const NodeTable *nt = c->nt;
+  LocalVar *lv = merge_param_recv(c, recv);
+  if (!lv || lv->type != TY_POLY || lv->is_block_param) return 0;
+  TyKind kt = TY_UNKNOWN, vt = TY_UNKNOWN;
+  const char *inm = nt_str(nt, id, "bang_splice") && nt_kind(nt, other) == NK_CallNode ? nt_str(nt, other, "name") : NULL;
+  int tk = inm && sp_streq(inm, "transform_keys"), tv = inm && sp_streq(inm, "transform_values");
+  if (tk || tv) {
+    int blk = nt_ref(nt, other, "block");
+    TyKind bt = TY_POLY;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, other, "arguments") < 0) {
+      int body = nt_ref(nt, blk, "body");
+      int bn = 0; const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      bt = bn > 0 ? infer_type(c, bs[bn - 1]) : TY_NIL;
+      TyKind nx = block_next_value_ty(c, body);
+      if (nx != TY_UNKNOWN) bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
+      if (bt == TY_VOID) bt = TY_NIL;
+    }
+    if (bt == TY_UNKNOWN) return 0;
+    if (tk) kt = bt; else vt = bt;
+  }
+  else if (ty_is_hash(ot)) { kt = ty_hash_key(ot); vt = ty_hash_val(ot); }
+  else return 0;
+  int ch = 0;
+  if (kt != TY_UNKNOWN) ch |= fold_store_kind(&lv->boxed_store_key, kt);
+  if (vt != TY_UNKNOWN) ch |= fold_store_kind(&lv->boxed_store_val, vt);
+  return ch;
+}
 static void wbas_share_begin(int *changed, int *any);
 static void wbas_share_step(int *changed, int *any);
 static void wbas_share_end(void);
@@ -6510,6 +6546,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         /* into a parameter, a boxed other that is a parameter too is checked
            at the binding, as a merge!'s is */
         if (ot == TY_POLY) changed |= note_merge_param_srcs(c, recv, argv, an);
+        /* into a boxed parameter, what other brings is recorded for the
+           binding to widen each call's Hash with */
+        else if (rpk == NK_LocalVariableReadNode) changed |= note_replace_boxed_param(c, id, recv, argv[0], ot);
         /* A parameter's or an ivar's Hash is held elsewhere too: the
            other's keys and values are the evidence a merge! of it is, and
            the fold below widens the Hash where it is built (a boxed other
@@ -12461,7 +12500,9 @@ int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv) {
         int ch = 0;
         TyKind *ev[2] = { &al->boxed_store_key, &al->boxed_store_val };
         TyKind got[2] = { hk, hv };
-        for (int e = 0; e < 2; e++) ch |= fold_store_kind(ev[e], got[e]);
+        /* (a side nothing stores into is left as it is) */
+        for (int e = 0; e < 2; e++)
+          if (got[e] != TY_UNKNOWN) ch |= fold_store_kind(ev[e], got[e]);
         return ch;
       }
       if (ty_is_hash(al->type) && al->type != TY_POLY_POLY_HASH) {
@@ -14782,12 +14823,21 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       }
     }
     if (p->type == TY_POLY && ty_is_hash(at) && at != TY_POLY_POLY_HASH &&
-        (p->boxed_store_key != TY_UNKNOWN || src_misfit)) {
+        (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN || src_misfit)) {
+      /* (a side nothing stored into, the kept side of a transform_keys! or
+         transform_values!, is the Hash's own) */
       TyKind folded = at;
-      int fits = p->boxed_store_key == TY_UNKNOWN ||
-                 fold_evidence(&folded, 0, 0, p->boxed_store_key, p->boxed_store_val);
+      TyKind sk = p->boxed_store_key != TY_UNKNOWN ? p->boxed_store_key : ty_hash_key(at);
+      TyKind sv = p->boxed_store_val != TY_UNKNOWN ? p->boxed_store_val : ty_hash_val(at);
+      int fits = (p->boxed_store_key == TY_UNKNOWN && p->boxed_store_val == TY_UNKNOWN) ||
+                 fold_evidence(&folded, 0, 0, sk, sv);
       if (src_misfit || !fits || folded != at) changed |= widen_arg_hash(c, anode);
     }
+    /* ...and a boxed parameter of the caller handed on as it came holds
+       those Hashes too: the stores are recorded on it, for its own callers */
+    if (p->type == TY_POLY && at == TY_POLY &&
+        (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN))
+      changed |= widen_hash_arg_for_store(c, anode, p->boxed_store_key, p->boxed_store_val);
     if (merged == TY_PROC) {
       /* every call's proc: the parameter answers what any of them returns
          (each call overwriting it flipped the slot round after round) */

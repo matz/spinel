@@ -329,8 +329,8 @@ void str_read_handle_tmp(Buf *b, int tmp);
    field `h`, String field `e`), written in one place (codegen_str.c) */
 void str_new_handle_open(Buf *b);
 void str_new_handle_close(Buf *b);
-/* The box face of a String value by its representation: SP_STR_BOX, into a
-   rooted temp when the value may allocate (codegen_str.c) */
+/* The box face of a String value by its representation: sp_strface_box_h or
+   sp_box_str_new, into a rooted temp when the value may allocate (codegen_str.c) */
 void emit_str_box_rooted(Compiler *c, int v, Buf *b);
 /* A write in value position (a local's whose slot is a String buffer, any
    other whose slot holds the shared handle) as the handle it writes, into
@@ -1828,9 +1828,6 @@ const char *poly_sink_unbox_fn(TyKind slot);
 const char *token_unbox_fmt(TyKind target);
 /* A node of such a type may hold NULL: not a literal, not self. */
 int node_may_be_null_nil(Compiler *c, int node);
-/* A value stored where a String handle is wanted may be nil: one the
-   never-nil list (ivs_never_nil) does not prove. */
-int stored_value_may_be_nil(Compiler *c, int v);
 /* `fn(recv)` with recv evaluated once, answering nil_c for a NULL recv. */
 void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, const char *nil_c, Buf *b);
 void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b);
@@ -3158,6 +3155,10 @@ extern ArmCtx g_arm;
 static inline int native_handle_wanted(const Compiler *c, int id) {
   if (id < 0) return 0;
   return g_native_handle_node == id && repr_of(c, id).kind != RK_BOXED;
+}
+/* Whether emit_call_lifted wraps call `id`'s handle result in SP_STR_B(...). */
+static inline int call_lifted_reads_bytes(Compiler *c, int id) {
+  return !native_handle_wanted(c, id) && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
 }
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */

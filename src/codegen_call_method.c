@@ -1287,7 +1287,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2)
       if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", bt);
       else snprintf(st, sizeof st, "_t%d", bt);
       buf_puts(b, ", (");
-      emit_boxed_text(c, self_box_ty, st, b);
+      emit_boxed_text_h(c, self_box_ty, self_box_ty == TY_STRING, st, b);
       buf_puts(b, ").cls_id)");
     }
   }
@@ -2956,7 +2956,7 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
   else snprintf(st, sizeof st, "_t%d", self_tmp);
   buf_puts(b, ", (");
-  emit_boxed_text(c, self_box_ty, st, b);
+  emit_boxed_text_h(c, self_box_ty, self_box_ty == TY_STRING, st, b);
   buf_puts(b, ").cls_id)");
 }
 
@@ -4583,7 +4583,7 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
         Buf mp = {0}, mb = {0};
         emit_split_pre(c, id, emit_method_call, &mp, &mb);
         buf_puts(b, mp.p ? mp.p : "");
-        emit_boxed_text(c, c->scopes[smi].ret, mb.p ? mb.p : "0", b);
+        emit_boxed_ret_call(c, &c->scopes[smi], mb.p ? mb.p : "0", b);
         free(mp.p); free(mb.p);
         buf_puts(b, "; }))");
         view_unbind(sv_argov);

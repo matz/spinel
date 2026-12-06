@@ -858,6 +858,30 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_hash_holding_a_string.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_hash_holding_a_string.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_guard_with_a_const_set_not_implemented_error.rb [default] rc=1
+spinel: test/reject/class_macro_residual_string_guard_with_a_const_set_not_implemented_error.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_guard_with_a_const_set_not_implemented_error.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_string_guard_with_a_const_set_not_implemented_error.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_guard_with_an_own_not_implemented_error.rb [default] rc=1
+spinel: test/reject/class_macro_residual_string_guard_with_an_own_not_implemented_error.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_guard_with_an_own_not_implemented_error.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_string_guard_with_an_own_not_implemented_error.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_guard_with_an_own_raise.rb [default] rc=1
+spinel: test/reject/class_macro_residual_string_guard_with_an_own_raise.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_guard_with_an_own_raise.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_string_guard_with_an_own_raise.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_guard_with_an_own_string_not_equal.rb [default] rc=1
+spinel: test/reject/class_macro_residual_string_guard_with_an_own_string_not_equal.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_residual_string_guard_with_an_own_string_not_equal.rb [promote] rc=1
+spinel: test/reject/class_macro_residual_string_guard_with_an_own_string_not_equal.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_in_an_array.rb [default] rc=1
 spinel: test/reject/class_macro_residual_string_in_an_array.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

@@ -27035,12 +27035,16 @@ int an_subtree_may_lend_local(Compiler *c, int node, const char *vn) {
 static int scope_calls_itself(Compiler *c, int mi) {
   Scope *m = &c->scopes[mi];
   if (!m->name || m->body < 0) return 0;
+  /* an arm of a conditional def (`m#__cond1`, desugar_conditional_defs) that
+     calls m calls the dispatcher, which calls the arm again */
+  int arm = m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_arm", 0) ? mf_arm_base_len(m->name) : -1;
   for (int id = 0; id < c->nt->count; id++) {
     if (c->nscope[id] != mi) continue;
     NodeKind k = nt_kind(c->nt, id);
     if (k != NK_CallNode) continue;
     const char *nm = nt_str(c->nt, id, "name");
-    if (!nm || !sp_streq(nm, m->name)) continue;
+    if (!nm || (!sp_streq(nm, m->name) && !(arm > 0 && strlen(nm) == (size_t)arm && !strncmp(nm, m->name, (size_t)arm))))
+      continue;
     /* a `super` into Array, spelled as self's call to Array's method
        (rewrite_array_subclass_super), is no call of the method itself */
     if (cplan_builtin_call(c, id)) continue;

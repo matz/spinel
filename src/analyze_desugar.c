@@ -2509,6 +2509,64 @@ static void kr_self_calls(NodeTable *nt, int node, const char *const *names, int
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) kr_self_calls(nt, _ch, names, nn); }
 }
 enum { KR_MAX = 256 };
+/* The arms of the conditional defs (desugar_conditional_defs names them
+   `m#__condN` and marks them cond_arm) that body statement n holds in its
+   branches, outside a nested scope, appended to *out. A pass that takes the
+   bare defs of a builtin's reopening apart takes these too: the dispatcher,
+   a bare def of the body, calls them. */
+static void cdef_stmt_arms(const NodeTable *nt, int n, int **out, int *nout) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) {
+    if (nt_int(nt, n, "cond_arm", 0) && nt_ref(nt, n, "receiver") < 0) {
+      *out = sp_xrealloc(*out, sizeof(int) * (size_t)(*nout + 1));
+      (*out)[(*nout)++] = n;
+    }
+    return;
+  }
+  if (nt_is_scope_owner_kind(k) || nt_is_block_kind(k)) return;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) cdef_stmt_arms(nt, _ch, out, nout); }
+}
+/* In a `module Kernel` reopening, each arm of a conditional def that body
+   statement n holds becomes, where it stands, a def in a reopening of
+   ::Object: the dispatcher, hoisted with the bare defs, reaches it on its
+   self, from main or from an object of any class, once its branch has run. */
+static void kr_object_arms(NodeTable *nt, int n, const char **names, unsigned char *priv, int *nn) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k) || nt_is_block_kind(k)) return;
+  if (k == NK_StatementsNode) {
+    int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int d = bb[i];
+      if (nt_kind(nt, d) != NK_DefNode || !nt_int(nt, d, "cond_arm", 0) || nt_ref(nt, d, "receiver") >= 0) {
+        kr_object_arms(nt, d, names, priv, nn);
+        continue;
+      }
+      int oc = fwd_new_node_like(nt, d, "ClassNode");
+      int ocp = fwd_new_node_like(nt, d, "ConstantPathNode");
+      int ob = fwd_new_node_like(nt, d, "StatementsNode");
+      nt_node_set_ref(nt, ocp, "parent", -1);
+      nt_node_set_str(nt, ocp, "name", core_class_name(CORE_OBJECT));
+      nt_node_set_ref(nt, oc, "constant_path", ocp);
+      nt_node_set_arr(nt, ob, "body", &d, 1);
+      nt_node_set_ref(nt, oc, "body", ob);
+      bb = nt_arr(nt, n, "body", &bn);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+      memcpy(nb, bb, sizeof(int) * (size_t)bn);
+      nb[i] = oc;
+      nt_node_set_arr(nt, n, "body", nb, bn);
+      free(nb);
+      bb = nt_arr(nt, n, "body", &bn);
+      if (*nn < KR_MAX && nt_str(nt, d, "name")) {
+        priv[*nn] = 1;
+        names[(*nn)++] = nt_str(nt, d, "name");
+      }
+    }
+    return;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) kr_object_arms(nt, _ch, names, priv, nn); }
+}
 /* One file's top level (statements `top`): its `module Kernel` reopenings'
    defs hoisted, their names added to names[*nn], with priv[] set for a private one that is no module function,
    which the Kernel module itself does not answer; the number hoisted. */
@@ -2607,7 +2665,7 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
           objd[nobj++] = cl;
         }
       }
-      if (!marker) rest[nrest++] = d;
+      if (!marker) kr_object_arms(nt, d, names, priv, nn), rest[nrest++] = d;
     }
     for (int o = 0; o < nobj; o++) {
       int od = nt_kind(nt, objd[o]) == NK_DefNode ? objd[o] : kr_worded_def(nt, objd[o]);
@@ -22339,7 +22397,8 @@ int desugar_conditional_defs(Compiler *c) {
        the like) left undefined is the core's, a no-op: super reaches it */
     int els;
     if (g[0].cm && is_module_hook_name(base)) els = disp_super_call(nt, ar, blk);
-    else if (!g[0].cm && (!cn || is_object_root(cn))) {
+    /* (an instance method of a module runs on an object of a class that has it: the message names that object) */
+    else if (!g[0].cm && (!cn || is_object_root(cn) || class_def_is_module(nt, g[0].cls))) {
       snprintf(msg, sizeof msg, "undefined method '%s' for ", base);
       els = disp_raise_no_method_recv_desc(c, base, msg, ar, 0);
     }
@@ -22904,6 +22963,17 @@ static void own_enum_mixin_defs(const NodeTable *nt, const char *ns, const char 
     int bn = 0; const int *bb = nt_arr(nt, nt_ref(nt, id, "body"), "body", &bn);
     for (int j = 0; j < bn; j++) {
       int d = fwd_body_def(nt, bb[j]);
+      if (part == 1 && d < 0) {   /* (the arms of its conditional defs, which the dispatcher, a bare def, calls) */
+        int *arms = NULL, narms = 0;
+        cdef_stmt_arms(nt, bb[j], &arms, &narms);
+        for (int a = 0; a < narms; a++) {
+          if (!own_enum_name_routable(nt_str(nt, arms[a], "name")) || bi_def_calls_super(nt, arms[a])) continue;
+          *own = sp_xrealloc(*own, sizeof(int) * (size_t)(*nown + 1));
+          (*own)[(*nown)++] = arms[a];
+        }
+        free(arms);
+        continue;
+      }
       if (part == 1 && (d < 0 || nt_ref(nt, d, "receiver") >= 0 || !own_enum_name_routable(nt_str(nt, d, "name")) ||
                         bi_def_calls_super(nt, d))) continue;
       if (part == 1) {
@@ -23380,8 +23450,15 @@ int desugar_builtins(Compiler *c) {
     if (!all_builtin) {   /* a program's own reopen: left as it was, for its includers */
       if (!tfile[i]) nb[nbn++] = st;
       own_mn = mn;
+      /* (the body's defs, with the arms of its conditional defs, which the dispatcher, a bare def, calls) */
+      int *ents = NULL, nents = 0;
       for (int k = 0; k < bn; k++) {
-        int d = fwd_body_def(nt, bb[k]);
+        if (fwd_body_def(nt, bb[k]) < 0) { cdef_stmt_arms(nt, bb[k], &ents, &nents); continue; }
+        ents = sp_xrealloc(ents, sizeof(int) * (size_t)(nents + 1));
+        ents[nents++] = bb[k];
+      }
+      for (int k = 0; k < nents; k++) {
+        int d = fwd_body_def(nt, ents[k]);
         /* a builtin's name beside the reopening's own methods: its def
            answers an Array, a Hash, a Range or an Enumerator as the
            all-builtin reopening's does (a generic copy), the module's def
@@ -23389,7 +23466,7 @@ int desugar_builtins(Compiler *c) {
            that calls super keeps the builtin's. */
         int dbi = d >= 0 ? builtin_enum_name_index(nt_str(nt, d, "name")) : -1;
         if (dbi >= 0 && dbi < nbdef && nt_ref(nt, d, "receiver") < 0 && !nt_int(nt, d, "node_bi", 0) &&
-            !bi_def_calls_super(nt, d) && bi_def_visibility(nt, bb[k]) == BVIS_PUBLIC) {
+            !bi_def_calls_super(nt, d) && bi_def_visibility(nt, ents[k]) == BVIS_PUBLIC) {
           int g = own_enum_generic(nt, &br, d, mn);
           if (g < 0) break;
           nt_pass_flag_set(nt, g, NT_PF_ENUM_PROG_DEF);
@@ -23411,8 +23488,9 @@ int desugar_builtins(Compiler *c) {
         enum_reopen_name_add(dn);
         int *g = (int *)realloc(own, sizeof(int) * (size_t)(nown + 1));
         if (!g) break;
-        own = g; own[nown++] = bb[k];
+        own = g; own[nown++] = ents[k];
       }
+      free(ents);
       continue;
     }
     for (int k = 0; k < bn; k++) {
@@ -26124,9 +26202,15 @@ int desugar_builtin_scalar_defs(Compiler *c) {
        too: a call with a block (`1.step(3, 1) { }`) that the generic does
        not take stays on the builtin iteration, which ignores the reopen. */
     if (!tfile[i]) nb[nbn++] = st;
+    /* (with the arms of its conditional defs, which the dispatcher, a bare def of the body, calls) */
+    int *odefs = NULL, nodefs = 0;
     for (int k = 0; k < bn; k++) {
-      int def = bb[k];
-      if (nt_kind(nt, def) != NK_DefNode) continue;
+      if (nt_kind(nt, bb[k]) != NK_DefNode) { cdef_stmt_arms(nt, bb[k], &odefs, &nodefs); continue; }
+      odefs = sp_xrealloc(odefs, sizeof(int) * (size_t)(nodefs + 1));
+      odefs[nodefs++] = bb[k];
+    }
+    for (int k = 0; k < nodefs; k++) {
+      int def = odefs[k];
       /* `def self.times`: a method of the class, never the instance
          generic for `3.times` */
       if (nt_ref(nt, def, "receiver") >= 0) continue;
@@ -26219,6 +26303,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
       }
       changed = 1;
     }
+    free(odefs);
   }
   bi_roots_free(&br);
   free(tb); free(tfile);

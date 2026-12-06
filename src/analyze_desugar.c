@@ -29850,6 +29850,85 @@ static int alias_called_with_block(const NodeTable *nt, const char *name, int n0
   return 0;
 }
 
+/* `def nw(p0, .., p<ar-1>, &b) = self.od(p0, .., &b)`, the builtin's own od
+   (nt_mark_builtin_call), shaped like the alias s it stands for; ar < 0
+   (the builtin takes a variable count) passes `*a` on instead. The block
+   only where the program calls nw with one: a builtin that takes none
+   (Array#size) has no call with a block argument. */
+static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int ar, int n0) {
+  char nwb[256], odb[256];
+  snprintf(nwb, sizeof nwb, "%s", nw); snprintf(odb, sizeof odb, "%s", od);
+  int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
+  int call = fwd_new_node_like(nt, s, "CallNode"), self = fwd_new_node_like(nt, s, "SelfNode");
+  if (ar < 0) {
+    int rp = fwd_new_node_like(nt, s, "RestParameterNode"), sp = fwd_new_node_like(nt, s, "SplatNode");
+    int args = fwd_new_node_like(nt, s, "ArgumentsNode");
+    nt_node_set_str(nt, rp, "name", "spinel_alias_a__");
+    nt_node_set_ref(nt, ps, "rest", rp);
+    nt_node_set_ref(nt, sp, "expression", local_read_like(nt, s, "spinel_alias_a__"));
+    nt_node_set_arr(nt, args, "arguments", &sp, 1);
+    nt_node_set_ref(nt, call, "arguments", args);
+  }
+  else {
+    int req[8], rd[8];
+    for (int a = 0; a < ar; a++) {
+      char pn[32]; snprintf(pn, sizeof pn, "spinel_alias_p%d__", a);
+      req[a] = fwd_new_node_like(nt, s, "RequiredParameterNode");
+      nt_node_set_str(nt, req[a], "name", pn);
+      rd[a] = local_read_like(nt, s, pn);
+    }
+    nt_node_set_arr(nt, ps, "requireds", req, ar);
+    if (ar > 0) {
+      int args = fwd_new_node_like(nt, s, "ArgumentsNode");
+      nt_node_set_arr(nt, args, "arguments", rd, ar);
+      nt_node_set_ref(nt, call, "arguments", args);
+    }
+  }
+  if (alias_called_with_block(nt, nwb, n0)) {
+    int bp = fwd_new_node_like(nt, s, "BlockParameterNode"), ba = fwd_new_node_like(nt, s, "BlockArgumentNode");
+    nt_node_set_str(nt, bp, "name", "spinel_alias_b__");
+    nt_node_set_ref(nt, ps, "block", bp);
+    nt_node_set_ref(nt, ba, "expression", local_read_like(nt, s, "spinel_alias_b__"));
+    nt_node_set_ref(nt, call, "block", ba);
+  }
+  nt_node_set_str(nt, call, "name", odb);
+  nt_node_set_ref(nt, call, "receiver", self);
+  nt_mark_builtin_call(nt, call);
+  int bd = fwd_new_node_like(nt, s, "StatementsNode");
+  nt_node_set_arr(nt, bd, "body", &call, 1);
+  nt_node_set_str(nt, fd, "name", nwb);
+  nt_node_set_ref(nt, fd, "parameters", ps);
+  nt_node_set_ref(nt, fd, "body", bd);
+  nt_node_set_ref(nt, fd, "receiver", -1);
+  /* an alias, not a def: a `private` section ahead of it leaves it the builtin's visibility (lr_def) */
+  nt_node_set_int(nt, fd, "alias_forwarder", 1);
+  return fd;
+}
+
+/* An alias of a builtin's method in a reopened primitive (`class Symbol;
+   alias_method :ends_with?, :end_with?`) whose old name the program does
+   not define: the builtin's method under a second name. A receiver known
+   to be of the primitive reaches it by the call's renaming, but a value of
+   more than one type (a Symbol or a String) reaches it only by the dispatch
+   on its class, which switches over the methods each class has and found
+   none of the name. It becomes the forwarder alias_builtin_forwarder makes,
+   a method of the reopen that dispatch has an arm for, with
+   alias_of_builtin naming the builtin's, so a call on a receiver known to
+   be of the primitive still names the builtin's directly
+   (desugar_builtin_alias_calls). 1 when *repl stands in s's place. */
+static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int s, int n0, int *repl) {
+  const char *nw = NULL, *od = NULL;
+  alias_pair_names(nt, s, &nw, &od);
+  if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
+  int ar = 0;
+  if (!builtin_method_arity(cls, od, &ar) || ar > 8 || alias_class_defines(nt, cls, od, n0)) return 0;
+  char odc[256]; snprintf(odc, sizeof odc, "%s", od);
+  int fd = alias_builtin_forwarder(nt, s, nw, odc, ar, n0);
+  nt_node_set_str(nt, fd, "alias_of_builtin", odc);
+  *repl = fd;
+  return 1;
+}
+
 /* The rewrite of statement s, the k-th of class cls's body `body`, where it
    is an alias of a builtin's method on a chain rooted at Hash, Array or
    String (desugar_inherited_aliases). 0: left as it is. 1: the forwarder
@@ -29875,45 +29954,7 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
     const char *root = alias_builtin_root(nt, cls, od, n0);
     int ar = -1;
     if (!root || !builtin_method_arity(root, od, &ar) || ar < 0 || ar > 8) return 0;
-    char nwb[256], odb[256];
-    snprintf(nwb, sizeof nwb, "%s", nw); snprintf(odb, sizeof odb, "%s", od);
-    int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
-    int call = fwd_new_node_like(nt, s, "CallNode"), self = fwd_new_node_like(nt, s, "SelfNode");
-    int req[8], rd[8];
-    for (int a = 0; a < ar; a++) {
-      char pn[32]; snprintf(pn, sizeof pn, "spinel_alias_p%d__", a);
-      req[a] = fwd_new_node_like(nt, s, "RequiredParameterNode");
-      nt_node_set_str(nt, req[a], "name", pn);
-      rd[a] = local_read_like(nt, s, pn);
-    }
-    nt_node_set_arr(nt, ps, "requireds", req, ar);
-    if (ar > 0) {
-      int args = fwd_new_node_like(nt, s, "ArgumentsNode");
-      nt_node_set_arr(nt, args, "arguments", rd, ar);
-      nt_node_set_ref(nt, call, "arguments", args);
-    }
-    /* the caller's block reaches the builtin, as through the alias (`raw_each { ... }` of Hash#each):
-       only where the program calls the alias with one, as a builtin that takes no block
-       (Array#size) is no call of the builtin with a block argument */
-    if (alias_called_with_block(nt, nwb, n0)) {
-      int bp = fwd_new_node_like(nt, s, "BlockParameterNode"), ba = fwd_new_node_like(nt, s, "BlockArgumentNode");
-      nt_node_set_str(nt, bp, "name", "spinel_alias_b__");
-      nt_node_set_ref(nt, ps, "block", bp);
-      nt_node_set_ref(nt, ba, "expression", local_read_like(nt, s, "spinel_alias_b__"));
-      nt_node_set_ref(nt, call, "block", ba);
-    }
-    nt_node_set_str(nt, call, "name", odb);
-    nt_node_set_ref(nt, call, "receiver", self);
-    nt_mark_builtin_call(nt, call);
-    int bd = fwd_new_node_like(nt, s, "StatementsNode");
-    nt_node_set_arr(nt, bd, "body", &call, 1);
-    nt_node_set_str(nt, fd, "name", nwb);
-    nt_node_set_ref(nt, fd, "parameters", ps);
-    nt_node_set_ref(nt, fd, "body", bd);
-    nt_node_set_ref(nt, fd, "receiver", -1);
-    /* an alias, not a def: a `private` section ahead of it leaves it the builtin's visibility (lr_def) */
-    nt_node_set_int(nt, fd, "alias_forwarder", 1);
-    *repl = fd;
+    *repl = alias_builtin_forwarder(nt, s, nw, od, ar, n0);
     return 1;
   }
   char nwc[256], odc[256], hid[300];
@@ -29945,7 +29986,11 @@ int desugar_inherited_aliases(Compiler *c) {
   for (int m = 0; m < n0; m++) {
     if (!class_def_is_class(nt, m)) continue;
     const char *cls = class_def_key(c, m);
-    if (!cls || class_def_super(nt, m) < 0) continue;   /* only a subclass inherits */
+    if (!cls) continue;
+    /* a reopened primitive's alias of the builtin's own method (prim_alias_rewrite_stmt) */
+    int prim = class_def_super(nt, m) < 0 && (sp_streq(cls, "Symbol") || sp_streq(cls, "String") ||
+                                             sp_streq(cls, "Integer") || sp_streq(cls, "Float"));
+    if (!prim && class_def_super(nt, m) < 0) continue;   /* only a subclass inherits */
     int body = class_def_body(nt, m);
     int n = 0; const int *st0 = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
     if (n == 0) continue;
@@ -29955,7 +30000,7 @@ int desugar_inherited_aliases(Compiler *c) {
     int no = 0, grew = 0;
     for (int k = 0; k < n; k++) {
       int s = st[k], repl = -1, add = -1;
-      int did = alias_rewrite_stmt(nt, cls, body, k, s, n0, &repl, &add);
+      int did = prim ? prim_alias_rewrite_stmt(nt, cls, s, n0, &repl) : alias_rewrite_stmt(nt, cls, body, k, s, n0, &repl, &add);
       out[no++] = did == 1 ? repl : s;
       if (did == 2) out[no++] = add;
       if (did) grew = changed = 1;
@@ -29992,6 +30037,17 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* Does call id pass a splat, a `...` or a block argument on? */
+static int prim_alias_call_passes_on(const NodeTable *nt, int id) {
+  if (nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode) return 1;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  for (int a = 0; a < ac; a++) {
+    NodeKind ak = nt_kind(nt, av[a]);
+    if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode || ak == NK_BlockArgumentNode) return 1;
+  }
+  return 0;
+}
+
 /* A call of an alias of a builtin's method (desugar_inherited_aliases'
    alias_of_builtin) on a receiver known to be of the aliasing class, or a
    receiverless one in its own methods, calls the builtin's method by its
@@ -30015,12 +30071,25 @@ int desugar_builtin_alias_calls(Compiler *c) {
     if (recv >= 0) {
       TyKind rt = comp_ntype(c, recv);
       if (ty_is_object(rt)) k = ty_object_class(rt);
+      /* (a reopened primitive's, prim_alias_rewrite_stmt) */
+      else {
+        const char *bcn = builtin_class_of_type(rt);
+        if (bcn && (sp_streq(bcn, "Symbol") || sp_streq(bcn, "String") || sp_streq(bcn, "Integer") || sp_streq(bcn, "Float")))
+          k = comp_builtin_class_named(c, bcn);
+      }
     }
     else {
       Scope *s = comp_scope_of(c, id);
       if (s && !s->is_cmethod) k = s->class_id;
     }
     if (k < 0 || k >= c->nclasses) continue;
+    /* a reopened primitive's call with a splat or a block argument stays
+       with the forwarder, which takes any count, where the builtin's call
+       may take only a count known here */
+    if (c->classes[k].name &&
+        (sp_streq(c->classes[k].name, "Symbol") || sp_streq(c->classes[k].name, "String") ||
+         sp_streq(c->classes[k].name, "Integer") || sp_streq(c->classes[k].name, "Float")) &&
+        prim_alias_call_passes_on(nt, id)) continue;
     int mi = call_target(c, id, k, nm, 0, NULL);
     if (mi < 0 || c->scopes[mi].def_node < 0) continue;
     const char *od = nt_str(nt, c->scopes[mi].def_node, "alias_of_builtin");

@@ -88,7 +88,7 @@ attempt("typed hash") { h.transform_values }
 # record cannot prove absent (an alias adds it). The names that are nowhere
 # raise CRuby's NameError (test/unrouted_builtin_name_lookup.rb).
 attempt("name that is there") { Integer.instance_method(:puts) }
-class Integer; alias_method :zork, :to_s; end
+class Integer; alias_method :zork, :itself; end
 attempt("name an alias adds") { Integer.instance_method(:zork) }
 
 # ...and one a library the program loads gives the class (the json methods

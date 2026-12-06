@@ -35434,6 +35434,10 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
   /* (a protected method or writer is open to a caller whose self is of its owner, the self an instance_eval
      block rebinds included, as codegen reads it: method_vis_for_caller) */
   int vis = any_vis ? SP_VIS_PUBLIC : pub ? cplan_method_vis(c, id, k, nm, 0, NULL) : method_vis_for_caller(c, id, k, nm);
+  /* (an undef the record finds in force on the chain where the call runs, the class's own, a superclass's or an
+     included module's, takes the name away from the class, whatever the tables still hold: the call that would raise
+     NoMethodError for it reaches method_missing, cplan_undef_before) */
+  if (cplan_undef_before(c, id, k, nm)) return 0;
   if (call_target(c, id, k, nm, 0, &ml) >= 0 || ml.kind == ML_ATTR) return vis == SP_VIS_PUBLIC;
   /* (a writer of an attr_writer or attr_accessor on the chain, at the same visibility) */
   char base[256];

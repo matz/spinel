@@ -7216,6 +7216,18 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         changed |= widen_boxed_array_sources(c, recv, splice_store_elem(is_splice, (TyKind)vt), 0);
       continue;
     }
+    else if ((is_push || (is_idx_write && !is_splice && kt == TY_INT)) && !concat_scalar &&
+             rk == NK_SelfNode && infer_type(c, recv) == TY_POLY && vt != TY_UNKNOWN &&
+             (vt != TY_POLY || (is_push && elem_an - elem_from > 1))) {
+      /* `self << "s"` in a reopened Array: the Arrays its callers' receivers
+         hold take a value of a known kind, or each of several pushed values,
+         as a store through a boxed parameter widens its callers'
+         (widen_reopen_self_arrays). One boxed value is checked where it
+         lands. */
+      changed |= is_push ? push_escape_widen_each(c, id, recv, is_push, (TyKind)vt)
+                         : push_escape_widen(c, id, recv, 1, (TyKind)vt);
+      continue;
+    }
     else if (is_push && rk == NK_ArrayNode) {
       /* a literal nothing holds (`["q"].concat([1])`): it is built as the
          general Array when the push stores a kind it cannot hold */
@@ -13152,6 +13164,26 @@ static int widen_boxed_named_sources(Compiler *c, int v, TyKind elem, int depth)
 }
 
 static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, int depth, int each_body);
+/* The receivers of the calls of a reopened Array's instance method `s`: the
+   Arrays its self holds. A receiverless call is made in another method of
+   the reopening, whose self is that method's callers' receivers. */
+static int widen_reopen_self_arrays(Compiler *c, Scope *s, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!s || s->is_cmethod || s->class_id < 0 || !s->name || s->def_node < 0 || depth > 6 ||
+      !sp_streq(c->classes[s->class_id].name, "Array"))
+    return 0;
+  int ch = 0;
+  for (int u = an_calls_named_first(c, s->name); u >= 0; u = an_calls_named_next(u)) {
+    if (nt_kind(nt, u) != NK_CallNode || !sp_streq(nt_str(nt, u, "name"), s->name)) continue;
+    int r = nt_ref(nt, u, "receiver");
+    if (r >= 0) ch |= widen_boxed_array_sources(c, r, elem, depth + 1);
+    else {
+      Scope *us = comp_scope_of(c, u);
+      if (us && us != s) ch |= widen_reopen_self_arrays(c, us, elem, depth + 1);
+    }
+  }
+  return ch;
+}
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   /* Only once the optimistic rounds have settled: a slot is boxed for a
@@ -13190,6 +13222,11 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     int n = value_leaves_ex(c, v, lv, 0, 16, VL_NIL), ch = 0;
     for (int i = 0; i < n; i++) ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
     return ch;
+  }
+  /* a reopened Array's self: the Array each call of the method's name has
+     as its receiver, as a parameter is its callers' argument */
+  if (k == NK_SelfNode) {
+    return widen_reopen_self_arrays(c, comp_scope_of(c, v), elem, depth);
   }
   if (k == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, v, "name");

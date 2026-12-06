@@ -19695,6 +19695,38 @@ static TyKind bw_call_rt(Compiler *c, int cl, int *argc, int *hb) {
   int rv = nt_ref(nt, cl, "receiver");
   return rv >= 0 ? infer_type(c, rv) : BOP_KERNEL;
 }
+/* Does the builtin call of `nm` on a receiver of kind rt, one that does
+   not answer its receiver (bop_answers_recv), answer only what its
+   elements, its arguments and its block make? With a block, by its
+   iterator row: a new container of the block's values (map, and `sum { }`,
+   which is a map's) or of some elements (select, sort_by), an element
+   (`max { }`), the memo (inject) or a value it computes; not the
+   containers of elements that chunk's and slice_when's Enumerators keep
+   the receiver for. Without one, by its row and its share: one that
+   answers no Enumerator and answers no value it was handed (a count, a
+   truth, a String), an element or some of them (first, min), their sum, a
+   copy of the receiver or of some elements (dup, take, sort, uniq,
+   minmax), or a container of them and its arguments' (`+`, zip). What the
+   arguments and the block's values give is read where they are. */
+static int bw_answers_of_elems(TyKind rt, const char *nm, int argc, int hb) {
+  if (!nm) return 0;
+  if (hb) {
+    const IterRow *ir = iter_row_of(rt, nm, argc);
+    if (!ir) return 0;
+    switch (ir->answer) {
+    case IA_BLOCKVALS: case IA_SOME: case IA_ONE: case IA_MEMO: case IA_OTHER: return 1;
+    default: return 0;
+    }
+  }
+  const BuiltinOp *op = bop_find(bop_family_of(rt), nm, argc, 0);
+  if (!op || op->result == TY_ENUMERATOR || op->result == TY_UNKNOWN) return 0;
+  switch (bop_share(bop_family_of(rt), nm)) {
+  case BSH_PURE: case BSH_ELEM: case BSH_ELEM_N: case BSH_SUM: case BSH_SUB: case BSH_MERGE:
+  case BSH_ITER_SEL: case BSH_ITER_FIND: case BSH_ITER_SUB:
+    return 1;
+  default: return 0;
+  }
+}
 /* Is the receiver of the builtin call `cl` handed to its block: no
    iterator row has the call, or one of its values a step yields is the
    receiver itself (tap, then)? */
@@ -20321,6 +20353,11 @@ static int bw_value_safe(BwReads *r, int x) {
     int scalar_elems = r->g->query && ty_is_array(rt) && bw_holds_no_array(ty_array_elem(rt));
     if (!scalar_elems && !bw_block_elems_safe(r, e)) return 0;
     if (bop_answers_recv(rt, nt_str(nt, e, "name"), argc, hb)) return bw_value_safe(r, e);
+    /* (a query's receiver whose elements hold no Array: what its elements
+       make holds none of its Array, whatever the call's own type, which
+       may still be the general one from before the re-narrow -- `sum` on
+       the general Array is boxed -- or a copy of it, a new Array) */
+    if (scalar_elems && bw_answers_of_elems(rt, nt_str(nt, e, "name"), argc, hb)) return 1;
     if (!bw_holds_no_array(infer_type(c, e))) return 0;
     if (r->g->query) return 1;
     /* a count, a truth, a String it makes; an element is read as the

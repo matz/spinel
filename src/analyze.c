@@ -12947,10 +12947,39 @@ static int desugar_str_range_methods(Compiler *c) {
   int changed = desugar_range_mod_block(c);
   int n0 = nt->count;
   /* TY_STR_RANGE is only produced by RangeNode inference: skip the full CallNode
-     scan when no RangeNode currently infers as a String range. */
+     scan when no RangeNode currently infers as a String range, or when every
+     such RangeNode is immediately materialized by `.to_a`/`.entries` (which
+     returns an Array and needs no desugaring) and Range is not reopened. */
+  int has_range_reopen = comp_core_class(c, CORE_RANGE) >= 0;
+  const int *par = !has_range_reopen ? nt_parents(nt) : NULL;
   int has_str_range = 0;
   NT_FOREACH_KIND(nt, NK_RangeNode, rid) {
-    if (infer_type(c, rid) == TY_STR_RANGE) { has_str_range = 1; break; }
+    if (infer_type(c, rid) != TY_STR_RANGE) continue;
+    if (par) {
+      int cur = rid;
+      while (cur >= 0 && cur < nt->count) {
+        int p = par[cur];
+        if (p < 0 || p >= nt->count) break;
+        NodeKind pk = nt_kind(nt, p);
+        if (pk == NK_StatementsNode) {
+          int nb = 0; nt_arr(nt, p, "body", &nb);
+          if (nb != 1) break;
+          cur = p;
+          continue;
+        }
+        if (pk == NK_ParenthesesNode) { cur = p; continue; }
+        if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == cur && nt_ref(nt, p, "block") < 0) {
+          int ca = nt_ref(nt, p, "arguments"), an = 0;
+          if (ca >= 0) nt_arr(nt, ca, "arguments", &an);
+          const char *cnm = nt_str(nt, p, "name");
+          if (an == 0 && cnm && is_to_array_alias(cnm)) { cur = -1; break; }
+        }
+        break;
+      }
+      if (cur < 0) continue;
+    }
+    has_str_range = 1;
+    break;
   }
   if (!has_str_range) return changed;
   static const char *const range_native[] = {
@@ -12971,12 +13000,12 @@ static int desugar_str_range_methods(Compiler *c) {
     /* step / % walk the members by stride: their own arm answers, the block
        form's too when the stride is an Integer (see below, #3671). */
     "step", "%", NULL };
-  int has_range_reopen = comp_core_class(c, CORE_RANGE) >= 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
+    if (range_object_face(nm)) continue;
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
         rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
@@ -12989,6 +13018,7 @@ static int desugar_str_range_methods(Compiler *c) {
       LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
       if (lv && lv->type != TY_STR_RANGE && lv->type != TY_UNKNOWN && lv->type != TY_POLY) continue;
     }
+    if (!cls_fact_may_hold_builtin(c, recv, CORE_RANGE)) continue;
     if (infer_type(c, recv) != TY_STR_RANGE) continue;
     /* a program's Enumerable method that Range does not define itself runs
        with the RANGE as self, as it does for an Integer Range. For a String

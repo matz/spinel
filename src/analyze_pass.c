@@ -15991,38 +15991,127 @@ int bind_coerce_operator_params(Compiler *c) {
      class's `+` parameter, and each `v + w` on a Vector went boxed with it. */
   for (int oi = 0; oi < narith; oi++) {
     const char *nm = arith_ops[oi];
-    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
-      int recv = nt_ref(nt, id, "receiver");
-      if (recv < 0 || infer_type(c, recv) != TY_POLY) continue;
-      int ca = nt_ref(nt, id, "arguments");
-      int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
-      if (argc != 1) continue;
-      for (int k = 0; k < c->nclasses; k++) {
-        if (cls_fact_excludes(c, recv, k)) continue;
-        int mi = call_target(c, id, k, nm, 0, NULL);
+    int versioned = ct_version_named(c, nm);
+    int nresp = -1;
+    const int *resp = versioned ? NULL : comp_name_responders_nodep(c, nm, 0, &nresp);
+    if (!versioned && nresp == 0) continue;
+    int act_buf[64], *act_k = act_buf, nact = 0;
+    if (resp && nresp > 0) {
+      if (nresp > 64) act_k = sp_xmalloc(sizeof(int) * (size_t)nresp);
+      for (int ri = 0; ri < nresp; ri++) {
+        int k = resp[2 * ri];
+        int mi = resp[2 * ri + 1];
         if (mi < 0) continue;
         Scope *m = &c->scopes[mi];
         if (m->nparams < 1 || !m->pnames[0]) continue;
         LocalVar *p = scope_local(m, m->pnames[0]);
         if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
-        lv_set_type(p, TY_POLY); changed = 1;
+        act_k[nact++] = k;
+      }
+      if (nact == 0) {
+        if (act_k != act_buf) free(act_k);
+        continue;
       }
     }
+    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0) continue;
+      int ca = nt_ref(nt, id, "arguments");
+      int argc = 0; if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
+      if (argc != 1) continue;
+      NodeKind rk = nt_kind(nt, recv);
+      if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+          rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+          rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+          rk == NK_LambdaNode) continue;
+      if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
+        Scope *sc = comp_scope_of(c, recv);
+        const char *ln = nt_str(nt, recv, "name");
+        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+        if (lv && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+      }
+      if (resp && nresp > 0) {
+        int any_k = 0;
+        for (int i = 0; i < nact; i++)
+          if (!cls_fact_excludes(c, recv, act_k[i])) { any_k = 1; break; }
+        if (!any_k) continue;
+        if (infer_type(c, recv) != TY_POLY) continue;
+        for (int i = 0; i < nact; i++) {
+          int k = act_k[i];
+          if (cls_fact_excludes(c, recv, k)) continue;
+          int mi = call_target(c, id, k, nm, 0, NULL);
+          if (mi < 0) continue;
+          Scope *m = &c->scopes[mi];
+          if (m->nparams < 1 || !m->pnames[0]) continue;
+          LocalVar *p = scope_local(m, m->pnames[0]);
+          if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+          lv_set_type(p, TY_POLY); changed = 1;
+        }
+      }
+      else {
+        if (infer_type(c, recv) != TY_POLY) continue;
+        for (int k = 0; k < c->nclasses; k++) {
+          if (cls_fact_excludes(c, recv, k)) continue;
+          int mi = call_target(c, id, k, nm, 0, NULL);
+          if (mi < 0) continue;
+          Scope *m = &c->scopes[mi];
+          if (m->nparams < 1 || !m->pnames[0]) continue;
+          LocalVar *p = scope_local(m, m->pnames[0]);
+          if (!p || p->rbs_seeded || p->type == TY_POLY) continue;
+          lv_set_type(p, TY_POLY); changed = 1;
+        }
+      }
+    }
+    if (act_k != act_buf) free(act_k);
   }
-  if (has_coerce_def) {
+  if (has_coerce_def && ncoerce > 0) {
+    int ccls_buf[64], *ccls = ccls_buf, nccls = 0;
+    int coerce_ver = ct_version_named(c, coerce_nm);
+    int have_ccls = 0;
+    if (!coerce_ver) {
+      int ncr = -1;
+      const int *cr = comp_name_responders_nodep(c, coerce_nm, 0, &ncr);
+      if (cr) have_ccls = 1;
+      if (cr && ncr > 0) {
+        if (ncr > 64) ccls = sp_xmalloc(sizeof(int) * (size_t)ncr);
+        for (int ri = 0; ri < ncr; ri++) ccls[nccls++] = cr[2 * ri];
+      }
+    }
     for (int oi = 0; oi < ncoerce; oi++) {
       const char *nm = coerce_ops[oi];
+      if (!coerce_ver && have_ccls && nccls == 0) break;
       for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
         if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
         int recv = nt_ref(nt, id, "receiver");
         if (recv < 0) continue;
-        TyKind rt = infer_type(c, recv);
-        if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT) continue;
         int argc; const int *argv = nt_call_args(nt, id, &argc);
         if (!argv || argc != 1) continue;
+        NodeKind ak = nt_kind(nt, argv[0]);
+        if (ak == NK_StringNode || ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_SymbolNode ||
+            ak == NK_ArrayNode || ak == NK_HashNode || ak == NK_TrueNode || ak == NK_FalseNode ||
+            ak == NK_NilNode || ak == NK_InterpolatedStringNode || ak == NK_RegularExpressionNode ||
+            ak == NK_RangeNode || ak == NK_LambdaNode) continue;
+        NodeKind rk = nt_kind(nt, recv);
+        if (rk == NK_StringNode || rk == NK_SymbolNode || rk == NK_ArrayNode || rk == NK_HashNode ||
+            rk == NK_TrueNode || rk == NK_FalseNode || rk == NK_NilNode || rk == NK_InterpolatedStringNode ||
+            rk == NK_RegularExpressionNode || rk == NK_RangeNode || rk == NK_LambdaNode) continue;
+        if (ak == NK_LocalVariableReadNode && nt_int(nt, argv[0], "depth", 0) == 0) {
+          Scope *sc = comp_scope_of(c, argv[0]);
+          const char *ln = nt_str(nt, argv[0], "name");
+          LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+          if (lv && !ty_is_object(lv->type) && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+        }
+        if (!coerce_ver && have_ccls) {
+          int any_c = 0;
+          for (int i = 0; i < nccls; i++)
+            if (!cls_fact_excludes(c, argv[0], ccls[i])) { any_c = 1; break; }
+          if (!any_c) continue;
+        }
         TyKind a0 = infer_type(c, argv[0]);
         if (!ty_is_object(a0)) continue;
+        TyKind rt = infer_type(c, recv);
+        if (rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL && rt != TY_BIGINT) continue;
         int acls = ty_object_class(a0);
         int coerce_mi = cplan_implied_target(c, id, recv, acls, "coerce", CIT_TABLE, NULL);
         if (coerce_mi < 0) continue;
@@ -16044,6 +16133,7 @@ int bind_coerce_operator_params(Compiler *c) {
         if (lv_widen(p, TY_POLY)) changed = 1;
       }
     }
+    if (ccls != ccls_buf) free(ccls);
   }
   return changed;
 }

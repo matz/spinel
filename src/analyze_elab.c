@@ -6461,12 +6461,8 @@ static int lr_runs(Compiler *c, int cls, const char *name, LoadPoint p);
 
 /* Is arg, a mixin's argument the record cannot answer, a constant whose
    module's hook the statement fires where it runs: one in a file the load
-   order does not place (the walk's region is above 0), or one whose
-   definition the record holds but cannot be sure has run where the
-   statement runs (a header in a file placed at a require that may not run,
-   prog_site_places: the statement itself runs only as that require did, so
-   the module is there when it does), not a builtin class or module the
-   program leaves alone (which has no hook of the program's) */
+   order does not place (the walk's region is above 0), not a builtin class
+   or module the program leaves alone (which has no hook of the program's) */
 static int lr_mix_hook_unknown(ElabRec *x, int arg) {
   const NodeTable *nt = x->c->nt;
   if (!x->r->walk || x->r->walk->region <= 0 || !nt_is_const_ref_kind(nt_kind(nt, arg))) return 0;
@@ -10175,10 +10171,6 @@ static int lr_target_runs_block(Compiler *c, int call) {
    at p on the first run of the bodies around it, which may run again):
    ELAB_YES, ELAB_NO (none: ask on), LR_STOP (undefined here), ELAB_UNKNOWN. */
 enum { LR_STOP = ELAB_STOP, LR_ONCE = 2 };
-/* Is p after node's statement in the statement list holding it, or in a
-   body nested in a later statement of that list (the same branch has run
-   the statement)? Climbs the statements whose bodies hold p's, as deep as
-   p is nested. */
 /* The statement of the require a file the load order places at a require that is no top-level statement is
    entered at (site_load), in the map that is in: -1 for a file placed otherwise. A statement of such a file has run
    when that require's has (the file's top level runs inside it), so a climb that reaches the file's top goes on
@@ -10187,6 +10179,10 @@ static int lr_site_seq(const LoadRecord *r, int f) {
   int id = f >= 0 && f < r->nsite_load ? r->site_load[f] : -1;
   return id >= 0 && id < r->n && r->at[id] >= 0 && r->at[id] < r->nst ? r->at[id] : -1;
 }
+/* Is p after node's statement in the statement list holding it, or in a
+   body nested in a later statement of that list (the same branch has run
+   the statement)? Climbs the statements whose bodies hold p's, as deep as
+   p is nested. */
 static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
   const LrStmt *sv = lr_stmt_of(r, node);
   if (!sv || sv->region < 0 || sv->list < 0 || p.region != sv->region || p.seq < 0 || r->nst <= 0) return 0;

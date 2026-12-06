@@ -24535,8 +24535,7 @@ static void anc_close_includes(Compiler *c, int **cls_incs, int **cls_inc_at, in
           for (int j = 0; j < nout; j++) if (out[j] == m) { dup = 1; if (anc_ran_earlier(c, fr_at[nfr], out_at[j])) out_at[j] = fr_at[nfr]; }
           if (!dup) { out = sp_xrealloc(out, sizeof(int) * (size_t)(nout + 1)); out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)(nout + 1)); out_at[nout] = fr_at[nfr]; out[nout++] = m; }
           /* (a module's prepends go in front of it in the closure, behind
-             their cells if guarded; also covers guarded includes of M where
-             desugar_module_prepends did not expand K.include(M)) */
+             their cells if guarded) */
           int mat = fr_at[nfr];
           for (int j = cls_npreps[m] - 1; m >= 0 && m < c->nclasses && j >= 0; j--) {
             int pm = cls_preps[m][j];

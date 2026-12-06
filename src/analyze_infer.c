@@ -3918,11 +3918,26 @@ static int ibx_int_op_name(const char *n) {
   for (int k = 0; n && ops[k]; k++) if (sp_streq(n, ops[k])) return 1;
   return 0;
 }
+/* ...and not one the program defines in Integer's chain, which may answer
+   anything (`class Integer; def +(o) = nil`) */
+static int ibx_int_op(Compiler *c, const char *n) {
+  if (!ibx_int_op_name(n)) return 0;
+  int ic = comp_core_class(c, CORE_INTEGER);
+  return ic < 0 || comp_name_responder(c, ic, n, 0) < 0;
+}
 static int ibx_never_nil(Compiler *c, int e, int depth);
+/* The LocalVar a write of local `name` at node w assigns: its scope's (a
+   block's write of it is its scope's too), or the def's a define_method
+   block closes over (Scope.env_host: scope_local answers the host's) */
+static LocalVar *ibx_write_local(Compiler *c, int w, const char *name) {
+  Scope *ws = comp_scope_of(c, w);
+  return ws ? scope_local(ws, name) : NULL;
+}
 /* Does local `name`, read at node `at`, only ever hold values that are
-   never nil? Every write of it that may be this one (its own scope's, or
-   any a block writes through) gives such a value; a parameter, a block's
-   parameter or a multiple assignment's target may hold anything. */
+   never nil? Every write of it that may be this one (its own scope's, any a
+   block writes through, or a define_method block's that closes over it)
+   gives such a value; a parameter, a block's parameter or a multiple
+   assignment's target may hold anything. */
 static int ibx_local_never_nil(Compiler *c, int at, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   Scope *sc = comp_scope_of(c, at);
@@ -3938,7 +3953,7 @@ static int ibx_local_never_nil(Compiler *c, int at, const char *name, int depth)
   for (int w = an_local_writes_named_first(c, name); w >= 0; w = an_local_writes_named_next(w)) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, name)) continue;
-    if (comp_scope_of(c, w) != sc) continue;   /* (a block's write of it is its scope's too) */
+    if (ibx_write_local(c, w, name) != lv) continue;
     if (!ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
     seen = 1;
   }
@@ -3947,10 +3962,10 @@ static int ibx_local_never_nil(Compiler *c, int at, const char *name, int depth)
   for (size_t q = 0; q < sizeof other / sizeof other[0]; q++) NT_FOREACH_KIND(nt, other[q], w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, name)) continue;
-    if (comp_scope_of(c, w) != sc) continue;   /* (a block's write of it is its scope's too) */
+    if (ibx_write_local(c, w, name) != lv) continue;
     /* (`x op= y` on a local that holds no nil answers an Integer's op, or
        raises; `x ||= y` keeps x or takes y) */
-    if (other[q] == NK_LocalVariableOperatorWriteNode && ibx_int_op_name(nt_str(nt, w, "binary_operator"))) continue;
+    if (other[q] == NK_LocalVariableOperatorWriteNode && ibx_int_op(c, nt_str(nt, w, "binary_operator"))) continue;
     if (other[q] == NK_LocalVariableOrWriteNode && ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) continue;
     return 0;
   }
@@ -3962,8 +3977,8 @@ static int ibx_local_never_nil(Compiler *c, int at, const char *name, int depth)
 static int ibx_classes_apart(Compiler *c, int a, int b) {
   if (a < 0 || b < 0 || a == b || a >= c->nclasses || b >= c->nclasses) return 0;
   if (comp_class_is_module(c, &c->classes[a]) || comp_class_is_module(c, &c->classes[b])) return 0;
-  for (int k = c->classes[a].parent, n = 0; k >= 0 && n < 64; k = c->classes[k].parent, n++) if (k == b) return 0;
-  for (int k = c->classes[b].parent, n = 0; k >= 0 && n < 64; k = c->classes[k].parent, n++) if (k == a) return 0;
+  for (int k = c->classes[a].parent, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++) if (k == b) return 0;
+  for (int k = c->classes[b].parent, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++) if (k == a) return 0;
   return 1;
 }
 static int ibx_class_of(Compiler *c, int node) {
@@ -4004,7 +4019,7 @@ static int ibx_ivar_never_nil(Compiler *c, int at, const char *name, int depth) 
   for (size_t q = 0; q < sizeof other / sizeof other[0]; q++) NT_FOREACH_KIND(nt, other[q], w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, name) || ibx_classes_apart(c, rc, ibx_class_of(c, w))) continue;
-    if (other[q] == NK_InstanceVariableOperatorWriteNode && ibx_int_op_name(nt_str(nt, w, "binary_operator"))) continue;
+    if (other[q] == NK_InstanceVariableOperatorWriteNode && ibx_int_op(c, nt_str(nt, w, "binary_operator"))) continue;
     if (other[q] == NK_InstanceVariableOrWriteNode && ibx_never_nil(c, nt_ref(nt, w, "value"), depth + 1)) continue;
     return 0;
   }
@@ -4042,7 +4057,7 @@ static int ibx_never_nil(Compiler *c, int e, int depth) {
     }
     /* (a receiver not typed yet that is itself never nil, `Mod::FLAG | x`,
        answers an Integer's op as well) */
-    return r >= 0 && ibx_int_op_name(nt_str(nt, e, "name")) &&
+    return r >= 0 && ibx_int_op(c, nt_str(nt, e, "name")) &&
            (comp_ntype(c, r) == TY_INT || ibx_never_nil(c, r, depth + 1));
   }
   case NK_LocalVariableReadNode:

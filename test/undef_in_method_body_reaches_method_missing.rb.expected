@@ -1,0 +1,7 @@
+:mm
+:mm
+[:sub, :hi]
+1
+[:early, :hi]
+2
+NameError

@@ -11504,14 +11504,23 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
      rooted local ahead of the call instead, as a default reading an earlier
      parameter already has them do. A boxed value's conversion to the
      parameter's kind (sp_poly_as_str_poly_hash) may build a new object that
-     nothing roots, and counts as one of them. */
+     nothing roots, and counts as one of them. So does an argument that is
+     the new object itself, such as a default the arm fills in (`out = []`):
+     beside another argument that allocates it is bound the same way
+     (run[a]), where `m(e, a = [], b = [])` handed the callee an Array the
+     second default's allocation had already freed. */
   Buf *pav = NULL; int nfresh = 0, nrun = 0;
+  char *run = NULL;
   if (!pd_arm && ms->nparams > 1) {
     pav = sp_xcalloc((size_t)ms->nparams, sizeof *pav);
+    run = sp_xcalloc((size_t)ms->nparams, 1);
     for (int a = 0; pav && a < ms->nparams; a++) {
       emit_poly_arm_param(c, ms, a, L, A, ct, selfd, a < last_read, &pav[a]);
       if (pav[a].p && (strstr(pav[a].p, "SP_GC_ROOT(") || strstr(pav[a].p, "sp_poly_as_"))) nfresh++;
-      else if (pav[a].p && (strstr(pav[a].p, "_new(") || strstr(pav[a].p, "sp_String_new_shared(") || poly_arm_default_allocates(c, ms, a, L, A))) nrun++;
+      else if (pav[a].p && (strstr(pav[a].p, "_new(") || strstr(pav[a].p, "sp_String_new_shared(") || poly_arm_default_allocates(c, ms, a, L, A))) {
+        nrun++;
+        if (run) run[a] = 1;
+      }
     }
   }
   for (int a = 0; a < ms->nparams; a++) {
@@ -11526,7 +11535,8 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
        nothing roots it once the converter returns. */
     if (!pd_arm && pa.p && (strstr(pa.p, "_from_poly_hash(") ||
                             ((strstr(pa.p, "SP_GC_ROOT(") || strstr(pa.p, "sp_poly_as_")) &&
-                             (nfresh > 1 || nrun || a == ms->rest_idx)))) {
+                             (nfresh > 1 || nrun || a == ms->rest_idx)) ||
+                            (run && run[a] && nfresh + nrun > 1))) {
       const char *pnm = ms->pnames ? ms->pnames[a] : NULL;
       LocalVar *pv = pnm ? scope_local(ms, pnm) : NULL;
       Repr pslot = pv ? repr_of_slot(c, pv) : (Repr){ .as_ty = TY_POLY };
@@ -11563,6 +11573,7 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
     free(pa.p);
   }
   free(pav);
+  free(run);
   g_nren = ren_base;
   g_pre = sv_pre;
 }

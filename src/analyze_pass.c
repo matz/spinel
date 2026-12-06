@@ -14064,7 +14064,41 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem) {
  * when C changes its element types. Walk producer values with a visited set,
  * not a depth bound: aliases and recursive values must terminate without
  * leaving an inner typed Array behind. This work is absent without extensions. */
-typedef struct { unsigned char *nodes; int capacity; } CextWalk;
+typedef struct {
+  unsigned generation, version;
+  int node_count;
+  uint64_t parameters;
+} CextScopeVisit;
+typedef struct {
+  unsigned char *nodes;
+  int capacity;
+  CextScopeVisit *scopes;
+  int scope_capacity;
+} CextWalk;
+
+/* Each read of a formal parameter reaches the same incoming arguments.
+   Visit them once per walk while its call index and syntax tree hold. */
+static int cext_parameter_seen(Compiler *c, CextWalk *seen, int si, int pi) {
+  if (pi >= 64) return 0;
+  if (c->nscopes > seen->scope_capacity) {
+    int old = seen->scope_capacity;
+    seen->scopes = sp_xrealloc(seen->scopes, sizeof *seen->scopes * (size_t)c->nscopes);
+    memset(seen->scopes + old, 0, sizeof *seen->scopes * (size_t)(c->nscopes - old));
+    seen->scope_capacity = c->nscopes;
+  }
+  CextScopeVisit *visit = &seen->scopes[si];
+  if (visit->generation != wbas_gen || visit->version != c->nt->version || visit->node_count != c->nt->count) {
+    visit->generation = wbas_gen;
+    visit->version = c->nt->version;
+    visit->node_count = c->nt->count;
+    visit->parameters = 0;
+  }
+  uint64_t bit = UINT64_C(1) << pi;
+  if (visit->parameters & bit) return 1;
+  visit->parameters |= bit;
+  return 0;
+}
+
 static void cext_walk_grow(Compiler *c, CextWalk *seen) {
   if (c->nt->count <= seen->capacity) return;
   int old = seen->capacity;
@@ -14213,6 +14247,7 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
          index of the pass's generation (a change the pass reported before
          this ask ends the generation first, as before each binding's walk) */
       if (wbas_share_changed) wbas_share_step(wbas_share_changed, wbas_share_any);
+      if (cext_parameter_seen(c, seen, si, pi)) return changed;
       cwc_index_build(c);
       /* (the list is copied: a walk below may end the generation and
          rebuild the index) */
@@ -14523,6 +14558,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
   if (cext_scope(c, mi)) {
     CextWalk seen = {sp_xcalloc((size_t)c->nt->count + 1, 1), c->nt->count + 1};
     for (int k = 0; k < argc; k++) changed |= cext_widen_containers(c, argv[k], &seen);
+    free(seen.scopes);
     free(seen.nodes);
   }
 
@@ -17798,6 +17834,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
       CextWalk seen = {sp_xcalloc((size_t)nt->count + 1, 1), nt->count + 1};
       for (int j = 0; j < ac; j++) changed |= cext_widen_containers(c, av[j], &seen);
+      free(seen.scopes);
       free(seen.nodes);
       continue;
     }

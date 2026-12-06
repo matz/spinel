@@ -47856,6 +47856,9 @@ static int an_lower_yielders(Compiler *c) {
     m->lowered_lifted_yield = thread_yld;
     int ret_untyped = ty_is_unknown_or_void(m->ret);
     m->yields = 0;
+    /* (its rest is the boxed Array every call packs for a function, where
+       the splice packed the element type its calls lay: spliced_rest_join) */
+    spliced_rest_poison(c, m);
     /* `if block_given? ... else ... end` was typed per call form while the
        method was inlined (Scope.ret_noblock); as one emitted function both
        arms are live at run time, so its value is the two joined */
@@ -47941,6 +47944,7 @@ static int an_unsplice_captured_block_params(Compiler *c) {
       LocalVar *bl = m->yields && m->blk_param && m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
       if (!bl || !bl->is_cell || scope_has_yield_node(c, m)) continue;
       m->yields = 0;
+      spliced_rest_poison(c, m);
       scope_set_ret(m, pinned_guard_unpin_ret(c, mi));
       if (m->ret_noblock != TY_UNKNOWN) scope_set_ret_noblock(m, TY_UNKNOWN);
       scope_set_ret_pin_guard(m, -1);

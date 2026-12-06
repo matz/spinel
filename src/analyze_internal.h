@@ -689,6 +689,7 @@ int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *
 void call_layout(Compiler *c, Scope *m, const int *argv, int argc, ArgLayout *L);
 int layout_plain_arg(Compiler *c, Scope *m, const int *argv, const ArgLayout *L, int i);
 int call_param_arg(Compiler *c, Scope *m, const int *argv, int argc, int i);
+int spliced_rest_poison(Compiler *c, Scope *m);
 int unassigned_param_read(Compiler *c, Scope *sc, int n);
 int param_rest_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv, int an);
 int opt_before_required(Compiler *c, Scope *m);                 /* codegen_fold.c */

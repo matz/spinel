@@ -13938,8 +13938,9 @@ static int spliced_rest_apply(Compiler *c, Scope *m) {
   return 1;
 }
 /* A call that binds m without laying its arguments out one by one (a
-   forward, a zsuper): the rest stays boxed */
-static int spliced_rest_poison(Compiler *c, Scope *m) {
+   forward, a zsuper), or a method no longer spliced (an_lower_yielders):
+   the rest stays boxed */
+int spliced_rest_poison(Compiler *c, Scope *m) {
   if (m->rest_idx < 0 || m->rest_splice_join == TY_POLY) return 0;
   m->rest_splice_join = TY_POLY;
   return spliced_rest_apply(c, m);

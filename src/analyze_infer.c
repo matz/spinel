@@ -14458,6 +14458,7 @@ unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
+  if (nt_int(c->nt, id, "bsm_mixin", 0)) return TY_NIL;
   if (g_io_skip_reopen && id != g_io_skip_node) {
     g_io_skip_reopen = 0;
     TyKind t = infer_type(c, id);

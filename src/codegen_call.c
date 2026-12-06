@@ -33225,6 +33225,11 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
 }
 
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (nt_int(c->nt, id, "bsm_mixin", 0)) {
+    Repr r = repr_of(c, id);
+    buf_puts(b, r.kind == RK_BOXED ? "sp_box_nil()" : "0");
+    return;
+  }
   if (emit_call_builtin_split_arm(c, id, b)) return;
   if (upl_call_site(c, id)) {
     int sv = g_upl_wrapped;

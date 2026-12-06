@@ -1106,23 +1106,21 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           if (tramp_argc >= 0) {
             int an = ie_tramp_effective_arg(c, id, p);
             Buf eb; memset(&eb, 0, sizeof eb);
+            Repr plvr = plv ? repr_of_slot(c, plv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
+            int str_an = an >= 0 && pdecl && !ppoly && ty_is_string(plvr.as_ty) && repr_of(c, an).kind != RK_BOXED;
             if (an >= 0) {
               int ve = !pdecl ? effect_view_open(c, an) : -1;
-              if (ppoly) emit_boxed(c, an, &eb); else emit_expr(c, an, &eb);
+              if (ppoly) emit_boxed(c, an, &eb);
+              else if (str_an) { if (plvr.handle) emit_strbuf_handle_of(c, an, &eb); else emit_str_expr(c, an, &eb); }
+              else emit_expr(c, an, &eb);
               effect_view_close(c, ve);
             }
             /* a parameter the trampoline passes nothing for is nil in its
                slot's own form: the `0` assigned an int to a boxed one */
             else if (pdecl) emit_ie_param_default(c, plv->type, &eb);
             else buf_puts(&eb, "0");
-            Repr plvr = plv ? repr_of_slot(c, plv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
             if (an >= 0 && pscalar && repr_of(c, an).kind == RK_BOXED)
               emit_unbox_text_h(c, plvr.as_ty, plvr.handle, eb.p ? eb.p : "", g_pre);
-            /* (one representation: the argument of either face into the parameter's) */
-            else if (pdecl && eb.p && ty_is_string(plvr.as_ty)) {
-              buf_puts(g_pre, str_slot_face_open(plvr.handle));
-              buf_puts(g_pre, eb.p); buf_puts(g_pre, ")");
-            }
             else buf_puts(g_pre, eb.p ? eb.p : "0");
             free(eb.p);
           }
@@ -2372,7 +2370,12 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           Buf vb; memset(&vb, 0, sizeof vb);
           /* an Integer / Float answer is the `&.`'s oint: the inner call's own
              form, or its plain value wrapped (the re-entry sees which) */
-          if (oint_kind(ret2)) emit_oint_expr(c, id, ret2, &vb); else emit_expr(c, id, &vb);
+          if (oint_kind(ret2)) emit_oint_expr(c, id, ret2, &vb);
+          else if (ret2_h && !sn_box) {
+            if (native_handle_wanted(c, id)) emit_expr(c, id, &vb);
+            else emit_strbuf_handle_of(c, id, &vb);
+          }
+          else emit_expr(c, id, &vb);
           if (vw >= 0) view_pop(c, vw);
           g_sn_skip = sv_skip;
           view_unbind(sn_base);
@@ -2380,6 +2383,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           else buf_puts(&vbs, vb.p ? vb.p : "");
           free(vb.p);
         }
+        else if (ret2_h) emit_strbuf_handle_of(c, recv, &vbs);
         else emit_expr(c, recv, &vbs);  /* override table full: degrade to unguarded */
         g_pre = sv_pre2;
         /* a method answering nothing has no C value to hold (a spliced one
@@ -2389,7 +2393,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if ((!preb2.p || !preb2.p[0]) && no_value)
           buf_printf(b, "(%s ? %s : ((void)(%s), %s))", nilt, nilv, vbs.p ? vbs.p : "0", nilv);
         else if (!preb2.p || !preb2.p[0])
-          buf_printf(b, ret2_h ? "(%s ? %s : SP_STR_HDL(%s))" : "(%s ? %s : (%s))",
+          buf_printf(b, "(%s ? %s : (%s))",
                      nilt, nilv, vbs.p ? vbs.p : "");
         else if (no_value) {
           /* (the guarded call runs as a statement here) */
@@ -2415,9 +2419,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           buf_printf(g_pre, "if (!(%s)) {\n", nilt);
           buf_puts(g_pre, preb2.p);
           emit_indent(g_pre, g_indent);
-          /* (one-String mode: the handle slot takes the call's String in
-             either face) */
-          buf_printf(g_pre, ret2_h ? "  _snr%d = SP_STR_HDL(%s);\n" : "  _snr%d = (%s);\n",
+          buf_printf(g_pre, "  _snr%d = (%s);\n",
                      rsv, vbs.p ? vbs.p : "");
           emit_indent(g_pre, g_indent);
           buf_puts(g_pre, "}\n");
@@ -3395,8 +3397,10 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, TyKind rt, int cid, 
       ivar_remove_oint_result(c, id, t, tv, b);
       return;
     }
+    if (t_h && !native_handle_wanted(c, id)) buf_puts(b, "sp_strbuf_read(");
     buf_puts(b, "("); emit_expr(c, recv, b);
     buf_printf(b, ")%siv_%s", val ? "." : "->", iv_c(sym + 1));
+    if (t_h && !native_handle_wanted(c, id)) buf_puts(b, ")");
     return;
   }
   const char *nilv = nil_value(t) ? nil_value(t) : default_value_from_compiler(c, t);
@@ -3421,6 +3425,7 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, TyKind rt, int cid, 
   }
   if (kind == 3) buf_printf(b, "_t%d->_sp_set_%s = FALSE; ", tr, iv_c(sym + 1));
   if (nb) ivar_remove_oint_result(c, id, t, tv, b);
+  else if (t_h && !native_handle_wanted(c, id)) buf_printf(b, "sp_strbuf_read(_t%d); })", tv);
   else buf_printf(b, "_t%d; })", tv);
 }
 

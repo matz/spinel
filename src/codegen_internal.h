@@ -357,7 +357,14 @@ int one_str_elem_call(Compiler *c, int v, TyKind rt);
 #define g_one_elem_raw (g_cg.arm.one_elem_raw)   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are SP_STR_B */
 int one_face_is(int t, int node);
-static inline const char *str_slot_face_open(int is_handle) { return is_handle ? "SP_STR_HDL(" : "SP_STR_B("; }
+static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
+static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
+static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }
+static inline const char *str_bytes_face_close(int dst_h) { return dst_h ? ")" : ""; }
+static inline const char *str_face_conv_open(int src_h, int dst_h) {
+  return src_h == dst_h ? "" : dst_h ? "sp_strface_h_bytes(" : "sp_strbuf_read(";
+}
+static inline const char *str_face_conv_close(int src_h, int dst_h) { return src_h == dst_h ? "" : ")"; }
 /* When set, the arms of a boxed `new` (emit_call_new_arms) are only the
    classes it marks: a caller that has already tested the receiver's cls_id
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
@@ -3231,6 +3238,17 @@ const char *view_held_text(int node);
    Only a ran-first slot takes it. */
 void view_hold(int slot);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
+static inline void emit_argov_handle(int slot, Buf *b) {
+  const char *t = g_argov_text[slot];
+  if (g_argov_flag[slot] & ARGOV_HANDLE) { buf_puts(b, t); return; }
+  if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
+  int ht = -1, n = 0;
+  if (sscanf(t, "sp_strbuf_read(_t%d)%n", &ht, &n) == 1 && t[n] == '\0') {
+    buf_printf(b, "_t%d", ht);
+    return;
+  }
+  buf_printf(b, "sp_strface_h_bytes(%s)", t);
+}
 void view_hold_handle(int slot);
 /* The node's latest binding is held, and its temp is a String handle. */
 int view_held_handle(int node);

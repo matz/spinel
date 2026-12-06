@@ -84,8 +84,7 @@ void str_read_handle_tmp(Buf *b, int tmp) {
    names (sp_String_new_shared), as a route hands on where the String it
    converts has no handle. */
 void str_new_handle_open(Buf *b) {
-  /* (one representation: the operand may be of either face, SP_STR_HDL) */
-  buf_puts(b, "SP_STR_HDL(");
+  buf_puts(b, "sp_strface_h_bytes(");
 }
 void str_new_handle_close(Buf *b) {
   buf_puts(b, ")");

@@ -26875,10 +26875,24 @@ static int bx_copy_self_free(Compiler *c, int copy) {
    method the program adds to `module Comparable` (bx_own) takes them; the
    gaps in desugar_builtin_scalar_calls are the builtins/ generic's own
    body. A builtin method of the receiver's class with the name answers
-   before Comparable's, as in CRuby. The receiver's class name, or NULL. */
-static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, TyKind rt, const char *name) {
+   before Comparable's, as in CRuby. The receiver's class name, or NULL.
+   A boxed receiver that is a Rational (--int-overflow=promote holds one
+   boxed, an_rat_value) is a Rational's: the dispatch of a boxed value has
+   no arm for Comparable's methods. So is the self of a copy a call on
+   such a Rational was rewritten onto (bx_self_rat), which a call in the
+   copy reads as `__self`. */
+static int bx_boxed_rat_recv(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  if (an_rat_value(c, recv)) return 1;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  int in_copy = (int)nt_int(nt, id, "bx_in_copy", -1);
+  return rn && sp_streq(rn, "__self") && in_copy >= 0 && nt_int(nt, in_copy, "bx_self_rat", 0);
+}
+static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, int recv, TyKind rt, const char *name) {
   const NodeTable *nt = c->nt;
   if (bx != SP_BX_COMPARABLE || copy < 0 || !name) return NULL;
+  if (rt == TY_POLY && bx_boxed_rat_recv(c, id, recv)) rt = TY_RATIONAL;
   if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0)) return NULL;
   const char *cls = ty_is_string(rt) ? "String" : rt == TY_SYMBOL ? "Symbol"
                   : rt == TY_TIME ? "Time" : rt == TY_RATIONAL ? "Rational" : rt == TY_COMPLEX ? "Complex" : NULL;
@@ -26921,12 +26935,13 @@ static int bx_revert_widened(Compiler *c, int id) {
   TyKind rt = infer_type(c, rv[0]);
   const char *bname = nt_str(nt, id, "bx_name");
   if ((bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, bname, rn - 1, copy)) ||
-      bx_cmp_own_class(c, id, bx, copy, rt, bname))
+      bx_cmp_own_class(c, id, bx, copy, rv[0], rt, bname))
     return 0;
   nt_node_set_ref(nt, id, "receiver", rv[0]);
   nt_node_set_ref(nt, id, "arguments", (int)nt_int(nt, id, "bx_args", -1));
   nt_node_set_str(nt, id, "name", nt_str(nt, id, "bx_name"));
   nt_pass_flag_clear(nt, id, NT_PF_BX_DONE);
+  if (copy >= 0) nt_node_set_int(nt, copy, "bx_self_rat", 0);
   nt_node_set_int(nt, id, "bx_copy", -1);
   return 1;
 }
@@ -27052,7 +27067,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     if (nt_safe_nav(nt, id)) continue;
     int cargc = 0; nt_call_args(nt, id, &cargc);
     int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
-    const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, rt, name);
+    const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, recv, rt, name);
     if (cmp_cls) ok = 1;
     if (!ok) changed |= bx_bignum_arm_call(c, id, bx, copy, rt);
     if (bx == SP_BX_COMPARABLE) {
@@ -27143,6 +27158,8 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     nt_node_set_ref(nt, id, "arguments", nargs);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_str(nt, id, "name", gn);
+    /* (a boxed Rational's copy: the calls on its self are a Rational's too) */
+    if (cmp_cls && rt == TY_POLY) nt_node_set_int(nt, copy, "bx_self_rat", 1);
     comp_stamp_new_scope(c, base, encl);
     changed = 1;
   }

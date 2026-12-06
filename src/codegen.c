@@ -23948,10 +23948,35 @@ static void emit_anc_mod_step(Buf *b, int m) {
 /* ...the step of module m behind guard g, a C test of the cells of the
    mixins under a run-time condition that bring it (NULL: none, a step
    whenever the walk passes) */
+static Buf g_anc_gdefs;
+static int g_anc_ng;
 static void emit_anc_guarded_step(Buf *b, int m, const char *g) {
+  /* (a guard that asks a named one, anc_guard_named: the answers of the
+     named guards it reaches, each found once for this step) */
+  int named = g && strstr(g, "sp_anc_g") != NULL;
+  if (named) buf_printf(b, "{signed char _gm[%d]={0};", g_anc_ng);
   if (g) buf_printf(b, "if(%s){", g);
   emit_anc_mod_step(b, m);
   if (g) buf_puts(b, "}");
+  if (named) buf_puts(b, "}");
+}
+/* A guard an includer's guard would hold a copy of per include that hands
+   it on, where each of those is under a condition of its own (`(p&&g)||
+   (q&&g)`, doubling per level of such modules): past ANC_GUARD_INLINE
+   bytes it becomes a function of its own (into g_anc_gdefs, ahead of the
+   walk) and the guard (freed) the call of it. The function keeps its
+   answer in the caller's _gm, so a step asks each named guard once however
+   many ways reach it. */
+enum { ANC_GUARD_INLINE = 512 };
+static char *anc_guard_named(char *g) {
+  if (!g || strlen(g) <= ANC_GUARD_INLINE) return g;
+  int id = g_anc_ng++;
+  buf_printf(&g_anc_gdefs, "static int sp_anc_g%d(signed char *_gm){if(!_gm[%d])_gm[%d]=(%s)?1:-1;return _gm[%d]>0;}\n",
+             id, id, id, g, id);
+  free(g);
+  char name[48];
+  snprintf(name, sizeof name, "sp_anc_g%d(_gm)", id);
+  return sp_xstrdup(name);
 }
 /* The C test that the cell a conditional mixin sets as it runs
    (mixin_ancestry_cells) says it ran, into out; "" where the plan dropped
@@ -24097,7 +24122,7 @@ static void anc_closed_guards(Compiler *c, int ci, int **dir, char ***dg, const 
       free(t);
     }
     if (plain || !any) { free(acc); acc = NULL; }
-    out[e] = acc;
+    out[e] = anc_guard_named(acc);
   }
   g[ci] = out;
   busy[ci] = 0;
@@ -24815,6 +24840,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       free(closed); free(closed_at); free(nclosed);
     }
     cls_inc_g = sp_xcalloc((size_t)c->nclasses, sizeof(char **));
+    g_anc_gdefs.len = 0; g_anc_ng = 0;
     {
       unsigned char *busy = sp_xcalloc((size_t)c->nclasses + 1, 1);
       for (int ci = 0; any_guard && ci < c->nclasses; ci++)
@@ -24840,6 +24866,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     /* (the cells the guarded steps test, declared ahead of the walk where
        the method_defined? table did not declare them) */
     if ((any_guard || any_ext_guard) && !refl_md_dynamic_used(c)) emit_cell_gvar_decls(c, b);
+    if (g_anc_ng) buf_putn(b, g_anc_gdefs.p, g_anc_gdefs.len);
     buf_puts(b, "static int sp_class_anc_step(sp_PolyArray *a,sp_Class want,sp_RbVal v){\n");
     if (comp_reopens_cv_builtin(c))
       buf_puts(b, "  if(a&&v.tag==SP_TAG_CLASS&&v.cls_id<0){int k=sp_cls_reopen((int)v.cls_id);if(k>=0)v=sp_box_class(((sp_Class){k}));}\n");

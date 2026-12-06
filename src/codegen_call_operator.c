@@ -856,9 +856,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_puts(b, "({ ");
       if (nl) { buf_printf(b, "%s _o%d = ", oint_ctype(lrt), ta); emit_oint_expr(c, recv, lrt, b); buf_puts(b, "; "); }
       if (nr) { buf_printf(b, "%s _o%d = ", oint_ctype(lat), tb); emit_oint_expr(c, argv[0], lat, b); buf_puts(b, "; "); }
-      emit_ctype(c, lrt, b); buf_printf(b, " _t%d = ", ta);
+      emit_bytes_ctype(c, lrt, b); buf_printf(b, " _t%d = ", ta);
       if (nl) buf_printf(b, "_o%d.v", ta); else emit_expr(c, recv, b);
-      buf_puts(b, "; "); emit_ctype(c, lat, b); buf_printf(b, " _t%d = ", tb);
+      buf_puts(b, "; "); emit_bytes_ctype(c, lat, b); buf_printf(b, " _t%d = ", tb);
       if (nr) buf_printf(b, "_o%d.v", tb); else emit_expr(c, argv[0], b);
       buf_puts(b, "; ");
       if (nl || nr) {
@@ -1707,11 +1707,11 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     buf_printf(&cb, "(_t%d.v.%s, ", ta, i == 0 ? "i" : "f");
     LocalVar *pv = ks->pnames && ks->pnames[0] ? scope_local(ks, ks->pnames[0]) : NULL;
     TyKind pt = pv ? pv->type : TY_POLY;
-    int ph = pv && repr_slot_is_handle(c, pv);
+    int ph = pv && pv->type == TY_STRING;
     char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
     if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
     else if (oint_kind(pt) && slot_is_oint(pv)) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
-    else emit_unbox_text_h(c, pt, ph, tbn, &cb);
+    else if (ph) emit_unbox_text(c, pt, tbn, &cb); else emit_unbox_bytes_text(c, pt, tbn, &cb);
     buf_puts(&cb, ")");
     buf_printf(b, "_t%d = ", tr);
     if (method_is_void(ks)) buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "");

@@ -816,7 +816,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (wrap) {
         snprintf(result, sizeof result, "_t%d", rv);
         if (scalar) {
-          emit_ctype(c, res, b); buf_printf(b, " %s = ", result);
+          emit_bytes_ctype(c, res, b); buf_printf(b, " %s = ", result);
           buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil()" : default_value_from_compiler(c, res));
           buf_puts(b, "; ");
           emit_gc_root_tmp_refs(c, res, rv, b);
@@ -850,7 +850,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           else emit_expr(c, bb[bn-1], &fval);
           cg_pre_leave(sv_fp);
           buf_drain_to(&fpre, b);
-          if (!wrap) emit_ctype(c, res, b);
+          if (!wrap) emit_bytes_ctype(c, res, b);
           buf_printf(b, " _t%d = ", rv);
           buf_puts(b, fval.p ? fval.p : "0");
           buf_puts(b, "; ");
@@ -859,7 +859,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         else {
           emit_stmt(c, bb[bn-1], b, 0);
           if (scalar && !wrap) {
-            emit_ctype(c, res, b); buf_printf(b, " _t%d = ", rv);
+            emit_bytes_ctype(c, res, b); buf_printf(b, " _t%d = ", rv);
             if (rr.kind == RK_BOXED) buf_puts(b, "sp_box_nil()");
             else buf_puts(b, default_value_from_compiler(c, res));
             buf_puts(b, "; ");
@@ -922,7 +922,7 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (dpn) buf_printf(b, "sp_Dir *lv_%s = _t%d; ", dpn, td);
       for (int k = 0; k < dbn - 1; k++) emit_stmt(c, dbb[k], b, 0);
       if (dbn > 0 && dscalar) {
-        emit_ctype(c, dres, b); buf_printf(b, " _t%d = ", tdv);
+        emit_bytes_ctype(c, dres, b); buf_printf(b, " _t%d = ", tdv);
         if (dresr.kind == RK_BOXED && repr_of(c, dbb[dbn - 1]).kind != RK_BOXED) emit_boxed(c, dbb[dbn - 1], b);
         else emit_expr(c, dbb[dbn - 1], b);
         buf_puts(b, "; ");

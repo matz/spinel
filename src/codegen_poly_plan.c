@@ -337,7 +337,7 @@ static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb
     const char *pnm = ds->pnames ? ds->pnames[ai] : NULL;
     LocalVar *pv = pnm ? scope_local(ds, pnm) : NULL;
     TyKind pt = pv && pv->type != TY_UNKNOWN ? pv->type : TY_POLY;
-    int ph = pv && repr_slot_is_handle(c, pv);
+    int ph = pv && pv->type == TY_STRING;
     if (has_self || ai > 0) buf_puts(cb, ", ");
     if (!allocates || !later || !needs_root(pt)) {
       emit_arg_or_default(c, ds, ai, -1, cb);
@@ -346,7 +346,7 @@ static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb
     Buf d; memset(&d, 0, sizeof d);
     emit_arg_or_default(c, ds, ai, -1, &d);
     int t = ++g_tmp;
-    emit_ctype_h(c, pt, ph, pre);
+    if (ph) emit_ctype(c, pt, pre); else emit_bytes_ctype(c, pt, pre);
     buf_printf(pre, " _t%d = %s; ", t, d.p ? d.p : "");
     buf_printf(pre, pt == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d); " : "SP_GC_ROOT(_t%d); ", t);
     buf_printf(cb, "_t%d", t);
@@ -492,7 +492,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
       if (mret == TY_NIL) { buf_puts(b, nbuf); pconv = PC_VOID; }
       else {
         buf_printf(b, "_t%d = ", tr);
-        if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_text_h(c, mret, kept != NULL, nbuf, b); pconv = PC_BOX; }
+        if (ret == TY_POLY && mret != TY_POLY) { if (kept) emit_boxed_text(c, mret, nbuf, b); else emit_boxed_bytes_text(c, mret, nbuf, b); pconv = PC_BOX; }
         else if (ret != TY_POLY && mret == TY_POLY) {
           if (so) buf_printf(b, "%s(%s)", oint_unbox(ret), nbuf);
           else emit_unbox_poly_ret(c, is_scalar_ret(ret) ? ret : TY_INT, nbuf, b);
@@ -668,7 +668,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     buf_printf(b, "(%s ? %s : %s(%s))", bit, oint_nil(ret), oint_of(ret), fld);
     pconv = PC_BOX_OR_NIL;
   }
-  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text_h(c, ivt, repr_ivar_is_handle(ivt), fld, b); pconv = PC_BOX; }
+  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text(c, ivt, fld, b); pconv = PC_BOX; }
   /* The slot is scalar (e.g. a length dispatch fixed to sp_int) but
      this class's ivar widened to poly: coerce down. */
   else if (ret != TY_POLY && ivt == TY_POLY) {
@@ -3344,7 +3344,7 @@ void poly_specials_n_splat(Compiler *c, const int *argv, PolySpecialsN *s, int *
 }
 
 static void emit_poly_temp_boxed(Compiler *c, const PolyTemps *T, int a, const char *tn, Buf *b) {
-  emit_boxed_text_h(c, T->atmp_ty[a], T->atmp_h && T->atmp_h[a], tn, b);
+  if (T->atmp_h && T->atmp_h[a]) emit_boxed_text(c, T->atmp_ty[a], tn, b); else emit_boxed_bytes_text(c, T->atmp_ty[a], tn, b);
 }
 static void str_aset_store_text(Compiler *c, const PolyTemps *T, const char *rv, Buf *out) {
   TyKind vty = T->atmp_ty[1], kty = T->atmp_ty[0];
@@ -4403,7 +4403,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
         if (tk[k] < 0) { buf_puts(b, ", sp_box_nil()"); continue; }
         char tn[32]; snprintf(tn, sizeof tn, "_t%d", tk[k]);
         buf_puts(b, ", ");
-        if (ty[k] == TY_POLY) buf_puts(b, tn); else emit_boxed_text_h(c, ty[k], th[k], tn, b);
+        if (ty[k] == TY_POLY) buf_puts(b, tn); else if (th[k]) emit_boxed_text(c, ty[k], tn, b); else emit_boxed_bytes_text(c, ty[k], tn, b);
       }
       buf_puts(b, "); break;");
     }
@@ -4566,7 +4566,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
          (an end written as a Float as written), where the call fell to the
          default arm and answered false */
       char tn6[24]; snprintf(tn6, sizeof tn6, "_t%d", atmp[0]);
-      Buf ab6; memset(&ab6, 0, sizeof ab6); emit_boxed_text(c, at, tn6, &ab6);
+      Buf ab6; memset(&ab6, 0, sizeof ab6); emit_poly_temp_boxed(c, T, 0, tn6, &ab6);
       buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_cover_poly((sp_Range *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, ab6.p ? ab6.p : "sp_box_nil()", ibc);
       buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_poly(*(sp_FloatRange *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, ab6.p ? ab6.p : "sp_box_nil()", ibc);
       /* ...and is == an Integer or a Float element of its value (`[2].include?(2r)`) */
@@ -4639,7 +4639,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       int tbox = ++g_tmp;
       buf_printf(b, " case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY: { sp_RbVal _t%d = ", tbox);
       char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
-      emit_boxed_text_h(c, at, T->atmp_h && T->atmp_h[0], tn, b);
+      if (T->atmp_h && T->atmp_h[0]) emit_boxed_text(c, at, tn, b); else emit_boxed_bytes_text(c, at, tn, b);
       /* a pointer array compares through its boxed elements (#4486) */
       buf_printf(b, "; _t%d = %ssp_poly_arr_include_eq(_t%d, _t%d)%s; break; }", tr, ibo, tv, tbox, ibc);
     }
@@ -4658,7 +4658,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       buf_puts(b, " case SP_BUILTIN_INT_INT_HASH: case SP_BUILTIN_INT_STR_HASH:");
       buf_printf(b, " { sp_RbVal _t%d = ", tbox);
       char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
-      emit_boxed_text_h(c, at, T->atmp_h && T->atmp_h[0], tn, b);
+      if (T->atmp_h && T->atmp_h[0]) emit_boxed_text(c, at, tn, b); else emit_boxed_bytes_text(c, at, tn, b);
       buf_printf(b, "; _t%d = %ssp_poly_has_key(_t%d, _t%d)%s; break; }", tr, ibo, tv, tbox, ibc);
     }
   }
@@ -4700,7 +4700,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     else {
       Buf ab2; memset(&ab2, 0, sizeof ab2);
       char tn2[32]; snprintf(tn2, sizeof tn2, "_t%d", atmp[0]);
-      emit_boxed_text_h(c, at2, T->atmp_h && T->atmp_h[0], tn2, &ab2);
+      if (T->atmp_h && T->atmp_h[0]) emit_boxed_text(c, at2, tn2, &ab2); else emit_boxed_bytes_text(c, at2, tn2, &ab2);
       snprintf(abox, sizeof abox, "%s", ab2.p ? ab2.p : "sp_box_nil()");
       free(ab2.p);
     }

@@ -195,7 +195,7 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   else {
     emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
-    emit_ctype(c, rt, g_pre);
+    emit_bytes_ctype(c, rt, g_pre);
     buf_printf(g_pre, " _t%d = %s; ", tr, rb.p ? rb.p : "0");
     emit_gc_root_tmp(c, rt, tr, g_pre);
     buf_puts(g_pre, "\n");

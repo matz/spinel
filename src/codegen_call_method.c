@@ -1227,7 +1227,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2)
         buf_printf(b, "(_t%d.tag == SP_TAG_BOOL ? (void *)(sp_int)_t%d.v.b : _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_SYM ? (void *)_t%d.v.i : _t%d.tag == SP_TAG_FLT ? _t%d : _t%d.tag == SP_TAG_CLASS ? (_t%d.cls_id == SP_CLASS_BY_NAME ? (void *)_t%d.v.s : (void *)NULL) : _t%d.tag == SP_TAG_NIL ? (void *)NULL : (void *)_t%d.v.p)",
                    tchk, tchk, tchk, tchk, tchk, tchk, tcell, tchk, tchk, tchk, tchk, tchk);
       else
-        emit_unbox_text_h(c, ot_self, ot_self_handle, _rn, b);
+        if (ot_self_handle) emit_unbox_text(c, ot_self, _rn, b); else emit_unbox_bytes_text(c, ot_self, _rn, b);
     }
     else if (strbuf_self) emit_strbuf_handle_of(c, argv[0], b);
     else emit_expr(c, argv[0], b);
@@ -1287,7 +1287,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2)
       if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", bt);
       else snprintf(st, sizeof st, "_t%d", bt);
       buf_puts(b, ", (");
-      emit_boxed_text_h(c, self_box_ty, self_box_ty == TY_STRING, st, b);
+      emit_boxed_text(c, self_box_ty, st, b);
       buf_puts(b, ").cls_id)");
     }
   }
@@ -2079,7 +2079,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         Buf av; memset(&av, 0, sizeof av);
         if (so) emit_oint_expr(c, argv[0], at, &av); else emit_expr(c, argv[0], &av);
         emit_indent(g_pre, g_indent);
-        if (so) buf_puts(g_pre, oint_ctype(at)); else emit_ctype(c, at, g_pre);
+        if (so) buf_puts(g_pre, oint_ctype(at)); else emit_bytes_ctype(c, at, g_pre);
         buf_printf(g_pre, " _t%d = %s; ", ta, av.p ? av.p : "0");
         if (!so) emit_gc_root_tmp(c, at, ta, g_pre);
         buf_puts(g_pre, "\n");
@@ -2412,15 +2412,15 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         LocalVar *pp = (k + shift < tm->nparams && tm->pnames)
                          ? scope_local(tm, tm->pnames[k + shift]) : NULL;
         TyKind pt3 = pp ? pp->type : TY_INT;
-        int ph3 = pp && repr_slot_is_handle(c, pp);
+        int ph3 = pp && pp->type == TY_STRING;
         int o3 = oint_kind(pt3) && slot_is_oint(pp);
         char el[64];
         snprintf(el, sizeof el, "sp_PolyArray_get(_t%d, %d)", tsplat, k - splat_at2);
-        if (o3) buf_puts(b, oint_ctype(pt3)); else emit_ctype_h(c, pt3, ph3, b);
+        if (o3) buf_puts(b, oint_ctype(pt3)); else if (ph3) emit_ctype(c, pt3, b); else emit_bytes_ctype(c, pt3, b);
         buf_printf(b, " _t%d = ", atmp[k]);
         if (pt3 == TY_POLY) buf_puts(b, el);
         else if (o3) buf_printf(b, "%s(%s)", oint_unbox(pt3), el);
-        else emit_unbox_text_h(c, pt3, ph3, el, b);
+        else if (ph3) emit_unbox_text(c, pt3, el, b); else emit_unbox_bytes_text(c, pt3, el, b);
         buf_puts(b, "; ");
         emit_named_root_h(c, pt3, ph3, "_t", atmp[k], b);
         buf_puts(b, " ");
@@ -2428,10 +2428,10 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       else if (tm && k + shift < tm->nparams) {
         LocalVar *pp = scope_local(tm, tm->pnames[k + shift]);
         TyKind pt3 = pp ? pp->type : TY_INT;
-        int ph3 = pp && repr_slot_is_handle(c, pp);
+        int ph3 = pp && pp->type == TY_STRING;
         /* the parameter's own slot type: emit_arg_or_default fills an oint
            parameter with an oint */
-        if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, b); else emit_ctype_h(c, pt3, ph3, b);
+        if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, b); else if (ph3) emit_ctype(c, pt3, b); else emit_bytes_ctype(c, pt3, b);
         buf_printf(b, " _t%d = ", atmp[k]);
         emit_arg_or_default(c, tm, k + shift, argv[k], b);
         buf_puts(b, "; ");
@@ -2452,7 +2452,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            second one (an argument with a side effect must run once). */
         TyKind pk = repr_of(c, argv[k]).as_ty;
         bxtmp[k] = ++g_tmp;
-        emit_ctype(c, pk, b); buf_printf(b, " _t%d = ", bxtmp[k]); emit_expr(c, argv[k], b); buf_puts(b, "; ");
+        emit_bytes_ctype(c, pk, b); buf_printf(b, " _t%d = ", bxtmp[k]); emit_expr(c, argv[k], b); buf_puts(b, "; ");
         emit_named_root(c, pk, "_t", bxtmp[k], b); buf_puts(b, " ");
         /* (one-String mode: a String goes to the cast as its handle, which
            every String parameter is) */
@@ -2470,7 +2470,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         }
         else if (bm_want_boxed && !ty_is_nil_void_or_unknown(pk)) {
           bxtmp[k] = ++g_tmp;
-          emit_ctype(c, pk, b); buf_printf(b, " _t%d = ", bxtmp[k]); emit_expr(c, argv[k], b); buf_puts(b, "; ");
+          emit_bytes_ctype(c, pk, b); buf_printf(b, " _t%d = ", bxtmp[k]); emit_expr(c, argv[k], b); buf_puts(b, "; ");
           emit_named_root(c, pk, "_t", bxtmp[k], b); buf_puts(b, " ");
           buf_printf(b, "sp_int _t%d = ", atmp[k]);
           if (pkr.kind == RK_BOXED) buf_printf(b, "_t%d.v.i", bxtmp[k]);
@@ -2549,7 +2549,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if (bm_boxed_ok) {
           for (int k = 0; k < eargc; k++) {
             buf_printf(b, "_sp_proc_poly_args[%d] = ", k);
-            emit_boxed_text(c, bxo[k] ? TY_POLY : repr_of(c, argv[k]).as_ty, bxref[k], b);
+            emit_boxed_bytes_text(c, bxo[k] ? TY_POLY : repr_of(c, argv[k]).as_ty, bxref[k], b);
             buf_puts(b, ", ");
           }
           buf_printf(b, "sp_bm_call_boxed_kw(_t%d, %d, 1)", tr, eargc);
@@ -2566,7 +2566,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            nothing to test at run time here: go straight to the boxed lane. */
         for (int k = 0; k < eargc; k++) {
           buf_printf(b, "_sp_proc_poly_args[%d] = ", k);
-          emit_boxed_text(c, bxo[k] ? TY_POLY : repr_of(c, argv[k]).as_ty, bxref[k], b);
+          emit_boxed_bytes_text(c, bxo[k] ? TY_POLY : repr_of(c, argv[k]).as_ty, bxref[k], b);
           buf_puts(b, ", ");
         }
         buf_printf(b, "sp_bm_call_boxed_kw(_t%d, %d, 1); })", tr, eargc);
@@ -2633,7 +2633,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_puts(b, "((");
       if (bm_kinds) buf_puts(b, pass == 0 ? "sp_RbVal" : pass == 2 ? "void" : "sp_int");
       else if (oret) buf_puts(b, oint_ctype(tret));
-      else emit_ctype_h(c, tret, tm != NULL && tret == TY_STRING, b);
+      else if (tm != NULL && tret == TY_STRING) emit_ctype(c, tret, b); else emit_bytes_ctype(c, tret, b);
       buf_puts(b, " (*)(");
       const char *sct = bm_self_ctype(c, tm, shift);
       if (arm == 0) buf_puts(b, sct);
@@ -2785,7 +2785,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         Buf rb = expr_buf(c, recv);
         int tr = ++g_tmp;
         emit_indent(g_pre, g_indent);
-        if (c_type_name(rct) || ty_is_object(rct)) emit_ctype(c, rct, g_pre);
+        if (c_type_name(rct) || ty_is_object(rct)) emit_bytes_ctype(c, rct, g_pre);
         else buf_puts(g_pre, "sp_RbVal");
         buf_printf(g_pre, " _t%d = %s;\n", tr, rb.p ? rb.p : "");
         free(rb.p);
@@ -2956,7 +2956,7 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
   else snprintf(st, sizeof st, "_t%d", self_tmp);
   buf_puts(b, ", (");
-  emit_boxed_text_h(c, self_box_ty, self_box_ty == TY_STRING, st, b);
+  emit_boxed_text(c, self_box_ty, st, b);
   buf_puts(b, ").cls_id)");
 }
 
@@ -4210,7 +4210,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           if (held >= 0) aptmp[k] = held;
           else {
             emit_indent(g_pre, g_indent);
-            if (storable) emit_ctype(c, at, g_pre); else buf_puts(g_pre, "sp_int");
+            if (storable) emit_bytes_ctype(c, at, g_pre); else buf_puts(g_pre, "sp_int");
             buf_printf(g_pre, " _t%d = %s;\n", aptmp[k], valb.p ? valb.p : "0");
             if (ar.kind == RK_BOXED) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", aptmp[k]); }
             else if (proc_slot_is_ptr(at) || at == TY_PROC) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", aptmp[k]); }
@@ -4268,7 +4268,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
           TyKind _at = aptys[k]; \
           if (_at == TY_POLY) buf_printf(b, "_t%d", aptmp[k]); \
           else { char _tn[24]; snprintf(_tn, sizeof _tn, "_t%d", aptmp[k]); \
-                 emit_boxed_text(c, _at, _tn, b); } \
+                 emit_boxed_bytes_text(c, _at, _tn, b); } \
         } \
         else if (mabi_poly) emit_boxed(c, argv[k], b); \
         else if (aptmp && repr_of(c, argv[k]).as_ty == TY_STRING) \

@@ -1422,21 +1422,13 @@ int store_fits(Compiler *c, TyKind from, TyKind to);
 void store_check(Compiler *c, int node, TyKind slot, const char *what, Buf *b);
 /* How emit_coerce may convert (CO_HOLD, CO_CONVERT in repr.h): see codegen_util.c. */
 void emit_coerce(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b);
-void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, const char *what, Buf *b);
 void emit_coerce_bytes(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b);
 static inline void emit_coerce_slot(Compiler *c, int node, const LocalVar *lv, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, lv ? lv->type : TY_UNKNOWN, repr_slot_is_handle(c, lv), how, what, b);
-}
-static inline void emit_coerce_storage(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, slot, slot == TY_STRING, how, what, b);
+  emit_coerce(c, node, lv ? lv->type : TY_UNKNOWN, how, what, b);
 }
 void emit_expr_bytes(Compiler *c, int node, TyKind t, Buf *b);
-void emit_expr_face(Compiler *c, int node, TyKind t, Buf *b);
-void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b);
 void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
                       const char *text, const char *what, Buf *b);
-void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how,
-                        const char *text, const char *what, Buf *b);
 void emit_coerce_bytes_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
                             const char *text, const char *what, Buf *b);
 
@@ -1797,7 +1789,6 @@ int conv_takes_no_args(Compiler *c, int mi);
 void emit_conv_dflt_args(Compiler *c, int mi, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
-void emit_boxed_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
 void emit_boxed_bytes_text(Compiler *c, TyKind t, const char *expr, Buf *b);
 /* Did the analysis mark `node`, a new Array of Integers, Floats or Strings
    of kind t, one its holder keeps as the general Array (box_lift_arr: a
@@ -1837,7 +1828,6 @@ int node_may_be_null_nil(Compiler *c, int node);
 /* `fn(recv)` with recv evaluated once, answering nil_c for a NULL recv. */
 void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, const char *nil_c, Buf *b);
 void emit_unbox_text(Compiler *c, TyKind t, const char *expr, Buf *b);
-void emit_unbox_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
 static inline void emit_unbox_bytes_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
   if (t == TY_STRING) buf_printf(b, "sp_poly_unbox_s(%s)", expr);
   else emit_unbox_text(c, t, expr, b);
@@ -1846,7 +1836,6 @@ static inline void emit_unbox_bytes_text(Compiler *c, TyKind t, const char *expr
    or float? oint's nil flag) instead of the zero payload under the tag
    (#3412). */
 void emit_unbox_nilable_text(Compiler *c, TyKind t, const char *expr, Buf *b);
-void emit_unbox_nilable_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
 static inline void emit_unbox_nilable_bytes_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
   if (t == TY_STRING) buf_printf(b, "sp_poly_unbox_s(%s)", expr);
   else emit_unbox_nilable_text(c, t, expr, b);
@@ -1857,15 +1846,11 @@ static inline void emit_unbox_nilable_bytes_text(Compiler *c, TyKind t, const ch
 void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs, int value_form, int indent, Buf *b);
 void emit_slot_orw_value(Compiler *c, TyKind t, const char *ref, int v, int is_or,
                          const char *mark, Buf *b);
-void emit_slot_orw_value_h(Compiler *c, TyKind t, int handle, const char *ref, int v, int is_or,
-                           const char *mark, Buf *b);
 /* the same for an Integer / Float slot that holds its nil: `niltest` (its
    nil's C test, NULL = never nil), and a field's class / ivar / prefix so
    the store keeps the nil bit (codegen_expr.c) */
 void emit_slot_orw_value_o(Compiler *c, TyKind t, const char *ref, int v, int is_or,
                            const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
-void emit_slot_orw_value_oh(Compiler *c, TyKind t, int handle, const char *ref, int v, int is_or,
-                            const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
 /* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
    `mark` as emit_slot_orw_value's */
 void emit_ivar_orw_value(Compiler *c, int id, TyKind t, const char *ref, int v, int is_or,
@@ -2285,9 +2270,6 @@ const char *c_type_name(TyKind t);
 static inline const char *c_bytes_type_name(TyKind t) {
   return t == TY_STRING ? "const char *" : c_type_name(t);
 }
-static inline const char *c_type_name_h(TyKind t, int handle) {
-  return t == TY_STRING && handle ? "sp_String *" : c_type_name(t);
-}
 /* A constant whose slot has a presence flag, cst_NAME__set (LocalVar.const_early):
    every assignment sets it (emit_const_flag_set) and the reads that see
    whether the constant exists test it. */
@@ -2388,13 +2370,6 @@ void emit_ctype(Compiler *c, TyKind t, Buf *b);
 static inline void emit_bytes_ctype(Compiler *c, TyKind t, Buf *b) {
   if (t == TY_STRING) buf_puts(b, "const char *");
   else emit_ctype(c, t, b);
-}
-void emit_ctype_h(Compiler *c, TyKind t, int handle, Buf *b);
-static inline void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_ctype_h(c, t, t == TY_STRING, b);
-}
-static inline void emit_repr_ctype(Compiler *c, Repr r, Buf *b) {
-  emit_ctype_h(c, r.as_ty, r.handle, b);
 }
 const char *ptr_array_stamp(Compiler *c, TyKind t);   /* "SP_PTR_ELEM_x, cls" for sp_box_ptr_array_k (#4486) */
 const char *ptr_array_new_c(TyKind t);   /* the empty pointer array of kind t */
@@ -3804,10 +3779,8 @@ void emit_sock_family_arg(Compiler *c, int arg, int is_family, Buf *b);
 /* TCPSocket.new(host, port, connect_timeout: t); 0 without the keyword */
 int emit_tcp_connect_timeout(Compiler *c, int argc, const int *argv, Buf *b);
 int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b);
-int emit_unresolved_coerced_h(Compiler *c, int node, TyKind target, int handle, Buf *b);
 int emit_unresolved_coerced_bytes(Compiler *c, int node, TyKind target, Buf *b);
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);
-int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int handle, const char *txt, Buf *b);
 int emit_unresolved_coerced_bytes_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);
 int call_answers_no_value(Compiler *c, int node);
 void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);

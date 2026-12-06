@@ -58,7 +58,7 @@ static void emit_pack_kw_writeback(Compiler *c, int kwh, int tr, Buf *b) {
     if (!rebound && holder_of_node(c, vslot, &h) && holder_slot_buf(c, &h, &ref) &&
         (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
       snprintf(val, sizeof val, "_t%d", tr);
-      buf_printf(b, "%s = ", ref.p); emit_unbox_text_h(c, h.r.as_ty, h.r.handle, val, b); buf_puts(b, "; ");
+      buf_printf(b, "%s = ", ref.p); emit_unbox_text(c, h.r.as_ty, val, b); buf_puts(b, "; ");
     }
     free(ref.p);
     if (!dynamic) break;
@@ -121,7 +121,7 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
   if (slot && (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
     char val[32]; snprintf(val, sizeof val, "_t%d", tr);
     buf_printf(b, "if (!sp_poly_nil_p(_t%d)) %s = ", tb, ref.p);
-    emit_unbox_text_h(c, h.r.as_ty, h.r.handle, val, b);
+    emit_unbox_text(c, h.r.as_ty, val, b);
     buf_puts(b, "; ");
   }
   free(ref.p);
@@ -521,7 +521,7 @@ static int emit_setop_fold_poly(Compiler *c, int id, int recv, TyKind rt, const 
     TyKind at = j < 0 ? rt : repr_of(c, n).as_ty;
     if (at == TY_UNKNOWN) continue;
     char v[24]; snprintf(v, sizeof v, "_t%d", j < 0 ? t : t0 + j);
-    emit_ctype(c, at, b); buf_printf(b, " %s = ", v); emit_expr(c, n, b);
+    emit_bytes_ctype(c, at, b); buf_printf(b, " %s = ", v); emit_expr(c, n, b);
     buf_printf(b, at == TY_POLY ? "; SP_GC_ROOT_RBVAL(%s); " : "; SP_GC_ROOT(%s); ", v);
   }
   int ta = ++g_tmp;
@@ -794,7 +794,7 @@ int emit_op_array_intersect_p(Compiler *c, const BopCtx *x, Buf *b) {
         buf_puts(b, "sp_poly_to_poly_array(");
         Buf ab3; memset(&ab3, 0, sizeof ab3); emit_expr(c, argv[0], &ab3);
         if (a0r.kind == RK_BOXED) buf_puts(b, ab3.p ? ab3.p : "sp_box_nil()");
-        else emit_boxed_text(c, a0, ab3.p ? ab3.p : "NULL", b);
+        else emit_boxed_bytes_text(c, a0, ab3.p ? ab3.p : "NULL", b);
         free(ab3.p);
         buf_puts(b, ")");
       }
@@ -825,11 +825,11 @@ int emit_op_array_intersect_p(Compiler *c, const BopCtx *x, Buf *b) {
        again. */
     buf_puts(b, "sp_poly_intersect_p_eql(");
     { Buf rb2; memset(&rb2, 0, sizeof rb2); emit_expr(c, recv, &rb2);
-      emit_boxed_text(c, rt, rb2.p ? rb2.p : "NULL", b); free(rb2.p); }
+      emit_boxed_bytes_text(c, rt, rb2.p ? rb2.p : "NULL", b); free(rb2.p); }
     buf_puts(b, ", ");
     { Buf ab2; memset(&ab2, 0, sizeof ab2); emit_expr(c, argv[0], &ab2);
       if (a0r.kind == RK_BOXED) buf_puts(b, ab2.p ? ab2.p : "sp_box_nil()");
-      else emit_boxed_text(c, a0, ab2.p ? ab2.p : "NULL", b);
+      else emit_boxed_bytes_text(c, a0, ab2.p ? ab2.p : "NULL", b);
       free(ab2.p); }
     buf_puts(b, ")");
     return 1;
@@ -1663,7 +1663,7 @@ int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {", ti, ti, k, ta, ti);
     buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, ", te, te, te);
     char ee[96]; typed_elem_getf(ee, sizeof ee, rt, k, "_t%d, _t%d", ta, ti);
-    emit_boxed_text(c, ty_array_elem(rt), ee, b);
+    emit_boxed_bytes_text(c, ty_array_elem(rt), ee, b);
     buf_printf(b, "); sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d)); }", tr, te);
     buf_printf(b, " _t%d; })", tr);
     return 1;
@@ -1905,7 +1905,7 @@ static void emit_concat_hold(Compiler *c, int node, TyKind type, int boxed, int 
   g_indent = saved_indent;
   if (pre.p) buf_puts(b, pre.p);
   if (boxed) buf_puts(b, " sp_RbVal");
-  else emit_ctype(c, type, b);
+  else emit_bytes_ctype(c, type, b);
   buf_printf(b, " _t%d = %s; SP_GC_ROOT%s(_t%d);", t,
              value.p ? value.p : boxed ? "sp_box_nil()" : "NULL", boxed ? "_RBVAL" : "", t);
   free(pre.p);
@@ -1972,7 +1972,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
         buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into Array\");", tv);
       emit_to_ary_dispatch(c, id, argv[i], ty_object_class(op[i].obj_ty), self, &call);
       tv = op[i].arr = ++g_tmp;
-      buf_puts(b, " "); emit_ctype(c, op[i].repr.as_ty, b);
+      buf_puts(b, " "); emit_bytes_ctype(c, op[i].repr.as_ty, b);
       buf_printf(b, " _t%d = ", tv);
       if (!op[i].boxed) buf_puts(b, call.p ? call.p : "NULL");
       else if (!is_scalar_ret(op[i].conv_ty)) buf_printf(b, "((void)(%s), sp_box_nil())", call.p);
@@ -2057,7 +2057,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
       int onum = ty_is_num_array(at);
       snprintf(get, sizeof get, "sp_%sArray_%s(_t%d, _t%d)", ak, onum ? "oget" : "get", tv, ti);
       if (onum) buf_printf(&el, "%s(%s)", at == TY_INT_ARRAY ? "sp_box_oint" : "sp_box_ofloat", get);
-      else emit_boxed_text(c, ty_array_elem(at), get, &el);
+      else emit_boxed_bytes_text(c, ty_array_elem(at), get, &el);
     }
     if (boxed_recv) {
       int te = ++g_tmp;
@@ -2484,7 +2484,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       else if (repr_of(c, argv[a]).untyped) {
         /* the _nilable store of an unresolved value takes an oint */
         if (oint_kind(elem)) buf_printf(&vb, "%s(", oint_of(elem));
-        emit_unresolved_coerced(c, argv[a], elem, &vb);
+        emit_unresolved_coerced_bytes(c, argv[a], elem, &vb);
         if (oint_kind(elem)) buf_puts(&vb, ")");
       }
       /* an Array, a Hash or an object into an Integer, Float or String
@@ -2529,7 +2529,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int fval_poly = (fvtr.kind == RK_BOXED || ty_is_nil_void_or_unknown(fvt));
       int tf = ++g_tmp;
       buf_puts(b, "({ ");
-      emit_ctype(c, fval_poly ? TY_POLY : fvt, b);
+      emit_bytes_ctype(c, fval_poly ? TY_POLY : fvt, b);
       buf_printf(b, " _t%d = ", tf);
       if (fval_poly) emit_boxed(c, argv[1], b);
       else emit_expr(c, argv[1], b);
@@ -2538,7 +2538,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_puts(b, ", ");
       if (!fval_poly) {
         char tfs[32]; snprintf(tfs, sizeof tfs, "_t%d", tf);
-        emit_boxed_text(c, fvt, tfs, b);
+        emit_boxed_bytes_text(c, fvt, tfs, b);
       }
       else buf_printf(b, "_t%d", tf);
       buf_printf(b, "); _t%d; })", tf);
@@ -2622,13 +2622,13 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           const char *fn = hvt == TY_STRING ? "sp_poly_hval_s" : hvt == TY_INT ? "sp_poly_hval_i" : "sp_poly_hval_f";
           buf_printf(&value, "%s(", fn); emit_expr(c, argv[1], &value); buf_puts(&value, ")");
         }
-        else if (coerce_unknown_val) emit_unresolved_coerced(c, argv[1], hvt, &value);
+        else if (coerce_unknown_val) { if (vheld) emit_unresolved_coerced(c, argv[1], hvt, &value); else emit_unresolved_coerced_bytes(c, argv[1], hvt, &value); }
         else if (vheld) emit_typed_elem_value(c, argv[1], rt, &value);
         else if (decl_type == TY_POLY) emit_boxed(c, argv[1], &value);
         else emit_expr_bytes(c, argv[1], decl_type, &value);
         g_pre = saved_pre;
         if (vpolyo) buf_puts(b, oint_ctype(vpt));
-        else if (voset || vboxo) buf_puts(b, "sp_oint"); else emit_ctype_h(c, decl_type, vheld, b);
+        else if (voset || vboxo) buf_puts(b, "sp_oint"); else if (vheld) emit_ctype(c, decl_type, b); else emit_bytes_ctype(c, decl_type, b);
         buf_printf(b, " _t%d = ", tv);
         buf_drain_to(&value, b);
         /* a key that is a shared String slot's read is a fresh copy, read
@@ -2656,7 +2656,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           return 1;
         }
         if (is_poly_hash && decl_type != TY_POLY) {
-          emit_boxed_text(c, decl_type, tvn, b);
+          if (vheld) emit_boxed_text(c, decl_type, tvn, b); else emit_boxed_bytes_text(c, decl_type, tvn, b);
         }
         else if (vheld) buf_puts(b, tvn);
         /* (a boxed or an unresolved String value: held as its handle on its way in) */
@@ -2668,12 +2668,12 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (is_poly_hash) {
           buf_puts(b, "); ");
           if (decl_type == TY_POLY) buf_printf(b, "_t%d; })", tv);
-          else { Buf _bx; memset(&_bx, 0, sizeof _bx); emit_boxed_text(c, decl_type, tvn, &_bx); buf_printf(b, "%s; })", _bx.p ? _bx.p : tvn); free(_bx.p); }
+          else { Buf _bx; memset(&_bx, 0, sizeof _bx); if (vheld) emit_boxed_text(c, decl_type, tvn, &_bx); else emit_boxed_bytes_text(c, decl_type, tvn, &_bx); buf_printf(b, "%s; })", _bx.p ? _bx.p : tvn); free(_bx.p); }
         }
         else if (unbox_poly_val) {
           /* value was poly (the `[]=` expression's value type); box the
              unboxed temp back so the expression result stays poly. */
-          buf_puts(b, "); "); emit_boxed_text(c, hvt, tvn, b); buf_puts(b, "; })");
+          buf_puts(b, "); "); if (vheld) emit_boxed_text(c, hvt, tvn, b); else emit_boxed_bytes_text(c, hvt, tvn, b); buf_puts(b, "; })");
         }
         /* (one representation: a value held as the handle answers the
            String the expression is typed as) */
@@ -3031,7 +3031,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
         /* the value is held as the element is (a String Array's handle) */
         TyKind held = typed_elem_held(rt);
         int held_h = typed_elem_is_handle(rt);
-        if (voint) buf_puts(b, oint_ctype(et)); else emit_ctype_h(c, held != TY_UNKNOWN ? held : et, held_h, b);
+        if (voint) buf_puts(b, oint_ctype(et)); else if (held_h) emit_ctype(c, held != TY_UNKNOWN ? held : et, b); else emit_bytes_ctype(c, held != TY_UNKNOWN ? held : et, b);
         buf_printf(b, " _t%d = ", tv);
         Buf vb; memset(&vb, 0, sizeof vb);
         int is_held = 0;

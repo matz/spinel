@@ -18860,6 +18860,15 @@ static int ee_cmethod_owner(const NodeTable *nt, const int *parent, int d, char 
     ee_ctx_of(nt, parent, d, ctx, sizeof ctx);
     return ee_ref_key(nt, ctx, r, out, cap);
   }
+  else if (around >= 0 && nt_kind(nt, around) == NK_SingletonClassNode) {
+    int ex = nt_ref(nt, around, "expression");
+    if (ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) {
+      char ctx[512];
+      ee_ctx_of(nt, parent, around, ctx, sizeof ctx);
+      return ee_ref_key(nt, ctx, ex, out, cap);
+    }
+    ct = ee_sclass_owner(nt, parent, around);
+  }
   else ct = ee_sclass_owner(nt, parent, around);
   if (ct < 0) return 0;
   ee_own_key(nt, ct, out, cap);
@@ -19180,7 +19189,9 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     int i = ee_find(v, nv, own);
     if (i >= 0) v[i].shadow[ni] = 1;
   }
+  unsigned char *ee_done = sp_xcalloc((size_t)n0 + 1, 1);
   for (int id = 0; id < n0; id++) {
+    if (ee_done[id]) continue;
     if (!class_def_opens_cref(nt, id)) {
       /* (an explicit `K.extend(...)`, `K.singleton_class.include/prepend(...)`,
          or `class << K` stands in node order among K's bodies: the modules it
@@ -19208,11 +19219,31 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     if (i < 0 || !v[i].in_set) continue;
     int bn = 0; const int *bb = ee_body_list(nt, id, &bn);
     for (int j = 0; j < bn; j++) {
-      ee_mark_stmt(nt, parent, v, i, id, bb[j], 0,
-                   !v[i].extends || v[i].en_seen || ee_extend_form(nt, bb[j], 0) == 2);
-      if (ee_extends_enumerable(nt, bb[j], 0) || ee_hook_extends_enumerable(nt, parent, bb[j], 0)) v[i].en_seen = 1;
-      if (ee_sclass_owner(nt, parent, bb[j]) < 0) continue;
-      int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, bb[j], "body"), "body", &sn);
+      int st = bb[j];
+      int xprep = 0;
+      int xi = nt_kind(nt, st) == NK_CallNode ? ee_explicit_extend(nt, parent, v, nv, st, &xprep) : -1;
+      if (xi >= 0 && v[xi].in_set) {
+        ee_mark_extend_args(nt, parent, v, xi, v[xi].node, st, !v[xi].extends || v[xi].en_seen || xprep);
+        if (ee_args_enumerable(nt, st)) v[xi].en_seen = 1;
+        if (st >= 0 && st < n0) ee_done[st] = 1;
+        continue;
+      }
+      int si = nt_kind(nt, st) == NK_SingletonClassNode ? ee_explicit_sclass(nt, parent, v, nv, st) : -1;
+      if (si >= 0 && v[si].in_set) {
+        int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, st, "body"), "body", &sn);
+        for (int q = 0; q < sn; q++) {
+          int ef = ee_extend_form(nt, ss[q], 1);
+          ee_mark_stmt(nt, parent, v, si, v[si].node, ss[q], 1, !ef || !v[si].extends || v[si].en_seen || ef == 2);
+          if (ee_extends_enumerable(nt, ss[q], 1)) v[si].en_seen = 1;
+        }
+        if (st >= 0 && st < n0) ee_done[st] = 1;
+        continue;
+      }
+      ee_mark_stmt(nt, parent, v, i, id, st, 0,
+                   !v[i].extends || v[i].en_seen || ee_extend_form(nt, st, 0) == 2);
+      if (ee_extends_enumerable(nt, st, 0) || ee_hook_extends_enumerable(nt, parent, st, 0)) v[i].en_seen = 1;
+      if (ee_sclass_owner(nt, parent, st) < 0) continue;
+      int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, st, "body"), "body", &sn);
       /* (an include in the singleton's body is an extend at its point) */
       for (int q = 0; q < sn; q++) {
         int ef = ee_extend_form(nt, ss[q], 1);
@@ -19221,6 +19252,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
       }
     }
   }
+  free(ee_done);
   /* the calls that go to a twin, all chosen before any is rewritten */
   int nsite = 0;
   int *site = sp_xmalloc(sizeof(int) * (size_t)(2 * n0 + 2));

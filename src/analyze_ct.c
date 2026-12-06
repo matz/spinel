@@ -1802,17 +1802,30 @@ static int ct_changes_local(const NodeTable *nt, int id, const char *nm) {
    spelling it (an alias, a define_singleton_method, a send), a
    define_singleton_method of a name the program computes -- or a constant
    of its own named NotImplementedError, which the body's lookup may find
-   first? (define_method makes instance methods, which a class body's
-   receiverless call does not reach.) */
+   first (written, or a const_set of the name or of one it cannot read)?
+   Or may its `!=` on the String not be String's: a def, alias or Symbol of
+   `!=` or `==` (String#!= answers by `==`)? (define_method makes instance
+   methods, which a class body's receiverless call does not reach.) */
 static int ct_guard_may_misfire(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (elab_name_spelled(c, "raise", -1, 0)) return 1;
-  NT_FOREACH_KIND(nt, NK_DefNode, n) if (sp_streq(nt_str(nt, n, "name"), "raise")) return 1;
+  static const char *const own[] = { "raise", "!=", "==" };
+  for (int i = 0; i < 3; i++) if (elab_name_spelled(c, own[i], -1, 0)) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, n)
+    for (int i = 0; i < 3; i++) if (sp_streq(nt_str(nt, n, "name"), own[i])) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, n) {
+    const char *a = vis_arg_name(nt, nt_ref(nt, n, "new_name"));
+    if (!a) return 1;
+    for (int i = 0; i < 3; i++) if (sp_streq(a, own[i])) return 1;
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
-    int ac = 0;
+    int ac = 0, used = 0;
     const int *av = call_args(nt, n, &ac);
-    const char *m = nt_str(nt, n, "name");
+    const char *m = nt_str(nt, n, "name"), *sm = call_sent_name(nt, n, &used);
     if (m && (is_define_singleton_method_name(m) || is_send_family(m)) && (ac < 1 || !vis_arg_name(nt, av[0]))) return 1;
+    if (sm && is_const_set_name(sm)) {
+      const char *w = used < ac ? vis_arg_name(nt, av[used]) : NULL;
+      if (!w || sp_streq(w, "NotImplementedError")) return 1;
+    }
   }
   int nk = 0;
   const NodeKind *ck = elab_const_write_kinds(&nk);

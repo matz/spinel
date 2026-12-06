@@ -16132,7 +16132,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     if (sp_streq(nm, "member?") && man == 1 &&
         (ty_is_array(mrt) || ty_is_hash(mrt) || mrt == TY_RANGE || mrt_open) &&
         !an_builtin_reopen_answers(c, id, "member?", mrc, mrt, 0)) {
+      /* (member? is a method of its own, which a reopening's include? does not answer: the builtin's alone) */
+      int own = an_builtin_reopen_answers(c, id, "include?", mrc, mrt, 0);
       nt_node_set_str(nt, id, "name", "include?");
+      if (own) nt_mark_builtin_call(nt, id);
       *changed = 1;
       return 1;
     }

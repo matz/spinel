@@ -111,6 +111,10 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     { *out = TY_UNKNOWN; return 1; }
   }
   if (rt == TY_FLOAT_RANGE) {
+    /* a blockless step read as itself: an Enumerator::ArithmeticSequence, as an
+       Integer Range's is (desugar_arith_seq_step), ahead of the row that lays its values out */
+    if (is_step_call(name) && nt_ref(nt, id, "block") < 0 && !face_active() && an_step_answers_aseq(c, id))
+      { *out = TY_ENUMERATOR; return 1; }
     /* a blockless step over an endless one is walked as it is read */
     if (is_step_call(name) && argc <= 1 && nt_ref(nt, id, "block") < 0 &&
         range_lit_endless(c, nt_ref(nt, id, "receiver"))) { *out = TY_ENUMERATOR; return 1; }

@@ -3090,6 +3090,7 @@ const char *builtin_enumerator_flag_field(const char *cls) {
   if (!cls) return NULL;
   if (strcmp(cls, "Enumerator::Chain") == 0) return "is_chain";
   if (strcmp(cls, "Enumerator::Product") == 0) return "is_product";
+  if (strcmp(cls, "Enumerator::ArithmeticSequence") == 0) return "is_aseq";
   return NULL;
 }
 
@@ -3925,7 +3926,8 @@ int is_enum_item_helper(const char *n) { return n && sp_streq(n, "__enum_item");
 /* The receiverless calls the compiler writes for itself and codegen emits by name (no Kernel row holds them) */
 int is_codegen_intrinsic_name(const char *n) {
   return is_enum_helper_name(n) || (n && (sp_streq(n, "__exc_class") || sp_streq(n, "__rself_bound") ||
-                                       sp_streq(n, "__enum_chain") || sp_streq(n, "__enum_chain_of")));
+                                       sp_streq(n, "__enum_chain") || sp_streq(n, "__enum_chain_of") ||
+                                       sp_streq(n, "__aseq_step")));
 }
 /* The calls by which a method body changes what the load record holds:
    ones that define, undefine or set methods, constants or variables, mix

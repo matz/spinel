@@ -125,6 +125,10 @@ typedef struct {
                                             out, which CRuby walks as bytes */
   sp_bool str_tail;                      /* allocated as an sp_EnumStr: a live one, or a walk
                                             copy of one */
+  sp_bool is_aseq;                       /* built by a blockless Numeric#step, Range#step or
+                                            Range#%: gen_cap is its sp_ArithSeq (lib/sp_poly_cold.c),
+                                            and #class reports Enumerator::ArithmeticSequence
+                                            (sp_gc_alloc zero-fills) */
 } sp_Enumerator;
 
 /* A fresh generator fiber with the Enumerator's captures, or NULL for an
@@ -177,6 +181,33 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
   *out = items->data[(*cursor)++];
   return SP_ENUM_RUN_YIELD;
 }
+
+/* An arithmetic sequence: what a blockless Numeric#step, Range#step and
+   Range#% answer. It holds its begin, end, step and whether the end is left
+   out, and walks them as it is read; nothing is laid out ahead. The receiver
+   and the arguments are kept as written, for #inspect. `form` says how the
+   call was written (lib/sp_poly_cold.c). */
+#define SP_ASEQ_NPOS   0x03   /* how many positional arguments were written */
+#define SP_ASEQ_KW_TO  0x04   /* a `to:` keyword was written (the limit) */
+#define SP_ASEQ_KW_BY  0x08   /* a `by:` keyword was written (the step) */
+#define SP_ASEQ_BY_1ST 0x10   /* ...`by:` ahead of `to:` */
+#define SP_ASEQ_RANGE  0x20   /* the receiver is a Range */
+#define SP_ASEQ_PCT    0x40   /* ...and the call was written `range % n` */
+sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form);
+/* A blockless step on a boxed receiver: the sequence boxed into *out and 1
+   for a number, or an Integer or Float Range, stepped by numbers; 0 for
+   any other receiver or argument, which the caller's own arms answer. */
+int sp_aseq_boxed_step(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form, sp_RbVal *out);
+sp_RbVal sp_aseq_begin(sp_Enumerator *e);
+sp_RbVal sp_aseq_end(sp_Enumerator *e);
+sp_RbVal sp_aseq_step(sp_Enumerator *e);
+sp_bool sp_aseq_exclude_end(sp_Enumerator *e);
+sp_RbVal sp_aseq_first(sp_Enumerator *e);
+sp_RbVal sp_aseq_last(sp_Enumerator *e);
+sp_PolyArray *sp_aseq_last_n(sp_Enumerator *e, sp_RbVal n);
+sp_bool sp_aseq_eq(sp_Enumerator *a, sp_Enumerator *b);
+sp_int sp_aseq_hash(sp_Enumerator *e);
+const char *sp_aseq_inspect(sp_Enumerator *e);
 
 /* Chain and Product implement Enumerable without external cursor methods. */
 static inline sp_bool sp_enum_has_external_cursor(const sp_Enumerator *e) {

@@ -8761,8 +8761,32 @@ int step_kw_own_method(Compiler *c, int id) {
   return !num || comp_builtin_kind_reopen_mi(c, id, rt, "step") >= 0;
 }
 
+/* How a step call's keyword form was written, for the arithmetic sequence
+   it may answer (the SP_ASEQ_* bits of lib/sp_enum.h, 0x80 saying the form
+   is recorded): read off the arguments before step_kw_positional lowers
+   them to the positional (limit, step). */
+static int step_kw_written_form(const NodeTable *nt, int args) {
+  int ac = 0; const int *av = nt_arr(nt, args, "arguments", &ac);
+  if (ac < 1 || nt_kind(nt, av[ac - 1]) != NK_KeywordHashNode) return 0;
+  int form = 0x80 | (ac - 1), en = 0;
+  const int *els = nt_arr(nt, av[ac - 1], "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int key = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!kn) continue;
+    if (sp_streq(kn, "to")) form |= 0x04;
+    else if (sp_streq(kn, "by")) {
+      /* (by: nil is the default step: nothing of it reaches the sequence) */
+      if (nt_kind(nt, nt_ref(nt, els[i], "value")) == NK_NilNode) continue;
+      form |= 0x08 | ((form & 0x04) ? 0 : 0x10);
+    }
+  }
+  return form;
+}
+
 void step_kw_positional(Compiler *c, NodeTable *nt, int id, int args, int to_v, int by_v, int by_first) {
   int sc = c->nscope[id], base = nt->count;
+  nt_node_set_int(nt, id, "aseq_form", step_kw_written_form(nt, args));
   Scope *scp = comp_scope_of(c, id);
   /* by: nil is the default step, where a positional nil step raises (and
      so is a by: that holds nil at run time: step_by marks the call) */
@@ -8897,6 +8921,122 @@ int desugar_step_kwargs(Compiler *c) {
     }
     if (other || (to_v < 0 && by_v < 0) || step_kw_own_method(c, id)) continue;
     step_kw_positional(c, nt, id, args, to_v, by_v, by_first);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
+/* The methods that read a blockless step's values and answer the same for
+   the Array of them as for the arithmetic sequence itself: a step that is
+   the receiver of one keeps the typed Array it always was, which no reader
+   can tell from the sequence. Anything else (a local, an argument, #class,
+   #inspect, #each's own answer) sees the sequence. */
+static int step_values_consumer(const char *n) {
+  static const char *const names[] = {
+    "to_a", "entries", "map", "collect", "select", "filter", "reject", "sum", "min", "max", "minmax",
+    "count", "include?", "member?", "reduce", "inject", "find", "detect", "any?", "all?", "none?", "one?",
+    "zip", "to_set", "sort", "sort_by", "take", "take_while", "drop", "drop_while", "flat_map",
+    "collect_concat", "filter_map", "each_with_object", "uniq", "tally", "group_by", "partition",
+    "find_index", NULL };
+  /* (not first and last: the sequence answers them off its begin and end
+     as written, an Integer begin where a Float step's values are Floats) */
+  if (!n) return 0;
+  for (int i = 0; names[i]; i++) if (sp_streq(n, names[i])) return 1;
+  return 0;
+}
+
+/* Mark each step (or `range % n`) call that is written as the receiver of a
+   step_values_consumer: `1.step(10, 3).map { }`. Read off the tree as the
+   program wrote it, so a later rewrite of the consumer keeps the mark. */
+int mark_step_values_use(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const calls_of[] = { "step", "%", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  if (!ncalls) { free(calls); return 0; }
+  const int *par = nt_parents(nt);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0 || nt_int(nt, id, "step_vals", 0)) continue;
+    int p = par ? par[id] : -1;
+    if (p < 0 || p >= nt->count) continue;
+    /* (`for i in 1.step(9, 2)` walks the values too) */
+    if (nt_kind(nt, p) == NK_ForNode && nt_ref(nt, p, "collection") == id) { nt_node_set_int(nt, id, "step_vals", 1); continue; }
+    if (nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != id) continue;
+    if (!step_values_consumer(nt_str(nt, p, "name"))) continue;
+    /* (a nil step is the sequence's default step of 1) */
+    { int ac; const int *av = nt_call_args(nt, id, &ac);
+      if (ac == 2 && nt_kind(nt, av[1]) == NK_NilNode) continue; }
+    nt_node_set_int(nt, id, "step_vals", 1);
+  }
+  free(calls);
+  return 0;
+}
+
+/* Is call `id` a blockless Integer#step, Float#step or Range#step that
+   answers an Enumerator::ArithmeticSequence: a number or an Integer or
+   Float Range as the receiver, numbers (or a nil limit) as the arguments,
+   and its value not read by a step_values_consumer alone. Decided on the
+   call as written, so inference and desugar_arith_seq_step agree. */
+int an_step_answers_aseq(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || !sp_streq(nm, "step") || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  if (nt_int(nt, id, "step_vals", 0)) return 0;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc > 2 || nt_argv_kwh(nt, argv, argc) >= 0) return 0;
+  TyKind rt = infer_type(c, recv);
+  int range = rt == TY_RANGE || rt == TY_FLOAT_RANGE;
+  if (!range && rt != TY_INT && rt != TY_FLOAT && rt != TY_BIGINT) return 0;
+  if (range && argc > 1) return 0;
+  for (int i = 0; i < argc; i++) {
+    TyKind at = infer_type(c, argv[i]);
+    if (nt_kind(nt, argv[i]) == NK_SplatNode) return 0;
+    /* (a Rational limit or step keeps the boxed walk it had) */
+    if (at == TY_INT || at == TY_FLOAT || at == TY_BIGINT) continue;
+    /* (a nil limit is the endless walk, a nil step the default one) */
+    if (!range && nt_kind(nt, argv[i]) == NK_NilNode) continue;
+    return 0;
+  }
+  return 1;
+}
+
+/* A blockless n.step(limit, step), range.step(n) or range % n whose value
+   is read as itself (an_step_answers_aseq) -> __aseq_step(recv, a0, a1):
+   the Enumerator::ArithmeticSequence, built from the receiver and the
+   arguments as written (nil for one left out). The call's `aseq_form` says
+   how it was written, for #inspect. Not a program's own step. */
+int desugar_arith_seq_step(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  /* on the settled types: a receiver the fixpoint has typed a number or a
+     Range so far may yet widen (a Range of the program's objects, a boxed
+     value), and the rewritten call has no arm for what it widened to */
+  if (g_infer_optimistic) return 0;
+  static const char *const calls_of[] = { "step", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (!an_step_answers_aseq(c, id)) continue;
+    if (infer_type(c, id) != TY_ENUMERATOR || cplan_user(c, id).mi >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    TyKind rt = infer_type(c, recv);
+    int argc; const int *argv = nt_call_args(nt, id, &argc);
+    int form = nt_int(nt, id, "aseq_form", 0);
+    form = form ? (form & 0x7f) : argc;
+    if (rt == TY_RANGE || rt == TY_FLOAT_RANGE) form |= 0x20 | (nt_int(nt, id, "step_pct", 0) ? 0x40 : 0);
+    int base = nt->count, sc = c->nscope[id];
+    int na[3] = { recv, argc > 0 ? argv[0] : -1, argc > 1 ? argv[1] : -1 };
+    for (int i = 1; i < 3; i++) if (na[i] < 0) na[i] = nt_new_node(nt, "NilNode");
+    int nargs = nt_new_node(nt, "ArgumentsNode");
+    nt_node_set_arr(nt, nargs, "arguments", na, 3);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_str(nt, id, "name", "__aseq_step");
+    nt_node_set_ref(nt, id, "arguments", nargs);
+    nt_node_set_int(nt, id, "aseq_form", form);
+    comp_stamp_new_scope(c, base, sc);
     changed = 1;
   }
   free(calls);

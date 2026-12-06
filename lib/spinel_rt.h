@@ -4337,6 +4337,10 @@ static SP_UNUSED sp_int sp_frange_poly_count(sp_FloatRange r) {
 /* #begin / #end of a boxed Range of any kind, boxed: a Float Range's bound
    is a Float (nil where it is open), an Integer Range's an Integer (nil
    where it is open). The sp_int forms below cannot hold the Float one. */
+/* A boxed arithmetic sequence's begin (which 0), end (1), exclude_end? (2)
+   or last(arg) (3) into *out (nothing for which < 0), and 1; 0 for any other
+   value (lib/sp_poly_cold.c) */
+int sp_aseq_boxed_part(sp_RbVal v, int which, sp_RbVal arg, sp_RbVal *out);
 static SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v);
 static SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v);
 static SP_UNUSED sp_float sp_poly_frange_bound(sp_RbVal v, sp_float none) { v = sp_range_num_end(v); return v.tag == SP_TAG_NIL ? none : sp_poly_to_f(v); }
@@ -4614,8 +4618,12 @@ static SP_INLINE sp_RbVal sp_poly_ary_chk(sp_RbVal v, const char *m, int range_o
   /* an Enumerator has none of these names either: the helper took its
      members, so `e.last` answered like the Array behind it */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && !sp_poly_root_defines(m) &&
-      !sp_poly_enum_defines(m))
+      !sp_poly_enum_defines(m)) {
+    /* (but an arithmetic sequence has a last of its own) */
+    sp_RbVal q;
+    if (strcmp(m, "last") == 0 && sp_aseq_boxed_part(v, -1, v, &q)) return v;
     sp_raise_poly_nomethod(m, v);
+  }
   if (sp_rbval_is_string(v) || v.tag == SP_TAG_SYM || sp_poly_is_strbuf(v) ||
       (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) ||
       (!range_ok && v.tag == SP_TAG_OBJ &&
@@ -5239,6 +5247,7 @@ static SP_UNUSED sp_RbVal sp_poly_srange_end_box(sp_RbVal v, int last) {
   return sp_box_obj(end, SP_BUILTIN_STRBUF);
 }
 static SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v) {
+  { sp_RbVal q; if (sp_aseq_boxed_part(v, 0, v, &q)) return q; }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_begin_v((sp_TimeRange *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->first;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 0);
@@ -5246,6 +5255,7 @@ static SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v) {
   return sp_box_oint(sp_range_begin_o(*(sp_Range *)v.v.p));
 }
 static SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v) {
+  { sp_RbVal q; if (sp_aseq_boxed_part(v, 1, v, &q)) return q; }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_end_v((sp_TimeRange *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->last;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 1);
@@ -5257,6 +5267,7 @@ static SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v) {
 /* every Range kind carries its own exclude-end flag; a Range read out of a
    boxed slot answered NoMethodError for it (#5095) */
 static sp_bool sp_poly_range_exclude_end_p(sp_RbVal v) {
+  { sp_RbVal q; if (sp_aseq_boxed_part(v, 2, v, &q)) return q.v.b; }
   if (v.tag == SP_TAG_OBJ && v.v.p) {
     if (v.cls_id == SP_BUILTIN_RANGE) return sp_range_excl_end(*(sp_Range *)v.v.p);
     if (v.cls_id == SP_BUILTIN_FLOAT_RANGE) return ((sp_FloatRange *)v.v.p)->excl != 0;
@@ -11823,6 +11834,7 @@ sp_RbVal sp_poly_last(sp_RbVal v);
    every other Enumerable name here does. */
 sp_RbVal sp_poly_first_n(sp_RbVal v, sp_int n);
 static sp_RbVal sp_poly_last_n(sp_RbVal v, sp_int n) {
+  { sp_RbVal q; if (sp_aseq_boxed_part(v, 3, sp_box_int(n), &q)) return q; }
   sp_poly_ary_chk(v, "last", 1);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
@@ -15179,7 +15191,8 @@ sp_Enumerator *sp_enum_of_one(sp_RbVal v, const char *meth);
 static const char *sp_enum_class_name(void *p) {
   sp_Enumerator *e = (sp_Enumerator *)p;
   return e && e->is_chain ? SPL("Enumerator::Chain")
-       : e && e->is_product ? SPL("Enumerator::Product") : SPL("Enumerator");
+       : e && e->is_product ? SPL("Enumerator::Product")
+       : e && e->is_aseq ? SPL("Enumerator::ArithmeticSequence") : SPL("Enumerator");
 }
 static sp_Enumerator *sp_enum_chain_new(sp_RbVal arr) SP_UNUSED;
 static sp_Enumerator *sp_enum_chain_new(sp_RbVal arr) {
@@ -15852,6 +15865,8 @@ static sp_PolyArray *sp_enum_take_boxed(sp_RbVal v, sp_int n) {
   return sp_Enumerator_take((sp_Enumerator *)v.v.p, n);
 }
 static sp_RbVal sp_enum_first_boxed(sp_RbVal v) {
+  /* an arithmetic sequence's is its begin as written (sp_aseq_first) */
+  if (((sp_Enumerator *)v.v.p)->is_aseq) return sp_aseq_first((sp_Enumerator *)v.v.p);
   sp_PolyArray *a = sp_Enumerator_take((sp_Enumerator *)v.v.p, 1);
   return a->len > 0 ? a->data[0] : sp_box_nil();
 }

@@ -4481,6 +4481,8 @@ sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e) {SP_GC_ROOT(e);
 }
 /* Public dup clears frozen state; clone and internal walkers keep raw copies. */
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e) {SP_GC_ROOT(e);
+  /* an arithmetic sequence has no allocator in CRuby: its dup raises */
+  if (e && e->is_aseq) sp_raise_cls("TypeError", "allocator undefined for Enumerator::ArithmeticSequence");
   sp_Enumerator *d = sp_Enumerator_dup(e);
   if (d) d->frozen = FALSE;
   return d;
@@ -4895,7 +4897,14 @@ sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo) {
 
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons) {
   SP_GC_ROOT(e);
-  sp_Enumerator *r = sp_enum_derived(e, sp_enum_regroup_pull, n, cons, sp_box_nil());
+  /* an arithmetic sequence knows its size without a walk, and so do its groups */
+  sp_RbVal size = sp_box_nil();
+  if (e && e->is_aseq && e->size.tag == SP_TAG_INT && n > 0) {
+    sp_int z = e->size.v.i;
+    size = sp_box_int(cons ? (z >= n ? z - n + 1 : 0) : z / n + (z % n != 0));
+  }
+  else if (e && e->is_aseq && e->size.tag == SP_TAG_FLT) size = e->size;
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_regroup_pull, n, cons, size);
   SP_GC_ROOT(r);
   const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
   sp_gc_wb(r);

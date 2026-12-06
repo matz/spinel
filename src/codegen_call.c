@@ -7016,6 +7016,16 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_puts(b, "sp_enum_chain_of("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   }
+  /* __aseq_step(recv, limit, step): a blockless step's Enumerator::ArithmeticSequence
+     (desugar_arith_seq_step), from the receiver and the arguments in the order written */
+  if (recv < 0 && sp_streq(name, "__aseq_step") && argc == 3) {
+    int t0 = ++g_tmp, t1 = ++g_tmp, t2 = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t0); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", t0, t1); emit_boxed(c, argv[1], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", t1, t2); emit_boxed(c, argv[2], b);
+    buf_printf(b, "; sp_aseq_new(_t%d, _t%d, _t%d, %d); })", t0, t1, t2, (int)nt_int(nt, id, "aseq_form", 0));
+    return 1;
+  }
   if (recv < 0 && sp_streq(name, "__enum_pairs") && argc == 1) {
     buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;

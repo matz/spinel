@@ -7918,6 +7918,12 @@ static int when_builtin_value_const(Compiler *c, int cond) {
 
 static int emit_when_scalar_class(Compiler *c, TyKind pt, const char *cn, int mod, int t, Buf *b) {
   if (emit_io_kind_when(pt, cn, t, b)) return 1;
+  /* an Enumerator's subclass (Chain, Product, ArithmeticSequence) is one
+     runtime object told apart by its flag, as is_a? asks it */
+  if (pt == TY_ENUMERATOR && builtin_enumerator_flag_field(cn)) {
+    buf_printf(b, "(_t%d && _t%d->%s)", t, t, builtin_enumerator_flag_field(cn));
+    return 1;
+  }
   if (pt != TY_INT && pt != TY_FLOAT && pt != TY_STRING) return 0;
   int yes = ty_matches_class(c, pt, cn, mod, 0);
   int nilcls = sp_streq(cn, "NilClass") && ty_matches_class(c, TY_NIL, cn, mod, 0) == 1;

@@ -3057,7 +3057,23 @@ SP_COLD const char *sp_stage_args_msg(const char *msg, sp_int n, sp_RbVal *args)
   return msg;
 }
 
+/* Two arithmetic sequences, boxed: they are ==, and eql?, by their begin,
+   end, step and exclude_end? (sp_aseq_eq), and hash by them. */
+static int sp_aseq_boxed_p(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p && ((sp_Enumerator *)v.v.p)->is_aseq;
+}
+
+int sp_aseq_boxed_part(sp_RbVal v, int which, sp_RbVal arg, sp_RbVal *out) {
+  if (!sp_aseq_boxed_p(v)) return 0;
+  sp_Enumerator *e = (sp_Enumerator *)v.v.p;
+  if (which < 0) return 1;
+  *out = which == 0 ? sp_aseq_begin(e) : which == 1 ? sp_aseq_end(e)
+       : which == 2 ? sp_box_bool(sp_aseq_exclude_end(e)) : sp_box_poly_array(sp_aseq_last_n(e, arg));
+  return 1;
+}
+
 sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) {
+  if (sp_aseq_boxed_p(a) && sp_aseq_boxed_p(b)) return sp_aseq_eq((sp_Enumerator *)a.v.p, (sp_Enumerator *)b.v.p);
   /* An Integer against a value that can never equal one -- `case op when 1`
      over a list that also holds Arrays -- answers before the walk, which
      would only reach the same false at its tag test. */
@@ -3370,6 +3386,7 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
     case SP_TAG_FLT: { double f = v.v.f == 0.0 ? 0.0 : v.v.f;
                        uint64_t b; memcpy(&b, &f, sizeof(b)); return (sp_int)b; }
     case SP_TAG_OBJ:
+      if (sp_aseq_boxed_p(v)) return sp_aseq_hash((sp_Enumerator *)v.v.p);
       /* a Range of Times is eql? to another with the same ends */
       if (v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_hash((sp_TimeRange *)v.v.p);
       if (v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_orange_hash((sp_ObjRange *)v.v.p);
@@ -4051,6 +4068,7 @@ sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) {
 }
 
 sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
+  if (sp_aseq_boxed_p(a) && sp_aseq_boxed_p(b)) return sp_aseq_eq((sp_Enumerator *)a.v.p, (sp_Enumerator *)b.v.p);
   /* Random inherits Object#eql?: only == compares generator state. */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_RANDOM)
     return b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_RANDOM && a.v.p == b.v.p;
@@ -4786,6 +4804,309 @@ SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicat
   sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
   e->has_src = TRUE;
   return sp_enum_as_gen(e);
+}
+
+/* Enumerator::ArithmeticSequence (sp_enum.h): the Enumerator a blockless
+   Numeric#step, Range#step and Range#% answer. The saved capture holds the
+   sequence; each walk runs on a copy of it with its own cursor. */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_RbVal recv, a0, a1;       /* the receiver and the arguments as written */
+  sp_RbVal beg, end, step;     /* end is nil for an endless one */
+  sp_RbVal cur;                /* a run's next value (not a Float walk's) */
+  sp_float fbeg, fend, fstep, fn;   /* a Float walk: i * step + begin, fn values */
+  sp_int index;                /* a run's cursor */
+  int form;
+  sp_bool excl, flt, started;
+} sp_ArithSeq;
+
+/* The sequence's own arithmetic over Integers: in the word where the answer
+   fits it and a Bignum past it, whatever the program's overflow mode (this
+   unit is built once for all of them), and its comparison of two reals. A
+   Float anywhere makes the walk a Float one, which reads none of these. */
+static sp_Bigint *sp_aseq_big(sp_RbVal v) {
+  return v.tag == SP_TAG_BIGINT ? (sp_Bigint *)v.v.p : sp_bigint_new_int((int64_t)v.v.i);
+}
+static sp_RbVal sp_aseq_add(sp_RbVal a, sp_RbVal b) {
+  sp_int r;
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT && !__builtin_add_overflow(a.v.i, b.v.i, &r)) return sp_box_int(r);
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_Bigint *x = sp_aseq_big(a); SP_GC_ROOT(x);
+  return sp_box_bigint(sp_bigint_add(x, sp_aseq_big(b)));
+}
+static sp_RbVal sp_aseq_sub(sp_RbVal a, sp_RbVal b) {
+  sp_int r;
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT && !__builtin_sub_overflow(a.v.i, b.v.i, &r)) return sp_box_int(r);
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_Bigint *x = sp_aseq_big(a); SP_GC_ROOT(x);
+  return sp_box_bigint(sp_bigint_sub(x, sp_aseq_big(b)));
+}
+static sp_RbVal sp_aseq_mul(sp_RbVal a, sp_RbVal b) {
+  sp_int r;
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT && !__builtin_mul_overflow(a.v.i, b.v.i, &r)) return sp_box_int(r);
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_Bigint *x = sp_aseq_big(a); SP_GC_ROOT(x);
+  return sp_box_bigint(sp_bigint_mul(x, sp_aseq_big(b)));
+}
+/* <0, 0 or >0: a against b, each an Integer, a Bignum or a Float */
+static int sp_aseq_cmp(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i < b.v.i ? -1 : a.v.i > b.v.i;
+  if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) {
+    sp_float x = sp_poly_to_f(a), y = sp_poly_to_f(b);
+    return x < y ? -1 : x > y;
+  }
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_Bigint *x = sp_aseq_big(a); SP_GC_ROOT(x);
+  return sp_bigint_cmp(x, sp_aseq_big(b));
+}
+static int sp_aseq_real_p(sp_RbVal v) {
+  return v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT || v.tag == SP_TAG_BIGINT;
+}
+
+static void sp_aseq_scan(void *p) {
+  sp_ArithSeq *q = (sp_ArithSeq *)p;
+  sp_mark_rbval(q->direct.last);
+  sp_mark_rbval(q->recv); sp_mark_rbval(q->a0); sp_mark_rbval(q->a1);
+  sp_mark_rbval(q->beg); sp_mark_rbval(q->end); sp_mark_rbval(q->step);
+  sp_mark_rbval(q->cur);
+}
+
+static sp_EnumDirect *sp_aseq_fresh(sp_EnumDirect *direct) {
+  sp_ArithSeq *source = (sp_ArithSeq *)direct;
+  SP_GC_ROOT(source);
+  sp_ArithSeq *run = (sp_ArithSeq *)sp_gc_alloc(sizeof *run, NULL, sp_aseq_scan);
+  *run = *source;
+  run->direct.last = sp_box_nil(); run->direct.running = FALSE;
+  run->cur = source->beg; run->index = 0; run->started = FALSE;
+  return &run->direct;
+}
+
+static sp_EnumRunStep sp_aseq_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
+  sp_ArithSeq *q = (sp_ArithSeq *)direct;
+  SP_GC_ROOT(q);
+  if (!q->started) {
+    /* a beginless Range has nothing to start from: CRuby's error, as the walk starts */
+    if (q->beg.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "nil can't be coerced into Integer");
+    q->started = TRUE;
+  }
+  if (q->flt) {
+    if (!((sp_float)q->index < q->fn)) return SP_ENUM_RUN_DONE;
+    *out = sp_box_float(sp_float_step_at(q->fbeg, q->fend, q->fstep, q->index));
+    q->index++;
+    return SP_ENUM_RUN_YIELD;
+  }
+  if (q->end.tag != SP_TAG_NIL) {
+    int down = sp_aseq_cmp(q->step, sp_box_int(0)) < 0, at = sp_aseq_cmp(q->cur, q->end);
+    if (down ? (q->excl ? at <= 0 : at < 0) : (q->excl ? at >= 0 : at > 0)) return SP_ENUM_RUN_DONE;
+  }
+  *out = q->cur;
+  sp_RbVal next = sp_aseq_add(q->cur, q->step);
+  sp_gc_wb(q);
+  q->cur = next;
+  return SP_ENUM_RUN_YIELD;
+}
+
+static sp_ArithSeq *sp_aseq_of(sp_Enumerator *e, const char *m) {
+  if (!e) sp_nil_recv(m);
+  if (!e->is_aseq) sp_raise_poly_nomethod(m, sp_box_obj(e, SP_BUILTIN_ENUMERATOR));
+  return (sp_ArithSeq *)e->gen_cap;
+}
+
+/* CRuby's Integer#div of two reals: the quotient floored, an Integer */
+static sp_RbVal sp_aseq_idiv(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) {
+    sp_float d = floor(sp_poly_to_f(a) / sp_poly_to_f(b));
+    if (isnan(d) || isinf(d)) sp_raise_cls("FloatDomainError", isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
+    return sp_box_int((sp_int)d);
+  }
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT && b.v.i != -1) {
+    sp_int n = a.v.i / b.v.i;
+    if ((a.v.i % b.v.i != 0) && ((a.v.i < 0) != (b.v.i < 0))) n--;
+    return sp_box_int(n);
+  }
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_Bigint *x = sp_aseq_big(a); SP_GC_ROOT(x);
+  return sp_box_bigint(sp_bigint_div(x, sp_aseq_big(b)));
+}
+
+/* CRuby's arith_seq_last and arith_seq_size share this: the count of steps
+   from the begin to the last value (negative: no value at all), that last
+   value, and the count of values. 0 when the sequence is empty. */
+static int sp_aseq_span(sp_ArithSeq *q, sp_RbVal *last, sp_RbVal *len) {
+  SP_GC_ROOT(q);
+  /* (a beginless Range has no value to count from) */
+  if (q->beg.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "nil can't be coerced into Integer");
+  sp_RbVal diff = q->flt ? sp_box_float(sp_poly_to_f(q->end) - sp_poly_to_f(q->beg)) : sp_aseq_sub(q->end, q->beg);
+  SP_GC_ROOT_RBVAL(diff);
+  sp_RbVal n1 = sp_aseq_idiv(diff, q->step); SP_GC_ROOT_RBVAL(n1);
+  if (sp_aseq_cmp(n1, sp_box_int(0)) < 0) return 0;
+  sp_RbVal l = q->flt ? sp_box_float(sp_poly_to_f(q->beg) + sp_poly_to_f(q->step) * sp_poly_to_f(n1))
+                      : sp_aseq_add(q->beg, sp_aseq_mul(q->step, n1));
+  SP_GC_ROOT_RBVAL(l);
+  int adjusted = q->excl && sp_aseq_cmp(l, q->end) == 0;
+  if (adjusted) l = q->flt ? sp_box_float(sp_poly_to_f(l) - sp_poly_to_f(q->step)) : sp_aseq_sub(l, q->step);
+  *last = l;
+  *len = adjusted ? n1 : sp_aseq_add(n1, sp_box_int(1));
+  return 1;
+}
+
+static sp_RbVal sp_aseq_size_of(sp_ArithSeq *q) {
+  if (q->flt) {
+    if (isinf(q->fn) || isnan(q->fn)) return sp_box_float(q->fn);
+    return sp_box_int((sp_int)q->fn);
+  }
+  if (q->end.tag == SP_TAG_NIL) return sp_box_float(INFINITY);
+  sp_RbVal last = sp_box_nil(), len = sp_box_int(0);
+  if (!sp_aseq_span(q, &last, &len)) return sp_box_int(0);
+  return len;
+}
+
+sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(a0); SP_GC_ROOT_RBVAL(a1);
+  sp_ArithSeq *q = (sp_ArithSeq *)sp_gc_alloc(sizeof *q, NULL, sp_aseq_scan);
+  SP_GC_ROOT(q);
+  q->direct.fresh = sp_aseq_fresh; q->direct.pull = sp_aseq_pull; q->direct.last = sp_box_nil();
+  q->recv = recv; q->a0 = a0; q->a1 = a1; q->form = form; q->cur = sp_box_nil();
+  if (form & SP_ASEQ_RANGE) {
+    q->beg = sp_poly_range_begin_v(recv);
+    q->end = sp_poly_range_end_v(recv);
+    q->excl = sp_poly_range_exclude_end_p(recv);
+    q->step = (form & SP_ASEQ_NPOS) ? a0 : sp_box_int(1);
+  }
+  else {
+    q->beg = recv; q->end = a0; q->excl = FALSE;
+    q->step = a1.tag == SP_TAG_NIL ? sp_box_int(1) : a1;
+  }
+  /* the walk is over numbers: the callers hand it nothing else (a number or
+     an Integer or Float Range, stepped by numbers) */
+  if (!(sp_aseq_real_p(q->beg) || ((form & SP_ASEQ_RANGE) && q->beg.tag == SP_TAG_NIL)) ||
+      !(sp_aseq_real_p(q->end) || q->end.tag == SP_TAG_NIL) || !sp_aseq_real_p(q->step))
+    sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Integer",
+                 sp_poly_class_name(!sp_aseq_real_p(q->step) ? q->step : sp_aseq_real_p(q->beg) ? q->end : q->beg)));
+  if ((q->step.tag == SP_TAG_INT && q->step.v.i == 0) || (q->step.tag == SP_TAG_FLT && q->step.v.f == 0.0))
+    sp_raise_cls("ArgumentError", "step can't be 0");
+  q->flt = q->beg.tag == SP_TAG_FLT || q->end.tag == SP_TAG_FLT || q->step.tag == SP_TAG_FLT;
+  if (q->flt && q->beg.tag != SP_TAG_NIL) {
+    q->fbeg = sp_poly_to_f(q->beg);
+    q->fstep = sp_poly_to_f(q->step);
+    q->fend = q->end.tag == SP_TAG_NIL ? (q->fstep < 0 ? -INFINITY : INFINITY) : sp_poly_to_f(q->end);
+    q->fn = sp_float_step_size(q->fbeg, q->fend, q->fstep, q->excl);
+  }
+  sp_RbVal size = q->beg.tag == SP_TAG_NIL ? sp_box_nil() : sp_aseq_size_of(q);
+  sp_Enumerator *e = sp_Enumerator_new_direct(&q->direct, size);
+  e->is_aseq = TRUE;
+  e->has_src = TRUE;
+  e->meth = (form & SP_ASEQ_PCT) ? SPL("%") : SPL("step");
+  return e;
+}
+
+int sp_aseq_boxed_step(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form, sp_RbVal *out) {
+  int npos = form & SP_ASEQ_NPOS, kw = form & (SP_ASEQ_KW_TO | SP_ASEQ_KW_BY);
+  if (recv.tag == SP_TAG_INT || recv.tag == SP_TAG_FLT || recv.tag == SP_TAG_BIGINT) {
+    if ((form & SP_ASEQ_PCT) || !(sp_aseq_real_p(a0) || a0.tag == SP_TAG_NIL) ||
+        !(sp_aseq_real_p(a1) || a1.tag == SP_TAG_NIL)) return 0;
+  }
+  else if (recv.tag == SP_TAG_OBJ && recv.v.p && (recv.cls_id == SP_BUILTIN_RANGE || recv.cls_id == SP_BUILTIN_FLOAT_RANGE)) {
+    if (npos != 1 || kw || !sp_aseq_real_p(a0)) return 0;
+    form |= SP_ASEQ_RANGE;
+  }
+  else return 0;
+  *out = sp_box_obj(sp_aseq_new(recv, a0, a1, form), SP_BUILTIN_ENUMERATOR);
+  return 1;
+}
+
+sp_RbVal sp_aseq_begin(sp_Enumerator *e) { return sp_aseq_of(e, "begin")->beg; }
+sp_RbVal sp_aseq_end(sp_Enumerator *e) { return sp_aseq_of(e, "end")->end; }
+sp_RbVal sp_aseq_step(sp_Enumerator *e) { return sp_aseq_of(e, "step")->step; }
+sp_bool sp_aseq_exclude_end(sp_Enumerator *e) { return sp_aseq_of(e, "exclude_end?")->excl; }
+
+/* CRuby's arith_seq_first without a count: the begin as written, or nil
+   where an inclusive end lies behind it */
+sp_RbVal sp_aseq_first(sp_Enumerator *e) {
+  sp_ArithSeq *q = sp_aseq_of(e, "first");
+  if (!q->excl && q->end.tag != SP_TAG_NIL && q->beg.tag != SP_TAG_NIL) {
+    int at = sp_aseq_cmp(q->beg, q->end);
+    if (sp_aseq_cmp(q->step, sp_box_int(0)) < 0 ? at < 0 : at > 0) return sp_box_nil();
+  }
+  return q->beg;
+}
+
+sp_RbVal sp_aseq_last(sp_Enumerator *e) {
+  sp_ArithSeq *q = sp_aseq_of(e, "last");
+  if (q->end.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the last element of endless arithmetic sequence");
+  sp_RbVal last = sp_box_nil(), len = sp_box_int(0);
+  if (!sp_aseq_span(q, &last, &len)) return sp_box_nil();
+  return last;
+}
+
+sp_PolyArray *sp_aseq_last_n(sp_Enumerator *e, sp_RbVal n) {
+  sp_ArithSeq *q = sp_aseq_of(e, "last");
+  SP_GC_ROOT(q);
+  if (q->end.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the last element of endless arithmetic sequence");
+  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
+  sp_RbVal last = sp_box_nil(), len = sp_box_int(0);
+  SP_GC_ROOT_RBVAL(last); SP_GC_ROOT_RBVAL(len);
+  if (!sp_aseq_span(q, &last, &len)) return a;
+  sp_RbVal want = sp_box_int(sp_poly_arg_int_chk(n));
+  if (sp_aseq_cmp(want, len) > 0) want = len;
+  sp_int nv = sp_poly_arg_int_chk(want);
+  if (nv < 0) sp_raise_cls("ArgumentError", "negative array size");
+  if (q->flt) {
+    sp_float fl = sp_poly_to_f(last), fs = sp_poly_to_f(q->step), fb = fl - fs * (sp_float)nv;
+    for (; nv > 0; nv--) { fb += fs; sp_PolyArray_push(a, sp_box_float(fb)); }
+    return a;
+  }
+  sp_RbVal b = sp_aseq_sub(last, sp_aseq_mul(q->step, sp_box_int(nv))); SP_GC_ROOT_RBVAL(b);
+  for (; nv > 0; nv--) {
+    b = sp_aseq_add(b, q->step);
+    sp_PolyArray_push(a, b);
+  }
+  return a;
+}
+
+sp_bool sp_aseq_eq(sp_Enumerator *a, sp_Enumerator *b) {
+  if (a == b) return TRUE;
+  if (!a || !b || !a->is_aseq || !b->is_aseq) return FALSE;
+  sp_ArithSeq *x = (sp_ArithSeq *)a->gen_cap, *y = (sp_ArithSeq *)b->gen_cap;
+  return sp_poly_eq(x->beg, y->beg) && sp_poly_eq(x->end, y->end) && sp_poly_eq(x->step, y->step) &&
+         x->excl == y->excl;
+}
+
+sp_int sp_aseq_hash(sp_Enumerator *e) {
+  if (!e || !e->is_aseq) return (sp_int)(uintptr_t)e;
+  sp_ArithSeq *q = (sp_ArithSeq *)e->gen_cap;
+  uint64_t h = (uint64_t)q->excl + 0x9e3779b97f4a7c15ULL;
+  sp_RbVal part[3] = { q->beg, q->end, q->step };
+  for (int i = 0; i < 3; i++) {
+    /* 1 == 1.0, so the two hash alike: a Float that is a whole number hashes as it */
+    sp_RbVal v = part[i];
+    if (v.tag == SP_TAG_FLT && v.v.f == floor(v.v.f) && fabs(v.v.f) < 9.0e18) v = sp_box_int((sp_int)v.v.f);
+    h = (h ^ (uint64_t)sp_rbval_hash_key(v)) * 0x100000001b3ULL;
+  }
+  return (sp_int)(h >> 1);
+}
+
+const char *sp_aseq_inspect(sp_Enumerator *e) {
+  sp_ArithSeq *q = sp_aseq_of(e, "inspect");
+  SP_GC_ROOT(q);
+  const char *r = sp_poly_inspect(q->recv); SP_GC_ROOT_STR(r);
+  const char *args = SPL(""); SP_GC_ROOT_STR(args);
+  int n = 0, npos = q->form & SP_ASEQ_NPOS;
+  sp_RbVal pos[2] = { q->a0, q->a1 };
+  for (int i = 0; i < npos; i++)
+    args = sp_sprintf("%s%s%s", args, n++ ? ", " : "", sp_poly_inspect(pos[i]));
+  for (int k = 0; k < 2; k++) {
+    int by = (k == 0) == ((q->form & SP_ASEQ_BY_1ST) != 0);
+    if (!(q->form & (by ? SP_ASEQ_KW_BY : SP_ASEQ_KW_TO))) continue;
+    args = sp_sprintf("%s%s%s: %s", args, n++ ? ", " : "", by ? "by" : "to", sp_poly_inspect(by ? q->a1 : q->a0));
+  }
+  const char *m = (q->form & SP_ASEQ_PCT) ? "%" : "step";
+  if (q->form & SP_ASEQ_RANGE)
+    return n ? sp_sprintf("((%s).%s(%s))", r, m, args) : sp_sprintf("((%s).%s)", r, m);
+  return n ? sp_sprintf("(%s.%s(%s))", r, m, args) : sp_sprintf("(%s.%s)", r, m);
 }
 
 void sp_proc_call_spread_wide(sp_Proc *p, sp_Proc *blk, sp_RbVal arr, sp_int n, int kwpos) {
@@ -5757,6 +6078,7 @@ static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
 }
 
 static sp_bool sp_eql_strict_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
+  if (sp_aseq_boxed_p(a) && sp_aseq_boxed_p(b)) return sp_aseq_eq((sp_Enumerator *)a.v.p, (sp_Enumerator *)b.v.p);
   /* Only a String comparison reads the argument's bytes. A program's eql?
      receives the original box and may retain it. */
   if (sp_rbval_is_string(a)) {
@@ -10472,6 +10794,7 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
 }
 
 sp_RbVal sp_poly_last(sp_RbVal v) {
+  if (sp_aseq_boxed_p(v)) return sp_aseq_last((sp_Enumerator *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_last((*(sp_FloatRange *)v.v.p));
   sp_poly_ary_chk(v, "last", 1);
   /* Range#last is the end, exclusivity untouched: (1...5).last is 5. A
@@ -11198,6 +11521,7 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
 const char *sp_enum_inspect(sp_Enumerator *e) {
   if (!e) return SPL("nil");
   SP_GC_ROOT(e);   /* the source's inspect allocates; e->meth is read after it */
+  if (e->is_aseq) return sp_aseq_inspect(e);
   /* a generator Enumerator whose creator recorded its receiver (a String
      Range's step with a Float stride, an endless String Range's each) prints
      that receiver */
@@ -11352,23 +11676,12 @@ const char *sp_poly_pack(sp_RbVal recv, const char *fmt) {
 sp_Enumerator *sp_poly_step_noarg(sp_RbVal v)
 {
   SP_GC_ROOT_RBVAL(v);
-  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT) return sp_range_endless_step(v, sp_box_int(1));
-  if (sp_poly_range_is_endless(v)) return (sp_Enumerator *)sp_poly_range_endless_step(v, sp_box_int(1)).v.p;
-  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_RANGE) {
-    sp_Range r = *(sp_Range *)v.v.p;
-    /* a beginless one's walk would start from nil: CRuby's TypeError, raised
-       here rather than when the Enumerator is first read */
-    if (r.nobeg) sp_raise_cls("TypeError", "nil can't be coerced into Integer");
-    sp_range_int_only(r, "Range#step");
-    sp_IntArray *a = sp_IntArray_from_range_step(r.first, r.last, 1, r.excl);
-    return sp_Enumerator_new_from(sp_box_obj(a, SP_BUILTIN_INT_ARRAY));
-  }
-  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_FLOAT_RANGE) {
-    sp_FloatRange r = *(sp_FloatRange *)v.v.p;
-    if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("TypeError", "no implicit conversion to float from nil");
-    sp_FloatArray *a = sp_FloatArray_from_step(r.first, r.last, 1.0, r.excl);
-    return sp_Enumerator_new_from(sp_box_obj(a, SP_BUILTIN_FLT_ARRAY));
-  }
+  /* a number's endless walk and an Integer or Float Range's members by 1:
+     the arithmetic sequence, as the typed call answers it */
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT || v.tag == SP_TAG_BIGINT)
+    return sp_aseq_new(v, sp_box_nil(), sp_box_nil(), 0);
+  if (v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE))
+    return sp_aseq_new(v, sp_box_nil(), sp_box_nil(), SP_ASEQ_RANGE);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE) return sp_srange_stepped_enum(v, 1, SPL("step"), 0);
   sp_raise_nomethod(sp_nomethod_msg_args("step", v, 0, (sp_RbVal[]){sp_box_nil()}));
   return NULL;
@@ -11518,22 +11831,9 @@ sp_RbVal sp_poly_range_pct(sp_RbVal a, sp_RbVal b) {
   if (b.tag != SP_TAG_INT && b.tag != SP_TAG_FLT)
     sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Integer",
                  b.tag == SP_TAG_NIL ? "nil" : b.tag == SP_TAG_BOOL ? (b.v.b ? "true" : "false") : sp_poly_class_name(b)));
-  if (a.cls_id == SP_BUILTIN_RANGE) {
-    sp_Range r = *(sp_Range *)a.v.p;
-    /* an endless one is walked as it is read */
-    if (!r.fe && r.noend && r.nobeg == 0)
-      return sp_range_endless_step_v(sp_box_int(r.first), b);
-    if (b.tag == SP_TAG_INT) {
-      sp_range_int_only(r, "Range#step");
-      return sp_box_nullable_obj((void *)sp_IntArray_from_range_step(r.first, r.last, b.v.i, r.excl), SP_BUILTIN_INT_ARRAY);
-    }
-    return sp_box_nullable_obj((void *)sp_FloatArray_from_step((sp_float)r.first, sp_range_end_num(r), b.v.f,
-                                                              sp_range_excl_end(r)), SP_BUILTIN_FLT_ARRAY);
-  }
-  sp_FloatRange f = *(sp_FloatRange *)a.v.p;
-  if ((f.omitted & SP_FRANGE_NO_END) && !(f.omitted & SP_FRANGE_NO_BEGIN))
-    return sp_range_endless_step_v(sp_box_float(f.first), b);
-  return sp_box_nullable_obj((void *)sp_FloatArray_from_step(f.first, f.last, sp_poly_to_f(b), f.excl), SP_BUILTIN_FLT_ARRAY);
+  /* `range % n` on a boxed Integer or Float Range: the arithmetic sequence,
+     as the typed call answers it, walked as it is read */
+  return sp_box_obj(sp_aseq_new(a, b, sp_box_nil(), SP_ASEQ_RANGE | SP_ASEQ_PCT | 1), SP_BUILTIN_ENUMERATOR);
 }
 
 sp_RbVal sp_int_round_digits_v(int op, sp_int v, sp_int nd) {

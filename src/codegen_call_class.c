@@ -690,7 +690,8 @@ static int builtin_ancestor_holders(Compiler *c, int k, const char *qm, const ch
     { "String", NULL, "Comparable" }, { "Symbol", NULL, "Comparable" }, { "Time", NULL, "Comparable" },
     { "Array", NULL, "Enumerable" }, { "Hash", NULL, "Enumerable" }, { "Range", NULL, "Enumerable" },
     { "Set", NULL, "Enumerable" }, { "Enumerator", NULL, "Enumerable" },
-    { "Enumerator::Chain", "Enumerator", "Enumerable" }, { "Enumerator::Product", "Enumerator", "Enumerable" } };
+    { "Enumerator::Chain", "Enumerator", "Enumerable" }, { "Enumerator::Product", "Enumerator", "Enumerable" },
+    { "Enumerator::ArithmeticSequence", "Enumerator", "Enumerable" } };
   const char *kn = c->classes[k].name;
   int n = 0;
   if (!kn || !c->classes[k].is_builtin_const || c->classes[k].enclosing_class >= 0) return 0;
@@ -5379,7 +5380,8 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
     case TY_FIBER: cn = "Fiber"; break;
     case TY_ENUMERATOR: {
       /* a chain built by Enumerable#chain / Enumerator#+ reports as
-         Enumerator::Chain, and a product Enumerator::Product; every other
+         Enumerator::Chain, a product Enumerator::Product, and a blockless
+         step Enumerator::ArithmeticSequence; every other
          enumerator is an Enumerator (#2545). The slot holds NULL for nil, as
          `v&.each` answers for a nil `v`: that is a NilClass, as a MatchData
          slot's no-match is. */
@@ -5388,6 +5390,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, "; !_t%d ? ", te); emit_builtin_class_value(c, "NilClass", b);
       buf_printf(b, " : _t%d->is_chain ? ", te); emit_builtin_class_value(c, "Enumerator::Chain", b);
       buf_printf(b, " : _t%d->is_product ? ", te); emit_builtin_class_value(c, "Enumerator::Product", b);
+      buf_printf(b, " : _t%d->is_aseq ? ", te); emit_builtin_class_value(c, "Enumerator::ArithmeticSequence", b);
       buf_puts(b, " : "); emit_builtin_class_value(c, "Enumerator", b); buf_puts(b, "; })");
       return 1;
     }

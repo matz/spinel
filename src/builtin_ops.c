@@ -1528,9 +1528,11 @@ static const BuiltinOp bop_rows[] = {
   { TY_ENUMERATOR, "frozen?",         0, 127, BF_ANY,      TY_BOOL,        BOPE_NONE },
   { TY_ENUMERATOR, "equal?",          1,   1, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) == ($e0))", BOP_K(TY_ENUMERATOR) },
   { TY_ENUMERATOR, "equal?",          1,   1, BF_ANY,      TY_BOOL,        BOPE_NONE },
-  { TY_ENUMERATOR, "eql?",            1,   1, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) == ($e0))", BOP_K(TY_ENUMERATOR) },
+  { TY_ENUMERATOR, "eql?",            1,   1, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "({ sp_Enumerator *_t$t = $r; sp_aseq_eq(_t$t, $e0); })", BOP_K(TY_ENUMERATOR) },
   { TY_ENUMERATOR, "eql?",            1,   1, BF_ANY,      TY_BOOL,        BOPE_NONE },
-  { TY_ENUMERATOR, "==",              1,   1, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "(($r) == ($e0))", BOP_K(TY_ENUMERATOR) },
+  /* (two arithmetic sequences are equal by their begin, end, step and
+     exclude_end?; any other Enumerator only to itself: sp_aseq_eq) */
+  { TY_ENUMERATOR, "==",              1,   1, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "({ sp_Enumerator *_t$t = $r; sp_aseq_eq(_t$t, $e0); })", BOP_K(TY_ENUMERATOR) },
   { TY_ENUMERATOR, "==",              1,   1, BF_ANY,      TY_BOOL,        BOPE_NONE },
   { TY_ENUMERATOR, "freeze",          0,   0, BF_ANY,      TY_ENUMERATOR,  BOPE_TEMPLATE, "({ sp_Enumerator *_t$t = $r; _t$t->frozen = TRUE; _t$t; })", 0 },
   { TY_ENUMERATOR, "freeze",          0, 127, BF_ANY,      TY_ENUMERATOR,  BOPE_NONE },
@@ -1558,6 +1560,15 @@ static const BuiltinOp bop_rows[] = {
   { TY_ENUMERATOR, "dup",             0,   0, BF_ANY,      BOPR_SELF,      BOPE_TEMPLATE, "sp_Enumerator_dup_unfrozen($r)", 0 },
   { TY_ENUMERATOR, "clone",           0,   0, BF_ANY,      BOPR_SELF,      BOPE_TEMPLATE, "sp_Enumerator_dup($r)", 0, 0, BOPF_KEYWORDS },
   { TY_ENUMERATOR, "inspect",         0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_enum_inspect($r)" },
+  /* Enumerator::ArithmeticSequence's own (a blockless step, sp_aseq_new):
+     any other Enumerator raises NoMethodError, as it has none of them */
+  { TY_ENUMERATOR, "begin",           0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_aseq_begin($r)", 0 },
+  { TY_ENUMERATOR, "end",             0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_aseq_end($r)", 0 },
+  { TY_ENUMERATOR, "step",            0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_aseq_step($r)", 0 },
+  { TY_ENUMERATOR, "exclude_end?",    0,   0, BF_ANY,      TY_BOOL,        BOPE_TEMPLATE, "sp_aseq_exclude_end($r)", 0 },
+  { TY_ENUMERATOR, "last",            0,   0, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "sp_aseq_last($r)", 0 },
+  { TY_ENUMERATOR, "last",            1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_TEMPLATE, "({ sp_Enumerator *_t$t = $r; SP_GC_ROOT(_t$t); sp_aseq_last_n(_t$t, $b0); })" },
+  { TY_ENUMERATOR, "hash",            0,   0, BF_ANY,      TY_INT,         BOPE_TEMPLATE, "sp_aseq_hash($r)", 0 },
   { TY_ENUMERATOR, "to_s",            0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_enum_inspect($r)" },
 
   /* Time: the result kinds of the calls whose arms render more than the

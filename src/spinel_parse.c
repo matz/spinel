@@ -5397,6 +5397,8 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
     case PM_DEF_NODE: {
       pm_constant_id_t was = w->def;
       w->def = ((const pm_def_node_t *)n)->name;
+      /* Kernel#fork calls Process._fork even when an override omits super. */
+      if (sp_pm_name_is(w->p, w->def, "_fork")) sp_names_const(w, "m:", w->def);
       pm_visit_child_nodes(n, sp_names_visit, w);
       w->def = was;
       return false;

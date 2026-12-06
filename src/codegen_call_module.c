@@ -1560,6 +1560,12 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
 
   /* Process module methods */
   if (rcore == CORE_PROCESS) {
+    if (sp_streq(name, "__sp_fork_pid") && argc == 0) { buf_puts(b, "((sp_int)sp_kernel_fork_pid())"); return 1; }
+    if (sp_streq(name, "__sp_fork_result") && argc == 2) {
+      buf_puts(b, "sp_kernel_fork_result("); emit_boxed(c, argv[0], b);
+      buf_puts(b, ", "); emit_expr(c, argv[1], b); buf_puts(b, ")");
+      return 1;
+    }
     if (sp_streq(name, "pid") && argc == 0) { buf_puts(b, "((sp_int)getpid())"); return 1; }
     if (sp_streq(name, "times") && argc == 0) { buf_puts(b, "sp_process_times()"); return 1; }
     if (sp_streq(name, "ppid") && argc == 0) { buf_puts(b, "sp_process_ppid()"); return 1; }

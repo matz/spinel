@@ -14767,6 +14767,39 @@ static int pin_arg_position_hash_new(Compiler *c) {
    the same name shadows it; a bare call needs at least one argument (the Math
    functions are all n-ary), so a receiverless niladic call is never touched. */
 
+/* Once user overrides have their own dispatch arms, lower Kernel's fork
+   to the Ruby dispatcher. Explicit Kernel calls and the fallback of a
+   subclass split are both marked kernel_recv. */
+static int desugar_fork_hook(Compiler *c) {
+  int process_class = comp_builtin_class_named(c, "Process");
+  if (process_class < 0) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!is_fork_name(nt_str(nt, id, "name")) || tf_call_argc(nt, id) != 0 || nt_int(nt, id, "rt_probe", 0)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) {
+      if (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
+      if (!nt_int(nt, id, "kernel_recv", 0) && cplan_kernel_owned_in_tree(c, id)) continue;
+    } else {
+      if (!nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+      const char *owner = key_name(c, recv);
+      if (!owner || !(sp_streq(owner, "Process") || sp_streq(owner, "Kernel")) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    }
+    if (call_target(c, id, process_class, "__sp_kernel_fork", CT_CMETHOD, NULL) < 0) continue;
+    int process = nt_new_node(nt, "ConstantPathNode");
+    nt_node_set_str(nt, process, "name", "Process");
+    nt_node_set_ref(nt, id, "receiver", process);
+    nt_node_set_str(nt, id, "name", "__sp_kernel_fork");
+    nt_set_vcall(nt, id, 0);
+    nt_clear_builtin_call(nt, id);
+    nt_node_set_int(nt, id, "kernel_recv", 0);
+    nt_set_ignore_visibility(nt, id, 1);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* `Kernel.puts x` / `Kernel.exit(1)` / `Kernel.format(...)`: Kernel's module
    functions are callable with the module as an explicit receiver, and mean
    exactly what the bare call means. Nothing served that receiver, so every one
@@ -46425,6 +46458,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_missing_method_calls", desugar_missing_method_calls(c));   /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
     ch |= AN_PASS("desugar_missing_cvalue_calls", desugar_missing_cvalue_calls(c));   /* v.m(a) on Class values none answers, one with a class-side hook -> v.method_missing(:m, a) */
     ch |= AN_PASS("desugar_bare_kernel_split", desugar_bare_kernel_split(c));       /* format(a) only subclasses define -> (self.is_a?(D) ? self.format(a) : format(a)) */
+    ch |= AN_PASS("desugar_fork_hook", desugar_fork_hook(c));
     ch |= AN_PASS("desugar_dynamic_send", desugar_dynamic_send(c));             /* recv.send(var, a) -> static name dispatch */
     ch |= AN_PASS("desugar_dynamic_method", desugar_dynamic_method(c));
     ch |= AN_PASS("mark_kept_blocks", an_mark_kept_blocks(c));               /* a block its typed target keeps */

@@ -5640,6 +5640,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         CM0(CORE_WARNING, "[]", TY_BOOL), CM0(CORE_WARNING, "[]=", TY_POLY), CM0(CORE_WARNING, "warn", TY_NIL),
         { CORE_WARNING, "categories", 0, 0, 0, TY_POLY_ARRAY },
         /* Process */
+        { CORE_PROCESS, "__sp_fork_pid", 0, 0, 0, TY_INT },
+        { CORE_PROCESS, "__sp_fork_result", 2, 2, 0, TY_POLY },
         { CORE_PROCESS, "times", 0, 0, 0, TY_TMS },
         CM0(CORE_PROCESS, "pid", TY_INT), CM0(CORE_PROCESS, "ppid", TY_INT), CM0(CORE_PROCESS, "uid", TY_INT),
         CM0(CORE_PROCESS, "gid", TY_INT), CM0(CORE_PROCESS, "euid", TY_INT), CM0(CORE_PROCESS, "egid", TY_INT),

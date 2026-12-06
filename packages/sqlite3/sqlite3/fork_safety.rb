@@ -15,7 +15,7 @@ module SQLite3
       end
     end
 
-    @databases = []
+    @databases = {}
     @mutex = Mutex.new
     @suppress = false
 
@@ -26,13 +26,23 @@ module SQLite3
 
       def track(database) # :nodoc:
         @mutex.synchronize do
-          @databases << WeakRef.new(database)
+          @databases[database.__id__] = WeakRef.new(database)
+        end
+      end
+
+      def untrack(database) # :nodoc:
+        @mutex.synchronize do
+          @databases.delete(database.__id__)
         end
       end
 
       def discard # :nodoc:
         warned = @suppress
-        @databases.each do |db|
+        # In the child, close the inherited connections against a fresh tracker.
+        databases = @databases
+        @databases = {}
+        @mutex = Mutex.new
+        databases.each_value do |db|
           next unless db.weakref_alive?
 
           begin
@@ -52,7 +62,6 @@ module SQLite3
             # GC may run while this method is executing, and that's OK
           end
         end
-        @databases.clear
       end
 
       # Call to suppress the fork-related warnings.

@@ -3694,6 +3694,8 @@ void emit_node_or_tmp(Compiler *c, int node, int tmp, Buf *b);
 /* the key of a hash store, as the kind's set takes it (codegen_stmt.c) */
 void emit_hash_store_key(Compiler *c, int key, TyKind rt, Buf *b);
 int hash_store_hold_boxed_key(Compiler *c, TyKind rt, int key, int value);
+int hash_key_removed_cvar(Compiler *c, int key);
+int hash_store_must_hold(Compiler *c, TyKind rt, int recv, int key, int value);
 int box_copies_struct(Compiler *c, int node);   /* boxing node copies a Rational, Complex or Range into a new cell */
 int hash_key_box_beside_alloc(Compiler *c, TyKind kt, int key, int value);
 TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b);

@@ -23041,6 +23041,22 @@ int hash_store_hold_boxed_key(Compiler *c, TyKind rt, int key, int value) {
          hash_key_box_beside_alloc(c, ty_hash_key(rt), key, value);
 }
 
+int hash_key_removed_cvar(Compiler *c, int key) {
+  int ku = nt_paren_single(c->nt, key);
+  return ku >= 0 && nt_kind(c->nt, ku) == NK_ClassVariableReadNode &&
+         cvar_removed_somewhere(c, nt_str(c->nt, ku, "name"));
+}
+
+/* Whether a Hash#[]= / Hash#store must stage receiver and key ahead of value
+   (allocation, receiver rebinding, removed class-variable key ordering, or a
+   boxed String key beside code). */
+int hash_store_must_hold(Compiler *c, TyKind rt, int recv, int key, int value) {
+  return subtree_may_allocate(c, recv) || subtree_may_allocate(c, key) ||
+         read_rebound_by(c, recv, value) ||
+         (hash_key_removed_cvar(c, key) && order_runs_code(c, value)) ||
+         hash_store_hold_boxed_key(c, rt, key, value);
+}
+
 /* A String key is an object until insertion. Keep it rooted through the
    value operand and let the store take the bytes it has then. */
 TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b) {
@@ -24206,8 +24222,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
          receiver and key are both reads or plain literals can keep the
          bare call when the value cannot invalidate the key's byte view. */
       emit_indent(b, indent);
-      if (subtree_may_allocate(c, recv) || subtree_may_allocate(c, argv[0]) ||
-          hash_store_hold_boxed_key(c, rt, argv[0], argv[1])) {
+      if (hash_store_must_hold(c, rt, recv, argv[0], argv[1])) {
         int tr = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
         buf_printf(b, "{ %s _t%d = ", c_type_name(rt), tr); emit_expr(c, recv, b); buf_puts(b, "; ");
         if (subtree_may_allocate(c, recv) || subtree_has_side_effect(c, argv[0]) || subtree_has_side_effect(c, argv[1])) { emit_gc_root_tmp(c, rt, tr, b); buf_puts(b, " "); }

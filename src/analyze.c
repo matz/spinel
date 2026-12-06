@@ -37961,9 +37961,13 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   /* (the method's own `&block` handed to each arm: nil where the method's
      caller gave none, and the arm is then the blockless call, as CRuby
      makes it, `h.first(&nil)` being `h.first`; not a runtime-name send's
-     arm, `__send__(m, *a, &b)`, whose arms of either form did not agree
-     on one C type in its proc form) */
-  int own_blk = fwd_blk && !vob && !odyn && !nt_int(nt, id, "dyn_arm", 0) && an_call_blk_is_own_param(c, id);
+     arm of a listed reader, `__send__(m, *a, &b)`, whose arms of either
+     form did not agree on one C type in its proc form. An arm whose counts
+     are CRuby's tables' is tested so too: `public_send(*args, &block)`
+     reaching chars with no block is the blockless chars, the Array, where
+     the block's form found no route on a boxed receiver) */
+  int own_blk = !vob && an_call_blk_is_own_param(c, id) &&
+                (odyn ? !fwd_blk : fwd_blk && !nt_int(nt, id, "dyn_arm", 0));
   if (blk >= 0 && subst) lo = 1;
   /* insert(i, *objs) spreads at run time (emit_array_splat_mutator) */
   if (sp_streq(cnm, "insert") && sp_at > 0) return 0;

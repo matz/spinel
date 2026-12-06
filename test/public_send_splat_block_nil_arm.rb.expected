@@ -1,0 +1,27 @@
+["s"]
+[115]
+"a"
+"b"
+"ab"
+97
+98
+"ab"
+[115]
+1
+"S"
+2
+"1"
+"1000001"
+"1"
+"1"
+2
+"s"
+["s"]
+"a"
+"b"
+"ab"
+3
+[3]
+[4, 2]
+2
+undefined method 'chars' for an instance of Integer

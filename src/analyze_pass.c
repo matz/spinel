@@ -20525,10 +20525,13 @@ int desugar_class_eval_value(Compiler *c) {
        body in a `then` of its own first) */
     if (once_block_jump(nt, body, NK_NextNode, 0) >= 0 || once_block_jump(nt, body, NK_BreakNode, 0) >= 0 ||
         once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
-    /* (an ivar in the block is the class's own: a site's classes made at
-       run time would share the one set its accessors keep, so such a
-       block is left to the refusal) */
-    if (site >= 0 && an_subtree_has_ivar(nt, body, 0)) continue;
+    /* (an ivar left unrewritten at the block's own self is the receiver class's
+       own: refuse splicing it into a different class's method or a runtime site,
+       while allowing ivars inside nested self-rebinding blocks like `w.run { @x }`) */
+    int encl0 = c->nscope[id];
+    int same_cls_sg = encl0 >= 0 && encl0 < c->nscopes &&
+                      c->scopes[encl0].class_id == rci && c->scopes[encl0].is_cmethod;
+    if ((site >= 0 || !same_cls_sg) && cev_body_has_own_ivar(c, body)) continue;
 
     /* the block's params bind the exec args; collect their names */
     const char *pnames[8]; int pnodes[8], pvals[8]; int np = 0;

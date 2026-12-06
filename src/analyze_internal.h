@@ -1413,6 +1413,7 @@ int desugar_object_method_builtin_overrides(Compiler *c);
 int desugar_body_ivars(Compiler *c);
 int desugar_const_ivar_access(Compiler *c);
 int desugar_class_eval_ivars(Compiler *c);
+int cev_body_has_own_ivar(Compiler *c, int body);
 int desugar_builtin_ivars(Compiler *c);
 int desugar_send_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);

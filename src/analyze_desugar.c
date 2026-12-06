@@ -38573,6 +38573,51 @@ static void cbi_collect(Compiler *c, const NodeTable *nt, int node, int in_block
   }
 }
 
+/* Does a class_eval/module_eval block body still contain an unrewritten ivar
+   evaluated with the receiver class's own self? Stops at nested scope owners
+   and at blocks/procs handed to self-rebinding calls (instance_exec,
+   class_eval, block-forwarding helpers), matching desugar_class_eval_ivars. */
+static int cev_own_ivar_rec(const NodeTable *nt, int node, int no_procs,
+                            const CbiProcLocals *pl, int depth) {
+  if (node < 0) return 0;
+  if (depth > 200) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (nt_is_block_kind(k) && no_procs) return 0;
+  if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
+      k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableTargetNode)
+    return 1;
+  if (k == NK_CallNode && cev_self_changing_block(nt, node) != 0) {
+    if (cev_own_ivar_rec(nt, nt_ref(nt, node, "receiver"), no_procs, pl, depth + 1)) return 1;
+    if (cev_own_ivar_rec(nt, nt_ref(nt, node, "arguments"), 1, pl, depth + 1)) return 1;
+    int ba = nt_ref(nt, node, "block");
+    if (ba >= 0 && nt_kind(nt, ba) == NK_BlockArgumentNode &&
+        cev_own_ivar_rec(nt, ba, 1, pl, depth + 1))
+      return 1;
+    return 0;
+  }
+  if (k == NK_LocalVariableWriteNode && nt_str(nt, node, "name")) {
+    for (int q = 0; q < pl->n; q++)
+      if (sp_streq(pl->names[q], nt_str(nt, node, "name"))) { no_procs = 1; break; }
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (cev_own_ivar_rec(nt, _ch, no_procs, pl, depth + 1)) return 1; }
+  return 0;
+}
+
+int cev_body_has_own_ivar(Compiler *c, int body) {
+  const NodeTable *nt = c->nt;
+  if (body < 0) return 0;
+  CbiProcLocals pl = {0};
+  pl.cev = 1;
+  cbi_proc_locals(nt, body, &pl);
+  int has = cev_own_ivar_rec(nt, body, 0, &pl, 0);
+  free(pl.names);
+  free(pl.doubt);
+  return has;
+}
+
 /* ---- `C.instance_variable_set(:@x, v)` / `C.instance_variable_get(:@x)` ---
  *
  * A literal ivar name on a receiver that names a program class or module

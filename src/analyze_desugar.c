@@ -13041,6 +13041,45 @@ static int rto_undef_in_line(Compiler *c, int cid) {
    time is the shape it does not cover. Before this a user object raised
    NoMethodError for respond_to? itself and the receiverless form was
    refused. */
+/* Can a respond_to? the program defines answer call id, a respond_to? on
+   self (receiverless or `self.`)? Self is an instance of a class whose
+   chain has one: the enclosing class, a class below it, or for a module's
+   method a class whose instances answer the method's name; main where
+   Object's chain has one; a class object where the class or a class below
+   it has one on its class side. */
+/* Does the program give Object, Kernel or a module they include a respond_to?? Every object answers through it. */
+static int rto_object_side_answers(Compiler *c) {
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, -1 };
+  for (int u = 0; roots[u] >= 0; u++) {
+    int r = comp_core_class(c, roots[u]);
+    if (r >= 0 && call_target(c, -1, r, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+static int rto_user_answers_self(Compiler *c, int id, int any_user) {
+  if (!any_user) return 0;
+  Scope *es = comp_scope_of(c, id);
+  if (!es) return 1;
+  /* self is the class itself in a class method and in a class body: a class is an Object, so the instance chain of
+     Object answers, and so does a respond_to? the class, a superclass or a subclass (whose own it may be) defines on
+     the class side */
+  int body = self_class_body(c, id), cls = body >= 0 ? body : es->class_id;
+  if (body < 0 && (es->class_id < 0 || self_is_main(c, id))) return rto_object_side_answers(c);
+  if (es->is_cmethod || body >= 0) {
+    if (rto_object_side_answers(c)) return 1;
+    for (int k = 0; k < c->nclasses; k++)
+      if ((k == cls || is_descendant(c, k, cls) || is_descendant(c, cls, k)) &&
+          call_target(c, -1, k, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0) return 1;
+    return 0;
+  }
+  int module = comp_class_is_module(c, &c->classes[es->class_id]);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (call_target(c, -1, k, RESPOND_TO_NAME, CT_METHODS, NULL) < 0) continue;
+    if (k == es->class_id || is_descendant(c, k, es->class_id)) return 1;
+    if (module && es->name && call_target(c, -1, k, es->name, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 int desugar_dynamic_respond_to(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -13048,14 +13087,19 @@ int desugar_dynamic_respond_to(Compiler *c) {
   static const char *const calls_of[] = { "respond_to?", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   if (ncalls == 0) { free(calls); return 0; }
-  /* a user-defined respond_to? resolves normally; don't intercept */
-  for (int s = 0; s < c->nscopes; s++) { const char *sn = c->scopes[s].name;
-    if (sn && sp_streq(sn, "respond_to?")) { free(calls); return 0; } }
+  /* a user-defined respond_to? resolves normally on its own class's
+     instances, whose calls are left as written; the others lower (one
+     such definition used to leave every receiverless call in the program
+     unrouted) */
+  int any_user = 0;
+  for (int s = 0; s < c->nscopes && !any_user; s++) { const char *sn = c->scopes[s].name;
+    if (sn && sp_streq(sn, "respond_to?")) any_user = 1; }
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (rto_user_answers_self(c, id, any_user)) continue;
     if (!self_is_main(c, id)) {
       Scope *es = comp_scope_of(c, id);
       if (!es || es->class_id < 0 || es->is_cmethod || ie_class_of(c, id) != -1) continue;
@@ -13084,7 +13128,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (ac < 1 || !av) continue;
     NodeKind k0 = nt_kind(nt, av[0]);
     if (k0 == NK_SymbolNode || k0 == NK_StringNode || k0 == NK_SplatNode) continue;
-    if (!dsend_in_def_self(c, id)) continue;
+    if (!dsend_in_def_self(c, id) || rto_user_answers_self(c, id, any_user)) continue;
     nt_node_set_ref(nt, id, "receiver", -1);
     changed = 1;
   }
@@ -13097,7 +13141,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (nt_int(nt, id, "dyn_arm", 0)) continue;
     { int dn = 0; nt_arr(nt, id, "dyn_rto_arms", &dn); if (dn > 0) continue; }
     if (nt_ref(nt, id, "receiver") >= 0) continue;
-    if (!rto_runtime_name(nt, id)) continue;
+    if (!rto_runtime_name(nt, id) || rto_user_answers_self(c, id, any_user)) continue;
     any = 1;
   }
   if (!any) { free(calls); return changed; }
@@ -13120,7 +13164,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (args < 0) continue;
     int argc = 0; const int *argv = nt_arr(nt, args, "arguments", &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
-    if (!rto_runtime_name(nt, id)) continue;
+    if (!rto_runtime_name(nt, id) || rto_user_answers_self(c, id, any_user)) continue;
     int extra = argc == 2 ? argv[1] : -1;                    /* include_all */
     int base = nt->count;
     int *arms = (int *)malloc(sizeof(int) * (size_t)ncand);

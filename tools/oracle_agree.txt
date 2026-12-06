@@ -1,5 +1,5 @@
 # The spinel tests that Fluxpinel answers right, for make regress.
-# make oracle writes this file. spinel: 8cc6c9bc1f4c
+# make agree writes this file. spinel: 8cc6c9bc1f4c
 absolute_class_reopen_inside_module
 abstract_raise_override_return
 accessor_def_history_both_sides
@@ -2186,6 +2186,7 @@ comparable_equality_lookup
 comparable_nil_spaceship
 comparable_no_block_cmp
 comparable_object_reopened
+comparable_own_method_self_class
 comparable_prepend_reflection
 comparable_rational_operand
 comparable_reopen_bare_call
@@ -2824,6 +2825,7 @@ double_splat_kwargs
 drop_while_stops_asking
 dsend_class_value_new_recv
 dsend_recv_unsettled_join
+dsend_table_args
 dsend_table_attr
 dsend_table_builtin_reopen
 dsend_table_params
@@ -5652,6 +5654,7 @@ late_include_method_object
 late_include_super_block
 late_included_initialize_shadow_super
 late_interned_proc_param_symbols
+late_ivar_widen_keeps_bare_super_param
 late_ivar_widen_keeps_elem_built
 late_ivar_widen_keeps_elem_flow
 late_ivar_widen_keeps_global_store
@@ -8099,6 +8102,7 @@ range_beginless_each_no_param
 range_blockless_sort_by_enumerator
 range_box_temps_rooted
 range_boxed_bignum_bound
+range_boxed_endpoints
 range_boxed_int64_min_bound
 range_boxed_minmax
 range_boxed_open_inspect
@@ -10477,6 +10481,7 @@ time_strftime_long_format
 time_strftime_numeric_fields
 time_strftime_threads
 time_strftime_z_minimal
+time_strptime
 time_subsec_offset_family
 time_subsec_utc
 time_threaded_conversion

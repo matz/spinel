@@ -37,8 +37,10 @@
 # The output directory gets results.tsv, report.md and, for each test of an
 # interesting class, the outputs under cases/.
 #
-# --write-agree FILE writes the names of the tests that Fluxpinel answers
-# right (agree and known_fixed) after a run of the whole corpus.
+# --agree FILE runs the whole corpus under Fluxpinel only and writes to FILE
+# the names of the tests that give the CRuby answer. The answer of AOT has
+# no part in the list, so spinel compiles nothing and the run takes about a
+# minute.
 # --regress FILE runs only the tests that FILE names, under Fluxpinel only,
 # and fails when one of them no longer gives the CRuby answer. A change of
 # spinel can break Fluxpinel, and this run finds it in seconds.
@@ -56,10 +58,12 @@ OptionParser.new do |o|
   o.on("--out DIR") { |v| opts[:out] = File.expand_path(v) }
   o.on("--jobs N", Integer) { |v| opts[:jobs] = v }
   o.on("--timeout SEC", Integer) { |v| opts[:timeout] = v }
-  o.on("--write-agree FILE") { |v| opts[:write_agree] = File.expand_path(v) }
+  o.on("--agree FILE") { |v| opts[:agree] = File.expand_path(v) }
   o.on("--regress FILE") { |v| opts[:regress] = File.expand_path(v) }
 end.parse!
 %i[spinel fluxpinel out].each { |k| abort "oracle: --#{k} is required" unless opts[k] }
+abort "oracle: --agree and --regress do not go together" if opts[:agree] && opts[:regress]
+abort "oracle: --agree runs the whole corpus, with no FILE" if opts[:agree] && !ARGV.empty?
 
 SPINEL_DIR = opts[:spinel]
 FLUXPINEL = opts[:fluxpinel]
@@ -173,6 +177,9 @@ def check(test, opts)
   if !fx_ok && lerr =~ /^fluxpinel: missing builtin (\S+)$/
     return Result.new(name, :fx_missing, $1)
   end
+  if opts[:agree]
+    return Result.new(name, fx_ok ? :agree : :fx_differs, fx_ok ? "" : first_diff(want, lout))
+  end
   if opts[:regress]
     return Result.new(name, :agree, "") if fx_ok
     dir = File.join(OUT, "cases", name)
@@ -263,6 +270,23 @@ if opts[:regress]
   exit(bad.empty? ? 0 : 1)
 end
 
+# ---- agree ----
+
+if opts[:agree]
+  agree = results.select { |r| %i[agree known_fixed].include?(r.klass) }.map(&:test)
+  old = File.exist?(opts[:agree]) ? File.readlines(opts[:agree], chomp: true) : []
+  old.reject! { |l| l.start_with?("#") || l.empty? }
+  head = "# The spinel tests that Fluxpinel answers right, for make regress.\n" \
+         "# make agree writes this file. spinel: #{spinel_rev[0, 12]}\n"
+  File.write(opts[:agree], head + agree.map { |t| "#{t}\n" }.join)
+  gained, lost = agree - old, old - agree
+  lost.each { |t| puts "agree: lost #{t}" }
+  puts "agree: #{agree.size} of #{results.size} tests give the CRuby answer " \
+       "(#{gained.size} gained, #{lost.size} lost)"
+  puts "agree: the list is #{opts[:agree]}"
+  exit 0
+end
+
 # ---- report ----
 
 File.write(File.join(OUT, "results.tsv"), results.map { |r| [r.test, r.klass, r.detail].join("\t") }.join("\n") + "\n")
@@ -304,15 +328,3 @@ end
 File.write(File.join(OUT, "report.md"), md)
 puts md.lines.take_while { |l| !l.start_with?("\n## ") && !l.start_with?("## ") }.join
 puts "\nfull report: #{File.join(OUT, 'report.md')}"
-
-if opts[:write_agree]
-  if ARGV.empty?
-    agree = results.select { |r| %i[agree known_fixed].include?(r.klass) }.map(&:test)
-    head = "# The spinel tests that Fluxpinel answers right, for make regress.\n" \
-           "# make oracle writes this file. spinel: #{spinel_rev[0, 12]}\n"
-    File.write(opts[:write_agree], head + agree.map { |t| "#{t}\n" }.join)
-    puts "agree list: #{agree.size} tests in #{opts[:write_agree]}"
-  else
-    warn "oracle: a run of some tests does not write the agree list"
-  end
-end

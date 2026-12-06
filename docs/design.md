@@ -1655,10 +1655,11 @@ with a session of a user is different: `--irb`, `--irb-port` and
 session then shows the error, and the program runs on.
 
 Most of the time of the oracle goes to the compile of each test by spinel
-and the C compiler. `make regress` skips this part:
+and the C compiler. `make agree` and `make regress` skip this part:
 
-- `make oracle` writes `tools/oracle_agree.txt`. The file names the tests
-  that Fluxpinel answers right.
+- `make agree` writes `tools/oracle_agree.txt`. The file names the tests
+  that Fluxpinel answers right. The run is Fluxpinel only, on all the
+  tests, and takes about a minute.
 - `make regress` runs only these tests, under Fluxpinel only. It fails when
   a test no longer gives the CRuby answer.
 - The run takes about 10 seconds, so it can follow each change of spinel.
@@ -2430,7 +2431,7 @@ user meets. Then take the largest items of the oracle report
 - the tests in which only Fluxpinel differs from CRuby. Group them by
   cause first.
 
-Each step runs `make oracle` and commits `tools/oracle_agree.txt`.
+Each step runs `make agree` and commits `tools/oracle_agree.txt`.
 
 ### 9.6 Speed
 

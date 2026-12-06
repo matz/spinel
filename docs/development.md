@@ -78,15 +78,17 @@ no `bundle exec`. Git does not track `Gemfile.lock`.
 | `make test-rbenv` | makes the source archive and the definition for ruby-build, installs through ruby-build, and runs `test/install.rb` and `test/xpin.rb` on the result; a machine with no ruby-build skips it | about 3 minutes |
 | `make regress` | runs the spinel tests in `tools/oracle_agree.txt` under Fluxpinel | about 10 seconds |
 | `make test-valgrind` | runs one session of IRB (`VALGRIND_SESSION`) under valgrind and fails on a read or a write outside a block | about 30 seconds |
-| `make oracle` | runs all the spinel tests under CRuby, Fluxpinel and AOT | more than 10 minutes |
+| `make agree` | runs all the spinel tests under Fluxpinel, writes `tools/oracle_agree.txt` again and runs `make regress` | about 2 minutes |
+| `make oracle` | runs all the spinel tests under CRuby, Fluxpinel and AOT | about 40 minutes |
 | `make optcarrot` | runs optcarrot under CRuby and Fluxpinel and compares the checksums | about 25 seconds for 180 frames |
 
-Run `make test` and `make regress` after each change. Run `make oracle`
-before a change of the pin and after a large change of the walker.
+Run `make test` and `make regress` after each change. Run `make agree`
+after a change of the pin and after a change that makes more spinel tests
+pass. Run `make oracle` to find a defect of spinel.
 
-`make regress` and `make oracle` need Fluxpinel in the promote mode,
-which is the default (`INT_OVERFLOW`). They stop on a build of another
-mode.
+`make regress`, `make agree` and `make oracle` need Fluxpinel in the
+promote mode, which is the default (`INT_OVERFLOW`). They stop on a build
+of another mode.
 
 ### CI
 
@@ -140,16 +142,28 @@ spinel, so it is fast.
   stays until spinel gives what the reason names; one with no reason is a
   method to remove. `make census` prints the counts of the last run.
 
+### make agree
+
+`make agree` writes `tools/oracle_agree.txt` again. It runs each spinel
+test under Fluxpinel and compares stdout with the `.expected` file of the
+test. A test that gives the CRuby answer goes on the list. Spinel compiles
+nothing in this run.
+
+- The run prints the count of the tests that the list gained and lost.
+- The run prints the name of each test that the list lost.
+- `make agree` runs `make regress` last, on the new list. The census then
+  reads the tests that the list gained.
+
+Commit `tools/oracle_agree.txt` together with the change that moves its
+contents.
+
 ### make oracle
 
 `make oracle` writes `build/oracle/report.md`. The report gives the count
 of each class and the reasons of the gaps. See design.md, section 4.
 
-The oracle also writes `tools/oracle_agree.txt` again. Commit this file
-together with the change that moves its contents.
-
-`make oracle` runs `make regress` last, on the new list. The census then
-reads the tests that the list gained.
+The oracle does not write `tools/oracle_agree.txt`. Its report shows the
+tests in which the compiled program and Fluxpinel differ.
 
 `tools/oracle_known.tsv` lists the known defects of spinel that the oracle
 finds. The file itself tells when a line can go.
@@ -194,11 +208,11 @@ the branch that spinel tests. `tools/optcarrot.rb` then runs
 
 The command does not commit. When it succeeds, do these steps:
 
-1. Run `make oracle`.
-2. Compare the report with the last one. A test that agreed before must
-   still agree.
-3. Commit `SPINEL_COMMIT` and `tools/oracle_agree.txt`. Give the oracle
-   counts in the commit message.
+1. Run `make agree`.
+2. Read the tests that the list lost. A test that agreed before must
+   still agree, or the commit message gives the reason.
+3. Commit `SPINEL_COMMIT` and `tools/oracle_agree.txt`. Give the count of
+   the list in the commit message.
 
 A change of the pin is a commit of its own. When the new spinel needs a
 change of Fluxpinel, put that change in the same commit.

@@ -13,9 +13,12 @@
 #               sessions of IRB (test/irb.rb) and IRB on a pseudo terminal
 #               (test/irb_tty.rb)
 #   make oracle run the spinel test corpus under CRuby, Fluxpinel and AOT
+#   make agree  run the spinel test corpus under Fluxpinel only and write
+#               the tests that give the CRuby answer to
+#               tools/oracle_agree.txt
 #   make regress
-#               run the tests that the last oracle found right, under
-#               Fluxpinel only
+#               run the tests of tools/oracle_agree.txt under Fluxpinel
+#               only
 #   make test-embed
 #               build with the libraries in the binary (EMBED=1) and run
 #               the tests on that build
@@ -628,16 +631,23 @@ include roundhouse/roundhouse.mk
 # ORACLE_TIMEOUT is the seconds a test may run: the timeout is for a test
 # that never ends, and the GC tests of spinel that measure a collector
 # (gc_locality_build, gc_str_major_interval) take 5 to 7 seconds alone.
-# make regress runs last, on the list that the oracle wrote: the census
-# reads the tests that the list gained.
 ORACLE_TIMEOUT = 30
 oracle: $(BUILD)/fluxpinel
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
-	  --int-overflow promote --out $(BUILD)/oracle --write-agree tools/oracle_agree.txt
+	  --int-overflow promote --out $(BUILD)/oracle
+
+# The agree list (tools/oracle_agree.txt): the spinel test corpus under
+# Fluxpinel only, and the names of the tests that give the CRuby answer
+# (.expected). Spinel compiles nothing here, so the run takes about a
+# minute. make regress runs last, on the new list: the census reads the
+# tests that the list gained.
+agree: $(BUILD)/fluxpinel
+	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
+	  --int-overflow promote --out $(BUILD)/agree --agree tools/oracle_agree.txt
 	$(MAKE) regress
 
-# The tests that the last oracle found right, under Fluxpinel only. It
-# finds in seconds a change of spinel that breaks Fluxpinel.
+# The tests of the agree list, under Fluxpinel only. It finds in seconds a
+# change of spinel that breaks Fluxpinel.
 regress: $(BUILD)/fluxpinel
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
 	  --int-overflow promote --out $(BUILD)/regress --regress tools/oracle_agree.txt
@@ -870,7 +880,7 @@ endif
 # Moves the pin to the master of spinel and checks Fluxpinel on it. It stops
 # when the checkout has changes. In a checkout of your own, it moves the
 # branch master forward and stops on any other branch. It does not commit:
-# run make oracle, then commit SPINEL_COMMIT and tools/oracle_agree.txt.
+# run make agree, then commit SPINEL_COMMIT and tools/oracle_agree.txt.
 upgrade_spinel:
 	@if [ ! -d $(SPINEL)/.git ]; then \
 	  echo "upgrade_spinel: $(SPINEL) is not a git checkout" >&2; exit 1; fi
@@ -893,7 +903,7 @@ endif
 	  echo "upgrade_spinel: the check failed on $$(cat SPINEL_COMMIT)." \
 	    "The pin was $(SPINEL_COMMIT)." >&2; exit 1; }
 	@echo "upgrade_spinel: SPINEL_COMMIT is $$(cat SPINEL_COMMIT), from $(SPINEL_COMMIT)."
-	@echo "upgrade_spinel: run make oracle before the commit."
+	@echo "upgrade_spinel: run make agree before the commit."
 
 # Fluxpinel on the master of spinel, with the pin unmoved: a clone of spinel
 # of its own (SPINEL_MASTER_DIR), built at master, and make all, test,
@@ -909,5 +919,5 @@ check-spinel-master:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle regress census gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive upgrade_spinel \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress census gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive upgrade_spinel \
         check-spinel-master clean FORCE

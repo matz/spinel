@@ -17847,7 +17847,12 @@ SP_NO_POLY_FALLBACK sp_sym sp_sym_intern_n(const char *s, size_t n) { (void)s; (
    keeps its identity; bytes asked for as a handle get a new one (a frozen
    literal its own site's). The runtime's own files do not see these (they
    spell the element macros of sp_types.h); the generated TU does. */
-static inline sp_String *sp_strface_h_bytes(const char *s) {
+/* Bytes asked for as a handle are most often a String just made (an
+   interpolation, a builtin's answer, marker 0xfe): its handle is the one it
+   was born in, which the slot adopts here, ahead of sp_String_new_shared's
+   other cases; at -Oz that call and the adoption were not inlined, and an
+   interpolated String paid both calls (#10651) */
+static SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
   if (s && ((const unsigned char *)s)[-1] == 0xfe) {
     sp_str_hdr *h = ((sp_str_hdr *)(void *)(s - 1)) - 1;
     sp_String *o = (sp_String *)(void *)h->next;

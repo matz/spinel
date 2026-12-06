@@ -4,6 +4,7 @@
 #include "implied_calls.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
+#include "value_origin.h"
 #include "value_pos.h"
 #include "value_origin.h"
 #include "repr.h"
@@ -11051,31 +11052,32 @@ static int local_has_target_write(Compiler *c, Scope *sc, const char *name) {
 enum { MTV_NONE = -1, MTV_NIL = -2, MTV_ELEM = -3 };
 static int masgn_target_value(Compiler *c, int t, int *rhs, int *at, int *mwp) {
   const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
-    int ln = 0, rn = 0, en = 0;
-    const int *lefts = nt_arr(nt, mw, "lefts", &ln), *rights = nt_arr(nt, mw, "rights", &rn);
-    int i = 0, j = 0;
-    while (i < ln && lefts[i] != t) i++;
-    while (i == ln && j < rn && rights[j] != t) j++;
-    if (i == ln && j == rn) continue;
-    int rest = nt_ref(nt, mw, "rest") >= 0;
-    int val = nt_paren_single(c->nt, nt_ref(nt, mw, "value"));
-    if (val < 0) return MTV_NONE;
-    if (nt_kind(nt, val) != NK_ArrayNode) {
-      TyKind vt = infer_type(c, val);
-      if (!cplan_masgn_takes_apart(c, mw, val, vt)) return i == 0 && j == 0 ? val : MTV_NIL;
-      if (i == ln) return MTV_NONE;
-      if (rhs) *rhs = val;
-      if (at) *at = i;
-      if (mwp) *mwp = mw;
-      return MTV_ELEM;
-    }
-    const int *ev = nt_arr(nt, val, "elements", &en);
-    for (int e = 0; e < en; e++) if (nt_kind(nt, ev[e]) == NK_SplatNode) return MTV_NONE;
-    int place = i < ln || !rest ? i : (en - rn > ln ? en - rn : ln) + j;
-    return place < en ? ev[place] : MTV_NIL;
+  const int *par = comp_parent_map(c);
+  if (t < 0 || t >= nt->count || !par) return MTV_NONE;
+  int mw = par[t];
+  if (mw < 0 || nt_kind(nt, mw) != NK_MultiWriteNode) return MTV_NONE;
+  int ln = 0, rn = 0, en = 0;
+  const int *lefts = nt_arr(nt, mw, "lefts", &ln), *rights = nt_arr(nt, mw, "rights", &rn);
+  int i = 0, j = 0;
+  while (i < ln && lefts[i] != t) i++;
+  while (i == ln && j < rn && rights[j] != t) j++;
+  if (i == ln && j == rn) return MTV_NONE;
+  int rest = nt_ref(nt, mw, "rest") >= 0;
+  int val = nt_paren_single(c->nt, nt_ref(nt, mw, "value"));
+  if (val < 0) return MTV_NONE;
+  if (nt_kind(nt, val) != NK_ArrayNode) {
+    TyKind vt = infer_type(c, val);
+    if (!cplan_masgn_takes_apart(c, mw, val, vt)) return i == 0 && j == 0 ? val : MTV_NIL;
+    if (i == ln) return MTV_NONE;
+    if (rhs) *rhs = val;
+    if (at) *at = i;
+    if (mwp) *mwp = mw;
+    return MTV_ELEM;
   }
-  return MTV_NONE;
+  const int *ev = nt_arr(nt, val, "elements", &en);
+  for (int e = 0; e < en; e++) if (nt_kind(nt, ev[e]) == NK_SplatNode) return MTV_NONE;
+  int place = i < ln || !rest ? i : (en - rn > ln ? en - rn : ln) + j;
+  return place < en ? ev[place] : MTV_NIL;
 }
 
 /* 1 when the call `v` is an Array method that answers its receiver itself,
@@ -14155,13 +14157,13 @@ int method_takes_call_args(Compiler *c, Scope *m, int call_id) {
   return kwh >= 0 && !kws && pos + 1 >= req && pos + 1 <= max;
 }
 
-static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth);
+static int arr_box_other_form(Compiler *c, int v, TyKind seed);
 /* param_seed_holds for an argument node: an Array seed handed a box whose
    every source is the seed's own form, or nil, unboxes to the object
    itself and holds, as an Array return seed does (arr_box_other_form) */
 static int param_seed_holds_arg(Compiler *c, LocalVar *p, int anode, TyKind at) {
   if (p->rbs_seeded && at == TY_POLY && anode >= 0 && ty_is_array(p->rbs_type) && p->rbs_type != TY_POLY_ARRAY &&
-      !arr_box_other_form(c, anode, p->rbs_type, 0))
+      !arr_box_other_form(c, anode, p->rbs_type))
     return 1;
   return param_seed_holds(p, at);
 }
@@ -26897,151 +26899,231 @@ static TyKind irt_returns_hash(Compiler *c, int s, const IrtCtx *x, int *boxed) 
    a value that is no Array are no other form (the latter is a false seed,
    the trusted case). Anything not followed, or too deep, may be. A value
    not typed yet is taken as none for now: the next round asks again. */
-static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, int depth);
-static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth);
-typedef struct { Compiler *c; TyKind seed; int root, depth; } ArrBoxWalk;
-static int arr_box_other_leaf(const VpLeaf *lf, void *ud) {
-  ArrBoxWalk *w = ud;
-  if (lf->kind == VPK_NIL) return 0;
-  if (lf->kind != VPK_EXPR || lf->node == w->root) return 1;
-  return arr_box_other_form(w->c, lf->node, w->seed, w->depth + 1);
+typedef struct { Compiler *c; TyKind seed; } ArrBoxCtx;
+typedef struct { VoWalk *w; int cls, depth, saw; } ArrBoxSlotCtx;
+
+static int arr_src_param(Compiler *c, VoWalk *w, Scope *sc, const char *nm, int depth);
+
+static int arr_box_vp_special(VoWalk *w, const VpLeaf *lf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  return lf->kind == VPK_NIL ? 0 : 1;
 }
-static int arr_box_other_form(Compiler *c, int v, TyKind seed, int depth) {
+
+static int arr_box_target_value(Compiler *c, VoWalk *w, int tnode, int depth) {
+  int mv = masgn_target_value(c, tnode, NULL, NULL, NULL);
+  if (mv == MTV_NIL) return 0;
+  if (mv < 0) return 1;
+  return vo_walk_node(w, mv, depth + 1);
+}
+
+static int arr_box_ivar_write(Compiler *c, int wnode, void *ud) {
+  ArrBoxSlotCtx *ctx = ud;
   const NodeTable *nt = c->nt;
-  if (v < 0) return 0;
-  if (depth > 12) return 1;
+  NodeKind wk = nt_kind(nt, wnode);
+  if (wk != NK_InstanceVariableWriteNode && wk != NK_InstanceVariableOrWriteNode &&
+      wk != NK_InstanceVariableAndWriteNode && wk != NK_InstanceVariableOperatorWriteNode &&
+      wk != NK_InstanceVariableTargetNode) return 0;
+  if (comp_ivar_owner(c, wnode) != ctx->cls) return 0;
+  if (wk == NK_InstanceVariableOperatorWriteNode) return 1;
+  if (wk == NK_InstanceVariableTargetNode)
+    return arr_box_target_value(c, ctx->w, wnode, ctx->depth);
+  return vo_walk_node(ctx->w, nt_ref(nt, wnode, "value"), ctx->depth + 1);
+}
+
+static int arr_box_const_write(Compiler *c, int wnode, void *ud) {
+  ArrBoxSlotCtx *ctx = ud;
+  const NodeTable *nt = c->nt;
+  NodeKind wk = nt_kind(nt, wnode);
+  if (wk == NK_ConstantTargetNode || wk == NK_ConstantPathTargetNode) {
+    ctx->saw = 1;
+    return arr_box_target_value(c, ctx->w, wnode, ctx->depth);
+  }
+  if (wk != NK_ConstantWriteNode && wk != NK_ConstantPathWriteNode &&
+      wk != NK_ConstantOrWriteNode && wk != NK_ConstantAndWriteNode &&
+      wk != NK_ConstantPathOrWriteNode && wk != NK_ConstantPathAndWriteNode)
+    return 1;
+  ctx->saw = 1;
+  return vo_walk_node(ctx->w, nt_ref(nt, wnode, "value"), ctx->depth + 1);
+}
+
+static VoAction arr_box_on_node(VoWalk *w, int v, int depth, void *ud) {
+  ArrBoxCtx *ctx = ud;
+  Compiler *c = ctx->c;
+  TyKind seed = ctx->seed;
+  const NodeTable *nt = c->nt;
   TyKind t = infer_type(c, v);
-  if (ty_is_array(t)) return t != seed;
-  if (t != TY_POLY) return 0;
+  if (ty_is_array(t)) return t != seed ? VO_STOP_1 : VO_STOP_0;
+  if (t != TY_POLY) return VO_STOP_0;
+  VoMemo *memo = vo_walk_memo(w);
   switch (nt_kind(nt, v)) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
   case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
-  case NK_OrNode: case NK_AndNode: {
-    ArrBoxWalk w = { c, seed, v, depth };
-    return for_each_value_position(nt, v, VPS_ALL | VP_AND_LEFT, arr_box_other_leaf, &w);
-  }
+  case NK_OrNode: case NK_AndNode:
+    return VO_CONT;
   case NK_LocalVariableReadNode: {
     Scope *sc = comp_scope_of(c, v);
     const char *nm = nt_str(nt, v, "name");
-    if (!sc || !nm) return 1;
+    if (!sc || !nm) return VO_STOP_1;
     int si = (int)(sc - c->scopes);
-    for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
-      NodeKind k = nt_kind(nt, w);
-      if (k == NK_LocalVariableOperatorWriteNode) return 1;
+    VoFrame lfr;
+    VoProbe lp = vo_pred_enter(memo, vo_key_local(si, nm), depth, &lfr);
+    if (lp != VOR_EXPLORE) return lp ? VO_STOP_1 : VO_STOP_0;
+    int lr = 0;
+    for (int wi = comp_lvw_first_sc(c, si, nm); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+      const char *wn = nt_str(nt, wi, "name");
+      if (!wn || !sp_streq(wn, nm) || comp_scope_of(c, wi) != sc) continue;
+      NodeKind k = nt_kind(nt, wi);
+      if (k == NK_LocalVariableOperatorWriteNode) { lr = 1; break; }
+      if (k == NK_LocalVariableTargetNode) {
+        if (arr_box_target_value(c, w, wi, depth)) { lr = 1; break; }
+        continue;
+      }
       if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) &&
-          nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), nm) && comp_scope_of(c, w) == sc &&
-          arr_box_other_form(c, nt_ref(nt, w, "value"), seed, depth + 1)) return 1;
+          vo_walk_node(w, nt_ref(nt, wi, "value"), depth + 1)) { lr = 1; break; }
     }
-    LocalVar *lv = scope_local(sc, nm);
-    if (lv && lv->is_param) return lv->is_block_param ? 1 : arr_src_param(c, sc, nm, seed, depth + 1);
-    return 0;
+    if (!lr) {
+      LocalVar *lv = scope_local(sc, nm);
+      if (lv && lv->is_param) lr = lv->is_block_param ? 1 : arr_src_param(c, w, sc, nm, depth + 1);
+    }
+    return vo_pred_leave(memo, &lfr, lr) ? VO_STOP_1 : VO_STOP_0;
   }
   case NK_InstanceVariableReadNode: {
     const char *nm = nt_str(nt, v, "name");
     int cls = comp_ivar_owner(c, v);
-    if (!nm || cls < 0) return 1;
-    static const NodeKind wk[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
-                                   NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode };
-    for (int k = 0; k < 4; k++)
-      NT_FOREACH_KIND(nt, wk[k], w) {
-        const char *wn = nt_str(nt, w, "name");
-        if (!wn || !sp_streq(wn, nm) || comp_ivar_owner(c, w) != cls) continue;
-        if (wk[k] == NK_InstanceVariableOperatorWriteNode) return 1;
-        if (arr_box_other_form(c, nt_ref(nt, w, "value"), seed, depth + 1)) return 1;
-      }
-    /* a writer the class declares, or a reflective set, writes it from
-       outside: not followed */
+    if (!nm || cls < 0) return VO_STOP_1;
+    VoFrame ifr;
+    VoProbe ip = vo_pred_enter(memo, vo_key_slot(VOK_IVAR, cls, nm), depth, &ifr);
+    if (ip != VOR_EXPLORE) return ip ? VO_STOP_1 : VO_STOP_0;
+    int ir = 0;
     const ClassInfo *ci = &c->classes[cls];
-    for (int w = 0; w < ci->nwriters; w++) if (sp_streq(ci->writers[w], nm + 1)) return 1;
-    NT_FOREACH_KIND(nt, NK_CallNode, cn) {
-      const char *n2 = nt_str(nt, cn, "name");
-      if (n2 && sp_streq(n2, "instance_variable_set")) return 1;
+    for (int wi = 0; wi < ci->nwriters; wi++)
+      if (sp_streq(ci->writers[wi], nm + 1)) { ir = 1; break; }
+    if (!ir && an_calls_named_first(c, "instance_variable_set") >= 0) ir = 1;
+    if (!ir) {
+      ArrBoxSlotCtx scx = { w, cls, depth, 0 };
+      ir = slot_writes_each(c, NS_IVAR, nm, -1, arr_box_ivar_write, &scx);
     }
-    return 0;
+    return vo_pred_leave(memo, &ifr, ir) ? VO_STOP_1 : VO_STOP_0;
   }
   case NK_ConstantReadNode: {
-    const char *nm = nt_str(nt, v, "name");
-    if (!nm) return 1;
-    int saw = 0;
-    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
-      const char *wn = const_key_at(c, w);
-      if (!wn || !sp_streq(wn, nm)) continue;
-      saw = 1;
-      if (arr_box_other_form(c, nt_ref(nt, w, "value"), seed, depth + 1)) return 1;
-    }
-    return !saw;
+    const char *nm = const_key_at(c, v);
+    if (!nm) return VO_STOP_1;
+    VoFrame cfr;
+    VoProbe cp = vo_pred_enter(memo, vo_key_slot(VOK_CONST, 0, nm), depth, &cfr);
+    if (cp != VOR_EXPLORE) return cp ? VO_STOP_1 : VO_STOP_0;
+    ArrBoxSlotCtx scx = { w, -1, depth, 0 };
+    int hit = slot_writes_each(c, NS_CONST, nm, -1, arr_box_const_write, &scx);
+    return vo_pred_leave(memo, &cfr, hit ? 1 : !scx.saw) ? VO_STOP_1 : VO_STOP_0;
   }
   case NK_CallNode: {
     int tg[CPT_MAX], n = cplan_targets(c, v, tg, CPT_MAX);
-    if (n <= 0) return 1;
+    if (n <= 0) return VO_STOP_1;
     for (int i = 0; i < n; i++) {
+      VoFrame mfr;
+      VoProbe mp = vo_pred_enter(memo, vo_key_method(tg[i]), depth, &mfr);
+      if (mp != VOR_EXPLORE) {
+        if (mp) return VO_STOP_1;
+        continue;
+      }
       Scope *m = &c->scopes[tg[i]];
-      if (m->yields || m->is_proc_form) return 1;
-      int last = scope_body_last(c, tg[i]);
-      if (last < 0 || arr_box_other_form(c, last, seed, depth + 1)) return 1;
-      if (comp_scope_index_is_frozen()) {
-        for (int r = comp_ret_first(c, tg[i]); r >= 0; r = comp_ret_next(c, r)) {
-          int rn; const int *rv = nt_call_args(nt, r, &rn);
-          if (rn != 1 || arr_box_other_form(c, rv[0], seed, depth + 1)) return 1;
-        }
+      int mr = 0;
+      if (m->yields || m->is_proc_form) {
+        mr = 1;
       } else {
-        NT_FOREACH_KIND(nt, NK_ReturnNode, r) {
-          if (comp_scope_of(c, r) != m) continue;
-          int rn; const int *rv = nt_call_args(nt, r, &rn);
-          if (rn != 1 || arr_box_other_form(c, rv[0], seed, depth + 1)) return 1;
+        int last = scope_body_last(c, tg[i]);
+        if (last < 0 || vo_walk_node(w, last, depth + 1)) mr = 1;
+        else if (comp_scope_index_is_frozen()) {
+          for (int r = comp_ret_first(c, tg[i]); r >= 0; r = comp_ret_next(c, r)) {
+            int rn; const int *rv = nt_call_args(nt, r, &rn);
+            if (rn != 1 || vo_walk_node(w, rv[0], depth + 1)) { mr = 1; break; }
+          }
+        } else {
+          NT_FOREACH_KIND(nt, NK_ReturnNode, r) {
+            if (comp_scope_of(c, r) != m) continue;
+            int rn; const int *rv = nt_call_args(nt, r, &rn);
+            if (rn != 1 || vo_walk_node(w, rv[0], depth + 1)) { mr = 1; break; }
+          }
         }
       }
+      if (vo_pred_leave(memo, &mfr, mr)) return VO_STOP_1;
     }
-    return 0;
+    return VO_STOP_0;
   }
   default:
-    return 1;
+    return VO_STOP_1;
   }
 }
+
 /* A parameter's sources: the arguments its calls hand it (a call of the
    method's name with that many positional arguments and no splat or
    keywords; `new` for initialize, on a constant naming the class or one
    below it) and its default. */
-static int arr_src_param(Compiler *c, Scope *sc, const char *nm, TyKind seed, int depth) {
+static int arr_src_param(Compiler *c, VoWalk *w, Scope *sc, const char *nm, int depth) {
   const NodeTable *nt = c->nt;
   int pj = -1;
   for (int j = 0; j < sc->nparams; j++) if (sc->pnames[j] && sp_streq(sc->pnames[j], nm)) pj = j;
-  if (pj < 0 || pj == sc->rest_idx || pj == sc->kwrest_idx || !sc->name || sc->def_node < 0) return 1;
-  if (sc->pdefault && sc->pdefault[pj] >= 0 && arr_box_other_form(c, sc->pdefault[pj], seed, depth)) return 1;
+  if (pj < 0 || pj == sc->rest_idx || pj == sc->kwrest_idx ||
+      callee_param_is_declared_kwarg(c, sc, nm) || !sc->name || sc->def_node < 0) return 1;
+  VoMemo *memo = vo_walk_memo(w);
+  VoFrame pfr;
+  VoProbe pp = vo_pred_enter(memo, vo_key_param((int)(sc - c->scopes), pj), depth, &pfr);
+  if (pp != VOR_EXPLORE) return (int)pp;
+  int pr = 0;
+  if (sc->pdefault && sc->pdefault[pj] >= 0 && vo_walk_node(w, sc->pdefault[pj], depth)) pr = 1;
   int is_init = sp_streq(sc->name, "initialize") && sc->class_id >= 0 && !sc->is_cmethod;
-  int saw = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, cn) {
-    const char *n2 = nt_str(nt, cn, "name");
-    if (!n2) continue;
-    if (is_init) {
-      int r = nt_ref(nt, cn, "receiver");
-      if (!sp_streq(n2, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) {
-        if (is_send_family(n2)) return 1;
-        continue;
+  if (!pr) {
+    for (int s = 0; send_family_names[s]; s++) {
+      if (!is_init && sp_streq(send_family_names[s], sc->name)) continue;
+      if (an_calls_named_first(c, send_family_names[s]) >= 0) { pr = 1; break; }
+    }
+    if (!pr && !is_init && !sp_streq("method", sc->name) && an_calls_named_first(c, "method") >= 0) pr = 1;
+  }
+  if (!pr) {
+    const char *cname = is_init ? "new" : sc->name;
+    for (int cn = an_calls_named_first(c, cname); cn >= 0; cn = an_calls_named_next(cn)) {
+      if (is_init) {
+        int r = nt_ref(nt, cn, "receiver");
+        if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) continue;
+        int k = const_node_class_index(c, r);
+        if (k < 0 || (k != sc->class_id && !is_descendant(c, k, sc->class_id))) continue;
       }
-      int k = const_node_class_index(c, r);
-      if (k < 0 || (k != sc->class_id && !is_descendant(c, k, sc->class_id))) continue;
+      int argc; const int *argv = nt_call_args(nt, cn, &argc);
+      int nonpos = 0;
+      for (int a = 0; a < argc; a++) {
+        NodeKind ak = nt_kind(nt, argv[a]);
+        if (nt_is_nonpos_arg_kind(ak) || ak == NK_ForwardingArgumentsNode) { nonpos = 1; break; }
+      }
+      if (nonpos) { pr = 1; break; }
+      int arg = call_param_arg(c, sc, argv, argc, pj);
+      if (arg < 0) continue;
+      if (vo_walk_node(w, arg, depth)) { pr = 1; break; }
     }
-    else if (!sp_streq(n2, sc->name)) {
-      if (is_send_or_method(n2)) return 1;
-      continue;
-    }
-    int argc; const int *argv = nt_call_args(nt, cn, &argc);
-    for (int a = 0; a < argc; a++) {
-      NodeKind ak = nt_kind(nt, argv[a]);
-      if (nt_is_nonpos_arg_kind(ak)) return 1;
-    }
-    if (pj >= argc) continue;
-    saw = 1;
-    if (arr_box_other_form(c, argv[pj], seed, depth)) return 1;
   }
   /* (a super into an initialize: not followed) */
-  if (is_init) {
-    NT_FOREACH_KIND(nt, NK_SuperNode, sn) if (comp_scope_of(c, sn)->name && sp_streq(comp_scope_of(c, sn)->name, "initialize")) return 1;
-    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, sn) if (comp_scope_of(c, sn)->name && sp_streq(comp_scope_of(c, sn)->name, "initialize")) return 1;
+  if (!pr && is_init) {
+    NT_FOREACH_KIND(nt, NK_SuperNode, sn)
+      if (comp_scope_of(c, sn)->name && sp_streq(comp_scope_of(c, sn)->name, "initialize")) { pr = 1; break; }
+    if (!pr)
+      NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, sn)
+        if (comp_scope_of(c, sn)->name && sp_streq(comp_scope_of(c, sn)->name, "initialize")) { pr = 1; break; }
   }
-  (void)saw;
-  return 0;
+  return vo_pred_leave(memo, &pfr, pr);
+}
+
+static int arr_box_other_form(Compiler *c, int v, TyKind seed) {
+  static const VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .max_depth = 12,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 1,
+    .cycle_val = 1,
+    .exact_cap = 1,
+    .on_node = arr_box_on_node,
+    .on_vp_special = arr_box_vp_special,
+  };
+  ArrBoxCtx ctx = { c, seed };
+  return vo_walk_run(c, &cfg, v, &ctx);
 }
 /* infer_return_types' derivation of scope s's value from its body and its
    explicit returns (x's tables); 1 when anything it sets changed */
@@ -27141,10 +27223,10 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      and keeps the seed (arr_box_other_form) */
   else if (sc->ret_rbs_seeded && ty_is_array(sc->ret) && sc->ret != TY_POLY_ARRAY) {
     int last = scope_body_last(c, s);
-    int other = last >= 0 && arr_box_other_form(c, last, sc->ret, 0);
+    int other = last >= 0 && arr_box_other_form(c, last, sc->ret);
     for (int r = has_ret && has_ret[s] ? ret_head[s] : -1; r >= 0 && !other; r = ret_next[r]) {
       int rn; const int *rv = nt_call_args(nt, r, &rn);
-      if (rn == 1) other = arr_box_other_form(c, rv[0], sc->ret, 0);
+      if (rn == 1) other = arr_box_other_form(c, rv[0], sc->ret);
     }
     if (other) hbr = TY_POLY;
   }

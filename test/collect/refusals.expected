@@ -1273,17 +1273,23 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/const_set_ambiguous_receiver.rb:11: const_set(:X, ...) on a receiver whose class or module is known only at run time is not supported when more than one module holds a constant X: constants are compile-time globals, and which module's X this sets is not known at compile time. Write `Mod.const_set(:X, v)` or `Mod::X = v` (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/const_set_left_by_send_method_ref.rb [default] rc=1
+spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
+spinel: 3 refusals, nothing written
 == test/reject/const_set_left_by_send_method_ref.rb [promote] rc=1
+spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
+spinel: 3 refusals, nothing written
 == test/reject/const_set_left_in_body.rb [default] rc=1
+spinel: test/reject/const_set_left_in_body.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_in_body.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/const_set_left_in_body.rb [promote] rc=1
+spinel: test/reject/const_set_left_in_body.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_in_body.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/const_value_not_a_class.rb [default] rc=1
 spinel: test/reject/const_value_not_a_class.rb:5: A is not a class: it is assigned a value on line 5, and declared with class on line 7
 == test/reject/const_value_not_a_class.rb [promote] rc=1
@@ -1429,10 +1435,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/define_method_struct_block_runtime_cond_in_class.rb:7: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/define_method_unread_name_in_body_call.rb [default] rc=1
-spinel: test/reject/define_method_unread_name_in_body_call.rb:12: unsupported call: node N (CallNode `declare`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/define_method_unread_name_in_body_call.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/define_method_unread_name_in_body_call.rb [promote] rc=1
-spinel: test/reject/define_method_unread_name_in_body_call.rb:12: unsupported call: node N (CallNode `declare`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/define_method_unread_name_in_body_call.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/defined_super_builtin_singleton.rb [default] rc=1
 spinel: test/reject/defined_super_builtin_singleton.rb:6: unsupported defined?(super) where the method super reaches is not known at compile time: node N (DefinedNode)
@@ -2818,10 +2824,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condition
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8
 spinel: 1 refusal, nothing written
-== test/reject/visibility_runtime_name_attr.rb [default] rc=1
-spinel: test/reject/visibility_runtime_name_attr.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=SelfNode/ty48 argc=2 arg0ty7
-== test/reject/visibility_runtime_name_attr.rb [promote] rc=1
-spinel: test/reject/visibility_runtime_name_attr.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=SelfNode/ty48 argc=2 arg0ty7
 == test/reject/writer_hold_when_split_declines.rb [default] rc=1
 spinel: test/reject/writer_hold_when_split_declines.rb:75: undefined method 'title' for a Class: no class in the program defines a class method 'title' (NoMethodError)
 spinel: 1 refusal, nothing written

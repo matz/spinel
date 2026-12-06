@@ -2012,6 +2012,10 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	"$$tmp/cs" > "$$tmp/cs.out" 2>&1; \
 	grep -q "in .Spike[.]inner'" "$$tmp/cs.out" || \
 	  { echo "backtrace-test: FAIL (-g: no Spike.inner frame)"; cat "$$tmp/cs.out"; ok=0; }; \
+	case "$$(uname -s)" in Linux|Darwin) \
+	  [ "$$(grep -c "in .Spike[.]inner'" "$$tmp/cs.out")" -lt 2 ] || grep -q "cold_split.rb:15:in .Spike[.]inner'" "$$tmp/cs.out" || \
+	    { echo "backtrace-test: FAIL (-g: Spike.inner is in two frames and none is at the raising line 15)"; cat "$$tmp/cs.out"; ok=0; };; \
+	esac; \
 	[ -z "$$(uniq -d "$$tmp/cs.out")" ] || \
 	  { echo "backtrace-test: FAIL (-g: one frame named twice in a row, again for its cold piece)"; cat "$$tmp/cs.out"; ok=0; }; \
 	grep -qE "in .[^']*[.](cold|part|isra|constprop)" "$$tmp/cs.out" && \

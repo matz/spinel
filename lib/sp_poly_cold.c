@@ -13346,6 +13346,17 @@ sp_Proc *sp_poly_to_proc(sp_RbVal v) {
   return NULL;
 }
 
+/* Hash#default_proc= with a value of any class: nil clears (NULL), a Proc or
+   Method installs, anything else is CRuby's TypeError */
+sp_Proc *sp_poly_default_proc_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY ||
+                              v.cls_id == SP_BUILTIN_METHOD))
+    return sp_poly_to_proc(v);
+  sp_raise_cls("TypeError", sp_sprintf("wrong default_proc type %s (expected Proc)", sp_poly_class_name(v)));
+  return NULL;
+}
+
 sp_PolyArray *sp_proc_source_location(sp_Proc *p) {
   /* (a block parameter no block was passed to is nil, which has no such method) */
   if (!p) { sp_raise_nomethod(sp_nomethod_msg("source_location", sp_box_nil())); return NULL; }

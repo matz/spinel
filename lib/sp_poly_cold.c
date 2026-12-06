@@ -7357,10 +7357,9 @@ sp_RbVal sp_poly_prec_n(sp_RbVal v, sp_int n, int op) {
     q = op == SP_PREC_FLOOR ? floor(q) : op == SP_PREC_CEIL ? ceil(q) : trunc(q);
     return sp_box_int((sp_int)(q * f));
   }
-  if (v.tag == SP_TAG_INT) {
-    if (n >= 0) return v;
-    return sp_box_int(op == SP_PREC_FLOOR ? sp_int_floor(v.v.i, n) : op == SP_PREC_CEIL ? sp_int_ceil(v.v.i, n) : sp_int_truncate(v.v.i, n));
-  }
+  /* the typed Integer path's helper, whose multiple may pass the word and
+     be a Bignum (-1.floor(-19) is -10**19) */
+  if (v.tag == SP_TAG_INT) return sp_int_round_digits_v(op == SP_PREC_FLOOR ? 'f' : op == SP_PREC_CEIL ? 'c' : 't', v.v.i, n);
   if (v.tag == SP_TAG_BIGINT) {
     /* the typed Bignum path's helper: 1 floor, 2 ceil, and truncate is the
        one of the two toward zero */

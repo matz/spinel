@@ -5599,6 +5599,12 @@ static SP_INLINE sp_int sp_poly_ndigits_f(sp_RbVal v, sp_float f) {
   if (sp_poly_numeric_p(v)) sp_float_arg_range_error(f);
   return INTPTR_MIN;
 }
+/* Integer#round, ceil, floor and truncate (op 'r', 'c', 'f', 't') with
+   ndigits nd, as CRuby answers them: a negative nd rounds to a multiple of
+   10**-nd, which may pass the 64-bit range (1.ceil(-20) is 10**20) and is
+   then a Bignum. The multiple is q, q + 1 or q - 1 times 10**-nd, q the
+   truncated quotient. */
+sp_RbVal sp_int_round_digits_v(int op, sp_int v, sp_int nd);
 /* Numeric#round(ndigits): a Float stays Float when n > 0 (rounded to n decimal
    places) and becomes Integer when n <= 0; an Integer is unchanged for n >= 0
    and rounded to a power of ten for n < 0. Mirrors the scalar Float#round(n)
@@ -5616,12 +5622,9 @@ static sp_RbVal sp_poly_round_n(sp_RbVal v, sp_int n) {
     double f = pow(10, (double)(-n));
     return isinf(f) ? sp_box_int(0) : sp_box_f_to_int(round(x / f) * f);
   }
-  if (v.tag == SP_TAG_INT) {
-    sp_int_round_check_ndigits(n);
-    if (n >= 0) return v;
-    double f = pow(10, (double)(-n));
-    return sp_box_int(isinf(f) ? 0 : (sp_int)(round((double)v.v.i / f) * f));
-  }
+  /* exact, as the typed Integer#round(n) answers: a Double quotient lost
+     the low digits of a value past 2**53 */
+  if (v.tag == SP_TAG_INT) return sp_int_round_digits_v('r', v.v.i, n);
   if (v.tag == SP_TAG_BIGINT) {
     sp_int_round_check_ndigits(n);
     if (n >= 0 || !v.v.p) return v;
@@ -6963,12 +6966,6 @@ static SP_UNUSED sp_RbVal sp_poly_pow_recv(sp_RbVal a, sp_RbVal b) {
     return sp_poly_pow(a, b);
   return sp_poly_binop_bad("**", a, b);
 }
-/* Integer#round, ceil, floor and truncate (op 'r', 'c', 'f', 't') with
-   ndigits nd, as CRuby answers them: a negative nd rounds to a multiple of
-   10**-nd, which may pass the 64-bit range (1.ceil(-20) is 10**20) and is
-   then a Bignum. The multiple is q, q + 1 or q - 1 times 10**-nd, q the
-   truncated quotient. */
-sp_RbVal sp_int_round_digits_v(int op, sp_int v, sp_int nd);
 /* sp_poly_shl is defined after sp_PolyArray_push (below) so the
    push-dispatch path can call it directly. The Integer-bit-shift
    semantics fall through when the recv isn't an array. */

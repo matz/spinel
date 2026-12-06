@@ -106,17 +106,7 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   int ran = arg_ran_first(v, 0) || (fv >= 0 && arg_ran_first(fv, 0));
   if (!ran && fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc)
     fd = view_push_native_handle(fv);
-  int is_h = fd >= 0;
-  if (!is_h && !ran && fv >= 0 && (nt_kind(c->nt, fv) == NK_OrNode || nt_kind(c->nt, fv) == NK_AndNode)) {
-    int left = nt_ref(c->nt, fv, "left"), right = nt_ref(c->nt, fv, "right");
-    int jump = right >= 0 ? nt_paren_single(c->nt, right) : -1;
-    NodeKind jk = jump >= 0 ? nt_kind(c->nt, jump) : NK_NilNode;
-    int is_jump = jump >= 0 && (jk == NK_ReturnNode || jk == NK_BreakNode || jk == NK_NextNode);
-    if (!is_jump && left >= 0) {
-      Repr lr = repr_of(c, left);
-      if (lr.as_ty == TY_STRING && lr.strbuf_src == RS_HANDLE) is_h = 1;
-    }
-  }
+  int is_h = fd >= 0 || (!ran && logic_value_handle(c, v));
   /* (the field's handle off a receiver that is a pure read allocates
      nothing: no temp) */
   int temp = (fd >= 0 && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;

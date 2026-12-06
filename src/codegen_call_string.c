@@ -106,10 +106,10 @@ static void emit_string_match_p_at(Compiler *c, int recv, TyKind rt, const char 
     return;
   }
   if (!recv_never_nil(c, recv))
-    buf_printf(b, "if (!SP_STR_B(_t%d)) sp_nil_recv(\"match?\"); ", subject);
+    buf_printf(b, "if (!sp_strbuf_read(_t%d)) sp_nil_recv(\"match?\"); ", subject);
   int offset = ++g_tmp;
   buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); "
-                "sp_str_re_match_p_at(%s, SP_STR_B(_t%d), _t%d); })",
+                "sp_str_re_match_p_at(%s, sp_strbuf_read(_t%d), _t%d); })",
              offset, position, pattern, subject, offset);
 }
 
@@ -195,7 +195,7 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   else {
     emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
-    emit_ctype(c, rt, g_pre);
+    emit_bytes_ctype(c, rt, g_pre);
     buf_printf(g_pre, " _t%d = %s; ", tr, rb.p ? rb.p : "0");
     emit_gc_root_tmp(c, rt, tr, g_pre);
     buf_puts(g_pre, "\n");
@@ -1347,7 +1347,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       if (p0) {
         if (p0_box_poly_ech) buf_printf(b, "lv_%s = SP_SEBOX(_t%d); ", p0, line);
         else if (p0_handle_ech) buf_printf(b, "lv_%s = _t%d; ", p0, line);
-        else buf_printf(b, "lv_%s = SP_STR_B(_t%d); ", p0, line);
+        else buf_printf(b, "lv_%s = sp_strbuf_read(_t%d); ", p0, line);
       }
     }
     /* codepoints yields each character's codepoint, not each byte: the String
@@ -1452,7 +1452,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
   int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp;
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s); SP_GC_ROOT_STR(_t%d);\n", ts, x->rtext, ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s); SP_GC_ROOT_STR(_t%d);\n", ts, x->rtext, ts);
   if (argc == 1 && nt_kind(nt, argv[0]) != NK_NilNode) {
     Buf ab; memset(&ab, 0, sizeof ab); emit_boxed(c, argv[0], &ab);
     emit_indent(g_pre, g_indent);
@@ -1480,7 +1480,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
     int hnd = !box && plv && repr_of_slot(c, plv).handle;
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "lv_%s = %ssp_str_substr(_t%d, _t%d, _t%d)%s;\n",
-               rename_local(p0), box ? "sp_box_str_new(" : hnd ? "SP_STR_HDL(" : "", ts, tb, tn,
+               rename_local(p0), box ? "sp_box_str_new(" : hnd ? "sp_strface_h_bytes(" : "", ts, tb, tn,
                (box || hnd) ? ")" : "");
   }
   int save = g_indent; g_indent++;
@@ -1532,7 +1532,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
     Buf ref; memset(&ref, 0, sizeof ref);
     if (strbuf_recv_handle(c, id, nt_paren_single(c->nt, recv), &ref)) {
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); if (sp_String_is_frozen(_t%d)) "
+      buf_printf(b, "({ sp_String *_t%d = %s; if (sp_String_is_frozen(_t%d)) "
                     "sp_raise_frozen_str(sp_String_cstr(_t%d)); ", t, ref.p, t, t);
       free(ref.p);
       if (repr_of(c, id).handle || native_handle_wanted(c, id)) buf_printf(b, "_t%d; })", t);
@@ -1869,11 +1869,11 @@ static int str_mut_open(Compiler *c, const BopCtx *x, int *nilchk, Buf *b) {
   int t = ++g_tmp;
   Buf hb = {0};
   int hr = x->rtext ? 0 : strbuf_recv_handle(c, x->id, x->recv, &hb);
-  buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(", t);
-  if (x->rtext) buf_puts(b, x->rtext);
+  buf_printf(b, "({ sp_String *_t%d = ", t);
+  if (x->rtext) buf_printf(b, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
   else if (hr) buf_puts(b, hb.p ? hb.p : "NULL");
-  else emit_expr(c, x->recv, b);
-  buf_puts(b, ");");
+  else emit_strbuf_handle_of(c, x->recv, b);
+  buf_puts(b, ";");
   free(hb.p);
   /* (an argument that runs code can rebind the slot, `@s.insert(m, v)`
      with m setting @s, and the row changes the String it took) */
@@ -2007,10 +2007,10 @@ static void str_mut_value_answer(Compiler *c, const BopCtx *x, const StrMutOp *o
     char tn[24];
     snprintf(tn, sizeof tn, "_t%d", o->t);
     if (wbox || ty_is_unknown_or_void(w.as_ty)) buf_puts(b, tn);
-    else emit_unbox_text(c, w.as_ty, tn, b);
+    else emit_unbox_bytes_text(c, w.as_ty, tn, b);
   }
   else if (wbox) emit_boxed(c, o->node, b);
-  else if (w.handle) { buf_puts(b, "SP_STR_HDL("); emit_expr(c, o->node, b); buf_puts(b, ")"); }
+  else if (w.handle) emit_strbuf_handle_of(c, o->node, b);
   else emit_expr(c, o->node, b);
   buf_puts(b, "; })");
 }

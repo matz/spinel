@@ -484,9 +484,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         return 1;
       }
       buf_printf(b, "({ sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", ak, t, ak, t);
-      if (at == TY_STRING) {   /* (a String Array holds the String's handle, of either face) */
-        Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, av[0], &sb);
-        emit_kind_push(c, b, ak, t, sb.p ? sb.p : "NULL"); free(sb.p);
+      if (at == TY_STRING) {
+        emit_array_entry(b, ak, "push"); buf_printf(b, "(_t%d, ", t);
+        emit_strbuf_handle_of(c, av[0], b);
+        buf_puts(b, ")");
       }
       else {
         emit_elem_entry(b, 0, array_kind_ty(ak), ak, "push", ""); buf_printf(b, "(_t%d, ", t);
@@ -629,9 +630,9 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
      optcarrot-layout-sensitive. Only a format whose representation may be nil
      (repr_of's may_nil) is checked. */
   if (!repr_of(c, av[0]).may_nil)
-    buf_printf(b, "%s(SP_STR_B(_t%d), _t%d)", str_format_fn(c, av[0]), tf, ta);
+    buf_printf(b, "%s(_t%d, _t%d)", str_format_fn(c, av[0]), tf, ta);
   else
-    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(SP_STR_B(_t%d)), _t%d)", tf, ta);
+    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(_t%d), _t%d)", tf, ta);
   return 1;
   return 0;
 }
@@ -1122,7 +1123,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
     char tv[16]; snprintf(tv, sizeof tv, "_t%d", t);
     /* a nullable number printed and handed on answers its oint */
     if (oint_kind(at) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
-    else emit_unbox_text(c, at, tv, b);
+    else emit_unbox_bytes_text(c, at, tv, b);
     buf_puts(b, "; })");
     return 1;
   }
@@ -1244,7 +1245,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       if (bt == TY_UNKNOWN || bt == TY_NIL) bt = TY_POLY;
       {
         int t = ++g_tmp;
-        emit_indent(g_pre, g_indent); emit_ctype(c, bt, g_pre);
+        emit_indent(g_pre, g_indent); emit_bytes_ctype(c, bt, g_pre);
         buf_printf(g_pre, " _t%d = %s;\n", t,
                    bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
         /* rooted like the while form's: a `break <v>` stores it here and then
@@ -1321,7 +1322,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       int c_oint = oint_kind(bt) && (was_nil_typed || node_is_oint(c, id));
       emit_indent(g_pre, g_indent);
       if (c_oint) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(bt), t, oint_nil(bt));
-      else { emit_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", t, default_value_from_compiler(c, bt)); }
+      else { emit_bytes_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", t, default_value_from_compiler(c, bt)); }
       /* the temp holds the value until the surrounding expression reads it,
          past whatever an operand after this one hoists (the begin value's
          temp, emit_expr); in front of the catch, so the landing's watermark
@@ -1430,8 +1431,9 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
           LocalVar *clv = csc ? scope_local(csc, bp0) : NULL;
           emit_indent(g_pre, g_indent);
           /* (one representation: in the parameter slot's face) */
-          buf_printf(g_pre, "lv_%s = %s_ctagh%d);\n", rename_local(bp0),
-                     str_slot_face_open(repr_of_slot(c, clv).handle), t);
+          int clh = repr_of_slot(c, clv).handle;
+          buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
+                     str_handle_face_open(clh), t, str_handle_face_close(clh));
         }
       }
       if (tag_kind >= 0) {
@@ -1482,7 +1484,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
           else if (c_oint) emit_oint_expr(c, last, bt, &cvb);
           else if (bt != TY_POLY && lr.kind == RK_BOXED) {
             Buf ub = {0}; emit_expr(c, last, &ub);
-            emit_unbox_text(c, bt, ub.p ? ub.p : "sp_box_nil()", &cvb);
+            emit_unbox_bytes_text(c, bt, ub.p ? ub.p : "sp_box_nil()", &cvb);
             free(ub.p);
           }
           else emit_expr(c, last, &cvb);
@@ -1505,7 +1507,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
          String thrown as a mutable String's box carries the handle, not the
          bytes, and an Array box may hold another kind */
       if (ptr && !ty_traits_of(bt)) {
-        buf_printf(g_pre, "_t%d = (", t); emit_ctype(c, bt, g_pre);
+        buf_printf(g_pre, "_t%d = (", t); emit_bytes_ctype(c, bt, g_pre);
         buf_printf(g_pre, ")sp_catch_val[sp_catch_top].v.p;\n");
       }
       else if (bt == TY_POLY) {
@@ -1516,7 +1518,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       }
       else {
         buf_printf(g_pre, "_t%d = ", t);
-        emit_unbox_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
+        emit_unbox_bytes_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
         buf_puts(g_pre, ";\n");
       }
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
@@ -1628,10 +1630,10 @@ int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b) {
   if (require_is_computed(nt, id)) {
     int ac = 0; const int *av = call_args(nt, id, &ac);
     Repr ar = repr_of(c, av[0]);
-    buf_puts(b, "sp_require_search(sp_str_or_empty(SP_STR_B(");
+    buf_puts(b, "sp_require_search(sp_str_or_empty(");
     if (ar.as_ty == TY_STRING) emit_expr(c, av[0], b);
     else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-    buf_puts(b, ")), sp_load_candidates, sp_nload_candidates, NULL, 0, sp_Kernel_require)");
+    buf_puts(b, "), sp_load_candidates, sp_nload_candidates, NULL, 0, sp_Kernel_require)");
     return 1;
   }
   buf_puts(b, "0");
@@ -1988,7 +1990,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
           else if (dval >= 0) {
             buf_printf(b, "_t%d = ", result);
-            emit_coerce(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", b);
+            emit_coerce_bytes(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", b);
             buf_puts(b, "; ");
           }
           buf_puts(b, "} ");
@@ -2045,7 +2047,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* the default is an argument: it evaluates whether or not the
            variable is set, before the lookup */
         if (argc >= 2) {
-          buf_puts(b, "; "); emit_ctype_h(c, fpoly ? TY_POLY : TY_STRING, fhandle, b);
+          buf_puts(b, "; "); if (fhandle) emit_ctype(c, fpoly ? TY_POLY : TY_STRING, b); else emit_bytes_ctype(c, fpoly ? TY_POLY : TY_STRING, b);
           buf_printf(b, " _t%d = ", td);
           if (fhandle) emit_strbuf_handle_of(c, argv[1], b);
           else if (fpoly) emit_boxed(c, argv[1], b);
@@ -2053,9 +2055,9 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (fhandle) buf_printf(b, "; SP_GC_ROOT(_t%d)", td);
         }
         /* the name is checked after the default evaluates, as CRuby does */
-        buf_printf(b, "; const char *_t%d = getenv(%s%s_t%d%s%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
-                   "SP_STR_B(", tky, ")", env_str_checked(c, argv[0]) ? ", 0)" : "");
-        emit_ctype_h(c, fpoly ? TY_POLY : TY_STRING, fhandle, b);
+        buf_printf(b, "; const char *_t%d = getenv(%s_t%d%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
+                   tky, env_str_checked(c, argv[0]) ? ", 0)" : "");
+        if (fhandle) emit_ctype(c, fpoly ? TY_POLY : TY_STRING, b); else emit_bytes_ctype(c, fpoly ? TY_POLY : TY_STRING, b);
         buf_printf(b, " _t%d = _t%d ? ", tv, tk);
         if (fhandle) buf_printf(b, "sp_String_new_shared(sp_env_str(_t%d)) : ", tk);
         else if (fpoly) buf_printf(b, "sp_box_str_new(sp_env_str(_t%d)) : ", tk);
@@ -2064,7 +2066,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else
           /* no default: CRuby raises KeyError naming the key. Route it through
              sp_raise_key_not_found so the key is staged for #key (#3027). */
-          buf_printf(b, "(sp_raise_key_not_found(SP_STR_BOX(_t%d)), %s)", tky,
+          buf_printf(b, "(sp_raise_key_not_found(sp_box_str_new(_t%d)), %s)", tky,
                      fhandle ? "(sp_String *)0" : fpoly ? "sp_box_nil()" : "(const char *)0");
         buf_printf(b, "; _t%d; })", tv);
         return 1;

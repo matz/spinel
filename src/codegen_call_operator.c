@@ -615,7 +615,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       emit_boxed(c, argv[0], &ob);
       buf_printf(&ob, ", %d)", name[0] == '&' ? 0 : name[0] == '|' ? 1 : 2);
       if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, ob.p);
-      else emit_unbox_text(c, repr_of(c, id).as_ty, ob.p, b);
+      else emit_unbox_bytes_text(c, repr_of(c, id).as_ty, ob.p, b);
       free(ob.p);
       return 1;
     }
@@ -761,14 +761,14 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int tr = ++g_tmp, ta = ++g_tmp;
       int boxed = repr_of(c, id).kind == RK_BOXED;
       if (boxed) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
-      /* (one representation: an operand of either face is held as it is and compared through its bytes) */
-      buf_printf(b, "({ __auto_type _t%d = (", tr); emit_coerce(c, recv, TY_STRING, CO_HOLD, "a comparison operand", b);
+      /* (both operands are coerced to bytes) */
+      buf_printf(b, "({ const char *_t%d = (", tr); emit_coerce_bytes(c, recv, TY_STRING, CO_HOLD, "a comparison operand", b);
       buf_puts(b, "); ");
       if (operand_may_allocate(c, argv[0])) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
-      buf_printf(b, "__auto_type _t%d = (", ta);
-      emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a comparison operand", b);
+      buf_printf(b, "const char *_t%d = (", ta);
+      emit_coerce_bytes(c, argv[0], TY_STRING, CO_HOLD, "a comparison operand", b);
       buf_printf(b, "); !_t%d || !_t%d ? ((const void *)_t%d == (const void *)_t%d ? sp_oint_of(0) : sp_oint_nil())"
-                    " : sp_oint_of((sp_int)sp_str_cmp_bytes(SP_STR_B(_t%d), SP_STR_B(_t%d))); })", tr, ta, tr, ta, tr, ta);
+                    " : sp_oint_of((sp_int)sp_str_cmp_bytes(_t%d, _t%d)); })", tr, ta, tr, ta, tr, ta);
       if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
       return 1;
     }
@@ -856,9 +856,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_puts(b, "({ ");
       if (nl) { buf_printf(b, "%s _o%d = ", oint_ctype(lrt), ta); emit_oint_expr(c, recv, lrt, b); buf_puts(b, "; "); }
       if (nr) { buf_printf(b, "%s _o%d = ", oint_ctype(lat), tb); emit_oint_expr(c, argv[0], lat, b); buf_puts(b, "; "); }
-      emit_ctype(c, lrt, b); buf_printf(b, " _t%d = ", ta);
+      emit_bytes_ctype(c, lrt, b); buf_printf(b, " _t%d = ", ta);
       if (nl) buf_printf(b, "_o%d.v", ta); else emit_expr(c, recv, b);
-      buf_puts(b, "; "); emit_ctype(c, lat, b); buf_printf(b, " _t%d = ", tb);
+      buf_puts(b, "; "); emit_bytes_ctype(c, lat, b); buf_printf(b, " _t%d = ", tb);
       if (nr) buf_printf(b, "_o%d.v", tb); else emit_expr(c, argv[0], b);
       buf_puts(b, "; ");
       if (nl || nr) {
@@ -1707,11 +1707,11 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     buf_printf(&cb, "(_t%d.v.%s, ", ta, i == 0 ? "i" : "f");
     LocalVar *pv = ks->pnames && ks->pnames[0] ? scope_local(ks, ks->pnames[0]) : NULL;
     TyKind pt = pv ? pv->type : TY_POLY;
-    int ph = pv && repr_slot_is_handle(c, pv);
+    int ph = pv && pv->type == TY_STRING;
     char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
     if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
     else if (oint_kind(pt) && slot_is_oint(pv)) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
-    else emit_unbox_text_h(c, pt, ph, tbn, &cb);
+    else if (ph) emit_unbox_text(c, pt, tbn, &cb); else emit_unbox_bytes_text(c, pt, tbn, &cb);
     buf_puts(&cb, ")");
     buf_printf(b, "_t%d = ", tr);
     if (method_is_void(ks)) buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "");
@@ -1727,7 +1727,7 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
   char trn[24]; snprintf(trn, sizeof trn, "_t%d", tr);
   if (wr.kind == RK_BOXED || want == TY_UNKNOWN) buf_puts(b, trn);
   else if (oint_kind(want) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(want), trn);
-  else emit_unbox_text(c, want, trn, b);
+  else emit_unbox_bytes_text(c, want, trn, b);
   buf_puts(b, "; })");
   return 1;
 }
@@ -1785,7 +1785,7 @@ static void emit_poly_tilde_call(Compiler *c, int id, int recv, Buf *b) {
   buf_puts(&tb, "); })");
   Repr wr = repr_of(c, id);
   if (wr.kind == RK_BOXED) buf_puts(b, tb.p);
-  else emit_unbox_text(c, wr.as_ty, tb.p, b);
+  else emit_unbox_bytes_text(c, wr.as_ty, tb.p, b);
   free(tb.p);
 }
 
@@ -1808,7 +1808,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         int tC2 = ++g_tmp;
         /* marked to hand out the handle (`r = obj.buf.clear`): the
            receiver itself, as for the appends */
-        buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); sp_String_set_bin(_t%d, (&(\"\\xff\")[1]));",
+        buf_printf(b, "({ sp_String *_t%d = %s; sp_String_set_bin(_t%d, (&(\"\\xff\")[1]));",
                    tC2, srefC.p, tC2);
         free(srefC.p);
         if (repr_of(c, id).handle || native_handle_wanted(c, id)) buf_printf(b, " _t%d; })", tC2);
@@ -1848,8 +1848,8 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          (#2331). The copy is sp_str_dup, not sp_str_dup_external: the latter
          sizes it with strlen, which truncated an embedded NUL (#3473). */
       /* (one representation: the receiver read as its bytes, whatever its face) */
-      if (name[0] == '+') { buf_puts(b, "sp_str_uplus("); emit_expr_face(c, recv, TY_STRING, b); buf_puts(b, ")"); }
-      else { buf_puts(b, "sp_str_uminus_val("); emit_expr_face(c, recv, TY_STRING, b); buf_puts(b, ")"); }  /* frozen recv: identity (#2369) */
+      if (name[0] == '+') { buf_puts(b, "sp_str_uplus("); emit_expr_bytes(c, recv, TY_STRING, b); buf_puts(b, ")"); }
+      else { buf_puts(b, "sp_str_uminus_val("); emit_expr_bytes(c, recv, TY_STRING, b); buf_puts(b, ")"); }  /* frozen recv: identity (#2369) */
     }
     /* nil, true, false, a Symbol, a container, a Range and a Time have no
        sign: NoMethodError, as CRuby raises. The C `+x`/`-x` of such a slot

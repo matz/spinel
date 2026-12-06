@@ -16,4 +16,4 @@ cg_globals              276  # g_* emission globals declared in src/codegen_inte
 src_big_funcs            12  # C functions exceeding 1,000 lines across src/*.c
 cg_one_held              70  # g_one_held references in codegen
 cg_sp_str_to              0  # SP_STR_TO / one_str_to_open sites in codegen
-cg_dual_face_h          216  # emit_ctype_h / emit_unbox_text_h / emit_coerce_text_h dual-face helpers in codegen
+cg_dual_face_h            0  # emit_ctype_h / emit_unbox_text_h / emit_coerce_text_h dual-face helpers in codegen

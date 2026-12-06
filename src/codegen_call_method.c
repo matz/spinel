@@ -4583,7 +4583,7 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
         Buf mp = {0}, mb = {0};
         emit_split_pre(c, id, emit_method_call, &mp, &mb);
         buf_puts(b, mp.p ? mp.p : "");
-        emit_boxed_text(c, c->scopes[smi].ret, mb.p ? mb.p : "0", b);
+        emit_boxed_ret_call(c, &c->scopes[smi], mb.p ? mb.p : "0", b);
         free(mp.p); free(mb.p);
         buf_puts(b, "; }))");
         view_unbind(sv_argov);

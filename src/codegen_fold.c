@@ -2982,7 +2982,7 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
   buf_puts(g_pre, ");\n");
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", tkv);
-  if (vt == TY_POLY) buf_puts(g_pre, vsrc); else emit_boxed_text(c, vt, vsrc, g_pre);
+  if (vt == TY_POLY) buf_puts(g_pre, vsrc); else emit_held_boxed_text(c, typed_elem_held(hr.as_ty), vsrc, g_pre);
   buf_puts(g_pre, ");\n");
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n", tcur, tkv);

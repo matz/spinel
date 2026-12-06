@@ -391,7 +391,7 @@ static void plan_sockopt_name(Compiler *c, TyKind ty, int h, int t, const char *
   if (ty == TY_POLY) buf_puts(b, tn); else emit_boxed_text_h(c, ty, h, tn, b);
   buf_puts(b, ")");
 }
-static void plan_put_boxed(Compiler *c, int so, TyKind slotty, const char *text, Buf *b) { if (so) buf_printf(b, "%s(%s)", oint_unbox(slotty), text); else emit_unbox_text(c, slotty, text, b); }
+static void plan_put_boxed(Compiler *c, int so, TyKind slotty, const char *text, Buf *b) { if (so) buf_printf(b, "%s(%s)", oint_unbox(slotty), text); else emit_unbox_bytes_text(c, slotty, text, b); }
 /* A boxed value into call id's result slot: as it is into a poly slot,
    unboxed with its nil into an oint one (plan_slot_oint) */
 static void plan_put_result(Compiler *c, int id, TyKind ret, const char *text, Buf *b) {

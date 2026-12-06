@@ -1164,7 +1164,7 @@ void emit_one_arg(Compiler *c, int arg, int boxed, Buf *b) {
   buf_printf(b, "({ sp_PolyArray *_t%d = ", t);
   emit_splat_operand_array(c, so >= 0 ? so : arg, b);
   buf_printf(b, "; sp_arity_check(_t%d->len, 1, 1, NULL); ", t);
-  if (boxed) buf_puts(b, el); else emit_unbox_text(c, repr_as_ty(c, arg), el, b);
+  if (boxed) buf_puts(b, el); else emit_unbox_bytes_text(c, repr_as_ty(c, arg), el, b);
   buf_puts(b, "; })");
 }
 

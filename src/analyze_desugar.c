@@ -27228,7 +27228,7 @@ static int bx_cmp_boxed_split(Compiler *c, int id, int copy, int recv, const cha
       if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
           !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) continue;
     }
-    else if (!bx_cmp_own_class(c, id, SP_BX_COMPARABLE, copy, rows[r].t, name)) continue;
+    else if (!bx_cmp_own_class(c, id, SP_BX_COMPARABLE, copy, recv, rows[r].t, name)) continue;
     /* (a method of the program's in the class's chain answers first, as
        desugar_builtin_scalar_calls asks a typed receiver's class) */
     int cci = comp_builtin_class_named(c, rows[r].cls);

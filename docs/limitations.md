@@ -890,6 +890,15 @@ the member:
   not a program object, a `&.` or `&:name` call of it, or `instance_methods`
   in the program), a `send` form master refused is refused, and any other
   raises NotImplementedError where it runs; the call returns nil.
+  `alias_method(new_name, old_name)` of the same shape with names the run
+  gives is the method it was where both are one variable
+  (`alias_method m, m`), refused where the program has a `remove_method`,
+  `undef_method` or `undef`; another gives the class a name that answers the
+  reflective calls by a name the run gives as the old method did, refused
+  unless every name it may give (read back through locals, parameters and
+  interpolations to the program's literals) is one the program's code never
+  names and no method has. Either is refused where the program has a
+  `method_added`, and a name no method has raises NameError.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

@@ -1,0 +1,5 @@
+[3, 4]
+[true, true, false]
+[true, false]
+[true, false]
+undefined method 'nothing' for class 'Shape'

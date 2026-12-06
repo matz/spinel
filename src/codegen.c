@@ -1287,27 +1287,51 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   if (!unbox && mi_c >= 0 && sp_streq(conv, "to_int") && c->scopes[mi_c].ret == TY_INT &&
       method_ret_is_oint(&c->scopes[mi_c]))
     unbox = "sp_oint_arg(";
-  if (unbox) buf_puts(b, unbox);
+  /* An object that may be nil (a method answering one early and nil
+     otherwise) is tested first: CRuby converts nothing for nil. An Integer
+     slot has no nil, so #to_int raises CRuby's TypeError there; #to_str and
+     #to_path answer a nil String, which the site judges as it judges a
+     String that may be nil (`"id:" + s` raises, `join(s)` takes its
+     default). The nil takes the answer's C type: a boxed #to_path answer,
+     which its site checks, a boxed nil. */
+  TyKind conv_ret = mi_c >= 0 ? (TyKind)c->scopes[mi_c].ret : TY_UNKNOWN;
+  int to_int = sp_streq(conv, "to_int");
+  const char *nil_ans = to_int ? NULL
+                      : unbox || conv_ret == TY_STRING ? "(const char *)0"
+                      : conv_ret == TY_POLY ? "sp_box_nil()" : NULL;
+  int may_nil = !comp_ty_value_obj(c, t) && (to_int || nil_ans) && nil_fact_node(c, node);
   /* a fresh object (`xs.first(C.new)`) is held by nothing but the argument
      while its conversion allocates: root it first */
-  if (!comp_ty_value_obj(c, t) && !expr_is_held_ref(c, node)) {
+  int fresh = !comp_ty_value_obj(c, t) && !expr_is_held_ref(c, node);
+  if (fresh || may_nil) {
     int tr = ++g_tmp;
     Buf pre, val;
     memset(&pre, 0, sizeof pre); memset(&val, 0, sizeof val);
     emit_split_pre(c, node, emit_expr, &pre, &val);
+    if (unbox && !may_nil) buf_puts(b, unbox);
     /* A shared argument's declaration belongs ahead of the conversion,
        which a conversion hold can move ahead of the enclosing call. */
     buf_puts(b, "({ ");
     buf_drain_to(&pre, b);
     buf_printf(b, "sp_%s *_t%d = (sp_%s *)(%s", c->classes[def].c_name, tr, c->classes[def].c_name,
                val.p ? val.p : "");
-    buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d", tr, mc_method(c, &c->scopes[mi_c]), tr);
-    if (mi_c >= 0) emit_conv_dflt_args(c, mi_c, b);
-    buf_puts(b, "); })");
     free(val.p);
-    if (unbox) buf_puts(b, tail);
+    buf_puts(b, "); ");
+    if (fresh) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
+    if (may_nil && to_int)
+      buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ", tr);
+    else if (may_nil) buf_printf(b, "_t%d ? ", tr);
+    if (unbox && may_nil) buf_puts(b, unbox);
+    buf_printf(b, "%s(_t%d", mc_method(c, &c->scopes[mi_c]), tr);
+    if (mi_c >= 0) emit_conv_dflt_args(c, mi_c, b);
+    buf_puts(b, ")");
+    if (unbox && may_nil) buf_puts(b, tail);
+    if (may_nil && !to_int) buf_printf(b, " : %s", nil_ans);
+    buf_puts(b, "; })");
+    if (unbox && !may_nil) buf_puts(b, tail);
     return;
   }
+  if (unbox) buf_puts(b, unbox);
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi_c]));
   if (!comp_ty_value_obj(c, t)) buf_printf(b, "(sp_%s *)", c->classes[def].c_name);
   buf_puts(b, "(");

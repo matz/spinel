@@ -10405,19 +10405,28 @@ void register_includes(Compiler *c) {
       }
       free(mx);
     }
-    int *heap = sp_xmalloc(sizeof(int) * (size_t)nb), hlen = 0;
+    /* Two min-heaps reproduce the exact forward-sweep pass order in
+       O((B + E) log B): newly ready bodies with index > b run in the current
+       sweep, while those with index < b wait for the next sweep. */
+    int *cur_h = sp_xmalloc(sizeof(int) * (size_t)nb), cur_n = 0;
+    int *nxt_h = sp_xmalloc(sizeof(int) * (size_t)nb), nxt_n = 0;
     for (int b = 0; b < nb; b++)
-      if (unmet[b] == 0) inc_heap_push(heap, &hlen, b);
+      if (unmet[b] == 0) inc_heap_push(cur_h, &cur_n, b);
     int left = nb, cyc = 0;
     while (left > 0) {
-      int b;
-      if (hlen > 0) {
-        b = inc_heap_pop(heap, &hlen);
+      if (cur_n == 0 && nxt_n > 0) {
+        int *tmp = cur_h; cur_h = nxt_h; nxt_h = tmp;
+        cur_n = nxt_n; nxt_n = 0;
+      }
+      int b, from_cyc = 0;
+      if (cur_n > 0) {
+        b = inc_heap_pop(cur_h, &cur_n);
         if (done[b]) continue;
-      } else {   /* a cycle: take the first body left */
+      } else {   /* a cycle: take the first body left and start a new sweep */
         while (cyc < nb && done[cyc]) cyc++;
         if (cyc >= nb) break;
         b = cyc;
+        from_cyc = 1;
       }
       int skip_empty = 0;
       if (bo[b].body < 0) {
@@ -10427,18 +10436,24 @@ void register_includes(Compiler *c) {
       if (!skip_empty) process_include_body(c, bo[b].cls, bo[b].body);
       done[b] = 1; left--;
       int cls = bo[b].cls;
-      if (cls_next[b] >= 0 && !done[cls_next[b]] && --unmet[cls_next[b]] == 0)
-        inc_heap_push(heap, &hlen, cls_next[b]);
+      if (cls_next[b] >= 0 && !done[cls_next[b]] && --unmet[cls_next[b]] == 0) {
+        int w = cls_next[b];
+        if (from_cyc || w > b) inc_heap_push(cur_h, &cur_n, w);
+        else inc_heap_push(nxt_h, &nxt_n, w);
+      }
       if (--remaining[cls] == 0) {
         for (int e = wait_head[cls]; e >= 0; e = wait_next[e]) {
           int w = wait_body[e];
-          if (!done[w] && --unmet[w] == 0) inc_heap_push(heap, &hlen, w);
+          if (!done[w] && --unmet[w] == 0) {
+            if (from_cyc || w > b) inc_heap_push(cur_h, &cur_n, w);
+            else inc_heap_push(nxt_h, &nxt_n, w);
+          }
         }
       }
     }
     free(remaining); free(cls_last); free(wait_head); free(seen_mod); free(seen_empty);
     free(cls_next); free(unmet); free(done);
-    free(wait_body); free(wait_next); free(heap);
+    free(wait_body); free(wait_next); free(cur_h); free(nxt_h);
   }
   free(bo);
   mixin_ancestry_cells(c);

@@ -2166,7 +2166,11 @@ static TyRef named_array_slot(Compiler *c, int recv) {
           (const_path_in_closed_builtin(c, recv) || const_path_misses_toplevel(c, recv) || const_path_is_private(c, recv)))
         return NULL;
       LocalVar *lv = comp_const_at(c, recv);
-      return lv ? &lv->type : NULL;
+      if (lv) return &lv->type;
+      /* ARGV, the runtime's: its one Array, which widens as a constant's */
+      if (is_argv_const(nm) && (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)))
+        return &c->argv_type;
+      return NULL;
     }
     case NS_CVAR: {
       int cid = holder_cvar_owner(c, recv, nm, holder_cbody(c, recv));
@@ -5931,6 +5935,9 @@ static int fold_slot_evidence(Compiler *c, TyRef nslot, int is_push, int is_spli
   if (boxed_st_widens(c, bx, *nslot)) vt = TY_POLY_ARRAY;
   TyKind nt2 = *nslot;
   fold_evidence(&nt2, is_push, is_splice, kt, vt);
+  /* (ARGV is its Strings' Array or the general one, which every other
+     kind it would fold to is held as) */
+  if (nslot == &c->argv_type && nt2 != TY_STR_ARRAY) nt2 = TY_POLY_ARRAY;
   if (nt2 == *nslot || (nhash && !ty_is_hash(nt2))) return 0;
   ty_ref_set(c, nslot, nt2);
   return 1;
@@ -11734,6 +11741,14 @@ static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth)
   const char *nm = named_slot_name(c, v);
   int cls = fam == NS_CVAR ? holder_cvar_owner(c, sn, nm, holder_cbody(c, sn)) : -1;
   if (!nm || st->nslot == 8) return 0;
+  /* ARGV has no write of the program's: the runtime builds it, as the
+     general Array once it is one */
+  if (ns == &c->argv_type) {
+    if (!apply) return 1;
+    if (*ns == want) return 0;
+    ty_ref_set(c, ns, want);
+    return 1;
+  }
   if (src_walk_follows(st, fam, cls, nm)) return !apply;
   st->slfam[st->nslot] = fam; st->slcls[st->nslot] = cls; st->slname[st->nslot++] = nm;
   /* (a class variable of another class is another slot, unless that class

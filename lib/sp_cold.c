@@ -6219,6 +6219,8 @@ sp_int sp_int_pow(sp_int base, sp_int exp) {
 #include "sp_argf.h"
 
 sp_StrArray *sp_argv_array_cache = NULL;
+void *sp_argv_poly_cache = NULL;
+int (*sp_argv_poly_shift)(sp_strelem *out) = NULL;
 
 void *sp_main_obj = NULL;
 
@@ -6329,13 +6331,19 @@ sp_StrArray *sp_get_load_path(void) {
    that does not open raises. With ARGV empty before any file, stdin. */
 int sp_argf_ensure(void) {
   if (sp_argf_obj.cur) return 1;
-  sp_StrArray *av = sp_get_ARGV();
-  if (av->len == 0) {
+  sp_strelem fne = NULL;
+  int more;
+  if (sp_argv_poly_shift) more = sp_argv_poly_shift(&fne);
+  else {
+    sp_StrArray *av = sp_get_ARGV();
+    more = av->len > 0;
+    if (more) fne = sp_StrArray_shift_e(av);
+  }
+  if (!more) {
     if (sp_argf_obj.started) return 0;
     sp_argf_obj.started = 1; sp_argf_obj.cur = stdin; sp_argf_obj.fname = &("\xff" "-")[1];
     return 1;
   }
-  sp_strelem fne = sp_StrArray_shift_e(av);
   SP_GC_ROOT(fne);   /* off the Array now: its bytes live as long as the handle */
   const char *fn = SP_SEB(fne);
   sp_argf_obj.started = 1;
@@ -8850,6 +8858,7 @@ void sp_mark_rt_roots(void) {
   SP_RT_PHASE("globals:argv");
   for (sp_int i = 0; i < sp_argv.len; i++) sp_mark_string(sp_argv.data[i]);
   if (sp_argv_array_cache) sp_gc_mark(sp_argv_array_cache);
+  if (sp_argv_poly_cache) sp_gc_mark(sp_argv_poly_cache);
   if (sp_loaded_features_cache) sp_gc_mark(sp_loaded_features_cache);
   if (sp_load_path_cache) sp_gc_mark(sp_load_path_cache);
   if (sp_main_obj) sp_gc_mark(sp_main_obj);   /* top-level self */

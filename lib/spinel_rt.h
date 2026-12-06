@@ -1495,6 +1495,8 @@ extern sp_Argv sp_argv;
 #else
 sp_Argv sp_argv;   /* type in sp_argf.h; storage here, populated by main() */
 #endif
+/* ARGV as the general Array (sp_argf.h), in lib/sp_poly_cold.c */
+sp_PolyArray *sp_get_ARGV_poly(void);
 static const char *sp_program_name = SPL("");
 /* `$\ = s`: what Kernel#print writes after its arguments; NULL (nil) until assigned */
 static const char *sp_ors = NULL;

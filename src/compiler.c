@@ -95,6 +95,7 @@ int comp_ref_owner(Compiler *c, TyRef r) {
   }
   /* a LocalVar's type: the record around it names its scope, checked
      against that scope's table before it is believed */
+  if (r == &c->argv_type) return -1;   /* (ARGV's, the program's as a constant's) */
   const LocalVar *lv = (const LocalVar *)((const char *)r - offsetof(LocalVar, type));
   int o = lv->owner;
   if (o >= 0 && o < c->nscopes) {
@@ -206,6 +207,7 @@ Compiler *comp_new(const NodeTable *nt) {
   c->nt = nt;
   if (g_method_table_check) c->mtab = mtab_new();
   c->toplevel_class = -1;
+  ty_ref_set(c, &c->argv_type, TY_STR_ARRAY);
   c->node_class_gen = 1;
   c->an.yvt_mi_init = -1;
   c->an.yvt_mi_init_mi = -1;

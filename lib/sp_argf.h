@@ -29,6 +29,14 @@ extern sp_env_object sp_env_obj;              /* defined in the generated TU */
 extern sp_StrArray *sp_argv_array_cache;
 
 sp_StrArray *sp_get_ARGV(void);
+/* ARGV as the general Array, for a program that stores another value into
+   it: built from sp_get_ARGV's Strings the first time (sp_get_ARGV_poly,
+   lib/sp_poly_cold.c), then the one ARGV every read reaches. The cache is a
+   sp_PolyArray, marked with the runtime's roots; ARGF takes its files off it
+   through sp_argv_poly_shift, which answers 0 when it is empty, else 1 with
+   the String it took off the front (a name that is no String raises). */
+extern void *sp_argv_poly_cache;
+extern int (*sp_argv_poly_shift)(sp_strelem *out);
 
 /* $LOADED_FEATURES (`$"`): an Array of Strings the program reads and pushes
    onto. It starts empty: the files the program requires were compiled into

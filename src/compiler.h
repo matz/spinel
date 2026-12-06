@@ -1744,6 +1744,10 @@ typedef struct {
   int ntoplevel_includes;
   unsigned char *toplevel_extends;  /* per entry: 1 for `extend` (main alone), 0 for `include` */
   int has_include_math;    /* program has `include Math`: expose bare PI/E/fns */
+  /* ARGV's kind: the Array of Strings the runtime builds, or the general
+     Array once the program stores another value into it, directly or
+     through a name that holds it (named_array_slot), as a constant's is */
+  SP_TY_FIELD TyKind argv_type;
   int env_value_flows;   /* ENV is used as a value somewhere, so a boxed value may be ENV (an_env_value_flows) */
   /* some store in the program can put a nil VALUE into a typed Hash of this
      Integer-valued kind (hash_vals_nullable, DESIGN.md D3b-ii) */

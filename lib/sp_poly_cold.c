@@ -36,6 +36,26 @@ sp_RbVal sp_main_self(void) {
   return sp_box_obj(m, SP_BUILTIN_OBJECT);
 }
 
+/* ARGV as the general Array (sp_argf.h): the runtime's Strings, boxed once
+   into the Array every read of ARGV then reaches. ARGF takes its next file
+   off its front, as off the Strings' Array: nil leaves *out NULL, which
+   ARGF refuses as it does there, and another value is converted as a
+   String argument is or raises. */
+static int sp_argv_poly_shift_one(sp_strelem *out) {
+  sp_PolyArray *a = (sp_PolyArray *)sp_argv_poly_cache;
+  if (a->len <= 0) return 0;
+  sp_RbVal v = sp_PolyArray_shift(a);
+  *out = sp_poly_nil_p(v) ? NULL : sp_poly_arg_str_handle(v);
+  return 1;
+}
+sp_PolyArray *sp_get_ARGV_poly(void) {
+  if (!sp_argv_poly_cache) {
+    sp_argv_poly_cache = sp_PolyArray_from_str_array(sp_get_ARGV());
+    sp_argv_poly_shift = sp_argv_poly_shift_one;
+  }
+  return (sp_PolyArray *)sp_argv_poly_cache;
+}
+
 sp_int sp_poly_arg_int(sp_RbVal v) { return sp_poly_arg_int_chk(v); }
 sp_String *sp_poly_arg_string(sp_RbVal v) { return sp_poly_arg_str_handle(v); }
 

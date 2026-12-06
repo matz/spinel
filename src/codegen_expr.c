@@ -12,6 +12,7 @@ int ivar_slot_below(Compiler *c, int k, const char *nm) {
 #include "call_plan.h"
 #include "method_table_check.h"
 #include "value_pos.h"
+#include "order_plan.h"
 #include "codegen_call_arms.h"
 
 /* defined? support: does this subtree reference a constant the compiler
@@ -1445,24 +1446,23 @@ int emit_strbuf_write_handle(Compiler *c, int v, Buf *b) {
   return 1;
 }
 
-static void emit_strbuf_slot_read(Compiler *c, int id, Repr rp, const char *sref, Buf *b);
+static void emit_strbuf_slot_read(int want_handle, const char *sref, Buf *b);
 
-/* `REF ||= v` / `REF &&= v` in value position (write node id) on a slot
-   that holds the rule's handle: the guarded store takes the RHS as a
-   handle, then, for `||=`, a class variable's set flag (fcid/fnm, or
-   -1/NULL), and the value is the slot's read: the handle itself under the
-   handle mark, else its read face. An `&&=` stores only into a slot that
-   holds a String, whose flag is already set; flagging it after the guard
-   called an unset class variable defined. An ivar's assigned mark
-   (ivar_write_mark, or NULL) is set the same way. */
-static void emit_strbuf_orw_share_value(Compiler *c, int id, const char *ref, int v, int is_or,
+/* `REF ||= v` / `REF &&= v` in value position on a slot that holds the rule's
+   handle: the guarded store takes the RHS as a handle, then, for `||=`, a
+   class variable's set flag (fcid/fnm, or -1/NULL), and the value is the
+   slot's read face. An `&&=` stores only into a slot that holds a String,
+   whose flag is already set; flagging it after the guard called an unset class
+   variable defined. An ivar's assigned mark (ivar_write_mark, or NULL) is set
+   the same way. */
+static void emit_strbuf_orw_share_value(Compiler *c, const char *ref, int v, int is_or,
                                         int fcid, const char *fnm, const char *mark, const char *frozen, Buf *b) {
   buf_puts(b, "({ ");
   emit_strbuf_orw_guard(c, ref, v, is_or, frozen, b);
   buf_puts(b, " ");
   if (is_or) emit_cvar_set_flag(c, fcid, fnm, 0, b);
   if (is_or && mark) buf_printf(b, "%s ", mark);
-  emit_strbuf_slot_read(c, id, repr_of(c, id), ref, b);
+  emit_strbuf_slot_read(0, ref, b);
   buf_puts(b, "; })");
 }
 
@@ -2337,7 +2337,7 @@ static void emit_ivar_write_result(Compiler *c, int id, int value, TyKind slot,
     buf_puts(b, "; })");
     return;
   }
-  if (slot == TY_STRING && !(result.handle && repr_write_share(c, id))) {
+  if (slot == TY_STRING) {
     buf_printf(b, "sp_strbuf_read(%s); })", ref);
     return;
   }
@@ -2346,13 +2346,11 @@ static void emit_ivar_write_result(Compiler *c, int id, int value, TyKind slot,
 
 /* The value of a local's `||=` / `&&=`: its slot. A slot that holds a
    shared String handle is an sp_String *: where the write is typed
-   String and no handle mark asks for the handle, the slot's read face, as
-   `=`'s value is (an sp_String * where a String is read did not build).
-   The default build's mutable handle needs the same read face. */
+   String, emit the slot's read face, as `=`'s value is. */
 static void emit_local_orw_result(Compiler *c, int id, LocalVar *lv, const char *ref, Buf *b) {
   Repr r = repr_of(c, id);
-  if (!r.handle && r.as_ty == TY_STRING && repr_of_slot(c, lv).handle)
-    emit_strbuf_slot_read(c, id, r, ref, b);
+  if (r.as_ty == TY_STRING && repr_of_slot(c, lv).handle)
+    emit_strbuf_slot_read(0, ref, b);
   else {
     buf_puts(b, ref);
     /* an oint slot answers its value where the expression is plain (an
@@ -2438,22 +2436,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       return 1;
     }
     if (slv && repr_of_slot(c, slv).handle) {
-      /* A container-store / equal?-arg read of a shared-mutable string yields
-         the live HANDLE, not a copy (#3227 phase 3). */
-      if (rp.handle) {
-        emit_local_ref(c, id, lrn, b);
-        return 1;
-      }
-      /* a parameter that only reads the bytes for the length of the call
-         takes the live buffer: the copy below is O(len) per call (#7482) */
-      if (rp.read_raw && decide_node(c->nt, id, "strbuf-raw", NULL)) {
-        buf_puts(b, "(");
-        emit_local_ref(c, id, lrn, b);
-        buf_puts(b, " ? sp_String_cstr(");
-        emit_local_ref(c, id, lrn, b);
-        buf_puts(b, ") : NULL)");
-        return 1;
-      }
       /* Borrow the current contents for a byte consumer. The handle
          remains in the local slot, and a nullable slot reads as NULL. */
       buf_puts(b, "sp_strbuf_read(");
@@ -2498,14 +2480,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
          ivar twin's is. */
       buf_puts(b, "({ ");
       emit_assign(c, id, b, 0);
-      /* boxed where the slot holds the rule's handle, under the handle
-         mark (emit_boxed_strbuf): the handle itself, as a marked read */
-      if (repr_of(c, id).handle && repr_write_share(c, id)) {
-        buf_puts(b, " ");
-        emit_local_ref(c, id, nm, b);
-        buf_puts(b, "; })");
-        return 1;
-      }
       /* a nil write leaves the handle NULL: the value is nil, not a read
          through it (CodeRabbit on #4990) */
       buf_puts(b, " sp_strbuf_read(");
@@ -2602,11 +2576,8 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     LocalVar *olv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
     buf_puts(b, "({ ");
     emit_op_assign(c, id, b, 0);
-    /* a local holding a shared handle: the handle itself where one is
-       taken (repr_write_share, under the handle mark), else its read face,
-       as a read of the local gives */
-    if (olv && repr_of_slot(c, olv).handle &&
-        !(repr_of(c, id).handle && repr_write_share(c, id))) {
+    /* a local holding a shared handle: emit its read face */
+    if (olv && repr_of_slot(c, olv).handle) {
       buf_puts(b, "sp_strbuf_read(");
       emit_local_ref(c, id, nm, b);
       buf_puts(b, ")");
@@ -2738,16 +2709,9 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         emit_str_expr(c, v, b);
         buf_puts(b, ")");
       }
-      /* under the handle mark, the handle itself, as the local's twin */
       char mk3[300];
       const char *m3 = ivar_write_mark(c, id, mk3, sizeof mk3);
-      buf_printf(b, "; %s%s", m3 ? m3 : "", m3 ? " " : "");
-      if (repr_of(c, id).handle && repr_write_share(c, id)) {
-        buf_printf(b, "%s; })", ref2e);
-      }
-      else {
-        buf_printf(b, "sp_strbuf_read(%s); })", ref2e);
-      }
+      buf_printf(b, "; %s%ssp_strbuf_read(%s); })", m3 ? m3 : "", m3 ? " " : "", ref2e);
       return 1;
     }
     else if (ivt2 == TY_POLY && rp.kind != RK_BOXED) emit_boxed(c, v, b);
@@ -2849,9 +2813,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     if (tcid3 >= 0 && strncmp(ref3, "civ_", 4) != 0) emit_frozen_obj_guard(c, tcid3, g_self ? g_self : "self", &fz);
     const char *sv_guard = g_orw_store_guard;
     g_orw_store_guard = fz.p;
-    if (repr_of(c, id).handle && repr_write_share(c, id))
-      emit_strbuf_orw_share_value(c, id, ref3, v, is_or, -1, NULL, m3, fz.p, b);
-    else emit_ivar_orw_value(c, id, ivt3, ref3, v, is_or, m3, b);
+    emit_ivar_orw_value(c, id, ivt3, ref3, v, is_or, m3, b);
     g_orw_store_guard = sv_guard;
     free(fz.p);
     return 1;
@@ -2944,28 +2906,16 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
 
 /* Instance-variable reads, class- and global-variable reads and writes, and the $1 / $& references (emit_expr_node's arms, in their order) */
 /* A read of a shared-mutable String slot (an ivar's or a global's, `sref`):
-   a marked read yields the live HANDLE, an ordinary read a GC copy of the
-   current contents (NULL stays nil) (#3227). */
-static void emit_strbuf_slot_read(Compiler *c, int id, Repr rp, const char *sref, Buf *b) {
-  if (rp.handle) {
-    buf_printf(b, "%s", sref);
-  }
-  /* a parameter that only reads the bytes for the length of the call
-     takes the live buffer (#7482) */
-  else if (rp.read_raw && decide_node(c->nt, id, "strbuf-raw", NULL)) {
-    buf_printf(b, "(%s ? sp_String_cstr(%s) : NULL)", sref, sref);
-  }
-  else {
-    str_read_handle(b, sref);
-  }
+   yields the handle when `want_handle` is set, else borrows its bytes. */
+static void emit_strbuf_slot_read(int want_handle, const char *sref, Buf *b) {
+  if (want_handle) buf_puts(b, sref);
+  else str_read_handle(b, sref);
 }
 
 /* The same for a slot read at node `id` that is not a variable's (a Struct
-   member's `s[:a]`), as the node's own Repr asks. */
+   member's `s[:a]`), keeping the handle when a native consumer asks for it. */
 void emit_strbuf_node_read(Compiler *c, int id, const char *sref, Buf *b) {
-  Repr rp = repr_of(c, id);
-  if (native_handle_wanted(c, id)) rp.handle = 1;
-  emit_strbuf_slot_read(c, id, rp, sref, b);
+  emit_strbuf_slot_read(native_handle_wanted(c, id), sref, b);
 }
 
 /* A read of a class variable that neither the class it is looked up from
@@ -2988,7 +2938,6 @@ void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b)
 static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");  /* "@x" */
-    Repr rp = repr_of(c, id);
     if (ie_nil_ivar_read(c, id)) {
       TyKind it = repr_of(c, id).as_ty;
       /* the read's form: its oint where the dispatcher takes one */
@@ -2997,12 +2946,11 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       else emit_slot_nil_read(c, it, b);
       return 1;
     }
-    /* a shared-mutable string slot: a marked read yields the live HANDLE, an
-       ordinary read a GC copy of the current contents (NULL stays nil) (#3227) */
+    /* a shared-mutable string slot: borrows its current contents (NULL stays nil) */
     { Buf srefI; memset(&srefI, 0, sizeof srefI);
       int is_sb = strbuf_slot_text(c, id, &srefI);
       if (is_sb) {
-        emit_strbuf_slot_read(c, id, rp, srefI.p, b);
+        emit_strbuf_slot_read(0, srefI.p, b);
         free(srefI.p);
         return 1;
       } }
@@ -3088,7 +3036,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
           emit_cvar_name_error(c, h.cid, rnm, b);
           buf_puts(b, "), ");
         }
-        emit_strbuf_slot_read(c, id, repr_of(c, id), sref.p, b);
+        emit_strbuf_slot_read(0, sref.p, b);
         if (chk) buf_puts(b, ")");
         free(sref.p);
         return 1;
@@ -3127,7 +3075,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       else emit_strbuf_value(c, v, b);
       emit_cvar_set_flag_after(c, cid, nm, b);
       buf_puts(b, ", ");
-      emit_strbuf_slot_read(c, id, repr_of(c, id), sref.p, b);
+      emit_strbuf_slot_read(0, sref.p, b);
       buf_puts(b, ")");
       free(sref.p);
       return 1;
@@ -3216,7 +3164,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       /* a global holding the shared handle: the handle where a handle is
          asked for, else its read face */
       char sref[256]; snprintf(sref, sizeof sref, "gv_%s", rn);
-      emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
+      emit_strbuf_slot_read(0, sref, b);
       buf_puts(b, "; })");
     }
     /* the write's value: an oint global's oint where the write can be nil,
@@ -3252,7 +3200,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     if (ch.r.handle) {
       Buf ref = {0};
       buf_printf(&ref, "cst_%s", nm);
-      emit_strbuf_slot_read(c, id, repr_of(c, id), ref.p, b);
+      emit_strbuf_slot_read(0, ref.p, b);
       free(ref.p);
     } else buf_printf(b, "cst_%s", nm);
     buf_puts(b, "; })");
@@ -3265,10 +3213,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     const char *rn = lv->name;
     char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
     int is_or = nt_kind(nt, id) == NK_GlobalVariableOrWriteNode;
-    /* the handle under the mark, as an ivar's */
-    if (repr_of(c, id).handle && repr_write_share(c, id))
-      emit_strbuf_orw_share_value(c, id, gref, nt_ref(nt, id, "value"), is_or, -1, NULL, NULL, NULL, b);
-    else if (gvar_is_oint(c, lv)) {
+    if (gvar_is_oint(c, lv)) {
       char gnt[300]; snprintf(gnt, sizeof gnt, "%s.nil", gref);
       emit_slot_orw_value_o(c, lv->type, gref, nt_ref(nt, id, "value"), is_or, gnt, -1, -1, NULL,
                             NULL, b);
@@ -3320,7 +3265,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     /* a class variable holding the shared handle, as the
        statement form (the raw String went into its sp_String * slot) */
     if (h.idx >= 0 && repr_of_cvar(c, cid, h.idx).handle) {
-      emit_strbuf_orw_share_value(c, id, ref.p, v, 1, cid, nm, NULL, NULL, b);
+      emit_strbuf_orw_share_value(c, ref.p, v, 1, cid, nm, NULL, NULL, b);
       free(ref.p);
       return 1;
     }
@@ -3347,7 +3292,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     holder_slot_buf(c, &h, &ref);
     TyKind at = h.idx >= 0 ? c->classes[h.cid].cvar_types[h.idx] : TY_UNKNOWN;
     if (h.idx >= 0 && repr_of_cvar(c, h.cid, h.idx).handle) {   /* as `||=` */
-      emit_strbuf_orw_share_value(c, id, ref.p, v, 0, h.cid, nm, NULL, NULL, b);
+      emit_strbuf_orw_share_value(c, ref.p, v, 0, h.cid, nm, NULL, NULL, b);
       free(ref.p);
       return 1;
     }
@@ -3413,7 +3358,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       /* a global holding the shared handle (#6765) */
       if (gh.r.handle) {
         char sref[256]; snprintf(sref, sizeof sref, "gv_%s", rn);
-        emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
+        emit_strbuf_slot_read(0, sref, b);
         return 1;
       }
       /* an oint global read as a plain scalar is its value */
@@ -3683,7 +3628,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       Buf ref = {0};
       buf_printf(&ref, "cst_%s", nm);
       emit_const_read_open(c, id, cv, b);
-      emit_strbuf_slot_read(c, id, repr_of(c, id), ref.p, b);
+      emit_strbuf_slot_read(0, ref.p, b);
       emit_const_read_close(c, id, cv, b);
       free(ref.p);
       return 1;
@@ -3971,7 +3916,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         if (strbuf && !slot) {
           char sref[40]; snprintf(sref, sizeof sref, "_t%d", tr);
           buf_puts(b, " } ");
-          emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
+          emit_strbuf_slot_read(0, sref, b);
           buf_puts(b, "; })");
         }
         else buf_printf(b, " } _t%d; })", tr);
@@ -3988,7 +3933,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     if (cptr && (cpcv || const_path_on_class_value(c, id, par_idc >= 0 ? repr_of(c, par_idc).as_ty : TY_UNKNOWN))) {
       char sref[40]; snprintf(sref, sizeof sref, "(*_p%d)", cptr);
       if (slot) buf_printf(b, "_p%d", cptr);
-      else if (cpcv ? cph.r.handle : repr_is_strbuf(repr_of(c, id))) emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
+      else if (cpcv ? cph.r.handle : repr_is_strbuf(repr_of(c, id))) emit_strbuf_slot_read(0, sref, b);
       else buf_puts(b, sref);
       return 1;
     }
@@ -3996,7 +3941,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     if (cpcv && !slot && cph.r.handle) {
       char sref[256]; snprintf(sref, sizeof sref, "cst_%s", nm);
       emit_const_read_open(c, id, cpcv, b);
-      emit_strbuf_slot_read(c, id, repr_of(c, id), sref, b);
+      emit_strbuf_slot_read(0, sref, b);
       emit_const_read_close(c, id, cpcv, b);
       return 1;
     }
@@ -5269,7 +5214,7 @@ else {
       /* (a key that is a shared String slot's read is held as its handle:
          the value may change that String in place before it rebinds the
          variable, and the set takes the String as it is then) */
-      if (krb && ty_hash_key(ht) == TY_STRING && strbuf_read_copies(c, key)) {
+      if (krb && ty_hash_key(ht) == TY_STRING && !view_head_held(c, key) && string_slot_read(c, key)) {
         int th = ++g_tmp;
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_String *_t%d = ", th);
@@ -5304,17 +5249,16 @@ else {
       else emit_expr(c, val, &vb);
       int vheld = typed_elem_is_handle(ht);
       emit_indent(g_pre, g_indent);
-      /* a key that is a shared String slot's read is a fresh copy: beside
-         a value that allocates, the value is built first, into a rooted
-         temp, and the key read last, in the set itself */
+      /* a key that is a String slot read borrows the handle's live buffer:
+         beside a value that can run code (and mutate the String in place),
+         evaluate the value first so the key's bytes are read after it */
       int tv = -1;
-      if (tk < 0 && ty_is_hash(ht) && strbuf_read_copies(c, key) &&
-          (operand_may_allocate(c, val) || typed_elem_hold_may_make(c, val, ht))) {
+      if (tk < 0 && ty_is_hash(ht) && !view_head_held(c, key) && string_slot_read(c, key) &&
+          order_runs_code(c, val)) {
         TyKind vt = (sym_poly || poly_poly) ? TY_POLY : vheld ? TY_STRING : ty_hash_val(ht);
         int vt_h = !(sym_poly || poly_poly) && vheld;
         tv = ++g_tmp;
         buf_printf(g_pre, "{ %s _t%d = %s; ", vt == TY_POLY ? "sp_RbVal" : c_type_name_h(vt, vt_h), tv, vb.p ? vb.p : "");
-        emit_gc_root_tmp_h(c, vt, vt_h, tv, g_pre); buf_puts(g_pre, " ");
       }
       buf_printf(g_pre, "sp_%sHash_set%s(_t%d, ", hn, typed_elem_store_sfx(ht), t);
       if (tk >= 0) buf_printf(g_pre, "_t%d", tk); else buf_puts(g_pre, kb.p ? kb.p : "");
@@ -6562,7 +6506,7 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
     return;
   }
   if (repr_self_shared(c, id)) {
-    emit_strbuf_slot_read(c, id, repr_of(c, id), g_self, b);
+    emit_strbuf_slot_read(0, g_self, b);
     return;
   }
   /* An inherited method inlined at a call site (a yielding one, say) binds
@@ -7546,20 +7490,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
          after the write, nil exactly when the bit says so (`&&=` over nil) */
       int ao = oint_kind(ivt) && iidx >= 0 && ivar_has_nilbit(c, class_id, iidx) && node_is_oint(c, id);
       if (ao) buf_puts(b, "(void)");
-      /* where the field holds the rule's handle and the handle is taken
-         (the handle mark): the field's handle itself, as an ivar's `||=` */
-      if (repr_of(c, id).handle && repr_write_share(c, id)) {
-        /* the store is the writer's `@x = v`: a frozen receiver refuses it,
-           where the store runs (as emit_attr_orw_value) */
-        Buf fz; memset(&fz, 0, sizeof fz);
-        emit_frozen_obj_guard(c, class_id, tn, &fz);
-        const char *sv_guard = g_orw_store_guard;
-        g_orw_store_guard = fz.p;
-        emit_strbuf_orw_share_value(c, id, lhs, v, is_or, -1, NULL, m, fz.p, b);
-        g_orw_store_guard = sv_guard;
-        free(fz.p);
-      }
-      else emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, lhs, v, is_or, m, b);
+      emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, lhs, v, is_or, m, b);
       if (ao) {
         char ant[300]; ivar_nilbit_test(c, class_id, iidx, apfx, ant, sizeof ant);
         buf_printf(b, "; %s ? %s : %s(%s)", ant, oint_nil(ivt), oint_of(ivt), lhs);

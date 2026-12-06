@@ -2254,15 +2254,8 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
    #to_s. The #to_str protocol of the String slots is the wrong one here. */
 void emit_to_s_expr(Compiler *c, int node, Buf *b) {
   TyKind wt = repr_of(c, node).as_ty;
-  /* (one representation: a read of a slot that hands on its live handle,
-     Repr.handle, is the handle, where the payload slot takes the bytes;
-     SP_STR_B resolves the face on the expression's C type. Any other
-     String is the bytes already.) */
   if (wt == TY_STRING) {
-    int hnd = repr_of(c, node).handle;
-    if (hnd) buf_puts(b, "SP_STR_B(");
     emit_expr(c, node, b);
-    if (hnd) buf_puts(b, ")");
     return;
   }
   /* An UNTYPED node is not a boxed value, and emit_boxed renders one as
@@ -2566,122 +2559,11 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
     RC(RF_STRBUF_HANDLE, RW_NONE);
     return;
   }
-  NodeKind k = nt_kind(c->nt, node);
   if (repr_self_shared(c, node)) {
     str_box_handle(b, g_self);
     RC(RF_STRBUF_HANDLE, RW_NONE);
     return;
   }
-  if (rp->strbuf_src == RS_HANDLE && k == NK_LocalVariableReadNode) {
-    /* a marked container-store read of a shared-mutable string: box the
-       sp_String* HANDLE so later in-place mutation is visible through the
-       container (#3227 phase 3) */
-    const char *bn0 = nt_str(c->nt, node, "name");
-    Scope *bs0 = comp_scope_of(c, node);
-    LocalVar *blv0 = bs0 ? scope_local(bs0, bn0) : NULL;
-    int th0 = repr_of_slot(c, blv0).handle ? ran_first_handle(node) : -1;
-    if (th0 >= 0) {   /* ran first: the handle it read then, as above */
-      str_box_handle_tmp(b, th0);
-      RC(RF_STRBUF_HANDLE, RW_RAN_FIRST);
-      return;
-    }
-    /* through emit_local_ref: a local a proc captures is its cell's handle
-       (`f.call(k: s)` beside `-> { s }` named an lv_s nothing declared); a
-       handle local holds NULL for nil (a nil argument bound to a parameter
-       that is the handle): box that as nil */
-    str_box_open(b, 1);
-    emit_local_ref(c, node, bn0, b);
-    str_box_close(b);
-    RC(RF_STRBUF_HANDLE, RW_NONE);
-    return;
-  }
-  /* an ivar's, or a global's, shared handle slot */
-  if (rp->strbuf_src == RS_HANDLE &&
-      repr_slot_read_kind(k)) {
-    Buf srefX; memset(&srefX, 0, sizeof srefX);
-    if (strbuf_slot_text(c, node, &srefX)) {
-      str_box_handle(b, srefX.p);
-      free(srefX.p);
-      RC(RF_STRBUF_HANDLE, RW_NONE);
-      return;
-    }
-    free(srefX.p);
-  }
-  /* An ivar WRITE in value position lowers to `({ iv_x = ...; iv_x; })`,
-     so its value IS the slot -- the same handle the read above boxes, not
-     a string to wrap a fresh handle around (#3993). */
-  if (rp->strbuf_src == RS_HANDLE && k == NK_InstanceVariableWriteNode) {
-    str_box_open(b, 0);
-    int sv_mw = view_push(c, node, TY_STRING);
-    emit_expr(c, node, b);
-    view_pop(c, sv_mw);
-    str_box_close(b);
-    RC(RF_STRBUF_HANDLE, RW_NONE);
-    return;
-  }
-  /* any other write whose slot holds the rule's handle, typed as the
-     handle (a value a handle is demanded of), as the String-typed one */
-  if (rp->strbuf_src == RS_HANDLE && emit_boxed_write_handle(c, node, b)) return;
-  /* a variable that holds a handle the rule shares (a
-     `next s` an Array.new block answers), or a route that hands on one: that handle's box */
-  { Buf vref; memset(&vref, 0, sizeof vref);
-    /* a `next s` tail is its value's */
-    int vn = node, na = 0;
-    if (nt_kind(c->nt, node) == NK_NextNode && nt_ref(c->nt, node, "arguments") >= 0 &&
-        nt_call_args(c->nt, node, &na) && na == 1)
-      vn = nt_call_args(c->nt, node, &na)[0];
-    if (strbuf_var_handle(c, vn, &vref)) {
-      str_box_handle(b, vref.p);
-      free(vref.p);
-      RC(RF_STRBUF_HANDLE, RW_NONE);
-      return;
-    }
-    free(vref.p); }
-  { Buf hb; memset(&hb, 0, sizeof hb);
-    if (emit_boxed_to_s_handle(c, node, &hb) || emit_strbuf_io_read(c, nt_paren_single(c->nt, node), &hb)) {
-      str_box_handle(b, hb.p);
-      free(hb.p);
-      RC(RF_STRBUF_HANDLE, RW_HANDLE_ROUTE);
-      return;
-    } }
-  /* a demanded literal / expression store: wrap a FRESH handle so the
-     container element is mutable in place (#3227 P3). A value that can be
-     nil (a String-or-nil call, a slice past the end, a pick that misses) is
-     tested before it is wrapped and boxed as nil: sp_String_new_shared
-     hands a nil back as NULL, and sp_box_obj boxed that NULL as a String.
-     One the never-nil list proves is wrapped as it was.
-     The handle keeps its bytes in a separate block even when the value is
-     proven fresh (sp_String_new_fresh would keep a small payload inside it): every
-     mark of the container touches each element's header, a minor included
-     once a push has put the container in the remembered set, and a payload
-     inside the object spreads those headers out (a 44-byte element takes a
-     208- to 224-byte slot where the handle alone takes 80). bm_csv_build
-     keeps 400,000 such elements, and with the payload inside it spent 15-20%
-     more cycles than with it apart, all of them in its collections. */
-  int tn = stored_value_may_be_nil(c, node) ? ++g_tmp : 0;
-  if (tn) buf_printf(b, "({ const char *_t%d = ", tn);
-  else {
-    str_box_open(b, 0);
-    buf_puts(b, "sp_String_new_shared(");
-  }
-  { Buf eb0; memset(&eb0, 0, sizeof eb0);
-    int sv_mark = view_push(c, node, TY_STRING);   /* emit the plain string value */
-    emit_str_expr(c, node, &eb0);
-    view_pop(c, sv_mark);
-    buf_puts(b, eb0.p ? eb0.p : "(&(\"\\xff\")[1])");
-    free(eb0.p); }
-  if (tn) {
-    buf_printf(b, "; _t%d ? ", tn);
-    str_box_open(b, 0);
-    buf_printf(b, "sp_String_new_shared(_t%d)", tn);
-    str_box_close(b);
-    buf_puts(b, " : sp_box_nil(); })");
-  }
-  else {
-    buf_puts(b, ")");
-    str_box_close(b);
-  }
-  RC(RF_STRBUF_FRESH, RW_NONE);
 }
 
 /* The function that builds the general Array out of a typed one of
@@ -2970,14 +2852,6 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
      an object reads its class id from itself. */
   switch ((ReprKind)tr.kind) {
   case RK_BOXED:
-    /* a handle-marked read of a local that settled POLY already holds a
-       boxed value -- wrapping it as a raw handle would reinterpret an
-       sp_RbVal as sp_String* (#3325) */
-    if (tr.strbuf_src == RS_SLOT_POLY) {
-      buf_printf(b, "lv_%s", rename_local(nt_str(c->nt, node, "name")));
-      RC(RF_PASS, RW_NONE);
-      return;
-    }
     emit_expr(c, node, b);
     RC(RF_PASS, RW_NONE);
     return;

@@ -5459,7 +5459,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           }
           /* marked to hand out the handle (`r = obj.buf.replace(x)`): the
              receiver itself, as for the appends */
-          if (repr_of(c, id).handle || native_handle_wanted(c, id)) buf_printf(b, "); _t%d; })", tbR);
+          if (native_handle_wanted(c, id)) buf_printf(b, "); _t%d; })", tbR);
           else buf_printf(b, "); sp_strbuf_read(_t%d); })", tbR);
           { *out = 1; return 1; }
         }
@@ -8820,13 +8820,6 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         Buf rrefE; memset(&rrefE, 0, sizeof rrefE);
         if (strbuf_slot_text(c, recv, &rrefE))
           buf_printf(b, "(%s == %s)", rrefE.p, arefE.p);
-        else if (strbuf_call_reads_handle(c, recv)) {
-          /* a reader call whose read is the handle but no slot's text (a
-             conversion over a String the rule shares): the handle it
-             answers, compared as above */
-          int teq = ++g_tmp;
-          buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); (sp_bool)(_t%d == %s); })", teq, r, teq, arefE.p);
-        }
         else {
           int teq = ++g_tmp;
           buf_printf(b, "({ const char *_t%d = %s; "
@@ -13070,10 +13063,9 @@ void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *ar
      representation takes one (the method's return publishes it), else the
      String read out of it */
   if (repr_super_native_keeps(c, id) == m) {
-    Repr hr = repr_of(c, id);
     Buf hb; memset(&hb, 0, sizeof hb);
     emit_native_super_keeps_handle(c, id, &hb);
-    if (hr.handle || native_handle_wanted(c, id)) buf_puts(b, hb.p);
+    if (native_handle_wanted(c, id)) buf_puts(b, hb.p);
     else buf_printf(b, "sp_strbuf_read(%s)", hb.p);
     free(hb.p);
     return;
@@ -13861,7 +13853,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         int hk = rdc >= 0 ? rdc : cid;
         int hiv = comp_ivar_index(&c->classes[hk], hivn);
         Repr hrp = repr_of(c, id);
-        int want_handle = hrp.handle || native_handle_wanted(c, id);
+        int want_handle = native_handle_wanted(c, id);
         int hboxed = !want_handle && hrp.as_ty == TY_POLY;
         if (hiv >= 0 && repr_of_ivar(c, hk, hiv).handle && (want_handle || hboxed) &&
             reader_override_handle_arms(c, id, cid, name, hboxed)) {
@@ -13929,15 +13921,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "({ sp_String *_t%d = (", tvR);
         emit_expr(c, recv, b);
         buf_printf(b, ")%siv_%s; ", comp_ty_value_obj(c, rt) ? "." : "->", iv_c(rn2));
-        if (repr_of(c, id).handle || native_handle_wanted(c, id))
+        if (native_handle_wanted(c, id))
           buf_printf(b, "_t%d; })", tvR);
-        /* the only consumer READS the bytes and keeps no pointer past the
-           call, so the live buffer serves it. The copy below is O(len) and
-           this read is typically in a loop: `ctx.buf.getbyte(i)` over a
-           200 KB buffer copied the whole string once per row. Same type,
-           same const char * -- the live buffer rather than a snapshot. */
-        else if (repr_of(c, id).read_raw && decide_node(c->nt, id, "strbuf-raw", NULL))
-          buf_printf(b, "_t%d ? sp_String_cstr(_t%d) : NULL; })", tvR, tvR);
         else
           { str_read_handle_tmp(b, tvR); buf_puts(b, "; })"); }
         return 1;
@@ -17023,20 +17008,8 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     int nov0 = g_n_argov;
     for (int i = 0; i < argc; i++) {
       if (aref_arg_in_place(nt, argv[i])) continue;
-      Repr ar = repr_of(c, argv[i]);
-      TyKind at = ar.as_ty;
+      TyKind at = repr_of(c, argv[i]).as_ty;
       int ta = ++g_tmp;
-      /* a String argument the rule hands on as its handle
-         runs as that handle and reads as its String (ran_first_bind_read),
-         as emit_arg_temp takes one: emit_expr of a literal the rule boxes
-         answers its bytes, which the handle-typed temp did not hold */
-      if (ar.handle) {
-        buf_printf(b, "sp_String *_t%d = ", ta);
-        emit_strbuf_handle_of(c, argv[i], b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); ", ta);
-        ran_first_bind_read(argv[i], ta);
-        continue;
-      }
       emit_ctype(c, at, b);
       buf_printf(b, " _t%d = ", ta); emit_expr(c, argv[i], b); buf_puts(b, "; ");
       if (ty_gc_rootable(c, at)) { emit_gc_root_tmp(c, at, ta, b); buf_puts(b, " "); }
@@ -17329,7 +17302,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       has_user_method = cplan_boxed_cmethod(c, id, name);
     if (!has_user_method) {
       Repr r = repr_of(c, id);
-      TyKind slot = !r.handle && r.kind == RK_BOXED ? TY_POLY : r.as_ty;
+      TyKind slot = r.kind == RK_BOXED ? TY_POLY : r.as_ty;
       if (emit_builtin_boxed_fallback(c, id, recv, name, NULL, slot, b)) {
         *out = 1;
         return 1;
@@ -17931,14 +17904,9 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          number where the method's value is the nilable one (#8769) */
       int o_rhs = !nil_rhs && !unk_rhs && (ty_is_int_or_float(at)) && node_is_oint(c, argv[0]);
       if (o_rhs) unk_rhs = 1;
-      /* a call read as the handle its writers are handed
-         (handle-backed slot) holds that handle, which each arm stores and the
-         call answers; a String argument that is a handle is held as it,
+      /* a String argument that is a handle is held as it,
          the dispatch's poly_arg_storage, and each arm stores it */
-      Repr ir = repr_of(c, id);
-      int hv = (ty_is_string(at)) && ir.handle &&
-               repr_write_share(c, id);
-      int hs = hv || (at == TY_STRING && ar0.strbuf_src == RS_HANDLE);
+      int hs = at == TY_STRING && ar0.strbuf_src == RS_HANDLE;
       int at_h = hs;
       TyKind at_eff = (nil_rhs || unk_rhs) ? TY_POLY : at;
       int at_eff_h = (nil_rhs || unk_rhs) ? 0 : at_h;
@@ -17999,7 +17967,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       Repr svr = repr_of(c, id);
       if (at_h && svr.as_ty == TY_POLY)
         buf_printf(b, " } SP_STR_BOX(_t%d); })", tval);
-      else if (at_h && !(svr.handle && repr_write_share(c, id)))
+      else if (at_h)
         buf_printf(b, " } (_t%d ? sp_String_cstr(_t%d) : NULL); })", tval, tval);
       /* the boxed nilable number answers as the call is read */
       else if (o_rhs && node_is_oint(c, id))
@@ -18669,7 +18637,7 @@ void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b) {
   Repr rp = repr_of(c, id);
   if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
     if (ty_is_int_or_float(rp.as_ty)) emit_unbox_nilable_text(c, rp.as_ty, ivn, b);
-    else emit_unbox_text_h(c, rp.as_ty, rp.handle, ivn, b);
+    else emit_unbox_text(c, rp.as_ty, ivn, b);
     buf_puts(b, "; })");
   }
   else buf_printf(b, "%s; })", ivn);
@@ -19017,7 +18985,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       Repr rp = repr_of(c, id);
       if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
         if (ty_is_int_or_float(rp.as_ty)) emit_unbox_nilable_text(c, rp.as_ty, val, b);
-        else emit_unbox_text_h(c, rp.as_ty, rp.handle, val, b);
+        else emit_unbox_text(c, rp.as_ty, val, b);
       }
       else buf_puts(b, val);
       buf_puts(b, "; })");
@@ -19127,7 +19095,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* a number answers with its nil beside the value: the call is the
            value written, nil included */
         if (oint_kind(res)) { oint_open(c, id, res, b); buf_printf(b, "%s(%s)", oint_unbox(res), ivn); oint_close(c, id, b); }
-        else emit_unbox_text_h(c, res, rp.handle, ivn, b);
+        else emit_unbox_text(c, res, ivn, b);
         buf_puts(b, "; })");
       }
       else buf_printf(b, "_ivs%d; })", tv);
@@ -19207,7 +19175,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
            Float answer takes it as its nil flag */
         char ivn[24]; snprintf(ivn, sizeof ivn, "_ivg%d", tv);
         if (ty_is_int_or_float(res)) emit_unbox_nilable_text(c, res, ivn, b);
-        else emit_unbox_text_h(c, res, rp.handle, ivn, b);
+        else emit_unbox_text(c, res, ivn, b);
         buf_puts(b, "; })");
       }
       else buf_printf(b, "_ivg%d; })", tv);
@@ -19707,7 +19675,7 @@ static void emit_poly_str_transform_answer(Compiler *c, int id, int recv, int ar
   Buf text = {0};
   emit_poly_str_transform(c, recv, argc, argv, name, fn, 0, &text);
   Repr ir = repr_of(c, id);
-  emit_coerce_text_h(c, id, TY_STRING, 0, ir.as_ty, native_handle_wanted(c, id) || ir.handle, CO_HOLD,
+  emit_coerce_text_h(c, id, TY_STRING, 0, ir.as_ty, native_handle_wanted(c, id), CO_HOLD,
                      text.p, "a boxed receiver's String transform", b);
   free(text.p);
 }

@@ -378,10 +378,9 @@ SHARE_SKIP = test/share/share_strings_fiddle.rb packages/ffi/test/%.rb packages/
 endif
 # The test/rbs-seed programs that have an .expected (their CRuby answer) run
 # under the flag too, with their signatures (--rbs test/rbs-seed/sig, added by
-# tools/share_strings_one.sh): a seed pins a slot's type (a bare String slot
-# is a byte pointer, not a handle), so the sharing decisions differ from those
-# for the same program without signatures, and no program without signatures
-# exercises them. A program that cannot run this way carries
+# tools/share_strings_one.sh): a seed pins a slot's type, so the inferred
+# types differ from those for the same program without signatures, and no
+# program without signatures exercises them. A program that cannot run this way carries
 # `# spinel: rbs-seed-no-share` (its reason in its header); one the flag
 # answers wrongly or refuses today is listed in RBS_SEED_SHARE_SKIP, with a
 # comment naming the bug it waits on. The programs are only discovered when
@@ -965,7 +964,7 @@ test-run: decisions-test
 # Each kind also has its row in the table in tools/README.md.
 DECISION_TESTS = $(call rb_grep,-l '^\# spinel: decisions$$',test test/fixtures/decisions)
 DECISION_KINDS = aon-get case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root nn-inb nn-read no-alloc \
-                 pd-hoist pow-int push-slot root-context root-elide root-frame strbuf-raw
+                 pd-hoist pow-int push-slot root-context root-elide root-frame
 decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	@ok=1; tmp=$$(mktemp -d /tmp/spinel-decisions.XXXXXX); : > "$$tmp/none"; \
 	if $(SPINEL) --decisions="$$tmp/absent" test/fixtures/decisions/sites.rb -c -o "$$tmp/o.c" >"$$tmp/o.out" 2>&1; then \

@@ -2213,11 +2213,8 @@ static int ffi_arg_plain_reader(Compiler *c, int node) {
    holds, a plain reader's call among them, and not a handle's read that
    hands C the live buffer. */
 static int ffi_arg_allocates(Compiler *c, int node) {
-  if (arg_ran_first(node, 0) || !operand_may_allocate(c, node) || operand_is_held_read(c, node) ||
-      ffi_arg_plain_reader(c, node))
-    return 0;
-  int n = nt_paren_single(c->nt, node);
-  return !(repr_of(c, n).read_raw && decide_node(c->nt, n, "strbuf-raw", NULL));
+  return !(arg_ran_first(node, 0) || !operand_may_allocate(c, node) || operand_is_held_read(c, node) ||
+           ffi_arg_plain_reader(c, node));
 }
 
 /* Is argument ai of FFI function fi's call a String made where it stands
@@ -2227,7 +2224,7 @@ static int ffi_arg_allocates(Compiler *c, int node) {
    of its bytes where Ruby code can run during the call, as the argument's
    emission below has it: the copy is made where it stands) */
 static int ffi_str_arg_copied(Compiler *c, int node) {
-  return repr_of(c, node).as_ty != TY_POLY && !c->strbuf_read_raw[node] && strbuf_slot_has(c, node);
+  return repr_of(c, node).as_ty != TY_POLY && !c->ffi_str_raw[node] && strbuf_slot_has(c, node);
 }
 static int ffi_str_arg_fresh(Compiler *c, int fi, int ai, const int *argv, int fixed_argc, int is_vararg) {
   int str = ai < fixed_argc ? ffi_spec_is_str(c->ffi_funcs[fi].args[ai])
@@ -2578,10 +2575,8 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
                        ak == NK_InstanceVariableReadNode || ak == NK_SelfNode);
   TyKind at = repr_of(c, argv[0]).as_ty;
   /* where the rule shares the String (shr), the
-     writer is handed its handle, not a copy of its bytes, and where
-     the value is taken as the handle it is that handle (hv) */
-  Repr hr = repr_of(c, id);
-  int shr = user_assign_handle(c, id), sv_h = (at == TY_STRING), hv = sv_h && hr.handle;
+     writer is handed its handle, not a copy of its bytes */
+  int shr = user_assign_handle(c, id), sv_h = (at == TY_STRING);
   if (simple) {
     buf_puts(b, "({ (void)(");
     emit_setter_call_for_effect(c, id, shr, b);
@@ -2589,8 +2584,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
     if (shr) {
       Buf hb; memset(&hb, 0, sizeof hb);
       emit_strbuf_handle_of(c, argv[0], &hb);
-      if (hv) buf_puts(b, hb.p);
-      else emit_strbuf_node_read(c, id, hb.p, b);
+      emit_strbuf_node_read(c, id, hb.p, b);
       free(hb.p);
     }
     /* the value with its nil where the node answers an oint (a
@@ -2656,7 +2650,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       nt_node_restore_arr((NodeTable *)nt, argsn, "arguments", held, held_n);
       /* the assignment's value is the argument as written, nil
          included: its oint where the consumer takes one */
-      if (sv_h && !hv) {
+      if (sv_h) {
         char sref[40]; snprintf(sref, sizeof sref, "lv_%s", svn);
         emit_strbuf_node_read(c, id, sref, b);   /* the handle's read */
       }
@@ -2931,10 +2925,10 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             }
             /* (one-String mode: a variable's String is its handle, and C is
                handed its live buffer only where no Ruby code can run during
-               the call (mark_native_str_operands, strbuf_read_raw); a
+               the call (mark_native_str_operands, ffi_str_raw); a
                callback or a trap could grow the String and free the buffer,
                so elsewhere C reads a copy, as the default mode's read is) */
-            else if (!c->strbuf_read_raw[argv[ai]] && strbuf_slot_has(c, argv[ai])) {
+            else if (!c->ffi_str_raw[argv[ai]] && strbuf_slot_has(c, argv[ai])) {
               buf_puts(&call_buf, "sp_str_dup(SP_STR_B("); emit_expr(c, argv[ai], &call_buf); buf_puts(&call_buf, "))");
             }
             else {

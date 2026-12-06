@@ -899,7 +899,7 @@ static int repr_boxed_native_handle(Compiler *c, int v) {
     for (int i = 0; i < p.n && arm < 0; i++)
       if (p.arm[i].key == ks[j]) arm = i;
     /* (a class with no arm and no method_missing raises NoMethodError,
-       which answers no String: strbuf_poly_user_boxes) */
+       which answers no String) */
     if (arm < 0) {
       if (ks[j] < 0 || ks[j] >= c->nclasses || call_target(c, v, ks[j], METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 ||
           call_answers(c, -1, ks[j], nm, 0, NULL))
@@ -1178,15 +1178,6 @@ int repr_env_store_operand(Compiler *c, int v) {
   TyKind ty = comp_ntype_settled(c, argv[1]);
   return ty_is_string(ty) ? argv[1] : -1;
 }
-/* Does string conversion `node` hand on a handle: the operand it ends in,
-   through further conversions, is a boxed value or a route that carries
-   one through the value emitter? */
-static int repr_conversion_hands_handle(Compiler *c, int node) {
-  int x = repr_string_conversion_operand(c, node), more;
-  while ((more = x >= 0 ? repr_string_conversion_operand(c, x) : -1) >= 0) x = more;
-  return x >= 0 && (repr_of(c, x).kind == RK_BOXED || repr_is_strbuf(repr_of(c, x)) ||
-                    repr_call_returns_handle(c, x) || strbuf_slot_has(c, x));
-}
 /* Where the boxed form of a shared-mutable String comes from, as emit_boxed
    decides it for a node stored as (or holding) the handle. */
 static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
@@ -1289,7 +1280,6 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   repr_layout(&r, r.as_ty);
   r.narrowed = comp_nilnarrow_of(c, node);
   r.handle = 0;
-  r.read_raw = c->strbuf_read_raw ? c->strbuf_read_raw[node] != 0 : 0;
   /* a node is boxed as the type it is stored as; a nil-guard narrowing is
      read where the value is used, not where it is boxed */
   TyKind kt = r.as_ty;
@@ -1302,8 +1292,7 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
   }
   r.opt_producer = (unsigned)opt_producer;
   r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, kt);
-  if (r.strbuf_src == RS_SLOT_POLY && !(r.narrowed == TY_STRING)) r.kind = RK_BOXED;
-  else if (r.strbuf_src != RS_NONE) r.kind = RK_PTR;
+  if (r.strbuf_src != RS_NONE) r.kind = RK_PTR;
   /* a pointer that can be nil (repr_may_nil); a by-value user object the
      nil fact says may be nil too, whose layout has no nil to hold it in */
   if ((r.kind == RK_PTR || r.kind == RK_VOBJ) &&
@@ -1491,7 +1480,7 @@ const char *repr_form_name(int form) {
   static const char *const names[RF__COUNT] = {
     "PASS", "NIL_EFFECT", "INT", "INT_NIL", "FLT", "FLT_NIL", "BIGINT", "STR",
     "BOOL", "SYM", "STRUCT", "NULLABLE", "NULLABLE_DYN", "VOBJ",
-    "STRBUF_HANDLE", "STRBUF_FRESH", "PTR_ARRAY", "YIELD", "SPECIAL",
+    "STRBUF_HANDLE", "PTR_ARRAY", "YIELD", "SPECIAL",
   };
   return form >= 0 && form < RF__COUNT ? names[form] : "?";
 }

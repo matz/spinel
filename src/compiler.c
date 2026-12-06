@@ -135,7 +135,7 @@ AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
 #define COMP_NODE_ZERO_ARRAYS(X) \
   X(ntype,                TyKind) \
   X(nilnarrow,            TyKind) \
-  X(strbuf_read_raw,      unsigned char) \
+  X(ffi_str_raw,          unsigned char) \
   X(nscope,               int) \
   X(empty_arr_recv,       char) \
   X(empty_hash_recv,      char) \
@@ -6106,8 +6106,8 @@ static void vsite_build(Compiler *c, int toplevel) {
       int r = nt_ref(nt, u, "receiver"), ru = nt_paren_single(nt, r);
       const char *un = nt_str(nt, u, "name");
       if (ru >= 0 && ru < n) c->vs.rparent[ru] = u;
-      /* a constant or a class variable is a receiver here too: the share
-         rule's stores into its container (strbuf_static_store_walk) */
+      /* a constant or a class variable is a receiver here too: stores into its
+         container share the receiver */
       if (vsite_is_read(nt, ru) || nt_kind(nt, ru) == NK_ConstantReadNode ||
           nt_kind(nt, ru) == NK_ClassVariableReadNode)
         vsite_add(c, VS_RECV, u, ru);

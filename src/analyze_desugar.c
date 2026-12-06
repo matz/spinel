@@ -36761,6 +36761,20 @@ int desugar_missing_method_calls(Compiler *c) {
     }
     else {
       NodeKind rk = nt_kind(nt, r);
+      /* (`self.m` in a class method's own body: self is a Class, the class
+         the method runs for or one below it, never an object an instance
+         method_missing answers, as for a bare call there above. A reopened
+         runtime class's self is any value to the facts, cf_open_self) */
+      if (rk == NK_SelfNode && ie_block_self_class_of(c, id) < 0) {
+        Scope *ss = comp_scope_of(c, id);
+        int in_blk = 0;
+        for (int d = parent[id]; d >= 0 && !in_blk; d = parent[d]) {
+          NodeKind dk = nt_kind(nt, d);
+          if (dk == NK_DefNode) break;
+          in_blk = dk == NK_BlockNode || dk == NK_LambdaNode;
+        }
+        if (ss && ss->is_cmethod && ss->def_node >= 0 && !in_blk) continue;
+      }
       reread = rk == NK_SelfNode || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode;
       /* (an object of the program's, or a box that may hold one) */
       TyKind rt = infer_type(c, r);

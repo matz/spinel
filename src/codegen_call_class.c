@@ -3567,6 +3567,9 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int omi = oci < 0 ? -1 : is_new_name(name) ? cplan_user_new(c, id, oci) : call_target(c, id, oci, name, CT_CMETHOD, &ml);
         int odef = ml.def_class;
         if (omi >= 0 && is_new_name(name)) odef = c->scopes[omi].class_id;
+        /* (`Module.x` where the Class reopening gives x too: Class's) */
+        { int kmi = bci < 0 ? module_const_class_cmethod(c, id, oci, name) : -1;
+          if (kmi >= 0) { omi = kmi; odef = c->scopes[kmi].class_id; oci = builtin_class_id(rname); } }
         if (omi < 0 && (omi = class_reopen_cmethod(c, id, recv, name)) >= 0) {
           odef = c->scopes[omi].class_id;
           oci = builtin_class_id(rname);

@@ -1274,6 +1274,20 @@ int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
   int r = cm >= 0 && !is_mod ? call_target(c, call, cm, name, CT_OWN | CT_CMETHOD, NULL) : -1;
   return r >= 0 || mm < 0 ? r : call_target(c, call, mm, name, CT_OWN | CT_CMETHOD, NULL);
 }
+/* `Module.x` where the Class reopening and the Module reopening both give
+   x: Module is a Class, so Class's answers ahead of Module's, whose copy on
+   the Module reopening stands for a builtin module's (register_extends).
+   The Class reopening's own copy, or -1 where the receiver is not Module,
+   Module's own singleton method answers, or Class's has none */
+int module_const_class_cmethod(Compiler *c, int call, int ci, const char *name) {
+  int mm = module_reopen_class(c), cm = comp_core_class(c, CORE_CLASS_REOPEN);
+  if (ci < 0 || ci != mm || cm < 0 || !name) return -1;
+  int own = call_target(c, call, mm, name, CT_OWN | CT_CMETHOD, NULL);
+  int src = call_target(c, -1, mm, name, CT_OWN, NULL);
+  /* (a copy of Module's instance method, not a `def self.x` of the reopening's) */
+  if (own >= 0 && (src < 0 || c->scopes[own].def_node != c->scopes[src].def_node)) return -1;
+  return call_target(c, call, cm, name, CT_OWN | CT_CMETHOD, NULL);
+}
 /* Is scope si the Class reopening's or the Module reopening's own copy of
    one of its methods (the one a builtin class or module constant runs,
    class_reopen_cmethod)? */

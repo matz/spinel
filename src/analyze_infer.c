@@ -8133,7 +8133,9 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     if (sci >= 0 || (nt_is_const_ref_kind(rk))) {
       int ci = sci >= 0 ? sci : const_node_class_index(c, recv);
       if (ci >= 0) {
-        int mi = call_target(c, id, ci, name, CT_CMETHOD, NULL);
+        int mi = module_const_class_cmethod(c, id, ci, name);
+        if (mi >= 0) { *out = an_user_call(c, id, mi, UC_CMETH, c->scopes[mi].class_id); return 1; }
+        mi = call_target(c, id, ci, name, CT_CMETHOD, NULL);
         if (mi >= 0) { *out = an_user_call(c, id, mi, UC_CMETH, ci); return 1; }
       }
       int rmi = class_reopen_cmethod(c, id, recv, name);

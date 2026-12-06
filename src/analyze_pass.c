@@ -28326,7 +28326,8 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     const char *cn = (nt_is_const_ref_kind(rk)) ? key_name(c, r) : NULL;
     int k = cn ? const_node_class_index(c, r) : -1;
     MethodLookup ml = { .def_class = -1 };
-    int mi = k >= 0 ? call_target(c, id, k, nm, CT_CMETHOD, &ml) : -1;
+    int mi = module_const_class_cmethod(c, id, k, nm);
+    if (mi < 0) mi = k >= 0 ? call_target(c, id, k, nm, CT_CMETHOD, &ml) : -1;
     /* (a method the program adds to Class or Module, on a builtin class or module constant: the reopening's own copy) */
     int rmi = mi < 0 && cn ? class_reopen_cmethod(c, id, r, nm) : -1;
     if (rmi >= 0) { snprintf(resolved, sizeof resolved, "\x01%d", rmi); names[0] = resolved; }

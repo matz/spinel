@@ -6396,6 +6396,15 @@ void build_ie_map(Compiler *c) {
     if (body < 0 && !pass && nt_kind(nt, blk) == NK_BlockArgumentNode && is_instance_eval_family(nm)) {
       int was = ie_param_n;
       int tr = ie_param_literals(c, blk, cls);
+      /* (a call site handing the parameter a value no trace follows to a
+         literal, a proc read out of an Array or held in a local: the site
+         is an untraced one, whose literals read their self at run time and
+         which binds the receiver to the proc it is handed, so no literal
+         is marked to run on cls alone) */
+      if (tr == 0) {
+        ie_param_n = was;
+        if (!nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); ie_rself_mark_literals(c); }
+      }
       if (tr >= 0) nt_node_set_int((NodeTable *)nt, id, "ie_param_traced", tr + 1);
       for (int i = was; rb && i < ie_param_n; i++) ie_rb_mark(nt, rb_new, rb_n, ie_param_marks[i][0], IE_RB_IN);
     }

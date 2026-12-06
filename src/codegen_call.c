@@ -1049,10 +1049,12 @@ int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp
   /* a proc handed in through a positional or keyword parameter: the call
      sites' literals were marked to run on the receiver (ie_param_literals);
      one the analysis could not follow is refused here, not left to raise
-     NoMethodError at run time (#7213) */
+     NoMethodError at run time (#7213), unless the site binds the receiver
+     at run time (ie_usite, emit_ie_untraced) */
   long long ptr = nt_int(nt, id, "ie_param_traced", 0);
   int pparam = ptr > 0 && fe >= 0 && !tramp && repr_of(c, fe).as_ty == TY_PROC &&
                !(fn && es->blk_param && sp_streq(fn, es->blk_param));
+  if (pparam && ptr == 1 && nt_int(nt, id, "ie_usite", 0)) return 0;
   if (pparam && ptr == 1)
     unsupported_feature(c, id, "instance_exec/instance_eval of a proc parameter some call site hands a value spinel cannot trace to a proc literal");
   if (pparam && rc >= 0 && !c->classes[rc].is_value_type) rb = -2;

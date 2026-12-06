@@ -33356,15 +33356,22 @@ int desugar_self_eval_block_args(Compiler *c) {
 
 /* `raise NoMethodError.new("undefined method 'nm' for <the receiver>", :nm, [], receiver: self) unless ::Module === self`,
    the receiver described as CRuby does (nil, an instance of Integer) */
-static int cvce_module_guard(Compiler *c, NodeTable *nt, int like, const char *nm) {
+/* (with recv >= 0, a copy of recv in place of self) */
+static int cvce_module_guard(Compiler *c, NodeTable *nt, int like, const char *nm, int recv) {
   char head[128];
   snprintf(head, sizeof head, "undefined method '%s' for ", nm);
-  int rc = disp_raise_no_method_recv_desc(c, nm, head, 0, 0);
+  int rc;
+  if (recv < 0) rc = disp_raise_no_method_recv_desc(c, nm, head, 0, 0);
+  else {
+    int em = ast_str(nt, head);
+    nt_node_set_int(nt, em, "disp_recv_desc", 1);
+    rc = disp_raise_parts(c, nm, em, nt_clone_subtree(nt, recv), nt_new_node(nt, "ArrayNode"), 0, 0);
+  }
   nt_mark_builtin_call(nt, rc);
   int mod = fwd_new_node_like(nt, like, "ConstantPathNode");
   nt_node_set_str(nt, mod, "name", "Module");
   nt_node_set_ref(nt, mod, "parent", -1);
-  int self = fwd_new_node_like(nt, like, "SelfNode");
+  int self = recv >= 0 ? nt_clone_subtree(nt, recv) : fwd_new_node_like(nt, like, "SelfNode");
   int q = fwd_new_node_like(nt, like, "CallNode"), qa = fwd_new_node_like(nt, like, "ArgumentsNode");
   nt_node_set_arr(nt, qa, "arguments", &self, 1);
   nt_node_set_str(nt, q, "name", "===");
@@ -33412,16 +33419,60 @@ static int cvce_program_makes_classes(Compiler *c) {
    left as it was). A program with a method of its own of either name keeps
    its calls, and so does a program with a class a Class.new makes
    (cvce_program_makes_classes). Runs in the fixpoint, once the receiver's
-   type has settled. */
+   type has settled.
+   A Proc handed as `&pr` takes the other names as well, as on self
+   (desugar_self_eval_block_args): the analysis runs it on the value at run
+   time (ie_untraced_site). On a value that may be no Module the call
+   becomes `(raise NoMethodError unless ::Module === r; r.instance_eval(&pr))`,
+   for a receiver and a Proc read from variables, whose reads run nothing
+   the test could go ahead of. */
+/* Does a block or a lambda of the program, one a Proc may be made of, hold
+   a `def`, an `alias` or an `undef`, which lands elsewhere under
+   class_eval than under instance_eval? The blocks a class builder or an
+   eval form runs where they stand (`Struct.new do def m ... end`) are not
+   such Procs. */
+static int cvce_proc_may_define(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (sce_defines(nt, nt_ref(nt, l, "body"))) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int blk = nt_ref(nt, id, "block");
+    const char *nm = nt_str(nt, id, "name");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm) continue;
+    if (is_new_name(nm) || sp_streq(nm, "define") || is_class_eval_family(nm) || is_instance_eval_family(nm)) continue;
+    if (sce_defines(nt, nt_ref(nt, blk, "body"))) return 1;
+  }
+  return 0;
+}
+static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt) {
+  const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
+  if (x < 0 || infer_type(c, x) != TY_PROC) return 0;
+  if (rt == TY_CLASS) { nt_node_set_str(nt, id, "name", to); return 1; }
+  NodeKind rk = nt_kind(nt, r), xk = nt_kind(nt, x);
+  if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) ||
+      (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) return 0;
+  int base = nt->count;
+  int g = cvce_module_guard(c, nt, id, nm, r);
+  int call = fwd_new_node_like(nt, id, "CallNode");
+  fwd_move_call(c, id, call, "ParenthesesNode");
+  nt_node_set_str(nt, call, "name", to);
+  int body[2] = { g, call };
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  for (int j = base; j < nt->count; j++)
+    if (line > 0 && nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 int desugar_class_value_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, proc_defs = -1;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_class_eval_family(nm) || nt_safe_nav(nt, id)) continue;
     int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-    if (r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (r < 0 || blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)) continue;
     NodeKind rk = nt_kind(nt, r);
     if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_GlobalVariableReadNode &&
         rk != NK_ClassVariableReadNode && rk != NK_CallNode) continue;
@@ -33429,6 +33480,18 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (a >= 0) nt_arr(nt, a, "arguments", &an);
     /* (an eval form with arguments takes a String) */
     if (!exec && an > 0) continue;
+    if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      const char *to = exec ? "instance_exec" : "instance_eval";
+      if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, to)) continue;
+      TyKind rt = infer_type(c, r);
+      if ((rt != TY_CLASS && rt != TY_POLY) || cvce_program_makes_classes(c)) continue;
+      if (proc_defs < 0) proc_defs = cvce_proc_may_define(nt);
+      if (proc_defs) continue;
+      /* (an exec form's arguments would run after the test) */
+      if (rt == TY_POLY && an > 0) continue;
+      changed |= cvce_block_arg(c, nt, id, to, rt);
+      continue;
+    }
     int body = nt_ref(nt, blk, "body");
     if (sce_defines(nt, body)) continue;
     const char *to = exec ? "instance_exec" : "instance_eval";
@@ -33441,7 +33504,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       int bn = 0;
       const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
       if (body >= 0 && !bb) continue;
-      int g = cvce_module_guard(c, nt, id, nm);
+      int g = cvce_module_guard(c, nt, id, nm, -1);
       int *nb = sp_xmalloc(sizeof(int) * ((size_t)bn + 1));
       nb[0] = g;
       for (int i = 0; i < bn; i++) nb[i + 1] = bb[i];

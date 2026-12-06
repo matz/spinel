@@ -1652,12 +1652,6 @@ spinel: 1 refusal, nothing written
 == test/reject/instance_exec_refusal_moved_scope.rb [promote] rc=1
 spinel: test/reject/instance_exec_refusal_moved_scope.rb:15: ObjectSpace is not supported by AOT compilation: there is no class-keyed allocation registry to walk -- the GC tracks bytes, not a live-object index (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/instance_exec_untraced_proc_param.rb [default] rc=1
-spinel: test/reject/instance_exec_untraced_proc_param.rb:8: instance_exec/instance_eval of a proc parameter some call site hands a value spinel cannot trace to a proc literal
-spinel: 1 refusal, nothing written
-== test/reject/instance_exec_untraced_proc_param.rb [promote] rc=1
-spinel: test/reject/instance_exec_untraced_proc_param.rb:8: instance_exec/instance_eval of a proc parameter some call site hands a value spinel cannot trace to a proc literal
-spinel: 1 refusal, nothing written
 == test/reject/io_gets_last_line_mixed_receiver.rb [default] rc=1
 spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/io_gets_last_line_mixed_receiver.rb [promote] rc=1

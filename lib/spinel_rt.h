@@ -15842,6 +15842,12 @@ static SP_TLS sp_RbVal _sp_ie_rself;
 static SP_TLS sp_bool _sp_ie_rself_on;
 static inline sp_Proc *sp_ie_bind(sp_Proc *p, sp_RbVal self) {
   if (p->ie_cls == -1) { _sp_ie_rself = self; _sp_ie_rself_on = 1; }
+  /* a literal marked to run on one class reads its self as that class's
+     object: one of the class or below it binds, as at a site that names
+     the class (emit_ie_proc) */
+  else if (p->ie_cls && self.tag == SP_TAG_OBJ && self.cls_id >= 0 && sp_class_le_id_fn &&
+           sp_class_le_id_fn(self.cls_id, (int)p->ie_cls - 1))
+    _sp_ie_self = self.v.p;
   else if (p->ie_cls) sp_raise_cls("NotImplementedError", "instance_exec of a proc whose self spinel cannot rebind");
   return p;
 }

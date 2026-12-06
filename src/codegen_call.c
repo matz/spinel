@@ -15032,6 +15032,31 @@ int emit_exc_sub_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
   free(av.p);
   return r;
 }
+/* The arm of `k.new(...)` on a class value for String subclass ci with no
+   initialize or `new` of its own: String's `new` builds the String from the
+   boxed arguments (argv_txt: C text of argc of them; kw: the last is the
+   keywords' Hash, capacity: and encoding:), and a blank instance of ci takes
+   its contents, as the constant `S.new("x")` does. The arm had been left out,
+   and the call raised NoMethodError. */
+int emit_strsub_new_arm(Compiler *c, int id, int ci, int argc, const char *pre, const char *argv_txt, int kw, int rt2, Buf *b) {
+  ClassInfo *k = &c->classes[ci];
+  if (!k->ary_str || comp_ary_root(c, ci) < 0 || comp_class_is_module(c, k) || !class_has_ctor(k) ||
+      cplan_new_arm_initialize(c, id, ci) >= 0 || cplan_user_new(c, id, ci) >= 0 || !dynamic_new_may_reach(c, id, ci))
+    return 0;
+  buf_printf(b, "case %d: { %s sp_RbVal _b = ", ci, pre ? pre : "");
+  if (kw) {
+    buf_puts(b, "sp_class_value_new_fallback_kw(sp_box_class(");
+    emit_builtin_class_value(c, "String", b);
+    buf_printf(b, "), \"String\", %d, %s, NULL); ", argc, argv_txt);
+  }
+  else buf_printf(b, "sp_builtin_class_new('S', %d, %s, NULL); ", argc, argv_txt);
+  buf_printf(b, "SP_GC_ROOT_RBVAL(_b); sp_String *_s = (sp_String *)(sp_%s__alloc()); SP_GC_ROOT(_s); "
+                "sp_poly_replace_any(sp_box_nullable_obj((void *)_s, SP_BUILTIN_STRBUF), _b); _t%d = sp_box_obj(_s, ",
+             k->c_name, rt2);
+  arysub_box_id(c, ty_object(ci), b);
+  buf_puts(b, "); } break; ");
+  return 1;
+}
 /* The same arm for `k.new(*args)`: the elements of the spread array `_t<tsa>`
    are the arguments; `pre` makes that array. */
 static int emit_exc_sub_new_arm_splat(Compiler *c, int id, int ci, int tsa, const char *pre, int rt2, Buf *b) {
@@ -15257,6 +15282,27 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     /* the initialize the plan answers at the site: none before the class
        defines one */
     int initm = cplan_new_arm_initialize(c, id, ci);
+    /* a String subclass with no initialize of its own: String's new takes
+       the positionals and the keywords' Hash, last */
+    if (initm < 0 && spl < 0 && argc > 0 && c->classes[ci].ary_str && !nt_argv_has_splat(nt, argv, argc)) {
+      int plain = 1;
+      for (int a = 0; a < argc; a++) {
+        int ak = nt_kind(nt, argv[a]);
+        if (ak == NK_ForwardingArgumentsNode || ak == NK_BlockArgumentNode || (ak == NK_KeywordHashNode && a != argc - 1)) plain = 0;
+      }
+      if (plain) {
+        int ta = ++g_tmp;
+        Buf pre = {0}, av = {0};
+        buf_printf(&pre, "sp_RbVal _t%d[%d]; ", ta, argc);
+        for (int a = 0; a < argc; a++) {
+          buf_printf(&pre, "_t%d[%d] = ", ta, a); emit_boxed(c, argv[a], &pre); buf_puts(&pre, "; ");
+        }
+        buf_printf(&av, "_t%d", ta);
+        int done = emit_strsub_new_arm(c, id, ci, argc, pre.p, av.p, nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode, rt2, b);
+        free(pre.p); free(av.p);
+        if (done) continue;
+      }
+    }
     /* A Struct or Data class's generated constructor, reached with a sole
        `*args`, a sole keyword hash, or both spread (`k.new(*r, **h)`, as a
        forward passes them on): the arm builds it as the static

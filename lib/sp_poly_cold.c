@@ -8756,6 +8756,23 @@ sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int arg
   /* keywords spread from empty Hashes are no argument */
   if (!kw || kw->len == 0) return sp_class_value_new_fallback_blk(cls, cn, argc - 1, av, blk);
   if (cn && !strcmp(cn, "Time")) return sp_box_obj(sp_time_new_list_in(argc - 1, av, kw), SP_BUILTIN_TIME);
+  /* String.new(s, capacity: n, encoding: e): capacity is a hint, and the
+     encoding tags the copy, as the static form does */
+  if (cn && !strcmp(cn, "String")) {
+    sp_RbVal r = sp_builtin_class_new('S', argc - 1, av, NULL);
+    SP_GC_ROOT_RBVAL(r);
+    for (sp_int i = 0; i < kw->len; i++) {
+      sp_RbVal k = kw->keys[kw->order[i]], v = kw->vals[kw->order[i]];
+      const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
+      if (kn && !strcmp(kn, "capacity")) {
+        if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT)
+          sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(v)));
+      }
+      else if (kn && !strcmp(kn, "encoding")) sp_String_force_encoding((sp_String *)r.v.p, sp_force_encoding_mode(v));
+      else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
+    }
+    return r;
+  }
   /* receiver: and key: are keywords of these exceptions' initialize */
   if (cn && !(cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i)) && sp_exc_attrs_family(cn))
     return sp_exc_attrs_value_new(cn, argc - 1, av, av[argc - 1]);

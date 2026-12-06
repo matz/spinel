@@ -2788,8 +2788,14 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
       TyKind ft0 = iv0 >= 0 ? c->classes[g_emitting_class_id].ivar_types[iv0] : TY_UNKNOWN;
       if (!ty_is_untyped(ft0)) {
         Buf ib; memset(&ib, 0, sizeof ib);
-        emit_expr(c, node, &ib);
-        emit_boxed_text(c, ft0, ib.p ? ib.p : "0", b);
+        if (iv0 >= 0 && repr_of_ivar(c, g_emitting_class_id, iv0).handle &&
+            !ie_nil_ivar_read(c, node) && strbuf_slot_text(c, node, &ib)) {
+          emit_boxed_text_h(c, ft0, 1, ib.p, b);
+        }
+        else {
+          emit_expr(c, node, &ib);
+          emit_boxed_text(c, ft0, ib.p ? ib.p : "0", b);
+        }
         RC_TEXT(RW_TRANSPLANT);
         free(ib.p);
         return;
@@ -18685,7 +18691,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
              String member holds its bytes, copied, since the handle's next
              growing append moves them */
           /* (one representation: the member is the handle itself, as CRuby's member is the String) */
-          else if (ivt == TY_POLY && at != TY_POLY) { Buf ex; memset(&ex, 0, sizeof ex); emit_boxed_text(c, at, src.p, &ex); buf_puts(b, ex.p ? ex.p : ""); free(ex.p); }
+          else if (ivt == TY_POLY && at != TY_POLY) { Buf ex; memset(&ex, 0, sizeof ex); emit_boxed_text_h(c, at, pv && repr_of_slot(c, pv).handle, src.p, &ex); buf_puts(b, ex.p ? ex.p : ""); free(ex.p); }
           else if (ivt != TY_POLY && at == TY_POLY) emit_unbox_nilable_text_h(c, ivt, ivt_h, src.p, b);
           else buf_puts(b, src.p);
           free(src.p);

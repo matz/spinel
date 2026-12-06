@@ -12998,7 +12998,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         TyKind et = ep ? ep->type : TY_POLY;
         TyKind mt = mp ? mp->type : TY_POLY;
         char txt[80]; snprintf(txt, sizeof txt, "lv_%s", encl->pnames[ei]);
-        if (mt == TY_POLY && et != TY_POLY) emit_boxed_text(c, et, txt, out);
+        if (mt == TY_POLY && et != TY_POLY) emit_boxed_text_h(c, et, ep && repr_of_slot(c, ep).handle, txt, out);
         else buf_puts(out, txt);
       }
       else emit_arg_rooted(c, m, i, -1, 0, out);

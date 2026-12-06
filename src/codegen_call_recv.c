@@ -12715,7 +12715,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         }
         else {
           buf_puts(b, "sp_poly_dig_step_key(");
-          emit_boxed_text(c, mt, fld, b);
+          emit_boxed_text_h(c, mt, repr_ivar_is_handle(mt), fld, b);
           buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
         }
       }
@@ -12723,7 +12723,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         /* every other remaining key walks at run time: the arms above cover
            one step into a member, and the rest were silently dropped, which
            emitted the member itself where a dug value was wanted (#3881) */
-        Buf vb = {0}; emit_boxed_text(c, mt, fld, &vb);
+        Buf vb = {0}; emit_boxed_text_h(c, mt, repr_ivar_is_handle(mt), fld, &vb);
         emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
       }
       else buf_puts(b, fld);
@@ -18497,13 +18497,13 @@ static void emit_class_ivar_list_arm(Compiler *c, int tv, Buf *b) {
     ClassInfo *ci = &c->classes[k];
     int any = 0;
     for (int j = 0; j < ci->nivars; j++) {
-      char slot[300]; TyKind t;
-      if (!class_ivar_slot(c, k, ci->ivars[j], slot, sizeof slot, &t, NULL)) continue;
+      char slot[300]; TyKind t; int slot_h = 0;
+      if (!class_ivar_slot(c, k, ci->ivars[j], slot, sizeof slot, &t, &slot_h)) continue;
       if (!any) { buf_printf(b, " case %d:", k); any = 1; }
       buf_puts(b, " if ((");
       /* a class-level number slot holds its nil beside the value */
       if (strncmp(slot, "civ_", 4) == 0 && oint_kind(t)) buf_printf(b, "%s(%s)", oint_box(t), slot);
-      else emit_boxed_text(c, t, slot, b);
+      else emit_boxed_text_h(c, t, slot_h, slot, b);
       buf_printf(b, ").tag != SP_TAG_NIL && !sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))) "
                     "sp_PolyArray_push(_ivl%d, sp_box_sym(sp_sym_intern(\"%s\")));", tv, ci->ivars[j], tv, ci->ivars[j]);
     }

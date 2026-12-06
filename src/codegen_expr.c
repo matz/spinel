@@ -2134,22 +2134,25 @@ void emit_expr(Compiler *c, int id, Buf *b) {
     if (wrap_arg) g_ck = sv_ck;
   }
   if (ob == &side) {
-    /* a diverging text (a raise token) carries the plain default: it is
-       never unwrapped (sp_oint_arg would not take it), and wrapped as the
-       plain scalar it is where the oint is wanted */
-    if (keep_o) {
-      if (side.p && text_diverges(side.p)) buf_printf(b, "({ (void)(%s); %s; })", side.p, oint_nil(ot));
-      else buf_puts(b, side.p ? side.p : "");
-      free(side.p);
-      g_oint_read = 0;
-      g_expr_depth--;
-      return;
+    /* A diverging text may carry any dead placeholder type (plain scalar,
+       sp_oint_nil(), or sp_RbVal); void it and yield the consumer's exact
+       scalar/oint placeholder so neither sp_oint_arg nor sp_oint_of sees
+       a mismatched type. */
+    if (side.p && text_diverges(side.p)) {
+      if (keep_o || wrap_of)
+        buf_printf(b, "({ (void)(%s); %s; })", side.p, oint_nil(oint_kind(ot) ? ot : TY_INT));
+      else
+        buf_printf(b, "({ (void)(%s); %s; })", side.p, ot == TY_FLOAT ? "0.0" : "(sp_int)0");
     }
-    int skip = wrap_arg && side.p && text_diverges(side.p);
-    if (wrap_arg && !skip) buf_printf(b, "%s(", oint_arg(ot));
-    else if (wrap_of) buf_printf(b, "%s(", oint_of(oint_kind(ot) ? ot : TY_INT));
-    buf_puts(b, side.p ? side.p : "");
-    if (!skip) buf_puts(b, ")");
+    else if (keep_o) {
+      buf_puts(b, side.p ? side.p : "");
+    }
+    else {
+      if (wrap_arg) buf_printf(b, "%s(", oint_arg(ot));
+      else if (wrap_of) buf_printf(b, "%s(", oint_of(oint_kind(ot) ? ot : TY_INT));
+      buf_puts(b, side.p ? side.p : "");
+      buf_puts(b, ")");
+    }
     free(side.p);
   }
   g_oint_read = 0;

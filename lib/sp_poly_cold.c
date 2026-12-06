@@ -13580,6 +13580,8 @@ sp_RbVal sp_poly_first_n(sp_RbVal v, sp_int n) {
   SP_GC_ROOT_RBVAL(v);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
+  /* a Range of objects walks its members by succ, n of them */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_box_poly_array(sp_orange_first_n((sp_ObjRange *)v.v.p, n));
   /* an Enumerator (a program Enumerable's #each, sp_poly_enum_chk) runs only n far */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_box_poly_array(sp_enum_take_boxed(v, n));
   sp_int len = sp_poly_arr_len_ex(v);

@@ -14687,7 +14687,7 @@ static int pin_arg_position_hash_new(Compiler *c) {
    subclass split are both marked kernel_recv. */
 static int desugar_fork_hook(Compiler *c) {
   int process_class = comp_builtin_class_named(c, "Process");
-  if (process_class < 0 || comp_cmethod_in_class(c, process_class, "__sp_kernel_fork") < 0) return 0;
+  if (process_class < 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -14700,6 +14700,7 @@ static int desugar_fork_hook(Compiler *c) {
       const char *owner = key_name(c, recv);
       if (!owner || !(sp_streq(owner, "Process") || sp_streq(owner, "Kernel")) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
     }
+    if (call_target(c, id, process_class, "__sp_kernel_fork", CT_CMETHOD, NULL) < 0) continue;
     int process = nt_new_node(nt, "ConstantPathNode");
     nt_node_set_str(nt, process, "name", "Process");
     nt_node_set_ref(nt, id, "receiver", process);

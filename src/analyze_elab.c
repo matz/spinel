@@ -7686,9 +7686,9 @@ static int lr_const_ref_final(Compiler *c, int ref) {
   return 0;
 }
 /* Does module mod (or any module it includes/prepends) contain a member that
-   cannot be lowered through a class-side link cell on cls: attr_*, alias,
-   method_missing/respond_to_missing?, a builtin Class method override, an
-   own def self.m calling super, or an open class-side history on cls? */
+   cannot be lowered through a class-side link cell on cls: conditional attr_*,
+   alias, method_missing/respond_to_missing?, a builtin Class method override,
+   an own def self.m calling super, or an open class-side history on cls? */
 static int lr_mod_blocks_body_extend(Compiler *c, int cls, int mod) {
   LrModMemo cl;
   lr_memo_init(&cl);
@@ -7697,13 +7697,22 @@ static int lr_mod_blocks_body_extend(Compiler *c, int cls, int mod) {
   for (int k = 0; !blocked && k < cl.n; k++) {
     int m = cl.slots[k].key;
     const ClassInfo *ki = &c->classes[m];
-    if (ki->nreaders || ki->nwriters || ki->naliases) { blocked = 1; break; }
+    if (ki->naliases) { blocked = 1; break; }
     for (int i = 0; r && i < r->nhist && !blocked; i++) {
       const LrHist *h = &r->hist[i];
       if (h->a != m || h->b != 0) continue;
       for (int j = 0; j < h->n; j++) {
         LrKind kd = h->v[j].kind;
-        if (kd == LR_READER || kd == LR_WRITER || kd == LR_ALIAS) { blocked = 1; break; }
+        if (kd == LR_ALIAS) { blocked = 1; break; }
+        if (kd == LR_READER || kd == LR_WRITER) {
+          if (h->v[j].may || h->v[j].unplaced || !h->name ||
+              is_method_missing_name(h->name) || cplan_class_builtin_has(c, cls, h->name) ||
+              lr_cls_has_own_cmethod_super(c, cls, h->name)) { blocked = 1; break; }
+          const LrHist *ch = lr_hist(r, cls, 1, h->name, 0);
+          for (int q = 0; ch && q < ch->n; q++)
+            if (ch->v[q].body || ch->v[q].may || ch->v[q].unplaced) { blocked = 1; break; }
+          if (blocked) break;
+        }
       }
     }
     for (int s = 0; !blocked && s < c->nscopes; s++) {

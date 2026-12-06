@@ -608,9 +608,10 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", yes);
         return 1;
       }
-      /* a user object: its class may descend from this builtin (a Struct or
-         Data class, a subclass of Array), which only the class chain says */
-      if (ty_is_object(at2)) {
+      /* a user object, or a builtin value whose class conditionally mixes in
+         this module: only the runtime class chain knows */
+      if (ty_is_object(at2) || (rci >= 0 && at2r.kind != RK_BOXED && builtin_reopen_includes_module(c, rci))) {
+        g_needs_class_machinery = 1;
         buf_puts(b, "sp_poly_is_a("); emit_boxed(c, argv[0], b); buf_puts(b, ", ");
         emit_expr(c, recv, b); buf_puts(b, ")");
         return 1;

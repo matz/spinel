@@ -7675,31 +7675,48 @@ int eq_family(TyKind t) {
    analysis's included_mods misses it) and by what the analysis recorded. */
 /* Is module `mod` included or prepended by class/module `k`, directly or
    through another mixed-in module? Consults the load record as well as
-   analysis's included_mods / prepended_mods. */
+   analysis's included_mods / prepended_mods.
+   Returns 1 (definitely), -1 (conditionally / may not run), or 0 (no). */
 static int tmc_includes(const Compiler *c, int k, int mod, int depth) {
   if (k < 0 || k >= c->nclasses || depth > 16) return 0;
-  int nmx = 0;
+  int nmx = 0, uncertain = 0;
   const LrMixin *mx = elab_class_mixins((Compiler *)c, k, &nmx);
   for (int i = 0; i < nmx; i++) {
     if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
     int x = elab_mixin_module((Compiler *)c, &mx[i]);
-    if (x == mod || (x >= 0 && tmc_includes(c, x, mod, depth + 1))) return 1;
+    int hit = x == mod ? 1 : (x >= 0 ? tmc_includes(c, x, mod, depth + 1) : 0);
+    if (!hit) continue;
+    int sure = mx[i].applied && !mx[i].cond && !mx[i].may && !mx[i].unplaced;
+    if (hit == 1 && sure) return 1;
+    uncertain = 1;
   }
   const ClassInfo *ci = &c->classes[k];
   for (int m = 0; m < ci->nincluded_mods; m++) {
     int x = ci->included_mods[m];
-    if (x == mod || tmc_includes(c, x, mod, depth + 1)) return 1;
+    int in_rec = 0;
+    for (int i = 0; i < nmx; i++)
+      if (mx[i].kind == LR_INCLUDE && elab_mixin_module((Compiler *)c, &mx[i]) == x) { in_rec = 1; break; }
+    if (in_rec) continue;
+    int hit = x == mod ? 1 : tmc_includes(c, x, mod, depth + 1);
+    if (hit == 1) return 1;
+    if (hit < 0) uncertain = 1;
   }
   for (int m = 0; m < ci->nprepended_mods; m++) {
     int x = ci->prepended_mods[m];
-    if (x == mod || tmc_includes(c, x, mod, depth + 1)) return 1;
+    int in_rec = 0;
+    for (int i = 0; i < nmx; i++)
+      if (mx[i].kind == LR_PREPEND && elab_mixin_module((Compiler *)c, &mx[i]) == x) { in_rec = 1; break; }
+    if (in_rec) continue;
+    int hit = x == mod ? 1 : tmc_includes(c, x, mod, depth + 1);
+    if (hit == 1) return 1;
+    if (hit < 0) uncertain = 1;
   }
-  return 0;
+  return uncertain ? -1 : 0;
 }
 /* Is program module `cn` among the ancestors of the builtin class `self_cls`
    by way of a program reopening of it or of a builtin ancestor (`class Hash;
    include DeepMergeable; end`, `class Numeric; include M; end`, `module
-   Enumerable; include M; end`)? */
+   Enumerable; include M; end`)? Returns 1 (definitely), -1 (maybe), 0 (no). */
 static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod) {
   if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
   const char *chain[8]; int n = 0;
@@ -7712,11 +7729,15 @@ static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod
       (n > 1 && sp_streq(chain[1], "Numeric"))) chain[n++] = "Comparable";
   chain[n++] = "Object";
   chain[n++] = "Kernel";
+  int uncertain = 0;
   for (int i = 0; i < n; i++) {
     int k = comp_builtin_class_named(c, chain[i]);
-    if (k >= 0 && tmc_includes(c, k, mod, 0)) return 1;
+    if (k < 0) continue;
+    int r = tmc_includes(c, k, mod, 0);
+    if (r == 1) return 1;
+    if (r < 0) uncertain = 1;
   }
-  return 0;
+  return uncertain ? -1 : 0;
 }
 /* Is program module `mod` mixed into some builtin class (or builtin
    module) by a reopening of it, directly or through another module? */
@@ -7725,7 +7746,7 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   for (int k = 0; k < c->nclasses; k++) {
     const char *n = c->classes[k].name;
     if (!n || builtin_class_id(n) == 0) continue;
-    if (tmc_includes(c, k, mod, 0)) return 1;
+    if (tmc_includes(c, k, mod, 0) != 0) return 1;
   }
   return 0;
 }
@@ -7809,7 +7830,8 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
                                      t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
                                      t == TY_ENUMERATOR)) return 1;
   /* a program module the program mixed into this builtin by reopening it */
-  if (tmc_prog_module_in_builtin(c, self_cls, mod)) return 1;
+  int bm = tmc_prog_module_in_builtin(c, self_cls, mod);
+  if (bm != 0) return bm;
   return 0;
 }
 

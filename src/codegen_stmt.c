@@ -15975,7 +15975,7 @@ static void masgn_recv_guard(Compiler *c, int recv, int recv_tmp, const char *na
    `[]=` takes one key here (masgn_index_writer), so it, and any other
    receiver, is refused. */
 static int masgn_store_slice(Compiler *c, int id, const MasgnTmps *mt, int tgt, int recv, const int *argv,
-                             const char *val, TyKind vt, int val_t, int recv_tmp, int key_tmp, int indent, Buf *b) {
+                             const char *val, TyKind vt, int vt_h, int val_t, int recv_tmp, int key_tmp, int indent, Buf *b) {
   int key2_tmp = masgn_target_key2_tmp(mt, tgt);
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
@@ -15990,9 +15990,10 @@ static int masgn_store_slice(Compiler *c, int id, const MasgnTmps *mt, int tgt, 
     unsupported(c, id, "multiple assignment index target"); return 1;
   }
   /* an element with no value of its own, or held with its nil, is spliced boxed */
-  int boxed = poly || !val || ty_is_nil_void_or_unknown(vt) || masgn_oint_temp(val) >= 0;
+  int boxed = poly || !val || ty_is_nil_void_or_unknown(vt) || masgn_oint_temp(val) >= 0 ||
+              (vt_h && ty_is_string(vt));
   Buf vb; memset(&vb, 0, sizeof vb);
-  if (boxed) masgn_conv(c, id, TY_POLY, vt, val, &vb);
+  if (boxed) masgn_conv_h(c, id, TY_POLY, 0, vt, vt_h, val, &vb);
   if (poly) {
     emit_indent(b, indent);
     buf_puts(b, "sp_poly_splice(sp_poly_slice_chk(");
@@ -16117,7 +16118,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     int args = nt_ref(nt, tgt, "arguments"), argc = 0;
     const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
     if (recv < 0 || argc < 1 || argc > 2) { unsupported(c, id, "multiple assignment index target"); return 1; }
-    if (argc == 2) return masgn_store_slice(c, id, mt, tgt, recv, argv, val, vt, val_t, recv_tmp, key_tmp, indent, b);
+    if (argc == 2) return masgn_store_slice(c, id, mt, tgt, recv, argv, val, vt, vt_h, val_t, recv_tmp, key_tmp, indent, b);
     Repr rr = repr_of(c, recv);
     TyKind rt = rr.as_ty;
     /* an object Array holds the class's own pointers: the single store's
@@ -18290,7 +18291,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       int rvt_h = ridx >= 0 && tmpts_h ? tmpts_h[ridx] : 0;
       if (lk == NK_MultiTargetNode) {
         Buf ge; memset(&ge, 0, sizeof ge);
-        if (ridx >= 0) emit_boxed_text(c, rvt, rv, &ge);
+        if (ridx >= 0) emit_boxed_text_h(c, rvt, rvt_h, rv, &ge);
         emit_massign_poly_target(c, id, mt, rights[j], ge.p ? ge.p : "sp_box_nil()", ridx >= 0 ? rvt : TY_POLY,
                                  ridx >= 0 && ridx < en ? els[ridx] : -1, indent, b);
         free(ge.p);

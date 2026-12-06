@@ -38191,12 +38191,12 @@ static int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, 
   if (aci_out) *aci_out = aci;
   return ami;
 }
-static int emit_array_hash_reopen_call(Compiler *c, int id, int recv, TyKind rt, const char *nm, Buf *b) {
+static int emit_array_hash_reopen_call(Compiler *c, int id, int recv, TyKind rt, const char *nm, int keep_handle, Buf *b) {
   int aci = -1, ami = array_hash_reopen_mi(c, id, rt, nm, &aci);
   if (ami < 0) return 0;
   if (c->scopes[ami].yields && emit_reopen_block_call(c, id, recv, ami, NULL, b)) return 1;
   if (g_plan_check) ucall_observe(c, id, ami, aci, 0);
-  int wrap_b = repr_method_ret_is_handle(&c->scopes[ami]) &&
+  int wrap_b = !keep_handle && repr_method_ret_is_handle(&c->scopes[ami]) &&
                !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
   if (wrap_b) buf_puts(b, "SP_STR_B(");
   size_t at = b->len;
@@ -38595,7 +38595,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
         }
       }
       /* Array and Hash the same (emit_array_hash_reopen_call) */
-      if (reopen_ok && emit_array_hash_reopen_call(c, id, recvR, rtR, nmR, b)) return;
+      if (reopen_ok && emit_array_hash_reopen_call(c, id, recvR, rtR, nmR, 0, b)) return;
       /* (an empty `{}` or `[]` has no kind of its own here, so the identity copy below took `{}.dup` for the
          literal itself: a Hash or an Array all the same, its reopening's method answers, the literal boxed) */
       NodeKind lkR = nt_kind(ntR, recvR);
@@ -38615,7 +38615,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
         if (fits) {
           int pv = view_push(c, recvR, lt);
           Buf rb; memset(&rb, 0, sizeof rb);
-          int done = emit_array_hash_reopen_call(c, id, recvR, lt, nmR, &rb);
+          int done = emit_array_hash_reopen_call(c, id, recvR, lt, nmR, slot_box, &rb);
           view_pop(c, pv);
           if (done) {
             const char *t = rb.p ? rb.p : "sp_box_nil()";

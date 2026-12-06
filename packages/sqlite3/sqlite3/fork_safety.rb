@@ -42,11 +42,10 @@ module SQLite3
         databases = @databases
         @databases = {}
         @mutex = Mutex.new
-        databases.each_value do |ref|
-          next unless ref.weakref_alive?
+        databases.each_value do |db|
+          next unless db.weakref_alive?
 
           begin
-            db = ref.__getobj__
             unless db.closed? || db.readonly?
               unless warned
                 # If you are here, you may want to read

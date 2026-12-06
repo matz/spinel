@@ -2393,7 +2393,89 @@ static int reader_ivar_set_outside(Compiler *c, int cls, const char *ivn) {
    $a`) answers what that slot holds, which the walk is following already.
    (The family tells a global's name, held without its `$`, from a
    constant's key.) */
-typedef struct { int meth[8]; int nslot, slfam[8], slcls[8]; const char *slname[8]; int is_hash; } SrcWalk;
+/* Per-walk visited/memo entry on SrcWalk: tagged 64-bit key (non-zero) with
+   flags bit 0 = checked ok (apply==0), bit 1 = applied (apply==1), bit 2 =
+   struct member flag for ivars. Uses an inline buffer for small walks and
+   switches to an open-addressing hash table on growth. */
+typedef struct { uint64_t key; unsigned char flags; } SrcSeenEntry;
+typedef struct {
+  int meth[8];
+  int nslot, slfam[8], slcls[8];
+  const char *slname[8];
+  int is_hash, cyc_hit;
+  SrcSeenEntry *seen_tab;
+  int seen_n, seen_cap;
+  SrcSeenEntry seen_small[16];
+} SrcWalk;
+#define SRC_KEY_METH(mi)     ((1ULL << 60) | (uint64_t)(unsigned)(mi))
+#define SRC_KEY_LOC(si, li)  ((2ULL << 60) | ((uint64_t)(unsigned)(si) << 28) | (uint64_t)(unsigned)(li))
+#define SRC_KEY_IVAR(cl, iv) ((3ULL << 60) | ((uint64_t)(unsigned)(cl) << 28) | (uint64_t)(unsigned)(iv))
+#define SRC_KEY_NODE(v, pin) ((4ULL << 60) | ((uint64_t)(unsigned)(v) << 1) | (uint64_t)((pin) & 1))
+#define SRC_KEY_ANYM(mi)     ((5ULL << 60) | (uint64_t)(unsigned)(mi))
+static uint64_t src_walk_loc_key(const Compiler *c, int sc_idx, const LocalVar *lv) {
+  if (!lv || lv->owner < 0 || lv->owner >= c->nscopes) return 0;
+  int osi = lv->owner;
+  int oli = (int)(lv - c->scopes[osi].locals);
+  if (osi == sc_idx) return SRC_KEY_LOC(osi, oli);
+  if (sc_idx >= 0 && sc_idx < (1 << 20) && osi < (1 << 20) && oli >= 0 && oli < (1 << 20))
+    return (6ULL << 60) | ((uint64_t)(unsigned)sc_idx << 40) | ((uint64_t)(unsigned)osi << 20) | (uint64_t)(unsigned)oli;
+  return 0;
+}
+static void src_walk_free(SrcWalk *st) { free(st->seen_tab); st->seen_tab = NULL; st->seen_n = st->seen_cap = 0; }
+static unsigned char src_walk_seen_get(const SrcWalk *st, uint64_t key) {
+  if (!key) return 0;
+  if (!st->seen_cap) {
+    for (int i = 0; i < st->seen_n; i++) if (st->seen_small[i].key == key) return st->seen_small[i].flags;
+    return 0;
+  }
+  unsigned mask = (unsigned)(st->seen_cap - 1);
+  unsigned h = (unsigned)((key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL) & mask;
+  while (st->seen_tab[h].key) {
+    if (st->seen_tab[h].key == key) return st->seen_tab[h].flags;
+    h = (h + 1) & mask;
+  }
+  return 0;
+}
+static void src_walk_seen_or(SrcWalk *st, uint64_t key, unsigned char flags) {
+  if (!key) return;
+  if (!st->seen_cap) {
+    for (int i = 0; i < st->seen_n; i++)
+      if (st->seen_small[i].key == key) { st->seen_small[i].flags |= flags; return; }
+    if (st->seen_n < (int)(sizeof st->seen_small / sizeof *st->seen_small)) {
+      st->seen_small[st->seen_n++] = (SrcSeenEntry){ key, flags };
+      return;
+    }
+    int ncap = 64;
+    SrcSeenEntry *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    for (int i = 0; i < st->seen_n; i++) {
+      uint64_t k = st->seen_small[i].key;
+      unsigned h = (unsigned)((k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL) & (unsigned)(ncap - 1);
+      while (ntab[h].key) h = (h + 1) & (unsigned)(ncap - 1);
+      ntab[h] = st->seen_small[i];
+    }
+    st->seen_tab = ntab; st->seen_cap = ncap;
+  }
+  if (st->seen_n * 2 >= st->seen_cap) {
+    int ncap = st->seen_cap * 2;
+    SrcSeenEntry *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    for (int i = 0; i < st->seen_cap; i++) {
+      if (!st->seen_tab[i].key) continue;
+      uint64_t k = st->seen_tab[i].key;
+      unsigned h = (unsigned)((k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL) & (unsigned)(ncap - 1);
+      while (ntab[h].key) h = (h + 1) & (unsigned)(ncap - 1);
+      ntab[h] = st->seen_tab[i];
+    }
+    free(st->seen_tab); st->seen_tab = ntab; st->seen_cap = ncap;
+  }
+  unsigned mask = (unsigned)(st->seen_cap - 1);
+  unsigned h = (unsigned)((key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL) & mask;
+  while (st->seen_tab[h].key) {
+    if (st->seen_tab[h].key == key) { st->seen_tab[h].flags |= flags; return; }
+    h = (h + 1) & mask;
+  }
+  st->seen_tab[h] = (SrcSeenEntry){ key, flags };
+  st->seen_n++;
+}
 static int src_walk_follows(const SrcWalk *st, int fam, int cls, const char *name) {
   for (int i = 0; i < st->nslot; i++)
     if (st->slfam[i] == fam && st->slcls[i] == cls && sp_streq(st->slname[i], name)) return 1;
@@ -2436,8 +2518,10 @@ static int alias_side(Compiler *c, int n, AliasSide *out) {
        with it or, where they cannot widen, keeps the member boxed */
     int member = struct_member_set_by_new(c, dc, iv);
     SrcWalk st = { .nslot = 1, .slfam = { NS_IVAR }, .slcls = { dc }, .slname = { ivn } };
-    if (iv < 0 || class_ivar_pinned(ci, ivn) || ci->ivar_int_table[iv] ||
-        reader_ivar_set_outside(c, dc, ivn) || (!member && ivar_writes_fresh(c, dc, ivn, 0, NULL, &st, 0) <= 0)) return 0;
+    int bad = iv < 0 || class_ivar_pinned(ci, ivn) || ci->ivar_int_table[iv] ||
+              reader_ivar_set_outside(c, dc, ivn) || (!member && ivar_writes_fresh(c, dc, ivn, 0, NULL, &st, 0) <= 0);
+    src_walk_free(&st);
+    if (bad) return 0;
     out->slot = &ci->ivar_types[iv]; out->cid = dc; out->iv = iv; out->reader = 1;
     return 1;
   }
@@ -2807,6 +2891,7 @@ static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const Alia
   SrcWalk st = { .nslot = 1, .slfam = { NS_IVAR }, .slcls = { w->cid }, .slname = { ivn } };
   if (w->reader) ivar_writes_fresh(c, w->cid, ivn, 1, &ch, &st, 0);
   else if (ivw) ch |= widen_ivar_array_params(c, ivw, w->cid, ivn);
+  src_walk_free(&st);
   return ch;
 }
 
@@ -9871,8 +9956,9 @@ static int value_node_or_self(const NodeTable *nt, int n) {
    all of them can be (hash_src_walk). Returns 1 on a change. */
 static int widen_hash_sources(Compiler *c, int v) {
   SrcWalk st = { .nslot = 0, .is_hash = 1 };
-  if (!hash_src_walk(c, v, 0, &st, 0)) return 0;
-  return hash_src_walk(c, v, 1, &st, 0);
+  int ch = hash_src_walk(c, v, 0, &st, 0) ? hash_src_walk(c, v, 1, &st, 0) : 0;
+  src_walk_free(&st);
+  return ch;
 }
 
 /* A callee stores into the hash argument `arg` names what its variant cannot
@@ -10584,15 +10670,17 @@ static int row_lifts(Compiler *c, int el, TyKind elem) {
   SrcWalk st = { .nslot = 0 };
   int n = value_leaves_ex(c, el, lv, 0, 16, VL_NIL);
   if (n <= 0 || n >= 16) return 0;
-  for (int i = 0; i < n; i++) {
+  int ok = 1;
+  for (int i = 0; i < n && ok; i++) {
     if (nt_kind(c->nt, lv[i]) == NK_ArrayNode && is_fresh_array(c, lv[i])) continue;
     TyKind t = infer_type(c, lv[i]);
-    if (t == TY_UNKNOWN) return 0;
+    if (t == TY_UNKNOWN) { ok = 0; break; }
     if (!ty_is_array(t) || t == TY_POLY_ARRAY || ty_is_ptr_array(t) || elem == ty_array_elem(t)) continue;
-    if (nt_kind(c->nt, lv[i]) == NK_CallNode && array_answers_receiver(c, lv[i])) return 0;
-    if (!array_src_walk(c, lv[i], 1, 0, &st, 0)) return 0;
+    if (nt_kind(c->nt, lv[i]) == NK_CallNode && array_answers_receiver(c, lv[i])) { ok = 0; break; }
+    if (!array_src_walk(c, lv[i], 1, 0, &st, 0)) ok = 0;
   }
-  return 1;
+  src_walk_free(&st);
+  return ok;
 }
 /* 1 when the Array literal `lit` is the value a constant is written by any
    write of its value (slot_write_form): `N = [s.bytes]`, `N ||=
@@ -11395,13 +11483,16 @@ static int src_method_values(Compiler *c, int v, int mi, int apply, int pin, Src
                              SrcLeafFn fn, void *ctx) {
   const NodeTable *nt = c->nt;
   if (depth > 6) return 0;
-  for (int d = 0; d < depth; d++) if (st->meth[d] == mi) return -1;
+  for (int d = 0; d < depth; d++) if (st->meth[d] == mi) { st->cyc_hit = 1; return -1; }
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->ret_specialized || m->cs_synth || m->is_lowered_yield ||
       m->ret_oa_pin != TY_UNKNOWN) return 0;
+  unsigned char mfl = !ctx ? src_walk_seen_get(st, SRC_KEY_METH(mi)) : 0;
   /* A method a subclass overrides, or one defined again, answers any of
      its bodies' values: each is followed, and each body's value pinned. */
   if (method_has_other_body(c, mi)) {
+    if (!ctx && (mfl & (apply ? 2 : 1))) return 1;
+    int prev_cyc = st->cyc_hit; st->cyc_hit = 0;
     st->meth[depth] = mi;
     /* (the scopes of the method's name off the index, mi among them, in
        the ascending order the scan of every scope visited) */
@@ -11414,38 +11505,44 @@ static int src_method_values(Compiler *c, int v, int mi, int apply, int pin, Src
       int ol[16];
       int on = method_value_leaves(c, t, ol, 16);
       if (o->ret_rbs_seeded || o->ret_specialized || o->cs_synth || o->is_lowered_yield ||
-          o->ret_oa_pin != TY_UNKNOWN || on <= 0) return 0;
+          o->ret_oa_pin != TY_UNKNOWN || on <= 0) { st->cyc_hit |= prev_cyc; return 0; }
       for (int i = 0; i < on; i++) {
-        if (nt_kind(nt, ol[i]) == NK_YieldNode) return 0;
+        if (nt_kind(nt, ol[i]) == NK_YieldNode) { st->cyc_hit |= prev_cyc; return 0; }
         int got = fn(c, ol[i], 1, apply, st, depth + 1, ctx);
-        if (!apply && !got) return 0;
+        if (!apply && !got) { st->cyc_hit |= prev_cyc; return 0; }
         *ch |= got;
       }
       if (pin && apply && !o->ret_poly_array_pin) { { o->ret_poly_array_pin = 1; comp_touch_scope(o->idx); } *ch = 1; }
     }
+    int sub_cyc = st->cyc_hit; st->cyc_hit = prev_cyc | sub_cyc;
+    if (!ctx && !sub_cyc) src_walk_seen_or(st, SRC_KEY_METH(mi), apply ? 2 : 1);
     return 1;
   }
   int lv[16];
   int n = method_value_leaves(c, mi, lv, 16);
   if (n <= 0) return 0;
-  st->meth[depth] = mi;
   /* A method answering its block's value (`def build = yield`) answers, at
      this call, what this call's block does. */
   int yields = 0;
   for (int i = 0; i < n; i++) yields += nt_kind(nt, lv[i]) == NK_YieldNode;
+  if (!yields && !ctx && (mfl & (apply ? 2 : 1))) return 1;
+  int prev_cyc = st->cyc_hit; st->cyc_hit = 0;
+  st->meth[depth] = mi;
   if (yields) {
     int blk = nt_ref(nt, v, "block");
     if (yields != n || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
-        ie_block_break_next_ty(c, nt_ref(nt, blk, "body")) != TY_UNKNOWN) return 0;
+        ie_block_break_next_ty(c, nt_ref(nt, blk, "body")) != TY_UNKNOWN) { st->cyc_hit |= prev_cyc; return 0; }
     n = value_leaves(c, nt_ref(nt, blk, "body"), lv, 0, 16);
-    if (n <= 0) return 0;
+    if (n <= 0) { st->cyc_hit |= prev_cyc; return 0; }
   }
   for (int i = 0; i < n; i++) {
     int got = fn(c, lv[i], !yields, apply, st, depth + 1, ctx);
-    if (!apply && !got) return 0;
+    if (!apply && !got) { st->cyc_hit |= prev_cyc; return 0; }
     *ch |= got;
   }
   if (pin && apply && !yields && !m->ret_poly_array_pin) { { m->ret_poly_array_pin = 1; comp_touch_scope(m->idx); } *ch = 1; }
+  int sub_cyc = st->cyc_hit; st->cyc_hit = prev_cyc | sub_cyc;
+  if (!yields && !ctx && !sub_cyc) src_walk_seen_or(st, SRC_KEY_METH(mi), apply ? 2 : 1);
   return 1;
 }
 /* src_method_values's step for a value array_src_walk follows. */
@@ -11758,7 +11855,13 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
     if (!ty_is_hash(ci->ivar_types[ivi])) return 0;
   }
   /* (a slot the walk follows already: what it holds is being followed) */
-  if (src_walk_follows(st, NS_IVAR, icls, ivn)) return !apply;
+  if (src_walk_follows(st, NS_IVAR, icls, ivn)) { st->cyc_hit = 1; return !apply; }
+  unsigned char ivfl = src_walk_seen_get(st, SRC_KEY_IVAR(icls, ivi));
+  if (!apply && (ivfl & 1)) return 1;
+  if (apply && (ivfl & 2)) {
+    if (!is_hash && !(ivfl & 4) && !c->ivar_widen_src[v]) { c->ivar_widen_src[v] = 1; return 1; }
+    return 0;
+  }
   if (st->nslot == 8) return 0;
   IvWalkEntry *m = !is_hash && depth == 0 ? ivar_walk_memo_at(c, icls, ivi) : NULL;
   if (m && !apply && m->check_at == comp_ty_edits + 1) return m->check;
@@ -11776,6 +11879,7 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
      (`k.v = [+"s"]`, a member's setter) is one more write, whose value
      is followed as the class's own writes are (attr_writer_calls). */
   int member = struct_member_set_by_new(c, icls, ivi);
+  int prev_cyc = st->cyc_hit; st->cyc_hit = 0;
   st->slfam[st->nslot] = NS_IVAR; st->slcls[st->nslot] = icls; st->slname[st->nslot++] = ivn;
   int fresh = member ? 1 : ivar_writes_fresh(c, icls, ivn, 0, NULL, st, depth);
   AttrArgWalk aw = { st, depth, 0, 0, 0 };
@@ -11784,7 +11888,12 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
            !(writer && attr_op_writes(c, icls, ivn + 1, slot_write_walk, &aw)) &&
            !(!member && struct_super_member_values(c, icls, ivi, &aw)) && (fresh || aw.n);
   if (m && !apply) { m->check = (unsigned char)ok; m->check_at = comp_ty_edits + 1; }
-  if (!ok || !apply) { st->nslot--; return ok; }
+  if (!ok || !apply) {
+    st->nslot--;
+    int sub_cyc = st->cyc_hit; st->cyc_hit = prev_cyc | sub_cyc;
+    if (ok && !sub_cyc) src_walk_seen_or(st, SRC_KEY_IVAR(icls, ivi), 1 | (member ? 4 : 0));
+    return ok;
+  }
   aw.apply = 1; aw.ch = 0;
   attr_writer_calls(c, icls, ivn, slot_write_walk, &aw);
   if (writer) attr_op_writes(c, icls, ivn + 1, slot_write_walk, &aw);
@@ -11799,6 +11908,8 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
   }
   else ivar_writes_fresh(c, icls, ivn, 1, &ch, st, depth);
   st->nslot--;
+  int sub_cyc = st->cyc_hit; st->cyc_hit = prev_cyc | sub_cyc;
+  if (!sub_cyc) src_walk_seen_or(st, SRC_KEY_IVAR(icls, ivi), 2 | (member ? 4 : 0));
   if (m && !ch) { m->member = (unsigned char)member; m->apply_at = comp_ty_edits + 1; }
   if (!is_hash && !member && !c->ivar_widen_src[v]) { c->ivar_widen_src[v] = 1; ch = 1; }
   return ch;
@@ -11923,20 +12034,24 @@ static int const_path_value_src_walk(Compiler *c, int v, int apply, SrcWalk *st,
 static int src_walk_any_body(Compiler *c, int t, int apply, SrcWalk *st, int depth, int *ch) {
   int is_hash = st->is_hash;
   Scope *o = &c->scopes[t];
-  for (int d = 0; d < depth; d++) if (st->meth[d] == t) return -1;
+  for (int d = 0; d < depth; d++) if (st->meth[d] == t) { st->cyc_hit = 1; return -1; }
+  if (src_walk_seen_get(st, SRC_KEY_ANYM(t)) & (apply ? 2 : 1)) return 1;
   int ol[16];
   int on = method_value_leaves(c, t, ol, 16);
   if (o->ret_rbs_seeded || o->ret_specialized || o->cs_synth || o->is_lowered_yield ||
       o->ret_oa_pin != TY_UNKNOWN || on <= 0) return 0;
+  int prev_cyc = st->cyc_hit; st->cyc_hit = 0;
   st->meth[depth] = t;
   for (int i = 0; i < on; i++) {
-    if (nt_kind(c->nt, ol[i]) == NK_YieldNode) return 0;
+    if (nt_kind(c->nt, ol[i]) == NK_YieldNode) { st->cyc_hit |= prev_cyc; return 0; }
     int got = is_hash ? hash_src_walk(c, ol[i], apply, st, depth + 1)
                       : array_src_walk(c, ol[i], 1, apply, st, depth + 1);
-    if (!apply && !got) return 0;
+    if (!apply && !got) { st->cyc_hit |= prev_cyc; return 0; }
     *ch |= got;
   }
   if (!is_hash && apply && !o->ret_poly_array_pin) { { o->ret_poly_array_pin = 1; comp_touch_scope(o->idx); } *ch = 1; }
+  int sub_cyc = st->cyc_hit; st->cyc_hit = prev_cyc | sub_cyc;
+  if (!sub_cyc) src_walk_seen_or(st, SRC_KEY_ANYM(t), apply ? 2 : 1);
   return 1;
 }
 /* #10058: a call no one target is resolved for, on a receiver of a program's
@@ -12097,14 +12212,18 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
   if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
       k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_OrNode || k == NK_AndNode ||
       k == NK_ParenthesesNode) {
+    if (src_walk_seen_get(st, SRC_KEY_NODE(v, pinned)) & (apply ? 2 : 1)) return !apply;
     int bl[16];
     int n = value_leaves_ex(c, v, bl, 0, 16, VL_NIL), ch = 0;
     if (n <= 0 || (n == 1 && bl[0] == v)) return 0;
+    int prev_cyc = st->cyc_hit; st->cyc_hit = 0;
     for (int i = 0; i < n; i++) {
       int got = array_src_walk(c, bl[i], pinned, apply, st, depth + 1);
-      if (!apply && !got) return 0;
+      if (!apply && !got) { st->cyc_hit |= prev_cyc; return 0; }
       ch |= got;
     }
+    int sub_cyc = st->cyc_hit; st->cyc_hit = prev_cyc | sub_cyc;
+    if (!sub_cyc) src_walk_seen_or(st, SRC_KEY_NODE(v, pinned), apply ? 2 : 1);
     return apply ? ch : 1;
   }
   /* an element read out of a local every write of which is a literal of
@@ -12129,6 +12248,9 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
       return 1;
     }
     int saw = 0, ch = 0, sc_idx = (int)(sc - c->scopes);
+    uint64_t lkey = src_walk_loc_key(c, sc_idx, lv);
+    if (src_walk_seen_get(st, lkey) & (apply ? 2 : 1)) return !apply;
+    int prev_cyc = st->cyc_hit; st->cyc_hit = 0;
     /* a target of a multiple assignment takes its element of the right
        side, which its store converts as a plain write's does: walked as a
        write's value is (masgn_target_walk) */
@@ -12137,27 +12259,30 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
       const char *tn = nt_str(nt, t, "name");
       if (!tn || !sp_streq(tn, nm) || comp_scope_of(c, t) != sc) continue;
       AttrArgWalk tw = { st, depth, apply, 0, 0 };
-      if (masgn_target_walk(c, t, &tw) && !apply) return 0;
+      if (masgn_target_walk(c, t, &tw) && !apply) { st->cyc_hit |= prev_cyc; return 0; }
       ch |= tw.ch; saw = 1;
     }
     for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode && nt_kind(nt, w) != NK_LocalVariableOrWriteNode) return 0;
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode && nt_kind(nt, w) != NK_LocalVariableOrWriteNode) { st->cyc_hit |= prev_cyc; return 0; }
       /* each arm of a branch it is written; one that reads the local back
          (`x = m(x) ? x : y`) is this slot's own array */
       int wl[16];
       int nl = value_leaves(c, nt_ref(nt, w, "value"), wl, 0, 16);
-      if (nl <= 0) return 0;
+      if (nl <= 0) { st->cyc_hit |= prev_cyc; return 0; }
       for (int i = 0; i < nl; i++) {
         if (nt_kind(nt, wl[i]) == NK_LocalVariableReadNode && comp_scope_of(c, wl[i]) == sc &&
             sp_streq(nt_str(nt, wl[i], "name"), nm)) continue;
         int got = array_src_walk(c, wl[i], 1, apply, st, depth + 1);
-        if (!apply && !got) return 0;
+        if (!apply && !got) { st->cyc_hit |= prev_cyc; return 0; }
         ch |= got;
       }
       saw = 1;
     }
-    if (!saw || !apply) return saw;
+    int sub_cyc = st->cyc_hit; st->cyc_hit = prev_cyc | sub_cyc;
+    if (!saw) return 0;
+    if (!apply) { if (!sub_cyc) src_walk_seen_or(st, lkey, 1); return 1; }
     if (!lv->poly_array_pin || lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); lv->poly_array_pin = 1; ch = 1; }
+    if (!sub_cyc) src_walk_seen_or(st, lkey, 2);
     return ch;
   }
   /* `m::NM` with m a class value: each constant it can read (one slot is
@@ -12279,33 +12404,39 @@ static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) 
       return 1;
     }
     int saw = 0, ch = 0, sc_idx = (int)(sc - c->scopes);
+    uint64_t lkey = src_walk_loc_key(c, sc_idx, lv);
+    if (src_walk_seen_get(st, lkey) & (apply ? 2 : 1)) return !apply;
+    int prev_cyc = st->cyc_hit; st->cyc_hit = 0;
     for (int t = comp_lvw_first_sc(c, sc_idx, nm); t >= 0; t = comp_lvw_next_sc(c, t)) {
       if (nt_kind(nt, t) != NK_LocalVariableTargetNode) continue;
       const char *tn = nt_str(nt, t, "name");
       if (!tn || !sp_streq(tn, nm) || comp_scope_of(c, t) != sc) continue;
       AttrArgWalk tw = { st, depth, apply, 0, 0 };
-      if (masgn_target_walk(c, t, &tw) && !apply) return 0;
+      if (masgn_target_walk(c, t, &tw) && !apply) { st->cyc_hit |= prev_cyc; return 0; }
       ch |= tw.ch; saw = 1;
     }
     for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode && nt_kind(nt, w) != NK_LocalVariableOrWriteNode) return 0;
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode && nt_kind(nt, w) != NK_LocalVariableOrWriteNode) { st->cyc_hit |= prev_cyc; return 0; }
       int wl[16];
       int nl = value_leaves(c, nt_ref(nt, w, "value"), wl, 0, 16);
-      if (nl <= 0) return 0;
+      if (nl <= 0) { st->cyc_hit |= prev_cyc; return 0; }
       for (int i = 0; i < nl; i++) {
         /* `x = m(x) ? x : y`: this slot's own hash */
         if (nt_kind(nt, wl[i]) == NK_LocalVariableReadNode && comp_scope_of(c, wl[i]) == sc &&
             sp_streq(nt_str(nt, wl[i], "name"), nm)) continue;
         int got = hash_src_walk(c, wl[i], apply, st, depth + 1);
-        if (!apply && !got) return 0;
+        if (!apply && !got) { st->cyc_hit |= prev_cyc; return 0; }
         ch |= got;
       }
       saw = 1;
     }
-    if (!saw || !apply) return saw;
+    int sub_cyc = st->cyc_hit; st->cyc_hit = prev_cyc | sub_cyc;
+    if (!saw) return 0;
+    if (!apply) { if (!sub_cyc) src_walk_seen_or(st, lkey, 1); return 1; }
     if (!lv->poly_hash_pin || lv->type != TY_POLY_POLY_HASH) {
       lv_set_type(lv, TY_POLY_POLY_HASH); lv->poly_hash_pin = 1; ch = 1;
     }
+    if (!sub_cyc) src_walk_seen_or(st, lkey, 2);
     return ch;
   }
   int fam = named_slot_family(k);
@@ -12353,14 +12484,17 @@ static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) 
    (array_src_walk without applying it)? */
 int array_sources_widenable(Compiler *c, int v) {
   SrcWalk st = { .nslot = 0 };
-  return array_src_walk(c, v, 0, 0, &st, 0) == 1;
+  int ok = array_src_walk(c, v, 0, 0, &st, 0) == 1;
+  src_walk_free(&st);
+  return ok;
 }
 /* Widens every array the value `v` can be to the general Array, when all
    of them can be (array_src_walk). Returns 1 on a change. */
 static int widen_array_sources(Compiler *c, int v) {
   SrcWalk st = { .nslot = 0 };
-  if (!array_src_walk(c, v, 0, 0, &st, 0)) return 0;
-  return array_src_walk(c, v, 0, 1, &st, 0);
+  int ch = array_src_walk(c, v, 0, 0, &st, 0) ? array_src_walk(c, v, 0, 1, &st, 0) : 0;
+  src_walk_free(&st);
+  return ch;
 }
 
 /* A callee stores into the array argument `arg` names an element its kind
@@ -12520,12 +12654,14 @@ static int bp_ix_first(Compiler *c, const char *name, int scope) {
    only then is the slot they are the values of pinned. */
 static int leaves_need_pin(Compiler *c, const int *lv, int n, TyKind elem) {
   SrcWalk st = { .nslot = 0 };
-  for (int i = 0; i < n; i++) {
+  int need = 0;
+  for (int i = 0; i < n && !need; i++) {
     TyKind t = infer_type(c, lv[i]);
     if (!ty_is_array(t) || t == TY_POLY_ARRAY || ty_is_ptr_array(t) || elem == ty_array_elem(t)) continue;
-    if (!array_src_walk(c, lv[i], 0, 0, &st, 0)) return 1;
+    if (!array_src_walk(c, lv[i], 0, 0, &st, 0)) need = 1;
   }
-  return 0;
+  src_walk_free(&st);
+  return need;
 }
 
 /* 1 when every value in lv[0..n) is the general Array or an array the
@@ -12535,14 +12671,15 @@ static int leaves_need_pin(Compiler *c, const int *lv, int n, TyKind elem) {
    answering 1 on a change. */
 static int leaves_widen_to_poly_array(Compiler *c, const int *lv, int n, int apply) {
   SrcWalk st = { .nslot = 0 };
-  int ch = 0;
+  int ch = 0, ok = 1;
   for (int i = 0; i < n; i++) {
     if (infer_type(c, lv[i]) == TY_POLY_ARRAY) continue;
     int got = array_src_walk(c, lv[i], 1, apply, &st, 0);
-    if (!apply && !got) return 0;
+    if (!apply && !got) { ok = 0; break; }
     ch |= got;
   }
-  return apply ? ch : n > 0;
+  src_walk_free(&st);
+  return apply ? ch : (ok && n > 0);
 }
 
 /* A store of kind `elem` (TY_POLY: one decided at run time) goes into the
@@ -13298,6 +13435,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
           ty_array_elem(cv->type) == elem) continue;
       SrcWalk st = { .nslot = 0 };
       if (named_src_walk(c, w, 0, &st, 0) == 1) ch |= named_src_walk(c, w, 1, &st, 0);
+      src_walk_free(&st);
     }
     if (ch) wbas_touch();
     /* (another path names one constant, walked below as a boxed slot) */

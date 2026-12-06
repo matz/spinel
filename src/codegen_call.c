@@ -33858,7 +33858,9 @@ int emit_reopen_own_call(Compiler *c, int id, int dispatch_cid, Buf *b) {
   buf_printf(b, "%s(", mc_method(c, m));
   emit_reopen_self_arg(c, id, mi, b);
   emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", b);
-  if (rob == ROB_PASS) emit_trailing_blk_arg(c, m, id, -1, b);
+  /* (ROB_NONE too: a bare call of a method that takes its block as a
+     parameter passes NULL for it, as the explicit-receiver call does) */
+  if (rob != ROB_DROP) emit_trailing_blk_arg(c, m, id, -1, b);
   buf_puts(b, ")");
   return 1;
 }

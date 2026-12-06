@@ -1122,8 +1122,8 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   int one_k = env && !is_rassoc && repr_of(c, argv[0]).as_ty == TY_STRING;
   int tk = one_k ? ++g_tmp : 0;
   if (one_k) {
-    buf_printf(b, " sp_String *_t%d = SP_STR_HDL(", tk); emit_expr(c, argv[0], b);
-    buf_printf(b, "); SP_GC_ROOT(_t%d); const char *_t%d = sp_env_chk(SP_STR_B(_t%d), 0);", tk, ta, tk);
+    buf_printf(b, " sp_String *_t%d = ", tk); emit_strbuf_handle_of(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = sp_env_chk(sp_strbuf_read(_t%d), 0);", tk, ta, tk);
   }
   else if (!is_rassoc) {
     buf_printf(b, " %s _t%d = ", hash_key_ctype(c, argv[0], kt), ta); emit_hash_key_o(c, argv[0], kt, b); buf_puts(b, ";");
@@ -1160,7 +1160,7 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   /* build pair */
   buf_printf(b, " _t%d = sp_PolyArray_new();", tr);
   if (one_k)
-    buf_printf(b, " SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, SP_STR_BOX(_t%d));", tr, tr, tk);
+    buf_printf(b, " SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, sp_strface_box_h(_t%d));", tr, tr, tk);
   else if (env) {
     buf_printf(b, " SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, sp_box_str_new(", tr, tr);
     if (is_rassoc) buf_printf(b, "sp_str_dup_external(_t%d->order[_t%d])", th, ti);

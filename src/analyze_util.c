@@ -8035,6 +8035,124 @@ int is_builtin_module_const_name(const char *n) {
   return is_builtin_module_name(n);
 }
 
+/* Builtin modules whose singleton class accepts a mixin (`::Process.singleton_class.prepend(M)`,
+   `::Warning.singleton_class.prepend(M)`, etc.). */
+int is_builtin_module_mixin_name(const char *leaf) {
+  return leaf && (sp_streq(leaf, "Process") || sp_streq(leaf, "Kernel") || sp_streq(leaf, "Math") ||
+                  sp_streq(leaf, "GC") || sp_streq(leaf, "Signal") || sp_streq(leaf, "Warning"));
+}
+
+/* Top-level explicit-receiver mixin on a builtin class (`String.prepend(M)`,
+   `Float.send(:include, M)`, `Fiber.prepend(M)`) or builtin module singleton
+   (`::Math.singleton_class.prepend(M)`): returns the builtin's direct leaf name
+   (only for direct ConstantReadNode or `::`-rooted ConstantPathNode, keeping
+   `AliasObject = Object; AliasObject.include M` refused), or NULL. */
+const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_sclass) {
+  if (is_sclass) *is_sclass = 0;
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_safe_nav(nt, st)) return NULL;
+  int an = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  const char *nm = nt_str(nt, st, "name");
+  int first = 0;
+  if (nm && is_send_family(nm)) {
+    if (an < 2 || !av || nt_kind(nt, av[0]) != NK_SymbolNode) return NULL;
+    nm = nt_str(nt, av[0], "value");
+    if (!nm || (!sp_streq(nm, "include") && !sp_streq(nm, "prepend"))) return NULL;
+    first = 1;
+  }
+  if (!nm || (!sp_streq(nm, "include") && !sp_streq(nm, "prepend"))) return NULL;
+  if (an - first < 1 || !av) return NULL;
+  for (int i = first; i < an; i++)
+    if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return NULL;
+  int recv = nt_ref(nt, st, "receiver"), sg = 0;
+  if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
+      sp_streq(nt_str(nt, recv, "name"), "singleton_class") &&
+      nt_ref(nt, recv, "arguments") < 0 && nt_ref(nt, recv, "block") < 0 && !nt_safe_nav(nt, recv)) {
+    sg = 1;
+    recv = nt_ref(nt, recv, "receiver");
+  }
+  if (recv < 0) return NULL;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0))
+    return NULL;
+  const char *leaf = nt_str(nt, recv, "name");
+  if (!leaf) return NULL;
+  if (sg) {
+    if (!is_builtin_module_mixin_name(leaf)) return NULL;
+  } else {
+    int ok = (is_builtin_reopen_name(leaf) && !sp_streq(leaf, "Toplevel") && !sp_streq(leaf, "Class")) ||
+             sp_streq(leaf, "Fiber") || sp_streq(leaf, "Thread");
+    if (!ok) return NULL;
+  }
+  if (is_sclass) *is_sclass = sg;
+  return leaf;
+}
+
+static int tio_body_has_ivar(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  if (nt_is_ivar_kind(nt_kind(nt, node))) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (tio_body_has_ivar(nt, _ch)) return 1; }
+  return 0;
+}
+
+/* Is bare top-level `include M1, ...` in the entry file eligible to be treated
+   as `Object.include(M1, ...)`: program modules only, no un-rewritten ivars,
+   no `included`/`append_features` hook, and no `autoload` call in the program? */
+int toplevel_include_object_eligible(Compiler *c, int st) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 ||
+      nt_ref(nt, st, "block") >= 0 || nt_safe_nav(nt, st)) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || !sp_streq(nm, "include")) return 0;
+  int an = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  if (an < 1 || !av) return 0;
+  for (int a = 0; a < an; a++) {
+    NodeKind ak = nt_kind(nt, av[a]);
+    if (ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) return 0;
+    const char *mk = key_name(c, av[a]);
+    int found = 0;
+    NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+      const char *k = class_def_key(c, m);
+      if (!k || !mk || !sp_streq(k, mk)) continue;
+      if (tio_body_has_ivar(nt, class_def_body(nt, m))) return 0;
+      found = 1;
+    }
+    if (!found) return 0;
+  }
+  if (ct_method_defined(nt, "included") || ct_method_defined(nt, "append_features")) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, cn) {
+    const char *an_ = nt_str(nt, cn, "name");
+    if (an_ && sp_streq(an_, "autoload")) return 0;
+  }
+  return 1;
+}
+
+/* Method-body `::Process.singleton_class.prepend(M)` (and Kernel/Math/GC/
+   Signal/Warning): returns the builtin module name or NULL. */
+const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st) {
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_safe_nav(nt, st)) return NULL;
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || (!sp_streq(nm, "prepend") && !sp_streq(nm, "include"))) return NULL;
+  int sc = nt_ref(nt, st, "receiver");
+  if (sc < 0 || nt_kind(nt, sc) != NK_CallNode || !nt_str(nt, sc, "name") ||
+      !sp_streq(nt_str(nt, sc, "name"), "singleton_class") ||
+      nt_ref(nt, sc, "arguments") >= 0 || nt_ref(nt, sc, "block") >= 0 || nt_safe_nav(nt, sc))
+    return NULL;
+  int recv = nt_ref(nt, sc, "receiver");
+  if (recv < 0) return NULL;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0))
+    return NULL;
+  const char *leaf = nt_str(nt, recv, "name");
+  if (!leaf || !is_builtin_module_mixin_name(leaf)) return NULL;
+  int an = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  if (an != 1 || !av || !nt_is_const_ref_kind(nt_kind(nt, av[0]))) return NULL;
+  return leaf;
+}
+
 /* Call `id` is a `require "time"` class parser that reads one fixed format
    -- Time.httpdate, rfc2822 / rfc822, xmlschema / iso8601, or Time.parse for
    its numeric ISO 8601 forms -- on the builtin Time, with its one argument:

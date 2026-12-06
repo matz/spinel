@@ -14498,13 +14498,33 @@ static void emit_class_presence_store(Compiler *c, int id, Buf *b, int indent) {
 }
 
 /* include, extend and prepend are declarations the emitters drop, but their
+   receiver (for explicit-receiver mixins recorded by the load record) and
    arguments are constant reads that run where the call stands: an autoload's
    file loads there. */
 static void emit_mixin_arg_reads(Compiler *c, int id, Buf *b, int indent) {
-  if (elab_body_extend_guarded(c, id)) return;
-  int argc = 0;
-  const int *av = c->nautoloads && is_mixin_call(nt_str(c->nt, id, "name")) ? call_args(c->nt, id, &argc) : NULL;
-  for (int i = 0; av && i < argc; i++)
+  if (elab_body_extend_guarded(c, id) || !c->nautoloads) return;
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int argc = 0, sent_args = 0;
+  const int *av = NULL;
+  const char *sent = nm && is_send_family(nm) ? call_sent_name(nt, id, &sent_args) : NULL;
+  if (nm && is_mixin_call(nm)) av = call_args(nt, id, &argc);
+  else if (sent && is_mixin_call(sent) && nt_int(nt, id, "mixin_by_record", 0)) {
+    av = call_args(nt, id, &argc);
+    if (av && argc > sent_args) { av += sent_args; argc -= sent_args; }
+    else { av = NULL; argc = 0; }
+  }
+  if (!av) return;
+  if (nt_int(nt, id, "mixin_by_record", 0)) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
+        is_singleton_class_name(nt_str(nt, recv, "name")))
+      recv = nt_ref(nt, recv, "receiver");
+    if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        emit_const_read_stmt(c, recv, b, indent))
+      buf_puts(b, "\n");
+  }
+  for (int i = 0; i < argc; i++)
     if (emit_const_read_stmt(c, av[i], b, indent)) buf_puts(b, "\n");
 }
 
@@ -18456,6 +18476,7 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
     /* `singleton_class.attr_reader :x`: an attr of the body's singleton,
        registered from the load record as `class << self`'s are */
     int sc_attr = recv >= 0 && (nt_int(nt, id, "sg_attr_decl", 0) || nt_int(nt, id, "mixin_by_record", 0) ||
+                                nt_int(nt, id, "attr_by_record", 0) ||
                                 elab_body_mixin_guarded(c, id) || elab_body_extend_guarded(c, id));
     /* a method-body alias_method recorded as a version runs via its cell write ahead of it */
     { int acls = -1, asg = 0;
@@ -18470,7 +18491,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                            sp_streq(nm, "private") || sp_streq(nm, "protected") ||
                            sp_streq(nm, "public") || sp_streq(nm, "attr_reader") ||
                            sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor") ||
-                           sp_streq(nm, "attr"))) {
+                           sp_streq(nm, "attr") ||
+                           (nt_int(nt, id, "mixin_by_record", 0) && is_send_family(nm)))) {
       /* These are class-body declarations handled at analysis time; skip.
          Exception: a visibility call naming a method the class does not
          define raises NameError when the body executes, per CRuby, and a
@@ -21262,6 +21284,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
           const char *snm = sk == NK_CallNode ? nt_str(nt, stmts[k], "name") : NULL;
           int body_rm = snm && (is_remove_method_name(snm) || is_undef_method_name(snm)) &&
                         elab_body_call_version(c, stmts[k], &brc, &brs) >= 0;
+          int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
+                               snm && (is_include_name(snm) || is_prepend_name(snm)) &&
+                               !nt_int(nt, stmts[k], "mixin_by_record", 0) && exk != NK_SelfNode;
+          if (sclass_bad_mix) { diagnose_unsupported_call(c, stmts[k]); continue; }
           if (sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && !nt_str(nt, stmts[k], "alias_absent") &&
               !body_rm && !prog_sclass_call_executable(c, stmts[k])) continue;
         }

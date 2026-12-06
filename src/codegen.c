@@ -23436,6 +23436,61 @@ static void ext_thunk_scalar(TyKind t, const char *ex, Buf *b) {
                 " sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %%s into Float\", sp_poly_class_name(_v)));"
                 " sp_poly_to_f(_v); })", ex);
 }
+static void ext_thunk_arg(Compiler *c, LocalVar *lv, const char *ex, const char *nm, Buf *b) {
+  buf_puts(b, "  ");
+  /* a call in the program is typed, so the plain unbox checks nothing; a
+     host's argument is checked as a builtin's argument is: a scalar of
+     the kind (ext_thunk_scalar), and nil only where the slot can hold it */
+  int may_nil = repr_of_slot(c, lv).may_nil;
+  if (slot_is_oint(lv)) {
+    /* a nullable Integer or Float parameter: nil is the flag of the pair */
+    buf_printf(b, "%s %s = %s.tag == SP_TAG_NIL ? %s : %s(", oint_ctype(lv->type), nm, ex,
+               oint_nil(lv->type), oint_of(lv->type));
+    ext_thunk_scalar(lv->type, ex, b);
+    buf_puts(b, ");\n");
+    return;
+  }
+  Repr sr = repr_of_slot(c, lv);
+  TyKind st = sr.as_ty;
+  emit_repr_ctype(c, sr, b);
+  buf_printf(b, " %s = ", nm);
+  if (ty_is_int_or_float(st)) ext_thunk_scalar(st, ex, b);
+  else if (st == TY_BOOL) buf_printf(b, "sp_poly_truthy(%s)", ex);
+  else if (ty_is_string(st)) {
+    /* a String value or handle: nil stays nil where the slot can hold
+       it, else it is the TypeError of a builtin; the bytes are what the
+       strict conversion answers (sp_str_aset_rep: a String, a handle, or
+       a program object's to_str; a Class, an Encoding or a value of
+       another kind is CRuby's TypeError, where the loose check reads it
+       through to_s). The box itself holds no String for a to_str
+       object, so the plain unbox would read its payload as one, and the
+       handle's conversion would make an empty String of it. A handle
+       stays the handle, so the method's appends reach the host's
+       String. */
+    if (may_nil) buf_printf(b, "%s.tag == SP_TAG_NIL ? NULL : ", ex);
+    if (sr.handle)
+      buf_printf(b, "sp_poly_is_strbuf(%s) ? (sp_String *)%s.v.p : sp_String_new_fresh(sp_str_aset_rep(%s))",
+                 ex, ex, ex);
+    else buf_printf(b, "sp_str_aset_rep(%s)", ex);
+  }
+  else emit_unbox_text(c, st, ex, b);
+  buf_puts(b, ";\n  ");
+  emit_gc_root_var_h(c, st, sr.handle, nm, b);
+  buf_puts(b, "\n");
+  /* a container's or an object's conversion answers NULL for nil and for
+     a value of another kind, which the method would read through:
+     TypeError instead, as a builtin raises it, unless the slot can hold
+     nil and the value is nil */
+  if (ty_is_hash(lv->type) || ty_is_array(lv->type) || ty_is_object(lv->type)) {
+    const char *what = ty_is_hash(lv->type) ? "Hash" : ty_is_array(lv->type) ? "Array"
+                       : c->classes[ty_object_class(lv->type)].name;
+    char nil_ok[64] = "";
+    if (may_nil) snprintf(nil_ok, sizeof nil_ok, " && %s.tag != SP_TAG_NIL", ex);
+    buf_printf(b, "  if (!%s%s) sp_raise_cls(\"TypeError\", "
+                  "sp_sprintf(\"no implicit conversion of %%s into %s\", sp_poly_class_name(%s)));\n",
+               nm, nil_ok, what, ex);
+  }
+}
 
 /* The thunk of method scope s called on an instance of class ci: it unboxes
    self and each argument to the C type the method takes, calls the method,
@@ -23490,59 +23545,18 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
     if (p == kw_at) snprintf(ex, sizeof ex, "_kw");
     if (fw_blk && p == sc->nparams - 1) snprintf(ex, sizeof ex, "_blk");
     snprintf(nm, sizeof nm, "_a%d", p);
-    buf_puts(b, "  ");
-    /* a call in the program is typed, so the plain unbox checks nothing; a
-       host's argument is checked as a builtin's argument is: a scalar of
-       the kind (ext_thunk_scalar), and nil only where the slot can hold it */
-    int may_nil = repr_of_slot(c, lv).may_nil;
-    if (slot_is_oint(lv)) {
-      /* a nullable Integer or Float parameter: nil is the flag of the pair */
-      buf_printf(b, "%s %s = %s.tag == SP_TAG_NIL ? %s : %s(", oint_ctype(lv->type), nm, ex,
-                 oint_nil(lv->type), oint_of(lv->type));
-      ext_thunk_scalar(lv->type, ex, b);
-      buf_puts(b, ");\n");
+    LocalVar *fill = ext_fwd_param_slot(c, ci, s, p);
+    if (fill && lv->type == TY_POLY && !ty_is_untyped(fill->type)) {
+      char cn[16];
+      snprintf(cn, sizeof cn, "_c%d", p);
+      ext_thunk_arg(c, fill, ex, cn, b);
+      buf_printf(b, "  sp_RbVal %s = ", nm);
+      if (slot_is_oint(fill)) buf_printf(b, "%s(%s)", oint_box(fill->type), cn);
+      else emit_boxed_text(c, repr_of_slot(c, fill).as_ty, cn, b);
+      buf_printf(b, ";\n  SP_GC_ROOT_RBVAL(%s);\n", nm);
       continue;
     }
-    Repr sr = repr_of_slot(c, lv);
-    TyKind st = sr.as_ty;
-    emit_repr_ctype(c, sr, b);
-    buf_printf(b, " %s = ", nm);
-    if (ty_is_int_or_float(st)) ext_thunk_scalar(st, ex, b);
-    else if (st == TY_BOOL) buf_printf(b, "sp_poly_truthy(%s)", ex);
-    else if (ty_is_string(st)) {
-      /* a String value or handle: nil stays nil where the slot can hold
-         it, else it is the TypeError of a builtin; the bytes are what the
-         strict conversion answers (sp_str_aset_rep: a String, a handle, or
-         a program object's to_str; a Class, an Encoding or a value of
-         another kind is CRuby's TypeError, where the loose check reads it
-         through to_s). The box itself holds no String for a to_str
-         object, so the plain unbox would read its payload as one, and the
-         handle's conversion would make an empty String of it. A handle
-         stays the handle, so the method's appends reach the host's
-         String. */
-      if (may_nil) buf_printf(b, "%s.tag == SP_TAG_NIL ? NULL : ", ex);
-      if (sr.handle)
-        buf_printf(b, "sp_poly_is_strbuf(%s) ? (sp_String *)%s.v.p : sp_String_new_fresh(sp_str_aset_rep(%s))",
-                   ex, ex, ex);
-      else buf_printf(b, "sp_str_aset_rep(%s)", ex);
-    }
-    else emit_unbox_text(c, st, ex, b);
-    buf_puts(b, ";\n  ");
-    emit_gc_root_var_h(c, st, sr.handle, nm, b);
-    buf_puts(b, "\n");
-    /* a container's or an object's conversion answers NULL for nil and for
-       a value of another kind, which the method would read through:
-       TypeError instead, as a builtin raises it, unless the slot can hold
-       nil and the value is nil */
-    if (ty_is_hash(lv->type) || ty_is_array(lv->type) || ty_is_object(lv->type)) {
-      const char *what = ty_is_hash(lv->type) ? "Hash" : ty_is_array(lv->type) ? "Array"
-                         : c->classes[ty_object_class(lv->type)].name;
-      char nil_ok[64] = "";
-      if (may_nil) snprintf(nil_ok, sizeof nil_ok, " && %s.tag != SP_TAG_NIL", ex);
-      buf_printf(b, "  if (!%s%s) sp_raise_cls(\"TypeError\", "
-                    "sp_sprintf(\"no implicit conversion of %%s into %s\", sp_poly_class_name(%s)));\n",
-                 nm, nil_ok, what, ex);
-    }
+    ext_thunk_arg(c, lv, ex, nm, b);
   }
   /* the call */
   Buf call; memset(&call, 0, sizeof call);

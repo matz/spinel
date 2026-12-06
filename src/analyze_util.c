@@ -8904,6 +8904,25 @@ int ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new) {
   return comp_method_in_chain(c, class_id, "initialize", NULL);
 }
 
+LocalVar *ext_fwd_param_slot(Compiler *c, int class_id, int si, int p) {
+  int nfixed = 0;
+  if (!ext_fwd_orig(c->scopes[si].name, &nfixed, NULL, NULL) || p >= nfixed) return NULL;
+  int osi = ext_fwd_callee(c, class_id, si, NULL);
+  if (osi < 0) return NULL;
+  Scope *os = &c->scopes[osi];
+  if (os->def_node < 0 || nt_kind(c->nt, os->def_node) != NK_DefNode) return NULL;
+  int ps = nt_ref(c->nt, os->def_node, "parameters");
+  int nr = 0, no = 0, np = 0;
+  if (ps >= 0) {
+    nt_arr(c->nt, ps, "requireds", &nr);
+    nt_arr(c->nt, ps, "optionals", &no);
+    nt_arr(c->nt, ps, "posts", &np);
+  }
+  if (np > 0 || p >= nr + no || p >= os->nparams) return NULL;
+  LocalVar *lv = scope_local(os, os->pnames[p]);
+  return lv && ext_param_ty_checked(lv->type) && !comp_ty_value_obj(c, lv->type) ? lv : NULL;
+}
+
 /* Whether the method of scope osi takes a call of n positional arguments,
    or of n or more for `rest`, by the parameters its def writes. osi < 0 is
    a method of no parameter (the `new` of a class with no initialize). A

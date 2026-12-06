@@ -22,11 +22,11 @@ static int cplan_in_closure(Compiler *c, int id, int placed);
 /* The plans kept per node where the node is read as itself
    (Compiler.cplan_memo), and the storage the plans handed out point into.
    A table's entry for node id, at[id] - 1 where at[id] is set, is plan[]
-   resolved under name[] (a copy: a rename frees the node's string); the
-   entries are dense, as few nodes are asked as themselves. A node codegen
-   renames for a re-entry (Array#slice emitted as #[]) is resolved fresh, and
-   not kept, while its name is not the memo's. */
-struct CplanTable { int *at; CallPlan *plan; char **name; int cap, n, ecap; };
+   resolved under name[] (a copy: a rename frees the node's string) and
+   edits[] (comp_ty_edits); the entries are dense, as few nodes are asked
+   as themselves. A node codegen renames for a re-entry (Array#slice emitted
+   as #[]) is resolved fresh, and not kept, while its name is not the memo's. */
+struct CplanTable { int *at; CallPlan *plan; unsigned long *edits; char **name; int cap, n, ecap; };
 struct CplanMemo {
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
@@ -114,6 +114,7 @@ static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char
     if (t->n == t->ecap) {
       t->ecap = t->ecap ? 2 * t->ecap : 256;
       t->plan = sp_xrealloc(t->plan, (size_t)t->ecap * sizeof *t->plan);
+      t->edits = sp_xrealloc(t->edits, (size_t)t->ecap * sizeof *t->edits);
       t->name = sp_xrealloc(t->name, (size_t)t->ecap * sizeof *t->name);
     }
     e = t->n++;
@@ -121,6 +122,7 @@ static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char
     t->name[e] = NULL;
   }
   t->plan[e] = p;
+  t->edits[e] = comp_ty_edits;
   free(t->name[e]);
   t->name[e] = nm ? sp_xstrdup(nm) : NULL;
 }
@@ -129,6 +131,7 @@ static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char
 static const CallPlan *cplan_table_get(const struct CplanTable *t, int id, const char *nm, int *renamed) {
   if (id >= t->cap || !t->at[id]) return NULL;
   int e = t->at[id] - 1;
+  if (t->edits[e] != comp_ty_edits) return NULL;
   const char *mn = t->name[e];
   if (mn ? nm && sp_streq(mn, nm) : !nm) return &t->plan[e];
   *renamed = 1;
@@ -136,7 +139,7 @@ static const CallPlan *cplan_table_get(const struct CplanTable *t, int id, const
 }
 static void cplan_table_free(struct CplanTable *t) {
   for (int i = 0; i < t->n; i++) free(t->name[i]);
-  free(t->at); free(t->plan); free(t->name);
+  free(t->at); free(t->plan); free(t->edits); free(t->name);
 }
 static void cplan_rtr_free(CplanRtrLists *e) {
   free(e->pub); free(e->priv); free((void *)e->undef_priv); free((void *)e->held_priv);
@@ -2854,7 +2857,7 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
 /* the node is read as itself: nothing re-types or re-scopes it */
 int cplan_plain_ctx(void) {
   return view_depth() == 0 && comp_scope_move_depth() == 0 && g_ie_class_id < 0 &&
-         inline_splice_depth() == 0;
+         inline_splice_depth() == 0 && g_dedit_open < 0;
 }
 
 static int cplan_capture_absent(Compiler *c, int id, int mi);
@@ -14698,6 +14701,32 @@ static int cplan_bind_call_gap(Compiler *c, int id) {
   return class_value_instance_method_sym(c, recv) && class_value_bind_call_gap(c, recv);
 }
 
+/* A poly call passing a splat to a reachable candidate whose parameter list
+   cannot gather it (recorded by cpoly_user_arms_n in PolyPlan.splat_refuse). */
+static int cplan_poly_splat_gap(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || cplan_builtin_call(c, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || comp_ntype(c, recv) != TY_POLY) return 0;
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  if (argc <= 0 || !nt_argv_has_splat(nt, argv, argc)) return 0;
+  return cplan_poly_arms(c, id).splat_refuse;
+}
+
+int cplan_singleton_edit_resolved(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *cnm = nt_str(nt, id, "name");
+  int crecv = nt_ref(nt, id, "receiver");
+  if (!cnm || crecv < 0) return 0;
+  if (!(sp_streq(cnm, "extend") ||
+        (sp_streq(cnm, "define_singleton_method") && nt_ref(nt, id, "block") >= 0)))
+    return 0;
+  TyKind crt = comp_ntype(c, crecv);
+  return ((ty_is_object(crt) && c->classes[ty_object_class(crt)].is_singleton_of) ||
+          nt_str(nt, id, "sg_resolved") != NULL) &&
+         (nt_str(nt, id, "sg_activates") != NULL || nt_str(nt, id, "sg_resolved") != NULL);
+}
+
 /* A receiverless call in a top-level `def`, which has no self of its own
    here, to a name main has a singleton method for: CRuby's call finds main's
    method when the def runs on main and Object's when it runs on another
@@ -15925,16 +15954,39 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     int stop;
     char why_buf[512];
     const char *why = cplan_feature_why(c, id, &stop, why_buf, sizeof why_buf);
-    /* an object's singleton support (extend_module_is_a, singleton_dsm_local)
-       answers these first; the limit is the refusal only once it declines,
-       which codegen alone knows */
+    /* Mirror the exact `extend` / `define_singleton_method` shapes codegen
+       handles without refusing:
+       - `extend`: receiverless class-body declaration (not in a `def` body),
+         record-taken mixin (`mixin_by_record`), or resolved object singleton
+         edit (`cplan_singleton_edit_resolved`). (`elab_body_extend_guarded`
+         is already exempted in `feature_limit` when usable.)
+       - `define_singleton_method`: statement on no receiver / `self` /
+         constant (`emit_stmt`), or resolved object singleton edit. */
     const char *nm = why ? nt_str(c->nt, id, "name") : NULL;
-    if (nm && (sp_streq(nm, "extend") || sp_streq(nm, "define_singleton_method"))) why = NULL;
+    if (nm && sp_streq(nm, "extend")) {
+      int crecv = nt_ref(c->nt, id, "receiver");
+      int handled = (crecv < 0 && !call_in_def_body(c->nt, id)) ||
+                    nt_int(c->nt, id, "mixin_by_record", 0) ||
+                    cplan_singleton_edit_resolved(c, id);
+      if (handled) why = NULL;
+    } else if (nm && sp_streq(nm, "define_singleton_method")) {
+      int crecv = nt_ref(c->nt, id, "receiver");
+      NodeKind crk = crecv >= 0 ? nt_kind(c->nt, crecv) : NK_NONE;
+      TyKind crt = crecv >= 0 ? comp_ntype(c, crecv) : TY_UNKNOWN;
+      int handled = crecv < 0 || crk == NK_SelfNode ||
+                    nt_is_const_ref_kind(crk) || crt == TY_CLASS ||
+                    cplan_singleton_edit_resolved(c, id);
+      if (handled) why = NULL;
+    }
     if (why) { cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, why, buf, cap); return; }
   }
   if (!what && (what = cplan_eval_what(c, id))) from = CRF_EVAL;
   if (!what && cplan_io_reopen_yields(c, id)) { what = "call"; from = CRF_IO_REOPEN; }
   if (!what && cplan_bind_call_gap(c, id)) { what = "call"; from = CRF_BIND_CALL; }
+  if (!what && cplan_poly_splat_gap(c, id)) {
+    what = "a splat into this parameter list, on a value of more than one type";
+    from = CRF_POLY_SPLAT;
+  }
   if (!what) return;
   /* the prepasses run before any class is emitted; the emitters' refusals
      here are no bare name's NameError, the one wording that reads it */
@@ -16152,9 +16204,7 @@ static int cpoly_native_conv(TyKind mret, TyKind ret, int is_setter_val) {
    a Regexp, an Array variant), cannot be passed raw: the other is a different
    C struct, a scalar, or an `sp_PtrArray *` holding other elements, so the
    arm is dropped, in either direction. Two object arrays stay (one
-   `sp_PtrArray *`). The same test is
-   arm_key_incompat in poly_user_arm_n_replay (codegen_poly_plan.c); the two
-   must stay identical. */
+   `sp_PtrArray *`). */
 int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
                               const TyKind *atmp_ty, int kwall_any) {
   for (int a = 0; a < ks->nparams; a++) {
@@ -16524,6 +16574,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     Scope *ks = &c->scopes[pfi >= 0 ? pfi : mi];
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
+    if (splat_a >= 0 && !L.gather) p->splat_refuse = 1;
     int fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, kwall_any);
     arg_layout_free(&L);
     if (!fits) continue;
@@ -16761,7 +16812,7 @@ static void cpoly_flags0(Compiler *c, int id, const char *name, PolyPlan *p, Pol
 
 static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int full) {
   free(p->arm);
-  p->arm = NULL; p->n = 0; p->flags = 0; p->full = full;
+  p->arm = NULL; p->n = 0; p->flags = 0; p->splat_refuse = 0; p->full = full;
   p->ntype = comp_ntype(c, id);
   /* a call typed as no value (unknown, void, nil) answers boxed, as the
      emitters render it (emit_poly_dispatch): a bound method's thunk calling

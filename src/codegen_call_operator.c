@@ -1359,7 +1359,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         }
         Buf selfb = emit_cmp_self(c, recv, rt, NULL);
         buf_puts(b, "(");
-        emit_dispatch(c, cid4, "<=>", selfb.p, nt_ref(nt, id, "arguments"), -1, b);
+        emit_delegated_dispatch(c, id, recv, cid4, "<=>", selfb.p, nt_ref(nt, id, "arguments"), -1, b);
         buf_printf(b, " %s 0)", name);
         free(selfb.p);
         return 1;

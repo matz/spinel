@@ -1,0 +1,18 @@
+45
+505
+"k=7"
+[11, 11, -1]
+true
+false
+:private_nil_rejected
+[false, true, true]
+[false, true]
+[true, false, true, true, false, false, true]
+[false, true, true, true, false, false, true, [[1, 2], [2, 1], [1, 2], [1, 1], [1, 2], [1, 1], [1, 2]]]
+[7, 7]
+[8, 52]
+[7, :arity_error]
+[3, 3]
+"abc"
+[5, 10]
+[1, :ary_custom_call_2, 20, :hash_other_call_1]

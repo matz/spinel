@@ -71,7 +71,8 @@ typedef enum {
   CRF_CAPTURE,     /* a record class's class method captured where its def may not have run, or a module's absent one where its NameError's class is not told, or a public_method's whose visibility is not told, or an instance_method's of a name a module the class mixes in brings by a mixin that may not have run (emit_call_method_obj_arms) */
   CRF_RECORD_NEW,  /* a record class's own `new` or `[]` called where its def may not have run (emit_new_call_arms, the bare new) */
   CRF_MAIN_CHAIN,  /* a bare call of a name a conditional or may-not-have-run mixin of main or Object defines (reject_main_chain) */
-  CRF_DEFINER      /* a define_method in a method body the plan answers as no version (reject_body_definers) */
+  CRF_DEFINER,     /* a define_method in a method body the plan answers as no version (reject_body_definers) */
+  CRF_POLY_SPLAT   /* a splat into a parameter list that cannot gather it, on a poly receiver (emit_poly_user_arms_n) */
 } CplanRefuseFrom;
 
 /* CallPlan.absent: the side a `method(:sym)` that finds no method names in
@@ -1291,6 +1292,10 @@ int cplan_exc_object_method(Compiler *c, int call, const char *name);
    refusal where it meets it; --plan-check holds the plan against the
    refusals codegen reports (refuse_observe, codegen_util.c). */
 CallPlan cplan_refuse(Compiler *c, int id);
+/* Does emit_call_object_arms resolve this extend / define_singleton_method
+   call onto a compile-time singleton subclass (sg_activates / sg_resolved)? */
+int cplan_singleton_edit_resolved(Compiler *c, int id);
+
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap);
@@ -1546,6 +1551,7 @@ typedef struct PolyPlan_s {
                            the receiver's type and the candidates' fields,
                            which change with the tables, not with the node */
   unsigned flags;       /* PPF_* */
+  unsigned char splat_refuse; /* a splat cannot be gathered by a reachable user arm (CRF_POLY_SPLAT) */
   int native_block;     /* a block plan contains a native Ruby user arm */
   int full;             /* every arm, not only the class arms (cplan_poly_arms) */
   int n;

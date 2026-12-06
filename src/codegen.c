@@ -17614,25 +17614,11 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   const char *own = comp_scope_def_name(c, st);
   int mi = -1;
   if (spl.via == UC_SUPER && spl.mi >= 0 &&
-      (shadow || (c->scopes[spl.mi].name && sp_streq(c->scopes[spl.mi].name, own)))) {
+      (shadow || !st->is_proc_form || (c->scopes[spl.mi].name && sp_streq(c->scopes[spl.mi].name, own)))) {
     mi = spl.mi;
     if (!shadow) defcls = c->scopes[mi].class_id;
   }
   if (g_plan_check && mi >= 0) cplan_served("super-inline");
-  if (g_plan_check || mi < 0) {
-    int odef = -1;
-    int omi = shadow ? call_target(c, id, st->class_id, shadow, CT_OWN | CT_REACH | (st->is_cmethod ? CT_CMETHOD : 0), NULL)
-            : cplan_super_chain_mi(c, id, st, p, own, NULL);
-    if (!shadow && omi >= 0) odef = c->scopes[omi].class_id;
-    if (mi < 0) {
-      if (g_plan_check && omi >= 0)
-        fprintf(stderr, "plan-check: cplan-fallback: super-inline node %d %s\n", id, s->name);
-      mi = omi; defcls = odef;
-    }
-    else if ((omi != mi && !(shadow && cplan_target_runs(c, mi, omi))) || (!shadow && odef != defcls))
-      fprintf(stderr, "plan-check: cplan-conflict: super-inline node %d %s: plan %d/%d, lookup %d/%d\n",
-              id, s->name, mi, defcls, omi, odef);
-  }
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
   if (!m->yields) return 0;

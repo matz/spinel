@@ -167,6 +167,11 @@ typedef struct {
      appends of non-constant/non-class nodes (e.g. desugar splits) leave it
      unchanged. */
   unsigned const_ver;
+  /* Bumped whenever parent/child edges, node kinds, or node slots below
+     cref_mark change (truncation, reparenting, array splice, reset, swap,
+     or retype). Pure appends of new nodes >= cref_mark leave it unchanged. */
+  unsigned par_ver;
+  int cref_mark;
   /* The parts of version that a local variable read appended by
      nt_new_local_read and a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */

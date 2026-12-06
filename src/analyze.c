@@ -2725,6 +2725,12 @@ static int a_call_lifts_block(Compiler *c, int id) {
      default arm hands the block to sp_poly_hash_merge_blk as a proc
      (emit_poly_default_blk_arm), where merge's is spliced into its loop */
   if (recv >= 0 && is_hash_merge_bang(name) && infer_type(c, recv) == TY_POLY) return 1;
+  /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
+     as a proc for a key the receiver misses */
+  if (recv >= 0 && sp_streq(name, "delete") && infer_type(c, recv) == TY_POLY) {
+    int dn; const int *dv = nt_call_args(nt, id, &dn);
+    if (dn == 1 && !nt_argv_has_splat(nt, dv, dn)) return 1;
+  }
   /* so is Fiber.blocking { }'s, which sp_Fiber_blocking_proc calls */
   if (sp_streq(name, "blocking") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Fiber")) return 1;

@@ -2400,10 +2400,68 @@ static int reader_ivar_set_outside(Compiler *c, int cls, const char *ivn) {
    $a`) answers what that slot holds, which the walk is following already.
    (The family tells a global's name, held without its `$`, from a
    constant's key.) */
-typedef struct { int meth[8]; int nslot, slfam[8], slcls[8]; const char *slname[8]; int is_hash; } SrcWalk;
-static int src_walk_follows(const SrcWalk *st, int fam, int cls, const char *name) {
-  for (int i = 0; i < st->nslot; i++)
-    if (st->slfam[i] == fam && st->slcls[i] == cls && sp_streq(st->slname[i], name)) return 1;
+typedef struct {
+  int meth[8], meth_sidx[8];
+  int nslot, slfam[8], slcls[8], slsidx[8];
+  const char *slname[8];
+  int is_hash, has_seed;
+  VoFrame seed_fr;
+  VoMemo check_memo; /* apply == 0: universal predicate (max_depth=6, absorb=0, capped=0, cycle=1) */
+  VoMemo apply_memo; /* apply == 1: collect/mark-all (vo_seen) */
+} SrcWalk;
+static void src_walk_init(SrcWalk *st, int is_hash) {
+  memset(st, 0, sizeof *st);
+  st->is_hash = is_hash;
+  vo_memo_init_pred(&st->check_memo, 6, /*absorb=*/0, /*capped_val=*/0, /*cycle_val=*/1);
+  vo_memo_init_collect(&st->apply_memo);
+}
+static void src_walk_free(SrcWalk *st) {
+  if (st->has_seed) {
+    (void)vo_pred_leave(&st->check_memo, &st->seed_fr, 1);
+    st->has_seed = 0;
+  }
+  vo_memo_free(&st->check_memo);
+  vo_memo_free(&st->apply_memo);
+}
+static VoKey src_slot_key(int fam, int cls, const char *name) {
+  VoKeyKind k = fam == NS_IVAR ? VOK_IVAR : fam == NS_CVAR ? VOK_CVAR :
+                fam == NS_GVAR ? VOK_GVAR : VOK_CONST;
+  return vo_key_slot(k, cls, name);
+}
+static void src_walk_seed_ivar(SrcWalk *st, int cls, const char *ivn) {
+  st->slfam[0] = NS_IVAR; st->slcls[0] = cls; st->slname[0] = ivn;
+  if (vo_pred_enter(&st->check_memo, vo_key_slot(VOK_IVAR, cls, ivn), 0, &st->seed_fr) == VOR_EXPLORE)
+    st->has_seed = 1;
+  st->slsidx[0] = st->has_seed ? st->seed_fr.stack_idx : -1;
+  st->nslot = 1;
+  (void)vo_seen(&st->apply_memo, vo_key_slot(VOK_IVAR, cls, ivn), 0);
+}
+static int src_walk_meth_active(SrcWalk *st, int mi, int depth, int apply) {
+  for (int d = 0; d < depth; d++) {
+    if (st->meth[d] == mi) {
+      if (!apply) {
+        if (st->meth_sidx[d] < st->check_memo.cur_cyc_min)
+          st->check_memo.cur_cyc_min = st->meth_sidx[d];
+        if (depth > st->check_memo.cur_max_depth)
+          st->check_memo.cur_max_depth = depth;
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+static int src_walk_follows(SrcWalk *st, int fam, int cls, const char *name, int apply, int depth) {
+  for (int i = 0; i < st->nslot; i++) {
+    if (st->slfam[i] == fam && st->slcls[i] == cls && sp_streq(st->slname[i], name)) {
+      if (!apply) {
+        if (st->slsidx[i] < st->check_memo.cur_cyc_min)
+          st->check_memo.cur_cyc_min = st->slsidx[i];
+        if (depth > st->check_memo.cur_max_depth)
+          st->check_memo.cur_max_depth = depth;
+      }
+      return i + 1;
+    }
+  }
   return 0;
 }
 static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st, int depth);
@@ -2442,9 +2500,13 @@ static int alias_side(Compiler *c, int n, AliasSide *out) {
        the constructor's arguments, which struct_new_types_members_at widens
        with it or, where they cannot widen, keeps the member boxed */
     int member = struct_member_set_by_new(c, dc, iv);
-    SrcWalk st = { .nslot = 1, .slfam = { NS_IVAR }, .slcls = { dc }, .slname = { ivn } };
-    if (iv < 0 || class_ivar_pinned(ci, ivn) || ci->ivar_int_table[iv] ||
-        reader_ivar_set_outside(c, dc, ivn) || (!member && ivar_writes_fresh(c, dc, ivn, 0, NULL, &st, 0) <= 0)) return 0;
+    SrcWalk st;
+    src_walk_init(&st, 0);
+    if (iv >= 0) src_walk_seed_ivar(&st, dc, ci->ivars[iv]);
+    int bad = iv < 0 || class_ivar_pinned(ci, ivn) || ci->ivar_int_table[iv] ||
+              reader_ivar_set_outside(c, dc, ivn) || (!member && ivar_writes_fresh(c, dc, ivn, 0, NULL, &st, 0) <= 0);
+    src_walk_free(&st);
+    if (bad) return 0;
     out->slot = &ci->ivar_types[iv]; out->cid = dc; out->iv = iv; out->reader = 1;
     return 1;
   }
@@ -2816,9 +2878,12 @@ static int alias_ivar_widened(Compiler *c, const IvarWriteIndex *ivw, const Alia
     ch = 1;
   }
   if (top != TY_POLY_ARRAY) return ch;
-  SrcWalk st = { .nslot = 1, .slfam = { NS_IVAR }, .slcls = { w->cid }, .slname = { ivn } };
+  SrcWalk st;
+  src_walk_init(&st, 0);
+  src_walk_seed_ivar(&st, w->cid, ivn);
   if (w->reader) ivar_writes_fresh(c, w->cid, ivn, 1, &ch, &st, 0);
   else if (ivw) ch |= widen_ivar_array_params(c, ivw, w->cid, ivn);
+  src_walk_free(&st);
   return ch;
 }
 
@@ -9896,9 +9961,11 @@ static int value_node_or_self(const NodeTable *nt, int n) {
 /* Widens every hash the value `v` can be to the poly-keyed variant, when
    all of them can be (hash_src_walk). Returns 1 on a change. */
 static int widen_hash_sources(Compiler *c, int v) {
-  SrcWalk st = { .nslot = 0, .is_hash = 1 };
-  if (!hash_src_walk(c, v, 0, &st, 0)) return 0;
-  return hash_src_walk(c, v, 1, &st, 0);
+  SrcWalk st;
+  src_walk_init(&st, 1);
+  int ch = hash_src_walk(c, v, 0, &st, 0) ? hash_src_walk(c, v, 1, &st, 0) : 0;
+  src_walk_free(&st);
+  return ch;
 }
 
 /* A callee stores into the hash argument `arg` names what its variant cannot
@@ -10545,18 +10612,21 @@ static int array_answers_receiver(Compiler *c, int v);
    that returns its receiver, `s.bytes << 3`, is none) */
 static int row_lifts(Compiler *c, int el, TyKind elem) {
   int lv[16];
-  SrcWalk st = { .nslot = 0 };
   int n = value_leaves_ex(c, el, lv, 0, 16, VL_NIL);
   if (n <= 0 || n >= 16) return 0;
+  SrcWalk st;
+  src_walk_init(&st, 0);
+  int ok = 1;
   for (int i = 0; i < n; i++) {
     if (nt_kind(c->nt, lv[i]) == NK_ArrayNode && is_fresh_array(c, lv[i])) continue;
     TyKind t = infer_type(c, lv[i]);
-    if (t == TY_UNKNOWN) return 0;
+    if (t == TY_UNKNOWN) { ok = 0; break; }
     if (!ty_is_array(t) || t == TY_POLY_ARRAY || ty_is_ptr_array(t) || elem == ty_array_elem(t)) continue;
-    if (nt_kind(c->nt, lv[i]) == NK_CallNode && array_answers_receiver(c, lv[i])) return 0;
-    if (!array_src_walk(c, lv[i], 1, 0, &st, 0)) return 0;
+    if (nt_kind(c->nt, lv[i]) == NK_CallNode && array_answers_receiver(c, lv[i])) { ok = 0; break; }
+    if (!array_src_walk(c, lv[i], 1, 0, &st, 0)) { ok = 0; break; }
   }
-  return 1;
+  src_walk_free(&st);
+  return ok;
 }
 /* 1 when the Array literal `lit` is the value a constant is written by any
    write of its value (slot_write_form): `N = [s.bytes]`, `N ||=
@@ -11424,11 +11494,11 @@ static int slot_value_walk(Compiler *c, Scope *ws, int v, AttrArgWalk *w) {
    1 when every one is followed, 0 where one cannot be, -1 for a method
    on the walk's stack (st), whose value the walk is following already. */
 typedef int (*SrcLeafFn)(Compiler *c, int leaf, int pinned, int apply, SrcWalk *st, int depth, void *ctx);
-static int src_method_values(Compiler *c, int v, int mi, int apply, int pin, SrcWalk *st, int depth, int *ch,
-                             SrcLeafFn fn, void *ctx) {
+static int src_leaf_walk(Compiler *c, int leaf, int pinned, int apply, SrcWalk *st, int depth, void *ctx);
+static int hash_leaf_walk(Compiler *c, int leaf, int pinned, int apply, SrcWalk *st, int depth, void *ctx);
+static int src_method_values_body(Compiler *c, int v, int mi, int apply, int pin, SrcWalk *st, int depth, int *ch,
+                                  SrcLeafFn fn, void *ctx) {
   const NodeTable *nt = c->nt;
-  if (depth > 6) return 0;
-  for (int d = 0; d < depth; d++) if (st->meth[d] == mi) return -1;
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->ret_specialized || m->cs_synth || m->is_lowered_yield ||
       m->ret_oa_pin != TY_UNKNOWN) return 0;
@@ -11436,6 +11506,7 @@ static int src_method_values(Compiler *c, int v, int mi, int apply, int pin, Src
      its bodies' values: each is followed, and each body's value pinned. */
   if (method_has_other_body(c, mi)) {
     st->meth[depth] = mi;
+    st->meth_sidx[depth] = (!apply && st->check_memo.active_depth > 0) ? st->check_memo.active_depth - 1 : -1;
     /* (the scopes of the method's name off the index, mi among them, in
        the ascending order the scan of every scope visited) */
     for (int t = an_scopes_named_first(c, m->name); t >= 1; t = an_scopes_named_next(c, m->name, t)) {
@@ -11462,6 +11533,7 @@ static int src_method_values(Compiler *c, int v, int mi, int apply, int pin, Src
   int n = method_value_leaves(c, mi, lv, 16);
   if (n <= 0) return 0;
   st->meth[depth] = mi;
+  st->meth_sidx[depth] = (!apply && st->check_memo.active_depth > 0) ? st->check_memo.active_depth - 1 : -1;
   /* A method answering its block's value (`def build = yield`) answers, at
      this call, what this call's block does. */
   int yields = 0;
@@ -11480,6 +11552,27 @@ static int src_method_values(Compiler *c, int v, int mi, int apply, int pin, Src
   }
   if (pin && apply && !yields && !m->ret_poly_array_pin) { { m->ret_poly_array_pin = 1; comp_touch_scope(m->idx); } *ch = 1; }
   return 1;
+}
+static int src_method_values(Compiler *c, int v, int mi, int apply, int pin, SrcWalk *st, int depth, int *ch,
+                             SrcLeafFn fn, void *ctx) {
+  Scope *m = &c->scopes[mi];
+  int memo_ok = !m->yields && (fn == src_leaf_walk || fn == hash_leaf_walk);
+  if (!apply) {
+    if (depth > 6) { vo_pred_note_cap(&st->check_memo); return 0; }
+    if (src_walk_meth_active(st, mi, depth, 0)) return -1;
+    if (memo_ok) {
+      VoFrame mfr;
+      VoProbe mp = vo_pred_enter(&st->check_memo, vo_key_method(mi), depth, &mfr);
+      if (mp != VOR_EXPLORE) return (int)mp;
+      int r = src_method_values_body(c, v, mi, 0, pin, st, depth, ch, fn, ctx);
+      return vo_pred_leave(&st->check_memo, &mfr, r);
+    }
+    return src_method_values_body(c, v, mi, 0, pin, st, depth, ch, fn, ctx);
+  }
+  if (depth > 6) return 0;
+  if (src_walk_meth_active(st, mi, depth, 1)) return -1;
+  if (memo_ok && vo_seen(&st->apply_memo, (VoKey){ VOK_METHOD, mi, pin ? 1 : 0, NULL }, depth)) return 1;
+  return src_method_values_body(c, v, mi, 1, pin, st, depth, ch, fn, ctx);
 }
 /* src_method_values's step for a value array_src_walk follows. */
 static int src_leaf_walk(Compiler *c, int leaf, int pinned, int apply, SrcWalk *st, int depth, void *ctx) {
@@ -11741,7 +11834,7 @@ static int ivar_writes_fresh(Compiler *c, int cls, const char *ivn, int apply, i
    the class facts being the ones it was made over. On a receiver of n
    classes each of m reads walked every class's writer calls, twice for
    the check and once to apply, n x m per round. */
-typedef struct { unsigned long check_at, apply_at; unsigned char check, member; } IvWalkEntry;
+typedef struct { unsigned long check_at, apply_at; unsigned char check, member, sub_h, hit_cap; } IvWalkEntry;
 typedef struct { int nivars; IvWalkEntry *e; } IvWalkRow;
 struct IvarWalkMemo {
   const NodeTable *nt; int count, nclasses, fact_n; unsigned version;
@@ -11790,11 +11883,36 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
     if (ci->ivar_types[ivi] == TY_POLY_POLY_HASH) return !apply;
     if (!ty_is_hash(ci->ivar_types[ivi])) return 0;
   }
-  /* (a slot the walk follows already: what it holds is being followed) */
-  if (src_walk_follows(st, NS_IVAR, icls, ivn)) return !apply;
-  if (st->nslot == 8) return 0;
+  const char *ivk = ci->ivars[ivi];
+  VoKey skey = vo_key_slot(VOK_IVAR, icls, ivk);
+  VoFrame sfr;
+  int entered_check = 0;
+  int follow = src_walk_follows(st, NS_IVAR, icls, ivk, apply, depth);
+  if (follow) {
+    if (!apply) return 1;
+    if (!(st->has_seed && follow == 1) && !is_hash && !struct_member_set_by_new(c, icls, ivi) &&
+        !c->ivar_widen_src[v]) {
+      c->ivar_widen_src[v] = 1;
+      return 1;
+    }
+    return 0;
+  }
+  if (!apply) {
+    VoProbe sp = vo_pred_enter(&st->check_memo, skey, depth, &sfr);
+    if (sp != VOR_EXPLORE) return (int)sp;
+    entered_check = 1;
+  }
+  if (st->nslot == 8) {
+    if (entered_check) { vo_pred_note_cap(&st->check_memo); return vo_pred_leave(&st->check_memo, &sfr, 0); }
+    return 0;
+  }
   IvWalkEntry *m = !is_hash && depth == 0 ? ivar_walk_memo_at(c, icls, ivi) : NULL;
-  if (m && !apply && m->check_at == comp_ty_edits + 1) return m->check;
+  if (m && !apply && m->check_at == comp_ty_edits + 1) {
+    if (depth + m->sub_h > st->check_memo.cur_max_depth)
+      st->check_memo.cur_max_depth = depth + m->sub_h;
+    if (m->hit_cap) st->check_memo.cur_hit_cap = 1;
+    return entered_check ? vo_pred_leave(&st->check_memo, &sfr, m->check) : m->check;
+  }
   /* (an apply that changed nothing changes nothing again but the read's
      own mark) */
   if (m && apply && m->apply_at == comp_ty_edits + 1) {
@@ -11809,15 +11927,31 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
      (`k.v = [+"s"]`, a member's setter) is one more write, whose value
      is followed as the class's own writes are (attr_writer_calls). */
   int member = struct_member_set_by_new(c, icls, ivi);
-  st->slfam[st->nslot] = NS_IVAR; st->slcls[st->nslot] = icls; st->slname[st->nslot++] = ivn;
+  st->slfam[st->nslot] = NS_IVAR; st->slcls[st->nslot] = icls; st->slname[st->nslot] = ivk;
+  st->slsidx[st->nslot++] = entered_check ? sfr.stack_idx : -1;
   int fresh = member ? 1 : ivar_writes_fresh(c, icls, ivn, 0, NULL, st, depth);
   AttrArgWalk aw = { st, depth, 0, 0, 0 };
   int writer = fresh >= 0 && call_answers(c, -1, icls, ivn + 1, CT_WRITER, NULL);
   int ok = fresh >= 0 && !attr_writer_calls(c, icls, ivn, slot_write_walk, &aw) &&
            !(writer && attr_op_writes(c, icls, ivn + 1, slot_write_walk, &aw)) &&
            !(!member && struct_super_member_values(c, icls, ivi, &aw)) && (fresh || aw.n);
-  if (m && !apply) { m->check = (unsigned char)ok; m->check_at = comp_ty_edits + 1; }
-  if (!ok || !apply) { st->nslot--; return ok; }
+  if (m && !apply && st->check_memo.cur_cyc_min >= sfr.stack_idx &&
+      (st->nslot == 1 || !st->check_memo.cur_hit_cap)) {
+    int sh = st->check_memo.cur_max_depth > depth ? st->check_memo.cur_max_depth - depth : 0;
+    m->check = (unsigned char)ok;
+    m->sub_h = (unsigned char)(sh > 255 ? 255 : sh);
+    m->hit_cap = (unsigned char)st->check_memo.cur_hit_cap;
+    m->check_at = comp_ty_edits + 1;
+  }
+  if (!ok || !apply) {
+    st->nslot--;
+    return entered_check ? vo_pred_leave(&st->check_memo, &sfr, ok) : ok;
+  }
+  if (vo_seen(&st->apply_memo, skey, depth)) {
+    st->nslot--;
+    if (!is_hash && !member && !c->ivar_widen_src[v]) { c->ivar_widen_src[v] = 1; return 1; }
+    return 0;
+  }
   aw.apply = 1; aw.ch = 0;
   attr_writer_calls(c, icls, ivn, slot_write_walk, &aw);
   if (writer) attr_op_writes(c, icls, ivn + 1, slot_write_walk, &aw);
@@ -11858,7 +11992,7 @@ static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth)
   int fam = named_slot_family(nt_kind(nt, v)), sn = named_slot_node(nt, v);
   const char *nm = named_slot_name(c, v);
   int cls = fam == NS_CVAR ? holder_cvar_owner(c, sn, nm, holder_cbody(c, sn)) : -1;
-  if (!nm || st->nslot == 8) return 0;
+  if (!nm) return 0;
   /* ARGV has no write of the program's: the runtime builds it, as the
      general Array once it is one */
   if (ns == &c->argv_type) {
@@ -11867,14 +12001,28 @@ static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth)
     ty_ref_set(c, ns, want);
     return 1;
   }
-  if (src_walk_follows(st, fam, cls, nm)) return !apply;
-  st->slfam[st->nslot] = fam; st->slcls[st->nslot] = cls; st->slname[st->nslot++] = nm;
+  if (src_walk_follows(st, fam, cls, nm, apply, depth))
+    return !apply;
+  if (st->nslot == 8) {
+    if (!apply) vo_pred_note_cap(&st->check_memo);
+    return 0;
+  }
+  VoKey skey = src_slot_key(fam, cls, nm);
+  VoFrame sfr;
+  if (!apply) {
+    VoProbe sp = vo_pred_enter(&st->check_memo, skey, depth, &sfr);
+    if (sp != VOR_EXPLORE) return (int)sp;
+  } else if (vo_seen(&st->apply_memo, skey, depth)) {
+    return 0;
+  }
+  st->slfam[st->nslot] = fam; st->slcls[st->nslot] = cls; st->slname[st->nslot] = nm;
+  st->slsidx[st->nslot++] = !apply ? sfr.stack_idx : -1;
   /* (a class variable of another class is another slot, unless that class
      inherits it) */
   SlotWritesWalk x = { { st, depth, apply, 0, 0 }, 0 };
   int stop = slot_writes_each(c, fam, nm, cls, slot_writes_walk_one, &x);
   st->nslot--;
-  if (!apply) return x.saw && !stop;
+  if (!apply) return vo_pred_leave(&st->check_memo, &sfr, x.saw && !stop);
   if (*ns != want) { ty_ref_set(c, ns, want); x.aw.ch = 1; }
   return x.aw.ch;
 }
@@ -11953,15 +12101,15 @@ static int const_path_value_src_walk(Compiler *c, int v, int apply, SrcWalk *st,
    resolved for may run (the #10058 arm): each of its values followed and
    pinned, and its own value pinned, *ch set on a change. 1 when followed,
    0 where a value cannot be, -1 for a method on the walk's stack. */
-static int src_walk_any_body(Compiler *c, int t, int apply, SrcWalk *st, int depth, int *ch) {
+static int src_walk_any_body_impl(Compiler *c, int t, int apply, SrcWalk *st, int depth, int *ch) {
   int is_hash = st->is_hash;
   Scope *o = &c->scopes[t];
-  for (int d = 0; d < depth; d++) if (st->meth[d] == t) return -1;
   int ol[16];
   int on = method_value_leaves(c, t, ol, 16);
   if (o->ret_rbs_seeded || o->ret_specialized || o->cs_synth || o->is_lowered_yield ||
       o->ret_oa_pin != TY_UNKNOWN || on <= 0) return 0;
   st->meth[depth] = t;
+  st->meth_sidx[depth] = (!apply && st->check_memo.active_depth > 0) ? st->check_memo.active_depth - 1 : -1;
   for (int i = 0; i < on; i++) {
     if (nt_kind(c->nt, ol[i]) == NK_YieldNode) return 0;
     int got = is_hash ? hash_src_walk(c, ol[i], apply, st, depth + 1)
@@ -11971,6 +12119,22 @@ static int src_walk_any_body(Compiler *c, int t, int apply, SrcWalk *st, int dep
   }
   if (!is_hash && apply && !o->ret_poly_array_pin) { { o->ret_poly_array_pin = 1; comp_touch_scope(o->idx); } *ch = 1; }
   return 1;
+}
+static int src_walk_any_body(Compiler *c, int t, int apply, SrcWalk *st, int depth, int *ch) {
+  if (!apply) {
+    if (depth > 6) { vo_pred_note_cap(&st->check_memo); return 0; }
+    if (src_walk_meth_active(st, t, depth, 0)) return -1;
+    VoFrame mfr;
+    VoKey mkey = { VOK_METHOD, t, 2, NULL };
+    VoProbe mp = vo_pred_enter(&st->check_memo, mkey, depth, &mfr);
+    if (mp != VOR_EXPLORE) return (int)mp;
+    int r = src_walk_any_body_impl(c, t, 0, st, depth, ch);
+    return vo_pred_leave(&st->check_memo, &mfr, r);
+  }
+  if (depth > 6) return 0;
+  if (src_walk_meth_active(st, t, depth, 1)) return -1;
+  if (vo_seen(&st->apply_memo, (VoKey){ VOK_METHOD, t, 2, NULL }, depth)) return 1;
+  return src_walk_any_body_impl(c, t, 1, st, depth, ch);
 }
 /* #10058: a call no one target is resolved for, on a receiver of a program's
    class or of a class only known at run time (`self.class::L`'s getter, a
@@ -12106,10 +12270,8 @@ static int proc_param_leaf(Compiler *c, int fn, int leaf) {
   }
   return -1;
 }
-static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st, int depth) {
+static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWalk *st, int depth) {
   const NodeTable *nt = c->nt;
-  v = nt_paren_single(c->nt, v);
-  if (v < 0 || depth > 6) return 0;
   st->meth[depth] = -1;
   TyKind vt = infer_type(c, v);
   if (vt == TY_POLY_ARRAY) return !apply;
@@ -12275,6 +12437,21 @@ static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st
   int ch = 0, got = src_method_values(c, v, mi, apply, 1, st, depth, &ch, src_leaf_walk, NULL);
   return got < 0 ? !apply : got && apply ? ch : got;
 }
+static int array_src_walk(Compiler *c, int v, int pinned, int apply, SrcWalk *st, int depth) {
+  v = nt_paren_single(c->nt, v);
+  if (v < 0) return 0;
+  VoKey key = vo_key_node_sub(v, pinned ? 1 : 0);
+  if (!apply) {
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(&st->check_memo, key, depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = array_src_walk_body(c, v, pinned, 0, st, depth);
+    return vo_pred_leave(&st->check_memo, &fr, r);
+  }
+  if (depth > 6) return 0;
+  if (vo_seen(&st->apply_memo, key, depth)) return 0;
+  return array_src_walk_body(c, v, pinned, 1, st, depth);
+}
 
 /* src_method_values's step for a value hash_src_walk follows. */
 static int hash_leaf_walk(Compiler *c, int leaf, int pinned, int apply, SrcWalk *st, int depth, void *ctx) {
@@ -12303,10 +12480,8 @@ static Scope *scope_env_owner(Compiler *c, Scope *sc, const LocalVar *lv) {
     if (sc->env_names[i] && scope_local(h, sc->env_names[i]) == lv) return h;
   return sc;
 }
-static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) {
+static int hash_src_walk_body(Compiler *c, int v, int apply, SrcWalk *st, int depth) {
   const NodeTable *nt = c->nt;
-  v = value_node_or_self(nt, v);
-  if (v < 0 || depth > 6) return 0;
   st->meth[depth] = -1;
   if (is_fresh_hash(c, v)) return apply ? want_poly_hash(c, v) : 1;
   TyKind vt = infer_type(c, v);
@@ -12400,19 +12575,39 @@ static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) 
   int ch = 0, got = src_method_values(c, v, mi, apply, 0, st, depth, &ch, hash_leaf_walk, NULL);
   return got < 0 ? !apply : got && apply ? ch : got;
 }
+static int hash_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth) {
+  v = value_node_or_self(c->nt, v);
+  if (v < 0) return 0;
+  VoKey key = vo_key_node(v);
+  if (!apply) {
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(&st->check_memo, key, depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = hash_src_walk_body(c, v, 0, st, depth);
+    return vo_pred_leave(&st->check_memo, &fr, r);
+  }
+  if (depth > 6) return 0;
+  if (vo_seen(&st->apply_memo, key, depth)) return 0;
+  return hash_src_walk_body(c, v, 1, st, depth);
+}
 
 /* Can every array the value `v` can be be the general Array
    (array_src_walk without applying it)? */
 int array_sources_widenable(Compiler *c, int v) {
-  SrcWalk st = { .nslot = 0 };
-  return array_src_walk(c, v, 0, 0, &st, 0) == 1;
+  SrcWalk st;
+  src_walk_init(&st, 0);
+  int ok = array_src_walk(c, v, 0, 0, &st, 0) == 1;
+  src_walk_free(&st);
+  return ok;
 }
 /* Widens every array the value `v` can be to the general Array, when all
    of them can be (array_src_walk). Returns 1 on a change. */
 static int widen_array_sources(Compiler *c, int v) {
-  SrcWalk st = { .nslot = 0 };
-  if (!array_src_walk(c, v, 0, 0, &st, 0)) return 0;
-  return array_src_walk(c, v, 0, 1, &st, 0);
+  SrcWalk st;
+  src_walk_init(&st, 0);
+  int ch = array_src_walk(c, v, 0, 0, &st, 0) ? array_src_walk(c, v, 0, 1, &st, 0) : 0;
+  src_walk_free(&st);
+  return ch;
 }
 
 /* A callee stores into the array argument `arg` names an element its kind
@@ -12571,13 +12766,16 @@ static int bp_ix_first(Compiler *c, const char *name, int scope) {
    own (a new array a builtin answers, which only a pinned slot converts):
    only then is the slot they are the values of pinned. */
 static int leaves_need_pin(Compiler *c, const int *lv, int n, TyKind elem) {
-  SrcWalk st = { .nslot = 0 };
+  SrcWalk st;
+  src_walk_init(&st, 0);
+  int need = 0;
   for (int i = 0; i < n; i++) {
     TyKind t = infer_type(c, lv[i]);
     if (!ty_is_array(t) || t == TY_POLY_ARRAY || ty_is_ptr_array(t) || elem == ty_array_elem(t)) continue;
-    if (!array_src_walk(c, lv[i], 0, 0, &st, 0)) return 1;
+    if (!array_src_walk(c, lv[i], 0, 0, &st, 0)) { need = 1; break; }
   }
-  return 0;
+  src_walk_free(&st);
+  return need;
 }
 
 /* 1 when every value in lv[0..n) is the general Array or an array the
@@ -12586,15 +12784,17 @@ static int leaves_need_pin(Compiler *c, const int *lv, int n, TyKind elem) {
    array of a typed kind converts there. With `apply` builds them so,
    answering 1 on a change. */
 static int leaves_widen_to_poly_array(Compiler *c, const int *lv, int n, int apply) {
-  SrcWalk st = { .nslot = 0 };
-  int ch = 0;
+  SrcWalk st;
+  src_walk_init(&st, 0);
+  int ch = 0, ok = 1;
   for (int i = 0; i < n; i++) {
     if (infer_type(c, lv[i]) == TY_POLY_ARRAY) continue;
     int got = array_src_walk(c, lv[i], 1, apply, &st, 0);
-    if (!apply && !got) return 0;
+    if (!apply && !got) { ok = 0; break; }
     ch |= got;
   }
-  return apply ? ch : n > 0;
+  src_walk_free(&st);
+  return apply ? ch : (ok && n > 0);
 }
 
 /* A store of kind `elem` (TY_POLY: one decided at run time) goes into the
@@ -13365,8 +13565,10 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       int w = const_writes_head(c, keys[i]);
       if (!cv || w < 0 || !ty_is_array(cv->type) || cv->type == TY_POLY_ARRAY || ty_is_ptr_array(cv->type) ||
           ty_array_elem(cv->type) == elem) continue;
-      SrcWalk st = { .nslot = 0 };
+      SrcWalk st;
+      src_walk_init(&st, 0);
       if (named_src_walk(c, w, 0, &st, 0) == 1) ch |= named_src_walk(c, w, 1, &st, 0);
+      src_walk_free(&st);
     }
     if (ch) wbas_touch();
     /* (another path names one constant, walked below as a boxed slot) */

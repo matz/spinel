@@ -17,3 +17,10 @@ end
 
 p ForkBase.new.call, OwnFork.new.call, InheritedFork.new.call
 p OwnFork.new.explicit, ForkBase.new.with_block, OwnFork.new.with_block
+
+begin
+  public_send(:fork)
+rescue NoMethodError
+  puts :private_fork
+end
+p fork, Process.public_send(:fork)

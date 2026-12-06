@@ -3750,6 +3750,10 @@ static int super_through_guard(Compiler *c, int t) {
   if (m->mixin_conditional || (m->mixin_guarded && !comp_guard_named(m))) return 1;
   if (!m->shadow_user || m->origin_module_ci || m->mixin_guarded || m->super_behind || m->entry ||
       !ct_version_named(c, m->shadow_user)) return 0;
+  /* A prepended module may have several versions even when the class
+     body behind it has only one. Its super must stay on that class body. */
+  ElabVersion own[VER_MAX_ARMS];
+  if (elab_history_versions(c, m->class_id, m->is_cmethod, m->shadow_user, own, VER_MAX_ARMS) < 2) return 0;
   int to[VER_MAX_ARMS + 1];
   return guard_chain(c, t, to, NULL, NULL) > 1;
 }

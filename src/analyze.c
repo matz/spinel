@@ -14694,6 +14694,7 @@ static int desugar_fork_hook(Compiler *c) {
     if (!is_fork_name(nt_str(nt, id, "name")) || tf_call_argc(nt, id) != 0 || nt_int(nt, id, "rt_probe", 0)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) {
+      if (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
       if (!nt_int(nt, id, "kernel_recv", 0) && cplan_kernel_owned_in_tree(c, id)) continue;
     } else {
       if (!nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
